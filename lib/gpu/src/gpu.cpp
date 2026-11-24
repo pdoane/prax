@@ -78,10 +78,10 @@ struct GpuTextureRead {
     void* PR_NULLABLE context;
 };
 
-void textureReadDone(void* PR_NULLABLE context, double) {
+void textureReadDone(void* PR_NULLABLE context, PrGpuOutcome outcome, double) {
     GpuTextureRead* r = static_cast<GpuTextureRead*>(context);
     PrPixelView texels{};
-    if (!prGpuDeviceIsLost(r->device))
+    if (outcome == PrGpuOutcome_Done && !prGpuDeviceIsLost(r->device))
         texels = PrPixelView{static_cast<const uint8_t*>(prGpuBufferMap(r->device, r->buffer)), r->rowBytes, r->extent};
     r->read(r->context, texels);
     prGpuBufferRelease(r->device, r->buffer);
@@ -882,6 +882,10 @@ PrGpuNativeStateFlags prGpuNativeStateSync(PrGpuCommands* commands) {
 
 PrGpuFence prGpuCommandsSubmit(PrGpuCommands* commands) {
     return commands->submitFn(commands);
+}
+
+void prGpuCommandsCancel(PrGpuCommands* commands) {
+    commands->cancelFn(commands);
 }
 
 void* prGpuCommandsStream(PrGpuCommands* commands, uint64_t size, PrGpuBufferUsageFlags usage, PrGpuBuffer* buffer,

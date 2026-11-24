@@ -1177,7 +1177,7 @@ bool open(void*, PrAppWindow*, const PrAppFrame*) {
     return true;
 }
 
-void frameDone(void* PR_NULLABLE context, double) {
+void frameDone(void* PR_NULLABLE context, PrGpuOutcome, double) {
     Viewer* v = static_cast<Viewer*>(context);
     std::lock_guard<std::mutex> lock(v->framesMutex);
     v->framesDone.fetch_add(1);

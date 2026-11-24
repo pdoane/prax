@@ -413,6 +413,7 @@ struct VulkanCommands : GpuSharedCommands {
     uint64_t serial;
     uint64_t fence;                 // the value on the command buffer's timeline, once submitted
     bool timed;
+    bool cancelled;                 // ended by prGpuCommandsCancel, whose submission runs none of its work
 
     // The state of draws and dispatches: the pipeline, and the push descriptors, pushed for each bind point when a draw
     // or dispatch first uses them.

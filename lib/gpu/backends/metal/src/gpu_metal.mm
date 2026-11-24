@@ -92,7 +92,7 @@ void commit(Device* d, id<MTLCommandBuffer> buffer, PrGpuFence fence, GpuMetalDo
     Device* owner = d;
     [buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
         double seconds = done.error == nil ? done.GPUEndTime - done.GPUStartTime : 0;
-        gpuMetalSubmissionDone(owner, fence, dones, doneCount, done.error, seconds);
+        gpuMetalSubmissionDone(owner, fence, dones, doneCount, done.error, PrGpuOutcome_Done, seconds);
     }];
     // Metal calls the handler on a thread of its own, after the commit.
     PR_THREAD_HANDOFF_SEND(dones);
@@ -619,6 +619,29 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     }
 }
 
+// Drops the recorded work without committing it. The cancel takes the fence that a submission would have, and reaches
+// it at once, so that what the recording holds is freed once the command buffers before it are done.
+void commandsCancel(PrGpuCommands* commands) {
+    PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
+    Device* d = deviceFrom(device);
+    Commands* c = commandsFrom(commands);
+    gpuSharedSubmitted(c);
+    PR_ASSERT(c->drawables.count == 0 && "a command buffer that presents is submitted");
+    @autoreleasepool {
+        endEncoders(d, c);
+        uint32_t doneCount = c->dones.count;
+        GpuMetalDone* dones = gpuMetalDonesCopy(c);
+        prMutexLock(&d->mutex);
+        PrGpuFence fence = ++d->submitted;
+        gpuMetalSubmissionRecord(d, c, fence);
+        prMutexUnlock(&d->mutex);
+        PR_THREAD_HANDOFF_SEND(dones);
+        gpuMetalSubmissionDone(d, fence, dones, doneCount, nil, PrGpuOutcome_Cancelled, 0);
+        [c->buffer release];
+        gpuMetalCommandsDestroy(c);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Passes
 
@@ -809,6 +832,7 @@ void passDrawIndexedIndirect(PrGpuPass* handle, PrGpuBuffer buffer, uint64_t off
 constexpr PrGpuCommands kCommandsFunctions = {
     .deviceFn = gpuSharedCommandsDevice,
     .submitFn = commandsSubmit,
+    .cancelFn = commandsCancel,
     .streamFn = gpuMetalCommandsStream,
     .setPushFn = commandsSetPush,
     .setUniformsFn = commandsSetUniforms,

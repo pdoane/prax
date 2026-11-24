@@ -1268,7 +1268,7 @@ TEST_CASE("a command buffer reports its time and the texels that it read when it
                 into.append(texels.data + y * texels.stride, texels.extent.x * 4);
         }, &read);
         prGpuCommandsOnDone(
-            commands, [](void* context, double seconds) { static_cast<Read*>(context)->seconds = seconds; }, &read);
+            commands, [](void* context, PrGpuOutcome, double seconds) { static_cast<Read*>(context)->seconds = seconds; }, &read);
         PrGpuFence fence = prGpuCommandsSubmit(commands);
         prGpuDeviceWait(f.device, fence);
         CHECK(prGpuDeviceIsComplete(f.device, fence));
@@ -1279,6 +1279,78 @@ TEST_CASE("a command buffer reports its time and the texels that it read when it
         CHECK(read.seconds >= 0);
         REQUIRE(read.texels.count() == 3 * 2 * 4);
         CHECK(near(texel(read.texels, 3, 2, 1), 0, 0, 255, 255));
+        prGpuPipelineRelease(f.device, solid);
+        prGpuTextureRelease(f.device, target);
+    });
+}
+
+TEST_CASE("a cancelled command buffer runs none of its work, and its functions learn that it was cancelled") {
+    onEachBackend([](Fixture& f) {
+        PrGpuTexture target = f.target(PrUVec2{3, 2});
+        PrGpuPipeline solid = f.pipeline("quadVertex", "solid");
+        f.draw(target, solid, fill(0, 1, 0, 1));
+        PrGpuBufferDesc desc{.size = 64};
+        PrGpuBuffer buffer{};
+        REQUIRE(prGpuBufferCreate(f.device, &desc, &buffer) == PrStatus_Ok);
+        struct Ended {
+            int calls = 0;
+            PrGpuOutcome outcome = PrGpuOutcome_Done;
+            int reads = 0;
+            uint32_t texels = 1;
+        } ended;
+        // A pass that would draw red, with push data in the stream, a read, and an upload made while it is open.
+        PrGpuCommands* commands = nullptr;
+        REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));
+        PrGpuSubresources all{};
+        prGpuCommandsTextureBarrier(commands, target, all, PrGpuAccessFlag_ShaderRead, PrGpuAccessFlag_ColorAttachment);
+        PrGpuPassDesc pass = prGpuPassDescColor(target, PrGpuLoad_Clear, PrColor{0, 0, 0, 0});
+        PrGpuPass* drawing = prGpuPassBegin(commands, &pass);
+        Push red = fill(1, 0, 0, 1);
+        prGpuCommandsSetPipeline(commands, solid);
+        prGpuCommandsSetPush(commands, &red, sizeof(red));
+        prGpuPassDraw(drawing, 4, 1, 0, 0);
+        prGpuPassEnd(drawing);
+        prGpuCommandsTextureBarrier(commands, target, all, PrGpuAccessFlag_ColorAttachment, PrGpuAccessFlag_ShaderRead);
+        prGpuCommandsReadTexture(commands, target, PrGpuAccessFlag_ShaderRead, [](void* context, PrPixelView texels) {
+            Ended* e = static_cast<Ended*>(context);
+            ++e->reads;
+            e->texels = texels.extent.x * texels.extent.y;
+        }, &ended);
+        prGpuCommandsOnDone(commands, [](void* context, PrGpuOutcome outcome, double) {
+            Ended* e = static_cast<Ended*>(context);
+            ++e->calls;
+            e->outcome = outcome;
+        }, &ended);
+        uint8_t sevens[64];
+        prMemFill(sevens, 7, sizeof(sevens));
+        prGpuBufferUpload(f.device, buffer, 0, sevens, sizeof(sevens));
+        prGpuCommandsCancel(commands);
+        // The functions run during the cancel.
+        CHECK(ended.calls == 1);
+        CHECK(ended.outcome == PrGpuOutcome_Cancelled);
+        CHECK(ended.reads == 1);
+        CHECK(ended.texels == 0);
+        // The target holds what the work before the cancel drew, and the upload lands ahead of the next submission.
+        Array<uint8_t> texels = f.read(target);
+        CHECK(near(texel(texels, 3, 1, 1), 0, 255, 0, 255));
+        Array<uint8_t> expected(64);
+        prMemFill(expected.data(), 7, expected.count());
+        CHECK(f.read(buffer, 64) == expected);
+        // The device takes work after the cancel, and a submission's functions learn that it was done.
+        ended = Ended{};
+        REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));
+        prGpuCommandsOnDone(commands, [](void* context, PrGpuOutcome outcome, double) {
+            Ended* e = static_cast<Ended*>(context);
+            ++e->calls;
+            e->outcome = outcome;
+        }, &ended);
+        ended.outcome = PrGpuOutcome_Cancelled;
+        prGpuDeviceWait(f.device, prGpuCommandsSubmit(commands));
+        for (int i = 0; i < 1000 && ended.calls == 0; ++i)
+            prGpuDeviceWaitIdle(f.device);
+        CHECK(ended.calls == 1);
+        CHECK(ended.outcome == PrGpuOutcome_Done);
+        prGpuBufferRelease(f.device, buffer);
         prGpuPipelineRelease(f.device, solid);
         prGpuTextureRelease(f.device, target);
     });

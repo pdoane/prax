@@ -923,7 +923,7 @@ void reach(WebgpuDevice* d, PrGpuFence fence, double seconds) {
     uint32_t ran = 0;
     while (ran < d->dones.count && d->dones.data[ran].fence <= d->reached) {
         WebgpuDone done = d->dones.data[ran++];
-        done.done(done.context, done.fence == fence ? seconds : 0);
+        done.done(done.context, PrGpuOutcome_Done, done.fence == fence ? seconds : 0);
     }
     if (ran != 0) {
         prMemMove(d->dones.data, d->dones.data + ran, sizeof(WebgpuDone) * (d->dones.count - ran));
@@ -966,6 +966,32 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     if (d->lost)
         reach(d, fence, 0);
     return fence;
+}
+
+// Drops the recorded words without sending them to the page, so the GPU never reads the stream's blocks, which return
+// to the device at once. The callbacks run during the call.
+void commandsCancel(PrGpuCommands* commands) {
+    WebgpuCommands* c = commandsOf(commands);
+    WebgpuDevice* d = deviceOfCommands(commands);
+    gpuSharedSubmitted(c);
+    for (uint32_t i = 0; i < c->blocks.count; ++i) {
+        uint32_t block = c->blocks.data[i].buffer;
+        if (d->resources[block].buffer.size == kBlockSize)
+            d->freeBlocks.push(block);
+        else
+            retire(d, block);
+    }
+    --d->open;
+    for (uint32_t i = 0; i < c->dones.count; ++i)
+        c->dones.data[i].done(c->dones.data[i].context, PrGpuOutcome_Cancelled, 0);
+    c->words.reset();
+    c->blocks.reset();
+    c->dones.reset();
+    for (uint32_t i = 0; i < c->scratch.count; ++i)
+        prMemoryFree(c->scratch.data[i]);
+    c->scratch.reset();
+    prMemoryFree(c);
+    collect(d);
 }
 
 // The alignment of root data in the stream, which WebGPU requires of a uniform buffer's dynamic offset.
@@ -1409,6 +1435,7 @@ void swapChainPresent(PrGpuSwapChain* swapChain, PrGpuCommands* commands) {
 constexpr PrGpuCommands kCommandsFunctions = {
     .deviceFn = gpuSharedCommandsDevice,
     .submitFn = commandsSubmit,
+    .cancelFn = commandsCancel,
     .streamFn = commandsStream,
     .setPushFn = commandsSetPush,
     .setUniformsFn = commandsSetUniforms,

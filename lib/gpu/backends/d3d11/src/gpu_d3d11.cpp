@@ -219,6 +219,7 @@ struct D3d11Submission {
     D3d11Readback* PR_NULLABLE readbacks;
     uint32_t readbackCount;
     D3d11Clock clock;                                   // null queries for a submission that is not timed
+    PrGpuOutcome outcome;
 };
 
 struct D3d11Library : GpuSharedLibrary {};
@@ -744,7 +745,7 @@ void serveCompletions(void* PR_NULLABLE context) {
         }
         prMutexUnlock(&d->contextMutex);
         for (uint32_t i = 0; i < s.doneCount; ++i)
-            s.dones[i].done(s.dones[i].context, seconds);
+            s.dones[i].done(s.dones[i].context, s.outcome, seconds);
         prMemoryFree(s.dones);
         prMemoryFree(s.readbacks);
         prMutexLock(&d->doneMutex);
@@ -2484,7 +2485,9 @@ void reportMessages(D3d11Device* d) {
     d->messages->ClearStoredMessages();
 }
 
-PrGpuFence commandsSubmit(PrGpuCommands* commands) {
+// Ends a command buffer: submitted, it replays its work on the device's context, and cancelled, it replays nothing and
+// only signals the fence that it takes, so that what the recording holds is freed as after a submission.
+PrGpuFence endCommands(PrGpuCommands* commands, PrGpuOutcome outcome) {
     D3d11Device* d = deviceOfCommands(commands);
     D3d11Commands* c = commandsOf(commands);
     gpuSharedSubmitted(c);
@@ -2494,7 +2497,7 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     prMutexLock(&d->contextMutex);
     ID3D11DeviceContext4* context = d->context;
     D3d11Clock clock{};
-    if ((d->info.features & PrGpuFeatureFlag_Timestamps) != 0) {
+    if ((d->info.features & PrGpuFeatureFlag_Timestamps) != 0 && outcome == PrGpuOutcome_Done) {
         if (d->clocks.count != 0) {
             clock = d->clocks.last();
             d->clocks.pop();
@@ -2511,7 +2514,7 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
             }
         }
     }
-    if (!d->lost.load()) {
+    if (!d->lost.load() && outcome == PrGpuOutcome_Done) {
         if (clock.disjoint != nullptr) {
             context->Begin(clock.disjoint);
             context->End(clock.start);
@@ -2565,7 +2568,7 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     context->Flush();
     reportMessages(d);
     prMutexUnlock(&d->contextMutex);
-    D3d11Submission s{.fence = fence, .clock = clock};
+    D3d11Submission s{.fence = fence, .clock = clock, .outcome = outcome};
     s.doneCount = c->dones.count;
     if (s.doneCount != 0) {
         s.dones = static_cast<D3d11Done*>(prMemoryAlloc(sizeof(D3d11Done) * s.doneCount));
@@ -2591,6 +2594,20 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     c->dones.reset();
     prMemoryFree(c);
     return fence;
+}
+
+PrGpuFence commandsSubmit(PrGpuCommands* commands) {
+    return endCommands(commands, PrGpuOutcome_Done);
+}
+
+// The functions that wait for the command buffer learn of the cancel during it.
+void commandsCancel(PrGpuCommands* commands) {
+    D3d11Commands* c = commandsOf(commands);
+    PR_ASSERT(c->presents.count == 0 && "a command buffer that presents is submitted");
+    for (uint32_t i = 0; i < c->dones.count; ++i)
+        c->dones.data[i].done(c->dones.data[i].context, PrGpuOutcome_Cancelled, 0);
+    c->dones.clear();
+    endCommands(commands, PrGpuOutcome_Cancelled);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2977,6 +2994,7 @@ void nameAdapter(D3d11Device* d) {
 constexpr PrGpuCommands kCommandsFunctions = {
     .deviceFn = gpuSharedCommandsDevice,
     .submitFn = commandsSubmit,
+    .cancelFn = commandsCancel,
     .streamFn = commandsStream,
     .setPushFn = commandsSetPush,
     .setUniformsFn = commandsSetUniforms,

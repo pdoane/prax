@@ -530,7 +530,7 @@ void run(Device* d, const Op& op) {
             break;
         case OpKind_Done:
             prMutexUnlock(&d->mutex);
-            op.done(op.context, 0);
+            op.done(op.context, PrGpuOutcome_Done, 0);
             prMutexLock(&d->mutex);
             break;
     }
@@ -940,6 +940,26 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     return fence;
 }
 
+// Runs none of the work, and calls the functions that wait for it during the call.
+void commandsCancel(PrGpuCommands* commands) {
+    Commands* c = commandsOf(commands);
+    gpuSharedSubmitted(c);
+    Device* d = deviceOf(c->device);
+    prMutexLock(&d->mutex);
+    for (uint32_t i = 0; i < c->streams.count; ++i)
+        retire(d, c->streams.data[i].id, false);
+    d->open.removeFirst(c->serial);
+    collect(d);
+    prMutexUnlock(&d->mutex);
+    for (const Op& op : c->ops.span()) {
+        if (op.kind == OpKind_Done)
+            op.done(op.context, PrGpuOutcome_Cancelled, 0);
+    }
+    c->ops.reset();
+    c->streams.reset();
+    prMemoryFree(c);
+}
+
 void* commandsStream(PrGpuCommands* commands, uint64_t size, PrGpuBufferUsageFlags, PrGpuBuffer* buffer, uint64_t* offset) {
     PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
     PrGpuBufferDesc desc{.size = size, .usage = PrGpuBufferUsageFlag_All, .memory = PrGpuMemory_Upload};
@@ -1154,6 +1174,7 @@ PrStatus swapChainCreate(PrGpuDevice*, const PrSurface*, const PrGpuSwapChainDes
 constexpr PrGpuCommands kCommandsFunctions = {
     .deviceFn = gpuSharedCommandsDevice,
     .submitFn = commandsSubmit,
+    .cancelFn = commandsCancel,
     .streamFn = commandsStream,
     .setPushFn = commandsSetPush,
     .setUniformsFn = commandsSetUniforms,

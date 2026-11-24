@@ -54,7 +54,7 @@ struct DeviceWait {
     double seconds = 0;
 };
 
-void deviceDone(void* PR_NULLABLE context, double seconds) {
+void deviceDone(void* PR_NULLABLE context, PrGpuOutcome, double seconds) {
     DeviceWait* wait = static_cast<DeviceWait*>(context);
     std::lock_guard<std::mutex> lock(wait->mutex);
     wait->done = true;

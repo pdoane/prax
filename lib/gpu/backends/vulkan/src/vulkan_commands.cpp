@@ -100,6 +100,7 @@ VulkanCommands* commandsTake(VulkanDevice* d) {
     c->native = false;
     c->inPass = false;
     c->submitted = false;
+    c->cancelled = false;
     c->serial = d->nextSerial++;
     d->openSerials.push(c->serial);
     c->fence = 0;
@@ -482,6 +483,39 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     vulkanPend(d, c);
     prMutexUnlock(&d->mutex);
     return fence;
+}
+
+// Submits no command buffer in place of the recorded work, only the signal of the timeline at the command buffer's
+// fence, so that what the recording holds is retired as after a submission. The uploads wait for the next submission,
+// and the functions that wait for the command buffer are called during the cancel.
+void commandsCancel(PrGpuCommands* commands) {
+    PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
+    VulkanDevice* d = vulkanDevice(device);
+    VulkanCommands* c = vulkanCommands(commands);
+    gpuSharedSubmitted(c);
+    PR_ASSERT(c->presents.count == 0 && "a command buffer that presents is submitted");
+    c->cancelled = true;
+    if (!c->native)
+        d->vk.EndCommandBuffer(c->buffer);
+    // The functions learn of the cancel during it.
+    for (uint32_t i = 0; i < c->done.count; ++i)
+        c->done.data[i].done(c->done.data[i].context, PrGpuOutcome_Cancelled, 0);
+    c->done.clear();
+    prMutexLock(&d->mutex);
+    c->fence = ++d->issued;
+    VkSemaphoreSubmitInfo timeline{};
+    timeline.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+    timeline.semaphore = d->timeline;
+    timeline.value = c->fence;
+    timeline.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    VkSubmitInfo2 submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+    submit.signalSemaphoreInfoCount = 1;
+    submit.pSignalSemaphoreInfos = &timeline;
+    if (!d->lost.load())
+        vulkanCheck(d, d->vk.QueueSubmit2(d->queue, 1, &submit, VK_NULL_HANDLE));
+    vulkanPend(d, c);
+    prMutexUnlock(&d->mutex);
 }
 
 void* commandsStream(PrGpuCommands* commands, uint64_t size, PrGpuBufferUsageFlags usage, PrGpuBuffer* buffer, uint64_t* offset) {
@@ -1160,7 +1194,7 @@ void passDrawIndexedIndirect(PrGpuPass* pass, PrGpuBuffer buffer, uint64_t offse
 // Retires a command buffer that its timeline has reached: reports its time, then recycles what it held.
 void retire(VulkanDevice* d, VulkanCommands* c, bool lost) {
     double seconds = 0;
-    if (c->timed && !lost) {
+    if (c->timed && !lost && !c->cancelled) {
         uint64_t ticks[2] = {};
         VkResult result = d->vk.GetQueryPoolResults(d->device, c->slot.queries, 0, 2, sizeof(ticks), ticks,
             sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
@@ -1168,7 +1202,7 @@ void retire(VulkanDevice* d, VulkanCommands* c, bool lost) {
             seconds = double(ticks[1] - ticks[0]) * double(d->limits.timestampPeriod) * 1e-9;
     }
     for (uint32_t i = 0; i < c->done.count; ++i)
-        c->done.data[i].done(c->done.data[i].context, seconds);
+        c->done.data[i].done(c->done.data[i].context, PrGpuOutcome_Done, seconds);
 
     prMutexLock(&d->mutex);
     d->vk.ResetCommandPool(d->device, c->slot.pool, 0);
@@ -1198,6 +1232,7 @@ void retire(VulkanDevice* d, VulkanCommands* c, bool lost) {
 constexpr PrGpuCommands kCommandsFunctions = {
     .deviceFn = gpuSharedCommandsDevice,
     .submitFn = commandsSubmit,
+    .cancelFn = commandsCancel,
     .streamFn = commandsStream,
     .setPushFn = commandsSetPush,
     .setUniformsFn = commandsSetUniforms,

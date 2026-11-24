@@ -32,7 +32,7 @@ inline PrStatus gpuDeviceCreate(PrGpuBackend backend, const PrGpuDeviceOptions* 
 inline double gpuSubmitAndWait(PrGpuCommands* commands) {
     double seconds = 0;
     PrGpuDevice* device = prGpuCommandsDevice(commands);
-    prGpuCommandsOnDone(commands, [](void* PR_NULLABLE context, double spent) {
+    prGpuCommandsOnDone(commands, [](void* PR_NULLABLE context, PrGpuOutcome, double spent) {
         *static_cast<double*>(context) = spent;
     }, &seconds);
     prGpuDeviceWait(device, prGpuCommandsSubmit(commands));

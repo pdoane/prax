@@ -135,7 +135,7 @@ void render(Browser& b, PrDrawList* PR_NULLABLE page, PrColor canvas) {
     prGpuCommandsTextureBarrier(commands, frame.color, all, PrGpuAccessFlag_ColorAttachment, PrGpuAccessFlag_Present);
     prGpuSwapChainPresent(b.swapChain, commands);
     if (b.stats) {
-        prGpuCommandsOnDone(commands, [](void* PR_NULLABLE context, double seconds) {
+        prGpuCommandsOnDone(commands, [](void* PR_NULLABLE context, PrGpuOutcome, double seconds) {
             static_cast<Browser*>(context)->statsGpu.fetchAdd(uint64_t(seconds * 1e6));
         }, &b);
     }

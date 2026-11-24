@@ -146,7 +146,7 @@ void render(StudioAppState* studio, StudioWindowTarget& target, PrDrawList* list
     bool mapped = mapsToDisplay(target, &direct);
     PrDrawDisplay* shader = mapped ? studioAppDisplay(studio) : nullptr;
     if (mapped && shader == nullptr) {
-        prGpuCommandsSubmit(commands);
+        prGpuCommandsCancel(commands);
         return;
     }
     // If the swap chain changes to 8-bit sRGB, for example after a move to an SDR display, the half-float texture is
