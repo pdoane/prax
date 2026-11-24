@@ -79,6 +79,14 @@ TEST_CASE("drop-shadow() takes its color before or after its lengths, and the el
     CHECK(prFloat16ToFloat(f[2].color.g) == 1);
 }
 
+TEST_CASE("a drop-shadow() length that does not resolve, such as a container length, is 0 and keeps its place") {
+    Filters f("drop-shadow(10cqw 20px 3px blue)");
+    REQUIRE(f.items.count == 1);
+    CHECK(f[0].offset.x == 0);
+    CHECK(f[0].offset.y == 20);
+    CHECK(f[0].sigma == 3);
+}
+
 TEST_CASE("a filter list keeps its URLs in order among its functions") {
     Filters f("blur(2px) url(#shadow) sepia(0.5)");
     REQUIRE(f.items.count == 3);

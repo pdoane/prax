@@ -76,9 +76,11 @@ void gradientStopsOf(const CssLayoutLengths& lengths, CssValueRun run, uint32_t 
         bool hint = head->kind == PrCssValueKind_Percentage || head->kind == PrCssValueKind_Math ||
             (head->kind == PrCssValueKind_Dimension && head->unit != PrCssUnit_Unknown);
         if (hint) {
-            stops.push(Stop{
-                .stop = {.position = stopPositionOf(lengths, run, i, conic), .kind = PrLayoutColorStopKind_Hint},
-            });
+            // A hint whose position the client cannot hold is left out, which interpolates the stops around it
+            // linearly.
+            PrLayoutLength position = stopPositionOf(lengths, run, i, conic);
+            if (position.bits != prLayoutLengthAuto().bits)
+                stops.push(Stop{.stop = {.position = position, .kind = PrLayoutColorStopKind_Hint}});
         } else {
             Stop stop{.stop = {.position = prLayoutLengthAuto()}};
             if (cssResolveColorComponents(run, i, colors, &stop.color))

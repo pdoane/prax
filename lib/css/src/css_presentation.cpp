@@ -158,35 +158,43 @@ bool calcNodes(CssValueRun run, uint32_t index, RawArray<PrLayoutCalcNode>& out)
 }
 
 // Returns a length in the form that layout takes: pixels, a percentage, a calculation of both, auto, none, stretch,
-// min-content, max-content or fit-content. A calculation that layout calculations cannot hold becomes auto, and so does
-// a sizing value that layout does not support, such as fit-content().
-PrLayoutLength lengthOf(PrCssPresentation* r, CssValueRun run) {
-    PrCssKeyword keyword = cssValueRunFirstKeyword(run);
-    if (keyword == PrCssKeyword_None)
-        return prLayoutLengthNone();
-    if (keyword == PrCssKeyword_Stretch)
-        return prLayoutLengthStretch();
-    if (keyword == PrCssKeyword_MinContent)
-        return prLayoutLengthMinContent();
-    if (keyword == PrCssKeyword_MaxContent)
-        return prLayoutLengthMaxContent();
-    if (keyword == PrCssKeyword_FitContent)
-        return prLayoutLengthFitContent();
-    if (keyword != PrCssKeyword_Count || run.count == 0)
-        return prLayoutLengthAuto();
+// min-content, max-content or fit-content. A value that layout cannot hold is `fallback`, which the caller chooses from
+// the property's grammar, usually its initial value. Such a value is a calculation that layout calculations cannot
+// hold, a sizing function that layout does not support, such as fit-content(), or any other keyword.
+PrLayoutLength lengthOf(PrCssPresentation* r, CssValueRun run, PrLayoutLength fallback) {
+    switch (cssValueRunFirstKeyword(run)) {
+        case PrCssKeyword_Auto: return prLayoutLengthAuto();
+        case PrCssKeyword_None: return prLayoutLengthNone();
+        case PrCssKeyword_Stretch: return prLayoutLengthStretch();
+        case PrCssKeyword_MinContent: return prLayoutLengthMinContent();
+        case PrCssKeyword_MaxContent: return prLayoutLengthMaxContent();
+        case PrCssKeyword_FitContent: return prLayoutLengthFitContent();
+        case PrCssKeyword_Count: break;
+        default: return fallback;
+    }
+    if (run.count == 0)
+        return fallback;
     const CssValueNode* value = &run.values[0];
     if (value->kind == PrCssValueKind_Percentage)
         return prLayoutLengthPercent(float(value->number));
     if (value->kind != PrCssValueKind_Math) {
         double px = 0;
-        return cssResolveLength(run, 0, 0, &px) ? prLayoutLengthPx(float(px)) : prLayoutLengthAuto();
+        return cssResolveLength(run, 0, 0, &px) ? prLayoutLengthPx(float(px)) : fallback;
     }
     r->calc.clear();
     if (!calcNodes(run, 0, r->calc))
-        return prLayoutLengthAuto();
+        return fallback;
     return prLayoutLengthIntern(r->tree, r->calc.data, r->calc.count);
 }
 
+// Returns the length that `run` holds, as lengthOf does, or `fallback` if it holds a keyword. A property whose grammar
+// takes a keyword that layout does not hold, such as a gap's normal, takes the keyword as the fallback.
+PrLayoutLength fixedLengthOf(PrCssPresentation* r, CssValueRun run, PrLayoutLength fallback) {
+    PrLayoutLength length = lengthOf(r, run, fallback);
+    return prLayoutWordKind(length.bits) == PrLayoutWordKind_Keyword ? fallback : length;
+}
+
+// Returns the px of a computed length, or 0 if it does not resolve.
 double pxOf(CssValueRun run) {
     double px = 0;
     cssResolveLength(run, 0, 0, &px);
@@ -372,7 +380,7 @@ PrLayoutTrackBreadth breadthOf(PrCssPresentation* r, CssValueRun run) {
         case PrCssKeyword_Count: break;
         default: return prLayoutTrackBreadthAuto();
     }
-    PrLayoutLength length = lengthOf(r, run);
+    PrLayoutLength length = lengthOf(r, run, prLayoutLengthAuto());
     bool fixed = prLayoutWordKind(length.bits) != PrLayoutWordKind_Keyword;
     return fixed ? prLayoutTrackBreadthLength(length) : prLayoutTrackBreadthAuto();
 }
@@ -393,14 +401,14 @@ PrLayoutGridTrack trackOf(PrCssPresentation* r, CssValueRun run, uint32_t index)
             max = prLayoutTrackBreadthAuto();
         return PrLayoutGridTrack{breadthOf(r, cssValueSubtree(args, 0)), max, prLayoutLengthPx(0)};
     }
+    // A limit that layout cannot hold limits nothing, which leaves the track auto.
     if (cssValueIsFunction(value, PrCssKeyword_FitContent)) {
         CssValueRun args = cssValueChildren(run, index);
-        PrLayoutLength limit = args.count != 0 ? lengthOf(r, cssValueSubtree(args, 0)) : prLayoutLengthPx(0);
-        bool fixed = prLayoutWordKind(limit.bits) != PrLayoutWordKind_Keyword;
-        return PrLayoutGridTrack{
-            prLayoutTrackBreadthAuto(), prLayoutTrackBreadthFitContent(),
-            fixed ? limit : prLayoutLengthPx(0),
-        };
+        PrLayoutLength limit =
+            args.count != 0 ? fixedLengthOf(r, cssValueSubtree(args, 0), prLayoutLengthAuto()) : prLayoutLengthAuto();
+        if (prLayoutWordKind(limit.bits) == PrLayoutWordKind_Keyword)
+            return PrLayoutGridTrack{prLayoutTrackBreadthAuto(), prLayoutTrackBreadthAuto(), prLayoutLengthPx(0)};
+        return PrLayoutGridTrack{prLayoutTrackBreadthAuto(), prLayoutTrackBreadthFitContent(), limit};
     }
     PrLayoutTrackBreadth breadth = breadthOf(r, cssValueSubtree(run, index));
     bool flexible = prLayoutWordKind(breadth.bits) == PrLayoutWordKind_Number;
@@ -606,16 +614,13 @@ PrLayoutFlexStyle flexOf(PrCssPresentation* r, const CssComputedStyle* style) {
     CssValueRun basis = cssComputedValue(style, PrCssProperty_FlexBasis);
     PrCssKeyword basisKeyword = cssValueRunFirstKeyword(basis);
     bool content = basisKeyword == PrCssKeyword_Content || basisKeyword == PrCssKeyword_Stretch;
-    flex.basis = content ? prLayoutLengthContent() : lengthOf(r, basis);
+    flex.basis = content ? prLayoutLengthContent() : lengthOf(r, basis, prLayoutLengthAuto());
     CssValueRun order = cssComputedValue(style, PrCssProperty_Order);
     if (order.count == 1 && order.values[0].kind == PrCssValueKind_Integer)
         flex.order = int32_t(order.values[0].number);
-    // A gap of normal is zero in a flex container (css-gaps-1/#valdef-row-gap-normal).
-    auto gapOf = [&](CssValueRun run) {
-        return cssValueRunFirstKeyword(run) == PrCssKeyword_Normal ? prLayoutLengthNormal() : lengthOf(r, run);
-    };
-    flex.rowGap = gapOf(cssComputedValue(style, PrCssProperty_RowGap));
-    flex.columnGap = gapOf(cssComputedValue(style, PrCssProperty_ColumnGap));
+    // A gap is normal or a length. A gap of normal is zero in a flex container (css-gaps-1/#valdef-row-gap-normal).
+    flex.rowGap = fixedLengthOf(r, cssComputedValue(style, PrCssProperty_RowGap), prLayoutLengthNormal());
+    flex.columnGap = fixedLengthOf(r, cssComputedValue(style, PrCssProperty_ColumnGap), prLayoutLengthNormal());
     flex.justifyContent = alignmentOf(cssComputedValue(style, PrCssProperty_JustifyContent), PrLayoutAlignment_Normal);
     flex.alignItems = alignmentOf(cssComputedValue(style, PrCssProperty_AlignItems), PrLayoutAlignment_Normal);
     flex.alignContent = alignmentOf(cssComputedValue(style, PrCssProperty_AlignContent), PrLayoutAlignment_Normal);
@@ -679,9 +684,9 @@ PrLayoutFragmentationStyle fragmentationOf(PrCssPresentation* r, const CssComput
     CssValueRun count = cssComputedValue(style, PrCssProperty_ColumnCount);
     if (count.count == 1 && count.values[0].kind == PrCssValueKind_Integer)
         fragmentation.columnCount = uint16_t(prF64Min(prF64Max(count.values[0].number, 1), kPrLayoutMaxColumns));
-    CssValueRun width = cssComputedValue(style, PrCssProperty_ColumnWidth);
-    if (width.count != 0 && cssValueRunFirstKeyword(width) != PrCssKeyword_Auto)
-        fragmentation.columnWidth = lengthOf(r, width);
+    // Layout takes a column width of auto or a length. The content-based widths are auto (css-multicol-2/#cw).
+    fragmentation.columnWidth =
+        fixedLengthOf(r, cssComputedValue(style, PrCssProperty_ColumnWidth), prLayoutLengthAuto());
     switch (cssComputedFirstKeyword(style, PrCssProperty_ColumnFill)) {
         case PrCssKeyword_Auto: fragmentation.columnFill = PrLayoutColumnFill_Auto; break;
         case PrCssKeyword_BalanceAll: fragmentation.columnFill = PrLayoutColumnFill_BalanceAll; break;
@@ -820,10 +825,7 @@ PrLayoutBaselineShift baselineShiftOf(PrCssPresentation* r, CssValueRun run) {
         case PrCssKeyword_Bottom: return prLayoutBaselineShiftKeyword(PrLayoutKeyword_Bottom);
         default: break;
     }
-    PrLayoutLength raise = lengthOf(r, run);
-    if (prLayoutWordKind(raise.bits) == PrLayoutWordKind_Keyword)
-        return prLayoutBaselineShiftPx(0);
-    return prLayoutBaselineShiftLength(raise);
+    return prLayoutBaselineShiftLength(fixedLengthOf(r, run, prLayoutLengthPx(0)));
 }
 
 PrLayoutAlignmentBaseline alignmentBaselineOf(CssValueRun run) {
@@ -906,15 +908,18 @@ PrLayoutLength originOf(PrCssPresentation* r, CssValueRun run, uint32_t index) {
                 return prLayoutLengthPercent(50);
         }
     }
-    return lengthOf(r, cssValueSubtree(run, index));
+    // A length that layout cannot hold is the initial value, the center (css-transforms-1/#transform-origin-property).
+    return fixedLengthOf(r, cssValueSubtree(run, index), prLayoutLengthPercent(50));
 }
 
 // Returns the length of a <position> component on one axis: an edge keyword, with the offset at `offset` from that edge
-// if `offset` is not kArrayMissing, or a length or percentage measured from the start edge.
-PrLayoutLength positionComponentOf(PrCssPresentation* r, CssValueRun run, uint32_t index, uint32_t offset) {
+// if `offset` is not kArrayMissing, or a length or percentage measured from the start edge. A component that layout
+// cannot hold is `fallback`.
+PrLayoutLength positionComponentOf(PrCssPresentation* r, CssValueRun run, uint32_t index, uint32_t offset,
+        PrLayoutLength fallback) {
     const CssValueNode* value = &run.values[index];
     if (value->kind != PrCssValueKind_Keyword)
-        return lengthOf(r, cssValueSubtree(run, index));
+        return fixedLengthOf(r, cssValueSubtree(run, index), fallback);
     PrCssKeyword keyword = cssValueKeyword(value);
     bool far = keyword == PrCssKeyword_Right || keyword == PrCssKeyword_Bottom;
     if (keyword == PrCssKeyword_Center)
@@ -922,7 +927,7 @@ PrLayoutLength positionComponentOf(PrCssPresentation* r, CssValueRun run, uint32
     if (offset == kArrayMissing)
         return prLayoutLengthPercent(far ? 100 : 0);
     if (!far)
-        return lengthOf(r, cssValueSubtree(run, offset));
+        return fixedLengthOf(r, cssValueSubtree(run, offset), fallback);
     // An offset from the far edge is 100% minus the offset.
     const CssValueNode* by = &run.values[offset];
     if (by->kind == PrCssValueKind_Percentage)
@@ -932,16 +937,17 @@ PrLayoutLength positionComponentOf(PrCssPresentation* r, CssValueRun run, uint32
     r->calc.push(prLayoutCalcLeaf(PrLayoutCalcLeaf_Percent, 100));
     r->calc.push(prLayoutCalcOperation(PrLayoutCalcOp_Negate, 1));
     if (!calcNodes(run, offset, r->calc))
-        return prLayoutLengthPercent(100);
+        return fallback;
     return prLayoutLengthIntern(r->tree, r->calc.data, r->calc.count);
 }
 
-// Sets `*x` and `*y` to the components of a computed <position>.
-void positionOf(PrCssPresentation* r, CssValueRun run, PrLayoutLength* x, PrLayoutLength* y) {
+// Sets `*x` and `*y` to the components of a computed <position>. A component that layout cannot hold is `fallback`, the
+// property's initial value.
+void positionOf(PrCssPresentation* r, CssValueRun run, PrLayoutLength fallback, PrLayoutLength* x, PrLayoutLength* y) {
     *x = prLayoutLengthPercent(50);
     *y = prLayoutLengthPercent(50);
     cssPositionAxes(run, [&](bool vertical, uint32_t index, uint32_t offset) {
-        *(vertical ? y : x) = positionComponentOf(r, run, index, offset);
+        *(vertical ? y : x) = positionComponentOf(r, run, index, offset, fallback);
     });
 }
 
@@ -1328,7 +1334,7 @@ PrLayoutLength containIntrinsicOf(PrCssPresentation* r, CssValueRun run) {
     for (uint32_t i = 0; i < run.count; i += run.values[i].next) {
         const CssValueNode* value = &run.values[i];
         if (!cssValueIsKeyword(value, PrCssKeyword_Auto) && !cssValueIsKeyword(value, PrCssKeyword_None))
-            return lengthOf(r, cssValueSubtree(run, i));
+            return fixedLengthOf(r, cssValueSubtree(run, i), prLayoutLengthNone());
     }
     return prLayoutLengthNone();
 }
@@ -1433,7 +1439,7 @@ void setTextIndent(PrCssPresentation* r, PrLayoutFontStyle& font, CssValueRun ru
         else if (cssValueIsKeyword(value, PrCssKeyword_EachLine))
             font.textIndentFlags |= PrLayoutTextIndentFlag_EachLine;
         else
-            font.textIndent = lengthOf(r, cssValueSubtree(run, i));
+            font.textIndent = fixedLengthOf(r, cssValueSubtree(run, i), prLayoutLengthPx(0));
     }
 }
 
@@ -1762,8 +1768,9 @@ void sizeOf(PrCssPresentation* r, CssValueRun run, PrLayoutBackgroundLayer& laye
     if (run.count == 0)
         return;
     uint32_t second = run.values[0].next;
-    layer.sizeX = lengthOf(r, cssValueSubtree(run, 0));
-    layer.sizeY = second < run.count ? lengthOf(r, cssValueSubtree(run, second)) : prLayoutLengthAuto();
+    layer.sizeX = lengthOf(r, cssValueSubtree(run, 0), prLayoutLengthAuto());
+    layer.sizeY =
+        second < run.count ? lengthOf(r, cssValueSubtree(run, second), prLayoutLengthAuto()) : prLayoutLengthAuto();
 }
 
 // Returns true if a computed background-image has no images: none in every layer.
@@ -1792,15 +1799,17 @@ CssValueRun schemeImageOf(CssValueRun image, const ColorTarget& target) {
     return runBetween(image, 1, comma);
 }
 
-// Returns a length of a computed value as the presentation's layout tree holds it. The tree interns a compound
-// calculation.
+// Returns a length of a computed value as the presentation's layout tree holds it, or auto if the tree cannot hold it.
+// The tree interns a compound calculation.
 PrLayoutLength treeLength(void* PR_NULLABLE context, CssValueRun run) {
-    return lengthOf(static_cast<PrCssPresentation*>(context), run);
+    return lengthOf(static_cast<PrCssPresentation*>(context), run, prLayoutLengthAuto());
 }
 
-// Returns an axis of a computed <position> as the presentation's layout tree holds it.
+// Returns an axis of a computed <position> as the presentation's layout tree holds it. An axis that the tree cannot
+// hold is the center, the initial position of a gradient's center (css-images-3/#radial-gradients).
 PrLayoutLength treePosition(void* PR_NULLABLE context, CssValueRun run, uint32_t index, uint32_t offset) {
-    return positionComponentOf(static_cast<PrCssPresentation*>(context), run, index, offset);
+    PrCssPresentation* r = static_cast<PrCssPresentation*>(context);
+    return positionComponentOf(r, run, index, offset, prLayoutLengthPercent(50));
 }
 
 // Writes the gradient of the computed <gradient> at `index` to `out`, with its stops appended to `stops`, for the
@@ -2033,9 +2042,8 @@ PrLayoutBackgroundIndex backgroundLayersOf(PrCssPresentation* r, const CssComput
         if (cssValueRunFirstKeyword(image) != PrCssKeyword_None && imageLayerOf(r, image, target, drawing, layer))
             layer.limit = target.cap;
         if (positionItems.count != 0) {
-            layer.positionX = prLayoutLengthPercent(0);
-            layer.positionY = prLayoutLengthPercent(0);
-            positionOf(r, cssListItem(positions, positionItems, i), &layer.positionX, &layer.positionY);
+            positionOf(r, cssListItem(positions, positionItems, i), prLayoutLengthPercent(0), &layer.positionX,
+                &layer.positionY);
         }
         if (sizeItems.count != 0)
             sizeOf(r, cssListItem(sizes, sizeItems, i), layer);
@@ -2136,11 +2144,14 @@ bool filterItemsOf(PrCssPresentation* r, CssValueRun run, const CssColorContext&
 }
 
 PrLayoutLength shapeLength(void* PR_NULLABLE context, CssValueRun run, CssShapeAxis) {
-    return lengthOf(static_cast<PrCssPresentation*>(context), run);
+    return fixedLengthOf(static_cast<PrCssPresentation*>(context), run, prLayoutLengthPx(0));
 }
 
+// Returns an axis of a shape's center. An axis that the tree cannot hold is the center, the initial position of a
+// circle's or an ellipse's center (css-shapes-1/#funcdef-basic-shape-circle).
 PrLayoutLength shapePosition(void* PR_NULLABLE context, CssValueRun run, uint32_t index, uint32_t offset, CssShapeAxis) {
-    return positionComponentOf(static_cast<PrCssPresentation*>(context), run, index, offset);
+    PrCssPresentation* r = static_cast<PrCssPresentation*>(context);
+    return positionComponentOf(r, run, index, offset, prLayoutLengthPercent(50));
 }
 
 // Returns the box that a <geometry-box> keyword names on a box with CSS layout (css-masking-1/#the-clip-path): fill-box
@@ -2227,10 +2238,13 @@ void cornersOf(PrCssPresentation* r, const CssComputedStyle* style, PrLayoutDeco
         CssValueRun run = cssComputedValue(style, kRadii[corner]);
         if (run.count == 0)
             continue;
+        // A radius that layout cannot hold is 0, the initial value.
         uint32_t second = run.values[0].next;
-        decoration->radii[2 * corner] = lengthOf(r, cssValueSubtree(run, 0));
-        decoration->radii[2 * corner + 1] =
-            second < run.count ? lengthOf(r, cssValueSubtree(run, second)) : decoration->radii[2 * corner];
+        PrLayoutLength horizontal = fixedLengthOf(r, cssValueSubtree(run, 0), prLayoutLengthPx(0));
+        decoration->radii[2 * corner] = horizontal;
+        decoration->radii[2 * corner + 1] = horizontal;
+        if (second < run.count)
+            decoration->radii[2 * corner + 1] = fixedLengthOf(r, cssValueSubtree(run, second), prLayoutLengthPx(0));
         rounded = rounded || decoration->radii[2 * corner].bits != prLayoutLengthPx(0).bits ||
             decoration->radii[2 * corner + 1].bits != prLayoutLengthPx(0).bits;
     }
@@ -2248,7 +2262,7 @@ void clipRectOf(PrCssPresentation* r, CssValueRun clip, PrLayoutCompositingStyle
     for (uint32_t i = 1; i < clip.count && side < PrRectSide_Count; i += clip.values[i].next) {
         if (cssValueIsLiteral(&clip.values[i], ','))
             continue;
-        c->clip[side++] = lengthOf(r, cssValueSubtree(clip, i));
+        c->clip[side++] = lengthOf(r, cssValueSubtree(clip, i), prLayoutLengthAuto());
     }
     c->clips = side == PrRectSide_Count;
 }
@@ -2293,7 +2307,7 @@ void borderSidesOf(PrCssPresentation* r, CssValueRun run, PrLayoutBorderImageKin
             numbers[side] = float(value->number);
         } else {
             kinds[side] = PrLayoutBorderImageKind_Length;
-            lengths[side] = lengthOf(r, cssValueSubtree(run, items[side]));
+            lengths[side] = fixedLengthOf(r, cssValueSubtree(run, items[side]), prLayoutLengthPx(0));
         }
     }
 }
@@ -2411,11 +2425,8 @@ PrLayoutMaskIndex maskOf(PrCssPresentation* r, const CssComputedStyle* style, co
             if (repeat.count != 0)
                 repeatStyleOf(repeat, layer.image);
             CssValueRun position = itemOf(positions, i);
-            if (position.count != 0) {
-                layer.image.positionX = prLayoutLengthPercent(0);
-                layer.image.positionY = prLayoutLengthPercent(0);
-                positionOf(r, position, &layer.image.positionX, &layer.image.positionY);
-            }
+            if (position.count != 0)
+                positionOf(r, position, prLayoutLengthPercent(0), &layer.image.positionX, &layer.image.positionY);
             CssValueRun size = itemOf(sizes, i);
             if (size.count != 0)
                 sizeOf(r, size, layer.image);
@@ -2473,13 +2484,11 @@ PrLayoutShadowIndex shadowsOf(PrCssPresentation* r, const CssComputedStyle* styl
         CssValueRun offset = cssListItem(offsets, items, i);
         if (offset.count == 0 || cssValueRunFirstKeyword(offset) == PrCssKeyword_None)
             continue;
+        // An offset that does not resolve is zero, and keeps its place.
         float lengths[2] = {0, 0};
         uint32_t count = 0;
-        for (uint32_t k = 0; k < offset.count && count < 2; k += offset.values[k].next) {
-            double px = 0;
-            if (cssResolveLength(offset, k, 0, &px))
-                lengths[count++] = float(px);
-        }
+        for (uint32_t k = 0; k < offset.count && count < 2; k += offset.values[k].next)
+            lengths[count++] = pxAt(cssValueSubtree(offset, k));
         if (count == 1)
             lengths[1] = lengths[0];
         PrColor color = target.context.current;
@@ -2576,14 +2585,15 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
 
     PrLayoutFontStyle font = prLayoutFontStyleDefault();
     font.font = textFontOf(r, style);
+    // A length is rounded to the nearest unit. A number is multiplied by the font size in layout, and the result is
+    // floored there. A length that does not resolve is normal, the initial value.
     CssValueRun lineHeight = cssComputedValue(style, PrCssProperty_LineHeight);
+    double lineHeightPx = 0;
     if (lineHeight.count == 1 && (lineHeight.values[0].kind == PrCssValueKind_Number ||
             lineHeight.values[0].kind == PrCssValueKind_Integer))
         font.lineHeight = prLayoutLineHeightNumber(float(lineHeight.values[0].number));
-    else if (cssValueRunFirstKeyword(lineHeight) != PrCssKeyword_Normal)
-        // A length is rounded to the nearest unit. A number is multiplied by the font size in layout, and the result is
-        // floored there.
-        font.lineHeight = prLayoutLineHeightUnits(prLayoutUnitFromPxRoundDouble(pxOf(lineHeight)));
+    else if (cssResolveLength(lineHeight, 0, 0, &lineHeightPx))
+        font.lineHeight = prLayoutLineHeightUnits(prLayoutUnitFromPxRoundDouble(lineHeightPx));
     const CssComputedStyle* flow = presentation.flow != nullptr ? presentation.flow : style;
     font.writingMode = writingModeOf(cssComputedValue(flow, PrCssProperty_WritingMode));
     bool rtl = cssComputedFirstKeyword(flow, PrCssProperty_Direction) == PrCssKeyword_Rtl;
@@ -2670,25 +2680,30 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
     box.baselineSource = baselineSourceOf(cssComputedValue(style, PrCssProperty_BaselineSource));
     const CssComputedStyle* bidi = presentation.bidi != nullptr ? presentation.bidi : style;
     box.unicodeBidi = unicodeBidiOf(cssComputedValue(bidi, PrCssProperty_UnicodeBidi));
-    box.width = lengthOf(r, cssComputedValue(style, PrCssProperty_Width));
-    box.height = lengthOf(r, cssComputedValue(style, PrCssProperty_Height));
+
+    // A size that layout cannot hold is the initial value: auto, or none for a maximum.
+    box.width = lengthOf(r, cssComputedValue(style, PrCssProperty_Width), prLayoutLengthAuto());
+    box.height = lengthOf(r, cssComputedValue(style, PrCssProperty_Height), prLayoutLengthAuto());
     if (presentation.fillsViewport && box.width.bits == prLayoutLengthAuto().bits)
         box.width = prLayoutLengthPercent(100);
     if (presentation.fillsViewport && box.height.bits == prLayoutLengthAuto().bits)
         box.height = prLayoutLengthPercent(100);
-    box.minWidth = lengthOf(r, cssComputedValue(style, PrCssProperty_MinWidth));
-    box.minHeight = lengthOf(r, cssComputedValue(style, PrCssProperty_MinHeight));
-    box.maxWidth = lengthOf(r, cssComputedValue(style, PrCssProperty_MaxWidth));
-    box.maxHeight = lengthOf(r, cssComputedValue(style, PrCssProperty_MaxHeight));
+    box.minWidth = lengthOf(r, cssComputedValue(style, PrCssProperty_MinWidth), prLayoutLengthAuto());
+    box.minHeight = lengthOf(r, cssComputedValue(style, PrCssProperty_MinHeight), prLayoutLengthAuto());
+    box.maxWidth = lengthOf(r, cssComputedValue(style, PrCssProperty_MaxWidth), prLayoutLengthNone());
+    box.maxHeight = lengthOf(r, cssComputedValue(style, PrCssProperty_MaxHeight), prLayoutLengthNone());
+
     const PrCssProperty insets[] = {PrCssProperty_Top, PrCssProperty_Right, PrCssProperty_Bottom, PrCssProperty_Left};
     const PrCssProperty borderColors[] = {
         PrCssProperty_BorderTopColor, PrCssProperty_BorderRightColor,
         PrCssProperty_BorderBottomColor, PrCssProperty_BorderLeftColor,
     };
+    // A length that layout cannot hold is the initial value: 0 for a margin or a padding, and auto for an inset. Such a
+    // margin is never auto, which would take free space.
     for (uint32_t side = 0; side < PrRectSide_Count; ++side) {
-        box.margin[side] = lengthOf(r, cssComputedValue(style, kMargins[side]));
-        box.padding[side] = lengthOf(r, cssComputedValue(style, kPaddings[side]));
-        box.inset[side] = lengthOf(r, cssComputedValue(style, insets[side]));
+        box.margin[side] = lengthOf(r, cssComputedValue(style, kMargins[side]), prLayoutLengthPx(0));
+        box.padding[side] = fixedLengthOf(r, cssComputedValue(style, kPaddings[side]), prLayoutLengthPx(0));
+        box.inset[side] = lengthOf(r, cssComputedValue(style, insets[side]), prLayoutLengthAuto());
         double border = borderStyled(style, side) ? pxOf(cssComputedValue(style, kBorderWidths[side])) : 0;
         box.border[side] = prLayoutUnitFromPxDouble(border);
     }
@@ -2713,9 +2728,9 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
     for (CssValueRun run : transforms)
         anyTransform = anyTransform || cssValueRunFirstKeyword(run) != PrCssKeyword_None;
     // A perspective makes a containing block for all descendants, as a transform does
-    // (css-transforms-2/#perspective-property).
-    CssValueRun perspective = cssComputedValue(style, PrCssProperty_Perspective);
-    bool perspectives = perspective.count != 0 && cssValueRunFirstKeyword(perspective) != PrCssKeyword_None;
+    // (css-transforms-2/#perspective-property). A length that does not resolve is none, the initial value.
+    double perspectivePx = 0;
+    bool perspectives = cssResolveLength(cssComputedValue(style, PrCssProperty_Perspective), 0, 0, &perspectivePx);
     WillChange will = willChangeOf(cssComputedValue(style, PrCssProperty_WillChange));
     box.transformed = perspectives || will.transforms;
     layer = layer || will.composites;
@@ -2843,7 +2858,8 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
     decoration.objectFit = objectFitOf(cssComputedValue(style, PrCssProperty_ObjectFit));
     CssValueRun objectPosition = cssComputedValue(style, PrCssProperty_ObjectPosition);
     if (objectPosition.count != 0)
-        positionOf(r, objectPosition, &decoration.objectPositionX, &decoration.objectPositionY);
+        positionOf(r, objectPosition, prLayoutLengthPercent(50), &decoration.objectPositionX,
+            &decoration.objectPositionY);
     // An outline of style auto is drawn solid. An outline of style none has no width (css-ui-4/#outline-style).
     CssValueRun outlineStyle = cssComputedValue(style, PrCssProperty_OutlineStyle);
     if (cssValueRunFirstKeyword(outlineStyle) == PrCssKeyword_Auto)
@@ -2894,7 +2910,7 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
         CssValueRun inset = cssComputedValue(style, PrCssProperty_TextDecorationInset);
         for (uint32_t end = 0, at = 0; end < 2 && inset.count != 0; ++end) {
             CssValueRun value = cssValueSubtree(inset, at);
-            PrLayoutLength length = lengthOf(r, value);
+            PrLayoutLength length = fixedLengthOf(r, value, prLayoutLengthPx(0));
             if (cssValueRunFirstKeyword(value) == PrCssKeyword_Auto)
                 length = prLayoutLengthPx(float(cssTextDecorationInsetAuto(cssStyleFontSize(style))));
             decoration.textDecorationInset[end] = length;
@@ -2950,10 +2966,11 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
     // A perspective below 1px renders as 1px (css-transforms-2/#perspective-property). Its origin matters only with it,
     // and a hidden back face only on a box that a transform can turn.
     if (perspectives) {
-        effect.perspective = prF32Max(float(pxOf(perspective)), 1);
+        effect.perspective = prF32Max(float(perspectivePx), 1);
         CssValueRun perspectiveOrigin = cssComputedValue(style, PrCssProperty_PerspectiveOrigin);
         if (perspectiveOrigin.count != 0)
-            positionOf(r, perspectiveOrigin, &effect.perspectiveOriginX, &effect.perspectiveOriginY);
+            positionOf(r, perspectiveOrigin, prLayoutLengthPercent(50), &effect.perspectiveOriginX,
+                &effect.perspectiveOriginY);
     }
     if (anyTransform || layer)
         effect.backfaceHidden = cssComputedFirstKeyword(style, PrCssProperty_BackfaceVisibility) == PrCssKeyword_Hidden;

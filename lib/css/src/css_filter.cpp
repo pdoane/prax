@@ -63,17 +63,22 @@ void cssFilterFunctions(CssValueRun run, const CssColorContext& colors, RawArray
                 break;
             }
             case PrCssKeyword_DropShadow: {
-                // The color may come before or after two or three lengths: the offsets, then the deviation.
+                // The color may come before or after two or three lengths: the offsets, then the deviation. A length
+                // that does not resolve is zero, and keeps its place.
                 f.kind = PrLayoutFilterKind_DropShadow;
                 f.amount = 0;
                 float lengths[3] = {0, 0, 0};
                 uint32_t count = 0;
                 for (uint32_t k = first; k < end; k += run.values[k].next) {
+                    PrCssValueKind kind = run.values[k].kind;
+                    bool length = kind == PrCssValueKind_Dimension || kind == PrCssValueKind_Math ||
+                        kind == PrCssValueKind_Number || kind == PrCssValueKind_Integer;
                     double px = 0;
                     PrColor color{};
-                    if (cssResolveLength(run, k, 0, &px)) {
-                        if (count < 3)
-                            lengths[count++] = float(px);
+                    if (length) {
+                        if (count < 3 && cssResolveLength(run, k, 0, &px))
+                            lengths[count] = float(px);
+                        ++count;
                     } else if (cssResolveColor(run, k, colors, &color)) {
                         f.color = prColor16FromColor(color);
                     }

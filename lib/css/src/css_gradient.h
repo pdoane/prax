@@ -17,7 +17,7 @@ namespace pr_impl {
 // How a conversion makes the lengths of a computed value into layout lengths. A calculation of a length and a
 // percentage is a compound, which a client of a layout tree interns there (prLayoutLengthIntern).
 struct CssLayoutLengths {
-    // Returns the layout length of `run`, a computed <length-percentage>.
+    // Returns the layout length of `run`, a computed <length-percentage>, or auto if the client cannot hold it.
     PrLayoutLength (*PR_NONNULL length)(void* PR_NULLABLE context, CssValueRun run);
 
     // Returns the layout length of one axis of a computed <position>, `run`, from the value at `index`. If that value
