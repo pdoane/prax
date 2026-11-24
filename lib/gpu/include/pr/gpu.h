@@ -82,6 +82,10 @@ enum {
     // Draws and dispatches read their arguments from a buffer (prGpuPassDrawIndirect and the others). Without it, a
     // renderer gives the arguments in the call.
     PrGpuFeatureFlag_Indirect = 1u << 9,
+
+    // A sampler addresses past a texture's edge as transparent black (PrGpuAddress_Border). Without it, a renderer
+    // keeps its reads within a texture, or reads texels in a shader where a read can cross the edge.
+    PrGpuFeatureFlag_BorderAddress = 1u << 10,
 };
 typedef uint32_t PrGpuFeatureFlags;
 
@@ -822,7 +826,7 @@ enum {
     PrGpuAddress_Clamp,
     PrGpuAddress_Repeat,
     PrGpuAddress_Mirror,
-    PrGpuAddress_Border,    // transparent black
+    PrGpuAddress_Border,    // transparent black, on a device with PrGpuFeatureFlag_BorderAddress
 };
 typedef uint8_t PrGpuAddress;
 

@@ -1556,7 +1556,7 @@ void gpuMetalDeviceOpen(GpuMetalDevice* d, id<MTLDevice> device, GpuMetalDeviceF
     // ETC2 and EAC, from its second family the LDR profile of ASTC, and from its sixth the HDR profile. A GPU of the
     // Mac's own families samples BC alone, and the device says whether an Apple GPU does. Every family places the
     // channels that a texture is sampled with.
-    d->info.features = PrGpuFeatureFlag_Timestamps | PrGpuFeatureFlag_TextureSwizzle |
+    d->info.features = PrGpuFeatureFlag_Timestamps | PrGpuFeatureFlag_TextureSwizzle | PrGpuFeatureFlag_BorderAddress |
         (bindless ? PrGpuFeatureFlag_Bindless : 0) |
         (device.supportsBCTextureCompression ? PrGpuFeatureFlag_TextureCompressionBc : 0) |
         ([device supportsFamily:MTLGPUFamilyApple1] ? PrGpuFeatureFlag_TextureCompressionEtc2 : 0) |

@@ -3575,7 +3575,7 @@ PrGpuDevice* prGpuD3d12Create(const PrGpuD3d12Options* PR_NULLABLE options) {
     d->nativeKinds = 1u << PrGpuNativeKind_D3d12;
     // A shader resource view places the channels that it is sampled with.
     d->info.features = PrGpuFeatureFlag_TextureCompressionBc | PrGpuFeatureFlag_Bindless | PrGpuFeatureFlag_Indirect |
-        PrGpuFeatureFlag_TextureSwizzle;
+        PrGpuFeatureFlag_TextureSwizzle | PrGpuFeatureFlag_BorderAddress;
     d->info.maxTextureSize = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
     d->info.maxViews = 1;
     // Feature level 11_0 has 4 samples in every format that it renders to, and 8 in all but the widest.
