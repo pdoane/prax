@@ -2671,6 +2671,16 @@ void replaceWindow(PrHtmlPage* page) {
         }
     }
     page->window = window;
+    // The pages of the closed window's frames live on until this page is destroyed (discardPage), past the window that
+    // their own windows name as their parent, which may be freed here. Each revokes what it holds under that window's
+    // origin now, and has no parent from here on.
+    for (uint32_t i = 0; i < page->children.count; ++i) {
+        PrHtmlWindow* frame = page->children.data[i]->window;
+        if (frame->parent != closed)
+            continue;
+        htmlWindowRevokeObjectUrls(frame);
+        frame->parent = nullptr;
+    }
     htmlImagesDrop(closed);
     domEventTargetRelease(closed);
 }
