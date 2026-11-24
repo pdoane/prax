@@ -355,10 +355,32 @@ bool gpuSharedSwapChainPresentCapture(GpuSharedSwapChain* swapChain, PrGpuComman
     return true;
 }
 
+void gpuSharedLibraryInit(GpuSharedLibrary* library, PrGpuDevice* device, PrGpuShaderEntry* entries,
+        uint32_t entryCount, PrGpuShaderSlot* PR_NULLABLE slots, uint32_t slotCount) {
+    library->device = device;
+    library->entryCount = entryCount;
+    library->entries = entries;
+    library->slotCount = slotCount;
+    library->slots = slots;
+}
+
+void gpuSharedLibraryReset(GpuSharedLibrary* library) {
+    prMemoryFree(library->entries);
+    prMemoryFree(library->slots);
+    library->entries = nullptr;
+    library->slots = nullptr;
+}
+
 const PrGpuShaderEntry* gpuSharedLibraryEntries(const PrGpuShaderLibrary* library, uint32_t* count) {
     const GpuSharedLibrary* shared = static_cast<const GpuSharedLibrary*>(library);
     *count = shared->entryCount;
     return shared->entries;
+}
+
+const PrGpuShaderSlot* PR_NULLABLE gpuSharedLibrarySlots(const PrGpuShaderLibrary* library, uint32_t* count) {
+    const GpuSharedLibrary* shared = static_cast<const GpuSharedLibrary*>(library);
+    *count = shared->slotCount;
+    return shared->slots;
 }
 
 void gpuSharedGenerateMipmaps(PrGpuCommands* commands, PrGpuTexture texture, PrGpuAccessFlags before) {

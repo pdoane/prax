@@ -43,7 +43,7 @@ bool clip(PrIVec2 origin, PrUVec2 size, PrUVec2 extent, PrUVec2* at, PrUVec2* cl
 
 // The size of a shader library's header and of each of its slots (cmake/shader_library.cmake).
 constexpr uint64_t kLibraryHeaderBytes = 20;
-constexpr uint64_t kLibrarySlotBytes = 16;
+constexpr uint64_t kLibrarySlotBytes = 8;
 
 uint32_t readWord(const uint8_t* bytes, uint64_t at) {
     return prMemReadLeU32(bytes + at);
@@ -52,8 +52,25 @@ uint32_t readWord(const uint8_t* bytes, uint64_t at) {
 // Returns true if `size` bytes begin with the header of a shader library of the version that this file reads.
 bool libraryHeaderIsValid(const uint8_t* bytes, uint64_t size) {
     constexpr uint32_t kMagic = 0x4C535250;
-    constexpr uint32_t kVersion = 3;
+    constexpr uint32_t kVersion = 4;
     return size >= kLibraryHeaderBytes && readWord(bytes, 0) == kMagic && readWord(bytes, 4) == kVersion;
+}
+
+// Returns true if one pipeline of the device may declare every slot that a library's source declares (PrGpuSlotLimits).
+// A pipeline's count of a kind is its highest number of the kind plus one.
+bool slotsFit(const PrGpuDevice* device, const PrGpuShaderLibrary* library) {
+    PrGpuSlotLimits limits = device->infoFn(device).slots;
+    uint32_t counts[PrGpuSlotKind_Count]{};
+    uint32_t count = 0;
+    const PrGpuShaderSlot* slots = library->slotsFn(library, &count);
+    for (uint32_t i = 0; i < count; ++i) {
+        if (slots[i].slot >= counts[slots[i].kind])
+            counts[slots[i].kind] = slots[i].slot + 1;
+    }
+    uint32_t buffers = counts[PrGpuSlotKind_Buffer];
+    uint32_t rwBuffers = counts[PrGpuSlotKind_RwBuffer];
+    return buffers <= limits.buffers && rwBuffers <= limits.rwBuffers && buffers + rwBuffers <= limits.storageBuffers &&
+        counts[PrGpuSlotKind_Texture] <= limits.textures && counts[PrGpuSlotKind_RwTexture] <= limits.rwTextures;
 }
 
 const PrGpuShaderEntry* PR_NULLABLE entryNamed(const PrGpuShaderLibrary* library, PrStringView name) {
@@ -721,10 +738,20 @@ PrStatus prGpuShaderLibraryCreate(PrGpuDevice* device, const void* bytes, uint64
             .codeSize = codeSize,
         };
     }
+    PrGpuShaderSlot* slots = nullptr;
+    if (slotCount != 0) {
+        slots = static_cast<PrGpuShaderSlot*>(prMemoryAlloc(sizeof(PrGpuShaderSlot) * slotCount));
+        if (prGpuShaderLibrarySlots(PrByteView{b, size_t(size)}, slots, slotCount) != slotCount) {
+            prMemoryFree(entries);
+            prMemoryFree(slots);
+            return PrStatus_InvalidData;
+        }
+    }
     PrGpuShaderLibrary* library = nullptr;
-    PrStatus status = device->shaderLibraryCreateFn(device, entries, entryCount, &library);
+    PrStatus status = device->shaderLibraryCreateFn(device, entries, entryCount, slots, slotCount, &library);
     if (status != PrStatus_Ok) {
         prMemoryFree(entries);
+        prMemoryFree(slots);
         return status;
     }
     *out = library;
@@ -749,18 +776,11 @@ uint32_t prGpuShaderLibrarySlots(PrByteView library, PrGpuShaderSlot* PR_NULLABL
         return 0;
     for (uint32_t i = 0; i < slotCount; ++i) {
         uint64_t at = slotsAt + uint64_t(i) * kLibrarySlotBytes;
-        uint64_t nameAt = readWord(b, at);
-        uint64_t nameSize = readWord(b, at + 4);
-        uint32_t kind = readWord(b, at + 8);
-        if (nameAt + nameSize > size || kind >= PrGpuSlotKind_Count)
+        uint32_t kind = readWord(b, at);
+        if (kind >= PrGpuSlotKind_Count)
             return 0;
-        if (i < capacity) {
-            out[i] = PrGpuShaderSlot{
-                .name = {reinterpret_cast<const char*>(b + nameAt), size_t(nameSize)},
-                .kind = PrGpuSlotKind(kind),
-                .slot = readWord(b, at + 12),
-            };
-        }
+        if (i < capacity)
+            out[i] = PrGpuShaderSlot{.kind = PrGpuSlotKind(kind), .slot = readWord(b, at + 4)};
     }
     return slotCount;
 }
@@ -828,6 +848,8 @@ PrStatus prGpuPipelineCreateGraphics(PrGpuDevice* device, const PrGpuGraphicsPip
     PrStatus refused = refusal(device);
     if (refused != PrStatus_Ok)
         return refused;
+    if (!slotsFit(device, desc->library))
+        return PrStatus_Limit;
     return device->graphicsPipelineCreateFn(device, desc, vertex, fragment, out);
 }
 
@@ -842,6 +864,8 @@ PrStatus prGpuPipelineCreateCompute(PrGpuDevice* device, const PrGpuShaderLibrar
     PrStatus refused = refusal(device);
     if (refused != PrStatus_Ok)
         return refused;
+    if (!slotsFit(device, library))
+        return PrStatus_Limit;
     return device->computePipelineCreateFn(device, library, entry, name, out);
 }
 
@@ -934,26 +958,26 @@ void prGpuCommandsSetPipeline(PrGpuCommands* commands, PrGpuPipeline pipeline) {
 }
 
 void prGpuCommandsSetBuffer(PrGpuCommands* commands, uint32_t slot, PrGpuBuffer buffer, uint64_t offset) {
-    PR_ASSERT(slot < prGpuDeviceInfo(prGpuCommandsDevice(commands)).maxBufferSlots);
+    PR_ASSERT(slot < prGpuDeviceInfo(prGpuCommandsDevice(commands)).slots.buffers);
     PR_ASSERT(bindsToSlot(commands, buffer, offset));
     commands->setBufferFn(commands, slot, buffer, offset);
 }
 
 void prGpuCommandsSetRwBuffer(PrGpuCommands* commands, uint32_t slot, PrGpuBuffer buffer, uint64_t offset) {
-    PR_ASSERT(slot < prGpuDeviceInfo(prGpuCommandsDevice(commands)).maxRwBufferSlots);
+    PR_ASSERT(slot < prGpuDeviceInfo(prGpuCommandsDevice(commands)).slots.rwBuffers);
     PR_ASSERT(bindsToSlot(commands, buffer, offset));
     commands->setRwBufferFn(commands, slot, buffer, offset);
 }
 
 void prGpuCommandsSetTexture(PrGpuCommands* commands, uint32_t slot, PrGpuTexture texture, PrGpuSampler sampler) {
-    PR_ASSERT(slot < prGpuDeviceInfo(prGpuCommandsDevice(commands)).maxTextureSlots);
+    PR_ASSERT(slot < prGpuDeviceInfo(prGpuCommandsDevice(commands)).slots.textures);
     PR_ASSERT(texture.id == 0 ||
         (prGpuTextureDesc(prGpuCommandsDevice(commands), texture).usage & PrGpuTextureUsageFlag_Sampled) != 0);
     commands->setTextureFn(commands, slot, texture, sampler);
 }
 
 void prGpuCommandsSetRwTexture(PrGpuCommands* commands, uint32_t slot, PrGpuTexture texture) {
-    PR_ASSERT(slot < prGpuDeviceInfo(prGpuCommandsDevice(commands)).maxRwTextureSlots);
+    PR_ASSERT(slot < prGpuDeviceInfo(prGpuCommandsDevice(commands)).slots.rwTextures);
     PR_ASSERT(texture.id == 0 ||
         (prGpuTextureDesc(prGpuCommandsDevice(commands), texture).usage & PrGpuTextureUsageFlag_Storage) != 0);
     commands->setRwTextureFn(commands, slot, texture);
@@ -1012,6 +1036,21 @@ void prGpuCommandsGenerateMipmaps(PrGpuCommands* commands, PrGpuTexture texture,
 
 void prGpuCommandsOnDone(PrGpuCommands* commands, PrGpuDoneFn done, void* PR_NULLABLE context) {
     commands->onDoneFn(commands, done, context);
+}
+
+void prGpuCommandsBeginSpan(PrGpuCommands* commands) {
+    if (commands->beginSpanFn != nullptr)
+        commands->beginSpanFn(commands);
+}
+
+void prGpuCommandsEndSpan(PrGpuCommands* commands) {
+    if (commands->endSpanFn != nullptr)
+        commands->endSpanFn(commands);
+}
+
+void prGpuCommandsOnSpans(PrGpuCommands* commands, PrGpuSpansFn spans, void* PR_NULLABLE context) {
+    PR_ASSERT(commands->onSpansFn != nullptr);
+    commands->onSpansFn(commands, spans, context);
 }
 
 void prGpuCommandsReadTexture(PrGpuCommands* commands, PrGpuTexture texture, uint32_t access, PrGpuReadFn read,

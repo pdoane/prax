@@ -1,12 +1,15 @@
 // The tests of what only the Vulkan backend has: recording into the application's command buffers and passes,
-// presenting to a window's swap chain, and a clean run under the validation layer. The interface's own tests run on
-// Vulkan as well.
+// presenting to a window's swap chain, each pipeline's push set within the device's push descriptors, and a clean run
+// under the validation layer. The interface's own tests run on Vulkan as well.
 
 #include "pr/array.h"
 #include "pr/gpu_vulkan.h"
 #include "pr/mem.h"
 
+#include "gpu/tests/kTestGpuMovedSlotShaders.h"
 #include "gpu/tests/kTestGpuNativeShaders.h"
+#include "gpu/tests/kTestGpuPassShaders.h"
+#include "gpu/tests/kTestGpuSlotShaders.h"
 #include "tools/harness/harness_gpu.h"
 
 #include "tools/harness/test.h"
@@ -38,16 +41,18 @@ struct Uniforms {
     float color[4];
 };
 
-// A device on the default adapter, with validation, and the test shaders. A test that finds no Vulkan device skips. The
-// device's validation layer reports no error by the end of a test.
+// A device on the default adapter, with validation, and the test shaders. A nonzero `maxPushDescriptors` lowers the
+// device's push descriptors to it. A test that finds no Vulkan device skips. The device's validation layer reports no
+// error by the end of a test.
 struct Fixture {
     PrGpuDevice* device = nullptr;
     PrGpuShaderLibrary* library = nullptr;
 
-    explicit Fixture(bool slotsOnly = false) {
+    explicit Fixture(bool slotsOnly = false, uint32_t maxPushDescriptors = 0) {
         PrGpuVulkanOptions options = prGpuVulkanOptionsDefault();
         options.validation = true;
         options.slotsOnly = slotsOnly;
+        options.maxPushDescriptors = maxPushDescriptors;
         // Without a pool, the device's creation is done when the constructor returns.
         device = prGpuVulkanCreate(&options);
         PrStatus status = prGpuDeviceLostStatus(device);
@@ -231,7 +236,6 @@ TEST_CASE("vulkan's device of slots only refuses an entry point that reaches a r
         return;
     PrGpuDeviceInfo info = prGpuDeviceInfo(f.device);
     CHECK((info.features & PrGpuFeatureFlag_Bindless) == 0);
-    CHECK(info.maxRwBufferSlots >= 4);
     PrGpuPipeline pipeline{};
     CHECK(prGpuPipelineCreateCompute(f.device, f.library, "fill", "fill", &pipeline) == PrStatus_NotSupported);
     CHECK(pipeline.id == 0);
@@ -271,6 +275,82 @@ TEST_CASE("vulkan's device of slots only refuses an entry point that reaches a r
     prGpuPipelineRelease(f.device, upperHalf);
     prGpuBufferRelease(f.device, output);
     prGpuPipelineRelease(f.device, pipeline);
+}
+
+TEST_CASE("vulkan pushes a pipeline's slots alone, within a budget of push descriptors below the slots tier's") {
+    // Eight descriptors hold the uniform buffer and seven slots, where the slots tier's would take 45: 8 storage
+    // buffers, 16 Texture slots of two each and 4 RwTexture slots, beside the uniform buffer.
+    Fixture f(true, 8);
+    if (f.device == nullptr)
+        return;
+    PrGpuSlotLimits slots = prGpuDeviceInfo(f.device).slots;
+    CHECK(slots.buffers == 7);
+    CHECK(slots.rwBuffers == 7);
+    CHECK(slots.storageBuffers == 7);
+    CHECK(slots.textures == 3);
+    CHECK(slots.rwTextures == 7);
+
+    // A Buffer slot and six RwBuffer slots fit. The same source with an eighth storage buffer does not.
+    PrGpuShaderLibrary* sumsLibrary = nullptr;
+    REQUIRE(prGpuShaderLibraryCreate(f.device, kTestGpuSlotShaders, sizeof(kTestGpuSlotShaders), &sumsLibrary) ==
+        PrStatus_Ok);
+    PrGpuPipeline sums{};
+    REQUIRE(prGpuPipelineCreateCompute(f.device, sumsLibrary, "slotSums", "slotSums", &sums) == PrStatus_Ok);
+    PrGpuShaderLibrary* movedLibrary = nullptr;
+    REQUIRE(prGpuShaderLibraryCreate(f.device, kTestGpuMovedSlotShaders, sizeof(kTestGpuMovedSlotShaders),
+        &movedLibrary) == PrStatus_Ok);
+    PrGpuPipeline moved{};
+    CHECK(prGpuPipelineCreateCompute(f.device, movedLibrary, "slotSums", "slotSums", &moved) == PrStatus_Limit);
+    CHECK(moved.id == 0);
+    prGpuShaderLibraryDestroy(movedLibrary);
+    PrGpuBuffer source = f.buffer(64 * 4, PrGpuBufferUsageFlag_Storage);
+    Array<uint32_t> input(64);
+    for (uint32_t i = 0; i < 64; ++i)
+        input[i] = i;
+    prGpuBufferUpload(f.device, source, 0, input.data(), 64 * 4);
+    PrGpuBuffer outputs[6]{};
+    for (PrGpuBuffer& output : outputs)
+        output = f.buffer(64 * 4, PrGpuBufferUsageFlag_Storage);
+    PrGpuCommands* commands = nullptr;
+    REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));
+    prGpuCommandsSetBuffer(commands, 0, source, 0);
+    for (uint32_t k = 0; k < 6; ++k)
+        prGpuCommandsSetRwBuffer(commands, k, outputs[k], 0);
+    // The native test shaders' pipeline declares RwBuffer slot 0 alone, and the push before it holds that slot.
+    PrGpuPipeline fill{};
+    REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "slotFill", "slotFill", &fill) == PrStatus_Ok);
+    Push fillPush{.count = 3, .scale = 11};
+    prGpuCommandsSetPipeline(commands, fill);
+    prGpuCommandsSetPush(commands, &fillPush, sizeof(fillPush));
+    prGpuCommandsDispatch(commands, PrGpuExtent{1, 1, 1});
+    prGpuCommandsBufferBarrier(commands, outputs[0], PrGpuAccessFlag_ComputeWrite, PrGpuAccessFlag_ComputeWrite);
+    uint32_t count[4] = {64, 0, 0, 0};
+    prGpuCommandsSetPipeline(commands, sums);
+    prGpuCommandsSetPush(commands, count, sizeof(count));
+    prGpuCommandsDispatch(commands, PrGpuExtent{1, 1, 1});
+    prGpuDeviceWait(f.device, prGpuCommandsSubmit(commands));
+    for (uint32_t k = 0; k < 6; ++k) {
+        CAPTURE(k);
+        Array<uint32_t> words = f.words(outputs[k], 64);
+        CHECK(words[0] == k);
+        CHECK(words[63] == 63 + k);
+    }
+
+    // The passes' shaders declare ten Texture slots and an RwBuffer slot, which take 22 descriptors with the uniform
+    // buffer.
+    PrGpuShaderLibrary* passes = nullptr;
+    REQUIRE(prGpuShaderLibraryCreate(f.device, kTestGpuPassShaders, sizeof(kTestGpuPassShaders), &passes) ==
+        PrStatus_Ok);
+    PrGpuPipeline refused{};
+    CHECK(prGpuPipelineCreateCompute(f.device, passes, "passArguments", "passArguments", &refused) == PrStatus_Limit);
+    CHECK(refused.id == 0);
+    prGpuShaderLibraryDestroy(passes);
+    for (PrGpuBuffer output : outputs)
+        prGpuBufferRelease(f.device, output);
+    prGpuBufferRelease(f.device, source);
+    prGpuPipelineRelease(f.device, fill);
+    prGpuPipelineRelease(f.device, sums);
+    prGpuShaderLibraryDestroy(sumsLibrary);
 }
 
 TEST_CASE("vulkan draws into the application's pass, and says which of the pass's state its draws changed") {

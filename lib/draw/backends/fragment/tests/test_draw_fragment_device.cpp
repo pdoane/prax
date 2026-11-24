@@ -5229,8 +5229,7 @@ TEST_CASE("an image in a block format that the device samples is drawn from its 
 TEST_CASE("a frame draws more distinct images than one draw can bind, from the page that the cache packs them into") {
     onEachTier([&](PrGpuDevice* gpuDevice) {
         // More distinct images than the slots that a draw binds. Each image is a color of its own, drawn over one cell.
-        const uint32_t slots = prGpuDeviceInfo(gpuDevice).maxTextureSlots;
-        const uint32_t count = (slots != 0 ? slots : 16) * 2 + 3;
+        const uint32_t count = kPrGpuMinTextureSlots * 2 + 3;
         Array<const PrTextureSource*> images;
         for (uint32_t i = 0; i < count; ++i) {
             uint8_t texels[6 * 5 * 4];

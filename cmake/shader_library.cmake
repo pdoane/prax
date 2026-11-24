@@ -2,11 +2,11 @@
 # as `const unsigned char <variable>[]`. pr_slang (build.cmake) runs it in CMake's script mode.
 #
 # A library holds every entry point of the source, each named by its function, with its stage and, for a compute shader,
-# its group size, and every slot that the source declares (pr/gpu.slang's PR_GPU_BUFFER and the others), named by its
-# variable, with its kind and its number, which the reflection of the compiled code gives. It holds code for each
-# target named, for the backend that runs it: a metallib for Metal, a SPIR-V module for Vulkan, DXIL for Direct3D 12,
-# DXBC for Direct3D 11, and WGSL for WebGPU. The source is compiled once per target with PR_GPU_METAL, PR_GPU_VULKAN,
-# PR_GPU_D3D12, PR_GPU_D3D11 or PR_GPU_WEBGPU defined to 1.
+# its group size, and every slot that the source declares (pr/gpu.slang's PR_GPU_BUFFER and the others): its kind and
+# its number, which the reflection of the compiled code gives. A device lays out its pipelines' bindings from them. It
+# holds code for each target named, for the backend that runs it: a metallib for Metal, a SPIR-V module for Vulkan,
+# DXIL for Direct3D 12, DXBC for Direct3D 11, and WGSL for WebGPU. The source is compiled once per target with
+# PR_GPU_METAL, PR_GPU_VULKAN, PR_GPU_D3D12, PR_GPU_D3D11 or PR_GPU_WEBGPU defined to 1.
 #
 # Vulkan has two targets. `spirv` is the baseline, which does not read a pipeline's target. `spirv_local_read` is for
 # devices with dynamic rendering local read, and reads the target as an input attachment. It is compiled with
@@ -17,7 +17,7 @@
 #
 #     header      the magic "PRSL", the version, the numbers of entry points, of targets and of slots
 #     entries     for each entry point: the offset and size of its name, its stage, and its group size (x, y, z)
-#     slots       for each slot: the offset and size of its name, its PrGpuSlotKind, and its number
+#     slots       for each slot, by kind and then by number: its PrGpuSlotKind and its number
 #     targets     for each target: its PrGpuShaderTarget, then for each entry point the offset and size of its code
 #     names, then the code, each blob aligned to 16 bytes
 #
@@ -40,7 +40,7 @@
 cmake_minimum_required(VERSION 3.28)
 
 set(MAGIC 0x4C535250)
-set(VERSION 3)
+set(VERSION 4)
 
 # pr/gpu_backend.h's PrGpuShaderTarget, and the macro that each target defines for the source.
 set(TARGET_metal 1)
@@ -134,9 +134,10 @@ set(SLOT_rw_buffer 1)
 set(SLOT_texture 2)
 set(SLOT_rw_texture 3)
 
-# Sets SLOTS to (name, kind, number) for each slot that a reflection of `target` declares, each "<name>|<kind>|<slot>".
-# Each target numbers the slots in registers of its own (pr/gpu.slang), from which this
-# recovers the slots' numbers. A texture's sampler shares its texture's slot and is not listed.
+# Sets SLOTS to (kind, number) for each slot that a reflection of `target` declares, each "<kind>|<slot>", ordered by
+# kind and then by number. Each target numbers the slots in registers of its own (pr/gpu.slang), from which this
+# recovers the slots' numbers. A texture's sampler shares its texture's slot and is not listed. Fails if two variables
+# take one slot.
 function(slot_records target reflected)
     set(records "")
     string(JSON count ERROR_VARIABLE missing LENGTH "${reflected}" parameters)
@@ -171,33 +172,37 @@ function(slot_records target reflected)
                 if (NOT plain)
                     math(EXPR slot "${declared} - 16")
                     set(slot_kind ${SLOT_rw_texture})
-                elseif (kind STREQUAL "constantBuffer" AND space EQUAL 1 AND at GREATER_EQUAL 4 AND at LESS 12)
+                elseif (kind STREQUAL "constantBuffer" AND space EQUAL 1 AND at GREATER_EQUAL 4 AND at LESS 14)
                     math(EXPR slot "${at} - 4")
                     set(slot_kind ${SLOT_buffer})
-                elseif (kind STREQUAL "constantBuffer" AND space EQUAL 1 AND at GREATER_EQUAL 12)
-                    math(EXPR slot "${at} - 12")
+                elseif (kind STREQUAL "constantBuffer" AND space EQUAL 1 AND at GREATER_EQUAL 14)
+                    math(EXPR slot "${at} - 14")
                     set(slot_kind ${SLOT_rw_buffer})
                 elseif (kind STREQUAL "shaderResource" AND space EQUAL 2)
                     set(slot ${at})
                     set(slot_kind ${SLOT_texture})
                 endif()
             elseif (target MATCHES "^(spirv|spirv_local_read|wgsl)$")
-                # The Vulkan bindings of set 1, which WebGPU's group 1 shares.
-                if (kind STREQUAL "descriptorTableSlot" AND space EQUAL 1 AND at GREATER_EQUAL 2)
-                    if (at LESS 6)
-                        math(EXPR slot "${at} - 2")
+                # The slots' set, Vulkan's set 3 and WebGPU's group 1, where slot n's five bindings start at 2 + 5n: a
+                # Buffer, an RwBuffer, a Texture's image and its sampler, and an RwTexture.
+                set(slot_set 3)
+                if (target STREQUAL "wgsl")
+                    set(slot_set 1)
+                endif()
+                if (kind STREQUAL "descriptorTableSlot" AND space EQUAL slot_set AND at GREATER_EQUAL 2)
+                    math(EXPR place "(${at} - 2) % 5")
+                    math(EXPR number "(${at} - 2) / 5")
+                    if (place EQUAL 0)
+                        set(slot ${number})
                         set(slot_kind ${SLOT_buffer})
-                    elseif (at LESS 10)
-                        math(EXPR slot "${at} - 6")
+                    elseif (place EQUAL 1)
+                        set(slot ${number})
                         set(slot_kind ${SLOT_rw_buffer})
-                    elseif (at LESS 26)
-                        math(EXPR odd "(${at} - 10) % 2")
-                        if (odd EQUAL 0)
-                            math(EXPR slot "(${at} - 10) / 2")
-                            set(slot_kind ${SLOT_texture})
-                        endif()
-                    else()
-                        math(EXPR slot "${at} - 26")
+                    elseif (place EQUAL 2)
+                        set(slot ${number})
+                        set(slot_kind ${SLOT_texture})
+                    elseif (place EQUAL 4)
+                        set(slot ${number})
                         set(slot_kind ${SLOT_rw_texture})
                     endif()
                 endif()
@@ -217,26 +222,30 @@ function(slot_records target reflected)
                 endif()
             elseif (target STREQUAL "dxbc")
                 # Direct3D 11's one space of each kind, which the slots split (pr/gpu.slang).
-                if (kind STREQUAL "shaderResource" AND at LESS 4)
+                if (kind STREQUAL "shaderResource" AND at LESS 16)
                     set(slot ${at})
                     set(slot_kind ${SLOT_buffer})
                 elseif (kind STREQUAL "shaderResource")
-                    math(EXPR slot "${at} - 4")
+                    math(EXPR slot "${at} - 16")
                     set(slot_kind ${SLOT_texture})
-                elseif (kind STREQUAL "unorderedAccess" AND at LESS 4)
-                    set(slot ${at})
-                    set(slot_kind ${SLOT_rw_texture})
-                elseif (kind STREQUAL "unorderedAccess")
-                    math(EXPR slot "${at} - 4")
+                elseif (kind STREQUAL "unorderedAccess" AND at LESS 16)
+                    math(EXPR slot "${at} - 8")
                     set(slot_kind ${SLOT_rw_buffer})
+                elseif (kind STREQUAL "unorderedAccess")
+                    math(EXPR slot "${at} - 16")
+                    set(slot_kind ${SLOT_rw_texture})
                 endif()
             endif()
             if (NOT slot STREQUAL "")
-                list(APPEND records "${name}|${slot_kind}|${slot}")
+                if ("${slot_kind}|${slot}" IN_LIST records)
+                    message(FATAL_ERROR "${SOURCE}: ${name} takes a slot that another variable takes: kind ${slot_kind} \
+(pr/gpu.h's PrGpuSlotKind), number ${slot}")
+                endif()
+                list(APPEND records "${slot_kind}|${slot}")
             endif()
         endforeach()
     endif()
-    list(SORT records)
+    list(SORT records COMPARE NATURAL)
     set(SLOTS ${records} PARENT_SCOPE)
 endfunction()
 
@@ -244,14 +253,14 @@ endfunction()
 function(compile_metal directory)
     set(source "${directory}/library.metal")
     slang(metal "${directory}" "${source}" metal -target metal)
-    # Slang declares every buffer writable. The heaps and the Buffer slots, at buffer indices 4 to 11 (pr/gpu.slang),
+    # Slang declares every buffer writable. The heaps and the Buffer slots, at buffer indices 4 to 13 (pr/gpu.slang),
     # are only read, and a vertex function that writes nothing may not take writable buffers without a warning.
     file(READ "${source}" text)
     string(REGEX REPLACE "uint32_t device\\* (prGpu(Resource|Sampler)Heap_[0-9]+)" "uint32_t const device* \\1"
            text "${text}")
     # Slang copies each parameter into a field of a context, named alike but for its last number, so the field of each
     # Buffer slot is const too.
-    string(REGEX MATCHALL "[A-Za-z_0-9]+ device\\* [A-Za-z_0-9]+ \\[\\[buffer\\(([4-9]|1[01])\\)\\]\\]" read_only
+    string(REGEX MATCHALL "[A-Za-z_0-9]+ device\\* [A-Za-z_0-9]+ \\[\\[buffer\\(([4-9]|1[0-3])\\)\\]\\]" read_only
            "${text}")
     set(read_only_names "")
     foreach (parameter IN LISTS read_only)
@@ -322,11 +331,12 @@ function(compile_metal directory)
 endfunction()
 
 # Compiles a Vulkan target: one SPIR-V module that holds every entry point. It is Vulkan 1.3's SPIR-V, with fine
-# derivatives, which every device that lib/gpu runs on has. Handles index the bindless set at set 2 (pr/gpu.slang),
+# derivatives, which every device that lib/gpu runs on has. A module declares ray queries only if its source traces
+# rays (pr/gpu_ray.slang), which only a device with them runs. Handles index the bindless set at set 2 (pr/gpu.slang),
 # whatever sets the source declares.
 function(compile_spirv target directory)
     slang(${target} "${directory}" "${directory}/library.spv" spirv -target spirv
-          -profile spirv_1_6+spvDerivativeControl -fvk-use-entrypoint-name -bindless-space-index 2)
+          -profile spirv_1_6+spvDerivativeControl+spvRayQueryKHR -fvk-use-entrypoint-name -bindless-space-index 2)
     entry_records("${REFLECTED}")
     slot_records(${target} "${REFLECTED}")
     set(RECORDS ${RECORDS} PARENT_SCOPE)
@@ -594,7 +604,7 @@ endif()
 
 # The library's bytes, as hex: the tables, the names, then the blobs, each placed once however many entry points share
 # it.
-math(EXPR tables_size "20 + 24 * ${entry_count} + 16 * ${slot_count} + (4 + 8 * ${entry_count}) * ${target_count}")
+math(EXPR tables_size "20 + 24 * ${entry_count} + 8 * ${slot_count} + (4 + 8 * ${entry_count}) * ${target_count}")
 set(names "")
 set(entry_hex "")
 foreach (record IN LISTS ENTRIES)
@@ -619,19 +629,12 @@ endforeach()
 set(slot_hex "")
 foreach (record IN LISTS SLOT_RECORDS)
     string(REPLACE "|" ";" fields "${record}")
-    list(GET fields 0 name)
-    list(GET fields 1 kind)
-    list(GET fields 2 slot)
-    string(HEX "${name}" name_hex)
-    string(LENGTH "${names}" names_length)
-    string(LENGTH "${name_hex}" name_length)
-    math(EXPR offset "${tables_size} + ${names_length} / 2")
-    math(EXPR name_length "${name_length} / 2")
-    foreach (value ${offset} ${name_length} ${kind} ${slot})
+    list(GET fields 0 kind)
+    list(GET fields 1 slot)
+    foreach (value ${kind} ${slot})
         word(hex ${value})
         string(APPEND slot_hex "${hex}")
     endforeach()
-    string(APPEND names "${name_hex}")
 endforeach()
 set(blobs "${names}")
 align(blobs)

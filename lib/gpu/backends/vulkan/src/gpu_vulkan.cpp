@@ -13,6 +13,7 @@
 #include "gpu/backends/vulkan/src/vulkan_memory.h"
 #include "gpu/backends/vulkan/src/vulkan_pipeline.h"
 #include "gpu/backends/vulkan/src/vulkan_platform.h"
+#include "gpu/backends/vulkan/src/vulkan_ray.h"
 #include "gpu/backends/vulkan/src/vulkan_resources.h"
 #include "gpu/backends/vulkan/src/vulkan_swap_chain.h"
 
@@ -375,6 +376,8 @@ PrStatus createDevice(VulkanDevice* d) {
             extensions.push(name);
     }
     bool localRead = hasExtension(available, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
+    // A device of slots alone cannot reach a structure, so it has no ray queries.
+    d->rayQuery = !d->options.slotsOnly && vulkanRayQueryAvailable(d, available);
     available.reset();
 
     FeatureChain supported{};
@@ -397,6 +400,11 @@ PrStatus createDevice(VulkanDevice* d) {
     enabled.vulkan12.vulkanMemoryModel = supported.vulkan12.vulkanMemoryModel;
     enabled.vulkan12.vulkanMemoryModelDeviceScope = supported.vulkan12.vulkanMemoryModelDeviceScope;
     enabled.vulkan13.textureCompressionASTC_HDR = supported.vulkan13.textureCompressionASTC_HDR;
+    VulkanRayFeatures ray{};
+    if (d->rayQuery) {
+        enabled.vulkan12.bufferDeviceAddress = VK_TRUE;
+        vulkanRayQueryEnable(&ray, &extensions, &enabled.features);
+    }
 
     float priority = 1;
     VkDeviceQueueCreateInfo queue{};
@@ -445,7 +453,7 @@ bool createSetLayout(VulkanDevice* d, const VkDescriptorSetLayoutBinding* PR_NUL
     return vulkanCheck(d, d->vk.CreateDescriptorSetLayout(d->device, &info, nullptr, out));
 }
 
-// Creates the device's own bindless set, its push descriptor layout, and the pipeline layout over them.
+// Creates the device's own bindless set.
 PrStatus createDescriptors(VulkanDevice* d, uint32_t resources, uint32_t samplers) {
     const VkPhysicalDeviceLimits& limits = d->limits;
     uint32_t resourceLimit = limits.maxPerStageDescriptorSampledImages;
@@ -484,22 +492,8 @@ PrStatus createDescriptors(VulkanDevice* d, uint32_t resources, uint32_t sampler
         {VulkanBinding_Samplers, VK_DESCRIPTOR_TYPE_SAMPLER, samplers, VK_SHADER_STAGE_ALL, nullptr},
         {VulkanBinding_Resources, VK_DESCRIPTOR_TYPE_MUTABLE_EXT, resources, VK_SHADER_STAGE_ALL, nullptr},
     };
-    VkDescriptorSetLayoutBinding pushed[VulkanPushBinding_Count] = {
-        {VulkanPushBinding_Uniforms, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_ALL, nullptr},
-        {VulkanPushBinding_Target, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-    };
-    for (uint32_t i = VulkanPushBinding_Buffers; i < VulkanPushBinding_Textures; ++i)
-        pushed[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_ALL, nullptr};
-    for (uint32_t i = VulkanPushBinding_Textures; i < VulkanPushBinding_RwTextures; i += 2) {
-        pushed[i] = {i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_ALL, nullptr};
-        pushed[i + 1] = {i + 1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_ALL, nullptr};
-    }
-    for (uint32_t i = VulkanPushBinding_RwTextures; i < VulkanPushBinding_Count; ++i)
-        pushed[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_ALL, nullptr};
     if (!createSetLayout(d, bindless, 2, VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT, &flagsInfo,
-            &d->setLayout) || !createSetLayout(d, pushed, VulkanPushBinding_Count,
-                VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, nullptr, &d->pushLayout) ||
-            !createSetLayout(d, nullptr, 0, 0, nullptr, &d->emptyLayout))
+            &d->setLayout))
         return PrStatus_NotSupported;
 
     VkDescriptorPoolSize sizes[2] = {
@@ -528,11 +522,19 @@ PrStatus createDescriptors(VulkanDevice* d, uint32_t resources, uint32_t sampler
     if (!vulkanCheck(d, d->vk.AllocateDescriptorSets(d->device, &allocateInfo, &d->set)))
         return PrStatus_NotSupported;
 
-    VkDescriptorSetLayout layouts[VulkanSet_Count] = {d->emptyLayout, d->pushLayout, d->setLayout};
+    return PrStatus_Ok;
+}
+
+// Creates the empty set layout and the layout of the sets before the push set, over the bindless set's layout, which
+// every pipeline's layout begins with (vulkan_pipeline.cpp).
+PrStatus createLayout(VulkanDevice* d) {
+    if (!createSetLayout(d, nullptr, 0, 0, nullptr, &d->emptyLayout))
+        return PrStatus_NotSupported;
+    VkDescriptorSetLayout layouts[VulkanSet_Bindless + 1] = {d->emptyLayout, d->emptyLayout, d->setLayout};
     VkPushConstantRange push{VK_SHADER_STAGE_ALL, 0, kPrGpuMaxPushBytes};
     VkPipelineLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    layoutInfo.setLayoutCount = VulkanSet_Count;
+    layoutInfo.setLayoutCount = VulkanSet_Bindless + 1;
     layoutInfo.pSetLayouts = layouts;
     layoutInfo.pushConstantRangeCount = 1;
     layoutInfo.pPushConstantRanges = &push;
@@ -592,12 +594,11 @@ void destroy(GpuSharedDevice* device) {
         prMutexUnlock(&d->mutex);
         vulkanMemoryReset(d);
         d->vk.DestroySemaphore(d->device, d->timeline, nullptr);
+        d->vk.DestroyPipelineLayout(d->device, d->layout, nullptr);
+        d->vk.DestroyDescriptorSetLayout(d->device, d->emptyLayout, nullptr);
         if (d->ownsDescriptors) {
-            d->vk.DestroyPipelineLayout(d->device, d->layout, nullptr);
             d->vk.DestroyDescriptorPool(d->device, d->descriptorPool, nullptr);
             d->vk.DestroyDescriptorSetLayout(d->device, d->setLayout, nullptr);
-            d->vk.DestroyDescriptorSetLayout(d->device, d->pushLayout, nullptr);
-            d->vk.DestroyDescriptorSetLayout(d->device, d->emptyLayout, nullptr);
         }
         if (d->ownsDevice)
             d->vk.DestroyDevice(d->device, nullptr);
@@ -644,9 +645,17 @@ PrStatus initialize(GpuSharedDevice* device) {
     else if (status == PrStatus_Ok)
         status = pickAdapter(d, o.adapter);
     if (status == PrStatus_Ok) {
-        VkPhysicalDeviceProperties properties;
-        d->vk.GetPhysicalDeviceProperties(d->physical, &properties);
+        VkPhysicalDevicePushDescriptorPropertiesKHR push{};
+        push.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR;
+        VkPhysicalDeviceProperties2 properties2{};
+        properties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        properties2.pNext = &push;
+        d->vk.GetPhysicalDeviceProperties2(d->physical, &properties2);
+        const VkPhysicalDeviceProperties& properties = properties2.properties;
         d->limits = properties.limits;
+        d->maxPushDescriptors = push.maxPushDescriptors;
+        if (o.maxPushDescriptors != 0 && o.maxPushDescriptors < d->maxPushDescriptors)
+            d->maxPushDescriptors = o.maxPushDescriptors;
         d->vk.GetPhysicalDeviceMemoryProperties(d->physical, &d->memoryProperties);
         prMemCopy(d->adapter, properties.deviceName, sizeof(d->adapter));
         d->adapter[sizeof(d->adapter) - 1] = '\0';
@@ -663,7 +672,7 @@ PrStatus initialize(GpuSharedDevice* device) {
     if (status == PrStatus_Ok && o.descriptors != nullptr) {
         const PrGpuVulkanDescriptors& given = *o.descriptors;
         d->set = reinterpret_cast<VkDescriptorSet>(given.set);
-        d->layout = reinterpret_cast<VkPipelineLayout>(given.pipelineLayout);
+        d->setLayout = reinterpret_cast<VkDescriptorSetLayout>(given.setLayout);
         d->firstResource = given.firstResource;
         d->resourceCount = given.resourceCount;
         d->firstSampler = given.firstSampler;
@@ -672,6 +681,8 @@ PrStatus initialize(GpuSharedDevice* device) {
         // The set's first slot of each array is never a handle.
         status = createDescriptors(d, limits.resources + 1, limits.samplers + 1);
     }
+    if (status == PrStatus_Ok)
+        status = createLayout(d);
     if (status == PrStatus_Ok)
         status = createTimelines(d);
     if (status != PrStatus_Ok)
@@ -690,16 +701,30 @@ PrStatus initialize(GpuSharedDevice* device) {
     while (d->adapter[d->info.adapter.size] != '\0')
         ++d->info.adapter.size;
     if (d->limits.timestampComputeAndGraphics)
-        d->info.features |= PrGpuFeatureFlag_Timestamps;
+        d->info.features |= PrGpuFeatureFlag_Timestamps | PrGpuFeatureFlag_SpanTimestamps;
     d->bindless = !o.slotsOnly;
     d->info.features |=
         (d->bindless ? PrGpuFeatureFlag_Bindless : 0) | PrGpuFeatureFlag_Indirect | PrGpuFeatureFlag_BorderAddress |
         (d->localRead ? PrGpuFeatureFlag_TargetReads : 0);
     d->info.maxTextureSize = d->limits.maxImageDimension2D;
+    vulkanRayQueryInstall(d);
     // Vulkan's flags for sample counts are the counts themselves. A float color format has the counts of the color
     // limit, and a depth format those of the depth limit.
     d->info.sampleCounts = 1 | (d->limits.framebufferColorSampleCounts & d->limits.framebufferDepthSampleCounts &
         (VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT | VK_SAMPLE_COUNT_8_BIT | VK_SAMPLE_COUNT_16_BIT));
+    // A pipeline's slots are push descriptors, beside its uniform buffer, and a Texture slot is two of them. So a kind
+    // alone has what both the stage and the push set allow, and the kinds together have the push set's descriptors
+    // (vulkan_pipeline.cpp).
+    uint32_t pushed = d->maxPushDescriptors - 1;
+    uint32_t storage = min(d->limits.maxPerStageDescriptorStorageBuffers, pushed);
+    d->info.slots = PrGpuSlotLimits{
+        .buffers = storage,
+        .rwBuffers = storage,
+        .storageBuffers = storage,
+        .textures = min(min(d->limits.maxPerStageDescriptorSampledImages, d->limits.maxPerStageDescriptorSamplers),
+            pushed / 2),
+        .rwTextures = min(d->limits.maxPerStageDescriptorStorageImages, pushed),
+    };
     d->info.storageOffsetAlignment = uint32_t(d->limits.minStorageBufferOffsetAlignment);
     if (d->info.storageOffsetAlignment < 16)
         d->info.storageOffsetAlignment = 16;
@@ -755,10 +780,6 @@ PrGpuDevice* prGpuVulkanCreate(const PrGpuVulkanOptions* PR_NULLABLE options) {
     vulkanSwapChainFunctions(d);
     d->info.backend = "Vulkan";
     d->nativeKinds = 1u << PrGpuNativeKind_Vulkan;
-    d->info.maxBufferSlots = kVulkanBufferSlots;
-    d->info.maxRwBufferSlots = kVulkanRwBufferSlots;
-    d->info.maxTextureSlots = kVulkanTextureSlots;
-    d->info.maxRwTextureSlots = kVulkanRwTextureSlots;
     gpuSharedDeviceStart(d, d->options.pool, d->options.ready, d->options.readyContext);
     return d;
 }

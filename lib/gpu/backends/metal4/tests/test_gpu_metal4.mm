@@ -187,7 +187,6 @@ TEST_CASE("metal4's device of slots only refuses an entry point that reaches a r
         return;
     PrGpuDeviceInfo info = prGpuDeviceInfo(f.device);
     CHECK((info.features & PrGpuFeatureFlag_Bindless) == 0);
-    CHECK(info.maxRwBufferSlots >= 4);
     PrGpuPipeline pipeline{};
     CHECK(prGpuPipelineCreateCompute(f.device, f.library, "fill", "fill", &pipeline) == PrStatus_NotSupported);
     CHECK(pipeline.id == 0);

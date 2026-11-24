@@ -99,3 +99,18 @@ PrLayoutNode prKitTexture(PrKit* kit, PrLayoutNode parent, PrKitTexture texture,
     prKitPlace(kit, node, style.place);
     return node;
 }
+
+PrLayoutNode prKitEmbed(PrKit* kit, PrLayoutNode parent, PrKitEmbed embed, PrKitPlace place) {
+    PR_ASSERT(embed.embed != 0);
+    PrLayoutTree* tree = kit->tree;
+    ImageFill fill{.fit = PrKitImageFit_Fill};
+    PrLayoutNode node = prLayoutTreeFrameReplaced(tree, parent, kitKey(*kit, parent, embed.key),
+        kitStyle(*kit, KitBlock{}, KitFixed{}, fill));
+    prLayoutTreeFrameSetNaturalSize(tree, node, prLayoutNaturalSizeNone());
+    PrLayoutContent content{};
+    content.kind = PrLayoutContentKind_Embed;
+    content.embed = embed.embed;
+    prLayoutTreeFrameSetContent(tree, node, &content);
+    prKitPlace(kit, node, place);
+    return node;
+}

@@ -1,8 +1,11 @@
 // The Vulkan backend's shader libraries and pipelines.
 //
 // A library is one SPIR-V module that holds every entry point, each named by its function. Pipelines are created with
-// the device's pipeline layout, dynamic rendering, and dynamic viewport, scissor, blend constants and stencil
-// reference. Vertex data is read by shaders, so pipelines have no vertex input.
+// dynamic rendering, and dynamic viewport, scissor, blend constants and stencil reference.
+//
+// Each pipeline has a layout of its own. Its sets before the push set are the device's, and its push set holds the
+// uniform buffer, the target if the pipeline reads it, and the slots that its library declares, as pr/gpu.slang places
+// them. A pipeline whose push set holds more descriptors than the device pushes is refused with Limit.
 //
 // A device without bindless refuses a pipeline whose entry point reaches a resource by handle. The module says which
 // do: an entry point of SPIR-V 1.4 or later lists every global variable that it reaches, and the variables of the
@@ -164,16 +167,80 @@ VkStencilOpState stencilOf(const PrGpuStencilFace& face, uint8_t readMask, uint8
     return state;
 }
 
+// Makes the layout of a pipeline of `library`: its push set, from the slots that the library declares and the target if
+// the pipeline reads it, after the device's sets. Copies the library's slots into the pipeline, which outlives it.
+// Returns Limit if the push set holds more descriptors than the device pushes.
+PrStatus layoutCreate(VulkanDevice* d, const PrGpuShaderLibrary* library, bool readsTarget, VulkanPipeline* out) {
+    uint32_t slotCount = 0;
+    const PrGpuShaderSlot* slots = library->slotsFn(library, &slotCount);
+    RawArray<VkDescriptorSetLayoutBinding> bindings{};
+    bindings.push({VulkanPushBinding_Uniforms, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_ALL, nullptr});
+    if (readsTarget) {
+        bindings.push({VulkanPushBinding_Target, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
+    }
+    for (uint32_t i = 0; i < slotCount; ++i) {
+        uint32_t binding = VulkanPushBinding_Slots + kVulkanSlotBindings * slots[i].slot;
+        switch (slots[i].kind) {
+            case PrGpuSlotKind_Buffer:
+                bindings.push({binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_ALL, nullptr});
+                break;
+            case PrGpuSlotKind_RwBuffer:
+                bindings.push({binding + 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_ALL, nullptr});
+                break;
+            case PrGpuSlotKind_Texture:
+                bindings.push({binding + 2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_ALL, nullptr});
+                bindings.push({binding + 3, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_ALL, nullptr});
+                break;
+            default:
+                bindings.push({binding + 4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_ALL, nullptr});
+                break;
+        }
+    }
+    if (bindings.count > d->maxPushDescriptors) {
+        bindings.reset();
+        return PrStatus_Limit;
+    }
+    VkDescriptorSetLayoutCreateInfo setInfo{};
+    setInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    setInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+    setInfo.bindingCount = bindings.count;
+    setInfo.pBindings = bindings.data;
+    VkResult result = d->vk.CreateDescriptorSetLayout(d->device, &setInfo, nullptr, &out->pushLayout);
+    bindings.reset();
+    if (!vulkanCheck(d, result))
+        return result == VK_ERROR_DEVICE_LOST ? PrStatus_Lost : PrStatus_NotSupported;
+    VkDescriptorSetLayout layouts[VulkanSet_Count] = {d->emptyLayout, d->emptyLayout, d->setLayout, out->pushLayout};
+    VkPushConstantRange push{VK_SHADER_STAGE_ALL, 0, kPrGpuMaxPushBytes};
+    VkPipelineLayoutCreateInfo layoutInfo{};
+    layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layoutInfo.setLayoutCount = VulkanSet_Count;
+    layoutInfo.pSetLayouts = layouts;
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges = &push;
+    result = d->vk.CreatePipelineLayout(d->device, &layoutInfo, nullptr, &out->layout);
+    if (!vulkanCheck(d, result)) {
+        d->vk.DestroyDescriptorSetLayout(d->device, out->pushLayout, nullptr);
+        out->pushLayout = VK_NULL_HANDLE;
+        return result == VK_ERROR_DEVICE_LOST ? PrStatus_Lost : PrStatus_NotSupported;
+    }
+    out->readsTarget = readsTarget;
+    out->slotCount = slotCount;
+    if (slotCount != 0) {
+        out->slots = static_cast<PrGpuShaderSlot*>(prMemoryAlloc(sizeof(PrGpuShaderSlot) * slotCount));
+        prMemCopy(out->slots, slots, sizeof(PrGpuShaderSlot) * slotCount);
+    }
+    return PrStatus_Ok;
+}
+
 // Stores a created pipeline under a new id. Returns Limit, and destroys the pipeline, if no id is left.
-PrStatus pipelineAdd(VulkanDevice* d, VkPipeline pipeline, VkPipelineBindPoint bindPoint, PrGpuExtent groupSize,
-        bool readsTarget, PrGpuPipeline* out) {
+PrStatus pipelineAdd(VulkanDevice* d, VulkanPipeline pipeline, PrGpuPipeline* out) {
     prMutexLock(&d->mutex);
     const uint32_t id = d->pipelines.take();
     if (id != 0)
-        d->pipelines[id] = VulkanPipeline{pipeline, bindPoint, groupSize, readsTarget};
+        d->pipelines[id] = pipeline;
     prMutexUnlock(&d->mutex);
     if (id == 0) {
-        d->vk.DestroyPipeline(d->device, pipeline, nullptr);
+        vulkanPipelineDestroy(d, &pipeline);
         return PrStatus_Limit;
     }
     *out = PrGpuPipeline{id};
@@ -239,7 +306,7 @@ void spirvReadsHandles(const uint32_t* words, size_t count, const PrGpuShaderEnt
 
 // Every entry point shares the one module, which the library's bytes hold.
 PrStatus shaderLibraryCreate(PrGpuDevice* device, PrGpuShaderEntry* entries, uint32_t entryCount,
-        PrGpuShaderLibrary* PR_NULLABLE* PR_NONNULL out) {
+        PrGpuShaderSlot* PR_NULLABLE slots, uint32_t slotCount, PrGpuShaderLibrary* PR_NULLABLE* PR_NONNULL out) {
     VulkanDevice* d = vulkanDevice(device);
     if (entryCount == 0 || entries[0].codeSize % 4 != 0)
         return PrStatus_InvalidData;
@@ -258,9 +325,7 @@ PrStatus shaderLibraryCreate(PrGpuDevice* device, PrGpuShaderEntry* entries, uin
     }
     VulkanLibrary* library = allocZeroed<VulkanLibrary>();
     static_cast<PrGpuShaderLibrary&>(*library) = kLibraryFunctions;
-    library->device = device;
-    library->entryCount = entryCount;
-    library->entries = entries;
+    gpuSharedLibraryInit(library, device, entries, entryCount, slots, slotCount);
     library->module = module;
     library->readsHandles = static_cast<bool*>(prMemoryAlloc(entryCount * sizeof(bool)));
     prMemFill(library->readsHandles, 0, entryCount * sizeof(bool));
@@ -276,7 +341,7 @@ void shaderLibraryDestroy(PrGpuShaderLibrary* library) {
     VulkanLibrary* l = static_cast<VulkanLibrary*>(library);
     d->vk.DestroyShaderModule(d->device, l->module, nullptr);
     prMemoryFree(l->readsHandles);
-    prMemoryFree(l->entries);
+    gpuSharedLibraryReset(l);
     prMemoryFree(l);
 }
 
@@ -310,6 +375,11 @@ PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipeline
         stage.pName = names[stageCount];
         ++stageCount;
     }
+
+    VulkanPipeline made{.bindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS};
+    PrStatus status = layoutCreate(d, desc->library, desc->readsTarget, &made);
+    if (status != PrStatus_Ok)
+        return status;
 
     VkFormat colorFormats[kPrGpuMaxColorAttachments];
     VkPipelineColorBlendAttachmentState blends[kPrGpuMaxColorAttachments] = {};
@@ -424,13 +494,14 @@ PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipeline
     info.pDepthStencilState = &depthStencil;
     info.pColorBlendState = &colorBlend;
     info.pDynamicState = &dynamic;
-    info.layout = d->layout;
-    VkPipeline pipeline = VK_NULL_HANDLE;
-    VkResult result = d->vk.CreateGraphicsPipelines(d->device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
-    if (!vulkanCheck(d, result))
+    info.layout = made.layout;
+    VkResult result = d->vk.CreateGraphicsPipelines(d->device, VK_NULL_HANDLE, 1, &info, nullptr, &made.pipeline);
+    if (!vulkanCheck(d, result)) {
+        vulkanPipelineDestroy(d, &made);
         return result == VK_ERROR_DEVICE_LOST ? PrStatus_Lost : PrStatus_NotSupported;
-    vulkanName(d, VK_OBJECT_TYPE_PIPELINE, uint64_t(pipeline), desc->name);
-    return pipelineAdd(d, pipeline, VK_PIPELINE_BIND_POINT_GRAPHICS, PrGpuExtent{0, 0, 0}, desc->readsTarget, out);
+    }
+    vulkanName(d, VK_OBJECT_TYPE_PIPELINE, uint64_t(made.pipeline), desc->name);
+    return pipelineAdd(d, made, out);
 }
 
 PrStatus computePipelineCreate(PrGpuDevice* device, const PrGpuShaderLibrary* library, const PrGpuShaderEntry* compute,
@@ -438,6 +509,10 @@ PrStatus computePipelineCreate(PrGpuDevice* device, const PrGpuShaderLibrary* li
     VulkanDevice* d = vulkanDevice(device);
     if (!runsEntry(d, libraryOf(library), compute))
         return PrStatus_NotSupported;
+    VulkanPipeline made{.bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE, .groupSize = compute->groupSize};
+    PrStatus status = layoutCreate(d, library, false, &made);
+    if (status != PrStatus_Ok)
+        return status;
     char entry[kEntryNameMaxBytes];
     entryName(compute, entry);
     VkComputePipelineCreateInfo info{};
@@ -446,13 +521,14 @@ PrStatus computePipelineCreate(PrGpuDevice* device, const PrGpuShaderLibrary* li
     info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     info.stage.module = libraryOf(library)->module;
     info.stage.pName = entry;
-    info.layout = d->layout;
-    VkPipeline pipeline = VK_NULL_HANDLE;
-    VkResult result = d->vk.CreateComputePipelines(d->device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
-    if (!vulkanCheck(d, result))
+    info.layout = made.layout;
+    VkResult result = d->vk.CreateComputePipelines(d->device, VK_NULL_HANDLE, 1, &info, nullptr, &made.pipeline);
+    if (!vulkanCheck(d, result)) {
+        vulkanPipelineDestroy(d, &made);
         return result == VK_ERROR_DEVICE_LOST ? PrStatus_Lost : PrStatus_NotSupported;
-    vulkanName(d, VK_OBJECT_TYPE_PIPELINE, uint64_t(pipeline), name);
-    return pipelineAdd(d, pipeline, VK_PIPELINE_BIND_POINT_COMPUTE, compute->groupSize, false, out);
+    }
+    vulkanName(d, VK_OBJECT_TYPE_PIPELINE, uint64_t(made.pipeline), name);
+    return pipelineAdd(d, made, out);
 }
 
 void pipelineRetain(PrGpuDevice* device, PrGpuPipeline pipeline) {
@@ -477,9 +553,18 @@ PrGpuExtent pipelineGroupSize(const PrGpuDevice* device, PrGpuPipeline pipeline)
 constexpr PrGpuShaderLibrary kLibraryFunctions = {
     .destroyFn = shaderLibraryDestroy,
     .entriesFn = gpuSharedLibraryEntries,
+    .slotsFn = gpuSharedLibrarySlots,
 };
 
 } // namespace
+
+void vulkanPipelineDestroy(VulkanDevice* d, VulkanPipeline* pipeline) {
+    d->vk.DestroyPipeline(d->device, pipeline->pipeline, nullptr);
+    d->vk.DestroyPipelineLayout(d->device, pipeline->layout, nullptr);
+    d->vk.DestroyDescriptorSetLayout(d->device, pipeline->pushLayout, nullptr);
+    prMemoryFree(pipeline->slots);
+    pipeline->slots = nullptr;
+}
 
 void vulkanPipelineFunctions(VulkanDevice* d) {
     d->shaderLibraryCreateFn = shaderLibraryCreate;

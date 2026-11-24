@@ -6,6 +6,7 @@
 
 #include "pr/base.h"
 #include "pr/gpu.h"
+#include "pr/gpu_ray.h"
 #include "pr/string_view.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -54,9 +55,12 @@ typedef struct PrGpuShaderEntry {
 
 // The functions of a shader library's backend, at the start of its state. `entriesFn` returns the library's entry
 // points, whose names and code are the bytes that the library was created from, and writes how many there are.
+// `slotsFn` returns the slots that the library's source declares, as prGpuShaderLibrarySlots orders them, and writes
+// how many there are.
 struct PrGpuShaderLibrary {
     void (*destroyFn)(PrGpuShaderLibrary* library);
     const PrGpuShaderEntry* PR_NONNULL (*PR_NONNULL entriesFn)(const PrGpuShaderLibrary* library, uint32_t* count);
+    const PrGpuShaderSlot* PR_NULLABLE (*PR_NONNULL slotsFn)(const PrGpuShaderLibrary* library, uint32_t* count);
 };
 
 // The functions of a command buffer's backend, at the start of its state. Each implements the function of pr/gpu.h that
@@ -96,6 +100,14 @@ struct PrGpuCommands {
     void (*globalBarrierFn)(PrGpuCommands* commands, PrGpuAccessFlags before, PrGpuAccessFlags after);
     PrGpuNativeStateFlags (*nativeStateSyncFn)(PrGpuCommands* commands);
     PrGpuPass* PR_NONNULL (*PR_NONNULL passBeginFn)(PrGpuCommands* commands, const PrGpuPassDesc* desc);
+
+    // Null on a device without PrGpuFeatureFlag_RayQuery (pr/gpu_ray.h).
+    void (*PR_NULLABLE buildStructureFn)(PrGpuCommands* commands, const PrGpuStructureBuild* build);
+
+    // Null on a device without PrGpuFeatureFlag_SpanTimestamps.
+    void (*PR_NULLABLE beginSpanFn)(PrGpuCommands* commands);
+    void (*PR_NULLABLE endSpanFn)(PrGpuCommands* commands);
+    void (*PR_NULLABLE onSpansFn)(PrGpuCommands* commands, PrGpuSpansFn spans, void* PR_NULLABLE context);
 };
 
 // The functions of a pass's backend, at the start of its state. Each implements the function of pr/gpu.h that it is
@@ -143,8 +155,9 @@ struct PrGpuSwapChain {
 //
 // `shaderTargetFn` returns the code that the backend runs, `nativeKindsFn` the native objects that the device hands
 // out, bit k for PrGpuNativeKind k, and `inPlaceImportsFn` the images that it imports in place, bit k for
-// PrGpuImportKind k. `shaderLibraryCreateFn` takes the entries whose code pr/gpu.h found for the backend, and the
-// library holds and frees them. The pipeline functions take entries that pr/gpu.h found and checked the stages of.
+// PrGpuImportKind k. `shaderLibraryCreateFn` takes the entries whose code pr/gpu.h found for the backend and the slots
+// that the source declares, and the library holds and frees both. The pipeline functions take entries that pr/gpu.h
+// found and checked the stages of.
 //
 // A backend counts the references of each buffer, texture and pipeline. The release of the last retires the resource as
 // the backend retires what it destroys, so the device frees it once the work submitted before is done.
@@ -200,7 +213,7 @@ struct PrGpuDevice {
     PrStatus (*samplerInternFn)(PrGpuDevice* device, const PrGpuSamplerDesc* desc, PrGpuSampler* out);
 
     PrStatus (*shaderLibraryCreateFn)(PrGpuDevice* device, PrGpuShaderEntry* entries, uint32_t entryCount,
-        PrGpuShaderLibrary* PR_NULLABLE* PR_NONNULL out);
+        PrGpuShaderSlot* PR_NULLABLE slots, uint32_t slotCount, PrGpuShaderLibrary* PR_NULLABLE* PR_NONNULL out);
     PrStatus (*graphicsPipelineCreateFn)(PrGpuDevice* device, const PrGpuGraphicsPipelineDesc* desc,
         const PrGpuShaderEntry* vertex, const PrGpuShaderEntry* PR_NULLABLE fragment, PrGpuPipeline* out);
     PrStatus (*computePipelineCreateFn)(PrGpuDevice* device, const PrGpuShaderLibrary* library,
@@ -213,6 +226,12 @@ struct PrGpuDevice {
         PrGpuCommands* PR_NULLABLE* PR_NONNULL out);
     PrStatus (*swapChainCreateFn)(PrGpuDevice* device, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
         PrGpuSwapChain* PR_NULLABLE* PR_NONNULL out);
+
+    // The acceleration structures of pr/gpu_ray.h, called only on a device with PrGpuFeatureFlag_RayQuery.
+    PrStatus (*PR_NULLABLE structureCreateFn)(PrGpuDevice* device, const PrGpuStructureDesc* desc, PrGpuStructure* out);
+    void (*PR_NULLABLE structureRetainFn)(PrGpuDevice* device, PrGpuStructure structure);
+    void (*PR_NULLABLE structureReleaseFn)(PrGpuDevice* device, PrGpuStructure structure);
+    PrGpuStructureInfo (*PR_NULLABLE structureInfoFn)(const PrGpuDevice* device, PrGpuStructure structure);
 };
 
 #if defined(__cplusplus)

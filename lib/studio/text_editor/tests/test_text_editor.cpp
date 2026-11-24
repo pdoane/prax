@@ -342,7 +342,7 @@ TEST_CASE("text editor: a comparison aligns its sides, tints what changed, and s
     e.run("diff.nextChange");
     CHECK(e.caret().line == 4);
 
-    prTextEditorShow(e.editor, after);
+    prTextEditorShow(e.editor, after, true);
     CHECK(prTextEditorShownDiff(e.editor) == nullptr);
     prTextEditorDiffDestroy(diff);
 }

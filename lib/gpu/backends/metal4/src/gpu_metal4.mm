@@ -26,6 +26,7 @@
 #include "pr/mem.h"
 
 #include "gpu/backends/shared/src/gpu_shared_metal.h"
+#include "gpu/backends/shared/src/gpu_shared_metal_ray.h"
 
 namespace pr_impl {
 
@@ -36,7 +37,8 @@ extern const PrGpuCommands kCommandsFunctions;
 extern const PrGpuPass kPassFunctions;
 extern const PrGpuSwapChain kSwapChainFunctions;
 
-constexpr MTLStages kAllStages = MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit;
+constexpr MTLStages kAllStages = MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit |
+    MTLStageAccelerationStructure;
 
 // What a command buffer held of this backend's own objects.
 enum {
@@ -320,6 +322,74 @@ id<MTL4ComputeCommandEncoder> computeEncoder(Commands* c) {
         [c->compute setArgumentTable:c->table];
     }
     return c->compute;
+}
+
+// Returns the range of a buffer's bytes from `offset`.
+MTL4BufferRange bufferRange(id<MTLBuffer> buffer, uint64_t offset) {
+    return MTL4BufferRangeMake(buffer.gpuAddress + offset, buffer.length - offset);
+}
+
+// Returns Metal 4's descriptor of a build: a bottom level's triangles or a top level's instances, which `instances` and
+// `offset` place in the stream.
+MTL4AccelerationStructureDescriptor* buildDescriptor(const GpuMetalDevice* d, const GpuMetalStructure& s,
+        const PrGpuStructureBuild* build, id<MTLBuffer> PR_NULLABLE instances, uint64_t offset) {
+    if (s.kind == PrGpuStructureKind_Top) {
+        MTL4InstanceAccelerationStructureDescriptor* top = [[MTL4InstanceAccelerationStructureDescriptor new]
+            autorelease];
+        top.instanceDescriptorType = MTLAccelerationStructureInstanceDescriptorTypeIndirect;
+        top.instanceDescriptorBuffer = bufferRange(instances, offset);
+        top.instanceDescriptorStride = sizeof(MTLIndirectAccelerationStructureInstanceDescriptor);
+        top.instanceCount = build->instanceCount;
+        top.usage = gpuMetalStructureUsage(s.flags);
+        return top;
+    }
+    NSMutableArray<MTL4AccelerationStructureTriangleGeometryDescriptor*>* geometries =
+        [NSMutableArray arrayWithCapacity:build->geometryCount];
+    for (uint32_t i = 0; i < build->geometryCount; ++i) {
+        const PrGpuTriangles& t = build->triangles[i];
+        MTL4AccelerationStructureTriangleGeometryDescriptor* g =
+            [[MTL4AccelerationStructureTriangleGeometryDescriptor new] autorelease];
+        g.vertexBuffer = bufferRange(gpuMetalBuffer(d, t.vertices.id), t.vertexOffset);
+        g.vertexFormat = MTLAttributeFormatFloat3;
+        g.vertexStride = t.vertexStride;
+        g.indexBuffer = bufferRange(gpuMetalBuffer(d, t.indices.id), t.indexOffset);
+        g.indexType = MTLIndexTypeUInt32;
+        g.triangleCount = t.triangleCount;
+        g.opaque = t.opaque;
+        [geometries addObject:g];
+    }
+    MTL4PrimitiveAccelerationStructureDescriptor* bottom = [[MTL4PrimitiveAccelerationStructureDescriptor new]
+        autorelease];
+    bottom.geometryDescriptors = geometries;
+    bottom.usage = gpuMetalStructureUsage(s.flags);
+    return bottom;
+}
+
+// Records a build into the encoder of dispatches and copies, which Metal 4 builds structures in too. A top level's
+// instances go into the stream. An update refits the structure in place.
+void commandsBuildStructure(PrGpuCommands* commands, const PrGpuStructureBuild* build) {
+    gpuSharedCheckOutsidePass(commands);
+    GpuMetalDevice* d = gpuMetalDeviceFrom(static_cast<GpuSharedCommands*>(commands)->device);
+    Commands* c = commandsFrom(commands);
+    @autoreleasepool {
+        const GpuMetalStructure& s = d->resources[build->structure.id].structure;
+        id<MTLBuffer> instances = nil;
+        uint64_t offset = 0;
+        if (s.kind == PrGpuStructureKind_Top && !gpuMetalInstancesWrite(d, c, build, &instances, &offset))
+            return;
+        MTL4AccelerationStructureDescriptor* descriptor = buildDescriptor(d, s, build, instances, offset);
+        id<MTLBuffer> scratch = gpuMetalScratch(d, build->update ? s.updateScratch : s.buildScratch);
+        if (scratch == nil)
+            return;
+        id<MTLAccelerationStructure> structure = gpuMetalStructure(d, build->structure.id);
+        id<MTL4ComputeCommandEncoder> e = computeEncoder(c);
+        if (build->update) {
+            [e refitAccelerationStructure:structure descriptor:descriptor destination:nil
+                scratchBuffer:bufferRange(scratch, 0)];
+        } else {
+            [e buildAccelerationStructure:structure descriptor:descriptor scratchBuffer:bufferRange(scratch, 0)];
+        }
+    }
 }
 
 // Unbinds every slot in the command buffer's argument table, which an earlier command buffer may have bound.
@@ -837,6 +907,7 @@ constexpr PrGpuCommands kCommandsFunctions = {
     .globalBarrierFn = commandsGlobalBarrier,
     .nativeStateSyncFn = nativeStateSync,
     .passBeginFn = passBegin,
+    .buildStructureFn = commandsBuildStructure,
 };
 
 constexpr PrGpuPass kPassFunctions = {

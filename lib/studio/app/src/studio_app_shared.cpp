@@ -13,10 +13,15 @@ namespace pr_impl {
 
 namespace {
 
-// Frees what the windows made on the application's device, and the renderer and the display shader.
+// Frees what the windows made on the application's device, the objects that live as long as the device, and the
+// renderer and the display shader.
 void closeRenderer(StudioAppState* app) {
     for (uint32_t i = 0; i < app->windows.count; ++i)
         studioWindowCloseDevice(app->windows.data[i]);
+    // The device's objects go after the views that used them.
+    for (const StudioAppDeviceObject& made : app->deviceObjects.span())
+        made.type->destroy(made.object);
+    app->deviceObjects.clear();
     prDrawDisplayDestroy(app->display);
     prDrawRendererDestroy(app->renderer);
     app->display = nullptr;
@@ -143,18 +148,35 @@ void studioWindowTargetClose(StudioAppState* app, StudioWindowTarget* target) {
     if (app->device != nullptr)
         prGpuTextureRelease(app->device, target->rendered);
     prDrawFrameDestroy(target->frame);
+    prGpuGraphDestroy(target->graph);
     prGpuSwapChainDestroy(target->swapChain);
     target->rendered = PrGpuTexture{};
     target->frame = nullptr;
+    target->graph = nullptr;
     target->swapChain = nullptr;
 }
 
 void studioWindowCloseDevice(StudioWindowState* window) {
+    // A GPU view frees what it made on the device, and renders again on the next device.
+    for (PrStudioWindowGpuView* view : window->gpuViews.span()) {
+        if (view->lost != nullptr && window->studio->device != nullptr)
+            view->lost(view->context, window->studio->device);
+        prGpuTextureRelease(window->studio->device, view->shown.texture);
+        view->shown = PrTexture{};
+        view->invalid = true;
+    }
     studioWindowTargetClose(window->studio, &window->target);
     // A portal's window draws again on the next device, whether or not its root's drawing changed.
     for (uint32_t i = 0; i < window->portals.count; ++i) {
         studioWindowTargetClose(window->studio, &window->portals.data[i]->target);
         window->portals.data[i]->drawn = 0;
+    }
+}
+
+void studioAppDeviceObjectsFrameBegin(StudioAppState* app) {
+    for (const StudioAppDeviceObject& made : app->deviceObjects.span()) {
+        if (made.type->frameBegin != nullptr)
+            made.type->frameBegin(made.object);
     }
 }
 

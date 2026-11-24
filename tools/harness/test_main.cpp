@@ -38,6 +38,8 @@ struct RunEnd {
 
 std::vector<RunEnd> gRunEnds;
 
+std::string gCurrentCase;   // the name of the case that runs, or empty between cases
+
 // Ends the run once a test case takes longer than PR_TEST_CASE_TIMEOUT seconds, after naming the case on standard
 // error, so that a case that hangs is reported as itself rather than as its binary's time running out. A run without
 // the variable, or with 0, gives cases as long as they take, as a run under a debugger needs. The time is the whole
@@ -90,6 +92,7 @@ struct Watchdog : doctest::IReporter {
     }
 
     void test_case_start(const doctest::TestCaseData& in) override {
+        gCurrentCase = in.m_name;
         if (!thread.joinable())
             return;
         {
@@ -103,6 +106,7 @@ struct Watchdog : doctest::IReporter {
     }
 
     void test_case_end(const doctest::CurrentTestCaseStats&) override {
+        gCurrentCase.clear();
         if (!thread.joinable())
             return;
         {
@@ -138,6 +142,10 @@ namespace harness {
 
 void atTestRunEnd(void (*fn)(void* PR_NULLABLE context), void* PR_NULLABLE context) {
     gRunEnds.push_back(RunEnd{fn, context});
+}
+
+const char* currentTestCase() {
+    return gCurrentCase.c_str();
 }
 
 } // namespace harness

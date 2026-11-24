@@ -62,6 +62,10 @@ typedef struct PrLayoutCompositorDesc {
     PrLayoutWantFrameFn PR_NULLABLE wantFrame;  // null for a host that makes frames whether they are wanted or not
     double interval;                            // the milliseconds between frames its thread makes, or zero for none
 
+    // Fills each embed slot for which nothing is committed, as a host draws content of its own there, such as a view
+    // that it renders on the GPU. It is called on the thread that makes the frame. Null leaves such slots empty.
+    PrLayoutEmbedFn PR_NULLABLE embed;
+
     // True if the host fills what lies beneath each list that it presents with the frame's canvas color, as its render
     // pass's clear does, so that the list records no fill for the canvas (PrLayoutScenePlayOptions::canvasFilled).
     bool canvasFilled;

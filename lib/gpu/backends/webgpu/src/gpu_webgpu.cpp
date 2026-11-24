@@ -743,23 +743,22 @@ PrStatus samplerCreate(PrGpuDevice* device, const PrGpuSamplerDesc* desc, PrGpuS
 
 void shaderLibraryDestroy(PrGpuShaderLibrary* library) {
     GpuSharedLibrary* l = static_cast<GpuSharedLibrary*>(library);
-    prMemoryFree(l->entries);
+    gpuSharedLibraryReset(l);
     prMemoryFree(l);
 }
 
 constexpr PrGpuShaderLibrary kLibraryFunctions = {
     .destroyFn = shaderLibraryDestroy,
     .entriesFn = gpuSharedLibraryEntries,
+    .slotsFn = gpuSharedLibrarySlots,
 };
 
 // The page compiles each entry point's WGSL as a pipeline needs it, so the library holds only its entry points.
 PrStatus shaderLibraryCreate(PrGpuDevice* device, PrGpuShaderEntry* entries, uint32_t entryCount,
-        PrGpuShaderLibrary* PR_NULLABLE* PR_NONNULL out) {
+        PrGpuShaderSlot* PR_NULLABLE slots, uint32_t slotCount, PrGpuShaderLibrary* PR_NULLABLE* PR_NONNULL out) {
     GpuSharedLibrary* library = allocZeroed<GpuSharedLibrary>();
     static_cast<PrGpuShaderLibrary&>(*library) = kLibraryFunctions;
-    library->device = device;
-    library->entryCount = entryCount;
-    library->entries = entries;
+    gpuSharedLibraryInit(library, device, entries, entryCount, slots, slotCount);
     *out = library;
     return PrStatus_Ok;
 }
@@ -1535,10 +1534,6 @@ PrGpuDevice* prGpuWebgpuCreate(const PrGpuDeviceOptions* PR_NULLABLE options) {
     d->info.adapter = "WebGPU";
     d->info.features = PrGpuFeatureFlag_Indirect;
     d->info.maxViews = 1;
-    d->info.maxBufferSlots = 4;
-    d->info.maxRwBufferSlots = 4;
-    d->info.maxTextureSlots = 8;
-    d->info.maxRwTextureSlots = 4;
     d->info.sampleCounts = 1 | 4;   // WebGPU has textures of 1 and of 4 samples
     const PrGpuDeviceLimits limits = gpuSharedDeviceLimits(o.limits);
     d->info.limits = limits;
@@ -1561,6 +1556,23 @@ PrGpuDevice* prGpuWebgpuCreate(const PrGpuDeviceOptions* PR_NULLABLE options) {
 
 uint32_t prGpuWebgpuValidationErrors(const PrGpuDevice* device) {
     return webgpuOf(device)->errors;
+}
+
+// A pipeline's slots are the stage's: its storage buffers, Buffer and RwBuffer slots alike, its sampled textures with
+// their samplers, and its storage textures. Each number also takes five of the group's bindings past the uniforms and
+// the target (pr/gpu.slang), which limit every kind too.
+EMSCRIPTEN_KEEPALIVE void prGpuWebgpuSlots(void* device, uint32_t bindings, uint32_t storage, uint32_t textures,
+        uint32_t rwTextures) {
+    WebgpuDevice* d = static_cast<WebgpuDevice*>(device);
+    uint32_t numbers = bindings > 2 ? (bindings - 2) / 5 : 0;
+    storage = min(storage, numbers);
+    d->info.slots = PrGpuSlotLimits{
+        .buffers = storage,
+        .rwBuffers = storage,
+        .storageBuffers = storage,
+        .textures = min(textures, numbers),
+        .rwTextures = min(rwTextures, numbers),
+    };
 }
 
 EMSCRIPTEN_KEEPALIVE void prGpuWebgpuCreated(void* device, uint32_t page, uint32_t maxTextureSize,

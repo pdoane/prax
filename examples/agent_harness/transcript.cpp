@@ -141,7 +141,7 @@ void indexWindow(PrJson* json, PrStringView window, bool head, SessionInfo& info
     eachLine(window, [&](PrStringView line) {
         bool title = prStringContains(line, "\"custom-title\"") || prStringContains(line, "\"ai-title\"");
         bool wanted = title || (head && (prompt.isEmpty() || info.directory.isEmpty()));
-        if (!wanted || !prJsonParse(json, line, nullptr))
+        if (!wanted || !prJsonParse(json, line, 0, nullptr))
             return true;
         PrStringView type = stringOf(json, 0, "type");
         if (type == "custom-title")
@@ -232,7 +232,7 @@ void addAgents(PrJson* json, PrStringView directory, Array<AgentInfo>& agents) {
         meta.append(".meta.json");
         if (PrBlob* blob = prFileOpen(joinPath(directory, meta))) {
             PrByteView bytes = prBlobBytes(blob);
-            if (prJsonParse(json, PrStringView{reinterpret_cast<const char*>(bytes.data), bytes.size}, nullptr)) {
+            if (prJsonParse(json, PrStringView{reinterpret_cast<const char*>(bytes.data), bytes.size}, 0, nullptr)) {
                 agent.agentType = stringOf(json, 0, "agentType");
                 agent.description = stringOf(json, 0, "description");
                 agent.toolUseId = stringOf(json, 0, "toolUseId");
@@ -442,7 +442,7 @@ String Transcript::record(RecordRange range) const {
 
 void Transcript::read(PrStringView text, size_t offset) {
     eachLine(text, [&](PrStringView line) {
-        if (line.size != 0 && prJsonParse(json, line, nullptr))
+        if (line.size != 0 && prJsonParse(json, line, 0, nullptr))
             readRecord(RecordRange{offset + size_t(line.data - text.data), line.size});
         return true;
     });

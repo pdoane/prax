@@ -1,19 +1,22 @@
 // Render graphs: a frame's passes and resources, the dependencies between the passes, their order, and the walk over
-// that order that lends textures and records barriers.
+// that order that lends device textures and buffers and records barriers.
 
 #include "pr/gpu_graph.h"
 
 #include "pr/alloc.h"
 #include "pr/arena.h"
 #include "pr/assert.h"
+#include "pr/atomic.h"
+#include "pr/gpu_ray.h"
 #include "pr/mem.h"
+#include "pr/mutex.h"
 #include "pr/raw_array.h"
 
 namespace pr_impl {
 
 namespace {
 
-// Indices into a graph's passes, resources, uses, edges and lent textures, and into a walk's written ranges.
+// Indices into a graph's passes, resources, uses, edges and lent device resources, and into a walk's written ranges.
 typedef uint32_t PassIndex;
 typedef uint32_t ResourceIndex;
 typedef uint32_t UseIndex;
@@ -24,7 +27,7 @@ typedef uint32_t WrittenIndex;
 // No element, for each of the indices.
 constexpr uint32_t kNone = UINT32_MAX;
 
-// The number of frames that a lent texture may stay unused before the graph destroys it.
+// The number of frames that a lent device texture or buffer may stay unused before the graph destroys it.
 constexpr uint32_t kIdleFrames = 8;
 
 // The alignment of the memory that prGpuGraphAlloc gives out.
@@ -39,22 +42,34 @@ struct Range {
 // The range of a use that covers a whole resource.
 constexpr Range kWholeRange{0, UINT64_MAX};
 
-// A texture or a buffer of the frame.
+// The kinds of a frame's resources.
+enum {
+    ResourceKind_Buffer,
+    ResourceKind_Texture,
+    ResourceKind_Structure,     // an acceleration structure, which only an import adds
+};
+typedef uint8_t ResourceKind;
+
+// A texture, a buffer or an acceleration structure of the frame.
 struct Resource {
     bool isTexture;
-    bool isFrame;               // a texture of the frame, which the graph lends a device texture
+    bool isStructure;
+    bool isFrame;               // a resource of the frame, which the graph lends a device texture or buffer
     bool isLeft;                // a result of the frame, which the graph leaves in `left`
 
-    // The caller's texture or buffer. For a texture of the frame, `texture` is the device texture that it holds, while
-    // the graph records its uses.
+    // The caller's texture or buffer. For a resource of the frame, it is the device texture or buffer that the resource
+    // holds while the graph records its uses, and zero otherwise.
     PrGpuTexture texture;
     PrGpuBuffer buffer;
+    PrGpuStructure structure;
 
     PrGpuAccessFlags accesses;  // the accesses that an imported resource is in when the graph is recorded
     PrGpuAccessFlags left;
 
-    // A texture of the frame: its description, and the bytes of its first level.
-    PrGpuTextureDesc desc;
+    // A resource of the frame: the description of its kind, and its bytes, which are a buffer's size or the bytes of a
+    // texture's first level.
+    PrGpuTextureDesc textureDesc;
+    PrGpuBufferDesc bufferDesc;
     uint64_t bytes;
 
     // The uses of the resource, in the order that their passes were added, linked through Use::nextOfResource.
@@ -99,13 +114,19 @@ struct Edge {
     EdgeIndex nextFrom;
 };
 
-// A device texture that the graph lends to the frame's textures.
+// A device texture or buffer that the graph lends to the frame's resources of its kind.
 struct Lent {
-    PrGpuTextureDesc desc;      // without a name
+    bool isTexture;
+
+    // The description of its kind, without a name, and the device's texture or buffer.
+    PrGpuTextureDesc textureDesc;
+    PrGpuBufferDesc bufferDesc;
     PrGpuTexture texture;
-    bool isHeld;                // a texture of the frame holds it now
-    bool isUsed;                // a texture of this frame has held it
-    PrGpuAccessFlags accesses;  // the accesses that the last texture to hold it left it in
+    PrGpuBuffer buffer;
+
+    bool isHeld;                // a resource of the frame holds it now
+    bool isUsed;                // a resource of this frame has held it
+    PrGpuAccessFlags accesses;  // the accesses that the last resource to hold it left it in
     uint32_t idleFrames;
 };
 
@@ -113,6 +134,28 @@ struct Lent {
 struct Written {
     Range range;
     WrittenIndex next;
+};
+
+struct TimingSink;
+
+// The pass times of one frame, in one allocation: the times, then their names' bytes.
+struct FrameTimes {
+    TimingSink* sink;
+    uint32_t count;             // the passes recorded with spans
+    uint32_t capacity;
+    uint32_t nameBytes;         // the bytes of names written
+    PrGpuGraphPassTime* times;  // by span
+    char* names;
+};
+
+// Where the device's thread leaves the times of each frame whose work is done, for the graph's next prGpuGraphBegin.
+// The graph and each frame in flight hold a reference, so a frame that completes after the graph's destruction is
+// dropped safely.
+struct TimingSink {
+    Atomic<uint32_t> references;
+    PrMutex mutex;
+    FrameTimes* PR_NULLABLE pending;    // under the mutex
+    uint64_t doneFrames;                // under the mutex
 };
 
 // A graph: the frame that is being built, and what outlives a frame.
@@ -133,6 +176,13 @@ struct GpuGraph {
 
     // The frame's memory. The graph keeps its pages from frame to frame.
     Arena frame;
+
+    // The timing of passes: what the frames time, the sink of their times, made when timing is first turned on, and the
+    // latest times taken from it.
+    PrGpuGraphTiming timing;
+    TimingSink* PR_NULLABLE sink;
+    FrameTimes* PR_NULLABLE latest;
+    uint64_t timedFrames;
 };
 
 // What a walk has done to a resource so far.
@@ -140,22 +190,23 @@ struct ResourceState {
     PrGpuAccessFlags accesses;
     WrittenIndex written;       // the ranges that passes have written since the last barrier
     uint32_t remaining;         // the recorded passes that are still to use the resource
-    LentIndex lent;             // the device texture that a texture of the frame holds, or none
-    bool isBegun;               // a pass has used the texture of the frame
+    LentIndex lent;             // the device texture or buffer that a resource of the frame holds, or none
+    bool isBegun;               // a pass has used the resource of the frame
     bool isWritten;             // a pass has written the resource
-    bool isFresh;               // the device texture holds nothing that the frame needs yet
+    bool isFresh;               // the device texture or buffer holds nothing that the frame needs yet
     bool isAbsent;              // the resource has no device texture or buffer, so no pass that uses it is recorded
 };
 
 // A walk over the recorded passes in their order: the accesses that each pass finds its resources in, the barriers that
-// it needs, and the device textures that the frame's textures hold.
+// it needs, and the device textures and buffers that the frame's resources hold.
 struct Walk {
     GpuGraph* graph;
     PrGpuCommands* commands;
     const PassIndex* order;     // the recorded passes. The walk reads the passes after the one that it is at, too.
     uint32_t count;
-    ResourceState* states;      // by resource
-    PrGpuGraphStats stats;      // what the walk recorded
+    ResourceState* states;         // by resource
+    PrGpuGraphStats stats;         // what the walk recorded
+    FrameTimes* PR_NULLABLE times; // the names of the passes that the walk times, or null
 };
 
 // Returns the bytes of the first level of a texture of `desc`.
@@ -169,6 +220,48 @@ bool sameTexture(const PrGpuTextureDesc& a, const PrGpuTextureDesc& b) {
     return a.kind == b.kind && a.format == b.format && a.usage == b.usage && a.levels == b.levels &&
         a.samples == b.samples && a.extent.width == b.extent.width && a.extent.height == b.extent.height &&
         a.extent.depth == b.extent.depth;
+}
+
+// Returns true if two descriptions make buffers that may stand in for each other: their sizes, usages and memories are
+// equal. Their names do not matter.
+bool sameBuffer(const PrGpuBufferDesc& a, const PrGpuBufferDesc& b) {
+    return a.size == b.size && a.usage == b.usage && a.memory == b.memory;
+}
+
+// Returns true if a lent device texture or buffer may stand in for the one that a resource of the frame describes.
+bool fits(const Lent& lent, const Resource& resource) {
+    if (lent.isTexture != resource.isTexture)
+        return false;
+    if (lent.isTexture)
+        return sameTexture(lent.textureDesc, resource.textureDesc);
+    return sameBuffer(lent.bufferDesc, resource.bufferDesc);
+}
+
+// Drops the graph's reference to a lent device texture or buffer.
+void releaseLent(PrGpuDevice* device, const Lent& lent) {
+    if (lent.isTexture)
+        prGpuTextureRelease(device, lent.texture);
+    else
+        prGpuBufferRelease(device, lent.buffer);
+}
+
+// Makes a device texture or buffer for a resource of the frame, in the accesses of PrGpuAccessFlag_ShaderRead. Returns
+// false if the device cannot make it.
+bool makeLent(GpuGraph* g, const Resource& resource, Lent* out) {
+    Lent made{.isTexture = resource.isTexture, .accesses = PrGpuAccessFlag_ShaderRead};
+    if (resource.isTexture) {
+        if (prGpuTextureCreate(g->device, &resource.textureDesc, &made.texture) != PrStatus_Ok)
+            return false;
+        made.textureDesc = resource.textureDesc;
+        made.textureDesc.name = PrStringView{};
+    } else {
+        if (prGpuBufferCreate(g->device, &resource.bufferDesc, &made.buffer) != PrStatus_Ok)
+            return false;
+        made.bufferDesc = resource.bufferDesc;
+        made.bufferDesc.name = PrStringView{};
+    }
+    *out = made;
+    return true;
 }
 
 // Returns true if two ranges share a byte. A range's end saturates, so that the whole range overlaps every other.
@@ -226,10 +319,26 @@ PassIndex passOf(GpuGraph* g, PrGpuGraphPass pass) {
     return index;
 }
 
-// Returns the texture or the buffer that `id` names, or none, which it reports for `pass` unless the id is zero.
-ResourceIndex resourceOf(GpuGraph* g, uint32_t id, bool isTexture, PassIndex pass) {
+// Returns the kind of a resource.
+ResourceKind kindOf(const Resource& resource) {
+    if (resource.isTexture)
+        return ResourceKind_Texture;
+    return resource.isStructure ? ResourceKind_Structure : ResourceKind_Buffer;
+}
+
+// Returns the id of the caller's object that a resource holds.
+uint32_t objectOf(const Resource& resource) {
+    switch (kindOf(resource)) {
+        case ResourceKind_Texture: return resource.texture.id;
+        case ResourceKind_Structure: return resource.structure.id;
+        default: return resource.buffer.id;
+    }
+}
+
+// Returns the resource of `kind` that `id` names, or none, which it reports for `pass` unless the id is zero.
+ResourceIndex resourceOf(GpuGraph* g, uint32_t id, ResourceKind kind, PassIndex pass) {
     ResourceIndex index = indexOf(g, id, g->resources.count);
-    if (index != kNone && g->resources.data[index].isTexture != isTexture)
+    if (index != kNone && kindOf(g->resources.data[index]) != kind)
         index = kNone;
     if (index == kNone && id != 0)
         report(g, PrGpuGraphErrorKind_StaleId, pass);
@@ -240,6 +349,21 @@ ResourceIndex addResource(GpuGraph* g, const Resource& resource) {
     PR_ASSERT(!g->isRecorded && g->resources.count < kPrGpuGraphMaxResources);
     g->resources.push(resource);
     return g->resources.count - 1;
+}
+
+// Returns the resource that an earlier import of the caller's object `id` of `kind` added to the frame, or kNone. Zero
+// names no resource, so each import of it adds a resource of its own.
+ResourceIndex importedResource(const GpuGraph* g, ResourceKind kind, uint32_t id) {
+    if (id == 0)
+        return kNone;
+    for (ResourceIndex i = 0; i < g->resources.count; ++i) {
+        const Resource& resource = g->resources.data[i];
+        if (resource.isFrame || kindOf(resource) != kind)
+            continue;
+        if (objectOf(resource) == id)
+            return i;
+    }
+    return kNone;
 }
 
 PassIndex addPass(GpuGraph* g, const Pass& pass) {
@@ -398,7 +522,7 @@ void walkBegin(Walk* w) {
     w->stats = PrGpuGraphStats{};
     for (ResourceIndex i = 0; i < g->resources.count; ++i) {
         const Resource& resource = g->resources.data[i];
-        bool isAbsent = !resource.isFrame && (resource.isTexture ? resource.texture.id : resource.buffer.id) == 0;
+        bool isAbsent = !resource.isFrame && objectOf(resource) == 0;
         w->states[i] = ResourceState{
             .accesses = resource.accesses,
             .written = kNone,
@@ -409,9 +533,9 @@ void walkBegin(Walk* w) {
     }
 }
 
-// Gives a texture of the frame its device texture, for its first use, by the pass at `position`: a free device texture
+// Gives a resource of the frame its device texture or buffer, for its first use, by the pass at `position`: a free one
 // as the graph's priority says, or a new one.
-void lendTexture(Walk* w, uint32_t position, const Use& use) {
+void lend(Walk* w, uint32_t position, const Use& use) {
     GpuGraph* g = w->graph;
     Resource& resource = g->resources.data[use.resource];
     ResourceState& state = w->states[use.resource];
@@ -420,54 +544,112 @@ void lendTexture(Walk* w, uint32_t position, const Use& use) {
     LentIndex other = kNone;
     for (LentIndex i = 0; i < g->lent.count; ++i) {
         const Lent& lent = g->lent.data[i];
-        if (lent.isHeld || !sameTexture(lent.desc, resource.desc))
+        if (lent.isHeld || !fits(lent, resource))
             continue;
         if (lent.accesses == accesses) {
             found = i;
             break;
         }
-        // A graph that favors barriers leaves a texture in accesses that write for a first use in those accesses. A
-        // texture in accesses that only read matches no first use, and costs the barrier that a new texture costs.
+        // A graph that favors barriers leaves a device resource in accesses that write for a first use in those
+        // accesses. One in accesses that only read matches no first use, and costs the barrier that a new one costs.
         if (other == kNone && (g->priority == PrGpuGraphPriority_Memory || !writes(lent.accesses)))
             other = i;
     }
     if (found == kNone)
         found = other;
     if (found == kNone) {
-        PrGpuTexture texture{};
-        if (prGpuTextureCreate(g->device, &resource.desc, &texture) != PrStatus_Ok) {
+        Lent made{};
+        if (!makeLent(g, resource, &made)) {
             state.isAbsent = true;
             return;
         }
-        Lent made{.desc = resource.desc, .texture = texture, .accesses = PrGpuAccessFlag_ShaderRead};
-        made.desc.name = PrStringView{};
         g->lent.push(made);
         found = g->lent.count - 1;
     }
     Lent& lent = g->lent.data[found];
-    if (!lent.isUsed) {
+    if (!lent.isUsed && lent.isTexture) {
         ++w->stats.textures;
         w->stats.textureBytes += resource.bytes;
+    } else if (!lent.isUsed) {
+        ++w->stats.buffers;
+        w->stats.bufferBytes += resource.bytes;
     }
     lent.isHeld = true;
     lent.isUsed = true;
     resource.texture = lent.texture;
+    resource.buffer = lent.buffer;
     state.lent = found;
     state.accesses = lent.accesses;
     state.isFresh = true;
 }
 
-// Takes back the device texture of a texture of the frame after its last use, in the accesses of that use.
-void returnTexture(Walk* w, ResourceIndex index) {
+// Takes back the device texture or buffer of a resource of the frame after its last use, in the accesses of that use.
+void takeBack(Walk* w, ResourceIndex index) {
     GpuGraph* g = w->graph;
     Resource& resource = g->resources.data[index];
     ResourceState& state = w->states[index];
     resource.texture = PrGpuTexture{};
+    resource.buffer = PrGpuBuffer{};
     if (state.lent == kNone)
         return;
     g->lent.data[state.lent].isHeld = false;
     g->lent.data[state.lent].accesses = state.accesses;
     state.lent = kNone;
+}
+
+// Makes the times of a frame of at most `capacity` passes, whose names take `nameBytes`.
+FrameTimes* timesCreate(TimingSink* sink, uint32_t capacity, uint32_t nameBytes) {
+    size_t timesBytes = sizeof(PrGpuGraphPassTime) * capacity;
+    uint8_t* block = static_cast<uint8_t*>(prMemoryAlloc(sizeof(FrameTimes) + timesBytes + nameBytes));
+    FrameTimes* times = reinterpret_cast<FrameTimes*>(block);
+    *times = FrameTimes{
+        .sink = sink,
+        .capacity = capacity,
+        .times = reinterpret_cast<PrGpuGraphPassTime*>(block + sizeof(FrameTimes)),
+        .names = reinterpret_cast<char*>(block + sizeof(FrameTimes) + timesBytes),
+    };
+    return times;
+}
+
+// Adds a pass to the times of a frame, with its name.
+void timesAdd(FrameTimes* times, PrStringView name) {
+    PR_ASSERT(times->count < times->capacity);
+    char* bytes = times->names + times->nameBytes;
+    prMemCopy(bytes, name.data, name.size);
+    times->nameBytes += uint32_t(name.size);
+    times->times[times->count++] = PrGpuGraphPassTime{.name = PrStringView{bytes, name.size}};
+}
+
+void sinkRelease(TimingSink* sink) {
+    if (sink->references.fetchSub(1) != 1)
+        return;
+    prMemoryFree(sink->pending);
+    prMutexReset(&sink->mutex);
+    prMemoryFree(sink);
+}
+
+// Takes the times of a frame's spans, on the device's thread, and leaves them in the sink.
+void timesDone(void* PR_NULLABLE context, const PrGpuSpanTime* PR_NULLABLE spans, uint32_t count) {
+    FrameTimes* times = static_cast<FrameTimes*>(context);
+    TimingSink* sink = times->sink;
+    if (spans == nullptr) {
+        prMemoryFree(times);
+        sinkRelease(sink);
+        return;
+    }
+    for (uint32_t i = 0; i < times->count; ++i) {
+        PrGpuSpanTime span = i < count ? spans[i] : PrGpuSpanTime{};
+        times->times[i].milliseconds = span.busy * 1e3;
+        times->times[i].spanMilliseconds = (span.end - span.begin) * 1e3;
+        times->times[i].startMilliseconds = span.begin * 1e3;
+    }
+    prMutexLock(&sink->mutex);
+    FrameTimes* replaced = sink->pending;
+    sink->pending = times;
+    ++sink->doneFrames;
+    prMutexUnlock(&sink->mutex);
+    prMemoryFree(replaced);
+    sinkRelease(sink);
 }
 
 // Returns true if a use needs a barrier on a resource in `state`.
@@ -500,6 +682,9 @@ void walkBarrier(Walk* w, ResourceIndex index, PrGpuAccessFlags after) {
         if (state.isFresh)
             before |= PrGpuAccessFlag_Discard;
         prGpuCommandsTextureBarrier(w->commands, resource.texture, PrGpuSubresources{}, before, after);
+    } else if (resource.isStructure) {
+        // No API has a barrier of one structure that is finer than a barrier of memory.
+        prGpuCommandsGlobalBarrier(w->commands, state.accesses, after);
     } else {
         prGpuCommandsBufferBarrier(w->commands, resource.buffer, state.accesses, after);
     }
@@ -573,9 +758,9 @@ bool passDesc(const GpuGraph* g, const Pass& pass, PrGpuPassDesc* out) {
     return complete;
 }
 
-// Walks the pass at `position` of the order: lends the textures of the frame that it is the first to use, brings its
-// resources to its accesses, records it, and takes back the textures that it is the last to use. A pass that uses a
-// resource without a device texture or buffer changes nothing and is not recorded.
+// Walks the pass at `position` of the order: lends to the resources of the frame that it is the first to use, brings
+// its resources to its accesses, records it, and takes back from the resources that it is the last to use. A pass that
+// uses a resource without a device texture or buffer changes nothing and is not recorded.
 void walkPass(Walk* w, uint32_t position) {
     GpuGraph* g = w->graph;
     const Pass& pass = g->passes.data[w->order[position]];
@@ -585,7 +770,7 @@ void walkPass(Walk* w, uint32_t position) {
         ResourceState& state = w->states[use.resource];
         if (g->resources.data[use.resource].isFrame && !state.isBegun) {
             state.isBegun = true;
-            lendTexture(w, position, use);
+            lend(w, position, use);
         }
         isPresent = isPresent && !state.isAbsent;
     }
@@ -597,6 +782,11 @@ void walkPass(Walk* w, uint32_t position) {
             walkUse(w, position, g->uses.data[i]);
         ++w->stats.passes;
     }
+    bool timed = isPresent && w->times != nullptr;
+    if (timed) {
+        timesAdd(w->times, pass.name);
+        prGpuCommandsBeginSpan(w->commands);
+    }
     if (isPresent && pass.draws) {
         PrGpuPass* encoder = prGpuPassBegin(w->commands, &desc);
         pass.draw(pass.context, encoder);
@@ -606,10 +796,12 @@ void walkPass(Walk* w, uint32_t position) {
         pass.record(pass.context, w->commands);
         prGpuCommandsPopGroup(w->commands);
     }
+    if (timed)
+        prGpuCommandsEndSpan(w->commands);
     for (UseIndex i = pass.firstUse; i != kNone; i = g->uses.data[i].nextOfPass) {
         ResourceIndex index = g->uses.data[i].resource;
         if (--w->states[index].remaining == 0 && g->resources.data[index].isFrame)
-            returnTexture(w, index);
+            takeBack(w, index);
     }
 }
 
@@ -670,6 +862,8 @@ void releaseImports(GpuGraph* graph) {
             continue;
         if (resource.isTexture)
             prGpuTextureRelease(graph->device, resource.texture);
+        else if (resource.isStructure)
+            prGpuStructureRelease(graph->device, resource.structure);
         else
             prGpuBufferRelease(graph->device, resource.buffer);
     }
@@ -703,7 +897,7 @@ void prGpuGraphDestroy(PrGpuGraph* PR_NULLABLE graph) {
     if (!graph->isRecorded)
         releaseImports(graph);
     for (const Lent& lent : graph->lent.span())
-        prGpuTextureRelease(graph->device, lent.texture);
+        releaseLent(graph->device, lent);
     graph->resources.reset();
     graph->passes.reset();
     graph->uses.reset();
@@ -712,11 +906,26 @@ void prGpuGraphDestroy(PrGpuGraph* PR_NULLABLE graph) {
     graph->written.reset();
     graph->lent.reset();
     graph->frame.reset();
+    prMemoryFree(graph->latest);
+    if (graph->sink != nullptr)
+        sinkRelease(graph->sink);
     prMemoryFree(graph);
 }
 
 void prGpuGraphBegin(PrGpuGraph* graph) {
     ++graph->generation;
+    if (graph->sink != nullptr) {
+        TimingSink* sink = graph->sink;
+        prMutexLock(&sink->mutex);
+        FrameTimes* pending = sink->pending;
+        sink->pending = nullptr;
+        graph->timedFrames = sink->doneFrames;
+        prMutexUnlock(&sink->mutex);
+        if (pending != nullptr) {
+            prMemoryFree(graph->latest);
+            graph->latest = pending;
+        }
+    }
     if (!graph->isRecorded)
         releaseImports(graph);
     graph->isRecorded = false;
@@ -733,7 +942,7 @@ void prGpuGraphBegin(PrGpuGraph* graph) {
         lent.isHeld = false;
         lent.isUsed = false;
         if (lent.idleFrames > kIdleFrames) {
-            prGpuTextureRelease(graph->device, lent.texture);
+            releaseLent(graph->device, lent);
             graph->lent.erase(i);
         }
     }
@@ -744,6 +953,9 @@ void* prGpuGraphAlloc(PrGpuGraph* graph, size_t size) {
 }
 
 PrGpuGraphTexture prGpuGraphImportTexture(PrGpuGraph* graph, PrGpuTexture texture, PrGpuAccessFlags accesses) {
+    ResourceIndex imported = importedResource(graph, ResourceKind_Texture, texture.id);
+    if (imported != kNone)
+        return PrGpuGraphTexture{idOf(graph, imported)};
     prGpuTextureRetain(graph->device, texture);
     ResourceIndex index = addResource(graph, Resource{
         .isTexture = true,
@@ -756,6 +968,9 @@ PrGpuGraphTexture prGpuGraphImportTexture(PrGpuGraph* graph, PrGpuTexture textur
 }
 
 PrGpuGraphBuffer prGpuGraphImportBuffer(PrGpuGraph* graph, PrGpuBuffer buffer, PrGpuAccessFlags accesses) {
+    ResourceIndex imported = importedResource(graph, ResourceKind_Buffer, buffer.id);
+    if (imported != kNone)
+        return PrGpuGraphBuffer{idOf(graph, imported)};
     prGpuBufferRetain(graph->device, buffer);
     ResourceIndex index = addResource(graph, Resource{
         .buffer = buffer,
@@ -768,7 +983,7 @@ PrGpuGraphBuffer prGpuGraphImportBuffer(PrGpuGraph* graph, PrGpuBuffer buffer, P
 
 void prGpuGraphLeaveTexture(PrGpuGraph* graph, PrGpuGraphTexture texture, PrGpuAccessFlags accesses) {
     PR_ASSERT(!graph->isRecorded);
-    ResourceIndex index = resourceOf(graph, texture.id, true, kNone);
+    ResourceIndex index = resourceOf(graph, texture.id, ResourceKind_Texture, kNone);
     if (index == kNone)
         return;
     Resource& resource = graph->resources.data[index];
@@ -782,24 +997,35 @@ void prGpuGraphLeaveTexture(PrGpuGraph* graph, PrGpuGraphTexture texture, PrGpuA
 
 void prGpuGraphLeaveBuffer(PrGpuGraph* graph, PrGpuGraphBuffer buffer, PrGpuAccessFlags accesses) {
     PR_ASSERT(!graph->isRecorded);
-    ResourceIndex index = resourceOf(graph, buffer.id, false, kNone);
+    ResourceIndex index = resourceOf(graph, buffer.id, ResourceKind_Buffer, kNone);
     if (index == kNone)
         return;
-    graph->resources.data[index].isLeft = true;
-    graph->resources.data[index].left = accesses;
+    Resource& resource = graph->resources.data[index];
+    PR_ASSERT(!resource.isFrame);
+    // A buffer of the frame has no device buffer once its passes are recorded, so it cannot be left in accesses.
+    if (resource.isFrame)
+        return;
+    resource.isLeft = true;
+    resource.left = accesses;
 }
 
 PrGpuGraphTexture prGpuGraphAddTexture(PrGpuGraph* graph, const PrGpuTextureDesc* desc) {
     Resource resource{
         .isTexture = true,
         .isFrame = true,
-        .desc = *desc,
+        .textureDesc = *desc,
         .bytes = textureBytes(*desc),
         .firstUse = kNone,
         .lastUse = kNone,
     };
-    resource.desc.name = frameName(graph, desc->name);
+    resource.textureDesc.name = frameName(graph, desc->name);
     return PrGpuGraphTexture{idOf(graph, addResource(graph, resource))};
+}
+
+PrGpuGraphBuffer prGpuGraphAddBuffer(PrGpuGraph* graph, const PrGpuBufferDesc* desc) {
+    Resource resource{.isFrame = true, .bufferDesc = *desc, .bytes = desc->size, .firstUse = kNone, .lastUse = kNone};
+    resource.bufferDesc.name = frameName(graph, desc->name);
+    return PrGpuGraphBuffer{idOf(graph, addResource(graph, resource))};
 }
 
 PrGpuTexture prGpuGraphTexture(const PrGpuGraph* graph, PrGpuGraphTexture texture) {
@@ -808,9 +1034,46 @@ PrGpuTexture prGpuGraphTexture(const PrGpuGraph* graph, PrGpuGraphTexture textur
 
 PrGpuBuffer prGpuGraphBuffer(const PrGpuGraph* graph, PrGpuGraphBuffer buffer) {
     ResourceIndex index = indexOf(graph, buffer.id, graph->resources.count);
-    if (index == kNone || graph->resources.data[index].isTexture)
+    if (index == kNone || kindOf(graph->resources.data[index]) != ResourceKind_Buffer)
         return PrGpuBuffer{};
     return graph->resources.data[index].buffer;
+}
+
+PrGpuGraphStructure prGpuGraphImportStructure(PrGpuGraph* graph, PrGpuStructure structure, PrGpuAccessFlags accesses) {
+    ResourceIndex imported = importedResource(graph, ResourceKind_Structure, structure.id);
+    if (imported != kNone)
+        return PrGpuGraphStructure{idOf(graph, imported)};
+    prGpuStructureRetain(graph->device, structure);
+    ResourceIndex index = addResource(graph, Resource{
+        .isStructure = true,
+        .structure = structure,
+        .accesses = accesses,
+        .firstUse = kNone,
+        .lastUse = kNone,
+    });
+    return PrGpuGraphStructure{idOf(graph, index)};
+}
+
+void prGpuGraphLeaveStructure(PrGpuGraph* graph, PrGpuGraphStructure structure, PrGpuAccessFlags accesses) {
+    PR_ASSERT(!graph->isRecorded);
+    ResourceIndex index = resourceOf(graph, structure.id, ResourceKind_Structure, kNone);
+    if (index == kNone)
+        return;
+    graph->resources.data[index].isLeft = true;
+    graph->resources.data[index].left = accesses;
+}
+
+void prGpuGraphUseStructure(PrGpuGraph* graph, PrGpuGraphPass pass, PrGpuGraphStructure structure,
+        PrGpuAccessFlags accesses) {
+    PassIndex index = passOf(graph, pass);
+    addUse(graph, index, resourceOf(graph, structure.id, ResourceKind_Structure, index), accesses, kWholeRange);
+}
+
+PrGpuStructure prGpuGraphStructure(const PrGpuGraph* graph, PrGpuGraphStructure structure) {
+    ResourceIndex index = indexOf(graph, structure.id, graph->resources.count);
+    if (index == kNone || kindOf(graph->resources.data[index]) != ResourceKind_Structure)
+        return PrGpuStructure{};
+    return graph->resources.data[index].structure;
 }
 
 PrGpuGraphPassDesc prGpuGraphPassDescColor(PrGpuGraphTexture texture, PrGpuLoad load, PrColor clear) {
@@ -859,18 +1122,18 @@ PrGpuGraphPass prGpuGraphAddWork(PrGpuGraph* graph, PrStringView name, PrGpuGrap
 
 void prGpuGraphUseTexture(PrGpuGraph* graph, PrGpuGraphPass pass, PrGpuGraphTexture texture, PrGpuAccessFlags accesses) {
     PassIndex index = passOf(graph, pass);
-    addUse(graph, index, resourceOf(graph, texture.id, true, index), accesses, kWholeRange);
+    addUse(graph, index, resourceOf(graph, texture.id, ResourceKind_Texture, index), accesses, kWholeRange);
 }
 
 void prGpuGraphUseBuffer(PrGpuGraph* graph, PrGpuGraphPass pass, PrGpuGraphBuffer buffer, PrGpuAccessFlags accesses) {
     PassIndex index = passOf(graph, pass);
-    addUse(graph, index, resourceOf(graph, buffer.id, false, index), accesses, kWholeRange);
+    addUse(graph, index, resourceOf(graph, buffer.id, ResourceKind_Buffer, index), accesses, kWholeRange);
 }
 
 void prGpuGraphUseBufferRange(PrGpuGraph* graph, PrGpuGraphPass pass, PrGpuGraphBuffer buffer,
         PrGpuAccessFlags accesses, uint64_t offset, uint64_t size) {
     PassIndex index = passOf(graph, pass);
-    addUse(graph, index, resourceOf(graph, buffer.id, false, index), accesses, Range{offset, size});
+    addUse(graph, index, resourceOf(graph, buffer.id, ResourceKind_Buffer, index), accesses, Range{offset, size});
 }
 
 void prGpuGraphFollowPass(PrGpuGraph* graph, PrGpuGraphPass pass, PrGpuGraphPass earlier) {
@@ -900,12 +1163,43 @@ PrGpuGraphStats prGpuGraphRecord(PrGpuGraph* graph, PrGpuCommands* commands) {
         .count = count,
         .states = graph->frame.alloc<ResourceState>(graph->resources.count),
     };
+    PrGpuDeviceInfo info = prGpuDeviceInfo(graph->device);
+    if (graph->timing == PrGpuGraphTiming_Passes && (info.features & PrGpuFeatureFlag_SpanTimestamps) != 0 && count != 0) {
+        if (graph->sink == nullptr) {
+            graph->sink = allocZeroed<TimingSink>();
+            graph->sink->references.store(1);
+            prMutexInit(&graph->sink->mutex);
+        }
+        uint32_t nameBytes = 0;
+        for (uint32_t i = 0; i < count; ++i)
+            nameBytes += uint32_t(graph->passes.data[order[i]].name.size);
+        walk.times = timesCreate(graph->sink, count, nameBytes);
+        graph->sink->references.fetchAdd(1);
+        prGpuCommandsOnSpans(commands, timesDone, walk.times);
+    }
     walkBegin(&walk);
     for (uint32_t position = 0; position < count; ++position)
         walkPass(&walk, position);
     walkEnd(&walk);
     releaseImports(graph);
     return walk.stats;
+}
+
+void prGpuGraphSetTiming(PrGpuGraph* graph, PrGpuGraphTiming timing) {
+    graph->timing = timing;
+}
+
+uint64_t prGpuGraphTimedFrames(const PrGpuGraph* graph) {
+    return graph->timedFrames;
+}
+
+uint32_t prGpuGraphPassTimes(const PrGpuGraph* graph, PrGpuGraphPassTime* PR_NULLABLE out, uint32_t capacity) {
+    if (graph->latest == nullptr)
+        return 0;
+    const FrameTimes& times = *graph->latest;
+    for (uint32_t i = 0; i < times.count && i < capacity; ++i)
+        out[i] = times.times[i];
+    return times.count;
 }
 
 uint32_t prGpuGraphErrorCount(const PrGpuGraph* graph) {

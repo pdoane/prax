@@ -393,3 +393,102 @@ def format_strings(args):
     """Each row is one engine's cost of one call in a case: pr/format.h's rows are filed as prax, beside those of the
     standard library's <format>, filed as std."""
     return by_engine(args, "format_bench", args.cases), []
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# render
+
+# The assets that the render benchmark draws by default: a small model with every texture of glTF's core material, and a
+# scene of many draws with masked materials.
+RENDER_ASSETS = ("DamagedHelmet", "Sponza")
+SAMPLE_ASSETS = os.path.join(common.ROOT, "third_party", "glTF-Sample-Assets", "Models")
+
+
+def render_options(parser):
+    parser.add_argument("--gpu", default=None, metavar="NAME", help="the backend of lib/gpu to draw with")
+    parser.add_argument("assets", nargs="*", help="sample assets by name, or paths of assets of any format of the "
+                        "model host, such as a USD stage; %s by default" % ", ".join(RENDER_ASSETS))
+
+
+def render_asset(name):
+    """The path of an asset that the render benchmark draws: a path as it is given, relative to the root, or the glTF of
+    the sample asset of that name."""
+    if os.sep in name or "." in os.path.basename(name):
+        return name if os.path.isabs(name) else os.path.join(common.ROOT, name)
+    return os.path.join(SAMPLE_ASSETS, name, "glTF", name + ".gltf")
+
+
+def render(args):
+    """Each row is an asset drawn by one technique on one binding tier. It holds the cost of a frame, with the device's
+    time, and the pipelines that the case's first frame made, with the time that making them took."""
+    paths = [render_asset(name) for name in args.assets or RENDER_ASSETS]
+    missing = [path for path in paths if not os.path.exists(path)]
+    if missing:
+        sys.exit("no asset at %s; run ./dev.sh fetch gltf_sample_assets" % ", ".join(missing))
+    command = [common.binary(args.bin, "render_bench")]
+    if args.gpu:
+        command += ["--gpu", args.gpu]
+    return {"prax": common.run_json(command + paths, "render_bench")}, paths
+
+
+# The scenes of the frame benchmark: a name, the asset, and the options of render_frame_bench that frame it.
+FRAME_SCENES = (
+    ("playground camera 6", os.path.join("openpbr-playground", "ShdrPlygrnd", "ShdrPlygrnd_OpenPBR.usda"),
+     ["--camera", "6"]),
+    ("playground camera 0", os.path.join("openpbr-playground", "ShdrPlygrnd", "ShdrPlygrnd_OpenPBR.usda"),
+     ["--camera", "0"]),
+    ("Sponza", os.path.join("glTF-Sample-Assets", "Models", "Sponza", "glTF", "Sponza.gltf"), []),
+    ("ABeautifulGame", os.path.join("glTF-Sample-Assets", "Models", "ABeautifulGame", "glTF", "ABeautifulGame.gltf"),
+     []),
+)
+
+
+def render_frame_options(parser):
+    parser.add_argument("--gpu", default=None, metavar="NAME", help="the backend of lib/gpu to draw with")
+    parser.add_argument("--renderer", default="visibility", choices=("forward", "visibility", "deferred"),
+                        help="the frame renderer, the visibility buffer by default")
+    parser.add_argument("--area-shadows", action="store_true", help="trace the shadows of the lights of an area")
+    parser.add_argument("--frames", default="20", metavar="N", help="the frames timed of each scene")
+    parser.add_argument("scenes", nargs="*", help="scenes by name: %s by default" %
+                        ", ".join(name for name, _, _ in FRAME_SCENES))
+
+
+def render_frame(args):
+    """A row is one scene drawn offscreen as the model viewer composes it, at 1920 by 1280, with the median of its
+    frames' GPU times and their range, and a row of the mean GPU time of each of its passes by name. The times vary
+    with the machine's load, so ./dev.sh bench lists them with --all."""
+    chosen = [scene for scene in FRAME_SCENES if not args.scenes or scene[0] in args.scenes]
+    rows, paths = [], []
+    for name, asset, options in chosen:
+        path = os.path.join(common.ROOT, "third_party", asset)
+        if not os.path.exists(path):
+            sys.exit("no asset at %s; run ./dev.sh fetch" % path)
+        command = [common.binary(args.bin, "render_frame_bench"), "--name", name, "--renderer", args.renderer,
+                   "--frames", args.frames] + options
+        if args.area_shadows:
+            command.append("--area-shadows")
+        if args.gpu:
+            command += ["--gpu", args.gpu]
+        for row in common.run_json(command + [path], "render_frame_bench"):
+            # Each time is a row of its own, in milliseconds, as the report lists times.
+            rows.append(dict(row, time=row["gpuMs"]))
+            rows += [{"name": "%s: %s" % (name, p["name"]), "time": p["ms"]} for p in row["passes"]]
+        paths.append(path)
+    return {"prax": rows}, paths
+
+
+def render_pipelines_options(parser):
+    parser.add_argument("--gpu", default=None, metavar="NAME", help="the backend of lib/gpu to create them on")
+    parser.add_argument("--set", default=None, choices=("model", "features"), help="one shader set alone")
+    parser.add_argument("--renderer", default=None, choices=("forward", "visibility", "deferred", "rays"),
+                        help="one frame renderer alone")
+
+
+def render_pipelines(args):
+    """Each row is one pipeline of one frame renderer for one shader set, with the time that creating it took. The
+    system keeps what it compiled, so a row is cold only on the first run after its shaders change."""
+    command = [common.binary(args.bin, "render_pipelines_bench")]
+    for option in ("gpu", "set", "renderer"):
+        if getattr(args, option):
+            command += ["--" + option, getattr(args, option)]
+    return {"prax": common.run_json(command, "render_pipelines_bench")}, []

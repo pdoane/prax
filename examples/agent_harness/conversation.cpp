@@ -130,7 +130,7 @@ PrStringView stringIn(const PrJson* json, PrJsonValueIndex object, PrStringView 
 
 // Reads a call's input into `json`, and returns its root, or kPrJsonMissing if it is not JSON.
 PrJsonValueIndex inputOf(PrJson* json, const Block& call) {
-    return prJsonParse(json, call.input, nullptr) ? 0 : kPrJsonMissing;
+    return prJsonParse(json, call.input, 0, nullptr) ? 0 : kPrJsonMissing;
 }
 
 // Returns how a call names its tool: an MCP tool by its server and its tool, as "visualize · show_widget", and any
@@ -680,7 +680,7 @@ void Conversation::messaged(PrDomEvent* event) {
     PrRawString text{};
     if (message == nullptr || !prJsHtmlEngineMessageJson(engine, prHtmlMessageEventSerializedData(message), &text))
         return;
-    if (prJsonParse(json, prRawStringView(&text), nullptr) && stringIn(json, 0, "type") == "prompt" && reply != nullptr)
+    if (prJsonParse(json, prRawStringView(&text), 0, nullptr) && stringIn(json, 0, "type") == "prompt" && reply != nullptr)
         reply(hostContext, stringIn(json, 0, "text"));
     prRawStringReset(&text);
 }

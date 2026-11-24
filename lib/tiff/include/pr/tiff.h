@@ -1,4 +1,6 @@
-// TIFF (TIFF 6.0): the first image of a file, uncompressed, with 8-bit samples stored chunky, and its pixels.
+// TIFF (TIFF 6.0): the first image of a file, and its pixels. The image is in strips, uncompressed or compressed by
+// LZW, Deflate (TIFF Technical Note 2) or PackBits, with or without horizontal differencing. Its samples are unsigned
+// integers of 8 or 16 bits, stored chunky or in planes.
 
 #pragma once
 
@@ -41,7 +43,8 @@ enum {
 typedef uint8_t PrTiffAlpha;
 
 // A TIFF image, as the tags of its first image file directory describe it. The decoded pixels are interleaved 8-bit
-// samples: gray or RGB, then the extra sample if there is one. Gray is black at zero.
+// samples: gray or RGB, then the extra sample if there is one. Gray is black at zero. A 16-bit sample is rounded to the
+// nearest 8-bit value.
 typedef struct PrTiffInfo {
     PrUVec2 extent;
     uint32_t channels;

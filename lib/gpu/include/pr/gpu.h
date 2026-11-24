@@ -86,6 +86,15 @@ enum {
     // A sampler addresses past a texture's edge as transparent black (PrGpuAddress_Border). Without it, a renderer
     // keeps its reads within a texture, or reads texels in a shader where a read can cross the edge.
     PrGpuFeatureFlag_BorderAddress = 1u << 10,
+
+    // Acceleration structures, and ray queries in compute and fragment shaders that trace through them (pr/gpu_ray.h,
+    // pr/gpu_ray.slang). Only a device with PrGpuFeatureFlag_Bindless has it, since a shader reaches a structure by its
+    // handle.
+    PrGpuFeatureFlag_RayQuery = 1u << 11,
+
+    // Command buffers measure the GPU time of their spans (prGpuCommandsBeginSpan). Only a device with
+    // PrGpuFeatureFlag_Timestamps has it.
+    PrGpuFeatureFlag_SpanTimestamps = 1u << 12,
 };
 typedef uint32_t PrGpuFeatureFlags;
 
@@ -136,6 +145,38 @@ enum {
 // The maximum number of color attachments of a pass.
 enum { kPrGpuMaxColorAttachments = 8 };
 
+// The slots tier: the slots that one pipeline of every device may declare (PrGpuSlotLimits), whether or not the device
+// has PrGpuFeatureFlag_Bindless. A device may allow more, and reports what it allows (PrGpuDeviceInfo::slots).
+//
+// The counts are WebGPU's default limits for one shader stage (webgpu/#limits). Buffer and RwBuffer slots are storage
+// buffers, 8 of them together (maxStorageBuffersPerShaderStage). A Texture slot is a sampled texture and a sampler, 16
+// of each (maxSampledTexturesPerShaderStage and maxSamplersPerShaderStage). RwTexture slots are storage textures, 4 of
+// them (maxStorageTexturesPerShaderStage). lib/gpu takes none of these. Its push data and uniforms take 2 of a stage's
+// 12 uniform buffers (maxUniformBuffersPerShaderStage), and no slot is a uniform buffer.
+//
+// Two backends allow less. Vulkan limits a pipeline's slots in total (pr/gpu_vulkan.h), which leaves 15 Texture slots
+// to a pipeline on most devices. Direct3D 11 at feature level 11_0 has no RwBuffer or RwTexture slots (pr/gpu_d3d11.h).
+enum {
+    kPrGpuMinBufferSlots = 8,
+    kPrGpuMinRwBufferSlots = 8,
+    kPrGpuMinStorageBufferSlots = 8,
+    kPrGpuMinTextureSlots = 16,
+    kPrGpuMinRwTextureSlots = 4,
+};
+
+// The slots that one pipeline of a device may declare (prGpuCommandsSetBuffer and the others). A pipeline numbers its
+// slots of each kind from zero, and its count of a kind is its highest number of the kind plus one. Each count is at
+// most the kind's limit here, and the counts of Buffer and RwBuffer slots together are at most `storageBuffers`. Each
+// limit is at least the slots tier's (kPrGpuMinBufferSlots and the others), except where a backend's header says
+// otherwise.
+typedef struct PrGpuSlotLimits {
+    uint32_t buffers;
+    uint32_t rwBuffers;
+    uint32_t storageBuffers;
+    uint32_t textures;
+    uint32_t rwTextures;
+} PrGpuSlotLimits;
+
 // The maximum numbers of a pipeline's vertex buffers and vertex attributes (PrGpuVertexLayout).
 enum {
     kPrGpuMaxVertexBuffers = 8,
@@ -170,12 +211,7 @@ typedef struct PrGpuDeviceInfo {
     // The objects that the device holds at once: what its options asked for, or less where its API allows less.
     PrGpuDeviceLimits limits;
 
-    // The number of slots of each kind that a command buffer binds (prGpuCommandsSetBuffer and the others).
-    uint32_t maxBufferSlots;
-    uint32_t maxRwBufferSlots;
-    uint32_t maxTextureSlots;
-    uint32_t maxRwTextureSlots;
-
+    PrGpuSlotLimits slots;              // zero on a device that runs no shaders
     uint32_t storageOffsetAlignment;    // of a buffer's offset where it is bound to a slot, a power of two
 } PrGpuDeviceInfo;
 
@@ -930,17 +966,17 @@ enum {
 };
 typedef uint8_t PrGpuSlotKind;
 
-// A slot that a library's source declares (pr/gpu.slang's PR_GPU_BUFFER and the others), by the name of its variable. A
-// caller binds a resource that a shader reads by name at the slot that the source gave it, so it holds no number of its
-// own that could drift from the source's. The name is valid while the library's bytes are.
+// A slot that a library's source declares (pr/gpu.slang's PR_GPU_BUFFER and the others): its kind and its number. A
+// caller binds at the numbers that its own constants give, which its sources share. The device reads a library's slots
+// to lay out the bindings of its pipelines.
 typedef struct PrGpuShaderSlot {
-    PrStringView name;
     PrGpuSlotKind kind;
     uint32_t slot;
 } PrGpuShaderSlot;
 
-// Writes up to `capacity` of the slots that the source of a library's bytes declares to `out`, and returns how many it
-// declares. Returns zero for bytes that are not a library. Reads the bytes alone, so it needs no device.
+// Writes up to `capacity` of the slots that the source of a library's bytes declares to `out`, ordered by kind and then
+// by number, and returns how many it declares. Returns zero for bytes that are not a library. Reads the bytes alone, so
+// it needs no device.
 uint32_t prGpuShaderLibrarySlots(PrByteView library, PrGpuShaderSlot* PR_NULLABLE out, uint32_t capacity);
 
 // A compiled state of the GPU for draws or dispatches. Zero is no pipeline.
@@ -1162,7 +1198,9 @@ PrGpuGraphicsPipelineDesc prGpuGraphicsPipelineDescDefault(const PrGpuShaderLibr
 // Creates a pipeline for draws, or for dispatches of the compute entry point `compute` of `library`. Returns NotFound
 // if the library has no entry point by a name that the description gives, WrongType if an entry point is of the wrong
 // stage, and NotSupported for a state that the device does not have, such as more views than it draws, or for an entry
-// point that reaches resources by handle on a device without PrGpuFeatureFlag_Bindless. On failure, `*out` is zero.
+// point that reaches resources by handle on a device without PrGpuFeatureFlag_Bindless. Returns Limit if the library's
+// source declares more slots than one pipeline of the device may declare (PrGpuSlotLimits), or more than its backend
+// binds to one pipeline. On failure, `*out` is zero.
 PrStatus prGpuPipelineCreateGraphics(PrGpuDevice* device, const PrGpuGraphicsPipelineDesc* desc, PrGpuPipeline* out);
 PrStatus prGpuPipelineCreateCompute(PrGpuDevice* device, const PrGpuShaderLibrary* library, PrStringView compute,
     PrStringView name, PrGpuPipeline* out);
@@ -1274,9 +1312,11 @@ void prGpuCommandsSetUniforms(PrGpuCommands* commands, const void* data, uint32_
 void prGpuCommandsSetPipeline(PrGpuCommands* commands, PrGpuPipeline pipeline);
 
 // Bind resources to the command buffer's slots for the draws and dispatches recorded after the call, as root data is
-// set. A slot is of one kind, numbered from zero below the device's maximum of its kind (PrGpuDeviceInfo), and is
-// shared by every stage of a pipeline. A shader's source declares its slots (pr/gpu.slang's PR_GPU_BUFFER and the
-// others). A zero buffer, texture or sampler unbinds it.
+// set. A slot is of one kind, numbered below the device's limit of its kind (PrGpuSlotLimits). It belongs to the whole
+// pipeline, not to one of its stages. A shader's source declares its slots (pr/gpu.slang's PR_GPU_BUFFER and the
+// others), and each pipeline numbers its own, so two pipelines may read one resource at different numbers. A zero
+// buffer, texture or sampler unbinds it. A binding holds across pipelines: a draw or dispatch reads the slots that its
+// pipeline declares, and the others wait for a pipeline that declares them.
 //
 // Every entry point of a source has every slot that the source declares, whether or not its code reads the slot. So a
 // draw or dispatch needs each of those slots bound: a slot's buffer or texture, and a Texture slot's sampler if the
@@ -1362,6 +1402,40 @@ typedef void (*PrGpuDoneFn)(void* PR_NULLABLE context, PrGpuOutcome outcome, dou
 // Calls `done` once, when the command buffer's work is done or the command buffer is cancelled.
 void prGpuCommandsOnDone(PrGpuCommands* commands, PrGpuDoneFn done, void* PR_NULLABLE context);
 
+// The most spans of a command buffer that a device times.
+enum { kPrGpuMaxSpans = 512 };
+
+// Open and close a span of the command buffer's work, outside any pass, whose GPU time the device measures where it has
+// PrGpuFeatureFlag_SpanTimestamps. The span holds the work recorded between the two calls, passes included. Spans do
+// not nest, and each is closed before the command buffer is submitted. Spans past kPrGpuMaxSpans are not timed.
+//
+// A span costs some concurrency: on Metal the work before it and the work after it never share an encoder with it.
+// Without the feature, the calls do nothing.
+void prGpuCommandsBeginSpan(PrGpuCommands* commands);
+void prGpuCommandsEndSpan(PrGpuCommands* commands);
+
+// When a span ran on the GPU, in seconds after the earliest start of the command buffer's spans, and for how long its
+// work ran. A span whose work the device did not time, or that held no work, begins and ends at zero.
+//
+// The device measures from the start of the span's first work to the end of its last. On a GPU that defers its fragment
+// work by tiles, a pass's vertex work may start while the fragment work of the pass before it still runs, and its
+// fragment work then waits for that work. So the spans of consecutive passes can overlap, and their durations add up to
+// more than the command buffer's time. `busy` leaves out such waits where the device samples each stage, as Apple's
+// GPUs do: it is the time during which at least one stage of the span's work ran. Elsewhere it is the span's duration.
+typedef struct PrGpuSpanTime {
+    double begin;
+    double end;
+    double busy;    // in seconds
+} PrGpuSpanTime;
+
+// Called once a command buffer has ended, with the times of its spans in the order that they began, on the thread and
+// at the time that a PrGpuDoneFn of the command buffer is called. The times are valid only during the call. They are
+// empty if the device was lost first or the command buffer was cancelled.
+typedef void (*PrGpuSpansFn)(void* PR_NULLABLE context, const PrGpuSpanTime* PR_NULLABLE spans, uint32_t count);
+
+// Calls `spans` once the command buffer's work is done. Requires PrGpuFeatureFlag_SpanTimestamps.
+void prGpuCommandsOnSpans(PrGpuCommands* commands, PrGpuSpansFn spans, void* PR_NULLABLE context);
+
 // Called once a command buffer has ended, with the texels that a read recorded, in the texture's format, on the thread
 // and at the time that a PrGpuDoneFn of the command buffer is called. The texels are valid only during the call. They
 // are empty if the device was lost first or the command buffer was cancelled.
@@ -1401,6 +1475,12 @@ enum {
     // say what the barrier waits for.
     PrGpuAccessFlag_Discard = 1u << 14,
 
+    // A build of an acceleration structure (pr/gpu_ray.h): its reads of vertices and indices, its reads of other
+    // structures, and its writes of the structure that it builds.
+    PrGpuAccessFlag_StructureInput = 1u << 15,
+    PrGpuAccessFlag_StructureRead = 1u << 16,
+    PrGpuAccessFlag_StructureWrite = 1u << 17,
+
     PrGpuAccessFlag_ShaderRead = PrGpuAccessFlag_VertexRead | PrGpuAccessFlag_FragmentRead |
         PrGpuAccessFlag_ComputeRead,
     PrGpuAccessFlag_ShaderWrite = PrGpuAccessFlag_VertexWrite | PrGpuAccessFlag_FragmentWrite |
@@ -1408,7 +1488,7 @@ enum {
 
     // Every access that writes a resource.
     PrGpuAccessFlag_Write = PrGpuAccessFlag_ShaderWrite | PrGpuAccessFlag_CopyWrite | PrGpuAccessFlag_ColorAttachment |
-        PrGpuAccessFlag_DepthStencilWrite,
+        PrGpuAccessFlag_DepthStencilWrite | PrGpuAccessFlag_StructureWrite,
 
     // Every access that a pass makes to its attachments.
     PrGpuAccessFlag_Attachment = PrGpuAccessFlag_ColorAttachment | PrGpuAccessFlag_DepthStencilRead |

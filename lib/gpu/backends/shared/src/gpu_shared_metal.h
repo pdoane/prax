@@ -53,11 +53,14 @@ namespace pr_impl {
 constexpr uint32_t kGpuMetalMaxResources = 500000;
 constexpr uint32_t kGpuMetalMaxSamplers = 2048;
 
-// The number of slots of each kind.
-constexpr uint32_t kGpuMetalBufferSlots = 8;
+// The slots of each kind that a pipeline may declare, as pr/gpu.slang places them. The buffer slots share Metal's table
+// of 31 buffers with lib/gpu's own 13, at least the slots tier's 8 of each kind. A Texture slot's sampler is at its
+// slot's index of Metal's 16 samplers. The RwTexture slots take as many of Metal's 128 textures as pr/gpu.slang gives
+// them.
+constexpr uint32_t kGpuMetalBufferSlots = 10;
 constexpr uint32_t kGpuMetalRwBufferSlots = 8;
 constexpr uint32_t kGpuMetalTextureSlots = 16;
-constexpr uint32_t kGpuMetalRwTextureSlots = 8;
+constexpr uint32_t kGpuMetalRwTextureSlots = 16;
 
 // The buffer indices of root data, heaps, buffer slots and the view base, as pr/gpu.slang binds them, and of vertex
 // buffers, which a pipeline's vertex descriptor reads.
@@ -73,6 +76,10 @@ enum {
     GpuMetalBinding_Count = GpuMetalBinding_Vertices + kPrGpuMaxVertexBuffers,
 };
 typedef uint32_t GpuMetalBinding;
+
+// pr/gpu.slang declares the view base at this index, and Metal's table holds 31 buffers.
+static_assert(GpuMetalBinding_View == 22);
+static_assert(GpuMetalBinding_Count == 31);
 
 // The index of the function constant that turns on a vertex function's layer output, which cmake/shader_library.cmake
 // makes depend on it: above the indices that Slang gives a shader's own specialization constants. A device without
@@ -124,8 +131,18 @@ enum {
     GpuMetalSlot_Free,
     GpuMetalSlot_Buffer,
     GpuMetalSlot_Texture,
+    GpuMetalSlot_Structure,
 };
 typedef uint8_t GpuMetalSlot;
+
+// What an acceleration structure was made for, and the scratch that its builds and updates take.
+struct GpuMetalStructure {
+    PrGpuStructureKind kind;
+    PrGpuStructureFlags flags;
+    uint64_t bytes;
+    uint64_t buildScratch;
+    uint64_t updateScratch;
+};
 
 // A resource slot.
 struct GpuMetalResource {
@@ -133,8 +150,9 @@ struct GpuMetalResource {
     union {
         PrGpuBufferDesc buffer;
         PrGpuTextureDesc texture;
+        GpuMetalStructure structure;
     };
-    id PR_NULLABLE object;              // id<MTLBuffer> or id<MTLTexture>, retained
+    id PR_NULLABLE object;              // id<MTLBuffer>, id<MTLTexture> or id<MTLAccelerationStructure>, retained
 
     // An imported texture's image and the Metal texture of the image, both retained, and the function that is called
     // once they are released.
@@ -314,6 +332,10 @@ struct GpuMetalDevice : GpuSharedDevice {
     void (*uploadsSubmit)(GpuMetalDevice* d);
     void (*uploadsCopyTexture)(GpuMetalDevice* d, const GpuMetalTextureCopy& copy);
     void (*PR_NULLABLE heldRecycle)(GpuMetalDevice* d, GpuMetalHeld& held);
+
+    // Makes what opening the batch of uploads needs, with the mutex held, so that the open waits for nothing. It may
+    // release the mutex while it waits. A backend whose open never waits sets none.
+    void (*PR_NULLABLE uploadsPrepare)(GpuMetalDevice* d);
 
     // The functions of the backend's command buffers and swap chains, which the shared code installs as it makes them.
     const PrGpuCommands* commandsFunctions;

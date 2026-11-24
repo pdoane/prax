@@ -238,6 +238,7 @@ if (PR_DEVELOP)
         tests/test_thread.cpp
         tests/test_date_time.cpp
         tests/test_utf8.cpp
+        tests/test_vec.cpp
         tests/test_xxh64.cpp
     )
     target_compile_definitions(core_tests PRIVATE PR_CORE_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/core_tests_files")

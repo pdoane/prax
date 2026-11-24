@@ -23,6 +23,7 @@ pr_library(studio_kit INCLUDE kit/include
     kit/src/kit_timeline.cpp
     kit/src/kit_dock.cpp
     kit/src/kit_graph.cpp
+    kit/src/kit_history.cpp
     kit/src/kit_icon.cpp
     kit/src/kit_input.cpp
     kit/src/kit_menu.cpp
@@ -51,6 +52,7 @@ if (PR_DEVELOP)
         kit/tests/test_kit_timeline.cpp
         kit/tests/test_kit_dock.cpp
         kit/tests/test_kit_graph.cpp
+        kit/tests/test_kit_history.cpp
         kit/tests/test_kit_input.cpp
         kit/tests/test_kit_text.cpp
         kit/tests/test_kit_menu.cpp
@@ -144,6 +146,78 @@ if (PR_DEVELOP AND (PR_PROCESS_POSIX OR PR_PROCESS_WINDOWS))
                                                 prax::process prax::url prax::vterm prax::studio_kit)
 endif()
 
+# Studio's image view: an encoded image of any format that lib/image decodes, with its frames, mip levels and
+# animation.
+pr_library(studio_image_view INCLUDE image_view/include
+    image_view/src/image_view.cpp
+)
+target_link_libraries(pr_studio_image_view PUBLIC prax::image prax::studio_kit PRIVATE prax::core_cpp prax::texture)
+
+if (PR_DEVELOP)
+    pr_module_tests(studio_image_view
+        image_view/tests/test_image_view.cpp
+        image_view/tests/test_image_view_c.c
+    )
+    target_link_libraries(studio_image_view_tests PRIVATE kit_fixture)
+endif()
+
+# Studio's USD structure view: a composed stage's prims, their resolved properties, their opinions with the layers and
+# arcs that gave them, and the stage's layers.
+pr_library(studio_usd_view INCLUDE usd_view/include
+    usd_view/src/usd_view.cpp
+)
+target_link_libraries(pr_studio_usd_view PUBLIC prax::studio_kit prax::usd PRIVATE prax::core_cpp)
+
+if (PR_DEVELOP)
+    pr_module_tests(studio_usd_view
+        usd_view/tests/test_usd_view.cpp
+        usd_view/tests/test_usd_view_c.c
+    )
+    target_link_libraries(studio_usd_view_tests PRIVATE kit_fixture prax::usd)
+endif()
+
+# Studio's page view: a document of the web, HTML or Markdown, rendered by lib/html as content of a Kit tree.
+pr_library(studio_page_view INCLUDE page_view/include
+    page_view/src/page_view.cpp
+)
+target_link_libraries(pr_studio_page_view PUBLIC prax::studio_kit prax::image prax::compress prax::text prax::fetch
+    prax::html PRIVATE prax::core_cpp prax::layout prax::ui)
+
+if (PR_DEVELOP)
+    pr_module_tests(studio_page_view page_view/tests/test_page_view.cpp)
+    target_link_libraries(studio_page_view_tests PRIVATE kit_fixture prax::studio_kit prax::html prax::layout prax::net
+                                                         prax::fetch)
+endif()
+
+# Studio's glTF structure view: an item of a glTF asset, its properties and extensions, and its references.
+pr_library(studio_gltf_view INCLUDE gltf_view/include
+    gltf_view/src/gltf_view.cpp
+)
+target_link_libraries(pr_studio_gltf_view PUBLIC prax::gltf prax::json prax::studio_kit
+                                          PRIVATE prax::core_cpp)
+
+if (PR_DEVELOP)
+    pr_module_tests(studio_gltf_view gltf_view/tests/test_gltf_view.cpp)
+    target_link_libraries(studio_gltf_view_tests PRIVATE kit_fixture prax::layout)
+endif()
+
+# Studio's model view: a glTF asset or a USD stage drawn by lib/render through lib/model in a GPU view, with its
+# cameras, its animations and the controls of its display. It draws with lib/model's shader set.
+pr_library(studio_model_view INCLUDE model_view/include
+    model_view/src/model_view.cpp
+)
+target_link_libraries(pr_studio_model_view PUBLIC prax::gpu prax::studio_app prax::model prax::render
+                                                  prax::render_forward prax::studio_kit
+                                           PRIVATE prax::camera prax::core_cpp prax::geom prax::layout prax::model_shaders
+                                                   prax::stage)
+
+if (PR_DEVELOP)
+    pr_module_tests(studio_model_view model_view/tests/test_model_view.cpp)
+    target_link_libraries(studio_model_view_tests PRIVATE prax::compress_select prax::gpu_select kit_fixture prax::font
+                                                          prax::gpu prax::model prax::studio_app
+                                                          prax::usd)
+endif()
+
 # Studio's applications and their windows: an application's kits in windows of the platform, rendered with lib/draw on
 # one GPU device.
 pr_library(studio_app INCLUDE app/include
@@ -160,6 +234,8 @@ if (PR_DEVELOP)
     pr_module_tests(studio_app
         app/tests/test_studio_app.cpp
         app/tests/test_studio_app_c.c
+        app/tests/test_studio_window.cpp
     )
-    target_link_libraries(studio_app_tests PRIVATE prax::font)
+    target_link_libraries(studio_app_tests PRIVATE prax::studio_kit prax::gpu
+                                                   prax::font)
 endif()

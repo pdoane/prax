@@ -122,7 +122,7 @@ PR_GPU_BUFFER(ByteAddressBuffer, slotCorners, 1);
 PR_GPU_TEXTURE(Texture2D<float4>, slotImage, 2);
 PR_GPU_BUFFER(ByteAddressBuffer, slotInput, 3);
 PR_GPU_RW_BUFFER(RWByteAddressBuffer, slotOutput, 1);
-PR_GPU_RW_TEXTURE(WTexture2D<float4>, slotWritten, 2);
+PR_GPU_RW_TEXTURE(WTexture2D<float4>, slotWritten, 1);
 PR_GPU_TEXTURE(TextureCube<float4>, slotCube, 5);
 
 // A triangle whose corners are read from a Buffer slot.

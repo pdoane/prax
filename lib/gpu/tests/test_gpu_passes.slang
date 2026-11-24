@@ -22,6 +22,8 @@ PR_GPU_TEXTURE(Texture2D<float4>, slot4, 4);
 PR_GPU_TEXTURE(Texture2D<float4>, slot5, 5);
 PR_GPU_TEXTURE(Texture2D<float4>, slot6, 6);
 PR_GPU_TEXTURE(Texture2D<float4>, slot7, 7);
+PR_GPU_TEXTURE(Texture2D<float4>, slot8, 8);
+PR_GPU_TEXTURE(Texture2D<float4>, slot9, 9);
 PR_GPU_RW_BUFFER(RWByteAddressBuffer, arguments, 0);
 
 struct VertexOut {
@@ -63,15 +65,18 @@ float4 passDepthRead(VertexOut input) : SV_Target {
     return float4(slot0.Load(int3(int2(input.position.xy), 0)).r, 0, 0, 1);
 }
 
-// The Texture slots, each sampled at its one texel, summed by their bits: the red of slot i weighs 2^i / 255.
+// The Texture slots, each sampled at its one texel, summed by their bits: the red of slot i below 5 weighs 8 * 2^i /
+// 255 in red, and that of slot i from 5 weighs 8 * 2^(i - 5) / 255 in green.
 [shader("fragment")]
-float4 passEightSlots(VertexOut input) : SV_Target {
+float4 passEverySlot(VertexOut input) : SV_Target {
     float2 at = float2(0.5, 0.5);
-    float sum = slot0.SampleLevel(slot0Sampler, at, 0).r * 1 + slot1.SampleLevel(slot1Sampler, at, 0).r * 2 +
+    float low = slot0.SampleLevel(slot0Sampler, at, 0).r * 1 + slot1.SampleLevel(slot1Sampler, at, 0).r * 2 +
         slot2.SampleLevel(slot2Sampler, at, 0).r * 4 + slot3.SampleLevel(slot3Sampler, at, 0).r * 8 +
-        slot4.SampleLevel(slot4Sampler, at, 0).r * 16 + slot5.SampleLevel(slot5Sampler, at, 0).r * 32 +
-        slot6.SampleLevel(slot6Sampler, at, 0).r * 64 + slot7.SampleLevel(slot7Sampler, at, 0).r * 128;
-    return float4(sum / 255, 0, 0, 1);
+        slot4.SampleLevel(slot4Sampler, at, 0).r * 16;
+    float high = slot5.SampleLevel(slot5Sampler, at, 0).r * 1 + slot6.SampleLevel(slot6Sampler, at, 0).r * 2 +
+        slot7.SampleLevel(slot7Sampler, at, 0).r * 4 + slot8.SampleLevel(slot8Sampler, at, 0).r * 8 +
+        slot9.SampleLevel(slot9Sampler, at, 0).r * 16;
+    return float4(low * 8 / 255, high * 8 / 255, 0, 1);
 }
 
 // Writes two draws' arguments into the RwBuffer slot, 32 bytes apart: the first draws no vertices and the second a quad

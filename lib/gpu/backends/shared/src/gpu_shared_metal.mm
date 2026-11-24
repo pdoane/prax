@@ -2,6 +2,8 @@
 
 #include "gpu/backends/shared/src/gpu_shared_metal.h"
 
+#include "gpu/backends/shared/src/gpu_shared_metal_ray.h"
+
 #if TARGET_OS_VISION
 #include "gpu/backends/shared/src/gpu_shared_metal_compositor.h"
 #endif
@@ -166,8 +168,11 @@ void stagingIdle(void* context, const GpuSharedStagingBlock& block, bool idle) {
 }
 
 // Returns room for `size` bytes in the batch's staging block, at `*offset` in it, and opens the batch. Returns false if
-// the device has no memory for it. The caller holds the mutex.
+// the device has no memory for it. The caller holds the mutex, which the preparation may release before anything is
+// staged, and which is held from the staging to the copy.
 bool stage(GpuMetalDevice* d, uint64_t size, uint64_t* offset) {
+    if (d->uploadsPrepare != nullptr)
+        d->uploadsPrepare(d);
     if (!gpuSharedStage(&d->staging, size, 256, offset))
         return false;
     d->uploadsOpen(d);
@@ -484,7 +489,7 @@ PrStatus samplerCreate(PrGpuDevice* device, const PrGpuSamplerDesc* desc, PrGpuS
 }
 
 PrStatus shaderLibraryCreate(PrGpuDevice* device, PrGpuShaderEntry* entries, uint32_t entryCount,
-        PrGpuShaderLibrary* PR_NULLABLE* PR_NONNULL out) {
+        PrGpuShaderSlot* PR_NULLABLE slots, uint32_t slotCount, PrGpuShaderLibrary* PR_NULLABLE* PR_NONNULL out) {
     GpuMetalDevice* d = gpuMetalDeviceFrom(device);
     @autoreleasepool {
         if (entryCount == 0)
@@ -500,9 +505,7 @@ PrStatus shaderLibraryCreate(PrGpuDevice* device, PrGpuShaderEntry* entries, uin
         }
         GpuMetalLibrary* m = allocZeroed<GpuMetalLibrary>();
         static_cast<PrGpuShaderLibrary&>(*m) = kLibraryFunctions;
-        m->device = device;
-        m->entryCount = entryCount;
-        m->entries = entries;
+        gpuSharedLibraryInit(m, device, entries, entryCount, slots, slotCount);
         m->library = library;
         *out = m;
         return PrStatus_Ok;
@@ -512,7 +515,7 @@ PrStatus shaderLibraryCreate(PrGpuDevice* device, PrGpuShaderEntry* entries, uin
 void shaderLibraryDestroy(PrGpuShaderLibrary* library) {
     GpuMetalLibrary* m = static_cast<GpuMetalLibrary*>(library);
     [m->library release];
-    prMemoryFree(m->entries);
+    gpuSharedLibraryReset(m);
     prMemoryFree(m);
 }
 
@@ -695,6 +698,7 @@ void releaseDrawable(GpuMetalDevice* d, GpuMetalSwapChain* sc) {
 constexpr PrGpuShaderLibrary kLibraryFunctions = {
     .destroyFn = shaderLibraryDestroy,
     .entriesFn = gpuSharedLibraryEntries,
+    .slotsFn = gpuSharedLibrarySlots,
 };
 
 MTLVertexFormat vertexFormatOf(PrGpuVertexFormat format) {
@@ -1012,6 +1016,8 @@ MTLStages gpuMetalStages(PrGpuAccessFlags access) {
         stages |= MTLStageFragment;
     if (access & (PrGpuAccessFlag_CopyRead | PrGpuAccessFlag_CopyWrite))
         stages |= MTLStageBlit;
+    if (access & (PrGpuAccessFlag_StructureInput | PrGpuAccessFlag_StructureRead | PrGpuAccessFlag_StructureWrite))
+        stages |= MTLStageAccelerationStructure;
     return stages;
 }
 
@@ -1518,10 +1524,14 @@ void gpuMetalDeviceInstall(GpuMetalDevice* d, PrGpuDeviceLimits limits) {
     d->inPlaceImports = 1u << PrGpuImportKind_CoreVideo;
     d->textureImportInPlace = gpuMetalTextureImport;
     d->info.maxTextureSize = 16384;
-    d->info.maxBufferSlots = kGpuMetalBufferSlots;
-    d->info.maxRwBufferSlots = kGpuMetalRwBufferSlots;
-    d->info.maxTextureSlots = kGpuMetalTextureSlots;
-    d->info.maxRwTextureSlots = kGpuMetalRwTextureSlots;
+    // Metal limits only the tables' indices, which the slots of each kind take a range of.
+    d->info.slots = PrGpuSlotLimits{
+        .buffers = kGpuMetalBufferSlots,
+        .rwBuffers = kGpuMetalRwBufferSlots,
+        .storageBuffers = kGpuMetalBufferSlots + kGpuMetalRwBufferSlots,
+        .textures = kGpuMetalTextureSlots,
+        .rwTextures = kGpuMetalRwTextureSlots,
+    };
     d->info.storageOffsetAlignment = 16;
 }
 
@@ -1578,6 +1588,7 @@ void gpuMetalDeviceOpen(GpuMetalDevice* d, id<MTLDevice> device, GpuMetalDeviceF
         if ([device supportsTextureSampleCount:count])
             d->info.sampleCounts |= count;
     }
+    gpuMetalStructuresInstall(d);
 }
 
 void gpuMetalDeviceAddQueue(GpuMetalDevice* d, id queue) {

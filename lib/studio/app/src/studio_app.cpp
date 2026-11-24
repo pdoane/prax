@@ -83,6 +83,7 @@ PrStatus prStudioAppRun(const PrStudioAppDesc* desc) {
     PrStatus status = s->status;
     prAppDestroy(platform);
     s->windows.reset();
+    s->deviceObjects.reset();
     prTextShaperDestroy(s->shaper);
     prPathCacheDestroy(s->paths);
     prMemoryFree(s);
@@ -119,4 +120,21 @@ const PrCompressCodecSet* PR_NULLABLE prStudioAppCompress(const PrStudioApp* app
 
 const PrImageCodecSet* PR_NULLABLE prStudioAppImages(const PrStudioApp* app) {
     return app->desc.images;
+}
+
+void* PR_NULLABLE prStudioAppDeviceObject(PrStudioApp* app, const PrStudioAppDeviceObjectType* type) {
+    if (prStudioAppDevice(app) == nullptr)
+        return nullptr;
+    for (const StudioAppDeviceObject& made : app->deviceObjects.span()) {
+        if (made.type == type)
+            return made.object;
+    }
+    void* object = type->create(app->device, app->textures, app->desc.pool);
+    if (object == nullptr)
+        return nullptr;
+    app->deviceObjects.push(StudioAppDeviceObject{type, object});
+    // The window's frame began the objects that it had before this one, so this one begins its frame now.
+    if (type->frameBegin != nullptr)
+        type->frameBegin(object);
+    return object;
 }

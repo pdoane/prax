@@ -16,12 +16,15 @@ target_link_libraries(reftest PRIVATE prax::compress_select prax::image_select p
 
 add_subdirectory(markdown)
 add_subdirectory(lottie)
+add_subdirectory(tangents)
+add_subdirectory(meshopt)
 add_subdirectory(zstd)
 add_subdirectory(basis)
 add_subdirectory(bc)
 add_subdirectory(etc2)
 add_subdirectory(webp)
 add_subdirectory(exr)
+add_subdirectory(draco)
 add_subdirectory(prax)
 add_subdirectory(decode_compare)
 # FreeType is in the build when a font backend or the font tests need it.

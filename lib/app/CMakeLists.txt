@@ -108,4 +108,8 @@ if (PR_DEVELOP)
             backends/shared/tests/test_app_shared_title_bar.cpp
         )
     endif()
+    if (PR_APP_APPKIT)
+        target_sources(app_tests PRIVATE backends/appkit/tests/test_app_appkit.mm)
+        set_source_files_properties(backends/appkit/tests/test_app_appkit.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+    endif()
 endif()

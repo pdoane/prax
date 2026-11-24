@@ -275,6 +275,8 @@ pr_backend_option(PR_MEDIA_APPLE "lib/media's AVFoundation backend" "${APPLE}" "
 pr_backend_option(PR_MEDIA_WINDOWS "lib/media's Media Foundation backend" "${WIN32}" "${WIN32}")
 pr_backend_option(PR_MEDIA_BUILTIN "lib/media's built-in backend" ON ON)
 pr_backend_option(PR_MEDIA_WEB "lib/media's web backend, over a page's video element" "${EMSCRIPTEN}" "${EMSCRIPTEN}")
+pr_backend_option(PR_MODEL_GLTF "lib/model's format of glTF assets" ON ON)
+pr_backend_option(PR_MODEL_USD "lib/model's format of USD layers and packages" ON ON)
 pr_backend_option(PR_NET_SOCKETS "lib/net's backend over the system's sockets" "${PR_SOCKETS}" "${PR_SOCKETS}")
 pr_backend_option(PR_NET_NULL "lib/net's null network, whose loop its owner runs" ON ON)
 pr_backend_option(PR_PROCESS_POSIX "lib/process's POSIX backend" "${PR_POSIX_PROCESSES}" "${PR_POSIX_PROCESSES}")
@@ -339,6 +341,16 @@ if (PR_GPU_VULKAN)
     endif()
 endif()
 
+# What a shader set of lib/render compiles for (lib/render/render_shaders.cmake), in this build and in the build of a
+# project that adds this one.
+set_property(GLOBAL PROPERTY PR_SHADER_TARGETS ${PR_SHADER_TARGETS})
+set_property(GLOBAL PROPERTY PR_SHADER_METAL_SDK ${PR_METAL_SDK})
+include(lib/render/render_shaders.cmake)
+include(lib/render_forward/render_forward_shaders.cmake)
+include(lib/render_visbuffer/render_visbuffer_shaders.cmake)
+include(lib/render_gbuffer/render_gbuffer_shaders.cmake)
+include(lib/render_trace/render_trace_shaders.cmake)
+include(lib/render_pathtrace/render_pathtrace_shaders.cmake)
 
 # Where the build's programs find the font bundles' files.
 set(PR_FONT_BUNDLE_DIR "${PROJECT_BINARY_DIR}/font_bundle")

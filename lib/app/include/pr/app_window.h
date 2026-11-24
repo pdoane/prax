@@ -305,8 +305,9 @@ PrApp* prAppWindowApp(const PrAppWindow* window);
 void prAppWindowRequestFrame(PrAppWindow* window);
 
 // Requests a frame that the display does not pace, as soon as the run loop takes it, which comes even while the display
-// refreshes nothing, as while it sleeps. A frame that must render whether or not it is shown, such as a capture, asks
-// for one. On a platform whose display never stops the frames, it is a request for a frame.
+// refreshes nothing, as while it sleeps. A program whose frames must render whether or not they are shown, as a
+// capture's must, asks for one in each frame until it is done. A frame that the display paces may never come. On a
+// platform whose display never stops the frames, it is a request for a frame.
 void prAppWindowRequestUnpacedFrame(PrAppWindow* window);
 
 // Sets or returns the window's title. The setter copies the title, and the returned view is valid until the title

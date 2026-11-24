@@ -911,6 +911,10 @@ void bindFrame(const FragmentDevice* d, const FragmentFrameState& state, PrGpuCo
         prGpuCommandsSetBuffer(commands, 0, state.data, state.dataOffset);
 }
 
+// Every device has the slots of a draw's textures: the slots tier's, less the one that Vulkan's push descriptors take
+// from a pipeline (pr/gpu_vulkan.h).
+static_assert(uint32_t(FragmentSlot_Count) <= uint32_t(kPrGpuMinTextureSlots) - 1);
+
 } // namespace
 
 PrStatus fragmentDeviceCreate(PrGpuDevice* device, FragmentDevice* PR_NULLABLE* PR_NONNULL out) {
@@ -919,8 +923,6 @@ PrStatus fragmentDeviceCreate(PrGpuDevice* device, FragmentDevice* PR_NULLABLE* 
     // and a draw's textures.
     const PrGpuDeviceInfo& info = prGpuDeviceInfo(device);
     bool slots = (info.features & PrGpuFeatureFlag_Bindless) == 0;
-    if (slots && (info.maxBufferSlots < 1 || info.maxTextureSlots < FragmentSlot_Count))
-        return PrStatus_NotSupported;
     const unsigned char* shaders = slots ? kDrawFragmentSlotShaders : kDrawFragmentShaders;
     uint64_t size = slots ? sizeof(kDrawFragmentSlotShaders) : sizeof(kDrawFragmentShaders);
     PrGpuShaderLibrary* library = nullptr;

@@ -259,3 +259,100 @@ target_link_libraries(crossword PRIVATE prax::compress_select prax::image_select
 if (PR_DEVELOP)
     pr_module_tests(crossword_game crossword/tests/test_crossword_game.cpp)
 endif()
+# The render features: a page for each feature of lib/render, as procedural scenes that sweep its parameters, with
+# lib/draw's label of each page over the view. The pages are a library of their own, which the example and its tests
+# link, with a shader set that lists the library's OpenPBR type beside the example's own material types, its toon
+# shading model and its terrain's geometry.
+pr_render_shaders(render_features_shaders RenderFeatures
+    SOURCES render_features/features_materials.slang render_features/features_terrain.slang
+    MATERIAL OpenPbr STRUCT RenderMaterialOpenPbr
+    MATERIAL Checker STRUCT FeaturesChecker
+    MATERIAL Pulse STRUCT FeaturesPulse
+    MATERIAL Toon STRUCT FeaturesToon
+    GEOMETRY Terrain STRUCT FeaturesTerrain TRIANGLES)
+# The frame renderers' passes compiled with the set, which the example and its tests draw with.
+pr_render_forward_shaders(render_features_forward_shaders SET render_features_shaders)
+pr_render_visbuffer_shaders(render_features_visbuffer_shaders SET render_features_shaders)
+# The deferred renderer's default layout, with the example's toon model stored beside the library's, as an application
+# stores a model of its own in a layout of the renderer's.
+pr_render_gbuffer_shaders(render_features_gbuffer_shaders SET render_features_shaders
+    SOURCES render_features/features_gbuffer.slang STORES Checker Pulse Toon)
+# The debug renderer's shading compiled with the set, which the tests trace the rays page with.
+pr_render_trace_shaders(render_features_trace_shaders SET render_features_shaders)
+# The path tracer's pass compiled with the set, which --pathtrace and the tests draw the pages with.
+pr_render_pathtrace_shaders(render_features_pathtrace_shaders SET render_features_shaders)
+# A probe volume's trace compiled with the set, which the probes page's volume updates with.
+pr_render_probe_shaders(render_features_probe_shaders SET render_features_shaders)
+add_library(render_features_pages STATIC render_features/features.cpp render_features/features_terrain.cpp)
+target_include_directories(render_features_pages PUBLIC ${PROJECT_SOURCE_DIR})
+target_link_libraries(render_features_pages PUBLIC render_features_shaders render_features_probe_shaders prax::mesh
+                                                   prax::render prax::core_cpp
+                                            PRIVATE prax::color prax::gpu pr_warnings)
+pr_example(render_features render_features/main.cpp FONT_FILES "NotoSans[wdth,wght].ttf")
+target_link_libraries(render_features PRIVATE prax::camera prax::compress_select prax::image_select prax::gpu_select
+                                              render_features_pages render_features_forward_shaders
+                                              render_features_visbuffer_shaders render_features_gbuffer_shaders
+                                              render_features_pathtrace_shaders prax::render_pathtrace
+                                              prax::app prax::draw
+                                              prax::draw_select
+                                              prax::app_select prax::font
+                                              prax::gpu prax::render prax::render_forward prax::render_visbuffer
+                                              prax::render_gbuffer prax::task prax::text prax::image
+                                              prax::core_cpp)
+# Every page, offscreen, alike with slots and with handles and by every frame renderer: on each backend that the system
+# has a device for, and on the web in a page, on its WebGPU.
+if (PR_DEVELOP)
+    add_executable(render_features_tests render_features/test_render_features.cpp)
+    target_link_libraries(render_features_tests PRIVATE prax::camera prax::gpu_select render_features_pages
+                                                        render_features_forward_shaders render_features_visbuffer_shaders
+                                                        render_features_gbuffer_shaders render_gbuffer_wide_shaders
+                                                        prax::gpu prax::render prax::render_forward
+                                                        prax::render_visbuffer prax::render_gbuffer prax::core_cpp
+                                                        render_features_trace_shaders prax::render_trace harness_png
+                                                        render_features_pathtrace_shaders prax::render_pathtrace
+                                                        test_main pr_warnings)
+    if (PR_GPU_VULKAN)
+        target_compile_definitions(render_features_tests PRIVATE PR_RENDER_TEST_VULKAN)
+    endif()
+    pr_add_tests(render_features_tests)
+    if (PR_GPU_WEBGPU)
+        pr_page_tests(render_features render_features/test_render_features.cpp)
+        target_link_libraries(render_features_page_tests PRIVATE prax::camera prax::gpu_select render_features_pages
+                                                                render_features_forward_shaders
+                                                                render_features_visbuffer_shaders
+                                                                render_features_gbuffer_shaders
+                                                                render_gbuffer_wide_shaders prax::gpu prax::render
+                                                                prax::render_forward prax::render_visbuffer
+                                                                prax::render_gbuffer render_features_trace_shaders
+                                                                prax::render_trace render_features_pathtrace_shaders
+                                                                prax::render_pathtrace)
+        target_compile_definitions(render_features_page_tests PRIVATE PR_RENDER_TEST_WEBGPU)
+    endif()
+endif()
+
+# The model viewer: a browser of glTF files, each loaded by lib/model and drawn by lib/render, with lib/draw's text over
+# it.
+# A model on screen in one file, in a Studio window: lib/stage, lib/camera, lib/render and lib/model.
+pr_example(model_minimal model_minimal/main.cpp)
+target_link_libraries(model_minimal PRIVATE prax::camera prax::compress_select prax::image_select prax::model_select
+                                            prax::render prax::render_forward prax::stage prax::studio_app
+                                            prax::studio_kit prax::texture_select prax::core_cpp)
+
+# The viewer draws with lib/model's shader set, which holds every material type that a model's format draws with.
+pr_example(model_viewer
+    model_viewer/main.cpp
+    model_viewer/viewer_list.cpp
+    model_viewer/viewer_overlay.cpp
+    model_viewer/viewer_stage.cpp
+    FONT_FILES "NotoSans[wdth,wght].ttf"
+)
+target_link_libraries(model_viewer PRIVATE prax::camera prax::stage prax::compress_select prax::image_select
+                                           prax::gpu_select prax::app
+                                           prax::color prax::draw prax::draw_select
+                                           prax::app_select
+                                           prax::font prax::geom
+                                           prax::gpu
+                                           prax::model prax::model_select prax::model_shaders prax::render
+                                           prax::render_forward prax::render_visbuffer prax::render_gbuffer
+                                           prax::render_pathtrace prax::task prax::text prax::texture
+                                           prax::texture_select prax::image prax::core_cpp)

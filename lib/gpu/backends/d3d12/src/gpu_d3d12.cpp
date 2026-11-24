@@ -58,12 +58,12 @@ extern const PrGpuPass kPassFunctions;
 extern const PrGpuSwapChain kSwapChainFunctions;
 extern const PrGpuShaderLibrary kLibraryFunctions;
 
-// The number of slots of each kind. Buffer slots are root descriptors, which the root signature's 64 words hold beside
-// the push data, and texture slots are descriptor tables.
-constexpr uint32_t kBufferSlots = 4;
-constexpr uint32_t kRwBufferSlots = 4;
-constexpr uint32_t kTextureSlots = 8;
-constexpr uint32_t kRwTextureSlots = 4;
+// The number of slots of each kind. Each kind is a descriptor table of the root signature, whose 64 words hold the push
+// data's 32 beside them. A command buffer writes a table's views into the shader-visible heap when its slots change.
+constexpr uint32_t kBufferSlots = 16;
+constexpr uint32_t kRwBufferSlots = 8;
+constexpr uint32_t kTextureSlots = 16;
+constexpr uint32_t kRwTextureSlots = 8;
 
 // The descriptors of the slots' tables, after the handles in each shader-visible heap, in blocks that a command buffer
 // takes and holds until its work is done. Slot zero of the handles is never used, so that zero is none, and the handles
@@ -76,15 +76,15 @@ constexpr uint32_t kMaxSamplers = D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE - k
 constexpr uint32_t kTableBlock = 256;
 constexpr uint32_t kTableSamplerBlock = 64;
 
-// The root signature's parameters, as pr/gpu.slang declares their registers: the root data, the Buffer and RwBuffer
-// slots as root descriptors at t and u in space 1, and the tables of the Texture slots, their samplers and the
-// RwTexture slots at t, s and u in space 2.
+// The root signature's parameters, as pr/gpu.slang declares their registers: the root data, the tables of the Buffer
+// and RwBuffer slots at t and u in space 1, and the tables of the Texture slots, their samplers and the RwTexture slots
+// at t, s and u in space 2.
 enum {
     D3d12Root_Push,         // b0
     D3d12Root_Uniforms,     // b1
     D3d12Root_Buffers,
-    D3d12Root_RwBuffers = D3d12Root_Buffers + kBufferSlots,
-    D3d12Root_Textures = D3d12Root_RwBuffers + kRwBufferSlots,
+    D3d12Root_RwBuffers,
+    D3d12Root_Textures,
     D3d12Root_Samplers,
     D3d12Root_RwTextures,
     D3d12Root_Count,
@@ -137,16 +137,27 @@ enum {
     D3d12Slot_Buffer,
     D3d12Slot_Texture,
     D3d12Slot_Storage,      // the unordered access view of the resource in another slot
+    D3d12Slot_Structure,    // an acceleration structure, whose slot holds its shader resource view
 };
 typedef uint8_t D3d12Slot;
 
 // A buffer, a texture or a view. A view covers the subresources of its resource from `firstLevel` and `firstLayer`,
-// which subresource indices count from.
+// which subresource indices count from. What an acceleration structure was made for, and the scratch that its builds
+// and updates take.
+struct D3d12Structure {
+    PrGpuStructureKind kind;
+    PrGpuStructureFlags flags;
+    uint64_t bytes;
+    uint64_t buildScratch;
+    uint64_t updateScratch;
+};
+
 struct D3d12Resource {
     D3d12Slot kind;
     union {
         PrGpuBufferDesc buffer;
         PrGpuTextureDesc texture;
+        D3d12Structure structure;
     };
     ID3D12Resource* PR_NULLABLE resource;   // held; null for a storage slot
     uint32_t storage;                       // the slot of the unordered access view, or zero
@@ -298,17 +309,22 @@ struct D3d12Commands : GpuSharedCommands {
     D3d12DirtyFlags dirty;
     PrGpuNativeStateFlags changed;            // the state that the device changed since the last sync
 
-    // The resources bound to the slots: the buffers' addresses, zero where unbound, Buffer slots then RwBuffer slots,
-    // and the resource slots of the textures and the sampler slots of their samplers. The tables are written again
-    // before a draw or a dispatch after their slots change.
-    D3D12_GPU_VIRTUAL_ADDRESS buffers[kBufferSlots + kRwBufferSlots];
+    // The resources bound to the slots, by their resource slots and zero where unbound: the buffers, Buffer slots then
+    // RwBuffer slots, with their offsets, and the textures and the sampler slots of their samplers. The tables are
+    // written again before a draw or a dispatch after their slots change.
+    uint32_t buffers[kBufferSlots + kRwBufferSlots];
+    uint64_t bufferOffsets[kBufferSlots + kRwBufferSlots];
     uint32_t textures[kTextureSlots];
     uint32_t samplers[kTextureSlots];
     uint32_t rwTextures[kRwTextureSlots];
+    bool buffersChanged;
+    bool rwBuffersChanged;
     bool texturesChanged;
     bool samplersChanged;
     bool rwTexturesChanged;
-    D3D12_GPU_DESCRIPTOR_HANDLE textureTable;   // zero until written
+    D3D12_GPU_DESCRIPTOR_HANDLE bufferTable;    // zero until written
+    D3D12_GPU_DESCRIPTOR_HANDLE rwBufferTable;
+    D3D12_GPU_DESCRIPTOR_HANDLE textureTable;
     D3D12_GPU_DESCRIPTOR_HANDLE samplerTable;
     D3D12_GPU_DESCRIPTOR_HANDLE rwTextureTable;
     D3d12TableBlocks tableBlocks;
@@ -683,6 +699,8 @@ D3D12_BARRIER_SYNC syncOf(PrGpuAccessFlags access) {
         sync |= D3D12_BARRIER_SYNC_RENDER_TARGET;
     if (access & (PrGpuAccessFlag_DepthStencilRead | PrGpuAccessFlag_DepthStencilWrite))
         sync |= D3D12_BARRIER_SYNC_DEPTH_STENCIL;
+    if (access & (PrGpuAccessFlag_StructureInput | PrGpuAccessFlag_StructureRead | PrGpuAccessFlag_StructureWrite))
+        sync |= D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE;
     return sync;
 }
 
@@ -707,6 +725,13 @@ D3D12_BARRIER_ACCESS accessOf(PrGpuAccessFlags access) {
         a |= D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ;
     if (access & PrGpuAccessFlag_DepthStencilWrite)
         a |= D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE;
+    // A build reads its vertices and indices as shader resources.
+    if (access & PrGpuAccessFlag_StructureInput)
+        a |= D3D12_BARRIER_ACCESS_SHADER_RESOURCE;
+    if (access & PrGpuAccessFlag_StructureRead)
+        a |= D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ;
+    if (access & PrGpuAccessFlag_StructureWrite)
+        a |= D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE;
     return a == D3D12_BARRIER_ACCESS_COMMON ? D3D12_BARRIER_ACCESS_NO_ACCESS : a;
 }
 
@@ -1279,6 +1304,9 @@ void globalBarrier(ID3D12GraphicsCommandList7* list, PrGpuAccessFlags before, Pr
     D3D12_GLOBAL_BARRIER b{};
     b.AccessBefore = accessOf(before);
     b.AccessAfter = accessOf(after);
+    // A shader's ray queries read a structure that a build wrote as a structure.
+    if ((before & PrGpuAccessFlag_StructureWrite) != 0 && (after & PrGpuAccessFlag_ShaderRead) != 0)
+        b.AccessAfter |= D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ;
     b.SyncBefore = b.AccessBefore == D3D12_BARRIER_ACCESS_NO_ACCESS ? D3D12_BARRIER_SYNC_NONE : syncOf(before);
     b.SyncAfter = b.AccessAfter == D3D12_BARRIER_ACCESS_NO_ACCESS ? D3D12_BARRIER_SYNC_NONE : syncOf(after);
     if (b.SyncBefore == D3D12_BARRIER_SYNC_NONE && b.SyncAfter == D3D12_BARRIER_SYNC_NONE)
@@ -1774,21 +1802,19 @@ PrStatus samplerCreate(PrGpuDevice* device, const PrGpuSamplerDesc* desc, PrGpuS
 
 // The entries hold each entry point's DXIL, which a pipeline compiles from as it is made.
 PrStatus shaderLibraryCreate(PrGpuDevice* device, PrGpuShaderEntry* entries, uint32_t entryCount,
-        PrGpuShaderLibrary* PR_NULLABLE* PR_NONNULL out) {
+        PrGpuShaderSlot* PR_NULLABLE slots, uint32_t slotCount, PrGpuShaderLibrary* PR_NULLABLE* PR_NONNULL out) {
     if (entryCount == 0)
         return PrStatus_InvalidData;
     D3d12Library* library = allocZeroed<D3d12Library>();
     static_cast<PrGpuShaderLibrary&>(*library) = kLibraryFunctions;
-    library->device = device;
-    library->entryCount = entryCount;
-    library->entries = entries;
+    gpuSharedLibraryInit(library, device, entries, entryCount, slots, slotCount);
     *out = library;
     return PrStatus_Ok;
 }
 
 void shaderLibraryDestroy(PrGpuShaderLibrary* library) {
     D3d12Library* l = static_cast<D3d12Library*>(library);
-    prMemoryFree(l->entries);
+    gpuSharedLibraryReset(l);
     prMemoryFree(l);
 }
 
@@ -2130,8 +2156,55 @@ uint32_t takeTable(D3d12Device* d, D3d12Commands* c, bool samplers, uint32_t cou
     return block;
 }
 
+// Writes the raw view of a buffer slot from its offset to the end of the buffer, or a null view where it is unbound.
+void writeSlotBufferView(D3d12Device* d, uint32_t id, uint64_t offset, bool storage, D3D12_CPU_DESCRIPTOR_HANDLE to) {
+    ID3D12Resource* resource = nullptr;
+    UINT64 first = 0;
+    UINT elements = 0;
+    if (id != 0) {
+        const D3d12Resource& r = d->resources[id];
+        resource = r.resource;
+        first = offset / 4;
+        elements = UINT((r.buffer.size - offset) / 4);
+    }
+    if (storage) {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC v{};
+        v.Format = DXGI_FORMAT_R32_TYPELESS;
+        v.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+        v.Buffer.FirstElement = first;
+        v.Buffer.NumElements = elements;
+        v.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+        d->device->CreateUnorderedAccessView(resource, nullptr, &v, to);
+        return;
+    }
+    D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+    v.Format = DXGI_FORMAT_R32_TYPELESS;
+    v.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+    v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    v.Buffer.FirstElement = first;
+    v.Buffer.NumElements = elements;
+    v.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+    d->device->CreateShaderResourceView(resource, &v, to);
+}
+
 // Writes the tables of the slots that changed since they were last written.
 void writeTables(D3d12Device* d, D3d12Commands* c) {
+    if (c->buffersChanged) {
+        c->buffersChanged = false;
+        uint32_t first = takeTable(d, c, false, kBufferSlots);
+        for (uint32_t i = 0; i < kBufferSlots; ++i)
+            writeSlotBufferView(d, c->buffers[i], c->bufferOffsets[i], false, resourceDescriptor(d, first + i));
+        c->bufferTable = resourceTable(d, first);
+    }
+    if (c->rwBuffersChanged) {
+        c->rwBuffersChanged = false;
+        uint32_t first = takeTable(d, c, false, kRwBufferSlots);
+        for (uint32_t i = 0; i < kRwBufferSlots; ++i) {
+            uint32_t at = kBufferSlots + i;
+            writeSlotBufferView(d, c->buffers[at], c->bufferOffsets[at], true, resourceDescriptor(d, first + i));
+        }
+        c->rwBufferTable = resourceTable(d, first);
+    }
     if (c->texturesChanged) {
         c->texturesChanged = false;
         uint32_t first = takeTable(d, c, false, kTextureSlots);
@@ -2190,17 +2263,13 @@ void writeTables(D3d12Device* d, D3d12Commands* c) {
     }
 }
 
-// Sets the slots on a bind point: the buffers that are bound, and the tables that were written.
-template <typename SetView, typename SetStorage, typename SetTable>
-void setSlots(const D3d12Commands* c, SetView setView, SetStorage setStorage, SetTable setTable) {
-    for (uint32_t i = 0; i < kBufferSlots; ++i) {
-        if (c->buffers[i] != 0)
-            setView(D3d12Root_Buffers + i, c->buffers[i]);
-    }
-    for (uint32_t i = 0; i < kRwBufferSlots; ++i) {
-        if (c->buffers[kBufferSlots + i] != 0)
-            setStorage(D3d12Root_RwBuffers + i, c->buffers[kBufferSlots + i]);
-    }
+// Sets the slots on a bind point: the tables that were written.
+template <typename SetTable>
+void setSlots(const D3d12Commands* c, SetTable setTable) {
+    if (c->bufferTable.ptr != 0)
+        setTable(D3d12Root_Buffers, c->bufferTable);
+    if (c->rwBufferTable.ptr != 0)
+        setTable(D3d12Root_RwBuffers, c->rwBufferTable);
     if (c->textureTable.ptr != 0)
         setTable(D3d12Root_Textures, c->textureTable);
     if (c->samplerTable.ptr != 0)
@@ -2214,9 +2283,7 @@ void flushGraphicsRoot(D3d12Device* d, D3d12Commands* c) {
     ID3D12GraphicsCommandList7* list = c->list.list;
     if (c->dirty & D3d12DirtyFlag_GraphicsSlots) {
         writeTables(d, c);
-        setSlots(c, [&](UINT at, D3D12_GPU_VIRTUAL_ADDRESS a) { list->SetGraphicsRootShaderResourceView(at, a); },
-            [&](UINT at, D3D12_GPU_VIRTUAL_ADDRESS a) { list->SetGraphicsRootUnorderedAccessView(at, a); },
-            [&](UINT at, D3D12_GPU_DESCRIPTOR_HANDLE t) { list->SetGraphicsRootDescriptorTable(at, t); });
+        setSlots(c, [&](UINT at, D3D12_GPU_DESCRIPTOR_HANDLE t) { list->SetGraphicsRootDescriptorTable(at, t); });
         c->dirty &= ~D3d12DirtyFlag_GraphicsSlots;
     }
     if (c->dirty & D3d12DirtyFlag_GraphicsPush) {
@@ -2234,9 +2301,7 @@ void flushComputeRoot(D3d12Device* d, D3d12Commands* c) {
     ID3D12GraphicsCommandList7* list = c->list.list;
     if (c->dirty & D3d12DirtyFlag_ComputeSlots) {
         writeTables(d, c);
-        setSlots(c, [&](UINT at, D3D12_GPU_VIRTUAL_ADDRESS a) { list->SetComputeRootShaderResourceView(at, a); },
-            [&](UINT at, D3D12_GPU_VIRTUAL_ADDRESS a) { list->SetComputeRootUnorderedAccessView(at, a); },
-            [&](UINT at, D3D12_GPU_DESCRIPTOR_HANDLE t) { list->SetComputeRootDescriptorTable(at, t); });
+        setSlots(c, [&](UINT at, D3D12_GPU_DESCRIPTOR_HANDLE t) { list->SetComputeRootDescriptorTable(at, t); });
         c->dirty &= ~D3d12DirtyFlag_ComputeSlots;
     }
     if ((c->dirty & D3d12DirtyFlag_ComputePush) && c->pushWords != 0) {
@@ -2248,10 +2313,18 @@ void flushComputeRoot(D3d12Device* d, D3d12Commands* c) {
     c->dirty &= ~(D3d12DirtyFlag_ComputePush | D3d12DirtyFlag_ComputeUniforms);
 }
 
-// Buffer slots bind the buffer's address from the offset, as a root descriptor.
+// Buffer slots bind the buffer from the offset, at index `at` of the slots' buffers, as a raw view in a table.
 void setBufferSlot(PrGpuCommands* commands, uint32_t at, PrGpuBuffer buffer, uint64_t offset) {
     D3d12Commands* c = commandsOf(commands);
-    c->buffers[at] = buffer.id != 0 ? d3d12Of(c->device)->resources[buffer.id].address + offset : 0;
+    uint64_t from = buffer.id != 0 ? offset : 0;
+    if (c->buffers[at] != buffer.id || c->bufferOffsets[at] != from) {
+        c->buffers[at] = buffer.id;
+        c->bufferOffsets[at] = from;
+        if (at < kBufferSlots)
+            c->buffersChanged = true;
+        else
+            c->rwBuffersChanged = true;
+    }
     c->dirty |= D3d12DirtyFlag_GraphicsSlots | D3d12DirtyFlag_ComputeSlots;
 }
 
@@ -2818,10 +2891,13 @@ void passNativeDraw(PrGpuPass* handle, PrGpuNativeKind, PrGpuNativeDrawFn draw, 
         coverAttachments(pass, c->list.list);
     c->pipeline = 0;
     prMemZero(c->buffers, sizeof(c->buffers));
+    prMemZero(c->bufferOffsets, sizeof(c->bufferOffsets));
     prMemZero(c->textures, sizeof(c->textures));
     prMemZero(c->samplers, sizeof(c->samplers));
     prMemZero(c->rwTextures, sizeof(c->rwTextures));
+    c->buffersChanged = c->rwBuffersChanged = false;
     c->texturesChanged = c->samplersChanged = c->rwTexturesChanged = false;
+    c->bufferTable = c->rwBufferTable = D3D12_GPU_DESCRIPTOR_HANDLE{};
     c->textureTable = c->samplerTable = c->rwTextureTable = D3D12_GPU_DESCRIPTOR_HANDLE{};
     prMemZero(c->vertexBuffers, sizeof(c->vertexBuffers));
     c->vertexBuffersChanged = false;
@@ -3308,27 +3384,19 @@ ID3D12RootSignature* PR_NULLABLE createRootSignature(ID3D12Device* device) {
     parameters[D3d12Root_Push].Constants = D3D12_ROOT_CONSTANTS{0, 0, kPrGpuMaxPushBytes / 4};
     parameters[D3d12Root_Uniforms].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     parameters[D3d12Root_Uniforms].Descriptor = D3D12_ROOT_DESCRIPTOR1{1, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};
-    // The slots' buffers may be written by the work before them, and an RwBuffer by the shader that reads it.
-    for (uint32_t i = 0; i < kBufferSlots; ++i) {
-        parameters[D3d12Root_Buffers + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-        parameters[D3d12Root_Buffers + i].Descriptor =
-            D3D12_ROOT_DESCRIPTOR1{i, 1, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
-    }
-    for (uint32_t i = 0; i < kRwBufferSlots; ++i) {
-        parameters[D3d12Root_RwBuffers + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-        parameters[D3d12Root_RwBuffers + i].Descriptor =
-            D3D12_ROOT_DESCRIPTOR1{i, 1, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
-    }
-    // A table's unbound entries are null views, and its views' data may change while the table is set.
+    // A table's unbound entries are null views, and its views' data may change while the table is set: a slot's buffer
+    // may be written by the work before it, and an RwBuffer by the shader that reads it.
     const D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
         D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
-    const D3D12_DESCRIPTOR_RANGE1 ranges[3] = {
+    const D3D12_DESCRIPTOR_RANGE1 ranges[5] = {
+        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kBufferSlots, 0, 1, kVolatile, 0},
+        {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kRwBufferSlots, 0, 1, kVolatile, 0},
         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kTextureSlots, 0, 2, kVolatile, 0},
         {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, kTextureSlots, 0, 2, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0},
         {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kRwTextureSlots, 0, 2, kVolatile, 0},
     };
-    for (uint32_t i = 0; i < 3; ++i) {
-        D3D12_ROOT_PARAMETER1& p = parameters[D3d12Root_Textures + i];
+    for (uint32_t i = 0; i < 5; ++i) {
+        D3D12_ROOT_PARAMETER1& p = parameters[D3d12Root_Buffers + i];
         p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         p.DescriptorTable = D3D12_ROOT_DESCRIPTOR_TABLE1{1, &ranges[i]};
     }
@@ -3428,6 +3496,185 @@ void nameAdapter(D3d12Device* d) {
         d->adapter[size] = 0;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Acceleration structures (pr/gpu_ray.h), on DXR 1.1's inline ray tracing
+//
+// A structure is a committed buffer in the layout of acceleration structures, and its slot holds the shader resource
+// view of a raytracing acceleration structure at the buffer's address, which shader model 6.6 reads from the heap. A
+// build takes a scratch buffer of its own, and a top-level build an upload buffer of D3D12's instance descriptions,
+// which are retired at once, so the device frees them once the command buffer is done.
+
+// Returns the inputs of a build of a structure from `triangles` or `instanceCount` instances at `instances`, with the
+// geometries' descriptions in `geometries`. A creation's inputs read no buffer, and only their counts matter.
+D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS structureInputs(D3d12Device* d, PrGpuStructureKind kind,
+        PrGpuStructureFlags flags, const PrGpuTriangles* PR_NULLABLE triangles, uint32_t geometryCount,
+        uint32_t instanceCount, D3D12_GPU_VIRTUAL_ADDRESS instances, bool update,
+        RawArray<D3D12_RAYTRACING_GEOMETRY_DESC>* geometries) {
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs{};
+    inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+    inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+    if ((flags & PrGpuStructureFlag_FastBuild) != 0)
+        inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+    if ((flags & PrGpuStructureFlag_Update) != 0)
+        inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
+    if (update)
+        inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+    if (kind == PrGpuStructureKind_Top) {
+        inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+        inputs.NumDescs = instanceCount;
+        inputs.InstanceDescs = instances;
+        return inputs;
+    }
+    for (uint32_t i = 0; i < geometryCount; ++i) {
+        const PrGpuTriangles& t = triangles[i];
+        D3D12_RAYTRACING_GEOMETRY_DESC g{};
+        g.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+        g.Flags = t.opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
+        g.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
+        g.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
+        g.Triangles.IndexCount = t.triangleCount * 3;
+        g.Triangles.VertexCount = t.vertexCount;
+        g.Triangles.VertexBuffer.StrideInBytes = t.vertexStride;
+        if (t.vertices.id != 0) {
+            g.Triangles.IndexBuffer = d->resources[t.indices.id].address + t.indexOffset;
+            g.Triangles.VertexBuffer.StartAddress = d->resources[t.vertices.id].address + t.vertexOffset;
+        }
+        geometries->push(g);
+    }
+    inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+    inputs.NumDescs = geometries->count;
+    inputs.pGeometryDescs = geometries->data;
+    return inputs;
+}
+
+PrStatus structureCreate(PrGpuDevice* device, const PrGpuStructureDesc* desc, PrGpuStructure* out) {
+    D3d12Device* d = d3d12Of(device);
+    RawArray<D3D12_RAYTRACING_GEOMETRY_DESC> geometries{};
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = structureInputs(d, desc->kind, desc->flags,
+        desc->triangles, desc->geometryCount, desc->instanceCount, 0, false, &geometries);
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes{};
+    d->device->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &sizes);
+    geometries.reset();
+    uint64_t bytes = alignUp(sizes.ResultDataMaxSizeInBytes,
+        uint64_t(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT));
+    ID3D12Resource* buffer = createBuffer(d, bytes, D3D12_HEAP_TYPE_DEFAULT,
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE);
+    if (buffer == nullptr)
+        return PrStatus_Limit;
+    nameObject(buffer, desc->name);
+    uint32_t slot = takeSlot(d);
+    if (slot == 0) {
+        buffer->Release();
+        return PrStatus_Limit;
+    }
+    D3d12Resource& r = d->resources[slot];
+    r.kind = D3d12Slot_Structure;
+    r.structure = D3d12Structure{
+        .kind = desc->kind,
+        .flags = desc->flags,
+        .bytes = bytes,
+        .buildScratch = sizes.ScratchDataSizeInBytes,
+        .updateScratch = sizes.UpdateScratchDataSizeInBytes,
+    };
+    r.resource = buffer;
+    r.address = buffer->GetGPUVirtualAddress();
+    D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+    v.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
+    v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    v.RaytracingAccelerationStructure.Location = r.address;
+    d->device->CreateShaderResourceView(nullptr, &v, resourceDescriptor(d, slot));
+    out->id = slot;
+    return PrStatus_Ok;
+}
+
+void structureRetain(PrGpuDevice* device, PrGpuStructure structure) {
+    d3d12Of(device)->resources.retain(structure.id);
+}
+
+void structureRelease(PrGpuDevice* device, PrGpuStructure structure) {
+    if (d3d12Of(device)->resources.release(structure.id))
+        retire(d3d12Of(device), D3d12RetiredKind_Resource, structure.id);
+}
+
+PrGpuStructureInfo structureInfo(const PrGpuDevice* device, PrGpuStructure structure) {
+    const D3d12Structure& s = d3d12Of(device)->resources[structure.id].structure;
+    return PrGpuStructureInfo{.kind = s.kind, .bytes = s.bytes, .scratchBytes = s.buildScratch};
+}
+
+// Makes a buffer for one build, which the device retires once the build releases it.
+PrGpuBuffer buildBuffer(PrGpuDevice* device, uint64_t size, PrGpuMemory memory) {
+    PrGpuBufferDesc desc{.size = size != 0 ? size : 16, .usage = PrGpuBufferUsageFlag_Storage, .memory = memory};
+    PrGpuBuffer buffer{};
+    if (bufferCreate(device, &desc, &buffer) != PrStatus_Ok)
+        return PrGpuBuffer{};
+    return buffer;
+}
+
+void commandsBuildStructure(PrGpuCommands* commands, const PrGpuStructureBuild* build) {
+    gpuSharedCheckOutsidePass(commands);
+    PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
+    D3d12Device* d = d3d12Of(device);
+    const D3d12Resource& r = d->resources[build->structure.id];
+    const D3d12Structure& s = r.structure;
+    PrGpuBuffer instances{};
+    if (s.kind == PrGpuStructureKind_Top) {
+        uint32_t count = build->instanceCount != 0 ? build->instanceCount : 1;
+        instances = buildBuffer(device, sizeof(D3D12_RAYTRACING_INSTANCE_DESC) * count, PrGpuMemory_Upload);
+        if (instances.id == 0)
+            return;
+        D3D12_RAYTRACING_INSTANCE_DESC* written =
+            reinterpret_cast<D3D12_RAYTRACING_INSTANCE_DESC*>(d->resources[instances.id].mapped);
+        for (uint32_t i = 0; i < build->instanceCount; ++i) {
+            const PrGpuInstance& instance = build->instances[i];
+            // D3D12's default facing, of triangles whose vertices run clockwise in a left-handed space, is the front
+            // face that pr/gpu_ray.h names.
+            UINT flags = D3D12_RAYTRACING_INSTANCE_FLAG_NONE;
+            if ((instance.flags & PrGpuInstanceFlag_FlipFacing) != 0)
+                flags |= D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE;
+            if ((instance.flags & PrGpuInstanceFlag_ForceOpaque) != 0)
+                flags |= D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE;
+            if ((instance.flags & PrGpuInstanceFlag_ForceCandidate) != 0)
+                flags |= D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE;
+            D3D12_RAYTRACING_INSTANCE_DESC v{};
+            prMemCopy(v.Transform, instance.transform.m, sizeof(v.Transform));
+            v.InstanceID = instance.id;
+            v.InstanceMask = instance.mask;
+            v.Flags = flags;
+            v.AccelerationStructure = d->resources[instance.structure.id].address;
+            written[i] = v;
+        }
+    }
+    PrGpuBuffer scratch = buildBuffer(device, build->update ? s.updateScratch : s.buildScratch, PrGpuMemory_Device);
+    if (scratch.id != 0) {
+        RawArray<D3D12_RAYTRACING_GEOMETRY_DESC> geometries{};
+        D3D12_GPU_VIRTUAL_ADDRESS instanceAddress = instances.id != 0 ? d->resources[instances.id].address : 0;
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc{};
+        desc.Inputs = structureInputs(d, s.kind, s.flags, build->triangles, build->geometryCount,
+            build->instanceCount, instanceAddress, build->update, &geometries);
+        desc.DestAccelerationStructureData = r.address;
+        desc.SourceAccelerationStructureData = build->update ? r.address : 0;
+        desc.ScratchAccelerationStructureData = d->resources[scratch.id].address;
+        commandsOf(commands)->list.list->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
+        geometries.reset();
+        bufferRelease(device, scratch);
+    }
+    if (instances.id != 0)
+        bufferRelease(device, instances);
+}
+
+// Installs the device's acceleration structures if it has DXR 1.1's inline ray tracing.
+void installStructures(D3d12Device* d) {
+    D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5{};
+    if (FAILED(d->device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))) ||
+            options5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1)
+        return;
+    d->info.features |= PrGpuFeatureFlag_RayQuery;
+    d->structureCreateFn = structureCreate;
+    d->structureRetainFn = structureRetain;
+    d->structureReleaseFn = structureRelease;
+    d->structureInfoFn = structureInfo;
+}
+
 // The functions of the device's objects.
 constexpr PrGpuCommands kCommandsFunctions = {
     .deviceFn = gpuSharedCommandsDevice,
@@ -3456,6 +3703,7 @@ constexpr PrGpuCommands kCommandsFunctions = {
     .globalBarrierFn = commandsGlobalBarrier,
     .nativeStateSyncFn = nativeStateSync,
     .passBeginFn = passBegin,
+    .buildStructureFn = commandsBuildStructure,
 };
 
 constexpr PrGpuPass kPassFunctions = {
@@ -3490,6 +3738,7 @@ constexpr PrGpuSwapChain kSwapChainFunctions = {
 constexpr PrGpuShaderLibrary kLibraryFunctions = {
     .destroyFn = shaderLibraryDestroy,
     .entriesFn = gpuSharedLibraryEntries,
+    .slotsFn = gpuSharedLibrarySlots,
 };
 
 // Makes the device's D3D12 objects, over the application's objects if the options name them, and starts the completion
@@ -3546,6 +3795,7 @@ PrStatus initializeDevice(GpuSharedDevice* device) {
     D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12{};
     d->srgbViews = SUCCEEDED(d->device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, &options12,
         sizeof(options12))) && options12.RelaxedFormatCastingSupported;
+    installStructures(d);
     return PrStatus_Ok;
 }
 
@@ -3629,10 +3879,13 @@ PrGpuDevice* prGpuD3d12Create(const PrGpuD3d12Options* PR_NULLABLE options) {
     d->info.maxViews = 1;
     // Feature level 11_0 has 4 samples in every format that it renders to, and 8 in all but the widest.
     d->info.sampleCounts = 1 | 4;
-    d->info.maxBufferSlots = kBufferSlots;
-    d->info.maxRwBufferSlots = kRwBufferSlots;
-    d->info.maxTextureSlots = kTextureSlots;
-    d->info.maxRwTextureSlots = kRwTextureSlots;
+    d->info.slots = PrGpuSlotLimits{
+        .buffers = kBufferSlots,
+        .rwBuffers = kRwBufferSlots,
+        .storageBuffers = kBufferSlots + kRwBufferSlots,
+        .textures = kTextureSlots,
+        .rwTextures = kRwTextureSlots,
+    };
     d->info.storageOffsetAlignment = 16;
     gpuSharedDeviceStart(d, d->options.pool, d->options.ready, d->options.readyContext);
     return d;

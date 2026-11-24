@@ -161,10 +161,11 @@ inline bool near(const uint8_t* t, uint8_t r, uint8_t g, uint8_t b, uint8_t a, i
 
 // Runs `test` on a fixture for each backend that the build has and the system has a device for, and again on a device
 // of slots only where the backend makes one. A run without the platform's GPU (harness::gpuTests) tests the memory
-// backend alone.
+// backend alone, and a run with it fails if no GPU's device is made.
 template <typename Test>
 void onEachBackend(Test test) {
     const bool slotModes[] = {false, true};
+    uint32_t gpus = 0;
     for (PrGpuBackend backend = PrGpuBackend_Default + 1; backend < PrGpuBackend_Count; ++backend) {
         if (!gpuTests() && backend != PrGpuBackend_Memory)
             continue;
@@ -172,12 +173,16 @@ void onEachBackend(Test test) {
             Fixture f(backend, slotsOnly);
             if (f.device == nullptr)
                 continue;
+            gpus += backend != PrGpuBackend_Memory && backend != PrGpuBackend_Canvas2d ? 1 : 0;
             PrStringView name = prBackendName(prGpuSelectInterface(), backend);
             CAPTURE(name);
             CAPTURE(slotsOnly);
             test(f);
         }
     }
+    // A run of the GPU's tests that finds no GPU would test the memory backend alone and pass.
+    if (gpuTests())
+        REQUIRE_MESSAGE(gpus > 0, "no GPU device for the tests; a run without a GPU sets PR_TEST_NO_GPU");
 }
 
 // Runs `test` as onEachBackend does, on the devices that have PrGpuFeatureFlag_Bindless.

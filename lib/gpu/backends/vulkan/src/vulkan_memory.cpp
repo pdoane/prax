@@ -66,6 +66,14 @@ bool deviceAllocate(VulkanDevice* d, uint32_t type, uint64_t size, const Request
         dedicated.image = request->image;
         info.pNext = &dedicated;
     }
+    // Every buffer of a device with ray queries has a device address, which its memory must allow.
+    VkMemoryAllocateFlagsInfo flags{};
+    flags.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
+    flags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+    if (d->rayQuery) {
+        flags.pNext = info.pNext;
+        info.pNext = &flags;
+    }
     if (!vulkanCheck(d, d->vk.AllocateMemory(d->device, &info, nullptr, out)))
         return false;
     ++d->memoryInfo.allocations;

@@ -22,6 +22,7 @@
 #include "pr/studio_window.h"
 #include "pr/task.h"
 #include "pr/text.h"
+#include "pr/texture_cache.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -92,6 +93,23 @@ PrGpuDevice* PR_NULLABLE prStudioAppDevice(const PrStudioApp* app);
 PrDrawRenderer* PR_NULLABLE prStudioAppRenderer(const PrStudioApp* app);
 const PrCompressCodecSet* PR_NULLABLE prStudioAppCompress(const PrStudioApp* app);
 const PrImageCodecSet* PR_NULLABLE prStudioAppImages(const PrStudioApp* app);
+
+// A kind of object that lives as long as the application's device, such as a 3D renderer that every view of every
+// window shares. `create` makes one on the device, with the application's texture cache and pool, or returns null if
+// the device takes none. `frameBegin`, if it is given, begins the object's frame: each window calls it once in each of
+// its frames, before its GPU views render.
+typedef struct PrStudioAppDeviceObjectType {
+    void* PR_NULLABLE (*PR_NONNULL create)(PrGpuDevice* device, PrTextureCache* PR_NULLABLE textures,
+        PrTaskPool* PR_NULLABLE pool);
+    void (*destroy)(void* object);
+    void (*PR_NULLABLE frameBegin)(void* object);
+} PrStudioAppDeviceObjectType;
+
+// Returns the application's object of `type` on its device, which the call makes, and begins the frame of, the first
+// time that a view asks for it. Returns null without a device, or if the type makes none. The application frees the
+// object when the device goes, after the GPU views' `lost` callbacks, and makes another on the next device when a view
+// asks again. Called on the thread that runs the windows.
+void* PR_NULLABLE prStudioAppDeviceObject(PrStudioApp* app, const PrStudioAppDeviceObjectType* type);
 
 #if defined(__cplusplus)
 }

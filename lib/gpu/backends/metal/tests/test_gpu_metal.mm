@@ -2,8 +2,10 @@
 // interface's own tests run on Metal as well.
 
 #include "pr/array.h"
+#include "pr/atomic.h"
 #include "pr/gpu_metal.h"
 #include "pr/mem.h"
+#include "pr/thread.h"
 
 #include "gpu/backends/shared/src/gpu_shared_metal_display.h"
 #include "gpu/tests/kTestGpuNativeShaders.h"
@@ -360,6 +362,64 @@ TEST_CASE("metal frees the staging of an upload once the upload's work is done")
     NSUInteger after = device.currentAllocatedSize;
     // A device that kept each upload's staging would hold sixteen blocks more.
     CHECK(after < before + 2 * kUploadBytes);
+    prGpuTextureRelease(f.device, texture);
+}
+
+TEST_CASE("metal uploads while the queue is full and the handler of a completed command buffer frees a buffer") {
+    Fixture f;
+    if (f.device == nullptr)
+        return;
+    // The most command buffers that a queue holds incomplete, as MTLCommandQueue has by default.
+    constexpr uint32_t kQueueMost = 64;
+    struct Held {
+        PrGpuDevice* device;
+        PrGpuBuffer buffer;
+        Atomic<bool> reading;   // the read's handler runs, and holds the handlers after it
+        Atomic<bool> released;  // the read's handler may return
+        Atomic<bool> uploaded;
+    } held{f.device, f.buffer(16, PrGpuBufferUsageFlag_Storage)};
+    PrGpuTexture texture = f.target();
+    // No batch of uploads is open, so the upload opens one, which takes a new command buffer of the queue.
+    prGpuDeviceWaitIdle(f.device);
+    Array<PrGpuCommands*> incomplete;
+    for (uint32_t i = 0; i + 1 < kQueueMost; ++i) {
+        PrGpuCommands* commands = nullptr;
+        REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));
+        incomplete.push(commands);
+    }
+    // The last place is a read's, whose handler waits. Its command buffer is incomplete until the handlers after it,
+    // which free the read's buffer, return.
+    PrGpuCommands* read = nullptr;
+    REQUIRE(prGpuCommandsBegin(f.device, nullptr, &read));
+    prGpuCommandsReadTexture(read, texture, PrGpuAccessFlag_ShaderRead, [](void* context, PrPixelView) {
+        Held& h = *static_cast<Held*>(context);
+        h.reading.store(true);
+        while (!h.released.load())
+            prThreadSleep(1);
+    }, &held);
+    prGpuCommandsSubmit(read);
+    while (!held.reading.load())
+        prThreadSleep(1);
+    PrThread uploader;
+    prThreadStart(&uploader, [](void* context) {
+        Held& h = *static_cast<Held*>(context);
+        const uint32_t words[4] = {1, 2, 3, 4};
+        prGpuBufferUpload(h.device, h.buffer, 0, words, sizeof words);
+        h.uploaded.store(true);
+    }, &held);
+    // The upload waits for a place in the queue, and the read's handler returns meanwhile.
+    prThreadSleep(100);
+    held.released.store(true);
+    for (uint32_t waited = 0; waited < 5000 && !held.uploaded.load(); ++waited)
+        prThreadSleep(1);
+    if (!held.uploaded.load())
+        PR_FATAL("an upload that waits for the queue holds what the handlers of completed command buffers take");
+    prThreadJoin(&uploader);
+    for (PrGpuCommands* commands : incomplete)
+        prGpuCommandsSubmit(commands);
+    prGpuDeviceWaitIdle(f.device);
+    CHECK(f.words(held.buffer, 4) == Array<uint32_t>({1, 2, 3, 4}));
+    prGpuBufferRelease(f.device, held.buffer);
     prGpuTextureRelease(f.device, texture);
 }
 

@@ -19,6 +19,9 @@ lib/<module>/backends/shared/     code that the module's backends share, laid ou
                                   headers in src. Only the module's backends and comparisons include it
 lib/<module>/select/              the module's selector, the library prax::<module>_select, which creates an object of
                                   a chosen backend. Programs and composition libraries link it
+lib/<module>/shaders/             the module's shader set (docs/render.md), the library prax::<module>_shaders: the
+                                  material types of what the module makes for lib/render, and the frame renderers'
+                                  passes compiled with them. Programs and composition libraries link it
 lib/<module>/comparisons/<name>/  a backend that wraps another implementation for comparison with the module. It is
                                   not a product backend, but it follows a backend's rules
 lib/<module>/CMakeLists.txt       the module's library and backends, its layers' libraries, and its tests
@@ -56,7 +59,7 @@ tools/harness/                    code shared by the harnesses, the tools and th
   nothing in core is a subject of its own. The toolkit holds general-purpose data structures and algorithms. A
   facility with its own domain, such as JSON or task scheduling, is a module.
 - A type that has a subject lives in that subject's module, however small, together with its operations. Color values
-  are in `lib/color`, rectangles and transforms in `lib/geom`, and locales in `lib/locale`. The build assumes COMDAT
+  are in `lib/color`, rectangles, boxes and transforms in `lib/geom`, and locales in `lib/locale`. The build assumes COMDAT
   folding, so functions that a consumer does not call add nothing to its binary.
 - An interface module defines a record of functions and the dispatch over it. It also holds the types that those
   operations take and return, as `lib/app` holds displays and user preferences. Its library includes each backend that
@@ -89,7 +92,7 @@ tools/harness/                    code shared by the harnesses, the tools and th
 | --- | --- |
 | public type / function | `Pr<Tag><Name>` / `pr<Tag><Subject><Verb>`: `PrDrawList`, `prDrawListPushGroup`. The subject is what the function creates, changes or reports, which is not necessarily its first parameter. A function with no subject is `pr<Tag><Verb>`: `prColorConvert` |
 | enum value / flag | `Pr<Type>_<Name>` / `Pr<Type>Flag_<Name>`. Combinations are members too |
-| constant | `k` prefix. A limit is `k<Subject>Max<What>`. In a public header, an integer that fits in an `int` is `enum { kPrX = n }`. Anything else, such as a float, is `PR_CONSTANT`, which is `constexpr` in C++. A constant is never a macro unless an `#if` reads it |
+| constant | `k` prefix. A limit is `k<Subject>Max<What>`. In a public header, an integer that fits in an `int` is `enum { kPrX = n }`. Anything else, such as a float, is `PR_CONSTANT`, which is `constexpr` in C++. A constant is never a macro unless an `#if` reads it, or Slang pastes it into a register as a slot's number (pr/gpu.slang), which a header that C and Slang share names `_SLOT_` or `_SLOTS` |
 | callback type | `Fn` suffix, with `void* context` as its first parameter. A function that takes a callback takes its context as the next parameter |
 | implementation | `pr_impl::`. Every module's implementation shares this namespace, so a function or type declared in an internal header begins with a word that belongs to its module (`layoutBlock`, `CssValue`, not `css::Value`). That word is the module's tag, a backend's name (`cpuShade`), or a format that the module reads (`sfntOpen`, `pngDecode`). `lint.py` checks it (`module-word`). Otherwise it is named like a public function, without `pr` |
 | C++ API | `pr::`, in the public headers of a C++ layer and the sources that implement them. A source of the C++ API is one `pr` block, with its anonymous namespace inside it |

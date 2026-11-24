@@ -59,6 +59,14 @@ PrGpuTextureDesc frameDesc(PrGpuTextureUsageFlags usage = 0) {
         PrGpuTextureUsageFlag_RenderTarget | PrGpuTextureUsageFlag_Sampled | usage);
 }
 
+// The size of the buffers that the tests create and add to frames.
+constexpr uint64_t kBufferBytes = 64;
+
+// The description of a buffer of the frame that work writes and reads.
+PrGpuBufferDesc frameBufferDesc() {
+    return PrGpuBufferDesc{.size = kBufferBytes, .usage = PrGpuBufferUsageFlag_Storage};
+}
+
 // The names of the passes that a recording called, in order.
 typedef Array<PrStringView> Calls;
 
@@ -79,6 +87,25 @@ bool sameCalls(const Calls& calls, Span<const PrStringView> expected) {
             return false;
     }
     return true;
+}
+
+// Adds work that writes `buffer`, or work that reads `source` and writes 16 bytes of `target` from `targetOffset`. When
+// the work is recorded, it stores the id of the device buffer that `buffer` or `source` has then in `*lent`.
+PrGpuGraphPass addWriter(PrGpuGraph* graph, PrStringView name, PrGpuGraphBuffer buffer, uint32_t* lent) {
+    PrGpuGraphPass pass = addWork(graph, name, [graph, buffer, lent](PrGpuCommands*) {
+        *lent = prGpuGraphBuffer(graph, buffer).id;
+    });
+    prGpuGraphUseBuffer(graph, pass, buffer, PrGpuAccessFlag_ComputeWrite);
+    return pass;
+}
+PrGpuGraphPass addReader(PrGpuGraph* graph, PrStringView name, PrGpuGraphBuffer source, PrGpuGraphBuffer target,
+        uint64_t targetOffset, uint32_t* lent) {
+    PrGpuGraphPass pass = addWork(graph, name, [graph, source, lent](PrGpuCommands*) {
+        *lent = prGpuGraphBuffer(graph, source).id;
+    });
+    prGpuGraphUseBuffer(graph, pass, source, PrGpuAccessFlag_CopyRead);
+    prGpuGraphUseBufferRange(graph, pass, target, PrGpuAccessFlag_CopyWrite, targetOffset, 16);
+    return pass;
 }
 
 // Records the graph into a command buffer of its own, and waits for the work.
@@ -289,6 +316,128 @@ TEST_CASE("a graph skips the passes that no result of the frame depends on") {
     });
 }
 
+TEST_CASE("a frame buffer has a device buffer only while its passes are recorded, and takes the same one each frame") {
+    onEachBackend([](Fixture& f) {
+        for (PrGpuGraphPriority priority : kPriorities) {
+            CAPTURE(priority);
+            PrGpuBuffer buffer = createBuffer(f, kBufferBytes);
+            PrGpuGraph* graph = createGraph(f, priority);
+            PrGpuAccessFlags resultAccesses = PrGpuAccessFlag_ShaderRead;
+            uint32_t written[2] = {};
+            uint32_t read[2] = {};
+            for (uint32_t frame = 0; frame < 2; ++frame) {
+                CAPTURE(frame);
+                prGpuGraphBegin(graph);
+                PrGpuBufferDesc desc = frameBufferDesc();
+                PrGpuGraphBuffer scratch = prGpuGraphAddBuffer(graph, &desc);
+                PrGpuGraphBuffer result = prGpuGraphImportBuffer(graph, buffer, resultAccesses);
+                prGpuGraphLeaveBuffer(graph, result, PrGpuAccessFlag_CopyWrite);
+                addWriter(graph, "fill", scratch, &written[frame]);
+                addReader(graph, "copy", scratch, result, 0, &read[frame]);
+                CHECK(prGpuGraphBuffer(graph, scratch).id == 0);
+                PrGpuGraphStats stats = record(f, graph);
+                CHECK(prGpuGraphBuffer(graph, scratch).id == 0);
+                CHECK(stats.passes == 2);
+                CHECK(stats.buffers == 1);
+                CHECK(stats.bufferBytes == kBufferBytes);
+                CHECK(stats.textures == 0);
+                // The frame buffer goes to the writer and to the reader, and the first frame brings the result to the
+                // copy. The next frame finds the device buffer in the reader's accesses.
+                CHECK(stats.barriers == (frame == 0 ? 3 : 2));
+                CHECK(prGpuGraphErrorCount(graph) == 0);
+                CHECK(written[frame] != 0);
+                CHECK(written[frame] != buffer.id);
+                CHECK(read[frame] == written[frame]);
+                resultAccesses = PrGpuAccessFlag_CopyWrite;
+            }
+            CHECK(written[1] == written[0]);
+            prGpuGraphDestroy(graph);
+            prGpuBufferRelease(f.device, buffer);
+        }
+    });
+}
+
+TEST_CASE("a second import of a texture or a buffer returns the first import's resource") {
+    onEachBackend([](Fixture& f) {
+        PrGpuTexture target = f.target(kExtent);
+        PrGpuBuffer buffer = createBuffer(f, kBufferBytes);
+        PrGpuBuffer other = createBuffer(f, kBufferBytes);
+        PrGpuGraph* graph = createGraph(f, PrGpuGraphPriority_Barriers);
+        prGpuGraphBegin(graph);
+        PrGpuGraphTexture texture = prGpuGraphImportTexture(graph, target, PrGpuAccessFlag_ShaderRead);
+        PrGpuGraphBuffer first = prGpuGraphImportBuffer(graph, buffer, PrGpuAccessFlag_ShaderRead);
+        CHECK(prGpuGraphImportTexture(graph, target, PrGpuAccessFlag_ShaderRead).id == texture.id);
+        CHECK(prGpuGraphImportBuffer(graph, buffer, PrGpuAccessFlag_ShaderRead).id == first.id);
+        CHECK(prGpuGraphImportBuffer(graph, other, PrGpuAccessFlag_ShaderRead).id != first.id);
+        // A zero buffer names no resource, so each import of it is a resource of its own.
+        PrGpuGraphBuffer none = prGpuGraphImportBuffer(graph, PrGpuBuffer{}, PrGpuAccessFlag_ShaderRead);
+        CHECK(prGpuGraphImportBuffer(graph, PrGpuBuffer{}, PrGpuAccessFlag_ShaderRead).id != none.id);
+        record(f, graph);
+        CHECK(prGpuGraphErrorCount(graph) == 0);
+        prGpuGraphDestroy(graph);
+        prGpuBufferRelease(f.device, buffer);
+        prGpuBufferRelease(f.device, other);
+    });
+}
+
+TEST_CASE("frame buffers whose passes do not overlap share one device buffer, favoring memory") {
+    onEachBackend([](Fixture& f) {
+        PrGpuBuffer buffer = createBuffer(f, kBufferBytes);
+        PrGpuGraph* graph = createGraph(f, PrGpuGraphPriority_Memory);
+        prGpuGraphBegin(graph);
+        PrGpuBufferDesc desc = frameBufferDesc();
+        PrGpuGraphBuffer first = prGpuGraphAddBuffer(graph, &desc);
+        PrGpuGraphBuffer second = prGpuGraphAddBuffer(graph, &desc);
+        PrGpuGraphBuffer result = prGpuGraphImportBuffer(graph, buffer, PrGpuAccessFlag_ShaderRead);
+        prGpuGraphLeaveBuffer(graph, result, PrGpuAccessFlag_CopyWrite);
+        uint32_t lent[4] = {};
+        addWriter(graph, "fill first", first, &lent[0]);
+        addReader(graph, "copy first", first, result, 0, &lent[1]);
+        addWriter(graph, "fill second", second, &lent[2]);
+        addReader(graph, "copy second", second, result, 16, &lent[3]);
+        PrGpuGraphStats stats = record(f, graph);
+        CHECK(stats.passes == 4);
+        CHECK(stats.buffers == 1);
+        CHECK(stats.bufferBytes == kBufferBytes);
+        CHECK(prGpuGraphErrorCount(graph) == 0);
+        CHECK(lent[0] != 0);
+        CHECK(lent[1] == lent[0]);
+        CHECK(lent[2] == lent[0]);
+        CHECK(lent[3] == lent[0]);
+        prGpuGraphDestroy(graph);
+        prGpuBufferRelease(f.device, buffer);
+    });
+}
+
+TEST_CASE("a graph skips the work that writes a frame buffer that nothing reads, and lends that buffer nothing") {
+    onEachBackend([](Fixture& f) {
+        PrGpuBuffer buffer = createBuffer(f, kBufferBytes);
+        PrGpuGraph* graph = createGraph(f, PrGpuGraphPriority_Barriers);
+        Calls calls;
+        prGpuGraphBegin(graph);
+        PrGpuBufferDesc desc = frameBufferDesc();
+        PrGpuGraphBuffer used = prGpuGraphAddBuffer(graph, &desc);
+        PrGpuGraphBuffer unused = prGpuGraphAddBuffer(graph, &desc);
+        PrGpuGraphBuffer result = prGpuGraphImportBuffer(graph, buffer, PrGpuAccessFlag_ShaderRead);
+        prGpuGraphLeaveBuffer(graph, result, PrGpuAccessFlag_CopyWrite);
+        PrGpuGraphPass fill = addNamedWork(graph, &calls, "fill");
+        prGpuGraphUseBuffer(graph, fill, used, PrGpuAccessFlag_ComputeWrite);
+        PrGpuGraphPass skipped = addNamedWork(graph, &calls, "unused");
+        prGpuGraphUseBuffer(graph, skipped, unused, PrGpuAccessFlag_ComputeWrite);
+        PrGpuGraphPass copy = addNamedWork(graph, &calls, "copy");
+        prGpuGraphUseBuffer(graph, copy, used, PrGpuAccessFlag_CopyRead);
+        prGpuGraphUseBuffer(graph, copy, result, PrGpuAccessFlag_CopyWrite);
+        PrGpuGraphStats stats = record(f, graph);
+        const PrStringView expected[] = {"fill", "copy"};
+        CHECK(sameCalls(calls, expected));
+        CHECK(stats.passes == 2);
+        CHECK(stats.buffers == 1);
+        CHECK(prGpuGraphErrorCount(graph) == 0);
+        prGpuGraphDestroy(graph);
+        prGpuBufferRelease(f.device, buffer);
+    });
+}
+
 TEST_CASE("writers of byte ranges that do not overlap need no barrier between them, and overlapping ones do") {
     onEachBackend([](Fixture& f) {
         PrGpuBuffer buffer = createBuffer(f, 64);
@@ -457,6 +606,35 @@ TEST_CASE("a graph reports a read of a frame texture that no pass has written") 
         CHECK(prGpuGraphError(graph, 0).name == "show");
         prGpuGraphDestroy(graph);
         prGpuTextureRelease(f.device, target);
+    });
+}
+
+TEST_CASE("a graph reports a read of a frame buffer that no pass has written") {
+    onEachBackend([](Fixture& f) {
+        PrGpuBuffer buffer = createBuffer(f, kBufferBytes);
+        PrGpuGraph* graph = createGraph(f, PrGpuGraphPriority_Barriers);
+        prGpuGraphBegin(graph);
+        PrGpuBufferDesc desc = frameBufferDesc();
+        PrGpuGraphBuffer scratch = prGpuGraphAddBuffer(graph, &desc);
+        PrGpuGraphBuffer result = prGpuGraphImportBuffer(graph, buffer, PrGpuAccessFlag_ShaderRead);
+        prGpuGraphLeaveBuffer(graph, result, PrGpuAccessFlag_CopyWrite);
+        uint32_t lent[2] = {};
+        PrGpuGraphPass copy = addReader(graph, "copy", scratch, result, 0, &lent[0]);
+        // The work that writes the buffer comes too late for the read.
+        PrGpuGraphPass late = addWriter(graph, "late", scratch, &lent[1]);
+        PrGpuGraphPass after = addWork(graph, "after", [](PrGpuCommands*) {});
+        prGpuGraphFollowPass(graph, after, late);
+        PrGpuGraphStats stats = record(f, graph);
+        CHECK(stats.passes == 3);
+        REQUIRE(prGpuGraphErrorCount(graph) == 1);
+        CHECK(prGpuGraphError(graph, 0).kind == PrGpuGraphErrorKind_UnwrittenRead);
+        CHECK(prGpuGraphError(graph, 0).pass.id == copy.id);
+        CHECK(prGpuGraphError(graph, 0).name == "copy");
+        // The device buffer is the frame buffer's from the read to the write.
+        CHECK(lent[0] != 0);
+        CHECK(lent[1] == lent[0]);
+        prGpuGraphDestroy(graph);
+        prGpuBufferRelease(f.device, buffer);
     });
 }
 
@@ -646,10 +824,10 @@ TEST_CASE("a graph's passes draw what the passes before them drew, through frame
                 PrGpuGraphPass fills = addWork(graph, "fill", [graph, computed, filled](PrGpuCommands* commands) {
                     Push push = fill(0, 0, 1, 1);
                     prGpuCommandsSetPush(commands, &push, sizeof(push));
-                    prGpuCommandsSetRwTexture(commands, 2, prGpuGraphTexture(graph, computed));
+                    prGpuCommandsSetRwTexture(commands, 1, prGpuGraphTexture(graph, computed));
                     prGpuCommandsSetPipeline(commands, filled);
                     prGpuCommandsDispatch(commands, PrGpuExtent{1, 1, 1});
-                    prGpuCommandsSetRwTexture(commands, 2, PrGpuTexture{});
+                    prGpuCommandsSetRwTexture(commands, 1, PrGpuTexture{});
                 });
                 prGpuGraphUseTexture(graph, fills, computed, PrGpuAccessFlag_ComputeWrite);
                 Shown* filledShown = held(graph, Shown{graph, computed, sampled, nearest});
@@ -679,7 +857,7 @@ TEST_CASE("a graph's passes draw what the passes before them drew, through frame
     });
 }
 
-TEST_CASE("a graph on a lost device records no pass that needs a texture that it cannot lend, and stays safe") {
+TEST_CASE("a graph on a lost device records no pass that needs a texture or buffer that it cannot lend, and stays safe") {
     onEachBackend([](Fixture& f) {
         PrGpuTexture target = f.target(kExtent);
         PrGpuGraph* graph = createGraph(f, PrGpuGraphPriority_Barriers);
@@ -692,14 +870,19 @@ TEST_CASE("a graph on a lost device records no pass that needs a texture that it
             prGpuGraphBegin(graph);
             PrGpuTextureDesc desc = frameDesc();
             PrGpuGraphTexture color = prGpuGraphAddTexture(graph, &desc);
+            PrGpuBufferDesc bufferDesc = frameBufferDesc();
+            PrGpuGraphBuffer scratch = prGpuGraphAddBuffer(graph, &bufferDesc);
             PrGpuGraphTexture out = prGpuGraphImportTexture(graph, target, PrGpuAccessFlag_ShaderRead);
             // A texture that the caller could not make on the lost device.
             PrGpuGraphTexture absent = prGpuGraphImportTexture(graph, PrGpuTexture{}, PrGpuAccessFlag_ShaderRead);
             prGpuGraphLeaveTexture(graph, out, PrGpuAccessFlag_ShaderRead);
             prGpuGraphLeaveTexture(graph, absent, PrGpuAccessFlag_Present);
             addNamedPass(graph, &calls, "draw", color);
+            PrGpuGraphPass fill = addNamedWork(graph, &calls, "fill");
+            prGpuGraphUseBuffer(graph, fill, scratch, PrGpuAccessFlag_ComputeWrite);
             PrGpuGraphPass shown = addNamedPass(graph, &calls, "show", out);
             prGpuGraphUseTexture(graph, shown, color, PrGpuAccessFlag_FragmentRead);
+            prGpuGraphUseBuffer(graph, shown, scratch, PrGpuAccessFlag_FragmentRead);
             addNamedPass(graph, &calls, "absent", absent);
             addNamedWork(graph, &calls, "effects");
             if (frame == 1)
@@ -709,12 +892,71 @@ TEST_CASE("a graph on a lost device records no pass that needs a texture that it
             CHECK(sameCalls(calls, expected));
             CHECK(stats.passes == 1);
             CHECK(stats.textures == 0);
+            CHECK(stats.buffers == 0);
             CHECK(stats.barriers == 0);
             CHECK(prGpuGraphTexture(graph, color).id == 0);
+            CHECK(prGpuGraphBuffer(graph, scratch).id == 0);
             prGpuCommandsSubmit(commands);
         }
         // A graph is destroyed with a frame that was never recorded.
         prGpuGraphDestroy(graph);
+        prGpuTextureRelease(f.device, target);
+    });
+}
+
+TEST_CASE("a graph that times its passes reports each recorded pass's time once the frame's work is done") {
+    onEachBackend([](Fixture& f) {
+        PrGpuTexture target = f.target(kExtent);
+        PrGpuPipeline solid = f.pipeline("quadVertex", "solid");
+        PrGpuBuffer buffer = createBuffer(f, kBufferBytes);
+        PrGpuGraph* graph = prGpuGraphCreate(f.device, nullptr);
+        prGpuGraphSetTiming(graph, PrGpuGraphTiming_Passes);
+        for (uint32_t frame = 0; frame < 2; ++frame) {
+            prGpuGraphBegin(graph);
+            PrGpuGraphTexture out = prGpuGraphImportTexture(graph, target, PrGpuAccessFlag_ShaderRead);
+            prGpuGraphLeaveTexture(graph, out, PrGpuAccessFlag_ShaderRead);
+            PrGpuGraphBuffer kept = prGpuGraphImportBuffer(graph, buffer, PrGpuAccessFlag_ComputeRead);
+            prGpuGraphLeaveBuffer(graph, kept, PrGpuAccessFlag_ComputeRead);
+            addPass(graph, clearing("draw", out), [solid](PrGpuPass* pass) {
+                PrGpuCommands* commands = prGpuPassCommands(pass);
+                Push push = fill(0, 1, 0, 1);
+                prGpuCommandsSetPipeline(commands, solid);
+                prGpuCommandsSetPush(commands, &push, sizeof(push));
+                prGpuPassDraw(pass, 4, 1, 0, 0);
+            });
+            PrGpuTextureDesc unusedDesc = frameDesc();
+            addPass(graph, clearing("unused", prGpuGraphAddTexture(graph, &unusedDesc)), [](PrGpuPass*) {});
+            PrGpuGraphPass copies = addWork(graph, "copy", [graph, kept](PrGpuCommands* commands) {
+                PrGpuBuffer device = prGpuGraphBuffer(graph, kept);
+                prGpuCommandsCopyBuffer(commands, device, 0, device, kBufferBytes / 2, kBufferBytes / 2);
+            });
+            prGpuGraphUseBuffer(graph, copies, kept, PrGpuAccessFlag_CopyWrite);
+            record(f, graph);
+            prGpuDeviceWaitIdle(f.device);
+        }
+        // The frames' times arrive on the device's thread after their fences, and the next frame takes them.
+        for (int i = 0; i < 1000 && prGpuGraphTimedFrames(graph) < 2; ++i) {
+            prGpuDeviceWaitIdle(f.device);
+            prGpuGraphBegin(graph);
+        }
+        PrGpuGraphPassTime times[4] = {};
+        uint32_t count = prGpuGraphPassTimes(graph, times, 4);
+        if ((prGpuDeviceInfo(f.device).features & PrGpuFeatureFlag_SpanTimestamps) == 0) {
+            CHECK(prGpuGraphTimedFrames(graph) == 0);
+            CHECK(count == 0);
+        } else {
+            CHECK(prGpuGraphTimedFrames(graph) == 2);
+            REQUIRE(count == 2);
+            CHECK(times[0].name == "draw");
+            CHECK(times[1].name == "copy");
+            CHECK(times[0].milliseconds > 0);
+            CHECK(times[0].startMilliseconds == 0);
+            CHECK(times[1].milliseconds >= 0);
+            CHECK(times[1].startMilliseconds >= 0);
+        }
+        prGpuGraphDestroy(graph);
+        prGpuBufferRelease(f.device, buffer);
+        prGpuPipelineRelease(f.device, solid);
         prGpuTextureRelease(f.device, target);
     });
 }

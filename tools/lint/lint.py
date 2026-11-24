@@ -23,6 +23,7 @@ import tokenize
 import urllib.parse
 
 import tools
+from tools.fetch import checkouts
 from tools.lint import modules
 from tools.suite.prax import suite
 
@@ -488,10 +489,13 @@ STATIC_CONSTANT = re.compile(r"^static\s+const\s+[\w\s*]*?\b(k\w+)\s*(?:\[[^\]]*
 def check_macro_constants(report, path, text):
     """A public header spells an integer constant as `enum { kPrX = n }` and any other constant as
     `PR_CONSTANT float kPrX`, which is constexpr in C++, never as a static const. A macro holds a value only if the
-    preprocessor reads it, in an #if."""
+    preprocessor reads it: in an #if, or as a slot's number, which Slang pastes into a register's name (pr/gpu.slang)
+    and which a header that C and Slang share names _SLOT_ or _SLOTS."""
     for match in MACRO_CONSTANT.finditer(text):
         name = match.group(1)
         if re.search(r"^#\s*(?:el)?if\b.*\b%s\b" % name, text, re.M):
+            continue
+        if re.search(r"_SLOTS?(?:_|$)", name):
             continue
         report.add(path, line_of(text, match.start()), "macro-constant",
                    "%s is a macro; a constant is an enum or a PR_CONSTANT" % name)
@@ -2211,7 +2215,7 @@ def check_implementation_names(report, path, text):
 
 
 # The module words that begin the names of internal functions, as `layoutBlock` and `cssParse` begin with theirs.
-MODULE_WORDS = ("layout|css|dom|html|js|kit|ui|draw|text|font|path|svg|lottie|url|image|cpu|sfnt|woff|gpu|app"
+MODULE_WORDS = ("layout|css|dom|html|js|kit|ui|draw|text|font|path|svg|lottie|url|image|cpu|sfnt|woff|gpu|app|render"
                 "|fragment|triangles|jpeg|png|gif|brotli|inflate|deflate")
 
 # Matches a name that a comment or a document refers to: a public name (`Pr`, `pr`, `kPr`) wherever it is, and a
@@ -2303,7 +2307,8 @@ def check_include_paths(report, path, text):
 # harness's doctest header stands in for doctest's own, so it sorts and is allowed as doctest is (check_test_include).
 THIRD_PARTY = {
     "tools/harness/test.h": ("lib/*/tests/*", "examples/*/tests/*", "apps/*/tests/*", "tools/*/tests/*",
-                             "tools/harness/kit_fixture.h", "tools/harness/test.cpp"),
+                             "tools/harness/kit_fixture.h", "tools/harness/render_fixture.h",
+                             "tools/harness/test.cpp"),
     "mimalloc.h": ("lib/core/backends/mimalloc/src/core_mimalloc.cpp",),
     "quickjs.h": ("lib/*/quickjs/*", "lib/*/quickjs_cpp/*", "lib/lottie/src/lottie_expression.cpp", "tools/shell/page_host.cpp",
                   "apps/browser/main.cpp"),
@@ -2319,6 +2324,8 @@ THIRD_PARTY = {
     "vterm.h": ("tools/bench/vterm_bench/libvterm_engine.cpp",),
     "cmark-gfm.h": ("tools/suite/markdown/cmark_gfm_reference.cpp",),
     "cmark-gfm-core-extensions.h": ("tools/suite/markdown/cmark_gfm_reference.cpp",),
+    "mikktspace.h": ("tools/suite/tangents/tangent_references.cpp",),
+    "meshoptimizer.h": ("tools/suite/tangents/tangent_references.cpp", "tools/suite/meshopt/tests/*.cpp"),
     "zstd.h": ("tools/suite/zstd/zstd_compare.cpp", "tools/bench/compress_bench.cpp"),
     "zlib.h": ("tools/bench/compress_bench.cpp",),
     "brotli/decode.h": ("tools/bench/compress_bench.cpp",),
@@ -2534,9 +2541,10 @@ def public_handles(paths, texts):
 def check_backend_names(report, paths, texts):
     """An interface's record is named for what callers hold, never `Backend`. A backend's own header declares the
     function that makes the record, pr<Interface><Backend>Create, named for the backend's directory,
-    lib/<interface>/backends/<backend> or lib/<interface>/comparisons/<backend>. Only the record is the backend: any
-    other handle of its interface that a backend makes, as a family of core's makes a PrBlob, is named for what it
-    does."""
+    lib/<interface>/backends/<backend> or lib/<interface>/comparisons/<backend>. An interface of several records names
+    the maker of each other record for it, as pr<Interface><Backend><Record>Create, as lib/model's formats make their
+    sources with prModelGltfSourceCreate. Only the records are the backend: any other handle of its interface that a
+    backend makes, as a family of core's makes a PrBlob, is named for what it does."""
     handles = public_handles(paths, texts)
     records = set()
     for path in paths:
@@ -2558,7 +2566,10 @@ def check_backend_names(report, paths, texts):
                 if made_type not in records or handles.get(made_type) not in interfaces_of(backend):
                     continue
                 expected = "pr" + backend_file_prefix(backend).replace("_", "") + "create"
-                if name.lower() != expected:
+                interface = backend.split("/")[1].replace("_", "")
+                record = made_type.lower()
+                named = expected[:-len("create")] + record[len(interface):] + "create"
+                if name.lower() != expected and not (record.startswith(interface) and name.lower() == named):
                     report.add(path, line_of(text, match.start()), "backend-name",
                                "%s makes a Pr%s, so it is named like %s" % (name, made_type, expected))
 
@@ -2809,11 +2820,12 @@ def check_homes(report, headers, sources, texts):
 # as PrIRect is of PrRect, is a tag of its own.
 TAGS = {
     "lib/core": ("Adler32", "Ascii", "Base64", "Blob", "ByteView", "Condition", "Core", "Crash", "Crc32", "DateTime",
-                 "DVec2", "Environment", "F32", "F64", "Fail", "File", "Float16", "Hash", "IVec2", "Mem", "Memory",
-                 "Mutex", "Notifier", "Pixel", "Pixels", "Random", "RawString", "Resource", "Sha1", "Status", "String",
-                 "TextBuffer", "Thread", "Time", "U64", "UVec2", "Utf8", "Vec2", "Vec3", "Vmem", "Wtf8", "Xxh64"),
-    "lib/geom": ("Affine2", "Affine4", "Corner", "DAffine2", "DMatrix3", "DMatrix4", "IRect", "Matrix3", "Matrix4",
-                 "Rect"),
+                 "DVec2", "DVec3", "DVec4", "Environment", "F32", "F64", "Fail", "File", "Float16", "Hash", "IVec2",
+                 "IVec3", "IVec4", "Mem", "Memory", "Mutex", "Notifier", "Pixel", "Pixels", "Random", "RawString",
+                 "Resource", "Sha1", "Status", "String", "TextBuffer", "Thread", "Time", "U64", "UVec2", "Utf8", "Vec2",
+                 "Vec3", "Vec4", "Vmem", "Wtf8", "Xxh64"),
+    "lib/geom": ("Affine2", "Affine3", "Affine4", "Box3", "Corner", "DAffine2", "DMatrix2", "DMatrix3", "DMatrix4",
+                 "DQuat", "IRect", "Matrix3", "Matrix4", "Quat", "Rect", "Sphere"),
     "lib/locale": ("Language", "Locale", "Region", "Script"),
     "lib/webidl": ("WebIdl",),
     "lib/websocket": ("WebSocket",),
@@ -2828,10 +2840,10 @@ VOCABULARY = ("lib/core", "lib/geom", "lib/locale")
 
 
 def tag_module(path):
-    """Returns the module that owns the names in a public header. The names of a backend or a selector belong to the
-    module of its interface."""
+    """Returns the module that owns the names in a public header. The names of a backend, a selector or a shader set
+    belong to the module that they serve."""
     module = os.path.relpath(public_module(path), ROOT).replace(os.sep, "/")
-    return re.split(r"/(?:backends|comparisons)/", module)[0].removesuffix("/select")
+    return re.split(r"/(?:backends|comparisons)/", module)[0].removesuffix("/select").removesuffix("/shaders")
 
 
 def module_tags(module):
@@ -3124,8 +3136,8 @@ SHORTNAME = r"\b([a-z][a-z0-9]*(?:-[a-z0-9]+)*)"
 # Matches a spec reference such as `css-syntax-3/#consume-escaped-code-point`: a spec's shortname and the id of the
 # passage. An id may hold balanced parentheses, as in `attribute-value-(double-quoted)-state`, and does not end in the
 # punctuation of the surrounding sentence. A shortname inside a URL is not a reference. A shortname may hold capitals,
-# as SVG2 and DOM-Parsing do.
-SPEC_ID = re.compile(r"(?<![\w./:-])([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)" +
+# as SVG2 and DOM-Parsing do, and may end in a minor version, as glTF-2.0 does.
+SPEC_ID = re.compile(r"(?<![\w./:-])([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*(?:\.[0-9]+)?)" +
                      r"/#((?:[A-Za-z0-9_%]|[.:\-](?=[A-Za-z0-9_%(\-])|'(?=[A-Za-z]+-)|\([A-Za-z0-9_.:%\-]*\))+)")
 
 # Matches a shortname followed by a section number or a quoted name, which a reference does not use, on one line or
@@ -3150,6 +3162,26 @@ def spec_ids():
         ids[file[:-len(".json")]] = {urllib.parse.unquote(url[url.index("#") + 1:])
                                      for url in urls if "#" in url}
     ids.update(markdown_spec_ids())
+    ids.update(asciidoc_spec_ids())
+    return ids
+
+
+# The specifications written in AsciiDoc that webref does not extract, by shortname, with the checkouts that dev.sh
+# fetches them in.
+ASCIIDOC_SPECS = {
+    "glTF-2.0": ("gltf_spec", os.path.join(ROOT, "third_party", "gltf-spec", "Specification.adoc")),
+}
+
+
+def asciidoc_spec_ids():
+    """Returns the ids of the passages of each AsciiDoc specification, by shortname. A passage's id is the anchor
+    written before it, `[[id]]`, which the published specification keeps."""
+    ids = {}
+    for spec, (checkout, path) in ASCIIDOC_SPECS.items():
+        if not os.path.isfile(path):
+            sys.exit("no %s specification at %s; run ./dev.sh fetch %s" % (spec, path, checkout))
+        with open(path, encoding="utf-8") as f:
+            ids[spec] = set(re.findall(r"^\[\[([A-Za-z0-9_-]+)\]\]", f.read(), re.M))
     return ids
 
 
@@ -3158,6 +3190,7 @@ def spec_ids():
 MARKDOWN_SPECS = {
     "commonmark": ("commonmark", os.path.join(ROOT, "third_party", "commonmark-spec", "spec.txt")),
     "gfm": ("cmark_gfm", os.path.join(ROOT, "third_party", "cmark-gfm", "test", "spec.txt")),
+    "usd-core": ("usd_spec", os.path.join(ROOT, "third_party", checkouts.USD_SPEC_DIRECTORY, "core_spec.md")),
 }
 
 
@@ -3328,17 +3361,23 @@ def check_module_dependencies(report):
                            "%s links %s, but includes none of its headers" % (target.name, linked))
 
 
-# The format libraries. Each holds the API of one format (docs/conventions.md, "Formats").
-FORMAT_LIBRARIES = ("basis", "bc", "bmp", "dds", "etc2", "exr", "hdr", "ktx", "lz4", "psd", "qoi", "tga", "webp", "zstd")
+# The libraries of formats, each of which holds its format's API: of images and compression (docs/texture.md), and of
+# scenes and their materials (docs/model.md).
+FORMAT_LIBRARIES = ("basis", "bc", "bmp", "dds", "draco", "etc2", "exr", "gltf", "hdr", "ktx", "lz4", "materialx",
+                    "psd", "qoi", "tga", "usd", "webp", "zstd")
 
-# The interfaces that read formats. Their backends adapt the format libraries.
-FORMAT_INTERFACES = ("compress", "image", "texture")
+# The interfaces that read formats, whose backends adapt the format libraries (docs/conventions.md, "Formats"), and the
+# runtimes among them, which hold more than their formats' adapters and which no format library links.
+FORMAT_INTERFACES = ("compress", "image", "model", "texture")
+FORMAT_RUNTIMES = ("model",)
 
 
 def check_format_dependencies(report):
-    """Only the backends of an interface reach a format. A file of an interface in FORMAT_INTERFACES that is outside
-    the interface's backends/ includes no header of a format library. The interface's own sources then depend on no
-    format, and a program carries only the adapters that it creates."""
+    """Only an interface's backends reach a format: a file of lib/compress, lib/image, lib/model or lib/texture outside
+    its backends/ includes no header of a format library, so the interface's own sources depend on no format, and a
+    program carries only the adapters that it creates. A format library depends on no runtime that adapts it: lib/gltf
+    and lib/usd do not link lib/model, directly or through another library, so a program that reads a document to
+    inspect it links no renderer."""
     graph = modules.targets(ROOT)
     owners = modules.header_owners(ROOT, graph)
     for name in FORMAT_INTERFACES:
@@ -3354,8 +3393,28 @@ def check_format_dependencies(report):
                 owner = owners.get(match.group(1))
                 if owner in FORMAT_LIBRARIES:
                     report.add(path, line_of(text, match.start()), "format-dependency",
-                               "%s includes pr/%s, a header of the format library %s, outside its backends" %
+                               "%s includes pr/%s, of the format library %s, outside its backends" %
                                (name, match.group(1), owner))
+    for name in FORMAT_LIBRARIES:
+        target = graph.get(name)
+        if target is None:
+            continue
+        for linked in sorted(target.links):
+            # What the library links, and what that links in turn, which the library carries too.
+            reached = {linked: [linked]}
+            pending = [linked]
+            while pending:
+                at = pending.pop()
+                below = graph.get(at)
+                for further in sorted(below.links) if below is not None else ():
+                    if further not in reached:
+                        reached[further] = reached[at] + [further]
+                        pending.append(further)
+            for runtime in sorted(set(reached) & set(FORMAT_RUNTIMES)):
+                cmake, line = target.link_lines[linked]
+                chain = " through ".join(reversed(reached[runtime]))
+                report.add(os.path.join(ROOT, cmake), line, "format-dependency",
+                           "%s links %s, which adapts it; its adapter is a backend of %s" % (name, chain, runtime))
 
 
 def is_test(path):

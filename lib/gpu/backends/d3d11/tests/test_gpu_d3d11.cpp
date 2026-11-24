@@ -50,8 +50,6 @@ TEST_CASE("d3d11 binds resources only to slots") {
     CHECK(info.backend == "Direct3D 11");
     CHECK((info.features & PrGpuFeatureFlag_Bindless) == 0);
     CHECK(info.limits.resources == prGpuDeviceLimitsDefault().resources);
-    CHECK(info.maxBufferSlots == 4);
-    CHECK(info.maxTextureSlots == 8);
 }
 
 TEST_CASE("d3d11 refuses a pipeline whose shaders reach resources by handle, and makes one that binds slots") {

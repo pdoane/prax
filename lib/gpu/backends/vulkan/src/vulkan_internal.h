@@ -54,6 +54,7 @@ namespace pr_impl {
     X(GetPhysicalDeviceFormatProperties) \
     X(GetPhysicalDeviceMemoryProperties) \
     X(GetPhysicalDeviceProperties) \
+    X(GetPhysicalDeviceProperties2) \
     X(GetPhysicalDeviceQueueFamilyProperties) \
     X(GetPhysicalDeviceSurfaceCapabilitiesKHR) \
     X(GetPhysicalDeviceSurfaceFormatsKHR) \
@@ -75,6 +76,7 @@ namespace pr_impl {
     X(CmdBindDescriptorSets) \
     X(CmdBindIndexBuffer) \
     X(CmdBindVertexBuffers) \
+    X(CmdBuildAccelerationStructuresKHR) \
     X(CmdBindPipeline) \
     X(CmdCopyBuffer) \
     X(CmdCopyBufferToImage) \
@@ -98,6 +100,7 @@ namespace pr_impl {
     X(CmdSetStencilReference) \
     X(CmdSetViewport) \
     X(CmdWriteTimestamp2) \
+    X(CreateAccelerationStructureKHR) \
     X(CreateBuffer) \
     X(CreateCommandPool) \
     X(CreateComputePipelines) \
@@ -112,6 +115,7 @@ namespace pr_impl {
     X(CreateSemaphore) \
     X(CreateShaderModule) \
     X(CreateSwapchainKHR) \
+    X(DestroyAccelerationStructureKHR) \
     X(DestroyBuffer) \
     X(DestroyCommandPool) \
     X(DestroyDescriptorPool) \
@@ -129,6 +133,9 @@ namespace pr_impl {
     X(DeviceWaitIdle) \
     X(EndCommandBuffer) \
     X(FreeMemory) \
+    X(GetAccelerationStructureBuildSizesKHR) \
+    X(GetAccelerationStructureDeviceAddressKHR) \
+    X(GetBufferDeviceAddress) \
     X(GetBufferMemoryRequirements2) \
     X(GetDeviceQueue) \
     X(GetImageMemoryRequirements2) \
@@ -157,11 +164,12 @@ struct VulkanFunctions {
 // The member declarations end with VulkanFunctions.
 #undef PR_VULKAN_MEMBER
 
-// The sets of the pipeline layout, as pr/gpu.slang and cmake/shader_library.cmake place them. Set 0 is empty, because
-// Slang keeps it for registers that no binding names.
+// The sets of a pipeline's layout, as pr/gpu.slang and cmake/shader_library.cmake place them. Sets 0 and 1 are empty.
+// Slang keeps set 0 for registers that no binding names. The push set is last, so that the sets before it are the same
+// in every pipeline's layout and stay bound across pipelines whose push sets differ.
 enum {
-    VulkanSet_Push = 1,             // the uniform buffer and the target that a draw reads, as push descriptors
     VulkanSet_Bindless = 2,         // the samplers at binding 0, and the mutable descriptors at binding 2
+    VulkanSet_Push = 3,             // the uniform buffer, the target that a draw reads and the slots, pushed
     VulkanSet_Count,
 };
 typedef uint32_t VulkanSet;
@@ -173,31 +181,26 @@ enum {
 };
 typedef uint32_t VulkanBinding;
 
-// The number of slots of each kind, which keeps the push set within the 32 descriptors that every device pushes.
-constexpr uint32_t kVulkanBufferSlots = 4;
-constexpr uint32_t kVulkanRwBufferSlots = 4;
-constexpr uint32_t kVulkanTextureSlots = 8;
-constexpr uint32_t kVulkanRwTextureSlots = 4;
-
-// The bindings of the push set, as pr/gpu.slang places them. A Texture slot is a sampled image and its sampler, at two
-// bindings.
+// The bindings of the push set, as pr/gpu.slang places them: the uniform buffer, the target that a draw reads, and from
+// VulkanPushBinding_Slots, kVulkanSlotBindings for each number of slot. Those are the number's Buffer slot, RwBuffer
+// slot, Texture slot's sampled image and sampler, and RwTexture slot, in the order of PrGpuSlotKind with the sampler
+// after the image.
 enum {
     VulkanPushBinding_Uniforms = 0,
     VulkanPushBinding_Target = 1,
-    VulkanPushBinding_Buffers = 2,
-    VulkanPushBinding_RwBuffers = VulkanPushBinding_Buffers + kVulkanBufferSlots,
-    VulkanPushBinding_Textures = VulkanPushBinding_RwBuffers + kVulkanRwBufferSlots,
-    VulkanPushBinding_RwTextures = VulkanPushBinding_Textures + 2 * kVulkanTextureSlots,
-    VulkanPushBinding_Count = VulkanPushBinding_RwTextures + kVulkanRwTextureSlots,
+    VulkanPushBinding_Slots = 2,
 };
 typedef uint32_t VulkanPushBinding;
+constexpr uint32_t kVulkanSlotBindings = 5;
 
-// The resources bound to a command buffer's slots, as they are pushed. A null buffer, view or sampler is unbound.
+// The resources bound to a command buffer's slots, as they are pushed, by slot. Each array holds the device's limit of
+// its kind (PrGpuSlotLimits). A null buffer, view or sampler is unbound.
 struct VulkanSlots {
-    VkDescriptorBufferInfo buffers[kVulkanBufferSlots + kVulkanRwBufferSlots];
-    VkDescriptorImageInfo textures[kVulkanTextureSlots];
-    VkDescriptorImageInfo samplers[kVulkanTextureSlots];
-    VkDescriptorImageInfo rwTextures[kVulkanRwTextureSlots];
+    RawArray<VkDescriptorBufferInfo> buffers;
+    RawArray<VkDescriptorBufferInfo> rwBuffers;
+    RawArray<VkDescriptorImageInfo> textures;
+    RawArray<VkDescriptorImageInfo> samplers;
+    RawArray<VkDescriptorImageInfo> rwTextures;
 };
 
 // The size of the stream's chunks. A larger allocation takes a chunk of its own.
@@ -271,6 +274,7 @@ enum {
     VulkanSlotKind_Buffer,
     VulkanSlotKind_Texture,
     VulkanSlotKind_StorageView,     // the storage view of the texture at `owner`
+    VulkanSlotKind_Structure,       // an acceleration structure, whose slot holds a buffer of its address
 };
 typedef uint8_t VulkanSlotKind;
 
@@ -287,6 +291,19 @@ struct VulkanAttachmentView {
 inline uint32_t vulkanViewMask(uint8_t views) {
     return views > 1 ? (1u << views) - 1 : 0;
 }
+
+// An acceleration structure: what it was made for, the scratch that its builds and updates take, and the buffer of its
+// device address that its slot of the bindless array holds (pr/gpu_ray.slang). Its storage is the slot's buffer.
+struct VulkanStructure {
+    PrGpuStructureKind kind;
+    PrGpuStructureFlags flags;
+    VkAccelerationStructureKHR structure;
+    uint64_t bytes;
+    uint64_t buildScratch;
+    uint64_t updateScratch;
+    VkBuffer addressBuffer;
+    VulkanMemory addressMemory;
+};
 
 // A slot of the bindless array, and what it holds.
 struct VulkanResource {
@@ -306,6 +323,7 @@ struct VulkanResource {
     uint16_t firstLayer;
     bool presentable;           // an image of a swap chain, which alone takes the layout of a present
     RawArray<VulkanAttachmentView> attachments;
+    VulkanStructure structure;
 };
 
 // A sampler, by its slot.
@@ -313,12 +331,17 @@ struct VulkanSampler {
     VkSampler sampler;
 };
 
-// A pipeline, by its id less one.
+// A pipeline, by its id less one: the pipeline, and the layout of its push set, which holds the slots that its library
+// declares and the target if the pipeline reads it.
 struct VulkanPipeline {
     VkPipeline pipeline;
+    VkPipelineLayout layout;
+    VkDescriptorSetLayout pushLayout;
     VkPipelineBindPoint bindPoint;
     PrGpuExtent groupSize;
     bool readsTarget;
+    uint32_t slotCount;
+    PrGpuShaderSlot* PR_NULLABLE slots;     // a copy of the library's
 };
 
 // A chunk of the stream: memory that the GPU reads and the CPU writes, with a slot of the bindless array.
@@ -374,7 +397,18 @@ struct VulkanDoneCall {
     void* PR_NULLABLE context;
 };
 
-// A command pool and its command buffer, with a query pool that times its work, reused once the work is done.
+// A function that a command buffer calls with the times of its spans once it is done.
+struct VulkanSpansCall {
+    PrGpuSpansFn spans;
+    void* PR_NULLABLE context;
+};
+
+// The timestamps of a command buffer's query pool: its start and end, then the start and end of each span.
+constexpr uint32_t kVulkanSpanQueryFirst = 2;
+constexpr uint32_t kVulkanQueryCount = kVulkanSpanQueryFirst + 2 * kPrGpuMaxSpans;
+
+// A command pool and its command buffer, with a query pool that times its work and its spans, reused once the work is
+// done.
 struct VulkanCommandSlot {
     VkCommandPool pool;
     VkCommandBuffer buffer;
@@ -416,20 +450,25 @@ struct VulkanCommands : GpuSharedCommands {
     bool cancelled;                 // ended by prGpuCommandsCancel, whose submission runs none of its work
 
     // The state of draws and dispatches: the pipeline, and the push descriptors, pushed for each bind point when a draw
-    // or dispatch first uses them.
+    // or dispatch first uses them. A push writes the descriptors that the current pipeline's push set holds, from the
+    // bindings that the command buffer holds, which are kept across pipelines.
     uint32_t pipeline;
     VkBuffer uniformBuffer;
     uint64_t uniformOffset;
     uint32_t uniformSize;
     VulkanSlots slots;
-    bool pushDirty[2];              // for graphics and compute
-    PrGpuNativeStateFlags changed;  // the state that the device changed since the last sync
+    RawArray<VkWriteDescriptorSet> writes; // the writes of a push, kept for their storage
+    bool pushDirty[2];                     // for graphics and compute
+    PrGpuNativeStateFlags changed;         // the state that the device changed since the last sync
 
     // The stream: the chunks that the command buffer took, the last of which it fills.
     RawArray<VulkanStreamChunk> chunks;
     uint64_t streamUsed;
 
     RawArray<VulkanDoneCall> done;
+    RawArray<VulkanSpansCall> spansDone;
+    uint32_t spanCount;                // the spans begun, each timed up to kPrGpuMaxSpans
+    bool inSpan;
     RawArray<VulkanPresent> presents;
     VulkanCommandSlot upload;          // the command buffer that copies the uploads ahead of this one, if any
     RawArray<uint8_t> scratch;         // the stream's bytes once the device is lost, which the GPU never reads
@@ -491,6 +530,12 @@ struct VulkanDevice : GpuSharedDevice {
     VkPhysicalDeviceMemoryProperties memoryProperties;
     bool localRead;                 // true if a draw reads its target as an input attachment
     bool bindless;                  // has PrGpuFeatureFlag_Bindless
+    uint32_t maxPushDescriptors;    // of one pipeline's push set
+
+    // The device was created with acceleration structures and ray queries, so every buffer has a device address and may
+    // be read by a build. A build's scratch lies at a multiple of `scratchAlignment` bytes.
+    bool rayQuery;
+    uint32_t scratchAlignment;
 
     // The application's functions for device memory, or null if the device allocates all of its memory.
     PrGpuVulkanAllocateFn PR_NULLABLE allocate;
@@ -503,11 +548,11 @@ struct VulkanDevice : GpuSharedDevice {
     VulkanMemoryPool* PR_NULLABLE pools[VK_MAX_MEMORY_TYPES][VulkanMemoryContent_Count];
     PrGpuVulkanMemoryInfo memoryInfo;
 
-    // The bindless set and the pipeline layout, the application's or the device's own.
+    // The bindless set, the application's or the device's own, and the layout of the sets before the push set, which
+    // every pipeline's layout begins with. The device binds the bindless set and sets push constants with `layout`.
     bool ownsDescriptors;
     VkDescriptorPool descriptorPool;
     VkDescriptorSetLayout emptyLayout;
-    VkDescriptorSetLayout pushLayout;
     VkDescriptorSetLayout setLayout;
     VkDescriptorSet set;
     VkPipelineLayout layout;

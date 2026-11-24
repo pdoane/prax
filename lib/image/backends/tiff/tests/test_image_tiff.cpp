@@ -145,11 +145,11 @@ TEST_CASE("a gray tiff in several strips decodes each strip, and white-is-zero i
     CHECK(rgba[5 * 4] == 5);
 }
 
-TEST_CASE("a compressed tiff is not supported, and one whose strips run past the file does not open") {
+TEST_CASE("a tiff of JPEG compression is not supported, and one whose strips run past the file does not open") {
     Array<uint8_t> pixels;
     for (uint32_t i = 0; i < 12; ++i)
         pixels.push(7);
-    Array<uint8_t> file = writeTiff(TiffLayout{2, 2, 3, 2, 0xffff, 2, 5, false}, pixels);
+    Array<uint8_t> file = writeTiff(TiffLayout{2, 2, 3, 2, 0xffff, 2, 7, false}, pixels);
     PrImageSource source{};
     source.memory = file;
     PrImageDecoder* decoder = nullptr;

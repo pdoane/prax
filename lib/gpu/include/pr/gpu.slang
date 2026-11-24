@@ -26,7 +26,8 @@
 
 // The root data. Push data is push constants on Vulkan, root constants on Direct3D 12, and a buffer of the command
 // buffer's stream on Metal and WebGPU, which WebGPU binds at group 0. Uniforms are a uniform buffer in the stream
-// everywhere, which the hardware reads through its constant path.
+// everywhere, which the hardware reads through its constant path. Vulkan and WebGPU bind them at binding 0 of the
+// slots' set (PR_GPU_SLOT_SET).
 //
 // Root data lays out as C lays it out under the rules of buffers above, and also under the constant buffer packing of
 // Direct3D 12 and Vulkan's std140: an array's elements, and a structure, start at multiples of 16 bytes, and a field
@@ -38,7 +39,7 @@
 #else
 #define PR_GPU_PUSH(Type, name) [[vk::push_constant]] ConstantBuffer<Type> name : register(b0)
 #endif
-#define PR_GPU_UNIFORMS(Type, name) [[vk::binding(0, 1)]] ConstantBuffer<Type> name : register(b1)
+#define PR_GPU_UNIFORMS(Type, name) [[vk::binding(0, PR_GPU_SLOT_SET)]] ConstantBuffer<Type> name : register(b1)
 
 // A vertex attribute: a field of the structure that a vertex shader takes, at the location `at`, which the pipeline's
 // vertex layout fills from vertex buffers (PrGpuVertexLayout). `at` is a literal number below
@@ -51,8 +52,9 @@
 #define PR_GPU_ATTRIBUTE(Type, name, at) [[vk::location(at)]] Type name : ATTRIBUTE##at
 
 // The slots, which every device has: the resources bound to a command buffer's slots (prGpuCommandsSetBuffer and the
-// others), declared as globals of the shader at a slot of each kind. `slot` is a literal number below the device's
-// maximum of the kind (PrGpuDeviceInfo).
+// others), declared as globals of the shader at a slot of each kind. `slot` is the slot's number in the pipeline, below
+// the device's limit of the kind (pr/gpu.h's PrGpuSlotLimits). It is a literal, or a macro that expands to one, because
+// each target pastes it into a register's name.
 //
 //     PR_GPU_BUFFER(ByteAddressBuffer, vertices, 0);          // a Buffer slot, read
 //     PR_GPU_RW_BUFFER(RWByteAddressBuffer, counts, 0);       // an RwBuffer slot, read and written
@@ -65,29 +67,41 @@
 // that a device stores allows. One that a shader reads and writes, such as RWTexture2D, takes only the formats that the
 // device reads and writes in place, which WebGPU and Metal without bindless limit to single 32-bit channels.
 //
-// Every target declares a slot with its Vulkan binding, which Slang checks every register against: Vulkan pushes the
-// slots in set 1 after the uniforms and the target, as vulkan_internal.h's VulkanPushBinding places them, with a
-// Texture slot's sampled image and sampler at two bindings. Each target then gives the slot its register, in space 1
-// for buffers and space 2 for textures.
+// Vulkan and WebGPU interleave the kinds in one set, PR_GPU_SLOT_SET, after the uniforms and the target. Slot n has the
+// five bindings from 2 + 5n: a Buffer, an RwBuffer, a Texture's image and its sampler, and an RwTexture. A pipeline's
+// layout holds only the bindings that its shaders declare. Every other target gives each kind a range of registers as
+// long as the backend's limit of the kind, which the tables below list. A number past its table names no register, and
+// a source that declares it does not compile for that target.
 #define PR_GPU_PASTE_(a, b) a##b
 #define PR_GPU_PASTE(a, b) PR_GPU_PASTE_(a, b)
 
-#define PR_GPU_BUFFER(Type, name, slot) [[vk::binding(2 + slot, 1)]] Type name PR_GPU_BUFFER_REGISTER(slot)
-#define PR_GPU_RW_BUFFER(Type, name, slot) [[vk::binding(6 + slot, 1)]] Type name PR_GPU_RW_BUFFER_REGISTER(slot)
-#define PR_GPU_TEXTURE(Type, name, slot)                                        \
-    [[vk::binding(10 + 2 * slot, 1)]] Type name PR_GPU_TEXTURE_REGISTER(slot); \
-    [[vk::binding(11 + 2 * slot, 1)]] SamplerState name##Sampler PR_GPU_SAMPLER_REGISTER(slot)
-#define PR_GPU_RW_TEXTURE(Type, name, slot) \
-    [[vk::binding(26 + slot, 1)]] PR_GPU_RW_TEXTURE_ATTRIBUTE(slot) Type name PR_GPU_RW_TEXTURE_REGISTER(slot)
+#if defined(PR_GPU_WEBGPU)
+#define PR_GPU_SLOT_SET 1
+#else
+#define PR_GPU_SLOT_SET 3
+#endif
+
+#define PR_GPU_BUFFER(Type, name, slot) \
+    [[vk::binding(2 + 5 * (slot), PR_GPU_SLOT_SET)]] Type name PR_GPU_BUFFER_REGISTER(slot)
+#define PR_GPU_RW_BUFFER(Type, name, slot) \
+    [[vk::binding(3 + 5 * (slot), PR_GPU_SLOT_SET)]] Type name PR_GPU_RW_BUFFER_REGISTER(slot)
+#define PR_GPU_TEXTURE(Type, name, slot)                                                      \
+    [[vk::binding(4 + 5 * (slot), PR_GPU_SLOT_SET)]] Type name PR_GPU_TEXTURE_REGISTER(slot); \
+    [[vk::binding(5 + 5 * (slot), PR_GPU_SLOT_SET)]] SamplerState name##Sampler PR_GPU_SAMPLER_REGISTER(slot)
+#define PR_GPU_RW_TEXTURE(Type, name, slot)                                                     \
+    [[vk::binding(6 + 5 * (slot), PR_GPU_SLOT_SET)]] PR_GPU_RW_TEXTURE_ATTRIBUTE(slot) Type name \
+        PR_GPU_RW_TEXTURE_REGISTER(slot)
 
 #if defined(PR_GPU_METAL)
 
-// Metal binds every buffer in one table, after the root data and the heaps, and every texture in another, which Slang
-// chooses by the resource's type and numbers by the register. The tables below give each slot its index, as
-// gpu_shared_metal.h's GpuMetalBinding and GpuMetalTextureBinding place them. Metal ignores the spaces, which only keep
-// Slang from taking a texture's index for a buffer's. Slang numbers read-write textures in the order of their
-// declarations instead, so an RwTexture slot also names its index in an attribute, which the reflection keeps and
-// cmake/shader_library.cmake moves the texture to.
+// Metal binds every buffer in one table of 31, and every texture in another, which Slang chooses by the resource's type
+// and numbers by the register. The tables below give each slot its index, as gpu_shared_metal.h's GpuMetalBinding and
+// GpuMetalTextureBinding place them. Buffer slots take buffer indices 4 to 13 and RwBuffer slots 14 to 21, between the
+// root data and heaps and the view base and vertex buffers. Texture slots take texture and sampler indices 0 to 15, and
+// RwTexture slots texture indices 16 to 31. Metal ignores the spaces, which only keep Slang from taking a texture's
+// index for a buffer's. Slang numbers read-write textures in the order of their declarations instead, so an RwTexture
+// slot also names its index in an attribute, which the reflection keeps and cmake/shader_library.cmake moves the
+// texture to.
 [__AttributeUsage(_AttributeTargets.Var)]
 struct PrGpuMetalTextureAttribute {
     int index;
@@ -101,14 +115,32 @@ struct PrGpuMetalTextureAttribute {
 #define PR_GPU_BUFFER_INDEX_5 9
 #define PR_GPU_BUFFER_INDEX_6 10
 #define PR_GPU_BUFFER_INDEX_7 11
-#define PR_GPU_RW_BUFFER_INDEX_0 12
-#define PR_GPU_RW_BUFFER_INDEX_1 13
-#define PR_GPU_RW_BUFFER_INDEX_2 14
-#define PR_GPU_RW_BUFFER_INDEX_3 15
-#define PR_GPU_RW_BUFFER_INDEX_4 16
-#define PR_GPU_RW_BUFFER_INDEX_5 17
-#define PR_GPU_RW_BUFFER_INDEX_6 18
-#define PR_GPU_RW_BUFFER_INDEX_7 19
+#define PR_GPU_BUFFER_INDEX_8 12
+#define PR_GPU_BUFFER_INDEX_9 13
+#define PR_GPU_RW_BUFFER_INDEX_0 14
+#define PR_GPU_RW_BUFFER_INDEX_1 15
+#define PR_GPU_RW_BUFFER_INDEX_2 16
+#define PR_GPU_RW_BUFFER_INDEX_3 17
+#define PR_GPU_RW_BUFFER_INDEX_4 18
+#define PR_GPU_RW_BUFFER_INDEX_5 19
+#define PR_GPU_RW_BUFFER_INDEX_6 20
+#define PR_GPU_RW_BUFFER_INDEX_7 21
+#define PR_GPU_TEXTURE_INDEX_0 0
+#define PR_GPU_TEXTURE_INDEX_1 1
+#define PR_GPU_TEXTURE_INDEX_2 2
+#define PR_GPU_TEXTURE_INDEX_3 3
+#define PR_GPU_TEXTURE_INDEX_4 4
+#define PR_GPU_TEXTURE_INDEX_5 5
+#define PR_GPU_TEXTURE_INDEX_6 6
+#define PR_GPU_TEXTURE_INDEX_7 7
+#define PR_GPU_TEXTURE_INDEX_8 8
+#define PR_GPU_TEXTURE_INDEX_9 9
+#define PR_GPU_TEXTURE_INDEX_10 10
+#define PR_GPU_TEXTURE_INDEX_11 11
+#define PR_GPU_TEXTURE_INDEX_12 12
+#define PR_GPU_TEXTURE_INDEX_13 13
+#define PR_GPU_TEXTURE_INDEX_14 14
+#define PR_GPU_TEXTURE_INDEX_15 15
 #define PR_GPU_RW_TEXTURE_INDEX_0 16
 #define PR_GPU_RW_TEXTURE_INDEX_1 17
 #define PR_GPU_RW_TEXTURE_INDEX_2 18
@@ -117,40 +149,101 @@ struct PrGpuMetalTextureAttribute {
 #define PR_GPU_RW_TEXTURE_INDEX_5 21
 #define PR_GPU_RW_TEXTURE_INDEX_6 22
 #define PR_GPU_RW_TEXTURE_INDEX_7 23
+#define PR_GPU_RW_TEXTURE_INDEX_8 24
+#define PR_GPU_RW_TEXTURE_INDEX_9 25
+#define PR_GPU_RW_TEXTURE_INDEX_10 26
+#define PR_GPU_RW_TEXTURE_INDEX_11 27
+#define PR_GPU_RW_TEXTURE_INDEX_12 28
+#define PR_GPU_RW_TEXTURE_INDEX_13 29
+#define PR_GPU_RW_TEXTURE_INDEX_14 30
+#define PR_GPU_RW_TEXTURE_INDEX_15 31
 #define PR_GPU_BUFFER_REGISTER(slot) : register(PR_GPU_PASTE(t, PR_GPU_BUFFER_INDEX_##slot), space1)
 #define PR_GPU_RW_BUFFER_REGISTER(slot) : register(PR_GPU_PASTE(u, PR_GPU_RW_BUFFER_INDEX_##slot), space1)
-#define PR_GPU_TEXTURE_REGISTER(slot) : register(t##slot, space2)
-#define PR_GPU_SAMPLER_REGISTER(slot) : register(s##slot, space2)
+#define PR_GPU_TEXTURE_REGISTER(slot) : register(PR_GPU_PASTE(t, PR_GPU_TEXTURE_INDEX_##slot), space2)
+#define PR_GPU_SAMPLER_REGISTER(slot) : register(PR_GPU_PASTE(s, PR_GPU_TEXTURE_INDEX_##slot), space2)
 #define PR_GPU_RW_TEXTURE_REGISTER(slot) : register(PR_GPU_PASTE(u, PR_GPU_RW_TEXTURE_INDEX_##slot), space2)
 #define PR_GPU_RW_TEXTURE_ATTRIBUTE(slot) [PrGpuMetalTexture(PR_GPU_RW_TEXTURE_INDEX_##slot)]
 
 #elif defined(PR_GPU_D3D11)
 
-// Direct3D 11 has one space of registers of each kind, which the slots split: Buffer slots at t0 to t3, Texture slots
-// at t4 to t11 with their samplers at s0 to s7, RwTexture slots at u0 to u3 and RwBuffer slots at u4 to u7. A fragment
-// shader shares the u registers with the pass's color attachments, which take the first of them.
-#define PR_GPU_TEXTURE_INDEX_0 4
-#define PR_GPU_TEXTURE_INDEX_1 5
-#define PR_GPU_TEXTURE_INDEX_2 6
-#define PR_GPU_TEXTURE_INDEX_3 7
-#define PR_GPU_TEXTURE_INDEX_4 8
-#define PR_GPU_TEXTURE_INDEX_5 9
-#define PR_GPU_TEXTURE_INDEX_6 10
-#define PR_GPU_TEXTURE_INDEX_7 11
-#define PR_GPU_RW_BUFFER_INDEX_0 4
-#define PR_GPU_RW_BUFFER_INDEX_1 5
-#define PR_GPU_RW_BUFFER_INDEX_2 6
-#define PR_GPU_RW_BUFFER_INDEX_3 7
-#define PR_GPU_BUFFER_REGISTER(slot) : register(t##slot)
+// Direct3D 11 has one space of registers of each kind, which the slots split. Buffer slots take t0 to t15, and Texture
+// slots t16 to t31 with their samplers at s0 to s15. RwBuffer slots take u8 to u15, and RwTexture slots u16 to u23. A
+// fragment shader shares the u registers with the pass's color attachments, which take u0 to u7. Feature level 11_0 has
+// only those 8 u registers, so a device of that level has no RwBuffer or RwTexture slots.
+#define PR_GPU_BUFFER_INDEX_0 0
+#define PR_GPU_BUFFER_INDEX_1 1
+#define PR_GPU_BUFFER_INDEX_2 2
+#define PR_GPU_BUFFER_INDEX_3 3
+#define PR_GPU_BUFFER_INDEX_4 4
+#define PR_GPU_BUFFER_INDEX_5 5
+#define PR_GPU_BUFFER_INDEX_6 6
+#define PR_GPU_BUFFER_INDEX_7 7
+#define PR_GPU_BUFFER_INDEX_8 8
+#define PR_GPU_BUFFER_INDEX_9 9
+#define PR_GPU_BUFFER_INDEX_10 10
+#define PR_GPU_BUFFER_INDEX_11 11
+#define PR_GPU_BUFFER_INDEX_12 12
+#define PR_GPU_BUFFER_INDEX_13 13
+#define PR_GPU_BUFFER_INDEX_14 14
+#define PR_GPU_BUFFER_INDEX_15 15
+#define PR_GPU_TEXTURE_INDEX_0 16
+#define PR_GPU_TEXTURE_INDEX_1 17
+#define PR_GPU_TEXTURE_INDEX_2 18
+#define PR_GPU_TEXTURE_INDEX_3 19
+#define PR_GPU_TEXTURE_INDEX_4 20
+#define PR_GPU_TEXTURE_INDEX_5 21
+#define PR_GPU_TEXTURE_INDEX_6 22
+#define PR_GPU_TEXTURE_INDEX_7 23
+#define PR_GPU_TEXTURE_INDEX_8 24
+#define PR_GPU_TEXTURE_INDEX_9 25
+#define PR_GPU_TEXTURE_INDEX_10 26
+#define PR_GPU_TEXTURE_INDEX_11 27
+#define PR_GPU_TEXTURE_INDEX_12 28
+#define PR_GPU_TEXTURE_INDEX_13 29
+#define PR_GPU_TEXTURE_INDEX_14 30
+#define PR_GPU_TEXTURE_INDEX_15 31
+#define PR_GPU_SAMPLER_INDEX_0 0
+#define PR_GPU_SAMPLER_INDEX_1 1
+#define PR_GPU_SAMPLER_INDEX_2 2
+#define PR_GPU_SAMPLER_INDEX_3 3
+#define PR_GPU_SAMPLER_INDEX_4 4
+#define PR_GPU_SAMPLER_INDEX_5 5
+#define PR_GPU_SAMPLER_INDEX_6 6
+#define PR_GPU_SAMPLER_INDEX_7 7
+#define PR_GPU_SAMPLER_INDEX_8 8
+#define PR_GPU_SAMPLER_INDEX_9 9
+#define PR_GPU_SAMPLER_INDEX_10 10
+#define PR_GPU_SAMPLER_INDEX_11 11
+#define PR_GPU_SAMPLER_INDEX_12 12
+#define PR_GPU_SAMPLER_INDEX_13 13
+#define PR_GPU_SAMPLER_INDEX_14 14
+#define PR_GPU_SAMPLER_INDEX_15 15
+#define PR_GPU_RW_BUFFER_INDEX_0 8
+#define PR_GPU_RW_BUFFER_INDEX_1 9
+#define PR_GPU_RW_BUFFER_INDEX_2 10
+#define PR_GPU_RW_BUFFER_INDEX_3 11
+#define PR_GPU_RW_BUFFER_INDEX_4 12
+#define PR_GPU_RW_BUFFER_INDEX_5 13
+#define PR_GPU_RW_BUFFER_INDEX_6 14
+#define PR_GPU_RW_BUFFER_INDEX_7 15
+#define PR_GPU_RW_TEXTURE_INDEX_0 16
+#define PR_GPU_RW_TEXTURE_INDEX_1 17
+#define PR_GPU_RW_TEXTURE_INDEX_2 18
+#define PR_GPU_RW_TEXTURE_INDEX_3 19
+#define PR_GPU_RW_TEXTURE_INDEX_4 20
+#define PR_GPU_RW_TEXTURE_INDEX_5 21
+#define PR_GPU_RW_TEXTURE_INDEX_6 22
+#define PR_GPU_RW_TEXTURE_INDEX_7 23
+#define PR_GPU_BUFFER_REGISTER(slot) : register(PR_GPU_PASTE(t, PR_GPU_BUFFER_INDEX_##slot))
 #define PR_GPU_RW_BUFFER_REGISTER(slot) : register(PR_GPU_PASTE(u, PR_GPU_RW_BUFFER_INDEX_##slot))
 #define PR_GPU_TEXTURE_REGISTER(slot) : register(PR_GPU_PASTE(t, PR_GPU_TEXTURE_INDEX_##slot))
-#define PR_GPU_SAMPLER_REGISTER(slot) : register(s##slot)
-#define PR_GPU_RW_TEXTURE_REGISTER(slot) : register(u##slot)
+#define PR_GPU_SAMPLER_REGISTER(slot) : register(PR_GPU_PASTE(s, PR_GPU_SAMPLER_INDEX_##slot))
+#define PR_GPU_RW_TEXTURE_REGISTER(slot) : register(PR_GPU_PASTE(u, PR_GPU_RW_TEXTURE_INDEX_##slot))
 #define PR_GPU_RW_TEXTURE_ATTRIBUTE(slot)
 
 #elif defined(PR_GPU_VULKAN) || defined(PR_GPU_WEBGPU)
 
-// WebGPU binds the slots at group 1, at their Vulkan bindings.
+// Vulkan and WebGPU bind the slots at their bindings alone.
 #define PR_GPU_BUFFER_REGISTER(slot)
 #define PR_GPU_RW_BUFFER_REGISTER(slot)
 #define PR_GPU_TEXTURE_REGISTER(slot)
@@ -160,12 +253,14 @@ struct PrGpuMetalTextureAttribute {
 
 #else
 
-// Direct3D 12 binds shader resources (t), unordered access (u) and samplers (s) at the slot's number.
-#define PR_GPU_BUFFER_REGISTER(slot) : register(t##slot, space1)
-#define PR_GPU_RW_BUFFER_REGISTER(slot) : register(u##slot, space1)
-#define PR_GPU_TEXTURE_REGISTER(slot) : register(t##slot, space2)
-#define PR_GPU_SAMPLER_REGISTER(slot) : register(s##slot, space2)
-#define PR_GPU_RW_TEXTURE_REGISTER(slot) : register(u##slot, space2)
+// Direct3D 12 binds shader resources (t), unordered access (u) and samplers (s) at the slot's number, in the root
+// signature's tables: space 1 for buffers and space 2 for textures. A number past a table's size compiles, and the
+// device refuses its pipeline with Limit (PrGpuSlotLimits).
+#define PR_GPU_BUFFER_REGISTER(slot) : register(PR_GPU_PASTE(t, slot), space1)
+#define PR_GPU_RW_BUFFER_REGISTER(slot) : register(PR_GPU_PASTE(u, slot), space1)
+#define PR_GPU_TEXTURE_REGISTER(slot) : register(PR_GPU_PASTE(t, slot), space2)
+#define PR_GPU_SAMPLER_REGISTER(slot) : register(PR_GPU_PASTE(s, slot), space2)
+#define PR_GPU_RW_TEXTURE_REGISTER(slot) : register(PR_GPU_PASTE(u, slot), space2)
 #define PR_GPU_RW_TEXTURE_ATTRIBUTE(slot)
 
 #endif
@@ -246,9 +341,9 @@ T prGpuLoad<T>(uint buffer, uint offset) {
 
 #elif defined(PR_GPU_VULKAN) && defined(PR_GPU_LOCAL_READ)
 
-// An input attachment, read locally in a dynamic rendering pass. It is pushed beside the uniforms, because a pipeline
-// layout has one set of push descriptors.
-[[vk::input_attachment_index(0)]] [[vk::binding(1, 1)]] SubpassInput<float4> prGpuTargetInput;
+// An input attachment, read locally in a dynamic rendering pass. It is pushed beside the uniforms and the slots,
+// because a pipeline layout has one set of push descriptors.
+[[vk::input_attachment_index(0)]] [[vk::binding(1, PR_GPU_SLOT_SET)]] SubpassInput<float4> prGpuTargetInput;
 #define PR_GPU_TARGET_PARAM
 #define prGpuTarget(position) prGpuTargetInput.SubpassLoad()
 
@@ -286,7 +381,7 @@ struct PrGpuViewBase {
     uint view;
     uint layer;
 };
-[[vk::binding(0, 4)]] ConstantBuffer<PrGpuViewBase> prGpuViewBase : register(b20);
+[[vk::binding(0, 4)]] ConstantBuffer<PrGpuViewBase> prGpuViewBase : register(b22);
 #define PR_GPU_VIEW_PARAM , uint prGpuAmplification : SV_ViewID
 #define PR_GPU_VIEW_OUTPUT uint prGpuLayer : SV_RenderTargetArrayIndex;
 #define prGpuView() (prGpuAmplification + prGpuViewBase.view)

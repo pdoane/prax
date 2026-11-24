@@ -22,9 +22,11 @@
 #include "pr/assert.h"
 #include "pr/integer.h"
 #include "pr/mem.h"
+#include "pr/min_max.h"
 
 #include "gpu/backends/vulkan/src/vulkan_memory.h"
 #include "gpu/backends/vulkan/src/vulkan_platform.h"
+#include "gpu/backends/vulkan/src/vulkan_ray.h"
 #include "gpu/backends/vulkan/src/vulkan_resources.h"
 #include "gpu/backends/vulkan/src/vulkan_swap_chain.h"
 
@@ -75,7 +77,7 @@ bool slotTake(VulkanDevice* d, VulkanCommandSlot* out) {
     VkQueryPoolCreateInfo queryInfo{};
     queryInfo.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
     queryInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
-    queryInfo.queryCount = 2;
+    queryInfo.queryCount = kVulkanQueryCount;
     if (!vulkanCheck(d, d->vk.AllocateCommandBuffers(d->device, &bufferInfo, &slot.buffer)) ||
             !vulkanCheck(d, d->vk.CreateQueryPool(d->device, &queryInfo, nullptr, &slot.queries))) {
         d->vk.DestroyCommandPool(d->device, slot.pool, nullptr);
@@ -83,6 +85,15 @@ bool slotTake(VulkanDevice* d, VulkanCommandSlot* out) {
     }
     *out = slot;
     return true;
+}
+
+// Unbinds every slot.
+void slotsClear(VulkanSlots* slots) {
+    prMemZero(slots->buffers.data, sizeof(VkDescriptorBufferInfo) * slots->buffers.count);
+    prMemZero(slots->rwBuffers.data, sizeof(VkDescriptorBufferInfo) * slots->rwBuffers.count);
+    prMemZero(slots->textures.data, sizeof(VkDescriptorImageInfo) * slots->textures.count);
+    prMemZero(slots->samplers.data, sizeof(VkDescriptorImageInfo) * slots->samplers.count);
+    prMemZero(slots->rwTextures.data, sizeof(VkDescriptorImageInfo) * slots->rwTextures.count);
 }
 
 // Returns a recording of the device's, ready for a command buffer. Called with the device's mutex held.
@@ -95,6 +106,12 @@ VulkanCommands* commandsTake(VulkanDevice* d) {
         c = allocZeroed<VulkanCommands>();
         static_cast<PrGpuCommands&>(*c) = kCommandsFunctions;
         static_cast<PrGpuPass&>(c->pass) = kPassFunctions;
+        const PrGpuSlotLimits& limits = d->info.slots;
+        c->slots.buffers.resize(limits.buffers);
+        c->slots.rwBuffers.resize(limits.rwBuffers);
+        c->slots.textures.resize(limits.textures);
+        c->slots.samplers.resize(limits.textures);
+        c->slots.rwTextures.resize(limits.rwTextures);
     }
     c->device = d;
     c->native = false;
@@ -105,8 +122,10 @@ VulkanCommands* commandsTake(VulkanDevice* d) {
     d->openSerials.push(c->serial);
     c->fence = 0;
     c->pipeline = 0;
+    c->spanCount = 0;
+    c->inSpan = false;
     c->uniformBuffer = VK_NULL_HANDLE;
-    c->slots = VulkanSlots{};
+    slotsClear(&c->slots);
     c->pushDirty[0] = c->pushDirty[1] = false;
     c->changed = 0;
     c->streamUsed = 0;
@@ -130,7 +149,7 @@ void beginBuffer(VulkanDevice* d, VkCommandBuffer buffer) {
 void beginWork(VulkanDevice* d, VulkanCommands* c) {
     c->timed = (d->info.features & PrGpuFeatureFlag_Timestamps) != 0;
     if (c->timed) {
-        d->vk.CmdResetQueryPool(c->buffer, c->slot.queries, 0, 2);
+        d->vk.CmdResetQueryPool(c->buffer, c->slot.queries, 0, kVulkanQueryCount);
         d->vk.CmdWriteTimestamp2(c->buffer, VK_PIPELINE_STAGE_2_NONE, c->slot.queries, 0);
     }
     if (d->ownsDescriptors) {
@@ -158,65 +177,64 @@ void endWork(VulkanDevice* d, VulkanCommands* c) {
 }
 
 // Appends the write of one descriptor of the push set.
-void pushWrite(VkWriteDescriptorSet* writes, uint32_t* count, uint32_t binding, VkDescriptorType type,
+void pushWrite(RawArray<VkWriteDescriptorSet>* writes, uint32_t binding, VkDescriptorType type,
         const VkDescriptorBufferInfo* PR_NULLABLE buffer, const VkDescriptorImageInfo* PR_NULLABLE image) {
-    VkWriteDescriptorSet& write = writes[(*count)++];
+    VkWriteDescriptorSet write{};
     write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     write.dstBinding = binding;
     write.descriptorCount = 1;
     write.descriptorType = type;
     write.pBufferInfo = buffer;
     write.pImageInfo = image;
+    writes->push(write);
 }
 
 // Pushes the descriptors of a draw or a dispatch at `point`, if they changed since the last one there: the uniform
-// buffer, the slots that are bound, and, for a draw in a pass that reads its target, the target.
+// buffer, the slots that the pipeline declares and that are bound, and the target if the pipeline reads it.
 void flushPush(VulkanDevice* d, VulkanCommands* c, uint32_t point) {
-    if (!c->pushDirty[point])
+    if (!c->pushDirty[point] || c->pipeline == 0)
         return;
     c->pushDirty[point] = false;
-    VkWriteDescriptorSet writes[VulkanPushBinding_Count] = {};
-    uint32_t count = 0;
+    const VulkanPipeline& p = d->pipelines[c->pipeline];
+    RawArray<VkWriteDescriptorSet>& writes = c->writes;
+    writes.clear();
     const VulkanSlots& slots = c->slots;
-    for (uint32_t i = 0; i < kVulkanBufferSlots + kVulkanRwBufferSlots; ++i) {
-        if (slots.buffers[i].buffer != VK_NULL_HANDLE)
-            pushWrite(writes, &count, VulkanPushBinding_Buffers + i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                &slots.buffers[i], nullptr);
-    }
-    for (uint32_t i = 0; i < kVulkanTextureSlots; ++i) {
-        if (slots.textures[i].imageView != VK_NULL_HANDLE)
-            pushWrite(writes, &count, VulkanPushBinding_Textures + 2 * i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr,
-                &slots.textures[i]);
-        if (slots.samplers[i].sampler != VK_NULL_HANDLE)
-            pushWrite(writes, &count, VulkanPushBinding_Textures + 2 * i + 1, VK_DESCRIPTOR_TYPE_SAMPLER, nullptr,
-                &slots.samplers[i]);
-    }
-    for (uint32_t i = 0; i < kVulkanRwTextureSlots; ++i) {
-        if (slots.rwTextures[i].imageView != VK_NULL_HANDLE)
-            pushWrite(writes, &count, VulkanPushBinding_RwTextures + i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, nullptr,
-                &slots.rwTextures[i]);
+    for (uint32_t i = 0; i < p.slotCount; ++i) {
+        uint32_t n = p.slots[i].slot;
+        uint32_t binding = VulkanPushBinding_Slots + kVulkanSlotBindings * n;
+        switch (p.slots[i].kind) {
+            case PrGpuSlotKind_Buffer:
+                if (slots.buffers.data[n].buffer != VK_NULL_HANDLE)
+                    pushWrite(&writes, binding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &slots.buffers.data[n], nullptr);
+                break;
+            case PrGpuSlotKind_RwBuffer:
+                if (slots.rwBuffers.data[n].buffer != VK_NULL_HANDLE)
+                    pushWrite(&writes, binding + 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &slots.rwBuffers.data[n], nullptr);
+                break;
+            case PrGpuSlotKind_Texture:
+                if (slots.textures.data[n].imageView != VK_NULL_HANDLE)
+                    pushWrite(&writes, binding + 2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &slots.textures.data[n]);
+                if (slots.samplers.data[n].sampler != VK_NULL_HANDLE)
+                    pushWrite(&writes, binding + 3, VK_DESCRIPTOR_TYPE_SAMPLER, nullptr, &slots.samplers.data[n]);
+                break;
+            default:
+                if (slots.rwTextures.data[n].imageView != VK_NULL_HANDLE)
+                    pushWrite(&writes, binding + 4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, nullptr,
+                        &slots.rwTextures.data[n]);
+                break;
+        }
     }
     VkDescriptorBufferInfo uniform{c->uniformBuffer, c->uniformOffset, c->uniformSize};
-    if (c->uniformBuffer != VK_NULL_HANDLE) {
-        VkWriteDescriptorSet& write = writes[count++];
-        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstBinding = 0;
-        write.descriptorCount = 1;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        write.pBufferInfo = &uniform;
-    }
+    if (c->uniformBuffer != VK_NULL_HANDLE)
+        pushWrite(&writes, VulkanPushBinding_Uniforms, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &uniform, nullptr);
     VkDescriptorImageInfo target{};
-    if (point == 0 && c->inPass && c->pass.localRead) {
+    if (point == 0 && p.readsTarget && c->inPass && c->pass.localRead) {
         target = VkDescriptorImageInfo{VK_NULL_HANDLE, c->pass.targetView, VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR};
-        VkWriteDescriptorSet& write = writes[count++];
-        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstBinding = 1;
-        write.descriptorCount = 1;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
-        write.pImageInfo = &target;
+        pushWrite(&writes, VulkanPushBinding_Target, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, nullptr, &target);
     }
-    if (count != 0)
-        d->vk.CmdPushDescriptorSetKHR(c->buffer, kBindPoints[point], d->layout, VulkanSet_Push, count, writes);
+    if (writes.count != 0)
+        d->vk.CmdPushDescriptorSetKHR(c->buffer, kBindPoints[point], p.layout, VulkanSet_Push, writes.count,
+            writes.data);
 }
 
 // The stages and accesses of a set of PrGpuAccessFlags.
@@ -225,8 +243,12 @@ struct Scope {
     VkAccessFlags2 accesses;
 };
 
-Scope scopeOf(PrGpuAccessFlags access) {
-    constexpr VkAccessFlags2 shaderRead = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+// Returns the stages and accesses of `access` on the device. A shader's read on a device with ray queries may read an
+// acceleration structure.
+Scope scopeOf(const VulkanDevice* d, PrGpuAccessFlags access) {
+    VkAccessFlags2 shaderRead = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+    if (d->rayQuery)
+        shaderRead |= VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
     Scope scope{0, 0};
     if ((access & PrGpuAccessFlag_IndexRead) != 0) {
         scope.stages |= VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT;
@@ -278,6 +300,19 @@ Scope scopeOf(PrGpuAccessFlags access) {
     }
     if ((access & PrGpuAccessFlag_DepthStencilWrite) != 0)
         scope.accesses |= VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    // A build reads its buffers as a shader reads, and reads and writes structures.
+    if ((access & PrGpuAccessFlag_StructureInput) != 0) {
+        scope.stages |= VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+        scope.accesses |= VK_ACCESS_2_SHADER_READ_BIT;
+    }
+    if ((access & PrGpuAccessFlag_StructureRead) != 0) {
+        scope.stages |= VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+        scope.accesses |= VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+    }
+    if ((access & PrGpuAccessFlag_StructureWrite) != 0) {
+        scope.stages |= VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+        scope.accesses |= VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+    }
     // A presented image waits for the acquire semaphore at the color output stage, which the barrier after it chains
     // on.
     if ((access & PrGpuAccessFlag_Present) != 0)
@@ -293,7 +328,8 @@ Scope scopeOf(PrGpuAccessFlags access) {
 // waits for earlier reads by its stages alone.
 VkAccessFlags2 writesOf(VkAccessFlags2 accesses) {
     constexpr VkAccessFlags2 writes = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT |
-        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+        VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
     return accesses & writes;
 }
 
@@ -485,6 +521,8 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     return fence;
 }
 
+void reportSpans(VulkanDevice* d, VulkanCommands* c, bool lost);
+
 // Submits no command buffer in place of the recorded work, only the signal of the timeline at the command buffer's
 // fence, so that what the recording holds is retired as after a submission. The uploads wait for the next submission,
 // and the functions that wait for the command buffer are called during the cancel.
@@ -501,6 +539,9 @@ void commandsCancel(PrGpuCommands* commands) {
     for (uint32_t i = 0; i < c->done.count; ++i)
         c->done.data[i].done(c->done.data[i].context, PrGpuOutcome_Cancelled, 0);
     c->done.clear();
+    if (c->spansDone.count != 0)
+        reportSpans(d, c, true);
+    c->spansDone.clear();
     prMutexLock(&d->mutex);
     c->fence = ++d->issued;
     VkSemaphoreSubmitInfo timeline{};
@@ -565,36 +606,36 @@ void commandsSetUniforms(PrGpuCommands* commands, const void* data, uint32_t siz
     c->pushDirty[0] = c->pushDirty[1] = true;
 }
 
-// Binds a buffer slot, at index `at` of the slots' buffers, from `offset` to the end of the buffer.
-void setBufferSlot(PrGpuCommands* commands, uint32_t at, PrGpuBuffer buffer, uint64_t offset) {
+// Binds a buffer slot, from `offset` to the end of the buffer.
+void setBufferSlot(PrGpuCommands* commands, VkDescriptorBufferInfo* slot, PrGpuBuffer buffer, uint64_t offset) {
     VulkanCommands* c = vulkanCommands(commands);
     VulkanDevice* d = vulkanDevice(c->device);
-    c->slots.buffers[at] = VkDescriptorBufferInfo{};
+    *slot = VkDescriptorBufferInfo{};
     if (buffer.id != 0)
-        c->slots.buffers[at] = VkDescriptorBufferInfo{vulkanResourceAt(d, buffer.id).buffer, offset, VK_WHOLE_SIZE};
+        *slot = VkDescriptorBufferInfo{vulkanResourceAt(d, buffer.id).buffer, offset, VK_WHOLE_SIZE};
     c->pushDirty[0] = c->pushDirty[1] = true;
 }
 
 void commandsSetBuffer(PrGpuCommands* commands, uint32_t slot, PrGpuBuffer buffer, uint64_t offset) {
-    setBufferSlot(commands, slot, buffer, offset);
+    setBufferSlot(commands, &vulkanCommands(commands)->slots.buffers.data[slot], buffer, offset);
 }
 
 void commandsSetRwBuffer(PrGpuCommands* commands, uint32_t slot, PrGpuBuffer buffer, uint64_t offset) {
-    setBufferSlot(commands, kVulkanBufferSlots + slot, buffer, offset);
+    setBufferSlot(commands, &vulkanCommands(commands)->slots.rwBuffers.data[slot], buffer, offset);
 }
 
 // A Texture slot reads the texture's sampled view in the layout of its shader reads.
 void commandsSetTexture(PrGpuCommands* commands, uint32_t slot, PrGpuTexture texture, PrGpuSampler sampler) {
     VulkanCommands* c = vulkanCommands(commands);
     VulkanDevice* d = vulkanDevice(c->device);
-    c->slots.textures[slot] = VkDescriptorImageInfo{};
+    c->slots.textures.data[slot] = VkDescriptorImageInfo{};
     if (texture.id != 0) {
         VkImageView view = vulkanResourceAt(d, texture.id).view;
-        c->slots.textures[slot] = VkDescriptorImageInfo{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL};
+        c->slots.textures.data[slot] = VkDescriptorImageInfo{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL};
     }
-    c->slots.samplers[slot] = VkDescriptorImageInfo{};
+    c->slots.samplers.data[slot] = VkDescriptorImageInfo{};
     if (sampler.id != 0)
-        c->slots.samplers[slot].sampler = d->samplers[sampler.id].sampler;
+        c->slots.samplers.data[slot].sampler = d->samplers[sampler.id].sampler;
     c->pushDirty[0] = c->pushDirty[1] = true;
 }
 
@@ -605,9 +646,9 @@ void commandsSetRwTexture(PrGpuCommands* commands, uint32_t slot, PrGpuTexture t
     if (texture.id != 0) {
         const VulkanResource& r = vulkanResourceAt(d, texture.id);
         VkImageView view = r.storage != 0 ? vulkanResourceAt(d, r.storage).view : r.view;
-        c->slots.rwTextures[slot] = VkDescriptorImageInfo{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
+        c->slots.rwTextures.data[slot] = VkDescriptorImageInfo{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
     } else {
-        c->slots.rwTextures[slot] = VkDescriptorImageInfo{};
+        c->slots.rwTextures.data[slot] = VkDescriptorImageInfo{};
     }
     c->pushDirty[0] = c->pushDirty[1] = true;
 }
@@ -619,6 +660,9 @@ void commandsSetPipeline(PrGpuCommands* commands, PrGpuPipeline pipeline) {
     const VulkanPipeline& p = d->pipelines[pipeline.id];
     PR_ASSERT((p.bindPoint == VK_PIPELINE_BIND_POINT_GRAPHICS) == c->inPass);
     d->vk.CmdBindPipeline(c->buffer, p.bindPoint, p.pipeline);
+    // The push set of another pipeline's layout does not hold for this one's.
+    if (c->pipeline != pipeline.id)
+        c->pushDirty[p.bindPoint == VK_PIPELINE_BIND_POINT_GRAPHICS ? 0 : 1] = true;
     c->pipeline = pipeline.id;
     changed(c, PrGpuNativeStateFlag_Pipeline);
 }
@@ -730,6 +774,41 @@ void commandsOnDone(PrGpuCommands* commands, PrGpuDoneFn done, void* PR_NULLABLE
     vulkanCommands(commands)->done.push(VulkanDoneCall{done, context});
 }
 
+// A span is timed by a timestamp before its first command and one after its last has finished.
+void commandsBeginSpan(PrGpuCommands* commands) {
+    gpuSharedCheckOutsidePass(commands);
+    PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
+    VulkanDevice* d = vulkanDevice(device);
+    VulkanCommands* c = vulkanCommands(commands);
+    PR_ASSERT(!c->inSpan);
+    if (!c->timed)
+        return;
+    c->inSpan = true;
+    if (c->spanCount < kPrGpuMaxSpans) {
+        d->vk.CmdWriteTimestamp2(c->buffer, VK_PIPELINE_STAGE_2_NONE, c->slot.queries,
+            kVulkanSpanQueryFirst + 2 * c->spanCount);
+    }
+}
+
+void commandsEndSpan(PrGpuCommands* commands) {
+    gpuSharedCheckOutsidePass(commands);
+    PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
+    VulkanDevice* d = vulkanDevice(device);
+    VulkanCommands* c = vulkanCommands(commands);
+    if (!c->inSpan)
+        return;
+    c->inSpan = false;
+    if (c->spanCount < kPrGpuMaxSpans) {
+        d->vk.CmdWriteTimestamp2(c->buffer, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, c->slot.queries,
+            kVulkanSpanQueryFirst + 2 * c->spanCount + 1);
+    }
+    ++c->spanCount;
+}
+
+void commandsOnSpans(PrGpuCommands* commands, PrGpuSpansFn spans, void* PR_NULLABLE context) {
+    vulkanCommands(commands)->spansDone.push(VulkanSpansCall{spans, context});
+}
+
 void commandsPushGroup(PrGpuCommands* commands, PrStringView name) {
     PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
     VulkanDevice* d = vulkanDevice(device);
@@ -759,8 +838,8 @@ void commandsBufferBarrier(PrGpuCommands* commands, PrGpuBuffer buffer, PrGpuAcc
     gpuSharedCheckOutsidePass(commands);
     PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
     VulkanDevice* d = vulkanDevice(device);
-    Scope source = scopeOf(before);
-    Scope target = scopeOf(after);
+    Scope source = scopeOf(d, before);
+    Scope target = scopeOf(d, after);
     VkBufferMemoryBarrier2 barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
     barrier.srcStageMask = source.stages;
@@ -797,8 +876,8 @@ void commandsTextureBarrier(PrGpuCommands* commands, PrGpuTexture texture,
     PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
     VulkanDevice* d = vulkanDevice(device);
     const VulkanResource& r = vulkanResourceAt(d, texture.id);
-    Scope source = scopeOf(before);
-    Scope target = scopeOf(after);
+    Scope source = scopeOf(d, before);
+    Scope target = scopeOf(d, after);
     VkImageMemoryBarrier2 barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
     barrier.srcStageMask = source.stages;
@@ -825,8 +904,8 @@ void commandsGlobalBarrier(PrGpuCommands* commands, PrGpuAccessFlags before, PrG
     gpuSharedCheckOutsidePass(commands);
     PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
     VulkanDevice* d = vulkanDevice(device);
-    Scope source = scopeOf(before);
-    Scope target = scopeOf(after);
+    Scope source = scopeOf(d, before);
+    Scope target = scopeOf(d, after);
     VkMemoryBarrier2 barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
     barrier.srcStageMask = source.stages;
@@ -1083,7 +1162,7 @@ void passNativeDraw(PrGpuPass* pass, PrGpuNativeKind, PrGpuNativeDrawFn draw, vo
             0, nullptr);
     coverPass(d, c, c->pass.extent);
     c->pipeline = 0;
-    c->slots = VulkanSlots{};
+    slotsClear(&c->slots);
     c->pushDirty[0] = c->pushDirty[1] = true;
     changed(c, PrGpuNativeStateFlags(~0u));
 }
@@ -1191,6 +1270,36 @@ void passDrawIndexedIndirect(PrGpuPass* pass, PrGpuBuffer buffer, uint64_t offse
     d->vk.CmdDrawIndexedIndirect(c->buffer, vulkanResourceAt(d, buffer.id).buffer, offset, count, stride);
 }
 
+// Calls the functions that take the times of a command buffer's spans. A lost device or a cancelled command buffer
+// reports none.
+void reportSpans(VulkanDevice* d, VulkanCommands* c, bool lost) {
+    uint32_t count = min(c->spanCount, uint32_t(kPrGpuMaxSpans));
+    PrGpuSpanTime* times = static_cast<PrGpuSpanTime*>(prMemoryAlloc(sizeof(PrGpuSpanTime) * (count + 1)));
+    uint64_t* ticks = static_cast<uint64_t*>(prMemoryAlloc(sizeof(uint64_t) * (2 * size_t(count) + 1)));
+    prMemZero(times, sizeof(PrGpuSpanTime) * (count + 1));
+    bool read = !lost && count != 0 && d->vk.GetQueryPoolResults(d->device, c->slot.queries, kVulkanSpanQueryFirst, 2 * count,
+        sizeof(uint64_t) * 2 * count, ticks, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
+    if (read) {
+        uint64_t origin = UINT64_MAX;
+        for (uint32_t i = 0; i < count; ++i)
+            origin = min(origin, ticks[2 * i]);
+        double period = double(d->limits.timestampPeriod) * 1e-9;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (ticks[2 * i + 1] < ticks[2 * i])
+                continue;
+            times[i] = PrGpuSpanTime{
+                .begin = double(ticks[2 * i] - origin) * period,
+                .end = double(ticks[2 * i + 1] - origin) * period,
+                .busy = double(ticks[2 * i + 1] - ticks[2 * i]) * period,
+            };
+        }
+    }
+    for (const VulkanSpansCall& call : c->spansDone.span())
+        call.spans(call.context, lost ? nullptr : times, lost ? 0 : count);
+    prMemoryFree(ticks);
+    prMemoryFree(times);
+}
+
 // Retires a command buffer that its timeline has reached: reports its time, then recycles what it held.
 void retire(VulkanDevice* d, VulkanCommands* c, bool lost) {
     double seconds = 0;
@@ -1203,6 +1312,8 @@ void retire(VulkanDevice* d, VulkanCommands* c, bool lost) {
     }
     for (uint32_t i = 0; i < c->done.count; ++i)
         c->done.data[i].done(c->done.data[i].context, PrGpuOutcome_Done, seconds);
+    if (c->spansDone.count != 0)
+        reportSpans(d, c, lost);
 
     prMutexLock(&d->mutex);
     d->vk.ResetCommandPool(d->device, c->slot.pool, 0);
@@ -1222,6 +1333,7 @@ void retire(VulkanDevice* d, VulkanCommands* c, bool lost) {
     d->openSerials.removeFirst(c->serial);
     c->chunks.count = 0;
     c->done.count = 0;
+    c->spansDone.count = 0;
     c->presents.count = 0;
     d->freeCommands.push(c);
     vulkanRetireDone(d);
@@ -1256,6 +1368,10 @@ constexpr PrGpuCommands kCommandsFunctions = {
     .globalBarrierFn = commandsGlobalBarrier,
     .nativeStateSyncFn = nativeStateSync,
     .passBeginFn = passBegin,
+    .buildStructureFn = vulkanCommandsBuildStructure,
+    .beginSpanFn = commandsBeginSpan,
+    .endSpanFn = commandsEndSpan,
+    .onSpansFn = commandsOnSpans,
 };
 
 constexpr PrGpuPass kPassFunctions = {
@@ -1382,8 +1498,15 @@ void vulkanCommandsReset(VulkanDevice* d) {
         VulkanCommands* c = d->freeCommands.data[i];
         c->chunks.reset();
         c->done.reset();
+        c->spansDone.reset();
         c->presents.reset();
         c->scratch.reset();
+        c->slots.buffers.reset();
+        c->slots.rwBuffers.reset();
+        c->slots.textures.reset();
+        c->slots.samplers.reset();
+        c->slots.rwTextures.reset();
+        c->writes.reset();
         prMemoryFree(c);
     }
     d->freeCommands.reset();

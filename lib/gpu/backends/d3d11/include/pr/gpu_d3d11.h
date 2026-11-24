@@ -1,9 +1,11 @@
-// The Direct3D 11 GPU backend, on Direct3D 11.1 at feature level 11_0.
+// The Direct3D 11 GPU backend, on Direct3D 11.1 at feature level 11_0 or later.
 //
 // Direct3D 11 has no bindless, so a device binds resources only to slots (PrGpuFeatureFlag_Bindless is never set), and
-// it refuses a pipeline whose shaders reach resources by handle. A fragment shader shares its RwTexture and RwBuffer
-// slots with the pass's color attachments (pr/gpu.slang), so a pass with n color attachments binds no RwTexture slot
-// below n.
+// it refuses a pipeline whose shaders reach resources by handle. A fragment shader's u registers start with the pass's
+// color attachments, so the RwBuffer and RwTexture slots take the registers after the 8 that the attachments may take
+// (pr/gpu.slang). Feature level 11_0 has those 8 registers alone, so a device of that level has no RwBuffer or
+// RwTexture slots (PrGpuSlotLimits), and refuses a pipeline that declares one with Limit. Feature level 11_1 has 8 of
+// each.
 //
 // A command buffer records on any thread, and its submission replays the recording on the device's immediate context.
 // Barriers do nothing, as Direct3D 11 orders the accesses of its work itself.

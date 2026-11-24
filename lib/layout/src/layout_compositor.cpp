@@ -286,7 +286,7 @@ void playPart(LayoutCompositor* c, const FramePart& part, PrDrawList* list, bool
     prDrawListPopTransform(list);
 }
 
-void playEmbedded(void* PR_NULLABLE context, uint64_t embed, PrLayoutVec, PrDrawList* list) {
+void playEmbedded(void* PR_NULLABLE context, uint64_t embed, PrLayoutVec extent, PrDrawList* list) {
     LayoutCompositor* c = static_cast<LayoutCompositor*>(context);
     if (c->depth == kMaxEmbedDepth)
         return;
@@ -298,6 +298,8 @@ void playEmbedded(void* PR_NULLABLE context, uint64_t embed, PrLayoutVec, PrDraw
         --c->depth;
         return;
     }
+    if (c->desc.embed != nullptr)
+        c->desc.embed(c->desc.context, embed, extent, list);
 }
 
 // A pause in scrolling longer than this is a pause by the user, not a stall.

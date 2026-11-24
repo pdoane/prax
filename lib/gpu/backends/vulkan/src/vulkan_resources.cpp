@@ -19,6 +19,8 @@
 
 #include "gpu/backends/vulkan/src/vulkan_commands.h"
 #include "gpu/backends/vulkan/src/vulkan_memory.h"
+#include "gpu/backends/vulkan/src/vulkan_pipeline.h"
+#include "gpu/backends/vulkan/src/vulkan_ray.h"
 
 namespace pr_impl {
 
@@ -75,6 +77,8 @@ void freeSlot(VulkanDevice* d, uint32_t slot) {
         d->vk.DestroyBuffer(d->device, r.buffer, nullptr);
         vulkanMemoryFree(d, r.memory);
     }
+    if (r.kind == VulkanSlotKind_Structure)
+        vulkanStructureFree(d, r);
     if (r.held != nullptr)
         releaseImage(d, r.held);
     releaseSlot(d, slot);
@@ -249,6 +253,11 @@ PrStatus bufferCreate(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrGpuBuf
         info.usage |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
     if ((desc->usage & PrGpuBufferUsageFlag_Indirect) != 0)
         info.usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+    // A build of an acceleration structure reads any buffer, by its address (vulkan_ray.cpp).
+    if (d->rayQuery) {
+        info.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+    }
     VkBuffer buffer = VK_NULL_HANDLE;
     if (!vulkanCheck(d, d->vk.CreateBuffer(d->device, &info, nullptr, &buffer)))
         return PrStatus_Limit;
@@ -936,7 +945,7 @@ void vulkanRetireDone(VulkanDevice* d) {
             freeSlot(d, retired.index);
         } else {
             VulkanPipeline& pipeline = d->pipelines[retired.index];
-            d->vk.DestroyPipeline(d->device, pipeline.pipeline, nullptr);
+            vulkanPipelineDestroy(d, &pipeline);
             prMemZero(&pipeline, sizeof(pipeline));
             d->pipelines.free(retired.index);
         }
@@ -1165,7 +1174,7 @@ void vulkanResourcesReset(VulkanDevice* d) {
         d->vk.DestroySampler(d->device, d->samplers[slot].sampler, nullptr);
     for (uint32_t id = d->pipelines.firstId; id < d->pipelines.nextId; ++id) {
         if (d->pipelines[id].pipeline != VK_NULL_HANDLE)
-            d->vk.DestroyPipeline(d->device, d->pipelines[id].pipeline, nullptr);
+            vulkanPipelineDestroy(d, &d->pipelines[id]);
     }
     for (uint32_t i = 0; i < d->pages.count; ++i) {
         VulkanStagingPage& page = d->pages.data[i];

@@ -156,3 +156,25 @@ TEST_CASE("a texture on the device draws fitted to its box and clipped by the pa
     prGpuTextureRelease(device, texture);
     prGpuDeviceDestroy(device);
 }
+
+TEST_CASE("an embed is a slot of its box's placed size that the scene's player fills") {
+    KitFixture f;
+    PrLayoutNode node = kPrLayoutNodeNone;
+    f.build = [&](PrLayoutNode root) {
+        PrKitPlace place{.width = prKitPx(120), .height = prKitPx(60), .flex = PrKitFlex_Fixed};
+        node = prKitEmbed(f.kit, root, {.embed = 7}, place);
+    };
+    f.frame();
+    CHECK(prRectWidth(f.bounds(node)) == 120.0f);
+    CHECK(prRectHeight(f.bounds(node)) == 60.0f);
+    PrLayoutContent content = prLayoutNodeContent(f.tree, node);
+    CHECK(content.kind == PrLayoutContentKind_Embed);
+    CHECK(content.embed == 7);
+    const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
+    PrLayoutSceneEmbed slot{};
+    REQUIRE(prLayoutSceneEmbeds(scene, &slot, 1) == 1);
+    CHECK(slot.embed == 7);
+    CHECK(prLayoutVecToPx(slot.extent).x == 120.0f);
+    prLayoutSceneRelease(scene);
+    CHECK(kitVerified(f.tree));
+}

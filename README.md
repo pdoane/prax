@@ -16,6 +16,39 @@ The libraries are layered so that applications can take the parts that they need
 The result is web quality layout and rendering made available without a browser. Then lib/ui adds
 an immediate mode framework on top, improving ergonomics and performance.
 
+3D is layered the same way:
+
+ - lib/gpu records a frame's passes and their barriers from a render graph
+ - lib/gltf reads a glTF asset as its specification describes it, and lib/mesh computes the normals, tangents and
+   bounds that an asset leaves out
+ - lib/draco decodes the Draco streams that an asset compresses its meshes with
+ - lib/texture describes a texture without decoding it, and prepares it for a device: blocks that the device samples,
+   blocks transcoded for it, or pixels. Each format's library adapts its format to it: lib/ktx reads KTX 2.0, whose
+   Basis Universal payloads lib/basis transcodes, and lib/image adapts every image that its codec decodes
+ - lib/usd reads OpenUSD layers, in text, crate or a package, and composes them into stages, as the USD Core
+   Specification describes them, and reads the schemas that a model draws
+ - lib/render keeps meshes, materials and scenes on the GPU, and holds the shading functions that every frame calls. It
+   draws no frame
+ - lib/render_forward, lib/render_visbuffer and lib/render_gbuffer are frame renderers: each adds the passes of a
+   frame's views to a graph that the application owns
+ - lib/model loads a glTF document into a renderer, in the background, and animates it
+
+Most engines own the frame and offer hooks into it. Prax composes 3D the other way:
+
+ - **The application owns the frame.** It builds a graph each frame, calls a frame renderer for its views, and adds
+   passes of its own around the result.
+ - **A frame renderer is a library.** It is one function that composes a frame's passes as it sees fit. An application
+   uses one as it is, or copies it and changes it. A renderer is built on lib/render's public headers alone, so a copy
+   needs nothing that the original had.
+ - **The shader is in charge.** Materials, shading models and geometry are Slang functions behind three interfaces. A
+   renderer's entry points call them, and the build compiles a renderer's passes against the application's own
+   materials. A new pass calls the same functions.
+ - **Content is a parameter of the frame.** Meshes are one kind of content. An application adds kinds of its own, such
+   as a terrain, and each shipped renderer draws them unchanged. The views, the lights and the environment are
+   parameters too.
+ - **What changes often is an input.** The deferred renderer takes the layout of its G-buffer from the application's
+   build, so changing a target or a format is not a fork.
+
 Prax can be embedded in an existing application or be the base of a standalone one. For example, an application can
 link the compression library it already uses or plug in its own GPU abstraction layer, and Prax has built-in
 implementations so that it needs few external dependencies. The same application can run on desktop, mobile, and the
@@ -30,16 +63,23 @@ The libraries, by area. The first comment of each library's `CMakeLists.txt` say
 | Foundation | `core`, `task`, `cache`, `storage`, `webidl` |
 | System | `app`, `gpu`, `audio`, `media`, `process` |
 | Networking | `net`, `tls`, `http`, `websocket`, `fetch`, `xhr`, `url`, `mime` |
-| Data | `json`, `xml`, `compress`, `image`, `color`, `geom`, `charset`, `locale`, `unicode`, `html_entity` |
+| Data | `json`, `xml`, `compress`, `image`, `gltf`, `draco`, `usd`, `color`, `geom`, `charset`, `locale`, `unicode`, `html_entity` |
 | Formats | `png`, `jpeg`, `gif`, `webp`, `bmp`, `ico`, `tiff`, `hdr`, `qoi`, `tga`, `psd`, `exr`, `ktx`, `dds`, `basis`, `bc`, `etc2`, `emjc`, `deflate`, `brotli`, `lzfse`, `lz4`, `zstd`, `zip`, and `entropy`, which their coders share |
 | Text | `font`, `font_bundle`, `text`, `text_edit`, `text_view`, `syntax`, `regex`, `text_diff` |
-| Graphics | `path`, `texture`, `draw`, `canvas`, `lottie` |
+| Graphics | `path`, `mesh`, `texture`, `draw`, `render`, `render_forward`, `render_visbuffer`, `render_gbuffer`, `model`, `canvas`, `lottie` |
 | Documents | `css`, `dom`, `layout`, `html`, `svg`, `mathml`, `tex`, `markdown` |
 | Developer tools | `lsp`, `dap`, `vterm` |
 | Interface | `ui`, `studio/kit`, `studio/command`, `studio/text_editor`, `studio/terminal` |
 
-**Verified.** WPT, the test suites of CommonMark, GFM, resvg and the Lottie players, and Prax's own suites check
-conformance. Benchmarks measure immediate-mode frames and dynamic retained documents.
+**Verified.** WPT, the test suites of CommonMark, GFM, resvg and the Lottie players, Khronos's glTF sample assets, and
+Prax's own suites check conformance. Benchmarks measure immediate-mode frames and dynamic retained documents.
+
+**Two commands show the 3D stack.** `./dev.sh example render_features` steps through a page for each feature of the
+renderers, with materials, a shading model and a terrain of the example's own, under 2D from `lib/draw` in the same
+frame.
+`./dev.sh example model_viewer third_party/glTF-Sample-Assets/Models` browses Khronos's sample assets, which the
+command fetches. [docs/render.md](docs/render.md), [docs/texture.md](docs/texture.md) and
+[docs/model.md](docs/model.md) describe the libraries behind them.
 
 ## Status
 
@@ -49,7 +89,12 @@ Prax is approaching pre-alpha on macOS, iOS, tvOS, visionOS and Windows. The sui
 Coming soon:
 
 - **Platforms.** The web, then Linux and Android.
-- **3D.** A scene renderer, composed with 2D in one frame.
+- **3D.** A glTF model draws today: loaded in the background, with Draco or meshopt meshes and KTX 2.0, Basis Universal
+  or WebP textures, skinned and morphed, with Khronos's material extensions, lit by lights and by a sky or an image,
+  shadowed, by a forward, a visibility-buffer or a deferred renderer, with an application's own materials, shading
+  models and kinds of content, and composed with 2D in one frame. Still to come are meshlets and GPU-driven
+  submission, clustered lights, cascaded shadows, temporal antialiasing, ray tracing, a reference path tracer,
+  streaming at reduced detail, the geometry of a composed USD stage, and the web target.
 - **Audio and video.** Audio devices and the Web Audio API, synthesis, recording an application to video, reading
   video and audio files.
 - **Accessibility.** The semantics of a UI and of a document (roles, names, states, focus and actions).
@@ -151,6 +196,8 @@ third-party library. A development build (`PR_DEVELOP`), an examples build (`PR_
 | image codecs | `PR_IMAGE_BUILTIN` | Prax's codecs, for PNG, JPEG, GIF, WebP, ICO, TIFF, Radiance HDR, OpenEXR and EMJC | every platform | on |
 | image codecs | `PR_IMAGE_IMAGEIO` | ImageIO, for the formats that it decodes | Apple platforms | on |
 | immersive sessions | `PR_SURFACE_COMPOSITOR_SERVICES` | CompositorServices and ARKit | visionOS | on |
+| model formats | `PR_MODEL_GLTF` | glTF assets, over `lib/gltf` | every platform | on |
+| model formats | `PR_MODEL_USD` | USD layers and packages, over `lib/usd` | every platform | on |
 | media | `PR_MEDIA_BUILTIN` | Prax | every platform | on |
 | media | `PR_MEDIA_APPLE` | AVFoundation | Apple platforms | on |
 | media | `PR_MEDIA_WEB` | a web page's video element | the web | on |

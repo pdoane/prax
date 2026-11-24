@@ -866,7 +866,8 @@ PrStatus samplerCreate(PrGpuDevice* device, const PrGpuSamplerDesc* desc, PrGpuS
 // ---------------------------------------------------------------------------------------------------------------------
 // Shaders and pipelines, which the device does not run
 
-PrStatus shaderLibraryCreate(PrGpuDevice*, PrGpuShaderEntry*, uint32_t, PrGpuShaderLibrary* PR_NULLABLE* PR_NONNULL out) {
+PrStatus shaderLibraryCreate(PrGpuDevice*, PrGpuShaderEntry*, uint32_t, PrGpuShaderSlot* PR_NULLABLE, uint32_t,
+        PrGpuShaderLibrary* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
     return PrStatus_NotSupported;
 }

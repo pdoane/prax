@@ -3117,6 +3117,48 @@ TEST_CASE("a box with inline-size containment shrink-wraps to its contained size
     CHECK(width(authored) == doctest::Approx(70));
 }
 
+TEST_CASE("a box with size containment in its block axis is as tall as its contained size, not its content") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    auto contained = [&](float intrinsic, float height, float padding) {
+        PrLayoutBoxStyle box = block();
+        box.containBlock = 1;
+        box.containIntrinsicHeight = intrinsic >= 0 ? prLayoutLengthPx(intrinsic) : prLayoutLengthNone();
+        if (height >= 0)
+            box.height = prLayoutLengthPx(height);
+        box.padding[PrRectSide_Top] = prLayoutLengthPx(padding);
+        PrLayoutNode node = f.element(root, box);
+        f.element(node, block(100));
+        return node;
+    };
+    PrLayoutNode none = contained(-1, -1, 0);
+    PrLayoutNode sized = contained(30, -1, 0);
+    PrLayoutNode padded = contained(-1, -1, 5);
+    PrLayoutNode authored = contained(30, 70, 0);
+    // A flex item's size from its content is the contained size too.
+    PrLayoutBoxStyle column = block();
+    column.display = PrLayoutDisplay_Flex;
+    PrLayoutFlexStyle flex = prLayoutFlexStyleDefault();
+    flex.direction = PrLayoutFlexDirection_Column;
+    PrLayoutStyle record = prLayoutStyleDefault();
+    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(f.tree, &column);
+    record.groups[PrLayoutGroup_Flex] = prLayoutFlexStyleIntern(f.tree, &flex);
+    PrLayoutNode container = prLayoutNodeCreateElement(f.tree, root, prLayoutStyleIntern(f.tree, &record));
+    PrLayoutBoxStyle itemBox = block();
+    itemBox.containBlock = 1;
+    PrLayoutNode item = f.element(container, itemBox);
+    f.element(item, block(100));
+    f.layout(px(200, 1000));
+    auto height = [&](PrLayoutNode node) { return f.bounds(node).bottom - f.bounds(node).top; };
+    CHECK(height(none) == doctest::Approx(0));
+    CHECK(height(sized) == doctest::Approx(30));
+    CHECK(height(padded) == doctest::Approx(5));
+    CHECK(height(authored) == doctest::Approx(70));
+    CHECK(height(item) == doctest::Approx(0));
+    // The content is laid out as it is, and overflows the box.
+    CHECK(height(prLayoutNodeFirstChild(f.tree, none)) == doctest::Approx(100));
+}
+
 TEST_CASE("text runs on either side of an inline box meet it") {
     Fixture f;
     PrLayoutNode root = f.element(kPrLayoutNodeNone, block());

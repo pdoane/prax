@@ -11,11 +11,14 @@ USAGE = {
 }
 
 GENERATORS = ("brotli", "charset", "css", "dom", "html", "url", "webidl", "unicode", "locale", "mathml", "svg", "float",
-              "webp", "gpu")
+              "render", "webp", "gpu")
 
-# The checkouts that the generators read, and the generators that compute their tables and read none.
+# The checkouts that the generators read, and the generators that read none of them.
 SOURCES = ("webref", "entities", "encodings", "unicode", "cldr", "rfcs", "drafts", "mathml", "publicsuffix")
-COMPUTED = ("float", "gpu")
+COMPUTED = ("float", "render", "gpu")
+
+# The checkouts that a generator reads beside those above, which only a run of that generator fetches.
+OWN_SOURCES = {"render": ("ltc",)}
 
 
 def gen(argv):
@@ -26,5 +29,8 @@ def gen(argv):
     names = argv or list(GENERATORS)
     if any(name not in COMPUTED for name in names):
         checkouts.fetch(*SOURCES)
+    own = [source for name in names for source in OWN_SOURCES.get(name, ())]
+    if own:
+        checkouts.fetch(*own)
     for name in names:
         dev.python("tools.gen.gen_" + name)

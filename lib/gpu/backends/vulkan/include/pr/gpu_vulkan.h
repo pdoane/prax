@@ -15,17 +15,28 @@
 // The native objects cross this header as untyped pointers or 64-bit integers, and native enumerations as integers. A
 // caller casts them to their Vulkan types, such as `VkDevice` and `VkImageLayout`.
 //
-// Shaders reach resources through one pipeline layout, which the shader libraries are compiled for:
+// Shaders reach resources through the layout that the shader libraries are compiled for:
 //
-// - Set 0 is empty.
-// - Set 1 holds push descriptors. Binding 0 is the uniform buffer of a draw or a dispatch. Binding 1 is the input
-//   attachment that a pipeline that reads its target reads, for the fragment stage, on a device with local read, which
-//   is the only kind that reads the target (PrGpuFeatureFlag_TargetReads). The slots follow, for every stage: four
-//   Buffer slots from binding 2 and four RwBuffer slots from 6, as storage buffers; eight Texture slots from 10, each a
-//   sampled image and then its sampler; and four RwTexture slots from 26, as storage images.
+// - Sets 0 and 1 are empty.
 // - Set 2 is the bindless set. Binding 0 is an array of samplers, and binding 2 an array of mutable descriptors that
 //   holds every buffer and image, updated after it is bound. A handle is an index into one of the arrays.
+// - Set 3 holds push descriptors. Binding 0 is the uniform buffer of a draw or a dispatch. Binding 1 is the input
+//   attachment that a pipeline that reads its target reads, for the fragment stage, on a device with local read, which
+//   is the only kind that reads the target (PrGpuFeatureFlag_TargetReads). The slots follow, for every stage. Slot n of
+//   each kind has the five bindings from 2 + 5n: its Buffer slot and its RwBuffer slot, as storage buffers, its Texture
+//   slot, as a sampled image and then its sampler, and its RwTexture slot, as a storage image.
 // - Push constants are kPrGpuMaxPushBytes at offset zero, readable by every stage.
+//
+// Each pipeline has a layout of its own, whose set 3 holds only the bindings that its library declares
+// (PrGpuShaderSlot) and the target if the pipeline reads it. Sets 0 to 2 and the push constants are the same in every
+// pipeline's layout, so they stay bound from one pipeline to the next. Slots that a command buffer binds are kept
+// across pipelines, and each draw or dispatch pushes those that its pipeline declares.
+//
+// Vulkan limits the descriptors of one push set (maxPushDescriptors), and at least 32 is all that most devices allow. A
+// pipeline's push set holds its uniform buffer, the target if it reads it, one descriptor for each Buffer, RwBuffer and
+// RwTexture slot, and two for each Texture slot. The creation of a pipeline whose push set would hold more fails with
+// Limit. So a device of 32 holds a pipeline of 15 Texture slots alone, below the slots tier's 16 (pr/gpu.h), and a
+// pipeline's Texture slots leave fewer for the other kinds. The device reports each kind alone (PrGpuSlotLimits).
 //
 // A swap chain for SDR holds Bgra8 in sRGB. One for HDR or wide gamut holds linear scRGB, Rgba16F in SrgbLinear, where
 // the surface takes it, and otherwise HDR10, Rgb10A2 in Rec2100Pq, where the surface takes that, and otherwise SDR.
@@ -36,9 +47,9 @@
 // - Descriptors. The application's bindless set holds the backend's descriptors, in ranges of its arrays that the
 //   application gives the backend. Binding a second set in the middle of a pass would stall many GPUs, so the backend
 //   never binds a set on a command buffer that it shares with the application.
-// - The pipeline layout. Every pipeline of the backend is created with the application's layout, which matches the one
-//   above in sets 1 and 2 and push constants, so that the application's set and push constants stay bound across the
-//   backend's draws.
+// - The pipeline layout. The backend makes each pipeline's layout over the application's layout of its bindless set, so
+//   that a set that the application binds at set 2 with a layout of the same sets 0 to 2 and push constants stays
+//   bound across the backend's draws. The application's sets 0 and 1 are empty.
 // - Memory. The backend allocates device memory through the application's functions, so that the application's budget
 //   and residency cover it.
 //
@@ -69,12 +80,12 @@ typedef bool (*PrGpuVulkanAllocateFn)(void* PR_NULLABLE context, uint64_t size, 
     uint32_t memoryTypeBits, uint64_t* memory, uint64_t* offset);
 typedef void (*PrGpuVulkanFreeFn)(void* PR_NULLABLE context, uint64_t memory, uint64_t offset);
 
-// The application's bindless set and pipeline layout, and the ranges of the set's arrays that the backend writes. Slots
+// The application's bindless set and its layout, and the ranges of the set's arrays that the backend writes. Slots
 // outside the ranges belong to the application. The first slot of each range is never a handle, so that zero stays no
 // resource, and the backend takes no more of a range than the options' limits allow.
 typedef struct PrGpuVulkanDescriptors {
     uint64_t set;                   // the application's VkDescriptorSet, bound at set 2 on each of its command buffers
-    uint64_t pipelineLayout;        // the application's VkPipelineLayout
+    uint64_t setLayout;             // the set's VkDescriptorSetLayout, laid out as the backend's bindless set
     uint32_t firstResource;
     uint32_t resourceCount;
     uint32_t firstSampler;
@@ -113,6 +124,10 @@ typedef struct PrGpuVulkanOptions {
     // Creates a device without PrGpuFeatureFlag_Bindless, which refuses a pipeline whose entry point reaches a resource
     // by handle. The device still writes its descriptors into the bindless set, which its shaders do not read.
     bool slotsOnly;
+
+    // Lowers the descriptors of a pipeline's push set below the adapter's maxPushDescriptors, so that a test sees the
+    // device that the number describes. Zero takes the adapter's. A value above the adapter's takes the adapter's.
+    uint32_t maxPushDescriptors;
 
     // The device's creation runs on `pool`, or during the call if it is null. `ready` is called once the creation is
     // done (PrGpuDeviceOptions).
@@ -166,9 +181,10 @@ uint64_t prGpuVulkanBuffer(const PrGpuDevice* device, PrGpuBuffer buffer);
 
 // The native objects of PrGpuNativeKind_Vulkan. A texture's object is its VkImage (uint64_t), which is valid while the
 // texture lives. A pass's object is the command buffer that the pass records into, within the pass's rendering, and the
-// device's pipeline layout. A native draw (prGpuPassNativeDraw) records its own work into that command buffer with that
-// layout while the device records the draw, and both are valid only during the draw. A native draw leaves the rendering
-// open. It binds no descriptor set at the sets that the device binds, unless it binds the same set.
+// layout of the device's sets before the push set, with which the device binds the bindless set and sets push
+// constants. A native draw (prGpuPassNativeDraw) records its own work into that command buffer with that layout while
+// the device records the draw, and both are valid only during the draw. A native draw leaves the rendering open. It
+// binds no descriptor set at the sets that the device binds, unless it binds the same set.
 typedef struct PrGpuVulkanNativePass {
     uint64_t commandBuffer;     // VkCommandBuffer
     uint64_t pipelineLayout;    // VkPipelineLayout

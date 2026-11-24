@@ -1,16 +1,29 @@
 // TIFF decoding.
 //
-// TIFF 6.0 - https://www.itu.int/itudoc/itu-t/com16/tiff-fx/docs/tiff6.pdf
+// TIFF 6.0 - https://www.itu.int/itudoc/itu-t/com16/tiff-fx/docs/tiff6.pdf Deflate compression - TIFF Technical Note 2
+// and Adobe Photoshop TIFF Technical Notes (Compression 8 and 32946)
 
 #include "pr/tiff.h"
 
 #include "pr/alloc.h"
 #include "pr/assert.h"
+#include "pr/deflate.h"
 #include "pr/mem.h"
+#include "pr/memory.h"
 
 namespace pr_impl {
 
 namespace {
+
+// How a strip's bytes are compressed (TIFF 6.0 section 8, "Compression").
+enum {
+    TiffCompression_None = 1,
+    TiffCompression_Lzw = 5,
+    TiffCompression_Deflate = 8,
+    TiffCompression_PackBits = 32773,
+    TiffCompression_DeflateObsolete = 32946,
+};
+typedef uint32_t TiffCompression;
 
 // The first image of a file, as its tags describe it. Its strips refer to `bytes`.
 struct TiffImage {
@@ -18,16 +31,20 @@ struct TiffImage {
     uint32_t width;
     uint32_t height;
     uint32_t samples;               // per pixel: the color channels, then alpha if there is one
+    uint32_t bytesPerSample;        // 1 or 2
     uint32_t rowsPerStrip;
     uint32_t stripCount;
     uint32_t stripOffsets;          // the file offset of the strip offsets, or the one offset itself
     uint32_t stripCounts;           // the file offset of the strip byte counts, or the one count itself
     uint16_t offsetType;            // the field type of `stripOffsets`, SHORT or LONG
     uint16_t countType;             // the field type of `stripCounts`, SHORT or LONG
+    TiffCompression compression;
     PrTiffAlpha alpha;
     bool gray;
     bool whiteIsZero;
     bool bigEndian;
+    bool planar;                    // each sample in strips of its own (PlanarConfiguration 2)
+    bool differenced;               // each sample less the one before it in the row (Predictor 2)
 };
 
 enum {
@@ -41,7 +58,9 @@ enum {
     TiffTag_RowsPerStrip = 278,
     TiffTag_StripByteCounts = 279,
     TiffTag_PlanarConfiguration = 284,
+    TiffTag_Predictor = 317,
     TiffTag_ExtraSamples = 338,
+    TiffTag_SampleFormat = 339,
 };
 typedef uint16_t TiffTag;
 
@@ -92,6 +111,12 @@ bool hasSignature(PrByteView bytes) {
     return little || big;
 }
 
+bool isCompressionRead(uint32_t compression) {
+    return compression == TiffCompression_None || compression == TiffCompression_Lzw ||
+        compression == TiffCompression_Deflate || compression == TiffCompression_PackBits ||
+        compression == TiffCompression_DeflateObsolete;
+}
+
 PrStatus readImage(PrByteView bytes, TiffImage* out) {
     *out = TiffImage{};
     if (!hasSignature(bytes) || bytes.size < 8)
@@ -100,7 +125,9 @@ PrStatus readImage(PrByteView bytes, TiffImage* out) {
     image.bytes = bytes;
     image.bigEndian = bytes.data[0] == 'M';
     image.samples = 1;
+    image.bytesPerSample = 1;
     image.rowsPerStrip = 0xffffffffu;
+    image.compression = TiffCompression_None;
     uint32_t ifd = read32(image, 4);
     uint32_t entries = read16(image, ifd);
     if (ifd < 8 || ifd > bytes.size || (bytes.size - ifd - 2) / kEntrySize < entries)
@@ -133,8 +160,9 @@ PrStatus readImage(PrByteView bytes, TiffImage* out) {
                 bitsType = type;
                 break;
             case TiffTag_Compression:
-                if (value != 1)
+                if (!isCompressionRead(value))
                     return PrStatus_NotSupported;
+                image.compression = value;
                 break;
             case TiffTag_Photometric:
                 photometric = value;
@@ -157,12 +185,26 @@ PrStatus readImage(PrByteView bytes, TiffImage* out) {
                 counts = at != 0 && count == image.stripCount;
                 break;
             case TiffTag_PlanarConfiguration:
-                if (value != 1)
+                if (value != 1 && value != 2)
                     return PrStatus_NotSupported;
+                image.planar = value == 2;
+                break;
+            case TiffTag_Predictor:
+                // Floating-point differencing (Predictor 3) is for samples of floats, which the decoder does not read.
+                if (value != 1 && value != 2)
+                    return PrStatus_NotSupported;
+                image.differenced = value == 2;
                 break;
             case TiffTag_ExtraSamples:
                 extra = count;
                 extraKind = value;
+                break;
+            case TiffTag_SampleFormat:
+                // Unsigned integers are the format's default. Signed integers and floats are not read.
+                for (uint32_t s = 0; s < count && at != 0; ++s) {
+                    if (valueAt(image, at, type, s) != 1)
+                        return PrStatus_NotSupported;
+                }
                 break;
             default:
                 break;
@@ -179,12 +221,16 @@ PrStatus readImage(PrByteView bytes, TiffImage* out) {
     if (bitsCount != 0 && bitsCount != image.samples)
         return PrStatus_InvalidData;
     for (uint32_t i = 0; i < bitsCount; ++i) {
-        if (valueAt(image, bitsAt, bitsType, i) != 8)
+        uint32_t bits = valueAt(image, bitsAt, bitsType, i);
+        if (bits != 8 && bits != 16)
             return PrStatus_NotSupported;
+        if (i != 0 && bits != image.bytesPerSample * 8)
+            return PrStatus_NotSupported;
+        image.bytesPerSample = bits / 8;
     }
-    // A strip count of zero, or one that does not cover the rows, cannot hold the image.
+    // A strip count of zero, or one that does not cover the rows of each plane, cannot hold the image.
     uint32_t strips = (image.height - 1) / image.rowsPerStrip + 1;
-    if (image.stripCount < strips)
+    if (image.stripCount / (image.planar ? image.samples : 1) < strips)
         return PrStatus_InvalidData;
     if (extra == 0)
         image.alpha = PrTiffAlpha_None;
@@ -197,23 +243,239 @@ PrStatus readImage(PrByteView bytes, TiffImage* out) {
     return PrStatus_Ok;
 }
 
+// Reads codes of LZW, most significant bit first (TIFF 6.0 section 13).
+struct LzwBits {
+    PrByteView input;
+    size_t at;
+    uint32_t buffer;
+    uint32_t count;
+};
+
+// Reads a code of `width` bits. Returns false at the end of the input.
+bool lzwRead(LzwBits& bits, uint32_t width, uint32_t* code) {
+    while (bits.count < width) {
+        if (bits.at == bits.input.size)
+            return false;
+        bits.buffer = (bits.buffer << 8) | bits.input.data[bits.at++];
+        bits.count += 8;
+    }
+    bits.count -= width;
+    *code = (bits.buffer >> bits.count) & ((1u << width) - 1);
+    return true;
+}
+
+// The codes of LZW that are not strings of the table, the first string that the table adds, and the table's size.
+constexpr uint32_t kLzwClear = 256;
+constexpr uint32_t kLzwEnd = 257;
+constexpr uint32_t kLzwFirst = 258;
+constexpr uint32_t kLzwCodes = 4096;
+
+// Decodes a strip of LZW (TIFF 6.0 section 13) into exactly `size` bytes at `out`. Each string of the table is a run of
+// the output: the string that a code adds is the previous code's string and the byte after it, which follow each other
+// in the output. A code's width grows one code before the table fills its range, as TIFF writes it. Returns false for a
+// code that the table does not hold yet, and for a strip of another size.
+bool lzwDecode(PrByteView input, uint8_t* out, size_t size, uint32_t* offsets, uint32_t* lengths) {
+    LzwBits bits{.input = input};
+    size_t written = 0;
+    uint32_t width = 9;
+    uint32_t next = kLzwFirst;
+    size_t previous = 0;            // the output offset of the previous code's string
+    uint32_t previousLength = 0;    // and its length, zero after a clear
+    uint32_t code = 0;
+    while (lzwRead(bits, width, &code) && code != kLzwEnd) {
+        if (code == kLzwClear) {
+            width = 9;
+            next = kLzwFirst;
+            previousLength = 0;
+            continue;
+        }
+        size_t from = 0;
+        uint32_t length = 0;
+        if (code < 256) {
+            length = 1;
+        } else if (code < next) {
+            from = offsets[code];
+            length = lengths[code];
+        } else if (code == next && previousLength != 0) {
+            // The string that this code adds: the previous string and its own first byte.
+            from = previous;
+            length = previousLength + 1;
+        } else {
+            return false;
+        }
+        if (size - written < length)
+            return false;
+        if (code < 256) {
+            out[written] = uint8_t(code);
+        } else {
+            // The source ends before the destination begins, except for the string that this code adds, whose last byte
+            // is its first.
+            for (uint32_t i = 0; i < length; ++i)
+                out[written + i] = out[from + i];
+        }
+        if (previousLength != 0 && next < kLzwCodes) {
+            offsets[next] = uint32_t(previous);
+            lengths[next] = previousLength + 1;
+            ++next;
+            if (next == (1u << width) - 1 && width < 12)
+                ++width;
+        }
+        previous = written;
+        previousLength = length;
+        written += length;
+    }
+    return written == size;
+}
+
+// Decodes a strip of PackBits (TIFF 6.0 section 9) into exactly `size` bytes at `out`.
+bool packBitsDecode(PrByteView input, uint8_t* out, size_t size) {
+    size_t written = 0;
+    size_t at = 0;
+    while (at < input.size && written < size) {
+        int8_t header = int8_t(input.data[at++]);
+        if (header >= 0) {
+            size_t length = size_t(header) + 1;
+            if (input.size - at < length || size - written < length)
+                return false;
+            prMemCopy(out + written, input.data + at, length);
+            at += length;
+            written += length;
+        } else if (header != -128) {
+            size_t length = size_t(1 - header);
+            if (at == input.size || size - written < length)
+                return false;
+            prMemFill(out + written, input.data[at++], length);
+            written += length;
+        }
+    }
+    return written == size;
+}
+
+// Decodes a strip of Deflate, framed as zlib (rfc 1950), into exactly `size` bytes at `out`. The checksum is not read.
+bool deflateDecode(PrDeflateDecoder* decoder, PrByteView input, uint8_t* out, size_t size) {
+    if (input.size < 2 || (input.data[0] & 0x0f) != 8 || (input.data[0] * 256u + input.data[1]) % 31 != 0 ||
+            (input.data[1] & 0x20) != 0)
+        return false;
+    prDeflateDecoderReset(decoder);
+    PrDeflateRead read{};
+    PrByteView stream{input.data + 2, input.size - 2};
+    PrStatus status = prDeflateDecoderRead(decoder, stream, true, out, size, &read);
+    return status == PrStatus_Ok && read.written == size;
+}
+
+// Adds to each sample of a row the sample `stride` samples before it, which undoes the horizontal differencing of
+// Predictor 2 (TIFF 6.0 section 14). Samples of 16 bits are in the file's byte order.
+void undifference(const TiffImage& image, uint8_t* row, uint32_t samplesInRow, uint32_t stride) {
+    if (image.bytesPerSample == 1) {
+        for (uint32_t i = stride; i < samplesInRow; ++i)
+            row[i] = uint8_t(row[i] + row[i - stride]);
+        return;
+    }
+    for (uint32_t i = stride; i < samplesInRow; ++i) {
+        uint8_t* at = row + size_t(i) * 2;
+        uint8_t* before = at - size_t(stride) * 2;
+        uint16_t value = image.bigEndian ? prMemReadBeU16(at) : prMemReadLeU16(at);
+        uint16_t left = image.bigEndian ? prMemReadBeU16(before) : prMemReadLeU16(before);
+        value = uint16_t(value + left);
+        at[image.bigEndian ? 1 : 0] = uint8_t(value);
+        at[image.bigEndian ? 0 : 1] = uint8_t(value >> 8);
+    }
+}
+
+// Returns a sample as 8 bits: an 8-bit sample as it is, and a 16-bit one in the file's byte order, rounded to the
+// nearest of 8 bits.
+uint8_t sampleAt(const TiffImage& image, const uint8_t* samples, size_t index) {
+    if (image.bytesPerSample == 1)
+        return samples[index];
+    const uint8_t* at = samples + index * 2;
+    uint32_t value = image.bigEndian ? prMemReadBeU16(at) : prMemReadLeU16(at);
+    return uint8_t((value * 255 + 32767) / 65535);
+}
+
+// What a decode holds: a strip's samples as the file stores them, and the decoders' state.
+struct TiffStrips {
+    uint8_t* strip;
+    size_t stripBytes;              // the bytes of the largest strip
+    uint32_t* lzwOffsets;           // by LZW code
+    uint32_t* lzwLengths;           // by LZW code
+    PrDeflateDecoder* deflate;
+};
+
+// Returns the bytes that one strip of the image holds at most, as the file stores them.
+size_t stripBytesOf(const TiffImage& image) {
+    uint32_t rows = image.height < image.rowsPerStrip ? image.height : image.rowsPerStrip;
+    size_t samplesInRow = size_t(image.width) * (image.planar ? 1 : image.samples);
+    return samplesInRow * image.bytesPerSample * rows;
+}
+
+// Decodes strip `index`, of `size` bytes, into the strip buffer.
+bool decodeStrip(const TiffImage& image, TiffStrips& strips, uint32_t index, size_t size) {
+    uint32_t offset = image.stripCount == 1 ? image.stripOffsets : valueAt(image, image.stripOffsets, image.offsetType, index);
+    uint32_t count = image.stripCount == 1 ? image.stripCounts : valueAt(image, image.stripCounts, image.countType, index);
+    if (offset > image.bytes.size || image.bytes.size - offset < count)
+        return false;
+    PrByteView input{image.bytes.data + offset, count};
+    switch (image.compression) {
+        case TiffCompression_None:
+            if (count < size)
+                return false;
+            prMemCopy(strips.strip, input.data, size);
+            return true;
+        case TiffCompression_Lzw:
+            if (strips.lzwOffsets == nullptr) {
+                strips.lzwOffsets = static_cast<uint32_t*>(prMemoryAlloc(kLzwCodes * sizeof(uint32_t)));
+                strips.lzwLengths = static_cast<uint32_t*>(prMemoryAlloc(kLzwCodes * sizeof(uint32_t)));
+            }
+            return lzwDecode(input, strips.strip, size, strips.lzwOffsets, strips.lzwLengths);
+        case TiffCompression_PackBits:
+            return packBitsDecode(input, strips.strip, size);
+        default:
+            if (strips.deflate == nullptr)
+                strips.deflate = prDeflateDecoderCreate();
+            return deflateDecode(strips.deflate, input, strips.strip, size);
+    }
+}
+
+// Decodes the image into `pixels`, 8-bit samples interleaved, `pixelsSize` bytes.
 bool decodeImage(const TiffImage& image, uint8_t* pixels, size_t pixelsSize) {
     size_t rowBytes = size_t(image.width) * image.samples;
     if (pixelsSize != rowBytes * image.height)
         return false;
-    for (uint32_t row = 0, strip = 0; row < image.height; row += image.rowsPerStrip, ++strip) {
-        uint32_t offset;
-        if (image.stripCount == 1)
-            offset = image.stripOffsets;
-        else
-            offset = valueAt(image, image.stripOffsets, image.offsetType, strip);
-        uint32_t count = image.stripCount == 1 ? image.stripCounts : valueAt(image, image.stripCounts, image.countType, strip);
-        uint32_t rows = image.height - row < image.rowsPerStrip ? image.height - row : image.rowsPerStrip;
-        size_t size = rowBytes * rows;
-        if (count < size || offset > image.bytes.size || image.bytes.size - offset < size)
-            return false;
-        prMemCopy(pixels + rowBytes * row, image.bytes.data + offset, size);
+    TiffStrips strips{.stripBytes = stripBytesOf(image)};
+    strips.strip = static_cast<uint8_t*>(prMemoryAlloc(strips.stripBytes));
+    uint32_t stripsInPlane = (image.height - 1) / image.rowsPerStrip + 1;
+    uint32_t planes = image.planar ? image.samples : 1;
+    uint32_t samplesInRow = image.width * (image.planar ? 1 : image.samples);
+    uint32_t stride = image.planar ? 1 : image.samples;
+    size_t fileRowBytes = size_t(samplesInRow) * image.bytesPerSample;
+    bool ok = true;
+    for (uint32_t plane = 0; plane < planes && ok; ++plane) {
+        for (uint32_t strip = 0; strip < stripsInPlane && ok; ++strip) {
+            uint32_t row = strip * image.rowsPerStrip;
+            uint32_t rows = image.height - row < image.rowsPerStrip ? image.height - row : image.rowsPerStrip;
+            ok = decodeStrip(image, strips, plane * stripsInPlane + strip, fileRowBytes * rows);
+            for (uint32_t r = 0; r < rows && ok; ++r) {
+                uint8_t* source = strips.strip + fileRowBytes * r;
+                if (image.differenced)
+                    undifference(image, source, samplesInRow, stride);
+                uint8_t* target = pixels + rowBytes * (row + r);
+                if (!image.planar && image.bytesPerSample == 1) {
+                    prMemCopy(target, source, rowBytes);
+                    continue;
+                }
+                for (uint32_t x = 0; x < samplesInRow; ++x) {
+                    size_t to = image.planar ? size_t(x) * image.samples + plane : x;
+                    target[to] = sampleAt(image, source, x);
+                }
+            }
+        }
     }
+    prMemoryFree(strips.strip);
+    prMemoryFree(strips.lzwOffsets);
+    prMemoryFree(strips.lzwLengths);
+    prDeflateDecoderDestroy(strips.deflate);
+    if (!ok)
+        return false;
     if (image.whiteIsZero) {
         for (size_t i = 0; i < pixelsSize; i += image.samples)
             pixels[i] = uint8_t(255 - pixels[i]);
@@ -268,7 +530,10 @@ PrStatus prTiffDecoderCreate(PrByteView bytes, const PrTiffLimits* PR_NULLABLE l
         return status;
     const uint64_t pixels = uint64_t(image.width) * image.height;
     const uint64_t output = pixels * image.samples;
-    const uint64_t working = held + sizeof(PrTiffDecoder) + output;
+    // The decoder holds the pixels, one strip as the file stores it, and the table of LZW.
+    const uint64_t strip = uint64_t(image.width) * image.samples * image.bytesPerSample *
+        (image.height < image.rowsPerStrip ? image.height : image.rowsPerStrip);
+    const uint64_t working = held + sizeof(PrTiffDecoder) + output + strip + 2 * kLzwCodes * sizeof(uint32_t);
     if (pixels > budget.pixels || pixels > budget.work || output > budget.outputBytes || working > budget.workingBytes)
         return PrStatus_Limit;
     PrTiffDecoder* decoder = allocZeroed<PrTiffDecoder>();

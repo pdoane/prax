@@ -1,13 +1,15 @@
 // The tests of what a 3D renderer's passes use, on every device through slots: passes of several samples and their
 // resolve, draws of depth alone in a pass with colors, depth read by texel, indirect draws whose arguments a dispatch
-// writes, and every Texture slot at once.
+// writes, every Texture slot at once, and two pipelines that give the same resources different slot numbers.
 
 #include "pr/array.h"
 #include "pr/gpu.h"
 #include "pr/mem.h"
 
 #include "gpu/tests/gpu_fixture.h"
+#include "gpu/tests/kTestGpuMovedSlotShaders.h"
 #include "gpu/tests/kTestGpuPassShaders.h"
+#include "gpu/tests/kTestGpuSlotShaders.h"
 #include "tools/harness/harness_gpu.h"
 
 #include "tools/harness/test.h"
@@ -19,6 +21,15 @@ namespace pr_impl {
 using namespace pr;
 
 namespace {
+
+// The Texture slots that test_gpu_passes.slang declares.
+constexpr uint32_t kPassTextureSlots = 10;
+
+// The push data of test_gpu_slots.slang.
+struct SlotPush {
+    uint32_t count;
+    uint32_t unused[3];
+};
 
 // The push data of test_gpu_passes.slang.
 struct PassPush {
@@ -307,22 +318,117 @@ TEST_CASE("indirect draws read their arguments at their stride, as a dispatch wr
     });
 }
 
-TEST_CASE("a draw samples a texture in each of eight Texture slots") {
+TEST_CASE("a device offers at least the slots tier's slots") {
+    onEachBackend([](Fixture& f) {
+        PrGpuSlotLimits slots = prGpuDeviceInfo(f.device).slots;
+        MESSAGE("one pipeline's slots: " << slots.buffers << " Buffer, " << slots.rwBuffers << " RwBuffer, " <<
+            slots.storageBuffers << " storage buffers, " << slots.textures << " Texture, " << slots.rwTextures <<
+            " RwTexture");
+        CHECK(slots.buffers >= kPrGpuMinBufferSlots);
+        CHECK(slots.rwBuffers >= kPrGpuMinRwBufferSlots);
+        CHECK(slots.storageBuffers >= kPrGpuMinStorageBufferSlots);
+        CHECK(slots.rwTextures >= kPrGpuMinRwTextureSlots);
+        // Vulkan's push descriptors leave a pipeline one Texture slot fewer (pr/gpu_vulkan.h).
+        CHECK(slots.textures >= kPrGpuMinTextureSlots - 1);
+    });
+}
+
+TEST_CASE("two pipelines read and write the same buffers at different slot numbers") {
+    onEachBackend([](Fixture& f) {
+        PrGpuSlotLimits slots = prGpuDeviceInfo(f.device).slots;
+        if (slots.rwBuffers < 6 || slots.storageBuffers < 8) {
+            MESSAGE("the device has too few slots");
+            return;
+        }
+        PrGpuShaderLibrary* libraries[2]{};
+        REQUIRE(prGpuShaderLibraryCreate(f.device, kTestGpuSlotShaders, sizeof(kTestGpuSlotShaders), &libraries[0]) ==
+            PrStatus_Ok);
+        REQUIRE(prGpuShaderLibraryCreate(f.device, kTestGpuMovedSlotShaders, sizeof(kTestGpuMovedSlotShaders),
+            &libraries[1]) == PrStatus_Ok);
+        PrGpuPipeline sums[2]{};
+        for (uint32_t i = 0; i < 2; ++i)
+            REQUIRE(prGpuPipelineCreateCompute(f.device, libraries[i], "slotSums", "slotSums", &sums[i]) ==
+                PrStatus_Ok);
+        const uint32_t count = 64;
+        Array<uint32_t> input(count);
+        for (uint32_t i = 0; i < count; ++i)
+            input[i] = i * 10;
+        PrGpuBufferDesc desc{.size = count * 4, .usage = PrGpuBufferUsageFlag_Storage};
+        PrGpuBuffer source{};
+        REQUIRE(prGpuBufferCreate(f.device, &desc, &source) == PrStatus_Ok);
+        prGpuBufferUpload(f.device, source, 0, input.data(), count * 4);
+        const uint32_t added = 1000;
+        PrGpuBuffer offset{};
+        REQUIRE(prGpuBufferCreate(f.device, &desc, &offset) == PrStatus_Ok);
+        prGpuBufferUpload(f.device, offset, 0, &added, 4);
+        PrGpuBuffer outputs[2][6]{};
+        for (uint32_t i = 0; i < 2; ++i) {
+            for (PrGpuBuffer& output : outputs[i])
+                REQUIRE(prGpuBufferCreate(f.device, &desc, &output) == PrStatus_Ok);
+        }
+
+        // Each pipeline's slots are bound before it is current. The first reads the source at Buffer 0 and writes sum k
+        // at RwBuffer k. The second reads the offset at Buffer 0 and the source at Buffer 1, and writes sum k at
+        // RwBuffer 5 - k.
+        PrGpuCommands* commands = nullptr;
+        REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));
+        SlotPush push{.count = count};
+        prGpuCommandsSetBuffer(commands, 0, source, 0);
+        for (uint32_t k = 0; k < 6; ++k)
+            prGpuCommandsSetRwBuffer(commands, k, outputs[0][k], 0);
+        prGpuCommandsSetPipeline(commands, sums[0]);
+        prGpuCommandsSetPush(commands, &push, sizeof(push));
+        prGpuCommandsDispatch(commands, PrGpuExtent{1, 1, 1});
+        prGpuCommandsSetBuffer(commands, 0, offset, 0);
+        prGpuCommandsSetBuffer(commands, 1, source, 0);
+        for (uint32_t k = 0; k < 6; ++k)
+            prGpuCommandsSetRwBuffer(commands, 5 - k, outputs[1][k], 0);
+        prGpuCommandsSetPipeline(commands, sums[1]);
+        prGpuCommandsSetPush(commands, &push, sizeof(push));
+        prGpuCommandsDispatch(commands, PrGpuExtent{1, 1, 1});
+        for (uint32_t i = 0; i < 2; ++i) {
+            for (PrGpuBuffer output : outputs[i])
+                prGpuCommandsBufferBarrier(commands, output, PrGpuAccessFlag_ComputeWrite, PrGpuAccessFlag_ShaderRead);
+        }
+        gpuSubmitAndWait(commands);
+
+        for (uint32_t i = 0; i < 2; ++i) {
+            for (uint32_t k = 0; k < 6; ++k) {
+                CAPTURE(i);
+                CAPTURE(k);
+                Array<uint8_t> bytes = f.read(outputs[i][k], count * 4);
+                const uint32_t* words = reinterpret_cast<const uint32_t*>(bytes.data());
+                uint32_t base = i == 0 ? 0 : added;
+                CHECK(words[0] == base + k);
+                CHECK(words[count - 1] == base + (count - 1) * 10 + k);
+            }
+        }
+        for (uint32_t i = 0; i < 2; ++i) {
+            for (PrGpuBuffer output : outputs[i])
+                prGpuBufferRelease(f.device, output);
+            prGpuPipelineRelease(f.device, sums[i]);
+            prGpuShaderLibraryDestroy(libraries[i]);
+        }
+        prGpuBufferRelease(f.device, offset);
+        prGpuBufferRelease(f.device, source);
+    });
+}
+
+TEST_CASE("a draw samples a texture in each of the Texture slots") {
     onEachBackend([](Fixture& f) {
         Passes p(f);
-        REQUIRE(prGpuDeviceInfo(f.device).maxTextureSlots >= 8);
         PrGpuSampler sampler{};
         PrGpuSamplerDesc samplerDesc = prGpuSamplerDescDefault(PrGpuFilter_Nearest, PrGpuAddress_Clamp);
         REQUIRE(prGpuSamplerIntern(f.device, &samplerDesc, &sampler) == PrStatus_Ok);
-        PrGpuTexture textures[8];
-        const uint32_t pattern = 0xb2;
-        for (uint32_t i = 0; i < 8; ++i) {
+        PrGpuTexture textures[kPassTextureSlots];
+        const uint32_t pattern = 0x2b2;
+        for (uint32_t i = 0; i < kPassTextureSlots; ++i) {
             textures[i] = f.target(PrUVec2{1, 1});
             uint8_t value = (pattern >> i) & 1 ? 255 : 0;
             const uint8_t texel[] = {value, 0, 0, 255};
             prGpuTextureWrite(f.device, textures[i], PrIVec2{0, 0}, PrPixelView{texel, 4, {1, 1}});
         }
-        PrGpuPipeline eight = p.pipeline(p.description("passQuad", "passEightSlots", PrGpuFormat_Rgba8));
+        PrGpuPipeline every = p.pipeline(p.description("passQuad", "passEverySlot", PrGpuFormat_Rgba8));
         PrGpuTexture target = f.target(PrUVec2{2, 2});
         PrGpuCommands* commands = nullptr;
         REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));
@@ -330,19 +436,19 @@ TEST_CASE("a draw samples a texture in each of eight Texture slots") {
             PrGpuAccessFlag_ColorAttachment);
         PrGpuPassDesc passDesc = prGpuPassDescColor(target, PrGpuLoad_Clear, PrColor{});
         PrGpuPass* pass = prGpuPassBegin(commands, &passDesc);
-        for (uint32_t i = 0; i < 8; ++i)
+        for (uint32_t i = 0; i < kPassTextureSlots; ++i)
             prGpuCommandsSetTexture(commands, i, textures[i], sampler);
         PassPush push = quad(0, 0, 0);
-        prGpuCommandsSetPipeline(commands, eight);
+        prGpuCommandsSetPipeline(commands, every);
         prGpuCommandsSetPush(commands, &push, sizeof(push));
         prGpuPassDraw(pass, 4, 1, 0, 0);
         prGpuPassEnd(pass);
         prGpuCommandsTextureBarrier(commands, target, PrGpuSubresources{}, PrGpuAccessFlag_ColorAttachment,
             PrGpuAccessFlag_ShaderRead);
         gpuSubmitAndWait(commands);
-        CHECK(near(texel(f.read(target), 2, 1, 1), uint8_t(pattern), 0, 0, 255));
+        CHECK(near(texel(f.read(target), 2, 1, 1), uint8_t((pattern & 31) * 8), uint8_t((pattern >> 5) * 8), 0, 255));
         prGpuTextureRelease(f.device, target);
-        prGpuPipelineRelease(f.device, eight);
+        prGpuPipelineRelease(f.device, every);
         for (PrGpuTexture texture : textures)
             prGpuTextureRelease(f.device, texture);
     });

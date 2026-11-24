@@ -1,4 +1,5 @@
 #include "pr/array.h"
+#include "pr/count_of.h"
 #include "pr/float16.h"
 #include "pr/gpu.h"
 #include "pr/gpu_select.h"
@@ -129,36 +130,26 @@ TEST_CASE("the gpu headers compile as C") {
     CHECK(prTestGpuCApi() == 0);
 }
 
-TEST_CASE("a library names each slot that its source declares, with its kind and its number") {
+TEST_CASE("a library lists the slots that its source declares, by kind and then by number") {
     PrByteView library{kTestGpuShaders, sizeof(kTestGpuShaders)};
     PrGpuShaderSlot slots[16];
     uint32_t count = prGpuShaderLibrarySlots(library, slots, 16);
     // A build without a backend compiles no target, which reflects nothing.
     if (count == 0)
         return;
-    struct Declared {
-        PrStringView name;
-        PrGpuSlotKind kind;
-        uint32_t slot;
+    const PrGpuShaderSlot declared[] = {
+        {PrGpuSlotKind_Buffer, 1},
+        {PrGpuSlotKind_Buffer, 3},
+        {PrGpuSlotKind_RwBuffer, 1},
+        {PrGpuSlotKind_Texture, 2},
+        {PrGpuSlotKind_Texture, 5},
+        {PrGpuSlotKind_RwTexture, 1},
     };
-    const Declared declared[] = {
-        {"slotCorners", PrGpuSlotKind_Buffer, 1},
-        {"slotCube", PrGpuSlotKind_Texture, 5},
-        {"slotImage", PrGpuSlotKind_Texture, 2},
-        {"slotInput", PrGpuSlotKind_Buffer, 3},
-        {"slotOutput", PrGpuSlotKind_RwBuffer, 1},
-        {"slotWritten", PrGpuSlotKind_RwTexture, 2},
-    };
-    for (const Declared& d : declared) {
-        bool found = false;
-        for (uint32_t i = 0; i < count && i < 16; ++i) {
-            if (slots[i].name != d.name)
-                continue;
-            found = true;
-            CHECK(slots[i].kind == d.kind);
-            CHECK(slots[i].slot == d.slot);
-        }
-        CHECK_MESSAGE(found, d.name);
+    REQUIRE(count == countOf(declared));
+    for (uint32_t i = 0; i < count; ++i) {
+        CAPTURE(i);
+        CHECK(slots[i].kind == declared[i].kind);
+        CHECK(slots[i].slot == declared[i].slot);
     }
     // Bytes that are not a library declare nothing.
     const uint8_t junk[20] = {'P', 'R', 'S', 'L', 2};
@@ -263,10 +254,6 @@ TEST_CASE("a device reports its backend and limits") {
         CHECK(info.limits.samplers > 100);
         CHECK(info.limits.samplers <= defaults.samplers);
         CHECK(info.limits.pipelines == defaults.pipelines);
-        CHECK(info.maxBufferSlots >= 4);
-        CHECK(info.maxRwBufferSlots >= 4);
-        CHECK(info.maxTextureSlots >= 8);
-        CHECK(info.maxRwTextureSlots >= 4);
         CHECK(prGpuDeviceSupportsFormat(f.device, PrGpuFormat_Rgba8, PrGpuTextureUsageFlag_RenderTarget));
         CHECK_FALSE(prGpuDeviceSupportsFormat(f.device, PrGpuFormat_D32F, PrGpuTextureUsageFlag_RenderTarget));
     });
@@ -807,7 +794,7 @@ TEST_CASE("a dispatch reads a Buffer slot and writes RwBuffer and RwTexture slot
             PrGpuAccessFlag_ComputeWrite);
         Push push = fill(0, 0, 1, 1);
         prGpuCommandsSetPush(commands, &push, sizeof(push));
-        prGpuCommandsSetRwTexture(commands, 2, written);
+        prGpuCommandsSetRwTexture(commands, 1, written);
         prGpuCommandsSetPipeline(commands, filled);
         prGpuCommandsDispatch(commands, PrGpuExtent{1, 1, 1});
         prGpuCommandsBufferBarrier(commands, out, PrGpuAccessFlag_ComputeWrite, PrGpuAccessFlag_ShaderRead);

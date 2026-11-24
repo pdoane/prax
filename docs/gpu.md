@@ -1,15 +1,15 @@
 # GPU
 
-`lib/gpu` is the interface that every Prax renderer is written against: `lib/draw`'s device backends, canvas, the
-examples and the tools. A renderer is written once, in C++ against `pr/gpu.h` and in Slang against `pr/gpu.slang`, and
-each backend runs it on one graphics API.
+`lib/gpu` is the interface that every Prax renderer is written against: `lib/draw`'s device backends, `lib/render`,
+canvas, the examples and the tools. A renderer is written once, in C++ against `pr/gpu.h` and in Slang against
+`pr/gpu.slang`, and each backend runs it on one graphics API.
 
 | backend | API | on by default |
 | --- | --- | --- |
 | `metal` | Metal 3, the default on macOS | macOS (`PR_GPU_METAL`) |
 | `metal4` | Metal 4, kept for experiments | macOS (`PR_GPU_METAL4`) |
 | `d3d12` | Direct3D 12, shader model 6.6, resource binding tier 3, enhanced barriers | Windows (`PR_GPU_D3D12`) |
-| `d3d11` | Direct3D 11.1 on feature level 11_0, with slots and no bindless | Windows (`PR_GPU_D3D11`) |
+| `d3d11` | Direct3D 11.1 on feature level 11_0 or later, with slots and no bindless | Windows (`PR_GPU_D3D11`) |
 | `vulkan` | Vulkan 1.3, with mutable descriptors and push descriptors | Linux and Android (`PR_GPU_VULKAN`) |
 | `webgpu` | the page's WebGPU, with slots and no bindless | the web (`PR_GPU_WEBGPU`) |
 | `memory` | memory, with no shaders, for renderers that draw on the CPU | every platform (`PR_GPU_MEMORY`) |
@@ -34,6 +34,12 @@ a 3D renderer needs it.
   handle from any data that it can read, including another resource, and turns it into the resource with
   `prGpuGet<T>`. A resource that shaders write may have a second handle for writing (`prGpuBufferStorageHandle`,
   `prGpuTextureStorageHandle`), because Direct3D 12 writes through a view of its own.
+- **Slots serve every device.** A device without `PrGpuFeatureFlag_Bindless`, such as Direct3D 11 or WebGPU, reaches
+  resources only through slots: the buffers and textures of each kind that the command buffer binds before a draw. The
+  slots tier states what one pipeline of every device may declare ([Slots](#slots)), and a device reports what it
+  allows itself (`PrGpuSlotLimits`). A slot belongs to the whole pipeline, not to one stage. Every entry point of a
+  source has every slot that the source declares, and a draw binds them all, so entry points that should not share
+  slots are separate sources.
 - **Root data** is push data, at most 128 bytes, and uniforms, at most 64 KiB, set on the command buffer before a draw
   or dispatch. Both are copied, and handles are `uint32_t` fields of either.
 - **Vertices** reach the vertex shader through the pipeline's vertex layout, which reads the pass's vertex buffers. A
@@ -199,10 +205,50 @@ refuses a pipeline of it, as a WebGPU device does.
 
 A device without bindless runs only the entry points that reach their resources through slots. A renderer that
 reaches resources by handle where it can compiles its source a second time for such devices, with a macro of its own
-(`DEFINES` of `pr_slang`) that turns its handles into slots, as `lib/draw`'s fragment renderer does.
+(`DEFINES` of `pr_slang`) that turns its handles into slots, as `lib/draw`'s fragment renderer and `lib/render`'s
+passes do.
 `PrGpuDeviceOptions::slotsOnly` creates such a device on a system that has bindless, on Metal, Metal 4 and Vulkan, so
 that a renderer's slot path runs and is tested on any of them. The device refuses a pipeline whose entry point reaches
 a resource by handle, as a device that lacks bindless does.
+
+## Slots
+
+A slot has a kind (Buffer, RwBuffer, Texture with its sampler, or RwTexture) and a number. The numbers belong to a
+pipeline: each source numbers the slots that it declares densely from zero within each kind (`PR_GPU_BUFFER` and the
+others), and the C code that binds for its pipeline binds at the same numbers, which a header that the two share
+defines. Two pipelines may give one resource different numbers. Nothing binds by name. The build reflects which slots
+a source declares, kinds and numbers, into the library (`prGpuShaderLibrarySlots`), and the backends lay out each
+pipeline's bindings from them. Bindings belong to the command buffer and hold across pipelines: a draw or a dispatch
+reads the slots that its pipeline declares, and the others wait for a pipeline that declares them.
+
+A pipeline's count of a kind is its highest number of the kind plus one. A device reports the counts that one pipeline
+may declare (`PrGpuSlotLimits`), and the slots tier is what every device allows, which `pr/gpu.h` states:
+
+| | One pipeline | Source |
+| --- | --- | --- |
+| Buffer | 8 | WebGPU's `maxStorageBuffersPerShaderStage`, which Buffer and RwBuffer slots share |
+| RwBuffer | 8 | as Buffer |
+| Buffer and RwBuffer together | 8 | as Buffer |
+| Texture, with its sampler | 16 | WebGPU's `maxSampledTexturesPerShaderStage` and `maxSamplersPerShaderStage` |
+| RwTexture | 4 | WebGPU's `maxStorageTexturesPerShaderStage` |
+
+The counts are WebGPU's default limits for a stage. lib/gpu takes none of them: its push data and uniforms are 2 of
+WebGPU's 12 uniform buffers, and no slot is a uniform buffer.
+
+Each API limits slots its own way, and each backend reports and enforces its own. A pipeline that declares more than its
+device allows fails at its creation with Limit.
+
+| Backend | One pipeline: Buffer, RwBuffer, together, Texture, RwTexture | How it binds, and what else limits it |
+| --- | --- | --- |
+| Metal, Metal 4 | 10, 8, 18, 16, 16 | each kind at a range of the argument tables' indices (`gpu_shared_metal.h`). The buffer table holds 31, of which lib/gpu takes 13 (root data, heaps, the view base and 8 vertex buffers), and a Texture slot's sampler takes one of 16 sampler indices |
+| Vulkan | the stage's limits, and `maxPushDescriptors` less the uniform buffer in total | each pipeline's push set holds only its own slots (`pr/gpu_vulkan.h`). Slot n's five bindings start at 2 + 5n. A Texture slot is two descriptors, so a device of 32 has 15 Texture slots to a pipeline |
+| WebGPU | the adapter's limits of a stage, requested whole | each pipeline's layout holds the bindings that its WGSL declares, at Vulkan's bindings in group 1. Each binding is visible to the stages that declare it, and counts against each of them |
+| Direct3D 12 | 16, 8, 24, 16, 8 | one root signature of descriptor tables, which each draw writes into the shader-visible heap when its slots change |
+| Direct3D 11 | 16, 8, 24, 16, 8 at feature level 11_1; 16, 0, 16, 16, 0 at 11_0 | one space of registers of each kind, which the kinds split (`pr/gpu.slang`). A fragment shader's u registers start after the 8 that the color attachments take, so feature level 11_0, which has 8, has no RwBuffer or RwTexture slots |
+
+A backend whose registers are fixed gives each kind a range as long as its limit of the kind, and a source that
+declares a number past a range does not compile for that backend. lib/gpu requests WebGPU's core limits, not its
+compatibility mode, which allows no storage buffer in a vertex shader.
 
 `pr/gpu.slang` is the shaders' side of the interface. The source compiles once per backend with `PR_GPU_METAL`,
 `PR_GPU_VULKAN`, `PR_GPU_D3D12`, `PR_GPU_D3D11` or `PR_GPU_WEBGPU`, and the header hides what differs:
@@ -211,8 +257,8 @@ a resource by handle, as a device that lacks bindless does.
 | --- | --- | --- | --- |
 | handles | buffers of 8-byte entries that a handle indexes | the shader-visible heaps, indexed directly | the bindless set at set 2: an array of samplers and one of mutable descriptors |
 | push data | a buffer in the stream | 32 root constants at `b0` | push constants |
-| uniforms | a buffer in the stream | a root constant buffer at `b1` | a uniform buffer, pushed at set 1 |
-| reading the target | framebuffer fetch, except in the iOS simulator | none | an input attachment read locally in the rendering, pushed at set 1, on a device with local read |
+| uniforms | a buffer in the stream | a root constant buffer at `b1` | a uniform buffer, pushed at set 3 |
+| reading the target | framebuffer fetch, except in the iOS simulator | none | an input attachment read locally in the rendering, pushed at set 3, on a device with local read |
 
 A pipeline that reads its target (`readsTarget`, and `prGpuTarget` in the shader) reads what the draws before it left,
 on a device with `PrGpuFeatureFlag_TargetReads`. A device without it, such as Metal in the iOS simulator, refuses such
@@ -328,27 +374,28 @@ barriers itself, as `lib/draw` does. `lib/render` adds the passes of its views t
 ([render.md](render.md#building-a-frame)).
 
 - **A frame builds its graph again each time**, in plain code. The graph keeps nothing from one frame to the next
-  except the device textures that it lends. Callbacks are C functions with a context, and the graph gives out memory
-  that lives for the frame, so that a pass keeps its context there.
+  except the device textures and buffers that it lends. Callbacks are C functions with a context, and the graph gives
+  out memory that lives for the frame, so that a pass keeps its context there.
 - **The graph holds the resources whose accesses change during a frame.** A frame imports its own textures and buffers
   with the accesses that they are in, and names the accesses to leave each result in. A resource that every pass only
   reads is bound without the graph.
-- **A texture of the frame has no device texture until the graph records.** The frame describes it, and the graph
-  lends it a device texture from the first recorded pass that uses it to the last. A pass asks for the device texture
-  in its callback.
+- **A texture or buffer of the frame has no device texture or buffer until the graph records.** The frame describes
+  it, and the graph lends it a device one from the first recorded pass that uses it to the last. A pass asks for the
+  device texture or buffer in its callback. A device texture or buffer stands in only for one of its exact description,
+  apart from the name, so a buffer of another size takes a device buffer of its own.
 - **Results decide what is recorded.** A pass is recorded if it writes a resource that is left, if a recorded pass
   uses what it wrote or follows it, or if it declares no write, because its effects are then unknown to the graph.
   Every other pass is skipped.
 - **Barriers are recorded just before the pass that needs them**, never earlier. A texture is tracked as a whole. A
   buffer is tracked by byte ranges: writes of ranges that do not overlap, in the same accesses, need no barrier
   between them. The graph records no barrier inside one pass or one work.
-- **Fewer barriers and less memory conflict, and a priority chooses.** A device texture keeps its accesses from frame
-  to frame, and returns to the graph after the last pass that uses it. Favoring barriers, a frame's texture takes a
-  free device texture that is already in the accesses of its first use, so a texture that every frame uses alike needs
-  no barrier, and the graph makes another device texture rather than disturb one that is left in a write. Favoring
-  memory, a frame's texture takes any free device texture of its description and pays the barrier. Under either
-  priority, a device texture that was left in a read is taken before a new one is made: it matches no first use, and a
-  new texture would need the same barrier.
+- **Fewer barriers and less memory conflict, and a priority chooses.** A device texture or buffer keeps its accesses
+  from frame to frame, and returns to the graph after the last pass that uses it. Favoring barriers, a frame's
+  resource takes a free device resource that is already in the accesses of its first use, so a resource that every
+  frame uses alike needs no barrier, and the graph makes another device resource rather than disturb one that is left
+  in a write. Favoring memory, a frame's resource takes any free device resource of its description and pays the
+  barrier. Under either priority, a device resource that was left in a read is taken before a new one is made: it
+  matches no first use, and a new one would need the same barrier.
 - **Dependencies come from the declared uses.** Of two passes that use the same bytes of a resource, where either one
   writes them, the later added follows the earlier. A pass may also be declared to follow another, for an effect that
   the graph cannot see. The recorded order keeps every dependency.
@@ -357,10 +404,52 @@ barriers itself, as `lib/draw` does. `lib/render` adds the passes of its views t
   added whose dependencies are all recorded. So the order is deterministic and depends only on the frame's graph, and
   the frame that builds the graph decides which passes sit next to each other.
 - **Misuse is reported, not fatal.** The graph lists what it finds: a pass that reads and writes one resource, a read
-  of a frame's texture that no pass has written, a cycle of passes that follow each other, and a texture, buffer or
-  pass of an earlier frame. It records what it can, and the application reads the list.
-- **A lost device is safe.** The graph then lends no texture, and it does not record a pass that uses a resource
-  without a device object, so no callback sees a zero texture that it declared.
+  of a frame's texture or buffer that no pass has written, a cycle of passes that follow each other, and a texture,
+  buffer or pass of an earlier frame. It records what it can, and the application reads the list.
+- **A lost device is safe.** The graph then lends no texture or buffer, and it does not record a pass that uses a
+  resource without a device object, so no callback sees a zero texture or buffer that it declared.
+
+## Ray queries
+
+A device with `PrGpuFeatureFlag_RayQuery` keeps acceleration structures (`pr/gpu_ray.h`), and its compute and fragment
+shaders trace rays through them (`pr/gpu_ray.slang`). Only a device with bindless has the feature: a shader reaches a
+structure by its handle, as it reaches a buffer.
+
+- **A structure is a resource.** A bottom level holds triangles of buffers: positions of three floats at any stride and
+  offset, and 32-bit indices, in geometries that are opaque or not. A top level holds instances: a transform, a mask of
+  8 bits, an id of 24 bits that a hit reports, flags, and a bottom level. A structure is made for its counts, and a
+  build fills it. An update refits a structure made with `PrGpuStructureFlag_Update` to moved vertices or transforms.
+- **A build is a command**, outside any pass (`prGpuCommandsBuildStructure`). It reads its buffers in
+  `StructureInput`, the bottom levels of a top level in `StructureRead`, and writes its structure in `StructureWrite`.
+  Builds between two barriers may run concurrently. A device allocates each build's scratch, and the instances of a top
+  level, which the call copies, and retires them at once.
+- **A graph knows structures.** A frame imports a structure, and a pass declares that it builds or reads it
+  (`prGpuGraphImportStructure`, `prGpuGraphUseStructure`). The graph records a barrier of memory for a structure, since
+  no API has a finer one. A structure that a frame builds for a later frame is left, as a buffer is.
+- **A shader traces through an interface.** `IPrGpuRayScene` has `nearestHit` and `anyHit`, with a mask, flags that
+  force opacity or cull a face, and the ray's range. A hit reports its distance, its instance's id, its geometry, its
+  primitive, its barycentrics and its face. `PrGpuStructureScene` is the device's top level. A scene that a library keeps
+  in buffers implements the same interface, as lib/render's does for a device without the feature.
+- **Alpha is the shader's.** A triangle of a geometry that is not opaque reaches the trace as a candidate, which the
+  shader's filter (`IPrGpuRayFilter`) accepts or rejects as the trace meets it, in the trace's loop. A material that is
+  masked is a filter that samples its alpha. An instance's flags make its triangles opaque or candidates whatever their
+  geometry says, and a ray's flag makes every triangle opaque.
+- **A front face is counterclockwise** in the space of the mesh, as the renderers' faces are. A mirroring transform does
+  not change it.
+
+| backend | ray queries | how |
+| --- | --- | --- |
+| Metal, Metal 4 | where the device traces from compute and render functions (`supportsRaytracing`, `supportsRaytracingFromRender`), with bindless | a structure's heap entry is its `MTLResourceID`, which a shader reads as an `instance_acceleration_structure`; a top level's instances are indirect descriptors, which name their bottom levels by `MTLResourceID`; every structure is in the residency set. Metal 3 builds in an acceleration structure encoder, and Metal 4 in its compute encoder |
+| Vulkan | where the device has `VK_KHR_acceleration_structure`, `VK_KHR_ray_query` and buffer device addresses, with bindless | a structure's slot of the bindless set holds a storage buffer of its device address, which SPIR-V turns into the structure; every buffer has a device address and may be read by a build |
+| Direct3D 12 | where the device has DXR's tier 1.1 | a structure's slot holds the shader resource view of a raytracing acceleration structure, which shader model 6.6 reads from the heap |
+| Direct3D 11, WebGPU, memory, Canvas 2D | never | neither API has ray queries |
+
+Slang compiles `RayQuery` for Metal, SPIR-V and HLSL, and not for WGSL or shader model 5.0, so `pr/gpu_ray.slang`
+defines `PrGpuStructureScene` only on targets with ray queries (`PR_GPU_RAY_QUERY`). A SPIR-V module declares the
+capability only if it traces, which only a device with the feature runs.
+
+On macOS the Vulkan drivers have neither extension: KosmicKrisp (Mesa 26.2) and MoltenVK (1.4.1) list no acceleration
+structures, so a Vulkan device there has no ray queries.
 
 ## Testing
 
@@ -370,18 +459,27 @@ that a device has, samples them, and compares each texel with what the format's 
 backend's embedding with the same shaders: recording into the application's command buffers and drawing in its passes.
 It runs under Metal's API validation, which it turns on with `MTL_DEBUG_LAYER` unless the environment sets it, and tests
 a window's swap chain on Vulkan and a view's on Metal. The renderers' tests compare their images with the `cpu`
-backend's ([draw.md](draw.md)), on the backend that `PR_BACKEND_GPU` chooses. On the web, `gpu_page_tests` runs
-the same tests in a page, on its WebGPU (`./dev.sh test wasm`), and any error of WebGPU's validation fails them. A page
-test waits for the device as a test does anywhere, because its program suspends while the page works (JSPI,
-`pr_page_tests`). `PR_D3D12_DEBUG=1` and `PR_VULKAN_DEBUG=1` turn on Direct3D 12's debug layer and
+backend's ([draw.md](draw.md)), on the backend that `PR_BACKEND_GPU` chooses. On the web, `gpu_page_tests` and
+`render_page_tests` run the same tests in a page, on its WebGPU (`./dev.sh test wasm`), and any error of WebGPU's
+validation fails them. A page test waits for the device as a test does anywhere, because its program suspends while the
+page works (JSPI, `pr_page_tests`). `PR_D3D12_DEBUG=1` and `PR_VULKAN_DEBUG=1` turn on Direct3D 12's debug layer and
 Vulkan's validation layer for a device that is made without asking for validation, and write their errors to the
 standard error.
 
-On macOS, the Vulkan backend runs on KosmicKrisp, Mesa's Vulkan driver over Metal.
+On macOS the Vulkan backend runs on KosmicKrisp, Mesa's Vulkan over Metal. Two failures are seen there. Their causes
+are theories, not findings: neither has been reduced to a case that shows whether the driver or the backend is at
+fault.
 
-- **A wait for a fence ends if the device is lost.** The backend waits in slices and reads the timeline between slices,
-  so a loss that the driver reports only through the timeline ends the wait. Once a wait passes ten seconds, a
-  validating device writes the fence and the value that the timeline has reached. A timeline that stands still below a
-  submitted fence, with no device loss, means that the driver dropped work that it accepted.
-- **The device renders nothing under `MTL_SHADER_VALIDATION=1`.** Every texture reads back as zeros. The tests that
-  compare pixels therefore fail on Vulkan under that variable, and only under it.
+- **A wait for a frame's work can never finish, with handles.** The theory is that the frame faults on the GPU and
+  KosmicKrisp reports success and drops the work. Runs of many models in one process have met it: the model viewer's
+  `--cycle`, `./dev.sh suite model --gpu vulkan`, and `model_corpus --gpu vulkan` over the four sample assets with
+  KTX textures. It is intermittent, and it is older than textures of blocks: it was first seen with RGBA8 textures
+  alone. A later search did not meet it once, in the whole suite and in some seventy runs of those four assets, alone
+  and six at a time, with and without the validation layer and Metal's, optimized and not, so nothing ties it to an
+  upload of blocks, to a leak, or to the number of models. A device of slots alone has not shown it. The backend waits
+  for a fence in slices and reads the timeline between them, so a loss that the driver reports only there ends the
+  wait, and a validating device writes the fence and what the timeline has reached once a wait passes ten seconds.
+  That line is the evidence to look for when it happens again: a timeline that stands still below a fence that was
+  submitted, with no loss, is the driver dropping accepted work.
+- **The device renders nothing under `MTL_SHADER_VALIDATION=1`.** Every texture reads back as zeros, so the tests that
+  compare pixels fail on Vulkan under that variable, and only there.

@@ -167,6 +167,19 @@ BENCHES = [
           sources=[os.path.join(common.ROOT, "tools", "bench", "limits_bench.cpp")]),
     Bench("draw", "recording and rendering draw_features' drawings on a renderer of lib/draw",
           ["draw_bench"], fetch=["fonts"], run=engine.draw, options=engine.draw_options),
+    Bench("render", "lib/render's frames of glTF assets by each technique, with handles and with the slots alone, and the "
+          "pipelines that their first frames make",
+          ["render_bench"], fetch=["gltf_sample_assets"], run=engine.render, options=engine.render_options,
+          sources=[os.path.join(common.ROOT, "tools", "bench", "render_bench.cpp")]),
+    Bench("render-frame", "the model viewer's frames of the OpenPBR playground and of glTF assets, offscreen: the GPU "
+          "time of a frame and of each pass of its graph",
+          ["render_frame_bench"], fetch=["gltf_sample_assets", "openpbr_playground"], run=engine.render_frame,
+          options=engine.render_frame_options,
+          sources=[os.path.join(common.ROOT, "tools", "bench", "render_frame_bench.cpp")]),
+    Bench("render-pipelines", "creating each pipeline of each frame renderer of lib/render for lib/model's shader set "
+          "and the render features example's, and the size of each library",
+          ["render_pipelines_bench"], run=engine.render_pipelines, options=engine.render_pipelines_options,
+          sources=[os.path.join(common.ROOT, "tools", "bench", "render_pipelines_bench.cpp")]),
     Bench("numbers", "numbers converted to text and back in lib/core and in the standard library's <charconv>: "
           "integers, shortest and rounded floats, and parses",
           ["number_bench"], run=engine.numbers, options=engine.numbers_options,

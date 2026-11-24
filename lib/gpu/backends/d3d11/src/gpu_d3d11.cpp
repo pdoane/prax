@@ -51,17 +51,20 @@ extern const PrGpuPass kPassFunctions;
 extern const PrGpuSwapChain kSwapChainFunctions;
 extern const PrGpuShaderLibrary kLibraryFunctions;
 
-// The number of slots of each kind, and the first register of the kinds that share a register type with another, as
-// pr/gpu.slang places them: Texture slots after the Buffer slots at t, and RwBuffer slots after the RwTexture slots at
-// u.
-constexpr uint32_t kBufferSlots = 4;
-constexpr uint32_t kRwBufferSlots = 4;
-constexpr uint32_t kTextureSlots = 8;
-constexpr uint32_t kRwTextureSlots = 4;
+// The number of slots of each kind, and the first register of each kind, as pr/gpu.slang places them. Texture slots
+// follow the Buffer slots at t. At u, the RwBuffer slots follow the 8 registers that a fragment shader's color
+// attachments take, and the RwTexture slots follow the RwBuffer slots. A device of feature level 11_0 has those 8 u
+// registers alone (kUnorderedAccesses11_0), so it has no RwBuffer or RwTexture slots.
+constexpr uint32_t kBufferSlots = 16;
+constexpr uint32_t kRwBufferSlots = 8;
+constexpr uint32_t kTextureSlots = 16;
+constexpr uint32_t kRwTextureSlots = 8;
 constexpr uint32_t kTextureRegister = kBufferSlots;
-constexpr uint32_t kRwBufferRegister = kRwTextureSlots;
+constexpr uint32_t kRwBufferRegister = D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT;
+constexpr uint32_t kRwTextureRegister = kRwBufferRegister + kRwBufferSlots;
 constexpr uint32_t kShaderResources = kBufferSlots + kTextureSlots;
-constexpr uint32_t kUnorderedAccesses = kRwTextureSlots + kRwBufferSlots;
+constexpr uint32_t kUnorderedAccesses = kRwTextureRegister + kRwTextureSlots;
+constexpr uint32_t kUnorderedAccesses11_0 = D3D11_PS_CS_UAV_REGISTER_COUNT;
 
 // The bytes of a stream block. A larger allocation takes a block of its own, which is freed once its work is done.
 constexpr uint64_t kStreamBlock = uint64_t(1) << 20;
@@ -267,6 +270,7 @@ struct D3d11SwapChain : GpuSharedSwapChain {
 struct D3d11Device : GpuSharedDevice {
     PrGpuD3d11Options options;
     ID3D11Device5* device;                              // held
+    uint32_t unorderedAccesses;                         // the u registers that the device binds, from u0
     IDXGIFactory6* PR_NULLABLE factory;                 // held
     ID3D11Fence* fence;                                 // held
     ID3D11InfoQueue* PR_NULLABLE messages;              // held; the debug layer's, with validation
@@ -1288,21 +1292,19 @@ PrStatus samplerCreate(PrGpuDevice* device, const PrGpuSamplerDesc* desc, PrGpuS
 
 // The entries hold each entry point's DXBC, which a pipeline makes its shaders from.
 PrStatus shaderLibraryCreate(PrGpuDevice* device, PrGpuShaderEntry* entries, uint32_t entryCount,
-        PrGpuShaderLibrary* PR_NULLABLE* PR_NONNULL out) {
+        PrGpuShaderSlot* PR_NULLABLE slots, uint32_t slotCount, PrGpuShaderLibrary* PR_NULLABLE* PR_NONNULL out) {
     if (entryCount == 0)
         return PrStatus_InvalidData;
     D3d11Library* library = allocZeroed<D3d11Library>();
     static_cast<PrGpuShaderLibrary&>(*library) = kLibraryFunctions;
-    library->device = device;
-    library->entryCount = entryCount;
-    library->entries = entries;
+    gpuSharedLibraryInit(library, device, entries, entryCount, slots, slotCount);
     *out = library;
     return PrStatus_Ok;
 }
 
 void shaderLibraryDestroy(PrGpuShaderLibrary* library) {
     D3d11Library* l = static_cast<D3d11Library*>(library);
-    prMemoryFree(l->entries);
+    gpuSharedLibraryReset(l);
     prMemoryFree(l);
 }
 
@@ -1973,8 +1975,10 @@ void slotViews(D3d11Replay& r, ID3D11ShaderResourceView* PR_NULLABLE* reads, ID3
         reads[kTextureRegister + i] = r.textures[i].id != 0 ? d->resources[r.textures[i].id].read : nullptr;
         samplers[i] = r.textures[i].offset != 0 ? d->samplers[r.textures[i].offset] : nullptr;
     }
-    for (uint32_t i = 0; i < kRwTextureSlots; ++i)
-        writes[i] = r.rwTextures[i].id != 0 ? d->resources[r.rwTextures[i].id].write : nullptr;
+    for (uint32_t i = 0; i < kRwTextureSlots; ++i) {
+        const D3d11SlotOp& s = r.rwTextures[i];
+        writes[kRwTextureRegister + i] = s.id != 0 ? d->resources[s.id].write : nullptr;
+    }
     for (uint32_t i = 0; i < kRwBufferSlots; ++i) {
         const D3d11SlotOp& s = r.rwBuffers[i];
         writes[kRwBufferRegister + i] = s.id != 0 ? bufferViewOf(d, s.id, s.offset).write : nullptr;
@@ -1997,7 +2001,7 @@ void unbindComputeWrites(D3d11Replay& r) {
     if (!r.computeWrites)
         return;
     ID3D11UnorderedAccessView* none[kUnorderedAccesses]{};
-    r.d->context->CSSetUnorderedAccessViews(0, kUnorderedAccesses, none, nullptr);
+    r.d->context->CSSetUnorderedAccessViews(0, r.d->unorderedAccesses, none, nullptr);
     r.computeWrites = false;
 }
 
@@ -2034,11 +2038,11 @@ void prepareDraw(D3d11Replay& r) {
         context->PSSetSamplers(0, kTextureSlots, samplers);
         // A fragment shader's unordered access views follow the pass's render targets.
         bool any = false;
-        for (uint32_t i = r.colorCount; i < kUnorderedAccesses; ++i)
+        for (uint32_t i = r.colorCount; i < d->unorderedAccesses; ++i)
             any = any || writes[i] != nullptr;
         if (any) {
             context->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr,
-                nullptr, r.colorCount, kUnorderedAccesses - r.colorCount, writes + r.colorCount, nullptr);
+                nullptr, r.colorCount, d->unorderedAccesses - r.colorCount, writes + r.colorCount, nullptr);
         }
         r.graphicsDirty = false;
     }
@@ -2078,7 +2082,7 @@ void prepareDispatch(D3d11Replay& r) {
     r.graphicsDirty = true;
     context->CSSetShaderResources(0, kShaderResources, reads);
     context->CSSetSamplers(0, kTextureSlots, samplers);
-    context->CSSetUnorderedAccessViews(0, kUnorderedAccesses, writes, nullptr);
+    context->CSSetUnorderedAccessViews(0, d->unorderedAccesses, writes, nullptr);
     r.computeWrites = true;
     r.computeDirty = false;
 }
@@ -3052,6 +3056,7 @@ constexpr PrGpuSwapChain kSwapChainFunctions = {
 constexpr PrGpuShaderLibrary kLibraryFunctions = {
     .destroyFn = shaderLibraryDestroy,
     .entriesFn = gpuSharedLibraryEntries,
+    .slotsFn = gpuSharedLibrarySlots,
 };
 
 // Makes the device's D3D11 objects and starts the completion thread. Returns NotSupported if the system has no adapter
@@ -3063,6 +3068,16 @@ PrStatus initializeDevice(GpuSharedDevice* device) {
     d->device = createDevice(d->factory, d->options.validation);
     if (d->device == nullptr)
         return PrStatus_NotSupported;
+    // A fragment shader and a compute shader bind every u register at once, which feature level 11_0 limits to 8.
+    bool level11_1 = d->device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1;
+    d->unorderedAccesses = level11_1 ? kUnorderedAccesses : kUnorderedAccesses11_0;
+    d->info.slots = PrGpuSlotLimits{
+        .buffers = kBufferSlots,
+        .rwBuffers = level11_1 ? kRwBufferSlots : 0,
+        .storageBuffers = kBufferSlots + (level11_1 ? kRwBufferSlots : 0),
+        .textures = kTextureSlots,
+        .rwTextures = level11_1 ? kRwTextureSlots : 0,
+    };
     ID3D11DeviceContext3* context = nullptr;
     d->device->GetImmediateContext3(&context);
     if (context != nullptr) {
@@ -3168,10 +3183,6 @@ PrGpuDevice* prGpuD3d11Create(const PrGpuD3d11Options* PR_NULLABLE options) {
     d->info.maxViews = 1;
     // Feature level 11_0 has 4 samples in every format that it renders to, and 8 in all but the widest.
     d->info.sampleCounts = 1 | 4;
-    d->info.maxBufferSlots = kBufferSlots;
-    d->info.maxRwBufferSlots = kRwBufferSlots;
-    d->info.maxTextureSlots = kTextureSlots;
-    d->info.maxRwTextureSlots = kRwTextureSlots;
     d->info.storageOffsetAlignment = 16;
     gpuSharedDeviceStart(d, d->options.pool, d->options.ready, d->options.readyContext);
     return d;

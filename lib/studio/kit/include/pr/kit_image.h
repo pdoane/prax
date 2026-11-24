@@ -59,6 +59,18 @@ typedef struct PrKitTexture {
 // clipped to it. It is layered, scrolled and clipped with the rest of the tree, as any image is.
 PrLayoutNode prKitTexture(PrKit* kit, PrLayoutNode parent, PrKitTexture texture, PrKitImageStyle style);
 
+// The content of an embed: the slot that the scene's player fills (PrLayoutContentKind_Embed), and a nonzero id that
+// the host gives, as a Studio window gives a GPU view's (prStudioWindowGpuViewEmbed).
+typedef struct PrKitEmbed {
+    PrUiKey key;
+    uint64_t embed;
+} PrKitEmbed;
+
+// Creates an embed under `parent`, in a box that `place` places. The box has no size of its own. The player fills the
+// box with what it draws there at the box's laid-out size, which is clipped, layered and scrolled with the rest of the
+// tree.
+PrLayoutNode prKitEmbed(PrKit* kit, PrLayoutNode parent, PrKitEmbed embed, PrKitPlace place);
+
 #if defined(__cplusplus)
 }
 #endif

@@ -19,7 +19,7 @@ namespace page_host {
 bool Captures::add(const std::filesystem::path& capture, std::string* pageUrl, const std::filesystem::path& page) {
     PrTextBuffer text = {};
     PrJson* json = prJsonCreate();
-    bool ok = harnessReadFile(&text, capture.string().c_str()) && prJsonParse(json, prTextBufferView(&text), nullptr);
+    bool ok = harnessReadFile(&text, capture.string().c_str()) && prJsonParse(json, prTextBufferView(&text), 0, nullptr);
     if (!ok) {
         std::fprintf(stderr, "%s: not a capture\n", capture.string().c_str());
         prTextBufferReset(&text);

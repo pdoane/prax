@@ -108,11 +108,13 @@ struct GpuSharedSwapChain : PrGpuSwapChain {
     PrGpuTexture captureTexture;
 };
 
-// A shader library of a device, and its entry points, which it frees.
+// A shader library of a device, its entry points and the slots that its source declares, which it frees.
 struct GpuSharedLibrary : PrGpuShaderLibrary {
     PrGpuDevice* device;
     uint32_t entryCount;
     PrGpuShaderEntry* entries;          // by entry point
+    uint32_t slotCount;
+    PrGpuShaderSlot* PR_NULLABLE slots; // by kind and then by number
 };
 
 // Installs the device's shared functions and initializes their state, or frees the state. The device frees it after its
@@ -170,7 +172,15 @@ bool gpuSharedSwapChainAcquireCapture(GpuSharedSwapChain* swapChain, PrUVec2 ext
 // commands are done, and releases the texture. Returns true if the frame took a capture, and the backend's present then
 // presents nothing.
 bool gpuSharedSwapChainPresentCapture(GpuSharedSwapChain* swapChain, PrGpuCommands* commands);
+
+// Takes the entries and the slots that a library holds, or frees them.
+void gpuSharedLibraryInit(GpuSharedLibrary* library, PrGpuDevice* device, PrGpuShaderEntry* entries,
+    uint32_t entryCount, PrGpuShaderSlot* PR_NULLABLE slots, uint32_t slotCount);
+void gpuSharedLibraryReset(GpuSharedLibrary* library);
+
+// The entriesFn and slotsFn of a GpuSharedLibrary (PrGpuShaderLibrary).
 const PrGpuShaderEntry* gpuSharedLibraryEntries(const PrGpuShaderLibrary* library, uint32_t* count);
+const PrGpuShaderSlot* PR_NULLABLE gpuSharedLibrarySlots(const PrGpuShaderLibrary* library, uint32_t* count);
 
 // Returns the alignment of an allocation of a command buffer's stream for `usage`, which pr/gpu.h states.
 inline uint64_t gpuSharedStreamAlignment(const GpuSharedDevice* device, PrGpuBufferUsageFlags usage) {

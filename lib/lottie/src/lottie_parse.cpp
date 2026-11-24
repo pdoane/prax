@@ -1235,7 +1235,7 @@ PrStatus lottieParse(PrStringView json, const PrLottieOptions& options, LottieAn
     p.closed = -1;
     p.parent = kLottieNone;
     p.doc = prJsonCreate();
-    if (!prJsonParse(p.doc, json, nullptr)) {
+    if (!prJsonParse(p.doc, json, 0, nullptr)) {
         prJsonDestroy(p.doc);
         return PrStatus_Syntax;
     }

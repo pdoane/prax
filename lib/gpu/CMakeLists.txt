@@ -2,6 +2,7 @@
 pr_library(gpu INCLUDE include
     src/gpu.cpp
     src/gpu_graph.cpp
+    src/gpu_ray.cpp
     backends/shared/src/gpu_shared_device.cpp
     backends/shared/src/gpu_shared_ranges.cpp
     backends/shared/src/gpu_shared_upload.cpp
@@ -16,8 +17,9 @@ if (APPLE)
     target_link_libraries(pr_gpu PUBLIC "-framework CoreVideo")
 endif()
 # The Metal backends hold Objective-C objects in plain structures, with manual reference counting.
-pr_backend_shared(gpu metal SOURCES backends/shared/src/gpu_shared_metal.mm)
-set_source_files_properties(backends/shared/src/gpu_shared_metal.mm PROPERTIES COMPILE_OPTIONS -fno-objc-arc)
+pr_backend_shared(gpu metal SOURCES backends/shared/src/gpu_shared_metal.mm backends/shared/src/gpu_shared_metal_ray.mm)
+set_source_files_properties(backends/shared/src/gpu_shared_metal.mm backends/shared/src/gpu_shared_metal_ray.mm
+    PROPERTIES COMPILE_OPTIONS -fno-objc-arc)
 if (PR_GPU_METAL OR PR_GPU_METAL4)
     target_link_libraries(pr_gpu PUBLIC "-framework Metal" "-framework QuartzCore" "-framework CoreVideo"
                                  "-framework Foundation" "-framework CoreFoundation" "-framework CoreGraphics")
@@ -47,6 +49,7 @@ pr_backend(gpu vulkan INCLUDE backends/vulkan/include SOURCES
     backends/vulkan/src/vulkan_memory.cpp
     backends/vulkan/src/vulkan_pipeline.cpp
     backends/vulkan/src/vulkan_platform.cpp
+    backends/vulkan/src/vulkan_ray.cpp
     backends/vulkan/src/vulkan_resources.cpp
     backends/vulkan/src/vulkan_swap_chain.cpp
 )
@@ -99,13 +102,18 @@ if (PR_DEVELOP)
         tests/test_gpu_formats.cpp
         tests/test_gpu_graph.cpp
         tests/test_gpu_passes.cpp
+        tests/test_gpu_ray.cpp
         backends/shared/tests/test_gpu_shared_ranges.cpp
         tests/test_gpu_stress.cpp
         tests/test_gpu_c.c
     )
-    target_link_libraries(gpu_tests PRIVATE prax::gpu_select prax::surface prax::task)
+    target_link_libraries(gpu_tests PRIVATE prax::gpu_select prax::mesh prax::surface prax::task)
     pr_slang(gpu_tests tests/test_gpu.slang VARIABLE kTestGpuShaders)
+    pr_slang(gpu_tests tests/test_gpu_ray.slang VARIABLE kTestGpuRayShaders)
     pr_slang(gpu_tests tests/test_gpu_passes.slang VARIABLE kTestGpuPassShaders)
+    # One source compiled twice, as two pipelines that give the same resources different slot numbers.
+    pr_slang(gpu_tests tests/test_gpu_slots.slang VARIABLE kTestGpuSlotShaders)
+    pr_slang(gpu_tests tests/test_gpu_slots.slang VARIABLE kTestGpuMovedSlotShaders DEFINES TEST_GPU_SLOTS_MOVED)
     # Each backend's own tests, which record into the application's command buffers and passes with the same shaders.
     pr_slang(gpu_tests tests/test_gpu_native.slang VARIABLE kTestGpuNativeShaders)
     if (PR_GPU_METAL)
@@ -145,7 +153,9 @@ if (PR_DEVELOP)
         target_compile_definitions(gpu_page_tests PRIVATE PR_GPU_TEST_WEBGPU)
         # The shaders that gpu_tests compiles, which a target of the same directory shares.
         target_sources(gpu_page_tests PRIVATE ${PROJECT_BINARY_DIR}/slang/gpu/tests/kTestGpuShaders.h
-                                              ${PROJECT_BINARY_DIR}/slang/gpu/tests/kTestGpuPassShaders.h)
+                                              ${PROJECT_BINARY_DIR}/slang/gpu/tests/kTestGpuPassShaders.h
+                                              ${PROJECT_BINARY_DIR}/slang/gpu/tests/kTestGpuSlotShaders.h
+                                              ${PROJECT_BINARY_DIR}/slang/gpu/tests/kTestGpuMovedSlotShaders.h)
         target_include_directories(gpu_page_tests PRIVATE ${PROJECT_BINARY_DIR}/slang)
     endif()
 endif()

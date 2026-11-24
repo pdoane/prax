@@ -159,6 +159,26 @@ pr_dependency(taffy
     SOURCE_SUBDIR none
 )
 
+# The reference implementation of MikkTSpace, by Morten S. Mikkelsen, at its last commit, and meshoptimizer v1.3, whose
+# tangent generator derives from it: the tangents that tools/suite/tangents compares lib/mesh's with.
+pr_dependency(mikktspace
+    URL https://github.com/mmikk/MikkTSpace/archive/3e895b49d05ea07e4c2133156cfa94369e19e409.tar.gz
+    URL_HASH SHA256=aeba65ddee85a679133d510d71d00b108f603752f90b15b9ecf7777033f6e351
+    SOURCE_SUBDIR none
+)
+pr_dependency(meshoptimizer
+    URL https://github.com/zeux/meshoptimizer/archive/refs/tags/v1.3.tar.gz
+    URL_HASH SHA256=ca4f47d451201593904b9e3067fa54b65db94bc34ab5173864950862b748a145
+    SOURCE_SUBDIR none
+)
+
+# Draco 1.5.7, the reference encoder and decoder of the Draco bitstream, which tools/suite/draco compares lib/draco with.
+pr_dependency(draco
+    URL https://github.com/google/draco/archive/refs/tags/1.5.7.tar.gz
+    URL_HASH SHA256=bf6b105b79223eab2b86795363dfe5e5356050006a96521477973aba8f036fe1
+    SOURCE_SUBDIR none
+)
+
 # Zstandard v1.5.7, the reference implementation, whose encoder writes the frames that tools/suite/zstd decodes with
 # lib/zstd and whose decoder it compares that with.
 pr_dependency(zstd

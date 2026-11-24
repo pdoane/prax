@@ -9,6 +9,7 @@
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/gpu.h"
+#include "pr/gpu_graph.h"
 #include "pr/image.h"
 #include "pr/kit.h"
 #include "pr/layout_scene.h"
@@ -22,6 +23,12 @@
 PR_ASSUME_NONNULL_BEGIN
 
 namespace pr_impl {
+
+// An object that lives as long as the application's device, and its type.
+struct StudioAppDeviceObject {
+    const PrStudioAppDeviceObjectType* type;
+    void* object;
+};
 
 // A Studio application while it runs: its description, its platform application, and what its windows share.
 struct StudioAppState {
@@ -58,6 +65,9 @@ struct StudioAppState {
     PrDrawDisplay* PR_NULLABLE display;
     uint32_t generation;
 
+    // The objects that live as long as the device (prStudioAppDeviceObject), by their types.
+    RawArray<StudioAppDeviceObject> deviceObjects;
+
     // Ok, or why there is nothing to render with, from a failure until the device renders again: through the creation
     // of the device that replaces a lost one, and not through the first.
     PrStatus deviceStatus;
@@ -66,11 +76,13 @@ struct StudioAppState {
 };
 
 // What a platform window renders with on its application's device, made on the device of `generation`: its swap chain,
-// which presents alpha if `transparent`, the frame of the renderer, and, where the swap chain holds more than 8-bit
-// sRGB, the texture of half floats that the list renders into.
+// which presents alpha if `transparent`, the frame of the renderer, the graph of each frame, which records the passes
+// of the GPU views that render in the frame and then the list, and, where the swap chain holds more than 8-bit sRGB,
+// the texture of half floats that the list renders into.
 struct StudioWindowTarget {
     PrGpuSwapChain* PR_NULLABLE swapChain;
     PrDrawFrame* PR_NULLABLE frame;
+    PrGpuGraph* PR_NULLABLE graph;
     uint32_t generation;
     PrGpuSwapChainIntent intent;
     bool transparent;
@@ -78,6 +90,20 @@ struct StudioWindowTarget {
 };
 
 struct StudioWindowState;
+
+// A GPU view of a window (prStudioWindowGpuViewCreate): its window, the function that renders it and its context, the
+// alpha of what it renders, the embed slot that shows it, whether it renders again in the next frame that draws it, and
+// the texture that it shows, which it holds a reference to, at the extent in target pixels that it rendered at.
+struct StudioWindowGpuView {
+    PrStudioWindow* window;
+    PrStudioWindowGpuRenderFn render;
+    PrStudioWindowGpuLostFn PR_NULLABLE lost;
+    void* PR_NULLABLE context;
+    uint64_t embed;
+    bool invalid;
+    PrTexture shown;
+    PrUVec2 extent;
+};
 
 // A portal of a window's context that shows in a platform window of its own (prUiSetHost), as the context reported it
 // at the window's last frame.
@@ -107,6 +133,8 @@ struct StudioWindowState {
     PrVec2 extent;                  // of the viewport, in px
     PrAppTitleBar titleBar;         // as the frame that runs reports it
     PrAppInsets safeArea;           // as the frame that runs reports it
+    float pixelRatio;               // the display's target pixels to a px, as the frame that runs reports it
+    float headroom;                 // the display's headroom, as the frame that runs reports it
     PrAppWindowBackdrop backdrop;   // as the frame that runs reports it
     bool transparent;               // the swap chain presents alpha, for a transparent window
     bool framed;                    // the window began a frame since the application last trimmed its texture cache
@@ -131,6 +159,13 @@ struct StudioWindowState {
     RawArray<StudioWindowPortal*> portals;
     RawArray<PrUiViewportInfo> viewports;
     PrAppOutput output;
+
+    // The GPU views of the window, the last embed slot that one took, and the textures of the frame's graph that the
+    // views that rendered in the frame write.
+    RawArray<PrStudioWindowGpuView*> gpuViews;
+    uint64_t nextEmbed;
+    RawArray<PrGpuGraphTexture> rendered;
+    bool playingGpuViews;           // the window's frame plays its compositor, which renders the GPU views
 
     // A capture that the application requested (prStudioWindowCapture): the function that takes it and its context, and
     // whether the next frame takes it.
@@ -185,10 +220,15 @@ void studioWindowTargetClose(StudioAppState* app, StudioWindowTarget* target);
 // Removes the texture cache from the window's kit. The kit receives the cache again in the next frame that renders.
 void studioWindowCloseDevice(StudioWindowState* window);
 
+// Begins the frame of each object that lives as long as the device, as a window's frame does before its GPU views
+// render.
+void studioAppDeviceObjectsFrameBegin(StudioAppState* app);
+
 } // namespace pr_impl
 
 // C opaque types
 struct PrStudioApp : pr_impl::StudioAppState {};
 struct PrStudioWindow : pr_impl::StudioWindowState {};
+struct PrStudioWindowGpuView : pr_impl::StudioWindowGpuView {};
 
 PR_ASSUME_NONNULL_END

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/float.h"
 
 PR_ASSUME_NONNULL_BEGIN
 PR_NO_PADDING_BEGIN
@@ -77,6 +78,15 @@ typedef struct PrDVec2 {
     PR_VEC2_NEGATE(PrDVec2)
 } PrDVec2;
 
+// A vector of three doubles, for quantities accumulated or integrated in doubles.
+typedef struct PrDVec3 {
+    double x;
+    double y;
+    double z;
+    PR_VEC3_OPERATORS(PrDVec3, double)
+    PR_VEC3_NEGATE(PrDVec3)
+} PrDVec3;
+
 // A vector of two signed integers, such as a pixel or an offset in whole pixels.
 typedef struct PrIVec2 {
     int32_t x;
@@ -91,6 +101,48 @@ typedef struct PrUVec2 {
     uint32_t y;
     PR_VEC2_OPERATORS(PrUVec2, uint32_t)
 } PrUVec2;
+
+// A vector of four floats, such as a homogeneous point or a color with alpha.
+typedef struct PrVec4 {
+    float x;
+    float y;
+    float z;
+    float w;
+#if defined(__cplusplus)
+    friend constexpr bool operator==(PrVec4 a, PrVec4 b) { return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w; }
+#endif
+} PrVec4;
+
+// A vector of four doubles.
+typedef struct PrDVec4 {
+    double x;
+    double y;
+    double z;
+    double w;
+#if defined(__cplusplus)
+    friend constexpr bool operator==(PrDVec4 a, PrDVec4 b) { return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w; }
+#endif
+} PrDVec4;
+
+// A vector of three signed integers, such as a cell of a grid in space.
+typedef struct PrIVec3 {
+    int32_t x;
+    int32_t y;
+    int32_t z;
+    PR_VEC3_OPERATORS(PrIVec3, int32_t)
+    PR_VEC3_NEGATE(PrIVec3)
+} PrIVec3;
+
+// A vector of four signed integers.
+typedef struct PrIVec4 {
+    int32_t x;
+    int32_t y;
+    int32_t z;
+    int32_t w;
+#if defined(__cplusplus)
+    friend constexpr bool operator==(PrIVec4 a, PrIVec4 b) { return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w; }
+#endif
+} PrIVec4;
 
 // The operator macros serve only the records above.
 #undef PR_VEC2_OPERATORS
@@ -125,6 +177,54 @@ static inline float prVec2Cross(PrVec2 a, PrVec2 b) {
 // Returns the point `t` of the way from `a` to `b`: `a` at 0 and `b` at 1.
 static inline PrVec2 prVec2Lerp(PrVec2 a, PrVec2 b, float t) {
     return PR_LITERAL(PrVec2){a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
+}
+
+// The functions of vectors in space are defined here, so that each caller compiles them under its own floating-point
+// rules: a library that promises the same bits on every platform gets them from these too.
+
+// Returns the dot product of `a` and `b`.
+static inline float prVec3Dot(PrVec3 a, PrVec3 b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+// Returns the cross product of `a` and `b`, which is perpendicular to both. In right-handed coordinates, x cross y is
+// z.
+static inline PrVec3 prVec3Cross(PrVec3 a, PrVec3 b) {
+    return PR_LITERAL(PrVec3){a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+// Returns the length of `vector`.
+static inline float prVec3Length(PrVec3 vector) {
+    return prF32Sqrt(prVec3Dot(vector, vector));
+}
+
+// Returns `vector` scaled to a length of 1, or the zero vector for a vector whose length is not greater than zero.
+static inline PrVec3 prVec3Normalize(PrVec3 vector) {
+    float length = prVec3Length(vector);
+    if (!(length > 0))
+        return PR_LITERAL(PrVec3){0, 0, 0};
+    return PR_LITERAL(PrVec3){vector.x / length, vector.y / length, vector.z / length};
+}
+
+// Returns `vector` widened to doubles.
+static inline PrDVec3 prDVec3FromVec3(PrVec3 vector) {
+    return PR_LITERAL(PrDVec3){(double)vector.x, (double)vector.y, (double)vector.z};
+}
+
+// Returns the dot product of `a` and `b`.
+static inline double prDVec3Dot(PrDVec3 a, PrDVec3 b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+// Returns the cross product of `a` and `b`, which is perpendicular to both. In right-handed coordinates, x cross y is
+// z.
+static inline PrDVec3 prDVec3Cross(PrDVec3 a, PrDVec3 b) {
+    return PR_LITERAL(PrDVec3){a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+// Returns the length of `vector`.
+static inline double prDVec3Length(PrDVec3 vector) {
+    return prF64Sqrt(prDVec3Dot(vector, vector));
 }
 
 PR_ASSUME_NONNULL_END

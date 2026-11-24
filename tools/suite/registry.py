@@ -87,6 +87,24 @@ SUITES = [
     Suite("pillow", ("pillow_images",), ("pillow/.git",), ("tools.suite.pillow",), ("decode_compare",)),
     # The QOI format's reference images, decoded by lib/image beside their PNGs.
     Suite("qoi", ("qoi_test_images",), ("qoi-test-images/archive.digest",), ("tools.suite.qoi",), ("decode_compare",)),
+    # Khronos's glTF sample assets, read by lib/gltf.
+    Suite("gltf", ("gltf_sample_assets",), ("glTF-Sample-Assets/Models",), ("tools.suite.gltf",), ("gltf_corpus",)),
+    # The same assets, loaded by lib/model and rendered by lib/render.
+    Suite("model", ("gltf_sample_assets",), ("glTF-Sample-Assets/Models",), ("tools.suite.model",),
+          ("model_corpus", "gltf_corpus")),
+    # The same assets' tangents, from lib/mesh beside MikkTSpace's reference implementation and meshoptimizer.
+    Suite("tangents", ("gltf_sample_assets",), ("glTF-Sample-Assets/Models",), ("tools.suite.tangents",),
+          ("tangents_compare", "gltf_corpus")),
+    # The Draco streams of the same assets, decoded by lib/draco beside the reference decoder.
+    Suite("draco", ("gltf_sample_assets",), ("glTF-Sample-Assets/Models",), ("tools.suite.draco",), ("draco_compare",)),
+    # The USD working group's assets and the core specification's supplement, read by lib/usd and compared with
+    # Pixar's OpenUSD, which runs from its wheel in a Python environment of its own.
+    Suite("usd", ("usd_assets", "usd_spec_supplemental", "usd_core"), ("usd-assets/full_assets",), ("tools.suite.usd",),
+          ("usd_corpus",)),
+    # Every file of the corpora above, classified by lib/mime.
+    Suite("classify", ("gltf_sample_assets", "usd_assets", "libwebp_test_data"),
+          ("glTF-Sample-Assets/Models", "usd-assets/full_assets", "libwebp-test-data/.git"), ("tools.suite.classify",),
+          ("mime_corpus",)),
     # esctest needs termios, and a Windows pseudoconsole would rewrite the sequences that it tests.
     Suite("esctest", ("esctest",), ("esctest2/esctest",), ("tools.suite.esctest",), ("vterm_esctest",),
           "esctest runs on a POSIX pseudoterminal" if sys.platform == "win32" else None),
