@@ -1,10 +1,9 @@
 // A cache of the coverage of glyphs and small paths on pages of 8-bit alpha.
 //
-// Pages fill with shelves, which are rows of entries of about the same height. Each shelf fills from the left. An entry
-// is keyed by its resource's id, the part of the resource that is drawn, how it is filled or stroked, its scale, and
-// its position within a pixel to a quarter pixel. It keeps a texel of padding on each side so that linear sampling
-// never reads a neighbor. When every page is full, the atlas empties a page that holds no entry found since
-// prDrawAtlasNext.
+// Pages fill with shelves, which are rows of entries of about the same height (PrRectPackShelves_Fitted). An entry is
+// keyed by its resource's id, the part of the resource that is drawn, how it is filled or stroked, its scale, and its
+// position within a pixel to a quarter pixel. It keeps a gutter of a texel on each side so that linear sampling never
+// reads a neighbor. When every page is full, the atlas empties a page that holds no entry found since prDrawAtlasNext.
 
 #include "pr/draw_shared_atlas.h"
 
@@ -20,6 +19,7 @@
 #include "pr/path_rasterizer.h"
 #include "pr/path_stroke.h"
 #include "pr/raw_array.h"
+#include "pr/rect_pack.h"
 #include "pr/vec.h"
 
 namespace pr_impl {
@@ -36,17 +36,10 @@ constexpr float kMaxPathExtent = 128;
 // The index that means no page.
 constexpr uint32_t kNoPage = 0xffffffffu;
 
-// A row of a page that entries fill from the left.
-struct Shelf {
-    uint32_t y;
-    uint32_t height;
-    uint32_t x;
-};
-
+// A page of entries. Its packer places them in the rows below the rows that the page keeps (keptRows).
 struct Page {
     uint8_t* texels;
-    RawArray<Shelf> shelves;
-    uint32_t top;               // the row where the next shelf starts
+    PrRectPack* pack;
     uint64_t lastFound;         // the generation in which an entry on the page was last found
     uint32_t dirtyLeft;         // texels changed since they were last taken; empty if right <= left
     uint32_t dirtyTop;
@@ -149,12 +142,13 @@ uint32_t addPage(DrawAtlas* a) {
     uint32_t size = a->options.size;
     Page page{};
     page.texels = static_cast<uint8_t*>(prMemoryAllocZeroed(size_t(size) * size));
-    page.shelves = RawArray<Shelf>{};
     uint32_t index = a->pages.count;
     uint32_t solid = keptRows(a, index);
     for (uint32_t y = 0; y < solid; ++y)
         prMemFill(page.texels + size_t(y) * size, 0xff, solid);
-    page.top = solid;
+    PrRectPackDesc desc = prRectPackDescDefault(PrUVec2{size, size - solid});
+    desc.gutter = 1;
+    page.pack = prRectPackCreate(&desc);
     markDirty(page, 0, 0, size, size);
     a->pages.push(page);
     return a->pages.count - 1;
@@ -167,8 +161,7 @@ void clearPage(DrawAtlas* a, uint32_t index) {
     uint32_t size = a->options.size;
     uint32_t keep = keptRows(a, index);
     prMemFill(page.texels + size_t(keep) * size, 0, size_t(size - keep) * size);
-    page.shelves.clear();
-    page.top = keep;
+    prRectPackClear(page.pack);
     markDirty(page, 0, keep, size, size);
     uint32_t kept = 0;
     for (uint32_t i = 0; i < a->entries.count; ++i) {
@@ -181,32 +174,22 @@ void clearPage(DrawAtlas* a, uint32_t index) {
         a->entryIndex.insert(hashOf(a->entries.data[i].key), i);
 }
 
-// Places a box on a page's shelves. Returns false if the box does not fit.
-bool placeOn(const DrawAtlas* a, Page& page, uint32_t width, uint32_t height, uint32_t* x, uint32_t* y) {
-    uint32_t size = a->options.size;
-    for (uint32_t i = 0; i < page.shelves.count; ++i) {
-        Shelf& shelf = page.shelves.data[i];
-        if (height <= shelf.height && height * 4 >= shelf.height * 3 && shelf.x + width <= size) {
-            *x = shelf.x;
-            *y = shelf.y;
-            shelf.x += width;
-            return true;
-        }
-    }
-    if (page.top + height > size || width > size)
+// Places an entry's texels on a page, with their gutter. Returns false if they do not fit.
+bool placeOn(const DrawAtlas* a, uint32_t index, uint32_t width, uint32_t height, uint32_t* x, uint32_t* y) {
+    const Page& page = a->pages.data[index];
+    PrIRect placed{};
+    if (!prRectPackPlace(page.pack, PrUVec2{width, height}, &placed))
         return false;
-    page.shelves.push(Shelf{page.top, height, width});
-    *x = 0;
-    *y = page.top;
-    page.top += height;
+    *x = uint32_t(placed.left);
+    *y = uint32_t(placed.top) + keptRows(a, index);
     return true;
 }
 
-// Places a box, adding or emptying a page if no page has room. Returns false if every page holds an entry found since
-// prDrawAtlasNext.
+// Places an entry's texels, adding or emptying a page if no page has room. Returns false if every page holds an entry
+// found since prDrawAtlasNext.
 bool placeBox(DrawAtlas* a, uint32_t width, uint32_t height, uint32_t* page, uint32_t* x, uint32_t* y) {
     for (uint32_t i = 0; i < a->pages.count; ++i) {
-        if (placeOn(a, a->pages.data[i], width, height, x, y)) {
+        if (placeOn(a, i, width, height, x, y)) {
             *page = i;
             return true;
         }
@@ -223,7 +206,7 @@ bool placeBox(DrawAtlas* a, uint32_t width, uint32_t height, uint32_t* page, uin
             }
         }
     }
-    if (reclaimed == kNoPage || !placeOn(a, a->pages.data[reclaimed], width, height, x, y))
+    if (reclaimed == kNoPage || !placeOn(a, reclaimed, width, height, x, y))
         return false;
     *page = reclaimed;
     return true;
@@ -258,18 +241,18 @@ const Entry* PR_NULLABLE add(DrawAtlas* a, const Key& key, uint32_t hash, PrPath
             uint32_t page = 0;
             uint32_t x = 0;
             uint32_t y = 0;
-            if (!placeBox(a, width + 2, height + 2, &page, &x, &y))
+            if (!placeBox(a, width, height, &page, &x, &y))
                 return nullptr;
             Page& p = a->pages.data[page];
             uint32_t size = a->options.size;
-            PrPixels mask{p.texels + size_t(y + 1) * size + x + 1, size, {width, height}};
+            PrPixels mask{p.texels + size_t(y) * size + x, size, {width, height}};
             prPathRasterizerFill(a->rasterizer, &a->outline, rule, PrPathCoverage_Area, PrIVec2{left, top}, mask);
             ++a->rasterizations;
-            markDirty(p, x, y, x + width + 2, y + height + 2);
+            markDirty(p, x - 1, y - 1, x + width + 1, y + height + 1);
             p.lastFound = a->generation;
             e.page = page;
-            e.x = x + 1;
-            e.y = y + 1;
+            e.x = x;
+            e.y = y;
             e.width = width;
             e.height = height;
             e.left = left;
@@ -348,7 +331,7 @@ uint64_t patternOf(const PrPathStroke& stroke) {
 void destroyPages(DrawAtlas* a) {
     for (uint32_t i = 0; i < a->pages.count; ++i) {
         prMemoryFree(a->pages.data[i].texels);
-        a->pages.data[i].shelves.reset();
+        prRectPackDestroy(a->pages.data[i].pack);
     }
     a->pages.clear();
     a->entries.clear();

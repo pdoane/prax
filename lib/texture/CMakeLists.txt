@@ -9,7 +9,8 @@ pr_library(texture INCLUDE include
     src/texture_catalog.cpp
     src/texture_source.cpp
 )
-target_link_libraries(pr_texture PUBLIC prax::core prax::color prax::gpu prax::task PRIVATE prax::core_cpp prax::mime)
+target_link_libraries(pr_texture PUBLIC prax::core prax::color prax::gpu prax::task PRIVATE prax::core_cpp prax::geom
+    prax::mime)
 
 # The selector. It creates a set of every texture format. Each format has one implementation, in its own library, so the
 # selector has no backend to choose.

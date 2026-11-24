@@ -2,7 +2,6 @@
 
 #include "pr/texture_cache.h"
 
-#include "pr/align.h"
 #include "pr/alloc.h"
 #include "pr/assert.h"
 #include "pr/atomic.h"
@@ -15,6 +14,7 @@
 #include "pr/memory.h"
 #include "pr/mutex.h"
 #include "pr/raw_array.h"
+#include "pr/rect_pack.h"
 #include "pr/thread.h"
 
 #include "texture/src/texture_source.h"
@@ -34,32 +34,20 @@ constexpr uint32_t kFirstPageSize = 512;
 constexpr uint32_t kPageSize = 2048;
 constexpr uint32_t kPackedMaxSide = 256;
 
-// Slots start and end on multiples of this value. That keeps the number of columns and shelves in a page small.
+// Slots start and end on multiples of this value, and the shelves that hold them are powers of two tall from twice this
+// value. That keeps the number of columns and shelves in a page small, and lets a freed slot serve any source of its
+// shelf's height.
 constexpr uint32_t kSlotAlign = 4;
 
-// A free run of a shelf's columns.
-struct CacheSpan {
-    uint32_t x;
-    uint32_t width;
-};
-
-// A row of a page. The slots of a shelf share one height.
-struct CacheShelf {
-    uint32_t y;
-    uint32_t height;
-    RawArray<CacheSpan> free;
-};
-
-// A page that is shared by small sources of one format and alpha.
+// A page that is shared by small sources of one format and alpha. Its packer places the slots.
 struct CachePage {
     PrGpuTexture texture;
     PrGpuTexture plain;             // a view of the texture through the plain form of a Srgb format, or zero
     PrGpuFormat format;
     PrTextureAlpha alpha;
     uint32_t size;
-    uint32_t nextY;                 // top of the first row that no shelf has taken
     uint32_t slots;
-    RawArray<CacheShelf> shelves;
+    PrRectPack* pack;
 };
 
 // The lists that hold settled entries. Each list is ordered by the time that its entries were last asked for.
@@ -93,7 +81,6 @@ struct CacheEntry {
     PrTextureRegion region;
     PrGpuTexture plain;                 // the region's texture through its plain form, or zero; its page's for a slot
     uint32_t page;                      // index of its page plus one, or zero for a texture of its own
-    uint32_t shelf;
     uint32_t at;                        // position of the entry in the cache's `entries`
     uint32_t queueAt;                   // position of a waiting entry in the queue
     CacheEntry* PR_NULLABLE newer;      // neighbors of the entry in its list
@@ -592,70 +579,12 @@ bool packs(const TextureCache& c, const PrTextureSource* chain, PrTextureCacheFl
 // ---------------------------------------------------------------------------------------------------------------------
 // Pages
 
-// Returns the height of the shelves that hold a slot `height` texels tall. It is the next power of two, starting at
-// kSlotAlign * 2.
-uint32_t shelfHeightOf(uint32_t height) {
-    uint32_t shelf = kSlotAlign * 2;
-    while (shelf < height)
-        shelf *= 2;
-    return shelf;
-}
-
-// Takes `width` columns of a shelf's free runs. Returns false if no run is wide enough.
-bool takeColumns(CacheShelf& shelf, uint32_t width, uint32_t* x) {
-    for (uint32_t i = 0; i < shelf.free.count; ++i) {
-        CacheSpan& span = shelf.free.data[i];
-        if (span.width < width)
-            continue;
-        *x = span.x;
-        span.x += width;
-        span.width -= width;
-        if (span.width == 0)
-            shelf.free.erase(i);
-        return true;
-    }
-    return false;
-}
-
-// Returns the columns of a slot to its shelf, and merges them with the free runs beside them.
-void freeColumns(CacheShelf& shelf, uint32_t x, uint32_t width) {
-    uint32_t at = 0;
-    while (at < shelf.free.count && shelf.free.data[at].x < x)
-        ++at;
-    shelf.free.insert(at, CacheSpan{x, width});
-    if (at + 1 < shelf.free.count && shelf.free.data[at].x + shelf.free.data[at].width == shelf.free.data[at + 1].x) {
-        shelf.free.data[at].width += shelf.free.data[at + 1].width;
-        shelf.free.erase(at + 1);
-    }
-    if (at > 0 && shelf.free.data[at - 1].x + shelf.free.data[at - 1].width == shelf.free.data[at].x) {
-        shelf.free.data[at - 1].width += shelf.free.data[at].width;
-        shelf.free.erase(at);
-    }
-}
-
 // Places a slot of `extent` in the page. Returns false if it has no room.
-bool placeIn(CachePage& page, PrUVec2 extent, uint32_t* shelfAt, PrIVec2* origin) {
-    uint32_t width = alignUp(extent.x, kSlotAlign);
-    uint32_t height = shelfHeightOf(extent.y);
-    uint32_t x = 0;
-    for (uint32_t i = 0; i < page.shelves.count; ++i) {
-        CacheShelf& shelf = page.shelves.data[i];
-        if (shelf.height == height && takeColumns(shelf, width, &x)) {
-            *shelfAt = i;
-            *origin = PrIVec2{int32_t(x), int32_t(shelf.y)};
-            return true;
-        }
-    }
-    if (page.nextY + height > page.size)
+bool placeIn(CachePage& page, PrUVec2 extent, PrIVec2* origin) {
+    PrIRect placed{};
+    if (!prRectPackPlace(page.pack, extent, &placed))
         return false;
-    CacheShelf shelf{.y = page.nextY, .height = height};
-    shelf.free.push(CacheSpan{0, page.size});
-    page.nextY += height;
-    page.shelves.push(shelf);
-    CacheShelf& added = page.shelves.data[page.shelves.count - 1];
-    takeColumns(added, width, &x);
-    *shelfAt = page.shelves.count - 1;
-    *origin = PrIVec2{int32_t(x), int32_t(added.y)};
+    *origin = PrIVec2{placed.left, placed.top};
     return true;
 }
 
@@ -665,9 +594,7 @@ void destroyPage(TextureCache& c, CachePage* page) {
     prGpuTextureRelease(c.desc.device, page->texture);
     if (page->plain.id != 0)
         prGpuTextureRelease(c.desc.device, page->plain);
-    for (CacheShelf& shelf : page->shelves.span())
-        shelf.free.reset();
-    page->shelves.reset();
+    prRectPackDestroy(page->pack);
     prMemoryFree(page);
 }
 
@@ -677,7 +604,7 @@ bool placeSlot(TextureCache& c, PrGpuFormat format, PrTextureAlpha alpha, PrUVec
     for (uint32_t i = 0; i < c.pages.count; ++i) {
         // The position of a freed page is null until a new page takes it.
         CachePage* page = c.pages.data[i];
-        if (page != nullptr && page->format == format && page->alpha == alpha && placeIn(*page, extent, &entry.shelf, origin)) {
+        if (page != nullptr && page->format == format && page->alpha == alpha && placeIn(*page, extent, origin)) {
             entry.page = i + 1;
             ++page->slots;
             return true;
@@ -708,7 +635,18 @@ bool placeSlot(TextureCache& c, PrGpuFormat format, PrTextureAlpha alpha, PrUVec
         return false;
     }
     CachePage* page = allocZeroed<CachePage>();
-    *page = CachePage{.texture = texture, .plain = plain, .format = format, .alpha = alpha, .size = size};
+    PrRectPackDesc packing = prRectPackDescDefault(PrUVec2{size, size});
+    packing.shelves = PrRectPackShelves_PowerOfTwo;
+    packing.alignment = kSlotAlign;
+    packing.minShelfHeight = kSlotAlign * 2;
+    *page = CachePage{
+        .texture = texture,
+        .plain = plain,
+        .format = format,
+        .alpha = alpha,
+        .size = size,
+        .pack = prRectPackCreate(&packing),
+    };
     c.bytes += uint64_t(size) * size * 4;
     ++c.pageCount;
     // The new page takes the position of a freed page if there is one. The indices that entries hold for the other
@@ -719,7 +657,7 @@ bool placeSlot(TextureCache& c, PrGpuFormat format, PrTextureAlpha alpha, PrUVec
     if (at == c.pages.count)
         c.pages.push(nullptr);
     c.pages.data[at] = page;
-    if (!placeIn(*page, extent, &entry.shelf, origin))
+    if (!placeIn(*page, extent, origin))
         return false;
     entry.page = at + 1;
     ++page->slots;
@@ -732,7 +670,7 @@ void freeEntry(TextureCache& c, CacheEntry& entry) {
     if (entry.page != 0) {
         CachePage* page = c.pages.data[entry.page - 1];
         PrRect r = entry.region.rect;
-        freeColumns(page->shelves.data[entry.shelf], uint32_t(r.left), alignUp(uint32_t(r.right - r.left), kSlotAlign));
+        prRectPackRemove(page->pack, PrIRect{int32_t(r.left), int32_t(r.top), int32_t(r.right), int32_t(r.bottom)});
         if (--page->slots == 0) {
             destroyPage(c, page);
             c.pages.data[entry.page - 1] = nullptr;

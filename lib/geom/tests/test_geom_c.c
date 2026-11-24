@@ -1,4 +1,5 @@
 #include "pr/geom.h"
+#include "pr/rect_pack.h"
 
 int prTestGeomCApi(void);
 
@@ -12,5 +13,10 @@ int prTestGeomCApi(void) {
     int result = mapped.right != 8 || mapped.bottom != 4;
     result |= prCornerRectFit(shape).corners[PrRectCorner_BottomLeft].radii.x != 1;
     result |= !prAffine2Invert(scale, &inverse) || inverse.a != 0.5f;
+    PrRectPackDesc desc = prRectPackDescDefault((PrUVec2){8, 8});
+    PrRectPack* pack = prRectPackCreate(&desc);
+    PrIRect placed = {0, 0, 0, 0};
+    result |= !prRectPackPlace(pack, (PrUVec2){4, 4}, &placed) || placed.right != 4;
+    prRectPackDestroy(pack);
     return result;
 }

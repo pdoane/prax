@@ -65,6 +65,13 @@ TEST_CASE("a rectangle covers the pixels it reaches past a thousandth, and conta
     CHECK(!prRectIsOnPixels(PrRect{0.99f, 1, 3, 4}));
 }
 
+TEST_CASE("a rectangle covers whole only the pixels inside it, with no tolerance") {
+    CHECK(intRectEquals(prIRectRoundIn(PrRect{0.5f, 1, 3.2f, 4}), PrIRect{1, 1, 3, 4}));
+    CHECK(intRectEquals(prIRectRoundIn(PrRect{1.0004f, 0, 3, 2}), PrIRect{2, 0, 3, 2}));
+    CHECK(intRectEquals(prIRectRoundIn(PrRect{0.2f, 0, 0.9f, 2}), PrIRect{0, 0, 0, 0}));
+    CHECK(intRectEquals(prIRectRoundIn(PrRect{0, 0, kPrF32Nan, 1}), PrIRect{0, 0, 0, 0}));
+}
+
 TEST_CASE("integer rectangles intersect to all zero where they do not overlap, and unite ignoring empties") {
     PrIRect a{0, 0, 4, 4};
     PrIRect b{2, 2, 6, 6};
