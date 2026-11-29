@@ -18,7 +18,7 @@
 #include "pr/layout_animation.h"
 #include "pr/layout_scene.h"
 #include "pr/layout_scrollbars.h"
-#include "pr/layout_smooth_scroll.h"
+#include "pr/layout_scroller.h"
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
 #include "pr/raw_string.h"
@@ -206,35 +206,6 @@ PrColor16 prCssPresentationCaretColor(PrCssPresentation* presentation, const PrD
 // not a scroll container. Does not block on the layout thread. A scroll made during a job applies when the next call
 // blocks on the job.
 void prCssPresentationSetScroll(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec offset);
-
-// What a user's scroll did (prCssPresentationScrollFrom): the part of its delta that passes on past the viewport, which
-// the containers around a frame's document take next, and the first scroll container that it moved, kPrLayoutNodeNone
-// for the viewport, if `moved` is set.
-typedef struct PrCssUserScroll {
-    PrLayoutVec rest;
-    bool moved;
-    PrLayoutNode mover;
-} PrCssUserScroll;
-
-// How a user's scroll moves (prCssPresentationScrollFrom).
-enum {
-    PrCssUserScrollFlag_Chains = 1u << 0,   // what a container cannot take passes to the containers around it
-    PrCssUserScrollFlag_Smooth = 1u << 1,   // each container moves smoothly, as for a key or a mouse wheel's notch
-};
-typedef uint8_t PrCssUserScrollFlags;
-
-// Scrolls in the same way as a user's scroll by `delta` from layout `node`, or from the viewport for kPrLayoutNodeNone.
-// The scroll container that is `node`, or else the one that scrolls its box (prLayoutNodeScrollContainer), takes what
-// it can along the axes that a user can scroll. With PrCssUserScrollFlag_Chains, it passes the rest to the containers
-// around it, out to the viewport (css-overscroll-1/#scroll-chaining), unless a container's overscroll behavior keeps it
-// (PrLayoutScrollInfo::chainAxes); otherwise the rest passes on whole. The scroll and scrollend events fire at the next
-// rendering update, and the host takes the offsets for its compositor (prCssPresentationTakeScrolls).
-//
-// With PrCssUserScrollFlag_Smooth, each container scrolls smoothly by its part of `delta` from where it is heading
-// (prCssPresentationScrollTarget), so that scrolls in quick succession add up, unless the user prefers reduced motion.
-// Otherwise each moves at once, and stops a smooth scroll of its own.
-PrCssUserScroll prCssPresentationScrollFrom(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec delta,
-    PrCssUserScrollFlags flags);
 
 // Writes the offset that the scroll container `node`, or the viewport for kPrLayoutNodeNone, is heading to: the target
 // of its smooth scroll if one runs, and its offset otherwise.

@@ -11,6 +11,7 @@
 #include "pr/html_structure.h"
 #include "pr/layout_query.h"
 #include "pr/layout_scene.h"
+#include "pr/layout_scroller.h"
 #include "pr/layout_worker.h"
 #include "pr/raw_array.h"
 #include "pr/text_buffer.h"
@@ -68,6 +69,7 @@ struct ViewInbox {
     PrDomAgent* agent;
     PrLayoutCompositor* PR_NULLABLE compositor;
     uint64_t embed;                 // the content that the view's document fills (PrHtmlViewDesc::embed)
+    Atomic<bool> reducedMotion;     // the user prefers reduced motion, as the view's preferences say
     PrHtmlViewUpdatedFn PR_NULLABLE updated;
     void* PR_NULLABLE updatedContext;
 };
@@ -171,23 +173,21 @@ struct HtmlView {
     PrLayoutNode wheelBox;
     bool wheelCanceled;
 
-    // The scroll container that the sequence's first moving wheel scrolled, in the document `wheelDocument`, which the
-    // view holds while the sequence lasts. It takes the rest of the sequence alone, so that a gesture scrolls one
-    // container, and stops at its end.
-    PrDomDocument* PR_NULLABLE wheelDocument;
-    PrLayoutNode wheelScroller;
+    // What scrolls the documents' containers for the user's wheels and keys (pr/layout_scroller.h), whose links are
+    // containers of the view's documents, each by its document as its owner, and the chain of a scroll. Each document's
+    // presentation runs its smooth scrolls, which fire its events.
+    PrLayoutScroller* scroller;
+    RawArray<PrLayoutScrollLink> chain;
 
     // The scrollbar that the pointer is over, if `scrollbarOver`, of the scroll container `scrollbarNode` in the
-    // document `scrollbarDocument`, which the view holds, and the drag of its thumb that the primary button holds, if
-    // `thumbDragging`: the offset at the press, and where along the axis the press was.
+    // document `scrollbarDocument`, which the view holds, and whether the primary button holds its thumb, whose drag
+    // the scroller runs (prLayoutScrollerPressScrollbar).
     PrDomDocument* PR_NULLABLE scrollbarDocument;
     PrDomElement* PR_NULLABLE scrollbarElement;     // the container's element, or the root's for the viewport, held
     PrLayoutNode scrollbarNode;
     PrLayoutScrollbarHit scrollbarHit;
     bool scrollbarOver;
     bool thumbDragging;
-    PrLayoutVec thumbStart;
-    float thumbOrigin;
 };
 
 PrDomDocument* documentOf(HtmlView* v) {
@@ -610,33 +610,107 @@ void hover(HtmlView* v) {
         fireMouse(v, "mousemove", element, hit.point, &v->lastMove);
 }
 
-// Scrolls by a wheel of the current sequence. The sequence's first wheel that moves a container scrolls as a user's
-// scroll does, and latches the first container that it moved. The rest of the sequence scrolls only that container,
-// whose end stops it. `smooth` is PrCssUserScrollFlag_Smooth for a wheel that turns by notches, which scrolls smoothly,
-// and zero for a trackpad's, which the system smooths itself.
-bool scrollWheel(HtmlView* v, PrDomElement* target, PrVec2 delta, PrCssUserScrollFlags smooth) {
-    PrLayoutVec rest = prLayoutVecFromPx(delta);
-    if (v->wheelDocument != nullptr) {
-        PrCssPresentation* presentation = presentationOfDocument(v, v->wheelDocument);
-        return presentation != nullptr &&
-            prCssPresentationScrollFrom(presentation, v->wheelScroller, rest, smooth).moved;
+// Returns where a wheel of `phase` falls in its sequence (PrLayoutWheelPhase).
+PrLayoutWheelPhase wheelPhaseOf(PrAppScrollPhase phase) {
+    switch (phase) {
+        case PrAppScrollPhase_Begin: return PrLayoutWheelPhase_Begin;
+        case PrAppScrollPhase_None: return PrLayoutWheelPhase_Unknown;
+        default: return PrLayoutWheelPhase_Continue;
     }
-    bool moved = false;
-    for (PrDomElement* at = target; at != nullptr && rest != PrLayoutVec{}; at = htmlFrameContainer(at->document)) {
+}
+
+// Returns the presentation of the view's document whose address is `owner`, the owner of a link of the view's scrolls:
+// the view's document, or the current document of one of its frames. Returns null for any other, as a document that is
+// gone is.
+PrCssPresentation* PR_NULLABLE presentationOfOwner(HtmlView* v, uint64_t owner) {
+    PrDomDocument* document = documentOf(v);
+    if (document != nullptr && uint64_t(uintptr_t(document)) == owner)
+        return presentationOf(v);
+    for (uint32_t i = 0; i < v->frames.count; ++i) {
+        PrDomDocument* framed = prHtmlWindowDocument(prHtmlPageWindow(v->frames.data[i].page));
+        if (framed != nullptr && uint64_t(uintptr_t(framed)) == owner)
+            return presentationOfDocument(v, framed);
+    }
+    return nullptr;
+}
+
+// Returns the presentation of the view's document that holds the link, if the link's box is still in its tree or is the
+// viewport. A link can outlive its box, as the latch of a wheel sequence over a container that a script removes does.
+PrCssPresentation* PR_NULLABLE presentationOfLink(HtmlView* v, PrLayoutScrollLink link) {
+    PrCssPresentation* presentation = presentationOfOwner(v, link.owner);
+    if (presentation == nullptr || link.node == kPrLayoutNodeNone ||
+            prLayoutNodeIsValid(prCssPresentationTree(presentation), link.node))
+        return presentation;
+    return nullptr;
+}
+
+// Describes a scroll container of one of the view's documents (PrLayoutScrollerHost::describe).
+bool describeLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutScrollLinkInfo* out) {
+    PrCssPresentation* presentation = presentationOfLink(static_cast<HtmlView*>(context), link);
+    PrLayoutScrollInfo info{};
+    if (presentation == nullptr || !prLayoutNodeScrollInfo(prCssPresentationTree(presentation), link.node, &info) ||
+            !info.scrollContainer)
+        return false;
+    *out = PrLayoutScrollLinkInfo{
+        .kind = PrLayoutScrollLinkKind_Container,
+        .userAxes = info.userAxes,
+        .chainAxes = info.chainAxes,
+        .offset = info.offset,
+        .range = info.range,
+        .port = info.portExtent,
+    };
+    return true;
+}
+
+// Moves a scroll container of one of the view's documents at once, as the user's scroll, which stops its smooth scroll.
+void moveLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec offset) {
+    if (PrCssPresentation* presentation = presentationOfLink(static_cast<HtmlView*>(context), link))
+        cssPresentationScrollTo(presentation, link.node, offset, false);
+}
+
+// Has a document's presentation scroll a container of it smoothly, as it fires the scroll's events.
+void glideLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec offset) {
+    if (PrCssPresentation* presentation = presentationOfLink(static_cast<HtmlView*>(context), link))
+        cssPresentationScrollTo(presentation, link.node, offset, true);
+}
+
+// Writes where a container of one of the view's documents is heading, as its presentation scrolls it.
+void headingOfLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec* out) {
+    if (PrCssPresentation* presentation = presentationOfLink(static_cast<HtmlView*>(context), link))
+        prCssPresentationScrollTarget(presentation, link.node, out);
+}
+
+// Sets the view's chain to the scroll containers that a user's scroll from the box of `element` passes through: from
+// the box out to its document's viewport, then from the box of the frame that holds the document outward, and so on.
+void chainFrom(HtmlView* v, PrDomElement* PR_NULLABLE element) {
+    v->chain.clear();
+    for (PrDomElement* at = element; at != nullptr; at = htmlFrameContainer(at->document)) {
         PrCssPresentation* presentation = presentationOfDocument(v, at->document);
         if (presentation == nullptr)
-            break;
+            return;
+        PrLayoutTree* tree = prCssPresentationTree(presentation);
+        uint64_t owner = uint64_t(uintptr_t(at->document));
         PrLayoutNode node = prCssPresentationLayoutNode(presentation, prDomElementAsNode(at));
-        PrCssUserScroll scrolled = prCssPresentationScrollFrom(presentation, node, rest, PrCssUserScrollFlag_Chains | smooth);
-        if (scrolled.moved && v->wheelDocument == nullptr) {
-            v->wheelDocument = at->document;
-            prDomNodeRetain(prDomDocumentAsNode(at->document));
-            v->wheelScroller = scrolled.mover;
+        PrLayoutScrollInfo info{};
+        if (node != kPrLayoutNodeNone && !(prLayoutNodeScrollInfo(tree, node, &info) && info.scrollContainer))
+            node = prLayoutNodeScrollContainer(tree, node);
+        for (;;) {
+            v->chain.push(PrLayoutScrollLink{.owner = owner, .node = node});
+            if (node == kPrLayoutNodeNone)
+                break;
+            node = prLayoutNodeScrollContainer(tree, node);
         }
-        moved = moved || scrolled.moved;
-        rest = scrolled.rest;
     }
-    return moved;
+}
+
+// Scrolls by a user's wheel from the box of its target outward, across the documents of the view's frames
+// (prLayoutScrollerWheel), smoothly if `smooth`. Returns true if a container moved or started to move.
+bool scrollWheel(HtmlView* v, PrDomElement* target, PrVec2 delta, const PrAppEvent* event, bool smooth) {
+    chainFrom(v, target);
+    PrLayoutScrolled scrolled = prLayoutScrollerWheel(v->scroller, v->chain.data, v->chain.count,
+        prLayoutVecFromPx(event->scroll.position), prLayoutVecFromPx(delta), wheelPhaseOf(event->scroll.phase),
+        smooth ? PrLayoutScrollerFlag_Smooth : 0, event->time * 1000);
+    return scrolled.moved;
 }
 
 // Returns the bit in MouseEvent's buttons for a button numbered as in MouseEvent's button. The two numberings swap the
@@ -768,69 +842,29 @@ void hoverScrollbar(HtmlView* v, PrVec2 point) {
     noteScrollbarPointer(v);
 }
 
-// Scrolls the container of the scrollbar under the pointer to `offset` along the scrollbar's axis, as a user's scroll.
-void scrollbarScrollTo(HtmlView* v, float offset) {
-    if (v->scrollbarDocument == nullptr)
-        return;
-    PrCssPresentation* presentation = presentationOfDocument(v, v->scrollbarDocument);
-    if (presentation == nullptr)
-        return;
-    PrLayoutScrollInfo info{};
-    if (!prLayoutNodeScrollInfo(prCssPresentationTree(presentation), v->scrollbarNode, &info))
-        return;
-    PrVec2 now = prLayoutVecToPx(info.offset);
-    PrVec2 delta{};
-    if (v->scrollbarHit.axis == PrLayoutScrollFlag_X)
-        delta.x = offset - now.x;
-    else
-        delta.y = offset - now.y;
-    prCssPresentationScrollFrom(presentation, v->scrollbarNode, prLayoutVecFromPx(delta), 0);
-}
-
-// Returns the scroll offset of the container of the scrollbar under the pointer, or false if it has none.
-bool scrollbarOffset(HtmlView* v, PrLayoutVec* out) {
-    PrCssPresentation* presentation = v->scrollbarDocument != nullptr ? presentationOfDocument(v, v->scrollbarDocument) : nullptr;
-    PrLayoutScrollInfo info{};
-    if (presentation == nullptr || !prLayoutNodeScrollInfo(prCssPresentationTree(presentation), v->scrollbarNode, &info))
-        return false;
-    *out = info.offset;
-    return true;
-}
-
-// Presses the scrollbar under the pointer and holds its thumb for a drag. A press on the track first moves the thumb's
-// center to the pointer. Returns false if the pointer is on no scrollbar.
+// Presses the scrollbar under the pointer and holds its thumb for a drag, which the scroller runs. A press on the track
+// first moves the thumb's center to the pointer. Returns false if the pointer is on no scrollbar.
 bool pressScrollbar(HtmlView* v, PrVec2 point) {
     hoverScrollbar(v, point);
     if (!v->scrollbarOver)
         return false;
-    PrLayoutVec offset{};
-    if (v->scrollbarHit.part == PrLayoutScrollbarPart_Corner || v->scrollbarHit.perPx == 0 || !scrollbarOffset(v, &offset))
-        return true;
-    bool x = v->scrollbarHit.axis == PrLayoutScrollFlag_X;
-    float along = x ? point.x : point.y;
-    if (v->scrollbarHit.part != PrLayoutScrollbarPart_Thumb) {
-        PrVec2 at = prLayoutVecToPx(offset);
-        scrollbarScrollTo(v, (x ? at.x : at.y) + (along - v->scrollbarHit.thumbCenter) * v->scrollbarHit.perPx);
+    PrLayoutScrollLink link{.owner = uint64_t(uintptr_t(v->scrollbarDocument)), .node = v->scrollbarNode};
+    if (prLayoutScrollerPressScrollbar(v->scroller, link, &v->scrollbarHit, point, 0)) {
         v->scrollbarHit.part = PrLayoutScrollbarPart_Thumb;
-        scrollbarOffset(v, &offset);
+        v->thumbDragging = true;
+        noteScrollbarPointer(v);
     }
-    v->thumbDragging = true;
-    v->thumbStart = offset;
-    v->thumbOrigin = along;
-    noteScrollbarPointer(v);
     return true;
 }
 
 // Moves the held thumb with the pointer at `point`.
 void dragThumb(HtmlView* v, PrVec2 point) {
-    bool x = v->scrollbarHit.axis == PrLayoutScrollFlag_X;
-    PrVec2 start = prLayoutVecToPx(v->thumbStart);
-    float along = x ? point.x : point.y;
-    scrollbarScrollTo(v, (x ? start.x : start.y) + (along - v->thumbOrigin) * v->scrollbarHit.perPx);
+    prLayoutScrollerDragScrollbar(v->scroller, point, 0);
 }
 
 // Lets go of the held thumb.
 void releaseThumb(HtmlView* v, PrVec2 point) {
+    prLayoutScrollerReleaseScrollbar(v->scroller);
     v->thumbDragging = false;
     noteScrollbarPointer(v);
     hoverScrollbar(v, point);
@@ -846,15 +880,13 @@ void endScrollbar(HtmlView* v) {
     v->scrollbarElement = nullptr;
     v->scrollbarOver = false;
     v->thumbDragging = false;
+    prLayoutScrollerReleaseScrollbar(v->scroller);
 }
 
 void endWheel(HtmlView* v) {
     if (v->wheelTarget != nullptr)
         prDomNodeRelease(prDomElementAsNode(v->wheelTarget));
     v->wheelTarget = nullptr;
-    if (v->wheelDocument != nullptr)
-        prDomNodeRelease(prDomDocumentAsNode(v->wheelDocument));
-    v->wheelDocument = nullptr;
 }
 
 // Drops the view's hold on the element that Space pressed.
@@ -1134,90 +1166,36 @@ bool takesScrollKeys(const PrDomElement* element) {
 // The distance that a key scrolls by a line, in CSS pixels. cssom-view-1 leaves it to the user agent.
 constexpr float kScrollKeyLine = 40;
 
-// The ways in which a key scrolls.
-enum {
-    KeyScroll_None,
-    KeyScroll_Line,     // a line along the arrow's axis
-    KeyScroll_Page,     // a page less a line's overlap
-    KeyScroll_End,      // to the start or the end of the range
-};
-typedef uint8_t KeyScroll;
-
 // Scrolls as the key of `event` does, from the box of `element`. The key scrolls the nearest scroll container that can
 // move its way, as far as that container can move: in the element's document, or else in the documents around it, from
 // the frame that holds each. A container whose overscroll behavior contains the scroll along the key's axis, the
 // viewport of a frame's document too, keeps it from the containers around it (css-overscroll-1/#scroll-chaining). The
-// scroll is smooth if `smooth` is PrCssUserScrollFlag_Smooth, and goes on from where a smooth scroll is heading.
-void scrollByKey(HtmlView* v, PrDomElement* element, const PrAppEvent* event, PrCssUserScrollFlags smooth) {
+// scroll is smooth if `smooth`, and goes on from where a smooth scroll is heading.
+void scrollByKey(HtmlView* v, PrDomElement* element, const PrAppEvent* event, bool smooth) {
     bool shift = (event->modifiers & PrAppModifierFlag_Shift) != 0;
     bool command = (event->modifiers & (PrAppModifierFlag_Control | PrAppModifierFlag_Super)) != 0;
     if ((event->modifiers & PrAppModifierFlag_Alt) != 0)
         return;
-    KeyScroll way = KeyScroll_None;
+    bool scrolls = true;
+    PrLayoutScrollKey key = PrLayoutScrollKey_Line;
     PrVec2 direction{};
     switch (event->keyboard.key) {
-        case PrAppKey_Up: way = command ? KeyScroll_End : KeyScroll_Line; direction.y = -1; break;
-        case PrAppKey_Down: way = command ? KeyScroll_End : KeyScroll_Line; direction.y = 1; break;
-        case PrAppKey_Left: way = command ? KeyScroll_None : KeyScroll_Line; direction.x = -1; break;
-        case PrAppKey_Right: way = command ? KeyScroll_None : KeyScroll_Line; direction.x = 1; break;
-        case PrAppKey_PageUp: way = KeyScroll_Page; direction.y = -1; break;
-        case PrAppKey_PageDown: way = KeyScroll_Page; direction.y = 1; break;
-        case PrAppKey_Home: way = KeyScroll_End; direction.y = -1; break;
-        case PrAppKey_End: way = KeyScroll_End; direction.y = 1; break;
-        case ' ': way = command ? KeyScroll_None : KeyScroll_Page; direction.y = shift ? -1 : 1; break;
-        default: break;
+        case PrAppKey_Up: key = command ? PrLayoutScrollKey_End : PrLayoutScrollKey_Line; direction.y = -1; break;
+        case PrAppKey_Down: key = command ? PrLayoutScrollKey_End : PrLayoutScrollKey_Line; direction.y = 1; break;
+        case PrAppKey_Left: scrolls = !command; direction.x = -1; break;
+        case PrAppKey_Right: scrolls = !command; direction.x = 1; break;
+        case PrAppKey_PageUp: key = PrLayoutScrollKey_Page; direction.y = -1; break;
+        case PrAppKey_PageDown: key = PrLayoutScrollKey_Page; direction.y = 1; break;
+        case PrAppKey_Home: key = PrLayoutScrollKey_End; direction.y = -1; break;
+        case PrAppKey_End: key = PrLayoutScrollKey_End; direction.y = 1; break;
+        case ' ': scrolls = !command; key = PrLayoutScrollKey_Page; direction.y = shift ? -1 : 1; break;
+        default: scrolls = false; break;
     }
-    if (way == KeyScroll_None)
+    if (!scrolls)
         return;
-    // The nearest container that can move along the key's direction takes the scroll. `room` is how far it can move.
-    bool back = direction.x + direction.y < 0;
-    PrLayoutScrollFlags axis = direction.x != 0 ? PrLayoutScrollFlag_X : PrLayoutScrollFlag_Y;
-    for (PrDomElement* at = element; at != nullptr; at = htmlFrameContainer(at->document)) {
-        PrCssPresentation* presentation = presentationOfDocument(v, at->document);
-        if (presentation == nullptr)
-            return;
-        PrLayoutTree* tree = prCssPresentationTree(presentation);
-        PrLayoutNode node = prCssPresentationLayoutNode(presentation, prDomElementAsNode(at));
-        PrLayoutScrollInfo info{};
-        if (node != kPrLayoutNodeNone && !(prLayoutNodeScrollInfo(tree, node, &info) && info.scrollContainer))
-            node = prLayoutNodeScrollContainer(tree, node);
-        PrLayoutUnit room{};
-        bool contained = false;
-        for (;;) {
-            bool scrolls = prLayoutNodeScrollInfo(tree, node, &info) && info.scrollContainer;
-            if (scrolls && (info.userAxes & axis) != 0) {
-                // The room is measured from where a smooth scroll that runs is heading, which the key's scroll goes on
-                // from.
-                PrLayoutVec heading{};
-                prCssPresentationScrollTarget(presentation, node, &heading);
-                PrLayoutUnit offset = direction.x != 0 ? heading.x : heading.y;
-                if (back)
-                    room = offset - (direction.x != 0 ? info.range.left : info.range.top);
-                else
-                    room = (direction.x != 0 ? info.range.right : info.range.bottom) - offset;
-            }
-            contained = scrolls && (info.chainAxes & axis) == 0;
-            if (room > PrLayoutUnit{} || contained || node == kPrLayoutNodeNone)
-                break;
-            node = prLayoutNodeScrollContainer(tree, node);
-        }
-        if (room <= PrLayoutUnit{}) {
-            if (contained)
-                return;
-            continue;
-        }
-        PrVec2 port = prLayoutVecToPx(info.portExtent);
-        float distance = kScrollKeyLine;
-        if (way == KeyScroll_Page && (direction.x != 0 ? port.x : port.y) > 2 * kScrollKeyLine)
-            distance = (direction.x != 0 ? port.x : port.y) - kScrollKeyLine;
-        if (way == KeyScroll_End || distance > prLayoutUnitToPx(room))
-            distance = prLayoutUnitToPx(room);
-        prCssPresentationScrollFrom(presentation, node, prLayoutVecFromPx(PrVec2{
-            direction.x * distance,
-            direction.y * distance,
-        }), PrCssUserScrollFlag_Chains | smooth);
-        return;
-    }
+    chainFrom(v, element);
+    prLayoutScrollerKey(v->scroller, v->chain.data, v->chain.count, key, direction,
+        prLayoutUnitFromPx(kScrollKeyLine), smooth ? PrLayoutScrollerFlag_Smooth : 0, event->time * 1000);
 }
 
 // How a clipboard event is fired: it bubbles, can be canceled and crosses shadow roots.
@@ -1448,7 +1426,7 @@ PrHtmlViewEventResult keyDefault(HtmlView* v, PrDomElement* target, const PrAppE
     }
     // In editable content, the key's scroll moves at once, as bringing the caret into view does.
     if (!takesScrollKeys(target)) {
-        PrCssUserScrollFlags smooth = domElementIsEditable(target) ? 0 : PrCssUserScrollFlag_Smooth;
+        bool smooth = !domElementIsEditable(target);
         scrollByKey(v, htmlKeyScrollOrigin(target), event, smooth);
     }
     return PrHtmlViewEventResult_Handled;
@@ -1577,15 +1555,6 @@ PrLayoutNode boxOf(HtmlView* v, PrDomElement* element) {
     return prCssPresentationLayoutNode(presentation, prDomElementAsNode(element));
 }
 
-// Returns where a wheel of `phase` falls in its sequence (PrLayoutWheelPhase).
-PrLayoutWheelPhase wheelPhaseOf(PrAppScrollPhase phase) {
-    switch (phase) {
-        case PrAppScrollPhase_Begin: return PrLayoutWheelPhase_Begin;
-        case PrAppScrollPhase_None: return PrLayoutWheelPhase_Unknown;
-        default: return PrLayoutWheelPhase_Continue;
-    }
-}
-
 // Notes a wheel in the view's sequence, and returns true if it continues the sequence (prLayoutWheelSequenceNext) and
 // the target keeps the box that it had as the sequence began. A target that leaves the document or loses its box ends
 // the sequence.
@@ -1624,18 +1593,20 @@ enum {
 typedef uint8_t ViewEventFlags;
 
 // Scrolls a user's wheel in the compositor, on the caller's thread, unless it waits for the document. A wheel that
-// turns by lines scrolls in the document instead, which moves it smoothly (PrCssUserScrollFlag_Smooth). Returns what
-// the compositor did.
-ViewEventFlags scrollInCompositor(PrLayoutCompositor* compositor, uint64_t embed, const PrAppEvent* event) {
-    if (event->kind != PrAppEventKind_Scroll || event->scroll.unit == PrAppScrollUnit_Line)
+// turns by lines scrolls smoothly, unless the user prefers reduced motion. Returns what the compositor did.
+ViewEventFlags scrollInCompositor(const ViewInbox* inbox, const PrAppEvent* event) {
+    if (event->kind != PrAppEventKind_Scroll)
         return 0;
+    PrLayoutCompositor* compositor = inbox->compositor;
+    uint64_t embed = inbox->embed;
+    bool smooth = event->scroll.unit == PrAppScrollUnit_Line && !inbox->reducedMotion.load();
     PrLayoutVec at = prLayoutVecFromPx(event->scroll.position);
     PrLayoutWheelPhase phase = wheelPhaseOf(event->scroll.phase);
     double time = event->time * 1000;
     if (prLayoutCompositorWheelBlocks(compositor, embed, at, phase, time))
         return 0;
     bool moved = prLayoutCompositorScrollAt(compositor, embed, at,
-        prLayoutVecFromPx(prAppEventScrollPixels(event, kPrAppScrollLineHeight)), phase, time);
+        prLayoutVecFromPx(prAppEventScrollPixels(event, kPrAppScrollLineHeight)), phase, smooth, time);
     return ViewEventFlag_Scrolled | (moved ? ViewEventFlag_Moved : 0);
 }
 
@@ -1676,8 +1647,8 @@ PrHtmlViewEventResult wheel(HtmlView* v, const PrAppEvent* event, ViewEventFlags
             prLayoutCompositorReleaseWheel(v->compositor);
     }
     // The wheel scrolls from the target's box outward, and the sequence keeps scrolling what it began to scroll.
-    PrCssUserScrollFlags smooth = event->scroll.unit == PrAppScrollUnit_Line ? PrCssUserScrollFlag_Smooth : 0;
-    bool took = scrolled ? (flags & ViewEventFlag_Moved) != 0 : proceed && scrollWheel(v, target, delta, smooth);
+    bool smooth = event->scroll.unit == PrAppScrollUnit_Line;
+    bool took = scrolled ? (flags & ViewEventFlag_Moved) != 0 : proceed && scrollWheel(v, target, delta, event, smooth);
     // The documents learn at once where the compositor scrolled them, so that their scroll events follow the wheel.
     if (scrolled)
         takeScrolls(v);
@@ -2074,6 +2045,14 @@ PrHtmlView* prHtmlViewCreate(const PrHtmlViewDesc* desc) {
     v->inbox->updatedContext = desc->updatedContext;
     v->inbox->compositor = v->compositor;
     v->inbox->embed = v->embed;
+    PrLayoutScrollerHost host{
+        .context = static_cast<HtmlView*>(v),
+        .describe = describeLink,
+        .move = moveLink,
+        .glide = glideLink,
+        .heading = headingOfLink,
+    };
+    v->scroller = prLayoutScrollerCreate(&host);
     prDomAgentAddUpdate(v->inbox->agent, updateView, v->inbox);
     return v;
 }
@@ -2102,6 +2081,8 @@ void prHtmlViewDestroy(PrHtmlView* PR_NULLABLE view) {
     view->tracks.reset();
     view->scrolls.reset();
     view->taking.reset();
+    prLayoutScrollerDestroy(view->scroller);
+    view->chain.reset();
     view->frames.reset();
     view->found.reset();
     view->embeds.reset();
@@ -2127,6 +2108,7 @@ void prHtmlViewSetDisplay(PrHtmlView* view, const PrAppDisplay* display) {
 
 void prHtmlViewSetUserPreferences(PrHtmlView* view, const PrAppUserPreferences* preferences) {
     prHtmlPageSetUserPreferences(view->page, preferences);
+    view->inbox->reducedMotion.store(preferences->reducedMotion);
 }
 
 PrHtmlViewUpdate prHtmlViewUpdate(PrHtmlView* view) {
@@ -2433,11 +2415,11 @@ PrHtmlViewEventResult prHtmlViewEvent(PrHtmlView* view, const PrAppEvent* event)
     // scrolled, and by their scripts.
     if (event->kind == PrAppEventKind_Scroll)
         forwardAllScrolls(view);
-    return handleEvent(view, event, scrollInCompositor(view->compositor, view->embed, event));
+    return handleEvent(view, event, scrollInCompositor(view->inbox, event));
 }
 
 void prHtmlViewPostEvent(PrHtmlView* view, const PrAppEvent* event) {
-    ViewEventFlags flags = scrollInCompositor(view->inbox->compositor, view->inbox->embed, event);
+    ViewEventFlags flags = scrollInCompositor(view->inbox, event);
     PrStringView text = prAppEventText(event);
     size_t size = text.data != nullptr ? text.size : 0;
     ViewPost* post = newPost(view->inbox, ViewPostKind_Event, size);

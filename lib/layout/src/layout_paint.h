@@ -189,6 +189,16 @@ struct LayoutPaintSegment {
     PrLayoutVec offset;
 };
 
+// The bounds of some of the boxes recorded into a recording's segment, which a user's scroll needs and the segment's
+// commands do not give, in the segment's list's space. `segment` is the segment's index in
+// LayoutPaintRecording::segments. A recording lists them apart from its segments, one for each segment that holds such
+// boxes, as it does LayoutPaintFixed, so that a recording without them is no larger and a part without them is appended
+// as before. LayoutPaintRecording says which boxes each list bounds.
+struct LayoutPaintBounds {
+    uint32_t segment;
+    PrLayoutRect rect;
+};
+
 // A recording's segment that holds a background layer fixed to the viewport (PrLayoutBackgroundAttachment_Fixed).
 // `segment` is the segment's index in LayoutPaintRecording::segments. The segment's list is in the viewport's space, so
 // the layer stays in place while its box scrolls. The layer paints only within `clip`, which is in the segment's own
@@ -199,17 +209,6 @@ struct LayoutPaintSegment {
 struct LayoutPaintFixed {
     uint32_t segment;
     PrLayoutRect clip;
-};
-
-// The bounds of the boxes recorded into a recording's segment that take the pointer (layoutHitFinds) while the scroll
-// container that holds them does not, in the segment's list's space. `segment` is the segment's index in
-// LayoutPaintRecording::segments. A user's scroll over such a box starts in that container, though nothing else that
-// the container holds takes the pointer. A recording lists these separately, one for each segment that holds such
-// boxes, as it does LayoutPaintFixed, so that a recording without them is no larger and a part without them is appended
-// as before.
-struct LayoutPaintTaken {
-    uint32_t segment;
-    PrLayoutRect rect;
 };
 
 // A recording holds, in painting order and in its own space, its segments, the containers whose content it records, the
@@ -226,8 +225,17 @@ struct LayoutPaintRecording {
     RawArray<LayoutPaintRegion> regions;
     RawArray<LayoutPaintListed> lists;
     RawArray<LayoutPaintFixed> fixed;        // in the order of their segments
-    RawArray<LayoutPaintTaken> taken;        // in the order of their segments
     RawArray<LayoutPaintBox> boxes;          // its containers' boxes that are not their clips (LayoutPaintScroll)
+
+    // The boxes that take the pointer (layoutHitFinds) while the scroll container that holds them does not, where a
+    // user's scroll starts in that container though nothing else it holds takes the pointer.
+    RawArray<LayoutPaintBounds> taken;
+
+    // The positioned boxes that take the pointer and paint no background color. Painting raises a positioned box over
+    // what painted before it, and over a scroll container of another container it may take a user's scroll whether or
+    // not it paints there. Where the bounds lie over such a container, only a hit test of the boxes knows which takes
+    // it (LayoutScrollHit::covered). A box that paints a background color is found where it paints.
+    RawArray<LayoutPaintBounds> raised;
 };
 
 // The recording of a box with a layer of its own (the root, or a stacking context with effects). It holds the box's

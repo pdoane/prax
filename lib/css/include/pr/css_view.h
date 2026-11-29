@@ -19,7 +19,7 @@ extern "C" {
 #endif
 
 // How a scroll moves (cssom-view-1/#enumdef-scrollbehavior): as the scrolling box's scroll-behavior says, at once, or
-// smoothly (pr/layout_smooth_scroll.h). A smooth scroll moves at once for a user who prefers reduced motion.
+// smoothly (pr/layout_scroller.h). A smooth scroll moves at once for a user who prefers reduced motion.
 enum {
     PrCssScrollBehavior_Auto,
     PrCssScrollBehavior_Instant,

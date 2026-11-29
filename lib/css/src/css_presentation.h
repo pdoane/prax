@@ -15,6 +15,7 @@
 #include "pr/dom.h"
 #include "pr/hash_index.h"
 #include "pr/layout_page.h"
+#include "pr/layout_scroller.h"
 #include "pr/layout_worker.h"
 #include "pr/mutex.h"
 #include "pr/raw_array.h"
@@ -431,7 +432,10 @@ struct CssPresentation {
     uint64_t unloadedFacesVersion;
 
     PrLayoutTree* tree;
-    PrLayoutSmoothScrolls* smoothScrolls;         // the smooth scrolls that the document asked for
+
+    // What scrolls the tree's containers for the document (pr/layout_scroller.h).
+    PrLayoutScroller* scroller;
+
     PrLayoutNode root;                            // the box of the document's root, which the viewport lays out, or
                                                   // none
     PrTextShaper* shaper;                         // the shaper for the tree's text and for the content of svg elements

@@ -290,6 +290,8 @@ PR_NO_PADDING_END
 // does not fit below, and slides to stay in view.
 PrLayoutNode floating(PrKit& kit, PrUiKey key, PrUiFlags flags, PrUiViewport parent, PrRect anchor, PrVec2 offset,
         FloatLook look, float minWidth) {
+    // A panel is transient, as a menu, a select's list or a popover is, and holds the wheel while it shows, so that
+    // what it opened from stays beside it.
     PrUiPortalDesc desc{
         .kind = PrUiPortalKind_Popup,
         .parent = parent,
@@ -300,6 +302,7 @@ PrLayoutNode floating(PrKit& kit, PrUiKey key, PrUiFlags flags, PrUiViewport par
             .adjust = PrAppPopupAdjustFlag_Flip | PrAppPopupAdjustFlag_Slide,
             .offset = offset,
         },
+        .holdsWheel = look == FloatLook_Panel,
     };
     PrLayoutNode portal = prUiPortal(kit.ui, key, &desc, flags);
     PrLayoutNode node = prLayoutTreeFrameElement(kit.tree, portal, 0, 0);
@@ -670,8 +673,9 @@ PrLayoutNode prKitSelectMenu(PrKit* kit, PrLayoutNode select) {
         state.revealed = false;
         return kPrLayoutNodeNone;
     }
-    PrLayoutNode list =
-        prLayoutTreeFrameElement(k.tree, popover, 0, kitStyle(k, KitScrollbars{}, SelectListBox{}, ColumnFlex{}));
+    // The list scrolls once it holds more than its room, by the user's wheel and scrollbars.
+    PrLayoutNode list = prUiElement(k.ui, popover, 0, kitStyle(k, KitScrollbars{}, SelectListBox{}, ColumnFlex{}),
+        PrUiFlag_Scrollable);
     PrLayoutNode menu = prKitMenu(kit, list, {}, {});
     kitProvide<SelectMenu>(k, menu, KitContext_SelectMenu) = SelectMenu{.field = select, .revealed = &state.revealed};
     return menu;

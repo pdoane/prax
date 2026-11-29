@@ -66,6 +66,8 @@ struct LayoutSceneLayer {
     uint32_t regionCount;
     uint32_t takenStart;            // the run of the scene's taken bounds that its recording holds
     uint32_t takenCount;
+    uint32_t raisedStart;           // the run of the scene's raised bounds that its recording holds
+    uint32_t raisedCount;
 };
 
 // The transform of a layer whose box has a transform, or whose effects a compositor may animate, resolved for its
@@ -185,7 +187,11 @@ struct LayoutScene {
     // none that take room.
     uint32_t viewportScrollbars;
     RawArray<LayoutSceneRegion> regions;     // each layer's run
-    RawArray<LayoutPaintTaken> taken;        // each layer's run, by the index of its segment among the layer's
+
+    // Each layer's runs of its recording's bounds (LayoutPaintRecording::taken and raised), by the index of their
+    // segment among the layer's.
+    RawArray<LayoutPaintBounds> taken;
+    RawArray<LayoutPaintBounds> raised;
 
     // Whether a wheel anywhere over the viewport waits, as the tree's value was set (prLayoutTreeViewportWheelEvents).
     PrLayoutWheelEvents viewportWheelEvents;
@@ -260,12 +266,15 @@ void layoutSceneScrollOffsets(const LayoutScene* scene, const PrLayoutSceneScrol
 // the point in the space of the slot's content box. Scroll that the slot's content cannot take goes to the container,
 // and scroll that the container cannot take goes along the container's chain (layoutSceneScrollNext). `blocks` is true
 // if the point is in the scene's wheel region, whatever is topmost there, or if the wheel waits over the whole
-// viewport.
+// viewport. `covered` is set where the bounds of positioned boxes painted after the scroll container or slot found lie
+// over the point, from another container (LayoutPaintRecording::raised): a box there may take the user's scroll, and
+// only a hit test of the boxes knows.
 struct LayoutScrollHit {
     uint32_t scroll;                // kPaintScrollNone if the point is outside the scene
     uint32_t slot;                  // kPaintScrollNone if it meets no slot
     PrLayoutVec point;              // in the slot's content box's space
     bool blocks;
+    bool covered;
 };
 
 // Returns what a user's scroll at `point` meets first. `point` is in the scene's space as played with `effects` and at

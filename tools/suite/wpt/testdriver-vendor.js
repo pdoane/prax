@@ -107,6 +107,14 @@
         return [x, y];
     }
 
+    // Throws WebDriver's "move target out of bounds" for a point that a pointer or wheel action moves to outside the
+    // viewport (webdriver2/#dfn-dispatch-a-pointermove-action), as the move to an element scrolled out of view does.
+    function inViewport([x, y]) {
+        if (x < 0 || y < 0 || x > innerWidth || y > innerHeight)
+            throw new Error("move target out of bounds: " + x + ", " + y);
+        return [x, y];
+    }
+
     function inThisWindow(context) {
         if (context !== null && context !== undefined && context !== window)
             throw new Error("an action in another browsing context is not implemented by testdriver-vendor.js");
@@ -178,7 +186,7 @@
                         break;
                     }
                     case "pointerMove": {
-                        [pointer.x, pointer.y] = pointOf(action, pointer);
+                        [pointer.x, pointer.y] = inViewport(pointOf(action, pointer));
                         events.push({type: "pointerMove", x: pointer.x, y: pointer.y, modifiers});
                         break;
                     }
@@ -188,7 +196,7 @@
                                      modifiers});
                         break;
                     case "scroll": {
-                        const [x, y] = pointOf(action, pointer);
+                        const [x, y] = inViewport(pointOf(action, pointer));
                         events.push({type: "scroll", x, y, deltaX: action.deltaX || 0, deltaY: action.deltaY || 0,
                                      modifiers, gesture: !wheeled});
                         wheeled = true;

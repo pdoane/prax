@@ -20,7 +20,7 @@
 #include "pr/hash_index.h"
 #include "pr/layout_query.h"
 #include "pr/layout_scene.h"
-#include "pr/layout_smooth_scroll.h"
+#include "pr/layout_scroller.h"
 #include "pr/locale_common.h"
 #include "pr/mem.h"
 #include "pr/sort.h"
@@ -7502,6 +7502,36 @@ const CssSheetData* userAgentSheet(PrStringView source) {
     return data;
 }
 
+// Returns true if `node` is still a node of the tree, or is the viewport. A link of a scroller can outlive its box, as
+// a smooth scroll of a container that a script removes does.
+bool linkLives(const PrLayoutTree* tree, PrLayoutNode node) {
+    return node == kPrLayoutNodeNone || prLayoutNodeIsValid(tree, node);
+}
+
+// Describes a scroll container of the presentation's tree for its scroller (PrLayoutScrollerHost::describe).
+bool describeLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutScrollLinkInfo* out) {
+    PrCssPresentation* r = static_cast<PrCssPresentation*>(context);
+    PrLayoutScrollInfo info{};
+    if (!linkLives(r->tree, link.node) || !prLayoutNodeScrollInfo(r->tree, link.node, &info) || !info.scrollContainer)
+        return false;
+    *out = PrLayoutScrollLinkInfo{
+        .kind = PrLayoutScrollLinkKind_Container,
+        .userAxes = info.userAxes,
+        .chainAxes = info.chainAxes,
+        .offset = info.offset,
+        .range = info.range,
+        .port = info.portExtent,
+    };
+    return true;
+}
+
+// Moves a scroll container of the presentation's tree for its scroller, as the document's own scroll.
+void moveLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec offset) {
+    PrCssPresentation* r = static_cast<PrCssPresentation*>(context);
+    if (linkLives(r->tree, link.node))
+        scrollTree(r, link.node, offset, CssPresentationScrollBy_Document);
+}
+
 } // namespace
 
 void cssPresentationRuleChanged(PrCssPresentation* presentation, const CssRuleData* rule) {
@@ -8112,14 +8142,14 @@ void cssPresentationScrollTo(PrCssPresentation* presentation, PrLayoutNode node,
             clamp(offset.y, info.range.top, info.range.bottom),
         };
         if (to == info.offset) {
-            prLayoutSmoothScrollsCancel(r->smoothScrolls, node);
+            prLayoutScrollerCancel(r->scroller, PrLayoutScrollLink{.node = node});
             return;
         }
-        double now = cssAnimations(r->document).time / 1000;
-        prLayoutSmoothScrollsStart(r->smoothScrolls, node, info.offset, to, now);
+        double now = cssAnimations(r->document).time;
+        prLayoutScrollerScrollTo(r->scroller, PrLayoutScrollLink{.node = node}, to, true, now);
         return;
     }
-    prLayoutSmoothScrollsCancel(r->smoothScrolls, node);
+    prLayoutScrollerCancel(r->scroller, PrLayoutScrollLink{.node = node});
     scrollTree(presentation, node, offset, CssPresentationScrollBy_Document);
 }
 
@@ -8153,18 +8183,15 @@ PrLayoutVec cssPresentationScrollTrial(PrCssPresentation* presentation, PrLayout
 }
 
 void cssPresentationStepSmoothScrolls(PrCssPresentation* presentation, double milliseconds) {
-    if (!prLayoutSmoothScrollsRunning(presentation->smoothScrolls))
+    if (!prLayoutScrollerRunning(presentation->scroller))
         return;
     own(presentation);
     // A smooth scroll that arrives ends with scrollend, though its last step may move nothing, as one whose eased
     // offset already rounds to its target does.
-    auto apply = [](void* context, PrLayoutNode node, PrLayoutVec offset, bool arrived) {
-        PrCssPresentation* r = static_cast<PrCssPresentation*>(context);
-        scrollTree(r, node, offset, CssPresentationScrollBy_Document);
-        if (arrived)
-            queueScrolled(r, node);
+    auto arrived = [](void* context, PrLayoutScrollLink link) {
+        queueScrolled(static_cast<PrCssPresentation*>(context), link.node);
     };
-    prLayoutSmoothScrollsStep(presentation->smoothScrolls, milliseconds / 1000, apply, presentation);
+    prLayoutScrollerStep(presentation->scroller, milliseconds, arrived, presentation);
 }
 
 void cssPresentationRunScrollSteps(PrCssPresentation* presentation) {
@@ -8188,8 +8215,7 @@ void cssPresentationRunScrollSteps(PrCssPresentation* presentation) {
             if (node == kPrLayoutNodeNone)
                 return true;
         }
-        PrLayoutVec running{};
-        return !prLayoutSmoothScrollsTarget(presentation->smoothScrolls, node, &running);
+        return !prLayoutScrollerScrolls(presentation->scroller, PrLayoutScrollLink{.node = node});
     };
     const PrStringView names[] = {"scroll", "scrollend"};
     for (PrStringView name : names) {
@@ -8263,7 +8289,7 @@ bool cssPresentationHasWork(const PrCssPresentation* presentation) {
         driven = animations.drivers.data[i].hasEvents(animations.drivers.data[i].context);
     // A smooth scroll moves, and fires scroll events, at each rendering update until it ends.
     return presentation->scrolled.count != 0 || presentation->anchorMoves.count != 0 ||
-        prLayoutSmoothScrollsRunning(presentation->smoothScrolls) ||
+        prLayoutScrollerRunning(presentation->scroller) ||
         animations.events.count != 0 || driven || presentation->changed || presentation->paintersStale ||
         cssDocumentRoot(presentation->document)->fontsVersion != presentation->fontsVersion ||
         cssPresentationAwaitsFontRequests(presentation);
@@ -8436,7 +8462,8 @@ PrCssPresentation* prCssPresentationCreate(const PrCssPresentationDesc* desc) {
     r->fonts = prFontSetCreate(prTextFontSet(desc->font));
     PrLayoutTreeDesc treeDesc{.font = desc->font, .shaper = desc->shaper, .targetPixelRatio = 1};
     r->tree = prLayoutTreeCreate(&treeDesc);
-    r->smoothScrolls = prLayoutSmoothScrollsCreate();
+    PrLayoutScrollerHost host{.context = r, .describe = describeLink, .move = moveLink};
+    r->scroller = prLayoutScrollerCreate(&host);
     prLayoutTreeSetTextures(r->tree, desc->textures);
     r->textures = desc->textures;
     r->shaper = desc->shaper;
@@ -8513,7 +8540,7 @@ void prCssPresentationDestroy(PrCssPresentation* PR_NULLABLE presentation) {
     // The text fonts read the document's set. The tree, whose font groups refer to the text fonts, is destroyed first.
     // Its compositing groups refer to the references' sources too.
     prLayoutTreeDestroy(r->tree);
-    prLayoutSmoothScrollsDestroy(r->smoothScrolls);
+    prLayoutScrollerDestroy(r->scroller);
     // The tree no longer draws the content of svg elements.
     for (uint32_t i = 0; i < r->svgs.count; ++i)
         freeSvg(r->svgs.data[i]);
@@ -8646,7 +8673,7 @@ uint32_t prCssPresentationTracks(PrCssPresentation* presentation, PrLayoutTrack*
 }
 
 bool prCssPresentationIsAnimating(const PrCssPresentation* presentation) {
-    return cssAnimateIsAnimating(presentation->document) || prLayoutSmoothScrollsRunning(presentation->smoothScrolls);
+    return cssAnimateIsAnimating(presentation->document) || prLayoutScrollerRunning(presentation->scroller);
 }
 
 PrCssPresentationStats prCssPresentationStats(const PrCssPresentation* presentation) {
@@ -8763,70 +8790,16 @@ void prCssPresentationSetScroll(PrCssPresentation* presentation, PrLayoutNode no
         return;
     }
     own(presentation);
-    prLayoutSmoothScrollsCancel(presentation->smoothScrolls, node);
+    prLayoutScrollerCancel(presentation->scroller, PrLayoutScrollLink{.node = node});
     scrollTree(presentation, node, offset, CssPresentationScrollBy_Host);
-}
-
-PrCssUserScroll prCssPresentationScrollFrom(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec delta,
-        PrCssUserScrollFlags flags) {
-    bool chains = (flags & PrCssUserScrollFlag_Chains) != 0;
-    own(presentation);
-    PrLayoutTree* tree = presentation->tree;
-    PrLayoutNode container = kPrLayoutNodeNone;
-    PrLayoutScrollInfo info{};
-    if (node != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, node)) {
-        bool scrolls = prLayoutNodeScrollInfo(tree, node, &info) && info.scrollContainer;
-        container = scrolls ? node : prLayoutNodeScrollContainer(tree, node);
-    }
-    auto clamp = [](PrLayoutUnit unit, PrLayoutUnit least, PrLayoutUnit greatest) {
-        return unit < least ? least : unit > greatest ? greatest : unit;
-    };
-    const CssMediaEnvironment* media = presentation->document->media;
-    bool smooth = (flags & PrCssUserScrollFlag_Smooth) != 0 && (media == nullptr ||
-        cssMediaEnvironmentKeyword(media, PrCssDescriptor_MediaPrefersReducedMotion) != PrCssKeyword_Reduce);
-    PrCssUserScroll out{.rest = delta};
-    for (;;) {
-        if (prLayoutNodeScrollInfo(tree, container, &info) && info.scrollContainer) {
-            // A smooth scroll goes on from the target of the one that runs, so that scrolls in quick succession add up.
-            PrLayoutVec from = info.offset;
-            if (smooth)
-                prLayoutSmoothScrollsTarget(presentation->smoothScrolls, container, &from);
-            PrLayoutVec to = from;
-            if ((info.userAxes & PrLayoutScrollFlag_X) != 0)
-                to.x = clamp(from.x + out.rest.x, info.range.left, info.range.right);
-            if ((info.userAxes & PrLayoutScrollFlag_Y) != 0)
-                to.y = clamp(from.y + out.rest.y, info.range.top, info.range.bottom);
-            if (to != from) {
-                if (smooth) {
-                    double now = cssAnimations(presentation->document).time / 1000;
-                    prLayoutSmoothScrollsStart(presentation->smoothScrolls, container, info.offset, to, now);
-                } else {
-                    prLayoutSmoothScrollsCancel(presentation->smoothScrolls, container);
-                    scrollTree(presentation, container, to, CssPresentationScrollBy_Document);
-                }
-                out.rest -= to - from;
-                if (!out.moved) {
-                    out.moved = true;
-                    out.mover = container;
-                }
-            }
-            if (!chains)
-                return out;
-            if ((info.chainAxes & PrLayoutScrollFlag_X) == 0)
-                out.rest.x = PrLayoutUnit{};
-            if ((info.chainAxes & PrLayoutScrollFlag_Y) == 0)
-                out.rest.y = PrLayoutUnit{};
-        }
-        if (container == kPrLayoutNodeNone || out.rest == PrLayoutVec{} || !chains)
-            return out;
-        container = prLayoutNodeScrollContainer(tree, container);
-    }
 }
 
 void prCssPresentationScrollTarget(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec* out) {
     own(presentation);
-    if (prLayoutSmoothScrollsTarget(presentation->smoothScrolls, node, out))
+    if (prLayoutScrollerScrolls(presentation->scroller, PrLayoutScrollLink{.node = node})) {
+        prLayoutScrollerTarget(presentation->scroller, PrLayoutScrollLink{.node = node}, out);
         return;
+    }
     PrLayoutScrollInfo info{};
     *out = prLayoutNodeScrollInfo(presentation->tree, node, &info) ? info.offset : PrLayoutVec{};
 }

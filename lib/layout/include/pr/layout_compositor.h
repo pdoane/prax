@@ -118,14 +118,18 @@ PrLayoutVec prLayoutCompositorScroll(PrLayoutCompositor* compositor, uint64_t em
 // (css-overscroll-1/#scroll-chaining), from an embedded scene's containers to those around its slot. Scrolls form
 // sequences as wheels do (kPrLayoutWheelSequenceGap), timed by `time`, the scroll's time in milliseconds on the clock
 // of the user's input: the first container that a sequence moves takes the rest of the sequence alone, and stops at its
-// end, so that a gesture scrolls one container. Returns true if any container moved. Callable from any thread.
+// end, so that a gesture scrolls one container (pr/layout_scroller.h). A `smooth` scroll, as a wheel's notch makes,
+// moves each container smoothly from where it is heading, on the compositor's clock, which is then the clock of the
+// user's input. Returns true if any container moved or started to move. Callable from any thread.
 bool prLayoutCompositorScrollAt(PrLayoutCompositor* compositor, uint64_t embed, PrLayoutVec point, PrLayoutVec delta,
-    PrLayoutWheelPhase phase, double time);
+    PrLayoutWheelPhase phase, bool smooth, double time);
 
 // Returns true if a user's wheel at `point`, in the units of the scene committed for `embed` (zero for the presented
 // scene), waits for the client, which may cancel it, before anything scrolls. The first wheel of a sequence waits if
 // the point is in the wheel region of that scene or of a scene embedded in a slot there (PrLayoutWheelEvents_Blocking).
-// The rest of the sequence waits as the first did, until the client releases it. `time` is the wheel's time in
+// The rest of the sequence waits as the first did, until the client releases it. A sequence that starts where a
+// positioned box painted over a scroll container of another container may take the wheel waits throughout, and the
+// client scrolls it, since only the client's hit test knows which box is there. `time` is the wheel's time in
 // milliseconds on the clock of the user's input, which times the sequence. A wheel that does not wait is the host's to
 // scroll (prLayoutCompositorScrollAt). Callable from any thread.
 bool prLayoutCompositorWheelBlocks(PrLayoutCompositor* compositor, uint64_t embed, PrLayoutVec point,

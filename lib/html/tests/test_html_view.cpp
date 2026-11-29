@@ -559,7 +559,7 @@ void frameOf(Viewed& page) {
 // A user's wheel down by `pixels` at `point`, which the compositor scrolls, shown in a frame.
 void wheelDown(Viewed& page, PrVec2 point, float pixels) {
     prLayoutCompositorScrollAt(page.compositor, 0, prLayoutVecFromPx(point), prLayoutVecFromPx(PrVec2{0, pixels}),
-        PrLayoutWheelPhase_Unknown, page.now);
+        PrLayoutWheelPhase_Unknown, false, page.now);
     frameOf(page);
 }
 
@@ -1481,6 +1481,31 @@ TEST_CASE("keys scroll from where the user last pressed, and stop where overscro
     clickAt(page, PrVec2{10, 300});
     send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
     CHECK(prHtmlWindowScrollY(window) == 40.0);
+}
+
+TEST_CASE("a key passes over the axis that a container's user cannot scroll, whatever its overscroll behavior there") {
+    // Each scroller scrolls along one axis, and its overscroll behavior contains the other, which it ignores
+    // (css-overscroll-1/#overscroll-behavior-properties).
+    Viewed page("<style>#p { width: 200px; height: 200px; overflow: scroll }"
+        "#p > div { width: 400px; height: 400px; display: flex } .s { width: 100px; height: 100px; flex-shrink: 0 }"
+        ".c { width: 200px; height: 200px } #x { overflow-x: scroll; overflow-y: clip; overscroll-behavior-y: contain }"
+        "#y { overflow-x: clip; overflow-y: scroll; overscroll-behavior-x: contain }</style>"
+        "<div id=p><div><div id=x class=s><div class=c></div></div><div id=y class=s><div class=c></div></div></div></div>");
+    prHtmlViewUpdate(page.view);
+    page.settle();
+    auto run = [&](double milliseconds) {
+        for (double until = page.now + milliseconds; page.now < until && page.runNextTask();) {
+        }
+    };
+    // Each press comes at the scroller's center, and the second while the first key's smooth scroll runs.
+    clickAt(page, PrVec2{58, 58});
+    send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
+    run(50);
+    CHECK(prCssElementScrollTop(page.byId("p")) > 0);
+    clickAt(page, PrVec2{158, 58 - float(prCssElementScrollTop(page.byId("p")))});
+    send(page.view, press(PrAppKey_Right, PrAppKeyCode_ArrowRight, ""));
+    run(1000);
+    CHECK(prCssElementScrollLeft(page.byId("p")) > 0);
 }
 
 TEST_CASE("the wheel fires at the element under the pointer and scrolls from its box unless a listener cancels it") {
@@ -3373,7 +3398,7 @@ TEST_CASE("a page that the wheel scrolled keeps the reader's place as its window
     frame(PrVec2{800, 600});
     // The wheel scrolls to the middle of the page through the compositor.
     prLayoutCompositorScrollAt(page.compositor, 0, prLayoutVecFromPx(PrVec2{400, 300}), prLayoutVecFromPx(PrVec2{0, 2000}),
-        PrLayoutWheelPhase_Unknown, page.now);
+        PrLayoutWheelPhase_Unknown, false, page.now);
     frame(PrVec2{800, 600});
     REQUIRE(prHtmlWindowScrollY(window) == 2000.0);
     PrDomElement* anchor = prCssDocumentElementFromPoint(page.document(), 60, 1);
@@ -3521,14 +3546,19 @@ TEST_CASE("keys and a wheel's notches scroll smoothly, and scrolls in quick succ
     send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
     run(1000);
     CHECK(prCssElementScrollTop(page.byId("s")) == 80);
-    // A wheel's notch is a line of 40 px, which it moves smoothly too. A trackpad's pixels move at once.
-    PrAppEvent event = wheelAt(PrVec2{10, 10}, 1, 5);
+    // A wheel's notch is a line of 40 px, which the compositor moves smoothly, on its clock, which is the input's: its
+    // frames step it, and the document takes its offsets. A trackpad's pixels move at once.
+    prHtmlViewFlush(page.view);
+    PrAppEvent event = wheelAt(PrVec2{10, 10}, 1, page.now / 1000);
     event.scroll.unit = PrAppScrollUnit_Line;
     prHtmlViewEvent(page.view, &event);
     CHECK(prCssElementScrollTop(page.byId("s")) == 80);
-    run(1000);
+    for (double until = page.now + 1000; page.now < until; page.now += 16) {
+        prLayoutCompositorFrame(page.compositor);
+        prHtmlViewUpdate(page.view);
+    }
     CHECK(prCssElementScrollTop(page.byId("s")) == 120);
-    event = wheelAt(PrVec2{10, 10}, 30, 10);
+    event = wheelAt(PrVec2{10, 10}, 30, page.now / 1000 + 1);
     prHtmlViewEvent(page.view, &event);
     CHECK(prCssElementScrollTop(page.byId("s")) == 150);
 }
