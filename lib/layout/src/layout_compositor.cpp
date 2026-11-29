@@ -73,12 +73,16 @@ struct LayoutCompositor {
     PrTimePerf lastMoved;           // when a frame last showed the viewport moved, or zero ticks before any did
     bool unshown;                   // something was committed, removed or scrolled since the last frame
 
-    // The current wheel sequence, once a wheel has come: when and where its last wheel came, on the clock of the
-    // description, and whether the sequence's wheels wait for the client.
-    bool wheeled;
-    double lastWheel;
-    PrLayoutVec wheelAt;
+    // The current wheel sequence, on the clock of the description, and whether its wheels wait for the client.
+    PrLayoutWheelSequence wheels;
     bool wheelWaits;
+
+    // The scroll sequence of prLayoutCompositorScrollAt, and the scroll container that its first moving scroll latched,
+    // by its embed and node, which takes the rest of the sequence alone.
+    PrLayoutWheelSequence scrollSequence;
+    bool latched;
+    uint64_t latchEmbed;
+    PrLayoutNode latchNode;
 
     bool moving;                    // a track of the last frame's scenes changes as the clock advances
     bool ending;
@@ -166,7 +170,7 @@ PrLayoutVec scrollBy(LayoutCompositor* c, uint64_t embed, const LayoutScene* sce
 // Scrolls by `delta` at `point` in the scene of `content`, as a user's scroll does. The content embedded at the point
 // scrolls first. Returns the part of `delta` that none of the containers took. The mutex is held.
 PrLayoutVec scrollAt(LayoutCompositor* c, const CompositorContent& content, PrLayoutVec point, PrLayoutVec delta,
-        uint32_t depth) {
+        uint32_t depth, bool* PR_NULLABLE latch) {
     const LayoutScene* scene = content.scene;
     RawArray<PrLayoutSceneScroll> scrolls;
     addScrolls(c, content.embed, scrolls);
@@ -181,12 +185,19 @@ PrLayoutVec scrollAt(LayoutCompositor* c, const CompositorContent& content, PrLa
         const CompositorContent* inner = contentOf(c, embed);
         PrDAffine2 inverse{};
         if (inner != nullptr && embed != content.embed && prDAffine2Invert(prDAffine2FromAffine2(inner->transform), &inverse))
-            rest = scrollAt(c, *inner, layoutVecMapped(inverse, hit.point), rest, depth + 1);
+            rest = scrollAt(c, *inner, layoutVecMapped(inverse, hit.point), rest, depth + 1, latch);
     }
     for (uint32_t scroll = hit.scroll; scroll != kPaintScrollNone && rest != kLayoutVecZero;
             scroll = layoutSceneScrollNext(scene, scroll)) {
         const LayoutSceneContainer& s = scene->scrolls.data[scroll];
-        rest -= scrollBy(c, content.embed, scene, scroll, rest, s.userAxes);
+        PrLayoutVec moved = scrollBy(c, content.embed, scene, scroll, rest, s.userAxes);
+        rest -= moved;
+        if (latch != nullptr && !*latch && moved != kLayoutVecZero) {
+            *latch = true;
+            c->latched = true;
+            c->latchEmbed = content.embed;
+            c->latchNode = s.node;
+        }
         // A container whose overscroll behavior contains the scroll keeps the rest from the containers around it.
         if ((s.chainAxes & PrLayoutScrollFlag_X) == 0)
             rest.x = kLayoutUnitZero;
@@ -194,6 +205,17 @@ PrLayoutVec scrollAt(LayoutCompositor* c, const CompositorContent& content, PrLa
             rest.y = kLayoutUnitZero;
     }
     return rest;
+}
+
+// Returns the scroll container of `scene` whose box is `node`, the viewport's for kPrLayoutNodeNone, or
+// kPaintScrollNone if it has none.
+uint32_t containerOfNode(const LayoutScene* scene, PrLayoutNode node) {
+    for (uint32_t i = 0; i < scene->scrolls.count; ++i) {
+        const LayoutSceneContainer& s = scene->scrolls.data[i];
+        if (s.node == node && s.kind == LayoutContainerKind_Scroll)
+            return i;
+    }
+    return kPaintScrollNone;
 }
 
 // Returns true if `point` in the scene of `content` is in its wheel region, or in the region of the content embedded at
@@ -522,10 +544,32 @@ PrLayoutVec prLayoutCompositorScroll(PrLayoutCompositor* compositor, uint64_t em
     return moved;
 }
 
-bool prLayoutCompositorScrollAt(PrLayoutCompositor* compositor, PrLayoutVec point, PrLayoutVec delta) {
+bool prLayoutCompositorScrollAt(PrLayoutCompositor* compositor, PrLayoutVec point, PrLayoutVec delta, PrLayoutWheelPhase phase) {
+    double now = compositor->desc.now(compositor->desc.context);
     prMutexLock(&compositor->mutex);
-    const CompositorContent* root = contentOf(compositor, 0);
-    bool any = root != nullptr && scrollAt(compositor, *root, point, delta, 0) != delta;
+    // A scroll that continues the sequence goes to the container that the sequence latched, and no further: a gesture
+    // that brings a container to its end stops there, and the next gesture chains past it.
+    if (!prLayoutWheelSequenceNext(&compositor->scrollSequence, point, now, phase))
+        compositor->latched = false;
+    bool any = false;
+    if (compositor->latched) {
+        uint64_t embed = compositor->latchEmbed;
+        const CompositorContent* content = contentOf(compositor, embed);
+        const LayoutScene* scene = content != nullptr ? content->scene : nullptr;
+        uint32_t scroll = scene != nullptr ? containerOfNode(scene, compositor->latchNode) : kPaintScrollNone;
+        if (scroll != kPaintScrollNone) {
+            PrLayoutScrollFlags axes = scene->scrolls.data[scroll].userAxes;
+            any = scrollBy(compositor, embed, scene, scroll, delta, axes) != kLayoutVecZero;
+        }
+    } else {
+        const CompositorContent* root = contentOf(compositor, 0);
+        bool latch = false;
+        any = root != nullptr && scrollAt(compositor, *root, point, delta, 0, &latch) != delta;
+    }
+    if (any) {
+        prLayoutWheelSequenceMoved(&compositor->scrollSequence);
+        prLayoutWheelSequenceMoved(&compositor->wheels);
+    }
     compositor->stats.scrolls += any ? 1 : 0;
     bool wanted = markUnshown(compositor, any);
     prMutexUnlock(&compositor->mutex);
@@ -533,16 +577,13 @@ bool prLayoutCompositorScrollAt(PrLayoutCompositor* compositor, PrLayoutVec poin
     return any;
 }
 
-bool prLayoutCompositorWheelBlocks(PrLayoutCompositor* compositor, PrLayoutVec point) {
+bool prLayoutCompositorWheelBlocks(PrLayoutCompositor* compositor, PrLayoutVec point, PrLayoutWheelPhase phase) {
     double now = compositor->desc.now(compositor->desc.context);
     prMutexLock(&compositor->mutex);
-    if (!compositor->wheeled || now - compositor->lastWheel > kPrLayoutWheelSequenceGap || point != compositor->wheelAt) {
+    if (!prLayoutWheelSequenceNext(&compositor->wheels, point, now, phase)) {
         const CompositorContent* root = contentOf(compositor, 0);
         compositor->wheelWaits = root != nullptr && regionHolds(compositor, *root, point, 0);
     }
-    compositor->wheeled = true;
-    compositor->lastWheel = now;
-    compositor->wheelAt = point;
     bool waits = compositor->wheelWaits;
     prMutexUnlock(&compositor->mutex);
     return waits;

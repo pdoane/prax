@@ -82,8 +82,25 @@ struct LayoutSceneSlot {
     uint32_t segmentsBefore;
     uint32_t order;                 // its order among the layers and slots that its layer's recording names
     PrLayoutRect box;
-    bool caret;
+    LayoutSlotKind kind;
     PrColor16 color;                // the bar of a caret
+    uint32_t scrollbars;            // scrollbars: their entry in the scene's scrollbars
+    bool clipped;                   // scrollbars: the box has a clip rectangle (clip), `clip`
+    PrLayoutRect clip;
+};
+
+// A scroll container's scrollbars, as a scene draws them (LayoutSlotKind_Scrollbars). `container` is the scene's
+// container whose scroll offset places their thumbs. They take `room` at the sides `gutters` of the box's inner border
+// edge, and show along the axes `shown`. Its vertical scrollbar stands at the left if `left` is set, and at the right
+// otherwise. `colors` are their parts' colors, by PrLayoutScrollbarColor.
+struct LayoutSceneScrollbars {
+    PrLayoutNode node;              // the container's node, or kPrLayoutNodeNone for the viewport's
+    uint32_t container;
+    PrLayoutUnit room;
+    LayoutSideFlags gutters;
+    PrLayoutScrollFlags shown;
+    bool left;
+    PrColor16 colors[PrLayoutScrollbarColor_Count];
 };
 
 // A part of a scene's wheel region (LayoutPaintRegion): a rectangle in its layer's space, and the container that holds
@@ -102,6 +119,7 @@ struct LayoutSceneContainer {
     uint32_t parent;                // the container it is in, in its layer or around it, or kPaintScrollNone
     SceneLayerIndex layer;          // the layer whose recording holds it, or kPaintScrollNone for the viewport
     uint32_t segment;               // the first of its layer's segments that holds its content
+    uint32_t order;                 // its order among the layers and slots that its layer's recording names
     PrLayoutRect clip;
     PrLayoutRect range;
     PrLayoutVec portExtent;
@@ -109,11 +127,14 @@ struct LayoutSceneContainer {
     PrLayoutScrollFlags userAxes;
     PrLayoutScrollFlags chainAxes;
     LayoutContainerKind kind;       // no query names a box that only clips, or a sticky box
+    bool hit;                       // a scroll container whose box takes the pointer (LayoutPaintScroll::hit)
     uint32_t sticky;                // its entry in the scene's stickies, or kPaintScrollNone if it never moves
 
     // If `curved`, the corners of the clip, by PrRectCorner, whose curves it clips to. Otherwise its corners are
-    // square.
+    // square. `box` is the entry of a scroll container's border box in the scene's boxes, or kPaintScrollNone for a box
+    // that is its clip, with square corners (LayoutPaintScroll).
     bool curved;
+    uint32_t box;
     PrCorner corners[PrRectCorner_Count];
 };
 
@@ -139,10 +160,16 @@ struct LayoutScene {
     RawArray<LayoutSceneTransform> transforms;
     RawArray<LayoutResolvedEffects> effects; // the resolved clip paths, masks, filters and blending of layers
     RawArray<LayoutSceneContainer> scrolls;
+    RawArray<LayoutPaintBox> boxes;           // its containers' boxes that are not their clips
     RawArray<LayoutSticky> stickies;          // what decides the offsets of the sticky boxes
     RawArray<LayoutSceneSegment> segments;
     RawArray<PrLayoutRect> fixedClips;       // the clips of the segments fixed to the viewport (LayoutPaintFixed)
     RawArray<LayoutSceneSlot> slots;         // each layer's run in painting order
+    RawArray<LayoutSceneScrollbars> scrollbars;
+
+    // The viewport's scrollbars, in the viewport's space, as its entry in `scrollbars`, or kPaintScrollNone if it shows
+    // none that take room.
+    uint32_t viewportScrollbars;
     RawArray<LayoutSceneRegion> regions;     // each layer's run
 
     // Whether a wheel anywhere over the viewport waits, as the tree's value was set (prLayoutTreeViewportWheelEvents).
@@ -166,6 +193,10 @@ struct LayoutScene {
     uint32_t canvasLayersHash;
     PrLayoutRect canvasBorder;
     PrLayoutVec canvasViewport;
+
+    // True if the viewport keeps room for its scrollbars, which its scrollport leaves out. The canvas reaches under
+    // them.
+    bool viewportGutters;
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -202,11 +233,12 @@ uint32_t layoutSceneNodeScroll(const LayoutScene* scene, PrLayoutNode node);
 void layoutSceneScrollOffsets(const LayoutScene* scene, const PrLayoutSceneScroll* PR_NULLABLE scrolls, uint32_t count,
     float pixelRatio, RawArray<PrLayoutVec>& out);
 
-// What a user's scroll at a point of a scene meets first: the innermost scroll container of the topmost layer,
-// container or slot at the point. If the scroll meets a slot, it also holds the slot and the point in the space of the
-// slot's content box. Scroll that the slot's content cannot take goes to the container, and scroll that the container
-// cannot take goes along the container's chain (layoutSceneScrollNext). `blocks` is true if the point is in the scene's
-// wheel region, whatever is topmost there, or if the wheel waits over the whole viewport.
+// What a user's scroll at a point of a scene meets first: the container of the topmost segment, within the bounds of
+// what it draws, scrollport or slot at the point (ScrollFinder). If the scroll meets a slot, it also holds the slot and
+// the point in the space of the slot's content box. Scroll that the slot's content cannot take goes to the container,
+// and scroll that the container cannot take goes along the container's chain (layoutSceneScrollNext). `blocks` is true
+// if the point is in the scene's wheel region, whatever is topmost there, or if the wheel waits over the whole
+// viewport.
 struct LayoutScrollHit {
     uint32_t scroll;                // kPaintScrollNone if the point is outside the scene
     uint32_t slot;                  // kPaintScrollNone if it meets no slot
@@ -219,7 +251,9 @@ struct LayoutScrollHit {
 LayoutScrollHit layoutSceneScrollAt(const LayoutScene* scene, PrLayoutVec point,
     const PrLayoutSceneEffect* PR_NULLABLE effects, uint32_t count, const PrLayoutVec* offsets);
 
-// Returns the scroll container around `scroll` in the scene, across its layers, or kPaintScrollNone past the viewport.
+// Returns the scroll container that a user's scroll goes to from `scroll` once `scroll` takes what it can: the one
+// around it in the scene, across its layers, or the viewport for a container that none holds, such as a fixed box's.
+// Returns kPaintScrollNone past the viewport.
 uint32_t layoutSceneScrollNext(const LayoutScene* scene, uint32_t scroll);
 
 } // namespace pr_impl

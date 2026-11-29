@@ -785,7 +785,7 @@ void buildLeaf(DockBuild& b, PrLayoutNode parent, PrKitDockNode leaf) {
     // the panel moves between leaves.
     uint64_t contentKey = panel != 0 ? keyOf(b, DockKey_Content, panel) : 0;
     PrLayoutNode content = kitBoxNodeKeyed(*kit, column, contentKey, false, box.overflow,
-        kitStyle(*kit, KitContainerBox{.style = box}, kitContainerFlex(box)));
+        kitStyle(*kit, KitScrollbars{}, KitContainerBox{.style = box}, kitContainerFlex(box)));
     if (panel != 0) {
         b.dock->panes.push(PrKitDockPane{.panel = panel, .leaf = leaf, .content = content});
     } else {

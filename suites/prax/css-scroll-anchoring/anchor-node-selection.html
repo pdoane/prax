@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Which node is the anchor</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=support/anchor.css>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Scroll Anchoring 1 · 2.1 Anchor Node Selection</div>
+  <h1>Which node is the anchor</h1>
+  <p class=pr-lede><q>Each scrolling box aims to select an anchor node that is deep in the DOM and either should be
+  prioritized as an important DOM node or is close to the block start edge of its optimal viewing region.</q> <span
+  class=pr-cite><a href="https://drafts.csswg.org/css-scroll-anchoring-1/#anchor-node-selection">CSS Scroll Anchoring
+  1 §2.1</a></span></p>
+</header>
+
+<section>
+  <h2>Not scrolled: no anchor</h2>
+  <p><q>If S is not scrolled away from the origin of its scrolling area in its block flow direction, then do not
+  select an anchor node for S.</q></p>
+  <figure>
+    <div class="pr-stage stage"><div class=list id=top></div></div>
+    <figcaption>The box is at its top when a 30px pink block is added above row 1: the rows move down, and the pink
+    shows.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>The first visible node, as deep as it goes</h2>
+  <p><q>If N is fully visible in S, select N as the anchor node.</q> A partially visible node is examined through its
+  children first, and selected only if none of them is. The box is scrolled 70px, so row 4 shows only its lower half,
+  and then row 4 grows 30px taller.</p>
+  <figure>
+    <div class="pr-stage stage"><div class=list id=partial data-scroll=70></div></div>
+    <figcaption>Row 4, partially visible and with no children to examine, is the anchor, and its top does not move:
+    row 5 moves down 30px.</figcaption>
+  </figure>
+</section>
+
+<script src=support/anchor.js></script>
+<script>
+  changes.top = list => list.prepend(added());
+  changes.partial = list => { list.children[3].style.height = "50px"; };
+</script>
+</body>
+</html>

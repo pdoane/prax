@@ -7,6 +7,7 @@
 #include "pr/geom.h"
 #include "pr/layout_animation.h"
 #include "pr/layout_query.h"
+#include "pr/layout_scrollbars.h"
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
 #include "pr/vec.h"
@@ -84,6 +85,12 @@ typedef struct PrLayoutScenePlayOptions {
     PrLayoutEmbedFn PR_NULLABLE embed;
     void* PR_NULLABLE embedContext;
 
+    // How the scroll containers' scrollbars show: the states of those that the player is given, and the opacity of the
+    // rest, which is 1 by default (PrLayoutScrollbarActivity).
+    const PrLayoutScrollbarState* PR_NULLABLE scrollbars;
+    uint32_t scrollbarCount;
+    float scrollbarOpacity;
+
     // True if the application filled what lies beneath the scene with the scene's canvas color
     // (prLayoutSceneCanvasColor), as its render pass's clear does, so that the player records no fill for the canvas.
     // The root's background images play over the canvas either way.
@@ -129,6 +136,14 @@ bool prLayoutSceneHasLayer(const PrLayoutScene* scene, PrLayoutNode node);
 
 // Returns true if the scene has scroll container `node`, or the viewport for kPrLayoutNodeNone.
 bool prLayoutSceneHasScroll(const PrLayoutScene* scene, PrLayoutNode node);
+
+// Returns the scroll container that a user's scroll at `point`, in the scene's space, starts in, with its scroll
+// containers at `scrolls` (prLayoutSceneScrolls), or kPrLayoutNodeNone for the viewport. It is the container of what is
+// topmost at the point: the scrollport of a scroll container whose box takes the pointer, or what a container paints,
+// within the bounds of each run of it, so that a point where a box paints nothing finds what lies beneath. Over a slot
+// of embedded content, it is the container around the slot.
+PrLayoutNode prLayoutSceneScrollerAt(const PrLayoutScene* scene, PrLayoutVec point,
+    const PrLayoutSceneScroll* PR_NULLABLE scrolls, uint32_t count);
 
 // Writes to `out` up to `capacity` of the moves that scroll anchoring made to the tree's offsets since the scene before
 // this one, one for each container, and returns the total count. The scene's boxes are where those moves place them, so

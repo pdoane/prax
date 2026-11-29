@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>scrollbar-color: a thumb and a track</title>
+<link rel=stylesheet href=../shared/page.css>
+<style>
+  .sc { width: 180px; height: 80px; margin: 10px; overflow: scroll; background: #f4f5f7; }
+  .sc > div { width: 300px; height: 200px; background: linear-gradient(135deg, #b9cde6, #e8d3b0); }
+  .stage { height: 100px; }
+  .stripes { background: repeating-linear-gradient(45deg, #b9cde6 0 10px, #f4f5f7 10px 20px); }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Scrollbars Styling 1 · 2 Scrollbar Colors: the scrollbar-color property</div>
+  <h1>scrollbar-color: a thumb and a track</h1>
+  <p class=pr-lede><code>scrollbar-color: auto | &lt;color&gt;{2}</code> <q>This property allows the author to set
+  colors of an element's scrollbars.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-scrollbars-1/#scrollbar-color">CSS Scrollbars Styling 1 §2</a></span></p>
+</header>
+
+<section>
+  <h2>Two colors: the thumb, then the track</h2>
+  <p><q>The user agent should use the specified colors to adjust the rendering of the element's scollbars, if any,
+  applying the first color to the thumb of the scrollbar, and the second color to the track of the scrollbar.</q>
+  <q>The track refers to the background of the scrollbar, which is generally fixed regardless of the scrolling
+  position. The thumb refers to the moving part of the scrollbar.</q></p>
+  <figure>
+    <div class="pr-stage stage"><div class=sc style="scrollbar-color: #c03 #fde"><div></div></div></div>
+    <figcaption><code>#c03 #fde</code>: a crimson thumb over a pale pink track, in each bar.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage stage"><div class=sc id=moved style="scrollbar-color: #c03 #fde"><div></div></div></div>
+    <figcaption>The same, scrolled to the bottom right: the thumbs move to the far ends of the tracks, and the tracks
+    stay.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage stage"><div class=sc style="color: #2a7a2a; scrollbar-color: currentcolor #eee"><div></div></div></div>
+    <figcaption><code>currentcolor #eee</code>, with <code>color: #2a7a2a</code>: a green thumb, since the property
+    computes <q>two computed colors</q>.</figcaption>
+  </figure>
+</section>
+
+<script>
+  const moved = document.getElementById("moved");
+  moved.scrollTo(1000, 1000);
+</script>
+</body>
+</html>

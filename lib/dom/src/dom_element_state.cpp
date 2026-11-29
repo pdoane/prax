@@ -179,24 +179,6 @@ bool takesReadOnly(PrDomInputType type) {
     }
 }
 
-// html/#editing-host: returns true if the element is editable. The element itself, or its nearest ancestor with a
-// contenteditable state other than Inherit, decides.
-bool isEditable(const PrDomElement* element) {
-    for (const PrDomElement* at = element; at != nullptr; at = domNodeParentElement(at)) {
-        if (at->space != PrDomNamespace_Html)
-            continue;
-        switch (domContentEditable(domAttributeValue(at, "contenteditable"))) {
-            case DomContentEditable_Inherit:
-                break;
-            case DomContentEditable_False:
-                return false;
-            default:
-                return true;
-        }
-    }
-    return false;
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // User interaction
 
@@ -233,6 +215,22 @@ bool namesLink(const PrDomElement* element) {
 }
 
 } // namespace
+
+bool domElementIsEditable(const PrDomElement* element) {
+    for (const PrDomElement* at = element; at != nullptr; at = domNodeParentElement(at)) {
+        if (at->space != PrDomNamespace_Html)
+            continue;
+        switch (domContentEditable(domAttributeValue(at, "contenteditable"))) {
+            case DomContentEditable_Inherit:
+                break;
+            case DomContentEditable_False:
+                return false;
+            default:
+                return true;
+        }
+    }
+    return false;
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Language and direction
@@ -441,7 +439,7 @@ bool domElementReadWrite(const PrDomElement* element) {
     }
     if (domIsHtml(element, PrDomTag_Textarea))
         return !domHasAttribute(element, "readonly") && !formControlDisabled(element);
-    return isEditable(element);
+    return domElementIsEditable(element);
 }
 
 // Returns true if a placeholder attribute applies and the value is empty.

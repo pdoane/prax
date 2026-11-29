@@ -23,6 +23,7 @@ struct UiFixture {
     double time = 0;
     PrLayoutNode root = kPrLayoutNodeNone;
     PrUiViewport viewport = kPrUiViewportMain;     // the viewport that the queued input comes from
+    PrAppUserPreferences preferences{};            // scrollbars that take no room, unless a test sets otherwise
     Function<void()> build;
 
     // True for a test whose frames give a key twice on purpose. Otherwise a frame that gives a key twice fails the
@@ -58,6 +59,7 @@ struct UiFixture {
             .extent = PrVec2{800, 600},
             .maxRounds = rounds,
             .display = prAppDisplayDefault(),
+            .preferences = preferences,
         };
         return prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
             UiFixture* f = static_cast<UiFixture*>(context);
@@ -161,8 +163,14 @@ struct UiFixture {
     void text(const char* text) {
         push(PrAppEvent{.kind = PrAppEventKind_Text, .input = {.text = text}});
     }
-    void wheel(float x, float y, float dx, float dy) {
-        push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = PrVec2{x, y}, .delta = PrVec2{dx, dy}}});
+    // Queues a turn of a mouse wheel at the fixture's time, which reports no gesture, or a trackpad's scroll of
+    // `phase`.
+    void wheel(float x, float y, float dx, float dy, PrAppScrollPhase phase = PrAppScrollPhase_None) {
+        push(PrAppEvent{
+            .kind = PrAppEventKind_Scroll,
+            .time = time,
+            .scroll = {.position = PrVec2{x, y}, .delta = PrVec2{dx, dy}, .phase = phase},
+        });
     }
 };
 

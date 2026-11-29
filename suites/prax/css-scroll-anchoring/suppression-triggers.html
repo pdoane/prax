@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>What suppresses an adjustment</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=support/anchor.css>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Scroll Anchoring 1 · 2.2.2 Suppression Triggers</div>
+  <h1>What suppresses an adjustment</h1>
+  <p class=pr-lede><q>A suppression trigger is an operation that suppresses the scroll anchoring adjustment for an
+  anchor node movement, if it occurs within the suppression window for that movement.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-scroll-anchoring-1/#suppression-triggers">CSS Scroll Anchoring 1 §2.2.2</a></span></p>
+</header>
+
+<section>
+  <h2>A change on the path, or a box made absolute</h2>
+  <p>Each box shows rows 4 to 7, scrolled 60px. In the same task, a script adds a 30px pink block above row 1 and
+  makes a second change. <q>Any change to the computed value of any of the following properties, on any element in
+  the path from the anchor node to the scrollable element … 'padding' or its longhands</q> <q>Any change to the computed
+  value of the 'position' property on any element within the scrollable element (or document), such that the element
+  becomes or stops being absolutely positioned.</q></p>
+  <figure class=pr-erratum>
+    <div class="pr-stage stage"><div class=list id=padding data-scroll=60></div></div>
+    <figcaption>The box's <code>padding-right</code> becomes 1px: no adjustment, so the rows move 30px down and row
+    2's lower half shows at the top. <span class=pr-flag>Firefox</span> adjusts, and rows 4 to 7 still
+    show.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage stage"><div class=list id=absolute data-scroll=60></div></div>
+    <figcaption>Row 12, off the path, becomes <code>position: absolute</code>: no adjustment, as in the
+    first.</figcaption>
+  </figure>
+</section>
+
+<script src=support/anchor.js></script>
+<script>
+  changes.padding = list => { list.prepend(added()); list.style.paddingRight = "1px"; };
+  changes.absolute = list => {
+    list.prepend(added());
+    const last = list.lastElementChild;
+    last.style.position = "absolute";
+    last.style.visibility = "hidden";
+  };
+</script>
+</body>
+</html>

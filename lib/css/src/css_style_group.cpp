@@ -24,7 +24,7 @@ constexpr PrCssProperty kColorProperties[] = {
     PrCssProperty_Color, PrCssProperty_AccentColor, PrCssProperty_CaretColor, PrCssProperty_ColorScheme,
     PrCssProperty_DynamicRangeLimit, PrCssProperty_ImageRendering, PrCssProperty_ImageOrientation,
     PrCssProperty_Visibility, PrCssProperty_Interactivity, PrCssProperty_PointerEvents, PrCssProperty_Cursor,
-    PrCssProperty_TextUnderlinePosition, PrCssProperty_TextUnderlineOffset,
+    PrCssProperty_TextUnderlinePosition, PrCssProperty_TextUnderlineOffset, PrCssProperty_ScrollbarColor,
 };
 
 constexpr PrCssProperty kBoxProperties[] = {
@@ -37,11 +37,11 @@ constexpr PrCssProperty kBoxProperties[] = {
     PrCssProperty_BorderBottomWidth, PrCssProperty_BorderLeftWidth, PrCssProperty_PaddingTop,
     PrCssProperty_PaddingRight, PrCssProperty_PaddingBottom, PrCssProperty_PaddingLeft, PrCssProperty_OverflowX,
     PrCssProperty_OverflowY, PrCssProperty_TextOverflow, PrCssProperty_OverflowAnchor,
-    PrCssProperty_OverscrollBehaviorX, PrCssProperty_OverscrollBehaviorY, PrCssProperty_Contain,
-    PrCssProperty_ContentVisibility, PrCssProperty_ContainerType, PrCssProperty_BaselineSource,
-    PrCssProperty_AlignmentBaseline, PrCssProperty_BaselineShift, PrCssProperty_UnicodeBidi, PrCssProperty_TableLayout,
-    PrCssProperty_InputSecurity, PrCssProperty_ShapeOutside, PrCssProperty_ShapeMargin,
-    PrCssProperty_ShapeImageThreshold, PrCssProperty_WhiteSpaceTrim,
+    PrCssProperty_OverscrollBehaviorX, PrCssProperty_OverscrollBehaviorY, PrCssProperty_ScrollbarWidth,
+    PrCssProperty_ScrollbarGutter, PrCssProperty_Contain, PrCssProperty_ContentVisibility, PrCssProperty_ContainerType,
+    PrCssProperty_BaselineSource, PrCssProperty_AlignmentBaseline, PrCssProperty_BaselineShift,
+    PrCssProperty_UnicodeBidi, PrCssProperty_TableLayout, PrCssProperty_InputSecurity, PrCssProperty_ShapeOutside,
+    PrCssProperty_ShapeMargin, PrCssProperty_ShapeImageThreshold, PrCssProperty_WhiteSpaceTrim,
 };
 
 constexpr PrCssProperty kFlexProperties[] = {
@@ -171,12 +171,21 @@ constexpr PrCssProperty kFragmentationProperties[] = {
     PrCssProperty_PageBreakBefore, PrCssProperty_PageBreakAfter, PrCssProperty_PageBreakInside,
 };
 
+// The properties that a scroll reads and layout does not: a scroll container's padding and a box's margin for what a
+// scroll brings into view (css-scroll-snap-1/#scroll-padding, css-scroll-snap-1/#scroll-margin), and whether a scroll
+// is smooth (cssom-view-1/#concept-smooth-scroll). Few elements declare them, so most styles take the initial group.
+constexpr PrCssProperty kScrollProperties[] = {
+    PrCssProperty_ScrollPaddingTop, PrCssProperty_ScrollPaddingRight, PrCssProperty_ScrollPaddingBottom,
+    PrCssProperty_ScrollPaddingLeft, PrCssProperty_ScrollMarginTop, PrCssProperty_ScrollMarginRight,
+    PrCssProperty_ScrollMarginBottom, PrCssProperty_ScrollMarginLeft, PrCssProperty_ScrollBehavior,
+};
+
 } // namespace
 
 extern const CssStyleGroupProperties kCssStyleGroupProperties[CssStyleGroup_Count] = {
     {kFontProperties, 25},           // Font
-    {kColorProperties, 13},          // Color
-    {kBoxProperties, 50},            // Box
+    {kColorProperties, 14},          // Color
+    {kBoxProperties, 52},            // Box
     {kFlexProperties, 14},           // Flex
     {kDecorationProperties, 19},     // Decoration
     {kBackgroundProperties, 22},     // Background
@@ -191,6 +200,7 @@ extern const CssStyleGroupProperties kCssStyleGroupProperties[CssStyleGroup_Coun
     {kTypographyProperties, 20},     // Typography
     {kGridProperties, 10},           // Grid
     {kFragmentationProperties, 15},  // Fragmentation
+    {kScrollProperties, 9},          // Scroll
 };
 
 extern const CssStyleSlot kCssStyleSlots[PrCssProperty_Count] = {
@@ -209,7 +219,7 @@ extern const CssStyleSlot kCssStyleSlots[PrCssProperty_Count] = {
     {CssStyleGroup_Flex, 11},           // align-content
     {CssStyleGroup_Flex, 12},           // align-items
     {CssStyleGroup_Flex, 13},           // align-self
-    {CssStyleGroup_Box, 41},            // alignment-baseline
+    {CssStyleGroup_Box, 43},            // alignment-baseline
     {CssStyleGroup_Count, 0},           // all
     {CssStyleGroup_Count, 0},           // anchor-name
     {CssStyleGroup_Count, 0},           // anchor-scope
@@ -253,8 +263,8 @@ extern const CssStyleSlot kCssStyleSlots[PrCssProperty_Count] = {
     {CssStyleGroup_Count, 0},           // background-repeat-x
     {CssStyleGroup_Count, 0},           // background-repeat-y
     {CssStyleGroup_Background, 4},      // background-size
-    {CssStyleGroup_Box, 42},            // baseline-shift
-    {CssStyleGroup_Box, 40},            // baseline-source
+    {CssStyleGroup_Box, 44},            // baseline-shift
+    {CssStyleGroup_Box, 42},            // baseline-source
     {CssStyleGroup_Count, 0},           // block-ellipsis
     {CssStyleGroup_Count, 0},           // block-size
     {CssStyleGroup_Count, 0},           // block-step
@@ -398,7 +408,7 @@ extern const CssStyleSlot kCssStyleSlots[PrCssProperty_Count] = {
     {CssStyleGroup_Fragmentation, 5},   // column-width
     {CssStyleGroup_Count, 0},           // column-wrap
     {CssStyleGroup_Count, 0},           // columns
-    {CssStyleGroup_Box, 37},            // contain
+    {CssStyleGroup_Box, 39},            // contain
     {CssStyleGroup_Count, 0},           // contain-intrinsic-block-size
     {CssStyleGroup_Box, 18},            // contain-intrinsic-height
     {CssStyleGroup_Count, 0},           // contain-intrinsic-inline-size
@@ -406,9 +416,9 @@ extern const CssStyleSlot kCssStyleSlots[PrCssProperty_Count] = {
     {CssStyleGroup_Box, 17},            // contain-intrinsic-width
     {CssStyleGroup_Count, 0},           // container
     {CssStyleGroup_Count, 0},           // container-name
-    {CssStyleGroup_Box, 39},            // container-type
+    {CssStyleGroup_Box, 41},            // container-type
     {CssStyleGroup_Generated, 0},       // content
-    {CssStyleGroup_Box, 38},            // content-visibility
+    {CssStyleGroup_Box, 40},            // content-visibility
     {CssStyleGroup_Count, 0},           // continue
     {CssStyleGroup_Count, 0},           // copy-into
     {CssStyleGroup_Count, 0},           // corner
@@ -556,7 +566,7 @@ extern const CssStyleSlot kCssStyleSlots[PrCssProperty_Count] = {
     {CssStyleGroup_Count, 0},           // initial-letter-wrap
     {CssStyleGroup_Count, 0},           // inline-size
     {CssStyleGroup_Count, 0},           // inline-sizing
-    {CssStyleGroup_Box, 45},            // input-security
+    {CssStyleGroup_Box, 47},            // input-security
     {CssStyleGroup_Count, 0},           // inset
     {CssStyleGroup_Count, 0},           // inset-block
     {CssStyleGroup_Count, 0},           // inset-block-end
@@ -769,31 +779,31 @@ extern const CssStyleSlot kCssStyleSlots[PrCssProperty_Count] = {
     {CssStyleGroup_SvgGeometry, 6},     // ry
     {CssStyleGroup_Effect, 6},          // scale
     {CssStyleGroup_Count, 0},           // scroll-axis-lock
-    {CssStyleGroup_Count, 0},           // scroll-behavior
+    {CssStyleGroup_Scroll, 8},          // scroll-behavior
     {CssStyleGroup_Count, 0},           // scroll-initial-target
     {CssStyleGroup_Count, 0},           // scroll-margin
     {CssStyleGroup_Count, 0},           // scroll-margin-block
     {CssStyleGroup_Count, 0},           // scroll-margin-block-end
     {CssStyleGroup_Count, 0},           // scroll-margin-block-start
-    {CssStyleGroup_Count, 0},           // scroll-margin-bottom
+    {CssStyleGroup_Scroll, 6},          // scroll-margin-bottom
     {CssStyleGroup_Count, 0},           // scroll-margin-inline
     {CssStyleGroup_Count, 0},           // scroll-margin-inline-end
     {CssStyleGroup_Count, 0},           // scroll-margin-inline-start
-    {CssStyleGroup_Count, 0},           // scroll-margin-left
-    {CssStyleGroup_Count, 0},           // scroll-margin-right
-    {CssStyleGroup_Count, 0},           // scroll-margin-top
+    {CssStyleGroup_Scroll, 7},          // scroll-margin-left
+    {CssStyleGroup_Scroll, 5},          // scroll-margin-right
+    {CssStyleGroup_Scroll, 4},          // scroll-margin-top
     {CssStyleGroup_Count, 0},           // scroll-marker-group
     {CssStyleGroup_Count, 0},           // scroll-padding
     {CssStyleGroup_Count, 0},           // scroll-padding-block
     {CssStyleGroup_Count, 0},           // scroll-padding-block-end
     {CssStyleGroup_Count, 0},           // scroll-padding-block-start
-    {CssStyleGroup_Count, 0},           // scroll-padding-bottom
+    {CssStyleGroup_Scroll, 2},          // scroll-padding-bottom
     {CssStyleGroup_Count, 0},           // scroll-padding-inline
     {CssStyleGroup_Count, 0},           // scroll-padding-inline-end
     {CssStyleGroup_Count, 0},           // scroll-padding-inline-start
-    {CssStyleGroup_Count, 0},           // scroll-padding-left
-    {CssStyleGroup_Count, 0},           // scroll-padding-right
-    {CssStyleGroup_Count, 0},           // scroll-padding-top
+    {CssStyleGroup_Scroll, 3},          // scroll-padding-left
+    {CssStyleGroup_Scroll, 1},          // scroll-padding-right
+    {CssStyleGroup_Scroll, 0},          // scroll-padding-top
     {CssStyleGroup_Count, 0},           // scroll-snap-align
     {CssStyleGroup_Count, 0},           // scroll-snap-stop
     {CssStyleGroup_Count, 0},           // scroll-snap-type
@@ -801,13 +811,13 @@ extern const CssStyleSlot kCssStyleSlots[PrCssProperty_Count] = {
     {CssStyleGroup_Count, 0},           // scroll-timeline
     {CssStyleGroup_Count, 0},           // scroll-timeline-axis
     {CssStyleGroup_Count, 0},           // scroll-timeline-name
-    {CssStyleGroup_Count, 0},           // scrollbar-color
-    {CssStyleGroup_Count, 0},           // scrollbar-gutter
-    {CssStyleGroup_Count, 0},           // scrollbar-width
-    {CssStyleGroup_Box, 48},            // shape-image-threshold
+    {CssStyleGroup_Color, 13},          // scrollbar-color
+    {CssStyleGroup_Box, 38},            // scrollbar-gutter
+    {CssStyleGroup_Box, 37},            // scrollbar-width
+    {CssStyleGroup_Box, 50},            // shape-image-threshold
     {CssStyleGroup_Count, 0},           // shape-inside
-    {CssStyleGroup_Box, 47},            // shape-margin
-    {CssStyleGroup_Box, 46},            // shape-outside
+    {CssStyleGroup_Box, 49},            // shape-margin
+    {CssStyleGroup_Box, 48},            // shape-outside
     {CssStyleGroup_Count, 0},           // shape-padding
     {CssStyleGroup_Svg, 18},            // shape-rendering
     {CssStyleGroup_Count, 0},           // size
@@ -842,7 +852,7 @@ extern const CssStyleSlot kCssStyleSlots[PrCssProperty_Count] = {
     {CssStyleGroup_Count, 0},           // stroke-size
     {CssStyleGroup_Svg, 6},             // stroke-width
     {CssStyleGroup_Count, 0},           // tab-size
-    {CssStyleGroup_Box, 44},            // table-layout
+    {CssStyleGroup_Box, 46},            // table-layout
     {CssStyleGroup_Count, 0},           // text-align
     {CssStyleGroup_Font, 18},           // text-align-all
     {CssStyleGroup_Font, 19},           // text-align-last
@@ -909,7 +919,7 @@ extern const CssStyleSlot kCssStyleSlots[PrCssProperty_Count] = {
     {CssStyleGroup_Animation, 2},       // transition-timing-function
     {CssStyleGroup_Effect, 4},          // translate
     {CssStyleGroup_Count, 0},           // trigger-scope
-    {CssStyleGroup_Box, 43},            // unicode-bidi
+    {CssStyleGroup_Box, 45},            // unicode-bidi
     {CssStyleGroup_Generated, 6},       // user-select
     {CssStyleGroup_SvgGeometry, 9},     // vector-effect
     {CssStyleGroup_Count, 0},           // vertical-align
@@ -932,7 +942,7 @@ extern const CssStyleSlot kCssStyleSlots[PrCssProperty_Count] = {
     {CssStyleGroup_Count, 0},           // voice-volume
     {CssStyleGroup_Count, 0},           // white-space
     {CssStyleGroup_Font, 15},           // white-space-collapse
-    {CssStyleGroup_Box, 49},            // white-space-trim
+    {CssStyleGroup_Box, 51},            // white-space-trim
     {CssStyleGroup_Typography, 19},     // widows
     {CssStyleGroup_Box, 9},             // width
     {CssStyleGroup_Effect, 2},          // will-change

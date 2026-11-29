@@ -23,7 +23,11 @@ namespace pr_impl {
 // The block axis of a box's border box, as its own style and its container give it before its content is laid out.
 struct LayoutBlockAxis {
     PrLayoutUnit size;              // negative if the content decides it
-    PrLayoutUnit edges;             // the block-axis padding and borders
+    PrLayoutUnit edges;             // the block-axis padding and borders, and the room for scrollbars
+
+    // The room for a scroll container's scrollbars in `edges`, which a size or limit that its style gives holds in its
+    // content box instead (shellOf).
+    PrLayoutUnit gutters;
     PrLayoutUnit stretch;           // the stretch-fit size, or negative if indefinite
     bool growsToContent;            // true if the size comes from an aspect ratio, and the content may exceed it
 };

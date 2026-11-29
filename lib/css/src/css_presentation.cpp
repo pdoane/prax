@@ -20,6 +20,7 @@
 #include "pr/hash_index.h"
 #include "pr/layout_query.h"
 #include "pr/layout_scene.h"
+#include "pr/layout_smooth_scroll.h"
 #include "pr/locale_common.h"
 #include "pr/mem.h"
 #include "pr/sort.h"
@@ -707,8 +708,9 @@ PrLayoutOverflow overflowOf(CssValueRun run) {
         case PrCssKeyword_Clip:
             return PrLayoutOverflow_Clip;
         case PrCssKeyword_Scroll:
-        case PrCssKeyword_Auto:
             return PrLayoutOverflow_Scroll;
+        case PrCssKeyword_Auto:
+            return PrLayoutOverflow_Auto;
         default:
             return PrLayoutOverflow_Visible;
     }
@@ -2722,6 +2724,22 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
     box.textOverflow = textOverflowOf(cssComputedValue(style, PrCssProperty_TextOverflow));
     box.overscrollX = overscrollOf(cssComputedValue(style, PrCssProperty_OverscrollBehaviorX));
     box.overscrollY = overscrollOf(cssComputedValue(style, PrCssProperty_OverscrollBehaviorY));
+    // The root's scrollbar width and gutter are the viewport's too (css-scrollbars-1/#scrollbar-width).
+    PrCssKeyword width = cssComputedFirstKeyword(style, PrCssProperty_ScrollbarWidth);
+    if (width == PrCssKeyword_Thin)
+        box.scrollbarWidth = PrLayoutScrollbarWidth_Thin;
+    else if (width == PrCssKeyword_None)
+        box.scrollbarWidth = PrLayoutScrollbarWidth_None;
+    CssValueRun gutter = cssComputedValue(style, PrCssProperty_ScrollbarGutter);
+    for (uint32_t i = 0; i < gutter.count; ++i) {
+        if (gutter.values[i].kind != PrCssValueKind_Keyword)
+            continue;
+        PrCssKeyword keyword = cssValueKeyword(&gutter.values[i]);
+        if (keyword == PrCssKeyword_Stable && box.scrollbarGutter == PrLayoutScrollbarGutter_Auto)
+            box.scrollbarGutter = PrLayoutScrollbarGutter_Stable;
+        else if (keyword == PrCssKeyword_BothEdges)
+            box.scrollbarGutter = PrLayoutScrollbarGutter_StableBothEdges;
+    }
     // Layout reads whether the box has a transform. Only compositing reads its matrix. Most elements have no transform,
     // and skip making the function list.
     CssValueRun transforms[4] = {
@@ -2825,6 +2843,43 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
         PrLayoutTableStyle initialTable = prLayoutTableStyleDefault();
         if (!prMemEquals(&table, &initialTable, sizeof(PrLayoutTableStyle)))
             record.groups[PrLayoutGroup_Table] = prLayoutTableStyleIntern(r->tree, &table);
+    }
+    // Few elements declare a scroll padding or margin either. An auto scroll padding is zero, which
+    // css-scroll-snap-1/#valdef-scroll-padding-auto leaves to the user agent. Scrollbars take the colors of the
+    // element's color scheme, or the thumb and track colors that scrollbar-color gives, whose track then fills the
+    // edges too.
+    CssValueRun scrollbarColor = cssComputedValue(style, PrCssProperty_ScrollbarColor);
+    bool colored = cssValueRunFirstKeyword(scrollbarColor) != PrCssKeyword_Auto;
+    bool dark = cssUsesDarkScheme(style, environment);
+    if (style->groups[CssStyleGroup_Scroll] != r->styles.initial[CssStyleGroup_Scroll] || colored || dark) {
+        constexpr PrCssProperty kPadding[] = {
+            PrCssProperty_ScrollPaddingTop, PrCssProperty_ScrollPaddingRight, PrCssProperty_ScrollPaddingBottom,
+            PrCssProperty_ScrollPaddingLeft,
+        };
+        constexpr PrCssProperty kMargin[] = {
+            PrCssProperty_ScrollMarginTop, PrCssProperty_ScrollMarginRight, PrCssProperty_ScrollMarginBottom,
+            PrCssProperty_ScrollMarginLeft,
+        };
+        PrLayoutScrollStyle scroll = prLayoutScrollStyleDefault();
+        for (PrRectSide side = 0; side < PrRectSide_Count; ++side) {
+            CssValueRun padding = cssComputedValue(style, kPadding[side]);
+            if (cssValueRunFirstKeyword(padding) != PrCssKeyword_Auto)
+                scroll.padding[side] = lengthOf(r, padding, prLayoutLengthPx(0));
+            scroll.margin[side] = lengthOf(r, cssComputedValue(style, kMargin[side]), prLayoutLengthPx(0));
+        }
+        prLayoutScrollbarColorsDefault(dark, scroll.scrollbarColors);
+        if (colored && scrollbarColor.count != 0) {
+            PrColor thumb{};
+            PrColor track{};
+            cssResolveColor(scrollbarColor, 0, colors, &thumb);
+            cssResolveColor(scrollbarColor, scrollbarColor.values[0].next, colors, &track);
+            scroll.scrollbarColors[PrLayoutScrollbarColor_Thumb] = prColor16FromColor(capped(thumb));
+            for (PrLayoutScrollbarColor part = PrLayoutScrollbarColor_Track; part < PrLayoutScrollbarColor_Count; ++part)
+                scroll.scrollbarColors[part] = prColor16FromColor(capped(track));
+        }
+        PrLayoutScrollStyle initialScroll = prLayoutScrollStyleDefault();
+        if (!prMemEquals(&scroll, &initialScroll, sizeof(PrLayoutScrollStyle)))
+            record.groups[PrLayoutGroup_Scroll] = prLayoutScrollStyleIntern(r->tree, &scroll);
     }
 
     PrLayoutDecorationStyle decoration = prLayoutDecorationStyleDefault();
@@ -3082,6 +3137,51 @@ bool styleReaches(const PrDomElement* element, const CssComputedStyle* old, cons
     return provider != nullptr && provider->styleReaches != nullptr && provider->styleReaches(element, old, style);
 }
 
+// Returns the viewport that styles are computed in: the presentation's extent, less the room of the root's scrollbars
+// that its overflow or scrollbar-gutter keep whatever its content (css-values-4/#viewport-relative-lengths).
+CssViewport viewportOf(const PrCssPresentation* r) {
+    return CssViewport{
+        prF32Max(0, prLayoutUnitToPx(r->extent.x) - r->unitGutters.x),
+        prF32Max(0, prLayoutUnitToPx(r->extent.y) - r->unitGutters.y),
+    };
+}
+
+// Returns the room in px, across and down, that the scrollbars of the viewport take whatever its content, as the root's
+// style `style` keeps for them: a scrollbar along an axis whose overflow is scroll, and the gutter at the inline sides
+// if scrollbar-gutter is stable. Overflow that the body passes to the viewport does not count.
+PrVec2 unitGuttersOf(const PrCssPresentation* r, const CssComputedStyle* PR_NULLABLE style) {
+    if (style == nullptr || cssMediaEnvironmentScrollbarKind(r->document->media) != PrLayoutScrollbarKind_Room)
+        return PrVec2{0, 0};
+    PrCssKeyword width = cssComputedFirstKeyword(style, PrCssProperty_ScrollbarWidth);
+    if (width == PrCssKeyword_None)
+        return PrVec2{0, 0};
+    float room = width == PrCssKeyword_Thin ? 11.0f : 15.0f;
+    PrLayoutWritingMode mode = writingModeOf(cssComputedValue(style, PrCssProperty_WritingMode));
+    bool vertical = mode != PrLayoutWritingMode_HorizontalTb;
+    PrLayoutOverflow x = overflowOf(cssComputedValue(style, PrCssProperty_OverflowX));
+    PrLayoutOverflow y = overflowOf(cssComputedValue(style, PrCssProperty_OverflowY));
+    // The vertical scrollbar takes room across, and the horizontal one down.
+    PrVec2 gutters{y == PrLayoutOverflow_Scroll ? room : 0, x == PrLayoutOverflow_Scroll ? room : 0};
+    bool stable = false;
+    bool bothEdges = false;
+    CssValueRun gutter = cssComputedValue(style, PrCssProperty_ScrollbarGutter);
+    for (uint32_t i = 0; i < gutter.count; ++i) {
+        if (gutter.values[i].kind != PrCssValueKind_Keyword)
+            continue;
+        PrCssKeyword keyword = cssValueKeyword(&gutter.values[i]);
+        stable = stable || keyword == PrCssKeyword_Stable;
+        bothEdges = bothEdges || keyword == PrCssKeyword_BothEdges;
+    }
+    // The gutter that scrollbar-gutter keeps is at the inline sides, unless the axis clips.
+    PrLayoutOverflow block = vertical ? x : y;
+    float& inlineRoom = vertical ? gutters.y : gutters.x;
+    if (stable && block != PrLayoutOverflow_Clip)
+        inlineRoom = room;
+    if (bothEdges && inlineRoom > 0)
+        inlineRoom = 2 * room;
+    return gutters;
+}
+
 // Returns `record`, the record that the style `style` of `element` projects to, as the provider of the element's
 // namespace refines it (CssBoxProvider::record).
 PrLayoutStyleIndex refineRecord(PrCssPresentation* r, const PrDomElement* element, const CssComputedStyle* style,
@@ -3095,7 +3195,7 @@ PrLayoutStyleIndex refineRecord(PrCssPresentation* r, const PrDomElement* elemen
         .presentation = r,
         .tree = r->tree,
         .measure = &r->fontMeasure,
-        .viewport = CssViewport{prLayoutUnitToPx(r->extent.x), prLayoutUnitToPx(r->extent.y)},
+        .viewport = viewportOf(r),
     };
     return provider->record(context, element, style, record);
 }
@@ -4057,11 +4157,6 @@ ParentChange changeOf(const CssComputedStyle* PR_NULLABLE old, const CssComputed
         change = ParentChange_Reset;
     }
     return change;
-}
-
-// Returns the viewport that styles are computed in: the presentation's extent.
-CssViewport viewportOf(const PrCssPresentation* r) {
-    return CssViewport{prLayoutUnitToPx(r->extent.x), prLayoutUnitToPx(r->extent.y)};
 }
 
 // The minimum number of elements that a restyle gives each thread that it wakes, so that the cost of waking a thread is
@@ -6297,7 +6392,10 @@ void projectCanvas(PrCssPresentation* r, PrDomElement* root, PrDomElement* PR_NU
     bool propagates = background.a == 0 && hasNoImages(cssComputedValue(rootEntry.style,
         PrCssProperty_BackgroundImage)) && (bodyBackground.a != 0 ||
             !hasNoImages(cssComputedValue(bodyEntry.style, PrCssProperty_BackgroundImage)));
-    bool scrolls = overflowsVisibly(rootEntry.style) && !overflowsVisibly(bodyEntry.style);
+    // Overflow propagates from a body element child of the root, which a frameset is not, though HTML's body element
+    // can be one (css-overflow-3/#overflow-propagation).
+    bool scrolls = overflowsVisibly(rootEntry.style) && !overflowsVisibly(bodyEntry.style) &&
+        domIsHtml(body, PrDomTag_Body);
     Presentation rootShare{
         .background = propagates ? bodyEntry.style : nullptr,
         .overflow = scrolls ? bodyEntry.style : nullptr,
@@ -6466,7 +6564,7 @@ bool differs(Difference* out, const PrDomNode* node, const char* what) {
 constexpr const char* kGroupNames[] = {
     "font",      "color",     "box",  "flex", "decoration",   "background",
     "effect",    "compositing", "animation", "generated", "list", "svg",
-    "svg geometry", "table", "typography", "grid", "fragmentation",
+    "svg geometry", "table", "typography", "grid", "fragmentation", "scroll",
 };
 static_assert(countOf(kGroupNames) == CssStyleGroup_Count);
 
@@ -7149,6 +7247,17 @@ bool restyle(PrCssPresentation* r, PrLayoutVec extent, RestyleReach reach) {
         r->changed = true;
     r->layoutStale = true;
     ++r->version;
+    // The root's style decides the room that viewport-relative lengths leave out, so a change to that room restyles
+    // what reads them, as a new extent does.
+    PrVec2 gutters = unitGuttersOf(r, root != nullptr ? cssPresentationStyle(r, root) : nullptr);
+    if (gutters != r->unitGutters) {
+        r->unitGutters = gutters;
+        if (r->readsViewport) {
+            r->restyleAll = true;
+            r->changed = true;
+            restyle(r, extent, reach);
+        }
+    }
     return true;
 }
 
@@ -7186,6 +7295,10 @@ PrLayoutWheelEvents viewportWheelEvents(const PrCssPresentation* r) {
 // border widths and painting snap to.
 void applyBoxes(PrCssPresentation* r) {
     prLayoutTreeSetTargetPixelRatio(r->tree, cssMediaEnvironmentPixelRatio(r->document->media));
+    prLayoutTreeSetScrollbarKind(r->tree, cssMediaEnvironmentScrollbarKind(r->document->media));
+    prLayoutScrollbarActivitySetWhileActive(r->scrollbarActivity,
+        cssMediaEnvironmentScrollbarsWhileActive(r->document->media));
+    prLayoutTreeSetViewportScrollbars(r->tree, cssMediaEnvironmentViewportScrollbars(r->document->media));
     prLayoutTreeSetViewportWheelEvents(r->tree, viewportWheelEvents(r));
     PrDomElement* root = domDocumentElement(r->document);
     PrDomElement* body = root != nullptr && domIsHtml(root, PrDomTag_Html) ? domDocumentBody(r->document) : nullptr;
@@ -7733,6 +7846,15 @@ PrLayoutNode cssPresentationBox(const PrCssPresentation* presentation, const PrD
     return layoutNodeOf(presentation, node);
 }
 
+PrLayoutNode cssPresentationScrollBox(PrCssPresentation* presentation, const PrDomElement* element) {
+    if (domIsHtml(element, PrDomTag_Input)) {
+        PrLayoutNode text = prCssPresentationFieldText(presentation, element);
+        if (text != kPrLayoutNodeNone)
+            return prLayoutNodeParent(cssPresentationOwnTree(presentation), text);
+    }
+    return cssPresentationBox(presentation, element);
+}
+
 PrDomNode* PR_NULLABLE cssPresentationNodeFromLayout(const PrCssPresentation* presentation, PrLayoutNode node) {
     return seen(presented(presentation, node));
 }
@@ -7974,9 +8096,76 @@ bool cssPresentationMapFromContent(PrCssPresentation* presentation, const PrDomE
     return prLayoutNodeMapFromBox(tree, box, points, count);
 }
 
-void cssPresentationScrollTo(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec offset) {
+void cssPresentationScrollTo(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec offset, bool smooth) {
     own(presentation);
+    PrCssPresentation* r = presentation;
+    const CssMediaEnvironment* media = r->document->media;
+    bool reduced = smooth && media != nullptr &&
+        cssMediaEnvironmentKeyword(media, PrCssDescriptor_MediaPrefersReducedMotion) == PrCssKeyword_Reduce;
+    PrLayoutScrollInfo info{};
+    if (smooth && !reduced && prLayoutNodeScrollInfo(r->tree, node, &info) && info.scrollContainer) {
+        // The smooth scroll ends within the range as the last layout left it, as an instant scroll does.
+        auto clamp = [](PrLayoutUnit unit, PrLayoutUnit least, PrLayoutUnit greatest) {
+            return unit < least ? least : unit > greatest ? greatest : unit;
+        };
+        PrLayoutVec to{
+            clamp(offset.x, info.range.left, info.range.right),
+            clamp(offset.y, info.range.top, info.range.bottom),
+        };
+        if (to == info.offset) {
+            prLayoutSmoothScrollsCancel(r->smoothScrolls, node);
+            return;
+        }
+        double now = cssAnimations(r->document).time / 1000;
+        prLayoutSmoothScrollsStart(r->smoothScrolls, node, info.offset, to, now);
+        return;
+    }
+    prLayoutSmoothScrollsCancel(r->smoothScrolls, node);
     scrollTree(presentation, node, offset, CssPresentationScrollBy_Document);
+}
+
+bool cssPresentationScrollsSmoothly(PrCssPresentation* presentation, PrLayoutNode node, PrCssScrollBehavior behavior) {
+    if (behavior != PrCssScrollBehavior_Auto)
+        return behavior == PrCssScrollBehavior_Smooth;
+    const PrDomNode* owner = nullptr;
+    if (node == kPrLayoutNodeNone)
+        owner = prDomElementAsNode(domDocumentElement(presentation->document));
+    else
+        owner = cssPresentationBoxNode(presentation, node);
+    const PrDomElement* element = owner != nullptr ? domElementFromNode(const_cast<PrDomNode*>(owner)) : nullptr;
+    const CssComputedStyle* style = element != nullptr ? cssPresentationStyle(presentation, element) : nullptr;
+    return style != nullptr && cssComputedFirstKeyword(style, PrCssProperty_ScrollBehavior) == PrCssKeyword_Smooth;
+}
+
+PrLayoutVec cssPresentationScrollTrial(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec offset) {
+    own(presentation);
+    PrLayoutScrollInfo info{};
+    if (!prLayoutNodeScrollInfo(presentation->tree, node, &info) || !info.scrollContainer)
+        return offset;
+    auto clamp = [](PrLayoutUnit unit, PrLayoutUnit least, PrLayoutUnit greatest) {
+        return unit < least ? least : unit > greatest ? greatest : unit;
+    };
+    PrLayoutVec to{
+        clamp(offset.x, info.range.left, info.range.right),
+        clamp(offset.y, info.range.top, info.range.bottom),
+    };
+    prLayoutNodeSetScroll(presentation->tree, node, to);
+    return to;
+}
+
+void cssPresentationStepSmoothScrolls(PrCssPresentation* presentation, double milliseconds) {
+    if (!prLayoutSmoothScrollsRunning(presentation->smoothScrolls))
+        return;
+    own(presentation);
+    // A smooth scroll that arrives ends with scrollend, though its last step may move nothing, as one whose eased
+    // offset already rounds to its target does.
+    auto apply = [](void* context, PrLayoutNode node, PrLayoutVec offset, bool arrived) {
+        PrCssPresentation* r = static_cast<PrCssPresentation*>(context);
+        scrollTree(r, node, offset, CssPresentationScrollBy_Document);
+        if (arrived)
+            queueScrolled(r, node);
+    };
+    prLayoutSmoothScrollsStep(presentation->smoothScrolls, milliseconds / 1000, apply, presentation);
 }
 
 void cssPresentationRunScrollSteps(PrCssPresentation* presentation) {
@@ -7987,13 +8176,28 @@ void cssPresentationRunScrollSteps(PrCssPresentation* presentation) {
     presentation->anchorMoves.clear();
     if (presentation->scrolled.count == 0)
         return;
-    // Event listeners can scroll again. Those scrolls wait for the next run.
+    // Event listeners can scroll again. Those scrolls wait for the next run. A target whose smooth scroll still runs
+    // fires scroll alone: its scrollend comes with the run that ends it.
     RawArray<PrDomNode*> targets = presentation->scrolled;
     presentation->scrolled = {};
+    auto ending = [&](PrDomNode* target) {
+        PrLayoutNode node = kPrLayoutNodeNone;
+        if (target != static_cast<PrDomNode*>(target->document)) {
+            // A text control's smooth scroll runs on the field that scrolls for it.
+            PrDomElement* element = domElementFromNode(target);
+            node = element != nullptr ? cssPresentationScrollBox(presentation, element) : kPrLayoutNodeNone;
+            if (node == kPrLayoutNodeNone)
+                return true;
+        }
+        PrLayoutVec running{};
+        return !prLayoutSmoothScrollsTarget(presentation->smoothScrolls, node, &running);
+    };
     const PrStringView names[] = {"scroll", "scrollend"};
     for (PrStringView name : names) {
         for (uint32_t i = 0; i < targets.count; ++i) {
             PrDomNode* target = targets.data[i];
+            if (name == "scrollend" && !ending(target))
+                continue;
             PrDomEventInit init = prDomEventInitDefault();
             init.bubbles = target == target->document;
             domEventFire(target, name, init);
@@ -8058,7 +8262,9 @@ bool cssPresentationHasWork(const PrCssPresentation* presentation) {
     bool driven = false;
     for (uint32_t i = 0; i < animations.drivers.count && !driven; ++i)
         driven = animations.drivers.data[i].hasEvents(animations.drivers.data[i].context);
+    // A smooth scroll moves, and fires scroll events, at each rendering update until it ends.
     return presentation->scrolled.count != 0 || presentation->anchorMoves.count != 0 ||
+        prLayoutSmoothScrollsRunning(presentation->smoothScrolls) ||
         animations.events.count != 0 || driven || presentation->changed || presentation->paintersStale ||
         cssDocumentRoot(presentation->document)->fontsVersion != presentation->fontsVersion ||
         cssPresentationAwaitsFontRequests(presentation);
@@ -8231,6 +8437,8 @@ PrCssPresentation* prCssPresentationCreate(const PrCssPresentationDesc* desc) {
     r->fonts = prFontSetCreate(prTextFontSet(desc->font));
     PrLayoutTreeDesc treeDesc{.font = desc->font, .shaper = desc->shaper, .targetPixelRatio = 1};
     r->tree = prLayoutTreeCreate(&treeDesc);
+    r->scrollbarActivity = prLayoutScrollbarActivityCreate();
+    r->smoothScrolls = prLayoutSmoothScrollsCreate();
     prLayoutTreeSetTextures(r->tree, desc->textures);
     r->textures = desc->textures;
     r->shaper = desc->shaper;
@@ -8307,6 +8515,8 @@ void prCssPresentationDestroy(PrCssPresentation* PR_NULLABLE presentation) {
     // The text fonts read the document's set. The tree, whose font groups refer to the text fonts, is destroyed first.
     // Its compositing groups refer to the references' sources too.
     prLayoutTreeDestroy(r->tree);
+    prLayoutScrollbarActivityDestroy(r->scrollbarActivity);
+    prLayoutSmoothScrollsDestroy(r->smoothScrolls);
     // The tree no longer draws the content of svg elements.
     for (uint32_t i = 0; i < r->svgs.count; ++i)
         freeSvg(r->svgs.data[i]);
@@ -8439,7 +8649,7 @@ uint32_t prCssPresentationTracks(PrCssPresentation* presentation, PrLayoutTrack*
 }
 
 bool prCssPresentationIsAnimating(const PrCssPresentation* presentation) {
-    return cssAnimateIsAnimating(presentation->document);
+    return cssAnimateIsAnimating(presentation->document) || prLayoutSmoothScrollsRunning(presentation->smoothScrolls);
 }
 
 PrCssPresentationStats prCssPresentationStats(const PrCssPresentation* presentation) {
@@ -8487,6 +8697,10 @@ bool prCssPresentationVerify(PrCssPresentation* presentation, PrRawString* PR_NU
 PrLayoutTree* prCssPresentationTree(PrCssPresentation* presentation) {
     own(presentation);
     return presentation->tree;
+}
+
+PrLayoutScrollbarActivity* prCssPresentationScrollbarActivity(PrCssPresentation* presentation) {
+    return presentation->scrollbarActivity;
 }
 
 PrDomNode* PR_NULLABLE prCssPresentationNode(const PrCssPresentation* presentation, PrLayoutNode node) {
@@ -8556,10 +8770,13 @@ void prCssPresentationSetScroll(PrCssPresentation* presentation, PrLayoutNode no
         return;
     }
     own(presentation);
+    prLayoutSmoothScrollsCancel(presentation->smoothScrolls, node);
     scrollTree(presentation, node, offset, CssPresentationScrollBy_Host);
 }
 
-PrLayoutVec prCssPresentationScrollFrom(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec delta) {
+PrCssUserScroll prCssPresentationScrollFrom(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec delta,
+        PrCssUserScrollFlags flags) {
+    bool chains = (flags & PrCssUserScrollFlag_Chains) != 0;
     own(presentation);
     PrLayoutTree* tree = presentation->tree;
     PrLayoutNode container = kPrLayoutNodeNone;
@@ -8571,27 +8788,54 @@ PrLayoutVec prCssPresentationScrollFrom(PrCssPresentation* presentation, PrLayou
     auto clamp = [](PrLayoutUnit unit, PrLayoutUnit least, PrLayoutUnit greatest) {
         return unit < least ? least : unit > greatest ? greatest : unit;
     };
-    PrLayoutVec rest = delta;
+    const CssMediaEnvironment* media = presentation->document->media;
+    bool smooth = (flags & PrCssUserScrollFlag_Smooth) != 0 && (media == nullptr ||
+        cssMediaEnvironmentKeyword(media, PrCssDescriptor_MediaPrefersReducedMotion) != PrCssKeyword_Reduce);
+    PrCssUserScroll out{.rest = delta};
     for (;;) {
         if (prLayoutNodeScrollInfo(tree, container, &info) && info.scrollContainer) {
-            PrLayoutVec to = info.offset;
+            // A smooth scroll goes on from the target of the one that runs, so that scrolls in quick succession add up.
+            PrLayoutVec from = info.offset;
+            if (smooth)
+                prLayoutSmoothScrollsTarget(presentation->smoothScrolls, container, &from);
+            PrLayoutVec to = from;
             if ((info.userAxes & PrLayoutScrollFlag_X) != 0)
-                to.x = clamp(info.offset.x + rest.x, info.range.left, info.range.right);
+                to.x = clamp(from.x + out.rest.x, info.range.left, info.range.right);
             if ((info.userAxes & PrLayoutScrollFlag_Y) != 0)
-                to.y = clamp(info.offset.y + rest.y, info.range.top, info.range.bottom);
-            if (to != info.offset) {
-                scrollTree(presentation, container, to, CssPresentationScrollBy_Document);
-                rest -= to - info.offset;
+                to.y = clamp(from.y + out.rest.y, info.range.top, info.range.bottom);
+            if (to != from) {
+                if (smooth) {
+                    double now = cssAnimations(presentation->document).time / 1000;
+                    prLayoutSmoothScrollsStart(presentation->smoothScrolls, container, info.offset, to, now);
+                } else {
+                    prLayoutSmoothScrollsCancel(presentation->smoothScrolls, container);
+                    scrollTree(presentation, container, to, CssPresentationScrollBy_Document);
+                }
+                out.rest -= to - from;
+                if (!out.moved) {
+                    out.moved = true;
+                    out.mover = container;
+                }
             }
+            if (!chains)
+                return out;
             if ((info.chainAxes & PrLayoutScrollFlag_X) == 0)
-                rest.x = PrLayoutUnit{};
+                out.rest.x = PrLayoutUnit{};
             if ((info.chainAxes & PrLayoutScrollFlag_Y) == 0)
-                rest.y = PrLayoutUnit{};
+                out.rest.y = PrLayoutUnit{};
         }
-        if (container == kPrLayoutNodeNone || rest == PrLayoutVec{})
-            return rest;
+        if (container == kPrLayoutNodeNone || out.rest == PrLayoutVec{} || !chains)
+            return out;
         container = prLayoutNodeScrollContainer(tree, container);
     }
+}
+
+void prCssPresentationScrollTarget(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec* out) {
+    own(presentation);
+    if (prLayoutSmoothScrollsTarget(presentation->smoothScrolls, node, out))
+        return;
+    PrLayoutScrollInfo info{};
+    *out = prLayoutNodeScrollInfo(presentation->tree, node, &info) ? info.offset : PrLayoutVec{};
 }
 
 void prCssPresentationReveal(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutRect rect) {

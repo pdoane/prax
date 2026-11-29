@@ -42,6 +42,15 @@ inline PrLayoutUnit layoutEdgesBlock(const LayoutEdges& e) {
         e.border[LayoutSide_BlockEnd];
 }
 
+// Adds `room` to the borders of `edges`, which are in `mode`, at each of the physical sides `gutters`: the room that a
+// scroll container keeps for its scrollbars, which its layout takes as part of its borders.
+inline void layoutAddGutters(LayoutEdges& edges, LayoutMode mode, LayoutSideFlags gutters, PrLayoutUnit room) {
+    for (LayoutSide side = 0; side < LayoutSide_Count; ++side) {
+        if ((gutters & (1u << layoutPhysicalSide(mode, side))) != 0)
+            edges.border[side] = edges.border[side] + room;
+    }
+}
+
 // Returns the border and padding on `side`, between the border box and the content box.
 inline PrLayoutUnit layoutEdgesContent(const LayoutEdges& e, LayoutSide side) {
     return e.border[side] + e.padding[side];

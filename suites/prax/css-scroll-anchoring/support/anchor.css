@@ -1,0 +1,26 @@
+/* A scroller of numbered rows, for figures about which row a change leaves in place. The box is 180 by 80, so four
+   20px rows show at a time; anchor.js scrolls it and then makes the figure's change, a frame after layout. */
+.list {
+    width: 180px;
+    height: 80px;
+    margin: 9px;
+    overflow: auto;
+    background: #f4f5f7;
+    font: 13px/20px sans-serif;
+}
+.list > div {
+    height: 20px;
+    padding-left: 6px;
+    box-sizing: border-box;
+}
+.list > div:nth-child(odd) {
+    background: #dde3ec;
+}
+/* What a figure's change adds, 30px tall and pink, so that it reads as new. */
+.list > div.added {
+    height: 30px;
+    background: #f3c6d0;
+}
+.stage {
+    height: 100px;
+}

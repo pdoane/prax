@@ -34,6 +34,11 @@ void cssPresentationElementContentChanged(PrDomElement* element);
 void cssPresentationStateMoved(PrDomElement* PR_NULLABLE from, PrDomElement* PR_NULLABLE to,
     const CssPseudoClass* states, uint32_t count);
 
+// Tells the presentation of `document` that the user now edits `element`, the focused element that takes text input, or
+// nothing (prLayoutTreeSetEdited), so that the next layout reads it as the element whose place scroll anchoring keeps
+// first (css-scroll-anchoring-1/#anchor-priority-candidates).
+void cssPresentationEdited(const PrDomDocument* document, const PrDomElement* PR_NULLABLE element);
+
 // Tells the presentation of the document that its media environment changed.
 void cssPresentationDocumentMediaChanged(const PrDomDocument* PR_NULLABLE document);
 

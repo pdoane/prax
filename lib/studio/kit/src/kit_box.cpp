@@ -40,7 +40,7 @@ PR_NO_PADDING_END
 PrLayoutNode positioned(PrKit& kit, PrLayoutNode parent, PrKitBox box, const PrKitBoxStyle& style,
         Positioning positioning) {
     PrLayoutStyleIndex record =
-        kitStyle(kit, BoxBox{.style = style, .positioning = positioning}, kitContainerFlex(style));
+        kitStyle(kit, KitScrollbars{}, BoxBox{.style = style, .positioning = positioning}, kitContainerFlex(style));
     return kitBoxNode(kit, parent, box, style.overflow, record);
 }
 
@@ -132,7 +132,7 @@ PrLayoutNode prKitPlane(PrKit* kit, PrLayoutNode parent, PrKitPlane plane, PrKit
         .transformed = plane.transform != nullptr,
         .backfaceHidden = style.backfaceHidden,
     };
-    PrLayoutStyleIndex record = kitStyle(*kit, PlaneBox{.style = style.box, .zIndexed = style.zIndex != 0},
+    PrLayoutStyleIndex record = kitStyle(*kit, KitScrollbars{}, PlaneBox{.style = style.box, .zIndexed = style.zIndex != 0},
         kitContainerFlex(style.box), effects);
     return kitBoxNode(*kit, parent, PrKitBox{.key = plane.key, .disabled = plane.disabled}, style.box.overflow, record);
 }

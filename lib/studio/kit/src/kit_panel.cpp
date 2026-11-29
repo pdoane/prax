@@ -65,8 +65,8 @@ KitColors panelColors(const PrKit& kit, PrKitBackground background) {
 
 // Returns the record of a panel in `style`.
 PrLayoutStyleIndex panelStyle(PrKit& kit, const PrKitPanelStyle& style) {
-    return kitStyle(kit, PanelBox{.style = style.box, .rules = style.rules}, kitContainerFlex(style.box),
-        panelColors(kit, style.background));
+    return kitStyle(kit, KitScrollbars{}, PanelBox{.style = style.box, .rules = style.rules},
+        kitContainerFlex(style.box), panelColors(kit, style.background));
 }
 
 // A panel header's bar: a row on the header background with a rule below it, a medium control's height.
@@ -121,8 +121,8 @@ PrLayoutNode prKitSelectable(PrKit* kit, PrLayoutNode parent, PrKitSelectable se
     KitControl c = kitControlFromNode(k, node, prUiFlags(k.ui, node) | PrUiFlag_Pressable | PrUiFlag_Focusable,
         selectable.disabled);
     PrKitLookId look = selectable.selected ? PrKitLookId_SelectableSelected : PrKitLookId_Selectable;
-    PrLayoutStyleIndex record =
-        kitStyle(k, KitContainerBox{.style = style}, kitContainerFlex(style), kitDress(k, c, look).fill);
+    PrLayoutStyleIndex record = kitStyle(k, KitScrollbars{}, KitContainerBox{.style = style}, kitContainerFlex(style),
+        kitDress(k, c, look).fill);
     prLayoutTreeFrameSetStyle(k.tree, node, record);
     return node;
 }

@@ -33,8 +33,11 @@ pr_library(layout INCLUDE include
     src/layout_query.cpp
     src/layout_replaced.cpp
     src/layout_scene.cpp
+    src/layout_scrollbar.cpp
+    src/layout_scrollbars.cpp
     src/layout_shaping.cpp
     src/layout_sizing.cpp
+    src/layout_smooth_scroll.cpp
     src/layout_space.cpp
     src/layout_stacking.cpp
     src/layout_sticky.cpp
@@ -44,6 +47,7 @@ pr_library(layout INCLUDE include
     src/layout_unit.cpp
     src/layout_value.cpp
     src/layout_walk.cpp
+    src/layout_wheel.cpp
     src/layout_worker.cpp
 )
 target_link_libraries(pr_layout PUBLIC prax::texture prax::draw prax::text prax::geom prax::font prax::unicode

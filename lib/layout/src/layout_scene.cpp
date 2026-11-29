@@ -7,6 +7,7 @@
 #include "pr/draw_commands.h"
 #include "pr/draw_list.h"
 
+#include "layout/src/layout_scrollbar.h"
 #include "layout/src/layout_walk.h"
 
 namespace pr_impl {
@@ -18,7 +19,129 @@ namespace {
 
 // Returns the scene's container that `ref` names in the recording of the layer `layer`, whose containers start at
 // `base` (LayoutPaintContainerRef), or kPaintScrollNone if it names none. A recording's own space is in the container
-// that its layer is placed in, and a recording around it belongs to an ancestor layer.
+// that its layer is placed in, and a recording around it belongs to an ancestor layer. Returns the scene's scroll
+// container of the box `node`, which the layer at `layer` or a layer around it holds, or kPaintScrollNone if none does.
+uint32_t containerOf(const LayoutScene* scene, uint32_t layer, PrLayoutNode node) {
+    for (uint32_t at = layer; at != kPaintScrollNone; at = scene->layers.data[at].parent) {
+        const LayoutSceneLayer& l = scene->layers.data[at];
+        for (uint32_t i = l.scrollStart; i < l.scrollStart + l.scrollCount; ++i) {
+            const LayoutSceneContainer& c = scene->scrolls.data[i];
+            if (c.node == node && c.kind == LayoutContainerKind_Scroll)
+                return i;
+        }
+    }
+    return kPaintScrollNone;
+}
+
+// Returns the scrollbars of `node`, the tree's root for the viewport's, as of the last layout, which the scene's
+// container `container` scrolls.
+LayoutSceneScrollbars scrollbarsOf(const LayoutTree* tree, LayoutNodeIndex node, uint32_t container) {
+    const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, layoutTreeNode(tree, node).style);
+    const LayoutFragment* fragment = node == tree->root ? tree->fragment : layoutCachePlaced(tree->cache, node);
+    LayoutMode mode = layoutOwnMode(tree, node);
+    LayoutSceneScrollbars scrollbars{
+        .node = node == tree->root ? kPrLayoutNodeNone : layoutNodeName(tree, node),
+        .container = container,
+        .room = layoutScrollbarRoom(tree, box),
+        .left = layoutIsHorizontal(mode) && mode.direction == PrTextDirection_Rtl,
+    };
+    if (fragment != nullptr && fragment->kind == LayoutFragmentKind_Box) {
+        scrollbars.gutters = fragment->box.gutters;
+        scrollbars.shown = fragment->box.scrollbars;
+    }
+    prMemCopy(scrollbars.colors, layoutScrollStyle(tree->styles, layoutTreeNode(tree, node).style).scrollbarColors,
+        sizeof(scrollbars.colors));
+    return scrollbars;
+}
+
+// Returns `color` shaded by `amount`, from 0 to 1, toward black if it is light and toward white if it is dark, as a
+// thumb under the pointer or held is.
+PrColor16 shaded(PrColor16 color, float amount) {
+    PrColor c = prColorFromColor16(color);
+    float toward = 0.299f * c.r + 0.587f * c.g + 0.114f * c.b > 0.5f ? 0.0f : 1.0f;
+    c.r += (toward - c.r) * amount;
+    c.g += (toward - c.g) * amount;
+    c.b += (toward - c.b) * amount;
+    return prColor16FromColor(c);
+}
+
+// Draws `scrollbars` into `list` over the box's inner border edge `inner`, with the thumbs placed for the scroll offset
+// `offset` of their container `container`, as `state` shows them (layoutScrollbarParts). A track that takes room fills
+// it, with a line along each of its long edges, and the corner between two scrollbars takes the track's color. An
+// overlay draws only its thumb, over its track and its inner edge's line while it shows wide. A thumb is a capsule, of
+// a shade nearer the contrast of its color while the pointer is over it, and nearer still while it is held.
+void drawScrollbars(PrDrawList* list, const LayoutSceneScrollbars& scrollbars, PrLayoutRect inner,
+        const LayoutSceneContainer& container, PrLayoutVec offset, const PrLayoutScrollbarState& state) {
+    if (!(state.opacity > 0))
+        return;
+    const PrColor16* colors = scrollbars.colors;
+    PrRect content = prLayoutRectToPx(container.content);
+    LayoutScrollbarShape shape{
+        .inner = prLayoutRectToPx(inner),
+        .room = prLayoutUnitToPx(scrollbars.room),
+        .gutters = scrollbars.gutters,
+        .shown = scrollbars.shown,
+        .left = scrollbars.left,
+        .wide = PrLayoutScrollFlags(state.hovered | state.pressed),
+        .port = prLayoutVecToPx(container.portExtent),
+        .content = PrVec2{content.right - content.left, content.bottom - content.top},
+        .range = prLayoutRectToPx(container.range),
+        .offset = prLayoutVecToPx(offset),
+    };
+    LayoutScrollbarParts parts = layoutScrollbarParts(shape);
+    bool overlay = shape.room <= 0;
+    // Scrollbars wider than the box show only within it.
+    prDrawListPushClipRect(list, shape.inner, PrDrawEdges_Snapped);
+    bool grouped = state.opacity < 1;
+    if (grouped) {
+        PrDrawGroup group = prDrawGroupDefault();
+        group.opacity = state.opacity;
+        prDrawListPushGroup(list, &group);
+    }
+    for (uint32_t axis = 0; axis < 2; ++axis) {
+        if (!parts.tracks[axis])
+            continue;
+        PrLayoutScrollFlags flag = axis == 0 ? PrLayoutScrollFlag_X : PrLayoutScrollFlag_Y;
+        const PrRect& track = parts.track[axis];
+        bool wide = (shape.wide & flag) != 0;
+        if (!overlay || wide) {
+            prDrawListRect(list, track, {.color = colors[PrLayoutScrollbarColor_Track]});
+            PrRect innerLine = track;
+            PrRect outerLine = track;
+            if (axis == 1) {
+                // The inner line faces the scrollport, and the outer runs down past the corner.
+                float in = scrollbars.left ? track.right - 1 : track.left;
+                float out = scrollbars.left ? track.left : track.right - 1;
+                innerLine = PrRect{in, track.top, in + 1, track.bottom};
+                outerLine = PrRect{out, track.top, out + 1, shape.inner.bottom};
+            } else {
+                innerLine = PrRect{track.left, track.top, track.right, track.top + 1};
+                outerLine = PrRect{track.left, track.bottom - 1, track.right, track.bottom};
+            }
+            prDrawListRect(list, innerLine, {.color = colors[PrLayoutScrollbarColor_InnerEdge]});
+            if (!overlay)
+                prDrawListRect(list, outerLine, {.color = colors[PrLayoutScrollbarColor_OuterEdge]});
+        }
+        if (!parts.thumbs[axis])
+            continue;
+        PrColor16 color = colors[PrLayoutScrollbarColor_Thumb];
+        if ((state.pressed & flag) != 0)
+            color = shaded(color, 0.35f);
+        else if ((state.thumbHovered & flag) != 0)
+            color = shaded(color, 0.15f);
+        const PrRect& t = parts.thumb[axis];
+        float radius = parts.thickness[axis] / 2;
+        PrVec2 a = axis == 1 ? PrVec2{t.left + radius, t.top + radius} : PrVec2{t.left + radius, t.top + radius};
+        PrVec2 b = axis == 1 ? PrVec2{t.left + radius, t.bottom - radius} : PrVec2{t.right - radius, t.top + radius};
+        prDrawListCapsule(list, a, b, radius, {.color = color});
+    }
+    if (parts.cornered)
+        prDrawListRect(list, parts.corner, {.color = colors[PrLayoutScrollbarColor_Track]});
+    if (grouped)
+        prDrawListPopGroup(list);
+    prDrawListPopClip(list);
+}
+
 uint32_t resolve(const LayoutTree* tree, const LayoutScene* scene, uint32_t layer, uint32_t base,
         LayoutPaintContainerRef ref) {
     switch (ref.kind) {
@@ -158,6 +281,7 @@ void addLayer(LayoutTree* tree, LayoutScene* scene, LayoutNodeIndex node, const 
             .parent = resolve(tree, scene, index, base, s.parent),
             .layer = index,
             .segment = s.segment,
+            .order = s.order,
             .clip = s.clip,
             .range = s.range,
             .portExtent = s.portExtent,
@@ -165,10 +289,16 @@ void addLayer(LayoutTree* tree, LayoutScene* scene, LayoutNodeIndex node, const 
             .userAxes = s.userAxes,
             .chainAxes = s.chainAxes,
             .kind = s.kind,
+            .hit = s.hit,
             .sticky = sticky,
             .curved = s.curved,
+            .box = kPaintScrollNone,
         };
         prMemCopy(scroll.corners, s.corners, sizeof(s.corners));
+        if (s.box != kPaintScrollNone) {
+            scroll.box = scene->boxes.count;
+            scene->boxes.push(chunk->boxes.data[s.box]);
+        }
         scene->scrolls.push(scroll);
     }
     LayoutSceneLayer& layer = scene->layers.data[index];
@@ -194,9 +324,15 @@ void addLayer(LayoutTree* tree, LayoutScene* scene, LayoutNodeIndex node, const 
     layer.slotCount = chunk->slots.count;
     for (uint32_t i = 0; i < chunk->slots.count; ++i) {
         const LayoutPaintSlot& s = chunk->slots.data[i];
+        uint32_t scrollbars = kPaintScrollNone;
+        if (s.kind == LayoutSlotKind_Scrollbars) {
+            scrollbars = scene->scrollbars.count;
+            scene->scrollbars.push(scrollbarsOf(tree, s.node, containerOf(scene, index, layoutNodeName(tree, s.node))));
+        }
         scene->slots.push(LayoutSceneSlot{
             s.embed, layoutNodeName(tree, s.node), index,
-            resolve(tree, scene, index, base, s.scroll), s.segment, s.order, s.box, s.caret, s.color,
+            resolve(tree, scene, index, base, s.scroll), s.segment, s.order, s.box, s.kind, s.color, scrollbars,
+            s.clipped, s.clip,
         });
     }
     layer.regionStart = scene->regions.count;
@@ -258,6 +394,22 @@ struct Frames {
     PrLayoutRect clipOf(uint32_t scroll) const {
         const LayoutSceneContainer& s = scene->scrolls.data[scroll];
         return s.layer != kPaintScrollNone ? layoutClipMoved(s.clip, origin.data[s.layer]) : s.clip;
+    }
+
+    // Returns true if the box of the scene's scroll container `scroll` in its frame holds `point`, within its corners'
+    // curves.
+    bool boxContains(uint32_t scroll, PrLayoutVec point) const {
+        const LayoutSceneContainer& s = scene->scrolls.data[scroll];
+        const LayoutPaintBox* own = s.box != kPaintScrollNone ? &scene->boxes.data[s.box] : nullptr;
+        PrLayoutRect rect = own != nullptr ? own->rect : s.clip;
+        PrLayoutRect box = s.layer != kPaintScrollNone ? layoutRectMoved(rect, origin.data[s.layer]) : rect;
+        if (!layoutRectContains(box, point))
+            return false;
+        if (own == nullptr || !own->curved)
+            return true;
+        PrCornerRect shape{.rect = prLayoutRectToPx(box)};
+        prMemCopy(shape.corners, own->corners, sizeof(shape.corners));
+        return prCornerRectContains(shape, prLayoutVecToPx(point));
     }
 
     // Returns true if the clip of the scene's container `scroll` in its frame holds `point`, within its corners'
@@ -451,10 +603,42 @@ struct Player {
         }
     }
 
+    // Returns how the scrollbars of `node` show (PrLayoutScenePlayOptions::scrollbars).
+    PrLayoutScrollbarState scrollbarState(PrLayoutNode node) const {
+        for (uint32_t i = 0; i < options.scrollbarCount; ++i) {
+            if (options.scrollbars[i].node == node)
+                return options.scrollbars[i];
+        }
+        return PrLayoutScrollbarState{.node = node, .opacity = options.scrollbarOpacity};
+    }
+
+    // Returns true if `slot` holds the scrollbars of an overlay, which play over all that their layer holds.
+    bool overlays(const LayoutSceneSlot& slot) const {
+        return slot.kind == LayoutSlotKind_Scrollbars &&
+            scene->scrollbars.data[slot.scrollbars].room == kLayoutUnitZero;
+    }
+
     // Plays the content of a slot in its container, clipped to its content box, with the box's top-left corner as the
     // origin.
     void slot(const LayoutSceneSlot& slot) {
-        if (slot.caret) {
+        if (slot.kind == LayoutSlotKind_Scrollbars) {
+            const LayoutSceneScrollbars& scrollbars = scene->scrollbars.data[slot.scrollbars];
+            if (scrollbars.container == kPaintScrollNone)
+                return;
+            enter(slot.scroll, frames.frame.data[slot.layer]);
+            PrLayoutRect inner = layoutRectMoved(slot.box, frames.origin.data[slot.layer]);
+            // A box's clip rectangle clips its scrollbars too.
+            bool clipped = slot.clipped;
+            if (clipped)
+                prDrawListPushClipRect(list,
+                    prLayoutRectToPx(layoutRectMoved(slot.clip, frames.origin.data[slot.layer])), PrDrawEdges_Snapped);
+            drawScrollbars(list, scrollbars, inner, scene->scrolls.data[scrollbars.container],
+                offsets[scrollbars.container], scrollbarState(scrollbars.node));
+            if (clipped)
+                prDrawListPopClip(list);
+            return;
+        }
+        if (slot.kind == LayoutSlotKind_Caret) {
             if (scene->caretHidden)
                 return;
             enter(slot.scroll, frames.frame.data[slot.layer]);
@@ -536,10 +720,15 @@ struct Player {
         };
         uint32_t s = l.slotStart;
         uint32_t slotEnd = l.slotStart + l.slotCount;
+        // An overlay's scrollbars play after everything else in the layer, over the content that they float above.
+        bool overlaid = false;
         auto slotsTo = [&](const LayoutSceneLayer* PR_NULLABLE child) {
             for (; s < slotEnd && (child == nullptr || slotFirst(scene->slots.data[s], *child)); ++s) {
                 playTo(scene->slots.data[s].segmentsBefore);
-                slot(scene->slots.data[s]);
+                if (overlays(scene->slots.data[s]))
+                    overlaid = true;
+                else
+                    slot(scene->slots.data[s]);
             }
         };
         for (uint32_t child = index + 1; child < l.end; child = scene->layers.data[child].end) {
@@ -549,6 +738,10 @@ struct Player {
         }
         slotsTo(nullptr);
         playTo(l.segmentCount);
+        for (uint32_t i = l.slotStart; overlaid && i < slotEnd; ++i) {
+            if (overlays(scene->slots.data[i]))
+                slot(scene->slots.data[i]);
+        }
         if (scoped)
             endScope(outerScope);
         if (fx != nullptr)
@@ -597,9 +790,12 @@ uint32_t scrollerOf(const LayoutScene* scene, uint32_t scroll) {
     return scroll;
 }
 
-// Finds the innermost container that holds a point, and whether the point is in the wheel region. Each piece of the
-// scene is tested in its own containers, in painting order, so the last container found is the topmost. A piece in no
-// container is in the viewport's container, so a user's scroll over the piece reaches the viewport.
+// Finds the container that a user's scroll at a point starts in, and whether the point is in the wheel region. The
+// scroll starts in the container of the topmost piece of the scene at the point: a segment, within the bounds of what
+// its list draws, the scrollport of a scroll container, or a slot. Each is tested through its own containers' clips, in
+// painting order, so the last one found is the topmost. A scroll container whose box takes no pointer lets the point
+// through to what lies beneath, with what it holds (css-ui-4/#pointer-events-control). A point that meets nothing is in
+// the viewport's container, so a user's scroll there reaches the viewport.
 struct ScrollFinder {
     const LayoutScene* scene;
     const PrLayoutSceneEffect* PR_NULLABLE effects;
@@ -656,52 +852,109 @@ struct ScrollFinder {
                 return;
             point = point - at;
         }
-        PrLayoutVec own = point;
-        if ((framed || enterChain(l.placement, frame, &own)) &&
-                layoutRectContains(layoutRectAt(frames.origin.data[index], l.extent), own))
-            foundIn(l.placement);
         for (uint32_t r = l.regionStart; r < l.regionStart + l.regionCount && !blocks; ++r) {
             const LayoutSceneRegion& region = scene->regions.data[r];
             PrLayoutVec in = point;
             blocks = enterChain(region.scroll, frame, &in) &&
                 layoutRectContains(layoutRectMoved(region.rect, frames.origin.data[index]), in);
         }
-        // The layer's scroll containers, its slots and its children, in the order they play. A sticky box clips
-        // nothing, so the point is in it wherever it is, and the boxes in it are found by what holds them.
-        uint32_t next = 0;
-        auto scrollsTo = [&](uint32_t segment) {
-            for (; next < l.scrollCount && scene->scrolls.data[l.scrollStart + next].segment < segment; ++next) {
-                if (scene->scrolls.data[l.scrollStart + next].kind == LayoutContainerKind_Sticky)
-                    continue;
-                PrLayoutVec in = point;
-                if (enterChain(l.scrollStart + next, frame, &in))
-                    foundIn(l.scrollStart + next);
-            }
+        // The layer's clip rectangle and clip path clip where it and what it holds are hit, as HitTester's clips do
+        // (css-masking-1/#clipping-paths). A clip path that a source draws as coverage has no outline to test, and lets
+        // the point through.
+        if (fx != nullptr && (fx->clipsRect || fx->clipsShape || fx->clipPath != nullptr)) {
+            PrLayoutVec own = point;
+            if (!framed && !enterChain(l.placement, frame, &own))
+                return;
+            PrVec2 local = prLayoutVecToPx(own - frames.origin.data[index]);
+            if (fx->clipsRect && !prRectContains(fx->clipRect, local))
+                return;
+            if (fx->clipsShape && !prCornerRectContains(fx->clipShape, local))
+                return;
+            if (fx->clipPath != nullptr && !prPathContains(fx->clipPath, local, fx->clipRule))
+                return;
+        }
+        // The layer's segments, scrollports, slots and children, in the order they play. A segment plays after the
+        // names made before it, and a scrollport where its container opens, as a name does. A place is the number of
+        // the layer's segments before it and its order among the names.
+        struct Place {
+            uint32_t segment;
+            uint32_t order;
+        };
+        auto before = [](Place a, Place b) {
+            return a.segment < b.segment || (a.segment == b.segment && a.order <= b.order);
+        };
+        uint32_t g = 0;
+        uint32_t p = l.scrollStart;
+        uint32_t portEnd = l.scrollStart + l.scrollCount;
+        // Returns true if the scroll container `scroll` takes the pointer, and so do the scrollport and what it holds.
+        auto takes = [&](uint32_t scroll) {
+            return scroll == kPaintScrollNone || scene->scrolls.data[scroll].kind != LayoutContainerKind_Scroll ||
+                scene->scrolls.data[scroll].hit;
+        };
+        // Moves to the layer's next scrollport that takes the pointer, and returns true if there is one.
+        auto port = [&]() {
+            while (p < portEnd && (scene->scrolls.data[p].kind != LayoutContainerKind_Scroll || !takes(p)))
+                ++p;
+            return p < portEnd;
         };
         uint32_t s = l.slotStart;
         uint32_t slotEnd = l.slotStart + l.slotCount;
-        auto slotsTo = [&](const LayoutSceneLayer* PR_NULLABLE child) {
-            for (; s < slotEnd && (child == nullptr || slotFirst(scene->slots.data[s], *child)); ++s) {
-                const LayoutSceneSlot& candidate = scene->slots.data[s];
-                if (candidate.caret)
+        auto piecesTo = [&](const LayoutSceneLayer* PR_NULLABLE child) {
+            Place until = child != nullptr ? Place{child->segmentsBefore, child->order} : Place{UINT32_MAX, UINT32_MAX};
+            for (;;) {
+                // The next piece is the first to play of the next segment, scrollport and slot, if it plays before the
+                // child.
+                Place segmentAt{g, UINT32_MAX};
+                bool segmentNext = g < l.segmentCount && (child == nullptr || before(segmentAt, until));
+                bool portNext = port();
+                Place portAt = portNext ? Place{scene->scrolls.data[p].segment, scene->scrolls.data[p].order} : Place{};
+                portNext = portNext && (child == nullptr || before(portAt, until));
+                bool slotNext = s < slotEnd && (child == nullptr || slotFirst(scene->slots.data[s], *child));
+                Place slotAt{};
+                if (slotNext)
+                    slotAt = Place{scene->slots.data[s].segmentsBefore, scene->slots.data[s].order};
+                // A user's scroll over the container's border box starts with it, over its scrollbars as over its
+                // scrollport.
+                if (portNext && (!segmentNext || before(portAt, segmentAt)) && (!slotNext || before(portAt, slotAt))) {
+                    PrLayoutVec in = point;
+                    if (enterChain(scene->scrolls.data[p].parent, frame, &in) && frames.boxContains(p, in))
+                        foundIn(p);
+                    ++p;
                     continue;
-                scrollsTo(candidate.segmentsBefore);
+                }
+                if (segmentNext && (!slotNext || !before(slotAt, segmentAt))) {
+                    const LayoutSceneSegment& segment = scene->segments.data[l.segmentStart + g++];
+                    // A segment fixed to the viewport paints a background, which its box's other segments hold too.
+                    if (segment.fixed != 0 || !takes(segment.scroll))
+                        continue;
+                    PrLayoutVec in = point;
+                    if (!enterChain(segment.scroll, frame, &in))
+                        continue;
+                    PrRect bounds = prDrawListBounds(segment.list);
+                    PrVec2 local = prLayoutVecToPx(in - frames.origin.data[index] - segment.offset);
+                    if (prRectContains(bounds, local))
+                        foundIn(segment.scroll);
+                    continue;
+                }
+                if (!slotNext)
+                    return;
+                const LayoutSceneSlot& candidate = scene->slots.data[s++];
+                if (candidate.kind != LayoutSlotKind_Embed)
+                    continue;
                 PrLayoutVec in = point;
                 PrLayoutRect box = layoutRectMoved(candidate.box, frames.origin.data[index]);
                 if (!enterChain(candidate.scroll, frame, &in) || !layoutRectContains(box, in))
                     continue;
                 foundIn(candidate.scroll);
-                slot = s;
+                slot = s - 1;
                 slotPoint = in - PrLayoutVec{box.left, box.top};
             }
         };
         for (uint32_t child = index + 1; child < l.end; child = scene->layers.data[child].end) {
-            slotsTo(&scene->layers.data[child]);
-            scrollsTo(scene->layers.data[child].segmentsBefore);
+            piecesTo(&scene->layers.data[child]);
             layer(child, point);
         }
-        slotsTo(nullptr);
-        scrollsTo(UINT32_MAX);
+        piecesTo(nullptr);
     }
 };
 
@@ -761,6 +1014,7 @@ void canvasLayers(LayoutTree* tree, const LayoutFragment* root, PrLayoutRect bor
 // containers at the tree's offsets. Its own containing block does not scroll.
 PrDrawList* drawRoot(LayoutTree* tree, const LayoutLaidRoot& root) {
     PrLayoutScene* scene = allocZeroed<PrLayoutScene>();
+    scene->viewportScrollbars = kPaintScrollNone;
     scene->references.storeRelaxed(1);
     scene->caretHidden = tree->carets.hidden;
     const LayoutFragment* viewport = root.fragment;
@@ -777,6 +1031,7 @@ PrDrawList* drawRoot(LayoutTree* tree, const LayoutLaidRoot& root) {
         .content = viewport->overflow,
         .kind = LayoutContainerKind_Clip,
         .sticky = kPaintScrollNone,
+        .box = kPaintScrollNone,
     });
     addLayer(tree, scene, top.fragment->node, top.fragment, LayoutPieceAt{kLayoutPieceNone, kLayoutPieceNone},
         top.offset, false, kPaintScrollNone, 0, 0, 0);
@@ -852,6 +1107,7 @@ const PrLayoutScene* layoutScene(LayoutTree* tree) {
     layoutPaintBegin(tree);
     drawRoots(tree);
     PrLayoutScene* scene = allocZeroed<PrLayoutScene>();
+    scene->viewportScrollbars = kPaintScrollNone;
     scene->references.storeRelaxed(1);
     // The scene's boxes are where anchoring's moves since the last scene place them, so the moves go with it.
     RawArray<PrLayoutScrollAdjustment>& unscened = tree->anchoring.unscened;
@@ -894,30 +1150,44 @@ const PrLayoutScene* layoutScene(LayoutTree* tree) {
             }
         }
         // The viewport scrolls the document as the root's overflow says. An axis in which the root's overflow is
-        // visible scrolls.
+        // visible scrolls as auto does.
         PrLayoutBoxStyle overflow = layoutBoxStyle(tree->styles, rootStyle);
         if (overflow.overflowX == PrLayoutOverflow_Visible)
-            overflow.overflowX = PrLayoutOverflow_Scroll;
+            overflow.overflowX = PrLayoutOverflow_Auto;
         if (overflow.overflowY == PrLayoutOverflow_Visible)
-            overflow.overflowY = PrLayoutOverflow_Scroll;
-        PrLayoutRect range = layoutScrollRange(viewport->extent, viewport->overflow);
+            overflow.overflowY = PrLayoutOverflow_Auto;
+        // The scrollport leaves out the room that the viewport keeps for its scrollbars.
+        PrLayoutRect port = layoutViewportPort(tree, viewport);
+        scene->viewportGutters = layoutFragmentGutters(viewport) != 0;
+        if (viewport->box.scrollbars != 0 &&
+                (scene->viewportGutters || tree->scrollbarKind == PrLayoutScrollbarKind_Overlay)) {
+            scene->viewportScrollbars = scene->scrollbars.count;
+            scene->scrollbars.push(scrollbarsOf(tree, tree->root, 0));
+        }
+        PrLayoutVec portExtent{layoutRectWidth(port), layoutRectHeight(port)};
+        PrLayoutRect content = layoutViewportContent(tree, viewport);
+        PrLayoutRect range = layoutScrollRange(portExtent, content);
         // The viewport of a paginated tree clips no page to its scrollport: what shows a page clips it to the page's
         // bleed area, as prLayoutTreePaintPage does, at any scroll offset.
-        PrLayoutRect clip = layoutRectAt(kLayoutVecZero, viewport->extent);
+        PrLayoutRect clip = port;
         if (tree->pagination.box != nullptr)
             clip = viewport->overflow;
+        // The viewport's box holds its scrollbars beside its scrollport.
+        scene->boxes.push(LayoutPaintBox{.rect = layoutRectAt(kLayoutVecZero, viewport->extent)});
         scene->scrolls.push(LayoutSceneContainer{
             .node = kPrLayoutNodeNone,
             .parent = kPaintScrollNone,
             .layer = kPaintScrollNone,
             .clip = clip,
             .range = range,
-            .portExtent = viewport->extent,
-            .content = viewport->overflow,
+            .portExtent = portExtent,
+            .content = content,
             .userAxes = layoutUserAxes(overflow),
             .chainAxes = layoutChainAxes(overflow),
             .kind = LayoutContainerKind_Scroll,
+            .hit = true,
             .sticky = kPaintScrollNone,
+            .box = scene->boxes.count - 1,
         });
         addLayer(tree, scene, root.fragment->node, root.fragment, LayoutPieceAt{kLayoutPieceNone, kLayoutPieceNone},
             root.offset, true, kPaintScrollNone, 0, 0, 0);
@@ -944,6 +1214,10 @@ void layoutScenePlay(const LayoutScene* scene, PrDrawList* list, const PrLayoutS
         .frames = {.scene = scene},
     };
     if (scene->canvasColor.a > 0 && !options.canvasFilled) {
+        if (scene->viewportGutters) {
+            PrRect viewport{0, 0, prLayoutUnitToPx(scene->canvasViewport.x), prLayoutUnitToPx(scene->canvasViewport.y)};
+            prDrawListRect(list, viewport, {.color = scene->canvasColor, .edges = PrDrawEdges_Snapped});
+        }
         player.enter(0, kPaintScrollNone);
         prDrawListRect(list, prLayoutRectToPx(scene->canvas),
             {.color = scene->canvasColor, .edges = PrDrawEdges_Snapped});
@@ -951,6 +1225,12 @@ void layoutScenePlay(const LayoutScene* scene, PrDrawList* list, const PrLayoutS
     player.canvas();
     player.layer(0);
     player.closeTo(0);
+    // The viewport's scrollbars paint over everything in it, in the viewport's space.
+    if (scene->viewportScrollbars != kPaintScrollNone) {
+        PrLayoutRect viewport = layoutRectAt(kLayoutVecZero, scene->canvasViewport);
+        drawScrollbars(list, scene->scrollbars.data[scene->viewportScrollbars], viewport, scene->scrolls.data[0],
+            offsets.data[0], player.scrollbarState(kPrLayoutNodeNone));
+    }
     player.reset();
     offsets.reset();
 }
@@ -968,9 +1248,11 @@ void layoutSceneDestroy(LayoutScene* scene) {
     scene->layers.reset();
     scene->transforms.reset();
     scene->scrolls.reset();
+    scene->boxes.reset();
     scene->stickies.reset();
     scene->segments.reset();
     scene->slots.reset();
+    scene->scrollbars.reset();
     scene->regions.reset();
     scene->adjustments.reset();
     prMemoryFree(scene);
@@ -1097,7 +1379,12 @@ LayoutScrollHit layoutSceneScrollAt(const LayoutScene* scene, PrLayoutVec point,
 }
 
 uint32_t layoutSceneScrollNext(const LayoutScene* scene, uint32_t scroll) {
-    return scrollerOf(scene, containerAround(scene, scroll));
+    // A container that no container holds, as a fixed box's is, is in the viewport, its containing block, so what it
+    // cannot take goes to the viewport.
+    uint32_t around = containerAround(scene, scroll);
+    if (around == kPaintScrollNone && scroll != 0)
+        around = 0;
+    return scrollerOf(scene, around);
 }
 
 } // namespace pr_impl
@@ -1127,6 +1414,7 @@ PrLayoutScenePlayOptions prLayoutScenePlayOptionsDefault(void) {
     options.effectCount = 0;
     options.scrolls = nullptr;
     options.scrollCount = 0;
+    options.scrollbarOpacity = 1;
     options.embed = nullptr;
     options.embedContext = nullptr;
     return options;
@@ -1156,7 +1444,7 @@ uint32_t prLayoutSceneEmbeds(const PrLayoutScene* scene, PrLayoutSceneEmbed* PR_
     uint32_t count = 0;
     for (uint32_t i = 0; i < scene->slots.count; ++i) {
         const LayoutSceneSlot& slot = scene->slots.data[i];
-        if (slot.caret)
+        if (slot.kind != LayoutSlotKind_Embed)
             continue;
         if (count < capacity) {
             out[count] = PrLayoutSceneEmbed{
@@ -1183,6 +1471,15 @@ bool prLayoutSceneHasLayer(const PrLayoutScene* scene, PrLayoutNode node) {
 
 bool prLayoutSceneHasScroll(const PrLayoutScene* scene, PrLayoutNode node) {
     return layoutSceneNodeScroll(scene, node) != kPaintScrollNone;
+}
+
+PrLayoutNode prLayoutSceneScrollerAt(const PrLayoutScene* scene, PrLayoutVec point,
+        const PrLayoutSceneScroll* PR_NULLABLE scrolls, uint32_t count) {
+    RawArray<PrLayoutVec> offsets;
+    layoutSceneScrollOffsets(scene, scrolls, count, 0, offsets);
+    LayoutScrollHit hit = layoutSceneScrollAt(scene, point, nullptr, 0, offsets.data);
+    offsets.reset();
+    return hit.scroll != kPaintScrollNone ? scene->scrolls.data[hit.scroll].node : PrLayoutNode(kPrLayoutNodeNone);
 }
 
 uint32_t prLayoutSceneScrollAdjustments(const PrLayoutScene* scene, PrLayoutScrollAdjustment* PR_NULLABLE out,

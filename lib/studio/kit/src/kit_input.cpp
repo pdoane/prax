@@ -264,7 +264,7 @@ struct InputBox {
                     float rows = float(recipe.tone != 0 ? recipe.tone : 3);
                     box.height = prLayoutLengthPx(rows * kit.theme.types[textRole(recipe)].lineHeight + 2 * kAreaPadding + 2);
                     box.overflowX = PrLayoutOverflow_Hidden;
-                    box.overflowY = PrLayoutOverflow_Scroll;
+                    box.overflowY = PrLayoutOverflow_Auto;
                     kitSetPadding(box, prKitEdgesXY(kAreaPadding, kPrKitSpace3));
                 } else {
                     box.height = prLayoutLengthPx(height);
@@ -562,8 +562,8 @@ PrLayoutStyleIndex partStyle(PrKit& kit, PartRecipe recipe) {
     KitFont font{};
     KitInk ink{};
     if (partText(kit, recipe, &font, &ink))
-        return kitStyle(kit, InputBox{recipe}, InputFlex{recipe}, InputFill{recipe}, font, ink);
-    return kitStyle(kit, InputBox{recipe}, InputFlex{recipe}, InputFill{recipe});
+        return kitStyle(kit, InputBox{recipe}, InputFlex{recipe}, InputFill{recipe}, KitScrollbars{}, font, ink);
+    return kitStyle(kit, InputBox{recipe}, InputFlex{recipe}, InputFill{recipe}, KitScrollbars{});
 }
 
 // Creates an element with a part's record under `parent`.

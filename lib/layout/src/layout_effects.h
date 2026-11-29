@@ -145,6 +145,11 @@ bool layoutHasCorners(const PrLayoutDecorationStyle& decoration);
 PrCornerRect layoutBorderShape(const LayoutStyles* styles, const PrLayoutDecorationStyle& decoration, PrRect border,
     uint8_t broken = 0);
 
+// Returns true if the border box of `fragment` is curved, as its hit test is (layoutBorderContains), and writes its
+// corners, by PrRectCorner, to `out`. `border` is the border box.
+bool layoutBorderCorners(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutRect border,
+    PrCorner out[PR_NONNULL PrRectCorner_Count]);
+
 // Returns true if the container `fragment` clips its content to curves, and writes its clip's corners, by PrRectCorner,
 // to `out`. `clip` is the clip that the container's walk gives it. The clip is curved at the corners of the padding box
 // (css-backgrounds-3/#corner-clipping), so only where it is the padding box: in both axes, and not cut by a clip

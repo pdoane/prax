@@ -137,8 +137,26 @@ LayoutIntrinsicSizes containerIntrinsic(LayoutState& state, LayoutNodeIndex node
         return content;
     };
     LayoutOuterMode mode = layoutNodeOuterMode(state.tree, node);
+    // A scroll container's content box leaves room for the scrollbars that it starts its layout with, which its sizes
+    // add to its edges. Its style's sizes keep their border box, so `e` keeps the plain edges.
+    LayoutEdges g = e;
+    if (layoutIsScrollContainer(box) && node != state.tree->root) {
+        // A box sized by a count of characters, as a textarea is by its columns, keeps the room of the scrollbar across
+        // its inline axis whenever that axis can scroll, whether or not its content overflows, so that its width does
+        // not change as the user types (html/#the-textarea-element-2).
+        PrLayoutScrollFlags bars = layoutStartScrollbars(state.tree, node, box);
+        if (box.intrinsicCharacters != 0) {
+            bool horizontal = layoutIsHorizontal(mode.mode);
+            PrLayoutOverflow across = horizontal ? box.overflowY : box.overflowX;
+            if (across == PrLayoutOverflow_Auto || across == PrLayoutOverflow_Scroll)
+                bars = PrLayoutScrollFlags(bars | (horizontal ? PrLayoutScrollFlag_Y : PrLayoutScrollFlag_X));
+        }
+        LayoutSideFlags gutters = layoutGutterSides(state.tree, box, mode.mode, bars);
+        if (gutters != 0)
+            layoutAddGutters(g, input.mode, gutters, layoutScrollbarRoom(state.tree, box));
+    }
     LayoutLogicalBox own = mode.mode == input.mode ? logical : layoutLogicalBox(box, mode.mode);
-    PrLayoutUnit edgesBlock = layoutEdgesBlock(e);
+    PrLayoutUnit edgesBlock = layoutEdgesBlock(g);
     LayoutIntrinsicInput children{
         .mode = mode.mode,
         .percentBlock =
@@ -148,13 +166,13 @@ LayoutIntrinsicSizes containerIntrinsic(LayoutState& state, LayoutNodeIndex node
     };
     if (layoutIsScrollContainer(box)) {
         children.fallback = layoutScrollFallback(state.styles, box, own, mode.mode,
-            LayoutLogicalSize{layoutUnit(-1), input.percentBlock}, LayoutLogicalSize{layoutEdgesInline(e), edgesBlock},
+            LayoutLogicalSize{layoutUnit(-1), input.percentBlock}, LayoutLogicalSize{layoutEdgesInline(g), edgesBlock},
             state.viewport);
     }
     LayoutIntrinsicSizes sizes{};
     // A box with inline-size containment measures no content in its inline axis.
     if (box.containInline && layoutIsHorizontal(mode.mode) == layoutIsHorizontal(input.mode)) {
-        PrLayoutUnit size = containedInline(state, node, box, input.mode) + layoutEdgesInline(e);
+        PrLayoutUnit size = containedInline(state, node, box, input.mode) + layoutEdgesInline(g);
         sizes.minContent = size;
         sizes.maxContent = size;
         return transferred(sizes);
@@ -171,14 +189,14 @@ LayoutIntrinsicSizes containerIntrinsic(LayoutState& state, LayoutNodeIndex node
     if (layoutIsFlexContainer(box) || layoutIsGridContainer(box)) {
         sizes =
             layoutIsFlexContainer(box) ? layoutFlexIntrinsic(state, node, children) : layoutGridIntrinsic(state, node, children);
-        PrLayoutUnit edges = layoutEdgesInline(e);
+        PrLayoutUnit edges = layoutEdgesInline(g);
         sizes.maxContent = sizes.maxContent + edges;
         sizes.minContent = sizes.minContent + edges;
         sizes.readsPercentBlock = givesInput && sizes.readsPercentBlock;
         return transferred(sizes);
     }
     sizes = flowIntrinsic(state, node, kPrLayoutNodeNone, kPrLayoutNodeNone, children, mode, &childrenRead);
-    PrLayoutUnit edges = layoutEdgesInline(e);
+    PrLayoutUnit edges = layoutEdgesInline(g);
     sizes.maxContent = layoutUnitMax(sizes.maxContent, sizes.minContent) + edges;
     sizes.minContent = sizes.minContent + edges;
     sizes.readsPercentBlock = givesInput && childrenRead;

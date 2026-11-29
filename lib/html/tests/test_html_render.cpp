@@ -1742,9 +1742,9 @@ TEST_CASE("scrollWidth and scrollHeight are a box's scrolling area, whether or n
     // A box that clips reports what it clips.
     CHECK(prCssElementScrollWidth(byId(page, "clip")) == 200);
     CHECK(prCssElementScrollHeight(byId(page, "clip")) == 201);
-    // A paragraph's block-end margin past the box that holds it is scrolled to: 200 of filler, 100 of margin, 1 of
-    // paragraph and 100 of margin.
-    CHECK(prCssElementScrollHeight(byId(page, "scroller")) == 401);
+    // A paragraph past the end of the box that holds it is scrolled to, but not its block-end margin, as in browsers:
+    // 200 of filler, 100 of margin and 1 of paragraph.
+    CHECK(prCssElementScrollHeight(byId(page, "scroller")) == 301);
     CHECK(verified(page.presentation));
 }
 
@@ -2810,7 +2810,7 @@ TEST_CASE("a float that inherits its display is restyled when its parent's displ
     CHECK(verified(page.presentation));
 }
 
-TEST_CASE("the overflow pair computes together: visible and clip beside a scrolling value become auto and hidden") {
+TEST_CASE("the overflow pair computes together: visible beside a scrolling value becomes auto, and clip stays") {
     struct Case {
         const char* x;
         const char* y;
@@ -2818,9 +2818,9 @@ TEST_CASE("the overflow pair computes together: visible and clip beside a scroll
         const char* computedY;
     };
     const Case cases[] = {
-        Case{"visible", "hidden", "auto", "hidden"}, Case{"clip", "scroll", "hidden", "scroll"},
+        Case{"visible", "hidden", "auto", "hidden"}, Case{"clip", "scroll", "clip", "scroll"},
         Case{"auto", "visible", "auto", "auto"}, Case{"clip", "visible", "clip", "visible"},
-        Case{"visible", "clip", "visible", "clip"}, Case{"hidden", "clip", "hidden", "hidden"},
+        Case{"visible", "clip", "visible", "clip"}, Case{"hidden", "clip", "hidden", "clip"},
         Case{"inherit", "visible", "scroll", "auto"},
     };
     for (Case c : cases) {
@@ -4088,7 +4088,7 @@ TEST_CASE("geometry reads lay out what changed, and a scroll's events fire at th
     prCssElementSetScrollTop(byId("s"), 1000);
     CHECK(prCssElementScrollTop(byId("s")) == 50.0);
     CHECK(prCssElementGetBoundingClientRect(byId("in")).y == 90.0);
-    PrCssScrollToOptions by{false, true, 0, -10};
+    PrCssScrollToOptions by{.hasTop = true, .top = -10};
     prCssElementScrollBy(byId("s"), &by);
     CHECK(heard.scrolls == 0);
     CHECK_FALSE(prDomAgentIsIdle(prHtmlPageAgent(page)));
@@ -4130,7 +4130,7 @@ TEST_CASE("geometry reads lay out what changed, and a scroll's events fire at th
     PrLayoutSceneScroll taken[2]{};
     CHECK(prCssPresentationTakeScrolls(presentation, taken, 2) == 1);
     CHECK(taken[0].node != kPrLayoutNodeNone);
-    PrCssScrollToOptions to{false, true, 0, 50};
+    PrCssScrollToOptions to{.hasTop = true, .top = 50};
     prHtmlWindowScroll(window, &to);
     to.top = 100;
     prHtmlWindowScroll(window, &to);
@@ -4320,7 +4320,7 @@ TEST_CASE("an intersection observer reports a target's crossings of its threshol
     CHECK(below.rootBounds.height == 600.0);
 
     // A scroll that shows half of the target crosses both thresholds at once, which one entry reports.
-    PrCssScrollToOptions half{false, true, 0, 100};
+    PrCssScrollToOptions half{.hasTop = true, .top = 100};
     prCssElementScroll(prDomDocumentElement(document), &half);
     clock.now = 40;
     runDue(page);
@@ -4331,7 +4331,7 @@ TEST_CASE("an intersection observer reports a target's crossings of its threshol
     CHECK(calls[1][0].intersectionRect.height == 50.0);
 
     // A scroll within the same thresholds reports nothing.
-    PrCssScrollToOptions more{false, true, 0, 120};
+    PrCssScrollToOptions more{.hasTop = true, .top = 120};
     prCssElementScroll(prDomDocumentElement(document), &more);
     clock.now = 60;
     runDue(page);

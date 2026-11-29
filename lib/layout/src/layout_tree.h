@@ -61,6 +61,12 @@ struct LayoutRunningPage {
     uint32_t page;
 };
 
+// A scroll container that a layout laid out, and the scrollbars that it started from (LayoutTree::resettled).
+struct LayoutScrollbarStart {
+    LayoutNodeIndex node;
+    PrLayoutScrollFlags start;
+};
+
 // What the tree holds for a node, by its index. Links are node indices, or kPrLayoutNodeNone if there is none.
 struct LayoutTreeNode {
     LayoutNodeIndex parent;
@@ -127,6 +133,13 @@ struct LayoutTreeNode {
     // Element, Replaced: true if its record changed, since the last layout, a value whose change suppresses scroll
     // anchoring for an anchor in its subtree (LayoutAnchoring::suppressing).
     bool anchorSuppressed : 1;
+
+    // Element: the scrollbars that its box showed as a scroll container in the last layout, as PrLayoutScrollFlags,
+    // which its next layout starts from, and whether the layout under way wrote them, as it does when
+    // `scrollbarsLayout` is the tree's layoutParity. A box laid out more than once in one layout, as a flex item is
+    // measured and then placed, shows the scrollbars of every one of them.
+    uint8_t scrollbars : 2;
+    bool scrollbarsLayout : 1;
 };
 
 // Every node pays for each byte of the struct, so data that only one kind holds shares a union, or lives in a table of
@@ -251,6 +264,25 @@ struct LayoutTree {
     PrLayoutVec viewportScroll;        // as set, or as scroll anchoring moved it
     PrColor16 canvasColor;             // the canvas beneath the viewport's root, straight alpha, as set
     PrLayoutWheelEvents viewportWheelEvents;
+
+    // The kind of the scrollbars, as set, the room that each takes by PrLayoutScrollbarWidth, and true if the kind
+    // changed since the last layout, which lays every box out again.
+    PrLayoutScrollbarKind scrollbarKind;
+    PrLayoutUnit scrollbarWidths[PrLayoutScrollbarWidth_None + 1];
+    bool scrollbarsChanged;
+
+    // The scrollbars that the viewport showed in the last layout, which the next layout starts from, and false if the
+    // viewport shows none (prLayoutTreeSetViewportScrollbars).
+    PrLayoutScrollFlags viewportScrollbars;
+    bool viewportScrollbarsHidden;
+
+    // The scroll containers that the layout under way laid out, each with the scrollbars that it started from
+    // (layoutStartScrollbars), which its intrinsic sizes measured the room of; the flag that marks the nodes whose
+    // scrollbars the layout wrote (LayoutTreeNode::scrollbarsLayout), which each layout flips; and true while the tree
+    // lays out again for those whose scrollbars came to take other room at their inline sides.
+    RawArray<LayoutScrollbarStart> resettled;
+    bool layoutParity;
+    bool relaying;
     LayoutFrame frame;
 
     // --- Changes ---

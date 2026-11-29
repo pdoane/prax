@@ -378,6 +378,27 @@ PrLayoutBackgroundLayer painterLayer(PrLayoutPainter painter) {
     return layer;
 }
 
+// Returns a scroll container 200px wide and 100px tall with `overflow` in both axes.
+PrLayoutBoxStyle scroller(PrLayoutOverflow overflow) {
+    PrLayoutBoxStyle box = block(100);
+    box.width = prLayoutLengthPx(200);
+    box.overflowX = overflow;
+    box.overflowY = overflow;
+    return box;
+}
+
+// Returns the width of `rect` in px.
+float width(PrLayoutRect rect) {
+    return prLayoutUnitToPx(rect.right - rect.left);
+}
+
+// Returns the scroll state of `node` as of the last layout.
+PrLayoutScrollInfo scrollInfo(const Fixture& f, PrLayoutNode node) {
+    PrLayoutScrollInfo info{};
+    REQUIRE(prLayoutNodeScrollInfo(f.tree, node, &info));
+    return info;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -3630,7 +3651,7 @@ TEST_CASE("a compositor with a thread presents frames while the caller's thread 
         const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
         commitTree(compositor, f.tree, scene, 0, applied);
         prLayoutSceneRelease(scene);
-        prLayoutCompositorScrollAt(compositor, px(5, 5), px(0, 1));
+        prLayoutCompositorScrollAt(compositor, px(5, 5), px(0, 1), PrLayoutWheelPhase_Unknown);
         applied = prLayoutCompositorTakeScrolls(compositor, apply, f.tree);
     }
     CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, kPrLayoutNodeNone).y) > 0.0f);
@@ -3660,11 +3681,11 @@ TEST_CASE("a compositor's own scroll moves with the scene that scroll anchoring 
     };
     commit(0);
     // The client applies the user's first scroll, and the user scrolls on before the client takes it.
-    prLayoutCompositorScrollAt(compositor, px(5, 5), px(0, 30));
+    prLayoutCompositorScrollAt(compositor, px(5, 5), px(0, 30), PrLayoutWheelPhase_Unknown);
     uint32_t applied = prLayoutCompositorTakeScrolls(compositor, apply, f.tree);
     f.layout(px(20, 20));
     commit(applied);
-    prLayoutCompositorScrollAt(compositor, px(5, 5), px(0, 10));
+    prLayoutCompositorScrollAt(compositor, px(5, 5), px(0, 10), PrLayoutWheelPhase_Unknown);
     // The block above grows, and anchoring moves the client's offset with what it shows.
     prLayoutNodeSetStyle(f.tree, first, f.style(block(15)));
     f.layout(px(20, 20));
@@ -3701,27 +3722,27 @@ TEST_CASE("the wheel waits over a box whose wheel blocks and what its descendant
     commit();
 
     // A sequence keeps what its first wheel decided until the client releases it, and a pause starts a new one.
-    CHECK(prLayoutCompositorWheelBlocks(compositor, px(5, 5)));
+    CHECK(prLayoutCompositorWheelBlocks(compositor, px(5, 5), PrLayoutWheelPhase_Unknown));
     host.now = 100;
-    CHECK(prLayoutCompositorWheelBlocks(compositor, px(5, 5)));
+    CHECK(prLayoutCompositorWheelBlocks(compositor, px(5, 5), PrLayoutWheelPhase_Unknown));
     prLayoutCompositorReleaseWheel(compositor);
     host.now = 200;
-    CHECK_FALSE(prLayoutCompositorWheelBlocks(compositor, px(5, 5)));
+    CHECK_FALSE(prLayoutCompositorWheelBlocks(compositor, px(5, 5), PrLayoutWheelPhase_Unknown));
     host.now = 200 + kPrLayoutWheelSequenceGap + 1;
-    CHECK(prLayoutCompositorWheelBlocks(compositor, px(5, 5)));
+    CHECK(prLayoutCompositorWheelBlocks(compositor, px(5, 5), PrLayoutWheelPhase_Unknown));
     // A wheel at another point starts a new sequence. The child's overflow is in the region, and past it is not.
-    CHECK(prLayoutCompositorWheelBlocks(compositor, px(5, 12)));
-    CHECK_FALSE(prLayoutCompositorWheelBlocks(compositor, px(5, 17)));
+    CHECK(prLayoutCompositorWheelBlocks(compositor, px(5, 12), PrLayoutWheelPhase_Unknown));
+    CHECK_FALSE(prLayoutCompositorWheelBlocks(compositor, px(5, 17), PrLayoutWheelPhase_Unknown));
 
     // The region scrolls with its container.
-    CHECK(prLayoutCompositorScrollAt(compositor, px(5, 5), px(0, 10)));
-    CHECK_FALSE(prLayoutCompositorWheelBlocks(compositor, px(5, 12)));
-    CHECK(prLayoutCompositorWheelBlocks(compositor, px(5, 2)));
+    CHECK(prLayoutCompositorScrollAt(compositor, px(5, 5), px(0, 10), PrLayoutWheelPhase_Unknown));
+    CHECK_FALSE(prLayoutCompositorWheelBlocks(compositor, px(5, 12), PrLayoutWheelPhase_Unknown));
+    CHECK(prLayoutCompositorWheelBlocks(compositor, px(5, 2), PrLayoutWheelPhase_Unknown));
 
     // A tree whose wheel blocks over the whole viewport blocks everywhere in it.
     prLayoutTreeSetViewportWheelEvents(f.tree, PrLayoutWheelEvents_Blocking);
     commit();
-    CHECK(prLayoutCompositorWheelBlocks(compositor, px(5, 18)));
+    CHECK(prLayoutCompositorWheelBlocks(compositor, px(5, 18), PrLayoutWheelPhase_Unknown));
     prLayoutCompositorDestroy(compositor);
 }
 
@@ -3745,7 +3766,7 @@ TEST_CASE("a scroll container whose overscroll behavior contains a scroll keeps 
     commitTree(compositor, f.tree, scene, 0, 0);
     prLayoutSceneRelease(scene);
     // The container takes 10 of the 30 and keeps the rest from the viewport. Past the container, the viewport scrolls.
-    CHECK(prLayoutCompositorScrollAt(compositor, px(5, 5), px(0, 30)));
+    CHECK(prLayoutCompositorScrollAt(compositor, px(5, 5), px(0, 30), PrLayoutWheelPhase_Unknown));
     Array<PrLayoutScroll> taken;
     PrLayoutScrollFn record = [](void* PR_NULLABLE context, const PrLayoutScroll* scroll) {
         static_cast<Array<PrLayoutScroll>*>(context)->push(*scroll);
@@ -3754,12 +3775,204 @@ TEST_CASE("a scroll container whose overscroll behavior contains a scroll keeps 
     REQUIRE(taken.count() == 1);
     CHECK(taken[0].node == s);
     CHECK(prLayoutUnitToPx(taken[0].offset.y) == 10);
-    CHECK(prLayoutCompositorScrollAt(compositor, px(5, 15), px(0, 30)));
+    CHECK(prLayoutCompositorScrollAt(compositor, px(5, 15), px(0, 30), PrLayoutWheelPhase_Unknown));
     taken.clear();
     prLayoutCompositorTakeScrolls(compositor, record, &taken);
     REQUIRE(taken.count() == 1);
     CHECK(taken[0].node == kPrLayoutNodeNone);
     prLayoutCompositorDestroy(compositor);
+}
+
+TEST_CASE("overscroll behavior applies along each scrollable axis of a scroll container, whether or not a user scrolls it") {
+    // A box that clips its overflow, which a user cannot scroll, and a box that scrolls in one axis and clips the
+    // other, which is not scrollable (css-overflow-3/#overflow-control).
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBoxStyle hidden = block(10);
+    hidden.overflowX = PrLayoutOverflow_Hidden;
+    hidden.overflowY = PrLayoutOverflow_Hidden;
+    hidden.overscrollY = PrLayoutOverscroll_None;
+    PrLayoutNode h = f.element(root, hidden);
+    PrLayoutBoxStyle single = block(10);
+    single.overflowX = PrLayoutOverflow_Scroll;
+    single.overflowY = PrLayoutOverflow_Clip;
+    single.overscrollX = PrLayoutOverscroll_Contain;
+    single.overscrollY = PrLayoutOverscroll_Contain;
+    PrLayoutNode s = f.element(root, single);
+    f.element(s, block(30));
+    f.layout(px(20, 20));
+    PrLayoutScrollInfo info{};
+    REQUIRE(prLayoutNodeScrollInfo(f.tree, h, &info));
+    CHECK(info.userAxes == 0);
+    CHECK(info.chainAxes == PrLayoutScrollFlag_X);
+    // The axis that clips has no range, though its content overflows it, so nothing scrolls it from its origin.
+    REQUIRE(prLayoutNodeScrollInfo(f.tree, s, &info));
+    CHECK(info.chainAxes == PrLayoutScrollFlag_Y);
+    CHECK(prLayoutUnitToPx(info.content.bottom) == 30);
+    CHECK(info.range.top.raw == 0);
+    CHECK(info.range.bottom.raw == 0);
+}
+
+TEST_CASE("a scroll container keeps room for its scrollbars between its borders and its padding, as wide as set") {
+    Fixture f;
+    prLayoutTreeSetScrollbarKind(f.tree, PrLayoutScrollbarKind_Room);
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBoxStyle padded = scroller(PrLayoutOverflow_Scroll);
+    for (PrLayoutLength& padding : padded.padding)
+        padding = prLayoutLengthPx(10);
+    padded.border[PrRectSide_Left] = prLayoutUnitFromPx(2);
+    PrLayoutNode a = f.element(root, padded);
+    PrLayoutNode inside = f.element(a, block(30));
+    PrLayoutBoxStyle thin = scroller(PrLayoutOverflow_Scroll);
+    thin.scrollbarWidth = PrLayoutScrollbarWidth_Thin;
+    PrLayoutNode b = f.element(root, thin);
+    PrLayoutBoxStyle none = scroller(PrLayoutOverflow_Scroll);
+    none.scrollbarWidth = PrLayoutScrollbarWidth_None;
+    PrLayoutNode c = f.element(root, none);
+    f.layout(px(400, 600));
+    // The box keeps the border box that its style gives it, and its content box gives up the room: a vertical scrollbar
+    // at the right and a horizontal one at the bottom.
+    PrLayoutScrollInfo info = scrollInfo(f, a);
+    CHECK(prLayoutVecToPx(info.extent) == PrVec2{222, 120});
+    CHECK(prLayoutVecToPx(info.portOffset) == PrVec2{2, 0});
+    CHECK(prLayoutVecToPx(info.portExtent) == PrVec2{205, 105});
+    CHECK(info.scrollbars == (PrLayoutScrollFlag_X | PrLayoutScrollFlag_Y));
+    PrLayoutRect child = prLayoutNodeBounds(f.tree, inside, PrLayoutCoordinates_Layout);
+    PrLayoutRect box = prLayoutNodeBounds(f.tree, a, PrLayoutCoordinates_Layout);
+    CHECK(prLayoutUnitToPx(child.left - box.left) == 12);
+    CHECK(prLayoutUnitToPx(child.right - child.left) == 185);
+    CHECK(prLayoutVecToPx(scrollInfo(f, b).portExtent) == PrVec2{189, 89});
+    info = scrollInfo(f, c);
+    CHECK(prLayoutVecToPx(info.portExtent) == PrVec2{200, 100});
+    CHECK(info.scrollbars == 0);
+    // Scrollbars that take no room still show.
+    prLayoutTreeSetScrollbarKind(f.tree, PrLayoutScrollbarKind_None);
+    f.layout(px(400, 600));
+    info = scrollInfo(f, a);
+    CHECK(prLayoutVecToPx(info.portExtent) == PrVec2{220, 120});
+    CHECK(info.scrollbars == (PrLayoutScrollFlag_X | PrLayoutScrollFlag_Y));
+    CHECK(verified(f.tree));
+}
+
+TEST_CASE("an auto scrollbar takes room while its content overflows, and a stable gutter keeps it regardless") {
+    Fixture f;
+    prLayoutTreeSetScrollbarKind(f.tree, PrLayoutScrollbarKind_Room);
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutNode fits = f.element(root, scroller(PrLayoutOverflow_Auto));
+    f.element(fits, block(50));
+    PrLayoutNode overflows = f.element(root, scroller(PrLayoutOverflow_Auto));
+    f.element(overflows, block(150));
+    PrLayoutBoxStyle stable = scroller(PrLayoutOverflow_Hidden);
+    stable.scrollbarGutter = PrLayoutScrollbarGutter_Stable;
+    PrLayoutNode hidden = f.element(root, stable);
+    PrLayoutBoxStyle both = scroller(PrLayoutOverflow_Auto);
+    both.scrollbarGutter = PrLayoutScrollbarGutter_StableBothEdges;
+    PrLayoutNode edges = f.element(root, both);
+    f.layout(px(400, 600));
+    CHECK(prLayoutVecToPx(scrollInfo(f, fits).portExtent) == PrVec2{200, 100});
+    CHECK(scrollInfo(f, fits).scrollbars == 0);
+    CHECK(prLayoutVecToPx(scrollInfo(f, overflows).portExtent) == PrVec2{185, 100});
+    CHECK(scrollInfo(f, overflows).scrollbars == PrLayoutScrollFlag_Y);
+    // A hidden box shows no scrollbar, and its stable gutter keeps the room of one.
+    CHECK(prLayoutVecToPx(scrollInfo(f, hidden).portExtent) == PrVec2{185, 100});
+    CHECK(scrollInfo(f, hidden).scrollbars == 0);
+    PrLayoutScrollInfo info = scrollInfo(f, edges);
+    CHECK(prLayoutVecToPx(info.portOffset) == PrVec2{15, 0});
+    CHECK(prLayoutVecToPx(info.portExtent) == PrVec2{170, 100});
+    CHECK(verified(f.tree));
+}
+
+TEST_CASE("a scroll container's size from its content adds the room of its scrollbars, and one from its style holds it") {
+    Fixture f;
+    prLayoutTreeSetScrollbarKind(f.tree, PrLayoutScrollbarKind_Room);
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    // A box that shrinks to fit grows by the scrollbar that its content turns out to need.
+    PrLayoutBoxStyle shrinks = block(20);
+    shrinks.width = prLayoutLengthFitContent();
+    shrinks.overflowX = PrLayoutOverflow_Auto;
+    shrinks.overflowY = PrLayoutOverflow_Auto;
+    PrLayoutNode a = f.element(root, shrinks);
+    PrLayoutBoxStyle content = block(30);
+    content.width = prLayoutLengthPx(100);
+    f.element(a, content);
+    // An automatic height grows by a horizontal scrollbar, and a minimum height holds it.
+    PrLayoutBoxStyle tall = block();
+    tall.width = prLayoutLengthPx(200);
+    tall.overflowX = PrLayoutOverflow_Scroll;
+    tall.overflowY = PrLayoutOverflow_Hidden;
+    PrLayoutNode b = f.element(root, tall);
+    f.element(b, block(30));
+    PrLayoutBoxStyle least = tall;
+    least.minHeight = prLayoutLengthPx(50);
+    PrLayoutNode c = f.element(root, least);
+    f.layout(px(400, 600));
+    PrLayoutScrollInfo info = scrollInfo(f, a);
+    CHECK(prLayoutVecToPx(info.extent) == PrVec2{115, 20});
+    CHECK(prLayoutVecToPx(info.portExtent) == PrVec2{100, 20});
+    CHECK(info.scrollbars == PrLayoutScrollFlag_Y);
+    CHECK(prLayoutVecToPx(scrollInfo(f, b).extent) == PrVec2{200, 45});
+    CHECK(prLayoutVecToPx(scrollInfo(f, c).extent) == PrVec2{200, 50});
+    CHECK(prLayoutVecToPx(scrollInfo(f, c).portExtent) == PrVec2{200, 35});
+    CHECK(verified(f.tree));
+    // The next layout starts from the scrollbars that the last one settled.
+    f.layout(px(400, 601));
+    CHECK(prLayoutVecToPx(scrollInfo(f, a).extent) == PrVec2{115, 20});
+    CHECK(verified(f.tree));
+}
+
+TEST_CASE("a scroll container whose content comes to fit it exactly gives up the scrollbars it had") {
+    Fixture f;
+    prLayoutTreeSetScrollbarKind(f.tree, PrLayoutScrollbarKind_Room);
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBoxStyle shrinks = block(200);
+    shrinks.position = PrLayoutPosition_Absolute;
+    shrinks.maxWidth = prLayoutLengthPx(200);
+    shrinks.overflowX = PrLayoutOverflow_Auto;
+    shrinks.overflowY = PrLayoutOverflow_Auto;
+    PrLayoutNode a = f.element(root, shrinks);
+    // Content as wide as the box shows a vertical scrollbar, whose room then makes it overflow across too.
+    PrLayoutBoxStyle content = block(300);
+    content.width = prLayoutLengthPx(150);
+    PrLayoutNode inside = f.element(a, content);
+    f.layout(px(400, 600));
+    CHECK(scrollInfo(f, a).scrollbars == PrLayoutScrollFlag_Y);
+    content.width = prLayoutLengthPx(200);
+    content.height = prLayoutLengthPx(200);
+    prLayoutNodeSetStyle(f.tree, inside, f.style(content, nullptr));
+    f.layout(px(400, 600));
+    PrLayoutScrollInfo info = scrollInfo(f, a);
+    CHECK(prLayoutVecToPx(info.extent) == PrVec2{200, 200});
+    CHECK(prLayoutVecToPx(info.portExtent) == PrVec2{200, 200});
+    CHECK(info.scrollbars == 0);
+    CHECK(verified(f.tree));
+}
+
+TEST_CASE("the viewport keeps room for the scrollbars of the root's overflow, and the root lays out in the rest") {
+    Fixture f;
+    prLayoutTreeSetScrollbarKind(f.tree, PrLayoutScrollbarKind_Room);
+    PrLayoutBoxStyle page = block();
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, page);
+    f.element(root, block(1000));
+    f.layout(px(200, 100));
+    PrLayoutScrollInfo info = scrollInfo(f, kPrLayoutNodeNone);
+    CHECK(prLayoutVecToPx(info.extent) == PrVec2{200, 100});
+    CHECK(prLayoutVecToPx(info.portExtent) == PrVec2{185, 100});
+    CHECK(info.scrollbars == PrLayoutScrollFlag_Y);
+    CHECK(prLayoutUnitToPx(info.range.bottom) == 900);
+    CHECK(width(prLayoutNodeBounds(f.tree, root, PrLayoutCoordinates_Layout)) == 185);
+    CHECK(verified(f.tree));
+    // A viewport that shows no scrollbars lays the root out in all of it.
+    prLayoutTreeSetViewportScrollbars(f.tree, false);
+    f.layout(px(200, 100));
+    CHECK(prLayoutVecToPx(scrollInfo(f, kPrLayoutNodeNone).portExtent) == PrVec2{200, 100});
+    CHECK(width(prLayoutNodeBounds(f.tree, root, PrLayoutCoordinates_Layout)) == 200);
+    prLayoutTreeSetViewportScrollbars(f.tree, true);
+    // A root that hides its overflow shows the viewport no scrollbar.
+    page.overflowY = PrLayoutOverflow_Hidden;
+    prLayoutNodeSetStyle(f.tree, root, f.style(page, nullptr));
+    f.layout(px(200, 100));
+    CHECK(prLayoutVecToPx(scrollInfo(f, kPrLayoutNodeNone).portExtent) == PrVec2{200, 100});
+    CHECK(verified(f.tree));
 }
 
 TEST_CASE("a compositor scrolls what a user scrolls, and hands the offsets back") {
@@ -3793,9 +4006,9 @@ TEST_CASE("a compositor scrolls what a user scrolls, and hands the offsets back"
 
     // The wheel over the container scrolls it, and past its range, scrolls the viewport around it. The scroll wants a
     // frame to show it, and a scroll that moves nothing does not.
-    CHECK_FALSE(prLayoutCompositorScrollAt(compositor, px(5, 5), px(0, -15)));
+    CHECK_FALSE(prLayoutCompositorScrollAt(compositor, px(5, 5), px(0, -15), PrLayoutWheelPhase_Unknown));
     CHECK(host.wanted == 1);
-    CHECK(prLayoutCompositorScrollAt(compositor, px(5, 5), px(0, 15)));
+    CHECK(prLayoutCompositorScrollAt(compositor, px(5, 5), px(0, 15), PrLayoutWheelPhase_Unknown));
     CHECK(prLayoutCompositorWantsFrame(compositor));
     CHECK(host.wanted == 2);
     prLayoutCompositorFrame(compositor);
@@ -3911,10 +4124,12 @@ TEST_CASE("a compositor shows an embedded scene in its slot, and scrolls into it
     CHECK(pixel(host.pixels, 20, 5, 8) == "255 0 0 255");
 
     // A scroll over the slot scrolls the embedded document, and what it cannot take scrolls the document around it.
-    CHECK(prLayoutCompositorScrollAt(compositor, px(5, 8), px(0, 10)));
+    CHECK(prLayoutCompositorScrollAt(compositor, px(5, 8), px(0, 10), PrLayoutWheelPhase_Unknown));
     prLayoutCompositorFrame(compositor);
     CHECK(pixel(host.pixels, 20, 5, 8) == "0 255 0 255");
-    CHECK(prLayoutCompositorScrollAt(compositor, px(5, 8), px(0, 4)));
+    // A later gesture, after a pause, chains past the embedded document at its end.
+    host.now += kPrLayoutWheelSequenceGap + 1;
+    CHECK(prLayoutCompositorScrollAt(compositor, px(5, 8), px(0, 4), PrLayoutWheelPhase_Unknown));
     struct Taken {
         PrLayoutVec outer;
         PrLayoutVec inner;
@@ -4291,4 +4506,40 @@ TEST_CASE("a replaced element draws its clone of a path, scaled from the view bo
     CHECK(scale.d == doctest::Approx(2));
     prDrawListRelease(list);
     CHECK(verified(f.tree));
+}
+
+TEST_CASE("scrollbars that show while active show as their container scrolls, linger, and fade out") {
+    PrLayoutScrollbarActivity* activity = prLayoutScrollbarActivityCreate();
+    prLayoutScrollbarActivitySetWhileActive(activity, true);
+    PrLayoutNode node = 7;
+    PrLayoutSceneScroll scroll{node, px(0, 0)};
+    float rest = 0;
+    double next = 0;
+    PrLayoutScrollbarState state{};
+    // A container's first frame is not activity.
+    prLayoutScrollbarActivityNoteScrolls(activity, &scroll, 1, 0);
+    CHECK(prLayoutScrollbarActivityStates(activity, 0, &state, 1, &rest, &next) == 0);
+    CHECK(rest == 0);
+    CHECK_FALSE(prLayoutScrollbarActivityShows(activity, node, 0));
+    scroll.offset = px(0, 10);
+    prLayoutScrollbarActivityNoteScrolls(activity, &scroll, 1, 1);
+    REQUIRE(prLayoutScrollbarActivityStates(activity, 1, &state, 1, &rest, &next) == 1);
+    CHECK(state.opacity == 1);
+    CHECK(next == doctest::Approx(1 + kPrLayoutScrollbarLinger));
+    // Halfway through the fade.
+    double half = 1 + kPrLayoutScrollbarLinger + kPrLayoutScrollbarFade / 2;
+    REQUIRE(prLayoutScrollbarActivityStates(activity, half, &state, 1, &rest, &next) == 1);
+    CHECK(state.opacity == doctest::Approx(0.5));
+    CHECK(next == half);
+    CHECK(prLayoutScrollbarActivityStates(activity, 3, &state, 1, &rest, &next) == 0);
+    CHECK(next == 0);
+    // The pointer on a scrollbar shows it, and it lingers once the pointer leaves.
+    prLayoutScrollbarActivityNotePointer(activity, node, PrLayoutScrollFlag_Y, 0, 0, 5);
+    REQUIRE(prLayoutScrollbarActivityStates(activity, 9, &state, 1, &rest, &next) == 1);
+    CHECK(state.opacity == 1);
+    CHECK(state.hovered == PrLayoutScrollFlag_Y);
+    prLayoutScrollbarActivityNotePointer(activity, kPrLayoutNodeNone, 0, 0, 0, 9);
+    CHECK(prLayoutScrollbarActivityShows(activity, node, 9 + kPrLayoutScrollbarLinger));
+    CHECK_FALSE(prLayoutScrollbarActivityShows(activity, node, 9 + kPrLayoutScrollbarLinger + kPrLayoutScrollbarFade));
+    prLayoutScrollbarActivityDestroy(activity);
 }

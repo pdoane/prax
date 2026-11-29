@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>scrollbar-color over ::-webkit-scrollbar</title>
+<link rel=stylesheet href=../shared/page.css>
+<style>
+  .sc { width: 180px; height: 80px; margin: 10px; overflow: scroll; background: #f4f5f7; }
+  .sc > div { width: 300px; height: 200px; background: linear-gradient(135deg, #b9cde6, #e8d3b0); }
+  .stage { height: 100px; }
+  .webkit::-webkit-scrollbar { width: 12px; height: 12px; background: #f6c; }
+  .webkit::-webkit-scrollbar-thumb { background: #393; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Scrollbars Styling 1 · 2.1 Interaction with non-standard features</div>
+  <h1>scrollbar-color over ::-webkit-scrollbar</h1>
+  <p class=pr-lede><q>On any element or pseudo-element where the computed value of 'scrollbar-color' is anything
+  other than the initial auto value, user agents must ignore any alternative non-standard means for authors to
+  influence the rendering of scrollbars.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-scrollbars-1/#color-compat">CSS Scrollbars Styling 1 §2.1</a></span></p>
+</header>
+
+<section>
+  <h2>The standard property wins</h2>
+  <p>Both boxes style their bars with <code>::-webkit-scrollbar</code>: 12px wide, a pink track and a green thumb. A
+  browser without those pseudo-elements draws its own bars in the first figure.</p>
+  <figure>
+    <div class="pr-stage stage"><div class="sc webkit"><div></div></div></div>
+    <figcaption><code>scrollbar-color: auto</code>: the pseudo-elements are not standard, and the specification says
+    nothing of what they do here.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage stage"><div class="sc webkit" style="scrollbar-color: #c03 #fde"><div></div></div></div>
+    <figcaption><code>#c03 #fde</code>: the pseudo-elements are ignored, so the bars have a crimson thumb over a pink
+    track, and no green.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

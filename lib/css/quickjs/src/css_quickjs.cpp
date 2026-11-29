@@ -3165,6 +3165,39 @@ bool logicalPositionRead(JSContext* ctx, JSValueConst dictionary, const char* na
     return false;
 }
 
+// Reads the ScrollIntoViewContainer member `container` of `dictionary` (cssom-view-1/#enumdef-scrollintoviewcontainer)
+// into `*nearest`, which is true for "nearest". Leaves it if the member is absent, and throws a TypeError for any other
+// value than "all".
+bool containerRead(JSContext* ctx, JSValueConst dictionary, bool* nearest) {
+    StringArgument value = {ctx};
+    bool given = false;
+    if (!jsDictString(ctx, dictionary, "container", &value, &given))
+        return false;
+    if (!given)
+        return true;
+    if (value.value() == "all" || value.value() == "nearest") {
+        *nearest = value.value() == "nearest";
+        return true;
+    }
+    JS_ThrowTypeError(ctx, "The provided value is not a valid ScrollIntoViewContainer");
+    return false;
+}
+
+// Reads a ScrollBehavior (cssom-view-1/#enumdef-scrollbehavior) into `out`, or throws a TypeError and returns false.
+bool behaviorRead(JSContext* ctx, PrStringView value, PrCssScrollBehavior* out) {
+    if (value == "auto")
+        *out = PrCssScrollBehavior_Auto;
+    else if (value == "instant")
+        *out = PrCssScrollBehavior_Instant;
+    else if (value == "smooth")
+        *out = PrCssScrollBehavior_Smooth;
+    else {
+        JS_ThrowTypeError(ctx, "The provided value is not a valid ScrollBehavior");
+        return false;
+    }
+    return true;
+}
+
 // Implements scrollIntoView, whose argument is a boolean or a ScrollIntoViewOptions
 // (cssom-view-1/#dom-element-scrollintoview).
 JSValue scrollIntoView(JSContext* ctx, JSValueConst elementObject, int argc, JSValueConst* argv) {
@@ -3178,10 +3211,12 @@ JSValue scrollIntoView(JSContext* ctx, JSValueConst elementObject, int argc, JSV
             options.block = PrCssScrollLogicalPosition_End;
     } else {
         bool present = false;
+        bool given = false;
         StringArgument behavior = {ctx};
-        // ScrollOptions's behavior is read first, then block and inline in order.
-        if (!jsDictionary(ctx, arg, &present) || (present && (!jsDictString(ctx, arg, "behavior", &behavior) ||
-                !logicalPositionRead(ctx, arg, "block", &options.block) ||
+        // ScrollOptions's behavior is read first, then block, container and inline in order.
+        if (!jsDictionary(ctx, arg, &present) || (present && (!jsDictString(ctx, arg, "behavior", &behavior, &given) ||
+                (given && !behaviorRead(ctx, behavior.value(), &options.behavior)) ||
+                !logicalPositionRead(ctx, arg, "block", &options.block) || !containerRead(ctx, arg, &options.nearest) ||
                 !logicalPositionRead(ctx, arg, "inline", &options.inlinePosition))))
             return prJsCssScrollPromise(ctx, false);
     }
@@ -3388,11 +3423,8 @@ bool prJsCssScrollToOptionsRead(JSContext* ctx, int argc, JSValueConst* argv, Pr
     bool given = false;
     if (!jsDictString(ctx, options, "behavior", &behavior, &given))
         return false;
-    PrStringView value = behavior.value();
-    if (given && value != "auto" && value != "instant" && value != "smooth") {
-        JS_ThrowTypeError(ctx, "The provided value is not a valid ScrollBehavior");
+    if (given && !behaviorRead(ctx, behavior.value(), &out->behavior))
         return false;
-    }
     return jsDictNumber(ctx, options, "left", &out->left, &out->hasLeft) &&
         jsDictNumber(ctx, options, "top", &out->top, &out->hasTop);
 }

@@ -10,6 +10,7 @@
 #include "html/src/html_forms.h"
 #include "html/src/html_hints.h"
 #include "html/src/html_link.h"
+#include "html/src/html_page.h"
 #include "html/src/html_parser.h"
 #include "html/src/html_render_blocking.h"
 
@@ -75,6 +76,9 @@ constexpr DomDocumentHooks kHooks = {
         PrStringView oldValue, PrStringView value) {
             if (space == PrDomNamespace_None && domIsHtml(element, PrDomTag_Details))
                 htmlDetailsAttributeChanged(element, name, oldValue.data != nullptr, value.data != nullptr);
+            if (space == PrDomNamespace_None &&
+                    (domIsHtml(element, PrDomTag_Iframe) || domIsHtml(element, PrDomTag_Frame)))
+                htmlFrameAttributeChanged(element, name);
             // A link's own attributes can make it block rendering. While the set holds any element, kBlockingHooks
             // follows every change.
             if (domIsHtml(element, PrDomTag_Link) && !blocksRendering(context))

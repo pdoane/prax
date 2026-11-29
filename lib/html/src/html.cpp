@@ -1926,7 +1926,7 @@ void prHtmlWindowScroll(PrHtmlWindow* window, const PrCssScrollToOptions* option
     cssViewScrollViewport(document, PrLayoutVec{
         options->hasLeft ? units(options->left) : at.x,
         options->hasTop ? units(options->top) : at.y,
-    });
+    }, options->behavior);
 }
 
 void prHtmlWindowScrollBy(PrHtmlWindow* window, const PrCssScrollToOptions* options) {
@@ -1935,7 +1935,7 @@ void prHtmlWindowScrollBy(PrHtmlWindow* window, const PrCssScrollToOptions* opti
         options->hasLeft ? units(options->left) : PrLayoutUnit{0},
         options->hasTop ? units(options->top) : PrLayoutUnit{0},
     };
-    cssViewScrollViewportBy(window->document, delta);
+    cssViewScrollViewportBy(window->document, delta, options->behavior);
 }
 
 int32_t prHtmlWindowSetTimeout(PrHtmlWindow* window, const PrHtmlTimerHandler* handler, int32_t timeout, bool repeats) {

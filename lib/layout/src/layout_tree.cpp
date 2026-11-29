@@ -1561,6 +1561,7 @@ void prLayoutTreeDestroy(PrLayoutTree* PR_NULLABLE tree) {
         t->highlights.data[i].reach.reset();
     }
     t->highlights.reset();
+    t->resettled.reset();
     t->carets.carets.reset();
     t->highlightIndex.reset();
     t->replaced.reset();
@@ -1665,6 +1666,32 @@ void prLayoutTreeSetViewportWheelEvents(PrLayoutTree* tree, PrLayoutWheelEvents 
 
 PrLayoutWheelEvents prLayoutTreeViewportWheelEvents(const PrLayoutTree* tree) {
     return tree->viewportWheelEvents;
+}
+
+void prLayoutTreeSetScrollbarKind(PrLayoutTree* tree, PrLayoutScrollbarKind kind) {
+    PR_ASSERT(kind <= PrLayoutScrollbarKind_Overlay);
+    if (tree->scrollbarKind == kind)
+        return;
+    tree->scrollbarKind = kind;
+    bool room = kind == PrLayoutScrollbarKind_Room;
+    tree->scrollbarWidths[PrLayoutScrollbarWidth_Auto] = prLayoutUnitFromPx(room ? kPrLayoutScrollbarWidth : 0);
+    tree->scrollbarWidths[PrLayoutScrollbarWidth_Thin] = prLayoutUnitFromPx(room ? kPrLayoutScrollbarThinWidth : 0);
+    tree->scrollbarsChanged = true;
+}
+
+PrLayoutScrollbarKind prLayoutTreeScrollbarKind(const PrLayoutTree* tree) {
+    return tree->scrollbarKind;
+}
+
+void prLayoutTreeSetViewportScrollbars(PrLayoutTree* tree, bool shows) {
+    if (tree->viewportScrollbarsHidden != shows)
+        return;
+    tree->viewportScrollbarsHidden = !shows;
+    tree->scrollbarsChanged = true;
+}
+
+bool prLayoutTreeViewportScrollbars(const PrLayoutTree* tree) {
+    return !tree->viewportScrollbarsHidden;
 }
 
 PrTextFont* PR_NULLABLE prLayoutTreeDefaultFont(const PrLayoutTree* tree) {
@@ -2196,6 +2223,8 @@ void prLayoutTreeLayout(PrLayoutTree* tree, const PrLayoutRoot* roots, uint32_t 
     LayoutTree* t = tree;
     t->stats = PrLayoutTreeStats{};
     t->stacking.listsFound = 0;
+    if (!t->relaying)
+        t->layoutParity = !t->layoutParity;
     if (t->frame.open)
         layoutFrameCommit(t);
     PrLayoutVec extent = roots[0].extent;
@@ -2216,8 +2245,10 @@ void prLayoutTreeLayout(PrLayoutTree* tree, const PrLayoutRoot* roots, uint32_t 
         markFontReaders(t);
     // Every laid-out box holds font metrics, which a new target pixel ratio changes and no mark reaches. The boxes are
     // therefore laid out again, and each result is cached for the next layout. A shaping holds no metrics, and stays
-    // cached unless a font that it is set in hints its advances, which the ratio changes.
-    bool metricsChanged = t->metricsGeneration != t->styles->metricsGeneration;
+    // cached unless a font that it is set in hints its advances, which the ratio changes. So do the scrollbars' widths,
+    // which no mark reaches either.
+    bool metricsChanged = t->metricsGeneration != t->styles->metricsGeneration || t->scrollbarsChanged;
+    t->scrollbarsChanged = false;
     if (metricsChanged) {
         t->metricsGeneration = t->styles->metricsGeneration;
         forgetHintedShapings(t);
@@ -2306,6 +2337,37 @@ void prLayoutTreeLayout(PrLayoutTree* tree, const PrLayoutRoot* roots, uint32_t 
     t->viewport = extent;
     layoutAnchoringAdjust(t, resized);
     placePainters(t);
+    // A scroll container's intrinsic sizes add the room of the scrollbars that it shows. One whose scrollbars came to
+    // take other room at its inline sides than it started with is laid out again, with the boxes whose sizes read its
+    // own, once it has them (css-overflow-3/#scrollbar-sizing). Its next layout starts from those scrollbars, so one
+    // more layout settles it. A box laid out more than once shows the scrollbars of every one of them, so that a flex
+    // item measured without the scrollbar that it is placed with settles too.
+    if (!t->relaying) {
+        bool again = false;
+        for (const LayoutScrollbarStart& s : t->resettled.span()) {
+            const LayoutTreeNode& n = nodeAt(t, s.node);
+            if (!n.live || n.scrollbars == s.start)
+                continue;
+            const PrLayoutBoxStyle& box = layoutBoxStyle(t->styles, n.style);
+            LayoutMode mode = layoutOwnMode(t, s.node);
+            LayoutSideFlags inlineSides = LayoutSideFlag_Top | LayoutSideFlag_Bottom;
+            if (layoutIsHorizontal(mode))
+                inlineSides = LayoutSideFlag_Left | LayoutSideFlag_Right;
+            PrLayoutScrollFlags shown = layoutScrollbarsShown(box, PrLayoutScrollFlags(n.scrollbars));
+            if ((layoutGutterSides(t, box, mode, s.start) & inlineSides) !=
+                    (layoutGutterSides(t, box, mode, shown) & inlineSides)) {
+                markDirty(t, s.node);
+                again = true;
+            }
+        }
+        t->resettled.clear();
+        if (again) {
+            t->relaying = true;
+            prLayoutTreeLayout(tree, roots, count);
+            t->relaying = false;
+        }
+    }
+    t->resettled.clear();
 }
 
 PrLayoutTreeStats prLayoutTreeStats(const PrLayoutTree* tree) {

@@ -99,6 +99,11 @@ bool htmlFocusNavigate(PrDomDocument* document, HtmlFocusDirection direction);
 // one, or else the document's focused element, or else its body or its document element (uievents/#event-type-keydown).
 PrDomElement* PR_NULLABLE htmlKeyTarget(PrDomDocument* document);
 
+// Returns the element that a key's scroll starts from in the document that `target`, the key's target, is in
+// (htmlKeyTarget): the target if it is focused, or else the sequential focus navigation starting point, where the user
+// last pressed, or else the target (cssom-view-1/#scrolling, html/#sequential-focus-navigation-starting-point).
+PrDomElement* htmlKeyScrollOrigin(PrDomElement* target);
+
 // Returns the focused element as a document or a shadow root sees it (html/#dom-documentorshadowroot-activeelement).
 PrDomElement* PR_NULLABLE htmlActiveElement(PrDomNode* root);
 

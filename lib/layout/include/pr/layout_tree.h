@@ -101,6 +101,32 @@ PrLayoutMarking prLayoutTreeMarking(const PrLayoutTree* tree);
 void prLayoutTreeSetViewportWheelEvents(PrLayoutTree* tree, PrLayoutWheelEvents events);
 PrLayoutWheelEvents prLayoutTreeViewportWheelEvents(const PrLayoutTree* tree);
 
+// The scrollbars of a tree's scroll containers: none, scrollbars that take room beside the scrollport, or overlays that
+// show over the content and take none (PrLayoutScrollbarActivity). A new tree has none, as a printed page or an image
+// does.
+enum {
+    PrLayoutScrollbarKind_None,
+    PrLayoutScrollbarKind_Room,
+    PrLayoutScrollbarKind_Overlay,
+};
+typedef uint8_t PrLayoutScrollbarKind;
+
+// The widths, in px, of scrollbars that take room, for scrollbar-width auto and thin: the same on every platform, so
+// that content lays out alike everywhere, at the widths that content made for the web commonly meets.
+PR_CONSTANT float kPrLayoutScrollbarWidth = 15.0f;
+PR_CONSTANT float kPrLayoutScrollbarThinWidth = 11.0f;
+
+// Sets or returns the kind of the tree's scrollbars. Setting another kind lays the tree out and paints it again at its
+// next layout.
+void prLayoutTreeSetScrollbarKind(PrLayoutTree* tree, PrLayoutScrollbarKind kind);
+PrLayoutScrollbarKind prLayoutTreeScrollbarKind(const PrLayoutTree* tree);
+
+// Sets or returns whether the viewport shows scrollbars, as the root's overflow asks. It does until this is set. A
+// viewport whose extent follows its content, as that of a document painted in a box of its size does, shows none.
+// Setting another value lays the tree out again at its next layout.
+void prLayoutTreeSetViewportScrollbars(PrLayoutTree* tree, bool shows);
+bool prLayoutTreeViewportScrollbars(const PrLayoutTree* tree);
+
 // Returns the text font of a font group that names none (PrLayoutTreeDesc::font), or null if the tree has none.
 PrTextFont* PR_NULLABLE prLayoutTreeDefaultFont(const PrLayoutTree* tree);
 
@@ -271,7 +297,8 @@ bool prLayoutTreeCaretsHidden(const PrLayoutTree* tree);
 
 // Set and return the element that the user is editing, or kPrLayoutNodeNone. While an element is edited, the block
 // containers inside it clip the content at the end of their lines and show no ellipsis
-// (css-overflow-4/#ellipsis-interaction). They do the same while they hold a caret.
+// (css-overflow-4/#ellipsis-interaction). They do the same while they hold a caret. Scroll anchoring chooses the edited
+// element first for the containers that show it (css-scroll-anchoring-1/#anchor-priority-candidates).
 void prLayoutTreeSetEdited(PrLayoutTree* tree, PrLayoutNode element);
 PrLayoutNode prLayoutTreeEdited(const PrLayoutTree* tree);
 

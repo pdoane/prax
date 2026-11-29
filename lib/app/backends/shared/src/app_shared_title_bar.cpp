@@ -17,7 +17,7 @@ void appTitleBarRegionsReset(AppTitleBarRegions& regions) {
 PrAppTitleBarRegionKind appTitleBarRegionAt(const AppTitleBarRegions& regions, PrVec2 point) {
     for (uint32_t i = regions.regions.count; i > 0; --i) {
         const PrRect& rect = regions.regions.data[i - 1].rect;
-        if (point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom)
+        if (prRectContains(rect, point))
             return regions.regions.data[i - 1].kind;
     }
     return PrAppTitleBarRegionKind_Client;

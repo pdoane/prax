@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>overscroll-behavior-inline and overscroll-behavior-block</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=support/chain.css>
+<style>
+  .outer > .tall { width: 300px; }
+  .inner > div { width: 300px; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Overscroll Behavior 1 · 4.4 Flow-relative Longhands for overscroll-behavior</div>
+  <h1>overscroll-behavior-inline and overscroll-behavior-block</h1>
+  <p class=pr-lede><q>These properties correspond to the 'overscroll-behavior-x' and 'overscroll-behavior-y'
+  properties. The mapping depends on the element's 'writing-mode'.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-overscroll-1/#overscroll-behavior-longhands-logical">CSS Overscroll Behavior 1 §4.4</a></span></p>
+</header>
+
+<section>
+  <h2>The block axis follows the writing mode</h2>
+  <p>The blue box sets <code>overscroll-behavior-block: contain</code> and starts at its far corner. Turn the wheel
+  down over it, then scroll right over it.</p>
+  <figure>
+    <div class="pr-stage stage"><div class=outer><div class=tall><div class=inner style="overscroll-behavior-block: contain"><div></div></div></div></div></div>
+    <figcaption><code>horizontal-tb</code>: the block axis is vertical. Down stays; right scrolls the striped
+    box.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage stage"><div class=outer><div class=tall><div class=inner style="overscroll-behavior-block: contain; writing-mode: vertical-rl"><div></div></div></div></div></div>
+    <figcaption><code>vertical-rl</code>: the block axis is horizontal. Down scrolls the striped box; right
+    stays.</figcaption>
+  </figure>
+</section>
+
+<script src=support/chain.js></script>
+</body>
+</html>

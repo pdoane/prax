@@ -613,7 +613,7 @@ PrLayoutNode prUiTextEdit(PrUi* ui, const PrUiTextEditDesc* desc) {
         if (prLayoutNodeTextCaret(editor.tree, piece.node, editor.shownOffset(editor.caret) - piece.start,
                 editor.affinity, PrLayoutCoordinates_Viewport, &rect)) {
             rect.right = rect.left + prLayoutUnitFromPx(1);
-            prUiRevealRect(ui, piece.node, rect);
+            prUiRevealRect(ui, piece.node, rect, PrUiScrollBehavior_Instant);
         }
     }
 

@@ -189,6 +189,11 @@ struct DomDocumentHost {
     // when it paints. Null for a host that always returns false.
     bool (*PR_NULLABLE viewport)(void* PR_NULLABLE context, PrVec2* out);
 
+    // Returns the element of the document around this one whose content this document's browsing context is, as an
+    // iframe, if that document is same origin with this one. Returns null if the browsing context is top-level, nothing
+    // holds it, or the document around it is of another origin. Null for a host whose documents are all top-level.
+    PrDomElement* PR_NULLABLE (*PR_NULLABLE sameOriginContainer)(void* PR_NULLABLE context);
+
     // Tells the browsing context that the document's sheets that block scripts or rendering have changed. A script that
     // waits for them may then run, or the document's rendering may start.
     void (*PR_NONNULL sheetsChanged)(void* PR_NULLABLE context);

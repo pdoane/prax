@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>overflow-anchor: auto, none</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=support/anchor.css>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Scroll Anchoring 1 · 3 Exclusion API</div>
+  <h1>overflow-anchor: auto, none</h1>
+  <p class=pr-lede><code>overflow-anchor: auto | none</code> <q>'overflow-anchor' can disable scroll anchoring in part
+  or all of a webpage (opt out), or exclude portions of the DOM from the anchor node selection algorithm.</q> <span
+  class=pr-cite><a href="https://drafts.csswg.org/css-scroll-anchoring-1/#exclusion-api">CSS Scroll Anchoring 1
+  §3</a></span></p>
+</header>
+
+<section>
+  <h2>An excluded node is passed over</h2>
+  <p><q>none: Declares that the element and its descendants … are not eligible to participate in the anchor node
+  selection algorithm.</q> Each box shows rows 4 to 7, scrolled 60px. A frame after load, a 30px pink block is added
+  between rows 4 and 5.</p>
+  <figure>
+    <div class="pr-stage stage"><div class=list id=auto data-scroll=60></div></div>
+    <figcaption>Row 4, at the top, is the anchor and stays: the pink shows below it, and rows 5 and 6 move down
+    30px.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage stage"><div class=list id=none data-scroll=60></div></div>
+    <figcaption>Row 4 is <code>none</code>, so row 5 is the anchor and stays: row 4 moves up 30px and out of the
+    view, and the lower 20px of the pink block shows at the top.</figcaption>
+  </figure>
+</section>
+
+<script src=support/anchor.js></script>
+<script>
+  changes.auto = list => list.children[3].after(added());
+  changes.none = list => list.children[3].after(added());
+  addEventListener("load", () => { document.getElementById("none").children[3].style.overflowAnchor = "none"; });
+</script>
+</body>
+</html>

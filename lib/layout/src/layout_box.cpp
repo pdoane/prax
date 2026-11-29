@@ -59,15 +59,6 @@ PrLayoutRect cutAtOrigin(const LayoutTree* tree, const LayoutFragment* fragment,
     return area;
 }
 
-// Returns the padding box of `fragment`, styled by `box`, from its top left.
-PrLayoutRect paddingBox(const LayoutFragment* fragment, const PrLayoutBoxStyle& box) {
-    return PrLayoutRect{
-        box.border[PrRectSide_Left], box.border[PrRectSide_Top],
-        fragment->extent.x - box.border[PrRectSide_Right],
-        fragment->extent.y - box.border[PrRectSide_Bottom],
-    };
-}
-
 // Returns `area` extended by what each child of `fragment` adds to its overflow, from its top left. The border box of
 // the fragment itself is not included, because the scrollable overflow of a box starts from its padding box.
 PrLayoutRect childrenReach(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutRect area) {
@@ -217,21 +208,127 @@ void layoutFragmentSetOverflow(const LayoutTree* tree, LayoutFragment* fragment)
 
 void layoutScrollerSetOverflow(const LayoutTree* tree, LayoutFragment* fragment, const PrLayoutBoxStyle& box,
         const PrLayoutUnit* padding, LayoutMode mode, PrLayoutRect flow) {
-    PrLayoutRect port = paddingBox(fragment, box);
-    PrLayoutRect bounds = flow;
-    bool any = true;
-    addInFlowBounds(fragment, kLayoutVecZero, bounds, any);
-    bounds = PrLayoutRect{
-        bounds.left - padding[PrRectSide_Left], bounds.top - padding[PrRectSide_Top],
-        bounds.right + padding[PrRectSide_Right], bounds.bottom + padding[PrRectSide_Bottom],
+    PrLayoutRect port = layoutPaddingBox(tree, fragment, box);
+    // The padding surrounds the in-flow content where layout placed it, whose end follows the margins of the boxes that
+    // end it (css-overflow-3/#scrollable-overflow-calculation). A flex or grid container's in-flow content holds the
+    // margin boxes of its items, before relative positioning moves them. A block container's holds the end of its flow
+    // in the block axis, and the border boxes of its in-flow boxes and lines in the inline axis.
+    auto padded = [](PrLayoutRect rect, const PrLayoutUnit* by) {
+        return PrLayoutRect{
+            rect.left - by[PrRectSide_Left], rect.top - by[PrRectSide_Top],
+            rect.right + by[PrRectSide_Right], rect.bottom + by[PrRectSide_Bottom],
+        };
     };
+    PrLayoutRect bounds = padded(flow, padding);
+    if (!layoutIsFlexContainer(box) && !layoutIsGridContainer(box)) {
+        PrLayoutUnit inlinePadding[PrRectSide_Count] = {};
+        const LayoutSide inlineSides[] = {LayoutSide_InlineStart, LayoutSide_InlineEnd};
+        bool inlinePadded = false;
+        for (LayoutSide side : inlineSides) {
+            PrRectSide physical = layoutPhysicalSide(mode, side);
+            inlinePadding[physical] = padding[physical];
+            inlinePadded = inlinePadded || padding[physical] != kLayoutUnitZero;
+        }
+        // Without inline padding, the in-flow boxes add nothing that the children's reach does not.
+        if (inlinePadded) {
+            PrLayoutRect boxes = flow;
+            bool any = true;
+            addInFlowBounds(fragment, kLayoutVecZero, boxes, any);
+            bounds = layoutRectUnion(bounds, padded(boxes, inlinePadding));
+        }
+    }
     fragment->overflow =
         cutAtOrigin(tree, fragment, box, layoutRectUnion(childrenReach(tree, fragment, port), bounds), port, mode);
 }
 
+PrLayoutScrollFlags layoutOverflowing(PrLayoutVec port, PrLayoutRect content) {
+    PrLayoutScrollFlags axes = 0;
+    if (port.x > kLayoutUnitZero && (content.left < kLayoutUnitZero || content.right > port.x))
+        axes |= PrLayoutScrollFlag_X;
+    if (port.y > kLayoutUnitZero && (content.top < kLayoutUnitZero || content.bottom > port.y))
+        axes |= PrLayoutScrollFlag_Y;
+    return axes;
+}
+
+PrLayoutScrollFlags layoutScrollbarsShown(const PrLayoutBoxStyle& box, PrLayoutScrollFlags overflowing) {
+    if (box.scrollbarWidth == PrLayoutScrollbarWidth_None)
+        return 0;
+    auto shows = [](PrLayoutOverflow overflow, bool overflows) {
+        if (overflow == PrLayoutOverflow_Scroll)
+            return true;
+        return (overflow == PrLayoutOverflow_Auto || overflow == PrLayoutOverflow_Visible) && overflows;
+    };
+    PrLayoutScrollFlags shown = 0;
+    if (shows(box.overflowX, (overflowing & PrLayoutScrollFlag_X) != 0))
+        shown |= PrLayoutScrollFlag_X;
+    if (shows(box.overflowY, (overflowing & PrLayoutScrollFlag_Y) != 0))
+        shown |= PrLayoutScrollFlag_Y;
+    return shown;
+}
+
+LayoutSideFlags layoutGutterSides(const LayoutTree* tree, const PrLayoutBoxStyle& box, LayoutMode mode,
+        PrLayoutScrollFlags shown) {
+    if (layoutScrollbarRoom(tree, box) == kLayoutUnitZero)
+        return 0;
+    bool vertical = !layoutIsHorizontal(mode);
+    LayoutSideFlags verticalSide = LayoutSideFlag_Right;
+    if (!vertical && mode.direction == PrTextDirection_Rtl)
+        verticalSide = LayoutSideFlag_Left;
+    LayoutSideFlags sides = 0;
+    if ((shown & PrLayoutScrollFlag_Y) != 0)
+        sides |= verticalSide;
+    if ((shown & PrLayoutScrollFlag_X) != 0)
+        sides |= LayoutSideFlag_Bottom;
+    // The gutter that the property controls is the one at an inline side, along the block axis.
+    LayoutSideFlags inlineSide = vertical ? LayoutSideFlag_Bottom : verticalSide;
+    PrLayoutOverflow blockOverflow = vertical ? box.overflowX : box.overflowY;
+    if (box.scrollbarGutter != PrLayoutScrollbarGutter_Auto && blockOverflow != PrLayoutOverflow_Clip)
+        sides |= inlineSide;
+    if (box.scrollbarGutter == PrLayoutScrollbarGutter_StableBothEdges && (sides & inlineSide) != 0) {
+        if (vertical)
+            sides |= LayoutSideFlag_Top;
+        else
+            sides |= LayoutSideFlag_Left | LayoutSideFlag_Right;
+    }
+    return sides;
+}
+
+PrLayoutRect layoutGuttersInset(PrLayoutRect rect, LayoutSideFlags gutters, PrLayoutUnit room) {
+    if ((gutters & LayoutSideFlag_Left) != 0)
+        rect.left = rect.left + room;
+    if ((gutters & LayoutSideFlag_Top) != 0)
+        rect.top = rect.top + room;
+    if ((gutters & LayoutSideFlag_Right) != 0)
+        rect.right = rect.right - room;
+    if ((gutters & LayoutSideFlag_Bottom) != 0)
+        rect.bottom = rect.bottom - room;
+    rect.right = layoutUnitMax(rect.left, rect.right);
+    rect.bottom = layoutUnitMax(rect.top, rect.bottom);
+    return rect;
+}
+
+PrLayoutRect layoutViewportPort(const LayoutTree* tree, const LayoutFragment* viewport) {
+    PrLayoutRect rect = layoutRectAt(kLayoutVecZero, viewport->extent);
+    LayoutSideFlags gutters = layoutFragmentGutters(viewport);
+    if (gutters == 0 || tree->root == kPrLayoutNodeNone)
+        return rect;
+    const PrLayoutBoxStyle& root = layoutBoxStyle(tree->styles, layoutTreeNode(tree, tree->root).style);
+    return layoutGuttersInset(rect, gutters, layoutScrollbarRoom(tree, root));
+}
+
+PrLayoutRect layoutPaddingBox(const LayoutTree* tree, const LayoutFragment* fragment, const PrLayoutBoxStyle& box) {
+    PrLayoutRect rect{
+        box.border[PrRectSide_Left], box.border[PrRectSide_Top],
+        layoutUnitMax(box.border[PrRectSide_Left], fragment->extent.x - box.border[PrRectSide_Right]),
+        layoutUnitMax(box.border[PrRectSide_Top], fragment->extent.y - box.border[PrRectSide_Bottom]),
+    };
+    LayoutSideFlags gutters = layoutFragmentGutters(fragment);
+    return gutters != 0 ? layoutGuttersInset(rect, gutters, layoutScrollbarRoom(tree, box)) : rect;
+}
+
 PrLayoutRect layoutScrollingArea(const LayoutTree* tree, const LayoutFragment* fragment, const PrLayoutBoxStyle& box,
         LayoutMode mode) {
-    PrLayoutRect port = paddingBox(fragment, box);
+    PrLayoutRect port = layoutPaddingBox(tree, fragment, box);
     return layoutRectMoved(cutAtOrigin(tree, fragment, box, childrenReach(tree, fragment, port), port, mode),
         PrLayoutVec{-port.left, -port.top});
 }
@@ -251,11 +348,20 @@ PrLayoutVec layoutScrollClamp(PrLayoutVec offset, PrLayoutRect range) {
     };
 }
 
+PrLayoutRect layoutBoxScrollRange(const PrLayoutBoxStyle& box, PrLayoutVec portExtent, PrLayoutRect content) {
+    PrLayoutRect range = layoutScrollRange(portExtent, content);
+    if (box.overflowX == PrLayoutOverflow_Clip)
+        range.left = range.right = kLayoutUnitZero;
+    if (box.overflowY == PrLayoutOverflow_Clip)
+        range.top = range.bottom = kLayoutUnitZero;
+    return range;
+}
+
 PrLayoutScrollFlags layoutUserAxes(const PrLayoutBoxStyle& box) {
     PrLayoutScrollFlags axes = 0;
-    if (box.overflowX == PrLayoutOverflow_Scroll)
+    if (box.overflowX == PrLayoutOverflow_Scroll || box.overflowX == PrLayoutOverflow_Auto)
         axes |= PrLayoutScrollFlag_X;
-    if (box.overflowY == PrLayoutOverflow_Scroll)
+    if (box.overflowY == PrLayoutOverflow_Scroll || box.overflowY == PrLayoutOverflow_Auto)
         axes |= PrLayoutScrollFlag_Y;
     return axes;
 }
@@ -264,11 +370,15 @@ PrLayoutScrollFlags layoutChainAxes(const PrLayoutBoxStyle& box) {
     auto chains = [](PrLayoutOverscroll overscroll) {
         return overscroll == PrLayoutOverscroll_Auto || overscroll == PrLayoutOverscroll_Chain;
     };
-    PrLayoutScrollFlags user = layoutUserAxes(box);
+    // An axis that clips is not scrollable, and a scroll along it passes the container by
+    // (css-overflow-3/#overflow-control).
+    auto scrollable = [](PrLayoutOverflow overflow) {
+        return overflow != PrLayoutOverflow_Clip && overflow != PrLayoutOverflow_Visible;
+    };
     PrLayoutScrollFlags axes = 0;
-    if ((user & PrLayoutScrollFlag_X) == 0 || chains(box.overscrollX))
+    if (!scrollable(box.overflowX) || chains(box.overscrollX))
         axes |= PrLayoutScrollFlag_X;
-    if ((user & PrLayoutScrollFlag_Y) == 0 || chains(box.overscrollY))
+    if (!scrollable(box.overflowY) || chains(box.overscrollY))
         axes |= PrLayoutScrollFlag_Y;
     return axes;
 }

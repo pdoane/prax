@@ -80,8 +80,9 @@ bool prLayoutNodeLocalPoint(PrLayoutTree* tree, PrLayoutNode node, PrLayoutVec p
 bool prLayoutNodeMapFromBox(PrLayoutTree* tree, PrLayoutNode node, PrDVec2* PR_NULLABLE points, uint32_t count);
 
 // Returns the physical extent of the content box of an element's box from the last layout: its border box less the
-// borders and the padding, whose percentages resolved against its containing block. Returns zero for an inline box,
-// text, an element that generates no box, or an erased node, because no single box holds their content.
+// borders and the padding, whose percentages resolved against its containing block. It holds the room that a scroll
+// container's scrollbars take, as the sizes that its style gives do. Returns zero for an inline box, text, an element
+// that generates no box, or an erased node, because no single box holds their content.
 PrLayoutVec prLayoutNodeContentExtent(const PrLayoutTree* tree, PrLayoutNode node);
 
 // Returns the inline size of the containing block of an element's box from the last layout, which the percentages of
@@ -270,15 +271,22 @@ typedef uint8_t PrLayoutScrollFlags;
 // is the scrollport's displacement from its unscrolled position, the scroll origin, which is the corner of the padding
 // box that is block-start and inline-start in the box's writing mode. The offset is negative toward an origin at the
 // right or bottom edge (cssom-view-1/#scroll-an-element). A box that is not a scroll container has an empty range.
+//
+// The scrollport is the padding box, or the viewport, less the room that the scrollbars take beside it
+// (prLayoutTreeSetScrollbarKind). It lies at `portOffset` in `extent`, the border box or the viewport's extent.
 typedef struct PrLayoutScrollInfo {
     PrLayoutVec offset;             // the scroll offset, within the range
     PrLayoutRect range;             // smallest scroll offsets as left and top, greatest as right and bottom
-    PrLayoutVec portExtent;         // the scrollport: the padding box, or the viewport's extent
+    PrLayoutVec extent;             // the border box, or the viewport's extent
+    PrLayoutVec portOffset;         // the scrollport's top left, from the top left of `extent`
+    PrLayoutVec portExtent;         // the scrollport
     PrLayoutRect content;           // the scrolling area, from the unscrolled scrollport's top left, holding it
+    PrLayoutScrollFlags scrollbars; // the axes along which a scroll container shows a scrollbar
     PrLayoutScrollFlags userAxes;   // the axes a user can scroll
 
     // The axes along which a user's scroll that the container cannot take passes on to the containers around it
-    // (css-overscroll-1/#scroll-chaining). A scroll passes along an axis that the user cannot scroll.
+    // (css-overscroll-1/#scroll-chaining). A scroll passes along an axis that is not scrollable, and overscroll
+    // behavior decides the scrollable axes, those that the user cannot scroll too.
     PrLayoutScrollFlags chainAxes;
 
     bool scrollContainer;           // true for a scroll container; always true for the viewport, never for the root
@@ -287,6 +295,21 @@ typedef struct PrLayoutScrollInfo {
 // Writes the scroll state of the element, or of the viewport for kPrLayoutNodeNone, to `out`. Returns false and writes
 // nothing if the element generates no block box.
 bool prLayoutNodeScrollInfo(PrLayoutTree* tree, PrLayoutNode element, PrLayoutScrollInfo* out);
+
+// Writes to `out`, by PrRectSide, the scroll padding of the scroll container `element`, or of the viewport for
+// kPrLayoutNodeNone, which takes the root's (PrLayoutScrollStyle): how far its scrollport is inset to the area where a
+// scroll places what it brings into view, resolved against the scrollport's extent as of the last layout. Returns false
+// and writes nothing if the element is not a scroll container.
+bool prLayoutNodeScrollPadding(PrLayoutTree* tree, PrLayoutNode element, PrLayoutUnit* out);
+
+// Returns true if the box of `node` stays where it is in the viewport as the viewport scrolls: a box out of flow on the
+// way from it to the viewport along its containing blocks is fixed, and the viewport is that box's containing block
+// (css-position-3/#fixed-cb).
+bool prLayoutNodeFixedToViewport(const PrLayoutTree* tree, PrLayoutNode node);
+
+// Writes to `out`, by PrRectSide, the scroll margin of the box of `element` (PrLayoutScrollStyle): how far a scroll
+// that brings the box into view outsets its border box.
+void prLayoutNodeScrollMargin(const PrLayoutTree* tree, PrLayoutNode element, PrLayoutUnit* out);
 
 // Returns the scroll container that scrolls the box of `node`, as of the last layout: the nearest scroll container that
 // contains it, following a box out of flow to its containing block (css-position-3/#def-cb). Returns kPrLayoutNodeNone

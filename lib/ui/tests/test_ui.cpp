@@ -1,5 +1,6 @@
 #include "pr/hash.h"
 #include "pr/layout_query.h"
+#include "pr/layout_smooth_scroll.h"
 #include "pr/mem.h"
 #include "pr/ui.h"
 
@@ -973,7 +974,8 @@ TEST_CASE("the wheel scrolls the innermost scroll container, and what it cannot 
     f.frame();
     CHECK(prLayoutNodeScroll(f.tree, inner).y.raw == prLayoutUnitFromPx(60).raw);
     CHECK(prLayoutNodeScroll(f.tree, outer).y.raw == 0);
-    // The inner container has 40 px left to scroll, and the outer container takes the other 60 px.
+    // A later gesture: the inner container has 40 px left to scroll, and the outer container takes the other 60 px.
+    f.time += 1;
     f.wheel(50, 50, 0, 100);
     f.frame();
     CHECK(prLayoutNodeScroll(f.tree, inner).y.raw == prLayoutUnitFromPx(100).raw);
@@ -982,17 +984,207 @@ TEST_CASE("the wheel scrolls the innermost scroll container, and what it cannot 
     CHECK(prLayoutTreeStats(f.tree).blocksLaidOut == 0);
 }
 
-TEST_CASE("a wheel that turns by lines scrolls by lines of the default line height") {
+TEST_CASE("gestures keep the container that they first scrolled until a pause, and stop at its end") {
+    UiFixture f;
+    PrLayoutNode outer = kPrLayoutNodeNone;
+    PrLayoutNode inner = kPrLayoutNodeNone;
+    f.build = [&] {
+        PrLayoutNode outerContent = kPrLayoutNodeNone;
+        outer = f.scroller(f.root, 0, 0, 400, 400, 400, 1000, &outerContent);
+        inner = f.scroller(outerContent, 10, 10, 200, 200, 200, 300);
+    };
+    f.frame();
+    // A trackpad's flick: the inner container takes it to its end at 100, through its momentum, and the rest is lost.
+    f.wheel(50, 50, 0, 0, PrAppScrollPhase_Begin);
+    f.frame();
+    f.wheel(50, 50, 0, 60, PrAppScrollPhase_Change);
+    f.frame();
+    f.wheel(50, 50, 0, 60, PrAppScrollPhase_Momentum);
+    f.frame();
+    CHECK(prLayoutNodeScroll(f.tree, inner).y.raw == prLayoutUnitFromPx(100).raw);
+    CHECK(prLayoutNodeScroll(f.tree, outer).y.raw == 0);
+    // A flick soon after keeps the inner container.
+    f.time += 0.05;
+    f.wheel(50, 50, 0, 0, PrAppScrollPhase_Begin);
+    f.wheel(50, 50, 0, 30, PrAppScrollPhase_Change);
+    f.frame();
+    CHECK(prLayoutNodeScroll(f.tree, outer).y.raw == 0);
+    // Momentum that the inner container at its end cannot take keeps nothing, and a flick after a pause in moving
+    // chains past it.
+    for (int i = 0; i < 20; ++i) {
+        f.time += 0.016;
+        f.wheel(50, 50, 0, 20, PrAppScrollPhase_Momentum);
+        f.frame();
+    }
+    CHECK(prLayoutNodeScroll(f.tree, outer).y.raw == 0);
+    f.time += 0.016;
+    f.wheel(50, 50, 0, 0, PrAppScrollPhase_Begin);
+    f.wheel(50, 50, 0, 30, PrAppScrollPhase_Change);
+    f.frame();
+    CHECK(prLayoutNodeScroll(f.tree, outer).y.raw == prLayoutUnitFromPx(30).raw);
+}
+
+TEST_CASE("a scrollbar's thumb drags its container's content, and a press on its track moves the thumb there") {
+    UiFixture f;
+    f.preferences.scrollbarsTakeSpace = true;
+    PrLayoutNode scroller = kPrLayoutNodeNone;
+    PrLayoutNode content = kPrLayoutNodeNone;
+    f.build = [&] {
+        scroller = f.scroller(f.root, 0, 0, 200, 200, 200, 1000, &content);
+        prUiSetFlags(f.ui, content, PrUiFlag_Pressable);
+    };
+    f.frame();
+    auto offset = [&] { return prLayoutUnitToPx(prLayoutNodeScroll(f.tree, scroller).y); };
+    // The vertical scrollbar runs down the right 15 px, above the horizontal one, and its thumb starts at its top. The
+    // track of 181 px past its insets holds a thumb of 185 / 1000 of it, so a px of the thumb is 815 / 147.5 px of the
+    // scroll range.
+    f.move(192, 10);
+    f.down(192, 10);
+    f.move(192, 30);
+    f.frame();
+    CHECK(offset() == doctest::Approx(20 * 815 / (181 - 181 * 0.185)).epsilon(0.01));
+    // The press on the thumb reaches nothing beneath it.
+    CHECK_FALSE(prUiIsPressed(f.ui, content, 0));
+    f.up(192, 30);
+    f.frame();
+    // Below the thumb, a press centers the thumb on the pointer, 2 px past the track's start and half the thumb's
+    // length above the pointer, and the drag goes on from there.
+    constexpr float kThumb = 181 * 0.185f;
+    constexpr float kPerPx = 815 / (181 - kThumb);
+    f.down(192, 150);
+    f.frame();
+    CHECK(offset() == doctest::Approx((150 - kThumb / 2 - 2) * kPerPx).epsilon(0.01));
+    f.move(192, 160);
+    f.up(192, 160);
+    f.frame();
+    CHECK(offset() == doctest::Approx((160 - kThumb / 2 - 2) * kPerPx).epsilon(0.01));
+    CHECK_FALSE(prUiClicked(f.ui, content, 0));
+}
+
+TEST_CASE("the pointer on an overlay's scrollbar is over its container, and not the content beneath it") {
+    UiFixture f;
+    f.preferences.scrollbarsTakeSpace = false;
+    PrLayoutNode scroller = kPrLayoutNodeNone;
+    PrLayoutNode content = kPrLayoutNodeNone;
+    f.build = [&] {
+        scroller = f.scroller(f.root, 0, 0, 200, 200, 200, 1000, &content);
+        prUiSetFlags(f.ui, content, PrUiFlag_Pressable);
+    };
+    f.frame();
+    f.move(100, 100);
+    f.frame();
+    CHECK(prUiIsHovered(f.ui, content));
+    // The vertical overlay's band is the right 12 px, over the content.
+    f.move(195, 100);
+    f.frame();
+    CHECK_FALSE(prUiIsHovered(f.ui, content));
+    CHECK(prUiIsHovered(f.ui, scroller));
+    f.press(195, 100);
+    f.frame();
+    CHECK_FALSE(prUiClicked(f.ui, content, 0));
+}
+
+TEST_CASE("a smooth scroll eases to its target over a time that grows with its distance, and a wheel stops it") {
+    UiFixture f;
+    PrLayoutNode scroller = kPrLayoutNodeNone;
+    f.build = [&] { scroller = f.scroller(f.root, 0, 0, 200, 200, 200, 3000); };
+    f.frame();
+    auto offset = [&] { return prLayoutUnitToPx(prLayoutNodeScroll(f.tree, scroller).y); };
+    PrLayoutVec target = prLayoutVecFromPx(PrVec2{0, 1000});
+    double time = prLayoutSmoothScrollTime(PrLayoutVec{}, target);
+    CHECK(time == doctest::Approx(prF64Sqrt(1000) / 60));
+    prUiScrollTo(f.ui, scroller, target, PrUiScrollBehavior_Smooth);
+    PrLayoutVec aim{};
+    prUiScrollTarget(f.ui, scroller, &aim);
+    CHECK(aim == target);
+    // Halfway through its time, `ease` has gone about 80% of the way.
+    f.frame(time / 2);
+    CHECK(offset() == doctest::Approx(802).epsilon(0.01));
+    CHECK(prUiOutput(f.ui).wantsFrame);
+    f.frame(time / 2);
+    CHECK(offset() == 1000);
+    f.frame();
+    CHECK_FALSE(prUiOutput(f.ui).wantsFrame);
+    // A wheel during a smooth scroll stops it where it is.
+    prUiScrollTo(f.ui, scroller, PrLayoutVec{}, PrUiScrollBehavior_Smooth);
+    f.frame(0.1);
+    float stopped = offset();
+    CHECK(stopped < 1000);
+    CHECK(stopped > 0);
+    // The wheel comes in a frame at the same time, so the smooth scroll takes no further step first.
+    f.wheel(50, 50, 0, 10);
+    f.frame(0);
+    CHECK(offset() == doctest::Approx(stopped + 10));
+    f.frame(1);
+    CHECK(offset() == doctest::Approx(stopped + 10));
+    // For a user who prefers reduced motion, it moves at once.
+    f.preferences.reducedMotion = true;
+    f.frame();
+    prUiScrollTo(f.ui, scroller, prLayoutVecFromPx(PrVec2{0, 2000}), PrUiScrollBehavior_Smooth);
+    CHECK(offset() == 2000);
+}
+
+TEST_CASE("a wheel that turns by lines scrolls smoothly by lines of the default line height, and notches add up") {
     UiFixture f;
     PrLayoutNode scroller = kPrLayoutNodeNone;
     f.build = [&] { scroller = f.scroller(f.root, 0, 0, 400, 400, 400, 1000); };
     f.frame();
-    f.push(PrAppEvent{
-        .kind = PrAppEventKind_Scroll,
-        .scroll = {.position = PrVec2{50, 50}, .delta = PrVec2{0, 2}, .unit = PrAppScrollUnit_Line},
-    });
+    auto notch = [&](float lines) {
+        f.push(PrAppEvent{
+            .kind = PrAppEventKind_Scroll,
+            .time = f.time,
+            .scroll = {.position = PrVec2{50, 50}, .delta = PrVec2{0, lines}, .unit = PrAppScrollUnit_Line},
+        });
+    };
+    notch(2);
+    f.frame(0);
+    PrLayoutVec target{};
+    prUiScrollTarget(f.ui, scroller, &target);
+    CHECK(target.y.raw == prLayoutUnitFromPx(2 * kPrAppScrollLineHeight).raw);
+    CHECK(prLayoutNodeScroll(f.tree, scroller).y.raw == 0);
+    // A notch while the scroll runs goes on from its target.
+    f.frame(0.05);
+    notch(1);
+    f.frame(0);
+    prUiScrollTarget(f.ui, scroller, &target);
+    CHECK(target.y.raw == prLayoutUnitFromPx(3 * kPrAppScrollLineHeight).raw);
+    f.frame(1);
+    CHECK(prLayoutNodeScroll(f.tree, scroller).y.raw == prLayoutUnitFromPx(3 * kPrAppScrollLineHeight).raw);
+}
+
+TEST_CASE("keys that no node claims scroll the nearest scroll container that can move their way") {
+    UiFixture f;
+    PrLayoutNode outer = kPrLayoutNodeNone;
+    PrLayoutNode inner = kPrLayoutNodeNone;
+    f.build = [&] {
+        PrLayoutNode outerContent = kPrLayoutNodeNone;
+        outer = f.scroller(f.root, 0, 0, 400, 400, 400, 1000, &outerContent);
+        inner = f.scroller(outerContent, 10, 10, 200, 200, 200, 300);
+    };
     f.frame();
-    CHECK(prLayoutNodeScroll(f.tree, scroller).y.raw == prLayoutUnitFromPx(2 * kPrAppScrollLineHeight).raw);
+    auto target = [&](PrLayoutNode node) {
+        PrLayoutVec at{};
+        prUiScrollTarget(f.ui, node, &at);
+        return prLayoutUnitToPx(at.y);
+    };
+    // From the node under the pointer, Down scrolls the inner container a line, and End takes it to its end.
+    f.move(50, 50);
+    f.key(PrAppKey_Down);
+    f.frame();
+    CHECK(target(inner) == kPrAppScrollLineHeight);
+    f.key(PrAppKey_End);
+    f.frame();
+    CHECK(target(inner) == 100);
+    // The inner container at its end passes Page Down to the outer one, which pages by its scrollport less a line, and
+    // a second Page Down while the first runs adds to it, as far as the end of its range at 600.
+    f.key(PrAppKey_PageDown);
+    f.frame();
+    CHECK(target(outer) == 400 - kPrAppScrollLineHeight);
+    f.key(PrAppKey_PageDown);
+    f.frame();
+    CHECK(target(outer) == 600);
+    f.frame(2);
+    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, outer).y) == 600);
 }
 
 TEST_CASE("a wheel node takes the deltas itself") {
@@ -1546,7 +1738,7 @@ TEST_CASE("reveal scrolls a node into its scroll container's view") {
         scroller = f.scroller(f.root, 0, 0, 200, 200, 200, 1000, &content);
         item = f.box(content, 0, 500, 50, 50);
         if (reveal) {
-            prUiReveal(f.ui, item);
+            prUiReveal(f.ui, item, PrUiScrollBehavior_Instant);
             reveal = false;
         }
     };

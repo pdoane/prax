@@ -17,6 +17,10 @@ static_assert(countOf(kColorSchemes) == PrAppColorScheme_Dark + 1, "a name for e
 const char* const kContrasts[] = {"NoPreference", "More", "Less", "Custom"};
 static_assert(countOf(kContrasts) == PrAppContrast_Custom + 1, "a name for each contrast preference");
 
+const char* const kScrollbarVisibilities[] = {"Always", "WhileActive"};
+static_assert(countOf(kScrollbarVisibilities) == PrAppScrollbarVisibility_WhileActive + 1,
+    "a name for each scrollbar visibility");
+
 } // namespace
 
 } // namespace pr_impl
@@ -31,6 +35,15 @@ PrStringView prAppContrastName(PrAppContrast contrast) {
     return appNameOf(kContrasts, contrast);
 }
 
+PrStringView prAppScrollbarVisibilityName(PrAppScrollbarVisibility visibility) {
+    return appNameOf(kScrollbarVisibilities, visibility);
+}
+
 PrAppUserPreferences prAppUserPreferencesDefault(void) {
-    return PrAppUserPreferences{.colorScheme = PrAppColorScheme_Light, .textScale = 1};
+    return PrAppUserPreferences{
+        .colorScheme = PrAppColorScheme_Light,
+        .scrollbarsTakeSpace = true,
+        .scrollbarVisibility = PrAppScrollbarVisibility_Always,
+        .textScale = 1,
+    };
 }

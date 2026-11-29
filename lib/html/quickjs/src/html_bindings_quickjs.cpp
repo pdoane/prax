@@ -3525,6 +3525,13 @@ constexpr JSCFunctionListEntry kIFrameElementProto[] = {
     PR_JS_GET_SET("sandbox", iframeSandbox, (jsPutForwards<"sandbox", "value">)),
     PR_JS_DOM_REFLECT_STRING("width", "width"),
     PR_JS_DOM_REFLECT_STRING("height", "height"),
+    // The obsolete members (html/#HTMLIFrameElement-partial).
+    PR_JS_DOM_REFLECT_STRING("align", "align"),
+    PR_JS_DOM_REFLECT_STRING("scrolling", "scrolling"),
+    PR_JS_DOM_REFLECT_STRING("frameBorder", "frameborder"),
+    PR_REFLECT_URL("longDesc", "longdesc"),
+    PR_JS_DOM_REFLECT_STRING("marginHeight", "marginheight"),
+    PR_JS_DOM_REFLECT_STRING("marginWidth", "marginwidth"),
     PR_JS_GET("contentWindow", jsHtmlContentWindowGetter<&htmlIFrameElementClass>),
     PR_JS_GET("contentDocument", jsHtmlContentDocumentGetter<&htmlIFrameElementClass>),
     PR_JS_METHOD("getSVGDocument", 0, jsHtmlSvgDocumentMethod<&htmlIFrameElementClass>),

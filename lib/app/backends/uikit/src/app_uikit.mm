@@ -615,6 +615,8 @@ using namespace pr_impl;
         preferences.contrast = PrAppContrast_More;
     preferences.reducedMotion = UIAccessibilityIsReduceMotionEnabled();
     preferences.reducedTransparency = UIAccessibilityIsReduceTransparencyEnabled();
+    preferences.scrollbarsTakeSpace = false;
+    preferences.scrollbarVisibility = PrAppScrollbarVisibility_WhileActive;
     // The scale of the body text at the user's text size, which is 1 at the default size.
     preferences.textScale =
         float([UIFontMetrics.defaultMetrics scaledValueForValue:1 compatibleWithTraitCollection:traits]);

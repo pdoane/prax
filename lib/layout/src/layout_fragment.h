@@ -243,6 +243,11 @@ void layoutBaselinesReset(LayoutBaselines& kept);
 struct LayoutFragmentBox {
     LayoutBaselines baselines;
     PrLayoutUnit containingInline;
+
+    // A scroll container, or the viewport: the sides of its padding box at which it keeps room for its scrollbars,
+    // between its borders and its padding (layoutGutterSides), and the axes along which it shows a scrollbar.
+    LayoutSideFlags gutters;
+    PrLayoutScrollFlags scrollbars;
 };
 
 // A range of the glyphs of a text fragment in one font at one em: the index of the font among the fragment's fonts, the

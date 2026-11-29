@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>scrollbar-width on the viewport</title>
+<link rel=stylesheet href=../shared/page.css>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Scrollbars Styling 1 · 3 Scrollbar Thickness: the scrollbar-width property</div>
+  <h1>scrollbar-width on the viewport</h1>
+  <p class=pr-lede><q>UAs must apply the 'scrollbar-width' value set on the root element to the viewport.</q> <span
+  class=pr-cite><a href="https://drafts.csswg.org/css-scrollbars-1/#scrollbar-width">CSS Scrollbars Styling 1
+  §3</a></span></p>
+</header>
+
+<section>
+  <h2>From the root, not the body</h2>
+  <p>Each frame is 200 by 100 and holds a document 300px tall, so its viewport scrolls, and a red strip across the top
+  of the body fills the width that the viewport's bar leaves. <q>Unlike the 'overflow' property (and its longhands), a
+  'scrollbar-width' value set on the HTML body element is not propagated to the viewport.</q></p>
+  <figure>
+    <iframe class="pr-stage pr-view" srcdoc="<!doctype html><html><body style='margin: 0; height: 300px; background: #f4f5f7'><div style='height: 20px; background: #d98c8c'></div>"></iframe>
+    <figcaption>No value set: the viewport's own bar.</figcaption>
+  </figure>
+  <figure>
+    <iframe class="pr-stage pr-view" srcdoc="<!doctype html><html style='scrollbar-width: none'><body style='margin: 0; height: 300px; background: #f4f5f7'><div style='height: 20px; background: #d98c8c'></div>"></iframe>
+    <figcaption><code>none</code> on the root: no bar, and the strip is the frame's full 200px.</figcaption>
+  </figure>
+  <figure>
+    <iframe class="pr-stage pr-view" srcdoc="<!doctype html><html style='scrollbar-width: thin'><body style='margin: 0; height: 300px; background: #f4f5f7'><div style='height: 20px; background: #d98c8c'></div>"></iframe>
+    <figcaption><code>thin</code> on the root: a thinner bar than the first frame's.</figcaption>
+  </figure>
+  <figure>
+    <iframe class="pr-stage pr-view" srcdoc="<!doctype html><html><body style='margin: 0; height: 300px; background: #f4f5f7; scrollbar-width: none'><div style='height: 20px; background: #d98c8c'></div>"></iframe>
+    <figcaption><code>none</code> on the body only: the viewport keeps its bar, as in the first frame.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

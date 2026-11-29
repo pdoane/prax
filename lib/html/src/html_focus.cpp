@@ -118,6 +118,15 @@ void setStartingPoint(PrDomDocument* document, PrDomElement* PR_NULLABLE element
 
 PrDomDocument* PR_NULLABLE frameDocument(const PrDomElement* element);
 
+// Returns `focused` if the user edits its text: it takes text input and, for a text control, is editable. Returns null
+// otherwise.
+const PrDomElement* PR_NULLABLE editedOf(const PrDomElement* PR_NULLABLE focused) {
+    if (focused == nullptr || !htmlTakesTextInput(focused))
+        return nullptr;
+    bool control = domIsHtml(focused, PrDomTag_Input) || domIsHtml(focused, PrDomTag_Textarea);
+    return !control || htmlTextControlIsEditable(focused) ? focused : nullptr;
+}
+
 // Runs html/#focus-update-steps between two focused areas of a document, each of which is an element or the viewport.
 // The area that loses focus fires blur and focusout, and the area that gains it fires focus and focusin. The viewport
 // has the focus while blur and focusout are dispatched, and a focus change that their listeners make persists. An
@@ -134,6 +143,7 @@ void focusUpdate(PrDomDocument* document, PrDomElement* PR_NULLABLE old, PrDomEl
         }
         document->focused = nullptr;
         cssPresentationStateMoved(old, nullptr, states, 3);
+        cssPresentationEdited(document, nullptr);
         fireFocusEvent(old, "blur", false, focused);
         fireFocusEvent(old, "focusout", true, focused);
         if (document->focused != nullptr)
@@ -146,6 +156,7 @@ void focusUpdate(PrDomDocument* document, PrDomElement* PR_NULLABLE old, PrDomEl
     if (focused != nullptr)
         setStartingPoint(document, focused);
     cssPresentationStateMoved(nullptr, focused, states, 3);
+    cssPresentationEdited(document, editedOf(focused));
     if (focused != nullptr) {
         fireFocusEvent(focused, "focus", false, old);
         fireFocusEvent(focused, "focusin", true, old);
@@ -597,8 +608,14 @@ void htmlFocusPress(PrDomElement* pressed) {
         if (htmlFocusable(element) || (shadow != nullptr && shadow->delegatesFocus))
             focused = htmlFocus(element, HtmlFocusIndication_Press);
     }
-    if (!focused && document->focused != nullptr)
-        focusUpdate(document, document->focused, nullptr);
+    // A press on nothing that takes focus moves it to the document's viewport, and the iframes around the document take
+    // it in the documents that hold them (html/#focus-chain).
+    if (!focused) {
+        if (document->focused != nullptr)
+            focusUpdate(document, document->focused, nullptr);
+        if (PrDomElement* container = htmlFrameContainer(document))
+            htmlFocus(container, HtmlFocusIndication_Press);
+    }
     // A focus listener can remove the element pressed.
     if (domIsConnected(pressed) && pressed->document == document)
         setStartingPoint(document, pressed);
@@ -744,6 +761,13 @@ PrDomElement* PR_NULLABLE htmlKeyTarget(PrDomDocument* document) {
     if (PrDomElement* body = domDocumentBody(at))
         return body;
     return domDocumentElement(at);
+}
+
+PrDomElement* htmlKeyScrollOrigin(PrDomElement* target) {
+    PrDomDocument* document = target->document;
+    if (document->focused == target || document->navigationStart == nullptr)
+        return target;
+    return document->navigationStart;
 }
 
 PrDomElement* PR_NULLABLE htmlActiveElement(PrDomNode* root) {

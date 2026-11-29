@@ -128,6 +128,10 @@ PrRect prRectOffset(PrRect rect, PrVec2 offset);
 // Returns true if `rect` has no area.
 bool prRectIsEmpty(PrRect rect);
 
+// Returns true if `rect` holds `point`, including its left and top edges but not its right and bottom edges, so that
+// rectangles that share an edge never both hold a point on it.
+bool prRectContains(PrRect rect, PrVec2 point);
+
 // Return the width and height of `rect`. Each is zero if the far edge is not past the near one.
 float prRectWidth(PrRect rect);
 float prRectHeight(PrRect rect);

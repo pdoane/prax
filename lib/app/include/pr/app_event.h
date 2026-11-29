@@ -135,12 +135,25 @@ typedef struct PrAppPointerEvent {
     PrVec2 movement;
 } PrAppPointerEvent;
 
+// Where a Scroll falls in the gesture that makes it. A trackpad's gesture begins when the fingers touch, changes as
+// they move, and ends when they lift, after which the content may coast on as momentum. A device that reports no
+// gesture, as a mouse wheel's clicks, has None. Begin and End may come with no delta.
+enum {
+    PrAppScrollPhase_None,
+    PrAppScrollPhase_Begin,
+    PrAppScrollPhase_Change,
+    PrAppScrollPhase_End,
+    PrAppScrollPhase_Momentum,
+};
+typedef uint8_t PrAppScrollPhase;
+
 // The details of a Scroll event. The position is in logical pixels from the window's top left. The delta is positive to
 // the right and down, in `unit`. prAppEventScrollPixels converts it to pixels.
 typedef struct PrAppScrollEvent {
     PrVec2 position;
     PrVec2 delta;
     PrAppScrollUnit unit;
+    PrAppScrollPhase phase;
 } PrAppScrollEvent;
 
 // The details of a Gesture event. The position is in logical pixels from the window's top left. `magnification` is the

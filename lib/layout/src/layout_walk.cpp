@@ -181,16 +181,13 @@ LayoutClips layoutFragmentClips(const LayoutTree* tree, const LayoutFragment* fr
 
 PrLayoutRect layoutPaddingBox(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutVec offset) {
     const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, layoutTreeNode(tree, fragment->node).style);
-    PrLayoutRect rect = layoutRectAt(offset, fragment->extent);
-    rect.left += box.border[PrRectSide_Left];
-    rect.top += box.border[PrRectSide_Top];
-    rect.right = layoutUnitMax(rect.left, rect.right - box.border[PrRectSide_Right]);
-    rect.bottom = layoutUnitMax(rect.top, rect.bottom - box.border[PrRectSide_Bottom]);
-    return rect;
+    return layoutRectMoved(layoutPaddingBox(tree, fragment, box), offset);
 }
 
 PrLayoutVec layoutViewportScroll(const LayoutTree* tree, const LayoutFragment* viewport) {
-    return layoutScrollClamp(tree->viewportScroll, layoutScrollRange(viewport->extent, viewport->overflow));
+    PrLayoutRect port = layoutViewportPort(tree, viewport);
+    PrLayoutVec extent{layoutRectWidth(port), layoutRectHeight(port)};
+    return layoutScrollClamp(tree->viewportScroll, layoutScrollRange(extent, layoutViewportContent(tree, viewport)));
 }
 
 bool layoutFragmentClipped(const LayoutTree* tree, const LayoutFragment* fragment) {
@@ -211,7 +208,19 @@ PrLayoutVec layoutFragmentScroll(const LayoutTree* tree, const LayoutFragment* f
     PrLayoutRect padding = layoutPaddingBox(tree, fragment, kLayoutVecZero);
     PrLayoutVec port{layoutRectWidth(padding), layoutRectHeight(padding)};
     return layoutScrollClamp(layoutTreeNode(tree, fragment->node).scroll,
-        layoutScrollRange(port, layoutScrollContent(fragment, box)));
+        layoutBoxScrollRange(box, port, layoutScrollContent(tree, fragment, box)));
+}
+
+bool layoutHitFinds(const LayoutTree* tree, const LayoutFragment* fragment, bool visible) {
+    if (!visible)
+        return false;
+    if (fragment->kind == LayoutFragmentKind_Text && (fragment->flags & LayoutFragmentFlag_Break) != 0)
+        return false;
+    PrLayoutStyleIndex style = layoutNodeStyle(tree, fragment->node);
+    if (layoutColorStyle(tree->styles, style).pointerEvents == PrLayoutPointerEvents_None)
+        return false;
+    PrLayoutDisplay display = layoutBoxStyle(tree->styles, style).display;
+    return display != PrLayoutDisplay_TableColumn && display != PrLayoutDisplay_TableColumnGroup;
 }
 
 bool layoutInOwningInline(const LayoutTree* tree, LayoutNodeIndex node) {

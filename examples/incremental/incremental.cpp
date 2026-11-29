@@ -1068,10 +1068,7 @@ bool event(void* context, PrStudioWindow* window, const PrAppEvent* ev) {
     }
     if (ev->kind == PrAppEventKind_PointerMove)
         e.pointer = ev->pointer.position;
-    const PrRect& pane = e.stream.pane;
-    bool overPane =
-        e.pointer.x >= pane.left && e.pointer.x < pane.right && e.pointer.y >= pane.top && e.pointer.y < pane.bottom;
-    if (ev->kind != PrAppEventKind_Scroll || !overPane)
+    if (ev->kind != PrAppEventKind_Scroll || !prRectContains(e.stream.pane, e.pointer))
         return false;
     float delta = prAppEventScrollPixels(ev, kLineHeight).y;
     e.stream.scrollBy += double(delta);

@@ -138,6 +138,13 @@ bool layoutFragmentScrolls(const LayoutTree* tree, const LayoutFragment* fragmen
 // Returns the scroll offset of the scroll container `fragment`, within its range (layoutFragmentScrolls).
 PrLayoutVec layoutFragmentScroll(const LayoutTree* tree, const LayoutFragment* fragment);
 
+// Returns true if hit testing can find `fragment`, a box, an inline box's row or a text run that a walk visits as
+// `visible`. It must be visible and take the pointer (css-ui-4/#pointer-events-control). A column or column group is
+// never found, though its cells and the table between them are, and neither is a break, which has no extent along its
+// line. Both hit tests read this: the tree's (prLayoutTreeHitTest) and the scene's (LayoutPaintHit), where a box is
+// then found within the curves of its corners (layoutBorderContains, layoutBorderShape).
+bool layoutHitFinds(const LayoutTree* tree, const LayoutFragment* fragment, bool visible);
+
 // Returns true if the inline box `node` paints whole (layoutInlinePaintsWhole).
 inline bool layoutNodeInlinePaintsWhole(const LayoutTree* tree, LayoutNodeIndex node) {
     return layoutInlinePaintsWhole(tree->styles, layoutTreeNode(tree, node).style);

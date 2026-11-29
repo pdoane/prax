@@ -35,7 +35,22 @@ typedef uint8_t PrAppContrast;
 // Returns the name of a contrast preference, as in "NoPreference", or the null view if `contrast` is not one.
 PrStringView prAppContrastName(PrAppContrast contrast);
 
+// When a scrollbar shows: whenever its content can scroll, or while the user scrolls the content or points at the
+// scrollbar.
+enum {
+    PrAppScrollbarVisibility_Always,
+    PrAppScrollbarVisibility_WhileActive,
+};
+typedef uint8_t PrAppScrollbarVisibility;
+
+// Returns the name of a scrollbar visibility, as in "Always", or the null view if `visibility` is not one.
+PrStringView prAppScrollbarVisibilityName(PrAppScrollbarVisibility visibility);
+
 // The user's settings for how content is shown.
+//
+// `scrollbarsTakeSpace` says whether a scrollbar takes room beside the content that it scrolls, which lays out in the
+// rest, or shows over the content. `scrollbarVisibility` says when it shows, which is apart from whether it takes room:
+// a scrollbar may keep its room while it is hidden.
 //
 // `accentColor` is the color that the user chose for controls and selections. It is transparent if the user chose none,
 // and the program then uses its own. `textScale` is the factor by which the user enlarges text independently of the
@@ -47,13 +62,17 @@ typedef struct PrAppUserPreferences {
     PrAppContrast contrast;
     bool reducedMotion;
     bool reducedTransparency;   // fewer translucent layers
+    bool scrollbarsTakeSpace;
+    PrAppScrollbarVisibility scrollbarVisibility;
+    uint8_t reserved[2];        // zero
     PrColor16 accentColor;
     float textScale;
     PR_EQUALITY(PrAppUserPreferences)
 } PrAppUserPreferences;
 PR_NO_PADDING_END
 
-// Returns the preferences of a user who changed no settings: a light scheme, no accent color, and a text scale of 1.
+// Returns the preferences of a user who changed no settings: a light scheme, scrollbars that take room and always show,
+// no accent color, and a text scale of 1.
 PrAppUserPreferences prAppUserPreferencesDefault(void);
 
 #if defined(__cplusplus)

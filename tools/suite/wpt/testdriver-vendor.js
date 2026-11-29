@@ -149,6 +149,9 @@
         inThisWindow(context);
         const pointers = {};
         let modifiers = 0;
+        // The sequence's first wheel starts a gesture of its own, and the wheels after it go on with it, though each
+        // tick is a sendInput of its own.
+        let wheeled = false;
         const ticks = Math.max(0, ...sources.map(source => source.actions.length));
         for (let tick = 0; tick < ticks; ++tick) {
             const events = [];
@@ -187,7 +190,8 @@
                     case "scroll": {
                         const [x, y] = pointOf(action, pointer);
                         events.push({type: "scroll", x, y, deltaX: action.deltaX || 0, deltaY: action.deltaY || 0,
-                                     modifiers});
+                                     modifiers, gesture: !wheeled});
+                        wheeled = true;
                         break;
                     }
                     case "pause":

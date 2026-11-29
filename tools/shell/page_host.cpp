@@ -29,6 +29,7 @@
 #include "pr/json.h"
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
+#include "pr/layout_wheel.h"
 #include "pr/mathml_quickjs.h"
 #include "pr/mem.h"
 #include "pr/net.h"
@@ -228,10 +229,11 @@ struct HostState {
     std::vector<std::unique_ptr<Page>> pages;   // every page, including the pages of iframes
 };
 
-// An event of the page's input (sendInput), with a copy of its text.
+// An event of the page's input (sendInput), with a copy of its text, and for a wheel, whether it starts a gesture.
 struct InputEvent {
     PrAppEvent event;
     std::string text;
+    bool gesture = false;
 };
 
 // Input that a page sent, which the host dispatches as a task, and the function that resolves the promise that
@@ -258,6 +260,7 @@ struct Page {
     // and the host has yet to dispatch.
     PrHtmlView* PR_NULLABLE view = nullptr;
     std::vector<PendingInput> input = {};
+    double lastWheel = -1e9;        // the time of the last wheel that the host dispatched, in seconds
     PrVec2 viewport = {800, 600};   // the view's viewport, the host's until a paint gives another
 
     // True while a print or a paint for print media has left the view laid out in pages over `pageBox`, `pageGap`
@@ -987,13 +990,18 @@ bool readInputEvent(JSContext* ctx, JSValueConst value, InputEvent* out) {
             break;
     }
     out->text = string("text");
+    JSValue gesture = JS_GetPropertyStr(ctx, value, "gesture");
+    out->gesture = JS_ToBool(ctx, gesture) > 0;
+    JS_FreeValue(ctx, gesture);
     return true;
 }
 
 // sendInput(events): queues the page's input, a list of events, each an object with a type (pointerMove, pointerDown,
 // pointerUp, scroll, keyDown, keyUp or text) and the fields of PrAppEvent that the type uses: x, y, button, deltaX,
-// deltaY, modifiers as PrAppModifierFlags, key as a key value of UI Events, code as a code of UI Events, and text. The
-// host dispatches it through the page's view as a task, as a user's input arrives, and resolves the promise returned.
+// deltaY, modifiers as PrAppModifierFlags, key as a key value of UI Events, code as a code of UI Events, and text. A
+// scroll with `gesture` set starts a gesture of its own, as the first wheel of an automation's action sequence does.
+// The host dispatches it through the page's view as a task, as a user's input arrives, and resolves the promise
+// returned.
 JSValue jsSendInput(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     Page* run = static_cast<Page*>(prJsHtmlEngineHostContext(ctx));
     if (argc < 1 || run == nullptr)
@@ -1160,8 +1168,17 @@ bool dispatchInput(HostState& s) {
             any = true;
             PendingInput pending = std::move(page->input.front());
             page->input.erase(page->input.begin());
+            // A wheel that starts a gesture, as the first of an automation's action sequence does, comes past the pause
+            // that ends the wheel sequence before it (kPrLayoutWheelSequenceGap). The rest of the sequence's wheels,
+            // which may come in other sendInputs, one for each of its ticks, go on with it.
             for (InputEvent& input : pending.events) {
                 prAppEventSetText(&input.event, input.text);
+                if (input.event.kind == PrAppEventKind_Scroll) {
+                    double after = page->lastWheel + kPrLayoutWheelSequenceGap / 1000 + 0.001;
+                    if (input.gesture && input.event.time < after)
+                        input.event.time = after;
+                    page->lastWheel = input.event.time;
+                }
                 dispatchEvent(s, page, input.event);
             }
             JS_FreeValue(page->ctx, JS_Call(page->ctx, pending.resolve, JS_UNDEFINED, 0, nullptr));

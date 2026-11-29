@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>The scroll adjustment follows the anchor</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=support/anchor.css>
+<style>
+  .vertical { writing-mode: vertical-rl; width: 180px; height: 80px; }
+  .vertical > div { width: 20px; height: auto; padding: 6px 0 0; }
+  .vertical > .added { width: 30px; height: auto; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Scroll Anchoring 1 · 2.2 Scroll Adjustment</div>
+  <h1>The scroll adjustment follows the anchor</h1>
+  <p class=pr-lede><q>If an anchor node was selected, then when the anchor node moves, the browser computes the
+  previous offset y0, and the current offset y1, of the block start edge of the anchor node's scroll anchoring bounding
+  rect, relative to the block start edge of the scrolling content in the block flow direction of the scroller. It then
+  queues an adjustment to the scroll position of y1 - y0, in the block flow direction.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-scroll-anchoring-1/#scroll-adjustment">CSS Scroll Anchoring 1 §2.2</a></span></p>
+</header>
+
+<section>
+  <h2>By as much as the anchor moved, along the block axis</h2>
+  <p>A frame after load, a 30px pink block is added before the first row, outside the view.</p>
+  <figure>
+    <div class="pr-stage stage"><div class=list id=down data-scroll=60></div></div>
+    <figcaption>Rows run down: the box scrolls 30px further down, from 60px to 90px, and rows 4 to 7 still
+    show.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage stage"><div class="list vertical" id=across data-rows=14></div></div>
+    <figcaption><code>vertical-rl</code>: rows run right to left, and the box starts scrolled 60px left. It scrolls
+    30px further left, and the same columns still show.</figcaption>
+  </figure>
+</section>
+
+<script src=support/anchor.js></script>
+<script>
+  changes.down = list => list.prepend(added());
+  changes.across = list => list.prepend(added());
+  addEventListener("load", () => { document.getElementById("across").scrollLeft = -60; });
+</script>
+</body>
+</html>

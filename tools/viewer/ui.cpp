@@ -636,6 +636,7 @@ void uiPrepare(Ui* ui, PrGpuCommands* commands, PrUVec2 extent, PrPixelFormat fo
     PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
     options.scrolls = ui->scrolls.data();
     options.scrollCount = uint32_t(ui->scrolls.size());
+    prUiSetScrollbarStates(ui->ui, &options);
     options.canvasFilled = true;
 
     PrDrawList* list = ui->list;

@@ -282,7 +282,10 @@ since everything it reads is geometry and a few facts of a box's record, so a do
   stays selected until its container's offset is set from outside the tree (a user, a compositor, script), an
   adjustment is suppressed, or the anchor stops being laid out.
 - **Selection** follows the specification's candidate examination over the tree's nodes. The optimal viewing region is
-  the scrollport. A node's rect is its scrollable overflow, cut at its own start edges. An inline box that is not
+  the scrollport inset by the container's scroll padding. The element that the user edits (`prLayoutTreeSetEdited`) is
+  examined first and alone, if it is a viable candidate. A node's rect is its scrollable overflow with the boxes out of
+  flow in it that a box around it holds, so that a box that shows nothing of its own is examined for an anchor in such
+  a box, cut at its own start edges. An inline box that is not
   atomic, and an element that generates no box, are descended into rather than selected. A scroll container is selected
   whole only if it is scrolled. A box that occupies no space is not selected, and the examination goes on past it. An
   anchor chosen among content that the last layout had not laid out is chosen again after the layout. An anchor is a

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Scroll chaining past a single-axis scroll container</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=support/chain.css>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Overscroll Behavior 1 · 3 Scroll chaining and boundary default actions</div>
+  <h1>Scroll chaining past a single-axis scroll container</h1>
+  <p class=pr-lede><q>Scroll chaining is when scrolling is propagated from one scroll container to an ancestor scroll
+  container following the scroll chain.</q> <q>For a given scroll container and scroll, the next link in its scroll
+  chain is the nearest ancestor scroll container in the containing block chain that is scrollable in the scroll's
+  axis.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-overscroll-1/#scroll-chaining-and-boundary-default-actions">CSS Overscroll Behavior 1 §3</a></span></p>
+</header>
+
+<section>
+  <h2>A single-axis scroll container</h2>
+  <p><q>A single-axis scroll container only has a scroll boundary in its scrollable axis; if the scroll is in its
+  other axis, this element won't be part of the scroll chain at all.</q></p>
+  <figure class=pr-erratum>
+    <div class="pr-stage stage"><div class=outer><div class=tall><div class=inner style="overflow-x: auto; overflow-y: clip; overscroll-behavior: contain"><div style="width: 300px"></div></div></div></div></div>
+    <figcaption>The blue box scrolls across and clips downward, with <code>overscroll-behavior: contain</code>. A
+    wheel turned down passes it by: the striped box scrolls. <span class=pr-flag>Safari</span> makes the clipped axis
+    hidden, so the blue box contains the scroll and the striped box stays.</figcaption>
+  </figure>
+</section>
+
+<script src=support/chain.js></script>
+</body>
+</html>

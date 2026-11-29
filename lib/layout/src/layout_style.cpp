@@ -40,15 +40,30 @@ uint32_t tableHash(const T& value) {
     return uint32_t(prHashBytes(&value, sizeof(T), kLayoutSeed));
 }
 
-// A record is five 8-byte words of group indices. The hash mixes the words with products, which is faster than the
-// general hash, whose loop runs over the bytes.
-static_assert(sizeof(PrLayoutStyle) == 40);
+// The groups' sizes, which determine the cost of hashing and comparing a style, so that a change to one is noticed. The
+// font's holds a pointer, and this is its size where a pointer is 64 bits.
+#if UINTPTR_MAX == UINT64_MAX
+static_assert(sizeof(PrLayoutFontStyle) == 56);
+#endif
+static_assert(sizeof(PrLayoutBoxStyle) == 116);
+static_assert(sizeof(PrLayoutEffectStyle) == 132);
+static_assert(sizeof(PrLayoutColorStyle) == 12);
+static_assert(sizeof(PrLayoutDecorationStyle) == 168);
+static_assert(sizeof(PrLayoutFlexStyle) == 32);
+static_assert(sizeof(PrLayoutTableStyle) == 32);
+static_assert(sizeof(PrLayoutFragmentationStyle) == 16);
+static_assert(sizeof(PrLayoutScrollStyle) == 64);
+
+// A record is five 8-byte words of group indices and one 4-byte index. The hash mixes the words with products, which is
+// faster than the general hash, whose loop runs over the bytes.
+static_assert(sizeof(PrLayoutStyle) == 44);
 template <>
 uint32_t tableHash(const PrLayoutStyle& value) {
     constexpr uint64_t kMix = 0x9e3779b97f4a7c15ull;
-    uint64_t words[5];
-    prMemCopy(words, &value, sizeof words);
-    return uint32_t(prHashFold((words[0] * kMix) ^ words[1], (words[2] ^ kMix) + (words[3] + words[4] * kMix) * kMix));
+    uint64_t words[6] = {};
+    prMemCopy(words, &value, sizeof(PrLayoutStyle));
+    return uint32_t(prHashFold((words[0] * kMix) ^ words[1] ^ (words[5] * kMix),
+        (words[2] ^ kMix) + (words[3] + words[4] * kMix) * kMix));
 }
 
 // Adds an entry of `value` with no references, which the next collect frees unless something names it. An interned
@@ -192,6 +207,9 @@ void countGroup(LayoutStyles* c, PrLayoutGroup kind, PrLayoutGroupIndex index, u
         case PrLayoutGroup_Math:
             tableCount(c->math, index, delta);
             break;
+        case PrLayoutGroup_Scroll:
+            tableCount(c->scroll, index, delta);
+            break;
         default:
             PR_ASSERT(false);
     }
@@ -199,7 +217,7 @@ void countGroup(LayoutStyles* c, PrLayoutGroup kind, PrLayoutGroupIndex index, u
 
 // Adds `delta` to the references of the groups that a record names.
 void countGroups(LayoutStyles* c, const PrLayoutStyle& style, uint32_t delta) {
-    static_assert(PrLayoutGroup_Count == 10, "count every group of a record");
+    static_assert(PrLayoutGroup_Count == 11, "count every group of a record");
     tableCount(c->font, style.groups[PrLayoutGroup_Font], delta);
     tableCount(c->color, style.groups[PrLayoutGroup_Color], delta);
     tableCount(c->box, style.groups[PrLayoutGroup_Box], delta);
@@ -210,6 +228,7 @@ void countGroups(LayoutStyles* c, const PrLayoutStyle& style, uint32_t delta) {
     tableCount(c->compositing, style.groups[PrLayoutGroup_Compositing], delta);
     tableCount(c->grid, style.groups[PrLayoutGroup_Grid], delta);
     tableCount(c->math, style.groups[PrLayoutGroup_Math], delta);
+    tableCount(c->scroll, style.groups[PrLayoutGroup_Scroll], delta);
 }
 
 // Adds `delta` to the references of the compounds that a group's words name, and checks in debug builds that each word
@@ -317,6 +336,13 @@ void countCompounds(LayoutStyles* c, const PrLayoutMathStyle& math, uint32_t del
     countCompounds(c, math.minSize, delta);
     countCompounds(c, math.maxSize, delta);
     countCompounds(c, math.lineThickness, delta);
+}
+
+void countCompounds(LayoutStyles* c, const PrLayoutScrollStyle& scroll, uint32_t delta) {
+    for (PrRectSide side = 0; side < PrRectSide_Count; ++side) {
+        countCompounds(c, scroll.padding[side], delta);
+        countCompounds(c, scroll.margin[side], delta);
+    }
 }
 
 // Returns true if a table group's values are in their ranges.
@@ -659,6 +685,7 @@ LayoutStyles* layoutStylesCreate(PrTextFont* PR_NULLABLE font, PrTextShaper* PR_
     PrLayoutCompositingStyle compositing = prLayoutCompositingStyleDefault();
     PrLayoutGridStyle grid = prLayoutGridStyleDefault();
     PrLayoutMathStyle math = prLayoutMathStyleDefault();
+    PrLayoutScrollStyle scroll = prLayoutScrollStyleDefault();
     PrLayoutStyle style = prLayoutStyleDefault();
     tableInit(c->font, fontGroup);
     tableInit(c->color, color);
@@ -671,6 +698,7 @@ LayoutStyles* layoutStylesCreate(PrTextFont* PR_NULLABLE font, PrTextShaper* PR_
     tableInit(c->compositing, compositing);
     tableInit(c->grid, grid);
     tableInit(c->math, math);
+    tableInit(c->scroll, scroll);
     tableInit(c->style, style);
     layoutBackgroundsInit(&c->backgrounds);
     layoutEffectListsInit(&c->effectLists);
@@ -717,6 +745,7 @@ void layoutStylesDestroy(LayoutStyles* PR_NULLABLE styles) {
     tableReset(c->compositing);
     tableReset(c->grid);
     tableReset(c->math);
+    tableReset(c->scroll);
     tableReset(c->style);
     c->traits.reset();
     layoutBackgroundsReset(&c->backgrounds);
@@ -766,6 +795,7 @@ void layoutStylesCollect(LayoutStyles* styles) {
     collect(c->compositing, [&](uint32_t i) { countCompounds(c, layoutTableAt(c->compositing, i), 0xffffffffu); });
     collect(c->grid, [&](uint32_t i) { countCompounds(c, layoutTableAt(c->grid, i), 0xffffffffu); });
     collect(c->math, [&](uint32_t i) { countCompounds(c, layoutTableAt(c->math, i), 0xffffffffu); });
+    collect(c->scroll, [&](uint32_t i) { countCompounds(c, layoutTableAt(c->scroll, i), 0xffffffffu); });
     if (c->backgrounds.candidates.count != 0)
         layoutBackgroundsCollect(&c->backgrounds, &c->compounds);
     layoutEffectListsCollect(&c->effectLists, &c->compounds);
@@ -778,7 +808,7 @@ bool layoutStylesVerify(const LayoutStyles* styles) {
     const LayoutStyles* c = styles;
     return covered(c->style) && covered(c->font) && covered(c->color) && covered(c->box) && covered(c->decoration) &&
         covered(c->effects) && covered(c->flex) && covered(c->table) && covered(c->compositing) &&
-        covered(c->grid) && covered(c->math) && layoutBackgroundsVerify(&c->backgrounds) &&
+        covered(c->grid) && covered(c->math) && covered(c->scroll) && layoutBackgroundsVerify(&c->backgrounds) &&
         layoutEffectListsVerify(&c->effectLists) &&
         layoutGridTemplatesVerify(&c->grids) && layoutCompoundsVerify(&c->compounds);
 }
@@ -851,6 +881,8 @@ uint32_t prLayoutGroupReferences(const PrLayoutTree* tree, PrLayoutGroup kind, P
             return c->grid.references.data[index];
         case PrLayoutGroup_Math:
             return c->math.references.data[index];
+        case PrLayoutGroup_Scroll:
+            return c->scroll.references.data[index];
         default:
             PR_ASSERT(false);
             return 0;
@@ -1315,6 +1347,39 @@ uint32_t prLayoutMathStyleCreate(PrLayoutTree* tree, const PrLayoutMathStyle* ma
 
 PrLayoutMathStyle prLayoutMathStyleRecord(const PrLayoutTree* tree, uint32_t index) {
     return layoutTableAt(tree->styles->math, index);
+}
+
+void prLayoutScrollbarColorsDefault(bool dark, PrColor16 out[PR_NONNULL PrLayoutScrollbarColor_Count]) {
+    // The gray of each part, from 0 to 255, in a light and in a dark color scheme.
+    constexpr uint8_t kLight[] = {193, 250, 232, 237};
+    constexpr uint8_t kDark[] = {107, 44, 61, 81};
+    static_assert(sizeof(kLight) == PrLayoutScrollbarColor_Count);
+    for (PrLayoutScrollbarColor part = 0; part < PrLayoutScrollbarColor_Count; ++part) {
+        float gray = float(dark ? kDark[part] : kLight[part]) / 255;
+        out[part] = prColor16FromColor(PrColor{gray, gray, gray, 1});
+    }
+}
+
+PrLayoutScrollStyle prLayoutScrollStyleDefault(void) {
+    PrLayoutScrollStyle scroll{};
+    for (PrRectSide side = 0; side < PrRectSide_Count; ++side) {
+        scroll.padding[side] = prLayoutLengthPx(0);
+        scroll.margin[side] = prLayoutLengthPx(0);
+    }
+    prLayoutScrollbarColorsDefault(false, scroll.scrollbarColors);
+    return scroll;
+}
+
+uint32_t prLayoutScrollStyleIntern(PrLayoutTree* tree, const PrLayoutScrollStyle* scroll) {
+    return internNaming(tree->styles, tree->styles->scroll, *scroll);
+}
+
+uint32_t prLayoutScrollStyleCreate(PrLayoutTree* tree, const PrLayoutScrollStyle* scroll) {
+    return createNaming(tree->styles, tree->styles->scroll, *scroll);
+}
+
+PrLayoutScrollStyle prLayoutScrollStyleRecord(const PrLayoutTree* tree, uint32_t index) {
+    return layoutTableAt(tree->styles->scroll, index);
 }
 
 PrLayoutLength prLayoutLengthIntern(PrLayoutTree* tree, const PrLayoutCalcNode* nodes, uint32_t count) {

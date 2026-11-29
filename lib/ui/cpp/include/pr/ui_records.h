@@ -56,6 +56,10 @@ template <>
 struct UiGroupValue<PrLayoutGroup_Math> {
     using Type = PrLayoutMathStyle;
 };
+template <>
+struct UiGroupValue<PrLayoutGroup_Scroll> {
+    using Type = PrLayoutScrollStyle;
+};
 
 // Returns one address for each type, whichever file names it: the identity of a recipe, and of a part.
 template <typename T>

@@ -99,7 +99,7 @@ PrLayoutRect contentOf(const LayoutTree* tree, LayoutNodeIndex containing, Layou
     PrLayoutVec position = layoutNodePosition(tree, containing);
     if (containing == scroller) {
         PrLayoutRect port = layoutPaddingBox(tree, fragment, position);
-        return deflated(layoutRectMoved(layoutScrollContent(fragment, box), PrLayoutVec{port.left, port.top}), padding);
+        return deflated(layoutRectMoved(layoutScrollContent(tree, fragment, box), PrLayoutVec{port.left, port.top}), padding);
     }
     return deflated(layoutPaddingBox(tree, fragment, position), padding);
 }

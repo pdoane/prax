@@ -145,6 +145,10 @@ bool prRectIsEmpty(PrRect rect) {
     return !(rect.right > rect.left && rect.bottom > rect.top);
 }
 
+bool prRectContains(PrRect rect, PrVec2 point) {
+    return point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom;
+}
+
 float prRectWidth(PrRect rect) {
     return rect.right > rect.left ? rect.right - rect.left : 0;
 }

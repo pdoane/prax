@@ -210,6 +210,13 @@ TEST_CASE("the wheel pans a timeline's view, and with Command zooms it about the
     f.frame();
     CHECK(scene.view.start == doctest::Approx(1.0));
     CHECK(scene.view.end == doctest::Approx(9.0));
+    // Command goes down before the wheel turns, so the timeline takes the wheel's vertical deltas too.
+    f.push(PrAppEvent{
+        .kind = PrAppEventKind_KeyDown,
+        .modifiers = PrAppModifierFlag_Super,
+        .keyboard = {.key = PrAppKey_Meta},
+    });
+    f.frame();
     f.push(PrAppEvent{
         .kind = PrAppEventKind_Scroll,
         .modifiers = PrAppModifierFlag_Super,
@@ -221,6 +228,24 @@ TEST_CASE("the wheel pans a timeline's view, and with Command zooms it about the
     CHECK(span == doctest::Approx(8.0 * 0.4966).epsilon(0.01));
     CHECK(scene.view.start + span / 2 == doctest::Approx(5.0).epsilon(0.01));
     CHECK(kitVerified(f.tree));
+}
+
+TEST_CASE("a vertical wheel over a timeline scrolls the container around it") {
+    KitFixture f;
+    TimelineScene scene(f);
+    scene.above = 1000;
+    f.frame();
+    f.frame();
+    prLayoutNodeSetScroll(f.tree, scene.scroller, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(750)});
+    f.frame();
+    f.frame();
+    int32_t scrolled = prLayoutNodeScroll(f.tree, scene.scroller).y.raw;
+    PrVec2 over = scene.at(4, 0);
+    f.move(over);
+    f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = over, .delta = PrVec2{0, -50}}});
+    f.frame();
+    CHECK(scene.view.start == doctest::Approx(0.0));
+    CHECK(prLayoutNodeScroll(f.tree, scene.scroller).y.raw == scrolled - prLayoutUnitFromPx(50).raw);
 }
 
 TEST_CASE("a timeline scrolled into view in its container takes drags where it is drawn") {

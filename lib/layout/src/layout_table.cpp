@@ -2073,7 +2073,7 @@ void placeOutOfFlow(Table& t, LayoutNodeIndex container, LayoutLogicalOffset at,
 const LayoutFragment* buildPart(Table& t, LayoutNodeIndex node, uint32_t mark, LayoutLogicalSize size,
         PrLayoutVec fallback, bool repeated = true) {
     ++t.state.stats->boxFragmentsMade;
-    LayoutFragment* fragment = layoutHolderBuild(t.state, node, mark, t.mode, size, fallback);
+    LayoutFragment* fragment = layoutHolderBuild(t.state, node, mark, t.mode, size, fallback, 0, 0);
     layoutFragmentSetOverflow(t.state.tree, fragment);
     if (t.continues && repeated)
         fragment->flags |= LayoutFragmentFlag_Continuation;

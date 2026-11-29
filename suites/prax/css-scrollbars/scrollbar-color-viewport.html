@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>scrollbar-color on the viewport</title>
+<link rel=stylesheet href=../shared/page.css>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Scrollbars Styling 1 · 2 Scrollbar Colors: the scrollbar-color property</div>
+  <h1>scrollbar-color on the viewport</h1>
+  <p class=pr-lede><q>UAs must apply the scrollbar-color value set on the root element to the viewport.</q> <span
+  class=pr-cite><a href="https://drafts.csswg.org/css-scrollbars-1/#scrollbar-color">CSS Scrollbars Styling 1
+  §2</a></span></p>
+</header>
+
+<section>
+  <h2>From the root, not the body</h2>
+  <p>Each frame is 200 by 100 and holds a document 300px tall, so its viewport has a vertical scroll bar.
+  <q>Unlike 'overflow' (and overflow-*) properties, scrollbar-color value set on the HTML body element are not
+  propagated to the viewport.</q></p>
+  <figure>
+    <iframe class="pr-stage pr-view" srcdoc="<!doctype html><html style='scrollbar-color: #c03 #fde'><body style='margin: 0; height: 300px; background: #f4f5f7'>"></iframe>
+    <figcaption>On the root, <code>#c03 #fde</code>: the viewport's bar has a crimson thumb over a pink
+    track.</figcaption>
+  </figure>
+  <figure>
+    <iframe class="pr-stage pr-view" srcdoc="<!doctype html><html><body style='margin: 0; height: 300px; background: #f4f5f7; scrollbar-color: #c03 #fde'>"></iframe>
+    <figcaption>On the body only: the viewport's bar keeps the user agent's colors.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

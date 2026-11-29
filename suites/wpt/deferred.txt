@@ -18,18 +18,19 @@ css/css-masking/idlharness.html
     tells apart by their interfaces.
 
 css/css-scroll-anchoring/anchor-inside-iframe.html
-css/css-sizing/responsive-iframe/responsive-iframe-allow-origins.html
-css/css-values/viewport-units-after-font-load.html
-css/cssom-view/scrollIntoView-fixed.html
-css/cssom-view/scrollIntoView-iframes.html
-css/cssom-view/smooth-scrollIntoView-with-smooth-fragment-scroll.html
-    frames: they wait on a frame's layout, scrolling, transitions or cross-origin content.
+    window reuse: it listens on an iframe's window before its srcdoc loads, which needs the initial about:blank's window
+    kept for the same-origin document that replaces it (html/#initialise-the-document-object).
 
 css/css-sizing/aspect-ratio/replaced-element-036.html
     document collections: it iterates document.images.
 
 css/css-values/dynamic-viewport-units-rule-cache.html
     layout: it waits for a resize event of a frame whose used size its style sets.
+
+css/css-values/viewport-units-after-font-load.html
+css/cssom-view/scrollIntoView-iframes.html
+css/cssom-view/smooth-scrollIntoView-with-smooth-fragment-scroll.html
+    frames: they wait on a frame's layout, scrolling, transitions or cross-origin content.
 
 css/css-view-transitions/navigation/pageswap-push-navigation.html
 css/css-view-transitions/navigation/pageswap-push-with-redirect.html

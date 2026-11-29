@@ -142,6 +142,16 @@ void cssPresentationStateMoved(PrDomElement* PR_NULLABLE from, PrDomElement* PR_
     }
 }
 
+void cssPresentationEdited(const PrDomDocument* document, const PrDomElement* PR_NULLABLE element) {
+    PrCssPresentation* presentation = cssPresentationOf(document);
+    if (presentation == nullptr)
+        return;
+    PrLayoutNode node = kPrLayoutNodeNone;
+    if (element != nullptr)
+        node = prCssPresentationLayoutNode(presentation, element);
+    prLayoutTreeSetEdited(prCssPresentationTree(presentation), node);
+}
+
 void cssPresentationDocumentMediaChanged(const PrDomDocument* PR_NULLABLE document) {
     if (PrCssPresentation* presentation = document != nullptr ? cssPresentationOf(document) : nullptr)
         cssPresentationMediaChanged(presentation);
