@@ -68,7 +68,8 @@ PrLayoutNode prKitBox(PrKit* kit, PrLayoutNode parent, PrKitBox box, PrKitBoxSty
 PrLayoutNode prKitStack(PrKit* kit, PrLayoutNode parent, PrKitBox box, PrKitBoxStyle style);
 
 // Creates a box that covers the padding box of the nearest enclosing stack. The box takes no room among its siblings
-// and paints above them. Layers paint in the order they are created.
+// and paints above them. Layers paint in the order they are created. The layer's own box takes no pointer: the pointer
+// and the wheel reach what lies under it, except where what the layer holds covers it.
 PrLayoutNode prKitLayer(PrKit* kit, PrLayoutNode parent, PrKitBox box, PrKitBoxStyle style);
 
 // A box that stands in 3D: Kit's one 3D affordance. Its content is laid out flat in the plane, as its style lays it

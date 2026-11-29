@@ -19,6 +19,7 @@ namespace pr_impl {
 // function gives.
 struct UiFixture {
     PrLayoutTree* tree;
+    PrLayoutCompositor* compositor;     // presents the tree, on the fixture's clock
     PrUi* ui;
     double time = 0;
     PrLayoutNode root = kPrLayoutNodeNone;
@@ -33,11 +34,18 @@ struct UiFixture {
     UiFixture() {
         PrLayoutTreeDesc desc{.targetPixelRatio = 1};
         tree = prLayoutTreeCreate(&desc);
-        ui = prUiCreate(tree);
+        PrLayoutCompositorDesc compositorDesc{
+            .context = this,
+            .now = [](void* PR_NULLABLE context) { return static_cast<UiFixture*>(context)->time * 1000; },
+        };
+        compositor = prLayoutCompositorCreate(&compositorDesc);
+        PrUiDesc uiDesc{.tree = tree, .compositor = compositor};
+        ui = prUiCreate(&uiDesc);
     }
 
     ~UiFixture() {
         prUiDestroy(ui);
+        prLayoutCompositorDestroy(compositor);
         prLayoutTreeDestroy(tree);
     }
 
@@ -61,12 +69,15 @@ struct UiFixture {
             .display = prAppDisplayDefault(),
             .preferences = preferences,
         };
-        return prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
+        uint32_t ran = prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
             UiFixture* f = static_cast<UiFixture*>(context);
             f->root = prLayoutTreeFrameElement(f->tree, kPrLayoutNodeNone, 0, f->rootStyle());
             if (f->build)
                 f->build();
         }, this);
+        // The host makes the compositor's frame, which shows what the frame committed.
+        prLayoutCompositorFrame(compositor);
+        return ran;
     }
 
     PrLayoutStyleIndex rootStyle() {

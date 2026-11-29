@@ -2,72 +2,108 @@
 
 #include "tools/viewer/source_html.h"
 
+#include "pr/callback.h"
+#include "pr/charset_quickjs.h"
+#include "pr/compress.h"
+#include "pr/compress_select.h"
+#include "pr/count_of.h"
 #include "pr/css_presentation.h"
 #include "pr/css_view.h"
-#include "pr/draw_select.h"
+#include "pr/dom.h"
+#include "pr/fetch.h"
+#include "pr/file.h"
+#include "pr/font_bundle.h"
+#include "pr/font_set.h"
 #include "pr/html.h"
 #include "pr/html_page.h"
+#include "pr/html_quickjs.h"
+#include "pr/html_storage.h"
+#include "pr/html_view.h"
+#include "pr/http.h"
+#include "pr/image.h"
+#include "pr/image_select.h"
+#include "pr/layout_compositor.h"
+#include "pr/layout_page.h"
 #include "pr/layout_query.h"
+#include "pr/mathml_quickjs.h"
+#include "pr/net.h"
+#include "pr/storage.h"
+#include "pr/storage_memory.h"
+#include "pr/svg_quickjs.h"
+#include "pr/time.h"
+#include "pr/tls.h"
+#include "pr/url_quickjs.h"
+#include "pr/xhr_quickjs.h"
 
-#include "tools/shell/page_host.h"
+#include "tools/shell/capture_fetcher.h"
+#include "tools/shell/document_files.h"
 #include "tools/suite/suite_render.h"
 #include "tools/viewer/documents.h"
 
-#include <cmath>
 #include <cstdio>
-#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace viewer {
 
+using namespace pr;
+
 namespace fs = std::filesystem;
 
-// A page in its own host, on a virtual clock that the viewer's clock drives. `origin` is the clock's time at time zero
-// of the viewer's clock, in milliseconds: once the page has started to load, or once it is ready if `ready`.
+// A page as a browser shows it, with what it alone uses: its fonts, its network, its event loop and script engine, its
+// storage and session history, and the view that presents it through its compositor.
 struct HtmlSource {
-    HtmlSource(fs::path path, std::string location, page_host::Media media, bool ready, PrTextShaper* shaper) :
-            path(std::move(path)), location(std::move(location)), media(media), ready(ready),
-            host(shaper, nullptr, nullptr) {}
-
     fs::path path;
-    std::string location;       // the URL or path that the page loads from
-    page_host::Media media;
-    bool ready;
-    page_host::PageHost host;
-    page_host::Page* PR_NULLABLE page = nullptr;
-    double origin = 0;
+    Media media = Media_Screen;
+    PrTextShaper* shaper = nullptr;
+    PrFontSet* fonts = nullptr;
+    PrTextFont* font = nullptr;
+    PrCompressCodecSet* compress = nullptr;
+    PrImageCodecSet* images = nullptr;
+    PrDrawRenderer* PR_NULLABLE renderer = nullptr;
+    PrTextureCache* PR_NULLABLE textures = nullptr;
+    PrNet* net = nullptr;
+    PrTls* tls = nullptr;
+    PrHttp* http = nullptr;
+    PrStorage* cache = nullptr;
+    PrFetchNetwork* network = nullptr;
+    page_host::Captures captures;       // what the page's capture answers, if it has one
+    PrFetchNetwork* fetcher = nullptr;  // the network's fetcher, with the capture in front of it
+    PrHtmlStorageProvider* localStorage = nullptr;
+    PrHtmlStorageProvider* sessionStorage = nullptr;
+    PrDomAgent* agent = nullptr;
+    PrJsHtmlEngine* engine = nullptr;
+    PrHtmlSessionHistory* history = nullptr;
+    PrHtmlPage* PR_NULLABLE page = nullptr;
+    PrLayoutCompositor* compositor = nullptr;
+    PrHtmlView* PR_NULLABLE view = nullptr;
+
+    // The draws in a row that showed the document loaded, with nothing of it left to show. A draw's render shows once
+    // the next draw starts, since a pane renders again only once its last render was taken.
+    uint32_t loadedDraws = 0;
+
+    HtmlSource() = default;
+    HtmlSource(const HtmlSource&) = delete;
+    HtmlSource& operator=(const HtmlSource&) = delete;
+    ~HtmlSource();
 };
 
 namespace {
 
 constexpr const char* kThirdParty = PR_THIRD_PARTY_DIR;
 
-// How long a page runs before the viewer stops waiting for it to be ready, in milliseconds of the system's time. WPT's
-// runner gives a page the same time before it times out.
-constexpr double kReadyTimeout = 10000;
+// How long the page's event loop runs in a frame, in milliseconds.
+constexpr double kTaskBudget = 8;
 
-// Starts loading the page into the host, and with `ready`, runs it until it is ready to be captured. The page runs
-// WPT's reftest protocol either way (Capture_Wait), so that a reftest that waits to hear that it has rendered goes on
-// to its final state as the clock runs.
-bool start(HtmlSource& html) {
-    html.page = html.host.load(html.location, page_host::Capture_Wait);
-    if (html.page == nullptr)
-        return false;
-    if (html.ready) {
-        if (html.host.run(kReadyTimeout) == page_host::RunEnd_TimedOut)
-            std::fprintf(stderr, "%s: was not ready in %g ms\n", html.path.string().c_str(), kReadyTimeout);
-        if (!page_host::PageHost::finished(html.page))
-            std::fprintf(stderr, "%s: reftest-wait was not removed\n", html.path.string().c_str());
-    }
-    html.origin = html.host.time();
-    return true;
-}
+// The most that the page's HTTP cache holds.
+constexpr uint64_t kCacheBytes = uint64_t(64) << 20;
+
+// The app that the pages' event loops wake, or null for none.
+PrApp* PR_NULLABLE wokenApp = nullptr;
 
 // The ports of WPT's server and of the third-party server, or zero without one.
 uint16_t wptHttp = 0;
-uint16_t wptHttps = 0;
 uint16_t thirdPartyHttp = 0;
 
 fs::path wptCheckout() {
@@ -88,19 +124,13 @@ std::string querySuffix(const std::string& query) {
     return query.empty() ? std::string() : "?" + query;
 }
 
-// Returns the URL that WPT's server serves the page at `path` at, over HTTPS if its name has `.https.`, or empty if the
-// page is outside the checkout or no server serves it.
+// Returns the URL that WPT's server serves the page at `path` at, or empty if the page is outside the checkout or no
+// server serves it.
 std::string wptUrlOf(const fs::path& path, const std::string& query) {
     fs::path relative = relativeTo(path, wptCheckout());
     if (!wptServed() || relative.empty())
         return {};
-    bool secure = path.filename().string().find(".https.") != std::string::npos;
-    std::string origin;
-    if (secure)
-        origin = "https://web-platform.test:" + std::to_string(wptHttps);
-    else
-        origin = "http://web-platform.test:" + std::to_string(wptHttp);
-    return origin + "/" + relative.generic_string() + querySuffix(query);
+    return "http://127.0.0.1:" + std::to_string(wptHttp) + "/" + relative.generic_string() + querySuffix(query);
 }
 
 // Returns the URL that the third-party server serves the page at `path` at, or empty if the page is outside
@@ -113,22 +143,85 @@ std::string thirdPartyUrlOf(const fs::path& path, const std::string& query) {
         querySuffix(query);
 }
 
-// Reaches WPT's server as tools/suite/wpt/wpt.py has pr_shell reach it: WPT's hosts resolve to the loopback, its CA is
-// trusted, and Ahem, which WPT requires a browser to have installed, is installed.
-bool reachWpt(page_host::PageHost& host) {
-    if (!host.useNetwork() || !host.addTrustAnchor(wptCheckout() / "tools" / "certs" / "cacert.pem"))
-        return false;
-    for (const char* name : {"web-platform.test", "*.web-platform.test", "not-web-platform.test",
-        "*.not-web-platform.test"})
-        host.addHostRule(name, "127.0.0.1");
-    return host.addFont(wptCheckout() / "fonts" / "Ahem.ttf");
+void printConsole(JSContext*, PrJsHtmlConsoleLevel, uint32_t depth, PrStringView text) {
+    for (uint32_t i = 0; i < depth; ++i)
+        std::fputs("  ", stderr);
+    std::fprintf(stderr, "%.*s\n", int(text.size), text.data);
+}
+
+constexpr PrJsHtmlConsolePrinter kConsolePrinter = {printConsole};
+
+// Returns the host of the page, before the script engine takes it. An iframe's page has the same host.
+PrHtmlHost pageHost(HtmlSource& html) {
+    PrHtmlHost host = prHtmlHostDefault();
+    host.context = &html;
+    host.fetcher = html.fetcher;
+    host.frame = [](void* PR_NULLABLE context, PrHtmlPage*, PrHtmlHost* child) {
+        *child = pageHost(*static_cast<HtmlSource*>(context));
+    };
+    host.agent = html.agent;
+    host.font = html.font;
+    host.shaper = html.shaper;
+    host.images = html.images;
+    host.renderer = html.renderer;
+    host.textures = html.textures;
+    host.compress = html.compress;
+    host.localStorage = html.localStorage;
+    host.sessionStorage = html.sessionStorage;
+    host.sessionHistory = html.history;
+    return host;
+}
+
+// Runs what follows of the page on the calling thread, whose stack the engine's scripts then run on. The viewer calls a
+// source from its own thread and from its panes' threads, one at a time.
+void enter(HtmlSource& html) {
+    prJsHtmlEngineAttachThread(html.engine);
+}
+
+// Lays the view out for its media: as pages on US letter paper for print, a page gap apart, or continuously.
+void setMedia(HtmlSource& html) {
+    PrLayoutPageBox paper = prLayoutPageBoxDefault();
+    prHtmlViewSetPaged(html.view, html.media == Media_Print ? &paper : nullptr, kPageGap);
 }
 
 } // namespace
 
-void serveWptFrom(uint16_t http, uint16_t https) {
+HtmlSource::~HtmlSource() {
+    // The engine goes before the page, since its objects' finalizers reach the page's window.
+    prHtmlViewDestroy(view);
+    prLayoutCompositorDestroy(compositor);
+    prJsHtmlEngineDestroy(engine);
+    prHtmlPageDestroy(page);
+    prHtmlSessionHistoryDestroy(history);
+    prDomAgentSetWake(agent, nullptr, nullptr);
+    prDomAgentDestroy(agent);
+    // The fetcher and HTTP run on the network's loop, and are freed there, after the cancels of the page's fetches.
+    if (net != nullptr) {
+        auto destroyOnLoop = [&] {
+            if (fetcher != network)
+                prFetchNetworkDestroy(fetcher);
+            prFetchNetworkDestroy(network);
+            prHttpDestroy(http);
+        };
+        prNetPostBlocking(net, PR_SCOPED_CALLBACK(destroyOnLoop));
+    }
+    prTlsDestroy(tls);
+    prNetDestroy(net);
+    prStorageDestroy(cache);
+    prHtmlStorageProviderDestroy(localStorage);
+    prHtmlStorageProviderDestroy(sessionStorage);
+    prImageCodecSetDestroy(images);
+    prCompressCodecSetDestroy(compress);
+    prTextFontRelease(font);
+    prFontSetDestroy(fonts);
+}
+
+void htmlWake(PrApp* app) {
+    wokenApp = app;
+}
+
+void serveWptFrom(uint16_t http) {
     wptHttp = http;
-    wptHttps = https;
 }
 
 bool wptServed() {
@@ -149,88 +242,144 @@ std::string htmlBrowserUrl(const fs::path& path, const std::string& query) {
 }
 
 std::shared_ptr<HtmlSource> loadHtml(const fs::path& path, const std::string& query, const fs::path& settings,
-        const fs::path& capture, bool scripts, page_host::Media media, bool ready, PrTextShaper* shaper,
-        PrFontHinting hinting, PrFontHinter* PR_NULLABLE hinter, PrDrawRenderer* PR_NULLABLE renderer,
-        PrTextureCache* PR_NULLABLE textures) {
-    std::string wpt = wptUrlOf(path, query);
-    std::string thirdParty = thirdPartyUrlOf(path, query);
-    std::string location = path.string();
-    if (!wpt.empty())
-        location = wpt;
-    else if (!thirdParty.empty())
-        location = thirdParty;
-    else if (!query.empty())
-        location = fileUrl(path) + querySuffix(query);
-    std::shared_ptr<HtmlSource> html = std::make_shared<HtmlSource>(path, location, media, ready, shaper);
+        const fs::path& capture, bool scripts, Media media, PrTextShaper* shaper, PrFontHinting hinting,
+        PrFontHinter* PR_NULLABLE hinter, PrDrawRenderer* PR_NULLABLE renderer, PrTextureCache* PR_NULLABLE textures) {
+    std::string url = wptUrlOf(path, query);
+    if (url.empty())
+        url = thirdPartyUrlOf(path, query);
+    if (url.empty())
+        url = fileUrl(path) + querySuffix(query);
+    std::shared_ptr<HtmlSource> html = std::make_shared<HtmlSource>();
+    HtmlSource& h = *html;
+    h.path = path;
+    h.media = media;
+    h.shaper = shaper;
+    h.renderer = renderer;
+    h.textures = textures;
+
+    // The PDF standard fonts, and the Complete bundle for the characters that they lack, with the suite's fonts, and
+    // Ahem, which WPT requires a browser to have installed.
+    h.fonts = prFontSetCreate(nullptr);
+    const PrFontBundle bundles[] = {PrFontBundle_Standard14, PrFontBundle_Complete};
+    prFontBundleInstall(h.fonts, bundles, uint32_t(countOf(bundles)));
     if (!settings.empty())
-        suite::suiteRenderReadFonts(html->host.fonts(), settings.string(),
-            fs::path(kThirdParty).parent_path().string());
-    html->host.setHinting(hinting, hinter);
-    html->host.setPageGap(kPageGap);
-    html->host.setRenderer(renderer);
-    html->host.setTextures(textures);
-    if (!wpt.empty() && !reachWpt(html->host))
-        return nullptr;
-    if (!thirdParty.empty() && !html->host.useNetwork())
-        return nullptr;
+        suite::suiteRenderReadFonts(h.fonts, settings.string(), fs::path(kThirdParty).parent_path().string());
+    if (!relativeTo(path, wptCheckout()).empty()) {
+        std::string ahem = (wptCheckout() / "fonts" / "Ahem.ttf").string();
+        PrBlob* blob = prFileOpen(ahem);
+        const PrFont* face = nullptr;
+        if (blob != nullptr && prFontCreate(blob, 0, nullptr, &face) == PrStatus_Ok) {
+            PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();
+            prFontSetAdd(h.fonts, &descriptor, face);
+            prFontRelease(face);
+        }
+        prBlobRelease(blob);
+    }
+    prFontSetSetHinting(h.fonts, hinting, hinter);
+    PrTextFontDesc fontDesc{.set = h.fonts, .style = prFontStyleDefault()};
+    h.font = prTextFontCreate(&fontDesc);
+    h.compress = prCompressCodecSetCreateDefault();
+    h.images = prImageCodecSetCreateDefault(h.compress);
+
+    h.net = prNetCreate(PrNetBackend_Default);
+    h.tls = prTlsCreate(PrTlsBackend_Default, h.net);
+    PrHttpDesc http{.net = h.net, .tls = h.tls};
+    h.http = prHttpCreate(PrHttpBackend_Default, &http);
+    h.cache = prStorageMemoryCreate(kCacheBytes, PrStorageEviction_LeastRecentlyUsed);
+    PrFetchNetworkDesc fetch{.net = h.net, .http = h.http, .compress = h.compress, .cache = h.cache};
+    h.network = prFetchNetworkCreate(PrFetchNetworkBackend_Default, &fetch);
+    h.fetcher = h.network;
     std::string captured;
-    if (!capture.empty() && !html->host.addCapture(capture, &captured))
+    if (!capture.empty()) {
+        if (!h.captures.add(capture, &captured))
+            return nullptr;
+        h.fetcher = h.captures.fetcher(h.net, h.network);
+    }
+    PrHtmlStorageProviderDesc storage{.quotaBytes = kPrHtmlStorageQuotaBytes};
+    h.localStorage = prHtmlStorageProviderCreate(&storage);
+    h.sessionStorage = prHtmlStorageProviderCreate(&storage);
+    PrDomAgentOptions agentOptions = prDomAgentOptionsDefault();
+    h.agent = prDomAgentCreate(&agentOptions);
+    // A task that another thread posts, as the network's responses are, wakes the app, whose next frame runs it.
+    if (wokenApp != nullptr)
+        prDomAgentSetWake(h.agent, [](void* PR_NULLABLE context) { prAppWake(static_cast<PrApp*>(context)); }, wokenApp);
+    PrJsHtmlBind* const binds[] = {prJsSvgBind, prJsMathMlBind, prJsUrlBind, prJsCharsetBind, prJsXhrBind};
+    PrJsHtmlEngineDesc engine{.binds = binds, .bindCount = uint32_t(countOf(binds)), .console = &kConsolePrinter};
+    h.engine = prJsHtmlEngineCreate(&engine);
+    prJsHtmlEngineAttachThread(h.engine);
+    h.history = prHtmlSessionHistoryCreate();
+
+    PrHtmlHost host = pageHost(h);
+    PrHtmlHost scripted = prJsHtmlEngineHost(h.engine, &host,
+        scripts ? PrJsHtmlScripting_Enabled : PrJsHtmlScripting_Disabled);
+    h.page = prHtmlPageCreate(&scripted);
+    PrLayoutCompositorDesc compositor{.now = [](void* PR_NULLABLE) { return prTimeMonotonicMilliseconds(); }};
+    h.compositor = prLayoutCompositorCreate(&compositor);
+    PrHtmlViewDesc view{.page = h.page, .compositor = h.compositor};
+    h.view = prHtmlViewCreate(&view);
+    setMedia(h);
+    if (prHtmlPageNavigate(h.page, url) != PrStatus_Ok) {
+        std::fprintf(stderr, "%s: cannot load %s\n", path.string().c_str(), url.c_str());
         return nullptr;
-    if (!scripts)
-        html->host.disableScripts();
-    html->host.useVirtualTime();
-    html->host.runAllAnimationFrames();
-    if (!start(*html))
-        return nullptr;
+    }
     return html;
 }
 
-void htmlAt(HtmlSource& html, double time) {
-    double at = html.origin + time * 1000;
-    // The clock never goes back, so an earlier time runs the page again from its start.
-    if (at < html.host.time()) {
-        html.host.reset();
-        if (!start(html))
-            return;
-        at = html.origin + time * 1000;
-    }
-    html.host.advance(at);
+void htmlRun(HtmlSource& html) {
+    enter(html);
+    prDomAgentRun(html.agent, kTaskBudget);
 }
 
 void drawHtml(HtmlSource& html, PrDrawList* list, float width, float height, const PrAppDisplay& display,
         const PrAppUserPreferences& preferences) {
-    if (html.page != nullptr)
-        html.host.paint(html.page, html.media, PrVec2{width, height}, display, preferences, list);
+    enter(html);
+    prHtmlViewSetViewport(html.view, PrVec2{width, height});
+    prHtmlViewSetDisplay(html.view, &display);
+    prHtmlViewSetUserPreferences(html.view, &preferences);
+    prHtmlViewFlush(html.view);
+    prLayoutCompositorPlay(html.compositor, 0, list);
+    // A draw of the loaded document counts once nothing of it is left to show.
+    PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(html.page));
+    bool complete = !prHtmlPageIsNavigating(html.page) &&
+        prHtmlDocumentReadyState(document) == PrHtmlDocumentReadyState_Complete &&
+        !prHtmlViewOutput(html.view).wantsFrame && !prLayoutCompositorWantsFrame(html.compositor);
+    html.loadedDraws = complete ? html.loadedDraws + 1 : 0;
 }
 
 void htmlInput(HtmlSource& html, const PrAppEvent& event) {
-    if (html.page != nullptr)
-        html.host.input(html.page, event);
+    enter(html);
+    prHtmlViewEvent(html.view, &event);
 }
 
 PrAppOutput htmlOutput(HtmlSource& html, double time) {
-    return html.page != nullptr ? html.host.output(html.page, time) : PrAppOutput{};
+    prHtmlViewSetTime(html.view, time);
+    PrAppOutput output = prHtmlViewOutput(html.view);
+    output.wantsFrame = output.wantsFrame || prLayoutCompositorWantsFrame(html.compositor);
+    // A task of the event loop, and a scrollbar that fades, each want a frame at a known time.
+    auto earliest = [&](double at) {
+        if (at > 0 && (output.frameTime == 0 || at < output.frameTime))
+            output.frameTime = at;
+    };
+    double delay = prDomAgentNextTaskDelay(html.agent);
+    if (delay >= 0)
+        earliest(time + delay / 1000);
+    earliest(prLayoutCompositorFrameTime(html.compositor) / 1000);
+    return output;
 }
 
 PrVec2 htmlScroll(HtmlSource& html) {
-    PrHtmlPage* page = html.page != nullptr ? page_host::PageHost::htmlPage(html.page) : nullptr;
-    if (page == nullptr)
-        return PrVec2{0, 0};
-    PrHtmlWindow* window = prHtmlPageWindow(page);
+    PrHtmlWindow* window = prHtmlPageWindow(html.page);
     return PrVec2{float(prHtmlWindowScrollX(window)), float(prHtmlWindowScrollY(window))};
 }
 
 void htmlScrollTo(HtmlSource& html, PrVec2 offset) {
-    PrHtmlPage* page = html.page != nullptr ? page_host::PageHost::htmlPage(html.page) : nullptr;
-    if (page == nullptr)
-        return;
+    enter(html);
     PrCssScrollToOptions options{.hasLeft = true, .hasTop = true, .left = double(offset.x), .top = double(offset.y)};
-    prHtmlWindowScroll(prHtmlPageWindow(page), &options);
+    prHtmlWindowScroll(prHtmlPageWindow(html.page), &options);
 }
 
 float htmlContentWidth(HtmlSource& html) {
-    PrHtmlPage* page = html.page != nullptr ? page_host::PageHost::htmlPage(html.page) : nullptr;
-    PrCssPresentation* presentation = page != nullptr ? prHtmlPagePresentation(page) : nullptr;
+    PrCssPresentation* presentation = prHtmlPagePresentation(html.page);
     PrLayoutScrollInfo info{};
     if (presentation == nullptr || !prLayoutNodeScrollInfo(prCssPresentationTree(presentation), kPrLayoutNodeNone, &info))
         return 0;
@@ -238,32 +387,51 @@ float htmlContentWidth(HtmlSource& html) {
 }
 
 void htmlSetWindow(HtmlSource& html, PrAppWindow* window) {
-    if (html.page != nullptr)
-        html.host.setInteractive(html.page, window);
+    prHtmlViewSetWindow(html.view, window);
 }
 
-bool printHtml(const fs::path& path, const fs::path& capture, bool scripts, const fs::path& out, PrDrawWriterBackend format) {
-    std::unique_ptr<PrTextShaper, decltype(&prTextShaperDestroy)> shaper(
-        prTextShaperCreate(PrTextShaperBackend_Default), prTextShaperDestroy);
-    page_host::PageHost host(shaper.get(), nullptr, nullptr);
-    std::string captured;
-    if (!capture.empty() && !host.addCapture(capture, &captured))
+bool htmlLoaded(HtmlSource& html) {
+    return html.loadedDraws >= 2;
+}
+
+bool printHtml(HtmlSource& html, const fs::path& out, PrDrawWriterBackend format) {
+    enter(html);
+    PrLayoutPageBox paper = prLayoutPageBoxDefault();
+    prHtmlViewSetPaged(html.view, &paper, 0);
+    prHtmlViewPageCount(html.view);
+    PrDrawWriterOptions options = prDrawWriterOptionsDefault();
+    options.compress = html.compress;
+    options.images = html.images;
+    // The pages' textures are on the device that presents them, which the writer reads them from.
+    options.device = html.renderer != nullptr ? prDrawRendererDevice(html.renderer) : nullptr;
+    PrDrawWriter* writer = nullptr;
+    std::vector<std::string> outputs;
+    bool ok = prDrawWriterCreate(format, &options, &writer) == PrStatus_Ok &&
+        prHtmlViewWriteDocument(html.view, writer, [](void* PR_NULLABLE context, uint32_t output, PrByteView data) {
+            std::vector<std::string>& written = *static_cast<std::vector<std::string>*>(context);
+            if (output >= written.size())
+                written.resize(output + 1);
+            written[output].append(reinterpret_cast<const char*>(data.data), data.size);
+        }, &outputs, nullptr);
+    prDrawWriterDestroy(writer);
+    setMedia(html);
+    if (!ok) {
+        std::fprintf(stderr, "%s: no rendering to print\n", html.path.string().c_str());
         return false;
-    if (!scripts)
-        host.disableScripts();
-    page_host::Page* page = host.load(path.string(), page_host::Capture_Wait);
-    if (page == nullptr)
-        return false;
-    if (host.run(kReadyTimeout) == page_host::RunEnd_TimedOut) {
-        std::fprintf(stderr, "%s: was not ready in %g ms\n", path.string().c_str(), kReadyTimeout);
-        host.stopWaiting();
     }
-    if (!page_host::PageHost::pageOk(page))
-        std::fprintf(stderr, "%s: printed after an error in its load or its scripts\n", path.string().c_str());
+    // The files of an earlier print go first, so that what remains is this print's.
     std::error_code error;
     fs::create_directories(out.parent_path(), error);
-    // A print lays out for its page boxes, so it takes no viewport.
-    return host.writeDocument(page, page_host::Media_Print, prLayoutPageBoxDefault(), PrVec2{0, 0}, format, out);
+    for (const fs::path& file : page_host::documentFiles(out))
+        fs::remove(file, error);
+    for (size_t i = 0; i < outputs.size() && ok; ++i) {
+        fs::path file = outputs.size() > 1 ? page_host::documentPageFile(out, uint32_t(i + 1)) : out;
+        PrByteView bytes{reinterpret_cast<const uint8_t*>(outputs[i].data()), outputs[i].size()};
+        ok = prFileWrite(file.string(), bytes);
+    }
+    if (!ok)
+        std::fprintf(stderr, "%s: cannot write %s\n", html.path.string().c_str(), out.string().c_str());
+    return ok;
 }
 
 } // namespace viewer

@@ -143,7 +143,7 @@ their rows; the diff of a change to it is what the change did.
 | dom/abort                        |       9/9 |         40/40 |  100.0% |
 | dom/collections                  |     12/12 |         50/56 |   89.2% |
 | dom/crashtests                   |       4/4 |           4/4 |  100.0% |
-| dom/events                       |   195/202 |       614/845 |   72.6% |
+| dom/events                       |   196/202 |       616/846 |   72.8% |
 | dom/lists                        |       5/5 |       187/189 |   98.9% |
 | dom/nodes                        |   396/404 |   14587/15295 |   95.3% |
 | dom/ranges                       |     72/72 |   44512/44706 |   99.5% |
@@ -188,7 +188,7 @@ their rows; the diff of a change to it is what the change did.
 | uievents/textInput               |       5/7 |          7/22 |   31.8% |
 | webidl                           |       2/2 |       167/192 |   86.9% |
 | webidl/ecmascript-binding        |     42/43 |       238/314 |   75.7% |
-| **total**                        | 1676/1878 | 100212/115940 |   86.4% |
+| **total**                        | 1677/1878 | 100214/115941 |   86.4% |
 
 ## encoding
 
@@ -218,7 +218,7 @@ their rows; the diff of a change to it is what the change did.
 | focus                                               |     17/43 |         10/51 |   19.6% |
 | gif                                                 |       1/1 |           0/1 |    0.0% |
 | html-ruby-extensions                                |     84/84 |          4/84 |    4.7% |
-| html/browsers                                       |   568/770 |      794/2349 |   33.8% |
+| html/browsers                                       |   570/770 |      794/2353 |   33.7% |
 | html/canvas                                         | 2651/2876 |     1769/5247 |   33.7% |
 | html/dom                                            |   343/353 |   61869/66723 |   92.7% |
 | html/editing                                        |   122/254 |       523/846 |   61.8% |
@@ -264,7 +264,7 @@ their rows; the diff of a change to it is what the change did.
 | workers/multi-globals                               |       1/1 |           0/1 |    0.0% |
 | workers/same-site-cookies                           |       6/6 |           0/6 |    0.0% |
 | workers/semantics                                   |     23/29 |          0/32 |    0.0% |
-| **total**                                           | 8400/9539 | 129130/157301 |   82.0% |
+| **total**                                           | 8402/9539 | 129130/157305 |   82.0% |
 
 ## infrastructure
 

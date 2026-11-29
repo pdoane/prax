@@ -18,6 +18,7 @@
 #include "pr/app_user_preferences.h"
 #include "pr/base.h"
 #include "pr/layout_animation.h"
+#include "pr/layout_compositor.h"
 #include "pr/layout_frame.h"
 #include "pr/layout_scene.h"
 #include "pr/layout_tree.h"
@@ -36,11 +37,28 @@ extern "C" {
 // Input routing and retained state for one layout tree.
 typedef struct PrUi PrUi;
 
-// Creates a context for `tree`. The tree must outlive the context.
-PrUi* prUiCreate(PrLayoutTree* tree);
+// Parameters for creating a context.
+typedef struct PrUiDesc {
+    // The tree that the context routes input against, and that each frame lays out.
+    PrLayoutTree* tree;
+
+    // The compositor that presents the tree (pr/layout_compositor.h): each frame commits the tree's scene to it as the
+    // scene that it presents, in the target's pixels of the frame's display. Its clock is the host's monotonic clock,
+    // in milliseconds, as the frames' times are in seconds. Its frames show the scrollbars as the context's input and
+    // scrolls make them active.
+    PrLayoutCompositor* compositor;
+} PrUiDesc;
+
+// Creates a context. The tree and the compositor must outlive the context.
+PrUi* prUiCreate(const PrUiDesc* desc);
 
 // Destroys the context and any input still queued.
 void prUiDestroy(PrUi* PR_NULLABLE ui);
+
+// Returns the compositor that the context commits its tree to (PrUiDesc::compositor). A widget that shows content that
+// another client commits, such as a document, shows it in a slot of the tree (PrLayoutContentKind_Embed) and has the
+// client commit to this compositor for the slot's embed.
+PrLayoutCompositor* prUiCompositor(const PrUi* ui);
 
 // Returns the tree that the context routes input against.
 PrLayoutTree* prUiTree(const PrUi* ui);
@@ -112,7 +130,8 @@ typedef struct PrUiFrameDesc {
 // first round of a new context routes nothing, because there is no layout to hit test yet. Input left over when the
 // round limit is reached stays queued for the next frame.
 //
-// The host paints the tree after this returns. Returns the number of rounds run.
+// The frame ends by committing the tree's scene and scroll offsets to the context's compositor, whose frames the host
+// presents. Returns the number of rounds run.
 uint32_t prUiFrame(PrUi* ui, const PrUiFrameDesc* desc, PrUiBuildFn build, void* PR_NULLABLE context);
 
 // Returns the round being built. Valid only during a build.
@@ -144,12 +163,6 @@ void prUiRequestMotion(PrUi* ui, PrLayoutNode node);
 // The earliest request of a frame stands. Nothing runs until then, so this is the form for what changes at a known
 // time.
 void prUiRequestFrameAt(PrUi* ui, double time);
-
-// Sets the scrollbar states of `options`, which play the ui's tree, so that the scrollbars show as the user prefers:
-// always, or while their container scrolls or the pointer is on them, fading out after (PrLayoutScrollbarActivity). The
-// frame notes the offsets of the containers that the user may scroll, and asks for the frames that a fade needs. The
-// states are the ui's until the next frame.
-void prUiSetScrollbarStates(const PrUi* ui, PrLayoutScenePlayOptions* options);
 
 // Requests a frame at `time` for a change on `node` that runs without input, such as a caret's blink, under the
 // condition of prUiRequestMotion.

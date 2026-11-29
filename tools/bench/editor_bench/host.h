@@ -37,8 +37,11 @@ struct Host {
     PrLayoutTree* tree = nullptr;
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
-    PrDrawList* list = nullptr;     // the last frame's paint, in target pixels
-    const PrLayoutScene* scene = nullptr;
+
+    // What presents the tree, and the list that its frames record the last frame into, in target pixels.
+    PrLayoutCompositor* compositor = nullptr;
+    PrDrawList* list = nullptr;
+
     PrAppDisplay display = prAppDisplayDefault(); // the display of the last frame
     PrColor16 canvas{};                           // the canvas color of the last frame's scene, which the pass clears
                                                   // to
@@ -53,7 +56,6 @@ struct Host {
     ContextFn detach = nullptr;
     bool attached = false;          // true from a context's attach until its detach
 
-    std::vector<PrLayoutSceneScroll> scrolls;   // the offsets that the last frame played its scene with
 };
 
 // Opens a host in Studio's dark theme, with its text in the Complete bundle. Returns false if the fonts could not be

@@ -165,8 +165,8 @@ generator takes them from WHATWG's `entities.json`.
   wheel listener that is not passive puts the element's box, with what its descendants reach, in its scene's wheel
   region, and such a listener on the window, the document, its root or its body puts the whole viewport there. The
   host asks the compositor whether a wheel waits (`prLayoutCompositorWheelBlocks`). The view fires a cancelable `wheel`
-  for a wheel that waits, and scrolls the document as the event's default action. The host scrolls a wheel that does
-  not wait, and the view then fires a `wheel` that cannot be canceled (`PrHtmlViewEventFlag_Scrolled`). A sequence of
+  for a wheel that waits, and scrolls the document as the event's default action. The compositor scrolls a wheel that
+  does not wait, and the view then fires a `wheel` that cannot be canceled. A sequence of
   wheels is one gesture. It keeps the target of its first wheel, and its first wheel decides whether the rest wait.
 - Input reaches into frames. The view hit tests through a frame's content box into the frame's document, so the
   pointer and the wheel go to that document's elements, and keys go to the focused frame's focused element. A scroll

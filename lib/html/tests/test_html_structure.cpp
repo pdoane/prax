@@ -24,6 +24,7 @@ struct Structured {
     PrTextFont* defaultFont = nullptr;
     PrHtmlPage* page = nullptr;
     PrHtmlView* view = nullptr;
+    PrLayoutCompositor* compositor = nullptr;
     PrDrawList* list = prDrawListCreate();
     PrDrawStructure* structure = prDrawStructureCreate(nullptr);
 
@@ -41,11 +42,14 @@ struct Structured {
         host.shaper = shaper;
         page = prHtmlPageCreate(&host);
         REQUIRE(prHtmlPageLoad(page, html, "https://example.org/page.html", nullptr) == PrStatus_Ok);
-        PrHtmlViewDesc viewDesc{.page = page};
+        PrLayoutCompositorDesc compositorDesc{.now = [](void* PR_NULLABLE) { return 0.0; }};
+        compositor = prLayoutCompositorCreate(&compositorDesc);
+        PrHtmlViewDesc viewDesc{.page = page, .compositor = compositor};
         view = prHtmlViewCreate(&viewDesc);
         prHtmlViewSetViewport(view, PrVec2{400, 400});
         prHtmlViewSetMarking(view, PrLayoutMarking_Content);
-        prHtmlViewPaint(view, list);
+        prHtmlViewFlush(view);
+        prLayoutCompositorPlay(compositor, 0, list);
         prHtmlStructureAppend(page, structure);
     }
 
@@ -53,6 +57,7 @@ struct Structured {
         prDrawStructureDestroy(structure);
         prDrawListRelease(list);
         prHtmlViewDestroy(view);
+        prLayoutCompositorDestroy(compositor);
         prHtmlPageDestroy(page);
         prTextFontRelease(defaultFont);
         prTextShaperDestroy(shaper);

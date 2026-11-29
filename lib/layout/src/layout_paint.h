@@ -122,6 +122,7 @@ struct LayoutPaintSlot {
     LayoutSlotKind kind;
     PrColor16 color;                // the bar of a caret
     bool clipped;                   // scrollbars: the box has a clip rectangle (clip), `clip`
+    bool hit;                       // embedded content: its element takes the pointer (layoutHitFinds)
     PrLayoutRect clip;
 };
 
@@ -200,6 +201,17 @@ struct LayoutPaintFixed {
     PrLayoutRect clip;
 };
 
+// The bounds of the boxes recorded into a recording's segment that take the pointer (layoutHitFinds) while the scroll
+// container that holds them does not, in the segment's list's space. `segment` is the segment's index in
+// LayoutPaintRecording::segments. A user's scroll over such a box starts in that container, though nothing else that
+// the container holds takes the pointer. A recording lists these separately, one for each segment that holds such
+// boxes, as it does LayoutPaintFixed, so that a recording without them is no larger and a part without them is appended
+// as before.
+struct LayoutPaintTaken {
+    uint32_t segment;
+    PrLayoutRect rect;
+};
+
 // A recording holds, in painting order and in its own space, its segments, the containers whose content it records, the
 // layers and slots it names, its wheel region, and the stacking contexts' lists it painted from. Each container comes
 // after the container that holds it. The recording is current only while those lists are unchanged. A layer's recording
@@ -214,6 +226,7 @@ struct LayoutPaintRecording {
     RawArray<LayoutPaintRegion> regions;
     RawArray<LayoutPaintListed> lists;
     RawArray<LayoutPaintFixed> fixed;        // in the order of their segments
+    RawArray<LayoutPaintTaken> taken;        // in the order of their segments
     RawArray<LayoutPaintBox> boxes;          // its containers' boxes that are not their clips (LayoutPaintScroll)
 };
 

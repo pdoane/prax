@@ -336,6 +336,7 @@ void buildMenu(Browser& b, PrLayoutNode toolbar) {
     commandItem(b, menu, "tab.close");
     prKitMenuSeparator(b.kit, menu, {});
     commandItem(b, menu, kCommandReload);
+    commandItem(b, menu, kCommandPrint);
     commandItem(b, menu, kCommandToggleFavorite);
     commandItem(b, menu, "favorites.toggleBar");
     prKitMenuSeparator(b.kit, menu, {});
@@ -657,8 +658,8 @@ void chromeBuild(Browser& b) {
     if (chrome.favoritesBar)
         buildFavorites(b, root);
     // A tab at the history's address shows the history page over its empty document, and a tab whose page shows no
-    // document and loads none shows the start page. Otherwise the page fills an empty box, which the window draws the
-    // page in.
+    // document and loads none shows the start page. Otherwise the page fills a slot that shows the tab's page, which
+    // the tab's view commits to the window's compositor for the tab's id.
     Tab& shown = *browserActiveTab(b);
     if (shown.info.url == kAddressHistory) {
         buildHistory(b, root);
@@ -667,11 +668,17 @@ void chromeBuild(Browser& b) {
         buildStart(b, root);
         chrome.slot = kPrLayoutNodeNone;
     } else {
-        // The statistics sit in the page's top right corner. The rest of the box stays empty.
-        PrKitBoxStyle slot{.align = PrKitAlign_End, .padding = prKitEdgesAll(8), .place = {.flex = PrKitFlex_Fill}};
-        chrome.slot = prKitBox(b.kit, root, {}, slot);
-        if (chrome.statistics)
-            buildStatistics(b, chrome.slot);
+        // The page's box shows the active tab's page, which the window's compositor embeds for the tab's id. The
+        // statistics sit over it in its top right corner.
+        PrLayoutNode area = prKitStack(b.kit, root, {}, {.place = {.flex = PrKitFlex_Fill}});
+        chrome.slot = prLayoutTreeFrameReplaced(b.tree, area, prUiLayoutKey(b.ui, area, 0x70616765), 0);
+        prKitPlace(b.kit, chrome.slot, {.flex = PrKitFlex_Fill});
+        PrLayoutContent content{.kind = PrLayoutContentKind_Embed, .embed = tabId(shown)};
+        prLayoutTreeFrameSetContent(b.tree, chrome.slot, &content);
+        if (chrome.statistics) {
+            PrKitBoxStyle over{.align = PrKitAlign_End, .padding = prKitEdgesAll(8)};
+            buildStatistics(b, prKitLayer(b.kit, area, {}, over));
+        }
     }
 }
 

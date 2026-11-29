@@ -6,6 +6,7 @@
 #include "pr/alloc.h"
 #include "pr/assert.h"
 #include "pr/draw_list.h"
+#include "pr/mem.h"
 #include "pr/raw_array.h"
 #include "pr/thread.h"
 #include "pr/time.h"
@@ -24,7 +25,20 @@ struct CompositorContent {
     PrAffine2 transform;
     RawArray<PrLayoutTrack> tracks;    // each naming a run of `keyframes`
     RawArray<PrLayoutKeyframe> keyframes;
+    PrLayoutScrollbarActivity* activity;   // of the scene's scroll containers, across the scenes committed for it
+
+    // Whether something of it changed since a frame last showed it, and whether a frame shows it: the presented scene
+    // reaches it through the slots of the scenes it embeds (`reached`), or a host plays it on its own (`played`,
+    // prLayoutCompositorPlay). A change of a content that no frame shows, as a hidden tab's, wants no frame.
+    bool unshown;
+    bool reached;
+    bool played;
 };
+
+// Returns true if a frame shows `content` (CompositorContent::reached and played).
+bool shows(const CompositorContent& content) {
+    return content.embed == 0 || content.reached || content.played;
+}
 
 // The offset of a scroll container, which frames show. It is either the client's offset or the compositor's own, set by
 // a user's scroll.
@@ -33,6 +47,7 @@ struct CompositorScroll {
     PrLayoutNode node;
     PrLayoutVec offset;
     uint32_t sequence;              // of the compositor's last scroll of it, or zero if the client set it last
+    bool taken;                     // the client took the compositor's last scroll of it
 };
 
 // What a frame plays of one content: its scene, to which the frame holds a reference, its transform, and its runs of
@@ -45,6 +60,9 @@ struct FramePart {
     uint32_t effectCount;
     uint32_t scrollStart;
     uint32_t scrollCount;
+    uint32_t barStart;              // its run of the frame's scrollbar states
+    uint32_t barCount;
+    float barOpacity;               // of the scrollbars that have no state in the run
 };
 
 // The greatest number of embedded contents, nested one inside another, that a frame plays. A slot nested deeper shows
@@ -61,17 +79,18 @@ struct LayoutCompositor {
     RawArray<FramePart> parts;             // scratch: the parts a frame plays
     RawArray<PrLayoutSceneEffect> effects; // scratch: the values the tracks give a frame, by part
     RawArray<PrLayoutSceneScroll> offsets; // scratch: the offsets a frame plays, by part
+    RawArray<PrLayoutScrollbarState> bars; // scratch: the scrollbar states a frame plays, by part
     uint32_t depth;                        // scratch: how many embedded contents the frame is playing inside
     mutable PrMutex mutex;
     RawArray<CompositorContent> contents;
     RawArray<CompositorScroll> scrolls;
     uint32_t sequence;              // incremented by each scroll
-    uint32_t taken;                 // the sequence as of the last take
     PrLayoutCompositorStats stats;
     PrTimePerf lastStart;           // when the last frame started, or zero ticks before the first
     PrLayoutVec shown;              // the viewport offset that the last frame showed
     PrTimePerf lastMoved;           // when a frame last showed the viewport moved, or zero ticks before any did
     bool unshown;                   // something was committed, removed or scrolled since the last frame
+    double fadeAt;                  // when a scrollbar's state next changes without a note, on the clock, or zero
 
     // The current wheel sequence, on the clock of the description, and whether its wheels wait for the client.
     PrLayoutWheelSequence wheels;
@@ -119,26 +138,32 @@ void addScrolls(const LayoutCompositor* c, uint64_t embed, RawArray<PrLayoutScen
 }
 
 // Sets the client's offsets of `embed`, except for containers that the compositor scrolled since `applied`. Drops the
-// offsets of containers that `scene` does not have. The mutex is held.
-void setScrolls(LayoutCompositor* c, uint64_t embed, const LayoutScene* PR_NULLABLE scene,
+// offsets of containers that `scene` does not have. Returns true if an offset that a frame shows changed. The mutex is
+// held.
+bool setScrolls(LayoutCompositor* c, uint64_t embed, const LayoutScene* PR_NULLABLE scene,
         const PrLayoutSceneScroll* PR_NULLABLE scrolls, uint32_t count, uint32_t applied) {
+    bool changed = false;
     for (uint32_t i = 0; i < count; ++i) {
         CompositorScroll* own = scrollOf(c, embed, scrolls[i].node);
         if (own != nullptr && own->sequence > applied)
             continue;
         if (own == nullptr) {
             own = &c->scrolls.emplace();
-            own->embed = embed;
-            own->node = scrolls[i].node;
+            *own = CompositorScroll{.embed = embed, .node = scrolls[i].node, .offset = kLayoutVecZero};
+            changed = true;
         }
+        changed = changed || own->offset != scrolls[i].offset;
         own->offset = scrolls[i].offset;
         own->sequence = 0;
     }
     for (uint32_t i = c->scrolls.count; i-- != 0;) {
         const CompositorScroll& own = c->scrolls.data[i];
-        if (own.embed == embed && (scene == nullptr || layoutSceneNodeScroll(scene, own.node) == kPaintScrollNone))
+        if (own.embed == embed && (scene == nullptr || layoutSceneNodeScroll(scene, own.node) == kPaintScrollNone)) {
             c->scrolls.erase(i);
+            changed = true;
+        }
     }
+    return changed;
 }
 
 // Moves the scroll container `scroll` of the scene committed for `embed` by as much of `delta` as it can, along the
@@ -164,6 +189,7 @@ PrLayoutVec scrollBy(LayoutCompositor* c, uint64_t embed, const LayoutScene* sce
     }
     own->offset = to;
     own->sequence = c->sequence;
+    own->taken = false;
     return moved;
 }
 
@@ -252,6 +278,9 @@ void playPart(LayoutCompositor* c, const FramePart& part, PrDrawList* list, bool
     options.effectCount = part.effectCount;
     options.scrolls = c->offsets.data + part.scrollStart;
     options.scrollCount = part.scrollCount;
+    options.scrollbars = c->bars.data + part.barStart;
+    options.scrollbarCount = part.barCount;
+    options.scrollbarOpacity = part.barOpacity;
     options.embed = playEmbedded;
     options.embedContext = c;
     prDrawListPushTransformAffine2(list, part.transform);
@@ -276,27 +305,41 @@ void playEmbedded(void* PR_NULLABLE context, uint64_t embed, PrLayoutVec, PrDraw
 // A pause in scrolling longer than this is a pause by the user, not a stall.
 constexpr double kScrollIdleMillis = 2000;
 
-void frame(LayoutCompositor* c) {
+// Makes a frame at the clock's time of the content committed for `start`. Records it into `into` if it is not null, and
+// otherwise into the compositor's list, which it presents. Returns the frame's canvas color, or transparent while
+// nothing is committed for `start`.
+PrColor16 frame(LayoutCompositor* c, PrDrawList* PR_NULLABLE into, uint64_t start) {
     PrTimePerf started = prTimePerfNow();
     double time = c->desc.now(c->desc.context);
     prMutexLock(&c->mutex);
-    if (contentOf(c, 0) == nullptr) {
+    if (contentOf(c, start) == nullptr) {
         prMutexUnlock(&c->mutex);
-        return;
+        return PrColor16{};
     }
     // Gathers, for each content, its scene, its transform, the values of its tracks at the time of the frame, and its
     // scroll offsets.
     c->parts.clear();
     c->effects.clear();
     c->offsets.clear();
+    c->bars.clear();
     uint32_t sampled = 0;
-    c->unshown = false;
+    // The presented scene's frame shows every change. A frame of another content shows that content's, and makes it a
+    // content that frames show.
+    if (start == 0) {
+        c->unshown = false;
+        for (uint32_t k = 0; k < c->contents.count; ++k)
+            c->contents.data[k].unshown = false;
+    } else if (CompositorContent* played = contentOf(c, start)) {
+        played->unshown = false;
+        played->played = true;
+    }
     c->moving = false;
+    c->fadeAt = 0;
     for (uint32_t k = 0; k < c->contents.count; ++k) {
         const CompositorContent& content = c->contents.data[k];
         // A track moves while its playback moves and its effect has not reached the end it plays toward. One whose
-        // delay has not passed moves once it starts.
-        for (uint32_t i = 0; i < content.tracks.count && !c->moving; ++i) {
+        // delay has not passed moves once it starts. A track of a content that no frame shows moves nothing shown.
+        for (uint32_t i = 0; i < content.tracks.count && !c->moving && shows(content); ++i) {
             const PrLayoutTrack& track = content.tracks.data[i];
             if (!prLayoutPlaybackMoves(&track.playback))
                 continue;
@@ -304,14 +347,34 @@ void frame(LayoutCompositor* c) {
             PrLayoutComputedTiming computed = prLayoutEffectTimingCompute(&track.timing, local, track.playback.rate);
             c->moving = track.playback.rate > 0 ? local < computed.endTime : local > 0;
         }
-        uint32_t start = c->effects.count;
+        uint32_t effectStart = c->effects.count;
         sampled += layoutSceneSampleTracks(content.scene, content.tracks.data, content.tracks.count, time, c->effects);
         uint32_t scrollStart = c->offsets.count;
         addScrolls(c, content.embed, c->offsets);
+        // The scrollbars show as the offsets that the frame plays make their containers active, on the clock in
+        // seconds.
+        uint32_t scrollCount = c->offsets.count - scrollStart;
+        prLayoutScrollbarActivityNoteScrolls(content.activity, c->offsets.data + scrollStart, scrollCount, time / 1000);
+        uint32_t barStart = c->bars.count;
+        float barOpacity = 1;
+        double next = 0;
+        uint32_t barCount = prLayoutScrollbarActivityStates(content.activity, time / 1000, nullptr, 0, &barOpacity, &next);
+        c->bars.resize(barStart + barCount);
+        prLayoutScrollbarActivityStates(content.activity, time / 1000, c->bars.data + barStart, barCount, &barOpacity, &next);
+        if (next != 0 && (c->fadeAt == 0 || next * 1000 < c->fadeAt))
+            c->fadeAt = next * 1000;
         prLayoutSceneRetain(content.scene);
         c->parts.push(FramePart{
-            content.embed, content.scene, content.transform, start, c->effects.count - start,
-            scrollStart, c->offsets.count - scrollStart,
+            .embed = content.embed,
+            .scene = content.scene,
+            .transform = content.transform,
+            .effectStart = effectStart,
+            .effectCount = c->effects.count - effectStart,
+            .scrollStart = scrollStart,
+            .scrollCount = scrollCount,
+            .barStart = barStart,
+            .barCount = barCount,
+            .barOpacity = barOpacity,
         });
     }
     uint32_t scrolled = 0;
@@ -320,7 +383,7 @@ void frame(LayoutCompositor* c) {
     prMutexUnlock(&c->mutex);
     const FramePart* root = nullptr;
     for (uint32_t i = 0; i < c->parts.count; ++i) {
-        if (c->parts.data[i].embed == 0)
+        if (c->parts.data[i].embed == start)
             root = &c->parts.data[i];
     }
     // The offset of the viewport, clamped to the range of the first container of the scene, which is the viewport.
@@ -331,14 +394,17 @@ void frame(LayoutCompositor* c) {
         if (scroll.node == kPrLayoutNodeNone)
             shown = layoutScrollClamp(scroll.offset, data->scrolls.data[0].range);
     }
-    prDrawListClear(c->list);
+    PrDrawList* list = into != nullptr ? into : c->list;
+    if (into == nullptr)
+        prDrawListClear(c->list);
     c->depth = 0;
-    playPart(c, *root, c->list, c->desc.canvasFilled);
+    playPart(c, *root, list, c->desc.canvasFilled);
     PrColor16 canvas = prLayoutSceneCanvasColor(root->scene);
     for (uint32_t i = 0; i < c->parts.count; ++i)
         prLayoutSceneRelease(c->parts.data[i].scene);
     PrTimePerf played = prTimePerfNow();
-    c->desc.present(c->desc.context, c->list, canvas);
+    if (into == nullptr && c->desc.present != nullptr)
+        c->desc.present(c->desc.context, c->list, canvas);
     PrTimePerf ended = prTimePerfNow();
     prMutexLock(&c->mutex);
     ++c->stats.frames;
@@ -368,6 +434,7 @@ void frame(LayoutCompositor* c) {
         c->stats.longestPlayMillis = prTimePerfMilliseconds(started, played);
     }
     prMutexUnlock(&c->mutex);
+    return canvas;
 }
 
 void serve(void* PR_NULLABLE context) {
@@ -378,7 +445,7 @@ void serve(void* PR_NULLABLE context) {
         prMutexUnlock(&c->mutex);
         if (ending)
             break;
-        frame(c);
+        frame(c, nullptr, 0);
         prThreadSleep(c->desc.interval);
     }
 }
@@ -388,22 +455,65 @@ void resetContent(CompositorContent& content) {
     prLayoutSceneRelease(content.scene);
     content.tracks.reset();
     content.keyframes.reset();
+    prLayoutScrollbarActivityDestroy(content.activity);
 }
 
 } // namespace
 
-// Returns true if the compositor wants a frame. The caller holds the mutex.
+// Returns true if the compositor wants a frame: a frame would show something that the last one did not, of the
+// presented scene or of a content that a frame shows. The caller holds the mutex.
 bool wantsFrame(const LayoutCompositor* c) {
-    return (c->unshown || c->moving) && contentOf(c, 0) != nullptr;
+    if (contentOf(c, 0) == nullptr)
+        return false;
+    if (c->unshown || c->moving)
+        return true;
+    for (uint32_t i = 0; i < c->contents.count; ++i) {
+        if (c->contents.data[i].unshown && shows(c->contents.data[i]))
+            return true;
+    }
+    return false;
 }
 
-// Marks that a frame would show what the last frame did not, if `changed`. Returns true if the compositor did not want
-// a frame and now does, in which case the caller calls notifyWanted once it releases the mutex. The caller holds the
-// mutex.
+// Marks that a frame would show what the last frame did not, if `changed`: a change of what the presented scene shows,
+// whichever content it is in, as a user's scroll from the presented scene is. Returns true if the compositor did not
+// want a frame and now does, in which case the caller calls notifyWanted once it releases the mutex. The caller holds
+// the mutex.
 bool markUnshown(LayoutCompositor* c, bool changed) {
     bool wanted = wantsFrame(c);
     c->unshown = c->unshown || changed;
     return !wanted && wantsFrame(c);
+}
+
+// Marks that the content committed for `embed` changed, if `changed`, as markUnshown does. Its change wants a frame
+// only while a frame shows it.
+bool markContentUnshown(LayoutCompositor* c, uint64_t embed, bool changed) {
+    bool wanted = wantsFrame(c);
+    if (CompositorContent* content = contentOf(c, embed))
+        content->unshown = content->unshown || changed;
+    return !wanted && wantsFrame(c);
+}
+
+// Marks the contents that the presented scene reaches through its slots, and those that their scenes reach in turn. The
+// caller holds the mutex.
+void reach(LayoutCompositor* c, uint64_t embed, uint32_t depth) {
+    CompositorContent* content = contentOf(c, embed);
+    if (content == nullptr || content->reached || depth > kMaxEmbedDepth)
+        return;
+    content->reached = true;
+    const LayoutScene* scene = content->scene;
+    for (uint32_t i = 0; scene != nullptr && i < scene->slots.count; ++i) {
+        const LayoutSceneSlot& slot = scene->slots.data[i];
+        if (slot.kind == LayoutSlotKind_Embed && slot.embed != embed)
+            reach(c, slot.embed, depth + 1);
+    }
+}
+
+// Finds again which contents the presented scene reaches, as a commit or a removal may change them. The caller holds
+// the mutex.
+void updateReached(LayoutCompositor* c) {
+    for (uint32_t i = 0; i < c->contents.count; ++i)
+        c->contents.data[i].reached = false;
+    reach(c, 0, 0);
 }
 
 // Tells the host that the compositor wants a frame, if `wanted`. The caller does not hold the mutex, so that the host
@@ -446,6 +556,7 @@ void prLayoutCompositorDestroy(PrLayoutCompositor* PR_NULLABLE compositor) {
     compositor->parts.reset();
     compositor->effects.reset();
     compositor->offsets.reset();
+    compositor->bars.reset();
     compositor->scrolls.reset();
     prDrawListRelease(compositor->list);
     prMutexReset(&compositor->mutex);
@@ -457,11 +568,16 @@ void prLayoutCompositorCommit(PrLayoutCompositor* compositor, const PrLayoutComm
     prLayoutSceneRetain(commit->scene);
     prMutexLock(&c->mutex);
     CompositorContent* content = contentOf(c, commit->embed);
+    // A commit of what a frame shows already, as a client that commits each of its frames makes, wants no frame.
+    bool changed = content == nullptr || content->scene != commit->scene || commit->trackCount != 0 ||
+        content->tracks.count != 0 || !prMemEquals(&content->transform, &commit->transform, sizeof(PrAffine2));
     if (content == nullptr) {
         content = &c->contents.emplace();
         *content = CompositorContent{};
         content->embed = commit->embed;
+        content->activity = prLayoutScrollbarActivityCreate();
     }
+    prLayoutScrollbarActivitySetWhileActive(content->activity, commit->scene->scrollbarsWhileActive);
     const PrLayoutScene* last = content->scene;
     content->scene = commit->scene;
     content->transform = commit->transform;
@@ -477,7 +593,8 @@ void prLayoutCompositorCommit(PrLayoutCompositor* compositor, const PrLayoutComm
         content->tracks.data[i].keyframes = content->keyframes.data + at;
         at += content->tracks.data[i].keyframeCount;
     }
-    setScrolls(c, commit->embed, commit->scene, commit->scrolls, commit->scrollCount, commit->scrollsApplied);
+    if (setScrolls(c, commit->embed, commit->scene, commit->scrolls, commit->scrollCount, commit->scrollsApplied))
+        changed = true;
     // A new scene's boxes are where scroll anchoring moved them. An offset that the compositor's own scroll set, which
     // the client's offset did not replace, moves with them, so the scene and its offset arrive in the same frame.
     if (commit->scene != last) {
@@ -488,8 +605,9 @@ void prLayoutCompositorCommit(PrLayoutCompositor* compositor, const PrLayoutComm
                 own->offset = own->offset + adjustments.data[i].delta;
         }
     }
-    ++c->stats.commits;
-    bool wanted = markUnshown(c, true);
+    updateReached(c);
+    c->stats.commits += changed && shows(*content) ? 1 : 0;
+    bool wanted = markContentUnshown(c, commit->embed, changed);
     prMutexUnlock(&c->mutex);
     prLayoutSceneRelease(last);
     notifyWanted(c, wanted);
@@ -499,19 +617,22 @@ void prLayoutCompositorSetScrolls(PrLayoutCompositor* compositor, uint64_t embed
         const PrLayoutSceneScroll* PR_NULLABLE scrolls, uint32_t count, uint32_t scrollsApplied) {
     prMutexLock(&compositor->mutex);
     const CompositorContent* content = contentOf(compositor, embed);
-    setScrolls(compositor, embed, content != nullptr ? content->scene : nullptr, scrolls, count, scrollsApplied);
-    ++compositor->stats.scrolls;
-    bool wanted = markUnshown(compositor, true);
+    bool changed = setScrolls(compositor, embed, content != nullptr ? content->scene : nullptr, scrolls, count,
+        scrollsApplied);
+    compositor->stats.scrolls += changed && content != nullptr && shows(*content) ? 1 : 0;
+    bool wanted = markContentUnshown(compositor, embed, changed);
     prMutexUnlock(&compositor->mutex);
     notifyWanted(compositor, wanted);
 }
 
 void prLayoutCompositorRemove(PrLayoutCompositor* compositor, uint64_t embed) {
     const PrLayoutScene* last = nullptr;
+    bool shown = false;
     prMutexLock(&compositor->mutex);
     for (uint32_t i = 0; i < compositor->contents.count; ++i) {
         if (compositor->contents.data[i].embed != embed)
             continue;
+        shown = shows(compositor->contents.data[i]);
         last = compositor->contents.data[i].scene;
         compositor->contents.data[i].scene = nullptr;
         resetContent(compositor->contents.data[i]);
@@ -522,8 +643,10 @@ void prLayoutCompositorRemove(PrLayoutCompositor* compositor, uint64_t embed) {
         if (compositor->scrolls.data[i].embed == embed)
             compositor->scrolls.erase(i);
     }
-    ++compositor->stats.removals;
-    bool wanted = markUnshown(compositor, true);
+    compositor->stats.removals += shown ? 1 : 0;
+    updateReached(compositor);
+    // A frame that showed the content shows its slot empty now.
+    bool wanted = markUnshown(compositor, shown);
     prMutexUnlock(&compositor->mutex);
     prLayoutSceneRelease(last);
     notifyWanted(compositor, wanted);
@@ -537,32 +660,32 @@ PrLayoutVec prLayoutCompositorScroll(PrLayoutCompositor* compositor, uint64_t em
     uint32_t scroll = scene != nullptr ? layoutSceneNodeScroll(scene, node) : kPaintScrollNone;
     if (scroll != kPaintScrollNone)
         moved = scrollBy(compositor, embed, scene, scroll, delta, PrLayoutScrollFlag_X | PrLayoutScrollFlag_Y);
-    compositor->stats.scrolls += moved != kLayoutVecZero ? 1 : 0;
-    bool wanted = markUnshown(compositor, moved != kLayoutVecZero);
+    compositor->stats.scrolls += moved != kLayoutVecZero && shows(*content) ? 1 : 0;
+    bool wanted = markContentUnshown(compositor, embed, moved != kLayoutVecZero);
     prMutexUnlock(&compositor->mutex);
     notifyWanted(compositor, wanted);
     return moved;
 }
 
-bool prLayoutCompositorScrollAt(PrLayoutCompositor* compositor, PrLayoutVec point, PrLayoutVec delta, PrLayoutWheelPhase phase) {
-    double now = compositor->desc.now(compositor->desc.context);
+bool prLayoutCompositorScrollAt(PrLayoutCompositor* compositor, uint64_t embed, PrLayoutVec point, PrLayoutVec delta,
+        PrLayoutWheelPhase phase, double time) {
     prMutexLock(&compositor->mutex);
     // A scroll that continues the sequence goes to the container that the sequence latched, and no further: a gesture
     // that brings a container to its end stops there, and the next gesture chains past it.
-    if (!prLayoutWheelSequenceNext(&compositor->scrollSequence, point, now, phase))
+    if (!prLayoutWheelSequenceNext(&compositor->scrollSequence, point, time, phase))
         compositor->latched = false;
     bool any = false;
     if (compositor->latched) {
-        uint64_t embed = compositor->latchEmbed;
-        const CompositorContent* content = contentOf(compositor, embed);
+        uint64_t latched = compositor->latchEmbed;
+        const CompositorContent* content = contentOf(compositor, latched);
         const LayoutScene* scene = content != nullptr ? content->scene : nullptr;
         uint32_t scroll = scene != nullptr ? containerOfNode(scene, compositor->latchNode) : kPaintScrollNone;
         if (scroll != kPaintScrollNone) {
             PrLayoutScrollFlags axes = scene->scrolls.data[scroll].userAxes;
-            any = scrollBy(compositor, embed, scene, scroll, delta, axes) != kLayoutVecZero;
+            any = scrollBy(compositor, latched, scene, scroll, delta, axes) != kLayoutVecZero;
         }
     } else {
-        const CompositorContent* root = contentOf(compositor, 0);
+        const CompositorContent* root = contentOf(compositor, embed);
         bool latch = false;
         any = root != nullptr && scrollAt(compositor, *root, point, delta, 0, &latch) != delta;
     }
@@ -577,11 +700,11 @@ bool prLayoutCompositorScrollAt(PrLayoutCompositor* compositor, PrLayoutVec poin
     return any;
 }
 
-bool prLayoutCompositorWheelBlocks(PrLayoutCompositor* compositor, PrLayoutVec point, PrLayoutWheelPhase phase) {
-    double now = compositor->desc.now(compositor->desc.context);
+bool prLayoutCompositorWheelBlocks(PrLayoutCompositor* compositor, uint64_t embed, PrLayoutVec point,
+        PrLayoutWheelPhase phase, double time) {
     prMutexLock(&compositor->mutex);
-    if (!prLayoutWheelSequenceNext(&compositor->wheels, point, now, phase)) {
-        const CompositorContent* root = contentOf(compositor, 0);
+    if (!prLayoutWheelSequenceNext(&compositor->wheels, point, time, phase)) {
+        const CompositorContent* root = contentOf(compositor, embed);
         compositor->wheelWaits = root != nullptr && regionHolds(compositor, *root, point, 0);
     }
     bool waits = compositor->wheelWaits;
@@ -595,16 +718,23 @@ void prLayoutCompositorReleaseWheel(PrLayoutCompositor* compositor) {
     prMutexUnlock(&compositor->mutex);
 }
 
-uint32_t prLayoutCompositorTakeScrolls(PrLayoutCompositor* compositor, PrLayoutScrollFn fn, void* PR_NULLABLE context) {
+uint32_t prLayoutCompositorTakeScrolls(PrLayoutCompositor* compositor, const uint64_t* embeds, uint32_t count,
+        PrLayoutScrollFn fn, void* PR_NULLABLE context) {
     RawArray<PrLayoutScroll> taking;
     prMutexLock(&compositor->mutex);
     for (uint32_t i = 0; i < compositor->scrolls.count; ++i) {
-        const CompositorScroll& own = compositor->scrolls.data[i];
-        if (own.sequence > compositor->taken)
-            taking.push(PrLayoutScroll{own.embed, own.node, own.offset});
+        CompositorScroll& own = compositor->scrolls.data[i];
+        if (own.sequence == 0 || own.taken)
+            continue;
+        bool owned = false;
+        for (uint32_t k = 0; k < count && !owned; ++k)
+            owned = embeds[k] == own.embed;
+        if (!owned)
+            continue;
+        own.taken = true;
+        taking.push(PrLayoutScroll{own.embed, own.node, own.offset});
     }
-    compositor->taken = compositor->sequence;
-    uint32_t taken = compositor->taken;
+    uint32_t taken = compositor->sequence;
     prMutexUnlock(&compositor->mutex);
     // The callback runs outside the mutex, so it may scroll.
     for (uint32_t i = 0; i < taking.count; ++i)
@@ -615,7 +745,12 @@ uint32_t prLayoutCompositorTakeScrolls(PrLayoutCompositor* compositor, PrLayoutS
 
 void prLayoutCompositorFrame(PrLayoutCompositor* compositor) {
     PR_ASSERT(!compositor->threaded);
-    frame(compositor);
+    frame(compositor, nullptr, 0);
+}
+
+PrColor16 prLayoutCompositorPlay(PrLayoutCompositor* compositor, uint64_t embed, PrDrawList* list) {
+    PR_ASSERT(!compositor->threaded);
+    return frame(compositor, list, embed);
 }
 
 bool prLayoutCompositorWantsFrame(const PrLayoutCompositor* compositor) {
@@ -623,6 +758,34 @@ bool prLayoutCompositorWantsFrame(const PrLayoutCompositor* compositor) {
     bool wants = wantsFrame(compositor);
     prMutexUnlock(&compositor->mutex);
     return wants;
+}
+
+double prLayoutCompositorFrameTime(const PrLayoutCompositor* compositor) {
+    prMutexLock(&compositor->mutex);
+    double at = compositor->fadeAt;
+    prMutexUnlock(&compositor->mutex);
+    return at;
+}
+
+void prLayoutCompositorNoteScrollbarPointer(PrLayoutCompositor* compositor, uint64_t embed, PrLayoutNode node,
+        PrLayoutScrollFlags hovered, PrLayoutScrollFlags thumbHovered, PrLayoutScrollFlags pressed) {
+    double now = compositor->desc.now(compositor->desc.context);
+    prMutexLock(&compositor->mutex);
+    CompositorContent* content = contentOf(compositor, embed);
+    if (content != nullptr)
+        prLayoutScrollbarActivityNotePointer(content->activity, node, hovered, thumbHovered, pressed, now / 1000);
+    bool wanted = markContentUnshown(compositor, embed, content != nullptr);
+    prMutexUnlock(&compositor->mutex);
+    notifyWanted(compositor, wanted);
+}
+
+bool prLayoutCompositorScrollbarShows(const PrLayoutCompositor* compositor, uint64_t embed, PrLayoutNode node) {
+    double now = compositor->desc.now(compositor->desc.context);
+    prMutexLock(&compositor->mutex);
+    const CompositorContent* content = contentOf(compositor, embed);
+    bool shows = content != nullptr && prLayoutScrollbarActivityShows(content->activity, node, now / 1000);
+    prMutexUnlock(&compositor->mutex);
+    return shows;
 }
 
 PrLayoutCompositorStats prLayoutCompositorStats(const PrLayoutCompositor* compositor) {

@@ -9,10 +9,9 @@ from tools.fetch import checkouts
 
 USAGE = {
     "viewer": """\
-./dev.sh viewer [debug|release] [--render <directory>] [--document <which>] [args...]
-    the draw viewer, comparing lib/draw's renderers over collections of documents. With --render, it writes every
-    document by every backend as PNGs instead. --document narrows to the documents that a number or a word of the name
-    picks. The viewer's usage lists the rest""",
+./dev.sh viewer [debug|release] [--document <which>] [args...]
+    the draw viewer, comparing lib/draw's renderers over collections of documents. --document opens at the document
+    that a number or a word of the name picks. The viewer's usage lists the rest""",
 }
 
 

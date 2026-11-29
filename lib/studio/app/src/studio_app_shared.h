@@ -120,11 +120,10 @@ struct StudioWindowState {
     PrTimePerf firstEvent;          // when the oldest event that no frame has taken arrived, or zero ticks
 
     PrLayoutTree* tree;
+    PrLayoutCompositor* compositor;     // presents the tree, which the window's frames record into `list`
     PrUi* ui;
     PrKit* kit;
-    const PrLayoutScene* PR_NULLABLE scene; // the scene of the last frame, which its list plays
     PrDrawList* list;
-    RawArray<PrLayoutSceneScroll> scrolls;
     StudioWindowTarget target;
 
     // The portals of the context that show in platform windows of their own, what the context reported of them at the

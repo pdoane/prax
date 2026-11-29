@@ -26,9 +26,13 @@ if ((APPLE OR WIN32) AND PR_JS)
                                                   prax::draw_select draw_compare draw_renderers
                                                   suite_render prax::text
                                                   prax::app prax::lottie prax::font
-                                                  page_host
-                                           PRIVATE prax::core_cpp prax::gpu prax::json prax::html prax::css
-                                                   prax::layout rlottie::rlottie pr_warnings)
+                                           PRIVATE capture_fetcher prax::core_cpp prax::gpu prax::json prax::html
+                                                   prax::css
+                                                   prax::dom prax::layout prax::html_quickjs prax::url_quickjs
+                                                   prax::xhr_quickjs prax::charset_quickjs prax::svg_quickjs
+                                                   prax::mathml_quickjs prax::fetch prax::net prax::http prax::tls
+                                                   prax::storage prax::font_bundle prax::compress prax::image
+                                                   rlottie::rlottie pr_warnings)
     if (APPLE)
         target_link_libraries(viewer_documents PRIVATE "-framework CoreGraphics")
     endif()
@@ -45,7 +49,8 @@ if ((APPLE OR WIN32) AND PR_JS)
                                          prax::studio_kit prax::text prax::ui prax::core_cpp pr_warnings)
 
     # The tests of the viewer's own logic.
-    add_executable(viewer_tests tests/test_zoom.cpp)
-    target_link_libraries(viewer_tests PRIVATE test_main prax::core prax::core_cpp pr_warnings)
+    add_executable(viewer_tests tests/test_source_html.cpp tests/test_zoom.cpp)
+    target_link_libraries(viewer_tests PRIVATE test_main viewer_documents prax::draw prax::core prax::core_cpp
+                                               pr_warnings)
     pr_add_tests(viewer_tests)
 endif()

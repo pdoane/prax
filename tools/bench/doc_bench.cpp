@@ -461,7 +461,7 @@ int main(int argc, char** argv) {
                 .kind = PrAppEventKind_PointerMove,
                 .pointer = {.position = PrVec2{random(kWidth), random(kHeight)}},
             };
-            prHtmlViewEvent(b.view, &move, 0);
+            prHtmlViewEvent(b.view, &move);
             hoverJobs = jobs;
         }
         bool changed = service();

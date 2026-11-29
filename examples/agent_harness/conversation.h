@@ -74,6 +74,10 @@ struct Conversation {
     // Sets the window whose clipboard the page copies to, or none.
     void setWindow(PrAppWindow* PR_NULLABLE window);
 
+    // Shows the page in the slot that place makes, through `compositor`, the window's, which outlives the conversation.
+    // A conversation without one presents the page through a compositor of its own, whose frames paint records.
+    void setCompositor(PrLayoutCompositor* compositor);
+
     // Sets what wakes the host for the page's tasks, and what receives the conversation's replies.
     void setHost(ConversationWakeFn wake, ConversationReplyFn reply, void* PR_NULLABLE context);
 
@@ -176,6 +180,8 @@ private:
 
     PrHtmlPage* PR_NULLABLE page = nullptr;
     PrHtmlView* PR_NULLABLE view = nullptr;
+    PrLayoutCompositor* PR_NULLABLE compositor = nullptr; // presents the view's scenes, the window's or `own`
+    PrLayoutCompositor* PR_NULLABLE own = nullptr;        // the compositor of a conversation that no window shows
     PrDomElement* PR_NULLABLE column = nullptr;           // the element that holds the conversation's parts
     PrDomElement* PR_NULLABLE themeStyle = nullptr;       // the style element of the theme
     PrCssStyleSheet* PR_NULLABLE markdownSheet = nullptr; // the sheet that every response's shadow root adopts

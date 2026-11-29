@@ -6,6 +6,7 @@
 #include "pr/kit_theme.h"
 #include "pr/layout_frame.h"
 #include "pr/text_harfbuzz.h"
+#include "pr/time.h"
 
 namespace editor_bench {
 
@@ -28,19 +29,24 @@ void buildRound(void* context, PrUi*, const PrUiRound*) {
 void createTree(Host& host, const PrKitTheme& theme) {
     PrLayoutTreeDesc desc{.shaper = host.shaper, .targetPixelRatio = host.display.pixelRatio};
     host.tree = prLayoutTreeCreate(&desc);
-    host.ui = prUiCreate(host.tree);
+    PrLayoutCompositorDesc compositorDesc{
+        .now = [](void* PR_NULLABLE) { return prTimeMonotonicMilliseconds(); },
+        .canvasFilled = true,
+    };
+    host.compositor = prLayoutCompositorCreate(&compositorDesc);
+    PrUiDesc uiDesc{.tree = host.tree, .compositor = host.compositor};
+    host.ui = prUiCreate(&uiDesc);
     host.kit = prKitCreate(host.ui, &theme);
 }
 
-// Destroys what createTree created, and the scene of the tree's last frame.
+// Destroys what createTree created.
 void destroyTree(Host& host) {
     if (host.attached && host.detach != nullptr)
         host.detach(host.context, host);
     host.attached = false;
-    prLayoutSceneRelease(host.scene);
-    host.scene = nullptr;
     prKitDestroy(host.kit);
     prUiDestroy(host.ui);
+    prLayoutCompositorDestroy(host.compositor);
     prLayoutTreeDestroy(host.tree);
 }
 
@@ -94,22 +100,9 @@ void hostFrame(Host& host, double time, double delta, PrVec2 extent, const PrApp
         host.attach(host.context, host);
     host.attached = true;
     host.rounds = prUiFrame(host.ui, &desc, buildRound, &host);
-    const PrLayoutScene* scene = prLayoutTreeScene(host.tree);
-    prLayoutSceneRelease(host.scene);
-    host.scene = scene;
+    // The frame committed the tree's scene to the compositor, whose frame records it in target pixels.
     prDrawListClear(host.list);
-    float ratio = display.pixelRatio;
-    prDrawListPushTransformAffine2(host.list, prAffine2Scale(PrVec2{ratio, ratio}));
-    // Every scroll container of the scene plays at the tree's offset for it.
-    host.scrolls.resize(prLayoutSceneScrolls(host.tree, scene, nullptr, 0));
-    prLayoutSceneScrolls(host.tree, scene, host.scrolls.data(), uint32_t(host.scrolls.size()));
-    host.canvas = prLayoutSceneCanvasColor(scene);
-    PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
-    options.scrolls = host.scrolls.data();
-    options.scrollCount = uint32_t(host.scrolls.size());
-    options.canvasFilled = true;
-    prLayoutScenePlay(scene, host.list, &options);
-    prDrawListPopTransform(host.list);
+    host.canvas = prLayoutCompositorPlay(host.compositor, 0, host.list);
 }
 
 PrColor hostClearColor(const Host& host) {

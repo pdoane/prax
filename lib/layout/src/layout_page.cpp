@@ -515,6 +515,10 @@ void prLayoutTreeSetPagination(PrLayoutTree* tree, const PrLayoutPagination* PR_
     layoutTreeForgetLayout(tree);
 }
 
+bool prLayoutTreeIsPaginated(const PrLayoutTree* tree) {
+    return tree->pagination.box != nullptr;
+}
+
 PrLayoutPageContext prLayoutNodeStartPage(const PrLayoutTree* tree, PrLayoutNode root) {
     return layoutStartPageContext(tree, layoutNodeIndex(tree, root));
 }
@@ -596,7 +600,7 @@ void prLayoutTreePaintPage(PrLayoutTree* tree, uint32_t index, PrDrawList* list)
         1, 0, 0, 1, prLayoutUnitToPxDouble(sheet.trim.left - page.offset.x),
         prLayoutUnitToPxDouble(sheet.trim.top - page.offset.y),
     });
-    prLayoutScenePlay(scene, list, &options);
+    layoutScenePlay(scene, list, options, true);
     prDrawListPopTransform(list);
     prDrawListPopClip(list);
     scrolls.reset();

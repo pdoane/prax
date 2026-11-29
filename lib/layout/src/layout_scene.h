@@ -52,6 +52,10 @@ struct LayoutSceneLayer {
     // (compositing-1/#isolation).
     bool isolates;
 
+    // The layer's own border box is a target of the pointer (layoutHitFinds), so that a user's scroll over it starts in
+    // the container that holds it, whatever its recording paints.
+    bool hit;
+
     uint32_t segmentStart;          // the run of the scene's segments that are its recording
     uint32_t segmentCount;
     uint32_t scrollStart;           // the run of the scene's scroll containers that its recording holds
@@ -60,6 +64,8 @@ struct LayoutSceneLayer {
     uint32_t slotCount;
     uint32_t regionStart;           // the run of the scene's wheel region that its recording holds
     uint32_t regionCount;
+    uint32_t takenStart;            // the run of the scene's taken bounds that its recording holds
+    uint32_t takenCount;
 };
 
 // The transform of a layer whose box has a transform, or whose effects a compositor may animate, resolved for its
@@ -86,6 +92,7 @@ struct LayoutSceneSlot {
     PrColor16 color;                // the bar of a caret
     uint32_t scrollbars;            // scrollbars: their entry in the scene's scrollbars
     bool clipped;                   // scrollbars: the box has a clip rectangle (clip), `clip`
+    bool hit;                       // embedded content: its element takes the pointer (LayoutPaintSlot::hit)
     PrLayoutRect clip;
 };
 
@@ -153,6 +160,13 @@ struct LayoutSceneCanvasRun {
     bool fixed;
 };
 
+// A page of a paginated tree's scene: its box, and the top left of its page box in the viewport's content space
+// (PrLayoutPage).
+struct LayoutScenePage {
+    PrLayoutPageBox box;
+    PrLayoutVec offset;
+};
+
 // A scene. The viewport's scroll is its first scroll container, which holds the root's layer.
 struct LayoutScene {
     mutable Atomic<uint32_t> references; // changes behind const, as an immutable scene's holders come and go
@@ -171,9 +185,13 @@ struct LayoutScene {
     // none that take room.
     uint32_t viewportScrollbars;
     RawArray<LayoutSceneRegion> regions;     // each layer's run
+    RawArray<LayoutPaintTaken> taken;        // each layer's run, by the index of its segment among the layer's
 
     // Whether a wheel anywhere over the viewport waits, as the tree's value was set (prLayoutTreeViewportWheelEvents).
     PrLayoutWheelEvents viewportWheelEvents;
+
+    // Whether the scrollbars show only while their container is active (prLayoutTreeScrollbarsWhileActive).
+    bool scrollbarsWhileActive;
 
     PrLayoutRect canvas;            // in the viewport's content space
     PrColor canvasColor;            // the color that fills the canvas (prLayoutSceneCanvasColor)
@@ -197,6 +215,9 @@ struct LayoutScene {
     // True if the viewport keeps room for its scrollbars, which its scrollport leaves out. The canvas reaches under
     // them.
     bool viewportGutters;
+
+    // The pages of a paginated tree, which the scene shows as sheets down its viewport, or none for a continuous one.
+    RawArray<LayoutScenePage> pages;
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -210,8 +231,9 @@ bool layoutSceneIsCurrent(const LayoutTree* tree);
 // cache cannot keep.
 const PrLayoutScene* layoutScene(LayoutTree* tree);
 
-// Plays a scene into `list`, as `options` say.
-void layoutScenePlay(const LayoutScene* scene, PrDrawList* list, const PrLayoutScenePlayOptions& options);
+// Plays a scene into `list`, as `options` say. A paginated scene shows its pages as sheets unless `content`, which
+// plays its content alone, as one page's print shows it in the page's clip.
+void layoutScenePlay(const LayoutScene* scene, PrDrawList* list, const PrLayoutScenePlayOptions& options, bool content = false);
 
 // Frees the scene and releases its recordings.
 void layoutSceneDestroy(LayoutScene* scene);

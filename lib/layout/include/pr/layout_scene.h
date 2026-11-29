@@ -171,6 +171,11 @@ void prLayoutTreePaint(PrLayoutTree* tree, PrDrawList* list);
 // only roots that come after it in the layout's roots.
 void prLayoutNodeDraw(PrLayoutTree* tree, PrLayoutNode root, PrDrawList* list);
 
+// Returns the scene that the last paint drew `root` with, a root of the last layout other than the viewport's, for a
+// compositor to present as a content of its own, in pixels from the top left of its containing block. The caller holds
+// a reference, which it releases (prLayoutSceneRelease). Returns null for a root that no paint has drawn.
+const PrLayoutScene* PR_NULLABLE prLayoutNodeScene(const PrLayoutTree* tree, PrLayoutNode root);
+
 // Returns a number that changes each time a paint draws `root` again, a root of the last layout other than the
 // viewport's, so that a client that shows the root's drawing (prLayoutNodeDraw) on its own draws it again only then.
 // Returns 0 for a node that is no such root, or that no paint has drawn.

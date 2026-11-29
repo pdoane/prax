@@ -50,7 +50,7 @@
 // printed for print media, as the pages of the page boxes that its @page rules give. --snapshot, before the next page,
 // writes it instead as it renders in the viewport, as one page of the viewport's size. A PDF is tagged with the
 // document's structure (pr/html_structure.h), and its streams are compressed. An SVG of several pages is a file for
-// each page (PageHost::documentFiles).
+// each page (documentFiles in tools/shell/document_files.h).
 //
 // --page-size WxH and --page-margin <px> set the page box that a printed document starts from before its @page rules
 // apply, as a printer's paper and margins give it, in CSS pixels: a US letter page with no margins
@@ -429,10 +429,9 @@ bool writeDocument(PageHost& host, Page* page, PrVec2 viewport, const PrLayoutPa
     if (!host.writeDocument(page, media, pageBox, viewport, backend, path, &phases))
         return false;
     if (timings) {
-        fprintf(stderr, "%s: %u pages, %zu bytes. paginate %.0f ms, paint %.0f ms, structure %.0f ms, other %.0f ms, "
-            "write %.0f ms, file %.0f ms\n", prBackendName(prDrawWriterSelectInterface(), backend).data, phases.pages,
-            phases.bytes,
-            phases.print.paginate, phases.print.paint, phases.print.structure, phases.other, phases.write, phases.file);
+        fprintf(stderr, "%s: %u pages, %zu bytes. layout %.0f ms, paint %.0f ms, structure %.0f ms, write %.0f ms, "
+            "file %.0f ms\n", prBackendName(prDrawWriterSelectInterface(), backend).data, phases.pages,
+            phases.bytes, phases.layout, phases.paint, phases.structure, phases.write, phases.file);
     }
     return true;
 }

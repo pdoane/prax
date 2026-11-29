@@ -176,11 +176,6 @@ bool prCssPresentationVerify(PrCssPresentation* presentation, PrRawString* PR_NU
 // Returns the presentation's layout tree, as of the last update. The presentation owns the tree and its node keys.
 PrLayoutTree* prCssPresentationTree(PrCssPresentation* presentation);
 
-// Returns the activity of the tree's scroll containers, which shows their scrollbars always or only while active, as
-// the user prefers. What plays the tree notes its scroll offsets there, and what routes the pointer notes where it is
-// on the scrollbars. The presentation owns it.
-PrLayoutScrollbarActivity* prCssPresentationScrollbarActivity(PrCssPresentation* presentation);
-
 // Returns the element or text node that generated layout `node`, or null for an anonymous box. The result is valid
 // until the document next changes.
 PrDomNode* PR_NULLABLE prCssPresentationNode(const PrCssPresentation* presentation, PrLayoutNode node);

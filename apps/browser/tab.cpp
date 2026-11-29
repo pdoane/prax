@@ -9,6 +9,7 @@
 #include "pr/array.h"
 #include "pr/css_presentation.h"
 #include "pr/dom.h"
+#include "pr/draw_select.h"
 #include "pr/html.h"
 #include "pr/min_max.h"
 #include "pr/print.h"
@@ -151,7 +152,8 @@ void openPage(Browser& b, Tab& tab, const PrAppFrame& window, bool shown, const 
     prHtmlPageSetVisibility(tab.page, visibilityOf(shown));
     PrHtmlViewDesc view{
         .page = tab.page,
-        .compositor = tab.compositor,
+        .compositor = b.compositor,
+        .embed = tabId(tab),
         .jobBudget = kJobBudget,
         .updated = b.trace ? traceUpdate : nullptr,
         .updatedContext = &tab,
@@ -173,9 +175,8 @@ void closePage(Tab& tab) {
     tab.history = nullptr;
 }
 
-// Frees a tab whose page is closed. Its compositor goes after its view, which commits to it.
+// Frees a tab whose page is closed.
 void freeTab(Tab* tab) {
-    prLayoutCompositorDestroy(tab->compositor);
     prMutexReset(&tab->mutex);
     delete tab;
 }
@@ -194,6 +195,7 @@ enum {
     TaskKind_Close,
     TaskKind_Visit,
     TaskKind_Forget,
+    TaskKind_Print,
     TaskKind_Shutdown,
 };
 typedef uint8_t TaskKind;
@@ -207,7 +209,41 @@ struct TabTask {
                                     // history recorded. Forget: the URL that it removed, or empty if it removed all
     PrAppFrame window{};            // Open: the window as the page first sees it
     bool shown = false;             // Open, Show: true if the tab is the active one
+
+    // Print: the file to write the document to.
+    PrAppDataSource file = kPrAppDataSourceNone;
 };
+
+// Prints the tab's document for tabPrint, on the page's thread, and publishes it for the window's thread to save.
+void printPage(Browser& b, Tab& tab, PrAppDataSource file) {
+    PrHtmlView* view = tab.view.load();
+    if (view == nullptr)
+        return;
+    PrLayoutPageBox paper = prLayoutPageBoxDefault();
+    prHtmlViewSetPaged(view, &paper, 0);
+    prHtmlViewPageCount(view);
+    PrDrawWriterOptions options = prDrawWriterOptionsDefault();
+    options.compress = b.compress;
+    options.images = b.images;
+    // The pages' textures are on the device that presents them, which the writer reads them from.
+    options.device = b.renderer != nullptr ? prDrawRendererDevice(b.renderer) : nullptr;
+    options.tasks = b.workers;
+    PrDrawWriter* writer = nullptr;
+    Array<uint8_t> bytes;
+    bool ok = prDrawWriterCreate(PrDrawWriterBackend_Pdf, &options, &writer) == PrStatus_Ok &&
+        prHtmlViewWriteDocument(view, writer, [](void* PR_NULLABLE context, uint32_t, PrByteView data) {
+            static_cast<Array<uint8_t>*>(context)->append(data);
+        }, &bytes, nullptr);
+    prDrawWriterDestroy(writer);
+    prHtmlViewSetPaged(view, nullptr, 0);
+    prMutexLock(&tab.mutex);
+    tab.printBytes = move(bytes);
+    tab.printFile = file;
+    tab.printOk = ok;
+    tab.printed = true;
+    prMutexUnlock(&tab.mutex);
+    browserWantFrame(b, frameCauseBit(FrameCause_Tab));
+}
 
 void runTask(void* PR_NULLABLE context) {
     TabTask* task = static_cast<TabTask*>(context);
@@ -230,6 +266,9 @@ void runTask(void* PR_NULLABLE context) {
         case TaskKind_Visit:
             if (b.visitedUrls.add(task->url))
                 linksChanged(b);
+            break;
+        case TaskKind_Print:
+            printPage(b, *task->tab, task->file);
             break;
         case TaskKind_Forget:
             if (task->url.isEmpty())
@@ -329,23 +368,6 @@ void publish(Browser& b) {
 // ---------------------------------------------------------------------------------------------------------------------
 // The window's thread
 
-// The clock of the compositors, which is the pages' clock: the system's monotonic clock.
-double clock(void* PR_NULLABLE) {
-    return prTimeMonotonicMilliseconds();
-}
-
-void present(void* PR_NULLABLE context, PrDrawList* list, PrColor16 canvas) {
-    Tab& tab = *static_cast<Tab*>(context);
-    browserPresent(*tab.browser, list, canvas);
-}
-
-// Asks the window for a frame if the tab is the active one. A hidden tab's commits show in no frame.
-void wantFrame(void* PR_NULLABLE context) {
-    Tab& tab = *static_cast<Tab*>(context);
-    if (tab.shown.load())
-        browserWantFrame(*tab.browser, kFrameCompositorAsked);
-}
-
 // Writes the history to its file, if the platform names a data directory to keep it in.
 void saveHistory(const Browser& b) {
     if (!b.historyPath.isEmpty() && !historySave(b.historyPath, b.history))
@@ -369,6 +391,26 @@ void record(Browser& b, Tab& tab) {
     saveHistory(b);
 }
 
+// A document that the window's thread saves, which lives until its write ends.
+struct Saving {
+    Array<uint8_t> bytes;
+};
+
+// Saves what a tab's print made to the file that its Save dialog answered, or says why it cannot.
+void savePrint(Browser& b, Array<uint8_t> bytes, PrAppDataSource file, bool ok) {
+    if (!ok) {
+        printError("browser: the page has no rendering to print\n");
+        return;
+    }
+    Saving* saving = new Saving{move(bytes)};
+    prAppDataWriteFile(b.app, file, 0, 0, PrByteView{saving->bytes.data(), saving->bytes.count()},
+        [](void* PR_NULLABLE context, PrStatus status) {
+            if (status != PrStatus_Ok)
+                printError("browser: cannot save the printed page: {}\n", prStatusName(status));
+            delete static_cast<Saving*>(context);
+        }, saving);
+}
+
 } // namespace
 
 Tab* tabOpen(Browser& b, PrStringView url, uint32_t index) {
@@ -377,15 +419,6 @@ Tab* tabOpen(Browser& b, PrStringView url, uint32_t index) {
     tab->view.store(nullptr);
     tab->shown.store(false);
     prMutexInit(&tab->mutex);
-    // The compositor has no thread of its own: the window's frames make its frames while the tab is active.
-    PrLayoutCompositorDesc compositor{
-        .context = tab,
-        .now = clock,
-        .present = present,
-        .wantFrame = wantFrame,
-        .canvasFilled = true,
-    };
-    tab->compositor = prLayoutCompositorCreate(&compositor);
     tab->info.url = url;
     tab->info.loading = !url.isEmpty();
     b.tabs.push(tab);
@@ -476,6 +509,10 @@ void tabTraverse(Tab& tab, int32_t delta) {
         prHtmlViewPostTraverse(view, delta);
 }
 
+void tabPrint(Browser& b, Tab& tab, PrAppDataSource file) {
+    post(b, new TabTask{.browser = &b, .tab = &tab, .kind = TaskKind_Print, .file = file});
+}
+
 bool tabsRefresh(Browser& b) {
     bool changed = false;
     Array<String> opened;
@@ -487,7 +524,14 @@ bool tabsRefresh(Browser& b) {
         tab->changed = false;
         opened.append(tab->opened.span());
         tab->opened.clear();
+        bool printed = tab->printed;
+        Array<uint8_t> printBytes = move(tab->printBytes);
+        PrAppDataSource printFile = tab->printFile;
+        bool printOk = tab->printOk;
+        tab->printed = false;
         prMutexUnlock(&tab->mutex);
+        if (printed)
+            savePrint(b, move(printBytes), printFile, printOk);
         if (taken)
             record(b, *tab);
         changed = changed || taken;

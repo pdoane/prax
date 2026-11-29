@@ -348,6 +348,7 @@ bool open(void* context, PrStudioWindow* window) {
     h.font = prTextFontCreate(&font);
     h.conversation.setText(h.font, prStudioWindowShaper(window), prStudioAppRenderer(prStudioWindowStudioApp(window)));
     h.conversation.setWindow(prStudioWindowAppWindow(window));
+    h.conversation.setCompositor(prUiCompositor(prStudioWindowUi(window)));
     if (!h.sessions.isEmpty()) {
         h.selection = PrKitSelection{};
         showSession(h, 0);

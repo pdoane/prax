@@ -377,7 +377,6 @@ TEST_CASE("a plane that hides its back takes no input while it shows it, and a p
         back = prKitPlane(f.kit, prKitStack(f.kit, stage, {}, cover), {}, {.box = cover, .zIndex = level});
         // The layer that holds the front plane lets the pointer through to what is under it.
         PrLayoutNode layer = prKitLayer(f.kit, stage, {}, cover);
-        prUiSetFlags(f.ui, layer, PrUiFlag_Transparent);
         front = prKitPlane(f.kit, layer, {.transform = hidden ? &flip : nullptr}, {.box = cover, .backfaceHidden = true});
         const PrLayoutNode planes[] = {back, front};
         for (PrLayoutNode node : planes) {
@@ -403,6 +402,47 @@ TEST_CASE("a plane that hides its back takes no input while it shows it, and a p
     f.click(middle);
     f.frame();
     CHECK(clicked == back);
+}
+
+TEST_CASE("the wheel scrolls what lies under a layer, except where what the layer holds covers it") {
+    KitFixture f;
+    PrLayoutNode page = kPrLayoutNodeNone;
+    PrLayoutNode badge = kPrLayoutNodeNone;
+    f.build = [&](PrLayoutNode root) {
+        PrKitBoxStyle area{};
+        area.place.height = prKitPx(300);
+        PrLayoutNode stack = prKitStack(f.kit, root, {}, area);
+        PrKitBoxStyle scrolls{.overflow = PrKitOverflow_ScrollY};
+        scrolls.place.flex = PrKitFlex_Fill;
+        page = prKitBox(f.kit, stack, {}, scrolls);
+        PrKitBoxStyle tall{};
+        tall.place.height = prKitPx(2000);
+        tall.place.flex = PrKitFlex_Fixed;
+        prKitBox(f.kit, page, {}, tall);
+        // A layer over the page that holds a small badge with a scroll container of its own in its corner.
+        PrLayoutNode over = prKitLayer(f.kit, stack, {}, {.align = PrKitAlign_End, .padding = prKitEdgesAll(8)});
+        PrKitBoxStyle small{.overflow = PrKitOverflow_ScrollY};
+        small.place.width = prKitPx(60);
+        small.place.height = prKitPx(40);
+        small.place.flex = PrKitFlex_Fixed;
+        badge = prKitBox(f.kit, over, {}, small);
+        prKitBox(f.kit, badge, {}, tall);
+    };
+    f.frame();
+    f.frame();
+    PrRect pageBox = f.bounds(page);
+    PrVec2 open{pageBox.left + 20, pageBox.bottom - 20};
+    f.move(open);
+    f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = open, .delta = PrVec2{0, 60}}});
+    f.frame();
+    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, page).y) == 60);
+    PrRect badgeBox = f.bounds(badge);
+    PrVec2 on{(badgeBox.left + badgeBox.right) / 2, (badgeBox.top + badgeBox.bottom) / 2};
+    f.move(on);
+    f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .time = 1, .scroll = {.position = on, .delta = PrVec2{0, 30}}});
+    f.frame();
+    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, badge).y) == 30);
+    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, page).y) == 60);
 }
 
 TEST_CASE("a focused slider moves by its step with Left and Right, and to its ends with Home and End") {
