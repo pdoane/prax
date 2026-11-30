@@ -233,6 +233,16 @@ PrIRect prIRectRound(PrRect rect) {
     };
 }
 
+PrIRect prIRectRoundIn(PrRect rect) {
+    if (prRectIsEmpty(rect))
+        return PrIRect{0, 0, 0, 0};
+    PrIRect r{
+        pixelEdge(prF32Ceil(rect.left)), pixelEdge(prF32Ceil(rect.top)), pixelEdge(prF32Floor(rect.right)),
+        pixelEdge(prF32Floor(rect.bottom)),
+    };
+    return prIRectIsEmpty(r) ? PrIRect{0, 0, 0, 0} : r;
+}
+
 PrRect prRectFromIRect(PrIRect rect) {
     return PrRect{float(rect.left), float(rect.top), float(rect.right), float(rect.bottom)};
 }

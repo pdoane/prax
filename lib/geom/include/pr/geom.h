@@ -173,6 +173,9 @@ PrIRect prIRectRoundOut(PrRect rect);
 // Returns the pixels whose centers `rect` contains. The result is empty for an empty rectangle.
 PrIRect prIRectRound(PrRect rect);
 
+// Returns the pixels that `rect` covers whole, with no tolerance. The result is empty if it covers none whole.
+PrIRect prIRectRoundIn(PrRect rect);
+
 // Returns `rect` in float coordinates.
 PrRect prRectFromIRect(PrIRect rect);
 
