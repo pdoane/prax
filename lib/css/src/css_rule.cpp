@@ -9,7 +9,7 @@
 #include "pr/assert.h"
 #include "pr/bitset.h"
 #include "pr/mem.h"
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 #include "pr/string_ops.h"
 
 #include "css/src/css_keyword.h"
@@ -46,7 +46,7 @@ bool authorName(CssAtRule rule, PrStringView name, CssDeclaredName* out) {
         return false;
     *out = CssDeclaredName{
         PrCssProperty_Count, PrCssDescriptor_None, named, name,
-        uint32_t(nameHash(name.data, name.size, kNameSeed)), false,
+        uint32_t(perfectHash(name.data, name.size, kPerfectHashSeed)), false,
     };
     return true;
 }

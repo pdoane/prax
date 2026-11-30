@@ -3,7 +3,7 @@
 
 #include "css/src/css_pseudo.h"
 
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -279,13 +279,11 @@ extern const CssGrammarIndex kCssPseudoClassGrammarRoot[CssPseudoClass_Count] = 
 
 CssPseudoClass cssPseudoClass(PrStringView name, bool function) {
     uint64_t word;
-    uint64_t hash = nameHashLower(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
-    hash = nameMix(hash ^ uint64_t(function ? 2 : 1));
-    uint32_t index = kCssPseudoClassLookupSlot[(uint32_t(hash)
-        + kCssPseudoClassLookupDisplace[(hash >> 32) & 31u] * (uint32_t(hash >> 32) | 1))
-        & 127u];
+    uint64_t hash = perfectHashLower(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
+    hash = perfectHashMix(hash ^ uint64_t(function ? 2 : 1));
+    uint32_t index = kCssPseudoClassLookupSlot[perfectHashSlot(hash, kCssPseudoClassLookupDisplace, 31u, 127u)];
     CssPseudoClass pseudo = index < 98 ? CssPseudoClass(index) : kCssPseudoClassAliasTarget[index - 98];
-    if (bitsetTest(kCssPseudoClassFunction, pseudo) != function || !nameEqualsLower(nameAt(kCssPseudoClassLookupBlob, kCssPseudoClassLookupAt, index), name, word))
+    if (bitsetTest(kCssPseudoClassFunction, pseudo) != function || !perfectHashEqualsLower(perfectHashText(kCssPseudoClassLookupBlob, kCssPseudoClassLookupAt, index), name, word))
         return CssPseudoClass_None;
     return pseudo;
 }
@@ -442,13 +440,11 @@ extern const CssGrammarIndex kCssPseudoElementGrammarRoot[CssPseudoElement_Count
 
 CssPseudoElement cssPseudoElement(PrStringView name, bool function) {
     uint64_t word;
-    uint64_t hash = nameHashLower(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
-    hash = nameMix(hash ^ uint64_t(function ? 2 : 1));
-    uint32_t index = kCssPseudoElementLookupSlot[(uint32_t(hash)
-        + kCssPseudoElementLookupDisplace[(hash >> 32) & 15u] * (uint32_t(hash >> 32) | 1))
-        & 63u];
+    uint64_t hash = perfectHashLower(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
+    hash = perfectHashMix(hash ^ uint64_t(function ? 2 : 1));
+    uint32_t index = kCssPseudoElementLookupSlot[perfectHashSlot(hash, kCssPseudoElementLookupDisplace, 15u, 63u)];
     CssPseudoElement pseudo = CssPseudoElement(index + 1);
-    if (bitsetTest(kCssPseudoElementFunction, pseudo) != function || !nameEqualsLower(nameAt(kCssPseudoElementLookupBlob, kCssPseudoElementLookupAt, index), name, word))
+    if (bitsetTest(kCssPseudoElementFunction, pseudo) != function || !perfectHashEqualsLower(perfectHashText(kCssPseudoElementLookupBlob, kCssPseudoElementLookupAt, index), name, word))
         return CssPseudoElement_None;
     return pseudo;
 }

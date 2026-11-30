@@ -24,7 +24,7 @@ namespace pr_impl {
 // Returns the hash by which an attribute is found from its name (DomAttr::hash). For a name known at compile time, the
 // hash is computed at compile time.
 constexpr uint32_t domAttributeHash(PrStringView name) {
-    return uint32_t(nameHashLower(name.data, name.size, kNameSeed));
+    return uint32_t(perfectHashLower(name.data, name.size, kPerfectHashSeed));
 }
 
 // An attribute (dom/#interface-attr).

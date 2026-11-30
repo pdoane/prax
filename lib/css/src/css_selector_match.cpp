@@ -8,7 +8,7 @@
 
 #include "pr/hash.h"
 #include "pr/memory.h"
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 #include "pr/string_ops.h"
 
 #include "css/src/css_parser.h"

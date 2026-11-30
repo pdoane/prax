@@ -3,7 +3,7 @@
 
 #include "webidl/src/webidl_error.h"
 
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -82,11 +82,9 @@ constexpr PrWebIdlErrorCode kWebidlErrorCode[] = {
 
 PrWebIdlErrorCode webidlErrorCode(PrStringView name) {
     uint64_t word;
-    uint64_t hash = nameHash(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t index = kWebidlErrorNameSlot[(uint32_t(hash)
-        + kWebidlErrorNameDisplace[(hash >> 32) & 15u] * (uint32_t(hash >> 32) | 1))
-        & 63u];
-    return nameEquals(nameAt(kWebidlErrorNameBlob, kWebidlErrorNameAt, index), name, word) ? kWebidlErrorCode[index] : 0;
+    uint64_t hash = perfectHash(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t index = kWebidlErrorNameSlot[perfectHashSlot(hash, kWebidlErrorNameDisplace, 15u, 63u)];
+    return perfectHashEquals(perfectHashText(kWebidlErrorNameBlob, kWebidlErrorNameAt, index), name, word) ? kWebidlErrorCode[index] : 0;
 }
 
 } // namespace pr_impl

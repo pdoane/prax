@@ -25,7 +25,7 @@ import sys
 import textwrap
 
 from tools.gen import gen_common
-from tools.gen import name_table
+from tools.gen import perfect_hash
 from tools.gen.gen_common import namespaced, table, write
 
 BANNER = gen_common.banner(__file__, gen_common.WEBREF_SOURCE, gen_common.webref_url("elements"))
@@ -262,10 +262,10 @@ def emit_header(path, names):
 
 
 def emit_source(path, names):
-    head = [BANNER, '\n#include "dom/src/dom_tag.h"\n', '\n#include "pr/name_table.h"\n']
+    head = [BANNER, '\n#include "dom/src/dom_tag.h"\n', '\n#include "pr/perfect_hash.h"\n']
 
-    table = name_table.NameTable("kDomTag", [""] + names, lower=False)
-    upper = name_table.Blob("kDomTagUpper", [name.upper() for name in [""] + names])
+    table = perfect_hash.PerfectHash("kDomTag", [""] + names, lower=False)
+    upper = perfect_hash.Blob("kDomTagUpper", [name.upper() for name in [""] + names])
     body = ["namespace {\n", table.tables(), upper.tables(), "\n} // namespace\n"]
 
     body.append("\nPrStringView domTagName(PrDomTag tag) {\n    return %s;\n}\n"
@@ -368,13 +368,13 @@ def emit_attribute_header(path, states):
 
 def emit_attribute_source(path, states):
     head = [ATTRIBUTE_BANNER, '\n#include "dom/src/dom_attribute.h"\n',
-            '\n#include "pr/name_table.h"\n#include "dom/src/dom_node.h"\n']
+            '\n#include "pr/perfect_hash.h"\n#include "dom/src/dom_node.h"\n']
     body = []
     for e in ENUMERATED:
         enum, key, default, empty = e.enum, e.key, e.missing, e.empty
         # A default that no keyword names is the empty name of entry zero. Only the empty string reaches it, and the
         # empty string is an invalid value unless the attribute has an empty value default.
-        table = name_table.NameTable("k%s" % enum_stem(enum), states[key], lower=True)
+        table = perfect_hash.PerfectHash("k%s" % enum_stem(enum), states[key], lower=True)
         body += ["\nnamespace {\n", table.tables(), "\n} // namespace\n"]
         missing = state_ident(enum, default, default)
         fallback = state_ident(enum, e.invalid, default) if e.invalid is not None else missing
@@ -392,7 +392,7 @@ def emit_attribute_source(path, states):
                   % (enum_stem(enum), enum, table.name("state")))
         body.append(lines)
 
-    names = name_table.NameTable("kCaseInsensitiveAttribute", CASE_INSENSITIVE_ATTRIBUTES,
+    names = perfect_hash.PerfectHash("kCaseInsensitiveAttribute", CASE_INSENSITIVE_ATTRIBUTES,
                                  lower=False)
     body += ["\nnamespace {\n", names.tables(), "\n} // namespace\n"]
     body.append("\nbool domCaseInsensitiveAttribute(PrStringView name) {\n"
@@ -453,11 +453,11 @@ def emit_handler_header(path):
     body.append("\n// The type of the events that `handler` handles. It is the handler's name after \"on\", "
                 "except for the\n// legacy handlers whose type HTML spells differently.\n"
                 "PrStringView domEventHandlerType(PrDomEventHandler handler);\n")
-    body.append("\n// The type of the events that `handler` handles on `target`, whose interface may give its handlers types of "
-                "their own, as SVGAnimationElement's onend handles endEvent.\n"
+    body.append("\n// Returns the type of the events that `handler` handles on `target`. An interface may give its handlers "
+                "types of their\n// own: SVGAnimationElement's onend handles endEvent.\n"
                 "PrStringView domEventHandlerTypeFor(const PrDomEventTarget* target, PrDomEventHandler handler);\n")
-    body.append("\n// Returns true if the interface of `element` declares `handler` itself, rather than through a mixin, which "
-                "gives it a content attribute (html/#event-handler-content-attributes).\n"
+    body.append("\n// Returns true if the interface of `element` declares `handler` itself rather than through a mixin. Such a "
+                "handler has\n// a content attribute (html/#event-handler-content-attributes).\n"
                 "bool domElementHasEventHandler(const PrDomElement* element, PrDomEventHandler handler);\n")
     body.append("\n// The event handler named `name`, or PrDomEventHandler_Count for a name that no "
                 "interface declares.\nPrDomEventHandler domEventHandlerFromName(PrStringView name);\n")
@@ -491,11 +491,11 @@ def emit_interface_types():
 def emit_handler_source(path, handlers):
     names = sorted(handlers)
     types = [HANDLER_TYPES.get(name, name[2:]) for name in names]
-    blob = name_table.Blob("kDomEventHandlerType", types)
-    lookup = name_table.NameTable("kDomEventHandlerName", names, lower=False)
+    blob = perfect_hash.Blob("kDomEventHandlerType", types)
+    lookup = perfect_hash.PerfectHash("kDomEventHandlerName", names, lower=False)
     mixins = [" | ".join(sorted(handlers[name])) or "0" for name in names]
     head = [HANDLER_BANNER, '\n#include "dom/src/dom_event_handler.h"\n',
-            '\n#include "pr/name_table.h"\n', '\n#include "dom/src/dom_node.h"\n']
+            '\n#include "pr/perfect_hash.h"\n', '\n#include "dom/src/dom_node.h"\n']
     body = ["namespace {\n", blob.tables(), lookup.tables(),
             table("constexpr PrDomEventHandlerMixins kDomEventHandlerMixins[]", mixins, 1, names),
             "\n} // namespace\n",

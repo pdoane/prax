@@ -16,7 +16,7 @@
 #include "pr/float.h"
 #include "pr/hash.h"
 #include "pr/mem.h"
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 #include "pr/sort.h"
 #include "pr/string_ops.h"
 #include "pr/url.h"
@@ -3119,7 +3119,7 @@ void computeGroups(CssStyleBuilder* builder, CssCascadeScratch& s, const CssCasc
 } // namespace
 
 uint32_t cssFeatureHash(CssFeature kind, PrStringView name) {
-    uint32_t hash = uint32_t(nameHashLower(name.data, name.size, kFeatureSeed + kind));
+    uint32_t hash = uint32_t(perfectHashLower(name.data, name.size, kFeatureSeed + kind));
     return hash != 0 ? hash : 1;
 }
 

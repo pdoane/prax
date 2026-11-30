@@ -3,7 +3,7 @@
 
 #include "html/src/html_adjust.h"
 
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -222,36 +222,30 @@ PrStringView htmlAdjustedTag(DomNamespaceId space, PrStringView name) {
     if (space != PrDomNamespace_Svg)
         return PrStringView{};
     uint64_t word;
-    uint64_t hash = nameHash(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t index = kTagSlot[(uint32_t(hash)
-        + kTagDisplace[(hash >> 32) & 15u] * (uint32_t(hash >> 32) | 1))
-        & 63u];
-    if (!nameEquals(nameAt(kTagBlob, kTagAt, index), name, word))
+    uint64_t hash = perfectHash(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t index = kTagSlot[perfectHashSlot(hash, kTagDisplace, 15u, 63u)];
+    if (!perfectHashEquals(perfectHashText(kTagBlob, kTagAt, index), name, word))
         return PrStringView{};
-    return nameAt(kTagSpellingBlob, kTagSpellingAt, index);
+    return perfectHashText(kTagSpellingBlob, kTagSpellingAt, index);
 }
 
 PrStringView htmlAdjustedAttribute(DomNamespaceId space, PrStringView name) {
     uint64_t word;
-    uint64_t hash = nameHash(name.data, name.size, 0x326b6ac778cbb843ull, &word);
-    uint32_t index = kAttributeSlot[(uint32_t(hash)
-        + kAttributeDisplace[(hash >> 32) & 15u] * (uint32_t(hash >> 32) | 1))
-        & 63u];
+    uint64_t hash = perfectHash(name.data, name.size, 0x326b6ac778cbb843ull, &word);
+    uint32_t index = kAttributeSlot[perfectHashSlot(hash, kAttributeDisplace, 15u, 63u)];
     if (space != kSpace[index]
-        || !nameEquals(nameAt(kAttributeBlob, kAttributeAt, index), name, word))
+        || !perfectHashEquals(perfectHashText(kAttributeBlob, kAttributeAt, index), name, word))
         return PrStringView{};
-    return nameAt(kSpellingBlob, kSpellingAt, index);
+    return perfectHashText(kSpellingBlob, kSpellingAt, index);
 }
 
 DomNamespaceId htmlForeignAttribute(PrStringView name, PrStringView* local) {
     uint64_t word;
-    uint64_t hash = nameHash(name.data, name.size, 0x326b6ac778cbb843ull, &word);
-    uint32_t index = kPrefixedSlot[(uint32_t(hash)
-        + kPrefixedDisplace[(hash >> 32) & 3u] * (uint32_t(hash >> 32) | 1))
-        & 15u];
-    if (!nameEquals(nameAt(kPrefixedBlob, kPrefixedAt, index), name, word))
+    uint64_t hash = perfectHash(name.data, name.size, 0x326b6ac778cbb843ull, &word);
+    uint32_t index = kPrefixedSlot[perfectHashSlot(hash, kPrefixedDisplace, 3u, 15u)];
+    if (!perfectHashEquals(perfectHashText(kPrefixedBlob, kPrefixedAt, index), name, word))
         return PrDomNamespace_None;
-    *local = nameAt(kLocalBlob, kLocalAt, index);
+    *local = perfectHashText(kLocalBlob, kLocalAt, index);
     return kPrefixedSpace[index];
 }
 

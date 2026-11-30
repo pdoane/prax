@@ -896,36 +896,36 @@ def search(name, key, absent):
 
 
 def data_source(m):
-    from tools.gen.name_table import Blob, NameTable
+    from tools.gen.perfect_hash import Blob, PerfectHash
     reg = m.reg
     out = [generated(), '\n#include "locale/src/locale_data.h"\n\n#include "pr/count_of.h"\n'
-           '#include "pr/name_table.h"\n#include "pr/search.h"\n\nnamespace pr_impl {\nnamespace {\n']
+           '#include "pr/perfect_hash.h"\n#include "pr/search.h"\n\nnamespace pr_impl {\nnamespace {\n']
 
     # Each table's names are the names of its values, in order, starting from None, followed by the aliases.
     aliases = sorted(reg.language_alias)
-    languages = NameTable("kLanguageName", [""] + reg.languages + aliases, lower=True)
+    languages = PerfectHash("kLanguageName", [""] + reg.languages + aliases, lower=True)
     values = ([0] + [reg.language_index[l] for l in reg.languages]
               + [reg.language_index.get(reg.language(a), 0) for a in aliases])
     out += [languages.tables(), gen_common.table("constexpr uint16_t kLanguageValue[]", values, 16)]
 
     extlangs = sorted(reg.extlang)
-    extlang = NameTable("kExtlangName", [""] + extlangs, lower=True)
+    extlang = PerfectHash("kExtlangName", [""] + extlangs, lower=True)
     out += [extlang.tables(), gen_common.table(
         "constexpr uint16_t kExtlangPrefix[]",
         [0] + [reg.language_index.get(reg.language(reg.extlang[e][0]), 0) for e in extlangs], 16)]
 
-    scripts = NameTable("kScriptName", [c.lower() for c in reg.scripts], lower=True)
+    scripts = PerfectHash("kScriptName", [c.lower() for c in reg.scripts], lower=True)
     out += [scripts.tables(), Blob("kScriptCode", reg.scripts).tables()]
 
     region_aliases = sorted(reg.region_alias)
-    regions = NameTable("kRegionName", [""] + [r.lower() for r in reg.regions + region_aliases], lower=True)
+    regions = PerfectHash("kRegionName", [""] + [r.lower() for r in reg.regions + region_aliases], lower=True)
     out += [regions.tables(), Blob("kRegionCode", [""] + reg.regions).tables(),
             gen_common.table("constexpr uint16_t kRegionValue[]",
                              [0] + [reg.region_index[r] for r in reg.regions]
                              + [reg.region_index.get(reg.region(a), 0) for a in region_aliases], 16)]
 
     whole = sorted(reg.whole)
-    wholes = NameTable("kWholeTagName", [""] + whole, lower=True)
+    wholes = PerfectHash("kWholeTagName", [""] + whole, lower=True)
     out += [wholes.tables(), Blob("kWholeTagReplacement", [""] + [reg.whole[t] or "" for t in whole]).tables()]
 
     out += sorted_table("kLanguageAlias",
@@ -955,7 +955,7 @@ def data_source(m):
                              ["{%s}" % ", ".join(str(marks.index(x)) for x in q) for q in sets], 6)]
     out += sorted_table("kQuote", [(m.locale(*k), sets.index(v)) for k, v in quotes.items()], "uint8_t",
                         "The locales whose quotation marks differ from those of their fallback, and their sets.")
-    out.append("\n" + "// The views of each set's marks, made on first use, which is thread-safe.\nconst PrStringView* quoteSets() {\n    static const PrStringView* sets = [] {\n        static PrStringView views[countOf(kQuoteSet)][4];\n        for (uint32_t set = 0; set < countOf(kQuoteSet); ++set) {\n            for (uint32_t mark = 0; mark < 4; ++mark)\n                views[set][mark] = nameAt(kQuoteMarkBlob, kQuoteMarkAt, kQuoteSet[set][mark]);\n        }\n        return &views[0][0];\n    }();\n    return sets;\n}\n")
+    out.append("\n" + "// The views of each set's marks, made on first use, which is thread-safe.\nconst PrStringView* quoteSets() {\n    static const PrStringView* sets = [] {\n        static PrStringView views[countOf(kQuoteSet)][4];\n        for (uint32_t set = 0; set < countOf(kQuoteSet); ++set) {\n            for (uint32_t mark = 0; mark < 4; ++mark)\n                views[set][mark] = perfectHashText(kQuoteMarkBlob, kQuoteMarkAt, kQuoteSet[set][mark]);\n        }\n        return &views[0][0];\n    }();\n    return sets;\n}\n")
     out.append("\n} // namespace\n")
 
     open_type = []
@@ -982,7 +982,7 @@ def data_source(m):
     out.append("\nbool localeWholeTagReplacement(PrStringView tag, PrStringView* replacement) {\n"
                + wholes.lookup("tag", "index")
                + "    if (index == 0 || !%s)\n        return false;\n"
-               "    *replacement = nameAt(kWholeTagReplacementBlob, kWholeTagReplacementAt, index);\n"
+               "    *replacement = perfectHashText(kWholeTagReplacementBlob, kWholeTagReplacementAt, index);\n"
                "    return true;\n}\n" % wholes.confirm("tag", wholes.name("index")))
     out.append("\nPrLocale languageAlias(PrLanguage language) {\n"
                + search("kLanguageAlias", "uint32_t(language)", "0u") + "}\n")
@@ -990,9 +990,9 @@ def data_source(m):
     out.append("\nPrStringView languageSubtag(PrLanguage language) {\n    return %s;\n}\n"
                % languages.name("language"))
     out.append("\nPrStringView scriptCode(PrScript script) {\n"
-               "    return nameAt(kScriptCodeBlob, kScriptCodeAt, script);\n}\n")
+               "    return perfectHashText(kScriptCodeBlob, kScriptCodeAt, script);\n}\n")
     out.append("\nPrStringView regionSubtag(PrRegion region) {\n"
-               "    return nameAt(kRegionCodeBlob, kRegionCodeAt, region);\n}\n")
+               "    return perfectHashText(kRegionCodeBlob, kRegionCodeAt, region);\n}\n")
     out.append("""
 void languageSystems(PrLanguage language, uint32_t* first, uint32_t* end) {
     uint32_t at = lowerBound(Span(kSystemsKey), uint32_t(language));

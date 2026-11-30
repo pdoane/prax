@@ -4,7 +4,7 @@
 
 #include "dom/src/dom_event_handler.h"
 
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 
 #include "dom/src/dom_node.h"
 
@@ -566,7 +566,7 @@ constexpr PrDomEventHandlerMixins kDomEventHandlerMixins[] = {
 } // namespace
 
 PrStringView domEventHandlerType(PrDomEventHandler handler) {
-    return nameAt(kDomEventHandlerTypeBlob, kDomEventHandlerTypeAt, handler);
+    return perfectHashText(kDomEventHandlerTypeBlob, kDomEventHandlerTypeAt, handler);
 }
 
 PrStringView domEventHandlerTypeFor(const PrDomEventTarget* target, PrDomEventHandler handler) {
@@ -595,11 +595,9 @@ bool domElementHasEventHandler(const PrDomElement* element, PrDomEventHandler ha
 
 PrDomEventHandler domEventHandlerFromName(PrStringView name) {
     uint64_t word;
-    uint64_t hash = nameHash(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t handler = kDomEventHandlerNameSlot[(uint32_t(hash)
-        + kDomEventHandlerNameDisplace[(hash >> 32) & 127u] * (uint32_t(hash >> 32) | 1))
-        & 511u];
-    return nameEquals(nameAt(kDomEventHandlerNameBlob, kDomEventHandlerNameAt, handler), name, word) ? PrDomEventHandler(handler) : PrDomEventHandler_Count;
+    uint64_t hash = perfectHash(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t handler = kDomEventHandlerNameSlot[perfectHashSlot(hash, kDomEventHandlerNameDisplace, 127u, 511u)];
+    return perfectHashEquals(perfectHashText(kDomEventHandlerNameBlob, kDomEventHandlerNameAt, handler), name, word) ? PrDomEventHandler(handler) : PrDomEventHandler_Count;
 }
 
 } // namespace pr_impl
@@ -607,7 +605,7 @@ PrDomEventHandler domEventHandlerFromName(PrStringView name) {
 using namespace pr_impl;
 
 PrStringView prDomEventHandlerName(PrDomEventHandler handler) {
-    return nameAt(kDomEventHandlerNameBlob, kDomEventHandlerNameAt, handler);
+    return perfectHashText(kDomEventHandlerNameBlob, kDomEventHandlerNameAt, handler);
 }
 
 PrDomEventHandlerMixins prDomEventHandlerMixins(PrDomEventHandler handler) {

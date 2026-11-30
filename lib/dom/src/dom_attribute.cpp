@@ -4,7 +4,7 @@
 
 #include "dom/src/dom_attribute.h"
 
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 
 #include "dom/src/dom_node.h"
 
@@ -41,15 +41,13 @@ PrDomInputType domInputType(PrStringView value) {
     if (value.data == nullptr)
         return PrDomInputType_Text;
     uint64_t word;
-    uint64_t hash = nameHashLower(value.data, value.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t state = kInputTypeSlot[(uint32_t(hash)
-        + kInputTypeDisplace[(hash >> 32) & 7u] * (uint32_t(hash >> 32) | 1))
-        & 31u];
-    return nameEqualsLower(nameAt(kInputTypeBlob, kInputTypeAt, state), value, word) ? PrDomInputType(state) : PrDomInputType_Text;
+    uint64_t hash = perfectHashLower(value.data, value.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t state = kInputTypeSlot[perfectHashSlot(hash, kInputTypeDisplace, 7u, 31u)];
+    return perfectHashEqualsLower(perfectHashText(kInputTypeBlob, kInputTypeAt, state), value, word) ? PrDomInputType(state) : PrDomInputType_Text;
 }
 
 PrStringView domInputTypeKeyword(PrDomInputType state) {
-    return nameAt(kInputTypeBlob, kInputTypeAt, state);
+    return perfectHashText(kInputTypeBlob, kInputTypeAt, state);
 }
 
 namespace {
@@ -76,15 +74,13 @@ DomButtonType domButtonType(PrStringView value) {
     if (value.data == nullptr)
         return DomButtonType_Auto;
     uint64_t word;
-    uint64_t hash = nameHashLower(value.data, value.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t state = kButtonTypeSlot[(uint32_t(hash)
-        + kButtonTypeDisplace[(hash >> 32) & 3u] * (uint32_t(hash >> 32) | 1))
-        & 3u];
-    return nameEqualsLower(nameAt(kButtonTypeBlob, kButtonTypeAt, state), value, word) ? DomButtonType(state) : DomButtonType_Auto;
+    uint64_t hash = perfectHashLower(value.data, value.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t state = kButtonTypeSlot[perfectHashSlot(hash, kButtonTypeDisplace, 3u, 3u)];
+    return perfectHashEqualsLower(perfectHashText(kButtonTypeBlob, kButtonTypeAt, state), value, word) ? DomButtonType(state) : DomButtonType_Auto;
 }
 
 PrStringView domButtonTypeKeyword(DomButtonType state) {
-    return nameAt(kButtonTypeBlob, kButtonTypeAt, state);
+    return perfectHashText(kButtonTypeBlob, kButtonTypeAt, state);
 }
 
 namespace {
@@ -111,15 +107,13 @@ DomDir domDir(PrStringView value) {
     if (value.data == nullptr)
         return DomDir_Undefined;
     uint64_t word;
-    uint64_t hash = nameHashLower(value.data, value.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t state = kDirSlot[(uint32_t(hash)
-        + kDirDisplace[(hash >> 32) & 3u] * (uint32_t(hash >> 32) | 1))
-        & 3u];
-    return nameEqualsLower(nameAt(kDirBlob, kDirAt, state), value, word) ? DomDir(state) : DomDir_Undefined;
+    uint64_t hash = perfectHashLower(value.data, value.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t state = kDirSlot[perfectHashSlot(hash, kDirDisplace, 3u, 3u)];
+    return perfectHashEqualsLower(perfectHashText(kDirBlob, kDirAt, state), value, word) ? DomDir(state) : DomDir_Undefined;
 }
 
 PrStringView domDirKeyword(DomDir state) {
-    return nameAt(kDirBlob, kDirAt, state);
+    return perfectHashText(kDirBlob, kDirAt, state);
 }
 
 namespace {
@@ -148,15 +142,13 @@ DomContentEditable domContentEditable(PrStringView value) {
     if (value.size == 0)
         return DomContentEditable_True;
     uint64_t word;
-    uint64_t hash = nameHashLower(value.data, value.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t state = kContentEditableSlot[(uint32_t(hash)
-        + kContentEditableDisplace[(hash >> 32) & 1u] * (uint32_t(hash >> 32) | 1))
-        & 3u];
-    return nameEqualsLower(nameAt(kContentEditableBlob, kContentEditableAt, state), value, word) ? DomContentEditable(state) : DomContentEditable_Inherit;
+    uint64_t hash = perfectHashLower(value.data, value.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t state = kContentEditableSlot[perfectHashSlot(hash, kContentEditableDisplace, 1u, 3u)];
+    return perfectHashEqualsLower(perfectHashText(kContentEditableBlob, kContentEditableAt, state), value, word) ? DomContentEditable(state) : DomContentEditable_Inherit;
 }
 
 PrStringView domContentEditableKeyword(DomContentEditable state) {
-    return nameAt(kContentEditableBlob, kContentEditableAt, state);
+    return perfectHashText(kContentEditableBlob, kContentEditableAt, state);
 }
 
 namespace {
@@ -185,15 +177,13 @@ DomCorsSettings domCorsSettings(PrStringView value) {
     if (value.size == 0)
         return DomCorsSettings_Anonymous;
     uint64_t word;
-    uint64_t hash = nameHashLower(value.data, value.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t state = kCorsSettingsSlot[(uint32_t(hash)
-        + kCorsSettingsDisplace[(hash >> 32) & 1u] * (uint32_t(hash >> 32) | 1))
-        & 3u];
-    return nameEqualsLower(nameAt(kCorsSettingsBlob, kCorsSettingsAt, state), value, word) ? DomCorsSettings(state) : DomCorsSettings_Anonymous;
+    uint64_t hash = perfectHashLower(value.data, value.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t state = kCorsSettingsSlot[perfectHashSlot(hash, kCorsSettingsDisplace, 1u, 3u)];
+    return perfectHashEqualsLower(perfectHashText(kCorsSettingsBlob, kCorsSettingsAt, state), value, word) ? DomCorsSettings(state) : DomCorsSettings_Anonymous;
 }
 
 PrStringView domCorsSettingsKeyword(DomCorsSettings state) {
-    return nameAt(kCorsSettingsBlob, kCorsSettingsAt, state);
+    return perfectHashText(kCorsSettingsBlob, kCorsSettingsAt, state);
 }
 
 namespace {
@@ -231,11 +221,9 @@ constexpr uint8_t kCaseInsensitiveAttributeSlot[] = {
 
 bool domCaseInsensitiveAttribute(PrStringView name) {
     uint64_t word;
-    uint64_t hash = nameHash(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t index = kCaseInsensitiveAttributeSlot[(uint32_t(hash)
-        + kCaseInsensitiveAttributeDisplace[(hash >> 32) & 15u] * (uint32_t(hash >> 32) | 1))
-        & 63u];
-    return nameEquals(nameAt(kCaseInsensitiveAttributeBlob, kCaseInsensitiveAttributeAt, index), name, word);
+    uint64_t hash = perfectHash(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t index = kCaseInsensitiveAttributeSlot[perfectHashSlot(hash, kCaseInsensitiveAttributeDisplace, 15u, 63u)];
+    return perfectHashEquals(perfectHashText(kCaseInsensitiveAttributeBlob, kCaseInsensitiveAttributeAt, index), name, word);
 }
 
 } // namespace pr_impl

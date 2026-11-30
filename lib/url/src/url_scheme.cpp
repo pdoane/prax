@@ -3,7 +3,7 @@
 
 #include "url/src/url_scheme.h"
 
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 
 namespace pr_impl {
 namespace {
@@ -38,11 +38,9 @@ extern const int32_t kUrlSchemePort[UrlScheme_Count] = {
 
 UrlScheme urlScheme(PrStringView name) {
     uint64_t word;
-    uint64_t hash = nameHash(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t index = kUrlSchemeNameSlot[(uint32_t(hash)
-        + kUrlSchemeNameDisplace[(hash >> 32) & 7u] * (uint32_t(hash >> 32) | 1))
-        & 7u];
-    return nameEquals(nameAt(kUrlSchemeNameBlob, kUrlSchemeNameAt, index), name, word) ? UrlScheme(index) : UrlScheme_None;
+    uint64_t hash = perfectHash(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t index = kUrlSchemeNameSlot[perfectHashSlot(hash, kUrlSchemeNameDisplace, 7u, 7u)];
+    return perfectHashEquals(perfectHashText(kUrlSchemeNameBlob, kUrlSchemeNameAt, index), name, word) ? UrlScheme(index) : UrlScheme_None;
 }
 
 } // namespace pr_impl
