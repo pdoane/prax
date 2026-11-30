@@ -1512,6 +1512,29 @@ TEST_CASE("a sandboxed iframe navigates the page around it only as its sandbox a
     prHtmlPageDestroy(page);
 }
 
+TEST_CASE("the window of a frame whose page navigated away names no parent, and the page is destroyed with it") {
+    TestFetcher fetcher;
+    PrHtmlHost host = prHtmlHostDefault();
+    host.fetcher = fetcher.fetcher;
+    PrHtmlPage* page = prHtmlPageCreate(&host);
+    REQUIRE(prHtmlPageLoad(page, "<iframe srcdoc=a></iframe><iframe></iframe>", "https://example.test/", nullptr) ==
+        PrStatus_Ok);
+    fetcher.settle(prHtmlPageAgent(page));
+    PrHtmlWindow* top = prHtmlPageWindow(page);
+    REQUIRE(prHtmlWindowLength(top) == 2);
+    PrHtmlWindow* frames[] = {prHtmlWindowFrame(top, 0), prHtmlWindowFrame(top, 1)};
+    CHECK(prHtmlWindowParent(frames[0]) == top);
+    // The navigation replaces the page's window. The frames' pages live on until the page is destroyed, and their
+    // documents, which inherit their origin, must not reach for it through the window that is gone.
+    REQUIRE(prHtmlPageLoad(page, "<p>next</p>", "https://example.test/next", nullptr) == PrStatus_Ok);
+    fetcher.settle(prHtmlPageAgent(page));
+    CHECK(prHtmlPageWindow(page) != top);
+    CHECK(prHtmlWindowLength(prHtmlPageWindow(page)) == 0);
+    for (PrHtmlWindow* frame : frames)
+        CHECK(prHtmlWindowParent(frame) == nullptr);
+    prHtmlPageDestroy(page);
+}
+
 TEST_CASE("a sandboxed iframe opens a new browsing context only if its sandbox allows popups") {
     struct Opened {
         Array<String> urls;
