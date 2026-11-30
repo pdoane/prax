@@ -3144,7 +3144,8 @@ PrGpuDevice* prGpuD3d11Create(const PrGpuD3d11Options* PR_NULLABLE options) {
     d->swapChainCreateFn = swapChainCreate;
     d->shaderTarget = PrGpuShaderTarget_Dxbc;
     d->info.backend = "Direct3D 11";
-    d->info.features = PrGpuFeatureFlag_TextureCompressionBc | PrGpuFeatureFlag_Indirect;
+    d->info.features =
+        PrGpuFeatureFlag_TextureCompressionBc | PrGpuFeatureFlag_Indirect | PrGpuFeatureFlag_BorderAddress;
     d->info.maxTextureSize = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
     d->info.maxViews = 1;
     // Feature level 11_0 has 4 samples in every format that it renders to, and 8 in all but the widest.

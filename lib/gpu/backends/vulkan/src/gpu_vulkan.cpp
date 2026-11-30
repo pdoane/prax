@@ -692,7 +692,8 @@ PrStatus initialize(GpuSharedDevice* device) {
     if (d->limits.timestampComputeAndGraphics)
         d->info.features |= PrGpuFeatureFlag_Timestamps;
     d->bindless = !o.slotsOnly;
-    d->info.features |= (d->bindless ? PrGpuFeatureFlag_Bindless : 0) | PrGpuFeatureFlag_Indirect |
+    d->info.features |=
+        (d->bindless ? PrGpuFeatureFlag_Bindless : 0) | PrGpuFeatureFlag_Indirect | PrGpuFeatureFlag_BorderAddress |
         (d->localRead ? PrGpuFeatureFlag_TargetReads : 0);
     d->info.maxTextureSize = d->limits.maxImageDimension2D;
     // Vulkan's flags for sample counts are the counts themselves. A float color format has the counts of the color
