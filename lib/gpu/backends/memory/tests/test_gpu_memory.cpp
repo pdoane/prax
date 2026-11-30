@@ -139,7 +139,7 @@ TEST_CASE("a memory command buffer runs its work in order when it is submitted, 
     REQUIRE(prGpuCommandsBegin(d.device, nullptr, &commands));
     prGpuCommandsCopyBuffer(commands, source, 0, target, 0, 16);
     bool done = false;
-    prGpuCommandsOnDone(commands, [](void* context, double) { *static_cast<bool*>(context) = true; }, &done);
+    prGpuCommandsOnDone(commands, [](void* context, PrGpuOutcome, double) { *static_cast<bool*>(context) = true; }, &done);
     // An upload made after the copy is recorded, and before it is submitted, is what the copy reads.
     const uint8_t sevens[16] = {7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7};
     prGpuBufferUpload(d.device, source, 0, sevens, sizeof(sevens));
@@ -150,6 +150,34 @@ TEST_CASE("a memory command buffer runs its work in order when it is submitted, 
     CHECK(prGpuDeviceIsComplete(d.device, fence));
     CHECK(prMemEquals(bytes, sevens, 16));
     prGpuBufferRelease(d.device, source);
+    prGpuBufferRelease(d.device, target);
+}
+
+TEST_CASE("a cancelled memory command buffer runs none of its work and calls its functions during the cancel") {
+    Device d;
+    PrGpuBufferDesc desc{.size = 16, .memory = PrGpuMemory_Readback};
+    PrGpuBuffer source{};
+    PrGpuBuffer target{};
+    REQUIRE(prGpuBufferCreate(d.device, &desc, &source) == PrStatus_Ok);
+    REQUIRE(prGpuBufferCreate(d.device, &desc, &target) == PrStatus_Ok);
+    const uint8_t* bytes = static_cast<const uint8_t*>(prGpuBufferMap(d.device, target));
+    const uint8_t sevens[16] = {7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7};
+    prGpuBufferUpload(d.device, source, 0, sevens, sizeof(sevens));
+    PrGpuCommands* commands = nullptr;
+    REQUIRE(prGpuCommandsBegin(d.device, nullptr, &commands));
+    prGpuCommandsCopyBuffer(commands, source, 0, target, 0, 16);
+    PrGpuBuffer streamed{};
+    uint64_t offset = 0;
+    prGpuCommandsStream(commands, 256, PrGpuBufferUsageFlag_Storage, &streamed, &offset);
+    PrGpuOutcome outcome = PrGpuOutcome_Done;
+    prGpuCommandsOnDone(commands, [](void* context, PrGpuOutcome ended, double) {
+        *static_cast<PrGpuOutcome*>(context) = ended;
+    }, &outcome);
+    // A buffer released while the command buffer is open waits for it, and the cancel frees it.
+    prGpuBufferRelease(d.device, source);
+    prGpuCommandsCancel(commands);
+    CHECK(outcome == PrGpuOutcome_Cancelled);
+    CHECK(bytes[0] == 0);
     prGpuBufferRelease(d.device, target);
 }
 

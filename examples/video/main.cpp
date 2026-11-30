@@ -245,7 +245,7 @@ void render(Window& w, PrUVec2 extent) {
     PrGpuSwapChainInfo info = prGpuSwapChainInfo(w.swapChain);
     PrPixelFormat format{};
     if (!prGpuFormatToPixelFormat(info.format, &format)) {
-        prGpuCommandsSubmit(commands);
+        prGpuCommandsCancel(commands);
         return;
     }
     PrDrawTarget target{.extent = extent, .format = format, .commands = commands};

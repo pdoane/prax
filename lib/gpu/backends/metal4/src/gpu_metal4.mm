@@ -101,7 +101,7 @@ void commit(Device* d, id<MTL4CommandBuffer> buffer, PrGpuFence fence, GpuMetalD
     Device* owner = d;
     [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
         double seconds = feedback.error == nil ? feedback.GPUEndTime - feedback.GPUStartTime : 0;
-        gpuMetalSubmissionDone(owner, fence, dones, doneCount, feedback.error, seconds);
+        gpuMetalSubmissionDone(owner, fence, dones, doneCount, feedback.error, PrGpuOutcome_Done, seconds);
     }];
     id<MTL4CommandBuffer> list[1] = {buffer};
     // Metal calls the handler on a thread of its own, after the commit.
@@ -597,6 +597,34 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     }
 }
 
+// Drops the recorded work without committing it. The cancel takes the fence that a submission would have, and reaches
+// it at once, so that what the recording holds is freed once the command buffers before it are done.
+void commandsCancel(PrGpuCommands* commands) {
+    PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
+    Device* d = deviceFrom(device);
+    Commands* c = commandsFrom(commands);
+    gpuSharedSubmitted(c);
+    PR_ASSERT(c->drawables.count == 0 && "a command buffer that presents is submitted");
+    @autoreleasepool {
+        endTail(c);
+        if (!c->native)
+            [c->buffer endCommandBuffer];
+        uint32_t doneCount = c->dones.count;
+        GpuMetalDone* dones = gpuMetalDonesCopy(c);
+        prMutexLock(&d->mutex);
+        PrGpuFence fence = ++d->submitted;
+        gpuMetalSubmissionRecord(d, c, fence);
+        if (c->allocator != nil)
+            d->held.push(GpuMetalHeld{.fence = fence, .kind = HeldKind_Allocator, .object = c->allocator});
+        d->held.push(GpuMetalHeld{.fence = fence, .kind = HeldKind_Table, .object = c->table});
+        prMutexUnlock(&d->mutex);
+        PR_THREAD_HANDOFF_SEND(dones);
+        gpuMetalSubmissionDone(d, fence, dones, doneCount, nil, PrGpuOutcome_Cancelled, 0);
+        [c->buffer release];
+        gpuMetalCommandsDestroy(c);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Passes
 
@@ -785,6 +813,7 @@ PrStatus swapChainAcquire(PrGpuSwapChain* handle, PrUVec2 extent, PrGpuSwapChain
 constexpr PrGpuCommands kCommandsFunctions = {
     .deviceFn = gpuSharedCommandsDevice,
     .submitFn = commandsSubmit,
+    .cancelFn = commandsCancel,
     .streamFn = gpuMetalCommandsStream,
     .setPushFn = commandsSetPush,
     .setUniformsFn = commandsSetUniforms,

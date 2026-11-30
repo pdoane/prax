@@ -174,7 +174,7 @@ void render(Window& w, PrUVec2 extent, const PrAppDisplay& display) {
     bool mapped = info.space != PrColorSpace_Srgb || !prGpuFormatToPixelFormat(info.format, &direct) ||
         direct == PrPixelFormat_RgbaF16;
     if (mapped && w.display == nullptr && prDrawDisplayCreate(w.device, &w.display) != PrStatus_Ok) {
-        prGpuCommandsSubmit(commands);
+        prGpuCommandsCancel(commands);
         return;
     }
     PrGpuTexture target = mapped ? renderedFor(w, extent) : frame.color;

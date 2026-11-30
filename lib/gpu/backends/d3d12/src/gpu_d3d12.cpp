@@ -271,6 +271,7 @@ struct D3d12Submission {
     D3d12Done* PR_NULLABLE dones;
     uint32_t doneCount;
     uint32_t timestamp;
+    PrGpuOutcome outcome;
 };
 
 struct D3d12Library : GpuSharedLibrary {};
@@ -1093,12 +1094,12 @@ void serveCompletions(void* PR_NULLABLE context) {
             WaitForSingleObject(event, kLostCheckMilliseconds);
         }
         double seconds = 0;
-        if (!isLostNow(d) && s.timestamp != kTimestampPairs && d->ticksPerSecond > 0) {
+        if (!isLostNow(d) && s.outcome == PrGpuOutcome_Done && s.timestamp != kTimestampPairs && d->ticksPerSecond > 0) {
             const uint64_t* ticks = d->timestampTicks + size_t(s.timestamp) * 2;
             seconds = ticks[1] > ticks[0] ? double(ticks[1] - ticks[0]) / d->ticksPerSecond : 0;
         }
         for (uint32_t i = 0; i < s.doneCount; ++i)
-            s.dones[i].done(s.dones[i].context, seconds);
+            s.dones[i].done(s.dones[i].context, s.outcome, seconds);
         prMemoryFree(s.dones);
         prMutexLock(&d->doneMutex);
         if (d->done.load() < s.fence)
@@ -2543,6 +2544,53 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     return fence;
 }
 
+// Executes no command list in place of the recorded work, only the signal of the fence that a submission would take, so
+// that what the recording holds is freed as after a submission. The uploads wait for the next submission, and the
+// functions that wait for the command buffer are called during the cancel.
+void commandsCancel(PrGpuCommands* commands) {
+    PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
+    D3d12Device* d = d3d12Of(device);
+    D3d12Commands* c = commandsOf(commands);
+    gpuSharedSubmitted(c);
+    PR_ASSERT(c->presents.count == 0 && "a command buffer that presents is submitted");
+    if (!c->native)
+        c->list.list->Close();
+    // The functions learn of the cancel during it.
+    for (uint32_t i = 0; i < c->dones.count; ++i)
+        c->dones.data[i].done(c->dones.data[i].context, PrGpuOutcome_Cancelled, 0);
+    prMutexLock(&d->mutex);
+    PrGpuFence fence = ++d->submitted;
+    d->queue->Signal(d->fence, fence);
+    addSubmission(d, D3d12Submission{fence, nullptr, 0, kTimestampPairs, PrGpuOutcome_Cancelled});
+    for (uint32_t i = 0; i < d->inFlight.count; ++i) {
+        if (d->inFlight.data[i].serial == c->serial)
+            d->inFlight.data[i].fence = fence;
+    }
+    for (uint32_t i = 0; i < c->blocks.count; ++i)
+        d->held.push(D3d12Held{fence, D3d12HeldKind_StreamBlock, c->blocks.data[i], {}, 0});
+    if (c->native)
+        release(c->list.list);
+    else
+        d->held.push(D3d12Held{fence, D3d12HeldKind_List, {}, c->list, 0});
+    if (c->timestamp != kTimestampPairs)
+        d->held.push(D3d12Held{fence, D3d12HeldKind_Timestamp, {}, {}, c->timestamp});
+    for (uint32_t i = 0; i < c->tableBlocks.held.count; ++i)
+        d->held.push(D3d12Held{fence, D3d12HeldKind_TableBlock, {}, {}, 0, c->tableBlocks.held.data[i]});
+    for (uint32_t i = 0; i < c->tableSamplerBlocks.held.count; ++i)
+        d->held.push(D3d12Held{fence, D3d12HeldKind_TableSamplerBlock, {}, {}, 0, c->tableSamplerBlocks.held.data[i]});
+    d->attachmentHeaps.push(c->attachments);
+    prMutexUnlock(&d->mutex);
+    for (uint32_t i = 0; i < c->scratch.count; ++i)
+        prMemoryFree(c->scratch.data[i]);
+    c->scratch.reset();
+    c->blocks.reset();
+    c->presents.reset();
+    c->dones.reset();
+    c->tableBlocks.held.reset();
+    c->tableSamplerBlocks.held.reset();
+    prMemoryFree(c);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Passes
 
@@ -3384,6 +3432,7 @@ void nameAdapter(D3d12Device* d) {
 constexpr PrGpuCommands kCommandsFunctions = {
     .deviceFn = gpuSharedCommandsDevice,
     .submitFn = commandsSubmit,
+    .cancelFn = commandsCancel,
     .streamFn = commandsStream,
     .setPushFn = commandsSetPush,
     .setUniformsFn = commandsSetUniforms,

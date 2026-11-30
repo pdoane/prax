@@ -1218,7 +1218,7 @@ PrStatus gpuMetalSwapChainAcquire(PrGpuSwapChain* handle, PrUVec2 extent, PrGpuS
 }
 
 void gpuMetalSubmissionDone(GpuMetalDevice* d, PrGpuFence fence, GpuMetalDone* PR_NULLABLE dones, uint32_t doneCount,
-        NSError* PR_NULLABLE error, double seconds) {
+        NSError* PR_NULLABLE error, PrGpuOutcome outcome, double seconds) {
     if (error != nil) {
         NSLog(@"lib/gpu: Metal reported an error from a command buffer: %@", error);
         d->lost.store(true);
@@ -1226,7 +1226,7 @@ void gpuMetalSubmissionDone(GpuMetalDevice* d, PrGpuFence fence, GpuMetalDone* P
     // The thread that committed the work wrote what the functions read (the commit functions of the backends).
     PR_THREAD_HANDOFF_RECEIVE(dones);
     for (uint32_t i = 0; i < doneCount; ++i)
-        dones[i].done(dones[i].context, seconds);
+        dones[i].done(dones[i].context, outcome, seconds);
     prMemoryFree(dones);
     prMutexLock(&d->doneMutex);
     uint64_t done = d->done.load();

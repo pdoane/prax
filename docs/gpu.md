@@ -59,6 +59,10 @@ a 3D renderer needs it.
   uses it is recorded. The device keeps it until every command buffer that began before the destruction is done.
 - **One timeline.** Each submission returns a fence, and fences rise in the order of submission. A command buffer that
   records into the application's native one is submitted through the device too, so the application never signals anything.
+- **A command buffer ends once: submitted or cancelled.** A cancel (`prGpuCommandsCancel`) runs none of the recorded
+  work and frees what the recording holds as a submission would. The functions that wait for the command buffer learn
+  how it ended (`PrGpuOutcome`), and a cancel calls them before it returns, so a library that recorded work learns of
+  the cancel before its next frame. Uploads are the device's work, not the command buffer's, so a cancel keeps them.
 - **Uploads are unbounded and ordered.** `prGpuBufferUpload` and `prGpuTextureUpload` take any amount of
   data, which the device stages and copies in a command buffer of its own ahead of the next submission. Several
   uploads to one resource land as if copied in order. A texture upload reads rows that lie any distance apart, as an

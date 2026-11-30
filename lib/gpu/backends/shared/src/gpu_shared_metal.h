@@ -422,10 +422,11 @@ void gpuMetalRenderPipelineSet(const GpuMetalPipeline& p, id encoder);
 // Acquires a swap chain's next drawable, at `extent`.
 PrStatus gpuMetalSwapChainAcquire(PrGpuSwapChain* handle, PrUVec2 extent, PrGpuSwapChainFrame* out);
 
-// Runs what a submission's completion does: reports an error, calls `dones` and frees them, and raises the device's
-// count of fences done. Called once for each fence, in any order.
+// Runs what a submission's completion does: reports an error, calls `dones` with `outcome` and frees them, and raises
+// the device's count of fences done. Called once for each fence, in any order, and for the fence of a cancelled command
+// buffer during its cancel.
 void gpuMetalSubmissionDone(GpuMetalDevice* d, PrGpuFence fence, GpuMetalDone* PR_NULLABLE dones, uint32_t doneCount,
-    NSError* PR_NULLABLE error, double seconds);
+    NSError* PR_NULLABLE error, PrGpuOutcome outcome, double seconds);
 
 // Records that a submission committed at `fence`: its command buffer's serial, and the stream blocks that it holds. The
 // caller holds the mutex.

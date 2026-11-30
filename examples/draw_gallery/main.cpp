@@ -166,7 +166,7 @@ PrGpuTexture renderedFor(Window& w, PrUVec2 extent) {
 }
 
 // Adds a frame's time on the GPU to the window's.
-void frameDone(void* PR_NULLABLE context, double seconds) {
+void frameDone(void* PR_NULLABLE context, PrGpuOutcome, double seconds) {
     Window& w = *static_cast<Window*>(context);
     w.gpuNanoseconds.fetchAdd(uint64_t(seconds * 1e9));
     w.gpuFrames.fetchAdd(1);
@@ -206,7 +206,7 @@ void render(Window& w, PrUVec2 extent, const PrAppDisplay& display) {
     bool mapped = info.space != PrColorSpace_Srgb || !prGpuFormatToPixelFormat(info.format, &direct) ||
         direct == PrPixelFormat_RgbaF16;
     if (mapped && w.display == nullptr && prDrawDisplayCreate(w.device, &w.display) != PrStatus_Ok) {
-        prGpuCommandsSubmit(commands);
+        prGpuCommandsCancel(commands);
         return;
     }
     PrGpuTexture target = mapped ? renderedFor(w, extent) : frame.color;

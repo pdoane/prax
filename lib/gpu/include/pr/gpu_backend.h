@@ -66,6 +66,7 @@ struct PrGpuShaderLibrary {
 struct PrGpuCommands {
     PrGpuDevice* PR_NONNULL (*PR_NONNULL deviceFn)(const PrGpuCommands* commands);
     PrGpuFence (*submitFn)(PrGpuCommands* commands);
+    void (*cancelFn)(PrGpuCommands* commands);
     void* PR_NONNULL (*PR_NONNULL streamFn)(PrGpuCommands* commands, uint64_t size, PrGpuBufferUsageFlags usage,
         PrGpuBuffer* buffer, uint64_t* offset);
     void (*setPushFn)(PrGpuCommands* commands, const void* data, uint32_t size);

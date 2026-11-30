@@ -1231,6 +1231,20 @@ PrGpuNativeStateFlags prGpuNativeStateSync(PrGpuCommands* commands);
 // not submit itself. The command buffer is released.
 PrGpuFence prGpuCommandsSubmit(PrGpuCommands* commands);
 
+// Cancels the command buffer instead of submitting it: the device runs none of the work recorded in it, and the command
+// buffer is released. No pass may be open, and no swap chain's present may be recorded on it (prGpuSwapChainPresent).
+// The functions registered on it (prGpuCommandsOnDone, prGpuCommandsReadTexture) are called with PrGpuOutcome_Cancelled
+// during the call, on the caller's thread.
+//
+// Uploads (prGpuBufferUpload, prGpuTextureUpload) are the device's work, not the command buffer's: those made before
+// the call still land ahead of the next submission. The command buffer's stream allocations are reclaimed, so the
+// memory that they returned is no longer valid. A resource released while the command buffer was open is freed as it is
+// after a submission, once the command buffers that began before its release have ended.
+//
+// A command buffer that records into the application's native command buffer leaves what it recorded there. The
+// application then discards its native command buffer, or resets it, and does not submit it.
+void prGpuCommandsCancel(PrGpuCommands* commands);
+
 // Allocates `size` bytes of the command buffer's stream: memory that the GPU reads, valid until the command buffer's
 // work completes. Returns the bytes for the caller to write, the handle of the buffer that holds them in `*buffer`, and
 // their offset in that buffer in `*offset`. Shaders may read the bytes through the buffer's handle. `usage` names the
@@ -1330,15 +1344,25 @@ void prGpuCommandsCopyTextureToBuffer(PrGpuCommands* commands, PrGpuTexture sour
 // call, and every level is in the accesses of PrGpuAccessFlag_ShaderRead after it. The call unbinds Texture slot 0.
 void prGpuCommandsGenerateMipmaps(PrGpuCommands* commands, PrGpuTexture texture, uint32_t before);
 
-// Called on the device's thread once a command buffer's work is done, with the seconds that the device spent on it,
-// which are zero without PrGpuFeatureFlag_Timestamps or if the device was lost first.
-typedef void (*PrGpuDoneFn)(void* PR_NULLABLE context, double seconds);
+// How a command buffer ended, for the functions that wait for it.
+enum {
+    PrGpuOutcome_Done,          // it was submitted, and its work is done, or the device was lost first
+    PrGpuOutcome_Cancelled,     // it was cancelled (prGpuCommandsCancel), and none of its work ran
+};
+typedef uint8_t PrGpuOutcome;
 
-// Calls `done` once the command buffer's work is done.
+// Called once a command buffer has ended, with how it ended and the seconds that the device spent on its work. The
+// seconds are zero without PrGpuFeatureFlag_Timestamps, if the device was lost first, or if it was cancelled. A
+// submitted command buffer calls it on the device's thread once its work is done. A cancelled one calls it during
+// prGpuCommandsCancel, on the caller's thread, so that the cancel is known once the call returns.
+typedef void (*PrGpuDoneFn)(void* PR_NULLABLE context, PrGpuOutcome outcome, double seconds);
+
+// Calls `done` once, when the command buffer's work is done or the command buffer is cancelled.
 void prGpuCommandsOnDone(PrGpuCommands* commands, PrGpuDoneFn done, void* PR_NULLABLE context);
 
-// Called on the device's thread once a command buffer's work is done, with the texels that a read recorded, in the
-// texture's format. The texels are valid only during the call. They are empty if the device was lost first.
+// Called once a command buffer has ended, with the texels that a read recorded, in the texture's format, on the thread
+// and at the time that a PrGpuDoneFn of the command buffer is called. The texels are valid only during the call. They
+// are empty if the device was lost first or the command buffer was cancelled.
 typedef void (*PrGpuReadFn)(void* PR_NULLABLE context, PrPixelView texels);
 
 // Records a read of the first level of a 2D texture, outside any pass, and calls `read` with its texels once the
