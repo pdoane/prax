@@ -67,6 +67,7 @@ if (PR_DEVELOP)
         tests/test_html_c.c
         tests/test_html_charset.cpp
         tests/test_html_forms.cpp
+        tests/test_html_hit.cpp
         tests/test_html_markdown.cpp
         tests/test_fonts.cpp
         tests/test_parser.cpp

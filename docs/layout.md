@@ -1337,7 +1337,10 @@ become the recording's segments, with their lists taken as they are. So a part m
 and costs its segments wherever it is appended. A part that places a box of a list through a box outside it, which can
 move the box while the part stays as it is, is not cached. The chunk instead records where that box is, and is current
 only while the box stays there. A recording names the container that a recorded item is in as one of its own, as a
-container around it, or as the own space of a layer around it, by node, or as none, past the viewport.
+container around it, or as the own space of a layer around it, by node, or as none, past the viewport. A box that only
+clips has a container for each of its fragments, which clips to that fragment's padding box
+(css-break-4/#break-decoration). A recording tells these apart by their clips, and a name by node means the fragment
+that the walk entered last.
 
 A layout drops what is cached for the fragments that it replaces. A recording embeds its commands in batches of
 bounded size, so that a player skips the batches outside its clip by their bounds (`prDrawListBounds`), and the cost of
@@ -1376,9 +1379,16 @@ from, and the scene plays the layer inside what it resolves to.
   (css-masking-1/#clip-property). The box group records that it applies (`clipped`). The box is then a container
   whose clip is the rectangle, cut by its padding box in the axes that its overflow clips. A fixed box in it that the
   viewport holds escapes it, as it escapes an overflow clip.
+- **Clip paths of rounded rectangles.** A clip path whose shape is an inset, a circle or an ellipse is recorded as a
+  rectangle with round or square corners (`PushClipCornerRect`), which a renderer clips to without drawing its
+  coverage. Any other shape is recorded as its outline.
 - **Mask layers** are placed as background layers are, in the box of their origin and within the box of their clip, or
   are drawn by their source, and composite from the bottom layer up. A mask border is nine-sliced over the border image
   area, its middle opaque without `fill`, and masks the layers (css-masking-1/#the-mask-border).
+- **Only what can show.** A box's content shows only within the area of its group's result: its ink, spread by its
+  filter, with its backdrop's region (`prDrawGroupResultArea`). The areas of its mask layers and of a clip that a
+  source drew are bounded to that area, out to whole px, so a mask whose region is far larger than the box covers no
+  more than the content, and changes no pixel that shows.
 - **Filters.** A filter function becomes nodes of lib/draw's filter graph that compute in sRGB, as their
   filter-effects-1 equivalents do (`prLayoutFilterAppend`). A source appends its own nodes. The filter's region covers
   the box's ink overflow, or the region that a source gives. A filter makes its box a containing block for absolutely

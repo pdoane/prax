@@ -25,15 +25,86 @@ struct LayoutTextureAsk {
     PrTextureTimeline timeline;         // the timeline that it plays on, or a zero id for the cache's own
 };
 
+// What a painter of a background, mask or mask-border layer drew at one extent, which the tree's paints draw again in
+// place of calling the painter. The drawing holds a reference to the painter's context, so that no other painter takes
+// the context's address while the drawing names it.
+struct LayoutPainterDrawing {
+    PrLayoutPainter painter;
+    PrVec2 extent;                      // px
+    PrDrawList* list;                   // frozen, with a reference that the drawing holds
+    uint64_t generation;                // the cache's generation when the painter drew, or zero without a cache
+    uint32_t hash;                      // of the painter's context and function and the extent
+    uint32_t used;                      // the last paint that drew it (LayoutPainterDrawings::paint)
+};
+
+// What identifies the list of a mask layer whose image is a kept drawing of a painter (layoutBackgroundLayerList), as
+// its bytes are compared: the drawing, which the list holds, and everything that places it in the layer's boxes.
+PR_NO_PADDING_BEGIN
+struct LayoutPlacedKey {
+    const PrDrawList* drawing;
+    PrRect rect;                        // what the layer paints
+    PrRect tile;                        // where one copy of the drawing is
+    PrVec2 size;                        // the extent that the painter drew at
+    PrVec2 spacing;                     // the gaps between copies
+    PrCornerRect clip;                  // the curve that clips the layer if `rounded` is set, and zeros otherwise
+    uint8_t repeatsX;
+    uint8_t repeatsY;
+    uint8_t sampling;
+    uint8_t composite;
+    uint8_t blendMode;
+    uint8_t rounded;
+    uint8_t _pad[2];
+};
+PR_NO_PADDING_END
+
+// A list of a mask layer whose image is a kept drawing of a painter, which the tree's paints reuse while the drawing
+// and its placement are the same.
+struct LayoutPlacedDrawing {
+    LayoutPlacedKey key;
+    PrDrawList* list;                   // frozen, with a reference that the entry holds
+    uint32_t hash;                      // of `key`
+    uint32_t used;                      // the last paint that drew it (LayoutPainterDrawings::paint)
+};
+
+// The drawings that the painters of a tree's background, mask and mask-border layers made, by painter and extent.
+// Recording a box again records its layers again, and a kept drawing keeps its id (prDrawListId), so that a renderer
+// that keeps the layer of a settled list draws that layer once. Boxes that show one painter at one extent share its
+// drawing.
+//
+// A drawing is kept only while the painter would draw the same: until its revision changes
+// (prLayoutTreeRepaintPainters), while the cache is the one that it drew from, in the same generation, and only if it
+// awaits no texture and draws no root of the tree. A painter that does not share its context is never kept, since its
+// context's address may come to name another painter. A drawing that no paint drew in kLayoutPainterMaxIdlePaints
+// paints is dropped, and so is the least recently drawn one once there are kLayoutPainterMaxDrawings.
+struct LayoutPainterDrawings {
+    RawArray<LayoutPainterDrawing> entries;
+    HashIndex index;                    // over `entries`, by LayoutPainterDrawing::hash
+    uint32_t paint;                     // the paint being made, as the tree counts its paints
+
+    // The lists of mask layers that draw kept drawings, which a mask reads as its own list (prDrawMaskFromList), so
+    // that the mask's list keeps its id too. They follow the drawings' rules of lifetime.
+    RawArray<LayoutPlacedDrawing> placed;
+    HashIndex placedIndex;              // over `placed`, by LayoutPlacedDrawing::hash
+
+    // True while a recording calls every painter again and keeps nothing, as verification's recording does.
+    bool bypass;
+
+    // Set when a painter draws a root of the tree (prLayoutNodeDraw), whose drawing changes without the painter's
+    // revision.
+    bool drewRoot;
+};
+
 // The textures that a tree's paints draw images from: its host's cache (prLayoutTreeSetTextures), and the asks that the
 // tree's recordings wait for. A recording leaves out an image that has not arrived, or draws a smaller version of it.
-// The tree keeps such a recording until the cache reports an arrival (layoutTexturesRefresh).
+// The tree keeps such a recording until the cache reports an arrival (layoutTexturesRefresh). The drawings of the
+// tree's painters are kept here too, since they draw from the cache's textures.
 struct LayoutTextures {
     PrTextureCache* PR_NULLABLE cache;
     float pixelRatio;                   // the tree's target pixels per px, which sets the detail that an image needs
     uint64_t generation;                // the generation of the cache that the tree's recordings drew from
     uint64_t arrivals;                  // the cache's count of arrivals before the first ask in `waiting` was made
     RawArray<LayoutTextureAsk> waiting; // the pending asks, each listed once
+    LayoutPainterDrawings drawings;
 };
 
 // One interned list of background layers. Its layers' gradients point into `stops`, and their filter lists into
@@ -128,6 +199,12 @@ PrVec2 layoutBackgroundTileSize(const LayoutCompounds* compounds, const PrLayout
 bool layoutBackgroundPaintLayer(LayoutTextures* PR_NULLABLE textures, const LayoutCompounds* compounds,
     const PrLayoutBackgroundLayer& layer, const LayoutBackgroundBoxes& boxes, PrDrawList* list);
 
+// Returns a list of what layoutBackgroundPaintLayer records for `layer` alone, with a reference for the caller, as a
+// mask layer reads it. If a painter draws the layer's image and the tree keeps the drawing, the list is the one that
+// the tree keeps for that drawing placed in the same way, so that it keeps its id from paint to paint.
+PrDrawList* layoutBackgroundLayerList(LayoutTextures* PR_NULLABLE textures, const LayoutCompounds* compounds,
+    const PrLayoutBackgroundLayer& layer, const LayoutBackgroundBoxes& boxes);
+
 // Asks the cache for a texture of `image` as `ask` describes. Returns true and writes the region of the texture to
 // `out` if a texture has arrived. That texture is the version that the ask needs, or a smaller version while the needed
 // one is on its way. If the needed version has not arrived, the ask joins the asks that the tree waits for. Without a
@@ -160,8 +237,25 @@ bool layoutTexturesRefresh(LayoutTextures* textures);
 // draw from.
 void layoutTexturesForget(LayoutTextures* textures);
 
-// Stops waiting for every ask and frees the memory that the asks used. Does not read the cache.
+// Stops waiting for every ask, drops every kept drawing of a painter, and frees the memory that they used. Does not
+// read the cache.
 void layoutTexturesReset(LayoutTextures* textures);
+
+// The most paints that a kept drawing of a painter, or a kept list of a mask layer, outlasts without being drawn, and
+// the most of each that a tree keeps.
+constexpr uint32_t kLayoutPainterMaxIdlePaints = 64;
+constexpr uint32_t kLayoutPainterMaxDrawings = 512;
+
+// Starts the paint `paint`, and drops the drawings that the paints before it left unused for longer than
+// kLayoutPainterMaxIdlePaints.
+void layoutPainterDrawingsBegin(LayoutPainterDrawings* drawings, uint32_t paint);
+
+// Drops the kept drawing at `at`, or the kept list of a mask layer at `at`. The one that was last takes its place.
+void layoutPainterDrawingsErase(LayoutPainterDrawings* drawings, uint32_t at);
+void layoutPainterDrawingsErasePlaced(LayoutPainterDrawings* drawings, uint32_t at);
+
+// Drops every kept drawing and every kept list of a mask layer, keeping the storage.
+void layoutPainterDrawingsClear(LayoutPainterDrawings* drawings);
 
 // Copies the filter items of `image` into `filters` from `next`, points the image at the copy, and advances `next`.
 void layoutImageTakeFilters(PrLayoutBackgroundLayer& image, PrLayoutFilter* PR_NULLABLE filters, uint32_t* next);

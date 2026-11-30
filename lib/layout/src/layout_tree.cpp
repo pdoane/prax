@@ -1613,7 +1613,8 @@ void prLayoutTreeSetTextures(PrLayoutTree* tree, PrTextureCache* PR_NULLABLE tex
     if (tree->textures->cache == textures)
         return;
     tree->textures->cache = textures;
-    // Every recording draws its images again, from the new cache's textures.
+    // Every recording draws its images again, from the new cache's textures, and so does every painter.
+    layoutPainterDrawingsClear(&tree->textures->drawings);
     layoutTreeForgetTextures(tree);
 }
 
@@ -2062,6 +2063,10 @@ void prLayoutNodeInvalidateContent(PrLayoutTree* tree, PrLayoutNode replaced) {
     markPainted(t, index, false);
 }
 
+void prLayoutTreeRepaint(PrLayoutTree* tree) {
+    layoutTreeRepaint(tree);
+}
+
 bool prLayoutTreeRepaintPainters(PrLayoutTree* tree) {
     LayoutTree* t = tree;
     if (!t->revisedPainters)
@@ -2084,6 +2089,22 @@ bool prLayoutTreeRepaintPainters(PrLayoutTree* tree) {
     });
     t->painterRevisions.reset();
     t->painterRevisions = now;
+    // A kept drawing of a painter whose revision changed is stale. One of a painter with a revision that the tree no
+    // longer holds is dropped too, since the tree no longer notes that painter's revisions.
+    LayoutPainterDrawings& drawings = t->textures->drawings;
+    for (uint32_t i = drawings.entries.count; i-- > 0;) {
+        const PrLayoutPainter& painter = drawings.entries.data[i].painter;
+        if (painter.revision == nullptr)
+            continue;
+        bool held = false;
+        for (const LayoutPainterRevision& seen : t->painterRevisions.span())
+            held = held || seen.context == painter.context;
+        bool revised = false;
+        for (void* c : changed.span())
+            revised = revised || c == painter.context;
+        if (!held || revised)
+            layoutPainterDrawingsErase(&drawings, i);
+    }
     if (changed.count == 0) {
         changed.reset();
         return false;

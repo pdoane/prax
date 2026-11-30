@@ -280,6 +280,9 @@ struct LayoutPaintCache {
 // image again from the tree's textures (LayoutTree::textures).
 void layoutTreeForgetTextures(LayoutTree* tree);
 
+// Forgets every recording of the tree's paints, so that the next paint records every box again.
+void layoutTreeRepaint(LayoutTree* tree);
+
 // Frees the memory that the cache holds.
 void layoutPaintCacheReset(LayoutPaintCache& cache);
 

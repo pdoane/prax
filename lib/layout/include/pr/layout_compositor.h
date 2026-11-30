@@ -158,6 +158,12 @@ bool prLayoutCompositorWantsFrame(const PrLayoutCompositor* compositor);
 typedef struct PrLayoutCompositorStats {
     uint32_t frames;                // number of frames presented
     uint32_t commits;               // number of scenes committed
+    uint32_t removals;              // number of embedded contents removed
+
+    // The number of changes to scroll offsets: the client's offsets set without a commit, and the compositor's own
+    // scrolls that moved a container.
+    uint32_t scrolls;
+
     uint32_t sampled;               // number of track values that the last frame sampled
     uint32_t scrolled;              // offsets set by the compositor's own scrolls that the last frame showed
 

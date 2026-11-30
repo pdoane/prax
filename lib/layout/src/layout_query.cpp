@@ -129,7 +129,7 @@ struct HitTester : LayoutWalkVisitor {
         PrLayoutDisplay display = layoutBoxStyle(tree->styles, style).display;
         if (display == PrLayoutDisplay_TableColumn || display == PrLayoutDisplay_TableColumnGroup)
             return;
-        if (!excluded() && layoutBorderContains(tree->styles, style, rect, point()))
+        if (!excluded() && layoutBorderContains(tree->styles, style, rect, fragment->broken, point()))
             test(fragment->node, rect, visible);
     }
 
@@ -158,10 +158,10 @@ struct HitTester : LayoutWalkVisitor {
     void popClip() { outside.pop(); }
 
     // A clip path clips where a box is hit (css-masking-1/#clipping-paths).
-    void pushClipPath(const LayoutFragment* fragment, PrLayoutVec offset) {
-        PrLayoutVec at = point() - offset;
-        bool inside = excluded() || layoutEffectsContain(tree, fragment->node, fragment, PrVec2{prLayoutUnitToPx(at.x),
-            prLayoutUnitToPx(at.y)});
+    void pushClipPath(LayoutNodeIndex node, const LayoutWalkPlace& place) {
+        PrLayoutVec at = point() - place.base;
+        bool inside = excluded() || layoutEffectsContain(tree, node, place.container, place.at,
+            PrVec2{prLayoutUnitToPx(at.x), prLayoutUnitToPx(at.y)});
         outside.push(excluded() || !inside);
     }
     void popClipPath() { outside.pop(); }

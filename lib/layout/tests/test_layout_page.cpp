@@ -818,6 +818,35 @@ TEST_CASE("a page paints the floats and the boxes out of flow on it") {
     CHECK(pixel(b.paint(1), 400, 160, 60) == "0 255 0 255");
 }
 
+TEST_CASE("a box that clips and breaks across pages paints its content on each page, clipped to that page's part") {
+    // Each part clips its content to its own padding box (css-break-4/#break-decoration).
+    Book b;
+    PrLayoutBoxStyle clips = block();
+    clips.width = prLayoutLengthPx(100);
+    clips.overflowX = PrLayoutOverflow_Clip;
+    clips.overflowY = PrLayoutOverflow_Clip;
+    PrLayoutNode box = b.add(b.root, clips);
+    for (uint32_t i = 0; i < 6; ++i) {
+        PrLayoutStyle record = prLayoutStyleDefault();
+        PrLayoutBoxStyle wide = block(100);
+        wide.width = prLayoutLengthPx(200);
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(b.f.tree, &wide);
+        PrLayoutNode node = prLayoutNodeCreateReplaced(b.f.tree, box, prLayoutStyleIntern(b.f.tree, &record));
+        prLayoutNodeSetNaturalSize(b.f.tree, node, natural(200, 100));
+        PrLayoutContent red = solid(PrColor{1, 0, 0, 1}, 200, 100);
+        prLayoutNodeSetContent(b.f.tree, node, &red);
+        prDrawListRelease(red.list);
+    }
+    b.layout();
+    REQUIRE(b.pages() == 2);
+    for (uint32_t index = 0; index < 2; ++index) {
+        CAPTURE(index);
+        Array<uint8_t> bytes = b.paint(index);
+        CHECK(pixel(bytes, 400, 100, 100) == "255 0 0 255");
+        CHECK(pixel(bytes, 400, 200, 100) == "0 0 255 255");
+    }
+}
+
 TEST_CASE("a box that would place none of its content on a page goes to the next one whole") {
     // Each case leaves 20 px of the first page's area under a box 380 px tall, less than a line of 30 px, and lays out
     // three lines in a box 100 px wide.

@@ -229,13 +229,14 @@ struct LayoutWalkVisitor {
     void listed(LayoutNodeIndex, uint32_t) {}
     void placed(LayoutNodeIndex, const LayoutFragment*, PrLayoutVec) {}
 
-    // Called around a box that paints whole, for its effects. pushClipPath is called inside the box's transform, with
-    // the box's fragment at `offset`, for its clip path or its clip rectangle (PrLayoutCompositingStyle).
+    // Called around a box that paints whole, for its effects. pushClipPath is called inside the box's transform, for
+    // the clip path of the box of `node` (PrLayoutCompositingStyle::clipKind), at `place`: the box's fragment and its
+    // offset, or for an inline box, its block container's and the line of its opening part.
     void pushTransform(const PrDMatrix3&) {}
     void popTransform() {}
     void pushOpacity(float) {}
     void popOpacity() {}
-    void pushClipPath(const LayoutFragment*, PrLayoutVec) {}
+    void pushClipPath(LayoutNodeIndex, const LayoutWalkPlace&) {}
     void popClipPath() {}
 
     // Called around the decoration of a box that its clip rectangle `rect` clips (PrLayoutBoxStyle::clipped). The box's
@@ -663,16 +664,23 @@ struct LayoutWalk {
     // --- Inline boxes that paint whole ---
 
     // Visits the inline box `node` whole, with its opening part on the line at `at`: as a separate layer if the visitor
-    // takes it, and otherwise with its opacity around its own phases.
+    // takes it, and otherwise with its clip path and its opacity around its own phases.
     void inlineWhole(LayoutNodeIndex node, LayoutWalkPlace at) {
         if (visitor.takesInlineLayer(node, at))
             return;
-        float opacity = layoutEffectStyle(styles, layoutTreeNode(tree, node).style).opacity;
+        PrLayoutStyleIndex style = layoutTreeNode(tree, node).style;
+        bool clips = layoutStyle(styles, style).groups[PrLayoutGroup_Compositing] != 0 &&
+            layoutCompositingStyle(styles, style).clipKind != PrLayoutClipKind_None;
+        if (clips)
+            visitor.pushClipPath(node, at);
+        float opacity = layoutEffectStyle(styles, style).opacity;
         if (opacity < 1)
             visitor.pushOpacity(opacity);
         inlineBody(node, at);
         if (opacity < 1)
             visitor.popOpacity();
+        if (clips)
+            visitor.popClipPath();
     }
 
     // Visits what the inline box `node` paints itself, with its opening part on the line at `at`
@@ -888,7 +896,7 @@ struct LayoutWalk {
         if (traits.composites && layoutStyle(styles, style).groups[PrLayoutGroup_Compositing] != 0) {
             const PrLayoutCompositingStyle& compositing = layoutCompositingStyle(styles, style);
             if (compositing.clipKind != PrLayoutClipKind_None) {
-                visitor.pushClipPath(fragment, offset);
+                visitor.pushClipPath(fragment->node, LayoutWalkPlace{fragment, offset, LayoutPieceAt{}});
                 pushed |= LayoutPushed_Clip;
             }
         }

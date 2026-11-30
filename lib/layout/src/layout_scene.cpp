@@ -83,8 +83,8 @@ bool layerFramed(const LayoutSceneLayer& layer, const LayoutResolvedEffects* PR_
         return true;
     if (fx == nullptr)
         return false;
-    bool spaced = fx->clipsRect || fx->clipPath != nullptr || fx->coverage != nullptr || fx->mask != nullptr ||
-        fx->backdrop != nullptr || fx->filterSpaced;
+    bool spaced = fx->clipsRect || fx->clipsShape || fx->clipPath != nullptr || fx->coverage != nullptr ||
+        fx->mask != nullptr || fx->backdrop != nullptr || fx->filterSpaced;
     return layer.parent != kPaintScrollNone || spaced;
 }
 
@@ -1233,6 +1233,7 @@ void prLayoutNodeDraw(PrLayoutTree* tree, PrLayoutNode root, PrDrawList* list) {
             continue;
         if (tree->painting != kPrLayoutNodeNone)
             tree->rootReaders.push(LayoutRootReader{tree->painting, index});
+        tree->textures->drawings.drewRoot = true;
         if (laid.drawing != nullptr)
             prDrawListEmbed(list, laid.drawing, PrDVec2{0, 0});
         return;

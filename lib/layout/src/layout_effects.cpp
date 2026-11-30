@@ -9,6 +9,7 @@
 #include "layout/src/layout_effects.h"
 
 #include "pr/draw_list.h"
+#include "pr/draw_lower.h"
 #include "pr/float.h"
 #include "pr/hash.h"
 #include "pr/mem.h"
@@ -307,7 +308,9 @@ void cornersOf(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutLengt
     }
 }
 
-void insetPath(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutShape& shape, PrRect box, PrPath* out) {
+// Returns the rectangle of an inset in `box`, with its corners fitted (css-backgrounds-3/#corner-overlap). The
+// rectangle is empty if the insets meet.
+PrCornerRect insetShape(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutShape& shape, PrRect box) {
     PrVec2 extent{prRectWidth(box), prRectHeight(box)};
     float insets[PrRectSide_Count];
     for (uint32_t side = 0; side < PrRectSide_Count; ++side)
@@ -327,14 +330,21 @@ void insetPath(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutShape
         box.right - insets[PrRectSide_Right], box.bottom - insets[PrRectSide_Bottom],
     };
     if (!(prRectWidth(rect) > 0) || !(prRectHeight(rect) > 0))
-        return;
+        return PrCornerRect{};
     PrCornerRect corners{.rect = rect};
     // A corner's percentages are of the reference box (css-shapes-1/#funcdef-basic-shape-inset).
     cornersOf(compounds, shape.radii, extent, corners.corners);
-    prPathAddCornerRect(out, prCornerRectFit(corners));
+    return prCornerRectFit(corners);
 }
 
-void ellipsePath(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutShape& shape, PrRect box, PrPath* out) {
+// An ellipse that a circle or an ellipse gives in its reference box.
+struct ShapeEllipse {
+    PrVec2 center;
+    PrVec2 radii;
+};
+
+// Returns the ellipse of a circle or an ellipse in `box` (css-shapes-1/#funcdef-basic-shape-circle).
+ShapeEllipse ellipseOf(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutShape& shape, PrRect box) {
     PrVec2 extent{prRectWidth(box), prRectHeight(box)};
     PrVec2 center{
         box.left + resolvePx(compounds, shape.centerX, extent.x),
@@ -370,8 +380,22 @@ void ellipsePath(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutSha
         else
             radii.y = extentOf(shape.extentY, near.y, far.y);
     }
-    if (radii.x > 0 && radii.y > 0)
-        prPathAddEllipse(out, center, radii, 0);
+    return ShapeEllipse{center, radii};
+}
+
+// Returns true if an ellipse encloses nothing.
+bool ellipseIsEmpty(ShapeEllipse ellipse) {
+    return !(ellipse.radii.x > 0) || !(ellipse.radii.y > 0);
+}
+
+// Returns an ellipse as the rectangle that bounds it, with each corner a quarter of the ellipse.
+PrCornerRect ellipseShape(ShapeEllipse ellipse) {
+    if (ellipseIsEmpty(ellipse))
+        return PrCornerRect{};
+    PrVec2 c = ellipse.center;
+    PrVec2 r = ellipse.radii;
+    PrCorner round = prCornerRound(r);
+    return PrCornerRect{PrRect{c.x - r.x, c.y - r.y, c.x + r.x, c.y + r.y}, {round, round, round, round}};
 }
 
 // Appends a polygon's vertices, each rounded by `round` if it is above zero
@@ -692,8 +716,7 @@ void drawImageLayer(LayoutTextures* textures, const LayoutCompounds* compounds, 
         return;
     PrLayoutBackgroundLayer image = layer.image;
     image.attachment = PrLayoutBackgroundAttachment_Scroll;
-    out->list = prDrawListCreate();
-    layoutBackgroundPaintLayer(textures, compounds, image, boxes, out->list);
+    out->list = layoutBackgroundLayerList(textures, compounds, image, boxes);
 }
 
 // Combines the drawn layers, from the top layer down, and a border, into one mask (css-masking-1/#layering): each
@@ -751,9 +774,47 @@ bool combine(RawArray<DrawnLayer>& layers, const RawArray<PrDrawComposite>& oper
     return true;
 }
 
-// Resolves the mask at `index` into `out`. Returns false if the box draws nothing.
+// Returns the area of the box's space where its content can show, once the filter and the backdrop of `effects` apply
+// to content that inks `ink`, as a group's result lies within its contents spread by its filter
+// (prDrawGroupResultArea). The area is unbounded if the result can lie anywhere. A group's operator does not widen it:
+// outside the result, the group's layer is transparent whatever a mask holds there.
+PrRect shownOf(PrRect ink, const LayoutResolvedEffects& effects) {
+    PrDrawGroup group = prDrawGroupDefault();
+    group.bounds = ink;
+    group.filter = effects.filter;
+    group.backdrop = effects.backdrop;
+    PrRect area{};
+    if (prDrawGroupResultArea(&group, &area))
+        return area;
+    return PrRect{-kPrF32Infinity, -kPrF32Infinity, kPrF32Infinity, kPrF32Infinity};
+}
+
+// Returns the area of a mask, which is zero outside it, within `shown`, out to whole px from the area's corner. The
+// box's content shows nowhere outside `shown`, so the bound changes no pixel that shows. Whole px from the corner, a
+// renderer renders the mask's list onto the texels that the whole area would.
+PrRect boundArea(PrRect area, PrRect shown) {
+    PrRect bound{
+        area.left + prF32Floor(shown.left - area.left), area.top + prF32Floor(shown.top - area.top),
+        area.left + prF32Ceil(shown.right - area.left), area.top + prF32Ceil(shown.bottom - area.top),
+    };
+    return prRectIntersect(area, bound);
+}
+
+// Bounds a drawn layer of a mask to `shown` (boundArea). A layer whose area lies outside it is transparent.
+void boundLayer(DrawnLayer* layer, PrRect shown) {
+    layer->area = boundArea(layer->area, shown);
+    if (prRectIsEmpty(layer->area)) {
+        prDrawListRelease(layer->list);
+        layer->list = nullptr;
+    }
+}
+
+// Resolves the mask at `index` into `out`. A mask layer that is not clipped paints over `ink`. Each layer's area is
+// bounded to `shown`, where the box's content can show, so that a mask whose region is far larger than the box, as an
+// SVG mask's region in object bounding box units can be, covers no more than the content. Returns false if the box
+// draws nothing.
 bool resolveMask(const LayoutTree* tree, PrLayoutMaskIndex index, const LayoutBackgroundBoxes& boxes, PrRect ink,
-        const float* widths, LayoutResolvedEffects* out) {
+        PrRect shown, const float* widths, LayoutResolvedEffects* out) {
     const LayoutStyles* styles = tree->styles;
     const LayoutEffectEntry& entry = layoutEffectAt(&styles->effectLists, LayoutEffectKind_Mask, index);
     const PrLayoutMask& mask = entry.mask;
@@ -776,19 +837,21 @@ bool resolveMask(const LayoutTree* tree, PrLayoutMaskIndex index, const LayoutBa
                 drawn.mode = PrDrawMaskMode_Alpha;
             else if (layer.mode == PrLayoutMaskMode_Luminance)
                 drawn.mode = PrDrawMaskMode_Luminance;
-            if (prRectIsEmpty(drawn.area)) {
-                prDrawListRelease(list);
-                drawn.list = nullptr;
-            }
         } else {
             drawImageLayer(tree->textures, &styles->compounds, layer, boxes, ink, &drawn);
         }
+        boundLayer(&drawn, shown);
         layers.push(drawn);
         operators.push(layerOperator(layer.composite));
     }
     DrawnLayer drawnBorder{};
     bool bordered = draws && mask.border.image.kind != PrLayoutImageKind_None &&
         drawBorder(tree->textures, &styles->compounds, mask.border, border, widths, &drawnBorder);
+    // The border multiplies the result, so a border that covers nothing that shows masks everything away.
+    if (bordered) {
+        boundLayer(&drawnBorder, shown);
+        draws = drawnBorder.list != nullptr;
+    }
     DrawnLayer combined{};
     if (draws && (layers.count != 0 || bordered))
         draws = combine(layers, operators, bordered ? &drawnBorder : nullptr, &combined);
@@ -983,7 +1046,8 @@ float layoutShadowsReach(const LayoutEffectLists* lists, PrLayoutShadowIndex sha
             continue;
         float dx = s.offset.x < 0 ? -s.offset.x : s.offset.x;
         float dy = s.offset.y < 0 ? -s.offset.y : s.offset.y;
-        float r = (dx > dy ? dx : dy) + s.blur + (s.spread > 0 ? s.spread : 0);
+        // The blur radius is twice the shadow's sigma, as the shadow is recorded.
+        float r = (dx > dy ? dx : dy) + prDrawBlurReach(s.blur / 2) + (s.spread > 0 ? s.spread : 0);
         reach = r > reach ? r : reach;
     }
     return reach;
@@ -1132,7 +1196,8 @@ bool layoutClipCorners(const LayoutTree* tree, const LayoutFragment* fragment, P
     float widths[PrRectSide_Count];
     for (uint32_t side = 0; side < PrRectSide_Count; ++side)
         widths[side] = prLayoutUnitToPx(box.border[side]);
-    PrCornerRect padding = prCornerRectInset(layoutBorderShape(styles, decoration, prLayoutRectToPx(border)), widths);
+    PrCornerRect padding =
+        prCornerRectInset(layoutBorderShape(styles, decoration, prLayoutRectToPx(border), fragment->broken), widths);
     bool curved = false;
     for (uint32_t c = 0; c < PrRectCorner_Count; ++c) {
         out[c] = padding.corners[c];
@@ -1141,13 +1206,14 @@ bool layoutClipCorners(const LayoutTree* tree, const LayoutFragment* fragment, P
     return curved;
 }
 
-bool layoutBorderContains(const LayoutStyles* styles, PrLayoutStyleIndex style, PrLayoutRect border, PrLayoutVec at) {
+bool layoutBorderContains(const LayoutStyles* styles, PrLayoutStyleIndex style, PrLayoutRect border, uint8_t broken,
+        PrLayoutVec at) {
     if (!layoutRectContains(border, at))
         return false;
     const PrLayoutDecorationStyle& decoration = layoutDecorationStyle(styles, style);
     if (!layoutHasCorners(decoration))
         return true;
-    PrCornerRect shape = layoutBorderShape(styles, decoration, prLayoutRectToPx(border));
+    PrCornerRect shape = layoutBorderShape(styles, decoration, prLayoutRectToPx(border), broken);
     return prCornerRectContains(shape, PrVec2{prLayoutUnitToPx(at.x), prLayoutUnitToPx(at.y)});
 }
 
@@ -1170,11 +1236,26 @@ PrDrawFilterInput layoutFilterAppend(const PrLayoutFilter& filter, PrDrawFilterI
     return appendFunction(filter, input, edge, builder);
 }
 
+bool layoutShapeCornerRect(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutShape& shape, PrRect box,
+        PrCornerRect* out) {
+    switch (shape.kind) {
+        case PrLayoutShapeKind_Inset: *out = insetShape(compounds, shape, box); return true;
+        case PrLayoutShapeKind_Circle:
+        case PrLayoutShapeKind_Ellipse: *out = ellipseShape(ellipseOf(compounds, shape, box)); return true;
+        default: return false;
+    }
+}
+
 void layoutShapePath(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutShape& shape, PrRect box, PrPath* out) {
     switch (shape.kind) {
-        case PrLayoutShapeKind_Inset: insetPath(compounds, shape, box, out); break;
+        case PrLayoutShapeKind_Inset: prPathAddCornerRect(out, insetShape(compounds, shape, box)); break;
         case PrLayoutShapeKind_Circle:
-        case PrLayoutShapeKind_Ellipse: ellipsePath(compounds, shape, box, out); break;
+        case PrLayoutShapeKind_Ellipse: {
+            ShapeEllipse ellipse = ellipseOf(compounds, shape, box);
+            if (!ellipseIsEmpty(ellipse))
+                prPathAddEllipse(out, ellipse.center, ellipse.radii, 0);
+            break;
+        }
         case PrLayoutShapeKind_Polygon: polygonPath(compounds, shape, box, out); break;
         case PrLayoutShapeKind_Path:
             if (shape.path != nullptr)
@@ -1210,9 +1291,18 @@ bool layoutEffectsResolve(const LayoutTree* tree, LayoutNodeIndex node, const La
     }
     switch (c.clipKind) {
         case PrLayoutClipKind_Shape: {
-            PrPath* path = prPathCreate();
             const LayoutEffectEntry& shape = layoutEffectAt(&styles->effectLists, LayoutEffectKind_Shape, c.clipShape);
-            layoutShapePath(compounds, shape.shape, referenceBox(boxes, c.clipBox), path);
+            PrRect reference = referenceBox(boxes, c.clipBox);
+            if (layoutShapeCornerRect(compounds, shape.shape, reference, &out->clipShape)) {
+                if (prRectIsEmpty(out->clipShape.rect)) {
+                    out->hidden = true;
+                    return true;
+                }
+                out->clipsShape = true;
+                break;
+            }
+            PrPath* path = prPathCreate();
+            layoutShapePath(compounds, shape.shape, reference, path);
             out->clipRule = shape.shape.rule;
             if (prPathVerbCount(path) == 0) {
                 prPathDestroy(path);
@@ -1228,10 +1318,8 @@ bool layoutEffectsResolve(const LayoutTree* tree, LayoutNodeIndex node, const La
                 out->hidden = true;
                 return true;
             }
-            PrPath* path = prPathCreate();
-            prPathAddCornerRect(path, shape);
-            out->clipPath = path;
-            out->clipRule = PrPathFillRule_NonZero;
+            out->clipsShape = true;
+            out->clipShape = shape;
             break;
         }
         case PrLayoutClipKind_Source: {
@@ -1252,11 +1340,6 @@ bool layoutEffectsResolve(const LayoutTree* tree, LayoutNodeIndex node, const La
         }
         default: break;
     }
-    if (c.mask != kPrLayoutMaskNone && !resolveMask(tree, c.mask, boxes.boxes, ink, boxes.widths, out)) {
-        layoutEffectsReset(out);
-        out->hidden = true;
-        return true;
-    }
     bool hidden = false;
     out->filter = filterOf(&styles->effectLists, c.filter, border, prRectUnion(border, ink), false, PrRect{},
         &out->filterSpaced, &hidden);
@@ -1269,6 +1352,14 @@ bool layoutEffectsResolve(const LayoutTree* tree, LayoutNodeIndex node, const La
         out->backdropShape = layoutBorderShape(styles, layoutDecorationStyle(styles, style), border);
         out->backdrop = filterOf(&styles->effectLists, c.backdrop, border, border, true, border, &unused, &hidden);
     }
+    // A clip that a source drew and the mask matter only where the content can show, which bounds their areas.
+    PrRect shown = shownOf(ink, *out);
+    if (!hidden && out->coverage != nullptr) {
+        out->coverageArea = boundArea(out->coverageArea, shown);
+        hidden = prRectIsEmpty(out->coverageArea);
+    }
+    if (!hidden && c.mask != kPrLayoutMaskNone)
+        hidden = !resolveMask(tree, c.mask, boxes.boxes, ink, shown, boxes.widths, out);
     if (hidden) {
         layoutEffectsReset(out);
         out->hidden = true;
@@ -1291,6 +1382,16 @@ LayoutEffectsPushed layoutEffectsPush(const LayoutResolvedEffects& effects, floa
     LayoutEffectsPushed pushed{};
     if (e.clipsRect) {
         prDrawListPushClipRect(list, e.clipRect, PrDrawEdges_Snapped);
+        ++pushed.clips;
+    }
+    if (e.clipsShape) {
+        bool square = true;
+        for (const PrCorner& corner : e.clipShape.corners)
+            square = square && prCornerIsSquare(corner);
+        if (square)
+            prDrawListPushClipRect(list, e.clipShape.rect, PrDrawEdges_Antialiased);
+        else
+            prDrawListPushClipCornerRect(list, e.clipShape, PrDrawEdges_Antialiased);
         ++pushed.clips;
     }
     if (e.clipPath != nullptr) {
@@ -1345,30 +1446,33 @@ void layoutEffectsPop(LayoutEffectsPushed pushed, PrDrawList* list) {
         prDrawListPopClip(list);
 }
 
-bool layoutEffectsContain(const LayoutTree* tree, LayoutNodeIndex node, const LayoutFragment* fragment, PrVec2 at) {
+bool layoutEffectsContain(const LayoutTree* tree, LayoutNodeIndex node, const LayoutFragment* fragment,
+        LayoutPieceAt opening, PrVec2 at) {
     const LayoutStyles* styles = tree->styles;
     PrLayoutStyleIndex style = layoutTreeNode(tree, node).style;
     if (layoutStyle(styles, style).groups[PrLayoutGroup_Compositing] == 0)
         return true;
     const PrLayoutCompositingStyle& c = layoutCompositingStyle(styles, style);
     const PrLayoutBoxStyle& box = layoutBoxStyle(styles, style);
-    PrRect border = prLayoutRectToPx(layoutRectAt(kLayoutVecZero, fragment->extent));
+    bool inlineBox = fragment->node != node;
+    PrRect border = borderOf(tree, node, fragment, opening);
     switch (c.clipKind) {
         case PrLayoutClipKind_Shape:
         case PrLayoutClipKind_Box: {
-            EffectBoxes boxes = boxesOf(tree, fragment, box, border);
-            PrPath* path = prPathCreate();
-            PrPathFillRule rule = PrPathFillRule_NonZero;
-            if (c.clipKind == PrLayoutClipKind_Shape) {
-                const LayoutEffectEntry& shape =
-                    layoutEffectAt(&styles->effectLists, LayoutEffectKind_Shape, c.clipShape);
-                layoutShapePath(&styles->compounds, shape.shape, referenceBox(boxes, c.clipBox), path);
-                rule = shape.shape.rule;
-            } else {
-                const PrLayoutDecorationStyle& decoration = layoutDecorationStyle(styles, style);
-                prPathAddCornerRect(path, referenceShape(styles, decoration, boxes, c.clipBox));
+            // The box is hit within the shape that layoutEffectsResolve clips to.
+            EffectBoxes boxes = boxesOf(tree, inlineBox ? nullptr : fragment, box, border);
+            PrCornerRect corners{};
+            if (c.clipKind == PrLayoutClipKind_Box) {
+                corners = referenceShape(styles, layoutDecorationStyle(styles, style), boxes, c.clipBox);
+                return !prRectIsEmpty(corners.rect) && prCornerRectContains(corners, at);
             }
-            bool inside = prPathContains(path, at, rule);
+            const LayoutEffectEntry& shape = layoutEffectAt(&styles->effectLists, LayoutEffectKind_Shape, c.clipShape);
+            PrRect reference = referenceBox(boxes, c.clipBox);
+            if (layoutShapeCornerRect(&styles->compounds, shape.shape, reference, &corners))
+                return !prRectIsEmpty(corners.rect) && prCornerRectContains(corners, at);
+            PrPath* path = prPathCreate();
+            layoutShapePath(&styles->compounds, shape.shape, reference, path);
+            bool inside = prPathContains(path, at, shape.shape.rule);
             prPathDestroy(path);
             return inside;
         }

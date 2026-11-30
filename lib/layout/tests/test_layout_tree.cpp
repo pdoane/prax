@@ -315,6 +315,69 @@ Array<uint8_t> renderPaint(PrLayoutTree* tree, uint32_t width, uint32_t height) 
     return bytes;
 }
 
+// Appends the ids of the lists that `list` draws as image sources, in order, including through the lists it embeds.
+void appendListSources(const PrDrawList* list, Array<uint64_t>& out) {
+    const PrDrawCommand* commands = prDrawListCommands(list);
+    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
+        const PrDrawCommand& c = commands[i];
+        if (c.kind == PrDrawCommandKind_Embed)
+            appendListSources(c.embed.list, out);
+        else if (c.brush != nullptr && c.brush->kind == PrDrawBrushKind_Image &&
+                c.brush->image.source.kind == PrDrawSourceKind_List)
+            out.push(prDrawListId(c.brush->image.source.list));
+    }
+}
+
+// Paints the tree and returns the ids of the lists that the paint draws as image sources, in order.
+Array<uint64_t> paintedSources(PrLayoutTree* tree) {
+    PrDrawList* list = prDrawListCreate();
+    prLayoutTreePaint(tree, list);
+    Array<uint64_t> ids;
+    appendListSources(list, ids);
+    prDrawListRelease(list);
+    return ids;
+}
+
+// A painter that fills what it is given with green at even revisions and blue at odd ones. It counts its calls and the
+// references to its context, which it shares if `shares` is set. It draws an image from `cache` too if it has `image`,
+// as an SVG's raster is drawn.
+struct CountedPainter {
+    uint32_t calls = 0;
+    uint32_t references = 0;
+    uint64_t revision = 0;
+    PrTextureCache* PR_NULLABLE cache = nullptr;
+    const PrTextureSource* PR_NULLABLE image = nullptr;
+
+    PrLayoutPainter painter(bool shares, bool revised) {
+        PrLayoutPainter p{};
+        p.context = this;
+        p.paint = [](void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
+            CountedPainter* c = static_cast<CountedPainter*>(context);
+            ++c->calls;
+            PrColor color = c->revision % 2 == 0 ? PrColor{0, 1, 0, 1} : PrColor{0, 0, 1, 1};
+            prDrawListRect(list, PrRect{0, 0, extent.x, extent.y}, {.color = color});
+            PrTextureRegion region{};
+            if (c->image != nullptr)
+                prDrawListRealize(list, c->cache, c->image, prTextureCacheAskEncoded(0), &region);
+        };
+        if (shares) {
+            p.retain = [](void* PR_NULLABLE context) { ++static_cast<CountedPainter*>(context)->references; };
+            p.release = [](void* PR_NULLABLE context) { --static_cast<CountedPainter*>(context)->references; };
+        }
+        if (revised)
+            p.revision = [](void* PR_NULLABLE context) { return static_cast<CountedPainter*>(context)->revision; };
+        return p;
+    }
+};
+
+// Returns a background layer that `painter` draws.
+PrLayoutBackgroundLayer painterLayer(PrLayoutPainter painter) {
+    PrLayoutBackgroundLayer layer = prLayoutBackgroundLayerDefault();
+    layer.kind = PrLayoutImageKind_Painter;
+    layer.painter = painter;
+    return layer;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -2358,6 +2421,184 @@ TEST_CASE("a painter whose revision changes draws again where the tree draws it,
     CHECK(verified(f.tree));
 }
 
+TEST_CASE("a background's painter keeps its drawing while its box records again, and boxes of one size share it") {
+    CountedPainter counted;
+    {
+        Fixture f;
+        // The tree draws from the cache that render() gives it, since another cache would draw the painter again.
+        prLayoutTreeSetTextures(f.tree, harnessMemoryTextures());
+        PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+        PrLayoutBackgroundLayer layer = painterLayer(counted.painter(true, false));
+        PrLayoutNode first = backgroundBox(f, root, 10, 10, &layer, 1);
+        backgroundBox(f, root, 10, 10, &layer, 1);
+        backgroundBox(f, root, 20, 10, &layer, 1);
+        f.layout(px(20, 30));
+        Array<uint64_t> ids = paintedSources(f.tree);
+        REQUIRE(ids.count() == 3);
+        CHECK(ids[0] == ids[1]);
+        CHECK(ids[0] != ids[2]);
+        CHECK(counted.calls == 2);
+
+        // A change to the box that leaves its background as it was records the box again, with the same drawing.
+        PrLayoutBoxStyle box = block();
+        box.width = prLayoutLengthPx(10);
+        box.height = prLayoutLengthPx(10);
+        PrLayoutDecorationStyle red = background(PrColor{1, 0, 0, 1});
+        red.backgroundLayers = prLayoutBackgroundIntern(f.tree, &layer, 1);
+        prLayoutNodeSetStyle(f.tree, first, f.style(box, &red));
+        f.layout(px(20, 30));
+        CHECK(paintedSources(f.tree) == ids);
+        CHECK(prLayoutTreeStats(f.tree).layersRecorded != 0);
+        CHECK(counted.calls == 2);
+
+        // So does a paint that records every box again.
+        prLayoutTreeRepaint(f.tree);
+        CHECK(paintedSources(f.tree) == ids);
+        CHECK(counted.calls == 2);
+        Array<uint8_t> pixels = render(f.tree, 20, 30);
+        CHECK(pixel(pixels, 20, 5, 5) == "0 255 0 255");
+        CHECK(pixel(pixels, 20, 15, 25) == "0 255 0 255");
+
+        // Verification calls the painter again, finds the same drawing, and keeps the one it had.
+        CHECK(verified(f.tree));
+        CHECK(counted.calls > 2);
+        prLayoutTreeRepaint(f.tree);
+        CHECK(paintedSources(f.tree) == ids);
+    }
+    // The tree lets go of the painter's context once it is destroyed.
+    CHECK(counted.references == 0);
+}
+
+TEST_CASE("a background's painter draws again when its revision or its size changes") {
+    // The painters outlive the tree, which releases their contexts as it is destroyed.
+    CountedPainter counted;
+    Fixture f;
+    prLayoutTreeSetTextures(f.tree, harnessMemoryTextures());
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBackgroundLayer layer = painterLayer(counted.painter(true, true));
+    PrLayoutNode node = backgroundBox(f, root, 10, 10, &layer, 1);
+    f.layout(px(20, 10));
+    Array<uint64_t> ids = paintedSources(f.tree);
+    REQUIRE(ids.count() == 1);
+
+    // A new revision draws again, even if every box is recorded again for another reason as well.
+    counted.revision = 1;
+    CHECK(prLayoutTreeRepaintPainters(f.tree));
+    prLayoutTreeRepaint(f.tree);
+    Array<uint64_t> revised = paintedSources(f.tree);
+    REQUIRE(revised.count() == 1);
+    CHECK(revised[0] != ids[0]);
+    CHECK(counted.calls == 2);
+    Array<uint8_t> pixels = render(f.tree, 20, 10);
+    CHECK(pixel(pixels, 20, 5, 5) == "0 0 255 255");
+    prLayoutTreeRepaint(f.tree);
+    CHECK(paintedSources(f.tree) == revised);
+
+    // Another size draws again.
+    PrLayoutBoxStyle box = block();
+    box.width = prLayoutLengthPx(20);
+    box.height = prLayoutLengthPx(10);
+    PrLayoutDecorationStyle decoration = prLayoutDecorationStyleDefault();
+    decoration.backgroundLayers = prLayoutBackgroundIntern(f.tree, &layer, 1);
+    prLayoutNodeSetStyle(f.tree, node, f.style(box, &decoration));
+    f.layout(px(20, 10));
+    Array<uint64_t> wider = paintedSources(f.tree);
+    REQUIRE(wider.count() == 1);
+    CHECK(wider[0] != revised[0]);
+    CHECK(counted.calls == 3);
+    CHECK(verified(f.tree));
+}
+
+TEST_CASE("a background's painter draws again from another texture cache, or once its cache moves to another device") {
+    // The painters outlive the tree, which releases their contexts as it is destroyed.
+    CountedPainter counted;
+    Fixture f;
+    PrTextureCache* cache = harnessTextureCacheCreate(harnessMemoryDevice());
+    prLayoutTreeSetTextures(f.tree, cache);
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBackgroundLayer layer = painterLayer(counted.painter(true, false));
+    backgroundBox(f, root, 10, 10, &layer, 1);
+    f.layout(px(10, 10));
+    Array<uint64_t> ids = paintedSources(f.tree);
+    REQUIRE(ids.count() == 1);
+    CHECK(counted.calls == 1);
+
+    prTextureCacheSetDevice(cache, nullptr);
+    prTextureCacheSetDevice(cache, harnessMemoryDevice());
+    Array<uint64_t> moved = paintedSources(f.tree);
+    REQUIRE(moved.count() == 1);
+    CHECK(moved[0] != ids[0]);
+    CHECK(counted.calls == 2);
+
+    PrTextureCache* other = harnessTextureCacheCreate(harnessMemoryDevice());
+    prLayoutTreeSetTextures(f.tree, other);
+    Array<uint64_t> again = paintedSources(f.tree);
+    REQUIRE(again.count() == 1);
+    CHECK(again[0] != moved[0]);
+    CHECK(counted.calls == 3);
+    prLayoutTreeSetTextures(f.tree, nullptr);
+    prTextureCacheDestroy(other);
+    prTextureCacheDestroy(cache);
+}
+
+TEST_CASE("a background's painter whose drawing awaits a texture, or that does not share its context, is not kept") {
+    // The painters outlive the tree, which releases their contexts as it is destroyed.
+    CountedPainter awaiting;
+    CountedPainter unshared;
+    Fixture f;
+    PrTextureCache* cache = harnessTextureCacheCreate(harnessMemoryDevice());
+    prLayoutTreeSetTextures(f.tree, cache);
+    LaterImage later;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    awaiting.cache = cache;
+    awaiting.image = later.source({4, 4});
+    PrLayoutBackgroundLayer shared = painterLayer(awaiting.painter(true, false));
+    PrLayoutBackgroundLayer plain = painterLayer(unshared.painter(false, false));
+    backgroundBox(f, root, 10, 10, &shared, 1);
+    backgroundBox(f, root, 10, 10, &plain, 1);
+    f.layout(px(10, 20));
+    paintedSources(f.tree);
+    CHECK(awaiting.calls == 1);
+    CHECK(unshared.calls == 1);
+    prLayoutTreeRepaint(f.tree);
+    paintedSources(f.tree);
+    CHECK(awaiting.calls == 2);
+    CHECK(unshared.calls == 2);
+
+    // Once the texture has arrived, the whole drawing is kept.
+    later.arrive();
+    paintedSources(f.tree);
+    CHECK(awaiting.calls == 3);
+    prLayoutTreeRepaint(f.tree);
+    paintedSources(f.tree);
+    CHECK(awaiting.calls == 3);
+    CHECK(unshared.calls == 4);
+    prLayoutTreeSetTextures(f.tree, nullptr);
+    prTextureSourceRelease(awaiting.image);
+    prTextureCacheDestroy(cache);
+}
+
+TEST_CASE("a kept drawing of a painter that no paint draws is dropped after a number of paints") {
+    // The painters outlive the tree, which releases their contexts as it is destroyed.
+    CountedPainter counted;
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBackgroundLayer layer = painterLayer(counted.painter(true, false));
+    PrLayoutNode node = backgroundBox(f, root, 10, 10, &layer, 1);
+    f.layout(px(10, 10));
+    paintedSources(f.tree);
+    prLayoutTreeErase(f.tree, node);
+    f.layout(px(10, 10));
+    paintedSources(f.tree);
+    // Only the kept drawing still holds the painter.
+    CHECK(counted.references == 1);
+    for (uint32_t i = 0; i < kLayoutPainterMaxIdlePaints; ++i) {
+        prLayoutTreeRepaint(f.tree);
+        paintedSources(f.tree);
+    }
+    CHECK(counted.references == 0);
+}
+
 TEST_CASE("text decoration lines cross the text of a box and its inline content, but not an atomic inline's") {
     Fixture f;
     PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
@@ -3561,6 +3802,8 @@ TEST_CASE("a compositor scrolls what a user scrolls, and hands the offsets back"
     CHECK_FALSE(prLayoutCompositorWantsFrame(compositor));
     CHECK(pixel(host.pixels, 20, 5, 5) == "0 0 0 0");
     CHECK(prLayoutCompositorStats(compositor).scrolled == 2);
+    // The scroll that moved nothing is not a change of the offsets.
+    CHECK(prLayoutCompositorStats(compositor).scrolls == 1);
     // A commit of offsets read before the client applied the compositor's offsets undoes none of them.
     commit(0);
     prLayoutCompositorFrame(compositor);
@@ -3594,6 +3837,7 @@ TEST_CASE("a compositor scrolls what a user scrolls, and hands the offsets back"
     prLayoutCompositorFrame(compositor);
     CHECK(pixel(host.pixels, 20, 5, 0) == "255 0 0 255");
     CHECK(prLayoutCompositorStats(compositor).commits == commits);
+    CHECK(prLayoutCompositorStats(compositor).scrolls == 2);
     prLayoutCompositorDestroy(compositor);
 }
 
