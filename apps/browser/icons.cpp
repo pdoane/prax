@@ -68,7 +68,7 @@ void releaseIcon(void* PR_NULLABLE, const void* image) {
 }
 
 void wakeWindow(void* PR_NULLABLE context) {
-    browserWantFrame(*static_cast<Browser*>(context));
+    browserWantFrame(*static_cast<Browser*>(context), frameCauseBit(FrameCause_Image));
 }
 
 } // namespace

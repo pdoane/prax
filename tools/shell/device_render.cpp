@@ -4,6 +4,7 @@
 #include "pr/draw_select.h"
 #include "pr/gpu.h"
 #include "pr/gpu_select.h"
+#include "pr/time.h"
 
 #include "tools/harness/harness_gpu.h"
 
@@ -17,6 +18,8 @@ struct DeviceRender {
     PrTextureCache* textures;
     PrDrawRenderer* renderer;
     PrDrawFrame* frame;
+    double gpuSeconds;          // the device's time on the command buffer of the last render
+    double prepareSeconds;      // the CPU's time preparing the last render's frame
 };
 
 DeviceRender* PR_NULLABLE deviceRenderCreate(PrDrawRendererBackend backend) {
@@ -28,7 +31,7 @@ DeviceRender* PR_NULLABLE deviceRenderCreate(PrDrawRendererBackend backend) {
         return nullptr;
     }
     PrTextureCacheDesc textures = prTextureCacheDescDefault(device);
-    return new DeviceRender{device, prTextureCacheCreate(&textures), renderer, prDrawFrameCreate(renderer)};
+    return new DeviceRender{device, prTextureCacheCreate(&textures), renderer, prDrawFrameCreate(renderer), 0, 0};
 }
 
 void deviceRenderDestroy(DeviceRender* PR_NULLABLE render) {
@@ -61,7 +64,9 @@ bool deviceRenderPixels(DeviceRender* render, const PrDrawList* list, PrUVec2 ex
         return false;
     }
     PrDrawTarget target{.extent = extent, .format = PrPixelFormat_Rgba8, .commands = commands};
+    PrTimePerf start = prTimePerfNow();
     bool ok = prDrawFramePrepare(render->frame, list, &target) == PrStatus_Ok;
+    render->prepareSeconds = prTimePerfSeconds(start, prTimePerfNow());
     PrGpuSubresources all{};
     prGpuCommandsTextureBarrier(commands, texture, all, PrGpuAccessFlag_ShaderRead, PrGpuAccessFlag_ColorAttachment);
     PrGpuPassDesc pass = prGpuPassDescColor(texture, PrGpuLoad_Clear, PrColor{0, 0, 0, 0});
@@ -70,11 +75,23 @@ bool deviceRenderPixels(DeviceRender* render, const PrDrawList* list, PrUVec2 ex
         prDrawFrameRender(render->frame, encoder, PrIVec2{0, 0});
     prGpuPassEnd(encoder);
     prGpuCommandsTextureBarrier(commands, texture, all, PrGpuAccessFlag_ColorAttachment, PrGpuAccessFlag_ShaderRead);
-    gpuSubmitAndWait(commands);
+    render->gpuSeconds = gpuSubmitAndWait(commands);
     PrPixels texels{rgba, size_t(extent.x) * 4, extent};
     gpuTextureRead(render->device, texture, PrGpuAccessFlag_ShaderRead, PrIVec2{0, 0}, texels);
     prGpuTextureRelease(render->device, texture);
     return ok;
+}
+
+PrDrawStats deviceRenderStats(const DeviceRender* render) {
+    return prDrawFrameStats(render->frame);
+}
+
+double deviceRenderGpuSeconds(const DeviceRender* render) {
+    return render->gpuSeconds;
+}
+
+double deviceRenderPrepareSeconds(const DeviceRender* render) {
+    return render->prepareSeconds;
 }
 
 } // namespace shell

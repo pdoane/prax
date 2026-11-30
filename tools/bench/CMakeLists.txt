@@ -182,7 +182,8 @@ endif()
 if ((APPLE OR WIN32) AND PR_EXAMPLES)
     add_executable(draw_bench draw_bench.cpp)
     target_link_libraries(draw_bench PRIVATE prax::compress_select prax::image_select prax::gpu_select
-                                             draw_features_drawings draw_renderers harness prax::app
+                                             draw_features_drawings draw_gallery_scenes draw_renderers harness
+                                             prax::app
 
                                              prax::draw prax::gpu pr_warnings)
 endif()

@@ -538,20 +538,23 @@ void blurredBackground(PrDrawList* list, float, float, double) {
     prDrawFilterRelease(group.filter);
 }
 
-// Draws icons, each under a drop shadow filter in a group without bounds, as CSS's drop-shadow() over a toolbar's icons
-// records them: the group's layer and the filter's steps need cover only the icon and its shadow.
-void shadowedIcons(PrDrawList* list, float, float, double) {
+// Draws icons of `size` with `gap` between them over `area`, each a rounded tile with a white glyph on it, under a drop
+// shadow filter in a group without bounds, as CSS's drop-shadow() over a toolbar's icons records them: the group's
+// layer and the filter's steps need cover only the icon and its shadow.
+void shadowedIconGrid(PrDrawList* list, PrRect area, float size, float gap) {
     prDrawListRect(list, PrRect{0, 0, 1100, 800}, {.color = PrColor{.95f, .95f, .96f, 1}});
     PrPath* paths[3] = {iconPath(0), iconPath(1), iconPath(2)};
     PrDrawFilterNode shadow = filterNode(PrDrawFilterKind_DropShadow);
     shadow.shadow = PrDrawFilterShadow{.offset = {2, 3}, .sigma = {4, 4}, .color = PR_COLOR16(0, 0, 0, .5f)};
     const PrDrawFilter* filter = filterOfNode(shadow);
-    cells(PrRect{40, 40, 1060, 200}, PrVec2{48, 48}, 24, [&](PrRect r, uint32_t i, uint32_t, uint32_t) {
+    // The glyphs are 16 units on a side, inset by a twelfth of the tile.
+    float scale = size / 24;
+    cells(area, PrVec2{size, size}, gap, [&](PrRect r, uint32_t i, uint32_t, uint32_t) {
         PrDrawGroup group = prDrawGroupDefault();
         group.filter = filter;
         prDrawListPushGroup(list, &group);
-        prDrawListCornerRect(list, prCornerRectRound(r, 10), {.color = paletteColor(i)});
-        prDrawListPushTransformAffine2(list, PrAffine2{2, 0, 0, 2, r.left + 4, r.top + 4});
+        prDrawListCornerRect(list, prCornerRectRound(r, size / 4.8f), {.color = paletteColor(i)});
+        prDrawListPushTransformAffine2(list, PrAffine2{scale, 0, 0, scale, r.left + size / 12, r.top + size / 12});
         prDrawListPath(list, paths[i % 3], PrPathFillRule_NonZero, {.color = kWhite});
         prDrawListPopTransform(list);
         prDrawListPopGroup(list);
@@ -559,6 +562,16 @@ void shadowedIcons(PrDrawList* list, float, float, double) {
     prDrawFilterRelease(filter);
     for (PrPath* path : paths)
         prPathDestroy(path);
+}
+
+// Draws a toolbar's rows of icons.
+void shadowedIcons(PrDrawList* list, float, float, double) {
+    shadowedIconGrid(list, PrRect{40, 40, 1060, 200}, 48, 24);
+}
+
+// Draws an application's grid of about 200 small icons.
+void manyShadowedIcons(PrDrawList* list, float, float, double) {
+    shadowedIconGrid(list, PrRect{40, 40, 1060, 640}, 40, 16);
 }
 
 // Draws translucent panels that blur what lies beneath them: a header, a sidebar and a dialog over a page, as frosted
@@ -702,6 +715,10 @@ const Array<Drawing>& workloadDrawings() {
         {"Gradients", "Buttons filled with linear and radial gradients.", gradients},
         {"Blurred background", "Wide blurs of shapes behind a page, and a card's wide drop shadow.", blurredBackground},
         {"Shadowed icons", "Icons, each under a drop shadow filter in a group without bounds.", shadowedIcons},
+        {
+            "Many shadowed icons", "About 200 small icons, each under a drop shadow filter in a group without bounds.",
+            manyShadowedIcons,
+        },
         {"Frosted panels", "A header, a sidebar and a dialog that blur what lies beneath them.", frostedPanels},
         {"Progressive header", "A header whose backdrop blurs more toward its top.", progressiveHeader},
         {"Interface", "A settings window, drawn as a tree of views paints it.", interface},

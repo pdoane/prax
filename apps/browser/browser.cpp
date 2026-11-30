@@ -2,7 +2,8 @@
 //
 // A frame builds the chrome, posts the frame to the active tab's view at the extent of the page's box, and presents the
 // tab's compositor. The compositor's present renders the page's list into the page's box and the chrome's list over the
-// whole window, in one pass.
+// whole window, in one pass. A frame that would show what the window shows renders nothing, and the window keeps its
+// pixels.
 
 #include "apps/browser/browser.h"
 
@@ -32,18 +33,32 @@ namespace {
 // The color that the page's box shows before its page has a frame to present.
 constexpr PrColor kBlankCanvas{1, 1, 1, 1};
 
+// How early a frame may run before the time that an output asked for it at, in seconds, and still be the frame that it
+// asked for. The window runs that frame at the display's refresh at or after the time.
+constexpr double kDueSlack = 0.002;
+
 void build(void* context, PrUi*, const PrUiRound*) {
     chromeBuild(*static_cast<Browser*>(context));
 }
 
 // Plays the chrome's scene into its list in target pixels at `ratio`, each scroll container at the tree's offset for
-// it. The chrome leaves the page's box empty.
-void playChrome(Browser& b, float ratio) {
+// it. The chrome leaves the page's box empty. Returns true if the list is the one that the last frame played: the tree
+// gave the same scene, which it does while nothing that a scene reads changed, at the same offsets and ratio.
+bool playChrome(Browser& b, float ratio) {
     const PrLayoutScene* scene = prLayoutTreeScene(b.tree);
+    Array<PrLayoutSceneScroll> scrolls(prLayoutSceneScrolls(b.tree, scene, nullptr, 0));
+    prLayoutSceneScrolls(b.tree, scene, scrolls.data(), scrolls.count());
+    bool same = b.framed && scene == b.scene && ratio == b.framedState.display.pixelRatio &&
+        scrolls.count() == b.scrolls.count();
+    for (uint32_t i = 0; i < scrolls.count() && same; ++i) {
+        const PrLayoutSceneScroll& now = scrolls[i];
+        const PrLayoutSceneScroll& was = b.scrolls[i];
+        same = now.node == was.node && now.offset.x == was.offset.x && now.offset.y == was.offset.y;
+    }
+    // The scene that the browser held is released after the comparison, so that a new scene cannot take its address.
     prLayoutSceneRelease(b.scene);
     b.scene = scene;
-    b.scrolls.resize(prLayoutSceneScrolls(b.tree, scene, nullptr, 0));
-    prLayoutSceneScrolls(b.tree, scene, b.scrolls.data(), b.scrolls.count());
+    b.scrolls = move(scrolls);
     PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
     options.scrolls = b.scrolls.data();
     options.scrollCount = b.scrolls.count();
@@ -52,29 +67,62 @@ void playChrome(Browser& b, float ratio) {
     prDrawListPushTransformAffine2(b.chromeList, prAffine2Scale(PrVec2{ratio, ratio}));
     prLayoutScenePlay(scene, b.chromeList, &options);
     prDrawListPopTransform(b.chromeList);
+    return same;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Presenting
 
-// Prints the frames' statistics if a second has passed since they were last printed, and starts counting again.
-void printStats(Browser& b, PrTimePerf now) {
-    if (b.statsSince.ticks == 0)
+// Makes the frames' statistics into the figures that the panel and --stats show, once a second of frame time has passed
+// since the last figures, prints them under --stats, and starts counting again. `now` is the frame's time, and the
+// frame itself counts toward the next figures. The frame that the panel's refresh asks for a second after the last
+// figures may run up to kDueSlack early, and makes the figures.
+void figureStats(Browser& b, double now) {
+    if (b.statsSince == 0)
         b.statsSince = now;
-    double elapsed = prTimePerfMilliseconds(b.statsSince, now);
-    if (elapsed < 1000)
+    double elapsed = now - b.statsSince;
+    if (elapsed + kDueSlack < 1)
         return;
-    uint32_t frames = b.statsFrames;
+    double frames = b.statsRendered != 0 ? double(b.statsRendered) : 1;
     double gpu = double(b.statsGpu.exchange(0)) / 1000;
-    const PrDrawStats& last = b.statsLast;
-    printError("browser: {:.1f} fps, per frame {:.2f} ms on the window's thread ({:.2f} ms waiting for a drawable), "
-        "{:.2f} ms on the GPU; last frame {} passes, {} layers, {} draws, {} primitives, {} path fills, {} KB "
-        "uploaded\n", frames * 1000 / elapsed, b.statsCpu / frames, b.statsWait / frames, gpu / frames, last.passes,
-        last.layers, last.draws, last.primitives, last.pathFills, last.uploadBytes >> 10);
+    FrameFigures& shown = b.statsShown;
+    shown = FrameFigures{
+        .handled = b.framesHandled,
+        .rendered = b.framesRendered,
+        .averages = {
+            .framesPerSecond = double(b.statsRendered) / elapsed,
+            .cpu = b.statsCpu / frames,
+            .wait = b.statsWait / frames,
+            .gpu = gpu / frames,
+        },
+        .skipped = b.statsSkipped,
+        .draw = b.statsLast,
+        .pixels = b.statsPixels,
+    };
+    for (uint32_t c = 0; c < FrameCause_Count; ++c) {
+        shown.causes[c] = b.statsCauses[c];
+        b.statsCauses[c] = 0;
+    }
+    if (b.stats)
+        printError("browser: {}\n", statsLine(statsParts(shown)));
     b.statsSince = now;
     b.statsFrames = 0;
+    b.statsRendered = 0;
+    b.statsSkipped = 0;
+    b.statsOwn = 0;
     b.statsCpu = 0;
     b.statsWait = 0;
+}
+
+// Counts the frame under the causes that asked for it, and as skipped if it rendered nothing because it would show what
+// the window shows.
+void countFrame(Browser& b) {
+    ++b.framesHandled;
+    ++b.statsFrames;
+    for (uint32_t c = 0; c < FrameCause_Count; ++c)
+        b.statsCauses[c] += (b.frameCauses & frameCauseBit(FrameCause(c))) != 0 ? 1 : 0;
+    b.statsSkipped += b.frameSkipped ? 1 : 0;
+    b.statsOwn += b.frameCauses == frameCauseBit(FrameCause_Statistics) ? 1 : 0;
 }
 
 // Renders a frame and presents it: the page's list, if there is one, in the page's rectangle, and the chrome's list
@@ -134,20 +182,22 @@ void render(Browser& b, PrDrawList* PR_NULLABLE page, PrColor canvas) {
     }
     prGpuCommandsTextureBarrier(commands, frame.color, all, PrGpuAccessFlag_ColorAttachment, PrGpuAccessFlag_Present);
     prGpuSwapChainPresent(b.swapChain, commands);
-    if (b.stats) {
+    bool collects = browserCollectsStats(b);
+    if (collects) {
         prGpuCommandsOnDone(commands, [](void* PR_NULLABLE context, PrGpuOutcome, double seconds) {
             static_cast<Browser*>(context)->statsGpu.fetchAdd(uint64_t(seconds * 1e6));
         }, &b);
     }
     prGpuCommandsSubmit(commands);
-    if (b.stats) {
-        PrTimePerf now = prTimePerfNow();
-        ++b.statsFrames;
-        b.statsCpu += prTimePerfMilliseconds(began, now);
-        b.statsWait += prTimePerfMilliseconds(began, acquired);
-        b.statsLast = prDrawFrameStats(page != nullptr ? b.pageFrame : b.chromeFrame);
-        printStats(b, now);
-    }
+    PrTimePerf now = prTimePerfNow();
+    b.frameRendered = true;
+    ++b.framesRendered;
+    ++b.statsRendered;
+    b.statsCpu += prTimePerfMilliseconds(began, now);
+    b.statsWait += prTimePerfMilliseconds(began, acquired);
+    b.statsLast = prDrawFrameStats(page != nullptr ? b.pageFrame : b.chromeFrame);
+    PrUVec2 drawn = page != nullptr ? b.pageExtent : b.extent;
+    b.statsPixels = uint64_t(drawn.x) * drawn.y;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -210,9 +260,7 @@ bool openDevice(Browser& b) {
     PrTextureCacheDesc textures = prTextureCacheDescDefault(b.device);
     textures.tasks = b.pool;
     textures.arrived = [](void* PR_NULLABLE context) {
-        Browser& arrived = *static_cast<Browser*>(context);
-        arrived.frameWanted.store(true);
-        prAppWake(arrived.app);
+        browserWantFrame(*static_cast<Browser*>(context), frameCauseBit(FrameCause_Image));
     };
     textures.arrivedContext = &b;
     b.textures = prTextureCacheCreate(&textures);
@@ -239,10 +287,54 @@ bool open(void* context, PrAppWindow* window, const PrAppFrame* first) {
     return true;
 }
 
+// Returns the causes that asked for the frame `f`, whose active tab is `tab`, and takes the requests recorded since the
+// last frame. The window does not say why it runs a frame, so the causes are what the browser asked for: its requests
+// on the window's thread and from other threads, the last frame's outputs, and the changes that the active tab's
+// compositor counted. A frame that none of them asked for is Other.
+FrameCauses frameCausesOf(Browser& b, const PrAppFrame& f, const Tab* PR_NULLABLE tab) {
+    FrameCauses causes = b.asked | b.wanted.exchange(0);
+    b.asked = 0;
+    auto due = [&](double at) { return at != 0 && f.time + kDueSlack >= at; };
+    if (b.chromeWanted || due(b.chromeDue))
+        causes |= frameCauseBit(FrameCause_Chrome);
+    if (b.pageWanted || due(b.pageDue))
+        causes |= frameCauseBit(FrameCause_Animation);
+    if (due(b.imageDue))
+        causes |= frameCauseBit(FrameCause_Image);
+    if (due(b.statsDue))
+        causes |= frameCauseBit(FrameCause_Statistics);
+    const FrameState& framed = b.framedState;
+    if (!b.framed || f.extent.x != framed.extent.x || f.extent.y != framed.extent.y || !(f.display == framed.display) ||
+            !(f.preferences == framed.preferences))
+        causes |= frameCauseBit(FrameCause_Window);
+    // The compositor wants a frame for a commit, a scroll or an animation, which its counts tell apart. Its counts are
+    // compared only with those of the same compositor: a frame that shows another tab has its own causes.
+    causes &= ~kFrameCompositorAsked;
+    const PrLayoutCompositor* compositor = tab != nullptr ? tab->compositor : nullptr;
+    if (compositor != nullptr) {
+        PrLayoutCompositorStats counts = prLayoutCompositorStats(compositor);
+        uint32_t changes = counts.commits + counts.removals;
+        if (compositor == framed.compositor) {
+            bool changed = changes != b.framedChanges;
+            bool scrolled = counts.scrolls != b.framedScrolls;
+            causes |= changed ? frameCauseBit(FrameCause_Commit) : 0;
+            causes |= scrolled ? frameCauseBit(FrameCause_Scroll) : 0;
+            // After a frame, the compositor wants another only while an animation runs, or for a change since.
+            if (b.compositorWanted && !changed && !scrolled)
+                causes |= frameCauseBit(FrameCause_Animation);
+        }
+        b.framedChanges = changes;
+        b.framedScrolls = counts.scrolls;
+    }
+    return causes != 0 ? causes : frameCauseBit(FrameCause_Other);
+}
+
 // Each frame builds the chrome, posts the frame to the active tab's view at the extent of the page's box, and presents
 // the tab's compositor, which renders the page with the chrome over it. A tab with no frame to present yet renders the
-// chrome over a blank page.
-PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
+// chrome over a blank page. A frame that would show what the window shows (frameShowsSame) renders nothing, and does
+// not run the compositor either, whose frame presents. A commit that arrives meanwhile therefore stays unshown, and the
+// compositor asks for a frame that shows it.
+PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     Browser& b = *static_cast<Browser*>(context);
     if (!openDevice(b))
         return PrAppOutput{};
@@ -258,6 +350,9 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
         PrKitTheme theme = prKitThemeStudio(variant, b.fonts);
         prKitSetTheme(b.kit, &theme);
     }
+    // The figures change before the chrome is built, so that the statistics panel shows them in this frame.
+    b.frameCauses = frameCausesOf(b, *f, browserActiveTab(b));
+    figureStats(b, f->time);
     PrUiFrameDesc desc{
         .time = f->time,
         .delta = f->delta,
@@ -268,7 +363,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     };
     prUiFrame(b.ui, &desc, build, &b);
     float ratio = f->display.pixelRatio;
-    playChrome(b, ratio);
+    bool chromeSame = playChrome(b, ratio);
     b.extent = PrUVec2{uint32_t(prF32Round(f->extent.x * ratio)), uint32_t(prF32Round(f->extent.y * ratio))};
     b.shownOn = f->display;
 
@@ -286,8 +381,33 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
 
     Tab* tab = browserActiveTab(b);
     PrHtmlView* view = tab != nullptr ? tab->view.load() : nullptr;
+    bool shows = view != nullptr && b.pageExtent.x != 0 && b.pageExtent.y != 0;
+    // The page draws what it drew in the last frame if its compositor would show nothing that the last frame did not
+    // (prLayoutCompositorWantsFrame). Images that play change on their own, so a frame that an image asked for has
+    // changed.
+    FrameState state{
+        .extent = f->extent,
+        .display = f->display,
+        .preferences = f->preferences,
+        .occluded = prAppWindowIsOccluded(window),
+        .textureGeneration = prTextureCacheGeneration(b.textures),
+        .compositor = tab != nullptr ? tab->compositor : nullptr,
+        .showsPage = shows,
+        .pageOrigin = b.pageOrigin,
+        .pageExtent = b.pageExtent,
+        .zoom = tab != nullptr ? tab->zoom : 1,
+    };
+    FrameChangeFlags changes = 0;
+    if (!chromeSame)
+        changes |= FrameChangeFlag_Chrome;
+    if (shows && prLayoutCompositorWantsFrame(tab->compositor))
+        changes |= FrameChangeFlag_Page;
+    if ((b.frameCauses & frameCauseBit(FrameCause_Image)) != 0)
+        changes |= FrameChangeFlag_Image;
+    b.frameSkipped = frameShowsSame(b.framedShows ? &b.framedState : nullptr, state, changes);
     b.presented = false;
-    if (view != nullptr && b.pageExtent.x != 0 && b.pageExtent.y != 0) {
+    b.frameRendered = false;
+    if (shows) {
         // The page sees the window at its zoom: a smaller viewport of larger CSS pixels.
         PrAppFrame shown = *f;
         shown.extent = PrVec2{(page.right - page.left) / tab->zoom, (page.bottom - page.top) / tab->zoom};
@@ -296,25 +416,54 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
             printError("[{:.3f}] window asks for viewport {:.0f}x{:.0f}\n", prTimeMonotonicMilliseconds() / 1000,
                 shown.extent.x, shown.extent.y);
         b.pageWindow = shown;
+        // The page runs its frame whether or not the window renders, since its scripts' callbacks run in it.
         prHtmlViewPostFrame(view, &shown);
-        prLayoutCompositorFrame(tab->compositor);
+        if (!b.frameSkipped)
+            prLayoutCompositorFrame(tab->compositor);
     }
-    if (!b.presented)
+    if (!b.frameSkipped && !b.presented)
         render(b, nullptr, kBlankCanvas);
+    countFrame(b);
     // The pointer shows the document's cursor wherever the page takes the pointer, and the chrome's elsewhere. The page
     // sees the window at its zoom.
     PrAppOutput output = prUiOutput(b.ui);
+    b.chromeWanted = output.wantsFrame;
+    b.chromeDue = output.frameTime;
     // An image that plays shows its next picture at a known time. The window draws a frame then.
     double next = prTextureCacheNextFrame(b.textures);
+    b.imageDue = next;
     if (next != 0 && (output.frameTime == 0 || next < output.frameTime))
         output.frameTime = next;
+    b.pageWanted = false;
+    b.pageDue = 0;
     if (view != nullptr) {
         bool pagePointer = b.pageButtons != 0 || overPage(b, b.pointer);
         PrVec2 origin{b.chrome.page.left, b.chrome.page.top};
-        output = prAppOutputMerge(output, prAppOutputPlaced(tab->info.output, origin, tab->zoom), pagePointer);
+        PrAppOutput placed = prAppOutputPlaced(tab->info.output, origin, tab->zoom);
+        b.pageWanted = placed.wantsFrame;
+        b.pageDue = placed.frameTime;
+        output = prAppOutputMerge(output, placed, pagePointer);
     }
-    if (tab != nullptr && prLayoutCompositorWantsFrame(tab->compositor))
+    b.compositorWanted = tab != nullptr && prLayoutCompositorWantsFrame(tab->compositor);
+    if (b.compositorWanted)
         output.wantsFrame = true;
+    // The statistics panel shows new figures once a second while frames run, whether they render or skip. The count of
+    // frames handled changes with every frame, so new figures always change the chrome, and the refresh renders. Frames
+    // that only its refresh asked for do not ask for another, so that a page at rest renders nothing for the panel's
+    // sake.
+    b.statsDue = 0;
+    if (b.chrome.statistics && b.statsFrames > b.statsOwn) {
+        b.statsDue = b.statsSince + 1;
+        if (output.frameTime == 0 || b.statsDue < output.frameTime)
+            output.frameTime = b.statsDue;
+    }
+    // The state of a skipped frame matches the state whose rendering the window shows. The window may have lost that
+    // rendering if it was occluded at any frame since.
+    if (b.frameSkipped)
+        state.occluded = state.occluded || b.framedState.occluded;
+    b.framed = true;
+    b.framedShows = b.frameSkipped || b.frameRendered;
+    b.framedState = state;
     return output;
 }
 
@@ -335,6 +484,7 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
             return;
         case PrAppEventKind_KeyDown:
             if (view != nullptr && pageHasKeys(b) && commandsRunChord(b, *e)) {
+                b.asked |= frameCauseBit(FrameCause_Input);
                 prAppWindowRequestFrame(window);
                 return;
             }
@@ -372,8 +522,10 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
             if (view != nullptr && overPage(b, e->scroll.position)) {
                 PrAppEvent moved = toPage(b, *tab, *e);
                 prHtmlViewPostEvent(view, &moved);
-                if (prLayoutCompositorWantsFrame(tab->compositor))
+                if (prLayoutCompositorWantsFrame(tab->compositor)) {
+                    b.asked |= frameCauseBit(FrameCause_Input);
                     prAppWindowRequestFrame(window);
+                }
                 return;
             }
             break;
@@ -385,6 +537,7 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
         prHtmlViewPostEvent(view, &moved);
     }
     prUiPushEvent(b.ui, kPrUiViewportMain, e);
+    b.asked |= frameCauseBit(FrameCause_Input);
     prAppWindowRequestFrame(window);
 }
 
@@ -403,11 +556,17 @@ bool start(void* context, PrApp* app) {
     return true;
 }
 
-// A wake from a tab's thread or from the texture cache asks for a frame, if one asked for it since the last.
+// A wake from a tab's thread or from the texture cache asks for a frame, if one asked for it since the last, and
+// records what asked.
 void appEvent(void* context, PrApp*, const PrAppEvent* e) {
     Browser& b = *static_cast<Browser*>(context);
-    if (e->kind == PrAppEventKind_Wake && b.window != nullptr && b.frameWanted.exchange(false))
-        prAppWindowRequestFrame(b.window);
+    if (e->kind != PrAppEventKind_Wake || b.window == nullptr)
+        return;
+    FrameCauses causes = b.wanted.exchange(0);
+    if (causes == 0)
+        return;
+    b.asked |= causes;
+    prAppWindowRequestFrame(b.window);
 }
 
 void shutdown(void* context, PrApp*) {
@@ -427,9 +586,16 @@ void shutdown(void* context, PrApp*) {
 
 } // namespace
 
-void browserWantFrame(Browser& b) {
-    if (b.app != nullptr && !b.frameWanted.exchange(true))
+void browserWantFrame(Browser& b, FrameCauses causes) {
+    uint32_t was = b.wanted.load();
+    while (!b.wanted.cas(was, was | causes)) {
+    }
+    if (b.app != nullptr && was == 0)
         prAppWake(b.app);
+}
+
+bool browserCollectsStats(const Browser& b) {
+    return b.stats || b.chrome.statistics;
 }
 
 Tab* PR_NULLABLE browserActiveTab(const Browser& b) {

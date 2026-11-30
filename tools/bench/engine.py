@@ -243,6 +243,8 @@ def draw_options(parser):
                         help="target pixels per unit of the drawings; 2 by default")
     parser.add_argument("--images", default=None, metavar="DIR",
                         help="a directory to write what each row rendered into, as a PNG named for the row")
+    parser.add_argument("--slots", action="store_true",
+                        help="render on the fragment renderer's slots tier, as a device without bindless tables does")
     parser.add_argument("drawings", nargs="*", help="drawings by number or by a word of the name; all by default")
 
 
@@ -261,6 +263,8 @@ def draw(args):
     if args.images is not None:
         os.makedirs(args.images, exist_ok=True)
         command += ["--images", os.path.abspath(args.images)]
+    if args.slots:
+        command += ["--slots"]
     rows = common.run_json(command + args.drawings, "draw_bench")
     drawings = os.path.join(common.ROOT, "examples", "draw_features")
     return {"prax": rows}, sorted(glob.glob(os.path.join(drawings, "*.cpp")) + glob.glob(os.path.join(drawings, "*.h")))

@@ -26,6 +26,7 @@ constexpr const char* kCommandToggleFavorite = "favorites.toggle";
 constexpr const char* kCommandShowHistory = "history.show";
 constexpr const char* kCommandDeleteBrowsingData = "history.deleteBrowsingData";
 constexpr const char* kCommandZoomReset = "view.zoomReset";
+constexpr const char* kCommandToggleStatistics = "view.toggleStatistics";
 
 // Creates the browser's registry of commands and its keymap, or frees them.
 void commandsCreate(Browser& b);

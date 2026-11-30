@@ -7,11 +7,13 @@
 // tab on the start page. The network is lib/net's sockets, with the platform's TLS, under lib/http and lib/fetch, and
 // an HTTP cache on disk, where the platform keeps a user's caches or in the directory that --cache names, as pr_shell's
 // --cache does. Local storage, the favorites and the history are on disk too, where the platform keeps a user's data.
-// --stats prints, once a second, how many frames the window presented, the time that the window's thread and the GPU
-// spent on each, and the work that the renderer prepared for the last. Each navigation that the address bar or an
-// argument starts prints how long it took to settle: until its document is complete and the last scene shows all of it.
-// --trace prints each viewport that the window asks for and the page sees, each layout job as it starts and ends, and
-// how long the viewport's changes took to settle, with the jobs that they took and those laid out at a replaced size.
+// --stats prints a line of the frames' statistics once a second while the window renders: the frames rendered, the time
+// that the window's thread and the GPU spent on each, the causes that asked for them, and the work that the renderer
+// prepared for the last, with its layers by cause and its pipelines. The command Show Statistics shows the same figures
+// on a panel over the page. Each navigation that the address bar or an argument starts prints how long it took to
+// settle: until its document is complete and the last scene shows all of it. --trace prints each viewport that the
+// window asks for and the page sees, each layout job as it starts and ends, and how long the viewport's changes took to
+// settle, with the jobs that they took and those laid out at a replaced size.
 //
 // main() is the composition root. Each tab is a page (pr/html_page.h), the navigable that loads each document, with its
 // view (pr/html_view.h) and a compositor of its own. One script engine (pr/html_quickjs.h) runs the scripts of every
@@ -251,7 +253,9 @@ int main(int argc, char** argv) {
     PrGpuDeviceOptions device = prGpuDeviceOptionsDefault();
     device.pool = b.pool;
     // The window draws nothing until the device is ready, and asks for no frame. The end of the creation asks for one.
-    device.ready = [](void* PR_NULLABLE context, PrGpuDevice*) { browserWantFrame(*static_cast<Browser*>(context)); };
+    device.ready = [](void* PR_NULLABLE context, PrGpuDevice*) {
+        browserWantFrame(*static_cast<Browser*>(context), frameCauseBit(FrameCause_Window));
+    };
     device.readyContext = &b;
     b.device = prGpuDeviceCreate(PrGpuBackend_Default, &device);
     openShared(b);

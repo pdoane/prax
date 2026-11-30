@@ -15,12 +15,17 @@
 // drawings named by number or by a word of the name. --shaper names the shaper that shapes the text. --slots measures
 // on a device of the slots tier. --pack says how the texture caches pack images. By default, draw_bench measures every
 // feature drawing on the viewer's default renderer at a pixel ratio of 2, and shapes with HarfBuzz. The collections are
-// the drawings of draw_features: its features and its workloads (examples/draw_features).
+// the drawings of draw_features, its features, workloads and limits (examples/draw_features), and the vector artwork of
+// draw_gallery's scenes (examples/draw_gallery).
 //
 // A renderer on a device renders each drawing twice, each in a row of its own: to 8 bits, and to half floats (`kHdr`),
-// whose rows end in "hdr". A renderer in memory renders to 8 bits. A row on a device also has a draw measure. It
-// prepares the frame and draws it in kDrawPasses passes of one command buffer. Its GPU time is that of one pass, at the
-// clocks of a steady stream of frames.
+// whose rows end in "hdr". A renderer in memory renders to 8 bits. A row on a device also has a draw measure and a
+// frames measure. The draw measure prepares the frame and draws it in kDrawPasses passes of one command buffer. Its GPU
+// time is that of one pass into the target, at the clocks of a steady stream of frames, and leaves out the passes into
+// layers, which the frame's one preparation draws. The frames measure renders whole frames, each prepared and drawn in
+// a command buffer of its own, one after another without waiting. Its GPU time is that of one frame, passes into layers
+// included, at the clocks of a steady stream of frames. The render measure's GPU time is that of one frame on a device
+// that idles between frames.
 //
 // `--images DIR` also writes what each row rendered into DIR, as a PNG named for the row. A half-float render is
 // clamped to 8 bits.
@@ -39,6 +44,7 @@
 #include "examples/draw_features/features.h"
 #include "examples/draw_features/limits.h"
 #include "examples/draw_features/workloads.h"
+#include "examples/draw_gallery/scenes.h"
 #include "tools/harness/draw_renderers.h"
 #include "tools/harness/harness.h"
 #include "tools/harness/harness_gpu.h"
@@ -64,8 +70,42 @@ struct Collection {
     const Array<Drawing>& (*drawings)();
 };
 
+// The most scenes of the gallery that its collection holds.
+constexpr uint32_t kGalleryMaxScenes = 16;
+
+// Draws the gallery's scene `index` as a drawing draws, with the drawing's shaper and cache, and with the pointer away
+// from the scene, which then moves a pointer of its own.
+template <uint32_t index>
+void drawScene(PrDrawList* list, float width, float height, double time) {
+    scenes::scenesOpen(drawingShaper());
+    scenes::scenesSetTextures(drawingTextures());
+    uint32_t count = 0;
+    const scenes::Scene* all = scenes::allScenes(&count);
+    all[index].draw(list, width, height, time, scenes::SceneInput{});
+}
+
+// Returns the scenes of examples/draw_gallery as drawings, over their own backdrops.
+const Array<Drawing>& galleryDrawings() {
+    static const Array<Drawing> drawings = [] {
+        constexpr void (*draws[kGalleryMaxScenes])(PrDrawList*, float, float, double) = {
+            drawScene<0>, drawScene<1>, drawScene<2>, drawScene<3>, drawScene<4>, drawScene<5>, drawScene<6>,
+            drawScene<7>, drawScene<8>, drawScene<9>, drawScene<10>, drawScene<11>, drawScene<12>, drawScene<13>,
+            drawScene<14>, drawScene<15>,
+        };
+        uint32_t count = 0;
+        const scenes::Scene* all = scenes::allScenes(&count);
+        PR_ASSERT(count <= kGalleryMaxScenes && "the gallery's collection holds every scene");
+        Array<Drawing> out;
+        for (uint32_t i = 0; i < count && i < kGalleryMaxScenes; ++i)
+            out.push(Drawing{all[i].name, all[i].description, draws[i], kInk});
+        return out;
+    }();
+    return drawings;
+}
+
 constexpr Collection kCollections[] = {
     {"Features", allFeatures}, {"Workloads", workloadDrawings}, {"Limits", limitDrawings},
+    {"Gallery", galleryDrawings},
 };
 constexpr float kWidth = 1100;
 constexpr float kHeight = 800;
@@ -273,6 +313,58 @@ Times drawPasses(PrDrawFrame* frame, BenchTarget& target, PrColor color, const s
     return Times{submitted - started, gpu / kDrawPasses};
 }
 
+// The number of frames that a steady measure renders one after another.
+constexpr uint32_t kSteadyFrames = 32;
+
+// Prepares and renders `list` in `frame`, which an earlier render created, kSteadyFrames times, each frame in a command
+// buffer of its own that is submitted without waiting for the one before, and waits for the last. Returns the time
+// until the last submission and the device's mean time for one frame: its passes into layers and its pass into the
+// target, at the clocks of a steady stream of frames. A render measure's frame waits for the device before the next,
+// which then starts at the clocks of an idle device.
+Times steadyFrames(PrDrawFrame* frame, BenchTarget& target, PrColor color, const std::vector<uint8_t>& background,
+        const PrDrawList* list, PrStatus* status) {
+    double started = nowMillis();
+    double spent = 0;
+    PrGpuFence last = 0;
+    PrColor clear{
+        float(background[2]) / 255, float(background[1]) / 255, float(background[0]) / 255, float(background[3]) / 255,
+    };
+    for (uint32_t i = 0; i < kSteadyFrames; ++i) {
+        PrGpuCommands* commands = nullptr;
+        if (!prGpuCommandsBegin(target.device, nullptr, &commands)) {
+            *status = PrStatus_Lost;
+            return Times{};
+        }
+        PrDrawBeneath beneath{};
+        beneath.color = color;
+        PrDrawTarget prepared{
+            .extent = {target.width, target.height},
+            .format = target.output.format,
+            .commands = commands,
+            .beneath = &beneath,
+        };
+        *status = prDrawFramePrepare(frame, list, &prepared);
+        if (*status == PrStatus_Ok) {
+            PrGpuSubresources all{};
+            prGpuCommandsTextureBarrier(commands, target.texture, all, PrGpuAccessFlag_ShaderRead,
+                PrGpuAccessFlag_ColorAttachment);
+            PrGpuPassDesc desc = prGpuPassDescColor(target.texture, PrGpuLoad_Clear, clear);
+            PrGpuPass* pass = prGpuPassBegin(commands, &desc);
+            prDrawFrameRender(frame, pass, PrIVec2{0, 0});
+            prGpuPassEnd(pass);
+            prGpuCommandsTextureBarrier(commands, target.texture, all, PrGpuAccessFlag_ColorAttachment,
+                PrGpuAccessFlag_ShaderRead);
+        }
+        prGpuCommandsOnDone(commands, [](void* PR_NULLABLE context, PrGpuOutcome, double seconds) {
+            *static_cast<double*>(context) += seconds;
+        }, &spent);
+        last = prGpuCommandsSubmit(commands);
+    }
+    double submitted = nowMillis();
+    prGpuDeviceWait(target.device, last);
+    return Times{(submitted - started) / kSteadyFrames, spent * 1000 / kSteadyFrames};
+}
+
 // Writes what a render left in the target as a PNG at `path`: its texture if the render was `onDevice`, and else its
 // pixels in memory. The pixels are premultiplied, which a PNG reads as straight, so only an opaque render is exact.
 void writeImage(PrImageCodecSet* codec, const BenchTarget& target, bool onDevice, const std::string& path) {
@@ -456,6 +548,13 @@ int main(int argc, char** argv) {
                         }, &drawn);
                         drawCost.gpu = drawn.gpu;
                         harnessCountsAdd(&counts, "draw", drawCost);
+                        Times steady{};
+                        HarnessCounters steadyCost = measure([&] {
+                            return steadyFrames(frame, target, clear, backgroundPixels, list, &rendered);
+                        }, &steady);
+                        steadyCost = harnessEach(steadyCost, kSteadyFrames);
+                        steadyCost.gpu = steady.gpu;
+                        harnessCountsAdd(&counts, "frames", steadyCost);
                     }
                     PrDrawStats stats = frame != nullptr ? prDrawFrameStats(frame) : PrDrawStats{};
                     prDrawFrameDestroy(frame);
@@ -474,11 +573,41 @@ int main(int argc, char** argv) {
                         std::snprintf(timing, sizeof(timing), "\"cpu\": %.4f, \"render\": %.4f", t.cpu, frameMillis);
                     PrTextBuffer row{};
                     harnessAppendFormat(&row,
-                        "{\"name\": \"%s / %s%s\", \"commands\": %u%s, %s, \"passes\": %u, \"layers\": %u, "
-                            "\"draws\": %u, \"primitives\": %u, \"records\": %u, \"paths\": %u, \"upload\": %llu",
+                        "{\"name\": \"%s / %s%s\", \"commands\": %u%s, %s, \"passes\": %u, \"layer passes\": %u, "
+                            "\"shared passes\": %u, \"list splits\": %u, \"layers\": %u, \"shared layers\": %u, "
+                            "\"layer pixels\": %llu, \"draws\": %u, \"primitives\": %u, \"records\": %u, "
+                            "\"paths\": %u, \"upload\": %llu",
                         name.c_str(), config.name, target.output.suffix, prDrawListCommandCount(list), recording,
-                        timing, stats.passes, stats.layers, stats.draws, stats.primitives, stats.records,
-                        stats.pathFills, static_cast<unsigned long long>(stats.uploadBytes));
+                        timing, stats.passes, stats.layerPasses, stats.sharedPasses, stats.listSplits, stats.layers,
+                        stats.sharedLayers,
+                        static_cast<unsigned long long>(stats.layerPixels), stats.draws, stats.primitives,
+                        stats.records, stats.pathFills, static_cast<unsigned long long>(stats.uploadBytes));
+                    // The layers that each cause made and their pixels.
+                    for (uint32_t c = 0; c < PrDrawLayerCause_Count; ++c) {
+                        PrStringView cause = prDrawLayerCauseName(PrDrawLayerCause(c));
+                        const PrDrawLayerStats& layers = stats.layerCauses[c];
+                        harnessAppendFormat(&row, ", \"%.*s layers\": %u, \"%.*s layer pixels\": %llu",
+                            int(cause.size), cause.data, layers.count, int(cause.size), cause.data,
+                            static_cast<unsigned long long>(layers.pixels));
+                    }
+                    // The layers that the renderer keeps: those that the frame read and those that it drew, and the
+                    // texels that the renderer then held.
+                    harnessAppendFormat(&row,
+                        ", \"kept layers\": %u, \"kept layer pixels\": %llu, \"kept layers drawn\": %u, \"kept texels\": %llu",
+                        stats.keptLayers, static_cast<unsigned long long>(stats.keptLayerPixels),
+                        stats.keptLayersDrawn, static_cast<unsigned long long>(stats.keptTexels));
+                    // The bytes of the layer textures that the renderer keeps for its frames.
+                    harnessAppendFormat(&row, ", \"layer bytes\": %llu",
+                        static_cast<unsigned long long>(stats.layerBytes));
+                    // Each pipeline's primitives, the target pixels that they cover, and its draws.
+                    for (uint32_t p = 0; p < stats.pipelineCount; ++p) {
+                        const PrDrawPipelineStats& pipeline = stats.pipelines[p];
+                        int size = int(pipeline.name.size);
+                        const char* pipelineName = pipeline.name.data;
+                        harnessAppendFormat(&row, ", \"%.*s\": %u, \"%.*s pixels\": %llu, \"%.*s draws\": %u", size,
+                            pipelineName, pipeline.primitives, size, pipelineName,
+                            static_cast<unsigned long long>(pipeline.pixels), size, pipelineName, pipeline.draws);
+                    }
                     harnessCountsWrite(&counts, &row);
                     prTextBufferAppend(&row, "}");
                     harnessWriteLine(prTextBufferView(&row));
@@ -495,6 +624,7 @@ int main(int argc, char** argv) {
         }
     }
     prDrawListRelease(list);
+    scenes::scenesClose();
     prImageCodecSetDestroy(imageCodec);
     prCompressCodecSetDestroy(compressCodec);
     destroyConfigs(configs);

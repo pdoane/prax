@@ -129,6 +129,10 @@ public:
     // presents the pages, and it must outlive the pages (PrHtmlHost::textures). Without a cache, images draw nothing.
     void setTextures(PrTextureCache* PR_NULLABLE textures);
 
+    // Has the page's next paint record every box again, as the arrival of an image that the page waited for does
+    // (prLayoutTreeRepaint).
+    void repaint(Page* page);
+
     // Sets the gap between printed pages, in CSS pixels, as a paint for print media stacks them down the viewport
     // (prHtmlViewSetPaged). The gap is zero until this is called.
     void setPageGap(float gap);
