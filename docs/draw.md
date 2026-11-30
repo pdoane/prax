@@ -52,7 +52,9 @@ with no private fast path. A `const` list may be rendered by several backends at
   multiplies, per component: the paint's color, or white at the brush's opacity. So a backend paints a brush times the
   command's color, and opacity without a group is that color's alpha.
 - **Images are brushes.** An image is a shape filled with an image brush (`prDrawBrushImage`). A source is an image's
-  texels, a host's texture, or an area of a list rendered once at the target scale.
+  texels, a host's texture, or an area of a list rendered once at the target scale. A renderer renders only the part
+  of a list's tile that can show if one copy of the tile holds all of it (`prDrawImageFillWithin`), and only the part
+  of a mask's list that its group can show (`prDrawMaskWithin`).
 - **Every source samples the same way.** Its kind (an image, a host's texture, a list, a projected group's layer)
   decides only where its texture comes from. Each is then a texture with its own mip levels, sampled by one path.
   Every texel in lib/draw is encoded color. To make a mip level, a renderer or the cache therefore decodes the
@@ -94,6 +96,11 @@ in the host's texture cache, or a texture that the host owns, such as the color 
   region's source, so a list that the host keeps can be drawn again.
 - **The host keeps a texture that it owns alive and unchanged** until the frames that draw the texture are done
   (`prDrawListHold`).
+- **A list of still pictures is settled.** A region's texels do not change while a list holds its source, so a source
+  made from a region is settled, unless the region is of a picture that plays, whose next picture brings a new list. A
+  texture that the host owns is not settled. A frozen list that draws only settled sources and settled lists, awaits
+  no ask and draws into no texture of the host's renders the same in every frame (`prDrawListIsSettled`), so a
+  renderer may keep its rendering from one frame to the next.
 - **Atlases belong to the cache.** A renderer packs no images and copies no texture. The cache decides which images
   share a page. lib/draw samples only the rect of a region, whether the rect spans the whole texture or is a slot of a
   page.
@@ -124,9 +131,9 @@ A pixel's result is clip coverage × shape coverage × paint. Paint is evaluated
 - Into a target of 8-bit channels, a solid color is rounded to what the target holds before coverage applies, so that
   colors that round to one color paint alike, antialiased edges included. Coverage and the blend are not rounded
   otherwise.
-- A border whose sides are each one band of a color covers its ring as one area, and each pixel takes the color of the
-  side that it lies on, blended across the line between two sides over about a pixel (`prDrawBorderSides`). The sides
-  meet without the seam that two coverages leave where they share an edge.
+- A border whose sides paint the same bands, each in a color of its own, covers each band as one area, and each pixel
+  takes the color of the side that it lies on, blended across the line between two sides over about a pixel
+  (`prDrawBorderSides`). The sides meet without the seam that two coverages leave where they share an edge.
 - Operators are bounded to the covered shape. Canvas-style unbounded compositing is a group with that operator.
 
 ## Strokes and boxes
@@ -168,7 +175,11 @@ lowers both kinds to lists. Hinting applies only under a plain scale, and shapin
   it, reads what lies beneath the plane on the target, mapped back through the projection and filtered in the plane.
   The comparison backends draw no backdrops. A projected group inside another flattens into the outer plane.
 - A group renders into a transparent layer and composites with its operator and blend mode across its bounds. A group
-  with no effect is not a group.
+  with no effect is not a group. A group's bounds hold its contents, and the area of its result follows from them and
+  its effects (`prDrawGroupResultArea`), which a renderer sizes the layer to. Where the layer would change no pixel, a
+  renderer draws the group without it, as `prDrawGroupDrawing` decides for the group and the surface that it draws
+  onto: on a knockout group's surface a group always takes its layer, and under clips that cover some of its pixels in
+  part, overlapping contents need the layer to meet the clips' coverage once (`prDrawClipRectCoversInPart`).
 - A group that composites in sRGB-linear (`PrDrawGroup::space`, SVG's color-interpolation) is recorded as groups that
   every backend draws. The outer group's filter blends the content onto what lies beneath in sRGB-linear and copies
   the result over it. An inner group holds the group's other effects, if it has any. Such a group reads what lies
@@ -183,7 +194,8 @@ lowers both kinds to lists. Hinting applies only under a plain scale, and shapin
   seam. A displacement map reads its map in its node's space and moves the pixels of its input without converting
   them. A convolution's default divisor counts a kernel sum within rounding of zero as zero.
 - Blurs approximate Gaussians, and their cost never grows with sigma: wide blurs and far-reaching filters draw at a
-  lower resolution (`draw_lower.h`).
+  lower resolution (`draw_lower.h`). One reach bounds what any blur draws (`prDrawBlurReach`), and every bound that
+  backends and producers compute for a blur, a shadow or a filter derives from it.
 
 ## Color
 
@@ -237,32 +249,10 @@ lowers both kinds to lists. Hinting applies only under a plain scale, and shapin
   the context has no paint for per pixel, and caches glyphs' outlines from one frame to the next. A group with an
   effect draws into a canvas of its own. The context cannot apply filters other than chains of blurs and drop shadows,
   and cannot draw projected groups.
-- `fragment` draws instances (quads, parallelograms, triangles) with analytic coverage for common shapes. Glyphs and
-  small paths, filled or stroked, come from the atlas if they are unrotated and unskewed, so unchanged frames
-  rasterize nothing. An embedded list's instances and records are kept once two frames have embedded it in the same
-  state (transform, clip, opacity, compositing), and a later frame that embeds it in that state, or moved by whole
-  target pixels within the clip, copies them instead of walking the list, so unchanged content costs a copy. Other
-  paths go through configurable CPU preparation (fringe tessellation, sparse strips, or binned tiles). Clips are one
-  record. Renderers divide instances into draws as their API allows. Inputs are read-only (in GLSL ES, through
-  `texelFetch`). Blends that the API does not support read the destination through framebuffer fetch or a copy.
-  Filters are passes into half-float layers. Instance colors and ramps are half floats, so one record layout serves
-  8-bit and half-float targets; a frame for an 8-bit target clamps them. Images, lists rendered as sources and projected
-  groups' layers are textures with real mip levels, and the hardware's samplers filter them:
-  nearest, linear, trilinear and anisotropic for mipmaps, and cubic as nine bilinear samples. Tile modes are the
-  samplers' address modes, and the shader places each point within its tile. Copies that are filtered on their own
-  (`PrDrawTileFlag_Clamped`) are sampled as one tile that extends by Pad, at the point moved into its copy. A tiled
-  sub-rectangle without a gutter,
-  and an opaque texture whose taps can land on no texel, read texels in the shader instead. Straight-alpha textures
-  are premultiplied after filtering, so the colors of their transparent texels bleed into their edges. A
-  projected group composites as one quad that samples its layer through the projection. On a device without bindless,
-  each kind of texture that an instance reads has a slot of its own, an image's slot holds its sampler, and a run of
-  instances takes a new draw where the texture or the sampler in a slot changes. An image's texture is the cache's
-  realization of the image's source. The renderer samples the texture through the plain form of its format, and
-  encodes a texture of floats in the shader.
+- `fragment` draws instances with analytic coverage, in small specializations of one shader, into layers that each
+  take one render pass, and keeps what it can from frame to frame ([The fragment renderer](#the-fragment-renderer)).
 
-A device backend is a GPU-free builder that turns a list into a frame of plain data, plus one renderer that draws the
-frame on a `lib/gpu` device. The fragment renderer defines its records once, in a header that C++ and Slang share
-(`draw_fragment_records.h`). Shared CPU preparation lives in the libraries, so a backend's choices are configuration.
+Shared CPU preparation lives in the libraries, so a device backend's choices are configuration.
 
 **Comparison backends** (`coregraphics`, `blend2d`, `imgui`, in `lib/draw/comparisons/`) are not product backends.
 They exist to compare the engine with platform renderers, in speed and in fidelity: each translates the list into a
@@ -356,11 +346,135 @@ scale without rotation, skew or mirroring, at quarter-pixel phase.
 Each is rasterized once, with the coverage that the uncached fill would have. An entry found since the last
 `prDrawAtlasNext` keeps its texels, and a full atlas empties a page that holds none of those entries.
 
+## The fragment renderer
+
+`fragment` is a builder that turns a list into a frame of plain data, and a renderer that draws the frame on a
+`lib/gpu` device. Its records are defined once, in a header that C++ and Slang share (`draw_fragment_records.h`).
+Every optimization below has a reference path that renders the same pixels without it
+(`pr/draw_fragment_reference.h`), and the device tests compare the pixels of each optimization with those of its
+reference path. A host never takes a reference path.
+
+### Instances and pipeline classes
+
+- **An instance is a quad, a parallelogram or a triangle** with analytic coverage of its shape: a rectangle, a rounded
+  or shaped rectangle, an ellipse, a ring, a shadow, a glyph or path from the atlas, or sparse coverage that the CPU
+  prepared. Glyphs and small paths drawn without rotation or skew come from the atlas, so an unchanged frame
+  rasterizes nothing. Other paths are tessellated with a fringe, rasterized as sparse strips, or binned into tiles
+  whose segments the shader integrates (`PrDrawFragmentPaths`). Clips in force are one record.
+- **Each instance has a class**, the smallest specialization of the fragment shader that renders it as the general
+  shader does: Basic, Layer, Image, Round and Shadow, each with a Clipped form that takes one rounded clip, Opaque, and
+  General for the rest. One function decides an instance's class, from the instance and its records alone
+  (`fragmentClassOf`), so the choice of pipeline never changes a pixel. Opaque takes large solid rectangles on whole
+  pixels and draws them without blending.
+- **A pass orders its instances by class** so that each class draws in runs. An instance moves ahead of instances of
+  other classes only if its pixels touch none of theirs, and an instance that reads or writes the destination keeps its
+  place, so every pixel blends its instances in the order that the list drew them. On a device of slots, an instance
+  joins a run only if one draw binds the textures of both.
+- **Hidden rectangles are left out.** A rectangle on whole pixels that a later opaque rectangle of its pass covers is
+  dropped, and one that such rectangles cover in part is cut to what they leave. Cutting changes only the quad, never a
+  pixel, and nothing moves past a read of the destination.
+- **Borders and decorations that are rectangles are rectangles.** A border with square corners whose sides paint
+  bands of plain colors, alike where two sides meet, draws as the rectangles of its area (`prDrawBorderRects`), and so
+  does a solid or double decoration (`prDrawDecorationRects`). A border whose sides paint the same bands, each in a
+  color of its own, draws one sided ring for each band (`prDrawBorderSides`). A large ring draws as corner boxes and
+  strips around its middle, which it does not cover.
+
+### Passes and layers
+
+- **A layer is drawn in one render pass**, and the target's instances are one pass, which the caller's pass draws.
+  Preparing a frame draws every layer, and a pass follows the passes of every layer that it reads.
+- **Only a read of a layer's partial contents splits the list.** A backdrop inside the layer, and on a device that
+  cannot read its target, an instance that reads the destination, read what the list drew before them: the layer's pass
+  ends there, and a new pass continues it. The renderer splits a pass for no other reason, and the statistics count the
+  splits.
+- **Small layers share textures.** A small layer whose pass can move, such as a small filtered group's layer or a step
+  of its filter, is a box of an atlas of such layers. A movable pass runs just before the first pass that
+  reads its layer, and the passes of one atlas are one render pass, so a step of many small groups under one parent is
+  one render pass, however many groups there are.
+- **A layer's texture returns to the pool** after the last pass that reads it, so later layers of the frame take it.
+- **A group draws without a layer where it can.** `prDrawGroupDrawing` decides it for every backend, from the group
+  and the surface that it draws onto: a group that is only isolated and holds nothing that reads beneath it draws
+  directly, and a translucent group of one shape fades the shape's color.
+
+### Reading only what can show
+
+- **A group's bounds are its contents.** Its layer covers the area of its result (`prDrawGroupResultArea`), within the
+  clip, and as far past it as its filter reads.
+- **One reach bounds every blur** (`prDrawBlurReach`): a shadow's bounds, a filter's outset, and the areas that
+  producers invalidate and hit test all derive from it, and a backend's kernel stays within it.
+- **Masks and image fills render only what can show.** A list that a mask or an image brush reads renders only the part
+  of its area that the group's layer or the painting command can show (`prDrawMaskWithin`, `prDrawImageFillWithin`).
+- **A filter's last node computes only where its result shows**, within the clip that the result composites through.
+
+### Filters
+
+- A group's filter is a graph of steps, each a pass into a half-float layer over the group's box.
+- **Linear light is converted once on each edge.** A step that computes in linear light converts the inputs that hold
+  encoded color as it reads them, and writes linear light. A graph converts each input once, on the way in, and its
+  result once, on the way out.
+- **A wide blur halves its input** until its sigma is small, blurs there with a kernel from the frame's data read in
+  pairs through the sampler, and expands the result back, so its cost does not grow with the sigma.
+- **Chains of color filters compose** into one matrix where that changes no pixel, and a last color matrix applies as
+  the layer composites, in place of a step.
+- **A drop shadow is fused**: its alpha is blurred alone, in a layer of one channel, and one step tints it and
+  composites the source over it.
+- **Border addressing is a device feature** (`PrGpuFeatureFlag_BorderAddress`). Where a sampler reads transparency past
+  a texture's edge, a step reads past a layer's edge through it, and elsewhere it reads the layer's texels itself.
+
+### What is kept from frame to frame
+
+- **A frozen list's id is the one identity that every cache keys on.** A list's id names its contents and is never
+  reused, so nothing that is keyed on it is ever invalidated: it is evicted. A producer that wants its rendering kept
+  hands the renderer the same frozen list again. A list recorded anew is a new list, however equal its commands.
+- **The atlas** keeps glyphs and paths by their resources' identity, scale and phase. A page that the last build of any
+  frame read keeps its texels until that frame is prepared again.
+- **An embedded list's records** are kept once two builds have embedded it in the same state: the transform, the clip,
+  the opacity, how it composites and the surface that it draws into. A later build that embeds it in that state, or
+  moved by whole target pixels within the clip, copies them instead of walking the list.
+- **Kept layers.** The layer of an area of a settled list (`prDrawListIsSettled`) that a paint, a mask or a filter
+  samples is kept, keyed on the list's id, the area, the layer's extent and precision, and whether it has mip levels.
+  A kept layer belongs to the frame object that drew it: its later builds read it, and no other frame object finds it.
+  A frame object is prepared again only once the command buffer of its last build was submitted or cancelled, and it
+  learns of a cancel through the command buffer's done functions, so a build reads only kept layers whose work ran or
+  will run first. The frame objects of one renderer therefore never depend on the order in which their command buffers
+  are submitted. Layers are evicted after builds without use, or least recently used first past the budget
+  (`PrDrawFragmentOptions::sourceBudget`), which applies to each frame object.
+- **A host's layer** (`PrDrawGroupLayer`) is the exception: the frame that claims a revision draws it for every frame
+  that composites the texture, and a cancelled frame gives its claim back.
+
+### Devices
+
+- Instance colors and ramps are half floats, so one record layout serves 8-bit and half-float targets, and a frame for
+  an 8-bit target clamps them.
+- Images, lists rendered as sources and projected groups' layers are textures with real mip levels, and the hardware's
+  samplers filter them: nearest, linear, trilinear and anisotropic for mipmaps, and cubic as nine bilinear samples.
+  Tile modes are the samplers' address modes, and the shader places each point within its tile. Copies that are
+  filtered on their own (`PrDrawTileFlag_Clamped`) are sampled as one tile that extends by Pad, at the point moved into
+  its copy. A tiled sub-rectangle without a gutter, and an opaque texture whose taps can land on no texel, read texels
+  in the shader instead. Straight-alpha textures are premultiplied after filtering, so the colors of their transparent
+  texels bleed into their edges. A texture is sampled through the plain form of its format, and a texture of floats is
+  encoded in the shader.
+- Blends that the API does not support read the destination through framebuffer fetch or a snapshot of the layer.
+- A projected group composites as one quad that samples its layer through the projection.
+- On a device without bindless, each kind of texture that an instance reads has a slot of its own, an image's slot
+  holds its sampler, and a run of instances takes a new draw where the texture or the sampler in a slot changes.
+
+### Statistics
+
+A frame reports what it drew (`PrDrawStats`): for each pipeline, its draws, its instances and the pixels that they
+cover; the passes into layers, the list splits, and the layers by what made them, with their pixels; the kept layers
+that it read and drew and the texels that its kept layers hold; the instances that hidden rectangles left out or cut;
+the paths whose coverage the CPU prepared; and the bytes of its data and of the layer textures that the renderer keeps.
+`./dev.sh bench draw` shows them.
+
 ## GPU integration
 
 - The host owns the device and the passes. Preparing a list (outside any pass, given only the size and the target
   format) records uploads and offscreen passes into the host's command buffer. Rendering draws into a rectangle of a
   pass that the host opened, over what the pass holds. Several lists may share a pass.
+- For each frame that the host presents, it prepares each frame object once and renders it once, in the command buffer
+  that the prepare recorded into, and then submits or cancels that command buffer (`pr/draw_renderer.h`). The command
+  buffers of different frame objects may be submitted in any order.
 - Every backend is created over a `lib/gpu` device. The target's `commands` and the render's pass are the device's
   (`PrGpuCommands`, `PrGpuPass`), which may wrap the host's native ones. A host's texture that a list samples is a
   `PrTexture` of the device. A host's texture that a group draws into, or that lies beneath a render, is a
@@ -584,6 +698,8 @@ This table shows how producers' features map to commands.
 - Unit tests check primitives exactly, and geometry tests measure area at 8× resolution. Lowering utilities are tested
   as geometry.
 - Backends are measured against `cpu`, within a declared tolerance.
+- Each optimization of the fragment renderer is tested against its reference path, which renders the same pixels
+  without it (`pr/draw_fragment_reference.h`).
 - Every list feature gets a captioned drawing when it lands, in `examples/draw_features`, a library of drawings and an
   application that shows them (`./dev.sh example draw_features`). The library also holds dense workloads that measure
   the renderers.

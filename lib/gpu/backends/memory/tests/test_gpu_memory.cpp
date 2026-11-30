@@ -497,6 +497,16 @@ TEST_CASE("a device holds the objects that its limits allow, and refuses a creat
     prGpuBufferRelease(d.device, buffer);
 }
 
+TEST_CASE("a device without border addressing refuses a sampler that addresses by Border") {
+    Device d(nullptr);
+    REQUIRE((prGpuDeviceInfo(d.device).features & PrGpuFeatureFlag_BorderAddress) == 0);
+    PrGpuSampler sampler{};
+    PrGpuSamplerDesc desc = prGpuSamplerDescDefault(PrGpuFilter_Linear, PrGpuAddress_Clamp);
+    desc.address[1] = PrGpuAddress_Border;
+    CHECK(prGpuSamplerIntern(d.device, &desc, &sampler) == PrStatus_NotSupported);
+    CHECK(sampler.id == 0);
+}
+
 TEST_CASE("a graph holds a reference to what it imports until it records the frame, or until a frame that it never "
         "recorded ends") {
     Device d;

@@ -87,15 +87,11 @@ struct FragmentCornerRect {
 };
 PR_NO_PADDING_END
 
-// The area inside `outer` and outside `inner`, limited to three half planes. Each plane (a, b, c) holds the points
-// where a x + b y + c < 0. A plane whose a and b are zero holds everything.
+// The area inside `outer` and outside `inner`.
 PR_NO_PADDING_BEGIN
 struct FragmentRing {
     FragmentCornerRect outer;
     FragmentCornerRect inner;
-    float planes[3][3];
-    uint32_t outside;               // whether it is limited to what lies outside the planes' intersection instead
-    uint32_t _pad[2];
 };
 PR_NO_PADDING_END
 
@@ -223,7 +219,11 @@ struct FragmentPaint {
 
     float limit;                    // Image: the brightest that a texel paints (prColorLimit), or zero for no limit
     uint32_t tileFlags;             // Image: PrDrawTileFlags
-    uint32_t _pad;
+
+    // Layer: where a matrix of straight color begins in the frame's `filterData`, plus one, or zero for none. The
+    // layer's pixel is unpremultiplied, transformed by the matrix's four rows of five weights, and clamped and
+    // premultiplied again before the color multiplies it, as a filter's ColorMatrix step computes it.
+    uint32_t matrix;
 };
 PR_NO_PADDING_END
 
@@ -253,20 +253,22 @@ PR_NO_PADDING_END
 // entry's texture is a texture that the requests created, a layer's texture, or a host texture.
 //
 // A layer covers its rectangle of the target's pixels, and is transparent outside it whatever its texture holds there.
-// Reading the entry at a pixel gives its texture's pixel composited source-over the pixel of the entry that `under`
-// names, or source-over `color` if `under` is zero.
+// Its pixel at a point p of the target is its texture's texel p - `origin` + `at`. Reading the entry at a pixel gives
+// that texel composited source-over the pixel of the entry that `under` names, or source-over `color` if `under` is
+// zero.
 PR_NO_PADDING_BEGIN
 struct FragmentTexture {
     PR_FRAGMENT_TYPE(PrIVec2, int2) origin;     // a layer's position and extent in the target's pixels
     PR_FRAGMENT_TYPE(PrUVec2, uint2) extent;
     PR_FRAGMENT_TYPE(PrColor16, uint2) color; // premultiplied half floats: what it is read over if `under` is zero
+    PR_FRAGMENT_TYPE(PrIVec2, int2) at;       // the texel of a layer's pixel (0, 0): zero but for a shared layer
     uint32_t texture;                         // the texture's number
     uint32_t under;                           // the entry that it is read over, as its index plus one, or zero
 
     // The host's texture read instead of `texture`, as its index in `hostTextures` plus one, or zero.
     uint32_t hostTexture;
 
-    uint32_t _pad[3];
+    uint32_t reach;                           // FragmentReach of a layer's reads through a sampler
 };
 PR_NO_PADDING_END
 
@@ -316,6 +318,7 @@ PR_FRAGMENT_SIZE(FragmentClipShape);
 PR_FRAGMENT_SIZE(FragmentClip);
 PR_FRAGMENT_AT(FragmentTexture, extent, 8);
 PR_FRAGMENT_AT(FragmentTexture, color, 8);
+PR_FRAGMENT_AT(FragmentTexture, at, 8);
 PR_FRAGMENT_SIZE(FragmentTexture);
 PR_FRAGMENT_SIZE(FragmentFilter);
 #undef PR_FRAGMENT_AT

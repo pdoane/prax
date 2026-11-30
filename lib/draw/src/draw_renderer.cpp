@@ -29,6 +29,23 @@ PrDrawPart wholeOf(const PrDrawList* list) {
 
 using namespace pr_impl;
 
+PrStringView prDrawLayerCauseName(PrDrawLayerCause cause) {
+    switch (cause) {
+        case PrDrawLayerCause_Projection: return "projection";
+        case PrDrawLayerCause_Filter: return "filter";
+        case PrDrawLayerCause_Backdrop: return "backdrop";
+        case PrDrawLayerCause_Mask: return "mask";
+        case PrDrawLayerCause_Blending: return "blending";
+        case PrDrawLayerCause_Isolation: return "isolation";
+        case PrDrawLayerCause_Opacity: return "opacity";
+        case PrDrawLayerCause_ClipMask: return "clip mask";
+        case PrDrawLayerCause_ListSource: return "list source";
+        case PrDrawLayerCause_Snapshot: return "snapshot";
+        case PrDrawLayerCause_HostLayer: return "host layer";
+        default: return "";
+    }
+}
+
 PrDrawRendererOptions prDrawRendererOptionsDefault(void) {
     return PrDrawRendererOptions{};
 }

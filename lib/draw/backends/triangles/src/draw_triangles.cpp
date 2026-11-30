@@ -2217,9 +2217,32 @@ void stats(const PrDrawFrame* handle, PrDrawStats* out) {
     const TrianglesDrawFrame* frame = static_cast<const TrianglesDrawFrame*>(handle);
     const TrianglesFrame& f = frame->built;
     out->passes = 1;
-    for (uint32_t i = 0; i < f.drawCount; ++i)
-        out->draws += f.draws[i].indexCount != 0 ? 1 : 0;
+    // Every draw runs the one shader, whatever pipeline state it binds for its texture's alpha.
+    out->pipelineCount = 1;
+    PrDrawPipelineStats& pipeline = out->pipelines[0];
+    pipeline.name = "triangles";
+    const PrIRect target{0, 0, int32_t(f.extent.x), int32_t(f.extent.y)};
+    for (uint32_t i = 0; i < f.drawCount; ++i) {
+        const TrianglesDraw& draw = f.draws[i];
+        out->draws += draw.indexCount != 0 ? 1 : 0;
+        pipeline.draws += draw.indexCount != 0 ? 1 : 0;
+        PrIRect limit = prIRectIntersect(draw.scissor, target);
+        for (uint32_t k = 0; k + 2 < draw.indexCount; k += 3) {
+            const uint32_t* index = f.indices + draw.indexOffset + k;
+            PrVec2 a = f.vertices[index[0]].position;
+            PrVec2 b = f.vertices[index[1]].position;
+            PrVec2 c = f.vertices[index[2]].position;
+            PrRect bounds{
+                prF32Min(a.x, prF32Min(b.x, c.x)), prF32Min(a.y, prF32Min(b.y, c.y)),
+                prF32Max(a.x, prF32Max(b.x, c.x)), prF32Max(a.y, prF32Max(b.y, c.y)),
+            };
+            PrIRect box = prIRectIntersect(prIRectRoundOut(bounds), limit);
+            if (!prIRectIsEmpty(box))
+                pipeline.pixels += uint64_t(prIRectWidth(box)) * uint64_t(prIRectHeight(box));
+        }
+    }
     out->primitives = f.indexCount / 3;
+    pipeline.primitives = out->primitives;
     out->pathFills = frame->storage->pathFills;
     uint64_t bytes = uint64_t(f.vertexCount) * sizeof(TrianglesVertex) + uint64_t(f.indexCount) * 4;
     for (uint32_t i = 0; i < f.requestCount; ++i)

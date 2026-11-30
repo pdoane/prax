@@ -589,6 +589,12 @@ void light(const Evaluation& e, const PrDrawFilterNode& node, const Image& in, I
     const PrDrawFilterLighting& l = node.lighting;
     const PrAffine2& m = e.inputs->transform;
     float surface = l.surfaceScale;
+    // The light's color in the node's space.
+    float light[3] = {prFloat16ToFloat(l.color.r), prFloat16ToFloat(l.color.g), prFloat16ToFloat(l.color.b)};
+    if (node.space == PrColorSpace_SrgbLinear) {
+        for (float& c : light)
+            c = prColorTransferDecode(PrColorTransfer_Srgb, c);
+    }
     auto alphaAt = [&](int32_t x, int32_t y) {
         x = x < 0 ? 0 : x >= int32_t(e.width) ? int32_t(e.width) - 1 : x;
         y = y < 0 ? 0 : y >= int32_t(e.height) ? int32_t(e.height) - 1 : y;
@@ -620,8 +626,7 @@ void light(const Evaluation& e, const PrDrawFilterNode& node, const Image& in, I
             float n[3] = {nx / nLength, ny / nLength, 1 / nLength};
             float z = surface * alphaAt(x, y);
             float lv[3];
-            PrColor lightColor = l.color;
-            float color[3] = {lightColor.r, lightColor.g, lightColor.b};
+            float color[3] = {light[0], light[1], light[2]};
             if (l.light.kind == PrDrawLightKind_Distant) {
                 lv[0] = prF32Cos(l.light.azimuth) * prF32Cos(l.light.elevation);
                 lv[1] = prF32Sin(l.light.azimuth) * prF32Cos(l.light.elevation);
@@ -1009,9 +1014,8 @@ void cpuApplyFilter(const PrDrawFilter* filter, const CpuFilterInputs& inputs, c
     e.scaleX = prF32Abs(inputs.transform.a);
     e.scaleY = prF32Abs(inputs.transform.d);
     PrIRect whole{0, 0, int32_t(e.width), int32_t(e.height)};
+    // A filter without a region computes over the offscreen.
     PrRect region = prDrawFilterRegion(filter);
-    if (prRectIsEmpty(region))
-        region = inputs.bounds;
     e.region = prRectIsEmpty(region) ? whole : pixelsOf(e, region);
     e.graph = region;
     PrAffine2 back{};

@@ -12,7 +12,6 @@
 #include "pr/float.h"
 #include "pr/mem.h"
 #include "pr/raw_array.h"
-#include "pr/sort.h"
 #include "pr/vec.h"
 
 #include "path/src/cells.h"
@@ -73,6 +72,8 @@ struct PathSparseRasterizer {
     uint32_t stamp;
     RawArray<Piece> pieces;
     RawArray<Ref> refs;
+    RawArray<Ref> sortedRefs;      // scratch for sorting `refs`
+    RawArray<uint32_t> starts;     // scratch for sorting `refs`: where each tile's or row's references start
     RawArray<float> leftWinding;   // for each pixel row, the winding of the edges left of the box
     RawArray<float> cells;
     RawArray<float> carry;         // for each pixel row of the row of tiles, the winding at the current column
@@ -358,16 +359,33 @@ void addSegmentSpan(PathSparseRasterizer* f, uint32_t firstTile, uint32_t x1, ui
     f->spans.push(PrPathSparseSpan{{f->left + int32_t(x0), f->top + int32_t(y)}, {x1 - x0, height}, data});
 }
 
+// Sorts the references by row, then by tile, then by piece. They arrive in the order of their pieces, so a stable sort
+// by tile and then a stable sort by row put them in that order. Each is a counting sort, in time linear in the
+// references and the tiles.
+void sortRefs(PathSparseRasterizer* f) {
+    RawArray<uint32_t>& starts = f->starts;
+    f->sortedRefs.resize(f->refs.count);
+    auto sortBy = [&](uint32_t keys, auto keyOf) {
+        starts.resize(keys + 1);
+        prMemZero(starts.data, (keys + 1) * sizeof(uint32_t));
+        for (const Ref& r : f->refs.span())
+            ++starts.data[keyOf(r) + 1];
+        for (uint32_t k = 0; k < keys; ++k)
+            starts.data[k + 1] += starts.data[k];
+        for (const Ref& r : f->refs.span())
+            f->sortedRefs.data[starts.data[keyOf(r)]++] = r;
+        RawArray<Ref> sorted = f->sortedRefs;
+        f->sortedRefs = f->refs;
+        f->refs = sorted;
+    };
+    sortBy(f->tilesX, [](const Ref& r) { return r.tile; });
+    sortBy(f->tilesY, [](const Ref& r) { return r.row; });
+}
+
 void fill(PathSparseRasterizer* f, PrPathFillRule rule) {
     uint32_t tw = f->options.tileExtent.x;
     uint32_t th = f->options.tileExtent.y;
-    sortItems(f->refs.span(), [](const Ref& a, const Ref& b) {
-        if (a.row != b.row)
-            return a.row < b.row;
-        if (a.tile != b.tile)
-            return a.tile < b.tile;
-        return a.piece < b.piece;
-    });
+    sortRefs(f);
     f->open.clear();
     uint32_t i = 0;
     for (uint32_t row = 0; row < f->tilesY; ++row) {
@@ -429,6 +447,8 @@ void prPathSparseRasterizerDestroy(PrPathSparseRasterizer* PR_NULLABLE rasterize
         return;
     rasterizer->pieces.reset();
     rasterizer->refs.reset();
+    rasterizer->sortedRefs.reset();
+    rasterizer->starts.reset();
     rasterizer->leftWinding.reset();
     rasterizer->cells.reset();
     rasterizer->carry.reset();

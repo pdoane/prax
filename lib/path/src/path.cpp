@@ -289,6 +289,135 @@ void includeCubicExtremes(PrRect& bounds, const PrVec2 p[4]) {
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Recognizing a rectangle with corners
+
+// The most verbs that the outline of a rectangle with corners takes: a move, a line and a cubic for each corner, a line
+// back to the start and a close, with room for lines of no length that the builders leave where two curves meet.
+constexpr uint32_t kCornerRectMaxVerbs = 16;
+
+// The rounding error of a float, relative to its magnitude.
+constexpr float kRoundOff = 1.1920929e-7f;
+
+// How far the control points of a quarter ellipse may lie from those of prPathAddCornerRect, relative to the larger
+// radius. The cubics then differ by far less than the cubic differs from the ellipse.
+constexpr float kQuarterTolerance = 1e-5f;
+
+// A direction along an axis, clockwise from +x when y points down.
+enum {
+    CornerHeading_East,
+    CornerHeading_South,
+    CornerHeading_West,
+    CornerHeading_North,
+};
+typedef uint8_t CornerHeading;
+
+// A piece of an outline: a line along an axis, or a quarter ellipse that turns from one axis to the other around
+// `corner`.
+struct CornerPiece {
+    CornerHeading in;           // the direction in which the piece starts
+    CornerHeading out;          // the direction in which it ends
+    PrVec2 end;
+    PrVec2 corner;              // a quarter ellipse: the corner of its rectangle
+    PrVec2 radii;               // a quarter ellipse: its radii along x and y
+};
+
+// The pieces of one outline, and the rounding error that its points may carry.
+struct CornerOutline {
+    CornerPiece pieces[kCornerRectMaxVerbs];
+    uint32_t count;
+    float noise;
+};
+
+CornerHeading headingAlongX(float d) {
+    return d > 0 ? CornerHeading_East : CornerHeading_West;
+}
+
+CornerHeading headingAlongY(float d) {
+    return d > 0 ? CornerHeading_South : CornerHeading_North;
+}
+
+// Adds the line from `a` to `b`. A line of no length adds nothing. Returns false if the line is not along an axis.
+bool addLine(CornerOutline& o, PrVec2 a, PrVec2 b) {
+    PrVec2 d{b.x - a.x, b.y - a.y};
+    bool alongX = prF32Abs(d.y) <= o.noise;
+    bool alongY = prF32Abs(d.x) <= o.noise;
+    if (alongX && alongY)
+        return true;
+    if (!alongX && !alongY)
+        return false;
+    CornerHeading heading = alongX ? headingAlongX(d.x) : headingAlongY(d.y);
+    o.pieces[o.count++] = CornerPiece{.in = heading, .out = heading, .end = b};
+    return true;
+}
+
+// Returns true if `control` is the control point that quarter() places from `from` toward `corner`.
+bool quarterControl(PrVec2 control, PrVec2 from, PrVec2 corner, float tolerance) {
+    PrVec2 expected{from.x + (corner.x - from.x) * kQuarterArc, from.y + (corner.y - from.y) * kQuarterArc};
+    return prF32Abs(control.x - expected.x) <= tolerance && prF32Abs(control.y - expected.y) <= tolerance;
+}
+
+// Adds the cubic from `p[0]` through `p[3]`. Returns false if it is not a quarter of an axis-aligned ellipse.
+bool addQuarter(CornerOutline& o, const PrVec2 p[4]) {
+    PrVec2 d{p[3].x - p[0].x, p[3].y - p[0].y};
+    if (!(prF32Abs(d.x) > o.noise) || !(prF32Abs(d.y) > o.noise))
+        return false;
+    PrVec2 radii{prF32Abs(d.x), prF32Abs(d.y)};
+    float tolerance = o.noise + kQuarterTolerance * prF32Max(radii.x, radii.y);
+    // The quarter starts along x and ends along y, around the corner level with its start, or the other way around.
+    PrVec2 acrossX{p[3].x, p[0].y};
+    PrVec2 acrossY{p[0].x, p[3].y};
+    CornerPiece piece{.end = p[3], .radii = radii};
+    if (quarterControl(p[1], p[0], acrossX, tolerance) && quarterControl(p[2], p[3], acrossX, tolerance)) {
+        piece.in = headingAlongX(d.x);
+        piece.out = headingAlongY(d.y);
+        piece.corner = acrossX;
+    } else if (quarterControl(p[1], p[0], acrossY, tolerance) && quarterControl(p[2], p[3], acrossY, tolerance)) {
+        piece.in = headingAlongY(d.y);
+        piece.out = headingAlongX(d.x);
+        piece.corner = acrossY;
+    } else {
+        return false;
+    }
+    o.pieces[o.count++] = piece;
+    return true;
+}
+
+// The corners that an outline turns at, in the order that it meets them.
+struct CornerTurns {
+    PrVec2 points[PrRectCorner_Count];  // the corners of the rectangle
+    PrVec2 radii[PrRectCorner_Count];   // zero at a square corner
+    uint32_t count;
+    uint32_t direction;                 // 1 for clockwise when y points down, 3 for counterclockwise, 0 before a turn
+};
+
+// Adds a turn of `by` quarters at `point`. Returns false if it turns back or against the earlier turns, or turns once
+// too often for a rectangle.
+bool addTurn(CornerTurns& t, uint32_t by, PrVec2 point, PrVec2 radii) {
+    if (by == 0)
+        return true;
+    if (by == 2 || t.count == PrRectCorner_Count || (t.direction != 0 && by != t.direction))
+        return false;
+    t.direction = by;
+    t.points[t.count] = point;
+    t.radii[t.count] = radii;
+    ++t.count;
+    return true;
+}
+
+// Returns the corner of `rect` that `point` lies at, or PrRectCorner_Count if it lies at none.
+PrRectCorner cornerAt(PrRect rect, PrVec2 point, float noise) {
+    bool left = prF32Abs(point.x - rect.left) <= noise;
+    bool right = prF32Abs(point.x - rect.right) <= noise;
+    bool top = prF32Abs(point.y - rect.top) <= noise;
+    bool bottom = prF32Abs(point.y - rect.bottom) <= noise;
+    if (left == right || top == bottom)
+        return PrRectCorner_Count;
+    if (top)
+        return left ? PrRectCorner_TopLeft : PrRectCorner_TopRight;
+    return left ? PrRectCorner_BottomLeft : PrRectCorner_BottomRight;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -642,6 +771,74 @@ bool prPathContains(const PrPath* path, PrVec2 point, PrPathFillRule rule) {
     }
     prPathPolylineReset(&lines);
     return rule == PrPathFillRule_EvenOdd ? (winding & 1) != 0 : winding != 0;
+}
+
+bool prPathToCornerRect(const PrPath* path, PrCornerRect* out) {
+    const PathStore* store = path->store;
+    uint32_t verbCount = store->verbs.count;
+    if (verbCount < 2 || verbCount > kCornerRectMaxVerbs || store->verbs.data[0] != PrPathVerb_Move)
+        return false;
+    const PrVec2* p = store->points.data;
+    float magnitude = 0;
+    for (uint32_t i = 0; i < store->points.count; ++i)
+        magnitude = prF32Max(magnitude, prF32Max(prF32Abs(p[i].x), prF32Abs(p[i].y)));
+    if (!prF32IsFinite(magnitude))
+        return false;
+    CornerOutline o{};
+    o.noise = 8 * kRoundOff * magnitude;
+    uint32_t at = 1;
+    for (uint32_t v = 1; v < verbCount; ++v) {
+        bool added = false;
+        switch (store->verbs.data[v]) {
+            case PrPathVerb_Line:
+                added = addLine(o, p[at - 1], p[at]);
+                at += 1;
+                break;
+            case PrPathVerb_Cubic:
+                added = addQuarter(o, p + at - 1);
+                at += 3;
+                break;
+            case PrPathVerb_Close: added = v == verbCount - 1; break;
+            default: break;
+        }
+        if (!added)
+            return false;
+    }
+    // Every contour counts as closed, whether or not it ends with a close.
+    if (!addLine(o, p[at - 1], p[0]) || o.count == 0)
+        return false;
+    // Each quarter turns once, and so does each join between pieces of different directions. An outline that turns four
+    // times, every time the same way, is a rectangle with a corner at each turn.
+    CornerTurns turns{};
+    for (uint32_t i = 0; i < o.count; ++i) {
+        const CornerPiece& piece = o.pieces[i];
+        const CornerPiece& next = o.pieces[(i + 1) % o.count];
+        if (piece.in != piece.out && !addTurn(turns, (piece.out - piece.in) & 3u, piece.corner, piece.radii))
+            return false;
+        if (!addTurn(turns, (next.in - piece.out) & 3u, piece.end, PrVec2{0, 0}))
+            return false;
+    }
+    if (turns.count != PrRectCorner_Count)
+        return false;
+    PrRect rect{kPrF32Max, kPrF32Max, -kPrF32Max, -kPrF32Max};
+    for (PrVec2 point : turns.points)
+        rect = PrRect{
+            prF32Min(rect.left, point.x), prF32Min(rect.top, point.y), prF32Max(rect.right, point.x),
+            prF32Max(rect.bottom, point.y),
+        };
+    if (prRectIsEmpty(rect))
+        return false;
+    PrCornerRect shape{.rect = rect};
+    uint32_t placed = 0;
+    for (uint32_t i = 0; i < PrRectCorner_Count; ++i) {
+        PrRectCorner corner = cornerAt(rect, turns.points[i], o.noise);
+        if (corner == PrRectCorner_Count || (placed & (1u << corner)) != 0)
+            return false;
+        placed |= 1u << corner;
+        shape.corners[corner] = prCornerRound(turns.radii[i]);
+    }
+    *out = shape;
+    return true;
 }
 
 void prPathFlatten(const PrPath* path, PrAffine2 transform, float tolerance, PrPathFlattening flattening,

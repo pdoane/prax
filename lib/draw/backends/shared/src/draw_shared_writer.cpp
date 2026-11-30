@@ -467,8 +467,9 @@ void walkList(DrawSharedWalker& w, const PrDrawList* list, PrDrawTransform base)
                     break;
                 }
                 PrRect bounds{0, 0, w.page.x, w.page.y};
-                if (!prRectIsEmpty(g->bounds))
-                    bounds = prAffine2MapRect(t.affine, g->bounds);
+                PrRect result{};
+                if (prDrawGroupResultArea(g, &result))
+                    bounds = prAffine2MapRect(t.affine, result);
                 DrawSharedGroup group{
                     .opacity = prF32Clamp(g->opacity, 0, 1),
                     .blendMode = g->blendMode,

@@ -774,6 +774,10 @@ PrLayoutClear clearOf(CssValueRun run) {
     }
 }
 
+// Returns the drawn style of a border-style value. Groove, ridge, inset and outset give the illusion of depth with
+// colors derived from the border's color, which the specifications leave to the implementation
+// (css-backgrounds-3/#border-style, CSS2/#border-style-properties). The drawn styles derive them for every color
+// (prDrawBorderTone), so that their bands differ visibly even for black and white.
 PrDrawBorderStyle borderStyleOf(CssValueRun run) {
     switch (cssValueRunFirstKeyword(run)) {
         case PrCssKeyword_Solid: return PrDrawBorderStyle_Solid;

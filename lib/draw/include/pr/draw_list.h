@@ -111,7 +111,8 @@ void prDrawListNineSlice(PrDrawList* list, PrDrawSource source, const PrDrawNine
     PrDrawSampling sampling, PrDrawPaint paint);
 
 // Records a command that replaces the target's pixels with the texels of `source`, which is a Texture source. The top
-// left of the source's rect goes to the target point `origin`. Transforms, clips and compositing do not apply.
+// left of the source's rect goes to the target point `origin`. Transforms, clips and compositing do not apply. Nothing
+// is recorded for a source that is not valid (prDrawSourceIsValid), such as one whose texels are not ready.
 void prDrawListWritePixels(PrDrawList* list, PrDrawSource source, PrIVec2 origin);
 
 // Records a run of glyphs, each placed at its position from `origin`, filled or stroked as `paint` says. Each glyph
@@ -141,7 +142,9 @@ void prDrawListPopTransform(PrDrawList* list);
 void prDrawListPushTransformSnapped(PrDrawList* list, PrDAffine2 transform, PrDrawSnapFlags flags);
 void prDrawListPushTransformSnappedRect(PrDrawList* list, PrDAffine2 transform, PrVec2 extent);
 
-// Pushes a clip, which applies until its pop. `targetRect` is in the target's pixels, regardless of the transforms.
+// Pushes a clip, which applies until its pop. `targetRect` is in the target's pixels, regardless of the transforms. A
+// path that outlines a rectangle with round or square corners (prPathToCornerRect) is recorded as a clip to that
+// rectangle, which a backend can evaluate without drawing the path's coverage.
 void prDrawListPushClipRect(PrDrawList* list, PrRect rect, PrDrawEdges edges);
 void prDrawListPushClipTargetRect(PrDrawList* list, PrRect targetRect, PrDrawEdges edges);
 void prDrawListPushClipCornerRect(PrDrawList* list, PrCornerRect shape, PrDrawEdges edges);
@@ -149,7 +152,9 @@ void prDrawListPushClipPath(PrDrawList* list, const PrPath* path, PrPathFillRule
 void prDrawListPopClip(PrDrawList* list);
 
 // Pushes a group (PrDrawGroup), which applies until its pop. A group that composites in sRGB-linear is recorded as up
-// to two groups that composite in sRGB, whose filter reads what lies beneath, and its pop closes both.
+// to two groups that composite in sRGB, whose filter reads what lies beneath, and its pop closes both. The pop gives a
+// group without bounds the bounds of its contents (prDrawCommandsBounds), whatever its effects, unless the contents'
+// bounds are unbounded or the contents write pixels.
 void prDrawListPushGroup(PrDrawList* list, const PrDrawGroup* group);
 void prDrawListPopGroup(PrDrawList* list);
 
@@ -191,9 +196,62 @@ bool prDrawListReadsBackdrop(const PrDrawList* list);
 // layer of its own.
 bool prDrawListReadsDestination(const PrDrawList* list, const PrDrawTransform* transform);
 
+// How a renderer draws a group's contents (prDrawGroupDrawing). Each way renders what the group's layer would.
+enum {
+    PrDrawGroupDrawing_Direct,      // straight onto what lies beneath, as a group without an effect does
+    PrDrawGroupDrawing_Faded,       // straight onto what lies beneath, with colors scaled by the group's opacity
+    PrDrawGroupDrawing_Layer,       // into a layer, which composites with the group's effects at the pop
+};
+typedef uint8_t PrDrawGroupDrawing;
+
+// The state of the surface that a group draws onto, which decides with the group how its contents draw
+// (prDrawGroupDrawing).
+typedef struct PrDrawGroupSurface {
+    bool knockout;              // the surface belongs to a knockout group
+
+    // True if the clips in force cover some pixel of the box that the group's layer would cover in part. For clips that
+    // are rectangles, prDrawClipRectCoversInPart answers it.
+    bool clippedInPart;
+} PrDrawGroupSurface;
+
+// Returns how the group that `push`, a PushGroup, opens draws its contents onto `surface`. The `count` commands from
+// `push` hold the group's contents and its pop. A group with no effect (prDrawGroupHasEffect) draws Direct. Any other
+// group draws into a layer on a surface that belongs to a knockout group, where the group's layer is one child that
+// composites against the surface's initial state. A group whose only effect is isolation draws Direct if nothing in it
+// reads what lies beneath it and the clips cover none of its pixels in part: a layer meets the clips' coverage once,
+// and contents that overlap would meet it once each. A reader is a command or a group that composites other than
+// source-over and normal, a knockout group, a group that reads a backdrop, a group in another color space, a Clear that
+// is not opaque, or written pixels, in the group or in a list that it plays. A group whose only effects are opacity and
+// isolation draws Faded if it holds one painting command, among pushes and pops of transforms, clips and marks: a fill
+// of a Rect, a CornerRect or an Ellipse, with any brush, that composites source-over and normal. Such a command's
+// coverage does not overlap itself, so its color scaled by the opacity renders what the layer would, and it meets the
+// clips' coverage once. Any other group draws into a layer.
+PrDrawGroupDrawing prDrawGroupDrawing(const PrDrawCommand* push, uint32_t count, PrDrawGroupSurface surface);
+
+// Returns true if a rectangle clip of `rect`, in target pixels, with antialiased edges, covers some pixel of `box` in
+// part: a pixel of the box that an edge of the rectangle cuts. A rectangle whose edges lie on pixels covers none.
+bool prDrawClipRectCoversInPart(PrRect rect, PrIRect box);
+
+// Returns true if the result of the group lies within an area of the space where it is pushed, and writes the area. A
+// renderer sizes the group's layer to the area, within the clip, and to the clip if this returns false. The result of a
+// group without a filter or a backdrop is its contents, within its bounds. A filter that keeps transparency
+// (prDrawFilterKeepsTransparency) spreads the contents' bounds by how far it reads (prDrawFilterOutset, mirrored),
+// within its region (prDrawFilterRegion); one that does not draws over its region. A backdrop adds its filter's region,
+// widened by how far the filter reads, which the layer holds of what lies beneath. Returns false for unknown bounds,
+// for a filter or backdrop that draws without contents and has no region, and for an unbounded operator, which changes
+// what lies anywhere within the clip.
+bool prDrawGroupResultArea(const PrDrawGroup* group, PrRect* area);
+
 // Returns true if the list, or a list that it plays, writes pixels (prDrawListWritePixels) outside a projected group.
 // Written pixels land in the target's space wherever the list plays.
 bool prDrawListWritesPixels(const PrDrawList* list);
+
+// Returns true if the list is frozen and settled: what it draws depends on nothing but its commands, and it is not
+// about to be replaced, so a renderer may keep its rendering from one frame to the next. A list is not settled if it
+// awaits an ask (prDrawListAwaitedCount), holds a group that draws into the host's texture (PrDrawGroup::layer), or
+// draws a source that is not settled (PrDrawSource), or if a list that it plays, by an embed, as a source or as a mask,
+// or a filter that it applies (prDrawFilterIsSettled) is not settled. The list computes the answer when it is frozen.
+bool prDrawListIsSettled(const PrDrawList* list);
 
 // Returns a number that is unique to the list's current contents for the life of the process. It is a key for data
 // derived from what the list draws. It changes whenever the list changes.

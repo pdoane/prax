@@ -32,6 +32,11 @@ void prDrawShapePath(const PrDrawCommand* command, PrPath* out);
 // wide as the glyph's advance and spans from the font's ascent to its descent.
 PrRect prDrawFillBounds(const PrDrawCommand* command);
 
+// Returns the bounds of what a painting command can paint, in the command's space: the bounds of its fill geometry
+// (prDrawFillBounds) for a shape that it fills with an operator bounded to the shape, whose pixels are those that the
+// geometry touches, and otherwise its bounds (prDrawCommandsBounds), which reach past its stroke and antialiasing.
+PrRect prDrawPaintedBounds(const PrDrawCommand* command);
+
 // Returns how far the stroke's outline may lie from its shape, as a multiple of the stroke's width (prPathStrokeReach).
 // A stroke aligned inside or outside reaches twice as far.
 float prDrawStrokeReach(const PrDrawStroke* stroke);
@@ -117,7 +122,7 @@ typedef struct PrDrawBorderPiece {
     PrPathFillRule rule;
 
     // The color that the side's brush multiplies, or that paints alone without one: the side's color, or white at its
-    // brush's opacity. Straight alpha, shaded if the style shades the band (PrDrawBorderBand).
+    // brush's opacity. Straight alpha, in the tone that the style gives the band (PrDrawBorderBand).
     PrColor color;
 } PrDrawBorderPiece;
 
@@ -132,15 +137,33 @@ typedef void (*PrDrawBorderEmitFn)(void* PR_NULLABLE context, const PrDrawBorder
 // outer contour. Curves flatten to within `tolerance` in the border's space.
 void prDrawBorderLower(const PrDrawBorder* border, float tolerance, PrDrawBorderEmitFn emit, void* PR_NULLABLE context);
 
-// The factor by which a shaded band scales its color channels.
+// The tones in which groove, ridge, inset and outset bands paint a side's color, to give the illusion of depth: light
+// falls from the top left, so a band that faces it is light and a band that faces away is dark.
+enum {
+    PrDrawBorderTone_Light,     // the lit band
+    PrDrawBorderTone_Dark,      // the band in shadow
+};
+typedef uint8_t PrDrawBorderTone;
+
+// The factor by which the dark tone scales the color's channels.
 PR_CONSTANT float kPrDrawBorderShade = 0.55f;
+
+// The least value of the light tone's largest channel.
+PR_CONSTANT float kPrDrawBorderLightMin = 0.5f;
+
+// Returns `color` in `tone`. The dark tone scales the color's channels by kPrDrawBorderShade. The light tone is the
+// color itself if its largest channel is at least kPrDrawBorderLightMin. A darker color has each channel raised by the
+// same amount, so that its largest channel is kPrDrawBorderLightMin. Mid and light colors therefore keep their own
+// color as the lit band, and the largest channels of the two tones differ by at least 0.225 for every color, black
+// included. Channels are encoded, as every color in lib/draw is, and alpha is kept.
+PrColor prDrawBorderTone(PrColor color, PrDrawBorderTone tone);
 
 // A band of one side of a border: the area between the contours at fractions `from` and `to` of the sides' widths, in
 // one color. A contour at a fraction is the outer shape inset by that fraction of each side's width.
 typedef struct PrDrawBorderBand {
     float from;
     float to;
-    PrColor color;              // straight alpha, scaled by kPrDrawBorderShade if the style shades the band
+    PrColor color;              // straight alpha, in the tone that the style gives the band (prDrawBorderTone)
 } PrDrawBorderBand;
 
 // The maximum number of bands that one side of a border paints.
@@ -161,13 +184,32 @@ const PrDrawBorderSide* PR_NULLABLE prDrawBorderUniformSide(const PrDrawBorder* 
 // counts as having zero width.
 PrCornerRect prDrawBorderContour(const PrDrawBorder* border, float fraction);
 
-// How a border's sides color its ring, the area between its contours at 0 and 1, as one area. A point of the ring takes
-// the color of the side that it lies on. The lines through `split` divide the ring into its corners' quarters, and in
-// each quarter the line from the corner of the outer contour to the corner of the contour at 1 divides the side before
-// the corner from the side after it, clockwise. A side that paints nothing takes its neighbor's color at the corner, so
-// that none of it blends into the neighbor's edge. A backend covers the ring as one area and weighs the two colors on
-// either side of the line by the area of the pixel on each (prDrawHalfPlaneArea), so that the sides meet without a
-// seam.
+// A rectangle of a border's area, in one color.
+typedef struct PrDrawBorderRect {
+    PrRect rect;
+    PrColor color;              // straight alpha, in the tone that the style gives the band (prDrawBorderTone)
+} PrDrawBorderRect;
+
+// The maximum number of rectangles that a border's area is made of: kPrDrawBorderMaxBands for each of the four sides.
+enum { kPrDrawBorderMaxRects = 8 };
+
+// Writes the rectangles that make up the border's area to `out`, in the border's space, and their number to `count`,
+// and returns true, if the area is such a set. That is the case if every corner is square, each side that paints is
+// bands of a color without a brush (prDrawBorderBands), the bands of opposite sides do not overlap, and two sides that
+// meet at a corner have the same bands in the same colors. The rectangles do not overlap, and together they cover what
+// prDrawBorderLower's pieces cover. Where two sides meet, the corner's rectangle belongs to the top or bottom side.
+// Returns false otherwise, such as where two colors meet along a corner's diagonal.
+bool prDrawBorderRects(const PrDrawBorder* border, PrDrawBorderRect out[PR_NONNULL kPrDrawBorderMaxRects], uint32_t* count);
+
+// How a border's sides color one band of its ring, the area between its contours at `from` and `to`, as one area. A
+// point of the band takes the color of the side that it lies on. The lines through `split` divide the ring into its
+// corners' quarters, and in each quarter the line from the corner of the outer contour to the corner of the contour at
+// 1 divides the side before the corner from the side after it, clockwise, as prDrawBorderLower divides the bands. A
+// side that paints nothing takes its neighbor's color at the corner, so that none of it blends into the neighbor's
+// edge. A corner where neither side paints takes the color of the side whose inner edge lies on the split beside it, if
+// one does, so that the pixels across the split that antialias that edge take its color. A backend covers the band as
+// one area and weighs the two colors on either side of the line by the area of the pixel on each (prDrawHalfPlaneArea),
+// so that the sides meet without a seam.
 typedef struct PrDrawBorderSides {
     PrColor colors[PrRectCorner_Count][2];  // the sides before and after each corner, straight alpha
 
@@ -176,12 +218,15 @@ typedef struct PrDrawBorderSides {
     float lines[PrRectCorner_Count][3];
 
     PrVec2 split;
+    float from;                 // the band's contours, as fractions of the sides' widths (prDrawBorderContour)
+    float to;
 } PrDrawBorderSides;
 
-// Writes how the border's sides color its ring to `out` and returns true, if the border is not one area
-// (prDrawBorderUniformSide), each side that paints is one band of a color without a brush, and the bands of opposite
-// sides do not overlap. Returns false otherwise, and then the border paints as prDrawBorderLower lowers it.
-bool prDrawBorderSides(const PrDrawBorder* border, PrDrawBorderSides* out);
+// Writes how the border's sides color each of its bands to `out`, outermost first, and returns the number of bands. It
+// does so if the border is not one area (prDrawBorderUniformSide), every side that paints paints bands of the same
+// fractions (prDrawBorderBands), each of a color without a brush, and the bands of opposite sides do not overlap.
+// Returns zero otherwise, and then the border paints as prDrawBorderLower lowers it.
+uint32_t prDrawBorderSides(const PrDrawBorder* border, PrDrawBorderSides out[PR_NONNULL kPrDrawBorderMaxBands]);
 
 // Returns the corner, by PrRectCorner, whose quarter of the sides' ring holds `point`.
 uint32_t prDrawBorderSidesCorner(const PrDrawBorderSides* sides, PrVec2 point);
@@ -191,6 +236,13 @@ uint32_t prDrawBorderSidesCorner(const PrDrawBorderSides* sides, PrVec2 point);
 // not be in pixels. A backend weighs the colors on either side of a line by it, so that the line antialiases as an edge
 // of the same angle covers. A measure that does not change across pixels puts the pixel wholly on one side.
 float prDrawHalfPlaneArea(float distance, PrVec2 gradient);
+
+// Returns how far a Gaussian blur of `sigma` spreads what it blurs, in the units of `sigma`: four sigmas, or zero for a
+// sigma that is not above zero. The Gaussian weighs less than 0.004% past this distance, a fraction of an 8-bit level,
+// so a backend cuts its kernel there or nearer. Every bound of what a blur draws derives from this reach: a box
+// shadow's bounds, a filter's outset (prDrawFilterOutset), and the areas that producers invalidate and hit test. A
+// backend draws a blur's result only within those bounds, and its layers hold what its own kernel reads.
+float prDrawBlurReach(float sigma);
 
 // Which side of its shape a shadow falls on.
 enum {
@@ -221,6 +273,14 @@ void prDrawShadowCoverage(PrPathRasterizer* rasterizer, const PrPathPolyline* sh
 // `tolerance` in the decoration's space. A decoration has no area unless its length and thickness are finite and above
 // zero.
 void prDrawDecorationOutline(const PrDrawDecoration* decoration, float tolerance, PrPathPolyline* out);
+
+// The maximum number of rectangles that a decoration's area is made of.
+enum { kPrDrawDecorationMaxRects = 2 };
+
+// Writes the rectangles that a solid or double decoration's area is made of to `out`, in the decoration's space, and
+// returns their number. They do not overlap, and together they cover what prDrawDecorationOutline's outline covers.
+// Returns zero for a decoration of another style, and for one with no area.
+uint32_t prDrawDecorationRects(const PrDrawDecoration* decoration, PrRect out[PR_NONNULL kPrDrawDecorationMaxRects]);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Images

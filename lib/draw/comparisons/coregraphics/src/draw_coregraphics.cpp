@@ -694,7 +694,7 @@ void castShadow(Renderer& r, PrColor color, PrVec2 offset, float sigma, PrPathFi
     enterTarget(r);
     CGRect clip = CGContextGetClipBoundingBox(r.context);
     if (surround) {
-        float reach = sigma * 4 + prF32Abs(offset.x) + prF32Abs(offset.y) + 64;
+        float reach = prDrawBlurReach(sigma) + prF32Abs(offset.x) + prF32Abs(offset.y) + 64;
         CGContextAddRect(r.context, CGRectInset(clip, CGFloat(-reach), CGFloat(-reach)));
     }
     // Moves the path to just past the clip on the right, including the blur's extent. The path is copied out in target

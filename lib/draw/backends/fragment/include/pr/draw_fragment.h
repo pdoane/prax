@@ -31,29 +31,30 @@ enum {
 };
 typedef uint8_t PrDrawFragmentPaths;
 
-// What the backend does where a list embeds another. A frozen list's records depend only on its commands and on the
-// state where it is embedded: the transform, the clip, the opacity and how it composites.
-enum {
-    // The backend keeps the records that it made for a list, and copies them where a later frame embeds the list in the
-    // same state, or in the same state moved by whole target pixels.
-    PrDrawFragmentEmbeds_Keep,
-
-    PrDrawFragmentEmbeds_Walk,          // the backend walks the list's commands at every embed
-};
-typedef uint8_t PrDrawFragmentEmbeds;
-
 // The smallest side length of a glyph atlas page, in texels. A smaller `atlasSize` is raised to it.
 enum { kPrDrawFragmentAtlasMinSize = 64 };
 
-// How the backend draws.
+// How the backend draws. A test that compares the backend's optimizations with the paths that they replace creates the
+// backend with those paths (pr/draw_fragment_reference.h).
 typedef struct PrDrawFragmentOptions {
     PrDrawGlyphDecoder* PR_NULLABLE glyphDecoder;   // draws the glyphs that are pictures; without it, they draw nothing
     PrDrawFragmentPaths paths;
-    uint32_t atlasSize;                     // the side length of the glyph atlas pages, in texels
-    PrDrawFragmentEmbeds embeds;
+
+    // The side length of the glyph atlas pages, in texels. A full atlas empties a page that holds no glyph or path that
+    // the frame draws, so a host that draws many glyphs in one frame takes larger pages, and a host short of device
+    // memory smaller ones.
+    uint32_t atlasSize;
+
+    // The texels, over every mip level, that the kept layers of list sources of each frame may hold. A frame keeps the
+    // layers that it draws for its own later builds, so two frames that sample one source each keep a layer of it. A
+    // layer larger than the budget is not kept. A build that leaves its frame's kept layers past the budget frees those
+    // that it did not read, least recently used first, so the layers that one build reads may hold more. A host short
+    // of device memory lowers the budget, and pays for it by rendering the sources that it samples again.
+    uint64_t sourceBudget;
 } PrDrawFragmentOptions;
 
-// Returns options with no glyph decoder, Tiles paths, atlas pages of 1024 texels on a side, and embeds kept.
+// Returns options with no glyph decoder, Tiles paths, atlas pages of 1024 texels on a side, and list sources kept
+// within a budget of 8M texels.
 PrDrawFragmentOptions prDrawFragmentOptionsDefault(void);
 
 // Creates a renderer that renders on `device` into textures. Null options mean the defaults. Returns NotSupported if

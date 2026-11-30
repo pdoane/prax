@@ -174,11 +174,18 @@ typedef uint8_t PrDrawSourceKind;
 //   texture that others share, such as a texture cache's region (pr/texture_cache.h). The values are sRGB encoded, as a
 //   sampler reads them. The texture has the mip levels that it was created with. The host keeps it alive and unchanged
 //   until the frames that draw it are done.
+//
+// A Texture source is settled if the host also keeps the texels within `rect` unchanged for as long as any list holds
+// the source, and the picture they show is not about to be replaced. A texture cache keeps a region's texels while a
+// list holds the region's source (prDrawListHoldSource), so a region of a still picture is settled. A renderer may keep
+// what it renders from a list of settled sources from one frame to the next (prDrawListIsSettled). A List source does
+// not use `settled`: its list says whether it is settled.
 PR_NO_PADDING_BEGIN
 typedef struct PrDrawSource {
     PrDrawSourceKind kind;
     PrTextureAlpha alpha;                       // Texture
-    uint8_t _pad[6];
+    bool settled;                               // Texture
+    uint8_t _pad[5];
     PrRect rect;                                // texels, or for List an area of what the list draws
     PrUVec2 extent;                             // Texture
     union {
@@ -189,14 +196,16 @@ typedef struct PrDrawSource {
 } PrDrawSource;
 PR_NO_PADDING_END
 
-// Returns a source of each kind. A list source freezes the list.
+// Returns a source of each kind. A list source freezes the list. A Texture source of a texture that the host owns is
+// not settled, since the host keeps the texture unchanged only until the frames that draw it are done.
 PrDrawSource prDrawSourceList(PrDrawList* list, PrRect rect);
 PrDrawSource prDrawSourceTexture(PrTexture texture, PrUVec2 extent, PrRect rect);
 
 // Returns a Texture source of `rect` of the picture that `region` holds. `rect` is in the texels of the picture's
 // source, as `orientation` displays them. Pass zero for a rect in stored texels, and the source's orientation for a
 // brush that prDrawBrushImageUpright then turns upright. A region may hold a preview, which is the same picture in
-// fewer texels. The rect is scaled to the texels that the region holds (prTextureRegionRect).
+// fewer texels. The rect is scaled to the texels that the region holds (prTextureRegionRect). The source is settled
+// unless the region is of a picture that plays (PrTextureRegion::playing), whose next picture brings a new list.
 PrDrawSource prDrawSourceRegion(const PrTextureRegion* region, PrRect rect, PrTextureOrientationFlags orientation);
 
 // Returns true if the source names an object of its kind and its rect has nonzero area.
@@ -532,17 +541,38 @@ PrDrawMask prDrawMaskDefault(const PrDrawBrush* brush);
 // list draws outside `area` is not read.
 PrDrawMask prDrawMaskFromList(PrDrawList* list, PrRect area, PrDrawMaskMode mode, PrColorSpace space);
 
+// Returns the image fill, read only over `visible`, the target pixels where it can show, which `toPixels` maps its
+// brush space onto. A fill of a list keeps, along each axis, only the part of its tile over those pixels and the pixels
+// that its filter reads around them, if one copy of its tile holds them all there: the tile itself for tiles that do
+// not repeat, of which the part outside the tile is transparent, or that extend by Pad, and any copy for tiles that
+// repeat, but a mirrored one. The kept part draws once, so a renderer renders no more of the list than can show,
+// however large the tile is. Its edges lie whole texels from its copy's corner, at the largest scale from brush space
+// to the pixels, at which a renderer renders a list, so that the list renders onto the texels that the whole tile would
+// if the tile is a whole number of them, and onto texels a fraction of one apart otherwise. The mip levels of a kept
+// part hold less of the list near its edges than the whole tile's. Any other fill, of another source or whose tile
+// shows whole, is returned as it is. Over `visible`, the result paints what the fill paints, filtered from those
+// texels.
+PrDrawImageFill prDrawImageFillWithin(const PrDrawImageFill* image, PrAffine2 toPixels, PrIRect visible);
+
+// Returns the mask, read only over `visible`, the pixels of the group's layer where its result can show, which
+// `toPixels` maps the group's space onto, as prDrawImageFillWithin keeps a mask of an image in user space, such as a
+// mask of a list (prDrawMaskFromList). Any other mask is returned as it is.
+PrDrawMask prDrawMaskWithin(const PrDrawMask* mask, PrAffine2 toPixels, PrIRect visible);
+
 // A texture of the host's that a group draws into in place of a layer that starts transparent (PrDrawGroup::layer). It
 // keeps what the group drew into it before, from one frame to the next and from one renderer to another. The group's
-// `bounds` map onto its texels.
+// `bounds` map onto its texels: they are where its contents draw, the area that the texture holds.
 //
 // `*drawn` is the revision of the contents that the texture holds, which the host keeps, and `revision` is the newest
 // revision of the groups inside the layer's group (PrDrawGroup::revision). Preparing a frame claims the groups past
 // `*drawn`: it raises `*drawn` to `revision` atomically, and draws only the groups whose revisions are past the value
 // that it raised. So contents that a host records once, in groups of rising revisions, draw into the texture once,
 // however many frames and renderers draw them, and renderers on several threads may prepare lists that draw the same
-// texture. On a device, each renderer's commands draw what it claimed, so work submitted after them sees it. In memory,
-// the host draws a texture from one thread at a time.
+// texture. On a device, each renderer's commands draw what it claimed, so work submitted after them sees it. A renderer
+// whose commands are cancelled (prGpuCommandsCancel) lowers `*drawn` back to the value that it raised, unless a later
+// claim has raised it since, so that the next frame draws those groups. `drawn` therefore stays valid until the
+// commands of every frame that claimed through it are submitted or cancelled. In memory, the host draws a texture from
+// one thread at a time.
 typedef struct PrDrawGroupLayer {
     PrGpuTexture texture;           // drawn into and sampled, in a format that the renderer draws layers in
     PrUVec2 extent;                 // in texels
@@ -556,7 +586,12 @@ typedef struct PrDrawGroupLayer {
 // effect draws its contents straight onto the target. Such a group has full opacity, source-over and normal, no filter,
 // backdrop, mask, projection or layer, and is neither isolated nor knockout.
 //
-// `bounds` is the area that the group may cover in the current space, or empty to use the bounds of the current clip.
+// `bounds` is where the group's contents may draw, in the current space, or empty if that is unknown. It is the area of
+// the contents, not of the group's result: a filter's result reaches past it by the filter's spread, within the
+// filter's own region (prDrawFilterBuilderSetRegion), and a backdrop draws over its own filter's region. A renderer may
+// leave out what the contents draw outside the bounds. A list gives a group without bounds the bounds of its contents
+// when it closes (prDrawListPushGroup), so a producer sets them only to cut the contents, as a projected plane or the
+// host's texture does. prDrawGroupResultArea derives the area of the result.
 typedef struct PrDrawGroup {
     PrRect bounds;
     float opacity;

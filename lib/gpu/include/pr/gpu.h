@@ -860,7 +860,8 @@ typedef struct PrGpuSamplerDesc {
 PrGpuSamplerDesc prGpuSamplerDescDefault(PrGpuFilter filter, PrGpuAddress address);
 
 // Returns a sampler for `desc`. Equal descriptions return the same sampler, which lives as long as the device, so
-// samplers are never destroyed. Returns Limit if the device has no sampler handle left.
+// samplers are never destroyed. Returns Limit if the device has no sampler handle left, and NotSupported for Border
+// addressing on a device without PrGpuFeatureFlag_BorderAddress.
 PrStatus prGpuSamplerIntern(PrGpuDevice* device, const PrGpuSamplerDesc* desc, PrGpuSampler* out);
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1327,7 +1328,8 @@ typedef struct PrGpuDispatchIndirect {
 // block, and layers `layerBytes` apart, a multiple of `rowBytes`, or zero for layers that follow one another. Copies
 // are ordered with other work only by barriers: the source is in PrGpuAccessFlag_CopyRead and the target in
 // PrGpuAccessFlag_CopyWrite. A copy into a texture reads from an Upload buffer, and a copy from a texture writes to a
-// Readback buffer.
+// Readback buffer. A copy between textures copies bits, so their formats are the same, or the two sRGB forms of one
+// format (prGpuFormatPlain).
 void prGpuCommandsCopyBuffer(PrGpuCommands* commands, PrGpuBuffer source, uint64_t sourceOffset, PrGpuBuffer target,
     uint64_t targetOffset, uint64_t size);
 void prGpuCommandsCopyTexture(PrGpuCommands* commands, PrGpuTexture source, const PrGpuTextureRegion* sourceRegion,

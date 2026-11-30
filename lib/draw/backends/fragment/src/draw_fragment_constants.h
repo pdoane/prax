@@ -67,13 +67,66 @@ typedef uint8_t FragmentCoverage;
 enum : uint32_t {
     FragmentInstanceFlag_Coverage = 0xff,             // its FragmentCoverage
     FragmentInstanceFlag_ReadsDestination = 0x100,    // its paint record composites by reading the destination
-    FragmentInstanceFlag_Basic = 0x200,               // simple enough for the basic pipeline (fragmentShadeBasic)
 
     // Its paint replaces the destination with no blending, which its coverage is whole wherever it draws (a Clear
     // within a clip that lets through whole pixels).
-    FragmentInstanceFlag_Writes = 0x400,
+    FragmentInstanceFlag_Writes = 0x200,
+
+    FragmentInstanceFlag_Class = 0xf000,              // its FragmentClass, shifted by kFragmentClassShift
 };
 typedef uint32_t FragmentInstanceFlags;
+
+// Where an instance's flags hold its FragmentClass.
+PR_FRAGMENT_CONSTANT uint32_t kFragmentClassShift = 12;
+
+// The specializations of the fragment shader that blend an instance over the destination, each an entry point of its
+// own (fragmentShadeBasic and the others). Each class takes the instances that its comment describes, and renders for
+// them exactly what the general entry point renders: it runs the general code, with the code that its instances never
+// reach compiled out. An instance's class is the smallest class that takes it, which the builder computes from the
+// instance and its records alone (fragmentClassOf). The device draws each run of instances of one class with that
+// class's pipeline.
+//
+// An instance that reads or writes the destination (FragmentInstanceFlag_ReadsDestination, FragmentInstanceFlag_Writes)
+// is General. The other classes are defined by the records, in these terms:
+//
+// - Simple coverage: Solid, Rect, Triangle or Atlas.
+// - Round coverage: Shape or Ring. A corner of any shape qualifies, since every class evaluates corners with the
+//   general code.
+// - Shadow coverage: Shadow, outer or inner, of any sigma.
+// - An image paint: a FragmentPaint of kind Image whose `read` is Sampler and whose `sampling` is not Cubic, with
+//   `pieceCount`, `map` and `limit` zero and no `groupMask`. Its tile modes, spacing, tile flags, alpha, sampler and
+//   brush matrix may be any. Texel reads, Cubic sampling, pieces, a mapped stroke, a limit and a group mask are left to
+//   General.
+// - A layer paint: a FragmentPaint of kind Layer with `map` zero and no `groupMask`, with or without a `matrix`.
+// - A rectangular clip: no clip, or a FragmentClip with no shapes and no mask.
+// - A clip of one shape: a FragmentClip with one shape, of any corners, transform or inversion, and no mask.
+//
+// Opaque takes the Basic instances that replace every pixel that they shade (fragmentInstanceIsOpaque): Solid coverage
+// over a quad of whole target pixels, of kFragmentOpaqueMinPixels or more, within a rectangular clip's rectangle, with
+// no paint record and a color of alpha one. Its pipeline runs Basic's entry point with blending off, which renders
+// those instances exactly as Basic does, so that the device need not read what lies beneath.
+//
+// Each class but General takes its instances under a rectangular clip. The Clipped form of each but Opaque takes them
+// under a rectangular clip or a clip of one shape. A clip with a mask or with two shapes is left to General.
+enum : uint32_t {
+    FragmentClass_General,          // every instance (fragmentShade)
+    FragmentClass_Basic,            // simple coverage and no paint record
+    FragmentClass_Layer,            // simple coverage, and no paint record or a layer paint
+    FragmentClass_Image,            // simple coverage, and no paint record or an image paint
+    FragmentClass_Round,            // simple or round coverage, and no paint record, an image paint or a layer paint
+    FragmentClass_Shadow,           // shadow coverage and no paint record
+    FragmentClass_BasicClipped,
+    FragmentClass_LayerClipped,
+    FragmentClass_ImageClipped,
+    FragmentClass_RoundClipped,
+    FragmentClass_ShadowClipped,
+    FragmentClass_Opaque,           // Basic that replaces every pixel that it shades, drawn unblended
+    FragmentClass_Count,
+};
+typedef uint32_t FragmentClass;
+
+// The distance from a class but General to its Clipped form.
+PR_FRAGMENT_CONSTANT uint32_t kFragmentClassClipped = FragmentClass_BasicClipped - FragmentClass_Basic;
 
 // What a paint record paints. A gradient reads its parameters from the record's `gradient`, in brush space. It is
 // transparent where it has no parameter, and past its ends if it extends by None.
@@ -135,7 +188,10 @@ enum : uint32_t {
     FragmentAddress_Clamp,
     FragmentAddress_Repeat,
     FragmentAddress_Mirror,
-    FragmentAddress_Zero,             // transparent past the texture's edge
+
+    // Transparent past the texture's edge. On a device without border addressing it clamps, and no read relies on it
+    // there (fragmentDeviceAddressesBorder).
+    FragmentAddress_Zero,
 };
 typedef uint8_t FragmentAddress;
 
@@ -145,6 +201,30 @@ typedef uint8_t FragmentAddress;
 // footprint.
 PR_FRAGMENT_CONSTANT uint32_t kFragmentAnisotropicSamplers = 16;
 PR_FRAGMENT_CONSTANT uint32_t kFragmentSamplers = 32;
+
+// The sampler through which filter steps filter a layer bilinearly: transparent past the texture's edge along both
+// axes, on a device with border addressing. A step reads through it as far as the layer's entry says (FragmentReach),
+// and reads the texels itself past that.
+PR_FRAGMENT_CONSTANT uint32_t kFragmentFilterSampler = FragmentAddress_Zero * 4 + FragmentAddress_Zero;
+
+// How far past a layer's extent a filter step reads the layer's entry through kFragmentFilterSampler, which a read that
+// lies farther reads texel by texel, transparent outside the layer.
+enum : uint32_t {
+    // Within the texture, whose texels past the layer's extent are transparent: the sampler clamps at the texture's
+    // edge, on a device without border addressing.
+    FragmentReach_Texture,
+
+    // Anywhere: past the texture's edge, the sampler reads transparency.
+    FragmentReach_Border,
+
+    // Within the box and its gutter of a shared layer (FragmentAtlas), past which lie other layers.
+    FragmentReach_Box,
+};
+typedef uint32_t FragmentReach;
+
+// The transparent texels around the box of each shared layer in its atlas (FragmentAtlas), through which a bilinear
+// read at the box's edge reads transparency.
+PR_FRAGMENT_CONSTANT int32_t kFragmentBoxGutter = 1;
 
 // The steps of a gradient's ramp table from 0 to 1, and the colors per unit of the parameter in a ramp's pieces that
 // mix nonlinearly (prDrawGradientRamp).
@@ -190,9 +270,22 @@ enum : uint32_t {
     FragmentFilterOp_Arithmetic,
 
     // The first input blurred along x or y by a Gaussian of sigma values[0] pixels. A read beyond the rectangle in
-    // values[2..5] (left, top, right, bottom) follows the PrImageEdgeMode in values[1].
+    // values[2..5] (left, top, right, bottom) follows the PrImageEdgeMode in values[1]. `data` holds the kernel: its
+    // radius r, the weights of the taps at 0 to r pixels from the centre, which sum to one over both sides, then for
+    // each pair of taps from the centre out, 2k + 1 and 2k + 2 for k below (r + 1) / 2, their summed weight and the
+    // offset of the point between them that a bilinear read weighs them by. A tap past r weighs nothing.
     FragmentFilterOp_BlurX,
     FragmentFilterOp_BlurY,
+
+    // The first input at half its resolution along x if values[0] is 1, and along y if values[1] is 1. A pixel p of the
+    // result covers the input's pixels 2p and 2p + 1 along an axis that halves, and is their neighborhood weighted 1,
+    // 3, 3, 1 from 2p - 1 to 2p + 2. A read beyond the rectangle in values[3..6] (left, top, right, bottom), in the
+    // input's pixels, follows the PrImageEdgeMode in values[2].
+    FragmentFilterOp_Reduce,
+
+    // The first input, whose pixels are values[0] by values[1] of the result's pixels, each 1 or 2, interpolated
+    // bilinearly between their centers. A read past the input's rectangle takes its edge pixel.
+    FragmentFilterOp_Expand,
 
     // Each channel's smallest or largest value in the first input within values[0] pixels along x or y, as the
     // PrDrawMorphologyOp in values[1] says.
@@ -211,6 +304,13 @@ enum : uint32_t {
 
     FragmentFilterOp_Tile,            // the first input's rectangle in values[0..3] repeated
     FragmentFilterOp_Alpha,           // black with the first input's alpha
+
+    // The first input's alpha in every channel, for a layer of one channel (FragmentLayer::single).
+    FragmentFilterOp_AlphaRed,
+
+    // The first input over a shadow: the second input's red channel, an alpha of one channel, read bilinearly at the
+    // pixel moved back by (values[0], values[1]) pixels, times the straight color in values[2..5].
+    FragmentFilterOp_DropShadow,
     FragmentFilterOp_InverseAlpha,    // black with one minus the first input's alpha
     FragmentFilterOp_Colorize,        // the straight color in values[0..3] times the first input's alpha
     FragmentFilterOp_Over,            // the first input source-over the second
@@ -232,14 +332,29 @@ enum : uint32_t {
     // The first input mixed toward the second by t = clamp((a - values[0]) / (values[1] - values[0]), 0, 1), where a is
     // the third input's alpha.
     FragmentFilterOp_Mix,
+
+    FragmentFilterOp_Convert,         // the first input, converted as the flags say
+
+    // A drop shadow's last step: the first input, which holds alpha in its red channel blurred along x (BlurX with
+    // FragmentFilterFlag_Alpha), blurred along y as BlurY does with the shift in values[6], tinted by the straight
+    // color in values[8..11], and the second input composited over it. The shift of each pass moves the shadow by a
+    // fraction of a pixel, as each tap reads between pixels through the sampler.
+    FragmentFilterOp_BlurShadow,
 };
 typedef uint8_t FragmentFilterOp;
 
-// How a filter step converts colors. The third input is never converted.
+// How a filter step converts colors. A layer holds color premultiplied in sRGB's encoding, as every layer of the frame
+// does, or premultiplied in linear light, as the layers within a filter graph that computes in linear light do. A step
+// converts an input that holds the other kind as it reads it, and its result as it writes it. The third input is never
+// converted.
 enum : uint32_t {
-    FragmentFilterFlag_LinearInputs = 1 << 0,     // inputs are converted from sRGB's encoding to linear light
-    FragmentFilterFlag_LinearResult = 1 << 1,     // the result is converted back to sRGB's encoding
-    FragmentFilterFlag_RawFirst = 1 << 2,         // the first input is read without conversion
+    FragmentFilterFlag_DecodeFirst = 1 << 0,      // the first input holds encoded color, which is read in linear light
+    FragmentFilterFlag_DecodeSecond = 1 << 1,
+    FragmentFilterFlag_EncodeFirst = 1 << 2,      // the first input holds linear color, which is read encoded
+    FragmentFilterFlag_EncodeSecond = 1 << 3,
+    FragmentFilterFlag_EncodeResult = 1 << 4,     // the result is computed in linear light and written encoded
+    FragmentFilterFlag_LinearSpace = 1 << 5,      // the step computes in linear light, as a color that it tints by
+    FragmentFilterFlag_Alpha = 1 << 6,            // a blur reads its input's alpha, and writes it to red
 };
 typedef uint8_t FragmentFilterFlags;
 

@@ -481,6 +481,136 @@ void gradients(PrDrawList* list, float, float, double) {
     });
 }
 
+// Returns a filter of one node, which reads the group's source.
+const PrDrawFilter* filterOfNode(const PrDrawFilterNode& node) {
+    PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
+    prDrawFilterBuilderAdd(builder, &node);
+    const PrDrawFilter* filter = prDrawFilterCreate(builder);
+    prDrawFilterBuilderDestroy(builder);
+    return filter;
+}
+
+// Returns a node of `kind` in sRGB that reads the group's source.
+PrDrawFilterNode filterNode(PrDrawFilterKind kind) {
+    PrDrawFilterNode node{};
+    node.kind = kind;
+    node.space = PrColorSpace_Srgb;
+    node.inputs[0] = PrDrawFilterInput_Source;
+    return node;
+}
+
+// Draws a page's content for filters to act on: rows of cards with headings and text.
+void pageContent(PrDrawList* list, PrRect area) {
+    cells(area, PrVec2{250, 150}, 20, [&](PrRect r, uint32_t i, uint32_t, uint32_t) {
+        prDrawListCornerRect(list, prCornerRectRound(r, 12), {.color = kWhite});
+        prDrawListRect(list, PrRect{r.left, r.top + 12, r.right, r.top + 70}, {.color = paletteColor(i)});
+        drawText(list, uiText(15), "Section heading", PrVec2{r.left + 14, r.top + 96});
+        drawText(list, uiText(12, kGray), "A line of detail text", PrVec2{r.left + 14, r.top + 120});
+    });
+}
+
+// Draws a page behind wide decorative blurs: large blurred shapes behind the content, as a landing page's background
+// glows, and a drop shadow filter on a card.
+void blurredBackground(PrDrawList* list, float, float, double) {
+    prDrawListRect(list, PrRect{0, 0, 1100, 800}, {.color = PrColor{.96f, .96f, .98f, 1}});
+    PrDrawFilterNode blur = filterNode(PrDrawFilterKind_Blur);
+    blur.blur.sigma = PrVec2{60, 60};
+    PrDrawGroup group = prDrawGroupDefault();
+    group.filter = filterOfNode(blur);
+    prDrawListPushGroup(list, &group);
+    prDrawListEllipse(list, PrVec2{240, 200}, PrVec2{220, 160}, 0, {.color = withAlpha(kPurple, .7f)});
+    prDrawListEllipse(list, PrVec2{820, 300}, PrVec2{260, 200}, 0, {.color = withAlpha(kTeal, .6f)});
+    prDrawListEllipse(list, PrVec2{520, 640}, PrVec2{300, 140}, 0, {.color = withAlpha(kGold, .6f)});
+    prDrawListPopGroup(list);
+    prDrawFilterRelease(group.filter);
+    pageContent(list, PrRect{40, 40, 1060, 760});
+    PrDrawFilterNode drop = filterNode(PrDrawFilterKind_DropShadow);
+    drop.shadow.offset = PrVec2{0, 18};
+    drop.shadow.sigma = PrVec2{30, 30};
+    drop.shadow.color = withAlpha(kInk, .35f);
+    group = prDrawGroupDefault();
+    group.filter = filterOfNode(drop);
+    prDrawListPushGroup(list, &group);
+    PrRect card{330, 220, 770, 560};
+    prDrawListCornerRect(list, prCornerRectRound(card, 16), {.color = kWhite});
+    drawText(list, uiText(20), "A raised card", PrVec2{card.left + 24, card.top + 48});
+    prDrawListPopGroup(list);
+    prDrawFilterRelease(group.filter);
+}
+
+// Draws icons, each under a drop shadow filter in a group without bounds, as CSS's drop-shadow() over a toolbar's icons
+// records them: the group's layer and the filter's steps need cover only the icon and its shadow.
+void shadowedIcons(PrDrawList* list, float, float, double) {
+    prDrawListRect(list, PrRect{0, 0, 1100, 800}, {.color = PrColor{.95f, .95f, .96f, 1}});
+    PrPath* paths[3] = {iconPath(0), iconPath(1), iconPath(2)};
+    PrDrawFilterNode shadow = filterNode(PrDrawFilterKind_DropShadow);
+    shadow.shadow = PrDrawFilterShadow{.offset = {2, 3}, .sigma = {4, 4}, .color = PR_COLOR16(0, 0, 0, .5f)};
+    const PrDrawFilter* filter = filterOfNode(shadow);
+    cells(PrRect{40, 40, 1060, 200}, PrVec2{48, 48}, 24, [&](PrRect r, uint32_t i, uint32_t, uint32_t) {
+        PrDrawGroup group = prDrawGroupDefault();
+        group.filter = filter;
+        prDrawListPushGroup(list, &group);
+        prDrawListCornerRect(list, prCornerRectRound(r, 10), {.color = paletteColor(i)});
+        prDrawListPushTransformAffine2(list, PrAffine2{2, 0, 0, 2, r.left + 4, r.top + 4});
+        prDrawListPath(list, paths[i % 3], PrPathFillRule_NonZero, {.color = kWhite});
+        prDrawListPopTransform(list);
+        prDrawListPopGroup(list);
+    });
+    prDrawFilterRelease(filter);
+    for (PrPath* path : paths)
+        prPathDestroy(path);
+}
+
+// Draws translucent panels that blur what lies beneath them: a header, a sidebar and a dialog over a page, as frosted
+// glass. A backdrop's blur reads past its edges by mirroring, as CSS's backdrop-filter does.
+void frostedPanels(PrDrawList* list, float, float, double) {
+    prDrawListRect(list, PrRect{0, 0, 1100, 800}, {.color = PrColor{.93f, .94f, .96f, 1}});
+    pageContent(list, PrRect{20, 20, 1080, 780});
+    struct Panel {
+        PrRect area;
+        float sigma;
+        float radius;
+    };
+    const Panel panels[] = {
+        {PrRect{0, 0, 1100, 64}, 20, 0},
+        {PrRect{0, 64, 240, 800}, 24, 0},
+        {PrRect{350, 220, 850, 560}, 40, 18},
+    };
+    for (const Panel& panel : panels) {
+        PrDrawFilterNode blur = filterNode(PrDrawFilterKind_Blur);
+        blur.blur.sigma = PrVec2{panel.sigma, panel.sigma};
+        blur.blur.edge = PrImageEdgeMode_Mirror;
+        PrDrawGroup group = prDrawGroupDefault();
+        group.bounds = panel.area;
+        group.backdrop = filterOfNode(blur);
+        prDrawListPushClipCornerRect(list, prCornerRectRound(panel.area, panel.radius), PrDrawEdges_Antialiased);
+        prDrawListPushGroup(list, &group);
+        prDrawListRect(list, panel.area, {.color = withAlpha(kWhite, .55f)});
+        drawText(list, uiText(15), "Frosted panel", PrVec2{panel.area.left + 20, panel.area.top + 38});
+        prDrawListPopGroup(list);
+        prDrawListPopClip(list);
+        prDrawFilterRelease(group.backdrop);
+    }
+}
+
+// Draws a page under a header whose backdrop blurs progressively, sharp at its bottom edge and most blurred at the top.
+void progressiveHeader(PrDrawList* list, float, float, double) {
+    prDrawListRect(list, PrRect{0, 0, 1100, 800}, {.color = PrColor{.93f, .94f, .96f, 1}});
+    pageContent(list, PrRect{20, 20, 1080, 780});
+    PrRect header{0, 0, 1100, 220};
+    PrDrawFilterNode progressive = filterNode(PrDrawFilterKind_ProgressiveBlur);
+    progressive.progressive.sigma = 24;
+    const PrDrawColorStop ramp[] = {{.offset = 0, .color = kWhite}, {.offset = 1, .color = withAlpha(kWhite, 0)}};
+    progressive.progressive.brush = prDrawBrushLinear(PrVec2{0, header.top}, PrVec2{0, header.bottom}, ramp, 2);
+    PrDrawGroup group = prDrawGroupDefault();
+    group.bounds = header;
+    group.backdrop = filterOfNode(progressive);
+    prDrawListPushGroup(list, &group);
+    drawText(list, uiText(20), "A header over the page", PrVec2{24, 44});
+    prDrawListPopGroup(list);
+    prDrawFilterRelease(group.backdrop);
+}
+
 // Draws a settings window: a sidebar, a toolbar, cards with shadows and borders, labels, toggles and icons, in the
 // order that a tree of views paints them.
 void interface(PrDrawList* list, float, float, double time) {
@@ -570,6 +700,10 @@ const Array<Drawing>& workloadDrawings() {
         {"Thumbnails", "A grid of distinct small images, more than one draw can bind on the slots tier.", thumbnails},
         {"Opacity groups", "Buttons faded by opacity groups.", opacityGroups},
         {"Gradients", "Buttons filled with linear and radial gradients.", gradients},
+        {"Blurred background", "Wide blurs of shapes behind a page, and a card's wide drop shadow.", blurredBackground},
+        {"Shadowed icons", "Icons, each under a drop shadow filter in a group without bounds.", shadowedIcons},
+        {"Frosted panels", "A header, a sidebar and a dialog that blur what lies beneath them.", frostedPanels},
+        {"Progressive header", "A header whose backdrop blurs more toward its top.", progressiveHeader},
         {"Interface", "A settings window, drawn as a tree of views paints it.", interface},
         {
             "Terminal", "A process monitor's frame on a terminal of 120 by 40 cells, its rows embedded.", terminal,

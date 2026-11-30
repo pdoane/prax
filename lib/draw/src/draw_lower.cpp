@@ -11,6 +11,7 @@
 #include "pr/color_space.h"
 #include "pr/draw_commands.h"
 #include "pr/draw_glyph.h"
+#include "pr/draw_list.h"
 #include "pr/float.h"
 #include "pr/hash.h"
 #include "pr/mem.h"
@@ -331,11 +332,19 @@ constexpr uint32_t kWaveMaxLines = 65536;
 // A border contour: the outer shape inset by a fraction of each side's width.
 using Contour = PrCornerRect;
 
-// A band of a side that a style paints between two contours, and whether the band is shaded.
+// How a band paints its side's color.
+enum {
+    BandPaint_Plain,            // the color itself
+    BandPaint_Light,            // in the light tone (prDrawBorderTone)
+    BandPaint_Dark,             // in the dark tone
+};
+typedef uint8_t BandPaint;
+
+// A band of a side that a style paints between two contours, and how it paints the side's color.
 struct Band {
     float from;
     float to;
-    bool shaded;
+    BandPaint paint;
 };
 
 // Points of an outer contour paired with points of an inner one along a side.
@@ -493,28 +502,31 @@ float trackLength(const Track& t) {
 }
 
 uint32_t bandsOf(PrDrawBorderStyle style, uint32_t side, Band out[2]) {
+    // The light falls from the top left, so a side's band is dark where the style sinks it away from the light.
     bool topLeft = side == PrRectSide_Top || side == PrRectSide_Left;
+    BandPaint sunk = topLeft ? BandPaint_Dark : BandPaint_Light;
+    BandPaint raised = topLeft ? BandPaint_Light : BandPaint_Dark;
     switch (style) {
         case PrDrawBorderStyle_Double:
-            out[0] = Band{0, 1.0f / 3, false};
-            out[1] = Band{2.0f / 3, 1, false};
+            out[0] = Band{0, 1.0f / 3, BandPaint_Plain};
+            out[1] = Band{2.0f / 3, 1, BandPaint_Plain};
             return 2;
         case PrDrawBorderStyle_Groove:
-            out[0] = Band{0, 0.5f, topLeft};
-            out[1] = Band{0.5f, 1, !topLeft};
+            out[0] = Band{0, 0.5f, sunk};
+            out[1] = Band{0.5f, 1, raised};
             return 2;
         case PrDrawBorderStyle_Ridge:
-            out[0] = Band{0, 0.5f, !topLeft};
-            out[1] = Band{0.5f, 1, topLeft};
+            out[0] = Band{0, 0.5f, raised};
+            out[1] = Band{0.5f, 1, sunk};
             return 2;
         case PrDrawBorderStyle_Inset:
-            out[0] = Band{0, 1, topLeft};
+            out[0] = Band{0, 1, sunk};
             return 1;
         case PrDrawBorderStyle_Outset:
-            out[0] = Band{0, 1, !topLeft};
+            out[0] = Band{0, 1, raised};
             return 1;
         default:
-            out[0] = Band{0, 1, false};
+            out[0] = Band{0, 1, BandPaint_Plain};
             return 1;
     }
 }
@@ -524,10 +536,12 @@ PrColor colorOf(const PrDrawBorderSide& side) {
     return side.brush != nullptr ? PrColor{1, 1, 1, side.brush->opacity} : PrColor(side.color);
 }
 
-PrColor shaded(PrColor color, bool shade) {
-    if (!shade)
-        return color;
-    return PrColor{color.r * kPrDrawBorderShade, color.g * kPrDrawBorderShade, color.b * kPrDrawBorderShade, color.a};
+PrColor painted(PrColor color, BandPaint paint) {
+    switch (paint) {
+        case BandPaint_Light: return prDrawBorderTone(color, PrDrawBorderTone_Light);
+        case BandPaint_Dark: return prDrawBorderTone(color, PrDrawBorderTone_Dark);
+        default: return color;
+    }
 }
 
 bool brushEquals(const PrDrawBrush* PR_NULLABLE a, const PrDrawBrush* PR_NULLABLE b) {
@@ -626,6 +640,56 @@ void clipPolygon(RawArray<PrVec2>& polygon, PrVec2 at, PrVec2 normal, RawArray<P
     polygon.append(scratch.span());
 }
 
+// The band of a track divided into the quadrilaterals between consecutive pairs of its points, which together cover the
+// track's polygon (addTrackPolygon). Each is the intersection of half planes, each a point on an edge and the normal
+// toward the quadrilateral, as clipPolygon takes them. A quadrilateral of no area is left out.
+struct TrackQuads {
+    RawArray<PrVec2> edges;
+    RawArray<uint32_t> starts;      // where each quadrilateral's half planes start in `edges`, and one past the last
+    RawArray<PrRect> bounds;
+};
+
+// Divides the band of the track into its quadrilaterals. Returns false if one of them is not convex.
+bool quadsOf(const Track& t, TrackQuads& out) {
+    out.edges.clear();
+    out.starts.clear();
+    out.bounds.clear();
+    out.starts.push(0);
+    for (uint32_t i = 0; i + 1 < t.outer.count; ++i) {
+        const PrVec2 corners[4] = {t.outer.data[i], t.outer.data[i + 1], t.inner.data[i + 1], t.inner.data[i]};
+        PrVec2 points[4];
+        uint32_t count = 0;
+        for (PrVec2 c : corners) {
+            if (count == 0 || length(c - points[count - 1]) > 0)
+                points[count++] = c;
+        }
+        while (count > 1 && !(length(points[0] - points[count - 1]) > 0))
+            --count;
+        float area = 0;
+        for (uint32_t k = 0; k < count; ++k)
+            area += prVec2Cross(points[k], points[(k + 1) % count]);
+        if (count < 3 || !(prF32Abs(area) > 1e-9f))
+            continue;
+        PrRect box{points[0].x, points[0].y, points[0].x, points[0].y};
+        for (uint32_t k = 0; k < count; ++k) {
+            PrVec2 a = points[k];
+            PrVec2 d = points[(k + 1) % count] - a;
+            // A turn against the quadrilateral's winding makes it concave.
+            if (prVec2Cross(d, points[(k + 2) % count] - points[(k + 1) % count]) * area < 0)
+                return false;
+            out.edges.push(a);
+            out.edges.push(area > 0 ? PrVec2{-d.y, d.x} : PrVec2{d.y, -d.x});
+            box = PrRect{
+                prF32Min(box.left, a.x), prF32Min(box.top, a.y), prF32Max(box.right, a.x),
+                prF32Max(box.bottom, a.y),
+            };
+        }
+        out.starts.push(out.edges.count);
+        out.bounds.push(box);
+    }
+    return true;
+}
+
 // Returns the direction of the track's outer edge at arc length `s`.
 PrVec2 outerDirection(const Track& t, float s) {
     float f = 0;
@@ -675,15 +739,21 @@ void lowerSide(Border& b, uint32_t side) {
         float total = trackLength(b.track);
         if (!(total > 0))
             return;
-        addTrackPolygon(&b.shape, b.track, 0, total);
         // Each dash is the side's region cut by lines square to the outer edge at its ends, so every gap crosses the
-        // whole band.
+        // whole band. Within the band, it is the dash cut to each of the band's quadrilaterals, convex polygons that
+        // meet along shared edges, so the dashes need no cut. A band with a concave quadrilateral cuts the band's
+        // polygon by the dashes instead.
         uint32_t n = periodsOf(s, total, 4);
         float period = total / float(n);
         RawArray<PrVec2> wedge;
         RawArray<PrVec2> dash;
+        RawArray<PrVec2> piece;
         RawArray<PrVec2> scratch;
+        TrackQuads quads;
         wedgePoints(b, side, wedge);
+        bool convex = quadsOf(b.track, quads);
+        if (!convex)
+            addTrackPolygon(&b.shape, b.track, 0, total);
         for (uint32_t k = 0; k <= n; ++k) {
             float center = float(k) * period;
             float from = center - period * 3 / 8;
@@ -694,12 +764,35 @@ void lowerSide(Border& b, uint32_t side) {
                 clipPolygon(dash, outerAt(b.track, from), outerDirection(b.track, from), scratch);
             if (to < total)
                 clipPolygon(dash, outerAt(b.track, to), -outerDirection(b.track, to), scratch);
-            addPolygon(&b.cut, dash);
+            if (!convex) {
+                addPolygon(&b.cut, dash);
+                continue;
+            }
+            PrRect reach{kPrF32Infinity, kPrF32Infinity, -kPrF32Infinity, -kPrF32Infinity};
+            for (PrVec2 point : dash.span())
+                reach = PrRect{
+                    prF32Min(reach.left, point.x), prF32Min(reach.top, point.y),
+                    prF32Max(reach.right, point.x), prF32Max(reach.bottom, point.y),
+                };
+            for (uint32_t q = 0; q < quads.bounds.count; ++q) {
+                const PrRect& box = quads.bounds.data[q];
+                if (box.left > reach.right || box.right < reach.left || box.top > reach.bottom || box.bottom < reach.top)
+                    continue;
+                piece.clear();
+                piece.append(dash.span());
+                for (uint32_t e = quads.starts.data[q]; e < quads.starts.data[q + 1]; e += 2)
+                    clipPolygon(piece, quads.edges.data[e], quads.edges.data[e + 1], scratch);
+                addPolygon(&b.shape, piece);
+            }
         }
         wedge.reset();
         dash.reset();
+        piece.reset();
         scratch.reset();
-        emitPiece(b, side, colorOf(s), PrPathFillRule_NonZero, true);
+        quads.edges.reset();
+        quads.starts.reset();
+        quads.bounds.reset();
+        emitPiece(b, side, colorOf(s), PrPathFillRule_NonZero, !convex);
         return;
     }
     if (s.style == PrDrawBorderStyle_Dotted) {
@@ -737,15 +830,15 @@ void lowerSide(Border& b, uint32_t side) {
     Band bands[2];
     uint32_t count = bandsOf(s.style, side, bands);
     for (uint32_t i = 0; i < count; ++i) {
-        // Bands of one color share a piece.
-        if (i != 0 && bands[i].shaded == bands[i - 1].shaded)
+        // Bands that paint alike share a piece.
+        if (i != 0 && bands[i].paint == bands[i - 1].paint)
             continue;
         prPathPolylineClear(&b.shape);
-        for (uint32_t j = i; j < count && bands[j].shaded == bands[i].shaded; ++j) {
+        for (uint32_t j = i; j < count && bands[j].paint == bands[i].paint; ++j) {
             trackSide(b, side, contourAt(b, bands[j].from), contourAt(b, bands[j].to));
             addTrackPolygon(&b.shape, b.track, 0, trackLength(b.track));
         }
-        emitPiece(b, side, shaded(colorOf(s), bands[i].shaded), PrPathFillRule_NonZero, false);
+        emitPiece(b, side, painted(colorOf(s), bands[i].paint), PrPathFillRule_NonZero, false);
     }
 }
 
@@ -952,6 +1045,15 @@ PrRect prDrawFillBounds(const PrDrawCommand* command) {
         default:
             return PrRect{0, 0, 0, 0};
     }
+}
+
+PrRect prDrawPaintedBounds(const PrDrawCommand* command) {
+    const PrDrawCommand& c = *command;
+    bool shape =
+        c.kind >= PrDrawCommandKind_Rect && c.kind <= PrDrawCommandKind_Path && c.kind != PrDrawCommandKind_Line;
+    if (shape && c.stroke == nullptr && !prDrawCompositeIsUnbounded(c.composite))
+        return prDrawFillBounds(command);
+    return prDrawCommandsBounds(command, 1);
 }
 
 float prDrawStrokeReach(const PrDrawStroke* stroke) {
@@ -1222,6 +1324,15 @@ void prDrawBorderLower(const PrDrawBorder* border, float tolerance, PrDrawBorder
     b.track.along.reset();
 }
 
+PrColor prDrawBorderTone(PrColor color, PrDrawBorderTone tone) {
+    if (tone == PrDrawBorderTone_Dark)
+        return PrColor{color.r * kPrDrawBorderShade, color.g * kPrDrawBorderShade, color.b * kPrDrawBorderShade, color.a};
+    float raise = kPrDrawBorderLightMin - prF32Max(color.r, prF32Max(color.g, color.b));
+    if (!(raise > 0))
+        return color;
+    return PrColor{color.r + raise, color.g + raise, color.b + raise, color.a};
+}
+
 uint32_t prDrawBorderBands(const PrDrawBorder* border, PrRectSide side,
         PrDrawBorderBand out[PR_NONNULL kPrDrawBorderMaxBands]) {
     const PrDrawBorderSide& s = border->sides[side];
@@ -1230,7 +1341,7 @@ uint32_t prDrawBorderBands(const PrDrawBorder* border, PrRectSide side,
     Band bands[2];
     uint32_t count = bandsOf(s.style, side, bands);
     for (uint32_t i = 0; i < count; ++i)
-        out[i] = PrDrawBorderBand{bands[i].from, bands[i].to, shaded(colorOf(s), bands[i].shaded)};
+        out[i] = PrDrawBorderBand{bands[i].from, bands[i].to, painted(colorOf(s), bands[i].paint)};
     return count;
 }
 
@@ -1248,26 +1359,118 @@ PrCornerRect prDrawBorderContour(const PrDrawBorder* border, float fraction) {
     return contourAt(b, fraction);
 }
 
-bool prDrawBorderSides(const PrDrawBorder* border, PrDrawBorderSides* out) {
-    if (prDrawBorderUniformSide(border) != nullptr)
+static_assert(int(kPrDrawBorderMaxRects) == int(PrRectSide_Count) * int(kPrDrawBorderMaxBands));
+
+bool prDrawBorderRects(const PrDrawBorder* border, PrDrawBorderRect out[PR_NONNULL kPrDrawBorderMaxRects], uint32_t* count) {
+    *count = 0;
+    const PrRect rect = border->shape.rect;
+    if (!prF32IsFinite(rect.left) || !prF32IsFinite(rect.top) || !prF32IsFinite(rect.right) ||
+            !prF32IsFinite(rect.bottom))
         return false;
+    const PrCornerRect fitted = prCornerRectFit(border->shape);
+    for (const PrCorner& corner : fitted.corners) {
+        if (!prCornerIsSquare(corner))
+            return false;
+    }
+    float widths[PrRectSide_Count] = {};
+    PrDrawBorderBand bands[PrRectSide_Count][kPrDrawBorderMaxBands];
+    uint32_t bandCounts[PrRectSide_Count] = {};
+    for (uint32_t side = 0; side < PrRectSide_Count; ++side) {
+        const PrDrawBorderSide& s = border->sides[side];
+        if (!paints(s))
+            continue;
+        if (s.brush != nullptr || !prF32IsFinite(s.width))
+            return false;
+        bandCounts[side] = prDrawBorderBands(border, PrRectSide(side), bands[side]);
+        if (bandCounts[side] == 0)
+            return false;
+        widths[side] = s.width;
+    }
+    const PrRect inner{
+        rect.left + widths[PrRectSide_Left], rect.top + widths[PrRectSide_Top],
+        rect.right - widths[PrRectSide_Right], rect.bottom - widths[PrRectSide_Bottom],
+    };
+    if (prRectIsEmpty(rect))
+        return true;
+    if (inner.left > inner.right || inner.top > inner.bottom)
+        return false;
+    // Corner k lies between side k - 1 and side k, clockwise.
+    for (uint32_t corner = 0; corner < PrRectCorner_Count; ++corner) {
+        uint32_t before = (corner + 3) % 4;
+        uint32_t after = corner;
+        if (bandCounts[before] == 0 || bandCounts[after] == 0)
+            continue;
+        if (bandCounts[before] != bandCounts[after])
+            return false;
+        for (uint32_t i = 0; i < bandCounts[after]; ++i) {
+            const PrDrawBorderBand& a = bands[before][i];
+            const PrDrawBorderBand& b = bands[after][i];
+            if (a.from != b.from || a.to != b.to || !prMemEquals(&a.color, &b.color, sizeof(PrColor)))
+                return false;
+        }
+    }
+    // A band lies between the contours at its fractions. A side that paints nothing has no width, so the bands of the
+    // sides beside it run to the outer edge.
+    auto contour = [&](float fraction) {
+        return PrRect{
+            rect.left + widths[PrRectSide_Left] * fraction, rect.top + widths[PrRectSide_Top] * fraction,
+            rect.right - widths[PrRectSide_Right] * fraction, rect.bottom - widths[PrRectSide_Bottom] * fraction,
+        };
+    };
+    for (uint32_t side = 0; side < PrRectSide_Count; ++side) {
+        for (uint32_t i = 0; i < bandCounts[side]; ++i) {
+            const PrDrawBorderBand& band = bands[side][i];
+            const PrRect a = contour(band.from);
+            const PrRect b = contour(band.to);
+            PrRect piece{};
+            switch (side) {
+                case PrRectSide_Top:
+                    piece = PrRect{a.left, a.top, a.right, b.top};
+                    break;
+                case PrRectSide_Right:
+                    piece = PrRect{b.right, b.top, a.right, b.bottom};
+                    break;
+                case PrRectSide_Bottom:
+                    piece = PrRect{a.left, b.bottom, a.right, a.bottom};
+                    break;
+                default:
+                    piece = PrRect{a.left, b.top, b.left, b.bottom};
+                    break;
+            }
+            if (!prRectIsEmpty(piece))
+                out[(*count)++] = PrDrawBorderRect{.rect = piece, .color = band.color};
+        }
+    }
+    return true;
+}
+
+uint32_t prDrawBorderSides(const PrDrawBorder* border, PrDrawBorderSides out[PR_NONNULL kPrDrawBorderMaxBands]) {
+    if (prDrawBorderUniformSide(border) != nullptr)
+        return 0;
     float widths[4] = {};
-    PrColor colors[4] = {};
-    bool any = false;
+    PrDrawBorderBand bands[4][kPrDrawBorderMaxBands] = {};
+    uint32_t count = 0;         // the bands of every side that paints
+    uint32_t first = 0;         // a side that paints
     for (uint32_t side = 0; side < 4; ++side) {
         const PrDrawBorderSide& s = border->sides[side];
         if (!paints(s))
             continue;
-        PrDrawBorderBand bands[kPrDrawBorderMaxBands];
-        if (s.brush != nullptr || prDrawBorderBands(border, PrRectSide(side), bands) != 1 || bands[0].from != 0 ||
-                bands[0].to != 1)
-            return false;
+        if (s.brush != nullptr)
+            return 0;
+        uint32_t n = prDrawBorderBands(border, PrRectSide(side), bands[side]);
+        if (n == 0 || (count != 0 && n != count))
+            return 0;
+        for (uint32_t i = 0; i < n && count != 0; ++i) {
+            if (bands[side][i].from != bands[first][i].from || bands[side][i].to != bands[first][i].to)
+                return 0;
+        }
+        if (count == 0)
+            first = side;
+        count = n;
         widths[side] = s.width;
-        colors[side] = bands[0].color;
-        any = true;
     }
-    if (!any)
-        return false;
+    if (count == 0)
+        return 0;
     // Each side reaches inward by its width or by its corners' radii, whichever is greater, and opposite sides part
     // halfway between their reaches.
     const PrRect rect = border->shape.rect;
@@ -1282,17 +1485,18 @@ bool prDrawBorderSides(const PrDrawBorder* border, PrDrawBorderSides* out) {
     float right = prF32Max(widths[PrRectSide_Right],
         prF32Max(c[PrRectCorner_TopRight].radii.x, c[PrRectCorner_BottomRight].radii.x));
     if (rect.top + top > rect.bottom - bottom || rect.left + left > rect.right - right)
-        return false;
+        return 0;
     PrDrawBorderSides sides{};
     sides.split = PrVec2{(rect.left + left + rect.right - right) / 2, (rect.top + top + rect.bottom - bottom) / 2};
     const PrRect inner{
         rect.left + widths[PrRectSide_Left], rect.top + widths[PrRectSide_Top],
         rect.right - widths[PrRectSide_Right], rect.bottom - widths[PrRectSide_Bottom],
     };
+    // Where the reaches of opposite sides meet, the split lies on the inner edge of a side that paints, and the pixels
+    // that antialias that edge fall in the quarters across the split.
+    const bool meetX = rect.left + left == rect.right - right;
+    const bool meetY = rect.top + top == rect.bottom - bottom;
     for (uint32_t k = 0; k < 4; ++k) {
-        uint32_t before = (k + 3) % 4;
-        sides.colors[k][0] = widths[before] > 0 ? colors[before] : colors[k];
-        sides.colors[k][1] = widths[k] > 0 ? colors[k] : colors[before];
         PrVec2 q = prRectCornerPoint(rect, PrRectCorner(k));
         PrVec2 e = prRectCornerPoint(inner, PrRectCorner(k));
         // The line is left unnormalized, so that it is exact at points of whole and half units, such as a pixel's
@@ -1313,8 +1517,28 @@ bool prDrawBorderSides(const PrDrawBorder* border, PrDrawBorderSides* out) {
         sides.lines[k][1] = b;
         sides.lines[k][2] = offset;
     }
-    *out = sides;
-    return true;
+    for (uint32_t i = 0; i < count; ++i) {
+        out[i] = sides;
+        out[i].from = bands[first][i].from;
+        out[i].to = bands[first][i].to;
+        for (uint32_t k = 0; k < 4; ++k) {
+            uint32_t before = (k + 3) % 4;
+            PrColor* colors = out[i].colors[k];
+            colors[0] = widths[before] > 0 ? bands[before][i].color : bands[k][i].color;
+            colors[1] = widths[k] > 0 ? bands[k][i].color : bands[before][i].color;
+            if (!(widths[before] > 0) && !(widths[k] > 0)) {
+                // Neither side at the corner paints, so the ring reaches its quarter only along the inner edge of a
+                // side across the split. The corner takes that side's color.
+                uint32_t acrossX = ((k % 2 == 0 ? before : k) + 2) % 4;     // opposite the corner's left or right side
+                uint32_t acrossY = ((k % 2 == 0 ? k : before) + 2) % 4;     // opposite its top or bottom side
+                if (meetX && widths[acrossX] > 0)
+                    colors[0] = colors[1] = bands[acrossX][i].color;
+                else if (meetY && widths[acrossY] > 0)
+                    colors[0] = colors[1] = bands[acrossY][i].color;
+            }
+        }
+    }
+    return count;
 }
 
 uint32_t prDrawBorderSidesCorner(const PrDrawBorderSides* sides, PrVec2 point) {
@@ -1341,6 +1565,10 @@ float prDrawHalfPlaneArea(float distance, PrVec2 gradient) {
     float t = reach - m;
     float corner = t * t / (2 * u * v);
     return d > 0 ? 1 - corner : corner;
+}
+
+float prDrawBlurReach(float sigma) {
+    return sigma > 0 ? 4 * sigma : 0;
 }
 
 PrDrawShadowGeometry prDrawShadowGeometry(const PrDrawShadow* shadow, PrDrawShadowKind kind) {
@@ -1385,7 +1613,7 @@ void prDrawShadowCoverage(PrPathRasterizer* rasterizer, const PrPathPolyline* sh
     // Blurs at the resolution that holds the sigma to the limit, over the box and as far beyond it as the blur reaches.
     sigma = prF32Max(sigma, 0);
     const float s = sigma > float(kPrDrawBlurMaxSigma) ? float(kPrDrawBlurMaxSigma) / sigma : 1;
-    const int32_t reach = int32_t(prF32Ceil(sigma * s * 4)) + 1;
+    const int32_t reach = int32_t(prF32Ceil(prDrawBlurReach(sigma * s))) + 1;
     const PrRect scaled{float(box.left) * s, float(box.top) * s, float(box.right) * s, float(box.bottom) * s};
     const PrIRect small = prIRectOutset(prIRectRoundOut(scaled), reach);
     const uint32_t smallWidth = prIRectWidth(small);
@@ -1450,10 +1678,14 @@ void prDrawDecorationOutline(const PrDrawDecoration* decoration, float tolerance
         prPathPolylineClose(out);
     };
     switch (d.style) {
-        case PrDrawDecorationStyle_Double:
-            addRect(PrRect{left, y - d.thickness - half, right, y - d.thickness + half});
-            addRect(PrRect{left, y + d.thickness - half, right, y + d.thickness + half});
+        case PrDrawDecorationStyle_Solid:
+        case PrDrawDecorationStyle_Double: {
+            PrRect rects[kPrDrawDecorationMaxRects];
+            uint32_t count = prDrawDecorationRects(decoration, rects);
+            for (uint32_t i = 0; i < count; ++i)
+                addRect(rects[i]);
             return;
+        }
         case PrDrawDecorationStyle_Dotted: {
             uint32_t n = periodCount(d.length / (2 * d.thickness));
             float period = d.length / float(n);
@@ -1508,8 +1740,30 @@ void prDrawDecorationOutline(const PrDrawDecoration* decoration, float tolerance
             return;
         }
         default:
-            addRect(PrRect{left, y - half, right, y + half});
             return;
+    }
+}
+
+uint32_t prDrawDecorationRects(const PrDrawDecoration* decoration, PrRect out[PR_NONNULL kPrDrawDecorationMaxRects]) {
+    const PrDrawDecoration& d = *decoration;
+    if (!(d.length > 0) || !(d.thickness > 0) || !prF32IsFinite(d.length) || !prF32IsFinite(d.thickness))
+        return 0;
+    // The decoration's center line runs through its origin. A double decoration's two lines are a thickness above and
+    // below it.
+    float half = d.thickness / 2;
+    float left = d.origin.x;
+    float right = d.origin.x + d.length;
+    float y = d.origin.y;
+    switch (d.style) {
+        case PrDrawDecorationStyle_Solid:
+            out[0] = PrRect{left, y - half, right, y + half};
+            return 1;
+        case PrDrawDecorationStyle_Double:
+            out[0] = PrRect{left, y - d.thickness - half, right, y - d.thickness + half};
+            out[1] = PrRect{left, y + d.thickness - half, right, y + d.thickness + half};
+            return 2;
+        default:
+            return 0;
     }
 }
 

@@ -1133,6 +1133,9 @@ LayerResult maskElementLayer(SvgDrawer& d, SvgNodeIndex from, SvgResourceIndex i
     drawNode(inner, m.content);
     popTransform(inner, outer);
     prDrawListPopClip(inner.list);
+    // The mask is zero wherever its content draws nothing, so the area need reach no further than the content. A region
+    // in objectBoundingBox units can be many times larger than the element.
+    out->area = prRectIntersect(out->area, prDrawListBounds(out->list));
     return LayerResult_Drawn;
 }
 
@@ -1535,7 +1538,6 @@ void drawWithEffects(SvgDrawer& d, SvgNodeIndex index) {
         group.space = linear ? PrColorSpace_SrgbLinear : PrColorSpace_Srgb;
         group.mask = masked.masks ? &masked.mask : nullptr;
         group.filter = graph.filter;
-        group.bounds = graph.region;
         if (effects != nullptr) {
             group.blendMode = effects->blend;
             group.composite = effects->composite;

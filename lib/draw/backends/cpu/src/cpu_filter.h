@@ -24,9 +24,6 @@ typedef const CpuTexture* PR_NULLABLE (*FilterSourceTextureFn)(void* PR_NULLABLE
 struct CpuFilterInputs {
     PrAffine2 transform;                    // the group's space to the offscreen's pixels: a scale and translation
 
-    // The group's bounds, which an empty filter region means. Empty bounds mean the offscreen's bounds.
-    PrRect bounds;
-
     const CpuTarget* PR_NULLABLE backdrop;     // what lies beneath
     CpuTextureCache* textures;
     FilterBrushAlphaFn brushAlpha;

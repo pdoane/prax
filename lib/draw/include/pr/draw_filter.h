@@ -271,25 +271,45 @@ void prDrawFilterBuilderSetRegion(PrDrawFilterBuilder* builder, PrRect region);
 PrDrawFilterInput prDrawFilterBuilderAdd(PrDrawFilterBuilder* builder, const PrDrawFilterNode* node);
 
 // Creates a filter with one reference from the nodes added so far, with the last node as the result. At least one node
-// must have been added. Leaves the builder empty.
+// must have been added. Leaves the builder empty. A node that transforms color affinely (a ColorMatrix, or a
+// ComponentTransfer of identity and linear functions) and reads only another such node becomes one ColorMatrix where
+// that changes no result beyond rounding, and the nodes that the result does not depend on are left out.
 const PrDrawFilter* prDrawFilterCreate(PrDrawFilterBuilder* builder);
 
 // Adds or releases a reference. The last release frees the filter.
 void prDrawFilterRetain(const PrDrawFilter* filter);
 void prDrawFilterRelease(const PrDrawFilter* PR_NULLABLE filter);
 
-// Returns the graph's nodes, in the order added, and its region.
+// Returns the graph's nodes, in the order added once composed (prDrawFilterCreate), and its region.
 uint32_t prDrawFilterNodeCount(const PrDrawFilter* filter);
 const PrDrawFilterNode* prDrawFilterNodes(const PrDrawFilter* filter);
 PrRect prDrawFilterRegion(const PrDrawFilter* filter);
+
+// Returns true if the node transforms straight color affinely, as a ColorMatrix does, and a ComponentTransfer whose
+// functions are each the identity or linear, and writes the transform to `out`.
+bool prDrawFilterNodeColorMatrix(const PrDrawFilterNode* node, PrAffine4* out);
 
 // Returns true if a node of the graph reads what lies beneath the group (PrDrawFilterInput_Backdrop). A filter that
 // does not leaves a backend free to skip gathering it.
 bool prDrawFilterReadsBackdrop(const PrDrawFilter* PR_NULLABLE filter);
 
+// Returns true if every image that a node of the graph draws is settled: a Texture source that is settled, or a list
+// that is (prDrawListIsSettled).
+bool prDrawFilterIsSettled(const PrDrawFilter* filter);
+
 // Returns how far the graph may move the content that it reads, in the group's space. A group's layer extends this far
 // beyond the region that the graph produces.
 PrRect prDrawFilterOutset(const PrDrawFilter* filter);
+
+// Returns true if the graph's result is transparent wherever the group's contents are transparent farther than the
+// outset reaches (prDrawFilterOutset), so that the result lies within the contents' bounds widened by the outset. A
+// node keeps transparency if its output is transparent where the inputs that it depends on are, and the contents and
+// their alpha are such inputs. The backdrop is not, and neither is a node that produces color from nothing: Flood of
+// any alpha, Turbulence, Image, Tile and Lighting, Arithmetic with a constant term, a ColorMatrix or ComponentTransfer
+// that maps zero alpha above zero, and a Convolution that adds a bias to alpha. Nor is a Blur or Convolution with an
+// edge mode, which reads the far side of its input's region. A Composite keeps transparency if the inputs that its
+// operator needs are clear: both for source-over, either for source-in, and the first for copy. Plus-darker does not.
+bool prDrawFilterKeepsTransparency(const PrDrawFilter* filter);
 
 // Returns a number that is unique to the filter for the life of the process. A backend uses it as a key for data that
 // it derives from the filter.

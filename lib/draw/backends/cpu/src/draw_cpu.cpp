@@ -121,6 +121,10 @@ struct Frame {
     uint64_t drawn;
 
     bool hidden;                    // its contents draw nothing that shows, under a clip of nothing
+
+    // Not layered, with an effect that needs no offscreen (prDrawGroupDrawing): its contents draw under a clip of the
+    // box that its offscreen would cover.
+    bool bounded;
 };
 
 // A gradient's ramp, created once per render for each brush that needs one. Its storage is kept for later renders.
@@ -143,6 +147,10 @@ struct Renderer {
     RawArray<PrDrawTransform> transforms;
     RawArray<Clip> clips;
     RawArray<Frame> frames;
+
+    // The painting command being drawn, whose bounds hold what of its paint can show, or null outside one.
+    const PrDrawCommand* PR_NULLABLE painting;
+
     RawArray<RawArray<uint8_t>> clipMasks;    // for each clip in `clips`
     RawArray<RawArray<uint8_t>> layers;       // groups' offscreens, by the group's index in `frames`
     RawArray<RawArray<uint8_t>> unders;       // Frame::under's pixels, likewise
@@ -431,11 +439,23 @@ bool makePaint(Renderer& r, const PrDrawBrush* PR_NULLABLE brush, PrColor color,
         source.ramp = ramp.colors.data;
         return true;
     }
+    // A list renders only the part of its tile that can show, within the clip and the painting command's bounds. Along
+    // a mapped stroke, its brush space is the stroke's unit square, which they do not bound.
+    PrDrawImageFill fill = brush->image;
+    PrAffine2 toPixels{};
+    if (fill.source.kind == PrDrawSourceKind_List && unitPixels == nullptr &&
+            prAffine2Invert(placement.transform, &toPixels)) {
+        PrIRect visible = prIRectIntersect(currentClip(r).coverage.box, r.target.box);
+        PrRect painted = r.painting != nullptr ? prDrawPaintedBounds(r.painting) : PrRect{};
+        if (!prRectIsEmpty(painted))
+            visible = prIRectIntersect(visible, prIRectRoundOut(prAffine2MapRect(x.affine, painted)));
+        fill = prDrawImageFillWithin(&brush->image, toPixels, visible);
+    }
     source.kind = SourceKind_Texture;
-    source.tiles = brush->image.tiles;
-    source.limit = brush->image.limit;
-    source.sampling = PrDrawSampling(brush->image.sampling & PrDrawSamplingFlag_Kind);
-    const PrDrawSource& image = brush->image.source;
+    source.tiles = fill.tiles;
+    source.limit = fill.limit;
+    source.sampling = PrDrawSampling(fill.sampling & PrDrawSamplingFlag_Kind);
+    const PrDrawSource& image = fill.source;
     if (prRectIsEmpty(source.tiles.tile) || !prDrawSourceIsValid(image))
         return false;
     CpuTexture* texture = nullptr;
@@ -900,7 +920,6 @@ const CpuTexture* PR_NULLABLE filterSourceTexture(void* PR_NULLABLE context, con
 CpuFilterInputs filterInputs(Renderer& r, const Frame& frame, const CpuTarget* backdrop) {
     CpuFilterInputs inputs{};
     inputs.transform = frame.xform.affine;
-    inputs.bounds = frame.group->bounds;
     inputs.backdrop = backdrop;
     inputs.textures = &r.cpu->textures;
     inputs.brushAlpha = brushAlpha;
@@ -1151,7 +1170,10 @@ void pushHostGroup(Renderer& r, Frame& frame) {
     r.clips.push(clipOfBox(box));
 }
 
-void pushGroup(Renderer& r, const PrDrawCommand& c) {
+// Pushes the group that `push` opens, whose contents and pop lie in the `count` commands from `push`, which draws as
+// prDrawGroupDrawing says for the target and the clips in force. A group that draws Faded draws into an offscreen,
+// since the renderer scales no colors by a group's opacity.
+void pushGroup(Renderer& r, const PrDrawCommand& c, const PrDrawCommand* push, uint32_t count) {
     const PrDrawGroup* g = c.group;
     PrDrawTransform x = r.transforms.last();
     Frame frame{};
@@ -1172,6 +1194,33 @@ void pushGroup(Renderer& r, const PrDrawCommand& c) {
         r.frames.push(frame);
         return;
     }
+    // The clip covers pixels of the box in part where it has coverage of its own, or where the edges of its rectangle
+    // cut the pixels of the box, within the clip's box.
+    const Clip& enclosing = currentClip(r);
+    bool hasBounds = !prRectIsEmpty(g->bounds);
+    PrIRect layerBox = hasBounds ? deviceBoxOf(r, x, g->bounds) : PrIRect{0, 0, 0, 0};
+    PrIRect clipped = prIRectIntersect(enclosing.coverage.box, r.target.box);
+    if (hasBounds)
+        clipped = prIRectIntersect(clipped, layerBox);
+    PrDrawGroupSurface surface{
+        .knockout = r.target.knockout,
+        .clippedInPart = enclosing.coverage.data != nullptr ||
+            (enclosing.edges && prDrawClipRectCoversInPart(enclosing.rect, clipped)),
+    };
+    PrDrawGroupDrawing drawing = prDrawGroupDrawing(push, count, surface);
+    if (drawing == PrDrawGroupDrawing_Direct) {
+        // An isolated group whose contents read nothing beneath them draws them straight onto the target, within the
+        // box that its offscreen would cover.
+        frame.layered = false;
+        frame.bounded = hasBounds;
+        if (frame.bounded) {
+            prPathClear(r.shape);
+            prPathAddRect(r.shape, prRectFromIRect(layerBox));
+            pushClipCoverage(r, r.shape, prDrawTransformFromAffine2(prAffine2Identity()), PrPathFillRule_NonZero, true);
+        }
+        r.frames.push(frame);
+        return;
+    }
     if (g->projection != nullptr) {
         pushProjectedGroup(r, frame);
         return;
@@ -1184,17 +1233,15 @@ void pushGroup(Renderer& r, const PrDrawCommand& c) {
     // the operator.
     const Clip& outer = currentClip(r);
     PrIRect visible = prIRectIntersect(outer.coverage.box, r.target.box);
-    bool bounded = !prRectIsEmpty(g->bounds);
-    if (bounded)
-        visible = prIRectIntersect(visible, deviceBoxOf(r, x, g->bounds));
     PrIRect box = visible;
+    // The offscreen covers what shows of the group's result, and as far past it as the filter reads.
+    PrRect result{};
+    bool bounded = prDrawGroupResultArea(g, &result);
     // A filter computes in the group's space. If the transform rotates or skews that space, the group draws into an
     // offscreen in the group's space. The offscreen has equal scale on both axes, at the device's resolution, over what
     // lies beneath resampled into that space.
     bool turned = !(x.affine.b == 0 && x.affine.c == 0);
-    PrRect area = bounded ? g->bounds : userRectOf(x, visible);
-    if (bounded)
-        area = prRectIntersect(area, userRectOf(x, visible));
+    PrRect area = userRectOf(x, visible);
     float scale = prAffine2MaxScale(x.affine);
     bool filters = g->filter != nullptr || g->backdrop != nullptr;
     // An offscreen too large for what its filters reach draws at a lower resolution, in the group's space.
@@ -1216,7 +1263,7 @@ void pushGroup(Renderer& r, const PrDrawCommand& c) {
         if (g->filter != nullptr)
             box = prIRectOutset(box, cpuFilterReach(g->filter, scale));
         if (bounded)
-            box = prIRectIntersect(box, prIRectRoundOut(prAffine2MapRect(toLocal, g->bounds)));
+            box = prIRectIntersect(box, prIRectRoundOut(prAffine2MapRect(toLocal, result)));
         int32_t reach = reachAt(scale);
         CpuPlacement placement{};
         placement.transform = frame.localToDevice.affine;
@@ -1231,7 +1278,7 @@ void pushGroup(Renderer& r, const PrDrawCommand& c) {
         if (g->filter != nullptr)
             box = prIRectOutset(box, cpuFilterReach(g->filter, scale));
         if (bounded)
-            box = prIRectIntersect(box, deviceBoxOf(r, x, g->bounds));
+            box = prIRectIntersect(box, deviceBoxOf(r, x, result));
     }
     if (prIRectIsEmpty(box))
         box = PrIRect{0, 0, 0, 0};
@@ -1262,10 +1309,12 @@ void pushGroup(Renderer& r, const PrDrawCommand& c) {
 
 // Multiplies the offscreen by the group's mask, evaluated in the group's space.
 void applyMask(Renderer& r, const Frame& frame, const CpuTarget& layer) {
-    const PrDrawMask* mask = frame.group->mask;
+    // The mask is read only over what the offscreen drew, so a list's mask renders no more of its area than that.
+    PrDrawMask within = prDrawMaskWithin(frame.group->mask, frame.xform.affine, layer.drawn);
+    const PrDrawMask* mask = &within;
     CpuPaint paint{};
-    PrRect bounds = frame.group->bounds;
-    if (prRectIsEmpty(bounds))
+    PrRect bounds{};
+    if (!prDrawGroupResultArea(frame.group, &bounds))
         bounds = userRectOf(frame.xform, layer.box);
     bool paints = makePaint(r, &mask->brush, PrColor{1, 1, 1, mask->brush.opacity}, bounds, frame.xform, &paint);
     const PrIRect& drawn = layer.drawn;
@@ -1358,7 +1407,7 @@ void compositeProjected(Renderer& r, const Frame& frame, const CpuTarget& layer)
 void popGroup(Renderer& r) {
     Frame frame = r.frames.data[--r.frames.count];
     if (!frame.layered) {
-        if (frame.hidden)
+        if (frame.hidden || frame.bounded)
             r.clips.pop();
         return;
     }
@@ -1483,13 +1532,10 @@ void drawBorderPiece(void* PR_NULLABLE context, const PrDrawBorderPiece* piece,
     composite(r, coverage, paint, c.composite, c.blendMode);
 }
 
-// Draws a border whose sides color one ring (prDrawBorderSides) as one area, whose pixels take the colors of the sides
-// that they lie on. Returns false for any other border.
-bool drawSidedRing(Renderer& r, const PrDrawCommand& c) {
+// Draws a band of a border whose sides color it as one area (prDrawBorderSides), whose pixels take the colors of the
+// sides that they lie on.
+void drawSidedBand(Renderer& r, const PrDrawCommand& c, PrDrawBorderSides& sides) {
     const PrDrawBorder& border = *c.border;
-    PrDrawBorderSides sides{};
-    if (!prDrawBorderSides(&border, &sides))
-        return false;
     for (uint32_t k = 0; k < 4; ++k) {
         for (PrColor& color : sides.colors[k]) {
             float a = prF32Clamp(color.a, 0, 1);
@@ -1501,22 +1547,43 @@ bool drawSidedRing(Renderer& r, const PrDrawCommand& c) {
     makePaint(r, nullptr, PrColor{1, 1, 1, 1}, border.shape.rect, x, &paint);
     CpuStage& stage = paint.stages[paint.stageCount++];
     if (!placeFromUser(x, prAffine2Identity(), &stage.placement))
-        return true;
+        return;
     stage.source.kind = SourceKind_Sides;
     stage.source.sides = &sides;
+    PrCornerRect outer = prDrawBorderContour(&border, sides.from);
+    if (prRectIsEmpty(outer.rect))
+        return;
     prPathClear(r.shape);
-    prPathAddCornerRect(r.shape, prDrawBorderContour(&border, 0));
-    PrCornerRect within = prDrawBorderContour(&border, 1);
-    if (!prRectIsEmpty(within.rect))
-        prPathAddCornerRect(r.shape, within);
+    prPathAddCornerRect(r.shape, outer);
     const PrPathPolyline& landed = land(x, r.shape, r.landed);
     PrIRect box = polylineBox(landed, prIRectIntersect(currentClip(r).coverage.box, r.target.box));
     if (prIRectIsEmpty(box))
-        return true;
+        return;
     CpuCoverage coverage = maskOver(r.coverage, box);
-    rasterizeOver(r, landed, PrPathFillRule_EvenOdd, coverageOf(c.antialias), coverage);
+    rasterizeOver(r, landed, PrPathFillRule_NonZero, coverageOf(c.antialias), coverage);
+    // The band is the outer contour's coverage less the inner one's. An even-odd fill of both contours would cover in
+    // full a pixel that an edge which the two share crosses.
+    PrCornerRect within = prDrawBorderContour(&border, sides.to);
+    if (!prRectIsEmpty(within.rect)) {
+        prPathClear(r.shape);
+        prPathAddCornerRect(r.shape, within);
+        CpuCoverage inner = maskOver(r.second, box);
+        rasterizeOver(r, land(x, r.shape, r.landed), PrPathFillRule_NonZero, coverageOf(c.antialias), inner);
+        size_t size = size_t(prIRectWidth(box)) * prIRectHeight(box);
+        for (size_t k = 0; k < size; ++k)
+            coverage.data[k] = coverage.data[k] > inner.data[k] ? uint8_t(coverage.data[k] - inner.data[k]) : 0;
+    }
     composite(r, coverage, paint, c.composite, c.blendMode);
-    return true;
+}
+
+// Draws a border whose sides color its bands (prDrawBorderSides), each band as one area. Returns false for any other
+// border.
+bool drawSidedRing(Renderer& r, const PrDrawCommand& c) {
+    PrDrawBorderSides bands[kPrDrawBorderMaxBands];
+    uint32_t count = prDrawBorderSides(c.border, bands);
+    for (uint32_t i = 0; i < count; ++i)
+        drawSidedBand(r, c, bands[i]);
+    return count != 0;
 }
 
 void drawBorder(Renderer& r, const PrDrawCommand& c) {
@@ -1550,14 +1617,18 @@ void drawShadow(Renderer& r, const PrDrawCommand& c) {
     prPathClear(r.extra);
     prPathAddCornerRect(r.extra, c.shadow->shape);
     const PrPathPolyline& caster = land(x, r.extra, r.cut);
-    int32_t reach = int32_t(prF32Min(prF32Ceil(sigma * 4), float(1 << 28)));
     PrIRect limit = prIRectIntersect(currentClip(r).coverage.box, r.target.box);
     PrIRect box;
     if (kind == PrDrawShadowKind_Inner) {
         box = polylineBox(caster, limit);
+    } else if (shadow.pointCount != 0) {
+        // The shadow's bounds, rounded out as the list's bounds of the shadow are.
+        float reach = prF32Min(prDrawBlurReach(sigma), float(1 << 28));
+        PrRect bounds = prPathPolylineBounds(&shadow);
+        bounds = PrRect{bounds.left - reach, bounds.top - reach, bounds.right + reach, bounds.bottom + reach};
+        box = prIRectIntersect(prIRectRoundOut(bounds), limit);
     } else {
-        PrIRect everywhere{INT32_MIN / 2, INT32_MIN / 2, INT32_MAX / 2, INT32_MAX / 2};
-        box = prIRectIntersect(prIRectOutset(polylineBox(shadow, everywhere), reach), limit);
+        box = PrIRect{0, 0, 0, 0};
     }
     if (prIRectIsEmpty(box))
         return;
@@ -1666,6 +1737,8 @@ void drawGlyphs(Renderer& r, const PrDrawCommand& c) {
 // The walk
 
 void runCommands(Renderer& r, const PrDrawCommand* commands, uint32_t count) {
+    // The commands run within a painting command, as a glyph's list does, paint where their own bounds say.
+    const PrDrawCommand* painting = r.painting;
     PrDrawSnapped snapped;
     for (uint32_t i = 0; i < count; ++i) {
         const PrDrawCommand& c = *prDrawTransformSnap(&r.transforms.last(), &commands[i], &snapped);
@@ -1678,6 +1751,7 @@ void runCommands(Renderer& r, const PrDrawCommand* commands, uint32_t count) {
                 r.frames.push(Frame{});
             continue;
         }
+        r.painting = c.kind < PrDrawCommandKind_Embed ? &c : nullptr;
         switch (c.kind) {
             case PrDrawCommandKind_Clear:
                 clearTarget(r, c.color);
@@ -1737,7 +1811,7 @@ void runCommands(Renderer& r, const PrDrawCommand* commands, uint32_t count) {
                 r.clips.pop();
                 break;
             case PrDrawCommandKind_PushGroup:
-                pushGroup(r, c);
+                pushGroup(r, c, &commands[i], count - i);
                 break;
             case PrDrawCommandKind_PopGroup:
                 popGroup(r);
@@ -1750,6 +1824,7 @@ void runCommands(Renderer& r, const PrDrawCommand* commands, uint32_t count) {
                 break;
         }
     }
+    r.painting = painting;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
