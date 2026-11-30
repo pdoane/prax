@@ -48,9 +48,7 @@ struct DisplayArguments {
     float limit;                // the display's headroom, at least 1
     DisplayOutput output;
     float pqWhite;              // Pq: SDR white as a fraction of PQ's 10,000 cd/m²
-    uint32_t frame;
-    uint32_t table;
-    uint32_t _pad[3];
+    uint32_t _pad;
 };
 
 // The gamuts that the shader maps into, which index PrDrawDisplay::tables.
@@ -180,10 +178,10 @@ void prDrawDisplayDraw(PrDrawDisplay* display, PrGpuPass* pass, PrGpuTexture fra
     else
         arguments.output = DisplayOutput_Encoded;
     arguments.pqWhite = kPqWhite;
-    arguments.frame = frame.id;
-    arguments.table = display->tables[index].id;
     PrGpuCommands* commands = prGpuPassCommands(pass);
     prGpuCommandsSetPipeline(commands, pipeline);
+    prGpuCommandsSetTexture(commands, 0, frame, PrGpuSampler{});
+    prGpuCommandsSetTexture(commands, 1, display->tables[index], PrGpuSampler{});
     prGpuCommandsSetUniforms(commands, &arguments, sizeof(arguments));
     prGpuPassDraw(pass, 3, 1, 0, 0);
 }

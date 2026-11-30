@@ -42,7 +42,7 @@ PrStatus prDrawDisplayCreate(PrGpuDevice* device, PrDrawDisplay* PR_NULLABLE* PR
 void prDrawDisplayDestroy(PrDrawDisplay* PR_NULLABLE display);
 
 // Records a draw into `pass` that covers its target with `frame` mapped as `desc` says. `frame` holds lib/draw's colors
-// in half floats, at the top left, and may be larger than the target. It is in the accesses of shader reads.
+// in half floats, at the top left, and may be larger than the target, requiring shader read access.
 void prDrawDisplayDraw(PrDrawDisplay* display, PrGpuPass* pass, PrGpuTexture frame, const PrDrawDisplayDesc* desc);
 
 #if defined(__cplusplus)
