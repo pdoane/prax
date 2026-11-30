@@ -255,6 +255,17 @@ String normalize(PrStringView text, PrUnicodeNormalForm form) {
     return String::adopt(prUnicodeNormalize(text, form));
 }
 
+// Returns `text` in NFD as a PrUnicodeNfdReader reads it.
+String readNfd(PrStringView text) {
+    PrUnicodeNfdReader reader;
+    prUnicodeNfdReaderStart(&reader, text);
+    String out("");
+    uint32_t codePoint = 0;
+    while (prUnicodeNfdReaderNext(&reader, &codePoint))
+        appendUtf8(&out, codePoint);
+    return out;
+}
+
 void normalizationTest(PrStringView file, Report* report) {
     Set<uint32_t> listed;
     bool partOne = false;
@@ -282,10 +293,12 @@ void normalizationTest(PrStringView file, Report* report) {
         for (uint32_t i = 0; i < 3; ++i) {
             agrees &= normalize(columns[i], PrUnicodeNormalForm_Nfc) == columns[1];
             agrees &= normalize(columns[i], PrUnicodeNormalForm_Nfd) == columns[2];
+            agrees &= readNfd(columns[i]) == columns[2];
         }
         for (uint32_t i = 3; i < 5; ++i) {
             agrees &= normalize(columns[i], PrUnicodeNormalForm_Nfc) == columns[3];
             agrees &= normalize(columns[i], PrUnicodeNormalForm_Nfd) == columns[4];
+            agrees &= readNfd(columns[i]) == columns[4];
         }
         for (uint32_t i = 0; i < 5; ++i) {
             agrees &= normalize(columns[i], PrUnicodeNormalForm_Nfkc) == columns[3];
@@ -303,13 +316,14 @@ void normalizationTest(PrStringView file, Report* report) {
             continue;
         String text = utf8(Span<const uint32_t>(&codePoint, 1));
         bool same = normalize(text, PrUnicodeNormalForm_Nfc) == text && normalize(text, PrUnicodeNormalForm_Nfd) == text &&
-            normalize(text, PrUnicodeNormalForm_Nfkc) == text && normalize(text, PrUnicodeNormalForm_Nfkd) == text;
+            normalize(text, PrUnicodeNormalForm_Nfkc) == text && normalize(text, PrUnicodeNormalForm_Nfkd) == text &&
+            readNfd(text) == text;
         report->outcome(same, format("U+{:04X} is not in every form", codePoint));
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// LineBreakTest, GraphemeBreakTest and WordBreakTest
+// LineBreakTest, GraphemeBreakTest, WordBreakTest and SentenceBreakTest
 
 // A line of a break test, "÷ 0020 × 0308 ÷": its code points, and after each whether a break follows.
 struct BreakLine {
@@ -405,6 +419,25 @@ void wordBreakTest(PrStringView file, Report* report) {
         Array<size_t> actual;
         for (size_t at = 0; at < view.size;) {
             at = prUnicodeWordNext(view, at);
+            actual.push(at);
+        }
+        report->outcome(actual == expected, data);
+    }
+}
+
+void sentenceBreakTest(PrStringView file, Report* report) {
+    Lines lines{file};
+    PrStringView line;
+    while (lines.next(&line)) {
+        PrStringView data = dataOf(line);
+        if (data.isEmpty())
+            continue;
+        String text("");
+        Array<size_t> expected = breakOffsets(breakLineOf(data), &text);
+        PrStringView view = text;
+        Array<size_t> actual;
+        for (size_t at = 0; at < view.size;) {
+            at = prUnicodeSentenceNext(view, at);
             actual.push(at);
         }
         report->outcome(actual == expected, data);
@@ -527,6 +560,7 @@ const Part kParts[] = {
     {"LineBreakTest", lineBreakTest},
     {"GraphemeBreakTest", graphemeBreakTest},
     {"WordBreakTest", wordBreakTest},
+    {"SentenceBreakTest", sentenceBreakTest},
     {"IdnaTestV2", idnaTest},
 };
 

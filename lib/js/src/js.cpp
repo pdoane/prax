@@ -289,6 +289,15 @@ PrJsValue prJsBigIntFromUint64(PrJsHeap* heap, uint64_t value) {
     return bigint;
 }
 
+PrJsValue prJsSymbolCreate(PrJsHeap* heap, PrStringView description) {
+    JsString* text = description.data != nullptr ? jsStringFromText(heap, description) : nullptr;
+    if (text != nullptr)
+        jsScopeKeep(heap, jsCellValue(text));
+    PrJsValue symbol = jsKeyValue(heap, jsKeyName(jsSymbolName(jsSymbolCreate(heap, text))));
+    jsScopeKeep(heap, symbol);
+    return symbol;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Heaps
 
@@ -358,6 +367,15 @@ void prJsHeapSetCollectAlways(PrJsHeap* heap, bool always) {
 
 void prJsHeapSetCanBlock(PrJsHeap* heap, bool canBlock) {
     heap->canBlock = canBlock;
+}
+
+PrTimeZone prJsHeapLocalTimeZone(const PrJsHeap* heap) {
+    return heap->localZone;
+}
+
+void prJsHeapSetLocalTimeZone(PrJsHeap* heap, PrTimeZone zone) {
+    PR_ASSERT(zone < prTimeZoneCount() || prTimeZoneIsOffset(zone, nullptr));
+    heap->localZone = zone;
 }
 
 void prJsHeapSafepoint(PrJsHeap* heap) {
@@ -739,6 +757,40 @@ bool prJsValueIndex(PrJsRealm* realm, PrJsValue value, uint32_t index, PrJsValue
     return written(realm->heap, ok, property, out);
 }
 
+bool prJsValueKeyedProperty(PrJsRealm* realm, PrJsValue value, PrJsValue key, PrJsValue* out) {
+    PR_ASSERT(prJsValueIsString(key) || prJsValueIsSymbol(key));
+    JsKey property = {};
+    PrJsValue found = kJsUndefined;
+    bool ok = jsToPropertyKey(realm, key, &property) && jsGet(realm, value, property, &found);
+    return written(realm->heap, ok, found, out);
+}
+
+bool prJsObjectHasProperty(PrJsRealm* realm, PrJsObject* object, PrStringView name, bool* out) {
+    bool ok = jsHasProperty(realm, object, nameKey(realm->heap, name), out);
+    return written(realm->heap, ok, kJsUndefined, nullptr);
+}
+
+bool prJsObjectDefinePropertyOrThrow(PrJsRealm* realm, PrJsObject* object, PrJsValue key, PrJsValue value,
+        PrJsAttributes flags) {
+    PR_ASSERT(prJsValueIsString(key) || prJsValueIsSymbol(key));
+    JsKey property = {};
+    JsDescriptor descriptor = {
+        .fields = JsDescriptorField_Value | JsDescriptorField_Writable | JsDescriptorField_Enumerable |
+            JsDescriptorField_Configurable,
+        .writable = (flags & PrJsAttribute_Writable) != 0,
+        .enumerable = (flags & PrJsAttribute_Enumerable) != 0,
+        .configurable = (flags & PrJsAttribute_Configurable) != 0,
+        .value = value,
+    };
+    bool ok = jsToPropertyKey(realm, key, &property) && jsDefinePropertyOrThrow(realm, object, property, descriptor);
+    return written(realm->heap, ok, kJsUndefined, nullptr);
+}
+
+bool prJsOrdinaryHasInstance(PrJsRealm* realm, PrJsValue constructor, PrJsValue value, bool* out) {
+    bool ok = jsOrdinaryHasInstance(realm, constructor, value, out);
+    return written(realm->heap, ok, kJsUndefined, nullptr);
+}
+
 bool prJsValueSetProperty(PrJsRealm* realm, PrJsValue value, PrStringView name, PrJsValue property, bool throws) {
     bool ok = jsSet(realm, value, nameKey(realm->heap, name), property, throws);
     return written(realm->heap, ok, kJsUndefined, nullptr);
@@ -950,6 +1002,19 @@ bool prJsValueToInt32(PrJsRealm* realm, PrJsValue value, int32_t* out) {
 
 bool prJsValueToBoolean(PrJsValue value) {
     return jsToBoolean(value);
+}
+
+bool prJsValueToObject(PrJsRealm* realm, PrJsValue value, PrJsObject** out) {
+    JsObject* object = nullptr;
+    bool ok = jsToObject(realm, value, &object);
+    *out = ok ? jsApiObject(object) : nullptr;
+    return written(realm->heap, ok, ok ? jsCellValue(object) : kJsUndefined, nullptr);
+}
+
+bool prJsValueToPrimitive(PrJsRealm* realm, PrJsValue value, PrJsPreferredType preferred, PrJsValue* out) {
+    PrJsValue primitive = kJsUndefined;
+    bool ok = jsToPrimitive(realm, value, preferred, &primitive);
+    return written(realm->heap, ok, primitive, out);
 }
 
 bool prJsExceptionPending(const PrJsHeap* heap) {

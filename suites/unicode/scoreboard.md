@@ -11,5 +11,6 @@ the diff of a change to it is what the change did.
 | LineBreakTest     |     19338/19338 |  100.0% |
 | GraphemeBreakTest |         766/766 |  100.0% |
 | WordBreakTest     |       1944/1944 |  100.0% |
+| SentenceBreakTest |         512/512 |  100.0% |
 | IdnaTestV2        |       6391/6391 |  100.0% |
-| **total**         | 2005399/2005399 |  100.0% |
+| **total**         | 2005911/2005911 |  100.0% |

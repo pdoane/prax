@@ -63,20 +63,3 @@ PrTimeSystem prCoreWindowsTimeSystemNow(void) {
     GetSystemTimePreciseAsFileTime(&now);
     return prTimeSystemFromWindowsFileTime(fileTimeTicks(now));
 }
-
-int32_t prCoreWindowsTimeLocalOffsetSeconds(PrTimeSystem time) {
-    // The offset is the local time less UTC, both as FILETIME ticks. A time that the system cannot convert, such as one
-    // before 1601, is taken to be in UTC. A SYSTEMTIME holds whole milliseconds, and the offset whole seconds.
-    if (time.ticks < kPrTimeSystemWindowsFileTimeEpoch)
-        return 0;
-    uint64_t ticks = prTimeSystemToWindowsFileTime(time);
-    ticks -= ticks % kPrTimeSystemTicksPerSecond;
-    FILETIME utcTime{DWORD(ticks), DWORD(ticks >> 32)};
-    SYSTEMTIME utc;
-    SYSTEMTIME local;
-    FILETIME localTime;
-    if (!FileTimeToSystemTime(&utcTime, &utc) || !SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local) ||
-            !SystemTimeToFileTime(&local, &localTime))
-        return 0;
-    return int32_t((int64_t(fileTimeTicks(localTime)) - int64_t(ticks)) / int64_t(kPrTimeSystemTicksPerSecond));
-}

@@ -56,6 +56,8 @@ struct PrApp {
     void (*PR_NULLABLE setHiddenFn)(PrApp* app, bool hidden);
     bool (*PR_NULLABLE isHiddenFn)(const PrApp* app);
     PrAppLifecycle (*PR_NULLABLE lifecycleFn)(const PrApp* app);
+    void (*PR_NULLABLE languagesFn)(const PrApp* app, PrTextBuffer* out);
+    void (*PR_NULLABLE timeZoneFn)(const PrApp* app, PrTextBuffer* out);
     void (*PR_NULLABLE quitCancelFn)(PrApp* app);
     void (*PR_NULLABLE timerSetFn)(PrApp* app, uint64_t tag, double delay, double interval);
     void (*PR_NULLABLE timerCancelFn)(PrApp* app, uint64_t tag);

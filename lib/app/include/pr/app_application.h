@@ -13,6 +13,7 @@
 #include "pr/base.h"
 #include "pr/status.h"
 #include "pr/string_view.h"
+#include "pr/text_buffer.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -143,6 +144,24 @@ PrStringView prAppLifecycleName(PrAppLifecycle lifecycle);
 
 // Returns the application's lifecycle state.
 PrAppLifecycle prAppLifecycle(const PrApp* app);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Languages
+
+// Appends the user's preferred languages to `out`, most preferred first, joined by commas: the tags as the platform
+// names them, as in `fr-CA,en_US`, which a program reads with lib/locale (prLocaleIdListCanonicalize). A platform that
+// names none appends nothing. A LocaleChanged event follows each change.
+void prAppLanguages(const PrApp* app, PrTextBuffer* out);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Time zone
+
+// Appends the name of the system's time zone to `out`, as the platform names it: an identifier of the IANA Time Zone
+// Database, such as America/New_York, or an offset of hours and minutes from UTC, such as -05:00, where the system's
+// clock keeps one offset all year; a program reads either with lib/date_time (prTimeZoneFromName). A platform that
+// names none appends nothing. Each call asks the platform, so a program keeps the zone and asks again for each
+// TimeZoneChanged event.
+void prAppTimeZone(const PrApp* app, PrTextBuffer* out);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Quitting

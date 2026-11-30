@@ -1,0 +1,9 @@
+# The cases that test what lib/intl has decided not to build, each with the reason (tools/suite/corpus.py).
+
+intl402/DateTimeFormat/prototype/format/related-year-zh.js
+intl402/DateTimeFormat/prototype/formatRangeToParts/chinese-calendar-dates.js
+intl402/DateTimeFormat/prototype/formatRangeToParts/dangi-calendar-dates.js
+intl402/DateTimeFormat/prototype/formatToParts/chinese-calendar-dates.js
+intl402/DateTimeFormat/prototype/formatToParts/related-year-zh.js
+intl402/DateTimeFormat/prototype/formatToParts/related-year.js
+    The Chinese and Dangi calendars, which are astronomical: lib/intl formats them as the Gregorian calendar.

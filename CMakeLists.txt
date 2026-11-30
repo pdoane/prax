@@ -93,6 +93,11 @@ option(PR_CHARSET_LEGACY "Decode and encode the Encoding Standard's legacy singl
 if (PR_DEVELOP AND NOT PR_CHARSET_LEGACY)
     message(FATAL_ERROR "PR_DEVELOP tests every charset, so it needs PR_CHARSET_LEGACY")
 endif()
+# The languages whose locale data lib/intl keeps, by their subtags, and en-US whatever the list says, the locale that
+# ECMA-402's DefaultLocale falls back to. A development build of some languages runs the tests of the
+# languages that it keeps and skips the rest (./dev.sh build languages).
+set(PR_INTL_LANGUAGES "" CACHE STRING
+    "The languages whose locale data lib/intl keeps, as en;ja, or every language's where empty")
 
 # The platform's build configuration (docs/platform.md).
 set(PR_USER_CONFIG "" CACHE FILEPATH "A header that binds platform facilities at compile time")

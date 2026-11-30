@@ -33,6 +33,8 @@ extern "C" void prAppWebClipboardRead(uint32_t id, bool image);
 extern "C" void prAppWebListenForPaste(bool listen);
 extern "C" void prAppWebListenForLaunches(bool listen);
 extern "C" bool prAppWebHasFocus(void);
+extern "C" uint32_t prAppWebLanguages(char* PR_NULLABLE out, uint32_t capacity);
+extern "C" uint32_t prAppWebTimeZone(char* PR_NULLABLE out, uint32_t capacity);
 extern "C" void prAppWebFocus(void);
 extern "C" void prAppWebListenForDisplays(bool listen);
 extern "C" bool prAppWebListenForHost(const char* PR_NULLABLE host, size_t hostSize, bool listen);
@@ -1583,6 +1585,31 @@ void timerSet(PrApp* base, uint64_t tag, double delay, double interval) {
     timerArm(app->timers.data[app->timers.count - 1], delay);
 }
 
+// The user's preferred languages, as the browser lists them in navigator.languages.
+void languages(const PrApp*, PrTextBuffer* out) {
+    // The page writes a null after the list, which the buffer has room for and then drops.
+    uint32_t size = prAppWebLanguages(nullptr, 0);
+    PrTextBuffer list = {};
+    prTextBufferResize(&list, size + 1);
+    prAppWebLanguages(list.data, size + 1);
+    prTextBufferResize(&list, size);
+    if (size > 0)
+        prTextBufferAppendSeparated(out, ",", prTextBufferView(&list));
+    prTextBufferReset(&list);
+}
+
+// The page's time zone, as its Intl.DateTimeFormat resolves it.
+void timeZone(const PrApp*, PrTextBuffer* out) {
+    // The page writes a null after the name, which the buffer has room for and then drops.
+    uint32_t size = prAppWebTimeZone(nullptr, 0);
+    if (size == 0)
+        return;
+    uint32_t start = out->size;
+    prTextBufferResize(out, start + size + 1);
+    prAppWebTimeZone(out->data + start, size + 1);
+    prTextBufferResize(out, start + size);
+}
+
 PrAppLifecycle lifecycle(const PrApp* base) {
     const WebApp* app = appOf(base);
     return app->running ? app->lifecycle : PrAppLifecycle(prAppWebLifecycle());
@@ -1822,6 +1849,8 @@ PrApp* PR_NULLABLE prAppWebCreate(const PrAppOptions* options, const PrAppWebOpt
     app->displayInfoFn = displayInfo;
     app->fileDialogFn = fileDialog;
     app->lifecycleFn = lifecycle;
+    app->languagesFn = languages;
+    app->timeZoneFn = timeZone;
     app->timerSetFn = timerSet;
     app->timerCancelFn = timerCancel;
     app->keyCodeLabelFn = keyCodeLabel;

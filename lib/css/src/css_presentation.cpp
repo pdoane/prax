@@ -21,7 +21,7 @@
 #include "pr/layout_query.h"
 #include "pr/layout_scene.h"
 #include "pr/layout_scroller.h"
-#include "pr/locale_common.h"
+#include "pr/locale.h"
 #include "pr/mem.h"
 #include "pr/sort.h"
 #include "pr/string_ops.h"

@@ -31,8 +31,11 @@ own that the runner drives.
 
 Prax's tests, suites and benchmarks may read what a comparison wrote as data, and never its code. The compress domain
 writes the streams that the reference encoders make of its inputs to the stream cache, `perf/compress-streams`, which
-Prax's compress benchmark decodes; the benchmark leaves out a case whose stream is not cached. A generator that records
-another implementation's answers as a test's expected values runs here too, and its output is committed with the test.
+Prax's compress benchmark decodes; the benchmark leaves out a case whose stream is not cached. The intl domain records
+ICU's dates of each calendar and its order of each collation's words under `third_party/intl-references`, which the
+intl-calendars and intl-tailorings suites check lib/intl against; a suite whose record is missing is not run. A
+generator that records another implementation's answers as a test's expected values runs here too, and its output is
+committed with the test.
 
 ## CI
 

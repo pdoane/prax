@@ -406,24 +406,22 @@ table and reports where they differ, and each difference is resolved from the so
 - **`PrScript`, one byte**: an enum of every ISO 15924 code except the private-use range, 224 in all, with
   `PrScript_Zzzz` (Unknown) first so that zeroed storage is unknown. Its code and its OpenType tags are tables indexed
   by value. `unicodeScript` returns it.
-- **`PrLanguage`, two bytes**: an enum of every language subtag that the IANA registry lists, about 8,300, in
+- **`PrLanguage`, two bytes**: a value for every language subtag that the IANA registry lists, about 8,300, in
   canonical form (a deprecated subtag maps to its preferred value, and an extlang to its language), with
-  `PrLanguage_None` first. Every legal language has a value, so the only languages that the engine cannot name are
-  those of ill-formed or unregistered tags. Its data (the OpenType systems, quotes and casing) is in sparse tables
-  indexed by value.
+  `PrLanguage_None` zero. Every legal language has a value, so the only languages that the engine cannot name are
+  those of ill-formed or unregistered tags. Only some have an enumerator (below); the rest are reached by subtag. Its
+  data (the OpenType systems, quotes and casing) is in sparse tables indexed by value.
 - **`PrRegion`, two bytes**: an enum of every region subtag that the registry lists, about 300, with `PrRegion_None`
   first.
 - **`PrLocale`, four bytes**: the language in 14 bits (16,384 values for about 8,300 languages), the region in 9 bits
   (512 for about 300) and the script in 8 bits, packed in a `uint32_t`, with accessors for each. Zero is no locale. It
   is what an element's language resolves to, and it decides everything that the engine does by language.
-- **Three headers.** `pr/locale.h` declares the types and functions, and names only the zero of each set
-  (`PrLanguage_None`, `PrScript_Zzzz`, `PrRegion_None`). The enumerators are split by how widely they are used, which
-  C's unscoped enums allow without loss. `pr/locale_common.h` names every region; the languages that CLDR counts at
-  least 50 million people as using, and the most used language of each script that UAX #31 recommends for modern use
-  (Table 5), with the scripts written together (Han, Hiragana, Katakana, Hangul) counted as their combinations
-  (`Jpan`, `Kore`, `Hans`, `Hant`); those scripts and combinations; and ISO 15924's special codes (Common, Inherited,
-  mathematical notation, symbols, emoji, unwritten). `pr/locale_full.h` names the rest. Code that branches on a value
-  includes the header that names it. The rest of the engine reaches languages by tag and never parses the full list.
+- **Named values.** `pr/locale.h` names every script and region, and the languages that code branches on: the
+  most used, chosen by hand (roughly, those with tens of millions of people using them and the most used language of
+  each script in modern use), ISO 639's special codes, and the languages that the engine tailors behavior for, such as
+  casing. The generator lists them (`NAMED_LANGUAGES` in `tools/gen/gen_locale.py`), and they take the lowest values,
+  so a named value changes only when the list does and never with the data. Every other language is reached by its
+  subtag (`prLanguageFromSubtag`), through a perfect hash, and its value is whatever the data gives it.
 
 ### Resolution
 
@@ -486,5 +484,5 @@ empty value means unknown, and stops the walk.
 `third_party/language`: the IANA registry and ISO 15924's code table, each pinned by digest because neither has a
 versioned URL; ISO 639-3's table, for the OpenType registry's three-letter codes; the OpenType language and script tag
 registries, pinned by digest; and CLDR at a release tag (the supplemental data and the delimiters of each locale). It
-writes the enums into `lib/locale`'s public headers, with the tables beside them, and `gen_unicode.py` writes Scripts.txt
+writes the enums into `lib/locale`'s public header, with the tables beside them, and `gen_unicode.py` writes Scripts.txt
 by `PrScript`.

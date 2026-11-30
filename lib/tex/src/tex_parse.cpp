@@ -3858,9 +3858,7 @@ TexNodeIndex buildTable(Parser* p, const Context& context, const TableState& tab
             for (uint32_t i = 0; i < 4; ++i) {
                 if (sides[i] == 0)
                     continue;
-                if (notation.size != 0)
-                    prTextBufferAppendChar(&notation, ' ');
-                prTextBufferAppend(&notation, kSides[i]);
+                prTextBufferAppendSeparated(&notation, " ", kSides[i]);
             }
             result = wrap(p, TexElement_Menclose, result, TexClass_Ord, context);
             texNodeSetAttribute(p->tree, result, "notation", prTextBufferView(&notation));

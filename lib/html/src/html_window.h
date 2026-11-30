@@ -218,6 +218,7 @@ struct HtmlWindow : DomCountedTarget {
                                                     // revoke
     RawArray<HtmlMediaSourceUrl> mediaSources;      // the blob URLs of media sources that the window's scripts created
     PrHtmlNavigatorCompatibilityMode navigatorCompatibilityMode;
+    PrRawString languages;                          // the user's preferred languages, as the window's page has them
 
     // The clock's time of the last activation notification (html/#last-activation-timestamp). It is positive infinity
     // until the first notification, and negative infinity once an API consumes the activation.

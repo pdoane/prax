@@ -3,6 +3,7 @@
 
 #include "pr/js.h"
 #include "pr/js_serialize.h"
+#include "pr/time_zones.h"
 
 #include "js/src/js_heap.h"
 
@@ -570,6 +571,35 @@ TEST_CASE("Date.parse reads what toUTCString writes, negative years too") {
     CHECK_SCRIPT(s, "Date.parse(d.toUTCString()) === d.getTime()", "true");
     CHECK_SCRIPT(s, "var e = new Date(8.64e15); Date.parse(e.toUTCString()) === e.getTime()", "true");
     CHECK_SCRIPT(s, "Date.parse('Thu, 01 Jan 1970 00:00:00 GMT')", "0");
+}
+
+TEST_CASE("Date's local time is the heap's zone, through the zone's history") {
+    Scripts s;
+    prJsHeapSetLocalTimeZone(s.heap, PrTimeZone_America_New_York);
+    CHECK_SCRIPT(s, "[new Date(Date.UTC(2026, 0, 15, 12)).getHours(), new Date(Date.UTC(2026, 6, 15, 12)).getHours()]"
+        ".join()", "7,8");
+    CHECK_SCRIPT(s, "[new Date(Date.UTC(2026, 0, 15, 12)).getTimezoneOffset(),"
+        "new Date(Date.UTC(2026, 6, 15, 12)).getTimezoneOffset()].join()", "300,240");
+    // Before 1883, New York kept its local mean time, 4:56:02 behind UTC.
+    CHECK_SCRIPT(s, "new Date(Date.UTC(1800, 0, 1)).getTimezoneOffset() === 17762 / 60", "true");
+    CHECK_SCRIPT(s, "new Date(2300, 6, 4, 12).getTimezoneOffset()", "240");
+    prJsHeapSetLocalTimeZone(s.heap, PrTimeZone_Asia_Kolkata);
+    CHECK_SCRIPT(s, "var k = new Date(Date.UTC(2026, 0, 15)); [k.getTimezoneOffset(), k.getMinutes()].join()", "-330,30");
+    prJsHeapSetLocalTimeZone(s.heap, PrTimeZone_UTC);
+    CHECK_SCRIPT(s, "Object.is(new Date(0).getTimezoneOffset(), 0)", "true");
+    // A heap's local zone is UTC until the host sets one.
+    Scripts fresh;
+    CHECK(prJsHeapLocalTimeZone(fresh.heap) == PrTimeZone_UTC);
+}
+
+TEST_CASE("a local time that the clock shows twice is the earlier moment, and one that it skips takes the offset before") {
+    Scripts s;
+    prJsHeapSetLocalTimeZone(s.heap, PrTimeZone_America_New_York);
+    // The clock goes back from 2:00 EDT to 1:00 EST on 2026-11-01, and shows 1:30 twice.
+    CHECK_SCRIPT(s, "new Date(2026, 10, 1, 1, 30).getTime() === Date.UTC(2026, 10, 1, 5, 30)", "true");
+    // The clock goes forward from 2:00 EST to 3:00 EDT on 2026-03-08, and skips 2:30, which is read in EST.
+    CHECK_SCRIPT(s, "new Date(2026, 2, 8, 2, 30).getTime() === Date.UTC(2026, 2, 8, 7, 30)", "true");
+    CHECK_SCRIPT(s, "new Date(2026, 2, 8, 2, 30).getHours()", "3");
 }
 
 TEST_CASE("a BigInt in a radix that is a power of two reads and writes its digits as runs of bits") {

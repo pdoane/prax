@@ -2,7 +2,7 @@
 #include "pr/float.h"
 #include "pr/font_freetype.h"
 #include "pr/font_select.h"
-#include "pr/locale_common.h"
+#include "pr/locale.h"
 #include "pr/span.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"

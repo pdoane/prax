@@ -46,6 +46,12 @@ size_t prUnicodeGraphemeNext(PrStringView text, size_t at);
 // `text.size` for the last. `at` is a boundary: zero, or a value that an earlier call returned.
 size_t prUnicodeWordNext(PrStringView text, size_t at);
 
+// The byte offset where the sentence that starts at byte `at` of `text` ends, by the sentence boundaries of the same
+// report, which is where the next sentence starts: after a sentence's terminal punctuation, the closing punctuation and
+// the spaces after it, and a paragraph separator. `text.size` for the last. `at` is a boundary: zero, or a value that
+// an earlier call returned.
+size_t prUnicodeSentenceNext(PrStringView text, size_t at);
+
 #if defined(__cplusplus)
 }
 #endif

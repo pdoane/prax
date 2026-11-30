@@ -434,7 +434,7 @@ def check_internal_names(report, path, text, names, classes=frozenset()):
 
 PUBLIC_TYPE = re.compile(r"\btypedef\s+struct\s+(Pr[A-Z]\w*)|\}\s*(Pr[A-Z]\w*)\s*;|"
                          r"\btypedef\s+[\w\s*]+?\b(Pr[A-Z]\w*)\s*;|\(\s*\*\s*(Pr[A-Z]\w*)\s*\)")
-INTERNAL_TYPE = re.compile(r"^\s*(?:(?:struct|class|union)\s+([A-Z]\w*)\b(?!\s*:\s*\w)|"
+INTERNAL_TYPE = re.compile(r"^[ \t]*(?:(?:struct|class|union)\s+([A-Z]\w*)\b(?!\s*:\s*\w)|"
                            r"(?:struct|class|union)\s+([A-Z]\w*)\s*:|"
                            r"typedef\s+[\w\s:<>*,]+?\b([A-Z]\w*)\s*;|using\s+([A-Z]\w*)\s*=)", re.M)
 HANDLE_BASE = re.compile(r"\bstruct\s+Pr(\w+)\s*:\s*(?:pr_impl::)?(\w+)\s*\{")
@@ -544,7 +544,7 @@ def check_index_domains(report, path, text, types):
 
 def c_linkage_names(text):
     """Returns the names that a file declares with C linkage, one declaration at a time."""
-    return set(re.findall(r'^\s*extern "C" [^;{(]*?\b(\w+)\s*\(', text, re.M))
+    return set(re.findall(r'^[ \t]*extern "C" [^;{(]*?\b(\w+)\s*\(', text, re.M))
 
 
 # The functions of the C library that core's C++ layer declares for MSVC, which has no builtins for them.
@@ -2183,10 +2183,11 @@ def check_compiler_attributes(report, path, text):
                    "a compiler's attribute is spelled through a macro of pr/base.h, such as PR_NOINLINE")
 
 
-# Other implementations, by name: browsers, layout engines, Lottie players, and vector graphics libraries. A CSS vendor
-# prefix, such as -webkit-, is syntax and not a reference.
+# Other implementations. A CSS vendor prefix, such as -webkit-, is syntax and not a reference.
 IMPLEMENTATION = re.compile(r"(?<![-\w.])(Chrome|Chromium|Blink|Safari|WebKit|Firefox|Gecko|Servo|Ladybird|LayoutNG"
                             r"|Yoga|Taffy"
+                            r"|ICU|ICU4C|ICU4J|ICU4X"
+                            r"|V8|SpiderMonkey|JavaScriptCore|Hermes"
                             r"|Skottie|lottie-web|rlottie|ThorVG|thorvg"
                             r"|Skia|tiny-skia|Cairo|Blend2D|Vello|NanoVG|Direct2D|CoreGraphics|Core Graphics|Quartz"
                             r"|resvg|librsvg"
@@ -2821,13 +2822,15 @@ def check_homes(report, headers, sources, texts):
 # types appear in other modules' signatures more than in their own, own a tag for each vocabulary. A numeric variant,
 # as PrIRect is of PrRect, is a tag of its own.
 TAGS = {
-    "lib/core": ("Adler32", "Ascii", "Base64", "Blob", "ByteView", "Condition", "Core", "Crash", "Crc32", "DateTime",
+    "lib/core": ("Adler32", "Ascii", "Base64", "Blob", "ByteView", "Condition", "Core", "Crash", "Crc32",
                  "DVec2", "Environment", "F32", "F64", "Fail", "File", "Float16", "Hash", "I64", "IVec2", "Mem", "Memory",
                  "Mutex", "Notifier", "Pixel", "Pixels", "Random", "RawString", "Resource", "Sha1", "Status", "String",
                  "TextBuffer", "Thread", "Time", "U64", "UVec2", "Utf8", "Vec2", "Vec3", "Vmem", "Wtf8", "Xxh64"),
+    "lib/date_time": ("DateTime", "TimeZone"),
     "lib/geom": ("Affine2", "Affine4", "Corner", "DAffine2", "DMatrix3", "DMatrix4", "IRect", "Matrix3", "Matrix4",
                  "Rect"),
-    "lib/locale": ("Language", "Locale", "Region", "Script"),
+    "lib/locale": ("Calendar", "CaseFirst", "Collation", "HourCycle", "Language", "Locale", "MeasurementSystem",
+                   "NumberingSystem", "Region", "Script"),
     "lib/webidl": ("WebIdl",),
     "lib/websocket": ("WebSocket",),
     "lib/webview": ("WebView",),
@@ -2869,7 +2872,7 @@ DECLARED_NAME = (re.compile(r"\btypedef\b[^;(]*?\b(\w+)\s*;"),
                  re.compile(r"\b(?:struct|union|enum)\s+(\w+)\s*[{:]"),
                  re.compile(r"^(?!typedef\b|return\b|#)[A-Za-z_][\w \t*]*?[\s*](\w+)\s*\(", re.M),
                  re.compile(r"^(?:static\s+const|PR_CONSTANT)\b[^=;(]*?\b(\w+)\s*=", re.M),
-                 re.compile(r"^\s*#\s*define\s+(\w+)", re.M))
+                 re.compile(r"^[ \t]*#\s*define\s+(\w+)", re.M))
 ENUM_BODY = re.compile(r"\benum\b[^{;]*\{([^}]*)\}")
 
 

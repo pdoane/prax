@@ -43,8 +43,8 @@ class Config:
 
 
 SUITES = {
-    # ECMA-262 in lib/js.
-    "test262": Config("js_test262", ("built-ins", "language", "annexB", "harness")),
+    # ECMA-262 in lib/js, and ECMA-402 in lib/intl through its binding to lib/js.
+    "test262": Config("js_test262", ("built-ins", "language", "annexB", "harness", "intl402")),
 }
 
 # The seconds that one run of a case may take in the default build, which the harness enforces. A conformance case

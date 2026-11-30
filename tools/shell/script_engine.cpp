@@ -3,9 +3,13 @@
 
 #include "tools/shell/script_engine.h"
 
+#include "pr/app.h"
+#include "pr/app_select.h"
 #include "pr/count_of.h"
 #include "pr/raw_string.h"
 #include "pr/text_buffer.h"
+#include "pr/time_zone.h"
+#include "pr/time_zones.h"
 
 #include "tools/harness/harness.h"
 
@@ -179,6 +183,21 @@ void printConsole(void* PR_NULLABLE, PrJsRealm*, PrHtmlJsConsoleLevel, uint32_t 
     fputc('\n', stderr);
 }
 
+// The system's time zone, which a headless application asks the platform for: the zone that the platform names, or UTC
+// where it names none of the database's, or the build has no platform application.
+PrTimeZone systemTimeZone() {
+    PrAppOptions options{.headless = true};
+    PrApp* app = prAppCreate(PrAppBackend_Default, &options);
+    if (app == nullptr)
+        return PrTimeZone_UTC;
+    PrTextBuffer name = {};
+    prAppTimeZone(app, &name);
+    prAppDestroy(app);
+    PrTimeZone zone = prTimeZoneFromName(prTextBufferView(&name), nullptr);
+    prTextBufferReset(&name);
+    return zone != kPrTimeZoneMissing ? zone : PrTimeZone(PrTimeZone_UTC);
+}
+
 bool interrupt(void* PR_NULLABLE context) {
     return static_cast<ScriptEngine*>(context)->shell->pastDeadline();
 }
@@ -194,6 +213,7 @@ ScriptEngine::ScriptEngine(ScriptShell* shell) : shell(shell) {
         .wait = waitForModule,
     };
     engine = prHtmlJsEngineCreate(&desc);
+    prHtmlJsEngineSetTimeZone(engine, systemTimeZone());
     prJsHeapSetInterrupt(prHtmlJsEngineHeap(engine), interrupt, this);
 }
 

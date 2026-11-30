@@ -30,6 +30,7 @@
 #include "pr/string.h"
 #include "pr/string_ops.h"
 #include "pr/time.h"
+#include "pr/time_zone.h"
 #include "pr/utf8.h"
 
 #include "apps/browser/address.h"
@@ -612,14 +613,16 @@ void buildHistory(Browser& b, PrLayoutNode root) {
         return;
     }
     PrTimeSystem now = prTimeSystemNow();
-    int64_t today = prDateTimeToDays(prDateTimeFromSystem(now, prTimeLocalOffsetSeconds(now)));
+    PrTimeZone zone = b.localZone;
+    int32_t nowOffset = prTimeZoneOffsetSeconds(zone, prTimeSystemToUnixSeconds(now));
+    int64_t today = prDateTimeToDays(prDateTimeFromSystem(now, nowOffset));
     int64_t shownDay = INT64_MIN;
     String removing;
     PrKitTextStyle day{.role = PrKitTextRole_Heading};
     PrKitPlace dayPlace{.margin = {12, 0, 4, 0}};
     for (uint32_t i = 0; i < found.count() && i < kMaxHistoryRows; ++i) {
         const Visit& visit = b.history[found[i]];
-        int32_t offset = prTimeLocalOffsetSeconds(visit.time);
+        int32_t offset = prTimeZoneOffsetSeconds(zone, prTimeSystemToUnixSeconds(visit.time));
         int64_t visitDay = prDateTimeToDays(prDateTimeFromSystem(visit.time, offset));
         if (visitDay != shownDay) {
             shownDay = visitDay;

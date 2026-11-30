@@ -81,6 +81,11 @@ WORD = ["Other", "CR", "LF", "Newline", "Extend", "ZWJ", "Format", "Katakana", "
         "Double_Quote", "MidNumLet", "MidLetter", "MidNum", "Numeric", "ExtendNumLet", "Regional_Indicator", "WSegSpace"]
 WORD_MEMBER = {name: "PrUnicodeWordBreak_" + name.replace("_", "") for name in WORD}
 
+# The Sentence_Break values, in PrUnicodeSentenceBreak's order.
+SENTENCE = ["Other", "CR", "LF", "Extend", "Sep", "Format", "Sp", "Lower", "Upper", "OLetter", "Numeric", "ATerm",
+            "STerm", "Close", "SContinue"]
+SENTENCE_MEMBER = {name: "PrUnicodeSentenceBreak_" + name for name in SENTENCE}
+
 INCB = {"None": "PrUnicodeIndicConjunctBreak_None", "Linker": "PrUnicodeIndicConjunctBreak_Linker",
         "Consonant": "PrUnicodeIndicConjunctBreak_Consonant", "Extend": "PrUnicodeIndicConjunctBreak_Extend"}
 
@@ -92,7 +97,8 @@ EMOJI_FLAGS = {"Emoji": "PrUnicodeFlag_Emoji", "Emoji_Presentation": "PrUnicodeF
 FLAG_BITS = {"Emoji": 0, "Emoji_Presentation": 1, "Emoji_Modifier": 2, "Emoji_Modifier_Base": 3,
              "Emoji_Component": 4, "Extended_Pictographic": 5, "Lowercase": 6, "Uppercase": 7,
              "Default_Ignorable_Code_Point": 8, "Mark": 9, "Cased": 10, "Case_Ignorable": 11, "Soft_Dotted": 12,
-             "Variation_Selector": 13, "East_Asian_Wide": 14, "ID_Start": 15, "ID_Continue": 16}
+             "Variation_Selector": 13, "East_Asian_Wide": 14, "ID_Start": 15, "ID_Continue": 16,
+             "Canonical_Decomposition": 17}
 
 MAX_CODE_POINT = 0x10FFFF
 
@@ -765,6 +771,7 @@ def emit_line_break(path, ucd):
 def emit_data(path, ucd):
     grapheme = fill("Other", ranges(os.path.join(ucd, "GraphemeBreakProperty.txt")))
     word = fill("Other", ranges(os.path.join(ucd, "WordBreakProperty.txt")))
+    sentence = fill("Other", ranges(os.path.join(ucd, "SentenceBreakProperty.txt")))
     incb = fill("None", ranges(os.path.join(ucd, "DerivedCoreProperties.txt"), "InCB"))
     flags = [0] * (MAX_CODE_POINT + 1)
     for first, last, value in ranges(os.path.join(ucd, "emoji", "emoji-data.txt")
@@ -789,6 +796,11 @@ def emit_data(path, ucd):
         if width in ("W", "F"):
             for code_point in range(first, last + 1):
                 flags[code_point] |= 1 << FLAG_BITS["East_Asian_Wide"]
+    # The code points that NFD changes (NFD_Quick_Check=No): those with a canonical decomposition, and the Hangul
+    # syllables, which decompose by algorithm.
+    decompositions, _, _ = canonical(os.path.join(ucd, "UnicodeData.txt"))
+    for code_point in list(decompositions) + list(range(0xAC00, 0xD7A4)):
+        flags[code_point] |= 1 << FLAG_BITS["Canonical_Decomposition"]
     codes = script_codes(os.path.join(ucd, "PropertyValueAliases.txt"))
     scripts = fill("Unknown", ranges(os.path.join(ucd, "Scripts.txt")))
     # The PrScript of each Script value: the position of its ISO 15924 code in the language generator's order.
@@ -839,6 +851,7 @@ def emit_data(path, ucd):
 
     grapheme_index = {name: i for i, name in enumerate(GRAPHEME)}
     word_index = {name: i for i, name in enumerate(WORD)}
+    sentence_index = {name: i for i, name in enumerate(SENTENCE)}
     incb_index = {name: i for i, name in enumerate(INCB)}
     joining_members = list(dict.fromkeys(JOINING.values()))
     head = [DATA_BANNER, '\n#include "pr/unicode.h"\n\n#include "pr/count_of.h"\n'
@@ -846,11 +859,13 @@ def emit_data(path, ucd):
     body = ["\nnamespace {\n",
             "\n" + enum_order([GRAPHEME_MEMBER[name] for name in GRAPHEME])
             + enum_order([WORD_MEMBER[name] for name in WORD])
+            + enum_order([SENTENCE_MEMBER[name] for name in SENTENCE])
             + enum_order(list(INCB.values())) + enum_order(joining_members) + enum_order(list(VERTICAL.values()))
             + enum_order(["PrUnicodeGeneralCategory_" + name for _, name in GENERAL_CATEGORIES]),
             "\n// Each property's value for every code point.\n",
             staged("Grapheme", [grapheme_index[v] for v in grapheme], "uint8_t", "%d", 32),
             staged("Word", [word_index[v] for v in word], "uint8_t", "%d", 32),
+            staged("Sentence", [sentence_index[v] for v in sentence], "uint8_t", "%d", 32),
             staged("IndicConjunct", [incb_index[v] for v in incb], "uint8_t", "%d", 32),
             staged("Flag", flags, "uint32_t", "0x%05x", 12),
             staged("Script", [script_index[codes[v]] for v in scripts], "uint8_t", "%d", 24),
@@ -912,6 +927,9 @@ def emit_data(path, ucd):
             "    return PrUnicodeGraphemeBreak(unicodeStagedValue(kGraphemeTop, kGraphemeMiddle, kGraphemeLeaves, codePoint));\n}\n",
             "\nPrUnicodeWordBreak prUnicodeWordBreak(uint32_t codePoint) {\n"
             "    return PrUnicodeWordBreak(unicodeStagedValue(kWordTop, kWordMiddle, kWordLeaves, codePoint));\n}\n",
+            "\nPrUnicodeSentenceBreak prUnicodeSentenceBreak(uint32_t codePoint) {\n"
+            "    return PrUnicodeSentenceBreak(unicodeStagedValue(kSentenceTop, kSentenceMiddle, kSentenceLeaves, "
+            "codePoint));\n}\n",
             "\nPrUnicodeIndicConjunctBreak prUnicodeIndicConjunctBreak(uint32_t codePoint) {\n"
             "    return PrUnicodeIndicConjunctBreak(unicodeStagedValue(kIndicConjunctTop, kIndicConjunctMiddle, kIndicConjunctLeaves,\n"
             "                                          codePoint));\n}\n",

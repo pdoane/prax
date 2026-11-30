@@ -81,6 +81,7 @@ pr_backend(app win32 SHARED shared INCLUDE backends/win32/include SOURCES
     backends/win32/src/app_win32_window.cpp
 )
 if (TARGET pr_app_win32)
+    pr_generated(pr_app_win32 time_zone backends/win32/src/app_win32_time_zones.cpp)
     target_link_libraries(pr_app_win32 PUBLIC user32 gdi32 shell32 shcore imm32 dwmapi dxgi advapi32 ole32 uuid wtsapi32)
 endif()
 

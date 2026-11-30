@@ -8,7 +8,7 @@
 #include "pr/bitset.h"
 #include "pr/float.h"
 #include "pr/hash.h"
-#include "pr/locale_common.h"
+#include "pr/locale.h"
 #include "pr/mem.h"
 #include "pr/string_ops.h"
 #include "pr/text.h"

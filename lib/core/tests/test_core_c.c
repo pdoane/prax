@@ -25,7 +25,6 @@
 #include "pr/apple_string.h"
 #include "pr/core_apple_time.h"
 #endif
-#include "pr/date_time.h"
 #include "pr/file.h"
 #include "pr/float.h"
 #include "pr/float16.h"
@@ -71,8 +70,6 @@ int prTestCoreCApi(void) {
     double now = prTimeMonotonicMilliseconds();
     PrTimePerf start = prTimePerfNow();
     double elapsed = prTimePerfMilliseconds(start, prTimePerfNow());
-    PrDateTime epoch = prDateTimeFromDays(0);
-    PrDateTime today = prDateTimeFromSystem(prTimeSystemNow(), 0);
 
     PrTextBuffer text = {0};
     prTextBufferAppend(&text, PR_SV("Platform "));
@@ -85,5 +82,5 @@ int prTestCoreCApi(void) {
     PrStringView name = PR_SV("platform");
     PrVec2 point = {1, 2};
     return !texts || usable < 64 || name.size != 8 || point.y != 2 || !(now >= 0) || prThreadHardwareCount() == 0 ||
-        epoch.year != 1970 || !(elapsed >= 0) || today.year < 2026;
+        !(elapsed >= 0);
 }

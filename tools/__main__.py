@@ -27,6 +27,7 @@ COMMANDS = {
     "gen": "tools.gen.commands",
     "lint": "tools.lint.commands",
     "package": "tools.package.commands",
+    "size": "tools.package.commands",
     "rewrap": "tools.lint.commands",
     "includes": "tools.lint.commands",
     "layout": "tools.lint.commands",

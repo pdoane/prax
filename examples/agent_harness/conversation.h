@@ -31,6 +31,8 @@
 #include "pr/string_view.h"
 #include "pr/text.h"
 #include "pr/text_font.h"
+#include "pr/time_zone.h"
+#include "pr/time_zones.h"
 #include "pr/tls.h"
 #include "pr/ui.h"
 
@@ -87,6 +89,9 @@ struct Conversation {
 
     // Sets the display and the preferences that the page shows for.
     void setDisplay(const PrAppDisplay& display, const PrAppUserPreferences& preferences);
+
+    // Sets the local time zone of the visuals' dates, as the system's zone changes: UTC until the host sets one.
+    void setTimeZone(PrTimeZone zone);
 
     // Updates the page to `model`, rebuilding only the parts that changed. A page scrolled to its end stays there as
     // the conversation grows.
@@ -162,8 +167,10 @@ private:
 
     PrDomAgent* agent;
 
-    // The engine that runs the visuals' scripts, which exists while the page does.
+    // The engine that runs the visuals' scripts, which exists while the page does, and the local time zone of their
+    // dates.
     PrHtmlJsEngine* PR_NULLABLE engine = nullptr;
+    PrTimeZone timeZone = PrTimeZone_UTC;
 
     PrNet* PR_NULLABLE net;         // the network that the visuals fetch from, and the services over it
     PrTls* PR_NULLABLE tls;

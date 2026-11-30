@@ -14,6 +14,7 @@
 #include "pr/raw_string.h"
 #include "pr/regex.h"
 #include "pr/text_buffer.h"
+#include "pr/time_zone.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -1421,6 +1422,10 @@ struct JsHeap {
     uint64_t cacheEpoch;
     bool collectAlways;                     // collect at every safepoint, which finds a value that nothing roots
     bool canBlock;                          // its agent may suspend in Atomics.wait (prJsHeapSetCanBlock)
+
+    // The local time zone of its dates (prJsHeapSetLocalTimeZone).
+    PrTimeZone localZone;
+
     RawArray<JsCell*> scope;                // the cells of the open scopes, innermost last
 
     // The scope's first entries, which the last collection marked and which have stayed since: their cells are old, and

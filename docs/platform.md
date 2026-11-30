@@ -25,7 +25,7 @@ implementation does not wait with a mutex from another, and one allocator does n
 | resources | `PR_PLATFORM_RESOURCE_OPEN` | POSIX, or the Apple family on Apple targets, the web family on the web, or the Windows family on Windows |
 | address space | `PR_PLATFORM_VMEM_RESERVE`, `_COMMIT` and `_FREE` | POSIX, or the Windows family on Windows |
 | clocks | `PR_PLATFORM_TIME_PERF_NOW`, `_PERF_NANOSECONDS`, `_PERF_MILLISECONDS` and `_MONOTONIC_MILLISECONDS` | POSIX, or the Apple family on Apple targets, or the Windows family on Windows |
-| system time | `PR_PLATFORM_TIME_SYSTEM_NOW` and `_LOCAL_OFFSET_SECONDS` | POSIX, or the Windows family on Windows |
+| system time | `PR_PLATFORM_TIME_SYSTEM_NOW` | POSIX, or the Windows family on Windows |
 | environment | `PR_PLATFORM_ENVIRONMENT_VARIABLE` and `_HOST_NAME` | POSIX, or the Windows family on Windows |
 | random bytes | `PR_PLATFORM_RANDOM_BYTES` | POSIX, or the Windows family on Windows |
 

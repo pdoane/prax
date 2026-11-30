@@ -11,7 +11,7 @@ target_link_libraries(pr_fetch PUBLIC prax::net prax::http prax::compress prax::
 
 pr_backend(fetch builtin INCLUDE backends/builtin/include SOURCES
     backends/builtin/src/fetch_builtin.cpp
-    backends/builtin/src/fetch_cache.cpp LINK prax::mime prax::url)
+    backends/builtin/src/fetch_cache.cpp LINK prax::date_time prax::mime prax::url)
 # The fetch network selector, which only programs link.
 pr_select(fetch INCLUDE select/include SOURCES select/src/fetch_select.cpp)
 

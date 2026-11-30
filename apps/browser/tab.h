@@ -75,6 +75,14 @@ bool tabsRefresh(Browser& b);
 // the URLs removed become unvisited in every tab's page.
 void tabsForget(Browser& b, PrStringView url);
 
+// Gives every page, and the scripts of the pages, the user's preferred languages as the application reports them now.
+// The browser calls it once it starts, and again for each LocaleChanged event.
+void tabsSetLanguages(Browser& b, PrApp* app);
+
+// Reads the local time zone again, for the history and for the scripts' dates. The browser calls it once it starts, and
+// again for each TimeZoneChanged event.
+void tabsSetTimeZone(Browser& b, PrApp* app);
+
 // Runs the page's thread: the agent's event loop, until the agent stops.
 void tabsRun(Browser& b);
 

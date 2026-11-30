@@ -2,7 +2,7 @@
 
 A generator passes its names to `PerfectHash`, in the order that its enum numbers them, and gets back the tables and the
 lines of the lookup, whose runtime side is pr/perfect_hash.h. `displace_keys` gives the tables over a set of integer
-keys, each of which hashes as perfectHashMix(seed ^ key).
+keys, each of which hashes as perfectHashMix(seed ^ key), as lib/intl's tables of locale texts read them (intl_entry.h).
 
 The hash of a name is a 64-bit mix over it, read eight bytes at a time. Its high half picks a bucket and its low half a
 slot. Every name in a bucket moves by the displacement that the bucket holds. No two names end on the same slot, so a

@@ -20,6 +20,7 @@
 #include "pr/byte_view.h"
 #include "pr/raw_string.h"
 #include "pr/string_view.h"
+#include "pr/time_zone.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -79,7 +80,7 @@ typedef struct PrJsRealm PrJsRealm;
 // The most units that a string that script makes may hold in any heap, and the limit of a heap that its host does not
 // lower (PrJsHeapLimits). A string that the host makes of text may be longer, up to UINT32_MAX bytes, past which making
 // it ends the process. A platform of 32-bit addresses, whose memory holds a fraction of that, has a quarter of the
-// limit, as V8 does there.
+// limit.
 #if UINTPTR_MAX > 0xffffffffu
 PR_CONSTANT uint32_t kPrJsMaxStringLength = (1u << 30) - 1;
 #else
@@ -120,6 +121,9 @@ int32_t prJsStringCompare(PrJsValue a, PrJsValue b);
 // Creates the BigInt of a 64-bit integer, in the current scope if it needs a cell, as a WebAssembly i64 converts.
 PrJsValue prJsBigIntFromInt64(PrJsHeap* heap, int64_t value);
 PrJsValue prJsBigIntFromUint64(PrJsHeap* heap, uint64_t value);
+
+// Creates a new symbol, as Symbol(description) does, in the current scope. The null view is no description.
+PrJsValue prJsSymbolCreate(PrJsHeap* heap, PrStringView description);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Heaps
@@ -175,6 +179,12 @@ void prJsHeapSetCollectAlways(PrJsHeap* heap, bool always);
 // Lets the heap's agent suspend in Atomics.wait ([[CanBlock]], ecma262/#sec-agents), as a worker's may, which a
 // window's main thread may not. An agent that cannot throws a TypeError for a wait. None can, at first.
 void prJsHeapSetCanBlock(PrJsHeap* heap, bool canBlock);
+
+// The local time zone of the heap's dates (ecma262/#sec-localtime), which ECMA-402's default time zone is too: UTC,
+// until the host sets the system's, as prAppTimeZone names it, and again as the user changes it. It is a zone of the
+// database or an offset time zone (prTimeZoneFromOffset).
+PrTimeZone prJsHeapLocalTimeZone(const PrJsHeap* heap);
+void prJsHeapSetLocalTimeZone(PrJsHeap* heap, PrTimeZone zone);
 
 // A safepoint of a host's own code that allocates in the heap, as WebAssembly's code does: collects if the heap's
 // allocation asks, as script's loops and calls do. Every value and cell that the host holds is in a scope, a root, a
@@ -508,6 +518,23 @@ bool prJsValueProperty(PrJsRealm* realm, PrJsValue value, PrStringView name, PrJ
 // Reads the property of a value that an array index keys, as script does.
 bool prJsValueIndex(PrJsRealm* realm, PrJsValue value, uint32_t index, PrJsValue* out);
 
+// Reads the property of a value that `key` keys, a string or a symbol, as script does.
+bool prJsValueKeyedProperty(PrJsRealm* realm, PrJsValue value, PrJsValue key, PrJsValue* out);
+
+// HasProperty (ecma262/#sec-hasproperty): whether an object or its prototypes have the property `name`, which a proxy's
+// trap may answer.
+bool prJsObjectHasProperty(PrJsRealm* realm, PrJsObject* object, PrStringView name, bool* out);
+
+// DefinePropertyOrThrow (ecma262/#sec-definepropertyorthrow) of a data property that `key` keys, a string or a symbol,
+// with `value` and `flags`, through the object's [[DefineOwnProperty]], which may run a proxy's trap: throws a
+// TypeError if the object refuses it.
+bool prJsObjectDefinePropertyOrThrow(PrJsRealm* realm, PrJsObject* object, PrJsValue key, PrJsValue value,
+    PrJsAttributes flags);
+
+// OrdinaryHasInstance (ecma262/#sec-ordinaryhasinstance): whether `value` inherits from the prototype property of
+// `constructor`, which a proxy's traps on the chain may answer, without the constructor's Symbol.hasInstance.
+bool prJsOrdinaryHasInstance(PrJsRealm* realm, PrJsValue constructor, PrJsValue value, bool* out);
+
 // Writes a property of a value as script does, through prototypes and setters (ecma262/#sec-set-o-p-v-throw): a write
 // that the value refuses, as a read-only property does, throws a TypeError if `throws`, as in strict mode script, and
 // does nothing if not.
@@ -651,6 +678,23 @@ bool prJsValueToInt32(PrJsRealm* realm, PrJsValue value, int32_t* out);
 
 // Converts a value to a boolean as ToBoolean (ecma262/#sec-toboolean) does, which runs no script.
 bool prJsValueToBoolean(PrJsValue value);
+
+// ToObject (ecma262/#sec-toobject): an object itself, or a primitive in a wrapper of the realm. Throws a TypeError for
+// undefined and null.
+bool prJsValueToObject(PrJsRealm* realm, PrJsValue value, PrJsObject* PR_NULLABLE* PR_NONNULL out);
+
+// The type that a conversion to a primitive prefers (ecma262/#sec-toprimitive): none, which a Date takes as a string
+// and any other object as a number, a number, or a string.
+enum {
+    PrJsPreferredType_Default,
+    PrJsPreferredType_Number,
+    PrJsPreferredType_String,
+};
+typedef uint8_t PrJsPreferredType;
+
+// ToPrimitive (ecma262/#sec-toprimitive): a primitive itself, or what an object's Symbol.toPrimitive, or else its
+// valueOf and toString in the order that `preferred` gives, return.
+bool prJsValueToPrimitive(PrJsRealm* realm, PrJsValue value, PrJsPreferredType preferred, PrJsValue* out);
 
 // Returns true if an exception is pending.
 bool prJsExceptionPending(const PrJsHeap* heap);

@@ -1,0 +1,14 @@
+# Cases in which the engine is right and the corpus is wrong. An entry lists its cases, a key per line, as
+# <file>:<index>, or a file for every case of the file, followed by the indented reason: what the sources say and why
+# the corpus loses.
+
+th:27
+th:31
+th:32
+th:37
+th:38
+th:42
+    UTS #10 (Variable Weighting, "Shifted") makes an ignorable after a variable element completely ignorable, as
+    Thai's shifted ฯ, ๆ, ๚ and ๛ make the secondary-only ์ and ๎ after them. ICU skips the strings' identical prefix
+    and then weighs ์ or ๎ without the variable before it, as it does for a mark of combining class zero, which it does
+    not back up over, so 'ฯ๛' < 'ฯ์' while 'ฯ๛' = 'ๆ์', where no prefix is skipped and ฯ is ๆ at every level.

@@ -12,7 +12,7 @@
 #include "pr/assert.h"
 #include "pr/atomic.h"
 #include "pr/float.h"
-#include "pr/locale_common.h"
+#include "pr/locale.h"
 #include "pr/raw_array.h"
 #include "pr/sort.h"
 #include "pr/text_backend.h"

@@ -6,7 +6,7 @@ rows, filed by engine, print side by side (speed.py). Agreement: a program check
 case by case (agreement.py), and the run fails on a case that differs unless the domain's errata record it (errata.py).
 """
 
-from compare import browser, compress, exr, flex, lottie, markdown, standalone, terminals, vterm
+from compare import browser, compress, exr, flex, intl, lottie, markdown, standalone, terminals, vterm
 from tools import dev
 from tools.bench import perf
 
@@ -39,6 +39,8 @@ DOMAINS = [
            ["number_compare"], [], standalone.runner("number_compare", "numbers")),
     Domain("format", "lib/core's format strings beside <format>",
            ["format_compare"], [], standalone.runner("format_compare", "format")),
+    Domain("intl", "lib/intl's services beside the platform's ICU, on macOS; ICU's answers that the intl suites check",
+           ["intl_compare"] if dev.darwin() else [], ["cldr"], intl.run),
     Domain("wasm", "lib/wasm's interpreter beside wasm3",
            ["wasm_compare"], [], standalone.runner("wasm_compare", "wasm")),
     Domain("exr", "lib/exr beside OpenEXR; --record writes the exr suite's digests",

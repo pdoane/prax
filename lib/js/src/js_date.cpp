@@ -1,8 +1,8 @@
 // Date. A time value is milliseconds from the epoch, as a double, which the language's abstract operations take apart
 // and put together: MakeDay (ecma262/#sec-makeday), MakeTime (ecma262/#sec-maketime), MakeDate (ecma262/#sec-makedate)
-// and TimeClip (ecma262/#sec-timeclip). The days of the calendar, the weekday and the local time zone's offset at an
-// instant are pr/date_time.h's and pr/time.h's, and Date.parse (ecma262/#sec-date.parse) reads RFC 5322's and HTTP's
-// dates with them too.
+// and TimeClip (ecma262/#sec-timeclip). The days of the calendar are pr/date_time.h's, and the local time zone is the
+// heap's (prJsHeapLocalTimeZone), whose offsets pr/time_zone.h gives, so that Date and Intl agree on every platform.
+// Date.parse (ecma262/#sec-date.parse) reads RFC 5322's and HTTP's dates with them too.
 //
 // ecma262 - https://tc39.es/ecma262/#sec-date-objects
 
@@ -12,7 +12,7 @@
 #include "pr/float.h"
 #include "pr/integer.h"
 #include "pr/raw_string.h"
-#include "pr/time.h"
+#include "pr/time_zone.h"
 
 #include "js/src/js_interp.h"
 #include "js/src/js_object.h"
@@ -54,32 +54,41 @@ double floorDivide(double a, double b) {
     return prF64Floor(a / b);
 }
 
+// The whole seconds of a finite time in milliseconds, rounded down, held within what a zone's offsets reach: a time
+// value is at most 8.64e15 milliseconds, and the local times that name one are within a day of that.
+int64_t secondsOf(double t) {
+    constexpr double kLimit = 1e13;
+    double seconds = prF64Floor(t / 1000.0);
+    return int64_t(seconds < -kLimit ? -kLimit : seconds > kLimit ? kLimit : seconds);
+}
+
+PrTimeZone localZoneOf(const JsHeap* heap) {
+    return heap->localZone;
+}
+
 // The offset in milliseconds of the local time zone from UTC at the instant `t`.
-double offsetAt(double t) {
+double offsetAt(PrTimeZone zone, double t) {
     if (!prF64IsFinite(t))
         return 0;
-    return 1000.0 * prTimeLocalOffsetSeconds(prTimeSystemFromUnixMilliseconds(t));
+    return 1000.0 * prTimeZoneOffsetSeconds(zone, secondsOf(t));
 }
 
 // LocalTime (ecma262/#sec-localtime): the local time at the instant `t`.
-double localTime(double t) {
-    return t + offsetAt(t);
+double localTime(PrTimeZone zone, double t) {
+    return t + offsetAt(zone, t);
 }
 
-// UTC (ecma262/#sec-utc-t): the instant that the local time `t` names. The zone's offsets a day either side are those
-// around a transition near `t`, if there is one: the instant at either offset that names `t` is the one, the earlier of
-// the two in an overlap, and in a gap, which neither names, the instant at the offset from before the transition.
-double utc(double t) {
+// UTC (ecma262/#sec-utc-t): the instant that the local time `t` names: the earlier of the two in an overlap, and in a
+// gap, which no instant names, the one at the offset from before the transition, which holds a day before it, as no
+// zone changes its offset twice within two days.
+double utc(PrTimeZone zone, double t) {
     if (!prF64IsFinite(t))
         return kPrF64Nan;
-    constexpr double kDay = 86400000;
-    double before = offsetAt(t - kDay);
-    double after = offsetAt(t + kDay);
-    double early = t - before;
-    if (before == after || offsetAt(early) == before)
-        return early;
-    double late = t - after;
-    return offsetAt(late) == after ? late : early;
+    int32_t offsets[2];
+    int64_t seconds = secondsOf(t);
+    if (prTimeZoneLocalOffsets(zone, seconds, offsets) > 0)
+        return t - 1000.0 * offsets[0];
+    return t - 1000.0 * prTimeZoneOffsetSeconds(zone, seconds - 86400);
 }
 
 // TimeClip (ecma262/#sec-timeclip): a time value, or NaN outside the range of one.
@@ -202,7 +211,7 @@ typedef uint8_t DateText;
 JsString* dateText(JsHeap* heap, double t, DateText kind) {
     if (t != t)
         return jsStringFromText(heap, "Invalid Date");
-    double local = kind == DateText_Utc || kind == DateText_Iso ? t : localTime(t);
+    double local = kind == DateText_Utc || kind == DateText_Iso ? t : localTime(localZoneOf(heap), t);
     double fields[Field_Count];
     PrDateTimeWeekday weekday = fieldsOf(local, fields);
     PrRawString out = prRawStringEmpty();
@@ -279,7 +288,7 @@ bool digits(PrStringView text, size_t* at, uint32_t count, double* out) {
 
 // Reads the Date Time String Format (ecma262/#sec-date-time-string-format), a profile of ISO 8601: a date, alone in
 // UTC, or with a time, in UTC with Z or at an offset, and otherwise in local time.
-bool parseIso(PrStringView text, double* out) {
+bool parseIso(PrTimeZone zone, PrStringView text, double* out) {
     size_t at = 0;
     double year = 0;
     double month = 1;
@@ -357,13 +366,13 @@ bool parseIso(PrStringView text, double* out) {
     if (at != text.size)
         return false;
     double t = makeDate(makeDay(year, month - 1, day), makeTime(hour, minute, second, millisecond));
-    *out = local ? utc(t) : t - offset;
+    *out = local ? utc(zone, t) : t - offset;
     return true;
 }
 
 // Reads the strings that toString writes, as "Tue Jan 02 2024 03:04:05 GMT+0100 (zone)", and their date alone, and
 // those that toUTCString writes, as "Tue, 02 Jan 2024 03:04:05 GMT", whose years may be negative as theirs are.
-bool parseDateString(PrStringView text, double* out) {
+bool parseDateString(PrTimeZone zone, PrStringView text, double* out) {
     size_t at = 0;
     auto skipSpaces = [&] {
         while (at < text.size && text.data[at] == ' ')
@@ -461,7 +470,7 @@ bool parseDateString(PrStringView text, double* out) {
             return false;
     }
     double t = timeFromFields(fields);
-    *out = local ? utc(t) : t - offset;
+    *out = local ? utc(zone, t) : t - offset;
     return true;
 }
 
@@ -494,7 +503,7 @@ int32_t northAmericanZone(PrStringView word) {
 // hours and minutes, seconds, and milliseconds after a period. The date's numbers are a year, month and day where the
 // first is a year, of more than two digits or past 31, and otherwise month, day and year, or with a named month, day
 // and year. A year of two digits is 1950 to 2049. A date without a zone is local.
-bool parseLegacy(PrStringView text, double* out) {
+bool parseLegacy(PrTimeZone zone, PrStringView text, double* out) {
     double numbers[3] = {};
     uint32_t numberDigits[3] = {};
     uint32_t numberCount = 0;
@@ -663,22 +672,22 @@ bool parseLegacy(PrStringView text, double* out) {
     bool isoDate = text.size == 10 && text.data[4] == '-' && text.data[7] == '-';
     for (size_t i = 0; i < text.size && isoDate; ++i)
         isoDate = i == 4 || i == 7 || isDigit(text.data[i]);
-    *out = utcZone ? local - offset : isoDate ? local : utc(local);
+    *out = utcZone ? local - offset : isoDate ? local : utc(zone, local);
     return true;
 }
 
 // Date.parse's (ecma262/#sec-date.parse) reading: the Date Time String Format, the strings that toString and
 // toUTCString write, RFC 5322's dates, and the other dates that browsers read. Anything else is NaN.
-double parseDate(const JsString* string) {
+double parseDate(PrTimeZone zone, const JsString* string) {
     PrStringView text = jsStringView(string);
     PrStringView view = text;
     double t = kPrF64Nan;
     PrDateTime date = {};
-    if (parseIso(view, &t) || parseDateString(view, &t)) {
+    if (parseIso(zone, view, &t) || parseDateString(zone, view, &t)) {
     } else if (prDateTimeParse(view, PrDateTimeFormat_Rfc5322, &date)) {
         double day = double(prDateTimeToDays(date));
         t = makeDate(day, makeTime(date.hour, date.minute, date.second, 0)) - 1000.0 * date.offset;
-    } else if (!parseLegacy(view, &t)) {
+    } else if (!parseLegacy(zone, view, &t)) {
         t = kPrF64Nan;
     }
     return timeClip(t);
@@ -722,10 +731,10 @@ bool dateConstruct(JsCallInfo* call) {
             t = jsNumberOf(jsAs<JsInternalObject>(object)->primitive);
         } else {
             PrJsValue primitive = kJsUndefined;
-            if (!jsToPrimitive(realm, call->args[0], JsHint_Default, &primitive))
+            if (!jsToPrimitive(realm, call->args[0], PrJsPreferredType_Default, &primitive))
                 return false;
             if (const JsString* string = jsStringOf(primitive))
-                t = parseDate(string);
+                t = parseDate(localZoneOf(heap), string);
             else if (!jsToNumber(realm, primitive, &t))
                 return false;
             t = timeClip(t);
@@ -733,7 +742,7 @@ bool dateConstruct(JsCallInfo* call) {
     } else {
         if (!timeOfArguments(call, &t))
             return false;
-        t = timeClip(utc(t));
+        t = timeClip(utc(localZoneOf(heap), t));
     }
     JsObject* proto = nullptr;
     if (!jsPrototypeFromConstructor(realm, call->newTarget, [](const JsRealm* r) { return r->datePrototype; }, &proto))
@@ -751,7 +760,7 @@ bool dateNow(JsCallInfo* call) {
 // Date.parse (ecma262/#sec-date.parse).
 bool dateParse(JsCallInfo* call) {
     JsString* string = nullptr;
-    return jsToString(call->realm, jsArg(call, 0), &string) && resultNumber(call, parseDate(string));
+    return jsToString(call->realm, jsArg(call, 0), &string) && resultNumber(call, parseDate(localZoneOf(call->heap), string));
 }
 
 // Date.UTC (ecma262/#sec-date.utc).
@@ -778,7 +787,7 @@ bool dateGet(JsCallInfo* call) {
         return resultNumber(call, kPrF64Nan);
     uint32_t magic = call->callee->magic;
     double fields[Field_Count];
-    PrDateTimeWeekday weekday = fieldsOf((magic & kGetUtc) != 0 ? t : localTime(t), fields);
+    PrDateTimeWeekday weekday = fieldsOf((magic & kGetUtc) != 0 ? t : localTime(localZoneOf(call->heap), t), fields);
     uint32_t field = magic & ~uint32_t(kGetUtc);
     return resultNumber(call, field == kGetDay ? double(weekday) : fields[field]);
 }
@@ -797,7 +806,7 @@ bool dateGetTimezoneOffset(JsCallInfo* call) {
     double t = 0;
     if (!thisTime(call, &date, &t))
         return false;
-    return resultNumber(call, t != t ? t : (t - localTime(t)) / 60000.0);
+    return resultNumber(call, t != t ? t : (t - localTime(localZoneOf(call->heap), t)) / 60000.0);
 }
 
 // Date.prototype.getYear (ecma262/#sec-date.prototype.getyear).
@@ -809,7 +818,7 @@ bool dateGetYear(JsCallInfo* call) {
     if (t != t)
         return resultNumber(call, t);
     double fields[Field_Count];
-    fieldsOf(localTime(t), fields);
+    fieldsOf(localTime(localZoneOf(call->heap), t), fields);
     return resultNumber(call, fields[Field_Year] - 1900);
 }
 
@@ -832,7 +841,7 @@ bool dateSet(JsCallInfo* call) {
     uint32_t first = magic & 0xf;
     uint32_t count = (magic >> 4) & 0xf;
     bool inUtc = (magic & kSetUtc) != 0;
-    double t = inUtc ? tv : localTime(tv);
+    double t = inUtc ? tv : localTime(localZoneOf(call->heap), tv);
     if (first == Field_Year && t != t)
         t = 0;
     double fields[Field_Count] = {kPrF64Nan, kPrF64Nan, kPrF64Nan, kPrF64Nan, kPrF64Nan, kPrF64Nan, kPrF64Nan};
@@ -848,7 +857,7 @@ bool dateSet(JsCallInfo* call) {
     if (t != t)
         return resultNumber(call, t);
     double updated = timeFromFields(fields);
-    double u = timeClip(inUtc ? updated : utc(updated));
+    double u = timeClip(inUtc ? updated : utc(localZoneOf(call->heap), updated));
     jsAs<JsInternalObject>(date)->primitive = jsNumber(u);
     return resultNumber(call, u);
 }
@@ -879,11 +888,11 @@ bool dateSetYear(JsCallInfo* call) {
     double integer = jsToIntegerOrInfinity(year);
     if (integer >= 0 && integer <= 99)
         year = 1900 + integer;
-    double t = tv != tv ? 0 : localTime(tv);
+    double t = tv != tv ? 0 : localTime(localZoneOf(call->heap), tv);
     double fields[Field_Count];
     fieldsOf(t, fields);
     fields[Field_Year] = year;
-    double u = timeClip(utc(timeFromFields(fields)));
+    double u = timeClip(utc(localZoneOf(call->heap), timeFromFields(fields)));
     jsAs<JsInternalObject>(date)->primitive = jsNumber(u);
     return resultNumber(call, u);
 }
@@ -924,7 +933,7 @@ bool dateToJson(JsCallInfo* call) {
     if (!jsToObject(realm, call->receiver, &object))
         return false;
     PrJsValue primitive = kJsUndefined;
-    if (!jsToPrimitive(realm, jsCellValue(object), JsHint_Number, &primitive))
+    if (!jsToPrimitive(realm, jsCellValue(object), PrJsPreferredType_Number, &primitive))
         return false;
     if (jsIsNumber(primitive) && !prF64IsFinite(jsNumberOf(primitive)))
         return result(call, kJsNull);

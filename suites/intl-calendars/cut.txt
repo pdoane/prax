@@ -1,0 +1,31 @@
+# The cases that test what lib/intl has decided not to build, each with the reason (tools/suite/corpus.py).
+
+persian:2124
+persian:2125
+persian:2223
+persian:2224
+persian:2256
+persian:2257
+persian:2289
+persian:2290
+persian:2322
+persian:2323
+persian:2355
+persian:2356
+persian:2388
+persian:2389
+persian:2421
+persian:2422
+persian:2454
+persian:2455
+persian:2487
+persian:2488
+persian:2520
+persian:2521
+persian:2553
+persian:2554
+persian:2586
+persian:2587
+    ICU's corrections of the arithmetic Persian calendar toward the astronomical calendar that Iran keeps, a table of
+    its own from 1502 AP (2124 CE) on, in which some years that the 33-year rule makes leap are common, so that the
+    next begins a day earlier. lib/intl keeps the arithmetic rule, whose years differ from it only past 2123.

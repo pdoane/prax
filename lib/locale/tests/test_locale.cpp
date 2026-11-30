@@ -1,6 +1,4 @@
 #include "pr/locale.h"
-#include "pr/locale_common.h"
-#include "pr/locale_full.h"
 
 #include "tools/harness/test.h"
 
@@ -59,7 +57,7 @@ TEST_CASE("a subtag names its language, script or region whatever its case, a de
     CHECK(prLanguageFromSubtag("EN") == PrLanguage_En);
     CHECK(prLanguageFromSubtag("yue") == PrLanguage_Yue);
     CHECK(prLanguageFromSubtag("iw") == PrLanguage_He);
-    CHECK(prLanguageFromSubtag("tlh") == PrLanguage_Tlh);
+    CHECK(view(prLanguageSubtag(prLanguageFromSubtag("tlh"))) == "tlh");
     CHECK(prLanguageFromSubtag("english") == PrLanguage_None);
     CHECK(prScriptFromCode("latn") == PrScript_Latn);
     CHECK(prScriptFromCode("HANT") == PrScript_Hant);

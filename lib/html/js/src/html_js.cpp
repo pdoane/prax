@@ -26,6 +26,7 @@
 #include "pr/html_pointer.h"
 #include "pr/html_view.h"
 #include "pr/integer.h"
+#include "pr/intl_js.h"
 #include "pr/js_serialize.h"
 #include "pr/raw_array.h"
 #include "pr/raw_string.h"
@@ -512,6 +513,7 @@ HtmlJsRealm* realmCreate(HtmlJsEngine* engine, bool secure) {
     PrFetchJsDesc fetch = {.dom = realm->dom, .baseUrl = realmBaseUrl, .formData = htmlJsFormDataBody, .context = realm};
     realm->fetch = prFetchJsCreate(&fetch);
     prWasmJsBind(realm->realm);
+    prIntlJsBind(realm->realm);
     // url/#url-class: [LegacyWindowAlias=webkitURL]
     PrJsHeap* heap = engine->heap;
     uint32_t scope = prJsScopeBegin(heap);
@@ -2687,6 +2689,14 @@ void prHtmlJsEngineDestroy(PrHtmlJsEngine* PR_NULLABLE engine) {
 
 PrJsHeap* prHtmlJsEngineHeap(PrHtmlJsEngine* engine) {
     return engine->heap;
+}
+
+void prHtmlJsEngineSetLanguages(PrHtmlJsEngine* engine, PrStringView languages) {
+    prIntlJsSetLanguages(engine->heap, languages);
+}
+
+void prHtmlJsEngineSetTimeZone(PrHtmlJsEngine* engine, PrTimeZone zone) {
+    prJsHeapSetLocalTimeZone(engine->heap, zone);
 }
 
 PrJsRealm* prHtmlJsEngineRealm(PrHtmlJsEngine* engine) {

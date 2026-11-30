@@ -463,6 +463,12 @@ void prHtmlPageSetDisplay(PrHtmlPage* page, const PrAppDisplay* display);
 // scheme, which is the scheme that a frame's iframe element uses (css-color-adjust-1/#color-scheme-page).
 void prHtmlPageSetUserPreferences(PrHtmlPage* page, const PrAppUserPreferences* preferences);
 
+// Sets the user's preferred languages: canonical locale identifiers, most preferred first, joined by commas, as
+// prLocaleIdListCanonicalize gives them. The page keeps a copy, and its frames take the same languages. Until a host
+// sets them, the windows report `en-US`. A change from languages that a host set fires languagechange at each window in
+// a task (html/#event-languagechange).
+void prHtmlPageSetLanguages(PrHtmlPage* page, PrStringView languages);
+
 // Sets whether the page is shown to the user (html/#system-visibility-state), which it is until a host sets it. The
 // page's frames take the same visibility. A change updates the visibility state of each window's document, which fires
 // visibilitychange at it in a task (html/#update-the-visibility-state).

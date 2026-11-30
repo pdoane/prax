@@ -49,6 +49,8 @@
 #include "pr/texture.h"
 #include "pr/thread.h"
 #include "pr/time.h"
+#include "pr/time_zone.h"
+#include "pr/time_zones.h"
 #include "pr/tls.h"
 #include "pr/ui.h"
 
@@ -207,6 +209,10 @@ struct Browser {
     PrDomAgent* PR_NULLABLE agent = nullptr;
     PrHtmlJsEngine* PR_NULLABLE engine = nullptr;
 
+    // The local time zone as it was at the start or at the latest TimeZoneChanged event, which the window's thread
+    // reads (tabsSetTimeZone).
+    PrTimeZone localZone = PrTimeZone_UTC;
+
     // The page's thread, and the tabs whose pages are open on it. Only the page's thread reads `open`.
     PrThread thread{};
     bool started = false;
@@ -215,6 +221,10 @@ struct Browser {
     // The window frame of the page thread's latest Open task. Pages that window.open() opens start at its display and
     // preferences. Used on the page's thread.
     PrAppFrame pageFrame{};
+
+    // The user's preferred languages, as the application reports them (prAppLanguages), canonical
+    // (prLocaleIdListCanonicalize), which the pages and their scripts take. Only the page's thread reads them.
+    String languages;
 
     // The URLs that the history holds, which make links to them visited (html/#selector-visited). The pages' restyles
     // read the set, on the page's thread and its workers. Tasks on the page's thread change it, which run between

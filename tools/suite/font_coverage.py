@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Checks that the font bundles (pr/font_bundle.h) cover the text of every language that lib/core names in
-pr/locale_common.h: those with 50 million users or more, and the most used language of each script that UAX #31's
-Table 5 recommends. Each of a language's main exemplar characters, as CLDR gives them, must have a glyph in some face
-of the bundles other than Last Resort, whose glyphs mark what is missing. The fonts are those that the build fetches
-into font_bundle in its directory, the build that the runners use (tools/suite/corpus.py), which fetches every bundle
-unless PR_FONT_BUNDLES names fewer. ./dev.sh suite font-coverage fetches CLDR and runs it.
+"""Checks that the font bundles (pr/font_bundle.h) cover the text of lib/locale's most used languages (COMMON_LANGUAGES
+in tools/gen/gen_locale.py). Each of a language's main exemplar characters, as CLDR gives them, must have a glyph in
+some face of the bundles other than Last Resort, whose glyphs mark what is missing. The fonts are those that the
+build fetches into font_bundle in its directory, the build that the runners use (tools/suite/corpus.py), which
+fetches every bundle unless PR_FONT_BUNDLES names fewer. ./dev.sh suite font-coverage fetches CLDR and runs it.
 
 A case is a language, keyed by its subtag, which passes if every one of its exemplar characters has a glyph.
 
@@ -17,12 +16,12 @@ import struct
 import sys
 
 import tools
+from tools.gen import gen_locale
 from tools.suite import corpus
 
 ROOT = tools.ROOT
 BUNDLE = os.path.join(corpus.BUILD, "font_bundle")
 CLDR = os.path.join(ROOT, "third_party", "cldr", "common", "main")
-LANGUAGES = os.path.join(ROOT, "lib", "locale", "include", "pr", "locale_common.h")
 
 def code_points(path):
     """Returns the code points that the cmap of the font file at `path` maps, from its format 4 and 12 subtables."""
@@ -53,9 +52,8 @@ def code_points(path):
 
 
 def languages():
-    """Returns the subtags of the languages that pr/locale_common.h names."""
-    with open(LANGUAGES, encoding="utf-8") as f:
-        return [name.lower() for name in re.findall(r"^\s*PrLanguage_(\w+) = \d+,", f.read(), re.M)]
+    """Returns the subtags of lib/locale's most used languages."""
+    return list(gen_locale.COMMON_LANGUAGES)
 
 
 def exemplars(language):

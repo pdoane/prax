@@ -1766,6 +1766,9 @@ void attachFrame(PrHtmlPage* page, PrDomElement* element, PrStringView source, P
     child->defaultCharset = page->defaultCharset;
     prHtmlPageSetDisplay(child, &page->display);
     prHtmlPageSetUserPreferences(child, &page->preferences);
+    // A page whose languages the host has not set gives none, so that the host's first set is the first for each frame.
+    if (!prRawStringIsNull(&page->languages))
+        prHtmlPageSetLanguages(child, prRawStringView(&page->languages));
     child->visibility = page->visibility;
     page->children.push(child);
     window->frames.push(HtmlFrame{.container = element, .window = child->window});
@@ -3059,6 +3062,8 @@ void shareWithWindow(PrHtmlPage* page, PrHtmlWindow* window) {
     if (page->host.fetcher != nullptr)
         window->userAgent = prFetchNetworkUserAgent(page->host.fetcher);
     window->navigatorCompatibilityMode = page->host.navigatorCompatibilityMode;
+    prRawStringReset(&window->languages);
+    window->languages = prRawStringClone(&page->languages);
     window->animationFrames = page->host.animationFrames;
     if (page->host.rendered != nullptr) {
         window->rendered = rendered;
@@ -3091,6 +3096,7 @@ void closeWindow(PrHtmlPage* page) {
     window->orientation.listeners = nullptr;
     prRawStringReset(&window->referrer);
     prRawStringReset(&window->domain);
+    prRawStringReset(&window->languages);
     for (PrHtmlStorage& storage : window->storage)
         htmlStorageReset(&storage);
 }
@@ -4561,6 +4567,20 @@ void queueVisibilityChange(PrHtmlWindow* window) {
     htmlWindowQueueTask(window, fire, document, [](void* data) { domNodeUnhold(static_cast<PrDomDocument*>(data)); });
 }
 
+// Queues a task that fires languagechange at the window (html/#event-languagechange).
+void queueLanguageChange(PrHtmlWindow* window) {
+    auto fire = [](void* data) {
+        PrHtmlWindow* held = static_cast<PrHtmlWindow*>(data);
+        PrDomEvent* event = prDomEventCreate("languagechange", nullptr);
+        event->trusted = true;
+        domEventDispatch(held, event);
+        domEventRelease(event);
+        domEventTargetRelease(held);
+    };
+    domEventTargetRetain(window);
+    htmlWindowQueueTask(window, fire, window, [](void* data) { domEventTargetRelease(static_cast<PrHtmlWindow*>(data)); });
+}
+
 // Navigates the page to the document at `url`, as prHtmlPageNavigate describes, with a fetch from `origin`: a
 // document's serialized origin, or the null view for a navigation that the user started.
 bool documentFetchReport(PrHtmlPage* page, HtmlResourceReport* out) {
@@ -5271,6 +5291,7 @@ void prHtmlPageDestroy(PrHtmlPage* PR_NULLABLE page) {
         htmlParserReset(&page->parser);
     prRawStringReset(&page->targetName);
     domEventTargetRelease(page->initiator);
+    prRawStringReset(&page->languages);
     for (uint32_t i = 0; i < page->children.count; ++i)
         prHtmlPageDestroy(page->children.data[i]);
     page->children.reset();
@@ -5633,6 +5654,20 @@ void prHtmlPageSetUserPreferences(PrHtmlPage* page, const PrAppUserPreferences* 
         taken.colorScheme = child->preferences.colorScheme;
         prHtmlPageSetUserPreferences(child, &taken);
     }
+}
+
+void prHtmlPageSetLanguages(PrHtmlPage* page, PrStringView languages) {
+    if (prRawStringView(&page->languages) == languages && !prRawStringIsNull(&page->languages))
+        return;
+    bool changed = !prRawStringIsNull(&page->languages);
+    prRawStringReset(&page->languages);
+    page->languages = prRawStringCopy(languages);
+    prRawStringReset(&page->window->languages);
+    page->window->languages = prRawStringClone(&page->languages);
+    if (changed)
+        queueLanguageChange(page->window);
+    for (uint32_t i = 0; i < page->children.count; ++i)
+        prHtmlPageSetLanguages(page->children.data[i], languages);
 }
 
 void prHtmlPageSetVisibility(PrHtmlPage* page, PrHtmlVisibility visibility) {

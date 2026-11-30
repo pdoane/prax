@@ -134,9 +134,6 @@
 #if defined(PR_PLATFORM_TIME_PERF_NOW) != defined(PR_PLATFORM_TIME_MONOTONIC_MILLISECONDS)
 #error "PR_PLATFORM_TIME_PERF_NOW and PR_PLATFORM_TIME_MONOTONIC_MILLISECONDS are defined together or not at all"
 #endif
-#if defined(PR_PLATFORM_TIME_SYSTEM_NOW) != defined(PR_PLATFORM_TIME_LOCAL_OFFSET_SECONDS)
-#error "PR_PLATFORM_TIME_SYSTEM_NOW and PR_PLATFORM_TIME_LOCAL_OFFSET_SECONDS are defined together or not at all"
-#endif
 
 // The default backends of each target. The C library serves memory on every target, or mimalloc if the build chooses it
 // (PR_PLATFORM_MIMALLOC). POSIX serves the other groups on the Unix-like targets, except the Apple family's clocks on
@@ -317,11 +314,9 @@
 #if !defined(PR_PLATFORM_TIME_SYSTEM_NOW) && defined(PR_CORE_WINDOWS_TARGET)
 #include "pr/core_windows_time.h"
 #define PR_PLATFORM_TIME_SYSTEM_NOW() prCoreWindowsTimeSystemNow()
-#define PR_PLATFORM_TIME_LOCAL_OFFSET_SECONDS(time) prCoreWindowsTimeLocalOffsetSeconds(time)
 #elif !defined(PR_PLATFORM_TIME_SYSTEM_NOW) && defined(PR_CORE_POSIX_TARGET)
 #include "pr/core_posix_time.h"
 #define PR_PLATFORM_TIME_SYSTEM_NOW() prCorePosixTimeSystemNow()
-#define PR_PLATFORM_TIME_LOCAL_OFFSET_SECONDS(time) prCorePosixTimeLocalOffsetSeconds(time)
 #endif
 
 // The default environment, from Windows or POSIX, if the build binds none.

@@ -5,7 +5,6 @@
 
 #include "pr/font_bundle.h"
 #include "pr/locale.h"
-#include "pr/locale_common.h"
 #include "pr/span.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"

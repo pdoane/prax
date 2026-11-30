@@ -19,7 +19,7 @@
 #include "pr/atomic.h"
 #include "pr/hash.h"
 #include "pr/hash_index.h"
-#include "pr/locale_common.h"
+#include "pr/locale.h"
 #include "pr/mem.h"
 #include "pr/raw_array.h"
 #include "pr/string_array.h"

@@ -566,7 +566,8 @@ bool add(JsRealm* realm, PrJsValue a, PrJsValue b, PrJsValue* out) {
     }
     PrJsValue left = kJsUndefined;
     PrJsValue right = kJsUndefined;
-    if (!jsToPrimitive(realm, a, JsHint_Default, &left) || !jsToPrimitive(realm, b, JsHint_Default, &right))
+    if (!jsToPrimitive(realm, a, PrJsPreferredType_Default, &left) ||
+            !jsToPrimitive(realm, b, PrJsPreferredType_Default, &right))
         return false;
     if (jsStringOf(left) != nullptr || jsStringOf(right) != nullptr) {
         JsString* x = nullptr;
@@ -590,10 +591,10 @@ bool lessThan(JsRealm* realm, PrJsValue a, PrJsValue b, bool leftFirst, int* out
     PrJsValue x = kJsUndefined;
     PrJsValue y = kJsUndefined;
     if (leftFirst) {
-        if (!jsToPrimitive(realm, a, JsHint_Number, &x) || !jsToPrimitive(realm, b, JsHint_Number, &y))
+        if (!jsToPrimitive(realm, a, PrJsPreferredType_Number, &x) || !jsToPrimitive(realm, b, PrJsPreferredType_Number, &y))
             return false;
     } else {
-        if (!jsToPrimitive(realm, b, JsHint_Number, &y) || !jsToPrimitive(realm, a, JsHint_Number, &x))
+        if (!jsToPrimitive(realm, b, PrJsPreferredType_Number, &y) || !jsToPrimitive(realm, a, PrJsPreferredType_Number, &x))
             return false;
     }
     const JsString* sx = jsStringOf(x);
@@ -3999,7 +4000,7 @@ bool jsToNumber(JsRealm* realm, PrJsValue value, double* out) {
         return true;
     }
     PrJsValue primitive = kJsUndefined;
-    if (!jsToPrimitive(realm, value, JsHint_Number, &primitive))
+    if (!jsToPrimitive(realm, value, PrJsPreferredType_Number, &primitive))
         return false;
     return jsToNumber(realm, primitive, out);
 }
@@ -4033,7 +4034,7 @@ bool jsToString(JsRealm* realm, PrJsValue value, JsString* PR_NULLABLE* PR_NONNU
         return *out != nullptr;
     }
     PrJsValue primitive = kJsUndefined;
-    if (!jsToPrimitive(realm, value, JsHint_String, &primitive))
+    if (!jsToPrimitive(realm, value, PrJsPreferredType_String, &primitive))
         return false;
     return jsToString(realm, primitive, out);
 }
@@ -4062,7 +4063,7 @@ bool jsToObject(JsRealm* realm, PrJsValue value, JsObject* PR_NULLABLE* PR_NONNU
     return true;
 }
 
-bool jsToPrimitive(JsRealm* realm, PrJsValue value, JsHint hint, PrJsValue* out) {
+bool jsToPrimitive(JsRealm* realm, PrJsValue value, PrJsPreferredType hint, PrJsValue* out) {
     if (jsObjectOf(value) == nullptr) {
         *out = value;
         return true;
@@ -4081,12 +4082,12 @@ bool jsToPrimitive(JsRealm* realm, PrJsValue value, JsHint hint, PrJsValue* out)
             return jsThrow(realm, PrJsErrorKind_TypeError, "Symbol.toPrimitive returned an object");
         return true;
     }
-    return jsOrdinaryToPrimitive(realm, value, hint == JsHint_String, out);
+    return jsOrdinaryToPrimitive(realm, value, hint == PrJsPreferredType_String, out);
 }
 
 bool jsToNumeric(JsRealm* realm, PrJsValue value, PrJsValue* out) {
     PrJsValue primitive = value;
-    if (jsObjectOf(value) != nullptr && !jsToPrimitive(realm, value, JsHint_Number, &primitive))
+    if (jsObjectOf(value) != nullptr && !jsToPrimitive(realm, value, PrJsPreferredType_Number, &primitive))
         return false;
     return primitiveToNumeric(realm, primitive, out);
 }
@@ -4138,7 +4139,7 @@ bool jsToPropertyKey(JsRealm* realm, PrJsValue value, JsKey* out) {
         }
     }
     PrJsValue primitive = value;
-    if (jsObjectOf(value) != nullptr && !jsToPrimitive(realm, value, JsHint_String, &primitive))
+    if (jsObjectOf(value) != nullptr && !jsToPrimitive(realm, value, PrJsPreferredType_String, &primitive))
         return false;
     if (const JsSymbol* symbol = jsSymbolOf(primitive)) {
         *out = jsKeyName(jsSymbolName(symbol));
@@ -4308,9 +4309,9 @@ bool jsLooseEquals(JsRealm* realm, PrJsValue a, PrJsValue b, bool* out) {
     if (aObject || bObject) {
         PrJsValue x = a;
         PrJsValue y = b;
-        if (aObject && !jsToPrimitive(realm, a, JsHint_Default, &x))
+        if (aObject && !jsToPrimitive(realm, a, PrJsPreferredType_Default, &x))
             return false;
-        if (bObject && !jsToPrimitive(realm, b, JsHint_Default, &y))
+        if (bObject && !jsToPrimitive(realm, b, PrJsPreferredType_Default, &y))
             return false;
         return jsLooseEquals(realm, x, y, out);
     }

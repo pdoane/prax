@@ -4,7 +4,7 @@
 #include "pr/align.h"
 #include "pr/array.h"
 #include "pr/blob_ref.h"
-#include "pr/locale_common.h"
+#include "pr/locale.h"
 #include "pr/map.h"
 #include "pr/sort.h"
 #include "pr/string.h"

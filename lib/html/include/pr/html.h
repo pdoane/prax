@@ -1556,6 +1556,11 @@ PrStringView prHtmlNavigatorPlatform(const PrHtmlWindow* window);
 PrStringView prHtmlNavigatorProductSub(const PrHtmlWindow* window);
 PrStringView prHtmlNavigatorVendor(const PrHtmlWindow* window);
 
+// Returns the user's preferred languages (html/#language-preferences), which navigator.language and navigator.languages
+// report: canonical locale identifiers, most preferred first, joined by commas, as the window's page has them
+// (prHtmlPageSetLanguages), or `en-US` if it has none. The view is valid until they change.
+PrStringView prHtmlNavigatorLanguages(const PrHtmlWindow* window);
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Rendering (html)
 

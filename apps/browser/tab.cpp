@@ -11,6 +11,7 @@
 #include "pr/dom.h"
 #include "pr/draw_select.h"
 #include "pr/html.h"
+#include "pr/locale_id.h"
 #include "pr/min_max.h"
 #include "pr/print.h"
 #include "pr/string.h"
@@ -157,6 +158,7 @@ void openPage(Browser& b, Tab& tab, const PrAppFrame& window, bool shown, const 
     prHtmlPageSetViewport(tab.page, window.extent);
     prHtmlPageSetDisplay(tab.page, &window.display);
     prHtmlPageSetUserPreferences(tab.page, &window.preferences);
+    prHtmlPageSetLanguages(tab.page, b.languages);
     prHtmlPageSetVisibility(tab.page, visibilityOf(shown));
     PrHtmlViewDesc view{
         .page = tab.page,
@@ -234,6 +236,8 @@ enum {
     TaskKind_Visit,
     TaskKind_Forget,
     TaskKind_Print,
+    TaskKind_Languages,
+    TaskKind_TimeZone,
     TaskKind_Shutdown,
 };
 typedef uint8_t TaskKind;
@@ -243,10 +247,12 @@ struct TabTask {
     Browser* browser;
     Tab* PR_NULLABLE tab;
     TaskKind kind;
-    String url;                     // Open, Navigate: the URL to load, or empty for none. Visit: the URL that the
-                                    // history recorded. Forget: the URL that it removed, or empty if it removed all
-    PrAppFrame window{};            // Open: the window as the page first sees it
-    bool shown = false;             // Open, Show: true if the tab is the active one
+    String url;                           // Open, Navigate: the URL to load, or empty for none. Visit: the URL that the
+                                          // history recorded. Forget: the URL that it removed, or empty if it removed
+                                          // all. Languages: the user's preferred languages
+    PrAppFrame window{};                  // Open: the window as the page first sees it
+    bool shown = false;                   // Open, Show: true if the tab is the active one
+    PrTimeZone zone = kPrTimeZoneMissing; // TimeZone: the local zone
 
     // Print: the file to write the document to.
     PrAppDataSource file = kPrAppDataSourceNone;
@@ -318,6 +324,15 @@ void runTask(void* PR_NULLABLE context) {
             else
                 b.visitedUrls.erase(task->url);
             linksChanged(b);
+            break;
+        case TaskKind_Languages:
+            b.languages = task->url;
+            prHtmlJsEngineSetLanguages(b.engine, b.languages);
+            for (Tab* tab : b.open)
+                prHtmlPageSetLanguages(tab->page, b.languages);
+            break;
+        case TaskKind_TimeZone:
+            prHtmlJsEngineSetTimeZone(b.engine, task->zone);
             break;
         case TaskKind_Shutdown:
             // The engine goes before the pages, since its objects' finalizers reach the pages' windows.
@@ -604,6 +619,27 @@ void tabsForget(Browser& b, PrStringView url) {
         return;
     saveHistory(b);
     post(b, new TabTask{.browser = &b, .tab = nullptr, .kind = TaskKind_Forget, .url = url});
+}
+
+void tabsSetLanguages(Browser& b, PrApp* app) {
+    PrTextBuffer platform = {};
+    prAppLanguages(app, &platform);
+    PrTextBuffer languages = {};
+    prLocaleIdListCanonicalize(prTextBufferView(&platform), &languages);
+    String list(prTextBufferView(&languages));
+    post(b, new TabTask{.browser = &b, .tab = nullptr, .kind = TaskKind_Languages, .url = list});
+    prTextBufferReset(&languages);
+    prTextBufferReset(&platform);
+}
+
+void tabsSetTimeZone(Browser& b, PrApp* app) {
+    // A zone that the platform names that is none of the database's, as one newer than its release, is UTC.
+    PrTextBuffer name = {};
+    prAppTimeZone(app, &name);
+    PrTimeZone zone = prTimeZoneFromName(prTextBufferView(&name), nullptr);
+    prTextBufferReset(&name);
+    b.localZone = zone != kPrTimeZoneMissing ? zone : PrTimeZone(PrTimeZone_UTC);
+    post(b, new TabTask{.browser = &b, .tab = nullptr, .kind = TaskKind_TimeZone, .zone = b.localZone});
 }
 
 void tabsRun(Browser& b) {

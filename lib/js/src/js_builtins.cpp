@@ -2043,17 +2043,19 @@ bool arrayFlatMap(JsCallInfo* call) {
 }
 
 // Array.prototype.toLocaleString (ecma262/#sec-array.prototype.tolocalestring): each element's toLocaleString,
-// separated by commas, with the empty string for undefined and null.
+// separated by commas, with the empty string for undefined and null. Each element takes the locales and the options, as
+// ECMA-402 passes them (ECMA-402 #sup-array.prototype.tolocalestring), which an element without Intl ignores.
 bool arrayToLocaleString(JsCallInfo* call) {
     JsObject* object = nullptr;
     uint64_t length = 0;
     if (!thisObject(call, &object) || !jsLengthOfArrayLike(call->realm, object, &length))
         return false;
-    return joinElements(call, object, length, text(call->heap, ","), [call](PrJsValue value, JsString** string) {
+    PrJsValue args[2] = {jsArg(call, 0), jsArg(call, 1)};
+    return joinElements(call, object, length, text(call->heap, ","), [call, &args](PrJsValue value, JsString** string) {
         PrJsValue method = kJsUndefined;
         PrJsValue local = kJsUndefined;
         return jsGetNamed(call->realm, value, "toLocaleString", &method) &&
-            jsCall(call->realm, method, value, nullptr, 0, &local) && jsToString(call->realm, local, string);
+            jsCall(call->realm, method, value, args, 2, &local) && jsToString(call->realm, local, string);
     });
 }
 

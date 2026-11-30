@@ -59,6 +59,8 @@
 #include "pr/text_select.h"
 #include "pr/thread.h"
 #include "pr/time.h"
+#include "pr/time_zone.h"
+#include "pr/time_zones.h"
 #include "pr/ui.h"
 
 #include "examples/agent_harness/conversation.h"
@@ -513,6 +515,16 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
     prAppWindowRequestFrame(window);
 }
 
+// Gives the conversation the system's time zone: the zone that the platform names, or UTC where it names none of the
+// database's.
+void setTimeZone(Harness& h) {
+    PrTextBuffer name = {};
+    prAppTimeZone(h.app, &name);
+    PrTimeZone zone = prTimeZoneFromName(prTextBufferView(&name), nullptr);
+    prTextBufferReset(&name);
+    h.conversation.setTimeZone(zone != kPrTimeZoneMissing ? zone : PrTimeZone(PrTimeZone_UTC));
+}
+
 // Creates the pool, the fonts, the layout tree, the compositor, the UI context and the kit, the font of the
 // conversation's text, and the window, whose first frame creates the GPU device and the conversation's page. Follows
 // the transcript's file, has the conversation's tasks wake the application and its replies go to the composer's, and
@@ -541,6 +553,7 @@ bool start(void* context, PrApp*) {
     prAppTimerSet(h.app, kFollowTimer, kFollowInterval, kFollowInterval);
     h.conversation.setHost([](void* PR_NULLABLE c) { prAppWake(harnessOf(c).app); },
         [](void* PR_NULLABLE c, PrStringView text) { harnessOf(c).unsent.push(String(text)); }, &h);
+    setTimeZone(h);
     if (!h.sessions.isEmpty()) {
         h.selection = PrKitSelection{};
         showSession(h, 0);
@@ -560,9 +573,11 @@ bool start(void* context, PrApp*) {
 }
 
 // Reads what was appended to the transcript's file, and requests a frame if the transcript changed, a task of the
-// conversation is due, or the device became ready.
+// conversation is due, or the device became ready. Follows the system's time zone.
 void appEvent(void* context, PrApp*, const PrAppEvent* e) {
     Harness& h = harnessOf(context);
+    if (e->kind == PrAppEventKind_TimeZoneChanged)
+        setTimeZone(h);
     if (h.window == nullptr)
         return;
     bool follow = e->kind == PrAppEventKind_Timer && e->tag == kFollowTimer && h.transcript.refresh();

@@ -29,21 +29,6 @@ TEST_CASE("random bytes fill the whole of a request longer than one read of the 
     prRandomBytes(nullptr, 0);
 }
 
-TEST_CASE("the local time zone's offset from UTC is a whole number of minutes, less than a day, in any season") {
-    // 2026-01-15 and 2026-07-15 at noon UTC, one of which is in daylight saving time where the zone has it.
-    const PrTimeSystem times[] = {
-        prTimeSystemFromUnix(1768478400, 0),
-        prTimeSystemFromUnix(1784116800, 0),
-        prTimeSystemNow(),
-    };
-    for (PrTimeSystem time : times) {
-        int32_t offset = prTimeLocalOffsetSeconds(time);
-        CHECK(offset > -86400);
-        CHECK(offset < 86400);
-        CHECK(offset % 60 == 0);
-    }
-}
-
 TEST_CASE("the performance counter and the monotonic clock never run backward, and a difference converts alike") {
     PrTimePerf start = prTimePerfNow();
     double monotonic = prTimeMonotonicMilliseconds();

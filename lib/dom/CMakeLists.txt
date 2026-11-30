@@ -29,7 +29,7 @@ pr_library(dom INCLUDE include
     src/dom_event_handler.cpp
     src/dom_tag.cpp
 )
-target_link_libraries(pr_dom PUBLIC prax::core prax::url prax::xml prax::layout prax::texture prax::mime
+target_link_libraries(pr_dom PUBLIC prax::core prax::date_time prax::url prax::xml prax::layout prax::texture prax::mime
                                     prax::task prax::color prax::text_edit
                              PRIVATE prax::core_cpp prax::charset prax::unicode prax::compress)
 

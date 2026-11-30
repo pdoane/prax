@@ -2,6 +2,7 @@
 # language layers, and in a development build its tests.
 
 add_subdirectory(core)
+add_subdirectory(date_time)
 add_subdirectory(backend)
 add_subdirectory(task)
 add_subdirectory(cache)
@@ -11,6 +12,7 @@ add_subdirectory(geom)
 add_subdirectory(surface)
 add_subdirectory(color)
 add_subdirectory(locale)
+add_subdirectory(intl)
 add_subdirectory(mime)
 add_subdirectory(structured_field)
 add_subdirectory(unicode)

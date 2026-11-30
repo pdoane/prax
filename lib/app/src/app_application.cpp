@@ -80,6 +80,16 @@ PrAppLifecycle prAppLifecycle(const PrApp* app) {
     return app->lifecycleFn != nullptr ? app->lifecycleFn(app) : PrAppLifecycle_Active;
 }
 
+void prAppLanguages(const PrApp* app, PrTextBuffer* out) {
+    if (app->languagesFn != nullptr)
+        app->languagesFn(app, out);
+}
+
+void prAppTimeZone(const PrApp* app, PrTextBuffer* out) {
+    if (app->timeZoneFn != nullptr)
+        app->timeZoneFn(app, out);
+}
+
 void prAppQuitCancel(PrApp* app) {
     if (app->quitCancelFn != nullptr)
         app->quitCancelFn(app);

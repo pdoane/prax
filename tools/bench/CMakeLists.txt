@@ -7,7 +7,6 @@ target_link_libraries(image_bench PRIVATE prax::compress_select prax::image_sele
 
 # What running JavaScript costs in lib/js, which ./dev.sh bench js runs.
 pr_harness(js_bench prax::js js_bench.cpp)
-
 # What decoding, encoding and checksums cost in lib/compress's built-in codec, which ./dev.sh bench compress and
 # compress-corpus run.
 pr_harness(compress_bench prax::compress compress_bench.cpp)

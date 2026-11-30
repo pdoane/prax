@@ -305,6 +305,23 @@ PrStatus openUrl(PrApp* app, PrStringView url) {
     return PrStatus_Ok;
 }
 
+// The user's preferred languages, as NSLocale names them in order.
+void languages(const PrApp*, PrTextBuffer* out) {
+    for (NSString* language in NSLocale.preferredLanguages) {
+        const char* text = language.UTF8String;
+        if (text != nullptr)
+            prTextBufferAppendSeparated(out, ",", PrStringView(text));
+    }
+}
+
+// The system's time zone, as NSTimeZone names it, read again past its cache.
+void timeZone(const PrApp*, PrTextBuffer* out) {
+    [NSTimeZone resetSystemTimeZone];
+    const char* name = NSTimeZone.systemTimeZone.name.UTF8String;
+    if (name != nullptr)
+        prTextBufferAppend(out, PrStringView(name));
+}
+
 PrAppLifecycle lifecycle(const PrApp* app) {
     return [uiKitHostOf(app) lifecycle];
 }
@@ -1081,6 +1098,7 @@ using namespace pr_impl;
     _observers = [NSMutableArray array];
     [self observe:UIApplicationDidReceiveMemoryWarningNotification kind:PrAppEventKind_LowMemory];
     [self observe:NSCurrentLocaleDidChangeNotification kind:PrAppEventKind_LocaleChanged];
+    [self observe:NSSystemTimeZoneDidChangeNotification kind:PrAppEventKind_TimeZoneChanged];
 #if !TARGET_OS_TV
     [self observe:UIPasteboardChangedNotification kind:PrAppEventKind_ClipboardChanged];
 #endif
@@ -1185,6 +1203,8 @@ PrApp* prAppUiKitCreate(const PrAppOptions* options) {
     app->cancelFn = uiKitDataCancel;
     app->windowModelFn = windowModel;
     app->lifecycleFn = lifecycle;
+    app->languagesFn = languages;
+    app->timeZoneFn = timeZone;
     app->timerSetFn = timerSet;
     app->timerCancelFn = timerCancel;
 #if TARGET_OS_VISION

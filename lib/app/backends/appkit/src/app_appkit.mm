@@ -123,6 +123,23 @@ void setPresence(PrApp* app, PrAppPresence presence) {
     [appKitHostOf(app) setPresence:presence];
 }
 
+// The user's preferred languages, as NSLocale names them in order.
+void languages(const PrApp*, PrTextBuffer* out) {
+    for (NSString* language in NSLocale.preferredLanguages) {
+        const char* text = language.UTF8String;
+        if (text != nullptr)
+            prTextBufferAppendSeparated(out, ",", PrStringView(text));
+    }
+}
+
+// The system's time zone, as NSTimeZone names it, read again past its cache.
+void timeZone(const PrApp*, PrTextBuffer* out) {
+    [NSTimeZone resetSystemTimeZone];
+    const char* name = NSTimeZone.systemTimeZone.name.UTF8String;
+    if (name != nullptr)
+        prTextBufferAppend(out, PrStringView(name));
+}
+
 PrAppLifecycle lifecycle(const PrApp* app) {
     return [appKitHostOf(app) lifecycle];
 }
@@ -696,6 +713,7 @@ using namespace pr_impl;
     NSNotificationCenter* workspace = NSWorkspace.sharedWorkspace.notificationCenter;
     NSNotificationCenter* distributed = NSDistributedNotificationCenter.defaultCenter;
     [self observe:local name:NSCurrentLocaleDidChangeNotification kind:PrAppEventKind_LocaleChanged];
+    [self observe:local name:NSSystemTimeZoneDidChangeNotification kind:PrAppEventKind_TimeZoneChanged];
     [self observe:local name:NSProcessInfoPowerStateDidChangeNotification kind:PrAppEventKind_PowerChanged];
     [self observe:workspace name:NSWorkspaceWillSleepNotification kind:PrAppEventKind_Suspend];
     [self observe:workspace name:NSWorkspaceDidWakeNotification kind:PrAppEventKind_Resume];
@@ -786,6 +804,8 @@ PrApp* prAppAppKitCreate(const PrAppOptions* options) {
     app->setPresenceFn = setPresence;
     app->windowModelFn = windowModel;
     app->lifecycleFn = lifecycle;
+    app->languagesFn = languages;
+    app->timeZoneFn = timeZone;
     app->timerSetFn = timerSet;
     app->timerCancelFn = timerCancel;
     app->keyCodeLabelFn = appKitKeyCodeLabel;

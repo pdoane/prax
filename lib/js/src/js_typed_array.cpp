@@ -911,7 +911,8 @@ bool typedArraySearch(JsCallInfo* call) {
 }
 
 // %TypedArray%.prototype.join (ecma262/#sec-%typedarray%.prototype.join) and %TypedArray%.prototype.toLocaleString
-// (ecma262/#sec-%typedarray%.prototype.tolocalestring), by the magic: 0 and 1.
+// (ecma262/#sec-%typedarray%.prototype.tolocalestring), by the magic: 0 and 1. toLocaleString passes each element the
+// locales and the options, as ECMA-402 does (ECMA-402 #sup-array.prototype.tolocalestring).
 bool typedArrayJoin(JsCallInfo* call) {
     JsRealm* realm = call->realm;
     JsHeap* heap = call->heap;
@@ -940,8 +941,9 @@ bool typedArrayJoin(JsCallInfo* call) {
             continue;
         if (locale) {
             PrJsValue method = kJsUndefined;
+            PrJsValue args[2] = {jsArg(call, 0), jsArg(call, 1)};
             if (!jsGetNamed(realm, element, "toLocaleString", &method) ||
-                    !jsCall(realm, method, element, nullptr, 0, &element)) {
+                    !jsCall(realm, method, element, args, 2, &element)) {
                 text.reset();
                 return false;
             }

@@ -92,6 +92,7 @@ enum {
     PrAppEventKind_ClipboardChanged,
     PrAppEventKind_DisplaysChanged,     // the list from prAppDisplays changed
     PrAppEventKind_LocaleChanged,       // the user changed their languages or regional formats
+    PrAppEventKind_TimeZoneChanged,     // the system's time zone may have changed
     PrAppEventKind_KeyboardLayoutChanged,
     PrAppEventKind_ImmersiveOpened,     // the immersive space opened (prAppImmersiveOpen)
     PrAppEventKind_ImmersiveClosed,     // the immersive space closed, or failed to open

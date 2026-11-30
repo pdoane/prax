@@ -20,10 +20,8 @@ uint64_t prCorePosixTimePerfNanoseconds(uint64_t ticks);
 double prCorePosixTimePerfMilliseconds(uint64_t ticks);
 double prCorePosixTimeMonotonicMilliseconds(void);
 
-// Implement prTimeSystemNow and prTimeLocalOffsetSeconds. The system time is CLOCK_REALTIME, and the local time zone is
-// the C library's (localtime_r), which follows TZ.
+// Implements prTimeSystemNow, by CLOCK_REALTIME.
 PrTimeSystem prCorePosixTimeSystemNow(void);
-int32_t prCorePosixTimeLocalOffsetSeconds(PrTimeSystem time);
 
 #if defined(__cplusplus)
 }

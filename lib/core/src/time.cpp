@@ -57,6 +57,11 @@ PrTimeSystem prTimeSystemFromUnix(int64_t seconds, uint32_t nanoseconds) {
     return PrTimeSystem{uint64_t(seconds + kEpochSeconds) * kTicksPerSecond + nanoseconds / 100};
 }
 
+int64_t prTimeSystemToUnixSeconds(PrTimeSystem time) {
+    constexpr int64_t kEpochSeconds = int64_t(kPrTimeSystemUnixEpoch / kTicksPerSecond);
+    return int64_t(time.ticks / kTicksPerSecond) - kEpochSeconds;
+}
+
 PrTimeSystem prTimeSystemFromWindowsFileTime(uint64_t fileTime) {
     return PrTimeSystem{fileTime + kPrTimeSystemWindowsFileTimeEpoch};
 }
@@ -88,8 +93,4 @@ double prTimeSystemToUnixMilliseconds(PrTimeSystem time) {
 
 double prTimeSystemMilliseconds(PrTimeSystem start, PrTimeSystem end) {
     return double(int64_t(end.ticks - start.ticks)) / double(kTicksPerMillisecond);
-}
-
-int32_t prTimeLocalOffsetSeconds(PrTimeSystem time) {
-    return PR_PLATFORM_TIME_LOCAL_OFFSET_SECONDS(time);
 }

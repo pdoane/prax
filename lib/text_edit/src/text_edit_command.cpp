@@ -1,6 +1,6 @@
 #include "pr/text_edit_command.h"
 
-#include "pr/locale_common.h"
+#include "pr/locale.h"
 #include "pr/unicode.h"
 #include "pr/unicode_grapheme.h"
 #include "pr/utf8.h"

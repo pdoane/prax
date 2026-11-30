@@ -1,6 +1,6 @@
 // Text transforms: case, width, size and math forms, and the words that capitalize finds.
 
-#include "pr/locale_common.h"
+#include "pr/locale.h"
 #include "pr/string.h"
 #include "pr/text_transform.h"
 #include "pr/utf8.h"

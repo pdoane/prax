@@ -188,6 +188,30 @@ TEST_CASE("the interface passes calls through") {
     CHECK(fake.calls == Array<String>({"frame", "wake", "title", "attention", "stop", "destroy window", "destroy"}));
 }
 
+TEST_CASE("the user's languages come from the backend, and a backend that names none appends nothing") {
+    FakeApp fake{};
+    createFake(fake);
+    PrTextBuffer languages = {};
+    prAppLanguages(&fake, &languages);
+    CHECK(languages.size == 0);
+    fake.languagesFn = [](const PrApp*, PrTextBuffer* out) { prTextBufferAppend(out, "fr-CA,en-US"); };
+    prAppLanguages(&fake, &languages);
+    CHECK(prTextBufferView(&languages) == "fr-CA,en-US");
+    prTextBufferReset(&languages);
+}
+
+TEST_CASE("the system's time zone comes from the backend, and a backend that names none appends nothing") {
+    FakeApp fake{};
+    createFake(fake);
+    PrTextBuffer zone = {};
+    prAppTimeZone(&fake, &zone);
+    CHECK(zone.size == 0);
+    fake.timeZoneFn = [](const PrApp*, PrTextBuffer* out) { prTextBufferAppend(out, "America/New_York"); };
+    prAppTimeZone(&fake, &zone);
+    CHECK(prTextBufferView(&zone) == "America/New_York");
+    prTextBufferReset(&zone);
+}
+
 TEST_CASE("the clipboard's reads, cancels and writes reach the backend") {
     FakeApp fake{};
     createFake(fake);

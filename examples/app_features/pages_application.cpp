@@ -83,7 +83,7 @@ void pageLifecycle(Features& f, Window& window, PrLayoutNode parent) {
     PrLayoutNode s = section(kit, parent, "LIFECYCLE");
     line(kit, s, format("lifecycle: {}", prAppLifecycleName(prAppLifecycle(app))));
     note(kit, s, "Switch to another application for Inactive, and minimize or hide this one for Background. Each change "
-        "logs LifecycleChanged. LowMemory, LocaleChanged and KeyboardLayoutChanged are logged as they come.");
+        "logs LifecycleChanged. LowMemory, LocaleChanged, TimeZoneChanged and KeyboardLayoutChanged are logged as they come.");
 
     PrLayoutNode presence = section(kit, parent, "PRESENCE");
     const PrStringView presences[] = {"Regular", "Accessory"};
