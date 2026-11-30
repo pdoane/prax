@@ -48,6 +48,50 @@ function(pr_js_library target file)
     endif()
 endfunction()
 
+# Finds the system's libraries of pkg-config's `modules`, as the imported target PkgConfig::<name>, and records them for
+# the installed package, which finds them again for its consumers (install.cmake).
+#
+#   pr_pkg_config(<name> <module>...)
+function(pr_pkg_config name)
+    if (TARGET PkgConfig::${name})
+        return()
+    endif()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(${name} REQUIRED IMPORTED_TARGET GLOBAL ${ARGN})
+    list(JOIN ARGN " " modules)
+    set_property(GLOBAL APPEND PROPERTY PR_PKG_CONFIG_PACKAGES "${name}=${modules}")
+endfunction()
+
+# Generates the client code of Wayland protocols, by their paths under wayland-protocols' directory, into `target`.
+# The headers are wayland-protocols/<name>-client-protocol.h, which the target includes privately, and the code is
+# compiled with the target, without its warnings.
+#
+#   pr_wayland_protocols(<target> <protocol>...)
+function(pr_wayland_protocols target)
+    find_package(PkgConfig REQUIRED)
+    find_program(PR_WAYLAND_SCANNER wayland-scanner REQUIRED)
+    pkg_get_variable(protocols wayland-protocols pkgdatadir)
+    if (NOT protocols)
+        message(FATAL_ERROR "pr_wayland_protocols: wayland-protocols is not installed")
+    endif()
+    set(directory ${CMAKE_CURRENT_BINARY_DIR}/wayland_protocols/wayland-protocols)
+    file(MAKE_DIRECTORY ${directory})
+    foreach (protocol IN LISTS ARGN)
+        get_filename_component(name ${protocol} NAME_WE)
+        set(xml ${protocols}/${protocol})
+        set(header ${directory}/${name}-client-protocol.h)
+        set(code ${directory}/${name}-protocol.c)
+        add_custom_command(OUTPUT ${header} ${code}
+            COMMAND ${PR_WAYLAND_SCANNER} client-header ${xml} ${header}
+            COMMAND ${PR_WAYLAND_SCANNER} private-code ${xml} ${code}
+            DEPENDS ${xml}
+            COMMENT "Generating the client code of ${name}")
+        target_sources(${target} PRIVATE ${header} ${code})
+        set_source_files_properties(${code} PROPERTIES COMPILE_OPTIONS "${PR_NO_WARNINGS}")
+    endforeach()
+    target_include_directories(${target} SYSTEM PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/wayland_protocols)
+endfunction()
+
 # Declares PR_<MODULE>_<BACKEND>, the option that builds a backend into its library. It is ON by default where
 # `default` is true, and in a development build or the examples' or the apps' wherever `supported` is true.
 #
@@ -293,7 +337,7 @@ function(pr_module_tests module)
     else()
         set(tested ${module})
     endif()
-    target_link_libraries(${module}_tests PRIVATE ${tested} prax::core_cpp test_main pr_warnings)
+    target_link_libraries(${module}_tests PRIVATE test_main ${tested} prax::core_cpp pr_warnings)
     pr_add_tests(${module}_tests)
 endfunction()
 
@@ -319,7 +363,7 @@ function(pr_page_tests module)
             set(tested ${module})
         endif()
     endif()
-    target_link_libraries(${name} PRIVATE ${tested} prax::core_cpp test_main pr_warnings)
+    target_link_libraries(${name} PRIVATE test_main ${tested} prax::core_cpp pr_warnings)
     # The page has no file system of the host's, which the tests under Node.js read and write.
     get_target_property(options ${name} LINK_OPTIONS)
     if (options)

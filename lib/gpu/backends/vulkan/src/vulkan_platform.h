@@ -21,8 +21,9 @@ void vulkanLog(const char* prefix, const char* text);
 // Writes that the device's timeline is at `reached` and has not reached `fence` after `seconds`.
 void vulkanLogStall(uint64_t reached, uint64_t fence, uint32_t seconds);
 
-// The instance extension that creates surfaces on this system, or null.
-const char* PR_NULLABLE vulkanSurfaceExtension(void);
+// Writes the instance extensions that create surfaces on this system, one for each of its window systems, and returns
+// their count, which is zero on a system without surfaces.
+uint32_t vulkanSurfaceExtensions(const char* PR_NONNULL const* PR_NULLABLE* PR_NONNULL out);
 
 // Creates a surface over a native one, for a swap chain that `desc` describes.
 VkResult vulkanSurfaceCreate(VulkanDevice* d, const PrSurface* surface, const PrGpuSwapChainDesc* desc,

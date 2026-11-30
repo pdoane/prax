@@ -30,6 +30,8 @@ enum {
 
     PrSurfaceKind_Hwnd,         // `handle` is a Win32 window's HWND
     PrSurfaceKind_HtmlCanvas,   // `handle` is the CSS selector of a page's canvas, a NUL-terminated string
+    PrSurfaceKind_Xcb,          // `handle` points to a PrSurfaceXcb
+    PrSurfaceKind_Wayland,      // `handle` points to a PrSurfaceWayland
 };
 typedef uint8_t PrSurfaceKind;
 
@@ -38,6 +40,19 @@ typedef struct PrSurface {
     PrSurfaceKind kind;
     void* handle;
 } PrSurface;
+
+// An X11 window, by the xcb connection that made it. The window's owner keeps the description as long as the window.
+typedef struct PrSurfaceXcb {
+    void* connection;           // the xcb_connection_t
+    uint32_t window;            // the xcb_window_t
+} PrSurfaceXcb;
+
+// A Wayland surface, by the display that it belongs to. The surface's owner keeps the description as long as the
+// surface.
+typedef struct PrSurfaceWayland {
+    void* display;              // the wl_display
+    void* surface;              // the wl_surface
+} PrSurfaceWayland;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Immersive sessions

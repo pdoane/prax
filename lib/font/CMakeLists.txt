@@ -50,6 +50,13 @@ if (PR_FONT_DIRECTWRITE)
     target_compile_definitions(pr_font PRIVATE PR_FONT_HAS_DIRECTWRITE)
     target_link_libraries(pr_font PUBLIC dwrite)
 endif()
+if (PR_FONT_FONTCONFIG)
+    pr_pkg_config(PrFontFontconfig fontconfig)
+    target_sources(pr_font PRIVATE backends/fontconfig/src/font_fontconfig.cpp)
+    pr_headers(pr_font PUBLIC backends/fontconfig/include)
+    target_compile_definitions(pr_font PRIVATE PR_FONT_HAS_FONTCONFIG)
+    target_link_libraries(pr_font PUBLIC PkgConfig::PrFontFontconfig)
+endif()
 
 if (PR_DEVELOP)
     pr_module_tests(font
@@ -80,6 +87,12 @@ if (PR_DEVELOP)
         target_sources(font_tests PRIVATE
             backends/directwrite/tests/test_font_directwrite.cpp
             backends/directwrite/tests/test_font_directwrite_c.c
+        )
+    endif()
+    if (PR_FONT_FONTCONFIG)
+        target_sources(font_tests PRIVATE
+            backends/fontconfig/tests/test_font_fontconfig.cpp
+            backends/fontconfig/tests/test_font_fontconfig_c.c
         )
     endif()
 endif()

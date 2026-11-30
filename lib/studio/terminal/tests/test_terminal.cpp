@@ -1708,6 +1708,18 @@ TEST_CASE("terminal: with the terminal app's fonts, what Noto Sans Mono lacks dr
         MESSAGE("the build has no system's fonts");
         return;
     }
+    // Which fonts a system has differs between machines. The test runs only where the system has fonts for the
+    // ideograph and the emoji.
+    PrFontSet* probe = prFontSetCreate(nullptr);
+    prFontSetSetSystem(probe, system);
+    bool served = prFontSetRequestFallback(probe, "\xe6\xbc\xa2", 0, PrFontGeneric_Monospace) &&
+        prFontSetRequestFallback(probe, "\xf0\x9f\x98\x80", 0, PrFontGeneric_Monospace);
+    prFontSetDestroy(probe);
+    if (!served) {
+        MESSAGE("skipped: the system has no fonts for Han ideographs and emoji");
+        prFontSystemDestroy(system);
+        return;
+    }
     {
         const PrStringView arguments[] = {"10"};
         Term t("sleep", arguments, nullptr, {}, {},

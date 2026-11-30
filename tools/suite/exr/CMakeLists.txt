@@ -37,7 +37,9 @@ add_library(openexr_reference STATIC ${openexr_sources}
 target_include_directories(openexr_reference SYSTEM PUBLIC ${openexr_SOURCE_DIR}/src/lib ${openexr_core}
     ${openexr_config} PRIVATE ${libdeflate_SOURCE_DIR})
 target_link_libraries(openexr_reference PRIVATE Threads::Threads)
-set_target_properties(openexr_reference PROPERTIES C_STANDARD 11)
+# OpenEXR is written against the C library's extensions, such as glibc's htole32, strnlen and O_CLOEXEC, which its own
+# build compiles with.
+set_target_properties(openexr_reference PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
 # Its DWA decoding computes in floats, whose results depend on whether the compiler fuses multiplies and adds. It is
 # built without fusing, as lib/exr's DWA decoder is.
 if (NOT MSVC)

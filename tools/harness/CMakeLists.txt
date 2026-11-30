@@ -2,12 +2,16 @@
 
 # The main() of every test binary, which installs the crash handler before doctest runs the tests, and what test.h
 # declares beyond doctest. It takes core's declarations only, and the C++ layer's headers, which are header-only, so
-# that each binary links the core that it tests.
+# that each binary links the core that it tests. A binary links it ahead of the libraries it tests, where a linker that
+# reads archives once, in order, as GNU ld does, finds the core that it calls.
 add_library(test_main STATIC test_main.cpp test_main.h test.cpp test.h)
 # Every test includes doctest through test.h, by its path under the root.
 target_include_directories(test_main PUBLIC ${PROJECT_SOURCE_DIR}
     PRIVATE ${PROJECT_SOURCE_DIR}/lib/core/include ${PROJECT_SOURCE_DIR}/lib/core/cpp/include)
 target_link_libraries(test_main PUBLIC doctest::doctest PRIVATE pr_warnings)
+# doctest::Approx takes a float as a float with <type_traits>, rather than promoting it to double where the test writes
+# it, which -Wdouble-promotion reports. doctest includes it by itself with libc++ alone.
+target_compile_definitions(test_main PUBLIC DOCTEST_CONFIG_INCLUDE_TYPE_TRAITS)
 # doctest reports a crash on an alternate signal stack, which tvOS lacks. The crash handler reports it there instead.
 if (PR_TVOS)
     target_compile_definitions(test_main PUBLIC DOCTEST_CONFIG_NO_POSIX_SIGNALS)

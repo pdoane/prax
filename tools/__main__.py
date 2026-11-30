@@ -9,6 +9,8 @@ suite's corpus (tools/fetch/checkouts.py). Benchmark results are kept under perf
 import importlib
 import sys
 
+import tools
+
 
 # The commands, in the order that help lists them, each by the module that defines it.
 COMMANDS = {
@@ -98,7 +100,9 @@ def help(code=0):
         if usage:
             print(usage, file=out)
     print("\nPR_BUILD_DIR names the default build's directory in place of build, for a second checkout's work beside "
-          "the\nfirst's, or work that must not share a build with another running at the same time.", file=out)
+          "the\nfirst's, or work that must not share a build with another running at the same time. The build "
+          "directories are\nunder PR_BUILDS, or the checkout, or, for a checkout on a Windows drive under WSL, the "
+          "user's cache\n(%s)." % tools.BUILDS, file=out)
     sys.exit(code)
 
 

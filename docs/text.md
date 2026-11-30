@@ -75,10 +75,10 @@ that a fully hinted font advances as hinted, and shapes it again when the target
   font. `prFontSetAddFileFamily` adds a family by a file that holds it without reading the file, which a match reads
   when it first asks for the family. `lib/font_bundle` adds the fonts that a build fetches. `lib/font` itself calls no
   platform API.
-- **The system's fonts are asked for, not listed.** A host gives the root set a `PrFontSystem`
-  (`prFontSetSetSystem`), which is the CoreText or DirectWrite backend. The set asks the system only for what its own
-  faces and bindings lack, when text first needs it. It asks for the faces of a family that no set defines, for the
-  family of a generic that no set binds, and for a family to set a cluster that no fallback family serves
+- **The system's fonts are asked for, not listed.** A host gives the root set a `PrFontSystem` (`prFontSetSetSystem`),
+  which is the CoreText, DirectWrite or fontconfig backend. The set asks the system only for what its own faces and
+  bindings lack, when text first needs it. It asks for the faces of a family that no set defines, for the family of a
+  generic that no set binds, and for a family to set a cluster that no fallback family serves
   (`prFontSetRequestFallback`). A family from the last question joins the fallback families. The set asks each
   question once. The system answers with files, and the set reads a file only when a match first asks for its family.
   A host that bundles only a few fonts can therefore set any text in the system's fonts without enumerating them.

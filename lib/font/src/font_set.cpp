@@ -31,6 +31,9 @@
 #if defined(PR_FONT_HAS_DIRECTWRITE)
 #include "pr/font_directwrite.h"
 #endif
+#if defined(PR_FONT_HAS_FONTCONFIG)
+#include "pr/font_fontconfig.h"
+#endif
 
 namespace pr_impl {
 
@@ -845,7 +848,10 @@ void fallbackClear(RawArray<FontFallback>& fallback) {
     fallback.clear();
 }
 
-constexpr PrStringView kSystemBackendNames[PrFontSystemBackend_Count] = {"default", "coretext", "directwrite"};
+constexpr PrStringView kSystemBackendNames[PrFontSystemBackend_Count] = {
+    "default", "coretext", "directwrite",
+    "fontconfig",
+};
 
 // The backends of the system's fonts that the build has, which Default installs the first of, and then Default, so that
 // a build without backends installs none.
@@ -855,6 +861,9 @@ constexpr PrFontSystemBackend kSystemBuilt[] = {
 #endif
 #if defined(PR_FONT_HAS_DIRECTWRITE)
     PrFontSystemBackend_DirectWrite,
+#endif
+#if defined(PR_FONT_HAS_FONTCONFIG)
+    PrFontSystemBackend_Fontconfig,
 #endif
     PrFontSystemBackend_Default,
 };
@@ -1044,6 +1053,9 @@ PrFontSystem* PR_NULLABLE prFontSystemCreate(PrFontSystemBackend backend) {
 #endif
 #if defined(PR_FONT_HAS_DIRECTWRITE)
         case PrFontSystemBackend_DirectWrite: return prFontDirectWriteCreate();
+#endif
+#if defined(PR_FONT_HAS_FONTCONFIG)
+        case PrFontSystemBackend_Fontconfig: return prFontFontconfigCreate();
 #endif
         default: return nullptr;
     }

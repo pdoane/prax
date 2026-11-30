@@ -14,12 +14,20 @@
 #if defined(PR_APP_HAS_WEB)
 #include "pr/app_web.h"
 #endif
+#if defined(PR_APP_HAS_WAYLAND)
+#include "pr/app_wayland.h"
+#endif
+#if defined(PR_APP_HAS_X11)
+#include "pr/app_x11.h"
+#endif
 
 namespace pr_impl {
 
 namespace {
 
-constexpr PrStringView kBackendNames[PrAppBackend_Count] = {"default", "appkit", "uikit", "win32", "web"};
+constexpr PrStringView kBackendNames[PrAppBackend_Count] = {
+    "default", "appkit", "uikit", "win32", "web", "wayland", "x11",
+};
 
 // The backends that the build includes, in order of preference. Default ends the list, so that a build without backends
 // creates no application.
@@ -35,6 +43,12 @@ constexpr PrAppBackend kBuilt[] = {
 #endif
 #if defined(PR_APP_HAS_WEB)
     PrAppBackend_Web,
+#endif
+#if defined(PR_APP_HAS_WAYLAND)
+    PrAppBackend_Wayland,
+#endif
+#if defined(PR_APP_HAS_X11)
+    PrAppBackend_X11,
 #endif
     PrAppBackend_Default,
 };
@@ -53,26 +67,9 @@ constexpr PrBackendInterface kInterface{
     .built = builtMask(),
 };
 
-} // namespace
-
-} // namespace pr_impl
-
-using namespace pr_impl;
-
-const PrBackendInterface* prAppSelectInterface(void) {
-    return &kInterface;
-}
-
-PrApp* PR_NULLABLE prAppCreate(PrAppBackend backend, const PrAppOptions* PR_NULLABLE options) {
-    PrAppOptions chosen = options != nullptr ? *options : prAppOptionsDefault();
+PrApp* PR_NULLABLE create(PrAppBackend backend, const PrAppOptions& chosen) {
     // A build without a backend has no use for the options.
     (void)chosen;
-    if (backend == PrAppBackend_Default) {
-        uint32_t environment = 0;
-        if (prBackendFromEnvironment(&kInterface, &environment, nullptr) != PrStatus_Ok)
-            return nullptr;
-        backend = environment != PrAppBackend_Default ? PrAppBackend(environment) : kBuilt[0];
-    }
     switch (backend) {
 #if defined(PR_APP_HAS_APPKIT)
         case PrAppBackend_AppKit: return prAppAppKitCreate(&chosen);
@@ -86,6 +83,42 @@ PrApp* PR_NULLABLE prAppCreate(PrAppBackend backend, const PrAppOptions* PR_NULL
 #if defined(PR_APP_HAS_WEB)
         case PrAppBackend_Web: return prAppWebCreate(&chosen, nullptr);
 #endif
+#if defined(PR_APP_HAS_WAYLAND)
+        case PrAppBackend_Wayland: return prAppWaylandCreate(&chosen);
+#endif
+#if defined(PR_APP_HAS_X11)
+        case PrAppBackend_X11: return prAppX11Create(&chosen);
+#endif
         default: return nullptr;
     }
+}
+
+} // namespace
+
+} // namespace pr_impl
+
+using namespace pr_impl;
+
+const PrBackendInterface* prAppSelectInterface(void) {
+    return &kInterface;
+}
+
+PrApp* PR_NULLABLE prAppCreate(PrAppBackend backend, const PrAppOptions* PR_NULLABLE options) {
+    PrAppOptions chosen = options != nullptr ? *options : prAppOptionsDefault();
+    if (backend != PrAppBackend_Default)
+        return create(backend, chosen);
+    uint32_t environment = 0;
+    if (prBackendFromEnvironment(&kInterface, &environment, nullptr) != PrStatus_Ok)
+        return nullptr;
+    if (environment != PrAppBackend_Default)
+        return create(PrAppBackend(environment), chosen);
+    // The platform's backend is the first that the build includes and that reaches its system, as a Linux desktop has
+    // Wayland or X11 or both.
+    for (PrAppBackend built : kBuilt) {
+        if (built == PrAppBackend_Default)
+            break;
+        if (PrApp* app = create(built, chosen))
+            return app;
+    }
+    return nullptr;
 }

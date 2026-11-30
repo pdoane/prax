@@ -1,4 +1,4 @@
-if ((APPLE OR WIN32) AND PR_JS)
+if ((APPLE OR WIN32 OR PR_LINUX_DESKTOP) AND PR_JS)
     # The documents that the viewer shows: the corpora's documents and their references.
     add_library(viewer_documents STATIC
         document_tree.cpp

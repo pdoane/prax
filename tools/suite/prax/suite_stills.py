@@ -368,7 +368,8 @@ def main():
         sys.exit("no pages")
     printing = shutil.which("pdftoppm") is not None
     if not printing:
-        print("pdftoppm is missing (brew install poppler): the printed figures are skipped", file=sys.stderr)
+        print("pdftoppm is missing (brew install poppler, or apt install poppler-utils): the printed figures are "
+              "skipped", file=sys.stderr)
     server = browsers.Server()
 
     def one(item):
