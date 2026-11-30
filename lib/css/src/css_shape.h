@@ -31,7 +31,8 @@ typedef uint8_t CssShapeAxis;
 
 // How a conversion makes the lengths of a computed basic shape into layout lengths.
 struct CssShapeLengths {
-    // Returns the layout length of `run`, a computed <length-percentage> along `axis`.
+    // Returns the layout length of `run`, a computed <length-percentage> along `axis`, or zero if the client cannot
+    // hold it.
     PrLayoutLength (*PR_NONNULL length)(void* PR_NULLABLE context, CssValueRun run, CssShapeAxis axis);
 
     // Returns the layout length of one axis of a computed <position>, `run`, from the value at `index`. If that value

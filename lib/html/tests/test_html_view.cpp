@@ -3613,6 +3613,17 @@ TEST_CASE("a paged view centers its pages across a viewport whose extent changes
     prHtmlViewSetPaged(v.view, nullptr, 0);
 }
 
+TEST_CASE("an @page size with a length that does not resolve is auto, and keeps the initial page box's extent") {
+    Viewed v(R"(<style>@page { size: calc(50px + 1em) 300px; margin: 0 }</style><p>text)");
+    PrLayoutPageBox initial = prLayoutPageBoxDefault();
+    prHtmlViewSetPaged(v.view, &initial, 0);
+    REQUIRE(prHtmlViewPageCount(v.view) == 1);
+    PrLayoutPageBox box = prHtmlViewPage(v.view, 0).box;
+    CHECK(box.extent.x == initial.extent.x);
+    CHECK(box.extent.y == initial.extent.y);
+    prHtmlViewSetPaged(v.view, nullptr, 0);
+}
+
 TEST_CASE("@page's marks and bleed give a page's box its marks and its bleed, which is 6pt for crop marks by default") {
     struct Expected {
         const char* rule;

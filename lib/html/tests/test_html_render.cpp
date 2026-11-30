@@ -190,6 +190,9 @@ struct Page {
     PrLayoutEffectStyle effects(const char* id) {
         return prLayoutEffectStyleRecord(prCssPresentationTree(presentation), style(id).groups[PrLayoutGroup_Effect]);
     }
+    PrLayoutTableStyle table(const char* id) {
+        return prLayoutTableStyleRecord(prCssPresentationTree(presentation), style(id).groups[PrLayoutGroup_Table]);
+    }
 };
 
 bool sameColor(PrColor a, PrColor b) {
@@ -2500,6 +2503,104 @@ TEST_CASE("absolute and fixed positions reach layout, blockified, their float no
     prDomElementSetAttribute(byId(page, "a"), "style", "display: block");
     update(page);
     CHECK(page.box("a").staticInline == 0);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a container length is a length that layout cannot hold, so each property takes its fallback") {
+    // The engine resolves no container length (css-conditional-5/#container-lengths). A size is auto, a maximum none,
+    // and a margin or a padding 0.
+    Page page("<div id=a style='width: 10cqw; height: calc(100cqh / 3); margin-left: 5cqi; margin-right: auto;"
+        " padding-top: 10cqb; min-width: 1cqmin; max-width: 50cqmax'>a</div>"
+        "<div style='display: flex'><div id=f style='margin-left: 10cqw'>f</div></div>");
+    PrLayoutBoxStyle a = page.box("a");
+    CHECK(a.width.bits == prLayoutLengthAuto().bits);
+    CHECK(a.height.bits == prLayoutLengthAuto().bits);
+    CHECK(px(a.margin[PrRectSide_Left]) == 0);
+    CHECK(a.margin[PrRectSide_Right].bits == prLayoutLengthAuto().bits);
+    CHECK(px(a.padding[PrRectSide_Top]) == 0);
+    CHECK(a.minWidth.bits == prLayoutLengthAuto().bits);
+    CHECK(a.maxWidth.bits == prLayoutLengthNone().bits);
+    CHECK(page.bounds("f").left == 8);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a gap in a unit that layout cannot hold is normal") {
+    // Layout resolves no container query lengths (css-conditional-5/#container-lengths).
+    Page page("<div id=c style='display: grid; column-gap: 10cqw; row-gap: calc(100cqh / 3)'><p>a</p><p>b</p></div>"
+        "<div id=d style='display: flex; gap: calc(1px + 2%)'></div>");
+    PrLayoutFlexStyle c = page.flex("c");
+    CHECK(c.columnGap.bits == prLayoutLengthNormal().bits);
+    CHECK(c.rowGap.bits == prLayoutLengthNormal().bits);
+    PrLayoutFlexStyle d = page.flex("d");
+    CHECK(prLayoutWordKind(d.columnGap.bits) == PrLayoutWordKind_Compound);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a column width that layout does not hold, such as a content-based one, is auto") {
+    Page page("<div id=a style='column-width: min-content'><p>a</p></div>"
+        "<div id=b style='columns: max-content 2'><p>a</p></div><div id=c style='column-width: 10px'><p>a</p></div>");
+    CHECK(page.table("a").fragmentation.columnWidth.bits == prLayoutLengthAuto().bits);
+    CHECK(page.table("b").fragmentation.columnWidth.bits == prLayoutLengthAuto().bits);
+    CHECK(page.table("b").fragmentation.columnCount == 2);
+    CHECK(px(page.table("c").fragmentation.columnWidth) == 10);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a margin that layout cannot hold is zero, and an auto margin stays auto") {
+    // A calculation with anchor-size() computes to itself, and layout calculations cannot hold it.
+    Page page("<style>body { margin: 0 }</style><div style='anchor-name: --x; width: 40px'></div>"
+        "<div id=a style='width: 100px; position-anchor: --x; margin-left: calc(anchor-size(width) + 1px);"
+        " margin-right: auto'>a</div>"
+        "<div style='display: flex'><div id=b style='margin-left: calc(anchor-size(width) + 1px)'>b</div></div>");
+    PrLayoutBoxStyle a = page.box("a");
+    CHECK(px(a.margin[PrRectSide_Left]) == 0);
+    CHECK(a.margin[PrRectSide_Right].bits == prLayoutLengthAuto().bits);
+    CHECK(page.bounds("a").left == 0);
+    CHECK(page.bounds("b").left == 0);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a line height that does not resolve is normal, and a perspective that does not resolve is none") {
+    Page page("<p id=a style='line-height: 10cqw'>a</p><div id=b style='perspective: 10cqw'><div style='transform: rotateY(30deg)'>b</div></div>");
+    CHECK(page.font("a").lineHeight.bits == prLayoutLineHeightNormal().bits);
+    CHECK(page.effects("b").perspective == 0);
+    CHECK(page.box("b").transformed == 0);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a shadow's offset that does not resolve is zero, and the other offset keeps its place") {
+    Page page("<div id=a style='box-shadow: 10cqw 20px blue'></div>");
+    PrLayoutTree* tree = prCssPresentationTree(page.presentation);
+    PrLayoutShadowIndex shadows = page.decoration("a").shadows;
+    REQUIRE(prLayoutShadowCount(tree, shadows) == 1);
+    PrLayoutShadow shadow = prLayoutShadowAt(tree, shadows, 0);
+    CHECK(shadow.offset.x == 0);
+    CHECK(shadow.offset.y == 20);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("positions, radii, fit-content() limits and hints that layout cannot hold take their initial values") {
+    // background-position and object-position are 0% and 50% initially, a radius 0, and a hint is left out.
+    Page page("<style>div { width: 100px; height: 100px } #g { display: grid; width: 400px; height: auto }</style>"
+        "<div id=a style='background: linear-gradient(red, calc(progress(50%, 0px, 200px) * 10px + 1%), blue);"
+        " background-position: calc(progress(50%, 0px, 200px) * 10px + 1%) 5px;"
+        " border-radius: calc(progress(50%, 0px, 200px) * 10px + 1%)'></div>"
+        "<img id=i style='object-position: calc(progress(50%, 0px, 200px) * 10px + 1%) 5px'>"
+        "<div id=g style='grid-template-columns: fit-content(calc(progress(50%, 0px, 200px) * 10px + 1%)) 1fr'>"
+        "<span id=s>aaaa bbbb cccc</span><span>x</span></div>"
+        "<div id=h style='display: grid; width: 400px; height: auto; grid-template-columns: auto 1fr'>"
+        "<span id=t>aaaa bbbb cccc</span><span>x</span></div>");
+    PrLayoutTree* tree = prCssPresentationTree(page.presentation);
+    PrLayoutDecorationStyle a = page.decoration("a");
+    PrLayoutBackgroundLayer layer = prLayoutBackgroundLayer(tree, a.backgroundLayers, 0);
+    CHECK(layer.positionX.bits == prLayoutLengthPercent(0).bits);
+    CHECK(px(layer.positionY) == 5);
+    CHECK(layer.gradient.stopCount == 2);
+    for (PrLayoutLength radius : a.radii)
+        CHECK(radius.bits == prLayoutLengthPx(0).bits);
+    CHECK(page.decoration("i").objectPositionX.bits == prLayoutLengthPercent(50).bits);
+    // A fit-content() track whose limit layout cannot hold is auto.
+    CHECK(page.bounds("s").right - page.bounds("s").left == page.bounds("t").right - page.bounds("t").left);
     CHECK(verified(page.presentation));
 }
 

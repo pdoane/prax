@@ -232,7 +232,10 @@ void applySize(CssValueRun run, const CssStyleContext& context, PrLayoutPageBox&
                 orientation = keyword;
             else
                 pageSizeOf(keyword, &width, &height);
-        } else if (count < 2 && lengthOf(one, 0, context, &lengths[count])) {
+        } else if (count < 2) {
+            // A length that does not resolve makes the size auto, the initial value.
+            if (!lengthOf(one, 0, context, &lengths[count]))
+                return;
             ++count;
         }
         if (value.next == 0)
