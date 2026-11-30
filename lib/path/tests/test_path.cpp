@@ -230,3 +230,114 @@ TEST_CASE("a point is in a path by its fill rule, and curves count as they bend"
     CHECK(prPathContains(circle, PrVec2{50, 50}, PrPathFillRule_EvenOdd));
     prPathDestroy(circle);
 }
+
+TEST_CASE("a path recognized as a rectangle with corners is one that the builders give, moved, scaled or reversed") {
+    PrPath* path = prPathCreate();
+    PrCornerRect shape{};
+    auto same = [](const PrCornerRect& a, const PrCornerRect& b) {
+        bool equal = prF32Abs(a.rect.left - b.rect.left) < 1e-4f && prF32Abs(a.rect.top - b.rect.top) < 1e-4f &&
+            prF32Abs(a.rect.right - b.rect.right) < 1e-4f && prF32Abs(a.rect.bottom - b.rect.bottom) < 1e-4f;
+        for (uint32_t c = 0; c < PrRectCorner_Count; ++c) {
+            equal = equal && a.corners[c].shape == 1 && prF32Abs(a.corners[c].radii.x - b.corners[c].radii.x) < 1e-4f &&
+                prF32Abs(a.corners[c].radii.y - b.corners[c].radii.y) < 1e-4f;
+        }
+        return equal;
+    };
+    PrCorner none = prCornerRound(PrVec2{0, 0});
+    prPathAddRect(path, PrRect{1, 2, 3, 4});
+    REQUIRE(prPathToCornerRect(path, &shape));
+    CHECK(same(shape, PrCornerRect{PrRect{1, 2, 3, 4}, {none, none, none, none}}));
+    // Each corner of its own radii, and one square, with the path moved far from the origin.
+    PrCornerRect corners{
+        PrRect{0, 0, 40, 30}, {
+            prCornerRound(PrVec2{3, 4}), prCornerRound(PrVec2{20, 30}), none, prCornerRound(PrVec2{10, 2}),
+        },
+    };
+    PrPath* built = prPathCreate();
+    prPathAddCornerRect(built, corners);
+    prPathClear(path);
+    prPathAddPath(path, built, prAffine2Translate(PrVec2{12345.5f, -6789.25f}));
+    REQUIRE(prPathToCornerRect(path, &shape));
+    PrCornerRect moved = corners;
+    moved.rect = PrRect{12345.5f, -6789.25f, 12385.5f, -6759.25f};
+    CHECK(same(shape, moved));
+    // The same outline mirrored, which runs counterclockwise, and corners whose radii meet across a side.
+    prPathClear(path);
+    prPathAddPath(path, built, prAffine2Scale(PrVec2{-1, 1}));
+    REQUIRE(prPathToCornerRect(path, &shape));
+    PrCornerRect mirrored{PrRect{-40, 0, 0, 30}, {corners.corners[1], corners.corners[0], corners.corners[3], none}};
+    CHECK(same(shape, mirrored));
+    // An ellipse, which starts in the middle of its right side.
+    prPathClear(path);
+    prPathAddEllipse(path, PrVec2{5, 6}, PrVec2{4, 3}, 0);
+    REQUIRE(prPathToCornerRect(path, &shape));
+    CHECK(same(shape, prCornerRectFit(PrCornerRect{
+        PrRect{1, 3, 9, 9}, {
+            prCornerRound(PrVec2{4, 3}), prCornerRound(PrVec2{4, 3}), prCornerRound(PrVec2{4, 3}),
+            prCornerRound(PrVec2{4, 3}),
+        },
+    })));
+    // A rounded rectangle drawn with elliptic arcs, as SVG path data's arc command draws them, and left open.
+    prPathClear(path);
+    prPathMoveTo(path, PrVec2{2, 0});
+    prPathLineTo(path, PrVec2{8, 0});
+    prPathEllipticArcTo(path, PrVec2{8, 2}, PrVec2{2, 2}, 0, -kPrF32Pi / 2, kPrF32Pi / 2);
+    prPathLineTo(path, PrVec2{10, 8});
+    prPathEllipticArcTo(path, PrVec2{8, 8}, PrVec2{2, 2}, 0, 0, kPrF32Pi / 2);
+    prPathLineTo(path, PrVec2{2, 10});
+    prPathEllipticArcTo(path, PrVec2{2, 8}, PrVec2{2, 2}, 0, kPrF32Pi / 2, kPrF32Pi / 2);
+    prPathLineTo(path, PrVec2{0, 2});
+    prPathEllipticArcTo(path, PrVec2{2, 2}, PrVec2{2, 2}, 0, kPrF32Pi, kPrF32Pi / 2);
+    REQUIRE(prPathToCornerRect(path, &shape));
+    CHECK(same(shape, prCornerRectRound(PrRect{0, 0, 10, 10}, 2)));
+    prPathDestroy(built);
+    prPathDestroy(path);
+}
+
+TEST_CASE("a path that is not a rectangle with round or square corners is not recognized as one") {
+    PrPath* path = prPathCreate();
+    PrCornerRect shape{};
+    // A triangle, an L, a rectangle traced twice, and two rectangles.
+    prPathMoveTo(path, PrVec2{0, 0});
+    prPathLineTo(path, PrVec2{10, 0});
+    prPathLineTo(path, PrVec2{0, 10});
+    CHECK_FALSE(prPathToCornerRect(path, &shape));
+    prPathClear(path);
+    const PrVec2 ell[] = {{0, 0}, {10, 0}, {10, 5}, {5, 5}, {5, 10}, {0, 10}};
+    prPathMoveTo(path, ell[0]);
+    for (uint32_t i = 1; i < 6; ++i)
+        prPathLineTo(path, ell[i]);
+    CHECK_FALSE(prPathToCornerRect(path, &shape));
+    prPathClear(path);
+    prPathMoveTo(path, PrVec2{0, 0});
+    for (uint32_t i = 0; i < 2; ++i) {
+        prPathLineTo(path, PrVec2{10, 0});
+        prPathLineTo(path, PrVec2{10, 10});
+        prPathLineTo(path, PrVec2{0, 10});
+        prPathLineTo(path, PrVec2{0, 0});
+    }
+    CHECK_FALSE(prPathToCornerRect(path, &shape));
+    prPathClear(path);
+    prPathAddRect(path, PrRect{0, 0, 1, 1});
+    prPathAddRect(path, PrRect{2, 0, 3, 1});
+    CHECK_FALSE(prPathToCornerRect(path, &shape));
+    // A turned rectangle, a corner that is not a quarter ellipse, and an ellipse whose curves bend a little more.
+    prPathClear(path);
+    PrPath* built = prPathCreate();
+    prPathAddRect(built, PrRect{0, 0, 10, 10});
+    prPathAddPath(path, built, prAffine2Rotate(0.1f));
+    CHECK_FALSE(prPathToCornerRect(path, &shape));
+    prPathClear(path);
+    PrCorner squircle{PrVec2{3, 3}, 2};
+    prPathAddCornerRect(path, PrCornerRect{PrRect{0, 0, 10, 10}, {squircle, squircle, squircle, squircle}});
+    CHECK_FALSE(prPathToCornerRect(path, &shape));
+    prPathClear(path);
+    prPathMoveTo(path, PrVec2{10, 5});
+    prPathCubicTo(path, PrVec2{10, 7.77f}, PrVec2{7.77f, 10}, PrVec2{5, 10});
+    prPathCubicTo(path, PrVec2{2.23f, 10}, PrVec2{0, 7.77f}, PrVec2{0, 5});
+    prPathCubicTo(path, PrVec2{0, 2.23f}, PrVec2{2.23f, 0}, PrVec2{5, 0});
+    prPathCubicTo(path, PrVec2{7.77f, 0}, PrVec2{10, 2.23f}, PrVec2{10, 5});
+    CHECK_FALSE(prPathToCornerRect(path, &shape));
+    prPathDestroy(built);
+    prPathDestroy(path);
+}

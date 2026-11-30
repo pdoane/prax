@@ -44,8 +44,11 @@ TEST_CASE("a filter region defaults to 10% of the bounding box past each side, a
     CHECK(drawing.pixel(11, 50) == kWhite);
     CHECK(drawing.pixel(88, 88) == kWhite);
     REQUIRE(groupsOf(drawing).count() == 1);
-    // The group's bounds are the filter region.
-    CHECK(near(groupsOf(drawing)[0]->bounds, PrRect{14, 14, 86, 86}));
+    // The filter's region is the filter region, and the group's result covers it.
+    CHECK(near(prDrawFilterRegion(groupsOf(drawing)[0]->filter), PrRect{14, 14, 86, 86}));
+    PrRect area{};
+    REQUIRE(prDrawGroupResultArea(groupsOf(drawing)[0], &area));
+    CHECK(near(area, PrRect{14, 14, 86, 86}));
 }
 
 TEST_CASE("a filter region in user space, and primitive subregions in fractions of the bounding box") {

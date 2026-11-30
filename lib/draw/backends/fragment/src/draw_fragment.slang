@@ -157,7 +157,8 @@ float3 copysignOf(float3 m, float3 s) {
     return asfloat((asuint(m) & 0x7fffffffu) | (asuint(s) & 0x80000000u));
 }
 
-// What the vertex shader passes to the fragment shaders, which take it in only at their entry points (Fragment).
+// What the vertex shader passes to the general fragment shaders and the filter steps, which take it in only at their
+// entry points (Fragment).
 struct VertexOut {
     float4 position : SV_Position;
     float2 local : LOCAL;               // the pixel's point in the instance's local space
@@ -166,26 +167,43 @@ struct VertexOut {
     nointerpolation float4 clipRect : CLIP;
 };
 
-// A fragment's VertexOut, as the code under the entry points reads it. Slang's WGSL keeps the interpolation of a
-// VertexOut that passes to a function on the struct's copy in the module, which WGSL refuses without a location, so
-// only the entry points name VertexOut, and each reads its fields into a Fragment (fragmentOf).
+// What the vertex shader passes to the fragment shaders of every class but General: VertexOut, and the clip's shape,
+// which a Clipped class reads at every pixel. The shape is found through the clip record and the clip's list of shapes,
+// so passing it spares each pixel two dependent reads. A value that the fragment shader reads from a record in one step
+// stays a read, which costs a pixel less than a varying does on Apple's GPUs.
+struct ClassVertexOut {
+    float4 position : SV_Position;
+    float2 local : LOCAL;
+    float coverage : COVERAGE;
+    nointerpolation uint instance : INSTANCE;
+    nointerpolation float4 clipRect : CLIP;
+    nointerpolation uint shape : SHAPE;         // the clip's first shape, its index plus one, or zero for none
+};
+
+// A fragment's VertexOut or ClassVertexOut, as the code under the entry points reads it. Slang's WGSL keeps the
+// interpolation of a VertexOut that passes to or from a function on the struct's copy in the module, which WGSL refuses
+// without a location, so only the entry points name VertexOut and ClassVertexOut, and each fragment shader reads its
+// fields into a Fragment (fragmentOf, classFragmentOf). `shape` is valid only for the classes but General.
 struct Fragment {
     float4 position;
     float2 local;
     float coverage;
     uint instance;
     float4 clipRect;
+    uint shape;
 
-    __init(float4 position, float2 local, float coverage, uint instance, float4 clipRect) {
+    __init(float4 position, float2 local, float coverage, uint instance, float4 clipRect, uint shape) {
         this.position = position;
         this.local = local;
         this.coverage = coverage;
         this.instance = instance;
         this.clipRect = clipRect;
+        this.shape = shape;
     }
 };
 
-#define fragmentOf(v) (Fragment((v).position, (v).local, (v).coverage, (v).instance, (v).clipRect))
+#define fragmentOf(v) (Fragment((v).position, (v).local, (v).coverage, (v).instance, (v).clipRect, 0))
+#define classFragmentOf(v) (Fragment((v).position, (v).local, (v).coverage, (v).instance, (v).clipRect, (v).shape))
 
 // The pass's target: its top left in the target's pixels, and its size.
 float4 clipPosition(float2 position, float4 target) {
@@ -193,29 +211,96 @@ float4 clipPosition(float2 position, float4 target) {
     return float4(p.x / target.z * 2 - 1, 1 - p.y / target.w * 2, 0, 1);
 }
 
-// An instance's corners as a strip: a quad's four, or a triangle's three with the last repeated. Every draw starts from
-// instance zero, and passes its first instance in its push data.
+// Returns the target pixel of an instance's corner of a strip, and sets the corner's point in local space and its
+// coverage. A quad has four corners, and a triangle three with the last repeated.
+float2 instanceCorner(FragmentInstance i, uint corner, out float2 local, out float coverage) {
+    if ((i.flags & FragmentInstanceFlag_Coverage) == FragmentCoverage_Triangle) {
+        uint c = min(corner, 2u);
+        local = i.transform[c];
+        coverage = i.bounds[c];
+        return local;
+    }
+    local = float2((corner & 1) != 0 ? i.bounds.z : i.bounds.x, (corner & 2) != 0 ? i.bounds.w : i.bounds.y);
+    coverage = 1;
+    return i.transform[0] * local.x + i.transform[1] * local.y + i.transform[2];
+}
+
+// The clip rectangle of an instance's clip record, or one that clips nothing.
+float4 instanceClipRect(FragmentInstance i) {
+    return i.clip != 0 ? frameClips[i.clip - 1].rect : float4(-1e30, -1e30, 1e30, 1e30);
+}
+
+// The vertex shader of the general class and the filter steps. Every draw starts from instance zero, and passes its
+// first instance in its push data.
 [shader("vertex")]
 VertexOut instanceVertex(uint corner : SV_VertexID, uint drawn : SV_InstanceID) {
     uint index = draw.firstInstance + drawn;
     FragmentInstance i = frameInstances[index];
+    float2 local;
+    float coverage;
+    float2 at = instanceCorner(i, corner, local, coverage);
     VertexOut result;
-    float2 at;
-    if ((i.flags & FragmentInstanceFlag_Coverage) == FragmentCoverage_Triangle) {
-        uint c = min(corner, 2u);
-        at = i.transform[c];
-        result.local = at;
-        result.coverage = i.bounds[c];
-    } else {
-        float2 local = float2((corner & 1) != 0 ? i.bounds.z : i.bounds.x, (corner & 2) != 0 ? i.bounds.w : i.bounds.y);
-        at = i.transform[0] * local.x + i.transform[1] * local.y + i.transform[2];
-        result.local = local;
-        result.coverage = 1;
-    }
     result.position = clipPosition(at, draw.into);
+    result.local = local;
+    result.coverage = coverage;
     result.instance = index;
-    result.clipRect = i.clip != 0 ? frameClips[i.clip - 1].rect : float4(-1e30, -1e30, 1e30, 1e30);
+    result.clipRect = instanceClipRect(i);
     return result;
+}
+
+// The vertex shader of every class but General.
+[shader("vertex")]
+ClassVertexOut classVertex(uint corner : SV_VertexID, uint drawn : SV_InstanceID) {
+    uint index = draw.firstInstance + drawn;
+    FragmentInstance i = frameInstances[index];
+    float2 local;
+    float coverage;
+    float2 at = instanceCorner(i, corner, local, coverage);
+    ClassVertexOut result;
+    result.position = clipPosition(at, draw.into);
+    result.local = local;
+    result.coverage = coverage;
+    result.instance = index;
+    result.clipRect = instanceClipRect(i);
+    result.shape = 0;
+    if (i.clip != 0) {
+        FragmentClip c = frameClips[i.clip - 1];
+        if (c.shapeCount != 0)
+            result.shape = frameClipShapes[c.shapes] + 1;
+    }
+    return result;
+}
+
+// What the specialization of the shading function for a FragmentClass evaluates, for the instances of the class
+// (draw_fragment_constants.h). The class is a constant of each entry point, so the code that only other instances need
+// is compiled out. The code that a specialization keeps is the general code, so it renders what the general shader
+// renders.
+uint classKind(uint c) {
+    return c >= FragmentClass_BasicClipped ? c - kFragmentClassClipped : c;
+}
+
+bool evaluatesAll(uint c) {
+    return c == FragmentClass_General;
+}
+
+bool evaluatesRoundCoverage(uint c) {
+    return evaluatesAll(c) || classKind(c) == FragmentClass_Round;
+}
+
+bool evaluatesShadowCoverage(uint c) {
+    return evaluatesAll(c) || classKind(c) == FragmentClass_Shadow;
+}
+
+bool evaluatesImagePaints(uint c) {
+    return evaluatesAll(c) || classKind(c) == FragmentClass_Image || classKind(c) == FragmentClass_Round;
+}
+
+bool evaluatesLayerPaints(uint c) {
+    return evaluatesAll(c) || classKind(c) == FragmentClass_Layer || classKind(c) == FragmentClass_Round;
+}
+
+bool evaluatesClipShapes(uint c) {
+    return evaluatesAll(c) || c >= FragmentClass_BasicClipped;
 }
 
 // Maps the point through the projective matrix.
@@ -325,17 +410,6 @@ float shapeCoverage(FragmentClipShape s, float2 pixel) {
     float2 dy = (float2(m.m[0][1], m.m[1][1]) - p * m.m[2][1]) / w;
     float c = shapedCoverage(s.shape, p, dx, dy);
     return s.invert != 0 ? 1 - c : c;
-}
-
-// The fraction of the pixel on the inner side of the half plane a x + b y + c < 0, all of it for a plane with a and b
-// zero.
-float planeCoverage(float3 plane, float2 p) {
-    float2 n = plane.xy;
-    if (n.x == 0 && n.y == 0)
-        return 1;
-    float d = dot(n, p) + plane.z;
-    float g = length(float2(dot(n, prGpuDdxFine(p)), dot(n, prGpuDdyFine(p))));
-    return g > 0 ? clamp(0.5 - d / g, 0.0, 1.0) : (d < 0 ? 1.0 : 0.0);
 }
 
 // The area of the pixel whose top left is `corner` inside the rectangle.
@@ -571,9 +645,10 @@ float placeAxis(float k, float start, float size, float period, uint mode, bool 
 
 // Samples an image at (u, v), in the first level's texels from the source's origin, with the paint's sampler `s`, whose
 // address modes the frame chooses as FragmentImageRead_Sampler describes. `dx` and `dy` are the change in (u, v) to the
-// pixel's right and lower neighbors, which a Mipmap sample reads if `footprint`.
-float4 sampleImage(ImageSource source, Texture2D<float4> image, SamplerState s, float2 uv, float2 dx, float2 dy,
-        bool footprint) {
+// pixel's right and lower neighbors, which a Mipmap sample reads if `footprint`. The image must be one that the class
+// `Class` takes.
+float4 sampleImage<let Class : uint>(ImageSource source, Texture2D<float4> image, SamplerState s, float2 uv,
+        float2 dx, float2 dy, bool footprint) {
     uint width;
     uint height;
     uint levels;
@@ -597,7 +672,7 @@ float4 sampleImage(ImageSource source, Texture2D<float4> image, SamplerState s, 
         uint2 texel = uint2(clamp(floor(at), max(floor(t.xy), (float2)0), last));
         return premultiplied(image.Load(int3(texel, 0)), source.alpha);
     }
-    if (source.sampling == PrDrawSampling_Cubic) {
+    if (evaluatesAll(Class) && source.sampling == PrDrawSampling_Cubic) {
         // Each axis's middle two taps are one bilinear sample between them, weighted by their sum, which is positive.
         float2 first = floor(at - 0.5);
         float2 f = at - 0.5 - first;
@@ -773,11 +848,11 @@ float4 readImage(ImageSource source, Texture2D<float4> image, float2 uv, float2 
 // Image paints
 
 // Samples an image at (u, v) as the record's `read` says. `dx` and `dy` are the change in (u, v) to the pixel's right
-// and lower neighbors, which Mipmap sampling reads if `footprint`.
-float4 imageColor(FragmentPaint r, ImageSource source, Texture2D<float4> image, float2 uv, float2 dx, float2 dy,
-        bool footprint) {
-    if (r.read != FragmentImageRead_Texels)
-        return sampleImage(source, image, frameSampler(slotLayer0Sampler, r.sampler), uv, dx, dy, footprint);
+// and lower neighbors, which Mipmap sampling reads if `footprint`. The record must be one that the class `Class` takes.
+float4 imageColor<let Class : uint>(FragmentPaint r, ImageSource source, Texture2D<float4> image, float2 uv,
+        float2 dx, float2 dy, bool footprint) {
+    if (!evaluatesAll(Class) || r.read != FragmentImageRead_Texels)
+        return sampleImage<Class>(source, image, frameSampler(slotLayer0Sampler, r.sampler), uv, dx, dy, footprint);
     return readImage(source, image, uv, footprint ? dx : (float2)0, footprint ? dy : (float2)0);
 }
 
@@ -821,7 +896,7 @@ float4 piecePaint(FragmentPaint r, float2 b, float2 pixel, Texture2D<float4> ima
         dx = (mapPoint(r.brush, pixel + float2(1, 0)) - b) * scale;
         dy = (mapPoint(r.brush, pixel + float2(0, 1)) - b) * scale;
     }
-    return imageColor(r, piece, image, uv, dx, dy, footprint);
+    return imageColor<FragmentClass_General>(r, piece, image, uv, dx, dy, footprint);
 }
 
 // Returns `k`, a distance along an axis that repeats from the first tile's start, moved into the first copy from the
@@ -857,8 +932,9 @@ bool intoCopy(inout float k, float size, float period, inout uint mode) {
     return true;
 }
 
-// An image brush's color at the pixel, whose center maps to `b` in brush space.
-float4 imagePaint(FragmentPaint r, float2 b, float2 pixel, Texture2D<float4> image) {
+// An image brush's color at the pixel, whose center maps to `b` in brush space. The record must be one that the class
+// `Class` takes.
+float4 imagePaint<let Class : uint>(FragmentPaint r, float2 b, float2 pixel, Texture2D<float4> image) {
     float4 tileRect = r.tile;
     float4 texels = r.texels;
     float2 tile = tileRect.zw - tileRect.xy;
@@ -893,15 +969,16 @@ float4 imagePaint(FragmentPaint r, float2 b, float2 pixel, Texture2D<float4> ima
     }
     uv = float2(nearCopy(local.x, tile.x, spaced.x, source.tileX), nearCopy(local.y, tile.y, spaced.y, source.tileY))
          * scale;
-    return imageColor(r, source, image, uv, dx, dy, footprint);
+    return imageColor<Class>(r, source, image, uv, dx, dy, footprint);
 }
 
-// A layer's pixel at a pixel of the target, transparent outside it.
-float4 layerPixel(Texture2D<float4> layer, float4 rect, float2 pixel) {
+// A layer's pixel at a pixel of the target, transparent outside it. The layer covers `rect` of the target, and its
+// pixel (0, 0) is the texel `texel`.
+float4 layerPixel(Texture2D<float4> layer, float4 rect, int2 texel, float2 pixel) {
     float2 at = floor(pixel) - rect.xy;
     if (at.x < 0 || at.y < 0 || at.x >= rect.z || at.y >= rect.w)
         return (float4)0;
-    return layer.Load(int3(int2(at), 0));
+    return layer.Load(int3(int2(at) + texel, 0));
 }
 
 // sRGB's transfer function and its inverse, mirrored below zero, as core defines them (PrColorTransfer_Srgb).
@@ -988,7 +1065,7 @@ float tileCoverage(uint data, uint height, int2 at, bool evenOdd) {
 // The pixel of an entry's own texture, `t`, at a pixel of the target, transparent outside a layer.
 float4 entryPixel(uint texture, Texture2D<float4> t, float2 pixel) {
     FragmentTexture e = frameEntries[texture - 1];
-    return layerPixel(t, float4(float2(e.origin), float2(e.extent)), pixel);
+    return layerPixel(t, float4(float2(e.origin), float2(e.extent)), e.at, pixel);
 }
 
 // A layer's pixel at a pixel of the target, transparent outside it, or a texture's texel there, over what the entry
@@ -1120,103 +1197,140 @@ float4 sidedColor(FragmentSidedRing r, float2 p) {
     return lerp(before, next, after);
 }
 
+// The point of target pixel `pixel` in the instance's local space, mapped back through the instance's transform. Unlike
+// the interpolated `local`, it does not depend on the quad that the instance draws, so instances that share a record
+// and a transform over disjoint pieces of one quad evaluate the same coverage at each pixel.
+float2 localAt(FragmentInstance i, float2 pixel) {
+    float2 x = i.transform[0];
+    float2 y = i.transform[1];
+    float2 d = pixel - i.transform[2];
+    return float2(d.x * y.y - d.y * y.x, x.x * d.y - x.y * d.x) / (x.x * y.y - y.x * x.y);
+}
+
 // The instance's coverage of the pixel. Bytes and Tiles coverage read the pixel of the quad nearest to the point: the
 // root views that hold their records are not bounds checked, and a point can fall just outside the quad, as at its edge
-// or in a helper lane that runs only for derivatives, where an index from it would read far outside the records. If
-// `Basic` is true, the instance must be basic (fragmentShadeBasic), and the code for every other kind of coverage is
-// compiled out.
-float instanceCoverage<let Basic : bool>(Fragment input, FragmentInstance i, float2 pixel) {
+// or in a helper lane that runs only for derivatives, where an index from it would read far outside the records. The
+// instance must be of the class `Class`.
+float instanceCoverage<let Class : uint>(Fragment input, FragmentInstance i, float2 pixel) {
     uint kind = i.flags & FragmentInstanceFlag_Coverage;
     uint v = i.data * 4;            // the record's byte offset in the values
     int2 at = int2(floor(input.local));
-    if (Basic) {
-        switch (kind) {
-        case FragmentCoverage_Rect: return rectArea(frameValues.Load<float4>(v), floor(pixel));
-        case FragmentCoverage_Triangle: return input.coverage;
-        case FragmentCoverage_Atlas: return frameTexture(slotCoverage, i.data - 1).Load(int3(at, 0)).r;
-        default: return 1;
-        }
-    }
     switch (kind) {
     case FragmentCoverage_Rect: return rectArea(frameValues.Load<float4>(v), floor(pixel));
-    case FragmentCoverage_Shape: return shapedCoverage(frameValues.Load<FragmentCornerRect>(v), input.local);
-    case FragmentCoverage_Ring: {
-        FragmentRing r = frameValues.Load<FragmentRing>(v);
-        float ring = shapedCoverage(r.outer, input.local) - shapedCoverage(r.inner, input.local);
-        float wedge = planeCoverage(float3(r.planes[0][0], r.planes[0][1], r.planes[0][2]), input.local)
-                      * planeCoverage(float3(r.planes[1][0], r.planes[1][1], r.planes[1][2]), input.local)
-                      * planeCoverage(float3(r.planes[2][0], r.planes[2][1], r.planes[2][2]), input.local);
-        return clamp(ring, 0.0, 1.0) * (r.outside != 0 ? 1 - wedge : wedge);
-    }
-    case FragmentCoverage_SidedRing: {
-        FragmentSidedRing r = frameValues.Load<FragmentSidedRing>(v);
-        return clamp(shapedCoverage(r.outer, input.local) - shapedCoverage(r.inner, input.local), 0.0, 1.0);
-    }
-    case FragmentCoverage_Shadow: return shadowCoverage(frameValues.Load<FragmentShadow>(v), input.local);
+    case FragmentCoverage_Shape:
+        if (evaluatesRoundCoverage(Class))
+            return shapedCoverage(frameValues.Load<FragmentCornerRect>(v), input.local);
+        break;
+    case FragmentCoverage_Ring:
+        if (evaluatesRoundCoverage(Class)) {
+            FragmentRing r = frameValues.Load<FragmentRing>(v);
+            float2 p = localAt(i, pixel);
+            return clamp(shapedCoverage(r.outer, p) - shapedCoverage(r.inner, p), 0.0, 1.0);
+        }
+        break;
+    case FragmentCoverage_SidedRing:
+        if (evaluatesAll(Class)) {
+            FragmentSidedRing r = frameValues.Load<FragmentSidedRing>(v);
+            float2 p = localAt(i, pixel);
+            return clamp(shapedCoverage(r.outer, p) - shapedCoverage(r.inner, p), 0.0, 1.0);
+        }
+        break;
+    case FragmentCoverage_Shadow:
+        if (evaluatesShadowCoverage(Class))
+            return shadowCoverage(frameValues.Load<FragmentShadow>(v), input.local);
+        break;
     case FragmentCoverage_Triangle: return input.coverage;
     case FragmentCoverage_Atlas:
         return frameTexture(slotCoverage, i.data - 1).Load(int3(at, 0)).r;
-    case FragmentCoverage_Bytes: {
-        int2 cell = clamp(at, 0, int2(i.bounds.zw) - 1);
-        uint byte = i.data + uint(cell.y) * uint(i.bounds.z) + uint(cell.x);
-        return float((frameCoverageBytes.Load(byte & ~3u) >> ((byte & 3u) * 8)) & 0xffu) / 255;
-    }
+    case FragmentCoverage_Bytes:
+        if (evaluatesAll(Class)) {
+            int2 cell = clamp(at, 0, int2(i.bounds.zw) - 1);
+            uint byte = i.data + uint(cell.y) * uint(i.bounds.z) + uint(cell.x);
+            return float((frameCoverageBytes.Load(byte & ~3u) >> ((byte & 3u) * 8)) & 0xffu) / 255;
+        }
+        break;
     case FragmentCoverage_TilesNonZero:
-        return tileCoverage(i.data, uint(i.bounds.w), clamp(at, 0, int2(i.bounds.zw) - 1), false);
+        if (evaluatesAll(Class))
+            return tileCoverage(i.data, uint(i.bounds.w), clamp(at, 0, int2(i.bounds.zw) - 1), false);
+        break;
     case FragmentCoverage_TilesEvenOdd:
-        return tileCoverage(i.data, uint(i.bounds.w), clamp(at, 0, int2(i.bounds.zw) - 1), true);
-    default: return 1;
+        if (evaluatesAll(Class))
+            return tileCoverage(i.data, uint(i.bounds.w), clamp(at, 0, int2(i.bounds.zw) - 1), true);
+        break;
+    default: break;
     }
+    return 1;
 }
 
-// Shades the pixel. If `Basic` is true, the instance must be basic (fragmentShadeBasic), and the code that only other
-// instances need is compiled out.
-Shaded shade<let Basic : bool>(Fragment input) {
+// The premultiplied color transformed by the matrix of straight color at `at` in the frame's filter data
+// (FragmentPaint::matrix).
+float4 layerMatrix(uint at, float4 c) {
+    float a = clamp(c.a, 0.0, 1.0);
+    float4 s = float4(a > 0 ? clamp(c.rgb / a, 0.0, 1.0) : (float3)0, a);
+    float4 m;
+    [ForceUnroll]
+    for (uint r = 0; r < 4; ++r) {
+        m[r] = frameFilterData[at + r * 5] * s.r + frameFilterData[at + r * 5 + 1] * s.g
+               + frameFilterData[at + r * 5 + 2] * s.b + frameFilterData[at + r * 5 + 3] * s.a
+               + frameFilterData[at + r * 5 + 4];
+    }
+    float alpha = clamp(m.a, 0.0, 1.0);
+    return float4(clamp(m.rgb, 0.0, 1.0) * alpha, alpha);
+}
+
+// Shades the pixel. The instance must be of the class `Class`.
+Shaded shade<let Class : uint>(Fragment input) {
     FragmentInstance i = frameInstances[input.instance];
     float2 pixel = input.position.xy + draw.origin;
     Shaded result;
-    result.shape = instanceCoverage<Basic>(input, i, pixel);
+    result.shape = instanceCoverage<Class>(input, i, pixel);
     result.clip = rectArea(input.clipRect, floor(pixel));
-    if (Basic) {
-        result.paint = halfColor(i.color);
-        return result;
-    }
-    if (i.clip != 0) {
+    if (evaluatesAll(Class) && i.clip != 0) {
         FragmentClip c = frameClips[i.clip - 1];
         for (uint k = 0; k < c.shapeCount; ++k)
             result.clip *= shapeCoverage(frameShapes[frameClipShapes[c.shapes + k]], pixel);
         if (c.mask != 0)
             result.clip *= frameLayerAt(1, c.mask, pixel).a;
+    } else if (evaluatesClipShapes(Class) && input.shape != 0) {
+        // A Clipped class takes clips of one shape at most.
+        result.clip *= shapeCoverage(frameShapes[input.shape - 1], pixel);
     }
     float4 color = halfColor(i.color);
-    if ((i.flags & FragmentInstanceFlag_Coverage) == FragmentCoverage_SidedRing)
-        color = sidedColor(frameValues.Load<FragmentSidedRing>(i.data * 4), input.local);
-    if (i.paint == 0) {
+    if (evaluatesAll(Class) && (i.flags & FragmentInstanceFlag_Coverage) == FragmentCoverage_SidedRing)
+        color = sidedColor(frameValues.Load<FragmentSidedRing>(i.data * 4), localAt(i, pixel));
+    if (!(evaluatesImagePaints(Class) || evaluatesLayerPaints(Class)) || i.paint == 0) {
         result.paint = color;
         return result;
     }
     FragmentPaint r = framePaints[i.paint - 1];
     // The point the brush transform places: the pixel's center, or its point of a mapped stroke's unit square.
     float2 placed = pixel;
-    if (r.map != 0 && !strokeUnit(frameMaps[r.map - 1], pixel, placed)) {
+    if (evaluatesAll(Class) && r.map != 0 && !strokeUnit(frameMaps[r.map - 1], pixel, placed)) {
         result.paint = (float4)0;
         return result;
     }
     float2 b = mapPoint(r.brush, placed);
-    if (r.kind == FragmentPaintKind_Solid) {
+    if (evaluatesAll(Class) && r.kind == FragmentPaintKind_Solid) {
         result.paint = color;
-    } else if (r.kind == FragmentPaintKind_Image) {
+    } else if (evaluatesImagePaints(Class) && r.kind == FragmentPaintKind_Image) {
         Texture2D<float4> image = frameTexture(slotLayer0, r.texture - 1);
-        float4 texel = r.pieceCount != 0 ? piecePaint(r, b, pixel, image) : imagePaint(r, b, pixel, image);
-        result.paint = (r.limit > 0 ? limited(texel, r.limit) : texel) * color;
-    } else if (r.kind == FragmentPaintKind_Layer) {
-        result.paint = frameLayerAt(0, r.texture, pixel) * color;
-    } else {
+        float4 texel = evaluatesAll(Class) && r.pieceCount != 0 ? piecePaint(r, b, pixel, image)
+                                                       : imagePaint<Class>(r, b, pixel, image);
+        result.paint = (evaluatesAll(Class) && r.limit > 0 ? limited(texel, r.limit) : texel) * color;
+    } else if (evaluatesLayerPaints(Class) && r.kind == FragmentPaintKind_Layer) {
+        float4 texel = frameLayerAt(0, r.texture, pixel);
+        if (r.matrix != 0)
+            texel = layerMatrix(r.matrix - 1, texel);
+        result.paint = texel * color;
+    } else if (evaluatesAll(Class)) {
         float t = 0;
         bool paints = gradientParameter(r, b, t) && extended(r.extend, t);
         result.paint = paints ? rampColor(r.ramp, t) * color : (float4)0;
+    } else {
+        // No instance of the class has another paint.
+        result.paint = (float4)0;
     }
-    if (r.groupMask != FragmentMask_None)
+    if (evaluatesAll(Class) && r.groupMask != FragmentMask_None)
         result.paint *= maskValue(r.groupMask, frameLayerAt(2, r.groupMaskTexture, pixel));
     return result;
 }
@@ -1317,24 +1431,72 @@ float4 composite(float4 s, float4 d, uint op, uint mode) {
     return s * fa + d * fb;
 }
 
-[shader("fragment")]
-float4 fragmentShade(VertexOut input) : SV_Target {
-    Shaded s = shade<false>(fragmentOf(input));
+// The pixel's color, blended over the destination by the pipeline, for an instance of the class `Class`.
+float4 shadeOver<let Class : uint>(Fragment input) {
+    Shaded s = shade<Class>(input);
     return s.paint * (s.shape * s.clip);
 }
 
-// Shades basic instances only. A basic instance has Solid, Rect, Triangle or Atlas coverage, paints only its own color,
-// and has at most a rectangular clip. The result matches fragmentShade for these instances. Without the code for every
-// other instance, the shader is small and fast, and most of a user interface's pixels are basic.
+// The entry points that blend over the destination, one for each FragmentClass. A class's entry point renders what
+// fragmentShade renders for each instance that it takes, with only the code that those instances need.
 [shader("fragment")]
-float4 fragmentShadeBasic(VertexOut input) : SV_Target {
-    Shaded s = shade<true>(fragmentOf(input));
-    return s.paint * (s.shape * s.clip);
+float4 fragmentShade(VertexOut input) : SV_Target {
+    return shadeOver<FragmentClass_General>(fragmentOf(input));
+}
+
+[shader("fragment")]
+float4 fragmentShadeBasic(ClassVertexOut input) : SV_Target {
+    return shadeOver<FragmentClass_Basic>(classFragmentOf(input));
+}
+
+[shader("fragment")]
+float4 fragmentShadeLayer(ClassVertexOut input) : SV_Target {
+    return shadeOver<FragmentClass_Layer>(classFragmentOf(input));
+}
+
+[shader("fragment")]
+float4 fragmentShadeImage(ClassVertexOut input) : SV_Target {
+    return shadeOver<FragmentClass_Image>(classFragmentOf(input));
+}
+
+[shader("fragment")]
+float4 fragmentShadeRound(ClassVertexOut input) : SV_Target {
+    return shadeOver<FragmentClass_Round>(classFragmentOf(input));
+}
+
+[shader("fragment")]
+float4 fragmentShadeShadow(ClassVertexOut input) : SV_Target {
+    return shadeOver<FragmentClass_Shadow>(classFragmentOf(input));
+}
+
+[shader("fragment")]
+float4 fragmentShadeBasicClipped(ClassVertexOut input) : SV_Target {
+    return shadeOver<FragmentClass_BasicClipped>(classFragmentOf(input));
+}
+
+[shader("fragment")]
+float4 fragmentShadeLayerClipped(ClassVertexOut input) : SV_Target {
+    return shadeOver<FragmentClass_LayerClipped>(classFragmentOf(input));
+}
+
+[shader("fragment")]
+float4 fragmentShadeImageClipped(ClassVertexOut input) : SV_Target {
+    return shadeOver<FragmentClass_ImageClipped>(classFragmentOf(input));
+}
+
+[shader("fragment")]
+float4 fragmentShadeRoundClipped(ClassVertexOut input) : SV_Target {
+    return shadeOver<FragmentClass_RoundClipped>(classFragmentOf(input));
+}
+
+[shader("fragment")]
+float4 fragmentShadeShadowClipped(ClassVertexOut input) : SV_Target {
+    return shadeOver<FragmentClass_ShadowClipped>(classFragmentOf(input));
 }
 
 // The instance composited onto the destination `under`.
 float4 compositeOver(Fragment input, float4 under) {
-    Shaded s = shade<false>(input);
+    Shaded s = shade<FragmentClass_General>(input);
     FragmentInstance i = frameInstances[input.instance];
     FragmentPaint r = framePaints[i.paint - 1];
     float covered = s.shape * s.clip;
@@ -1410,9 +1572,23 @@ float4 readInput(Inputs inputs, uint which, int2 p) {
         c = frameLayerAt(1, texture, float2(p));
     else
         c = frameLayerAt(2, texture, float2(p));
-    bool toLight = (inputs.flags & FragmentFilterFlag_LinearInputs) != 0 && which != 2
-                   && !(which == 0 && (inputs.flags & FragmentFilterFlag_RawFirst) != 0);
-    return toLight ? toLinear(c) : c;
+    if (which == 2)
+        return c;
+    uint decode = which == 0 ? FragmentFilterFlag_DecodeFirst : FragmentFilterFlag_DecodeSecond;
+    uint encode = which == 0 ? FragmentFilterFlag_EncodeFirst : FragmentFilterFlag_EncodeSecond;
+    if ((inputs.flags & decode) != 0)
+        return toLinear(c);
+    return (inputs.flags & encode) != 0 ? toEncoded(c) : c;
+}
+
+// The remainder of `x` by `n`, which is positive, in [0, n). It takes the remainder of no negative value, which some
+// Vulkan drivers take as if it were unsigned.
+int wrapped(int x, int n) {
+    return x >= 0 ? x % n : n - 1 - (-1 - x) % n;
+}
+
+int2 wrapped(int2 x, int2 n) {
+    return int2(wrapped(x.x, n.x), wrapped(x.y, n.y));
 }
 
 // The index along an axis for a read at `i` within [lo, hi), by an edge mode. Returns false where it reads nothing.
@@ -1423,10 +1599,10 @@ bool edgeIndex(int i, int lo, int hi, uint edge, inout int result) {
         result = i < lo ? lo : hi - 1;
     } else if (edge == PrImageEdgeMode_Wrap) {
         int n = hi - lo;
-        result = lo + (((i - lo) % n) + n) % n;
+        result = lo + wrapped(i - lo, n);
     } else if (edge == PrImageEdgeMode_Mirror) {
         int period = (hi - lo) * 2;
-        int at = (((i - lo) % period) + period) % period;
+        int at = wrapped(i - lo, period);
         result = lo + (at < hi - lo ? at : period - 1 - at);
     } else {
         return false;
@@ -1434,28 +1610,255 @@ bool edgeIndex(int i, int lo, int hi, uint edge, inout int result) {
     return true;
 }
 
+// An input of a step that reads it as it is stored: a layer read over transparency, without conversion. Such a step
+// reads its texels directly, without the entry's stacking and conversion for each tap.
+struct PlainInput {
+    Texture2D<float4> texture;
+    SamplerState sampler;           // kFragmentFilterSampler, through the input's slot
+    int2 origin;
+    int2 extent;
+    int2 texel;                     // the texel of the layer's pixel (0, 0)
+    uint reach;                     // FragmentReach
+
+    // The texture's size in texels, which may exceed the extent. It is read from the frame's texture rather than from
+    // `texture`, whose size reads as zero through a slot.
+    float2 size;
+};
+
+// Returns true if the step reads its input `which`, a constant, as it is stored, and writes the input to `out`. An
+// input that the step converts is not plain. No flag converts the third.
+bool plainInput(Inputs inputs, uint which, out PlainInput out) {
+    uint texture = inputs.filter.inputs[which];
+    // A step without the input names the table's first texture, and is not plain.
+    uint index = texture != 0 ? texture - 1 : 0;
+    uint width = 0;
+    uint height = 0;
+    if (which == 0) {
+        out.texture = frameTexture(slotLayer0, index);
+        out.sampler = frameSampler(slotLayer0Sampler, kFragmentFilterSampler);
+        frameTexture(slotLayer0, index).GetDimensions(width, height);
+    } else if (which == 1) {
+        out.texture = frameTexture(slotLayer1, index);
+        out.sampler = frameSampler(slotLayer1Sampler, kFragmentFilterSampler);
+        frameTexture(slotLayer1, index).GetDimensions(width, height);
+    } else {
+        out.texture = frameTexture(slotLayer2, index);
+        out.sampler = frameSampler(slotLayer2Sampler, kFragmentFilterSampler);
+        frameTexture(slotLayer2, index).GetDimensions(width, height);
+    }
+    out.origin = int2(0, 0);
+    out.extent = int2(0, 0);
+    out.texel = int2(0, 0);
+    out.reach = FragmentReach_Texture;
+    out.size = float2(float(width), float(height));
+    uint conversions = which == 0 ? FragmentFilterFlag_DecodeFirst | FragmentFilterFlag_EncodeFirst
+                                  : FragmentFilterFlag_DecodeSecond | FragmentFilterFlag_EncodeSecond;
+    bool converted = which != 2 && (inputs.flags & conversions) != 0;
+    if (texture == 0 || converted)
+        return false;
+    FragmentTexture e = frameEntries[index];
+    out.origin = e.origin;
+    out.extent = int2(e.extent);
+    out.texel = e.at;
+    out.reach = e.reach;
+    return e.under == 0 && e.color.x == 0 && e.color.y == 0;
+}
+
+// The input's pixel at a pixel of the target, transparent outside it.
+float4 plainAt(PlainInput input, int2 p) {
+    int2 q = p - input.origin;
+    if (q.x < 0 || q.y < 0 || q.x >= input.extent.x || q.y >= input.extent.y)
+        return (float4)0;
+    return input.texture.Load(int3(q + input.texel, 0));
+}
+
+// Returns true if the layer's reach (FragmentReach) holds the four texels that each point of the rectangle from `first`
+// to `last`, in the target's pixels, lies between, so that the sampler kFragmentFilterSampler reads each point as
+// plainAt's pixels interpolated.
+bool plainHolds(PlainInput input, float2 first, float2 last) {
+    float2 lo = floor(min(first, last) - float2(input.origin) - 0.5);
+    float2 hi = floor(max(first, last) - float2(input.origin) - 0.5) + 1;
+    float2 gutter = float2(kFragmentBoxGutter, kFragmentBoxGutter);
+    if (input.reach == FragmentReach_Box)
+        return all(lo >= -gutter) && all(hi < float2(input.extent) + gutter);
+    if (input.reach == FragmentReach_Texture)
+        return all(lo >= 0) && all(hi < input.size);
+    return true;
+}
+
+// The input read through the sampler kFragmentFilterSampler at a point of the target's pixels, which the layer's reach
+// must hold (plainHolds).
+float4 plainTap(PlainInput input, float2 at) {
+    return input.texture.SampleLevel(input.sampler, (at - float2(input.origin) + float2(input.texel)) / input.size, 0);
+}
+
+// The input filtered bilinearly at a point of the target's pixels, transparent outside the layer, as plainAt reads it:
+// through the sampler where the layer's reach holds the point, and texel by texel elsewhere.
+float4 plainSample(PlainInput input, float2 at) {
+    if (plainHolds(input, at, at))
+        return plainTap(input, at);
+    float2 u = at - float2(input.origin) - 0.5;
+    float2 lo = floor(u);
+    int2 q = int2(lo) + input.origin;
+    float2 t = u - lo;
+    float4 top = lerp(plainAt(input, q), plainAt(input, q + int2(1, 0)), t.x);
+    float4 bottom = lerp(plainAt(input, q + int2(0, 1)), plainAt(input, q + int2(1, 1)), t.x);
+    return lerp(top, bottom, t.y);
+}
+
+// The blur along an axis of a drop shadow's alpha (FragmentFilterFlag_Alpha, FragmentFilterOp_BlurShadow), at the pixel
+// moved back by the shift in values[6], which a fraction of a pixel places between pixels: each tap reads through the
+// sampler, which interpolates between the two pixels that it lies between. The result's alpha is in red.
+float shadowAlong(Inputs inputs, int2 p, int2 axis, bool alpha) {
+    FragmentFilter f = inputs.filter;
+    float sigma = f.values[0];
+    uint d = f.data;
+    int radius = sigma > 0 ? int(frameFilterData[d]) : 0;
+    uint weights = d + 1;
+    float2 centre = float2(p) + 0.5 - float2(axis) * f.values[6];
+    // The shadow's alpha is no color, and no flag converts it.
+    Inputs raw = inputs;
+    raw.flags = 0;
+    PlainInput plain;
+    bool direct = plainInput(raw, 0, plain);
+    float sum = 0;
+    // Where the layer's reach holds every tap, each tap is a read of the sampler alone.
+    float2 reach = float2(axis) * float(radius);
+    if (direct && plainHolds(plain, centre - reach, centre + reach)) {
+        for (int k = -radius; k <= radius; ++k) {
+            float4 c = plainTap(plain, centre + float2(axis) * float(k));
+            float weight = sigma > 0 ? frameFilterData[weights + uint(abs(k))] : 1;
+            sum += (alpha ? c.a : c.r) * weight;
+        }
+        return sum;
+    }
+    for (int k = -radius; k <= radius; ++k) {
+        float2 at = centre + float2(axis) * float(k);
+        float4 c;
+        if (direct) {
+            c = plainSample(plain, at);
+        } else {
+            // An input that is not plain reads the two nearest pixels along the axis and interpolates them.
+            float2 lo = floor(at - 0.5);
+            float t = dot(at - 0.5 - lo, float2(axis));
+            int2 q = int2(lo);
+            c = lerp(readInput(raw, 0, q), readInput(raw, 0, q + axis), t);
+        }
+        float weight = sigma > 0 ? frameFilterData[weights + uint(abs(k))] : 1;
+        sum += (alpha ? c.a : c.r) * weight;
+    }
+    return sum;
+}
+
 float4 blurAlong(Inputs inputs, int2 p, int2 axis) {
     FragmentFilter f = inputs.filter;
+    if ((inputs.flags & FragmentFilterFlag_Alpha) != 0)
+        return float4(shadowAlong(inputs, p, axis, true), 0, 0, 0);
     float sigma = f.values[0];
     if (!(sigma > 0))
         return readInput(inputs, 0, p);
     uint edge = uint(f.values[1]);
     int lo = axis.x != 0 ? int(f.values[2]) : int(f.values[3]);
     int hi = axis.x != 0 ? int(f.values[4]) : int(f.values[5]);
-    int radius = int(ceil(sigma * 4));
+    // The kernel (FragmentFilterOp_BlurX): its radius, the weight of each tap from the centre out, and the pairs.
+    uint d = f.data;
+    int radius = int(frameFilterData[d]);
+    uint weights = d + 1;
+    uint pairs = weights + uint(radius) + 1;
+    int c = axis.x != 0 ? p.x : p.y;
+    PlainInput plain;
+    bool direct = plainInput(inputs, 0, plain);
+    // Where every tap lies within the rectangle, each pair is one bilinear read between its two texels. Elsewhere each
+    // tap is a read of its own, which the edge mode places.
+    if (direct && c - radius >= lo && c + radius < hi) {
+        float2 centre = float2(p) + 0.5;
+        float2 step = float2(axis);
+        // Where the layer's reach holds every tap, each pair is a read of the sampler alone.
+        if (plainHolds(plain, centre - step * float(radius), centre + step * float(radius))) {
+            float4 sum = plainTap(plain, centre) * frameFilterData[weights];
+            for (int k = 0; k < (radius + 1) / 2; ++k) {
+                float weight = frameFilterData[pairs + 2 * uint(k)];
+                float offset = frameFilterData[pairs + 2 * uint(k) + 1];
+                sum += (plainTap(plain, centre - step * offset) + plainTap(plain, centre + step * offset)) * weight;
+            }
+            return sum;
+        }
+        float4 sum = plainSample(plain, centre) * frameFilterData[weights];
+        for (int k = 0; k < (radius + 1) / 2; ++k) {
+            float weight = frameFilterData[pairs + 2 * uint(k)];
+            float offset = frameFilterData[pairs + 2 * uint(k) + 1];
+            sum += (plainSample(plain, centre - step * offset) + plainSample(plain, centre + step * offset)) * weight;
+        }
+        return sum;
+    }
     float4 sum = (float4)0;
-    float total = 0;
     for (int k = -radius; k <= radius; ++k) {
-        float weight = exp(-float(k * k) / (2 * sigma * sigma));
-        total += weight;
-        int along = (axis.x != 0 ? p.x : p.y) + k;
         int at = 0;
-        if (!edgeIndex(along, lo, hi, edge, at))
+        if (!edgeIndex(c + k, lo, hi, edge, at))
             continue;
         int2 q = axis.x != 0 ? int2(at, p.y) : int2(p.x, at);
-        sum += readInput(inputs, 0, q) * weight;
+        sum += (direct ? plainAt(plain, q) : readInput(inputs, 0, q)) * frameFilterData[weights + uint(abs(k))];
     }
-    return sum / total;
+    return sum;
+}
+
+float4 reduceStep(Inputs inputs, int2 p) {
+    FragmentFilter f = inputs.filter;
+    bool2 halves = bool2(f.values[0] != 0, f.values[1] != 0);
+    uint edge = uint(f.values[2]);
+    int2 lo = int2(int(f.values[3]), int(f.values[4]));
+    int2 hi = int2(int(f.values[5]), int(f.values[6]));
+    static const float kWeights[4] = {1, 3, 3, 1};
+    int2 taps = int2(halves.x ? 4 : 1, halves.y ? 4 : 1);
+    int2 base = int2(halves.x ? p.x * 2 - 1 : p.x, halves.y ? p.y * 2 - 1 : p.y);
+    PlainInput plain;
+    bool direct = plainInput(inputs, 0, plain);
+    // Where every tap lies within the rectangle, the weights 1, 3, 3, 1 are two bilinear reads along each axis that
+    // halves, each three quarters of the way from an outer pixel's center to its inner neighbor's.
+    int2 end = base + taps;
+    if (direct && all(base >= lo) && all(end <= hi)) {
+        float2 a = float2(halves.x ? float(p.x * 2) + 0.25 : float(p.x) + 0.5,
+                          halves.y ? float(p.y * 2) + 0.25 : float(p.y) + 0.5);
+        float2 b = float2(halves.x ? a.x + 1.5 : a.x, halves.y ? a.y + 1.5 : a.y);
+        float4 near = plainSample(plain, a) + (halves.x ? plainSample(plain, float2(b.x, a.y)) : (float4)0);
+        float4 far = halves.y ? plainSample(plain, float2(a.x, b.y)) + (halves.x ? plainSample(plain, b) : (float4)0)
+                              : (float4)0;
+        return (near + far) / ((halves.x ? 2.0 : 1.0) * (halves.y ? 2.0 : 1.0));
+    }
+    float4 sum = (float4)0;
+    for (int j = 0; j < taps.y; ++j) {
+        int y = base.y + j;
+        if (!edgeIndex(base.y + j, lo.y, hi.y, edge, y))
+            continue;
+        float wy = halves.y ? kWeights[j] : 1;
+        for (int i = 0; i < taps.x; ++i) {
+            int x = base.x + i;
+            if (!edgeIndex(base.x + i, lo.x, hi.x, edge, x))
+                continue;
+            float wx = halves.x ? kWeights[i] : 1;
+            sum += (direct ? plainAt(plain, int2(x, y)) : readInput(inputs, 0, int2(x, y))) * (wx * wy);
+        }
+    }
+    return sum / ((halves.x ? 8.0 : 1.0) * (halves.y ? 8.0 : 1.0));
+}
+
+float4 expandStep(Inputs inputs, int2 p) {
+    FragmentFilter f = inputs.filter;
+    float4 rect = inputRect(inputs, 0);
+    int2 lo = int2(rect.xy);
+    int2 hi = lo + int2(rect.zw) - 1;
+    float2 at = (float2(p) + 0.5) / float2(f.values[0], f.values[1]) - 0.5;
+    int2 q = int2(floor(at));
+    float2 t = at - float2(q);
+    int2 q0 = clamp(q, lo, hi);
+    int2 q1 = clamp(q + 1, lo, hi);
+    // Where both neighbors lie within the input, one bilinear read interpolates them.
+    PlainInput plain;
+    if (plainInput(inputs, 0, plain) && all(q >= lo) && all(q + 1 <= hi))
+        return plainSample(plain, at + float2(0.5, 0.5));
+    float4 a = lerp(readInput(inputs, 0, q0), readInput(inputs, 0, int2(q1.x, q0.y)), t.x);
+    float4 b = lerp(readInput(inputs, 0, int2(q0.x, q1.y)), readInput(inputs, 0, q1), t.x);
+    return lerp(a, b, t.y);
 }
 
 float4 morphologyAlong(Inputs inputs, int2 p, int2 axis) {
@@ -1653,24 +2056,114 @@ float4 lighting(Inputs inputs, uint d, int2 p) {
     return premultiplied(float4(clamp(color * factor, 0.0, 1.0), 1));
 }
 
-[shader("fragment")]
-float4 filterStep(VertexOut vertexIn) : SV_Target {
-    FragmentFilter f = frameFilters[draw.filterIndex];
+// The step's inputs, for the draw's filter step.
+Inputs drawInputs() {
     Inputs inputs;
-    inputs.filter = f;
-    inputs.flags = f.flags;
-    float2 pixel = vertexIn.position.xy + draw.origin;
+    inputs.filter = frameFilters[draw.filterIndex];
+    inputs.flags = inputs.filter.flags;
+    return inputs;
+}
+
+// The step's result, converted as its flags say.
+float4 stepResult(Inputs inputs, float4 result) {
+    return (inputs.flags & FragmentFilterFlag_EncodeResult) != 0 ? toEncoded(result) : result;
+}
+
+// The steps of wide blurs, each an entry point of its own that holds only its operation's code, so that its pipeline
+// takes no more registers than the operation needs: a blur along an axis, a halving and an expansion.
+[shader("fragment")]
+float4 filterBlur(VertexOut vertexIn) : SV_Target {
+    Inputs inputs = drawInputs();
+    int2 p = int2(floor(vertexIn.position.xy + draw.origin));
+    int2 axis = inputs.filter.op == FragmentFilterOp_BlurX ? int2(1, 0) : int2(0, 1);
+    return stepResult(inputs, blurAlong(inputs, p, axis));
+}
+
+[shader("fragment")]
+float4 filterReduce(VertexOut vertexIn) : SV_Target {
+    Inputs inputs = drawInputs();
+    return stepResult(inputs, reduceStep(inputs, int2(floor(vertexIn.position.xy + draw.origin))));
+}
+
+[shader("fragment")]
+float4 filterExpand(VertexOut vertexIn) : SV_Target {
+    Inputs inputs = drawInputs();
+    return stepResult(inputs, expandStep(inputs, int2(floor(vertexIn.position.xy + draw.origin))));
+}
+
+// A drop shadow under the first input: the blurred alpha of the second, read at the offset, tinted, and composited
+// under the first.
+float4 dropShadowStep(Inputs inputs, int2 p) {
+    FragmentFilter f = inputs.filter;
+    float2 at = float2(p) + 0.5 - float2(f.values[0], f.values[1]);
+    // The shadow's alpha is no color, and no flag converts it.
+    Inputs raw = inputs;
+    raw.flags = 0;
+    PlainInput blurred;
+    float alpha = 0;
+    if (plainInput(raw, 1, blurred)) {
+        alpha = plainSample(blurred, at).r;
+    } else {
+        // An input that is not plain reads the four nearest pixels and interpolates them.
+        float2 c = at - 0.5;
+        int2 q = int2(floor(c));
+        float2 t = c - float2(q);
+        float a = lerp(readInput(raw, 1, q).r, readInput(raw, 1, q + int2(1, 0)).r, t.x);
+        float b = lerp(readInput(raw, 1, q + int2(0, 1)).r, readInput(raw, 1, q + int2(1, 1)).r, t.x);
+        alpha = lerp(a, b, t.y);
+    }
+    float shade = clamp(alpha, 0.0, 1.0) * f.values[5];
+    float4 shadow = float4(float3(f.values[2], f.values[3], f.values[4]) * shade, shade);
+    if ((inputs.flags & FragmentFilterFlag_LinearSpace) != 0)
+        shadow = toLinear(shadow);
+    float4 source = readInput(inputs, 0, p);
+    return source + shadow * (1 - source.a);
+}
+
+// A drop shadow's last step (FragmentFilterOp_BlurShadow).
+float4 blurShadowStep(Inputs inputs, int2 p) {
+    FragmentFilter f = inputs.filter;
+    float shade = clamp(shadowAlong(inputs, p, int2(0, 1), false), 0.0, 1.0) * f.values[11];
+    float4 shadow = float4(float3(f.values[8], f.values[9], f.values[10]) * shade, shade);
+    if ((inputs.flags & FragmentFilterFlag_LinearSpace) != 0)
+        shadow = toLinear(shadow);
+    float4 source = readInput(inputs, 1, p);
+    return source + shadow * (1 - source.a);
+}
+
+[shader("fragment")]
+float4 filterDropShadow(VertexOut vertexIn) : SV_Target {
+    Inputs inputs = drawInputs();
+    return stepResult(inputs, dropShadowStep(inputs, int2(floor(vertexIn.position.xy + draw.origin))));
+}
+
+// The step's input `Which` at a pixel of the target: read directly where the input is plain, and through the entry's
+// stacking and conversion otherwise.
+float4 readAt<let Which : uint>(Inputs inputs, int2 p) {
+    PlainInput plain;
+    if (plainInput(inputs, Which, plain))
+        return plainAt(plain, p);
+    return readInput(inputs, Which, p);
+}
+
+// The operation of a step that its entry point does not fix (filterOp).
+static const uint kAnyFilterOp = 0xffffffffu;
+
+// The step's result at a pixel of the target: of the operation `Op`, a constant that compiles the others out, or of the
+// step's own operation for kAnyFilterOp.
+float4 filterOp<let Op : uint>(Inputs inputs, float2 pixel) {
+    FragmentFilter f = inputs.filter;
     int2 p = int2(floor(pixel));
     uint d = f.data;
     float4 result;
-    switch (f.op) {
+    switch (Op == kAnyFilterOp ? f.op : Op) {
     case FragmentFilterOp_Offset: {
         float2 shift = float2(f.values[0], f.values[1]);
         int2 whole = int2(floor(shift));
         float2 part = shift - float2(whole);
         int2 s = p - whole;
-        float4 a = readInput(inputs, 0, s) * (1 - part.x) + readInput(inputs, 0, s - int2(1, 0)) * part.x;
-        float4 b = readInput(inputs, 0, s - int2(0, 1)) * (1 - part.x) + readInput(inputs, 0, s - int2(1, 1)) * part.x;
+        float4 a = readAt<0>(inputs, s) * (1 - part.x) + readAt<0>(inputs, s - int2(1, 0)) * part.x;
+        float4 b = readAt<0>(inputs, s - int2(0, 1)) * (1 - part.x) + readAt<0>(inputs, s - int2(1, 1)) * part.x;
         result = a * (1 - part.y) + b * part.y;
         break;
     }
@@ -1678,7 +2171,7 @@ float4 filterStep(VertexOut vertexIn) : SV_Target {
         result = float4(f.values[0], f.values[1], f.values[2], f.values[3]);
         break;
     case FragmentFilterOp_ColorMatrix: {
-        float4 s = straightOf(readInput(inputs, 0, p));
+        float4 s = straightOf(readAt<0>(inputs, p));
         float4 m;
         // Unrolled, so that it writes the vector's components at constant indices rather than through indexed memory.
         [ForceUnroll]
@@ -1691,7 +2184,7 @@ float4 filterStep(VertexOut vertexIn) : SV_Target {
         break;
     }
     case FragmentFilterOp_Transfer: {
-        float4 s = straightOf(readInput(inputs, 0, p));
+        float4 s = straightOf(readAt<0>(inputs, p));
         uint at = 0;
         // Unrolled, so that it writes the vector's components at constant indices rather than through indexed memory.
         [ForceUnroll]
@@ -1701,11 +2194,11 @@ float4 filterStep(VertexOut vertexIn) : SV_Target {
         break;
     }
     case FragmentFilterOp_Composite:
-        result = composite(readInput(inputs, 0, p), readInput(inputs, 1, p), uint(f.values[0]), uint(f.values[1]));
+        result = composite(readAt<0>(inputs, p), readAt<1>(inputs, p), uint(f.values[0]), uint(f.values[1]));
         break;
     case FragmentFilterOp_Arithmetic: {
-        float4 a = readInput(inputs, 0, p);
-        float4 b = readInput(inputs, 1, p);
+        float4 a = readAt<0>(inputs, p);
+        float4 b = readAt<1>(inputs, p);
         float4 k = float4(f.values[0], f.values[1], f.values[2], f.values[3]);
         float alpha = clamp(k.x * a.a * b.a + k.y * a.a + k.z * b.a + k.w, 0.0, 1.0);
         result = float4(clamp(k.x * a.rgb * b.rgb + k.y * a.rgb + k.z * b.rgb + k.w, 0.0, alpha), alpha);
@@ -1713,6 +2206,8 @@ float4 filterStep(VertexOut vertexIn) : SV_Target {
     }
     case FragmentFilterOp_BlurX: result = blurAlong(inputs, p, int2(1, 0)); break;
     case FragmentFilterOp_BlurY: result = blurAlong(inputs, p, int2(0, 1)); break;
+    case FragmentFilterOp_Reduce: result = reduceStep(inputs, p); break;
+    case FragmentFilterOp_Expand: result = expandStep(inputs, p); break;
     case FragmentFilterOp_MorphologyX: result = morphologyAlong(inputs, p, int2(1, 0)); break;
     case FragmentFilterOp_MorphologyY: result = morphologyAlong(inputs, p, int2(0, 1)); break;
     case FragmentFilterOp_Convolution: {
@@ -1736,13 +2231,13 @@ float4 filterStep(VertexOut vertexIn) : SV_Target {
                     || !edgeIndex(p.y - int(f.values[5]) + int(j), int(f.values[9]), int(f.values[11]), edge, sy))
                     continue;
                 float weight = frameFilterData[d + (rows - 1 - j) * columns + (columns - 1 - i)];
-                float4 v = readInput(inputs, 0, int2(sx, sy));
+                float4 v = readAt<0>(inputs, int2(sx, sy));
                 sum += (preserve ? straightOf(v) : v) * weight;
             }
         }
         float bias = f.values[3];
         if (preserve) {
-            result = premultiplied(float4(sum.rgb / divisor + bias, readInput(inputs, 0, p).a));
+            result = premultiplied(float4(sum.rgb / divisor + bias, readAt<0>(inputs, p).a));
         } else {
             float alpha = clamp(sum.a / divisor + bias, 0.0, 1.0);
             result = float4(clamp(sum.rgb / divisor + bias, 0.0, alpha), alpha);
@@ -1753,49 +2248,80 @@ float4 filterStep(VertexOut vertexIn) : SV_Target {
     case FragmentFilterOp_Tile: {
         int2 lo = int2(int(f.values[0]), int(f.values[1]));
         int2 size = int2(int(f.values[2]), int(f.values[3])) - lo;
-        if (size.x <= 0 || size.y <= 0) {
-            result = (float4)0;
-            break;
-        }
-        int2 q = lo + (((p - lo) % size) + size) % size;
-        result = readInput(inputs, 0, q);
+        // Slang emits invalid SPIR-V for a break out of an `if` inside a case, so the case has no other exit.
+        result = (float4)0;
+        if (size.x > 0 && size.y > 0)
+            result = readAt<0>(inputs, lo + wrapped(p - lo, size));
         break;
     }
-    case FragmentFilterOp_Alpha: result = float4(0, 0, 0, readInput(inputs, 0, p).a); break;
-    case FragmentFilterOp_InverseAlpha: result = float4(0, 0, 0, 1 - readInput(inputs, 0, p).a); break;
+    case FragmentFilterOp_Alpha: result = float4(0, 0, 0, readAt<0>(inputs, p).a); break;
+    case FragmentFilterOp_AlphaRed: result = readAt<0>(inputs, p).aaaa; break;
+    case FragmentFilterOp_DropShadow: result = dropShadowStep(inputs, p); break;
+    case FragmentFilterOp_InverseAlpha: result = float4(0, 0, 0, 1 - readAt<0>(inputs, p).a); break;
     case FragmentFilterOp_Colorize: {
-        float alpha = clamp(readInput(inputs, 0, p).a, 0.0, 1.0) * f.values[3];
+        float alpha = clamp(readAt<0>(inputs, p).a, 0.0, 1.0) * f.values[3];
         result = float4(float3(f.values[0], f.values[1], f.values[2]) * alpha, alpha);
         break;
     }
     case FragmentFilterOp_Over: {
-        float4 a = readInput(inputs, 0, p);
-        result = a + readInput(inputs, 1, p) * (1 - a.a);
+        float4 a = readAt<0>(inputs, p);
+        result = a + readAt<1>(inputs, p) * (1 - a.a);
         break;
     }
     case FragmentFilterOp_Atop: {
-        float4 a = readInput(inputs, 0, p);
-        float4 b = readInput(inputs, 1, p);
+        float4 a = readAt<0>(inputs, p);
+        float4 b = readAt<1>(inputs, p);
         result = float4(a.rgb * b.a + b.rgb * (1 - a.a), b.a);
         break;
     }
     case FragmentFilterOp_Mask:
-        result = readInput(inputs, 0, p) * clamp(readInput(inputs, 1, p).a, 0.0, 1.0);
+        result = readAt<0>(inputs, p) * clamp(readAt<1>(inputs, p).a, 0.0, 1.0);
         break;
     case FragmentFilterOp_Displacement: {
-        float4 m = straightOf(readInput(inputs, 1, p));
+        float4 m = straightOf(readAt<1>(inputs, p));
         float x = float(p.x) + f.values[0] * (m[uint(f.values[2])] - 0.5);
         float y = float(p.y) + f.values[1] * (m[uint(f.values[3])] - 0.5);
-        result = readInput(inputs, 0, int2(floor(float2(x, y) + 0.5)));
+        result = readAt<0>(inputs, int2(floor(float2(x, y) + 0.5)));
         break;
     }
     case FragmentFilterOp_Lighting: result = lighting(inputs, d, p); break;
+    case FragmentFilterOp_Convert: result = readAt<0>(inputs, p); break;
+    case FragmentFilterOp_BlurShadow: result = blurShadowStep(inputs, p); break;
     case FragmentFilterOp_Mix: {
-        float t = (clamp(readInput(inputs, 2, p).a, 0.0, 1.0) - f.values[0]) / (f.values[1] - f.values[0]);
-        result = lerp(readInput(inputs, 0, p), readInput(inputs, 1, p), clamp(t, 0.0, 1.0));
+        float t = (clamp(readAt<2>(inputs, p).a, 0.0, 1.0) - f.values[0]) / (f.values[1] - f.values[0]);
+        result = lerp(readAt<0>(inputs, p), readAt<1>(inputs, p), clamp(t, 0.0, 1.0));
         break;
     }
     default: result = (float4)0; break;
     }
-    return (f.flags & FragmentFilterFlag_LinearResult) != 0 ? toEncoded(result) : result;
+    return stepResult(inputs, result);
 }
+
+// Every filter step, and an entry point for each operation that a step of its own draws (filterOp).
+[shader("fragment")]
+float4 filterStep(VertexOut vertexIn) : SV_Target {
+    return filterOp<kAnyFilterOp>(drawInputs(), vertexIn.position.xy + draw.origin);
+}
+
+#define PR_FRAGMENT_FILTER_ENTRY(name, op)                                     \
+    [shader("fragment")] float4 name(VertexOut vertexIn) : SV_Target {        \
+        return filterOp<op>(drawInputs(), vertexIn.position.xy + draw.origin); \
+    }
+
+PR_FRAGMENT_FILTER_ENTRY(filterOffset, FragmentFilterOp_Offset)
+PR_FRAGMENT_FILTER_ENTRY(filterFlood, FragmentFilterOp_Flood)
+PR_FRAGMENT_FILTER_ENTRY(filterColorMatrix, FragmentFilterOp_ColorMatrix)
+PR_FRAGMENT_FILTER_ENTRY(filterTransfer, FragmentFilterOp_Transfer)
+PR_FRAGMENT_FILTER_ENTRY(filterComposite, FragmentFilterOp_Composite)
+PR_FRAGMENT_FILTER_ENTRY(filterArithmetic, FragmentFilterOp_Arithmetic)
+PR_FRAGMENT_FILTER_ENTRY(filterTile, FragmentFilterOp_Tile)
+PR_FRAGMENT_FILTER_ENTRY(filterAlpha, FragmentFilterOp_Alpha)
+PR_FRAGMENT_FILTER_ENTRY(filterAlphaRed, FragmentFilterOp_AlphaRed)
+PR_FRAGMENT_FILTER_ENTRY(filterInverseAlpha, FragmentFilterOp_InverseAlpha)
+PR_FRAGMENT_FILTER_ENTRY(filterColorize, FragmentFilterOp_Colorize)
+PR_FRAGMENT_FILTER_ENTRY(filterOver, FragmentFilterOp_Over)
+PR_FRAGMENT_FILTER_ENTRY(filterAtop, FragmentFilterOp_Atop)
+PR_FRAGMENT_FILTER_ENTRY(filterMask, FragmentFilterOp_Mask)
+PR_FRAGMENT_FILTER_ENTRY(filterMix, FragmentFilterOp_Mix)
+PR_FRAGMENT_FILTER_ENTRY(filterConvert, FragmentFilterOp_Convert)
+PR_FRAGMENT_FILTER_ENTRY(filterBlurShadow, FragmentFilterOp_BlurShadow)

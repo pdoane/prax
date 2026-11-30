@@ -113,6 +113,14 @@ PrRect prPathTightBounds(const PrPath* path);
 // closed.
 bool prPathContains(const PrPath* path, PrVec2 point, PrPathFillRule rule);
 
+// Writes to `out` the rectangle with round or square corners that the path outlines, and returns true, if the path is
+// one contour of lines along the axes and quarters of ellipses whose axes are the axes. Each quarter is a cubic with
+// the control points that prPathAddCornerRect and prPathAddEllipse give a round corner, to within the rounding that a
+// translation or a scale leaves. The contour may start anywhere and run either way. Returns false for any other path.
+// The outline encloses the same points under either fill rule. Cost: linear in the number of verbs, and constant for a
+// path of more verbs than such an outline has.
+bool prPathToCornerRect(const PrPath* path, PrCornerRect* out);
+
 // The placement of the lines that flatten a curve.
 enum {
     PrPathFlattening_Inside,        // inside the curve, through points on it

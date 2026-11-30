@@ -84,7 +84,7 @@ bool layerFramed(const LayoutSceneLayer& layer, const LayoutResolvedEffects* PR_
     if (fx == nullptr)
         return false;
     bool spaced = fx->clipsRect || fx->clipPath != nullptr || fx->coverage != nullptr || fx->mask != nullptr ||
-        fx->backdrop != nullptr;
+        fx->backdrop != nullptr || fx->filterSpaced;
     return layer.parent != kPaintScrollNone || spaced;
 }
 
@@ -525,12 +525,8 @@ struct Player {
         // A projected layer's opacity applies where its plane lands, outside its effects. Effects outside a frame
         // filter all that the containers around them show.
         LayoutEffectsPushed pushed{};
-        if (fx != nullptr) {
-            LayoutResolvedEffects played = *fx;
-            if (!framed)
-                played.filterRegion = PrRect{};
-            pushed = layoutEffectsPush(played, projected ? 1 : opacity, l.isolates, list);
-        }
+        if (fx != nullptr)
+            pushed = layoutEffectsPush(*fx, projected ? 1 : opacity, l.isolates, list);
         bool scoped = framed || grouped;
         uint32_t outerScope = scoped ? beginScope() : scope;
         uint32_t played = 0;

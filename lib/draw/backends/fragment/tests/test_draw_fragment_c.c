@@ -1,12 +1,15 @@
 #include "pr/draw_fragment.h"
+#include "pr/draw_fragment_reference.h"
 
 int prTestDrawFragmentCApi(void);
 
-// Tests that the public header compiles as C, with the options a caller fills in.
+// Tests that the public headers compile as C, with the options a caller fills in and the reference paths that a test
+// names.
 int prTestDrawFragmentCApi(void) {
     PrDrawFragmentOptions options = prDrawFragmentOptionsDefault();
     options.paths = PrDrawFragmentPaths_Strips;
-    options.embeds = PrDrawFragmentEmbeds_Walk;
+    PrDrawFragmentReferenceFlags flags = PrDrawFragmentReferenceFlag_WalkEmbeds | PrDrawFragmentReferenceFlag_OwnLayers;
     PrStatus (*create)(PrGpuDevice*, const PrDrawFragmentOptions*, PrDrawRenderer**) = prDrawFragmentCreate;
-    return create == NULL || options.atlasSize < kPrDrawFragmentAtlasMinSize;
+    void (*reference)(PrDrawRenderer*, PrDrawFragmentReferenceFlags) = prDrawFragmentSetReference;
+    return create == NULL || reference == NULL || flags == 0 || options.atlasSize < kPrDrawFragmentAtlasMinSize;
 }

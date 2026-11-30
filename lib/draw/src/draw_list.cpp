@@ -51,6 +51,7 @@ void clearRecording(DrawRecording& r) {
     r.sources.clear();
     r.held.clear();
     r.awaited.clear();
+    r.unsettled = false;
 }
 
 void resetRecording(DrawRecording& r) {
@@ -84,6 +85,7 @@ void holdList(DrawRecording& r, const PrDrawList* list) {
     PR_ASSERT(list->frozen);
     drawListRetain(list);
     r.lists.push(list);
+    r.unsettled = r.unsettled || !list->settled;
     // What the other list awaits, this one awaits too. The other list is frozen, so its asks are final.
     const RawArray<PrDrawAwaited>& awaited = list->recording.awaited;
     for (uint32_t i = 0; i < awaited.count; ++i) {
@@ -95,13 +97,16 @@ void holdList(DrawRecording& r, const PrDrawList* list) {
 void holdFilter(DrawRecording& r, const PrDrawFilter* filter) {
     prDrawFilterRetain(filter);
     r.filters.push(filter);
+    r.unsettled = r.unsettled || !prDrawFilterIsSettled(filter);
 }
 
-// Takes a reference to the list of a List source. A Texture source needs no reference, because the host owns the
-// texture and keeps it.
+// Takes a reference to the list of a List source, and notes whether the source is settled. A Texture source needs no
+// reference, because the host owns the texture and keeps it.
 void holdSource(DrawRecording& r, const PrDrawSource& source) {
     if (source.kind == PrDrawSourceKind_List && source.list != nullptr)
         holdList(r, source.list);
+    else if (source.kind == PrDrawSourceKind_Texture)
+        r.unsettled = r.unsettled || !source.settled;
 }
 
 // Copies the brush's stops into side storage and takes a reference to its image or list.
@@ -356,7 +361,7 @@ PrRect commandsBounds(const PrDrawCommand* commands, uint32_t count) {
                     rect.left + s->offset.x, rect.top + s->offset.y, rect.right + s->offset.x,
                     rect.bottom + s->offset.y,
                 };
-                float reach = prF32Max(s->spread, 0) + 4 * prF32Max(s->sigma, 0);
+                float reach = prF32Max(s->spread, 0) + prDrawBlurReach(s->sigma);
                 if (s->nonScaling) {
                     local = rect;
                     device = reach + prF32Abs(s->offset.x) + prF32Abs(s->offset.y);
@@ -410,7 +415,8 @@ PrRect commandsBounds(const PrDrawCommand* commands, uint32_t count) {
                 painting = false;
                 break;
             case PrDrawCommandKind_PushClipTargetRect:
-                clips.push(prRectIntersect(clip, c.rect));
+                // The rect is in the target's pixels, which the commands' space need not be, so it cuts nothing here.
+                clips.push(clip);
                 painting = false;
                 break;
             case PrDrawCommandKind_PushClipPath:
@@ -432,10 +438,16 @@ PrRect commandsBounds(const PrDrawCommand* commands, uint32_t count) {
                 if (!prRectIsEmpty(g->bounds))
                     groupClip = prRectIntersect(clip, mapBounds(t, g->bounds));
                 clips.push(groupClip);
-                // These effects can cover the group's whole bounds, whatever its contents.
+                // These effects can draw where the contents do not: over the area of the group's result, or over the
+                // clip if nothing bounds the result.
                 if (g->filter != nullptr || g->backdrop != nullptr || g->layer != nullptr ||
-                        prDrawCompositeIsUnbounded(g->composite))
-                    bounds = prRectUnion(bounds, groupClip);
+                        prDrawCompositeIsUnbounded(g->composite)) {
+                    PrRect area{};
+                    if (prDrawGroupResultArea(g, &area))
+                        bounds = prRectUnion(bounds, prRectIntersect(clip, mapBounds(t, outset(area, 1))));
+                    else
+                        bounds = prRectUnion(bounds, clip);
+                }
                 painting = false;
                 break;
             }
@@ -718,9 +730,11 @@ void recordGroup(DrawList* list, const PrDrawGroup* group) {
         PR_ASSERT(!prRectIsEmpty(copy->bounds));
         copy->projection = r.side.copy(copy->projection, 1);
     }
+    // The host's texture keeps what the group drew into it, and changes from frame to frame.
     if (copy->layer != nullptr) {
         PR_ASSERT(!prRectIsEmpty(copy->bounds) && copy->layer->drawn != nullptr);
         copy->layer = r.side.copy(copy->layer, 1);
+        r.unsettled = true;
     }
     if (copy->filter != nullptr)
         holdFilter(r, copy->filter);
@@ -737,11 +751,11 @@ void recordGroup(DrawList* list, const PrDrawGroup* group) {
     list->groups.push(r.commands.count - 1);
 }
 
-// Closes the innermost open group. A group without bounds whose contents alone decide what it covers takes their
-// bounds, so that a renderer sizes its layer to them and skips the group where it does not show. A filter or a backdrop
-// may draw outside the contents, and so may an operator that changes what lies outside them. A group that draws
-// nothing, because it is transparent or its contents cover nothing, is removed with its contents. A group in a knockout
-// group, a group that draws into the host's texture, and contents that write pixels are kept.
+// Closes the innermost open group. A group without bounds takes the bounds of its contents (prDrawListPushGroup),
+// unless they are unbounded or the contents write pixels, whose bounds are not in the group's space. A group that draws
+// nothing, because it is transparent, or because its contents cover nothing and none of its effects draws without them,
+// is removed with its contents. A group in a knockout group, a group that draws into the host's texture, and contents
+// that write pixels are kept.
 void popGroup(DrawList* list) {
     if (list->open.count == 0 || list->open.last() != PrDrawCommandKind_PushGroup) {
         pop(list, PrDrawCommandKind_PushGroup, PrDrawCommandKind_PopGroup);
@@ -763,13 +777,17 @@ void popGroup(DrawList* list) {
         commands.resize(push);
         return;
     }
-    if (!prRectIsEmpty(group->bounds) || group->filter != nullptr || group->backdrop != nullptr || !bounded)
+    if (!prRectIsEmpty(group->bounds))
         return;
     PrRect covered = commandsBounds(contents, count);
     if (prRectIsEmpty(covered)) {
-        if (removable)
+        // A backdrop, and a filter that draws where its input is transparent, draw without contents.
+        bool drawsAlone = group->backdrop != nullptr ||
+            (group->filter != nullptr && !prDrawFilterKeepsTransparency(group->filter));
+        if (removable && !drawsAlone)
             commands.resize(push);
-    } else if (!unbounded(covered)) {
+    } else if (!unbounded(covered) && prF32IsFinite(covered.left) && prF32IsFinite(covered.top) &&
+            prF32IsFinite(covered.right) && prF32IsFinite(covered.bottom) && !commandsWritePixels(contents, count)) {
         group->bounds = covered;
     }
 }
@@ -831,6 +849,9 @@ void drawListFreeze(DrawList* list) {
         list->readsDestination = reads.always;
         list->clearsInClips = reads.clearsInClips;
         list->clears = reads.clears;
+        // A list that awaits an ask draws an approximation or leaves an image out, and its holder records a new list
+        // when the texture arrives.
+        list->settled = !list->recording.unsettled && list->recording.awaited.count == 0;
         list->frozen = true;
     }
 }
@@ -1076,8 +1097,11 @@ void prDrawListNineSlice(PrDrawList* list, PrDrawSource source, const PrDrawNine
 }
 
 void prDrawListWritePixels(PrDrawList* list, PrDrawSource source, PrIVec2 origin) {
+    if (!prDrawSourceIsValid(source))
+        return;
     PR_ASSERT(source.kind == PrDrawSourceKind_Texture);
     PrDrawCommand* c = add(list, PrDrawCommandKind_WritePixels, PrDrawEdges_Antialiased);
+    holdSource(list->recording, source);
     c->writePixels.source = source;
     c->writePixels.origin = origin;
 }
@@ -1170,6 +1194,19 @@ void prDrawListPushClipCornerRect(PrDrawList* list, PrCornerRect shape, PrDrawEd
 }
 
 void prDrawListPushClipPath(PrDrawList* list, const PrPath* path, PrPathFillRule rule, PrDrawEdges edges) {
+    // A path's edges do not snap, so the shape that replaces it does not snap either.
+    PrCornerRect shape{};
+    if (prPathToCornerRect(path, &shape)) {
+        PrDrawEdges unsnapped = edges == PrDrawEdges_Snapped ? PrDrawEdges_Antialiased : edges;
+        bool square = true;
+        for (const PrCorner& corner : shape.corners)
+            square = square && prCornerIsSquare(corner);
+        if (square)
+            prDrawListPushClipRect(list, shape.rect, unsnapped);
+        else
+            prDrawListPushClipCornerRect(list, shape, unsnapped);
+        return;
+    }
     PrDrawCommand* c = push(list, PrDrawCommandKind_PushClipPath, PrDrawCommandKind_PushClipRect, edges);
     c->rule = rule;
     c->path = holdPath(list->recording, path);
@@ -1246,10 +1283,129 @@ bool prDrawListReadsDestination(const PrDrawList* list, const PrDrawTransform* t
         commandsClearInPart(list->recording.commands.data, list->recording.commands.count, *transform, true);
 }
 
+PrDrawGroupDrawing prDrawGroupDrawing(const PrDrawCommand* push, uint32_t count, PrDrawGroupSurface surface) {
+    PR_ASSERT(count != 0 && push->kind == PrDrawCommandKind_PushGroup);
+    const PrDrawGroup& g = *push->group;
+    if (!prDrawGroupHasEffect(&g))
+        return PrDrawGroupDrawing_Direct;
+    if (surface.knockout)
+        return PrDrawGroupDrawing_Layer;
+    PrDrawGroup plain = g;
+    plain.isolated = false;
+    plain.opacity = 1;
+    if (prDrawGroupHasEffect(&plain))
+        return PrDrawGroupDrawing_Layer;
+    // An opaque group is only isolated, and draws Direct unless its contents read. A translucent one draws Faded or
+    // into a layer. The scan stops once the answer is known.
+    bool opaque = g.opacity >= 1;
+    bool reads = false;
+    uint32_t paints = 0;            // painting commands, which Faded allows one of
+    bool fadable = true;
+    uint32_t depth = 1;
+    for (uint32_t i = 1; i < count && depth != 0 && (opaque ? !reads : fadable); ++i) {
+        const PrDrawCommand& c = push[i];
+        switch (c.kind) {
+            case PrDrawCommandKind_PushGroup: {
+                const PrDrawGroup& inner = *c.group;
+                ++depth;
+                fadable = false;
+                reads = reads || inner.composite != PrDrawComposite_SourceOver ||
+                    inner.blendMode != PrDrawBlendMode_Normal || inner.knockout || inner.backdrop != nullptr ||
+                    prDrawFilterReadsBackdrop(inner.filter) || inner.space != PrColorSpace_Srgb;
+                break;
+            }
+            case PrDrawCommandKind_PopGroup:
+                --depth;
+                break;
+            case PrDrawCommandKind_Embed: {
+                DestinationReads inner = listDestinationReads(c.embed.list);
+                fadable = false;
+                reads = reads || inner.always || inner.clears || prDrawListReadsBackdrop(c.embed.list) ||
+                    prDrawListWritesPixels(c.embed.list);
+                break;
+            }
+            case PrDrawCommandKind_PushTransformAffine2:
+            case PrDrawCommandKind_PopTransform:
+            case PrDrawCommandKind_PushClipRect:
+            case PrDrawCommandKind_PushClipTargetRect:
+            case PrDrawCommandKind_PushClipCornerRect:
+            case PrDrawCommandKind_PushClipPath:
+            case PrDrawCommandKind_PopClip:
+            case PrDrawCommandKind_PushMark:
+            case PrDrawCommandKind_PopMark:
+                break;
+            default: {
+                bool plainly = c.composite == PrDrawComposite_SourceOver && c.blendMode == PrDrawBlendMode_Normal;
+                bool shape = c.kind == PrDrawCommandKind_Rect || c.kind == PrDrawCommandKind_CornerRect ||
+                    c.kind == PrDrawCommandKind_Ellipse;
+                bool translucent = c.kind == PrDrawCommandKind_Clear && prFloat16ToFloat(c.color.a) < 1;
+                reads = reads || !plainly || translucent || c.kind == PrDrawCommandKind_WritePixels;
+                fadable = fadable && ++paints == 1 && plainly && shape && c.stroke == nullptr;
+                break;
+            }
+        }
+    }
+    if (opaque)
+        return reads || surface.clippedInPart ? PrDrawGroupDrawing_Layer : PrDrawGroupDrawing_Direct;
+    return fadable && paints == 1 ? PrDrawGroupDrawing_Faded : PrDrawGroupDrawing_Layer;
+}
+
+bool prDrawClipRectCoversInPart(PrRect rect, PrIRect box) {
+    PrIRect touched = prIRectIntersect(box, prIRectRoundOut(rect));
+    if (prIRectIsEmpty(touched))
+        return false;
+    PrIRect whole = prIRectRoundIn(rect);
+    return touched.left < whole.left || touched.top < whole.top || touched.right > whole.right ||
+        touched.bottom > whole.bottom;
+}
+
+bool prDrawGroupResultArea(const PrDrawGroup* group, PrRect* area) {
+    const PrDrawGroup& g = *group;
+    *area = PrRect{0, 0, 0, 0};
+    if (prDrawCompositeIsUnbounded(g.composite))
+        return false;
+    bool known = !prRectIsEmpty(g.bounds);
+    PrRect result = g.bounds;
+    if (g.filter != nullptr) {
+        PrRect region = prDrawFilterRegion(g.filter);
+        if (known && prDrawFilterKeepsTransparency(g.filter)) {
+            // The outset is how far the result reads from its inputs, so the result spreads from the contents the other
+            // way: a shadow moved right reads to the left.
+            PrRect reach = prDrawFilterOutset(g.filter);
+            result = PrRect{
+                result.left - reach.right, result.top - reach.bottom, result.right - reach.left,
+                result.bottom - reach.top,
+            };
+            if (!prRectIsEmpty(region))
+                result = prRectIntersect(result, region);
+        } else {
+            known = !prRectIsEmpty(region);
+            result = region;
+        }
+    }
+    if (g.backdrop != nullptr) {
+        // The layer holds what lies beneath as far past the backdrop's region as its filter reads.
+        PrRect region = prDrawFilterRegion(g.backdrop);
+        PrRect reach = prDrawFilterOutset(g.backdrop);
+        known = known && !prRectIsEmpty(region);
+        result = prRectUnion(result, PrRect{
+            region.left + reach.left, region.top + reach.top, region.right + reach.right, region.bottom + reach.bottom,
+        });
+    }
+    if (!known)
+        return false;
+    *area = result;
+    return true;
+}
+
 bool prDrawListWritesPixels(const PrDrawList* list) {
     if (list->frozen)
         return list->writesPixels;
     return commandsWritePixels(list->recording.commands.data, list->recording.commands.count);
+}
+
+bool prDrawListIsSettled(const PrDrawList* list) {
+    return list->frozen && list->settled;
 }
 
 uint64_t prDrawListId(const PrDrawList* list) {

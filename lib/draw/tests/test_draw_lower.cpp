@@ -57,6 +57,10 @@ bool near(float a, float b, float within = 1e-3f) {
     return prF32Abs(a - b) <= within;
 }
 
+bool nearRect(PrRect a, PrRect b) {
+    return near(a.left, b.left) && near(a.top, b.top) && near(a.right, b.right) && near(a.bottom, b.bottom);
+}
+
 // Collects a border's pieces: the area that each shape covers before any cut, and its side and color.
 struct Pieces {
     Array<double> areas;
@@ -526,6 +530,35 @@ TEST_CASE("decorations lower to their bands, dots and dashes") {
     prPathPolylineReset(&outline);
 }
 
+TEST_CASE("a solid or double decoration is the rectangles that its outline fills, and no other style is") {
+    PrDrawDecoration d{};
+    d.origin = PrVec2{10, 50};
+    d.length = 100;
+    d.thickness = 4;
+    PrRect rects[kPrDrawDecorationMaxRects];
+    // A solid decoration is its thickness about the center line through the origin.
+    REQUIRE(prDrawDecorationRects(&d, rects) == 1);
+    CHECK(nearRect(rects[0], PrRect{10, 48, 110, 52}));
+    // A double decoration's lines are a thickness above and below the center line.
+    d.style = PrDrawDecorationStyle_Double;
+    REQUIRE(prDrawDecorationRects(&d, rects) == 2);
+    CHECK(nearRect(rects[0], PrRect{10, 44, 110, 48}));
+    CHECK(nearRect(rects[1], PrRect{10, 52, 110, 56}));
+    const PrDrawDecorationStyle others[] = {
+        PrDrawDecorationStyle_Dotted, PrDrawDecorationStyle_Dashed, PrDrawDecorationStyle_Wavy,
+    };
+    for (PrDrawDecorationStyle style : others) {
+        d.style = style;
+        CHECK(prDrawDecorationRects(&d, rects) == 0);
+    }
+    d.style = PrDrawDecorationStyle_Solid;
+    d.thickness = 0;
+    CHECK(prDrawDecorationRects(&d, rects) == 0);
+    d.thickness = 4;
+    d.length = kPrF32Infinity;
+    CHECK(prDrawDecorationRects(&d, rects) == 0);
+}
+
 TEST_CASE("a wavy decoration is its thickness along the sine, in points that follow the tolerance") {
     PrDrawDecoration d{};
     d.origin = PrVec2{10, 50};
@@ -609,6 +642,132 @@ TEST_CASE("a nine-slice maps corners whole and tiles its edges by their modes") 
     CHECK(prDrawNineSliceRects(&n, PrVec2{30, 30}, PrRect{0, 0, 60, 60}, nullptr, 0) == count);
 }
 
+TEST_CASE("a side whose inner edge lies on the split of its ring colors the pixels across the split") {
+    // A right side as wide as its box is the whole ring, and the split lies on its left edge. The pixels left of the
+    // edge, which antialias it, lie in the left quarters.
+    PrDrawBorder border{};
+    border.shape.rect = PrRect{0, 0, 1, 12};
+    border.sides[PrRectSide_Right] = PrDrawBorderSide{.width = 1, .style = PrDrawBorderStyle_Solid, .color = PrColor{0, 0, 1, 1}};
+    PrDrawBorderSides sides[kPrDrawBorderMaxBands]{};
+    REQUIRE(prDrawBorderSides(&border, sides) == 1);
+    CHECK(near(sides[0].split.x, 0));
+    for (uint32_t corner = 0; corner < PrRectCorner_Count; ++corner) {
+        CAPTURE(corner);
+        CHECK(sides[0].colors[corner][0].a == 1);
+        CHECK(sides[0].colors[corner][1].b == 1);
+    }
+    // In a wider box, the ring does not reach the left quarters.
+    border.shape.rect = PrRect{0, 0, 10, 12};
+    REQUIRE(prDrawBorderSides(&border, sides) == 1);
+    CHECK(sides[0].colors[PrRectCorner_TopLeft][0].a == 0);
+}
+
+TEST_CASE("sides that paint the same bands color each band, and sides whose bands differ are lowered") {
+    // A groove in one color sinks its outer band on the top and left sides and raises it on the others, and the reverse
+    // for its inner band. Each side's color is after the corner that starts it, clockwise.
+    const PrColor gray{0.6f, 0.6f, 0.6f, 1};
+    PrDrawBorder border{};
+    border.shape.rect = PrRect{0, 0, 40, 30};
+    for (PrDrawBorderSide& side : border.sides)
+        side = PrDrawBorderSide{.width = 4, .style = PrDrawBorderStyle_Groove, .color = gray};
+    PrDrawBorderSides bands[kPrDrawBorderMaxBands]{};
+    REQUIRE(prDrawBorderSides(&border, bands) == 2);
+    CHECK(bands[0].from == 0);
+    CHECK(bands[0].to == 0.5f);
+    CHECK(bands[1].from == 0.5f);
+    CHECK(bands[1].to == 1);
+    const PrColor dark = prDrawBorderTone(gray, PrDrawBorderTone_Dark);
+    const PrColor light = prDrawBorderTone(gray, PrDrawBorderTone_Light);
+    CHECK(near(bands[0].colors[PrRectCorner_TopLeft][1].r, dark.r));
+    CHECK(near(bands[0].colors[PrRectCorner_BottomRight][1].r, light.r));
+    CHECK(near(bands[1].colors[PrRectCorner_TopLeft][1].r, light.r));
+    CHECK(near(bands[1].colors[PrRectCorner_BottomRight][1].r, dark.r));
+    // Both bands divide the sides along the same lines.
+    for (uint32_t corner = 0; corner < PrRectCorner_Count; ++corner) {
+        for (uint32_t k = 0; k < 3; ++k)
+            CHECK(bands[0].lines[corner][k] == bands[1].lines[corner][k]);
+    }
+    // A double border whose sides differ in color is two bands, each in the sides' colors.
+    for (uint32_t side = 0; side < 4; ++side)
+        border.sides[side] = PrDrawBorderSide{
+            .width = 6,
+            .style = PrDrawBorderStyle_Double,
+            .color = PrColor{float(side) / 4, 0, 1, 1},
+        };
+    REQUIRE(prDrawBorderSides(&border, bands) == 2);
+    CHECK(near(bands[0].to, 1.0f / 3));
+    CHECK(near(bands[1].from, 2.0f / 3));
+    CHECK(near(bands[1].colors[PrRectCorner_BottomRight][1].r, 0.5f));
+    // A double side beside solid ones paints other bands, which the lowering draws.
+    border.sides[PrRectSide_Left].style = PrDrawBorderStyle_Solid;
+    CHECK(prDrawBorderSides(&border, bands) == 0);
+}
+
+TEST_CASE("a side's dashes are cut to its band's quadrilaterals, and cover what dashes that cut the band would") {
+    // The pieces of a border's dashes: their area, with each cut applied, and how many come with a cut and without.
+    struct Dashes {
+        double area = 0;
+        uint32_t cut = 0;
+        uint32_t uncut = 0;
+        PrPathPolyline combined{};
+    };
+    auto dashesOf = [](const PrDrawBorder& border) {
+        Dashes d;
+        prDrawBorderLower(&border, 0.01f, [](void* context, const PrDrawBorderPiece* piece, const PrPathPolyline* shape,
+            const PrPathPolyline* cut) {
+                Dashes& d = *static_cast<Dashes*>(context);
+                if (cut == nullptr) {
+                    ++d.uncut;
+                    d.area += areaOf(*shape, piece->rule);
+                    return;
+                }
+                ++d.cut;
+                prPathPolylineClear(&d.combined);
+                prPathPolylineCombine(shape, piece->rule, cut, PrPathFillRule_NonZero, PrPathPolylineOp_Intersect,
+                    &d.combined);
+                d.area += areaOf(d.combined, PrPathFillRule_NonZero);
+            }, &d);
+        prPathPolylineReset(&d.combined);
+        return d;
+    };
+    // A dashed bottom side of a box with square corners alone: its dashes cover three quarters of its length, half a
+    // dash at each end, in one piece without a cut.
+    PrDrawBorder border{.shape = {.rect = PrRect{10, 10, 120, 70}}};
+    border.sides[PrRectSide_Bottom] =
+        PrDrawBorderSide{.width = 4, .style = PrDrawBorderStyle_Dashed, .color = PrColor{0, 0, 1, 1}};
+    Dashes square = dashesOf(border);
+    CHECK(square.cut == 0);
+    CHECK(square.uncut == 1);
+    CHECK(square.area == doctest::Approx(0.75 * 110 * 4).epsilon(0.001));
+    // With round corners too, and each dash covers what it covers as a cut of the band's polygon.
+    border.shape = prCornerRectRound(border.shape.rect, 12);
+    Dashes round = dashesOf(border);
+    CHECK(round.cut == 0);
+    CHECK(round.uncut == 1);
+    PrPathPolyline band{};
+    PrPathPolyline dashes{};
+    PrPathPolyline combined{};
+    prDrawBorderLower(&border, 0.01f, [](void* context, const PrDrawBorderPiece*, const PrPathPolyline* shape,
+        const PrPathPolyline*) {
+            prPathPolylineAddPolyline(static_cast<PrPathPolyline*>(context), shape, prAffine2Identity());
+        }, &dashes);
+    // The band of the bottom side, between its corners' dividing lines, which run straight down from the outer corners
+    // since no other side has width.
+    PrPath* path = prPathCreate();
+    prPathAddCornerRect(path, prDrawBorderContour(&border, 0));
+    prPathFlatten(path, prAffine2Identity(), 0.01f, PrPathFlattening_Balanced, &band);
+    prPathPolylineCombine(&band, PrPathFillRule_NonZero, &dashes, PrPathFillRule_NonZero, PrPathPolylineOp_Intersect,
+        &combined);
+    // The dashes lie within the outer contour, so cutting them by it leaves their area.
+    CHECK(areaOf(combined) == doctest::Approx(round.area).epsilon(0.002));
+    CHECK(round.area > 0.6 * 110 * 4);
+    CHECK(round.area < 0.75 * 110 * 4);
+    prPathDestroy(path);
+    prPathPolylineReset(&band);
+    prPathPolylineReset(&dashes);
+    prPathPolylineReset(&combined);
+}
+
 TEST_CASE("a uniform border is one area, and sides that differ are pieces of their own") {
     PrDrawBorder border{};
     for (PrDrawBorderSide& side : border.sides)
@@ -640,6 +799,50 @@ TEST_CASE("a uniform border is one area, and sides that differ are pieces of the
     REQUIRE(p.pieces.count() == 4);
     CHECK(near(p.pieces[0].color.r, kPrDrawBorderShade));
     CHECK(near(p.pieces[2].color.r, 1));
+}
+
+TEST_CASE("the tones of a shaded band differ for every color, and mid and light colors light as themselves") {
+    auto check = [](PrColor color, PrColor light, PrColor dark) {
+        CAPTURE(color.r);
+        CAPTURE(color.g);
+        CAPTURE(color.b);
+        PrColor l = prDrawBorderTone(color, PrDrawBorderTone_Light);
+        PrColor d = prDrawBorderTone(color, PrDrawBorderTone_Dark);
+        CHECK(near(l.r, light.r));
+        CHECK(near(l.g, light.g));
+        CHECK(near(l.b, light.b));
+        CHECK(near(d.r, dark.r));
+        CHECK(near(d.g, dark.g));
+        CHECK(near(d.b, dark.b));
+        // Alpha is kept, and the largest channels of the two tones differ by at least 0.225.
+        CHECK(l.a == color.a);
+        CHECK(d.a == color.a);
+        CHECK(prF32Max(l.r, prF32Max(l.g, l.b)) - prF32Max(d.r, prF32Max(d.g, d.b)) >= 0.225f - 1e-4f);
+    };
+    // Black lights to the mid gray, and stays black in shadow.
+    check(PrColor{0, 0, 0, 1}, PrColor{0.5f, 0.5f, 0.5f, 1}, PrColor{0, 0, 0, 1});
+    // White and the mid gray light as themselves.
+    check(PrColor{1, 1, 1, 0.5f}, PrColor{1, 1, 1, 0.5f}, PrColor{0.55f, 0.55f, 0.55f, 0.5f});
+    check(PrColor{0.5f, 0.5f, 0.5f, 1}, PrColor{0.5f, 0.5f, 0.5f, 1}, PrColor{0.275f, 0.275f, 0.275f, 1});
+    // A saturated color lights as itself. A dark one is raised in every channel until its largest is 0.5.
+    check(PrColor{0.9f, 0.1f, 0.2f, 0.75f}, PrColor{0.9f, 0.1f, 0.2f, 0.75f}, PrColor{0.495f, 0.055f, 0.11f, 0.75f});
+    check(PrColor{0.3f, 0, 0.1f, 0.25f}, PrColor{0.5f, 0.2f, 0.3f, 0.25f}, PrColor{0.165f, 0, 0.055f, 0.25f});
+    // A black groove's bands differ: the top's outer half is in shadow and its inner half lit.
+    PrDrawBorder border{};
+    for (PrDrawBorderSide& side : border.sides)
+        side = PrDrawBorderSide{.width = 4, .style = PrDrawBorderStyle_Groove, .color = PrColor{0, 0, 0, 1}};
+    PrDrawBorderBand bands[kPrDrawBorderMaxBands];
+    REQUIRE(prDrawBorderBands(&border, PrRectSide_Top, bands) == 2);
+    CHECK(near(bands[0].color.r, 0));
+    CHECK(near(bands[1].color.r, 0.5f));
+    REQUIRE(prDrawBorderBands(&border, PrRectSide_Bottom, bands) == 2);
+    CHECK(near(bands[0].color.r, 0.5f));
+    CHECK(near(bands[1].color.r, 0));
+    // Solid and double bands paint the color itself.
+    border.sides[PrRectSide_Top].style = PrDrawBorderStyle_Double;
+    REQUIRE(prDrawBorderBands(&border, PrRectSide_Top, bands) == 2);
+    CHECK(near(bands[0].color.r, 0));
+    CHECK(near(bands[1].color.r, 0));
 }
 
 TEST_CASE("sides whose brushes are the same record, with stops of the same values, are uniform") {
@@ -674,6 +877,78 @@ TEST_CASE("a border with a side that paints nothing is not one area, whether the
     CHECK(prDrawBorderUniformSide(&border) == nullptr);
     border.sides[PrRectSide_Top] = PrDrawBorderSide{1, PrDrawBorderStyle_None, PrColor{0, 1, 0, 1}, nullptr, 0};
     CHECK(prDrawBorderUniformSide(&border) == nullptr);
+}
+
+TEST_CASE("a border of square corners is rectangles, if the sides that meet at each corner have the same bands") {
+    const PrColor blue{0, 0, 1, 1};
+    const PrColor red{1, 0, 0, 1};
+    PrDrawBorder border{};
+    border.shape.rect = PrRect{10, 10, 110, 70};
+    PrDrawBorderRect rects[kPrDrawBorderMaxRects];
+    uint32_t count = 0;
+    // One side is one rectangle along its edge.
+    border.sides[PrRectSide_Bottom] = PrDrawBorderSide{.width = 2, .style = PrDrawBorderStyle_Solid, .color = blue};
+    REQUIRE(prDrawBorderRects(&border, rects, &count));
+    REQUIRE(count == 1);
+    CHECK(nearRect(rects[0].rect, PrRect{10, 68, 110, 70}));
+    CHECK(rects[0].color.b == 1);
+    // Sides that do not meet may differ.
+    border.sides[PrRectSide_Top] = PrDrawBorderSide{.width = 4, .style = PrDrawBorderStyle_Solid, .color = red};
+    REQUIRE(prDrawBorderRects(&border, rects, &count));
+    REQUIRE(count == 2);
+    CHECK(nearRect(rects[0].rect, PrRect{10, 10, 110, 14}));
+    CHECK(rects[0].color.r == 1);
+    // Where sides of one color meet, the top and bottom take the corners, and the left and right lie between them. The
+    // rectangles cover the ring that the border lowers to.
+    border.sides[PrRectSide_Top].color = blue;
+    border.sides[PrRectSide_Right] = PrDrawBorderSide{.width = 3, .style = PrDrawBorderStyle_Solid, .color = blue};
+    border.sides[PrRectSide_Left] = PrDrawBorderSide{.width = 1, .style = PrDrawBorderStyle_Solid, .color = blue};
+    REQUIRE(prDrawBorderRects(&border, rects, &count));
+    REQUIRE(count == 4);
+    CHECK(nearRect(rects[1].rect, PrRect{107, 14, 110, 68}));
+    CHECK(nearRect(rects[3].rect, PrRect{10, 14, 11, 68}));
+    double area = 0;
+    for (uint32_t i = 0; i < count; ++i)
+        area += double(prRectWidth(rects[i].rect)) * double(prRectHeight(rects[i].rect));
+    Pieces p;
+    prDrawBorderLower(&border, 0.01f, collect, &p);
+    double lowered = 0;
+    for (double a : p.areas)
+        lowered += a;
+    CHECK(area == doctest::Approx(100 * 60 - 96 * 54));
+    CHECK(lowered == doctest::Approx(area).epsilon(0.002));
+    // Two colors that meet at a corner divide along its diagonal, which no rectangle draws.
+    border.sides[PrRectSide_Right].color = red;
+    CHECK(!prDrawBorderRects(&border, rects, &count));
+    // A double side is two rectangles, one at each third of its width.
+    border = PrDrawBorder{};
+    border.shape.rect = PrRect{10, 10, 110, 70};
+    border.sides[PrRectSide_Bottom] = PrDrawBorderSide{.width = 6, .style = PrDrawBorderStyle_Double, .color = blue};
+    REQUIRE(prDrawBorderRects(&border, rects, &count));
+    REQUIRE(count == 2);
+    CHECK(nearRect(rects[0].rect, PrRect{10, 68, 110, 70}));
+    CHECK(nearRect(rects[1].rect, PrRect{10, 64, 110, 66}));
+    // A shaded style takes its shaded color.
+    border.sides[PrRectSide_Bottom].style = PrDrawBorderStyle_Outset;
+    REQUIRE(prDrawBorderRects(&border, rects, &count));
+    REQUIRE(count == 1);
+    CHECK(near(rects[0].color.b, kPrDrawBorderShade));
+    // Round corners, dashes, brushes and opposite sides that overlap are not rectangles.
+    border.sides[PrRectSide_Bottom].style = PrDrawBorderStyle_Solid;
+    border.shape = prCornerRectRound(PrRect{10, 10, 110, 70}, 4);
+    CHECK(!prDrawBorderRects(&border, rects, &count));
+    border.shape = PrCornerRect{.rect = PrRect{10, 10, 110, 70}};
+    border.sides[PrRectSide_Bottom].style = PrDrawBorderStyle_Dashed;
+    CHECK(!prDrawBorderRects(&border, rects, &count));
+    border.sides[PrRectSide_Bottom].style = PrDrawBorderStyle_Solid;
+    PrDrawColorStop stops[2] = {{.offset = 0, .color = red}, {.offset = 1, .color = blue}};
+    PrDrawBrush brush = brushOf(PrDrawBrushKind_Linear, stops, 2);
+    border.sides[PrRectSide_Bottom].brush = &brush;
+    CHECK(!prDrawBorderRects(&border, rects, &count));
+    border.sides[PrRectSide_Bottom].brush = nullptr;
+    border.sides[PrRectSide_Top] = PrDrawBorderSide{.width = 40, .style = PrDrawBorderStyle_Solid, .color = red};
+    border.sides[PrRectSide_Bottom].width = 30;
+    CHECK(!prDrawBorderRects(&border, rects, &count));
 }
 
 TEST_CASE("a transform is degenerate as the pushes compose, and stays so inside") {

@@ -199,14 +199,15 @@ struct LayoutResolvedEffects {
     PrDrawMaskMode maskMode;
     PrColorSpace maskSpace;
 
+    // The filter, and whether a filter element in it places regions in the border box's space, which needs the box's
+    // layer to play in a frame of its own. The region of a filter element that ends the list is the filter's region.
     const PrDrawFilter* PR_NULLABLE filter;
-    PrRect filterRegion;            // the region of a filter element that ends the list, or empty for no limit
+    bool filterSpaced;
 
-    // The backdrop filter, the corner rectangle of the border box that it shows within, and the area that its group
-    // covers: what the box and its backdrop may draw over, and as far past it as the filter reads.
+    // The backdrop filter, whose region is the border box, and the corner rectangle of the border box that it shows
+    // within.
     const PrDrawFilter* PR_NULLABLE backdrop;
     PrCornerRect backdropShape;
-    PrRect backdropRegion;
 
     PrDrawBlendMode blendMode;
     PrDrawComposite composite;

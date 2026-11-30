@@ -12,6 +12,7 @@
 #include "pr/gpu.h"
 #include "pr/pixels.h"
 #include "pr/status.h"
+#include "pr/string_view.h"
 #include "pr/vec.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -31,9 +32,14 @@ typedef struct PrDrawRenderer PrDrawRenderer;
 // clears what it wants cleared.
 //
 // A texture of the caller's that a frame reads or draws into must be in the accesses of PrGpuAccessFlag_ShaderRead when
-// the frame is prepared, and stays in them after. The caller submits the command buffers that frames record in the
-// order that it prepared the frames. It submits a frame's command buffer before it prepares the frame again, because a
-// renderer may draw while the work runs, as the CPU renderer does.
+// the frame is prepared, and stays in them after.
+//
+// For each frame that the host presents, it prepares a frame object once and then renders it once, in the command
+// buffer that the prepare recorded into, which it then submits or cancels (prGpuCommandsCancel) before it prepares the
+// frame object again. A renderer may draw while that work runs, from what the frame object holds, as the CPU renderer
+// does. The command buffers of different frame objects may be submitted in any order: no frame object reads what
+// another drew in a command buffer that has not run. The one exception is a host's texture that a group draws into
+// (PrDrawGroupLayer), whose contents the frame that claimed them draws for every frame that composites it.
 //
 // A frame is created by one renderer and used only with that renderer. It keeps its storage from one prepare to the
 // next.
@@ -99,16 +105,98 @@ typedef struct PrDrawPart {
     PrDrawTransform transform;
 } PrDrawPart;
 
+// The maximum number of pipelines that a renderer reports in PrDrawStats.
+enum { kPrDrawStatsMaxPipelines = 16 };
+
+// What one of a renderer's pipelines drew in a frame. A pipeline is a shader program that draws primitives, such as a
+// small shader for simple instances or a general one for everything else.
+typedef struct PrDrawPipelineStats {
+    PrStringView name;          // the pipeline's name, such as "basic", valid as long as the renderer
+    uint32_t primitives;        // triangles or instances drawn
+    uint32_t draws;             // draw calls on the device
+
+    // The target pixels that the primitives' bounding boxes cover, within their clips' rectangles and the surfaces that
+    // they draw into. A pixel counts once for each primitive that covers it.
+    uint64_t pixels;
+} PrDrawPipelineStats;
+
+// What made a renderer draw into a layer, an offscreen surface. A group with several effects names the first of them in
+// the order of these causes from Projection down to Opacity. A layer made for another layer's sake, such as what a
+// backdrop reads or a step of a filter, names the cause of the layer that needs it.
+enum {
+    PrDrawLayerCause_Projection,    // a group drawn through a projection of its plane
+    PrDrawLayerCause_Filter,        // a group's filter: the contents that it reads and each of its steps
+    PrDrawLayerCause_Backdrop,      // a backdrop: what lies beneath, each step of its filter, and the group
+    PrDrawLayerCause_Mask,          // a group's mask, and the masked contents
+    PrDrawLayerCause_Blending,      // a group's operator, blend mode or color space
+    PrDrawLayerCause_Isolation,     // an isolated or knockout group
+    PrDrawLayerCause_Opacity,       // a group's opacity
+    PrDrawLayerCause_ClipMask,      // a clip that no instance evaluates, drawn as coverage
+    PrDrawLayerCause_ListSource,    // a draw list that a paint or a filter samples as an image
+    PrDrawLayerCause_Snapshot,      // a copy of a layer for draws that read the destination, and the layer they read
+    PrDrawLayerCause_HostLayer,     // the host's texture that a group draws into (PrDrawGroup::layer)
+    PrDrawLayerCause_Count,
+};
+typedef uint8_t PrDrawLayerCause;
+
+// Returns a cause's name in lowercase words, such as "clip mask".
+PrStringView prDrawLayerCauseName(PrDrawLayerCause cause);
+
+// The layers of a frame that one cause made.
+typedef struct PrDrawLayerStats {
+    uint32_t count;
+    uint32_t _pad;
+    uint64_t pixels;            // the pixels of their surfaces
+} PrDrawLayerStats;
+
 // Counts of the work that preparing a frame produced, for measuring a renderer. A renderer fills the counts that apply
 // to how it renders, and leaves the rest zero.
 typedef struct PrDrawStats {
     uint32_t passes;            // render passes on the device, including the target's pass
+    uint32_t layerPasses;       // render passes into layers
+
+    // The render passes into layers that several layers share, each in a box of one surface, and the layers that such
+    // passes draw. The shared layers are among `layers`, by their causes, with the pixels of their boxes.
+    uint32_t sharedPasses;
+    uint32_t sharedLayers;
+
+    // The points at which a read of a layer's partial contents splits the draw list, such as a backdrop filter or a
+    // snapshot of the destination. What the list drew into the layer before the split is an input to what follows it,
+    // so the renderer draws it first.
+    uint32_t listSplits;
+
     uint32_t layers;            // offscreen surfaces drawn into
+    uint64_t layerPixels;       // the pixels of those surfaces
+
+    // The layers by what made them, which add up to `layers` and `layerPixels` for a renderer that reports causes.
+    PrDrawLayerStats layerCauses[PrDrawLayerCause_Count];   // by PrDrawLayerCause
+
+    // The layers that the renderer keeps from frame to frame, such as the rendering of a settled list
+    // (prDrawListIsSettled). A kept layer that the frame draws is among `layers`. One that the frame only reads is not,
+    // and no cause counts it.
+    uint32_t keptLayers;        // kept layers that the frame read without drawing them
+    uint32_t keptLayersDrawn;   // layers that the frame drew for the renderer to keep
+    uint64_t keptLayerPixels;   // the pixels of the kept layers that the frame read
+    uint64_t keptTexels;        // the texels of the frame's kept layers, over their mip levels, once it was prepared
+
     uint32_t draws;             // draw calls on the device
     uint32_t primitives;        // triangles and instances drawn
     uint32_t records;           // records that the shaders read for each draw, such as paint and clips
     uint32_t pathFills;         // paths whose coverage the CPU prepared, tessellated or rasterized
+    uint32_t hiddenInstances;   // instances left out because later opaque instances hide all their pixels
+    uint32_t cutInstances;      // instances cut to the pixels that later opaque instances leave showing
     uint64_t uploadBytes;       // bytes copied to the device: the frame's data and texels
+
+    // The bytes of the offscreen surfaces that the renderer keeps for its frames once the frame is prepared, over every
+    // frame of the renderer. A renderer that reuses a surface for several layers keeps fewer bytes than its layers'
+    // pixels. The kept layers' texels are not among them (keptTexels).
+    uint64_t layerBytes;
+
+    // What each pipeline drew, for the first `pipelineCount` pipelines. A renderer reports each of its pipelines, in an
+    // order that it keeps from frame to frame, including those that drew nothing.
+    uint32_t pipelineCount;
+    uint32_t _pad;
+    PrDrawPipelineStats pipelines[kPrDrawStatsMaxPipelines];
 } PrDrawStats;
 
 // A backend's own constructor creates a renderer (pr/draw_cpu.h, pr/draw_fragment.h, pr/draw_triangles.h,

@@ -4,6 +4,7 @@
 #include "pr/draw_transform.h"
 #include "pr/float.h"
 #include "pr/float16.h"
+#include "pr/mem.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
 #include "pr/vec.h"
@@ -45,6 +46,15 @@ void apply(const PrAffine4& matrix, const float in[4], float out[4]) {
         for (int column = 0; column < 4; ++column)
             out[row] += matrix.m[row][column] * in[column];
     }
+}
+
+// Returns a list, frozen, that fills a rectangle with an image of `source`.
+PrDrawList* imageList(PrDrawSource source) {
+    PrDrawList* list = prDrawListCreate();
+    PrDrawBrush brush = prDrawBrushImage(source, PrRect{0, 0, 4, 4}, PrDrawSampling_Linear);
+    prDrawListRect(list, PrRect{0, 0, 4, 4}, {.brush = &brush});
+    prDrawListFreeze(list);
+    return list;
 }
 
 } // namespace
@@ -162,7 +172,10 @@ TEST_CASE("pushes and pops nest in one order") {
     CHECK(prDrawListDepth(list) == 2);
     prDrawListPopClip(list);
     PrPath* path = prPathCreate();
-    prPathAddRect(path, PrRect{1, 1, 2, 2});
+    prPathMoveTo(path, PrVec2{1, 1});
+    prPathLineTo(path, PrVec2{2, 1});
+    prPathLineTo(path, PrVec2{1, 2});
+    prPathClose(path);
     prDrawListPushClipPath(list, path, PrPathFillRule_EvenOdd, PrDrawEdges_Antialiased);
     prPathDestroy(path);
     prDrawListPopClip(list);
@@ -171,9 +184,48 @@ TEST_CASE("pushes and pops nest in one order") {
     CHECK(dump(list) == "push-transform-affine 1 0 0 1 2 3\n"
         "push-clip-rect 0 0 5 5\n"
         "pop-clip\n"
-        "push-clip-path M 1 1 L 2 1 L 2 2 L 1 2 Z evenodd\n"
+        "push-clip-path M 1 1 L 2 1 L 1 2 Z evenodd\n"
         "pop-clip\n"
         "pop-transform\n");
+    prDrawListRelease(list);
+}
+
+TEST_CASE("a clip path that outlines a rectangle with round or square corners is recorded as that rectangle") {
+    PrDrawList* list = prDrawListCreate();
+    PrPath* path = prPathCreate();
+    // A rectangle, whose edges keep the path's: a path's edges do not snap.
+    prPathAddRect(path, PrRect{1, 1, 2, 2});
+    prDrawListPushClipPath(list, path, PrPathFillRule_EvenOdd, PrDrawEdges_Snapped);
+    prDrawListPopClip(list);
+    prDrawListPushClipPath(list, path, PrPathFillRule_NonZero, PrDrawEdges_Aliased);
+    prDrawListPopClip(list);
+    // A rounded rectangle, moved and scaled after it was built.
+    prPathClear(path);
+    PrCorner round = prCornerRound(PrVec2{2, 1});
+    PrCorner square = prCornerRound(PrVec2{0, 0});
+    PrPath* built = prPathCreate();
+    prPathAddCornerRect(built, PrCornerRect{PrRect{0, 0, 8, 4}, {round, square, round, square}});
+    prPathAddPath(path, built, prAffine2Concat(prAffine2Scale(PrVec2{0.5f, 2}), prAffine2Translate(PrVec2{10, 20})));
+    prDrawListPushClipPath(list, path, PrPathFillRule_NonZero, PrDrawEdges_Antialiased);
+    prDrawListPopClip(list);
+    // An ellipse.
+    prPathClear(path);
+    prPathAddEllipse(path, PrVec2{5, 5}, PrVec2{4, 2}, 0);
+    prDrawListPushClipPath(list, path, PrPathFillRule_NonZero, PrDrawEdges_Antialiased);
+    prDrawListPopClip(list);
+    // A turned rectangle stays a path.
+    prPathClear(path);
+    prPathAddPath(path, built, prAffine2Rotate(0.5f));
+    prDrawListPushClipPath(list, path, PrPathFillRule_NonZero, PrDrawEdges_Antialiased);
+    prDrawListPopClip(list);
+    const PrDrawCommand* commands = prDrawListCommands(list);
+    REQUIRE(prDrawListCommandCount(list) == 10);
+    CHECK(firstLines(dump(list), 8) == "push-clip-rect 1 1 2 2\npop-clip\npush-clip-rect 1 1 2 2 aliased\npop-clip\n"
+        "push-clip-corner-rect 10 20 14 28 corners 1 2 1 0 0 1 1 2 1 0 0 1\npop-clip\n"
+        "push-clip-corner-rect 1 3 9 7 corners 4 2 1 4 2 1 4 2 1 4 2 1\npop-clip\n");
+    CHECK(commands[8].kind == PrDrawCommandKind_PushClipPath);
+    prPathDestroy(built);
+    prPathDestroy(path);
     prDrawListRelease(list);
 }
 
@@ -267,6 +319,118 @@ TEST_CASE("a list reads the destination where it composites with it, and a clear
     prDrawListRelease(inner);
 }
 
+TEST_CASE("a group draws without a layer if it is only isolated and nothing reads, or fades one shape") {
+    // Records a group with `group`'s effects around what `contents` records, and returns how it draws.
+    auto drawingOf = [](PrDrawGroup group, auto contents, PrDrawGroupSurface surface = PrDrawGroupSurface{}) {
+        PrDrawList* list = prDrawListCreate();
+        prDrawListPushGroup(list, &group);
+        contents(list);
+        prDrawListPopGroup(list);
+        PrDrawGroupDrawing drawing = prDrawGroupDrawing(prDrawListCommands(list), prDrawListCommandCount(list), surface);
+        prDrawListRelease(list);
+        return drawing;
+    };
+    auto rect = [](PrDrawList* list) { prDrawListRect(list, PrRect{0, 0, 4, 4}, {.color = kRed}); };
+    PrDrawGroup none = prDrawGroupDefault();
+    PrDrawGroup isolated = prDrawGroupDefault();
+    isolated.isolated = true;
+    PrDrawGroup faded = prDrawGroupDefault();
+    faded.opacity = 0.5f;
+    PrDrawGroup both = faded;
+    both.isolated = true;
+    PrDrawGroup knockout = prDrawGroupDefault();
+    knockout.knockout = true;
+
+    CHECK(drawingOf(none, rect) == PrDrawGroupDrawing_Direct);
+    CHECK(drawingOf(knockout, rect) == PrDrawGroupDrawing_Layer);
+
+    // Isolation matters only if something inside reads what lies beneath.
+    CHECK(drawingOf(isolated, [&](PrDrawList* list) {
+        rect(list);
+        prDrawListPushGroup(list, &faded);
+        rect(list);
+        rect(list);
+        prDrawListPopGroup(list);
+    }) == PrDrawGroupDrawing_Direct);
+    CHECK(drawingOf(isolated, [](PrDrawList* list) {
+        prDrawListRect(list, PrRect{0, 0, 4, 4}, {.color = kRed, .blendMode = PrDrawBlendMode_Multiply});
+    }) == PrDrawGroupDrawing_Layer);
+    CHECK(drawingOf(isolated, [&](PrDrawList* list) {
+        prDrawListPushGroup(list, &knockout);
+        rect(list);
+        prDrawListPopGroup(list);
+    }) == PrDrawGroupDrawing_Layer);
+    CHECK(drawingOf(isolated, [](PrDrawList* list) {
+        prDrawListClearRect(list, PrRect{0, 0, 4, 4}, prColor16FromColor(PrColor{0, 0, 0, 0.5f}));
+    }) == PrDrawGroupDrawing_Layer);
+    PrDrawList* reads = prDrawListCreate();
+    prDrawListRect(reads, PrRect{0, 0, 4, 4}, {.color = kRed, .composite = PrDrawComposite_DestinationOut});
+    prDrawListFreeze(reads);
+    CHECK(drawingOf(isolated, [&](PrDrawList* list) { prDrawListEmbed(list, reads, PrDVec2{0, 0}); }) ==
+        PrDrawGroupDrawing_Layer);
+    prDrawListRelease(reads);
+
+    // Opacity folds into one filled rectangle or corner rectangle, with or without isolation.
+    CHECK(drawingOf(faded, rect) == PrDrawGroupDrawing_Faded);
+    CHECK(drawingOf(both, rect) == PrDrawGroupDrawing_Faded);
+    CHECK(drawingOf(faded, [](PrDrawList* list) {
+        prDrawListPushClipRect(list, PrRect{1, 1, 3, 3}, PrDrawEdges_Antialiased);
+        prDrawListCornerRect(list, prCornerRectRound(PrRect{0, 0, 4, 4}, 1), {.color = kRed});
+        prDrawListPopClip(list);
+    }) == PrDrawGroupDrawing_Faded);
+    CHECK(drawingOf(faded, [&](PrDrawList* list) {
+        rect(list);
+        rect(list);
+    }) == PrDrawGroupDrawing_Layer);
+    CHECK(drawingOf(faded, [](PrDrawList* list) {
+        prDrawListEllipse(list, PrVec2{2, 2}, PrVec2{2, 2}, 0, {.color = kRed});
+    }) == PrDrawGroupDrawing_Faded);
+    CHECK(drawingOf(faded, [](PrDrawList* list) {
+        PrPath* path = prPathCreate();
+        prPathAddRect(path, PrRect{0, 0, 4, 4});
+        prDrawListPath(list, path, PrPathFillRule_NonZero, {.color = kRed});
+        prPathDestroy(path);
+    }) == PrDrawGroupDrawing_Layer);
+    CHECK(drawingOf(faded, [](PrDrawList* list) {
+        prDrawListRect(list, PrRect{0, 0, 4, 4}, {.color = kRed, .blendMode = PrDrawBlendMode_Screen});
+    }) == PrDrawGroupDrawing_Layer);
+    PrDrawStroke stroke = prDrawStrokeDefault();
+    CHECK(drawingOf(faded, [&](PrDrawList* list) {
+        prDrawListRect(list, PrRect{0, 0, 4, 4}, {.color = kRed, .stroke = &stroke});
+    }) == PrDrawGroupDrawing_Layer);
+    CHECK(drawingOf(faded, [&](PrDrawList* list) {
+        prDrawListEllipse(list, PrVec2{2, 2}, PrVec2{2, 2}, 0, {.color = kRed, .stroke = &stroke});
+    }) == PrDrawGroupDrawing_Layer);
+
+    // On a knockout group's surface, a group with an effect is one child, in a layer. Under a clip that covers some of
+    // its pixels in part, an isolated group needs the layer, and a faded shape meets the clip once.
+    PrDrawGroupSurface knockedOut{.knockout = true};
+    PrDrawGroupSurface clipped{.clippedInPart = true};
+    CHECK(drawingOf(none, rect, knockedOut) == PrDrawGroupDrawing_Direct);
+    CHECK(drawingOf(isolated, rect, knockedOut) == PrDrawGroupDrawing_Layer);
+    CHECK(drawingOf(faded, rect, knockedOut) == PrDrawGroupDrawing_Layer);
+    CHECK(drawingOf(none, rect, clipped) == PrDrawGroupDrawing_Direct);
+    CHECK(drawingOf(isolated, rect, clipped) == PrDrawGroupDrawing_Layer);
+    CHECK(drawingOf(faded, rect, clipped) == PrDrawGroupDrawing_Faded);
+}
+
+TEST_CASE("a rectangle clip covers in part only the pixels of a box that its edges cut") {
+    // Edges on pixels cut none.
+    CHECK_FALSE(prDrawClipRectCoversInPart(PrRect{10, 10, 20, 20}, PrIRect{0, 0, 40, 40}));
+    // A fractional edge cuts the pixel that it lies in, whether the box ends at that pixel or reaches past the clip.
+    PrRect fractional{10.5f, 10, 20.5f, 20};
+    CHECK(prDrawClipRectCoversInPart(fractional, PrIRect{10, 12, 15, 18}));
+    CHECK(prDrawClipRectCoversInPart(fractional, PrIRect{15, 12, 21, 18}));
+    CHECK(prDrawClipRectCoversInPart(fractional, PrIRect{0, 0, 40, 40}));
+    // A box that touches the edge pixels' neighbors, or reaches past an edge on pixels, meets no partial pixel.
+    CHECK_FALSE(prDrawClipRectCoversInPart(fractional, PrIRect{11, 12, 20, 18}));
+    CHECK_FALSE(prDrawClipRectCoversInPart(fractional, PrIRect{11, 0, 20, 40}));
+    // A box outside the clip meets none of its pixels.
+    CHECK_FALSE(prDrawClipRectCoversInPart(fractional, PrIRect{30, 0, 40, 40}));
+    // A clip narrower than a pixel covers its one pixel in part.
+    CHECK(prDrawClipRectCoversInPart(PrRect{10.2f, 10, 10.8f, 20}, PrIRect{0, 0, 40, 40}));
+}
+
 TEST_CASE("a brush is copied, and commands in an equal brush share the copy") {
     PrDrawList* list = prDrawListCreate();
     PrDrawColorStop stops[] = {{.offset = 0, .color = kRed}, {.offset = 1, .color = PrColor{0, 0, 1, 1}}};
@@ -340,7 +504,7 @@ TEST_CASE("new shapes, clips and groups record what they are given") {
     prDrawListRelease(list);
 }
 
-TEST_CASE("a group without bounds takes the bounds of its contents, unless it may draw outside them") {
+TEST_CASE("a group without bounds takes the bounds of its contents") {
     PrDrawList* list = prDrawListCreate();
     PrDrawGroup group = prDrawGroupDefault();
     group.isolated = true;
@@ -357,14 +521,17 @@ TEST_CASE("a group without bounds takes the bounds of its contents, unless it ma
         "pop-group\n");
     prDrawListRelease(list);
 
-    // An operator that changes what lies outside the contents covers the whole clip.
+    // An operator that changes what lies outside the contents takes their bounds, and its result covers the whole clip.
     list = prDrawListCreate();
     group = prDrawGroupDefault();
     group.composite = PrDrawComposite_Copy;
     prDrawListPushGroup(list, &group);
     prDrawListRect(list, PrRect{0, 0, 4, 4}, {.color = kRed});
     prDrawListPopGroup(list);
-    CHECK(prDrawListCommands(list)[0].group->bounds.right == 0);
+    CHECK(prDrawListCommands(list)[0].group->bounds.right == 5);
+    PrRect area{};
+    CHECK_FALSE(prDrawGroupResultArea(prDrawListCommands(list)[0].group, &area));
+    CHECK_FALSE(prDrawListMisses(list, prAffine2Identity(), PrRect{50, 50, 60, 60}));
     prDrawListRelease(list);
 
     // A group with a layer covers its bounds even with no contents.
@@ -498,6 +665,155 @@ TEST_CASE("a list awaits the textures that it was recorded without, and so does 
     prTextureSourceRelease(image);
 }
 
+TEST_CASE("a region of a still picture is a settled source, and one that plays or a host's texture is not") {
+    PrTextureRegion region{
+        .texture = PrTexture{.texture = PrGpuTexture{7}},
+        .extent = PrUVec2{4, 4},
+        .rect = PrRect{0, 0, 4, 4},
+    };
+    CHECK(prDrawSourceRegion(&region, PrRect{0, 0, 4, 4}, 0).settled);
+    region.playing = true;
+    CHECK_FALSE(prDrawSourceRegion(&region, PrRect{0, 0, 4, 4}, 0).settled);
+    CHECK_FALSE(prDrawSourceTexture(region.texture, region.extent, region.rect).settled);
+}
+
+TEST_CASE("a frozen list is settled unless it draws an unsettled source, awaits an ask or draws into a host's texture") {
+    PrTextureRegion region{
+        .texture = PrTexture{.texture = PrGpuTexture{7}},
+        .extent = PrUVec2{4, 4},
+        .rect = PrRect{0, 0, 4, 4},
+    };
+    PrDrawSource still = prDrawSourceRegion(&region, PrRect{0, 0, 4, 4}, 0);
+    PrDrawSource host = prDrawSourceTexture(region.texture, region.extent, region.rect);
+
+    // A list that is not frozen may still change.
+    PrDrawList* list = prDrawListCreate();
+    prDrawListRect(list, PrRect{0, 0, 4, 4}, {.color = PrColor{1, 0, 0, 1}});
+    CHECK_FALSE(prDrawListIsSettled(list));
+    prDrawListFreeze(list);
+    CHECK(prDrawListIsSettled(list));
+    prDrawListRelease(list);
+
+    PrDrawList* stillList = imageList(still);
+    CHECK(prDrawListIsSettled(stillList));
+    PrDrawList* hostList = imageList(host);
+    CHECK_FALSE(prDrawListIsSettled(hostList));
+
+    // A nine-slice and written pixels draw their sources too.
+    PrDrawNineSlice slices{};
+    PrDrawList* nineSlice = prDrawListCreate();
+    prDrawListNineSlice(nineSlice, host, &slices, PrRect{0, 0, 4, 4}, PrDrawSampling_Linear, {.color = PrColor{1, 1, 1, 1}});
+    prDrawListFreeze(nineSlice);
+    CHECK_FALSE(prDrawListIsSettled(nineSlice));
+    PrDrawList* written = prDrawListCreate();
+    prDrawListWritePixels(written, host, PrIVec2{0, 0});
+    prDrawListFreeze(written);
+    CHECK_FALSE(prDrawListIsSettled(written));
+
+    // A list that awaits an ask is replaced when the texture arrives.
+    const uint8_t texel[4] = {255, 255, 255, 255};
+    const PrTextureSource* image =
+        prTextureSourceCreateCopy(PrPixelView{texel, 4, {1, 1}}, PrPixelFormat_Rgba8, PrTextureAlpha_None);
+    PrTextureCacheDesc desc = prTextureCacheDescDefault(nullptr);
+    PrTextureCache* cache = prTextureCacheCreate(&desc);
+    PrDrawList* awaiting = prDrawListCreate();
+    PrTextureRegion pending{};
+    REQUIRE(prDrawListRealize(awaiting, cache, image, prTextureCacheAskEncoded(0), &pending) ==
+        PrTextureCacheState_Pending);
+    prDrawListRect(awaiting, PrRect{0, 0, 4, 4}, {.color = PrColor{1, 0, 0, 1}});
+    prDrawListFreeze(awaiting);
+    CHECK_FALSE(prDrawListIsSettled(awaiting));
+
+    // A group that draws into the host's texture keeps what it drew there before.
+    uint64_t drawn = 0;
+    PrDrawGroupLayer layer{.texture = PrGpuTexture{8}, .extent = PrUVec2{4, 4}, .drawn = &drawn, .revision = 1};
+    PrDrawGroup group = prDrawGroupDefault();
+    group.bounds = PrRect{0, 0, 4, 4};
+    group.layer = &layer;
+    PrDrawList* layered = prDrawListCreate();
+    prDrawListPushGroup(layered, &group);
+    prDrawListRect(layered, PrRect{0, 0, 4, 4}, {.color = PrColor{1, 0, 0, 1}});
+    prDrawListPopGroup(layered);
+    prDrawListFreeze(layered);
+    CHECK_FALSE(prDrawListIsSettled(layered));
+
+    // Emptying a list forgets what it held.
+    PrDrawList* cleared = prDrawListCreate();
+    PrDrawBrush brush = prDrawBrushImage(host, PrRect{0, 0, 4, 4}, PrDrawSampling_Linear);
+    prDrawListRect(cleared, PrRect{0, 0, 4, 4}, {.brush = &brush});
+    prDrawListClear(cleared);
+    prDrawListRect(cleared, PrRect{0, 0, 4, 4}, {.color = PrColor{1, 0, 0, 1}});
+    prDrawListFreeze(cleared);
+    CHECK(prDrawListIsSettled(cleared));
+
+    PrDrawList* lists[] = {stillList, hostList, nineSlice, written, awaiting, layered, cleared};
+    for (PrDrawList* l : lists)
+        prDrawListRelease(l);
+    prTextureCacheDestroy(cache);
+    prTextureSourceRelease(image);
+}
+
+TEST_CASE("a list that plays an unsettled list, by an embed, as a source, as a mask or through a filter, is unsettled") {
+    PrTextureRegion region{
+        .texture = PrTexture{.texture = PrGpuTexture{7}},
+        .extent = PrUVec2{4, 4},
+        .rect = PrRect{0, 0, 4, 4},
+    };
+    PrDrawList* settled = imageList(prDrawSourceRegion(&region, PrRect{0, 0, 4, 4}, 0));
+    PrDrawList* unsettled = imageList(prDrawSourceTexture(region.texture, region.extent, region.rect));
+    REQUIRE(prDrawListIsSettled(settled));
+    REQUIRE_FALSE(prDrawListIsSettled(unsettled));
+    PrDrawList* inners[] = {settled, unsettled};
+    for (PrDrawList* inner : inners) {
+        bool expected = inner == settled;
+        CAPTURE(expected);
+
+        PrDrawList* embeds = prDrawListCreate();
+        prDrawListEmbed(embeds, inner, PrDVec2{0, 0});
+        prDrawListFreeze(embeds);
+        CHECK(prDrawListIsSettled(embeds) == expected);
+
+        // Two levels deep: a list that samples a list that embeds the inner one.
+        PrDrawList* samples = imageList(prDrawSourceList(embeds, PrRect{0, 0, 4, 4}));
+        CHECK(prDrawListIsSettled(samples) == expected);
+
+        PrDrawMask mask = prDrawMaskFromList(inner, PrRect{0, 0, 4, 4}, PrDrawMaskMode_Alpha, PrColorSpace_Srgb);
+        PrDrawGroup group = prDrawGroupDefault();
+        group.mask = &mask;
+        PrDrawList* masked = prDrawListCreate();
+        prDrawListPushGroup(masked, &group);
+        prDrawListRect(masked, PrRect{0, 0, 4, 4}, {.color = PrColor{1, 0, 0, 1}});
+        prDrawListPopGroup(masked);
+        prDrawListFreeze(masked);
+        CHECK(prDrawListIsSettled(masked) == expected);
+
+        PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
+        PrDrawFilterNode node{};
+        node.kind = PrDrawFilterKind_Image;
+        node.image.source = prDrawSourceList(inner, PrRect{0, 0, 4, 4});
+        node.image.rect = PrRect{0, 0, 4, 4};
+        prDrawFilterBuilderAdd(builder, &node);
+        const PrDrawFilter* filter = prDrawFilterCreate(builder);
+        prDrawFilterBuilderDestroy(builder);
+        CHECK(prDrawFilterIsSettled(filter) == expected);
+        PrDrawGroup filtered = prDrawGroupDefault();
+        filtered.filter = filter;
+        PrDrawList* filters = prDrawListCreate();
+        prDrawListPushGroup(filters, &filtered);
+        prDrawListRect(filters, PrRect{0, 0, 4, 4}, {.color = PrColor{1, 0, 0, 1}});
+        prDrawListPopGroup(filters);
+        prDrawListFreeze(filters);
+        CHECK(prDrawListIsSettled(filters) == expected);
+        prDrawFilterRelease(filter);
+
+        PrDrawList* made[] = {embeds, samples, masked, filters};
+        for (PrDrawList* l : made)
+            prDrawListRelease(l);
+    }
+    prDrawListRelease(settled);
+    prDrawListRelease(unsettled);
+}
+
 TEST_CASE("the draw source of a texture region draws the rect of the region within the host's texture") {
     // A slot of a shared page, of 2 by 1 texels at (40, 8).
     PrTextureRegion region{
@@ -593,6 +909,229 @@ TEST_CASE("a filter builder numbers its nodes in order") {
     prDrawFilterBuilderDestroy(builder);
 }
 
+TEST_CASE("a filter composes a chain of color transforms where that changes no result") {
+    auto matrixNode = [](PrDrawFilterInput input, PrAffine4 m, PrColorSpace space = PrColorSpace_Srgb) {
+        PrDrawFilterNode n{};
+        n.kind = PrDrawFilterKind_ColorMatrix;
+        n.space = space;
+        n.inputs[0] = input;
+        n.matrix = m;
+        return n;
+    };
+    auto opacityNode = [](PrDrawFilterInput input, float amount) {
+        PrDrawFilterNode n{};
+        n.kind = PrDrawFilterKind_ComponentTransfer;
+        n.inputs[0] = input;
+        n.transfer[PrDrawChannel_A] = PrDrawTransfer{.kind = PrDrawTransferKind_Linear, .slope = amount};
+        return n;
+    };
+    // Grayscale at half strength keeps every color within [0, 1], and opacity keeps transparency.
+    PrAffine4 gray{};
+    for (uint32_t r = 0; r < 3; ++r) {
+        for (uint32_t c = 0; c < 3; ++c)
+            gray.m[r][c] = 0.5f * (c == 0 ? 0.2126f : c == 1 ? 0.7152f : 0.0722f) + (r == c ? 0.5f : 0);
+    }
+    gray.m[3][3] = 1;
+    auto build = [](Span<const PrDrawFilterNode> nodes) {
+        PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
+        for (const PrDrawFilterNode& n : nodes)
+            prDrawFilterBuilderAdd(builder, &n);
+        const PrDrawFilter* filter = prDrawFilterCreate(builder);
+        prDrawFilterBuilderDestroy(builder);
+        return filter;
+    };
+    const PrDrawFilterNode chain[] = {matrixNode(PrDrawFilterInput_Source, gray), opacityNode(0, 0.25f)};
+    const PrDrawFilter* filter = build(chain);
+    REQUIRE(prDrawFilterNodeCount(filter) == 1);
+    const PrDrawFilterNode& one = prDrawFilterNodes(filter)[0];
+    CHECK(one.kind == PrDrawFilterKind_ColorMatrix);
+    CHECK(one.inputs[0] == PrDrawFilterInput_Source);
+    CHECK(one.matrix.m[0][0] == doctest::Approx(gray.m[0][0]));
+    CHECK(one.matrix.m[3][3] == doctest::Approx(0.25f));
+    prDrawFilterRelease(filter);
+    // Saturation past 1 takes colors out of [0, 1], whose clamp the composition would skip.
+    const PrDrawFilterNode saturated[] = {
+        matrixNode(PrDrawFilterInput_Source, prDrawColorMatrixSaturate(2)), matrixNode(0, gray),
+    };
+    filter = build(saturated);
+    CHECK(prDrawFilterNodeCount(filter) == 2);
+    prDrawFilterRelease(filter);
+    // An alpha that a color sets would show the color that the first node's transparent result loses.
+    PrAffine4 opaque = gray;
+    opaque.m[3][4] = 0.5f;
+    const PrDrawFilterNode revealing[] = {matrixNode(PrDrawFilterInput_Source, gray), matrixNode(0, opaque)};
+    filter = build(revealing);
+    CHECK(prDrawFilterNodeCount(filter) == 2);
+    prDrawFilterRelease(filter);
+    // Nodes in different spaces, and a node that another also reads, stay apart.
+    const PrDrawFilterNode spaces[] = {
+        matrixNode(PrDrawFilterInput_Source, gray), matrixNode(0, gray, PrColorSpace_SrgbLinear),
+    };
+    filter = build(spaces);
+    CHECK(prDrawFilterNodeCount(filter) == 2);
+    prDrawFilterRelease(filter);
+    PrDrawFilterNode merge{};
+    merge.kind = PrDrawFilterKind_Composite;
+    merge.inputs[0] = 1;
+    merge.inputs[1] = 0;
+    const PrDrawFilterNode shared[] = {matrixNode(PrDrawFilterInput_Source, gray), opacityNode(0, 0.5f), merge};
+    filter = build(shared);
+    CHECK(prDrawFilterNodeCount(filter) == 3);
+    prDrawFilterRelease(filter);
+}
+
+TEST_CASE("a filter keeps transparency where each node's result is transparent where the inputs it needs are") {
+    auto node = [](PrDrawFilterKind kind, PrDrawFilterInput a = PrDrawFilterInput_Source,
+            PrDrawFilterInput b = PrDrawFilterInput_Source) {
+        PrDrawFilterNode n{};
+        n.kind = kind;
+        n.inputs[0] = a;
+        n.inputs[1] = b;
+        return n;
+    };
+    auto keeps = [](Span<const PrDrawFilterNode> nodes) {
+        PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
+        for (const PrDrawFilterNode& n : nodes)
+            prDrawFilterBuilderAdd(builder, &n);
+        const PrDrawFilter* filter = prDrawFilterCreate(builder);
+        prDrawFilterBuilderDestroy(builder);
+        bool answer = prDrawFilterKeepsTransparency(filter);
+        prDrawFilterRelease(filter);
+        return answer;
+    };
+    PrDrawFilterNode shadow = node(PrDrawFilterKind_DropShadow);
+    shadow.shadow = PrDrawFilterShadow{.offset = {3, 4}, .sigma = {2, 2}, .color = PR_COLOR16(0, 0, 0, 0.5f)};
+    CHECK(keeps(Span<const PrDrawFilterNode>(&shadow, 1)));
+    PrDrawFilterNode blur = node(PrDrawFilterKind_Blur);
+    blur.blur.sigma = PrVec2{2, 2};
+    CHECK(keeps(Span<const PrDrawFilterNode>(&blur, 1)));
+    // A blur that wraps reads the far side of its input's region.
+    blur.blur.edge = PrImageEdgeMode_Wrap;
+    CHECK(!keeps(Span<const PrDrawFilterNode>(&blur, 1)));
+    // Opacity keeps it, and an alpha that a matrix or a transfer sets from nothing does not.
+    PrDrawFilterNode matrix = node(PrDrawFilterKind_ColorMatrix);
+    matrix.matrix.m[3][3] = 0.5f;
+    CHECK(keeps(Span<const PrDrawFilterNode>(&matrix, 1)));
+    matrix.matrix.m[3][4] = 0.1f;
+    CHECK(!keeps(Span<const PrDrawFilterNode>(&matrix, 1)));
+    PrDrawFilterNode transfer = node(PrDrawFilterKind_ComponentTransfer);
+    transfer.transfer[PrDrawChannel_A] = PrDrawTransfer{.kind = PrDrawTransferKind_Gamma, .amplitude = 1, .exponent = 2};
+    CHECK(keeps(Span<const PrDrawFilterNode>(&transfer, 1)));
+    transfer.transfer[PrDrawChannel_A].exponent = 0;
+    CHECK(!keeps(Span<const PrDrawFilterNode>(&transfer, 1)));
+    // A flood is clear only without alpha, and source-in of the contents over a flood is clear where they are.
+    PrDrawFilterNode flood = node(PrDrawFilterKind_Flood);
+    flood.flood = PR_COLOR16(1, 0, 0, 1);
+    CHECK(!keeps(Span<const PrDrawFilterNode>(&flood, 1)));
+    PrDrawFilterNode in = node(PrDrawFilterKind_Composite, 0, PrDrawFilterInput_Source);
+    in.composite = PrDrawComposite_SourceIn;
+    const PrDrawFilterNode floodIn[] = {flood, in};
+    CHECK(keeps(floodIn));
+    PrDrawFilterNode over = in;
+    over.composite = PrDrawComposite_SourceOver;
+    const PrDrawFilterNode floodOver[] = {flood, over};
+    CHECK(!keeps(floodOver));
+    // Arithmetic with a constant term, the backdrop, and generators do not keep it.
+    PrDrawFilterNode arithmetic = node(PrDrawFilterKind_Arithmetic);
+    arithmetic.k[1] = 1;
+    CHECK(keeps(Span<const PrDrawFilterNode>(&arithmetic, 1)));
+    arithmetic.k[3] = 0.1f;
+    CHECK(!keeps(Span<const PrDrawFilterNode>(&arithmetic, 1)));
+    PrDrawFilterNode backdrop = node(PrDrawFilterKind_Offset, PrDrawFilterInput_Backdrop);
+    CHECK(!keeps(Span<const PrDrawFilterNode>(&backdrop, 1)));
+    PrDrawFilterNode noise = node(PrDrawFilterKind_Turbulence);
+    noise.turbulence.baseFrequency = PrVec2{0.1f, 0.1f};
+    noise.turbulence.octaves = 1;
+    CHECK(!keeps(Span<const PrDrawFilterNode>(&noise, 1)));
+}
+
+TEST_CASE("a group's result spreads past its contents by its filter's spread, within the filter's region") {
+    auto build = [](const PrDrawFilterNode& n, PrRect region) {
+        PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
+        prDrawFilterBuilderSetRegion(builder, region);
+        prDrawFilterBuilderAdd(builder, &n);
+        const PrDrawFilter* filter = prDrawFilterCreate(builder);
+        prDrawFilterBuilderDestroy(builder);
+        return filter;
+    };
+    PrDrawFilterNode shadow{};
+    shadow.kind = PrDrawFilterKind_DropShadow;
+    shadow.inputs[0] = PrDrawFilterInput_Source;
+    shadow.shadow = PrDrawFilterShadow{.offset = {10, -6}, .sigma = {2, 2}, .color = PR_COLOR16(0, 0, 0, 1)};
+    PrDrawFilterNode flood{};
+    flood.kind = PrDrawFilterKind_Flood;
+    flood.flood = PR_COLOR16(0, 0, 1, 1);
+    const PrDrawFilter* shadows = build(shadow, PrRect{});
+    const PrDrawFilter* cut = build(shadow, PrRect{0, 0, 125, 500});
+    const PrDrawFilter* floods = build(flood, PrRect{});
+    const PrDrawFilter* regionFlood = build(flood, PrRect{50, 60, 70, 80});
+    // Records the group over a rect, and writes the bounds that the list gives it and the area of its result. Returns
+    // whether the result has an area.
+    auto record = [](const PrDrawGroup& g, PrRect* bounds, PrRect* area) {
+        PrDrawList* list = prDrawListCreate();
+        prDrawListPushGroup(list, &g);
+        prDrawListRect(list, PrRect{100, 100, 120, 130}, {.color = PrColor{1, 0, 0, 1}});
+        prDrawListPopGroup(list);
+        const PrDrawGroup& recorded = *prDrawListCommands(list)[0].group;
+        *bounds = recorded.bounds;
+        bool known = prDrawGroupResultArea(&recorded, area);
+        prDrawListRelease(list);
+        return known;
+    };
+    // The bounds are the contents', a unit past the rect for antialiasing, whatever the filter. The shadow moves right
+    // and up, and blurs by four sigmas.
+    PrDrawGroup g = prDrawGroupDefault();
+    g.filter = shadows;
+    PrRect bounds{};
+    PrRect area{};
+    REQUIRE(record(g, &bounds, &area));
+    CHECK(bounds.left == doctest::Approx(99));
+    CHECK(bounds.bottom == doctest::Approx(131));
+    CHECK(area.left == doctest::Approx(99 - 8));
+    CHECK(area.top == doctest::Approx(99 - 6 - 8));
+    CHECK(area.right == doctest::Approx(121 + 10 + 8));
+    CHECK(area.bottom == doctest::Approx(131 + 8));
+    // The filter's region cuts the result.
+    g.filter = cut;
+    REQUIRE(record(g, &bounds, &area));
+    CHECK(area.right == doctest::Approx(125));
+    // A flood draws over its region, or anywhere without one.
+    g.filter = regionFlood;
+    REQUIRE(record(g, &bounds, &area));
+    CHECK(area.left == doctest::Approx(50));
+    CHECK(area.bottom == doctest::Approx(80));
+    g.filter = floods;
+    CHECK_FALSE(record(g, &bounds, &area));
+    CHECK(bounds.left == doctest::Approx(99));
+    // A group without a filter covers its contents.
+    PrDrawGroup faded = prDrawGroupDefault();
+    faded.opacity = 0.5f;
+    REQUIRE(record(faded, &bounds, &area));
+    CHECK(area.left == doctest::Approx(99));
+    CHECK(area.bottom == doctest::Approx(131));
+    // A backdrop adds its own region, and draws anywhere without one.
+    PrDrawGroup behind = prDrawGroupDefault();
+    behind.backdrop = regionFlood;
+    REQUIRE(record(behind, &bounds, &area));
+    CHECK(area.left == doctest::Approx(50));
+    CHECK(area.right == doctest::Approx(121));
+    behind.backdrop = shadows;
+    CHECK_FALSE(record(behind, &bounds, &area));
+    // A clip in the target's pixels, which need not be the group's space, does not cut the contents' bounds.
+    PrDrawList* list = prDrawListCreate();
+    prDrawListPushGroup(list, &faded);
+    prDrawListPushClipTargetRect(list, PrRect{0, 0, 105, 105}, PrDrawEdges_Antialiased);
+    prDrawListRect(list, PrRect{100, 100, 120, 130}, {.color = PrColor{1, 0, 0, 1}});
+    prDrawListPopClip(list);
+    prDrawListPopGroup(list);
+    CHECK(prDrawListCommands(list)[0].group->bounds.right == doctest::Approx(121));
+    prDrawListRelease(list);
+    prDrawFilterRelease(shadows);
+    prDrawFilterRelease(cut);
+    prDrawFilterRelease(floods);
+    prDrawFilterRelease(regionFlood);
+}
+
 TEST_CASE("a filter node clamps negative sizes and produces nothing for parameters that are not finite") {
     PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
     PrDrawFilterNode blur{};
@@ -653,6 +1192,14 @@ TEST_CASE("a convolution's default divisor is its kernel's sum, and 1 for a kern
     CHECK(nodes[2].convolution.divisor == 2.0f);
     prDrawFilterRelease(filter);
     prDrawFilterBuilderDestroy(builder);
+}
+
+TEST_CASE("writing the pixels of a source that is not valid records nothing") {
+    PrDrawList* list = prDrawListCreate();
+    prDrawListWritePixels(list, PrDrawSource{}, PrIVec2{10, 20});
+    CHECK(prRectIsEmpty(prDrawListBounds(list)));
+    CHECK(!prDrawListWritesPixels(list));
+    prDrawListRelease(list);
 }
 
 TEST_CASE("pixels written cover their image wherever the clips are") {
@@ -717,4 +1264,77 @@ TEST_CASE("color matrices saturate, rotate hues and move luminance to alpha, kee
     apply(prDrawColorMatrixLuminanceToAlpha(), red, out);
     CHECK(out[0] == 0);
     CHECK(out[3] == doctest::Approx(0.2126f));
+}
+
+TEST_CASE("a mask of a list keeps only the part of its area that can show, and any other mask stays as it is") {
+    PrDrawList* list = prDrawListCreate();
+    prDrawListRect(list, PrRect{0, 0, 50, 50}, {.color = PrColor{1, 1, 1, 1}});
+    auto same = [](PrRect a, PrRect b) {
+        return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+    };
+    auto sameMask = [](const PrDrawMask& a, const PrDrawMask& b) {
+        return prMemEquals(&a.brush, &b.brush, sizeof a.brush) && a.mode == b.mode && a.space == b.space && a.invert == b.invert;
+    };
+    const PrAffine2 identity = prAffine2Identity();
+    // An area of 10000 by 10000, of which the pixels from (-20, 10) to (100, 60) show, read with a pixel around them.
+    PrDrawMask huge = prDrawMaskFromList(list, PrRect{0, 0, 10000, 10000}, PrDrawMaskMode_Luminance,
+        PrColorSpace_SrgbLinear);
+    huge.invert = true;
+    PrDrawMask kept = prDrawMaskWithin(&huge, identity, PrIRect{-20, 10, 100, 60});
+    CHECK(same(kept.brush.image.tiles.tile, PrRect{0, 9, 101, 61}));
+    CHECK(same(kept.brush.image.source.rect, PrRect{0, 9, 101, 61}));
+    CHECK(kept.brush.image.source.list == list);
+    CHECK(kept.mode == PrDrawMaskMode_Luminance);
+    CHECK(kept.space == PrColorSpace_SrgbLinear);
+    CHECK(kept.invert);
+    // The kept part's edges lie whole pixels from the area's corner, which lies a fraction of a pixel off the grid.
+    PrDrawMask moved = prDrawMaskWithin(&huge, prAffine2Translate(PrVec2{0.5f, 0.25f}), PrIRect{10, 10, 20, 20});
+    CHECK(same(moved.brush.image.tiles.tile, PrRect{8, 8, 21, 21}));
+    // An area that lies within what is read keeps its tile and rect.
+    PrDrawMask small = prDrawMaskFromList(list, PrRect{0, 0, 50, 50}, PrDrawMaskMode_Alpha, PrColorSpace_Srgb);
+    PrDrawMask whole = prDrawMaskWithin(&small, identity, PrIRect{0, 0, 50, 50});
+    CHECK(sameMask(whole, small));
+    // An area outside what shows keeps none of it, so the mask is zero.
+    PrDrawMask none = prDrawMaskWithin(&huge, identity, PrIRect{-200, -200, -100, -100});
+    CHECK(prRectIsEmpty(none.brush.image.tiles.tile));
+    CHECK(prRectIsEmpty(none.brush.image.source.rect));
+    // The brush's transform maps the tile into the group's space, and a source rect that differs from the tile is cut
+    // at the same fractions.
+    PrDrawMask scaled = huge;
+    scaled.brush.transform = prAffine2Scale(PrVec2{2, 2});
+    scaled.brush.image.source.rect = PrRect{0, 0, 5000, 5000};
+    PrDrawMask cut = prDrawMaskWithin(&scaled, identity, PrIRect{20, 40, 220, 140});
+    CHECK(same(cut.brush.image.tiles.tile, PrRect{9.5f, 19.5f, 110.5f, 70.5f}));
+    CHECK(same(cut.brush.image.source.rect, PrRect{4.75f, 9.75f, 55.25f, 35.25f}));
+    // Along an axis that extends by Pad, the tile is cut only if what is read lies within it.
+    PrDrawMask padded = huge;
+    padded.brush.image.tiles.x = PrDrawExtend_Pad;
+    PrDrawMask edge = prDrawMaskWithin(&padded, identity, PrIRect{-5, 0, 10, 10});
+    CHECK(same(edge.brush.image.tiles.tile, PrRect{0, 0, 10000, 11}));
+    CHECK(edge.brush.image.tiles.x == PrDrawExtend_Pad);
+    PrDrawMask inside = prDrawMaskWithin(&padded, identity, PrIRect{20, 20, 30, 30});
+    CHECK(same(inside.brush.image.tiles.tile, PrRect{19, 19, 31, 31}));
+    // Along an axis whose tiles repeat, the part of the copy that holds what is read draws once, unless the copy is
+    // mirrored or what is read crosses copies.
+    PrDrawMask repeated = huge;
+    repeated.brush.image.tiles.tile = PrRect{0, 0, 100, 100};
+    repeated.brush.image.source.rect = PrRect{0, 0, 100, 100};
+    repeated.brush.image.tiles.x = PrDrawExtend_Repeat;
+    repeated.brush.image.tiles.y = PrDrawExtend_Reflect;
+    PrDrawMask copy = prDrawMaskWithin(&repeated, identity, PrIRect{310, 220, 320, 230});
+    CHECK(same(copy.brush.image.tiles.tile, PrRect{309, 219, 321, 231}));
+    CHECK(same(copy.brush.image.source.rect, PrRect{9, 19, 21, 31}));
+    CHECK(copy.brush.image.tiles.x == PrDrawExtend_None);
+    CHECK(copy.brush.image.tiles.y == PrDrawExtend_None);
+    PrDrawMask mirrored = prDrawMaskWithin(&repeated, identity, PrIRect{310, 120, 320, 130});
+    CHECK(mirrored.brush.image.tiles.x == PrDrawExtend_None);
+    CHECK(mirrored.brush.image.tiles.y == PrDrawExtend_Reflect);
+    PrDrawMask across = prDrawMaskWithin(&repeated, identity, PrIRect{390, 220, 410, 230});
+    CHECK(across.brush.image.tiles.x == PrDrawExtend_Repeat);
+    // A mask that is not of a list stays as it is.
+    PrDrawColorStop stops[] = {{.offset = 0, .color = PrColor{1, 1, 1, 1}}, {.offset = 1, .color = PrColor{1, 1, 1, 0}}};
+    PrDrawBrush gradient = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{10000, 0}, stops, 2);
+    PrDrawMask ramp = prDrawMaskDefault(&gradient);
+    CHECK(sameMask(prDrawMaskWithin(&ramp, identity, PrIRect{0, 0, 10, 10}), ramp));
+    prDrawListRelease(list);
 }

@@ -56,7 +56,7 @@ TEST_CASE("a mask on an element of a mask's content applies, and the cycle it le
 }
 
 TEST_CASE("a clipPath of one shape is a clip of the list, in the user space of the element it clips") {
-    Drawing drawing(svgDocument("<clipPath id='c'><rect x='10' y='20' width='30' height='40'/></clipPath>"
+    Drawing drawing(svgDocument("<clipPath id='c'><path d='M 10 20 h 30 v 40 l -30 1 Z'/></clipPath>"
         "<g transform='translate(5 5)'><rect width='100' height='100' fill='#0000ff' clip-path='url(#c)'/></g>"));
     CHECK(countOf(drawing, PrDrawCommandKind_PushClipPath) == 1);
     CHECK(countOf(drawing, PrDrawCommandKind_PushGroup) == 0);
@@ -64,6 +64,24 @@ TEST_CASE("a clipPath of one shape is a clip of the list, in the user space of t
     CHECK(drawing.pixel(12, 22) == kWhite);
     CHECK(drawing.pixel(44, 64) == kBlue);
     CHECK(drawing.pixel(50, 70) == kWhite);
+}
+
+TEST_CASE("a clip path that is a rectangle with round or square corners is a clip to that rectangle") {
+    Drawing rounded(clipped("<clipPath id='c'><rect x='10' y='20' width='30' height='40' rx='5'/></clipPath>",
+        "clip-path='url(#c)'"));
+    CHECK(countOf(rounded, PrDrawCommandKind_PushClipCornerRect) == 1);
+    CHECK(countOf(rounded, PrDrawCommandKind_PushClipPath) == 0);
+    CHECK(rounded.pixel(25, 40) == kBlue);
+    CHECK(rounded.pixel(10, 20) == kWhite);
+    Drawing circle(clipped("<clipPath id='c'><circle cx='50' cy='50' r='20'/></clipPath>", "clip-path='url(#c)'"));
+    CHECK(countOf(circle, PrDrawCommandKind_PushClipCornerRect) == 1);
+    CHECK(circle.pixel(50, 50) == kBlue);
+    CHECK(circle.pixel(33, 33) == kWhite);
+    Drawing shape(clipped("", "clip-path='inset(10px round 5px)'"));
+    CHECK(countOf(shape, PrDrawCommandKind_PushClipCornerRect) == 1);
+    CHECK(countOf(shape, PrDrawCommandKind_PushClipPath) == 0);
+    Drawing triangle(clipped("", "clip-path='polygon(0 0, 100% 0, 0 100%)'"));
+    CHECK(countOf(triangle, PrDrawCommandKind_PushClipPath) == 1);
 }
 
 TEST_CASE("a clipPath's children are OR'd, and each takes its own clip-rule") {

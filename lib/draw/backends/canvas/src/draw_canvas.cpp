@@ -827,7 +827,7 @@ void drawShadow(Walk& w, const PrDrawCommand& c) {
     prPathClear(shape);
     prPathAddCornerRect(shape, g.shape);
     prPathTransform(shape, shifted);
-    float reach = sigma * 3 + 2;
+    float reach = prDrawBlurReach(sigma) + 2;
     PrRect shapeBounds = prPathBounds(shape);
     prDrawCanvasSave();
     sendTransform(prAffine2Identity());
@@ -1081,8 +1081,9 @@ uint32_t pushGroup(Walk& w, const PrDrawCommand* commands, uint32_t count, uint3
         return index;
     }
     PrIRect box = clipBox(w);
-    if (!prRectIsEmpty(g->bounds) && !prDrawCompositeIsUnbounded(c.composite))
-        box = prIRectIntersect(box, deviceBox(current(w).affine, g->bounds));
+    PrRect result{};
+    if (!prDrawCompositeIsUnbounded(c.composite) && prDrawGroupResultArea(g, &result))
+        box = prIRectIntersect(box, deviceBox(current(w).affine, result));
     // The context cannot map a projected plane through its projection, so a projected group draws nothing.
     if (prIRectIsEmpty(box) || g->projection != nullptr)
         return prDrawCommandGroupEnd(commands, count, index);

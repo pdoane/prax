@@ -625,6 +625,10 @@ PrStatus prGpuSamplerIntern(PrGpuDevice* device, const PrGpuSamplerDesc* desc, P
     PrStatus refused = refusal(device);
     if (refused != PrStatus_Ok)
         return refused;
+    bool border = desc->address[0] == PrGpuAddress_Border || desc->address[1] == PrGpuAddress_Border ||
+        desc->address[2] == PrGpuAddress_Border;
+    if (border && (device->infoFn(device).features & PrGpuFeatureFlag_BorderAddress) == 0)
+        return PrStatus_NotSupported;
     return device->samplerInternFn(device, desc, out);
 }
 
@@ -975,6 +979,9 @@ void prGpuCommandsCopyBuffer(PrGpuCommands* commands, PrGpuBuffer source, uint64
 void prGpuCommandsCopyTexture(PrGpuCommands* commands, PrGpuTexture source, const PrGpuTextureRegion* sourceRegion,
         PrGpuTexture target, const PrGpuTextureRegion* targetRegion) {
     PR_ASSERT(source.id != 0 && target.id != 0);
+    PR_ASSERT(prGpuFormatPlain(prGpuTextureDesc(prGpuCommandsDevice(commands), source).format) ==
+        prGpuFormatPlain(prGpuTextureDesc(prGpuCommandsDevice(commands), target).format) &&
+        "a copy between textures keeps their bits, in one format");
     commands->copyTextureFn(commands, source, sourceRegion, target, targetRegion);
 }
 

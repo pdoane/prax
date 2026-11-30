@@ -33,10 +33,6 @@ constexpr float kRed = 0.2126f;
 constexpr float kGreen = 0.7152f;
 constexpr float kBlue = 0.0722f;
 
-// How far a rectangle that stands for everything reaches, in pixels: the backdrop that a backdrop filter erases outside
-// its box.
-constexpr float kEverywhere = float(1 << 24);
-
 template <typename T>
 void appendKey(RawArray<uint8_t>& key, const T& value) {
     key.append(reinterpret_cast<const uint8_t*>(&value), uint32_t(sizeof(T)));
@@ -527,12 +523,14 @@ PrDrawFilterInput appendFunction(const PrLayoutFilter& f, PrDrawFilterInput inpu
 }
 
 // Returns the filter of the list at `index`, for a box whose border box is `box` and whose source filters' object
-// bounding box is `bounds` (PrLayoutSourceFunctions::filter), or null for none. Writes the region of a source that ends
-// the list to `region`. Sets `hidden` if a source hides the box. A backdrop's blur reads past its edges by mirroring
-// (filter-effects-2/#backdrop-filter-operation), within `edges`.
+// bounding box is `bounds` (PrLayoutSourceFunctions::filter), or null for none. The region of a source that ends the
+// list is the filter's region. Sets `spaced` if a source is in the list, whose nodes may have regions in the border
+// box's space. Sets `hidden` if a source hides the box. A backdrop's blur reads past its edges by mirroring
+// (filter-effects-2/#backdrop-filter-operation), within `edges`, which are its region.
 const PrDrawFilter* PR_NULLABLE filterOf(const LayoutEffectLists* lists, PrLayoutFilterIndex index, PrRect box,
-        PrRect bounds, bool backdrop, PrRect edges, PrRect* region, bool* hidden) {
-    *region = PrRect{};
+        PrRect bounds, bool backdrop, PrRect edges, bool* spaced, bool* hidden) {
+    *spaced = false;
+    PrRect region{};
     if (index == kPrLayoutFilterNone)
         return nullptr;
     const LayoutEffectEntry& entry = layoutEffectAt(lists, LayoutEffectKind_Filter, index);
@@ -543,7 +541,7 @@ const PrDrawFilter* PR_NULLABLE filterOf(const LayoutEffectLists* lists, PrLayou
     uint32_t added = 0;
     for (uint32_t i = 0; i < entry.filterCount && !*hidden; ++i) {
         const PrLayoutFilter& f = entry.filters[i];
-        *region = PrRect{};
+        region = PrRect{};
         if (f.kind == PrLayoutFilterKind_Source) {
             const PrLayoutSourceFunctions* functions = f.source.functions;
             PrLayoutSourceFilter result{.result = at};
@@ -556,7 +554,8 @@ const PrDrawFilter* PR_NULLABLE filterOf(const LayoutEffectLists* lists, PrLayou
             if (result.result != at)
                 ++added;
             at = result.result;
-            *region = result.region;
+            region = result.region;
+            *spaced = true;
             continue;
         }
         at = appendFunction(f, at, backdrop ? PrImageEdgeMode_Mirror : PrImageEdgeMode_None, builder);
@@ -565,6 +564,8 @@ const PrDrawFilter* PR_NULLABLE filterOf(const LayoutEffectLists* lists, PrLayou
     // A list whose items added nothing still filters, as an identity, so that its box keeps its group.
     if (!*hidden && added == 0)
         at = addNode(builder, PrDrawFilterKind_Offset, at, [](PrDrawFilterNode& n) { n.offset = PrVec2{0, 0}; });
+    if (!backdrop)
+        prDrawFilterBuilderSetRegion(builder, region);
     const PrDrawFilter* filter = *hidden ? nullptr : prDrawFilterCreate(builder);
     prDrawFilterBuilderDestroy(builder);
     return filter;
@@ -1258,24 +1259,15 @@ bool layoutEffectsResolve(const LayoutTree* tree, LayoutNodeIndex node, const La
     }
     bool hidden = false;
     out->filter = filterOf(&styles->effectLists, c.filter, border, prRectUnion(border, ink), false, PrRect{},
-        &out->filterRegion, &hidden);
+        &out->filterSpaced, &hidden);
     // The root is the outermost backdrop root, so nothing lies beneath it within one, and its backdrop filter reads
     // nothing (filter-effects-2/#BackdropRoot).
     bool root = layoutTreeNode(tree, node).parent == kPrLayoutNodeNone;
-    if (!hidden && !root && c.backdrop != kPrLayoutFilterNone) {
-        PrRect unused{};
+    // A box without area filters nothing beneath it.
+    if (!hidden && !root && c.backdrop != kPrLayoutFilterNone && !prRectIsEmpty(border)) {
+        bool unused = false;
         out->backdropShape = layoutBorderShape(styles, layoutDecorationStyle(styles, style), border);
         out->backdrop = filterOf(&styles->effectLists, c.backdrop, border, border, true, border, &unused, &hidden);
-        // The layer that the backdrop is filtered in reaches as far past the box as the filter reads, so that the
-        // filter's edges are those of its own region rather than the layer's.
-        if (out->backdrop != nullptr) {
-            PrRect region = prRectUnion(border, ink);
-            PrRect reach = prDrawFilterOutset(out->backdrop);
-            out->backdropRegion = PrRect{
-                region.left + reach.left, region.top + reach.top, region.right + reach.right,
-                region.bottom + reach.bottom,
-            };
-        }
     }
     if (hidden) {
         layoutEffectsReset(out);
@@ -1324,10 +1316,6 @@ LayoutEffectsPushed layoutEffectsPush(const LayoutResolvedEffects& effects, floa
     group.composite = e.composite;
     group.isolated = true;
     group.filter = e.filter;
-    group.bounds = e.filterRegion;
-    // A backdrop draws over the whole of a group without bounds. A filter without a region may draw anywhere.
-    if (e.backdrop != nullptr && e.filter == nullptr)
-        group.bounds = e.backdropRegion;
     group.backdrop = e.backdrop;
     PrDrawMask mask{};
     if (e.mask != nullptr) {
@@ -1338,9 +1326,10 @@ LayoutEffectsPushed layoutEffectsPush(const LayoutResolvedEffects& effects, floa
     ++pushed.groups;
     if (e.backdrop != nullptr) {
         // The backdrop shows within the border box and its corners (filter-effects-2/#backdrop-filter-operation), so
-        // the group's content starts with the backdrop erased outside them.
+        // the group's content starts with the backdrop erased outside the corners. The backdrop's region is the border
+        // box, so it draws nothing outside the box to erase.
         PrPath* outside = prPathCreate();
-        prPathAddRect(outside, PrRect{-kEverywhere, -kEverywhere, kEverywhere, kEverywhere});
+        prPathAddRect(outside, e.backdropShape.rect);
         prPathAddCornerRect(outside, e.backdropShape);
         prDrawListPath(list, outside, PrPathFillRule_EvenOdd,
             PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1), .composite = PrDrawComposite_DestinationOut});

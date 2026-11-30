@@ -44,6 +44,12 @@ pr_backend(draw triangles SHARED atlas INCLUDE backends/triangles/include SOURCE
 pr_backend(draw fragment SHARED atlas INCLUDE backends/fragment/include SOURCES
     backends/fragment/src/draw_fragment.cpp
     backends/fragment/src/draw_fragment_device.cpp
+    backends/fragment/src/draw_fragment_filter.cpp
+    backends/fragment/src/draw_fragment_finish.cpp
+    backends/fragment/src/draw_fragment_group.cpp
+    backends/fragment/src/draw_fragment_kept.cpp
+    backends/fragment/src/draw_fragment_reference.cpp
+    backends/fragment/src/draw_fragment_walk.cpp
 )
 
 # Writers. A writer rasterizes what its format cannot express with the CPU renderer.

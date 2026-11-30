@@ -6,6 +6,7 @@
 #include "pr/draw_blend2d.h"
 #include "pr/draw_cpu.h"
 #include "pr/draw_fragment.h"
+#include "pr/draw_fragment_reference.h"
 #include "pr/draw_imgui.h"
 #include "pr/draw_triangles.h"
 #include "pr/gpu_memory.h"
@@ -100,6 +101,15 @@ std::vector<RendererConfig> createConfigs(PrGpuDevice* PR_NULLABLE device, PrTex
                     anyFragment = true;
                 }
             }
+        }
+        // Fragment with every layer in a pass of its own, which measures what sharing layers saves.
+        PrDrawFragmentOptions own = prDrawFragmentOptionsDefault();
+        own.glyphDecoder = glyphDecoder(deviceTextures);
+        PrDrawRenderer* ownRenderer = nullptr;
+        if (prDrawFragmentCreate(device, &own, &ownRenderer) == PrStatus_Ok) {
+            prDrawFragmentSetReference(ownRenderer, PrDrawFragmentReferenceFlag_OwnLayers);
+            configs.push_back(RendererConfig{"fragment-own", ownRenderer, "fragment", family, deviceTextures});
+            anyFragment = true;
         }
         if (anyFragment)
             ++family;

@@ -8,62 +8,120 @@
 // with an Image paint's sampler beside its texture, so a run of instances is split into a draw for each run of them
 // that reads one texture and one sampler in each slot. A pass draws its instances as instanced strips. It issues one
 // draw for each run of instances that either all read the destination or all do not, with a pipeline for its target's
-// format and that mode. Within a run that does not read the destination, long runs of basic instances draw with a
-// separate pipeline. Its shader handles only basic instances, which make up most of a frame of text and rectangles, and
-// it is much smaller than the shader for every instance. Where the device's reads of the target are not ordered within
-// a draw, a run that reads the destination is drawn in batches of instances that cover disjoint pixels.
+// format and that mode. A run that blends over the destination draws with the pipeline of its instances' class
+// (FragmentClass), whose shader holds only the code that they need, and the builder orders a pass's instances so that
+// instances of one class form runs. Where the device's reads of the target are not ordered within a draw, a run that
+// reads the destination is drawn in batches of instances that cover disjoint pixels.
 //
 // The textures that the frames request are the renderer's own, and rest in the accesses of shader reads. Layers come
 // from a pool. The queue executes the commands that read a returned layer before those of the frame that takes it next,
 // and a pass into a layer begins with a barrier, so a layer is free as soon as its frame returns it.
+//
+// A kept layer (FragmentLayer::kept) is taken from the pool and never returned: once its frame has drawn it, its
+// texture joins the renderer's own textures under the layer's number, where later builds of the same frame find it,
+// until the frame releases it. A frame is prepared again only once its last command buffer was submitted or cancelled,
+// and the pass that draws the layer ends with a barrier into the accesses of fragment reads, so a build that reads a
+// kept layer runs after the work that drew it and sees what it drew. The device keeps a released texture until the work
+// that reads it is done (pr/gpu.h).
 
 #include "draw/backends/fragment/src/draw_fragment_device.h"
 
 #include "pr/align.h"
 #include "pr/alloc.h"
+#include "pr/assert.h"
+#include "pr/count_of.h"
 #include "pr/float.h"
 #include "pr/hash_index.h"
 #include "pr/integer.h"
 #include "pr/mem.h"
 #include "pr/raw_array.h"
+#include "pr/sort.h"
 
 #include "draw/backends/fragment/src/kDrawFragmentShaders.h"
 #include "draw/backends/fragment/src/kDrawFragmentSlotShaders.h"
 
 namespace pr_impl {
 
-// How a pipeline draws: painting blended over the destination, painting that reads the destination from the target, a
-// filter step that replaces the destination, basic instances blended over the destination (FragmentInstanceFlag_Basic),
-// painting that reads the destination from a snapshot of the layer, or painting that replaces the destination
+// How a pipeline draws: painting blended over the destination by the entry point of an instance class (FragmentClass),
+// painting that reads the destination from the target, a filter step that replaces the destination, painting that reads
+// the destination from a snapshot of the layer, or painting that replaces the destination
 // (FragmentInstanceFlag_Writes).
 enum {
     FragmentMode_Blend,
     FragmentMode_Read,
     FragmentMode_Filter,
-    FragmentMode_Basic,
     FragmentMode_Snapshot,
     FragmentMode_Write,
     FragmentMode_Count,
 };
 typedef uint8_t FragmentMode;
 
-// The entry points of each mode.
+// The entry points of the modes, and of each class for Blend.
 constexpr const char* kFragmentEntries[FragmentMode_Count] = {
     "fragmentShade",
     "fragmentBlend",
     "filterStep",
-    "fragmentShadeBasic",
     "fragmentBlendSnapshot",
     "fragmentShade",
 };
+constexpr const char* kFragmentClassEntries[FragmentClass_Count] = {
+    "fragmentShade",
+    "fragmentShadeBasic",
+    "fragmentShadeLayer",
+    "fragmentShadeImage",
+    "fragmentShadeRound",
+    "fragmentShadeShadow",
+    "fragmentShadeBasicClipped",
+    "fragmentShadeLayerClipped",
+    "fragmentShadeImageClipped",
+    "fragmentShadeRoundClipped",
+    "fragmentShadeShadowClipped",
+    "fragmentShadeBasic",
+};
+
+// The entry point of each filter operation (FragmentFilterOp), which holds only that operation's code, or null for the
+// operations that the general entry point carries out. Morphology, convolution, turbulence, displacement and lighting
+// share the general one.
+constexpr const char* kFragmentFilterOpEntries[] = {
+    "filterOffset",
+    "filterFlood",
+    "filterColorMatrix",
+    "filterTransfer",
+    "filterComposite",
+    "filterArithmetic",
+    "filterBlur",
+    "filterBlur",
+    "filterReduce",
+    "filterExpand",
+    nullptr,
+    nullptr,
+    nullptr,
+    nullptr,
+    "filterTile",
+    "filterAlpha",
+    "filterAlphaRed",
+    "filterDropShadow",
+    "filterInverseAlpha",
+    "filterColorize",
+    "filterOver",
+    "filterAtop",
+    "filterMask",
+    nullptr,
+    nullptr,
+    "filterMix",
+    "filterConvert",
+    "filterBlurShadow",
+};
+static_assert(countOf(kFragmentFilterOpEntries) == FragmentFilterOp_BlurShadow + 1);
 
 struct FragmentPipeline {
     PrGpuFormat format;
     FragmentMode mode;
+    uint32_t variant;               // Blend: the FragmentClass whose entry point it runs; Filter: a FragmentFilterEntry
     PrGpuPipeline pipeline;
 };
 
-// A texture that a frame's requests created.
+// A texture that a frame's requests created, or the texture of a kept layer.
 struct FragmentOwnTexture {
     uint32_t id;                    // the texture's number in the frames' requests
     PrGpuTexture texture;
@@ -141,9 +199,15 @@ struct FragmentFrameState {
     uint64_t dataOffset;
     bool prepared;
     RawArray<PrGpuTexture> textures;   // the frame's table, by index, zero for a texture that is gone
-    RawArray<uint32_t> layers;         // for each of the frame's layers, its index in the pool, or kArrayMissing if not
-                                       // from the pool
-    RawArray<PrGpuTexture> hostLayers; // for each of the frame's layers, the host's texture if it is one, or zero
+
+    // For each of the frame's layers, the index in the pool of its texture or of its atlas's, or kArrayMissing if not
+    // from the pool.
+    RawArray<uint32_t> layers;
+
+    // For each of the frame's layers, its texture if it is not the pool's: the host's texture, or the texture of a kept
+    // layer. Zero for a layer from the pool.
+    RawArray<PrGpuTexture> heldLayers;
+
     KeyIndex layerIds;                 // the frame's layers, by their textures
 };
 
@@ -152,6 +216,7 @@ struct FragmentDevice {
     PrGpuShaderLibrary* library;
     bool targetReads;               // the device reads the target (PrGpuFeatureFlag_TargetReads)
     bool orderedReads;              // the device's reads of the target are ordered within a draw
+    bool border;                    // the device's samplers address by Border (PrGpuFeatureFlag_BorderAddress)
     bool slots;                     // the device has no bindless, so the shaders read through slots
     PrGpuTexture blank;             // slots: a transparent texel, bound to the slots that a draw leaves empty
     uint32_t samplers[kFragmentSamplers];
@@ -161,6 +226,12 @@ struct FragmentDevice {
     RawArray<FragmentFrameState> frames;
     RawArray<FragmentPooledLayer> pool;
     uint64_t prepares;
+
+    // Scratch for takeLayers: the frame's layers and atlases from the pool, by their first pass and by their last, and
+    // the pool's index of each atlas's texture.
+    RawArray<uint32_t> spans;
+    RawArray<uint32_t> ending;
+    RawArray<uint32_t> atlases;
 };
 
 namespace {
@@ -175,34 +246,45 @@ uint32_t textureIndex(const FragmentDevice* d, uint32_t id) {
     return at != kHashMissing ? at : kArrayMissing;
 }
 
-// Returns the pipeline that draws into targets of `format` in `mode`, created on first use, or zero if the device
-// cannot create it.
-PrGpuPipeline pipelineFor(FragmentDevice* d, PrGpuFormat format, FragmentMode mode) {
+// Returns the pipeline that draws into targets of `format` in `mode`, for Blend with the entry point of the class
+// `variant` and for Filter with the entry point of the operation `variant` less one (kFragmentFilterOpEntries), created
+// on first use, or zero if the device cannot create it. Zero is the general entry point of either. Every class but
+// General runs the vertex shader classVertex, which passes what those classes read (ClassVertexOut).
+PrGpuPipeline pipelineFor(FragmentDevice* d, PrGpuFormat format, FragmentMode mode, uint32_t variant) {
+    if (mode != FragmentMode_Blend && mode != FragmentMode_Filter)
+        variant = 0;
     for (uint32_t i = 0; i < d->pipelines.count; ++i) {
         const FragmentPipeline& p = d->pipelines.data[i];
-        if (p.format == format && p.mode == mode)
+        if (p.format == format && p.mode == mode && p.variant == variant)
             return p.pipeline;
     }
     PrGpuGraphicsPipelineDesc desc = prGpuGraphicsPipelineDescDefault(d->library);
     desc.vertex = "instanceVertex";
     desc.fragment = kFragmentEntries[mode];
+    if (mode == FragmentMode_Blend) {
+        desc.fragment = kFragmentClassEntries[variant];
+        if (variant != FragmentClass_General)
+            desc.vertex = "classVertex";
+    } else if (mode == FragmentMode_Filter && variant != 0) {
+        desc.fragment = kFragmentFilterOpEntries[variant - 1];
+    }
     desc.topology = PrGpuTopology_TriangleStrip;
     desc.formats.colorCount = 1;
     desc.formats.color[0] = format;
-    if (mode == FragmentMode_Blend || mode == FragmentMode_Basic)
+    if (mode == FragmentMode_Blend && variant != FragmentClass_Opaque)
         desc.blend[0] = prGpuBlendPremultiplied();
     desc.readsTarget = mode == FragmentMode_Read;
     desc.name = "fragment";
     PrGpuPipeline pipeline{};
     prGpuPipelineCreateGraphics(d->device, &desc, &pipeline);
-    d->pipelines.push(FragmentPipeline{format, mode, pipeline});
+    d->pipelines.push(FragmentPipeline{format, mode, variant, pipeline});
     return pipeline;
 }
 
-// Returns the texture that the frame's layer draws into: the host's, or the pool's, or zero for none.
+// Returns the texture that the frame's layer draws into: the host's, a kept layer's, the pool's, or zero for none.
 PrGpuTexture layerTexture(const FragmentDevice* d, const FragmentFrameState& state, uint32_t layer) {
-    if (state.hostLayers.data[layer].id != 0)
-        return state.hostLayers.data[layer];
+    if (state.heldLayers.data[layer].id != 0)
+        return state.heldLayers.data[layer];
     uint32_t pooled = state.layers.data[layer];
     return pooled == kArrayMissing ? PrGpuTexture{} : d->pool.data[pooled].texture;
 }
@@ -228,6 +310,11 @@ uint32_t takeLayer(FragmentDevice* d, const FragmentLayer& layer, PrGpuFormat fo
         const FragmentPooledLayer& l = d->pool.data[i];
         if (l.texture.id == 0 || l.taken || l.format != format || l.width < width || l.height < height ||
                 l.exact != exact || l.mipmapped != layer.mipmapped || (exact && (l.width != width || l.height != height)))
+            continue;
+        // A pass clears and stores its whole attachment, so a texture much larger than the layer costs more than a new
+        // one.
+        uint64_t granted = uint64_t(alignUp(width, kLayerGranule)) * alignUp(height, kLayerGranule);
+        if (uint64_t(l.width) * l.height > 2 * granted)
             continue;
         if (best == kArrayMissing ||
                 uint64_t(l.width) * l.height < uint64_t(d->pool.data[best].width) * d->pool.data[best].height)
@@ -287,13 +374,23 @@ FragmentFrameState* PR_NULLABLE stateOf(FragmentDevice* d, const FragmentFrame* 
     return nullptr;
 }
 
-// Returns the pool's format for a layer of the frame. If the host draws into the layer, it is the target's format, so
-// that the host draws as it draws into the target. Otherwise the layer's precision decides it.
-PrGpuFormat layerFormat(const FragmentFrame* frame, uint32_t layer, PrGpuFormat target) {
+// Returns the format of a layer of the frame. The host's texture keeps its own format, which the layer's precision does
+// not describe. If the host draws into the layer, it is the target's format, so that the host draws as it draws into
+// the target. A snapshot holds a copy of its layer's texels, so it is its layer's format. Otherwise the layer's
+// precision decides it.
+PrGpuFormat layerFormat(const FragmentDevice* d, const FragmentFrame* frame, uint32_t layer, PrGpuFormat target) {
+    uint32_t host = frame->layers[layer].hostTexture;
+    if (host != 0)
+        return prGpuTextureDesc(d->device, frame->hostTextures[host - 1]).format;
     for (uint32_t i = 0; i < frame->passCount; ++i) {
-        if (frame->passes[i].beneath && frame->passes[i].layer == layer + 1)
+        const FragmentPass& p = frame->passes[i];
+        if (p.beneath && p.layer == layer + 1)
             return target;
+        if (p.copy == layer + 1)
+            return layerFormat(d, frame, p.layer - 1, target);
     }
+    if (frame->layers[layer].single)
+        return PrGpuFormat_R16F;
     return frame->layers[layer].precise ? PrGpuFormat_Rgba16F : PrGpuFormat_Rgba8;
 }
 
@@ -313,105 +410,6 @@ PrIRect intersection(const PrIRect& a, const PrIRect& b) {
     return c;
 }
 
-// The number of target pixels that a run of basic instances must cover to draw on its own with the basic pipeline. A
-// smaller run draws with the instances around it in the blend pipeline. One draw costs the CPU about as much as the
-// basic pipeline saves the GPU over tens of thousands of pixels. The threshold keeps a list that alternates between
-// kinds of instances to a few draws.
-constexpr float kBasicRunPixels = 65536;
-
-// A run of basic instances: its end, and the target pixels that their quads cover.
-struct BasicRun {
-    uint32_t end;
-    float pixels;
-};
-
-// Returns the run of basic instances that starts at `start` and stops at or before `end`. The pixel count stops once it
-// reaches kBasicRunPixels, and triangles add nothing to it.
-BasicRun basicRun(const FragmentFrame* frame, uint32_t start, uint32_t end) {
-    BasicRun run{start, 0};
-    for (; run.end < end; ++run.end) {
-        const FragmentInstance& i = frame->instances[run.end];
-        if ((i.flags & FragmentInstanceFlag_Basic) == 0)
-            break;
-        if (run.pixels < kBasicRunPixels && (i.flags & FragmentInstanceFlag_Coverage) != FragmentCoverage_Triangle) {
-            const PrAffine2& m = i.transform;
-            run.pixels += prF32Abs((i.bounds.right - i.bounds.left) * (i.bounds.bottom - i.bounds.top) *
-                (m.a * m.d - m.b * m.c));
-        }
-    }
-    return run;
-}
-
-// What a draw reads through its Texture slots, by FragmentSlot: each texture an index in the frame's table, and each
-// sampler an index below kFragmentSamplers, or kAny where its instances read none. The snapshot's slot is the pass's,
-// and is never set here.
-struct SlotTextures {
-    uint32_t at[FragmentSlot_Count];
-    uint32_t samplers[FragmentSlot_Count];
-};
-
-constexpr uint32_t kAny = 0xffffffffu;
-
-SlotTextures noSlotTextures() {
-    SlotTextures s;
-    for (uint32_t k = 0; k < FragmentSlot_Count; ++k) {
-        s.at[k] = kAny;
-        s.samplers[k] = kAny;
-    }
-    return s;
-}
-
-// Sets the Layer slot to the entry named by its index plus one, and the Under slot after it to the entry under it, as
-// draw_fragment.slang's layerAt reads them.
-void setLayer(const FragmentFrame* frame, FragmentSlot slot, uint32_t entry, SlotTextures& s) {
-    if (entry == 0 || entry > frame->textureCount)
-        return;
-    s.at[slot] = entry - 1;
-    uint32_t under = frame->textures[entry - 1].under;
-    if (under != 0 && under <= frame->textureCount)
-        s.at[slot + 1] = under - 1;
-}
-
-// The textures that the instance reads, as draw_fragment.slang's shade reads them.
-SlotTextures instanceTextures(const FragmentFrame* frame, const FragmentInstance& i) {
-    SlotTextures s = noSlotTextures();
-    if ((i.flags & FragmentInstanceFlag_Coverage) == FragmentCoverage_Atlas && i.data != 0)
-        s.at[FragmentSlot_Coverage] = i.data - 1;
-    if (i.clip != 0)
-        setLayer(frame, FragmentSlot_Layer1, frame->clips[i.clip - 1].mask, s);
-    if (i.paint == 0)
-        return s;
-    const FragmentPaint& r = frame->paints[i.paint - 1];
-    if (r.kind == FragmentPaintKind_Image && r.texture != 0) {
-        s.at[FragmentSlot_Layer0] = r.texture - 1;
-        // Nearest reads one texel, with no sampler.
-        if (r.read == FragmentImageRead_Sampler && r.sampling != PrDrawSampling_Nearest)
-            s.samplers[FragmentSlot_Layer0] = r.sampler;
-    }
-    if (r.kind == FragmentPaintKind_Layer)
-        setLayer(frame, FragmentSlot_Layer0, r.texture, s);
-    if (r.groupMask != FragmentMask_None)
-        setLayer(frame, FragmentSlot_Layer2, r.groupMaskTexture, s);
-    return s;
-}
-
-// Adds what `s` reads to `into`, unless a slot that both read would hold two textures or two samplers. Returns whether
-// it did.
-bool mergeSlotTextures(SlotTextures& into, const SlotTextures& s) {
-    auto conflicts = [](uint32_t a, uint32_t b) { return a != kAny && b != kAny && a != b; };
-    for (uint32_t k = 0; k < FragmentSlot_Count; ++k) {
-        if (conflicts(s.at[k], into.at[k]) || conflicts(s.samplers[k], into.samplers[k]))
-            return false;
-    }
-    for (uint32_t k = 0; k < FragmentSlot_Count; ++k) {
-        if (s.at[k] != kAny)
-            into.at[k] = s.at[k];
-        if (s.samplers[k] != kAny)
-            into.samplers[k] = s.samplers[k];
-    }
-    return true;
-}
-
 // What the Texture slots of a pass hold, by FragmentSlot: zero for a slot that holds no texture yet.
 struct SlotBindings {
     PrGpuTexture textures[FragmentSlot_Count];
@@ -422,16 +420,16 @@ struct SlotBindings {
 // texture and the first sampler, since a draw reads every slot that its shaders use (pr/gpu.h). A texture that is gone
 // reads as the blank one.
 void bindSlotTextures(const FragmentDevice* d, const FragmentFrameState& state, PrGpuCommands* commands,
-        const SlotTextures& s, SlotBindings& bindings) {
+        const FragmentSlotTextures& s, SlotBindings& bindings) {
     for (uint32_t k = FragmentSlot_Coverage; k < FragmentSlot_Count; ++k) {
         PrGpuTexture texture = bindings.textures[k].id != 0 ? bindings.textures[k] : d->blank;
-        if (s.at[k] != kAny) {
+        if (s.at[k] != kFragmentSlotAny) {
             texture = d->blank;
             if (s.at[k] < state.textures.count && state.textures.data[s.at[k]].id != 0)
                 texture = state.textures.data[s.at[k]];
         }
         PrGpuSampler sampler = bindings.samplers[k].id != 0 ? bindings.samplers[k] : PrGpuSampler{d->samplers[0]};
-        if (s.samplers[k] != kAny)
+        if (s.samplers[k] != kFragmentSlotAny)
             sampler = PrGpuSampler{d->samplers[s.samplers[k]]};
         if (bindings.textures[k].id == texture.id && bindings.samplers[k].id == sampler.id)
             continue;
@@ -441,9 +439,19 @@ void bindSlotTextures(const FragmentDevice* d, const FragmentFrameState& state, 
     }
 }
 
+// Returns the end of the instances from `first`, before `end`, that one draw through slots binds textures for: the
+// longest run of them that reads one texture and one sampler in each slot. `s` receives what they read.
+uint32_t slotRunEnd(const FragmentFrame* frame, uint32_t first, uint32_t end, FragmentSlotTextures& s) {
+    s = fragmentNoSlotTextures();
+    uint32_t stop = first;
+    while (stop < end && fragmentMergeSlotTextures(s, fragmentInstanceTextures(frame, frame->instances[stop])))
+        ++stop;
+    return stop;
+}
+
 // Draws `count` instances from `first` with the push data. Through slots, it binds the textures that they read, and
-// issues a draw for each run of them that reads one texture and one sampler in each slot. A filter step's draw reads
-// its inputs.
+// issues a draw for each run of them that reads one texture and one sampler in each slot (slotRunEnd). A filter step's
+// draw reads its inputs.
 void drawInstances(const FragmentDevice* d, const FragmentFrame* frame, const FragmentFrameState& state,
         SlotBindings& bindings, PrGpuPass* pass, FragmentPush& push, uint32_t first, uint32_t count,
         const FragmentFilter* PR_NULLABLE filter) {
@@ -455,9 +463,12 @@ void drawInstances(const FragmentDevice* d, const FragmentFrame* frame, const Fr
         return;
     }
     if (filter != nullptr) {
-        SlotTextures s = noSlotTextures();
+        FragmentSlotTextures s = fragmentNoSlotTextures();
         for (uint32_t k = 0; k < 3; ++k)
-            setLayer(frame, FragmentSlot_Layer0 + 2 * k, filter->inputs[k], s);
+            fragmentSetSlotLayer(frame, FragmentSlot_Layer0 + 2 * k, filter->inputs[k], s);
+        // A step filters its inputs through this sampler where it reads them bilinearly.
+        for (uint32_t k = 0; k < 3; ++k)
+            s.samplers[FragmentSlot_Layer0 + 2 * k] = kFragmentFilterSampler;
         bindSlotTextures(d, state, commands, s, bindings);
         push.first = first;
         prGpuCommandsSetPush(commands, &push, sizeof(push));
@@ -466,10 +477,8 @@ void drawInstances(const FragmentDevice* d, const FragmentFrame* frame, const Fr
     }
     uint32_t end = first + count;
     while (first < end) {
-        SlotTextures s = noSlotTextures();
-        uint32_t stop = first;
-        while (stop < end && mergeSlotTextures(s, instanceTextures(frame, frame->instances[stop])))
-            ++stop;
+        FragmentSlotTextures s;
+        uint32_t stop = slotRunEnd(frame, first, end, s);
         bindSlotTextures(d, state, commands, s, bindings);
         push.first = first;
         prGpuCommandsSetPush(commands, &push, sizeof(push));
@@ -478,10 +487,80 @@ void drawInstances(const FragmentDevice* d, const FragmentFrame* frame, const Fr
     }
 }
 
-// Draws the pass's instances into `pass`, whose attachment is the target or the pass's layer. It issues one draw for
-// each run of instances that either all read the destination or all do not, or runs the pass's filter step over them.
-// In a run that does not read the destination, long runs of basic instances draw with the basic pipeline. The target's
-// pixel (0, 0) is at `at` of the attachment, and `scissor` limits the draws.
+// Calls `fn(mode, instanceClass, first, count)` with each run of the pass's instances that one pipeline draws, in
+// order. A pass with a filter is one run of its step. Otherwise the runs follow the instances: runs that replace the
+// destination, runs that read it, from the target or from the pass's snapshot, and runs that blend over it, each with
+// the entry point of its instances' class. This is the one place that chooses a run's pipeline.
+template <typename Fn>
+void eachRun(const FragmentFrame* frame, const FragmentPass& fp, Fn fn) {
+    if (fp.count == 0)
+        return;
+    if (fp.filter != 0) {
+        fn(FragmentMode_Filter, FragmentClass_General, fp.first, fp.count);
+        return;
+    }
+    uint32_t start = fp.first;
+    uint32_t end = fp.first + fp.count;
+    constexpr FragmentInstanceFlags kRun = FragmentInstanceFlag_ReadsDestination | FragmentInstanceFlag_Writes;
+    while (start < end) {
+        FragmentInstanceFlags kind = frame->instances[start].flags & kRun;
+        uint32_t stop = start + 1;
+        while (stop < end && (frame->instances[stop].flags & kRun) == kind)
+            ++stop;
+        if ((kind & FragmentInstanceFlag_Writes) != 0) {
+            fn(FragmentMode_Write, FragmentClass_General, start, stop - start);
+        } else if ((kind & FragmentInstanceFlag_ReadsDestination) != 0) {
+            FragmentMode mode = fp.snapshot != 0 ? FragmentMode_Snapshot : FragmentMode_Read;
+            fn(mode, FragmentClass_General, start, stop - start);
+        } else {
+            uint32_t at = start;
+            while (at < stop) {
+                FragmentClass c = fragmentInstanceClass(frame->instances[at]);
+                uint32_t to = at + 1;
+                while (to < stop && fragmentInstanceClass(frame->instances[to]) == c)
+                    ++to;
+                fn(FragmentMode_Blend, c, at, to - at);
+                at = to;
+            }
+        }
+        start = stop;
+    }
+}
+
+// The most instances in one batch of a run that reads the destination on a device whose reads are not ordered.
+constexpr uint32_t kReadBatchMax = 64;
+
+// Returns the end of the batch of instances from `start`, before `stop`, whose pixels are disjoint, so that one draw
+// reads what the draws before it left. `offset` moves the target's pixels to the attachment's, within `limit`. Writes
+// the bounds of the batch's pixels to `bounds`.
+uint32_t readBatchEnd(const FragmentFrame* frame, uint32_t start, uint32_t stop, PrVec2 offset, PrIRect limit, PrIRect* bounds) {
+    PrIRect rects[kReadBatchMax];
+    uint32_t batch = start;
+    uint32_t count = 0;
+    while (batch < stop && count < kReadBatchMax) {
+        PrIRect rect = fragmentInstancePixels(frame->instances[batch], offset, limit);
+        bool overlaps = false;
+        for (uint32_t k = 0; k < count && !overlaps; ++k)
+            overlaps = rectsOverlap(rect, rects[k]);
+        if (overlaps)
+            break;
+        if (count == 0)
+            *bounds = rect;
+        else
+            *bounds = PrIRect{
+                bounds->left < rect.left ? bounds->left : rect.left,
+                bounds->top < rect.top ? bounds->top : rect.top,
+                bounds->right > rect.right ? bounds->right : rect.right,
+                bounds->bottom > rect.bottom ? bounds->bottom : rect.bottom,
+            };
+        rects[count++] = rect;
+        ++batch;
+    }
+    return batch;
+}
+
+// Draws the pass's instances into `pass`, whose attachment is the target or the pass's layer, as eachRun divides them.
+// The target's pixel (0, 0) is at `at` of the attachment, and `scissor` limits the draws.
 void encodePass(FragmentDevice* d, const FragmentFrame* frame, const FragmentFrameState& state, const FragmentPass& fp,
         PrGpuPass* pass, PrIVec2 at, PrIRect scissor) {
     if (fp.count == 0)
@@ -500,8 +579,9 @@ void encodePass(FragmentDevice* d, const FragmentFrame* frame, const FragmentFra
         float place[4] = {float(l.origin.x), float(l.origin.y), float(l.extent.x), float(l.extent.y)};
         for (uint32_t k = 0; k < 4; ++k)
             into[k] = place[k];
-        view[0] = 0;
-        view[1] = 0;
+        // A shared layer's pixel (0, 0) is its atlas's texel `at`.
+        view[0] = float(l.at.x);
+        view[1] = float(l.at.y);
     }
     prGpuPassSetViewport(pass, PrRect{view[0], view[1], view[0] + into[2], view[1] + into[3]}, 0, 1);
     prGpuPassSetScissor(pass, scissor);
@@ -511,108 +591,110 @@ void encodePass(FragmentDevice* d, const FragmentFrame* frame, const FragmentFra
         fp.filter != 0 ? fp.filter - 1 : 0,
         fp.first,
     };
-    if (fp.filter != 0) {
-        PrGpuPipeline pipeline = pipelineFor(d, format, FragmentMode_Filter);
-        if (pipeline.id == 0)
-            return;
-        prGpuCommandsSetPipeline(commands, pipeline);
-        drawInstances(d, frame, state, bindings, pass, push, fp.first, fp.count, &frame->filters[fp.filter - 1]);
-        return;
-    }
     // The pixels that a draw may touch, which bound the batches of a run that reads the destination.
     PrIRect limit = intersection(PrIRect{
         int32_t(view[0]), int32_t(view[1]), int32_t(view[0] + into[2]),
         int32_t(view[1] + into[3]),
     }, scissor);
-    const float offset[2] = {view[0] - into[0], view[1] - into[1]};
-    constexpr uint32_t kReadBatchMax = 64;
-    PrIRect rects[kReadBatchMax];
-    uint32_t start = fp.first;
-    uint32_t end = fp.first + fp.count;
-    constexpr FragmentInstanceFlags kRun = FragmentInstanceFlag_ReadsDestination | FragmentInstanceFlag_Writes;
-    while (start < end) {
-        FragmentInstanceFlags kind = frame->instances[start].flags & kRun;
-        bool reads = (kind & FragmentInstanceFlag_ReadsDestination) != 0;
-        uint32_t stop = start + 1;
-        while (stop < end && (frame->instances[stop].flags & kRun) == kind)
-            ++stop;
-        if ((kind & FragmentInstanceFlag_Writes) != 0) {
-            PrGpuPipeline pipeline = pipelineFor(d, format, FragmentMode_Write);
-            if (pipeline.id != 0) {
-                prGpuCommandsSetPipeline(commands, pipeline);
-                drawInstances(d, frame, state, bindings, pass, push, start, stop - start, nullptr);
-            }
-            start = stop;
-            continue;
+    const PrVec2 offset{view[0] - into[0], view[1] - into[1]};
+    eachRun(frame, fp, [&](FragmentMode mode, FragmentClass instanceClass, uint32_t first, uint32_t count) {
+        uint32_t variant = instanceClass;
+        if (mode == FragmentMode_Filter) {
+            uint32_t op = frame->filters[fp.filter - 1].op;
+            bool own = op < countOf(kFragmentFilterOpEntries) && kFragmentFilterOpEntries[op] != nullptr;
+            variant = own ? op + 1 : 0;
         }
-        if (!reads) {
-            // Alternates draws between the basic pipeline and the blend pipeline, which shades every kind of instance.
-            while (start < stop) {
-                BasicRun run = basicRun(frame, start, stop);
-                uint32_t to = run.end;
-                bool basic = run.pixels >= kBasicRunPixels || run.end == stop;
-                if (!basic) {
-                    // The blend pipeline draws up to the next long run of basic instances.
-                    while (to < stop) {
-                        BasicRun next = basicRun(frame, to, stop);
-                        if (next.pixels >= kBasicRunPixels)
-                            break;
-                        to = next.end == to ? to + 1 : next.end;
-                    }
-                }
-                PrGpuPipeline pipeline = pipelineFor(d, format, basic ? FragmentMode_Basic : FragmentMode_Blend);
-                if (pipeline.id == 0 && basic)
-                    pipeline = pipelineFor(d, format, FragmentMode_Blend);
-                if (pipeline.id != 0) {
-                    prGpuCommandsSetPipeline(commands, pipeline);
-                    drawInstances(d, frame, state, bindings, pass, push, start, to - start, nullptr);
-                }
-                start = to;
-            }
-            continue;
-        }
-        bool snapshot = fp.snapshot != 0;
-        PrGpuPipeline pipeline = pipelineFor(d, format, snapshot ? FragmentMode_Snapshot : FragmentMode_Read);
-        if (pipeline.id == 0) {
-            start = stop;
-            continue;
-        }
+        PrGpuPipeline pipeline = pipelineFor(d, format, mode, variant);
+        if (pipeline.id == 0 && variant != 0)
+            pipeline = pipelineFor(d, format, mode, 0);
+        if (pipeline.id == 0)
+            return;
         prGpuCommandsSetPipeline(commands, pipeline);
-        if (snapshot || d->orderedReads) {
-            drawInstances(d, frame, state, bindings, pass, push, start, stop - start, nullptr);
-            start = stop;
-            continue;
+        if (mode == FragmentMode_Filter) {
+            drawInstances(d, frame, state, bindings, pass, push, first, count, &frame->filters[fp.filter - 1]);
+            return;
+        }
+        if (mode != FragmentMode_Read || d->orderedReads) {
+            drawInstances(d, frame, state, bindings, pass, push, first, count, nullptr);
+            return;
         }
         // Batches of instances whose pixels are disjoint, each with the scissor over its pixels.
-        while (start < stop) {
-            uint32_t batch = start;
-            uint32_t count = 0;
+        uint32_t end = first + count;
+        while (first < end) {
             PrIRect bounds{};
-            while (batch < stop && count < kReadBatchMax) {
-                PrIRect rect = fragmentInstancePixels(frame->instances[batch], PrVec2{offset[0], offset[1]}, limit);
-                bool overlaps = false;
-                for (uint32_t k = 0; k < count && !overlaps; ++k)
-                    overlaps = rectsOverlap(rect, rects[k]);
-                if (overlaps)
-                    break;
-                if (count == 0)
-                    bounds = rect;
-                else
-                    bounds = PrIRect{
-                        bounds.left < rect.left ? bounds.left : rect.left,
-                        bounds.top < rect.top ? bounds.top : rect.top,
-                        bounds.right > rect.right ? bounds.right : rect.right,
-                        bounds.bottom > rect.bottom ? bounds.bottom : rect.bottom,
-                    };
-                rects[count++] = rect;
-                ++batch;
-            }
+            uint32_t batch = readBatchEnd(frame, first, end, offset, limit, &bounds);
             prGpuPassSetScissor(pass, bounds);
-            drawInstances(d, frame, state, bindings, pass, push, start, batch - start, nullptr);
-            start = batch;
+            drawInstances(d, frame, state, bindings, pass, push, first, batch - first, nullptr);
+            first = batch;
         }
         prGpuPassSetScissor(pass, scissor);
+    });
+}
+
+// A pipeline in the statistics: a mode, and for Blend the class whose entry point it runs.
+struct FragmentStatsPipeline {
+    const char* name;
+    FragmentMode mode;
+    FragmentClass instanceClass;
+};
+
+// The pipelines in the order that the statistics report them: the classes' from the smallest, then the other modes'.
+constexpr FragmentStatsPipeline kFragmentStatsPipelines[] = {
+    {"basic", FragmentMode_Blend, FragmentClass_Basic},
+    {"basic clipped", FragmentMode_Blend, FragmentClass_BasicClipped},
+    {"layer", FragmentMode_Blend, FragmentClass_Layer},
+    {"layer clipped", FragmentMode_Blend, FragmentClass_LayerClipped},
+    {"image", FragmentMode_Blend, FragmentClass_Image},
+    {"image clipped", FragmentMode_Blend, FragmentClass_ImageClipped},
+    {"round", FragmentMode_Blend, FragmentClass_Round},
+    {"round clipped", FragmentMode_Blend, FragmentClass_RoundClipped},
+    {"shadow", FragmentMode_Blend, FragmentClass_Shadow},
+    {"shadow clipped", FragmentMode_Blend, FragmentClass_ShadowClipped},
+    {"opaque", FragmentMode_Blend, FragmentClass_Opaque},
+    {"general", FragmentMode_Blend, FragmentClass_General},
+    {"read", FragmentMode_Read, FragmentClass_General},
+    {"snapshot", FragmentMode_Snapshot, FragmentClass_General},
+    {"write", FragmentMode_Write, FragmentClass_General},
+    {"filter", FragmentMode_Filter, FragmentClass_General},
+};
+constexpr uint32_t kFragmentStatsPipelineCount = uint32_t(countOf(kFragmentStatsPipelines));
+static_assert(kFragmentStatsPipelineCount == uint32_t(FragmentClass_Count) + uint32_t(FragmentMode_Count) - 1);
+static_assert(kFragmentStatsPipelineCount <= uint32_t(kPrDrawStatsMaxPipelines));
+
+// Returns the index in kFragmentStatsPipelines of the pipeline that draws in `mode` with `instanceClass`.
+uint32_t statsPipelineIndex(FragmentMode mode, FragmentClass instanceClass) {
+    for (uint32_t k = 0; k < kFragmentStatsPipelineCount; ++k) {
+        const FragmentStatsPipeline& p = kFragmentStatsPipelines[k];
+        if (p.mode == mode && (mode != FragmentMode_Blend || p.instanceClass == instanceClass))
+            return k;
     }
+    return kFragmentStatsPipelineCount - 1;
+}
+
+// Returns the number of draws that the device issues for a run of `count` instances from `first` in `mode`, as
+// encodePass issues them into an attachment that `offset` and `limit` place.
+uint32_t drawsOf(const FragmentDevice* d, const FragmentFrame* frame, FragmentMode mode, uint32_t first,
+        uint32_t count, PrVec2 offset, PrIRect limit) {
+    if (mode == FragmentMode_Filter || (!d->slots && (mode != FragmentMode_Read || d->orderedReads)))
+        return 1;
+    uint32_t draws = 0;
+    uint32_t end = first + count;
+    while (first < end) {
+        PrIRect bounds{};
+        uint32_t batch = end;
+        if (mode == FragmentMode_Read && !d->orderedReads)
+            batch = readBatchEnd(frame, first, end, offset, limit, &bounds);
+        if (!d->slots) {
+            ++draws;
+        } else {
+            for (uint32_t at = first; at < batch; ++draws) {
+                FragmentSlotTextures s;
+                at = slotRunEnd(frame, at, batch, s);
+            }
+        }
+        first = batch;
+    }
+    return draws;
 }
 
 // Copies the box of a copy pass from its layer into its snapshot layer, between the passes that draw into the layer.
@@ -635,6 +717,108 @@ void copySnapshot(FragmentDevice* d, const FragmentFrame* frame, const FragmentF
     prGpuCommandsCopyTexture(commands, layer, &region, snapshot, &region);
     prGpuCommandsTextureBarrier(commands, layer, all, PrGpuAccessFlag_CopyRead, PrGpuAccessFlag_FragmentRead);
     prGpuCommandsTextureBarrier(commands, snapshot, all, PrGpuAccessFlag_CopyWrite, PrGpuAccessFlag_FragmentRead);
+}
+
+// Frees the kept layers' textures of the `count` texture numbers.
+void releaseKept(FragmentDevice* d, const uint32_t* ids, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t id = ids[i];
+        uint32_t at = textureIndex(d, id);
+        if (at == kArrayMissing)
+            continue;
+        prGpuTextureRelease(d->device, d->textures.data[at].texture);
+        d->textureIds.index.erase(KeyIndex::hashOf(id), at);
+        uint32_t last = d->textures.count - 1;
+        if (at != last) {
+            d->textureIds.index.relocate(KeyIndex::hashOf(d->textures.data[last].id), last, at);
+            d->textures.data[at] = d->textures.data[last];
+        }
+        d->textures.pop();
+    }
+}
+
+// Takes a texture for the frame's kept layer from the pool, and moves it out of the pool into the renderer's own
+// textures under the layer's number. Returns the texture, or zero if the device cannot create one.
+PrGpuTexture takeKept(FragmentDevice* d, const FragmentLayer& layer, PrGpuFormat format) {
+    PR_ASSERT(textureIndex(d, layer.texture) == kArrayMissing && "a kept layer is drawn once");
+    uint32_t pooled = takeLayer(d, layer, format);
+    if (pooled == kArrayMissing)
+        return PrGpuTexture{};
+    PrGpuTexture texture = d->pool.data[pooled].texture;
+    d->pool.data[pooled] = FragmentPooledLayer{};
+    d->textureIds.insert(layer.texture, d->textures.count);
+    d->textures.push(FragmentOwnTexture{layer.texture, texture});
+    return texture;
+}
+
+// Takes the textures of the frame's layers: the host's, a kept layer's, or one from the pool, which an atlas's layers
+// share. A layer or an atlas takes its texture from the pool as its first pass begins, and gives it back once its last
+// pass has run (FragmentLayer::firstPass), so that a later layer of the frame takes the same texture. At each pass, the
+// layers that start there take their textures before the layers that end there give theirs back, since the pass may
+// read a layer that ends there as it draws into a layer that starts there. The passes into layers run in order, and
+// each begins with a barrier after the reads of what its texture held, so the texture is free for the next layer once
+// its last reader has been recorded.
+void takeLayers(FragmentDevice* d, const FragmentFrame* frame, FragmentFrameState& state, PrGpuTexture hostBeneath,
+        PrGpuFormat target) {
+    state.heldLayers.clear();
+    // The pool's users by number: the frame's layers, then its atlases.
+    const uint32_t layerCount = frame->layerCount;
+    auto firstOf = [&](uint32_t i) {
+        return i < layerCount ? frame->layers[i].firstPass : frame->atlases[i - layerCount].firstPass;
+    };
+    auto lastOf = [&](uint32_t i) {
+        return i < layerCount ? frame->layers[i].lastPass : frame->atlases[i - layerCount].lastPass;
+    };
+    RawArray<uint32_t>& order = d->spans;
+    order.clear();
+    for (uint32_t i = 0; i < layerCount; ++i) {
+        const FragmentLayer& l = frame->layers[i];
+        PrGpuTexture held = l.hostTexture != 0 ? frame->hostTextures[l.hostTexture - 1] : PrGpuTexture{};
+        bool host = (i + 1 == frame->beneath && hostBeneath.id != 0) || held.id != 0;
+        if (l.kept && !host)
+            held = takeKept(d, l, layerFormat(d, frame, i, target));
+        state.layers.push(kArrayMissing);
+        state.heldLayers.push(held);
+        if (!host && !l.kept && l.atlas == 0)
+            order.push(i);
+    }
+    RawArray<uint32_t>& atlases = d->atlases;
+    atlases.clear();
+    for (uint32_t a = 0; a < frame->atlasCount; ++a) {
+        atlases.push(kArrayMissing);
+        order.push(layerCount + a);
+    }
+    // The users in the order that they start, and in the order that they end.
+    sortItems(order.span(), [&](uint32_t a, uint32_t b) { return firstOf(a) < firstOf(b); });
+    RawArray<uint32_t>& ending = d->ending;
+    ending.clear();
+    for (uint32_t i : order.span())
+        ending.push(i);
+    sortItems(ending.span(), [&](uint32_t a, uint32_t b) { return lastOf(a) < lastOf(b); });
+    auto pooledOf = [&](uint32_t i) { return i < layerCount ? state.layers.data[i] : atlases.data[i - layerCount]; };
+    uint32_t ended = 0;
+    for (uint32_t i : order.span()) {
+        uint32_t start = firstOf(i);
+        // The users whose last pass came before this one's first pass give their textures back.
+        for (; ended < ending.count && lastOf(ending.data[ended]) < start; ++ended) {
+            uint32_t pooled = pooledOf(ending.data[ended]);
+            if (pooled != kArrayMissing)
+                d->pool.data[pooled].taken = false;
+        }
+        if (i < layerCount) {
+            state.layers.data[i] = takeLayer(d, frame->layers[i], layerFormat(d, frame, i, target));
+            continue;
+        }
+        const FragmentAtlas& a = frame->atlases[i - layerCount];
+        FragmentLayer surface{.extent = a.extent, .precise = a.precise, .single = a.single};
+        PrGpuFormat format = a.single ? PrGpuFormat_R16F : a.precise ? PrGpuFormat_Rgba16F : PrGpuFormat_Rgba8;
+        atlases.data[i - layerCount] = takeLayer(d, surface, format);
+    }
+    // A shared layer's texture is its atlas's.
+    for (uint32_t i = 0; i < layerCount; ++i) {
+        if (frame->layers[i].atlas != 0)
+            state.layers.data[i] = atlases.data[frame->layers[i].atlas - 1];
+    }
 }
 
 // Carries out the frame's texture requests. The requests create textures and upload texels to them. The frame's
@@ -749,6 +933,7 @@ PrStatus fragmentDeviceCreate(PrGpuDevice* device, FragmentDevice* PR_NULLABLE* 
     d->slots = slots;
     d->targetReads = (info.features & PrGpuFeatureFlag_TargetReads) != 0;
     d->orderedReads = (info.features & PrGpuFeatureFlag_OrderedTargetReads) != 0;
+    d->border = (info.features & PrGpuFeatureFlag_BorderAddress) != 0;
     if (slots) {
         // The texture of the slots that a draw does not read.
         PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Rgba8, PrUVec2{1, 1}, PrGpuTextureUsageFlag_Sampled);
@@ -761,8 +946,9 @@ PrStatus fragmentDeviceCreate(PrGpuDevice* device, FragmentDevice* PR_NULLABLE* 
         const uint8_t transparent[4] = {};
         prGpuTextureWrite(device, d->blank, PrIVec2{0, 0}, PrPixelView{transparent, 4, {1, 1}});
     }
-    // By FragmentAddress.
-    const PrGpuAddress modes[4] = {PrGpuAddress_Clamp, PrGpuAddress_Repeat, PrGpuAddress_Mirror, PrGpuAddress_Border};
+    // By FragmentAddress. A device without border addressing clamps in place of Zero, which no read relies on there.
+    PrGpuAddress zero = d->border ? PrGpuAddress_Border : PrGpuAddress_Clamp;
+    const PrGpuAddress modes[4] = {PrGpuAddress_Clamp, PrGpuAddress_Repeat, PrGpuAddress_Mirror, zero};
     for (uint32_t i = 0; i < kFragmentSamplers; ++i) {
         bool anisotropic = i >= kFragmentAnisotropicSamplers;
         uint32_t pair = i % kFragmentAnisotropicSamplers;
@@ -798,10 +984,89 @@ bool fragmentDeviceReadsTarget(const FragmentDevice* device) {
     return device->targetReads;
 }
 
+bool fragmentDeviceAddressesBorder(const FragmentDevice* device) {
+    return device->border;
+}
+
+bool fragmentDeviceHasSlots(const FragmentDevice* device) {
+    return device->slots;
+}
+
+void fragmentDeviceStats(const FragmentDevice* d, const FragmentFrame* frame, PrDrawStats* out) {
+    out->passes = 1;
+    out->listSplits = frame->listSplits;
+    for (const FragmentPooledLayer& l : d->pool.span()) {
+        if (l.texture.id == 0)
+            continue;
+        uint64_t level = uint64_t(l.width) * l.height * prGpuFormatBlock(l.format).bytes;
+        // A chain of mip levels adds a third.
+        out->layerBytes += l.mipmapped ? level + level / 3 : level;
+    }
+    // The beneath layer is the host's texture, which no pass draws into.
+    out->layers = frame->layerCount - (frame->beneath != 0 ? 1 : 0);
+    for (uint32_t i = 0; i < frame->layerCount; ++i) {
+        if (i + 1 == frame->beneath)
+            continue;
+        const FragmentLayer& l = frame->layers[i];
+        uint64_t pixels = uint64_t(l.extent.x) * l.extent.y;
+        out->layerPixels += pixels;
+        PrDrawLayerStats& cause = out->layerCauses[l.cause];
+        ++cause.count;
+        cause.pixels += pixels;
+    }
+    out->pipelineCount = kFragmentStatsPipelineCount;
+    for (uint32_t k = 0; k < kFragmentStatsPipelineCount; ++k)
+        out->pipelines[k] = PrDrawPipelineStats{.name = kFragmentStatsPipelines[k].name};
+    const PrIRect target{0, 0, int32_t(frame->extent.x), int32_t(frame->extent.y)};
+    for (uint32_t i = 0; i < frame->layerCount; ++i)
+        out->sharedLayers += frame->layers[i].atlas != 0 ? 1 : 0;
+    uint32_t atlas = 0;             // the atlas of the render pass that the last pass into a layer drew in
+    for (uint32_t i = 0; i < frame->passCount; ++i) {
+        const FragmentPass& fp = frame->passes[i];
+        // A copy and the filling of mip levels are not render passes. The passes of an atlas are one.
+        if (fp.layer != 0 && fp.copy == 0 && !fp.mipmaps) {
+            uint32_t shared = frame->layers[fp.layer - 1].atlas;
+            if (shared == 0 || shared != atlas) {
+                ++out->passes;
+                ++out->layerPasses;
+                out->sharedPasses += shared != 0 ? 1 : 0;
+            }
+            atlas = shared;
+        } else if (fp.layer != 0) {
+            atlas = 0;
+        }
+        // The surface that the pass draws into, in target pixels, and where the attachment holds it.
+        PrIRect surface = target;
+        PrVec2 offset{0, 0};
+        if (fp.layer != 0) {
+            const FragmentLayer& l = frame->layers[fp.layer - 1];
+            surface = prIRectAt(l.origin, l.extent);
+            offset = PrVec2{-float(l.origin.x), -float(l.origin.y)};
+        }
+        PrIRect limit{0, 0, int32_t(prIRectWidth(surface)), int32_t(prIRectHeight(surface))};
+        eachRun(frame, fp, [&](FragmentMode mode, FragmentClass instanceClass, uint32_t first, uint32_t count) {
+            uint32_t draws = drawsOf(d, frame, mode, first, count, offset, limit);
+            out->draws += draws;
+            PrDrawPipelineStats& p = out->pipelines[statsPipelineIndex(mode, instanceClass)];
+            p.draws += draws;
+            p.primitives += count;
+            for (uint32_t k = first; k < first + count; ++k) {
+                const FragmentInstance& instance = frame->instances[k];
+                PrIRect box = fragmentInstancePixels(instance, PrVec2{0, 0}, surface);
+                if (instance.clip != 0)
+                    box = prIRectIntersect(box, prIRectRoundOut(frame->clips[instance.clip - 1].rect));
+                if (!prIRectIsEmpty(box))
+                    p.pixels += uint64_t(prIRectWidth(box)) * uint64_t(prIRectHeight(box));
+            }
+        });
+    }
+}
+
 void fragmentDevicePrepare(FragmentDevice* d, const FragmentFrame* frame, PrGpuCommands* commands,
         PrPixelFormat format, const PrDrawBeneath* PR_NULLABLE beneath) {
     PrGpuFormat target = gpuFormatOf(format);
     prGpuCommandsPushGroup(commands, "fragment prepare");
+    releaseKept(d, frame->releases, frame->releaseCount);
     runRequests(d, frame);
     // The frame's layers, which replace those that it last drew with.
     ++d->prepares;
@@ -821,14 +1086,7 @@ void fragmentDevicePrepare(FragmentDevice* d, const FragmentFrame* frame, PrGpuC
     else
         hostBeneath = PrGpuTexture{};
     uint32_t beneathId = frame->beneath != 0 ? frame->layers[frame->beneath - 1].texture : 0;
-    state->hostLayers.clear();
-    for (uint32_t i = 0; i < frame->layerCount; ++i) {
-        const FragmentLayer& l = frame->layers[i];
-        PrGpuTexture hostLayer = l.hostTexture != 0 ? frame->hostTextures[l.hostTexture - 1] : PrGpuTexture{};
-        bool host = (i + 1 == frame->beneath && hostBeneath.id != 0) || hostLayer.id != 0;
-        state->layers.push(host ? kArrayMissing : takeLayer(d, l, layerFormat(frame, i, target)));
-        state->hostLayers.push(hostLayer);
-    }
+    takeLayers(d, frame, *state, hostBeneath, target);
     // The table's textures: a host texture, a texture that the requests created, or a layer's texture.
     state->textures.clear();
     state->layerIds.rebuild(frame->layerCount, [&](uint32_t k) { return uint64_t(frame->layers[k].texture); });
@@ -853,11 +1111,28 @@ void fragmentDevicePrepare(FragmentDevice* d, const FragmentFrame* frame, PrGpuC
     writeData(d, frame, beneath, hostBeneath, beneathId, commands, state);
     state->prepared = true;
     bindFrame(d, *state, commands);
-    // The passes into layers. Each begins and ends with a barrier, since the passes after read what it draws.
+    // The passes into layers. Each begins and ends with a barrier, since the passes after read what it draws. The
+    // consecutive passes of an atlas's layers are one render pass, which clears the atlas and draws each layer within
+    // its box.
+    PrGpuPass* open = nullptr;
+    PrGpuTexture openTexture{};
+    uint32_t openAtlas = 0;
+    auto close = [&]() {
+        if (open == nullptr)
+            return;
+        prGpuPassEnd(open);
+        prGpuCommandsTextureBarrier(commands, openTexture, PrGpuSubresources{}, PrGpuAccessFlag_ColorAttachment,
+            PrGpuAccessFlag_FragmentRead);
+        open = nullptr;
+        openAtlas = 0;
+    };
     for (uint32_t i = 0; i < frame->passCount; ++i) {
         const FragmentPass& fp = frame->passes[i];
         if (fp.layer == 0)
             continue;
+        const FragmentLayer& l = frame->layers[fp.layer - 1];
+        if (open != nullptr && (l.atlas == 0 || l.atlas != openAtlas))
+            close();
         PrGpuTexture layer = layerTexture(d, *state, fp.layer - 1);
         if (layer.id == 0)
             continue;
@@ -870,24 +1145,30 @@ void fragmentDevicePrepare(FragmentDevice* d, const FragmentFrame* frame, PrGpuC
             copySnapshot(d, frame, *state, fp, layer, commands);
             continue;
         }
-        prGpuCommandsTextureBarrier(commands, layer, all, PrGpuAccessFlag_FragmentRead,
-            PrGpuAccessFlag_ColorAttachment);
-        PrGpuPassDesc desc = prGpuPassDescColor(layer, fp.clear ? PrGpuLoad_Clear : PrGpuLoad_Keep, PrColor{});
-        desc.name = "fragment layer";
-        PrGpuPass* pass = prGpuPassBegin(commands, &desc);
-        PrUVec2 extent = prGpuPassExtent(pass);
+        if (open == nullptr) {
+            prGpuCommandsTextureBarrier(commands, layer, all, PrGpuAccessFlag_FragmentRead,
+                PrGpuAccessFlag_ColorAttachment);
+            bool clear = fp.clear || l.atlas != 0;
+            PrGpuPassDesc desc = prGpuPassDescColor(layer, clear ? PrGpuLoad_Clear : PrGpuLoad_Keep, PrColor{});
+            desc.name = l.atlas != 0 ? "fragment atlas" : "fragment layer";
+            open = prGpuPassBegin(commands, &desc);
+            openTexture = layer;
+            openAtlas = l.atlas;
+        }
+        PrUVec2 extent = prGpuPassExtent(open);
         PrIRect whole{0, 0, int32_t(extent.x), int32_t(extent.y)};
+        if (l.atlas != 0)
+            whole = intersection(whole, prIRectAt(l.at, l.extent));
         if (fp.beneath && beneath != nullptr && beneath->kind == PrDrawBeneathKind_Draw) {
             // The host draws first, in the same pass, and may leave any state, so the pass binds its frame again.
-            const FragmentLayer& l = frame->layers[fp.layer - 1];
-            beneath->draw(beneath->context, pass, prIRectAt(l.origin, l.extent));
+            beneath->draw(beneath->context, open, prIRectAt(l.origin, l.extent));
             bindFrame(d, *state, commands);
         }
-        encodePass(d, frame, *state, fp, pass, PrIVec2{0, 0}, whole);
-        prGpuPassEnd(pass);
-        prGpuCommandsTextureBarrier(commands, layer, all, PrGpuAccessFlag_ColorAttachment,
-            PrGpuAccessFlag_FragmentRead);
+        encodePass(d, frame, *state, fp, open, PrIVec2{0, 0}, whole);
+        if (l.atlas == 0)
+            close();
     }
+    close();
     prGpuCommandsPopGroup(commands);
 }
 
@@ -914,13 +1195,17 @@ void fragmentDeviceRender(FragmentDevice* d, const FragmentFrame* frame, PrGpuPa
     prGpuPassSetScissor(pass, whole);
 }
 
+void fragmentDeviceReleaseKept(FragmentDevice* d, const uint32_t* ids, uint32_t count) {
+    releaseKept(d, ids, count);
+}
+
 void fragmentDeviceReleaseFrame(FragmentDevice* d, const FragmentFrame* frame) {
     FragmentFrameState* state = stateOf(d, frame);
     if (state == nullptr)
         return;
     returnLayers(d, *state);
     state->layers.reset();
-    state->hostLayers.reset();
+    state->heldLayers.reset();
     state->layerIds.reset();
     state->textures.reset();
     *state = d->frames.last();
@@ -931,7 +1216,7 @@ void fragmentDeviceDropResources(FragmentDevice* d) {
     for (uint32_t i = 0; i < d->frames.count; ++i) {
         FragmentFrameState& f = d->frames.data[i];
         f.layers.reset();
-        f.hostLayers.reset();
+        f.heldLayers.reset();
         f.layerIds.reset();
         f.textures.reset();
     }
@@ -939,6 +1224,9 @@ void fragmentDeviceDropResources(FragmentDevice* d) {
     for (uint32_t i = 0; i < d->pool.count; ++i)
         prGpuTextureRelease(d->device, d->pool.data[i].texture);
     d->pool.reset();
+    d->spans.reset();
+    d->ending.reset();
+    d->atlases.reset();
     for (uint32_t i = 0; i < d->textures.count; ++i)
         prGpuTextureRelease(d->device, d->textures.data[i].texture);
     d->textures.reset();

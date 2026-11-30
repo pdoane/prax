@@ -1,9 +1,11 @@
 #include "pr/array.h"
 #include "pr/atomic.h"
 #include "pr/color_space.h"
+#include "pr/count_of.h"
 #include "pr/draw_cpu.h"
 #include "pr/draw_filter.h"
 #include "pr/draw_fragment.h"
+#include "pr/draw_fragment_reference.h"
 #include "pr/draw_list.h"
 #include "pr/float.h"
 #include "pr/gpu.h"
@@ -38,9 +40,11 @@ using namespace pr;
 template <typename Test>
 void onEachTier(Test test) {
     const bool tiers[] = {false, true};
+    REQUIRE(testGpuDevice() != nullptr);
     for (bool slotsOnly : tiers) {
         PrGpuDevice* device = testGpuDevice(slotsOnly);
-        REQUIRE(device != nullptr);
+        if (device == nullptr)
+            continue;
         bool bindless = (prGpuDeviceInfo(device).features & PrGpuFeatureFlag_Bindless) != 0;
         // The device is of the other tier, which the other run covers.
         if (bindless == slotsOnly)
@@ -50,10 +54,13 @@ void onEachTier(Test test) {
     }
 }
 
-// Creates the renderer on the device.
-PrDrawRenderer* createRenderer(PrGpuDevice* device, const PrDrawFragmentOptions* PR_NULLABLE options = nullptr) {
+// Creates the renderer on the device, which takes the reference paths that `reference` names.
+PrDrawRenderer* createRenderer(PrGpuDevice* device, const PrDrawFragmentOptions* PR_NULLABLE options = nullptr,
+        PrDrawFragmentReferenceFlags reference = 0) {
     PrDrawRenderer* renderer = nullptr;
     REQUIRE(prDrawFragmentCreate(device, options, &renderer) == PrStatus_Ok);
+    if (reference != 0)
+        prDrawFragmentSetReference(renderer, reference);
     return renderer;
 }
 
@@ -85,23 +92,49 @@ void copyTexture(PrGpuCommands* commands, PrGpuTexture from, PrGpuTexture to) {
     prGpuCommandsTextureBarrier(commands, to, all, PrGpuAccessFlag_CopyWrite, PrGpuAccessFlag_ShaderRead);
 }
 
-// A renderer on a device, a target that it renders into, and the texture cache on the device that realizes the images
-// of its lists.
+// Returns the largest difference between two renders in any channel of any pixel.
+uint32_t maxChannelDifference(const Array<uint8_t>& a, const Array<uint8_t>& b) {
+    REQUIRE(a.count() == b.count());
+    uint32_t most = 0;
+    for (uint32_t i = 0; i < a.count(); ++i) {
+        uint32_t d = a[i] > b[i] ? uint32_t(a[i] - b[i]) : uint32_t(b[i] - a[i]);
+        most = d > most ? d : most;
+    }
+    return most;
+}
+
+// Returns the default options with `paths`.
+PrDrawFragmentOptions optionsOf(PrDrawFragmentPaths paths) {
+    PrDrawFragmentOptions options = prDrawFragmentOptionsDefault();
+    options.paths = paths;
+    return options;
+}
+
+// A renderer on a device, which takes the reference paths that `reference` names, a target that it renders into, and
+// the texture cache on the device that realizes the images of its lists. A second renderer of the same options and
+// reference paths also draws every instance with the general pipeline (PrDrawFragmentReferenceFlag_GeneralPipeline)
+// over every pixel of its quad (PrDrawFragmentReferenceFlag_WholeQuads), and every layer in a texture and a pass of its
+// own (PrDrawFragmentReferenceFlag_OwnLayers), and each render checks that the two render the same pixels.
 struct Device {
     PrGpuDevice* gpuDevice;
     PrDrawRenderer* renderer = nullptr;
+    PrDrawRenderer* general = nullptr;
     PrTextureCache* textures = nullptr;
     PrGpuTexture texture{};
     PrDrawFrame* frame = nullptr;
+    PrDrawFrame* generalFrame = nullptr;
+    const PrDrawBeneath* beneath = nullptr;     // what lies beneath each render, or null for transparency
     uint32_t width;
     uint32_t height;
 
     Device(PrGpuDevice* device, uint32_t w, uint32_t h, PrDrawFragmentPaths paths = PrDrawFragmentPaths_Tessellate,
-            PrDrawFragmentEmbeds embeds = PrDrawFragmentEmbeds_Keep) : gpuDevice(device), width(w), height(h) {
-        PrDrawFragmentOptions options = prDrawFragmentOptionsDefault();
-        options.paths = paths;
-        options.embeds = embeds;
-        renderer = createRenderer(gpuDevice, &options);
+            PrDrawFragmentReferenceFlags reference = 0) : Device(device, w, h, optionsOf(paths), reference) {}
+
+    Device(PrGpuDevice* device, uint32_t w, uint32_t h, PrDrawFragmentOptions options,
+            PrDrawFragmentReferenceFlags reference = 0) : gpuDevice(device), width(w), height(h) {
+        renderer = createRenderer(gpuDevice, &options, reference);
+        general = createRenderer(gpuDevice, &options, reference | PrDrawFragmentReferenceFlag_GeneralPipeline |
+            PrDrawFragmentReferenceFlag_WholeQuads | PrDrawFragmentReferenceFlag_OwnLayers);
         textures = harnessTextureCacheCreate(gpuDevice);
         PrGpuTextureDesc desc = prGpuTextureDesc2d(prGpuFormatFromPixelFormat(PrPixelFormat_Rgba8), PrUVec2{w, h},
             PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
@@ -110,26 +143,43 @@ struct Device {
 
     ~Device() {
         prDrawFrameDestroy(frame);
+        prDrawFrameDestroy(generalFrame);
         prDrawRendererDestroy(renderer);
+        prDrawRendererDestroy(general);
         prTextureCacheDestroy(textures);
         prGpuTextureRelease(gpuDevice, texture);
     }
 
-    // Prepares and encodes the list in a pass over the texture, then reads the texture back.
+    // Prepares and encodes the list in a pass over the texture, then reads the texture back. Renders it again with the
+    // general pipeline alone over whole quads, and checks that every pixel is the same to within a level: a compiler
+    // may round the same arithmetic apart in different entry points. A test that destroys `frame` starts both
+    // renderers' frames anew.
     Array<uint8_t> render(const PrDrawList* list) {
+        if (frame == nullptr) {
+            frame = prDrawFrameCreate(renderer);
+            prDrawFrameDestroy(generalFrame);
+            generalFrame = prDrawFrameCreate(general);
+        }
+        Array<uint8_t> pixels = renderFrame(frame, list);
+        Array<uint8_t> generalPixels = renderFrame(generalFrame, list);
+        CHECK(maxChannelDifference(pixels, generalPixels) <= 1);
+        return pixels;
+    }
+
+    // Prepares and encodes the list in the frame, in a pass over the texture, then reads the texture back.
+    Array<uint8_t> renderFrame(PrDrawFrame* into, const PrDrawList* list) {
         PrGpuCommands* commands = nullptr;
         REQUIRE(prGpuCommandsBegin(gpuDevice, nullptr, &commands));
         PrDrawTarget prepared{
             .extent = prGpuTextureExtent(gpuDevice, texture),
             .format = PrPixelFormat_Rgba8,
             .commands = commands,
+            .beneath = beneath,
         };
-        if (frame == nullptr)
-            frame = prDrawFrameCreate(renderer);
-        REQUIRE(prDrawFramePrepare(frame, list, &prepared) == PrStatus_Ok);
+        REQUIRE(prDrawFramePrepare(into, list, &prepared) == PrStatus_Ok);
         PrGpuPassDesc desc = prGpuPassDescColor(texture, PrGpuLoad_Clear, PrColor{0, 0, 0, 0});
         PrGpuPass* pass = beginPass(commands, &desc);
-        prDrawFrameRender(frame, pass, PrIVec2{0, 0});
+        prDrawFrameRender(into, pass, PrIVec2{0, 0});
         endPass(pass, &desc);
         gpuSubmitAndWait(commands);
         Array<uint8_t> pixels(size_t(width) * height * 4);
@@ -155,6 +205,39 @@ Array<uint8_t> cpuRender(const PrDrawList* list, uint32_t width, uint32_t height
     REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
     prDrawRendererDestroy(renderer);
     return pixels;
+}
+
+// Returns the number of pixels of `pixels`, `width` wide, that hold color outside `bounds` rounded out to pixels.
+uint32_t drawnOutside(const Array<uint8_t>& pixels, uint32_t width, PrRect bounds) {
+    PrIRect box = prIRectRoundOut(bounds);
+    uint32_t outside = 0;
+    for (uint32_t i = 0; i < pixels.count() / 4; ++i) {
+        int32_t x = int32_t(i % width);
+        int32_t y = int32_t(i / width);
+        const uint8_t* p = pixels.data() + size_t(i) * 4;
+        bool drawn = (p[0] | p[1] | p[2] | p[3]) != 0;
+        if (drawn && !(x >= box.left && x < box.right && y >= box.top && y < box.bottom))
+            ++outside;
+    }
+    return outside;
+}
+
+// Returns the largest channel of the pixels of `pixels`, `width` wide, that lie within two pixels inside the edges of
+// `bounds`, rounded out to pixels. A list's bounds reach a unit past what its commands cover, for antialiasing, so the
+// band holds the last pixels that a blur cut at the bounds draws.
+uint8_t edgeLevel(const Array<uint8_t>& pixels, uint32_t width, PrRect bounds) {
+    PrIRect box = prIRectRoundOut(bounds);
+    PrIRect inner = prIRectRoundOut(PrRect{bounds.left + 2, bounds.top + 2, bounds.right - 2, bounds.bottom - 2});
+    uint8_t level = 0;
+    for (uint32_t i = 0; i < pixels.count() / 4; ++i) {
+        int32_t x = int32_t(i % width);
+        int32_t y = int32_t(i / width);
+        bool edge = x >= box.left && x < box.right && y >= box.top && y < box.bottom &&
+            !(x >= inner.left && x < inner.right && y >= inner.top && y < inner.bottom);
+        for (uint32_t k = 0; k < 4 && edge; ++k)
+            level = max(level, pixels.data()[size_t(i) * 4 + k]);
+    }
+    return level;
 }
 
 // Returns a source of `rect` of the image's texels in `textures`, with every mip level for Mipmap sampling.
@@ -293,16 +376,27 @@ void subject(PrDrawList* list, PrRect cell) {
     prDrawListRect(list, PrRect{x + 26, y + 26, x + 50, y + 48}, {.color = PrColor{0.1f, 0.2f, 0.9f, 1}});
 }
 
-// Pushes a group bounded to `cell`, with the filter acting on its contents or its backdrop, and releases the filter.
+// Pushes a group whose contents and filter region are `cell`, with the filter acting on its contents or its backdrop,
+// and releases the filter. A filter with a region of its own keeps it.
 void pushFiltered(PrDrawList* list, PrRect cell, const PrDrawFilter* filter, bool backdrop) {
+    const PrDrawFilter* regioned = filter;
+    if (prRectIsEmpty(prDrawFilterRegion(filter))) {
+        PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
+        prDrawFilterBuilderSetRegion(builder, cell);
+        for (uint32_t i = 0; i < prDrawFilterNodeCount(filter); ++i)
+            prDrawFilterBuilderAdd(builder, &prDrawFilterNodes(filter)[i]);
+        regioned = prDrawFilterCreate(builder);
+        prDrawFilterBuilderDestroy(builder);
+        prDrawFilterRelease(filter);
+    }
     PrDrawGroup group = prDrawGroupDefault();
     group.bounds = cell;
     if (backdrop)
-        group.backdrop = filter;
+        group.backdrop = regioned;
     else
-        group.filter = filter;
+        group.filter = regioned;
     prDrawListPushGroup(list, &group);
-    prDrawFilterRelease(filter);
+    prDrawFilterRelease(regioned);
 }
 
 // Redraws what lies beneath a render by rendering a frame prepared with the background at the render's position.
@@ -339,6 +433,506 @@ void planeContent(PrDrawList* list, PrRect r) {
             };
             prDrawListRect(list, square, {.color = PrColor{0, 0, 0, 0.5f}});
         }
+    }
+}
+
+// Returns what the pipeline `name` drew, or nothing if the renderer has no such pipeline.
+PrDrawPipelineStats pipelineStats(const PrDrawStats& stats, PrStringView name) {
+    for (uint32_t i = 0; i < stats.pipelineCount; ++i) {
+        if (stats.pipelines[i].name == name)
+            return stats.pipelines[i];
+    }
+    return PrDrawPipelineStats{};
+}
+
+// A drawing that the test of the classes renders, and the pipeline that must draw its instance of interest
+// (recordClassDrawing).
+struct ClassDrawing {
+    PrStringView name;
+    PrStringView pipeline;
+    PrStringView slotsPipeline;     // the pipeline on a device of slots, or empty for `pipeline`
+};
+
+// The drawings, in the order that recordClassDrawing records them. Each class and its Clipped form draw one at least.
+// The instances at the edges of the classes draw with the pipeline of the class that takes them, or with the general
+// pipeline. On a device of slots, the texture cache packs small images into pages, and a tiled part of a texture reads
+// texels.
+constexpr ClassDrawing kClassDrawings[] = {
+    {"a rectangle", "basic", {}},
+    {"a rectangle under a rounded clip", "basic clipped", {}},
+    {"a group's layer", "layer", {}},
+    {"a group's layer under a rounded clip", "layer clipped", {}},
+    {"an image", "image", {}},
+    {"an image tiled with gaps", "image", "general"},
+    {"an image whose copies are filtered on their own", "image", {}},
+    {"an image of nearest texels", "image", {}},
+    {"a minified image", "image", {}},
+    {"an image under a rounded clip", "image clipped", {}},
+    {"a group's layer seen through a projection", "image", {}},
+    {"a rounded rectangle", "round", {}},
+    {"a rectangle of superellipse corners", "round", {}},
+    {"a border of one color", "round", {}},
+    {"a rounded rectangle of an image", "round", {}},
+    {"a rounded rectangle under a rounded clip", "round clipped", {}},
+    {"an image of cubic sampling", "general", {}},
+    {"an image in a masked group", "general", {}},
+    {"a nine-slice", "general", {}},
+    {"a rectangle under two rounded clips", "general", {}},
+    {"a gradient", "general", {}},
+    {"a border of a color per side", "general", {}},
+    {"a drop shadow", "shadow", {}},
+    {"an inner shadow under a rounded clip", "shadow clipped", {}},
+    {"a drop shadow of a gradient", "general", {}},
+    {"a solid decoration", "basic", {}},
+    {"a double decoration", "basic", {}},
+    {"a border of one side", "basic", {}},
+    {"a border of square corners in one color", "basic", {}},
+    {"a turned border of one side", "round", {}},
+    {"a border of square corners whose sides differ in color", "general", {}},
+    {"a large rectangle of an opaque color on whole pixels", "opaque", {}},
+};
+
+// Records a group of two overlapping rectangles at half opacity, which draws into a layer, and its composite.
+void halfGroup(PrDrawList* list) {
+    PrDrawGroup group = prDrawGroupDefault();
+    group.bounds = PrRect{8, 8, 56, 56};
+    group.opacity = 0.5f;
+    prDrawListPushGroup(list, &group);
+    prDrawListRect(list, PrRect{8, 8, 48, 48}, {.color = PrColor{0, 1, 0, 1}});
+    prDrawListRect(list, PrRect{20, 20, 56, 56}, {.color = PrColor{0, 0, 1, 1}});
+    prDrawListPopGroup(list);
+}
+
+// Records a rectangle filled with the image over `tile`, whose edges and texels fall between pixels.
+void imageRect(PrDrawList* list, PrDrawSource image, PrDrawSampling sampling, PrRect tile) {
+    PrDrawBrush brush = prDrawBrushImage(image, tile, sampling);
+    prDrawListPushTransformAffine2(list, prAffine2Concat(prAffine2Scale(PrVec2{1.1f, 0.9f}),
+        prAffine2Translate(PrVec2{6.3f, 4.6f})));
+    prDrawListRect(list, PrRect{0, 0, 48, 48}, {.brush = &brush});
+    prDrawListPopTransform(list);
+}
+
+// Records the drawing `which` of kClassDrawings over 64 by 64 pixels, or over 128 by 128 for the one large enough to be
+// opaque (FragmentClass_Opaque), with `image` and `levels`, the same image with its mip levels.
+void recordClassDrawing(PrDrawList* list, uint32_t which, PrDrawSource image, PrDrawSource levels) {
+    const PrColor red{0.8f, 0.2f, 0.2f, 0.9f};
+    const PrColor blue{0.1f, 0.5f, 0.9f, 1};
+    const PrCornerRect round = prCornerRectRound(PrRect{6, 6, 58, 58}, 10);
+    PrDrawBrush brush = prDrawBrushImage(image, PrRect{3, 2, 15, 13}, PrDrawSampling_Linear);
+    PrDrawBorder border{.shape = prCornerRectRound(PrRect{4, 4, 56, 50}, 10)};
+    const PrColor sides[] = {{1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}, {0, 0, 0, 1}};
+    PrDrawShadow shadow{.shape = prCornerRectRound(PrRect{12, 12, 48, 44}, 6), .offset = PrVec2{2, 3}, .sigma = 4};
+    switch (which) {
+        case 0:
+            prDrawListRect(list, PrRect{4.5f, 4.5f, 40, 40}, {.color = red});
+            break;
+        case 1:
+            prDrawListPushClipCornerRect(list, round, PrDrawEdges_Antialiased);
+            prDrawListRect(list, PrRect{0, 0, 64, 64}, {.color = red});
+            prDrawListPopClip(list);
+            break;
+        case 2:
+            halfGroup(list);
+            break;
+        case 3:
+            prDrawListPushClipCornerRect(list, round, PrDrawEdges_Antialiased);
+            halfGroup(list);
+            prDrawListPopClip(list);
+            break;
+        case 4:
+            imageRect(list, image, PrDrawSampling_Linear, PrRect{0, 0, 48, 48});
+            break;
+        case 5:
+            brush.image.tiles.spacing = PrVec2{3, 2};
+            brush.image.tiles.x = PrDrawExtend_Repeat;
+            brush.image.tiles.y = PrDrawExtend_Reflect;
+            prDrawListRect(list, PrRect{0, 0, 64, 64}, {.brush = &brush});
+            break;
+        case 6:
+            brush.image.tiles.tile = PrRect{1.5f, 2.5f, 13.5f, 11.5f};
+            brush.image.tiles.x = brush.image.tiles.y = PrDrawExtend_Repeat;
+            brush.image.tiles.flags = PrDrawTileFlag_Clamped;
+            prDrawListRect(list, PrRect{0, 0, 64, 64}, {.brush = &brush});
+            break;
+        case 7:
+            imageRect(list, image, PrDrawSampling_Nearest, PrRect{0, 0, 48, 48});
+            break;
+        case 8:
+            imageRect(list, levels, PrDrawSampling_Mipmap, PrRect{0, 0, 3, 3});
+            break;
+        case 9:
+            prDrawListPushClipCornerRect(list, round, PrDrawEdges_Antialiased);
+            imageRect(list, image, PrDrawSampling_Linear, PrRect{0, 0, 48, 48});
+            prDrawListPopClip(list);
+            break;
+        case 10: {
+            PrMatrix4 tilted = tiltedPlane(1.1f, 90, PrVec2{32, 34});
+            PrDrawGroup group = prDrawGroupDefault();
+            group.bounds = PrRect{-26, -26, 26, 26};
+            group.projection = &tilted;
+            prDrawListPushGroup(list, &group);
+            prDrawListRect(list, group.bounds, {.color = blue});
+            for (uint32_t k = 0; k < 6; ++k) {
+                float at = -26 + float(k) * 9;
+                prDrawListRect(list, PrRect{at, at, at + 6, at + 6}, {.color = red});
+            }
+            prDrawListPopGroup(list);
+            break;
+        }
+        case 11:
+            prDrawListCornerRect(list, prCornerRectRound(PrRect{4.5f, 6, 50, 44}, 9), {.color = blue});
+            break;
+        case 12: {
+            PrCorner squircle{{14, 14}, 2};
+            PrCorner scoop{{12, 12}, -1};
+            prDrawListCornerRect(list, PrCornerRect{PrRect{4, 4, 44, 60}, {squircle, scoop, squircle, scoop}}, {.color = blue});
+            break;
+        }
+        case 13:
+            for (PrDrawBorderSide& side : border.sides)
+                side = PrDrawBorderSide{.width = 5, .style = PrDrawBorderStyle_Solid, .color = PrColor{0, 0, 0, 1}};
+            prDrawListBorder(list, &border, {.color = PrColor{1, 1, 1, 1}});
+            break;
+        case 14:
+            brush.image.tiles.tile = PrRect{4, 4, 56, 56};
+            prDrawListCornerRect(list, prCornerRectRound(PrRect{4, 4, 56, 56}, 12), {.brush = &brush});
+            break;
+        case 15:
+            prDrawListPushClipCornerRect(list, round, PrDrawEdges_Antialiased);
+            prDrawListCornerRect(list, prCornerRectRound(PrRect{0, 10, 50, 64}, 9), {.color = blue});
+            prDrawListPopClip(list);
+            break;
+        case 16:
+            imageRect(list, image, PrDrawSampling_Cubic, PrRect{0, 0, 48, 48});
+            break;
+        case 17: {
+            PrDrawColorStop stops[] = {{0, PrColor{0, 0, 0, 1}}, {1, PrColor{0, 0, 0, 0}}};
+            PrDrawBrush fade = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{64, 0}, stops, 2);
+            PrDrawMask mask = prDrawMaskDefault(&fade);
+            PrDrawGroup group = prDrawGroupDefault();
+            group.bounds = PrRect{0, 0, 64, 64};
+            group.mask = &mask;
+            prDrawListPushGroup(list, &group);
+            imageRect(list, image, PrDrawSampling_Linear, PrRect{0, 0, 48, 48});
+            prDrawListPopGroup(list);
+            break;
+        }
+        case 18: {
+            PrDrawNineSlice slices{.slices = {3, 3, 3, 3}, .widths = {6, 6, 6, 6}, .center = true};
+            prDrawListNineSlice(list, image, &slices, PrRect{4, 4, 60, 60}, PrDrawSampling_Linear,
+                {.color = PrColor{1, 1, 1, 1}});
+            break;
+        }
+        case 19:
+            prDrawListPushClipCornerRect(list, round, PrDrawEdges_Antialiased);
+            prDrawListPushClipCornerRect(list, prCornerRectRound(PrRect{20, 0, 64, 40}, 8), PrDrawEdges_Antialiased);
+            prDrawListRect(list, PrRect{0, 0, 64, 64}, {.color = red});
+            prDrawListPopClip(list);
+            prDrawListPopClip(list);
+            break;
+        case 20: {
+            PrDrawColorStop stops[] = {{0, PrColor{1, 0, 0, 1}}, {1, PrColor{0, 0, 1, 1}}};
+            PrDrawBrush gradient = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{64, 32}, stops, 2);
+            prDrawListRect(list, PrRect{4, 4, 60, 60}, {.brush = &gradient});
+            break;
+        }
+        case 21:
+            for (uint32_t k = 0; k < PrRectSide_Count; ++k)
+                border.sides[k] = PrDrawBorderSide{.width = 5, .style = PrDrawBorderStyle_Solid, .color = sides[k]};
+            prDrawListBorder(list, &border, {.color = PrColor{1, 1, 1, 1}});
+            break;
+        case 22:
+            prDrawListDropShadow(list, &shadow, {.color = red});
+            break;
+        case 23:
+            prDrawListPushClipCornerRect(list, round, PrDrawEdges_Antialiased);
+            prDrawListInnerShadow(list, &shadow, {.color = blue});
+            prDrawListPopClip(list);
+            break;
+        case 24: {
+            PrDrawColorStop stops[] = {{0, PrColor{1, 0, 0, 1}}, {1, PrColor{0, 0, 1, 1}}};
+            PrDrawBrush gradient = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{64, 32}, stops, 2);
+            prDrawListDropShadow(list, &shadow, {.brush = &gradient});
+            break;
+        }
+        case 25:
+        case 26: {
+            PrDrawDecoration decoration{.origin = PrVec2{6, 30.3f}, .length = 50.5f, .thickness = 2.5f};
+            if (which == 26)
+                decoration.style = PrDrawDecorationStyle_Double;
+            prDrawListDecoration(list, &decoration, {.color = red});
+            break;
+        }
+        case 27:
+        case 29:
+            border.shape = PrCornerRect{.rect = PrRect{4.5f, 4.25f, 56, 50.5f}};
+            border.sides[PrRectSide_Bottom] =
+                PrDrawBorderSide{.width = 2.5f, .style = PrDrawBorderStyle_Solid, .color = PrColor{0, 0, 0, 1}};
+            if (which == 29)
+                prDrawListPushTransformAffine2(list, prAffine2Rotate(0.3f));
+            prDrawListBorder(list, &border, {.color = PrColor{1, 1, 1, 1}});
+            if (which == 29)
+                prDrawListPopTransform(list);
+            break;
+        case 31:
+            prDrawListRect(list, PrRect{0, 0, 128, 128}, {.color = blue});
+            break;
+        default:
+            border.shape = PrCornerRect{.rect = PrRect{4, 4, 56, 50}};
+            for (uint32_t k = 0; k < PrRectSide_Count; ++k) {
+                border.sides[k] = PrDrawBorderSide{
+                    .width = 5,
+                    .style = PrDrawBorderStyle_Solid,
+                    .color = which == 28 ? sides[0] : sides[k],
+                };
+            }
+            prDrawListBorder(list, &border, {.color = PrColor{1, 1, 1, 1}});
+            break;
+    }
+}
+
+// Returns a frozen list that draws a disc of `color` within the area (0, 0) to (32, 32), which a list source samples.
+PrDrawList* iconList(PrColor color) {
+    PrDrawList* icon = prDrawListCreate();
+    prDrawListEllipse(icon, PrVec2{16, 16}, PrVec2{12, 10}, 0, {.color = color});
+    prDrawListRect(icon, PrRect{2, 26, 30, 30}, {.color = PrColor{0.1f, 0.2f, 0.3f, 1}});
+    prDrawListFreeze(icon);
+    return icon;
+}
+
+// Adds a rectangle at `at`, 32 pixels on a side, filled with the area (0, 0) to (32, 32) of `icon` by `sampling`, so
+// that the source's layer is 32 by 32 texels.
+void drawIcon(PrDrawList* list, PrDrawList* icon, PrVec2 at, PrDrawSampling sampling = PrDrawSampling_Linear) {
+    PrRect rect{at.x, at.y, at.x + 32, at.y + 32};
+    PrDrawBrush brush = prDrawBrushImage(prDrawSourceList(icon, PrRect{0, 0, 32, 32}), rect, sampling);
+    prDrawListRect(list, rect, {.brush = &brush});
+}
+
+// Returns a list that draws `icon` at `at` over a plain background.
+PrDrawList* iconPage(PrDrawList* icon, PrVec2 at, PrDrawSampling sampling = PrDrawSampling_Linear) {
+    PrDrawList* page = prDrawListCreate();
+    prDrawListRect(page, PrRect{0, 0, 64, 64}, {.color = PrColor{0.9f, 0.9f, 0.8f, 1}});
+    drawIcon(page, icon, at, sampling);
+    return page;
+}
+
+// Returns the options of a renderer whose kept list sources hold at most `budget` texels.
+PrDrawFragmentOptions sourceBudgetOf(uint64_t budget) {
+    PrDrawFragmentOptions options = prDrawFragmentOptionsDefault();
+    options.paths = PrDrawFragmentPaths_Tessellate;
+    options.sourceBudget = budget;
+    return options;
+}
+
+// An image of premultiplied colors in floats, by rows, in which the tests compute references.
+struct Floats {
+    uint32_t width;
+    uint32_t height;
+    Array<float> rgba;
+};
+
+Floats floatsOf(uint32_t width, uint32_t height) {
+    Floats f{width, height, Array<float>(width * height * 4)};
+    for (float& v : f.rgba)
+        v = 0;
+    return f;
+}
+
+// Fills the rectangle with the straight color, premultiplied.
+void fillFloats(Floats& image, PrIRect r, PrColor c) {
+    for (int32_t y = r.top; y < r.bottom; ++y) {
+        for (int32_t x = r.left; x < r.right; ++x) {
+            float* p = &image.rgba[(uint32_t(y) * image.width + uint32_t(x)) * 4];
+            p[0] = c.r * c.a;
+            p[1] = c.g * c.a;
+            p[2] = c.b * c.a;
+            p[3] = c.a;
+        }
+    }
+}
+
+// Converts each premultiplied color between sRGB's encoding and linear light, through its straight color.
+void convertFloats(Floats& image, bool toLinear) {
+    for (uint32_t i = 0; i < image.rgba.count(); i += 4) {
+        float a = image.rgba[i + 3];
+        if (!(a > 0))
+            continue;
+        for (uint32_t k = 0; k < 3; ++k) {
+            float s = image.rgba[i + k] / a;
+            s = toLinear ? prColorTransferDecode(PrColorTransfer_Srgb, s) : prColorTransferEncode(PrColorTransfer_Srgb, s);
+            image.rgba[i + k] = s * a;
+        }
+    }
+}
+
+// Returns the position that a read at `i` takes within [lo, hi) by the edge mode, or -1 if it reads transparency.
+int32_t edgeRead(int32_t i, int32_t lo, int32_t hi, PrImageEdgeMode edge) {
+    if (i >= lo && i < hi)
+        return i;
+    int32_t n = hi - lo;
+    switch (edge) {
+        case PrImageEdgeMode_Duplicate: return i < lo ? lo : hi - 1;
+        case PrImageEdgeMode_Wrap: return lo + (((i - lo) % n) + n) % n;
+        case PrImageEdgeMode_Mirror: {
+            int32_t at = (((i - lo) % (2 * n)) + 2 * n) % (2 * n);
+            return lo + (at < n ? at : 2 * n - 1 - at);
+        }
+        default: return -1;
+    }
+}
+
+// Returns the image blurred by a Gaussian of `sigma` pixels along each axis, reading past `edges` by the edge mode: the
+// discrete kernel of the pixels within four sigmas, normalized, along x and then along y.
+Floats gaussianOf(const Floats& in, PrVec2 sigma, PrImageEdgeMode edge, PrIRect edges) {
+    Floats along = in;
+    const Floats* from = &in;
+    for (uint32_t axis = 0; axis < 2; ++axis) {
+        float s = axis == 0 ? sigma.x : sigma.y;
+        Floats out = floatsOf(in.width, in.height);
+        int32_t radius = int32_t(prF32Ceil(s * 4));
+        int32_t lo = axis == 0 ? edges.left : edges.top;
+        int32_t hi = axis == 0 ? edges.right : edges.bottom;
+        for (uint32_t y = 0; y < in.height; ++y) {
+            for (uint32_t x = 0; x < in.width; ++x) {
+                double sum[4] = {};
+                double total = 0;
+                for (int32_t k = -radius; k <= radius; ++k) {
+                    double weight = s > 0 ? prF64Exp(-double(k * k) / (2.0 * double(s) * double(s))) : (k == 0);
+                    total += weight;
+                    int32_t at = edgeRead((axis == 0 ? int32_t(x) : int32_t(y)) + k, lo, hi, edge);
+                    if (at < 0)
+                        continue;
+                    uint32_t px = axis == 0 ? uint32_t(at) : x;
+                    uint32_t py = axis == 0 ? y : uint32_t(at);
+                    if (px >= in.width || py >= in.height)
+                        continue;
+                    const float* p = &from->rgba[(py * in.width + px) * 4];
+                    for (uint32_t c = 0; c < 4; ++c)
+                        sum[c] += double(p[c]) * weight;
+                }
+                for (uint32_t c = 0; c < 4; ++c)
+                    out.rgba[(y * in.width + x) * 4 + c] = float(sum[c] / total);
+            }
+        }
+        along = static_cast<Floats&&>(out);
+        from = &along;
+    }
+    return along;
+}
+
+// Returns the largest difference, in 8-bit levels, between a render and a reference in any channel of a pixel within
+// `area`.
+double largestDifference(const Array<uint8_t>& drawn, const Floats& reference, PrIRect area) {
+    double most = 0;
+    for (int32_t y = area.top; y < area.bottom; ++y) {
+        for (int32_t x = area.left; x < area.right; ++x) {
+            uint32_t i = (uint32_t(y) * reference.width + uint32_t(x)) * 4;
+            for (uint32_t c = 0; c < 4; ++c) {
+                double d = double(drawn[i + c]) - double(reference.rgba[i + c]) * 255;
+                most = d < 0 ? (-d > most ? -d : most) : (d > most ? d : most);
+            }
+        }
+    }
+    return most;
+}
+
+// The largest difference, in 8-bit levels, between the exact Gaussian and a blur wide enough to draw at a lower
+// resolution (FragmentFilterOp_Reduce). The group's contents are drawn into an 8-bit layer and the result is rounded to
+// 8 bits, which accounts for a level, and the halvings and the bilinear expansions follow the Gaussian's profile to
+// within a fraction of a level more.
+constexpr double kWideBlurLevels = 2;
+
+// The largest difference, in 8-bit levels, between the exact Gaussian and a blur at full resolution. The group's
+// contents are drawn into an 8-bit layer and the result is rounded to 8 bits, which accounts for a level, and the cut
+// kernel and the bilinear reads of its pairs add a fraction of a level.
+constexpr double kNarrowBlurLevels = 1.5;
+
+// A blur of the test drawing of checkBlurs: its edge mode, its sigmas, whether it reads a region of the drawing or the
+// whole group, and the space that it blurs in.
+struct BlurCase {
+    PrImageEdgeMode edge;
+    PrVec2 sigma;
+    bool region;
+    PrColorSpace space;
+};
+
+// Renders each blur of a drawing of rectangles, one of which touches the layer's left edge, and checks that it lies
+// within `levels` of the exact Gaussian.
+void checkBlurs(PrGpuDevice* gpuDevice, Span<const BlurCase> cases, double levels) {
+    const PrIRect bounds{0, 0, 256, 192};
+    const PrIRect region{37, 29, 213, 163};
+    const PrColor red{0.9f, 0.2f, 0.1f, 1};
+    const PrColor blue{0.1f, 0.3f, 0.9f, 1};
+    const PrColor green{0.2f, 0.8f, 0.3f, 0.7f};
+    const PrColor purple{0.6f, 0.2f, 0.7f, 1};
+    Device device(gpuDevice, 256, 192);
+    for (const BlurCase& c : cases) {
+        CAPTURE(int(c.edge));
+        CAPTURE(c.sigma.x);
+        CAPTURE(c.sigma.y);
+        CAPTURE(c.region);
+        CAPTURE(int(c.space));
+        PrDrawList* list = prDrawListCreate();
+        PrDrawFilterNode part = nodeOf(PrDrawFilterKind_Offset);
+        part.region = prRectFromIRect(region);
+        PrDrawFilterNode blur = nodeOf(PrDrawFilterKind_Blur, c.space);
+        blur.inputs[0] = c.region ? 0 : PrDrawFilterInput_Source;
+        blur.blur.sigma = c.sigma;
+        blur.blur.edge = c.edge;
+        const PrDrawFilterNode nodes[] = {part, blur};
+        const PrDrawFilter* filter = c.region ? filterOf(nodes) : filterOf(blur);
+        pushFiltered(list, prRectFromIRect(bounds), filter, false);
+        prDrawListRect(list, PrRect{37, 29, 125, 163}, {.color = red});
+        prDrawListRect(list, PrRect{125, 29, 213, 100}, {.color = blue});
+        prDrawListRect(list, PrRect{150, 100, 190, 150}, {.color = green});
+        prDrawListRect(list, PrRect{0, 60, 20, 130}, {.color = purple});
+        prDrawListPopGroup(list);
+        Floats input = floatsOf(256, 192);
+        fillFloats(input, PrIRect{37, 29, 125, 163}, red);
+        fillFloats(input, PrIRect{125, 29, 213, 100}, blue);
+        fillFloats(input, PrIRect{150, 100, 190, 150}, green);
+        if (!c.region)
+            fillFloats(input, PrIRect{0, 60, 20, 130}, purple);
+        bool linear = c.space == PrColorSpace_SrgbLinear;
+        if (linear)
+            convertFloats(input, true);
+        Floats expected = gaussianOf(input, c.sigma, c.edge, c.region ? region : bounds);
+        if (linear)
+            convertFloats(expected, false);
+        Array<uint8_t> drawn = device.render(list);
+        CHECK(largestDifference(drawn, expected, bounds) <= levels);
+        prDrawListRelease(list);
+    }
+}
+
+// Records `count` groups in a grid of cells of `cell` pixels, `gap` apart, from (8, 8) across a target `width` wide,
+// each under `filter` with its cell as its bounds, holding a rectangle in a color of its own, from a cycle of colors
+// that contrast with their neighbors'. With a `spill` of zero, the filter's region is the cell, which the rectangle
+// covers. Otherwise the filter has no region, so that the group's layer reaches as far past its bounds as the filter
+// reads, and the rectangle reaches `spill` pixels past the cell's left and top edges, covering the layer to its left
+// and top edges and leaving it transparent past the cell's right and bottom edges.
+void sharedGroups(PrDrawList* list, uint32_t count, float cell, float gap, float width, const PrDrawFilter* filter,
+        float spill = 0) {
+    const PrColor colors[] = {
+        {1, 1, 1, 1}, {0, 0, 0, 1}, {1, 0, 0, 1}, {0, 1, 1, 1}, {0, 0, 1, 1}, {1, 1, 0, 1}, {0, 1, 0, 1},
+    };
+    uint32_t columns = uint32_t((width - 16 + gap) / (cell + gap));
+    for (uint32_t i = 0; i < count; ++i) {
+        float x = 8 + float(i % columns) * (cell + gap);
+        float y = 8 + float(i / columns) * (cell + gap);
+        PrRect r{x, y, x + cell, y + cell};
+        if (spill == 0) {
+            prDrawFilterRetain(filter);
+            pushFiltered(list, r, filter, false);
+        } else {
+            PrDrawGroup group = prDrawGroupDefault();
+            group.bounds = r;
+            group.filter = filter;
+            prDrawListPushGroup(list, &group);
+        }
+        PrRect fill{r.left - spill, r.top - spill, r.right, r.bottom};
+        prDrawListRect(list, fill, {.color = colors[i % countOf(colors)]});
+        prDrawListPopGroup(list);
     }
 }
 
@@ -563,6 +1157,79 @@ TEST_CASE("the fragment renderer blurs a shadow by the Gaussian") {
     });
 }
 
+TEST_CASE("every renderer draws a blur, a shadow and a glow within the bounds that the list gives them") {
+    // Narrow and wide sigmas, under a scale and a move by fractions of a pixel, with an offset and a spread. What each
+    // drawing draws lies within the bounds that hit testing and invalidation read.
+    const float sigmas[] = {0.3f, 1.5f, 3.9f, 6, 24};
+    const PrRect content{150.3f, 150.6f, 290.2f, 290.7f};
+    const PrColor fill{0.9f, 0.7f, 0.1f, 1};
+    const PrColor tint{0.2f, 0.1f, 0.6f, 1};
+    const PrAffine2 placed = prAffine2Concat(prAffine2Translate(PrVec2{0.37f, 0.61f}), prAffine2Scale(PrVec2{1.25f, 1.25f}));
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 512, 512);
+        for (float sigma : sigmas) {
+            for (uint32_t kind = 0; kind < 5; ++kind) {
+                CAPTURE(sigma);
+                CAPTURE(kind);
+                PrDrawList* list = prDrawListCreate();
+                prDrawListPushTransformAffine2(list, placed);
+                if (kind == 0) {
+                    PrDrawShadow shadow{
+                        .shape = prCornerRectRound(content, 6),
+                        .offset = PrVec2{5.5f, -3.25f},
+                        .sigma = sigma,
+                        .spread = 2,
+                    };
+                    prDrawListDropShadow(list, &shadow, {.color = tint});
+                } else {
+                    PrDrawFilterNode node{};
+                    switch (kind) {
+                        case 1:
+                            node = nodeOf(PrDrawFilterKind_Blur);
+                            node.blur.sigma = PrVec2{sigma, sigma * 0.5f};
+                            break;
+                        case 2:
+                            node = nodeOf(PrDrawFilterKind_DropShadow);
+                            node.shadow = PrDrawFilterShadow{
+                                .offset = PrVec2{-7.25f, 4.5f},
+                                .sigma = PrVec2{sigma, sigma},
+                                .color = prColor16FromColor(tint),
+                            };
+                            break;
+                        case 3:
+                            node = nodeOf(PrDrawFilterKind_OuterGlow);
+                            node.glow.sigma = sigma;
+                            node.glow.spread = 3;
+                            node.glow.color = prColor16FromColor(tint);
+                            break;
+                        default:
+                            node = nodeOf(PrDrawFilterKind_Feather);
+                            node.feather = sigma;
+                            break;
+                    }
+                    PrDrawGroup group = prDrawGroupDefault();
+                    group.filter = filterOf(node);
+                    prDrawListPushGroup(list, &group);
+                    prDrawListRect(list, content, {.color = fill});
+                    prDrawListPopGroup(list);
+                    prDrawFilterRelease(group.filter);
+                }
+                prDrawListPopTransform(list);
+                prDrawListFreeze(list);
+                // Nothing lies past the bounds, and what lies at their edges is too faint to show.
+                PrRect bounds = prDrawListBounds(list);
+                Array<uint8_t> drawn = device.render(list);
+                Array<uint8_t> expected = cpuRender(list, 512, 512);
+                CHECK(drawnOutside(drawn, 512, bounds) == 0);
+                CHECK(drawnOutside(expected, 512, bounds) == 0);
+                CHECK(edgeLevel(drawn, 512, bounds) == 0);
+                CHECK(edgeLevel(expected, 512, bounds) == 0);
+                prDrawListRelease(list);
+            }
+        }
+    });
+}
+
 TEST_CASE("the fragment renderer tiles an image brush in the shader") {
     onEachTier([&](PrGpuDevice* gpuDevice) {
         Device device(gpuDevice, 64, 64);
@@ -727,6 +1394,800 @@ TEST_CASE("the fragment renderer runs filters as steps through layers") {
         // Gaussian.
         CHECK(inked(drawn) == doctest::Approx(inked(expected)).epsilon(0.03));
         CHECK(fractionDiffering(drawn, expected, 32) <= 0.005);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer blurs a wide sigma at a reduced resolution, within a bound of the Gaussian") {
+    // A blur of the region by each edge mode, a blur of the group's bounds, blurs of different sigmas along each axis
+    // and a blur in linear light.
+    const BlurCase cases[] = {
+        {PrImageEdgeMode_None, PrVec2{24, 24}, false, PrColorSpace_Srgb},
+        {PrImageEdgeMode_None, PrVec2{20, 20}, true, PrColorSpace_Srgb},
+        {PrImageEdgeMode_Duplicate, PrVec2{20, 20}, true, PrColorSpace_Srgb},
+        {PrImageEdgeMode_Wrap, PrVec2{20, 20}, true, PrColorSpace_Srgb},
+        {PrImageEdgeMode_Mirror, PrVec2{20, 20}, true, PrColorSpace_Srgb},
+        {PrImageEdgeMode_None, PrVec2{40, 3}, false, PrColorSpace_Srgb},
+        {PrImageEdgeMode_Mirror, PrVec2{2, 16}, true, PrColorSpace_Srgb},
+        {PrImageEdgeMode_None, PrVec2{24, 24}, false, PrColorSpace_SrgbLinear},
+    };
+    onEachTier([&](PrGpuDevice* gpuDevice) { checkBlurs(gpuDevice, cases, kWideBlurLevels); });
+}
+
+TEST_CASE("the fragment renderer blurs a narrow sigma by pairs of taps, within a bound of the Gaussian") {
+    // Kernels of an odd and an even number of taps on each side, which pair the last tap with nothing or with its
+    // neighbor; the group's bounds, which are the layer's edges, read past by each edge mode; and a blur in linear
+    // light, whose input converts each tap and so reads them one at a time.
+    const BlurCase cases[] = {
+        {PrImageEdgeMode_None, PrVec2{1, 1}, false, PrColorSpace_Srgb},
+        {PrImageEdgeMode_None, PrVec2{2, 2}, false, PrColorSpace_Srgb},
+        {PrImageEdgeMode_Duplicate, PrVec2{3, 3}, false, PrColorSpace_Srgb},
+        {PrImageEdgeMode_Wrap, PrVec2{3, 2}, false, PrColorSpace_Srgb},
+        {PrImageEdgeMode_Mirror, PrVec2{3.5f, 1.5f}, false, PrColorSpace_Srgb},
+        {PrImageEdgeMode_Mirror, PrVec2{3, 3}, true, PrColorSpace_Srgb},
+        {PrImageEdgeMode_None, PrVec2{3, 3}, false, PrColorSpace_SrgbLinear},
+    };
+    onEachTier([&](PrGpuDevice* gpuDevice) { checkBlurs(gpuDevice, cases, kNarrowBlurLevels); });
+}
+
+TEST_CASE("the fragment renderer draws a drop shadow as the source over its blurred and tinted alpha, offset") {
+    // Narrow and wide sigmas, at an offset of fractions of a pixel, in sRGB and in linear light. A shadow whose blur
+    // does not halve its input blurs at full resolution in two steps after the contents. One that is wider blurs
+    // through halvings, within a bound of the Gaussian.
+    struct Case {
+        float sigma;
+        PrColorSpace space;
+        bool direct;
+    };
+    const Case cases[] = {
+        {2, PrColorSpace_Srgb, true}, {3.5f, PrColorSpace_SrgbLinear, true}, {6, PrColorSpace_SrgbLinear, false},
+        {12, PrColorSpace_Srgb, false}, {120, PrColorSpace_Srgb, false},
+    };
+    const PrVec2 offset{5.5f, -3.25f};
+    const PrColor tint{0.2f, 0.1f, 0.6f, 0.8f};
+    const PrColor fill{0.9f, 0.7f, 0.1f, 1};
+    const PrIRect bounds{0, 0, 160, 128};
+    const PrIRect box{50, 40, 110, 90};
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 160, 128);
+        for (const Case& c : cases) {
+            CAPTURE(c.sigma);
+            CAPTURE(int(c.space));
+            PrDrawList* list = prDrawListCreate();
+            PrDrawFilterNode drop = nodeOf(PrDrawFilterKind_DropShadow, c.space);
+            drop.shadow = PrDrawFilterShadow{
+                .offset = offset,
+                .sigma = PrVec2{c.sigma, c.sigma},
+                .color = prColor16FromColor(tint),
+            };
+            pushFiltered(list, prRectFromIRect(bounds), filterOf(drop), false);
+            prDrawListRect(list, prRectFromIRect(box), {.color = fill});
+            prDrawListPopGroup(list);
+            Floats alpha = floatsOf(160, 128);
+            fillFloats(alpha, box, PrColor{0, 0, 0, 1});
+            Floats blurred = gaussianOf(alpha, PrVec2{c.sigma, c.sigma}, PrImageEdgeMode_None, bounds);
+            Floats expected = floatsOf(160, 128);
+            for (uint32_t y = 0; y < 128; ++y) {
+                for (uint32_t x = 0; x < 160; ++x) {
+                    // The blurred alpha between the four pixels nearest the point moved back by the offset.
+                    float cx = float(x) - offset.x;
+                    float cy = float(y) - offset.y;
+                    int32_t qx = int32_t(prF32Floor(cx));
+                    int32_t qy = int32_t(prF32Floor(cy));
+                    float tx = cx - float(qx);
+                    float ty = cy - float(qy);
+                    auto at = [&](int32_t px, int32_t py) {
+                        if (px < 0 || py < 0 || px >= 160 || py >= 128)
+                            return 0.0f;
+                        return blurred.rgba[(uint32_t(py) * 160 + uint32_t(px)) * 4 + 3];
+                    };
+                    float a = (at(qx, qy) * (1 - tx) + at(qx + 1, qy) * tx) * (1 - ty) +
+                        (at(qx, qy + 1) * (1 - tx) + at(qx + 1, qy + 1) * tx) * ty;
+                    float shade = a * tint.a;
+                    float shadow[4] = {tint.r * shade, tint.g * shade, tint.b * shade, shade};
+                    bool inside = int32_t(x) >= box.left && int32_t(x) < box.right && int32_t(y) >= box.top &&
+                        int32_t(y) < box.bottom;
+                    float* o = &expected.rgba[(y * 160 + x) * 4];
+                    if (inside) {
+                        o[0] = fill.r;
+                        o[1] = fill.g;
+                        o[2] = fill.b;
+                        o[3] = 1;
+                    } else {
+                        // On transparency, in linear light too, the shadow converts there and back unchanged.
+                        for (uint32_t k = 0; k < 4; ++k)
+                            o[k] = shadow[k];
+                    }
+                }
+            }
+            Array<uint8_t> drawn = device.render(list);
+            // The shadow's alpha blurs in half floats, and only the result rounds to 8 bits.
+            CHECK(largestDifference(drawn, expected, bounds) <= (c.direct ? 1 : kWideBlurLevels));
+            uint32_t layers = device.stats().layerCauses[PrDrawLayerCause_Filter].count;
+            if (c.direct)
+                CHECK(layers == 3);
+            else
+                CHECK(layers > 3);
+            prDrawListRelease(list);
+        }
+    });
+}
+
+TEST_CASE("the fragment renderer reads a layer moved by whole pixels from its place, without a step") {
+    // A part of the contents, moved by whole pixels within the graph's region, then blurred.
+    const PrIRect bounds{0, 0, 128, 96};
+    const PrIRect part{20, 20, 70, 60};
+    const PrColor fill{0.2f, 0.6f, 0.9f, 1};
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 128, 96);
+        PrDrawList* list = prDrawListCreate();
+        PrDrawFilterNode identity = nodeOf(PrDrawFilterKind_ColorMatrix);
+        for (uint32_t k = 0; k < 4; ++k)
+            identity.matrix.m[k][k] = 1;
+        identity.region = prRectFromIRect(part);
+        PrDrawFilterNode move = nodeOf(PrDrawFilterKind_Offset);
+        move.inputs[0] = 0;
+        move.offset = PrVec2{9, 7};
+        PrDrawFilterNode blur = nodeOf(PrDrawFilterKind_Blur);
+        blur.inputs[0] = 1;
+        blur.blur.sigma = PrVec2{2, 2};
+        const PrDrawFilterNode nodes[] = {identity, move, blur};
+        pushFiltered(list, prRectFromIRect(bounds), filterOf(nodes), false);
+        prDrawListRect(list, PrRect{0, 0, 128, 96}, {.color = fill});
+        prDrawListPopGroup(list);
+        Floats input = floatsOf(128, 96);
+        fillFloats(input, PrIRect{29, 27, 79, 67}, fill);
+        Floats expected = gaussianOf(input, PrVec2{2, 2}, PrImageEdgeMode_None, bounds);
+        Array<uint8_t> drawn = device.render(list);
+        CHECK(largestDifference(drawn, expected, bounds) <= kNarrowBlurLevels);
+        // The contents, the part, and a step of the blur along each axis.
+        CHECK(device.stats().layerCauses[PrDrawLayerCause_Filter].count == 4);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer draws a composed chain of color filters as the chain's steps compute it") {
+    // Grayscale at half strength, an inversion of 0.3 and an opacity of 0.6, which the filter composes into one matrix,
+    // over colors opaque and translucent.
+    PrAffine4 gray{};
+    const float luminance[3] = {0.2126f, 0.7152f, 0.0722f};
+    for (uint32_t r = 0; r < 3; ++r) {
+        for (uint32_t c = 0; c < 3; ++c)
+            gray.m[r][c] = 0.5f * luminance[c] + (r == c ? 0.5f : 0);
+    }
+    gray.m[3][3] = 1;
+    PrDrawFilterNode matrix = nodeOf(PrDrawFilterKind_ColorMatrix);
+    matrix.matrix = gray;
+    PrDrawFilterNode invert = nodeOf(PrDrawFilterKind_ComponentTransfer);
+    invert.inputs[0] = 0;
+    for (uint32_t c = 0; c < 3; ++c)
+        invert.transfer[c] = PrDrawTransfer{.kind = PrDrawTransferKind_Linear, .slope = 0.4f, .intercept = 0.3f};
+    PrDrawFilterNode opacity = nodeOf(PrDrawFilterKind_ComponentTransfer);
+    opacity.inputs[0] = 1;
+    opacity.transfer[PrDrawChannel_A] = PrDrawTransfer{.kind = PrDrawTransferKind_Linear, .slope = 0.6f};
+    const PrDrawFilterNode nodes[] = {matrix, invert, opacity};
+    const PrColor colors[] = {{0.9f, 0.2f, 0.1f, 1}, {0.1f, 0.5f, 0.9f, 0.5f}, {1, 1, 1, 0.25f}, {0, 0, 0, 1}};
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 128, 32);
+        PrDrawList* list = prDrawListCreate();
+        const PrDrawFilter* filter = filterOf(nodes);
+        CHECK(prDrawFilterNodeCount(filter) == 1);
+        pushFiltered(list, PrRect{0, 0, 128, 32}, filter, false);
+        Floats expected = floatsOf(128, 32);
+        for (uint32_t i = 0; i < 4; ++i) {
+            PrIRect cell{int32_t(i) * 32, 0, int32_t(i) * 32 + 32, 32};
+            prDrawListRect(list, prRectFromIRect(cell), {.color = colors[i]});
+            // Each step unpremultiplies its input, transforms it, and clamps and premultiplies its result.
+            float s[4] = {colors[i].r, colors[i].g, colors[i].b, colors[i].a};
+            float out[4];
+            for (uint32_t r = 0; r < 4; ++r)
+                out[r] = prF32Clamp(gray.m[r][0] * s[0] + gray.m[r][1] * s[1] + gray.m[r][2] * s[2] + gray.m[r][3] * s[3],
+                    0, 1);
+            for (uint32_t c = 0; c < 3; ++c)
+                out[c] = prF32Clamp(0.4f * out[c] + 0.3f, 0, 1);
+            out[3] = prF32Clamp(0.6f * out[3], 0, 1);
+            fillFloats(expected, cell, PrColor{out[0], out[1], out[2], out[3]});
+        }
+        prDrawListPopGroup(list);
+        Array<uint8_t> drawn = device.render(list);
+        // The contents are drawn into an 8-bit layer, and the result rounded to 8 bits.
+        CHECK(largestDifference(drawn, expected, PrIRect{0, 0, 128, 32}) <= 1);
+        // The matrix applies as the group's layer composites, so the group draws into one layer and takes no step.
+        CHECK(device.stats().layerCauses[PrDrawLayerCause_Filter].count == 1);
+        CHECK(pipelineStats(device.stats(), "filter").primitives == 0);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer runs point filters in linear light over translucent saturated colors, within a level") {
+    // A gamma, which does not compose, then a saturation, both in linear light: the first step reads encoded color and
+    // writes linear, the second reads linear and writes encoded.
+    PrDrawFilterNode gamma = nodeOf(PrDrawFilterKind_ComponentTransfer, PrColorSpace_SrgbLinear);
+    for (uint32_t c = 0; c < 3; ++c)
+        gamma.transfer[c] = PrDrawTransfer{
+            .kind = PrDrawTransferKind_Gamma,
+            .amplitude = 0.9f,
+            .exponent = 0.7f,
+            .offset = 0.05f,
+        };
+    PrDrawFilterNode saturate = nodeOf(PrDrawFilterKind_ColorMatrix, PrColorSpace_SrgbLinear);
+    saturate.inputs[0] = 0;
+    const float luminance[3] = {0.2126f, 0.7152f, 0.0722f};
+    for (uint32_t r = 0; r < 3; ++r) {
+        for (uint32_t c = 0; c < 3; ++c)
+            saturate.matrix.m[r][c] = 0.6f * luminance[c] + (r == c ? 0.4f : 0);
+    }
+    saturate.matrix.m[3][3] = 1;
+    const PrDrawFilterNode nodes[] = {gamma, saturate};
+    const PrColor colors[] = {{1, 0, 0, 0.2f}, {0, 0.9f, 0.1f, 0.5f}, {0.1f, 0, 1, 0.05f}, {1, 0.8f, 0, 0.75f}};
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 128, 32);
+        PrDrawList* list = prDrawListCreate();
+        const PrDrawFilter* filter = filterOf(nodes);
+        CHECK(prDrawFilterNodeCount(filter) == 2);
+        pushFiltered(list, PrRect{0, 0, 128, 32}, filter, false);
+        Floats expected = floatsOf(128, 32);
+        for (uint32_t i = 0; i < 4; ++i) {
+            PrIRect cell{int32_t(i) * 32, 0, int32_t(i) * 32 + 32, 32};
+            prDrawListRect(list, prRectFromIRect(cell), {.color = colors[i]});
+            // Each step reads straight color in linear light, transforms it, and clamps it.
+            float s[3] = {colors[i].r, colors[i].g, colors[i].b};
+            float g[3];
+            for (uint32_t c = 0; c < 3; ++c)
+                g[c] = prF32Clamp(0.9f * prF32Pow(prColorTransferDecode(PrColorTransfer_Srgb, s[c]), 0.7f) + 0.05f, 0, 1);
+            float out[3];
+            for (uint32_t r = 0; r < 3; ++r) {
+                float l = prF32Clamp(saturate.matrix.m[r][0] * g[0] + saturate.matrix.m[r][1] * g[1] +
+                    saturate.matrix.m[r][2] * g[2], 0, 1);
+                out[r] = prColorTransferEncode(PrColorTransfer_Srgb, l);
+            }
+            fillFloats(expected, cell, PrColor{out[0], out[1], out[2], colors[i].a});
+        }
+        prDrawListPopGroup(list);
+        Array<uint8_t> drawn = device.render(list);
+        // The contents are drawn into an 8-bit layer and the result rounded to 8 bits; between the steps, the layer
+        // holds linear light in half floats.
+        CHECK(largestDifference(drawn, expected, PrIRect{0, 0, 128, 32}) <= 1.5);
+        // Two steps, and no conversion of their own: the first decodes as it reads and the second encodes as it writes.
+        CHECK(device.stats().layerCauses[PrDrawLayerCause_Filter].count == 3);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer converts color between primitives in different spaces, once on each edge") {
+    // A blur in linear light, a color matrix in sRGB of the blur, and the matrix composited over the source in linear
+    // light, over translucent saturated colors.
+    PrDrawFilterNode blur = nodeOf(PrDrawFilterKind_Blur, PrColorSpace_SrgbLinear);
+    blur.blur.sigma = PrVec2{3, 3};
+    PrDrawFilterNode matrix = nodeOf(PrDrawFilterKind_ColorMatrix);
+    matrix.inputs[0] = 0;
+    const float luminance[3] = {0.2126f, 0.7152f, 0.0722f};
+    for (uint32_t r = 0; r < 3; ++r) {
+        for (uint32_t c = 0; c < 3; ++c)
+            matrix.matrix.m[r][c] = -0.5f * luminance[c] + (r == c ? 1.5f : 0);
+    }
+    matrix.matrix.m[3][3] = 0.8f;
+    PrDrawFilterNode over = nodeOf(PrDrawFilterKind_Composite, PrColorSpace_SrgbLinear);
+    over.inputs[0] = 1;
+    over.inputs[1] = PrDrawFilterInput_Source;
+    over.composite = PrDrawComposite_SourceOver;
+    const PrDrawFilterNode nodes[] = {blur, matrix, over};
+    const PrColor colors[] = {{1, 0, 0, 0.3f}, {0, 0.9f, 0.1f, 0.6f}, {0.1f, 0, 1, 0.15f}, {1, 0.8f, 0, 0.8f}};
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 160, 64);
+        PrDrawList* list = prDrawListCreate();
+        const PrDrawFilter* filter = filterOf(nodes);
+        CHECK(prDrawFilterNodeCount(filter) == 3);
+        pushFiltered(list, PrRect{0, 0, 160, 64}, filter, false);
+        Floats source = floatsOf(160, 64);
+        for (uint32_t i = 0; i < 4; ++i) {
+            PrIRect cell{16 + int32_t(i) * 32, 16, 16 + int32_t(i) * 32 + 32, 48};
+            prDrawListRect(list, prRectFromIRect(cell), {.color = colors[i]});
+            fillFloats(source, cell, colors[i]);
+        }
+        prDrawListPopGroup(list);
+        // The blur of the source in linear light, encoded for the matrix, which reads straight color and clamps.
+        Floats linearSource = source;
+        convertFloats(linearSource, true);
+        Floats expected = gaussianOf(linearSource, blur.blur.sigma, PrImageEdgeMode_None, PrIRect{0, 0, 160, 64});
+        convertFloats(expected, false);
+        for (uint32_t i = 0; i < expected.rgba.count(); i += 4) {
+            float* p = &expected.rgba[i];
+            float a = p[3];
+            float s[4] = {a > 0 ? p[0] / a : 0, a > 0 ? p[1] / a : 0, a > 0 ? p[2] / a : 0, a};
+            float out[4];
+            for (uint32_t r = 0; r < 4; ++r)
+                out[r] = prF32Clamp(matrix.matrix.m[r][0] * s[0] + matrix.matrix.m[r][1] * s[1] +
+                    matrix.matrix.m[r][2] * s[2] + matrix.matrix.m[r][3] * s[3], 0, 1);
+            for (uint32_t c = 0; c < 3; ++c)
+                p[c] = out[c] * out[3];
+            p[3] = out[3];
+        }
+        // The matrix over the source, in linear light.
+        convertFloats(expected, true);
+        for (uint32_t i = 0; i < expected.rgba.count(); i += 4) {
+            float a = expected.rgba[i + 3];
+            for (uint32_t c = 0; c < 4; ++c)
+                expected.rgba[i + c] += linearSource.rgba[i + c] * (1 - a);
+        }
+        convertFloats(expected, false);
+        Array<uint8_t> drawn = device.render(list);
+        // The contents are drawn into an 8-bit layer and the result rounded to 8 bits, and the blur's cut kernel and
+        // pairs add a fraction of a level.
+        CHECK(largestDifference(drawn, expected, PrIRect{0, 0, 160, 64}) <= kNarrowBlurLevels);
+        // The contents, the source converted to linear light for the blur's taps, the blur's two steps, the matrix,
+        // which encodes the blur as it reads it, and the composite, which decodes its inputs as it reads them and
+        // encodes its result as it writes it.
+        CHECK(device.stats().layerCauses[PrDrawLayerCause_Filter].count == 6);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer applies a group's last color filter as the group composites, over its region") {
+    // A matrix that makes transparency half-opaque gray, over a region within the group, and an opacity.
+    PrAffine4 lift{};
+    for (uint32_t k = 0; k < 4; ++k)
+        lift.m[k][k] = 0.5f;
+    for (uint32_t k = 0; k < 3; ++k)
+        lift.m[k][4] = 0.25f;
+    lift.m[3][4] = 0.5f;
+    const PrIRect region{16, 8, 112, 56};
+    const PrColor fill{0.8f, 0.3f, 0.2f, 1};
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 128, 64);
+        PrDrawList* list = prDrawListCreate();
+        PrDrawFilterNode matrix = nodeOf(PrDrawFilterKind_ColorMatrix);
+        matrix.matrix = lift;
+        matrix.region = prRectFromIRect(region);
+        pushFiltered(list, PrRect{0, 0, 128, 64}, filterOf(matrix), false);
+        prDrawListRect(list, PrRect{40, 20, 80, 44}, {.color = fill});
+        prDrawListPopGroup(list);
+        Floats expected = floatsOf(128, 64);
+        // Within the region, transparency becomes (0.25, 0.25, 0.25) at 0.5, and the fill (0.65, 0.4, 0.35) at 1.
+        fillFloats(expected, region, PrColor{0.25f, 0.25f, 0.25f, 0.5f});
+        fillFloats(expected, PrIRect{40, 20, 80, 44}, PrColor{0.65f, 0.4f, 0.35f, 1});
+        Array<uint8_t> drawn = device.render(list);
+        CHECK(largestDifference(drawn, expected, PrIRect{0, 0, 128, 64}) <= 1);
+        CHECK(device.stats().layerCauses[PrDrawLayerCause_Filter].count == 1);
+        prDrawListRelease(list);
+        // An opacity within [0, 1] is the composite's color, which the Layer pipeline draws.
+        list = prDrawListCreate();
+        PrDrawFilterNode opacity = nodeOf(PrDrawFilterKind_ComponentTransfer);
+        opacity.transfer[PrDrawChannel_A] = PrDrawTransfer{.kind = PrDrawTransferKind_Linear, .slope = 0.5f};
+        pushFiltered(list, PrRect{0, 0, 128, 64}, filterOf(opacity), false);
+        prDrawListRect(list, PrRect{40, 20, 80, 44}, {.color = fill});
+        prDrawListPopGroup(list);
+        expected = floatsOf(128, 64);
+        fillFloats(expected, PrIRect{40, 20, 80, 44}, PrColor{fill.r, fill.g, fill.b, 0.5f});
+        drawn = device.render(list);
+        CHECK(largestDifference(drawn, expected, PrIRect{0, 0, 128, 64}) <= 1);
+        CHECK(pipelineStats(device.stats(), "layer").primitives == 1);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer blurs an edge that moves by a pixel at a time alike, at a reduced resolution") {
+    // Sigmas at the least that halves its input, and past it.
+    const float sigmas[] = {4, 5, 9, 30};
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 256, 64);
+        const PrIRect bounds{0, 0, 256, 64};
+        for (float sigma : sigmas) {
+            Array<uint8_t> first;
+            for (int32_t shift = 0; shift < 8; ++shift) {
+                CAPTURE(sigma);
+                CAPTURE(shift);
+                PrDrawList* list = prDrawListCreate();
+                PrDrawFilterNode blur = nodeOf(PrDrawFilterKind_Blur);
+                blur.blur.sigma = PrVec2{sigma, 0};
+                pushFiltered(list, prRectFromIRect(bounds), filterOf(blur), false);
+                PrIRect bar{100 + shift, 0, 160 + shift, 64};
+                prDrawListRect(list, prRectFromIRect(bar), {.color = PrColor{1, 1, 1, 1}});
+                prDrawListPopGroup(list);
+                Floats input = floatsOf(256, 64);
+                fillFloats(input, bar, PrColor{1, 1, 1, 1});
+                Floats expected = gaussianOf(input, PrVec2{sigma, 0}, PrImageEdgeMode_None, bounds);
+                Array<uint8_t> drawn = device.render(list);
+                CHECK(largestDifference(drawn, expected, bounds) <= kWideBlurLevels);
+            // The render moves with the bar: each pixel matches the first render's pixel `shift` to its left.
+                if (shift == 0) {
+                    first = drawn;
+                } else {
+                    uint32_t most = 0;
+                    for (uint32_t y = 0; y < 64; ++y) {
+                        for (uint32_t x = uint32_t(shift); x < 256; ++x) {
+                            for (uint32_t k = 0; k < 4; ++k) {
+                                uint32_t a = drawn[(y * 256 + x) * 4 + k];
+                                uint32_t b = first[(y * 256 + x - uint32_t(shift)) * 4 + k];
+                                most = max(most, a > b ? a - b : b - a);
+                            }
+                        }
+                    }
+                    CHECK(most <= 1);
+                }
+                prDrawListRelease(list);
+            }
+        }
+    });
+}
+
+TEST_CASE("the fragment renderer blurs a narrow sigma at full resolution, as the Gaussian") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 128, 96);
+        const PrIRect bounds{0, 0, 128, 96};
+        PrDrawList* list = prDrawListCreate();
+        PrDrawFilterNode blur = nodeOf(PrDrawFilterKind_Blur);
+        blur.blur.sigma = PrVec2{3.5f, 3};
+        pushFiltered(list, prRectFromIRect(bounds), filterOf(blur), false);
+        prDrawListRect(list, PrRect{30, 20, 90, 70}, {.color = PrColor{0.9f, 0.2f, 0.1f, 1}});
+        prDrawListPopGroup(list);
+        Floats input = floatsOf(128, 96);
+        fillFloats(input, PrIRect{30, 20, 90, 70}, PrColor{0.9f, 0.2f, 0.1f, 1});
+        Floats expected = gaussianOf(input, PrVec2{3.5f, 3}, PrImageEdgeMode_None, bounds);
+        Array<uint8_t> drawn = device.render(list);
+        CHECK(largestDifference(drawn, expected, bounds) <= kNarrowBlurLevels);
+        // The group's contents and one step along each axis.
+        CHECK(device.stats().layerCauses[PrDrawLayerCause_Filter].count == 3);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer blurs a backdrop of a wide sigma, within a bound of the Gaussian") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 256, 160);
+        const PrIRect panel{40, 30, 220, 130};
+        const PrColor colors[] = {{0.9f, 0.2f, 0.1f, 1}, {0.1f, 0.3f, 0.9f, 1}, {0.95f, 0.9f, 0.3f, 1}};
+        const PrIRect bands[] = {{0, 0, 256, 160}, {60, 0, 130, 160}, {150, 50, 256, 90}};
+        PrDrawList* list = prDrawListCreate();
+        Floats under = floatsOf(256, 160);
+        for (uint32_t i = 0; i < 3; ++i) {
+            prDrawListRect(list, prRectFromIRect(bands[i]), {.color = colors[i]});
+            fillFloats(under, bands[i], colors[i]);
+        }
+        // CSS's backdrop-filter reads past the backdrop's edges by mirroring.
+        PrDrawFilterNode blur = nodeOf(PrDrawFilterKind_Blur);
+        blur.blur.sigma = PrVec2{20, 20};
+        blur.blur.edge = PrImageEdgeMode_Mirror;
+        pushFiltered(list, prRectFromIRect(panel), filterOf(blur), true);
+        prDrawListPopGroup(list);
+        Floats blurred = gaussianOf(under, PrVec2{20, 20}, PrImageEdgeMode_Mirror, panel);
+        for (int32_t y = panel.top; y < panel.bottom; ++y) {
+            for (int32_t x = panel.left; x < panel.right; ++x) {
+                uint32_t i = (uint32_t(y) * 256 + uint32_t(x)) * 4;
+                for (uint32_t k = 0; k < 4; ++k)
+                    under.rgba[i + k] = blurred.rgba[i + k];
+            }
+        }
+        Array<uint8_t> drawn = device.render(list);
+        CHECK(largestDifference(drawn, under, PrIRect{0, 0, 256, 160}) <= kWideBlurLevels);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer reuses a layer's texture for the frame's later layers once nothing reads it") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        // Layers of their own, which the groups' passes draw in the order that the list draws the groups.
+        Device device(gpuDevice, 128, 128, prDrawFragmentOptionsDefault(), PrDrawFragmentReferenceFlag_OwnLayers);
+        PrDrawList* list = prDrawListCreate();
+        // Groups one after another over the whole target, each blurred through layers that only it reads.
+        constexpr uint32_t kGroups = 8;
+        const PrIRect bounds{0, 0, 128, 128};
+        Floats expected = floatsOf(128, 128);
+        for (uint32_t i = 0; i < kGroups; ++i) {
+            PrDrawFilterNode blur = nodeOf(PrDrawFilterKind_Blur);
+            blur.blur.sigma = PrVec2{2, 2};
+            pushFiltered(list, prRectFromIRect(bounds), filterOf(blur), false);
+            int32_t x = int32_t(i % 4) * 32;
+            int32_t y = int32_t(i / 4) * 64;
+            PrIRect bar{x + 4, y + 4, x + 28, y + 60};
+            PrColor color{0.2f + 0.1f * float(i), 0.4f, 0.9f, 1};
+            prDrawListRect(list, prRectFromIRect(bar), {.color = color});
+            prDrawListPopGroup(list);
+            Floats input = floatsOf(128, 128);
+            fillFloats(input, bar, color);
+            Floats blurred = gaussianOf(input, PrVec2{2, 2}, PrImageEdgeMode_None, bounds);
+            for (uint32_t k = 0; k < expected.rgba.count(); k += 4) {
+                float a = blurred.rgba[k + 3];
+                for (uint32_t c = 0; c < 4; ++c)
+                    expected.rgba[k + c] = blurred.rgba[k + c] + expected.rgba[k + c] * (1 - a);
+            }
+        }
+        Array<uint8_t> drawn = device.render(list);
+        // Each group's layer is rounded to 8 bits, and so is the target after each composite.
+        CHECK(largestDifference(drawn, expected, bounds) <= 2);
+        PrDrawStats stats = device.stats();
+        // Each group draws its contents into an 8-bit layer and two blur steps into half-float layers, each the
+        // target's size. The pass into the target, which runs after every pass into a layer, reads each group's last
+        // step, so those stay. The contents and the first step of each group are free once the group's last step is
+        // drawn, and the next group takes their textures.
+        REQUIRE(stats.layerCauses[PrDrawLayerCause_Filter].count == 3 * kGroups);
+        uint64_t eight = 128 * 128 * 4;
+        uint64_t half = 128 * 128 * 8;
+        CHECK(stats.layerBytes == kGroups * half + half + eight);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer draws each filter step of small groups under one parent in one pass, however many") {
+    // Drop shadows over small groups: each group's contents, its shadow's blur along x, and the step that blurs it
+    // along y and composites the contents over it. Every group's layers share three passes, one for each.
+    PrDrawFilterNode drop = nodeOf(PrDrawFilterKind_DropShadow);
+    drop.shadow = PrDrawFilterShadow{.offset = {2, 3}, .sigma = {3, 3}, .color = PR_COLOR16(0, 0, 0, .5f)};
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 512, 512);
+        const uint32_t counts[] = {2, 9, 40};
+        for (uint32_t count : counts) {
+            CAPTURE(count);
+            const PrDrawFilter* filter = filterOf(drop);
+            PrDrawList* list = prDrawListCreate();
+            sharedGroups(list, count, 24, 40, 512, filter);
+            prDrawFilterRelease(filter);
+            device.render(list);
+            PrDrawStats stats = device.stats();
+            CHECK(stats.layers == 3 * count);
+            CHECK(stats.sharedLayers == 3 * count);
+            CHECK(stats.sharedPasses == 3);
+            CHECK(stats.passes == 4);
+            prDrawListRelease(list);
+        }
+    });
+}
+
+TEST_CASE("the fragment renderer reads a shared layer only within its box, whatever its neighbors hold") {
+    // Groups whose contents fill their whole layers in contrasting colors, under filters that read past the edges of
+    // their inputs: blurs under each edge mode, a move by whole pixels that the next step reads from another place, a
+    // move by a fraction, and a drop shadow. Each filter computes within the group's bounds, or over the group's whole
+    // layer. Each render matches that of layers of their own, which the device checks.
+    struct Case {
+        PrDrawFilterKind kind;
+        PrImageEdgeMode edge;
+        PrVec2 offset;
+    };
+    const Case cases[] = {
+        {PrDrawFilterKind_Blur, PrImageEdgeMode_None, {}},
+        {PrDrawFilterKind_Blur, PrImageEdgeMode_Duplicate, {}},
+        {PrDrawFilterKind_Blur, PrImageEdgeMode_Wrap, {}},
+        {PrDrawFilterKind_Blur, PrImageEdgeMode_Mirror, {}},
+        {PrDrawFilterKind_Offset, PrImageEdgeMode_None, {3, -2}},
+        {PrDrawFilterKind_Offset, PrImageEdgeMode_None, {2.5f, 1.25f}},
+        {PrDrawFilterKind_Offset, PrImageEdgeMode_None, {-1.5f, -3.25f}},
+        {PrDrawFilterKind_DropShadow, PrImageEdgeMode_None, {1.5f, 2}},
+        {PrDrawFilterKind_DropShadow, PrImageEdgeMode_None, {-2.5f, -1.75f}},
+    };
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 256, 256);
+        for (const Case& c : cases) {
+            CAPTURE(int(c.kind));
+            CAPTURE(int(c.edge));
+            CAPTURE(c.offset.x);
+            PrDrawFilterNode nodes[2] = {nodeOf(c.kind), nodeOf(PrDrawFilterKind_Blur)};
+            uint32_t count = 1;
+            if (c.kind == PrDrawFilterKind_Blur) {
+                nodes[0].blur = PrDrawFilterBlur{.sigma = {2, 2}, .edge = c.edge};
+            } else if (c.kind == PrDrawFilterKind_Offset) {
+                // The blur after the move reads the moved layer, which a move by whole pixels leaves in place.
+                nodes[0].offset = c.offset;
+                nodes[1].inputs[0] = 0;
+                nodes[1].blur.sigma = PrVec2{1.5f, 1.5f};
+                count = 2;
+            } else {
+                nodes[0].shadow = PrDrawFilterShadow{.offset = c.offset, .sigma = {2, 2}, .color = PR_COLOR16(0, 0, 0, 1)};
+            }
+            const PrDrawFilter* filter = filterOf(Span<const PrDrawFilterNode>(nodes, count));
+            const float spills[] = {0, 40};
+            for (float spill : spills) {
+                CAPTURE(spill);
+                PrDrawList* list = prDrawListCreate();
+                sharedGroups(list, 12, 20, 2, 256, filter, spill);
+                device.render(list);
+                CHECK(device.stats().sharedLayers >= 12);
+                prDrawListRelease(list);
+            }
+            prDrawFilterRelease(filter);
+        }
+    });
+}
+
+TEST_CASE("the fragment renderer shares the layers of the groups on each side of a backdrop, not across it") {
+    // Small drop-shadowed groups, a group whose backdrop reads what the target holds there, and more small groups. The
+    // backdrop splits the list, so the groups before it draw before the split, and those after it after.
+    PrDrawFilterNode drop = nodeOf(PrDrawFilterKind_DropShadow);
+    drop.shadow = PrDrawFilterShadow{.offset = {2, 3}, .sigma = {3, 3}, .color = PR_COLOR16(0, 0, 0, .5f)};
+    PrDrawFilterNode blur = nodeOf(PrDrawFilterKind_Blur);
+    blur.blur.sigma = PrVec2{3, 3};
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 256, 256);
+        PrDrawList* list = prDrawListCreate();
+        prDrawListRect(list, PrRect{0, 0, 256, 256}, {.color = PrColor{0.9f, 0.8f, 0.6f, 1}});
+        const PrDrawFilter* shadow = filterOf(drop);
+        sharedGroups(list, 6, 20, 16, 256, shadow);
+        pushFiltered(list, PrRect{20, 100, 236, 140}, filterOf(blur), true);
+        prDrawListRect(list, PrRect{20, 100, 236, 140}, {.color = PrColor{1, 1, 1, 0.3f}});
+        prDrawListPopGroup(list);
+        prDrawListPushTransformAffine2(list, prAffine2Translate(PrVec2{0, 150}));
+        sharedGroups(list, 6, 20, 16, 256, shadow);
+        prDrawListPopTransform(list);
+        prDrawFilterRelease(shadow);
+        device.render(list);
+        PrDrawStats stats = device.stats();
+        CHECK(stats.listSplits == 1);
+        // Three passes for each side's groups.
+        CHECK(stats.sharedLayers == 36);
+        CHECK(stats.sharedPasses == 6);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer draws a large group's layers in passes of their own beside small groups") {
+    PrDrawFilterNode drop = nodeOf(PrDrawFilterKind_DropShadow);
+    drop.shadow = PrDrawFilterShadow{.offset = {2, 3}, .sigma = {3, 3}, .color = PR_COLOR16(0, 0, 0, .5f)};
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 512, 512);
+        PrDrawList* list = prDrawListCreate();
+        const PrDrawFilter* filter = filterOf(drop);
+        sharedGroups(list, 4, 24, 40, 512, filter);
+        // A group past the size that shares a layer.
+        PrRect large{40, 120, 440, 480};
+        prDrawFilterRetain(filter);
+        pushFiltered(list, large, filter, false);
+        prDrawListRect(list, large, {.color = PrColor{0.2f, 0.5f, 0.9f, 1}});
+        prDrawListPopGroup(list);
+        prDrawFilterRelease(filter);
+        device.render(list);
+        PrDrawStats stats = device.stats();
+        CHECK(stats.layers == 15);
+        CHECK(stats.sharedLayers == 12);
+        CHECK(stats.sharedPasses == 3);
+        CHECK(stats.passes == 1 + 3 + 3);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer sizes a filtered group's layers to the bounds that its list gives it") {
+    // Filters that keep transparency, and one that does not, over small contents in a large target, each in a group
+    // whose list gives it its contents' bounds, and in a group bounded to the target, which draws into layers over the
+    // clip as a group without bounds did.
+    PrDrawFilterNode shadow = nodeOf(PrDrawFilterKind_DropShadow);
+    shadow.shadow = PrDrawFilterShadow{.offset = {24, 30}, .sigma = {4, 4}, .color = PR_COLOR16(0, 0, 0, 0.8f)};
+    PrDrawFilterNode narrow = nodeOf(PrDrawFilterKind_Blur, PrColorSpace_SrgbLinear);
+    narrow.blur.sigma = PrVec2{3, 2};
+    PrDrawFilterNode wide = nodeOf(PrDrawFilterKind_Blur);
+    wide.blur.sigma = PrVec2{9, 9};
+    PrDrawFilterNode dilate = nodeOf(PrDrawFilterKind_Morphology);
+    dilate.morphology = PrDrawFilterMorphology{.radius = {3, 2}, .op = PrDrawMorphologyOp_Dilate};
+    PrDrawFilterNode flood = nodeOf(PrDrawFilterKind_Flood);
+    flood.flood = PR_COLOR16(0.2f, 0.4f, 0.9f, 0.5f);
+    PrDrawFilterNode in = nodeOf(PrDrawFilterKind_Composite);
+    in.inputs[0] = 0;
+    in.composite = PrDrawComposite_SourceIn;
+    PrDrawFilterNode under = nodeOf(PrDrawFilterKind_Composite);
+    under.inputs[1] = 0;
+    const PrDrawFilterNode tinted[] = {flood, in};
+    const PrDrawFilterNode backed[] = {flood, under};
+    struct Case {
+        const PrDrawFilter* filter;
+        bool keeps;
+    };
+    const Case cases[] = {
+        {filterOf(shadow), true}, {filterOf(narrow), true}, {filterOf(wide), true}, {filterOf(dilate), true},
+        {filterOf(tinted), true}, {filterOf(backed), false},
+    };
+    const PrRect target{0, 0, 256, 256};
+    auto record = [&](const Case& c, bool bounded) {
+        PrDrawList* list = prDrawListCreate();
+        PrDrawGroup group = prDrawGroupDefault();
+        group.filter = c.filter;
+        if (bounded)
+            group.bounds = target;
+        prDrawListPushGroup(list, &group);
+        prDrawListRect(list, PrRect{40, 40, 72, 72}, {.color = PrColor{0.9f, 0.2f, 0.1f, 1}});
+        prDrawListEllipse(list, PrVec2{70, 70}, PrVec2{12, 9}, 0, {.color = PrColor{0.1f, 0.6f, 0.2f, 0.7f}});
+        prDrawListPopGroup(list);
+        return list;
+    };
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        for (const Case& c : cases) {
+            CAPTURE(prDrawFilterNodes(c.filter)[prDrawFilterNodeCount(c.filter) - 1].kind);
+            PrDrawList* derived = record(c, false);
+            PrDrawList* bounded = record(c, true);
+            Device device(gpuDevice, 256, 256);
+            Array<uint8_t> drawn = device.render(derived);
+            PrDrawLayerStats tight = device.stats().layerCauses[PrDrawLayerCause_Filter];
+            Array<uint8_t> expected = device.render(bounded);
+            PrDrawLayerStats clip = device.stats().layerCauses[PrDrawLayerCause_Filter];
+            // A blur reads pairs of texels through the sampler, whose weights between texels are rounded by where the
+            // layer lies, so that a pixel may differ by a level.
+            CHECK(maxChannelDifference(drawn, expected) <= 1);
+            CHECK(fractionDiffering(drawn, expected, 0) <= 0.005);
+            if (c.keeps) {
+                // The contents span 42 pixels with antialiasing, and the shadow reaches 46 more on one axis.
+                CHECK(tight.pixels <= tight.count * uint64_t(42 + 2 * 46 + 2) * uint64_t(42 + 2 * 46 + 2));
+                CHECK(tight.pixels * 4 < clip.pixels);
+            } else {
+                CHECK(tight.pixels >= clip.pixels);
+            }
+            prDrawListRelease(derived);
+            prDrawListRelease(bounded);
+        }
+    });
+    for (const Case& c : cases)
+        prDrawFilterRelease(c.filter);
+}
+
+TEST_CASE("the fragment renderer cuts a filter's result to its region, and floods the whole region") {
+    // A drop shadow whose region cuts it, and a flood under the contents over a region larger than them, each in a
+    // group without bounds over small contents, as the cpu backend draws them.
+    PrDrawFilterNode shadow = nodeOf(PrDrawFilterKind_DropShadow);
+    shadow.shadow = PrDrawFilterShadow{.offset = {24, 30}, .sigma = {4, 4}, .color = PR_COLOR16(0, 0, 0, 1)};
+    PrDrawFilterNode flood = nodeOf(PrDrawFilterKind_Flood);
+    flood.flood = PR_COLOR16(0.2f, 0.4f, 0.9f, 1);
+    PrDrawFilterNode over = nodeOf(PrDrawFilterKind_Composite);
+    over.inputs[1] = 0;
+    const PrDrawFilterNode backed[] = {flood, over};
+    auto regioned = [](Span<const PrDrawFilterNode> nodes, PrRect region) {
+        PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
+        prDrawFilterBuilderSetRegion(builder, region);
+        for (const PrDrawFilterNode& node : nodes)
+            prDrawFilterBuilderAdd(builder, &node);
+        const PrDrawFilter* filter = prDrawFilterCreate(builder);
+        prDrawFilterBuilderDestroy(builder);
+        return filter;
+    };
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 256, 128);
+        PrDrawList* list = prDrawListCreate();
+        PrDrawGroup cut = prDrawGroupDefault();
+        cut.filter = regioned(Span<const PrDrawFilterNode>(&shadow, 1), PrRect{0, 0, 80, 128});
+        prDrawListPushGroup(list, &cut);
+        prDrawListRect(list, PrRect{20, 20, 52, 52}, {.color = PrColor{0.9f, 0.2f, 0.1f, 1}});
+        prDrawListPopGroup(list);
+        prDrawFilterRelease(cut.filter);
+        PrDrawGroup flooded = prDrawGroupDefault();
+        flooded.filter = regioned(backed, PrRect{140, 10, 250, 120});
+        prDrawListPushGroup(list, &flooded);
+        prDrawListRect(list, PrRect{180, 50, 200, 70}, {.color = PrColor{0.9f, 0.2f, 0.1f, 1}});
+        prDrawListPopGroup(list);
+        prDrawFilterRelease(flooded.filter);
+        Array<uint8_t> drawn = device.render(list);
+        Array<uint8_t> expected = cpuRender(list, 256, 128);
+        auto alphaAt = [&](uint32_t x, uint32_t y) { return drawn[(y * 256 + x) * 4 + 3]; };
+        // The shadow reaches to the region's edge and no further.
+        CHECK(alphaAt(70, 70) > 128);
+        CHECK(alphaAt(79, 70) > 0);
+        CHECK(alphaAt(82, 70) == 0);
+        // The flood fills its region, far past the contents.
+        CHECK(alphaAt(142, 12) == 255);
+        CHECK(alphaAt(248, 118) == 255);
+        CHECK(alphaAt(138, 12) == 0);
+        // The cpu backend's blur is three box blurs, which fall short of the Gaussian's tails.
+        CHECK(fractionDiffering(drawn, expected, 32) <= 0.01);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer blurs progressively over a wide sigma as the cpu backend does") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 256, 128);
+        PrDrawList* list = prDrawListCreate();
+        prDrawListRect(list, PrRect{0, 0, 256, 128}, {.color = PrColor{0.95f, 0.95f, 0.9f, 1}});
+        for (uint32_t i = 0; i < 6; ++i)
+            subject(list, PrRect{float(i) * 44, 30, float(i) * 44 + 64, 94});
+        PrDrawColorStop stops[2] = {
+            {.offset = 0, .color = PrColor{0, 0, 0, 0}},
+            {.offset = 1, .color = PrColor{0, 0, 0, 1}},
+        };
+        PrDrawFilterNode progressive = nodeOf(PrDrawFilterKind_ProgressiveBlur);
+        progressive.progressive.sigma = 24;
+        progressive.progressive.brush = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{256, 0}, stops, 2);
+        pushFiltered(list, PrRect{0, 0, 256, 128}, filterOf(progressive), true);
+        prDrawListPopGroup(list);
+        Array<uint8_t> drawn = device.render(list);
+        Array<uint8_t> expected = cpuRender(list, 256, 128);
+        // The two renderers approximate a wide Gaussian differently: the cpu backend by three box blurs, and this one
+        // at a reduced resolution. They agree within a few levels where the blur is narrow, and within a sixteenth of
+        // the range where it is widest.
+        CHECK(fractionDiffering(drawn, expected, 16) <= 0.01);
+        CHECK(inked(drawn) == doctest::Approx(inked(expected)).epsilon(0.01));
         prDrawListRelease(list);
     });
 }
@@ -1273,9 +2734,13 @@ TEST_CASE("the fragment renderer reads a solid color beneath a render as the cpu
         const float matrix[20] = {-1, 0, 0, 0, 1, 0, -1, 0, 0, 1, 0, 0, -1, 0, 1, 0, 0, 0, 1, 0};
         for (uint32_t i = 0; i < 20; ++i)
             invert.matrix.m[i / 5][i % 5] = matrix[i];
+        // The backdrop's region is where it draws.
+        PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
+        prDrawFilterBuilderSetRegion(builder, PrRect{8, 8, 28, 28});
+        prDrawFilterBuilderAdd(builder, &invert);
         PrDrawGroup group = prDrawGroupDefault();
-        group.bounds = PrRect{8, 8, 28, 28};
-        group.backdrop = filterOf(invert);
+        group.backdrop = prDrawFilterCreate(builder);
+        prDrawFilterBuilderDestroy(builder);
         prDrawListPushGroup(list, &group);
         prDrawListPopGroup(list);
         prDrawFilterRelease(group.backdrop);
@@ -1492,17 +2957,7 @@ TEST_CASE("the fragment renderer samples a whole image whose tiles cover the pla
     });
 }
 
-// The renderer filters past the edge of a tile with a sampler that is transparent outside its texture
-// (PrGpuAddress_Border). WebGPU has no such sampler, so the cases that need one do not run on the web.
-#if defined(__EMSCRIPTEN__)
-constexpr bool kBorderSamplers = false;
-#else
-constexpr bool kBorderSamplers = true;
-#endif
-
-// A case's own skip replaces the suite's, so it repeats the suite's condition (harness::gpuTests).
-TEST_CASE("the fragment renderer samples images whose tiles leave gaps as the cpu backend does" *
-        doctest::skip(!kBorderSamplers || !gpuTests())) {
+TEST_CASE("the fragment renderer samples images whose tiles leave gaps as the cpu backend does") {
     onEachTier([&](PrGpuDevice* gpuDevice) {
         // A part of the image, and the whole image as spaced tiles, in every tile mode.
         const TiledTexels spaced[] = {{PrRect{1, 1, 11, 9}, PrVec2{2, 3}}, {PrRect{0, 0, 12, 10}, PrVec2{2, 3}}};
@@ -1783,6 +3238,584 @@ TEST_CASE("the fragment renderer draws a list source as a texture at its scale i
     });
 }
 
+TEST_CASE("the fragment renderer keeps the layer of a settled list source, which later frames read without drawing") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        PrDrawList* icon = iconList(PrColor{0.8f, 0.2f, 0.1f, 1});
+        PrDrawList* page = iconPage(icon, PrVec2{10, 12});
+        Device device(gpuDevice, 64, 64);
+        Device drawn(gpuDevice, 64, 64, sourceBudgetOf(0), PrDrawFragmentReferenceFlag_RedrawLayers);
+        Array<uint8_t> first = device.render(page);
+        PrDrawStats stats = device.stats();
+        CHECK(stats.keptLayersDrawn == 1);
+        CHECK(stats.keptLayers == 0);
+        CHECK(stats.layerCauses[PrDrawLayerCause_ListSource].count == 1);
+        CHECK(stats.keptTexels == 32 * 32);
+        CHECK(first == drawn.render(page));
+        CHECK(drawn.stats().keptTexels == 0);
+        CHECK(fractionDiffering(first, cpuRender(page, 64, 64), 8) <= 0.01);
+        // The second frame reads the kept layer. It draws no layer, and no cause counts the read.
+        Array<uint8_t> second = device.render(page);
+        stats = device.stats();
+        CHECK(second == first);
+        CHECK(stats.keptLayersDrawn == 0);
+        CHECK(stats.keptLayers == 1);
+        CHECK(stats.keptLayerPixels == 32 * 32);
+        CHECK(stats.layers == 0);
+        CHECK(stats.layerPasses == 0);
+        CHECK(stats.layerCauses[PrDrawLayerCause_ListSource].count == 0);
+        CHECK(stats.keptTexels == 32 * 32);
+        // Two draws of the area in one frame read one layer.
+        PrDrawList* twice = iconPage(icon, PrVec2{2, 2});
+        drawIcon(twice, icon, PrVec2{30, 30});
+        CHECK(device.render(twice) == drawn.render(twice));
+        CHECK(device.stats().keptLayers == 1);
+        CHECK(device.stats().layers == 0);
+        // A list that changes is a new list, whose new picture the frame draws.
+        PrDrawList* changed = iconList(PrColor{0.1f, 0.6f, 0.2f, 1});
+        PrDrawList* changedPage = iconPage(changed, PrVec2{10, 12});
+        Array<uint8_t> third = device.render(changedPage);
+        stats = device.stats();
+        CHECK(stats.keptLayersDrawn == 1);
+        CHECK(stats.keptLayers == 0);
+        CHECK(third != first);
+        CHECK(third == drawn.render(changedPage));
+        CHECK(device.render(changedPage) == third);
+        CHECK(device.stats().keptLayers == 1);
+        PrDrawList* lists[] = {icon, page, twice, changed, changedPage};
+        for (PrDrawList* l : lists)
+            prDrawListRelease(l);
+    });
+}
+
+TEST_CASE("the fragment renderer draws a list source that is not settled, or that reads a backdrop, in every frame") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 64, 64);
+        PrGpuTextureDesc desc = prGpuTextureDesc2d(prGpuFormatFromPixelFormat(PrPixelFormat_Rgba8), PrUVec2{4, 4},
+            PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
+        PrGpuTexture texture{};
+        REQUIRE(prGpuTextureCreate(gpuDevice, &desc, &texture) == PrStatus_Ok);
+        // An icon that draws the host's texture.
+        PrDrawList* hosted = prDrawListCreate();
+        PrDrawSource host = prDrawSourceTexture(PrTexture{.texture = texture, .alpha = PrTextureAlpha_Premultiplied},
+            PrUVec2{4, 4}, PrRect{0, 0, 4, 4});
+        PrDrawBrush hostBrush = prDrawBrushImage(host, PrRect{0, 0, 32, 32}, PrDrawSampling_Nearest);
+        prDrawListRect(hosted, PrRect{0, 0, 32, 32}, {.brush = &hostBrush});
+        // An icon that awaits its image: a cache without a device answers every ask with Pending.
+        const uint8_t texel[4] = {255, 255, 255, 255};
+        const PrTextureSource* image =
+            prTextureSourceCreateCopy(PrPixelView{texel, 4, {1, 1}}, PrPixelFormat_Rgba8, PrTextureAlpha_None);
+        PrTextureCacheDesc cacheDesc = prTextureCacheDescDefault(nullptr);
+        PrTextureCache* cache = prTextureCacheCreate(&cacheDesc);
+        PrDrawList* awaiting = prDrawListCreate();
+        PrTextureRegion region{};
+        REQUIRE(prDrawListRealize(awaiting, cache, image, prTextureCacheAskEncoded(0), &region) ==
+            PrTextureCacheState_Pending);
+        prDrawListEllipse(awaiting, PrVec2{16, 16}, PrVec2{12, 10}, 0, {.color = PrColor{0.5f, 0.5f, 0.5f, 1}});
+        // An icon whose group draws into the host's texture.
+        uint64_t revision = 0;
+        PrDrawGroupLayer layer{.texture = texture, .extent = {4, 4}, .drawn = &revision, .revision = 1};
+        PrDrawGroup group = prDrawGroupDefault();
+        group.bounds = PrRect{0, 0, 32, 32};
+        group.layer = &layer;
+        PrDrawList* layered = prDrawListCreate();
+        prDrawListPushGroup(layered, &group);
+        prDrawListRect(layered, PrRect{0, 0, 32, 32}, {.color = PrColor{0, 0, 1, 1}});
+        prDrawListPopGroup(layered);
+        // An icon that reads a backdrop.
+        PrDrawFilterNode blur = nodeOf(PrDrawFilterKind_Blur);
+        blur.inputs[0] = PrDrawFilterInput_Backdrop;
+        blur.blur.sigma = PrVec2{2, 2};
+        PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
+        prDrawFilterBuilderAdd(builder, &blur);
+        const PrDrawFilter* backdrop = prDrawFilterCreate(builder);
+        prDrawFilterBuilderDestroy(builder);
+        PrDrawList* backdropped = prDrawListCreate();
+        prDrawListEllipse(backdropped, PrVec2{16, 16}, PrVec2{12, 10}, 0, {.color = PrColor{1, 0, 0, 1}});
+        PrDrawGroup reads = prDrawGroupDefault();
+        reads.bounds = PrRect{4, 4, 28, 28};
+        reads.backdrop = backdrop;
+        prDrawListPushGroup(backdropped, &reads);
+        prDrawListRect(backdropped, PrRect{4, 4, 28, 28}, {.color = PrColor{0, 0, 0, 0.2f}});
+        prDrawListPopGroup(backdropped);
+        struct Case {
+            const char* name;
+            PrDrawList* icon;
+        };
+        const Case cases[] = {
+            {"the host's texture", hosted},
+            {"an awaited ask", awaiting},
+            {"the host's layer", layered},
+            {"a backdrop", backdropped},
+        };
+        for (const Case& c : cases) {
+            CAPTURE(c.name);
+            PrDrawList* page = iconPage(c.icon, PrVec2{10, 12});
+            for (uint32_t frame = 0; frame < 2; ++frame) {
+                device.render(page);
+                PrDrawStats stats = device.stats();
+                CHECK(stats.keptLayersDrawn == 0);
+                CHECK(stats.keptLayers == 0);
+                CHECK(stats.keptTexels == 0);
+                CHECK(stats.layerCauses[PrDrawLayerCause_ListSource].count == 1);
+            }
+            prDrawListRelease(page);
+        }
+        PrDrawList* icons[] = {hosted, awaiting, layered, backdropped};
+        for (PrDrawList* l : icons)
+            prDrawListRelease(l);
+        prDrawFilterRelease(backdrop);
+        prTextureCacheDestroy(cache);
+        prTextureSourceRelease(image);
+        prGpuTextureRelease(gpuDevice, texture);
+    });
+}
+
+TEST_CASE("the fragment renderer evicts kept list sources past its budget and after builds without use") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        PrDrawList* red = iconList(PrColor{0.8f, 0.2f, 0.1f, 1});
+        PrDrawList* green = iconList(PrColor{0.1f, 0.6f, 0.2f, 1});
+        PrDrawList* redPage = iconPage(red, PrVec2{10, 12});
+        PrDrawList* greenPage = iconPage(green, PrVec2{10, 12});
+        {
+            INFO("a budget of one layer");
+            Device device(gpuDevice, 64, 64, sourceBudgetOf(32 * 32));
+            Array<uint8_t> redPixels = device.render(redPage);
+            CHECK(device.stats().keptTexels == 32 * 32);
+            // The frame no longer pins the red layer once it draws green, which takes the red layer's place.
+            device.render(greenPage);
+            CHECK(device.stats().keptLayersDrawn == 1);
+            CHECK(device.stats().keptTexels == 32 * 32);
+            CHECK(device.render(redPage) == redPixels);
+            CHECK(device.stats().keptLayersDrawn == 1);
+            CHECK(device.stats().keptLayers == 0);
+        }
+        {
+            INFO("a layer larger than the budget");
+            Device device(gpuDevice, 64, 64, sourceBudgetOf(32 * 32 - 1));
+            for (uint32_t frame = 0; frame < 2; ++frame) {
+                device.render(redPage);
+                CHECK(device.stats().keptLayersDrawn == 0);
+                CHECK(device.stats().keptTexels == 0);
+                CHECK(device.stats().layerCauses[PrDrawLayerCause_ListSource].count == 1);
+            }
+        }
+        {
+            INFO("builds without use");
+            Device device(gpuDevice, 64, 64);
+            device.render(redPage);
+            PrDrawList* plain = prDrawListCreate();
+            prDrawListRect(plain, PrRect{0, 0, 8, 8}, {.color = PrColor{1, 0, 0, 1}});
+            uint32_t builds = 0;
+            while (builds < 1000 && device.stats().keptTexels != 0) {
+                device.renderFrame(device.frame, plain);
+                ++builds;
+            }
+            CHECK(builds > 1);
+            CHECK(builds < 1000);
+            device.render(redPage);
+            CHECK(device.stats().keptLayersDrawn == 1);
+            prDrawListRelease(plain);
+        }
+        PrDrawList* lists[] = {red, green, redPage, greenPage};
+        for (PrDrawList* l : lists)
+            prDrawListRelease(l);
+    });
+}
+
+TEST_CASE("the frames of a renderer keep their own layers of a list source, whichever is submitted first") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        PrDrawList* red = iconList(PrColor{0.8f, 0.2f, 0.1f, 1});
+        PrDrawList* pageA = iconPage(red, PrVec2{4, 6});
+        PrDrawList* pageB = iconPage(red, PrVec2{24, 20});
+        Device drawn(gpuDevice, 64, 64, sourceBudgetOf(0), PrDrawFragmentReferenceFlag_RedrawLayers);
+        Array<uint8_t> expectedA = drawn.render(pageA);
+        Array<uint8_t> expectedB = drawn.render(pageB);
+        Device device(gpuDevice, 64, 64);
+        PrDrawFrame* a = prDrawFrameCreate(device.renderer);
+        PrDrawFrame* b = prDrawFrameCreate(device.renderer);
+        // Prepares the list into the frame and renders it into new commands, which it returns.
+        auto record = [&](PrDrawFrame* frame, const PrDrawList* list) {
+            PrGpuCommands* commands = nullptr;
+            REQUIRE(prGpuCommandsBegin(gpuDevice, nullptr, &commands));
+            PrDrawTarget target{.extent = {64, 64}, .format = PrPixelFormat_Rgba8, .commands = commands};
+            REQUIRE(prDrawFramePrepare(frame, list, &target) == PrStatus_Ok);
+            PrGpuPassDesc desc = prGpuPassDescColor(device.texture, PrGpuLoad_Clear, PrColor{0, 0, 0, 0});
+            PrGpuPass* pass = beginPass(commands, &desc);
+            prDrawFrameRender(frame, pass, PrIVec2{0, 0});
+            endPass(pass, &desc);
+            return commands;
+        };
+        // Submits the commands and reads the target back.
+        auto submit = [&](PrGpuCommands* commands) {
+            gpuSubmitAndWait(commands);
+            Array<uint8_t> pixels(size_t(64) * 64 * 4);
+            PrPixels out{pixels.data(), size_t(64) * 4, {64, 64}};
+            gpuTextureRead(gpuDevice, device.texture, PrGpuAccessFlag_ShaderRead, PrIVec2{0, 0}, out);
+            return pixels;
+        };
+        // Each frame draws a layer of its own in the first round and reads it in the second, and B's commands run
+        // before A's in both.
+        for (uint32_t round = 0; round < 2; ++round) {
+            CAPTURE(round);
+            PrGpuCommands* first = record(a, pageA);
+            PrGpuCommands* second = record(b, pageB);
+            PrDrawFrame* frames[] = {a, b};
+            for (PrDrawFrame* frame : frames) {
+                PrDrawStats stats = prDrawFrameStats(frame);
+                CHECK(stats.keptLayersDrawn == (round == 0 ? 1 : 0));
+                CHECK(stats.keptLayers == (round == 0 ? 0 : 1));
+                CHECK(stats.keptTexels == 32 * 32);
+            }
+            CHECK(submit(second) == expectedB);
+            CHECK(submit(first) == expectedA);
+        }
+        prDrawFrameDestroy(a);
+        prDrawFrameDestroy(b);
+        PrDrawList* lists[] = {red, pageA, pageB};
+        for (PrDrawList* l : lists)
+            prDrawListRelease(l);
+    });
+}
+
+TEST_CASE("a full atlas keeps the pages that a prepared frame reads, whichever frame is submitted first") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        // A wedge of a unit square, which the atlas holds once for each scale that it is drawn at.
+        PrPath* wedge = prPathCreate();
+        prPathMoveTo(wedge, PrVec2{0, 0});
+        prPathLineTo(wedge, PrVec2{1, 0.25f});
+        prPathLineTo(wedge, PrVec2{0.3f, 1});
+        prPathClose(wedge);
+        // Draws the wedge at each scale.
+        auto wedges = [&](Span<const float> scales) {
+            PrDrawList* list = prDrawListCreate();
+            for (float scale : scales) {
+                prDrawListPushTransformAffine2(list,
+                    prAffine2Concat(prAffine2Scale(PrVec2{scale, scale}), prAffine2Translate(PrVec2{2, 2})));
+                prDrawListPath(list, wedge, PrPathFillRule_NonZero, {.color = PrColor{0.1f, 0.4f, 0.8f, 1}});
+                prDrawListPopTransform(list);
+            }
+            return list;
+        };
+        // Each wedge takes a page of its own, so A's fills the first page, and B's fill the other three pages and then
+        // need a page that B does not read, which only A's is.
+        const float scalesA[] = {58};
+        const float scalesB[] = {56, 52, 48, 44};
+        PrDrawList* listA = wedges(scalesA);
+        PrDrawList* listB = wedges(scalesB);
+        PrDrawFragmentOptions options = prDrawFragmentOptionsDefault();
+        options.atlasSize = kPrDrawFragmentAtlasMinSize;
+        Array<uint8_t> expected = Device(gpuDevice, 64, 64, options).render(listA);
+        Device device(gpuDevice, 64, 64, options);
+        PrDrawFrame* a = prDrawFrameCreate(device.renderer);
+        PrDrawFrame* b = prDrawFrameCreate(device.renderer);
+        // Prepares the list into the frame and renders it into new commands, which it returns.
+        auto record = [&](PrDrawFrame* frame, const PrDrawList* list) {
+            PrGpuCommands* commands = nullptr;
+            REQUIRE(prGpuCommandsBegin(gpuDevice, nullptr, &commands));
+            PrDrawTarget target{.extent = {64, 64}, .format = PrPixelFormat_Rgba8, .commands = commands};
+            REQUIRE(prDrawFramePrepare(frame, list, &target) == PrStatus_Ok);
+            PrGpuPassDesc desc = prGpuPassDescColor(device.texture, PrGpuLoad_Clear, PrColor{0, 0, 0, 0});
+            PrGpuPass* pass = beginPass(commands, &desc);
+            prDrawFrameRender(frame, pass, PrIVec2{0, 0});
+            endPass(pass, &desc);
+            return commands;
+        };
+        PrGpuCommands* first = record(a, listA);
+        CHECK(prDrawFrameStats(a).pathFills == 1);
+        PrGpuCommands* second = record(b, listB);
+        // B's uploads land ahead of B's commands, and A's commands, submitted after them, read A's page unchanged.
+        gpuSubmitAndWait(second);
+        gpuSubmitAndWait(first);
+        Array<uint8_t> pixels(size_t(64) * 64 * 4);
+        PrPixels out{pixels.data(), size_t(64) * 4, {64, 64}};
+        gpuTextureRead(gpuDevice, device.texture, PrGpuAccessFlag_ShaderRead, PrIVec2{0, 0}, out);
+        CHECK(pixels == expected);
+        prDrawFrameDestroy(a);
+        prDrawFrameDestroy(b);
+        prDrawListRelease(listA);
+        prDrawListRelease(listB);
+        prPathDestroy(wedge);
+    });
+}
+
+TEST_CASE("a frame whose command buffer is cancelled reads none of the layers that the cancelled build drew") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        PrDrawList* icon = iconList(PrColor{0.8f, 0.2f, 0.1f, 1});
+        PrDrawList* page = iconPage(icon, PrVec2{10, 12});
+        Device device(gpuDevice, 64, 64);
+        Array<uint8_t> expected = cpuRender(page, 64, 64);
+        PrDrawFrame* frame = prDrawFrameCreate(device.renderer);
+        // The first build draws the kept layer, and its commands are cancelled.
+        PrGpuCommands* commands = nullptr;
+        REQUIRE(prGpuCommandsBegin(gpuDevice, nullptr, &commands));
+        PrDrawTarget target{.extent = {64, 64}, .format = PrPixelFormat_Rgba8, .commands = commands};
+        REQUIRE(prDrawFramePrepare(frame, page, &target) == PrStatus_Ok);
+        CHECK(prDrawFrameStats(frame).keptLayersDrawn == 1);
+        PrGpuPassDesc desc = prGpuPassDescColor(device.texture, PrGpuLoad_Clear, PrColor{0, 0, 0, 0});
+        PrGpuPass* pass = beginPass(commands, &desc);
+        prDrawFrameRender(frame, pass, PrIVec2{0, 0});
+        endPass(pass, &desc);
+        prGpuCommandsCancel(commands);
+        // The next build draws the layer again, in place of the cancelled one, and the build after it reads it.
+        Array<uint8_t> second = device.renderFrame(frame, page);
+        PrDrawStats stats = prDrawFrameStats(frame);
+        CHECK(stats.keptLayersDrawn == 1);
+        CHECK(stats.keptLayers == 0);
+        CHECK(stats.keptTexels == 32 * 32);
+        CHECK(fractionDiffering(second, expected, 8) <= 0.01);
+        CHECK(device.renderFrame(frame, page) == second);
+        CHECK(prDrawFrameStats(frame).keptLayers == 1);
+        CHECK(prDrawFrameStats(frame).keptLayersDrawn == 0);
+        prDrawFrameDestroy(frame);
+        prDrawListRelease(page);
+        prDrawListRelease(icon);
+    });
+}
+
+TEST_CASE("a cancelled build of a group into the host's texture leaves the group's revision to be drawn again") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        PrGpuTextureDesc desc = prGpuTextureDesc2d(prGpuFormatFromPixelFormat(PrPixelFormat_Rgba8), PrUVec2{4, 4},
+            PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
+        PrGpuTexture texture{};
+        REQUIRE(prGpuTextureCreate(gpuDevice, &desc, &texture) == PrStatus_Ok);
+        uint64_t revision = 0;
+        PrDrawGroupLayer layer{.texture = texture, .extent = {4, 4}, .drawn = &revision, .revision = 1};
+        PrDrawGroup group = prDrawGroupDefault();
+        group.bounds = PrRect{0, 0, 32, 32};
+        group.layer = &layer;
+        PrDrawList* list = prDrawListCreate();
+        prDrawListPushGroup(list, &group);
+        prDrawListRect(list, PrRect{0, 0, 32, 32}, {.color = PrColor{0, 0, 1, 1}});
+        prDrawListPopGroup(list);
+        Device device(gpuDevice, 64, 64);
+        PrDrawFrame* frame = prDrawFrameCreate(device.renderer);
+        PrGpuCommands* commands = nullptr;
+        REQUIRE(prGpuCommandsBegin(gpuDevice, nullptr, &commands));
+        PrDrawTarget target{.extent = {64, 64}, .format = PrPixelFormat_Rgba8, .commands = commands};
+        REQUIRE(prDrawFramePrepare(frame, list, &target) == PrStatus_Ok);
+        CHECK(revision == 1);
+        prGpuCommandsCancel(commands);
+        CHECK(revision == 0);
+        // A submitted build claims the revision for good, and draws the group's contents into the texture.
+        Array<uint8_t> pixels = device.renderFrame(frame, list);
+        CHECK(revision == 1);
+        const uint8_t blue[4] = {0, 0, 255, 255};
+        CHECK(prMemEquals(&pixels[(size_t(16) * 64 + 16) * 4], blue, 4));
+        prDrawFrameDestroy(frame);
+        prDrawListRelease(list);
+        prGpuTextureRelease(gpuDevice, texture);
+    });
+}
+
+TEST_CASE("the fragment renderer renders no more of a mask's area than its group can show, however large the area") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        PrDrawList* shape = iconList(PrColor{1, 1, 1, 1});
+        // The group at (10, 12), 32 pixels on a side, under a clip that cuts it, masked over `area`.
+        auto pageOf = [&](PrRect area) {
+            PrDrawMask mask = prDrawMaskFromList(shape, area, PrDrawMaskMode_Alpha, PrColorSpace_Srgb);
+            PrDrawGroup group = prDrawGroupDefault();
+            group.mask = &mask;
+            group.bounds = PrRect{0, 0, 32, 32};
+            PrDrawList* page = prDrawListCreate();
+            prDrawListPushClipRect(page, PrRect{0, 0, 30, 64}, PrDrawEdges_Antialiased);
+            prDrawListPushTransformAffine2(page, prAffine2Translate(PrVec2{10, 12}));
+            prDrawListPushGroup(page, &group);
+            prDrawListRect(page, PrRect{0, 0, 32, 32}, {.color = PrColor{0.2f, 0.4f, 0.9f, 1}});
+            prDrawListPopGroup(page);
+            prDrawListPopTransform(page);
+            prDrawListPopClip(page);
+            return page;
+        };
+        // An area 100000 pixels on a side, and the same area cut to the group's bounds by hand.
+        PrDrawList* huge = pageOf(PrRect{-50000, -50000, 50000, 50000});
+        PrDrawList* cut = pageOf(PrRect{0, 0, 32, 32});
+        Device hugeDevice(gpuDevice, 64, 64);
+        Device cutDevice(gpuDevice, 64, 64);
+        Array<uint8_t> drawn = hugeDevice.render(huge);
+        CHECK(drawn == cutDevice.render(cut));
+        PrDrawStats hugeStats = hugeDevice.stats();
+        PrDrawStats cutStats = cutDevice.stats();
+        // The layers hold about what the group shows: the list's rendering covers the group's layer and a pixel more.
+        CHECK(hugeStats.layerPixels <= cutStats.layerPixels + 2 * 64 * 64);
+        CHECK(hugeStats.layerBytes <= cutStats.layerBytes + 2 * 64 * 64 * 8);
+        CHECK(hugeStats.keptTexels <= 64 * 64);
+        prDrawListRelease(huge);
+        prDrawListRelease(cut);
+        prDrawListRelease(shape);
+    });
+}
+
+TEST_CASE("the fragment renderer renders no more of a pattern's tile than can show, however large the tile") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        PrDrawList* icon = iconList(PrColor{0.2f, 0.5f, 0.9f, 1});
+        // A rectangle at (10, 12), 32 pixels on a side, under a clip that cuts it, filled with a tile of `period`
+        // pixels on a side that shows the icon in its corner, extended by `extend`.
+        auto pageOf = [&](float period, PrDrawExtend extend) {
+            PrRect tile{0, 0, period, period};
+            PrDrawBrush brush = prDrawBrushImage(prDrawSourceList(icon, tile), tile, PrDrawSampling_Linear);
+            brush.image.tiles.x = extend;
+            brush.image.tiles.y = extend;
+            PrDrawList* page = prDrawListCreate();
+            prDrawListPushClipRect(page, PrRect{0, 0, 30, 64}, PrDrawEdges_Antialiased);
+            prDrawListPushTransformAffine2(page, prAffine2Translate(PrVec2{10, 12}));
+            prDrawListRect(page, PrRect{0, 0, 32, 32}, {.brush = &brush});
+            prDrawListPopTransform(page);
+            prDrawListPopClip(page);
+            return page;
+        };
+        // Tiles 100000 pixels on a side that repeat, which no pixel sees past the first, and the icon's own tile.
+        PrDrawList* huge = pageOf(100000, PrDrawExtend_Repeat);
+        PrDrawList* cut = pageOf(32, PrDrawExtend_None);
+        Device hugeDevice(gpuDevice, 64, 64);
+        Device cutDevice(gpuDevice, 64, 64);
+        // The kept part of the large tile reaches a texel past the icon's tile, so its texture's normalized coordinates
+        // round apart from the icon's, by a level or two in a few channels.
+        Array<uint8_t> drawn = hugeDevice.render(huge);
+        CHECK(fractionDiffering(drawn, cutDevice.render(cut), 2) == 0);
+        PrDrawStats hugeStats = hugeDevice.stats();
+        PrDrawStats cutStats = cutDevice.stats();
+        CHECK(hugeStats.layerPixels <= cutStats.layerPixels + 2 * 33);
+        CHECK(hugeStats.keptTexels <= 64 * 64);
+        prDrawListRelease(huge);
+        prDrawListRelease(cut);
+        prDrawListRelease(icon);
+    });
+}
+
+TEST_CASE("the fragment renderer keeps the rendering of a mask's list, and draws the mask's own layers in each frame") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        PrDrawList* shape = iconList(PrColor{1, 1, 1, 1});
+        PrDrawMask mask = prDrawMaskFromList(shape, PrRect{0, 0, 32, 32}, PrDrawMaskMode_Alpha, PrColorSpace_Srgb);
+        PrDrawGroup group = prDrawGroupDefault();
+        group.mask = &mask;
+        group.bounds = PrRect{0, 0, 32, 32};
+        PrDrawList* page = prDrawListCreate();
+        prDrawListPushTransformAffine2(page, prAffine2Translate(PrVec2{10, 12}));
+        prDrawListPushGroup(page, &group);
+        prDrawListRect(page, PrRect{0, 0, 32, 32}, {.color = PrColor{0.2f, 0.4f, 0.9f, 1}});
+        prDrawListPopGroup(page);
+        prDrawListPopTransform(page);
+        Device device(gpuDevice, 64, 64);
+        Array<uint8_t> first = device.render(page);
+        PrDrawStats stats = device.stats();
+        CHECK(stats.keptLayersDrawn == 1);
+        CHECK(stats.layerCauses[PrDrawLayerCause_ListSource].count == 1);
+        uint32_t masks = stats.layerCauses[PrDrawLayerCause_Mask].count;
+        CHECK(masks != 0);
+        CHECK(fractionDiffering(first, cpuRender(page, 64, 64), 8) <= 0.01);
+        CHECK(device.render(page) == first);
+        stats = device.stats();
+        CHECK(stats.keptLayers == 1);
+        CHECK(stats.keptLayersDrawn == 0);
+        CHECK(stats.layerCauses[PrDrawLayerCause_ListSource].count == 0);
+        CHECK(stats.layerCauses[PrDrawLayerCause_Mask].count == masks);
+        CHECK(stats.layers == masks);
+        prDrawListRelease(page);
+        prDrawListRelease(shape);
+    });
+}
+
+TEST_CASE("the fragment renderer keeps a list source with mip levels apart from one without, and each precision apart") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        PrDrawList* icon = iconList(PrColor{0.8f, 0.2f, 0.1f, 1});
+        PrDrawList* levels = iconPage(icon, PrVec2{10, 12}, PrDrawSampling_Mipmap);
+        PrDrawList* linear = iconPage(icon, PrVec2{10, 12});
+        Device device(gpuDevice, 64, 64);
+        constexpr uint64_t kMipmapped = 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1;
+        Array<uint8_t> first = device.render(levels);
+        CHECK(device.stats().keptLayersDrawn == 1);
+        CHECK(device.stats().keptTexels == kMipmapped);
+        CHECK(device.render(levels) == first);
+        CHECK(device.stats().keptLayers == 1);
+        CHECK(device.stats().keptLayersDrawn == 0);
+        device.render(linear);
+        CHECK(device.stats().keptLayersDrawn == 1);
+        CHECK(device.stats().keptTexels == kMipmapped + 32 * 32);
+        // A frame for a half-float target draws precise layers, which an 8-bit target's frames do not read.
+        PrGpuTextureDesc desc = prGpuTextureDesc2d(prGpuFormatFromPixelFormat(PrPixelFormat_RgbaF16), PrUVec2{64, 64},
+            PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
+        PrGpuTexture precise{};
+        REQUIRE(prGpuTextureCreate(gpuDevice, &desc, &precise) == PrStatus_Ok);
+        PrDrawFrame* frame = prDrawFrameCreate(device.renderer);
+        for (uint32_t pass = 0; pass < 2; ++pass) {
+            PrGpuCommands* commands = nullptr;
+            REQUIRE(prGpuCommandsBegin(gpuDevice, nullptr, &commands));
+            PrDrawTarget target{.extent = {64, 64}, .format = PrPixelFormat_RgbaF16, .commands = commands};
+            REQUIRE(prDrawFramePrepare(frame, linear, &target) == PrStatus_Ok);
+            PrGpuPassDesc passDesc = prGpuPassDescColor(precise, PrGpuLoad_Clear, PrColor{0, 0, 0, 0});
+            PrGpuPass* encoder = beginPass(commands, &passDesc);
+            prDrawFrameRender(frame, encoder, PrIVec2{0, 0});
+            endPass(encoder, &passDesc);
+            gpuSubmitAndWait(commands);
+            PrDrawStats stats = prDrawFrameStats(frame);
+            CHECK(stats.keptLayersDrawn == (pass == 0 ? 1 : 0));
+            CHECK(stats.keptLayers == (pass == 0 ? 0 : 1));
+        }
+        prDrawFrameDestroy(frame);
+        prGpuTextureRelease(gpuDevice, precise);
+        prDrawListRelease(levels);
+        prDrawListRelease(linear);
+        prDrawListRelease(icon);
+    });
+}
+
+TEST_CASE("the fragment renderer copies an embed's records that read a kept layer, and walks it once the layer is gone") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        PrDrawList* red = iconList(PrColor{0.8f, 0.2f, 0.1f, 1});
+        PrDrawList* green = iconList(PrColor{0.1f, 0.6f, 0.2f, 1});
+        PrDrawList* inner = prDrawListCreate();
+        drawIcon(inner, red, PrVec2{10, 12});
+        PrDrawList* page = prDrawListCreate();
+        prDrawListRect(page, PrRect{0, 0, 64, 64}, {.color = PrColor{0.9f, 0.9f, 0.8f, 1}});
+        prDrawListEmbed(page, inner, PrDVec2{0, 0});
+        PrDrawList* greenPage = iconPage(green, PrVec2{10, 12});
+        Device walked(gpuDevice, 64, 64, PrDrawFragmentPaths_Tessellate, PrDrawFragmentReferenceFlag_WalkEmbeds);
+        Array<uint8_t> expected = walked.render(page);
+        // The second frame keeps the embed's records, which read the kept layer, and the third copies them.
+        Device device(gpuDevice, 64, 64, sourceBudgetOf(32 * 32));
+        for (uint32_t frame = 0; frame < 3; ++frame) {
+            CAPTURE(frame);
+            CHECK(device.render(page) == expected);
+            CHECK(device.stats().keptLayers == (frame == 0 ? 0 : 1));
+            CHECK(device.stats().layers == (frame == 0 ? 1 : 0));
+        }
+        // The green layer evicts the red one, whose number then names no texture. The kept records are not copied, and
+        // the embed is walked again, which draws the layer again.
+        device.render(greenPage);
+        CHECK(device.stats().keptTexels == 32 * 32);
+        for (uint32_t frame = 0; frame < 3; ++frame) {
+            CAPTURE(frame);
+            CHECK(device.render(page) == expected);
+            CHECK(device.stats().keptLayersDrawn == (frame == 0 ? 1 : 0));
+            CHECK(device.stats().keptLayers == (frame == 0 ? 0 : 1));
+        }
+        PrDrawList* lists[] = {red, green, inner, page, greenPage};
+        for (PrDrawList* l : lists)
+            prDrawListRelease(l);
+    });
+}
+
+TEST_CASE("the fragment renderer forgets its kept list sources when it drops its resources") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        PrDrawList* icon = iconList(PrColor{0.8f, 0.2f, 0.1f, 1});
+        PrDrawList* page = iconPage(icon, PrVec2{10, 12});
+        Device device(gpuDevice, 64, 64);
+        Array<uint8_t> first = device.render(page);
+        CHECK(device.render(page) == first);
+        CHECK(device.stats().keptLayers == 1);
+        prDrawFrameDestroy(device.frame);
+        device.frame = nullptr;
+        prDrawRendererDropResources(device.renderer);
+        CHECK(device.render(page) == first);
+        CHECK(device.stats().keptLayersDrawn == 1);
+        CHECK(device.stats().keptTexels == 32 * 32);
+        CHECK(device.render(page) == first);
+        CHECK(device.stats().keptLayers == 1);
+        prDrawListRelease(page);
+        prDrawListRelease(icon);
+    });
+}
+
 TEST_CASE("the fragment renderer filters a rotated group in the group's own space") {
     onEachTier([&](PrGpuDevice* gpuDevice) {
         PrDrawList* list = prDrawListCreate();
@@ -1922,6 +3955,9 @@ TEST_CASE("the fragment renderer reads what lies beneath through a projected gro
         drawn = device.render(list);
         expected = cpuRender(list, 64, 64);
         CHECK(fractionDiffering(drawn, expected, 2) <= 0.002);
+        // The backdrop reads the list's own layer, which the red rectangle drew into, and the plane, which nothing has
+        // drawn into yet. Only the first read splits the list.
+        CHECK(device.stats().listSplits == 1);
         prDrawListRelease(list);
         prDrawFilterRelease(filter);
     });
@@ -1963,7 +3999,7 @@ TEST_CASE("the fragment renderer draws a kept embed, in place and moved by whole
             {{13.5f, 6}, 1}, {{120, 50}, 1}, {{120, 50}, 1}, {{20, 20}, 1}, {{20, 20}, 2},
         };
         Device kept(gpuDevice, 160, 80);
-        Device walked(gpuDevice, 160, 80, PrDrawFragmentPaths_Tessellate, PrDrawFragmentEmbeds_Walk);
+        Device walked(gpuDevice, 160, 80, PrDrawFragmentPaths_Tessellate, PrDrawFragmentReferenceFlag_WalkEmbeds);
         for (const Place& place : places) {
             PrDrawList* frame = prDrawListCreate();
             prDrawListPushClipRect(frame, PrRect{4, 4, 150, 76}, PrDrawEdges_Antialiased);
@@ -1978,6 +4014,49 @@ TEST_CASE("the fragment renderer draws a kept embed, in place and moved by whole
         prDrawListRelease(content);
         prDrawListRelease(inner);
         prFontRelease(font);
+    });
+}
+
+TEST_CASE("the fragment renderer copies an embed's records only into a surface that tracks what is drawn as it did") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        // The embedded list covers the target, so that the walk's transform and clip around it are the same in an
+        // opacity group's layer and in the list's own layer, and each is the first layer of its frame.
+        PrDrawList* inner = prDrawListCreate();
+        prDrawListRect(inner, PrRect{0, 0, 64, 64}, {.color = PrColor{0.8f, 0.2f, 0.1f, 1}});
+        PrDrawList* grouped = prDrawListCreate();
+        PrDrawGroup faded = prDrawGroupDefault();
+        faded.opacity = 0.5f;
+        prDrawListPushGroup(grouped, &faded);
+        prDrawListEmbed(grouped, inner, PrDVec2{0, 0});
+        prDrawListRect(grouped, PrRect{8, 8, 24, 24}, {.color = PrColor{0, 0, 1, 1}});
+        prDrawListPopGroup(grouped);
+        // A backdrop reads the list's own layer only where the walk saw something drawn into it.
+        PrDrawFilterNode blur = nodeOf(PrDrawFilterKind_Blur);
+        blur.inputs[0] = PrDrawFilterInput_Backdrop;
+        blur.blur.sigma = PrVec2{2, 2};
+        const PrDrawFilter* backdrop = filterOf(blur);
+        PrDrawList* read = prDrawListCreate();
+        prDrawListEmbed(read, inner, PrDVec2{0, 0});
+        PrDrawGroup reads = prDrawGroupDefault();
+        reads.bounds = PrRect{16, 16, 48, 48};
+        reads.backdrop = backdrop;
+        prDrawListPushGroup(read, &reads);
+        prDrawListRect(read, PrRect{16, 16, 48, 48}, {.color = PrColor{0, 0, 0, 0.2f}});
+        prDrawListPopGroup(read);
+        // The host draws nothing beneath, so that a backdrop reads the list's layer only where it holds something.
+        PrDrawBeneath beneath{.kind = PrDrawBeneathKind_Draw, .draw = [](void*, PrGpuPass*, PrIRect) {}};
+        Device device(gpuDevice, 64, 64);
+        Device walked(gpuDevice, 64, 64, PrDrawFragmentPaths_Tessellate, PrDrawFragmentReferenceFlag_WalkEmbeds);
+        device.beneath = &beneath;
+        walked.beneath = &beneath;
+        // The second frame keeps the embed's records in the group's layer, and the third embeds the list in its own.
+        for (uint32_t frame = 0; frame < 2; ++frame)
+            CHECK(device.render(grouped) == walked.render(grouped));
+        CHECK(device.render(read) == walked.render(read));
+        PrDrawList* lists[] = {inner, grouped, read};
+        for (PrDrawList* l : lists)
+            prDrawListRelease(l);
+        prDrawFilterRelease(backdrop);
     });
 }
 
@@ -2233,6 +4312,51 @@ TEST_CASE("the fragment renderer draws a group into the host's texture, which ke
     });
 }
 
+TEST_CASE("the fragment renderer reads the destination in the host's 8-bit texture under a half-float target") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        PrGpuTextureDesc desc = prGpuTextureDesc2d(prGpuFormatFromPixelFormat(PrPixelFormat_Rgba8), PrUVec2{4, 4},
+            PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
+        PrGpuTexture held{};
+        REQUIRE(prGpuTextureCreate(gpuDevice, &desc, &held) == PrStatus_Ok);
+        PrGpuTextureDesc targetDesc = prGpuTextureDesc2d(prGpuFormatFromPixelFormat(PrPixelFormat_RgbaF16),
+            PrUVec2{8, 8}, PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
+        PrGpuTexture precise{};
+        REQUIRE(prGpuTextureCreate(gpuDevice, &targetDesc, &precise) == PrStatus_Ok);
+        // The group fills the host's texture with red and multiplies blue over it, which reads the destination: from a
+        // snapshot of the texture on a device that cannot read its target.
+        uint64_t drawn = 0;
+        PrDrawGroupLayer layer{.texture = held, .extent = {4, 4}, .drawn = &drawn, .revision = 1};
+        PrDrawGroup group = prDrawGroupDefault();
+        group.bounds = PrRect{0, 0, 8, 8};
+        group.layer = &layer;
+        PrDrawList* list = prDrawListCreate();
+        prDrawListPushGroup(list, &group);
+        prDrawListRect(list, PrRect{0, 0, 8, 8}, {.color = PrColor{1, 0, 0, 1}, .composite = PrDrawComposite_Copy});
+        prDrawListRect(list, PrRect{0, 0, 8, 8}, {.color = PrColor{0, 0, 1, 1}, .blendMode = PrDrawBlendMode_Multiply});
+        prDrawListPopGroup(list);
+        PrDrawRenderer* renderer = createRenderer(gpuDevice);
+        PrDrawFrame* frame = prDrawFrameCreate(renderer);
+        PrGpuCommands* commands = nullptr;
+        REQUIRE(prGpuCommandsBegin(gpuDevice, nullptr, &commands));
+        PrDrawTarget target{.extent = {8, 8}, .format = PrPixelFormat_RgbaF16, .commands = commands};
+        REQUIRE(prDrawFramePrepare(frame, list, &target) == PrStatus_Ok);
+        PrGpuPassDesc passDesc = prGpuPassDescColor(precise, PrGpuLoad_Clear, PrColor{0, 0, 0, 0});
+        PrGpuPass* encoder = beginPass(commands, &passDesc);
+        prDrawFrameRender(frame, encoder, PrIVec2{0, 0});
+        endPass(encoder, &passDesc);
+        gpuSubmitAndWait(commands);
+        CHECK(!prGpuDeviceIsLost(gpuDevice));
+        uint8_t texels[4 * 4 * 4] = {};
+        gpuTextureRead(gpuDevice, held, PrGpuAccessFlag_ShaderRead, PrIVec2{0, 0}, PrPixels{texels, 16, {4, 4}});
+        CHECK(format("{},{},{},{}", texels[20], texels[21], texels[22], texels[23]) == "0,0,0,255");
+        prDrawFrameDestroy(frame);
+        prDrawRendererDestroy(renderer);
+        prDrawListRelease(list);
+        prGpuTextureRelease(gpuDevice, precise);
+        prGpuTextureRelease(gpuDevice, held);
+    });
+}
+
 TEST_CASE("the fragment renderer draws a rounded rectangle as one instance, and tessellates a large path") {
     onEachTier([&](PrGpuDevice* gpuDevice) {
         Device device(gpuDevice, 64, 64);
@@ -2255,7 +4379,705 @@ TEST_CASE("the fragment renderer draws a rounded rectangle as one instance, and 
     });
 }
 
-TEST_CASE("the fragment renderer clips to rectangles and rounded rectangles without a layer, and to paths with one") {
+TEST_CASE("the fragment renderer draws decorations and borders that are rectangles as rectangles, as cpu does") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 96, 64);
+        PrDrawList* list = prDrawListCreate();
+        const PrColor ink{0.1f, 0.2f, 0.6f, 1};
+        // A solid and a double decoration, between pixels.
+        PrDrawDecoration solid{.origin = PrVec2{4, 6.3f}, .length = 80.5f, .thickness = 2.5f};
+        PrDrawDecoration twice{
+            .origin = PrVec2{4.5f, 16.6f},
+            .length = 70,
+            .thickness = 1.5f,
+            .style = PrDrawDecorationStyle_Double,
+        };
+        prDrawListDecoration(list, &solid, {.color = ink});
+        prDrawListDecoration(list, &twice, {.color = PrColor{0.8f, 0.2f, 0.1f, 0.7f}});
+        // A rule under a box and a bar left of one, between pixels, and a box whose sides of one color meet on pixels.
+        PrDrawBorder rule{.shape = {.rect = PrRect{4.5f, 22, 90.25f, 30.5f}}};
+        rule.sides[PrRectSide_Bottom] = PrDrawBorderSide{.width = 1.5f, .style = PrDrawBorderStyle_Solid, .color = ink};
+        PrDrawBorder bar{.shape = {.rect = PrRect{4.25f, 34, 40, 60}}};
+        bar.sides[PrRectSide_Left] = PrDrawBorderSide{.width = 3, .style = PrDrawBorderStyle_Solid, .color = ink};
+        PrDrawBorder box{.shape = {.rect = PrRect{50, 34, 92, 60}}};
+        for (PrDrawBorderSide& side : box.sides)
+            side = PrDrawBorderSide{.width = 2, .style = PrDrawBorderStyle_Solid, .color = ink};
+        prDrawListBorder(list, &rule, {.color = PrColor{1, 1, 1, 1}});
+        prDrawListBorder(list, &bar, {.color = PrColor{1, 1, 1, 1}});
+        prDrawListBorder(list, &box, {.color = PrColor{1, 1, 1, 1}});
+        Array<uint8_t> drawn = device.render(list);
+        Array<uint8_t> expected = cpuRender(list, 96, 64);
+        PrDrawStats stats = device.stats();
+        CHECK(stats.pathFills == 0);
+        CHECK(pipelineStats(stats, "basic").primitives == 1 + 2 + 1 + 1 + 4);
+        CHECK(stats.primitives == 1 + 2 + 1 + 1 + 4);
+        CHECK(fractionDiffering(drawn, expected, 1) == 0);
+        // A dotted decoration is a path. Sides of two colors that meet at a square corner divide along its diagonal,
+        // which the general pipeline draws. Sides of one color that meet between pixels draw as one ring, without the
+        // seam that two rectangles would leave.
+        prDrawListClear(list);
+        PrDrawDecoration dotted = solid;
+        dotted.style = PrDrawDecorationStyle_Dotted;
+        prDrawListDecoration(list, &dotted, {.color = ink});
+        box.sides[PrRectSide_Top].color = PrColor{0.8f, 0.2f, 0.1f, 1};
+        prDrawListBorder(list, &box, {.color = PrColor{1, 1, 1, 1}});
+        PrDrawBorder between{.shape = {.rect = PrRect{4.5f, 34.5f, 40.5f, 60.5f}}};
+        for (PrDrawBorderSide& side : between.sides)
+            side = PrDrawBorderSide{.width = 2, .style = PrDrawBorderStyle_Solid, .color = ink};
+        prDrawListBorder(list, &between, {.color = PrColor{1, 1, 1, 1}});
+        drawn = device.render(list);
+        expected = cpuRender(list, 96, 64);
+        stats = device.stats();
+        CHECK(stats.pathFills >= 1);
+        CHECK(pipelineStats(stats, "general").primitives == 1);
+        CHECK(pipelineStats(stats, "round").primitives == 1);
+        CHECK(fractionDiffering(drawn, expected, 24) <= 0.01);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer draws each band of a border whose sides color their bands as one ring, as cpu does") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 128, 64);
+        PrDrawList* list = prDrawListCreate();
+        // A rounded groove in one color, a ridge whose sides differ in color and a double border whose sides differ,
+        // between pixels. Each is two bands whose sides meet along their corners' lines.
+        PrDrawBorder groove{.shape = prCornerRectRound(PrRect{4.5f, 4.25f, 40, 58}, 8)};
+        for (PrDrawBorderSide& side : groove.sides)
+            side = PrDrawBorderSide{.width = 6, .style = PrDrawBorderStyle_Groove, .color = PrColor{0.6f, 0.6f, 0.6f, 1}};
+        PrDrawBorder ridge{.shape = {.rect = PrRect{44.25f, 4.5f, 82, 58.5f}}};
+        PrDrawBorder twice{.shape = prCornerRectRound(PrRect{86.5f, 4, 124, 58}, 6)};
+        for (uint32_t k = 0; k < 4; ++k) {
+            PrColor color{0.2f + 0.2f * float(k), 0.5f, 0.8f - 0.2f * float(k), 1};
+            ridge.sides[k] = PrDrawBorderSide{.width = 5, .style = PrDrawBorderStyle_Ridge, .color = color};
+            twice.sides[k] = PrDrawBorderSide{.width = 7.5f, .style = PrDrawBorderStyle_Double, .color = color};
+        }
+        prDrawListBorder(list, &groove, {.color = PrColor{1, 1, 1, 1}});
+        prDrawListBorder(list, &ridge, {.color = PrColor{1, 1, 1, 1}});
+        prDrawListBorder(list, &twice, {.color = PrColor{1, 1, 1, 1}});
+        Array<uint8_t> drawn = device.render(list);
+        Array<uint8_t> expected = cpuRender(list, 128, 64);
+        PrDrawStats stats = device.stats();
+        CHECK(stats.pathFills == 0);
+        CHECK(stats.primitives == 6);
+        CHECK(fractionDiffering(drawn, expected, 24) <= 0.01);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer leaves out the middle of a large ring, and renders it as one quad does") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 128, 96);
+        PrDrawList* list = prDrawListCreate();
+        const PrColor ink{0.1f, 0.2f, 0.6f, 1};
+        // A rounded border of one color is one ring, drawn as four corner boxes and four strips.
+        PrDrawBorder round{.shape = prCornerRectRound(PrRect{4.5f, 4.25f, 120, 90}, 12)};
+        for (PrDrawBorderSide& side : round.sides)
+            side = PrDrawBorderSide{.width = 3, .style = PrDrawBorderStyle_Solid, .color = ink};
+        prDrawListBorder(list, &round, {.color = PrColor{1, 1, 1, 1}});
+        // Device::render checks that the pieces render what one quad renders.
+        device.render(list);
+        PrDrawStats stats = device.stats();
+        CHECK(pipelineStats(stats, "round").primitives == 8);
+        CHECK(pipelineStats(stats, "round").pixels < 118u * 90u / 2);
+        // Rings of other kinds, at fractional scales, between pixels and with wide corners: a stroked rounded
+        // rectangle, a groove whose two bands each color its sides, sides of colors that differ, and a ring that is too
+        // small to divide or turned.
+        prDrawListClear(list);
+        prDrawListPushTransformAffine2(list, prAffine2Scale(PrVec2{1.3f, 0.9f}));
+        PrDrawStroke stroke = prDrawStrokeDefault();
+        stroke.shape.width = 2.5f;
+        prDrawListCornerRect(list, prCornerRectRound(PrRect{3.3f, 4.1f, 60, 50}, 9),
+            {.color = PrColor{0.8f, 0.2f, 0.1f, 0.8f}, .stroke = &stroke});
+        PrDrawBorder groove{.shape = prCornerRectRound(PrRect{50.5f, 10, 95, 95}, 16)};
+        for (PrDrawBorderSide& side : groove.sides)
+            side = PrDrawBorderSide{.width = 6, .style = PrDrawBorderStyle_Groove, .color = PrColor{0.3f, 0.6f, 0.2f, 1}};
+        prDrawListBorder(list, &groove, {.color = PrColor{1, 1, 1, 1}});
+        prDrawListPopTransform(list);
+        PrDrawBorder sided{.shape = prCornerRectRound(PrRect{6.5f, 50.5f, 70, 94}, 10)};
+        sided.sides[PrRectSide_Bottom] = PrDrawBorderSide{.width = 4, .style = PrDrawBorderStyle_Solid, .color = ink};
+        sided.sides[PrRectSide_Left] =
+            PrDrawBorderSide{.width = 2, .style = PrDrawBorderStyle_Solid, .color = PrColor{0.9f, 0.6f, 0.1f, 1}};
+        prDrawListBorder(list, &sided, {.color = PrColor{1, 1, 1, 1}});
+        PrDrawBorder small{.shape = prCornerRectRound(PrRect{100, 4, 120, 20}, 5)};
+        for (PrDrawBorderSide& side : small.sides)
+            side = PrDrawBorderSide{.width = 2, .style = PrDrawBorderStyle_Solid, .color = ink};
+        prDrawListBorder(list, &small, {.color = PrColor{1, 1, 1, 1}});
+        prDrawListPushTransformAffine2(list, prAffine2Concat(prAffine2Rotate(0.2f), prAffine2Translate(PrVec2{70, 40})));
+        prDrawListBorder(list, &round, {.color = PrColor{1, 1, 1, 1}});
+        prDrawListPopTransform(list);
+        device.render(list);
+        stats = device.stats();
+        // The stroke, the groove's two bands and the sided ring are divided. The small ring and the turned one are not.
+        CHECK(stats.primitives > 1 + 2 + 1 + 2);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer leaves out what later opaque rectangles hide, and renders as it would without") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 256, 256);
+        PrDrawList* list = prDrawListCreate();
+        const PrColor gray{0.9f, 0.9f, 0.9f, 1};
+        // A page's background, and a translucent rectangle over it, under a white body of the same size are left out.
+        prDrawListRect(list, PrRect{0, 0, 256, 256}, {.color = PrColor{1, 0, 0, 1}});
+        prDrawListRect(list, PrRect{10.5f, 10.5f, 246.5f, 30.25f}, {.color = PrColor{0, 0, 1, 0.5f}});
+        prDrawListRect(list, PrRect{0, 0, 256, 256}, {.color = PrColor{1, 1, 1, 1}});
+        // The body and a content column under a header that spans the page's top are cut to the part below the header.
+        // The column's edges lie between pixels, so it keeps its antialiased edges below the header.
+        prDrawListRect(list, PrRect{20.5f, 0, 230.25f, 250.5f}, {.color = gray});
+        prDrawListRect(list, PrRect{0, 0, 256, 120}, {.color = PrColor{0.2f, 0.3f, 0.4f, 1}});
+        device.render(list);
+        PrDrawStats stats = device.stats();
+        CHECK(stats.hiddenInstances == 2);
+        CHECK(stats.cutInstances == 2);
+        CHECK(stats.primitives == 3);
+        // The body and the header are large rectangles that replace what they cover, which draw without blending
+        // (FragmentClass_Opaque). The column's antialiased edges blend.
+        CHECK(pipelineStats(stats, "opaque").primitives == 2);
+        CHECK(pipelineStats(stats, "basic").primitives == 1);
+        // A piece too small to be opaque blends: the body under a taller header leaves 256 by 56 pixels.
+        prDrawListClear(list);
+        prDrawListRect(list, PrRect{0, 0, 256, 256}, {.color = PrColor{1, 1, 1, 1}});
+        prDrawListRect(list, PrRect{0, 0, 256, 200}, {.color = PrColor{0.2f, 0.3f, 0.4f, 1}});
+        device.render(list);
+        stats = device.stats();
+        CHECK(stats.cutInstances == 1);
+        CHECK(pipelineStats(stats, "opaque").primitives == 1);
+        CHECK(pipelineStats(stats, "basic").primitives == 1);
+        // Nothing before an instance that reads the destination is hidden by what follows it, nor is a rectangle hidden
+        // by a translucent one, a clipped one with a shape, or one whose edges cover no pixel whole.
+        prDrawListClear(list);
+        prDrawListRect(list, PrRect{0, 0, 256, 256}, {.color = PrColor{1, 0, 0, 1}});
+        prDrawListRect(list, PrRect{40, 40, 200, 200}, {
+            .color = PrColor{0.2f, 0.8f, 0.2f, 1},
+            .blendMode = PrDrawBlendMode_Multiply,
+        });
+        prDrawListRect(list, PrRect{0, 0, 256, 256}, {.color = PrColor{1, 1, 1, 0.99f}});
+        prDrawListPushClipCornerRect(list, prCornerRectRound(PrRect{0, 0, 256, 256}, 30), PrDrawEdges_Antialiased);
+        prDrawListRect(list, PrRect{0, 0, 256, 256}, {.color = gray});
+        prDrawListPopClip(list);
+        prDrawListRect(list, PrRect{0.5f, 0.5f, 1.5f, 255.5f}, {.color = gray});
+        device.render(list);
+        stats = device.stats();
+        CHECK(stats.hiddenInstances == 0);
+        CHECK(stats.cutInstances == 0);
+        // Inside a knockout group, each rectangle composites against the group's initial state, so none hides another.
+        // Inside a translucent group, two rectangles that together cover one beneath hide it.
+        prDrawListClear(list);
+        PrDrawGroup group = prDrawGroupDefault();
+        group.bounds = PrRect{0, 0, 256, 256};
+        group.opacity = 0.5f;
+        group.knockout = true;
+        prDrawListPushGroup(list, &group);
+        prDrawListRect(list, PrRect{0, 0, 256, 256}, {.color = PrColor{1, 0, 0, 1}});
+        prDrawListRect(list, PrRect{0, 0, 256, 256}, {.color = gray});
+        prDrawListPopGroup(list);
+        group.knockout = false;
+        prDrawListPushGroup(list, &group);
+        prDrawListRect(list, PrRect{0, 0, 256, 256}, {.color = PrColor{1, 0, 0, 1}});
+        prDrawListRect(list, PrRect{0, 0, 256, 128}, {.color = gray});
+        prDrawListRect(list, PrRect{0, 128, 256, 256}, {.color = gray});
+        prDrawListPopGroup(list);
+        device.render(list);
+        stats = device.stats();
+        CHECK(stats.hiddenInstances == 1);
+        CHECK(stats.cutInstances == 0);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer's statistics count each pipeline's instances and pixels, its layers and splits") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 64, 64);
+        PrDrawList* list = prDrawListCreate();
+        // A rectangle is basic. An instance counts the box of its corners, widened by a pixel on each side, within the
+        // surface.
+        prDrawListRect(list, PrRect{0, 0, 16, 16}, {.color = PrColor{1, 0, 0, 1}});
+        device.render(list);
+        PrDrawStats stats = device.stats();
+        CHECK(stats.pipelineCount >= 2);
+        CHECK(pipelineStats(stats, "basic").primitives == 1);
+        CHECK(pipelineStats(stats, "basic").pixels == 17 * 17);
+        CHECK(pipelineStats(stats, "general").primitives == 0);
+        // A rounded rectangle draws with the round pipeline, in a draw of its own. Its bounds include a pixel for its
+        // antialiased edge.
+        prDrawListCornerRect(list, prCornerRectRound(PrRect{20, 20, 40, 40}, 4), {.color = PrColor{0, 0, 1, 1}});
+        device.render(list);
+        stats = device.stats();
+        CHECK(pipelineStats(stats, "basic").primitives == 1);
+        CHECK(pipelineStats(stats, "basic").draws == 1);
+        CHECK(pipelineStats(stats, "round").primitives == 1);
+        CHECK(pipelineStats(stats, "round").pixels == 24 * 24);
+        CHECK(pipelineStats(stats, "round").draws == 1);
+        CHECK(pipelineStats(stats, "general").primitives == 0);
+        CHECK(stats.draws == 2);
+        CHECK(stats.passes == 1);
+        CHECK(stats.layers == 0);
+        CHECK(stats.listSplits == 0);
+        // A translucent group of overlapping rectangles draws into a layer over its bounds, which is composited through
+        // the layer pipeline.
+        prDrawListClear(list);
+        PrDrawGroup group = prDrawGroupDefault();
+        group.bounds = PrRect{8, 8, 40, 40};
+        group.opacity = 0.5f;
+        prDrawListPushGroup(list, &group);
+        prDrawListRect(list, PrRect{8, 8, 40, 40}, {.color = PrColor{0, 1, 0, 1}});
+        prDrawListRect(list, PrRect{16, 16, 32, 32}, {.color = PrColor{0, 0, 1, 1}});
+        prDrawListPopGroup(list);
+        device.render(list);
+        stats = device.stats();
+        CHECK(stats.layers == 1);
+        CHECK(stats.layerPixels == 32 * 32);
+        CHECK(stats.layerPasses == 1);
+        CHECK(stats.passes == 2);
+        CHECK(stats.listSplits == 0);
+        // A backdrop reads what the list drew beneath it, which splits the list there.
+        prDrawListClear(list);
+        prDrawListRect(list, PrRect{0, 0, 64, 64}, {.color = PrColor{1, 1, 1, 1}});
+        PrDrawFilterNode blur = nodeOf(PrDrawFilterKind_Blur);
+        blur.blur.sigma = PrVec2{2, 2};
+        pushFiltered(list, PrRect{8, 8, 40, 40}, filterOf(blur), true);
+        prDrawListRect(list, PrRect{8, 8, 40, 40}, {.color = PrColor{0, 0, 0, 0.5f}});
+        prDrawListPopGroup(list);
+        device.render(list);
+        CHECK(device.stats().listSplits == 1);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer draws each instance with the smallest class that renders it, as the general one does") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 128, 128);
+        Array<uint8_t> texels(16 * 16 * 4);
+        for (uint32_t t = 0; t < 16 * 16; ++t) {
+            texels[t * 4] = uint8_t(t * 7);
+            texels[t * 4 + 1] = uint8_t(255 - t);
+            texels[t * 4 + 2] = uint8_t((t % 16) * 16);
+            texels[t * 4 + 3] = t % 5 == 0 ? 128 : 255;
+        }
+        const PrTextureSource* image = prTextureSourceCreateCopy(PrPixelView{texels.data(), 64, {16, 16}},
+            PrPixelFormat_Rgba8, PrTextureAlpha_Premultiplied);
+        PrDrawSource source = imageIn(device.textures, image, PrRect{0, 0, 16, 16});
+        PrDrawSource levels = imageIn(device.textures, image, PrRect{0, 0, 16, 16}, PrDrawSampling_Mipmap);
+        for (uint32_t which = 0; which < countOf(kClassDrawings); ++which) {
+            const ClassDrawing& c = kClassDrawings[which];
+            CAPTURE(c.name);
+            PrDrawList* list = prDrawListCreate();
+            prDrawListRect(list, PrRect{0, 0, 64, 64}, {.color = PrColor{0.9f, 0.9f, 0.8f, 1}});
+            recordClassDrawing(list, which, source, levels);
+            // Device::render checks that the general pipeline renders the same pixels.
+            device.render(list);
+            PrDrawStats stats = device.stats();
+            String drawn;
+            for (uint32_t i = 0; i < stats.pipelineCount; ++i) {
+                if (stats.pipelines[i].primitives != 0)
+                    drawn = format("{} {} {}", drawn, stats.pipelines[i].name, stats.pipelines[i].primitives);
+            }
+            CAPTURE(drawn);
+            bool slots = (prGpuDeviceInfo(gpuDevice).features & PrGpuFeatureFlag_Bindless) == 0;
+            PrStringView pipeline = slots && c.slotsPipeline.size != 0 ? c.slotsPipeline : c.pipeline;
+            CHECK(pipelineStats(stats, pipeline).primitives >= 1);
+            if (pipeline != "general")
+                CHECK(pipelineStats(stats, "general").primitives == 0);
+            prDrawListRelease(list);
+        }
+        prTextureSourceRelease(image);
+    });
+}
+
+TEST_CASE("the fragment renderer gathers instances of a class into runs past instances whose pixels they miss") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 96, 32);
+        PrDrawList* list = prDrawListCreate();
+        // Rectangles and rounded rectangles that alternate, each apart from the others, draw in a run of each class.
+        for (uint32_t k = 0; k < 6; ++k) {
+            float x = float(k) * 16;
+            if (k % 2 == 0)
+                prDrawListRect(list, PrRect{x + 1, 2, x + 13, 14}, {.color = PrColor{0.8f, 0.2f, 0.2f, 1}});
+            else
+                prDrawListCornerRect(list, prCornerRectRound(PrRect{x + 1, 2, x + 13, 14}, 4),
+                    {.color = PrColor{0.2f, 0.2f, 0.8f, 1}});
+        }
+        device.render(list);
+        PrDrawStats stats = device.stats();
+        CHECK(pipelineStats(stats, "basic").primitives == 3);
+        CHECK(pipelineStats(stats, "basic").draws == 1);
+        CHECK(pipelineStats(stats, "round").draws == 1);
+        CHECK(stats.draws == 2);
+        // Where each overlaps the one before, they keep their order, and each draws on its own.
+        prDrawListClear(list);
+        for (uint32_t k = 0; k < 6; ++k) {
+            float x = float(k) * 10;
+            if (k % 2 == 0)
+                prDrawListRect(list, PrRect{x + 1, 2, x + 13, 14}, {.color = PrColor{0.8f, 0.2f, 0.2f, 1}});
+            else
+                prDrawListCornerRect(list, prCornerRectRound(PrRect{x + 1, 2, x + 13, 14}, 4),
+                    {.color = PrColor{0.2f, 0.2f, 0.8f, 1}});
+        }
+        device.render(list);
+        CHECK(device.stats().draws == 6);
+        // An instance that reads the destination keeps its place, and nothing moves past it.
+        prDrawListClear(list);
+        prDrawListRect(list, PrRect{1, 2, 13, 14}, {.color = PrColor{0.8f, 0.2f, 0.2f, 1}});
+        prDrawListRect(list, PrRect{17, 2, 29, 14}, {
+            .color = PrColor{0.2f, 0.8f, 0.2f, 1},
+            .blendMode = PrDrawBlendMode_Multiply,
+        });
+        prDrawListRect(list, PrRect{33, 2, 45, 14}, {.color = PrColor{0.8f, 0.2f, 0.2f, 1}});
+        device.render(list);
+        CHECK(pipelineStats(device.stats(), "basic").draws == 2);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer's statistics count the layers that each cause made, and their pixels") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        bool targetReads = (prGpuDeviceInfo(gpuDevice).features & PrGpuFeatureFlag_TargetReads) != 0;
+        Device device(gpuDevice, 64, 64);
+        // Renders the list and checks that the causes add up to the layers. Returns the layers of each cause.
+        auto layersOf = [&](const PrDrawList* list) {
+            device.render(list);
+            PrDrawStats stats = device.stats();
+            uint32_t count = 0;
+            uint64_t pixels = 0;
+            for (const PrDrawLayerStats& cause : stats.layerCauses) {
+                count += cause.count;
+                pixels += cause.pixels;
+            }
+            CHECK(count == stats.layers);
+            CHECK(pixels == stats.layerPixels);
+            return stats;
+        };
+        // Returns the number of layers of causes other than `cause`.
+        auto others = [](const PrDrawStats& stats, PrDrawLayerCause cause) {
+            uint32_t count = 0;
+            for (uint32_t i = 0; i < PrDrawLayerCause_Count; ++i)
+                count += i != cause ? stats.layerCauses[i].count : 0;
+            return count;
+        };
+        PrRect cell{8, 8, 40, 40};
+        auto overlapping = [&](PrDrawList* list) {
+            prDrawListRect(list, PrRect{8, 8, 32, 32}, {.color = PrColor{1, 0, 0, 1}});
+            prDrawListRect(list, PrRect{16, 16, 40, 40}, {.color = PrColor{0, 0, 1, 1}});
+        };
+        PrDrawList* list = prDrawListCreate();
+        {
+            INFO("a translucent group of overlapping shapes");
+            prDrawListClear(list);
+            PrDrawGroup group = prDrawGroupDefault();
+            group.bounds = cell;
+            group.opacity = 0.5f;
+            prDrawListPushGroup(list, &group);
+            overlapping(list);
+            prDrawListPopGroup(list);
+            PrDrawStats stats = layersOf(list);
+            CHECK(stats.layerCauses[PrDrawLayerCause_Opacity].count == 1);
+            CHECK(stats.layerCauses[PrDrawLayerCause_Opacity].pixels == 32 * 32);
+            CHECK(others(stats, PrDrawLayerCause_Opacity) == 0);
+        }
+        {
+            INFO("an isolated group that holds a blend mode");
+            prDrawListClear(list);
+            PrDrawGroup group = prDrawGroupDefault();
+            group.bounds = cell;
+            group.isolated = true;
+            prDrawListPushGroup(list, &group);
+            prDrawListRect(list, cell, {.color = PrColor{1, 0, 0, 1}});
+            prDrawListRect(list, cell, {.color = PrColor{0, 0, 1, 1}, .blendMode = PrDrawBlendMode_Multiply});
+            prDrawListPopGroup(list);
+            PrDrawStats stats = layersOf(list);
+            CHECK(stats.layerCauses[PrDrawLayerCause_Isolation].count == 1);
+            // A device that cannot read its target reads snapshots of the group's layer instead.
+            CHECK(others(stats, PrDrawLayerCause_Isolation) == stats.layerCauses[PrDrawLayerCause_Snapshot].count);
+            CHECK((stats.layerCauses[PrDrawLayerCause_Snapshot].count != 0) == !targetReads);
+        }
+        {
+            INFO("a group blended by multiply");
+            prDrawListClear(list);
+            PrDrawGroup group = prDrawGroupDefault();
+            group.bounds = cell;
+            group.blendMode = PrDrawBlendMode_Multiply;
+            prDrawListPushGroup(list, &group);
+            overlapping(list);
+            prDrawListPopGroup(list);
+            PrDrawStats stats = layersOf(list);
+            CHECK(stats.layerCauses[PrDrawLayerCause_Blending].count == 1);
+            CHECK(stats.layerCauses[PrDrawLayerCause_Blending].pixels == 32 * 32);
+            CHECK(others(stats, PrDrawLayerCause_Blending) == stats.layerCauses[PrDrawLayerCause_Snapshot].count);
+        }
+        {
+            INFO("a filter: the group's contents, and a blur's two steps");
+            prDrawListClear(list);
+            PrDrawFilterNode blur = nodeOf(PrDrawFilterKind_Blur);
+            blur.blur.sigma = PrVec2{2, 2};
+            pushFiltered(list, cell, filterOf(blur), false);
+            overlapping(list);
+            prDrawListPopGroup(list);
+            PrDrawStats stats = layersOf(list);
+            CHECK(stats.layerCauses[PrDrawLayerCause_Filter].count == 3);
+            CHECK(others(stats, PrDrawLayerCause_Filter) == 0);
+        }
+        {
+            INFO("a backdrop: the list's own layer, the steps of its filter and the group");
+            prDrawListClear(list);
+            prDrawListRect(list, PrRect{0, 0, 64, 64}, {.color = PrColor{1, 1, 1, 1}});
+            PrDrawFilterNode blur = nodeOf(PrDrawFilterKind_Blur);
+            blur.blur.sigma = PrVec2{2, 2};
+            pushFiltered(list, cell, filterOf(blur), true);
+            prDrawListRect(list, cell, {.color = PrColor{0, 0, 0, 0.5f}});
+            prDrawListPopGroup(list);
+            PrDrawStats stats = layersOf(list);
+            CHECK(stats.layerCauses[PrDrawLayerCause_Backdrop].count == 4);
+            // The group's layer and the steps' layers cover the cell, and the group's holds what lies beneath as far
+            // past it as the blur reads, four sigmas.
+            CHECK(stats.layerCauses[PrDrawLayerCause_Backdrop].pixels >= 64 * 64 + 3 * 32 * 32);
+            CHECK(stats.layerCauses[PrDrawLayerCause_Backdrop].pixels <= 64 * 64 + 3 * 48 * 48);
+            CHECK(others(stats, PrDrawLayerCause_Backdrop) == 0);
+        }
+        {
+            INFO("a mask: the mask's coverage and the masked contents");
+            prDrawListClear(list);
+            PrDrawColorStop stops[2] = {
+                {.offset = 0, .color = PrColor{1, 1, 1, 1}},
+                {.offset = 1, .color = PrColor{0, 0, 0, 1}},
+            };
+            PrDrawBrush brush = prDrawBrushLinear(PrVec2{8, 0}, PrVec2{40, 0}, stops, 2);
+            PrDrawMask mask = prDrawMaskDefault(&brush);
+            PrDrawGroup group = prDrawGroupDefault();
+            group.bounds = cell;
+            group.mask = &mask;
+            prDrawListPushGroup(list, &group);
+            overlapping(list);
+            prDrawListPopGroup(list);
+            PrDrawStats stats = layersOf(list);
+            CHECK(stats.layerCauses[PrDrawLayerCause_Mask].count == 2);
+            CHECK(others(stats, PrDrawLayerCause_Mask) == 0);
+        }
+        {
+            INFO("a projected group");
+            prDrawListClear(list);
+            PrMatrix4 tilted = tiltedPlane(0.8f, 90, PrVec2{32, 32});
+            PrDrawGroup group = prDrawGroupDefault();
+            group.bounds = PrRect{-16, -16, 16, 16};
+            group.projection = &tilted;
+            prDrawListPushGroup(list, &group);
+            planeContent(list, group.bounds);
+            prDrawListPopGroup(list);
+            PrDrawStats stats = layersOf(list);
+            CHECK(stats.layerCauses[PrDrawLayerCause_Projection].count == 1);
+            CHECK(others(stats, PrDrawLayerCause_Projection) == 0);
+        }
+        {
+            INFO("a clip to a path");
+            prDrawListClear(list);
+            PrPath* triangle = prPathCreate();
+            prPathMoveTo(triangle, PrVec2{8, 40});
+            prPathLineTo(triangle, PrVec2{24, 8});
+            prPathLineTo(triangle, PrVec2{40, 40});
+            prPathClose(triangle);
+            prDrawListPushClipPath(list, triangle, PrPathFillRule_NonZero, PrDrawEdges_Antialiased);
+            prDrawListRect(list, PrRect{0, 0, 64, 64}, {.color = PrColor{0, 0, 0, 1}});
+            prDrawListPopClip(list);
+            prPathDestroy(triangle);
+            PrDrawStats stats = layersOf(list);
+            CHECK(stats.layerCauses[PrDrawLayerCause_ClipMask].count == 1);
+            CHECK(others(stats, PrDrawLayerCause_ClipMask) == 0);
+        }
+        {
+            INFO("a clip to a path that outlines a rounded rectangle, and to the rounded rectangle itself");
+            prDrawListClear(list);
+            PrPath* rounded = prPathCreate();
+            prPathAddCornerRect(rounded, prCornerRectRound(cell, 6));
+            prDrawListPushClipPath(list, rounded, PrPathFillRule_NonZero, PrDrawEdges_Antialiased);
+            prDrawListPushClipCornerRect(list, prCornerRectRound(PrRect{12, 4, 44, 36}, 9), PrDrawEdges_Antialiased);
+            prDrawListRect(list, PrRect{0, 0, 64, 64}, {.color = PrColor{0, 0, 0, 1}});
+            prDrawListPopClip(list);
+            prDrawListPopClip(list);
+            prPathDestroy(rounded);
+            PrDrawStats stats = layersOf(list);
+            CHECK(stats.layerCauses[PrDrawLayerCause_ClipMask].count == 0);
+            CHECK(stats.layers == 0);
+        }
+        {
+            INFO("a list drawn as an image");
+            prDrawListClear(list);
+            PrDrawList* source = prDrawListCreate();
+            overlapping(source);
+            PrDrawBrush brush = prDrawBrushImage(prDrawSourceList(source, cell), cell, PrDrawSampling_Linear);
+            prDrawListRect(list, cell, {.brush = &brush});
+            PrDrawStats stats = layersOf(list);
+            CHECK(stats.layerCauses[PrDrawLayerCause_ListSource].count == 1);
+            CHECK(stats.layerCauses[PrDrawLayerCause_ListSource].pixels == 32 * 32);
+            CHECK(others(stats, PrDrawLayerCause_ListSource) == 0);
+            prDrawListRelease(source);
+        }
+        {
+            INFO("a command that reads the destination");
+            prDrawListClear(list);
+            prDrawListRect(list, cell, {.color = PrColor{1, 0, 0, 1}});
+            prDrawListRect(list, cell, {.color = PrColor{0, 0, 1, 1}, .blendMode = PrDrawBlendMode_Multiply});
+            PrDrawStats stats = layersOf(list);
+            // A device that reads its target needs no layer. Any other draws the list into a layer of its own, and the
+            // command reads a snapshot of it.
+            CHECK(stats.layerCauses[PrDrawLayerCause_Snapshot].count == (targetReads ? 0 : 2));
+            CHECK(others(stats, PrDrawLayerCause_Snapshot) == 0);
+        }
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer draws each layer in one pass, and splits it only where a backdrop reads it") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 64, 64);
+        PrDrawList* list = prDrawListCreate();
+        // Nested translucent groups, each of which draws before and after the group nested in it.
+        prDrawListRect(list, PrRect{0, 0, 64, 64}, {.color = PrColor{1, 1, 1, 1}});
+        for (uint32_t depth = 0; depth < 3; ++depth) {
+            float inset = float(depth) * 8;
+            PrDrawGroup group = prDrawGroupDefault();
+            group.bounds = PrRect{inset, inset, 64 - inset, 64 - inset};
+            group.opacity = 0.8f;
+            prDrawListPushGroup(list, &group);
+            prDrawListRect(list, PrRect{inset, inset, inset + 12, 64 - inset}, {.color = PrColor{1, 0, 0, 1}});
+        }
+        for (uint32_t depth = 3; depth-- > 0;) {
+            float inset = float(depth) * 8;
+            prDrawListRect(list, PrRect{64 - inset - 12, inset, 64 - inset, 64 - inset}, {.color = PrColor{0, 0, 1, 1}});
+            prDrawListPopGroup(list);
+        }
+        Array<uint8_t> drawn = device.render(list);
+        PrDrawStats stats = device.stats();
+        CHECK(stats.layers == 3);
+        CHECK(stats.layerPasses == 3);
+        CHECK(stats.listSplits == 0);
+        CHECK(stats.passes == 4);
+        CHECK(fractionDiffering(drawn, cpuRender(list, 64, 64), 2) <= 0.001);
+        // A backdrop in the innermost group reads what its parent drew so far, which splits the parent's drawing there.
+        prDrawListClear(list);
+        prDrawListRect(list, PrRect{0, 0, 64, 64}, {.color = PrColor{1, 1, 1, 1}});
+        PrDrawGroup outer = prDrawGroupDefault();
+        outer.bounds = PrRect{0, 0, 64, 64};
+        outer.opacity = 0.9f;
+        prDrawListPushGroup(list, &outer);
+        subject(list, PrRect{0, 0, 64, 64});
+        PrDrawFilterNode blur = nodeOf(PrDrawFilterKind_Blur);
+        blur.blur.sigma = PrVec2{3, 3};
+        pushFiltered(list, PrRect{8, 8, 40, 40}, filterOf(blur), true);
+        prDrawListRect(list, PrRect{8, 8, 40, 40}, {.color = PrColor{1, 1, 1, 0.3f}});
+        prDrawListPopGroup(list);
+        prDrawListRect(list, PrRect{44, 44, 60, 60}, {.color = PrColor{0, 0.5f, 0, 1}});
+        prDrawListPopGroup(list);
+        drawn = device.render(list);
+        stats = device.stats();
+        // Nothing reads the destination, so no layer is a snapshot, and each split adds one pass.
+        CHECK(stats.listSplits >= 1);
+        CHECK(stats.layerPasses == stats.layers + stats.listSplits);
+        CHECK(fractionDiffering(drawn, cpuRender(list, 64, 64), 32) <= 0.01);
+        prDrawListRelease(list);
+    });
+}
+
+TEST_CASE("the fragment renderer draws groups that need no layer straight onto their parent, as the layer would") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 64, 64);
+        uint8_t texels[4 * 4 * 4];
+        for (uint32_t t = 0; t < 16; ++t) {
+            texels[t * 4] = uint8_t(t * 16);
+            texels[t * 4 + 1] = uint8_t(255 - t * 16);
+            texels[t * 4 + 2] = 128;
+            texels[t * 4 + 3] = 255;
+        }
+        const PrTextureSource* image = prTextureSourceCreateCopy(PrPixelView{texels, 16, {4, 4}}, PrPixelFormat_Rgba8,
+            PrTextureAlpha_Premultiplied);
+        // The groups that need no layer alone: an isolated group of two overlapping translucent shapes, and translucent
+        // groups of one rectangle, one rotated corner rectangle, one image and one rotated ellipse. `layered` adds a
+        // command to each group that draws nothing but needs a layer. `surround` draws the group onto the target, into
+        // a knockout group, or under an antialiased clip whose edges cut pixels.
+        auto record = [&](uint32_t which, uint32_t surround, bool layered) {
+            PrDrawList* list = prDrawListCreate();
+            prDrawListRect(list, PrRect{0, 0, 64, 32}, {.color = PrColor{0.9f, 0.8f, 0.2f, 1}});
+            prDrawListRect(list, PrRect{0, 32, 64, 64}, {.color = PrColor{0.1f, 0.3f, 0.7f, 1}});
+            PrDrawGroup knockout = prDrawGroupDefault();
+            knockout.bounds = PrRect{0, 0, 64, 64};
+            knockout.knockout = true;
+            if (surround == 1)
+                prDrawListPushGroup(list, &knockout);
+            if (surround == 2)
+                prDrawListPushClipRect(list, PrRect{12.5f, 6.5f, 30.5f, 32.5f}, PrDrawEdges_Antialiased);
+            // A clip whose edges cut pixels outside the group's box covers the box whole.
+            if (surround == 3)
+                prDrawListPushClipRect(list, PrRect{2.5f, 3.5f, 61.5f, 60.5f}, PrDrawEdges_Antialiased);
+            PrDrawGroup group = prDrawGroupDefault();
+            group.bounds = PrRect{4, 4, 60, 60};
+            group.isolated = which == 0;
+            group.opacity = which == 0 ? 1 : 0.6f;
+            prDrawListPushGroup(list, &group);
+            PrDrawBrush brush = prDrawBrushImage(imageIn(device.textures, image, PrRect{0, 0, 4, 4}),
+                PrRect{10, 10, 50, 50}, PrDrawSampling_Linear);
+            switch (which) {
+                case 0:
+                    prDrawListRect(list, PrRect{8, 8, 40, 40}, {.color = PrColor{1, 0, 0, 0.7f}});
+                    prDrawListEllipse(list, PrVec2{36, 36}, PrVec2{16, 12}, 0, {.color = PrColor{0, 1, 0, 0.5f}});
+                    break;
+                case 1:
+                    prDrawListRect(list, PrRect{8.5f, 8.25f, 40.5f, 50.75f}, {.color = PrColor{1, 0, 0, 0.9f}});
+                    break;
+                case 2:
+                    prDrawListPushTransformAffine2(list,
+                        prAffine2Concat(prAffine2Rotate(0.3f), prAffine2Translate(PrVec2{32, 32})));
+                    prDrawListCornerRect(list, prCornerRectRound(PrRect{-20, -14, 20, 14}, 6),
+                        {.color = PrColor{0.2f, 0.9f, 0.3f, 1}});
+                    prDrawListPopTransform(list);
+                    break;
+                case 3:
+                    prDrawListRect(list, PrRect{10, 10, 50, 50}, {.brush = &brush});
+                    break;
+                default:
+                    prDrawListEllipse(list, PrVec2{30, 34}, PrVec2{22, 13}, 0.4f, {.color = PrColor{0.8f, 0.2f, 0.9f, 1}});
+                    break;
+            }
+            // A rectangle off the target that multiplies needs a layer, and draws nothing there.
+            PrDrawPaint multiply{.color = PrColor{1, 0, 0, 1}, .blendMode = PrDrawBlendMode_Multiply};
+            if (layered)
+                prDrawListRect(list, PrRect{-9, -9, -8, -8}, multiply);
+            prDrawListPopGroup(list);
+            if (surround >= 2)
+                prDrawListPopClip(list);
+            if (surround == 1)
+                prDrawListPopGroup(list);
+            return list;
+        };
+        for (uint32_t surround = 0; surround < 4; ++surround) {
+            for (uint32_t which = 0; which < 5; ++which) {
+                CAPTURE(surround);
+                CAPTURE(which);
+                PrDrawList* direct = record(which, surround, false);
+                PrDrawList* layered = record(which, surround, true);
+                // A device that cannot read its target draws the layered list, which multiplies, into a layer of its
+                // own, whose cause is a snapshot. The groups' layers are the rest.
+                auto groupLayers = [&]() {
+                    PrDrawStats s = device.stats();
+                    return s.layers - s.layerCauses[PrDrawLayerCause_Snapshot].count;
+                };
+                Array<uint8_t> drawn = device.render(direct);
+                uint32_t layers = groupLayers();
+                Array<uint8_t> expected = device.render(layered);
+                // In a knockout group, and under the clip for the isolated group, the group draws into a layer anyway.
+                bool forced = surround == 1 || (surround == 2 && which == 0);
+                CHECK(layers + (forced ? 0 : 1) == groupLayers());
+                // Each draw lies within a level of the exact result, and the layer holds 8 bits, which round once more
+                // than a direct draw, so the two may round to either side of it.
+                CHECK(maxChannelDifference(drawn, expected) <= 2);
+                prDrawListRelease(direct);
+                prDrawListRelease(layered);
+            }
+        }
+        prTextureSourceRelease(image);
+    });
+}
+
+TEST_CASE("the fragment renderer clips to rounded rectangles without a layer, as paths or not, and to other paths with one") {
     onEachTier([&](PrGpuDevice* gpuDevice) {
         Device device(gpuDevice, 64, 64);
         PrDrawList* list = prDrawListCreate();
@@ -2278,6 +5100,32 @@ TEST_CASE("the fragment renderer clips to rectangles and rounded rectangles with
         prPathDestroy(triangle);
         device.render(list);
         CHECK(device.stats().layers == 1);
+        // A path that outlines a turned ellipse is drawn by its coverage, and one that outlines an ellipse, under a
+        // turn, is clipped to without a layer, as the cpu backend clips to its path.
+        prDrawListClear(list);
+        PrPath* ellipse = prPathCreate();
+        prPathAddEllipse(ellipse, PrVec2{0, 0}, PrVec2{20, 12}, 0.5f);
+        prDrawListPushTransformAffine2(list, prAffine2Translate(PrVec2{32, 32}));
+        prDrawListPushClipPath(list, ellipse, PrPathFillRule_NonZero, PrDrawEdges_Antialiased);
+        prDrawListRect(list, PrRect{-32, -32, 32, 32}, {.color = PrColor{0, 0, 0, 1}});
+        prDrawListPopClip(list);
+        prDrawListPopTransform(list);
+        device.render(list);
+        CHECK(device.stats().layerCauses[PrDrawLayerCause_ClipMask].count == 1);
+        prDrawListClear(list);
+        prPathClear(ellipse);
+        prPathAddEllipse(ellipse, PrVec2{0, 0}, PrVec2{20, 12}, 0);
+        prDrawListPushTransformAffine2(list, prAffine2Concat(prAffine2Rotate(0.5f), prAffine2Translate(PrVec2{32, 32})));
+        prDrawListPushClipPath(list, ellipse, PrPathFillRule_NonZero, PrDrawEdges_Antialiased);
+        prDrawListRect(list, PrRect{-32, -32, 32, 32}, {.color = PrColor{0, 0, 0, 1}});
+        prDrawListPopClip(list);
+        prDrawListPopTransform(list);
+        Array<uint8_t> drawn = device.render(list);
+        CHECK(device.stats().layers == 0);
+        Array<uint8_t> expected = cpuRender(list, 64, 64);
+        CHECK(inked(drawn) == doctest::Approx(inked(expected)).epsilon(0.005));
+        CHECK(fractionDiffering(drawn, expected, 24) <= 0.01);
+        prPathDestroy(ellipse);
         prDrawListRelease(list);
     });
 }

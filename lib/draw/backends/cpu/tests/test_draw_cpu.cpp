@@ -190,6 +190,60 @@ TEST_CASE("clearing replaces every pixel with the premultiplied tint") {
     prDrawListRelease(list);
 }
 
+TEST_CASE("an isolated group whose contents read nothing beneath them draws as it does in an offscreen") {
+    // `layered` adds a rectangle off the target that multiplies, which needs the offscreen and draws nothing.
+    // `surround` draws the group onto the target, into a knockout group, or under an antialiased clip whose edges cut
+    // the pixels where the group's shapes overlap. The last two draw the group into an offscreen anyway.
+    auto record = [](uint32_t surround, bool layered) {
+        PrDrawList* list = prDrawListCreate();
+        prDrawListRect(list, PrRect{0, 0, 32, 32}, {.color = PrColor{0.9f, 0.8f, 0.2f, 1}});
+        PrDrawGroup knockout = prDrawGroupDefault();
+        knockout.bounds = PrRect{0, 0, 32, 32};
+        knockout.knockout = true;
+        if (surround == 1)
+            prDrawListPushGroup(list, &knockout);
+        if (surround == 2)
+            prDrawListPushClipRect(list, PrRect{3.5f, 3.5f, 16.5f, 15.5f}, PrDrawEdges_Antialiased);
+        // A clip whose edges cut pixels outside the group's box covers the box whole.
+        if (surround == 3)
+            prDrawListPushClipRect(list, PrRect{1.5f, 1.5f, 30.5f, 31.5f}, PrDrawEdges_Antialiased);
+        PrDrawGroup group = prDrawGroupDefault();
+        group.bounds = PrRect{2, 2, 30, 30};
+        group.isolated = true;
+        prDrawListPushGroup(list, &group);
+        prDrawListRect(list, PrRect{1.5f, 1.5f, 20, 20}, {.color = PrColor{1, 0, 0, 0.7f}});
+        prDrawListEllipse(list, PrVec2{18, 18}, PrVec2{12, 9}, 0, {.color = PrColor{0, 1, 0, 0.5f}});
+        if (layered)
+            prDrawListRect(list, PrRect{-9, -9, -8, -8}, {.color = kBlack, .blendMode = PrDrawBlendMode_Multiply});
+        prDrawListPopGroup(list);
+        if (surround >= 2)
+            prDrawListPopClip(list);
+        if (surround == 1)
+            prDrawListPopGroup(list);
+        return list;
+    };
+    for (uint32_t surround = 0; surround < 4; ++surround) {
+        CAPTURE(surround);
+        PrDrawList* direct = record(surround, false);
+        PrDrawList* layered = record(surround, true);
+        Target drawn = target(32, 32);
+        Target expected = target(32, 32);
+        render(drawn, direct);
+        render(expected, layered);
+        // The offscreen holds 8 bits, which round once more than a direct draw. The group's box clips the rectangle
+        // that starts outside it in both.
+        uint32_t most = 0;
+        for (uint32_t i = 0; i < drawn.bytes.count(); ++i) {
+            int32_t d = int32_t(drawn.bytes[i]) - int32_t(expected.bytes[i]);
+            uint32_t size = uint32_t(d < 0 ? -d : d);
+            most = size > most ? size : most;
+        }
+        CHECK(most <= 1);
+        prDrawListRelease(direct);
+        prDrawListRelease(layered);
+    }
+}
+
 TEST_CASE("fills blend over what is drawn, by coverage") {
     Target t = target(4, 1);
     PrDrawList* list = prDrawListCreate();
@@ -608,6 +662,62 @@ TEST_CASE("a mask multiplies the group's result by its value") {
     prDrawListRelease(list);
 }
 
+TEST_CASE("a mask over a huge area renders as the same mask cut to what its group shows") {
+    PrDrawList* shape = prDrawListCreate();
+    prDrawListEllipse(shape, PrVec2{16, 16}, PrVec2{12, 10}, 0, {.color = kWhite});
+    prDrawListFreeze(shape);
+    // The group at (10, 12), 32 pixels on a side, under a clip that cuts it, masked over `area`.
+    auto render = [&](PrRect area) {
+        PrDrawMask mask = prDrawMaskFromList(shape, area, PrDrawMaskMode_Alpha, PrColorSpace_Srgb);
+        PrDrawGroup group = prDrawGroupDefault();
+        group.mask = &mask;
+        group.bounds = PrRect{0, 0, 32, 32};
+        PrDrawList* list = prDrawListCreate();
+        prDrawListPushClipRect(list, PrRect{0, 0, 30, 64}, PrDrawEdges_Antialiased);
+        prDrawListPushTransformAffine2(list, prAffine2Translate(PrVec2{10, 12}));
+        prDrawListPushGroup(list, &group);
+        prDrawListRect(list, PrRect{0, 0, 32, 32}, {.color = kBlack});
+        prDrawListPopGroup(list);
+        prDrawListPopTransform(list);
+        prDrawListPopClip(list);
+        Target t = target(64, 64);
+        CHECK(::render(t, list) == PrStatus_Ok);
+        prDrawListRelease(list);
+        return t.bytes;
+    };
+    // An area 100000 pixels on a side, which the renderer reads only where the group shows.
+    CHECK(render(PrRect{-50000, -50000, 50000, 50000}) == render(PrRect{0, 0, 32, 32}));
+    prDrawListRelease(shape);
+}
+
+TEST_CASE("a pattern of a huge tile renders as the same pattern cut to what its shape shows") {
+    PrDrawList* shape = prDrawListCreate();
+    prDrawListEllipse(shape, PrVec2{16, 16}, PrVec2{12, 10}, 0, {.color = kBlack});
+    prDrawListFreeze(shape);
+    // A rectangle at (10, 12), 32 pixels on a side, under a clip that cuts it, filled with a tile of `period` pixels on
+    // a side that shows the shape in its corner, extended by `extend`.
+    auto render = [&](float period, PrDrawExtend extend) {
+        PrRect tile{0, 0, period, period};
+        PrDrawBrush brush = prDrawBrushImage(prDrawSourceList(shape, tile), tile, PrDrawSampling_Linear);
+        brush.image.tiles.x = extend;
+        brush.image.tiles.y = extend;
+        PrDrawList* list = prDrawListCreate();
+        prDrawListPushClipRect(list, PrRect{0, 0, 30, 64}, PrDrawEdges_Antialiased);
+        prDrawListPushTransformAffine2(list, prAffine2Translate(PrVec2{10, 12}));
+        prDrawListRect(list, PrRect{0, 0, 32, 32}, {.brush = &brush});
+        prDrawListPopTransform(list);
+        prDrawListPopClip(list);
+        Target t = target(64, 64);
+        CHECK(::render(t, list) == PrStatus_Ok);
+        prDrawListRelease(list);
+        return t.bytes;
+    };
+    // Tiles 100000 pixels on a side that repeat, which the renderer reads only where the rectangle shows, as it reads
+    // the shape's own tile.
+    CHECK(render(100000, PrDrawExtend_Repeat) == render(32, PrDrawExtend_None));
+    prDrawListRelease(shape);
+}
+
 TEST_CASE("clips of shaped corners and device rects") {
     Target t = target(10, 10);
     PrDrawList* list = prDrawListCreate();
@@ -636,6 +746,31 @@ TEST_CASE("a stroke aligned inside covers only the shape's interior") {
     prDrawListRelease(list);
 }
 
+TEST_CASE("a side as wide as its box antialiases both of its edges") {
+    Target t = target(8, 2);
+    PrDrawList* list = prDrawListCreate();
+    PrDrawBorder border{.shape = {.rect = PrRect{3.75f, -1, 4.75f, 3}}};
+    border.sides[PrRectSide_Right] = PrDrawBorderSide{.width = 1, .style = PrDrawBorderStyle_Solid, .color = kBlack};
+    prDrawListBorder(list, &border, {.color = kWhite});
+    render(t, list);
+    CHECK(alphaRow(t, 0) == "0 0 0 64 191 0 0 0");
+    prDrawListRelease(list);
+}
+
+TEST_CASE("a border of sides that differ covers its ring alone, where its contours share an edge between pixels") {
+    // A bottom side under a box whose left and right edges lie between pixels, where the side's outer and inner
+    // contours run together.
+    Target t = target(10, 3);
+    PrDrawList* list = prDrawListCreate();
+    PrDrawBorder border{.shape = {.rect = PrRect{1.5f, -2, 8.25f, 3}}};
+    border.sides[PrRectSide_Bottom] = PrDrawBorderSide{.width = 1, .style = PrDrawBorderStyle_Solid, .color = kBlack};
+    prDrawListBorder(list, &border, {.color = kWhite});
+    render(t, list);
+    CHECK(alphaRow(t, 1) == "0 0 0 0 0 0 0 0 0 0");
+    CHECK(alphaRow(t, 2) == "0 128 255 255 255 255 255 255 64 0");
+    prDrawListRelease(list);
+}
+
 TEST_CASE("a drop shadow falls outside its caster only") {
     Target t = target(30, 10);
     PrDrawList* list = prDrawListCreate();
@@ -647,6 +782,90 @@ TEST_CASE("a drop shadow falls outside its caster only") {
     render(t, list);
     CHECK(alphaRow(t, 5) == "0 0 0 0 0 0 0 0 0 0 255 255 255 255 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0");
     prDrawListRelease(list);
+}
+
+TEST_CASE("a group with the bounds that its list gives it renders as one bounded to the target") {
+    auto node = [](PrDrawFilterKind kind) {
+        PrDrawFilterNode n{};
+        n.kind = kind;
+        n.inputs[0] = PrDrawFilterInput_Source;
+        n.inputs[1] = PrDrawFilterInput_Source;
+        return n;
+    };
+    PrDrawFilterNode shadow = node(PrDrawFilterKind_DropShadow);
+    shadow.shadow = PrDrawFilterShadow{.offset = {9, 12}, .sigma = {3, 3}, .color = PR_COLOR16(0, 0, 0, 0.7f)};
+    PrDrawFilterNode blur = node(PrDrawFilterKind_Blur);
+    blur.blur.sigma = PrVec2{4, 2};
+    PrDrawFilterNode dilate = node(PrDrawFilterKind_Morphology);
+    dilate.morphology = PrDrawFilterMorphology{.radius = {3, 2}, .op = PrDrawMorphologyOp_Dilate};
+    PrDrawFilterNode flood = node(PrDrawFilterKind_Flood);
+    flood.flood = PR_COLOR16(0.1f, 0.5f, 0.9f, 1);
+    PrDrawFilterNode in = node(PrDrawFilterKind_Composite);
+    in.inputs[0] = 0;
+    in.composite = PrDrawComposite_SourceIn;
+    const PrDrawFilterNode tinted[] = {flood, in};
+    const PrDrawFilter* filters[4] = {
+        graphOf(Span<const PrDrawFilterNode>(&shadow, 1), PrRect{}),
+        graphOf(Span<const PrDrawFilterNode>(&blur, 1), PrRect{}),
+        graphOf(Span<const PrDrawFilterNode>(&dilate, 1), PrRect{}),
+        graphOf(tinted, PrRect{}),
+    };
+    // Each filter over shapes in a cell, under a transform that scales, and a translucent group of overlapping shapes
+    // around a filtered one, recorded without bounds and with the target's.
+    const PrRect whole{0, 0, 256, 220};
+    auto record = [&](bool bounded) {
+        PrDrawList* list = prDrawListCreate();
+        PrAffine2 scaled{1.5f, 0, 0, 1.25f, 3.5f, 2.25f};
+        prDrawListPushTransformAffine2(list, scaled);
+        PrAffine2 back{};
+        REQUIRE(prAffine2Invert(scaled, &back));
+        for (uint32_t i = 0; i < 4; ++i) {
+            float x = float(i % 3) * 52 + 6;
+            float y = float(i / 3) * 60 + 6;
+            PrDrawGroup g = prDrawGroupDefault();
+            g.filter = filters[i];
+            if (bounded)
+                g.bounds = prAffine2MapRect(back, whole);
+            prDrawListPushGroup(list, &g);
+            prDrawListRect(list, PrRect{x + 4, y + 4, x + 24, y + 30}, {.color = PrColor{0.9f, 0.2f, 0.1f, 1}});
+            prDrawListEllipse(list, PrVec2{x + 26, y + 26}, PrVec2{10, 8}, 0, {.color = PrColor{0.1f, 0.7f, 0.3f, 0.6f}});
+            prDrawListPopGroup(list);
+        }
+        prDrawListPopTransform(list);
+        PrDrawGroup faded = prDrawGroupDefault();
+        faded.opacity = 0.6f;
+        if (bounded)
+            faded.bounds = whole;
+        prDrawListPushGroup(list, &faded);
+        prDrawListRect(list, PrRect{180, 150, 230, 190}, {.color = PrColor{0.2f, 0.3f, 0.9f, 1}});
+        PrDrawGroup inner = prDrawGroupDefault();
+        inner.filter = filters[0];
+        if (bounded)
+            inner.bounds = whole;
+        prDrawListPushGroup(list, &inner);
+        prDrawListEllipse(list, PrVec2{220, 180}, PrVec2{16, 12}, 0, {.color = PrColor{0.9f, 0.8f, 0.1f, 1}});
+        prDrawListPopGroup(list);
+        prDrawListPopGroup(list);
+        return list;
+    };
+    PrDrawList* derived = record(false);
+    PrDrawList* bounded = record(true);
+    Target tight = target(256, 220);
+    Target wide = target(256, 220);
+    REQUIRE(render(tight, derived) == PrStatus_Ok);
+    REQUIRE(render(wide, bounded) == PrStatus_Ok);
+    uint32_t differing = 0;
+    uint32_t inked = 0;
+    for (uint32_t i = 0; i < tight.bytes.count(); ++i) {
+        differing += tight.bytes[i] != wide.bytes[i];
+        inked += (i % 4 == 3) && tight.bytes[i] != 0;
+    }
+    CHECK(differing == 0);
+    CHECK(inked > 5000);
+    prDrawListRelease(derived);
+    prDrawListRelease(bounded);
+    for (const PrDrawFilter* filter : filters)
+        prDrawFilterRelease(filter);
 }
 
 TEST_CASE("a filter moves a group's contents") {

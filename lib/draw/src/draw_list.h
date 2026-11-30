@@ -36,6 +36,10 @@ struct DrawRecording {
     RawArray<const PrTextureSource*> sources;
     RawArray<DrawHeld> held;
     RawArray<PrDrawAwaited> awaited;         // each holds a reference to its source
+
+    // True if the commands hold what keeps the list from being settled (prDrawListIsSettled), other than an awaited
+    // ask: a source, a list or a filter that is not settled, or a group that draws into the host's texture.
+    bool unsettled;
 };
 
 // A recording of draw commands.
@@ -49,6 +53,7 @@ struct DrawList {
     bool frozen;                    // another list references this list
     bool writesPixels;              // once frozen: prDrawListWritesPixels
     bool readsBackdrop;             // once frozen: prDrawListReadsBackdrop
+    bool settled;                   // once frozen: prDrawListIsSettled
 
     // Once frozen: whether it reads the destination under any transform, whether it has a Clear that is not opaque
     // within a clip, which reads the destination under some, and whether it has such a Clear at all, which a clip of a
