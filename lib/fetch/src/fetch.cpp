@@ -8,6 +8,7 @@
 #include "pr/mime.h"
 #include "pr/string_ops.h"
 #include "pr/text_buffer.h"
+#include "pr/time.h"
 
 #if defined(PR_FETCH_HAS_BUILTIN)
 #include "pr/fetch_builtin.h"
@@ -131,6 +132,10 @@ bool prFetchNetworkBackendIsBuilt(PrFetchNetworkBackend backend) {
     return false;
 }
 
+double prFetchClockNow(PrFetchClock clock) {
+    return clock.now != nullptr ? clock.now(clock.context) : prTimeMonotonicMilliseconds();
+}
+
 PrFetchNetwork* PR_NULLABLE prFetchNetworkCreate(PrFetchNetworkBackend backend, const PrFetchNetworkDesc* desc) {
     switch (backend == PrFetchNetworkBackend_Default ? kBuilt[0] : backend) {
 #if defined(PR_FETCH_HAS_BUILTIN)
@@ -151,6 +156,10 @@ PrStringView prFetchNetworkUserAgent(const PrFetchNetwork* fetcher) {
 
 PrNet* prFetchNetworkNet(const PrFetchNetwork* fetcher) {
     return fetcher->netFn(fetcher);
+}
+
+double prFetchNetworkNow(const PrFetchNetwork* fetcher) {
+    return fetcher->nowFn(fetcher);
 }
 
 PrStatus prFetchCreate(PrFetchNetwork* fetcher, const PrFetchRequestDesc* desc, PrFetchFn PR_NULLABLE event,

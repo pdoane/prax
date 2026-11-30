@@ -22,6 +22,7 @@ struct InterceptFetcher : PrFetchNetwork {
     void* PR_NULLABLE context;
     PrFetchNetwork* PR_NULLABLE next;
     PrRawString userAgent;         // the default User-Agent value
+    PrFetchClock clock;            // the clock that the fetches' moments are measured on, without the next fetcher's
 };
 
 enum {
@@ -181,6 +182,14 @@ PrStringView fetcherUserAgent(const PrFetchNetwork* base) {
     return prRawStringView(&static_cast<const InterceptFetcher*>(base)->userAgent);
 }
 
+// The fetcher's own clock, or else the next fetcher's, so that a fetch measures on one clock whichever answers it.
+double fetcherNow(const PrFetchNetwork* base) {
+    const InterceptFetcher* fetcher = static_cast<const InterceptFetcher*>(base);
+    if (fetcher->clock.now == nullptr && fetcher->next != nullptr)
+        return prFetchNetworkNow(fetcher->next);
+    return prFetchClockNow(fetcher->clock);
+}
+
 void destroyFetcher(PrFetchNetwork* base) {
     InterceptFetcher* fetcher = static_cast<InterceptFetcher*>(base);
     prRawStringReset(&fetcher->userAgent);
@@ -307,7 +316,7 @@ PrStatus createFetch(PrFetchNetwork* base, const PrFetchRequestDesc* desc, PrFet
     fetch->desc.referrer = prRawStringView(&fetch->referrer);
     fetch->desc.headers = fetch->requestHeaders.views.data;
     fetch->desc.body = PrByteView{fetch->requestBody.data, fetch->requestBody.count};
-    fetch->timing.startTime = prTimeMonotonicMilliseconds();
+    fetch->timing.startTime = fetcherNow(fetch->fetcher);
     fetch->timing.postRedirectStart = fetch->timing.startTime;
     if (prFetchBlobIsUrl(fetch->desc.url))
         fetch->blob = prFetchBlobStoreResolve(fetch->fetcher->blobStore, fetch->desc.url);
@@ -332,7 +341,9 @@ PrFetchNetwork* prFetchInterceptCreate(const PrFetchInterceptDesc* desc) {
     fetcher->netFn = fetcherNet;
     fetcher->blobStoreFn = fetcherBlobStore;
     fetcher->userAgentFn = fetcherUserAgent;
+    fetcher->nowFn = fetcherNow;
     fetcher->net = desc->net;
+    fetcher->clock = desc->clock;
     fetcher->blobStore = desc->next != nullptr ? desc->next->blobStoreFn(desc->next) : prFetchBlobStoreCreate();
     fetcher->request = desc->request;
     fetcher->context = desc->context;
@@ -360,7 +371,7 @@ void prFetchInterceptRequestRespond(PrFetchInterceptRequest* request, const PrFe
     headersCopy(&fetch->response, response->headers, response->headerCount);
     if (response->body.size != 0)
         fetch->content.append(response->body.data, uint32_t(response->body.size));
-    fetch->timing.requestStart = prTimeMonotonicMilliseconds();
+    fetch->timing.requestStart = fetcherNow(fetch->fetcher);
     fetch->timing.responseStart = fetch->timing.requestStart;
     fetch->timing.encodedBodySize = response->body.size;
     fetch->timing.decodedBodySize = response->body.size;
@@ -368,7 +379,7 @@ void prFetchInterceptRequestRespond(PrFetchInterceptRequest* request, const PrFe
     deliver(fetch, PrFetchEvent_Response);
     if (fetch->content.count != 0)
         deliver(fetch, PrFetchEvent_Readable);
-    fetch->timing.endTime = prTimeMonotonicMilliseconds();
+    fetch->timing.endTime = fetcherNow(fetch->fetcher);
     deliver(fetch, PrFetchEvent_End);
     release(fetch);
 }
@@ -378,7 +389,7 @@ void prFetchInterceptRequestFail(PrFetchInterceptRequest* request, PrNetError er
     PR_ASSERT(fetch->state == InterceptState_Asked && error != PrNetError_None);
     fetch->state = InterceptState_Failed;
     fetch->error = error;
-    fetch->timing.endTime = prTimeMonotonicMilliseconds();
+    fetch->timing.endTime = fetcherNow(fetch->fetcher);
     deliver(fetch, PrFetchEvent_Fail);
     release(fetch);
 }

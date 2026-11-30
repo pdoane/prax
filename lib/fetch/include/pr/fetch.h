@@ -110,9 +110,9 @@ enum {
 };
 typedef uint8_t PrFetchCacheState;
 
-// A fetch's measurements (fetch/#fetch-timing-info, fetch/#response-body-info). Each moment is on the clock of
-// prTimeMonotonicMilliseconds, and is 0 if it has not happened or the fetcher does not measure it. The moments of a
-// connection are not measured.
+// A fetch's measurements (fetch/#fetch-timing-info, fetch/#response-body-info). Each moment is on the clock of the
+// fetcher that made the fetch (prFetchNetworkNow), and is 0 if it has not happened or the fetcher does not measure it.
+// The moments of a connection are not measured.
 typedef struct PrFetchTiming {
     double startTime;
     double redirectStart;
@@ -219,9 +219,22 @@ bool prFetchNetworkBackendIsBuilt(PrFetchNetworkBackend backend);
 // none.
 PR_CONSTANT char kPrFetchDefaultUserAgent[] = "Mozilla/5.0 (compatible; Prax)";
 
+// The clock that a fetcher measures its fetches' moments on (PrFetchTiming), in milliseconds, which never goes back.
+// Its times are greater than 0, which a moment that has not happened is. `now` may be called on any thread. A host that
+// runs its pages on a clock of its own gives it, so that the moments agree with the pages' time. A null `now` is the
+// system's monotonic clock (prTimeMonotonicMilliseconds).
+typedef struct PrFetchClock {
+    double (*PR_NULLABLE now)(void* PR_NULLABLE context);
+    void* PR_NULLABLE context;
+} PrFetchClock;
+
+// Returns the time on `clock`.
+double prFetchClockNow(PrFetchClock clock);
+
 // What a fetcher fetches with.
 typedef struct PrFetchNetworkDesc {
     PrNet* net;                 // the network whose loop runs the fetches
+    PrFetchClock clock;         // the clock that the fetches' moments are measured on
 
     // The source of HTTP exchanges, on the same network. Without it, an http: or https: URL is a network error.
     PrHttp* PR_NULLABLE http;
@@ -253,6 +266,10 @@ PrStringView prFetchNetworkUserAgent(const PrFetchNetwork* fetcher);
 
 // Returns the network whose loop runs the source's fetches.
 PrNet* prFetchNetworkNet(const PrFetchNetwork* fetcher);
+
+// Returns the time on the source's clock (PrFetchClock), which its fetches' moments are measured on. Any thread may
+// call it.
+double prFetchNetworkNow(const PrFetchNetwork* fetcher);
 
 // Starts fetching what `desc` requests, and writes the fetch to `*out`. The fetch delivers its events to `event`:
 // Response once the response arrives, then its body, or Fail. Its first event comes after this call. Returns

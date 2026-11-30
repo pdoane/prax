@@ -262,6 +262,40 @@ TEST_CASE("http: exchanges destroyed as their 304s arrive leave their connection
     reset(&fixture);
 }
 
+TEST_CASE("http: exchanges destroyed as their redirects of no content arrive leave their connections to others") {
+    Fixture fixture{};
+    if (!open(&fixture))
+        return;
+    // A client that follows a redirect abandons it at its head. Its content is a length of zero, so it is whole.
+    Abandoned batch{.http = fixture.http, .url = urlOf(fixture.peer.http, "/redirect"), .count = 24};
+    netLatchInit(&batch.done);
+    prNetPost(fixture.net, startAbandoned, &batch);
+    netLatchWait(&batch.done);
+    netLatchReset(&batch.done);
+    CHECK(batch.answered == batch.count);
+    CHECK(batch.reused != 0);
+    reset(&fixture);
+}
+
+TEST_CASE("http: a request that a kept connection drops is sent again on a new connection, not another kept one") {
+    Fixture fixture{};
+    if (!open(&fixture))
+        return;
+    // Two kept connections, each of which the server closes as the next request reaches it.
+    Abandoned kept{.http = fixture.http, .url = urlOf(fixture.peer.http, "/once"), .count = 2};
+    netLatchInit(&kept.done);
+    prNetPost(fixture.net, startAbandoned, &kept);
+    netLatchWait(&kept.done);
+    netLatchReset(&kept.done);
+    REQUIRE(kept.answered == 2);
+    // The request goes on one of them, which drops it. Sent again on the other, it would be dropped again.
+    Probe probe{};
+    run(&fixture, &probe, urlOf(fixture.peer.http, "/once"));
+    CHECK(probe.error == PrNetError_None);
+    CHECK(probe.status == 200);
+    reset(&fixture);
+}
+
 TEST_CASE("http: content beyond the buffers arrives whole") {
     Fixture fixture{};
     if (!open(&fixture))

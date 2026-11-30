@@ -214,7 +214,7 @@ void addResource(PrHtmlPerformance* performance, PrHtmlPerformanceEntry* entry) 
 double fetchMoment(const HtmlFetchAnchor& anchor, double moment, double now) {
     if (moment == 0)
         return 0;
-    double time = anchor.windowTime + moment - anchor.monotonic;
+    double time = anchor.windowTime + moment - anchor.fetcher;
     time = time < now ? time : now;
     return time > kFirstMoment ? time : kFirstMoment;
 }
@@ -425,8 +425,9 @@ PrHtmlPerformanceError timestampOf(const PrHtmlPerformance* performance, const P
 
 } // namespace
 
-HtmlFetchAnchor htmlPerformanceFetchAnchor(const PrHtmlWindow* window) {
-    return HtmlFetchAnchor{htmlWindowNow(window), htmlWindowClock(window), prTimeMonotonicMilliseconds()};
+HtmlFetchAnchor htmlPerformanceFetchAnchor(const PrHtmlWindow* window, const PrFetchNetwork* PR_NULLABLE fetcher) {
+    double moment = fetcher != nullptr ? prFetchNetworkNow(fetcher) : prTimeMonotonicMilliseconds();
+    return HtmlFetchAnchor{htmlWindowNow(window), htmlWindowClock(window), moment};
 }
 
 void htmlPerformanceMarkResource(PrHtmlWindow* window, const HtmlResourceReport* report) {

@@ -53,6 +53,7 @@
 #include "quickjs.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <functional>
@@ -162,9 +163,10 @@ struct HostState {
 
     // The virtual clock that the pages run on, in milliseconds, which advances only when they wait, or when a task
     // waits for it (virtualNow). Each run starts it at kVirtualStart. `now` points to it if the clock is virtual, and
-    // is null if the pages run on the system's clock.
-    double virtualTime = 0;
-    double* PR_NULLABLE now = nullptr;
+    // is null if the pages run on the system's clock. Only the host's thread moves it, and the fetchers read it on the
+    // network's thread, which measures their fetches' moments on it (fetcherNow).
+    std::atomic<double> virtualTime = 0;
+    std::atomic<double>* PR_NULLABLE now = nullptr;
 
     // The reads of the virtual clock since the task began or the clock last waited, and the system's monotonic time of
     // the last read once a task is taken to wait for the clock, or a negative number before (virtualNow).
@@ -749,6 +751,16 @@ void renderedHtml(void* context, PrHtmlPage* htmlPage) {
         verifyRender(static_cast<Page*>(context), presentation);
 }
 
+// How far the fetchers' clock is ahead of the virtual clock, in milliseconds. A fetch's moments are times past 0, which
+// is a moment that has not happened (PrFetchClock), and the virtual clock starts at kVirtualStart, where a run's first
+// fetch starts. The pages relate the moments to their own times, so the offset shows in none of them.
+constexpr double kFetcherClockAhead = 1;
+
+// Returns the virtual clock's time to a fetcher, on the network's thread (HostState::virtualTime).
+double fetcherNow(void* context) {
+    return static_cast<const HostState*>(context)->virtualTime.load() + kFetcherClockAhead;
+}
+
 // Opens the network, and the fetchers over it, if no page has yet. On the build's network, HTTP resolves hosts by the
 // host's rules and trusts its anchors.
 void openNetwork(HostState& s) {
@@ -786,7 +798,10 @@ void openNetwork(HostState& s) {
         s.net = prNetNullCreate();
         s.nullNet = true;
     }
-    PrFetchNetworkDesc builtin{.net = s.net, .http = s.http, .compress = s.compress, .cache = s.cache};
+    // On a virtual clock, a fetch's moments are measured on it, as the pages' times are. The fetcher that intercepts
+    // measures on the clock of the fetcher that it passes requests to.
+    PrFetchClock clock = s.now != nullptr ? PrFetchClock{.now = fetcherNow, .context = &s} : PrFetchClock{};
+    PrFetchNetworkDesc builtin{.net = s.net, .clock = clock, .http = s.http, .compress = s.compress, .cache = s.cache};
     s.builtin = prFetchNetworkCreate(PrFetchNetworkBackend_Default, &builtin);
     PrFetchInterceptDesc fetcher{.net = s.net, .request = answerResource, .context = &s, .next = s.builtin};
     s.fetcher = prFetchInterceptCreate(&fetcher);
@@ -1356,7 +1371,7 @@ void PageHost::runAllAnimationFrames() {
 }
 
 double PageHost::time() const {
-    return state_->now != nullptr ? *state_->now : prTimeMonotonicMilliseconds();
+    return state_->now != nullptr ? state_->now->load() : prTimeMonotonicMilliseconds();
 }
 
 void PageHost::advance(double until) {

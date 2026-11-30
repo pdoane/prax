@@ -3,6 +3,7 @@
 #include "pr/net_null.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
+#include "pr/time.h"
 
 #include "tools/harness/test.h"
 
@@ -62,6 +63,7 @@ struct Probe {
     String url;
     String body;
     PrNetError error;
+    PrFetchTiming timing;
     PrFetch* PR_NULLABLE fetch;
 };
 
@@ -82,9 +84,19 @@ void probeEvent(void* PR_NULLABLE context, PrFetch* fetch, PrFetchEvent event) {
         probe->body.append(PrStringView(reinterpret_cast<const char*>(chunk), got));
     if (event == PrFetchEvent_End || event == PrFetchEvent_Fail) {
         probe->error = prFetchError(fetch);
+        probe->timing = prFetchTiming(fetch);
         prFetchDestroy(fetch);
         probe->fetch = nullptr;
     }
+}
+
+// A clock that a host steps, apart from the system's monotonic clock.
+struct SteppedClock {
+    double time;
+};
+
+double steppedNow(void* PR_NULLABLE context) {
+    return static_cast<SteppedClock*>(context)->time;
 }
 
 void start(PrFetchNetwork* fetcher, Probe* probe, const char* url) {
@@ -162,6 +174,36 @@ TEST_CASE("an intercepting fetcher passes the requests that its host passes on t
     CHECK(passed.events == Array<PrFetchEvent>({PrFetchEvent_Response, PrFetchEvent_End}));
     CHECK(passed.status == 404);
     CHECK(passed.type == PrFetchResponseType_Opaque);
+    prFetchNetworkDestroy(fetcher);
+    prFetchNetworkDestroy(next);
+    prNetDestroy(net);
+}
+
+TEST_CASE("a fetch's moments are on its fetcher's clock, which an intercepting fetcher takes from the next without one") {
+    PrNet* net = prNetNullCreate();
+    SteppedClock clock{.time = 1e9};
+    PrFetchInterceptDesc nextDesc{.net = net, .clock = {.now = steppedNow, .context = &clock}, .request = answerNext};
+    PrFetchNetwork* next = prFetchInterceptCreate(&nextDesc);
+    Host host{};
+    PrFetchInterceptDesc desc{.net = net, .request = answer, .context = &host, .next = next};
+    PrFetchNetwork* fetcher = prFetchInterceptCreate(&desc);
+    CHECK(prFetchNetworkNow(next) == 1e9);
+    CHECK(prFetchNetworkNow(fetcher) == 1e9);
+    Probe answered{};
+    start(fetcher, &answered, "http://example.com/page");
+    clock.time += 250;
+    prNetNullRun(net);
+    CHECK(answered.timing.startTime == 1e9);
+    CHECK(answered.timing.requestStart == 1e9 + 250);
+    CHECK(answered.timing.endTime == 1e9 + 250);
+    // Without a clock, a fetcher with no next one measures on the system's monotonic clock.
+    PrFetchInterceptDesc alone{.net = net, .request = answer, .context = &host};
+    PrFetchNetwork* system = prFetchInterceptCreate(&alone);
+    double before = prTimeMonotonicMilliseconds();
+    double now = prFetchNetworkNow(system);
+    CHECK(now >= before);
+    CHECK(now <= prTimeMonotonicMilliseconds());
+    prFetchNetworkDestroy(system);
     prFetchNetworkDestroy(fetcher);
     prFetchNetworkDestroy(next);
     prNetDestroy(net);

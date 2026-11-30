@@ -75,17 +75,17 @@ struct HtmlPerformanceObserver {
     bool requiresDropped;
 };
 
-// The two clocks at the moment that a fetch started. A fetch's moments are measured on the monotonic clock of the
-// network's thread, and a window's time is measured on its host's clock, which may be a virtual clock. The anchor
+// The clocks at the moment that a fetch started. A fetch's moments are measured on its fetcher's clock
+// (prFetchNetworkNow), and a window's time is measured on its host's clock, which may be a virtual clock. The anchor
 // relates them. A moment is never later than the time at which the window learns of it.
 struct HtmlFetchAnchor {
     double windowTime;              // the window's time, in milliseconds from its time origin
     double clock;                   // the time on the clock of the window's host (htmlWindowClock)
-    double monotonic;               // the time on the clock of prTimeMonotonicMilliseconds
+    double fetcher;                 // the time on the fetcher's clock, or the system's monotonic clock without one
 };
 
-// Returns the anchor of a fetch that starts now.
-HtmlFetchAnchor htmlPerformanceFetchAnchor(const PrHtmlWindow* window);
+// Returns the anchor of a fetch that starts now, by `fetcher` if it has one.
+HtmlFetchAnchor htmlPerformanceFetchAnchor(const PrHtmlWindow* window, const PrFetchNetwork* PR_NULLABLE fetcher);
 
 // What a page reports of a finished fetch.
 struct HtmlResourceReport {
