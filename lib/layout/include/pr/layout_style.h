@@ -936,6 +936,12 @@ typedef float (*PrLayoutMeasureFn)(void* PR_NULLABLE context, float inlineSize);
 // (prLayoutTreeRepaintPainters) and draws again what the painter drew. It is called on the thread that owns the tree,
 // between jobs. Null for a painter whose drawing changes only when the client sets its content again.
 //
+// The tree keeps what a painter drew at each extent, and draws it again in place of calling the painter until the
+// painter's revision changes. A drawing that awaits a texture is not kept, and the tree records it again once the
+// texture arrives. A replaced element keeps the drawing of its own painter until the client sets its content again or
+// invalidates it (prLayoutNodeInvalidateContent). Background, mask and mask-border layers share one drawing of a
+// painter at one extent, and keep it only for a painter that shares its context.
+//
 // A painter that draws differently at each size, as an image laid out at the size it is drawn at does, has `place`.
 // Each layout of a replaced box whose content it draws calls it with the extent that the content will be drawn at, in
 // pixels, on the thread that lays the tree out, before any paint of that layout. Null for a painter that has nothing to

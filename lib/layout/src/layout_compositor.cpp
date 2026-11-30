@@ -478,6 +478,7 @@ void prLayoutCompositorSetScrolls(PrLayoutCompositor* compositor, uint64_t embed
     prMutexLock(&compositor->mutex);
     const CompositorContent* content = contentOf(compositor, embed);
     setScrolls(compositor, embed, content != nullptr ? content->scene : nullptr, scrolls, count, scrollsApplied);
+    ++compositor->stats.scrolls;
     bool wanted = markUnshown(compositor, true);
     prMutexUnlock(&compositor->mutex);
     notifyWanted(compositor, wanted);
@@ -499,6 +500,7 @@ void prLayoutCompositorRemove(PrLayoutCompositor* compositor, uint64_t embed) {
         if (compositor->scrolls.data[i].embed == embed)
             compositor->scrolls.erase(i);
     }
+    ++compositor->stats.removals;
     bool wanted = markUnshown(compositor, true);
     prMutexUnlock(&compositor->mutex);
     prLayoutSceneRelease(last);
@@ -513,6 +515,7 @@ PrLayoutVec prLayoutCompositorScroll(PrLayoutCompositor* compositor, uint64_t em
     uint32_t scroll = scene != nullptr ? layoutSceneNodeScroll(scene, node) : kPaintScrollNone;
     if (scroll != kPaintScrollNone)
         moved = scrollBy(compositor, embed, scene, scroll, delta, PrLayoutScrollFlag_X | PrLayoutScrollFlag_Y);
+    compositor->stats.scrolls += moved != kLayoutVecZero ? 1 : 0;
     bool wanted = markUnshown(compositor, moved != kLayoutVecZero);
     prMutexUnlock(&compositor->mutex);
     notifyWanted(compositor, wanted);
@@ -523,6 +526,7 @@ bool prLayoutCompositorScrollAt(PrLayoutCompositor* compositor, PrLayoutVec poin
     prMutexLock(&compositor->mutex);
     const CompositorContent* root = contentOf(compositor, 0);
     bool any = root != nullptr && scrollAt(compositor, *root, point, delta, 0) != delta;
+    compositor->stats.scrolls += any ? 1 : 0;
     bool wanted = markUnshown(compositor, any);
     prMutexUnlock(&compositor->mutex);
     notifyWanted(compositor, wanted);

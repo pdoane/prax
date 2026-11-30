@@ -2,11 +2,6 @@
 # or its result may vary for a reason that the engine does not control. An entry is the file on one line, then the
 # reason, indented. A listed file that no longer exists fails the run. --match and --all run these pages like any other.
 
-css/css-masking/mask-image/mask-composite-1c.html
-css/css-masking/mask-image/mask-composite-2c.html
-    a render that passes the shell's memory limit: two mask layers that are SVG masks recurse through the CPU
-    renderer's paints, and whether the memory guard or the deadline stops the page first varies between runs.
-
 custom-elements/xhtml-crash.xhtml
     malformed XML: the file never closes its elements, so the load ends in a parse error and the shell exits with a
     failure, which the harness reports as a crash although the process does not die.

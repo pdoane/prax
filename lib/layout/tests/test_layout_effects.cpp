@@ -31,14 +31,15 @@ struct Stage {
         stage = f.element(kPrLayoutNodeNone, box);
     }
 
-    // Adds a box under `parent` styled by `box`, a background of `color`, corners of `radius`, and `compositing`, if
-    // given.
+    // Adds a box under `parent` styled by `box`, a background of `color`, corners of `radius`, and `compositing`,
+    // `effects` and `shadows`, if given.
     PrLayoutNode add(PrLayoutNode parent, PrLayoutBoxStyle box, PrColor color,
             const PrLayoutCompositingStyle* PR_NULLABLE compositing = nullptr,
-            const PrLayoutEffectStyle* PR_NULLABLE effects = nullptr) {
+            const PrLayoutEffectStyle* PR_NULLABLE effects = nullptr, PrLayoutShadowIndex shadows = kPrLayoutShadowNone) {
         PrLayoutStyle record = prLayoutStyleDefault();
         record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(f.tree, &box);
         PrLayoutDecorationStyle decoration = background(color);
+        decoration.shadows = shadows;
         for (PrLayoutLength& length : decoration.radii)
             length = prLayoutLengthPx(radius);
         record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(f.tree, &decoration);
@@ -107,6 +108,55 @@ PrLayoutCompositingStyle clipShape(PrLayoutTree* tree, const PrLayoutShape& shap
     return c;
 }
 
+// A clip that a list pushes: its kind, whether its edges are antialiased, and its rectangle and corners. A path's shape
+// is left empty.
+struct PushedClip {
+    PrDrawCommandKind kind;
+    bool antialias;
+    PrCornerRect shape;
+};
+
+// Appends the clips with edges that do not snap that `list` pushes, in order, including those of the lists that it
+// embeds.
+void appendClips(const PrDrawList* list, Array<PushedClip>& out) {
+    const PrDrawCommand* commands = prDrawListCommands(list);
+    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
+        const PrDrawCommand& c = commands[i];
+        if (c.kind != PrDrawCommandKind_Embed && c.snap != 0)
+            continue;
+        switch (c.kind) {
+            case PrDrawCommandKind_Embed: appendClips(c.embed.list, out); break;
+            case PrDrawCommandKind_PushClipRect: out.push(PushedClip{c.kind, c.antialias, PrCornerRect{c.rect, {}}}); break;
+            case PrDrawCommandKind_PushClipCornerRect: out.push(PushedClip{c.kind, c.antialias, *c.cornerRect}); break;
+            case PrDrawCommandKind_PushClipPath: out.push(PushedClip{c.kind, c.antialias, PrCornerRect{}}); break;
+            default: break;
+        }
+    }
+}
+
+// Returns the one clip with edges that do not snap that the stage's tree pushes, which must be the clip path of its
+// box. The clips of the boxes' containers snap.
+PushedClip clipPathOf(Stage& s) {
+    s.f.layout(px(200, 200));
+    PrDrawList* list = prDrawListCreate();
+    prLayoutTreePaint(s.f.tree, list);
+    Array<PushedClip> clips;
+    appendClips(list, clips);
+    prDrawListRelease(list);
+    REQUIRE(clips.count() == 1);
+    return clips[0];
+}
+
+// Returns true if each corner of `shape` is round, with `radii`.
+bool roundCorners(const PrCornerRect& shape, PrVec2 radii) {
+    bool same = true;
+    for (const PrCorner& corner : shape.corners) {
+        same = same && corner.shape == 1 && prF32Abs(corner.radii.x - radii.x) < 0.05f &&
+            prF32Abs(corner.radii.y - radii.y) < 0.05f;
+    }
+    return same;
+}
+
 // Returns the nodes of a filter list of one function.
 Array<PrDrawFilterNode> nodesOf(const PrLayoutFilter& filter) {
     PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
@@ -133,6 +183,28 @@ bool inLeftHalf(void*, PrRect box, PrVec2 point) {
 }
 
 constexpr PrLayoutSourceFunctions kLeftHalf = {.draw = leftHalf, .contains = inLeftHalf};
+
+// A source that masks to the left half of the reference box, over a region a hundred times the box's size on each axis,
+// as an SVG mask's default region in objectBoundingBox units on a large factor gives.
+bool leftHalfOfHugeRegion(void*, PrRect box, PrDrawList* list, PrLayoutSourceMask* out) {
+    PrRect half{box.left, box.top, (box.left + box.right) / 2, box.bottom};
+    prDrawListRect(list, half, PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1)});
+    PrRect region{box.left, box.top, box.left + prRectWidth(box) * 100, box.top + prRectHeight(box) * 100};
+    *out = PrLayoutSourceMask{.area = region, .mode = PrDrawMaskMode_Alpha, .space = PrColorSpace_Srgb};
+    return true;
+}
+
+constexpr PrLayoutSourceFunctions kLeftHalfOfHugeRegion = {.draw = leftHalfOfHugeRegion};
+
+// A source that masks nothing out, over the whole plane.
+bool everywhere(void*, PrRect, PrDrawList* list, PrLayoutSourceMask* out) {
+    PrRect plane{-1e4f, -1e4f, 1e4f, 1e4f};
+    prDrawListRect(list, plane, PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1)});
+    *out = PrLayoutSourceMask{.area = plane, .mode = PrDrawMaskMode_Alpha, .space = PrColorSpace_Srgb};
+    return true;
+}
+
+constexpr PrLayoutSourceFunctions kEverywhere = {.draw = everywhere};
 
 const PrLayoutColorStop kRedStops[] = {
     {.position = prLayoutLengthAuto(), .color = PR_COLOR16(1, 0, 0, 1)},
@@ -163,6 +235,62 @@ PrLayoutNode addLayered(Stage& s, PrLayoutNode parent, PrLayoutBoxStyle box, PrC
     record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(s.f.tree, &decoration);
     return prLayoutNodeCreateElement(s.f.tree, parent, prLayoutStyleIntern(s.f.tree, &record));
 }
+
+// Appends the ids of the lists that the masks of `list`'s groups read, in order, including through the lists it embeds.
+void appendMaskLists(const PrDrawList* list, Array<uint64_t>& out) {
+    const PrDrawCommand* commands = prDrawListCommands(list);
+    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
+        const PrDrawCommand& c = commands[i];
+        if (c.kind == PrDrawCommandKind_Embed)
+            appendMaskLists(c.embed.list, out);
+        else if (c.kind == PrDrawCommandKind_PushGroup && c.group->mask != nullptr &&
+                c.group->mask->brush.image.source.kind == PrDrawSourceKind_List)
+            out.push(prDrawListId(c.group->mask->brush.image.source.list));
+    }
+}
+
+// Appends the areas of the masks of `list`'s groups, and of the groups of the lists that those masks read, to `out`.
+void appendMaskAreas(const PrDrawList* list, Array<PrRect>& out) {
+    const PrDrawCommand* commands = prDrawListCommands(list);
+    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
+        const PrDrawCommand& c = commands[i];
+        if (c.kind == PrDrawCommandKind_Embed) {
+            appendMaskAreas(c.embed.list, out);
+        } else if (c.kind == PrDrawCommandKind_PushGroup && c.group->mask != nullptr &&
+                c.group->mask->brush.image.source.kind == PrDrawSourceKind_List) {
+            out.push(c.group->mask->brush.image.source.rect);
+            appendMaskAreas(c.group->mask->brush.image.source.list, out);
+        }
+    }
+}
+
+// Paints the tree and returns the ids of the lists that its masks read, in order.
+Array<uint64_t> paintedMasks(PrLayoutTree* tree) {
+    PrDrawList* list = prDrawListCreate();
+    prLayoutTreePaint(tree, list);
+    Array<uint64_t> ids;
+    appendMaskLists(list, ids);
+    prDrawListRelease(list);
+    return ids;
+}
+
+// A painter that shares its context, fills the left half of what it is given, and counts its calls.
+struct HalfPainter {
+    uint32_t calls = 0;
+    uint32_t references = 0;
+
+    PrLayoutPainter painter() {
+        PrLayoutPainter p{};
+        p.context = this;
+        p.paint = [](void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
+            ++static_cast<HalfPainter*>(context)->calls;
+            prDrawListRect(list, PrRect{0, 0, extent.x / 2, extent.y}, {.color = PR_COLOR16(0, 0, 0, 1)});
+        };
+        p.retain = [](void* PR_NULLABLE context) { ++static_cast<HalfPainter*>(context)->references; };
+        p.release = [](void* PR_NULLABLE context) { --static_cast<HalfPainter*>(context)->references; };
+        return p;
+    }
+};
 
 } // namespace
 
@@ -262,6 +390,102 @@ TEST_CASE("a clip path of a basic shape clips the box and what it holds, without
     CHECK(verified(s.f.tree));
 }
 
+TEST_CASE("an inset, a circle and an ellipse clip as rectangles with corners, and a polygon clips as a path") {
+    // An inset without corners is a clip rectangle, with the edges of the path it outlines.
+    PrLayoutShape inset = prLayoutShapeDefault();
+    for (PrLayoutLength& side : inset.inset)
+        side = prLayoutLengthPx(10);
+    Stage a;
+    PrLayoutCompositingStyle c = clipShape(a.f.tree, inset);
+    a.add(a.stage, sized(100, 80), kGreen, &c);
+    PushedClip clip = clipPathOf(a);
+    CHECK(clip.kind == PrDrawCommandKind_PushClipRect);
+    CHECK(clip.antialias);
+    CHECK(near(clip.shape.rect, PrRect{10, 10, 90, 70}));
+    // inset(4px 0 round 3px).
+    inset.inset[PrRectSide_Left] = prLayoutLengthPx(0);
+    inset.inset[PrRectSide_Right] = prLayoutLengthPx(0);
+    inset.inset[PrRectSide_Top] = prLayoutLengthPx(4);
+    inset.inset[PrRectSide_Bottom] = prLayoutLengthPx(4);
+    for (uint32_t i = 0; i < 8; ++i)
+        inset.radii[i] = prLayoutLengthPx(3);
+    Stage b;
+    c = clipShape(b.f.tree, inset);
+    b.add(b.stage, sized(100, 80), kGreen, &c);
+    clip = clipPathOf(b);
+    CHECK(clip.kind == PrDrawCommandKind_PushClipCornerRect);
+    CHECK(clip.antialias);
+    CHECK(near(clip.shape.rect, PrRect{0, 4, 100, 76}));
+    CHECK(roundCorners(clip.shape, PrVec2{3, 3}));
+    for (uint32_t i = 0; i < 8; i += 2)
+        inset.radii[i] = prLayoutLengthPercent(80);
+    Stage d;
+    c = clipShape(d.f.tree, inset);
+    d.add(d.stage, sized(100, 80), kGreen, &c);
+    clip = clipPathOf(d);
+    // Horizontal radii of 80% of the reference box's width overlap on a side 100px long, so every radius scales by 5/8
+    // (css-backgrounds-3/#corner-overlap).
+    CHECK(roundCorners(clip.shape, PrVec2{50, 1.875f}));
+    // circle() is the largest circle in the box about its middle, and ellipse() the largest ellipse.
+    PrLayoutShape circle = prLayoutShapeDefault();
+    circle.kind = PrLayoutShapeKind_Circle;
+    Stage e;
+    c = clipShape(e.f.tree, circle);
+    e.add(e.stage, sized(100, 80), kGreen, &c);
+    clip = clipPathOf(e);
+    CHECK(clip.kind == PrDrawCommandKind_PushClipCornerRect);
+    CHECK(near(clip.shape.rect, PrRect{10, 0, 90, 80}));
+    CHECK(roundCorners(clip.shape, PrVec2{40, 40}));
+    PrLayoutShape ellipse = prLayoutShapeDefault();
+    ellipse.kind = PrLayoutShapeKind_Ellipse;
+    ellipse.extentX = PrLayoutRadialExtent_Radii;
+    ellipse.radiusX = prLayoutLengthPercent(25);
+    ellipse.centerX = prLayoutLengthPx(30);
+    Stage g;
+    c = clipShape(g.f.tree, ellipse);
+    g.add(g.stage, sized(100, 80), kGreen, &c);
+    clip = clipPathOf(g);
+    CHECK(clip.kind == PrDrawCommandKind_PushClipCornerRect);
+    CHECK(near(clip.shape.rect, PrRect{5, 0, 55, 80}));
+    CHECK(roundCorners(clip.shape, PrVec2{25, 40}));
+    PrLayoutLength points[] = {
+        prLayoutLengthPx(0), prLayoutLengthPx(0), prLayoutLengthPx(100), prLayoutLengthPx(0),
+        prLayoutLengthPx(0), prLayoutLengthPx(80),
+    };
+    PrLayoutShape triangle = prLayoutShapeDefault();
+    triangle.kind = PrLayoutShapeKind_Polygon;
+    triangle.pointCount = 3;
+    triangle.points = points;
+    Stage h;
+    c = clipShape(h.f.tree, triangle);
+    h.add(h.stage, sized(100, 80), kGreen, &c);
+    CHECK(clipPathOf(h).kind == PrDrawCommandKind_PushClipPath);
+}
+
+TEST_CASE("a corner rectangle of a clip path is hit where it is drawn, by the curves of its corners") {
+    Stage s;
+    PrLayoutShape inset = prLayoutShapeDefault();
+    for (PrLayoutLength& radius : inset.radii)
+        radius = prLayoutLengthPx(40);
+    PrLayoutCompositingStyle c = clipShape(s.f.tree, inset);
+    PrLayoutNode clipped = s.add(s.stage, sized(100, 100), kGreen, &c);
+    Array<uint8_t> pixels = s.pixels();
+    // (10.5, 10.5) lies outside the quarter circle of radius 40 about (40, 40), and (15.5, 15.5) inside it.
+    CHECK(pixel(pixels, 200, 10, 10) == kClear);
+    CHECK(pixel(pixels, 200, 15, 15) == kGreenPixel);
+    CHECK(s.f.hit(PrVec2{10.5f, 10.5f}) == s.stage);
+    CHECK(s.f.hit(PrVec2{15.5f, 15.5f}) == clipped);
+    // An inset whose sides meet clips everything away, and the box is hit nowhere.
+    Stage t;
+    inset.inset[PrRectSide_Top] = prLayoutLengthPercent(60);
+    inset.inset[PrRectSide_Bottom] = prLayoutLengthPercent(60);
+    c = clipShape(t.f.tree, inset);
+    t.add(t.stage, sized(100, 100), kGreen, &c);
+    pixels = t.pixels();
+    CHECK(pixel(pixels, 200, 50, 50) == kClear);
+    CHECK(t.f.hit(PrVec2{50, 50}) == t.stage);
+}
+
 TEST_CASE("a clip path of a reference box takes the box's corners, from the border box's radii") {
     Stage s;
     PrLayoutCompositingStyle c = prLayoutCompositingStyleDefault();
@@ -272,6 +496,10 @@ TEST_CASE("a clip path of a reference box takes the box's corners, from the bord
     Array<uint8_t> pixels = s.pixels();
     CHECK(pixel(pixels, 200, 3, 3) == kClear);
     CHECK(pixel(pixels, 200, 50, 3) == kGreenPixel);
+    PushedClip clip = clipPathOf(s);
+    CHECK(clip.kind == PrDrawCommandKind_PushClipCornerRect);
+    CHECK(near(clip.shape.rect, PrRect{0, 0, 100, 100}));
+    CHECK(roundCorners(clip.shape, PrVec2{40, 40}));
     // The padding box's corners are the border box's, less the border.
     PrLayoutBoxStyle bordered = sized(100, 100);
     for (PrLayoutUnit& width : bordered.border)
@@ -410,6 +638,36 @@ TEST_CASE("a clip path from a source clips the box to what the source draws, and
     CHECK(s.f.hit(PrVec2{75, 50}) == s.stage);
 }
 
+TEST_CASE("a mask whose region is far larger than the box covers no more than the box's content inks") {
+    for (uint32_t count = 1; count <= 2; ++count) {
+        Stage s;
+        // One layer, or two that intersect, each the left half over a region a hundred times the box.
+        PrLayoutMaskLayer layers[2] = {prLayoutMaskLayerDefault(), prLayoutMaskLayerDefault()};
+        for (PrLayoutMaskLayer& layer : layers)
+            layer.source = PrLayoutSource{.functions = &kLeftHalfOfHugeRegion};
+        layers[0].composite = PrDrawComposite_SourceIn;
+        PrLayoutMask mask{.layerCount = count, .layers = layers, .border = prLayoutMaskBorderDefault()};
+        PrLayoutCompositingStyle c = prLayoutCompositingStyleDefault();
+        c.mask = prLayoutMaskIntern(s.f.tree, &mask);
+        s.add(s.stage, sized(100, 100), kGreen, &c);
+        Array<uint8_t> pixels = s.pixels();
+        CHECK(pixel(pixels, 200, 25, 50) == kGreenPixel);
+        CHECK(pixel(pixels, 200, 75, 50) == kClear);
+        CHECK(pixel(pixels, 200, 25, 150) == kClear);
+        PrDrawList* list = prDrawListCreate();
+        prLayoutTreePaint(s.f.tree, list);
+        Array<PrRect> areas;
+        appendMaskAreas(list, areas);
+        prDrawListRelease(list);
+        // The mask of the box, and those of its layers when they composite, each within the box's 100 by 100.
+        CHECK(areas.count() == (count == 1 ? 1u : 3u));
+        for (const PrRect& area : areas) {
+            CHECK(prRectWidth(area) <= 100);
+            CHECK(prRectHeight(area) <= 100);
+        }
+    }
+}
+
 TEST_CASE("mask layers place their images as backgrounds do, and composite from the bottom layer up") {
     Stage s;
     PrLayoutColorStop stops[] = {
@@ -492,6 +750,26 @@ TEST_CASE("a filter applies to the box and what it holds, and holds the boxes ou
     CHECK(pixel(pixels, 200, 80, 80) == "54 54 54 255");
     CHECK(near(s.f.bounds(fixed), PrRect{10, 60, 30, 80}));
     CHECK(pixel(pixels, 200, 20, 70) == "18 18 18 255");
+}
+
+TEST_CASE("a mask covers the whole of the box's shadow, as far as the shadow's blur reaches") {
+    // A shadow of sigma 10 shows faintly at 22 pixels from the box, past its blur radius of 20, with a mask that covers
+    // everything or without one.
+    for (uint32_t pass = 0; pass < 2; ++pass) {
+        bool masked = pass == 1;
+        CAPTURE(masked);
+        Stage s;
+        PrLayoutShadow shadow{.blur = 20, .color = prColor16FromColor(PrColor{0, 0, 0, 1})};
+        PrLayoutMaskLayer layer = prLayoutMaskLayerDefault();
+        layer.source = PrLayoutSource{.functions = &kEverywhere};
+        PrLayoutMask mask{.layerCount = 1, .layers = &layer, .border = prLayoutMaskBorderDefault()};
+        PrLayoutCompositingStyle c = prLayoutCompositingStyleDefault();
+        c.mask = masked ? prLayoutMaskIntern(s.f.tree, &mask) : kPrLayoutMaskNone;
+        s.add(s.stage, absolute(70, 70, 60, 60), kRed, &c, nullptr, prLayoutShadowIntern(s.f.tree, &shadow, 1));
+        Array<uint8_t> pixels = s.pixels();
+        CHECK(pixels[(100 * 200 + 48) * 4 + 3] > 0);
+        CHECK(pixel(pixels, 200, 10, 100) == kClear);
+    }
 }
 
 TEST_CASE("a backdrop filter filters what lies beneath the box, within its border box") {
@@ -677,4 +955,38 @@ TEST_CASE("background layers intern by their blending and their filter lists' it
     PrLayoutBackgroundLayer kept = prLayoutBackgroundLayer(s.f.tree, b, 0);
     CHECK(kept.filters != &half);
     CHECK(kept.filters[0].amount == 0.5f);
+}
+
+TEST_CASE("a mask layer that a painter draws keeps its list while its box records again") {
+    HalfPainter half;
+    {
+        Stage s;
+        prLayoutTreeSetTextures(s.f.tree, harnessMemoryTextures());
+        PrLayoutMaskLayer layer = prLayoutMaskLayerDefault();
+        layer.image.kind = PrLayoutImageKind_Painter;
+        layer.image.painter = half.painter();
+        PrLayoutMask mask{.layerCount = 1, .layers = &layer, .border = prLayoutMaskBorderDefault()};
+        PrLayoutCompositingStyle m = prLayoutCompositingStyleDefault();
+        m.mask = prLayoutMaskIntern(s.f.tree, &mask);
+        s.add(s.stage, sized(100, 100), kGreen, &m);
+        s.add(s.stage, sized(100, 100), kGreen, &m);
+        s.f.layout(px(200, 200));
+        Array<uint64_t> ids = paintedMasks(s.f.tree);
+        REQUIRE(ids.count() == 2);
+        CHECK(half.calls == 1);
+
+        // A paint that records every box again reads the same lists, and does not call the painter.
+        prLayoutTreeRepaint(s.f.tree);
+        CHECK(paintedMasks(s.f.tree) == ids);
+        CHECK(half.calls == 1);
+        Array<uint8_t> pixels = s.pixels();
+        CHECK(pixel(pixels, 200, 25, 50) == kGreenPixel);
+        CHECK(pixel(pixels, 200, 75, 50) == kClear);
+        CHECK(pixel(pixels, 200, 25, 150) == kGreenPixel);
+        CHECK(pixel(pixels, 200, 75, 150) == kClear);
+        CHECK(verified(s.f.tree));
+        prLayoutTreeRepaint(s.f.tree);
+        CHECK(paintedMasks(s.f.tree) == ids);
+    }
+    CHECK(half.references == 0);
 }

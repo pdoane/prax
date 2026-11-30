@@ -328,13 +328,20 @@ struct Painter : LayoutWalkVisitor {
 
     // The containers whose content the open recordings record. Each belongs to the innermost recording that first
     // entered it, and records how many parts were open around it there and its index in that recording's containers.
+    //
+    // A box that only clips has a container for each of its fragments, which clips to that fragment's own padding box
+    // (css-break-4/#break-decoration). Its fragments' containers are told apart by `key`, the fragment's clip in the
+    // chunk's space, which is zero for the other kinds of container. `opened` holds the fragment that the walk entered
+    // last, which a reference to the container by node names, and `others` holds the box's other fragments.
     struct Opened {
         LayoutNodeIndex node;
+        PrLayoutRect key;
         uint32_t depth;
         uint32_t index;
     };
     RawArray<Opened> opened;
     HashIndex openedIndex;          // `opened` by node
+    RawArray<Opened> others;
 
     // The batch of commands being recorded. The list embeds the batch once it is full or the list ends, so that a
     // player can use the bounds of each batch to skip the batches outside what it shows.
@@ -430,15 +437,43 @@ struct Painter : LayoutWalkVisitor {
         return at != kHashMissing ? &opened.data[at] : nullptr;
     }
 
-    // Notes that the recording inside `depth` parts records the content of the container `node` as its `index`.
-    void open(LayoutNodeIndex node, uint32_t depth, uint32_t index) {
+    // Returns the key of a container's fragment (Opened::key) of `kind`, whose clip is `clip` in the chunk's space.
+    static PrLayoutRect openedKey(LayoutContainerKind kind, PrLayoutRect clip) {
+        return kind == LayoutContainerKind_Clip ? clip : PrLayoutRect{};
+    }
+
+    // Makes the fragment `key` of the container `node` the one that a reference by node names, and returns where an
+    // open recording records its content, or null if none does.
+    const Opened* PR_NULLABLE select(LayoutNodeIndex node, PrLayoutRect key) {
+        uint32_t at = openedIndex.find(KeyIndex::hashOf(node), [&](uint32_t i) { return opened.data[i].node == node; });
+        if (at == kHashMissing)
+            return nullptr;
+        Opened& last = opened.data[at];
+        if (last.key == key)
+            return &last;
+        for (uint32_t i = 0; i < others.count; ++i) {
+            if (others.data[i].node == node && others.data[i].key == key) {
+                Opened swapped = last;
+                last = others.data[i];
+                others.data[i] = swapped;
+                return &last;
+            }
+        }
+        return nullptr;
+    }
+
+    // Notes that the recording inside `depth` parts records the content of the fragment `key` of the container `node`
+    // as its `index`, and makes it the fragment that a reference by node names.
+    void open(LayoutNodeIndex node, PrLayoutRect key, uint32_t depth, uint32_t index) {
         uint32_t at = openedIndex.find(KeyIndex::hashOf(node), [&](uint32_t i) { return opened.data[i].node == node; });
         if (at == kHashMissing) {
             openedIndex.insert(KeyIndex::hashOf(node), opened.count);
-            opened.push(Opened{node, depth, index});
+            opened.push(Opened{node, key, depth, index});
             return;
         }
-        opened.data[at] = Opened{node, depth, index};
+        if (select(node, key) == nullptr)
+            others.push(opened.data[at]);
+        opened.data[at] = Opened{node, key, depth, index};
     }
 
     // Returns how the innermost open recording names the container that `ref` names by node: as one of its own
@@ -596,7 +631,8 @@ struct Painter : LayoutWalkVisitor {
                 // A part that was just recorded opened its own containers, and the recording takes them. A replayed
                 // part may open containers that the recording, or a recording around it, has opened since.
                 const LayoutPaintScroll& s = part.scrolls.data[scrollAt];
-                const Opened* found = openedOf(s.node);
+                PrLayoutRect key = openedKey(s.kind, layoutClipMoved(s.clip, at));
+                const Opened* found = select(s.node, key);
                 LayoutPaintContainerRef ref{s.node, PaintRefKind_Container};
                 if (found != nullptr && found->depth == subtrees.count) {
                     ref = layoutPaintOwn(found->index);
@@ -606,7 +642,7 @@ struct Painter : LayoutWalkVisitor {
                     made.segment = to.segments.count;
                     made.clip = layoutClipMoved(s.clip, moved);
                     ref = layoutPaintOwn(to.scrolls.count);
-                    open(s.node, subtrees.count, to.scrolls.count);
+                    open(s.node, key, subtrees.count, to.scrolls.count);
                     to.scrolls.push(made);
                 }
                 mapped.push(ref);
@@ -1118,13 +1154,15 @@ struct Painter : LayoutWalkVisitor {
     // sticky box, have no scroll range and no axes that a user scrolls. A container around the chunk's box, which a box
     // of a list escapes to, is recorded by a recording around the chunk's. A container's content is entered once in
     // each phase, and out of order for the boxes of lists in it. It is one container of the chunk, recorded by the
-    // innermost recording that first enters it.
+    // innermost recording that first enters it. A box that only clips has a container for each fragment (Opened).
     void container(LayoutNodeIndex node, const LayoutFragment* PR_NULLABLE fragment, PrLayoutRect clip,
             LayoutContainerKind kind) {
         LayoutPaintContainerRef id{node, PaintRefKind_Container};
-        LayoutPaintContainerRef ref = resolve(id);
+        PrLayoutRect key = openedKey(kind, clip);
+        bool entered = select(node, key) != nullptr;
+        LayoutPaintContainerRef ref = entered ? resolve(id) : id;
         LayoutNodeIndex owner = layoutContainerBox(node);
-        if (ref.kind == PaintRefKind_Container && inChunk(owner) && !opensAround(node)) {
+        if (ref.kind == PaintRefKind_Container && inChunk(owner) && !(entered && opensAround(node))) {
             LayoutPaintRecording& to = into();
             PrLayoutVec port{layoutRectWidth(clip), layoutRectHeight(clip)};
             const PrLayoutBoxStyle& box = layoutBoxStyle(styles, layoutTreeNode(tree, owner).style);
@@ -1155,7 +1193,7 @@ struct Painter : LayoutWalkVisitor {
                 made.chainAxes = layoutChainAxes(box);
             }
             ref = layoutPaintOwn(to.scrolls.count);
-            open(node, subtrees.count, to.scrolls.count);
+            open(node, key, subtrees.count, to.scrolls.count);
             to.scrolls.push(made);
         }
         stack.push(id);
@@ -2561,6 +2599,7 @@ void record(LayoutTree* tree, LayoutPaintChunk& chunk, const LayoutFragment* fra
     painter.stack.reset();
     painter.opened.reset();
     painter.openedIndex.reset();
+    painter.others.reset();
     painter.columns.reset();
     painter.mapped.reset();
     painter.highlightStretches.reset();
@@ -2636,9 +2675,13 @@ bool sameRecording(const LayoutPaintChunk& a, const LayoutPaintChunk& b) {
 } // namespace
 
 void layoutTreeForgetTextures(LayoutTree* tree) {
+    layoutTreeRepaint(tree);
+    layoutTexturesForget(tree->textures);
+}
+
+void layoutTreeRepaint(LayoutTree* tree) {
     layoutPaintCacheReset(tree->paint);
     tree->pendingPaint |= LayoutInputFlag_Layout | LayoutInputFlag_Effects;
-    layoutTexturesForget(tree->textures);
 }
 
 void layoutPaintCacheReset(LayoutPaintCache& cache) {
@@ -2689,6 +2732,7 @@ LayoutBackgroundBoxes layoutBackgroundBoxes(const LayoutStyles* styles, const La
 void layoutPaintBegin(LayoutTree* tree) {
     layoutPaintReused(tree, 0);
     ++tree->paint.paints;
+    layoutPainterDrawingsBegin(&tree->textures->drawings, tree->paint.paints);
 }
 
 void layoutPaintReused(LayoutTree* tree, uint32_t layers) {
@@ -2770,8 +2814,10 @@ uint32_t layoutPaintVerify(LayoutTree* tree) {
     if (textures.cache != nullptr &&
             (textures.waiting.count != 0 || prTextureCacheGeneration(textures.cache) != textures.generation))
         return kPrLayoutNodeNone;
-    // Recording again for the comparison does not count as the previous paint's work.
+    // Recording again for the comparison does not count as the previous paint's work. It calls each painter again, so
+    // that a kept drawing is compared with what its painter draws.
     PrLayoutTreeStats stats = tree->stats;
+    tree->textures->drawings.bypass = true;
     uint32_t differs = kPrLayoutNodeNone;
     LayoutPaintCache& cache = tree->paint;
     for (uint32_t i = 0; i < cache.chunks.count && differs == kPrLayoutNodeNone; ++i) {
@@ -2790,6 +2836,7 @@ uint32_t layoutPaintVerify(LayoutTree* tree) {
             differs = node;
         destroyChunk(fresh);
     }
+    tree->textures->drawings.bypass = false;
     tree->stats = stats;
     return differs;
 }

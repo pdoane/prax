@@ -153,8 +153,10 @@ bool layoutClipCorners(const LayoutTree* tree, const LayoutFragment* fragment, P
     PrCorner out[PR_NONNULL PrRectCorner_Count]);
 
 // Returns true if the point `at`, in the same space as `border`, is inside the border box `border` of the box styled by
-// `style`, within the curves of its corners.
-bool layoutBorderContains(const LayoutStyles* styles, PrLayoutStyleIndex style, PrLayoutRect border, PrLayoutVec at);
+// `style`, within the curves of its corners. The corners at the sides in `broken` are square, as layoutBorderShape
+// makes them.
+bool layoutBorderContains(const LayoutStyles* styles, PrLayoutStyleIndex style, PrLayoutRect border, uint8_t broken,
+    PrLayoutVec at);
 
 // Returns the clip rectangle of the box of `node` whose border box is `border`, in the same space, with its auto edges
 // at the border box's edges (css-masking-1/#clip-property). The box must be clipped (PrLayoutBoxStyle::clipped).
@@ -167,6 +169,13 @@ bool layoutCompositingIsBackdropRoot(const PrLayoutCompositingStyle& compositing
 // Appends the nodes of a filter function to `builder` (prLayoutFilterAppend).
 PrDrawFilterInput layoutFilterAppend(const PrLayoutFilter& filter, PrDrawFilterInput input, PrImageEdgeMode edge,
     PrDrawFilterBuilder* builder);
+
+// Writes to `out` the outline of `shape` in the reference box `box` as a rectangle with round or square corners, if the
+// shape is one: an inset, a circle or an ellipse. The rectangle is empty if the outline encloses nothing. The shape's
+// compounds are read from `compounds`, if it names any. Returns false for any other shape, whose outline is a path
+// (layoutShapePath).
+bool layoutShapeCornerRect(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutShape& shape, PrRect box,
+    PrCornerRect* out);
 
 // Appends the outline of `shape` in the reference box `box` to `out` (prLayoutShapePath), with its compounds read from
 // `compounds`, if it names any.
@@ -187,7 +196,11 @@ struct LayoutResolvedEffects {
     bool clipsRect;
     PrRect clipRect;
 
-    // The clip path: its outline, or the coverage that a source drew over `coverageArea`, or neither.
+    // The clip path: a rectangle with round or square corners if `clipsShape` is set, or else an outline, or the
+    // coverage that a source drew over `coverageArea`, or none. A shape that is such a rectangle is recorded as one, so
+    // that a backend can clip to it without drawing its coverage.
+    bool clipsShape;
+    PrCornerRect clipShape;
     PrPath* PR_NULLABLE clipPath;
     PrPathFillRule clipRule;
     PrDrawList* PR_NULLABLE coverage;
@@ -220,8 +233,9 @@ struct LayoutResolvedEffects {
 
 // Resolves the effects of the box of `node`, whose fragment is `fragment`. For an inline box, `fragment` is its block
 // container's, and the box opens on the line `opening`. The inline box's border box is the bounds of its parts there.
-// The box's ink overflow, `ink`, bounds what an unclipped mask layer covers. Returns false, leaving `out` empty, if its
-// compositing group is the default.
+// The box's ink overflow, `ink`, bounds what an unclipped mask layer covers, and with the box's filter and backdrop it
+// bounds the areas of the mask and of a clip that a source drew. Returns false, leaving `out` empty, if its compositing
+// group is the default.
 bool layoutEffectsResolve(const LayoutTree* tree, LayoutNodeIndex node, const LayoutFragment* fragment,
     LayoutPieceAt opening, PrRect ink, LayoutResolvedEffects* out);
 
@@ -241,10 +255,12 @@ struct LayoutEffectsPushed {
 LayoutEffectsPushed layoutEffectsPush(const LayoutResolvedEffects& effects, float opacity, bool isolate, PrDrawList* list);
 void layoutEffectsPop(LayoutEffectsPushed pushed, PrDrawList* list);
 
-// Returns true if the point `at`, in the border box space of the box of `node` whose fragment is `fragment`, is inside
-// its clip path and its clip rectangle, which hit testing respects (css-masking-1/#clipping-paths). A mask does not
-// limit where a box is hit.
-bool layoutEffectsContain(const LayoutTree* tree, LayoutNodeIndex node, const LayoutFragment* fragment, PrVec2 at);
+// Returns true if the point `at` is inside the clip path of the box of `node`, which hit testing respects
+// (css-masking-1/#clipping-paths). `fragment` is the box's fragment, or for an inline box, its block container's, with
+// the box's opening part on the line `opening`, and `at` is in that fragment's space. The clip path's reference box is
+// the one that layoutEffectsResolve clips to. A mask does not limit where a box is hit.
+bool layoutEffectsContain(const LayoutTree* tree, LayoutNodeIndex node, const LayoutFragment* fragment,
+    LayoutPieceAt opening, PrVec2 at);
 
 } // namespace pr_impl
 
