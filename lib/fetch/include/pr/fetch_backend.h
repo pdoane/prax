@@ -38,6 +38,7 @@ struct PrFetchNetwork {
     PrNet* PR_NONNULL (*PR_NONNULL netFn)(const PrFetchNetwork* fetcher);
     PrFetchBlobStore* PR_NONNULL (*PR_NONNULL blobStoreFn)(const PrFetchNetwork* fetcher);
     PrStringView (*userAgentFn)(const PrFetchNetwork* fetcher);
+    double (*PR_NONNULL nowFn)(const PrFetchNetwork* fetcher);
 };
 
 #if defined(__cplusplus)

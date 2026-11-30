@@ -7,8 +7,9 @@ check is off: the engine reaches WPT's hosts by its own host rules, which point 
 
 Server(checkout, aliases) starts the server and waits until it answers. `aliases` maps a URL path that ends in '/' to
 a directory that the server serves there too, with the checkout's handlers. Its `ports` are wptserve's ports by scheme,
-and stop() ends it. Run as a script, `wpt_serve.py <checkout> [<aliases as JSON>]` is the server itself, which prints
-one line `WPT-SERVE <json>` with its ports once they are known, and runs until its stdin ends.
+its `lapses` say when it did not take a connection while it ran (Server.watch), and stop() ends it. Run as a script,
+`wpt_serve.py <checkout> [<aliases as JSON>]` is the server itself, which prints one line `WPT-SERVE <json>` with its
+ports once they are known, and runs until its stdin ends.
 `wpt_serve.py --around <checkout> <command>...` starts the server, runs the command with `--wpt-server <http port>
 <https port>` added to its arguments, and stops the server once the command ends, with the command's status.
 
@@ -23,14 +24,18 @@ as long as the sleep asks, and for nothing else that the server does, so that wh
 server does on purpose and not on how long it takes.
 """
 
+import functools
 import http.server
 import json
 import os
+import queue
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 SUPPORT = os.path.dirname(os.path.abspath(__file__))
@@ -42,6 +47,8 @@ MARKER = "WPT-SERVE "
 
 # How long the server may take to start, in seconds.
 START_TIMEOUT = 60
+# Seconds between the watch's connections to each of the server's ports (Server.watch).
+WATCH_INTERVAL = 0.5
 
 
 def python():
@@ -72,6 +79,8 @@ class Server:
                                         env=environment)
         self.ports = None
         self.control = None
+        self.lapses = []  # (port, error) of each connection of the watch that failed (watch)
+        self.stopped = threading.Event()
         for line in self.process.stdout:
             if line.startswith(MARKER):
                 found = json.loads(line[len(MARKER):])
@@ -90,7 +99,21 @@ class Server:
                     sys.exit("WPT's server did not start")
                 time.sleep(0.05)
 
+    def watch(self):
+        """Connects to each of the server's HTTP and HTTPS ports every WATCH_INTERVAL until the server stops, and adds
+        each connection that fails to `lapses`, with its error. A client of a server that lapsed met a server that was
+        gone, or a machine that had no port left for the connection, and what it ran measures that and not the
+        engine. A connection that is slow to be taken is no lapse, since a busy server takes it in time."""
+        def look():
+            while not self.stopped.wait(WATCH_INTERVAL):
+                for port in self.ports["http"] + self.ports["https"]:
+                    error = connection_error(port, timeout=5)
+                    if error is not None and not isinstance(error, TimeoutError):
+                        self.lapses.append((port, error))
+        threading.Thread(target=look, daemon=True).start()
+
     def stop(self):
+        self.stopped.set()
         if self.process.poll() is None:
             self.process.stdin.close()
             try:
@@ -100,13 +123,23 @@ class Server:
                 self.process.wait()
 
 
+def connection_error(port, timeout):
+    """Connects to `port` of the loopback, and returns the error if the connection fails or is not taken in `timeout`
+    seconds (TimeoutError), or None if it is taken. The connection is reset, which leaves no port of the machine in
+    TIME_WAIT."""
+    with socket.socket() as connection:
+        connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        connection.settimeout(timeout)
+        try:
+            connection.connect(("127.0.0.1", port))
+        except OSError as error:
+            return error
+    return None
+
+
 def answers(port):
     """Returns true if a server listens on `port` of the loopback."""
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1):
-            return True
-    except OSError:
-        return False
+    return connection_error(port, timeout=1) is None
 
 
 def vendor_routes(logger, aliases, config):
@@ -119,6 +152,41 @@ def vendor_routes(logger, aliases, config):
         builder.add_static(os.path.join(SUPPORT, name), None, "text/javascript;charset=utf8", route,
                            headers={"Cache-Control": "max-age=3600"})
     return builder
+
+
+def serve_connections_on_kept_threads():
+    """Makes wptserve's servers handle each connection on a thread that the process keeps for the next connection once
+    the connection ends, where wptserve would start a thread for each. A handler reaches the stash through a
+    multiprocessing proxy, which holds a connection to the stash's manager for each thread that uses it, so a thread for
+    each connection opens a connection to the manager for each connection that touches the stash, and closes it when the
+    thread ends. A handler that writes its own response, as WPT's security-features handlers do, closes its connection
+    after each request, and each closed connection to the manager then holds a port of the machine in TIME_WAIT. A run
+    makes enough of them to exhaust the machine's ports, which fails the connections of every run on the machine. Each
+    of the server's processes calls it, since each imports wptserve for itself."""
+    from wptserve import server
+    jobs = queue.SimpleQueue()
+    lock = threading.Lock()
+    waiting = 0  # the kept threads that wait for a connection
+
+    def keep(job):
+        nonlocal waiting
+        while True:
+            job()
+            with lock:
+                waiting += 1
+            job = jobs.get()
+
+    def process_request(self, request, client_address):
+        nonlocal waiting
+        job = functools.partial(self.process_request_thread, request, client_address)
+        with lock:
+            if waiting:
+                waiting -= 1
+                jobs.put(job)
+                return
+        threading.Thread(target=keep, args=(job,), daemon=True).start()
+
+    server.WebTestServer.process_request = process_request
 
 
 def serve_responses_whole():
@@ -191,7 +259,6 @@ class Control:
 
     def __init__(self):
         import socketserver
-        import threading
         self.lock = threading.Lock()
         self.requests = {}     # by client port: None while busy, or the sleep (id, seconds, event)
         self.paths = {}        # by client port: the request's target, which the answers to asks name
@@ -212,7 +279,6 @@ class Control:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def command(self, words):
-        import threading
         kind, arguments = words[0], words[1:]
         if kind == "begin":
             with self.lock:
@@ -251,15 +317,29 @@ class Control:
 
 def report_requests():
     """Makes a server's process tell the control (Control) when each request begins, ends and sleeps, if the server
-    has one. A sleep of a request then waits for its client to wake it."""
+    has one. A sleep of a request then waits for its client to wake it, which can take less of the system's time than
+    the sleep asks, so the request's clocks move ahead by what the sleep asked and the system's time did not pass:
+    what a request reads of the time agrees with its sleeps, as a handler that sleeps until a clock reaches a time
+    expects."""
     port = os.environ.get(CONTROL_ENVIRONMENT)
     if not port:
         return
-    import threading
     import time as clock
+    import timeit
     from wptserve import server
     local = threading.local()
     sleep = clock.sleep
+    system = {name: getattr(clock, name) for name in ("time", "monotonic", "perf_counter")}
+    system_ns = {name: getattr(clock, name + "_ns") for name in system}
+
+    def ahead():
+        """Returns how far the request's clocks are ahead of the system's, in seconds."""
+        return getattr(local, "ahead", 0.0)
+
+    for name in system:
+        setattr(clock, name, lambda read=system[name]: read() + ahead())
+        setattr(clock, name + "_ns", lambda read=system_ns[name]: read() + round(ahead() * 1e9))
+    timeit.default_timer = clock.perf_counter
     # The connections to the control that no request holds. A request holds one from its beginning to its end, so that
     # the control reads what it says in order, and the connections outlive the threads that the server starts for its
     # clients' connections, which would otherwise each make one.
@@ -277,20 +357,24 @@ def report_requests():
             held = (control, control.makefile("rb"))
         local.control, local.replies = held
         local.port = self.client_address[1]
+        local.ahead = 0.0
         say("begin %d %s\n" % (local.port, self.path.split()[0] if self.path.split() else "?"))
         try:
             handled(self, request_line_is_valid)
         finally:
             say("end %d\n" % local.port)
             local.port = None
+            local.ahead = 0.0
             with lock:
                 idle.append(held)
 
     def sleep_for(seconds):
         if getattr(local, "port", None) is None or seconds <= 0:
             return sleep(seconds)
+        started = system["perf_counter"]()
         say("sleep %d %r\n" % (local.port, float(seconds)))
         local.replies.readline()
+        local.ahead += max(0.0, seconds - (system["perf_counter"]() - started))
 
     handled = server.BaseWebTestRequestHandler.finish_handling_h1
     server.BaseWebTestRequestHandler.finish_handling_h1 = handle
@@ -300,10 +384,16 @@ def report_requests():
 def main():
     checkout = os.path.abspath(sys.argv[1])
     aliases = json.loads(sys.argv[2]) if len(sys.argv) > 2 else {}
+    # The client reads the server's stdout only for its ports. wptserve logs to stdout, in this process and in each that
+    # it starts, which inherit it, and a full pipe would stop each writer at its next line, so stdout goes where stderr
+    # goes, and the ports are announced on the pipe alone.
+    announce = os.fdopen(os.dup(sys.stdout.fileno()), "w")
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     sys.path.insert(0, checkout)
     from tools import localpaths  # noqa: F401
     from tools.serve import serve
     serve_responses_whole()
+    serve_connections_on_kept_threads()
     # The control runs in a process of its own, apart from the stash's and the servers' work, which its clients' asks
     # would otherwise slow.
     control = None
@@ -332,7 +422,8 @@ def main():
             with stash.StashServer((config.server_host, serve.get_port("")), authkey=str(uuid.uuid4())):
                 servers = serve.start(logger, config, routes, mp_context, None, h2=False)
                 print(MARKER + json.dumps({"ports": dict(config.ports), "control": control and control.port}),
-                      flush=True)
+                      file=announce, flush=True)
+                announce.close()
                 sys.stdin.read()
                 for server in serve.iter_servers(servers):
                     server.request_shutdown()
@@ -371,4 +462,5 @@ if __name__ == "__main__":
 elif __name__ == "__mp_main__":
     # A server process that multiprocessing spawned, with the path of the process that spawned it.
     serve_responses_whole()
+    serve_connections_on_kept_threads()
     report_requests()

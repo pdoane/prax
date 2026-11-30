@@ -79,7 +79,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-inline                   |     251/251 |      727/1047 |   69.4% |
 | css/css-lists                    |     224/224 |     1056/1159 |   91.1% |
 | css/css-logical                  |       91/92 |     1192/1371 |   86.9% |
-| css/css-masking                  |     553/559 |     6377/6855 |   93.0% |
+| css/css-masking                  |     553/557 |     6377/6853 |   93.0% |
 | css/css-mixins                   |       55/55 |       173/603 |   28.6% |
 | css/css-motion-path              |         1/1 |           1/1 |  100.0% |
 | css/css-multicol                 |     717/717 |     1896/2228 |   85.0% |
@@ -103,7 +103,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-syntax                   |       50/50 |       376/446 |   84.3% |
 | css/css-tables                   |     340/340 |      942/1113 |   84.6% |
 | css/css-text                     |   1866/1877 |     4657/6185 |   75.2% |
-| css/css-text-decor               |     365/365 |     1404/1693 |   82.9% |
+| css/css-text-decor               |     364/365 |     1404/1693 |   82.9% |
 | css/css-transforms               |     912/922 |     5593/6326 |   88.4% |
 | css/css-transitions              |     141/142 |     3183/3453 |   92.1% |
 | css/css-typed-om                 |     370/372 |    9289/12919 |   71.9% |
@@ -133,7 +133,7 @@ their rows; the diff of a change to it is what the change did.
 | web-animations/interfaces        |       46/47 |       702/868 |   80.8% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       30/34 |       378/404 |   93.5% |
-| **total**                        | 32299/32476 | 176100/213994 |   82.2% |
+| **total**                        | 32298/32474 | 176100/213992 |   82.2% |
 
 ## dom
 
@@ -318,7 +318,7 @@ their rows; the diff of a change to it is what the change did.
 | beacon                             |       6/6 |       34/64 |   53.1% |
 | beacon/headers                     |     10/10 |       23/24 |   95.8% |
 | cors                               |     26/26 |     259/414 |   62.5% |
-| fetch/api                          |   180/193 |   1906/2582 |   73.8% |
+| fetch/api                          |   180/193 |   1905/2582 |   73.7% |
 | fetch/compression-dictionary       |     26/31 |       8/103 |    7.7% |
 | fetch/connection-pool              |       0/1 |         0/8 |    0.0% |
 | fetch/content-disposition          |       2/2 |         8/8 |  100.0% |
@@ -365,7 +365,7 @@ their rows; the diff of a change to it is what the change did.
 | websockets/security                |       4/4 |         2/4 |   50.0% |
 | websockets/stream                  |     21/21 |       0/159 |    0.0% |
 | websockets/unload-a-document       |     11/11 |        0/11 |    0.0% |
-| **total**                          | 2353/2581 | 10695/18660 |   57.3% |
+| **total**                          | 2353/2581 | 10694/18660 |   57.3% |
 
 ## performance
 
@@ -374,12 +374,12 @@ their rows; the diff of a change to it is what the change did.
 | hr-time                        |   13/13 |     42/52 |   80.7% |
 | navigation-timing              |   56/58 |   398/451 |   88.2% |
 | performance-timeline           |   36/38 |   104/117 |   88.8% |
-| resource-timing                |  85/101 |   650/936 |   69.4% |
+| resource-timing                |  86/101 |   650/940 |   69.1% |
 | resource-timing/initiator-type |   14/16 |     27/44 |   61.3% |
 | resource-timing/tentative      |   19/31 |      0/62 |    0.0% |
 | server-timing                  |     8/9 |   421/444 |   94.8% |
 | user-timing                    |   36/36 |   625/629 |   99.3% |
-| **total**                      | 267/302 | 2267/2735 |   82.8% |
+| **total**                      | 268/302 | 2267/2739 |   82.7% |
 
 ## svg
 

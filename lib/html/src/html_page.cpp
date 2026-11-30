@@ -615,7 +615,7 @@ HtmlFetch* createFetch(PrHtmlPage* page, PrStringView url, DomFetchDestination d
     if (settings.delaysLoad)
         ++page->delayingFetches;
     fetch->destination = destination;
-    fetch->anchor = htmlPerformanceFetchAnchor(page->window);
+    fetch->anchor = htmlPerformanceFetchAnchor(page->window, page->host.fetcher);
     fetch->delaysLoad = settings.delaysLoad;
     fetch->agent = page->window->agent;
     fetch->fetcher = page->host.fetcher;
@@ -3754,7 +3754,7 @@ PrStatus startNavigation(PrHtmlPage* page, PrStringView url, PrStringView origin
     load->fetcher = page->host.fetcher;
     load->url = prRawStringCopy(url);
     load->origin = prRawStringCopy(origin);
-    load->anchor = htmlPerformanceFetchAnchor(page->window);
+    load->anchor = htmlPerformanceFetchAnchor(page->window, page->host.fetcher);
     load->referrer = page->nextReferrer;
     load->referrerPolicy = page->nextReferrerPolicy;
     page->nextReferrer = prRawStringNull();

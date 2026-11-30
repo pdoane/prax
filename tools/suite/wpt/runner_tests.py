@@ -9,7 +9,9 @@ Usage: python3 -m tools.suite.wpt.runner_tests [unittest's arguments]
 import io
 import os
 import re
+import socket
 import subprocess
+import threading
 import tempfile
 import time
 import unittest
@@ -20,6 +22,7 @@ from pathlib import Path
 from tools.suite import corpus
 from tools.suite.wpt import web_features
 from tools.suite.wpt import wpt
+from tools.suite.wpt import wpt_serve
 
 # A run that the tests make writes its scoreboard here, not over the checkout's scoreboard.
 SCRATCH = tempfile.TemporaryDirectory()
@@ -701,6 +704,33 @@ class ServerTests(unittest.TestCase):
                                     capture_output=True, encoding="utf-8", timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(), ["web-platform.test", "value web-platform.test"])
+
+    def watched(self, port):
+        """Returns a server of `port` alone that its watch looks at, without starting WPT's server."""
+        server = wpt_serve.Server.__new__(wpt_serve.Server)
+        server.ports = {"http": [port], "https": []}
+        server.lapses = []
+        server.stopped = threading.Event()
+        server.watch()
+        self.addCleanup(server.stopped.set)
+        return server
+
+    def test_the_watch_finds_no_lapse_in_a_server_that_takes_its_connections(self):
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            server = self.watched(listener.getsockname()[1])
+            time.sleep(3 * wpt_serve.WATCH_INTERVAL)
+            self.assertEqual(server.lapses, [])
+
+    def test_the_watch_finds_the_lapse_of_a_server_that_stops_taking_connections(self):
+        listener = socket.create_server(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        server = self.watched(port)
+        listener.close()
+        deadline = time.monotonic() + 10 * wpt_serve.WATCH_INTERVAL
+        while not server.lapses and time.monotonic() < deadline:
+            time.sleep(wpt_serve.WATCH_INTERVAL)
+        self.assertEqual(server.lapses[0][0], port)
+        self.assertIsInstance(server.lapses[0][1], ConnectionRefusedError)
 
 
 class RulingsTests(unittest.TestCase):

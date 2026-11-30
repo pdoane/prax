@@ -38,6 +38,7 @@ constexpr uint32_t kCacheMaxBodyBytes = 64 * 1024 * 1024;
 
 struct BuiltinFetcher : PrFetchNetwork {
     PrNet* net;                    // the network whose loop runs the fetches' callbacks
+    PrFetchClock clock;            // the clock that the fetches' moments are measured on
     PrFetchBlobStore* blobStore;   // the blob URLs that the fetcher answers
     PrHttp* PR_NULLABLE http;
     const PrCompressCodecSet* PR_NULLABLE compress;
@@ -178,8 +179,13 @@ BuiltinFetcher* fetcherOf(BuiltinFetch* fetch) {
     return static_cast<BuiltinFetcher*>(fetch->fetcher);
 }
 
+// Returns the time on the clock of the fetch's fetcher, which its moments are measured on.
+double nowOf(BuiltinFetch* fetch) {
+    return prFetchClockNow(fetcherOf(fetch)->clock);
+}
+
 void deliver(BuiltinFetch* fetch, PrFetchEvent event) {
-    double now = prTimeMonotonicMilliseconds();
+    double now = nowOf(fetch);
     if (event == PrFetchEvent_Response) {
         // An answer that no exchange received, as the cache's or a local one is, starts here.
         fetch->timing.requestStart = fetch->timing.requestStart != 0 ? fetch->timing.requestStart : now;
@@ -662,7 +668,7 @@ bool followRedirect(BuiltinFetch* fetch) {
         return true;
     }
     ++fetch->redirects;
-    double now = prTimeMonotonicMilliseconds();
+    double now = nowOf(fetch);
     fetch->timing.redirectCount = fetch->redirects;
     fetch->timing.redirectStart =
         fetch->timing.redirectStart != 0 ? fetch->timing.redirectStart : fetch->timing.startTime;
@@ -843,7 +849,7 @@ void request(BuiltinFetch* fetch, const PrUrl* current) {
     }
     RawArray<PrFetchHeader> sent{};
     headersView(&fetch->sent, &sent);
-    fetch->timing.requestStart = prTimeMonotonicMilliseconds();
+    fetch->timing.requestStart = nowOf(fetch);
     bool answered = lookUp(fetch, sent);
     sent.reset();
     if (answered)
@@ -937,7 +943,7 @@ void answerRevalidated(BuiltinFetch* fetch, PrHttpExchange* exchange) {
 // Receives the response that the exchange's head carried.
 void receiveResponse(BuiltinFetch* fetch, PrHttpExchange* exchange) {
     BuiltinFetcher* fetcher = fetcherOf(fetch);
-    fetch->timing.responseStart = prTimeMonotonicMilliseconds();
+    fetch->timing.responseStart = nowOf(fetch);
     fetch->timing.nextHopProtocol = prHttpExchangeProtocol(exchange);
     fetch->status = prHttpExchangeStatus(exchange);
     if (fetch->status == 304 && fetch->revalidated.handle != nullptr) {
@@ -1318,6 +1324,10 @@ PrStringView fetcherUserAgent(const PrFetchNetwork* base) {
     return prRawStringView(&static_cast<const BuiltinFetcher*>(base)->userAgent);
 }
 
+double fetcherNow(const PrFetchNetwork* base) {
+    return prFetchClockNow(static_cast<const BuiltinFetcher*>(base)->clock);
+}
+
 void destroyFetcher(PrFetchNetwork* base) {
     BuiltinFetcher* fetcher = static_cast<BuiltinFetcher*>(base);
     prRawStringReset(&fetcher->userAgent);
@@ -1406,7 +1416,7 @@ PrStatus createFetch(PrFetchNetwork* base, const PrFetchRequestDesc* desc, PrFet
         return PrStatus_InvalidData;
     }
     BuiltinFetch* fetch = allocZeroed<BuiltinFetch>();
-    fetch->timing.startTime = prTimeMonotonicMilliseconds();
+    fetch->timing.startTime = fetcherNow(base);
     fetch->timing.postRedirectStart = fetch->timing.startTime;
     fetch->timing.timingAllowPassed = true;
     if (referrer != nullptr)
@@ -1460,7 +1470,9 @@ PrFetchNetwork* prFetchBuiltinCreate(const PrFetchNetworkDesc* desc) {
     fetcher->netFn = fetcherNet;
     fetcher->blobStoreFn = fetcherBlobStore;
     fetcher->userAgentFn = fetcherUserAgent;
+    fetcher->nowFn = fetcherNow;
     fetcher->net = desc->net;
+    fetcher->clock = desc->clock;
     fetcher->blobStore = prFetchBlobStoreCreate();
     fetcher->http = desc->http;
     fetcher->compress = desc->compress;

@@ -71,17 +71,17 @@ class OutcomeTests(unittest.TestCase):
 
 
 class ResultsTests(unittest.TestCase):
-    def run_cases(self, cases, errata="", requires_errata=True, timing="", **options):
+    def run_cases(self, cases, errata="", requires_errata=True, timing="", void=None, json=None, **options):
         """Returns the exit status and the output of a run of `cases`, each (key, passed, count, status) and then the
         outcomes of its later tries if it has any, with the errata `errata` and the timing list `timing`, each in the
-        errata's form."""
+        errata's form. A run given `void` is made void for it. `json` is where the run writes its outcomes."""
         with tempfile.TemporaryDirectory() as directory, patch.object(corpus, "SUITES", directory):
             os.makedirs(os.path.join(directory, "sample"))
             for name, text in (("errata.txt", errata), ("timing.txt", timing)):
                 if text:
                     with open(os.path.join(directory, "sample", name), "w", encoding="utf-8") as f:
                         f.write(text)
-            args = argparse.Namespace(json=None, against=None, match=None, verbose=False, failures=False,
+            args = argparse.Namespace(json=json, against=None, match=None, verbose=False, failures=False,
                                       shaper=None, hinting=None, **options)
             data = corpus.Data("sample")
             results = corpus.Results(args, data, keys={case[0] for case in cases}, requires_errata=requires_errata)
@@ -89,6 +89,8 @@ class ResultsTests(unittest.TestCase):
             with redirect_stdout(out), patch.object(corpus, "BUILD", "elsewhere"):
                 for key, passed, count, status, *tries in cases:
                     results.case(key, passed, count, status, detail="why", part="part", tries=tries[0] if tries else ())
+                if void is not None:
+                    results.void(void)
                 code = results.finish()
         return code, out.getvalue()
 
@@ -129,6 +131,19 @@ class ResultsTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("part  2/2  100.0%   (1 recorded)", out)
         self.assertIn("1 to look at:\n  b:0 agrees now; drop its entry", out)
+
+    def test_a_void_run_fails_and_records_neither_its_scoreboard_nor_its_outcomes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            written = os.path.join(directory, "outcomes.json")
+            with patch.object(corpus.Data, "write_scoreboard") as scoreboard, \
+                    patch.object(corpus, "writes_scoreboard", return_value=True):
+                code, out = self.run_cases([("a:0", 1, 1, corpus.OK)], requires_errata=False,
+                                           void="the server stopped", json=written)
+            scoreboard.assert_not_called()
+            self.assertFalse(os.path.exists(written))
+        self.assertEqual(code, 1)
+        self.assertIn("The run is void, and records neither its scoreboard nor its outcomes:\n  the server stopped",
+                      out)
 
 
 class FuzzyTests(unittest.TestCase):

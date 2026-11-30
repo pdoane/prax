@@ -249,6 +249,16 @@ class Http(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         self.served += 1
+        if self.path == "/once":
+            # A connection that answers its first request, with no sign that it closes after it, and closes on the
+            # next without answering, as a server does that drops a kept connection as a request reaches it.
+            if self.served > 1:
+                self.close_connection = True
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/close":
             # A body that ends when the connection closes, as HTTP/1.0 framed it.
             self.send_response(200)

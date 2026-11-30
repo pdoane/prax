@@ -175,6 +175,7 @@ def server():
             SCRATCH_DIRECTORY = tempfile.mkdtemp(prefix="wpt-scratch-")
             SHELL_DIRECTORY = tempfile.mkdtemp(prefix="wpt-shell-")
             SERVER = wpt_serve.Server(WPT, {SCRATCH_PATH: SCRATCH_DIRECTORY}, clocked=True)
+            SERVER.watch()
             atexit.register(stop_server)
         return SERVER
 
@@ -468,7 +469,12 @@ class Shells:
             shell.kill()
             shell.wait()
             shell.pump.join()
-            shell.stdin.close()
+            # The case that the shell did not take may still be buffered, and its flush fails on the closed pipe. The
+            # pipe is closed whether or not the flush fails.
+            try:
+                shell.stdin.close()
+            except BrokenPipeError:
+                pass
             shell.stdout.close()
             shells.pop(binary, None)
             with self.lock:
@@ -1598,7 +1604,12 @@ def main():
 
     SHELLS.close()
     if SHELLS.stuck:
-        sys.exit("a shell did not exit; the run's results are not recorded")
+        results.void("a shell did not exit")
+    if SERVER is not None and SERVER.lapses:
+        port, error = SERVER.lapses[0]
+        results.void("WPT's server did not take a connection %d time(s), first on port %d: %s; a server process "
+                     "ended, or the machine ran out of ports, as runs that share it can make it do"
+                     % (len(SERVER.lapses), port, error))
     durations.update(took)
     write_durations(durations)
     progress.clear()
@@ -1653,7 +1664,7 @@ def main():
     # measures that run's selection under that build's deadlines.
     plain = not (args.match or args.all or args.raw or TEXT or args.renderer != "cpu"
                  or (args.pixel_ratio is not None and args.pixel_ratio != 1))
-    if plain and os.path.abspath(args.binary) == corpus.binary("pr_shell", corpus.DEFAULT):
+    if plain and not results.voided and os.path.abspath(args.binary) == corpus.binary("pr_shell", corpus.DEFAULT):
         table = {module: score(counts) for module, counts in modules.items() if counts["files"]}
         record_scoreboard(args.suite, table, args.module)
         print("\nThe scoreboard is written to %s." % os.path.relpath(SCOREBOARD_FILE, corpus.ROOT))

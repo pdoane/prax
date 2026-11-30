@@ -523,7 +523,9 @@ class Results:
     - The run's rows, by part of the suite, and its scoreboard, which a plain run of the default build writes.
     - The run's outcomes, each case's passes and status, which --json writes and --against compares (outcomes).
 
-    The run fails if anything is to be looked at."""
+    The run fails if anything is to be looked at. A run is void if what it ran on failed, as a run whose server stopped
+    answering, since its outcomes then measure that failure and not the cases (void); it records neither its scoreboard
+    nor its outcomes, and fails."""
 
     def __init__(self, args, data, keys=None, requires_errata=True, width=0, out=print):
         self.out = out           # prints a case's lines, as a runner that shows its progress prints around it
@@ -540,6 +542,7 @@ class Results:
         self.left = 0            # the cases that the run was asked for and leaves out, as cut, deferred or skipped
         self.failed = 0          # the cases that failed a test or did not run to their end
         self.shown = bool(args.verbose or getattr(args, "failures", False) or args.match)
+        self.voided = []         # why the run is void (void)
 
     def case(self, key, passed, count=1, status=OK, detail="", lines=(), part="", excused=None, label="", tries=()):
         """Records a case and returns the tests of it that count: those that it passed and those whose failure the
@@ -582,15 +585,20 @@ class Results:
             self.failing.append((line, list(lines)))
         return passed + excused
 
+    def void(self, reason):
+        """Makes the run void for `reason`: what the run ran on failed, so that its outcomes do not measure its cases.
+        finish then says so, records nothing, and fails the run."""
+        self.voided.append(reason)
+
     def look(self, text):
         """Adds something to be looked at, which fails the run."""
         self.problems.append(text)
 
     def finish(self, rows=None, notes=(), table=True):
-        """Ends the run: prints its rows and a summary, writes its scoreboard and its outcomes, and lists what is to be
-        looked at. `rows`, a list of (part, tests that count, tests), replaces the rows of the parts that the cases
-        named, and `notes` follow them on the scoreboard. A runner with a table of its own passes `table` false, and
-        prints and records its rows itself. Returns the run's exit status."""
+        """Ends the run: prints its rows and a summary, writes its scoreboard and its outcomes unless the run is void,
+        and lists what is to be looked at. `rows`, a list of (part, tests that count, tests), replaces the rows of the
+        parts that the cases named, and `notes` follow them on the scoreboard. A runner with a table of its own passes
+        `table` false, and prints and records its rows itself. Returns the run's exit status."""
         args = self.args
         if table:
             if rows is None:
@@ -604,13 +612,14 @@ class Results:
                                              "   (%d recorded)" % recorded if recorded else ""))
             for note in notes:
                 print(note)
-            if writes_scoreboard(args):
+            if writes_scoreboard(args) and not self.voided:
                 self.data.write_scoreboard(rows, notes)
         recorded = sum(tally[2] for tally in self.parts.values())
         print("\n%d cases: %d pass, %d fail and are recorded in the errata, %d fail without an entry%s"
               % (len(self.passed), len(self.passed) - self.failed, recorded, self.failed - recorded,
                  ", %d left out as cut, deferred or skipped" % self.left if self.left else ""))
-        outcomes(args, self.passed, self.statuses)
+        if not self.voided:
+            outcomes(args, self.passed, self.statuses)
         if self.failing and not self.shown:
             print("\n%d failing without an entry in the errata:" % len(self.failing))
             for line, lines in self.failing[:SHOWN]:
@@ -626,6 +635,11 @@ class Results:
             print("\n%d to look at:" % len(self.problems))
             for problem in self.problems:
                 print("  " + problem)
+        if self.voided:
+            print("\nThe run is void, and records neither its scoreboard nor its outcomes:")
+            for reason in self.voided:
+                print("  " + reason)
+            return 1
         return int(bool(self.failing or self.problems))
 
 

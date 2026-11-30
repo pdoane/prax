@@ -417,7 +417,9 @@ bool parseHead(Connection* connection, Exchange* exchange) {
             exchange->framing = chunked ? Framing_Chunked : Framing_Close;
             exchange->chunk = ChunkState_Size;
         } else if (lengthGiven) {
-            exchange->framing = Framing_Length;
+            // A length of zero is no content, so the response ends with its head, as a redirect's often does, and its
+            // connection carries the next request even if its client abandons it there.
+            exchange->framing = length == 0 ? Framing_None : Framing_Length;
             exchange->remaining = length;
         } else {
             exchange->framing = Framing_Close;
@@ -746,6 +748,14 @@ void pump(void* PR_NULLABLE context) {
             }
             if (idle == nullptr && open >= http->perOrigin)
                 continue;
+            // A request sent again because a kept connection dropped it goes on a new connection, since another kept
+            // connection may be dropped as the first was, and the request would fail for how the server's closes
+            // arrived. An idle connection makes room for it if the origin has none.
+            if (exchange->retried && idle != nullptr) {
+                if (open >= http->perOrigin)
+                    closeConnection(idle);
+                idle = nullptr;
+            }
             http->queue.erase(i);
             progressed = true;
             Connection* connection = idle != nullptr ? idle : openConnection(http, exchange);
