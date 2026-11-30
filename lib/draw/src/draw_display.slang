@@ -1,5 +1,6 @@
 // The display shader (pr/draw_display.h): a frame of lib/draw's colors mapped to a display, over a whole target. Its
-// arguments are the draw's uniforms (DisplayArguments), which name the frame's texture and the table's.
+// arguments are the draw's uniforms (DisplayArguments), and it reads the frame's texture and the table's through
+// Texture slots.
 
 #include "pr/gpu.slang"
 
@@ -10,13 +11,11 @@ struct Arguments {
     float limit;
     uint output;
     float pqWhite;
-    uint frameTexture;
-    uint tableTexture;
 };
 PR_GPU_UNIFORMS(Arguments, arguments);
 
-#define frame (prGpuGet<Texture2D<float4>>(arguments.frameTexture))
-#define table (prGpuGet<Texture2D<float4>>(arguments.tableTexture))
+PR_GPU_TEXTURE(Texture2D<float4>, frame, 0);
+PR_GPU_TEXTURE(Texture2D<float4>, table, 1);
 
 static const float kPi = 3.14159265358979323846;
 
