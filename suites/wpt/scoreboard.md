@@ -54,7 +54,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-backgrounds              |     858/859 |     6363/6946 |   91.6% |
 | css/css-borders                  |     181/181 |     1424/1670 |   85.2% |
 | css/css-box                      |     148/148 |      960/1132 |   84.8% |
-| css/css-break                    |   1250/1250 |      998/1915 |   52.1% |
+| css/css-break                    |   1250/1250 |     1014/1915 |   52.9% |
 | css/css-cascade                  |     157/157 |      831/1135 |   73.2% |
 | css/css-color                    |     376/376 |   11658/12968 |   89.8% |
 | css/css-color-adjust             |       36/36 |       169/191 |   88.4% |
@@ -75,11 +75,11 @@ their rows; the diff of a change to it is what the change did.
 | css/css-grid                     |   1354/1354 |   11872/12793 |   92.8% |
 | css/css-highlight-api            |     134/134 |       176/290 |   60.6% |
 | css/css-image-animation          |       23/23 |         13/27 |   48.1% |
-| css/css-images                   |     507/508 |     2694/4061 |   66.3% |
+| css/css-images                   |     507/508 |     2696/4061 |   66.3% |
 | css/css-inline                   |     251/251 |      727/1047 |   69.4% |
 | css/css-lists                    |     224/224 |     1056/1159 |   91.1% |
 | css/css-logical                  |       91/92 |     1192/1371 |   86.9% |
-| css/css-masking                  |     553/557 |     6377/6853 |   93.0% |
+| css/css-masking                  |     555/559 |     6384/6855 |   93.1% |
 | css/css-mixins                   |       55/55 |       173/603 |   28.6% |
 | css/css-motion-path              |         1/1 |           1/1 |  100.0% |
 | css/css-multicol                 |     717/717 |     1896/2228 |   85.0% |
@@ -123,7 +123,7 @@ their rows; the diff of a change to it is what the change did.
 | css/geometry                     |       28/28 |     1172/1203 |   97.4% |
 | css/mediaqueries                 |       94/94 |       443/478 |   92.6% |
 | css/motion                       |     148/148 |     4810/5061 |   95.0% |
-| css/printing                     |       31/31 |         20/31 |   64.5% |
+| css/printing                     |       31/31 |         21/31 |   67.7% |
 | css/selectors                    |     518/527 |     5780/6069 |   95.2% |
 | resize-observer                  |       36/39 |       118/135 |   87.4% |
 | web-animations                   |         1/1 |       164/218 |   75.2% |
@@ -133,7 +133,7 @@ their rows; the diff of a change to it is what the change did.
 | web-animations/interfaces        |       46/47 |       702/868 |   80.8% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       30/34 |       378/404 |   93.5% |
-| **total**                        | 32298/32474 | 176100/213992 |   82.2% |
+| **total**                        | 32300/32476 | 176126/213994 |   82.3% |
 
 ## dom
 
