@@ -119,6 +119,9 @@ typedef struct PrLayoutPagination {
 // next layout, so a producer whose page boxes changed sets it again.
 void prLayoutTreeSetPagination(PrLayoutTree* tree, const PrLayoutPagination* PR_NULLABLE pagination);
 
+// Returns true if the tree lays its viewport's root out as pages (prLayoutTreeSetPagination).
+bool prLayoutTreeIsPaginated(const PrLayoutTree* tree);
+
 // Returns what the first page of `root` is when the tree lays it out as pages: the first page, named by the start page
 // value of the root (css-page-3/#using-named-pages), on the side that the root's direction gives. It reads the tree's
 // records as they are, without a layout. A producer reads it to resolve the first page's area, the initial containing

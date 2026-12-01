@@ -214,6 +214,7 @@ void freeSubtree(LayoutTree* tree, LayoutNodeIndex node) {
         layoutCacheRetire(tree->cache, tree->roots.data[i].fragment);
         layoutFragmentRelease(tree->roots.data[i].fragment);
         prDrawListRelease(tree->roots.data[i].drawing);
+        prLayoutSceneRelease(tree->roots.data[i].scene);
         tree->roots.erase(i);
         break;
     }
@@ -536,6 +537,7 @@ bool takeRoots(LayoutTree* tree, const PrLayoutRoot* roots, uint32_t count) {
             changed = changed || k != i - 1 || old.extent != root.extent;
             root.fragment = old.fragment;
             root.drawing = old.drawing;
+            root.scene = old.scene;
             root.revision = old.revision;
             old = LayoutLaidRoot{};
         }
@@ -553,6 +555,7 @@ bool takeRoots(LayoutTree* tree, const PrLayoutRoot* roots, uint32_t count) {
         layoutCacheRetire(tree->cache, old.fragment);
         layoutFragmentRelease(old.fragment);
         prDrawListRelease(old.drawing);
+        prLayoutSceneRelease(old.scene);
         changed = true;
     }
     // The array takes the storage of the roots taken.
@@ -1576,6 +1579,7 @@ void prLayoutTreeDestroy(PrLayoutTree* PR_NULLABLE tree) {
     for (uint32_t i = 0; i < t->roots.count; ++i) {
         layoutFragmentRelease(t->roots.data[i].fragment);
         prDrawListRelease(t->roots.data[i].drawing);
+        prLayoutSceneRelease(t->roots.data[i].scene);
     }
     t->roots.reset();
     t->pages.reset();
@@ -1681,6 +1685,17 @@ void prLayoutTreeSetScrollbarKind(PrLayoutTree* tree, PrLayoutScrollbarKind kind
 
 PrLayoutScrollbarKind prLayoutTreeScrollbarKind(const PrLayoutTree* tree) {
     return tree->scrollbarKind;
+}
+
+void prLayoutTreeSetScrollbarsWhileActive(PrLayoutTree* tree, bool whileActive) {
+    if (whileActive == tree->scrollbarsWhileActive)
+        return;
+    tree->scrollbarsWhileActive = whileActive;
+    tree->pendingPaint |= LayoutInputFlag_Paint;
+}
+
+bool prLayoutTreeScrollbarsWhileActive(const PrLayoutTree* tree) {
+    return tree->scrollbarsWhileActive;
 }
 
 void prLayoutTreeSetViewportScrollbars(PrLayoutTree* tree, bool shows) {

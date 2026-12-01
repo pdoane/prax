@@ -17,8 +17,8 @@ extern "C" {
 // document's language. Each node's role is its ARIA role, or the role that HTML-AAM's element role mappings give its
 // element. Reading order is the order of the document, with the elements that aria-owns names moved to their owner.
 // Content that is not rendered, or that aria-hidden hides, is left out. A text node's key is the node, and so is a
-// replaced element's, as the marks of a paint carry them. The page's presentation must be up to date, as after a paint
-// (prHtmlViewPaint).
+// replaced element's, as the marks of a paint carry them. The page's presentation must be up to date, as after a flush
+// (prHtmlViewFlush).
 void prHtmlStructureAppend(PrHtmlPage* page, PrDrawStructure* structure);
 
 #if defined(__cplusplus)

@@ -46,7 +46,7 @@ struct PaneChoice {
     // pane loads its own copy of the document. The media applies to a document that the engine prints (prints).
     uint32_t config = 0;
     TextBackends text{};
-    page_host::Media media = page_host::Media_Screen;
+    Media media = Media_Screen;
 
     // Reference: one of the document's references (referencesOf). The first is the reference that its suite compares
     // the engine with. A pane whose document has no such reference shows Prax.
@@ -141,11 +141,11 @@ void chooseFamily(PaneChoice& pane, const std::vector<RendererConfig>& configs, 
 // name of Prax, or of the browser showing the document's page, says "(print)" if `media` is print, the media that the
 // pane renders the document for (paneMedia).
 std::string paneName(const PaneChoice& pane, const std::vector<RendererConfig>& configs,
-    const std::vector<Reference>& references, page_host::Media media);
+    const std::vector<Reference>& references, Media media);
 
 // Returns the media that the pane renders the document of `source` for: its choice for a source that the engine prints,
 // and the screen for any other.
-page_host::Media paneMedia(const PaneChoice& pane, const Source& source);
+Media paneMedia(const PaneChoice& pane, const Source& source);
 
 // Creates controls drawn on the device, a device of prGpuDeviceCreate, which renders them into the frame over the
 // documents, in `window`, whose clipboard they use.

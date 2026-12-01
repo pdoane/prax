@@ -7,11 +7,12 @@
 // applied back to the document. It routes the host's input to the document's elements.
 //
 // A host calls a view on the agent's thread: as each of the host's frames starts, as the event loop's tasks run, and as
-// the agent's layout thread finishes its jobs (prDomAgentSetLayoutDone).
+// the agent's layout thread finishes its jobs (prDomAgentSetLayoutDone). The host owns the threads: the agent's, and
+// the one that makes the compositor's frames, which may be the same.
 //
-// A host with a compositor scrolls a user's wheel there at once, on its own thread, unless the compositor says that the
-// wheel waits for the document (prLayoutCompositorWheelBlocks). It passes every wheel to the view, with
-// PrHtmlViewEventFlag_Scrolled if it scrolled the wheel itself, and PrHtmlViewEventFlag_Moved if that moved anything.
+// What the view shows, the host shows through the compositor, whose frames hold the documents' scenes. A user's wheel
+// scrolls in the compositor at once, unless the compositor says that the wheel waits for the document
+// (prLayoutCompositorWheelBlocks).
 
 #pragma once
 
@@ -20,6 +21,7 @@
 #include "pr/css_presentation.h"
 #include "pr/dom.h"
 #include "pr/draw.h"
+#include "pr/draw_writer.h"
 #include "pr/html_page.h"
 #include "pr/layout_compositor.h"
 #include "pr/layout_page.h"
@@ -63,18 +65,18 @@ typedef struct PrHtmlViewDesc {
     // The browsing context to present, which must outlive the view. Its host gives it a text font and a shaper.
     PrHtmlPage* page;
 
-    // The compositor that presents the scenes, which must outlive the view. If null, the view commits nothing. This is
-    // for a host that records the document itself (prHtmlViewPaint).
-    PrLayoutCompositor* PR_NULLABLE compositor;
+    // The compositor that presents the scenes, which must outlive the view.
+    PrLayoutCompositor* compositor;
+
+    // The embedded content that the view's document fills in the compositor (PrLayoutCommit::embed), or zero for the
+    // scene that the compositor presents. A host that shows the document in a slot of its own scene, as a pane of an
+    // application's interface does, gives the slot's id. The document's scene is then in CSS pixels of the slot, and
+    // the frames' documents are embedded by their own ids, which the view takes from their pages.
+    uint64_t embed;
 
     // The approximate duration of each job of the layout thread, in milliseconds, or 0 for no limit. The presentation
     // interprets it as prCssPresentationSetJobBudget describes.
     double jobBudget;
-
-    // True if the host fills what lies beneath each list that prHtmlViewPaint records with the document's canvas color,
-    // as its render pass's clear does, so that the list records no fill for the canvas
-    // (PrLayoutScenePlayOptions::canvasFilled). A host that presents through the compositor says so to the compositor.
-    bool canvasFilled;
 
     // Told of each update that the agent runs, if not null. This is for a host that reports what the view's jobs did.
     PrHtmlViewUpdatedFn PR_NULLABLE updated;
@@ -82,9 +84,8 @@ typedef struct PrHtmlViewDesc {
 } PrHtmlViewDesc;
 
 // Creates a view of the browsing context's documents, in the page's viewport (prHtmlPageSetViewport). The view follows
-// the page from one document to the next. A view with a compositor adds an update to the page's agent
-// (prDomAgentAddUpdate), so that each run of the agent's tasks (prDomAgentRun) brings the rendering to the compositor
-// (prHtmlViewUpdate).
+// the page from one document to the next. The view adds an update to the page's agent (prDomAgentAddUpdate), so that
+// each run of the agent's tasks (prDomAgentRun) brings the rendering to the compositor (prHtmlViewUpdate).
 PrHtmlView* prHtmlViewCreate(const PrHtmlViewDesc* desc);
 
 // Waits for the agent's layout thread, and frees the view.
@@ -92,6 +93,12 @@ void prHtmlViewDestroy(PrHtmlView* PR_NULLABLE view);
 
 // Sets the viewport's extent in CSS pixels. The window's media queries see it, and the document is laid out in it.
 void prHtmlViewSetViewport(PrHtmlView* view, PrVec2 extent);
+
+// Sets the zoom that an embedded document is shown at (PrHtmlViewDesc::embed): px of its slot per CSS pixel of the
+// document, so that its scene fills the slot. The host lays the document out in a viewport of the slot's extent over
+// the zoom, at the display's pixel ratio times the zoom. The zoom is 1 until this is set. A presented document is
+// zoomed by its pixel ratio alone.
+void prHtmlViewSetZoom(PrHtmlView* view, float zoom);
 
 // Sets the display that the view is shown on, and the user's preferences (prHtmlPageSetDisplay,
 // prHtmlPageSetUserPreferences). Scenes are committed and painted at the display's pixel ratio.
@@ -126,34 +133,16 @@ void prHtmlViewSetTime(PrHtmlView* view, double time);
 // Waits for the agent's layout thread to finish its jobs.
 void prHtmlViewWait(PrHtmlView* view);
 
-// Records the document into `list` in CSS pixels, as the view's next frame would show it, and a paged view's pages as
-// prHtmlViewSetPaged says. The call brings the document's styles and layout up to date on the caller's thread, waits
-// for the agent's layout thread, and plays the resulting scene with its composited animations sampled at the document's
-// current time (prLayoutSceneSampleTracks), as a compositor's frame at that time shows them. The layout snaps to the
-// view's pixel ratio, and the caller renders the list at that pixel ratio. Records nothing while the document is
-// render-blocked.
-//
-// Returns the color of the document's canvas (prLayoutSceneCanvasColor), which the list fills unless the host does
-// (PrHtmlViewDesc::canvasFilled), or transparent while the document is render-blocked.
-PrColor16 prHtmlViewPaint(PrHtmlView* view, PrDrawList* list);
+// Brings the rendering to the compositor now, on the caller's thread, for a host that makes a frame when it chooses, as
+// a test runner's screenshot does: updates the view and waits for the agent's layout thread until the compositor holds
+// the scenes of the documents as they now are, with their composited animations. A frame that the compositor then makes
+// shows them. Commits nothing while the document is render-blocked.
+void prHtmlViewFlush(PrHtmlView* view);
 
-// Returns a painter that shows the view's document in a replaced element of another layout tree, as content of the
-// element's flow: it lays the document out at the element's inline size, as tall as the document's content, which it
-// measures, and records it as prHtmlViewPaint does. Measuring and painting set the view's viewport. A tree that holds
-// the painter lays out and paints on the agent's thread, and a host gives the element a new revision when the document
-// changes. The caller keeps the view alive while the tree may call the painter.
-PrLayoutPainter prHtmlViewPainter(PrHtmlView* view);
-
-// Returns a painter that shows the view's document in a replaced element of another layout tree as its viewport: the
-// document is laid out in the element's content box, which the host sizes, and scrolls within it, as a browser's page
-// does in its window. Painting sets the view's viewport and records only what the viewport shows. The painter does not
-// measure. A tree that holds the painter paints on the agent's thread, and a host gives the element a new revision when
-// the document changes or scrolls. The caller keeps the view alive while the tree may call the painter.
-PrLayoutPainter prHtmlViewViewportPainter(PrHtmlView* view);
-
-// Brings the document up to date for prHtmlViewPaint without recording it: its styles and layout, and a text control's
-// caret and selection. Computing a style starts the fetches that it names. A host runs what those fetches deliver, and
-// repeats this until they deliver nothing, so that it records the document once.
+// Brings the document up to date on the caller's thread, for a host that reads its layout or flushes it to the
+// compositor (prHtmlViewFlush): its styles and layout, and a text control's caret and selection. Computing a style
+// starts the fetches that it names. A host runs what those fetches deliver, and repeats this until they deliver
+// nothing, so that it records the document once.
 void prHtmlViewPrepare(PrHtmlView* view);
 
 // Sets whether the view lays its document out as pages for print (css-page-3), or continuously if `initial` is null. A
@@ -179,6 +168,24 @@ PrLayoutPage prHtmlViewPage(PrHtmlView* view, uint32_t index);
 // (prLayoutTreePaintPage). The index must be below the page count.
 void prHtmlViewPaintPage(PrHtmlView* view, uint32_t index, PrDrawList* list);
 
+// How long each part of writing a document took, in milliseconds, and how many pages it wrote.
+typedef struct PrHtmlViewDocumentTimings {
+    double paint;           // the paint of every page
+    double structure;       // the document's structure
+    double write;           // the writer
+    uint32_t pages;
+} PrHtmlViewDocumentTimings;
+
+// Writes the view's document by `writer` (pr/draw_writer.h), whose outputs go to `write` with `context`: a paged view's
+// pages as its last layout laid them out, each on its sheet, or else one page of the viewport as the compositor's next
+// frame shows it. The pages mark their content, and the document's structure (pr/html_structure.h), title and language
+// tag it. A host prints the document as a browser does, in the document it shows: it makes the view paged for the paper
+// (prHtmlViewSetPaged), runs what the print's styles fetch until its page count settles (prHtmlViewPageCount), writes,
+// and makes the view continuous again. Writes `timings` if it is not null. Returns false, writing nothing, while the
+// document is render-blocked.
+bool prHtmlViewWriteDocument(PrHtmlView* view, PrDrawWriter* writer, PrDrawWriterWriteFn write, void* PR_NULLABLE context,
+    PrHtmlViewDocumentTimings* PR_NULLABLE timings);
+
 // Returns what the view reports to the window, in viewport px, which a host places (prAppOutputPlaced). The cursor is
 // what the document under the pointer shows there (css-ui-4/#cursor). The view finds it again at each hover, and after
 // a commit of a scene, at most every so often while scenes follow each other and always after the last of them. It
@@ -190,13 +197,6 @@ void prHtmlViewPaintPage(PrHtmlView* view, uint32_t index, PrDrawList* list);
 //
 // The text input is where a focused text control's caret stands in the last layout.
 PrAppOutput prHtmlViewOutput(const PrHtmlView* view);
-
-// What the host did with an event before passing it to the view.
-enum {
-    PrHtmlViewEventFlag_Scrolled = 1u << 0,    // the host scrolled the compositor by this Scroll already
-    PrHtmlViewEventFlag_Moved = 1u << 1,       // and that scroll moved a scroll container
-};
-typedef uint8_t PrHtmlViewEventFlags;
 
 // What the document did with an event.
 enum {
@@ -233,21 +233,23 @@ typedef uint8_t PrHtmlViewEventResult;
 // is kPrAppScrollLineHeight pixels. A sequence of wheels (kPrLayoutWheelSequenceGap) is one gesture, which keeps the
 // target of its first wheel while that target keeps its box. The first wheel can be canceled if a listener on its path
 // is not passive, and the rest can be canceled only if a listener canceled the first. A wheel that no listener cancels
-// scrolls from its target's box outward, as a user's scroll does, unless the host scrolled it already
-// (PrHtmlViewEventFlag_Scrolled). Once the first wheel is not canceled, the view releases the rest of the sequence in
-// its compositor (prLayoutCompositorReleaseWheel).
+// scrolls in the compositor, from the innermost scroll container at its point outward, unless the compositor says that
+// it waits for the document. A wheel that waits scrolls from its target's box outward once no listener canceled it, and
+// the view then releases the rest of the sequence in its compositor (prLayoutCompositorReleaseWheel). A wheel that
+// turns by lines scrolls in the document, smoothly.
 //
 // The events that the view fires are trusted.
-PrHtmlViewEventResult prHtmlViewEvent(PrHtmlView* view, const PrAppEvent* event, PrHtmlViewEventFlags flags);
+PrHtmlViewEventResult prHtmlViewEvent(PrHtmlView* view, const PrAppEvent* event);
 
 // Pass what a host's window gives the view from the window's thread, which is the compositor's, to the agent's thread.
 // Each is applied in a task of the agent: an event as prHtmlViewEvent dispatches it, with a copy of its text; a frame's
 // extent, display and preferences as prHtmlViewSetViewport, prHtmlViewSetDisplay and prHtmlViewSetUserPreferences set
-// them; and a traversal of the session history by `delta` as prHtmlPageTraverse runs it. A wheel scrolls the compositor
-// at once, unless the compositor says that it waits for the document (prLayoutCompositorWheelBlocks), and its event
-// then goes to the document with PrHtmlViewEventFlag_Scrolled. What is posted after the view is destroyed is dropped.
+// them, and the zoom that the host shows the document at as prHtmlViewSetZoom sets it; and a traversal of the session
+// history by `delta` as prHtmlPageTraverse runs it. A wheel scrolls the compositor at once on the caller's thread,
+// unless the compositor says that it waits for the document (prLayoutCompositorWheelBlocks), and its event then goes to
+// the document as one the compositor scrolled. What is posted after the view is destroyed is dropped.
 void prHtmlViewPostEvent(PrHtmlView* view, const PrAppEvent* event);
-void prHtmlViewPostFrame(PrHtmlView* view, const PrAppFrame* frame);
+void prHtmlViewPostFrame(PrHtmlView* view, const PrAppFrame* frame, float zoom);
 void prHtmlViewPostTraverse(PrHtmlView* view, int32_t delta);
 
 #if defined(__cplusplus)

@@ -61,6 +61,12 @@ void tabNavigate(Browser& b, Tab& tab, PrStringView url);
 // Traverses the tab's session history by `delta` entries, or reloads it for zero.
 void tabTraverse(Tab& tab, int32_t delta);
 
+// Prints the tab's document as a PDF to `file`, the file that a Save dialog answered, as a user prints the page they
+// see: the page's thread lays the document out for print media on US letter paper, writes its pages, and lays it out
+// for the screen again, in one task, so that the screen never shows the print. The window's thread saves the document
+// as it takes what the page's thread published (tabsRefresh).
+void tabPrint(Browser& b, Tab& tab, PrAppDataSource file);
+
 // Takes what the page's thread published of each tab since the last call, and records in the history each document that
 // loaded. Returns true if anything changed.
 bool tabsRefresh(Browser& b);

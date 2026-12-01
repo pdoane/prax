@@ -204,24 +204,36 @@ void openChrome(Browser& b) {
     b.chromeShaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc tree{.shaper = b.chromeShaper};
     b.tree = prLayoutTreeCreate(&tree);
-    b.ui = prUiCreate(b.tree);
+    // The window's frames make the compositor's frames, on the pages' clock: the system's monotonic clock. A commit
+    // from any thread asks the window for a frame.
+    PrLayoutCompositorDesc compositor{
+        .context = &b,
+        .now = [](void* PR_NULLABLE) { return prTimeMonotonicMilliseconds(); },
+        .present = [](void* PR_NULLABLE context, PrDrawList* list, PrColor16 canvas) {
+            browserPresent(*static_cast<Browser*>(context), list, canvas);
+        },
+        .wantFrame =
+            [](void* PR_NULLABLE context) { browserWantFrame(*static_cast<Browser*>(context), kFrameCompositorAsked); },
+        .canvasFilled = true,
+    };
+    b.compositor = prLayoutCompositorCreate(&compositor);
+    PrUiDesc ui{.tree = b.tree, .compositor = b.compositor};
+    b.ui = prUiCreate(&ui);
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Light, b.fonts);
     b.kit = prKitCreate(b.ui, &theme);
     b.tabStrip = prKitTabsCreate();
     b.icons = iconsCreate(b);
     commandsCreate(b);
-    b.chromeList = prDrawListCreate();
 }
 
 void closeChrome(Browser& b) {
     commandsDestroy(b);
     prCacheDestroy(b.icons);
-    prDrawListRelease(b.chromeList);
-    prLayoutSceneRelease(b.scene);
     prKitDestroy(b.kit);
     prKitTabsDestroy(b.tabStrip);
     b.tabStrip = nullptr;
     prUiDestroy(b.ui);
+    prLayoutCompositorDestroy(b.compositor);
     prLayoutTreeDestroy(b.tree);
     prTextShaperDestroy(b.chromeShaper);
 }

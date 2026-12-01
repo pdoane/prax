@@ -61,6 +61,34 @@ bool showsWebPage(const Tab* PR_NULLABLE tab) {
     return tab != nullptr && !addressIsBlank(tab->info.url) && !addressIsBrowserPage(tab->info.url);
 }
 
+// Asks where to save the active tab's document as a PDF, and prints it there. The tab may close while the dialog is
+// open.
+void printActive(Browser& b) {
+    Tab* tab = browserActiveTab(b);
+    String name = tab->info.title.isEmpty() ? String("page") : tab->info.title;
+    name.append(".pdf");
+    PrAppFileType pdf{.name = "PDF", .extensions = "pdf"};
+    PrAppFileDialogDesc dialog{
+        .kind = PrAppFileDialogKind_Save,
+        .parent = b.window,
+        .title = "Print",
+        .name = name,
+        .types = &pdf,
+        .typeCount = 1,
+    };
+    struct Asked {
+        Browser* browser;
+        uint64_t tab;
+    };
+    prAppFileDialog(b.app, &dialog, [](void* PR_NULLABLE context, PrStatus status, PrAppDataSource file) {
+        Asked* asked = static_cast<Asked*>(context);
+        Tab* printed = tabFromId(asked->tab);
+        if (status == PrStatus_Ok && file != kPrAppDataSourceNone && printed != nullptr)
+            tabPrint(*asked->browser, *printed, file);
+        delete asked;
+    }, new Asked{&b, tabId(*tab)});
+}
+
 // Adds the active tab's page to the favorites, or removes it if it is one, and saves the favorites.
 void toggleFavorite(Browser& b) {
     Tab* tab = browserActiveTab(b);
@@ -275,6 +303,14 @@ constexpr CommandSpec kSpecs[] = {
             return disabledUnless(tab != nullptr && !addressIsBlank(tab->info.url));
         },
         .chords = {"Cmd R", "F5"},
+    },
+    {
+        .id = kCommandPrint,
+        .title = "Print\xe2\x80\xa6",
+        .category = "Page",
+        .run = printActive,
+        .state = [](const Browser& b) { return disabledUnless(showsWebPage(browserActiveTab(b))); },
+        .chords = {"Cmd P"},
     },
 
     // Favorites.

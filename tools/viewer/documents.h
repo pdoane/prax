@@ -21,7 +21,7 @@
 #include "pr/text.h"
 #include "pr/vec.h"
 
-#include "tools/shell/page_host.h"
+#include "tools/viewer/source_html.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -63,8 +63,8 @@ struct Source {
     // the defaults.
     std::filesystem::path settings{};
 
-    // Page: the capture that answers what the page loads from other origins (PageHost::addCapture), or empty for none.
-    // A fetch that leaves the machine fails, and only the page's files, its capture and WPT's server answer.
+    // Page: the capture that answers what the page loads from other origins (tools/shell/capture_fetcher.h), or empty
+    // for none, so that the page loads its fonts, sheets and images from the local copy that the capture holds.
     std::filesystem::path capture{};
 
     bool scripts = true;                        // Page: false loads the page without running its scripts
@@ -109,9 +109,9 @@ std::filesystem::path snapshotPage(const std::vector<std::pair<double, std::file
 // an animation. Both extents are in CSS pixels.
 PrRect fittedIn(PrVec2 extent, PrVec2 viewport);
 
-// A document that the engine prints of a page, as `./dev.sh document` prints one (PageHost::writeDocument): paginated
-// by its @page rules, its content marked, and written by the writer `format`, as a PDF tagged with its document's
-// structure or as an SVG.
+// A document that the engine prints of a page, as a user prints the page that they see (printHtml): paginated by its
+// @page rules, its content marked, and written by the writer `format`, as a PDF tagged with its document's structure or
+// as an SVG.
 struct Printed {
     std::filesystem::path path;         // where the document is written; empty for none
     PrDrawWriterBackend format = PrDrawWriterBackend_Pdf;
@@ -159,33 +159,35 @@ bool pdfDrawn();
 Reference pdfReference(const std::string& name, const std::filesystem::path& path);
 
 // Loads the source that shows the printed document at `path` in `format`: a PDF source where the platform rasterizes
-// PDFs, and for SVG, a page of the document's files (PageHost::documentFiles) printed as pages (pagesPage). Returns
-// null for a PDF that the system's browser shows instead. The source's images realize in `textures`, a cache on the
-// device of the renderer that draws the source. The cache must outlive the source.
+// PDFs, and for SVG, a page of the document's files (tools/shell/document_files.h) printed as pages (pagesPage).
+// Returns null for a PDF that the system's browser shows instead. The source's images realize in `textures`, a cache on
+// the device of the renderer that draws the source. The cache must outlive the source.
 std::shared_ptr<Loaded> loadPrinted(const std::filesystem::path& path, PrDrawWriterBackend format,
     PrTextureCache* PR_NULLABLE textures);
 
 // Returns the document's references: the browser's, then its own.
 std::vector<Reference> referencesOf(const Document& document);
 
-// Prints the reference's source to its document (Printed), unless this process printed it after the last change to the
-// files of the source's directory, which are what a page loads. A change to the engine therefore shows in the document
-// once the viewer runs again, and a change to the page shows once the document opens again. Returns true if the
-// document is up to date. Returns false, saying why on stderr, if the source is not a page or the page does not print.
-// A print may take seconds. One print runs at a time, and a call from another thread waits for it.
-bool print(const Reference& reference);
+// Prints `loaded`, a page that shows the reference's source, to the reference's document (Printed), as a user prints
+// the page that they see. Returns false, saying why on stderr, if the source is not a page or the page does not print.
+// A print may take seconds.
+bool print(Loaded& loaded, const Reference& reference);
+
+// Returns true once `loaded` has loaded what it shows and its last draw showed it, as a page's document has once its
+// load ends. A source other than a page has loaded once it is loaded.
+bool loaded(Loaded& loaded);
 
 // Loads the source with its own shaper, of the kind that `text` names, which sets its text, and with its fonts hinted
-// as `text` says. A source that the engine prints (prints) renders for `media`, and any other ignores it. A page's time
-// zero is the start of its load, as the window shows it, or with `ready`, the time at which it is ready to be captured,
-// as a render takes it (loadHtml). The source is presented by `renderer`, or by a renderer in memory if `renderer` is
-// null. Its images realize in `textures`, a cache on that renderer's device. Both must outlive the source. A source
-// that does not load draws nothing.
-std::shared_ptr<Loaded> load(const Source& source, TextBackends text, page_host::Media media, bool ready,
-    PrDrawRenderer* PR_NULLABLE renderer, PrTextureCache* PR_NULLABLE textures);
+// as `text` says. A source that the engine prints (prints) renders for `media`, and any other ignores it. A page runs
+// on the system's clock from the start of its load, as a browser shows it (loadHtml). The source is presented by
+// `renderer`, or by a renderer in memory if `renderer` is null. Its images realize in `textures`, a cache on that
+// renderer's device. Both must outlive the source. A source that does not load draws nothing.
+std::shared_ptr<Loaded> load(const Source& source, TextBackends text, Media media, PrDrawRenderer* PR_NULLABLE renderer,
+    PrTextureCache* PR_NULLABLE textures);
 
 // Brings the source to `time` in seconds, and returns its frame at that time, as its format numbers frames. Returns a
-// negative value for a source whose format has no frames. A still source ignores the time.
+// negative value for a source whose format has no frames. A still source ignores the time, and a page runs its event
+// loop on the system's clock.
 double update(Loaded& loaded, double time);
 
 // For a source that renders its own pixels rather than drawing through a draw list, writes those pixels as its viewport
@@ -232,7 +234,7 @@ struct Collection {
     std::function<std::vector<Document>()> list;    // lists the documents
 
     // The media that the engine renders the documents' pages for, until a pane chooses another.
-    page_host::Media media = page_host::Media_Screen;
+    Media media = Media_Screen;
 
     // Returns the documents, which `list` lists on first access.
     const std::vector<Document>& documents() const;

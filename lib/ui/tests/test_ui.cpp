@@ -1,3 +1,5 @@
+#include "pr/draw_commands.h"
+#include "pr/draw_list.h"
 #include "pr/hash.h"
 #include "pr/layout_query.h"
 #include "pr/layout_smooth_scroll.h"
@@ -2038,6 +2040,11 @@ TEST_CASE("a host shows each portal in a viewport of its own, which the pointer 
     CHECK(prLayoutNodeIsValid(f.tree, info.root));
     CHECK(prUiNodeViewport(f.ui, item) == info.viewport);
     CHECK(prUiNodeViewport(f.ui, handle) == kPrUiViewportMain);
+    // The compositor holds the portal's root as a content of its own, which the portal's window plays.
+    PrDrawList* played = prDrawListCreate();
+    prLayoutCompositorPlay(f.compositor, info.viewport, played);
+    CHECK_FALSE(String::adopt(prDrawListDump(played)).isEmpty());
+    prDrawListRelease(played);
 
     // A move that the main viewport reports over the portal's viewport hovers the item, in the portal's px.
     f.move(320, 210);

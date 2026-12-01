@@ -397,6 +397,10 @@ void Conversation::setWindow(PrAppWindow* PR_NULLABLE to) {
         prHtmlViewSetWindow(view, window);
 }
 
+void Conversation::setCompositor(PrLayoutCompositor* to) {
+    compositor = to;
+}
+
 void Conversation::setHost(ConversationWakeFn wakeFn, ConversationReplyFn replyFn, void* PR_NULLABLE context) {
     wake = wakeFn;
     reply = replyFn;
@@ -458,8 +462,18 @@ void Conversation::makePage() {
         .identity = 3,
     };
     prDomEventTargetAddEventListener(target, "message", &messagedListener, nullptr);
-    // The window's tree draws the canvas beneath the page, so the page draws none.
-    PrHtmlViewDesc desc{.page = page, .canvasFilled = true};
+    // The window's tree draws the canvas beneath the page, so the page draws none. In a window, the page fills the slot
+    // that place makes, for the conversation's embed.
+    if (compositor == nullptr) {
+        PrLayoutCompositorDesc compositorDesc{
+            .now = [](void* PR_NULLABLE) { return prTimeMonotonicMilliseconds(); },
+            .canvasFilled = true,
+        };
+        own = prLayoutCompositorCreate(&compositorDesc);
+        compositor = own;
+    }
+    uint64_t embed = compositor != own ? uint64_t(uintptr_t(this)) : 0;
+    PrHtmlViewDesc desc{.page = page, .compositor = compositor, .embed = embed};
     view = prHtmlViewCreate(&desc);
     prHtmlViewSetDisplay(view, &display);
     prHtmlViewSetUserPreferences(view, &preferences);
@@ -489,8 +503,12 @@ void Conversation::destroyPage() {
     prCssStyleSheetRelease(markdownSheet);
     markdownSheet = nullptr;
     prHtmlViewDestroy(view);
+    prLayoutCompositorDestroy(own);
     prHtmlPageDestroy(page);
     view = nullptr;
+    if (compositor == own)
+        compositor = nullptr;
+    own = nullptr;
     page = nullptr;
     column = nullptr;
     themeStyle = nullptr;
@@ -538,10 +556,16 @@ PrLayoutNode Conversation::place(PrKit* kit, PrLayoutNode parent, PrUiKey key) {
     node = prLayoutTreeFrameReplaced(kit->tree, parent, prUiLayoutKey(kit->ui, parent, key), 0);
     PrKitPlace fill{.flex = PrKitFlex_Fill};
     prKitPlace(kit, node, fill);
-    PrLayoutContent content{.kind = PrLayoutContentKind_Painter, .revision = revision};
-    if (view != nullptr)
-        content.painter = prHtmlViewViewportPainter(view);
+    // The slot shows what the view commits for the conversation's embed. The page's viewport is the slot's box as the
+    // last layout placed it, and the page commits what it shows now.
+    PrLayoutContent content{.kind = PrLayoutContentKind_Embed, .embed = uint64_t(uintptr_t(this))};
     prLayoutTreeFrameSetContent(kit->tree, node, &content);
+    if (view != nullptr) {
+        PrRect box = prLayoutRectToPx(prLayoutNodeBounds(kit->tree, node, PrLayoutCoordinates_Viewport));
+        if (box.right > box.left && box.bottom > box.top)
+            prHtmlViewSetViewport(view, PrVec2{box.right - box.left, box.bottom - box.top});
+        prHtmlViewFlush(view);
+    }
     // The page takes the pointer over it, the wheel, and the keys once a press focuses it, Tab among them for its own
     // focus.
     prUiSetFlags(kit->ui, node, PrUiFlag_Pressable | PrUiFlag_Focusable | PrUiFlag_Wheel);
@@ -584,7 +608,8 @@ float Conversation::measure(float width) {
 
 void Conversation::paint(PrVec2 extent, PrDrawList* list) {
     prHtmlViewSetViewport(view, extent);
-    prHtmlViewPaint(view, list);
+    prHtmlViewFlush(view);
+    prLayoutCompositorPlay(compositor, 0, list);
 }
 
 void Conversation::scrollTo(double top) {
@@ -611,7 +636,7 @@ void Conversation::route(PrUi* ui) {
                 continue;
             prAppEventSetPosition(&event, local);
         }
-        prHtmlViewEvent(view, &event, 0);
+        prHtmlViewEvent(view, &event);
         ++revision;
     }
 }

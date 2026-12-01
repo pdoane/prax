@@ -21,6 +21,7 @@
 #include "pr/layout_scene.h"
 #include "pr/layout_tree.h"
 #include "pr/text.h"
+#include "pr/time.h"
 #include "pr/ui.h"
 
 #include "tools/viewer/document_tree.h"
@@ -58,13 +59,12 @@ struct Ui {
     PrFontSet* fonts = nullptr;
     PrTextShaper* shaper = nullptr;
     PrLayoutTree* layout = nullptr;
+    PrLayoutCompositor* compositor = nullptr;   // presents the controls' tree
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
     PrDrawRenderer* renderer = nullptr;
     PrDrawFrame* frame = nullptr;
     PrDrawList* list = nullptr;
-    const PrLayoutScene* scene = nullptr;
-    std::vector<PrLayoutSceneScroll> scrolls;
     std::vector<ShownImage> images;
     float pixelRatio = 1;
     PrAppColorScheme scheme = PrAppColorScheme_Light;
@@ -254,10 +254,10 @@ bool segment(PrKit* kit, PrLayoutNode control, PrStringView name, bool selected)
 void mediaControl(const Round& r, PrLayoutNode parent, PaneChoice& pane) {
     PrKit* kit = r.ui->kit;
     PrLayoutNode media = prKitSegmented(kit, row(kit, parent, "Media"), {}, {.size = PrKitControlSize_Sm});
-    if (segment(kit, media, "Screen", pane.media == page_host::Media_Screen))
-        pane.media = page_host::Media_Screen;
-    if (segment(kit, media, "Print", pane.media == page_host::Media_Print))
-        pane.media = page_host::Media_Print;
+    if (segment(kit, media, "Screen", pane.media == Media_Screen))
+        pane.media = Media_Screen;
+    if (segment(kit, media, "Print", pane.media == Media_Print))
+        pane.media = Media_Print;
 }
 
 // Creates the controls of Prax's renderers in a pane: the family of renderers, its variants if it has several, the
@@ -493,8 +493,8 @@ void chooseFamily(PaneChoice& pane, const std::vector<RendererConfig>& configs, 
 }
 
 std::string paneName(const PaneChoice& pane, const std::vector<RendererConfig>& configs,
-        const std::vector<Reference>& references, page_host::Media media) {
-    bool print = media == page_host::Media_Print;
+        const std::vector<Reference>& references, Media media) {
+    bool print = media == Media_Print;
     if (pane.renderer == Renderer_Reference && pane.reference < references.size()) {
         const Reference& reference = references[pane.reference];
         return reference.browsed && print ? reference.name + " (print)" : reference.name;
@@ -504,8 +504,8 @@ std::string paneName(const PaneChoice& pane, const std::vector<RendererConfig>& 
         prFontHintingName(pane.text.hinting).data;
 }
 
-page_host::Media paneMedia(const PaneChoice& pane, const Source& source) {
-    return prints(source) ? pane.media : page_host::Media_Screen;
+Media paneMedia(const PaneChoice& pane, const Source& source) {
+    return prints(source) ? pane.media : Media_Screen;
 }
 
 Ui* uiCreate(PrGpuDevice* device, PrAppWindow* window) {
@@ -517,7 +517,14 @@ Ui* uiCreate(PrGpuDevice* device, PrAppWindow* window) {
     ui->shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc tree{.shaper = ui->shaper};
     ui->layout = prLayoutTreeCreate(&tree);
-    ui->ui = prUiCreate(ui->layout);
+    // The controls' frames record the compositor's frames, on the system's clock, which the frames' times count.
+    PrLayoutCompositorDesc compositor{
+        .now = [](void* PR_NULLABLE) { return prTimeMonotonicMilliseconds(); },
+        .canvasFilled = true,
+    };
+    ui->compositor = prLayoutCompositorCreate(&compositor);
+    PrUiDesc uiDesc{.tree = ui->layout, .compositor = ui->compositor};
+    ui->ui = prUiCreate(&uiDesc);
     prUiSetWindow(ui->ui, window);
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Light, ui->fonts);
     ui->kit = prKitCreate(ui->ui, &theme);
@@ -530,12 +537,12 @@ Ui* uiCreate(PrGpuDevice* device, PrAppWindow* window) {
 void uiDestroy(Ui* ui) {
     if (ui == nullptr)
         return;
-    prLayoutSceneRelease(ui->scene);
     prDrawListRelease(ui->list);
     prDrawFrameDestroy(ui->frame);
     prDrawRendererDestroy(ui->renderer);
     prKitDestroy(ui->kit);
     prUiDestroy(ui->ui);
+    prLayoutCompositorDestroy(ui->compositor);
     prLayoutTreeDestroy(ui->layout);
     prTextShaperDestroy(ui->shaper);
     prFontSetDestroy(ui->fonts);
@@ -628,17 +635,6 @@ void uiImage(Ui* ui, PrGpuTexture texture, PrRect clip, PrRect destination, bool
 }
 
 void uiPrepare(Ui* ui, PrGpuCommands* commands, PrUVec2 extent, PrPixelFormat format) {
-    const PrLayoutScene* scene = prLayoutTreeScene(ui->layout);
-    prLayoutSceneRelease(ui->scene);
-    ui->scene = scene;
-    ui->scrolls.resize(prLayoutSceneScrolls(ui->layout, scene, nullptr, 0));
-    prLayoutSceneScrolls(ui->layout, scene, ui->scrolls.data(), uint32_t(ui->scrolls.size()));
-    PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
-    options.scrolls = ui->scrolls.data();
-    options.scrollCount = uint32_t(ui->scrolls.size());
-    prUiSetScrollbarStates(ui->ui, &options);
-    options.canvasFilled = true;
-
     PrDrawList* list = ui->list;
     prDrawListClear(list);
     prDrawListPushTransformAffine2(list, prAffine2Scale(PrVec2{ui->pixelRatio, ui->pixelRatio}));
@@ -656,8 +652,9 @@ void uiPrepare(Ui* ui, PrGpuCommands* commands, PrUVec2 extent, PrPixelFormat fo
         prDrawListRect(list, image.destination, paint);
         prDrawListPopClip(list);
     }
-    prLayoutScenePlay(scene, list, &options);
     prDrawListPopTransform(list);
+    // The controls' tree, which the frame committed, in target pixels over the renders.
+    prLayoutCompositorPlay(ui->compositor, 0, list);
     PrDrawTarget target{.extent = extent, .format = format, .commands = commands};
     prDrawFramePrepare(ui->frame, list, &target);
 }

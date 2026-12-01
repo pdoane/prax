@@ -121,6 +121,12 @@ PR_CONSTANT float kPrLayoutScrollbarThinWidth = 11.0f;
 void prLayoutTreeSetScrollbarKind(PrLayoutTree* tree, PrLayoutScrollbarKind kind);
 PrLayoutScrollbarKind prLayoutTreeScrollbarKind(const PrLayoutTree* tree);
 
+// Sets or returns whether the tree's scrollbars show only while their container is active, and otherwise always
+// (PrLayoutScrollbarActivity), as the user prefers. They show always until this is set. A scene holds the value, which
+// the compositor that presents it follows.
+void prLayoutTreeSetScrollbarsWhileActive(PrLayoutTree* tree, bool whileActive);
+bool prLayoutTreeScrollbarsWhileActive(const PrLayoutTree* tree);
+
 // Sets or returns whether the viewport shows scrollbars, as the root's overflow asks. It does until this is set. A
 // viewport whose extent follows its content, as that of a document painted in a box of its size does, shows none.
 // Setting another value lays the tree out again at its next layout.

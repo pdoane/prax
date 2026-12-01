@@ -1,5 +1,8 @@
 // Pages as sources (documents.h): how they load and draw, for the switches in documents.cpp. Nothing outside those
 // switches calls them. A loader returns null for a file it cannot read.
+//
+// The viewer shows a page as a browser does (apps/browser): the page, its view and the view's compositor, on the
+// system's clock, with the page's event loop run on the viewer's thread between frames.
 
 #pragma once
 
@@ -13,21 +16,28 @@
 #include "pr/text.h"
 #include "pr/vec.h"
 
-#include "tools/shell/page_host.h"
-
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
-
-struct PrGpuDevice;
 
 PR_ASSUME_NONNULL_BEGIN
 
 namespace viewer {
 
-// Loads the WPT checkout's pages afterward from WPT's server on the loopback, at the HTTP port `http` and the HTTPS
-// port `https`.
-void serveWptFrom(uint16_t http, uint16_t https);
+// The media that a page renders for: the screen, or print, as the pages that a printed document holds.
+enum {
+    Media_Screen,
+    Media_Print,
+};
+typedef uint8_t Media;
+
+// Has the event loop of each page loaded afterward wake `app` when a task arrives from another thread, as the network's
+// responses do, so that the app's next frame runs it (htmlRun).
+void htmlWake(PrApp* app);
+
+// Loads the WPT checkout's pages afterward from WPT's server on the loopback, at the HTTP port `http`.
+void serveWptFrom(uint16_t http);
 
 // Returns true if WPT's server serves the WPT checkout's pages (serveWptFrom).
 bool wptServed();
@@ -44,36 +54,35 @@ bool thirdPartyServed();
 // where one serves the page, and otherwise its file: URL.
 std::string htmlBrowserUrl(const std::filesystem::path& path, const std::string& query);
 
-// A page, loaded with `query` in its own page host, with its text shaped by `shaper`, which outlives it, in the host's
-// fonts and those of the suite's render settings `settings` if it names a file, hinted as `hinting` says. A `capture`
-// that is not empty answers what the page loads from other origins (PageHost::addCapture), and without `scripts`, the
-// page loads without running its scripts. A page of the WPT checkout loads from WPT's server where one serves it
-// (serveWptFrom), another page of third_party from the third-party server where one serves it (serveThirdPartyFrom),
-// and any other page at its file: URL. The page runs on a virtual clock, so that its frame at a time is the same on
-// every run. Its time zero is the start of its load, as a browser shows a page while it loads and plays it from then,
-// or with `ready`, the time at which it is ready to be captured, as WPT's reftest protocol decides
-// (PageHost::setCaptureWait). Either way the page runs the protocol, so that a reftest goes on to its final state.
-// Bringing it to a time runs its event loop and animations to that time, and an earlier time runs the page again from
-// its start. The page is presented by `renderer`, or by a renderer in memory if `renderer` is null.
+// A page, loaded with `query`, with its text shaped by `shaper`, which outlives it, in the PDF standard fonts, the
+// Complete bundle and those of the suite's render settings `settings` if it names a file, hinted as `hinting` says. A
+// `capture` that is not empty answers what the page loads from other origins (tools/shell/capture_fetcher.h), and
+// without `scripts`, the page loads without running its scripts. A page of the WPT checkout loads from WPT's server
+// where one serves it (serveWptFrom), another page of third_party from the third-party server where one serves it
+// (serveThirdPartyFrom), and any other page at its file: URL. What the page loads from the web, it loads from the
+// network. The page is presented by `renderer`, or by a renderer in memory if `renderer` is null.
 //
 // The page renders for `media` in a `width` by `height` viewport, painted for the display and the user's preferences,
-// at the display's pixel ratio: on the screen, or printed in the pages that printHtml prints, stacked down the viewport
-// (PageHost::paint). Either scrolls through its viewport's overflow.
+// at the display's pixel ratio: on the screen, or printed, as its pages stacked down the viewport. Either scrolls
+// through its viewport's overflow.
 struct HtmlSource;
 std::shared_ptr<HtmlSource> loadHtml(const std::filesystem::path& path, const std::string& query,
-    const std::filesystem::path& settings, const std::filesystem::path& capture, bool scripts, page_host::Media media,
-    bool ready, PrTextShaper* shaper, PrFontHinting hinting, PrFontHinter* PR_NULLABLE hinter,
-    PrDrawRenderer* PR_NULLABLE renderer, PrTextureCache* PR_NULLABLE textures);
-void htmlAt(HtmlSource& html, double time);
+    const std::filesystem::path& settings, const std::filesystem::path& capture, bool scripts, Media media,
+    PrTextShaper* shaper, PrFontHinting hinting,
+    PrFontHinter* PR_NULLABLE hinter, PrDrawRenderer* PR_NULLABLE renderer, PrTextureCache* PR_NULLABLE textures);
+
+// Runs the page's event loop for a frame: the tasks that are due, within a frame's budget.
+void htmlRun(HtmlSource& html);
+
+// Records the page into `list` as its compositor's frame shows it now.
 void drawHtml(HtmlSource& html, PrDrawList* list, float width, float height, const PrAppDisplay& display,
     const PrAppUserPreferences& preferences);
 
-// Sends the page a host's input through its view, as a user's input reaches a page (PageHost::input). A position is in
-// the page's viewport, in CSS pixels.
+// Sends the page a user's input through its view. A position is in the page's viewport, in CSS pixels.
 void htmlInput(HtmlSource& html, const PrAppEvent& event);
 
 // Returns what the page's view reports to the window, in CSS pixels of the page's viewport, at `time` of the window's
-// clock.
+// clock, with the frames that its event loop and its compositor want.
 PrAppOutput htmlOutput(HtmlSource& html, double time);
 
 // Returns how far the page's viewport is scrolled, in CSS pixels, or scrolls it there, clamped to its range
@@ -87,12 +96,15 @@ float htmlContentWidth(HtmlSource& html);
 // Gives the page the window whose clipboard its text controls use.
 void htmlSetWindow(HtmlSource& html, PrAppWindow* window);
 
-// Loads the page at `path` in a host of its own, with what it loads from other origins answered by `capture` if it is
-// not empty, and with or without its scripts. Runs it until it is ready to be captured, and writes it to `out` as
-// PageHost::writeDocument prints it, by the writer `format`. Returns false, saying why on stderr, if the page does not
-// load or the document cannot be written.
-bool printHtml(const std::filesystem::path& path, const std::filesystem::path& capture, bool scripts,
-    const std::filesystem::path& out, PrDrawWriterBackend format);
+// Returns true once the page's navigation has committed and its document has loaded, with what its load waited for, and
+// a draw that showed it as it now is has been taken: the draw after it showed it too.
+bool htmlLoaded(HtmlSource& html);
+
+// Prints the page's document to `out` by the writer `format`, as a user prints the page that they see: lays it out for
+// print media on US letter paper, writes its pages (prHtmlViewWriteDocument), and lays it out for its own media again.
+// A format without pages writes a file for each page (tools/shell/document_files.h). Returns false, saying why on
+// stderr, if the page has no rendering or the document cannot be written.
+bool printHtml(HtmlSource& html, const std::filesystem::path& out, PrDrawWriterBackend format);
 
 } // namespace viewer
 

@@ -25,6 +25,7 @@ struct Styled {
     PrTextShaper* shaper = prTextHarfBuzzCreate();
     PrTextFont* font = nullptr;
     PrLayoutTree* tree = nullptr;
+    PrLayoutCompositor* compositor = nullptr;
     PrUi* ui = nullptr;
     PrTextEditBuffer* buffer = nullptr;
     PrTextEditHistory* history = nullptr;
@@ -51,13 +52,17 @@ struct Styled {
         font = prTextFontCreate(&fontDesc);
         PrLayoutTreeDesc desc{.font = font, .shaper = shaper, .targetPixelRatio = 1};
         tree = prLayoutTreeCreate(&desc);
-        ui = prUiCreate(tree);
+        PrLayoutCompositorDesc compositorDesc{.now = [](void* PR_NULLABLE) { return 0.0; }};
+        compositor = prLayoutCompositorCreate(&compositorDesc);
+        PrUiDesc uiDesc{.tree = tree, .compositor = compositor};
+        ui = prUiCreate(&uiDesc);
         buffer = prTextEditBufferCreate(text);
         history = prTextEditHistoryCreate(buffer);
     }
 
     ~Styled() {
         prUiDestroy(ui);
+        prLayoutCompositorDestroy(compositor);
         prTextEditHistoryDestroy(history);
         prTextEditBufferDestroy(buffer);
         prLayoutTreeDestroy(tree);

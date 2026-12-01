@@ -77,6 +77,7 @@ struct KitFixture {
     PrFontSet* fonts;
     PrTextShaper* shaper;
     PrLayoutTree* tree;
+    PrLayoutCompositor* compositor;     // presents the tree, whose frames the fixture renders
     PrUi* ui;
     PrKit* kit;
 
@@ -114,7 +115,14 @@ struct KitFixture {
         shaper = prTextHarfBuzzCreate();
         PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 1};
         tree = prLayoutTreeCreate(&desc);
-        ui = prUiCreate(tree);
+        PrLayoutCompositorDesc compositorDesc{
+            .context = this,
+            .now = [](void* PR_NULLABLE context) { return static_cast<KitFixture*>(context)->time * 1000; },
+            .canvasFilled = true,
+        };
+        compositor = prLayoutCompositorCreate(&compositorDesc);
+        PrUiDesc uiDesc{.tree = tree, .compositor = compositor};
+        ui = prUiCreate(&uiDesc);
         PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, fonts);
         kit = prKitCreate(ui, &theme);
         prKitSetTextures(kit, textures);
@@ -123,6 +131,7 @@ struct KitFixture {
     ~KitFixture() {
         prKitDestroy(kit);
         prUiDestroy(ui);
+        prLayoutCompositorDestroy(compositor);
         prLayoutTreeDestroy(tree);
         prTextShaperDestroy(shaper);
         prFontSetDestroy(fonts);
@@ -160,6 +169,8 @@ struct KitFixture {
                 build(root);
         };
         uint32_t ran = prUiFrame(ui, &desc, PR_SCOPED_CALLBACK(round));
+        // The host makes the compositor's frame, which shows what the frame committed.
+        prLayoutCompositorFrame(compositor);
         PrLayoutDuplicateKey duplicates[4] = {};
         uint32_t count = prLayoutTreeDuplicateKeys(tree, duplicates, 4);
         for (uint32_t i = 0; i < count && i < 4; ++i) {
@@ -217,9 +228,9 @@ struct KitFixture {
         return color;
     }
 
-    // Paints the tree as the last frame laid it out and renders it on the CPU, at one target pixel per px. `*rgba`
-    // receives kRenderWidth by kRenderHeight pixels of Rgba8, row by row. `canvas` sets the pixels beneath the content.
-    // Returns false if rendering fails.
+    // Paints the tree as the last frame laid it out and committed it, as the compositor's frame shows it, and renders
+    // it on the CPU, at one target pixel per px. `*rgba` receives kRenderWidth by kRenderHeight pixels of Rgba8, row by
+    // row. `canvas` sets the pixels beneath the content. Returns false if rendering fails.
     bool render(Array<uint8_t>* rgba, KitCanvas canvas = KitCanvas_Cleared) {
         PrDrawRenderer* renderer = nullptr;
         PrDrawRendererOptions rendererOptions = prDrawRendererOptionsDefault();
@@ -227,16 +238,7 @@ struct KitFixture {
         if (prDrawRendererCreate(PrDrawRendererBackend_Cpu, memory, &rendererOptions, &renderer) != PrStatus_Ok)
             return false;
         PrDrawList* list = prDrawListCreate();
-        const PrLayoutScene* scene = prLayoutTreeScene(tree);
-        Array<PrLayoutSceneScroll> scrolls(prLayoutSceneScrolls(tree, scene, nullptr, 0));
-        prLayoutSceneScrolls(tree, scene, scrolls.data(), scrolls.count());
-        PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
-        options.scrolls = scrolls.data();
-        options.scrollCount = scrolls.count();
-        options.canvasFilled = true;
-        prUiSetScrollbarStates(ui, &options);
-        prLayoutScenePlay(scene, list, &options);
-        prLayoutSceneRelease(scene);
+        prLayoutCompositorPlay(compositor, 0, list);
         rgba->clear();
         rgba->resize(kRenderWidth * kRenderHeight * 4);
         if (canvas == KitCanvas_Cleared) {

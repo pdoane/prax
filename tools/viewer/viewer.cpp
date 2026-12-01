@@ -35,15 +35,8 @@
 // wheel over a document go to the document, and after a click on a page, so do keys other than Command chords, until a
 // click elsewhere. A wheel that a page cannot take at its scroll limit stays with the page.
 //
-// `viewer --render <directory>` opens no window. It renders every document of the collection with every renderer and
-// writes each render, in a viewport of the collection's size, as a PNG named for the document, its media if it is a
-// page, and the renderer, as in 5-flyer-print-cpu.png, creating the directory if needed, and prints each of a
-// document's printed references in its format, named for the document and the reference, as in 1-campaign-prax-pdf.pdf.
-// The collection is the first unless `--collection` names another. `--reference <renderer>` also compares every other
-// renderer's render with that renderer's render, as the SVG corpora are compared, and writes the difference beside it.
-// `--document <which>` narrows either mode to the documents that it names, by number or by a word of the name, and the
-// window opens at the first of them. `--pixel-ratio <pixels>` renders at that many target pixels per unit of the
-// document.
+// `--document <which>` opens the window at the first of the documents that it names, by number or by a word of the
+// name.
 //
 // The window opens on `--collection <word>`, the collection whose name contains the word, with the first pane on
 // `--renderer <name>`, or on fragment in its default configuration. The first pane, and the renders, shape text with
@@ -55,11 +48,11 @@
 // as a PNG, including the controls, and quits. `--tour <passes>` turns through every document that many times, one per
 // frame, and quits. `--rendering back-to-back` opens rendering back to back, as B does, and `--rendering paced` paced
 // by the display. `--present hdr` opens presenting in half floats, as H does, and `--present sdr` in 8 bits.
-// `--wpt-server <http port> <https port>` serves WPT's reftests from WPT's server (tools/suite/wpt/wpt_serve.py), which
-// `./dev.sh viewer` starts, and the WPT collection is listed only with it. `--third-party-server <http port>` loads the
-// other pages of third_party from an HTTP server that serves the directory at its root, which `./dev.sh viewer` starts
-// too. With PR_VIEWER_PROFILE set, which prints each frame's phases, the tour measures what moving between documents
-// costs.
+// `--wpt-server <http port> <https port>` loads WPT's reftests over HTTP from WPT's server
+// (tools/suite/wpt/wpt_serve.py), which `./dev.sh viewer` starts, and the WPT collection is listed only with it.
+// `--third-party-server <http port>` loads the other pages of third_party from an HTTP server that serves the directory
+// at its root, which `./dev.sh viewer` starts too. With PR_VIEWER_PROFILE set, which prints each frame's phases, the
+// tour measures what moving between documents costs.
 
 #include "pr/app.h"
 #include "pr/app_select.h"
@@ -72,6 +65,7 @@
 #include "pr/draw_select.h"
 #include "pr/gpu_select.h"
 #include "pr/image_select.h"
+#include "pr/layout_page.h"
 #include "pr/vec.h"
 #include "pr/webview.h"
 
@@ -127,42 +121,6 @@ PrGpuSwapChainDesc swapChainDesc(bool hdr) {
     };
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Rendering without a window
-
-// Renders the list into the slot and waits for the device, for rendering without a window.
-Rendered renderSlotWaiting(PrGpuDevice* device, Slot& slot, const std::vector<RendererConfig>& configs,
-        uint32_t config, const PrDrawList* list, PrColor background) {
-    PrGpuCommands* commands = nullptr;
-    if (!prGpuCommandsBegin(device, nullptr, &commands))
-        return Rendered{.status = PrStatus_Lost};
-    Rendered r = renderSlot(slot, configs, config, list, background, commands, PaneOutput{});
-    r.gpuMs = gpuSubmitAndWait(commands) * 1000;
-    return r;
-}
-
-// Records the source into the list at `width` by `height` logical pixels and at `time`, at `pixelRatio` target pixels
-// per logical pixel.
-void record(PrDrawList* list, Loaded& loaded, float width, float height, float pixelRatio, double time) {
-    prDrawListClear(list);
-    prDrawListPushTransformAffine2(list, prAffine2Scale(PrVec2{pixelRatio, pixelRatio}));
-    update(loaded, time);
-    PrAppDisplay display = prAppDisplayDefault();
-    display.pixelRatio = pixelRatio;
-    draw(loaded, list, width, height, display, prAppUserPreferencesDefault());
-    prDrawListPopTransform(list);
-}
-
-// Reads the slot's pixels, waiting for the device, for rendering without a window.
-std::vector<uint8_t> readSlot(const Slot& slot) {
-    uint32_t width = prGpuTextureExtent(slot.device, slot.texture).x;
-    uint32_t height = prGpuTextureExtent(slot.device, slot.texture).y;
-    std::vector<uint8_t> pixels(size_t(width) * height * 4);
-    PrPixels texels{pixels.data(), size_t(width) * 4, {width, height}};
-    gpuTextureRead(slot.device, slot.texture, PrGpuAccessFlag_ShaderRead, PrIVec2{0, 0}, texels);
-    return pixels;
-}
-
 // Writes straight RGBA pixels as a PNG.
 bool writeRgbaPng(const std::string& path, const std::vector<uint8_t>& rgba, uint32_t width, uint32_t height) {
     const PrPixelView pixels{rgba.data(), size_t(width) * 4, {width, height}};
@@ -193,109 +151,6 @@ int indexOf(const std::vector<RendererConfig>& configs, const char* name) {
         if (std::strcmp(configs[b].name, name) == 0)
             return int(b);
     return -1;
-}
-
-int renderAll(const char* directory, const Collection& documents, const char* which, const char* referenceName,
-        TextBackends text, page_host::Media media, double time, float pixelRatio) {
-    std::error_code error;
-    std::filesystem::create_directories(directory, error);
-    if (error) {
-        std::fprintf(stderr, "cannot create %s: %s\n", directory, error.message().c_str());
-        return 1;
-    }
-    PrGpuDevice* device = nullptr;
-    if (gpuDeviceCreate(PrGpuBackend_Default, nullptr, &device) != PrStatus_Ok) {
-        std::fprintf(stderr, "no GPU device\n");
-        return 1;
-    }
-    std::vector<RendererConfig> configs = createConfigs(device);
-    int reference = referenceName != nullptr ? indexOf(configs, referenceName) : -1;
-    if (referenceName != nullptr && reference < 0) {
-        std::fprintf(stderr, "no renderer named %s\n", referenceName);
-        destroyConfigs(configs);
-        prGpuDeviceDestroy(device);
-        return 2;
-    }
-    Slot slot;
-    Slot referenceSlot;
-    PrDrawList* list = prDrawListCreate();
-    int failures = 0;
-    for (uint32_t d = 0; d < uint32_t(documents.documents().size()); ++d) {
-        if (!documentNamed(documents, d, which))
-            continue;
-        const Document& document = documents.documents()[d];
-        // A document renders in a viewport of the collection's size.
-        PrVec2 size{documents.width, documents.height};
-        uint32_t width = uint32_t(std::lround(size.x * pixelRatio));
-        uint32_t height = uint32_t(std::lround(size.y * pixelRatio));
-        // Each renderer configuration renders a load of its own, presented where its renderer renders.
-        auto recordFor = [&](uint32_t config) {
-            std::shared_ptr<Loaded> loaded =
-                load(document.source, text, media, true, configs[config].renderer, configs[config].textures);
-            record(list, *loaded, size.x, size.y, pixelRatio, time);
-            return loaded;
-        };
-        std::string stem = std::string(directory) + "/" + std::to_string(d + 1) + "-" + fileNameOf(document.name) + "-";
-        // The renders of a document that the engine prints say which media they are for.
-        std::string renders = stem;
-        if (prints(document.source))
-            renders += media == page_host::Media_Print ? "print-" : "screen-";
-        std::vector<uint8_t> expected;
-        if (reference >= 0) {
-            std::shared_ptr<Loaded> loaded = recordFor(uint32_t(reference));
-            if (sizeSlot(device, referenceSlot, width, height) == PrStatus_Ok &&
-                    renderSlotWaiting(device, referenceSlot, configs, uint32_t(reference), list, kBackdrop)
-                    .status == PrStatus_Ok) {
-                expected = readSlot(referenceSlot);
-                straightenBgra(expected.data(), width, height, size_t(width) * 4);
-            }
-        }
-        for (uint32_t b = 0; b < uint32_t(configs.size()); ++b) {
-            std::shared_ptr<Loaded> loaded = recordFor(b);
-            Rendered r{};
-            r.status = sizeSlot(device, slot, width, height);
-            if (r.status == PrStatus_Ok)
-                r = renderSlotWaiting(device, slot, configs, b, list, kBackdrop);
-            std::vector<uint8_t> pixels;
-            if (r.status == PrStatus_Ok)
-                pixels = readSlot(slot);
-            std::string path = renders + configs[b].name + ".png";
-            bool ok = r.status == PrStatus_Ok && writePng(path, pixels, width, height);
-            std::printf("%s %s: %u commands, %.2f ms", ok ? "wrote" : "FAILED", path.c_str(), r.commands, r.ms);
-            if (ok && !expected.empty() && expected.size() == pixels.size() && int(b) != reference) {
-                std::vector<uint8_t> diff(pixels.size());
-                straightenBgra(pixels.data(), width, height, size_t(width) * 4);
-                ImageDifference c = compareImages(expected.data(), pixels.data(), width, height,
-                    size_t(width) * 4, ImageComparison{}, diff.data());
-                std::string diffPath = renders + configs[b].name + "-diff-" + referenceName + ".png";
-                ok = writeRgbaPng(diffPath, diff, width, height);
-                std::printf(", against %s changed %.3f%% (content %.3f%%), mean error %.3f",
-                    referenceName, c.changedRatio * 100, c.contentChangedRatio * 100, c.mae);
-            }
-            std::printf("\n");
-            failures += ok ? 0 : 1;
-        }
-        // Each printed reference is printed beside the renders, named for the document and the reference, with its
-        // format's extension.
-        for (const Reference& listed : document.references) {
-            if (listed.printed.path.empty())
-                continue;
-            Reference printed = listed;
-            PrStringView extension = prBackendName(prDrawWriterSelectInterface(), listed.printed.format);
-            printed.printed.path = stem + fileNameOf(listed.name) + "." + std::string(extension.data, extension.size);
-            bool ok = print(printed);
-            std::printf("%s %s\n", ok ? "wrote" : "FAILED", printed.printed.path.string().c_str());
-            failures += ok ? 0 : 1;
-        }
-        // The document's loads are gone, so the caches may evict its images.
-        trimConfigs();
-    }
-    prDrawListRelease(list);
-    releaseSlot(slot);
-    releaseSlot(referenceSlot);
-    destroyConfigs(configs);
-    prGpuDeviceDestroy(device);
-    return failures == 0 ? 0 : 1;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -437,65 +292,10 @@ enum {
 };
 typedef uint8_t PrintState;
 
-// A print of a printed reference, which the printer runs. Its state is written on the printer's thread.
+// A print of a printed reference, which waits until the document that the first pane loaded has loaded.
 struct PrintJob {
     Reference reference;
-    std::atomic<PrintState> state{PrintState_Pending};
-};
-
-// Prints the printed references on its own thread, in the order that they were asked for, so that no frame waits for a
-// print. A job that no one holds any more is skipped. Each print that ends wakes the app.
-class Printer {
-public:
-    explicit Printer(PrApp* app) : app_(app), thread_([this] { run(); }) {}
-
-    // Waits for the print that is running.
-    ~Printer() {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            stopping_ = true;
-        }
-        wake_.notify_one();
-        thread_.join();
-    }
-
-    // Returns a job that prints the reference, queued after the jobs asked for before it.
-    std::shared_ptr<PrintJob> ask(const Reference& reference) {
-        std::shared_ptr<PrintJob> job = std::make_shared<PrintJob>();
-        job->reference = reference;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            queue_.push_back(job);
-        }
-        wake_.notify_one();
-        return job;
-    }
-
-private:
-    void run() {
-        for (;;) {
-            std::shared_ptr<PrintJob> job;
-            {
-                std::unique_lock<std::mutex> lock(mutex_);
-                wake_.wait(lock, [this] { return !queue_.empty() || stopping_; });
-                if (stopping_)
-                    return;
-                job = queue_.front().lock();
-                queue_.erase(queue_.begin());
-            }
-            if (job == nullptr)
-                continue;
-            job->state = print(job->reference) ? PrintState_Printed : PrintState_Failed;
-            prAppWake(app_);
-        }
-    }
-
-    PrApp* app_;
-    std::mutex mutex_;
-    std::condition_variable wake_;
-    std::vector<std::weak_ptr<PrintJob>> queue_;
-    bool stopping_ = false;
-    std::thread thread_;
+    PrintState state = PrintState_Pending;
 };
 
 // A pane's own load of a document, and the text renderers, the renderer configuration and the media that it was loaded
@@ -503,7 +303,7 @@ private:
 struct PaneLoad {
     TextBackends text;
     uint32_t config = 0;
-    page_host::Media media = page_host::Media_Screen;
+    Media media = Media_Screen;
     std::shared_ptr<Loaded> loaded;
 };
 
@@ -593,7 +393,6 @@ struct Viewer {
     PrAppWindow* PR_NULLABLE window = nullptr;
     std::unique_ptr<Comparer> comparer;
     Comparer::Result result;
-    std::unique_ptr<Printer> printer;
     Choices choices;
     Figures figures;
     PrRect content{};           // where documents go, in logical pixels
@@ -926,17 +725,17 @@ Opened& shownDocument(Viewer& v) {
         v.open = std::make_shared<Opened>();
         v.open->references = referencesOf(listed);
         v.choices.scroll = PrVec2{0, 0};
-        // Each opening prints the printed references again, if their pages have changed or this process has not printed
-        // them, so that the PDF shows the engine and the page as they are.
+        // Each opening prints the printed references again, once the first pane's document has loaded, so that the
+        // document shows the engine and the page as they are.
         for (const Reference& reference : v.open->references) {
             bool printed = !reference.printed.path.empty();
             bool drawn = reference.url.empty() && !printed;
             std::shared_ptr<Loaded> loaded;
             if (drawn)
-                loaded = load(reference.source, TextBackends{}, page_host::Media_Screen, false, nullptr,
+                loaded = load(reference.source, TextBackends{}, Media_Screen, nullptr,
                     v.configs[kReferenceConfig].textures);
             v.open->loaded.push_back(std::move(loaded));
-            v.open->prints.push_back(printed ? v.printer->ask(reference) : nullptr);
+            v.open->prints.push_back(printed ? std::make_shared<PrintJob>(PrintJob{reference}) : nullptr);
         }
         // Finds a reference named on the command line that belongs to the document rather than to a renderer.
         for (uint32_t r = 0; v.referenceName != nullptr && r < v.open->references.size(); ++r) {
@@ -958,10 +757,10 @@ std::shared_ptr<Loaded> paneDocument(Viewer& v, Opened& document, uint32_t index
     const PaneChoice& choice = v.choices.panes[index];
     PaneLoad& pane = document.panes[index];
     const Document& listed = allCollections()[v.openCollection].documents()[v.openDocument];
-    page_host::Media media = paneMedia(choice, listed.source);
+    Media media = paneMedia(choice, listed.source);
     if (pane.loaded == nullptr || pane.text != choice.text || pane.config != choice.config || pane.media != media) {
         pane = PaneLoad{
-            choice.text, choice.config, media, load(listed.source, choice.text, media, false,
+            choice.text, choice.config, media, load(listed.source, choice.text, media,
                 v.configs[choice.config].renderer, v.configs[choice.config].textures),
         };
         // A load opens at the top of the document, and the other pane follows it there.
@@ -970,12 +769,27 @@ std::shared_ptr<Loaded> paneDocument(Viewer& v, Opened& document, uint32_t index
     return pane.loaded;
 }
 
+// Prints the printed references that wait, once the document that the first pane loaded has loaded, as a user prints
+// the page that they see.
+void runPrints(Viewer& v) {
+    if (v.open == nullptr)
+        return;
+    for (const std::shared_ptr<PrintJob>& job : v.open->prints) {
+        if (job == nullptr || job->state != PrintState_Pending)
+            continue;
+        std::shared_ptr<Loaded> page = v.open->panes[0].loaded;
+        if (page == nullptr || !loaded(*page))
+            return;
+        job->state = print(*page, job->reference) ? PrintState_Printed : PrintState_Failed;
+    }
+}
+
 // Returns true if the pane shows the browser's reference printed: its choice is the browser showing the document's
 // page, in print media.
 bool printsBrowser(const Viewer& v, const Opened& document, const PaneChoice& choice) {
     const Document& listed = allCollections()[v.openCollection].documents()[v.openDocument];
     return !showsPrax(choice, document) && document.references[choice.reference].browsed &&
-        paneMedia(choice, listed.source) == page_host::Media_Print;
+        paneMedia(choice, listed.source) == Media_Print;
 }
 
 void browserPrintDone(void* context, PrStatus status) {
@@ -1148,7 +962,6 @@ bool openViewer(Viewer& v) {
         pane.config = defaultConfig(v.configs);
     }
     v.comparer = std::make_unique<Comparer>(app);
-    v.printer = std::make_unique<Printer>(app);
     if (v.configName != nullptr && indexOf(v.configs, v.configName) >= 0)
         v.choices.panes[0].config = uint32_t(indexOf(v.configs, v.configName));
     // The second pane shows the document's first reference, unless the command line names a renderer for it. It sets
@@ -1238,8 +1051,23 @@ void applyZoom(Viewer& v) {
     }
 }
 
-// Returns the panel's output with that of the page that holds the keyboard, where its pane shows it.
-PrAppOutput pageOutput(Viewer& v, const PrAppOutput& panel, double time) {
+// Returns the controls' output with the frames that the shown pages want, and with the output of the page that holds
+// the keyboard, where its pane shows it.
+PrAppOutput pageOutput(Viewer& v, const PrAppOutput& controls, double time) {
+    // Each page that a pane shows runs on the system's clock, and wants frames as it loads and changes. Its pane
+    // renders it again then.
+    PrAppOutput panel = controls;
+    for (uint32_t i = 0; i < 2; ++i) {
+        const PaneSource& shown = v.panes[i]->source();
+        if (shown.loaded == nullptr || !paneShown(v, i))
+            continue;
+        PrAppOutput page = output(*shown.loaded, v.window, time);
+        if (page.wantsFrame || page.frameTime != 0)
+            v.panes[i]->touch();
+        panel.wantsFrame = panel.wantsFrame || page.wantsFrame;
+        if (page.frameTime != 0 && (panel.frameTime == 0 || page.frameTime < panel.frameTime))
+            panel.frameTime = page.frameTime;
+    }
     uint32_t index = v.pagePane;
     if (!v.pageKeys)
         return panel;
@@ -1263,6 +1091,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* frame) {
     // frame of the viewer. A document holds its images while it is open, so a trim takes only what closed documents
     // leave behind.
     trimConfigs();
+    runPrints(v);
     float pixelRatio = frame->display.pixelRatio;
     uint32_t width = uint32_t(std::lround(frame->extent.x * pixelRatio));
     uint32_t height = uint32_t(std::lround(frame->extent.y * pixelRatio));
@@ -1424,8 +1253,14 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* frame) {
         const std::shared_ptr<PrintJob>& job = v.open->prints[choice.reference];
         printing = printing || (job != nullptr && job->state == PrintState_Pending);
     }
-    bool settled = !running && !printing && v.panes[0]->settled() && (!compare || v.panes[1]->settled()) &&
-        !v.browsers[0].busy && !v.browsers[1].busy;
+    // A pane whose page is still loading shows the page as it loads, which is not its settled render either.
+    bool loading = false;
+    for (uint32_t i = 0; i < paneCount; ++i) {
+        const std::shared_ptr<Loaded>& page = v.open->panes[i].loaded;
+        loading = loading || (showsPrax(v.choices.panes[i], *v.open) && (page == nullptr || !loaded(*page)));
+    }
+    bool settled = !running && !printing && !loading && v.panes[0]->settled() &&
+        (!compare || v.panes[1]->settled()) && !v.browsers[0].busy && !v.browsers[1].busy;
     if (settled && !v.figures.comparing && v.snapshot != nullptr) {
         gpuSubmitAndWait(commands);
         std::vector<uint8_t> pixels(size_t(width) * height * prPixelFormatSize(format));
@@ -1460,9 +1295,12 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* frame) {
         uint32_t count = uint32_t(allCollections()[v.choices.collection].documents().size());
         v.choices.document = (v.choices.document + 1) % count;
     }
-    // Every refresh shows the panes' latest renders and takes them, which paces the panes' continuous rendering.
+    // Every refresh shows the panes' latest renders and takes them, which paces the panes' continuous rendering. A
+    // snapshot renders until it is written whether or not the display refreshes, as while it sleeps.
     PrAppOutput panel = uiOutput(v.ui);
     panel.wantsFrame = true;
+    if (v.snapshot != nullptr)
+        prAppWindowRequestUnpacedFrame(window);
     return pageOutput(v, panel, frame->time);
 }
 
@@ -1501,7 +1339,7 @@ void keyDown(Viewer& v, PrApp* app, PrAppKey key, PrAppModifierFlags modifiers) 
         while (!prTextShaperBackendIsBuilt(first.text.shaper));
     } else if (key == 'P') {
         first.renderer = Renderer_Prax;
-        first.media = first.media == page_host::Media_Print ? page_host::Media_Screen : page_host::Media_Print;
+        first.media = first.media == Media_Print ? Media_Screen : Media_Print;
     } else if (key == 'X') {
         std::swap(c.panes[0], c.panes[1]);
     } else if (key == 'C') {
@@ -1635,6 +1473,7 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* event) {
 
 // Opens the viewer's window and its device. The window's close stops the application.
 bool start(void* context, PrApp* app) {
+    htmlWake(app);
     Viewer& v = *static_cast<Viewer*>(context);
     v.app = app;
     PrAppWindowDesc desc{
@@ -1645,7 +1484,15 @@ bool start(void* context, PrApp* app) {
     return prAppWindowCreate(app, &desc, &v.window) == PrStatus_Ok && openViewer(v);
 }
 
-void appEvent(void*, PrApp*, const PrAppEvent*) {}
+// A wake asks for a frame, which takes what woke the app: a page's task that another thread posted, as the network's
+// responses are, or a comparison's result.
+void appEvent(void* context, PrApp*, const PrAppEvent* event) {
+    Viewer& v = *static_cast<Viewer*>(context);
+    if (event->kind == PrAppEventKind_Wake && v.window != nullptr && v.snapshot != nullptr)
+        prAppWindowRequestUnpacedFrame(v.window);
+    else if (event->kind == PrAppEventKind_Wake && v.window != nullptr)
+        prAppWindowRequestFrame(v.window);
+}
 
 void shutdown(void* context, PrApp*) {
     Viewer& v = *static_cast<Viewer*>(context);
@@ -1662,7 +1509,6 @@ void shutdown(void* context, PrApp*) {
         b.browser = nullptr;
     }
     v.comparer.reset();
-    v.printer.reset();
     prDrawDisplayDestroy(v.displayShader);
     prGpuTextureRelease(v.device, v.difference);
     prGpuTextureRelease(v.device, v.frame);
@@ -1678,13 +1524,11 @@ void shutdown(void* context, PrApp*) {
 
 int main(int argc, char** argv) {
     prCrashHandler();
-    const char* directory = nullptr;
     const char* which = nullptr;
-    float pixelRatio = 1;
     bool mediaChosen = false;
     Viewer viewer;
     auto usage = [](FILE* to) {
-        std::fprintf(to, "usage: viewer [--document <which>] [--render <directory>] [--pixel-ratio <pixels>]"
+        std::fprintf(to, "usage: viewer [--document <which>]"
             " [--renderer <name>] [--shaper <name>] [--hinting <name>] [--media screen|print] [--reference <name>]"
             " [--look side|flip|difference] [--snapshot <path>] [--tour <passes>] [--collection <word>] [--zoom <percent>]"
             " [--time <seconds>] [--rendering paced|back-to-back] [--present sdr|hdr] [--wpt-server <http port> <https port>]"
@@ -1696,7 +1540,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (std::strcmp(argv[i], "--wpt-server") == 0 && i + 2 < argc) {
-            serveWptFrom(uint16_t(std::atoi(argv[i + 1])), uint16_t(std::atoi(argv[i + 2])));
+            serveWptFrom(uint16_t(std::atoi(argv[i + 1])));
             ++i;
             continue;
         }
@@ -1710,11 +1554,7 @@ int main(int argc, char** argv) {
             return 2;
         }
         const char* value = argv[i + 1];
-        if (std::strcmp(argv[i], "--render") == 0) {
-            directory = value;
-        } else if (std::strcmp(argv[i], "--pixel-ratio") == 0) {
-            pixelRatio = std::strtof(value, nullptr);
-        } else if (std::strcmp(argv[i], "--document") == 0) {
+        if (std::strcmp(argv[i], "--document") == 0) {
             which = value;
         } else if (std::strcmp(argv[i], "--renderer") == 0) {
             viewer.configName = value;
@@ -1724,10 +1564,10 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--hinting") == 0 && prFontHintingFromName(value) != PrFontHinting_Count) {
             viewer.choices.panes[0].text.hinting = prFontHintingFromName(value);
         } else if (std::strcmp(argv[i], "--media") == 0 && std::strcmp(value, "screen") == 0) {
-            viewer.choices.panes[0].media = page_host::Media_Screen;
+            viewer.choices.panes[0].media = Media_Screen;
             mediaChosen = true;
         } else if (std::strcmp(argv[i], "--media") == 0 && std::strcmp(value, "print") == 0) {
-            viewer.choices.panes[0].media = page_host::Media_Print;
+            viewer.choices.panes[0].media = Media_Print;
             mediaChosen = true;
         } else if (std::strcmp(argv[i], "--reference") == 0) {
             viewer.referenceName = value;
@@ -1773,10 +1613,6 @@ int main(int argc, char** argv) {
     // The engine renders the collection's pages for its media, unless the command line chooses another.
     if (!mediaChosen)
         viewer.choices.panes[0].media = collections[viewer.choices.collection].media;
-    if (directory != nullptr)
-        return renderAll(directory, collections[viewer.choices.collection], which, viewer.referenceName,
-            viewer.choices.panes[0].text, viewer.choices.panes[0].media, viewer.choices.time,
-            pixelRatio > 0 ? pixelRatio : 1);
     // The list opens scrolled to the chosen document.
     viewer.choices.documentChanged = true;
     const Collection& opened = collections[viewer.choices.collection];

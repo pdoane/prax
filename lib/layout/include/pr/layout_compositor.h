@@ -18,6 +18,10 @@
 //
 // A user's wheel scrolls in the compositor without the client, except over a scene's wheel region, where the client may
 // cancel it. The compositor answers which wheels wait for the client, one gesture at a time.
+//
+// The compositor decides how each scene's scrollbars show (PrLayoutScrollbarActivity): their containers are active as
+// the offsets that its frames play change, whatever moved them, and as the client notes the pointer on them. The
+// activity of a content lasts across the scenes committed for it.
 
 #pragma once
 
@@ -26,6 +30,7 @@
 #include "pr/geom.h"
 #include "pr/layout_animation.h"
 #include "pr/layout_scene.h"
+#include "pr/layout_scrollbars.h"
 #include "pr/layout_wheel.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -53,7 +58,7 @@ typedef void (*PrLayoutWantFrameFn)(void* PR_NULLABLE context);
 typedef struct PrLayoutCompositorDesc {
     void* PR_NULLABLE context;
     PrLayoutClockFn now;
-    PrLayoutPresentFn present;
+    PrLayoutPresentFn PR_NULLABLE present;      // null for a host that records its frames (prLayoutCompositorPlay)
     PrLayoutWantFrameFn PR_NULLABLE wantFrame;  // null for a host that makes frames whether they are wanted or not
     double interval;                            // the milliseconds between frames its thread makes, or zero for none
 
@@ -107,21 +112,24 @@ void prLayoutCompositorRemove(PrLayoutCompositor* compositor, uint64_t embed);
 // show the offset.
 PrLayoutVec prLayoutCompositorScroll(PrLayoutCompositor* compositor, uint64_t embed, PrLayoutNode node, PrLayoutVec delta);
 
-// Scrolls in the same way as a user's scroll by `delta` at `point`, both in the presented scene's units. The innermost
-// scroll container at that point that the user may scroll along an axis takes what it can, and passes the rest on to
-// the containers around it (css-overscroll-1/#scroll-chaining), from an embedded scene's containers to those around its
-// slot. Scrolls form sequences as wheels do (kPrLayoutWheelSequenceGap), timed by the compositor's clock: the first
-// container that a sequence moves takes the rest of the sequence alone, and stops at its end, so that a gesture scrolls
-// one container. Returns true if any container moved. Callable from any thread.
-bool prLayoutCompositorScrollAt(PrLayoutCompositor* compositor, PrLayoutVec point, PrLayoutVec delta, PrLayoutWheelPhase phase);
+// Scrolls in the same way as a user's scroll by `delta` at `point`, both in the units of the scene committed for
+// `embed`, which is zero for the presented scene. The innermost scroll container at that point that the user may scroll
+// along an axis takes what it can, and passes the rest on to the containers around it
+// (css-overscroll-1/#scroll-chaining), from an embedded scene's containers to those around its slot. Scrolls form
+// sequences as wheels do (kPrLayoutWheelSequenceGap), timed by `time`, the scroll's time in milliseconds on the clock
+// of the user's input: the first container that a sequence moves takes the rest of the sequence alone, and stops at its
+// end, so that a gesture scrolls one container. Returns true if any container moved. Callable from any thread.
+bool prLayoutCompositorScrollAt(PrLayoutCompositor* compositor, uint64_t embed, PrLayoutVec point, PrLayoutVec delta,
+    PrLayoutWheelPhase phase, double time);
 
-// Returns true if a user's wheel at `point`, in the presented scene's units, waits for the client, which may cancel it,
-// before anything scrolls. The first wheel of a sequence waits if the point is in the wheel region of the presented
-// scene or of a scene embedded in a slot there (PrLayoutWheelEvents_Blocking). The rest of the sequence waits as the
-// first did, until the client releases it. The compositor times the sequence by its clock
-// (PrLayoutCompositorDesc::now). A wheel that does not wait is the host's to scroll (prLayoutCompositorScrollAt).
-// Callable from any thread.
-bool prLayoutCompositorWheelBlocks(PrLayoutCompositor* compositor, PrLayoutVec point, PrLayoutWheelPhase phase);
+// Returns true if a user's wheel at `point`, in the units of the scene committed for `embed` (zero for the presented
+// scene), waits for the client, which may cancel it, before anything scrolls. The first wheel of a sequence waits if
+// the point is in the wheel region of that scene or of a scene embedded in a slot there (PrLayoutWheelEvents_Blocking).
+// The rest of the sequence waits as the first did, until the client releases it. `time` is the wheel's time in
+// milliseconds on the clock of the user's input, which times the sequence. A wheel that does not wait is the host's to
+// scroll (prLayoutCompositorScrollAt). Callable from any thread.
+bool prLayoutCompositorWheelBlocks(PrLayoutCompositor* compositor, uint64_t embed, PrLayoutVec point,
+    PrLayoutWheelPhase phase, double time);
 
 // Lets the rest of the current wheel sequence scroll without waiting, as the client does once no listener canceled the
 // sequence's first wheel. Callable from any thread.
@@ -138,29 +146,57 @@ typedef struct PrLayoutScroll {
 // Called with each offset a compositor hands back.
 typedef void (*PrLayoutScrollFn)(void* PR_NULLABLE context, const PrLayoutScroll* scroll);
 
-// Calls `fn` with the offset of each scroll container that the compositor scrolled since the last call, for the client
-// to apply to its tree (prLayoutNodeSetScroll). Returns the value that the client commits as
+// Calls `fn` with the offset of each scroll container of the client's contents, the `count` embeds of `embeds`, that
+// the compositor scrolled since the client last took it, for the client to apply to its tree (prLayoutNodeSetScroll).
+// The offsets of other clients' contents wait for them. Returns the value that the client commits as
 // PrLayoutCommit::scrollsApplied with the first scenes it records after applying the offsets.
-uint32_t prLayoutCompositorTakeScrolls(PrLayoutCompositor* compositor, PrLayoutScrollFn fn, void* PR_NULLABLE context);
+uint32_t prLayoutCompositorTakeScrolls(PrLayoutCompositor* compositor, const uint64_t* embeds, uint32_t count,
+    PrLayoutScrollFn fn, void* PR_NULLABLE context);
 
 // Makes and presents a frame at the clock's time, on the caller's thread, for a compositor with no thread of its own.
 // Does nothing before the first commit.
 void prLayoutCompositorFrame(PrLayoutCompositor* compositor);
 
+// Makes a frame at the clock's time as prLayoutCompositorFrame does, but of the scene committed for `embed`, and
+// records it into `list`, after what the list holds, rather than presenting it: for a host that draws the frame among
+// content of its own, or keeps it, as a screenshot does, and for a window that shows a content of its own, such as a
+// popup's, with zero for the presented scene. Returns the frame's canvas color, which the list fills unless the host
+// does (PrLayoutCompositorDesc::canvasFilled), or transparent while nothing is committed for `embed`.
+PrColor16 prLayoutCompositorPlay(PrLayoutCompositor* compositor, uint64_t embed, PrDrawList* list);
+
 // Returns true if a frame would show what the last frame did not: a commit, a removal or a scroll since then, or a
-// composited animation that changes as the clock advances. A host that makes frames only as they are needed makes one
-// while this is true: as the compositor's wantFrame callback asks, and after each frame while an animation runs.
-// Returns false before the first commit.
+// composited animation that changes as the clock advances, of a content that a frame shows. A frame shows the scene
+// committed with no embed, the contents that its slots embed, in turn, and those that the host plays
+// (prLayoutCompositorPlay). The changes of other contents, as of a tab that no slot shows, want no frame until a slot
+// shows them. A host that makes frames only as they are needed makes one while this is true: as the compositor's
+// wantFrame callback asks, and after each frame while an animation runs. Returns false before the first commit.
 bool prLayoutCompositorWantsFrame(const PrLayoutCompositor* compositor);
+
+// Returns the time on the clock, in milliseconds, at which a frame next shows what the last frame did not with nothing
+// else changing, as a scrollbar's fade does, or zero for none. A host that makes frames only as they are needed makes
+// one then.
+double prLayoutCompositorFrameTime(const PrLayoutCompositor* compositor);
+
+// Notes where the pointer is on the scrollbars of the scene committed for `embed`, at the clock's time, as
+// prLayoutScrollbarActivityNotePointer describes. The frames after the call show it. Callable from any thread.
+void prLayoutCompositorNoteScrollbarPointer(PrLayoutCompositor* compositor, uint64_t embed, PrLayoutNode node,
+    PrLayoutScrollFlags hovered, PrLayoutScrollFlags thumbHovered, PrLayoutScrollFlags pressed);
+
+// Returns true if the scrollbars of `node`, of the scene committed for `embed`, show at the clock's time, so that the
+// pointer can reach them. Callable from any thread.
+bool prLayoutCompositorScrollbarShows(const PrLayoutCompositor* compositor, uint64_t embed, PrLayoutNode node);
 
 // What a compositor has done.
 typedef struct PrLayoutCompositorStats {
     uint32_t frames;                // number of frames presented
-    uint32_t commits;               // number of scenes committed
-    uint32_t removals;              // number of embedded contents removed
 
-    // The number of changes to scroll offsets: the client's offsets set without a commit, and the compositor's own
-    // scrolls that moved a container.
+    // The number of changes to what a frame shows (prLayoutCompositorWantsFrame): commits that changed a content that a
+    // frame shows, and removals of such contents.
+    uint32_t commits;
+    uint32_t removals;
+
+    // The number of changes to scroll offsets of contents that a frame shows: the client's offsets set without a commit
+    // that moved a container, and the compositor's own scrolls that moved one.
     uint32_t scrolls;
 
     uint32_t sampled;               // number of track values that the last frame sampled

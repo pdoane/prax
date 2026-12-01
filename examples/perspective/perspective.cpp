@@ -395,11 +395,10 @@ struct Window {
     PrFontSet* fonts = nullptr;
     PrTextShaper* shaper = nullptr;
     PrLayoutTree* tree = nullptr;
+    PrLayoutCompositor* compositor = nullptr;   // presents the tree, whose frames record into `list`
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
-    const PrLayoutScene* scene = nullptr;   // the scene of the last frame, which its list plays
     PrDrawList* list = nullptr;
-    Array<PrLayoutSceneScroll> scrolls;
 
     PrApp* app = nullptr;
     PrAppWindow* window = nullptr;
@@ -614,20 +613,10 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     };
     prUiFrame(w.ui, &desc, build, &w);
 
-    // The tree's scene plays into the list in target pixels, each scroll container at the tree's offset for it. The
-    // background lies beneath the list in its pass, so the list fills its own canvas.
-    const PrLayoutScene* scene = prLayoutTreeScene(w.tree);
-    prLayoutSceneRelease(w.scene);
-    w.scene = scene;
-    w.scrolls.resize(prLayoutSceneScrolls(w.tree, scene, nullptr, 0));
-    prLayoutSceneScrolls(w.tree, scene, w.scrolls.data(), w.scrolls.count());
-    PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
-    options.scrolls = w.scrolls.data();
-    options.scrollCount = w.scrolls.count();
+    // The frame committed the tree's scene to the compositor, whose frame records it into the list in target pixels.
+    // The background lies beneath the list in its pass, so the list fills its own canvas.
     prDrawListClear(w.list);
-    prDrawListPushTransformAffine2(w.list, prAffine2Scale(PrVec2{w.pixelRatio, w.pixelRatio}));
-    prLayoutScenePlay(scene, w.list, &options);
-    prDrawListPopTransform(w.list);
+    prLayoutCompositorPlay(w.compositor, 0, w.list);
 
     PrUVec2 extent{uint32_t(prF32Round(f->extent.x * w.pixelRatio)), uint32_t(prF32Round(f->extent.y * w.pixelRatio))};
     if (extent.x != 0 && extent.y != 0)
@@ -691,7 +680,10 @@ int main() {
     w.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = w.shaper};
     w.tree = prLayoutTreeCreate(&treeDesc);
-    w.ui = prUiCreate(w.tree);
+    PrLayoutCompositorDesc compositorDesc{.now = [](void* PR_NULLABLE) { return prTimeMonotonicMilliseconds(); }};
+    w.compositor = prLayoutCompositorCreate(&compositorDesc);
+    PrUiDesc uiDesc{.tree = w.tree, .compositor = w.compositor};
+    w.ui = prUiCreate(&uiDesc);
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, w.fonts);
     w.kit = prKitCreate(w.ui, &theme);
     w.list = prDrawListCreate();
@@ -702,9 +694,9 @@ int main() {
 
     prTaskPoolDestroy(w.pool);
     prDrawListRelease(w.list);
-    prLayoutSceneRelease(w.scene);
     prKitDestroy(w.kit);
     prUiDestroy(w.ui);
+    prLayoutCompositorDestroy(w.compositor);
     prLayoutTreeDestroy(w.tree);
     prTextShaperDestroy(w.shaper);
     prFontSetDestroy(w.fonts);

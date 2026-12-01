@@ -296,10 +296,9 @@ public:
     //
     // Either media scrolls by the window's scroll offset and the user's input. The caller renders the list at the
     // display's pixel ratio. A paint that starts fetches, as the first style that names an image does, waits for them
-    // and paints again. With a `structure`, the paint marks the page's content and appends the document's structure to
-    // `structure`, for a writer of documents to join (pr/html_structure.h).
+    // and paints again.
     bool paint(Page* page, Media media, PrVec2 viewport, const PrAppDisplay& display,
-        const PrAppUserPreferences& preferences, PrDrawList* list, PrDrawStructure* PR_NULLABLE structure = nullptr);
+        const PrAppUserPreferences& preferences, PrDrawList* list);
 
     // A page of a printed document: its paint, and its sheet as a writer takes it (PrDrawPage), in CSS pixels from the
     // sheet's top left. The caller releases the list.
@@ -310,30 +309,21 @@ public:
         PrRect trim;
     };
 
-    // How long each phase of a print took, in milliseconds.
-    struct PrintTimings {
-        double paginate;    // style and layout into pages, with the fetches that they start
-        double paint;       // the paint of every page
-        double structure;   // the document's structure
-    };
-
     // Prints the page's document for print media (css-page-3) on `display` for a user with `preferences`, and appends
     // its pages to `pages`. A page's box is `initial`, as a printer's paper and margins give it, until the document's
     // @page rules change it. The caller renders the pages at the display's pixel ratio. A print waits for the fetches
-    // that it starts, as a paint does. Returns false if the page has no rendering. With a `structure`, the pages mark
-    // their content and the document's structure is appended to `structure`, as for a paint. The view stays paged
-    // afterwards, so that the next print in the same page box lays out only what changed, until a paint for the screen.
-    // With `timings`, the print reports how long each of its phases took.
+    // that it starts, as a paint does. Returns false if the page has no rendering. The view stays paged afterwards, so
+    // that the next print in the same page box lays out only what changed, until a paint for the screen.
     bool print(Page* page, const PrLayoutPageBox& initial, const PrAppDisplay& display,
-        const PrAppUserPreferences& preferences, std::vector<PrintedPage>& pages,
-        PrDrawStructure* PR_NULLABLE structure = nullptr, PrintTimings* PR_NULLABLE timings = nullptr);
+        const PrAppUserPreferences& preferences, std::vector<PrintedPage>& pages);
 
     // What writing a document made, and how long each phase took, in milliseconds.
     struct DocumentTimings {
         uint32_t pages;
         size_t bytes;
-        PrintTimings print;     // zero for the screen
-        double other;           // the rest of the paint and the structure, with the writer's setup
+        double layout;          // style and layout, into pages for print, with the fetches that they start
+        double paint;           // the paint of every page
+        double structure;       // the document's structure
         double write;           // the writer
         double file;            // the file's write
     };
@@ -343,17 +333,11 @@ public:
     // screen is laid out in a viewport of `viewport` CSS pixels. Either renders on the default display for the host's
     // user preferences. The document is tagged with the document's structure (pr/html_structure.h) if its format tags
     // content, its streams are compressed, and the writer shares the host's workers. A format without pages writes a
-    // file for each page, named as documentFiles names them, and removes the files of an earlier write that this one
-    // does not replace. Returns false, saying why on stderr, if the page has no rendering or a file cannot be written.
-    // With `timings`, the call reports what it made and how long each phase took.
+    // file for each page, named as documentFiles names them (tools/shell/document_files.h), and removes the files of an
+    // earlier write that this one does not replace. Returns false, saying why on stderr, if the page has no rendering
+    // or a file cannot be written. With `timings`, the call reports what it made and how long each phase took.
     bool writeDocument(Page* page, Media media, const PrLayoutPageBox& pageBox, PrVec2 viewport,
         PrDrawWriterBackend backend, const std::filesystem::path& path, DocumentTimings* PR_NULLABLE timings = nullptr);
-
-    // Returns the files of the document written to `path` (writeDocument), in order: `path` itself for a document of
-    // one file, as a format with pages writes, and otherwise one file for each page, named for `path` with the page's
-    // number from 1 before the extension, as page-1.svg and page-2.svg are for page.svg. Returns none if neither
-    // exists.
-    static std::vector<std::filesystem::path> documentFiles(const std::filesystem::path& path);
 
     // The threads that share the work of the host's pages with the thread that runs them, or null for none. Work that
     // the host runs between the pages' tasks, such as writing a document, may share them too.
@@ -366,6 +350,14 @@ private:
     // Brings the view's document up to date with `prepare`, and again after the tasks that the fetches it started
     // deliver, until a pass runs none.
     void prepareWithFetches(PrHtmlView* view, void (*prepare)(PrHtmlView* view));
+
+    // Lays the page's document out for the screen in a viewport of `viewport` CSS pixels, or as pages for print from
+    // the page box `initial`, on `display` for a user with `preferences`, with what its fetches deliver. Returns the
+    // view, or null if the page has no rendering.
+    PrHtmlView* PR_NULLABLE prepareScreen(Page* page, PrVec2 viewport, const PrAppDisplay& display,
+        const PrAppUserPreferences& preferences);
+    PrHtmlView* PR_NULLABLE preparePrint(Page* page, const PrLayoutPageBox& initial, const PrAppDisplay& display,
+        const PrAppUserPreferences& preferences);
 
     std::unique_ptr<HostState> state_;
 };

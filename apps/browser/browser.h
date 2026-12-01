@@ -3,11 +3,13 @@
 // The browser runs on three threads:
 //
 //   - The window's thread takes the window's events and frames. It builds the chrome with Studio Kit, posts input and
-//     frames to the active tab's view, and presents the active tab's compositor with the chrome over it.
+//     frames to the active tab's view, and presents the window's compositor: the chrome's scene, which shows the active
+//     tab's page in its page's box.
 //   - The page's thread runs the agent's event loop (prDomAgentRun), which runs every tab's page. It opens and closes
 //     the tabs' pages, and after each run it publishes what the chrome shows of each tab.
 //   - The agent's layout thread lays out and records the pages in jobs of about a frame's work. As each job finishes,
-//     the tab's view commits its scene to the tab's compositor, which asks the window for a frame.
+//     the tab's view commits its scene to the window's compositor, for the tab's embed, which asks the window for a
+//     frame.
 
 #pragma once
 
@@ -78,18 +80,17 @@ struct CommandContext {
     const CommandSpec* spec;
 };
 
-// A page with a session history of its own, and the compositor that presents it. The window's thread creates a tab and
-// posts the opening of its page to the page's thread. From then on, the page's thread owns the page, and it frees the
-// tab once the page closes.
+// A page with a session history of its own, which the window's compositor shows for the tab's id as its embed. The
+// window's thread creates a tab and posts the opening of its page to the page's thread. From then on, the page's thread
+// owns the page, and it frees the tab once the page closes.
 struct Tab {
     Browser* browser = nullptr;
-    PrLayoutCompositor* compositor = nullptr;
 
     // The view of the tab's page, which is null until the page's thread opens the page. The window's thread posts input
     // and frames to it.
     Atomic<PrHtmlView*> view;
 
-    // True while the tab is the active one. Only the active tab's compositor asks the window for frames.
+    // True while the tab is the active one, whose page the window shows.
     Atomic<bool> shown;
 
     // The window's thread's state: the factor that the page is zoomed by, and what the chrome shows of the page.
@@ -106,6 +107,14 @@ struct Tab {
     TabInfo published;
     Array<String> opened;    // the URLs that the page's hyperlinks asked to show in new tabs
     bool changed = false;
+
+    // A print that the page's thread made for the window's thread to save, under the mutex: the document's bytes, the
+    // file that a Save dialog answered for it, and whether it was written. `printed` is true from the print until the
+    // window's thread takes it.
+    Array<uint8_t> printBytes;
+    PrAppDataSource printFile = kPrAppDataSourceNone;
+    bool printOk = false;
+    bool printed = false;
 
     // The page's thread's state. `pending` is the URL of the navigation that the window asked for, which the chrome
     // shows until the page's document is the new one. `loadStarted` is when that navigation started, and zero ticks
@@ -233,26 +242,23 @@ struct Browser {
     PrCommandKeymap* PR_NULLABLE keymap = nullptr;
     Array<CommandContext> commandContexts;
 
-    // The chrome's scene from the last frame, which its list plays, in target pixels.
-    const PrLayoutScene* PR_NULLABLE scene = nullptr;
-    PrDrawList* PR_NULLABLE chromeList = nullptr;
-    Array<PrLayoutSceneScroll> scrolls;
+    // What presents the window: the chrome's scene, committed by its frames, and the pages of the tabs, each committed
+    // by its view for the tab's id, which the chrome's page box shows for the active tab.
+    PrLayoutCompositor* PR_NULLABLE compositor = nullptr;
 
     // The pointer's last position in the window, in px, and the buttons pressed in the page. While a button is pressed
     // in the page, the pointer's events go to the page.
     PrVec2 pointer{};
     uint32_t pageButtons = 0;
 
-    // What the window's thread presents with. A frame renders the active tab's page through `pageFrame` and the chrome
-    // through `chromeFrame`, in one pass.
+    // What the window's thread presents with. A frame renders the compositor's list through `drawFrame`.
     PrApp* PR_NULLABLE app = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrGpuDevice* PR_NULLABLE device = nullptr;
     PrGpuSwapChain* PR_NULLABLE swapChain = nullptr;
     PrDrawRenderer* PR_NULLABLE renderer = nullptr;
-    PrDrawFrame* PR_NULLABLE pageFrame = nullptr;
-    PrDrawFrame* PR_NULLABLE chromeFrame = nullptr;
+    PrDrawFrame* PR_NULLABLE drawFrame = nullptr;
 
     // The cache on `device` that realizes the images of the pages and the chrome. It realizes images on `pool` and
     // requests a frame when an image arrives.
@@ -271,7 +277,7 @@ struct Browser {
     // opens at this extent.
     PrAppFrame pageWindow{};
 
-    // The page's rectangle in the frame being made, in target pixels, whether the active tab's compositor presented the
+    // The page's rectangle in the frame being made, in target pixels, whether the window's compositor presented the
     // frame, and whether the frame's rendering reached the window.
     PrIVec2 pageOrigin{};
     PrUVec2 pageExtent{};
@@ -296,8 +302,7 @@ struct Browser {
     uint32_t statsOwn = 0;                       // frames that only the statistics' refresh asked for
     FrameFigures statsShown{};
 
-    // The work that the renderer prepared for the last frame's page, or for the chrome if no page showed, and the
-    // pixels of the target that it drew into.
+    // The work that the renderer prepared for the last frame, and the pixels of the target that it drew into.
     PrDrawStats statsLast{};
     uint64_t statsPixels = 0;
 
@@ -319,9 +324,9 @@ struct Browser {
     bool compositorWanted = false;
 
     // The state that the last frame drew, against which the next frame finds its causes and whether it must render, and
-    // the counts of changes of the active tab's compositor at that frame. `framed` is false before the first frame. The
-    // chrome's scene and offsets are `scene` and `scrolls`. `framedShows` is true if the window shows the rendering of
-    // that state: the last frame that rendered reached the window, and every frame since skipped.
+    // the counts of changes of the window's compositor at that frame. `framed` is false before the first frame.
+    // `framedShows` is true if the window shows the rendering of that state: the last frame that rendered reached the
+    // window, and every frame since skipped.
     bool framed = false;
     bool framedShows = false;
     FrameState framedState;

@@ -2,13 +2,19 @@
 if (PR_JS)
     # Local HTML pages and WPT's, fetched as a browser fetches them, run and rendered: what pr_shell and the viewer
     # host pages with.
+    # Captured pages answered in place of the network: what pr_shell and the viewer serve captures with.
+    add_library(capture_fetcher STATIC capture_fetcher.cpp)
+    target_include_directories(capture_fetcher PUBLIC ${PROJECT_SOURCE_DIR})
+    target_link_libraries(capture_fetcher PUBLIC prax::fetch prax::net
+                                          PRIVATE harness prax::json prax::url prax::core pr_warnings)
+
     add_library(page_host STATIC page_host.cpp server_control.cpp)
     target_include_directories(page_host PUBLIC ${PROJECT_SOURCE_DIR})
     pr_font_bundle_resources(page_host Standard14 Complete)
     target_link_libraries(page_host PUBLIC prax::compress_select prax::image_select prax::texture prax::app prax::audio
                                            prax::draw prax::draw_select prax::layout
                                            prax::media
-                                    PRIVATE prax::core_quickjs_cpp prax::html_quickjs
+                                    PRIVATE capture_fetcher prax::core_quickjs_cpp prax::html_quickjs
                                             prax::svg_quickjs prax::mathml_quickjs prax::url_quickjs
                                             prax::xhr_quickjs
                                             prax::charset_quickjs harness prax::font_bundle

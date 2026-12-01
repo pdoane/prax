@@ -37,10 +37,21 @@ struct BoxBox {
 };
 PR_NO_PADDING_END
 
+// A layer's color group: its own box takes no pointer, so that what lies under it does, where nothing in the layer
+// covers it.
+struct LayerColor {
+    static constexpr PrLayoutGroup kKind = PrLayoutGroup_Color;
+    void make(const PrKit&, PrLayoutColorStyle& color) const { color.pointerEvents = PrLayoutPointerEvents_None; }
+};
+
 PrLayoutNode positioned(PrKit& kit, PrLayoutNode parent, PrKitBox box, const PrKitBoxStyle& style,
         Positioning positioning) {
-    PrLayoutStyleIndex record =
-        kitStyle(kit, KitScrollbars{}, BoxBox{.style = style, .positioning = positioning}, kitContainerFlex(style));
+    BoxBox shape{.style = style, .positioning = positioning};
+    if (positioning == Positioning_Layer) {
+        PrLayoutStyleIndex record = kitStyle(kit, KitScrollbars{}, shape, kitContainerFlex(style), LayerColor{});
+        return kitBoxNode(kit, parent, box, style.overflow, record);
+    }
+    PrLayoutStyleIndex record = kitStyle(kit, KitScrollbars{}, shape, kitContainerFlex(style));
     return kitBoxNode(kit, parent, box, style.overflow, record);
 }
 

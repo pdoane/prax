@@ -6,6 +6,7 @@
 #include "pr/font_hinter.h"
 #include "pr/hash.h"
 
+#include "tools/shell/document_files.h"
 #include "tools/viewer/source_html.h"
 #include "tools/viewer/source_lottie.h"
 #include "tools/viewer/source_pdf.h"
@@ -37,18 +38,6 @@ namespace {
 PrFontHinter* PR_NULLABLE hinterOf(PrFontHinting hinting) {
     static PrFontHinter* hinter = prFontHinterCreate(PrFontHinterBackend_Default);
     return hinting == PrFontHinting_None ? nullptr : hinter;
-}
-
-// Returns the time of the last change to a file in `directory` or its subdirectories.
-fs::file_time_type lastChange(const fs::path& directory) {
-    std::error_code error;
-    fs::file_time_type latest = fs::last_write_time(directory, error);
-    for (fs::recursive_directory_iterator it(directory, error), end; !error && it != end; it.increment(error)) {
-        fs::file_time_type changed = fs::last_write_time(it->path(), error);
-        if (!error && changed > latest)
-            latest = changed;
-    }
-    return latest;
 }
 
 // Writes `text` to the page named for `key` in the viewer's cache, unless it holds that text, and returns its path. The
@@ -198,12 +187,12 @@ Reference pdfReference(const std::string& name, const fs::path& path) {
 std::shared_ptr<Loaded> loadPrinted(const fs::path& path, PrDrawWriterBackend format,
         PrTextureCache* PR_NULLABLE textures) {
     if (format == PrDrawWriterBackend_Svg) {
-        Source pages{.path = pagesPage(page_host::PageHost::documentFiles(path))};
-        return load(pages, TextBackends{}, page_host::Media_Print, false, nullptr, textures);
+        Source pages{.path = pagesPage(page_host::documentFiles(path))};
+        return load(pages, TextBackends{}, Media_Print, nullptr, textures);
     }
     if (!pdfDrawn())
         return nullptr;
-    return load(Source{.type = SourceType_Pdf, .path = path}, TextBackends{}, page_host::Media_Screen, false, nullptr, textures);
+    return load(Source{.type = SourceType_Pdf, .path = path}, TextBackends{}, Media_Screen, nullptr, textures);
 }
 
 std::vector<Reference> referencesOf(const Document& document) {
@@ -217,30 +206,22 @@ std::vector<Reference> referencesOf(const Document& document) {
     return references;
 }
 
-bool print(const Reference& reference) {
-    // The time of the last change to its source's files that each document was printed after, by the document's path.
-    static std::mutex mutex;
-    static std::map<fs::path, fs::file_time_type> printed;
-    std::lock_guard<std::mutex> lock(mutex);
-    const fs::path& out = reference.printed.path;
-    if (!prints(reference.source)) {
+bool print(Loaded& loaded, const Reference& reference) {
+    std::lock_guard<std::mutex> lock(loaded.mutex);
+    if (loaded.html == nullptr) {
         std::fprintf(stderr, "%s: only a page prints\n", reference.source.path.string().c_str());
         return false;
     }
-    fs::file_time_type changed = lastChange(reference.source.path.parent_path());
-    std::map<fs::path, fs::file_time_type>::iterator at = printed.find(out);
-    if (at != printed.end() && at->second == changed && !page_host::PageHost::documentFiles(out).empty())
-        return true;
-    printed.erase(out);
-    if (!printHtml(reference.source.path, reference.source.capture, reference.source.scripts, out,
-            reference.printed.format))
-        return false;
-    printed[out] = changed;
-    return true;
+    return printHtml(*loaded.html, reference.printed.path, reference.printed.format);
 }
 
-std::shared_ptr<Loaded> load(const Source& source, TextBackends text, page_host::Media media, bool ready,
-        PrDrawRenderer* PR_NULLABLE renderer, PrTextureCache* PR_NULLABLE textures) {
+bool loaded(Loaded& loaded) {
+    std::lock_guard<std::mutex> lock(loaded.mutex);
+    return loaded.html == nullptr || htmlLoaded(*loaded.html);
+}
+
+std::shared_ptr<Loaded> load(const Source& source, TextBackends text, Media media, PrDrawRenderer* PR_NULLABLE renderer,
+        PrTextureCache* PR_NULLABLE textures) {
     std::shared_ptr<Loaded> loaded = std::make_shared<Loaded>();
     loaded->source = source;
     loaded->shaper.reset(prTextShaperCreate(text.shaper));
@@ -248,7 +229,7 @@ std::shared_ptr<Loaded> load(const Source& source, TextBackends text, page_host:
     switch (source.type) {
         case SourceType_Page:
             loaded->html = loadHtml(source.path, source.query, source.settings, source.capture, source.scripts, media,
-                ready, textShaper, text.hinting, hinterOf(text.hinting), renderer, textures);
+                textShaper, text.hinting, hinterOf(text.hinting), renderer, textures);
             break;
         case SourceType_Lottie:
             loaded->lottie = loadLottie(source.path, source.settings, textShaper, text.hinting, hinterOf(text.hinting), textures);
@@ -272,7 +253,7 @@ double update(Loaded& loaded, double time) {
     else if (loaded.rlottie != nullptr)
         loaded.frame = rlottieFrameAt(*loaded.rlottie, time);
     else if (loaded.html != nullptr)
-        htmlAt(*loaded.html, time);
+        htmlRun(*loaded.html);
     return loaded.frame;
 }
 

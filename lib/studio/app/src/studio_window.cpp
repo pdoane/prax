@@ -232,7 +232,7 @@ bool portalOpen(void*, PrAppWindow* window, const PrAppFrame*) {
     return true;
 }
 
-// Draws the portal's root as the window's last paint drew it.
+// Draws the portal's root as the window's compositor shows it.
 PrAppOutput portalFrame(void* context, PrAppWindow*, const PrAppFrame* f) {
     StudioWindowPortal* s = static_cast<StudioWindowPortal*>(context);
     StudioWindowState* w = s->window;
@@ -250,10 +250,11 @@ PrAppOutput portalFrame(void* context, PrAppWindow*, const PrAppFrame* f) {
         return output;
     prGpuSwapChainWait(s->target.swapChain);
     s->drawn = prLayoutNodeDrawingRevision(w->tree, s->info.root);
+    // The window's compositor presents the portal's root as a content of its own, for the portal's viewport, in px.
     float ratio = f->display.pixelRatio;
     prDrawListClear(s->list);
     prDrawListPushTransformAffine2(s->list, prAffine2Scale(PrVec2{ratio, ratio}));
-    prLayoutNodeDraw(w->tree, s->info.root, s->list);
+    prLayoutCompositorPlay(w->compositor, s->info.viewport, s->list);
     prDrawListPopTransform(s->list);
     PrUVec2 extent{uint32_t(f->extent.x * ratio + 0.5f), uint32_t(f->extent.y * ratio + 0.5f)};
     if (extent.x != 0 && extent.y != 0)
@@ -381,12 +382,11 @@ void showPortals(PrStudioWindow* w) {
 // Frees what the window made apart from its device and its platform window, and the window's state.
 void freeWindow(PrStudioWindow* w) {
     prDrawListRelease(w->list);
-    prLayoutSceneRelease(w->scene);
-    w->scrolls.reset();
     w->portals.reset();
     w->viewports.reset();
     prKitDestroy(w->kit);
     prUiDestroy(w->ui);
+    prLayoutCompositorDestroy(w->compositor);
     prLayoutTreeDestroy(w->tree);
     prMemoryFree(w);
 }
@@ -479,26 +479,13 @@ PrAppOutput renderFrame(PrStudioWindow* w, const PrAppFrame* f) {
         prUiRequestFrame(w->ui);
     PrTimePerf built = prTimePerfNow();
 
-    // The tree's scene plays into the list in target pixels, each scroll container at the tree's offset for it. The
-    // pass clears to the canvas's color, so the list leaves the canvas unfilled. Taking the scene paints the roots of
-    // the portals' viewports too, which their windows draw.
-    const PrLayoutScene* scene = prLayoutTreeScene(w->tree);
-    prLayoutSceneRelease(w->scene);
-    w->scene = scene;
-    w->scrolls.resize(prLayoutSceneScrolls(w->tree, scene, nullptr, 0));
-    prLayoutSceneScrolls(w->tree, scene, w->scrolls.data, w->scrolls.count);
-    PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
-    options.scrolls = w->scrolls.data;
-    options.scrollCount = w->scrolls.count;
-    prUiSetScrollbarStates(w->ui, &options);
-    options.canvasFilled = true;
+    // The frame committed the tree's scene to the compositor, whose frame records it in target pixels. The pass clears
+    // to the canvas's color, so the list leaves the canvas unfilled. Taking the scene paints the roots of the portals'
+    // viewports too, which their windows draw.
     PrTimePerf sceneTaken = prTimePerfNow();
     float ratio = f->display.pixelRatio;
     prDrawListClear(w->list);
-    prDrawListPushTransformAffine2(w->list, prAffine2Scale(PrVec2{ratio, ratio}));
-    prLayoutScenePlay(scene, w->list, &options);
-    prDrawListPopTransform(w->list);
-    PrColor canvas = prColorFromColor16(prLayoutSceneCanvasColor(scene));
+    PrColor canvas = prColorFromColor16(prLayoutCompositorPlay(w->compositor, 0, w->list));
 
     PrUVec2 extent{uint32_t(f->extent.x * ratio + 0.5f), uint32_t(f->extent.y * ratio + 0.5f)};
     PrTimePerf played = prTimePerfNow();
@@ -586,7 +573,14 @@ PrStatus prStudioWindowCreate(PrStudioApp* app, const PrStudioWindowDesc* desc, 
     w->output.cursor = PrAppCursor_Arrow;
     PrLayoutTreeDesc treeDesc{.shaper = app->shaper};
     w->tree = prLayoutTreeCreate(&treeDesc);
-    w->ui = prUiCreate(w->tree);
+    // The window's frames record the compositor's frames, on the system's clock, which the frames' times count.
+    PrLayoutCompositorDesc compositorDesc{
+        .now = [](void* PR_NULLABLE) { return prTimeMonotonicMilliseconds(); },
+        .canvasFilled = true,
+    };
+    w->compositor = prLayoutCompositorCreate(&compositorDesc);
+    PrUiDesc uiDesc{.tree = w->tree, .compositor = w->compositor};
+    w->ui = prUiCreate(&uiDesc);
     // The first frame gives the kit its palette.
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, app->desc.fonts);
     theme.paths = app->paths;

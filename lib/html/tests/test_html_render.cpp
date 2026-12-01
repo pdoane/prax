@@ -418,13 +418,19 @@ Painted paintedAtTwoTimes(const char* html) {
         }
         clock.now = time;
         runDue(page);
-        PrHtmlViewDesc desc{.page = page};
+        PrLayoutCompositorDesc compositorDesc{
+            .context = &clock,
+            .now = [](void* PR_NULLABLE context) { return static_cast<SteppedClock*>(context)->now; },
+        };
+        PrLayoutCompositor* compositor = prLayoutCompositorCreate(&compositorDesc);
+        PrHtmlViewDesc desc{.page = page, .compositor = compositor};
         PrHtmlView* view = prHtmlViewCreate(&desc);
         prHtmlViewSetViewport(view, PrVec2{800, 600});
-        prHtmlPresentationUpdate(prHtmlPagePresentation(page), prLayoutVecFromPx(PrVec2{800, 600}));
         PrDrawList* list = prDrawListCreate();
-        prHtmlViewPaint(view, list);
+        prHtmlViewFlush(view);
+        prLayoutCompositorPlay(compositor, 0, list);
         prHtmlViewDestroy(view);
+        prLayoutCompositorDestroy(compositor);
         PrRawString dump = prDrawListDump(list);
         String text = String::adopt(dump);
         prDrawListRelease(list);

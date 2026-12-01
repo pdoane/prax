@@ -231,6 +231,9 @@ struct LayoutLaidRoot {
     const LayoutFragment* PR_NULLABLE fragment;
     PrDrawList* PR_NULLABLE drawing;
     uint64_t revision;          // the drawing's number among the tree's root drawings, or 0 before the first
+
+    // The scene that the drawing played, which a compositor presents as a content of its own (prLayoutNodeScene).
+    const PrLayoutScene* PR_NULLABLE scene;
 };
 
 // A root that the last drawing of a replaced node's painter drew.
@@ -270,6 +273,7 @@ struct LayoutTree {
     PrLayoutScrollbarKind scrollbarKind;
     PrLayoutUnit scrollbarWidths[PrLayoutScrollbarWidth_None + 1];
     bool scrollbarsChanged;
+    bool scrollbarsWhileActive;
 
     // The scrollbars that the viewport showed in the last layout, which the next layout starts from, and false if the
     // viewport shows none (prLayoutTreeSetViewportScrollbars).

@@ -20,8 +20,8 @@
 // second by default, while the sample streams, and once more after it ends, and then quits.
 //
 // The page runs on the window's thread. Before each frame, the stream delivers the pieces that its rate allows, the
-// page runs its due tasks, and the view records the page into a draw list (prHtmlViewPaint) for the pane that the last
-// frame laid out. The pane is a replaced element whose painter embeds that list.
+// page runs its due tasks, and the view's compositor records the page into a draw list (prLayoutCompositorPlay) for the
+// pane that the last frame laid out. The pane is a replaced element whose painter embeds that list.
 
 #include "pr/app.h"
 #include "pr/array.h"
@@ -450,6 +450,7 @@ struct Stream {
     PrTextShaper* shaper = nullptr;
     PrHtmlPage* page = nullptr;
     PrHtmlView* view = nullptr;
+    PrLayoutCompositor* compositor = nullptr;  // presents the view's scenes in the frames that the pane shows
 
     // The text that streams, and how much of it has been delivered. In the chat, the text is the messages in order, and
     // `messageEnds` is where each one ends.
@@ -645,6 +646,8 @@ void closeStream(Stream& s) {
     s.element = nullptr;
     prHtmlViewDestroy(s.view);
     s.view = nullptr;
+    prLayoutCompositorDestroy(s.compositor);
+    s.compositor = nullptr;
     prHtmlPageDestroy(s.page);
     s.page = nullptr;
     prMarkdownDestroy(s.mirror);
@@ -660,7 +663,9 @@ void restart(Stream& s) {
     host.shaper = s.shaper;
     host.now = now;
     s.page = prHtmlPageCreate(&host);
-    PrHtmlViewDesc desc{.page = s.page};
+    PrLayoutCompositorDesc compositorDesc{.now = now};
+    s.compositor = prLayoutCompositorCreate(&compositorDesc);
+    PrHtmlViewDesc desc{.page = s.page, .compositor = s.compositor};
     s.view = prHtmlViewCreate(&desc);
     s.delivered = 0;
     s.budget = 0;
@@ -822,7 +827,8 @@ void advance(Stream& s, double delta) {
         prHtmlWindowScroll(window, &end);
     }
     PrDrawList* recorded = prDrawListCreate();
-    prHtmlViewPaint(s.view, recorded);
+    prHtmlViewFlush(s.view);
+    prLayoutCompositorPlay(s.compositor, 0, recorded);
     prDrawListFreeze(recorded);
     prDrawListRelease(s.recorded);
     s.recorded = recorded;

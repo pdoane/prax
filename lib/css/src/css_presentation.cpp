@@ -7296,8 +7296,7 @@ PrLayoutWheelEvents viewportWheelEvents(const PrCssPresentation* r) {
 void applyBoxes(PrCssPresentation* r) {
     prLayoutTreeSetTargetPixelRatio(r->tree, cssMediaEnvironmentPixelRatio(r->document->media));
     prLayoutTreeSetScrollbarKind(r->tree, cssMediaEnvironmentScrollbarKind(r->document->media));
-    prLayoutScrollbarActivitySetWhileActive(r->scrollbarActivity,
-        cssMediaEnvironmentScrollbarsWhileActive(r->document->media));
+    prLayoutTreeSetScrollbarsWhileActive(r->tree, cssMediaEnvironmentScrollbarsWhileActive(r->document->media));
     prLayoutTreeSetViewportScrollbars(r->tree, cssMediaEnvironmentViewportScrollbars(r->document->media));
     prLayoutTreeSetViewportWheelEvents(r->tree, viewportWheelEvents(r));
     PrDomElement* root = domDocumentElement(r->document);
@@ -8437,7 +8436,6 @@ PrCssPresentation* prCssPresentationCreate(const PrCssPresentationDesc* desc) {
     r->fonts = prFontSetCreate(prTextFontSet(desc->font));
     PrLayoutTreeDesc treeDesc{.font = desc->font, .shaper = desc->shaper, .targetPixelRatio = 1};
     r->tree = prLayoutTreeCreate(&treeDesc);
-    r->scrollbarActivity = prLayoutScrollbarActivityCreate();
     r->smoothScrolls = prLayoutSmoothScrollsCreate();
     prLayoutTreeSetTextures(r->tree, desc->textures);
     r->textures = desc->textures;
@@ -8515,7 +8513,6 @@ void prCssPresentationDestroy(PrCssPresentation* PR_NULLABLE presentation) {
     // The text fonts read the document's set. The tree, whose font groups refer to the text fonts, is destroyed first.
     // Its compositing groups refer to the references' sources too.
     prLayoutTreeDestroy(r->tree);
-    prLayoutScrollbarActivityDestroy(r->scrollbarActivity);
     prLayoutSmoothScrollsDestroy(r->smoothScrolls);
     // The tree no longer draws the content of svg elements.
     for (uint32_t i = 0; i < r->svgs.count; ++i)
@@ -8697,10 +8694,6 @@ bool prCssPresentationVerify(PrCssPresentation* presentation, PrRawString* PR_NU
 PrLayoutTree* prCssPresentationTree(PrCssPresentation* presentation) {
     own(presentation);
     return presentation->tree;
-}
-
-PrLayoutScrollbarActivity* prCssPresentationScrollbarActivity(PrCssPresentation* presentation) {
-    return presentation->scrollbarActivity;
 }
 
 PrDomNode* PR_NULLABLE prCssPresentationNode(const PrCssPresentation* presentation, PrLayoutNode node) {

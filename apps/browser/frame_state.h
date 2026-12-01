@@ -16,14 +16,13 @@ namespace browser {
 
 // What a frame finds changed since the frame before it, beyond what its state (FrameState) holds.
 enum {
-    FrameChangeFlag_Chrome = 1u << 0,   // the chrome's list is not the one that the frame before played
-    FrameChangeFlag_Page = 1u << 1,     // the page's compositor would show what its last frame did not
-    FrameChangeFlag_Image = 1u << 2,    // an image arrived, or an image that plays is due to show another picture
+    FrameChangeFlag_Compositor = 1u << 0, // the window's compositor would show what its last frame did not
+    FrameChangeFlag_Image = 1u << 1,      // an image arrived, or an image that plays is due to show another picture
 };
 typedef uint8_t FrameChangeFlags;
 
-// The state that a frame of the window draws, apart from the lists of the chrome and of the page. The frame compares
-// those lists itself, and reports what changed as FrameChangeFlags.
+// The state that a frame of the window draws, apart from what its compositor shows. The frame asks the compositor
+// whether that changed, and reports what changed as FrameChangeFlags.
 struct FrameState {
     PrVec2 extent{};                    // the window's extent, in px
     PrAppDisplay display = prAppDisplayDefault();
@@ -31,8 +30,8 @@ struct FrameState {
     bool occluded = false;              // true if no part of the window was visible (see frameShowsSame)
     uint64_t textureGeneration = 0;     // the texture cache's generation (prTextureCacheGeneration)
 
-    // The active tab's compositor, or null if there is no tab. `showsPage` is true if the compositor presents into the
-    // page's box, which is at `pageOrigin` and of `pageExtent` in the window's target pixels, at the tab's `zoom`.
+    // The window's compositor, or null before it has one. `showsPage` is true if the window shows a page in the page's
+    // box, which is at `pageOrigin` and of `pageExtent` in the window's target pixels, at the tab's `zoom`.
     const PrLayoutCompositor* PR_NULLABLE compositor = nullptr;
     bool showsPage = false;
     PrIVec2 pageOrigin{};

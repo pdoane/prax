@@ -31,9 +31,9 @@ TEST_CASE("a frame renders if the window shows no rendering that it can keep") {
     CHECK_FALSE(frameShowsSame(nullptr, pageState(), 0));
 }
 
-TEST_CASE("a frame renders if its chrome, its page or an image changed") {
+TEST_CASE("a frame renders if what its compositor shows or an image changed") {
     FrameState shown = pageState();
-    const FrameChangeFlags each[] = {FrameChangeFlag_Chrome, FrameChangeFlag_Page, FrameChangeFlag_Image};
+    const FrameChangeFlags each[] = {FrameChangeFlag_Compositor, FrameChangeFlag_Image};
     for (FrameChangeFlags change : each) {
         CAPTURE(int(change));
         CHECK_FALSE(frameShowsSame(&shown, pageState(), change));
@@ -76,7 +76,7 @@ TEST_CASE("a frame of an occluded window renders only if something changed") {
     CHECK(frameShowsSame(&shown, next, 0));
     shown.occluded = true;
     CHECK(frameShowsSame(&shown, next, 0));
-    CHECK_FALSE(frameShowsSame(&shown, next, FrameChangeFlag_Page));
+    CHECK_FALSE(frameShowsSame(&shown, next, FrameChangeFlag_Compositor));
 }
 
 TEST_CASE("a frame renders if the texture cache moved to another device") {

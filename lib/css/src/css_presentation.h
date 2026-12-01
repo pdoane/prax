@@ -431,7 +431,6 @@ struct CssPresentation {
     uint64_t unloadedFacesVersion;
 
     PrLayoutTree* tree;
-    PrLayoutScrollbarActivity* scrollbarActivity; // how the tree's scrollbars show, as the user prefers
     PrLayoutSmoothScrolls* smoothScrolls;         // the smooth scrolls that the document asked for
     PrLayoutNode root;                            // the box of the document's root, which the viewport lays out, or
                                                   // none

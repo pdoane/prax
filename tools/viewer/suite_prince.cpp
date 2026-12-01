@@ -116,7 +116,7 @@ std::vector<Collection> princeCollections() {
     // A US letter page in CSS pixels, which most of the samples print on. The samples are written for print, and every
     // render that they are compared with is printed except the browser's, so the engine prints them by default.
     Collection collection{"Prince samples", 816, 1056, samples};
-    collection.media = page_host::Media_Print;
+    collection.media = Media_Print;
     return {collection};
 }
 

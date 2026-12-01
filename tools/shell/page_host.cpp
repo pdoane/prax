@@ -49,6 +49,8 @@
 #include "pr/xhr_quickjs.h"
 
 #include "tools/harness/harness.h"
+#include "tools/shell/capture_fetcher.h"
+#include "tools/shell/document_files.h"
 #include "tools/shell/server_control.h"
 
 #include "quickjs.h"
@@ -96,13 +98,6 @@ if (document.fonts)
 else
     paints();
 )js";
-
-// A resource of a captured page (addCapture): its file, or empty if the capture omitted it, and the Content-Type that
-// it was served with, if known.
-struct CapturedResource {
-    std::filesystem::path file;
-    std::string type;
-};
 
 struct HostState {
     bool timedOut = false;      // the run passed its timeout, so painting waits for no more of the network
@@ -154,9 +149,8 @@ struct HostState {
     std::vector<PrByteView> anchorViews;
 
     // What the pages loaded next are served and run with: the captured resources, and the scripts that run in each
-    // window they open, before its document's own scripts. The loop reads the captures under `servedLock`.
-    std::mutex servedLock;
-    std::map<std::string, CapturedResource> captured;   // by serialized URL (addCapture)
+    // window they open, before its document's own scripts.
+    Captures captures;
     std::vector<std::string> preludes;
 
     // The script that waits for a captured page to be ready (setCaptureWait).
@@ -259,6 +253,7 @@ struct Page {
     // The view that presents the page, made when it is first painted or sent input, and the input that the page sent
     // and the host has yet to dispatch.
     PrHtmlView* PR_NULLABLE view = nullptr;
+    PrLayoutCompositor* PR_NULLABLE compositor = nullptr;   // presents the view's scenes, on the host's clock
     std::vector<PendingInput> input = {};
     double lastWheel = -1e9;        // the time of the last wheel that the host dispatched, in seconds
     PrVec2 viewport = {800, 600};   // the view's viewport, the host's until a paint gives another
@@ -410,74 +405,6 @@ bool waitMilliseconds(HostState& host, double delay) {
     moveClock(host, delay);
     resetClockReads(host);
     return true;
-}
-
-// Returns the MIME type that WPT's server serves a file as, by its extension, or the empty string for an extension that
-// the shell does not know.
-const char* contentTypeOf(const std::filesystem::path& file) {
-    struct ContentType {
-        const char* extension;
-        const char* type;
-    };
-    constexpr ContentType kTypes[] = {
-        {".html", "text/html"},
-        {".htm", "text/html"},
-        {".xhtml", "application/xhtml+xml"},
-        {".xht", "application/xhtml+xml"},
-        {".svg", "image/svg+xml"},
-        {".md", "text/markdown"},
-        {".markdown", "text/markdown"},
-        {".xml", "application/xml"},
-        {".css", "text/css"},
-        {".js", "text/javascript"},
-        {".mjs", "text/javascript"},
-        {".json", "application/json"},
-        {".png", "image/png"},
-        {".gif", "image/gif"},
-        {".jpg", "image/jpeg"},
-    };
-    std::string extension = file.extension().string();
-    for (const ContentType& entry : kTypes) {
-        if (extension == entry.extension)
-            return entry.type;
-    }
-    return "";
-}
-
-// Answers a request of the host's fetcher, on the loop: a captured resource from its file, with the type that it was
-// served with, and any other request by passing it to the built-in fetcher. A captured response is basic, with no CORS
-// check, as the built-in fetcher answers a file: URL, whatever the request's mode. A resource that the capture omitted,
-// or whose file does not load, is a network error.
-void answerResource(void* PR_NULLABLE context, PrFetchInterceptRequest* request) {
-    HostState& s = *static_cast<HostState*>(context);
-    CapturedResource resource;
-    {
-        std::lock_guard<std::mutex> lock(s.servedLock);
-        std::map<std::string, CapturedResource>::const_iterator captured =
-            s.captured.find(std::string(request->desc.url.data, request->desc.url.size));
-        if (captured == s.captured.end()) {
-            prFetchInterceptRequestPass(request);
-            return;
-        }
-        resource = captured->second;
-    }
-    PrTextBuffer text = {};
-    if (resource.file.empty() || !harnessReadFile(&text, resource.file.string().c_str())) {
-        prTextBufferReset(&text);
-        prFetchInterceptRequestFail(request, PrNetError_Refused);
-        return;
-    }
-    std::string type = resource.type.empty() ? contentTypeOf(resource.file) : resource.type;
-    PrFetchHeader header{"Content-Type", type};
-    PrStringView body = prTextBufferView(&text);
-    PrFetchInterceptResponse response{
-        .status = 200,
-        .headers = &header,
-        .headerCount = type.empty() ? 0u : 1u,
-        .body = prStringBytes(body),
-    };
-    prFetchInterceptRequestRespond(request, &response);
-    prTextBufferReset(&text);
 }
 
 // Runs the network's loop on the host's thread, if it runs there.
@@ -806,8 +733,7 @@ void openNetwork(HostState& s) {
     PrFetchClock clock = s.now != nullptr ? PrFetchClock{.now = fetcherNow, .context = &s} : PrFetchClock{};
     PrFetchNetworkDesc builtin{.net = s.net, .clock = clock, .http = s.http, .compress = s.compress, .cache = s.cache};
     s.builtin = prFetchNetworkCreate(PrFetchNetworkBackend_Default, &builtin);
-    PrFetchInterceptDesc fetcher{.net = s.net, .request = answerResource, .context = &s, .next = s.builtin};
-    s.fetcher = prFetchInterceptCreate(&fetcher);
+    s.fetcher = s.captures.fetcher(s.net, s.builtin);
 }
 
 // Frees the network and its fetchers. The browsing contexts are gone, and the cancels of their fetches were posted
@@ -1114,6 +1040,7 @@ void stopRun(HostState& s) {
     s.engine = nullptr;
     for (const std::unique_ptr<Page>& page : s.pages) {
         prHtmlViewDestroy(page->view);
+        prLayoutCompositorDestroy(page->compositor);
         prHtmlPageDestroy(page->htmlPage);
     }
     prHtmlStorageProviderDestroy(s.localStorage);
@@ -1133,7 +1060,15 @@ void stopRun(HostState& s) {
 // Returns the view that presents the page, making it the first time.
 PrHtmlView* viewOf(Page* page) {
     if (page->view == nullptr) {
-        PrHtmlViewDesc desc{.page = page->htmlPage};
+        PrLayoutCompositorDesc compositor{
+            .context = page->host,
+            .now = [](void* PR_NULLABLE context) {
+                const HostState* s = static_cast<const HostState*>(context);
+                return s->now != nullptr ? s->now->load() : prTimeMonotonicMilliseconds();
+            },
+        };
+        page->compositor = prLayoutCompositorCreate(&compositor);
+        PrHtmlViewDesc desc{.page = page->htmlPage, .compositor = page->compositor};
         page->view = prHtmlViewCreate(&desc);
         prHtmlViewSetCaretHidden(page->view, true);
         prHtmlViewSetViewport(page->view, page->viewport);
@@ -1141,16 +1076,15 @@ PrHtmlView* viewOf(Page* page) {
     return page->view;
 }
 
-// Dispatches one event of a host's input through the page's view, and runs the jobs that it queued. Brings the page's
-// layout up to date first, as a browser does before it hit tests an event, and after a move, hovers what is under the
-// pointer.
+// Dispatches one event of a host's input through the page's view, and runs the jobs that it queued. Brings the
+// compositor up to date first, as a browser's holds the page's last scene when the event arrives, and after a move,
+// hovers what is under the pointer.
 void dispatchEvent(HostState& s, Page* page, const PrAppEvent& event) {
     if (page->htmlPage == nullptr)
         return;
     PrHtmlView* view = viewOf(page);
-    if (PrCssPresentation* presentation = prHtmlPagePresentation(page->htmlPage))
-        prHtmlPresentationUpdate(presentation, prLayoutVecFromPx(page->viewport));
-    prHtmlViewEvent(view, &event, 0);
+    prHtmlViewFlush(view);
+    prHtmlViewEvent(view, &event);
     if (event.kind == PrAppEventKind_PointerMove) {
         prHtmlViewUpdate(view);
         prHtmlViewWait(view);
@@ -1187,23 +1121,6 @@ bool dispatchInput(HostState& s) {
         }
     }
     return any;
-}
-
-// Serves `file` with `type`, which may be empty, for the URL `location`, or a network error if `file` is empty. Does
-// nothing if `location` is not a URL.
-void addCaptured(HostState& s, PrStringView location, const std::filesystem::path& file, PrStringView type) {
-    PrUrl* url = nullptr;
-    if (location.data == nullptr || prUrlCreate(location, nullptr, PrCharset_Utf8, &url) != PrStatus_Ok)
-        return;
-    PrRawString serialized = prUrlSerialize(url, PrUrlSerialization_ExcludeFragment);
-    PrStringView href = prRawStringView(&serialized);
-    std::lock_guard<std::mutex> lock(s.servedLock);
-    s.captured[std::string(href.data, href.size)] = {
-        file,
-        std::string(type.data != nullptr ? type.data : "", type.size),
-    };
-    prRawStringReset(&serialized);
-    prUrlDestroy(url);
 }
 
 // Brings each page's presentation up to date at its viewport, and returns true if that started a fetch, which a server
@@ -1244,14 +1161,6 @@ bool readPemCertificate(const std::filesystem::path& path, std::string* out) {
     return true;
 }
 
-// Returns the file of page `number`, from 1, of a document written to `path` as a file for each page
-// (PageHost::documentFiles).
-std::filesystem::path pageFile(const std::filesystem::path& path, uint32_t number) {
-    std::filesystem::path file = path;
-    file.replace_filename(path.stem().string() + "-" + std::to_string(number) + path.extension().string());
-    return file;
-}
-
 } // namespace
 
 PageHost::PageHost(PrTextShaper* shaper, PrMediaCodec* PR_NULLABLE media, PrAudioMixer* PR_NULLABLE mixer) :
@@ -1289,41 +1198,7 @@ void PageHost::reset() {
 }
 
 bool PageHost::addCapture(const std::filesystem::path& capture, std::string* pageUrl, const std::filesystem::path& page) {
-    PrTextBuffer text = {};
-    PrJson* json = prJsonCreate();
-    bool ok = harnessReadFile(&text, capture.string().c_str()) && prJsonParse(json, prTextBufferView(&text), nullptr);
-    if (!ok) {
-        fprintf(stderr, "%s: not a capture\n", capture.string().c_str());
-        prTextBufferReset(&text);
-        prJsonDestroy(json);
-        return false;
-    }
-    PrStringView url = prJsonString(json, prJsonMember(json, 0, "url"));
-    *pageUrl = std::string(url.data != nullptr ? url.data : "", url.size);
-    // The page itself is served from its file, with the type that it was served with.
-    std::filesystem::path html = !page.empty() ? page : std::filesystem::path(capture).replace_extension(".html");
-    addCaptured(*state_, url, html, prJsonString(json, prJsonMember(json, 0, "type")));
-    uint32_t resources = prJsonMember(json, 0, "resources");
-    for (uint32_t i = 0;; ++i) {
-        uint32_t entry = prJsonElement(json, resources, i);
-        if (entry == kPrJsonMissing)
-            break;
-        PrStringView file = prJsonString(json, prJsonMember(json, entry, "file"));
-        if (file.data != nullptr)
-            addCaptured(*state_, prJsonString(json, prJsonMember(json, entry, "url")),
-                capture.parent_path() / std::string(file.data, file.size), prJsonString(json, prJsonMember(json, entry, "type")));
-    }
-    // What the capture omitted fails, rather than reaching the network.
-    uint32_t omitted = prJsonMember(json, 0, "omitted");
-    for (uint32_t i = 0;; ++i) {
-        uint32_t entry = prJsonElement(json, omitted, i);
-        if (entry == kPrJsonMissing)
-            break;
-        addCaptured(*state_, prJsonString(json, prJsonMember(json, entry, "url")), {}, PrStringView{nullptr, 0});
-    }
-    prTextBufferReset(&text);
-    prJsonDestroy(json);
-    return true;
+    return state_->captures.add(capture, pageUrl, page);
 }
 
 void PageHost::addPrelude(const std::filesystem::path& script) {
@@ -1726,61 +1601,71 @@ bool PageHost::finished(const Page* page) {
     return !waiting;
 }
 
-bool PageHost::paint(Page* page, Media media, PrVec2 viewport, const PrAppDisplay& display,
-        const PrAppUserPreferences& preferences, PrDrawList* list, PrDrawStructure* PR_NULLABLE structure) {
+PrHtmlView* PR_NULLABLE PageHost::prepareScreen(Page* page, PrVec2 viewport, const PrAppDisplay& display,
+        const PrAppUserPreferences& preferences) {
     if (page->htmlPage == nullptr || prHtmlPagePresentation(page->htmlPage) == nullptr)
-        return false;
+        return nullptr;
     PrHtmlView* view = viewOf(page);
-    // Paginating again lays the whole document out again, so a view that stays paged in the same box is left as it is.
-    bool paged = media == Media_Print;
-    PrLayoutPageBox paper = prLayoutPageBoxDefault();
-    float gap = state_->pageGap;
-    if (paged != page->paged ||
-            (paged && (!prMemEquals(&page->pageBox, &paper, sizeof(PrLayoutPageBox)) || page->pageGap != gap))) {
-        prHtmlViewSetPaged(view, paged ? &paper : nullptr, gap);
-        page->paged = paged;
-        page->pageBox = paper;
-        page->pageGap = gap;
+    if (page->paged) {
+        prHtmlViewSetPaged(view, nullptr, 0);
+        page->paged = false;
     }
     page->viewport = viewport;
     prHtmlViewSetViewport(view, viewport);
     prHtmlViewSetDisplay(view, &display);
     prHtmlViewSetUserPreferences(view, &preferences);
-    if (paged)
-        prepareWithFetches(view, [](PrHtmlView* printed) { prHtmlViewPageCount(printed); });
-    else
-        prepareWithFetches(view, prHtmlViewPrepare);
-    // The list is the caller's, with what the caller has recorded in it, so the document is recorded in it once.
-    prHtmlViewSetMarking(view, structure != nullptr ? PrLayoutMarking_Content : PrLayoutMarking_None);
-    prHtmlViewPaint(view, list);
-    prHtmlViewSetMarking(view, PrLayoutMarking_None);
-    if (state_->verify && paged)
-        verifyPrint(page, prHtmlPagePresentation(page->htmlPage));
-    else if (state_->verify)
-        verifyRender(page, prHtmlPagePresentation(page->htmlPage));
-    if (structure != nullptr)
-        prHtmlStructureAppend(page->htmlPage, structure);
-    return true;
+    prepareWithFetches(view, prHtmlViewPrepare);
+    return view;
 }
 
-bool PageHost::print(Page* page, const PrLayoutPageBox& initial, const PrAppDisplay& display,
-        const PrAppUserPreferences& preferences, std::vector<PrintedPage>& pages,
-        PrDrawStructure* PR_NULLABLE structure, PrintTimings* PR_NULLABLE timings) {
+PrHtmlView* PR_NULLABLE PageHost::preparePrint(Page* page, const PrLayoutPageBox& initial, const PrAppDisplay& display,
+        const PrAppUserPreferences& preferences) {
     if (page->htmlPage == nullptr || prHtmlPagePresentation(page->htmlPage) == nullptr)
-        return false;
-    PrTimePerf started = prTimePerfNow();
+        return nullptr;
     PrHtmlView* view = viewOf(page);
     prHtmlViewSetDisplay(view, &display);
     prHtmlViewSetUserPreferences(view, &preferences);
     // Paginating again lays the whole document out again, so a view that stays paged in the same box is left as it is.
-    if (!page->paged || !prMemEquals(&page->pageBox, &initial, sizeof(PrLayoutPageBox)))
-        prHtmlViewSetPaged(view, &initial, page->pageGap);
+    float gap = state_->pageGap;
+    if (!page->paged || !prMemEquals(&page->pageBox, &initial, sizeof(PrLayoutPageBox)) || page->pageGap != gap)
+        prHtmlViewSetPaged(view, &initial, gap);
     page->paged = true;
     page->pageBox = initial;
+    page->pageGap = gap;
     prepareWithFetches(view, [](PrHtmlView* paged) { prHtmlViewPageCount(paged); });
+    return view;
+}
+
+bool PageHost::paint(Page* page, Media media, PrVec2 viewport, const PrAppDisplay& display,
+        const PrAppUserPreferences& preferences, PrDrawList* list) {
+    // A paint for print media shows the pages on US letter paper down the viewport.
+    if (media == Media_Print && page->htmlPage != nullptr) {
+        page->viewport = viewport;
+        prHtmlViewSetViewport(viewOf(page), viewport);
+    }
+    PrHtmlView* view = nullptr;
+    if (media == Media_Print)
+        view = preparePrint(page, prLayoutPageBoxDefault(), display, preferences);
+    else
+        view = prepareScreen(page, viewport, display, preferences);
+    if (view == nullptr)
+        return false;
+    // The list is the caller's, with what the caller has recorded in it, so the document is recorded in it once.
+    prHtmlViewFlush(view);
+    prLayoutCompositorPlay(page->compositor, 0, list);
+    if (state_->verify && media == Media_Print)
+        verifyPrint(page, prHtmlPagePresentation(page->htmlPage));
+    else if (state_->verify)
+        verifyRender(page, prHtmlPagePresentation(page->htmlPage));
+    return true;
+}
+
+bool PageHost::print(Page* page, const PrLayoutPageBox& initial, const PrAppDisplay& display,
+        const PrAppUserPreferences& preferences, std::vector<PrintedPage>& pages) {
+    PrHtmlView* view = preparePrint(page, initial, display, preferences);
+    if (view == nullptr)
+        return false;
     uint32_t count = prHtmlViewPageCount(view);
-    PrTimePerf paginated = prTimePerfNow();
-    prHtmlViewSetMarking(view, structure != nullptr ? PrLayoutMarking_Content : PrLayoutMarking_None);
     for (uint32_t i = 0; i < count; ++i) {
         PrDrawList* list = prDrawListCreate();
         prHtmlViewPaintPage(view, i, list);
@@ -1793,40 +1678,20 @@ bool PageHost::print(Page* page, const PrLayoutPageBox& initial, const PrAppDisp
             .trim = prLayoutRectToPx(sheet.trim),
         });
     }
-    PrTimePerf painted = prTimePerfNow();
-    prHtmlViewSetMarking(view, PrLayoutMarking_None);
     if (state_->verify)
         verifyPrint(page, prHtmlPagePresentation(page->htmlPage));
-    if (structure != nullptr)
-        prHtmlStructureAppend(page->htmlPage, structure);
-    if (timings != nullptr) {
-        *timings = PrintTimings{
-            .paginate = prTimePerfMilliseconds(started, paginated),
-            .paint = prTimePerfMilliseconds(paginated, painted),
-            .structure = prTimePerfMilliseconds(painted, prTimePerfNow()),
-        };
-    }
     return true;
 }
 
 bool PageHost::writeDocument(Page* page, Media media, const PrLayoutPageBox& pageBox, PrVec2 viewport,
         PrDrawWriterBackend backend, const std::filesystem::path& path, DocumentTimings* PR_NULLABLE timings) {
-    std::vector<PrintedPage> pages;
-    PrintTimings phases{};
     PrTimePerf started = prTimePerfNow();
-    PrDrawStructure* structure = prDrawStructureCreate(nullptr);
-    // The paint marks the content, which gives its text runs their text, and a format that tags its content joins the
-    // marks to the structure.
-    bool ok = false;
-    if (media == Media_Print) {
-        ok = print(page, pageBox, prAppDisplayDefault(), userPreferences(), pages, structure, &phases);
-    } else {
-        PrDrawList* list = prDrawListCreate();
-        pages.push_back(PrintedPage{.list = list, .extent = viewport});
-        ok = paint(page, Media_Screen, viewport, prAppDisplayDefault(), userPreferences(), list, structure);
-    }
-    if (!ok)
-        fprintf(stderr, "%s: no rendering to write\n", pageName(page).c_str());
+    PrHtmlView* view = nullptr;
+    if (media == Media_Print)
+        view = preparePrint(page, pageBox, prAppDisplayDefault(), userPreferences());
+    else
+        view = prepareScreen(page, viewport, prAppDisplayDefault(), userPreferences());
+    PrTimePerf prepared = prTimePerfNow();
     PrDrawWriterOptions options = prDrawWriterOptionsDefault();
     options.compress = state_->compress;
     options.images = state_->images;
@@ -1834,61 +1699,46 @@ bool PageHost::writeDocument(Page* page, Media media, const PrLayoutPageBox& pag
     options.device = state_->renderer != nullptr ? prDrawRendererDevice(state_->renderer) : nullptr;
     options.tasks = state_->workers;
     PrDrawWriter* writer = nullptr;
-    ok = ok && prDrawWriterCreate(backend, &options, &writer) == PrStatus_Ok;
-    if (ok) {
-        std::vector<std::string> outputs;
-        std::string title = pageTitle(page);
-        PrDrawDocumentDesc desc{
-            .write = [](void* PR_NULLABLE context, uint32_t output, PrByteView data) {
-                std::vector<std::string>& written = *static_cast<std::vector<std::string>*>(context);
-                if (output >= written.size())
-                    written.resize(output + 1);
-                written[output].append(reinterpret_cast<const char*>(data.data), data.size);
-            },
-            .context = &outputs,
-            .structure = structure,
-            .title = title,
-            .language = prDrawStructureNodeDesc(structure, kPrDrawStructureRoot).language,
-        };
-        std::vector<PrDrawPage> written;
-        for (const PrintedPage& printed : pages)
-            written.push_back(PrDrawPage{
-                .list = printed.list,
-                .extent = printed.extent,
-                .bleed = printed.bleed,
-                .trim = printed.trim,
-            });
-        PrTimePerf writing = prTimePerfNow();
-        prDrawWriterWrite(writer, &desc, written.data(), uint32_t(written.size()));
-        PrTimePerf filing = prTimePerfNow();
-        // The files of an earlier write go first, so that what remains is this write's.
-        std::error_code error;
-        for (const std::filesystem::path& file : documentFiles(path))
-            std::filesystem::remove(file, error);
-        size_t bytes = 0;
-        for (size_t i = 0; i < outputs.size() && ok; ++i) {
-            std::filesystem::path file = outputs.size() > 1 ? pageFile(path, uint32_t(i + 1)) : path;
-            const std::string& output = outputs[i];
-            ok = prFileWrite(file.string(), prStringBytes(output));
-            bytes += output.size();
-        }
-        if (timings != nullptr) {
-            *timings = DocumentTimings{
-                .pages = uint32_t(pages.size()),
-                .bytes = bytes,
-                .print = phases,
-                .other = prTimePerfMilliseconds(started, writing) - phases.paginate - phases.paint - phases.structure,
-                .write = prTimePerfMilliseconds(writing, filing),
-                .file = prTimePerfMilliseconds(filing, prTimePerfNow()),
-            };
-        }
-        if (!ok)
-            fprintf(stderr, "%s: cannot write %s\n", pageName(page).c_str(), path.string().c_str());
-    }
+    std::vector<std::string> outputs;
+    PrHtmlViewDocumentTimings phases{};
+    bool ok = view != nullptr && prDrawWriterCreate(backend, &options, &writer) == PrStatus_Ok;
+    ok = ok && prHtmlViewWriteDocument(view, writer, [](void* PR_NULLABLE context, uint32_t output, PrByteView data) {
+        std::vector<std::string>& written = *static_cast<std::vector<std::string>*>(context);
+        if (output >= written.size())
+            written.resize(output + 1);
+        written[output].append(reinterpret_cast<const char*>(data.data), data.size);
+    }, &outputs, &phases);
     prDrawWriterDestroy(writer);
-    prDrawStructureDestroy(structure);
-    for (const PrintedPage& printed : pages)
-        prDrawListRelease(printed.list);
+    if (!ok) {
+        fprintf(stderr, "%s: no rendering to write\n", pageName(page).c_str());
+        return false;
+    }
+    if (state_->verify && media == Media_Print)
+        verifyPrint(page, prHtmlPagePresentation(page->htmlPage));
+    PrTimePerf filing = prTimePerfNow();
+    // The files of an earlier write go first, so that what remains is this write's.
+    std::error_code error;
+    for (const std::filesystem::path& file : documentFiles(path))
+        std::filesystem::remove(file, error);
+    size_t bytes = 0;
+    for (size_t i = 0; i < outputs.size() && ok; ++i) {
+        std::filesystem::path file = outputs.size() > 1 ? documentPageFile(path, uint32_t(i + 1)) : path;
+        ok = prFileWrite(file.string(), prStringBytes(outputs[i]));
+        bytes += outputs[i].size();
+    }
+    if (timings != nullptr) {
+        *timings = DocumentTimings{
+            .pages = phases.pages,
+            .bytes = bytes,
+            .layout = prTimePerfMilliseconds(started, prepared),
+            .paint = phases.paint,
+            .structure = phases.structure,
+            .write = phases.write,
+            .file = prTimePerfMilliseconds(filing, prTimePerfNow()),
+        };
+    }
+    if (!ok)
+        fprintf(stderr, "%s: cannot write %s\n", pageName(page).c_str(), path.string().c_str());
     return ok;
 }
 
@@ -1917,20 +1767,6 @@ void PageHost::prepareWithFetches(PrHtmlView* view, void (*prepare)(PrHtmlView* 
             break;
         prepare(view);
     }
-}
-
-std::vector<std::filesystem::path> PageHost::documentFiles(const std::filesystem::path& path) {
-    std::error_code error;
-    if (std::filesystem::exists(path, error))
-        return {path};
-    std::vector<std::filesystem::path> files;
-    for (uint32_t number = 1;; ++number) {
-        std::filesystem::path file = pageFile(path, number);
-        if (!std::filesystem::exists(file, error))
-            break;
-        files.push_back(file);
-    }
-    return files;
 }
 
 PrTaskPool* PR_NULLABLE PageHost::workers() const {

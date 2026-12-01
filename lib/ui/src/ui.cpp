@@ -489,15 +489,16 @@ struct Ui {
     PrLayoutWheelSequence wheelSequence;
     PrLayoutNode wheelLatch;
 
-    // The activity of the scroll containers, which shows their scrollbars as the user prefers, and the states that the
-    // last frame gives them to play with (prUiSetScrollbarStates).
-    PrLayoutScrollbarActivity* scrollbarActivity;
-    RawArray<PrLayoutScrollbarState> scrollbarStates;
-    float scrollbarOpacity;         // of the scrollbars of the containers that have no state
+    // The compositor that each frame commits the tree to, which shows the scrollbars as their containers are active,
+    // the offsets that a commit gives it, and the portals whose roots the last frame committed, by their viewports.
+    PrLayoutCompositor* compositor;
     RawArray<PrLayoutSceneScroll> scrollOffsets;
-    RawArray<PrLayoutNode> scrollables;   // the nodes that a round made scrollable, until they no longer are
-    UiScrollbarPointer scrollbar;         // the scrollbar that the pointer is on, and the drag of a thumb
-    PrLayoutSmoothScrolls* smoothScrolls; // the smooth scrolls that the program asked for (prUiScrollTo)
+    RawArray<PrUiViewport> committedPortals;
+    RawArray<PrUiViewport> committingPortals;
+
+    RawArray<PrLayoutNode> scrollables;     // the nodes that a round made scrollable, until they no longer are
+    UiScrollbarPointer scrollbar;           // the scrollbar that the pointer is on, and the drag of a thumb
+    PrLayoutSmoothScrolls* smoothScrolls;   // the smooth scrolls that the program asked for (prUiScrollTo)
 
     UiCarry payload;
     PrLayoutNode dropOver;          // the innermost of the previous round's drop targets under the pointer
@@ -1389,7 +1390,7 @@ bool scrollbarAt(Ui* ui, PrLayoutNode node, PrVec2 at, PrLayoutNode* container, 
     if (ui->pointerViewport != kPrUiViewportMain || ui->scrollables.count == 0)
         return false;
     for (PrLayoutNode n = node; n != kPrLayoutNodeNone; n = parentOf(ui, n)) {
-        if (takes(ui, n, PrUiFlag_Scrollable) && prLayoutScrollbarActivityShows(ui->scrollbarActivity, n, ui->time) &&
+        if (takes(ui, n, PrUiFlag_Scrollable) && prLayoutCompositorScrollbarShows(ui->compositor, 0, n) &&
                 prLayoutNodeScrollbarHit(ui->tree, n, prLayoutVecFromPx(at), hit)) {
             *container = n;
             return true;
@@ -1398,17 +1399,17 @@ bool scrollbarAt(Ui* ui, PrLayoutNode node, PrVec2 at, PrLayoutNode* container, 
     return false;
 }
 
-// Tells the scrollbars' activity where the pointer is on them.
+// Tells the compositor where the pointer is on the scrollbars.
 void notePointer(Ui* ui) {
     const UiScrollbarPointer& s = ui->scrollbar;
     PrLayoutScrollFlags axis = s.over || s.dragging ? s.hit.axis : PrLayoutScrollFlags(0);
     PrLayoutScrollFlags thumb = s.hit.part == PrLayoutScrollbarPart_Thumb ? axis : PrLayoutScrollFlags(0);
-    prLayoutScrollbarActivityNotePointer(ui->scrollbarActivity, axis != 0 ? s.node : kPrLayoutNodeNone,
+    prLayoutCompositorNoteScrollbarPointer(ui->compositor, 0, axis != 0 ? s.node : kPrLayoutNodeNone,
         s.over ? axis : PrLayoutScrollFlags(0), s.over ? thumb : PrLayoutScrollFlags(0),
-        s.dragging ? axis : PrLayoutScrollFlags(0), ui->time);
+        s.dragging ? axis : PrLayoutScrollFlags(0));
 }
 
-// Finds the scrollbar under the pointer, unless a thumb is held, and tells the activity.
+// Finds the scrollbar under the pointer, unless a thumb is held, and tells the compositor.
 void hoverScrollbar(Ui* ui) {
     UiScrollbarPointer& s = ui->scrollbar;
     if (!s.dragging) {
@@ -1467,29 +1468,61 @@ void dragThumb(Ui* ui) {
     scrollAlong(ui, s.node, s.hit.axis, (x ? start.x : start.y) + (along - s.origin) * s.hit.perPx);
 }
 
-// Notes the offsets of the scroll containers that the user may scroll, which the frame plays, and takes the states of
-// their scrollbars for the frame, asking for the frame that a fade needs next.
-void noteScrollbars(Ui* ui) {
-    ui->scrollOffsets.clear();
+// Drops the scroll containers that are gone or that the user may no longer scroll, and commits the tree's scene to the
+// compositor with the tree's scroll offsets, in the target's pixels of the frame's display.
+void commit(Ui* ui) {
     uint32_t kept = 0;
     for (uint32_t i = 0; i < ui->scrollables.count; ++i) {
         PrLayoutNode node = ui->scrollables.data[i];
-        if (prLayoutNodeIsValid(ui->tree, node) && takes(ui, node, PrUiFlag_Scrollable)) {
+        if (prLayoutNodeIsValid(ui->tree, node) && takes(ui, node, PrUiFlag_Scrollable))
             ui->scrollables.data[kept++] = node;
-            ui->scrollOffsets.push(PrLayoutSceneScroll{node, prLayoutNodeScroll(ui->tree, node)});
-        } else if (UiSlot* s = const_cast<UiSlot*>(findSlot(ui, node))) {
+        else if (UiSlot* s = const_cast<UiSlot*>(findSlot(ui, node)))
             s->scrollable = false;
-        }
     }
     ui->scrollables.count = kept;
-    PrLayoutScrollbarActivity* activity = ui->scrollbarActivity;
-    prLayoutScrollbarActivityNoteScrolls(activity, ui->scrollOffsets.data, ui->scrollOffsets.count, ui->time);
-    double next = 0;
-    uint32_t count = prLayoutScrollbarActivityStates(activity, ui->time, nullptr, 0, &ui->scrollbarOpacity, &next);
-    ui->scrollbarStates.resize(count);
-    prLayoutScrollbarActivityStates(activity, ui->time, ui->scrollbarStates.data, count, &ui->scrollbarOpacity, &next);
-    if (next != 0 && (ui->frameTime == 0 || next < ui->frameTime))
-        ui->frameTime = next;
+    const PrLayoutScene* scene = prLayoutTreeScene(ui->tree);
+    ui->scrollOffsets.resize(prLayoutSceneScrolls(ui->tree, scene, nullptr, 0));
+    prLayoutSceneScrolls(ui->tree, scene, ui->scrollOffsets.data, ui->scrollOffsets.count);
+    float ratio = ui->display.pixelRatio;
+    PrLayoutCommit commit{
+        .scene = scene,
+        .transform = prAffine2Scale(PrVec2{ratio, ratio}),
+        .scrolls = ui->scrollOffsets.data,
+        .scrollCount = ui->scrollOffsets.count,
+    };
+    prLayoutCompositorCommit(ui->compositor, &commit);
+    prLayoutSceneRelease(scene);
+    // The root of each portal that shows in a viewport of its own is a content of its own, for its viewport, in px: the
+    // viewport's window plays it at its own display's pixel ratio (prLayoutCompositorPlay).
+    ui->committingPortals.clear();
+    for (uint32_t i = 0; i < ui->portals.count; ++i) {
+        const UiPortal& portal = ui->portals.data[i];
+        const PrLayoutScene* rooted = portal.root != kPrLayoutNodeNone ? prLayoutNodeScene(ui->tree, portal.root) : nullptr;
+        if (rooted == nullptr)
+            continue;
+        ui->scrollOffsets.resize(prLayoutSceneScrolls(ui->tree, rooted, nullptr, 0));
+        prLayoutSceneScrolls(ui->tree, rooted, ui->scrollOffsets.data, ui->scrollOffsets.count);
+        PrLayoutCommit shown{
+            .embed = portal.key,
+            .scene = rooted,
+            .transform = prAffine2Identity(),
+            .scrolls = ui->scrollOffsets.data,
+            .scrollCount = ui->scrollOffsets.count,
+        };
+        prLayoutCompositorCommit(ui->compositor, &shown);
+        prLayoutSceneRelease(rooted);
+        ui->committingPortals.push(portal.key);
+    }
+    for (uint32_t i = 0; i < ui->committedPortals.count; ++i) {
+        bool shows = false;
+        for (uint32_t k = 0; k < ui->committingPortals.count && !shows; ++k)
+            shows = ui->committingPortals.data[k] == ui->committedPortals.data[i];
+        if (!shows)
+            prLayoutCompositorRemove(ui->compositor, ui->committedPortals.data[i]);
+    }
+    RawArray<PrUiViewport> committed = ui->committedPortals;
+    ui->committedPortals = ui->committingPortals;
+    ui->committingPortals = committed;
 }
 
 void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
@@ -2765,15 +2798,14 @@ using namespace pr_impl;
 // C opaque types
 struct PrUi : Ui {};
 
-PrUi* prUiCreate(PrLayoutTree* tree) {
+PrUi* prUiCreate(const PrUiDesc* desc) {
     PrUi* ui = allocZeroed<PrUi>();
-    ui->tree = tree;
+    ui->tree = desc->tree;
+    ui->compositor = desc->compositor;
     ui->display = prAppDisplayDefault();
     ui->cursor = PrAppCursor_Arrow;
     ui->epoch = 1;
-    ui->scrollbarActivity = prLayoutScrollbarActivityCreate();
     ui->smoothScrolls = prLayoutSmoothScrollsCreate();
-    ui->scrollbarOpacity = 1;
     ui->scrollbar.node = kPrLayoutNodeNone;
     return ui;
 }
@@ -2796,10 +2828,10 @@ void prUiDestroy(PrUi* PR_NULLABLE ui) {
         prMemoryFree(state.data);
     }
     ui->deferred.reset();
-    prLayoutScrollbarActivityDestroy(ui->scrollbarActivity);
     prLayoutSmoothScrollsDestroy(ui->smoothScrolls);
-    ui->scrollbarStates.reset();
     ui->scrollOffsets.reset();
+    ui->committedPortals.reset();
+    ui->committingPortals.reset();
     ui->scrollables.reset();
     ui->slots.reset();
     ui->states.reset();
@@ -2855,6 +2887,10 @@ void prUiDestroy(PrUi* PR_NULLABLE ui) {
     if (ui->portalRootStyle != 0)
         prLayoutStyleRelease(ui->tree, ui->portalRootStyle);
     prMemoryFree(ui);
+}
+
+PrLayoutCompositor* prUiCompositor(const PrUi* ui) {
+    return ui->compositor;
 }
 
 PrLayoutTree* prUiTree(const PrUi* ui) {
@@ -2915,7 +2951,7 @@ uint32_t prUiFrame(PrUi* ui, const PrUiFrameDesc* desc, PrUiBuildFn build, void*
     // Scrollbars take room as the user prefers, and otherwise show over the content.
     bool room = desc->preferences.scrollbarsTakeSpace;
     prLayoutTreeSetScrollbarKind(ui->tree, room ? PrLayoutScrollbarKind_Room : PrLayoutScrollbarKind_Overlay);
-    prLayoutScrollbarActivitySetWhileActive(ui->scrollbarActivity,
+    prLayoutTreeSetScrollbarsWhileActive(ui->tree,
         desc->preferences.scrollbarVisibility == PrAppScrollbarVisibility_WhileActive);
     ui->viewport = desc->extent;
     bool bounded = desc->portalExtent.x > 0 && desc->portalExtent.y > 0;
@@ -2973,7 +3009,7 @@ uint32_t prUiFrame(PrUi* ui, const PrUiFrameDesc* desc, PrUiBuildFn build, void*
     } while (rounds < limit && (ui->consumed < ui->queue.count || settle));
     buildTitleBarRegions(ui);
     compactQueue(ui);
-    noteScrollbars(ui);
+    commit(ui);
     return rounds;
 }
 
@@ -3012,12 +3048,6 @@ void prUiRequestMotion(PrUi* ui, PrLayoutNode node) {
 void prUiRequestFrameAt(PrUi* ui, double time) {
     if (ui->frameTime == 0 || time < ui->frameTime)
         ui->frameTime = time;
-}
-
-void prUiSetScrollbarStates(const PrUi* ui, PrLayoutScenePlayOptions* options) {
-    options->scrollbars = ui->scrollbarStates.data;
-    options->scrollbarCount = ui->scrollbarStates.count;
-    options->scrollbarOpacity = ui->scrollbarOpacity;
 }
 
 void prUiRequestMotionAt(PrUi* ui, PrLayoutNode node, double time) {
@@ -3276,15 +3306,18 @@ PrAppOutput prUiOutput(const PrUi* ui) {
     // A caret in a portal's viewport is in that viewport's window.
     PrUiViewport focused = prUiNodeViewport(ui, ui->focus);
     PrAppWindow* textInputWindow = focused != kPrUiViewportMain ? viewportWindow(ui, focused) : nullptr;
+    // The compositor wants frames as its scrollbars fade, at a time on its clock in milliseconds.
+    double fade = prLayoutCompositorFrameTime(ui->compositor) / 1000;
+    double frameTime = fade != 0 && (ui->frameTime == 0 || fade < ui->frameTime) ? fade : ui->frameTime;
     return PrAppOutput{
         .cursor = ui->cursor,
         .wantsFrame = ui->frameRequested || ui->tweening || ui->repeating || ui->nextActivations.count != 0 ||
-            ui->queue.count != 0,
+            ui->queue.count != 0 || prLayoutCompositorWantsFrame(ui->compositor),
         .hasTextInput = ui->hasTextInput,
         .textInputKind = ui->textInputKind,
         .textInput = ui->textInput,
         .textInputWindow = textInputWindow,
-        .frameTime = ui->frameTime,
+        .frameTime = frameTime,
         .titleBarRegions = ui->titleBarRegions.data,
         .titleBarRegionCount = ui->titleBarRegions.count,
         .dropOperation = dropOperationOf(ui),
