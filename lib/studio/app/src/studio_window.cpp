@@ -490,6 +490,7 @@ PrAppOutput renderFrame(PrStudioWindow* w, const PrAppFrame* f) {
     PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
     options.scrolls = w->scrolls.data;
     options.scrollCount = w->scrolls.count;
+    prUiSetScrollbarStates(w->ui, &options);
     options.canvasFilled = true;
     PrTimePerf sceneTaken = prTimePerfNow();
     float ratio = f->display.pixelRatio;

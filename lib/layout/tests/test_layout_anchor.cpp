@@ -247,3 +247,73 @@ TEST_CASE("a vertical-rl document is anchored from its right edge, and a narrowe
     f.layout(px(100, 100));
     CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, kPrLayoutNodeNone).x) == -130);
 }
+
+TEST_CASE("a box's bounds for anchoring hold the boxes out of flow in it that a box around it holds") {
+    // The root and its empty child show nothing of their own at the offset, but hold a box out of flow that the
+    // viewport holds, which holds the anchor.
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    f.element(root, block(10));
+    PrLayoutNode empty = f.element(root, block(0));
+    PrLayoutBoxStyle placed = block(1200);
+    placed.position = PrLayoutPosition_Absolute;
+    placed.inset[PrRectSide_Left] = prLayoutLengthPx(0);
+    placed.inset[PrRectSide_Top] = prLayoutLengthPx(50);
+    placed.width = prLayoutLengthPx(100);
+    PrLayoutNode out = f.element(empty, placed);
+    PrLayoutNode changer = f.element(out, block(0));
+    PrLayoutNode anchor = f.element(out, block(100));
+    f.layout(px(100, 200));
+    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, px(0, 120));
+    prLayoutNodeSetStyle(f.tree, changer, f.style(block(100)));
+    f.layout(px(100, 200));
+    CHECK(viewportY(f) == 220);
+    CHECK(f.bounds(anchor).top == doctest::Approx(-70));
+    CHECK(verified(f.tree));
+}
+
+TEST_CASE("the element that the user edits is the anchor while it shows, though content before it shows too") {
+    Fixture f;
+    Array<PrLayoutNode> b;
+    blocks(f, 10, b);
+    f.layout(px(100, 200));
+    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, px(0, 150));
+    prLayoutTreeSetEdited(f.tree, b[3]);
+    // Growth between the block at the top of what shows and the edited block keeps the edited block in place.
+    prLayoutNodeSetStyle(f.tree, b[2], f.style(block(160)));
+    f.layout(px(100, 200));
+    CHECK(viewportY(f) == 210);
+    CHECK(f.bounds(b[3]).top == doctest::Approx(150));
+    // An edited block that does not show is no anchor, and the block at the top of what shows is.
+    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, px(0, 450));
+    prLayoutTreeSetEdited(f.tree, b[0]);
+    prLayoutNodeSetStyle(f.tree, b[0], f.style(block(120)));
+    f.layout(px(100, 200));
+    CHECK(viewportY(f) == 470);
+    CHECK(verified(f.tree));
+}
+
+TEST_CASE("an anchor is chosen in the scrollport inset by the scroll padding of its container") {
+    Fixture f;
+    PrLayoutStyle record = prLayoutStyleDefault();
+    PrLayoutBoxStyle box = block();
+    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(f.tree, &box);
+    PrLayoutScrollStyle scroll = prLayoutScrollStyleDefault();
+    scroll.padding[PrRectSide_Top] = prLayoutLengthPercent(50);
+    record.groups[PrLayoutGroup_Scroll] = prLayoutScrollStyleIntern(f.tree, &scroll);
+    PrLayoutNode root = prLayoutNodeCreateElement(f.tree, kPrLayoutNodeNone, prLayoutStyleIntern(f.tree, &record));
+    f.root = root;
+    Array<PrLayoutNode> b;
+    for (uint32_t i = 0; i < 10; ++i)
+        b.push(f.element(root, block(100)));
+    f.layout(px(100, 200));
+    PrLayoutUnit padding[PrRectSide_Count] = {};
+    REQUIRE(prLayoutNodeScrollPadding(f.tree, kPrLayoutNodeNone, padding));
+    CHECK(prLayoutUnitToPx(padding[PrRectSide_Top]) == 100);
+    // The first block shows at the top of the scrollport, under its padding, and the second is the anchor.
+    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, px(0, 50));
+    prLayoutNodeSetStyle(f.tree, b[0], f.style(block(130)));
+    f.layout(px(100, 200));
+    CHECK(viewportY(f) == 80);
+    CHECK(verified(f.tree));
+}

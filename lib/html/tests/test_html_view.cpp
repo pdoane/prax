@@ -161,7 +161,7 @@ struct Viewed {
             fetcher.settle(prHtmlPageAgent(page));
         PrLayoutCompositorDesc compositorDesc{
             .context = this,
-            .now = [](void* PR_NULLABLE) { return 0.0; },
+            .now = [](void* PR_NULLABLE context) { return static_cast<Viewed*>(context)->now; },
             .present = [](void* PR_NULLABLE context, PrDrawList* list, PrColor16) {
                 Viewed* viewed = static_cast<Viewed*>(context);
                 ++viewed->presented;
@@ -186,6 +186,16 @@ struct Viewed {
     }
 
     PrDomDocument* document() { return prHtmlWindowDocument(prHtmlPageWindow(page)); }
+
+    // Makes the user prefer reduced motion, so that keys and a wheel's notches scroll at once rather than smoothly, for
+    // a test of where they scroll.
+    void reduceMotion() {
+        PrAppUserPreferences preferences = prAppUserPreferencesDefault();
+        preferences.reducedMotion = true;
+        prHtmlViewSetUserPreferences(view, &preferences);
+        prHtmlViewUpdate(view);
+        settle();
+    }
 
     // Steps the page's clock to the next task of its event loop, and runs the task. Returns false if there is none.
     bool runNextTask() {
@@ -535,6 +545,22 @@ uint32_t paged(Viewed& v) {
     return prHtmlViewPageCount(v.view);
 }
 
+// A host's frame for a page in an 800x600 viewport: an update that commits the last job's scene and starts the next,
+// and a present.
+void frameOf(Viewed& page) {
+    prHtmlViewSetViewport(page.view, PrVec2{800, 600});
+    prHtmlViewUpdate(page.view);
+    page.settle();
+    prLayoutCompositorFrame(page.compositor);
+}
+
+// A user's wheel down by `pixels` at `point`, which the compositor scrolls, shown in a frame.
+void wheelDown(Viewed& page, PrVec2 point, float pixels) {
+    prLayoutCompositorScrollAt(page.compositor, prLayoutVecFromPx(point), prLayoutVecFromPx(PrVec2{0, pixels}),
+        PrLayoutWheelPhase_Unknown);
+    frameOf(page);
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -704,7 +730,7 @@ TEST_CASE("the offsets a document scrolls itself to reach the compositor at the 
     prHtmlViewUpdate(page.view);
     page.settle();
     PrHtmlWindow* window = prHtmlPageWindow(page.page);
-    PrCssScrollToOptions to{false, true, 0, 100};
+    PrCssScrollToOptions to{.hasTop = true, .top = 100};
     prHtmlWindowScroll(window, &to);
     CHECK_FALSE(prHtmlViewUpdate(page.view).started);
     // The compositor shows the document at 100: scrolling back to the top moves it all the way.
@@ -1396,6 +1422,7 @@ TEST_CASE("keys scroll the nearest scroll container that can move their way, and
         "<div id=s tabindex=0><div></div></div><div style='height: 5000px'></div>");
     prHtmlViewUpdate(page.view);
     page.settle();
+    page.reduceMotion();
     PrHtmlWindow* window = prHtmlPageWindow(page.page);
     prHtmlFocus(page.byId("s"), nullptr);
     send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
@@ -1419,11 +1446,34 @@ TEST_CASE("keys scroll the nearest scroll container that can move their way, and
         prLayoutUnitFromPx(-560).raw);
 }
 
+TEST_CASE("keys scroll from where the user last pressed, and stop where overscroll behavior contains them") {
+    // A scroll container that cannot take focus, which the user presses in, and which contains what it cannot take.
+    Viewed page("<style>body { margin: 0 } #s { overflow: auto; height: 100px; overscroll-behavior-y: contain }"
+        "#s div { height: 300px }</style><div id=s><div></div></div><div style='height: 5000px'></div>");
+    prHtmlViewUpdate(page.view);
+    page.reduceMotion();
+    page.settle();
+    PrHtmlWindow* window = prHtmlPageWindow(page.page);
+    clickAt(page, PrVec2{10, 10});
+    send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
+    CHECK(prCssElementScrollTop(page.byId("s")) == 40.0);
+    // At its end, the container keeps the keys from the viewport (css-overscroll-1/#overscroll-behavior-properties).
+    send(page.view, press(PrAppKey_End, PrAppKeyCode_End, ""));
+    send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
+    CHECK(prCssElementScrollTop(page.byId("s")) == 200.0);
+    CHECK(prHtmlWindowScrollY(window) == 0.0);
+    // A press past the container moves where keys scroll from, to the page.
+    clickAt(page, PrVec2{10, 300});
+    send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
+    CHECK(prHtmlWindowScrollY(window) == 40.0);
+}
+
 TEST_CASE("the wheel fires at the element under the pointer and scrolls from its box unless a listener cancels it") {
     Viewed page("<style>body { margin: 0 } #s { overflow: auto; height: 100px } #s div { height: 300px }</style>"
         "<div id=s><div id=in></div></div><div style='height: 5000px'></div>");
     prHtmlViewUpdate(page.view);
     page.settle();
+    page.reduceMotion();
     HeardWheels heard;
     PrDomEventListener listener = wheelRecorder(&heard);
     PrDomAddEventListenerOptions blocking{};
@@ -1505,28 +1555,34 @@ TEST_CASE("a wheel listener that can cancel puts its element's box, or the whole
             continue;
     };
     // The compositor's clock stands still, so each query below is at another point, which starts a new sequence.
-    CHECK_FALSE(prLayoutCompositorWheelBlocks(page.compositor, prLayoutVecFromPx(PrVec2{10, 10})));
+    CHECK_FALSE(prLayoutCompositorWheelBlocks(page.compositor, prLayoutVecFromPx(PrVec2{10, 10}),
+        PrLayoutWheelPhase_Unknown));
     PrDomAddEventListenerOptions passive{.passive = true};
     prDomEventTargetAddEventListener(a, "wheel", &listener, &passive);
     settled();
-    CHECK_FALSE(prLayoutCompositorWheelBlocks(page.compositor, prLayoutVecFromPx(PrVec2{10, 11})));
+    CHECK_FALSE(prLayoutCompositorWheelBlocks(page.compositor, prLayoutVecFromPx(PrVec2{10, 11}),
+        PrLayoutWheelPhase_Unknown));
     HeardWheels other;
     PrDomEventListener blocker = wheelRecorder(&other);
     PrDomAddEventListenerOptions blocking{};
     prDomEventTargetAddEventListener(a, "wheel", &blocker, &blocking);
     settled();
-    CHECK(prLayoutCompositorWheelBlocks(page.compositor, prLayoutVecFromPx(PrVec2{10, 10})));
-    CHECK_FALSE(prLayoutCompositorWheelBlocks(page.compositor, prLayoutVecFromPx(PrVec2{10, 60})));
+    CHECK(prLayoutCompositorWheelBlocks(page.compositor, prLayoutVecFromPx(PrVec2{10, 10}),
+        PrLayoutWheelPhase_Unknown));
+    CHECK_FALSE(prLayoutCompositorWheelBlocks(page.compositor, prLayoutVecFromPx(PrVec2{10, 60}),
+        PrLayoutWheelPhase_Unknown));
     PrDomEventListenerOptions capture = prDomEventListenerOptionsDefault();
     prDomEventTargetRemoveEventListener(a, "wheel", &blocker, &capture);
     settled();
-    CHECK_FALSE(prLayoutCompositorWheelBlocks(page.compositor, prLayoutVecFromPx(PrVec2{10, 11})));
+    CHECK_FALSE(prLayoutCompositorWheelBlocks(page.compositor, prLayoutVecFromPx(PrVec2{10, 11}),
+        PrLayoutWheelPhase_Unknown));
 
     // A listener on the window that says it is not passive makes the wheel wait anywhere.
     PrDomEventTarget* window = prHtmlWindowAsEventTarget(prHtmlPageWindow(page.page));
     prDomEventTargetAddEventListener(window, "wheel", &blocker, &blocking);
     settled();
-    CHECK(prLayoutCompositorWheelBlocks(page.compositor, prLayoutVecFromPx(PrVec2{10, 60})));
+    CHECK(prLayoutCompositorWheelBlocks(page.compositor, prLayoutVecFromPx(PrVec2{10, 60}),
+        PrLayoutWheelPhase_Unknown));
 }
 
 // A page whose iframe, 30 by 20 at (10, 10) with no border, holds a document 100 pixels tall, `inner` sets its root's
@@ -1597,8 +1653,19 @@ TEST_CASE("the wheel scrolls a frame's document, then the page around it, unless
     }
 }
 
+TEST_CASE("a press in a frame's document on nothing that takes focus focuses the frame, and keys scroll its document") {
+    ViewedFrame page("");
+    page.reduceMotion();
+    clickAt(page, PrVec2{20, 15});
+    CHECK(prHtmlActiveElement(prDomDocumentAsNode(page.document())) == page.byId("f"));
+    send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
+    CHECK(prHtmlWindowScrollY(page.frameWindow()) == 40.0);
+    CHECK(prHtmlWindowScrollY(prHtmlPageWindow(page.page)) == 0.0);
+}
+
 TEST_CASE("keys scroll the focused frame's document, then the page around it") {
     ViewedFrame page("");
+    page.reduceMotion();
     prHtmlFocus(page.byId("f"), nullptr);
     for (uint32_t i = 0; i < 3; ++i)
         send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
@@ -3280,7 +3347,8 @@ TEST_CASE("a page that the wheel scrolled keeps the reader's place as its window
     };
     frame(PrVec2{800, 600});
     // The wheel scrolls to the middle of the page through the compositor.
-    prLayoutCompositorScrollAt(page.compositor, prLayoutVecFromPx(PrVec2{400, 300}), prLayoutVecFromPx(PrVec2{0, 2000}));
+    prLayoutCompositorScrollAt(page.compositor, prLayoutVecFromPx(PrVec2{400, 300}), prLayoutVecFromPx(PrVec2{0, 2000}),
+        PrLayoutWheelPhase_Unknown);
     frame(PrVec2{800, 600});
     REQUIRE(prHtmlWindowScrollY(window) == 2000.0);
     PrDomElement* anchor = prCssDocumentElementFromPoint(page.document(), 60, 1);
@@ -3301,6 +3369,369 @@ TEST_CASE("a page that the wheel scrolled keeps the reader's place as its window
     CHECK(prHtmlWindowScrollY(window) > before);
     CHECK(prCssElementGetBoundingClientRect(anchor).y == doctest::Approx(top));
     CHECK(shown() == doctest::Approx(prHtmlWindowScrollY(window)));
+}
+
+TEST_CASE("the wheel over a fixed box that cannot take it scrolls the page, the fixed box's containing block") {
+    // A header fixed over the page, which clips what overflows it, so a user cannot scroll it
+    // (css-overscroll-1/#scroll-chain).
+    Viewed page("<style>body { margin: 0 } header { position: fixed; top: 0; left: 0; right: 0; height: 100px;"
+        "overflow: hidden } header div { height: 300px }</style>"
+        "<header><div></div></header><p style='height: 3000px'>Text</p>");
+    frameOf(page);
+    wheelDown(page, PrVec2{400, 50}, 500);
+    CHECK(prHtmlWindowScrollY(prHtmlPageWindow(page.page)) == 500.0);
+}
+
+TEST_CASE("a gesture scrolls the container that its first scroll moved, and stops at that container's end") {
+    Viewed page("<style>body { margin: 0 } #outer { overflow: auto; width: 180px; height: 80px } #outer > div {"
+        "height: 240px } #inner { overflow: auto; width: 140px; height: 50px } #inner > div { height: 150px }</style>"
+        "<div id=outer><div><div id=inner><div></div></div></div></div>");
+    frameOf(page);
+    // One gesture: the inner box takes it, to its end at 100, and the rest goes nowhere.
+    wheelDown(page, PrVec2{50, 20}, 60);
+    wheelDown(page, PrVec2{50, 20}, 60);
+    wheelDown(page, PrVec2{50, 20}, 60);
+    CHECK(prCssElementScrollTop(page.byId("inner")) == 100.0);
+    CHECK(prCssElementScrollTop(page.byId("outer")) == 0.0);
+    // The next gesture, after a pause, starts at the inner box's end, so it chains to the outer box, which it keeps.
+    page.now += kPrLayoutWheelSequenceGap + 1;
+    wheelDown(page, PrVec2{50, 20}, 30);
+    CHECK(prCssElementScrollTop(page.byId("outer")) == 30.0);
+    // A scroll at another point starts a new gesture too.
+    wheelDown(page, PrVec2{60, 10}, -10);
+    CHECK(prCssElementScrollTop(page.byId("inner")) == 90.0);
+    CHECK(prCssElementScrollTop(page.byId("outer")) == 30.0);
+}
+
+TEST_CASE("a wheel sequence that the view scrolls keeps the container that it first moved, to that container's end") {
+    Viewed page("<style>body { margin: 0 } #outer { overflow: auto; width: 180px; height: 80px } #outer > div {"
+        "height: 240px } #inner { overflow: auto; width: 140px; height: 50px } #inner > div { height: 150px }</style>"
+        "<div id=outer><div><div id=inner><div></div></div></div></div>");
+    prHtmlViewUpdate(page.view);
+    page.settle();
+    // One sequence: the inner box takes it to its end at 100, and the rest goes nowhere.
+    const double kTimes[] = {0.0, 0.05, 0.1};
+    for (double time : kTimes) {
+        PrAppEvent event = wheelAt(PrVec2{50, 20}, 60, time);
+        prHtmlViewEvent(page.view, &event, 0);
+    }
+    CHECK(prCssElementScrollTop(page.byId("inner")) == 100.0);
+    CHECK(prCssElementScrollTop(page.byId("outer")) == 0.0);
+    // After a pause, the next sequence chains past the inner box at its end.
+    PrAppEvent later = wheelAt(PrVec2{50, 20}, 30, 0.1 + kPrLayoutWheelSequenceGap / 1000 + 0.1);
+    prHtmlViewEvent(page.view, &later, 0);
+    CHECK(prCssElementScrollTop(page.byId("outer")) == 30.0);
+}
+
+TEST_CASE("a smooth scroll moves over the rendering updates, firing scroll at each and scrollend at its end") {
+    Viewed page("<style>body { margin: 0 } .s { overflow: auto; width: 200px; height: 200px } .s > div { height: 3000px }"
+        " #b { scroll-behavior: smooth }</style><div id=s class=s><div></div></div><div id=b class=s><div></div></div>");
+    prHtmlViewUpdate(page.view);
+    page.settle();
+    // Runs the page's event loop for `milliseconds` of its clock, which runs its rendering updates.
+    auto run = [&](double milliseconds) {
+        for (double until = page.now + milliseconds; page.now < until && page.runNextTask();) {
+        }
+    };
+    uint32_t scrolls = 0;
+    uint32_t ends = 0;
+    PrDomEventListener onScroll{
+        [](void* context, PrDomEvent*) { ++*static_cast<uint32_t*>(context); },
+        &scrolls,
+        1,
+        nullptr,
+        nullptr,
+    };
+    PrDomEventListener onEnd{
+        [](void* context, PrDomEvent*) { ++*static_cast<uint32_t*>(context); },
+        &ends,
+        1,
+        nullptr,
+        nullptr,
+    };
+    PrDomEventTarget* s = prDomNodeAsEventTarget(prDomElementAsNode(page.byId("s")));
+    prDomEventTargetAddEventListener(s, "scroll", &onScroll, nullptr);
+    prDomEventTargetAddEventListener(s, "scrollend", &onEnd, nullptr);
+    PrCssScrollToOptions to{.hasTop = true, .behavior = PrCssScrollBehavior_Smooth, .top = 1000};
+    prCssElementScroll(page.byId("s"), &to);
+    CHECK(prCssElementScrollTop(page.byId("s")) == 0);
+    run(100);
+    double partway = prCssElementScrollTop(page.byId("s"));
+    CHECK(partway > 0);
+    CHECK(partway < 1000);
+    CHECK(scrolls > 1);
+    CHECK(ends == 0);
+    run(1000);
+    CHECK(prCssElementScrollTop(page.byId("s")) == 1000);
+    CHECK(ends == 1);
+    // A scroll that asks for auto moves as its box's scroll-behavior says.
+    prCssElementSetScrollTop(page.byId("b"), 500);
+    CHECK(prCssElementScrollTop(page.byId("b")) == 0);
+    run(1000);
+    CHECK(prCssElementScrollTop(page.byId("b")) == 500);
+    // An instant scroll stops a smooth scroll that runs, where it puts the box.
+    to.top = 0;
+    prCssElementScroll(page.byId("s"), &to);
+    run(50);
+    PrCssScrollToOptions instant{.hasTop = true, .behavior = PrCssScrollBehavior_Instant, .top = 200};
+    prCssElementScroll(page.byId("s"), &instant);
+    CHECK(prCssElementScrollTop(page.byId("s")) == 200);
+    run(1000);
+    CHECK(prCssElementScrollTop(page.byId("s")) == 200);
+}
+
+TEST_CASE("keys and a wheel's notches scroll smoothly, and scrolls in quick succession add up") {
+    Viewed page("<style>body { margin: 0 } #s { overflow: auto; height: 100px } #s div { height: 300px }</style>"
+        "<div id=s tabindex=0><div></div></div>");
+    prHtmlViewUpdate(page.view);
+    page.settle();
+    auto run = [&](double milliseconds) {
+        for (double until = page.now + milliseconds; page.now < until && page.runNextTask();) {
+        }
+    };
+    prHtmlFocus(page.byId("s"), nullptr);
+    send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
+    CHECK(prCssElementScrollTop(page.byId("s")) == 0);
+    // A second press while the first scrolls goes on from where the first is heading.
+    send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
+    run(1000);
+    CHECK(prCssElementScrollTop(page.byId("s")) == 80);
+    // A wheel's notch is a line of 40 px, which it moves smoothly too. A trackpad's pixels move at once.
+    PrAppEvent event = wheelAt(PrVec2{10, 10}, 1, 5);
+    event.scroll.unit = PrAppScrollUnit_Line;
+    prHtmlViewEvent(page.view, &event, 0);
+    CHECK(prCssElementScrollTop(page.byId("s")) == 80);
+    run(1000);
+    CHECK(prCssElementScrollTop(page.byId("s")) == 120);
+    event = wheelAt(PrVec2{10, 10}, 30, 10);
+    prHtmlViewEvent(page.view, &event, 0);
+    CHECK(prCssElementScrollTop(page.byId("s")) == 150);
+}
+
+TEST_CASE("a smooth scroll into view moves each scroll container to where an instant one would put it") {
+    Viewed page("<style>body { margin: 0; height: 3000px } #outer { overflow: auto; width: 200px; height: 200px;"
+        " margin-top: 1000px } #outer > div { height: 2000px; padding-top: 600px } #target { height: 50px }</style>"
+        "<div id=outer><div><div id=target></div></div></div>");
+    prHtmlViewUpdate(page.view);
+    page.settle();
+    // Runs the page's event loop for `milliseconds` of its clock, which runs its rendering updates.
+    auto run = [&](double milliseconds) {
+        for (double until = page.now + milliseconds; page.now < until && page.runNextTask();) {
+        }
+    };
+    PrCssScrollIntoViewOptions options = prCssScrollIntoViewOptionsDefault();
+    options.behavior = PrCssScrollBehavior_Smooth;
+    prCssElementScrollIntoView(page.byId("target"), &options);
+    // Nothing moves until the rendering updates move it.
+    CHECK(prCssElementScrollTop(page.byId("outer")) == 0);
+    CHECK(prHtmlWindowScrollY(prHtmlPageWindow(page.page)) == 0);
+    run(2000);
+    // The target's top meets the top of the outer box, whose top meets the top of the viewport.
+    CHECK(prCssElementScrollTop(page.byId("outer")) == 600);
+    CHECK(prHtmlWindowScrollY(prHtmlPageWindow(page.page)) == 1000);
+}
+
+TEST_CASE("a scrollbar's thumb drags its container's content, and a press on its track moves the thumb there") {
+    Viewed page("<style>body { margin: 0 } #s { overflow-y: scroll; width: 200px; height: 200px } #s > div { height: "
+        "1000px }</style><div id=s><div></div></div>");
+    prHtmlViewUpdate(page.view);
+    page.settle();
+    uint32_t pressed = 0;
+    PrDomEventListener listener{
+        [](void* context, PrDomEvent*) { ++*static_cast<uint32_t*>(context); },
+        &pressed,
+        1,
+        nullptr,
+        nullptr,
+    };
+    prDomEventTargetAddEventListener(prDomNodeAsEventTarget(prDomElementAsNode(page.byId("s"))), "mousedown", &listener, nullptr);
+    auto send = [&](PrAppEventKind kind, PrVec2 point) {
+        PrAppEvent event{.kind = kind, .pointer = {.position = point}};
+        prHtmlViewEvent(page.view, &event, 0);
+        prHtmlViewUpdate(page.view);
+    };
+    // The vertical scrollbar runs down the right 15 px. Its track of 196 px past its insets holds a thumb of 200 / 1000
+    // of it at its top, so a px of the thumb is 800 / 156.8 px of the scroll range.
+    send(PrAppEventKind_PointerMove, PrVec2{192, 10});
+    send(PrAppEventKind_PointerDown, PrVec2{192, 10});
+    send(PrAppEventKind_PointerMove, PrVec2{192, 30});
+    send(PrAppEventKind_PointerUp, PrVec2{192, 30});
+    double dragged = prCssElementScrollTop(page.byId("s"));
+    CHECK(dragged == doctest::Approx(20 * 800 / 156.8).epsilon(0.01));
+    // Below the thumb, a press centers the thumb on the pointer, 2 px past the track's start and half the thumb's
+    // length above the pointer, and the drag goes on from there.
+    send(PrAppEventKind_PointerDown, PrVec2{192, 150});
+    CHECK(prCssElementScrollTop(page.byId("s")) == doctest::Approx((150 - 19.6 - 2) * 800 / 156.8).epsilon(0.01));
+    send(PrAppEventKind_PointerMove, PrVec2{192, 160});
+    send(PrAppEventKind_PointerUp, PrVec2{192, 160});
+    CHECK(prCssElementScrollTop(page.byId("s")) == doctest::Approx((160 - 19.6 - 2) * 800 / 156.8).epsilon(0.01));
+    CHECK(pressed == 0);
+    // A press on the content is the page's.
+    send(PrAppEventKind_PointerDown, PrVec2{50, 50});
+    CHECK(pressed == 1);
+}
+
+TEST_CASE("a trackpad's gestures keep their container through momentum and flicks in a row, until a pause") {
+    Viewed page("<style>body { margin: 0 } #outer { overflow: auto; width: 180px; height: 80px } #outer > div {"
+        "height: 240px } #inner { overflow: auto; width: 140px; height: 50px } #inner > div { height: 150px }</style>"
+        "<div id=outer><div><div id=inner><div></div></div></div></div>");
+    prHtmlViewUpdate(page.view);
+    page.settle();
+    auto scroll = [&](PrAppScrollPhase phase, float pixels, double time) {
+        PrAppEvent event = wheelAt(PrVec2{50, 20}, pixels, time);
+        event.scroll.phase = phase;
+        prHtmlViewEvent(page.view, &event, 0);
+    };
+    // A flick: the fingers touch, move and lift, and the content coasts on, a wheel each frame.
+    scroll(PrAppScrollPhase_Begin, 0, 0.0);
+    scroll(PrAppScrollPhase_Change, 60, 0.01);
+    scroll(PrAppScrollPhase_End, 0, 0.02);
+    for (int i = 1; i <= 3; ++i)
+        scroll(PrAppScrollPhase_Momentum, 10, 0.02 + i * 0.016);
+    CHECK(prCssElementScrollTop(page.byId("inner")) == 90.0);
+    // A flick that stops the coast keeps the inner box, and its coast goes on long after the inner box's end.
+    scroll(PrAppScrollPhase_Begin, 0, 0.08);
+    scroll(PrAppScrollPhase_Change, 5, 0.09);
+    scroll(PrAppScrollPhase_End, 0, 0.1);
+    for (int i = 1; i <= 20; ++i)
+        scroll(PrAppScrollPhase_Momentum, 20, 0.1 + i * 0.016);
+    CHECK(prCssElementScrollTop(page.byId("inner")) == 100.0);
+    CHECK(prCssElementScrollTop(page.byId("outer")) == 0.0);
+    // A coast that moves nothing keeps nothing: the next flick chains past the inner box at its end.
+    scroll(PrAppScrollPhase_Begin, 0, 0.43);
+    scroll(PrAppScrollPhase_Change, 30, 0.44);
+    CHECK(prCssElementScrollTop(page.byId("outer")) == 30.0);
+}
+
+TEST_CASE("a wheel along the axis that a single-axis scroll container clips passes it by, whatever it contains") {
+    // The inner box scrolls across and clips downward (css-overflow-3/#overflow-control), so a scroll down chains past
+    // it to the outer box, though it contains overscroll
+    // (css-overscroll-1/#scroll-chaining-and-boundary-default-actions).
+    Viewed page("<style>body { margin: 0 } #outer { overflow: auto; width: 180px; height: 80px } #outer > div {"
+        "height: 240px } #inner { overflow-x: auto; overflow-y: clip; overscroll-behavior: contain; width: 140px;"
+        "height: 50px } #inner > div { width: 300px; height: 150px }</style>"
+        "<div id=outer><div><div id=inner><div></div></div></div></div>");
+    frameOf(page);
+    wheelDown(page, PrVec2{50, 20}, 30);
+    CHECK(prCssElementScrollTop(page.byId("inner")) == 0.0);
+    CHECK(prCssElementScrollTop(page.byId("outer")) == 30.0);
+}
+
+TEST_CASE("the wheel scrolls from the topmost box that hit testing finds at the pointer") {
+    // A scrollable backdrop behind the content, a scroll container whose parent takes no pointer, and text.
+    Viewed page("<style>body { margin: 0 } #back { position: fixed; inset: 0; overflow: auto; z-index: -1 }"
+        "#back div { height: 3000px } #none { pointer-events: none; height: 200px } #s { pointer-events: auto;"
+        "overflow: auto; width: 200px; height: 100px } #s div { width: 100px; height: 300px }</style>"
+        "<div id=back><div></div></div><div id=none><div id=s><div></div></div></div><p style='height: 3000px'>Text"
+        "</p>");
+    frameOf(page);
+    PrHtmlWindow* window = prHtmlPageWindow(page.page);
+    // Over the scroll container's content, and over its scrollport where its content does not reach.
+    wheelDown(page, PrVec2{50, 50}, 30);
+    CHECK(prCssElementScrollTop(page.byId("s")) == 30.0);
+    wheelDown(page, PrVec2{150, 50}, 30);
+    CHECK(prCssElementScrollTop(page.byId("s")) == 60.0);
+    // Over the text, which the page paints over the backdrop below it (CSS2/#painting-order), the page scrolls.
+    wheelDown(page, PrVec2{8, 224}, 100);
+    CHECK(prHtmlWindowScrollY(window) == 100.0);
+    CHECK(prCssElementScrollTop(page.byId("back")) == 0.0);
+    // Where the page paints nothing over it, the wheel reaches the backdrop: a scroll starts in what paints at the
+    // point, not in a box that paints nothing there.
+    wheelDown(page, PrVec2{500, 300}, 100);
+    CHECK(prHtmlWindowScrollY(window) == 100.0);
+    CHECK(prCssElementScrollTop(page.byId("back")) == 100.0);
+    CHECK(prCssElementScrollTop(page.byId("s")) == 60.0);
+}
+
+TEST_CASE("a user's scroll starts in the scene where hit testing the tree says it does") {
+    // On pages whose boxes paint where they are, or lie within a scroll container's scrollport, the scroll container
+    // that the scene finds at each point is the one around the topmost box that the tree's hit test finds there, or
+    // that box if it is one.
+    const char* pages[] = {
+        // A backdrop that takes no pointer, behind the content, a fixed bar over it, and a header that cannot scroll.
+        "<style>body { margin: 0 } .sky { position: fixed; inset: 0; overflow: hidden; z-index: -1;"
+            "pointer-events: none } .sky div { position: absolute; top: 150vh; width: 400px; height: 400px;"
+            "border-radius: 50% } .bar { position: fixed; top: 0; left: 0; right: 0; height: 40px; overflow: hidden }"
+            ".bar div { height: 90px }</style><div class=sky><div></div></div><div class=bar><div>Bar</div></div>"
+            "<p style='margin: 60px 20px; height: 3000px'>Text <span>in a span</span></p>",
+        // Scroll containers: nested, rounded, one that takes no pointer with a child that does, and a box that escapes
+        // its scroll container to its containing block.
+        "<style>body { margin: 0; position: relative } .s { overflow: auto; height: 150px; width: 300px;"
+            "margin: 10px } .s > div { height: 400px } .round { border-radius: 70px } .none { pointer-events: none }"
+            ".none .s { pointer-events: auto; width: 120px; height: 80px } .out { position: absolute; left: 500px;"
+            "top: 0; width: 200px; height: 100px; background: teal }</style>"
+            "<div class=s><div><div class=s><div>Inner</div></div></div></div><div class='s round'><div></div></div>"
+            "<div class='s none'><div><div class=s><div></div></div></div></div>"
+            "<div class=s><div><div class=out></div></div></div><div style='height: 2000px'></div>",
+        // Layers: a turned scroll container, a clip path around one, and one under opacity.
+        "<style>body { margin: 0 } .s { overflow: auto; height: 150px; width: 250px } .s > div { height: 400px }"
+            ".turn { transform: rotate(20deg); margin: 60px } .clip { clip-path: circle(80px); position: relative;"
+            "width: 250px; height: 150px } .fade { opacity: 0.5; position: absolute; left: 450px; top: 300px }</style>"
+            "<div class='s turn'><div></div></div><div class=clip><div class=s><div></div></div></div>"
+            "<div class='s fade'><div></div></div><div style='height: 2000px'></div>",
+        // Inline content and tables: an inline-block scroll container among text, and one in a cell.
+        "<style>body { margin: 0; font: 20px/1 sans-serif } .s { overflow: auto; height: 60px; width: 150px;"
+            "display: inline-block } .s span { display: block; height: 200px } td { padding: 10px }</style>"
+            "<p>Words <span class=s><span>In</span></span> more words</p>"
+            "<table border=1><tr><td>Cell<td><div class=s><span></span></div></table><div style='height: 2000px'></div>",
+    };
+    for (const char* html : pages) {
+        CAPTURE(html);
+        Viewed page(html);
+        frameOf(page);
+        PrLayoutTree* tree = prCssPresentationTree(prHtmlPagePresentation(page.page));
+        auto check = [&] {
+            const PrLayoutScene* scene = prLayoutTreeScene(tree);
+            Array<PrLayoutSceneScroll> scrolls(prLayoutSceneScrolls(tree, scene, nullptr, 0));
+            prLayoutSceneScrolls(tree, scene, scrolls.data(), scrolls.count());
+            uint32_t inContainers = 0;
+            for (float y = 3; y < 600; y += 17) {
+                for (float x = 3; x < 800; x += 17) {
+                    PrLayoutVec point = prLayoutVecFromPx(PrVec2{x, y});
+                    PrLayoutNode hit = kPrLayoutNodeNone;
+                    PrLayoutNode expected = kPrLayoutNodeNone;
+                    if (prLayoutTreeHitTest(tree, point, &hit, 1) != 0) {
+                        PrLayoutScrollInfo info{};
+                        bool own = prLayoutNodeScrollInfo(tree, hit, &info) && info.scrollContainer;
+                        expected = own ? hit : prLayoutNodeScrollContainer(tree, hit);
+                    }
+                    PrLayoutNode found = prLayoutSceneScrollerAt(scene, point, scrolls.data(), scrolls.count());
+                    CAPTURE(x);
+                    CAPTURE(y);
+                    REQUIRE(found == expected);
+                    inContainers += expected != kPrLayoutNodeNone ? 1 : 0;
+                }
+            }
+            return inContainers;
+        };
+        CHECK(check() > 0);
+        // Scrolled, the page and its first scroll container move what lies under each point.
+        PrCssScrollToOptions down{.hasTop = true, .top = 70};
+        prHtmlWindowScroll(prHtmlPageWindow(page.page), &down);
+        PrDomElement* first = nullptr;
+        REQUIRE(prCssNodeQuerySelector(prDomDocumentAsNode(page.document()), ".s", &first) == PrStatus_Ok);
+        if (first != nullptr)
+            prCssElementSetScrollTop(first, 45);
+        frameOf(page);
+        check();
+    }
+}
+
+TEST_CASE("the wheel passes through a scroll container that takes no pointer to what lies beneath it") {
+    // An overlay that a user could scroll, over the page, which lets the pointer through.
+    Viewed page("<style>body { margin: 0 } #over { position: fixed; inset: 0; overflow: auto; pointer-events: none }"
+        "#over div { height: 3000px }</style><div id=over><div></div></div><p style='height: 3000px'>Text</p>");
+    frameOf(page);
+    wheelDown(page, PrVec2{400, 300}, 200);
+    CHECK(prHtmlWindowScrollY(prHtmlPageWindow(page.page)) == 200.0);
+    CHECK(prCssElementScrollTop(page.byId("over")) == 0.0);
+    // Once the overlay takes the pointer, which changes nothing it paints, the wheel scrolls it.
+    prDomElementSetAttribute(page.byId("over"), "style", "pointer-events: auto");
+    frameOf(page);
+    page.now += kPrLayoutWheelSequenceGap + 1;
+    wheelDown(page, PrVec2{400, 300}, 100);
+    CHECK(prHtmlWindowScrollY(prHtmlPageWindow(page.page)) == 200.0);
+    CHECK(prCssElementScrollTop(page.byId("over")) == 100.0);
 }
 
 TEST_CASE("SVG content is hit over a shape's fill or stroke as pointer-events says, or else the svg is") {

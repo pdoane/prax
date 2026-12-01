@@ -11,6 +11,7 @@
 #pragma once
 
 #include "pr/css_presentation.h"
+#include "pr/css_view.h"
 #include "pr/dom.h"
 #include "pr/hash_index.h"
 #include "pr/layout_page.h"
@@ -430,9 +431,13 @@ struct CssPresentation {
     uint64_t unloadedFacesVersion;
 
     PrLayoutTree* tree;
-    PrLayoutNode root;                    // the box of the document's root, which the viewport lays out, or none
-    PrTextShaper* shaper;                 // the shaper for the tree's text and for the content of svg elements
-    PrTextureCache* PR_NULLABLE textures; // the cache that realizes the tree's images and the rasters of svg content
+    PrLayoutScrollbarActivity* scrollbarActivity; // how the tree's scrollbars show, as the user prefers
+    PrLayoutSmoothScrolls* smoothScrolls;         // the smooth scrolls that the document asked for
+    PrLayoutNode root;                            // the box of the document's root, which the viewport lays out, or
+                                                  // none
+    PrTextShaper* shaper;                         // the shaper for the tree's text and for the content of svg elements
+    PrTextureCache* PR_NULLABLE textures;         // the cache that realizes the tree's images and the rasters of svg
+                                                  // content
     RawArray<CssParsedUserAgentSheet> userAgent;
     PrCssSheetConditions conditions; // the document's conditions when the rule set was last built
     CssRuleSet userAgentRules;       // the rules of the user agent's sheets that apply, which `rules` builds on
@@ -478,6 +483,10 @@ struct CssPresentation {
     RawArray<PrLayoutShadow> shadows;
 
     PrLayoutVec extent;                   // viewport of the last update
+
+    // The room in px, across and down, that the root's scrollbars take whatever its content, which viewport-relative
+    // lengths leave out of the extent (viewportOf).
+    PrVec2 unitGutters;
     PrLayoutNode canvasRoot;              // boxes of the root and the body when the canvas was last projected
     PrLayoutNode canvasBody;
     CssFontBases rootFont;                   // font bases of the root at the last restyle, for root-relative lengths
@@ -714,6 +723,10 @@ inline bool cssPresentationSvgIdle(const CssPresentation* presentation) {
 // kPrLayoutNodeNone.
 PrLayoutNode cssPresentationBox(const PrCssPresentation* presentation, const PrDomNode* node);
 
+// Returns the box that scrolls for `element`: its own, or the field of a one-line text control, which is what scrolls
+// there (lib/html's sheet). Returns kPrLayoutNodeNone if the element has no box.
+PrLayoutNode cssPresentationScrollBox(PrCssPresentation* presentation, const PrDomElement* element);
+
 // Returns the node of the document that a layout node presents, or null.
 PrDomNode* PR_NULLABLE cssPresentationNodeFromLayout(const PrCssPresentation* presentation, PrLayoutNode node);
 
@@ -813,10 +826,24 @@ bool cssPresentationMapFromContent(PrCssPresentation* presentation, const PrDomE
     uint32_t count);
 
 // Scrolls the scroll container `node`, or the viewport for kPrLayoutNodeNone, to `offset` within its range as the last
-// layout left it (cssom-view-1/#perform-a-scroll). If the offset changes, scroll and scrollend events are due at the
-// next run of the scroll steps, at the element or, for the viewport, at the document. Does nothing for a node that is
-// not a scroll container.
-void cssPresentationScrollTo(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec offset);
+// layout left it (cssom-view-1/#perform-a-scroll), at once, or smoothly if `smooth` is set and the user does not prefer
+// reduced motion. A scroll stops a smooth scroll of the container that runs. If the offset changes, a scroll event is
+// due at each run of the scroll steps that moves it, and scrollend at the run that ends it, at the element or, for the
+// viewport, at the document. Does nothing for a node that is not a scroll container.
+void cssPresentationScrollTo(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec offset, bool smooth);
+
+// Returns true if a scroll of `node`, or of the viewport for kPrLayoutNodeNone, that `behavior` asks for moves
+// smoothly: smooth, or auto where the box's element, or the root element for the viewport, has a scroll-behavior of
+// smooth.
+bool cssPresentationScrollsSmoothly(PrCssPresentation* presentation, PrLayoutNode node, PrCssScrollBehavior behavior);
+
+// Moves the scroll container `node` to `offset` within its range, and returns where it went, without anything that a
+// scroll does besides: no events, no smooth scroll. A scroll that is worked out from where earlier ones leave the
+// boxes, as scrolling into view is, tries each this way, and then puts it back and scrolls it.
+PrLayoutVec cssPresentationScrollTrial(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec offset);
+
+// Moves each smooth scroll to where it is at `milliseconds` on the document's timeline, which queues its scroll events.
+void cssPresentationStepSmoothScrolls(PrCssPresentation* presentation, double milliseconds);
 
 // Fires the scroll events, then the scrollend events, that are due (cssom-view-1/#document-run-the-scroll-steps). An
 // event at the document bubbles.
@@ -832,8 +859,8 @@ const PrDomNode* PR_NULLABLE cssPresentationPseudoNode(const PrCssPresentation* 
     const PrDomElement* element, CssPseudo pseudo);
 
 // Returns true if the presentation has work for the next rendering update: events of scrolls or of animations to fire,
-// a change of the document whose styles it has yet to compute, or a layout to make that may request fonts
-// (cssPresentationAwaitsFontRequests).
+// a smooth scroll that runs, a change of the document whose styles it has yet to compute, or a layout to make that may
+// request fonts (cssPresentationAwaitsFontRequests).
 bool cssPresentationHasWork(const PrCssPresentation* presentation);
 
 // Returns true if a layout of the presentation may request fonts that are not loaded. This is the case if the document

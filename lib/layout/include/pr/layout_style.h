@@ -62,6 +62,7 @@ enum {
     PrLayoutGroup_Compositing,      // not inherited, read by compositing
     PrLayoutGroup_Grid,             // not inherited, read by layout
     PrLayoutGroup_Math,             // not inherited, read by layout
+    PrLayoutGroup_Scroll,           // not inherited, read by scrolling
     PrLayoutGroup_Count,
 };
 typedef uint8_t PrLayoutGroup;
@@ -417,13 +418,15 @@ enum {
 };
 typedef uint8_t PrLayoutBoxSizing;
 
-// What a box does with content that overflows it (css-overflow-3/#overflow-control). Hidden and Scroll make a scroll
-// container, which clips its content and scrolls it. Clip clips the content, and makes neither a scroll container nor a
-// formatting context.
+// What a box does with content that overflows it (css-overflow-3/#overflow-control). Hidden, Scroll and Auto make a
+// scroll container, which clips its content and scrolls it. A scroll container shows a scrollbar along an axis whose
+// overflow is Scroll, and along one whose overflow is Auto while its content overflows along it. Clip clips the
+// content, and makes neither a scroll container nor a formatting context.
 enum {
     PrLayoutOverflow_Visible,
     PrLayoutOverflow_Hidden,
     PrLayoutOverflow_Scroll,
+    PrLayoutOverflow_Auto,
     PrLayoutOverflow_Clip,
 };
 typedef uint8_t PrLayoutOverflow;
@@ -439,6 +442,25 @@ enum {
     PrLayoutOverscroll_Chain,
 };
 typedef uint8_t PrLayoutOverscroll;
+
+// How wide a scroll container's scrollbars are (css-scrollbars-1/#scrollbar-width): the tree's width, its thin width,
+// or none, which leaves the box scrollable without scrollbars.
+enum {
+    PrLayoutScrollbarWidth_Auto,
+    PrLayoutScrollbarWidth_Thin,
+    PrLayoutScrollbarWidth_None,
+};
+typedef uint8_t PrLayoutScrollbarWidth;
+
+// When a scroll container keeps room for a scrollbar that takes room (css-overflow-3/#scrollbar-gutter-property). Auto
+// keeps it while the box has the scrollbar, Stable keeps it whether or not the content overflows, and StableBothEdges
+// also keeps as much on the opposite side.
+enum {
+    PrLayoutScrollbarGutter_Auto,
+    PrLayoutScrollbarGutter_Stable,
+    PrLayoutScrollbarGutter_StableBothEdges,
+};
+typedef uint8_t PrLayoutScrollbarGutter;
 
 // Whether a box and its subtree take part in choosing the anchors of the scroll containers around them, up to the next
 // scroll container inside them (css-scroll-anchoring-1/#exclusion-api). A scroll container whose value is None has no
@@ -550,13 +572,18 @@ typedef struct PrLayoutBoxStyle {
     PrLayoutUnit border[PrRectSide_Count];
     float aspectRatio;                          // width over height of its preferred aspect ratio, or 0 for auto
     PrLayoutBaselineShift baselineShift;        // an inline-level box: how it moves once aligned
-    PrLayoutDisplay display;
-    PrLayoutPosition position : 3;
+    PrLayoutDisplay display : 5;
+
+    // A scroll container: when it keeps room for a scrollbar. The root's value applies to the viewport.
+    PrLayoutScrollbarGutter scrollbarGutter : 2;
     uint8_t zIndexed : 1;                               // its z-index is not auto; the effects group has the integer
-    PrLayoutOverflow overflowX : 2;
-    PrLayoutOverflow overflowY : 2;
+
+    PrLayoutPosition position : 3;
+    PrLayoutOverflow overflowX : 3;
     PrLayoutBoxSizing boxSizing : 1;
     uint8_t staticInline : 1;                           // out of flow: blockified from an inline-level display
+
+    PrLayoutOverflow overflowY : 3;
     uint8_t collapsed : 1;                              // its visibility is collapse
     uint8_t aspectRatioAuto : 1;                        // its aspect-ratio gives auto with the ratio
     PrLayoutBaselineSource baselineSource : 2;          // an inline-level block container: which baseline it has
@@ -596,9 +623,15 @@ typedef struct PrLayoutBoxStyle {
 
     // What shows at the end of a line that overflows a block container whose overflow clips in the inline axis.
     PrLayoutTextOverflow textOverflow : 1;
-    uint8_t _pad2 : 2;
+    uint8_t _pad2 : 1;
+
+    // A scroll container: how wide its scrollbars are. The root's value applies to the viewport.
+    PrLayoutScrollbarWidth scrollbarWidth : 2;
+    uint8_t _pad3 : 6;
+    uint8_t _pad4;
 
     uint16_t intrinsicCharacters;
+    uint16_t _pad5;
 } PrLayoutBoxStyle;
 PR_NO_PADDING_END
 
@@ -2192,6 +2225,48 @@ PrLayoutMathStyle prLayoutMathStyleDefault(void);
 PrLayoutGroupIndex prLayoutMathStyleIntern(PrLayoutTree* tree, const PrLayoutMathStyle* math);
 PrLayoutGroupIndex prLayoutMathStyleCreate(PrLayoutTree* tree, const PrLayoutMathStyle* math);
 PrLayoutMathStyle prLayoutMathStyleRecord(const PrLayoutTree* tree, PrLayoutGroupIndex index);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Scroll group
+
+// The colors of the parts of a scrollbar that takes room: its thumb, its track, and the lines along its track's edges,
+// at the side of the content and at the side of the border.
+enum {
+    PrLayoutScrollbarColor_Thumb,
+    PrLayoutScrollbarColor_Track,
+    PrLayoutScrollbarColor_InnerEdge,
+    PrLayoutScrollbarColor_OuterEdge,
+    PrLayoutScrollbarColor_Count,
+};
+typedef uint8_t PrLayoutScrollbarColor;
+
+PR_NO_PADDING_BEGIN
+// Where a scroll brings content into view, which scrolling reads and layout does not, and how a scroll container's
+// scrollbars paint. `padding` insets a scroll container's scrollport, by PrRectSide, to the area in which a scroll
+// places what it brings into view, and in which scroll anchoring chooses an anchor (css-scroll-snap-1/#scroll-padding,
+// css-scroll-snap-1/#optimal-viewing-region). A percentage is of the scrollport's extent in that axis, and auto is
+// zero. `margin` outsets a box's border box, by PrRectSide, to the area that a scroll brings into view
+// (css-scroll-snap-1/#scroll-margin). `scrollbarColors` are the used colors of its scrollbars' parts, by
+// PrLayoutScrollbarColor (css-scrollbars-1/#scrollbar-color). The viewport takes the padding and the colors of the
+// root.
+typedef struct PrLayoutScrollStyle {
+    PrLayoutLength padding[PrRectSide_Count];
+    PrLayoutLength margin[PrRectSide_Count];
+    PrColor16 scrollbarColors[PrLayoutScrollbarColor_Count];
+} PrLayoutScrollStyle;
+PR_NO_PADDING_END
+
+// Writes the colors of the parts of scrollbars whose colors are auto, by PrLayoutScrollbarColor, in a dark color scheme
+// or a light one.
+void prLayoutScrollbarColorsDefault(bool dark, PrColor16 out[PR_NONNULL PrLayoutScrollbarColor_Count]);
+
+// Returns no padding and no margin, and the colors of scrollbars in a light color scheme.
+PrLayoutScrollStyle prLayoutScrollStyleDefault(void);
+
+// Interns or creates a scroll group and returns its index, or returns the scroll group at `index`.
+PrLayoutGroupIndex prLayoutScrollStyleIntern(PrLayoutTree* tree, const PrLayoutScrollStyle* scroll);
+PrLayoutGroupIndex prLayoutScrollStyleCreate(PrLayoutTree* tree, const PrLayoutScrollStyle* scroll);
+PrLayoutScrollStyle prLayoutScrollStyleRecord(const PrLayoutTree* tree, PrLayoutGroupIndex index);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Lengths

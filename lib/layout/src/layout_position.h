@@ -44,12 +44,14 @@ LayoutStaticEdges layoutStaticEdgesAligned(LayoutMode mode, LayoutStaticAlign in
 LayoutChild layoutAbsolute(LayoutState& state, const LayoutPending& pending, const LayoutAbsoluteBlock& containing);
 
 // Creates the fragment of the block container `node`, of size `size` in its writing mode `mode`, from the scratch
-// children from `mark` on, in the same way as layoutFragmentBuild. The boxes out of flow that it holds are laid out
-// against its padding box, against the positioned inline boxes in its lines, or against the grid areas that their
-// placements name if `node` is a grid container whose layout kept `grid` (css-grid-1/#abspos-items), in the fallback
-// that its content is given. The rest stay in its list.
+// children from `mark` on, in the same way as layoutFragmentBuild. A scroll container shows `scrollbars` and keeps room
+// for them at `gutters` (LayoutFragmentBox). The boxes out of flow that it holds are laid out against its padding box,
+// against the positioned inline boxes in its lines, or against the grid areas that their placements name if `node` is a
+// grid container whose layout kept `grid` (css-grid-1/#abspos-items), in the fallback that its content is given. The
+// rest stay in its list.
 LayoutFragment* layoutHolderBuild(LayoutState& state, LayoutNodeIndex node, uint32_t mark, LayoutMode mode,
-    LayoutLogicalSize size, PrLayoutVec fallback, const LayoutGridLines* PR_NULLABLE grid = nullptr);
+    LayoutLogicalSize size, PrLayoutVec fallback, PrLayoutScrollFlags scrollbars, LayoutSideFlags gutters,
+    const LayoutGridLines* PR_NULLABLE grid = nullptr);
 
 // Lays out the boxes out of flow listed by the root's fragment `root`, which is at `at` in the viewport. Each is laid
 // out against the initial containing block or the viewport, which has size `extent` at the origin in the root's writing

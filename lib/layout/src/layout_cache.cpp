@@ -306,7 +306,12 @@ PR_NOINLINE const LayoutCacheEntry* PR_NULLABLE resizedEntry(const LayoutState& 
         return nullptr;
     if (entry.containingInline != space.containing.inlineSize && readsContainingInline(state, node, space))
         return nullptr;
-    return &entry;
+    // The entry is the box's result in `space` too. It takes the space's sizes as its own, so that the next lookup in
+    // the same space, as the next layout's is, finds it without asking again.
+    LayoutCacheEntry& rekeyed = state.tree->cache.entries.data[node];
+    rekeyed.available = availableKey(space, requests);
+    rekeyed.containingInline = space.containing.inlineSize;
+    return &rekeyed;
 }
 
 // Returns true if the space holds inputs beyond its sizes that the context record of an entry keeps: outside markers,

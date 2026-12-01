@@ -1462,8 +1462,13 @@ bool isCurrent(const EmbedFetch* fetch) {
 
 // Sets the child's viewport to the iframe's width and height attributes, which are dimension values, or else to an
 // iframe's default size (html/#the-iframe-element). A percentage is relative to a container that the engine does not
-// lay out, so it means the default size.
+// lay out, so it means the default size. A scrolling attribute of off, noscroll or no hides the viewport's scrollbars
+// (html/#the-page).
 void frameViewport(PrHtmlPage* child, const PrDomElement* element) {
+    PrStringView scrolling = domAttributeValue(element, "scrolling");
+    bool hidden = prAsciiEqualsFold(scrolling, "off") ||
+        prAsciiEqualsFold(scrolling, "noscroll") || prAsciiEqualsFold(scrolling, "no");
+    htmlPageSetViewportScrollbars(child, !hidden);
     struct ViewportSide {
         PrStringView attribute;
         double fallback;
@@ -2349,6 +2354,15 @@ bool viewportNow(void* PR_NULLABLE context, PrVec2* out) {
     updateFrameViewport(page);
     *out = htmlPageContainingExtent(page);
     return true;
+}
+
+// The document host's container (DomDocumentHost::sameOriginContainer): the element that holds the page's browsing
+// context, if the document that holds it is same origin with the page's.
+PrDomElement* PR_NULLABLE sameOriginContainer(void* PR_NULLABLE context) {
+    PrHtmlWindow* window = static_cast<PrHtmlPage*>(context)->window;
+    if (window->parent == nullptr || !htmlWindowIsSameOrigin(window, window->parent))
+        return nullptr;
+    return htmlFrameContainer(window->document);
 }
 
 // Brings the presentation of the window's document up to date, as a synchronous query needs
@@ -3936,6 +3950,22 @@ PrVec2 htmlPageViewport(const PrHtmlPage* page) {
     return page->viewport;
 }
 
+void htmlPageSetViewportScrollbars(PrHtmlPage* page, bool shows) {
+    if (page->window->media.viewportScrollbars == shows)
+        return;
+    page->window->media.viewportScrollbars = shows;
+    cssPresentationDocumentMediaChanged(page->window->document);
+}
+
+void htmlFrameAttributeChanged(PrDomElement* element, PrStringView name) {
+    if (name != "scrolling" && name != "width" && name != "height")
+        return;
+    PrHtmlWindow* window = htmlFrameWindow(element);
+    PrHtmlPage* child = window != nullptr ? prHtmlWindowPage(window) : nullptr;
+    if (child != nullptr)
+        frameViewport(child, element);
+}
+
 uint64_t htmlPageEmbed(const PrHtmlPage* page) {
     return uint64_t(uintptr_t(page));
 }
@@ -4169,6 +4199,7 @@ PrHtmlPage* prHtmlPageCreate(const PrHtmlHost* PR_NULLABLE host) {
         .decodeImage = decodeImage,
         .updatePresentation = updatePresentationNow,
         .viewport = viewportNow,
+        .sameOriginContainer = sameOriginContainer,
         .sheetsChanged = sheetsChanged,
         .queueTask = queueTask,
         .queueDelayingTask = queueDelayingTask,

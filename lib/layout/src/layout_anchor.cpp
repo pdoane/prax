@@ -96,13 +96,21 @@ bool measure(LayoutTree* tree, PrLayoutNode container, Container* out) {
         PrLayoutTree* api = static_cast<PrLayoutTree*>(tree);
         PrLayoutRect border = prLayoutNodeBounds(api, container, PrLayoutCoordinates_Layout);
         const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, layoutTreeNode(tree, index).style);
-        port = PrLayoutVec{border.left + box.border[PrRectSide_Left], border.top + box.border[PrRectSide_Top]};
+        PrLayoutRect padding = layoutPaddingBox(tree, layoutCachePlaced(tree->cache, index), box);
+        port = PrLayoutVec{border.left + padding.left, border.top + padding.top};
     }
     out->node = index;
     out->start = blockStartOf(tree, index);
     out->offset = info.offset;
     PrLayoutVec at = port + info.offset;
-    out->shown = PrLayoutRect{at.x, at.y, at.x + info.portExtent.x, at.y + info.portExtent.y};
+    // The optimal viewing region is the scrollport inset by the container's scroll padding
+    // (css-scroll-snap-1/#optimal-viewing-region).
+    PrLayoutUnit padding[PrRectSide_Count] = {};
+    prLayoutNodeScrollPadding(static_cast<PrLayoutTree*>(tree), container, padding);
+    out->shown = PrLayoutRect{
+        at.x + padding[PrRectSide_Left], at.y + padding[PrRectSide_Top],
+        at.x + info.portExtent.x - padding[PrRectSide_Right], at.y + info.portExtent.y - padding[PrRectSide_Bottom],
+    };
     out->origin = port;
     if (out->start == BlockStart_Right)
         out->origin.x = port.x + info.portExtent.x;
@@ -190,6 +198,19 @@ PrLayoutRect boundsOf(LayoutTree* tree, LayoutNodeIndex node, BlockStart start, 
         bounds.left + overflow.left, bounds.top + overflow.top, bounds.left + overflow.right,
         bounds.top + overflow.bottom,
     };
+    // The boxes out of flow in its subtree that a box around it holds are where its content is too, though they are in
+    // the scrollable overflow of their holder and not of the box, so that a box that shows nothing of its own but holds
+    // such a box is examined for the anchor in it.
+    LayoutPendingList pending = layoutFragmentPending(fragment);
+    for (uint32_t i = 0; i < pending.count; ++i) {
+        LayoutNodeIndex escaped = pending.entries[i].node;
+        if (pending.entries[i].running || !layoutNodeLaidOut(tree, escaped))
+            continue;
+        PrLayoutRect at = prLayoutNodeBounds(static_cast<PrLayoutTree*>(tree), layoutNodeName(tree, escaped),
+            PrLayoutCoordinates_Layout);
+        if (at.right > at.left && at.bottom > at.top)
+            rect = layoutRectUnion(rect, at);
+    }
     // The start edges are the block axis's and the inline axis's, which is the top in a vertical writing mode.
     if (start == BlockStart_Right)
         rect.right = layoutUnitMin(rect.right, bounds.right);
@@ -207,11 +228,12 @@ bool fullyClipped(PrLayoutRect rect, PrLayoutRect shown) {
     return rect.right <= shown.left || rect.left >= shown.right || rect.bottom <= shown.top || rect.top >= shown.bottom;
 }
 
-// Chooses the anchor among `first` and its following siblings for `container`, by the candidate examination algorithm
-// (css-scroll-anchoring-1/#candidate-examination). Returns kPrLayoutNodeNone if none is chosen. The examination
-// descends with a stack of its own, since documents nest deeply. Sets `*outDirty` if a node that it examined holds a
-// change that the last layout did not lay out, as content that replaced the content around the anchor does.
-LayoutNodeIndex examine(LayoutTree* tree, LayoutNodeIndex first, const Container& container, bool* outDirty) {
+// Chooses the anchor among `first` and, unless `alone`, its following siblings for `container`, by the candidate
+// examination algorithm (css-scroll-anchoring-1/#candidate-examination). Returns kPrLayoutNodeNone if none is chosen.
+// The examination descends with a stack of its own, since documents nest deeply. Sets `*outDirty` if a node that it
+// examined holds a change that the last layout did not lay out, as content that replaced the content around the anchor
+// does.
+LayoutNodeIndex examine(LayoutTree* tree, LayoutNodeIndex first, const Container& container, bool alone, bool* outDirty) {
     // The candidates being examined, each partially visible: its node, and its next sibling, where the examination
     // resumes once its children hold no anchor.
     struct Frame {
@@ -237,7 +259,7 @@ LayoutNodeIndex examine(LayoutTree* tree, LayoutNodeIndex first, const Container
             continue;
         }
         LayoutNodeIndex node = next;
-        next = layoutTreeNode(tree, node).next;
+        next = alone && node == first ? LayoutNodeIndex(kPrLayoutNodeNone) : layoutTreeNode(tree, node).next;
         *outDirty = *outDirty || layoutTreeNode(tree, node).dirty != 0;
         Candidate candidate = candidateOf(tree, node, container);
         if (candidate == Candidate_Skipped)
@@ -275,6 +297,32 @@ LayoutNodeIndex examine(LayoutTree* tree, LayoutNodeIndex first, const Container
     }
     stack.reset();
     return chosen;
+}
+
+// Returns the element that the user edits (prLayoutTreeSetEdited), or the nearest ancestor of it that is not an inline
+// box, if it is a viable candidate for `container`: in the container and not in a scroll container inside it, in no
+// excluded subtree, and at least partially visible (css-scroll-anchoring-1/#anchor-viable-candidate). Returns
+// kPrLayoutNodeNone otherwise.
+LayoutNodeIndex priorityOf(LayoutTree* tree, const Container& container) {
+    if (tree->edited == kPrLayoutNodeNone || !isLive(tree, tree->edited))
+        return kPrLayoutNodeNone;
+    LayoutNodeIndex node = layoutNodeIndex(tree, tree->edited);
+    while (node != kPrLayoutNodeNone && layoutIsInlineBox(tree, node))
+        node = layoutTreeNode(tree, node).parent;
+    if (node == kPrLayoutNodeNone || node == container.node || !isWithin(tree, node, container.node) ||
+            layoutNodeIndex(tree, prLayoutNodeScrollContainer(static_cast<PrLayoutTree*>(tree), layoutNodeName(tree, node))) !=
+            container.node)
+        return kPrLayoutNodeNone;
+    for (LayoutNodeIndex at = node; at != container.node && at != kPrLayoutNodeNone; at =
+            layoutTreeNode(tree, at).parent) {
+        if (candidateOf(tree, at, container) == Candidate_Skipped)
+            return kPrLayoutNodeNone;
+    }
+    bool scrolls = false;
+    PrLayoutRect rect = boundsOf(tree, node, container.start, &scrolls);
+    if (rect.right <= rect.left || rect.bottom <= rect.top || fullyClipped(rect, container.shown))
+        return kPrLayoutNodeNone;
+    return node;
 }
 
 // Returns the position of the block-start edge of the anchor's bounding rect in the container's unscrolled content.
@@ -348,7 +396,14 @@ void choose(LayoutTree* tree, LayoutAnchor& anchor) {
         first = n.first;
     }
     bool dirty = false;
-    LayoutNodeIndex chosen = first != kPrLayoutNodeNone ? examine(tree, first, container, &dirty) : kPrLayoutNodeNone;
+    // The element that the user edits, if it is a viable candidate, is examined first and alone, and is the anchor if
+    // nothing in it is (css-scroll-anchoring-1/#anchor-priority-candidates).
+    LayoutNodeIndex priority = priorityOf(tree, container);
+    LayoutNodeIndex chosen = kPrLayoutNodeNone;
+    if (priority != kPrLayoutNodeNone)
+        chosen = examine(tree, priority, container, true, &dirty);
+    else if (first != kPrLayoutNodeNone)
+        chosen = examine(tree, first, container, false, &dirty);
     if (chosen == kPrLayoutNodeNone)
         return;
     anchor.node = layoutNodeName(tree, chosen);

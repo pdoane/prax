@@ -10,6 +10,7 @@
 #include "pr/color.h"
 #include "pr/css.h"
 #include "pr/dom.h"
+#include "pr/layout_tree.h"
 #include "pr/raw_string.h"
 #include "pr/status.h"
 #include "pr/string_view.h"
@@ -64,6 +65,13 @@ struct CssMediaEnvironment {
     // dppx, but a query's resolution can be set apart from it, and does not change it.
     float pixelRatio;
 
+    // True if the user's scrollbars take room beside the content that they scroll (PrAppUserPreferences), and true if
+    // the viewport shows scrollbars at all, which it does unless what shows the document asks it not to. No query reads
+    // either.
+    bool scrollbarsTakeSpace;
+    bool viewportScrollbars;
+    bool scrollbarsWhileActive;   // the user's scrollbars show only while their container is active
+
     // The value of each media feature, indexed from kCssDescriptorMediaFirst. The values of features computed from
     // other features are not read.
     CssMediaValue features[kCssMediaFeatureCount];
@@ -100,6 +108,17 @@ PrCssKeyword cssMediaEnvironmentKeyword(const CssMediaEnvironment* environment, 
 // it is for a document with no window.
 float cssMediaEnvironmentPixelRatio(const CssMediaEnvironment* PR_NULLABLE environment);
 
+// Returns the kind of the environment's scrollbars: those that take room beside the content that they scroll, or
+// overlays over it, as the user prefers, on a screen. Print media, and a null `environment`, have none.
+PrLayoutScrollbarKind cssMediaEnvironmentScrollbarKind(const CssMediaEnvironment* PR_NULLABLE environment);
+
+// Returns true if the environment's scrollbars show only while their container is active (PrLayoutScrollbarActivity).
+bool cssMediaEnvironmentScrollbarsWhileActive(const CssMediaEnvironment* PR_NULLABLE environment);
+
+// Returns true if the environment's viewport shows scrollbars (prLayoutTreeSetViewportScrollbars). Returns true if
+// `environment` is null.
+bool cssMediaEnvironmentViewportScrollbars(const CssMediaEnvironment* PR_NULLABLE environment);
+
 // Returns the environment's headroom in stops. Returns 0, for SDR, if `environment` is null.
 float cssMediaEnvironmentHeadroom(const CssMediaEnvironment* PR_NULLABLE environment);
 
@@ -113,8 +132,8 @@ bool cssMediaEnvironmentPrefersDark(const CssMediaEnvironment* PR_NULLABLE envir
 bool cssMediaEnvironmentSetDisplay(CssMediaEnvironment* environment, const PrAppDisplay& display);
 
 // Sets the user preference features (mediaqueries-5/#mf-user-preferences): prefers-color-scheme, prefers-contrast,
-// prefers-reduced-motion and prefers-reduced-transparency. A script's overrides stay above them. Returns true if any
-// changed.
+// prefers-reduced-motion and prefers-reduced-transparency. A script's overrides stay above them. Also sets whether
+// scrollbars take room. Returns true if any changed.
 bool cssMediaEnvironmentSetUserPreferences(CssMediaEnvironment* environment, const PrAppUserPreferences& preferences);
 
 // Sets the media type.

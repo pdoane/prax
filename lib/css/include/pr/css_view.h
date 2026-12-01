@@ -18,11 +18,21 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// The offsets to scroll to, or by (cssom-view-1/#dictdef-scrolltooptions). An omitted offset keeps the current offset,
-// or scrolls by zero.
+// How a scroll moves (cssom-view-1/#enumdef-scrollbehavior): as the scrolling box's scroll-behavior says, at once, or
+// smoothly (pr/layout_smooth_scroll.h). A smooth scroll moves at once for a user who prefers reduced motion.
+enum {
+    PrCssScrollBehavior_Auto,
+    PrCssScrollBehavior_Instant,
+    PrCssScrollBehavior_Smooth,
+};
+typedef uint8_t PrCssScrollBehavior;
+
+// The offsets to scroll to, or by (cssom-view-1/#dictdef-scrolltooptions), and how. An omitted offset keeps the current
+// offset, or scrolls by zero.
 typedef struct PrCssScrollToOptions {
     bool hasLeft;
     bool hasTop;
+    PrCssScrollBehavior behavior;
     double left;                    // used if hasLeft is set
     double top;                     // used if hasTop is set
 } PrCssScrollToOptions;
@@ -41,13 +51,17 @@ typedef uint8_t PrCssScrollLogicalPosition;
 typedef struct PrCssScrollIntoViewOptions {
     PrCssScrollLogicalPosition block;
     PrCssScrollLogicalPosition inlinePosition;
+    bool nearest;                   // only the nearest scrolling box scrolls (ScrollIntoViewContainer "nearest")
+    PrCssScrollBehavior behavior;
 } PrCssScrollIntoViewOptions;
 
-// Returns the default options: start along the block axis and nearest along the inline axis.
+// Returns the default options: start along the block axis and nearest along the inline axis, in every scrolling box.
 static inline PrCssScrollIntoViewOptions prCssScrollIntoViewOptionsDefault(void) {
     PrCssScrollIntoViewOptions value = {
         .block = PrCssScrollLogicalPosition_Start,
         .inlinePosition = PrCssScrollLogicalPosition_Nearest,
+        .nearest = false,
+        .behavior = PrCssScrollBehavior_Auto,
     };
     return value;
 }
@@ -75,14 +89,16 @@ void prCssElementSetScrollTop(PrDomElement* element, double value);
 void prCssElementSetScrollLeft(PrDomElement* element, double value);
 
 // Scroll the element's content to the offsets that `options` gives, within its range
-// (cssom-view-1/#dom-element-scroll), or by those offsets (cssom-view-1/#dom-element-scrollby). The document's
-// scrolling element scrolls the viewport. A scroll that moves the content fires scroll and scrollend at the next
-// rendering update. A non-finite offset is treated as zero.
+// (cssom-view-1/#dom-element-scroll), or by those offsets (cssom-view-1/#dom-element-scrollby), at once or smoothly as
+// `options` says. The document's scrolling element scrolls the viewport. A scroll that moves the content fires scroll
+// at each rendering update that moves it, and scrollend at the one that ends it. A non-finite offset is treated as
+// zero.
 void prCssElementScroll(PrDomElement* element, const PrCssScrollToOptions* options);
 void prCssElementScrollBy(PrDomElement* element, const PrCssScrollToOptions* options);
 
 // Scrolls each scroll container that the element is in, innermost first, and then the viewport, to put the element's
-// border box where `options` aligns it (cssom-view-1/#dom-element-scrollintoview).
+// border box where `options` aligns it (cssom-view-1/#dom-element-scrollintoview). Each scrolls at once or smoothly, as
+// `options` says or, for auto, as its own scroll-behavior does.
 void prCssElementScrollIntoView(PrDomElement* element, const PrCssScrollIntoViewOptions* options);
 
 // Return the extent of the element's scrolling area, which is its padding box and the overflow that it scrolls through

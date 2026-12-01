@@ -32,6 +32,7 @@ enum {
     CssStyleGroup_Typography,     // inherited, read by text and breaks: font features, word breaks, orphans and widows
     CssStyleGroup_Grid,           // not inherited, read by layout: a container's templates and an item's placement
     CssStyleGroup_Fragmentation,  // not inherited, read by layout: breaks, columns and pages
+    CssStyleGroup_Scroll,         // not inherited, read by scrolling: where a scroll brings a box, and how
     CssStyleGroup_Count,
 };
 typedef uint8_t CssStyleGroup;

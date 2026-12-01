@@ -44,6 +44,17 @@ TEST_CASE("rectangles are empty unless they have area") {
     CHECK(prRectIsEmpty(PrRect{0, 0, kPrF32Nan, 1}));
 }
 
+TEST_CASE("a rectangle holds points on its left and top edges, and not on its right and bottom edges") {
+    PrRect r{0, 0, 10, 10};
+    CHECK(prRectContains(r, PrVec2{0, 0}));
+    CHECK(prRectContains(r, PrVec2{9.99f, 5}));
+    CHECK_FALSE(prRectContains(r, PrVec2{10, 5}));
+    CHECK_FALSE(prRectContains(r, PrVec2{5, 10}));
+    // Two rectangles that share an edge never both hold a point on it.
+    CHECK(prRectContains(PrRect{10, 0, 20, 10}, PrVec2{10, 5}));
+    CHECK_FALSE(prRectContains(PrRect{0, 0, 0, 10}, PrVec2{0, 5}));
+}
+
 TEST_CASE("union ignores an empty rectangle and intersection can be empty") {
     PrRect a{0, 0, 10, 10};
     PrRect b{5, 5, 20, 8};

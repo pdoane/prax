@@ -114,35 +114,27 @@ struct HitTester : LayoutWalkVisitor {
         return !excluded() && layoutRectContains(placedHitBounds(tree, fragment, offset), point());
     }
 
-    // A box that takes no pointer is not hit (css-ui-4/#pointer-events-control).
-    void test(LayoutNodeIndex node, PrLayoutRect rect, bool visible) {
-        bool takes = layoutColorStyle(tree->styles, layoutNodeStyle(tree, node)).pointerEvents !=
-            PrLayoutPointerEvents_None;
-        if (visible && takes && !excluded() && layoutRectContains(rect, point()))
-            out->push(node);
+    // Finds `fragment` at `rect` if hit testing can find it and nothing excludes the point (layoutHitFinds).
+    void test(const LayoutFragment* fragment, PrLayoutRect rect, bool visible) {
+        if (layoutHitFinds(tree, fragment, visible) && !excluded() && layoutRectContains(rect, point()))
+            out->push(fragment->node);
     }
 
-    // A column or column group is never hit. Its cells are hit, and the table between them. A box is hit only within
-    // the curves of its corners (css-backgrounds-3/#corner-clipping).
+    // A box is hit only within the curves of its corners (css-backgrounds-3/#corner-clipping).
     void box(const LayoutFragment* fragment, PrLayoutRect rect, bool visible, bool) {
         PrLayoutStyleIndex style = layoutTreeNode(tree, fragment->node).style;
-        PrLayoutDisplay display = layoutBoxStyle(tree->styles, style).display;
-        if (display == PrLayoutDisplay_TableColumn || display == PrLayoutDisplay_TableColumnGroup)
-            return;
         if (!excluded() && layoutBorderContains(tree->styles, style, rect, fragment->broken, point()))
-            test(fragment->node, rect, visible);
+            test(fragment, rect, visible);
     }
 
     // An inline box's row is hit under the block it holds.
     void around(const LayoutFragment* fragment, PrLayoutRect rect, bool visible, LayoutPhase phase) {
         if (phase == LayoutPhase_Blocks)
-            test(fragment->node, rect, visible);
+            test(fragment, rect, visible);
     }
 
-    // A break has no extent along its line, and only gives a caret a place.
     void text(const LayoutFragment* fragment, PrLayoutVec offset, bool visible, uint32_t) {
-        if ((fragment->flags & LayoutFragmentFlag_Break) == 0)
-            test(fragment->node, layoutRectAt(offset, fragment->extent), visible);
+        test(fragment, layoutRectAt(offset, fragment->extent), visible);
     }
 
     void pushClip(const LayoutFragment* fragment, PrLayoutRect rect) {
@@ -172,7 +164,8 @@ struct HitTester : LayoutWalkVisitor {
     PrLayoutVec pushScroll(const LayoutFragment* fragment, PrLayoutRect padding, PrLayoutVec scroll) {
         if (layoutFragmentClipped(tree, fragment)) {
             const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, layoutTreeNode(tree, fragment->node).style);
-            PrLayoutVec corner{padding.left - box.border[PrRectSide_Left], padding.top - box.border[PrRectSide_Top]};
+            PrLayoutRect inner = layoutPaddingBox(tree, fragment, box);
+            PrLayoutVec corner{padding.left - inner.left, padding.top - inner.top};
             padding = layoutRectIntersect(padding,
                 layoutClipRect(tree, fragment->node, layoutRectAt(corner, fragment->extent)));
         }
@@ -1132,6 +1125,8 @@ PrLayoutRect prLayoutNodeShownBounds(PrLayoutTree* tree, PrLayoutNode node) {
         }
     }
     PrLayoutRect viewport = layoutRectAt(kLayoutVecZero, tree->viewport);
+    if (tree->fragment != nullptr)
+        viewport = layoutViewportPort(tree, tree->fragment);
     shown.left = layoutUnitMax(shown.left, viewport.left);
     shown.top = layoutUnitMax(shown.top, viewport.top);
     shown.right = layoutUnitMin(shown.right, viewport.right);
@@ -1667,8 +1662,17 @@ bool prLayoutNodeScrollInfo(PrLayoutTree* tree, PrLayoutNode element, PrLayoutSc
     const LayoutFragment* viewport = t->fragment;
     if (index == kPrLayoutNodeNone) {
         PrLayoutScrollInfo info{};
-        info.portExtent = viewport != nullptr ? viewport->extent : t->viewport;
-        info.content = viewport != nullptr ? viewport->overflow : layoutRectAt(kLayoutVecZero, t->viewport);
+        PrLayoutRect port = layoutRectAt(kLayoutVecZero, t->viewport);
+        info.extent = t->viewport;
+        info.content = port;
+        if (viewport != nullptr) {
+            port = layoutViewportPort(t, viewport);
+            info.extent = viewport->extent;
+            info.content = layoutViewportContent(t, viewport);
+            info.scrollbars = viewport->box.scrollbars;
+        }
+        info.portOffset = PrLayoutVec{port.left, port.top};
+        info.portExtent = PrLayoutVec{layoutRectWidth(port), layoutRectHeight(port)};
         info.range = layoutScrollRange(info.portExtent, info.content);
         info.offset = layoutScrollClamp(t->viewportScroll, info.range);
         PrLayoutBoxStyle overflow;
@@ -1681,8 +1685,8 @@ bool prLayoutNodeScrollInfo(PrLayoutTree* tree, PrLayoutNode element, PrLayoutSc
         bool y = overflow.overflowY != PrLayoutOverflow_Hidden && overflow.overflowY != PrLayoutOverflow_Clip;
         info.userAxes = PrLayoutScrollFlags((x ? PrLayoutScrollFlag_X : 0) | (y ? PrLayoutScrollFlag_Y : 0));
         PrLayoutBoxStyle scrolled = overflow;
-        scrolled.overflowX = x ? PrLayoutOverflow_Scroll : PrLayoutOverflow_Hidden;
-        scrolled.overflowY = y ? PrLayoutOverflow_Scroll : PrLayoutOverflow_Hidden;
+        scrolled.overflowX = x ? PrLayoutOverflow_Auto : PrLayoutOverflow_Hidden;
+        scrolled.overflowY = y ? PrLayoutOverflow_Auto : PrLayoutOverflow_Hidden;
         info.chainAxes = layoutChainAxes(scrolled);
         info.scrollContainer = true;
         *out = info;
@@ -1694,21 +1698,64 @@ bool prLayoutNodeScrollInfo(PrLayoutTree* tree, PrLayoutNode element, PrLayoutSc
         return false;
     const PrLayoutBoxStyle& box = layoutBoxStyle(t->styles, n.style);
     PrLayoutScrollInfo info{};
-    PrLayoutUnit width = fragment->extent.x - box.border[PrRectSide_Left] - box.border[PrRectSide_Right];
-    PrLayoutUnit height = fragment->extent.y - box.border[PrRectSide_Top] - box.border[PrRectSide_Bottom];
-    info.portExtent = PrLayoutVec{layoutUnitMax(kLayoutUnitZero, width), layoutUnitMax(kLayoutUnitZero, height)};
+    PrLayoutRect padding = layoutPaddingBox(t, fragment, box);
+    info.extent = fragment->extent;
+    info.portOffset = PrLayoutVec{padding.left, padding.top};
+    info.portExtent = PrLayoutVec{layoutRectWidth(padding), layoutRectHeight(padding)};
     info.scrollContainer = layoutNodeIsScrollContainer(t, index);
     if (info.scrollContainer) {
-        info.content = layoutScrollContent(fragment, box);
-        info.range = layoutScrollRange(info.portExtent, info.content);
+        info.content = layoutScrollContent(t, fragment, box);
+        info.range = layoutBoxScrollRange(box, info.portExtent, info.content);
         info.offset = layoutScrollClamp(n.scroll, info.range);
         info.userAxes = layoutUserAxes(box);
         info.chainAxes = layoutChainAxes(box);
+        if (fragment->kind == LayoutFragmentKind_Box)
+            info.scrollbars = fragment->box.scrollbars;
     } else {
         info.content = layoutScrollingArea(t, fragment, box, layoutOwnMode(t, index));
     }
     *out = info;
     return true;
+}
+
+bool prLayoutNodeScrollPadding(PrLayoutTree* tree, PrLayoutNode element, PrLayoutUnit* out) {
+    PrLayoutScrollInfo info{};
+    if (!prLayoutNodeScrollInfo(tree, element, &info) || !info.scrollContainer)
+        return false;
+    const LayoutTree* t = tree;
+    LayoutNodeIndex index = element == kPrLayoutNodeNone ? t->root : layoutNodeIndex(t, element);
+    PrLayoutScrollStyle initial = prLayoutScrollStyleDefault();
+    const PrLayoutScrollStyle& scroll =
+        index != kPrLayoutNodeNone ? layoutScrollStyle(t->styles, layoutTreeNode(t, index).style) : initial;
+    for (PrRectSide side = 0; side < PrRectSide_Count; ++side) {
+        bool vertical = side == PrRectSide_Top || side == PrRectSide_Bottom;
+        out[side] = prLayoutLengthResolve(tree, scroll.padding[side], vertical ? info.portExtent.y : info.portExtent.x);
+    }
+    return true;
+}
+
+bool prLayoutNodeFixedToViewport(const PrLayoutTree* tree, PrLayoutNode node) {
+    const LayoutTree* t = tree;
+    for (LayoutNodeIndex at = layoutNodeIndex(t, node); at != kPrLayoutNodeNone;) {
+        LayoutNodeIndex around = layoutTreeNode(t, at).parent;
+        if (layoutIsOutOfFlow(t, at)) {
+            layoutNodeHolder(t, at, &around);
+            if (around == kPrLayoutNodeNone && layoutNodePositionScheme(t, at) == PrLayoutPosition_Fixed)
+                return true;
+        }
+        at = around;
+    }
+    return false;
+}
+
+void prLayoutNodeScrollMargin(const PrLayoutTree* tree, PrLayoutNode element, PrLayoutUnit* out) {
+    const LayoutTree* t = tree;
+    LayoutNodeIndex index = layoutNodeIndex(t, element);
+    PrLayoutScrollStyle initial = prLayoutScrollStyleDefault();
+    const PrLayoutScrollStyle& scroll =
+        index != kPrLayoutNodeNone ? layoutScrollStyle(t->styles, layoutTreeNode(t, index).style) : initial;
+    for (PrRectSide side = 0; side < PrRectSide_Count; ++side)
+        out[side] = prLayoutLengthResolve(tree, scroll.margin[side], kLayoutUnitZero);
 }
 
 PrLayoutNode prLayoutNodeScrollContainer(const PrLayoutTree* tree, PrLayoutNode node) {

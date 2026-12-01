@@ -267,6 +267,7 @@ PrLayoutStyleIndex recordOf(UiBuilder::State& b, const Inherited& inherited) {
     PrLayoutDecorationStyle decoration = prLayoutDecorationStyleDefault();
     PrLayoutEffectStyle effect = prLayoutEffectStyleDefault();
     PrLayoutCompositingStyle compositing = prLayoutCompositingStyleDefault();
+    PrLayoutScrollStyle scroll = prLayoutScrollStyleDefault();
     PrLayoutFontStyle font{};
     PrLayoutColorStyle color{};
     UiFontKey fontKey{};
@@ -278,6 +279,7 @@ PrLayoutStyleIndex recordOf(UiBuilder::State& b, const Inherited& inherited) {
     bool decorationSet = false;
     bool effectSet = false;
     bool compositingSet = false;
+    bool scrollSet = false;
     bool borderColorSet = false;
     // What the style sets that lives in the tree's lists, which the record interns once the ops are read.
     constexpr uint32_t kMaxShadows = 8;
@@ -415,6 +417,19 @@ PrLayoutStyleIndex recordOf(UiBuilder::State& b, const Inherited& inherited) {
                 break;
             case UiOpCode_OverflowX: box.overflowX = PrLayoutOverflow(op.a); break;
             case UiOpCode_OverflowY: box.overflowY = PrLayoutOverflow(op.a); break;
+            case UiOpCode_ScrollbarWidth: box.scrollbarWidth = PrLayoutScrollbarWidth(op.a); break;
+            case UiOpCode_ScrollbarGutter: box.scrollbarGutter = PrLayoutScrollbarGutter(op.a); break;
+            case UiOpCode_ScrollbarThumbColor:
+                scroll.scrollbarColors[PrLayoutScrollbarColor_Thumb] = colorOf(op);
+                scrollSet = true;
+                break;
+            case UiOpCode_ScrollbarTrackColor:
+                // The track's color fills its edges too, as scrollbar-color's does.
+                scroll.scrollbarColors[PrLayoutScrollbarColor_Track] = colorOf(op);
+                scroll.scrollbarColors[PrLayoutScrollbarColor_InnerEdge] = colorOf(op);
+                scroll.scrollbarColors[PrLayoutScrollbarColor_OuterEdge] = colorOf(op);
+                scrollSet = true;
+                break;
             case UiOpCode_Opacity: effect.opacity = floatOf(op); effectSet = true; break;
             case UiOpCode_ZIndex:
                 box.zIndexed = 1;
@@ -531,6 +546,8 @@ PrLayoutStyleIndex recordOf(UiBuilder::State& b, const Inherited& inherited) {
         record.groups[PrLayoutGroup_Effect] = prLayoutEffectStyleIntern(b.tree, &effect);
     if (compositingSet)
         record.groups[PrLayoutGroup_Compositing] = prLayoutCompositingStyleIntern(b.tree, &compositing);
+    if (scrollSet)
+        record.groups[PrLayoutGroup_Scroll] = prLayoutScrollStyleIntern(b.tree, &scroll);
     if (fontRead) {
         if (fontKeyChanged)
             font.font = fontFor(b, fontKey);
@@ -702,7 +719,10 @@ bool UiElement::dismissed(PrLayoutNode from) {
 }
 
 UiElement& UiElement::overflow(PrLayoutOverflow x, PrLayoutOverflow y) {
-    if (x == PrLayoutOverflow_Scroll || y == PrLayoutOverflow_Scroll)
+    auto scrolls = [](PrLayoutOverflow overflow) {
+        return overflow == PrLayoutOverflow_Scroll || overflow == PrLayoutOverflow_Auto;
+    };
+    if (scrolls(x) || scrolls(y))
         addFlags(PrUiFlag_Scrollable);
     set(uiOpValue(UiOpCode_OverflowX, x));
     return set(uiOpValue(UiOpCode_OverflowY, y));

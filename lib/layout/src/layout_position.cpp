@@ -475,8 +475,11 @@ LayoutChild layoutAbsolute(LayoutState& state, const LayoutPending& pending, con
 }
 
 LayoutFragment* layoutHolderBuild(LayoutState& state, LayoutNodeIndex node, uint32_t mark, LayoutMode mode,
-        LayoutLogicalSize size, PrLayoutVec fallback, const LayoutGridLines* PR_NULLABLE grid) {
+        LayoutLogicalSize size, PrLayoutVec fallback, PrLayoutScrollFlags scrollbars, LayoutSideFlags gutters,
+        const LayoutGridLines* PR_NULLABLE grid) {
     LayoutFragment* built = layoutFragmentBuild(state.scratch->children, mark, LayoutFragmentKind_Box, node, mode, size);
+    built->box.scrollbars = scrollbars;
+    built->box.gutters = gutters;
     if ((built->flags & LayoutFragmentFlag_Pending) == 0)
         return built;
     // What it may hold: the boxes that its position makes it the containing block of, and the absolutely positioned
@@ -501,14 +504,7 @@ LayoutFragment* layoutHolderBuild(LayoutState& state, LayoutNodeIndex node, uint
     s.pending.append(list.entries, list.count);
     const PrLayoutBoxStyle& box = layoutBoxStyle(state.styles, layoutTreeNode(state.tree, node).style);
     PrLayoutVec extent = built->extent;
-    LayoutAbsoluteBlock own{
-        PrLayoutRect{
-            box.border[PrRectSide_Left], box.border[PrRectSide_Top],
-            layoutUnitMax(box.border[PrRectSide_Left], extent.x - box.border[PrRectSide_Right]),
-            layoutUnitMax(box.border[PrRectSide_Top], extent.y - box.border[PrRectSide_Bottom]),
-        },
-        mode, fallback,
-    };
+    LayoutAbsoluteBlock own{layoutPaddingBox(state.tree, built, box), mode, fallback};
     // The containing block of the boxes that a table holds is the table's wrapper box, inside its margins
     // (css-tables-3/#abspos-boxes-in-table-root).
     if (layoutIsTable(box))

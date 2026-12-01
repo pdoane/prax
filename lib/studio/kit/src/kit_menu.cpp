@@ -448,7 +448,7 @@ struct SelectListBox {
         box.display = PrLayoutDisplay_Flex;
         box.maxHeight = prLayoutLengthPx(kSelectListHeight);
         box.overflowX = PrLayoutOverflow_Hidden;
-        box.overflowY = PrLayoutOverflow_Scroll;
+        box.overflowY = PrLayoutOverflow_Auto;
     }
 };
 
@@ -600,7 +600,7 @@ PrLayoutNode prKitMenuItem(PrKit* kit, PrLayoutNode menu, PrKitMenuItem item, Pr
     SelectMenu* select = kitContext<SelectMenu>(k, menu, KitContext_SelectMenu, &provider);
     if (select != nullptr && provider == menu) {
         if (item.checked && !*select->revealed && laidOut(k, row.node)) {
-            prUiReveal(k.ui, row.node);
+            prUiReveal(k.ui, row.node, PrUiScrollBehavior_Instant);
             *select->revealed = true;
         }
         if (prUiActivated(k.ui, row.node))
@@ -670,7 +670,8 @@ PrLayoutNode prKitSelectMenu(PrKit* kit, PrLayoutNode select) {
         state.revealed = false;
         return kPrLayoutNodeNone;
     }
-    PrLayoutNode list = prLayoutTreeFrameElement(k.tree, popover, 0, kitStyle(k, SelectListBox{}, ColumnFlex{}));
+    PrLayoutNode list =
+        prLayoutTreeFrameElement(k.tree, popover, 0, kitStyle(k, KitScrollbars{}, SelectListBox{}, ColumnFlex{}));
     PrLayoutNode menu = prKitMenu(kit, list, {}, {});
     kitProvide<SelectMenu>(k, menu, KitContext_SelectMenu) = SelectMenu{.field = select, .revealed = &state.revealed};
     return menu;
@@ -971,7 +972,7 @@ PrLayoutNode prKitCommandItem(PrKit* kit, PrLayoutNode list, PrKitCommandItem it
         prKitKbd(kit, row.node, {.text = item.shortcut});
 
     if (selected && palette->moved)
-        prUiReveal(ui, row.node);
+        prUiReveal(ui, row.node, PrUiScrollBehavior_Instant);
     if (selected && palette->entered && !disabled)
         prUiActivate(ui, row.node);
     if (prUiActivated(ui, row.node))

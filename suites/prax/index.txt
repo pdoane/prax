@@ -33,10 +33,13 @@ css-masking css-masking-1
 css-multicol css-multicol-1 css-multicol-2
 # CSS Overflow 5 is not walked yet.
 css-overflow css-overflow-3 css-overflow-4
+css-overscroll-behavior css-overscroll-1
 # CSS Paged Media 4 is not walked yet.
 css-page css-page-3
 css-position css-position-3 css-position-4
 css-pseudo css-pseudo-4
+css-scroll-anchoring css-scroll-anchoring-1
+css-scrollbars css-scrollbars-1
 css-sizing css-sizing-3 css-sizing-4
 css-tables css-tables-3
 # CSS Text 5 is not walked yet.

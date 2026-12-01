@@ -1,0 +1,19 @@
+00-supports-1.html
+# css-scroll-anchoring-1/#intro 1 Introduction: no page; it says why the module exists
+# css-scroll-anchoring-1/#values 1.1 Value Definitions: no page; it defines terms
+css-scroll-anchoring-1/#description 2 Description
+    scroll-anchoring.html
+css-scroll-anchoring-1/#anchor-node-selection 2.1 Anchor Node Selection
+    anchor-node-selection.html
+    anchor-priority.html
+# css-scroll-anchoring-1/#anchor-node-invalidation 2.1.1 Invalidation: no page; it says when an anchor is chosen again, which every figure's scroll does before its change
+css-scroll-anchoring-1/#scroll-adjustment 2.2 Scroll Adjustment
+    scroll-adjustment.html
+# css-scroll-anchoring-1/#suppression-windows 2.2.1 Suppression Window: no page; it says when queued adjustments are made, which shows only as 2.2's adjustment
+css-scroll-anchoring-1/#suppression-triggers 2.2.2 Suppression Triggers
+    suppression-triggers.html
+css-scroll-anchoring-1/#exclusion-api 3 Exclusion API
+    overflow-anchor.html
+# css-scroll-anchoring-1/#privacy Privacy Considerations: no page; nothing to see
+# css-scroll-anchoring-1/#security Security Considerations: no page; nothing to see
+# css-scroll-anchoring-1/#changes Changes: no page; nothing to see

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>scrollbar-color: inherited, and a transparent track</title>
+<link rel=stylesheet href=../shared/page.css>
+<style>
+  .sc { width: 180px; height: 80px; margin: 10px; overflow: scroll; background: #f4f5f7; }
+  .sc > div { width: 300px; height: 200px; background: linear-gradient(135deg, #b9cde6, #e8d3b0); }
+  .stage { height: 100px; }
+  .stripes { background: repeating-linear-gradient(45deg, #b9cde6 0 10px, #f4f5f7 10px 20px); }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Scrollbars Styling 1 · 2 Scrollbar Colors: the scrollbar-color property</div>
+  <h1>scrollbar-color: inherited, and a transparent track</h1>
+  <p class=pr-lede><code>scrollbar-color: auto | &lt;color&gt;{2}</code> <q>This property allows the author to set
+  colors of an element's scrollbars.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-scrollbars-1/#scrollbar-color">CSS Scrollbars Styling 1 §2</a></span></p>
+</header>
+
+<section>
+  <h2>Inherited</h2>
+  <p>The property is <q>Inherited: yes</q>, so a scroll container takes its parent's colors.</p>
+  <figure>
+    <div class="pr-stage stage" style="scrollbar-color: #36a #cde"><div class=sc><div></div></div></div>
+    <figcaption>The stage sets <code>#36a #cde</code>; the box inherits it: a blue thumb over a light blue
+    track.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>A transparent track</h2>
+  <p><q>If the author set the color of the track to be fully transparent, the user agent may assume that the author
+  has provided for sufficient contrast even with an invisible track.</q></p>
+  <figure>
+    <div class="pr-stage stage"><div class="sc stripes" style="scrollbar-color: #333 transparent"><div style="background: none"></div></div></div>
+    <figcaption><code>#333 transparent</code> over a striped box: dark thumbs, and the stripes show through the
+    tracks.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

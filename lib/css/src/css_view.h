@@ -14,14 +14,17 @@ PR_ASSUME_NONNULL_BEGIN
 
 namespace pr_impl {
 
-// Return the extent of the viewport that the document's presentation lays the document out in, and how far the viewport
-// is scrolled, after bringing the presentation up to date. Return zero if the document has no presentation.
+// Return the extent of the viewport that the document's presentation lays the document out in, its scrollport, which
+// leaves out the room of its scrollbars, and how far it is scrolled, after bringing the presentation up to date. Return
+// zero if the document has no presentation.
 PrLayoutVec cssViewViewportExtent(PrDomDocument* document);
+PrLayoutVec cssViewViewportPort(PrDomDocument* document);
 PrLayoutVec cssViewViewportScroll(PrDomDocument* document);
 
-// Scroll the viewport to `offset`, or by `delta`, within its range (cssom-view-1/#dom-window-scroll).
-void cssViewScrollViewport(PrDomDocument* document, PrLayoutVec offset);
-void cssViewScrollViewportBy(PrDomDocument* document, PrLayoutVec delta);
+// Scroll the viewport to `offset`, or by `delta`, within its range (cssom-view-1/#dom-window-scroll), as `behavior`
+// says, or for auto as the root element's scroll-behavior does.
+void cssViewScrollViewport(PrDomDocument* document, PrLayoutVec offset, PrCssScrollBehavior behavior);
+void cssViewScrollViewportBy(PrDomDocument* document, PrLayoutVec delta, PrCssScrollBehavior behavior);
 
 // Returns true if the element is being rendered (html/#being-rendered), as of a layout that this call brings up to
 // date.

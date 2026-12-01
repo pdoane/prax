@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>overscroll-behavior: every way to scroll</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=support/chain.css>
+<style>
+  .middle { margin: 10px; height: 60px; overflow: auto; overscroll-behavior: contain; background: #e8d3b0; }
+  .middle > div { height: 100px; padding-top: 1px; }
+  .middle .inner { width: 120px; height: 30px; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Overscroll Behavior 1 · 4 Overscroll Behavior Properties</div>
+  <h1>overscroll-behavior: every way to scroll</h1>
+  <p class=pr-lede><q>The 'overscroll-behavior' property specifies the overscroll behavior for a scroll container
+  element.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-overscroll-1/#overscroll-behavior-properties">CSS Overscroll Behavior 1 §4</a></span></p>
+</header>
+
+<section>
+  <h2>Every way to scroll</h2>
+  <p><q>This property must be applied to all scrolling methods supported by the user agent.</q></p>
+  <figure>
+    <div class="pr-stage stage"><div class=outer><div class=tall><div class=inner tabindex=0 style="overscroll-behavior: contain"><div></div></div></div></div></div>
+    <figcaption>Click the blue box, <code>contain</code>, and press the down arrow: the striped box stays at its
+    top.</figcaption>
+  </figure>
+</section>
+
+<script src=support/chain.js></script>
+</body>
+</html>

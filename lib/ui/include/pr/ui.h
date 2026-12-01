@@ -19,6 +19,7 @@
 #include "pr/base.h"
 #include "pr/layout_animation.h"
 #include "pr/layout_frame.h"
+#include "pr/layout_scene.h"
 #include "pr/layout_tree.h"
 #include "pr/string_view.h"
 #include "pr/vec.h"
@@ -144,6 +145,12 @@ void prUiRequestMotion(PrUi* ui, PrLayoutNode node);
 // time.
 void prUiRequestFrameAt(PrUi* ui, double time);
 
+// Sets the scrollbar states of `options`, which play the ui's tree, so that the scrollbars show as the user prefers:
+// always, or while their container scrolls or the pointer is on them, fading out after (PrLayoutScrollbarActivity). The
+// frame notes the offsets of the containers that the user may scroll, and asks for the frames that a fade needs. The
+// states are the ui's until the next frame.
+void prUiSetScrollbarStates(const PrUi* ui, PrLayoutScenePlayOptions* options);
+
 // Requests a frame at `time` for a change on `node` that runs without input, such as a caret's blink, under the
 // condition of prUiRequestMotion.
 void prUiRequestMotionAt(PrUi* ui, PrLayoutNode node, double time);
@@ -193,11 +200,13 @@ enum {
     PrUiFlag_Focusable = 1u << 1,           // receives focus from a primary press or from Tab traversal
     PrUiFlag_Disabled = 1u << 2,
     PrUiFlag_Scrollable = 1u << 3,          // a scroll container that the wheel scrolls
-    PrUiFlag_Wheel = 1u << 4,               // receives wheel deltas through prUiWheel instead, as a canvas to pan
+    PrUiFlag_WheelX = 1u << 4,              // receives horizontal wheel deltas through prUiWheel, as a canvas to pan
     PrUiFlag_FocusScope = 1u << 5,          // Tab traversal wraps within this node's subtree
     PrUiFlag_Transparent = 1u << 6,
     PrUiFlag_SubtreeTransparent = 1u << 7,
     PrUiFlag_PressFocus = 1u << 8,          // receives focus from a press within it, and not from Tab traversal
+    PrUiFlag_WheelY = 1u << 9,              // receives vertical wheel deltas through prUiWheel
+    PrUiFlag_Wheel = PrUiFlag_WheelX | PrUiFlag_WheelY,
 };
 typedef uint16_t PrUiFlags;
 
@@ -353,6 +362,12 @@ typedef uint8_t PrUiAxisFlags;
 // tracked build that read it is kept only while the extent holds along them. Call during a build.
 bool prUiExtent(PrUi* ui, PrLayoutNode node, PrUiAxisFlags axes, PrVec2* out);
 
+// Writes the extent of the scrollport of `node` at the last layout to `out`, in px, and returns true, or returns false
+// if the node is not a scroll container with an extent yet. The scrollport is the room inside the node's borders and
+// scrollbars, which changes as scrollbars come and go. A build depends on it along `axes` as on prUiExtent's. Call
+// during a build.
+bool prUiScrollport(PrUi* ui, PrLayoutNode node, PrUiAxisFlags axes, PrVec2* out);
+
 // Maps `point`, in px of the node's viewport, into the node's own coordinates as of the last layout: px from the top
 // left of its first box, through every transform between them (prLayoutNodeLocalPoint). A widget measures a position
 // within a box this way, such as a slider's value under the pointer, so that it holds under a rotation, a scale or a
@@ -445,8 +460,9 @@ typedef struct PrUiDrag {
 // origin at which `moved` becomes true. Returns true while the drag is active, and in the round that ends it.
 bool prUiDrag(const PrUi* ui, PrLayoutNode node, uint8_t button, float threshold, PrUiDrag* out);
 
-// Writes the wheel deltas, in px, routed in the current round to a node with PrUiFlag_Wheel. Returns false if none were
-// routed to it.
+// Writes the wheel deltas, in px, routed in the current round to a node with PrUiFlag_WheelX or PrUiFlag_WheelY.
+// Returns false if none were routed to it. The node takes the deltas along its axes, and those along the others pass on
+// to the scroll containers and wheel nodes around it.
 bool prUiWheel(const PrUi* ui, PrLayoutNode node, PrVec2* out);
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -820,11 +836,28 @@ PrLayoutNode prUiMemo(PrUi* ui, PrLayoutNode parent, const PrUiMemoDesc* desc);
 // ---------------------------------------------------------------------------------------------------------------------
 // Scrolling
 
+// How a scroll that the program asks for moves: at once, or smoothly over a time that grows with its distance
+// (pr/layout_smooth_scroll.h). A smooth scroll moves at once for a user who prefers reduced motion. A user's own scroll
+// of the container stops it where it is.
+enum {
+    PrUiScrollBehavior_Instant,
+    PrUiScrollBehavior_Smooth,
+};
+typedef uint8_t PrUiScrollBehavior;
+
+// Scrolls the scroll container `node` to `offset`, as `behavior` says. An instant scroll stops a smooth scroll of the
+// container that runs. A smooth scroll ends at `offset` as layout then clamps it to the container's range.
+void prUiScrollTo(PrUi* ui, PrLayoutNode node, PrLayoutVec offset, PrUiScrollBehavior behavior);
+
+// Writes the offset that the scroll container `node` is scrolling to, the target of its smooth scroll if one runs and
+// its offset otherwise, to `out`.
+void prUiScrollTarget(const PrUi* ui, PrLayoutNode node, PrLayoutVec* out);
+
 // Scrolls each scroll container around the node, starting with the nearest, by the smallest amount that brings the
-// node's box into view, or brings `rect`, in viewport coordinates as painted, into view. Uses the geometry of the last
-// layout.
-void prUiReveal(PrUi* ui, PrLayoutNode node);
-void prUiRevealRect(PrUi* ui, PrLayoutNode node, PrLayoutRect rect);
+// node's box into view, or brings `rect`, in viewport coordinates as painted, into view, as `behavior` says. Uses the
+// geometry of the last layout.
+void prUiReveal(PrUi* ui, PrLayoutNode node, PrUiScrollBehavior behavior);
+void prUiRevealRect(PrUi* ui, PrLayoutNode node, PrLayoutRect rect, PrUiScrollBehavior behavior);
 
 // Keeps the bottom of the scroll container `node` in view as its content grows, as a log or a chat transcript does. A
 // round calls it for the container, and the container follows while it shows its bottom as of the last layout, which it

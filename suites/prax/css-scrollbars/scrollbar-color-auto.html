@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>scrollbar-color: auto</title>
+<link rel=stylesheet href=../shared/page.css>
+<style>
+  .sc { width: 180px; height: 80px; margin: 10px; overflow: scroll; background: #f4f5f7; }
+  .sc > div { width: 300px; height: 200px; background: linear-gradient(135deg, #b9cde6, #e8d3b0); }
+  .stage { height: 100px; }
+  .stripes { background: repeating-linear-gradient(45deg, #b9cde6 0 10px, #f4f5f7 10px 20px); }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Scrollbars Styling 1 · 2 Scrollbar Colors: the scrollbar-color property</div>
+  <h1>scrollbar-color: auto</h1>
+  <p class=pr-lede><code>scrollbar-color: auto | &lt;color&gt;{2}</code> <q>This property allows the author to set
+  colors of an element's scrollbars.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-scrollbars-1/#scrollbar-color">CSS Scrollbars Styling 1 §2</a></span></p>
+</header>
+
+<section>
+  <h2>auto: the user agent's colors</h2>
+  <p><q>The user agent determines the colors of the scrollbar. It should follow platform conventions, but may adjust
+  the colors in accordance with 'color-scheme' or other contextual information to better suit the page.</q> Each box
+  is 180 by 80, <code>overflow: scroll</code>, and holds a 300 by 200 child, so both of its scroll bars have a thumb to
+  show. Whether a bar takes room, and how it looks, are the browser's; a browser whose bars hide at rest shows none in a
+  still.</p>
+  <figure>
+    <div class="pr-stage stage"><div class=sc><div></div></div></div>
+    <figcaption><code>auto</code> in a light color scheme: the browser's own bars, scrolled to the top left.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage stage"><div class=sc style="color-scheme: dark; background: #222"><div></div></div></div>
+    <figcaption><code>auto</code> under <code>color-scheme: dark</code>: the bars may take the dark scheme's
+    colors.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

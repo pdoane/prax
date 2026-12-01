@@ -98,10 +98,20 @@ struct LayoutPaintLayer {
     LayoutPieceAt opening;
 };
 
+// What a slot of a recording holds, which a scene draws as it plays.
+enum {
+    LayoutSlotKind_Embed,           // embedded content, which the player's embed function draws
+    LayoutSlotKind_Caret,           // a caret's bar
+    LayoutSlotKind_Scrollbars,      // a scroll container's scrollbars, whose thumbs follow its scroll offset
+};
+typedef uint8_t LayoutSlotKind;
+
 // A slot of embedded content that a recording names at the point where its replaced box paints it. A slot is named in
 // the same way as a layer, and also holds its embed id, its node, and its content box in the recording's space. The
 // tree's caret is a slot too, named after its text fragment, so that the scene can show or hide it without recording. A
-// caret's box is its bar, and it has no embed id.
+// caret's box is its bar, and it has no embed id. So are a scroll container's scrollbars, named after its borders, so
+// that a scroll moves their thumbs without recording. Their box is the box's inner border edge, which holds the room
+// that they take, and their node is the box's.
 struct LayoutPaintSlot {
     uint64_t embed;
     LayoutNodeIndex node;
@@ -109,8 +119,10 @@ struct LayoutPaintSlot {
     LayoutPaintContainerRef scroll;
     uint32_t segment;
     uint32_t order;
-    bool caret;
+    LayoutSlotKind kind;
     PrColor16 color;                // the bar of a caret
+    bool clipped;                   // scrollbars: the box has a clip rectangle (clip), `clip`
+    PrLayoutRect clip;
 };
 
 // A part of a recording's wheel region: the border box of a box whose wheel waits for its document
@@ -136,6 +148,13 @@ struct LayoutPaintScroll {
     LayoutNodeIndex node;           // as layoutNodeContainer names it
     LayoutPaintContainerRef parent; // the container it is in
     uint32_t segment;               // the recording's segments before the first that may hold its content
+    uint32_t order;                 // its order among the layers and slots that the recording names, as a slot's
+
+    // A scroll container whose box is visible and takes the pointer (layoutHitFinds) is where a user's scroll over its
+    // border box starts, which holds its scrollbars and its scrollport, and over what it paints, as if its content
+    // filled the scrollport. `box` is the entry of its border box in the recording's boxes, or kPaintScrollNone for a
+    // box that is its clip, with square corners.
+    bool hit;
     PrLayoutRect clip;
     PrLayoutRect range;
     PrLayoutVec portExtent;
@@ -146,6 +165,16 @@ struct LayoutPaintScroll {
 
     // If `curved`, the corners of the clip, by PrRectCorner, whose curves it clips to (layoutClipCorners). Otherwise
     // its corners are square.
+    bool curved;
+    uint32_t box;
+    PrCorner corners[PrRectCorner_Count];
+};
+
+// The border box of a scroll container, in the space of its clip, and if `curved`, its corners, whose curves bound
+// where it is hit (layoutBorderCorners). Only a container whose box is not its clip has one, so that every other
+// container is no larger for it.
+struct LayoutPaintBox {
+    PrLayoutRect rect;
     bool curved;
     PrCorner corners[PrRectCorner_Count];
 };
@@ -185,6 +214,7 @@ struct LayoutPaintRecording {
     RawArray<LayoutPaintRegion> regions;
     RawArray<LayoutPaintListed> lists;
     RawArray<LayoutPaintFixed> fixed;        // in the order of their segments
+    RawArray<LayoutPaintBox> boxes;          // its containers' boxes that are not their clips (LayoutPaintScroll)
 };
 
 // The recording of a box with a layer of its own (the root, or a stacking context with effects). It holds the box's

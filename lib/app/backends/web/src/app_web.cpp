@@ -691,7 +691,7 @@ WebWindow* PR_NULLABLE windowAt(WebApp* app, PrVec2 at) {
             if (layerOf(window) != layer || !shown)
                 continue;
             PrRect bounds = boundsOf(window);
-            if (at.x >= bounds.left && at.x < bounds.right && at.y >= bounds.top && at.y < bounds.bottom)
+            if (prRectContains(bounds, at))
                 return window;
         }
     }

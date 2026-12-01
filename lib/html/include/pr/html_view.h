@@ -11,7 +11,7 @@
 //
 // A host with a compositor scrolls a user's wheel there at once, on its own thread, unless the compositor says that the
 // wheel waits for the document (prLayoutCompositorWheelBlocks). It passes every wheel to the view, with
-// PrHtmlViewEventFlag_Scrolled if it scrolled the wheel itself.
+// PrHtmlViewEventFlag_Scrolled if it scrolled the wheel itself, and PrHtmlViewEventFlag_Moved if that moved anything.
 
 #pragma once
 
@@ -194,6 +194,7 @@ PrAppOutput prHtmlViewOutput(const PrHtmlView* view);
 // What the host did with an event before passing it to the view.
 enum {
     PrHtmlViewEventFlag_Scrolled = 1u << 0,    // the host scrolled the compositor by this Scroll already
+    PrHtmlViewEventFlag_Moved = 1u << 1,       // and that scroll moved a scroll container
 };
 typedef uint8_t PrHtmlViewEventFlags;
 

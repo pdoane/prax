@@ -870,7 +870,7 @@ STYLE_GROUPS = [
         [
             "color", "accent-color", "caret-color", "color-scheme", "dynamic-range-limit", "image-rendering",
             "image-orientation", "visibility", "interactivity", "pointer-events", "cursor", "text-underline-position",
-            "text-underline-offset",
+            "text-underline-offset", "scrollbar-color",
         ]),
     StyleGroup(
         "Box", False, "read by layout",
@@ -881,7 +881,8 @@ STYLE_GROUPS = [
             "contain-intrinsic-width", "contain-intrinsic-height", "margin-top", "margin-right", "margin-bottom",
             "margin-left", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
             "padding-top", "padding-right", "padding-bottom", "padding-left", "overflow-x", "overflow-y",
-            "text-overflow", "overflow-anchor", "overscroll-behavior-x", "overscroll-behavior-y", "contain",
+            "text-overflow", "overflow-anchor", "overscroll-behavior-x", "overscroll-behavior-y", "scrollbar-width",
+            "scrollbar-gutter", "contain",
             "content-visibility", "container-type", "baseline-source", "alignment-baseline", "baseline-shift",
             "unicode-bidi", "table-layout", "input-security", "shape-outside", "shape-margin", "shape-image-threshold",
             "white-space-trim",
@@ -1016,6 +1017,16 @@ STYLE_GROUPS = [
             "column-fill", "column-span", "column-rule-width", "column-rule-style", "column-rule-color", "page",
             "page-break-before", "page-break-after", "page-break-inside",
         ]),
+    StyleGroup(
+        "Scroll", False, "read by scrolling: where a scroll brings a box, and how",
+        ("The properties that a scroll reads and layout does not: a scroll container's padding and a box's margin for "
+         "what a scroll brings into view (css-scroll-snap-1/#scroll-padding, css-scroll-snap-1/#scroll-margin), and "
+         "whether a scroll is smooth (cssom-view-1/#concept-smooth-scroll). Few elements declare them, so most styles take "
+         "the initial group."),
+        [
+            "scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left",
+            "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left", "scroll-behavior",
+        ]),
 ]
 
 # The longhands that the engine parses but does not compute: their declarations are dropped from the computed style
@@ -1054,11 +1065,10 @@ NOT_COMPUTED = {
     "region-fragment", "resize", "rest-after", "rest-before", "row-rule-break", "row-rule-color",
     "row-rule-inset-cap-end", "row-rule-inset-cap-start", "row-rule-inset-junction-end",
     "row-rule-inset-junction-start", "row-rule-style", "row-rule-visibility-items", "row-rule-width", "ruby-align",
-    "ruby-merge", "ruby-overhang", "ruby-position", "rule-overlap", "scroll-axis-lock", "scroll-behavior",
-    "scroll-initial-target", "scroll-margin-bottom", "scroll-margin-left", "scroll-margin-right", "scroll-margin-top",
-    "scroll-marker-group", "scroll-padding-bottom", "scroll-padding-left", "scroll-padding-right", "scroll-padding-top",
+    "ruby-merge", "ruby-overhang", "ruby-position", "rule-overlap", "scroll-axis-lock", "scroll-initial-target",
+    "scroll-marker-group",
     "scroll-snap-align", "scroll-snap-stop", "scroll-snap-type", "scroll-target-group", "scroll-timeline-axis",
-    "scroll-timeline-name", "scrollbar-color", "scrollbar-gutter", "scrollbar-width", "shape-inside", "shape-padding",
+    "scroll-timeline-name", "shape-inside", "shape-padding",
     "slider-orientation", "spatial-navigation-action", "spatial-navigation-contain", "spatial-navigation-function",
     "speak", "speak-as", "stroke-align", "stroke-alignment", "stroke-break", "stroke-color", "stroke-dash-corner",
     "stroke-dash-justify", "stroke-dashadjust", "stroke-dashcorner", "stroke-image", "stroke-origin", "stroke-position",

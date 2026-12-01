@@ -112,20 +112,10 @@ bool measuresViewport(const PrDomElement* element) {
     return (element == domDocumentElement(document) && !quirks) || (element == domDocumentBody(document) && quirks);
 }
 
-// Returns the box that scrolls for the element: its own, or the field of a one-line text control, which is what scrolls
-// there (lib/html's sheet).
-PrLayoutNode scrollBoxOf(PrCssPresentation* presentation, const PrDomElement* element) {
-    if (domIsHtml(element, PrDomTag_Input)) {
-        PrLayoutNode text = prCssPresentationFieldText(presentation, element);
-        if (text != kPrLayoutNodeNone)
-            return prLayoutNodeParent(cssPresentationOwnTree(presentation), text);
-    }
-    return cssPresentationBox(presentation, element);
-}
-
-// Writes the scrolling of the box that scrolls for the element (scrollBoxOf). Returns false if it has no such box.
+// Writes the scrolling of the box that scrolls for the element (cssPresentationScrollBox). Returns false if it has no
+// such box.
 bool scrollerInfoOf(PrCssPresentation* presentation, const PrDomElement* element, PrLayoutScrollInfo* out) {
-    PrLayoutNode box = scrollBoxOf(presentation, element);
+    PrLayoutNode box = cssPresentationScrollBox(presentation, element);
     return box != kPrLayoutNodeNone && prLayoutNodeScrollInfo(cssPresentationOwnTree(presentation), box, out);
 }
 
@@ -148,7 +138,7 @@ void scrollElement(PrDomElement* element, const PrCssScrollToOptions* options, b
     if (scrolling == Scrolling_Viewport)
         node = PrLayoutNode(kPrLayoutNodeNone);
     else
-        node = scrollBoxOf(presentation, element);
+        node = cssPresentationScrollBox(presentation, element);
     if (scrolling == Scrolling_Own && node == kPrLayoutNodeNone)
         return;
     PrLayoutScrollInfo info{};
@@ -159,7 +149,8 @@ void scrollElement(PrDomElement* element, const PrCssScrollToOptions* options, b
         to.x = by ? to.x + units(finiteOr0(options->left)) : units(finiteOr0(options->left));
     if (options->hasTop)
         to.y = by ? to.y + units(finiteOr0(options->top)) : units(finiteOr0(options->top));
-    cssPresentationScrollTo(presentation, node, to);
+    cssPresentationScrollTo(presentation, node, to,
+        cssPresentationScrollsSmoothly(presentation, node, options->behavior));
 }
 
 // Writes the border box of the first box of the element, as laid out and with sticky boxes at their offsets. Returns
@@ -183,9 +174,118 @@ bool inOtherTree(void* PR_NULLABLE context, PrLayoutNode box) {
     return node != nullptr && domNodeRoot(node) != at->root;
 }
 
+// Returns how far a scroll moves a scrollport from `portStart` to `portEnd` to bring a box from `start` to `end` to the
+// place along one axis that `position` aligns it at (cssom-view-1/#determine-the-scroll-into-view-position).
+double alignedScroll(PrCssScrollLogicalPosition position, double start, double end, double portStart, double portEnd) {
+    double size = end - start;
+    double portSize = portEnd - portStart;
+    switch (position) {
+        case PrCssScrollLogicalPosition_Start: return start - portStart;
+        case PrCssScrollLogicalPosition_End: return end - portEnd;
+        case PrCssScrollLogicalPosition_Center: return (start + end) / 2 - (portStart + portEnd) / 2;
+        default:
+            // Nearest: no scroll if the box is inside the scrollport or covers it, and otherwise align the edge that
+            // moves least.
+            if ((start >= portStart && end <= portEnd) || (start <= portStart && end >= portEnd))
+                return 0.0;
+            if ((start < portStart && size <= portSize) || (end > portEnd && size > portSize))
+                return start - portStart;
+            return end - portEnd;
+    }
+}
+
+// Scrolls each scroll container that moves the box of `subject` as it scrolls, innermost first along its containing
+// blocks, and then the viewport unless the box is fixed to it, so that the rect that `target` returns, in the viewport
+// of the subject's document, is where `options` align it in the scrollport inset by the scroll container's scroll
+// padding (css-scroll-snap-1/#scroll-padding). Only the first scrolling box scrolls if `options` says the nearest.
+// Returns true if the scroll reached a scrolling box after which no other scrolls: the viewport, or the nearest. A
+// scroll that scrolling into view tried, to start smoothly once every scroll is worked out: its scroll container in its
+// presentation, where it was, and where the trial left it.
+struct PlannedScroll {
+    PrCssPresentation* presentation;
+    PrLayoutNode node;
+    PrLayoutVec from;
+    PrLayoutVec to;
+};
+
+template <typename Target>
+bool scrollAround(PrCssPresentation* presentation, PrDomElement* subject, Target target,
+        const PrCssScrollIntoViewOptions* options, RawArray<PlannedScroll>& planned) {
+    PrLayoutTree* tree = cssPresentationOwnTree(presentation);
+    PrLayoutNode box = cssPresentationBox(presentation, subject);
+    for (PrLayoutNode node = prLayoutNodeScrollContainer(tree, box);; node = prLayoutNodeScrollContainer(tree, node)) {
+        bool viewport = node == kPrLayoutNodeNone;
+        if (viewport && prLayoutNodeFixedToViewport(tree, box))
+            return false;
+        PrLayoutScrollInfo info{};
+        if (!prLayoutNodeScrollInfo(tree, node, &info) || !info.scrollContainer)
+            return false;
+        PrDomRect rect = target();
+        // The scrollport lies past the room that a scrollbar takes at the left or the top.
+        PrLayoutRect port{
+            info.portOffset.x, info.portOffset.y, info.portOffset.x + info.portExtent.x,
+            info.portOffset.y + info.portExtent.y,
+        };
+        if (!viewport) {
+            PrLayoutRect border = prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Viewport);
+            port = PrLayoutRect{
+                border.left + info.portOffset.x, border.top + info.portOffset.y,
+                border.left + info.portOffset.x + info.portExtent.x, border.top + info.portOffset.y + info.portExtent.y,
+            };
+        }
+        PrLayoutUnit padding[PrRectSide_Count] = {};
+        prLayoutNodeScrollPadding(tree, node, padding);
+        port.left += padding[PrRectSide_Left];
+        port.top += padding[PrRectSide_Top];
+        port.right -= padding[PrRectSide_Right];
+        port.bottom -= padding[PrRectSide_Bottom];
+        // The positions are along the scrolling box's own axes (cssom-view-1/#element-scrolling-members): its block
+        // axis runs across in a vertical writing mode, and an axis whose start is at the right or the bottom runs
+        // backward.
+        PrLayoutFontStyle font = prLayoutFontStyleRecord(tree,
+            prLayoutStyleRecord(tree, prLayoutNodeStyle(tree, viewport ? prLayoutTreeRoot(tree) : node))
+                .groups[PrLayoutGroup_Font]);
+        bool vertical = font.writingMode != PrLayoutWritingMode_HorizontalTb;
+        bool rtl = font.direction == PrTextDirection_Rtl;
+        bool backwardX = rtl;
+        if (vertical)
+            backwardX = font.writingMode == PrLayoutWritingMode_VerticalRl ||
+                font.writingMode == PrLayoutWritingMode_SidewaysRl;
+        bool backwardY = vertical && rtl;
+        auto along = [](PrCssScrollLogicalPosition position, bool backward, double start, double end, double portStart,
+                double portEnd) {
+            if (!backward)
+                return alignedScroll(position, start, end, portStart, portEnd);
+            return -alignedScroll(position, -end, -start, -portEnd, -portStart);
+        };
+        PrCssScrollLogicalPosition xPosition = vertical ? options->block : options->inlinePosition;
+        PrCssScrollLogicalPosition yPosition = vertical ? options->inlinePosition : options->block;
+        double dx = along(xPosition, backwardX, rect.x, rect.x + rect.width, px(port.left), px(port.right));
+        double dy = along(yPosition, backwardY, rect.y, rect.y + rect.height, px(port.top), px(port.bottom));
+        PrLayoutVec to = info.offset + PrLayoutVec{units(dx), units(dy)};
+        // A smooth scroll is tried at once, so that the scrolls around it are worked out from where it ends, and starts
+        // once they are.
+        if (cssPresentationScrollsSmoothly(presentation, node, options->behavior))
+            planned.push(PlannedScroll{presentation, node, info.offset, cssPresentationScrollTrial(presentation, node, to)});
+        else
+            cssPresentationScrollTo(presentation, node, to, false);
+        tree = cssPresentationOwnTree(presentation);
+        if (viewport || options->nearest)
+            return true;
+    }
+}
+
 } // namespace
 
 PrLayoutVec cssViewViewportExtent(PrDomDocument* document) {
+    PrCssPresentation* presentation = presentationFor(document);
+    PrLayoutScrollInfo info{};
+    if (presentation == nullptr || !prLayoutNodeScrollInfo(cssPresentationOwnTree(presentation), kPrLayoutNodeNone, &info))
+        return PrLayoutVec{};
+    return info.extent;
+}
+
+PrLayoutVec cssViewViewportPort(PrDomDocument* document) {
     PrCssPresentation* presentation = presentationFor(document);
     PrLayoutScrollInfo info{};
     if (presentation == nullptr || !prLayoutNodeScrollInfo(cssPresentationOwnTree(presentation), kPrLayoutNodeNone, &info))
@@ -201,13 +301,15 @@ PrLayoutVec cssViewViewportScroll(PrDomDocument* document) {
     return info.offset;
 }
 
-void cssViewScrollViewport(PrDomDocument* document, PrLayoutVec offset) {
-    if (PrCssPresentation* presentation = presentationFor(document))
-        cssPresentationScrollTo(presentation, kPrLayoutNodeNone, offset);
+void cssViewScrollViewport(PrDomDocument* document, PrLayoutVec offset, PrCssScrollBehavior behavior) {
+    if (PrCssPresentation* presentation = presentationFor(document)) {
+        bool smooth = cssPresentationScrollsSmoothly(presentation, kPrLayoutNodeNone, behavior);
+        cssPresentationScrollTo(presentation, kPrLayoutNodeNone, offset, smooth);
+    }
 }
 
-void cssViewScrollViewportBy(PrDomDocument* document, PrLayoutVec delta) {
-    cssViewScrollViewport(document, cssViewViewportScroll(document) + delta);
+void cssViewScrollViewportBy(PrDomDocument* document, PrLayoutVec delta, PrCssScrollBehavior behavior) {
+    cssViewScrollViewport(document, cssViewViewportScroll(document) + delta, behavior);
 }
 
 bool cssViewIsRendered(PrDomElement* element) {
@@ -424,12 +526,12 @@ double prCssElementScrollLeft(PrDomElement* element) {
 }
 
 void prCssElementSetScrollTop(PrDomElement* element, double value) {
-    PrCssScrollToOptions options{false, true, 0, value};
+    PrCssScrollToOptions options{.hasTop = true, .top = value};
     scrollElement(element, &options, false);
 }
 
 void prCssElementSetScrollLeft(PrDomElement* element, double value) {
-    PrCssScrollToOptions options{true, false, value, 0};
+    PrCssScrollToOptions options{.hasLeft = true, .left = value};
     scrollElement(element, &options, false);
 }
 
@@ -445,58 +547,62 @@ void prCssElementScrollIntoView(PrDomElement* element, const PrCssScrollIntoView
     PrCssPresentation* presentation = presentationFor(element);
     if (presentation == nullptr || cssPresentationBox(presentation, element) == kPrLayoutNodeNone)
         return;
-    // Each scrolling box that the element is in, innermost first, and then the viewport, scrolls the element's border
-    // box to the position in the box's scrollport where the options align it. The border box is measured where the
-    // earlier scrolls left the element, and where it was laid out in any sticky box around it, or itself: a sticky box
-    // stuck at an edge of the scrollport is shown already, and the scroll brings its place in flow into view.
-    auto align = [](PrCssScrollLogicalPosition position, double start, double end, double portStart, double portEnd) {
-        double size = end - start;
-        double portSize = portEnd - portStart;
-        switch (position) {
-            case PrCssScrollLogicalPosition_Start: return start - portStart;
-            case PrCssScrollLogicalPosition_End: return end - portEnd;
-            case PrCssScrollLogicalPosition_Center: return (start + end) / 2 - (portStart + portEnd) / 2;
-            default:
-                // Nearest: no scroll if the box is inside the scrollport or covers it, and otherwise align the edge
-                // that moves least.
-                if ((start >= portStart && end <= portEnd) || (start <= portStart && end >= portEnd))
-                    return 0.0;
-                if ((start < portStart && size <= portSize) || (end > portEnd && size > portSize))
-                    return start - portStart;
-                return end - portEnd;
-        }
-    };
-    PrLayoutTree* tree = cssPresentationOwnTree(presentation);
-    for (PrDomElement* ancestor = domElementFromNode(element->parent);; ancestor = domElementFromNode(ancestor->parent)) {
-        bool viewport = ancestor == nullptr;
-        PrLayoutNode node = viewport ? PrLayoutNode(kPrLayoutNodeNone) : cssPresentationBox(presentation, ancestor);
-        PrLayoutScrollInfo info{};
-        bool scrolls = node != kPrLayoutNodeNone && prLayoutNodeScrollInfo(tree, node, &info) && info.scrollContainer;
-        if (!viewport && !scrolls)
-            continue;
-        if (viewport && !prLayoutNodeScrollInfo(tree, kPrLayoutNodeNone, &info))
+    // The element's document, and then each document around a frame that holds the one before while they are same
+    // origin (cssom-view-1/#scroll-a-target-into-view). In a document around a frame, the frame is the box that its
+    // scroll containers move, and the target is the element's rect in the frame's content box.
+    RawArray<PrDomElement*> frames;
+    for (PrDomDocument* document = element->document;;) {
+        const DomDocumentHost* host = document->host;
+        PrDomElement* frame = nullptr;
+        if (host != nullptr && host->sameOriginContainer != nullptr)
+            frame = host->sameOriginContainer(host->context);
+        if (frame == nullptr || presentationFor(frame) == nullptr)
             break;
-        PrDomRect target = prCssElementGetBoundingClientRect(element);
+        frames.push(frame);
+        document = frame->document;
+    }
+    // Returns the target's rect in the viewport of the document `level` frames out from the element's, measured where
+    // the scrolls so far left it: the element's border box, outset by its scroll margin
+    // (css-scroll-snap-1/#scroll-margin), where it was laid out in any sticky box around it, or itself. A sticky box
+    // stuck at an edge of the scrollport is shown already, and the scroll brings its place in flow into view.
+    auto targetAt = [&](uint32_t level) {
+        PrDomRect rect = prCssElementGetBoundingClientRect(element);
+        PrLayoutTree* own = cssPresentationOwnTree(presentation);
         PrLayoutNode box = cssPresentationBox(presentation, element);
-        PrLayoutRect laid = prLayoutNodeBounds(tree, box, PrLayoutCoordinates_Layout);
-        PrLayoutRect moved = prLayoutNodeBounds(tree, box, PrLayoutCoordinates_Positioned);
-        target.x -= px(moved.left - laid.left);
-        target.y -= px(moved.top - laid.top);
-        PrLayoutRect port{PrLayoutUnit{0}, PrLayoutUnit{0}, info.portExtent.x, info.portExtent.y};
-        if (!viewport) {
-            PrLayoutRect border = prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Viewport);
-            port.left = border.left + prLayoutNodeBorderWidth(tree, node, PrRectSide_Left);
-            port.top = border.top + prLayoutNodeBorderWidth(tree, node, PrRectSide_Top);
-            port.right = port.left + info.portExtent.x;
-            port.bottom = port.top + info.portExtent.y;
+        PrLayoutRect laid = prLayoutNodeBounds(own, box, PrLayoutCoordinates_Layout);
+        PrLayoutRect moved = prLayoutNodeBounds(own, box, PrLayoutCoordinates_Positioned);
+        PrLayoutUnit margin[PrRectSide_Count] = {};
+        prLayoutNodeScrollMargin(own, box, margin);
+        rect.x -= px(moved.left - laid.left) + px(margin[PrRectSide_Left]);
+        rect.y -= px(moved.top - laid.top) + px(margin[PrRectSide_Top]);
+        rect.width += px(margin[PrRectSide_Left] + margin[PrRectSide_Right]);
+        rect.height += px(margin[PrRectSide_Top] + margin[PrRectSide_Bottom]);
+        for (uint32_t i = 0; i < level; ++i) {
+            PrCssPresentation* around = presentationFor(frames.data[i]);
+            PrDomRect border = prCssElementGetBoundingClientRect(frames.data[i]);
+            PrLayoutRect content = prLayoutNodeReplacedContent(cssPresentationOwnTree(around),
+                cssPresentationBox(around, frames.data[i]));
+            rect.x += border.x + px(content.left);
+            rect.y += border.y + px(content.top);
         }
-        double dx = align(options->inlinePosition, target.x, target.x + target.width, px(port.left), px(port.right));
-        double dy = align(options->block, target.y, target.y + target.height, px(port.top), px(port.bottom));
-        cssPresentationScrollTo(presentation, node, info.offset + PrLayoutVec{units(dx), units(dy)});
-        tree = cssPresentationOwnTree(presentation);
-        if (viewport)
+        return rect;
+    };
+    RawArray<PlannedScroll> planned;
+    for (uint32_t level = 0; level <= frames.count; ++level) {
+        PrDomElement* subject = level == 0 ? element : frames.data[level - 1];
+        if (scrollAround(presentationFor(subject), subject, [&] { return targetAt(level); }, options, planned) &&
+                options->nearest)
             break;
     }
+    // The tried scrolls go back, the outermost first, and then scroll smoothly to where they were tried.
+    for (uint32_t i = planned.count; i-- > 0;) {
+        const PlannedScroll& p = planned.data[i];
+        prLayoutNodeSetScroll(cssPresentationOwnTree(p.presentation), p.node, p.from);
+    }
+    for (const PlannedScroll& p : planned.span())
+        cssPresentationScrollTo(p.presentation, p.node, p.to, true);
+    planned.reset();
+    frames.reset();
 }
 
 int32_t prCssElementScrollWidth(PrDomElement* element) {
@@ -554,7 +660,7 @@ int32_t prCssElementClientLeft(PrDomElement* element) {
 
 int32_t prCssElementClientWidth(PrDomElement* element) {
     if (measuresViewport(element))
-        return integer(px(cssViewViewportExtent(element->document).x));
+        return integer(px(cssViewViewportPort(element->document).x));
     PrCssPresentation* presentation = presentationFor(element);
     PrLayoutScrollInfo info{};
     return presentation != nullptr && scrollInfoOf(presentation, element, &info) ? integer(px(info.portExtent.x)) : 0;
@@ -562,7 +668,7 @@ int32_t prCssElementClientWidth(PrDomElement* element) {
 
 int32_t prCssElementClientHeight(PrDomElement* element) {
     if (measuresViewport(element))
-        return integer(px(cssViewViewportExtent(element->document).y));
+        return integer(px(cssViewViewportPort(element->document).y));
     PrCssPresentation* presentation = presentationFor(element);
     PrLayoutScrollInfo info{};
     return presentation != nullptr && scrollInfoOf(presentation, element, &info) ? integer(px(info.portExtent.y)) : 0;
@@ -583,7 +689,7 @@ uint32_t prCssDocumentElementsFromPoint(PrDomDocument* document, double x, doubl
     PrCssPresentation* presentation = presentationFor(document);
     if (presentation == nullptr)
         return 0;
-    PrLayoutVec extent = cssViewViewportExtent(document);
+    PrLayoutVec extent = cssViewViewportPort(document);
     if (!(x >= 0 && y >= 0 && x <= px(extent.x) && y <= px(extent.y)))
         return 0;
     RawArray<PrDomNode*> nodes;

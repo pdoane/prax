@@ -142,6 +142,41 @@ TEST_CASE("an element's chained calls style its node once the build creates the 
     CHECK(sameColor(f.decoration(last).borderColor[PrRectSide_Top], PrColor{0, 0, 1, 1}));
 }
 
+TEST_CASE("scrollbars take room as the user prefers, and a container that scrolls when needed shows them then") {
+    ElementFixture f;
+    f.preferences.scrollbarsTakeSpace = true;
+    PrLayoutNode needed = kPrLayoutNodeNone;
+    PrLayoutNode fits = kPrLayoutNodeNone;
+    PrLayoutNode thin = kPrLayoutNodeNone;
+    PrLayoutNode colored = kPrLayoutNodeNone;
+    f.build = [&] {
+        needed = f.builder.div(f.root).w(100).h(50).overflowYAuto();
+        f.builder.div(needed).h(200);
+        fits = f.builder.div(f.root).w(100).h(50).overflowYAuto();
+        f.builder.div(fits).h(20);
+        thin = f.builder.div(f.root).w(100).h(50).overflowYScroll().scrollbarWidth(PrLayoutScrollbarWidth_Thin);
+        colored = f.builder.div(f.root).w(100).h(50).overflowYScroll().scrollbarColor(PrColor{1, 0, 0, 1}, PrColor{0, 1, 0, 1});
+    };
+    f.frame();
+    auto port = [&](PrLayoutNode node) {
+        PrLayoutScrollInfo info{};
+        REQUIRE(prLayoutNodeScrollInfo(f.tree, node, &info));
+        return prLayoutUnitToPx(info.portExtent.x);
+    };
+    CHECK(port(needed) == 85);
+    CHECK(port(fits) == 100);
+    CHECK(port(thin) == 89);
+    PrLayoutScrollStyle scroll = prLayoutScrollStyleRecord(f.tree, f.record(colored).groups[PrLayoutGroup_Scroll]);
+    CHECK(sameColor(scroll.scrollbarColors[PrLayoutScrollbarColor_Thumb], PrColor{1, 0, 0, 1}));
+    CHECK(sameColor(scroll.scrollbarColors[PrLayoutScrollbarColor_Track], PrColor{0, 1, 0, 1}));
+    CHECK(sameColor(scroll.scrollbarColors[PrLayoutScrollbarColor_OuterEdge], PrColor{0, 1, 0, 1}));
+    // Scrollbars that show over the content take no room.
+    f.preferences.scrollbarsTakeSpace = false;
+    f.frame();
+    CHECK(port(needed) == 100);
+    CHECK(port(thin) == 100);
+}
+
 TEST_CASE("an element inherits its parent's text, and one whose style is unchanged keeps its record") {
     ElementFixture f;
     PrLayoutNode parent = kPrLayoutNodeNone;

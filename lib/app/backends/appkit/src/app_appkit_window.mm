@@ -771,11 +771,24 @@ using namespace pr_impl;
         [self cross:PrAppEventKind_PointerEnter at:position time:source.timestamp modifiers:source.modifierFlags];
     [owner pointerAt:position];
     if (kind == PrAppEventKind_Scroll) {
-        // A mouse wheel's deltas are lines, and a trackpad's are pixels.
+        // A mouse wheel's deltas are lines, and a trackpad's are pixels. A trackpad's gesture may begin as the fingers
+        // touch, before they move.
+        PrAppScrollPhase phase = PrAppScrollPhase_None;
+        if ((source.phase & (NSEventPhaseMayBegin | NSEventPhaseBegan)) != 0)
+            phase = PrAppScrollPhase_Begin;
+        else if ((source.phase & NSEventPhaseChanged) != 0)
+            phase = PrAppScrollPhase_Change;
+        else if ((source.phase & (NSEventPhaseEnded | NSEventPhaseCancelled)) != 0)
+            phase = PrAppScrollPhase_End;
+        else if ((source.momentumPhase & (NSEventPhaseBegan | NSEventPhaseChanged)) != 0)
+            phase = PrAppScrollPhase_Momentum;
+        else if ((source.momentumPhase & (NSEventPhaseEnded | NSEventPhaseCancelled)) != 0)
+            phase = PrAppScrollPhase_End;
         event.scroll = PrAppScrollEvent{
             .position = position,
             .delta = {-float(source.scrollingDeltaX), -float(source.scrollingDeltaY)},
             .unit = PrAppScrollUnit(source.hasPreciseScrollingDeltas ? PrAppScrollUnit_Pixel : PrAppScrollUnit_Line),
+            .phase = phase,
         };
         [self deliver:event];
         return;
@@ -1276,6 +1289,13 @@ using namespace pr_impl;
         preferences.contrast = PrAppContrast_More;
     preferences.reducedMotion = workspace.accessibilityDisplayShouldReduceMotion;
     preferences.reducedTransparency = workspace.accessibilityDisplayShouldReduceTransparency;
+    // One setting decides both: a legacy scroller takes room and always shows, and an overlay one shows over the
+    // content while it scrolls. The style resolves the setting that shows scroll bars automatically from the pointing
+    // devices attached.
+    if (NSScroller.preferredScrollerStyle == NSScrollerStyleOverlay) {
+        preferences.scrollbarsTakeSpace = false;
+        preferences.scrollbarVisibility = PrAppScrollbarVisibility_WhileActive;
+    }
     return frame;
 }
 // A custom title bar: the band that the system's transparent title bar covers, and the room of the system's buttons, at

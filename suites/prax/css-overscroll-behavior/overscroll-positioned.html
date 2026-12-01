@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Fixed and stuck boxes during overscroll</title>
+<link rel=stylesheet href=../shared/page.css>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Overscroll Behavior 1 · 4.2 Overscroll and Positioned Elements</div>
+  <h1>Fixed and stuck boxes during overscroll</h1>
+  <p class=pr-lede><q>If an element uses fixed positioning and is positioned relative to the initial containing
+  block, or is a sticky positioned element which is currently stuck to the viewport, then when the root scroller
+  experiences "overscroll", that element must not overscroll with the rest of the document's content.</q> <span
+  class=pr-cite><a href="https://drafts.csswg.org/css-overscroll-1/#overscroll-positioned">CSS Overscroll Behavior 1
+  §4.2</a></span></p>
+</header>
+
+<section>
+  <h2>They stay with the viewport</h2>
+  <p>This applies only <q>if a user agent does use "overscroll" behavior</q>, such as a rubber band past the end.
+  Each frame's document is 300px tall, with a red bar across its top. Pull the frame's content down past its top with
+  a touchpad or a touch, and hold it there.</p>
+  <figure>
+    <iframe class="pr-stage pr-view" srcdoc="<!doctype html><body style='margin: 0; height: 300px; background: repeating-linear-gradient(0deg, #f4f5f7 0 10px, #dde3ec 10px 20px)'><div style='position: fixed; top: 0; left: 0; right: 0; height: 20px; background: #d98c8c'></div>"></iframe>
+    <figcaption>A fixed bar: the stripes move down as the content overscrolls, and the bar stays at the frame's
+    top.</figcaption>
+  </figure>
+  <figure>
+    <iframe class="pr-stage pr-view" srcdoc="<!doctype html><body style='margin: 0; height: 300px; background: repeating-linear-gradient(0deg, #f4f5f7 0 10px, #dde3ec 10px 20px)'><div style='height: 30px'></div><div style='position: sticky; top: 0; height: 20px; background: #d98c8c'></div><script>scrollTo(0, 100)</script>"></iframe>
+    <figcaption>A sticky bar, stuck at the top once the frame is scrolled 100px at load: scroll to the bottom and
+    pull past it; the bar stays at the frame's top.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

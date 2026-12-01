@@ -134,6 +134,10 @@ enum : uint8_t {
     UiOpCode_ObjectPosition,
     UiOpCode_OverflowX,
     UiOpCode_OverflowY,
+    UiOpCode_ScrollbarWidth,
+    UiOpCode_ScrollbarGutter,
+    UiOpCode_ScrollbarThumbColor,
+    UiOpCode_ScrollbarTrackColor,
     UiOpCode_Opacity,
     UiOpCode_ZIndex,
     UiOpCode_Blur,
@@ -402,11 +406,29 @@ public:
     UiElement& blur(float px) { return set(uiOpFloat(UiOpCode_Blur, px)); }
     UiElement& backdropBlur(float px) { return set(uiOpFloat(UiOpCode_BackdropBlur, px)); }
 
-    // Overflow: clipped, or a scroll container in one or both axes, which the user scrolls with the wheel.
+    // Overflow: clipped, or a scroll container in one or both axes, which the user scrolls with the wheel. A container
+    // that scrolls shows its scrollbars always, and one that scrolls when needed (Auto) shows them while its content
+    // overflows.
     UiElement& overflowHidden() { return overflow(PrLayoutOverflow_Clip, PrLayoutOverflow_Clip); }
     UiElement& overflowScroll() { return overflow(PrLayoutOverflow_Scroll, PrLayoutOverflow_Scroll); }
     UiElement& overflowXScroll() { return overflow(PrLayoutOverflow_Scroll, PrLayoutOverflow_Hidden); }
     UiElement& overflowYScroll() { return overflow(PrLayoutOverflow_Hidden, PrLayoutOverflow_Scroll); }
+    UiElement& overflowAuto() { return overflow(PrLayoutOverflow_Auto, PrLayoutOverflow_Auto); }
+    UiElement& overflowXAuto() { return overflow(PrLayoutOverflow_Auto, PrLayoutOverflow_Hidden); }
+    UiElement& overflowYAuto() { return overflow(PrLayoutOverflow_Hidden, PrLayoutOverflow_Auto); }
+
+    // A scroll container's scrollbars: how wide they are, whether their room is kept while they do not show, and their
+    // colors, a thumb over a track. A container that sets no colors takes the light defaults.
+    UiElement& scrollbarWidth(PrLayoutScrollbarWidth width) {
+        return set(uiOpValue(UiOpCode_ScrollbarWidth, width));
+    }
+    UiElement& scrollbarGutter(PrLayoutScrollbarGutter gutter) {
+        return set(uiOpValue(UiOpCode_ScrollbarGutter, gutter));
+    }
+    UiElement& scrollbarColor(PrColor thumb, PrColor track) {
+        set(uiOpColor(UiOpCode_ScrollbarThumbColor, thumb));
+        return set(uiOpColor(UiOpCode_ScrollbarTrackColor, track));
+    }
 
     // `invisible` makes an element that takes room and draws nothing. `pointerEventsNone` makes an element that the
     // pointer passes through, and its descendants inherit that. `pointerEventsAuto` makes an element inside one of

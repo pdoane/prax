@@ -70,13 +70,14 @@ PrLayoutUnit layoutContentBlockSize(const LayoutStyles* styles, const PrLayoutBo
         const LayoutLogicalBox& logical, const LayoutBlockAxis& axis,
         PrLayoutUnit percentBlock, bool clamps, PrLayoutUnit content, PrLayoutUnit grown) {
     PrLayoutUnit size = layoutIsDefinite(axis.size) ? axis.size : content;
+    PrLayoutUnit edges = axis.edges - axis.gutters;
     if (clamps)
-        size = layoutClampSize(styles, box, size, logical.minBlockSize, logical.maxBlockSize, percentBlock, axis.edges,
+        size = layoutClampSize(styles, box, size, logical.minBlockSize, logical.maxBlockSize, percentBlock, edges,
             axis.stretch, [&](PrLayoutLength) { return content; });
     if (!axis.growsToContent)
         return size;
     return layoutUnitMax(size, layoutClampSize(styles, box, grown, logical.minBlockSize, logical.maxBlockSize,
-        percentBlock, axis.edges, axis.stretch, [&](PrLayoutLength) { return grown; }));
+        percentBlock, edges, axis.stretch, [&](PrLayoutLength) { return grown; }));
 }
 
 PrLayoutUnit layoutBlockLimit(const LayoutStyles* styles, const PrLayoutBoxStyle& box, const LayoutLogicalBox& logical,

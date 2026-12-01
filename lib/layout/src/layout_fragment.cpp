@@ -568,6 +568,10 @@ LayoutFragment* layoutFragmentHold(LayoutFragment* built, const LayoutChild* PR_
     if (heldCount != 0)
         fragment->flags |= LayoutFragmentFlag_Holds;
     fragment->extent = built->extent;
+    if (built->kind == LayoutFragmentKind_Box) {
+        fragment->box.gutters = built->box.gutters;
+        fragment->box.scrollbars = built->box.scrollbars;
+    }
     // The children of the built fragment now belong to the new one, and it holds nothing else.
     prMemoryFree(built);
     return fragment;

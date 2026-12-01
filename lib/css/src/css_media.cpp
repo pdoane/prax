@@ -460,6 +460,8 @@ void cssMediaEnvironmentInit(CssMediaEnvironment* environment, bool scripting) {
     environment->fontSize = 16;
     environment->headroom = 0;
     environment->pixelRatio = 1;
+    environment->scrollbarsTakeSpace = prAppUserPreferencesDefault().scrollbarsTakeSpace;
+    environment->viewportScrollbars = true;
     environment->reads = nullptr;
     for (CssMediaValue& value : environment->features)
         value = mediaNumber(kPrF64Nan);
@@ -553,6 +555,20 @@ float cssMediaEnvironmentPixelRatio(const CssMediaEnvironment* PR_NULLABLE envir
     return environment != nullptr ? environment->pixelRatio : 1;
 }
 
+PrLayoutScrollbarKind cssMediaEnvironmentScrollbarKind(const CssMediaEnvironment* PR_NULLABLE environment) {
+    if (environment == nullptr || environment->type == PrCssKeyword_Print)
+        return PrLayoutScrollbarKind_None;
+    return environment->scrollbarsTakeSpace ? PrLayoutScrollbarKind_Room : PrLayoutScrollbarKind_Overlay;
+}
+
+bool cssMediaEnvironmentScrollbarsWhileActive(const CssMediaEnvironment* PR_NULLABLE environment) {
+    return environment != nullptr && environment->scrollbarsWhileActive;
+}
+
+bool cssMediaEnvironmentViewportScrollbars(const CssMediaEnvironment* PR_NULLABLE environment) {
+    return environment == nullptr || environment->viewportScrollbars;
+}
+
 float cssMediaEnvironmentHeadroom(const CssMediaEnvironment* PR_NULLABLE environment) {
     return environment != nullptr ? environment->headroom : 0;
 }
@@ -618,7 +634,10 @@ bool cssMediaEnvironmentSetUserPreferences(CssMediaEnvironment* environment, con
             PrCssKeyword(preferences.reducedTransparency ? PrCssKeyword_Reduce : PrCssKeyword_NoPreference),
         },
     };
-    bool changed = false;
+    bool changed = environment->scrollbarsTakeSpace != preferences.scrollbarsTakeSpace;
+    environment->scrollbarsTakeSpace = preferences.scrollbarsTakeSpace;
+    // When the scrollbars show changes only how they paint.
+    environment->scrollbarsWhileActive = preferences.scrollbarVisibility == PrAppScrollbarVisibility_WhileActive;
     for (const Preference& preference : set) {
         CssMediaValue* value = valueOf(environment, preference.feature);
         if (value->keyword == preference.keyword)

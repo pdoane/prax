@@ -60,6 +60,7 @@ void clearRecording(LayoutPaintRecording& recording) {
     recording.regions.clear();
     recording.lists.clear();
     recording.fixed.clear();
+    recording.boxes.clear();
 }
 
 // Releases what a recording holds and frees its storage.
@@ -72,6 +73,7 @@ void resetRecording(LayoutPaintRecording& recording) {
     recording.regions.reset();
     recording.lists.reset();
     recording.fixed.reset();
+    recording.boxes.reset();
 }
 
 // The most emptied recordings that the cache keeps for parts to take their storage from (LayoutPaintCache::spare).
@@ -541,10 +543,17 @@ struct Painter : LayoutWalkVisitor {
         return list;
     }
 
+    // Embeds the batch recorded so far, clipped to the box's clip rectangle while one is held (pushBoxClip).
     void flush() {
         if (batch == nullptr)
             return;
-        prDrawListEmbed(target(), batch, PrDVec2{0, 0});
+        PrDrawList* to = target();
+        if (held)
+            prDrawListPushClipRect(to, prLayoutRectToPx(layoutRectMoved(heldClip, kLayoutVecZero - origin)),
+                PrDrawEdges_Snapped);
+        prDrawListEmbed(to, batch, PrDVec2{0, 0});
+        if (held)
+            prDrawListPopClip(to);
         prDrawListRelease(batch);
         batch = nullptr;
         batched = 0;
@@ -640,7 +649,14 @@ struct Painter : LayoutWalkVisitor {
                     LayoutPaintScroll made = s;
                     made.parent = map(s.parent);
                     made.segment = to.segments.count;
+                    made.order = named();
                     made.clip = layoutClipMoved(s.clip, moved);
+                    if (s.box != kPaintScrollNone) {
+                        LayoutPaintBox box = part.boxes.data[s.box];
+                        box.rect = layoutRectMoved(box.rect, moved);
+                        made.box = to.boxes.count;
+                        to.boxes.push(box);
+                    }
                     ref = layoutPaintOwn(to.scrolls.count);
                     open(s.node, key, subtrees.count, to.scrolls.count);
                     to.scrolls.push(made);
@@ -1079,14 +1095,15 @@ struct Painter : LayoutWalkVisitor {
         if (layers.count == 0 && !color)
             return;
         const PrLayoutBoxStyle& box = layoutBoxStyle(styles, n.style);
-        PrLayoutRect content = layoutScrollContent(fragment, box);
+        PrLayoutRect content = layoutScrollContent(tree, fragment, box);
         PrLayoutVec start{padding.left, padding.top};
         PrRect area = prLayoutRectToPx(layoutRectMoved(content, start - origin));
+        PrLayoutRect inner = layoutPaddingBox(tree, fragment, box);
         PrRect framed{
-            area.left - prLayoutUnitToPx(box.border[PrRectSide_Left]),
-            area.top - prLayoutUnitToPx(box.border[PrRectSide_Top]),
-            area.right + prLayoutUnitToPx(box.border[PrRectSide_Right]),
-            area.bottom + prLayoutUnitToPx(box.border[PrRectSide_Bottom]),
+            area.left - prLayoutUnitToPx(inner.left),
+            area.top - prLayoutUnitToPx(inner.top),
+            area.right + prLayoutUnitToPx(fragment->extent.x - inner.right),
+            area.bottom + prLayoutUnitToPx(fragment->extent.y - inner.bottom),
         };
         LayoutBackgroundBoxes boxes = layoutBackgroundBoxes(styles, fragment, box, framed);
         boxes.boxes[PrLayoutBackgroundBox_BorderBox] = boxes.boxes[PrLayoutBackgroundBox_PaddingBox];
@@ -1126,17 +1143,8 @@ struct Painter : LayoutWalkVisitor {
         heldClip = rect;
     }
     void popBoxClip() {
+        flush();
         held = false;
-        if (batch == nullptr)
-            return;
-        PrDrawList* to = target();
-        prDrawListPushClipRect(to, prLayoutRectToPx(layoutRectMoved(heldClip, kLayoutVecZero - origin)),
-            PrDrawEdges_Snapped);
-        prDrawListEmbed(to, batch, PrDVec2{0, 0});
-        prDrawListPopClip(to);
-        prDrawListRelease(batch);
-        batch = nullptr;
-        batched = 0;
     }
 
     // Returns true if the box `node` is the chunk's box or is inside it, so that what the chunk records of it is the
@@ -1171,14 +1179,17 @@ struct Painter : LayoutWalkVisitor {
                 .node = node,
                 .parent = current,
                 .segment = to.segments.count,
+                .order = named(),
                 .clip = layoutClipMoved(clip, kLayoutVecZero - origin),
                 .kind = kind,
+                .box = kPaintScrollNone,
             };
             // A scroll container's clip rectangle cuts the clip of its scrollport, but the whole scrollport still
             // decides the scroll range.
             PrLayoutRect clipped = clip;
             if (scrolls && box.clipped) {
-                PrLayoutVec corner{clip.left - box.border[PrRectSide_Left], clip.top - box.border[PrRectSide_Top]};
+                PrLayoutRect inner = layoutPaddingBox(tree, fragment, box);
+                PrLayoutVec corner{clip.left - inner.left, clip.top - inner.top};
                 PrLayoutRect rect = layoutClipRect(tree, node, layoutRectAt(corner, fragment->extent));
                 clipped = layoutRectIntersect(clip, rect);
                 made.clip = layoutClipMoved(clipped, kLayoutVecZero - origin);
@@ -1186,11 +1197,22 @@ struct Painter : LayoutWalkVisitor {
             if (kind != LayoutContainerKind_Sticky)
                 made.curved = layoutClipCorners(tree, fragment, clipped, made.corners);
             if (scrolls) {
-                made.content = layoutScrollContent(fragment, box);
-                made.range = layoutScrollRange(port, made.content);
+                PrLayoutRect inner = layoutPaddingBox(tree, fragment, box);
+                PrLayoutVec corner{clip.left - inner.left, clip.top - inner.top};
+                LayoutPaintBox own{.rect = layoutRectAt(corner - origin, fragment->extent)};
+                own.curved = layoutBorderCorners(tree, fragment, own.rect, own.corners);
+                if (own.curved || own.rect != made.clip) {
+                    made.box = to.boxes.count;
+                    to.boxes.push(own);
+                }
+                made.content = layoutScrollContent(tree, fragment, box);
+                made.range = layoutBoxScrollRange(box, port, made.content);
                 made.portExtent = port;
                 made.userAxes = layoutUserAxes(box);
                 made.chainAxes = layoutChainAxes(box);
+                bool visible = layoutColorStyle(styles, layoutTreeNode(tree, owner).style).visibility ==
+                    PrLayoutVisibility_Visible;
+                made.hit = layoutHitFinds(tree, fragment, visible);
             }
             ref = layoutPaintOwn(to.scrolls.count);
             open(node, key, subtrees.count, to.scrolls.count);
@@ -1313,7 +1335,7 @@ struct Painter : LayoutWalkVisitor {
                 .scroll = current,
                 .segment = into().segments.count,
                 .order = named(),
-                .caret = true,
+                .kind = LayoutSlotKind_Caret,
                 .color = carets.data[i].color,
             });
         }
@@ -1486,6 +1508,28 @@ struct Painter : LayoutWalkVisitor {
         if (prDrawBorderStylePaints(decoration.columnRuleStyle) && decoration.columnRuleWidth > kLayoutUnitZero &&
                 prFloat16ToFloat(decoration.columnRuleColor.a) > 0)
             columnRules(fragment, rect, decoration);
+        // A scroll container's scrollbars that take room paint over its gutters, after its borders. Its content, which
+        // its scrollport clips, does not reach them. An overlay's play over its layer's content
+        // (LayoutSceneScrollbars).
+        bool scrollbars = fragment->box.scrollbars != 0 &&
+            (layoutFragmentGutters(fragment) != 0 || tree->scrollbarKind == PrLayoutScrollbarKind_Overlay);
+        if (scrollbars && layoutFragmentScrolls(tree, fragment)) {
+            nameNext();
+            PrLayoutRect inner{
+                at.left + box.border[PrRectSide_Left], at.top + box.border[PrRectSide_Top],
+                at.right - box.border[PrRectSide_Right], at.bottom - box.border[PrRectSide_Bottom],
+            };
+            into().slots.push(LayoutPaintSlot{
+                .node = fragment->node,
+                .box = layoutRectMoved(inner, kLayoutVecZero - origin),
+                .scroll = current,
+                .segment = into().segments.count,
+                .order = named(),
+                .kind = LayoutSlotKind_Scrollbars,
+                .clipped = held,
+                .clip = held ? layoutRectMoved(heldClip, kLayoutVecZero - origin) : PrLayoutRect{},
+            });
+        }
         PrLayoutUnit outlineWidth = layoutBorderWidth(styles, decoration.outlineWidth);
         if (decoration.outlineStyle != PrDrawBorderStyle_None && outlineWidth > kLayoutUnitZero &&
                 prFloat16ToFloat(decoration.outlineColor.a) > 0) {
@@ -2617,7 +2661,16 @@ void record(LayoutTree* tree, LayoutPaintChunk& chunk, const LayoutFragment* fra
 }
 
 // Returns true if two recordings of a box are the same: the commands of their segments, the containers they are in, the
-// boxes they name, and their wheel regions.
+// boxes they name, and their wheel regions. Returns true if the boxes of two recordings' containers, `x` of `a` and `y`
+// of `b`, are the same.
+bool sameBox(const LayoutPaintChunk& a, uint32_t x, const LayoutPaintChunk& b, uint32_t y) {
+    if (x == kPaintScrollNone || y == kPaintScrollNone)
+        return x == y;
+    const LayoutPaintBox& p = a.boxes.data[x];
+    const LayoutPaintBox& q = b.boxes.data[y];
+    return p.rect == q.rect && p.curved == q.curved;
+}
+
 bool sameRecording(const LayoutPaintChunk& a, const LayoutPaintChunk& b) {
     if (a.segments.count != b.segments.count || a.scrolls.count != b.scrolls.count ||
             a.layers.count != b.layers.count || a.slots.count != b.slots.count)
@@ -2649,15 +2702,17 @@ bool sameRecording(const LayoutPaintChunk& a, const LayoutPaintChunk& b) {
         const LayoutPaintSlot& x = a.slots.data[i];
         const LayoutPaintSlot& y = b.slots.data[i];
         if (x.embed != y.embed || x.node != y.node || prMemCompare(&x.box, &y.box, sizeof(PrLayoutRect)) != 0 ||
-                x.scroll != y.scroll || x.segment != y.segment || x.order != y.order || x.caret != y.caret ||
-                !prMemEquals(&x.color, &y.color, sizeof(PrColor16)))
+                x.scroll != y.scroll || x.segment != y.segment || x.order != y.order || x.kind != y.kind ||
+                !prMemEquals(&x.color, &y.color, sizeof(PrColor16)) ||
+                x.clipped != y.clipped || prMemCompare(&x.clip, &y.clip, sizeof(PrLayoutRect)) != 0)
             return false;
     }
     for (uint32_t i = 0; i < a.scrolls.count; ++i) {
         const LayoutPaintScroll& x = a.scrolls.data[i];
         const LayoutPaintScroll& y = b.scrolls.data[i];
         if (x.node != y.node || x.parent != y.parent || prMemCompare(&x.clip, &y.clip, sizeof(PrLayoutRect)) != 0 ||
-                x.range != y.range || x.userAxes != y.userAxes || x.chainAxes != y.chainAxes || x.kind != y.kind)
+                !sameBox(a, x.box, b, y.box) || x.range != y.range || x.userAxes != y.userAxes ||
+                x.chainAxes != y.chainAxes || x.kind != y.kind || x.order != y.order || x.hit != y.hit)
             return false;
     }
     bool same = true;

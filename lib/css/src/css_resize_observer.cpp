@@ -91,7 +91,20 @@ BoxSizes measure(PrCssPresentation* PR_NULLABLE presentation, const PrDomElement
     PrLayoutRect border{};
     if (box.display == PrLayoutDisplay_Inline || prLayoutNodeBoxes(tree, node, PrLayoutCoordinates_Layout, &border, 1) == 0)
         return sizes;
+    // The content box that a resize observer measures leaves out the room of a scroll container's scrollbars, which the
+    // box's style sizes hold.
     PrLayoutVec content = prLayoutNodeContentExtent(tree, node);
+    PrLayoutScrollInfo scroll{};
+    if (prLayoutNodeScrollInfo(tree, node, &scroll) && scroll.scrollContainer) {
+        // The room is what the padding box, the border box less the borders, holds beyond the scrollport.
+        auto less = [&](PrLayoutUnit size, PrLayoutUnit extent, PrLayoutUnit port, PrRectSide a, PrRectSide b) {
+            int32_t room = extent.raw - prLayoutNodeBorderWidth(tree, node, a).raw -
+                prLayoutNodeBorderWidth(tree, node, b).raw - port.raw;
+            return PrLayoutUnit{size.raw > room ? size.raw - room : 0};
+        };
+        content.x = less(content.x, scroll.extent.x, scroll.portExtent.x, PrRectSide_Left, PrRectSide_Right);
+        content.y = less(content.y, scroll.extent.y, scroll.portExtent.y, PrRectSide_Top, PrRectSide_Bottom);
+    }
     // The padding resolves against the containing block's inline size that the box's layout read.
     PrLayoutUnit base = prLayoutNodeContainingInlineSize(tree, node);
     auto padding = [&](PrRectSide side) {

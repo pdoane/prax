@@ -233,8 +233,11 @@ void runFrame(PrHtmlWindow* window, double now) {
     if (window->parent == nullptr && window->document != nullptr)
         htmlFocusFlushAutofocus(window->document);
     updateScreenOrientation(window);
-    if (PrCssPresentation* presentation = presentationOf(window))
+    // The smooth scrolls move to the frame's time, and their scroll events are among those that the steps fire.
+    if (PrCssPresentation* presentation = presentationOf(window)) {
+        cssPresentationStepSmoothScrolls(presentation, htmlWindowFrameTime(window));
         cssPresentationRunScrollSteps(presentation);
+    }
     // The animated images that the document shows run their updates, and their painters draw again if they changed.
     PrHtmlPage* page = window->document != nullptr ? htmlDocumentPage(window->document) : nullptr;
     if (page != nullptr && htmlSvgImagesFrame(page, now)) {
@@ -1083,7 +1086,7 @@ void htmlWindowScrollToFragment(PrHtmlWindow* window) {
         prCssElementScrollIntoView(indicated, &options);
         htmlFocusFragment(indicated);
     } else if (top) {
-        cssViewScrollViewport(document, PrLayoutVec{});
+        cssViewScrollViewport(document, PrLayoutVec{}, PrCssScrollBehavior_Auto);
     }
 }
 

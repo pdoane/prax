@@ -144,6 +144,7 @@ struct LayoutStyles {
     LayoutTable<PrLayoutCompositingStyle> compositing;
     LayoutTable<PrLayoutGridStyle> grid;
     LayoutTable<PrLayoutMathStyle> math;
+    LayoutTable<PrLayoutScrollStyle> scroll;
     LayoutTable<PrLayoutStyle> style;
 
     // By PrLayoutStyleIndex, set as each record is interned.
@@ -297,6 +298,9 @@ inline const PrLayoutGridStyle& layoutGridStyle(const LayoutStyles* styles, PrLa
 }
 inline const PrLayoutMathStyle& layoutMathStyle(const LayoutStyles* styles, PrLayoutStyleIndex style) {
     return layoutTableAt(styles->math, layoutStyle(styles, style).groups[PrLayoutGroup_Math]);
+}
+inline const PrLayoutScrollStyle& layoutScrollStyle(const LayoutStyles* styles, PrLayoutStyleIndex style) {
+    return layoutTableAt(styles->scroll, layoutStyle(styles, style).groups[PrLayoutGroup_Scroll]);
 }
 inline const PrLayoutFragmentationStyle& layoutFragmentationStyle(const LayoutStyles* styles, PrLayoutStyleIndex style) {
     return layoutTableStyle(styles, style).fragmentation;

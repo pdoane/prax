@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>The viewport scrolls through the root's box</title>
+<link rel=stylesheet href=../shared/page.css>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Overflow 3 · 3.3 Calculating the Scrollable Overflow Area</div>
+  <h1>The viewport scrolls through the root's box</h1>
+  <p class=pr-lede>The scrollable overflow area of a box is the union of, among others, <q>the border boxes of all
+  boxes for which it is the containing block</q>. The root's containing block is the initial containing block, so
+  the viewport scrolls through the root's whole border box, whatever is drawn in it. <span class=pr-cite><a href="https://drafts.csswg.org/css-overflow-3/#scrollable-overflow-calculation">CSS Overflow 3 §3.3</a></span></p>
+</header>
+
+<section>
+  <h2>A box moved back up still counts where it was laid out</h2>
+  <p>Each frame is 200 by 100. Its body holds a blue block 60px tall, and then a green one 60px tall, so the root is
+  120px tall. A bar that the viewport shows is the browser's own, classic or overlay.</p>
+  <figure>
+    <div class=pr-stage><iframe class=pr-view srcdoc="<!doctype html><body style='margin: 0'><div style='height: 60px; background: #4f81bd'></div><div style='height: 60px; background: #9bbb59'></div>"></iframe></div>
+    <figcaption>The green block under the blue one: the root reaches 20px past the frame, so the viewport scrolls
+    and may show a bar.</figcaption>
+  </figure>
+  <figure>
+    <div class=pr-stage><iframe class=pr-view srcdoc="<!doctype html><body style='margin: 0'><div style='height: 60px; background: #4f81bd'></div><div style='position: relative; bottom: 60px; height: 60px; background: #9bbb59'></div>"></iframe></div>
+    <figcaption>The green block moved 60px up over the blue one by <code>position: relative</code>: nothing is drawn
+    below 60px, but the root is still 120px tall, so the viewport scrolls as in the first frame.</figcaption>
+  </figure>
+  <figure>
+    <div class=pr-stage><iframe class=pr-view srcdoc="<!doctype html><body style='margin: 0'><div style='height: 60px; background: #4f81bd'></div><div style='position: absolute; top: 0; width: 200px; height: 60px; background: #9bbb59'></div>"></iframe></div>
+    <figcaption>The green block <code>position: absolute</code> at the top: the root is 60px tall, so nothing
+    overflows, and there is no bar.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

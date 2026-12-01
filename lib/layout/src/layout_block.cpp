@@ -357,6 +357,8 @@ struct Shell {
     LayoutRequest blockRequest;
     bool clamps;                    // true if its limits clamp a block size that its content decides
     bool scrolls;
+    PrLayoutScrollFlags scrollbars; // a scroll container: the scrollbars it is laid out with
+    LayoutSideFlags gutters;        // the sides at which it keeps room for them, which its edges' borders hold
     bool intrinsicReads;            // true if its inline size read the block-axis percentage base
     bool fills;                     // true if its inline size follows the available space (FillsAvailable)
 
@@ -374,11 +376,13 @@ struct Shell {
 };
 
 // Finds the shell `s` of the box that layoutContainer lays out: its inline size, the block size that its style or its
-// container decides, and its content box. `kMath` is false if the tree holds no math box.
+// container decides, and its content box. A scroll container is laid out with `scrollbars`, and keeps room for them in
+// its content box: a size that its style or its container gives keeps its border box, and a size that its content
+// decides grows by the room. `kMath` is false if the tree holds no math box.
 template <bool kMath>
 PR_FORCE_INLINE void shellOf(LayoutState& state, Shell& s, LayoutNodeIndex node, const LayoutSpace& space,
         const LayoutRequests* PR_NULLABLE requests, LayoutNodeIndex runLast,
-        const PrLayoutBoxStyle* PR_NULLABLE anonymous) {
+        const PrLayoutBoxStyle* PR_NULLABLE anonymous, PrLayoutScrollFlags scrollbars) {
     // The cache keeps an anonymous flex item under the first node of its run, and keeps no anonymous table cell. The
     // content of either is made of children of its container.
     const LayoutTreeNode& n = layoutTreeNode(state.tree, node);
@@ -449,6 +453,20 @@ PR_FORCE_INLINE void shellOf(LayoutState& state, Shell& s, LayoutNodeIndex node,
         s.inlineSize = layoutEdgesInline(es);
     else
         s.inlineSize = inlineSizeOf<kMath>(state, node, space, box, sizing, es, sizingMode, &s.intrinsicReads, &s.fills, runLast);
+    // The root's scrollbars are the viewport's (css-overflow-3/#scrollbar-gutter-property).
+    s.scrolls = layoutIsScrollContainer(box);
+    s.scrollbars = 0;
+    s.gutters = 0;
+    LayoutEdges plain = es;
+    if (s.scrolls && node != state.tree->root) {
+        s.scrollbars = scrollbars;
+        s.gutters = layoutGutterSides(state.tree, box, mode, scrollbars);
+        if (s.gutters != 0) {
+            PrLayoutUnit room = layoutScrollbarRoom(state.tree, box);
+            layoutAddGutters(s.e, space.mode, s.gutters, room);
+            layoutAddGutters(s.inner, mode, s.gutters, room);
+        }
+    }
     PrLayoutUnit contentInline = layoutUnitMax(kLayoutUnitZero, s.inlineSize - layoutEdgesInline(es));
     // A box out of flow stretches into its inset-modified containing block rather than its containing block.
     PrLayoutUnit stretchBase = layoutSpaceIsOutOfFlow(space) ? space.stretchBlock : space.percentBlock;
@@ -457,9 +475,10 @@ PR_FORCE_INLINE void shellOf(LayoutState& state, Shell& s, LayoutNodeIndex node,
     LayoutBlockAxis& axis = s.axis;
     axis = LayoutBlockAxis{};
     axis.edges = layoutEdgesBlock(es);
+    axis.gutters = axis.edges - layoutEdgesBlock(plain);
     if (s.clamps)
         axis.size =
-            layoutBlockBase(state.styles, box, sizing, es, space.percentBlock, stretchBase, space.autoBlock).size;
+            layoutBlockBase(state.styles, box, sizing, plain, space.percentBlock, stretchBase, space.autoBlock).size;
     else if (s.blockRequest.kind == LayoutRequestKind_Fixed)
         axis.size = layoutUnitMax(s.blockRequest.size, axis.edges);
     else
@@ -470,19 +489,23 @@ PR_FORCE_INLINE void shellOf(LayoutState& state, Shell& s, LayoutNodeIndex node,
     // margin collapsing (css-sizing-4/#aspect-ratio-margin-collapse). Its automatic minimum is the size of its content,
     // unless the box scrolls, whether in flow or out of flow (css-sizing-4/#aspect-ratio-minimum). A size that its
     // container asks of its content has no ratio.
-    s.scrolls = layoutIsScrollContainer(box);
     if (!layoutIsDefinite(axis.size) && s.clamps && !layoutLengthIsContentBased(sizing.blockSize)) {
         LayoutAspect aspect = layoutNodeAspect(state.tree, node, box, sizingMode);
         if (aspect.ratio > 0) {
-            PrLayoutUnit size = layoutAspectBlock(aspect, s.inlineSize, layoutEdgesInline(es), axis.edges);
+            PrLayoutUnit plainBlock = layoutEdgesBlock(plain);
+            PrLayoutUnit size = layoutAspectBlock(aspect, s.inlineSize, layoutEdgesInline(plain), plainBlock);
             axis.size = layoutClampSize(state.styles, box, size, sizing.minBlockSize, sizing.maxBlockSize,
-                space.percentBlock, axis.edges, axis.stretch, layoutNoKeyword);
+                space.percentBlock, plainBlock, axis.stretch, layoutNoKeyword);
             axis.growsToContent = layoutLengthIsAuto(sizing.minBlockSize) && !s.scrolls;
         }
     }
 
     // The content box, in the box's own writing mode, on whose sides its padding and borders are taken. A scroll
-    // container provides the fallback for the orthogonal flow roots in it.
+    // container provides the fallback for the orthogonal flow roots in it. A limit that the box's style gives holds the
+    // room for its scrollbars in its content box.
+    PrLayoutUnit blockLimit = layoutBlockLimit(state.styles, box, s.own, space.percentBlock, axis.edges - axis.gutters);
+    if (layoutIsDefinite(blockLimit))
+        blockLimit = layoutUnitMax(kLayoutUnitZero, blockLimit - axis.gutters);
     PrLayoutUnit contentBlock;
     if (layoutIsDefinite(axis.size) && (s.blockRequest.kind != LayoutRequestKind_Fixed || s.blockRequest.definite))
         contentBlock = layoutUnitMax(kLayoutUnitZero, axis.size - axis.edges);
@@ -494,7 +517,7 @@ PR_FORCE_INLINE void shellOf(LayoutState& state, Shell& s, LayoutNodeIndex node,
         .percentInline = contentInline,
         .percentBlock = contentBlock,
         .containing = LayoutLogicalSize{contentInline, contentBlock},
-        .blockLimit = layoutBlockLimit(state.styles, box, s.own, space.percentBlock, axis.edges),
+        .blockLimit = blockLimit,
         .fallback = space.fallback,
     };
     if (s.scrolls) {
@@ -933,10 +956,12 @@ PR_NOINLINE void independentContent(LayoutState& state, Shell& s, LayoutContentG
     const LayoutLogicalBox& sizing = s.sizing();
     const LayoutBlockAxis& axis = s.axis;
     PrLayoutUnit percentBlock = s.space->percentBlock;
+    // A limit gives the border box, which holds the room for a scroll container's scrollbars in its content box.
     auto limit = [&](PrLayoutLength length, PrLayoutUnit otherwise) {
         if (!s.clamps || !layoutResolves(length, percentBlock))
             return otherwise;
-        PrLayoutUnit size = layoutBorderSize(box, layoutResolve(state.styles, length, percentBlock), axis.edges);
+        PrLayoutUnit size =
+            layoutBorderSize(box, layoutResolve(state.styles, length, percentBlock), axis.edges - axis.gutters);
         return layoutUnitMax(kLayoutUnitZero, size - axis.edges);
     };
     LayoutContentInput input{
@@ -1090,7 +1115,7 @@ LayoutFragment* PR_NULLABLE buildFragment(LayoutState& state, const Shell& s, ui
     LayoutMode mode = s.content.mode;
     if (s.anonymous != nullptr)
         return layoutFragmentBuild(state.scratch->children, mark, LayoutFragmentKind_Box, kPrLayoutNodeNone, mode, size);
-    return layoutHolderBuild(state, s.node, mark, mode, size, s.contentSpace.fallback, lines);
+    return layoutHolderBuild(state, s.node, mark, mode, size, s.contentSpace.fallback, s.scrollbars, s.gutters, lines);
 }
 
 // Lays out the math content of the math box `s`, whose children start at `mark` among the scratch children, and
@@ -1135,15 +1160,18 @@ PR_NOINLINE LayoutFragment* PR_NULLABLE mathContent(LayoutState& state, Shell& s
 // of `kind`. The result then has no fragment, and the items are measured but not laid out. Kept out of line from
 // layoutBlock: most work in most layouts is reuse of a cached result, and this keeps that path cheap.
 //
+// A scroll container is laid out with `scrollbars` (shellOf).
+//
 // `kMath` is false if the tree holds no math box. That copy has none of math layout's checks.
 template <bool kMath>
-PR_NOINLINE LayoutResult layoutContainerOf(LayoutState& state, LayoutNodeIndex node, const LayoutSpace& space,
+LayoutResult containerPass(LayoutState& state, LayoutNodeIndex node, const LayoutSpace& space,
         const LayoutRequests* PR_NULLABLE requests, LayoutReads* PR_NULLABLE reads, LayoutMeasurement* PR_NULLABLE measure,
-        LayoutMeasureKind kind, LayoutNodeIndex runLast, const PrLayoutBoxStyle* PR_NULLABLE anonymous) {
+        LayoutMeasureKind kind, LayoutNodeIndex runLast, const PrLayoutBoxStyle* PR_NULLABLE anonymous,
+        PrLayoutScrollFlags scrollbars) {
     bool readsBefore = state.readsFallback;
     state.readsFallback = false;
     Shell s;
-    shellOf<kMath>(state, s, node, space, requests, runLast, anonymous);
+    shellOf<kMath>(state, s, node, space, requests, runLast, anonymous, scrollbars);
     const PrLayoutBoxStyle& box = *s.box;
     LayoutMode mode = s.content.mode;
     PR_ASSERT(space.bfc == nullptr ||
@@ -1257,11 +1285,12 @@ PR_NOINLINE LayoutResult layoutContainerOf(LayoutState& state, LayoutNodeIndex n
         fragment->flags |= LayoutFragmentFlag_Float;
     if (layoutSpaceIsOutOfFlow(space))
         fragment->flags |= LayoutFragmentFlag_OutOfFlow;
-    // Its in-flow content runs from the block-start edge of its content box through the margins it holds. Its overflow
-    // includes those margins, as the overflow of a scroll container does, so that a margin past the end of a box can be
-    // scrolled to in any scroll container that holds it (css-overflow-3/#scrollable-overflow lets a UA include such
-    // margins). The in-flow content of a flex container holds the margin boxes of its items, which css-overflow-3
-    // requires.
+    // Its in-flow content runs from the block-start edge of its content box through the margins it holds, at the places
+    // that layout put its children before any relative offset. A scroll container's scrollable overflow holds it, and
+    // the in-flow content of a flex container holds the margin boxes of its items, which css-overflow-3 requires. Any
+    // other box passes on only what it and its descendants paint: neither the margins of what it holds nor where a box
+    // moved by a relative offset would have been reach a scroll container around it. css-overflow-3 leaves the margins
+    // of other boxes undefined, and leaving them out keeps a scroll range to what content shows.
     PrLayoutUnit contentInline = s.contentSpace.containing.inlineSize;
     LayoutLogicalOffset inFlowStart{
         layoutUnitMin(kLayoutUnitZero, content.itemsStart.inlineOffset),
@@ -1283,7 +1312,6 @@ PR_NOINLINE LayoutResult layoutContainerOf(LayoutState& state, LayoutNodeIndex n
         // A math box has set its overflow, which leaves out the lines of a token (layoutMathFinish).
         if (!kMath || (fragment->flags & LayoutFragmentFlag_Math) == 0)
             layoutFragmentSetOverflow(state.tree, fragment);
-        fragment->overflow = layoutRectUnion(fragment->overflow, flowRect);
     }
     fragment->box.containingInline = space.containing.inlineSize;
     if (space.fragmentation != nullptr && s.anonymous == nullptr && measure == nullptr)
@@ -1293,6 +1321,97 @@ PR_NOINLINE LayoutResult layoutContainerOf(LayoutState& state, LayoutNodeIndex n
     layoutFragmentSetBaselines(fragment, content.edges[LayoutBaselineEdge_First],
         content.edges[LayoutBaselineEdge_Last]);
     return result;
+}
+
+// Lays out the box as containerPass does. A scroll container whose scrollbars depend on whether its content overflows
+// starts from the scrollbars that it showed in its last layout, and is laid out again with the scrollbars that its
+// content then needs if they take other room. A third pass, if the second does not settle them, keeps every scrollbar
+// that either pass showed, so that the room never flips back and forth. A measurement, and a box in a fragmentation
+// context, keep the scrollbars they start from.
+//
+// The spec says that every layout starts with no scrollbars (css-overflow-3/#scrollbar-sizing). We start from the last
+// layout's scrollbars instead, because they rarely change: the box is then laid out once. Following the spec would lay
+// out the content of every box with a scrollbar twice, or need a cached result for each width. The difference shows
+// only for content that fits both with and without a scrollbar: it keeps the scrollbar it had. A box's first layout
+// starts with no scrollbars, as the spec says. Content that would fit in the room that its scrollbars take is laid out
+// again without them, so a box whose content now fits it exactly loses scrollbars that it no longer needs.
+template <bool kMath>
+PR_NOINLINE LayoutResult layoutContainerOf(LayoutState& state, LayoutNodeIndex node, const LayoutSpace& space,
+        const LayoutRequests* PR_NULLABLE requests, LayoutReads* PR_NULLABLE reads, LayoutMeasurement* PR_NULLABLE measure,
+        LayoutMeasureKind kind, LayoutNodeIndex runLast, const PrLayoutBoxStyle* PR_NULLABLE anonymous) {
+    LayoutTree* tree = state.tree;
+    LayoutTreeNode& n = tree->nodes.data[node];
+    const PrLayoutBoxStyle* box = anonymous;
+    if (box == nullptr && layoutKindIsElement(n.kind))
+        box = &layoutBoxStyle(state.styles, n.style);
+    if (box == nullptr || !layoutIsScrollContainer(*box) || node == tree->root)
+        return containerPass<kMath>(state, node, space, requests, reads, measure, kind, runLast, anonymous, 0);
+    PrLayoutScrollFlags scrollbars = layoutStartScrollbars(tree, node, *box);
+    LayoutMode mode = layoutOwnMode(tree, node);
+    // A box whose content sizes it in the block axis, as a flex item is measured before it is placed at a size of its
+    // container's, keeps the block-axis scrollbar that it starts with whether or not its content overflows it, so that
+    // its content takes the width that its other layouts give it, and is laid out at one width. Such a layout leaves
+    // the block-axis scrollbar of the next layout's start to the layouts that size the box otherwise.
+    bool horizontal = layoutIsHorizontal(mode);
+    PrLayoutLength blockSize = horizontal ? box->height : box->width;
+    PrLayoutLength blockMax = horizontal ? box->maxHeight : box->maxWidth;
+    PrLayoutScrollFlags blockAxis = horizontal ? PrLayoutScrollFlag_Y : PrLayoutScrollFlag_X;
+    bool contentSized = layoutBlockRequest(requests).kind != LayoutRequestKind_Fixed && layoutLengthIsAuto(blockSize) &&
+        layoutLengthIsNone(blockMax) && !layoutSpaceIsOutOfFlow(space);
+    PrLayoutScrollFlags kept = contentSized ? PrLayoutScrollFlags(scrollbars & blockAxis) : PrLayoutScrollFlags(0);
+    for (uint32_t pass = 0;; ++pass) {
+        LayoutResult result =
+            containerPass<kMath>(state, node, space, requests, reads, measure, kind, runLast, anonymous, scrollbars);
+        LayoutFragment* fragment = const_cast<LayoutFragment*>(result.fragment);
+        if (fragment == nullptr || space.fragmentation != nullptr)
+            return result;
+        PrLayoutScrollFlags needed = scrollbars;
+        PrLayoutScrollFlags overflowed = PrLayoutScrollFlags(scrollbars & ~kept);
+        if (pass != 2) {
+            PrLayoutRect port = layoutPaddingBox(tree, fragment, *box);
+            PrLayoutRect content = layoutScrollContent(tree, fragment, *box);
+            overflowed = layoutScrollbarsShown(*box,
+                layoutOverflowing(PrLayoutVec{layoutRectWidth(port), layoutRectHeight(port)}, content));
+            needed = PrLayoutScrollFlags(overflowed | kept);
+            if (pass == 1)
+                needed = PrLayoutScrollFlags(needed | scrollbars);
+            // Content that would fit without the room of the scrollbars that the box started with is laid out again
+            // without them.
+            PrLayoutRect inner{
+                box->border[PrRectSide_Left], box->border[PrRectSide_Top],
+                fragment->extent.x - box->border[PrRectSide_Right], fragment->extent.y - box->border[PrRectSide_Bottom],
+            };
+            PrLayoutScrollFlags fixed = PrLayoutScrollFlags(layoutScrollbarsShown(*box, 0) | kept);
+            if (pass == 0 && scrollbars != fixed && layoutFitsWithoutRoom(inner, port, content)) {
+                layoutFragmentRelease(result.fragment);
+                scrollbars = fixed;
+                continue;
+            }
+        }
+        if (needed == scrollbars || layoutGutterSides(tree, *box, mode, needed) == fragment->box.gutters) {
+            fragment->box.scrollbars = needed;
+            if (state.reuse) {
+                // The box's intrinsic sizes measured the room of the scrollbars that it started with. The layout checks
+                // them against all that it shows once it ends (prLayoutTreeLayout). Each layout of the box in one
+                // layout of the tree adds the inline-axis scrollbars that it shows. A layout that sizes the box
+                // otherwise than by its content decides the block-axis scrollbar.
+                bool again = n.scrollbarsLayout == tree->layoutParity;
+                if (!again)
+                    tree->resettled.push(LayoutScrollbarStart{node, layoutStartScrollbars(tree, node, *box)});
+                PrLayoutScrollFlags hint = PrLayoutScrollFlags(n.scrollbars);
+                PrLayoutScrollFlags inlineAxis = PrLayoutScrollFlags(blockAxis ^ 3u);
+                PrLayoutScrollFlags inlineBars = PrLayoutScrollFlags(overflowed & inlineAxis);
+                if (again)
+                    inlineBars = PrLayoutScrollFlags(inlineBars | (hint & inlineAxis));
+                PrLayoutScrollFlags blockBar = PrLayoutScrollFlags((contentSized ? hint : overflowed) & blockAxis);
+                n.scrollbars = PrLayoutScrollFlags(inlineBars | blockBar) & 3u;
+                n.scrollbarsLayout = tree->layoutParity;
+            }
+            return result;
+        }
+        layoutFragmentRelease(result.fragment);
+        scrollbars = needed;
+    }
 }
 
 // Lays out the box as layoutContainerOf does, in the copy that has math layout's checks only if the tree holds a math
@@ -1473,17 +1592,19 @@ LayoutMeasurement measure(LayoutState& state, LayoutNodeIndex node, const Layout
 // ---------------------------------------------------------------------------------------------------------------------
 // The initial containing block and pages
 
-// Lays out the root in a viewport of `extent`, and returns a fragment of the initial containing block that holds it.
-LayoutFragment* viewportOf(LayoutState& state, uint32_t root, PrLayoutVec extent) {
-    if (root == kPrLayoutNodeNone) {
-        LayoutFragment* viewport = layoutFragmentCreate(LayoutFragmentKind_Box, kPrLayoutNodeNone, 0);
-        viewport->extent = extent;
-        viewport->overflow = layoutRectAt(kLayoutVecZero, extent);
-        return viewport;
-    }
+// Lays out the root in a viewport of `extent` with `scrollbars`, which take room at `gutters` of the viewport, and
+// returns a fragment of the viewport that holds it (viewportOf).
+LayoutFragment* viewportPass(LayoutState& state, uint32_t root, PrLayoutVec extent, PrLayoutScrollFlags scrollbars,
+        LayoutSideFlags gutters) {
     // The root is a block box whatever its display (css-display-4/#root). It is laid out in the initial containing
-    // block, whose writing mode is the root's (css-writing-modes-4/#principal-flow).
+    // block, whose writing mode is the root's (css-writing-modes-4/#principal-flow). The initial containing block, and
+    // the viewport that fixed boxes are laid out in, are the scrollport, which the room for the scrollbars leaves out.
     LayoutMode mode = layoutOwnMode(state.tree, root);
+    PrLayoutRect port = layoutGuttersInset(layoutRectAt(kLayoutVecZero, extent), gutters,
+        layoutScrollbarRoom(state.tree, layoutBoxStyle(state.styles, layoutTreeNode(state.tree, root).style)));
+    PrLayoutVec corner{port.left, port.top};
+    PrLayoutVec outer = extent;
+    extent = PrLayoutVec{layoutRectWidth(port), layoutRectHeight(port)};
     LayoutLogicalSize initial = layoutLogicalSize(mode, extent);
     LayoutSpace space{
         .mode = mode,
@@ -1516,11 +1637,13 @@ LayoutFragment* viewportOf(LayoutState& state, uint32_t root, PrLayoutVec extent
     RawArray<LayoutChild> held;
     layoutViewportHold(state, result.fragment, at, extent, mode, held);
     LayoutFragment* viewport = layoutFragmentCreate(LayoutFragmentKind_Box, kPrLayoutNodeNone, 1 + held.count);
-    viewport->extent = extent;
+    viewport->extent = outer;
     viewport->overflow = layoutRectAt(kLayoutVecZero, extent);
-    viewport->children[0] = LayoutChild{result.fragment, at};
+    viewport->box.scrollbars = scrollbars;
+    viewport->box.gutters = gutters;
+    viewport->children[0] = LayoutChild{result.fragment, at + corner};
     for (uint32_t i = 0; i < held.count; ++i)
-        viewport->children[1 + i] = held.data[i];
+        viewport->children[1 + i] = LayoutChild{held.data[i].fragment, held.data[i].offset + corner};
     layoutFragmentSummarize(viewport);
     // The viewport scrolls through the margin box of the root and what the root reaches without clipping. Scrolling
     // starts from the corner of the initial containing block that is the origin of the principal writing mode.
@@ -1551,8 +1674,58 @@ LayoutFragment* viewportOf(LayoutState& state, uint32_t root, PrLayoutVec extent
             default: scrollable.bottom = extent.y; break;
         }
     }
-    viewport->overflow = scrollable;
+    // The overflow is kept from the viewport's top left, as other boxes keep theirs.
+    viewport->overflow = layoutRectMoved(scrollable, corner);
     return viewport;
+}
+
+// Lays out the root in a viewport of `extent`, and returns a fragment of the viewport that holds it. The viewport takes
+// its scrollbars from the root's overflow, and its room for them from the root's scrollbar-width and scrollbar-gutter
+// (css-overflow-3/#overflow-propagation, #scrollbar-gutter-property). It settles them as a scroll container's layout
+// does (layoutContainerOf), from the scrollbars that it showed in the tree's last layout.
+LayoutFragment* viewportOf(LayoutState& state, uint32_t root, PrLayoutVec extent) {
+    if (root == kPrLayoutNodeNone) {
+        LayoutFragment* viewport = layoutFragmentCreate(LayoutFragmentKind_Box, kPrLayoutNodeNone, 0);
+        viewport->extent = extent;
+        viewport->overflow = layoutRectAt(kLayoutVecZero, extent);
+        return viewport;
+    }
+    LayoutTree* tree = state.tree;
+    const PrLayoutBoxStyle& box = layoutBoxStyle(state.styles, layoutTreeNode(tree, root).style);
+    LayoutMode mode = layoutOwnMode(tree, root);
+    // Only the tree's root scrolls in the viewport. Another root is laid out alone in its containing block.
+    bool scrolls = root == tree->root && !tree->viewportScrollbarsHidden;
+    PrLayoutScrollFlags scrollbars = scrolls ? layoutScrollbarsShown(box, tree->viewportScrollbars) : 0;
+    for (uint32_t pass = 0;; ++pass) {
+        LayoutSideFlags gutters = scrolls ? layoutGutterSides(tree, box, mode, scrollbars) : 0;
+        LayoutFragment* viewport = viewportPass(state, root, extent, scrollbars, gutters);
+        if (!scrolls)
+            return viewport;
+        PrLayoutScrollFlags needed = scrollbars;
+        if (pass != 2) {
+            PrLayoutRect port = layoutViewportPort(tree, viewport);
+            PrLayoutRect content = layoutViewportContent(tree, viewport);
+            needed = layoutScrollbarsShown(box,
+                layoutOverflowing(PrLayoutVec{layoutRectWidth(port), layoutRectHeight(port)}, content));
+            if (pass == 1)
+                needed = PrLayoutScrollFlags(needed | scrollbars);
+            PrLayoutScrollFlags fixed = layoutScrollbarsShown(box, 0);
+            if (pass == 0 && scrollbars != fixed &&
+                    layoutFitsWithoutRoom(layoutRectAt(kLayoutVecZero, viewport->extent), port, content)) {
+                layoutFragmentRelease(viewport);
+                scrollbars = fixed;
+                continue;
+            }
+        }
+        if (needed == scrollbars || layoutGutterSides(tree, box, mode, needed) == gutters) {
+            viewport->box.scrollbars = needed;
+            if (state.reuse)
+                tree->viewportScrollbars = needed;
+            return viewport;
+        }
+        layoutFragmentRelease(viewport);
+        scrollbars = needed;
+    }
 }
 
 // Returns the box of the page that `context` describes, from the tree's pagination, with margins that leave a page area

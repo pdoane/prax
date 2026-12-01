@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>overscroll-behavior: contain, none, chain, auto</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=support/chain.css>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Overscroll Behavior 1 · 4.1 The overscroll-behavior Shorthand</div>
+  <h1>overscroll-behavior: contain, none, chain, auto</h1>
+  <p class=pr-lede><code>overscroll-behavior: [ contain | none | auto | chain ]{1,2}</code> <q>The
+  'overscroll-behavior' property is a shorthand property that sets the specified values of 'overscroll-behavior-x' and
+  'overscroll-behavior-y' in that order. If only one value is specified, the second value defaults to the same
+  value.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-overscroll-1/#overscroll-shorthand">CSS
+  Overscroll Behavior 1 §4.1</a></span></p>
+</header>
+
+<section>
+  <h2>Whether a scroll chains</h2>
+  <p>The blue box, which sets the value, starts at its end; the striped box holds it at its top. Turn the wheel down
+  over the blue box. <q>contain: The user agent must not perform scroll chaining to any ancestors along the scroll
+  chain.</q> <q>none: … the same behavior as contain and in addition … must also not perform local boundary default
+  actions such as showing any overscroll affordances.</q> <q>chain: … the element may perform non-local boundary
+  default actions such as scroll chaining.</q></p>
+  <figure>
+    <div class="pr-stage stage"><div class=outer><div class=tall><div class=inner><div></div></div></div></div></div>
+    <figcaption><code>auto</code>: the striped box scrolls.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage stage"><div class=outer><div class=tall><div class=inner style="overscroll-behavior: contain"><div></div></div></div></div></div>
+    <figcaption><code>contain</code>: the striped box stays at its top.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage stage"><div class=outer><div class=tall><div class=inner style="overscroll-behavior: none"><div></div></div></div></div></div>
+    <figcaption><code>none</code>: the striped box stays, and the blue box shows no bounce at its end.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage stage"><div class=outer><div class=tall><div class=inner style="overscroll-behavior: chain"><div></div></div></div></div></div>
+    <figcaption><code>chain</code>: the striped box scrolls, and the blue box shows no bounce.</figcaption>
+  </figure>
+</section>
+
+<script src=support/chain.js></script>
+</body>
+</html>

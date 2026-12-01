@@ -130,6 +130,14 @@ void KitInk::make(const PrKit&, PrLayoutColorStyle& value) const {
     value.color = kitColor16(color);
 }
 
+void KitScrollbars::make(const PrKit& kit, PrLayoutScrollStyle& scroll) const {
+    const PrKitPalette& p = kit.theme.palette;
+    scroll.scrollbarColors[PrLayoutScrollbarColor_Thumb] = kitColor16(p.line3);
+    scroll.scrollbarColors[PrLayoutScrollbarColor_Track] = kitColor16(p.bg1);
+    scroll.scrollbarColors[PrLayoutScrollbarColor_InnerEdge] = kitColor16(p.line1);
+    scroll.scrollbarColors[PrLayoutScrollbarColor_OuterEdge] = kitColor16(p.line1);
+}
+
 void KitColors::make(const PrKit&, PrLayoutDecorationStyle& decoration) const {
     decoration.background = kitColor16(background);
     kitSetBorderColor(decoration, border);
@@ -147,11 +155,11 @@ void KitContainerBox::make(const PrKit&, PrLayoutBoxStyle& box) const {
             box.overflowX = box.overflowY = PrLayoutOverflow_Clip;
             break;
         case PrKitOverflow_Scroll:
-            box.overflowX = box.overflowY = PrLayoutOverflow_Scroll;
+            box.overflowX = box.overflowY = PrLayoutOverflow_Auto;
             break;
         case PrKitOverflow_ScrollY:
             box.overflowX = PrLayoutOverflow_Hidden;
-            box.overflowY = PrLayoutOverflow_Scroll;
+            box.overflowY = PrLayoutOverflow_Auto;
             break;
         default:
             break;

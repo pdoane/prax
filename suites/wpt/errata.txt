@@ -94,6 +94,14 @@ css/css-multicol/parsing/column-pseudo-valid.html:2-3
     compounded to another pseudo-element selector." css-multicol-2/#column-pseudo defines
     ::column::scroll-marker, and no spec ::before::column.
 
+css/css-overflow/margin-block-end-scroll-area-001.html
+    css-overflow-3/#scrollable: a box's scrollable overflow holds the margin areas of grid and
+    flex items, and a UA "may additionally include the margin areas of other boxes", under
+    conditions "undefined in this level". The test needs the block-end margin of a paragraph
+    past the end of its parent, a box that does not scroll, to be scrolled to. Chrome, Firefox
+    and Safari leave it out: each gives the box a scrollHeight of 301, not 401, so scrollTop
+    stops at 101 and the red shows, as the engine does.
+
 css/css-overflow/parsing/scroll-buttons-valid.html:29-36
     css-overflow-5/#scroll-buttons: "The :disabled pseudo-class can apply to ::scroll-button()",
     and nothing allows :enabled there; selectors-4/#pseudo-element-states: "Combinations that

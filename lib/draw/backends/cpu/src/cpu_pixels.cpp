@@ -680,7 +680,7 @@ void gradientSpan(const CpuSource& source, const PrVec2* points, uint32_t count,
 uint32_t pieceAt(const CpuSource& source, PrVec2 p, uint32_t hint) {
     auto holds = [&](uint32_t i) {
         const PrRect& d = source.pieces[i].destination;
-        return p.x >= d.left && p.x < d.right && p.y >= d.top && p.y < d.bottom;
+        return prRectContains(d, p);
     };
     if (hint < source.pieceCount && holds(hint))
         return hint;

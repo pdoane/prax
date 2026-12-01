@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>overscroll-behavior-x and overscroll-behavior-y</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=support/chain.css>
+<style>
+  .outer > .tall { width: 300px; }
+  .inner > div { width: 300px; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Overscroll Behavior 1 · 4.3 Physical Longhands for overscroll-behavior</div>
+  <h1>overscroll-behavior-x and overscroll-behavior-y</h1>
+  <p class=pr-lede><q>The 'overscroll-behavior-x' property specifies the overscroll behavior in the horizontal axis
+  and the 'overscroll-behavior-y' property specifies the overscroll behavior in the vertical axis.</q> <span
+  class=pr-cite><a href="https://drafts.csswg.org/css-overscroll-1/#overscroll-behavior-longhands-physical">CSS
+  Overscroll Behavior 1 §4.3</a></span></p>
+</header>
+
+<section>
+  <h2>Each axis on its own</h2>
+  <p>Both boxes scroll both ways; the blue box starts at its far corner and the striped box at its near one. <q>When
+  scrolling is performed along both the horizontal and vertical axes at the same time, the overscroll behavior of each
+  respective axis should be considered independently.</q></p>
+  <figure>
+    <div class="pr-stage stage"><div class=outer><div class=tall><div class=inner style="overscroll-behavior-x: contain"><div></div></div></div></div></div>
+    <figcaption><code>overscroll-behavior-x: contain</code>. Turn the wheel down over the blue box: the striped box
+    scrolls down. Scroll right over it: the striped box stays.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage stage"><div class=outer><div class=tall><div class=inner style="overscroll-behavior: auto contain"><div></div></div></div></div></div>
+    <figcaption><code>overscroll-behavior: auto contain</code>, <code>y</code> second: down stays, right
+    scrolls the striped box.</figcaption>
+  </figure>
+</section>
+
+<script src=support/chain.js></script>
+</body>
+</html>

@@ -255,12 +255,16 @@ struct ColumnFlex {
 };
 PR_NO_PADDING_END
 
-// The port of a table's header, which follows the rows' sideways scroll.
+// The port of a table's header, which follows the rows' sideways scroll. The header's port, which leaves the room of
+// the rows' vertical scrollbar at its end, so that its headings line up with the columns below and it scrolls as far
+// sideways as they do.
 struct HeaderPortBox {
     static constexpr PrLayoutGroup kKind = PrLayoutGroup_Box;
+    float gutter;
     void make(const PrKit&, PrLayoutBoxStyle& box) const {
         box.display = PrLayoutDisplay_Block;
         box.overflowX = box.overflowY = PrLayoutOverflow_Hidden;
+        box.padding[PrRectSide_Right] = prLayoutLengthPx(gutter);
     }
 };
 
@@ -537,16 +541,18 @@ PrLayoutNode listView(PrKit& kit, PrLayoutNode parent, PrUiKey key, uint32_t cou
     box.overflow = shape.minWidth > 0 ? PrKitOverflow_Scroll : PrKitOverflow_ScrollY;
     box.place = shape.place;
     PrLayoutNode view = kitBoxNode(kit, parent, PrKitBox{.key = key}, box.overflow,
-        kitStyle(kit, KitContainerBox{.style = box}, kitContainerFlex(box)));
+        kitStyle(kit, KitScrollbars{}, KitContainerBox{.style = box}, kitContainerFlex(box)));
     PrUiFlags flags = PrUiFlag_Scrollable;
     if (v.selection != nullptr)
         flags = flags | PrUiFlag_Focusable;
     prUiSetFlags(ui, view, flags);
 
-    // The scrollport at the last layout, or a guess before the view's first layout.
-    PrLayoutScrollInfo info{};
-    bool measured = prLayoutNodeScrollInfo(tree, view, &info) && info.scrollContainer;
-    float port = measured ? prLayoutUnitToPx(info.portExtent.y) : 0;
+    // The scrollport at the last layout, or a guess before the view's first layout. The window depends on its height,
+    // and a grid's rows on its width too, which a scrollbar that comes or goes changes.
+    bool grid = style.tileWidth > 0;
+    PrVec2 portExtent{};
+    bool measured = prUiScrollport(ui, view, grid ? PrUiAxisFlag_Both : PrUiAxisFlag_Y, &portExtent);
+    float port = portExtent.y;
     if (!measured) {
         if (shape.port > 0)
             port = shape.port;
@@ -558,8 +564,8 @@ PrLayoutNode listView(PrKit& kit, PrLayoutNode parent, PrUiKey key, uint32_t cou
     }
     // A grid's tiles fill rows of as many as fit at their width, and the view's rows are rows of tiles.
     uint32_t tiles = 1;
-    if (style.tileWidth > 0 && measured) {
-        float width = prLayoutUnitToPx(info.portExtent.x);
+    if (grid && measured) {
+        float width = portExtent.x;
         tiles = width >= style.tileWidth * 2 ? uint32_t(width / style.tileWidth) : 1;
     }
     uint32_t rowCount = (count + tiles - 1) / tiles;
@@ -604,7 +610,6 @@ PrLayoutNode listView(PrKit& kit, PrLayoutNode parent, PrUiKey key, uint32_t cou
     v.count = (end * tiles < count ? end * tiles : count) - v.first;
 
     // The content's padding moves with the scroll, and only its box group with it.
-    bool grid = style.tileWidth > 0;
     ContentBox content{
         .minWidth = shape.minWidth,
         .above = rowHeight * float(first),
@@ -903,7 +908,7 @@ PrLayoutNode prKitTable(PrKit* kit, PrLayoutNode parent, PrKitTable table, PrKit
     float minWidth = tableMinWidth(table.columns, table.columnCount);
 
     // The header sits above the rows' scroll container, and takes its sideways scroll from it below.
-    PrLayoutNode header = prLayoutTreeFrameElement(tree, frame, 0, kitStyle(k, HeaderPortBox{}, KitFixed{}));
+    PrLayoutNode header = prLayoutTreeFrameElement(tree, frame, 0, kitStyle(k, HeaderPortBox{.gutter = 0}, KitFixed{}));
     PrLayoutStyleIndex headings = kitStyle(k, RowBox{.height = kHeaderHeight, .indent = kRowInset, .minWidth = minWidth},
         RowFlex{.kind = RowKind_Header}, RowFill{.kind = RowKind_Header});
     PrLayoutNode row = prLayoutTreeFrameElement(tree, header, 0, headings);
@@ -935,6 +940,11 @@ PrLayoutNode prKitTable(PrKit* kit, PrLayoutNode parent, PrKitTable table, PrKit
     ViewShape shape{.minWidth = minWidth, .port = port > 0 ? port : 0};
     shape.place.flex = PrKitFlex_Auto;
     PrLayoutNode view = listView(k, frame, 0, table.count, style, shape, v);
+    PrVec2 viewExtent{};
+    PrVec2 portExtent{};
+    if (prUiExtent(ui, view, PrUiAxisFlag_X, &viewExtent) && prUiScrollport(ui, view, PrUiAxisFlag_X, &portExtent))
+        prLayoutTreeFrameSetStyle(tree, header,
+            kitStyle(k, HeaderPortBox{.gutter = viewExtent.x - portExtent.x}, KitFixed{}));
     prLayoutNodeSetScroll(tree, header, PrLayoutVec{prLayoutNodeScroll(tree, view).x, prLayoutUnitFromPx(0)});
     kitProvide<View>(k, frame, KitContext_View) = v;
     return frame;

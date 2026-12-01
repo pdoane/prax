@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>The focused field is the anchor</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=support/anchor.css>
+<style>
+  .list input { width: 100px; height: 16px; margin: 1px 0 0 6px; padding: 0; border: 1px solid #3a6aa8; font: 12px sans-serif; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Scroll Anchoring 1 · 2.1 Anchor Node Selection</div>
+  <h1>The focused field is the anchor</h1>
+  <p class=pr-lede><q>The DOM anchor of the focused area of the document, if such an anchor is text editable</q> is an
+  anchor priority candidate, examined before the box's children. <span class=pr-cite><a href="https://drafts.csswg.org/css-scroll-anchoring-1/#anchor-node-selection">CSS Scroll Anchoring 1 §2.1</a></span></p>
+</header>
+
+<section>
+  <h2>A priority candidate comes first</h2>
+  <p>Each box shows rows 4 to 7, scrolled 60px, with a text field in row 6. At load, the script focuses the second
+  box's field without scrolling, before the box's anchor is chosen. A frame later, row 5 grows 30px taller.</p>
+  <figure>
+    <div class="pr-stage stage"><div class=list id=unfocused data-scroll=60></div></div>
+    <figcaption>The field is not focused, so row 4, fully visible at the top, is the anchor: it stays, and the field
+    moves down 30px.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage stage"><div class=list id=focused data-scroll=60></div></div>
+    <figcaption>The field is focused and is the anchor: it stays where it was, and rows 4 and 5 move up
+    30px.</figcaption>
+  </figure>
+</section>
+
+<script src=support/anchor.js></script>
+<script>
+  function field(list) {
+    const input = document.createElement("input");
+    input.value = "Text";
+    list.children[5].textContent = "";
+    list.children[5].appendChild(input);
+    return input;
+  }
+  addEventListener("load", () => {
+    field(document.getElementById("unfocused"));
+    field(document.getElementById("focused")).focus({preventScroll: true});
+  });
+  changes.unfocused = list => { list.children[4].style.height = "50px"; };
+  changes.focused = list => { list.children[4].style.height = "50px"; };
+</script>
+</body>
+</html>

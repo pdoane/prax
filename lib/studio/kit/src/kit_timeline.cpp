@@ -341,7 +341,9 @@ PrLayoutNode prKitTimeline(PrKit* kit, PrLayoutNode parent, PrKitTimeline timeli
     PrLayoutNode frame = prLayoutTreeFrameElement(k.tree, parent, kitKey(k, parent, t.key),
         kitStyle(k, FrameBox{}, FrameFlex{}, KitColors{.background = p.bg1}));
     TimelineAdd& add = kitProvide<TimelineAdd>(k, frame, KitContext_Timeline);
-    PrUiFlags flags = PrUiFlag_Wheel;
+    // The wheel pans along the time, and passes up and down to the containers around, except while it zooms.
+    bool zooming = (prUiModifiers(ui) & (PrAppModifierFlag_Super | PrAppModifierFlag_Control)) != 0;
+    PrUiFlags flags = zooming ? PrUiFlag_Wheel : PrUiFlag_WheelX;
     if (editable)
         flags = flags | PrUiFlag_Focusable;
     prUiSetFlags(ui, frame, flags);
@@ -376,7 +378,7 @@ PrLayoutNode prKitTimeline(PrKit* kit, PrLayoutNode parent, PrKitTimeline timeli
             float start = pivot - (pivot - span.start) * (seconds / span.seconds);
             *t.view = PrKitTimeSpan{start, start + seconds};
         } else if (!zoom) {
-            float shift = (wheel.x != 0 ? wheel.x : wheel.y) * span.secondsPerPx();
+            float shift = wheel.x * span.secondsPerPx();
             *t.view = PrKitTimeSpan{t.view->start + shift, t.view->end + shift};
         }
         span.start = t.view->start;

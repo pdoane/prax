@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>scrollbar-width: none still scrolls</title>
+<link rel=stylesheet href=../shared/page.css>
+<style>
+  .sc { width: 180px; height: 80px; margin: 10px; overflow: scroll; background: #f4f5f7; }
+  .sc > div { width: 300px; height: 200px; background: linear-gradient(135deg, #b9cde6, #e8d3b0); }
+  .stage { height: 100px; }
+  .fill { width: auto !important; height: 20px !important; background: #d98c8c !important; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Scrollbars Styling 1 · 3 Scrollbar Thickness: the scrollbar-width property</div>
+  <h1>scrollbar-width: none still scrolls</h1>
+  <p class=pr-lede><code>scrollbar-width: auto | thin | none</code> <q>This property allows the author to specify the
+  desired thickness of an element’s scrollbars.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-scrollbars-1/#scrollbar-width">CSS Scrollbars Styling 1 §3</a></span></p>
+</header>
+
+<section>
+  <h2>none still scrolls</h2>
+  <p><q>none: Implementations must not display any scrollbar, however the element's scrollability by other means is
+  not affected.</q></p>
+  <figure>
+    <div class="pr-stage stage"><div class=sc id=hidden style="scrollbar-width: none"><div></div></div></div>
+    <figcaption>Turn the wheel over the box: it scrolls, though it shows no bar. The script scrolled it 50px down and
+    across at load, so its gradient starts past the top left.</figcaption>
+  </figure>
+</section>
+
+<script>
+  document.getElementById("hidden").scrollTo(50, 50);
+</script>
+</body>
+</html>

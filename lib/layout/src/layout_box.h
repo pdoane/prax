@@ -82,11 +82,12 @@ inline bool layoutDisplayNeverScrolls(PrLayoutDisplay display) {
 }
 
 // Returns true if a box styled by `box` is a scroll container, which clips its content and scrolls it. A box is a
-// scroll container if its overflow in either axis is hidden or scroll (css-overflow-3/#scroll-container), unless it is
-// a table or a part of one other than a cell or caption. Overflow clip clips without making a scroll container.
+// scroll container if its overflow in either axis is hidden, scroll or auto (css-overflow-3/#scroll-container), unless
+// it is a table or a part of one other than a cell or caption. Overflow clip clips without making a scroll container.
 inline bool layoutIsScrollContainer(const PrLayoutBoxStyle& box) {
     auto scrolls = [](PrLayoutOverflow overflow) {
-        return overflow == PrLayoutOverflow_Hidden || overflow == PrLayoutOverflow_Scroll;
+        return overflow == PrLayoutOverflow_Hidden || overflow == PrLayoutOverflow_Scroll ||
+            overflow == PrLayoutOverflow_Auto;
     };
     return (scrolls(box.overflowX) || scrolls(box.overflowY)) && !layoutDisplayNeverScrolls(box.display);
 }
@@ -125,19 +126,83 @@ void layoutFragmentSetOverflow(const LayoutTree* tree, LayoutFragment* fragment)
 
 // Sets the overflow of the scroll container `fragment`, styled by `box` in its used writing mode `mode`, to its
 // scrollable overflow (css-overflow-3/#scrollable-overflow). The scrollable overflow covers its padding box, what its
-// content reaches, and the bounds of its in-flow content surrounded by its used padding `padding`, indexed by
-// PrRectSide, so that the padding shows past the content when it is scrolled to its end.
-//
-// The bounds are the border boxes of its children, found through anonymous boxes, rows and lines, together with `flow`,
-// the extent of its in-flow content and the margins it holds. Nothing past the block-start or inline-start edge of its
-// padding box, which are the sides of its origin, is reached.
+// content reaches, and its in-flow content surrounded by its used padding `padding`, indexed by PrRectSide, so that the
+// padding shows past the content when it is scrolled to its end. The in-flow content is `flow`, its extent and the
+// margins it holds as layout placed them, and for a block container also the border boxes of its in-flow boxes and
+// lines along the inline axis, found through anonymous boxes, rows and lines. Nothing past the block-start or
+// inline-start edge of its padding box, which are the sides of its origin, is reached.
 void layoutScrollerSetOverflow(const LayoutTree* tree, LayoutFragment* fragment, const PrLayoutBoxStyle& box,
     const PrLayoutUnit* padding, LayoutMode mode, PrLayoutRect flow);
 
+// Returns the room that each scrollbar of a scroll container styled by `box` takes beside its content: the tree's width
+// for the box's scrollbar width (prLayoutTreeSetScrollbarKind), and zero for none.
+inline PrLayoutUnit layoutScrollbarRoom(const LayoutTree* tree, const PrLayoutBoxStyle& box) {
+    return tree->scrollbarWidths[box.scrollbarWidth];
+}
+
+// Returns the axes along which `content`, the scrollable overflow of a scroll container from the top left of its
+// scrollport, reaches past a scrollport of `port` that shows any of it. A scrollport with no extent along an axis shows
+// nothing to scroll along it, so a scrollbar that shows only as the content overflows does not, and does not take room
+// that would grow the box (css-overflow-3/#scrollbar-layout).
+PrLayoutScrollFlags layoutOverflowing(PrLayoutVec port, PrLayoutRect content);
+
+// Returns true if `content`, the scrollable overflow of a scroll container from the top left of its scrollport `port`,
+// would fit within `inner` without the room that the scrollbars take, both from the top left of the box.
+inline bool layoutFitsWithoutRoom(PrLayoutRect inner, PrLayoutRect port, PrLayoutRect content) {
+    PrLayoutRect at = layoutRectMoved(content, PrLayoutVec{port.left, port.top});
+    return at.left >= inner.left && at.top >= inner.top && at.right <= inner.right && at.bottom <= inner.bottom;
+}
+
+// Returns the scrollbars that a scroll container styled by `box` shows if its content overflows along the axes of
+// `overflowing`: one along each axis whose overflow is scroll, and one along each axis of `overflowing` whose overflow
+// is auto. A box whose scrollbar width is none shows none. The overflow of the viewport is the root's, and visible
+// overflow scrolls it as auto does.
+PrLayoutScrollFlags layoutScrollbarsShown(const PrLayoutBoxStyle& box, PrLayoutScrollFlags overflowing);
+
+// Returns the sides at which a scroll container styled by `box`, in its used writing mode `mode`, keeps room for its
+// scrollbars between its borders and its padding while it shows `shown` (css-overflow-3/#scrollbar-gutter-property).
+// Each side keeps layoutScrollbarRoom, so a box whose scrollbars take no room keeps none. A vertical scrollbar stands
+// at the right, or at the left of a horizontal writing mode whose direction is right to left, and a horizontal
+// scrollbar at the bottom. A scrollbar takes room where it stands while it shows. The scrollbar at an inline side,
+// which is the vertical one in a horizontal writing mode, also takes room while it does not show if the gutter is
+// stable and its axis does not clip. A gutter on both edges keeps as much room at the opposite inline side.
+LayoutSideFlags layoutGutterSides(const LayoutTree* tree, const PrLayoutBoxStyle& box, LayoutMode mode,
+    PrLayoutScrollFlags shown);
+
+// Returns the scrollbars that the scroll container `node`, styled by `box`, starts its layout with: those that it shows
+// whatever its content, and those that it showed in its last layout.
+inline PrLayoutScrollFlags layoutStartScrollbars(const LayoutTree* tree, LayoutNodeIndex node, const PrLayoutBoxStyle& box) {
+    return layoutScrollbarsShown(box, PrLayoutScrollFlags(layoutTreeNode(tree, node).scrollbars));
+}
+
+// Returns the sides at which `fragment` keeps room for its scrollbars (LayoutFragmentBox::gutters), or none if it is
+// not a box.
+inline LayoutSideFlags layoutFragmentGutters(const LayoutFragment* fragment) {
+    return fragment->kind == LayoutFragmentKind_Box ? fragment->box.gutters : LayoutSideFlags(0);
+}
+
+// Returns `rect` less `room` at each of the sides `gutters`, and no less than empty.
+PrLayoutRect layoutGuttersInset(PrLayoutRect rect, LayoutSideFlags gutters, PrLayoutUnit room);
+
+// Returns the scrollport of the viewport's fragment `viewport` where it is not scrolled, from its top left: its extent
+// less the room that it keeps for its scrollbars, which the root's style sizes. layoutViewportContent returns its
+// scrollable overflow from the top left of that scrollport.
+PrLayoutRect layoutViewportPort(const LayoutTree* tree, const LayoutFragment* viewport);
+inline PrLayoutRect layoutViewportContent(const LayoutTree* tree, const LayoutFragment* viewport) {
+    PrLayoutRect port = layoutViewportPort(tree, viewport);
+    return layoutRectMoved(viewport->overflow, PrLayoutVec{-port.left, -port.top});
+}
+
+// Returns the padding box of `fragment`, styled by `box`, from its top left: its border box less its borders and the
+// room that it keeps for its scrollbars. The padding box of a scroll container is its scrollport where it is not
+// scrolled.
+PrLayoutRect layoutPaddingBox(const LayoutTree* tree, const LayoutFragment* fragment, const PrLayoutBoxStyle& box);
+
 // Returns the scrollable overflow of a scroll container `fragment` styled by `box`, from the top left of its padding
 // box, which is the unscrolled position of the scrollport.
-inline PrLayoutRect layoutScrollContent(const LayoutFragment* fragment, const PrLayoutBoxStyle& box) {
-    return layoutRectMoved(fragment->overflow, PrLayoutVec{-box.border[PrRectSide_Left], -box.border[PrRectSide_Top]});
+inline PrLayoutRect layoutScrollContent(const LayoutTree* tree, const LayoutFragment* fragment, const PrLayoutBoxStyle& box) {
+    PrLayoutRect port = layoutPaddingBox(tree, fragment, box);
+    return layoutRectMoved(fragment->overflow, PrLayoutVec{-port.left, -port.top});
 }
 
 // Returns the scrolling area of `fragment`, a box that is not a scroll container, styled by `box` in its used writing
@@ -154,12 +219,18 @@ PrLayoutRect layoutScrollingArea(const LayoutTree* tree, const LayoutFragment* f
 PrLayoutRect layoutScrollRange(PrLayoutVec portExtent, PrLayoutRect content);
 PrLayoutVec layoutScrollClamp(PrLayoutVec offset, PrLayoutRect range);
 
+// Returns the scroll offsets of a scroll container styled by `box`, as layoutScrollRange finds them, but none away from
+// the origin along an axis that clips, which is not scrollable (css-overflow-3/#overflow-control): a single-axis scroll
+// container stays at the origin in its other axis, whatever scrolls it.
+PrLayoutRect layoutBoxScrollRange(const PrLayoutBoxStyle& box, PrLayoutVec portExtent, PrLayoutRect content);
+
 // Returns the axes along which a user may scroll a box with the overflow of `box`. The viewport uses the axes of the
 // root, for which visible overflow scrolls.
 PrLayoutScrollFlags layoutUserAxes(const PrLayoutBoxStyle& box);
 
 // Returns the axes along which a user's scroll that a box with the style `box` cannot take chains to the containers
-// around it: the axes that the box does not scroll, and those whose overscroll behavior chains.
+// around it: an axis that is not scrollable, as one that clips is not, and a scrollable axis whose overscroll behavior
+// chains, whether or not a user can scroll the box along it (css-overscroll-1/#scroll-chain).
 PrLayoutScrollFlags layoutChainAxes(const PrLayoutBoxStyle& box);
 
 // ---------------------------------------------------------------------------------------------------------------------

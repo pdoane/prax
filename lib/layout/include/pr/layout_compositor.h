@@ -26,6 +26,7 @@
 #include "pr/geom.h"
 #include "pr/layout_animation.h"
 #include "pr/layout_scene.h"
+#include "pr/layout_wheel.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -109,12 +110,10 @@ PrLayoutVec prLayoutCompositorScroll(PrLayoutCompositor* compositor, uint64_t em
 // Scrolls in the same way as a user's scroll by `delta` at `point`, both in the presented scene's units. The innermost
 // scroll container at that point that the user may scroll along an axis takes what it can, and passes the rest on to
 // the containers around it (css-overscroll-1/#scroll-chaining), from an embedded scene's containers to those around its
-// slot. Returns true if any container moved. Callable from any thread.
-bool prLayoutCompositorScrollAt(PrLayoutCompositor* compositor, PrLayoutVec point, PrLayoutVec delta);
-
-// The pause between a user's wheels, in milliseconds, after which the next wheel starts a new sequence. A wheel at
-// another point also starts one. A sequence is one gesture, and its first wheel decides whether the rest of it waits.
-PR_CONSTANT double kPrLayoutWheelSequenceGap = 500.0;
+// slot. Scrolls form sequences as wheels do (kPrLayoutWheelSequenceGap), timed by the compositor's clock: the first
+// container that a sequence moves takes the rest of the sequence alone, and stops at its end, so that a gesture scrolls
+// one container. Returns true if any container moved. Callable from any thread.
+bool prLayoutCompositorScrollAt(PrLayoutCompositor* compositor, PrLayoutVec point, PrLayoutVec delta, PrLayoutWheelPhase phase);
 
 // Returns true if a user's wheel at `point`, in the presented scene's units, waits for the client, which may cancel it,
 // before anything scrolls. The first wheel of a sequence waits if the point is in the wheel region of the presented
@@ -122,7 +121,7 @@ PR_CONSTANT double kPrLayoutWheelSequenceGap = 500.0;
 // first did, until the client releases it. The compositor times the sequence by its clock
 // (PrLayoutCompositorDesc::now). A wheel that does not wait is the host's to scroll (prLayoutCompositorScrollAt).
 // Callable from any thread.
-bool prLayoutCompositorWheelBlocks(PrLayoutCompositor* compositor, PrLayoutVec point);
+bool prLayoutCompositorWheelBlocks(PrLayoutCompositor* compositor, PrLayoutVec point, PrLayoutWheelPhase phase);
 
 // Lets the rest of the current wheel sequence scroll without waiting, as the client does once no listener canceled the
 // sequence's first wheel. Callable from any thread.

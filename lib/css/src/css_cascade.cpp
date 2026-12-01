@@ -2449,15 +2449,13 @@ CssAppearance usedAppearance(PrCssKeyword keyword, const PrDomElement* element, 
 }
 
 // Returns the computed overflow of an axis whose cascaded value is `keyword`, given `other` in the other axis
-// (css-overflow-3/#overflow-properties). visible computes to auto and clip to hidden if the other axis is neither
-// visible nor clip.
+// (css-overflow-3/#overflow-properties). visible computes to auto if the other axis is neither visible nor clip. clip
+// stays clip beside a scrollable value, which makes a single-axis scroll container.
 PrCssKeyword computedOverflow(PrCssKeyword keyword, PrCssKeyword other) {
     if (other == PrCssKeyword_Visible || other == PrCssKeyword_Clip)
         return keyword;
     if (keyword == PrCssKeyword_Visible)
         return PrCssKeyword_Auto;
-    if (keyword == PrCssKeyword_Clip)
-        return PrCssKeyword_Hidden;
     return keyword;
 }
 
@@ -3090,7 +3088,8 @@ void computeGroups(CssStyleBuilder* builder, CssCascadeScratch& s, const CssCasc
     style->groups[CssStyleGroup_Grid] = computeGroup(builder, s, CssStyleGroup_Grid, input, context, style->custom);
     style->groups[CssStyleGroup_Fragmentation] =
         computeGroup(builder, s, CssStyleGroup_Fragmentation, input, context, style->custom);
-    static_assert(CssStyleGroup_Count == 17, "compute every group of a style");
+    style->groups[CssStyleGroup_Scroll] = computeGroup(builder, s, CssStyleGroup_Scroll, input, context, style->custom);
+    static_assert(CssStyleGroup_Count == 18, "compute every group of a style");
     style->inheritsReset = s.inheritsReset;
     style->staticInline = s.staticInline;
     CssValueRun display = cssComputedValue(style, PrCssProperty_Display);

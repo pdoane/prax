@@ -35,8 +35,11 @@ screenshot has the ratio's pixels per CSS pixel.
 With --keys, a browser presses the keys that the page asks for, as trusted input, for what only input can show, such as
 a caret's motion. The page defines probeKey(), which returns the next key as {key, modifiers}, or null once it has set
 window.probeReport to its results. A key is named as KeyboardEvent.key names it, and a modifier is Alt, Control, Meta or
-Shift. Chrome runs through the DevTools protocol, with the editing commands that macOS's key bindings give it, Firefox
-through Marionette, Safari through safaridriver with --safari, and the engine through the shell's sendInput. The build's
+Shift. A step may instead be {wheel: {x, y, deltaX, deltaY}}, a turn of the wheel by that many CSS px at a point in CSS
+px of the viewport, for what a user's scroll does, or {pause: ms}, a wait before the next step, such as for a scroll
+that a browser animates to its end. Chrome runs through the DevTools protocol, with the editing commands that macOS's
+key bindings give it, Firefox through Marionette, Safari through safaridriver with --safari, and the engine through the
+shell's sendInput. The build's
 WebKit host takes no input, so its column is left out. --no-key-commands leaves macOS's commands out, which shows what
 Chrome's own key map does, as on other systems.
 
@@ -163,6 +166,14 @@ ENGINE_KEYS = """
 addEventListener("load", async () => {
     const flags = {Shift: 1, Control: 2, Alt: 4, Meta: 8};
     for (let step = probeKey(); step !== null; step = probeKey()) {
+        if (step.pause) {
+            await new Promise(resolve => setTimeout(resolve, step.pause));
+            continue;
+        }
+        if (step.wheel) {
+            await sendInput([{type: "scroll", ...step.wheel}]);
+            continue;
+        }
         const modifiers = (step.modifiers || []).reduce((all, name) => all | flags[name], 0);
         const event = {key: step.key, code: step.key, modifiers};
         await sendInput([{type: "keyDown", ...event}, {type: "keyUp", ...event}]);
@@ -214,7 +225,7 @@ def screenshot(column, name, extra, url, path, timeout, directory, viewport, pix
     profile = tempfile.mkdtemp(prefix="probe-%s-" % name)
     try:
         if name == "chrome":
-            command = [browser.path(directory), "--headless", "--user-data-dir=" + profile, "--hide-scrollbars",
+            command = [browser.path(directory), "--headless", "--user-data-dir=" + profile,
                        "--window-size=%s,%s" % (width, height), "--screenshot=" + path,
                        # The screenshot waits, for up to 5s of virtual time, until the page's network is idle and its
                        # web fonts have loaded, instead of firing at the load event, which may come earlier.
@@ -420,7 +431,7 @@ WEBDRIVER_KEYS = {
 
 # The virtual key codes of those keys in the DevTools protocol, and the bits of its modifiers.
 CHROME_KEY_CODES = {"ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40, "Home": 36, "End": 35,
-                    "Backspace": 8, "Delete": 46}
+                    "Backspace": 8, "Delete": 46, "Shift": 16, "Control": 17, "Alt": 18, "Meta": 91}
 CHROME_MODIFIERS = {"Alt": 1, "Control": 2, "Meta": 4, "Shift": 8}
 
 # The editing commands that macOS's standard key bindings give each key, by its modifier, which a window's text input
@@ -441,6 +452,13 @@ MAC_COMMANDS = {
     ("Home", ""): "scrollToBeginningOfDocument",
     ("End", ""): "scrollToEndOfDocument",
 }
+
+
+def webdriver_wheel(wheel):
+    """Returns the WebDriver actions that turn the wheel as `wheel`, a probe step's {x, y, deltaX, deltaY}, says."""
+    scroll = {"type": "scroll", "origin": "viewport", "x": int(wheel["x"]), "y": int(wheel["y"]),
+              "deltaX": int(wheel.get("deltaX", 0)), "deltaY": int(wheel.get("deltaY", 0))}
+    return [{"type": "wheel", "id": "wheel", "actions": [scroll]}]
 
 
 def webdriver_actions(key, modifiers):
@@ -502,6 +520,10 @@ class ChromeKeys:
         self.call("Input.dispatchKeyEvent", {"type": "keyUp", "key": key, "code": key, "windowsVirtualKeyCode": code,
                                              "modifiers": bits})
 
+    def wheel(self, wheel):
+        self.call("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": wheel["x"], "y": wheel["y"],
+                                               "deltaX": wheel.get("deltaX", 0), "deltaY": wheel.get("deltaY", 0)})
+
     def close(self):
         self.connection.close()
         browsers.stop(self.process)
@@ -526,6 +548,10 @@ class FirefoxKeys:
         self.client.call("WebDriver:PerformActions", {"actions": webdriver_actions(key, modifiers)})
         self.client.call("WebDriver:ReleaseActions")
 
+    def wheel(self, wheel):
+        self.client.call("WebDriver:PerformActions", {"actions": webdriver_wheel(wheel)})
+        self.client.call("WebDriver:ReleaseActions")
+
     def close(self):
         browsers.stop(self.process)
 
@@ -542,6 +568,10 @@ class SafariKeys:
 
     def press(self, key, modifiers):
         self.driver.call("POST", "/actions", {"actions": webdriver_actions(key, modifiers)})
+        self.driver.call("DELETE", "/actions")
+
+    def wheel(self, wheel):
+        self.driver.call("POST", "/actions", {"actions": webdriver_wheel(wheel)})
         self.driver.call("DELETE", "/actions")
 
     def close(self):
@@ -568,7 +598,12 @@ def run_keys(name, url, timeout, directory, commands):
             step = driver.evaluate("window.probeKey()")
             if step is None:
                 return json.loads(driver.evaluate("JSON.stringify(window.probeReport)"))
-            driver.press(step["key"], step.get("modifiers", []))
+            if "pause" in step:
+                time.sleep(step["pause"] / 1000)
+            elif "wheel" in step:
+                driver.wheel(step["wheel"])
+            else:
+                driver.press(step["key"], step.get("modifiers", []))
     except (OSError, RuntimeError, ValueError, websocket.Error) as error:
         print("  %s did not run: %s" % (name, error), file=sys.stderr)
         return None

@@ -103,7 +103,7 @@ void sidebarRow(PrKit* kit, PrLayoutNode list, const SidebarEntry& entry, Galler
     fillLabel(kit, node, entry.label, label);
     prKitLabel(kit, node, {.text = entry.number}, active ? kMetaAccent : kMeta);
     if (prKitActivated(kit, node) && state.sectionAnchor[entry.section] != kPrLayoutNodeNone)
-        prUiReveal(kit->ui, state.sectionAnchor[entry.section]);
+        prUiReveal(kit->ui, state.sectionAnchor[entry.section], PrUiScrollBehavior_Smooth);
 }
 
 void buildSidebar(PrKit* kit, PrLayoutNode parent, GalleryState& state) {
@@ -142,7 +142,7 @@ PrLayoutNode sectionAnchor(PrKit* kit, PrLayoutNode content, GalleryState& state
     if (state.reveal == id) {
         PrLayoutRect laid = prLayoutNodeBounds(kit->tree, section, PrLayoutCoordinates_Viewport);
         if (laid.bottom.raw > laid.top.raw) {
-            prUiReveal(kit->ui, section);
+            prUiReveal(kit->ui, section, PrUiScrollBehavior_Smooth);
             state.reveal = Section_Count;
         } else {
             prUiRequestFrame(kit->ui);

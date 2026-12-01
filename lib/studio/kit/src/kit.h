@@ -113,6 +113,13 @@ struct KitInk {
 };
 PR_NO_PADDING_END
 
+// The scrollbars of a box that scrolls, in the colors of the palette: a thumb of the strongest rule on a track of the
+// panel's background, edged with the faintest rule.
+struct KitScrollbars {
+    static constexpr PrLayoutGroup kKind = PrLayoutGroup_Scroll;
+    void make(const PrKit& kit, PrLayoutScrollStyle& scroll) const;
+};
+
 // A decoration of a background and a border, solid on every side; the box decides the border's width.
 PR_NO_PADDING_BEGIN
 struct KitColors {

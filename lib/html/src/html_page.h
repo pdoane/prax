@@ -364,6 +364,15 @@ PrVec2 htmlPageContainingExtent(const PrHtmlPage* page);
 // layout stacks the pages down the viewport, which scrolls through them (pr/layout_page.h).
 PrVec2 htmlPageViewport(const PrHtmlPage* page);
 
+// Sets whether the viewport of the context's document shows scrollbars, which it does unless what shows the document
+// asks it not to: an iframe whose scrolling attribute turns them off, or a host that paints the document in a box of
+// its size.
+void htmlPageSetViewportScrollbars(PrHtmlPage* page, bool shows);
+
+// Follows a change to an attribute of `element`, an iframe or a frame, that sizes the viewport of the browsing context
+// it contains or shows that viewport's scrollbars: width, height or scrolling (html/#the-page).
+void htmlFrameAttributeChanged(PrDomElement* element, PrStringView name);
+
 // Returns the id by which the context's scenes fill its iframe's slot in the scenes of the enclosing context
 // (PrLayoutContentKind_Embed). The id is never zero.
 uint64_t htmlPageEmbed(const PrHtmlPage* page);

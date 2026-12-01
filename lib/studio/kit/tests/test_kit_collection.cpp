@@ -268,10 +268,11 @@ struct GridScene {
     }
 
     void build(PrLayoutNode root) {
+        // Four tiles of 102.5 px fit beside the vertical scrollbar, which takes 15 px.
         PrKitListViewStyle style{
             .rowHeight = 80,
             .tileWidth = 100,
-            .place = {.width = prKitPx(410), .height = prKitPx(kViewHeight), .flex = PrKitFlex_Fixed},
+            .place = {.width = prKitPx(425), .height = prKitPx(kViewHeight), .flex = PrKitFlex_Fixed},
         };
         PrLayoutNode view = prKitListView(f.kit, root, {.count = kTiles, .selection = &selection}, style);
         rows = rowsOf(f, view);

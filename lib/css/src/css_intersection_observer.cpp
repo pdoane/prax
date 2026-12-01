@@ -134,17 +134,18 @@ PrRawString serializeMargin(const CssIntersectionOffset margin[4]) {
     return prTextBufferTake(&text);
 }
 
-// Writes the padding box of a box in the viewport's coordinates. Returns false if the node has no box.
-bool paddingBoxOf(PrLayoutTree* tree, PrLayoutNode node, Edges* out) {
+// Writes the padding area of the scroll container `node` in the viewport's coordinates: its scrollport, inside its
+// borders and its scrollbars, which lie between the two (css-overflow-3/#scrollbar-layout). Returns false if the node
+// has no box or is no scroll container.
+bool paddingAreaOf(PrLayoutTree* tree, PrLayoutNode node, Edges* out) {
     PrLayoutRect box{};
-    if (prLayoutNodeBoxes(tree, node, PrLayoutCoordinates_Viewport, &box, 1) == 0)
+    PrLayoutScrollInfo info{};
+    if (prLayoutNodeBoxes(tree, node, PrLayoutCoordinates_Viewport, &box, 1) == 0 ||
+            !prLayoutNodeScrollInfo(tree, node, &info) || !info.scrollContainer)
         return false;
-    *out = Edges{
-        px(box.left + prLayoutNodeBorderWidth(tree, node, PrRectSide_Left)),
-        px(box.top + prLayoutNodeBorderWidth(tree, node, PrRectSide_Top)),
-        px(box.right - prLayoutNodeBorderWidth(tree, node, PrRectSide_Right)),
-        px(box.bottom - prLayoutNodeBorderWidth(tree, node, PrRectSide_Bottom)),
-    };
+    PrLayoutUnit left = box.left + info.portOffset.x;
+    PrLayoutUnit top = box.top + info.portOffset.y;
+    *out = Edges{px(left), px(top), px(left + info.portExtent.x), px(top + info.portExtent.y)};
     return true;
 }
 
@@ -191,12 +192,12 @@ Edges rootBoundsOf(const PrCssIntersectionObserver* observer, PrCssPresentation*
     PrDomElement* element = root != nullptr ? domElementFromNode(const_cast<PrDomNode*>(root)) : nullptr;
     if (element == nullptr) {
         PrDomDocument* document = root != nullptr ? root->document : observer->document;
-        PrLayoutVec extent = cssViewViewportExtent(document);
+        PrLayoutVec extent = cssViewViewportPort(document);
         return grow(Edges{0, 0, px(extent.x), px(extent.y)}, observer->rootMargin);
     }
     PrLayoutNode node = cssPresentationBox(presentation, element);
     Edges padding{};
-    if (clipsContent(presentation, node) && paddingBoxOf(cssPresentationOwnTree(presentation), node, &padding))
+    if (clipsContent(presentation, node) && paddingAreaOf(cssPresentationOwnTree(presentation), node, &padding))
         return grow(grow(padding, observer->scrollMargin), observer->rootMargin);
     return grow(edgesOf(prCssElementGetBoundingClientRect(element)), observer->rootMargin);
 }
@@ -236,7 +237,7 @@ Intersection intersectionOf(const PrCssIntersectionObserver* observer, PrCssPres
         if (rootElement != nullptr && (owner == nullptr || !isDescendant(owner, root)))
             break;
         Edges clip{};
-        if (paddingBoxOf(tree, container, &clip) && !intersect(shown, grow(clip, observer->scrollMargin), &shown))
+        if (paddingAreaOf(tree, container, &clip) && !intersect(shown, grow(clip, observer->scrollMargin), &shown))
             return result;
     }
     result.intersecting = intersect(shown, rootBounds, &result.shown);

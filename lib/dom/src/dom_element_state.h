@@ -28,6 +28,10 @@ inline bool domElementIsImageButton(const PrDomElement* element) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Language and direction
 
+// Returns true if the element is editable content (html/#editing-host): the element itself, or its nearest ancestor
+// with a contenteditable state other than inherit, decides.
+bool domElementIsEditable(const PrDomElement* element);
+
 // Returns the language tag that the element itself declares (html/#the-lang-and-xml:lang-attributes). This is its lang
 // attribute in the XML namespace or, on an HTML or SVG element, its lang attribute in no namespace. Returns the null
 // view if the element declares none.

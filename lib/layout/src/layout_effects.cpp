@@ -1179,6 +1179,21 @@ PrCornerRect layoutBorderShape(const LayoutStyles* styles, const PrLayoutDecorat
     return prCornerRectFit(shape);
 }
 
+bool layoutBorderCorners(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutRect border,
+        PrCorner out[PR_NONNULL PrRectCorner_Count]) {
+    const PrLayoutDecorationStyle& decoration =
+        layoutDecorationStyle(tree->styles, layoutTreeNode(tree, fragment->node).style);
+    if (!layoutHasCorners(decoration))
+        return false;
+    PrCornerRect shape = layoutBorderShape(tree->styles, decoration, prLayoutRectToPx(border));
+    bool curved = false;
+    for (uint32_t c = 0; c < PrRectCorner_Count; ++c) {
+        out[c] = shape.corners[c];
+        curved = curved || (out[c].radii.x > 0 && out[c].radii.y > 0);
+    }
+    return curved;
+}
+
 bool layoutClipCorners(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutRect clip,
         PrCorner out[PrRectCorner_Count]) {
     const LayoutStyles* styles = tree->styles;
@@ -1186,16 +1201,24 @@ bool layoutClipCorners(const LayoutTree* tree, const LayoutFragment* fragment, P
     const PrLayoutDecorationStyle& decoration = layoutDecorationStyle(styles, style);
     if (!layoutHasCorners(decoration))
         return false;
+    // The clip is the padding box, which the gutters of a scroll container's scrollbars leave out, and its corners
+    // follow the inner border edge in to it.
     const PrLayoutBoxStyle& box = layoutBoxStyle(styles, style);
+    PrLayoutRect inner = layoutPaddingBox(tree, fragment, box);
+    PrLayoutUnit insets[PrRectSide_Count];
+    insets[PrRectSide_Left] = inner.left;
+    insets[PrRectSide_Top] = inner.top;
+    insets[PrRectSide_Right] = fragment->extent.x - inner.right;
+    insets[PrRectSide_Bottom] = fragment->extent.y - inner.bottom;
     PrLayoutRect border{
-        clip.left - box.border[PrRectSide_Left], clip.top - box.border[PrRectSide_Top],
-        clip.right + box.border[PrRectSide_Right], clip.bottom + box.border[PrRectSide_Bottom],
+        clip.left - insets[PrRectSide_Left], clip.top - insets[PrRectSide_Top],
+        clip.right + insets[PrRectSide_Right], clip.bottom + insets[PrRectSide_Bottom],
     };
     if (layoutRectWidth(border) != fragment->extent.x || layoutRectHeight(border) != fragment->extent.y)
         return false;
     float widths[PrRectSide_Count];
     for (uint32_t side = 0; side < PrRectSide_Count; ++side)
-        widths[side] = prLayoutUnitToPx(box.border[side]);
+        widths[side] = prLayoutUnitToPx(insets[side]);
     PrCornerRect padding =
         prCornerRectInset(layoutBorderShape(styles, decoration, prLayoutRectToPx(border), fragment->broken), widths);
     bool curved = false;

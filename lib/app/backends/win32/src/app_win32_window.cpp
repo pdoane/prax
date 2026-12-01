@@ -142,6 +142,13 @@ void refreshPreferences(Win32Window* window) {
     if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animation, 0))
         preferences.reducedMotion = !animation;
     preferences.reducedTransparency = win32PersonalizeValue(L"EnableTransparency", 1) == 0;
+    // Windows 11 hides scrollbars until they are used unless the user chooses to always show them, and keeps their room
+    // either way. A system without the setting always shows them.
+    DWORD dynamic = 0;
+    DWORD dynamicSize = sizeof(dynamic);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Accessibility", L"DynamicScrollbars", RRF_RT_REG_DWORD,
+            nullptr, &dynamic, &dynamicSize) == ERROR_SUCCESS && dynamic != 0)
+        preferences.scrollbarVisibility = PrAppScrollbarVisibility_WhileActive;
     // The accent is an ABGR value of the DWM's settings. Windows always has one.
     DWORD accent = 0;
     DWORD size = sizeof(accent);

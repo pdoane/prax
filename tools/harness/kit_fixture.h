@@ -234,6 +234,7 @@ struct KitFixture {
         options.scrolls = scrolls.data();
         options.scrollCount = scrolls.count();
         options.canvasFilled = true;
+        prUiSetScrollbarStates(ui, &options);
         prLayoutScenePlay(scene, list, &options);
         prLayoutSceneRelease(scene);
         rgba->clear();

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>overscroll-behavior: scroll containers and descendants</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=support/chain.css>
+<style>
+  .middle { margin: 10px; height: 60px; overflow: auto; overscroll-behavior: contain; background: #e8d3b0; }
+  .middle > div { height: 100px; padding-top: 1px; }
+  .middle .inner { width: 120px; height: 30px; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Overscroll Behavior 1 · 4 Overscroll Behavior Properties</div>
+  <h1>overscroll-behavior: scroll containers and descendants</h1>
+  <p class=pr-lede><q>The 'overscroll-behavior' property specifies the overscroll behavior for a scroll container
+  element.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-overscroll-1/#overscroll-behavior-properties">CSS Overscroll Behavior 1 §4</a></span></p>
+</header>
+
+<section>
+  <h2>Only a scroll container</h2>
+  <p><q>An element that is not scroll container must accept but ignore the values of this property.</q> Turn the
+  wheel down over the blue box, which starts at its end.</p>
+  <figure>
+    <div class="pr-stage stage"><div class=outer><div class=tall><div style="overscroll-behavior: contain; padding: 1px 0"><div class=inner><div></div></div></div></div></div></div>
+    <figcaption>A plain block around the blue box sets <code>contain</code>, and is ignored: the striped box
+    scrolls.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>A scroll from a descendant</h2>
+  <p><q>The user agent must not perform scroll chaining to any ancestors along the scroll chain regardless of whether
+  the scroll originated at this element or one of its descendants.</q></p>
+  <figure>
+    <div class="pr-stage stage"><div class=outer><div class=tall><div class=middle><div><div class=inner><div></div></div></div></div></div></div></div>
+    <figcaption>The tan box, <code>contain</code>, holds the blue box. A wheel turned down over the blue box scrolls
+    the tan box to its end, and then stops: the striped box stays at its top.</figcaption>
+  </figure>
+</section>
+
+<script src=support/chain.js></script>
+</body>
+</html>

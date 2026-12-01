@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Scroll anchoring keeps the view in place</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=support/anchor.css>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Scroll Anchoring 1 · 2 Description</div>
+  <h1>Scroll anchoring keeps the view in place</h1>
+  <p class=pr-lede><q>Scroll anchoring attempts to keep the user's view of the document stable across layout changes.
+  It works by selecting a DOM node (the anchor node) whose movement is used to determine adjustments to the scroll
+  position.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-scroll-anchoring-1/#description">CSS Scroll
+  Anchoring 1 §2</a></span></p>
+</header>
+
+<section>
+  <h2>Content added above the view</h2>
+  <p>Each box shows rows 4 to 7, scrolled 60px down. A frame after load, a script adds a pink block 30px tall above
+  row 1, outside the view.</p>
+  <figure>
+    <div class="pr-stage stage"><div class=list id=kept data-scroll=60></div></div>
+    <figcaption>The box scrolls 30px further to follow its anchor: rows 4 to 7 still show, and no pink.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage stage"><div class=list id=moved data-scroll=60 style="overflow-anchor: none"></div></div>
+    <figcaption>With <code>overflow-anchor: none</code>, nothing is kept: the rows move 30px down, so row 2's lower
+    half shows at the top.</figcaption>
+  </figure>
+</section>
+
+<script src=support/anchor.js></script>
+<script>
+  changes.kept = list => list.prepend(added());
+  changes.moved = list => list.prepend(added());
+</script>
+</body>
+</html>
