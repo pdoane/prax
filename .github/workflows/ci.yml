@@ -81,7 +81,9 @@ jobs:
 
       - name: Install the build's tools
         run: |
-          python -m pip install --disable-pip-version-check "cmake>=4.0" ninja
+          # CMake 4.5 makes the directory-wide options of CMakeLists.txt an author warning, which ./dev.sh makes an
+          # error.
+          python -m pip install --disable-pip-version-check "cmake>=4.0,<4.5" ninja
           case "$RUNNER_OS" in
             macOS) brew install ccache ;;
             # The Linux desktop's build links the system's libraries (README.md).
