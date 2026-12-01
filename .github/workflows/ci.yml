@@ -1,7 +1,8 @@
 # ./dev.sh ci of each configuration (`configuration`) of each platform (`platform`), in a job of its own on the runner
 # that builds it (`os`), so that they run at once. WebAssembly is checked on Linux, whose runners are not bounded by the
 # account's limit of five macOS jobs at once, so that the macOS jobs fit within it. The UIKit platforms' devices run no
-# tests, so each is checked in its default build alone.
+# tests, so each is checked in its default build alone. The Linux desktop's runner has no display, so lib/app's
+# backends find no server there.
 #
 # ./dev.sh ci --configure fetches everything the run reads, and the caches of what it fetched are saved then, before
 # anything builds. The compiler cache is saved after the run, passing or not. Each cache is saved even when the run
@@ -33,11 +34,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [windows, macos, wasm]
+        platform: [windows, macos, linux, wasm]
         configuration: [default, debug]
         include:
           - {platform: windows, os: windows-latest}
           - {platform: macos, os: macos-latest}
+          - {platform: linux, os: ubuntu-latest}
           - {platform: wasm, os: ubuntu-latest}
           - {platform: ios, configuration: default, os: macos-latest}
           - {platform: tvos, configuration: default, os: macos-latest}
@@ -79,10 +81,20 @@ jobs:
 
       - name: Install the build's tools
         run: |
-          python -m pip install --disable-pip-version-check "cmake>=4.0" ninja
+          # CMake 4.5 makes the directory-wide options of CMakeLists.txt an author warning, which ./dev.sh makes an
+          # error.
+          python -m pip install --disable-pip-version-check "cmake>=4.0,<4.5" ninja
           case "$RUNNER_OS" in
             macOS) brew install ccache ;;
-            Linux) sudo apt-get update -q && sudo apt-get install -y --no-install-recommends ccache ;;
+            # The Linux desktop's build links the system's libraries (README.md).
+            Linux)
+              packages=(ccache)
+              if [ "$PLATFORM" = linux ]; then
+                packages+=(clang libssl-dev libxcb-xkb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxcb-shape0-dev
+                           libxcb-present-dev libxcb-xinput-dev libxcb-cursor-dev libxkbcommon-x11-dev libwayland-dev
+                           wayland-protocols libdecor-0-dev libfontconfig-dev)
+              fi
+              sudo apt-get update -q && sudo apt-get install -y --no-install-recommends "${packages[@]}" ;;
             Windows) choco install ccache --no-progress -y ;;
           esac
           cmake --version

@@ -294,6 +294,18 @@ String familyFor(PrTextFont* font, PrStringView cluster, PrScript script = PrScr
     return String::adopt(prFontFamilyName(prTextFontMatchedFont(font, face)));
 }
 
+// Returns the family that `system` gives for `cluster` in `locale`, or the empty string if it gives none. Which fonts a
+// system has differs between machines, and a test of its fallback runs only where it has the fonts that it asks for.
+String systemFallback(PrFontSystem* system, PrStringView cluster, PrLocale locale) {
+    PrFontSet* probe = prFontSetCreate(nullptr);
+    prFontSetSetSystem(probe, system);
+    String family;
+    if (prFontSetRequestFallback(probe, cluster, locale, PrFontGeneric_SansSerif))
+        family = prFontSetFallbackFamily(probe, 0).family;
+    prFontSetDestroy(probe);
+    return family;
+}
+
 // Checks that `backend` sets each variation sequence that New Computer Modern Math lists in the sequence's glyph: the
 // roundhand script capitals after U+FE01 and a variant empty set after U+FE00. A selector that the font does not list
 // for its base, after an A, is ignored, and so is a second selector.
@@ -1361,6 +1373,11 @@ TEST_CASE("a text font sets what its families and the fallback families lack in 
         MESSAGE("the build has no system's fonts");
         return;
     }
+    if (systemFallback(system, "\xE6\xBC\xA2", 0).isEmpty()) {
+        MESSAGE("skipped: the system has no font for Han ideographs");
+        prFontSystemDestroy(system);
+        return;
+    }
     const SetFace faces[] = {{"NotoSans[wdth,wght].ttf"}};
     PrFontSet* set = setOf(faces);
     prFontSetSetSystem(set, system);
@@ -1390,6 +1407,12 @@ TEST_CASE("a text font falls back to the font that the system gives for its own 
     // U+9AA8, which Japanese and Simplified Chinese fonts draw differently, and U+5B57, another ideograph.
     const char* bone = "\xE9\xAA\xA8";
     const char* character = "\xE5\xAD\x97";
+    String japanese = systemFallback(system, bone, prLocaleFromTag("ja"));
+    if (japanese.isEmpty() || japanese == systemFallback(system, bone, prLocaleFromTag("zh-Hans"))) {
+        MESSAGE("skipped: the system has no separate fonts for Japanese and Simplified Chinese");
+        prFontSystemDestroy(system);
+        return;
+    }
     const char* const firsts[] = {"ja", "zh-Hans"};
     for (const char* first : firsts) {
         CAPTURE(first);

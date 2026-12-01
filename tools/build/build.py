@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 
+import tools
 from tools import dev
 from tools.build import emsdk
 from tools.fetch import checkouts
@@ -27,21 +28,20 @@ from tools.fetch import checkouts
 # The checkouts that an example reads: at run time on the host, and packaged into its page when the web build links it.
 EXAMPLE_CHECKOUTS = {"video": ["videos"]}
 
-# The build directories, under the root. PR_BUILD_DIR names the default build's directory in place of build, for a
-# second checkout's work beside the first's, or work that must not share a build with another running at the same time.
-DEFAULT = os.path.join(dev.ROOT, os.environ.get("PR_BUILD_DIR", "build"))
-DEBUG = os.path.join(dev.ROOT, "build-debug")
-RELEASE = os.path.join(dev.ROOT, "build-release")
-ASAN = os.path.join(dev.ROOT, "build-asan")
-TSAN = os.path.join(dev.ROOT, "build-tsan")
-WASM = os.path.join(dev.ROOT, "build-wasm")
-WASM_DEBUG = os.path.join(dev.ROOT, "build-wasm-debug")
+# The build directories, under the builds' root (tools.BUILDS).
+DEFAULT = tools.DEFAULT_BUILD
+DEBUG = os.path.join(tools.BUILDS, "build-debug")
+RELEASE = os.path.join(tools.BUILDS, "build-release")
+ASAN = os.path.join(tools.BUILDS, "build-asan")
+TSAN = os.path.join(tools.BUILDS, "build-tsan")
+WASM = os.path.join(tools.BUILDS, "build-wasm")
+WASM_DEBUG = os.path.join(tools.BUILDS, "build-wasm-debug")
 # What runs the simulator builds' programs, as their tests run them (pr_write_tests).
 SIMULATOR_RUNNER = os.path.join(dev.ROOT, "tools", "build", "simulator.py")
 # The base of an A/B comparison: its sources, its builds, and its harnesses by commit (ab.py).
-AB = os.path.join(dev.ROOT, "build-ab")
+AB = os.path.join(tools.BUILDS, "build-ab")
 # The libraries built and installed as a consumer takes them, and the consumers built against them.
-PACKAGE = os.path.join(dev.ROOT, "build-package")
+PACKAGE = os.path.join(tools.BUILDS, "build-package")
 
 # MSVC has AddressSanitizer alone.
 SANITIZE = "-fsanitize=address" if dev.WINDOWS else "-fsanitize=address,undefined -fno-omit-frame-pointer " \
@@ -133,7 +133,7 @@ def uikit_modes():
     for platform in UIKIT_PLATFORMS:
         for target, simulator in ((platform, False), (platform + "-sim", True)):
             for suffix, build_type in (("", "RelWithDebInfo"), ("-debug", "Debug")):
-                found[target + suffix] = Mode(target + suffix, os.path.join(dev.ROOT, "build-" + target + suffix),
+                found[target + suffix] = Mode(target + suffix, os.path.join(tools.BUILDS, "build-" + target + suffix),
                                               build_type, platform=platform, simulator=simulator,
                                               cache=CHECKED if build_type == "RelWithDebInfo" else None)
     return found
@@ -295,6 +295,17 @@ def strict_warnings():
     return ["-Werror=author" if (major, minor) >= (4, 4) else "-Werror=dev", "-Werror=deprecated"]
 
 
+def host_compilers():
+    """The compilers that a host build on Linux compiles with, by cache entry, as absolute paths: Clang, as on macOS,
+    whatever the system's cc and c++ name. Elsewhere the platform's own toolchain decides, and this is empty."""
+    if not sys.platform.startswith("linux"):
+        return {}
+    found = {"CMAKE_C_COMPILER": shutil.which("clang"), "CMAKE_CXX_COMPILER": shutil.which("clang++")}
+    if None in found.values():
+        dev.fail("clang is required (apt install clang)")
+    return found
+
+
 def openssl_root():
     """Homebrew's OpenSSL, where lib/tls's OpenSSL backend finds it on macOS, or None."""
     if dev.WINDOWS or not dev.has("brew"):
@@ -322,10 +333,13 @@ def configure(source, directory, build_type, flags="", out=None, wasm=False, pla
         uikit_sdk(platform, simulator)
     elif dev.WINDOWS:
         msvc_environment(directory)
+    if not dev.has("cmake"):
+        dev.fail("cmake is required (brew install cmake, apt install cmake, or winget install Kitware.CMake)")
     if not dev.has("ninja"):
-        dev.fail("ninja is required (brew install ninja, or winget install Ninja-build.Ninja)")
+        dev.fail("ninja is required (brew install ninja, apt install ninja-build, or winget install Ninja-build.Ninja)")
     # lib/tls's OpenSSL backend builds where CMake finds OpenSSL: the system's, or Homebrew's on macOS.
     openssl = None if wasm or platform else openssl_root()
+    compilers = {} if wasm or platform else host_compilers()
     # The WebAssembly build allocates through the C library, until mimalloc is tried there.
     mimalloc = "OFF" if wasm else "ON"
 
@@ -353,11 +367,12 @@ def configure(source, directory, build_type, flags="", out=None, wasm=False, pla
         """Returns true if the cache holds `value` for the entry `name`, of whatever type."""
         return any(line.startswith(name + ":") and line.endswith("=" + value) for line in lines)
 
-    # A tree that another generator configured, or that was configured from another checkout's sources, is configured
-    # again, with Ninja.
+    # A tree that another generator configured, that was configured from another checkout's sources, or whose compilers
+    # are not the host's, is configured again, with Ninja. CMake chooses compilers only when it first configures.
     lines = cache(directory)
     if lines is not None and ("CMAKE_GENERATOR:INTERNAL=Ninja" not in lines
-                              or not same_path(cached_home(lines), source)):
+                              or not same_path(cached_home(lines), source)
+                              or not all(cached(name, path) for name, path in compilers.items())):
         shutil.rmtree(directory)
         lines = None
     if lines is None and wasm:
@@ -377,8 +392,8 @@ def configure(source, directory, build_type, flags="", out=None, wasm=False, pla
     elif lines is None:
         dev.run(["cmake", "-S", source, "-B", directory, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=" + build_type,
                  "-DCMAKE_C_FLAGS=" + flags, "-DCMAKE_CXX_FLAGS=" + flags, "-DCMAKE_OBJC_FLAGS=" + flags,
-                 "-DCMAKE_OBJCXX_FLAGS=" + flags, "-DCMAKE_EXE_LINKER_FLAGS=" + flags, *options()], stdout=out,
-                stderr=out)
+                 "-DCMAKE_OBJCXX_FLAGS=" + flags, "-DCMAKE_EXE_LINKER_FLAGS=" + flags,
+                 *("-D%s=%s" % entry for entry in compilers.items()), *options()], stdout=out, stderr=out)
     # A configure that was stopped before it generated leaves a cache and no build.ninja, which CMake finishes.
     elif (not os.path.exists(os.path.join(directory, "build.ninja"))
           or "PR_DEVELOP:BOOL=ON" not in lines or "PR_APPS:BOOL=ON" not in lines

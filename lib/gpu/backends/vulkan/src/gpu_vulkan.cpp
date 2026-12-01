@@ -36,15 +36,13 @@ constexpr bool kHasSpirvLocalRead = true;
 constexpr bool kHasSpirvLocalRead = false;
 #endif
 
-// The device extensions that the backend needs, and those that it uses where the device has them.
+// The device extensions that the backend needs, and those that it uses where the device has them. VK_KHR_swapchain is
+// optional too, where the instance has surfaces.
 const char* const kRequiredExtensions[] = {
     VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME,
     VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME
 };
-const char* const kOptionalExtensions[] = {
-    VK_KHR_SWAPCHAIN_EXTENSION_NAME,
-    VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME
-};
+const char* const kOptionalExtensions[] = {VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME};
 
 // The chain of feature structures that a device is created with. The chain holds local reads only if the adapter has
 // them.
@@ -216,14 +214,24 @@ PrStatus createInstance(VulkanDevice* d, bool validation) {
     available.resize(count);
     d->vk.EnumerateInstanceExtensionProperties(nullptr, &count, available.data);
     RawArray<const char*> extensions;
-    const char* surface = vulkanSurfaceExtension();
-    if (surface != nullptr && hasExtension(available, VK_KHR_SURFACE_EXTENSION_NAME) &&
-            hasExtension(available, surface)) {
-        extensions.push(VK_KHR_SURFACE_EXTENSION_NAME);
-        extensions.push(surface);
+    // The instance has surfaces if the loader has VK_KHR_surface and the extension of any of the platform's window
+    // systems. The swap chain's color spaces extend VK_KHR_surface.
+    const char* const* platform = nullptr;
+    uint32_t platformCount = vulkanSurfaceExtensions(&platform);
+    d->surfaces = false;
+    if (hasExtension(available, VK_KHR_SURFACE_EXTENSION_NAME)) {
+        for (uint32_t i = 0; i < platformCount; ++i) {
+            if (hasExtension(available, platform[i])) {
+                extensions.push(platform[i]);
+                d->surfaces = true;
+            }
+        }
     }
-    if (hasExtension(available, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME))
-        extensions.push(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+    if (d->surfaces) {
+        extensions.push(VK_KHR_SURFACE_EXTENSION_NAME);
+        if (hasExtension(available, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME))
+            extensions.push(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+    }
     bool debugUtils = hasExtension(available, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     if (debugUtils)
         extensions.push(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
@@ -374,6 +382,8 @@ PrStatus createDevice(VulkanDevice* d) {
         if (hasExtension(available, name))
             extensions.push(name);
     }
+    if (d->surfaces && hasExtension(available, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
+        extensions.push(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     bool localRead = hasExtension(available, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
     available.reset();
 
@@ -634,7 +644,9 @@ PrStatus initialize(GpuSharedDevice* device) {
 
     PrStatus status = PrStatus_Ok;
     if (o.instance != nullptr) {
+        // The application's instance has the surfaces that it presents to.
         d->instance = static_cast<VkInstance>(o.instance);
+        d->surfaces = true;
         loadInstance(d);
     } else {
         status = createInstance(d, o.validation);

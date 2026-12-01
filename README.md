@@ -58,10 +58,12 @@ Coming soon:
 ## Usage
 
 Prax builds with CMake 3.28 or newer, a C17 and C++20 compiler (MSVC on Windows), and Git. It targets arm64, and x86-64
-with x86-64-v3 (AVX2). It runs on macOS 26 or newer on Apple Silicon, on iOS, tvOS and visionOS 26 or newer, and on
-Windows 10 version 1809 or newer; configuring a build for anything older fails. The build fetches its dependencies at
-pinned releases and checks each against its hash (`cmake/dependencies.cmake`). To use your own copy of a dependency, set
-`FETCHCONTENT_SOURCE_DIR_<NAME>` to its source directory.
+with x86-64-v3 (AVX2). It runs on macOS 26 or newer on Apple Silicon, on iOS, tvOS and visionOS 26 or newer, on Windows
+10 version 1809 or newer, and on the Linux desktop under X11 or Wayland; configuring a build for anything older fails.
+On Linux, lib/app's backends link the system's xcb, xkbcommon, Wayland and libdecor, and lib/font links its fontconfig,
+which pkg-config finds. The build fetches its dependencies at pinned releases and checks each against its hash
+(`cmake/dependencies.cmake`). To use your own copy of a dependency, set `FETCHCONTENT_SOURCE_DIR_<NAME>` to its source
+directory.
 
 - Each library is a CMake target named for its module (`prax::draw`, `prax::layout`), or for its module and language
   binding (`prax::html_quickjs`).
@@ -123,6 +125,8 @@ third-party library. A development build (`PR_DEVELOP`), an examples build (`PR_
 | app | `PR_APP_UIKIT` | UIKit | iOS, tvOS and visionOS | on |
 | app | `PR_APP_WIN32` | Win32 | Windows | on |
 | app | `PR_APP_WEB` | a web page's canvas | the web | on |
+| app | `PR_APP_WAYLAND` | Wayland, with libdecor's decorations | the Linux desktop | on |
+| app | `PR_APP_X11` | X11, over xcb | the Linux desktop | on |
 | audio | `PR_AUDIO_MEMORY` | output kept in memory, for a run without a device | every platform | on |
 | audio | `PR_AUDIO_APPLE` | Core Audio | Apple platforms | on |
 | audio | `PR_AUDIO_WINDOWS` | WASAPI | Windows | on |
@@ -139,6 +143,7 @@ third-party library. A development build (`PR_DEVELOP`), an examples build (`PR_
 | font hinter | `PR_FONT_FREETYPE` | FreeType | every platform | off |
 | system fonts | `PR_FONT_CORETEXT` | CoreText | Apple platforms | on |
 | system fonts | `PR_FONT_DIRECTWRITE` | DirectWrite | Windows | on |
+| system fonts | `PR_FONT_FONTCONFIG` | fontconfig | the Linux desktop | on |
 | gpu | `PR_GPU_METAL` | Metal 3 | Apple platforms | on |
 | gpu | `PR_GPU_METAL4` | Metal 4, for experiments | macOS | on |
 | gpu | `PR_GPU_D3D12` | Direct3D 12 | Windows | on |
@@ -184,6 +189,20 @@ It and its tools are written in Python 3, which development also needs. Its buil
 `PR_APPS` and `PR_DEVELOP`, which builds the tests with warnings as errors, and with `PR_TOOLS`, on by default, the
 tools and the comparisons. They cache downloads in `third_party/downloads`. The suites' test corpora are fetched into
 `third_party` at pinned revisions.
+
+On Linux, development builds with Clang, whatever `cc` names. On Debian and Ubuntu, the packages that it needs are:
+
+```
+apt install clang cmake ninja-build python3 libssl-dev libxcb-xkb-dev libxcb-randr0-dev libxcb-xfixes0-dev \
+    libxcb-shape0-dev libxcb-present-dev libxcb-xinput-dev libxcb-cursor-dev libxkbcommon-x11-dev libwayland-dev \
+    wayland-protocols libdecor-0-dev libfontconfig-dev
+```
+
+The tests of the system's fallback fonts run where the system has fonts for Chinese, Japanese and emoji, as
+`fonts-noto-cjk` and `fonts-noto-color-emoji` give it, and are skipped elsewhere.
+
+The build directories are under the checkout, or under `PR_BUILDS` if it is set. A checkout on a Windows drive under
+WSL builds in the user's cache on WSL's own file system, since a build across the drive's bridge is many times slower.
 
 ### CMake versions
 

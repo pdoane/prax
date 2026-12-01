@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ET
 import tools
 
 ROOT = tools.ROOT
-OUT = os.path.join(ROOT, "build", "profile")
+OUT = os.path.join(tools.DEFAULT_BUILD, "profile")
 
 
 def record(binary, args, seconds):

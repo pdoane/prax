@@ -31,7 +31,7 @@ if (PR_DEVELOP)
     # Adds the test binary `name` that tools/harness/net_peer.py runs.
     function(pr_net_tests name)
         add_executable(${name} ${ARGN})
-        target_link_libraries(${name} PRIVATE net_peer prax::net prax::core_cpp test_main pr_warnings)
+        target_link_libraries(${name} PRIVATE test_main net_peer prax::net prax::core_cpp pr_warnings)
         pr_add_test(${name} COMMAND ${Python3_EXECUTABLE} -m tools.harness.net_peer $<TARGET_FILE:${name}>
                     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
     endfunction()

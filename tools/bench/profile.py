@@ -28,7 +28,7 @@ import xml.etree.ElementTree as ET
 import tools
 
 ROOT = tools.ROOT
-OUT = os.path.join(ROOT, "build", "profile")
+OUT = os.path.join(tools.DEFAULT_BUILD, "profile")
 
 # The places to look for llvm-symbolizer: on the path, or where Homebrew installs LLVM.
 SYMBOLIZERS = ["llvm-symbolizer", "/opt/homebrew/opt/llvm/bin/llvm-symbolizer",
@@ -40,7 +40,7 @@ def symbolizer():
         found = shutil.which(candidate)
         if found:
             return found
-    sys.exit("profile: llvm-symbolizer is required (brew install llvm)")
+    sys.exit("profile: llvm-symbolizer is required (brew install llvm, or apt install llvm)")
 
 
 def record(binary, args, seconds, name):

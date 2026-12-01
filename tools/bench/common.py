@@ -13,7 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PERF = os.path.join(ROOT, "perf")
 
 # The default directory of the harnesses that a run measures: the release build.
-RELEASE = os.path.join(ROOT, "build-release")
+RELEASE = os.path.join(tools.BUILDS, "build-release")
 
 # The real pages that the benchmarks read. They change only when `./dev.sh pages roll` or `./dev.sh pages refresh`
 # captures the current pages.

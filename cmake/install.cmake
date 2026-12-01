@@ -28,6 +28,17 @@ endif()
 if (TARGET pr_quickjs)
     string(APPEND PR_PACKAGE_DEPENDENCIES "find_dependency(Threads)\n")
 endif()
+get_property(PR_PKG_CONFIG_PACKAGES GLOBAL PROPERTY PR_PKG_CONFIG_PACKAGES)
+if (PR_PKG_CONFIG_PACKAGES)
+    string(APPEND PR_PACKAGE_DEPENDENCIES "find_dependency(PkgConfig)\n")
+endif()
+foreach (package IN LISTS PR_PKG_CONFIG_PACKAGES)
+    string(REPLACE "=" ";" parts "${package}")
+    list(GET parts 0 name)
+    list(GET parts 1 modules)
+    string(APPEND PR_PACKAGE_DEPENDENCIES
+        "if (NOT TARGET PkgConfig::${name})\n    pkg_check_modules(${name} REQUIRED IMPORTED_TARGET GLOBAL ${modules})\nendif()\n")
+endforeach()
 
 configure_package_config_file(${CMAKE_CURRENT_LIST_DIR}/prax-config.cmake.in
     ${PROJECT_BINARY_DIR}/prax-config.cmake INSTALL_DESTINATION ${PR_PACKAGE_DIR})

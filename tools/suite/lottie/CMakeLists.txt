@@ -6,7 +6,7 @@ if (PR_WEBVIEW_WEBKIT)
     target_link_libraries(lottie_reference PRIVATE harness_png prax::app prax::app_select prax::webview)
 endif()
 
-if (APPLE OR WIN32)
+if (APPLE OR WIN32 OR PR_LINUX_DESKTOP)
     # rlottie, another Lottie player, which the viewer compares lib/lottie with, and the references of the rlottie
     # suite, which it draws and tools/suite/reftest.py drives.
     # A static library of the player alone. Its build predates CMake's current policies: it installs to /usr/lib unless

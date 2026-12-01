@@ -95,7 +95,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/slang.cmake)
 
 # doctest, with the changes that patches/doctest makes: its header declares the streams it names through <iosfwd> with
 # libc++, rather than including <ostream> and <istream>, which are most of the standard library and so most of a test's
-# compile.
+# compile, and it detects libc++ through <version>, not <ciso646>, which libstdc++ deprecates.
 pr_patch_arguments(PR_DOCTEST_PATCH doctest ${PROJECT_SOURCE_DIR}/patches/doctest)
 pr_dependency(doctest
     URL https://github.com/doctest/doctest/archive/refs/tags/v2.4.12.tar.gz

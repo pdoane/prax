@@ -19,6 +19,10 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #endif
+#if defined(PR_GPU_TEST_XCB)
+#include <stdlib.h>
+#include <xcb/xcb.h>
+#endif
 
 using namespace harness;
 using namespace pr;
@@ -434,5 +438,61 @@ TEST_CASE("vulkan presents frames to a window's swap chain, and resizes it") {
     prGpuDeviceWaitIdle(f.device);
     prGpuSwapChainDestroy(swapChain);
     DestroyWindow(window);
+}
+#endif
+
+#if defined(PR_GPU_TEST_XCB)
+TEST_CASE("vulkan presents frames to an X11 window's swap chain, and resizes it") {
+    Fixture f;
+    if (f.device == nullptr)
+        return;
+    xcb_connection_t* connection = xcb_connect(nullptr, nullptr);
+    if (xcb_connection_has_error(connection) != 0) {
+        xcb_disconnect(connection);
+        return;
+    }
+    xcb_screen_t* screen = xcb_setup_roots_iterator(xcb_get_setup(connection)).data;
+    // The window manager leaves an override-redirect window alone, so that the server resizes it at once.
+    xcb_window_t window = xcb_generate_id(connection);
+    uint32_t overrideRedirect = 1;
+    xcb_create_window(connection, XCB_COPY_FROM_PARENT, window, screen->root, 0, 0, 320, 240, 0,
+        XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual, XCB_CW_OVERRIDE_REDIRECT, &overrideRedirect);
+    xcb_map_window(connection, window);
+    xcb_flush(connection);
+    PrSurfaceXcb native{.connection = connection, .window = window};
+    PrSurface surface{PrSurfaceKind_Xcb, &native};
+    PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Sdr};
+    PrGpuSwapChain* swapChain = nullptr;
+    REQUIRE(prGpuSwapChainCreate(f.device, &surface, &desc, &swapChain) == PrStatus_Ok);
+    CHECK(prGpuSwapChainInfo(swapChain).space == PrColorSpace_Srgb);
+    const PrUVec2 extents[] = {{320, 240}, {320, 240}, {200, 100}, {200, 100}, {200, 100}};
+    for (PrUVec2 extent : extents) {
+        uint32_t size[2] = {extent.x, extent.y};
+        xcb_configure_window(connection, window, XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, size);
+        // The geometry's reply comes once the server applied the resize, which the surface then has.
+        xcb_get_geometry_reply_t* geometry = xcb_get_geometry_reply(connection, xcb_get_geometry(connection, window), nullptr);
+        REQUIRE(geometry != nullptr);
+        CHECK(geometry->width == extent.x);
+        free(geometry);
+        prGpuSwapChainWait(swapChain);
+        PrGpuSwapChainFrame frame{};
+        REQUIRE(prGpuSwapChainAcquire(swapChain, extent, &frame) == PrStatus_Ok);
+        PrGpuTexture texture = frame.color;
+        CHECK(prGpuTextureExtent(f.device, texture).x == extent.x);
+        PrGpuCommands* commands = nullptr;
+        REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));
+        prGpuCommandsTextureBarrier(commands, texture, PrGpuSubresources{}, PrGpuAccessFlag_Discard,
+            PrGpuAccessFlag_ColorAttachment);
+        PrGpuPassDesc pass = prGpuPassDescColor(texture, PrGpuLoad_Clear, PrColor{0.2f, 0.4f, 0.6f, 1});
+        prGpuPassEnd(prGpuPassBegin(commands, &pass));
+        prGpuCommandsTextureBarrier(commands, texture, PrGpuSubresources{}, PrGpuAccessFlag_ColorAttachment,
+            PrGpuAccessFlag_Present);
+        prGpuSwapChainPresent(swapChain, commands);
+        prGpuCommandsSubmit(commands);
+    }
+    prGpuDeviceWaitIdle(f.device);
+    prGpuSwapChainDestroy(swapChain);
+    xcb_destroy_window(connection, window);
+    xcb_disconnect(connection);
 }
 #endif

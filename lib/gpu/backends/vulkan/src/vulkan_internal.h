@@ -489,6 +489,7 @@ struct VulkanDevice : GpuSharedDevice {
     char adapter[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
     VkPhysicalDeviceLimits limits;
     VkPhysicalDeviceMemoryProperties memoryProperties;
+    bool surfaces;                  // the instance has VK_KHR_surface, so the device may present to a surface
     bool localRead;                 // true if a draw reads its target as an input attachment
     bool bindless;                  // has PrGpuFeatureFlag_Bindless
 

@@ -19,6 +19,7 @@ from unittest.mock import patch
 from contextlib import redirect_stdout
 from pathlib import Path
 
+import tools
 from tools.suite import corpus
 from tools.suite.wpt import web_features
 from tools.suite.wpt import wpt
@@ -360,7 +361,7 @@ class GateTests(unittest.TestCase):
         result.results = [("PASS", "pass", "")] * 9 + [("FAIL", "fail", "wrong")]
         found = [(result.path, result.path, wpt.TESTHARNESS)]
         debug = corpus.binary("pr_shell", corpus.DEFAULT)
-        other = corpus.binary("pr_shell", os.path.join(corpus.ROOT, "build-asan"))
+        other = corpus.binary("pr_shell", os.path.join(tools.BUILDS, "build-asan"))
         for argv, recorded in ((["wpt.py", "--binary", debug], []),
                                (["wpt.py", "--binary", debug, "--module", "css-*"], ["css-*"]),
                                (["wpt.py", "--binary", debug, "--match", "css-a"], None),

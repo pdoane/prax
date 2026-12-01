@@ -35,6 +35,11 @@
 #include <sys/syscall.h>
 #endif
 
+#if !defined(__APPLE__)
+// The process's environment, which POSIX has the program declare, at global scope.
+extern char** environ;
+#endif
+
 namespace pr_impl {
 
 namespace {
@@ -166,8 +171,7 @@ char** environment() {
 #if defined(__APPLE__)
     return *_NSGetEnviron();
 #else
-    extern char** environ;
-    return environ;
+    return ::environ;
 #endif
 }
 
