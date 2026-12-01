@@ -37,7 +37,7 @@ pr_library(layout INCLUDE include
     src/layout_scrollbars.cpp
     src/layout_shaping.cpp
     src/layout_sizing.cpp
-    src/layout_smooth_scroll.cpp
+    src/layout_scroller.cpp
     src/layout_space.cpp
     src/layout_stacking.cpp
     src/layout_sticky.cpp
@@ -86,6 +86,7 @@ if (PR_DEVELOP)
         tests/test_layout_table.cpp
         tests/test_layout_text.cpp
         tests/test_layout_text_position.cpp
+        tests/test_layout_scroller.cpp
         tests/test_layout_tree.cpp
         tests/test_layout_writing_mode.cpp
     )

@@ -341,6 +341,9 @@ void addLayer(LayoutTree* tree, LayoutScene* scene, LayoutNodeIndex node, const 
     layer.takenStart = scene->taken.count;
     layer.takenCount = chunk->taken.count;
     scene->taken.append(chunk->taken.span());
+    layer.raisedStart = scene->raised.count;
+    layer.raisedCount = chunk->raised.count;
+    scene->raised.append(chunk->raised.span());
     layer.regionStart = scene->regions.count;
     layer.regionCount = chunk->regions.count;
     for (uint32_t i = 0; i < chunk->regions.count; ++i) {
@@ -811,6 +814,7 @@ struct ScrollFinder {
     uint32_t slot;                  // the slot found, if the last found is one
     PrLayoutVec slotPoint;
     bool blocks;                    // a part of the wheel region holds the point
+    bool covered;                   // positioned boxes from another container lie over what was found
     Frames frames;
 
     // Maps `point`, in the frame `frame`, into the content of the scene's container `scroll`, through the containers
@@ -828,6 +832,7 @@ struct ScrollFinder {
     void foundIn(uint32_t scroll) {
         found = scroll != kPaintScrollNone ? scroll : 0;
         slot = kPaintScrollNone;
+        covered = false;
     }
 
     // Visits the layer at `index` with `point` in its parent's frame.
@@ -917,6 +922,8 @@ struct ScrollFinder {
         uint32_t slotEnd = l.slotStart + l.slotCount;
         uint32_t t = l.takenStart;
         uint32_t takenEnd = l.takenStart + l.takenCount;
+        uint32_t r = l.raisedStart;
+        uint32_t raisedEnd = l.raisedStart + l.raisedCount;
         auto piecesTo = [&](const LayoutSceneLayer* PR_NULLABLE child) {
             Place until = child != nullptr ? Place{child->segmentsBefore, child->order} : Place{UINT32_MAX, UINT32_MAX};
             for (;;) {
@@ -949,7 +956,7 @@ struct ScrollFinder {
                         ++t;
                     bool taken = t < takenEnd && scene->taken.data[t].segment == g - 1;
                     // What a scroll container that does not take the pointer holds takes it only over the boxes in it
-                    // that take it themselves (LayoutPaintTaken).
+                    // that take it themselves (LayoutPaintRecording::taken).
                     bool own = takes(segment.scroll);
                     if (!own && !taken)
                         continue;
@@ -957,6 +964,15 @@ struct ScrollFinder {
                     if (!enterChain(segment.scroll, frame, &in))
                         continue;
                     PrLayoutVec local = in - frames.origin.data[index] - segment.offset;
+                    // Positioned boxes of another container over a scroll container or slot found beneath them may take
+                    // the point.
+                    while (r < raisedEnd && scene->raised.data[r].segment < g - 1)
+                        ++r;
+                    uint32_t container = segment.scroll != kPaintScrollNone ? segment.scroll : 0;
+                    if (r < raisedEnd && scene->raised.data[r].segment == g - 1 &&
+                            (slot != kPaintScrollNone || found != container) &&
+                            layoutRectContains(scene->raised.data[r].rect, local))
+                        covered = true;
                     bool holds = false;
                     if (own)
                         holds = prRectContains(prDrawListBounds(segment.list), prLayoutVecToPx(local));
@@ -1326,6 +1342,7 @@ void layoutSceneDestroy(LayoutScene* scene) {
     scene->scrollbars.reset();
     scene->regions.reset();
     scene->taken.reset();
+    scene->raised.reset();
     scene->adjustments.reset();
     prMemoryFree(scene);
 }
@@ -1433,7 +1450,7 @@ void layoutSceneScrollOffsets(const LayoutScene* scene, const PrLayoutSceneScrol
 LayoutScrollHit layoutSceneScrollAt(const LayoutScene* scene, PrLayoutVec point,
         const PrLayoutSceneEffect* PR_NULLABLE effects, uint32_t count, const PrLayoutVec* offsets) {
     if (scene->layers.count == 0 || !layoutRectContains(scene->scrolls.data[0].clip, point))
-        return LayoutScrollHit{kPaintScrollNone, kPaintScrollNone, kLayoutVecZero, false};
+        return LayoutScrollHit{kPaintScrollNone, kPaintScrollNone, kLayoutVecZero, false, false};
     ScrollFinder finder{
         .scene = scene,
         .effects = effects,
@@ -1443,11 +1460,15 @@ LayoutScrollHit layoutSceneScrollAt(const LayoutScene* scene, PrLayoutVec point,
         .slot = kPaintScrollNone,
         .slotPoint = kLayoutVecZero,
         .blocks = scene->viewportWheelEvents == PrLayoutWheelEvents_Blocking,
+        .covered = false,
         .frames = Frames{scene, {}, {}},
     };
     finder.layer(0, point);
     finder.frames.reset();
-    return LayoutScrollHit{scrollerOf(scene, finder.found), finder.slot, finder.slotPoint, finder.blocks};
+    return LayoutScrollHit{
+        scrollerOf(scene, finder.found), finder.slot, finder.slotPoint, finder.blocks,
+        finder.covered,
+    };
 }
 
 uint32_t layoutSceneScrollNext(const LayoutScene* scene, uint32_t scroll) {

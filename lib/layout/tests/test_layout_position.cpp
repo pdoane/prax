@@ -1343,6 +1343,39 @@ TEST_CASE("a scene's input finds an escaped scroll container and slot outside th
     }
 }
 
+TEST_CASE("a scene finds the scroll container beneath a positioned box from another container, and that it is covered") {
+    // A scroll container, and after it a relatively positioned box that paints nothing, moved up over its left half.
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBoxStyle scroller = sized(block(), 200, 100);
+    scroller.overflowY = PrLayoutOverflow_Auto;
+    PrLayoutNode container = f.element(root, scroller);
+    f.element(container, block(300));
+    f.element(root, inset(positioned(sized(block(), 100, 100), PrLayoutPosition_Relative), -100, kAuto, kAuto, 0));
+    f.element(root, block(1000));
+    const float widths[] = {300, 310};
+    for (float width : widths) {
+        // The second layout replays what the first recorded.
+        CAPTURE(width);
+        f.layout(px(width, 300));
+        CHECK(verified(f.tree));
+        const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
+        const LayoutScene* s = scene;
+        RawArray<PrLayoutVec> offsets;
+        layoutSceneScrollOffsets(s, nullptr, 0, 0, offsets);
+        LayoutScrollHit covered = layoutSceneScrollAt(s, px(50, 50), nullptr, 0, offsets.data);
+        REQUIRE(covered.scroll != kPaintScrollNone);
+        CHECK(s->scrolls.data[covered.scroll].node == container);
+        CHECK(covered.covered);
+        LayoutScrollHit beside = layoutSceneScrollAt(s, px(150, 50), nullptr, 0, offsets.data);
+        REQUIRE(beside.scroll != kPaintScrollNone);
+        CHECK(s->scrolls.data[beside.scroll].node == container);
+        CHECK_FALSE(beside.covered);
+        offsets.reset();
+        prLayoutSceneRelease(scene);
+    }
+}
+
 TEST_CASE("a recording that escapes stays current as a layer appears and goes above it, and as a clip between goes") {
     Fixture f;
     PrLayoutNode root = f.element(kPrLayoutNodeNone, block());

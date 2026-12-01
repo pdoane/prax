@@ -11,7 +11,7 @@
 #include "pr/integer.h"
 #include "pr/layout_query.h"
 #include "pr/layout_scrollbars.h"
-#include "pr/layout_smooth_scroll.h"
+#include "pr/layout_scroller.h"
 #include "pr/layout_style.h"
 #include "pr/layout_unit.h"
 #include "pr/layout_wheel.h"
@@ -266,16 +266,15 @@ struct UiWheel {
     PrVec2 delta;
 };
 
-// The pointer on a scroll container's scrollbars (Ui::scrollbar): the container `node` and where on its scrollbars the
-// pointer is, if `over`, and the drag of the thumb that the primary button holds, if `dragging`: the offset at the
-// press, and where along the thumb's axis the press was.
+// The pointer on a scroll container's scrollbars (Ui::scrollbar): the container `node`, in the viewport `viewport`, and
+// where on its scrollbars the pointer is, if `over`, and whether the primary button holds its thumb, if `dragging`. The
+// viewport is the compositor's content that shows the container, which the compositor notes the pointer in.
 struct UiScrollbarPointer {
     PrLayoutNode node;
+    PrUiViewport viewport;
     PrLayoutScrollbarHit hit;
     bool over;
-    bool dragging;
-    PrLayoutVec start;
-    float origin;
+    bool dragging;                  // the primary button holds the thumb, whose drag the scroller runs
 };
 
 // A payload drag (prUiDragStart). A press on the source arms it, and the payload is carried once the pointer moves past
@@ -483,11 +482,13 @@ struct Ui {
     PrAppCursor cursor;
     RawArray<UiWheel> wheels;
 
-    // The current wheel sequence (PrLayoutWheelSequence), timed in milliseconds, and the node that its first wheel that
-    // anything took latched: a scroll container that it moved, or a node that takes the wheel. The latched node takes
-    // the rest of the sequence alone, so that a gesture scrolls one container, and stops at its end.
-    PrLayoutWheelSequence wheelSequence;
-    PrLayoutNode wheelLatch;
+    // What scrolls the tree's containers and gives the wheel to the nodes that take it (pr/layout_scroller.h): the
+    // wheels' sequences and their latches, the keys, and the smooth scrolls. A link's node is the node that scrolls or
+    // takes the wheel. `chain` holds the links of a scroll from a node outward, and `wheelEvent` the event of the wheel
+    // that scrolls, which goes to each node that takes part of it.
+    PrLayoutScroller* scroller;
+    RawArray<PrLayoutScrollLink> chain;
+    const PrAppEvent* PR_NULLABLE wheelEvent;
 
     // The compositor that each frame commits the tree to, which shows the scrollbars as their containers are active,
     // the offsets that a commit gives it, and the portals whose roots the last frame committed, by their viewports.
@@ -498,7 +499,6 @@ struct Ui {
 
     RawArray<PrLayoutNode> scrollables;     // the nodes that a round made scrollable, until they no longer are
     UiScrollbarPointer scrollbar;           // the scrollbar that the pointer is on, and the drag of a thumb
-    PrLayoutSmoothScrolls* smoothScrolls;   // the smooth scrolls that the program asked for (prUiScrollTo)
 
     UiCarry payload;
     PrLayoutNode dropOver;          // the innermost of the previous round's drop targets under the pointer
@@ -998,99 +998,92 @@ PrLayoutWheelPhase wheelPhaseOf(PrAppScrollPhase phase) {
     }
 }
 
-// Gives the wheel deltas, in px, to `at` if it is a node that takes the wheel, which takes them all along its axes, or
-// a scroll container that a user may scroll, which takes as much as it can along the axes that a user scrolls. Returns
-// what it took, and sets `chains` to the axes along which the rest passes on to the containers around it.
-PrVec2 takeWheel(Ui* ui, PrLayoutNode at, PrVec2 delta, const PrAppEvent& event, PrLayoutScrollFlags* chains) {
-    *chains = PrLayoutScrollFlag_X | PrLayoutScrollFlag_Y;
-    bool wheelX = takes(ui, at, PrUiFlag_WheelX);
-    bool wheelY = takes(ui, at, PrUiFlag_WheelY);
+// Describes a link of the ui's scrolls (PrLayoutScrollerHost::describe): a node that takes the wheel along the axes of
+// its flags, which passes the other axes on, or a scroll container.
+bool describeLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutScrollLinkInfo* out) {
+    Ui* ui = static_cast<Ui*>(context);
+    PrLayoutNode node = link.node;
+    if (!prLayoutNodeIsValid(ui->tree, node))
+        return false;
+    bool wheelX = takes(ui, node, PrUiFlag_WheelX);
+    bool wheelY = takes(ui, node, PrUiFlag_WheelY);
     if (wheelX || wheelY) {
-        *chains = (wheelX ? 0 : PrLayoutScrollFlag_X) | (wheelY ? 0 : PrLayoutScrollFlag_Y);
-        PrVec2 took{wheelX ? delta.x : 0, wheelY ? delta.y : 0};
-        if (took.x == 0 && took.y == 0)
-            return took;
-        deliver(ui, at, event);
-        for (uint32_t i = 0; i < ui->wheels.count; ++i) {
-            if (ui->wheels.data[i].node == at) {
-                ui->wheels.data[i].delta.x += took.x;
-                ui->wheels.data[i].delta.y += took.y;
-                return took;
-            }
-        }
-        ui->wheels.push(UiWheel{at, took});
-        return took;
+        PrLayoutScrollFlags axes = PrLayoutScrollFlags((wheelX ? PrLayoutScrollFlag_X : 0) |
+            (wheelY ? PrLayoutScrollFlag_Y : 0));
+        *out = PrLayoutScrollLinkInfo{
+            .kind = PrLayoutScrollLinkKind_Taker,
+            .userAxes = axes,
+            .chainAxes = PrLayoutScrollFlags(~axes & (PrLayoutScrollFlag_X | PrLayoutScrollFlag_Y)),
+        };
+        return true;
     }
-    if (!takes(ui, at, PrUiFlag_Scrollable))
-        return PrVec2{0, 0};
+    // A program scrolls any scroll container. The user's chains hold only those that the user may scroll (chainFrom).
     PrLayoutScrollInfo info{};
-    if (!prLayoutNodeScrollInfo(ui->tree, at, &info) || !info.scrollContainer)
-        return PrVec2{0, 0};
-    *chains = info.chainAxes;
-    // A wheel that turns by notches scrolls smoothly, from where the container is heading, so that notches in quick
-    // succession add up. A trackpad's, which the system smooths itself, moves at once and stops a smooth scroll.
-    bool smooth = event.scroll.unit == PrAppScrollUnit_Line && !ui->preferences.reducedMotion;
-    if (!smooth)
-        prLayoutSmoothScrollsCancel(ui->smoothScrolls, at);
-    {
-        PrLayoutVec offset = info.offset;
-        if (smooth)
-            prLayoutSmoothScrollsTarget(ui->smoothScrolls, at, &offset);
-        PrLayoutVec want = offset;
-        PrLayoutVec by = prLayoutVecFromPx(delta);
-        if ((info.userAxes & PrLayoutScrollFlag_X) != 0) {
-            int32_t x = offset.x.raw + by.x.raw;
-            x = x < info.range.left.raw ? info.range.left.raw : x > info.range.right.raw ? info.range.right.raw : x;
-            want.x = PrLayoutUnit{x};
+    if (!prLayoutNodeScrollInfo(ui->tree, node, &info) || !info.scrollContainer)
+        return false;
+    *out = PrLayoutScrollLinkInfo{
+        .kind = PrLayoutScrollLinkKind_Container,
+        .userAxes = info.userAxes,
+        .chainAxes = info.chainAxes,
+        .offset = info.offset,
+        .range = info.range,
+        .port = info.portExtent,
+    };
+    return true;
+}
+
+// Moves a scroll container of the ui's scrolls, and asks for the frame that shows it.
+void moveLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec offset) {
+    Ui* ui = static_cast<Ui*>(context);
+    if (!prLayoutNodeIsValid(ui->tree, link.node))
+        return;
+    prLayoutNodeSetScroll(ui->tree, link.node, offset);
+    ui->frameRequested = true;
+}
+
+// Gives a node that takes the wheel what it takes of a wheel, which its query reads in the round (prUiWheel). It takes
+// all of it.
+PrLayoutVec takeLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec delta) {
+    Ui* ui = static_cast<Ui*>(context);
+    PrVec2 took = prLayoutVecToPx(delta);
+    for (uint32_t i = 0; i < ui->wheels.count; ++i) {
+        if (ui->wheels.data[i].node == link.node) {
+            ui->wheels.data[i].delta.x += took.x;
+            ui->wheels.data[i].delta.y += took.y;
+            return delta;
         }
-        if ((info.userAxes & PrLayoutScrollFlag_Y) != 0) {
-            int32_t y = offset.y.raw + by.y.raw;
-            y = y < info.range.top.raw ? info.range.top.raw : y > info.range.bottom.raw ? info.range.bottom.raw : y;
-            want.y = PrLayoutUnit{y};
-        }
-        if (want.x.raw == offset.x.raw && want.y.raw == offset.y.raw)
-            return PrVec2{0, 0};
-        if (smooth) {
-            prLayoutSmoothScrollsStart(ui->smoothScrolls, at, info.offset, want, ui->time);
-            ui->frameRequested = true;
-        } else {
-            prLayoutNodeSetScroll(ui->tree, at, want);
-        }
-        deliver(ui, at, event);
-        return prLayoutVecToPx(PrLayoutVec{
-            PrLayoutUnit{want.x.raw - offset.x.raw},
-            PrLayoutUnit{want.y.raw - offset.y.raw},
-        });
+    }
+    ui->wheels.push(UiWheel{link.node, took});
+    return delta;
+}
+
+// Gives the wheel's event to each node that took part of it.
+void tookLink(void* PR_NULLABLE context, PrLayoutScrollLink link) {
+    Ui* ui = static_cast<Ui*>(context);
+    if (ui->wheelEvent != nullptr)
+        deliver(ui, link.node, *ui->wheelEvent);
+}
+
+// Sets the ui's chain to the links of a scroll from `node` outward: the nodes that take the wheel and the scroll
+// containers that the user may scroll.
+void chainFrom(Ui* ui, PrLayoutNode node) {
+    ui->chain.clear();
+    for (PrLayoutNode at = node; at != kPrLayoutNodeNone; at = parentOf(ui, at)) {
+        if (takes(ui, at, PrUiFlag_WheelX) || takes(ui, at, PrUiFlag_WheelY) || takes(ui, at, PrUiFlag_Scrollable))
+            ui->chain.push(PrLayoutScrollLink{.node = at});
     }
 }
 
-// Gives the wheel deltas, in px, to the scroll containers and wheel nodes from `node` outward. Each one takes as much
-// as it can, and passes the rest on along the axes that its overscroll behavior chains
-// (css-overscroll-1/#scroll-chain). The first node of a wheel sequence that takes anything latches it, and takes the
-// rest of the sequence alone.
+// Gives the wheel deltas, in px, to the scroll containers and wheel nodes from `node` outward, as the scroller does
+// (prLayoutScrollerWheel). A wheel that turns by notches scrolls smoothly, from where the container is heading, so that
+// notches in quick succession add up. A trackpad's, which the system smooths itself, moves at once.
 void scroll(Ui* ui, PrLayoutNode node, PrVec2 delta, const PrAppEvent& event) {
-    bool continues = prLayoutWheelSequenceNext(&ui->wheelSequence, prLayoutVecFromPx(event.scroll.position),
-        event.time * 1000, wheelPhaseOf(event.scroll.phase));
-    if (!continues || !prLayoutNodeIsValid(ui->tree, ui->wheelLatch))
-        ui->wheelLatch = kPrLayoutNodeNone;
-    if (delta.x == 0 && delta.y == 0)
-        return;
-    PrLayoutScrollFlags chains = 0;
-    if (ui->wheelLatch != kPrLayoutNodeNone) {
-        PrVec2 took = takeWheel(ui, ui->wheelLatch, delta, event, &chains);
-        if (took.x != 0 || took.y != 0)
-            prLayoutWheelSequenceMoved(&ui->wheelSequence);
-        return;
-    }
-    for (PrLayoutNode at = node; at != kPrLayoutNodeNone && (delta.x != 0 || delta.y != 0); at = parentOf(ui, at)) {
-        PrVec2 took = takeWheel(ui, at, delta, event, &chains);
-        if (took.x != 0 || took.y != 0)
-            prLayoutWheelSequenceMoved(&ui->wheelSequence);
-        if ((took.x != 0 || took.y != 0) && ui->wheelLatch == kPrLayoutNodeNone)
-            ui->wheelLatch = at;
-        delta.x = (chains & PrLayoutScrollFlag_X) != 0 ? delta.x - took.x : 0;
-        delta.y = (chains & PrLayoutScrollFlag_Y) != 0 ? delta.y - took.y : 0;
-    }
+    chainFrom(ui, node);
+    bool smooth = event.scroll.unit == PrAppScrollUnit_Line && !ui->preferences.reducedMotion;
+    ui->wheelEvent = &event;
+    prLayoutScrollerWheel(ui->scroller, ui->chain.data, ui->chain.count, prLayoutVecFromPx(event.scroll.position),
+        prLayoutVecFromPx(delta), wheelPhaseOf(event.scroll.phase), smooth ? PrLayoutScrollerFlag_Smooth : 0, event.time * 1000);
+    ui->wheelEvent = nullptr;
 }
 
 // Returns the node after `node` in the preorder of the committed tree, within the subtree of `scope`, wrapping to
@@ -1170,96 +1163,50 @@ const UiClaim* PR_NULLABLE claimOf(const Ui* ui, PrLayoutNode at, const PrAppEve
 // Routes a key press. It goes to the outermost capture on the focused node or its ancestors, then to the nearest claim
 // on them, then to focus traversal, then to activation. Scrolls `node` to `offset` as `behavior` says (prUiScrollTo).
 void scrollTo(Ui* ui, PrLayoutNode node, PrLayoutVec offset, PrUiScrollBehavior behavior) {
-    PrLayoutVec now = prLayoutNodeScroll(ui->tree, node);
-    if (behavior == PrUiScrollBehavior_Smooth && !ui->preferences.reducedMotion) {
-        prLayoutSmoothScrollsStart(ui->smoothScrolls, node, now, offset, ui->time);
-        ui->frameRequested = true;
-        return;
-    }
-    prLayoutSmoothScrollsCancel(ui->smoothScrolls, node);
-    if (offset != now)
-        prLayoutNodeSetScroll(ui->tree, node, offset);
+    bool smooth = behavior == PrUiScrollBehavior_Smooth && !ui->preferences.reducedMotion;
+    prLayoutScrollerScrollTo(ui->scroller, PrLayoutScrollLink{.node = node}, offset, smooth, ui->time * 1000);
+    ui->frameRequested = ui->frameRequested || smooth;
 }
 
 // Returns where `node` is scrolling to (prUiScrollTarget).
 PrLayoutVec scrollTargetOf(const Ui* ui, PrLayoutNode node) {
-    PrLayoutVec target{};
-    if (!prLayoutSmoothScrollsTarget(ui->smoothScrolls, node, &target))
-        target = prLayoutNodeScroll(ui->tree, node);
+    PrLayoutVec target = prLayoutNodeScroll(ui->tree, node);
+    prLayoutScrollerTarget(ui->scroller, PrLayoutScrollLink{.node = node}, &target);
     return target;
 }
 
-// How far a key scrolls (scrollByKey).
-enum {
-    UiKeyScroll_None,
-    UiKeyScroll_Line,       // a line, as an arrow does
-    UiKeyScroll_Page,       // most of the scrollport, as Page Up, Page Down and Space do
-    UiKeyScroll_End,        // to the start or the end of the range
-};
-typedef uint8_t UiKeyScroll;
-
-// Scrolls as a key that no node claimed does, from the focused node, or else from the node under the pointer: the
-// nearest scroll container that a user may scroll and that can move the key's way takes the scroll, as far as it can
-// move, smoothly. A container whose overscroll behavior contains the scroll along the key's axis keeps it from the
-// containers around it (css-overscroll-1/#scroll-chaining). Returns true if the key scrolls something.
+// Scrolls as a key that no node claimed does, from the focused node, or else from the node under the pointer, as the
+// scroller scrolls for a key (prLayoutScrollerKey), smoothly unless the user prefers reduced motion. Returns true if
+// the key scrolls something.
 bool scrollByKey(Ui* ui, const PrAppEvent& e) {
     PrAppModifierFlags held = heldOf(e);
     bool shift = (held & PrAppModifierFlag_Shift) != 0;
     bool command = (held & (PrAppModifierFlag_Control | PrAppModifierFlag_Super)) != 0;
     if ((held & PrAppModifierFlag_Alt) != 0)
         return false;
-    UiKeyScroll way = UiKeyScroll_None;
+    bool scrolls = true;
+    PrLayoutScrollKey way = PrLayoutScrollKey_Line;
     PrVec2 direction{};
     switch (e.keyboard.key) {
-        case PrAppKey_Up: way = command ? UiKeyScroll_End : UiKeyScroll_Line; direction.y = -1; break;
-        case PrAppKey_Down: way = command ? UiKeyScroll_End : UiKeyScroll_Line; direction.y = 1; break;
-        case PrAppKey_Left: way = command ? UiKeyScroll_None : UiKeyScroll_Line; direction.x = -1; break;
-        case PrAppKey_Right: way = command ? UiKeyScroll_None : UiKeyScroll_Line; direction.x = 1; break;
-        case PrAppKey_PageUp: way = UiKeyScroll_Page; direction.y = -1; break;
-        case PrAppKey_PageDown: way = UiKeyScroll_Page; direction.y = 1; break;
-        case PrAppKey_Home: way = UiKeyScroll_End; direction.y = -1; break;
-        case PrAppKey_End: way = UiKeyScroll_End; direction.y = 1; break;
-        case ' ': way = command ? UiKeyScroll_None : UiKeyScroll_Page; direction.y = shift ? -1 : 1; break;
-        default: break;
+        case PrAppKey_Up: way = command ? PrLayoutScrollKey_End : PrLayoutScrollKey_Line; direction.y = -1; break;
+        case PrAppKey_Down: way = command ? PrLayoutScrollKey_End : PrLayoutScrollKey_Line; direction.y = 1; break;
+        case PrAppKey_Left: scrolls = !command; direction.x = -1; break;
+        case PrAppKey_Right: scrolls = !command; direction.x = 1; break;
+        case PrAppKey_PageUp: way = PrLayoutScrollKey_Page; direction.y = -1; break;
+        case PrAppKey_PageDown: way = PrLayoutScrollKey_Page; direction.y = 1; break;
+        case PrAppKey_Home: way = PrLayoutScrollKey_End; direction.y = -1; break;
+        case PrAppKey_End: way = PrLayoutScrollKey_End; direction.y = 1; break;
+        case ' ': scrolls = !command; way = PrLayoutScrollKey_Page; direction.y = shift ? -1 : 1; break;
+        default: scrolls = false; break;
     }
-    if (way == UiKeyScroll_None)
+    if (!scrolls)
         return false;
-    bool back = direction.x + direction.y < 0;
-    bool x = direction.x != 0;
-    PrLayoutScrollFlags axis = x ? PrLayoutScrollFlag_X : PrLayoutScrollFlag_Y;
-    PrLayoutNode from = ui->focus != kPrLayoutNodeNone ? ui->focus : ui->hovered;
-    for (PrLayoutNode at = from; at != kPrLayoutNodeNone; at = parentOf(ui, at)) {
-        if (!takes(ui, at, PrUiFlag_Scrollable))
-            continue;
-        PrLayoutScrollInfo info{};
-        if (!prLayoutNodeScrollInfo(ui->tree, at, &info) || !info.scrollContainer)
-            continue;
-        // The room is measured from where a smooth scroll that runs is heading, which the key's scroll goes on from.
-        PrLayoutVec heading = scrollTargetOf(ui, at);
-        float offset = prLayoutUnitToPx(x ? heading.x : heading.y);
-        PrRect range = prLayoutRectToPx(info.range);
-        float room = 0;
-        if ((info.userAxes & axis) != 0)
-            room = back ? offset - (x ? range.left : range.top) : (x ? range.right : range.bottom) - offset;
-        if (room <= 0) {
-            if ((info.chainAxes & axis) == 0)
-                return false;
-            continue;
-        }
-        PrVec2 port = prLayoutVecToPx(info.portExtent);
-        float extent = x ? port.x : port.y;
-        float distance = kPrAppScrollLineHeight;
-        if (way == UiKeyScroll_Page && extent > 2 * kPrAppScrollLineHeight)
-            distance = extent - kPrAppScrollLineHeight;
-        if (way == UiKeyScroll_End || distance > room)
-            distance = room;
-        PrVec2 to = prLayoutVecToPx(heading);
-        to.x += direction.x * distance;
-        to.y += direction.y * distance;
-        scrollTo(ui, at, prLayoutVecFromPx(to), PrUiScrollBehavior_Smooth);
-        return true;
-    }
-    return false;
+    chainFrom(ui, ui->focus != kPrLayoutNodeNone ? ui->focus : ui->hovered);
+    bool smooth = !ui->preferences.reducedMotion;
+    bool moved = prLayoutScrollerKey(ui->scroller, ui->chain.data, ui->chain.count, way, direction,
+        prLayoutUnitFromPx(kPrAppScrollLineHeight), smooth ? PrLayoutScrollerFlag_Smooth : 0, ui->time * 1000);
+    ui->frameRequested = ui->frameRequested || moved;
+    return moved;
 }
 
 void routeKey(Ui* ui, const PrAppEvent& e) {
@@ -1383,14 +1330,15 @@ void leave(Ui* ui, PrLayoutNode left, PrLayoutNode now, const PrAppEvent& e) {
     deliver(ui, left, leaving);
 }
 
-// Routes one event from `viewport` against the committed tree. Finds the scrollbar of a scroll container that the user
-// may scroll, from `node` outward, at `at` in px of the main viewport, among those that show. Returns true and writes
-// its container and where on it the point is, or returns false if the point is on none.
-bool scrollbarAt(Ui* ui, PrLayoutNode node, PrVec2 at, PrLayoutNode* container, PrLayoutScrollbarHit* hit) {
-    if (ui->pointerViewport != kPrUiViewportMain || ui->scrollables.count == 0)
+// Finds the scrollbar of a scroll container that the user may scroll, from `node` outward, at `at` in px of `viewport`,
+// among those that its content shows. Returns true and writes its container and where on it the point is, or returns
+// false if the point is on none.
+bool scrollbarAt(Ui* ui, PrUiViewport viewport, PrLayoutNode node, PrVec2 at, PrLayoutNode* container,
+        PrLayoutScrollbarHit* hit) {
+    if (ui->scrollables.count == 0)
         return false;
     for (PrLayoutNode n = node; n != kPrLayoutNodeNone; n = parentOf(ui, n)) {
-        if (takes(ui, n, PrUiFlag_Scrollable) && prLayoutCompositorScrollbarShows(ui->compositor, 0, n) &&
+        if (takes(ui, n, PrUiFlag_Scrollable) && prLayoutCompositorScrollbarShows(ui->compositor, viewport, n) &&
                 prLayoutNodeScrollbarHit(ui->tree, n, prLayoutVecFromPx(at), hit)) {
             *container = n;
             return true;
@@ -1399,73 +1347,60 @@ bool scrollbarAt(Ui* ui, PrLayoutNode node, PrVec2 at, PrLayoutNode* container, 
     return false;
 }
 
-// Tells the compositor where the pointer is on the scrollbars.
+// Tells the compositor where the pointer is on the scrollbars of the content of the pointer's scrollbar.
 void notePointer(Ui* ui) {
     const UiScrollbarPointer& s = ui->scrollbar;
     PrLayoutScrollFlags axis = s.over || s.dragging ? s.hit.axis : PrLayoutScrollFlags(0);
     PrLayoutScrollFlags thumb = s.hit.part == PrLayoutScrollbarPart_Thumb ? axis : PrLayoutScrollFlags(0);
-    prLayoutCompositorNoteScrollbarPointer(ui->compositor, 0, axis != 0 ? s.node : kPrLayoutNodeNone,
+    prLayoutCompositorNoteScrollbarPointer(ui->compositor, s.viewport, axis != 0 ? s.node : kPrLayoutNodeNone,
         s.over ? axis : PrLayoutScrollFlags(0), s.over ? thumb : PrLayoutScrollFlags(0),
         s.dragging ? axis : PrLayoutScrollFlags(0));
 }
 
-// Finds the scrollbar under the pointer, unless a thumb is held, and tells the compositor.
+// Finds the scrollbar under the pointer, in the viewport that shows the pointer, unless a thumb is held, and tells the
+// compositor. A move to another viewport takes the pointer off the scrollbars of the one that it left.
 void hoverScrollbar(Ui* ui) {
     UiScrollbarPointer& s = ui->scrollbar;
     if (!s.dragging) {
-        s.over = ui->hasPointer && scrollbarAt(ui, ui->hovered, ui->pointer, &s.node, &s.hit);
+        PrUiViewport viewport = ui->hasPointer ? ui->pointerViewport : s.viewport;
+        if (viewport != s.viewport) {
+            prLayoutCompositorNoteScrollbarPointer(ui->compositor, s.viewport, kPrLayoutNodeNone, 0, 0, 0);
+            s.viewport = viewport;
+        }
+        s.over = ui->hasPointer && scrollbarAt(ui, viewport, ui->hovered, ui->pointer, &s.node, &s.hit);
         if (!s.over)
             s.node = kPrLayoutNodeNone;
     }
     notePointer(ui);
 }
 
-// Scrolls `node` to `offset` along `axis`, within its range.
-void scrollAlong(Ui* ui, PrLayoutNode node, PrLayoutScrollFlags axis, float offset) {
-    PrLayoutScrollInfo info{};
-    if (!prLayoutNodeScrollInfo(ui->tree, node, &info))
-        return;
-    PrRect range = prLayoutRectToPx(info.range);
-    PrVec2 at = prLayoutVecToPx(info.offset);
-    if (axis == PrLayoutScrollFlag_X)
-        at.x = prF32Clamp(offset, range.left, range.right);
-    else
-        at.y = prF32Clamp(offset, range.top, range.bottom);
-    prLayoutSmoothScrollsCancel(ui->smoothScrolls, node);
-    prLayoutNodeSetScroll(ui->tree, node, prLayoutVecFromPx(at));
-    ui->frameRequested = true;
-}
-
-// Presses the scrollbar under the pointer and holds its thumb for a drag. A press on the track first moves the thumb's
-// center to the pointer. Returns false if the pointer is on no scrollbar.
+// Presses the scrollbar under the pointer and holds its thumb for a drag, which the scroller runs. A press on the track
+// first moves the thumb's center to the pointer. Returns false if the pointer is on no scrollbar.
 bool pressScrollbar(Ui* ui) {
     UiScrollbarPointer& s = ui->scrollbar;
-    if (!s.over || s.hit.part == PrLayoutScrollbarPart_Corner || s.hit.perPx == 0)
-        return s.over;
-    bool x = s.hit.axis == PrLayoutScrollFlag_X;
-    float along = x ? ui->pointer.x : ui->pointer.y;
-    if (s.hit.part != PrLayoutScrollbarPart_Thumb) {
-        PrVec2 offset = prLayoutVecToPx(prLayoutNodeScroll(ui->tree, s.node));
-        scrollAlong(ui, s.node, s.hit.axis, (x ? offset.x : offset.y) + (along - s.hit.thumbCenter) * s.hit.perPx);
+    if (!s.over)
+        return false;
+    if (prLayoutScrollerPressScrollbar(ui->scroller, PrLayoutScrollLink{.node = s.node}, &s.hit, ui->pointer, ui->time * 1000)) {
         s.hit.part = PrLayoutScrollbarPart_Thumb;
+        s.dragging = true;
+        notePointer(ui);
     }
-    PrLayoutScrollInfo info{};
-    if (!prLayoutNodeScrollInfo(ui->tree, s.node, &info))
-        return true;
-    s.dragging = true;
-    s.start = info.offset;
-    s.origin = along;
-    notePointer(ui);
     return true;
 }
 
-// Moves the held thumb with the pointer.
-void dragThumb(Ui* ui) {
-    const UiScrollbarPointer& s = ui->scrollbar;
-    bool x = s.hit.axis == PrLayoutScrollFlag_X;
-    float along = x ? ui->pointer.x : ui->pointer.y;
-    PrVec2 start = prLayoutVecToPx(s.start);
-    scrollAlong(ui, s.node, s.hit.axis, (x ? start.x : start.y) + (along - s.origin) * s.hit.perPx);
+// Moves the held thumb with the pointer at `position`, in px of `viewport`, wherever it goes: the drag measures it in
+// px of the viewport of the thumb's container.
+void dragThumb(Ui* ui, PrUiViewport viewport, PrVec2 position) {
+    PrVec2 at = position;
+    if (viewport != ui->scrollbar.viewport && !mapPoint(ui, viewport, ui->scrollbar.viewport, position, &at))
+        return;
+    prLayoutScrollerDragScrollbar(ui->scroller, at, ui->time * 1000);
+}
+
+// Lets go of the held thumb, as the primary button's release does, or as its viewport going away does.
+void releaseThumb(Ui* ui) {
+    prLayoutScrollerReleaseScrollbar(ui->scroller);
+    ui->scrollbar.dragging = false;
 }
 
 // Drops the scroll containers that are gone or that the user may no longer scroll, and commits the tree's scene to the
@@ -1523,6 +1458,31 @@ void commit(Ui* ui) {
     RawArray<PrUiViewport> committed = ui->committedPortals;
     ui->committedPortals = ui->committingPortals;
     ui->committingPortals = committed;
+    // The pointer is on no scrollbar of a viewport that no longer shows.
+    UiScrollbarPointer& s = ui->scrollbar;
+    bool shows = s.viewport == kPrUiViewportMain;
+    for (uint32_t i = 0; i < ui->committedPortals.count && !shows; ++i)
+        shows = ui->committedPortals.data[i] == s.viewport;
+    if (!shows) {
+        if (s.dragging)
+            releaseThumb(ui);
+        s = UiScrollbarPointer{.node = kPrLayoutNodeNone, .viewport = kPrUiViewportMain};
+    }
+}
+
+// Returns true if a shown portal that holds the wheel keeps a wheel over `node` from scrolling: `node` is in neither
+// that portal nor one that opened after it (PrUiPortalDesc::holdsWheel).
+bool wheelHeld(const Ui* ui, PrLayoutNode node) {
+    bool held = false;
+    for (uint32_t i = 0; i < ui->portals.count; ++i) {
+        const UiPortal& s = ui->portals.data[i];
+        if (!prLayoutNodeIsValid(ui->tree, s.node))
+            continue;
+        held = held || s.desc.holdsWheel;
+        if (held && within(ui, node, s.node))
+            return false;
+    }
+    return held;
 }
 
 void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
@@ -1551,7 +1511,7 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
     switch (e.kind) {
         case PrAppEventKind_PointerMove: {
             if (ui->scrollbar.dragging) {
-                dragThumb(ui);
+                dragThumb(ui, viewport, raw.pointer.position);
                 notePointer(ui);
                 break;
             }
@@ -1615,7 +1575,7 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
             if (e.pointer.button >= kUiButtons)
                 break;
             if (e.pointer.button == 0 && ui->scrollbar.dragging) {
-                ui->scrollbar.dragging = false;
+                releaseThumb(ui);
                 hoverScrollbar(ui);
                 break;
             }
@@ -1696,7 +1656,8 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
             hoverScrollbar(ui);
             break;
         case PrAppEventKind_Scroll:
-            scroll(ui, ui->hovered, prAppEventScrollPixels(&e, kPrAppScrollLineHeight), e);
+            if (!wheelHeld(ui, ui->hovered))
+                scroll(ui, ui->hovered, prAppEventScrollPixels(&e, kPrAppScrollLineHeight), e);
             break;
         case PrAppEventKind_KeyDown:
             routeKey(ui, e);
@@ -2805,7 +2766,14 @@ PrUi* prUiCreate(const PrUiDesc* desc) {
     ui->display = prAppDisplayDefault();
     ui->cursor = PrAppCursor_Arrow;
     ui->epoch = 1;
-    ui->smoothScrolls = prLayoutSmoothScrollsCreate();
+    PrLayoutScrollerHost host{
+        .context = ui,
+        .describe = describeLink,
+        .move = moveLink,
+        .take = takeLink,
+        .took = tookLink,
+    };
+    ui->scroller = prLayoutScrollerCreate(&host);
     ui->scrollbar.node = kPrLayoutNodeNone;
     return ui;
 }
@@ -2828,7 +2796,8 @@ void prUiDestroy(PrUi* PR_NULLABLE ui) {
         prMemoryFree(state.data);
     }
     ui->deferred.reset();
-    prLayoutSmoothScrollsDestroy(ui->smoothScrolls);
+    prLayoutScrollerDestroy(ui->scroller);
+    ui->chain.reset();
     ui->scrollOffsets.reset();
     ui->committedPortals.reset();
     ui->committingPortals.reset();
@@ -2965,15 +2934,8 @@ uint32_t prUiFrame(PrUi* ui, const PrUiFrameDesc* desc, PrUiBuildFn build, void*
     ui->hasTextInput = false;
     // The smooth scrolls move to where they are at the frame's time, before the frame's rounds read the offsets, and a
     // frame follows while any runs.
-    if (prLayoutSmoothScrollsRunning(ui->smoothScrolls)) {
-        auto apply = [](void* context, PrLayoutNode node, PrLayoutVec offset, bool) {
-            Ui* u = static_cast<Ui*>(context);
-            if (prLayoutNodeIsValid(u->tree, node))
-                prLayoutNodeSetScroll(u->tree, node, offset);
-        };
-        if (prLayoutSmoothScrollsStep(ui->smoothScrolls, desc->time, apply, ui))
-            ui->frameRequested = true;
-    }
+    if (prLayoutScrollerRunning(ui->scroller) && prLayoutScrollerStep(ui->scroller, desc->time * 1000, nullptr, nullptr))
+        ui->frameRequested = true;
     uint32_t rounds = 0;
     bool settle = false;
     PrLayoutVec extent = prLayoutVecFromPx(desc->extent);

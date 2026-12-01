@@ -6,6 +6,7 @@
 #include "pr/alloc.h"
 #include "pr/assert.h"
 #include "pr/draw_list.h"
+#include "pr/layout_scroller.h"
 #include "pr/mem.h"
 #include "pr/raw_array.h"
 #include "pr/thread.h"
@@ -92,16 +93,16 @@ struct LayoutCompositor {
     bool unshown;                   // something was committed, removed or scrolled since the last frame
     double fadeAt;                  // when a scrollbar's state next changes without a note, on the clock, or zero
 
-    // The current wheel sequence, on the clock of the description, and whether its wheels wait for the client.
+    // The current wheel sequence, on the clock of the description, whether its wheels wait for the client, and whether
+    // they wait whatever the client releases, as over a covered point (LayoutScrollHit::covered).
     PrLayoutWheelSequence wheels;
     bool wheelWaits;
+    bool wheelCovered;
 
-    // The scroll sequence of prLayoutCompositorScrollAt, and the scroll container that its first moving scroll latched,
-    // by its embed and node, which takes the rest of the sequence alone.
-    PrLayoutWheelSequence scrollSequence;
-    bool latched;
-    uint64_t latchEmbed;
-    PrLayoutNode latchNode;
+    // What scrolls the contents' containers for a user's wheels (pr/layout_scroller.h), whose links are containers of
+    // the contents by their embeds, and the chain of a wheel. The scroller's callbacks run with the mutex held.
+    PrLayoutScroller* scroller;
+    RawArray<PrLayoutScrollLink> chain;
 
     bool moving;                    // a track of the last frame's scenes changes as the clock advances
     bool ending;
@@ -166,37 +167,47 @@ bool setScrolls(LayoutCompositor* c, uint64_t embed, const LayoutScene* PR_NULLA
     return changed;
 }
 
-// Moves the scroll container `scroll` of the scene committed for `embed` by as much of `delta` as it can, along the
-// axes in `axes`. Returns how far it moved. The mutex is held.
-PrLayoutVec scrollBy(LayoutCompositor* c, uint64_t embed, const LayoutScene* scene, uint32_t scroll, PrLayoutVec delta,
-        PrLayoutScrollFlags axes) {
-    const LayoutSceneContainer& s = scene->scrolls.data[scroll];
-    CompositorScroll* own = scrollOf(c, embed, s.node);
-    PrLayoutVec from = own != nullptr ? layoutScrollClamp(own->offset, s.range) : kLayoutVecZero;
-    PrLayoutVec wanted{
-        (axes & PrLayoutScrollFlag_X) != 0 ? from.x + delta.x : from.x,
-        (axes & PrLayoutScrollFlag_Y) != 0 ? from.y + delta.y : from.y,
+uint32_t containerOfNode(const LayoutScene* scene, PrLayoutNode node);
+
+// Describes a scroll container of a content for the scroller (PrLayoutScrollerHost::describe), at the compositor's
+// offset for it. The mutex is held.
+bool describeLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutScrollLinkInfo* out) {
+    LayoutCompositor* c = static_cast<LayoutCompositor*>(context);
+    const CompositorContent* content = contentOf(c, link.owner);
+    uint32_t scroll = content != nullptr ? containerOfNode(content->scene, link.node) : kPaintScrollNone;
+    if (scroll == kPaintScrollNone)
+        return false;
+    const LayoutSceneContainer& s = content->scene->scrolls.data[scroll];
+    const CompositorScroll* own = scrollOf(c, link.owner, link.node);
+    *out = PrLayoutScrollLinkInfo{
+        .kind = PrLayoutScrollLinkKind_Container,
+        .userAxes = s.userAxes,
+        .chainAxes = s.chainAxes,
+        .offset = own != nullptr ? layoutScrollClamp(own->offset, s.range) : kLayoutVecZero,
+        .range = s.range,
+        .port = s.portExtent,
     };
-    PrLayoutVec moved = layoutScrollClamp(wanted, s.range) - from;
-    if (moved == kLayoutVecZero)
-        return moved;
-    PrLayoutVec to = from + moved;
-    ++c->sequence;
-    if (own == nullptr) {
-        own = &c->scrolls.emplace();
-        own->embed = embed;
-        own->node = s.node;
-    }
-    own->offset = to;
-    own->sequence = c->sequence;
-    own->taken = false;
-    return moved;
+    return true;
 }
 
-// Scrolls by `delta` at `point` in the scene of `content`, as a user's scroll does. The content embedded at the point
-// scrolls first. Returns the part of `delta` that none of the containers took. The mutex is held.
-PrLayoutVec scrollAt(LayoutCompositor* c, const CompositorContent& content, PrLayoutVec point, PrLayoutVec delta,
-        uint32_t depth, bool* PR_NULLABLE latch) {
+// Moves a scroll container of a content as the compositor's own scroll, which its client takes. The mutex is held.
+void moveLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec offset) {
+    LayoutCompositor* c = static_cast<LayoutCompositor*>(context);
+    CompositorScroll* own = scrollOf(c, link.owner, link.node);
+    if (own == nullptr) {
+        own = &c->scrolls.emplace();
+        *own = CompositorScroll{.embed = link.owner, .node = link.node, .offset = kLayoutVecZero};
+    }
+    ++c->sequence;
+    own->offset = offset;
+    own->sequence = c->sequence;
+    own->taken = false;
+}
+
+// Appends to the compositor's chain the scroll containers that a user's scroll at `point` in the scene of `content`
+// passes through: those of the content embedded at the point first, then those of the scene from the point outward. The
+// mutex is held.
+void chainAt(LayoutCompositor* c, const CompositorContent& content, PrLayoutVec point, uint32_t depth) {
     const LayoutScene* scene = content.scene;
     RawArray<PrLayoutSceneScroll> scrolls;
     addScrolls(c, content.embed, scrolls);
@@ -205,32 +216,15 @@ PrLayoutVec scrollAt(LayoutCompositor* c, const CompositorContent& content, PrLa
     LayoutScrollHit hit = layoutSceneScrollAt(scene, point, nullptr, 0, offsets.data);
     offsets.reset();
     scrolls.reset();
-    PrLayoutVec rest = delta;
     if (hit.slot != kPaintScrollNone && depth < kMaxEmbedDepth) {
         uint64_t embed = scene->slots.data[hit.slot].embed;
         const CompositorContent* inner = contentOf(c, embed);
         PrDAffine2 inverse{};
         if (inner != nullptr && embed != content.embed && prDAffine2Invert(prDAffine2FromAffine2(inner->transform), &inverse))
-            rest = scrollAt(c, *inner, layoutVecMapped(inverse, hit.point), rest, depth + 1, latch);
+            chainAt(c, *inner, layoutVecMapped(inverse, hit.point), depth + 1);
     }
-    for (uint32_t scroll = hit.scroll; scroll != kPaintScrollNone && rest != kLayoutVecZero;
-            scroll = layoutSceneScrollNext(scene, scroll)) {
-        const LayoutSceneContainer& s = scene->scrolls.data[scroll];
-        PrLayoutVec moved = scrollBy(c, content.embed, scene, scroll, rest, s.userAxes);
-        rest -= moved;
-        if (latch != nullptr && !*latch && moved != kLayoutVecZero) {
-            *latch = true;
-            c->latched = true;
-            c->latchEmbed = content.embed;
-            c->latchNode = s.node;
-        }
-        // A container whose overscroll behavior contains the scroll keeps the rest from the containers around it.
-        if ((s.chainAxes & PrLayoutScrollFlag_X) == 0)
-            rest.x = kLayoutUnitZero;
-        if ((s.chainAxes & PrLayoutScrollFlag_Y) == 0)
-            rest.y = kLayoutUnitZero;
-    }
-    return rest;
+    for (uint32_t scroll = hit.scroll; scroll != kPaintScrollNone; scroll = layoutSceneScrollNext(scene, scroll))
+        c->chain.push(PrLayoutScrollLink{.owner = content.embed, .node = scene->scrolls.data[scroll].node});
 }
 
 // Returns the scroll container of `scene` whose box is `node`, the viewport's for kPrLayoutNodeNone, or
@@ -245,8 +239,8 @@ uint32_t containerOfNode(const LayoutScene* scene, PrLayoutNode node) {
 }
 
 // Returns true if `point` in the scene of `content` is in its wheel region, or in the region of the content embedded at
-// the point. The mutex is held.
-bool regionHolds(LayoutCompositor* c, const CompositorContent& content, PrLayoutVec point, uint32_t depth) {
+// the point, and sets `covered` if the point is covered there (LayoutScrollHit::covered). The mutex is held.
+bool regionHolds(LayoutCompositor* c, const CompositorContent& content, PrLayoutVec point, uint32_t depth, bool* covered) {
     const LayoutScene* scene = content.scene;
     RawArray<PrLayoutSceneScroll> scrolls;
     addScrolls(c, content.embed, scrolls);
@@ -255,6 +249,10 @@ bool regionHolds(LayoutCompositor* c, const CompositorContent& content, PrLayout
     LayoutScrollHit hit = layoutSceneScrollAt(scene, point, nullptr, 0, offsets.data);
     offsets.reset();
     scrolls.reset();
+    if (hit.covered) {
+        *covered = true;
+        return true;
+    }
     if (hit.blocks)
         return true;
     if (hit.slot == kPaintScrollNone || depth == kMaxEmbedDepth)
@@ -264,7 +262,7 @@ bool regionHolds(LayoutCompositor* c, const CompositorContent& content, PrLayout
     PrDAffine2 inverse{};
     return inner != nullptr && embed != content.embed &&
         prDAffine2Invert(prDAffine2FromAffine2(inner->transform), &inverse) &&
-        regionHolds(c, *inner, layoutVecMapped(inverse, hit.point), depth + 1);
+        regionHolds(c, *inner, layoutVecMapped(inverse, hit.point), depth + 1, covered);
 }
 
 // Plays the content that fills a slot, in the same way that the scene of a frame plays.
@@ -312,6 +310,8 @@ PrColor16 frame(LayoutCompositor* c, PrDrawList* PR_NULLABLE into, uint64_t star
     PrTimePerf started = prTimePerfNow();
     double time = c->desc.now(c->desc.context);
     prMutexLock(&c->mutex);
+    // The smooth scrolls move to where they are at the frame's time.
+    prLayoutScrollerStep(c->scroller, time, nullptr, nullptr);
     if (contentOf(c, start) == nullptr) {
         prMutexUnlock(&c->mutex);
         return PrColor16{};
@@ -465,7 +465,7 @@ void resetContent(CompositorContent& content) {
 bool wantsFrame(const LayoutCompositor* c) {
     if (contentOf(c, 0) == nullptr)
         return false;
-    if (c->unshown || c->moving)
+    if (c->unshown || c->moving || prLayoutScrollerRunning(c->scroller))
         return true;
     for (uint32_t i = 0; i < c->contents.count; ++i) {
         if (c->contents.data[i].unshown && shows(c->contents.data[i]))
@@ -533,6 +533,8 @@ struct PrLayoutCompositor : LayoutCompositor {};
 PrLayoutCompositor* prLayoutCompositorCreate(const PrLayoutCompositorDesc* desc) {
     PrLayoutCompositor* c = allocZeroed<PrLayoutCompositor>();
     c->desc = *desc;
+    PrLayoutScrollerHost host{.context = static_cast<LayoutCompositor*>(c), .describe = describeLink, .move = moveLink};
+    c->scroller = prLayoutScrollerCreate(&host);
     c->list = prDrawListCreate();
     prMutexInit(&c->mutex);
     c->threaded = desc->interval > 0;
@@ -558,6 +560,8 @@ void prLayoutCompositorDestroy(PrLayoutCompositor* PR_NULLABLE compositor) {
     compositor->offsets.reset();
     compositor->bars.reset();
     compositor->scrolls.reset();
+    prLayoutScrollerDestroy(compositor->scroller);
+    compositor->chain.reset();
     prDrawListRelease(compositor->list);
     prMutexReset(&compositor->mutex);
     prMemoryFree(compositor);
@@ -655,12 +659,17 @@ void prLayoutCompositorRemove(PrLayoutCompositor* compositor, uint64_t embed) {
 PrLayoutVec prLayoutCompositorScroll(PrLayoutCompositor* compositor, uint64_t embed, PrLayoutNode node, PrLayoutVec delta) {
     prMutexLock(&compositor->mutex);
     PrLayoutVec moved = kLayoutVecZero;
+    PrLayoutScrollLink link{.owner = embed, .node = node};
+    PrLayoutScrollLinkInfo info{};
+    if (describeLink(compositor, link, &info)) {
+        double now = compositor->desc.now(compositor->desc.context);
+        prLayoutScrollerScrollTo(compositor->scroller, link, info.offset + delta, false, now);
+        PrLayoutScrollLinkInfo after{};
+        describeLink(compositor, link, &after);
+        moved = after.offset - info.offset;
+    }
     const CompositorContent* content = contentOf(compositor, embed);
-    const LayoutScene* scene = content != nullptr ? content->scene : nullptr;
-    uint32_t scroll = scene != nullptr ? layoutSceneNodeScroll(scene, node) : kPaintScrollNone;
-    if (scroll != kPaintScrollNone)
-        moved = scrollBy(compositor, embed, scene, scroll, delta, PrLayoutScrollFlag_X | PrLayoutScrollFlag_Y);
-    compositor->stats.scrolls += moved != kLayoutVecZero && shows(*content) ? 1 : 0;
+    compositor->stats.scrolls += moved != kLayoutVecZero && content != nullptr && shows(*content) ? 1 : 0;
     bool wanted = markContentUnshown(compositor, embed, moved != kLayoutVecZero);
     prMutexUnlock(&compositor->mutex);
     notifyWanted(compositor, wanted);
@@ -668,31 +677,16 @@ PrLayoutVec prLayoutCompositorScroll(PrLayoutCompositor* compositor, uint64_t em
 }
 
 bool prLayoutCompositorScrollAt(PrLayoutCompositor* compositor, uint64_t embed, PrLayoutVec point, PrLayoutVec delta,
-        PrLayoutWheelPhase phase, double time) {
+        PrLayoutWheelPhase phase, bool smooth, double time) {
     prMutexLock(&compositor->mutex);
-    // A scroll that continues the sequence goes to the container that the sequence latched, and no further: a gesture
-    // that brings a container to its end stops there, and the next gesture chains past it.
-    if (!prLayoutWheelSequenceNext(&compositor->scrollSequence, point, time, phase))
-        compositor->latched = false;
-    bool any = false;
-    if (compositor->latched) {
-        uint64_t latched = compositor->latchEmbed;
-        const CompositorContent* content = contentOf(compositor, latched);
-        const LayoutScene* scene = content != nullptr ? content->scene : nullptr;
-        uint32_t scroll = scene != nullptr ? containerOfNode(scene, compositor->latchNode) : kPaintScrollNone;
-        if (scroll != kPaintScrollNone) {
-            PrLayoutScrollFlags axes = scene->scrolls.data[scroll].userAxes;
-            any = scrollBy(compositor, latched, scene, scroll, delta, axes) != kLayoutVecZero;
-        }
-    } else {
-        const CompositorContent* root = contentOf(compositor, embed);
-        bool latch = false;
-        any = root != nullptr && scrollAt(compositor, *root, point, delta, 0, &latch) != delta;
-    }
-    if (any) {
-        prLayoutWheelSequenceMoved(&compositor->scrollSequence);
+    compositor->chain.clear();
+    if (const CompositorContent* root = contentOf(compositor, embed))
+        chainAt(compositor, *root, point, 0);
+    PrLayoutScrolled scrolled = prLayoutScrollerWheel(compositor->scroller, compositor->chain.data,
+        compositor->chain.count, point, delta, phase, smooth ? PrLayoutScrollerFlag_Smooth : 0, time);
+    bool any = scrolled.moved;
+    if (any)
         prLayoutWheelSequenceMoved(&compositor->wheels);
-    }
     compositor->stats.scrolls += any ? 1 : 0;
     bool wanted = markUnshown(compositor, any);
     prMutexUnlock(&compositor->mutex);
@@ -705,9 +699,10 @@ bool prLayoutCompositorWheelBlocks(PrLayoutCompositor* compositor, uint64_t embe
     prMutexLock(&compositor->mutex);
     if (!prLayoutWheelSequenceNext(&compositor->wheels, point, time, phase)) {
         const CompositorContent* root = contentOf(compositor, embed);
-        compositor->wheelWaits = root != nullptr && regionHolds(compositor, *root, point, 0);
+        compositor->wheelCovered = false;
+        compositor->wheelWaits = root != nullptr && regionHolds(compositor, *root, point, 0, &compositor->wheelCovered);
     }
-    bool waits = compositor->wheelWaits;
+    bool waits = compositor->wheelWaits || compositor->wheelCovered;
     prMutexUnlock(&compositor->mutex);
     return waits;
 }

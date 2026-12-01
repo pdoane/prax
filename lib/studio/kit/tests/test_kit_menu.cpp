@@ -201,6 +201,55 @@ TEST_CASE("a select opens its menu, an option's activation closes it, and Up and
     CHECK(kitVerified(f.tree));
 }
 
+TEST_CASE("a select's list longer than its room scrolls by the wheel, and its scrollbar is the pointer's") {
+    KitFixture f;
+    PrLayoutNode page = kPrLayoutNodeNone;
+    PrLayoutNode field = kPrLayoutNodeNone;
+    PrLayoutNode menu = kPrLayoutNodeNone;
+    f.build = [&](PrLayoutNode root) {
+        PrKitBoxStyle scrolls{.overflow = PrKitOverflow_ScrollY};
+        scrolls.place.height = prKitPx(300);
+        page = prKitBox(f.kit, root, {}, scrolls);
+        field = prKitSelect(f.kit, page, {.label = "Clip 0"}, {});
+        menu = prKitSelectMenu(f.kit, field);
+        for (uint32_t i = 0; menu != kPrLayoutNodeNone && i < 40; ++i)
+            prKitMenuItem(f.kit, menu, {.text = "Clip"}, {});
+        PrKitBoxStyle tall{};
+        tall.place.height = prKitPx(2000);
+        tall.place.flex = PrKitFlex_Fixed;
+        prKitBox(f.kit, page, {}, tall);
+    };
+    f.frame();
+    f.click(f.center(field));
+    f.frame();
+    f.frame();
+    REQUIRE(menu != kPrLayoutNodeNone);
+    PrLayoutNode list = prLayoutNodeParent(f.tree, menu);
+    PrRect box = f.bounds(list);
+    CHECK(box.bottom - box.top <= 320);
+    PrVec2 at{(box.left + box.right) / 2, (box.top + box.bottom) / 2};
+    f.move(at);
+    f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = at, .delta = PrVec2{0, 60}}});
+    f.frame();
+    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, list).y) == 60);
+    // While the list shows, it holds the wheel: the page beside it does not scroll away from under it.
+    PrRect pageBox = f.bounds(page);
+    PrVec2 beside{pageBox.right - 10, pageBox.top + 10};
+    f.move(beside);
+    f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .time = 1, .scroll = {.position = beside, .delta = PrVec2{0, 60}}});
+    f.frame();
+    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, page).y) == 0);
+    // Once it closes, the same wheel scrolls the page.
+    f.key(PrAppKey_Escape);
+    f.frame();
+    f.frame();
+    REQUIRE(menu == kPrLayoutNodeNone);
+    f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .time = 2, .scroll = {.position = beside, .delta = PrVec2{0, 60}}});
+    f.frame();
+    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, page).y) == 60);
+    CHECK(kitVerified(f.tree));
+}
+
 TEST_CASE("a drag's ghost follows the pointer in the overlay, and is gone when the drag ends") {
     KitFixture f;
     PrLayoutNode source = kPrLayoutNodeNone;

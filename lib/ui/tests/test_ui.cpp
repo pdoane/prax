@@ -2,7 +2,7 @@
 #include "pr/draw_list.h"
 #include "pr/hash.h"
 #include "pr/layout_query.h"
-#include "pr/layout_smooth_scroll.h"
+#include "pr/layout_scroller.h"
 #include "pr/mem.h"
 #include "pr/ui.h"
 
@@ -1093,7 +1093,7 @@ TEST_CASE("a smooth scroll eases to its target over a time that grows with its d
     f.frame();
     auto offset = [&] { return prLayoutUnitToPx(prLayoutNodeScroll(f.tree, scroller).y); };
     PrLayoutVec target = prLayoutVecFromPx(PrVec2{0, 1000});
-    double time = prLayoutSmoothScrollTime(PrLayoutVec{}, target);
+    double time = prLayoutSmoothScrollTime(PrLayoutVec{}, target) / 1000;
     CHECK(time == doctest::Approx(prF64Sqrt(1000) / 60));
     prUiScrollTo(f.ui, scroller, target, PrUiScrollBehavior_Smooth);
     PrLayoutVec aim{};
@@ -2091,6 +2091,176 @@ TEST_CASE("a host shows each portal in a viewport of its own, which the pointer 
     CHECK(output.textInputWindow == &popupWindow);
     CHECK(output.textInput.left == 5.0f);
     prUiSetWindow(f.ui, nullptr);
+}
+
+TEST_CASE("a popup in a viewport of its own has scrollbars that the pointer hovers and drags, from any viewport") {
+    UiFixture f;
+    f.preferences.scrollbarsTakeSpace = true;
+    PlacedWindow main{PrVec2{100, 100}};
+    PlacedWindow popupWindow{PrVec2{400, 300}};
+    OneWindowHost host{.window = &popupWindow};
+    prUiSetWindow(f.ui, &main);
+    PrUiHost desc{.window = OneWindowHost::windowOf, .context = &host};
+    prUiSetHost(f.ui, &desc);
+    PrLayoutNode scroller = kPrLayoutNodeNone;
+    PrLayoutNode content = kPrLayoutNodeNone;
+    f.build = [&] {
+        PrUiPortalDesc popup{.kind = PrUiPortalKind_Popup, .placement = {.anchor = PrRect{10, 10, 60, 60}}};
+        PrLayoutNode portal = prUiPortal(f.ui, prHashString("menu", 0), &popup, 0);
+        // The popup's scroller is in its flow, below a header of 20 px, which sizes the popup's viewport.
+        f.block(portal, 200, 20, 0);
+        PrLayoutBoxStyle b = prLayoutBoxStyleDefault();
+        b.display = PrLayoutDisplay_Block;
+        b.width = prLayoutLengthPx(200);
+        b.height = prLayoutLengthPx(200);
+        b.overflowX = PrLayoutOverflow_Scroll;
+        b.overflowY = PrLayoutOverflow_Scroll;
+        scroller = prUiElement(f.ui, portal, 0, f.styleOf(b), PrUiFlag_Scrollable);
+        content = f.block(scroller, 200, 1000, PrUiFlag_Pressable);
+    };
+    f.frame();
+    PrUiViewportInfo info{};
+    REQUIRE(prUiViewports(f.ui, &info, 1) == 1);
+    CHECK(info.extent.x == 200.0f);
+    CHECK(info.extent.y == 220.0f);
+    auto offset = [&] { return prLayoutUnitToPx(prLayoutNodeScroll(f.tree, scroller).y); };
+    // The pointer on the popup's vertical scrollbar, the right 15 px of the scroller, is over the scroller, and not its
+    // content.
+    f.viewport = info.viewport;
+    f.move(100, 120);
+    f.frame();
+    CHECK(prUiIsHovered(f.ui, content));
+    f.move(192, 30);
+    f.frame();
+    CHECK_FALSE(prUiIsHovered(f.ui, content));
+    CHECK(prUiIsHovered(f.ui, scroller));
+    // A drag of its thumb scrolls the popup, and goes on as the pointer leaves the popup for the main viewport,
+    // measured in the popup's px: (492, 270) in the main viewport is (192, 70) in the popup's.
+    constexpr float kPerPx = 815 / (181 - 181 * 0.185f);
+    f.down(192, 30);
+    f.move(192, 50);
+    f.frame();
+    CHECK(offset() == doctest::Approx(20 * kPerPx).epsilon(0.01));
+    CHECK_FALSE(prUiIsPressed(f.ui, content, 0));
+    f.viewport = kPrUiViewportMain;
+    f.move(492, 270);
+    f.frame();
+    CHECK(offset() == doctest::Approx(40 * kPerPx).epsilon(0.01));
+    f.up(492, 270);
+    f.frame();
+    CHECK_FALSE(prUiClicked(f.ui, content, 0));
+    // A press on the main viewport, off the popup, is no scrollbar's.
+    f.press(50, 50);
+    f.frame();
+    CHECK(offset() == doctest::Approx(40 * kPerPx).epsilon(0.01));
+    // A wheel over the popup scrolls it.
+    float dragged = offset();
+    f.viewport = info.viewport;
+    f.time += 1;
+    f.wheel(100, 120, 0, 60);
+    f.frame();
+    CHECK(offset() == doctest::Approx(dragged + 60));
+    prUiSetWindow(f.ui, nullptr);
+}
+
+TEST_CASE("a popup in a viewport of its own shows an overlay scrollbar as the wheel scrolls it, and the pointer hovers it") {
+    UiFixture f;
+    f.preferences.scrollbarsTakeSpace = false;
+    PlacedWindow main{PrVec2{100, 100}};
+    PlacedWindow popupWindow{PrVec2{400, 300}};
+    OneWindowHost host{.window = &popupWindow};
+    prUiSetWindow(f.ui, &main);
+    PrUiHost desc{.window = OneWindowHost::windowOf, .context = &host};
+    prUiSetHost(f.ui, &desc);
+    PrLayoutNode scroller = kPrLayoutNodeNone;
+    PrLayoutNode content = kPrLayoutNodeNone;
+    f.build = [&] {
+        PrUiPortalDesc popup{.kind = PrUiPortalKind_Popup, .placement = {.anchor = PrRect{10, 10, 60, 60}}};
+        PrLayoutNode portal = prUiPortal(f.ui, prHashString("menu", 0), &popup, 0);
+        PrLayoutBoxStyle b = prLayoutBoxStyleDefault();
+        b.display = PrLayoutDisplay_Block;
+        b.width = prLayoutLengthPx(200);
+        b.height = prLayoutLengthPx(200);
+        b.overflowX = PrLayoutOverflow_Auto;
+        b.overflowY = PrLayoutOverflow_Auto;
+        scroller = prUiElement(f.ui, portal, 0, f.styleOf(b), PrUiFlag_Scrollable);
+        content = f.block(scroller, 200, 1000, PrUiFlag_Pressable);
+    };
+    f.frame();
+    PrUiViewportInfo info{};
+    REQUIRE(prUiViewports(f.ui, &info, 1) == 1);
+    f.viewport = info.viewport;
+    f.move(100, 100);
+    f.wheel(100, 100, 0, 60);
+    f.frame();
+    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, scroller).y) == 60);
+    CHECK(prLayoutCompositorScrollbarShows(f.compositor, info.viewport, scroller));
+    // The vertical overlay's band is the right 12 px, over the content.
+    f.move(195, 100);
+    f.frame();
+    CHECK(prUiIsHovered(f.ui, scroller));
+    CHECK_FALSE(prUiIsHovered(f.ui, content));
+    prUiSetWindow(f.ui, nullptr);
+}
+
+TEST_CASE("while a portal that holds the wheel shows, a wheel scrolls only within it and the portals after it") {
+    UiFixture f;
+    PrLayoutNode page = kPrLayoutNodeNone;
+    PrLayoutNode list = kPrLayoutNodeNone;
+    PrLayoutNode sublist = kPrLayoutNodeNone;
+    bool open = true;
+    bool tip = false;
+    f.build = [&] {
+        page = f.scroller(f.root, 0, 0, 400, 400, 400, 2000);
+        if (!open)
+            return;
+        PrUiPortalDesc menu{
+            .kind = PrUiPortalKind_Popup,
+            .placement = {.anchor = PrRect{10, 10, 60, 30}},
+            .holdsWheel = true,
+        };
+        PrLayoutNode portal = prUiPortal(f.ui, prHashString("menu", 0), &menu, 0);
+        list = f.scroller(portal, 0, 0, 100, 100, 100, 500);
+        if (!tip)
+            return;
+        // A portal that opens after it, which does not hold the wheel, still scrolls, as a submenu would.
+        PrUiPortalDesc after{.kind = PrUiPortalKind_Popup, .placement = {.anchor = PrRect{200, 200, 210, 210}}};
+        PrLayoutNode later = prUiPortal(f.ui, prHashString("submenu", 0), &after, 0);
+        sublist = f.scroller(later, 0, 0, 100, 100, 100, 500);
+    };
+    f.frame();
+    auto offset = [&](PrLayoutNode node) { return prLayoutUnitToPx(prLayoutNodeScroll(f.tree, node).y); };
+    PrRect box = prLayoutRectToPx(prLayoutNodeBounds(f.tree, list, PrLayoutCoordinates_Viewport));
+    // A wheel over the page, outside the portal, scrolls nothing.
+    f.move(300, 300);
+    f.wheel(300, 300, 0, 60);
+    f.frame();
+    CHECK(offset(page) == 0);
+    // A wheel over the portal scrolls its list.
+    f.time += 1;
+    f.move(box.left + 20, box.top + 20);
+    f.wheel(box.left + 20, box.top + 20, 0, 60);
+    f.frame();
+    CHECK(offset(list) == 60);
+    CHECK(offset(page) == 0);
+    tip = true;
+    f.frame();
+    f.time += 1;
+    PrRect sub = prLayoutRectToPx(prLayoutNodeBounds(f.tree, sublist, PrLayoutCoordinates_Viewport));
+    f.move(sub.left + 20, sub.top + 20);
+    f.wheel(sub.left + 20, sub.top + 20, 0, 30);
+    f.frame();
+    CHECK(offset(sublist) == 30);
+    CHECK(offset(page) == 0);
+    // Once the portal closes, the page scrolls again.
+    open = false;
+    tip = false;
+    f.frame();
+    f.time += 1;
+    f.move(300, 300);
+    f.wheel(300, 300, 0, 60);
+    f.frame();
+    CHECK(offset(page) == 60);
 }
 
 TEST_CASE("with nothing focused, a key starts at the key root, and claims below it go unheard without one") {

@@ -274,12 +274,17 @@ typedef uint8_t PrUiPortalKind;
 // parent, or `top` px below the parent's top if `top` is nonzero, and a host may place it otherwise, as a sheet. A
 // modal Dialog takes the input of its parent while it shows. In the overlay, the context covers the parent beneath the
 // dialog with an element of record `cover`, which takes the pointer, or a transparent one for 0.
+//
+// A portal that `holdsWheel` is transient, as a menu, a select's list or a popover is: while it shows, a wheel scrolls
+// only within it or the portals that opened after it, and a wheel anywhere else scrolls nothing, as with the menus of
+// macOS. What it is placed against stays where it is.
 typedef struct PrUiPortalDesc {
     PrUiPortalKind kind;
     PrUiViewport parent;
     PrAppPopupPlacement placement;
     float top;
     bool modal;
+    bool holdsWheel;
     PrLayoutStyleIndex cover;
 } PrUiPortalDesc;
 
@@ -850,8 +855,8 @@ PrLayoutNode prUiMemo(PrUi* ui, PrLayoutNode parent, const PrUiMemoDesc* desc);
 // Scrolling
 
 // How a scroll that the program asks for moves: at once, or smoothly over a time that grows with its distance
-// (pr/layout_smooth_scroll.h). A smooth scroll moves at once for a user who prefers reduced motion. A user's own scroll
-// of the container stops it where it is.
+// (pr/layout_scroller.h). A smooth scroll moves at once for a user who prefers reduced motion. A user's own scroll of
+// the container stops it where it is.
 enum {
     PrUiScrollBehavior_Instant,
     PrUiScrollBehavior_Smooth,

@@ -61,6 +61,7 @@ void clearRecording(LayoutPaintRecording& recording) {
     recording.lists.clear();
     recording.fixed.clear();
     recording.taken.clear();
+    recording.raised.clear();
     recording.boxes.clear();
 }
 
@@ -75,6 +76,7 @@ void resetRecording(LayoutPaintRecording& recording) {
     recording.lists.reset();
     recording.fixed.reset();
     recording.taken.reset();
+    recording.raised.reset();
     recording.boxes.reset();
 }
 
@@ -87,7 +89,8 @@ void spareRecording(LayoutPaintCache& cache, LayoutPaintRecording& recording) {
     clearRecording(recording);
     bool stored = recording.segments.capacity != 0 || recording.scrolls.capacity != 0 ||
         recording.layers.capacity != 0 || recording.slots.capacity != 0 || recording.regions.capacity != 0 ||
-        recording.lists.capacity != 0 || recording.fixed.capacity != 0 || recording.taken.capacity != 0;
+        recording.lists.capacity != 0 || recording.fixed.capacity != 0 || recording.taken.capacity != 0 ||
+        recording.raised.capacity != 0;
     if (!stored)
         return;
     if (cache.spare.count < kPaintSpareRecordings)
@@ -603,18 +606,17 @@ struct Painter : LayoutWalkVisitor {
         prDrawListEmbed(target(), recording, layoutOffset(moved));
     }
 
-    // Adds `rect`, in the current list's space, to the taken bounds of the current segment, which it starts if there is
-    // none (LayoutPaintTaken).
-    void take(PrLayoutRect rect) {
+    // Adds `rect`, in the current list's space, to the bounds in `run` of the current segment, which it starts if there
+    // is none (LayoutPaintBounds).
+    void bound(RawArray<LayoutPaintBounds>& run, PrLayoutRect rect) {
         target();
-        LayoutPaintRecording& to = into();
-        uint32_t segment = to.segments.count - 1;
-        if (to.taken.count != 0 && to.taken.data[to.taken.count - 1].segment == segment) {
-            PrLayoutRect& bounds = to.taken.data[to.taken.count - 1].rect;
+        uint32_t segment = into().segments.count - 1;
+        if (run.count != 0 && run.data[run.count - 1].segment == segment) {
+            PrLayoutRect& bounds = run.data[run.count - 1].rect;
             bounds = layoutRectUnion(bounds, rect);
             return;
         }
-        to.taken.push(LayoutPaintTaken{segment, rect});
+        run.push(LayoutPaintBounds{segment, rect});
     }
 
     // Returns true if the container that the walk records into takes the pointer: any that is not a scroll container,
@@ -642,6 +644,16 @@ struct Painter : LayoutWalkVisitor {
         return takesValue;
     }
 
+    // Adds the border box `at` of the positioned box `fragment` to the raised bounds (LayoutPaintRecording::raised),
+    // unless it paints a background color, where it is found, or is a scroll container, whose scrollport takes the
+    // pointer over its own border box.
+    void raisePositioned(const LayoutFragment* fragment, PrLayoutRect at, const PrLayoutDecorationStyle& decoration,
+            bool visible) {
+        if (prFloat16ToFloat(decoration.background.a) <= 0 && !layoutFragmentScrolls(tree, fragment) &&
+                layoutHitFinds(tree, fragment, visible))
+            bound(into().raised, layoutRectMoved(at, kLayoutVecZero - origin));
+    }
+
     // Returns true if a cached part that began in `entry` in the chunk of `node` is appended where it began.
     bool beganHere(LayoutNodeIndex node, LayoutPaintContainerRef entry) const {
         return node == chunk->node && entry == top();
@@ -657,7 +669,7 @@ struct Painter : LayoutWalkVisitor {
         PrLayoutVec moved = at - origin;
         // Most parts are in one container, the one that the walk is in, and name nothing.
         bool names = part.scrolls.count != 0 || part.layers.count != 0 || part.slots.count != 0 ||
-            part.regions.count != 0 || part.fixed.count != 0 || part.taken.count != 0;
+            part.regions.count != 0 || part.fixed.count != 0 || part.taken.count != 0 || part.raised.count != 0;
         bool here = part.segments.count == 0 || (part.segments.count == 1 && part.segments.data[0].scroll == top());
         bool plain = !names && here;
         if (plain) {
@@ -740,6 +752,7 @@ struct Painter : LayoutWalkVisitor {
         // around it are nested. A segment fixed to the viewport is taken as it is and joins no other.
         uint32_t fixedAt = 0;
         uint32_t takenAt = 0;
+        uint32_t raisedAt = 0;
         for (uint32_t i = 0; i < part.segments.count; ++i) {
             const LayoutPaintSegment& s = part.segments.data[i];
             before(i);
@@ -752,18 +765,24 @@ struct Painter : LayoutWalkVisitor {
                 list = nullptr;
                 continue;
             }
-            // The segment's taken bounds go with its commands, into the current segment or the one it becomes.
+            // The segment's taken and raised bounds go with its commands, into the current segment or the one it
+            // becomes.
             bool takes = takenAt < part.taken.count && part.taken.data[takenAt].segment == i;
+            bool raises = raisedAt < part.raised.count && part.raised.data[raisedAt].segment == i;
             if (list != nullptr || i == 0) {
                 embedMoved(s.list, s.offset + moved);
                 if (takes)
-                    take(layoutRectMoved(part.taken.data[takenAt++].rect, s.offset + moved));
+                    bound(into().taken, layoutRectMoved(part.taken.data[takenAt++].rect, s.offset + moved));
+                if (raises)
+                    bound(into().raised, layoutRectMoved(part.raised.data[raisedAt++].rect, s.offset + moved));
                 continue;
             }
             prDrawListRetain(s.list);
             to.segments.push(LayoutPaintSegment{.list = s.list, .scroll = current, .offset = s.offset + moved});
             if (takes)
-                to.taken.push(LayoutPaintTaken{to.segments.count - 1, part.taken.data[takenAt++].rect});
+                to.taken.push(LayoutPaintBounds{to.segments.count - 1, part.taken.data[takenAt++].rect});
+            if (raises)
+                to.raised.push(LayoutPaintBounds{to.segments.count - 1, part.raised.data[raisedAt++].rect});
         }
         before(part.segments.count);
         for (uint32_t i = 0; i < part.regions.count; ++i)
@@ -1499,9 +1518,11 @@ struct Painter : LayoutWalkVisitor {
             return;
         // A box that takes the pointer in a scroll container that does not is where a user's scroll starts in it.
         if (colors.pointerEvents != PrLayoutPointerEvents_None && !currentTakes())
-            take(layoutRectMoved(at, kLayoutVecZero - origin));
+            bound(into().taken, layoutRectMoved(at, kLayoutVecZero - origin));
         const PrLayoutDecorationStyle& decoration = layoutDecorationStyle(styles, style);
         const PrLayoutBoxStyle& box = layoutBoxStyle(styles, style);
+        if (box.position != PrLayoutPosition_Static)
+            raisePositioned(fragment, at, decoration, visible);
         bool borders = true;
         bool decorates = true;
         PrRect whole = prLayoutRectToPx(layoutRectMoved(at, kLayoutVecZero - origin));
@@ -2749,10 +2770,14 @@ bool sameRecording(const LayoutPaintChunk& a, const LayoutPaintChunk& b) {
             return false;
     }
     if (a.outer.count != b.outer.count || a.fixed.count != b.fixed.count || a.regions.count != b.regions.count ||
-            a.taken.count != b.taken.count)
+            a.taken.count != b.taken.count || a.raised.count != b.raised.count)
         return false;
     for (uint32_t i = 0; i < a.taken.count; ++i) {
         if (a.taken.data[i].segment != b.taken.data[i].segment || a.taken.data[i].rect != b.taken.data[i].rect)
+            return false;
+    }
+    for (uint32_t i = 0; i < a.raised.count; ++i) {
+        if (a.raised.data[i].segment != b.raised.data[i].segment || a.raised.data[i].rect != b.raised.data[i].rect)
             return false;
     }
     for (uint32_t i = 0; i < a.regions.count; ++i) {
