@@ -465,7 +465,7 @@ A frame reports what it drew (`PrDrawStats`): for each pipeline, its draws, its 
 cover; the passes into layers, the list splits, and the layers by what made them, with their pixels; the kept layers
 that it read and drew and the texels that its kept layers hold; the instances that hidden rectangles left out or cut;
 the paths whose coverage the CPU prepared; and the bytes of its data and of the layer textures that the renderer keeps.
-`./dev.sh bench draw` shows them.
+`./dev.sh bench draw`, `pr_shell --draw-stats` and the browser's statistics panel show them.
 
 ## GPU integration
 
@@ -703,6 +703,8 @@ This table shows how producers' features map to commands.
 - Every list feature gets a captioned drawing when it lands, in `examples/draw_features`, a library of drawings and an
   application that shows them (`./dev.sh example draw_features`). The library also holds dense workloads that measure
   the renderers.
-- `./dev.sh bench draw` renders every drawing on every backend, and reports CPU and device time (`PrDrawStats`).
+- `./dev.sh bench draw` renders every drawing on every backend, and reports CPU and device time (`PrDrawStats`). Its
+  collections are the feature drawings, the workloads, the limits, and the vector artwork of `examples/draw_gallery`
+  (`--collection Gallery`).
   `--images <directory>` writes what each row rendered as a PNG, so that the renderers' renders of a drawing can be
   compared by eye.

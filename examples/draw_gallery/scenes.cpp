@@ -1794,7 +1794,8 @@ void drawScene(PrDrawList* list, float width, float height, double time, const S
 
 void scenesOpen(PrTextShaper* shaper) {
     textShaper = shaper;
-    glyphBuffer = prTextGlyphBufferCreate();
+    if (glyphBuffer == nullptr)
+        glyphBuffer = prTextGlyphBufferCreate();
 }
 
 void scenesSetTextures(PrTextureCache* PR_NULLABLE textures) {

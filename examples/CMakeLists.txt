@@ -59,16 +59,24 @@ function(pr_example name)
     endif()
 endfunction()
 
-# The draw gallery: animated scenes drawn with lib/draw alone, rendered on the GPU and mapped to the display.
-pr_example(draw_gallery
-    draw_gallery/main.cpp
-    draw_gallery/scenes.cpp
-    FONT_FILES "NotoSans[wdth,wght].ttf" "NotoSerif[wdth,wght].ttf" "NotoSansJP-VF.otf"
-)
-target_link_libraries(draw_gallery PRIVATE prax::gpu_select prax::texture prax::app prax::draw prax::draw_select
-                                           prax::app_select
-                                           prax::gpu prax::task
-                                   prax::font prax::locale prax::text prax::core_cpp)
+# The draw gallery's scenes: vector artwork drawn with lib/draw alone. They are a library of their own, which the
+# gallery and draw_bench link. Their fonts are files of the Complete bundle, which are the library's resources under
+# font_bundle.
+add_library(draw_gallery_scenes STATIC draw_gallery/scenes.cpp)
+target_include_directories(draw_gallery_scenes PUBLIC ${PROJECT_SOURCE_DIR})
+set(gallery_fonts)
+foreach (file IN ITEMS "NotoSans[wdth,wght].ttf" "NotoSerif[wdth,wght].ttf" "NotoSansJP-VF.otf")
+    list(APPEND gallery_fonts "${PR_FONT_BUNDLE_DIR}/${file}@font_bundle/${file}")
+endforeach()
+pr_resources(draw_gallery_scenes ${gallery_fonts})
+target_link_libraries(draw_gallery_scenes PUBLIC prax::draw prax::text prax::texture prax::core_cpp
+                                          PRIVATE prax::font prax::locale pr_warnings)
+
+# The draw gallery: the scenes animated in a window, rendered on the GPU and mapped to the display.
+pr_example(draw_gallery draw_gallery/main.cpp)
+target_link_libraries(draw_gallery PRIVATE draw_gallery_scenes prax::gpu_select prax::texture prax::app prax::draw
+                                           prax::draw_select prax::app_select prax::gpu prax::task prax::text
+                                           prax::core_cpp)
 
 # The video example: a video that lib/media decodes and lib/draw draws. The device imports each frame without a copy
 # where it can. ./dev.sh fetch videos fetches the example's video into third_party/videos.

@@ -62,7 +62,7 @@ void openWindow(void* context, PrHtmlPage*, PrStringView url) {
     prMutexLock(&tab.mutex);
     tab.opened.emplace(url);
     prMutexUnlock(&tab.mutex);
-    browserWantFrame(*tab.browser);
+    browserWantFrame(*tab.browser, frameCauseBit(FrameCause_Tab));
 }
 
 // Returns the host of a tab's page, before the script engine takes it. The tab's iframes share its session history.
@@ -288,12 +288,6 @@ TabInfo infoOf(Tab& tab) {
     return info;
 }
 
-// Returns true if two publications of a tab show the same document in the same state.
-bool sameDocument(const TabInfo& a, const TabInfo& b) {
-    return a.url == b.url && a.title == b.title && a.iconUrl == b.iconUrl && a.loading == b.loading &&
-        a.canGoBack == b.canGoBack && a.canGoForward == b.canGoForward;
-}
-
 // Prints how long a navigation took to settle, once its document is complete and the last scene shows all of it. Until
 // then, background work takes turns with input on the page's thread and the layout thread.
 void reportLoad(Tab& tab, const TabInfo& info) {
@@ -318,14 +312,9 @@ void publish(Browser& b) {
         TabInfo info = infoOf(*tab);
         reportLoad(*tab, info);
         info.iconUrl = tab->published.iconUrl;
-        if (!info.loading && !sameDocument(info, tab->published))
+        if (!info.loading && !tabInfoShowsSameDocument(info, tab->published))
             info.iconUrl = taken(prHtmlPageIconUrl(tab->page));
-        const PrAppOutput& now = info.output;
-        const PrAppOutput& was = tab->published.output;
-        bool sameInput = now.hasTextInput == was.hasTextInput && now.textInput.left == was.textInput.left &&
-            now.textInput.top == was.textInput.top;
-        if (sameDocument(info, tab->published) && now.cursor == was.cursor && sameInput &&
-                now.frameTime == was.frameTime)
+        if (tabInfoIsSame(info, tab->published))
             continue;
         prMutexLock(&tab->mutex);
         tab->published = info;
@@ -334,7 +323,7 @@ void publish(Browser& b) {
         changed = true;
     }
     if (changed)
-        browserWantFrame(b);
+        browserWantFrame(b, frameCauseBit(FrameCause_Tab));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -354,7 +343,7 @@ void present(void* PR_NULLABLE context, PrDrawList* list, PrColor16 canvas) {
 void wantFrame(void* PR_NULLABLE context) {
     Tab& tab = *static_cast<Tab*>(context);
     if (tab.shown.load())
-        browserWantFrame(*tab.browser);
+        browserWantFrame(*tab.browser, kFrameCompositorAsked);
 }
 
 // Writes the history to its file, if the platform names a data directory to keep it in.
@@ -473,7 +462,7 @@ void tabsShowActive(Browser& b) {
             post(b, new TabTask{.browser = &b, .tab = tab, .kind = TaskKind_Show, .shown = shown});
     }
     b.chrome.addressTab = nullptr;
-    browserWantFrame(b);
+    browserWantFrame(b, frameCauseBit(FrameCause_Chrome));
 }
 
 void tabNavigate(Browser& b, Tab& tab, PrStringView url) {

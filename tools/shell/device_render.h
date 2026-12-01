@@ -34,6 +34,16 @@ PrDrawRenderer* deviceRenderRenderer(DeviceRender* render);
 // and reads it back into `rgba`, `extent` of 8-bit RGBA. Returns false if the render fails.
 bool deviceRenderPixels(DeviceRender* render, const PrDrawList* list, PrUVec2 extent, uint8_t* rgba);
 
+// Returns the counts of the work that the renderer prepared for the last render (prDrawFrameStats).
+PrDrawStats deviceRenderStats(const DeviceRender* render);
+
+// Returns the seconds that the device spent on the command buffer of the last render, which prepares and draws its
+// frame, or zero if the device does not time its work (PrGpuFeatureFlag_Timestamps).
+double deviceRenderGpuSeconds(const DeviceRender* render);
+
+// Returns the seconds that the CPU spent preparing the frame of the last render (prDrawFramePrepare).
+double deviceRenderPrepareSeconds(const DeviceRender* render);
+
 } // namespace shell
 
 PR_ASSUME_NONNULL_END

@@ -32,7 +32,8 @@ struct Scene {
 };
 
 // Gets the scenes ready to draw, with their text shaped by `shaper` in the fonts of the Complete bundle among the
-// program's resources (font_bundle/<file>). `shaper` must outlive the scenes' use.
+// program's resources (font_bundle/<file>). A later call replaces the shaper. `shaper` must outlive the scenes' use, or
+// stay valid until the next call replaces it.
 void scenesOpen(PrTextShaper* shaper);
 
 // Sets the cache that realizes the scenes' images, or null for none. The cache must be on the device of the renderer

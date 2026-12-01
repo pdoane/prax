@@ -1343,6 +1343,13 @@ void PageHost::setTextures(PrTextureCache* PR_NULLABLE textures) {
     state_->textures = textures;
 }
 
+void PageHost::repaint(Page* page) {
+    PrCssPresentation* presentation = page->htmlPage != nullptr ? prHtmlPagePresentation(page->htmlPage) : nullptr;
+    if (presentation == nullptr)
+        return;
+    prLayoutTreeRepaint(prCssPresentationTree(presentation));
+}
+
 void PageHost::setPageGap(float gap) {
     state_->pageGap = gap;
 }

@@ -345,6 +345,7 @@ void buildMenu(Browser& b, PrLayoutNode toolbar) {
     commandItem(b, menu, "view.zoomIn");
     commandItem(b, menu, "view.zoomOut");
     commandItem(b, menu, kCommandZoomReset);
+    commandItem(b, menu, kCommandToggleStatistics);
 }
 
 // The toolbar: back, forward and reload, the address bar, the favorite's star, the zoom while it is not 100%, and the
@@ -632,6 +633,11 @@ void buildHistory(Browser& b, PrLayoutNode root) {
         tabsForget(b, removing);
 }
 
+// The frames' statistics, on a panel over the page (kCommandToggleStatistics).
+void buildStatistics(Browser& b, PrLayoutNode parent) {
+    statsPanel(b.kit, parent, statsParts(b.statsShown));
+}
+
 } // namespace
 
 void chromeBuild(Browser& b) {
@@ -661,7 +667,11 @@ void chromeBuild(Browser& b) {
         buildStart(b, root);
         chrome.slot = kPrLayoutNodeNone;
     } else {
-        chrome.slot = prKitBox(b.kit, root, {}, {.place = {.flex = PrKitFlex_Fill}});
+        // The statistics sit in the page's top right corner. The rest of the box stays empty.
+        PrKitBoxStyle slot{.align = PrKitAlign_End, .padding = prKitEdgesAll(8), .place = {.flex = PrKitFlex_Fill}};
+        chrome.slot = prKitBox(b.kit, root, {}, slot);
+        if (chrome.statistics)
+            buildStatistics(b, chrome.slot);
     }
 }
 

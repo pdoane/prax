@@ -33,6 +33,9 @@
 // until it is ready as a captured page does, and captures nothing, as WPT's crashtests wait. A page that waits and
 // never becomes ready ends the run as its timeout does.
 //
+// --draw-list writes the commands that the next page paints in the viewport as text, one per line (prDrawListDump),
+// once every page has settled, for a study of what pages draw.
+//
 // --print, before the next page, renders the page and its references printed, as WPT's print reftests capture them
 // (web-platform-tests docs, "Print Reftests"): each page of the printed document is rendered as its own image, of its
 // page box's extent. A screenshot then writes the first page at its path and each later page n with `-page<n>` before
@@ -84,6 +87,17 @@
 // --timings reports on stderr how long each phase of a run took: loading the pages until the run ends, and, for each
 // document written, its pagination, the paint of its pages, its structure, the writer, and the file's write.
 //
+// --draw-stats reports on stderr the work that a renderer on the device prepared for each page that it rendered
+// (PrDrawStats), and the device's time on the frame's command buffer: its passes, the splits of its list, its layers,
+// its draws, what each pipeline drew, the layers that each cause made, and the layers that the renderer keeps from
+// frame to frame.
+//
+// --render-again paints each page that it renders a second time, into a new list, and renders that list with the same
+// renderer and frame, as a host's next frame of a page at rest would. --draw-stats then reports the second frame too. A
+// second rendering whose pixels differ from the first's fails the run, saying so on stderr. The screenshot is the first
+// rendering. With --repaint, the second paint records every box again, as the arrival of an image does during a page's
+// load, instead of reusing what the first paint recorded.
+//
 // --verify checks each page's presentation against a full recomputation (prCssPresentationVerify) after every rendering
 // update and once the run ends, and writes each page's first failure to stderr as "<page>: presentation verify: ...".
 // It checks the layout of each printed document's pages (prLayoutTreeVerify), which includes that no line crosses a
@@ -94,6 +108,7 @@
 #include "pr/audio_memory.h"
 #include "pr/audio_mixer.h"
 #include "pr/compress.h"
+#include "pr/draw_commands.h"
 #include "pr/draw_cpu.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
@@ -106,6 +121,7 @@
 #include "pr/image.h"
 #include "pr/layout_page.h"
 #include "pr/media.h"
+#include "pr/mem.h"
 #include "pr/string_ops.h"
 #include "pr/text.h"
 #include "pr/time.h"
@@ -235,13 +251,11 @@ bool captureReady(Page* page) {
     return false;
 }
 
-// Renders the page in its current state, over its canvas, as WPT's reftests capture it. Returns false, saying why on
-// stderr, if the page has not finished or has no rendering.
-bool renderPage(PageHost& host, Page* page, PrVec2 viewport, float pixelRatio, PrDrawRendererBackend backend,
-        Renderers& renderers, Render* out) {
+// Paints the page in its current state, over its canvas, in target pixels, as WPT's reftests capture it. Returns the
+// list, which the caller releases, or null, saying why on stderr, if the page has not finished or has no rendering.
+PrDrawList* PR_NULLABLE paintPage(PageHost& host, Page* page, PrVec2 viewport, float pixelRatio) {
     if (!captureReady(page))
-        return false;
-    const std::string name = PageHost::pageName(page);
+        return nullptr;
     PrDrawList* list = prDrawListCreate();
     // The page paints in CSS pixels, which the transform maps to target pixels.
     prDrawListPushTransformAffine2(list, prAffine2Scale(PrVec2{pixelRatio, pixelRatio}));
@@ -249,9 +263,35 @@ bool renderPage(PageHost& host, Page* page, PrVec2 viewport, float pixelRatio, P
     display.pixelRatio = pixelRatio;
     bool ok = host.paint(page, page_host::Media_Screen, viewport, display, host.userPreferences(), list);
     prDrawListPopTransform(list);
+    if (ok)
+        return list;
+    fprintf(stderr, "%s: no rendering to capture\n", PageHost::pageName(page).c_str());
+    prDrawListRelease(list);
+    return nullptr;
+}
+
+// Renders the page as paintPage paints it. Returns false, saying why on stderr, if the page cannot be painted or
+// rendered.
+bool renderPage(PageHost& host, Page* page, PrVec2 viewport, float pixelRatio, PrDrawRendererBackend backend,
+        Renderers& renderers, Render* out) {
+    PrDrawList* list = paintPage(host, page, viewport, pixelRatio);
+    if (list == nullptr)
+        return false;
+    bool ok = renderList(list, viewport, pixelRatio, backend, renderers, PageHost::pageName(page).c_str(), out);
+    prDrawListRelease(list);
+    return ok;
+}
+
+// Writes the commands that the page paints to `path` as text. Returns false, saying why on stderr, if it cannot.
+bool writeDrawList(PageHost& host, Page* page, PrVec2 viewport, float pixelRatio, const std::string& path) {
+    PrDrawList* list = paintPage(host, page, viewport, pixelRatio);
+    if (list == nullptr)
+        return false;
+    PrRawString text = prDrawListDump(list);
+    bool ok = prFileWrite(path, prStringBytes(prRawStringView(&text)));
     if (!ok)
-        fprintf(stderr, "%s: no rendering to capture\n", name.c_str());
-    ok = ok && renderList(list, viewport, pixelRatio, backend, renderers, name.c_str(), out);
+        fprintf(stderr, "%s: cannot write the draw list %s\n", PageHost::pageName(page).c_str(), path.c_str());
+    prRawStringReset(&text);
     prDrawListRelease(list);
     return ok;
 }
@@ -361,6 +401,7 @@ bool writePng(const Render& render, Page* page, const std::string& path) {
 struct Request {
     Page* page;
     std::string screenshot;         // empty for none
+    std::string drawList;           // empty for none
     std::vector<Page*> references;
     std::string write;              // empty for none
     std::string pdf;                // empty for none
@@ -368,6 +409,9 @@ struct Request {
     Media media;
     bool timings;                   // true if the run reports how long each phase of the document's writing took
     bool wait;                      // true if the page must be ready, as a captured page is, by the run's end (--wait)
+    bool drawStats;                 // true if the run reports what the renderer prepared for the page (--draw-stats)
+    bool renderAgain;               // true if the run renders the page a second time and compares (--render-again)
+    bool repaint;                   // true if that second time records every box again (--repaint)
 
     // Whether the page and its references are rendered printed (--print), and the pages of each that are rendered then,
     // or no ranges for all of them.
@@ -463,6 +507,40 @@ bool answerPrinted(PageHost& host, const Request& request, const PrLayoutPageBox
     return true;
 }
 
+// Writes on stderr what the renderer prepared for the page `name`, whose target has `pixels` pixels, the seconds that
+// the device spent on the frame, and the seconds that the CPU spent preparing it.
+void printDrawStats(const std::string& name, const PrDrawStats& stats, uint64_t pixels, double gpuSeconds,
+        double prepareSeconds) {
+    double viewport = pixels != 0 ? double(pixels) : 1;
+    fprintf(stderr, "%s: draw stats: %.3f ms on the GPU, %.3f ms preparing, %u passes (%u into layers, %u shared), %u "
+        "list splits, %u layers (%u shared, %.2fx the target), %u draws, %u primitives (%u hidden, %u cut), %u path "
+        "fills", name.c_str(), gpuSeconds * 1000, prepareSeconds * 1000, stats.passes, stats.layerPasses,
+        stats.sharedPasses, stats.listSplits, stats.layers, stats.sharedLayers, double(stats.layerPixels) / viewport,
+        stats.draws, stats.primitives, stats.hiddenInstances, stats.cutInstances, stats.pathFills);
+    uint64_t shaded = 0;
+    for (uint32_t i = 0; i < stats.pipelineCount; ++i)
+        shaded += stats.pipelines[i].pixels;
+    for (uint32_t i = 0; i < stats.pipelineCount; ++i) {
+        const PrDrawPipelineStats& p = stats.pipelines[i];
+        fprintf(stderr, ", %.*s %u in %u draws (%.1f%% of the pixels)", int(p.name.size), p.name.data, p.primitives,
+            p.draws, shaded != 0 ? 100.0 * double(p.pixels) / double(shaded) : 0.0);
+    }
+    fprintf(stderr, "; %.2fx the target shaded; layers by cause:", double(shaded) / viewport);
+    bool any = false;
+    for (uint32_t c = 0; c < PrDrawLayerCause_Count; ++c) {
+        const PrDrawLayerStats& layers = stats.layerCauses[c];
+        if (layers.count == 0)
+            continue;
+        PrStringView cause = prDrawLayerCauseName(PrDrawLayerCause(c));
+        fprintf(stderr, "%s %.*s %u (%.2fx)", any ? "," : "", int(cause.size), cause.data, layers.count,
+            double(layers.pixels) / viewport);
+        any = true;
+    }
+    fprintf(stderr, "%s; kept layers: %u read (%.2fx), %u drawn, %llu texels held; %llu layer bytes held\n",
+        any ? "" : " none", stats.keptLayers, double(stats.keptLayerPixels) / viewport, stats.keptLayersDrawn,
+        static_cast<unsigned long long>(stats.keptTexels), static_cast<unsigned long long>(stats.layerBytes));
+}
+
 // Writes the request's documents, renders its page and writes its screenshot, and compares it with each of its
 // references. Returns false, saying why on stderr, if a page cannot be rendered or a file written.
 bool answer(PageHost& host, const Request& request, PrVec2 viewport, const PrLayoutPageBox& pageBox, float pixelRatio,
@@ -475,6 +553,8 @@ bool answer(PageHost& host, const Request& request, PrVec2 viewport, const PrLay
             !writeDocument(host, request.page, viewport, pageBox, request.media, PrDrawWriterBackend_Svg, request.svg,
                 request.timings))
         return false;
+    if (!request.drawList.empty() && !writeDrawList(host, request.page, viewport, pixelRatio, request.drawList))
+        return false;
     if (request.screenshot.empty() && request.references.empty() && request.write.empty())
         return true;
     if (request.print)
@@ -482,6 +562,29 @@ bool answer(PageHost& host, const Request& request, PrVec2 viewport, const PrLay
     Render render;
     if (!renderPage(host, request.page, viewport, pixelRatio, backend, renderers, &render))
         return false;
+    if (request.drawStats && backend != PrDrawRendererBackend_Cpu)
+        printDrawStats(PageHost::pageName(request.page), deviceRenderStats(renderers.device),
+            uint64_t(render.width) * render.height, deviceRenderGpuSeconds(renderers.device),
+            deviceRenderPrepareSeconds(renderers.device));
+    if (request.renderAgain) {
+        if (request.repaint)
+            host.repaint(request.page);
+        Render again;
+        if (!renderPage(host, request.page, viewport, pixelRatio, backend, renderers, &again))
+            return false;
+        if (request.drawStats && backend != PrDrawRendererBackend_Cpu)
+            printDrawStats(PageHost::pageName(request.page) + " (again)", deviceRenderStats(renderers.device),
+                uint64_t(again.width) * again.height, deviceRenderGpuSeconds(renderers.device),
+                deviceRenderPrepareSeconds(renderers.device));
+        size_t differing = 0;
+        for (size_t i = 0; i < render.rgba.size(); i += 4)
+            differing += !prMemEquals(render.rgba.data() + i, again.rgba.data() + i, 4) ? 1 : 0;
+        if (differing != 0) {
+            fprintf(stderr, "%s: the second rendering differs from the first in %zu pixels\n",
+                PageHost::pageName(request.page).c_str(), differing);
+            return false;
+        }
+    }
     if (!request.screenshot.empty() && !writePng(render, request.page, request.screenshot))
         return false;
     if (!request.write.empty() && !writePng(render, request.page, request.write + ".png"))
@@ -522,6 +625,7 @@ struct Run {
     PrDrawRendererBackend renderer = PrDrawRendererBackend_Cpu; // what renders screenshots and comparisons
     PrLayoutPageBox pageBox = prLayoutPageBoxDefault();         // what a printed document starts from
     std::string screenshot;
+    std::string drawList;
     std::vector<std::string> references;
     std::string write;
     std::string pdf;
@@ -536,6 +640,9 @@ struct Run {
     std::vector<std::vector<PageRange>> referencePages;     // by reference
 
     bool timings = false;           // true if the run reports how long each phase took (--timings)
+    bool drawStats = false;         // true if the run reports what the renderer prepared for each page (--draw-stats)
+    bool renderAgain = false;       // true if the run renders each page a second time and compares (--render-again)
+    bool repaint = false;           // true if that second time records every box again (--repaint)
     PrTimePerf started{};           // when the run began
     std::vector<Request> requests;
 };
@@ -589,7 +696,7 @@ void parse(PageHost& host, const std::vector<std::string>& args, Run& run, Rende
         const std::string& option = args[i];
         bool takesTwo = option == "--resolve";
         bool takesOne = option == "--prelude" || option == "--font" || option == "--screenshot" ||
-            option == "--write" || option == "--reference" || option == "--html" ||
+            option == "--draw-list" || option == "--write" || option == "--reference" || option == "--html" ||
             option == "--viewport" || option == "--pixel-ratio" || option == "--renderer" ||
             option == "--timeout" || option == "--restyle-threads" || option == "--shaper" || option == "--media" ||
             option == "--audio" || option == "--audio-write" || option == "--hinting" || option == "--ca" ||
@@ -621,6 +728,12 @@ void parse(PageHost& host, const std::vector<std::string>& args, Run& run, Rende
             run.media = page_host::Media_Screen;
         } else if (option == "--timings") {
             run.timings = true;
+        } else if (option == "--draw-stats") {
+            run.drawStats = true;
+        } else if (option == "--render-again") {
+            run.renderAgain = true;
+        } else if (option == "--repaint") {
+            run.repaint = true;
         } else if (option == "--print") {
             run.print = true;
         } else if (option == "--wait") {
@@ -642,6 +755,8 @@ void parse(PageHost& host, const std::vector<std::string>& args, Run& run, Rende
                 run.ok = host.setCaptureWait(value);
             } else if (option == "--screenshot") {
                 run.screenshot = value;
+            } else if (option == "--draw-list") {
+                run.drawList = value;
             } else if (option == "--write") {
                 run.write = value;
             } else if (option == "--pdf") {
@@ -734,18 +849,22 @@ void parse(PageHost& host, const std::vector<std::string>& args, Run& run, Rende
                 host.setRenderer(rendererOf(renderers, run.renderer));
                 // A page that is captured, or compared with references, waits until it is ready, as a reftest does.
                 page_host::Capture capture = page_host::Capture_None;
-                if (!run.screenshot.empty() || !run.references.empty() || !run.write.empty() || !run.pdf.empty() ||
-                        !run.svg.empty() || run.print || run.wait)
+                if (!run.screenshot.empty() || !run.drawList.empty() || !run.references.empty() || !run.write.empty() ||
+                        !run.pdf.empty() || !run.svg.empty() || run.print || run.wait)
                     capture = page_host::Capture_Wait;
                 Request request{
                     .page = run.ok ? host.load(page, capture) : nullptr,
                     .screenshot = run.screenshot,
+                    .drawList = run.drawList,
                     .write = run.write,
                     .pdf = run.pdf,
                     .svg = run.svg,
                     .media = run.media,
                     .timings = run.timings,
                     .wait = run.wait,
+                    .drawStats = run.drawStats,
+                    .renderAgain = run.renderAgain,
+                    .repaint = run.repaint,
                     .print = run.print,
                     .pages = run.pages,
                     .referencePages = run.referencePages,
@@ -759,6 +878,7 @@ void parse(PageHost& host, const std::vector<std::string>& args, Run& run, Rende
                 if (run.ok)
                     run.requests.push_back(std::move(request));
                 run.screenshot.clear();
+                run.drawList.clear();
                 run.references.clear();
                 run.write.clear();
                 run.pdf.clear();
@@ -875,7 +995,7 @@ int main(int argc, char** argv) {
             "[--prelude <script>] [--font <file>] [--capture-wait <script>] [--virtual-time] [--server-control <port>] [--verify] [--no-scripts] [--dark] "
             "[--viewport WxH] [--pixel-ratio <target pixels per px>] [--renderer <name>] [--page-size WxH] "
             "[--page-margin <px>] [--timeout <ms>] [--restyle-threads <n>] [--shaper <name>] [--hinting none|light|full] "
-            "[--media <name>] [--serve] [--timings] <script | [--print] [--wait] [--screenshot <png>] [[--pages <ranges>] "
+            "[--media <name>] [--serve] [--timings] [--draw-stats] [--render-again] [--repaint] <script | [--print] [--wait] [--screenshot <png>] [--draw-list <txt>] [[--pages <ranges>] "
             "--reference <page>]... [--write <stem>] [--pdf <pdf>] [--svg <svg>] [--pages <ranges>] "
             "--html <url | page.html | capture.json>>...\n");
         return 2;

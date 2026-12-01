@@ -350,6 +350,16 @@ constexpr CommandSpec kSpecs[] = {
         },
         .chords = {"Cmd 0"},
     },
+    {
+        .id = kCommandToggleStatistics,
+        .title = "Show Statistics",
+        .category = "View",
+        .run = [](Browser& b) { b.chrome.statistics = !b.chrome.statistics; },
+        .state = [](const Browser& b) {
+            return PrCommandStateFlags(b.chrome.statistics ? PrCommandStateFlag_Checked : 0);
+        },
+        .chords = {"Cmd Alt S"},
+    },
 };
 
 PrCommandIndex indexOf(const Browser& b, PrStringView id) {
@@ -375,7 +385,7 @@ void commandsCreate(Browser& b) {
             .run = [](void* PR_NULLABLE context, const PrCommandArgs*) {
                 CommandContext& c = *static_cast<CommandContext*>(context);
                 c.spec->run(*c.browser);
-                browserWantFrame(*c.browser);
+                browserWantFrame(*c.browser, frameCauseBit(FrameCause_Chrome));
             },
             .context = &b.commandContexts[i],
         };

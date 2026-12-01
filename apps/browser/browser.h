@@ -51,7 +51,10 @@
 #include "pr/ui.h"
 
 #include "apps/browser/favorites.h"
+#include "apps/browser/frame_state.h"
 #include "apps/browser/history.h"
+#include "apps/browser/statistics.h"
+#include "apps/browser/tab_info.h"
 
 #include <stdint.h>
 
@@ -63,19 +66,6 @@ using namespace pr;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Tabs
-
-// What the chrome shows of a tab's page.
-struct TabInfo {
-    String url;                // the URL of the page's document
-    String title;              // the document's title, or empty if it has none
-    String iconUrl;            // the URL of the icon of the last document that loaded, or empty if it has none
-    bool loading = false;      // true while the page fetches its document or the resources that it needs
-    bool canGoBack = false;    // true if the session history has entries before the current one
-    bool canGoForward = false; // true if the session history has entries after the current one
-
-    // What the document reports to the window (prHtmlViewOutput), in the page's px.
-    PrAppOutput output{};
-};
 
 struct Browser;
 
@@ -150,6 +140,7 @@ struct Chrome {
     bool focusAddress = false;      // true to move focus to the address bar in the next round
     bool releaseFocus = false;      // true to take focus from the chrome in the next round, as a press in the page does
     bool favoritesBar = true;       // true while the favorites bar shows
+    bool statistics = false;        // true while the frames' statistics show over the page
 
     // The history page: the text that its search matches, and what its dialog deletes of the browsing data.
     // `openDelete` is true to open the dialog in the next round.
@@ -164,6 +155,10 @@ struct Chrome {
     PrLayoutNode slot = kPrLayoutNodeNone;
     PrRect page{};
 };
+
+// A cause that a thread other than the window's asks for a frame with, beside the FrameCause bits: the active tab's
+// compositor wants a frame. The next frame finds out from the compositor's counts whether a commit or a scroll asked.
+constexpr FrameCauses kFrameCompositorAsked = FrameCauses(1) << FrameCause_Count;
 
 // The browser's state, which main() composes.
 struct Browser {
@@ -267,29 +262,78 @@ struct Browser {
     PrDrawDisplay* PR_NULLABLE display = nullptr;
     PrUVec2 extent{};               // the window's frame's extent in target pixels
     PrAppDisplay shownOn = prAppDisplayDefault();
-    Atomic<bool> frameWanted;          // starts false, as the browser is static
+
+    // The causes that other threads asked for a frame with since the window's thread last took them (FrameCauses and
+    // kFrameCompositorAsked). It starts zero, as the browser is static.
+    Atomic<uint32_t> wanted;
 
     // The window's last frame as the pages see it: the extent of the page's box, at the active tab's zoom. A tab's page
     // opens at this extent.
     PrAppFrame pageWindow{};
 
-    // The page's rectangle in the frame being made, in target pixels, and whether the active tab's compositor presented
-    // the frame.
+    // The page's rectangle in the frame being made, in target pixels, whether the active tab's compositor presented the
+    // frame, and whether the frame's rendering reached the window.
     PrIVec2 pageOrigin{};
     PrUVec2 pageExtent{};
     bool presented = false;
+    bool frameRendered = false;
 
-    // The frames' statistics since they were last printed. The GPU's time is added on the device's thread.
-    PrTimePerf statsSince{};
-    uint32_t statsFrames = 0;
-    double statsCpu = 0;               // milliseconds on the window's thread, in present
-    double statsWait = 0;              // milliseconds of that spent waiting for a drawable
-    Atomic<uint64_t> statsGpu;         // microseconds on the GPU, from zero as the browser is static
+    // The frames' statistics. The window counts each frame under each cause that asked for it, and counts the frames
+    // that it rendered and those that it skipped. The sums run for a second of frame time from `statsSince`, and then
+    // become the figures that the statistics panel and --stats show. The GPU's time is added on the device's thread
+    // while the window collects it (browserCollectsStats). `framesHandled` and `framesRendered` count from the first
+    // frame.
+    uint64_t framesHandled = 0;
+    uint64_t framesRendered = 0;
+    double statsSince = 0;             // seconds on the clock of PrAppFrame::time, or zero before the first frame
+    uint32_t statsFrames = 0;          // every frame, whether it rendered or not
+    uint32_t statsRendered = 0;
+    uint32_t statsSkipped = 0;
+    double statsCpu = 0;                         // milliseconds on the window's thread, in present
+    double statsWait = 0;                        // milliseconds of that spent waiting for a drawable
+    Atomic<uint64_t> statsGpu;                   // microseconds on the GPU, from zero as the browser is static
+    uint32_t statsCauses[FrameCause_Count] = {}; // by FrameCause
+    uint32_t statsOwn = 0;                       // frames that only the statistics' refresh asked for
+    FrameFigures statsShown{};
+
+    // The work that the renderer prepared for the last frame's page, or for the chrome if no page showed, and the
+    // pixels of the target that it drew into.
     PrDrawStats statsLast{};
+    uint64_t statsPixels = 0;
+
+    // The frame being made: the causes that asked for it, and whether it skips rendering because it would show what the
+    // window shows.
+    FrameCauses frameCauses = 0;
+    bool frameSkipped = false;
+
+    // What asks for the next frame, on the window's thread: the causes recorded since the last frame, the times that
+    // the last frame's outputs asked for a frame at, each zero for none, and which of its outputs asked for another
+    // frame at once.
+    FrameCauses asked = 0;
+    double chromeDue = 0;
+    double pageDue = 0;
+    double imageDue = 0;
+    double statsDue = 0;
+    bool chromeWanted = false;
+    bool pageWanted = false;
+    bool compositorWanted = false;
+
+    // The state that the last frame drew, against which the next frame finds its causes and whether it must render, and
+    // the counts of changes of the active tab's compositor at that frame. `framed` is false before the first frame. The
+    // chrome's scene and offsets are `scene` and `scrolls`. `framedShows` is true if the window shows the rendering of
+    // that state: the last frame that rendered reached the window, and every frame since skipped.
+    bool framed = false;
+    bool framedShows = false;
+    FrameState framedState;
+    uint32_t framedChanges = 0;        // the compositor's commits and removals
+    uint32_t framedScrolls = 0;
 };
 
-// Asks the window's thread for a frame. Any thread may call it.
-void browserWantFrame(Browser& b);
+// Asks the window's thread for a frame, for `causes` (FrameCauses and kFrameCompositorAsked). Any thread may call it.
+void browserWantFrame(Browser& b, FrameCauses causes);
+
+// Returns true while the window collects the GPU's time for the frames' statistics.
+bool browserCollectsStats(const Browser& b);
 
 // Returns the active tab, or null if there is none.
 Tab* PR_NULLABLE browserActiveTab(const Browser& b);
