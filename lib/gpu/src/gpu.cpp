@@ -199,6 +199,10 @@ bool prGpuDeviceHasNative(const PrGpuDevice* device, PrGpuNativeKind kind) {
     return kind < PrGpuNativeKind_Count && created(device) && (device->nativeKindsFn(device) & (1u << kind)) != 0;
 }
 
+bool prGpuDeviceRunsShaders(const PrGpuDevice* device) {
+    return created(device) && device->shaderTargetFn(device) != PrGpuShaderTarget_None;
+}
+
 bool prGpuDeviceImportsInPlace(const PrGpuDevice* device, PrGpuImportKind kind) {
     return kind < PrGpuImportKind_Count && created(device) && (device->inPlaceImportsFn(device) & (1u << kind)) != 0;
 }
@@ -708,12 +712,13 @@ PrStatus prGpuShaderLibraryCreate(PrGpuDevice* device, const void* bytes, uint64
     uint64_t targetSize = 4 + uint64_t(entryCount) * 8;
     if (targetsAt + targetSize * targetCount > size)
         return PrStatus_InvalidData;
+    PrGpuShaderTarget target = device->shaderTargetFn(device);
     uint64_t codesAt = 0;
-    for (uint32_t t = 0; t < targetCount && codesAt == 0; ++t) {
-        if (readWord(b, targetsAt + targetSize * t) == device->shaderTargetFn(device))
+    for (uint32_t t = 0; t < targetCount && codesAt == 0 && target != PrGpuShaderTarget_None; ++t) {
+        if (readWord(b, targetsAt + targetSize * t) == target)
             codesAt = targetsAt + targetSize * t + 4;
     }
-    if (codesAt == 0)
+    if (codesAt == 0 && target != PrGpuShaderTarget_None)
         return PrStatus_NotSupported;
     PrStatus refused = refusal(device);
     if (refused != PrStatus_Ok)
@@ -723,8 +728,8 @@ PrStatus prGpuShaderLibraryCreate(PrGpuDevice* device, const void* bytes, uint64
         uint64_t at = kLibraryHeaderBytes + uint64_t(i) * 24;
         uint64_t nameAt = readWord(b, at);
         uint64_t nameSize = readWord(b, at + 4);
-        uint64_t codeAt = readWord(b, codesAt + uint64_t(i) * 8);
-        uint64_t codeSize = readWord(b, codesAt + uint64_t(i) * 8 + 4);
+        uint64_t codeAt = codesAt == 0 ? 0 : readWord(b, codesAt + uint64_t(i) * 8);
+        uint64_t codeSize = codesAt == 0 ? 0 : readWord(b, codesAt + uint64_t(i) * 8 + 4);
         uint32_t stage = readWord(b, at + 8);
         if (nameAt + nameSize > size || codeAt + codeSize > size || stage >= PrGpuShaderStage_Count) {
             prMemoryFree(entries);

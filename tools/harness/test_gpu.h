@@ -12,30 +12,32 @@ PR_ASSUME_NONNULL_BEGIN
 
 namespace harness {
 
+// The devices of the platform's GPU that the cases of a binary share (testShared), by whether a device has slots alone.
+struct TestGpuDevices {
+    bool made[2] = {};
+    PrGpuDevice* PR_NULLABLE devices[2] = {};
+
+    ~TestGpuDevices() {
+        for (PrGpuDevice* PR_NULLABLE device : devices)
+            prGpuDeviceDestroy(device);
+    }
+};
+
 // Returns the device of the platform's GPU that the cases of the binary share. The device has the default backend and
 // options, or is one of slots alone if `slotsOnly` is set (PrGpuDeviceOptions::slotsOnly). The first call makes the
-// device, and the end of the run destroys it (atTestRunEnd). Returns null if the platform cannot make the device. A
-// case leaves the device as it found it, so it destroys what it creates on the device.
+// device, and the end of the run destroys it. Returns null if the platform cannot make the device. A case leaves the
+// device as it found it, so it destroys what it creates on the device.
 inline PrGpuDevice* PR_NULLABLE testGpuDevice(bool slotsOnly = false) {
-    struct Shared {
-        bool made = false;
-        PrGpuDevice* PR_NULLABLE device = nullptr;
-    };
-    static Shared shared[2];
-    Shared& tier = shared[slotsOnly ? 1 : 0];
-    if (!tier.made) {
-        tier.made = true;
+    TestGpuDevices& shared = testShared<TestGpuDevices>();
+    uint32_t tier = slotsOnly ? 1 : 0;
+    if (!shared.made[tier]) {
+        shared.made[tier] = true;
         PrGpuDeviceOptions options = prGpuDeviceOptionsDefault();
         options.slotsOnly = slotsOnly;
-        if (gpuDeviceCreate(PrGpuBackend_Default, &options, &tier.device) == PrStatus_Ok) {
-            atTestRunEnd([](void* PR_NULLABLE context) {
-                Shared& ended = *static_cast<Shared*>(context);
-                prGpuDeviceDestroy(ended.device);
-                ended.device = nullptr;
-            }, &tier);
-        }
+        if (gpuDeviceCreate(PrGpuBackend_Default, &options, &shared.devices[tier]) != PrStatus_Ok)
+            shared.devices[tier] = nullptr;
     }
-    return tier.device;
+    return shared.devices[tier];
 }
 
 } // namespace harness

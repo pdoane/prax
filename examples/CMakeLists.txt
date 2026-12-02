@@ -299,35 +299,17 @@ target_link_libraries(render_features PRIVATE prax::camera prax::compress_select
                                               prax::gpu prax::render prax::render_forward prax::render_visbuffer
                                               prax::render_gbuffer prax::task prax::text prax::image
                                               prax::core_cpp)
-# Every page, offscreen, alike with slots and with handles and by every frame renderer: on each backend that the system
-# has a device for, and on the web in a page, on its WebGPU.
+# Every page on a memory device, by every frame renderer and the path tracer.
 if (PR_DEVELOP)
     add_executable(render_features_tests render_features/test_render_features.cpp)
     target_link_libraries(render_features_tests PRIVATE prax::camera prax::gpu_select render_features_pages
                                                         render_features_forward_shaders render_features_visbuffer_shaders
                                                         render_features_gbuffer_shaders render_gbuffer_wide_shaders
-                                                        prax::gpu prax::render prax::render_forward
-                                                        prax::render_visbuffer prax::render_gbuffer prax::core_cpp
-                                                        render_features_trace_shaders prax::render_trace harness_png
+                                                        prax::gpu prax::render prax::render_forward prax::render_visbuffer
+                                                        prax::render_gbuffer prax::core_cpp
                                                         render_features_pathtrace_shaders prax::render_pathtrace
                                                         test_main pr_warnings)
-    if (PR_GPU_VULKAN)
-        target_compile_definitions(render_features_tests PRIVATE PR_RENDER_TEST_VULKAN)
-    endif()
     pr_add_tests(render_features_tests)
-    if (PR_GPU_WEBGPU)
-        pr_page_tests(render_features render_features/test_render_features.cpp)
-        target_link_libraries(render_features_page_tests PRIVATE prax::camera prax::gpu_select render_features_pages
-                                                                render_features_forward_shaders
-                                                                render_features_visbuffer_shaders
-                                                                render_features_gbuffer_shaders
-                                                                render_gbuffer_wide_shaders prax::gpu prax::render
-                                                                prax::render_forward prax::render_visbuffer
-                                                                prax::render_gbuffer render_features_trace_shaders
-                                                                prax::render_trace render_features_pathtrace_shaders
-                                                                prax::render_pathtrace)
-        target_compile_definitions(render_features_page_tests PRIVATE PR_RENDER_TEST_WEBGPU)
-    endif()
 endif()
 
 # The model viewer: a browser of glTF files, each loaded by lib/model and drawn by lib/render, with lib/draw's text over

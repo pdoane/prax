@@ -20,8 +20,7 @@
 #include "render/src/render_light_cluster.h"
 #include "render/src/render_mesh_cull.h"
 #include "render/src/render_meter_slots.h"
-#include "tools/harness/harness_gpu.h"
-#include "tools/harness/render_fixture.h"
+#include "tools/harness/render_test.h"
 
 #include "tools/harness/test.h"
 
@@ -32,10 +31,6 @@ namespace pr_impl {
 using namespace harness;
 
 namespace {
-
-constexpr PrVec3 kRed{1, 0, 0};
-constexpr PrVec3 kGreen{0, 1, 0};
-constexpr PrVec3 kBlack{0, 0, 0};
 
 // What a producer thread adds to a scene.
 struct Producer {
@@ -77,13 +72,21 @@ void produce(void* PR_NULLABLE context) {
     p.done.store(true);
 }
 
+// Returns the center of the bounds that the frame that began last culls an instance's first part by, or the origin for
+// an instance that it does not draw.
+PrVec3 centerOf(const Fixture& f, PrRenderScene scene, PrRenderInstance instance) {
+    PrRenderInstancePart part{};
+    prRenderSceneInstancePart(f.render, scene, instance, 0, &part);
+    return part.bounds.center;
+}
+
 } // namespace
 
 } // namespace pr_impl
 
 using namespace pr_impl;
 
-TEST_SUITE_BEGIN("render" * doctest::skip(!gpuTests()));
+TEST_SUITE_BEGIN("render");
 
 TEST_CASE("the public headers compile as C, with the records' layout") {
     CHECK(prTestRenderCApi() == 0);
@@ -172,155 +175,6 @@ TEST_CASE("exposure is a camera's at ISO 100, and an incident-light meter shows 
     CHECK(prRenderEv100FromIlluminance(-1) == prRenderEv100FromIlluminance(1e-6f));
 }
 
-TEST_CASE("a scene's meter reads the lights and the environment as the shaders compute them") {
-    onEachDevice([](Fixture& f) {
-        PrRenderScene scene = prRenderSceneCreate(f.render);
-        PrRenderUpdate* update = prRenderUpdateBegin(f.render, scene);
-        // A sun of 1000 lux shining down.
-        PrRenderLightDesc sun = prRenderLightDescDefault();
-        sun.intensity = 1000;
-        PrRenderLight sunLight = prRenderLightAdd(update, &sun);
-        prRenderUpdateCommit(update);
-        f.frame();
-        CHECK(prRenderSceneIlluminance(f.render, scene, {0, 0, 0}) == doctest::Approx(1000));
-        CHECK(prRenderSceneIlluminance(f.render, PrRenderScene{}, {0, 0, 0}) == 0);
-
-        // A green point light of 100 candela 2 m to the side gives 0.7152 * 100 / 4 lux on a plane that faces it, which
-        // the sun's plane does not face. The plane that faces the sun is the brightest.
-        update = prRenderUpdateBegin(f.render, scene);
-        PrRenderLightDesc point = prRenderLightDescDefault();
-        point.kind = PrRenderLightKind_Point;
-        point.color = {0, 1, 0};
-        point.intensity = 100;
-        point.position = {2, 0, 0};
-        prRenderLightAdd(update, &point);
-        prRenderLightRemove(update, sunLight);
-        prRenderUpdateCommit(update);
-        f.frame();
-        CHECK(prRenderSceneIlluminance(f.render, scene, {0, 0, 0}) == doctest::Approx(0.7152 * 25).epsilon(1e-5));
-        // Its range windows it as glTF's falloff does: (1 - (d / r)^4) at d of 2 and r of 4.
-        update = prRenderUpdateBegin(f.render, scene);
-        point.range = 4;
-        prRenderLightSet(update, PrRenderLight{2}, &point);
-        prRenderUpdateCommit(update);
-        f.frame();
-        CHECK(prRenderSceneIlluminance(f.render, scene, {0, 0, 0}) ==
-            doctest::Approx(0.7152 * 25 * (1 - 1.0 / 16)).epsilon(1e-5));
-
-        // An even environment of 10 nits, at an intensity of 3, gives every plane pi * 30 lux besides.
-        PrRenderEnvironment even = createEvenEnvironment(f, {10, 10, 10});
-        setEnvironment(f, scene, even, 3);
-        f.frame();
-        CHECK(prRenderSceneIlluminance(f.render, scene, {0, 0, 0}) ==
-            doctest::Approx(0.7152 * 25 * (1 - 1.0 / 16) + kPrF64Pi * 30).epsilon(1e-3));
-        prRenderEnvironmentDestroy(f.render, even);
-        prRenderSceneDestroy(f.render, scene);
-    });
-}
-
-TEST_CASE("a view's exposure scales its surfaces and its background before they are stored, and no unlit color") {
-    onEachDevice([](Fixture& f) {
-        PrRenderScene scene = prRenderSceneCreate(f.render);
-        PrRenderMesh quad = createQuad(f);
-        // A black surface that emits 2000 nits, exposed by one thousandth, and beside it an unlit color, whose values
-        // are the view's and which the exposure leaves as they are.
-        PrRenderKhronosPbrMaterial glowing = prRenderKhronosPbrMaterialDefault();
-        glowing.baseColor = {0, 0, 0, 1};
-        glowing.metallic = 0;
-        glowing.emissive = {2000, 1000, 500};
-        PrRenderMaterial bright = createGltf(f, glowing);
-        PrRenderMaterial unlit = createUnlit(f, {0.25f, 0.5f, 1, 1});
-        PrRenderUpdate* update = prRenderUpdateBegin(f.render, scene);
-        addInstance(update, quad, bright, placed({0, 0, 0}, {0.25f, 0.25f, 1}));
-        addInstance(update, quad, unlit, placed({0.5f, 0, 0}, {0.25f, 0.25f, 1}));
-        prRenderUpdateCommit(update);
-        PrRenderEnvironment even = createEvenEnvironment(f, {4000, 4000, 4000});
-        ViewDesc view = frontView(scene);
-        view.exposure = 0.001f;
-        const Technique techniques[] = {Technique_Forward, Technique_Visbuffer, Technique_Gbuffer};
-        // The surfaces in the dark, and then the background of an even environment, which the black surface would
-        // reflect.
-        const bool lits[] = {false, true};
-        for (bool lit : lits) {
-            if (lit)
-                setEnvironment(f, scene, even);
-            for (Technique technique : techniques) {
-                if (!f.supports(technique))
-                    continue;
-                CAPTURE(lit);
-                CAPTURE(int(technique));
-                view.technique = technique;
-                Image image = f.view(view);
-                if (lit) {
-                    CHECK(near(image.at(1, 1), {4, 4, 4}, 4e-3f));
-                } else {
-                    CHECK(near(image.at(kCenter, kCenter), {2, 1, 0.5f}, 2e-3f));
-                    CHECK(near(image.at(kCenter + 8, kCenter), {0.25f, 0.5f, 1}, 1e-3f));
-                }
-            }
-        }
-        prRenderEnvironmentDestroy(f.render, even);
-        prRenderSceneDestroy(f.render, scene);
-    });
-}
-
-TEST_CASE("an emission is luminance under the view's exposure, or the view's own value at any exposure") {
-    onEachDevice([](Fixture& f) {
-        PrRenderScene scene = prRenderSceneCreate(f.render);
-        PrRenderMesh quad = createQuad(f);
-        // Black surfaces that emit the same numbers: a glTF material, with a strength, and a preview surface, each in
-        // both units. Three quads lie across the top row and three across the bottom.
-        PrRenderKhronosPbrMaterial gltf = prRenderKhronosPbrMaterialDefault();
-        gltf.baseColor = {0, 0, 0, 1};
-        gltf.metallic = 0;
-        gltf.emissive = {0.25f, 0.125f, 0.5f};
-        gltf.emissiveStrength = 2;
-        PrRenderUsdPreviewMaterial preview = prRenderUsdPreviewMaterialDefault();
-        preview.diffuseColor = {0, 0, 0};
-        preview.emissiveColor = {0.5f, 0.25f, 1};
-        PrRenderMaterial materials[2][2];
-        for (PrRenderEmission emission = 0; emission < PrRenderEmission_Count; ++emission) {
-            gltf.emission = emission;
-            preview.emission = emission;
-            materials[emission][0] = createGltf(f, gltf);
-            materials[emission][1] = prRenderMaterialCreate(f.render);
-            prRenderMaterialSetUsdPreview(f.render, materials[emission][1], &preview);
-        }
-        PrRenderUpdate* update = prRenderUpdateBegin(f.render, scene);
-        for (uint32_t emission = 0; emission < 2; ++emission) {
-            for (uint32_t kind = 0; kind < 2; ++kind) {
-                PrVec3 at{kind == 0 ? -0.5f : 0.5f, emission == 0 ? 0.5f : -0.5f, 0};
-                addInstance(update, quad, materials[emission][kind], placed(at, {0.25f, 0.25f, 1}));
-            }
-        }
-        prRenderUpdateCommit(update);
-        ViewDesc view = frontView(scene);
-        const Technique techniques[] = {Technique_Forward, Technique_Visbuffer, Technique_Gbuffer};
-        const float exposures[] = {1, 0.001f, 50};
-        for (Technique technique : techniques) {
-            if (!f.supports(technique))
-                continue;
-            for (float exposure : exposures) {
-                CAPTURE(int(technique));
-                CAPTURE(exposure);
-                view.technique = technique;
-                view.exposure = exposure;
-                Image image = f.view(view);
-                // Nits are scaled by the exposure, and the view's values are kept as they are.
-                PrVec3 nits = PrVec3{0.5f, 0.25f, 1} * exposure;
-                float tolerance = 2e-3f * prF32Max(1, exposure);
-                for (uint32_t kind = 0; kind < 2; ++kind) {
-                    PrUVec2 luminance = pixelOf(view, {kind == 0 ? -0.5f : 0.5f, 0.5f, 0});
-                    PrUVec2 shown = pixelOf(view, {kind == 0 ? -0.5f : 0.5f, -0.5f, 0});
-                    CHECK(near(image.at(luminance.x, luminance.y), nits, tolerance));
-                    CHECK(near(image.at(shown.x, shown.y), {0.5f, 0.25f, 1}, 2e-3f));
-                }
-            }
-        }
-        prRenderSceneDestroy(f.render, scene);
-    });
-}
-
 TEST_CASE("a reflected-light meter reads luminance by ISO 2720's constant, and an exposure adapts by its half-life") {
     // log2(L * 100 / 12.5), whose exposure shows L as 12.5 / 120.
     CHECK(prRenderEv100FromLuminance(1) == doctest::Approx(3).epsilon(1e-6));
@@ -334,79 +188,6 @@ TEST_CASE("a reflected-light meter reads luminance by ISO 2720's constant, and a
     CHECK(prRenderEv100Adapt(10, 14, 0, 0.5f) == 10);
     CHECK(prRenderEv100Adapt(10, 14, 0.1f, 0) == 14);
     CHECK(prRenderEv100Adapt(10, 6, 0.5f, 0.5f) == doctest::Approx(8).epsilon(1e-6));
-}
-
-TEST_CASE("a meter reads the luminance that a view shows, whatever its exposure, and leaves out what has no light") {
-    onEachDevice([](Fixture& f) {
-        PrRenderScene scene = prRenderSceneCreate(f.render);
-        PrRenderMesh quad = createQuad(f);
-        // Black surfaces that emit 100 and 1600 nits, whose logarithms' mean is that of 400 nits.
-        PrRenderKhronosPbrMaterial gltf = prRenderKhronosPbrMaterialDefault();
-        gltf.baseColor = {0, 0, 0, 1};
-        gltf.metallic = 0;
-        gltf.emissive = {100, 100, 100};
-        PrRenderMaterial dim = createGltf(f, gltf);
-        gltf.emissive = {1600, 1600, 1600};
-        PrRenderMaterial bright = createGltf(f, gltf);
-        PrRenderMeter meter = prRenderMeterCreate(f.render);
-        CHECK(prRenderMeterRead(f.render, meter).serial == 0);
-        // The view's pixels are the meter's cells, so each half of the view is half of the cells.
-        ViewDesc view = frontView(scene);
-        view.extent = {kPrRenderMeterGrid, kPrRenderMeterGrid};
-        view.meter = meter;
-
-        SUBCASE("halves") {
-            PrRenderUpdate* update = prRenderUpdateBegin(f.render, scene);
-            addInstance(update, quad, dim, placed({-0.5f, 0, 0}, {0.5f, 1, 1}));
-            addInstance(update, quad, bright, placed({0.5f, 0, 0}, {0.5f, 1, 1}));
-            prRenderUpdateCommit(update);
-            const float exposures[] = {1.0f / 400, 1.0f / 40000, 0.1f};
-            uint64_t serial = 0;
-            for (float exposure : exposures) {
-                CAPTURE(exposure);
-                view.exposure = exposure;
-                f.view(view);
-                PrRenderMeterReading reading = prRenderMeterRead(f.render, meter);
-                CHECK(reading.serial == serial + 1);
-                serial = reading.serial;
-                CHECK(reading.exposure == exposure);
-                CHECK(reading.coverage == doctest::Approx(1));
-                CHECK(reading.luminance == doctest::Approx(400).epsilon(0.01));
-                CHECK(reading.ev100 == doctest::Approx(prRenderEv100FromLuminance(400)).epsilon(0.002));
-            }
-        }
-        SUBCASE("the background has no light, and the brightest tenth does not count") {
-            // A quad of 100 nits over a quarter of the view, and a sliver of 1600 nits that is a sixteenth of it,
-            // against no environment.
-            PrRenderUpdate* update = prRenderUpdateBegin(f.render, scene);
-            addInstance(update, quad, dim, placed({0, 0, 0}, {0.5f, 0.5f, 1}));
-            addInstance(update, quad, bright, placed({0.5f, 0.75f, 0.1f}, {0.5f, 0.125f, 1}));
-            prRenderUpdateCommit(update);
-            view.exposure = 1.0f / 100;
-            f.view(view);
-            PrRenderMeterReading reading = prRenderMeterRead(f.render, meter);
-            // The sliver lies outside the quad, so a fifth of what has light is bright, which is more than a tenth:
-            // part of it counts. A quarter plus a sixteenth of the view has light.
-            CHECK(reading.coverage == doctest::Approx(0.25 + 0.0625).epsilon(0.02));
-            double brightShare = 0.0625 / 0.3125;
-            double counted = brightShare - 0.1;
-            double expected = (0.7 * 6.643856 + counted * 10.643856) / (0.7 + counted);
-            CHECK(prF32Log2(reading.luminance) == doctest::Approx(expected).epsilon(0.005));
-        }
-        SUBCASE("a view of nothing") {
-            view.exposure = 1;
-            f.view(view);
-            PrRenderMeterReading reading = prRenderMeterRead(f.render, meter);
-            CHECK(reading.serial == 1);
-            CHECK(reading.coverage == 0);
-            CHECK(reading.luminance == 0);
-        }
-        prRenderMeterDestroy(f.render, meter);
-        prRenderSceneDestroy(f.render, scene);
-        // A destroyed meter has no reading.
-        f.frame();
-        CHECK(prRenderMeterRead(f.render, meter).serial == 0);
-    });
 }
 
 TEST_CASE("a vertex's geometry packs to its precision") {
@@ -542,295 +323,387 @@ TEST_CASE("the library's shader set has the library's material types, with their
     CHECK(defaults.normalTexture.scale[0] == 1);
 }
 
-TEST_CASE("an id names one object at a time, and is taken again only after a frame applies the destruction") {
-    onEachDevice([](Fixture& f) {
-        PrRenderMesh a = prRenderMeshCreate(f.render);
-        PrRenderMesh b = prRenderMeshCreate(f.render);
-        PrRenderMesh c = prRenderMeshCreate(f.render);
-        CHECK(a.id == 1);
-        CHECK(b.id == 2);
-        CHECK(c.id == 3);
-        // Each kind of object has ids of its own.
-        CHECK(prRenderMaterialCreate(f.render).id == 1);
-        CHECK(prRenderTextureCreate(f.render).id == 1);
-        CHECK(prRenderSceneCreate(f.render).id == 1);
+TEST_CASE("a scene's meter reads the lights and the environment as the shaders compute them") {
+    RenderTest f;
+    PrRenderScene scene = prRenderSceneCreate(f.render);
+    PrRenderUpdate* update = prRenderUpdateBegin(f.render, scene);
+    // A sun of 1000 lux shining down.
+    PrRenderLightDesc sun = prRenderLightDescDefault();
+    sun.intensity = 1000;
+    PrRenderLight sunLight = prRenderLightAdd(update, &sun);
+    prRenderUpdateCommit(update);
+    f.frame();
+    CHECK(prRenderSceneIlluminance(f.render, scene, {0, 0, 0}) == doctest::Approx(1000));
+    CHECK(prRenderSceneIlluminance(f.render, PrRenderScene{}, {0, 0, 0}) == 0);
 
-        prRenderMeshDestroy(f.render, b);
-        CHECK(prRenderMeshCreate(f.render).id == 4);
-        f.frame();
-        CHECK(prRenderMeshCreate(f.render).id == 2);
-        CHECK(prRenderMeshCreate(f.render).id == 5);
-    });
+    // A green point light of 100 candela 2 m to the side gives 0.7152 * 100 / 4 lux on a plane that faces it, which the
+    // sun's plane does not face. The plane that faces the sun is the brightest.
+    update = prRenderUpdateBegin(f.render, scene);
+    PrRenderLightDesc point = prRenderLightDescDefault();
+    point.kind = PrRenderLightKind_Point;
+    point.color = {0, 1, 0};
+    point.intensity = 100;
+    point.position = {2, 0, 0};
+    prRenderLightAdd(update, &point);
+    prRenderLightRemove(update, sunLight);
+    prRenderUpdateCommit(update);
+    f.frame();
+    CHECK(prRenderSceneIlluminance(f.render, scene, {0, 0, 0}) == doctest::Approx(0.7152 * 25).epsilon(1e-5));
+    // Its range windows it as glTF's falloff does: (1 - (d / r)^4) at d of 2 and r of 4.
+    update = prRenderUpdateBegin(f.render, scene);
+    point.range = 4;
+    prRenderLightSet(update, PrRenderLight{2}, &point);
+    prRenderUpdateCommit(update);
+    f.frame();
+    CHECK(prRenderSceneIlluminance(f.render, scene, {0, 0, 0}) ==
+        doctest::Approx(0.7152 * 25 * (1 - 1.0 / 16)).epsilon(1e-5));
+
+    // An even environment of 10 nits, at an intensity of 3, gives every plane pi * 30 lux besides.
+    PrRenderEnvironment even = createEvenEnvironment(f, {10, 10, 10});
+    setEnvironment(f, scene, even, 3);
+    f.frame();
+    CHECK(prRenderSceneIlluminance(f.render, scene, {0, 0, 0}) ==
+        doctest::Approx(0.7152 * 25 * (1 - 1.0 / 16) + kPrF64Pi * 30).epsilon(1e-3));
+    prRenderEnvironmentDestroy(f.render, even);
+    prRenderSceneDestroy(f.render, scene);
+}
+
+TEST_CASE("a meter takes a reading of each view that it reads, and has none once it is destroyed") {
+    RenderTest f;
+    PrRenderScene scene = prRenderSceneCreate(f.render);
+    PrRenderMeter meter = prRenderMeterCreate(f.render);
+    CHECK(prRenderMeterRead(f.render, meter).serial == 0);
+    ViewDesc view = frontView(scene);
+    view.extent = {kPrRenderMeterGrid, kPrRenderMeterGrid};
+    view.meter = meter;
+    const float exposures[] = {1.0f / 400, 0.1f};
+    for (uint32_t i = 0; i < 2; ++i) {
+        view.exposure = exposures[i];
+        f.view(view);
+        PrRenderMeterReading reading = prRenderMeterRead(f.render, meter);
+        CHECK(reading.serial == i + 1);
+        CHECK(reading.exposure == exposures[i]);
+    }
+    prRenderMeterDestroy(f.render, meter);
+    prRenderSceneDestroy(f.render, scene);
+    f.frame();
+    CHECK(prRenderMeterRead(f.render, meter).serial == 0);
+}
+
+TEST_CASE("an id names one object at a time, and is taken again only after a frame applies the destruction") {
+    RenderTest f;
+    PrRenderMesh a = prRenderMeshCreate(f.render);
+    PrRenderMesh b = prRenderMeshCreate(f.render);
+    PrRenderMesh c = prRenderMeshCreate(f.render);
+    CHECK(a.id == 1);
+    CHECK(b.id == 2);
+    CHECK(c.id == 3);
+    // Each kind of object has ids of its own.
+    CHECK(prRenderMaterialCreate(f.render).id == 1);
+    CHECK(prRenderTextureCreate(f.render).id == 1);
+    CHECK(prRenderSceneCreate(f.render).id == 1);
+
+    prRenderMeshDestroy(f.render, b);
+    CHECK(prRenderMeshCreate(f.render).id == 4);
+    f.frame();
+    CHECK(prRenderMeshCreate(f.render).id == 2);
+    CHECK(prRenderMeshCreate(f.render).id == 5);
 }
 
 TEST_CASE("a renderer counts its objects until a frame applies their destruction") {
-    onEachDevice([](Fixture& f) {
-        PrRenderInfo before = prRenderInfo(f.render);
-        PrRenderMesh mesh = prRenderMeshCreate(f.render);
-        PrRenderMaterial material = prRenderMaterialCreate(f.render);
-        PrRenderTexture texture = prRenderTextureCreate(f.render);
-        PrRenderEnvironment environment = prRenderEnvironmentCreate(f.render);
-        PrRenderScene scene = prRenderSceneCreate(f.render);
-        PrRenderInfo made = prRenderInfo(f.render);
-        CHECK(made.meshCount == before.meshCount + 1);
-        CHECK(made.materialCount == before.materialCount + 1);
-        CHECK(made.textureCount == before.textureCount + 1);
-        CHECK(made.environmentCount == before.environmentCount + 1);
-        CHECK(made.sceneCount == before.sceneCount + 1);
+    RenderTest f;
+    PrRenderInfo before = prRenderInfo(f.render);
+    PrRenderMesh mesh = prRenderMeshCreate(f.render);
+    PrRenderMaterial material = prRenderMaterialCreate(f.render);
+    PrRenderTexture texture = prRenderTextureCreate(f.render);
+    PrRenderEnvironment environment = prRenderEnvironmentCreate(f.render);
+    PrRenderScene scene = prRenderSceneCreate(f.render);
+    PrRenderInfo made = prRenderInfo(f.render);
+    CHECK(made.meshCount == before.meshCount + 1);
+    CHECK(made.materialCount == before.materialCount + 1);
+    CHECK(made.textureCount == before.textureCount + 1);
+    CHECK(made.environmentCount == before.environmentCount + 1);
+    CHECK(made.sceneCount == before.sceneCount + 1);
 
-        prRenderMeshDestroy(f.render, mesh);
-        prRenderMaterialDestroy(f.render, material);
-        prRenderTextureDestroy(f.render, texture);
-        prRenderEnvironmentDestroy(f.render, environment);
-        prRenderSceneDestroy(f.render, scene);
-        CHECK(prRenderInfo(f.render).meshCount == made.meshCount);
-        f.frame();
-        PrRenderInfo after = prRenderInfo(f.render);
-        CHECK(after.meshCount == before.meshCount);
-        CHECK(after.materialCount == before.materialCount);
-        CHECK(after.textureCount == before.textureCount);
-        CHECK(after.environmentCount == before.environmentCount);
-        CHECK(after.sceneCount == before.sceneCount);
-    });
+    prRenderMeshDestroy(f.render, mesh);
+    prRenderMaterialDestroy(f.render, material);
+    prRenderTextureDestroy(f.render, texture);
+    prRenderEnvironmentDestroy(f.render, environment);
+    prRenderSceneDestroy(f.render, scene);
+    CHECK(prRenderInfo(f.render).meshCount == made.meshCount);
+    f.frame();
+    PrRenderInfo after = prRenderInfo(f.render);
+    CHECK(after.meshCount == before.meshCount);
+    CHECK(after.materialCount == before.materialCount);
+    CHECK(after.textureCount == before.textureCount);
+    CHECK(after.environmentCount == before.environmentCount);
+    CHECK(after.sceneCount == before.sceneCount);
 }
 
 TEST_CASE("an update's changes take effect together, when a frame begins after its commit") {
-    onEachDevice([](Fixture& f) {
-        PrRenderScene scene = prRenderSceneCreate(f.render);
-        PrRenderMesh quad = createQuad(f);
-        PrRenderMaterial red = createUnlit(f, {1, 0, 0, 1});
-        ViewDesc view = frontView(scene);
+    RenderTest f;
+    PrRenderScene scene = prRenderSceneCreate(f.render);
+    PrRenderMesh quad = createQuad(f);
+    PrRenderMaterial red = createUnlit(f, {1, 0, 0, 1});
 
-        PrRenderUpdate* update = prRenderUpdateBegin(f.render, scene);
-        PrRenderInstance first = addInstance(update, quad, red, placed({0, 0, 0}));
-        PrRenderInstance second = addInstance(update, quad, red, placed({0, 0, -1}));
-        PrRenderLightDesc light = prRenderLightDescDefault();
-        PrRenderLight sun = prRenderLightAdd(update, &light);
-        CHECK(first.id == 1);
-        CHECK(second.id == 2);
-        CHECK(sun.id == 1);
+    PrRenderUpdate* update = prRenderUpdateBegin(f.render, scene);
+    PrRenderInstance first = addInstance(update, quad, red, placed({0, 0, 0}));
+    PrRenderInstance second = addInstance(update, quad, red, placed({0, 0, -1}));
+    PrRenderLightDesc light = prRenderLightDescDefault();
+    PrRenderLight sun = prRenderLightAdd(update, &light);
+    CHECK(first.id == 1);
+    CHECK(second.id == 2);
+    CHECK(sun.id == 1);
 
-        // An update that is open changes nothing.
-        Image before = f.view(view);
-        // The scene's instance records are a buffer of the device, which a pass of the application's may write.
-        CHECK(prRenderSceneInstanceBuffer(f.render, scene).id != 0);
-        CHECK(prRenderSceneInstanceBuffer(f.render, PrRenderScene{}).id == 0);
-        CHECK(prRenderSceneInstanceCount(f.render, scene) == 0);
-        CHECK(prRenderSceneLightCount(f.render, scene) == 0);
-        CHECK(near(before.at(kCenter, kCenter), kBlack, 0));
+    // An update that is open changes nothing.
+    f.frame();
+    // The scene's instance records are a buffer of the device, which a pass of the application's may write.
+    CHECK(prRenderSceneInstanceBuffer(f.render, scene).id != 0);
+    CHECK(prRenderSceneInstanceBuffer(f.render, PrRenderScene{}).id == 0);
+    CHECK(prRenderSceneInstanceCount(f.render, scene) == 0);
+    CHECK(prRenderSceneLightCount(f.render, scene) == 0);
 
-        prRenderUpdateCommit(update);
-        CHECK(prRenderSceneInstanceCount(f.render, scene) == 0);
-        Image after = f.view(view);
-        CHECK(prRenderSceneInstanceCount(f.render, scene) == 2);
-        CHECK(prRenderSceneLightCount(f.render, scene) == 1);
-        CHECK(near(after.at(kCenter, kCenter), kRed, 0));
+    // A commit changes nothing until a frame begins.
+    prRenderUpdateCommit(update);
+    CHECK(prRenderSceneInstanceCount(f.render, scene) == 0);
+    f.frame();
+    CHECK(prRenderSceneInstanceCount(f.render, scene) == 2);
+    CHECK(prRenderSceneLightCount(f.render, scene) == 1);
+    CHECK(centerOf(f, scene, second).z == doctest::Approx(-1));
 
-        // A removed instance and light give their ids back once a frame has applied the removal.
-        PrRenderUpdate* removal = prRenderUpdateBegin(f.render, scene);
-        prRenderInstanceRemove(removal, first);
-        prRenderLightRemove(removal, sun);
-        PrRenderInstance third = addInstance(removal, quad, red, placed({0, 0, -2}));
-        CHECK(third.id == 3);
-        prRenderUpdateCommit(removal);
-        f.frame();
-        CHECK(prRenderSceneInstanceCount(f.render, scene) == 2);
-        CHECK(prRenderSceneLightCount(f.render, scene) == 0);
-        PrRenderUpdate* reuse = prRenderUpdateBegin(f.render, scene);
-        CHECK(addInstance(reuse, quad, red, placed({0, 0, -3})).id == 1);
-        CHECK(prRenderLightAdd(reuse, &light).id == 1);
-        prRenderUpdateCommit(reuse);
-        f.frame();
-        CHECK(prRenderSceneInstanceCount(f.render, scene) == 3);
-    });
+    // A removed instance and light give their ids back once a frame has applied the removal.
+    PrRenderUpdate* removal = prRenderUpdateBegin(f.render, scene);
+    prRenderInstanceRemove(removal, first);
+    prRenderLightRemove(removal, sun);
+    PrRenderInstance third = addInstance(removal, quad, red, placed({0, 0, -2}));
+    CHECK(third.id == 3);
+    prRenderUpdateCommit(removal);
+    f.frame();
+    CHECK(prRenderSceneInstanceCount(f.render, scene) == 2);
+    CHECK(prRenderSceneLightCount(f.render, scene) == 0);
+    PrRenderInstancePart removed{};
+    CHECK_FALSE(prRenderSceneInstancePart(f.render, scene, first, 0, &removed));
+    PrRenderUpdate* reuse = prRenderUpdateBegin(f.render, scene);
+    CHECK(addInstance(reuse, quad, red, placed({0, 0, -3})).id == 1);
+    CHECK(prRenderLightAdd(reuse, &light).id == 1);
+    prRenderUpdateCommit(reuse);
+    f.frame();
+    CHECK(prRenderSceneInstanceCount(f.render, scene) == 3);
+    CHECK(centerOf(f, scene, first).z == doctest::Approx(-3));
 }
 
 TEST_CASE("a discarded update changes nothing and gives its ids back") {
-    onEachDevice([](Fixture& f) {
-        PrRenderScene scene = prRenderSceneCreate(f.render);
-        PrRenderMesh quad = createQuad(f);
-        PrRenderMaterial red = createUnlit(f, {1, 0, 0, 1});
-        PrRenderUpdate* discarded = prRenderUpdateBegin(f.render, scene);
-        CHECK(addInstance(discarded, quad, red, placed({0, 0, 0})).id == 1);
-        prRenderUpdateDiscard(discarded);
-        f.frame();
-        CHECK(prRenderSceneInstanceCount(f.render, scene) == 0);
-        PrRenderUpdate* update = prRenderUpdateBegin(f.render, scene);
-        CHECK(addInstance(update, quad, red, placed({0, 0, 0})).id == 1);
-        prRenderUpdateCommit(update);
-        f.frame();
-        CHECK(prRenderSceneInstanceCount(f.render, scene) == 1);
-    });
+    RenderTest f;
+    PrRenderScene scene = prRenderSceneCreate(f.render);
+    PrRenderMesh quad = createQuad(f);
+    PrRenderMaterial red = createUnlit(f, {1, 0, 0, 1});
+    PrRenderUpdate* discarded = prRenderUpdateBegin(f.render, scene);
+    CHECK(addInstance(discarded, quad, red, placed({0, 0, 0})).id == 1);
+    prRenderUpdateDiscard(discarded);
+    f.frame();
+    CHECK(prRenderSceneInstanceCount(f.render, scene) == 0);
+    PrRenderUpdate* update = prRenderUpdateBegin(f.render, scene);
+    CHECK(addInstance(update, quad, red, placed({0, 0, 0})).id == 1);
+    prRenderUpdateCommit(update);
+    f.frame();
+    CHECK(prRenderSceneInstanceCount(f.render, scene) == 1);
 }
 
 TEST_CASE("updates take effect in the order of their commits, and transforms are set in bulk") {
-    onEachDevice([](Fixture& f) {
-        PrRenderScene scene = prRenderSceneCreate(f.render);
-        PrRenderMesh quad = createQuad(f);
-        PrRenderMaterial red = createUnlit(f, {1, 0, 0, 1});
-        PrRenderMaterial green = createUnlit(f, {0, 1, 0, 1});
-        PrRenderUpdate* update = prRenderUpdateBegin(f.render, scene);
-        PrRenderInstance instances[2] = {
-            addInstance(update, quad, red, placed({0, 0, -1})),
-            addInstance(update, quad, green, placed({0, 0, -2})),
-        };
-        prRenderUpdateCommit(update);
-        ViewDesc view = frontView(scene);
-        CHECK(near(f.view(view).at(kCenter, kCenter), kRed, 0));
+    RenderTest f;
+    PrRenderScene scene = prRenderSceneCreate(f.render);
+    PrRenderMesh quad = createQuad(f);
+    PrRenderMaterial red = createUnlit(f, {1, 0, 0, 1});
+    PrRenderUpdate* update = prRenderUpdateBegin(f.render, scene);
+    PrRenderInstance instances[2] = {
+        addInstance(update, quad, red, placed({0, 0, -1})),
+        addInstance(update, quad, red, placed({0, 0, -2})),
+    };
+    prRenderUpdateCommit(update);
 
-        // Two updates move both quads, and the one committed last decides where they are: green in front.
-        PrAffine3 greenInFront[2] = {placed({0, 0, -2}), placed({0, 0, -1})};
-        PrAffine3 redInFront[2] = {placed({0, 0, -1}), placed({0, 0, -3})};
-        PrRenderUpdate* early = prRenderUpdateBegin(f.render, scene);
-        PrRenderUpdate* late = prRenderUpdateBegin(f.render, scene);
-        prRenderInstanceSetTransforms(late, instances, greenInFront, 2);
-        prRenderInstanceSetTransforms(early, instances, redInFront, 2);
-        prRenderUpdateCommit(early);
-        prRenderUpdateCommit(late);
-        CHECK(near(f.view(view).at(kCenter, kCenter), kGreen, 0));
-
-        // An instance takes a new material for a part, and stops being seen by a view whose mask it does not share.
-        PrRenderUpdate* change = prRenderUpdateBegin(f.render, scene);
-        prRenderInstanceSetMaterial(change, instances[1], 0, red);
-        prRenderUpdateCommit(change);
-        CHECK(near(f.view(view).at(kCenter, kCenter), kRed, 0));
-        PrRenderUpdate* hide = prRenderUpdateBegin(f.render, scene);
-        prRenderInstanceSetMasks(hide, instances[1], PrRenderMobilityFlag_Dynamic, 2);
-        prRenderInstanceSetMasks(hide, instances[0], PrRenderMobilityFlag_Dynamic, 2);
-        prRenderUpdateCommit(hide);
-        view.mask = 1;
-        CHECK(near(f.view(view).at(kCenter, kCenter), kBlack, 0));
-        view.mask = 2;
-        CHECK(near(f.view(view).at(kCenter, kCenter), kRed, 0));
-    });
+    // Two updates move both quads, and the one committed last decides where they are, whichever began first.
+    PrAffine3 lateWorlds[2] = {placed({0, 0, -2}), placed({0, 0, -1})};
+    PrAffine3 earlyWorlds[2] = {placed({0, 0, -1}), placed({0, 0, -3})};
+    PrRenderUpdate* early = prRenderUpdateBegin(f.render, scene);
+    PrRenderUpdate* late = prRenderUpdateBegin(f.render, scene);
+    prRenderInstanceSetTransforms(late, instances, lateWorlds, 2);
+    prRenderInstanceSetTransforms(early, instances, earlyWorlds, 2);
+    prRenderUpdateCommit(early);
+    prRenderUpdateCommit(late);
+    f.frame();
+    CHECK(centerOf(f, scene, instances[0]).z == doctest::Approx(-2));
+    CHECK(centerOf(f, scene, instances[1]).z == doctest::Approx(-1));
+    // One transform moves one instance, and scales its bounds with it.
+    PrRenderUpdate* one = prRenderUpdateBegin(f.render, scene);
+    PrAffine3 moved = placed({3, 0, 0}, {2, 2, 2});
+    prRenderInstanceSetTransform(one, instances[1], &moved);
+    prRenderUpdateCommit(one);
+    f.frame();
+    PrRenderInstancePart part{};
+    REQUIRE(prRenderSceneInstancePart(f.render, scene, instances[1], 0, &part));
+    CHECK(part.bounds.center.x == doctest::Approx(3));
+    CHECK(part.bounds.radius == doctest::Approx(2 * prF32Sqrt(2)).epsilon(1e-3));
+    CHECK(centerOf(f, scene, instances[0]).z == doctest::Approx(-2));
 }
 
 TEST_CASE("threads commit updates and create resources while frames render, and each update arrives whole") {
     if (!prThreadSupported())
         return;
-    onEachDevice([](Fixture& f) {
-        constexpr uint32_t kThreads = 3;
-        constexpr uint32_t kUpdates = 40;
-        constexpr uint32_t kInstances = 7;
-        PrRenderScene scene = prRenderSceneCreate(f.render);
-        ViewDesc view = frontView(scene);
-        view.extent = {8, 8};
-        Producer producers[kThreads];
-        PrThread threads[kThreads];
-        for (uint32_t i = 0; i < kThreads; ++i) {
-            producers[i].render = f.render;
-            producers[i].scene = scene;
-            producers[i].updates = kUpdates;
-            producers[i].instances = kInstances;
-            producers[i].done.store(false);
-            prThreadStart(&threads[i], produce, &producers[i]);
-        }
-        // Frames render while the threads work. Each sees only whole updates.
-        bool working = true;
-        while (working) {
-            working = false;
-            for (const Producer& producer : producers)
-                working = working || !producer.done.load();
-            f.view(view);
-            CHECK(prRenderSceneInstanceCount(f.render, scene) % kInstances == 0);
-        }
-        for (PrThread& thread : threads)
-            prThreadJoin(&thread);
+    RenderTest f;
+    constexpr uint32_t kThreads = 3;
+    constexpr uint32_t kUpdates = 40;
+    constexpr uint32_t kInstances = 7;
+    PrRenderScene scene = prRenderSceneCreate(f.render);
+    ViewDesc view = frontView(scene);
+    view.extent = {8, 8};
+    Producer producers[kThreads];
+    PrThread threads[kThreads];
+    for (uint32_t i = 0; i < kThreads; ++i) {
+        producers[i].render = f.render;
+        producers[i].scene = scene;
+        producers[i].updates = kUpdates;
+        producers[i].instances = kInstances;
+        producers[i].done.store(false);
+        prThreadStart(&threads[i], produce, &producers[i]);
+    }
+    // Frames render while the threads work. Each sees only whole updates.
+    bool working = true;
+    while (working) {
+        working = false;
+        for (const Producer& producer : producers)
+            working = working || !producer.done.load();
         f.view(view);
-        CHECK(prRenderSceneInstanceCount(f.render, scene) == kThreads * kUpdates * kInstances);
-        // Each thread's mesh has data by now.
-        for (uint32_t id = 1; id <= kThreads; ++id)
-            CHECK(prRenderMeshIsReady(f.render, PrRenderMesh{id}));
-    });
+        CHECK(prRenderSceneInstanceCount(f.render, scene) % kInstances == 0);
+    }
+    for (PrThread& thread : threads)
+        prThreadJoin(&thread);
+    f.view(view);
+    CHECK(prRenderSceneInstanceCount(f.render, scene) == kThreads * kUpdates * kInstances);
+    // Each thread's mesh has data by now.
+    for (uint32_t id = 1; id <= kThreads; ++id)
+        CHECK(prRenderMeshIsReady(f.render, PrRenderMesh{id}));
 }
 
-TEST_CASE("a frame renders with resources whose data has not arrived") {
-    onEachDevice([](Fixture& f) {
-        PrRenderScene scene = prRenderSceneCreate(f.render);
-        PrRenderMesh mesh = prRenderMeshCreate(f.render);
-        PrRenderTexture texture = prRenderTextureCreate(f.render);
-        f.samplers.set(texture.id, prGpuSamplerDescDefault(PrGpuFilter_Nearest, PrGpuAddress_Repeat));
-        PrRenderMaterial material = prRenderMaterialCreate(f.render);
-        PrRenderUpdate* update = prRenderUpdateBegin(f.render, scene);
-        addInstance(update, mesh, material, placed({0, 0, 0}));
-        prRenderUpdateCommit(update);
-        PrRenderEnvironment environment = prRenderEnvironmentCreate(f.render);
-        setEnvironment(f, scene, environment);
-        ViewDesc view = frontView(scene);
+TEST_CASE("a frame renders with resources whose data has not arrived, and each is ready once its data is") {
+    RenderTest f;
+    PrRenderScene scene = prRenderSceneCreate(f.render);
+    PrRenderMesh mesh = prRenderMeshCreate(f.render);
+    PrRenderTexture texture = prRenderTextureCreate(f.render);
+    PrRenderMaterial material = prRenderMaterialCreate(f.render);
+    PrRenderUnlitMaterial unlit = prRenderUnlitMaterialDefault();
+    unlit.colorTexture = useOf(f, texture);
+    prRenderMaterialSetUnlit(f.render, material, &unlit);
+    PrRenderUpdate* update = prRenderUpdateBegin(f.render, scene);
+    PrRenderInstance instance = addInstance(update, mesh, material, placed({0, 0, 0}));
+    prRenderUpdateCommit(update);
+    PrRenderEnvironment environment = prRenderEnvironmentCreate(f.render);
+    setEnvironment(f, scene, environment);
+    ViewDesc view = frontView(scene);
 
-        // The instance exists, and is not drawn while its mesh has no data. The environment has no light yet, so the
-        // view shows black.
-        Image dark = f.view(view);
-        CHECK(prRenderSceneInstanceCount(f.render, scene) == 1);
-        CHECK_FALSE(prRenderMeshIsReady(f.render, mesh));
-        CHECK_FALSE(prRenderEnvironmentIsReady(f.render, environment));
-        CHECK(prRenderEnvironmentInfo(f.render, environment).texture.id == 0);
-        CHECK(near(dark.at(kCenter, kCenter), {0, 0, 0}, 0));
+    // The instance exists, and is not drawn while its mesh has no data.
+    f.view(view);
+    CHECK(prRenderSceneInstanceCount(f.render, scene) == 1);
+    PrRenderInstancePart part{};
+    CHECK_FALSE(prRenderSceneInstancePart(f.render, scene, instance, 0, &part));
+    CHECK_FALSE(prRenderMeshIsReady(f.render, mesh));
+    CHECK_FALSE(prRenderTextureIsReady(f.render, texture));
+    CHECK_FALSE(prRenderEnvironmentIsReady(f.render, environment));
+    CHECK(prRenderEnvironmentInfo(f.render, environment).texture.id == 0);
 
-        // With light, the environment is the view's background.
-        CubeTexels even = cubeOf(1, [](PrVec3) { return PrVec3{0.5f, 0.5f, 0.5f}; });
-        PrRenderRadianceImage faces[6];
-        for (uint32_t face = 0; face < 6; ++face) {
-            const uint8_t* data = reinterpret_cast<const uint8_t*>(even.at(face, 0, 0));
-            faces[face] = {.pixels = {data, 3 * sizeof(float), {1, 1}}, .channels = 3};
-        }
-        REQUIRE(prRenderEnvironmentSetCube(f.render, environment, faces) == PrStatus_Ok);
-        CHECK_FALSE(prRenderEnvironmentIsReady(f.render, environment));
-        Image empty = f.view(view);
-        CHECK(prRenderEnvironmentIsReady(f.render, environment));
-        CHECK(near(empty.at(kCenter, kCenter), {0.5f, 0.5f, 0.5f}, 1e-4f));
+    // The environment is ready once a frame has filtered its light.
+    CubeTexels even = cubeOf(1, [](PrVec3) { return PrVec3{0.5f, 0.5f, 0.5f}; });
+    PrRenderRadianceImage faces[6];
+    for (uint32_t face = 0; face < 6; ++face) {
+        const uint8_t* data = reinterpret_cast<const uint8_t*>(even.at(face, 0, 0));
+        faces[face] = {.pixels = {data, 3 * sizeof(float), {1, 1}}, .channels = 3};
+    }
+    REQUIRE(prRenderEnvironmentSetCube(f.render, environment, faces) == PrStatus_Ok);
+    CHECK_FALSE(prRenderEnvironmentIsReady(f.render, environment));
+    f.view(view);
+    CHECK(prRenderEnvironmentIsReady(f.render, environment));
+    CHECK(prRenderEnvironmentInfo(f.render, environment).texture.id != 0);
 
-        // With data, the mesh is drawn with the neutral material, since its own is not set: a rough gray under the
-        // environment.
-        Array<FixtureVertex> vertices;
-        for (uint32_t i = 0; i < 4; ++i) {
-            FixtureVertex v;
-            v.position = {i % 2 == 0 ? -1.0f : 1.0f, i < 2 ? 1.0f : -1.0f, 0};
-            v.normal = {0, 0, 1};
-            v.uv0 = {float(i % 2), float(i / 2)};
-            vertices.push(v);
-        }
-        const uint32_t kSquare[6] = {0, 2, 3, 0, 3, 1};
-        Array<uint32_t> indices;
-        for (uint32_t index : kSquare)
-            indices.push(index);
-        PrRenderMeshPart part{.indexCount = 6};
-        setMesh(f, mesh, vertices, indices, &part, 1);
-        Image neutral = f.view(view);
-        CHECK(prRenderMeshIsReady(f.render, mesh));
-        const float* gray = neutral.at(kCenter, kCenter);
-        CHECK(gray[0] > 0.2f);
-        CHECK(gray[0] < 0.3f);
-        CHECK(gray[0] == gray[1]);
+    // The mesh is drawn once it has data, and the texture is ready once it has texels.
+    Array<FixtureVertex> vertices;
+    for (uint32_t i = 0; i < 3; ++i) {
+        FixtureVertex v;
+        v.position = {float(i % 2), float(i / 2), 0};
+        vertices.push(v);
+    }
+    Array<uint32_t> indices;
+    for (uint32_t i = 0; i < 3; ++i)
+        indices.push(i);
+    PrRenderMeshPart meshPart{.indexCount = 3};
+    setMesh(f, mesh, vertices, indices, &meshPart, 1);
+    const uint8_t texel[4] = {0, 255, 255, 255};
+    PrRenderTextureData texels{.format = PrGpuFormat_Rgba8, .extent = {1, 1}, .levelCount = 1, .levels = {{texel, 0}}};
+    REQUIRE(prRenderTextureSetData(f.render, texture, &texels) == PrStatus_Ok);
+    f.view(view);
+    CHECK(prRenderMeshIsReady(f.render, mesh));
+    CHECK(prRenderTextureIsReady(f.render, texture));
+    CHECK(prRenderSceneInstancePart(f.render, scene, instance, 0, &part));
+    CHECK(part.indexCount == 3);
 
-        // A material whose texture has no texels reads the texture as white, and shows the texture's color once it has
-        // texels.
-        PrRenderUnlitMaterial unlit = prRenderUnlitMaterialDefault();
-        unlit.color = {1, 0.5f, 0.25f, 1};
-        unlit.colorTexture = useOf(f, texture);
-        prRenderMaterialSetUnlit(f.render, material, &unlit);
-        Image untextured = f.view(view);
-        CHECK_FALSE(prRenderTextureIsReady(f.render, texture));
-        CHECK(near(untextured.at(kCenter, kCenter), {1, 0.5f, 0.25f}, 1e-3f));
-        const uint8_t texel[4] = {0, 255, 255, 255};
-        PrRenderTextureData texels{.format = PrGpuFormat_Rgba8, .extent = {1, 1}, .levelCount = 1, .levels = {{texel, 0}}};
-        REQUIRE(prRenderTextureSetData(f.render, texture, &texels) == PrStatus_Ok);
-        Image textured = f.view(view);
-        CHECK(prRenderTextureIsReady(f.render, texture));
-        CHECK(near(textured.at(kCenter, kCenter), {0, 0.5f, 0.25f}, 1e-3f));
-
-        // Destroyed resources stop being drawn, and the frame still renders.
-        prRenderTextureDestroy(f.render, texture);
-        CHECK(near(f.view(view).at(kCenter, kCenter), {1, 0.5f, 0.25f}, 1e-3f));
-        prRenderMaterialDestroy(f.render, material);
-        CHECK(f.view(view).at(kCenter, kCenter)[0] < 0.3f);
-        prRenderMeshDestroy(f.render, mesh);
-        CHECK(near(f.view(view).at(kCenter, kCenter), {0.5f, 0.5f, 0.5f}, 0));
-    });
+    // Destroyed resources stop being drawn, and the frame still renders.
+    prRenderTextureDestroy(f.render, texture);
+    prRenderMaterialDestroy(f.render, material);
+    prRenderMeshDestroy(f.render, mesh);
+    f.view(view);
+    CHECK_FALSE(prRenderSceneInstancePart(f.render, scene, instance, 0, &part));
+    CHECK(prRenderSceneInstanceCount(f.render, scene) == 1);
 }
 
 TEST_CASE("a destroyed scene renders nothing, and its id is taken again") {
-    onEachDevice([](Fixture& f) {
+    RenderTest f;
+    PrRenderScene scene = prRenderSceneCreate(f.render);
+    PrRenderMesh quad = createQuad(f);
+    PrRenderMaterial red = createUnlit(f, {1, 0, 0, 1});
+    PrRenderUpdate* update = prRenderUpdateBegin(f.render, scene);
+    addInstance(update, quad, red, placed({0, 0, 0}));
+    prRenderUpdateCommit(update);
+    ViewDesc view = frontView(scene);
+    f.view(view);
+    CHECK(prRenderSceneInstanceCount(f.render, scene) == 1);
+    prRenderSceneDestroy(f.render, scene);
+    f.view(view);
+    CHECK(prRenderSceneInstanceCount(f.render, scene) == 0);
+    CHECK(prRenderSceneCreate(f.render).id == scene.id);
+}
+
+TEST_CASE("the views of a frame share their scene's passes, and a view keeps its depth only if it asks to") {
+    RenderTest f;
+    PrRenderScene scene = prRenderSceneCreate(f.render);
+    PrRenderMesh quad = createQuad(f);
+    PrRenderMaterial lit = createGltf(f, prRenderKhronosPbrMaterialDefault());
+    PrRenderUpdate* update = prRenderUpdateBegin(f.render, scene);
+    addInstance(update, quad, lit, placed({0, 0, 0}));
+    PrRenderLightDesc sun = prRenderLightDescDefault();
+    sun.castsShadows = true;
+    prRenderLightAdd(update, &sun);
+    prRenderUpdateCommit(update);
+    ViewDesc view = frontView(scene);
+    // One view: the light's cull and the shadow map, then the clustering of the view's lights, its cull, depth and
+    // surfaces, and the read. A second view adds its own five, and shares the light's two.
+    f.view(view);
+    CHECK(f.stats.passes == 7);
+    const ViewDesc views[2] = {view, view};
+    Array<Image> images;
+    f.views(views, &images);
+    CHECK(f.stats.passes == 12);
+    // A view that keeps its depth leaves a texture beside its color.
+    f.frame();
+    ViewTextures dropped = f.addView(view);
+    view.keepsDepth = true;
+    ViewTextures kept = f.addView(view);
+    CHECK(dropped.depth.id == 0);
+    CHECK(kept.depth.id != 0);
+    f.record();
+}
+
+TEST_CASE("a lost device leaves every call safe") {
+    PrGpuDevice* device = prGpuMemoryCreate(nullptr);
+    {
+        Fixture f(device);
         PrRenderScene scene = prRenderSceneCreate(f.render);
         PrRenderMesh quad = createQuad(f);
         PrRenderMaterial red = createUnlit(f, {1, 0, 0, 1});
@@ -838,65 +711,40 @@ TEST_CASE("a destroyed scene renders nothing, and its id is taken again") {
         addInstance(update, quad, red, placed({0, 0, 0}));
         prRenderUpdateCommit(update);
         ViewDesc view = frontView(scene);
-        CHECK(near(f.view(view).at(kCenter, kCenter), kRed, 0));
-        prRenderSceneDestroy(f.render, scene);
-        // Its content has no draws, so the view shows the background, which is black.
-        CHECK(near(f.view(view).at(kCenter, kCenter), {0, 0, 0}, 0));
-        CHECK(prRenderSceneInstanceCount(f.render, scene) == 0);
-        CHECK(prRenderSceneCreate(f.render).id == scene.id);
-    });
-}
+        f.view(view);
 
-TEST_CASE("a lost device leaves every call safe") {
-    for (const TestDevice& shared : testDevices()) {
-        PrGpuDeviceOptions options{.validation = true, .slotsOnly = shared.slotsOnly};
-        PrGpuDevice* device = nullptr;
-        REQUIRE(gpuDeviceCreate(shared.backend, &options, &device) == PrStatus_Ok);
-        {
-            TestDevice own{shared.backend, shared.slotsOnly, device};
-            Fixture f(own);
-            PrRenderScene scene = prRenderSceneCreate(f.render);
-            PrRenderMesh quad = createQuad(f);
-            PrRenderMaterial red = createUnlit(f, {1, 0, 0, 1});
-            PrRenderUpdate* update = prRenderUpdateBegin(f.render, scene);
-            addInstance(update, quad, red, placed({0, 0, 0}));
-            prRenderUpdateCommit(update);
-            ViewDesc view = frontView(scene);
-            CHECK(near(f.view(view).at(kCenter, kCenter), kRed, 0));
-
-            prGpuDeviceSimulateLoss(device);
-            PrRenderMesh late = prRenderMeshCreate(f.render);
-            PrRenderGeometryVertex vertices[3] = {};
-            const uint32_t indices[3] = {0, 1, 2};
-            PrRenderMeshPart part{.indexCount = 3};
-            PrRenderMeshData data{
-                .geometry = vertices,
-                .vertexCount = 3,
-                .indices = indices,
-                .indexCount = 3,
-                .parts = &part,
-                .partCount = 1,
-            };
-            CHECK(prRenderMeshSetData(f.render, late, &data) != PrStatus_Ok);
-            PrRenderUpdate* more = prRenderUpdateBegin(f.render, scene);
-            addInstance(more, late, red, placed({0, 0, 0}));
-            prRenderUpdateCommit(more);
-            f.frame();
-            f.addView(view);
-            PrGpuCommands* commands = nullptr;
-            if (prGpuCommandsBegin(device, nullptr, &commands)) {
-                prGpuGraphRecord(f.graph, commands);
-                prGpuCommandsSubmit(commands);
-            }
-            CHECK(prRenderSceneInstanceCount(f.render, scene) == 2);
-
-            // A renderer is not made on a lost device.
-            PrRender* another = nullptr;
-            CHECK(prRenderCreate(device, nullptr, &another) != PrStatus_Ok);
-            CHECK(another == nullptr);
+        prGpuDeviceSimulateLoss(device);
+        PrRenderMesh late = prRenderMeshCreate(f.render);
+        PrRenderGeometryVertex vertices[3] = {};
+        const uint32_t indices[3] = {0, 1, 2};
+        PrRenderMeshPart part{.indexCount = 3};
+        PrRenderMeshData data{
+            .geometry = vertices,
+            .vertexCount = 3,
+            .indices = indices,
+            .indexCount = 3,
+            .parts = &part,
+            .partCount = 1,
+        };
+        CHECK(prRenderMeshSetData(f.render, late, &data) != PrStatus_Ok);
+        PrRenderUpdate* more = prRenderUpdateBegin(f.render, scene);
+        addInstance(more, late, red, placed({0, 0, 0}));
+        prRenderUpdateCommit(more);
+        f.frame();
+        f.addView(view);
+        PrGpuCommands* commands = nullptr;
+        if (prGpuCommandsBegin(device, nullptr, &commands)) {
+            prGpuGraphRecord(f.graph, commands);
+            prGpuCommandsSubmit(commands);
         }
-        prGpuDeviceDestroy(device);
+        CHECK(prRenderSceneInstanceCount(f.render, scene) == 2);
+
+        // A renderer is not made on a lost device.
+        PrRender* another = nullptr;
+        CHECK(prRenderCreate(device, nullptr, &another) != PrStatus_Ok);
+        CHECK(another == nullptr);
     }
+    prGpuDeviceDestroy(device);
 }
 
 TEST_SUITE_END();

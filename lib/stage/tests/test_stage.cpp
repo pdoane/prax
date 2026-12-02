@@ -18,7 +18,7 @@
 #include "pr/texture.h"
 
 #include "tools/harness/harness_gpu.h"
-#include "tools/harness/render_fixture.h"
+#include "tools/harness/render_test.h"
 
 #include "tools/harness/test.h"
 
@@ -115,10 +115,10 @@ const PrTextureSource* sunnySky(PrVec3 toSun, float* irradiance) {
 
 using namespace pr_impl;
 
-TEST_SUITE_BEGIN("stage" * doctest::skip(!gpuTests()));
+TEST_SUITE_BEGIN("stage");
 
 TEST_CASE("a stage frames what it presents, puts the ground under it, and lights it by the sky") {
-    onEachDevice([](Fixture& f) {
+    onEachTier([](Fixture& f) {
         PrRenderScene scene = prRenderSceneCreate(f.render);
         PrStage* stage = prStageCreate(f.render, scene, nullptr);
         PrSphere sphere{};
@@ -177,7 +177,7 @@ TEST_CASE("a stage frames what it presents, puts the ground under it, and lights
 }
 
 TEST_CASE("a stage lights an asset that brings lights by them, and exposes the view by their light") {
-    onEachDevice([](Fixture& f) {
+    onEachTier([](Fixture& f) {
         PrRenderScene scene = prRenderSceneCreate(f.render);
         PrStage* stage = prStageCreate(f.render, scene, nullptr);
         {
@@ -226,7 +226,7 @@ TEST_CASE("a stage exposes the view by the light that a light of an area gives t
             illuminance += kLuminance / (d2 * d2) / (kSteps * kSteps);
         }
     }
-    onEachDevice([&](Fixture& f) {
+    onEachTier([&](Fixture& f) {
         PrRenderScene scene = prRenderSceneCreate(f.render);
         PrStage* stage = prStageCreate(f.render, scene, nullptr);
         {
@@ -259,7 +259,7 @@ TEST_CASE("a stage exposes the view by the light that a light of an area gives t
 }
 
 TEST_CASE("a stage lights with the sun of an environment's image as a light, and hands a tracer the whole image") {
-    onEachDevice([](Fixture& f) {
+    onEachTier([](Fixture& f) {
         PrRenderScene scene = prRenderSceneCreate(f.render);
         PrStage* stage = prStageCreate(f.render, scene, nullptr);
         Asset asset(f, scene, triangleAsset());

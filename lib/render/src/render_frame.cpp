@@ -76,6 +76,10 @@ PrGpuBuffer prRenderMaterialBuffer(const PrRender* render) {
     return render->materialBuffer.buffer;
 }
 
+PrByteView prRenderMaterialBytes(const PrRender* render) {
+    return PrByteView{render->materialBytes.data, render->materialBytes.count};
+}
+
 const PrRenderMaterialSlots* PR_NULLABLE prRenderMaterialSlots(const PrRender* render, PrRenderMaterial material) {
     if (render->bindless || material.id >= render->materialSlots.count)
         return nullptr;

@@ -24,8 +24,10 @@ enum {
 };
 typedef uint8_t PrGpuShaderStage;
 
-// The code of a shader library, by the backend that runs it (cmake/shader_library.cmake).
+// The code of a shader library, by the backend that runs it (cmake/shader_library.cmake). A device of None runs no
+// shaders, and takes a library of any target as its entry points and slots, without code.
 enum {
+    PrGpuShaderTarget_None = 0,
     PrGpuShaderTarget_Metal = 1,            // a metallib
     PrGpuShaderTarget_Spirv = 2,            // a SPIR-V module that does not read the target
     PrGpuShaderTarget_SpirvLocalRead = 3,   // a SPIR-V module that reads the target with dynamic rendering local read

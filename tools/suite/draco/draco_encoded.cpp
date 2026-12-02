@@ -1,16 +1,22 @@
-// lib/draco's decoder beside the reference decoder, over streams that the reference encoder writes: meshes of each
-// shape that changes what the encoder does, with each set of attributes, encoded sequentially and by Edgebreaker with
-// each traversal, at every speed, with each prediction scheme forced and with each quantization. The two decoders must
-// give the same faces, the same points in the same order, and the same value of every attribute to the bit.
+// The harness of the prax-draco suite (tools/suite/prax/draco.py): lib/draco's decoder beside the reference decoder,
+// over streams that the reference encoder writes: meshes of each shape that changes what the encoder does, with each
+// set of attributes, encoded sequentially and by Edgebreaker with each traversal, at every speed, with each prediction
+// scheme forced and with each quantization. The two decoders must give the same faces, the same points in the same
+// order, and the same value of every attribute to the bit. The streams also stand for data from outside the program:
+// each is decoded cut short at every length and with each byte changed, which must fail or succeed without reading
+// outside the stream.
 //
-// The streams also stand for data from outside the program: each is decoded cut short at every length and with each
-// byte changed, which must fail or succeed without reading outside the stream.
+// `draco_encoded <group> <shape>...` runs each check, a group of streams and the index of the shape that they encode,
+// and writes a line of JSON for each, {"ok": <bool>, "detail": <text>}, whose detail says what went wrong first.
 
 #include "pr/draco.h"
 
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <vector>
 
 // The reference encoder chooses between its standard and valence traversals and never writes the predictive one, which
@@ -26,9 +32,22 @@
 #include "draco/mesh/triangle_soup_mesh_builder.h"
 #include "draco/point_cloud/point_cloud_builder.h"
 
-#include "tools/harness/test.h"
-
 namespace {
+
+// What the check that runs found wrong first, and what it was decoding then.
+std::string gDetail;
+std::string gWhat;
+
+void fail(const char* condition, int line) {
+    if (!gDetail.empty())
+        return;
+    char text[64];
+    std::snprintf(text, sizeof(text), " (draco_encoded.cpp:%d)", line);
+    gDetail = (gWhat.empty() ? std::string() : gWhat + ": ") + condition + text;
+}
+
+#define EXPECT(condition) do { if (!(condition)) fail(#condition, __LINE__); } while (false)
+#define EXPECT_OR_RETURN(condition) do { if (!(condition)) { fail(#condition, __LINE__); return; } } while (false)
 
 // A sequence of pseudo-random numbers, the same on every run.
 struct Sequence {
@@ -320,19 +339,9 @@ Built build(const Shape& shape, uint32_t with) {
     return built;
 }
 
-// What the comparison has seen, for the test that reports it.
-struct Totals {
-    uint32_t streams = 0;
-    uint32_t points = 0;
-    uint32_t faces = 0;
-    uint32_t attributes = 0;
-};
-
-Totals gTotals;
-
 // Decodes a stream with the reference decoder and with lib/draco, and compares everything that they give.
 void compare(const char* data, size_t size, const char* what) {
-    INFO(what);
+    gWhat = what;
     draco::DecoderBuffer buffer;
     buffer.Init(data, size);
     draco::Decoder decoder;
@@ -341,23 +350,23 @@ void compare(const char* data, size_t size, const char* what) {
     const draco::Mesh* mesh = nullptr;
     if (isMesh) {
         draco::StatusOr<std::unique_ptr<draco::Mesh>> decoded = decoder.DecodeMeshFromBuffer(&buffer);
-        REQUIRE(decoded.ok());
+        EXPECT_OR_RETURN(decoded.ok());
         mesh = decoded.value().get();
         expected = std::move(decoded).value();
     } else {
         draco::StatusOr<std::unique_ptr<draco::PointCloud>> decoded = decoder.DecodePointCloudFromBuffer(&buffer);
-        REQUIRE(decoded.ok());
+        EXPECT_OR_RETURN(decoded.ok());
         expected = std::move(decoded).value();
     }
 
     PrDracoLimits limits = {1u << 26, 1u << 26};
     PrDraco* draco = nullptr;
     PrStatus status = prDracoCreate(PrByteView{reinterpret_cast<const uint8_t*>(data), size}, &limits, &draco);
-    REQUIRE(status == PrStatus_Ok);
-    REQUIRE(prDracoGeometry(draco) == (isMesh ? PrDracoGeometry_TriangleMesh : PrDracoGeometry_PointCloud));
-    REQUIRE(prDracoPointCount(draco) == expected->num_points());
+    EXPECT_OR_RETURN(status == PrStatus_Ok);
+    EXPECT_OR_RETURN(prDracoGeometry(draco) == (isMesh ? PrDracoGeometry_TriangleMesh : PrDracoGeometry_PointCloud));
+    EXPECT_OR_RETURN(prDracoPointCount(draco) == expected->num_points());
     uint32_t faceCount = mesh != nullptr ? uint32_t(mesh->num_faces()) : 0;
-    REQUIRE(prDracoFaceCount(draco) == faceCount);
+    EXPECT_OR_RETURN(prDracoFaceCount(draco) == faceCount);
     const uint32_t* faces = prDracoFaces(draco);
     uint32_t wrongFaces = 0;
     for (uint32_t f = 0; f < faceCount; ++f) {
@@ -365,33 +374,28 @@ void compare(const char* data, size_t size, const char* what) {
         for (uint32_t c = 0; c < 3; ++c)
             wrongFaces += faces[f * 3 + c] != face[c].value() ? 1 : 0;
     }
-    CHECK(wrongFaces == 0);
+    EXPECT(wrongFaces == 0);
 
-    REQUIRE(prDracoAttributeCount(draco) == uint32_t(expected->num_attributes()));
+    EXPECT_OR_RETURN(prDracoAttributeCount(draco) == uint32_t(expected->num_attributes()));
     for (uint32_t a = 0; a < prDracoAttributeCount(draco); ++a) {
         const draco::PointAttribute* attribute = expected->attribute(int(a));
         const PrDracoAttribute& info = prDracoAttributes(draco)[a];
-        CHECK(info.id == attribute->unique_id());
-        CHECK(int(info.kind) == int(attribute->attribute_type()));
-        CHECK(int(info.componentType) + 1 == int(attribute->data_type()));
-        CHECK(info.componentCount == attribute->num_components());
-        CHECK(info.normalized == attribute->normalized());
+        EXPECT(info.id == attribute->unique_id());
+        EXPECT(int(info.kind) == int(attribute->attribute_type()));
+        EXPECT(int(info.componentType) + 1 == int(attribute->data_type()));
+        EXPECT(info.componentCount == attribute->num_components());
+        EXPECT(info.normalized == attribute->normalized());
         size_t elementSize = size_t(attribute->byte_stride());
         PrByteView values = prDracoAttributeValues(draco, a);
-        REQUIRE(values.size == elementSize * expected->num_points());
+        EXPECT_OR_RETURN(values.size == elementSize * expected->num_points());
         std::vector<uint8_t> value(elementSize);
         uint32_t wrongValues = 0;
         for (uint32_t p = 0; p < expected->num_points(); ++p) {
             attribute->GetMappedValue(draco::PointIndex(p), value.data());
             wrongValues += std::memcmp(value.data(), values.data + p * elementSize, elementSize) != 0 ? 1 : 0;
         }
-        CAPTURE(a);
-        CHECK(wrongValues == 0);
+        EXPECT(wrongValues == 0);
     }
-    gTotals.streams += 1;
-    gTotals.points += prDracoPointCount(draco);
-    gTotals.faces += faceCount;
-    gTotals.attributes += prDracoAttributeCount(draco);
     prDracoDestroy(draco);
 }
 
@@ -503,113 +507,116 @@ std::vector<Shape> shapes() {
     return all;
 }
 
-} // namespace
-
-TEST_CASE("every speed of each method decodes as the reference decodes it") {
-    for (const Shape& shape : shapes()) {
-        Built built = build(shape, With_All);
-        for (int speed = 0; speed <= 10; ++speed) {
-            Encoding encoding;
-            encoding.speed = speed;
-            for (int traversal : {draco::MESH_EDGEBREAKER_STANDARD_ENCODING,
-                draco::MESH_EDGEBREAKER_PREDICTIVE_ENCODING, draco::MESH_EDGEBREAKER_VALENCE_ENCODING}) {
-                encoding.traversal = traversal;
-                encodeAndCompare(built, encoding, shape.name);
-            }
-            encoding.method = draco::MESH_SEQUENTIAL_ENCODING;
-            encoding.traversal = -1;
-            encodeAndCompare(built, encoding, shape.name);
-            encoding.compressConnectivity = true;
+// Every speed of each method and traversal.
+void checkSpeeds(uint32_t index) {
+    std::vector<Shape> all = shapes();
+    const Shape& shape = all[index];
+    Built built = build(shape, With_All);
+    for (int speed = 0; speed <= 10; ++speed) {
+        Encoding encoding;
+        encoding.speed = speed;
+        for (int traversal : {draco::MESH_EDGEBREAKER_STANDARD_ENCODING,
+            draco::MESH_EDGEBREAKER_PREDICTIVE_ENCODING, draco::MESH_EDGEBREAKER_VALENCE_ENCODING}) {
+            encoding.traversal = traversal;
             encodeAndCompare(built, encoding, shape.name);
         }
+        encoding.method = draco::MESH_SEQUENTIAL_ENCODING;
+        encoding.traversal = -1;
+        encodeAndCompare(built, encoding, shape.name);
+        encoding.compressConnectivity = true;
+        encodeAndCompare(built, encoding, shape.name);
     }
 }
 
-TEST_CASE("each set of attributes decodes as the reference decodes it") {
+// Each set of attributes.
+void checkAttributes(uint32_t index) {
+    std::vector<Shape> all = shapes();
     const uint32_t sets[] = {
         0, With_Normals, With_TexCoords, With_Colors, With_Joints, With_Weights, With_Scalar, With_HardNormals,
         With_Normals | With_TexCoords, With_HardNormals | With_TexCoords | With_Colors,
         With_TexCoords | With_Joints | With_Weights, With_All, With_All | With_HardNormals,
     };
-    for (const Shape& shape : shapes()) {
-        for (uint32_t with : sets) {
-            Built built = build(shape, with);
-            for (int speed : {0, 3, 7}) {
-                Encoding encoding;
-                encoding.speed = speed;
-                encodeAndCompare(built, encoding, shape.name);
-                encoding.traversal = draco::MESH_EDGEBREAKER_VALENCE_ENCODING;
-                encodeAndCompare(built, encoding, shape.name);
-                encoding.method = draco::MESH_SEQUENTIAL_ENCODING;
-                encodeAndCompare(built, encoding, shape.name);
-            }
+    const Shape& shape = all[index];
+    for (uint32_t with : sets) {
+        Built built = build(shape, with);
+        for (int speed : {0, 3, 7}) {
+            Encoding encoding;
+            encoding.speed = speed;
+            encodeAndCompare(built, encoding, shape.name);
+            encoding.traversal = draco::MESH_EDGEBREAKER_VALENCE_ENCODING;
+            encodeAndCompare(built, encoding, shape.name);
+            encoding.method = draco::MESH_SEQUENTIAL_ENCODING;
+            encodeAndCompare(built, encoding, shape.name);
         }
     }
 }
 
-TEST_CASE("each prediction scheme decodes as the reference decodes it") {
+// Each prediction scheme, forced on each kind of attribute and on all of them.
+void checkSchemes(uint32_t index) {
+    std::vector<Shape> all = shapes();
     const int schemes[] = {
         draco::PREDICTION_NONE, draco::PREDICTION_DIFFERENCE, draco::MESH_PREDICTION_PARALLELOGRAM,
         draco::MESH_PREDICTION_MULTI_PARALLELOGRAM, draco::MESH_PREDICTION_CONSTRAINED_MULTI_PARALLELOGRAM,
         draco::MESH_PREDICTION_TEX_COORDS_PORTABLE, draco::MESH_PREDICTION_GEOMETRIC_NORMAL,
     };
-    for (const Shape& shape : shapes()) {
-        for (uint32_t with : {uint32_t(With_All), With_All | With_HardNormals}) {
-            Built built = build(shape, with);
-            for (int scheme : schemes) {
-                for (int speed : {0, 5}) {
-                    // One kind of attribute at a time takes the scheme, and then all of them.
-                    for (uint32_t target = 0; target < 5; ++target) {
-                        Encoding encoding;
-                        encoding.speed = speed;
-                        encoding.positionScheme = target == 0 || target == 4 ? scheme : -1;
-                        encoding.normalScheme = target == 1 || target == 4 ? scheme : -1;
-                        encoding.texCoordScheme = target == 2 || target == 4 ? scheme : -1;
-                        encoding.genericScheme = target == 3 || target == 4 ? scheme : -1;
-                        encodeAndCompare(built, encoding, shape.name);
-                        encoding.method = draco::MESH_SEQUENTIAL_ENCODING;
-                        encodeAndCompare(built, encoding, shape.name);
-                    }
+    const Shape& shape = all[index];
+    for (uint32_t with : {uint32_t(With_All), With_All | With_HardNormals}) {
+        Built built = build(shape, with);
+        for (int scheme : schemes) {
+            for (int speed : {0, 5}) {
+                // One kind of attribute at a time takes the scheme, and then all of them.
+                for (uint32_t target = 0; target < 5; ++target) {
+                    Encoding encoding;
+                    encoding.speed = speed;
+                    encoding.positionScheme = target == 0 || target == 4 ? scheme : -1;
+                    encoding.normalScheme = target == 1 || target == 4 ? scheme : -1;
+                    encoding.texCoordScheme = target == 2 || target == 4 ? scheme : -1;
+                    encoding.genericScheme = target == 3 || target == 4 ? scheme : -1;
+                    encodeAndCompare(built, encoding, shape.name);
+                    encoding.method = draco::MESH_SEQUENTIAL_ENCODING;
+                    encodeAndCompare(built, encoding, shape.name);
                 }
             }
         }
     }
 }
 
-TEST_CASE("each quantization decodes as the reference decodes it") {
+// Each quantization, and none.
+void checkQuantization(uint32_t index) {
     std::vector<Shape> all = shapes();
-    for (const Shape& shape : all) {
-        Built built = build(shape, With_All);
-        for (int bits : {1, 2, 5, 8, 11, 14, 16, 20, 24, 30}) {
-            for (int speed : {0, 5, 10}) {
-                // The reference encoder keeps tables of the size of the integers, which it overruns past 21 bits when
-                // it chooses among parallelograms, so the widest integers are coded as differences, and the very widest
-                // for one shape.
-                if ((bits > 16 && speed != 10) || (bits > 24 && &shape != &all[1]))
-                    continue;
-                Encoding encoding;
-                encoding.speed = speed;
-                encoding.positionBits = bits;
-                encoding.normalBits = bits < 2 ? 2 : bits;
-                encoding.texCoordBits = bits;
-                encoding.weightBits = bits;
-                encodeAndCompare(built, encoding, shape.name);
-                encoding.method = draco::MESH_SEQUENTIAL_ENCODING;
-                encodeAndCompare(built, encoding, shape.name);
-            }
+    const Shape& shape = all[index];
+    Built built = build(shape, With_All);
+    for (int bits : {1, 2, 5, 8, 11, 14, 16, 20, 24, 30}) {
+        for (int speed : {0, 5, 10}) {
+            // The reference encoder keeps tables of the size of the integers, which it overruns past 21 bits when it
+            // chooses among parallelograms, so the widest integers are coded as differences, and the very widest for
+            // one shape.
+            if ((bits > 16 && speed != 10) || (bits > 24 && &shape != &all[1]))
+                continue;
+            Encoding encoding;
+            encoding.speed = speed;
+            encoding.positionBits = bits;
+            encoding.normalBits = bits < 2 ? 2 : bits;
+            encoding.texCoordBits = bits;
+            encoding.weightBits = bits;
+            encodeAndCompare(built, encoding, shape.name);
+            encoding.method = draco::MESH_SEQUENTIAL_ENCODING;
+            encodeAndCompare(built, encoding, shape.name);
         }
-        // Without quantization a float is stored whole, and without the built-in compression every attribute is.
-        Encoding whole;
-        whole.positionBits = whole.normalBits = whole.texCoordBits = whole.weightBits = 0;
-        encodeAndCompare(built, whole, shape.name);
-        whole.builtIn = false;
-        encodeAndCompare(built, whole, shape.name);
-        whole.method = draco::MESH_SEQUENTIAL_ENCODING;
-        encodeAndCompare(built, whole, shape.name);
     }
+    // Without quantization a float is stored whole, and without the built-in compression every attribute is.
+    Encoding whole;
+    whole.positionBits = whole.normalBits = whole.texCoordBits = whole.weightBits = 0;
+    encodeAndCompare(built, whole, shape.name);
+    whole.builtIn = false;
+    encodeAndCompare(built, whole, shape.name);
+    whole.method = draco::MESH_SEQUENTIAL_ENCODING;
+    encodeAndCompare(built, whole, shape.name);
 }
 
-TEST_CASE("a mesh of many faces decodes as the reference decodes it") {
+// A mesh of many faces, which needs the larger alphabets and wide indices.
+void checkLarge(uint32_t index) {
+    (void)index;
     // Enough faces that the encoder chooses the valence traversal and its symbols need the larger alphabets.
     Shape shape = grid("great sheet", 150, 120, gridHole);
     for (uint32_t with : {uint32_t(With_All), uint32_t(With_HardNormals | With_TexCoords)}) {
@@ -634,7 +641,9 @@ TEST_CASE("a mesh of many faces decodes as the reference decodes it") {
     }
 }
 
-TEST_CASE("a stream with metadata decodes as the reference decodes it") {
+// A stream with metadata.
+void checkMetadata(uint32_t index) {
+    (void)index;
     Shape shape = grid("sheet", 5, 4);
     Built built = build(shape, With_Normals | With_TexCoords);
     std::unique_ptr<draco::GeometryMetadata> metadata = std::make_unique<draco::GeometryMetadata>();
@@ -658,7 +667,9 @@ TEST_CASE("a stream with metadata decodes as the reference decodes it") {
     encodeAndCompare(built, encoding, shape.name);
 }
 
-TEST_CASE("a point cloud that is coded in order decodes as the reference decodes it") {
+// Point clouds coded in order.
+void checkPoints(uint32_t index) {
+    (void)index;
     Sequence random;
     for (uint32_t count : {1u, 7u, 500u}) {
         draco::PointCloudBuilder builder;
@@ -678,69 +689,125 @@ TEST_CASE("a point cloud that is coded in order decodes as the reference decodes
             if (bits != 0)
                 encoder.SetAttributeQuantization(position, bits);
             draco::EncoderBuffer buffer;
-            REQUIRE(encoder.EncodeToBuffer(&buffer).ok());
+            EXPECT_OR_RETURN(encoder.EncodeToBuffer(&buffer).ok());
             compare(buffer.data(), buffer.size(), "point cloud");
         }
     }
 }
 
-TEST_CASE("the comparison saw streams of every kind") {
-    MESSAGE(gTotals.streams << " streams, " << gTotals.faces << " faces, " << gTotals.points << " points");
-    CHECK(gTotals.streams > 4000);
-}
-
-TEST_CASE("a stream that is cut short or changed fails or decodes, and reads nothing outside itself") {
+// Each stream of a shape cut short at every length and with each byte changed, which fails or decodes, and reads
+// nothing outside itself.
+void checkDamaged(uint32_t index) {
     Sequence random;
     std::vector<Shape> all = {grid("sheet", 4, 3, gridHole), torus("torus", 4, 5), nonManifold("non-manifold")};
     uint32_t decoded = 0;
     uint32_t refused = 0;
-    for (const Shape& shape : all) {
-        Built built = build(shape, With_All | With_HardNormals);
-        for (int variant = 0; variant < 5; ++variant) {
-            Encoding encoding;
-            encoding.speed = variant == 1 ? 10 : 0;
-            if (variant == 2)
-                encoding.traversal = draco::MESH_EDGEBREAKER_VALENCE_ENCODING;
-            else if (variant == 3)
-                encoding.traversal = draco::MESH_EDGEBREAKER_PREDICTIVE_ENCODING;
-            if (variant == 4) {
-                encoding.method = draco::MESH_SEQUENTIAL_ENCODING;
-                encoding.compressConnectivity = true;
+    const Shape& shape = all[index];
+    Built built = build(shape, With_All | With_HardNormals);
+    for (int variant = 0; variant < 5; ++variant) {
+        Encoding encoding;
+        encoding.speed = variant == 1 ? 10 : 0;
+        if (variant == 2)
+            encoding.traversal = draco::MESH_EDGEBREAKER_VALENCE_ENCODING;
+        else if (variant == 3)
+            encoding.traversal = draco::MESH_EDGEBREAKER_PREDICTIVE_ENCODING;
+        if (variant == 4) {
+            encoding.method = draco::MESH_SEQUENTIAL_ENCODING;
+            encoding.compressConnectivity = true;
+        }
+        draco::EncoderBuffer buffer;
+        EXPECT_OR_RETURN(encode(built, encoding, &buffer));
+        // A copy of exactly the stream's size, so that a tool that watches memory sees a read past its end.
+        auto attempt = [&](const std::vector<uint8_t>& bytes) {
+            std::unique_ptr<uint8_t[]> exact(new uint8_t[bytes.size() + 1]);
+            std::memcpy(exact.get(), bytes.data(), bytes.size());
+            PrDraco* draco = nullptr;
+            PrStatus status = prDracoCreate(PrByteView{exact.get(), bytes.size()}, nullptr, &draco);
+            bool known = status == PrStatus_Ok || status == PrStatus_InvalidData ||
+                status == PrStatus_NotSupported || status == PrStatus_Limit;
+            EXPECT(known);
+            EXPECT((draco != nullptr) == (status == PrStatus_Ok));
+            if (draco != nullptr) {
+                // Every face names a point.
+                uint32_t outside = 0;
+                for (uint32_t i = 0; i < prDracoFaceCount(draco) * 3; ++i)
+                    outside += prDracoFaces(draco)[i] >= prDracoPointCount(draco) ? 1 : 0;
+                EXPECT(outside == 0);
             }
-            draco::EncoderBuffer buffer;
-            REQUIRE(encode(built, encoding, &buffer));
-            // A copy of exactly the stream's size, so that a tool that watches memory sees a read past its end.
-            auto attempt = [&](const std::vector<uint8_t>& bytes) {
-                std::unique_ptr<uint8_t[]> exact(new uint8_t[bytes.size() + 1]);
-                std::memcpy(exact.get(), bytes.data(), bytes.size());
-                PrDraco* draco = nullptr;
-                PrStatus status = prDracoCreate(PrByteView{exact.get(), bytes.size()}, nullptr, &draco);
-                bool known = status == PrStatus_Ok || status == PrStatus_InvalidData ||
-                    status == PrStatus_NotSupported || status == PrStatus_Limit;
-                CHECK(known);
-                CHECK((draco != nullptr) == (status == PrStatus_Ok));
-                if (draco != nullptr) {
-                    // Every face names a point.
-                    uint32_t outside = 0;
-                    for (uint32_t i = 0; i < prDracoFaceCount(draco) * 3; ++i)
-                        outside += prDracoFaces(draco)[i] >= prDracoPointCount(draco) ? 1 : 0;
-                    CHECK(outside == 0);
-                }
-                (status == PrStatus_Ok ? decoded : refused) += 1;
-                prDracoDestroy(draco);
-            };
-            std::vector<uint8_t> stream(buffer.data(), buffer.data() + buffer.size());
-            for (size_t length = 0; length < stream.size(); ++length)
-                attempt(std::vector<uint8_t>(stream.begin(), stream.begin() + long(length)));
-            for (size_t at = 0; at < stream.size(); ++at) {
-                for (uint8_t change : {uint8_t(0x01), uint8_t(0x80), uint8_t(0xff), uint8_t(random.next() | 1)}) {
-                    std::vector<uint8_t> changed = stream;
-                    changed[at] ^= change;
-                    attempt(changed);
-                }
+            (status == PrStatus_Ok ? decoded : refused) += 1;
+            prDracoDestroy(draco);
+        };
+        std::vector<uint8_t> stream(buffer.data(), buffer.data() + buffer.size());
+        for (size_t length = 0; length < stream.size(); ++length)
+            attempt(std::vector<uint8_t>(stream.begin(), stream.begin() + long(length)));
+        for (size_t at = 0; at < stream.size(); ++at) {
+            for (uint8_t change : {uint8_t(0x01), uint8_t(0x80), uint8_t(0xff), uint8_t(random.next() | 1)}) {
+                std::vector<uint8_t> changed = stream;
+                changed[at] ^= change;
+                attempt(changed);
             }
         }
     }
-    MESSAGE("changed streams: " << decoded << " decoded, " << refused << " refused");
-    CHECK(refused > 0);
+    // Some changes are refused, so the decoder checks what it reads.
+    EXPECT(refused > 0);
+    EXPECT(decoded > 0);
+}
+
+// The groups of checks, and how many shapes each runs over.
+struct Group {
+    const char* name;
+    void (*run)(uint32_t);
+    uint32_t shapes;
+};
+
+constexpr Group kGroups[] = {
+    {"speeds", checkSpeeds, 13},
+    {"attributes", checkAttributes, 13},
+    {"schemes", checkSchemes, 13},
+    {"quantization", checkQuantization, 13},
+    {"large", checkLarge, 1},
+    {"metadata", checkMetadata, 1},
+    {"points", checkPoints, 1},
+    {"damaged", checkDamaged, 3},
+};
+
+// Writes `text` as a JSON string.
+void writeString(const std::string& text) {
+    std::putchar('"');
+    for (char c : text) {
+        if (c == '"' || c == '\\')
+            std::printf("\\%c", c);
+        else if (uint8_t(c) < 0x20)
+            std::printf("\\u%04x", unsigned(uint8_t(c)));
+        else
+            std::putchar(c);
+    }
+    std::putchar('"');
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--list") == 0) {
+        for (const Group& group : kGroups)
+            std::printf("%s %u\n", group.name, group.shapes);
+        return 0;
+    }
+    for (int i = 1; i + 1 < argc; i += 2) {
+        gDetail.clear();
+        gWhat.clear();
+        const Group* found = nullptr;
+        for (const Group& group : kGroups)
+            found = std::strcmp(group.name, argv[i]) == 0 ? &group : found;
+        uint32_t shape = uint32_t(std::strtoul(argv[i + 1], nullptr, 10));
+        if (found == nullptr || shape >= found->shapes)
+            gDetail = std::string("no check ") + argv[i] + " " + argv[i + 1];
+        else
+            found->run(shape);
+        std::printf("{\"ok\": %s, \"detail\": ", gDetail.empty() ? "true" : "false");
+        writeString(gDetail);
+        std::printf("}\n");
+        std::fflush(stdout);
+    }
+    return 0;
 }

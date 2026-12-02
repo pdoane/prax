@@ -97,6 +97,11 @@ SUITES = [
           ("tangents_compare", "gltf_corpus")),
     # The Draco streams of the same assets, decoded by lib/draco beside the reference decoder.
     Suite("draco", ("gltf_sample_assets",), ("glTF-Sample-Assets/Models",), ("tools.suite.draco",), ("draco_compare",)),
+    # Streams that the reference encoder writes, of every setting that changes what it writes, and damaged, decoded by
+    # lib/draco beside the reference decoder (suites/prax-draco).
+    Suite("prax-draco", (), (), ("tools.suite.prax.draco",), ("draco_encoded",)),
+    # Shader sets that each break a rule of lib/render's, whose check must say what (suites/prax-shaders).
+    Suite("prax-shaders", (), (), ("tools.suite.prax.shaders",), ()),
     # The USD working group's assets and the core specification's supplement, read by lib/usd and compared with
     # Pixar's OpenUSD, which runs from its wheel in a Python environment of its own.
     Suite("usd", ("usd_assets", "usd_spec_supplemental", "usd_core"), ("usd-assets/full_assets",), ("tools.suite.usd",),

@@ -34,7 +34,7 @@ pr_third_party(draco_reference)
 pr_harness(draco_compare prax::draco draco_compare.cpp)
 target_link_libraries(draco_compare PRIVATE draco_reference prax::core_cpp)
 
-# lib/draco's decoder beside the reference's, over streams that the reference encoder writes.
-add_executable(draco_reference_tests tests/test_draco_reference.cpp)
-target_link_libraries(draco_reference_tests PRIVATE draco_reference prax::draco prax::core_cpp test_main pr_warnings)
-pr_add_tests(draco_reference_tests)
+# The harness of the prax-draco suite (tools/suite/prax/draco.py): lib/draco's decoder beside the reference's, over
+# streams that the reference encoder writes.
+pr_harness(draco_encoded prax::draco draco_encoded.cpp)
+target_link_libraries(draco_encoded PRIVATE draco_reference prax::core_cpp)

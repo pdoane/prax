@@ -211,7 +211,7 @@ typedef struct PrGpuDeviceInfo {
     // The objects that the device holds at once: what its options asked for, or less where its API allows less.
     PrGpuDeviceLimits limits;
 
-    PrGpuSlotLimits slots;              // zero on a device that runs no shaders
+    PrGpuSlotLimits slots;              // unbounded on a device that runs no shaders, which binds nothing
     uint32_t storageOffsetAlignment;    // of a buffer's offset where it is bound to a slot, a power of two
 } PrGpuDeviceInfo;
 
@@ -262,6 +262,10 @@ PrGpuDeviceInfo prGpuDeviceInfo(const PrGpuDevice* device);
 
 // Returns true if the device hands out native objects of `kind`.
 bool prGpuDeviceHasNative(const PrGpuDevice* device, PrGpuNativeKind kind);
+
+// Returns true if the device runs shaders. One that does not, such as a memory device, takes their libraries and makes
+// their pipelines, and their draws and dispatches do nothing.
+bool prGpuDeviceRunsShaders(const PrGpuDevice* device);
 
 // Returns true if the device imports images of `kind` in place, without a copy (prGpuTextureImport).
 bool prGpuDeviceImportsInPlace(const PrGpuDevice* device, PrGpuImportKind kind);

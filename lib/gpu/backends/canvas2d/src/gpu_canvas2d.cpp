@@ -189,7 +189,7 @@ using namespace pr_impl;
 
 PrGpuDevice* prGpuCanvas2dCreate(const PrGpuDeviceOptions* PR_NULLABLE options) {
     PrGpuDeviceOptions o = options != nullptr ? *options : prGpuDeviceOptionsDefault();
-    GpuSharedDevice* device = static_cast<GpuSharedDevice*>(gpuMemoryCreate("canvas2d", &kCanvases, o.limits));
+    GpuSharedDevice* device = static_cast<GpuSharedDevice*>(gpuMemoryCreate("canvas2d", &kCanvases, o));
     device->inPlaceImports = 1u << PrGpuImportKind_WebImage;
     device->textureImportInPlace = textureImport;
     device->swapChainCreateFn = swapChainCreate;

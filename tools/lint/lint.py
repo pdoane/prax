@@ -2307,7 +2307,7 @@ def check_include_paths(report, path, text):
 # harness's doctest header stands in for doctest's own, so it sorts and is allowed as doctest is (check_test_include).
 THIRD_PARTY = {
     "tools/harness/test.h": ("lib/*/tests/*", "examples/*/tests/*", "apps/*/tests/*", "tools/*/tests/*",
-                             "tools/harness/kit_fixture.h", "tools/harness/render_fixture.h",
+                             "tools/harness/kit_fixture.h", "tools/harness/render_test.h",
                              "tools/harness/test.cpp"),
     "mimalloc.h": ("lib/core/backends/mimalloc/src/core_mimalloc.cpp",),
     "quickjs.h": ("lib/*/quickjs/*", "lib/*/quickjs_cpp/*", "lib/lottie/src/lottie_expression.cpp", "tools/shell/page_host.cpp",
@@ -3326,6 +3326,21 @@ def check_module_dependencies(report):
                 text = f.read()
             # An internal header uses its module as a public header does, and the modules whose headers it includes,
             # which its includer needs on its include path.
+            # A harness header uses, for its includer, the modules whose headers it includes, and those of the harness
+            # headers that it includes in turn.
+            pending = re.findall(r'^#include "(tools/harness/[\w/]+\.h)"', text, re.M)
+            seen = set()
+            while pending:
+                harness = pending.pop()
+                if harness in seen or not os.path.exists(os.path.join(ROOT, harness)):
+                    continue
+                seen.add(harness)
+                with open(os.path.join(ROOT, harness), encoding="utf-8") as header:
+                    included = header.read()
+                for name in re.findall(r'^#include "pr/([^"]+)"', included, re.M):
+                    if owners.get(name) is not None:
+                        used.add(owners[name])
+                pending.extend(re.findall(r'^#include "(tools/harness/[\w/]+\.h)"', included, re.M))
             for match in re.finditer(r'^#include "(([\w/]+)/[^/"]+\.h)"', text, re.M):
                 if match.group(2) not in implementations:
                     continue

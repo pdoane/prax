@@ -129,6 +129,7 @@ struct Device : GpuSharedDevice {
     GpuSharedTable<Buffer> buffers;
     GpuSharedTable<MemoryTexture> textures;
     GpuSharedTable<PrGpuSamplerDesc> samplers;
+    GpuSharedTable<PrGpuExtent> pipelines;  // each pipeline's group size
     PrGpuFence submitted;
     uint64_t serial;                   // the serial of the command buffer that began last
     RawArray<uint64_t> open;           // the serials of the command buffers that are not submitted yet
@@ -144,7 +145,22 @@ Device* deviceOf(const PrGpuDevice* device) {
     return const_cast<Device*>(static_cast<const Device*>(device));
 }
 
-// Returns true if the device holds textures of `format`.
+// Returns true if `format` is a depth or stencil format, whose texels the device holds as bytes that no pass changes:
+// it runs no draws, and clears only color.
+bool depthFormat(PrGpuFormat format) {
+    switch (format) {
+        case PrGpuFormat_D16:
+        case PrGpuFormat_D24S8:
+        case PrGpuFormat_D32F:
+        case PrGpuFormat_D32FS8:
+        case PrGpuFormat_S8:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Returns true if the device holds color textures of `format`, whose texels it clears, copies and reads.
 bool formatHeld(PrGpuFormat format) {
     switch (format) {
         case PrGpuFormat_R8:
@@ -153,15 +169,46 @@ bool formatHeld(PrGpuFormat format) {
         case PrGpuFormat_Rgba8Srgb:
         case PrGpuFormat_Bgra8:
         case PrGpuFormat_Bgra8Srgb:
+        case PrGpuFormat_R16:
+        case PrGpuFormat_Rg16:
+        case PrGpuFormat_Rgba16:
         case PrGpuFormat_R16F:
         case PrGpuFormat_Rg16F:
         case PrGpuFormat_Rgba16F:
         case PrGpuFormat_R32F:
         case PrGpuFormat_Rg32F:
         case PrGpuFormat_Rgba32F:
+        case PrGpuFormat_R32Uint:
+        case PrGpuFormat_Rg32Uint:
+        case PrGpuFormat_Rgba32Uint:
+        case PrGpuFormat_R32Sint:
+        case PrGpuFormat_Rg32Sint:
+        case PrGpuFormat_Rgba32Sint:
             return true;
         default:
             return false;
+    }
+}
+
+// Returns the channels of a texel of a format that the device holds.
+uint32_t channelCount(PrGpuFormat format) {
+    switch (format) {
+        case PrGpuFormat_R8:
+        case PrGpuFormat_R16:
+        case PrGpuFormat_R16F:
+        case PrGpuFormat_R32F:
+        case PrGpuFormat_R32Uint:
+        case PrGpuFormat_R32Sint:
+            return 1;
+        case PrGpuFormat_Rg8:
+        case PrGpuFormat_Rg16:
+        case PrGpuFormat_Rg16F:
+        case PrGpuFormat_Rg32F:
+        case PrGpuFormat_Rg32Uint:
+        case PrGpuFormat_Rg32Sint:
+            return 2;
+        default:
+            return 4;
     }
 }
 
@@ -239,7 +286,8 @@ void copyRegion(const MemoryTexture& t, const PrGpuTextureRegion& region, uint8_
     }
 }
 
-// Writes `color` as one texel of `format`. A Srgb format holds the sRGB encoding of the linear color.
+// Writes `color` as one texel of `format`. A Srgb format holds the sRGB encoding of the linear color, and an integer
+// format each channel's value as an integer, as a clear of an integer target writes it.
 void encodeTexel(PrGpuFormat format, PrColor color, uint8_t* out) {
     float channels[4] = {color.r, color.g, color.b, color.a};
     if (format == PrGpuFormat_Rgba8Srgb || format == PrGpuFormat_Bgra8Srgb) {
@@ -251,11 +299,7 @@ void encodeTexel(PrGpuFormat format, PrColor color, uint8_t* out) {
         channels[0] = channels[2];
         channels[2] = red;
     }
-    uint32_t count = 4;
-    if (format == PrGpuFormat_R8 || format == PrGpuFormat_R16F || format == PrGpuFormat_R32F)
-        count = 1;
-    else if (format == PrGpuFormat_Rg8 || format == PrGpuFormat_Rg16F || format == PrGpuFormat_Rg32F)
-        count = 2;
+    uint32_t count = channelCount(format);
     for (uint32_t c = 0; c < count; ++c) {
         float value = channels[c];
         switch (format) {
@@ -271,6 +315,28 @@ void encodeTexel(PrGpuFormat format, PrColor color, uint8_t* out) {
             case PrGpuFormat_Rgba32F:
                 prMemCopy(out + c * 4, &value, 4);
                 break;
+            case PrGpuFormat_R16:
+            case PrGpuFormat_Rg16:
+            case PrGpuFormat_Rgba16: {
+                float clamped = value < 0 ? 0 : value > 1 ? 1 : value;
+                uint16_t unorm = uint16_t(clamped * 65535 + 0.5f);
+                prMemCopy(out + c * 2, &unorm, 2);
+                break;
+            }
+            case PrGpuFormat_R32Uint:
+            case PrGpuFormat_Rg32Uint:
+            case PrGpuFormat_Rgba32Uint: {
+                uint32_t integer = value > 0 ? uint32_t(value) : 0;
+                prMemCopy(out + c * 4, &integer, 4);
+                break;
+            }
+            case PrGpuFormat_R32Sint:
+            case PrGpuFormat_Rg32Sint:
+            case PrGpuFormat_Rgba32Sint: {
+                int32_t integer = int32_t(value);
+                prMemCopy(out + c * 4, &integer, 4);
+                break;
+            }
             default: {
                 float clamped = value < 0 ? 0 : value > 1 ? 1 : value;
                 out[c] = uint8_t(clamped * 255 + 0.5f);
@@ -282,11 +348,7 @@ void encodeTexel(PrGpuFormat format, PrColor color, uint8_t* out) {
 
 // Reads one texel of `format` as a color, as a sampler reads it: a Srgb format's texel is decoded to linear.
 PrColor decodeTexel(PrGpuFormat format, const uint8_t* texel) {
-    uint32_t count = 4;
-    if (format == PrGpuFormat_R8 || format == PrGpuFormat_R16F || format == PrGpuFormat_R32F)
-        count = 1;
-    else if (format == PrGpuFormat_Rg8 || format == PrGpuFormat_Rg16F || format == PrGpuFormat_Rg32F)
-        count = 2;
+    uint32_t count = channelCount(format);
     float channels[4] = {0, 0, 0, 1};
     for (uint32_t c = 0; c < count; ++c) {
         switch (format) {
@@ -303,6 +365,30 @@ PrColor decodeTexel(PrGpuFormat format, const uint8_t* texel) {
             case PrGpuFormat_Rgba32F:
                 prMemCopy(&channels[c], texel + c * 4, 4);
                 break;
+            case PrGpuFormat_R16:
+            case PrGpuFormat_Rg16:
+            case PrGpuFormat_Rgba16: {
+                uint16_t unorm = 0;
+                prMemCopy(&unorm, texel + c * 2, 2);
+                channels[c] = float(unorm) / 65535;
+                break;
+            }
+            case PrGpuFormat_R32Uint:
+            case PrGpuFormat_Rg32Uint:
+            case PrGpuFormat_Rgba32Uint: {
+                uint32_t integer = 0;
+                prMemCopy(&integer, texel + c * 4, 4);
+                channels[c] = float(integer);
+                break;
+            }
+            case PrGpuFormat_R32Sint:
+            case PrGpuFormat_Rg32Sint:
+            case PrGpuFormat_Rgba32Sint: {
+                int32_t integer = 0;
+                prMemCopy(&integer, texel + c * 4, 4);
+                channels[c] = float(integer);
+                break;
+            }
             default:
                 channels[c] = float(texel[c]) / 255;
                 break;
@@ -329,6 +415,9 @@ bool codesTexels(PrGpuFormat format) {
         case PrGpuFormat_Rgba8Srgb:
         case PrGpuFormat_Bgra8:
         case PrGpuFormat_Bgra8Srgb:
+        case PrGpuFormat_R16:
+        case PrGpuFormat_Rg16:
+        case PrGpuFormat_Rgba16:
         case PrGpuFormat_R16F:
         case PrGpuFormat_Rg16F:
         case PrGpuFormat_Rgba16F:
@@ -550,6 +639,7 @@ void destroy(GpuSharedDevice* device) {
     d->buffers.reset();
     d->textures.reset();
     d->samplers.reset();
+    d->pipelines.reset();
     prMutexReset(&d->mutex);
     prMemoryFree(d);
 }
@@ -576,9 +666,12 @@ void wait(PrGpuDevice*, PrGpuFence) {}
 
 void waitIdle(PrGpuDevice*) {}
 
+// Shaders never run, so a texture that they would read or write is bytes like any other.
 bool supportsFormat(const PrGpuDevice*, PrGpuFormat format, PrGpuTextureUsageFlags usage) {
-    constexpr PrGpuTextureUsageFlags kHeld = PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget;
-    return formatHeld(format) && (usage & ~kHeld) == 0;
+    constexpr PrGpuTextureUsageFlags kShaders = PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_Storage;
+    if (depthFormat(format))
+        return (usage & ~(kShaders | PrGpuTextureUsageFlag_DepthStencil)) == 0;
+    return formatHeld(format) && (usage & ~(kShaders | PrGpuTextureUsageFlag_RenderTarget)) == 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -866,30 +959,60 @@ PrStatus samplerCreate(PrGpuDevice* device, const PrGpuSamplerDesc* desc, PrGpuS
 // ---------------------------------------------------------------------------------------------------------------------
 // Shaders and pipelines, which the device does not run
 
-PrStatus shaderLibraryCreate(PrGpuDevice*, PrGpuShaderEntry*, uint32_t, PrGpuShaderSlot* PR_NULLABLE, uint32_t,
-        PrGpuShaderLibrary* PR_NULLABLE* PR_NONNULL out) {
-    *out = nullptr;
-    return PrStatus_NotSupported;
+// A shader library, which holds its entry points and slots and no code.
+struct Library : GpuSharedLibrary {};
+
+void libraryDestroy(PrGpuShaderLibrary* library) {
+    Library* l = static_cast<Library*>(library);
+    gpuSharedLibraryReset(l);
+    prMemoryFree(l);
 }
 
-PrStatus graphicsPipelineCreate(PrGpuDevice*, const PrGpuGraphicsPipelineDesc*, const PrGpuShaderEntry*,
+PrStatus shaderLibraryCreate(PrGpuDevice* device, PrGpuShaderEntry* entries, uint32_t entryCount,
+        PrGpuShaderSlot* PR_NULLABLE slots, uint32_t slotCount, PrGpuShaderLibrary* PR_NULLABLE* PR_NONNULL out) {
+    Library* library = allocZeroed<Library>();
+    library->destroyFn = libraryDestroy;
+    library->entriesFn = gpuSharedLibraryEntries;
+    library->slotsFn = gpuSharedLibrarySlots;
+    gpuSharedLibraryInit(library, device, entries, entryCount, slots, slotCount);
+    *out = library;
+    return PrStatus_Ok;
+}
+
+// Takes a pipeline's id, whose work runs nothing, with its group size.
+PrStatus pipelineCreate(PrGpuDevice* device, PrGpuExtent groupSize, PrGpuPipeline* out) {
+    Device* d = deviceOf(device);
+    const uint32_t id = d->pipelines.take();
+    *out = PrGpuPipeline{id};
+    if (id == 0)
+        return PrStatus_Limit;
+    d->pipelines[id] = groupSize;
+    return PrStatus_Ok;
+}
+
+PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipelineDesc*, const PrGpuShaderEntry*,
         const PrGpuShaderEntry* PR_NULLABLE, PrGpuPipeline* out) {
-    *out = PrGpuPipeline{};
-    return PrStatus_NotSupported;
+    return pipelineCreate(device, PrGpuExtent{}, out);
 }
 
-PrStatus computePipelineCreate(PrGpuDevice*, const PrGpuShaderLibrary*, const PrGpuShaderEntry*, PrStringView,
-        PrGpuPipeline* out) {
-    *out = PrGpuPipeline{};
-    return PrStatus_NotSupported;
+PrStatus computePipelineCreate(PrGpuDevice* device, const PrGpuShaderLibrary*, const PrGpuShaderEntry* entry,
+        PrStringView, PrGpuPipeline* out) {
+    return pipelineCreate(device, entry->groupSize, out);
 }
 
-// The device makes no pipelines: each is zero, which the interface never passes to a backend.
-void pipelineRetain(PrGpuDevice*, PrGpuPipeline) {}
-void pipelineRelease(PrGpuDevice*, PrGpuPipeline) {}
+void pipelineRetain(PrGpuDevice* device, PrGpuPipeline pipeline) {
+    deviceOf(device)->pipelines.retain(pipeline.id);
+}
 
-PrGpuExtent pipelineGroupSize(const PrGpuDevice*, PrGpuPipeline) {
-    return PrGpuExtent{};
+// A pipeline holds nothing that work reads, so the last release frees its id at once.
+void pipelineRelease(PrGpuDevice* device, PrGpuPipeline pipeline) {
+    Device* d = deviceOf(device);
+    if (d->pipelines.release(pipeline.id))
+        d->pipelines.free(pipeline.id);
+}
+
+PrGpuExtent pipelineGroupSize(const PrGpuDevice* device, PrGpuPipeline pipeline) {
+    return deviceOf(device)->pipelines[pipeline.id];
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -975,24 +1098,20 @@ void commandsSetPush(PrGpuCommands*, const void*, uint32_t) {}
 
 void commandsSetUniforms(PrGpuCommands*, const void*, uint32_t) {}
 
-// A memory device has no slots, so pr/gpu.h's checks refuse every call before it reaches these.
+// A memory device binds nothing: its slot limits take any pipeline's, and its draws and dispatches do nothing.
 void commandsSetBuffer(PrGpuCommands*, uint32_t, PrGpuBuffer, uint64_t) {}
 void commandsSetRwBuffer(PrGpuCommands*, uint32_t, PrGpuBuffer, uint64_t) {}
 void commandsSetTexture(PrGpuCommands*, uint32_t, PrGpuTexture, PrGpuSampler) {}
 void commandsSetRwTexture(PrGpuCommands*, uint32_t, PrGpuTexture) {}
 
-void commandsSetPipeline(PrGpuCommands*, PrGpuPipeline) {
-    PR_ASSERT(false && "a memory device has no pipelines");
-}
+void commandsSetPipeline(PrGpuCommands*, PrGpuPipeline) {}
 
 void commandsDispatch(PrGpuCommands* commands, PrGpuExtent) {
     gpuSharedCheckOutsidePass(commands);
-    PR_ASSERT(false && "a memory device runs no dispatches");
 }
 
 void commandsDispatchIndirect(PrGpuCommands* commands, PrGpuBuffer, uint64_t) {
     gpuSharedCheckOutsidePass(commands);
-    PR_ASSERT(false && "a memory device runs no dispatches");
 }
 
 void commandsCopyBuffer(PrGpuCommands* commands, PrGpuBuffer source, uint64_t sourceOffset,
@@ -1146,21 +1265,13 @@ void passSetIndexBuffer(PrGpuPass*, PrGpuBuffer, uint64_t, bool) {}
 
 void passSetVertexBuffer(PrGpuPass*, uint32_t, PrGpuBuffer, uint64_t) {}
 
-void passDraw(PrGpuPass*, uint32_t, uint32_t, uint32_t, uint32_t) {
-    PR_ASSERT(false && "a memory device runs no draws");
-}
+void passDraw(PrGpuPass*, uint32_t, uint32_t, uint32_t, uint32_t) {}
 
-void passDrawIndexed(PrGpuPass*, uint32_t, uint32_t, uint32_t, int32_t, uint32_t) {
-    PR_ASSERT(false && "a memory device runs no draws");
-}
+void passDrawIndexed(PrGpuPass*, uint32_t, uint32_t, uint32_t, int32_t, uint32_t) {}
 
-void passDrawIndirect(PrGpuPass*, PrGpuBuffer, uint64_t, uint32_t, uint32_t) {
-    PR_ASSERT(false && "a memory device runs no draws");
-}
+void passDrawIndirect(PrGpuPass*, PrGpuBuffer, uint64_t, uint32_t, uint32_t) {}
 
-void passDrawIndexedIndirect(PrGpuPass*, PrGpuBuffer, uint64_t, uint32_t, uint32_t) {
-    PR_ASSERT(false && "a memory device runs no draws");
-}
+void passDrawIndexedIndirect(PrGpuPass*, PrGpuBuffer, uint64_t, uint32_t, uint32_t) {}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Swap chains, which the device lacks until its backend creates its own
@@ -1221,14 +1332,19 @@ constexpr PrGpuPass kPassFunctions = {
 
 } // namespace
 
-PrGpuDevice* gpuMemoryCreate(PrStringView backend, const GpuMemoryMirror* PR_NULLABLE mirror, PrGpuDeviceLimits limits) {
+PrGpuDevice* gpuMemoryCreate(PrStringView backend, const GpuMemoryMirror* PR_NULLABLE mirror, const PrGpuDeviceOptions& options) {
     Device* d = allocZeroed<Device>();
     gpuSharedDeviceInit(d);
     prMutexInit(&d->mutex);
-    limits = gpuSharedDeviceLimits(limits);
+    PrGpuDeviceLimits limits = gpuSharedDeviceLimits(options.limits);
+    PrGpuFeatureFlags features = PrGpuFeatureFlag_Indirect | PrGpuFeatureFlag_TargetReads |
+        PrGpuFeatureFlag_OrderedTargetReads;
+    if (!options.slotsOnly)
+        features |= PrGpuFeatureFlag_Bindless;
     d->buffers.init(1, limits.resources);
     d->textures.init(1, limits.resources);
     d->samplers.init(1, limits.samplers);
+    d->pipelines.init(1, limits.pipelines);
     d->mirror = mirror;
     d->initialize = initialize;
     d->removed = removed;
@@ -1267,10 +1383,18 @@ PrGpuDevice* gpuMemoryCreate(PrStringView backend, const GpuMemoryMirror* PR_NUL
     d->info = PrGpuDeviceInfo{
         .adapter = "memory",
         .backend = backend,
+        .features = features,
         .maxTextureSize = kMaxTextureSize,
         .maxViews = 1,
         .sampleCounts = 1,
         .limits = limits,
+        .slots = {
+            .buffers = UINT32_MAX,
+            .rwBuffers = UINT32_MAX,
+            .storageBuffers = UINT32_MAX,
+            .textures = UINT32_MAX,
+            .rwTextures = UINT32_MAX,
+        },
         .storageOffsetAlignment = 16,
     };
     d->nativeKinds = 1u << PrGpuNativeKind_Pixels | (mirror != nullptr ? 1u << mirror->kind : 0u);

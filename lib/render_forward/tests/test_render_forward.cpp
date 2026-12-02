@@ -9,7 +9,7 @@
 
 #include "render_forward/src/render_forward_uniforms.h"
 #include "render_forward_shaders/TestRenderForwardShaders.h"
-#include "tools/harness/render_fixture.h"
+#include "tools/harness/render_test.h"
 
 #include "tools/harness/test.h"
 
@@ -84,9 +84,8 @@ TEST_CASE("the defaults are the ones that the header states") {
     CHECK(view.camera.projection.m[3][3] == 1);
 }
 
-TEST_CASE("a frame draws no view of an empty extent, and the background of contents without draws" *
-        doctest::skip(!gpuTests())) {
-    onEachDevice([](Fixture& f) {
+TEST_CASE("a frame draws no view of an empty extent, and the background of contents without draws") {
+    onEachTier([](Fixture& f) {
         PrRenderScene scene = prRenderSceneCreate(f.render);
         f.frame();
         PrRenderForwardViewDesc views[2] = {prRenderForwardViewDescDefault(), prRenderForwardViewDescDefault()};

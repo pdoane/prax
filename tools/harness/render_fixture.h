@@ -1,16 +1,19 @@
-// The fixture for the tests of lib/render and of the libraries over it: a renderer, its frame renderers and a graph on
-// each device that the tests run on, small scenes of quads, and views rendered offscreen and read back as floats.
+// The fixture of lib/render and of the libraries over it: a renderer, its frame renderers and a graph on a device,
+// small scenes of quads, and views rendered offscreen and read back as floats. The unit tests run it on a memory
+// device, which runs no shaders (tools/harness/render_test.h), and the prax-render suite on the GPU
+// (tools/suite/prax/render_check.cpp). It reaches no test framework: what its host must not continue past ends the
+// process (FIXTURE_REQUIRE), and what a frame got wrong is kept for the host to report (Fixture::errors).
 
 #pragma once
 
 #include "pr/array.h"
+#include "pr/assert.h"
 #include "pr/camera.h"
 #include "pr/environment.h"
 #include "pr/float.h"
 #include "pr/float16.h"
 #include "pr/gpu.h"
 #include "pr/gpu_graph.h"
-#include "pr/gpu_select.h"
 #include "pr/map.h"
 #include "pr/mem.h"
 #include "pr/print.h"
@@ -32,22 +35,21 @@
 #include "pr/render_view.h"
 #include "pr/render_visbuffer.h"
 #include "pr/span.h"
+#include "pr/string.h"
 #include "pr/texture_cache.h"
-
-#if defined(PR_RENDER_TEST_VULKAN)
-#include "pr/gpu_vulkan.h"
-#endif
-#if defined(PR_RENDER_TEST_WEBGPU)
-#include "pr/gpu_webgpu.h"
-#endif
 
 #include "render_gbuffer_shaders/RenderLibraryWideGbufferShaders.h"
 #include "tools/harness/harness_gpu.h"
-#include "tools/harness/test_main.h"
-
-#include "tools/harness/test.h"
 
 PR_ASSUME_NONNULL_BEGIN
+
+// Ends the process, naming `condition`, unless it holds: for what the fixture's host cannot continue past, such as a
+// renderer that was not made.
+#define FIXTURE_REQUIRE(condition)                                                                                     \
+    do {                                                                                                               \
+        if (!(condition))                                                                                              \
+            PR_FAIL_AT("render fixture: " #condition);                                                                 \
+    } while (false)
 
 namespace harness {
 
@@ -81,7 +83,7 @@ constexpr float kTierTolerance = 1.0f / 2048;
 
 // Returns how two images differ, counting the pixels that differ by more than `tolerance`.
 inline Difference compare(const Image& a, const Image& b, float tolerance) {
-    REQUIRE(a.extent == b.extent);
+    FIXTURE_REQUIRE(a.extent == b.extent);
     Difference difference;
     uint32_t pixels = a.extent.x * a.extent.y;
     for (uint32_t i = 0; i < pixels; ++i) {
@@ -119,144 +121,6 @@ inline void readHalves(void* PR_NULLABLE context, PrPixelView texels) {
             out[i] = prFloat16ToFloat(half);
         }
     }
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Devices
-
-// A device that the tests share, made once for the binary, since making one costs more than a test.
-struct TestDevice {
-    PrGpuBackend backend = PrGpuBackend_Default;
-    bool slotsOnly = false;
-    PrGpuDevice* PR_NULLABLE device = nullptr;
-};
-
-// Destroy the shared devices, and report the cases that drew on each, as the run ends (atTestRunEnd).
-inline void destroyTestDevices();
-inline void reportDrawnCases();
-
-// The devices that the tests run on: Metal, Metal 4, Vulkan and Direct3D 12, each with handles and with slots only, and
-// WebGPU, which has slots alone, where the build has the backend and the system a device for it. They validate. They
-// are destroyed once the run's cases are done (atTestRunEnd), before main returns, because a validation layer is gone
-// by the time a binary's statics are destroyed. No case destroys them.
-struct TestDevices {
-    Array<TestDevice> devices;
-    bool destroyed = false;
-
-    TestDevices() {
-        atTestRunEnd([](void* PR_NULLABLE) { reportDrawnCases(); }, nullptr);
-        atTestRunEnd([](void* PR_NULLABLE) { destroyTestDevices(); }, nullptr);
-        gpuValidation();
-        const PrGpuBackend backends[] =
-            {PrGpuBackend_Metal, PrGpuBackend_Metal4, PrGpuBackend_Vulkan, PrGpuBackend_D3d12, PrGpuBackend_Webgpu};
-        const bool slotModes[] = {false, true};
-        // PR_TEST_GPU_BACKENDS narrows the devices to the backends that it names, by name and separated by commas, for
-        // a run that tests some backends alone.
-        PrRawString only = prEnvironmentVariable("PR_TEST_GPU_BACKENDS");
-        PrStringView names = prRawStringView(&only);
-        for (PrGpuBackend backend : backends) {
-            if (names.size != 0) {
-                PrStringView name = prBackendName(prGpuSelectInterface(), backend);
-                bool named = false;
-                size_t start = 0;
-                for (size_t i = 0; i <= names.size; ++i) {
-                    if (i == names.size || names.data[i] == ',') {
-                        named = named || PrStringView{names.data + start, i - start} == name;
-                        start = i + 1;
-                    }
-                }
-                if (!named)
-                    continue;
-            }
-            for (bool slotsOnly : slotModes) {
-                // A device of WebGPU is of slots alone with either option, so it is made once.
-                if (backend == PrGpuBackend_Webgpu && slotsOnly)
-                    continue;
-                PrGpuDeviceOptions options{.validation = true, .slotsOnly = slotsOnly};
-                PrGpuDevice* device = nullptr;
-                if (gpuTests() && gpuDeviceCreate(backend, &options, &device) == PrStatus_Ok)
-                    devices.push(TestDevice{backend, slotsOnly, device});
-            }
-        }
-        prRawStringReset(&only);
-    }
-};
-
-// Returns the shared devices' state, which the first call makes.
-inline TestDevices& sharedDevices() {
-    static TestDevices devices;
-    return devices;
-}
-
-// Returns the shared devices, which the first call creates. A case that asks for them fails if the run has no device
-// while it runs the GPU's tests (gpuTests), or after the devices were destroyed: such a case would otherwise pass
-// without drawing anything.
-inline Array<TestDevice>& testDevices() {
-    TestDevices& shared = sharedDevices();
-    REQUIRE_MESSAGE(!shared.destroyed, "a case asked for the shared devices after the run destroyed them");
-    REQUIRE_MESSAGE((!gpuTests() || shared.devices.count() > 0),
-        "no GPU device for the tests; a run without a GPU sets PR_TEST_NO_GPU");
-    return shared.devices;
-}
-
-// Destroys the shared devices, once the run's cases are done (atTestRunEnd).
-inline void destroyTestDevices() {
-    TestDevices& shared = sharedDevices();
-    for (const TestDevice& device : shared.devices)
-        prGpuDeviceDestroy(device.device);
-    shared.devices.clear();
-    shared.destroyed = true;
-}
-
-// The cases that recorded a frame on one shared device, which the run's end reports.
-struct DrawnCases {
-    String device;
-    Array<String> cases;
-};
-
-// Returns the cases that drew, by device.
-inline Array<DrawnCases>& drawnCases() {
-    static Array<DrawnCases> drawn;
-    return drawn;
-}
-
-// Notes that the case that runs recorded a frame on `device`.
-inline void noteDrawn(PrStringView device) {
-    PrStringView name = currentTestCase();
-    for (DrawnCases& drawn : drawnCases()) {
-        if (PrStringView(drawn.device) != device)
-            continue;
-        for (const String& known : drawn.cases) {
-            if (PrStringView(known) == name)
-                return;
-        }
-        drawn.cases.push(String(name));
-        return;
-    }
-    DrawnCases added{String(device), {}};
-    added.cases.push(String(name));
-    drawnCases().push(move(added));
-}
-
-// Prints the number of cases that drew on each device.
-inline void reportDrawnCases() {
-    for (const DrawnCases& drawn : drawnCases())
-        print("render fixture: {} cases drew on {}\n", drawn.cases.count(), PrStringView(drawn.device));
-}
-
-// Returns the number of validation errors that a device has reported, where the device counts them. Metal's validation
-// ends the process instead.
-inline uint32_t validationErrors(const TestDevice& device) {
-#if defined(PR_RENDER_TEST_VULKAN)
-    if (device.backend == PrGpuBackend_Vulkan)
-        return prGpuVulkanValidationErrors(device.device);
-#endif
-#if defined(PR_RENDER_TEST_WEBGPU)
-    if (device.backend == PrGpuBackend_Webgpu)
-        return prGpuWebgpuValidationErrors(device.device);
-#endif
-    (void)device;
-    return 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -340,11 +204,10 @@ struct FrameShaders {
     const PrRenderGbufferShaders* PR_NULLABLE gbuffer = nullptr;
 };
 
-// A renderer of a test's own on one of the shared devices, its frame renderers, and a graph to build its frames in. The
-// renderer draws with the set that `shaders` are compiled with, or with the library's own shader set if they are none.
-// `tables` fill the tables of the set's own.
+// A renderer on a device, its frame renderers, and a graph to build its frames in. The renderer draws with the set that
+// `shaders` are compiled with, or with the library's own shader set if they are none. `tables` fill the tables of the
+// set's own.
 struct Fixture {
-    TestDevice shared;
     PrGpuDevice* device = nullptr;
 
     // The cache of the renderer's textures. It has no pool, so a texture's realization runs when it is set.
@@ -357,6 +220,7 @@ struct Fixture {
     PrGpuGraph* graph = nullptr;
     bool bindless = false;
     PrGpuGraphStats stats{};                                           // what recording the last frame's graph did
+    Array<String> errors;                                              // what the frames' graphs reported, in order
     PrRenderClusterOptions clusters = prRenderClusterOptionsDefault(); // how every renderer clusters a view's lights
     Map<uint32_t, PrGpuSamplerDesc> samplers;                          // by texture id, the sampler that the fixture's
                                                                        // uses of it read by
@@ -376,8 +240,8 @@ struct Fixture {
     Array<SceneFrame> scenes;
 
     // `rayTracing` is what the renderer keeps of its meshes for ray scenes (PrRenderOptions::rayTracing).
-    explicit Fixture(const TestDevice& testDevice, FrameShaders shaders = {}, Span<const PrRenderTableSource> tables = {},
-            PrRenderRayTracing rayTracing = PrRenderRayTracing_None) : shared(testDevice), device(testDevice.device) {
+    explicit Fixture(PrGpuDevice* gpu, FrameShaders shaders = {}, Span<const PrRenderTableSource> tables = {},
+            PrRenderRayTracing rayTracing = PrRenderRayTracing_None) : device(gpu) {
         bindless = (prGpuDeviceInfo(device).features & PrGpuFeatureFlag_Bindless) != 0;
         PrTextureCacheDesc cache = prTextureCacheDescDefault(device);
         textureCache = prTextureCacheCreate(&cache);
@@ -390,15 +254,15 @@ struct Fixture {
             .tableCount = uint32_t(tables.count()),
             .textures = textureCache,
         };
-        REQUIRE(prRenderCreate(device, &options, &render) == PrStatus_Ok);
-        REQUIRE(prRenderForwardCreate(render, shaders.forward, &forward) == PrStatus_Ok);
+        FIXTURE_REQUIRE(prRenderCreate(device, &options, &render) == PrStatus_Ok);
+        FIXTURE_REQUIRE(prRenderForwardCreate(render, shaders.forward, &forward) == PrStatus_Ok);
         if (bindless)
-            REQUIRE(prRenderVisbufferCreate(render, shaders.visbuffer, &visbuffer) == PrStatus_Ok);
+            FIXTURE_REQUIRE(prRenderVisbufferCreate(render, shaders.visbuffer, &visbuffer) == PrStatus_Ok);
         const PrRenderGbufferShaders* gbufferShaders = shaders.gbuffer;
         if (shaders.forward == nullptr)
             gbufferShaders = renderLibraryWideGbufferShaders();
         if (bindless && gbufferShaders != nullptr)
-            REQUIRE(prRenderGbufferCreate(render, gbufferShaders, &gbuffer) == PrStatus_Ok);
+            FIXTURE_REQUIRE(prRenderGbufferCreate(render, gbufferShaders, &gbuffer) == PrStatus_Ok);
         graph = prGpuGraphCreate(device, nullptr);
     }
 
@@ -628,16 +492,18 @@ struct Fixture {
         return textures;
     }
 
-    // Records the frame's graph and waits for its work.
+    // Records the frame's graph, keeps the errors that it reports, and waits for its work.
     void record() {
         PrGpuCommands* commands = nullptr;
-        REQUIRE(prGpuCommandsBegin(device, nullptr, &commands));
+        FIXTURE_REQUIRE(prGpuCommandsBegin(device, nullptr, &commands));
         stats = prGpuGraphRecord(graph, commands);
-        CHECK(prGpuGraphErrorCount(graph) == 0);
+        for (uint32_t i = 0; i < prGpuGraphErrorCount(graph); ++i) {
+            PrGpuGraphError error = prGpuGraphError(graph, i);
+            String text;
+            formatTo(text, "graph error {} in pass {}", uint32_t(error.kind), error.name);
+            errors.push(move(text));
+        }
         gpuSubmitAndWait(commands);
-        String drawnOn(prBackendName(prGpuSelectInterface(), shared.backend));
-        drawnOn.append(bindless ? " with handles" : " with slots");
-        noteDrawn(drawnOn);
     }
 
     // What a read of a texture of the frame needs while the graph records.
@@ -713,24 +579,6 @@ struct Fixture {
     }
 };
 
-// Runs `test` on a fixture of its own for each of the shared devices, and checks that the device's validation found
-// nothing wrong in it. Each fixture's renderer draws with the set that `shaders` are compiled with, or with the
-// library's own set if they are none, and fills the set's own tables from `tables`.
-template <typename Test>
-void onEachDevice(Test test, FrameShaders shaders = {}, Span<const PrRenderTableSource> tables = {}) {
-    for (const TestDevice& device : testDevices()) {
-        PrStringView backend = prBackendName(prGpuSelectInterface(), device.backend);
-        CAPTURE(backend);
-        CAPTURE(device.slotsOnly);
-        uint32_t errors = validationErrors(device);
-        {
-            Fixture f(device, shaders, tables);
-            test(f);
-        }
-        CHECK(validationErrors(device) == errors);
-    }
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Scenes of quads
 
@@ -777,8 +625,8 @@ inline void fillStreams(Fixture& f, const PrRenderAttributeSource* sources, uint
     for (uint32_t i = 0; i < set->layoutCount; ++i) {
         const PrRenderVertexLayout* layout = &set->layouts[i];
         (*bytes)[i].resize(layout->stride * vertexCount);
-        REQUIRE(prRenderVertexLayoutFill(layout, sources, sourceCount, vertexCount, (*bytes)[i].begin(), nullptr) ==
-            PrStatus_Ok);
+        FIXTURE_REQUIRE(prRenderVertexLayoutFill(layout, sources, sourceCount, vertexCount, (*bytes)[i].begin(),
+            nullptr) == PrStatus_Ok);
         streams->push(PrRenderMeshStream{layout, (*bytes)[i].begin()});
     }
 }
@@ -793,9 +641,9 @@ inline void setMesh(Fixture& f, PrRenderMesh mesh, const Array<FixtureVertex>& v
         // wrote, would draw as some other direction.
         float normal = prVec3Dot(v.normal, v.normal);
         float tangent = prVec3Dot(v.tangent, v.tangent);
-        REQUIRE(normal == doctest::Approx(1).epsilon(0.01));
-        REQUIRE((tangent == 0 || tangent == doctest::Approx(1).epsilon(0.01)));
-        REQUIRE(prF32Abs(prVec3Dot(v.normal, v.tangent)) < 0.01f);
+        FIXTURE_REQUIRE(prF32Abs(normal - 1) < 0.01f);
+        FIXTURE_REQUIRE(tangent == 0 || prF32Abs(tangent - 1) < 0.01f);
+        FIXTURE_REQUIRE(prF32Abs(prVec3Dot(v.normal, v.tangent)) < 0.01f);
         geometry.push(prRenderGeometryVertexPack(v.position, v.normal, v.tangent, v.handedness));
     }
     uint32_t stride = uint32_t(sizeof(FixtureVertex));
@@ -818,7 +666,7 @@ inline void setMesh(Fixture& f, PrRenderMesh mesh, const Array<FixtureVertex>& v
         .parts = parts,
         .partCount = partCount,
     };
-    REQUIRE(prRenderMeshSetData(f.render, mesh, &data) == PrStatus_Ok);
+    FIXTURE_REQUIRE(prRenderMeshSetData(f.render, mesh, &data) == PrStatus_Ok);
 }
 
 // Creates a square of side 2 about the origin in the plane z = 0, which faces along z, with its tangent along x. Its
@@ -899,7 +747,7 @@ inline PrRenderTexture createTexture(Fixture& f, PrUVec2 extent, const uint8_t* 
     PrRenderTexture texture = prRenderTextureCreate(f.render);
     PrGpuFormat format = encoding == TextureEncoding_Srgb ? PrGpuFormat_Rgba8Srgb : PrGpuFormat_Rgba8;
     PrRenderTextureData data{.format = format, .extent = extent, .levelCount = 1, .levels = {{texels, 0}}};
-    REQUIRE(prRenderTextureSetData(f.render, texture, &data) == PrStatus_Ok);
+    FIXTURE_REQUIRE(prRenderTextureSetData(f.render, texture, &data) == PrStatus_Ok);
     f.samplers.set(texture.id, prGpuSamplerDescDefault(filter, PrGpuAddress_Repeat));
     return texture;
 }
@@ -1086,7 +934,7 @@ inline PrRenderEnvironment createEnvironment(Fixture& f, const CubeTexels& cube)
         faces[face] = {.pixels = {data, size_t(cube.size) * 3 * sizeof(float), {cube.size, cube.size}}, .channels = 3};
     }
     PrRenderEnvironment environment = prRenderEnvironmentCreate(f.render);
-    REQUIRE(prRenderEnvironmentSetCube(f.render, environment, faces) == PrStatus_Ok);
+    FIXTURE_REQUIRE(prRenderEnvironmentSetCube(f.render, environment, faces) == PrStatus_Ok);
     return environment;
 }
 
@@ -1110,16 +958,16 @@ inline void setEnvironment(Fixture& f, PrRenderScene scene, PrRenderEnvironment 
 // the environment.
 inline CubeTexels readEnvironment(Fixture& f, PrRenderEnvironment environment, uint32_t level) {
     PrRenderEnvironmentInfo info = prRenderEnvironmentInfo(f.render, environment);
-    REQUIRE(info.texture.id != 0);
-    REQUIRE(level < info.levels);
+    FIXTURE_REQUIRE(info.texture.id != 0);
+    FIXTURE_REQUIRE(level < info.levels);
     CubeTexels cube;
     cube.size = info.faceSize >> level;
     uint32_t rowBytes = cube.size * 8;
     PrGpuBufferDesc desc{.size = uint64_t(rowBytes) * cube.size * 6, .memory = PrGpuMemory_Readback};
     PrGpuBuffer readback{};
-    REQUIRE(prGpuBufferCreate(f.device, &desc, &readback) == PrStatus_Ok);
+    FIXTURE_REQUIRE(prGpuBufferCreate(f.device, &desc, &readback) == PrStatus_Ok);
     PrGpuCommands* commands = nullptr;
-    REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));
+    FIXTURE_REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));
     PrGpuSubresources one{.firstLevel = uint8_t(level), .levels = 1};
     prGpuCommandsTextureBarrier(commands, info.texture, one, PrGpuAccessFlag_ShaderRead, PrGpuAccessFlag_CopyRead);
     PrGpuTextureRegion region{.level = uint8_t(level), .extent = {cube.size, cube.size, 6}};

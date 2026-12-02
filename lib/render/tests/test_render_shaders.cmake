@@ -1,5 +1,6 @@
 # Runs the check of one of the render tests' broken shader sets as the build runs it, and passes if the check fails and
-# says what the set breaks. lib/render's CMakeLists.txt adds a test for each set.
+# says what the set breaks. The prax-shaders suite (tools/suite/prax/shaders.py) runs it for each set that lib/render's
+# CMakeLists.txt declares.
 #
 #   cmake -DCHECK=<render_shaders_check.cmake> -DARGUMENTS=<the set's check/arguments.cmake> -DEXPECT=<text>[|...]
 #         -P test_render_shaders.cmake

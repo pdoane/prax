@@ -873,6 +873,22 @@ uint32_t prRenderSceneLightCount(const PrRender* render, PrRenderScene scene) {
     return s != nullptr ? s->lightCount : 0;
 }
 
+uint32_t prRenderSceneInstances(const PrRender* render, PrRenderScene scene, PrRenderInstance* PR_NULLABLE out,
+        uint32_t capacity) {
+    const RenderSceneState* s = renderSceneFind(render, scene.id);
+    if (s == nullptr)
+        return 0;
+    uint32_t count = 0;
+    for (uint32_t id = 1; id < s->instances.count; ++id) {
+        if (!s->instances.data[id].alive)
+            continue;
+        if (count < capacity)
+            out[count] = PrRenderInstance{id};
+        ++count;
+    }
+    return count;
+}
+
 float prRenderSceneIlluminance(const PrRender* render, PrRenderScene scene, PrVec3 point) {
     const RenderSceneState* s = renderSceneFind(render, scene.id);
     if (s == nullptr)
@@ -963,6 +979,9 @@ bool prRenderSceneInstancePart(const PrRender* render, PrRenderScene scene, PrRe
         scale2 = prF32Max(scale2, x * x + y * y + z * z);
     }
     const PrRenderVec4& b = drawn.bounds;
+    uint32_t material = part < state.materialCount ? s->materials.data[state.firstMaterial + part] : 0;
+    if (material >= r->materialRecords.count)
+        material = 0;
     *out = PrRenderInstancePart{
         .bounds = {
             .center = {
@@ -976,6 +995,9 @@ bool prRenderSceneInstancePart(const PrRender* render, PrRenderScene scene, PrRe
         .indexCount = drawn.indexCount,
         .firstVertex = drawn.firstVertex,
         .deforms = state.deformation != 0 && s->deformations.data[state.deformation].bound,
+        .material = PrRenderMaterial{material},
+        .mobility = PrRenderMobilityFlags(record.mobility),
+        .visibility = record.visibility,
     };
     return true;
 }

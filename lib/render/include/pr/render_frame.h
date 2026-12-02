@@ -46,6 +46,10 @@ uint32_t prRenderMaterialRecordCount(const PrRender* render);
 const PrRenderMaterialRecord* PR_NULLABLE prRenderMaterialRecords(const PrRender* render);
 PrGpuBuffer prRenderMaterialBuffer(const PrRender* render);
 
+// The bytes of the materials' buffer, as of the frame that began last: the records, and the textures and parameters at
+// the offsets in bytes that the records name.
+PrByteView prRenderMaterialBytes(const PrRender* render);
+
 // The slots of a pass's pipeline at which a content binds what it draws on a device without bindless: the Buffer slots
 // of the scene's instances, draws and parts (pr/render_scene.slang), and the Texture slots that the pass gives a draw's
 // material (pr/render_material.slang). A renderer fills them from the constants that its pipelines' shaders declare the

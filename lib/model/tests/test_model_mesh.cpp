@@ -16,7 +16,7 @@
 
 #include "model/src/model_mesh.h"
 #include "model/tests/model_fixture.h"
-#include "tools/harness/render_fixture.h"
+#include "tools/harness/render_test.h"
 
 #include "tools/harness/test.h"
 

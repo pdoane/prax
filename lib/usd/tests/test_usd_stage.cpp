@@ -547,9 +547,10 @@ TEST_CASE("an arc to where its own site comes from is a cycle, and is ignored") 
     CHECK(c.opinions("/A") == "root:/A root:/B");
     CHECK(c.opinions("/Fine") == "root:/Fine root:/Self");
     CHECK(c.hasError(PrUsdErrorKind_ArcCycle));
-    // A long chain of arcs is followed to a bound, and composition ends.
+    // A long chain of arcs is followed to a bound, and composition ends. The chain is in a layer that one prim
+    // references, so that its prims are not the stage's.
     PrTextBuffer chain = {};
-    for (uint32_t i = 0; i < 3000; ++i) {
+    for (uint32_t i = 0; i < 1100; ++i) {
         prTextBufferAppend(&chain, "def \"P");
         prTextBufferAppendU64(&chain, i, 10);
         prTextBufferAppend(&chain, "\" (references = </P");
@@ -557,11 +558,12 @@ TEST_CASE("an arc to where its own site comes from is a cycle, and is ignored") 
         prTextBufferAppend(&chain, ">) {}\n");
     }
     Layers deep;
-    deep.add("root.usda", prTextBufferView(&chain));
+    deep.add("root.usda", "def \"Deep\" (references = @./chain.usda@</P0>) {}\n");
+    deep.add("chain.usda", prTextBufferView(&chain));
     prTextBufferReset(&chain);
     Composed d(deep);
     CHECK(d.hasError(PrUsdErrorKind_ArcCycle));
-    CHECK(d.prim("/P0").opinionCount < 3000);
+    CHECK(d.prim("/Deep").opinionCount < 1100);
 }
 
 TEST_CASE("children order by their specs, weakest first, with each layer's reorder applied") {

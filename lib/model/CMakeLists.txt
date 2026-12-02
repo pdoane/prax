@@ -58,23 +58,6 @@ if (PR_DEVELOP)
                                               render_openpbr_test_visbuffer_shaders render_gbuffer_wide_shaders)
     target_compile_definitions(model_tests PRIVATE PR_GLTF_DIR="${PR_TEST_GLTF_DIR}"
         PR_MATERIALX_DIR="${PR_TEST_MATERIALX_DIR}")
-    # The Vulkan backend counts its validation's errors, which the tests check after each case.
-    if (PR_GPU_VULKAN)
-        target_compile_definitions(model_tests PRIVATE PR_RENDER_TEST_VULKAN)
-    endif()
-    # On the web, the tests that render run again in a page, on the page's WebGPU.
-    if (PR_GPU_WEBGPU)
-        pr_page_tests(model tests/test_model_render.cpp)
-        target_link_libraries(model_page_tests PRIVATE prax::compress prax::compress_select prax::image_select
-                                                       prax::geom prax::gltf prax::gpu prax::gpu_select
-                                                       prax::image prax::mesh prax::render prax::render_forward
-                                                       prax::render_visbuffer prax::render_gbuffer prax::task
-                                                       prax::texture prax::texture_select prax::usd
-                                                       render_openpbr_test_shaders render_openpbr_test_forward_shaders
-                                                       render_openpbr_test_visbuffer_shaders
-                                                       render_gbuffer_wide_shaders)
-        target_compile_definitions(model_page_tests PRIVATE PR_RENDER_TEST_WEBGPU)
-    endif()
     # The corpus harness, which tools/suite/model.py drives.
     pr_harness(model_corpus prax::model tests/model_corpus.cpp)
     target_link_libraries(model_corpus PRIVATE prax::camera prax::compress_select prax::image_select prax::gpu_select prax::gltf

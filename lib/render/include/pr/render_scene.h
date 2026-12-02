@@ -153,6 +153,11 @@ void prRenderSceneDestroy(PrRender* render, PrRenderScene scene);
 uint32_t prRenderSceneInstanceCount(const PrRender* render, PrRenderScene scene);
 uint32_t prRenderSceneLightCount(const PrRender* render, PrRenderScene scene);
 
+// Writes the scene's instances, as of the frame that began last, to `out`, up to `capacity` of them, in the order of
+// their ids, and returns how many the scene has. Called on the thread that builds frames.
+uint32_t prRenderSceneInstances(const PrRender* render, PrRenderScene scene, PrRenderInstance* PR_NULLABLE out,
+    uint32_t capacity);
+
 // Returns the illuminance in lux that an incident-light meter with a flat receptor reads at `point`, in the frame that
 // began last, turned toward what lights it most: the greatest illuminance of a plane at the point among the planes that
 // face each direction along an axis of the world and each of the 16 lights that give the point the most light. The
@@ -179,6 +184,14 @@ typedef struct PrRenderInstancePart {
     uint32_t indexCount;
     uint32_t firstVertex;
     bool deforms;
+
+    // The material that the part draws with: the one that the instance gives the part, or none, which draws with the
+    // neutral material, where the instance gives it none or a material that does not exist.
+    PrRenderMaterial material;
+
+    // The instance's masks (PrRenderInstanceDesc).
+    PrRenderMobilityFlags mobility;
+    uint32_t visibility;
 } PrRenderInstancePart;
 
 // Writes what the frame that began last draws for part `part` of an instance. Returns false, and writes zeros, for an

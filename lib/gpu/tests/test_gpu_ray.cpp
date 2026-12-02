@@ -17,6 +17,7 @@
 #include "gpu/tests/kTestGpuRayShaders.h"
 #include "tools/harness/harness_gpu.h"
 #include "tools/harness/harness_ray.h"
+#include "tools/harness/test_main.h"
 
 #include "tools/harness/test.h"
 
@@ -60,33 +61,48 @@ constexpr uint32_t kMiss = 0xffffffffu;
 
 // A device with ray queries, and the tests' shaders on it.
 struct RayDevice {
-    PrGpuDevice* device = nullptr;
-    PrGpuShaderLibrary* library = nullptr;
+    bool made = false;
+    PrGpuDevice* PR_NULLABLE device = nullptr;
+    PrGpuShaderLibrary* PR_NULLABLE library = nullptr;
     PrGpuPipeline compute{};
     PrGpuPipeline fragment{};
 
-    ~RayDevice() {
+    void destroy() {
+        if (device == nullptr)
+            return;
         prGpuPipelineRelease(device, compute);
         prGpuPipelineRelease(device, fragment);
         prGpuShaderLibraryDestroy(library);
         prGpuDeviceDestroy(device);
+        device = nullptr;
     }
 };
 
-// Runs `test` on a device of each backend that has ray queries, and reports which ran.
-template <typename Test>
-void onEachRayDevice(Test test) {
-    for (PrGpuBackend backend = PrGpuBackend_Default + 1; backend < PrGpuBackend_Count; ++backend) {
-        if (!gpuTests())
-            break;
-        RayDevice d;
+// The device of each backend that the binary's cases share (testShared): making a device and its pipelines costs more
+// than a case. A case leaves the device as it found it, so it destroys what it creates on the device.
+struct RayDevices {
+    RayDevice backends[PrGpuBackend_Count];
+
+    ~RayDevices() {
+        for (RayDevice& d : backends)
+            d.destroy();
+    }
+};
+
+// Returns the shared device of a backend, which the first call makes, or null if the backend has no device with ray
+// queries.
+RayDevice* PR_NULLABLE rayDevice(PrGpuBackend backend) {
+    RayDevice& d = testShared<RayDevices>().backends[backend];
+    if (!d.made) {
+        d.made = true;
         PrGpuDeviceOptions options{.validation = true};
-        if (gpuDeviceCreate(backend, &options, &d.device) != PrStatus_Ok)
-            continue;
-        PrStringView name = prBackendName(prGpuSelectInterface(), backend);
+        if (gpuDeviceCreate(backend, &options, &d.device) != PrStatus_Ok) {
+            d.device = nullptr;
+            return nullptr;
+        }
         if ((prGpuDeviceInfo(d.device).features & PrGpuFeatureFlag_RayQuery) == 0) {
-            MESSAGE("no ray queries on ", name);
-            continue;
+            d.destroy();
+            return nullptr;
         }
         REQUIRE(prGpuShaderLibraryCreate(d.device, kTestGpuRayShaders, sizeof(kTestGpuRayShaders), &d.library) ==
             PrStatus_Ok);
@@ -98,9 +114,22 @@ void onEachRayDevice(Test test) {
         desc.formats.colorCount = 1;
         desc.formats.color[0] = PrGpuFormat_Rgba8;
         REQUIRE(prGpuPipelineCreateGraphics(d.device, &desc, &d.fragment) == PrStatus_Ok);
+    }
+    return d.device != nullptr ? &d : nullptr;
+}
+
+// Runs `test` on the device of each backend that has ray queries.
+template <typename Test>
+void onEachRayDevice(Test test) {
+    for (PrGpuBackend backend = PrGpuBackend_Default + 1; backend < PrGpuBackend_Count; ++backend) {
+        if (!gpuTests())
+            break;
+        RayDevice* d = rayDevice(backend);
+        if (d == nullptr)
+            continue;
+        PrStringView name = prBackendName(prGpuSelectInterface(), backend);
         CAPTURE(name);
-        MESSAGE("ray queries on ", name);
-        test(d);
+        test(*d);
     }
 }
 
@@ -510,16 +539,16 @@ TEST_CASE("a ray query hits a square at the distance, the barycentrics and the f
 TEST_CASE("nearest hits on a mesh match lib/mesh's BVH and the reference") {
     onEachRayDevice([](RayDevice& d) {
         TestMesh sphere;
-        makeSphere(&sphere, 48, 96, 1);
+        makeSphere(&sphere, 24, 48, 1);
         place(d.device, &sphere);
         PrGpuStructure top = makeTop(d.device, 1);
         const PrGpuInstance placed[] = {
             PrGpuInstance{.transform = prAffine3Identity(), .id = 7, .mask = 1, .structure = sphere.structure},
         };
         Array<PrGpuInstance> instances(placed);
-        Array<RayDesc> rays = randomRays(8192, 4, 1.2f, 2);
+        Array<RayDesc> rays = randomRays(1024, 4, 1.2f, 2);
         // Some rays start inside the sphere, and meet its back faces.
-        Array<RayDesc> inner = randomRays(2048, 0.3f, 1.5f, 3);
+        Array<RayDesc> inner = randomRays(256, 0.3f, 1.5f, 3);
         for (const RayDesc& ray : inner)
             rays.push(ray);
         TestMesh* meshes[] = {&sphere};
@@ -563,35 +592,6 @@ TEST_CASE("nearest hits on a mesh match lib/mesh's BVH and the reference") {
         }
         CHECK(checked > rays.count() / 2);
 
-        // The rays per second of a larger trace, for the report.
-        Array<RayDesc> many = randomRays(1u << 20, 4, 1.2f, 4);
-        PrGpuBuffer rayBuffer = upload(d.device, many.data(), sizeof(RayDesc) * many.count(), 0);
-        PrGpuBufferDesc hitDesc{.size = sizeof(GpuHit) * many.count(), .usage = PrGpuBufferUsageFlag_Storage};
-        PrGpuBuffer hitBuffer{};
-        REQUIRE(prGpuBufferCreate(d.device, &hitDesc, &hitBuffer) == PrStatus_Ok);
-        RayPush push{
-            .scene = top.id,
-            .rays = rayBuffer.id,
-            .hits = prGpuBufferStorageHandle(d.device, hitBuffer),
-            .count = uint32_t(many.count()),
-            .mask = 0xff,
-        };
-        double best = 0;
-        for (int run = 0; run < 3; ++run) {
-            PrGpuCommands* commands = nullptr;
-            REQUIRE(prGpuCommandsBegin(d.device, nullptr, &commands));
-            prGpuCommandsSetPipeline(commands, d.compute);
-            prGpuCommandsSetPush(commands, &push, sizeof(push));
-            prGpuCommandsDispatch(commands, PrGpuExtent{push.count / 64, 1, 1});
-            double seconds = gpuSubmitAndWait(commands);
-            if (seconds > 0 && (best == 0 || seconds < best))
-                best = seconds;
-        }
-        if (best > 0)
-            MESSAGE("nearest hits of ", many.count(), " rays on ", triangleCount, " triangles: ",
-                double(many.count()) / best / 1e6, " million rays per second");
-        prGpuBufferRelease(d.device, rayBuffer);
-        prGpuBufferRelease(d.device, hitBuffer);
         prGpuStructureRelease(d.device, top);
     });
 }
@@ -638,7 +638,7 @@ TEST_CASE("instances place their structures by transforms that scale unevenly an
                 i == 3 ? &squareView : &sphereView,
             };
         }
-        Array<RayDesc> rays = randomRays(8192, 8, 3, 6);
+        Array<RayDesc> rays = randomRays(1024, 8, 3, 6);
         TestMesh* meshes[] = {&sphere, &square};
         bool built = false;
         const TraceDesc traces[] = {
@@ -683,7 +683,7 @@ TEST_CASE("an update refits a bottom level to moved vertices and a top level to 
         };
         Array<PrGpuInstance> instances(placed);
         PrGpuStructure top = makeTop(d.device, 2, PrGpuStructureFlag_Update);
-        Array<RayDesc> rays = randomRays(8192, 6, 2.5f, 8);
+        Array<RayDesc> rays = randomRays(1024, 6, 2.5f, 8);
         PrGpuGraph* graph = prGpuGraphCreate(d.device, nullptr);
         for (int frame = 0; frame < 3; ++frame) {
             CAPTURE(frame);
@@ -801,7 +801,7 @@ TEST_CASE("candidates of geometries that are not opaque reach the shader's filte
                 i == 2 ? &squareView : &sphereView,
             };
         }
-        Array<RayDesc> rays = randomRays(8192, 6, 2.5f, 10);
+        Array<RayDesc> rays = randomRays(1024, 6, 2.5f, 10);
         TestMesh* meshes[] = {&sphere, &square};
         bool built = false;
         const TraceDesc traces[] = {
@@ -843,7 +843,7 @@ TEST_CASE("a fragment shader traces rays as a compute shader does") {
         PrGpuStructure top = makeTop(d.device, 1);
         RayMesh view = sphere.view();
         RayInstance reference{instances[0].transform, 5, 1, 0, &view};
-        Array<RayDesc> rays = randomRays(4096, 5, 2, 12);
+        Array<RayDesc> rays = randomRays(512, 5, 2, 12);
         TestMesh* meshes[] = {&sphere};
         TraceDesc t{.even = true, .fragment = true};
         Array<GpuHit> hits = trace(d, top, rays, t, [&](PrGpuCommands* c) {

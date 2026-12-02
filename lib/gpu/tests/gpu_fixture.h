@@ -47,13 +47,12 @@ struct Fixture {
         if (gpuDeviceCreate(backend, &options, &device) != PrStatus_Ok)
             return;
         bindless = (prGpuDeviceInfo(device).features & PrGpuFeatureFlag_Bindless) != 0;
-        PrStatus status = prGpuShaderLibraryCreate(device, kTestGpuShaders, sizeof(kTestGpuShaders), &library);
-        if (status == PrStatus_NotSupported) {
+        if (!prGpuDeviceRunsShaders(device)) {
             prGpuDeviceDestroy(device);
             device = nullptr;
             return;
         }
-        REQUIRE(status == PrStatus_Ok);
+        REQUIRE(prGpuShaderLibraryCreate(device, kTestGpuShaders, sizeof(kTestGpuShaders), &library) == PrStatus_Ok);
     }
 
     // A device that counts its validation errors has none once the test is done.

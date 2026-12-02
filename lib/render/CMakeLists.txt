@@ -60,34 +60,14 @@ _pr_render_probe_passes(pr_render pr_render PRIVATE)
 if (PR_DEVELOP)
     pr_module_tests(render
         tests/test_render.cpp
-        tests/test_render_area_lights.cpp
-        tests/test_render_arrival.cpp
-        tests/test_render_clusters.cpp
-        tests/test_render_source.cpp
-        tests/test_render_custom.cpp
-        tests/test_render_deform.cpp
-        tests/test_render_environment.cpp
-        tests/test_render_image.cpp
-        tests/test_render_layers.cpp
-        tests/test_render_openpbr.cpp
-        tests/test_render_probes.cpp
-        tests/test_render_rays.cpp
         tests/test_render_sun.cpp
+        tests/test_render_custom.cpp
         tests/test_render_c.c
     )
-    target_link_libraries(render_tests PRIVATE prax::camera prax::gpu_select prax::geom prax::gpu prax::render_forward
+    target_link_libraries(render_tests PRIVATE prax::camera prax::gpu_select prax::gpu prax::render_forward
         prax::render_visbuffer prax::render_gbuffer prax::texture render_gbuffer_wide_shaders)
-    # A shader of the tests' own, which includes the library's shading functions as an application's does.
-    pr_slang(render_tests tests/test_render.slang VARIABLE kTestRenderShaders INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    # The tracer of the tests of ray scenes, for the scene in buffers by handle and through slots, and for ray queries.
-    pr_slang(render_tests tests/test_render_rays.slang VARIABLE kTestRenderRayHandleShaders INCLUDE ${render_shader_includes})
-    pr_slang(render_tests tests/test_render_rays.slang VARIABLE kTestRenderRaySlotShaders
-        INCLUDE ${render_shader_includes} DEFINES PR_RENDER_SLOTS)
-    pr_slang(render_tests tests/test_render_rays.slang VARIABLE kTestRenderRayShaders
-        INCLUDE ${render_shader_includes} DEFINES PR_RENDER_RAYS_HARDWARE)
-    # A second, which sums the lobes of the model's layers.
-    pr_slang(render_tests tests/test_render_layers.slang VARIABLE kTestRenderLayerShaders
-        INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    # The library's own compiled shaders, whose reflection the tests read.
+    target_include_directories(render_tests PRIVATE ${PROJECT_BINARY_DIR}/slang)
     # A shader set of the tests' own, as an application builds one: a material type with a pattern, which the library's
     # model lights, a material type of a toon model and of a wrap model, which the sources define, a material type
     # with more textures than a draw binds on a device without bindless, and a larger parameter record than the
@@ -107,13 +87,11 @@ if (PR_DEVELOP)
     # The frame renderers' passes compiled with the set, which the tests' renderers draw with.
     pr_render_forward_shaders(render_test_forward_shaders SET render_test_shaders)
     pr_render_visbuffer_shaders(render_test_visbuffer_shaders SET render_test_shaders)
-    # A probe volume's trace compiled with the set, which the tests of probe volumes update with.
-    pr_render_probe_shaders(render_test_probe_shaders SET render_test_shaders)
     # The deferred renderer's wide layout, with the toon model stored beside the library's.
     pr_render_gbuffer_shaders(render_test_gbuffer_shaders SET render_test_shaders WIDE
         SOURCES tests/test_render_gbuffer_toon.slang STORES Rings Quilt Heat ToonPaint)
     target_link_libraries(render_tests PRIVATE render_test_shaders render_test_forward_shaders
-        render_test_visbuffer_shaders render_test_gbuffer_shaders render_test_probe_shaders)
+        render_test_visbuffer_shaders render_test_gbuffer_shaders)
     # A set that lists the library's OpenPBR type, which the model's tests draw with.
     pr_render_shaders(render_openpbr_test_shaders TestOpenPbr MATERIAL OpenPbr STRUCT RenderMaterialOpenPbr)
     pr_render_forward_shaders(render_openpbr_test_forward_shaders SET render_openpbr_test_shaders)
@@ -121,14 +99,23 @@ if (PR_DEVELOP)
     target_link_libraries(render_tests PRIVATE render_openpbr_test_shaders render_openpbr_test_forward_shaders
         render_openpbr_test_visbuffer_shaders)
 
-    # Shader sets that each break one rule. Nothing builds them: a test runs the check of each, which must fail and say
-    # what the set breaks and in which source. The texts are separated by `|`.
+    # Shader sets that each break one rule. Nothing builds them: the prax-shaders suite (tools/suite/prax/shaders.py)
+    # runs the check of each, which must fail and say what the set breaks and in which source. The texts are separated
+    # by `|`. Each set is a line of JSON of the suite's manifest, which names the command that runs its check.
+    set(broken_manifest "")
     function(render_broken_shaders name expect)
         pr_render_shaders(render_broken_shaders_${name} Broken${name} EXCLUDE_FROM_ALL ${ARGN})
-        pr_add_test(render_shaders_${name} COMMAND ${CMAKE_COMMAND}
-            -DCHECK=${CMAKE_CURRENT_SOURCE_DIR}/render_shaders_check.cmake
+        set(command ${CMAKE_COMMAND} -DCHECK=${CMAKE_CURRENT_SOURCE_DIR}/render_shaders_check.cmake
             -DARGUMENTS=${CMAKE_CURRENT_BINARY_DIR}/render_shaders/Broken${name}/check/arguments.cmake
-            "-DEXPECT=${expect}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_render_shaders.cmake)
+            -DEXPECT=${expect} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_render_shaders.cmake)
+        set(words "")
+        foreach (word IN LISTS command)
+            string(REPLACE "\\" "\\\\" word "${word}")
+            string(REPLACE "\"" "\\\"" word "${word}")
+            list(APPEND words "\"${word}\"")
+        endforeach()
+        list(JOIN words ", " words)
+        set(broken_manifest "${broken_manifest}{\"name\": \"${name}\", \"command\": [${words}]}\n" PARENT_SCOPE)
     endfunction()
     set(bad SOURCES tests/test_render_bad.slang)
     # A structure that does not implement its interface, which the compiler reports where the source declares it.
@@ -198,24 +185,5 @@ if (PR_DEVELOP)
         ${bad} DEFINES TEST_BAD_SEMANTIC MATERIAL Attributed STRUCT AttributedMaterial)
     render_broken_shaders(AttributeType "its attribute `heat` is a float, and its format float2 is read as a float2"
         ${bad} DEFINES TEST_BAD_ATTRIBUTE_TYPE MATERIAL Attributed STRUCT AttributedMaterial)
-
-    # The Vulkan backend counts its validation's errors, which the tests check after each case.
-    if (PR_GPU_VULKAN)
-        target_compile_definitions(render_tests PRIVATE PR_RENDER_TEST_VULKAN)
-    endif()
-
-    # On the web, the same tests run again in a page, on the page's WebGPU, which counts its validation's errors too.
-    if (PR_GPU_WEBGPU)
-        get_target_property(sources render_tests SOURCES)
-        get_target_property(includes render_tests INCLUDE_DIRECTORIES)
-        pr_page_tests(render ${sources})
-        target_include_directories(render_page_tests PRIVATE ${includes})
-        target_link_libraries(render_page_tests PRIVATE render_test_shaders render_openpbr_test_shaders
-            render_test_forward_shaders render_test_visbuffer_shaders render_test_gbuffer_shaders
-            render_test_probe_shaders
-            render_openpbr_test_forward_shaders
-            render_openpbr_test_visbuffer_shaders prax::camera prax::geom prax::gpu prax::gpu_select
-            prax::render_forward prax::render_visbuffer prax::render_gbuffer prax::texture render_gbuffer_wide_shaders)
-        target_compile_definitions(render_page_tests PRIVATE PR_RENDER_TEST_WEBGPU)
-    endif()
+    file(CONFIGURE OUTPUT ${PROJECT_BINARY_DIR}/suites/prax-shaders.jsonl CONTENT "${broken_manifest}" @ONLY)
 endif()

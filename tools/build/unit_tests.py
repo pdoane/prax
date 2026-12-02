@@ -178,9 +178,14 @@ def run(directory, jobs, case_timeout, filters=(), slowdown=1, extra=()):
         summary = "%d test cases: %d passed, %d failed" % (totals[0] + totals[1], totals[0], totals[1])
     else:
         summary = "%d test cases: %d passed, %d failed, %d skipped" % (sum(totals), totals[0], totals[1], totals[2])
+    # Every case's time, slowest first, for a look past the few that the summary prints.
+    timed = sorted(((seconds, result.test["name"], name) for result in results for seconds, name in result.durations),
+                   reverse=True)
+    with open(os.path.join(directory, "test_durations.txt"), "w", encoding="utf-8", newline="\n") as f:
+        for seconds, program, name in timed:
+            f.write("%9.3fs  %s: %s\n" % (seconds, program, name))
     # The slowest cases, which are where a run's time goes once no program stands out.
-    slowest = sorted(((seconds, result.test["name"], name) for result in results for seconds, name in result.durations
-                      if seconds >= SLOWEST_SECONDS), reverse=True)[:SLOWEST]
+    slowest = [entry for entry in timed if entry[0] >= SLOWEST_SECONDS][:SLOWEST]
     if slowest:
         print("\nslowest cases:")
         for seconds, program, name in slowest:

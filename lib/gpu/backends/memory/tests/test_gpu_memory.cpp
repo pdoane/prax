@@ -64,7 +64,7 @@ struct Device {
 
 using namespace pr_impl;
 
-TEST_CASE("a memory device holds textures in memory and runs no shaders") {
+TEST_CASE("a memory device holds textures in memory, and takes shaders that it never runs") {
     Device d;
     PrGpuDeviceInfo info = prGpuDeviceInfo(d.device);
     CHECK(info.backend == "memory");
@@ -73,13 +73,18 @@ TEST_CASE("a memory device holds textures in memory and runs no shaders") {
     CHECK(info.maxTextureSize >= 16384);
     CHECK(prGpuDeviceSupportsFormat(d.device, PrGpuFormat_Bgra8, PrGpuTextureUsageFlag_RenderTarget));
     CHECK(prGpuDeviceSupportsFormat(d.device, PrGpuFormat_Rgba16F, PrGpuTextureUsageFlag_Sampled));
-    CHECK_FALSE(prGpuDeviceSupportsFormat(d.device, PrGpuFormat_D32F, PrGpuTextureUsageFlag_DepthStencil));
-    CHECK_FALSE(prGpuDeviceSupportsFormat(d.device, PrGpuFormat_Rgba8, PrGpuTextureUsageFlag_Storage));
+    // What shaders would read and write, and the depth of passes, are bytes like any other.
+    CHECK(prGpuDeviceSupportsFormat(d.device, PrGpuFormat_D32F, PrGpuTextureUsageFlag_DepthStencil));
+    CHECK(prGpuDeviceSupportsFormat(d.device, PrGpuFormat_Rgba8, PrGpuTextureUsageFlag_Storage));
+    CHECK_FALSE(prGpuDeviceSupportsFormat(d.device, PrGpuFormat_D32F, PrGpuTextureUsageFlag_RenderTarget));
     CHECK_FALSE(prGpuDeviceSupportsFormat(d.device, PrGpuFormat_Bc7, PrGpuTextureUsageFlag_Sampled));
-    // A library of any shaders has no code that the device runs.
+    // A library of any target is its entry points without code, and binds anything to any slot.
+    CHECK_FALSE(prGpuDeviceRunsShaders(d.device));
+    CHECK(info.slots.buffers == UINT32_MAX);
     const uint8_t library[20] = {'P', 'R', 'S', 'L', 4};
     PrGpuShaderLibrary* shaders = nullptr;
-    CHECK(prGpuShaderLibraryCreate(d.device, library, sizeof(library), &shaders) == PrStatus_NotSupported);
+    CHECK(prGpuShaderLibraryCreate(d.device, library, sizeof(library), &shaders) == PrStatus_Ok);
+    prGpuShaderLibraryDestroy(shaders);
 }
 
 TEST_CASE("a memory texture's texels are written and read back, clipped to the texture") {

@@ -4,7 +4,7 @@
 #include "pr/render_mesh_content.h"
 #include "pr/render_visbuffer.h"
 
-#include "tools/harness/render_fixture.h"
+#include "tools/harness/render_test.h"
 
 #include "tools/harness/test.h"
 
@@ -33,8 +33,8 @@ TEST_CASE("the defaults are the ones that the header states") {
     CHECK(view.camera.projection.m[3][3] == 1);
 }
 
-TEST_CASE("a renderer is made only on a device with bindless" * doctest::skip(!gpuTests())) {
-    onEachDevice([](Fixture& f) {
+TEST_CASE("a renderer is made only on a device with bindless") {
+    onEachTier([](Fixture& f) {
         PrRenderVisbuffer* visbuffer = nullptr;
         PrStatus status = prRenderVisbufferCreate(f.render, nullptr, &visbuffer);
         CHECK(status == (f.bindless ? PrStatus_Ok : PrStatus_NotSupported));
@@ -43,9 +43,8 @@ TEST_CASE("a renderer is made only on a device with bindless" * doctest::skip(!g
     });
 }
 
-TEST_CASE("a frame draws no view of an empty extent, and the background of contents without draws" *
-        doctest::skip(!gpuTests())) {
-    onEachDevice([](Fixture& f) {
+TEST_CASE("a frame draws no view of an empty extent, and the background of contents without draws") {
+    onEachTier([](Fixture& f) {
         if (f.visbuffer == nullptr)
             return;
         PrRenderScene scene = prRenderSceneCreate(f.render);
