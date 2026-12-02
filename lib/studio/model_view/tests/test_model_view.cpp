@@ -15,6 +15,8 @@
 
 #include "tools/harness/harness_gpu.h"
 #include "tools/harness/kit_fixture.h"
+#include "tools/harness/test_gpu.h"
+#include "tools/harness/test_main.h"
 
 #include "tools/harness/test.h"
 
@@ -56,7 +58,28 @@ PrModel* modelOf(const PrGltf* gltf, PrTaskPool* PR_NULLABLE pool = nullptr) {
     return prModelCreate(prModelGltfSourceCreate(gltf, nullptr), &options);
 }
 
-// A kit with a model view of the asset, whose buffer it reads beside the asset.
+// A kit with a model view of the asset, whose buffer it reads beside the asset. The device of the platform's GPU and a
+// renderer on it, which the cases that render views share (testShared). A case gives its views back their own renderer
+// or none before it ends.
+struct ViewGpu {
+    PrGpuDevice* PR_NULLABLE device = testGpuDevice();
+    PrModelViewRenderer* PR_NULLABLE renderer = nullptr;
+
+    ViewGpu() {
+        if (device != nullptr)
+            prModelViewRendererCreate(device, nullptr, nullptr, &renderer);
+    }
+    ~ViewGpu() { prModelViewRendererDestroy(renderer); }
+};
+
+// Returns the shared device and renderer, which the case requires.
+ViewGpu& viewGpu() {
+    ViewGpu& gpu = testShared<ViewGpu>();
+    REQUIRE(gpu.device != nullptr);
+    REQUIRE(gpu.renderer != nullptr);
+    return gpu;
+}
+
 struct ViewFixture {
     KitFixture kit;
     PrGltf* PR_NULLABLE gltf = nullptr;
@@ -141,13 +164,12 @@ TEST_CASE("a model view shows its asset's controls and a GPU view of it, which t
 
 TEST_CASE("a model view renders its asset on the GPU into a texture of its own, at the size that its window gives" *
         doctest::skip(!gpuTests())) {
-    PrGpuDevice* device = nullptr;
-    REQUIRE(gpuDeviceCreate(PrGpuBackend_Default, nullptr, &device) == PrStatus_Ok);
+    ViewGpu& gpu = viewGpu();
+    PrGpuDevice* device = gpu.device;
     ViewFixture f;
     f.show(f.view);
     prModelViewSetAnimation(f.view, kPrModelAnimationNone);
-    PrModelViewRenderer* renderer = nullptr;
-    REQUIRE(prModelViewRendererCreate(device, nullptr, nullptr, &renderer) == PrStatus_Ok);
+    PrModelViewRenderer* renderer = gpu.renderer;
     prModelViewSetRenderer(f.view, renderer);
     PrGpuGraph* graph = prGpuGraphCreate(device, nullptr);
     constexpr PrUVec2 kExtent{64, 48};
@@ -155,7 +177,7 @@ TEST_CASE("a model view renders its asset on the GPU into a texture of its own, 
     // Renders the view into a frame's graph, as its window does, and returns the device's texture that it shows.
     auto frame = [&]() {
         prGpuGraphBegin(graph);
-        prModelViewUpdate(f.view);
+        prModelViewUpdate(f.view, f.kit.time += 1.0 / 60);
         prModelViewRendererFrameBegin(renderer);
         PrStudioWindowRender render{.device = device, .graph = graph, .extent = kExtent};
         PrGpuTexture shown = prGpuGraphTexture(graph, prModelViewRender(f.view, &render).texture);
@@ -198,12 +220,20 @@ TEST_CASE("a model view renders its asset on the GPU into a texture of its own, 
     prGpuGraphDestroy(graph);
 
     // A lost device's resources are the view's to free before the device goes, and the view renders on the next one.
+    // The device that is lost is one of the case's own.
+    REQUIRE(gpuDeviceCreate(PrGpuBackend_Default, nullptr, &device) == PrStatus_Ok);
+    REQUIRE(prModelViewRendererCreate(device, nullptr, nullptr, &renderer) == PrStatus_Ok);
+    prModelViewSetRenderer(f.view, renderer);
+    graph = prGpuGraphCreate(device, nullptr);
+    for (uint32_t i = 0; i < 2; ++i)
+        CHECK(frame().id != 0);
+    prGpuGraphDestroy(graph);
     prGpuDeviceSimulateLoss(device);
     prModelViewDeviceLost(f.view);
     prModelViewRendererDestroy(renderer);
     prGpuDeviceDestroy(device);
-    REQUIRE(gpuDeviceCreate(PrGpuBackend_Default, nullptr, &device) == PrStatus_Ok);
-    REQUIRE(prModelViewRendererCreate(device, nullptr, nullptr, &renderer) == PrStatus_Ok);
+    device = gpu.device;
+    renderer = gpu.renderer;
     prModelViewSetRenderer(f.view, renderer);
     graph = prGpuGraphCreate(device, nullptr);
     for (uint32_t i = 0; i < 8; ++i)
@@ -212,19 +242,16 @@ TEST_CASE("a model view renders its asset on the GPU into a texture of its own, 
     prGpuGraphDestroy(graph);
     prModelViewDestroy(f.view);
     f.view = nullptr;
-    prModelViewRendererDestroy(renderer);
-    prGpuDeviceDestroy(device);
 }
 
 TEST_CASE("a model view shows colors up to diffuse white alike on any display, and highlights by its headroom" *
         doctest::skip(!gpuTests())) {
-    PrGpuDevice* device = nullptr;
-    REQUIRE(gpuDeviceCreate(PrGpuBackend_Default, nullptr, &device) == PrStatus_Ok);
+    ViewGpu& gpu = viewGpu();
+    PrGpuDevice* device = gpu.device;
     ViewFixture f;
     f.show(f.view);
     prModelViewSetAnimation(f.view, kPrModelAnimationNone);
-    PrModelViewRenderer* renderer = nullptr;
-    REQUIRE(prModelViewRendererCreate(device, nullptr, nullptr, &renderer) == PrStatus_Ok);
+    PrModelViewRenderer* renderer = gpu.renderer;
     prModelViewSetRenderer(f.view, renderer);
     PrGpuGraph* graph = prGpuGraphCreate(device, nullptr);
     constexpr PrUVec2 kExtent{64, 48};
@@ -233,7 +260,7 @@ TEST_CASE("a model view shows colors up to diffuse white alike on any display, a
         Array<float> texels(kExtent.x * kExtent.y * 4);
         for (uint32_t i = 0; i < 4; ++i) {
             prGpuGraphBegin(graph);
-            prModelViewUpdate(f.view);
+            prModelViewUpdate(f.view, f.kit.time += 1.0 / 60);
             prModelViewRendererFrameBegin(renderer);
             PrStudioWindowRender render{.device = device, .graph = graph, .extent = kExtent, .headroom = headroom};
             PrGpuTexture texture = prGpuGraphTexture(graph, prModelViewRender(f.view, &render).texture);
@@ -287,8 +314,6 @@ TEST_CASE("a model view shows colors up to diffuse white alike on any display, a
     prGpuGraphDestroy(graph);
     prModelViewDestroy(f.view);
     f.view = nullptr;
-    prModelViewRendererDestroy(renderer);
-    prGpuDeviceDestroy(device);
 }
 
 TEST_CASE("a model view's lighting starts from what its asset brings, and names its choices") {
@@ -323,18 +348,17 @@ TEST_CASE("a model view's lighting starts from what its asset brings, and names 
 
 TEST_CASE("a model view exposes by the user's EV100, or by a meter of its image, which settles" *
         doctest::skip(!gpuTests())) {
-    PrGpuDevice* device = nullptr;
-    REQUIRE(gpuDeviceCreate(PrGpuBackend_Default, nullptr, &device) == PrStatus_Ok);
+    ViewGpu& gpu = viewGpu();
+    PrGpuDevice* device = gpu.device;
     ViewFixture f;
     f.show(f.view);
     prModelViewSetAnimation(f.view, kPrModelAnimationNone);
-    PrModelViewRenderer* renderer = nullptr;
-    REQUIRE(prModelViewRendererCreate(device, nullptr, nullptr, &renderer) == PrStatus_Ok);
+    PrModelViewRenderer* renderer = gpu.renderer;
     prModelViewSetRenderer(f.view, renderer);
     PrGpuGraph* graph = prGpuGraphCreate(device, nullptr);
     auto frame = [&]() {
         prGpuGraphBegin(graph);
-        prModelViewUpdate(f.view);
+        prModelViewUpdate(f.view, f.kit.time += 1.0 / 60);
         prModelViewRendererFrameBegin(renderer);
         PrStudioWindowRender render{.device = device, .graph = graph, .extent = {64, 48}};
         prModelViewRender(f.view, &render);
@@ -371,8 +395,6 @@ TEST_CASE("a model view exposes by the user's EV100, or by a meter of its image,
     prGpuGraphDestroy(graph);
     prModelViewDestroy(f.view);
     f.view = nullptr;
-    prModelViewRendererDestroy(renderer);
-    prGpuDeviceDestroy(device);
 }
 
 TEST_CASE("a drag over a model view in its window turns its orbit camera, and the wheel moves it nearer" *
@@ -605,13 +627,12 @@ TEST_CASE("a click on a model view in its window picks the node under it, and a 
 
 TEST_CASE("model views share one renderer, populate a model that two of them show once, and make no pipelines "
         "for each view" * doctest::skip(!gpuTests())) {
-    PrGpuDevice* device = nullptr;
-    REQUIRE(gpuDeviceCreate(PrGpuBackend_Default, nullptr, &device) == PrStatus_Ok);
+    ViewGpu& gpu = viewGpu();
+    PrGpuDevice* device = gpu.device;
     ViewFixture f;
     f.show(f.view);
     prModelViewSetAnimation(f.view, kPrModelAnimationNone);
-    PrModelViewRenderer* renderer = nullptr;
-    REQUIRE(prModelViewRendererCreate(device, nullptr, nullptr, &renderer) == PrStatus_Ok);
+    PrModelViewRenderer* renderer = gpu.renderer;
     PrRender* render = prModelViewRendererRender(renderer);
     PrModelViewDesc desc{.kit = f.kit.kit};
     PrModelView* views[4] = {f.view, prModelViewCreate(&desc), prModelViewCreate(&desc), prModelViewCreate(&desc)};
@@ -619,8 +640,9 @@ TEST_CASE("model views share one renderer, populate a model that two of them sho
     // Renders the first `count` views into one frame's graph, as a window of several views does.
     auto frame = [&](uint32_t count) {
         prGpuGraphBegin(graph);
+        f.kit.time += 1.0 / 60;
         for (uint32_t i = 0; i < count; ++i)
-            prModelViewUpdate(views[i]);
+            prModelViewUpdate(views[i], f.kit.time);
         prModelViewRendererFrameBegin(renderer);
         for (uint32_t i = 0; i < count; ++i) {
             PrStudioWindowRender shown{.device = device, .graph = graph, .extent = {32, 24}};
@@ -634,7 +656,7 @@ TEST_CASE("model views share one renderer, populate a model that two of them sho
     };
     for (PrModelView* view : views)
         prModelViewSetRenderer(view, renderer);
-    // One view, which makes the renderer's pipelines.
+    // One view, which makes the renderer's pipelines, unless a case before made them.
     for (uint32_t i = 0; i < 3; ++i)
         frame(1);
     uint32_t pipelines = prRenderForwardPipelineInfo(prModelViewRendererForward(renderer)).count;
@@ -663,8 +685,6 @@ TEST_CASE("model views share one renderer, populate a model that two of them sho
     prModelViewDestroy(f.view);
     f.view = nullptr;
     prModelDestroy(other);
-    prModelViewRendererDestroy(renderer);
-    prGpuDeviceDestroy(device);
 }
 
 TEST_CASE("two model views in a window share the application's renderer, which a lost device makes again once" *

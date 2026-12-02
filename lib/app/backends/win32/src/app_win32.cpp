@@ -60,21 +60,6 @@ LRESULT CALLBACK messageProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
     if (serviceMessage(app, message, wParam, lParam, &handled))
         return handled;
     switch (message) {
-        case kMessageFrame:
-            // The run's loop holds the pacer's message back, so another loop dispatched it: the system's modal loop for
-            // a move or a resize. A frame that waits behind input goes to the window's frame timer, whose message comes
-            // only when no other waits, so that the loop sees the input, such as the button's release that ends a
-            // resize, even where a frame takes longer than a refresh.
-            if (HIWORD(GetQueueStatus(QS_INPUT)) == 0) {
-                win32RunRequestedFrames(app);
-                return 0;
-            }
-            for (uint32_t i = 0; i < app->windows.count; ++i) {
-                Win32Window* window = app->windows.data[i];
-                if (window->frameRequested)
-                    SetTimer(window->window, kTimerFrame, USER_TIMER_MINIMUM, nullptr);
-            }
-            return 0;
         case kMessageWake: {
             app->wakePending.store(false);
             PrAppEvent event{};
@@ -485,9 +470,6 @@ void run(PrApp* base, PrAppHandler handler) {
     if (app->messageWindow == nullptr)
         PR_FATAL("the application's message window could not be created");
     startServices(app);
-    app->pacerRequest = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    app->pacerQuit.store(false);
-    prThreadStart(&app->pacer, win32Pace, app);
     app->wakePending.store(false);
     app->wakeWindow.store(app->messageWindow);
     app->running = true;
@@ -495,14 +477,12 @@ void run(PrApp* base, PrAppHandler handler) {
     if (!handler.start(handler.context, app))
         app->stopFn(app);
     win32EndCallback(app);
-    // A frame runs when nothing else waits in the queue, as WM_PAINT does, since a posted message comes ahead of input:
-    // a frame that takes longer than a refresh would otherwise find the next frame's message waiting each time it
-    // returned, and the windows would take no input. The pacer's message only marks the frames due here. A modal loop,
-    // such as a move's or a resize's, dispatches it to the message window, which runs the frames at once.
+    // A requested frame runs when nothing else waits in the queue, as WM_PAINT does, so that the windows take their
+    // input between frames however long a frame takes.
     while (app->running) {
         MSG message;
         if (!PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
-            if (app->frameDue && win32AnyFrameRequested(app))
+            if (win32AnyFrameRequested(app))
                 win32RunRequestedFrames(app);
             else
                 WaitMessage();
@@ -511,10 +491,6 @@ void run(PrApp* base, PrAppHandler handler) {
         if (message.message == WM_QUIT) {
             app->stopFn(app);
             break;
-        }
-        if (message.message == kMessageFrame && message.hwnd == app->messageWindow) {
-            app->frameDue = true;
-            continue;
         }
         if (win32TranslateAccelerator(app, message))
             continue;
@@ -536,11 +512,6 @@ void run(PrApp* base, PrAppHandler handler) {
     while (app->windows.count != 0)
         prAppWindowDestroy(app->windows.data[app->windows.count - 1]);
     app->wakeWindow.store(nullptr);
-    app->pacerQuit.store(true);
-    SetEvent(app->pacerRequest);
-    prThreadJoin(&app->pacer);
-    CloseHandle(app->pacerRequest);
-    app->pacerRequest = nullptr;
     if (app->notifyIcon) {
         NOTIFYICONDATAW icon{};
         icon.cbSize = sizeof(icon);
@@ -555,7 +526,6 @@ void run(PrApp* base, PrAppHandler handler) {
     SetWindowLongPtrW(app->messageWindow, GWLP_USERDATA, 0);
     DestroyWindow(app->messageWindow);
     app->messageWindow = nullptr;
-    app->frameDue = false;
     win32DragsStop(app);
     if (app->ole)
         OleUninitialize();

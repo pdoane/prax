@@ -56,38 +56,6 @@ POINT frameSizeOf(const Win32Window* window, PrUVec2 extent, UINT dpi) {
     return POINT{frame.right - frame.left, frame.bottom - frame.top};
 }
 
-// Waits until the display's next refresh. The compositor reports the time of a refresh and its period, and a waitable
-// timer sleeps to the next one. This holds the pace whether or not anything presents, unlike DwmFlush, which returns at
-// once when the compositor has nothing to compose, and it needs no DXGI output of the window's display, as
-// IDXGIOutput::WaitForVBlank does. The compositor runs at the refresh of the primary display.
-void waitForRefresh(HANDLE PR_NULLABLE timer) {
-    LARGE_INTEGER frequency;
-    LARGE_INTEGER now;
-    QueryPerformanceFrequency(&frequency);
-    QueryPerformanceCounter(&now);
-    DWM_TIMING_INFO timing{};
-    timing.cbSize = sizeof(timing);
-    int64_t period = frequency.QuadPart / 60;
-    int64_t vblank = now.QuadPart;
-    if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &timing)) && timing.qpcRefreshPeriod != 0) {
-        period = int64_t(timing.qpcRefreshPeriod);
-        vblank = int64_t(timing.qpcVBlank);
-    }
-    // The compositor reports a refresh that may be past or more than one period ahead, and the next refresh is the
-    // first on its grid after now.
-    int64_t ahead = (vblank - now.QuadPart) % period;
-    if (ahead <= 0)
-        ahead += period;
-    // A due time below zero is relative, in units of 100 ns.
-    int64_t units = ahead * 10000000 / frequency.QuadPart;
-    LARGE_INTEGER due;
-    due.QuadPart = -(units > 1 ? units : 1);
-    if (timer != nullptr && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
-        WaitForSingleObject(timer, INFINITE);
-    else
-        Sleep(DWORD(units / 10000));
-}
-
 void releaseDisplayObjects(Win32Window* window) {
     if (window->output != nullptr)
         window->output->Release();
@@ -168,13 +136,18 @@ void refreshPreferences(Win32Window* window) {
     DwmSetWindowAttribute(window->window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
 }
 
-// Arranges for a window's frame to run. A window that is hidden or minimized is not composed, so its frames are timed
-// instead of paced to the display.
+// Returns true if the window's frame can run: it is shown or showing, and not minimized. A headless window is shown
+// without being visible.
+bool frameCanRun(Win32Window* window) {
+    return (window->shown || window->showing) && !IsIconic(window->window);
+}
+
+// Arranges for a window's requested frame to run. The run's loop runs it once no message waits
+// (win32RunRequestedFrames), and nothing paces it: a swap chain's wait does (prGpuSwapChainWait). The frame timer runs
+// it within a modal loop, such as a move's, a resize's, a menu's or a dialog's, which dispatches the timer's message
+// once no other waits.
 void scheduleFrame(Win32Window* window) {
-    if (!IsWindowVisible(window->window) || IsIconic(window->window))
-        SetTimer(window->window, kTimerFrame, kHiddenFrameMilliseconds, nullptr);
-    else
-        SetEvent(appOf(window)->pacerRequest);
+    SetTimer(window->window, kTimerFrame, USER_TIMER_MINIMUM, nullptr);
 }
 
 // The height of the system's title bar at the window's scale, in physical pixels: the caption and the resize border
@@ -214,8 +187,8 @@ void applyOutput(Win32Window* window, const PrAppOutput& output);
 
 void runFrame(Win32Window* window) {
     Win32App* app = appOf(window);
-    // A hidden window has no frames, but for the one that it shows with.
-    if (!app->running || (!window->shown && !window->showing))
+    // A hidden or minimized window has no frames, and keeps its request for the frame that it shows with.
+    if (!app->running || !frameCanRun(window))
         return;
     if (app->inCallback) {
         // A callback that pumps messages, as some system calls do, cannot run a frame within it, so the frame waits.
@@ -915,24 +888,6 @@ PrVec2 win32ExtentOf(Win32Window* window) {
     return PrVec2{float(client.right) * scale, float(client.bottom) * scale};
 }
 
-void win32Pace(void* PR_NULLABLE context) {
-    Win32App* app = static_cast<Win32App*>(context);
-    HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-    if (timer == nullptr)
-        timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
-    for (;;) {
-        WaitForSingleObject(app->pacerRequest, INFINITE);
-        if (app->pacerQuit.load())
-            break;
-        waitForRefresh(timer);
-        if (app->pacerQuit.load())
-            break;
-        PostMessageW(app->messageWindow, kMessageFrame, 0, 0);
-    }
-    if (timer != nullptr)
-        CloseHandle(timer);
-}
-
 bool win32IsOpen(const Win32App* app, const Win32Window* window, uint64_t serial) {
     for (uint32_t i = 0; i < app->windows.count; ++i) {
         if (app->windows.data[i] == window)
@@ -942,12 +897,11 @@ bool win32IsOpen(const Win32App* app, const Win32Window* window, uint64_t serial
 }
 
 void win32RunRequestedFrames(Win32App* app) {
-    app->frameDue = false;
     RawArray<Win32Window*> due;
     RawArray<uint64_t> serials;
     for (uint32_t i = 0; i < app->windows.count; ++i) {
         Win32Window* window = app->windows.data[i];
-        if (window->frameRequested && !window->inSizeMove) {
+        if (window->frameRequested && !window->inSizeMove && frameCanRun(window)) {
             due.push(window);
             serials.push(window->serial);
         }
@@ -962,7 +916,8 @@ void win32RunRequestedFrames(Win32App* app) {
 
 bool win32AnyFrameRequested(const Win32App* app) {
     for (uint32_t i = 0; i < app->windows.count; ++i) {
-        if (app->windows.data[i]->frameRequested)
+        Win32Window* window = app->windows.data[i];
+        if (window->frameRequested && !window->inSizeMove && frameCanRun(window))
             return true;
     }
     return false;

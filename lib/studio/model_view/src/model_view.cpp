@@ -34,7 +34,6 @@
 #include "pr/studio_app.h"
 #include "pr/studio_window.h"
 #include "pr/text_buffer.h"
-#include "pr/time.h"
 
 namespace pr_impl {
 
@@ -127,19 +126,18 @@ struct ModelView {
     bool clicked;
 
     // The texture that the view renders into, at the extent of the last render, which the view holds a reference to,
-    // whether what it shows changed since, the progress of loading that it showed, and when the animation last moved.
+    // whether what it shows changed since, and the progress of loading that it showed.
     PrGpuTexture texture;
     PrUVec2 textureExtent;
     bool dirty;
     PrModelProgress progress;
-    double animated;
+
+    // The host's time of the last update, in seconds, from which the next update advances, unless no update came yet.
+    double updated;
+    bool timed;
     uint64_t renders;
     float ev100;                    // of the last render
 };
-
-double nowSeconds() {
-    return prTimeMonotonicMilliseconds() / 1000;
-}
 
 // Returns the stage's lighting of the view's.
 PrStageLighting stageLighting(const PrModelViewLighting& l) {
@@ -262,7 +260,6 @@ void describeModel(ModelView* v) {
             prModelPlacementSetAnimation(v->placement, 0, PrModelLoop_Repeat);
     }
     applyLighting(v);
-    v->animated = nowSeconds();
     v->dirty = true;
 }
 
@@ -310,13 +307,11 @@ void setAnimation(ModelView* v, PrModelAnimationIndex animation) {
     v->playing = animation != kPrModelAnimationNone;
     if (v->placement != nullptr)
         prModelPlacementSetAnimation(v->placement, animation, PrModelLoop_Repeat);
-    v->animated = nowSeconds();
     v->dirty = true;
 }
 
 void setPlaying(ModelView* v, bool playing) {
     v->playing = playing && v->animation != kPrModelAnimationNone;
-    v->animated = nowSeconds();
     v->dirty = true;
 }
 
@@ -784,19 +779,21 @@ void prModelViewDeviceLost(PrModelView* view) {
     view->dirty = true;
 }
 
-void prModelViewUpdate(PrModelView* view) {
+void prModelViewUpdate(PrModelView* view, double time) {
     ModelView* v = view;
+    // The host's clock never goes back, and the first update advances nothing.
+    float seconds = v->timed && time > v->updated ? float(time - v->updated) : 0.0f;
+    if (!v->timed || time > v->updated)
+        v->updated = time;
+    v->timed = true;
     if (v->model == nullptr)
         return;
     prModelUpdate(v->model);
     describeModel(v);
     if (v->placement == nullptr)
         return;
-    double now = nowSeconds();
-    float seconds = float(now - v->animated);
     if (v->playing && v->animation != kPrModelAnimationNone)
         prModelPlacementAdvance(v->placement, seconds);
-    v->animated = now;
     PrRenderMaterial highlight = v->selection != kPrModelNodeNone ? v->highlight : PrRenderMaterial{};
     prModelPlacementSetHighlight(v->placement, v->selection, highlight);
     applyLighting(v);
@@ -829,7 +826,7 @@ PrStudioWindowGpuOutput prModelViewRender(PrModelView* view, const PrStudioWindo
     bool entering = v->renderer != renderer || v->serial != renderer->serial;
     enterRenderer(v, renderer, render->device);
     if (entering)
-        prModelViewUpdate(view);
+        prModelViewUpdate(view, v->updated);
     PrRender* r = renderer->render;
     // The frame draws what loaded before the window's frame began. A part that loads after this differs from the
     // progress that the render records, so the next build renders the view again (prModelViewFrame).
@@ -887,7 +884,7 @@ void prModelViewFrame(PrModelView* view, PrLayoutNode parent) {
     PrLayoutNode box = prKitBox(kit, parent, {}, column);
     // A model that is opened brings its description when its source arrives, which an update takes. The update writes
     // the view's scene before the window's frame begins.
-    prModelViewUpdate(view);
+    prModelViewUpdate(view, prUiCurrentRound(kit->ui)->time);
     PrModelProgress progress = view->model != nullptr ? prModelProgress(view->model) : PrModelProgress{};
     if (view->model == nullptr || progress.source != PrModelLoad_Ready) {
         PrKitTextStyle muted{.role = PrKitTextRole_BodySmall, .tone = PrKitTone_Muted};

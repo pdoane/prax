@@ -199,10 +199,11 @@ uint64_t prModelViewRenders(const PrModelView* view);
 // them again in the renderer that it finds. The view's window calls it as its device goes.
 void prModelViewDeviceLost(PrModelView* view);
 
-// Updates the view's model, its placement, its stage and its camera, which write the view's scene. Called before the
-// renderer's frame begins. prModelViewFrame calls it, as a Studio window's round runs before its frame. A host that
-// renders the view without a round calls it itself.
-void prModelViewUpdate(PrModelView* view);
+// Updates the view's model, its placement, its stage and its camera, which write the view's scene, and advances what
+// moves on its own, as its animation and its camera's motion, to `time`: seconds on the host's monotonic clock, as
+// PrUiRound::time. Called before the renderer's frame begins. prModelViewFrame calls it with its round's time, as a
+// Studio window's round runs before its frame. A host that renders the view without a round calls it itself.
+void prModelViewUpdate(PrModelView* view, double time);
 
 // Renders the view into a frame's graph at the extent that `render` gives, into the view's own texture, which it makes
 // again at another extent. Returns the texture imported into the graph, which the graph leaves in the accesses of

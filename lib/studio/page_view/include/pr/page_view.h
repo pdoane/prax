@@ -55,7 +55,8 @@ void prPageViewDestroy(PrPageView* PR_NULLABLE view);
 void prPageViewLoad(PrPageView* view, PrStringView url, PrStringView contentType, PrByteView bytes);
 
 // Declares the view in a round under `parent`, which it fills, runs the document's due work, and routes the round's
-// input to it. Asks for frames while the document loads or fetches.
+// input to it. Asks for frames while the document loads or fetches. The document's clock is the time of the rounds
+// (PrUiRound::time), so its timers and animations advance only as the host's frames do.
 void prPageViewFrame(PrPageView* view, PrLayoutNode parent);
 
 // Returns the browsing context of the view's document, which a load replaces.

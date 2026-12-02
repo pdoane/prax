@@ -66,12 +66,18 @@ struct Viewed {
         prMutexReset(&mutex);
     }
 
-    // Frames for a while, so that the document's fetches are answered and it loads.
+    // Frames until nothing asks for another: the document has loaded, its fetches are answered, and what scrolls has
+    // come to rest. Only a fetch waits in real time, for the network's thread that answers it.
     void settle() {
-        for (uint32_t i = 0; i < 100; ++i) {
+        for (uint32_t i = 0; i < 1000; ++i) {
             f.frame();
-            prThreadSleep(2);
+            bool fetching = prHtmlPageIsFetching(prPageViewPage(view));
+            if (!fetching && !prUiOutput(f.ui).wantsFrame && !prLayoutCompositorWantsFrame(f.compositor))
+                return;
+            if (fetching)
+                prThreadSleep(1);
         }
+        FAIL("the page view still asks for frames");
     }
 
     // Returns the document's element: the replaced element that fills the view.
@@ -82,11 +88,7 @@ struct Viewed {
 
     // Frames until a smooth scroll of the document comes to rest, and returns where it rests.
     double scrollRest() {
-        double last = -1;
-        for (uint32_t i = 0; i < 20 && scrollY() != last; ++i) {
-            last = scrollY();
-            settle();
-        }
+        settle();
         return scrollY();
     }
 };

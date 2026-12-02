@@ -16,12 +16,8 @@ namespace pr_impl {
 
 namespace {
 
-// The most time that a frame runs the document's tasks for, in milliseconds.
+// The most time that a frame runs the document's tasks for, in milliseconds of work.
 constexpr double kTaskBudget = 8;
-
-double nowMillis(void*) {
-    return prTimeMonotonicMilliseconds();
-}
 
 struct PageView {
     PrKit* kit;
@@ -35,6 +31,7 @@ struct PageView {
     PrAppColorScheme scheme;
     bool schemed;                   // the document has the user's color scheme
     bool loading;
+    double now;                     // the document's clock: the time of the view's last frame, in milliseconds
 };
 
 void closePage(PageView& v) {
@@ -53,7 +50,9 @@ void openPage(PageView& v) {
     host.images = v.images;
     host.textures = v.kit->textures;
     host.compress = v.compress;
-    host.now = nowMillis;
+    // The document's timers, animation frames and animations run on the frames' clock, which the host of the view gives
+    // (PrUiRound::time).
+    host.now = [](void* context) { return static_cast<PageView*>(context)->now; };
     host.loaded = [](void* context, PrHtmlPage*, PrStatus) { static_cast<PageView*>(context)->loading = false; };
     v.page = prHtmlPageCreate(&host);
     // The document fills the slot that the view's frames declare, as the content embedded by the view's id.
@@ -149,9 +148,13 @@ void prPageViewFrame(PrPageView* view, PrLayoutNode parent) {
     PrKit* kit = v.kit;
     PrUi* ui = kit->ui;
     PrDomAgent* agent = prHtmlPageAgent(v.page);
-    double deadline = prTimeMonotonicMilliseconds() + kTaskBudget;
+    // The clock never goes back, though a host's frames may.
+    double now = prUiCurrentRound(ui)->time * 1000;
+    v.now = now > v.now ? now : v.now;
+    PrTimePerf began = prTimePerfNow();
     bool ran = false;
-    while (prTimeMonotonicMilliseconds() < deadline && prDomAgentNextTaskDelay(agent) == 0 && prDomAgentRunTask(agent))
+    while (prTimePerfMilliseconds(began, prTimePerfNow()) < kTaskBudget && prDomAgentNextTaskDelay(agent) == 0 &&
+            prDomAgentRunTask(agent))
         ran = true;
     PrAppUserPreferences preferences = prUiUserPreferences(ui);
     if (!v.schemed || preferences.colorScheme != v.scheme) {

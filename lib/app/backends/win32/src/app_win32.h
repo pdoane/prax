@@ -14,7 +14,6 @@
 #include "pr/raw_array.h"
 #include "pr/raw_string.h"
 #include "pr/string_ops.h"
-#include "pr/thread.h"
 #include "pr/time.h"
 #include "pr/vec.h"
 #include "pr/windows_string.h"
@@ -46,7 +45,6 @@ PR_ASSUME_NONNULL_BEGIN
 namespace pr_impl {
 
 // The messages that the backend posts to the application's message window.
-constexpr UINT kMessageFrame = WM_APP + 0;      // the pacer saw the display refresh
 constexpr UINT kMessageWake = WM_APP + 1;
 constexpr UINT kMessageNotifyIcon = WM_APP + 2; // the user acted on the icon in the notification area
 
@@ -87,10 +85,9 @@ constexpr UINT_PTR kFirstProgramTimer = 16;
 // The copy-data message of a second launch of a single instance, whose data is its command line in UTF-16.
 constexpr ULONG_PTR kCopyDataOpen = 0x50724F70;
 
-// The timer that times the frames of a window that is not composed, and its period.
+// The window's timers: the one that runs a requested frame within a modal loop, and the time that an output names.
 constexpr UINT_PTR kTimerFrame = 1;
-constexpr UINT_PTR kTimerFrameAt = 2;   // the time that an output names
-constexpr UINT kHiddenFrameMilliseconds = 16;
+constexpr UINT_PTR kTimerFrameAt = 2;
 
 // How often the display's headroom is read again, in seconds, while frames run. The headroom changes with the SDR
 // brightness that the user sets, which Windows announces to no window.
@@ -224,11 +221,9 @@ struct Win32App : PrApp {
     bool headless;
     bool running;
     bool inCallback;            // a callback is running, and no other may start
-    bool frameDue;              // the pacer's refresh came, and the requested frames run once no other message waits
 
-    // The hidden window that receives the application's own messages: its wakes, the pacer's refreshes, the
-    // notification area's actions and the system's broadcasts. It owns the clipboard's data and the icons in the
-    // notification area.
+    // The hidden window that receives the application's own messages: its wakes, the notification area's actions and
+    // the system's broadcasts. It owns the clipboard's data and the icons in the notification area.
     HWND messageWindow;
     bool displaysChanged;       // a kMessageDisplaysChanged is posted and not yet delivered
 
@@ -242,11 +237,6 @@ struct Win32App : PrApp {
 
     // What the key that the message loop is dispatching types (Win32KeyText).
     Win32KeyText keyText;
-
-    // The thread that waits for the display's refresh after a frame is requested, and the event that it waits on.
-    PrThread pacer;
-    HANDLE pacerRequest;
-    Atomic<bool> pacerQuit;
 
     // The window that prAppWake posts to, read from any thread, or null outside a run.
     Atomic<HWND> wakeWindow;
