@@ -305,7 +305,9 @@ void prAppWindowDestroy(PrAppWindow* PR_NULLABLE window);
 // Returns the application that owns the window.
 PrApp* prAppWindowApp(const PrAppWindow* window);
 
-// Requests a frame at the display's next refresh. Several requests before that refresh produce one frame.
+// Requests a frame at the display's next refresh. Several requests before that refresh produce one frame. A window that
+// no display shows, as a headless application's, has no refresh to wait for: its frame comes as soon as the run loop
+// takes it, and a swap chain's wait (prGpuSwapChainWait) paces the frames that present.
 void prAppWindowRequestFrame(PrAppWindow* window);
 
 // Requests a frame that the display does not pace, as soon as the run loop takes it, which comes even while the display
