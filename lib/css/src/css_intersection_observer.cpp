@@ -43,6 +43,10 @@ Edges edgesOf(PrDomRect rect) {
     return Edges{rect.x, rect.y, rect.x + rect.width, rect.y + rect.height};
 }
 
+Edges edgesOf(PrLayoutRect rect) {
+    return Edges{px(rect.left), px(rect.top), px(rect.right), px(rect.bottom)};
+}
+
 PrDomRect rectOf(Edges edges) {
     return PrDomRect{edges.left, edges.top, edges.right - edges.left, edges.bottom - edges.top};
 }
@@ -134,21 +138,6 @@ PrRawString serializeMargin(const CssIntersectionOffset margin[4]) {
     return prTextBufferTake(&text);
 }
 
-// Writes the padding area of the scroll container `node` in the viewport's coordinates: its scrollport, inside its
-// borders and its scrollbars, which lie between the two (css-overflow-3/#scrollbar-layout). Returns false if the node
-// has no box or is no scroll container.
-bool paddingAreaOf(PrLayoutTree* tree, PrLayoutNode node, Edges* out) {
-    PrLayoutRect box{};
-    PrLayoutScrollInfo info{};
-    if (prLayoutNodeBoxes(tree, node, PrLayoutCoordinates_Viewport, &box, 1) == 0 ||
-            !prLayoutNodeScrollInfo(tree, node, &info) || !info.scrollContainer)
-        return false;
-    PrLayoutUnit left = box.left + info.portOffset.x;
-    PrLayoutUnit top = box.top + info.portOffset.y;
-    *out = Edges{px(left), px(top), px(left + info.portExtent.x), px(top + info.portExtent.y)};
-    return true;
-}
-
 // Returns true if `node` is one of the shadow-including descendants of `ancestor`.
 bool isDescendant(const PrDomNode* node, const PrDomNode* ancestor) {
     for (const PrDomNode* at = domShadowIncludingParent(node); at != nullptr; at = domShadowIncludingParent(at)) {
@@ -176,17 +165,20 @@ PrLayoutNode clippedBoxOf(PrCssPresentation* presentation, const PrDomElement* t
     return kPrLayoutNodeNone;
 }
 
-// Returns true if the box of the element `root` is a scroll container, which clips its content to its padding box.
-bool clipsContent(PrCssPresentation* presentation, PrLayoutNode root) {
+// Returns the content clip `clip` of the box `node`, grown by the observer's scroll margin if the box is a scroll
+// container (intersection-observer/#dom-intersectionobserver-scrollmargin).
+Edges clipEdgesOf(const PrCssIntersectionObserver* observer, PrLayoutTree* tree, PrLayoutNode node, PrLayoutRect clip) {
+    Edges edges = edgesOf(clip);
     PrLayoutScrollInfo info{};
-    return root != kPrLayoutNodeNone && prLayoutNodeScrollInfo(cssPresentationOwnTree(presentation), root, &info) &&
-        info.scrollContainer;
+    if (prLayoutNodeScrollInfo(tree, node, &info) && info.scrollContainer)
+        edges = grow(edges, observer->scrollMargin);
+    return edges;
 }
 
 // Returns the observer's root intersection rectangle, grown by its root margin
-// (intersection-observer/#intersection-observer-interface). A root that is a document, or no root, is the document's
-// viewport. A root that clips its content is its padding box, which the scroll margin also grows, and any other root
-// element is its bounding box.
+// (intersection-observer/#intersection-observer-interface). A root that is a document, or no root, gives the document's
+// viewport. A root element with a content clip gives that clip, which the scroll margin also grows if the root is a
+// scroll container. Any other root element gives its bounding box.
 Edges rootBoundsOf(const PrCssIntersectionObserver* observer, PrCssPresentation* presentation) {
     const PrDomNode* root = observer->root;
     PrDomElement* element = root != nullptr ? domElementFromNode(const_cast<PrDomNode*>(root)) : nullptr;
@@ -195,10 +187,11 @@ Edges rootBoundsOf(const PrCssIntersectionObserver* observer, PrCssPresentation*
         PrLayoutVec extent = cssViewViewportPort(document);
         return grow(Edges{0, 0, px(extent.x), px(extent.y)}, observer->rootMargin);
     }
+    PrLayoutTree* tree = cssPresentationOwnTree(presentation);
     PrLayoutNode node = cssPresentationBox(presentation, element);
-    Edges padding{};
-    if (clipsContent(presentation, node) && paddingAreaOf(cssPresentationOwnTree(presentation), node, &padding))
-        return grow(grow(padding, observer->scrollMargin), observer->rootMargin);
+    PrLayoutRect clip{};
+    if (node != kPrLayoutNodeNone && prLayoutNodeContentClip(tree, node, &clip))
+        return grow(clipEdgesOf(observer, tree, node, clip), observer->rootMargin);
     return grow(edgesOf(prCssElementGetBoundingClientRect(element)), observer->rootMargin);
 }
 
@@ -212,9 +205,10 @@ struct Intersection {
 };
 
 // Computes the intersection of the target with the observer's root
-// (intersection-observer/#calculate-intersection-rect-algo): its bounding box, cut by the padding box of each scroll
-// container that it is in, up to the root, grown by the scroll margin, and cut by the root's rectangle. A target that
-// is not rendered, in another document, or not inside an element root is not measured, and intersects nothing.
+// (intersection-observer/#calculate-intersection-rect-algo): its bounding box, cut by the content clip of each ancestor
+// box up to the root, where a scroll container's clip is first grown by the scroll margin, and then cut by the root's
+// rectangle. A target that is not rendered, in another document, or not inside an element root is not measured, and
+// intersects nothing.
 Intersection intersectionOf(const PrCssIntersectionObserver* observer, PrCssPresentation* presentation,
         PrDomElement* target, Edges rootBounds) {
     Intersection result{};
@@ -229,15 +223,16 @@ Intersection intersectionOf(const PrCssIntersectionObserver* observer, PrCssPres
     Edges shown = result.target;
     PrLayoutTree* tree = cssPresentationOwnTree(presentation);
     PrLayoutNode rootNode = rootElement != nullptr ? cssPresentationBox(presentation, rootElement) : kPrLayoutNodeNone;
-    for (PrLayoutNode container =
-            prLayoutNodeScrollContainer(tree, node); container != kPrLayoutNodeNone && container != rootNode;
-            container = prLayoutNodeScrollContainer(tree, container)) {
-        // The scroll containers outside an element root do not clip within it.
+    for (PrLayoutNode container = prLayoutNodeClipContainer(tree, node); container != kPrLayoutNodeNone &&
+            container != rootNode; container = prLayoutNodeClipContainer(tree, container)) {
+        // A box outside an element root does not clip the target.
         const PrDomNode* owner = cssPresentationNodeFromLayout(presentation, container);
         if (rootElement != nullptr && (owner == nullptr || !isDescendant(owner, root)))
             break;
-        Edges clip{};
-        if (paddingAreaOf(tree, container, &clip) && !intersect(shown, grow(clip, observer->scrollMargin), &shown))
+        PrLayoutRect rect{};
+        if (!prLayoutNodeContentClip(tree, container, &rect))
+            continue;
+        if (!intersect(shown, clipEdgesOf(observer, tree, container, rect), &shown))
             return result;
     }
     result.intersecting = intersect(shown, rootBounds, &result.shown);

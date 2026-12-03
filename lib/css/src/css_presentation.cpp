@@ -2854,6 +2854,31 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
         hasKeyword(contain, PrCssKeyword_Strict);
     PrCssKeyword container = cssValueRunFirstKeyword(containerType);
     box.sizeQueries = container == PrCssKeyword_Size || container == PrCssKeyword_InlineSize;
+    // The overflow clip edge (css-overflow-4/#overflow-clip-margin) is an edge of the named box, the padding box by
+    // default, moved outward by the margin. The computed value omits padding-box because it is the default. Only a box
+    // that clips reads it: one whose overflow clips, one with paint containment, and a replaced element. Any other box
+    // keeps the default, so that its record does not differ by a value that nothing reads.
+    if (box.overflowX != PrLayoutOverflow_Visible || box.overflowY != PrLayoutOverflow_Visible || box.containPaint ||
+            presentation.replaced) {
+        const PrCssProperty clipMargins[] = {
+            PrCssProperty_OverflowClipMarginTop, PrCssProperty_OverflowClipMarginRight,
+            PrCssProperty_OverflowClipMarginBottom, PrCssProperty_OverflowClipMarginLeft,
+        };
+        for (uint32_t side = 0; side < PrRectSide_Count; ++side) {
+            CssValueRun run = cssComputedValue(style, clipMargins[side]);
+            if (hasKeyword(run, PrCssKeyword_ContentBox))
+                box.clipBox[side] = PrLayoutVisualBox_ContentBox;
+            else if (hasKeyword(run, PrCssKeyword_BorderBox))
+                box.clipBox[side] = PrLayoutVisualBox_BorderBox;
+            double margin = 0;
+            for (uint32_t i = 0; i < run.count; i += run.values[i].next) {
+                if (run.values[i].kind == PrCssValueKind_Dimension || run.values[i].kind == PrCssValueKind_Integer ||
+                        run.values[i].kind == PrCssValueKind_Number)
+                    margin = pxOf(cssValueSubtree(run, i));
+            }
+            box.clipMargin[side] = prLayoutUnitFromPxDouble(margin);
+        }
+    }
     box.containIntrinsicWidth = containIntrinsicOf(r, cssComputedValue(style, PrCssProperty_ContainIntrinsicWidth));
     box.containIntrinsicHeight = containIntrinsicOf(r, cssComputedValue(style, PrCssProperty_ContainIntrinsicHeight));
     // A text field of fixed field sizing sizes its inline axis in characters, and not by the text it shows

@@ -1201,30 +1201,41 @@ bool layoutClipCorners(const LayoutTree* tree, const LayoutFragment* fragment, P
     const PrLayoutDecorationStyle& decoration = layoutDecorationStyle(styles, style);
     if (!layoutHasCorners(decoration))
         return false;
-    // The clip is the padding box, which the gutters of a scroll container's scrollbars leave out, and its corners
-    // follow the inner border edge in to it.
-    const PrLayoutBoxStyle& box = layoutBoxStyle(styles, style);
-    PrLayoutRect inner = layoutPaddingBox(tree, fragment, box);
-    PrLayoutUnit insets[PrRectSide_Count];
-    insets[PrRectSide_Left] = inner.left;
-    insets[PrRectSide_Top] = inner.top;
-    insets[PrRectSide_Right] = fragment->extent.x - inner.right;
-    insets[PrRectSide_Bottom] = fragment->extent.y - inner.bottom;
-    PrLayoutRect border{
-        clip.left - insets[PrRectSide_Left], clip.top - insets[PrRectSide_Top],
-        clip.right + insets[PrRectSide_Right], clip.bottom + insets[PrRectSide_Bottom],
-    };
-    if (layoutRectWidth(border) != fragment->extent.x || layoutRectHeight(border) != fragment->extent.y)
+    PrLayoutRect edge = layoutOverflowClipEdge(tree, fragment, layoutBoxStyle(styles, style));
+    if (layoutRectWidth(edge) != layoutRectWidth(clip) || layoutRectHeight(edge) != layoutRectHeight(clip))
         return false;
-    float widths[PrRectSide_Count];
-    for (uint32_t side = 0; side < PrRectSide_Count; ++side)
-        widths[side] = prLayoutUnitToPx(insets[side]);
-    PrCornerRect padding =
-        prCornerRectInset(layoutBorderShape(styles, decoration, prLayoutRectToPx(border), fragment->broken), widths);
+    PrLayoutVec at{clip.left - edge.left, clip.top - edge.top};
+    // How far the clip edge lies inside the border edge on each side (insets), or outside it (outsets).
+    const PrLayoutUnit in[PrRectSide_Count] = {
+        edge.top, fragment->extent.x - edge.right, fragment->extent.y - edge.bottom, edge.left,
+    };
+    float insets[PrRectSide_Count];
+    float outsets[PrRectSide_Count];
+    for (uint32_t side = 0; side < PrRectSide_Count; ++side) {
+        float px = prLayoutUnitToPx(in[side]);
+        insets[side] = px > 0 ? px : 0;
+        outsets[side] = px < 0 ? -px : 0;
+    }
+    static_assert(PrRectSide_Top == 0 && PrRectSide_Right == 1 && PrRectSide_Bottom == 2 && PrRectSide_Left == 3,
+        "insets are in PrRectSide order");
+    PrCornerRect border = layoutBorderShape(styles, decoration, prLayoutRectToPx(layoutRectAt(at, fragment->extent)),
+        fragment->broken);
+    PrCornerRect shape = prCornerRectInset(border, insets);
+    // A radius grows by an outset as an outer shadow's radius grows by its spread: by less if the radius is smaller
+    // than the outset, so that a sharp corner stays sharp (css-backgrounds-3/#shadow-shape).
+    auto grow = [](float& r, float outset) {
+        if (r > 0 && outset > 0)
+            r += r >= outset ? outset : outset * (1 + prF32Pow(r / outset - 1, 3));
+    };
     bool curved = false;
     for (uint32_t c = 0; c < PrRectCorner_Count; ++c) {
-        out[c] = padding.corners[c];
-        curved = curved || (out[c].radii.x > 0 && out[c].radii.y > 0);
+        PrCorner corner = shape.corners[c];
+        bool left = c == PrRectCorner_TopLeft || c == PrRectCorner_BottomLeft;
+        bool top = c == PrRectCorner_TopLeft || c == PrRectCorner_TopRight;
+        grow(corner.radii.x, outsets[left ? PrRectSide_Left : PrRectSide_Right]);
+        grow(corner.radii.y, outsets[top ? PrRectSide_Top : PrRectSide_Bottom]);
+        out[c] = corner;
+        curved = curved || (corner.radii.x > 0 && corner.radii.y > 0);
     }
     return curved;
 }

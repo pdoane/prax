@@ -151,9 +151,11 @@ bool layoutBorderCorners(const LayoutTree* tree, const LayoutFragment* fragment,
     PrCorner out[PR_NONNULL PrRectCorner_Count]);
 
 // Returns true if the container `fragment` clips its content to curves, and writes its clip's corners, by PrRectCorner,
-// to `out`. `clip` is the clip that the container's walk gives it. The clip is curved at the corners of the padding box
-// (css-backgrounds-3/#corner-clipping), so only where it is the padding box: in both axes, and not cut by a clip
-// rectangle.
+// to `out`. `clip` is the clip that the walk gives the container: its overflow clip edge (layoutOverflowClipEdge),
+// which for a scroll container lies within its padding box. The clip is curved only if it is that edge in both axes and
+// no clip rectangle cuts it. Its corners follow the border's corners: inward to an edge inside the border edge
+// (css-backgrounds-3/#corner-clipping), and outward to an edge past it, growing as an outer shadow's corners grow with
+// its spread (css-overflow-4/#overflow-clip-margin).
 bool layoutClipCorners(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutRect clip,
     PrCorner out[PR_NONNULL PrRectCorner_Count]);
 

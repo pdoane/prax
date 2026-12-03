@@ -422,27 +422,27 @@ constexpr char kCssPropertyInitialBlob[] =
     "repeat" "auto" "luminance" "0" "normal" "normal" "none" "none" "none" "none" "none" "auto"
     "auto" "auto" "legacy" "auto" "normal" "auto" "auto" "auto" "auto" "fill" "50% 50%" "none"
     "auto" "0px" "none" "normal" "auto" "1" "0" "2" "auto" "0px" "none" "medium" "auto"
-    "visible" "0px" "0px" "0px" "0px" "0px" "0px" "0px" "0px" "0px" "0px" "0px" "visible"
-    "normal" "visible" "visible" "none" "auto" "auto" "auto" "auto" "0px" "0px" "0px" "0px"
-    "0px" "0px" "0px" "0px" "auto" "auto" "auto" "auto" "normal" "none" "none" "none" "none"
-    "50% 50%" "auto" "block" "none" "static" "normal" "none" "none" "normal" "anchor-visible"
-    "economy" "auto" "0px" "normal" "0" "auto" "none" "none" "none" "auto" "none" "normal"
-    "normal" "currentcolor" "0px" "0px" "0px" "0px" "none" "normal" "medium" "space-around"
-    "separate" "auto" "alternate" "row-over-column" "auto" "auto" "none" "auto" "auto" "none"
-    "0px" "0px" "0px" "0px" "0px" "0px" "0px" "0px" "none" "auto" "auto" "auto" "auto" "auto"
-    "auto" "auto" "auto" "none" "normal" "none" "none" "block" "none" "auto" "auto" "auto" "0"
-    "auto" "0px" "none" "0px" "auto" "auto" "auto" "auto" "normal" "auto" "normal" "black" "1"
-    "none" "none" "center" "center" "bounding-box" "transparent" "none" "none" "none" "none"
-    "none" "0" "none" "butt" "miter" "4" "1" "match-parent" "0% 0%" "repeat" "auto" "1px" "8"
-    "auto" "start" "auto" "start" "normal" "auto" "none" "none" "currentcolor" "0px" "none"
-    "none" "auto" "auto" "start end" "solid" "auto" "currentcolor" "over" "spaces punctuation"
-    "none" "none" "none" "0px" "auto" "mixed" "clip" "auto" "none" "auto" "normal" "none"
-    "auto" "auto" "wrap" "auto" "none" "normal" "normal" "auto" "auto" "none" "auto" "auto"
-    "auto" "none" "view-box" "50% 50%" "flat" "normal" "0s" "0s" "all" "ease" "none" "none"
-    "normal" "auto" "none" "block" "auto" "none" "none" "normal" "none" "none" "visible"
-    "center" "auto" "implementation-dependent" "medium" "medium" "normal" "normal" "medium"
-    "collapse" "none" "2" "auto" "auto" "none" "normal" "none" "normal" "auto" "auto" "auto"
-    "auto" "wrap" "horizontal-tb" "0px" "0px" "auto" "1"
+    "visible" "0px" "0px" "0px" "0px" "0px" "0px" "0px" "0px" "visible" "normal" "visible"
+    "visible" "none" "auto" "auto" "auto" "auto" "0px" "0px" "0px" "0px" "0px" "0px" "0px"
+    "0px" "auto" "auto" "auto" "auto" "normal" "none" "none" "none" "none" "50% 50%" "auto"
+    "block" "none" "static" "normal" "none" "none" "normal" "anchor-visible" "economy" "auto"
+    "0px" "normal" "0" "auto" "none" "none" "none" "auto" "none" "normal" "normal"
+    "currentcolor" "0px" "0px" "0px" "0px" "none" "normal" "medium" "space-around" "separate"
+    "auto" "alternate" "row-over-column" "auto" "auto" "none" "auto" "auto" "none" "0px" "0px"
+    "0px" "0px" "0px" "0px" "0px" "0px" "none" "auto" "auto" "auto" "auto" "auto" "auto" "auto"
+    "auto" "none" "normal" "none" "none" "block" "none" "auto" "auto" "auto" "0" "auto" "0px"
+    "none" "0px" "auto" "auto" "auto" "auto" "normal" "auto" "normal" "black" "1" "none" "none"
+    "center" "center" "bounding-box" "transparent" "none" "none" "none" "none" "none" "0"
+    "none" "butt" "miter" "4" "1" "match-parent" "0% 0%" "repeat" "auto" "1px" "8" "auto"
+    "start" "auto" "start" "normal" "auto" "none" "none" "currentcolor" "0px" "none" "none"
+    "auto" "auto" "start end" "solid" "auto" "currentcolor" "over" "spaces punctuation" "none"
+    "none" "none" "0px" "auto" "mixed" "clip" "auto" "none" "auto" "normal" "none" "auto"
+    "auto" "wrap" "auto" "none" "normal" "normal" "auto" "auto" "none" "auto" "auto" "auto"
+    "none" "view-box" "50% 50%" "flat" "normal" "0s" "0s" "all" "ease" "none" "none" "normal"
+    "auto" "none" "block" "auto" "none" "none" "normal" "none" "none" "visible" "center" "auto"
+    "implementation-dependent" "medium" "medium" "normal" "normal" "medium" "collapse" "none"
+    "2" "auto" "auto" "none" "normal" "none" "normal" "auto" "auto" "auto" "auto" "wrap"
+    "horizontal-tb" "0px" "0px" "auto" "1"
     "\0\0\0\0\0\0\0\0";
 
 constexpr uint16_t kCssPropertyInitialAt[] = {
@@ -485,36 +485,36 @@ constexpr uint16_t kCssPropertyInitialAt[] = {
     1629, 1635, 1639, 1643, 1647, 1651, 1651, 1655, 1659, 1663, 1667, 1673,
     1673, 1677, 1683, 1687, 1691, 1695, 1699, 1703, 1710, 1714, 1714, 1718,
     1721, 1725, 1731, 1735, 1736, 1737, 1738, 1738, 1742, 1745, 1749, 1755,
-    1755, 1759, 1766, 1769, 1772, 1775, 1778, 1781, 1784, 1787, 1790, 1793,
-    1796, 1799, 1806, 1812, 1819, 1826, 1830, 1830, 1834, 1838, 1842, 1846,
-    1846, 1846, 1849, 1852, 1855, 1855, 1858, 1861, 1864, 1867, 1870, 1874,
-    1878, 1882, 1886, 1892, 1896, 1896, 1900, 1904, 1908, 1915, 1915, 1915,
-    1915, 1919, 1919, 1924, 1928, 1934, 1940, 1944, 1944, 1948, 1954, 1968,
-    1975, 1979, 1982, 1988, 1989, 1993, 1997, 1997, 2001, 2005, 2009, 2013,
-    2019, 2019, 2025, 2037, 2037, 2037, 2040, 2043, 2043, 2043, 2046, 2049,
-    2049, 2053, 2059, 2065, 2077, 2085, 2089, 2098, 2098, 2098, 2098, 2098,
-    2098, 2098, 2098, 2098, 2113, 2113, 2113, 2113, 2117, 2121, 2125, 2129,
-    2133, 2137, 2137, 2137, 2140, 2143, 2146, 2146, 2149, 2152, 2155, 2158,
-    2161, 2165, 2165, 2165, 2169, 2173, 2177, 2177, 2181, 2185, 2189, 2193,
-    2197, 2201, 2207, 2211, 2215, 2215, 2220, 2224, 2228, 2232, 2236, 2237,
-    2241, 2244, 2248, 2251, 2255, 2255, 2259, 2263, 2267, 2273, 2277, 2283,
-    2288, 2289, 2293, 2297, 2303, 2309, 2321, 2332, 2336, 2340, 2344, 2348,
-    2352, 2353, 2357, 2361, 2366, 2367, 2368, 2380, 2385, 2391, 2395, 2398,
-    2399, 2403, 2403, 2408, 2412, 2417, 2423, 2423, 2427, 2431, 2435, 2435,
-    2447, 2450, 2454, 2454, 2458, 2462, 2466, 2475, 2480, 2484, 2484, 2496,
-    2500, 2518, 2522, 2526, 2530, 2533, 2537, 2542, 2546, 2550, 2554, 2558,
-    2558, 2564, 2568, 2572, 2576, 2576, 2580, 2584, 2588, 2588, 2588, 2594,
-    2600, 2600, 2604, 2608, 2612, 2616, 2620, 2624, 2628, 2636, 2643, 2647,
-    2647, 2653, 2655, 2657, 2660, 2664, 2668, 2672, 2678, 2682, 2686, 2686,
-    2686, 2691, 2695, 2699, 2703, 2709, 2713, 2717, 2724, 2730, 2734, 2758,
-    2764, 2770, 2776, 2782, 2788, 2788, 2796, 2800, 2801, 2805, 2809, 2813,
-    2819, 2823, 2829, 2833, 2837, 2841, 2845, 2849, 2862, 2865, 2868, 2872,
-    2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873,
-    2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873,
-    2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873,
-    2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873,
-    2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873, 2873,
-    2873, 2873, 2873, 2873, 2873,
+    1755, 1759, 1766, 1766, 1766, 1769, 1772, 1775, 1775, 1778, 1781, 1784,
+    1787, 1790, 1797, 1803, 1810, 1817, 1821, 1821, 1825, 1829, 1833, 1837,
+    1837, 1837, 1840, 1843, 1846, 1846, 1849, 1852, 1855, 1858, 1861, 1865,
+    1869, 1873, 1877, 1883, 1887, 1887, 1891, 1895, 1899, 1906, 1906, 1906,
+    1906, 1910, 1910, 1915, 1919, 1925, 1931, 1935, 1935, 1939, 1945, 1959,
+    1966, 1970, 1973, 1979, 1980, 1984, 1988, 1988, 1992, 1996, 2000, 2004,
+    2010, 2010, 2016, 2028, 2028, 2028, 2031, 2034, 2034, 2034, 2037, 2040,
+    2040, 2044, 2050, 2056, 2068, 2076, 2080, 2089, 2089, 2089, 2089, 2089,
+    2089, 2089, 2089, 2089, 2104, 2104, 2104, 2104, 2108, 2112, 2116, 2120,
+    2124, 2128, 2128, 2128, 2131, 2134, 2137, 2137, 2140, 2143, 2146, 2149,
+    2152, 2156, 2156, 2156, 2160, 2164, 2168, 2168, 2172, 2176, 2180, 2184,
+    2188, 2192, 2198, 2202, 2206, 2206, 2211, 2215, 2219, 2223, 2227, 2228,
+    2232, 2235, 2239, 2242, 2246, 2246, 2250, 2254, 2258, 2264, 2268, 2274,
+    2279, 2280, 2284, 2288, 2294, 2300, 2312, 2323, 2327, 2331, 2335, 2339,
+    2343, 2344, 2348, 2352, 2357, 2358, 2359, 2371, 2376, 2382, 2386, 2389,
+    2390, 2394, 2394, 2399, 2403, 2408, 2414, 2414, 2418, 2422, 2426, 2426,
+    2438, 2441, 2445, 2445, 2449, 2453, 2457, 2466, 2471, 2475, 2475, 2487,
+    2491, 2509, 2513, 2517, 2521, 2524, 2528, 2533, 2537, 2541, 2545, 2549,
+    2549, 2555, 2559, 2563, 2567, 2567, 2571, 2575, 2579, 2579, 2579, 2585,
+    2591, 2591, 2595, 2599, 2603, 2607, 2611, 2615, 2619, 2627, 2634, 2638,
+    2638, 2644, 2646, 2648, 2651, 2655, 2659, 2663, 2669, 2673, 2677, 2677,
+    2677, 2682, 2686, 2690, 2694, 2700, 2704, 2708, 2715, 2721, 2725, 2749,
+    2755, 2761, 2767, 2773, 2779, 2779, 2787, 2791, 2792, 2796, 2800, 2804,
+    2810, 2814, 2820, 2824, 2828, 2832, 2836, 2840, 2853, 2856, 2859, 2863,
+    2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864,
+    2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864,
+    2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864,
+    2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864,
+    2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864, 2864,
+    2864, 2864, 2864, 2864, 2864,
 };
 
 } // namespace
@@ -6480,12 +6480,12 @@ extern const CssShorthand kCssPropertyShorthand[PrCssProperty_Count] = {
     CssShorthand_Pair,                      // overflow
     CssShorthand_None,                      // overflow-anchor
     CssShorthand_None,                      // overflow-block
-    CssShorthand_None,                      // overflow-clip-margin
-    CssShorthand_None,                      // overflow-clip-margin-block
+    CssShorthand_Same,                      // overflow-clip-margin
+    CssShorthand_Same,                      // overflow-clip-margin-block
     CssShorthand_None,                      // overflow-clip-margin-block-end
     CssShorthand_None,                      // overflow-clip-margin-block-start
     CssShorthand_None,                      // overflow-clip-margin-bottom
-    CssShorthand_None,                      // overflow-clip-margin-inline
+    CssShorthand_Same,                      // overflow-clip-margin-inline
     CssShorthand_None,                      // overflow-clip-margin-inline-end
     CssShorthand_None,                      // overflow-clip-margin-inline-start
     CssShorthand_None,                      // overflow-clip-margin-left
@@ -6840,7 +6840,7 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // -webkit-box-pack
     { 0, 0 },      // -webkit-line-clamp
     { 0, 0 },      // -webkit-text-fill-color
-    { 161, 2 },    // -webkit-text-stroke
+    { 169, 2 },    // -webkit-text-stroke
     { 0, 0 },      // -webkit-text-stroke-color
     { 0, 0 },      // -webkit-text-stroke-width
     { 0, 0 },      // -webkit-user-select
@@ -6849,10 +6849,10 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // align-items
     { 0, 0 },      // align-self
     { 0, 0 },      // alignment-baseline
-    { 357, 614 },  // all
+    { 365, 611 },  // all
     { 0, 0 },      // anchor-name
     { 0, 0 },      // anchor-scope
-    { 163, 11 },   // animation
+    { 171, 11 },   // animation
     { 0, 0 },      // animation-composition
     { 0, 0 },      // animation-delay
     { 0, 0 },      // animation-delay-end
@@ -6874,7 +6874,7 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // aspect-ratio
     { 0, 0 },      // backdrop-filter
     { 0, 0 },      // backface-visibility
-    { 209, 8 },    // background
+    { 217, 8 },    // background
     { 0, 0 },      // background-attachment
     { 0, 0 },      // background-blend-mode
     { 0, 0 },      // background-clip
@@ -6896,7 +6896,7 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // baseline-source
     { 0, 0 },      // block-ellipsis
     { 0, 0 },      // block-size
-    { 342, 4 },    // block-step
+    { 350, 4 },    // block-step
     { 0, 0 },      // block-step-align
     { 0, 0 },      // block-step-insert
     { 0, 0 },      // block-step-round
@@ -6904,73 +6904,73 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // bookmark-label
     { 0, 0 },      // bookmark-level
     { 0, 0 },      // bookmark-state
-    { 108, 17 },   // border
-    { 72, 6 },     // border-block
-    { 334, 2 },    // border-block-clip
+    { 116, 17 },   // border
+    { 80, 6 },     // border-block
+    { 342, 2 },    // border-block-clip
     { 48, 2 },     // border-block-color
-    { 99, 3 },     // border-block-end
+    { 107, 3 },    // border-block-end
     { 0, 0 },      // border-block-end-clip
     { 0, 0 },      // border-block-end-color
-    { 231, 2 },    // border-block-end-radius
+    { 239, 2 },    // border-block-end-radius
     { 0, 0 },      // border-block-end-style
     { 0, 0 },      // border-block-end-width
-    { 96, 3 },     // border-block-start
+    { 104, 3 },    // border-block-start
     { 0, 0 },      // border-block-start-clip
     { 0, 0 },      // border-block-start-color
-    { 229, 2 },    // border-block-start-radius
+    { 237, 2 },    // border-block-start-radius
     { 0, 0 },      // border-block-start-style
     { 0, 0 },      // border-block-start-width
     { 46, 2 },     // border-block-style
     { 44, 2 },     // border-block-width
-    { 90, 3 },     // border-bottom
+    { 98, 3 },     // border-bottom
     { 0, 0 },      // border-bottom-clip
     { 0, 0 },      // border-bottom-color
     { 0, 0 },      // border-bottom-left-radius
-    { 225, 2 },    // border-bottom-radius
+    { 233, 2 },    // border-bottom-radius
     { 0, 0 },      // border-bottom-right-radius
     { 0, 0 },      // border-bottom-style
     { 0, 0 },      // border-bottom-width
     { 0, 0 },      // border-boundary
-    { 330, 4 },    // border-clip
+    { 338, 4 },    // border-clip
     { 0, 0 },      // border-collapse
     { 20, 4 },     // border-color
     { 0, 0 },      // border-end-end-radius
     { 0, 0 },      // border-end-start-radius
-    { 125, 5 },    // border-image
+    { 133, 5 },    // border-image
     { 0, 0 },      // border-image-outset
     { 0, 0 },      // border-image-repeat
     { 0, 0 },      // border-image-slice
     { 0, 0 },      // border-image-source
     { 0, 0 },      // border-image-width
-    { 78, 6 },     // border-inline
-    { 336, 2 },    // border-inline-clip
+    { 86, 6 },     // border-inline
+    { 344, 2 },    // border-inline-clip
     { 54, 2 },     // border-inline-color
-    { 105, 3 },    // border-inline-end
+    { 113, 3 },    // border-inline-end
     { 0, 0 },      // border-inline-end-clip
     { 0, 0 },      // border-inline-end-color
-    { 235, 2 },    // border-inline-end-radius
+    { 243, 2 },    // border-inline-end-radius
     { 0, 0 },      // border-inline-end-style
     { 0, 0 },      // border-inline-end-width
-    { 102, 3 },    // border-inline-start
+    { 110, 3 },    // border-inline-start
     { 0, 0 },      // border-inline-start-clip
     { 0, 0 },      // border-inline-start-color
-    { 233, 2 },    // border-inline-start-radius
+    { 241, 2 },    // border-inline-start-radius
     { 0, 0 },      // border-inline-start-style
     { 0, 0 },      // border-inline-start-width
     { 52, 2 },     // border-inline-style
     { 50, 2 },     // border-inline-width
-    { 93, 3 },     // border-left
+    { 101, 3 },    // border-left
     { 0, 0 },      // border-left-clip
     { 0, 0 },      // border-left-color
-    { 227, 2 },    // border-left-radius
+    { 235, 2 },    // border-left-radius
     { 0, 0 },      // border-left-style
     { 0, 0 },      // border-left-width
     { 0, 0 },      // border-limit
-    { 217, 4 },    // border-radius
-    { 87, 3 },     // border-right
+    { 225, 4 },    // border-radius
+    { 95, 3 },     // border-right
     { 0, 0 },      // border-right-clip
     { 0, 0 },      // border-right-color
-    { 223, 2 },    // border-right-radius
+    { 231, 2 },    // border-right-radius
     { 0, 0 },      // border-right-style
     { 0, 0 },      // border-right-width
     { 0, 0 },      // border-shape
@@ -6978,18 +6978,18 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // border-start-end-radius
     { 0, 0 },      // border-start-start-radius
     { 16, 4 },     // border-style
-    { 84, 3 },     // border-top
+    { 92, 3 },     // border-top
     { 0, 0 },      // border-top-clip
     { 0, 0 },      // border-top-color
     { 0, 0 },      // border-top-left-radius
-    { 221, 2 },    // border-top-radius
+    { 229, 2 },    // border-top-radius
     { 0, 0 },      // border-top-right-radius
     { 0, 0 },      // border-top-style
     { 0, 0 },      // border-top-width
     { 12, 4 },     // border-width
     { 0, 0 },      // bottom
     { 0, 0 },      // box-decoration-break
-    { 179, 5 },    // box-shadow
+    { 187, 5 },    // box-shadow
     { 0, 0 },      // box-shadow-blur
     { 0, 0 },      // box-shadow-color
     { 0, 0 },      // box-shadow-offset
@@ -7001,7 +7001,7 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // break-before
     { 0, 0 },      // break-inside
     { 0, 0 },      // caption-side
-    { 153, 3 },    // caret
+    { 161, 3 },    // caret
     { 0, 0 },      // caret-animation
     { 0, 0 },      // caret-color
     { 0, 0 },      // caret-shape
@@ -7010,7 +7010,7 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // clip-path
     { 0, 0 },      // clip-rule
     { 0, 0 },      // color
-    { 338, 1 },    // color-adjust
+    { 346, 1 },    // color-adjust
     { 0, 0 },      // color-interpolation
     { 0, 0 },      // color-interpolation-filters
     { 0, 0 },      // color-scheme
@@ -7018,32 +7018,32 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // column-fill
     { 0, 0 },      // column-gap
     { 0, 0 },      // column-height
-    { 983, 3 },    // column-rule
+    { 988, 3 },    // column-rule
     { 0, 0 },      // column-rule-break
     { 0, 0 },      // column-rule-color
-    { 979, 4 },    // column-rule-inset
-    { 971, 2 },    // column-rule-inset-cap
+    { 984, 4 },    // column-rule-inset
+    { 976, 2 },    // column-rule-inset-cap
     { 0, 0 },      // column-rule-inset-cap-end
     { 0, 0 },      // column-rule-inset-cap-start
-    { 977, 2 },    // column-rule-inset-end
-    { 973, 2 },    // column-rule-inset-junction
+    { 982, 2 },    // column-rule-inset-end
+    { 978, 2 },    // column-rule-inset-junction
     { 0, 0 },      // column-rule-inset-junction-end
     { 0, 0 },      // column-rule-inset-junction-start
-    { 975, 2 },    // column-rule-inset-start
+    { 980, 2 },    // column-rule-inset-start
     { 0, 0 },      // column-rule-style
     { 0, 0 },      // column-rule-visibility-items
     { 0, 0 },      // column-rule-width
     { 0, 0 },      // column-span
     { 0, 0 },      // column-width
     { 0, 0 },      // column-wrap
-    { 144, 3 },    // columns
+    { 152, 3 },    // columns
     { 0, 0 },      // contain
     { 0, 0 },      // contain-intrinsic-block-size
     { 0, 0 },      // contain-intrinsic-height
     { 0, 0 },      // contain-intrinsic-inline-size
-    { 70, 2 },     // contain-intrinsic-size
+    { 78, 2 },     // contain-intrinsic-size
     { 0, 0 },      // contain-intrinsic-width
-    { 147, 2 },    // container
+    { 155, 2 },    // container
     { 0, 0 },      // container-name
     { 0, 0 },      // container-type
     { 0, 0 },      // content
@@ -7052,28 +7052,28 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // copy-into
     { 0, 0 },      // corner
     { 0, 0 },      // corner-block-end
-    { 324, 2 },    // corner-block-end-shape
+    { 332, 2 },    // corner-block-end-shape
     { 0, 0 },      // corner-block-start
-    { 322, 2 },    // corner-block-start-shape
+    { 330, 2 },    // corner-block-start-shape
     { 0, 0 },      // corner-bottom
     { 0, 0 },      // corner-bottom-left
     { 0, 0 },      // corner-bottom-left-shape
     { 0, 0 },      // corner-bottom-right
     { 0, 0 },      // corner-bottom-right-shape
-    { 318, 2 },    // corner-bottom-shape
+    { 326, 2 },    // corner-bottom-shape
     { 0, 0 },      // corner-end-end
     { 0, 0 },      // corner-end-end-shape
     { 0, 0 },      // corner-end-start
     { 0, 0 },      // corner-end-start-shape
     { 0, 0 },      // corner-inline-end
-    { 328, 2 },    // corner-inline-end-shape
+    { 336, 2 },    // corner-inline-end-shape
     { 0, 0 },      // corner-inline-start
-    { 326, 2 },    // corner-inline-start-shape
+    { 334, 2 },    // corner-inline-start-shape
     { 0, 0 },      // corner-left
-    { 320, 2 },    // corner-left-shape
+    { 328, 2 },    // corner-left-shape
     { 0, 0 },      // corner-right
-    { 316, 2 },    // corner-right-shape
-    { 310, 4 },    // corner-shape
+    { 324, 2 },    // corner-right-shape
+    { 318, 4 },    // corner-shape
     { 0, 0 },      // corner-start-end
     { 0, 0 },      // corner-start-end-shape
     { 0, 0 },      // corner-start-start
@@ -7083,11 +7083,11 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // corner-top-left-shape
     { 0, 0 },      // corner-top-right
     { 0, 0 },      // corner-top-right-shape
-    { 314, 2 },    // corner-top-shape
+    { 322, 2 },    // corner-top-shape
     { 0, 0 },      // counter-increment
     { 0, 0 },      // counter-reset
     { 0, 0 },      // counter-set
-    { 302, 2 },    // cue
+    { 310, 2 },    // cue
     { 0, 0 },      // cue-after
     { 0, 0 },      // cue-before
     { 0, 0 },      // cursor
@@ -7114,10 +7114,10 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // fill-rule
     { 0, 0 },      // fill-size
     { 0, 0 },      // filter
-    { 237, 3 },    // flex
+    { 245, 3 },    // flex
     { 0, 0 },      // flex-basis
     { 0, 0 },      // flex-direction
-    { 142, 2 },    // flex-flow
+    { 150, 2 },    // flex-flow
     { 0, 0 },      // flex-grow
     { 0, 0 },      // flex-line-count
     { 0, 0 },      // flex-shrink
@@ -7131,7 +7131,7 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // flow-from
     { 0, 0 },      // flow-into
     { 0, 0 },      // flow-tolerance
-    { 240, 20 },   // font
+    { 248, 20 },   // font
     { 0, 0 },      // font-family
     { 0, 0 },      // font-feature-settings
     { 0, 0 },      // font-kerning
@@ -7141,12 +7141,12 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // font-size
     { 0, 0 },      // font-size-adjust
     { 0, 0 },      // font-style
-    { 260, 4 },    // font-synthesis
+    { 268, 4 },    // font-synthesis
     { 0, 0 },      // font-synthesis-position
     { 0, 0 },      // font-synthesis-small-caps
     { 0, 0 },      // font-synthesis-style
     { 0, 0 },      // font-synthesis-weight
-    { 264, 7 },    // font-variant
+    { 272, 7 },    // font-variant
     { 0, 0 },      // font-variant-alternates
     { 0, 0 },      // font-variant-caps
     { 0, 0 },      // font-variant-east-asian
@@ -7161,20 +7161,20 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // footnote-policy
     { 0, 0 },      // forced-color-adjust
     { 0, 0 },      // frame-sizing
-    { 68, 2 },     // gap
-    { 301, 1 },    // glyph-orientation-vertical
-    { 282, 6 },    // grid
-    { 271, 4 },    // grid-area
+    { 76, 2 },     // gap
+    { 309, 1 },    // glyph-orientation-vertical
+    { 290, 6 },    // grid
+    { 279, 4 },    // grid-area
     { 0, 0 },      // grid-auto-columns
     { 0, 0 },      // grid-auto-flow
     { 0, 0 },      // grid-auto-rows
-    { 277, 2 },    // grid-column
+    { 285, 2 },    // grid-column
     { 0, 0 },      // grid-column-end
     { 0, 0 },      // grid-column-start
-    { 275, 2 },    // grid-row
+    { 283, 2 },    // grid-row
     { 0, 0 },      // grid-row-end
     { 0, 0 },      // grid-row-start
-    { 279, 3 },    // grid-template
+    { 287, 3 },    // grid-template
     { 0, 0 },      // grid-template-areas
     { 0, 0 },      // grid-template-columns
     { 0, 0 },      // grid-template-rows
@@ -7204,7 +7204,7 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // inset-inline-end
     { 0, 0 },      // inset-inline-start
     { 0, 0 },      // interactivity
-    { 308, 2 },    // interest-delay
+    { 316, 2 },    // interest-delay
     { 0, 0 },      // interest-delay-end
     { 0, 0 },      // interest-delay-start
     { 0, 0 },      // interpolate-size
@@ -7224,7 +7224,7 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // line-padding
     { 0, 0 },      // line-snap
     { 0, 0 },      // link-parameters
-    { 133, 3 },    // list-style
+    { 141, 3 },    // list-style
     { 0, 0 },      // list-style-image
     { 0, 0 },      // list-style-position
     { 0, 0 },      // list-style-type
@@ -7241,13 +7241,13 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // margin-right
     { 0, 0 },      // margin-top
     { 0, 0 },      // margin-trim
-    { 339, 3 },    // marker
+    { 347, 3 },    // marker
     { 0, 0 },      // marker-end
     { 0, 0 },      // marker-mid
     { 0, 0 },      // marker-side
     { 0, 0 },      // marker-start
-    { 184, 14 },   // mask
-    { 198, 6 },    // mask-border
+    { 192, 14 },   // mask
+    { 206, 6 },    // mask-border
     { 0, 0 },      // mask-border-mode
     { 0, 0 },      // mask-border-outset
     { 0, 0 },      // mask-border-repeat
@@ -7270,13 +7270,13 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // max-height
     { 0, 0 },      // max-inline-size
     { 0, 0 },      // max-lines
-    { 355, 2 },    // max-size
+    { 363, 2 },    // max-size
     { 0, 0 },      // max-width
     { 0, 0 },      // min-block-size
     { 0, 0 },      // min-height
     { 0, 0 },      // min-inline-size
     { 0, 0 },      // min-intrinsic-sizing
-    { 353, 2 },    // min-size
+    { 361, 2 },    // min-size
     { 0, 0 },      // min-width
     { 0, 0 },      // mix-blend-mode
     { 0, 0 },      // nav-down
@@ -7286,7 +7286,7 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // object-fit
     { 0, 0 },      // object-position
     { 0, 0 },      // object-view-box
-    { 156, 5 },    // offset
+    { 164, 5 },    // offset
     { 0, 0 },      // offset-anchor
     { 0, 0 },      // offset-distance
     { 0, 0 },      // offset-path
@@ -7295,7 +7295,7 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // opacity
     { 0, 0 },      // order
     { 0, 0 },      // orphans
-    { 130, 3 },    // outline
+    { 138, 3 },    // outline
     { 0, 0 },      // outline-color
     { 0, 0 },      // outline-offset
     { 0, 0 },      // outline-style
@@ -7303,12 +7303,12 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 64, 2 },     // overflow
     { 0, 0 },      // overflow-anchor
     { 0, 0 },      // overflow-block
-    { 0, 0 },      // overflow-clip-margin
-    { 0, 0 },      // overflow-clip-margin-block
+    { 66, 4 },     // overflow-clip-margin
+    { 70, 2 },     // overflow-clip-margin-block
     { 0, 0 },      // overflow-clip-margin-block-end
     { 0, 0 },      // overflow-clip-margin-block-start
     { 0, 0 },      // overflow-clip-margin-bottom
-    { 0, 0 },      // overflow-clip-margin-inline
+    { 72, 2 },     // overflow-clip-margin-inline
     { 0, 0 },      // overflow-clip-margin-inline-end
     { 0, 0 },      // overflow-clip-margin-inline-start
     { 0, 0 },      // overflow-clip-margin-left
@@ -7319,7 +7319,7 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // overflow-x
     { 0, 0 },      // overflow-y
     { 0, 0 },      // overlay
-    { 66, 2 },     // overscroll-behavior
+    { 74, 2 },     // overscroll-behavior
     { 0, 0 },      // overscroll-behavior-block
     { 0, 0 },      // overscroll-behavior-inline
     { 0, 0 },      // overscroll-behavior-x
@@ -7341,22 +7341,22 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // page-break-inside
     { 0, 0 },      // paint-order
     { 0, 0 },      // path-length
-    { 304, 2 },    // pause
+    { 312, 2 },    // pause
     { 0, 0 },      // pause-after
     { 0, 0 },      // pause-before
     { 0, 0 },      // perspective
     { 0, 0 },      // perspective-origin
-    { 288, 2 },    // place-content
-    { 290, 2 },    // place-items
-    { 292, 2 },    // place-self
+    { 296, 2 },    // place-content
+    { 298, 2 },    // place-items
+    { 300, 2 },    // place-self
     { 0, 0 },      // pointer-events
-    { 349, 2 },    // pointer-timeline
+    { 357, 2 },    // pointer-timeline
     { 0, 0 },      // pointer-timeline-axis
     { 0, 0 },      // pointer-timeline-name
     { 0, 0 },      // position
     { 0, 0 },      // position-anchor
     { 0, 0 },      // position-area
-    { 149, 2 },    // position-try
+    { 157, 2 },    // position-try
     { 0, 0 },      // position-try-fallbacks
     { 0, 0 },      // position-try-order
     { 0, 0 },      // position-visibility
@@ -7367,24 +7367,24 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // reading-order
     { 0, 0 },      // region-fragment
     { 0, 0 },      // resize
-    { 306, 2 },    // rest
+    { 314, 2 },    // rest
     { 0, 0 },      // rest-after
     { 0, 0 },      // rest-before
     { 0, 0 },      // right
     { 0, 0 },      // rotate
     { 0, 0 },      // row-gap
-    { 998, 3 },    // row-rule
+    { 1003, 3 },   // row-rule
     { 0, 0 },      // row-rule-break
     { 0, 0 },      // row-rule-color
-    { 994, 4 },    // row-rule-inset
-    { 986, 2 },    // row-rule-inset-cap
+    { 999, 4 },    // row-rule-inset
+    { 991, 2 },    // row-rule-inset-cap
     { 0, 0 },      // row-rule-inset-cap-end
     { 0, 0 },      // row-rule-inset-cap-start
-    { 992, 2 },    // row-rule-inset-end
-    { 988, 2 },    // row-rule-inset-junction
+    { 997, 2 },    // row-rule-inset-end
+    { 993, 2 },    // row-rule-inset-junction
     { 0, 0 },      // row-rule-inset-junction-end
     { 0, 0 },      // row-rule-inset-junction-start
-    { 990, 2 },    // row-rule-inset-start
+    { 995, 2 },    // row-rule-inset-start
     { 0, 0 },      // row-rule-style
     { 0, 0 },      // row-rule-visibility-items
     { 0, 0 },      // row-rule-width
@@ -7392,18 +7392,18 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // ruby-merge
     { 0, 0 },      // ruby-overhang
     { 0, 0 },      // ruby-position
-    { 1001, 6 },   // rule
-    { 1031, 2 },   // rule-break
-    { 1033, 2 },   // rule-color
-    { 1007, 8 },   // rule-inset
-    { 1015, 4 },   // rule-inset-cap
-    { 1027, 4 },   // rule-inset-end
-    { 1019, 4 },   // rule-inset-junction
-    { 1023, 4 },   // rule-inset-start
+    { 1006, 6 },   // rule
+    { 1036, 2 },   // rule-break
+    { 1038, 2 },   // rule-color
+    { 1012, 8 },   // rule-inset
+    { 1020, 4 },   // rule-inset-cap
+    { 1032, 4 },   // rule-inset-end
+    { 1024, 4 },   // rule-inset-junction
+    { 1028, 4 },   // rule-inset-start
     { 0, 0 },      // rule-overlap
-    { 1035, 2 },   // rule-style
-    { 1039, 2 },   // rule-visibility-items
-    { 1037, 2 },   // rule-width
+    { 1040, 2 },   // rule-style
+    { 1044, 2 },   // rule-visibility-items
+    { 1042, 2 },   // rule-width
     { 0, 0 },      // rx
     { 0, 0 },      // ry
     { 0, 0 },      // scale
@@ -7437,7 +7437,7 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // scroll-snap-stop
     { 0, 0 },      // scroll-snap-type
     { 0, 0 },      // scroll-target-group
-    { 204, 2 },    // scroll-timeline
+    { 212, 2 },    // scroll-timeline
     { 0, 0 },      // scroll-timeline-axis
     { 0, 0 },      // scroll-timeline-name
     { 0, 0 },      // scrollbar-color
@@ -7449,7 +7449,7 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // shape-outside
     { 0, 0 },      // shape-padding
     { 0, 0 },      // shape-rendering
-    { 351, 2 },    // size
+    { 359, 2 },    // size
     { 0, 0 },      // slider-orientation
     { 0, 0 },      // spatial-navigation-action
     { 0, 0 },      // spatial-navigation-contain
@@ -7482,16 +7482,16 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // stroke-width
     { 0, 0 },      // tab-size
     { 0, 0 },      // table-layout
-    { 299, 2 },    // text-align
+    { 307, 2 },    // text-align
     { 0, 0 },      // text-align-all
     { 0, 0 },      // text-align-last
     { 0, 0 },      // text-anchor
     { 0, 0 },      // text-autospace
-    { 294, 2 },    // text-box
+    { 302, 2 },    // text-box
     { 0, 0 },      // text-box-edge
     { 0, 0 },      // text-box-trim
     { 0, 0 },      // text-combine-upright
-    { 136, 4 },    // text-decoration
+    { 144, 4 },    // text-decoration
     { 0, 0 },      // text-decoration-color
     { 0, 0 },      // text-decoration-inset
     { 0, 0 },      // text-decoration-line
@@ -7502,7 +7502,7 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // text-decoration-skip-spaces
     { 0, 0 },      // text-decoration-style
     { 0, 0 },      // text-decoration-thickness
-    { 140, 2 },    // text-emphasis
+    { 148, 2 },    // text-emphasis
     { 0, 0 },      // text-emphasis-color
     { 0, 0 },      // text-emphasis-position
     { 0, 0 },      // text-emphasis-skip
@@ -7521,7 +7521,7 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // text-transform
     { 0, 0 },      // text-underline-offset
     { 0, 0 },      // text-underline-position
-    { 151, 2 },    // text-wrap
+    { 159, 2 },    // text-wrap
     { 0, 0 },      // text-wrap-mode
     { 0, 0 },      // text-wrap-style
     { 0, 0 },      // timeline-scope
@@ -7540,7 +7540,7 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // transform-box
     { 0, 0 },      // transform-origin
     { 0, 0 },      // transform-style
-    { 174, 5 },    // transition
+    { 182, 5 },    // transition
     { 0, 0 },      // transition-behavior
     { 0, 0 },      // transition-delay
     { 0, 0 },      // transition-duration
@@ -7551,8 +7551,8 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // unicode-bidi
     { 0, 0 },      // user-select
     { 0, 0 },      // vector-effect
-    { 346, 3 },    // vertical-align
-    { 206, 3 },    // view-timeline
+    { 354, 3 },    // vertical-align
+    { 214, 3 },    // view-timeline
     { 0, 0 },      // view-timeline-axis
     { 0, 0 },      // view-timeline-inset
     { 0, 0 },      // view-timeline-name
@@ -7569,7 +7569,7 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
     { 0, 0 },      // voice-rate
     { 0, 0 },      // voice-stress
     { 0, 0 },      // voice-volume
-    { 296, 3 },    // white-space
+    { 304, 3 },    // white-space
     { 0, 0 },      // white-space-collapse
     { 0, 0 },      // white-space-trim
     { 0, 0 },      // widows
@@ -7656,565 +7656,565 @@ extern const CssPropertySpan kCssPropertyLonghands[PrCssProperty_Count] = {
 };
 
 extern const CssPropertySpan kCssPropertyShorthands[PrCssProperty_Count] = {
-    { 1041, 1 },  // -webkit-box-align
-    { 1042, 1 },  // -webkit-box-flex
-    { 1043, 1 },  // -webkit-box-ordinal-group
-    { 1044, 1 },  // -webkit-box-orient
-    { 1045, 1 },  // -webkit-box-pack
-    { 1046, 1 },  // -webkit-line-clamp
-    { 1047, 1 },  // -webkit-text-fill-color
+    { 1046, 1 },  // -webkit-box-align
+    { 1047, 1 },  // -webkit-box-flex
+    { 1048, 1 },  // -webkit-box-ordinal-group
+    { 1049, 1 },  // -webkit-box-orient
+    { 1050, 1 },  // -webkit-box-pack
+    { 1051, 1 },  // -webkit-line-clamp
+    { 1052, 1 },  // -webkit-text-fill-color
     { 0, 0 },     // -webkit-text-stroke
-    { 1048, 2 },  // -webkit-text-stroke-color
-    { 1050, 2 },  // -webkit-text-stroke-width
-    { 1052, 1 },  // -webkit-user-select
-    { 1053, 1 },  // accent-color
-    { 1054, 2 },  // align-content
-    { 1056, 2 },  // align-items
-    { 1058, 2 },  // align-self
-    { 1060, 2 },  // alignment-baseline
+    { 1053, 2 },  // -webkit-text-stroke-color
+    { 1055, 2 },  // -webkit-text-stroke-width
+    { 1057, 1 },  // -webkit-user-select
+    { 1058, 1 },  // accent-color
+    { 1059, 2 },  // align-content
+    { 1061, 2 },  // align-items
+    { 1063, 2 },  // align-self
+    { 1065, 2 },  // alignment-baseline
     { 0, 0 },     // all
-    { 1062, 1 },  // anchor-name
-    { 1063, 1 },  // anchor-scope
+    { 1067, 1 },  // anchor-name
+    { 1068, 1 },  // anchor-scope
     { 0, 0 },     // animation
-    { 1064, 1 },  // animation-composition
-    { 1065, 1 },  // animation-delay
-    { 1066, 1 },  // animation-delay-end
-    { 1067, 1 },  // animation-delay-start
-    { 1068, 2 },  // animation-direction
-    { 1070, 2 },  // animation-duration
-    { 1072, 2 },  // animation-fill-mode
-    { 1074, 2 },  // animation-iteration-count
-    { 1076, 2 },  // animation-name
-    { 1078, 2 },  // animation-play-state
+    { 1069, 1 },  // animation-composition
+    { 1070, 1 },  // animation-delay
+    { 1071, 1 },  // animation-delay-end
+    { 1072, 1 },  // animation-delay-start
+    { 1073, 2 },  // animation-direction
+    { 1075, 2 },  // animation-duration
+    { 1077, 2 },  // animation-fill-mode
+    { 1079, 2 },  // animation-iteration-count
+    { 1081, 2 },  // animation-name
+    { 1083, 2 },  // animation-play-state
     { 0, 0 },     // animation-range
-    { 1080, 1 },  // animation-range-center
-    { 1081, 2 },  // animation-range-end
-    { 1083, 2 },  // animation-range-start
-    { 1085, 2 },  // animation-timeline
-    { 1087, 2 },  // animation-timing-function
-    { 1089, 1 },  // animation-trigger
-    { 1090, 1 },  // appearance
-    { 1091, 1 },  // aspect-ratio
-    { 1092, 1 },  // backdrop-filter
-    { 1093, 1 },  // backface-visibility
+    { 1085, 1 },  // animation-range-center
+    { 1086, 2 },  // animation-range-end
+    { 1088, 2 },  // animation-range-start
+    { 1090, 2 },  // animation-timeline
+    { 1092, 2 },  // animation-timing-function
+    { 1094, 1 },  // animation-trigger
+    { 1095, 1 },  // appearance
+    { 1096, 1 },  // aspect-ratio
+    { 1097, 1 },  // backdrop-filter
+    { 1098, 1 },  // backface-visibility
     { 0, 0 },     // background
-    { 1094, 2 },  // background-attachment
-    { 1096, 1 },  // background-blend-mode
-    { 1097, 2 },  // background-clip
-    { 1099, 2 },  // background-color
-    { 1101, 2 },  // background-image
-    { 1103, 2 },  // background-origin
-    { 1105, 2 },  // background-position
-    { 1107, 1 },  // background-position-block
-    { 1108, 1 },  // background-position-inline
-    { 1109, 1 },  // background-position-x
-    { 1110, 1 },  // background-position-y
-    { 1111, 2 },  // background-repeat
-    { 1113, 1 },  // background-repeat-block
-    { 1114, 1 },  // background-repeat-inline
-    { 1115, 1 },  // background-repeat-x
-    { 1116, 1 },  // background-repeat-y
-    { 1117, 2 },  // background-size
-    { 1119, 2 },  // baseline-shift
-    { 1121, 2 },  // baseline-source
-    { 1123, 1 },  // block-ellipsis
-    { 1124, 1 },  // block-size
+    { 1099, 2 },  // background-attachment
+    { 1101, 1 },  // background-blend-mode
+    { 1102, 2 },  // background-clip
+    { 1104, 2 },  // background-color
+    { 1106, 2 },  // background-image
+    { 1108, 2 },  // background-origin
+    { 1110, 2 },  // background-position
+    { 1112, 1 },  // background-position-block
+    { 1113, 1 },  // background-position-inline
+    { 1114, 1 },  // background-position-x
+    { 1115, 1 },  // background-position-y
+    { 1116, 2 },  // background-repeat
+    { 1118, 1 },  // background-repeat-block
+    { 1119, 1 },  // background-repeat-inline
+    { 1120, 1 },  // background-repeat-x
+    { 1121, 1 },  // background-repeat-y
+    { 1122, 2 },  // background-size
+    { 1124, 2 },  // baseline-shift
+    { 1126, 2 },  // baseline-source
+    { 1128, 1 },  // block-ellipsis
+    { 1129, 1 },  // block-size
     { 0, 0 },     // block-step
-    { 1125, 2 },  // block-step-align
-    { 1127, 2 },  // block-step-insert
-    { 1129, 2 },  // block-step-round
-    { 1131, 2 },  // block-step-size
-    { 1133, 1 },  // bookmark-label
-    { 1134, 1 },  // bookmark-level
-    { 1135, 1 },  // bookmark-state
+    { 1130, 2 },  // block-step-align
+    { 1132, 2 },  // block-step-insert
+    { 1134, 2 },  // block-step-round
+    { 1136, 2 },  // block-step-size
+    { 1138, 1 },  // bookmark-label
+    { 1139, 1 },  // bookmark-level
+    { 1140, 1 },  // bookmark-state
     { 0, 0 },     // border
     { 0, 0 },     // border-block
     { 0, 0 },     // border-block-clip
     { 0, 0 },     // border-block-color
     { 0, 0 },     // border-block-end
-    { 1136, 2 },  // border-block-end-clip
-    { 1138, 4 },  // border-block-end-color
+    { 1141, 2 },  // border-block-end-clip
+    { 1143, 4 },  // border-block-end-color
     { 0, 0 },     // border-block-end-radius
-    { 1142, 4 },  // border-block-end-style
-    { 1146, 4 },  // border-block-end-width
+    { 1147, 4 },  // border-block-end-style
+    { 1151, 4 },  // border-block-end-width
     { 0, 0 },     // border-block-start
-    { 1150, 2 },  // border-block-start-clip
-    { 1152, 4 },  // border-block-start-color
+    { 1155, 2 },  // border-block-start-clip
+    { 1157, 4 },  // border-block-start-color
     { 0, 0 },     // border-block-start-radius
-    { 1156, 4 },  // border-block-start-style
-    { 1160, 4 },  // border-block-start-width
+    { 1161, 4 },  // border-block-start-style
+    { 1165, 4 },  // border-block-start-width
     { 0, 0 },     // border-block-style
     { 0, 0 },     // border-block-width
     { 0, 0 },     // border-bottom
-    { 1164, 2 },  // border-bottom-clip
-    { 1166, 4 },  // border-bottom-color
-    { 1170, 4 },  // border-bottom-left-radius
+    { 1169, 2 },  // border-bottom-clip
+    { 1171, 4 },  // border-bottom-color
+    { 1175, 4 },  // border-bottom-left-radius
     { 0, 0 },     // border-bottom-radius
-    { 1174, 4 },  // border-bottom-right-radius
-    { 1178, 4 },  // border-bottom-style
-    { 1182, 4 },  // border-bottom-width
-    { 1186, 1 },  // border-boundary
+    { 1179, 4 },  // border-bottom-right-radius
+    { 1183, 4 },  // border-bottom-style
+    { 1187, 4 },  // border-bottom-width
+    { 1191, 1 },  // border-boundary
     { 0, 0 },     // border-clip
-    { 1187, 1 },  // border-collapse
+    { 1192, 1 },  // border-collapse
     { 0, 0 },     // border-color
-    { 1188, 3 },  // border-end-end-radius
-    { 1191, 3 },  // border-end-start-radius
+    { 1193, 3 },  // border-end-end-radius
+    { 1196, 3 },  // border-end-start-radius
     { 0, 0 },     // border-image
-    { 1194, 3 },  // border-image-outset
-    { 1197, 3 },  // border-image-repeat
-    { 1200, 3 },  // border-image-slice
-    { 1203, 3 },  // border-image-source
-    { 1206, 3 },  // border-image-width
+    { 1199, 3 },  // border-image-outset
+    { 1202, 3 },  // border-image-repeat
+    { 1205, 3 },  // border-image-slice
+    { 1208, 3 },  // border-image-source
+    { 1211, 3 },  // border-image-width
     { 0, 0 },     // border-inline
     { 0, 0 },     // border-inline-clip
     { 0, 0 },     // border-inline-color
     { 0, 0 },     // border-inline-end
-    { 1209, 2 },  // border-inline-end-clip
-    { 1211, 4 },  // border-inline-end-color
+    { 1214, 2 },  // border-inline-end-clip
+    { 1216, 4 },  // border-inline-end-color
     { 0, 0 },     // border-inline-end-radius
-    { 1215, 4 },  // border-inline-end-style
-    { 1219, 4 },  // border-inline-end-width
+    { 1220, 4 },  // border-inline-end-style
+    { 1224, 4 },  // border-inline-end-width
     { 0, 0 },     // border-inline-start
-    { 1223, 2 },  // border-inline-start-clip
-    { 1225, 4 },  // border-inline-start-color
+    { 1228, 2 },  // border-inline-start-clip
+    { 1230, 4 },  // border-inline-start-color
     { 0, 0 },     // border-inline-start-radius
-    { 1229, 4 },  // border-inline-start-style
-    { 1233, 4 },  // border-inline-start-width
+    { 1234, 4 },  // border-inline-start-style
+    { 1238, 4 },  // border-inline-start-width
     { 0, 0 },     // border-inline-style
     { 0, 0 },     // border-inline-width
     { 0, 0 },     // border-left
-    { 1237, 2 },  // border-left-clip
-    { 1239, 4 },  // border-left-color
+    { 1242, 2 },  // border-left-clip
+    { 1244, 4 },  // border-left-color
     { 0, 0 },     // border-left-radius
-    { 1243, 4 },  // border-left-style
-    { 1247, 4 },  // border-left-width
-    { 1251, 1 },  // border-limit
+    { 1248, 4 },  // border-left-style
+    { 1252, 4 },  // border-left-width
+    { 1256, 1 },  // border-limit
     { 0, 0 },     // border-radius
     { 0, 0 },     // border-right
-    { 1252, 2 },  // border-right-clip
-    { 1254, 4 },  // border-right-color
+    { 1257, 2 },  // border-right-clip
+    { 1259, 4 },  // border-right-color
     { 0, 0 },     // border-right-radius
-    { 1258, 4 },  // border-right-style
-    { 1262, 4 },  // border-right-width
-    { 1266, 1 },  // border-shape
-    { 1267, 1 },  // border-spacing
-    { 1268, 3 },  // border-start-end-radius
-    { 1271, 3 },  // border-start-start-radius
+    { 1263, 4 },  // border-right-style
+    { 1267, 4 },  // border-right-width
+    { 1271, 1 },  // border-shape
+    { 1272, 1 },  // border-spacing
+    { 1273, 3 },  // border-start-end-radius
+    { 1276, 3 },  // border-start-start-radius
     { 0, 0 },     // border-style
     { 0, 0 },     // border-top
-    { 1274, 2 },  // border-top-clip
-    { 1276, 4 },  // border-top-color
-    { 1280, 4 },  // border-top-left-radius
+    { 1279, 2 },  // border-top-clip
+    { 1281, 4 },  // border-top-color
+    { 1285, 4 },  // border-top-left-radius
     { 0, 0 },     // border-top-radius
-    { 1284, 4 },  // border-top-right-radius
-    { 1288, 4 },  // border-top-style
-    { 1292, 4 },  // border-top-width
+    { 1289, 4 },  // border-top-right-radius
+    { 1293, 4 },  // border-top-style
+    { 1297, 4 },  // border-top-width
     { 0, 0 },     // border-width
-    { 1296, 2 },  // bottom
-    { 1298, 1 },  // box-decoration-break
+    { 1301, 2 },  // bottom
+    { 1303, 1 },  // box-decoration-break
     { 0, 0 },     // box-shadow
-    { 1299, 2 },  // box-shadow-blur
-    { 1301, 2 },  // box-shadow-color
-    { 1303, 2 },  // box-shadow-offset
-    { 1305, 2 },  // box-shadow-position
-    { 1307, 2 },  // box-shadow-spread
-    { 1309, 1 },  // box-sizing
-    { 1310, 1 },  // box-snap
-    { 1311, 1 },  // break-after
-    { 1312, 1 },  // break-before
-    { 1313, 1 },  // break-inside
-    { 1314, 1 },  // caption-side
+    { 1304, 2 },  // box-shadow-blur
+    { 1306, 2 },  // box-shadow-color
+    { 1308, 2 },  // box-shadow-offset
+    { 1310, 2 },  // box-shadow-position
+    { 1312, 2 },  // box-shadow-spread
+    { 1314, 1 },  // box-sizing
+    { 1315, 1 },  // box-snap
+    { 1316, 1 },  // break-after
+    { 1317, 1 },  // break-before
+    { 1318, 1 },  // break-inside
+    { 1319, 1 },  // caption-side
     { 0, 0 },     // caret
-    { 1315, 2 },  // caret-animation
-    { 1317, 2 },  // caret-color
-    { 1319, 2 },  // caret-shape
-    { 1321, 1 },  // clear
-    { 1322, 1 },  // clip
-    { 1323, 1 },  // clip-path
-    { 1324, 1 },  // clip-rule
-    { 1325, 1 },  // color
+    { 1320, 2 },  // caret-animation
+    { 1322, 2 },  // caret-color
+    { 1324, 2 },  // caret-shape
+    { 1326, 1 },  // clear
+    { 1327, 1 },  // clip
+    { 1328, 1 },  // clip-path
+    { 1329, 1 },  // clip-rule
+    { 1330, 1 },  // color
     { 0, 0 },     // color-adjust
-    { 1326, 1 },  // color-interpolation
-    { 1327, 1 },  // color-interpolation-filters
-    { 1328, 1 },  // color-scheme
-    { 1329, 2 },  // column-count
-    { 1331, 1 },  // column-fill
-    { 1332, 2 },  // column-gap
-    { 1334, 2 },  // column-height
+    { 1331, 1 },  // color-interpolation
+    { 1332, 1 },  // color-interpolation-filters
+    { 1333, 1 },  // color-scheme
+    { 1334, 2 },  // column-count
+    { 1336, 1 },  // column-fill
+    { 1337, 2 },  // column-gap
+    { 1339, 2 },  // column-height
     { 0, 0 },     // column-rule
-    { 1336, 2 },  // column-rule-break
-    { 1338, 4 },  // column-rule-color
+    { 1341, 2 },  // column-rule-break
+    { 1343, 4 },  // column-rule-color
     { 0, 0 },     // column-rule-inset
     { 0, 0 },     // column-rule-inset-cap
-    { 1342, 7 },  // column-rule-inset-cap-end
-    { 1349, 7 },  // column-rule-inset-cap-start
+    { 1347, 7 },  // column-rule-inset-cap-end
+    { 1354, 7 },  // column-rule-inset-cap-start
     { 0, 0 },     // column-rule-inset-end
     { 0, 0 },     // column-rule-inset-junction
-    { 1356, 7 },  // column-rule-inset-junction-end
-    { 1363, 7 },  // column-rule-inset-junction-start
+    { 1361, 7 },  // column-rule-inset-junction-end
+    { 1368, 7 },  // column-rule-inset-junction-start
     { 0, 0 },     // column-rule-inset-start
-    { 1370, 4 },  // column-rule-style
-    { 1374, 2 },  // column-rule-visibility-items
-    { 1376, 4 },  // column-rule-width
-    { 1380, 1 },  // column-span
-    { 1381, 2 },  // column-width
-    { 1383, 1 },  // column-wrap
+    { 1375, 4 },  // column-rule-style
+    { 1379, 2 },  // column-rule-visibility-items
+    { 1381, 4 },  // column-rule-width
+    { 1385, 1 },  // column-span
+    { 1386, 2 },  // column-width
+    { 1388, 1 },  // column-wrap
     { 0, 0 },     // columns
-    { 1384, 1 },  // contain
-    { 1385, 1 },  // contain-intrinsic-block-size
-    { 1386, 2 },  // contain-intrinsic-height
-    { 1388, 1 },  // contain-intrinsic-inline-size
+    { 1389, 1 },  // contain
+    { 1390, 1 },  // contain-intrinsic-block-size
+    { 1391, 2 },  // contain-intrinsic-height
+    { 1393, 1 },  // contain-intrinsic-inline-size
     { 0, 0 },     // contain-intrinsic-size
-    { 1389, 2 },  // contain-intrinsic-width
+    { 1394, 2 },  // contain-intrinsic-width
     { 0, 0 },     // container
-    { 1391, 2 },  // container-name
-    { 1393, 2 },  // container-type
-    { 1395, 1 },  // content
-    { 1396, 1 },  // content-visibility
-    { 1397, 1 },  // continue
-    { 1398, 1 },  // copy-into
-    { 1399, 1 },  // corner
-    { 1400, 1 },  // corner-block-end
+    { 1396, 2 },  // container-name
+    { 1398, 2 },  // container-type
+    { 1400, 1 },  // content
+    { 1401, 1 },  // content-visibility
+    { 1402, 1 },  // continue
+    { 1403, 1 },  // copy-into
+    { 1404, 1 },  // corner
+    { 1405, 1 },  // corner-block-end
     { 0, 0 },     // corner-block-end-shape
-    { 1401, 1 },  // corner-block-start
+    { 1406, 1 },  // corner-block-start
     { 0, 0 },     // corner-block-start-shape
-    { 1402, 1 },  // corner-bottom
-    { 1403, 1 },  // corner-bottom-left
-    { 1404, 4 },  // corner-bottom-left-shape
-    { 1408, 1 },  // corner-bottom-right
-    { 1409, 4 },  // corner-bottom-right-shape
+    { 1407, 1 },  // corner-bottom
+    { 1408, 1 },  // corner-bottom-left
+    { 1409, 4 },  // corner-bottom-left-shape
+    { 1413, 1 },  // corner-bottom-right
+    { 1414, 4 },  // corner-bottom-right-shape
     { 0, 0 },     // corner-bottom-shape
-    { 1413, 1 },  // corner-end-end
-    { 1414, 3 },  // corner-end-end-shape
-    { 1417, 1 },  // corner-end-start
-    { 1418, 3 },  // corner-end-start-shape
-    { 1421, 1 },  // corner-inline-end
+    { 1418, 1 },  // corner-end-end
+    { 1419, 3 },  // corner-end-end-shape
+    { 1422, 1 },  // corner-end-start
+    { 1423, 3 },  // corner-end-start-shape
+    { 1426, 1 },  // corner-inline-end
     { 0, 0 },     // corner-inline-end-shape
-    { 1422, 1 },  // corner-inline-start
+    { 1427, 1 },  // corner-inline-start
     { 0, 0 },     // corner-inline-start-shape
-    { 1423, 1 },  // corner-left
+    { 1428, 1 },  // corner-left
     { 0, 0 },     // corner-left-shape
-    { 1424, 1 },  // corner-right
+    { 1429, 1 },  // corner-right
     { 0, 0 },     // corner-right-shape
     { 0, 0 },     // corner-shape
-    { 1425, 1 },  // corner-start-end
-    { 1426, 3 },  // corner-start-end-shape
-    { 1429, 1 },  // corner-start-start
-    { 1430, 3 },  // corner-start-start-shape
-    { 1433, 1 },  // corner-top
-    { 1434, 1 },  // corner-top-left
-    { 1435, 4 },  // corner-top-left-shape
-    { 1439, 1 },  // corner-top-right
-    { 1440, 4 },  // corner-top-right-shape
+    { 1430, 1 },  // corner-start-end
+    { 1431, 3 },  // corner-start-end-shape
+    { 1434, 1 },  // corner-start-start
+    { 1435, 3 },  // corner-start-start-shape
+    { 1438, 1 },  // corner-top
+    { 1439, 1 },  // corner-top-left
+    { 1440, 4 },  // corner-top-left-shape
+    { 1444, 1 },  // corner-top-right
+    { 1445, 4 },  // corner-top-right-shape
     { 0, 0 },     // corner-top-shape
-    { 1444, 1 },  // counter-increment
-    { 1445, 1 },  // counter-reset
-    { 1446, 1 },  // counter-set
+    { 1449, 1 },  // counter-increment
+    { 1450, 1 },  // counter-reset
+    { 1451, 1 },  // counter-set
     { 0, 0 },     // cue
-    { 1447, 2 },  // cue-after
-    { 1449, 2 },  // cue-before
-    { 1451, 1 },  // cursor
-    { 1452, 1 },  // cx
-    { 1453, 1 },  // cy
-    { 1454, 1 },  // d
+    { 1452, 2 },  // cue-after
+    { 1454, 2 },  // cue-before
+    { 1456, 1 },  // cursor
+    { 1457, 1 },  // cx
+    { 1458, 1 },  // cy
+    { 1459, 1 },  // d
     { 0, 0 },     // direction
-    { 1455, 1 },  // display
-    { 1456, 1 },  // dominant-baseline
-    { 1457, 1 },  // dynamic-range-limit
-    { 1458, 1 },  // empty-cells
-    { 1459, 1 },  // event-trigger
-    { 1460, 1 },  // event-trigger-name
-    { 1461, 1 },  // event-trigger-source
-    { 1462, 1 },  // field-sizing
-    { 1463, 1 },  // fill
-    { 1464, 1 },  // fill-break
-    { 1465, 1 },  // fill-color
-    { 1466, 1 },  // fill-image
-    { 1467, 1 },  // fill-opacity
-    { 1468, 1 },  // fill-origin
-    { 1469, 1 },  // fill-position
-    { 1470, 1 },  // fill-repeat
-    { 1471, 1 },  // fill-rule
-    { 1472, 1 },  // fill-size
-    { 1473, 1 },  // filter
+    { 1460, 1 },  // display
+    { 1461, 1 },  // dominant-baseline
+    { 1462, 1 },  // dynamic-range-limit
+    { 1463, 1 },  // empty-cells
+    { 1464, 1 },  // event-trigger
+    { 1465, 1 },  // event-trigger-name
+    { 1466, 1 },  // event-trigger-source
+    { 1467, 1 },  // field-sizing
+    { 1468, 1 },  // fill
+    { 1469, 1 },  // fill-break
+    { 1470, 1 },  // fill-color
+    { 1471, 1 },  // fill-image
+    { 1472, 1 },  // fill-opacity
+    { 1473, 1 },  // fill-origin
+    { 1474, 1 },  // fill-position
+    { 1475, 1 },  // fill-repeat
+    { 1476, 1 },  // fill-rule
+    { 1477, 1 },  // fill-size
+    { 1478, 1 },  // filter
     { 0, 0 },     // flex
-    { 1474, 2 },  // flex-basis
-    { 1476, 2 },  // flex-direction
+    { 1479, 2 },  // flex-basis
+    { 1481, 2 },  // flex-direction
     { 0, 0 },     // flex-flow
-    { 1478, 2 },  // flex-grow
-    { 1480, 1 },  // flex-line-count
-    { 1481, 2 },  // flex-shrink
-    { 1483, 2 },  // flex-wrap
-    { 1485, 1 },  // float
-    { 1486, 1 },  // float-defer
-    { 1487, 1 },  // float-offset
-    { 1488, 1 },  // float-reference
-    { 1489, 1 },  // flood-color
-    { 1490, 1 },  // flood-opacity
-    { 1491, 1 },  // flow-from
-    { 1492, 1 },  // flow-into
-    { 1493, 1 },  // flow-tolerance
+    { 1483, 2 },  // flex-grow
+    { 1485, 1 },  // flex-line-count
+    { 1486, 2 },  // flex-shrink
+    { 1488, 2 },  // flex-wrap
+    { 1490, 1 },  // float
+    { 1491, 1 },  // float-defer
+    { 1492, 1 },  // float-offset
+    { 1493, 1 },  // float-reference
+    { 1494, 1 },  // flood-color
+    { 1495, 1 },  // flood-opacity
+    { 1496, 1 },  // flow-from
+    { 1497, 1 },  // flow-into
+    { 1498, 1 },  // flow-tolerance
     { 0, 0 },     // font
-    { 1494, 2 },  // font-family
-    { 1496, 2 },  // font-feature-settings
-    { 1498, 2 },  // font-kerning
-    { 1500, 2 },  // font-language-override
-    { 1502, 2 },  // font-optical-sizing
-    { 1504, 2 },  // font-palette
-    { 1506, 2 },  // font-size
-    { 1508, 2 },  // font-size-adjust
-    { 1510, 2 },  // font-style
+    { 1499, 2 },  // font-family
+    { 1501, 2 },  // font-feature-settings
+    { 1503, 2 },  // font-kerning
+    { 1505, 2 },  // font-language-override
+    { 1507, 2 },  // font-optical-sizing
+    { 1509, 2 },  // font-palette
+    { 1511, 2 },  // font-size
+    { 1513, 2 },  // font-size-adjust
+    { 1515, 2 },  // font-style
     { 0, 0 },     // font-synthesis
-    { 1512, 2 },  // font-synthesis-position
-    { 1514, 2 },  // font-synthesis-small-caps
-    { 1516, 2 },  // font-synthesis-style
-    { 1518, 2 },  // font-synthesis-weight
+    { 1517, 2 },  // font-synthesis-position
+    { 1519, 2 },  // font-synthesis-small-caps
+    { 1521, 2 },  // font-synthesis-style
+    { 1523, 2 },  // font-synthesis-weight
     { 0, 0 },     // font-variant
-    { 1520, 3 },  // font-variant-alternates
-    { 1523, 3 },  // font-variant-caps
-    { 1526, 3 },  // font-variant-east-asian
-    { 1529, 3 },  // font-variant-emoji
-    { 1532, 3 },  // font-variant-ligatures
-    { 1535, 3 },  // font-variant-numeric
-    { 1538, 3 },  // font-variant-position
-    { 1541, 2 },  // font-variation-settings
-    { 1543, 2 },  // font-weight
-    { 1545, 2 },  // font-width
-    { 1547, 1 },  // footnote-display
-    { 1548, 1 },  // footnote-policy
-    { 1549, 1 },  // forced-color-adjust
-    { 1550, 1 },  // frame-sizing
+    { 1525, 3 },  // font-variant-alternates
+    { 1528, 3 },  // font-variant-caps
+    { 1531, 3 },  // font-variant-east-asian
+    { 1534, 3 },  // font-variant-emoji
+    { 1537, 3 },  // font-variant-ligatures
+    { 1540, 3 },  // font-variant-numeric
+    { 1543, 3 },  // font-variant-position
+    { 1546, 2 },  // font-variation-settings
+    { 1548, 2 },  // font-weight
+    { 1550, 2 },  // font-width
+    { 1552, 1 },  // footnote-display
+    { 1553, 1 },  // footnote-policy
+    { 1554, 1 },  // forced-color-adjust
+    { 1555, 1 },  // frame-sizing
     { 0, 0 },     // gap
     { 0, 0 },     // glyph-orientation-vertical
     { 0, 0 },     // grid
     { 0, 0 },     // grid-area
-    { 1551, 2 },  // grid-auto-columns
-    { 1553, 2 },  // grid-auto-flow
-    { 1555, 2 },  // grid-auto-rows
+    { 1556, 2 },  // grid-auto-columns
+    { 1558, 2 },  // grid-auto-flow
+    { 1560, 2 },  // grid-auto-rows
     { 0, 0 },     // grid-column
-    { 1557, 3 },  // grid-column-end
-    { 1560, 3 },  // grid-column-start
+    { 1562, 3 },  // grid-column-end
+    { 1565, 3 },  // grid-column-start
     { 0, 0 },     // grid-row
-    { 1563, 3 },  // grid-row-end
-    { 1566, 3 },  // grid-row-start
+    { 1568, 3 },  // grid-row-end
+    { 1571, 3 },  // grid-row-start
     { 0, 0 },     // grid-template
-    { 1569, 3 },  // grid-template-areas
-    { 1572, 3 },  // grid-template-columns
-    { 1575, 3 },  // grid-template-rows
-    { 1578, 1 },  // hanging-punctuation
-    { 1579, 2 },  // height
-    { 1581, 1 },  // hyphenate-character
-    { 1582, 1 },  // hyphenate-limit-chars
-    { 1583, 1 },  // hyphenate-limit-last
-    { 1584, 1 },  // hyphenate-limit-lines
-    { 1585, 1 },  // hyphenate-limit-zone
-    { 1586, 1 },  // hyphens
-    { 1587, 1 },  // image-animation
-    { 1588, 1 },  // image-orientation
-    { 1589, 1 },  // image-rendering
-    { 1590, 1 },  // image-resolution
-    { 1591, 1 },  // initial-letter
-    { 1592, 1 },  // initial-letter-align
-    { 1593, 1 },  // initial-letter-wrap
-    { 1594, 1 },  // inline-size
-    { 1595, 1 },  // inline-sizing
-    { 1596, 1 },  // input-security
+    { 1574, 3 },  // grid-template-areas
+    { 1577, 3 },  // grid-template-columns
+    { 1580, 3 },  // grid-template-rows
+    { 1583, 1 },  // hanging-punctuation
+    { 1584, 2 },  // height
+    { 1586, 1 },  // hyphenate-character
+    { 1587, 1 },  // hyphenate-limit-chars
+    { 1588, 1 },  // hyphenate-limit-last
+    { 1589, 1 },  // hyphenate-limit-lines
+    { 1590, 1 },  // hyphenate-limit-zone
+    { 1591, 1 },  // hyphens
+    { 1592, 1 },  // image-animation
+    { 1593, 1 },  // image-orientation
+    { 1594, 1 },  // image-rendering
+    { 1595, 1 },  // image-resolution
+    { 1596, 1 },  // initial-letter
+    { 1597, 1 },  // initial-letter-align
+    { 1598, 1 },  // initial-letter-wrap
+    { 1599, 1 },  // inline-size
+    { 1600, 1 },  // inline-sizing
+    { 1601, 1 },  // input-security
     { 0, 0 },     // inset
     { 0, 0 },     // inset-block
-    { 1597, 2 },  // inset-block-end
-    { 1599, 2 },  // inset-block-start
+    { 1602, 2 },  // inset-block-end
+    { 1604, 2 },  // inset-block-start
     { 0, 0 },     // inset-inline
-    { 1601, 2 },  // inset-inline-end
-    { 1603, 2 },  // inset-inline-start
-    { 1605, 1 },  // interactivity
+    { 1606, 2 },  // inset-inline-end
+    { 1608, 2 },  // inset-inline-start
+    { 1610, 1 },  // interactivity
     { 0, 0 },     // interest-delay
-    { 1606, 2 },  // interest-delay-end
-    { 1608, 2 },  // interest-delay-start
-    { 1610, 1 },  // interpolate-size
-    { 1611, 1 },  // isolation
-    { 1612, 2 },  // justify-content
-    { 1614, 2 },  // justify-items
-    { 1616, 2 },  // justify-self
-    { 1618, 2 },  // left
-    { 1620, 1 },  // letter-spacing
-    { 1621, 1 },  // lighting-color
-    { 1622, 1 },  // line-break
-    { 1623, 1 },  // line-clamp
-    { 1624, 1 },  // line-fit-edge
-    { 1625, 1 },  // line-grid
-    { 1626, 2 },  // line-height
-    { 1628, 1 },  // line-height-step
-    { 1629, 1 },  // line-padding
-    { 1630, 1 },  // line-snap
-    { 1631, 1 },  // link-parameters
+    { 1611, 2 },  // interest-delay-end
+    { 1613, 2 },  // interest-delay-start
+    { 1615, 1 },  // interpolate-size
+    { 1616, 1 },  // isolation
+    { 1617, 2 },  // justify-content
+    { 1619, 2 },  // justify-items
+    { 1621, 2 },  // justify-self
+    { 1623, 2 },  // left
+    { 1625, 1 },  // letter-spacing
+    { 1626, 1 },  // lighting-color
+    { 1627, 1 },  // line-break
+    { 1628, 1 },  // line-clamp
+    { 1629, 1 },  // line-fit-edge
+    { 1630, 1 },  // line-grid
+    { 1631, 2 },  // line-height
+    { 1633, 1 },  // line-height-step
+    { 1634, 1 },  // line-padding
+    { 1635, 1 },  // line-snap
+    { 1636, 1 },  // link-parameters
     { 0, 0 },     // list-style
-    { 1632, 2 },  // list-style-image
-    { 1634, 2 },  // list-style-position
-    { 1636, 2 },  // list-style-type
+    { 1637, 2 },  // list-style-image
+    { 1639, 2 },  // list-style-position
+    { 1641, 2 },  // list-style-type
     { 0, 0 },     // margin
     { 0, 0 },     // margin-block
-    { 1638, 2 },  // margin-block-end
-    { 1640, 2 },  // margin-block-start
-    { 1642, 2 },  // margin-bottom
-    { 1644, 1 },  // margin-break
+    { 1643, 2 },  // margin-block-end
+    { 1645, 2 },  // margin-block-start
+    { 1647, 2 },  // margin-bottom
+    { 1649, 1 },  // margin-break
     { 0, 0 },     // margin-inline
-    { 1645, 2 },  // margin-inline-end
-    { 1647, 2 },  // margin-inline-start
-    { 1649, 2 },  // margin-left
-    { 1651, 2 },  // margin-right
-    { 1653, 2 },  // margin-top
-    { 1655, 1 },  // margin-trim
+    { 1650, 2 },  // margin-inline-end
+    { 1652, 2 },  // margin-inline-start
+    { 1654, 2 },  // margin-left
+    { 1656, 2 },  // margin-right
+    { 1658, 2 },  // margin-top
+    { 1660, 1 },  // margin-trim
     { 0, 0 },     // marker
-    { 1656, 2 },  // marker-end
-    { 1658, 2 },  // marker-mid
-    { 1660, 1 },  // marker-side
-    { 1661, 2 },  // marker-start
+    { 1661, 2 },  // marker-end
+    { 1663, 2 },  // marker-mid
+    { 1665, 1 },  // marker-side
+    { 1666, 2 },  // marker-start
     { 0, 0 },     // mask
     { 0, 0 },     // mask-border
-    { 1663, 3 },  // mask-border-mode
-    { 1666, 3 },  // mask-border-outset
-    { 1669, 3 },  // mask-border-repeat
-    { 1672, 3 },  // mask-border-slice
-    { 1675, 3 },  // mask-border-source
-    { 1678, 3 },  // mask-border-width
-    { 1681, 2 },  // mask-clip
-    { 1683, 2 },  // mask-composite
-    { 1685, 2 },  // mask-image
-    { 1687, 2 },  // mask-mode
-    { 1689, 2 },  // mask-origin
-    { 1691, 2 },  // mask-position
-    { 1693, 2 },  // mask-repeat
-    { 1695, 2 },  // mask-size
-    { 1697, 1 },  // mask-type
-    { 1698, 1 },  // math-depth
-    { 1699, 1 },  // math-shift
-    { 1700, 1 },  // math-style
-    { 1701, 1 },  // max-block-size
-    { 1702, 2 },  // max-height
-    { 1704, 1 },  // max-inline-size
-    { 1705, 1 },  // max-lines
+    { 1668, 3 },  // mask-border-mode
+    { 1671, 3 },  // mask-border-outset
+    { 1674, 3 },  // mask-border-repeat
+    { 1677, 3 },  // mask-border-slice
+    { 1680, 3 },  // mask-border-source
+    { 1683, 3 },  // mask-border-width
+    { 1686, 2 },  // mask-clip
+    { 1688, 2 },  // mask-composite
+    { 1690, 2 },  // mask-image
+    { 1692, 2 },  // mask-mode
+    { 1694, 2 },  // mask-origin
+    { 1696, 2 },  // mask-position
+    { 1698, 2 },  // mask-repeat
+    { 1700, 2 },  // mask-size
+    { 1702, 1 },  // mask-type
+    { 1703, 1 },  // math-depth
+    { 1704, 1 },  // math-shift
+    { 1705, 1 },  // math-style
+    { 1706, 1 },  // max-block-size
+    { 1707, 2 },  // max-height
+    { 1709, 1 },  // max-inline-size
+    { 1710, 1 },  // max-lines
     { 0, 0 },     // max-size
-    { 1706, 2 },  // max-width
-    { 1708, 1 },  // min-block-size
-    { 1709, 2 },  // min-height
-    { 1711, 1 },  // min-inline-size
-    { 1712, 1 },  // min-intrinsic-sizing
+    { 1711, 2 },  // max-width
+    { 1713, 1 },  // min-block-size
+    { 1714, 2 },  // min-height
+    { 1716, 1 },  // min-inline-size
+    { 1717, 1 },  // min-intrinsic-sizing
     { 0, 0 },     // min-size
-    { 1713, 2 },  // min-width
-    { 1715, 1 },  // mix-blend-mode
-    { 1716, 1 },  // nav-down
-    { 1717, 1 },  // nav-left
-    { 1718, 1 },  // nav-right
-    { 1719, 1 },  // nav-up
-    { 1720, 1 },  // object-fit
-    { 1721, 1 },  // object-position
-    { 1722, 1 },  // object-view-box
+    { 1718, 2 },  // min-width
+    { 1720, 1 },  // mix-blend-mode
+    { 1721, 1 },  // nav-down
+    { 1722, 1 },  // nav-left
+    { 1723, 1 },  // nav-right
+    { 1724, 1 },  // nav-up
+    { 1725, 1 },  // object-fit
+    { 1726, 1 },  // object-position
+    { 1727, 1 },  // object-view-box
     { 0, 0 },     // offset
-    { 1723, 2 },  // offset-anchor
-    { 1725, 2 },  // offset-distance
-    { 1727, 2 },  // offset-path
-    { 1729, 2 },  // offset-position
-    { 1731, 2 },  // offset-rotate
-    { 1733, 1 },  // opacity
-    { 1734, 1 },  // order
-    { 1735, 1 },  // orphans
+    { 1728, 2 },  // offset-anchor
+    { 1730, 2 },  // offset-distance
+    { 1732, 2 },  // offset-path
+    { 1734, 2 },  // offset-position
+    { 1736, 2 },  // offset-rotate
+    { 1738, 1 },  // opacity
+    { 1739, 1 },  // order
+    { 1740, 1 },  // orphans
     { 0, 0 },     // outline
-    { 1736, 2 },  // outline-color
-    { 1738, 1 },  // outline-offset
-    { 1739, 2 },  // outline-style
-    { 1741, 2 },  // outline-width
+    { 1741, 2 },  // outline-color
+    { 1743, 1 },  // outline-offset
+    { 1744, 2 },  // outline-style
+    { 1746, 2 },  // outline-width
     { 0, 0 },     // overflow
-    { 1743, 1 },  // overflow-anchor
-    { 1744, 1 },  // overflow-block
-    { 1745, 1 },  // overflow-clip-margin
-    { 1746, 1 },  // overflow-clip-margin-block
-    { 1747, 1 },  // overflow-clip-margin-block-end
-    { 1748, 1 },  // overflow-clip-margin-block-start
-    { 1749, 1 },  // overflow-clip-margin-bottom
-    { 1750, 1 },  // overflow-clip-margin-inline
-    { 1751, 1 },  // overflow-clip-margin-inline-end
-    { 1752, 1 },  // overflow-clip-margin-inline-start
-    { 1753, 1 },  // overflow-clip-margin-left
-    { 1754, 1 },  // overflow-clip-margin-right
-    { 1755, 1 },  // overflow-clip-margin-top
-    { 1756, 1 },  // overflow-inline
-    { 1757, 1 },  // overflow-wrap
-    { 1758, 2 },  // overflow-x
-    { 1760, 2 },  // overflow-y
-    { 1762, 1 },  // overlay
+    { 1748, 1 },  // overflow-anchor
+    { 1749, 1 },  // overflow-block
+    { 0, 0 },     // overflow-clip-margin
+    { 0, 0 },     // overflow-clip-margin-block
+    { 1750, 2 },  // overflow-clip-margin-block-end
+    { 1752, 2 },  // overflow-clip-margin-block-start
+    { 1754, 2 },  // overflow-clip-margin-bottom
+    { 0, 0 },     // overflow-clip-margin-inline
+    { 1756, 2 },  // overflow-clip-margin-inline-end
+    { 1758, 2 },  // overflow-clip-margin-inline-start
+    { 1760, 2 },  // overflow-clip-margin-left
+    { 1762, 2 },  // overflow-clip-margin-right
+    { 1764, 2 },  // overflow-clip-margin-top
+    { 1766, 1 },  // overflow-inline
+    { 1767, 1 },  // overflow-wrap
+    { 1768, 2 },  // overflow-x
+    { 1770, 2 },  // overflow-y
+    { 1772, 1 },  // overlay
     { 0, 0 },     // overscroll-behavior
-    { 1763, 1 },  // overscroll-behavior-block
-    { 1764, 1 },  // overscroll-behavior-inline
-    { 1765, 2 },  // overscroll-behavior-x
-    { 1767, 2 },  // overscroll-behavior-y
+    { 1773, 1 },  // overscroll-behavior-block
+    { 1774, 1 },  // overscroll-behavior-inline
+    { 1775, 2 },  // overscroll-behavior-x
+    { 1777, 2 },  // overscroll-behavior-y
     { 0, 0 },     // padding
     { 0, 0 },     // padding-block
-    { 1769, 2 },  // padding-block-end
-    { 1771, 2 },  // padding-block-start
-    { 1773, 2 },  // padding-bottom
+    { 1779, 2 },  // padding-block-end
+    { 1781, 2 },  // padding-block-start
+    { 1783, 2 },  // padding-bottom
     { 0, 0 },     // padding-inline
-    { 1775, 2 },  // padding-inline-end
-    { 1777, 2 },  // padding-inline-start
-    { 1779, 2 },  // padding-left
-    { 1781, 2 },  // padding-right
-    { 1783, 2 },  // padding-top
-    { 1785, 1 },  // page
-    { 1786, 1 },  // page-break-after
-    { 1787, 1 },  // page-break-before
-    { 1788, 1 },  // page-break-inside
-    { 1789, 1 },  // paint-order
-    { 1790, 1 },  // path-length
+    { 1785, 2 },  // padding-inline-end
+    { 1787, 2 },  // padding-inline-start
+    { 1789, 2 },  // padding-left
+    { 1791, 2 },  // padding-right
+    { 1793, 2 },  // padding-top
+    { 1795, 1 },  // page
+    { 1796, 1 },  // page-break-after
+    { 1797, 1 },  // page-break-before
+    { 1798, 1 },  // page-break-inside
+    { 1799, 1 },  // paint-order
+    { 1800, 1 },  // path-length
     { 0, 0 },     // pause
-    { 1791, 2 },  // pause-after
-    { 1793, 2 },  // pause-before
-    { 1795, 1 },  // perspective
-    { 1796, 1 },  // perspective-origin
+    { 1801, 2 },  // pause-after
+    { 1803, 2 },  // pause-before
+    { 1805, 1 },  // perspective
+    { 1806, 1 },  // perspective-origin
     { 0, 0 },     // place-content
     { 0, 0 },     // place-items
     { 0, 0 },     // place-self
-    { 1797, 1 },  // pointer-events
+    { 1807, 1 },  // pointer-events
     { 0, 0 },     // pointer-timeline
-    { 1798, 2 },  // pointer-timeline-axis
-    { 1800, 2 },  // pointer-timeline-name
-    { 1802, 1 },  // position
-    { 1803, 1 },  // position-anchor
-    { 1804, 1 },  // position-area
+    { 1808, 2 },  // pointer-timeline-axis
+    { 1810, 2 },  // pointer-timeline-name
+    { 1812, 1 },  // position
+    { 1813, 1 },  // position-anchor
+    { 1814, 1 },  // position-area
     { 0, 0 },     // position-try
-    { 1805, 2 },  // position-try-fallbacks
-    { 1807, 2 },  // position-try-order
-    { 1809, 1 },  // position-visibility
-    { 1810, 2 },  // print-color-adjust
-    { 1812, 1 },  // quotes
-    { 1813, 1 },  // r
-    { 1814, 1 },  // reading-flow
-    { 1815, 1 },  // reading-order
-    { 1816, 1 },  // region-fragment
-    { 1817, 1 },  // resize
+    { 1815, 2 },  // position-try-fallbacks
+    { 1817, 2 },  // position-try-order
+    { 1819, 1 },  // position-visibility
+    { 1820, 2 },  // print-color-adjust
+    { 1822, 1 },  // quotes
+    { 1823, 1 },  // r
+    { 1824, 1 },  // reading-flow
+    { 1825, 1 },  // reading-order
+    { 1826, 1 },  // region-fragment
+    { 1827, 1 },  // resize
     { 0, 0 },     // rest
-    { 1818, 2 },  // rest-after
-    { 1820, 2 },  // rest-before
-    { 1822, 2 },  // right
-    { 1824, 1 },  // rotate
-    { 1825, 2 },  // row-gap
+    { 1828, 2 },  // rest-after
+    { 1830, 2 },  // rest-before
+    { 1832, 2 },  // right
+    { 1834, 1 },  // rotate
+    { 1835, 2 },  // row-gap
     { 0, 0 },     // row-rule
-    { 1827, 2 },  // row-rule-break
-    { 1829, 4 },  // row-rule-color
+    { 1837, 2 },  // row-rule-break
+    { 1839, 4 },  // row-rule-color
     { 0, 0 },     // row-rule-inset
     { 0, 0 },     // row-rule-inset-cap
-    { 1833, 7 },  // row-rule-inset-cap-end
-    { 1840, 7 },  // row-rule-inset-cap-start
+    { 1843, 7 },  // row-rule-inset-cap-end
+    { 1850, 7 },  // row-rule-inset-cap-start
     { 0, 0 },     // row-rule-inset-end
     { 0, 0 },     // row-rule-inset-junction
-    { 1847, 7 },  // row-rule-inset-junction-end
-    { 1854, 7 },  // row-rule-inset-junction-start
+    { 1857, 7 },  // row-rule-inset-junction-end
+    { 1864, 7 },  // row-rule-inset-junction-start
     { 0, 0 },     // row-rule-inset-start
-    { 1861, 4 },  // row-rule-style
-    { 1865, 2 },  // row-rule-visibility-items
-    { 1867, 4 },  // row-rule-width
-    { 1871, 1 },  // ruby-align
-    { 1872, 1 },  // ruby-merge
-    { 1873, 1 },  // ruby-overhang
-    { 1874, 1 },  // ruby-position
+    { 1871, 4 },  // row-rule-style
+    { 1875, 2 },  // row-rule-visibility-items
+    { 1877, 4 },  // row-rule-width
+    { 1881, 1 },  // ruby-align
+    { 1882, 1 },  // ruby-merge
+    { 1883, 1 },  // ruby-overhang
+    { 1884, 1 },  // ruby-position
     { 0, 0 },     // rule
     { 0, 0 },     // rule-break
     { 0, 0 },     // rule-color
@@ -8223,195 +8223,195 @@ extern const CssPropertySpan kCssPropertyShorthands[PrCssProperty_Count] = {
     { 0, 0 },     // rule-inset-end
     { 0, 0 },     // rule-inset-junction
     { 0, 0 },     // rule-inset-start
-    { 1875, 1 },  // rule-overlap
+    { 1885, 1 },  // rule-overlap
     { 0, 0 },     // rule-style
     { 0, 0 },     // rule-visibility-items
     { 0, 0 },     // rule-width
-    { 1876, 1 },  // rx
-    { 1877, 1 },  // ry
-    { 1878, 1 },  // scale
-    { 1879, 1 },  // scroll-axis-lock
-    { 1880, 1 },  // scroll-behavior
-    { 1881, 1 },  // scroll-initial-target
+    { 1886, 1 },  // rx
+    { 1887, 1 },  // ry
+    { 1888, 1 },  // scale
+    { 1889, 1 },  // scroll-axis-lock
+    { 1890, 1 },  // scroll-behavior
+    { 1891, 1 },  // scroll-initial-target
     { 0, 0 },     // scroll-margin
     { 0, 0 },     // scroll-margin-block
-    { 1882, 2 },  // scroll-margin-block-end
-    { 1884, 2 },  // scroll-margin-block-start
-    { 1886, 2 },  // scroll-margin-bottom
+    { 1892, 2 },  // scroll-margin-block-end
+    { 1894, 2 },  // scroll-margin-block-start
+    { 1896, 2 },  // scroll-margin-bottom
     { 0, 0 },     // scroll-margin-inline
-    { 1888, 2 },  // scroll-margin-inline-end
-    { 1890, 2 },  // scroll-margin-inline-start
-    { 1892, 2 },  // scroll-margin-left
-    { 1894, 2 },  // scroll-margin-right
-    { 1896, 2 },  // scroll-margin-top
-    { 1898, 1 },  // scroll-marker-group
+    { 1898, 2 },  // scroll-margin-inline-end
+    { 1900, 2 },  // scroll-margin-inline-start
+    { 1902, 2 },  // scroll-margin-left
+    { 1904, 2 },  // scroll-margin-right
+    { 1906, 2 },  // scroll-margin-top
+    { 1908, 1 },  // scroll-marker-group
     { 0, 0 },     // scroll-padding
     { 0, 0 },     // scroll-padding-block
-    { 1899, 2 },  // scroll-padding-block-end
-    { 1901, 2 },  // scroll-padding-block-start
-    { 1903, 2 },  // scroll-padding-bottom
+    { 1909, 2 },  // scroll-padding-block-end
+    { 1911, 2 },  // scroll-padding-block-start
+    { 1913, 2 },  // scroll-padding-bottom
     { 0, 0 },     // scroll-padding-inline
-    { 1905, 2 },  // scroll-padding-inline-end
-    { 1907, 2 },  // scroll-padding-inline-start
-    { 1909, 2 },  // scroll-padding-left
-    { 1911, 2 },  // scroll-padding-right
-    { 1913, 2 },  // scroll-padding-top
-    { 1915, 1 },  // scroll-snap-align
-    { 1916, 1 },  // scroll-snap-stop
-    { 1917, 1 },  // scroll-snap-type
-    { 1918, 1 },  // scroll-target-group
+    { 1915, 2 },  // scroll-padding-inline-end
+    { 1917, 2 },  // scroll-padding-inline-start
+    { 1919, 2 },  // scroll-padding-left
+    { 1921, 2 },  // scroll-padding-right
+    { 1923, 2 },  // scroll-padding-top
+    { 1925, 1 },  // scroll-snap-align
+    { 1926, 1 },  // scroll-snap-stop
+    { 1927, 1 },  // scroll-snap-type
+    { 1928, 1 },  // scroll-target-group
     { 0, 0 },     // scroll-timeline
-    { 1919, 2 },  // scroll-timeline-axis
-    { 1921, 2 },  // scroll-timeline-name
-    { 1923, 1 },  // scrollbar-color
-    { 1924, 1 },  // scrollbar-gutter
-    { 1925, 1 },  // scrollbar-width
-    { 1926, 1 },  // shape-image-threshold
-    { 1927, 1 },  // shape-inside
-    { 1928, 1 },  // shape-margin
-    { 1929, 1 },  // shape-outside
-    { 1930, 1 },  // shape-padding
-    { 1931, 1 },  // shape-rendering
+    { 1929, 2 },  // scroll-timeline-axis
+    { 1931, 2 },  // scroll-timeline-name
+    { 1933, 1 },  // scrollbar-color
+    { 1934, 1 },  // scrollbar-gutter
+    { 1935, 1 },  // scrollbar-width
+    { 1936, 1 },  // shape-image-threshold
+    { 1937, 1 },  // shape-inside
+    { 1938, 1 },  // shape-margin
+    { 1939, 1 },  // shape-outside
+    { 1940, 1 },  // shape-padding
+    { 1941, 1 },  // shape-rendering
     { 0, 0 },     // size
-    { 1932, 1 },  // slider-orientation
-    { 1933, 1 },  // spatial-navigation-action
-    { 1934, 1 },  // spatial-navigation-contain
-    { 1935, 1 },  // spatial-navigation-function
-    { 1936, 1 },  // speak
-    { 1937, 1 },  // speak-as
-    { 1938, 1 },  // stop-color
-    { 1939, 1 },  // stop-opacity
-    { 1940, 1 },  // string-set
-    { 1941, 1 },  // stroke
-    { 1942, 1 },  // stroke-align
-    { 1943, 1 },  // stroke-alignment
-    { 1944, 1 },  // stroke-break
-    { 1945, 1 },  // stroke-color
-    { 1946, 1 },  // stroke-dash-corner
-    { 1947, 1 },  // stroke-dash-justify
-    { 1948, 1 },  // stroke-dashadjust
-    { 1949, 1 },  // stroke-dasharray
-    { 1950, 1 },  // stroke-dashcorner
-    { 1951, 1 },  // stroke-dashoffset
-    { 1952, 1 },  // stroke-image
-    { 1953, 1 },  // stroke-linecap
-    { 1954, 1 },  // stroke-linejoin
-    { 1955, 1 },  // stroke-miterlimit
-    { 1956, 1 },  // stroke-opacity
-    { 1957, 1 },  // stroke-origin
-    { 1958, 1 },  // stroke-position
-    { 1959, 1 },  // stroke-repeat
-    { 1960, 1 },  // stroke-size
-    { 1961, 1 },  // stroke-width
-    { 1962, 1 },  // tab-size
-    { 1963, 1 },  // table-layout
+    { 1942, 1 },  // slider-orientation
+    { 1943, 1 },  // spatial-navigation-action
+    { 1944, 1 },  // spatial-navigation-contain
+    { 1945, 1 },  // spatial-navigation-function
+    { 1946, 1 },  // speak
+    { 1947, 1 },  // speak-as
+    { 1948, 1 },  // stop-color
+    { 1949, 1 },  // stop-opacity
+    { 1950, 1 },  // string-set
+    { 1951, 1 },  // stroke
+    { 1952, 1 },  // stroke-align
+    { 1953, 1 },  // stroke-alignment
+    { 1954, 1 },  // stroke-break
+    { 1955, 1 },  // stroke-color
+    { 1956, 1 },  // stroke-dash-corner
+    { 1957, 1 },  // stroke-dash-justify
+    { 1958, 1 },  // stroke-dashadjust
+    { 1959, 1 },  // stroke-dasharray
+    { 1960, 1 },  // stroke-dashcorner
+    { 1961, 1 },  // stroke-dashoffset
+    { 1962, 1 },  // stroke-image
+    { 1963, 1 },  // stroke-linecap
+    { 1964, 1 },  // stroke-linejoin
+    { 1965, 1 },  // stroke-miterlimit
+    { 1966, 1 },  // stroke-opacity
+    { 1967, 1 },  // stroke-origin
+    { 1968, 1 },  // stroke-position
+    { 1969, 1 },  // stroke-repeat
+    { 1970, 1 },  // stroke-size
+    { 1971, 1 },  // stroke-width
+    { 1972, 1 },  // tab-size
+    { 1973, 1 },  // table-layout
     { 0, 0 },     // text-align
-    { 1964, 2 },  // text-align-all
-    { 1966, 2 },  // text-align-last
-    { 1968, 1 },  // text-anchor
-    { 1969, 1 },  // text-autospace
+    { 1974, 2 },  // text-align-all
+    { 1976, 2 },  // text-align-last
+    { 1978, 1 },  // text-anchor
+    { 1979, 1 },  // text-autospace
     { 0, 0 },     // text-box
-    { 1970, 2 },  // text-box-edge
-    { 1972, 2 },  // text-box-trim
-    { 1974, 1 },  // text-combine-upright
+    { 1980, 2 },  // text-box-edge
+    { 1982, 2 },  // text-box-trim
+    { 1984, 1 },  // text-combine-upright
     { 0, 0 },     // text-decoration
-    { 1975, 2 },  // text-decoration-color
-    { 1977, 1 },  // text-decoration-inset
-    { 1978, 2 },  // text-decoration-line
+    { 1985, 2 },  // text-decoration-color
+    { 1987, 1 },  // text-decoration-inset
+    { 1988, 2 },  // text-decoration-line
     { 0, 0 },     // text-decoration-skip
-    { 1980, 1 },  // text-decoration-skip-box
-    { 1981, 1 },  // text-decoration-skip-ink
-    { 1982, 1 },  // text-decoration-skip-self
-    { 1983, 1 },  // text-decoration-skip-spaces
-    { 1984, 2 },  // text-decoration-style
-    { 1986, 2 },  // text-decoration-thickness
+    { 1990, 1 },  // text-decoration-skip-box
+    { 1991, 1 },  // text-decoration-skip-ink
+    { 1992, 1 },  // text-decoration-skip-self
+    { 1993, 1 },  // text-decoration-skip-spaces
+    { 1994, 2 },  // text-decoration-style
+    { 1996, 2 },  // text-decoration-thickness
     { 0, 0 },     // text-emphasis
-    { 1988, 2 },  // text-emphasis-color
-    { 1990, 1 },  // text-emphasis-position
-    { 1991, 1 },  // text-emphasis-skip
-    { 1992, 2 },  // text-emphasis-style
-    { 1994, 1 },  // text-fit
-    { 1995, 1 },  // text-group-align
-    { 1996, 1 },  // text-indent
-    { 1997, 1 },  // text-justify
-    { 1998, 2 },  // text-orientation
-    { 2000, 1 },  // text-overflow
-    { 2001, 1 },  // text-rendering
-    { 2002, 1 },  // text-shadow
-    { 2003, 1 },  // text-size-adjust
+    { 1998, 2 },  // text-emphasis-color
+    { 2000, 1 },  // text-emphasis-position
+    { 2001, 1 },  // text-emphasis-skip
+    { 2002, 2 },  // text-emphasis-style
+    { 2004, 1 },  // text-fit
+    { 2005, 1 },  // text-group-align
+    { 2006, 1 },  // text-indent
+    { 2007, 1 },  // text-justify
+    { 2008, 2 },  // text-orientation
+    { 2010, 1 },  // text-overflow
+    { 2011, 1 },  // text-rendering
+    { 2012, 1 },  // text-shadow
+    { 2013, 1 },  // text-size-adjust
     { 0, 0 },     // text-spacing
-    { 2004, 1 },  // text-spacing-trim
-    { 2005, 1 },  // text-transform
-    { 2006, 1 },  // text-underline-offset
-    { 2007, 1 },  // text-underline-position
+    { 2014, 1 },  // text-spacing-trim
+    { 2015, 1 },  // text-transform
+    { 2016, 1 },  // text-underline-offset
+    { 2017, 1 },  // text-underline-position
     { 0, 0 },     // text-wrap
-    { 2008, 3 },  // text-wrap-mode
-    { 2011, 2 },  // text-wrap-style
-    { 2013, 1 },  // timeline-scope
+    { 2018, 3 },  // text-wrap-mode
+    { 2021, 2 },  // text-wrap-style
+    { 2023, 1 },  // timeline-scope
     { 0, 0 },     // timeline-trigger
     { 0, 0 },     // timeline-trigger-activation-range
-    { 2014, 1 },  // timeline-trigger-activation-range-end
-    { 2015, 1 },  // timeline-trigger-activation-range-start
+    { 2024, 1 },  // timeline-trigger-activation-range-end
+    { 2025, 1 },  // timeline-trigger-activation-range-start
     { 0, 0 },     // timeline-trigger-active-range
-    { 2016, 1 },  // timeline-trigger-active-range-end
-    { 2017, 1 },  // timeline-trigger-active-range-start
-    { 2018, 1 },  // timeline-trigger-name
-    { 2019, 1 },  // timeline-trigger-source
-    { 2020, 2 },  // top
-    { 2022, 1 },  // touch-action
-    { 2023, 1 },  // transform
-    { 2024, 1 },  // transform-box
-    { 2025, 1 },  // transform-origin
-    { 2026, 1 },  // transform-style
+    { 2026, 1 },  // timeline-trigger-active-range-end
+    { 2027, 1 },  // timeline-trigger-active-range-start
+    { 2028, 1 },  // timeline-trigger-name
+    { 2029, 1 },  // timeline-trigger-source
+    { 2030, 2 },  // top
+    { 2032, 1 },  // touch-action
+    { 2033, 1 },  // transform
+    { 2034, 1 },  // transform-box
+    { 2035, 1 },  // transform-origin
+    { 2036, 1 },  // transform-style
     { 0, 0 },     // transition
-    { 2027, 2 },  // transition-behavior
-    { 2029, 2 },  // transition-delay
-    { 2031, 2 },  // transition-duration
-    { 2033, 2 },  // transition-property
-    { 2035, 2 },  // transition-timing-function
-    { 2037, 1 },  // translate
-    { 2038, 1 },  // trigger-scope
+    { 2037, 2 },  // transition-behavior
+    { 2039, 2 },  // transition-delay
+    { 2041, 2 },  // transition-duration
+    { 2043, 2 },  // transition-property
+    { 2045, 2 },  // transition-timing-function
+    { 2047, 1 },  // translate
+    { 2048, 1 },  // trigger-scope
     { 0, 0 },     // unicode-bidi
-    { 2039, 1 },  // user-select
-    { 2040, 1 },  // vector-effect
+    { 2049, 1 },  // user-select
+    { 2050, 1 },  // vector-effect
     { 0, 0 },     // vertical-align
     { 0, 0 },     // view-timeline
-    { 2041, 2 },  // view-timeline-axis
-    { 2043, 2 },  // view-timeline-inset
-    { 2045, 2 },  // view-timeline-name
-    { 2047, 1 },  // view-transition-class
-    { 2048, 1 },  // view-transition-group
-    { 2049, 1 },  // view-transition-name
-    { 2050, 1 },  // view-transition-scope
-    { 2051, 1 },  // visibility
-    { 2052, 1 },  // voice-balance
-    { 2053, 1 },  // voice-duration
-    { 2054, 1 },  // voice-family
-    { 2055, 1 },  // voice-pitch
-    { 2056, 1 },  // voice-range
-    { 2057, 1 },  // voice-rate
-    { 2058, 1 },  // voice-stress
-    { 2059, 1 },  // voice-volume
+    { 2051, 2 },  // view-timeline-axis
+    { 2053, 2 },  // view-timeline-inset
+    { 2055, 2 },  // view-timeline-name
+    { 2057, 1 },  // view-transition-class
+    { 2058, 1 },  // view-transition-group
+    { 2059, 1 },  // view-transition-name
+    { 2060, 1 },  // view-transition-scope
+    { 2061, 1 },  // visibility
+    { 2062, 1 },  // voice-balance
+    { 2063, 1 },  // voice-duration
+    { 2064, 1 },  // voice-family
+    { 2065, 1 },  // voice-pitch
+    { 2066, 1 },  // voice-range
+    { 2067, 1 },  // voice-rate
+    { 2068, 1 },  // voice-stress
+    { 2069, 1 },  // voice-volume
     { 0, 0 },     // white-space
-    { 2060, 2 },  // white-space-collapse
-    { 2062, 2 },  // white-space-trim
-    { 2064, 1 },  // widows
-    { 2065, 2 },  // width
-    { 2067, 1 },  // will-change
-    { 2068, 1 },  // window-drag
-    { 2069, 1 },  // word-break
-    { 2070, 1 },  // word-space-transform
-    { 2071, 1 },  // word-spacing
-    { 2072, 1 },  // wrap-after
-    { 2073, 1 },  // wrap-before
-    { 2074, 1 },  // wrap-flow
-    { 2075, 1 },  // wrap-inside
-    { 2076, 1 },  // wrap-through
-    { 2077, 1 },  // writing-mode
-    { 2078, 1 },  // x
-    { 2079, 1 },  // y
-    { 2080, 1 },  // z-index
-    { 2081, 1 },  // zoom
+    { 2070, 2 },  // white-space-collapse
+    { 2072, 2 },  // white-space-trim
+    { 2074, 1 },  // widows
+    { 2075, 2 },  // width
+    { 2077, 1 },  // will-change
+    { 2078, 1 },  // window-drag
+    { 2079, 1 },  // word-break
+    { 2080, 1 },  // word-space-transform
+    { 2081, 1 },  // word-spacing
+    { 2082, 1 },  // wrap-after
+    { 2083, 1 },  // wrap-before
+    { 2084, 1 },  // wrap-flow
+    { 2085, 1 },  // wrap-inside
+    { 2086, 1 },  // wrap-through
+    { 2087, 1 },  // writing-mode
+    { 2088, 1 },  // x
+    { 2089, 1 },  // y
+    { 2090, 1 },  // z-index
+    { 2091, 1 },  // zoom
     { 0, 0 },     // -webkit-align-content
     { 0, 0 },     // -webkit-align-items
     { 0, 0 },     // -webkit-align-self
@@ -8513,7 +8513,9 @@ extern const PrCssProperty kCssPropertyRuns[] = {
     PrCssProperty_BorderInlineStartStyle, PrCssProperty_BorderInlineEndStyle, PrCssProperty_BorderInlineStartColor, PrCssProperty_BorderInlineEndColor,
     PrCssProperty_ScrollMarginBlockStart, PrCssProperty_ScrollMarginBlockEnd, PrCssProperty_ScrollMarginInlineStart, PrCssProperty_ScrollMarginInlineEnd,
     PrCssProperty_ScrollPaddingBlockStart, PrCssProperty_ScrollPaddingBlockEnd, PrCssProperty_ScrollPaddingInlineStart, PrCssProperty_ScrollPaddingInlineEnd,
-    PrCssProperty_OverflowX, PrCssProperty_OverflowY, PrCssProperty_OverscrollBehaviorX, PrCssProperty_OverscrollBehaviorY,
+    PrCssProperty_OverflowX, PrCssProperty_OverflowY, PrCssProperty_OverflowClipMarginTop, PrCssProperty_OverflowClipMarginRight,
+    PrCssProperty_OverflowClipMarginBottom, PrCssProperty_OverflowClipMarginLeft, PrCssProperty_OverflowClipMarginBlockStart, PrCssProperty_OverflowClipMarginBlockEnd,
+    PrCssProperty_OverflowClipMarginInlineStart, PrCssProperty_OverflowClipMarginInlineEnd, PrCssProperty_OverscrollBehaviorX, PrCssProperty_OverscrollBehaviorY,
     PrCssProperty_RowGap, PrCssProperty_ColumnGap, PrCssProperty_ContainIntrinsicWidth, PrCssProperty_ContainIntrinsicHeight,
     PrCssProperty_BorderBlockStartWidth, PrCssProperty_BorderBlockStartStyle, PrCssProperty_BorderBlockStartColor, PrCssProperty_BorderBlockEndWidth,
     PrCssProperty_BorderBlockEndStyle, PrCssProperty_BorderBlockEndColor, PrCssProperty_BorderInlineStartWidth, PrCssProperty_BorderInlineStartStyle,
@@ -8681,343 +8683,343 @@ extern const PrCssProperty kCssPropertyRuns[] = {
     PrCssProperty_OffsetPath, PrCssProperty_OffsetPosition, PrCssProperty_OffsetRotate, PrCssProperty_Opacity,
     PrCssProperty_Order, PrCssProperty_Orphans, PrCssProperty_OutlineColor, PrCssProperty_OutlineOffset,
     PrCssProperty_OutlineStyle, PrCssProperty_OutlineWidth, PrCssProperty_OverflowAnchor, PrCssProperty_OverflowBlock,
-    PrCssProperty_OverflowClipMargin, PrCssProperty_OverflowClipMarginBlock, PrCssProperty_OverflowClipMarginBlockEnd, PrCssProperty_OverflowClipMarginBlockStart,
-    PrCssProperty_OverflowClipMarginBottom, PrCssProperty_OverflowClipMarginInline, PrCssProperty_OverflowClipMarginInlineEnd, PrCssProperty_OverflowClipMarginInlineStart,
-    PrCssProperty_OverflowClipMarginLeft, PrCssProperty_OverflowClipMarginRight, PrCssProperty_OverflowClipMarginTop, PrCssProperty_OverflowInline,
-    PrCssProperty_OverflowWrap, PrCssProperty_OverflowX, PrCssProperty_OverflowY, PrCssProperty_Overlay,
-    PrCssProperty_OverscrollBehaviorBlock, PrCssProperty_OverscrollBehaviorInline, PrCssProperty_OverscrollBehaviorX, PrCssProperty_OverscrollBehaviorY,
-    PrCssProperty_PaddingBlockEnd, PrCssProperty_PaddingBlockStart, PrCssProperty_PaddingBottom, PrCssProperty_PaddingInlineEnd,
-    PrCssProperty_PaddingInlineStart, PrCssProperty_PaddingLeft, PrCssProperty_PaddingRight, PrCssProperty_PaddingTop,
-    PrCssProperty_Page, PrCssProperty_PageBreakAfter, PrCssProperty_PageBreakBefore, PrCssProperty_PageBreakInside,
-    PrCssProperty_PaintOrder, PrCssProperty_PathLength, PrCssProperty_PauseAfter, PrCssProperty_PauseBefore,
-    PrCssProperty_Perspective, PrCssProperty_PerspectiveOrigin, PrCssProperty_PointerEvents, PrCssProperty_PointerTimelineAxis,
-    PrCssProperty_PointerTimelineName, PrCssProperty_Position, PrCssProperty_PositionAnchor, PrCssProperty_PositionArea,
-    PrCssProperty_PositionTryFallbacks, PrCssProperty_PositionTryOrder, PrCssProperty_PositionVisibility, PrCssProperty_PrintColorAdjust,
-    PrCssProperty_Quotes, PrCssProperty_R, PrCssProperty_ReadingFlow, PrCssProperty_ReadingOrder,
-    PrCssProperty_RegionFragment, PrCssProperty_Resize, PrCssProperty_RestAfter, PrCssProperty_RestBefore,
-    PrCssProperty_Right, PrCssProperty_Rotate, PrCssProperty_RowGap, PrCssProperty_RowRuleBreak,
-    PrCssProperty_RowRuleColor, PrCssProperty_RowRuleInsetCapEnd, PrCssProperty_RowRuleInsetCapStart, PrCssProperty_RowRuleInsetJunctionEnd,
-    PrCssProperty_RowRuleInsetJunctionStart, PrCssProperty_RowRuleStyle, PrCssProperty_RowRuleVisibilityItems, PrCssProperty_RowRuleWidth,
-    PrCssProperty_RubyAlign, PrCssProperty_RubyMerge, PrCssProperty_RubyOverhang, PrCssProperty_RubyPosition,
-    PrCssProperty_RuleOverlap, PrCssProperty_Rx, PrCssProperty_Ry, PrCssProperty_Scale,
-    PrCssProperty_ScrollAxisLock, PrCssProperty_ScrollBehavior, PrCssProperty_ScrollInitialTarget, PrCssProperty_ScrollMarginBlockEnd,
-    PrCssProperty_ScrollMarginBlockStart, PrCssProperty_ScrollMarginBottom, PrCssProperty_ScrollMarginInlineEnd, PrCssProperty_ScrollMarginInlineStart,
-    PrCssProperty_ScrollMarginLeft, PrCssProperty_ScrollMarginRight, PrCssProperty_ScrollMarginTop, PrCssProperty_ScrollMarkerGroup,
-    PrCssProperty_ScrollPaddingBlockEnd, PrCssProperty_ScrollPaddingBlockStart, PrCssProperty_ScrollPaddingBottom, PrCssProperty_ScrollPaddingInlineEnd,
-    PrCssProperty_ScrollPaddingInlineStart, PrCssProperty_ScrollPaddingLeft, PrCssProperty_ScrollPaddingRight, PrCssProperty_ScrollPaddingTop,
-    PrCssProperty_ScrollSnapAlign, PrCssProperty_ScrollSnapStop, PrCssProperty_ScrollSnapType, PrCssProperty_ScrollTargetGroup,
-    PrCssProperty_ScrollTimelineAxis, PrCssProperty_ScrollTimelineName, PrCssProperty_ScrollbarColor, PrCssProperty_ScrollbarGutter,
-    PrCssProperty_ScrollbarWidth, PrCssProperty_ShapeImageThreshold, PrCssProperty_ShapeInside, PrCssProperty_ShapeMargin,
-    PrCssProperty_ShapeOutside, PrCssProperty_ShapePadding, PrCssProperty_ShapeRendering, PrCssProperty_SliderOrientation,
-    PrCssProperty_SpatialNavigationAction, PrCssProperty_SpatialNavigationContain, PrCssProperty_SpatialNavigationFunction, PrCssProperty_Speak,
-    PrCssProperty_SpeakAs, PrCssProperty_StopColor, PrCssProperty_StopOpacity, PrCssProperty_StringSet,
-    PrCssProperty_Stroke, PrCssProperty_StrokeAlign, PrCssProperty_StrokeAlignment, PrCssProperty_StrokeBreak,
-    PrCssProperty_StrokeColor, PrCssProperty_StrokeDashCorner, PrCssProperty_StrokeDashJustify, PrCssProperty_StrokeDashadjust,
-    PrCssProperty_StrokeDasharray, PrCssProperty_StrokeDashcorner, PrCssProperty_StrokeDashoffset, PrCssProperty_StrokeImage,
-    PrCssProperty_StrokeLinecap, PrCssProperty_StrokeLinejoin, PrCssProperty_StrokeMiterlimit, PrCssProperty_StrokeOpacity,
-    PrCssProperty_StrokeOrigin, PrCssProperty_StrokePosition, PrCssProperty_StrokeRepeat, PrCssProperty_StrokeSize,
-    PrCssProperty_StrokeWidth, PrCssProperty_TabSize, PrCssProperty_TableLayout, PrCssProperty_TextAlignAll,
-    PrCssProperty_TextAlignLast, PrCssProperty_TextAnchor, PrCssProperty_TextAutospace, PrCssProperty_TextBoxEdge,
-    PrCssProperty_TextBoxTrim, PrCssProperty_TextCombineUpright, PrCssProperty_TextDecorationColor, PrCssProperty_TextDecorationInset,
-    PrCssProperty_TextDecorationLine, PrCssProperty_TextDecorationSkipBox, PrCssProperty_TextDecorationSkipInk, PrCssProperty_TextDecorationSkipSelf,
-    PrCssProperty_TextDecorationSkipSpaces, PrCssProperty_TextDecorationStyle, PrCssProperty_TextDecorationThickness, PrCssProperty_TextEmphasisColor,
-    PrCssProperty_TextEmphasisPosition, PrCssProperty_TextEmphasisSkip, PrCssProperty_TextEmphasisStyle, PrCssProperty_TextFit,
-    PrCssProperty_TextGroupAlign, PrCssProperty_TextIndent, PrCssProperty_TextJustify, PrCssProperty_TextOrientation,
-    PrCssProperty_TextOverflow, PrCssProperty_TextRendering, PrCssProperty_TextShadow, PrCssProperty_TextSizeAdjust,
-    PrCssProperty_TextSpacingTrim, PrCssProperty_TextTransform, PrCssProperty_TextUnderlineOffset, PrCssProperty_TextUnderlinePosition,
-    PrCssProperty_TextWrapMode, PrCssProperty_TextWrapStyle, PrCssProperty_TimelineScope, PrCssProperty_TimelineTriggerActivationRangeEnd,
-    PrCssProperty_TimelineTriggerActivationRangeStart, PrCssProperty_TimelineTriggerActiveRangeEnd, PrCssProperty_TimelineTriggerActiveRangeStart, PrCssProperty_TimelineTriggerName,
-    PrCssProperty_TimelineTriggerSource, PrCssProperty_Top, PrCssProperty_TouchAction, PrCssProperty_Transform,
-    PrCssProperty_TransformBox, PrCssProperty_TransformOrigin, PrCssProperty_TransformStyle, PrCssProperty_TransitionBehavior,
-    PrCssProperty_TransitionDelay, PrCssProperty_TransitionDuration, PrCssProperty_TransitionProperty, PrCssProperty_TransitionTimingFunction,
-    PrCssProperty_Translate, PrCssProperty_TriggerScope, PrCssProperty_UserSelect, PrCssProperty_VectorEffect,
-    PrCssProperty_ViewTimelineAxis, PrCssProperty_ViewTimelineInset, PrCssProperty_ViewTimelineName, PrCssProperty_ViewTransitionClass,
-    PrCssProperty_ViewTransitionGroup, PrCssProperty_ViewTransitionName, PrCssProperty_ViewTransitionScope, PrCssProperty_Visibility,
-    PrCssProperty_VoiceBalance, PrCssProperty_VoiceDuration, PrCssProperty_VoiceFamily, PrCssProperty_VoicePitch,
-    PrCssProperty_VoiceRange, PrCssProperty_VoiceRate, PrCssProperty_VoiceStress, PrCssProperty_VoiceVolume,
-    PrCssProperty_WhiteSpaceCollapse, PrCssProperty_WhiteSpaceTrim, PrCssProperty_Widows, PrCssProperty_Width,
-    PrCssProperty_WillChange, PrCssProperty_WindowDrag, PrCssProperty_WordBreak, PrCssProperty_WordSpaceTransform,
-    PrCssProperty_WordSpacing, PrCssProperty_WrapAfter, PrCssProperty_WrapBefore, PrCssProperty_WrapFlow,
-    PrCssProperty_WrapInside, PrCssProperty_WrapThrough, PrCssProperty_WritingMode, PrCssProperty_X,
-    PrCssProperty_Y, PrCssProperty_ZIndex, PrCssProperty_Zoom, PrCssProperty_ColumnRuleInsetCapStart,
-    PrCssProperty_ColumnRuleInsetCapEnd, PrCssProperty_ColumnRuleInsetJunctionStart, PrCssProperty_ColumnRuleInsetJunctionEnd, PrCssProperty_ColumnRuleInsetCapStart,
-    PrCssProperty_ColumnRuleInsetJunctionStart, PrCssProperty_ColumnRuleInsetCapEnd, PrCssProperty_ColumnRuleInsetJunctionEnd, PrCssProperty_ColumnRuleInsetCapStart,
-    PrCssProperty_ColumnRuleInsetCapEnd, PrCssProperty_ColumnRuleInsetJunctionStart, PrCssProperty_ColumnRuleInsetJunctionEnd, PrCssProperty_ColumnRuleWidth,
-    PrCssProperty_ColumnRuleStyle, PrCssProperty_ColumnRuleColor, PrCssProperty_RowRuleInsetCapStart, PrCssProperty_RowRuleInsetCapEnd,
-    PrCssProperty_RowRuleInsetJunctionStart, PrCssProperty_RowRuleInsetJunctionEnd, PrCssProperty_RowRuleInsetCapStart, PrCssProperty_RowRuleInsetJunctionStart,
-    PrCssProperty_RowRuleInsetCapEnd, PrCssProperty_RowRuleInsetJunctionEnd, PrCssProperty_RowRuleInsetCapStart, PrCssProperty_RowRuleInsetCapEnd,
-    PrCssProperty_RowRuleInsetJunctionStart, PrCssProperty_RowRuleInsetJunctionEnd, PrCssProperty_RowRuleWidth, PrCssProperty_RowRuleStyle,
-    PrCssProperty_RowRuleColor, PrCssProperty_ColumnRuleWidth, PrCssProperty_ColumnRuleStyle, PrCssProperty_ColumnRuleColor,
-    PrCssProperty_RowRuleWidth, PrCssProperty_RowRuleStyle, PrCssProperty_RowRuleColor, PrCssProperty_ColumnRuleInsetCapStart,
-    PrCssProperty_ColumnRuleInsetCapEnd, PrCssProperty_ColumnRuleInsetJunctionStart, PrCssProperty_ColumnRuleInsetJunctionEnd, PrCssProperty_RowRuleInsetCapStart,
-    PrCssProperty_RowRuleInsetCapEnd, PrCssProperty_RowRuleInsetJunctionStart, PrCssProperty_RowRuleInsetJunctionEnd, PrCssProperty_ColumnRuleInsetCapStart,
-    PrCssProperty_ColumnRuleInsetCapEnd, PrCssProperty_RowRuleInsetCapStart, PrCssProperty_RowRuleInsetCapEnd, PrCssProperty_ColumnRuleInsetJunctionStart,
-    PrCssProperty_ColumnRuleInsetJunctionEnd, PrCssProperty_RowRuleInsetJunctionStart, PrCssProperty_RowRuleInsetJunctionEnd, PrCssProperty_ColumnRuleInsetCapStart,
-    PrCssProperty_ColumnRuleInsetJunctionStart, PrCssProperty_RowRuleInsetCapStart, PrCssProperty_RowRuleInsetJunctionStart, PrCssProperty_ColumnRuleInsetCapEnd,
-    PrCssProperty_ColumnRuleInsetJunctionEnd, PrCssProperty_RowRuleInsetCapEnd, PrCssProperty_RowRuleInsetJunctionEnd, PrCssProperty_ColumnRuleBreak,
-    PrCssProperty_RowRuleBreak, PrCssProperty_ColumnRuleColor, PrCssProperty_RowRuleColor, PrCssProperty_ColumnRuleStyle,
-    PrCssProperty_RowRuleStyle, PrCssProperty_ColumnRuleWidth, PrCssProperty_RowRuleWidth, PrCssProperty_ColumnRuleVisibilityItems,
-    PrCssProperty_RowRuleVisibilityItems, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_OverflowClipMarginBlockEnd, PrCssProperty_OverflowClipMarginBlockStart, PrCssProperty_OverflowClipMarginBottom, PrCssProperty_OverflowClipMarginInlineEnd,
+    PrCssProperty_OverflowClipMarginInlineStart, PrCssProperty_OverflowClipMarginLeft, PrCssProperty_OverflowClipMarginRight, PrCssProperty_OverflowClipMarginTop,
+    PrCssProperty_OverflowInline, PrCssProperty_OverflowWrap, PrCssProperty_OverflowX, PrCssProperty_OverflowY,
+    PrCssProperty_Overlay, PrCssProperty_OverscrollBehaviorBlock, PrCssProperty_OverscrollBehaviorInline, PrCssProperty_OverscrollBehaviorX,
+    PrCssProperty_OverscrollBehaviorY, PrCssProperty_PaddingBlockEnd, PrCssProperty_PaddingBlockStart, PrCssProperty_PaddingBottom,
+    PrCssProperty_PaddingInlineEnd, PrCssProperty_PaddingInlineStart, PrCssProperty_PaddingLeft, PrCssProperty_PaddingRight,
+    PrCssProperty_PaddingTop, PrCssProperty_Page, PrCssProperty_PageBreakAfter, PrCssProperty_PageBreakBefore,
+    PrCssProperty_PageBreakInside, PrCssProperty_PaintOrder, PrCssProperty_PathLength, PrCssProperty_PauseAfter,
+    PrCssProperty_PauseBefore, PrCssProperty_Perspective, PrCssProperty_PerspectiveOrigin, PrCssProperty_PointerEvents,
+    PrCssProperty_PointerTimelineAxis, PrCssProperty_PointerTimelineName, PrCssProperty_Position, PrCssProperty_PositionAnchor,
+    PrCssProperty_PositionArea, PrCssProperty_PositionTryFallbacks, PrCssProperty_PositionTryOrder, PrCssProperty_PositionVisibility,
+    PrCssProperty_PrintColorAdjust, PrCssProperty_Quotes, PrCssProperty_R, PrCssProperty_ReadingFlow,
+    PrCssProperty_ReadingOrder, PrCssProperty_RegionFragment, PrCssProperty_Resize, PrCssProperty_RestAfter,
+    PrCssProperty_RestBefore, PrCssProperty_Right, PrCssProperty_Rotate, PrCssProperty_RowGap,
+    PrCssProperty_RowRuleBreak, PrCssProperty_RowRuleColor, PrCssProperty_RowRuleInsetCapEnd, PrCssProperty_RowRuleInsetCapStart,
+    PrCssProperty_RowRuleInsetJunctionEnd, PrCssProperty_RowRuleInsetJunctionStart, PrCssProperty_RowRuleStyle, PrCssProperty_RowRuleVisibilityItems,
+    PrCssProperty_RowRuleWidth, PrCssProperty_RubyAlign, PrCssProperty_RubyMerge, PrCssProperty_RubyOverhang,
+    PrCssProperty_RubyPosition, PrCssProperty_RuleOverlap, PrCssProperty_Rx, PrCssProperty_Ry,
+    PrCssProperty_Scale, PrCssProperty_ScrollAxisLock, PrCssProperty_ScrollBehavior, PrCssProperty_ScrollInitialTarget,
+    PrCssProperty_ScrollMarginBlockEnd, PrCssProperty_ScrollMarginBlockStart, PrCssProperty_ScrollMarginBottom, PrCssProperty_ScrollMarginInlineEnd,
+    PrCssProperty_ScrollMarginInlineStart, PrCssProperty_ScrollMarginLeft, PrCssProperty_ScrollMarginRight, PrCssProperty_ScrollMarginTop,
+    PrCssProperty_ScrollMarkerGroup, PrCssProperty_ScrollPaddingBlockEnd, PrCssProperty_ScrollPaddingBlockStart, PrCssProperty_ScrollPaddingBottom,
+    PrCssProperty_ScrollPaddingInlineEnd, PrCssProperty_ScrollPaddingInlineStart, PrCssProperty_ScrollPaddingLeft, PrCssProperty_ScrollPaddingRight,
+    PrCssProperty_ScrollPaddingTop, PrCssProperty_ScrollSnapAlign, PrCssProperty_ScrollSnapStop, PrCssProperty_ScrollSnapType,
+    PrCssProperty_ScrollTargetGroup, PrCssProperty_ScrollTimelineAxis, PrCssProperty_ScrollTimelineName, PrCssProperty_ScrollbarColor,
+    PrCssProperty_ScrollbarGutter, PrCssProperty_ScrollbarWidth, PrCssProperty_ShapeImageThreshold, PrCssProperty_ShapeInside,
+    PrCssProperty_ShapeMargin, PrCssProperty_ShapeOutside, PrCssProperty_ShapePadding, PrCssProperty_ShapeRendering,
+    PrCssProperty_SliderOrientation, PrCssProperty_SpatialNavigationAction, PrCssProperty_SpatialNavigationContain, PrCssProperty_SpatialNavigationFunction,
+    PrCssProperty_Speak, PrCssProperty_SpeakAs, PrCssProperty_StopColor, PrCssProperty_StopOpacity,
+    PrCssProperty_StringSet, PrCssProperty_Stroke, PrCssProperty_StrokeAlign, PrCssProperty_StrokeAlignment,
+    PrCssProperty_StrokeBreak, PrCssProperty_StrokeColor, PrCssProperty_StrokeDashCorner, PrCssProperty_StrokeDashJustify,
+    PrCssProperty_StrokeDashadjust, PrCssProperty_StrokeDasharray, PrCssProperty_StrokeDashcorner, PrCssProperty_StrokeDashoffset,
+    PrCssProperty_StrokeImage, PrCssProperty_StrokeLinecap, PrCssProperty_StrokeLinejoin, PrCssProperty_StrokeMiterlimit,
+    PrCssProperty_StrokeOpacity, PrCssProperty_StrokeOrigin, PrCssProperty_StrokePosition, PrCssProperty_StrokeRepeat,
+    PrCssProperty_StrokeSize, PrCssProperty_StrokeWidth, PrCssProperty_TabSize, PrCssProperty_TableLayout,
+    PrCssProperty_TextAlignAll, PrCssProperty_TextAlignLast, PrCssProperty_TextAnchor, PrCssProperty_TextAutospace,
+    PrCssProperty_TextBoxEdge, PrCssProperty_TextBoxTrim, PrCssProperty_TextCombineUpright, PrCssProperty_TextDecorationColor,
+    PrCssProperty_TextDecorationInset, PrCssProperty_TextDecorationLine, PrCssProperty_TextDecorationSkipBox, PrCssProperty_TextDecorationSkipInk,
+    PrCssProperty_TextDecorationSkipSelf, PrCssProperty_TextDecorationSkipSpaces, PrCssProperty_TextDecorationStyle, PrCssProperty_TextDecorationThickness,
+    PrCssProperty_TextEmphasisColor, PrCssProperty_TextEmphasisPosition, PrCssProperty_TextEmphasisSkip, PrCssProperty_TextEmphasisStyle,
+    PrCssProperty_TextFit, PrCssProperty_TextGroupAlign, PrCssProperty_TextIndent, PrCssProperty_TextJustify,
+    PrCssProperty_TextOrientation, PrCssProperty_TextOverflow, PrCssProperty_TextRendering, PrCssProperty_TextShadow,
+    PrCssProperty_TextSizeAdjust, PrCssProperty_TextSpacingTrim, PrCssProperty_TextTransform, PrCssProperty_TextUnderlineOffset,
+    PrCssProperty_TextUnderlinePosition, PrCssProperty_TextWrapMode, PrCssProperty_TextWrapStyle, PrCssProperty_TimelineScope,
+    PrCssProperty_TimelineTriggerActivationRangeEnd, PrCssProperty_TimelineTriggerActivationRangeStart, PrCssProperty_TimelineTriggerActiveRangeEnd, PrCssProperty_TimelineTriggerActiveRangeStart,
+    PrCssProperty_TimelineTriggerName, PrCssProperty_TimelineTriggerSource, PrCssProperty_Top, PrCssProperty_TouchAction,
+    PrCssProperty_Transform, PrCssProperty_TransformBox, PrCssProperty_TransformOrigin, PrCssProperty_TransformStyle,
+    PrCssProperty_TransitionBehavior, PrCssProperty_TransitionDelay, PrCssProperty_TransitionDuration, PrCssProperty_TransitionProperty,
+    PrCssProperty_TransitionTimingFunction, PrCssProperty_Translate, PrCssProperty_TriggerScope, PrCssProperty_UserSelect,
+    PrCssProperty_VectorEffect, PrCssProperty_ViewTimelineAxis, PrCssProperty_ViewTimelineInset, PrCssProperty_ViewTimelineName,
+    PrCssProperty_ViewTransitionClass, PrCssProperty_ViewTransitionGroup, PrCssProperty_ViewTransitionName, PrCssProperty_ViewTransitionScope,
+    PrCssProperty_Visibility, PrCssProperty_VoiceBalance, PrCssProperty_VoiceDuration, PrCssProperty_VoiceFamily,
+    PrCssProperty_VoicePitch, PrCssProperty_VoiceRange, PrCssProperty_VoiceRate, PrCssProperty_VoiceStress,
+    PrCssProperty_VoiceVolume, PrCssProperty_WhiteSpaceCollapse, PrCssProperty_WhiteSpaceTrim, PrCssProperty_Widows,
+    PrCssProperty_Width, PrCssProperty_WillChange, PrCssProperty_WindowDrag, PrCssProperty_WordBreak,
+    PrCssProperty_WordSpaceTransform, PrCssProperty_WordSpacing, PrCssProperty_WrapAfter, PrCssProperty_WrapBefore,
+    PrCssProperty_WrapFlow, PrCssProperty_WrapInside, PrCssProperty_WrapThrough, PrCssProperty_WritingMode,
+    PrCssProperty_X, PrCssProperty_Y, PrCssProperty_ZIndex, PrCssProperty_Zoom,
+    PrCssProperty_ColumnRuleInsetCapStart, PrCssProperty_ColumnRuleInsetCapEnd, PrCssProperty_ColumnRuleInsetJunctionStart, PrCssProperty_ColumnRuleInsetJunctionEnd,
+    PrCssProperty_ColumnRuleInsetCapStart, PrCssProperty_ColumnRuleInsetJunctionStart, PrCssProperty_ColumnRuleInsetCapEnd, PrCssProperty_ColumnRuleInsetJunctionEnd,
+    PrCssProperty_ColumnRuleInsetCapStart, PrCssProperty_ColumnRuleInsetCapEnd, PrCssProperty_ColumnRuleInsetJunctionStart, PrCssProperty_ColumnRuleInsetJunctionEnd,
+    PrCssProperty_ColumnRuleWidth, PrCssProperty_ColumnRuleStyle, PrCssProperty_ColumnRuleColor, PrCssProperty_RowRuleInsetCapStart,
+    PrCssProperty_RowRuleInsetCapEnd, PrCssProperty_RowRuleInsetJunctionStart, PrCssProperty_RowRuleInsetJunctionEnd, PrCssProperty_RowRuleInsetCapStart,
+    PrCssProperty_RowRuleInsetJunctionStart, PrCssProperty_RowRuleInsetCapEnd, PrCssProperty_RowRuleInsetJunctionEnd, PrCssProperty_RowRuleInsetCapStart,
+    PrCssProperty_RowRuleInsetCapEnd, PrCssProperty_RowRuleInsetJunctionStart, PrCssProperty_RowRuleInsetJunctionEnd, PrCssProperty_RowRuleWidth,
+    PrCssProperty_RowRuleStyle, PrCssProperty_RowRuleColor, PrCssProperty_ColumnRuleWidth, PrCssProperty_ColumnRuleStyle,
+    PrCssProperty_ColumnRuleColor, PrCssProperty_RowRuleWidth, PrCssProperty_RowRuleStyle, PrCssProperty_RowRuleColor,
+    PrCssProperty_ColumnRuleInsetCapStart, PrCssProperty_ColumnRuleInsetCapEnd, PrCssProperty_ColumnRuleInsetJunctionStart, PrCssProperty_ColumnRuleInsetJunctionEnd,
+    PrCssProperty_RowRuleInsetCapStart, PrCssProperty_RowRuleInsetCapEnd, PrCssProperty_RowRuleInsetJunctionStart, PrCssProperty_RowRuleInsetJunctionEnd,
+    PrCssProperty_ColumnRuleInsetCapStart, PrCssProperty_ColumnRuleInsetCapEnd, PrCssProperty_RowRuleInsetCapStart, PrCssProperty_RowRuleInsetCapEnd,
+    PrCssProperty_ColumnRuleInsetJunctionStart, PrCssProperty_ColumnRuleInsetJunctionEnd, PrCssProperty_RowRuleInsetJunctionStart, PrCssProperty_RowRuleInsetJunctionEnd,
+    PrCssProperty_ColumnRuleInsetCapStart, PrCssProperty_ColumnRuleInsetJunctionStart, PrCssProperty_RowRuleInsetCapStart, PrCssProperty_RowRuleInsetJunctionStart,
+    PrCssProperty_ColumnRuleInsetCapEnd, PrCssProperty_ColumnRuleInsetJunctionEnd, PrCssProperty_RowRuleInsetCapEnd, PrCssProperty_RowRuleInsetJunctionEnd,
+    PrCssProperty_ColumnRuleBreak, PrCssProperty_RowRuleBreak, PrCssProperty_ColumnRuleColor, PrCssProperty_RowRuleColor,
+    PrCssProperty_ColumnRuleStyle, PrCssProperty_RowRuleStyle, PrCssProperty_ColumnRuleWidth, PrCssProperty_RowRuleWidth,
+    PrCssProperty_ColumnRuleVisibilityItems, PrCssProperty_RowRuleVisibilityItems, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_WebkitTextStroke, PrCssProperty_All, PrCssProperty_WebkitTextStroke,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_PlaceContent,
-    PrCssProperty_All, PrCssProperty_PlaceItems, PrCssProperty_All, PrCssProperty_PlaceSelf,
-    PrCssProperty_All, PrCssProperty_VerticalAlign, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_Animation, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_Animation, PrCssProperty_All, PrCssProperty_Animation,
-    PrCssProperty_All, PrCssProperty_Animation, PrCssProperty_All, PrCssProperty_Animation,
-    PrCssProperty_All, PrCssProperty_Animation, PrCssProperty_All, PrCssProperty_Animation,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_WebkitTextStroke, PrCssProperty_All,
+    PrCssProperty_WebkitTextStroke, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_PlaceContent, PrCssProperty_All, PrCssProperty_PlaceItems, PrCssProperty_All,
+    PrCssProperty_PlaceSelf, PrCssProperty_All, PrCssProperty_VerticalAlign, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_Animation, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_Animation, PrCssProperty_All,
     PrCssProperty_Animation, PrCssProperty_All, PrCssProperty_Animation, PrCssProperty_All,
-    PrCssProperty_Animation, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_Background,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_Background, PrCssProperty_All,
-    PrCssProperty_Background, PrCssProperty_All, PrCssProperty_Background, PrCssProperty_All,
-    PrCssProperty_Background, PrCssProperty_All, PrCssProperty_Background, PrCssProperty_All,
+    PrCssProperty_Animation, PrCssProperty_All, PrCssProperty_Animation, PrCssProperty_All,
+    PrCssProperty_Animation, PrCssProperty_All, PrCssProperty_All, PrCssProperty_Animation,
+    PrCssProperty_All, PrCssProperty_Animation, PrCssProperty_All, PrCssProperty_Animation,
+    PrCssProperty_All, PrCssProperty_Animation, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_Background, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_Background, PrCssProperty_All,
-    PrCssProperty_VerticalAlign, PrCssProperty_All, PrCssProperty_VerticalAlign, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_BlockStep, PrCssProperty_All,
-    PrCssProperty_BlockStep, PrCssProperty_All, PrCssProperty_BlockStep, PrCssProperty_All,
-    PrCssProperty_BlockStep, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_BorderBlockClip, PrCssProperty_All, PrCssProperty_BorderBlock,
-    PrCssProperty_BorderBlockEnd, PrCssProperty_BorderBlockColor, PrCssProperty_All, PrCssProperty_BorderBlock,
-    PrCssProperty_BorderBlockEnd, PrCssProperty_BorderBlockStyle, PrCssProperty_All, PrCssProperty_BorderBlock,
-    PrCssProperty_BorderBlockEnd, PrCssProperty_BorderBlockWidth, PrCssProperty_All, PrCssProperty_BorderBlockClip,
-    PrCssProperty_All, PrCssProperty_BorderBlock, PrCssProperty_BorderBlockStart, PrCssProperty_BorderBlockColor,
-    PrCssProperty_All, PrCssProperty_BorderBlock, PrCssProperty_BorderBlockStart, PrCssProperty_BorderBlockStyle,
-    PrCssProperty_All, PrCssProperty_BorderBlock, PrCssProperty_BorderBlockStart, PrCssProperty_BorderBlockWidth,
-    PrCssProperty_All, PrCssProperty_BorderClip, PrCssProperty_All, PrCssProperty_Border,
-    PrCssProperty_BorderColor, PrCssProperty_BorderBottom, PrCssProperty_All, PrCssProperty_BorderRadius,
-    PrCssProperty_BorderBottomRadius, PrCssProperty_BorderLeftRadius, PrCssProperty_All, PrCssProperty_BorderRadius,
-    PrCssProperty_BorderBottomRadius, PrCssProperty_BorderRightRadius, PrCssProperty_All, PrCssProperty_Border,
-    PrCssProperty_BorderStyle, PrCssProperty_BorderBottom, PrCssProperty_All, PrCssProperty_Border,
-    PrCssProperty_BorderWidth, PrCssProperty_BorderBottom, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_BorderBlockEndRadius, PrCssProperty_BorderInlineEndRadius, PrCssProperty_All,
-    PrCssProperty_BorderBlockEndRadius, PrCssProperty_BorderInlineStartRadius, PrCssProperty_All, PrCssProperty_Border,
+    PrCssProperty_Background, PrCssProperty_All, PrCssProperty_All, PrCssProperty_Background,
+    PrCssProperty_All, PrCssProperty_Background, PrCssProperty_All, PrCssProperty_Background,
+    PrCssProperty_All, PrCssProperty_Background, PrCssProperty_All, PrCssProperty_Background,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_Background, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_Background,
+    PrCssProperty_All, PrCssProperty_VerticalAlign, PrCssProperty_All, PrCssProperty_VerticalAlign,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_BlockStep,
+    PrCssProperty_All, PrCssProperty_BlockStep, PrCssProperty_All, PrCssProperty_BlockStep,
+    PrCssProperty_All, PrCssProperty_BlockStep, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_BorderBlockClip, PrCssProperty_All,
+    PrCssProperty_BorderBlock, PrCssProperty_BorderBlockEnd, PrCssProperty_BorderBlockColor, PrCssProperty_All,
+    PrCssProperty_BorderBlock, PrCssProperty_BorderBlockEnd, PrCssProperty_BorderBlockStyle, PrCssProperty_All,
+    PrCssProperty_BorderBlock, PrCssProperty_BorderBlockEnd, PrCssProperty_BorderBlockWidth, PrCssProperty_All,
+    PrCssProperty_BorderBlockClip, PrCssProperty_All, PrCssProperty_BorderBlock, PrCssProperty_BorderBlockStart,
+    PrCssProperty_BorderBlockColor, PrCssProperty_All, PrCssProperty_BorderBlock, PrCssProperty_BorderBlockStart,
+    PrCssProperty_BorderBlockStyle, PrCssProperty_All, PrCssProperty_BorderBlock, PrCssProperty_BorderBlockStart,
+    PrCssProperty_BorderBlockWidth, PrCssProperty_All, PrCssProperty_BorderClip, PrCssProperty_All,
+    PrCssProperty_Border, PrCssProperty_BorderColor, PrCssProperty_BorderBottom, PrCssProperty_All,
+    PrCssProperty_BorderRadius, PrCssProperty_BorderBottomRadius, PrCssProperty_BorderLeftRadius, PrCssProperty_All,
+    PrCssProperty_BorderRadius, PrCssProperty_BorderBottomRadius, PrCssProperty_BorderRightRadius, PrCssProperty_All,
+    PrCssProperty_Border, PrCssProperty_BorderStyle, PrCssProperty_BorderBottom, PrCssProperty_All,
+    PrCssProperty_Border, PrCssProperty_BorderWidth, PrCssProperty_BorderBottom, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_BorderBlockEndRadius, PrCssProperty_BorderInlineEndRadius,
+    PrCssProperty_All, PrCssProperty_BorderBlockEndRadius, PrCssProperty_BorderInlineStartRadius, PrCssProperty_All,
+    PrCssProperty_Border, PrCssProperty_BorderImage, PrCssProperty_All, PrCssProperty_Border,
     PrCssProperty_BorderImage, PrCssProperty_All, PrCssProperty_Border, PrCssProperty_BorderImage,
     PrCssProperty_All, PrCssProperty_Border, PrCssProperty_BorderImage, PrCssProperty_All,
-    PrCssProperty_Border, PrCssProperty_BorderImage, PrCssProperty_All, PrCssProperty_Border,
-    PrCssProperty_BorderImage, PrCssProperty_All, PrCssProperty_BorderInlineClip, PrCssProperty_All,
-    PrCssProperty_BorderInline, PrCssProperty_BorderInlineEnd, PrCssProperty_BorderInlineColor, PrCssProperty_All,
-    PrCssProperty_BorderInline, PrCssProperty_BorderInlineEnd, PrCssProperty_BorderInlineStyle, PrCssProperty_All,
-    PrCssProperty_BorderInline, PrCssProperty_BorderInlineEnd, PrCssProperty_BorderInlineWidth, PrCssProperty_All,
-    PrCssProperty_BorderInlineClip, PrCssProperty_All, PrCssProperty_BorderInline, PrCssProperty_BorderInlineStart,
-    PrCssProperty_BorderInlineColor, PrCssProperty_All, PrCssProperty_BorderInline, PrCssProperty_BorderInlineStart,
-    PrCssProperty_BorderInlineStyle, PrCssProperty_All, PrCssProperty_BorderInline, PrCssProperty_BorderInlineStart,
-    PrCssProperty_BorderInlineWidth, PrCssProperty_All, PrCssProperty_BorderClip, PrCssProperty_All,
-    PrCssProperty_Border, PrCssProperty_BorderColor, PrCssProperty_BorderLeft, PrCssProperty_All,
-    PrCssProperty_Border, PrCssProperty_BorderStyle, PrCssProperty_BorderLeft, PrCssProperty_All,
-    PrCssProperty_Border, PrCssProperty_BorderWidth, PrCssProperty_BorderLeft, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_BorderClip, PrCssProperty_All, PrCssProperty_Border,
-    PrCssProperty_BorderColor, PrCssProperty_BorderRight, PrCssProperty_All, PrCssProperty_Border,
-    PrCssProperty_BorderStyle, PrCssProperty_BorderRight, PrCssProperty_All, PrCssProperty_Border,
-    PrCssProperty_BorderWidth, PrCssProperty_BorderRight, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_BorderBlockStartRadius, PrCssProperty_BorderInlineEndRadius, PrCssProperty_All,
-    PrCssProperty_BorderBlockStartRadius, PrCssProperty_BorderInlineStartRadius, PrCssProperty_All, PrCssProperty_BorderClip,
-    PrCssProperty_All, PrCssProperty_Border, PrCssProperty_BorderColor, PrCssProperty_BorderTop,
-    PrCssProperty_All, PrCssProperty_BorderRadius, PrCssProperty_BorderLeftRadius, PrCssProperty_BorderTopRadius,
-    PrCssProperty_All, PrCssProperty_BorderRadius, PrCssProperty_BorderRightRadius, PrCssProperty_BorderTopRadius,
-    PrCssProperty_All, PrCssProperty_Border, PrCssProperty_BorderStyle, PrCssProperty_BorderTop,
-    PrCssProperty_All, PrCssProperty_Border, PrCssProperty_BorderWidth, PrCssProperty_BorderTop,
-    PrCssProperty_All, PrCssProperty_Inset, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_BoxShadow, PrCssProperty_All, PrCssProperty_BoxShadow, PrCssProperty_All,
-    PrCssProperty_BoxShadow, PrCssProperty_All, PrCssProperty_BoxShadow, PrCssProperty_All,
-    PrCssProperty_BoxShadow, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_Border, PrCssProperty_BorderImage, PrCssProperty_All, PrCssProperty_BorderInlineClip,
+    PrCssProperty_All, PrCssProperty_BorderInline, PrCssProperty_BorderInlineEnd, PrCssProperty_BorderInlineColor,
+    PrCssProperty_All, PrCssProperty_BorderInline, PrCssProperty_BorderInlineEnd, PrCssProperty_BorderInlineStyle,
+    PrCssProperty_All, PrCssProperty_BorderInline, PrCssProperty_BorderInlineEnd, PrCssProperty_BorderInlineWidth,
+    PrCssProperty_All, PrCssProperty_BorderInlineClip, PrCssProperty_All, PrCssProperty_BorderInline,
+    PrCssProperty_BorderInlineStart, PrCssProperty_BorderInlineColor, PrCssProperty_All, PrCssProperty_BorderInline,
+    PrCssProperty_BorderInlineStart, PrCssProperty_BorderInlineStyle, PrCssProperty_All, PrCssProperty_BorderInline,
+    PrCssProperty_BorderInlineStart, PrCssProperty_BorderInlineWidth, PrCssProperty_All, PrCssProperty_BorderClip,
+    PrCssProperty_All, PrCssProperty_Border, PrCssProperty_BorderColor, PrCssProperty_BorderLeft,
+    PrCssProperty_All, PrCssProperty_Border, PrCssProperty_BorderStyle, PrCssProperty_BorderLeft,
+    PrCssProperty_All, PrCssProperty_Border, PrCssProperty_BorderWidth, PrCssProperty_BorderLeft,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_BorderClip, PrCssProperty_All,
+    PrCssProperty_Border, PrCssProperty_BorderColor, PrCssProperty_BorderRight, PrCssProperty_All,
+    PrCssProperty_Border, PrCssProperty_BorderStyle, PrCssProperty_BorderRight, PrCssProperty_All,
+    PrCssProperty_Border, PrCssProperty_BorderWidth, PrCssProperty_BorderRight, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_BorderBlockStartRadius, PrCssProperty_BorderInlineEndRadius,
+    PrCssProperty_All, PrCssProperty_BorderBlockStartRadius, PrCssProperty_BorderInlineStartRadius, PrCssProperty_All,
+    PrCssProperty_BorderClip, PrCssProperty_All, PrCssProperty_Border, PrCssProperty_BorderColor,
+    PrCssProperty_BorderTop, PrCssProperty_All, PrCssProperty_BorderRadius, PrCssProperty_BorderLeftRadius,
+    PrCssProperty_BorderTopRadius, PrCssProperty_All, PrCssProperty_BorderRadius, PrCssProperty_BorderRightRadius,
+    PrCssProperty_BorderTopRadius, PrCssProperty_All, PrCssProperty_Border, PrCssProperty_BorderStyle,
+    PrCssProperty_BorderTop, PrCssProperty_All, PrCssProperty_Border, PrCssProperty_BorderWidth,
+    PrCssProperty_BorderTop, PrCssProperty_All, PrCssProperty_Inset, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_BoxShadow, PrCssProperty_All, PrCssProperty_BoxShadow,
+    PrCssProperty_All, PrCssProperty_BoxShadow, PrCssProperty_All, PrCssProperty_BoxShadow,
+    PrCssProperty_All, PrCssProperty_BoxShadow, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_Caret, PrCssProperty_All, PrCssProperty_Caret, PrCssProperty_All,
-    PrCssProperty_Caret, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_Caret, PrCssProperty_All, PrCssProperty_Caret,
+    PrCssProperty_All, PrCssProperty_Caret, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_Columns, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_Gap, PrCssProperty_All, PrCssProperty_Columns,
-    PrCssProperty_All, PrCssProperty_RuleBreak, PrCssProperty_All, PrCssProperty_Rule,
-    PrCssProperty_ColumnRule, PrCssProperty_RuleColor, PrCssProperty_All, PrCssProperty_RuleInset,
-    PrCssProperty_ColumnRuleInset, PrCssProperty_RuleInsetCap, PrCssProperty_RuleInsetEnd, PrCssProperty_ColumnRuleInsetCap,
-    PrCssProperty_ColumnRuleInsetEnd, PrCssProperty_All, PrCssProperty_RuleInset, PrCssProperty_ColumnRuleInset,
-    PrCssProperty_RuleInsetCap, PrCssProperty_RuleInsetStart, PrCssProperty_ColumnRuleInsetCap, PrCssProperty_ColumnRuleInsetStart,
-    PrCssProperty_All, PrCssProperty_RuleInset, PrCssProperty_ColumnRuleInset, PrCssProperty_RuleInsetEnd,
-    PrCssProperty_RuleInsetJunction, PrCssProperty_ColumnRuleInsetEnd, PrCssProperty_ColumnRuleInsetJunction, PrCssProperty_All,
-    PrCssProperty_RuleInset, PrCssProperty_ColumnRuleInset, PrCssProperty_RuleInsetJunction, PrCssProperty_RuleInsetStart,
-    PrCssProperty_ColumnRuleInsetJunction, PrCssProperty_ColumnRuleInsetStart, PrCssProperty_All, PrCssProperty_Rule,
-    PrCssProperty_ColumnRule, PrCssProperty_RuleStyle, PrCssProperty_All, PrCssProperty_RuleVisibilityItems,
-    PrCssProperty_All, PrCssProperty_Rule, PrCssProperty_ColumnRule, PrCssProperty_RuleWidth,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_Columns, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_ContainIntrinsicSize,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_ContainIntrinsicSize, PrCssProperty_All,
-    PrCssProperty_Container, PrCssProperty_All, PrCssProperty_Container, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_Columns,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_Gap, PrCssProperty_All,
+    PrCssProperty_Columns, PrCssProperty_All, PrCssProperty_RuleBreak, PrCssProperty_All,
+    PrCssProperty_Rule, PrCssProperty_ColumnRule, PrCssProperty_RuleColor, PrCssProperty_All,
+    PrCssProperty_RuleInset, PrCssProperty_ColumnRuleInset, PrCssProperty_RuleInsetCap, PrCssProperty_RuleInsetEnd,
+    PrCssProperty_ColumnRuleInsetCap, PrCssProperty_ColumnRuleInsetEnd, PrCssProperty_All, PrCssProperty_RuleInset,
+    PrCssProperty_ColumnRuleInset, PrCssProperty_RuleInsetCap, PrCssProperty_RuleInsetStart, PrCssProperty_ColumnRuleInsetCap,
+    PrCssProperty_ColumnRuleInsetStart, PrCssProperty_All, PrCssProperty_RuleInset, PrCssProperty_ColumnRuleInset,
+    PrCssProperty_RuleInsetEnd, PrCssProperty_RuleInsetJunction, PrCssProperty_ColumnRuleInsetEnd, PrCssProperty_ColumnRuleInsetJunction,
+    PrCssProperty_All, PrCssProperty_RuleInset, PrCssProperty_ColumnRuleInset, PrCssProperty_RuleInsetJunction,
+    PrCssProperty_RuleInsetStart, PrCssProperty_ColumnRuleInsetJunction, PrCssProperty_ColumnRuleInsetStart, PrCssProperty_All,
+    PrCssProperty_Rule, PrCssProperty_ColumnRule, PrCssProperty_RuleStyle, PrCssProperty_All,
+    PrCssProperty_RuleVisibilityItems, PrCssProperty_All, PrCssProperty_Rule, PrCssProperty_ColumnRule,
+    PrCssProperty_RuleWidth, PrCssProperty_All, PrCssProperty_All, PrCssProperty_Columns,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_ContainIntrinsicSize, PrCssProperty_All, PrCssProperty_All, PrCssProperty_ContainIntrinsicSize,
+    PrCssProperty_All, PrCssProperty_Container, PrCssProperty_All, PrCssProperty_Container,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_CornerShape, PrCssProperty_CornerBottomShape, PrCssProperty_CornerLeftShape,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_CornerShape, PrCssProperty_CornerBottomShape,
-    PrCssProperty_CornerRightShape, PrCssProperty_All, PrCssProperty_All, PrCssProperty_CornerBlockEndShape,
-    PrCssProperty_CornerInlineEndShape, PrCssProperty_All, PrCssProperty_All, PrCssProperty_CornerBlockEndShape,
-    PrCssProperty_CornerInlineStartShape, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_CornerBlockStartShape,
-    PrCssProperty_CornerInlineEndShape, PrCssProperty_All, PrCssProperty_All, PrCssProperty_CornerBlockStartShape,
-    PrCssProperty_CornerInlineStartShape, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_CornerShape, PrCssProperty_CornerLeftShape, PrCssProperty_CornerTopShape, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_CornerShape, PrCssProperty_CornerRightShape, PrCssProperty_CornerTopShape,
+    PrCssProperty_CornerLeftShape, PrCssProperty_All, PrCssProperty_All, PrCssProperty_CornerShape,
+    PrCssProperty_CornerBottomShape, PrCssProperty_CornerRightShape, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_CornerBlockEndShape, PrCssProperty_CornerInlineEndShape, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_CornerBlockEndShape, PrCssProperty_CornerInlineStartShape, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_Cue, PrCssProperty_All, PrCssProperty_Cue, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_CornerBlockStartShape, PrCssProperty_CornerInlineEndShape, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_CornerBlockStartShape, PrCssProperty_CornerInlineStartShape, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_CornerShape, PrCssProperty_CornerLeftShape, PrCssProperty_CornerTopShape,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_CornerShape, PrCssProperty_CornerRightShape,
+    PrCssProperty_CornerTopShape, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_Cue, PrCssProperty_All, PrCssProperty_Cue,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_Flex,
-    PrCssProperty_All, PrCssProperty_FlexFlow, PrCssProperty_All, PrCssProperty_Flex,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_Flex, PrCssProperty_All,
-    PrCssProperty_FlexFlow, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_Font,
-    PrCssProperty_All, PrCssProperty_Font, PrCssProperty_All, PrCssProperty_Font,
-    PrCssProperty_All, PrCssProperty_Font, PrCssProperty_All, PrCssProperty_Font,
-    PrCssProperty_All, PrCssProperty_Font, PrCssProperty_All, PrCssProperty_Font,
-    PrCssProperty_All, PrCssProperty_Font, PrCssProperty_All, PrCssProperty_Font,
-    PrCssProperty_All, PrCssProperty_FontSynthesis, PrCssProperty_All, PrCssProperty_FontSynthesis,
-    PrCssProperty_All, PrCssProperty_FontSynthesis, PrCssProperty_All, PrCssProperty_FontSynthesis,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_Flex, PrCssProperty_All, PrCssProperty_FlexFlow, PrCssProperty_All,
+    PrCssProperty_Flex, PrCssProperty_All, PrCssProperty_All, PrCssProperty_Flex,
+    PrCssProperty_All, PrCssProperty_FlexFlow, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_Font, PrCssProperty_All, PrCssProperty_Font, PrCssProperty_All,
+    PrCssProperty_Font, PrCssProperty_All, PrCssProperty_Font, PrCssProperty_All,
+    PrCssProperty_Font, PrCssProperty_All, PrCssProperty_Font, PrCssProperty_All,
+    PrCssProperty_Font, PrCssProperty_All, PrCssProperty_Font, PrCssProperty_All,
+    PrCssProperty_Font, PrCssProperty_All, PrCssProperty_FontSynthesis, PrCssProperty_All,
+    PrCssProperty_FontSynthesis, PrCssProperty_All, PrCssProperty_FontSynthesis, PrCssProperty_All,
+    PrCssProperty_FontSynthesis, PrCssProperty_All, PrCssProperty_Font, PrCssProperty_FontVariant,
     PrCssProperty_All, PrCssProperty_Font, PrCssProperty_FontVariant, PrCssProperty_All,
     PrCssProperty_Font, PrCssProperty_FontVariant, PrCssProperty_All, PrCssProperty_Font,
     PrCssProperty_FontVariant, PrCssProperty_All, PrCssProperty_Font, PrCssProperty_FontVariant,
     PrCssProperty_All, PrCssProperty_Font, PrCssProperty_FontVariant, PrCssProperty_All,
     PrCssProperty_Font, PrCssProperty_FontVariant, PrCssProperty_All, PrCssProperty_Font,
-    PrCssProperty_FontVariant, PrCssProperty_All, PrCssProperty_Font, PrCssProperty_All,
-    PrCssProperty_Font, PrCssProperty_All, PrCssProperty_Font, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_Font, PrCssProperty_All, PrCssProperty_Font,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_Grid, PrCssProperty_All, PrCssProperty_Grid, PrCssProperty_All,
-    PrCssProperty_Grid, PrCssProperty_All, PrCssProperty_GridArea, PrCssProperty_GridColumn,
-    PrCssProperty_All, PrCssProperty_GridArea, PrCssProperty_GridColumn, PrCssProperty_All,
-    PrCssProperty_GridArea, PrCssProperty_GridRow, PrCssProperty_All, PrCssProperty_GridArea,
-    PrCssProperty_GridRow, PrCssProperty_All, PrCssProperty_Grid, PrCssProperty_GridTemplate,
+    PrCssProperty_All, PrCssProperty_Grid, PrCssProperty_All, PrCssProperty_Grid,
+    PrCssProperty_All, PrCssProperty_Grid, PrCssProperty_All, PrCssProperty_GridArea,
+    PrCssProperty_GridColumn, PrCssProperty_All, PrCssProperty_GridArea, PrCssProperty_GridColumn,
+    PrCssProperty_All, PrCssProperty_GridArea, PrCssProperty_GridRow, PrCssProperty_All,
+    PrCssProperty_GridArea, PrCssProperty_GridRow, PrCssProperty_All, PrCssProperty_Grid,
+    PrCssProperty_GridTemplate, PrCssProperty_All, PrCssProperty_Grid, PrCssProperty_GridTemplate,
     PrCssProperty_All, PrCssProperty_Grid, PrCssProperty_GridTemplate, PrCssProperty_All,
-    PrCssProperty_Grid, PrCssProperty_GridTemplate, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_Size, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_Size, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_InsetBlock, PrCssProperty_All,
-    PrCssProperty_InsetBlock, PrCssProperty_All, PrCssProperty_InsetInline, PrCssProperty_All,
-    PrCssProperty_InsetInline, PrCssProperty_All, PrCssProperty_All, PrCssProperty_InterestDelay,
-    PrCssProperty_All, PrCssProperty_InterestDelay, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_PlaceContent, PrCssProperty_All, PrCssProperty_PlaceItems,
-    PrCssProperty_All, PrCssProperty_PlaceSelf, PrCssProperty_All, PrCssProperty_Inset,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_InsetBlock,
+    PrCssProperty_All, PrCssProperty_InsetBlock, PrCssProperty_All, PrCssProperty_InsetInline,
+    PrCssProperty_All, PrCssProperty_InsetInline, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_InterestDelay, PrCssProperty_All, PrCssProperty_InterestDelay, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_PlaceContent, PrCssProperty_All,
+    PrCssProperty_PlaceItems, PrCssProperty_All, PrCssProperty_PlaceSelf, PrCssProperty_All,
+    PrCssProperty_Inset, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_Font,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_ListStyle, PrCssProperty_All, PrCssProperty_ListStyle,
-    PrCssProperty_All, PrCssProperty_ListStyle, PrCssProperty_All, PrCssProperty_MarginBlock,
-    PrCssProperty_All, PrCssProperty_MarginBlock, PrCssProperty_All, PrCssProperty_Margin,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_MarginInline, PrCssProperty_All,
-    PrCssProperty_MarginInline, PrCssProperty_All, PrCssProperty_Margin, PrCssProperty_All,
-    PrCssProperty_Margin, PrCssProperty_All, PrCssProperty_Margin, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_Marker, PrCssProperty_All, PrCssProperty_Marker,
+    PrCssProperty_Font, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_ListStyle, PrCssProperty_All,
+    PrCssProperty_ListStyle, PrCssProperty_All, PrCssProperty_ListStyle, PrCssProperty_All,
+    PrCssProperty_MarginBlock, PrCssProperty_All, PrCssProperty_MarginBlock, PrCssProperty_All,
+    PrCssProperty_Margin, PrCssProperty_All, PrCssProperty_All, PrCssProperty_MarginInline,
+    PrCssProperty_All, PrCssProperty_MarginInline, PrCssProperty_All, PrCssProperty_Margin,
+    PrCssProperty_All, PrCssProperty_Margin, PrCssProperty_All, PrCssProperty_Margin,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_Marker, PrCssProperty_All,
+    PrCssProperty_Marker, PrCssProperty_All, PrCssProperty_All, PrCssProperty_Marker,
+    PrCssProperty_All, PrCssProperty_Mask, PrCssProperty_MaskBorder, PrCssProperty_All,
     PrCssProperty_Mask, PrCssProperty_MaskBorder, PrCssProperty_All, PrCssProperty_Mask,
     PrCssProperty_MaskBorder, PrCssProperty_All, PrCssProperty_Mask, PrCssProperty_MaskBorder,
     PrCssProperty_All, PrCssProperty_Mask, PrCssProperty_MaskBorder, PrCssProperty_All,
     PrCssProperty_Mask, PrCssProperty_MaskBorder, PrCssProperty_All, PrCssProperty_Mask,
-    PrCssProperty_MaskBorder, PrCssProperty_All, PrCssProperty_Mask, PrCssProperty_All,
-    PrCssProperty_Mask, PrCssProperty_All, PrCssProperty_Mask, PrCssProperty_All,
-    PrCssProperty_Mask, PrCssProperty_All, PrCssProperty_Mask, PrCssProperty_All,
-    PrCssProperty_Mask, PrCssProperty_All, PrCssProperty_Mask, PrCssProperty_All,
-    PrCssProperty_Mask, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_MaxSize,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_MaxSize,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_MinSize, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_MinSize, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_Mask, PrCssProperty_All, PrCssProperty_Mask,
+    PrCssProperty_All, PrCssProperty_Mask, PrCssProperty_All, PrCssProperty_Mask,
+    PrCssProperty_All, PrCssProperty_Mask, PrCssProperty_All, PrCssProperty_Mask,
+    PrCssProperty_All, PrCssProperty_Mask, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_MaxSize, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_MaxSize, PrCssProperty_All, PrCssProperty_All, PrCssProperty_MinSize,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_MinSize,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_Offset, PrCssProperty_All, PrCssProperty_Offset, PrCssProperty_All,
-    PrCssProperty_Offset, PrCssProperty_All, PrCssProperty_Offset, PrCssProperty_All,
-    PrCssProperty_Offset, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_Outline, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_Outline, PrCssProperty_All, PrCssProperty_Outline, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_Offset, PrCssProperty_All, PrCssProperty_Offset,
+    PrCssProperty_All, PrCssProperty_Offset, PrCssProperty_All, PrCssProperty_Offset,
+    PrCssProperty_All, PrCssProperty_Offset, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_Outline, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_Outline, PrCssProperty_All, PrCssProperty_Outline,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_OverflowClipMarginBlock,
+    PrCssProperty_All, PrCssProperty_OverflowClipMarginBlock, PrCssProperty_All, PrCssProperty_OverflowClipMargin,
+    PrCssProperty_All, PrCssProperty_OverflowClipMarginInline, PrCssProperty_All, PrCssProperty_OverflowClipMarginInline,
+    PrCssProperty_All, PrCssProperty_OverflowClipMargin, PrCssProperty_All, PrCssProperty_OverflowClipMargin,
+    PrCssProperty_All, PrCssProperty_OverflowClipMargin, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_Overflow, PrCssProperty_All, PrCssProperty_Overflow,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_Overflow,
-    PrCssProperty_All, PrCssProperty_Overflow, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_OverscrollBehavior, PrCssProperty_All,
-    PrCssProperty_OverscrollBehavior, PrCssProperty_All, PrCssProperty_PaddingBlock, PrCssProperty_All,
-    PrCssProperty_PaddingBlock, PrCssProperty_All, PrCssProperty_Padding, PrCssProperty_All,
-    PrCssProperty_PaddingInline, PrCssProperty_All, PrCssProperty_PaddingInline, PrCssProperty_All,
+    PrCssProperty_OverscrollBehavior, PrCssProperty_All, PrCssProperty_OverscrollBehavior, PrCssProperty_All,
+    PrCssProperty_PaddingBlock, PrCssProperty_All, PrCssProperty_PaddingBlock, PrCssProperty_All,
+    PrCssProperty_Padding, PrCssProperty_All, PrCssProperty_PaddingInline, PrCssProperty_All,
+    PrCssProperty_PaddingInline, PrCssProperty_All, PrCssProperty_Padding, PrCssProperty_All,
     PrCssProperty_Padding, PrCssProperty_All, PrCssProperty_Padding, PrCssProperty_All,
-    PrCssProperty_Padding, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_Pause, PrCssProperty_All, PrCssProperty_Pause, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_PointerTimeline,
-    PrCssProperty_All, PrCssProperty_PointerTimeline, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_PositionTry, PrCssProperty_All,
-    PrCssProperty_PositionTry, PrCssProperty_All, PrCssProperty_All, PrCssProperty_ColorAdjust,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_Pause, PrCssProperty_All,
+    PrCssProperty_Pause, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_PointerTimeline, PrCssProperty_All, PrCssProperty_PointerTimeline,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_Rest,
-    PrCssProperty_All, PrCssProperty_Rest, PrCssProperty_All, PrCssProperty_Inset,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_Gap, PrCssProperty_All,
-    PrCssProperty_RuleBreak, PrCssProperty_All, PrCssProperty_Rule, PrCssProperty_RowRule,
-    PrCssProperty_RuleColor, PrCssProperty_All, PrCssProperty_RuleInset, PrCssProperty_RowRuleInset,
-    PrCssProperty_RuleInsetCap, PrCssProperty_RuleInsetEnd, PrCssProperty_RowRuleInsetCap, PrCssProperty_RowRuleInsetEnd,
-    PrCssProperty_All, PrCssProperty_RuleInset, PrCssProperty_RowRuleInset, PrCssProperty_RuleInsetCap,
-    PrCssProperty_RuleInsetStart, PrCssProperty_RowRuleInsetCap, PrCssProperty_RowRuleInsetStart, PrCssProperty_All,
-    PrCssProperty_RuleInset, PrCssProperty_RowRuleInset, PrCssProperty_RuleInsetEnd, PrCssProperty_RuleInsetJunction,
-    PrCssProperty_RowRuleInsetEnd, PrCssProperty_RowRuleInsetJunction, PrCssProperty_All, PrCssProperty_RuleInset,
-    PrCssProperty_RowRuleInset, PrCssProperty_RuleInsetJunction, PrCssProperty_RuleInsetStart, PrCssProperty_RowRuleInsetJunction,
-    PrCssProperty_RowRuleInsetStart, PrCssProperty_All, PrCssProperty_Rule, PrCssProperty_RowRule,
-    PrCssProperty_RuleStyle, PrCssProperty_All, PrCssProperty_RuleVisibilityItems, PrCssProperty_All,
-    PrCssProperty_Rule, PrCssProperty_RowRule, PrCssProperty_RuleWidth, PrCssProperty_All,
+    PrCssProperty_PositionTry, PrCssProperty_All, PrCssProperty_PositionTry, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_ColorAdjust, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_ScrollMarginBlock,
-    PrCssProperty_All, PrCssProperty_ScrollMarginBlock, PrCssProperty_All, PrCssProperty_ScrollMargin,
-    PrCssProperty_All, PrCssProperty_ScrollMarginInline, PrCssProperty_All, PrCssProperty_ScrollMarginInline,
-    PrCssProperty_All, PrCssProperty_ScrollMargin, PrCssProperty_All, PrCssProperty_ScrollMargin,
-    PrCssProperty_All, PrCssProperty_ScrollMargin, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_ScrollPaddingBlock, PrCssProperty_All, PrCssProperty_ScrollPaddingBlock, PrCssProperty_All,
-    PrCssProperty_ScrollPadding, PrCssProperty_All, PrCssProperty_ScrollPaddingInline, PrCssProperty_All,
-    PrCssProperty_ScrollPaddingInline, PrCssProperty_All, PrCssProperty_ScrollPadding, PrCssProperty_All,
-    PrCssProperty_ScrollPadding, PrCssProperty_All, PrCssProperty_ScrollPadding, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_ScrollTimeline, PrCssProperty_All, PrCssProperty_ScrollTimeline, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_TextAlign, PrCssProperty_All, PrCssProperty_TextAlign,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_TextBox,
-    PrCssProperty_All, PrCssProperty_TextBox, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_TextDecoration, PrCssProperty_All, PrCssProperty_All, PrCssProperty_TextDecoration,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_TextDecoration, PrCssProperty_All, PrCssProperty_TextDecoration,
-    PrCssProperty_All, PrCssProperty_TextEmphasis, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_TextEmphasis, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_GlyphOrientationVertical,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_WhiteSpace, PrCssProperty_TextWrap, PrCssProperty_All,
-    PrCssProperty_TextWrap, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_Rest, PrCssProperty_All, PrCssProperty_Rest,
     PrCssProperty_All, PrCssProperty_Inset, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_Gap, PrCssProperty_All, PrCssProperty_RuleBreak, PrCssProperty_All,
+    PrCssProperty_Rule, PrCssProperty_RowRule, PrCssProperty_RuleColor, PrCssProperty_All,
+    PrCssProperty_RuleInset, PrCssProperty_RowRuleInset, PrCssProperty_RuleInsetCap, PrCssProperty_RuleInsetEnd,
+    PrCssProperty_RowRuleInsetCap, PrCssProperty_RowRuleInsetEnd, PrCssProperty_All, PrCssProperty_RuleInset,
+    PrCssProperty_RowRuleInset, PrCssProperty_RuleInsetCap, PrCssProperty_RuleInsetStart, PrCssProperty_RowRuleInsetCap,
+    PrCssProperty_RowRuleInsetStart, PrCssProperty_All, PrCssProperty_RuleInset, PrCssProperty_RowRuleInset,
+    PrCssProperty_RuleInsetEnd, PrCssProperty_RuleInsetJunction, PrCssProperty_RowRuleInsetEnd, PrCssProperty_RowRuleInsetJunction,
+    PrCssProperty_All, PrCssProperty_RuleInset, PrCssProperty_RowRuleInset, PrCssProperty_RuleInsetJunction,
+    PrCssProperty_RuleInsetStart, PrCssProperty_RowRuleInsetJunction, PrCssProperty_RowRuleInsetStart, PrCssProperty_All,
+    PrCssProperty_Rule, PrCssProperty_RowRule, PrCssProperty_RuleStyle, PrCssProperty_All,
+    PrCssProperty_RuleVisibilityItems, PrCssProperty_All, PrCssProperty_Rule, PrCssProperty_RowRule,
+    PrCssProperty_RuleWidth, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_ScrollMarginBlock, PrCssProperty_All, PrCssProperty_ScrollMarginBlock,
+    PrCssProperty_All, PrCssProperty_ScrollMargin, PrCssProperty_All, PrCssProperty_ScrollMarginInline,
+    PrCssProperty_All, PrCssProperty_ScrollMarginInline, PrCssProperty_All, PrCssProperty_ScrollMargin,
+    PrCssProperty_All, PrCssProperty_ScrollMargin, PrCssProperty_All, PrCssProperty_ScrollMargin,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_ScrollPaddingBlock, PrCssProperty_All,
+    PrCssProperty_ScrollPaddingBlock, PrCssProperty_All, PrCssProperty_ScrollPadding, PrCssProperty_All,
+    PrCssProperty_ScrollPaddingInline, PrCssProperty_All, PrCssProperty_ScrollPaddingInline, PrCssProperty_All,
+    PrCssProperty_ScrollPadding, PrCssProperty_All, PrCssProperty_ScrollPadding, PrCssProperty_All,
+    PrCssProperty_ScrollPadding, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_ScrollTimeline, PrCssProperty_All,
+    PrCssProperty_ScrollTimeline, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_TextAlign,
+    PrCssProperty_All, PrCssProperty_TextAlign, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_TextBox, PrCssProperty_All, PrCssProperty_TextBox,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_TextDecoration, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_TextDecoration, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_TextDecoration,
+    PrCssProperty_All, PrCssProperty_TextDecoration, PrCssProperty_All, PrCssProperty_TextEmphasis,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_TextEmphasis,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_GlyphOrientationVertical, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_WhiteSpace,
+    PrCssProperty_TextWrap, PrCssProperty_All, PrCssProperty_TextWrap, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_Inset,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_Transition, PrCssProperty_All,
     PrCssProperty_Transition, PrCssProperty_All, PrCssProperty_Transition, PrCssProperty_All,
     PrCssProperty_Transition, PrCssProperty_All, PrCssProperty_Transition, PrCssProperty_All,
-    PrCssProperty_Transition, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_ViewTimeline, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_ViewTimeline, PrCssProperty_All, PrCssProperty_ViewTimeline, PrCssProperty_All,
+    PrCssProperty_ViewTimeline, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_WhiteSpace,
+    PrCssProperty_All, PrCssProperty_WhiteSpace, PrCssProperty_All, PrCssProperty_All,
+    PrCssProperty_Size, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
     PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_WhiteSpace, PrCssProperty_All, PrCssProperty_WhiteSpace,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_Size, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All, PrCssProperty_All, PrCssProperty_All,
-    PrCssProperty_All, PrCssProperty_All,
 };
 
 PrStringView cssPropertyInitial(PrCssProperty property) {

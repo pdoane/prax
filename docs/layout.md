@@ -1367,9 +1367,9 @@ and costs its segments wherever it is appended. A part that places a box of a li
 move the box while the part stays as it is, is not cached. The chunk instead records where that box is, and is current
 only while the box stays there. A recording names the container that a recorded item is in as one of its own, as a
 container around it, or as the own space of a layer around it, by node, or as none, past the viewport. A box that only
-clips has a container for each of its fragments, which clips to that fragment's padding box
-(css-break-4/#break-decoration). A recording tells these apart by their clips, and a name by node means the fragment
-that the walk entered last.
+clips has a container for each of its fragments, which clips to that fragment's overflow clip edge
+(css-break-4/#break-decoration, css-overflow-4/#overflow-clip-margin). A recording tells these apart by their clips,
+and a name by node means the fragment that the walk entered last.
 
 A layout drops what is cached for the fragments that it replaces. A recording embeds its commands in batches of
 bounded size, so that a player skips the batches outside its clip by their bounds (`prDrawListBounds`), and the cost of
@@ -1406,8 +1406,8 @@ from, and the scene plays the layer inside what it resolves to.
   round arcs each vertex, at most half the shorter of its sides.
 - **The clip rectangle** applies only to an absolutely positioned box, with its auto edges at the border box's edges
   (css-masking-1/#clip-property). The box group records that it applies (`clipped`). The box is then a container
-  whose clip is the rectangle, cut by its padding box in the axes that its overflow clips. A fixed box in it that the
-  viewport holds escapes it, as it escapes an overflow clip.
+  whose clip is the rectangle, cut by its overflow clip edge in the axes that its overflow clips. A fixed box in it
+  that the viewport holds escapes it, as it escapes an overflow clip.
 - **Clip paths of rounded rectangles.** A clip path whose shape is an inset, a circle or an ellipse is recorded as a
   rectangle with round or square corners (`PushClipCornerRect`), which a renderer clips to without drawing its
   coverage. Any other shape is recorded as its outline.
@@ -1436,9 +1436,11 @@ from, and the scene plays the layer inside what it resolves to.
   its fixed boxes stay in place as the viewport scrolls. Its filter and blending apply around its containers.
 - **Hit testing.** A clip path and a clip rectangle clip where the box and its content are hit. A mask and a filter do
   not (css-masking-1/#clipping-paths).
-- **Curved containers.** A container's clip is curved at its padding box's corners where the clip is that padding box,
-  in both axes (css-backgrounds-3/#corner-clipping). The recording's container carries the corners, so the scene clips
-  to them and hit testing excludes what lies outside them, as the walk's hit test does.
+- **Curved containers.** A container's clip is curved where the clip is its overflow clip edge in both axes. The
+  corners follow the border box's corners, inward to an edge inside the border edge (css-backgrounds-3/#corner-clipping)
+  and outward, growing as an outer shadow's corners grow, to an edge past it (css-overflow-4/#overflow-clip-margin).
+  The recording's container carries the corners, so the scene clips to them and hit testing excludes what lies outside
+  them, as the walk's hit test does.
 
 ## Animations and compositing (`pr/layout_animation.h`, `pr/layout_compositor.h`)
 
