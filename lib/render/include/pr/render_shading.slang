@@ -87,7 +87,7 @@ float2 renderShadowRange(PrRenderShadowRecord shadow, int2 low, int2 high) {
     // The least level whose blocks are as wide as the texels, so that two blocks along each axis cover them.
     uint size = uint(shadow.size);
     uint extent = uint(max(high.x - low.x, high.y - low.y));
-    uint level = clamp(firstbithigh(extent) + 1, 1, renderShadowRangeLevels(size));
+    uint level = clamp(firstbithigh(extent) + 1, kPrRenderShadowRangeFirstLevel, renderShadowRangeLevels(size));
     int2 first = low >> int(level);
     int2 last = high >> int(level);
     // Texels wider than the map's last level, which has one block, span more blocks than are read.

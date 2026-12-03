@@ -469,6 +469,10 @@ struct PrRenderShadowRecord {
     uint32_t _pad0;
 };
 
+// The first level of a shadow map's ranges (pr/render_shadow_ranges.slang), of blocks of 4 texels a side. A filter's
+// disc is at least a texel in radius, so the texels that it reads span at least 3, and blocks of 2 would not be read.
+PR_RENDER_CONSTANT(kPrRenderShadowRangeFirstLevel, 2)
+
 // The scene behind the surfaces of the materials that read it (pr/render_behind.slang): the handle of the texture that
 // holds the camera's view of the surfaces that do not blend, with its background, each level a blur of the one before,
 // the handle of its sampler, and its last level, which is below zero for a pass that has no such texture.

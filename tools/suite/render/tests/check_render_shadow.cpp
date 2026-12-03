@@ -57,12 +57,13 @@ TEST_CASE("a shadow map's ranges hold the least and the greatest depth of each b
         REQUIRE(ranges.id != 0);
 
         // The levels' blocks, by the layout of pr/render_shadow_ranges.slang.
-        uint32_t levels = 0;
+        uint32_t levels = kPrRenderShadowRangeFirstLevel;
         uint64_t blocks = 0;
-        while ((1u << levels) < kSize) {
-            ++levels;
+        for (;; ++levels) {
             uint64_t width = (kSize + (1u << levels) - 1) >> levels;
             blocks += width * width;
+            if (width == 1)
+                break;
         }
         uint64_t size = blocks * 2 * sizeof(float);
         PrGpuBufferDesc readbackDesc{.size = size, .memory = PrGpuMemory_Readback};
@@ -80,7 +81,7 @@ TEST_CASE("a shadow map's ranges hold the least and the greatest depth of each b
 
         uint32_t wrong = 0;
         uint64_t index = 0;
-        for (uint32_t level = 1; level <= levels; ++level) {
+        for (uint32_t level = kPrRenderShadowRangeFirstLevel; level <= levels; ++level) {
             uint32_t side = 1u << level;
             uint32_t width = (kSize + side - 1) / side;
             for (uint32_t by = 0; by < width; ++by) {

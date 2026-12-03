@@ -48,8 +48,8 @@ void recordRanges(void* PR_NULLABLE context, PrGpuCommands* commands) {
         .size = c.size,
     };
     prGpuCommandsSetPipeline(commands, pipeline);
-    for (uint32_t level = 1; level <= c.levels; ++level) {
-        if (level > 1)
+    for (uint32_t level = kPrRenderShadowRangeFirstLevel; level <= c.levels; ++level) {
+        if (level > kPrRenderShadowRangeFirstLevel)
             prGpuCommandsBufferBarrier(commands, ranges, PrGpuAccessFlag_ComputeWrite, PrGpuAccessFlag_ComputeRead);
         uniforms.level = level;
         prGpuCommandsSetUniforms(commands, &uniforms, sizeof(uniforms));
@@ -125,13 +125,14 @@ PrGpuGraphBuffer prRenderShadowRangesAdd(PrRender* render, PrGpuGraph* graph, Pr
     Render* r = render;
     if (mapSize < 2 || renderShadowPipeline(r, RenderShadowPipeline_Ranges).id == 0)
         return PrGpuGraphBuffer{};
-    // As many levels as it takes for one block to cover the map, each block two floats.
-    uint32_t levels = 0;
+    // From the first level, as many as it takes for one block to cover the map, each block two floats.
+    uint32_t levels = kPrRenderShadowRangeFirstLevel;
     uint64_t blocks = 0;
-    while ((1u << levels) < mapSize) {
-        ++levels;
+    for (;; ++levels) {
         uint64_t width = rangeWidth(mapSize, levels);
         blocks += width * width;
+        if (width == 1)
+            break;
     }
     PrGpuBufferDesc desc{
         .size = blocks * 2 * sizeof(float),

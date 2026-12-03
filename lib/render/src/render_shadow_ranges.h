@@ -12,7 +12,7 @@ namespace pr_impl {
 #endif
 
 // What a dispatch reads: the map of `size` texels a side, the ranges' buffer, which it reads by `ranges` and writes
-// through `rangesWrite`, and the level that it fills from the one before, or from the map for level 1.
+// through `rangesWrite`, and the level that it fills from the one before, or from the map for the first level.
 struct RenderShadowRangesUniforms {
     uint32_t map;
     uint32_t ranges;
