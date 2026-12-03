@@ -5,23 +5,18 @@ pr_library(fetch INCLUDE include
     src/fetch_load.cpp
 )
 target_link_libraries(pr_fetch PUBLIC prax::net prax::http prax::compress prax::mime prax::storage PRIVATE
-                                      prax::core_cpp)
+                                      prax::core_cpp prax::url)
 
-if (PR_FETCH_BUILTIN)
-    target_sources(pr_fetch PRIVATE
-        backends/builtin/src/fetch_builtin.cpp
-        backends/builtin/src/fetch_cache.cpp
-    )
-    pr_headers(pr_fetch PUBLIC backends/builtin/include)
-    target_compile_definitions(pr_fetch PRIVATE PR_FETCH_HAS_BUILTIN)
-    target_link_libraries(pr_fetch PRIVATE prax::url)
-endif()
+# What the backends share: the header lists that a fetch owns, and the checks of main fetch that each response passes.
+pr_backend_shared(fetch shared SOURCES backends/shared/src/fetch_shared.cpp)
 
-if (PR_FETCH_INTERCEPT)
-    target_sources(pr_fetch PRIVATE backends/intercept/src/fetch_intercept.cpp)
-    pr_headers(pr_fetch PUBLIC backends/intercept/include)
-    target_link_libraries(pr_fetch PRIVATE prax::url)
-endif()
+pr_backend(fetch builtin SHARED shared INCLUDE backends/builtin/include SOURCES
+    backends/builtin/src/fetch_builtin.cpp
+    backends/builtin/src/fetch_cache.cpp
+)
+pr_backend(fetch intercept SHARED shared INCLUDE backends/intercept/include SOURCES
+    backends/intercept/src/fetch_intercept.cpp
+)
 
 if (PR_JS)
     pr_library(fetch_quickjs INCLUDE quickjs/include

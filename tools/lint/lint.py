@@ -3122,11 +3122,12 @@ WEBREF = os.path.join(ROOT, "third_party", "webref", "ed")
 SHORTNAME = r"\b([a-z][a-z0-9]*(?:-[a-z0-9]+)*)"
 
 # Matches a spec reference such as `css-syntax-3/#consume-escaped-code-point`: a spec's shortname and the id of the
-# passage. An id may hold balanced parentheses, as in `attribute-value-(double-quoted)-state`, and does not end in the
+# passage. An id may hold balanced parentheses, as in `attribute-value-(double-quoted)-state`, may end in a question
+# mark if a closing parenthesis follows, as the ids of Fetch's algorithms named as questions do, and does not end in the
 # punctuation of the surrounding sentence. A shortname inside a URL is not a reference. A shortname may hold capitals,
 # as SVG2 and DOM-Parsing do.
 SPEC_ID = re.compile(r"(?<![\w./:-])([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)" +
-                     r"/#((?:[A-Za-z0-9_%]|[.:\-](?=[A-Za-z0-9_%(\-])|'(?=[A-Za-z]+-)|\([A-Za-z0-9_.:%\-]*\))+)")
+                     r"/#((?:[A-Za-z0-9_%]|[.:\-](?=[A-Za-z0-9_%(\-])|'(?=[A-Za-z]+-)|\([A-Za-z0-9_.,:%\-]*\)|\?(?=\)))+)")
 
 # Matches a shortname followed by a section number or a quoted name, which a reference does not use, on one line or
 # across a comment's line break.

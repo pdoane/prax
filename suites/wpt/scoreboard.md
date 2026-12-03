@@ -327,22 +327,22 @@ their rows; the diff of a change to it is what the change did.
 | beacon                             |       6/6 |       34/64 |   53.1% |
 | beacon/headers                     |     10/10 |       23/24 |   95.8% |
 | cors                               |     26/26 |     259/414 |   62.5% |
-| fetch/api                          |   180/193 |   1905/2582 |   73.7% |
+| fetch/api                          |   180/193 |   1925/2582 |   74.5% |
 | fetch/compression-dictionary       |     26/31 |       8/103 |    7.7% |
 | fetch/connection-pool              |       0/1 |         0/8 |    0.0% |
 | fetch/content-disposition          |       2/2 |         8/8 |  100.0% |
 | fetch/content-encoding             |     13/13 |        9/36 |   25.0% |
 | fetch/content-length               |       4/4 |       26/40 |   65.0% |
-| fetch/content-type                 |       4/4 |     106/154 |   68.8% |
-| fetch/corb                         |     19/22 |       31/85 |   36.4% |
-| fetch/cross-origin-resource-policy |       9/9 |       27/48 |   56.2% |
+| fetch/content-type                 |       4/4 |     129/154 |   83.7% |
+| fetch/corb                         |     20/22 |       37/85 |   43.5% |
+| fetch/cross-origin-resource-policy |       9/9 |       48/48 |  100.0% |
 | fetch/data-urls                    |       3/3 |     120/161 |   74.5% |
 | fetch/h1-parsing                   |     20/20 |      93/234 |   39.7% |
 | fetch/http-cache                   |     14/15 |     104/143 |   72.7% |
 | fetch/images                       |       1/1 |         1/1 |  100.0% |
 | fetch/metadata                     |     61/87 |    354/1675 |   21.1% |
-| fetch/nosniff                      |       6/6 |       32/65 |   49.2% |
-| fetch/orb                          |     10/14 |      80/147 |   54.4% |
+| fetch/nosniff                      |       6/6 |       55/65 |   84.6% |
+| fetch/orb                          |     11/14 |      83/147 |   56.4% |
 | fetch/origin                       |       0/1 |         2/2 |  100.0% |
 | fetch/range                        |      8/10 |        9/57 |   15.7% |
 | fetch/redirect-navigate            |       1/2 |       0/121 |    0.0% |
@@ -374,7 +374,7 @@ their rows; the diff of a change to it is what the change did.
 | websockets/security                |       4/4 |         2/4 |   50.0% |
 | websockets/stream                  |     21/21 |       0/159 |    0.0% |
 | websockets/unload-a-document       |     11/11 |        0/11 |    0.0% |
-| **total**                          | 2353/2581 | 10769/18660 |   57.7% |
+| **total**                          | 2355/2581 | 10865/18660 |   58.2% |
 
 ## performance
 

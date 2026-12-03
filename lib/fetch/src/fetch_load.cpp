@@ -177,6 +177,8 @@ void fetchEvent(void* PR_NULLABLE context, PrFetch* fetch, PrFetchEvent event) {
         case PrFetchEvent_Fail:
             finish(load, PrStatus_Io);
             break;
+        case PrFetchEvent_Redirect:
+            break;
     }
 }
 

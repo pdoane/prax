@@ -363,6 +363,10 @@ bool prHtmlPageIsFetching(const PrHtmlPage* page);
 // one.
 uint32_t prHtmlPageFetchCount(const PrHtmlPage* page);
 
+// Writes the URLs of up to `capacity` of the fetches that the page waits for to `out`, the navigation's document first,
+// and returns the number of those fetches (prHtmlPageFetchCount). The views are valid until the page changes.
+uint32_t prHtmlPageFetchUrls(const PrHtmlPage* page, PrStringView* PR_NULLABLE out, uint32_t capacity);
+
 // Returns the number of fetches that the page and the pages of its frames have started, as their scripts and documents
 // asked for resources, whether or not they were answered. It only grows.
 uint64_t prHtmlPageFetchesStarted(const PrHtmlPage* page);

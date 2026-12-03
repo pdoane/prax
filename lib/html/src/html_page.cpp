@@ -423,26 +423,35 @@ bool readBody(HtmlFetch* fetch, PrFetch* handle) {
     return true;
 }
 
-// Returns the values of the response's headers named `name` joined by commas, or the null string for none.
-PrRawString headersJoined(const PrFetch* fetch, PrStringView name) {
-    PrTextBuffer joined{};
-    bool any = false;
-    for (uint32_t i = 0; i < prFetchHeaderCount(fetch); ++i) {
-        PrFetchHeader header = prFetchHeader(fetch, i);
-        if (!prAsciiEqualsFold(header.name, name))
-            continue;
-        if (any)
-            prTextBufferAppend(&joined, ",");
-        prTextBufferAppend(&joined, header.value);
-        any = true;
-    }
-    PrRawString result = any ? prRawStringCopy(prTextBufferView(&joined)) : prRawStringNull();
-    prTextBufferReset(&joined);
-    return result;
-}
+// The metadata of a response that sniffing reads (mimesniff/#handling-a-resource): the serialized MIME type that its
+// Content-Type headers give, or the null string, and its sniffing flags.
+struct ResponseMime {
+    PrRawString type;
+    PrMimeSniffFlags sniffFlags;
+};
 
-PrRawString serverTimingOf(const PrFetch* fetch) {
-    return headersJoined(fetch, "server-timing");
+// Returns the metadata of the response that `fetch` received. The check-for-apache-bug flag reads only the last
+// Content-Type header (mimesniff/#check-for-apache-bug-flag).
+ResponseMime responseMimeOf(const PrFetch* fetch) {
+    ResponseMime mime{};
+    PrMimeType* type = nullptr;
+    if (prFetchResponseMimeType(fetch, &type))
+        mime.type = prMimeTypeSerialize(type);
+    prMimeTypeDestroy(type);
+    PrRawString options = prFetchHeaderCombined(fetch, "x-content-type-options");
+    if (prFetchIsNoSniff(prRawStringView(&options)))
+        mime.sniffFlags |= PrMimeSniffFlag_NoSniff;
+    prRawStringReset(&options);
+    PrStringView last{nullptr, 0};
+    uint32_t count = prFetchHeaderCount(fetch);
+    for (uint32_t i = 0; i < count; ++i) {
+        PrFetchHeader header = prFetchHeader(fetch, i);
+        if (prAsciiEqualsFold(header.name, "content-type"))
+            last = header.value;
+    }
+    if (last.data != nullptr && prMimeSniffIsApacheBugType(last))
+        mime.sniffFlags |= PrMimeSniffFlag_CheckForApacheBug;
+    return mime;
 }
 
 // Receives the fetch's events on the loop.
@@ -450,17 +459,13 @@ void fetchEvent(void* PR_NULLABLE context, PrFetch* handle, PrFetchEvent event) 
     HtmlFetch* fetch = static_cast<HtmlFetch*>(context);
     switch (event) {
         case PrFetchEvent_Response: {
-            PrStringView type = prFetchHeaderValue(handle, "content-type");
-            PrStringView language = prFetchHeaderValue(handle, "content-language");
-            PrStringView encoding = prFetchHeaderValue(handle, "content-encoding");
-            if (type.data != nullptr)
-                fetch->contentType = prRawStringCopy(type);
-            if (language.data != nullptr)
-                fetch->contentLanguage = prRawStringCopy(language);
-            if (encoding.data != nullptr)
-                fetch->contentEncoding = prRawStringCopy(encoding);
-            fetch->serverTiming = serverTimingOf(handle);
-            fetch->responseReferrerPolicy = headersJoined(handle, "referrer-policy");
+            ResponseMime mime = responseMimeOf(handle);
+            fetch->contentType = mime.type;
+            fetch->sniffFlags = mime.sniffFlags;
+            fetch->contentLanguage = prFetchHeaderCombined(handle, "content-language");
+            fetch->contentEncoding = prFetchHeaderCombined(handle, "content-encoding");
+            fetch->serverTiming = prFetchHeaderCombined(handle, "server-timing");
+            fetch->responseReferrerPolicy = prFetchHeaderCombined(handle, "referrer-policy");
             if (prFetchSentReferrer(handle).data != nullptr)
                 fetch->sentReferrer = prRawStringCopy(prFetchSentReferrer(handle));
             fetch->responseUrl = prRawStringCopy(prFetchUrl(handle));
@@ -3384,6 +3389,7 @@ struct DocumentLoadPiece {
     PrRawString referrerPolicy;  // Head: the Referrer-Policy headers joined by commas
     PrRawString sentReferrer;    // Head: the referrer that the request sent
     uint16_t responseStatus;     // Head
+    PrMimeSniffFlags sniffFlags; // Head: the flags of the response's metadata (mimesniff/#handling-a-resource)
     PrFetchTiming timing;        // Head and End: the fetch's measurements so far
 };
 
@@ -3586,17 +3592,13 @@ void documentLoadEvent(void* PR_NULLABLE context, PrFetch* fetch, PrFetchEvent e
             }
             piece->url = prRawStringCopy(prTextBufferView(&url));
             prTextBufferReset(&url);
-            PrStringView type = prFetchHeaderValue(fetch, "content-type");
-            PrStringView language = prFetchHeaderValue(fetch, "content-language");
-            PrStringView encoding = prFetchHeaderValue(fetch, "content-encoding");
-            if (type.data != nullptr)
-                piece->contentType = prRawStringCopy(type);
-            if (language.data != nullptr)
-                piece->contentLanguage = prRawStringCopy(language);
-            if (encoding.data != nullptr)
-                piece->contentEncoding = prRawStringCopy(encoding);
-            piece->serverTiming = serverTimingOf(fetch);
-            piece->referrerPolicy = headersJoined(fetch, "referrer-policy");
+            ResponseMime mime = responseMimeOf(fetch);
+            piece->contentType = mime.type;
+            piece->sniffFlags = mime.sniffFlags;
+            piece->contentLanguage = prFetchHeaderCombined(fetch, "content-language");
+            piece->contentEncoding = prFetchHeaderCombined(fetch, "content-encoding");
+            piece->serverTiming = prFetchHeaderCombined(fetch, "server-timing");
+            piece->referrerPolicy = prFetchHeaderCombined(fetch, "referrer-policy");
             if (prFetchSentReferrer(fetch).data != nullptr)
                 piece->sentReferrer = prRawStringCopy(prFetchSentReferrer(fetch));
             piece->responseStatus = prFetchStatus(fetch);
@@ -4489,6 +4491,23 @@ uint32_t prHtmlPageFetchCount(const PrHtmlPage* page) {
     uint32_t count = page->documentLoad != nullptr ? 1 : 0;
     for (const HtmlFetch* fetch = page->fetches; fetch != nullptr; fetch = fetch->next)
         count += fetch->answered ? 0 : 1;
+    return count;
+}
+
+uint32_t prHtmlPageFetchUrls(const PrHtmlPage* page, PrStringView* PR_NULLABLE out, uint32_t capacity) {
+    uint32_t count = 0;
+    if (page->documentLoad != nullptr) {
+        if (count < capacity)
+            out[count] = prRawStringView(&page->documentLoad->url);
+        ++count;
+    }
+    for (const HtmlFetch* fetch = page->fetches; fetch != nullptr; fetch = fetch->next) {
+        if (fetch->answered)
+            continue;
+        if (count < capacity)
+            out[count] = prRawStringView(&fetch->url);
+        ++count;
+    }
     return count;
 }
 

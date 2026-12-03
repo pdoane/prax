@@ -526,6 +526,14 @@ void reportDeadline(HostState& s) {
         for (const ServerSleep& sleep : requests.sleeps)
             waits += "; sleeps on " + sleep.target;
     }
+    for (const std::unique_ptr<Page>& page : s.pages) {
+        if (page->htmlPage == nullptr)
+            continue;
+        std::vector<PrStringView> urls(prHtmlPageFetchUrls(page->htmlPage, nullptr, 0));
+        prHtmlPageFetchUrls(page->htmlPage, urls.data(), uint32_t(urls.size()));
+        for (PrStringView url : urls)
+            waits += "; waits for " + std::string(url.data, url.size);
+    }
     fprintf(stderr, "%stheir run passed its deadline on the system's clock, at %.0f ms on the virtual clock, with %s\n",
         kTimingPrefix, s.now != nullptr ? *s.now - kVirtualStart : 0.0, waits.c_str());
 }

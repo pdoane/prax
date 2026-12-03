@@ -86,6 +86,7 @@ struct Probe {
     String origin;
     String referrer;
     PrFetchReferrerPolicy referrerPolicy;
+    PrFetchEmbedderPolicy embedderPolicy;
     PrFetch* PR_NULLABLE fetch;
     PrStatus created;
     NetLatch done;
@@ -107,8 +108,7 @@ void probeEvent(void* PR_NULLABLE context, PrFetch* fetch, PrFetchEvent event) {
         probe->responseType = prFetchResponseType(fetch);
         PrStringView url = prFetchUrl(fetch);
         probe->responseUrl.assign(url);
-        PrStringView type = prFetchHeaderValue(fetch, "content-type");
-        probe->type.assign(type);
+        probe->type = String::adopt(prFetchHeaderCombined(fetch, "content-type"));
     }
     uint8_t chunk[4096];
     for (size_t got = prFetchRead(fetch, chunk, sizeof(chunk)); got != 0; got =
@@ -136,6 +136,7 @@ void startProbe(void* PR_NULLABLE context) {
         .origin = probe->origin.isEmpty() ? PrStringView{} : PrStringView(probe->origin),
         .referrer = probe->referrer.isEmpty() ? PrStringView{} : PrStringView(probe->referrer),
         .referrerPolicy = probe->referrerPolicy,
+        .embedderPolicy = probe->embedderPolicy,
     };
     probe->created = prFetchCreate(probe->fetcher, &desc, probeEvent, probe, &probe->fetch);
     if (probe->created != PrStatus_Ok)
@@ -330,13 +331,28 @@ TEST_CASE("fetch: a status that is not ok is a response, not a network error") {
     reset(&fixture);
 }
 
-TEST_CASE("fetch: a file: URL is read from the disk, with the type of its extension, and http: needs an HTTP source") {
+TEST_CASE("fetch: a file: URL is read from the disk, with the type that its bytes and name identify, and http: needs an "
+        "HTTP source") {
     String directory = format("{}/files", PR_FETCH_TEST_DIR);
     REQUIRE(prFileCreateDirectory(directory));
     String page = format("{}/page one.html", directory);
     String empty = format("{}/empty.css", directory);
     REQUIRE(prFileWrite(page, PrByteView{reinterpret_cast<const uint8_t*>("<p>file"), 7}));
     REQUIRE(prFileWrite(empty, PrByteView{nullptr, 0}));
+    // XHTML keeps its own type, source code and plain text are text/plain, and text that looks like HTML in a .txt file
+    // is plain text.
+    struct Typed {
+        const char* name;
+        const char* content;
+        const char* type;
+    };
+    const Typed kTyped[] = {
+        {"page.xhtml", "<?xml version=\"1.0\"?><html/>", "application/xhtml+xml"},
+        {"main.py", "print(1)\n", "text/plain"},
+        {"notes.txt", "<p>notes\n", "text/plain"},
+    };
+    for (const Typed& typed : kTyped)
+        REQUIRE(prFileWrite(format("{}/{}", directory, typed.name), prStringBytes(typed.content)));
     PrNet* net = prNetNullCreate();
     PrFetchNetworkDesc desc{.net = net};
     PrFetchNetwork* fetcher = prFetchNetworkCreate(PrFetchNetworkBackend_Default, &desc);
@@ -351,6 +367,11 @@ TEST_CASE("fetch: a file: URL is read from the disk, with the type of its extens
     CHECK(nothing.type == "text/css");
     CHECK(nothing.received.isEmpty());
     CHECK(nothing.events.last() == PrFetchEvent_End);
+    for (const Typed& typed : kTyped) {
+        Probe probe{};
+        runOn(net, fetcher, &probe, format("file://{}/{}", directory, typed.name));
+        CHECK(probe.type == typed.type);
+    }
     Probe missing{};
     runOn(net, fetcher, &missing, format("file://{}/missing.html", directory));
     CHECK(missing.events.last() == PrFetchEvent_Fail);
@@ -511,6 +532,68 @@ TEST_CASE("fetch: a response from another origin is opaque to no-cors, and a sam
     run(&fixture, &redirect, urlOf(fixture, "/redirect"), PrFetchRedirect_Manual);
     CHECK(redirect.responseType == PrFetchResponseType_OpaqueRedirect);
     reset(&fixture);
+}
+
+TEST_CASE("fetch: an opaque response is received only if its resource policy and the client's embedder policy allow it") {
+    Fixture fixture{};
+    if (!open(&fixture))
+        return;
+    String origin = originOf(fixture);
+    auto blocked = [&](PrStringView path, PrFetchEmbedderPolicy policy, PrStringView from) {
+        Probe probe{.origin = String(from), .embedderPolicy = policy};
+        run(&fixture, &probe, otherUrlOf(fixture, path));
+        return probe.error == PrNetError_Blocked;
+    };
+    // Without an embedder policy, only a policy that names the response's own origin or site refuses it.
+    CHECK_FALSE(blocked("/cors", PrFetchEmbedderPolicy_UnsafeNone, origin));
+    CHECK(blocked("/cors?corp=same-origin", PrFetchEmbedderPolicy_UnsafeNone, origin));
+    CHECK_FALSE(blocked("/cors?corp=cross-origin", PrFetchEmbedderPolicy_UnsafeNone, origin));
+    // require-corp refuses a response without a policy, and a policy that is not one value is none.
+    CHECK(blocked("/cors", PrFetchEmbedderPolicy_RequireCorp, origin));
+    CHECK(blocked("/cors?corp=cross-origin&corp=cross-origin", PrFetchEmbedderPolicy_RequireCorp, origin));
+    CHECK_FALSE(blocked("/cors?corp=cross-origin", PrFetchEmbedderPolicy_RequireCorp, origin));
+    // A client of an opaque origin is another origin to every response.
+    CHECK_FALSE(blocked("/cors?corp=cross-origin", PrFetchEmbedderPolicy_RequireCorp, "null"));
+    CHECK(blocked("/cors?corp=same-origin", PrFetchEmbedderPolicy_RequireCorp, "null"));
+    // credentialless sends no credentials to another origin, so a response without a policy is received.
+    CHECK_FALSE(blocked("/cors", PrFetchEmbedderPolicy_Credentialless, origin));
+    // A response from the request's own origin is not opaque, and is not checked.
+    Probe same{.origin = origin, .embedderPolicy = PrFetchEmbedderPolicy_RequireCorp};
+    run(&fixture, &same, urlOf(fixture, "/cors?corp=same-site"));
+    CHECK(same.error == PrNetError_None);
+    reset(&fixture);
+}
+
+TEST_CASE("fetch: the cross-origin resource policy check compares origins and sites as its policy says") {
+    auto allows = [](PrStringView origin, PrFetchEmbedderPolicy embedderPolicy, PrStringView url, PrStringView policy,
+            bool credentials = false, bool forNavigation = false) {
+        PrFetchCorpCheckDesc desc{.origin = origin, .embedderPolicy = embedderPolicy, .url = url, .policy = policy};
+        if (credentials)
+            desc.flags |= PrFetchCorpCheckFlag_IncludesCredentials;
+        if (forNavigation)
+            desc.flags |= PrFetchCorpCheckFlag_ForNavigation;
+        return prFetchCrossOriginResourcePolicyAllows(&desc);
+    };
+    constexpr PrFetchEmbedderPolicy kNone = PrFetchEmbedderPolicy_UnsafeNone;
+    constexpr PrFetchEmbedderPolicy kCorp = PrFetchEmbedderPolicy_RequireCorp;
+    constexpr PrFetchEmbedderPolicy kCredentialless = PrFetchEmbedderPolicy_Credentialless;
+    CHECK(allows("https://a.example.com", kNone, "https://a.example.com/x", "same-origin"));
+    CHECK_FALSE(allows("https://a.example.com", kNone, "https://b.example.com/x", "same-origin"));
+    CHECK(allows("https://a.example.com", kNone, "https://b.example.com/x", "same-site"));
+    CHECK_FALSE(allows("https://a.example.com", kNone, "https://example.org/x", "same-site"));
+    // A response delivered securely is same site only with a secure origin.
+    CHECK(allows("https://a.example.com", kNone, "http://b.example.com/x", "same-site"));
+    CHECK_FALSE(allows("http://a.example.com", kNone, "https://b.example.com/x", "same-site"));
+    // The value is case-sensitive, and any other is none.
+    CHECK(allows("https://a.example.com", kNone, "https://b.example.com/x", "Same-Origin"));
+    CHECK_FALSE(allows("https://a.example.com", kCorp, "https://b.example.com/x", "Same-Origin"));
+    // credentialless requires a policy of a response to a request with credentials, and of a nested navigation.
+    CHECK(allows("https://a.example.com", kCredentialless, "https://b.example.com/x", PrStringView{}));
+    CHECK_FALSE(allows("https://a.example.com", kCredentialless, "https://b.example.com/x", PrStringView{}, true));
+    CHECK_FALSE(allows("https://a.example.com", kCredentialless, "https://b.example.com/x", PrStringView{}, false, true));
+    // A nested navigation is checked only under an embedder policy.
+    CHECK(allows("https://a.example.com", kNone, "https://b.example.com/x", "same-origin", false, true));
+    CHECK_FALSE(allows("https://a.example.com", kCorp, "https://b.example.com/x", PrStringView{}, false, true));
 }
 
 TEST_CASE("fetch: a CORS response from another origin is received only if it allows the request's origin") {
@@ -809,4 +892,40 @@ TEST_CASE("a response opts out of sniffing if its first X-Content-Type-Options v
     CHECK_FALSE(prFetchIsNoSniff("other, nosniff"));
     CHECK_FALSE(prFetchIsNoSniff(""));
     CHECK_FALSE(prFetchIsNoSniff(PrStringView{nullptr, 0}));
+    // A quoted comma belongs to the first value.
+    CHECK_FALSE(prFetchIsNoSniff("\"nosniff,\" x"));
+}
+
+TEST_CASE("getting a header combines the values of every header of its name") {
+    const PrFetchHeader headers[] = {{"A", "1"}, {"b", "2"}, {"a", "3, 4"}};
+    CHECK(String::adopt(prFetchHeaderListCombined(headers, 3, "a")) == "1, 3, 4");
+    CHECK(String::adopt(prFetchHeaderListCombined(headers, 3, "B")) == "2");
+    PrRawString missing = prFetchHeaderListCombined(headers, 3, "c");
+    CHECK(prRawStringIsNull(&missing));
+}
+
+TEST_CASE("a script's or a style sheet's response is a network error if its type cannot be what its destination takes") {
+    auto blocks = [](PrFetchDestination destination, const char* type, const char* options = nullptr) {
+        PrStringView optionsView = options != nullptr ? PrStringView(options) : PrStringView{nullptr, 0};
+        PrMimeType* parsed = nullptr;
+        if (type != nullptr)
+            prFetchExtractMimeType(type, &parsed);
+        bool blocked = prFetchIsBlockedByMimeType(destination, parsed, prFetchIsNoSniff(optionsView));
+        prMimeTypeDestroy(parsed);
+        return blocked;
+    };
+    // A script is never an image, audio, video or CSV, whether or not the response opts out of sniffing.
+    CHECK(blocks(PrFetchDestination_Script, "image/png"));
+    CHECK(blocks(PrFetchDestination_Script, "text/csv"));
+    CHECK_FALSE(blocks(PrFetchDestination_Script, "text/plain"));
+    CHECK_FALSE(blocks(PrFetchDestination_Script, nullptr));
+    // Opting out of sniffing requires a JavaScript type of a script and text/css of a style sheet.
+    CHECK(blocks(PrFetchDestination_Script, "text/plain", "nosniff"));
+    CHECK(blocks(PrFetchDestination_Script, nullptr, "nosniff"));
+    CHECK_FALSE(blocks(PrFetchDestination_Script, "text/javascript; charset=utf-8", "nosniff"));
+    CHECK(blocks(PrFetchDestination_Style, "text/plain", "nosniff"));
+    CHECK_FALSE(blocks(PrFetchDestination_Style, "text/css", "nosniff"));
+    CHECK_FALSE(blocks(PrFetchDestination_Style, "text/plain"));
+    // Any other destination takes any type.
+    CHECK_FALSE(blocks(PrFetchDestination_Image, "text/plain", "nosniff"));
 }

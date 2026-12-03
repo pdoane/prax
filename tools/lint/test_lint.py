@@ -1805,7 +1805,8 @@ class SpecReferences(unittest.TestCase):
            "cssom-1": {"update-style-attribute-for"},
            "selectors-4": {"unknown--webkit--pseudo-elements"},
            "html": {"data-state", "attribute-value-(double-quoted)-state", "document.write()",
-                    "update-a-select's-selectedcontent"}}
+                    "update-a-select's-selectedcontent", "crossoriginset-(-o,-p,-v,-receiver-)"},
+           "fetch": {"should-response-to-request-be-blocked-due-to-nosniff?"}}
 
     def problems(self, text):
         report = lint.Report()

@@ -424,7 +424,7 @@ def main():
                 print(MARKER + json.dumps({"ports": dict(config.ports), "control": control and control.port}),
                       file=announce, flush=True)
                 announce.close()
-                sys.stdin.read()
+                wait_for_stdin_end()
                 for server in serve.iter_servers(servers):
                     server.request_shutdown()
                 for server in serve.iter_servers(servers):
@@ -434,6 +434,13 @@ def main():
         if control is not None:
             control.stdin.close()
             control.wait()
+
+
+def wait_for_stdin_end():
+    """Returns once stdin ends, which is how a client stops the server. What arrives on stdin is read in chunks and
+    dropped, so that no input, however long, grows the process."""
+    while sys.stdin.buffer.read1(65536):
+        pass
 
 
 def around():
@@ -450,7 +457,7 @@ def run_control():
     """Runs the control (Control), which prints its port, until its stdin ends."""
     control = Control()
     print(control.port, flush=True)
-    sys.stdin.read()
+    wait_for_stdin_end()
 
 
 if __name__ == "__main__":
