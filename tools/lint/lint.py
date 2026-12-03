@@ -774,6 +774,15 @@ BUILTINS = {
     "lib/draw/comparisons/coregraphics/src/draw_coregraphics.cpp",
 }
 
+# The headers of the compiler's vector intrinsics, which lib/simd's instruction sets wrap, by the instruction set's
+# header. Only the kernels that use SIMD include those headers, so the intrinsics reach no other client, though they are
+# public.
+INTRINSICS = {
+    "lib/simd/cpp/include/pr/simd_neon.h": {"arm_neon.h"},
+    "lib/simd/cpp/include/pr/simd_x86.h": {"immintrin.h"},
+    "lib/simd/cpp/include/pr/simd_wasm.h": {"wasm_simd128.h"},
+}
+
 # The one header that names the compiler's type intrinsics, which are its <type_traits>.
 TYPE_TRAITS = "lib/core/cpp/include/pr/type_traits.h"
 
@@ -807,6 +816,7 @@ def check_stdlib(report, path, text):
         report.add(path, 1, "stdlib", "a public header cannot wrap a system facility; declare what it needs")
     else:
         allowed |= WRAPPERS.get(relative, set())
+    allowed |= INTRINSICS.get(relative, set())
     for match in re.finditer(r"#include <([^>]+)>", mask_non_code(text)):
         name = match.group(1)
         if name in allowed:
@@ -1817,12 +1827,17 @@ def is_managed_header(path):
     return any(posix(path).endswith("/lib/core/cpp/include/" + name) for name in MANAGED)
 
 
+# The C++ layers that are toolkits for implementations rather than APIs for applications: core's, which every
+# implementation is written with, and SIMD's, which an implementation's vector kernels are written with.
+TOOLKITS = ("core", "simd")
+
+
 def is_cpp_api_layer(path):
-    """Returns true for a file of a module's C++ layer, lib/<module>/cpp, other than core's toolkit, whose classes with
-    a constructor or destructor are the managed layer's. A C++ layer is an API for applications, whose classes own
+    """Returns true for a file of a module's C++ layer, lib/<module>/cpp, other than a toolkit (TOOLKITS), whose classes
+    with a constructor or destructor are the managed layer's. A C++ layer is an API for applications, whose classes own
     their state as C++ classes do."""
     match = re.search(r"/lib/([\w/]+)/cpp/", posix(path))
-    return match is not None and match.group(1) != "core"
+    return match is not None and match.group(1) not in TOOLKITS
 
 
 # The files of lib that use a C++ layer's API, by the C++ layer's headers that each includes. A C++ layer is for

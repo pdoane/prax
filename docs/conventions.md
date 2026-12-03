@@ -36,9 +36,10 @@ tools/harness/                    code shared by the harnesses, the tools and th
   `lib/dom/quickjs` is the DOM's QuickJS binding. A binding's API is C, implemented in C++. Its names carry the layer's
   tag, `Js`, followed by the module's tag (`prJsDomBind`).
 - A C++ layer is named for its language with `cpp`, and it is the only kind of layer with C++ public headers.
-  `lib/core/cpp` is the toolkit that every implementation is written with. `lib/core/quickjs_cpp` and
-  `lib/webidl/quickjs_cpp` are the toolkits for writing QuickJS layers. Every other public header is C. C++
-  conveniences for a C type that need constructors or friends on the type stay in its C header under `__cplusplus`.
+  `lib/core/cpp` is the toolkit that every implementation is written with, and `lib/simd/cpp` the toolkit that an
+  implementation's vector kernels are written with. `lib/core/quickjs_cpp` and `lib/webidl/quickjs_cpp` are the toolkits
+  for writing QuickJS layers. Every other public header is C. C++ conveniences for a C type that need constructors or
+  friends on the type stay in its C header under `__cplusplus`.
 - The C++ API is in namespace `pr`, and the implementation is in `pr_impl`. `pr/base.h` makes `pr` visible in
   `pr_impl`, so implementation code names the C++ API without a qualifier. So does code with a using-directive for
   `pr_impl`. Applications, under `examples`, `apps` and `tools`, use `pr` and never name `pr_impl` (`lint.py`,

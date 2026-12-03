@@ -2,6 +2,7 @@
 # language layers, and in a development build its tests.
 
 add_subdirectory(core)
+add_subdirectory(simd)
 add_subdirectory(backend)
 add_subdirectory(task)
 add_subdirectory(cache)
