@@ -71,8 +71,8 @@ their rows; the diff of a change to it is what the change did.
 | css/css-fonts                    |     558/558 |     8494/9046 |   93.8% |
 | css/css-forced-color-adjust      |         4/4 |          9/14 |   64.2% |
 | css/css-forms                    |       23/23 |         64/81 |   79.0% |
-| css/css-gaps                     |     549/549 |     3646/4622 |   78.8% |
-| css/css-grid                     |   1354/1354 |   11872/12793 |   92.8% |
+| css/css-gaps                     |     549/549 |     3645/4622 |   78.8% |
+| css/css-grid                     |   1354/1354 |   11985/12793 |   93.6% |
 | css/css-highlight-api            |     134/134 |       176/290 |   60.6% |
 | css/css-image-animation          |       23/23 |         13/27 |   48.1% |
 | css/css-images                   |     507/508 |     2696/4061 |   66.3% |
@@ -133,7 +133,7 @@ their rows; the diff of a change to it is what the change did.
 | web-animations/interfaces        |       46/47 |       702/868 |   80.8% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       30/34 |       378/404 |   93.5% |
-| **total**                        | 32328/32502 | 177163/214057 |   82.7% |
+| **total**                        | 32328/32502 | 177275/214057 |   82.8% |
 
 ## dom
 

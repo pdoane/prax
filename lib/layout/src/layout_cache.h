@@ -112,6 +112,27 @@ inline bool layoutMathStretchesEqual(const LayoutMathStretch& a, const LayoutMat
     return prMemEquals(&a, &b, offsetof(LayoutMathStretch, columns));
 }
 
+// The kind of input beyond its size requests that a parent gives a box in its space (LayoutSpace::extras). A box
+// receives at most one kind, which the layout of its parent decides.
+enum {
+    LayoutSpaceExtras_None,
+    LayoutSpaceExtras_Cell,         // a table's inputs to a table cell (LayoutCellSpace)
+    LayoutSpaceExtras_Stretch,      // a math parent's stretch size constraint (LayoutMathStretch)
+    LayoutSpaceExtras_Subgrid,      // a parent grid's inputs to a subgrid (LayoutSubgridSpace)
+};
+typedef uint8_t LayoutSpaceExtras;
+
+// The inputs of a space beyond its size requests, held by value, which a cache compares with those of a later space
+// (layoutSpaceExtrasKey). A subgrid's inputs are held by their key (LayoutSubgridSpace::key).
+struct LayoutSpaceExtrasKey {
+    LayoutSpaceExtras kind;
+    union {
+        LayoutCellSpace cell;
+        LayoutMathStretch stretch;
+        uint64_t subgrid;
+    };
+};
+
 // What a cached result read beyond what its entry holds. If the result is not plain (LayoutCacheFlag_Plain), this is
 // what it read of its block formatting context beyond its range, and the floats it placed there. If it read the
 // fallback of its space (LayoutResultFlag_ReadsFallback), this holds that fallback. Offsets are from the block-start
@@ -125,8 +146,7 @@ struct LayoutCacheContext {
     PrLayoutVec fallback;             // the fallback of its space (LayoutSpace::fallback)
     LayoutLineExtent marker;          // the outside markers of its space (LayoutSpace::marker)
 
-    LayoutCellSpace cell;           // the inputs from the cell's table (LayoutSpace::cell)
-    LayoutMathStretch stretch;      // the stretch size constraint of an embellished operator (LayoutSpace::stretch)
+    LayoutSpaceExtrasKey extras;      // the inputs of its space beyond its size requests (LayoutSpace::extras)
 };
 
 // Marks no context record (LayoutCacheEntry::context). The first record of the cache is never used.
@@ -180,8 +200,8 @@ enum {
     LayoutCacheFlag_Measured = 1 << 13,     // a measurement record holds an answer (LayoutMeasureRecord)
     LayoutCacheFlag_SizeOnly = 1 << 14,     // a measurement record's answer has no baselines (LayoutMeasureKind_Size)
 
-    // The space held outside markers, a table cell's baseline or borders, or a stretch size constraint. The context
-    // record holds them (LayoutCacheContext::marker, LayoutCacheContext::cell, LayoutCacheContext::stretch).
+    // The space held outside markers, or inputs beyond its size requests. The context record holds them
+    // (LayoutCacheContext::marker, LayoutCacheContext::extras).
     LayoutCacheFlag_SpaceExtras = 1 << 15,
     LayoutCacheFlag_Requests = LayoutCacheFlag_InlineFixed | LayoutCacheFlag_BlockFixed | LayoutCacheFlag_BlockContent |
         LayoutCacheFlag_BlockDefinite,
@@ -248,6 +268,7 @@ struct LayoutIntrinsicEntry {
     PrLayoutUnit maxContent;
     PrLayoutUnit percentBlock;      // the block-axis percentage base it was measured with
     PrLayoutVec fallback;           // the fallback it was measured with (LayoutIntrinsicInput::fallback)
+    uint64_t subgrid;               // the key of its subgrid inputs (LayoutIntrinsicInput::subgrid)
     LayoutMode mode;                // the mode it was measured in
     bool valid;
     bool measured;                  // true if its measurement records hold answers (LayoutCache::measureAt)
@@ -278,7 +299,7 @@ struct LayoutMeasureRecord {
 
     PrLayoutUnit blockSize;         // the block size of its border box, in its own block axis
     LayoutBaselines baselines;      // as the box exports them in the space; the record owns their clamps
-    LayoutCellSpace cell;           // the inputs that a table gave the measured cell
+    LayoutSpaceExtrasKey extras;    // the inputs of its space beyond its size requests (LayoutSpace::extras)
 };
 
 // The number of measurements a box keeps, newest first.

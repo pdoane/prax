@@ -591,7 +591,7 @@ where scroll offsets apply, and a scroll still records and lays out nothing.
 - A grid container (`layout_grid.h`) is a block-level or inline-level box that block layout lays out as it lays out a
   flex container. Its items are made from its children as a flex container's are (`layoutEachItem`): each child in
   flow, blockified, and an anonymous item for each run of text. Items paint in order-modified document order, and an
-  item's z-index applies whatever its position (css-grid-1/#z-order). Subgrid and masonry are not built.
+  item's z-index applies whatever its position (css-grid-1/#z-order). Masonry is not built.
 - **Style.** The grid group (`PrLayoutGridStyle`) holds a container's templates, its implicit track sizes and its
   auto-flow, and an item's four placement lines. Gaps, the alignment properties and `order` come from the flex group.
   A track list is interned as one entry, as background layers are: its track sizes, the names of its lines, and at most
@@ -607,6 +607,20 @@ where scroll offsets apply, and a scroll still records and lays out nothing.
   then collapses its empty tracks and their gaps (css-grid-1/#auto-repeat). The container's intrinsic sizes count only
   its limits, because its preferred size is what they stand in for. css-grid-1 counts the preferred size too, which
   would make a fixed-width grid's min-content size that width, and no implementation does.
+- **Subgrids** (css-grid-2/#subgrids). An item that is a grid container whose template along an axis is `subgrid` is a
+  subgrid along that axis, unless size containment, or a will-change that names contain, makes it establish an
+  independent formatting context. A subgridded axis has the tracks that the item spans in its parent and no
+  implicit tracks, so its items are clamped to its explicit grid. Its lines take the parent's explicit names and named
+  areas as well as its own `<line-name-list>`. A parent sets up a grid for each of its subgrids, at any depth, and sets
+  them up again once its columns are placed, so that the percentages of their edges and gaps and the size of a
+  standalone axis are final. Along a subgridded axis, the subgrid's items size the parent's tracks in place of the
+  subgrid. Their contributions grow by extra margins: the subgrid's margin, border and padding at its edges, and half
+  the difference between its gutter and the parent's gap at inner lines (css-grid-2/#subgrid-item-contribution). An
+  edge track that holds none of the subgrid's items gets a hypothetical empty item that carries that edge's margin. The
+  subgrid's own layout receives the positions of its tracks, its line names, areas, gaps and edge margins, and the
+  extents of the baseline-sharing groups of its rows, through its space (`LayoutSubgridSpace`), and its results are
+  cached by a hash of them. A parent lays out its other items first and its subgrids along the rows last, so that they
+  share the groups' extents. A subgrid is stretched along a subgridded axis, whatever its sizes and self-alignment.
 - **Track sizing** follows css-grid-1/#algo-track-sizing, the columns first and then the rows at the columns' sizes.
   Columns of a container whose inline size is being measured are sized under a min-content or max-content constraint.
   Rows of a container whose block size is indefinite are sized under a max-content constraint, and again with the

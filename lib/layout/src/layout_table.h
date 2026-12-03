@@ -17,7 +17,7 @@
 //
 // A table lays out each cell and caption through the cell's or caption's own cache, as flex layout does with its items.
 // A cell is first measured at the width of its columns, for the block size and baselines of its content. It is then
-// laid out at the height of its rows, with its content aligned by its vertical-align (LayoutSpace::cellAligned). A cell
+// laid out at the height of its rows, with its content aligned by its vertical-align (LayoutCellSpace::aligned). A cell
 // whose final size is the size it was measured at takes the layout of its measurement (layoutFinal). An anonymous cell
 // is laid out again at each layout of its table.
 

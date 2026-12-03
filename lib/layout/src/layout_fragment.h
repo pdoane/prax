@@ -555,6 +555,7 @@ struct LayoutGridAxisTracks {
     uint32_t count;
     int32_t explicitStart;
     uint32_t repetitions;
+    bool subgridded;                // true if the axis is subgridded, so that its tracks are its parent grid's
     const PrLayoutUnit* PR_NULLABLE sizes;
 };
 

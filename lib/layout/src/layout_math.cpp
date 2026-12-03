@@ -222,7 +222,7 @@ void layOut(Math& m, Item& it, const LayoutMathStretch* PR_NULLABLE stretch) {
     }
     layoutFragmentRelease(it.fragment);
     LayoutSpace space = m.childSpace;
-    space.stretch = stretch != nullptr && layoutMathStretchIsActive(*stretch) ? stretch : nullptr;
+    layoutSpaceSetStretch(space, stretch != nullptr && layoutMathStretchIsActive(*stretch) ? stretch : nullptr);
     LayoutResult result;
     if (it.run) {
         // An anonymous item is as wide as its text, which does not wrap.

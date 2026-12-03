@@ -24,7 +24,7 @@ namespace pr_impl {
 
 // One interned track list (PrLayoutGridTrackList), whose arrays the entry owns.
 struct LayoutGridTracksEntry {
-    PrLayoutGridTrack* PR_NULLABLE tracks;      // null while the entry is free, and for the empty list at index 0
+    PrLayoutGridTrack* PR_NULLABLE tracks;      // null for a list with no tracks
     PrLayoutGridLineName* PR_NULLABLE names;
     PrLayoutGridLineName* PR_NULLABLE repeatNames;
     uint32_t trackCount;
@@ -32,10 +32,13 @@ struct LayoutGridTracksEntry {
     uint32_t repeatNameCount;
     uint32_t repeatStart;
     uint32_t repeatCount;
+    uint32_t lineCount;                         // for a subgrid's list, the lines outside its repetition
     PrLayoutGridRepeat repeat;
-    RawArray<uint8_t> key;                         // the bytes that equal lists share
+    bool subgrid;                               // true for a subgrid's <line-name-list>, which has no tracks
+    RawArray<uint8_t> key;                      // the bytes that equal lists share
     uint32_t hash;
     uint32_t references;                        // number of grid groups that name it
+    bool live;                                  // true unless the entry is free, or is the empty list at index 0
 };
 
 // One interned template of areas (PrLayoutGridAreas), whose array the entry owns.
@@ -122,6 +125,35 @@ bool layoutGridTemplatesVerify(const LayoutGridTemplates* templates);
 
 // Frees every entry and name, and the tables' memory.
 void layoutGridTemplatesReset(LayoutGridTemplates* templates);
+
+// Calls `add(line, name)` for each name that the subgrid list `list` gives the lines of a subgrid spanning `tracks`
+// tracks, in order of line (css-grid-2/#subgrid-listing). The auto-fill repetition repeats as many times as fits in
+// those lines, and names past the last line are ignored.
+template <typename Add>
+void layoutGridTracksEachSubgridName(const LayoutGridTracksEntry& list, uint32_t tracks, Add add) {
+    uint32_t lines = tracks + 1;
+    uint32_t repetitions = 0;
+    if (list.repeat == PrLayoutGridRepeat_AutoFill && lines > list.lineCount)
+        repetitions = (lines - list.lineCount) / list.repeatCount;
+    uint32_t shift = repetitions * list.repeatCount;
+    for (uint32_t i = 0; i < list.nameCount; ++i) {
+        if (list.names[i].line < list.repeatStart || list.repeat == PrLayoutGridRepeat_None) {
+            if (list.names[i].line < lines)
+                add(list.names[i].line, list.names[i].name);
+        }
+    }
+    for (uint32_t r = 0; r < repetitions; ++r) {
+        for (uint32_t i = 0; i < list.repeatNameCount; ++i) {
+            uint32_t line = list.repeatStart + r * list.repeatCount + list.repeatNames[i].line;
+            if (line < lines)
+                add(line, list.repeatNames[i].name);
+        }
+    }
+    for (uint32_t i = 0; i < list.nameCount && list.repeat != PrLayoutGridRepeat_None; ++i) {
+        if (list.names[i].line >= list.repeatStart && list.names[i].line + shift < lines)
+            add(list.names[i].line + shift, list.names[i].name);
+    }
+}
 
 } // namespace pr_impl
 

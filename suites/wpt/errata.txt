@@ -76,6 +76,12 @@ css/css-fonts/test_font_feature_values_parsing.html:56
     rule, and the `}` after `@blah` closes the block of `@font-feature-values bongo { @blah }`,
     so insertRule throws a SyntaxError (cssom-1/#insert-a-css-rule).
 
+css/css-grid/subgrid/subgrid-item-with-margin-left-auto.html
+    The test's reference is ref-filled-green-100px-square.xht, whose instructions end "and no red", which the test's own
+    do not, so the two differ in that text however the square paints. The square, a subgrid stretched over its column
+    whatever its auto margin (css-grid-2/#subgrid-box-alignment), is the reference's. Chrome's rendering differs from the
+    reference in the same text.
+
 css/css-images/parsing/image-resolution-valid.html:1-2,8-11
     cssom-1/#serialize-a-css-value: component values that "can be placed in a different order
     without changing the meaning of the value" are written "in the value's canonical order",

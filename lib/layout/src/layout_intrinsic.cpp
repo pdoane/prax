@@ -185,10 +185,16 @@ LayoutIntrinsicSizes containerIntrinsic(LayoutState& state, LayoutNodeIndex node
     // The sizes of a math box are its math content's, as its math layout finds them.
     if (layoutTreeNode(state.tree, node).children == LayoutChildren_Math)
         return transferred(layoutMathIntrinsic(state, node, input));
-    // The sizes of a flex or grid container come from the contributions of its items, as its layout finds them.
+    // The sizes of a flex or grid container come from the contributions of its items, as its layout finds them. A grid
+    // container that is a subgrid passes what its parent grid gives it to its content, and not to its children.
     if (layoutIsFlexContainer(box) || layoutIsGridContainer(box)) {
-        sizes =
-            layoutIsFlexContainer(box) ? layoutFlexIntrinsic(state, node, children) : layoutGridIntrinsic(state, node, children);
+        if (layoutIsFlexContainer(box)) {
+            sizes = layoutFlexIntrinsic(state, node, children);
+        } else {
+            LayoutIntrinsicInput grid = children;
+            grid.subgrid = input.subgrid;
+            sizes = layoutGridIntrinsic(state, node, grid);
+        }
         PrLayoutUnit edges = layoutEdgesInline(g);
         sizes.maxContent = sizes.maxContent + edges;
         sizes.minContent = sizes.minContent + edges;
@@ -417,10 +423,16 @@ uint32_t layoutIntrinsicVerify(LayoutState& fresh) {
     const LayoutTree* tree = fresh.tree;
     for (LayoutNodeIndex node = 0; node < tree->cache.intrinsics.count; ++node) {
         const LayoutIntrinsicEntry cached = tree->cache.intrinsics.data[node];
-        if (!cached.valid || !tree->nodes.data[node].live)
+        // An entry measured as a subgrid keeps only the key of its inputs. Only the parent's layout can supply the
+        // inputs, so the entry cannot be verified here.
+        if (!cached.valid || !tree->nodes.data[node].live || cached.subgrid != 0)
             continue;
-        LayoutIntrinsicSizes sizes = layoutIntrinsicSizes(
-            fresh, node, LayoutIntrinsicInput{cached.mode, cached.percentBlock, layoutUnit(-1), cached.fallback});
+        LayoutIntrinsicSizes sizes = layoutIntrinsicSizes(fresh, node, LayoutIntrinsicInput{
+            .mode = cached.mode,
+            .percentBlock = cached.percentBlock,
+            .blockLimit = layoutUnit(-1),
+            .fallback = cached.fallback,
+        });
         if (sizes.minContent != cached.minContent || sizes.maxContent != cached.maxContent)
             return node;
     }

@@ -4,6 +4,7 @@
 
 #include "pr/alloc.h"
 #include "pr/float.h"
+#include "pr/hash.h"
 #include "pr/search.h"
 
 #include "layout/src/layout_block.h"
@@ -35,6 +36,9 @@ enum {
 };
 typedef uint8_t LayoutGridContributions;
 
+// Marks no grid in the scratch grids (LayoutGridItem::subgrid, LayoutGridContainer::parent).
+constexpr uint32_t kLayoutGridNone = 0xffffffffu;
+
 // An item of a grid container being laid out: what its style gives, where it is placed, and what the algorithm finds.
 // Sizes are outer sizes, margin box included, in units that may be fractional.
 struct LayoutGridItem {
@@ -57,16 +61,28 @@ struct LayoutGridItem {
     LayoutGridPlace place[PrLayoutGridAxis_Count];
     bool safe[PrLayoutGridAxis_Count];    // true if an alignment falls back to start where the item overflows its area
     bool autoMargins[PrLayoutGridAxis_Count];
-    bool spansFlexible[PrLayoutGridAxis_Count];
 
-    // Its contributions in the axis being sized, which are found on first use in each sizing of the axis, and the shim
-    // that baseline alignment adds to them on each side (css-grid-1/#algo-baseline-shims).
-    LayoutGridContributions known;
-    double minimum;
-    double minContent;
-    double maxContent;
-    double shimStart;
-    double shimEnd;
+    // Whether the item is a subgrid along each axis of the container (css-grid-2/#subgrids). If it is, `subgrid` is the
+    // index in the scratch grids of the grid that the container sets up for it, and kLayoutGridNone otherwise. That
+    // grid's items size the container's tracks in place of the subgrid along those axes. The subgrid's own layout sets
+    // up its grid again.
+    bool subgridded[PrLayoutGridAxis_Count];
+    uint32_t subgrid;
+
+    // The extra margin on each side, by LayoutSide, that the container gives the item along each subgridded axis if the
+    // container is a subgrid (css-grid-2/#subgrid-margins). At the container's edges, it is the container's margin,
+    // border and padding, plus the extra margin the container has as an item of its own parent. At an inner line, it is
+    // half the difference between the container's gutter and the gap between its tracks.
+    PrLayoutUnit extra[LayoutSide_Count];
+
+    // Its contributions along each axis, by PrLayoutGridAxis, found on first use in each sizing of that axis, and the
+    // shims that baseline alignment adds to them on each side (css-grid-1/#algo-baseline-shims).
+    LayoutGridContributions known[PrLayoutGridAxis_Count];
+    double minimum[PrLayoutGridAxis_Count];
+    double minContent[PrLayoutGridAxis_Count];
+    double maxContent[PrLayoutGridAxis_Count];
+    double shimStart[PrLayoutGridAxis_Count];
+    double shimEnd[PrLayoutGridAxis_Count];
 
     // Its baselines, from the block-start edge of its border box, at the inline size of its last measurement or layout.
     LayoutBaseline first;
@@ -92,7 +108,7 @@ typedef uint8_t LayoutGridSizing;
 
 // A track of a grid container being laid out, in one axis: its sizing functions, and what the track sizing algorithm
 // finds (css-grid-1/#algo-track-sizing). Sizes are in units that may be fractional.
-struct GridTrack {
+struct LayoutGridSizedTrack {
     LayoutGridSizing min;
     LayoutGridSizing max;
     bool collapsed;                 // an empty track of an auto-fit repetition (css-grid-1/#collapsed-grid-track)
@@ -109,9 +125,44 @@ struct GridTrack {
 };
 
 // A name of a line of an axis of a grid: the line, counted from 0 at the start of the explicit grid, and its name.
-struct GridLineName {
+// `area` is true for an implicitly-assigned name, which a named grid area gives the line at its edge
+// (css-grid-1/#implicit-named-lines).
+struct LayoutGridNamedLine {
     PrLayoutName name;
     int32_t line;
+    bool area = false;
+};
+
+// The item of a sizer that stands for a hypothetical empty item at a subgrid's edge (LayoutGridSizer::item).
+constexpr uint32_t kLayoutGridItemNone = 0xffffffffu;
+
+// An item whose contributions size the tracks of the axis being sized (css-grid-1/#algo-content): an item of the grid,
+// an item of a subgrid along that axis at any depth, or a hypothetical empty item at a subgrid's edge
+// (css-grid-2/#subgrid-edge-placeholders). An item of a subgrid contributes its own contribution plus the extra margins
+// that the subgrid gives it (css-grid-2/#subgrid-item-contribution).
+struct LayoutGridSizer {
+    uint32_t grid;                  // the index in the scratch grids of the grid whose item it is
+    uint32_t item;                  // the item's index in `grid`, or kLayoutGridItemNone for a hypothetical empty item
+    PrLayoutGridAxis axis;          // the axis of `grid` that runs along the axis being sized
+    bool spansFlexible;
+
+    // Whether the item is aligned by its first or last baseline along the rows being sized, and if so, the distance
+    // from the start of the first track that it spans to the baseline, and from the baseline to the end of the last,
+    // extra margins included (findBaselineExtents).
+    bool aligned;
+    bool first;
+    double before;
+    double after;
+
+    // The tracks that it spans along the axis being sized.
+    int32_t start;
+    int32_t end;
+
+    // Its extra margins at its start and end along the axis being sized.
+    double extraStart;
+    double extraEnd;
+
+    double extras() const { return extraStart + extraEnd; }
 };
 
 // What a grid container's lines are, kept from its layout until the boxes out of flow that it holds are placed and its
@@ -128,24 +179,152 @@ struct LayoutGridKept {
     uint32_t trackCount[PrLayoutGridAxis_Count];
     int32_t explicitStart[PrLayoutGridAxis_Count];    // the index of the explicit grid's first line among its lines
     int32_t explicitCount[PrLayoutGridAxis_Count];    // the number of tracks of the explicit grid
+    bool subgridded[PrLayoutGridAxis_Count];          // true if the axis is subgridded, so its tracks are its parent's
+};
+
+struct LayoutGridContainer;
+
+// The arrays that the inputs of a subgrid point into (LayoutSubgridSpace), at one depth of the subgrid inputs being
+// made. A grid that makes them for its item uses the arrays of the next depth, so that the inputs of a subgrid stay
+// valid while its own layout makes those of its subgrids.
+struct LayoutGridInputArrays {
+    RawArray<PrLayoutGridLineName> names[PrLayoutGridAxis_Count];
+    RawArray<LayoutGridAreaLines> areas[PrLayoutGridAxis_Count];
+    RawArray<PrLayoutUnit> starts[PrLayoutGridAxis_Count];
+    RawArray<PrLayoutUnit> ends[PrLayoutGridAxis_Count];
+    RawArray<PrLayoutUnit> baselines;   // the first-baseline extents of the rows, then the last-baseline extents
 };
 
 // Scratch memory that grid layout keeps between layouts: the items, tracks and names of the containers being laid out,
 // innermost last, the bits of auto-placement, and the lines kept for the boxes out of flow.
 struct LayoutGridScratch {
     RawArray<LayoutGridItem> items;
-    RawArray<GridTrack> tracks;
-    RawArray<GridLineName> names;
+    RawArray<LayoutGridSizedTrack> tracks;
+    RawArray<LayoutGridNamedLine> names;
     RawArray<uint64_t> occupied;
     RawArray<uint32_t> order;
+    RawArray<uint32_t> group;
+    RawArray<int32_t> cursors;
     RawArray<double> sizes;
     RawArray<LayoutGridKept> kept;
     RawArray<PrLayoutUnit> keptPositions;
     RawArray<PrLayoutUnit> keptSizes;
-    RawArray<GridLineName> keptNames;
+    RawArray<LayoutGridNamedLine> keptNames;
+
+    // The named areas along each axis of the containers being laid out, which their subgrids inherit, and the sizers of
+    // the axes being sized, innermost last.
+    RawArray<LayoutGridAreaLines> areas;
+    RawArray<LayoutGridSizer> sizers;
+
+    // The grids of the containers being laid out and of the subgrids that they set up, innermost last. The first
+    // `gridCount` are in use. Each is allocated on its own and reused by later layouts, so its address is stable while
+    // the layout that set it up runs.
+    RawArray<LayoutGridContainer*> grids;
+    uint32_t gridCount;
+
+    // The arrays of the subgrid inputs being made, by depth, the first `inputDepth` of them in use.
+    RawArray<LayoutGridInputArrays> inputs;
+    uint32_t inputDepth;
+};
+
+// One axis of the grid of a container being laid out.
+struct LayoutGridContainerAxis {
+    uint32_t trackMark;             // the index of its first track in the scratch tracks
+    uint32_t trackCount;            // the tracks of its implicit grid
+    int32_t explicitStart;          // the index of the explicit grid's first line among its lines
+    int32_t explicitCount;          // the tracks of the explicit grid
+    uint32_t nameMark;              // the index of its first line name in the scratch names
+    uint32_t nameCount;
+    uint32_t areaMark;              // the index of its first named area in the scratch areas
+    uint32_t areaCount;
+    uint32_t placements;            // the number of times its tracks were placed (alignTracks)
+    PrLayoutUnit gap;               // the gap between two tracks (css-align-3/#gaps)
+    PrLayoutAlignment content;      // justify-content or align-content
+    bool reversed;                  // true if its tracks are in the scratch tracks in reverse order
+    bool gapReadsSize;              // true if the gap is a percentage of the content box's size in this axis
+    bool collapses;                 // true if a track of an auto-fit repetition may be collapsed
+
+    // The template that sizes the explicit grid's first tracks, its automatic repetition expanded, and the sizes of the
+    // tracks that it leaves unsized, which repeat.
+    const LayoutGridTracksEntry* tracks;
+    uint32_t templateCount;
+    uint32_t repetitions;           // of its automatic repetition, or 0 if it has none
+    const LayoutGridTracksEntry* autos;
+
+    // Whether the axis is subgridded (css-grid-2/#subgrids), and if so, the parent's axis that it runs along and
+    // whether it runs in the opposite direction. A subgridded axis has the tracks that the container spans in its
+    // parent grid. In a grid that the parent sets up during its own layout, these are the parent's tracks in the
+    // scratch tracks (`trackMark`, `reversed`). In the subgrid's own layout, they are fixed at the sizes the parent
+    // gives, or are auto tracks if the parent has not yet placed its tracks.
+    bool subgridded;
+    bool against;
+    PrLayoutGridAxis parentAxis;
+
+    // The gutter between its items: its gap, or the parent's gutter if its gap is normal (css-grid-2/#subgrid-gaps).
+    // Also the extra margins of the items at its start and end edges (LayoutSubgridAxis::outerStart).
+    PrLayoutUnit gutter;
+    PrLayoutUnit outerStart;
+    PrLayoutUnit outerEnd;
+};
+
+// What one layout of a grid container reads: the container, its axes, and its content box. A grid that a container sets
+// up for a subgrid during the container's layout also points to the container's grid (`parent`).
+struct LayoutGridContainer {
+    LayoutState* state;
+    LayoutNodeIndex node;
+    uint32_t index;                 // its index in the scratch grids
+    const PrLayoutGridStyle* style;
+    const PrLayoutFlexStyle* flex;
+    LayoutSpace content;                          // the space its items are laid out in, apart from their requests and
+                                                  // areas
+    PrLayoutUnit size[PrLayoutGridAxis_Count];    // its content box, or negative where its content decides it
+    PrLayoutUnit minSize[PrLayoutGridAxis_Count]; // the limits of a size that its content decides; zero if none
+    PrLayoutUnit maxSize[PrLayoutGridAxis_Count]; // negative if none
+    LayoutGridContainerAxis axes[PrLayoutGridAxis_Count];
+    bool placed[PrLayoutGridAxis_Count];          // true once the tracks of the axis are sized and placed
+    uint32_t mark;                                // the index of its first item in the scratch items
+    uint32_t count;                               // the number of its items
+
+    // What a parent grid gives it as a subgrid (LayoutContentInput::subgrid), or null. It is valid only while the grid
+    // is set up.
+    const LayoutSubgridSpace* PR_NULLABLE subgrid;
+
+    // The grid whose layout set up this one for its item `parentItem`, or kLayoutGridNone if the container's own layout
+    // set it up.
+    uint32_t parent;
+    uint32_t parentItem;
+
+    // The sizers of the axis being sized, from `sizerMark` in the scratch sizers.
+    uint32_t sizerMark;
+    uint32_t sizerCount;
+
+    // What the standalone axis of a grid that a parent set up was last sized for, if it was sized: the content box's
+    // size along it, and the number of placements of the parent's axis that the grid's subgridded axis runs along. The
+    // standalone axis is sized again only if one of them changes (sizeSubgridStandalone).
+    PrLayoutUnit standaloneSize;
+    uint32_t standalonePlacements;
+    bool standaloneSized;
+
+    // The extents of the baseline-sharing groups of its rows while its items are laid out, from `baselineMark` in the
+    // scratch sizes, two for each row (raiseBaselineExtents), or kLayoutGridNone at other times. Its subgrids along the
+    // rows align their items to them.
+    uint32_t baselineMark;
+
+    LayoutGridScratch& scratch() const { return *state->scratch->grid; }
+    LayoutGridItem& item(uint32_t i) const { return scratch().items.data[mark + i]; }
+    LayoutGridSizedTrack& track(PrLayoutGridAxis axis, uint32_t t) const {
+        const LayoutGridContainerAxis& a = axes[axis];
+        return scratch().tracks.data[a.trackMark + (a.reversed ? a.trackCount - 1 - t : t)];
+    }
+    LayoutGridSizer& sizer(uint32_t k) const { return scratch().sizers.data[sizerMark + k]; }
+    LayoutGridContainer& grid(uint32_t at) const { return *scratch().grids.data[at]; }
+    LayoutMode mode() const { return content.mode; }
 };
 
 namespace {
+
+// The seed of the keys of what grids give subgrids (LayoutSubgridSpace::key).
+constexpr uint64_t kSubgridSeed = 0x53756267726964ull;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Containers
@@ -168,51 +347,6 @@ enum {
     LayoutGridSpace_MaxContent,
 };
 typedef uint8_t LayoutGridSpace;
-
-// One axis of the grid of a container being laid out.
-struct GridAxis {
-    uint32_t trackMark;             // the index of its first track in the scratch tracks
-    uint32_t trackCount;            // the tracks of its implicit grid
-    int32_t explicitStart;          // the index of the explicit grid's first line among its lines
-    int32_t explicitCount;          // the tracks of the explicit grid
-    uint32_t nameMark;              // the index of its first line name in the scratch names
-    uint32_t nameCount;
-    PrLayoutUnit gap;               // the gap between two tracks (css-align-3/#gaps)
-    bool gapReadsSize;              // true if the gap is a percentage of the content box's size in this axis
-    PrLayoutAlignment content;      // justify-content or align-content
-    bool collapses;                 // true if a track of an auto-fit repetition may be collapsed
-
-    // The template that sizes the explicit grid's first tracks, its automatic repetition expanded, and the sizes of the
-    // tracks that it leaves unsized, which repeat.
-    const LayoutGridTracksEntry* tracks;
-    uint32_t templateCount;
-    uint32_t repetitions;           // of its automatic repetition, or 0 if it has none
-    const LayoutGridTracksEntry* autos;
-};
-
-// What one layout of a grid container reads: the container, its axes, and its content box.
-struct Grid {
-    LayoutState& state;
-    LayoutNodeIndex node;
-    const PrLayoutGridStyle& style;
-    const PrLayoutFlexStyle& flex;
-    const LayoutSpace& content;                   // the space its items are laid out in, apart from their requests and
-                                                  // areas
-    PrLayoutUnit size[PrLayoutGridAxis_Count];    // its content box, or negative where its content decides it
-    PrLayoutUnit minSize[PrLayoutGridAxis_Count]; // the limits of a size that its content decides; zero if none
-    PrLayoutUnit maxSize[PrLayoutGridAxis_Count]; // negative if none
-    GridAxis axes[PrLayoutGridAxis_Count];
-    bool placed[PrLayoutGridAxis_Count]; // true once the tracks of the axis are sized and placed
-    uint32_t mark;                       // the index of its first item in the scratch items
-    uint32_t count;                      // the number of its items
-
-    LayoutGridScratch& scratch() const { return *state.scratch->grid; }
-    LayoutGridItem& item(uint32_t i) const { return scratch().items.data[mark + i]; }
-    GridTrack& track(PrLayoutGridAxis axis, uint32_t t) const {
-        return scratch().tracks.data[axes[axis].trackMark + t];
-    }
-    LayoutMode mode() const { return content.mode; }
-};
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The explicit grid
@@ -292,7 +426,7 @@ uint32_t repetitionsOf(const LayoutStyles* styles, const LayoutGridTracksEntry& 
 }
 
 // Returns the track of the template of `axis` at `index` of its expanded tracks, its automatic repetition repeated.
-const PrLayoutGridTrack& templateTrack(const GridAxis& axis, uint32_t index) {
+const PrLayoutGridTrack& templateTrack(const LayoutGridContainerAxis& axis, uint32_t index) {
     const LayoutGridTracksEntry& list = *axis.tracks;
     if (axis.repetitions == 0 || index < list.repeatStart)
         return list.tracks[index];
@@ -312,7 +446,7 @@ constexpr PrLayoutGridTrack kAutoTrack{
 // Returns the sizing functions of the track `index` of `axis`, counted from 0 at the start of the explicit grid
 // (css-grid-1/#auto-tracks). A track of the template takes the template's. Any other track takes the implicit track
 // sizes, the first after the template's tracks taking the first, and the last before the explicit grid taking the last.
-const PrLayoutGridTrack& trackSizes(const GridAxis& axis, int32_t index) {
+const PrLayoutGridTrack& trackSizes(const LayoutGridContainerAxis& axis, int32_t index) {
     if (index >= 0 && uint32_t(index) < axis.templateCount)
         return templateTrack(axis, uint32_t(index));
     const LayoutGridTracksEntry& autos = *axis.autos;
@@ -326,58 +460,100 @@ const PrLayoutGridTrack& trackSizes(const GridAxis& axis, int32_t index) {
     return autos.tracks[at];
 }
 
-// Adds the names of the lines of the explicit grid of `axis` to the scratch names, sorted by name and then by line: the
-// names of its template, with its automatic repetition repeated, and the names that the template's areas give the lines
-// at their edges (css-grid-1/#implicit-named-lines). `rows` says which edges of an area are the axis's.
-void collectNames(Grid& g, GridAxis& axis, const LayoutGridAreasEntry& areas, bool rows) {
-    RawArray<GridLineName>& names = g.scratch().names;
-    axis.nameMark = names.count;
-    const LayoutGridTracksEntry& list = *axis.tracks;
-    uint32_t shift = axis.repetitions != 0 ? list.repeatCount * (axis.repetitions - 1) : 0;
-    for (uint32_t i = 0; i < list.nameCount; ++i) {
-        const PrLayoutGridLineName& n = list.names[i];
-        bool after = axis.repetitions != 0 && n.line > list.repeatStart;
-        names.push(GridLineName{n.name, int32_t(n.line + (after ? shift : 0))});
-    }
-    for (uint32_t r = 0; r < axis.repetitions; ++r) {
-        for (uint32_t i = 0; i < list.repeatNameCount; ++i) {
-            const PrLayoutGridLineName& n = list.repeatNames[i];
-            names.push(GridLineName{n.name, int32_t(list.repeatStart + r * list.repeatCount + n.line)});
-        }
-    }
-    const LayoutGridTemplates* templates = &g.state.styles->grids;
+// Adds the named areas of the template `areas` to the scratch areas, with their lines along the rows if `rows` is true
+// and along the columns otherwise (css-grid-1/#implicit-named-lines).
+void addAreas(LayoutGridContainer& g, const LayoutGridAreasEntry& areas, bool rows) {
+    const LayoutGridTemplates* templates = &g.state->styles->grids;
     for (uint32_t i = 0; i < areas.areaCount; ++i) {
         const PrLayoutGridArea& a = areas.areas[i];
         LayoutGridNameForms forms = layoutGridNameForms(templates, a.name);
         if (forms.start == kPrLayoutNameNone)
             continue;
-        names.push(GridLineName{forms.start, int32_t(rows ? a.rowStart : a.columnStart)});
-        names.push(GridLineName{forms.end, int32_t(rows ? a.rowEnd : a.columnEnd)});
+        g.scratch().areas.push(LayoutGridAreaLines{
+            .start = forms.start,
+            .end = forms.end,
+            .first = rows ? a.rowStart : a.columnStart,
+            .last = rows ? a.rowEnd : a.columnEnd,
+        });
+    }
+}
+
+// Adds the names that the areas of `axis` give the lines at their edges to the scratch names, then sorts the names of
+// the axis by name and then by line.
+void finishNames(LayoutGridContainer& g, LayoutGridContainerAxis& axis) {
+    RawArray<LayoutGridNamedLine>& names = g.scratch().names;
+    RawArray<LayoutGridAreaLines>& areas = g.scratch().areas;
+    axis.areaCount = areas.count - axis.areaMark;
+    for (uint32_t i = axis.areaMark; i < areas.count; ++i) {
+        names.push(LayoutGridNamedLine{areas.data[i].start, int32_t(areas.data[i].first), true});
+        names.push(LayoutGridNamedLine{areas.data[i].end, int32_t(areas.data[i].last), true});
     }
     axis.nameCount = names.count - axis.nameMark;
-    GridLineName* first = names.data + axis.nameMark;
+    LayoutGridNamedLine* first = names.data + axis.nameMark;
     // An insertion sort, since most templates name few lines, in order.
     for (uint32_t i = 1; i < axis.nameCount; ++i) {
         for (uint32_t k = i; k > 0; --k) {
-            GridLineName& a = first[k - 1];
-            GridLineName& b = first[k];
+            LayoutGridNamedLine& a = first[k - 1];
+            LayoutGridNamedLine& b = first[k];
             if (a.name < b.name || (a.name == b.name && a.line <= b.line))
                 break;
-            GridLineName moved = b;
+            LayoutGridNamedLine moved = b;
             b = a;
             a = moved;
         }
     }
 }
 
+// Adds the names of the lines of the explicit grid of `axis` to the scratch names, and its named areas to the scratch
+// areas: the names of its template, with its automatic repetition repeated, and the areas of the template `areas`,
+// whose row lines are the axis's lines if `rows` is true.
+void collectNames(LayoutGridContainer& g, LayoutGridContainerAxis& axis, const LayoutGridAreasEntry& areas, bool rows) {
+    RawArray<LayoutGridNamedLine>& names = g.scratch().names;
+    axis.nameMark = names.count;
+    axis.areaMark = g.scratch().areas.count;
+    const LayoutGridTracksEntry& list = *axis.tracks;
+    uint32_t shift = axis.repetitions != 0 ? list.repeatCount * (axis.repetitions - 1) : 0;
+    for (uint32_t i = 0; i < list.nameCount; ++i) {
+        const PrLayoutGridLineName& n = list.names[i];
+        bool after = axis.repetitions != 0 && n.line > list.repeatStart;
+        names.push(LayoutGridNamedLine{n.name, int32_t(n.line + (after ? shift : 0))});
+    }
+    for (uint32_t r = 0; r < axis.repetitions; ++r) {
+        for (uint32_t i = 0; i < list.repeatNameCount; ++i) {
+            const PrLayoutGridLineName& n = list.repeatNames[i];
+            names.push(LayoutGridNamedLine{n.name, int32_t(list.repeatStart + r * list.repeatCount + n.line)});
+        }
+    }
+    addAreas(g, areas, rows);
+    finishNames(g, axis);
+}
+
+// Adds the names of the lines of the subgridded axis `axis` to the scratch names, and its named areas to the scratch
+// areas. The names are those that the parent gives in `parent`, those of the axis's own <line-name-list>
+// (css-grid-2/#subgrid-listing, layoutGridTracksEachSubgridName), and those that the areas of `areas` give their edges,
+// whose row lines are the axis's if `rows` is true.
+void collectSubgridNames(LayoutGridContainer& g, LayoutGridContainerAxis& axis, const LayoutSubgridAxis& parent,
+        const LayoutGridAreasEntry& areas, bool rows) {
+    RawArray<LayoutGridNamedLine>& names = g.scratch().names;
+    axis.nameMark = names.count;
+    axis.areaMark = g.scratch().areas.count;
+    for (uint32_t i = 0; i < parent.nameCount; ++i)
+        names.push(LayoutGridNamedLine{parent.names[i].name, int32_t(parent.names[i].line)});
+    layoutGridTracksEachSubgridName(*axis.tracks, parent.trackCount,
+        [&](uint32_t line, PrLayoutName name) { names.push(LayoutGridNamedLine{name, int32_t(line)}); });
+    g.scratch().areas.append(parent.areas, parent.areaCount);
+    addAreas(g, areas, rows);
+    finishNames(g, axis);
+}
+
 // The lines of an axis that have one name, ascending, among the names of the axis.
 struct NamedLines {
-    const GridLineName* PR_NULLABLE first;
+    const LayoutGridNamedLine* PR_NULLABLE first;
     uint32_t count;
 };
 
 // Returns the lines of `names`, `count` of them sorted by name, that have `name`.
-NamedLines namedLines(const GridLineName* PR_NULLABLE names, uint32_t count, PrLayoutName name) {
+NamedLines namedLines(const LayoutGridNamedLine* PR_NULLABLE names, uint32_t count, PrLayoutName name) {
     uint32_t lo = partitionPoint(0, count, [&](uint32_t i) { return names[i].name < name; });
     uint32_t end = lo;
     while (end < count && names[end].name == name)
@@ -391,7 +567,7 @@ NamedLines namedLines(const GridLineName* PR_NULLABLE names, uint32_t count, PrL
 // The lines of an axis that placement resolves against: the names of the explicit grid's lines, and its number of
 // tracks.
 struct AxisLines {
-    const GridLineName* PR_NULLABLE names;
+    const LayoutGridNamedLine* PR_NULLABLE names;
     uint32_t nameCount;
     int32_t explicitCount;
 };
@@ -450,6 +626,54 @@ int32_t lineOf(const LayoutGridTemplates* templates, const AxisLines& lines, con
     return nthNamed(lines, line.name, 1);
 }
 
+LayoutSide startSideOf(PrLayoutGridAxis axis);
+LayoutSide endSideOf(PrLayoutGridAxis axis);
+
+// How one of a subgrid's own axes maps to its parent grid: the parent's axis that it runs along, and whether it runs in
+// the opposite direction, so that its first track is the parent's last.
+struct SubgridLink {
+    PrLayoutGridAxis parentAxis;
+    bool against;
+};
+
+// Returns how the axis `own` of the item `it` of `g` runs in `g`. The item's columns run along its inline axis, which
+// is the block axis of `g` if the item is orthogonal.
+SubgridLink linkOf(const LayoutGridContainer& g, const LayoutGridItem& it, PrLayoutGridAxis own) {
+    LayoutMode mode = layoutOwnMode(g.state->tree, it.node);
+    bool inlineAxis = own == PrLayoutGridAxis_Columns;
+    PrLayoutGridAxis parentAxis = inlineAxis != it.orthogonal ? PrLayoutGridAxis_Columns : PrLayoutGridAxis_Rows;
+    PrRectSide ownStart = layoutPhysicalSide(mode, inlineAxis ? LayoutSide_InlineStart : LayoutSide_BlockStart);
+    PrRectSide parentStart = layoutPhysicalSide(g.mode(), startSideOf(parentAxis));
+    return SubgridLink{parentAxis, ownStart != parentStart};
+}
+
+// Sets the axes of `g` along which its item `it` is a subgrid (css-grid-2/#subgrid-listing). These are the axes of `g`
+// that the item's own subgrid axes run along, if the item is a grid container that is not forced to establish an
+// independent formatting context. Sets `autoSpan`, by axis of `g`, to the span that automatic placement gives the item.
+// Along a subgridded axis, this is the number of tracks between the lines that its <line-name-list> names, at least one
+// (css-grid-2/#subgrid-span). Along any other axis, it is one.
+void findSubgridded(const LayoutGridContainer& g, LayoutGridItem& it, int32_t* autoSpan) {
+    for (PrLayoutGridAxis axis = 0; axis < PrLayoutGridAxis_Count; ++axis) {
+        it.subgridded[axis] = false;
+        autoSpan[axis] = 1;
+    }
+    // Size containment, and a will-change that names contain, establish an independent formatting context.
+    const PrLayoutBoxStyle& box = *it.box;
+    bool independent = box.holds == PrLayoutHeldBoxes_All || box.containInline || box.containBlock;
+    if (it.anonymous || it.replaced || !layoutIsGridContainer(box) || independent)
+        return;
+    const LayoutGridTemplates* templates = &g.state->styles->grids;
+    const PrLayoutGridTracksIndex lists[PrLayoutGridAxis_Count] = {it.grid->templateColumns, it.grid->templateRows};
+    for (PrLayoutGridAxis own = 0; own < PrLayoutGridAxis_Count; ++own) {
+        const LayoutGridTracksEntry& list = layoutGridTracksAt(templates, lists[own]);
+        if (!list.subgrid)
+            continue;
+        PrLayoutGridAxis axis = linkOf(g, it, own).parentAxis;
+        it.subgridded[axis] = true;
+        autoSpan[axis] = list.lineCount > 1 ? int32_t(list.lineCount - 1) : 1;
+    }
+}
+
 // A placement in one axis (css-grid-1/#placement): two definite lines, or a span to place automatically.
 struct AxisPlacement {
     bool definite;
@@ -465,9 +689,10 @@ int32_t clampLine(int32_t line) {
 // Resolves the placement that the grid-placement properties `startLine` and `endLine` give in an axis
 // (css-grid-1/#line-placement), handling their conflicts (css-grid-1/#grid-placement-errors). Two lines in the wrong
 // order swap, and equal lines make a span of one. Of two spans, the start's counts, and a span of a name alone counts
-// as a span of one. An area past the implicit grid's limits is clamped into them (css-grid-1/#overlarge-grids).
+// as a span of one. A placement with no span spans `autoSpan` tracks. An area past the implicit grid's limits is
+// clamped into them (css-grid-1/#overlarge-grids).
 AxisPlacement placementOf(const LayoutGridTemplates* templates, const AxisLines& lines,
-        const PrLayoutGridLine& startLine, const PrLayoutGridLine& endLine) {
+        const PrLayoutGridLine& startLine, const PrLayoutGridLine& endLine, int32_t autoSpan = 1) {
     bool startIsLine = startLine.kind == PrLayoutGridLineKind_Line;
     bool endIsLine = endLine.kind == PrLayoutGridLineKind_Line;
     AxisPlacement p{};
@@ -487,18 +712,21 @@ AxisPlacement placementOf(const LayoutGridTemplates* templates, const AxisLines&
         if (endLine.kind == PrLayoutGridLineKind_Span)
             p.end = spanFrom(lines, p.start, true, endLine.name, endLine.integer);
         else
-            p.end = p.start + 1;
+            p.end = p.start + autoSpan;
         p.definite = true;
     } else if (endIsLine) {
         p.end = lineOf(templates, lines, endLine, false);
         if (startLine.kind == PrLayoutGridLineKind_Span)
             p.start = spanFrom(lines, p.end, false, startLine.name, startLine.integer);
         else
-            p.start = p.end - 1;
+            p.start = p.end - autoSpan;
         p.definite = true;
     } else {
         const PrLayoutGridLine& span = startLine.kind == PrLayoutGridLineKind_Span ? startLine : endLine;
-        p.end = span.kind == PrLayoutGridLineKind_Span && span.name == kPrLayoutNameNone ? span.integer : 1;
+        if (span.kind != PrLayoutGridLineKind_Span)
+            p.end = autoSpan;
+        else
+            p.end = span.name == kPrLayoutNameNone ? span.integer : 1;
         p.end = p.end < 2 * kPrLayoutGridMaxLine ? p.end : 2 * kPrLayoutGridMaxLine;
         return p;
     }
@@ -574,9 +802,25 @@ void occupy(Occupancy& o, int32_t majorStart, int32_t majorEnd, int32_t minorSta
     }
 }
 
+// Clamps the area from `*start` to `*end` along an axis to the first `n` tracks, as an area past the implicit grid's
+// limits is clamped (css-grid-1/#overlarge-grids): an area wholly outside them takes the nearest track, and one that
+// crosses them is cut at them.
+void clampArea(int32_t* start, int32_t* end, int32_t n) {
+    if (*end <= 0) {
+        *start = 0;
+        *end = 1;
+    } else if (*start >= n) {
+        *start = n - 1;
+        *end = n;
+    } else {
+        *start = *start > 0 ? *start : 0;
+        *end = *end < n ? *end : n;
+    }
+}
+
 // Returns the lines that placement resolves against in `axis`.
-AxisLines linesOf(const Grid& g, PrLayoutGridAxis axis) {
-    const GridAxis& a = g.axes[axis];
+AxisLines linesOf(const LayoutGridContainer& g, PrLayoutGridAxis axis) {
+    const LayoutGridContainerAxis& a = g.axes[axis];
     return AxisLines{g.scratch().names.data + a.nameMark, a.nameCount, a.explicitCount};
 }
 
@@ -584,10 +828,10 @@ AxisLines linesOf(const Grid& g, PrLayoutGridAxis axis) {
 // locked to a track of the flow's axis, finds the tracks of the other axis, and then places the remaining items with
 // the auto-placement cursor, in order-modified document order. Lines are counted from the start of the explicit grid
 // until the implicit grid is known, and then from its start.
-void placeItems(Grid& g) {
-    const LayoutGridTemplates* templates = &g.state.styles->grids;
-    bool column = (g.style.autoFlow & PrLayoutGridAutoFlowFlag_Column) != 0;
-    bool dense = (g.style.autoFlow & PrLayoutGridAutoFlowFlag_Dense) != 0;
+void placeItems(LayoutGridContainer& g) {
+    const LayoutGridTemplates* templates = &g.state->styles->grids;
+    bool column = (g.style->autoFlow & PrLayoutGridAutoFlowFlag_Column) != 0;
+    bool dense = (g.style->autoFlow & PrLayoutGridAutoFlowFlag_Dense) != 0;
     PrLayoutGridAxis major = column ? PrLayoutGridAxis_Columns : PrLayoutGridAxis_Rows;
     PrLayoutGridAxis minor = column ? PrLayoutGridAxis_Rows : PrLayoutGridAxis_Columns;
     AxisLines lines[PrLayoutGridAxis_Count] = {linesOf(g, PrLayoutGridAxis_Columns), linesOf(g, PrLayoutGridAxis_Rows)};
@@ -602,14 +846,27 @@ void placeItems(Grid& g) {
     for (uint32_t i = 0; i < g.count; ++i) {
         LayoutGridItem& it = g.item(i);
         const PrLayoutGridStyle& s = it.grid != nullptr ? *it.grid : initial;
-        AxisPlacement columns = placementOf(templates, lines[PrLayoutGridAxis_Columns], s.columnStart, s.columnEnd);
-        AxisPlacement rows = placementOf(templates, lines[PrLayoutGridAxis_Rows], s.rowStart, s.rowEnd);
+        int32_t spans[PrLayoutGridAxis_Count];
+        findSubgridded(g, it, spans);
+        AxisPlacement columns = placementOf(templates, lines[PrLayoutGridAxis_Columns], s.columnStart, s.columnEnd,
+            spans[PrLayoutGridAxis_Columns]);
+        AxisPlacement rows =
+            placementOf(templates, lines[PrLayoutGridAxis_Rows], s.rowStart, s.rowEnd, spans[PrLayoutGridAxis_Rows]);
         const AxisPlacement byAxis[PrLayoutGridAxis_Count] = {columns, rows};
         for (PrLayoutGridAxis axis = 0; axis < PrLayoutGridAxis_Count; ++axis) {
             it.definite[axis] = byAxis[axis].definite;
             it.start[axis] = byAxis[axis].start;
             it.end[axis] = byAxis[axis].end;
         }
+        // A subgridded minor axis has no implicit tracks, so the auto-placement cursor moves only through its explicit
+        // tracks, and an item's area along it is clamped before automatic placement. Along a subgridded major axis, an
+        // item may be placed in hypothetical tracks past the explicit grid, and is clamped after placement
+        // (clampToSubgrid).
+        int32_t across = g.axes[minor].explicitCount;
+        if (g.axes[minor].subgridded && it.definite[minor])
+            clampArea(&it.start[minor], &it.end[minor], across);
+        else if (g.axes[minor].subgridded && it.end[minor] > across)
+            it.end[minor] = across;
         if (it.definite[major])
             majorMin = it.start[major] < majorMin ? it.start[major] : majorMin;
         if (it.definite[minor]) {
@@ -641,14 +898,15 @@ void placeItems(Grid& g) {
 
     // Each item locked to a track of the flow's axis takes the first position along the other axis, from the start of
     // the explicit grid, where it fits. A sparse flow also starts past the items that this step placed in that track.
-    RawArray<int32_t> cursors;
+    RawArray<int32_t>& cursors = s.cursors;
+    uint32_t cursorMark = cursors.count;
     for (uint32_t i = 0; i < g.count; ++i) {
         LayoutGridItem& it = g.item(i);
         if (!it.definite[major] || it.definite[minor])
             continue;
         int32_t span = it.end[minor];
-        int32_t row = it.start[major] - majorMin;
-        while (cursors.count <= uint32_t(row))
+        uint32_t row = cursorMark + uint32_t(it.start[major] - majorMin);
+        while (cursors.count <= row)
             cursors.push(0);
         int32_t at = dense ? 0 : cursors.data[row];
         while (occupied(o, it.start[major], it.end[major], at, at + span))
@@ -660,7 +918,7 @@ void placeItems(Grid& g) {
         cursors.data[row] = at + span;
         minorMax = it.end[minor] > minorMax ? it.end[minor] : minorMax;
     }
-    cursors.reset();
+    cursors.count = cursorMark;
     if (widestAuto > minorMax - minorMin)
         minorMax = minorMin + widestAuto;
 
@@ -713,11 +971,22 @@ void placeItems(Grid& g) {
     s.occupied.count = o.mark;
 }
 
+// Clamps the area of each item to the explicit grid along each subgridded axis, which has no implicit tracks
+// (css-grid-2/#subgrid-implicit).
+void clampToSubgrid(LayoutGridContainer& g) {
+    for (PrLayoutGridAxis axis = 0; axis < PrLayoutGridAxis_Count; ++axis) {
+        if (!g.axes[axis].subgridded)
+            continue;
+        for (uint32_t i = 0; i < g.count; ++i)
+            clampArea(&g.item(i).start[axis], &g.item(i).end[axis], g.axes[axis].explicitCount);
+    }
+}
+
 // Finds the implicit grid of each axis from the explicit grid and the placed items, and counts the items' lines from
 // its start (css-grid-1/#implicit-grids).
-void findImplicitGrid(Grid& g) {
+void findImplicitGrid(LayoutGridContainer& g) {
     for (PrLayoutGridAxis axis = 0; axis < PrLayoutGridAxis_Count; ++axis) {
-        GridAxis& a = g.axes[axis];
+        LayoutGridContainerAxis& a = g.axes[axis];
         int32_t lo = 0;
         int32_t hi = a.explicitCount;
         for (uint32_t i = 0; i < g.count; ++i) {
@@ -774,25 +1043,22 @@ bool isIntrinsic(LayoutGridSizing sizing) {
         sizing == LayoutGridSizing_MaxContent || sizing == LayoutGridSizing_FitContent;
 }
 
-// Sets up the tracks of `axis` from their sizing functions, with percentages of `base`, and collapses the empty tracks
-// of an auto-fit repetition (css-grid-1/#auto-repeat). A collapsed track has a fixed size of zero.
-void setUpTracks(Grid& g, PrLayoutGridAxis axis, PrLayoutUnit base) {
-    GridAxis& a = g.axes[axis];
-    RawArray<GridTrack>& tracks = g.scratch().tracks;
-    a.trackMark = tracks.count;
-    tracks.resize(tracks.count + a.trackCount);
+// Sets the tracks of `axis` from their sizing functions, with percentages of `base`, and collapses the empty tracks of
+// an auto-fit repetition (css-grid-1/#auto-repeat). A collapsed track has a fixed size of zero.
+void fillTracks(LayoutGridContainer& g, PrLayoutGridAxis axis, PrLayoutUnit base) {
+    LayoutGridContainerAxis& a = g.axes[axis];
     for (uint32_t t = 0; t < a.trackCount; ++t) {
         const PrLayoutGridTrack& sizes = trackSizes(a, int32_t(t) - a.explicitStart);
-        GridTrack track{};
-        track.min = sizingOf(g.state.styles, sizes.min, base, true, &track.minFixed);
-        track.max = sizingOf(g.state.styles, sizes.max, base, false, &track.maxFixed);
+        LayoutGridSizedTrack track{};
+        track.min = sizingOf(g.state->styles, sizes.min, base, true, &track.minFixed);
+        track.max = sizingOf(g.state->styles, sizes.max, base, false, &track.maxFixed);
         if (track.max == LayoutGridSizing_FitContent) {
             PrLayoutLength limit = sizes.limit;
             track.maxFixed = kPrF64Infinity;
             if (layoutResolves(limit, base))
-                track.maxFixed = prF64Max(0, rawOf(layoutResolve(g.state.styles, limit, base)));
+                track.maxFixed = prF64Max(0, rawOf(layoutResolve(g.state->styles, limit, base)));
         }
-        tracks.data[a.trackMark + t] = track;
+        g.track(axis, t) = track;
     }
     if (!a.collapses)
         return;
@@ -807,7 +1073,7 @@ void setUpTracks(Grid& g, PrLayoutGridAxis axis, PrLayoutUnit base) {
             g.track(axis, uint32_t(t)).collapsed = false;
     }
     for (uint32_t t = first; t < end; ++t) {
-        GridTrack& track = g.track(axis, t);
+        LayoutGridSizedTrack& track = g.track(axis, t);
         if (track.collapsed) {
             track.min = LayoutGridSizing_Fixed;
             track.max = LayoutGridSizing_Fixed;
@@ -817,11 +1083,21 @@ void setUpTracks(Grid& g, PrLayoutGridAxis axis, PrLayoutUnit base) {
     }
 }
 
+// Adds the tracks of `axis` to the scratch tracks, set from their sizing functions with percentages of `base`
+// (fillTracks).
+void setUpTracks(LayoutGridContainer& g, PrLayoutGridAxis axis, PrLayoutUnit base) {
+    LayoutGridContainerAxis& a = g.axes[axis];
+    RawArray<LayoutGridSizedTrack>& tracks = g.scratch().tracks;
+    a.trackMark = tracks.count;
+    tracks.resize(tracks.count + a.trackCount);
+    fillTracks(g, axis, base);
+}
+
 // Returns the gap that follows the track `t` of `axis`: the axis's gap, unless no track that is not collapsed precedes
 // it or follows it, or the next such track is past a collapsed track, whose gaps coincide with the gap before it
 // (css-grid-1/#collapsed-gutter).
-double gapAfter(const Grid& g, PrLayoutGridAxis axis, uint32_t t) {
-    const GridAxis& a = g.axes[axis];
+double gapAfter(const LayoutGridContainer& g, PrLayoutGridAxis axis, uint32_t t) {
+    const LayoutGridContainerAxis& a = g.axes[axis];
     if (t + 1 >= a.trackCount || a.gap == kLayoutUnitZero)
         return 0;
     if (!a.collapses)
@@ -837,7 +1113,7 @@ double gapAfter(const Grid& g, PrLayoutGridAxis axis, uint32_t t) {
 }
 
 // Returns the gaps between the tracks from `start` to `end` of `axis`, which an item spanning them crosses.
-double gapsWithin(const Grid& g, PrLayoutGridAxis axis, int32_t start, int32_t end) {
+double gapsWithin(const LayoutGridContainer& g, PrLayoutGridAxis axis, int32_t start, int32_t end) {
     double sum = 0;
     for (int32_t t = start; t + 1 < end; ++t)
         sum += gapAfter(g, axis, uint32_t(t));
@@ -885,26 +1161,176 @@ PrLayoutUnit marginsAcross(const LayoutEdges& e, PrLayoutGridAxis axis) {
 }
 
 // Returns the edge of the start of the track `t` of `axis`, and of its end, in the content box.
-double trackStart(const Grid& g, PrLayoutGridAxis axis, int32_t t) {
+double trackStart(const LayoutGridContainer& g, PrLayoutGridAxis axis, int32_t t) {
     return g.track(axis, uint32_t(t)).offset;
 }
-double trackEnd(const Grid& g, PrLayoutGridAxis axis, int32_t t) {
-    const GridTrack& track = g.track(axis, uint32_t(t));
+double trackEnd(const LayoutGridContainer& g, PrLayoutGridAxis axis, int32_t t) {
+    const LayoutGridSizedTrack& track = g.track(axis, uint32_t(t));
     return track.offset + track.base;
 }
 
-// Returns the size of the item's grid area along `axis`, once that axis's tracks are placed.
-PrLayoutUnit areaOf(const Grid& g, const LayoutGridItem& it, PrLayoutGridAxis axis) {
-    return unitOf(trackEnd(g, axis, it.end[axis] - 1)) - unitOf(trackStart(g, axis, it.start[axis]));
+// Returns the size of the item's grid area along `axis`, once that axis's tracks are placed, less the item's extra
+// margins along that axis (LayoutGridItem::extra).
+PrLayoutUnit areaOf(const LayoutGridContainer& g, const LayoutGridItem& it, PrLayoutGridAxis axis) {
+    PrLayoutUnit extra = it.extra[startSideOf(axis)] + it.extra[endSideOf(axis)];
+    return unitOf(trackEnd(g, axis, it.end[axis] - 1)) - unitOf(trackStart(g, axis, it.start[axis])) - extra;
+}
+
+// Returns true if the tracks of `axis` of `g` are placed. A subgridded axis that shares its parent's tracks is placed
+// once the parent's axis is.
+bool axisPlaced(const LayoutGridContainer& g, PrLayoutGridAxis axis) {
+    const LayoutGridContainerAxis& a = g.axes[axis];
+    if (a.subgridded && g.parent != kLayoutGridNone)
+        return axisPlaced(g.grid(g.parent), a.parentAxis);
+    return g.placed[axis];
+}
+
+// Returns the number of times the tracks of `axis` of `g` were placed: its own, or its parent's if it shares them.
+uint32_t axisPlacements(const LayoutGridContainer& g, PrLayoutGridAxis axis) {
+    const LayoutGridContainerAxis& a = g.axes[axis];
+    if (a.subgridded && g.parent != kLayoutGridNone)
+        return axisPlacements(g.grid(g.parent), a.parentAxis);
+    return a.placements;
+}
+
+// Returns what `g` gives its item `it` if the item is a subgrid, filling `space`, or null otherwise
+// (css-grid-2/#subgrids). Along each subgridded axis of the item, this is: the number of tracks it spans; the
+// explicitly-assigned names of their lines and the named areas that overlap them, clamped to those lines; the tracks'
+// positions from the item's content box, once `g` has placed them; the gap and gutter; the extents of the baseline
+// groups of its rows while `g` lays out its items; and the extra margins of the subgrid's items at its edges. Those
+// margins are the subgrid's margin, border and padding, plus the extra margins that `g` gives the subgrid itself.
+//
+// The space points into the scratch input arrays of the next depth, which stay in use until endSubgridInputs. No
+// allocation is made once the arrays of each depth have grown to their size.
+const LayoutSubgridSpace* PR_NULLABLE beginSubgridInputs(const LayoutGridContainer& g, const LayoutGridItem& it,
+        LayoutSubgridSpace& space) {
+    if (!it.subgridded[PrLayoutGridAxis_Columns] && !it.subgridded[PrLayoutGridAxis_Rows])
+        return nullptr;
+    LayoutGridScratch& s = g.scratch();
+    if (s.inputDepth == s.inputs.count)
+        s.inputs.push(LayoutGridInputArrays{});
+    LayoutGridInputArrays& inputs = s.inputs.data[s.inputDepth++];
+    for (PrLayoutGridAxis axis = 0; axis < PrLayoutGridAxis_Count; ++axis) {
+        inputs.names[axis].clear();
+        inputs.areas[axis].clear();
+        inputs.starts[axis].clear();
+        inputs.ends[axis].clear();
+    }
+    inputs.baselines.clear();
+    space = LayoutSubgridSpace{};
+    PrLayoutUnit columns =
+        axisPlaced(g, PrLayoutGridAxis_Columns) ? areaOf(g, it, PrLayoutGridAxis_Columns) : layoutUnit(-1);
+    LayoutEdges e = layoutEdgesFromBox(g.state->styles, layoutLogicalBox(*it.box, g.mode()), columns);
+    // A scroll container's scrollbar gutters are among its edges (css-grid-2/#subgrid-margins).
+    LayoutTree* tree = g.state->tree;
+    if (layoutIsScrollContainer(*it.box)) {
+        PrLayoutScrollFlags bars = layoutStartScrollbars(tree, it.node, *it.box);
+        LayoutSideFlags gutters = layoutGutterSides(tree, *it.box, layoutOwnMode(tree, it.node), bars);
+        if (gutters != 0)
+            layoutAddGutters(e, g.mode(), gutters, layoutScrollbarRoom(tree, *it.box));
+    }
+    uint64_t key = kSubgridSeed;
+    for (PrLayoutGridAxis own = 0; own < PrLayoutGridAxis_Count; ++own) {
+        SubgridLink link = linkOf(g, it, own);
+        PrLayoutGridAxis axis = link.parentAxis;
+        if (!it.subgridded[axis])
+            continue;
+        const LayoutGridContainerAxis& a = g.axes[axis];
+        LayoutSubgridAxis& sub = space.axes[own];
+        int32_t first = it.start[axis];
+        int32_t span = it.end[axis] - first;
+        sub.trackCount = uint32_t(span);
+        // The lines of `g` that the item spans, numbered from the start of the explicit grid of `g`, as
+        // LayoutGridNamedLine numbers them.
+        int32_t lo = first - a.explicitStart;
+        int32_t hi = lo + span;
+        auto subgridLine = [&](int32_t line) { return uint32_t(link.against ? hi - line : line - lo); };
+        for (uint32_t k = a.nameMark; k < a.nameMark + a.nameCount; ++k) {
+            const LayoutGridNamedLine& n = s.names.data[k];
+            if (!n.area && n.line >= lo && n.line <= hi)
+                inputs.names[own].push(PrLayoutGridLineName{subgridLine(n.line), n.name});
+        }
+        for (uint32_t k = a.areaMark; k < a.areaMark + a.areaCount; ++k) {
+            LayoutGridAreaLines area = s.areas.data[k];
+            int32_t start = int32_t(area.first);
+            int32_t end = int32_t(area.last);
+            if (start >= hi || end <= lo)
+                continue;
+            area.first = subgridLine(start > lo ? start : lo);
+            area.last = subgridLine(end < hi ? end : hi);
+            inputs.areas[own].push(area);
+        }
+        LayoutSide startSide = startSideOf(axis);
+        LayoutSide endSide = endSideOf(axis);
+        PrLayoutUnit startOuter =
+            it.extra[startSide] + e.margin[startSide] + e.border[startSide] + e.padding[startSide];
+        PrLayoutUnit endOuter = it.extra[endSide] + e.margin[endSide] + e.border[endSide] + e.padding[endSide];
+        sub.outerStart = link.against ? endOuter : startOuter;
+        sub.outerEnd = link.against ? startOuter : endOuter;
+        sub.gap = a.gap;
+        sub.gutter = a.gutter;
+        if (axisPlaced(g, axis)) {
+            PrLayoutUnit contentStart = unitOf(trackStart(g, axis, first)) + startOuter;
+            PrLayoutUnit contentEnd = unitOf(trackEnd(g, axis, it.end[axis] - 1)) - endOuter;
+            for (int32_t u = 0; u < span; ++u) {
+                int32_t t = link.against ? first + span - 1 - u : first + u;
+                PrLayoutUnit trackFrom = unitOf(trackStart(g, axis, t));
+                PrLayoutUnit trackTo = unitOf(trackEnd(g, axis, t));
+                inputs.starts[own].push(link.against ? contentEnd - trackTo : trackFrom - contentStart);
+                inputs.ends[own].push(link.against ? contentEnd - trackFrom : trackTo - contentStart);
+            }
+        }
+        // A subgrid whose rows run along the rows of `g` in the same direction joins their baseline-sharing groups. The
+        // extents are measured from the tracks' edges.
+        bool sharesBaselines = own == PrLayoutGridAxis_Rows && axis == PrLayoutGridAxis_Rows && !link.against;
+        if (sharesBaselines && g.baselineMark != kLayoutGridNone) {
+            uint32_t rowCount = g.axes[PrLayoutGridAxis_Rows].trackCount;
+            const double* extents = s.sizes.data + g.baselineMark;
+            for (uint32_t edge = 0; edge < 2; ++edge) {
+                for (int32_t u = 0; u < span; ++u)
+                    inputs.baselines.push(unitOf(extents[edge * rowCount + uint32_t(first + u)]));
+            }
+        }
+    }
+    for (PrLayoutGridAxis own = 0; own < PrLayoutGridAxis_Count; ++own) {
+        LayoutSubgridAxis& sub = space.axes[own];
+        sub.names = inputs.names[own].data;
+        sub.nameCount = inputs.names[own].count;
+        sub.areas = inputs.areas[own].data;
+        sub.areaCount = inputs.areas[own].count;
+        sub.starts = inputs.starts[own].count != 0 ? inputs.starts[own].data : nullptr;
+        sub.ends = inputs.ends[own].count != 0 ? inputs.ends[own].data : nullptr;
+        if (own == PrLayoutGridAxis_Rows && inputs.baselines.count != 0) {
+            sub.firstBaselines = inputs.baselines.data;
+            sub.lastBaselines = inputs.baselines.data + sub.trackCount;
+        }
+        key = prHashFold(key, prHashBytes(&sub.trackCount, sizeof sub.trackCount, key));
+        key = prHashFold(key, prHashBytes(sub.names, sizeof(PrLayoutGridLineName) * sub.nameCount, key));
+        key = prHashFold(key, prHashBytes(sub.areas, sizeof(LayoutGridAreaLines) * sub.areaCount, key));
+        key = prHashFold(key, prHashBytes(inputs.starts[own].data, sizeof(PrLayoutUnit) * inputs.starts[own].count, key));
+        key = prHashFold(key, prHashBytes(inputs.ends[own].data, sizeof(PrLayoutUnit) * inputs.ends[own].count, key));
+        const PrLayoutUnit scalars[4] = {sub.gap, sub.gutter, sub.outerStart, sub.outerEnd};
+        key = prHashFold(key, prHashBytes(scalars, sizeof scalars, key));
+    }
+    key = prHashFold(key, prHashBytes(inputs.baselines.data, sizeof(PrLayoutUnit) * inputs.baselines.count, key));
+    // A key of zero stands for no inputs.
+    space.key = key | 1;
+    return &space;
+}
+
+// Releases the scratch input arrays that beginSubgridInputs used for `space`, if it made any.
+void endSubgridInputs(const LayoutGridContainer& g, const LayoutSubgridSpace* PR_NULLABLE space) {
+    if (space != nullptr)
+        --g.scratch().inputDepth;
 }
 
 // Returns the sum of the sizes of the tracks that the item spans along `axis`, and of the gaps between them, if each
 // has a fixed maximum, or a negative size otherwise. Such a sum stands for the area's size along the axis before the
 // axis is sized (css-grid-1/#algo-grid-sizing).
-double fixedSpanOf(const Grid& g, const LayoutGridItem& it, PrLayoutGridAxis axis) {
+double fixedSpanOf(const LayoutGridContainer& g, const LayoutGridItem& it, PrLayoutGridAxis axis) {
     double sum = gapsWithin(g, axis, it.start[axis], it.end[axis]);
     for (int32_t t = it.start[axis]; t < it.end[axis]; ++t) {
-        const GridTrack& track = g.track(axis, uint32_t(t));
+        const LayoutGridSizedTrack& track = g.track(axis, uint32_t(t));
         if (track.max != LayoutGridSizing_Fixed)
             return -1;
         sum += track.maxFixed;
@@ -914,7 +1340,7 @@ double fixedSpanOf(const Grid& g, const LayoutGridItem& it, PrLayoutGridAxis axi
 
 // Returns the space that an item is measured or laid out in: an area of `inlineSize` and `blockSize` in the container's
 // mode, the latter negative if indefinite.
-LayoutSpace areaSpace(const Grid& g, PrLayoutUnit inlineSize, PrLayoutUnit blockSize) {
+LayoutSpace areaSpace(const LayoutGridContainer& g, PrLayoutUnit inlineSize, PrLayoutUnit blockSize) {
     return LayoutSpace{
         .mode = g.mode(),
         .available = inlineSize,
@@ -928,28 +1354,32 @@ LayoutSpace areaSpace(const Grid& g, PrLayoutUnit inlineSize, PrLayoutUnit block
 
 // Returns the intrinsic sizes of the item in its own inline axis, with the edges that it resolves in an area whose
 // inline size is `containingInline`, and with `percentBlock` as the base of its block-axis percentages.
-LayoutIntrinsicSizes intrinsicOf(const Grid& g, const LayoutGridItem& it, PrLayoutUnit containingInline,
+LayoutIntrinsicSizes intrinsicOf(const LayoutGridContainer& g, const LayoutGridItem& it, PrLayoutUnit containingInline,
         PrLayoutUnit percentBlock) {
     LayoutIntrinsicInput input = layoutIntrinsicInputFromSpace(g.content);
     input.percentBlock = percentBlock;
     if (it.orthogonal)
-        input.mode = layoutOwnMode(g.state.tree, it.node);
+        input.mode = layoutOwnMode(g.state->tree, it.node);
+    LayoutSubgridSpace subgrid;
+    input.subgrid = beginSubgridInputs(g, it, subgrid);
     LayoutLogicalBox logical = layoutLogicalBox(*it.box, input.mode);
-    LayoutEdges measured = layoutEdgesFromBox(g.state.styles, logical, layoutUnit(-1));
-    LayoutEdges used = layoutEdgesFromBox(g.state.styles, logical, containingInline);
-    return layoutWithEdges(layoutIntrinsicSizes(g.state, it.node, input), layoutEdgesInline(measured),
-        layoutEdgesInline(used));
+    LayoutEdges measured = layoutEdgesFromBox(g.state->styles, logical, layoutUnit(-1));
+    LayoutEdges used = layoutEdgesFromBox(g.state->styles, logical, containingInline);
+    LayoutIntrinsicSizes sizes = layoutWithEdges(layoutIntrinsicSizes(*g.state, it.node, input),
+        layoutEdgesInline(measured), layoutEdgesInline(used));
+    endSubgridInputs(g, input.subgrid);
+    return sizes;
 }
 
 // Returns true if the item, whose automatic minimum size along `axis` is in question, takes its content-based minimum
 // size there (css-grid-1/#min-size-auto): it is not a scroll container, it spans a track whose minimum is auto, and it
 // spans no flexible track if it spans more than one track.
-bool takesContentMinimum(const Grid& g, const LayoutGridItem& it, PrLayoutGridAxis axis) {
+bool takesContentMinimum(const LayoutGridContainer& g, const LayoutGridItem& it, PrLayoutGridAxis axis) {
     if (layoutIsScrollContainer(*it.box))
         return false;
     bool autoMinimum = false;
     for (int32_t t = it.start[axis]; t < it.end[axis]; ++t) {
-        const GridTrack& track = g.track(axis, uint32_t(t));
+        const LayoutGridSizedTrack& track = g.track(axis, uint32_t(t));
         autoMinimum = autoMinimum || track.min == LayoutGridSizing_Auto;
         if (track.max == LayoutGridSizing_Flex && it.end[axis] - it.start[axis] > 1)
             return false;
@@ -961,13 +1391,16 @@ bool takesContentMinimum(const Grid& g, const LayoutGridItem& it, PrLayoutGridAx
 // edges `e` in the container's mode (css-grid-1/#grid-item-sizing). A stretched item fills the area less its margins,
 // floored by its automatic minimum size. An item with an auto size that is not stretched fits its content. A preferred
 // size resolves against the area. The limits clamp each.
-PrLayoutUnit inlineSizeOf(const Grid& g, const LayoutGridItem& it, PrLayoutUnit area, const LayoutEdges& e,
+PrLayoutUnit inlineSizeOf(const LayoutGridContainer& g, const LayoutGridItem& it, PrLayoutUnit area, const LayoutEdges& e,
         PrLayoutUnit percentBlock) {
     PrLayoutGridAxis axis = inlineAxisOf(it);
     LayoutLogicalBox logical = layoutLogicalBox(*it.box, g.mode());
     AxisSizes sizes = axisSizesOf(logical, axis);
     PrLayoutUnit edges = edgesAcross(e, axis);
     PrLayoutUnit stretch = layoutStretchFit(area, e.margin[startSideOf(axis)], e.margin[endSideOf(axis)]);
+    // A subgrid fills its area along a subgridded axis, whatever its sizes (css-grid-2/#subgrid-box-alignment).
+    if (it.subgridded[axis])
+        return layoutUnitMax(stretch, edges);
     bool measured = false;
     LayoutIntrinsicSizes intrinsic{};
     auto keyword = [&](PrLayoutLength length) {
@@ -983,10 +1416,10 @@ PrLayoutUnit inlineSizeOf(const Grid& g, const LayoutGridItem& it, PrLayoutUnit 
     else if (layoutLengthIsStretch(sizes.size))
         size = layoutUnitMax(stretch, edges);
     else if (layoutLengthIsFixed(sizes.size))
-        size = layoutBorderSize(*it.box, layoutResolve(g.state.styles, sizes.size, area), edges);
+        size = layoutBorderSize(*it.box, layoutResolve(g.state->styles, sizes.size, area), edges);
     else
         size = keyword(layoutLengthIsContentBased(sizes.size) ? sizes.size : prLayoutLengthFitContent());
-    PrLayoutUnit clamped = layoutClampSize(g.state.styles, *it.box, size, sizes.min, sizes.max, area, edges, stretch, keyword);
+    PrLayoutUnit clamped = layoutClampSize(g.state->styles, *it.box, size, sizes.min, sizes.max, area, edges, stretch, keyword);
     // A stretched item does not shrink below its content-based minimum size, which a fixed area caps.
     if (stretched && layoutLengthIsAuto(sizes.min) && takesContentMinimum(g, it, axis)) {
         PrLayoutUnit least = keyword(prLayoutLengthMinContent());
@@ -994,7 +1427,7 @@ PrLayoutUnit inlineSizeOf(const Grid& g, const LayoutGridItem& it, PrLayoutUnit 
         if (cap >= 0)
             least = layoutUnitMin(least, layoutUnitMax(unitOf(cap) - marginsAcross(e, axis), edges));
         if (layoutResolves(sizes.max, area))
-            least = layoutUnitMin(least, layoutBorderSize(*it.box, layoutResolve(g.state.styles, sizes.max, area), edges));
+            least = layoutUnitMin(least, layoutBorderSize(*it.box, layoutResolve(g.state->styles, sizes.max, area), edges));
         clamped = layoutUnitMax(clamped, least);
     }
     return clamped;
@@ -1003,7 +1436,8 @@ PrLayoutUnit inlineSizeOf(const Grid& g, const LayoutGridItem& it, PrLayoutUnit 
 // Returns what the container asks of the item's size along its own block axis, in an area of `area` along that axis,
 // which is negative if indefinite. A stretched item with an auto size is fixed to the area less its margins, clamped by
 // its limits. Any other item sizes itself.
-LayoutRequest blockRequestOf(const Grid& g, const LayoutGridItem& it, PrLayoutUnit area, const LayoutEdges& e) {
+LayoutRequest blockRequestOf(const LayoutGridContainer& g, const LayoutGridItem& it, PrLayoutUnit area,
+        const LayoutEdges& e) {
     PrLayoutGridAxis axis =
         inlineAxisOf(it) == PrLayoutGridAxis_Columns ? PrLayoutGridAxis_Rows : PrLayoutGridAxis_Columns;
     if (it.place[axis] != LayoutGridPlace_Stretch || !layoutIsDefinite(area))
@@ -1012,14 +1446,16 @@ LayoutRequest blockRequestOf(const Grid& g, const LayoutGridItem& it, PrLayoutUn
     AxisSizes sizes = axisSizesOf(logical, axis);
     PrLayoutUnit edges = edgesAcross(e, axis);
     PrLayoutUnit stretch = layoutStretchFit(area, e.margin[startSideOf(axis)], e.margin[endSideOf(axis)]);
-    PrLayoutUnit size = layoutClampSize(g.state.styles, *it.box, layoutUnitMax(stretch, edges), sizes.min, sizes.max,
+    if (it.subgridded[axis])
+        return LayoutRequest{.size = layoutUnitMax(stretch, edges), .kind = LayoutRequestKind_Fixed, .definite = true};
+    PrLayoutUnit size = layoutClampSize(g.state->styles, *it.box, layoutUnitMax(stretch, edges), sizes.min, sizes.max,
         area, edges, stretch, layoutNoKeyword);
     return LayoutRequest{.size = size, .kind = LayoutRequestKind_Fixed, .definite = true};
 }
 
 // Returns the requests of the item in an area of `columns` by `rows`, the latter negative if indefinite, with its edges
 // `e`.
-LayoutRequests requestsOf(const Grid& g, const LayoutGridItem& it, PrLayoutUnit columns, PrLayoutUnit rows,
+LayoutRequests requestsOf(const LayoutGridContainer& g, const LayoutGridItem& it, PrLayoutUnit columns, PrLayoutUnit rows,
         const LayoutEdges& e) {
     bool orthogonal = it.orthogonal;
     PrLayoutUnit inlineArea = orthogonal ? rows : columns;
@@ -1034,45 +1470,51 @@ LayoutRequests requestsOf(const Grid& g, const LayoutGridItem& it, PrLayoutUnit 
 
 // Measures the item's block size, and its baselines if `kind` asks for them, in its column area once the columns are
 // placed, with rows not yet sized. Returns the measurement.
-LayoutMeasurement measureInColumns(Grid& g, const LayoutGridItem& it, LayoutMeasureKind kind) {
+LayoutMeasurement measureInColumns(LayoutGridContainer& g, const LayoutGridItem& it, LayoutMeasureKind kind) {
     PrLayoutUnit columns = areaOf(g, it, PrLayoutGridAxis_Columns);
-    LayoutEdges e = layoutEdgesFromBox(g.state.styles, layoutLogicalBox(*it.box, g.mode()), columns);
+    LayoutEdges e = layoutEdgesFromBox(g.state->styles, layoutLogicalBox(*it.box, g.mode()), columns);
     LayoutRequests requests = requestsOf(g, it, columns, layoutUnit(-1), e);
-    return layoutMeasure(g.state, it.node, areaSpace(g, columns, layoutUnit(-1)), requests, kind);
+    LayoutSpace space = areaSpace(g, columns, layoutUnit(-1));
+    LayoutSubgridSpace subgrid;
+    layoutSpaceSetSubgrid(space, beginSubgridInputs(g, it, subgrid));
+    LayoutMeasurement m = layoutMeasure(*g.state, it.node, space, requests, kind);
+    endSubgridInputs(g, layoutSpaceSubgrid(space));
+    return m;
 }
 
 // Finds the min-content and max-content contributions of the item `i` to the tracks of `axis` that it spans
 // (css-sizing-3/#contributions), if they are not yet known in this sizing of the axis. Sizes of the other axis's area
 // that are not yet known are indefinite, except that the rows of an item sized for the columns are taken at their fixed
 // maximums if each has one (css-grid-1/#algo-grid-sizing).
-void findContentContributions(Grid& g, uint32_t i, PrLayoutGridAxis axis) {
-    LayoutGridItem copy = g.item(i);
-    if ((copy.known & LayoutGridContribution_MinContent) != 0)
+void findContentContributions(LayoutGridContainer& g, uint32_t i, PrLayoutGridAxis axis) {
+    if ((g.item(i).known[axis] & LayoutGridContribution_MinContent) != 0)
         return;
+    // Measuring the item may grow the scratch items, which moves them, so it works on a copy.
+    LayoutGridItem copy = g.item(i);
     double minContent = 0;
     double maxContent = 0;
-    if (axis == PrLayoutGridAxis_Columns) {
-        double rows;
-        if (g.placed[PrLayoutGridAxis_Rows])
-            rows = rawOf(areaOf(g, copy, PrLayoutGridAxis_Rows));
-        else
-            rows = fixedSpanOf(g, copy, PrLayoutGridAxis_Rows);
+    LayoutSubgridSpace subgrid;
+    if (axis == PrLayoutGridAxis_Columns || copy.orthogonal) {
         LayoutIntrinsicInput input = layoutIntrinsicInputFromSpace(g.content);
-        input.percentBlock = rows >= 0 ? unitOf(rows) : layoutUnit(-1);
+        if (axis == PrLayoutGridAxis_Columns) {
+            double rows;
+            if (axisPlaced(g, PrLayoutGridAxis_Rows))
+                rows = rawOf(areaOf(g, copy, PrLayoutGridAxis_Rows));
+            else
+                rows = fixedSpanOf(g, copy, PrLayoutGridAxis_Rows);
+            input.percentBlock = rows >= 0 ? unitOf(rows) : layoutUnit(-1);
+        } else {
+            input.mode = layoutOwnMode(g.state->tree, copy.node);
+            input.percentBlock = areaOf(g, copy, PrLayoutGridAxis_Columns);
+        }
+        input.subgrid = beginSubgridInputs(g, copy, subgrid);
         // The contribution of an anonymous item is its intrinsic sizes, because it has no sizes or edges of its own.
         LayoutIntrinsicSizes c;
         if (copy.anonymous)
-            c = layoutIntrinsicSizes(g.state, copy.node, input);
+            c = layoutIntrinsicSizes(*g.state, copy.node, input);
         else
-            c = layoutContribution(g.state, copy.node, input);
-        minContent = rawOf(c.minContent);
-        maxContent = rawOf(c.maxContent);
-    } else if (copy.orthogonal) {
-        PrLayoutUnit columns = areaOf(g, copy, PrLayoutGridAxis_Columns);
-        LayoutIntrinsicInput input = layoutIntrinsicInputFromSpace(g.content);
-        input.mode = layoutOwnMode(g.state.tree, copy.node);
-        input.percentBlock = columns;
-        LayoutIntrinsicSizes c = layoutContribution(g.state, copy.node, input);
+            c = layoutContribution(*g.state, copy.node, input);
+        endSubgridInputs(g, input.subgrid);
         minContent = rawOf(c.minContent);
         maxContent = rawOf(c.maxContent);
     } else {
@@ -1081,7 +1523,7 @@ void findContentContributions(Grid& g, uint32_t i, PrLayoutGridAxis axis) {
         LayoutMeasurement m =
             measureInColumns(g, copy, baselines ? LayoutMeasureKind_Baselines : LayoutMeasureKind_Size);
         PrLayoutUnit columns = areaOf(g, copy, PrLayoutGridAxis_Columns);
-        LayoutEdges e = layoutEdgesFromBox(g.state.styles, layoutLogicalBox(*copy.box, g.mode()), columns);
+        LayoutEdges e = layoutEdgesFromBox(g.state->styles, layoutLogicalBox(*copy.box, g.mode()), columns);
         minContent = rawOf(m.blockSize + marginsAcross(e, axis));
         maxContent = minContent;
         copy.first = m.first;
@@ -1090,21 +1532,22 @@ void findContentContributions(Grid& g, uint32_t i, PrLayoutGridAxis axis) {
     LayoutGridItem& it = g.item(i);
     it.first = copy.first;
     it.last = copy.last;
-    it.minContent = minContent;
-    it.maxContent = prF64Max(minContent, maxContent);
-    it.known |= LayoutGridContribution_MinContent | LayoutGridContribution_MaxContent;
+    it.minContent[axis] = minContent;
+    it.maxContent[axis] = prF64Max(minContent, maxContent);
+    it.known[axis] = LayoutGridContributions(it.known[axis] | LayoutGridContribution_MinContent |
+        LayoutGridContribution_MaxContent);
 }
 
 // Returns the min-content or max-content contribution of the item `i` to `axis`, with its baseline shims.
-double minContentOf(Grid& g, uint32_t i, PrLayoutGridAxis axis) {
+double minContentOf(LayoutGridContainer& g, uint32_t i, PrLayoutGridAxis axis) {
     findContentContributions(g, i, axis);
     const LayoutGridItem& it = g.item(i);
-    return it.minContent + it.shimStart + it.shimEnd;
+    return it.minContent[axis] + it.shimStart[axis] + it.shimEnd[axis];
 }
-double maxContentOf(Grid& g, uint32_t i, PrLayoutGridAxis axis) {
+double maxContentOf(LayoutGridContainer& g, uint32_t i, PrLayoutGridAxis axis) {
     findContentContributions(g, i, axis);
     const LayoutGridItem& it = g.item(i);
-    return it.maxContent + it.shimStart + it.shimEnd;
+    return it.maxContent[axis] + it.shimStart[axis] + it.shimEnd[axis];
 }
 
 // Returns the minimum contribution of the item `i` to `axis` (css-grid-1/#min-size-contribution): the outer size that
@@ -1112,22 +1555,24 @@ double maxContentOf(Grid& g, uint32_t i, PrLayoutGridAxis axis) {
 // its min-content contribution. An automatic minimum is its content-based minimum size where it applies
 // (css-grid-1/#min-size-auto), and zero otherwise. Percentages of the area resolve against zero, as cyclic percentages
 // do in a contribution (css-sizing-3/#cyclic-percentage-contribution).
-double minimumOf(Grid& g, uint32_t i, PrLayoutGridAxis axis) {
-    LayoutGridItem copy = g.item(i);
-    if ((copy.known & LayoutGridContribution_Minimum) != 0)
-        return copy.minimum + copy.shimStart + copy.shimEnd;
+double minimumOf(LayoutGridContainer& g, uint32_t i, PrLayoutGridAxis axis) {
+    const LayoutGridItem& known = g.item(i);
+    if ((known.known[axis] & LayoutGridContribution_Minimum) != 0)
+        return known.minimum[axis] + known.shimStart[axis] + known.shimEnd[axis];
+    // Measuring the item may grow the scratch items, which moves them, so it works on a copy.
+    LayoutGridItem copy = known;
     LayoutLogicalBox logical = layoutLogicalBox(*copy.box, g.mode());
     AxisSizes sizes = axisSizesOf(logical, axis);
     PrLayoutUnit containingInline =
         axis == PrLayoutGridAxis_Rows ? areaOf(g, copy, PrLayoutGridAxis_Columns) : layoutUnit(-1);
-    LayoutEdges e = layoutEdgesFromBox(g.state.styles, logical, containingInline);
+    LayoutEdges e = layoutEdgesFromBox(g.state->styles, logical, containingInline);
     PrLayoutUnit edges = edgesAcross(e, axis);
     PrLayoutUnit margins = marginsAcross(e, axis);
     bool behavesAuto = layoutLengthIsAuto(sizes.size) || layoutLengthIsStretch(sizes.size) ||
         (layoutLengthIsFixed(sizes.size) && layoutLengthReadsBase(sizes.size));
     double minimum = 0;
     if (!behavesAuto) {
-        minimum = minContentOf(g, i, axis) - g.item(i).shimStart - g.item(i).shimEnd;
+        minimum = minContentOf(g, i, axis) - g.item(i).shimStart[axis] - g.item(i).shimEnd[axis];
     } else if (layoutLengthIsAuto(sizes.min)) {
         PrLayoutUnit least = edges;
         if (takesContentMinimum(g, copy, axis)) {
@@ -1142,20 +1587,23 @@ double minimumOf(Grid& g, uint32_t i, PrLayoutGridAxis axis) {
                 PrLayoutUnit columns = areaOf(g, copy, PrLayoutGridAxis_Columns);
                 LayoutRequests requests = requestsOf(g, copy, columns, layoutUnit(-1), e);
                 requests.blockAxis = LayoutRequest{.kind = LayoutRequestKind_Content};
-                content = layoutMeasure(g.state, copy.node, areaSpace(g, columns, layoutUnit(-1)), requests,
-                    LayoutMeasureKind_Size) .blockSize;
+                LayoutSpace space = areaSpace(g, columns, layoutUnit(-1));
+                LayoutSubgridSpace subgrid;
+                layoutSpaceSetSubgrid(space, beginSubgridInputs(g, copy, subgrid));
+                content = layoutMeasure(*g.state, copy.node, space, requests, LayoutMeasureKind_Size).blockSize;
+                endSubgridInputs(g, layoutSpaceSubgrid(space));
             } else {
-                content = unitOf(minContentOf(g, i, axis) - g.item(i).shimStart - g.item(i).shimEnd) - margins;
+                content = unitOf(minContentOf(g, i, axis) - g.item(i).shimStart[axis] - g.item(i).shimEnd[axis]) - margins;
             }
             double cap = fixedSpanOf(g, copy, axis);
             if (cap >= 0)
                 content = layoutUnitMin(content, layoutUnitMax(unitOf(cap) - margins, edges));
             // The maximum size caps the suggestion, and the preferred size too for a compressible replaced item, whose
             // percentages of the area resolve against zero for this.
-            PrLayoutNodeKind kind = layoutTreeNode(g.state.tree, copy.node).kind;
+            PrLayoutNodeKind kind = layoutTreeNode(g.state->tree, copy.node).kind;
             bool compressible = kind == PrLayoutNodeKind_Replaced || kind == PrLayoutNodeKind_SemiReplaced;
             auto capBy = [&](PrLayoutLength length) {
-                PrLayoutUnit size = layoutResolve(g.state.styles, length, kLayoutUnitZero);
+                PrLayoutUnit size = layoutResolve(g.state->styles, length, kLayoutUnitZero);
                 content = layoutUnitMin(content, layoutBorderSize(*copy.box, size, edges));
             };
             if (compressible && layoutLengthIsFixed(sizes.size))
@@ -1166,27 +1614,26 @@ double minimumOf(Grid& g, uint32_t i, PrLayoutGridAxis axis) {
         }
         minimum = rawOf(least + margins);
     } else if (layoutLengthIsContentBased(sizes.min)) {
-        minimum = minContentOf(g, i, axis) - g.item(i).shimStart - g.item(i).shimEnd;
+        minimum = minContentOf(g, i, axis) - g.item(i).shimStart[axis] - g.item(i).shimEnd[axis];
     } else {
         PrLayoutUnit least = edges;
         if (layoutLengthIsFixed(sizes.min))
-            least = layoutBorderSize(*copy.box, layoutResolve(g.state.styles, sizes.min, kLayoutUnitZero), edges);
+            least = layoutBorderSize(*copy.box, layoutResolve(g.state->styles, sizes.min, kLayoutUnitZero), edges);
         minimum = rawOf(layoutUnitMax(least, edges) + margins);
     }
     LayoutGridItem& it = g.item(i);
-    it.minimum = minimum;
-    it.known |= LayoutGridContribution_Minimum;
-    return minimum + it.shimStart + it.shimEnd;
+    it.minimum[axis] = minimum;
+    it.known[axis] = LayoutGridContributions(it.known[axis] | LayoutGridContribution_Minimum);
+    return minimum + it.shimStart[axis] + it.shimEnd[axis];
 }
 
-// Returns the sum of the fixed maximums of the tracks that the item `i` spans along `axis`, with fit-content limits
-// counting as fixed, and the gaps between them, or infinity if any of them has another maximum. A limited contribution
-// is capped by that sum (css-grid-1/#limited-contribution).
-double limitOf(const Grid& g, uint32_t i, PrLayoutGridAxis axis) {
-    const LayoutGridItem& it = g.item(i);
-    double sum = gapsWithin(g, axis, it.start[axis], it.end[axis]);
-    for (int32_t t = it.start[axis]; t < it.end[axis]; ++t) {
-        const GridTrack& track = g.track(axis, uint32_t(t));
+// Returns the sum of the fixed maximums of the tracks of `axis` from `start` to `end`, with fit-content limits counting
+// as fixed, and the gaps between them, or infinity if any of them has another maximum. A limited contribution of an
+// item that spans them is capped by that sum (css-grid-1/#limited-contribution).
+double limitOf(const LayoutGridContainer& g, PrLayoutGridAxis axis, int32_t start, int32_t end) {
+    double sum = gapsWithin(g, axis, start, end);
+    for (int32_t t = start; t < end; ++t) {
+        const LayoutGridSizedTrack& track = g.track(axis, uint32_t(t));
         if (track.max != LayoutGridSizing_Fixed && track.max != LayoutGridSizing_FitContent)
             return kPrF64Infinity;
         sum += track.maxFixed;
@@ -1194,25 +1641,128 @@ double limitOf(const Grid& g, uint32_t i, PrLayoutGridAxis axis) {
     return sum;
 }
 
-// Returns the limited min-content or max-content contribution of the item `i` to `axis`: its contribution capped by the
-// fixed maximums of the tracks it spans, and floored by its minimum contribution (css-grid-1/#limited-contribution).
-double limitedMinContentOf(Grid& g, uint32_t i, PrLayoutGridAxis axis) {
-    return prF64Max(prF64Min(minContentOf(g, i, axis), limitOf(g, i, axis)), minimumOf(g, i, axis));
+// Returns the minimum, min-content or max-content contribution of the sizer `k` of the axis of `g` being sized: its
+// item's contribution plus its extra margins. A hypothetical empty item contributes only its extra margins.
+double sizerMinimum(LayoutGridContainer& g, uint32_t k) {
+    LayoutGridSizer s = g.sizer(k);
+    return (s.item != kLayoutGridItemNone ? minimumOf(g.grid(s.grid), s.item, s.axis) : 0) + s.extras();
 }
-double limitedMaxContentOf(Grid& g, uint32_t i, PrLayoutGridAxis axis) {
-    return prF64Max(prF64Min(maxContentOf(g, i, axis), limitOf(g, i, axis)), minimumOf(g, i, axis));
+double sizerMinContent(LayoutGridContainer& g, uint32_t k) {
+    LayoutGridSizer s = g.sizer(k);
+    return (s.item != kLayoutGridItemNone ? minContentOf(g.grid(s.grid), s.item, s.axis) : 0) + s.extras();
+}
+double sizerMaxContent(LayoutGridContainer& g, uint32_t k) {
+    LayoutGridSizer s = g.sizer(k);
+    return (s.item != kLayoutGridItemNone ? maxContentOf(g.grid(s.grid), s.item, s.axis) : 0) + s.extras();
+}
+
+// Returns the limited min-content or max-content contribution of the sizer `k` to `axis` of `g`: its contribution
+// capped by the fixed maximums of the tracks it spans, and floored by its minimum contribution
+// (css-grid-1/#limited-contribution).
+double limitedMinContentOf(LayoutGridContainer& g, uint32_t k, PrLayoutGridAxis axis) {
+    double limit = limitOf(g, axis, g.sizer(k).start, g.sizer(k).end);
+    return prF64Max(prF64Min(sizerMinContent(g, k), limit), sizerMinimum(g, k));
+}
+double limitedMaxContentOf(LayoutGridContainer& g, uint32_t k, PrLayoutGridAxis axis) {
+    double limit = limitOf(g, axis, g.sizer(k).start, g.sizer(k).end);
+    return prF64Max(prF64Min(sizerMaxContent(g, k), limit), sizerMinimum(g, k));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Track sizing
 
-// Returns true if the item `i` spans a flexible track of `axis`.
-bool spansFlexibleTrack(const Grid& g, const LayoutGridItem& it, PrLayoutGridAxis axis) {
-    for (int32_t t = it.start[axis]; t < it.end[axis]; ++t) {
+// Returns true if any track of `axis` from `start` to `end` is flexible.
+bool spansFlexibleTrack(const LayoutGridContainer& g, PrLayoutGridAxis axis, int32_t start, int32_t end) {
+    for (int32_t t = start; t < end; ++t) {
         if (g.track(axis, uint32_t(t)).max == LayoutGridSizing_Flex)
             return true;
     }
     return false;
+}
+
+// Returns the axis of the subgrid `n` that is subgridded along `axis` of its parent grid.
+PrLayoutGridAxis subgridAxisAlong(const LayoutGridContainer& n, PrLayoutGridAxis axis) {
+    const LayoutGridContainerAxis& columns = n.axes[PrLayoutGridAxis_Columns];
+    return columns.subgridded && columns.parentAxis == axis ? PrLayoutGridAxis_Columns : PrLayoutGridAxis_Rows;
+}
+
+void collectSizers(LayoutGridContainer& g, PrLayoutGridAxis axis);
+
+// Appends the sizers of the item `i` of `g`, a subgrid along `axis`, to the scratch sizers: the sizers of the subgrid's
+// grid along that axis, with their spans mapped to the tracks of `g`. If none of the subgrid's items spans an edge
+// track, a hypothetical empty item in that track carries the extra margin of that edge, so that the subgrid's margin,
+// border and padding still take room (css-grid-2/#subgrid-edge-placeholders). A subgrid with no items that spans one
+// track gets a single hypothetical item, which carries both edges.
+void appendSubgridSizers(LayoutGridContainer& g, uint32_t i, PrLayoutGridAxis axis) {
+    int32_t parentStart = g.item(i).start[axis];
+    LayoutGridContainer& n = g.grid(g.item(i).subgrid);
+    PrLayoutGridAxis a = subgridAxisAlong(n, axis);
+    const LayoutGridContainerAxis& along = n.axes[a];
+    RawArray<LayoutGridSizer>& sizers = g.scratch().sizers;
+    uint32_t first = sizers.count;
+    collectSizers(n, a);
+    uint32_t last = sizers.count;
+    int32_t span = int32_t(along.trackCount);
+    int32_t lowest = span;
+    int32_t highest = 0;
+    for (uint32_t k = first; k < last; ++k) {
+        lowest = sizers.data[k].start < lowest ? sizers.data[k].start : lowest;
+        highest = sizers.data[k].end > highest ? sizers.data[k].end : highest;
+    }
+    // Adds a hypothetical empty item in the subgrid's track `track`, with the given extra margins.
+    auto edge = [&](int32_t track, double startExtra, double endExtra) {
+        sizers.push(LayoutGridSizer{
+            .grid = n.index,
+            .item = kLayoutGridItemNone,
+            .axis = a,
+            .start = track,
+            .end = track + 1,
+            .extraStart = startExtra,
+            .extraEnd = endExtra,
+        });
+    };
+    if (first == last && span == 1) {
+        edge(0, rawOf(along.outerStart), rawOf(along.outerEnd));
+    } else {
+        if (lowest > 0)
+            edge(0, rawOf(along.outerStart), 0);
+        if (highest < span)
+            edge(span - 1, 0, rawOf(along.outerEnd));
+    }
+    for (uint32_t k = first; k < sizers.count; ++k) {
+        LayoutGridSizer& sizer = sizers.data[k];
+        int32_t start = along.against ? span - sizer.end : sizer.start;
+        int32_t end = along.against ? span - sizer.start : sizer.end;
+        sizer.start = parentStart + start;
+        sizer.end = parentStart + end;
+        if (along.against) {
+            double before = sizer.extraStart;
+            sizer.extraStart = sizer.extraEnd;
+            sizer.extraEnd = before;
+        }
+    }
+}
+
+// Appends the sizers of `axis` of `g` to the scratch sizers: one for each item, with its span and extra margins. An
+// item that is a subgrid along the axis contributes nothing itself, and its items size the tracks in its place
+// (css-grid-2/#subgrid-size-contribution).
+void collectSizers(LayoutGridContainer& g, PrLayoutGridAxis axis) {
+    for (uint32_t i = 0; i < g.count; ++i) {
+        const LayoutGridItem& it = g.item(i);
+        if (it.subgridded[axis] && it.subgrid != kLayoutGridNone) {
+            appendSubgridSizers(g, i, axis);
+            continue;
+        }
+        g.scratch().sizers.push(LayoutGridSizer{
+            .grid = g.index,
+            .item = i,
+            .axis = axis,
+            .start = it.start[axis],
+            .end = it.end[axis],
+            .extraStart = rawOf(it.extra[startSideOf(axis)]),
+            .extraEnd = rawOf(it.extra[endSideOf(axis)]),
+        });
+    }
 }
 
 // Which tracks receive space beyond their limits when an item's contribution remains after they reach them
@@ -1237,13 +1787,14 @@ bool maxIsMaxContent(LayoutGridSizing max) {
 // gives it, and adds each share to the track's incurred increase. Returns the space that is left once every track is
 // full.
 template <typename Room, typename Weight>
-double share(Grid& g, PrLayoutGridAxis axis, const uint32_t* tracks, uint32_t count, double space, Room room, Weight weight) {
+double share(LayoutGridContainer& g, PrLayoutGridAxis axis, const uint32_t* tracks, uint32_t count, double space,
+        Room room, Weight weight) {
     for (uint32_t k = 0; k < count; ++k)
         g.track(axis, tracks[k]).frozen = false;
     while (space > 0) {
         double total = 0;
         for (uint32_t k = 0; k < count; ++k) {
-            const GridTrack& track = g.track(axis, tracks[k]);
+            const LayoutGridSizedTrack& track = g.track(axis, tracks[k]);
             if (!track.frozen)
                 total += weight(track);
         }
@@ -1252,7 +1803,7 @@ double share(Grid& g, PrLayoutGridAxis axis, const uint32_t* tracks, uint32_t co
         // A track whose share would pass its room takes its room and is frozen, and the rest share again.
         bool froze = false;
         for (uint32_t k = 0; k < count; ++k) {
-            GridTrack& track = g.track(axis, tracks[k]);
+            LayoutGridSizedTrack& track = g.track(axis, tracks[k]);
             if (track.frozen)
                 continue;
             double r = prF64Max(0, room(track));
@@ -1267,7 +1818,7 @@ double share(Grid& g, PrLayoutGridAxis axis, const uint32_t* tracks, uint32_t co
             continue;
         double left = space;
         for (uint32_t k = 0; k < count; ++k) {
-            GridTrack& track = g.track(axis, tracks[k]);
+            LayoutGridSizedTrack& track = g.track(axis, tracks[k]);
             if (!track.frozen)
                 track.incurred += left * weight(track) / total;
         }
@@ -1277,28 +1828,28 @@ double share(Grid& g, PrLayoutGridAxis axis, const uint32_t* tracks, uint32_t co
 }
 
 // Distributes extra space to the base sizes of the tracks of `axis` that `affected` selects, or to their growth limits
-// if `limits` is true, to accommodate the contributions that `contribution` gives of the items at `items`, `count` of
+// if `limits` is true, to accommodate the contributions that `contribution` gives of the sizers at `items`, `count` of
 // them (css-grid-1/#extra-space). `beyond` says which tracks take space past their limits. Flexible tracks share space
 // by their flex factors if `byFlex` is true, and every other distribution is equal. A track whose growth limit becomes
 // finite here is infinitely growable if `growable` is true.
 template <typename Affected, typename Contribution>
-void distribute(Grid& g, PrLayoutGridAxis axis, const uint32_t* items, uint32_t count, bool limits, Affected affected,
-        Contribution contribution, LayoutGridBeyond beyond, bool byFlex, bool growable) {
+void distribute(LayoutGridContainer& g, PrLayoutGridAxis axis, const uint32_t* items, uint32_t count, bool limits,
+        Affected affected, Contribution contribution, LayoutGridBeyond beyond, bool byFlex, bool growable) {
     uint32_t trackCount = g.axes[axis].trackCount;
     for (uint32_t t = 0; t < trackCount; ++t) {
-        GridTrack& track = g.track(axis, t);
+        LayoutGridSizedTrack& track = g.track(axis, t);
         track.planned = 0;
         track.frozen = false;
     }
     RawArray<uint32_t>& set = g.scratch().order;
     for (uint32_t t = 0; t < trackCount; ++t)
         g.track(axis, t).touched = false;
-    auto sizeOf = [&](const GridTrack& track) {
+    auto sizeOf = [&](const LayoutGridSizedTrack& track) {
         return limits ? (track.limit == kPrF64Infinity ? track.base : track.limit) : track.base;
     };
     // The most a track's affected size reaches before it is full: a base size its growth limit, capped by its
     // fit-content limit, and a growth limit itself unless it is infinite or infinitely growable.
-    auto limitOfTrack = [&](const GridTrack& track) {
+    auto limitOfTrack = [&](const LayoutGridSizedTrack& track) {
         double fit = track.max == LayoutGridSizing_FitContent ? track.maxFixed : kPrF64Infinity;
         if (!limits)
             return prF64Min(track.limit, fit);
@@ -1306,13 +1857,12 @@ void distribute(Grid& g, PrLayoutGridAxis axis, const uint32_t* items, uint32_t 
             return track.limit;
         return fit;
     };
-    auto room = [&](const GridTrack& track) { return limitOfTrack(track) - sizeOf(track) - track.incurred; };
+    auto room = [&](const LayoutGridSizedTrack& track) { return limitOfTrack(track) - sizeOf(track) - track.incurred; };
     for (uint32_t k = 0; k < count; ++k) {
         uint32_t i = items[k];
         double wanted = contribution(i);
-        const LayoutGridItem& it = g.item(i);
-        int32_t first = it.start[axis];
-        int32_t end = it.end[axis];
+        int32_t first = g.sizer(i).start;
+        int32_t end = g.sizer(i).end;
         double sum = gapsWithin(g, axis, first, end);
         for (int32_t t = first; t < end; ++t)
             sum += sizeOf(g.track(axis, uint32_t(t)));
@@ -1321,7 +1871,7 @@ void distribute(Grid& g, PrLayoutGridAxis axis, const uint32_t* items, uint32_t 
         double factors = 0;
         uint32_t flexible = 0;
         for (int32_t t = first; t < end; ++t) {
-            GridTrack& track = g.track(axis, uint32_t(t));
+            LayoutGridSizedTrack& track = g.track(axis, uint32_t(t));
             track.incurred = 0;
             if (affected(track)) {
                 set.push(uint32_t(t));
@@ -1337,7 +1887,7 @@ void distribute(Grid& g, PrLayoutGridAxis axis, const uint32_t* items, uint32_t 
             continue;
         // Flexible tracks share by their factors if those reach one, and otherwise share that part by their factors and
         // the rest equally.
-        auto weight = [&](const GridTrack& track) {
+        auto weight = [&](const LayoutGridSizedTrack& track) {
             if (!byFlex || flexible == 0)
                 return 1.0;
             if (factors >= 1)
@@ -1352,7 +1902,7 @@ void distribute(Grid& g, PrLayoutGridAxis axis, const uint32_t* items, uint32_t 
             uint32_t chosen = set.count;
             for (uint32_t s = mark; s < chosen; ++s) {
                 uint32_t t = set.data[s];
-                const GridTrack& track = g.track(axis, t);
+                const LayoutGridSizedTrack& track = g.track(axis, t);
                 bool takes;
                 if (beyond == LayoutGridBeyond_MaxContent)
                     takes = maxIsMaxContent(track.max);
@@ -1361,7 +1911,7 @@ void distribute(Grid& g, PrLayoutGridAxis axis, const uint32_t* items, uint32_t 
                 if (takes)
                     set.push(t);
             }
-            auto pastLimit = [&](const GridTrack& track) {
+            auto pastLimit = [&](const LayoutGridSizedTrack& track) {
                 if (track.max != LayoutGridSizing_FitContent)
                     return kPrF64Infinity;
                 return track.maxFixed - sizeOf(track) - track.incurred;
@@ -1369,11 +1919,12 @@ void distribute(Grid& g, PrLayoutGridAxis axis, const uint32_t* items, uint32_t 
             if (set.count > chosen)
                 space = share(g, axis, set.data + chosen, set.count - chosen, space, pastLimit, weight);
             if (space > 0 && beyond != LayoutGridBeyond_Limits)
-                share(g, axis, set.data + mark, affectedCount, space, [](const GridTrack&) { return kPrF64Infinity; }, weight);
+                share(g, axis, set.data + mark, affectedCount, space,
+                    [](const LayoutGridSizedTrack&) { return kPrF64Infinity; }, weight);
             set.count = chosen;
         }
         for (uint32_t s = mark; s < mark + affectedCount; ++s) {
-            GridTrack& track = g.track(axis, set.data[s]);
+            LayoutGridSizedTrack& track = g.track(axis, set.data[s]);
             track.planned = prF64Max(track.planned, track.incurred);
         }
         set.count = mark;
@@ -1381,7 +1932,7 @@ void distribute(Grid& g, PrLayoutGridAxis axis, const uint32_t* items, uint32_t 
     // Each affected track that an item spans takes its planned increase. An infinite growth limit becomes the base size
     // with the increase.
     for (uint32_t t = 0; t < trackCount; ++t) {
-        GridTrack& track = g.track(axis, t);
+        LayoutGridSizedTrack& track = g.track(axis, t);
         if (!track.touched)
             continue;
         if (!limits) {
@@ -1396,73 +1947,97 @@ void distribute(Grid& g, PrLayoutGridAxis axis, const uint32_t* items, uint32_t 
 }
 
 // Raises each growth limit of `axis` that is below its track's base size to the base size.
-void raiseLimits(Grid& g, PrLayoutGridAxis axis) {
+void raiseLimits(LayoutGridContainer& g, PrLayoutGridAxis axis) {
     for (uint32_t t = 0; t < g.axes[axis].trackCount; ++t) {
-        GridTrack& track = g.track(axis, t);
+        LayoutGridSizedTrack& track = g.track(axis, t);
         if (track.limit < track.base)
             track.limit = track.base;
     }
 }
 
-// Adds a shim to the contributions of each item of `axis` that is aligned by its baseline there, so that the items of
-// each baseline-sharing group align when they are aligned at the start or the end together
+// Sets whether the item of the sizer `k` of the rows of `g` is aligned by its first or last baseline, and if it is, its
+// extents about the baseline (LayoutGridSizer::aligned). An item of a subgrid whose rows run opposite to its parent's
+// takes no part, because its first baseline faces the parent's last.
+void findBaselineExtents(LayoutGridContainer& g, uint32_t k) {
+    LayoutGridSizer& s = g.sizer(k);
+    s.aligned = false;
+    if (s.item == kLayoutGridItemNone || s.axis != PrLayoutGridAxis_Rows)
+        return;
+    LayoutGridContainer& n = g.grid(s.grid);
+    for (const LayoutGridContainer* at = &n; at != &g; at = &g.grid(at->parent)) {
+        if (at->axes[PrLayoutGridAxis_Rows].against)
+            return;
+    }
+    LayoutGridPlace place = n.item(s.item).place[PrLayoutGridAxis_Rows];
+    if (place != LayoutGridPlace_Baseline && place != LayoutGridPlace_LastBaseline)
+        return;
+    findContentContributions(n, s.item, PrLayoutGridAxis_Rows);
+    const LayoutGridItem& it = n.item(s.item);
+    PrLayoutUnit columns = areaOf(n, it, PrLayoutGridAxis_Columns);
+    LayoutEdges e = layoutEdgesFromBox(n.state->styles, layoutLogicalBox(*it.box, n.mode()), columns);
+    LayoutGridSizer& sizer = g.sizer(k);
+    sizer.aligned = true;
+    sizer.first = place == LayoutGridPlace_Baseline;
+    const LayoutBaseline& b = sizer.first ? it.first : it.last;
+    double outer = it.minContent[PrLayoutGridAxis_Rows];
+    double size = outer - rawOf(marginsAcross(e, PrLayoutGridAxis_Rows));
+    double baseline = b.present ? rawOf(b.offset) : size;
+    double above = rawOf(e.margin[LayoutSide_BlockStart]) + baseline;
+    sizer.before = sizer.extraStart + above;
+    sizer.after = outer - above + sizer.extraEnd;
+}
+
+// Raises the extents in `extents`, two for each of the `rowCount` rows of `g`, by those of the sizers of the rows that
+// are aligned by a baseline (findBaselineExtents): the first half by the extents before the first baselines of the
+// items whose span starts at each row, and the second half by the extents after the last baselines of the items whose
+// span ends there. Returns true if any sizer is aligned by a baseline.
+bool raiseBaselineExtents(LayoutGridContainer& g, double* extents, uint32_t rowCount) {
+    bool any = false;
+    for (uint32_t k = 0; k < g.sizerCount; ++k) {
+        const LayoutGridSizer& s = g.sizer(k);
+        if (!s.aligned)
+            continue;
+        any = true;
+        uint32_t slot = s.first ? uint32_t(s.start) : rowCount + uint32_t(s.end - 1);
+        extents[slot] = prF64Max(extents[slot], s.first ? s.before : s.after);
+    }
+    return any;
+}
+
+// Adds a shim to the contributions of each sizer of `axis` of `g` whose item is aligned by its baseline there, so that
+// the items of each baseline-sharing group align when they are aligned at the start or the end together
 // (css-grid-1/#algo-baseline-shims). Items aligned by their first baseline share by the track where their span starts,
-// and those aligned by their last baseline by the track where it ends.
-void shimBaselines(Grid& g, PrLayoutGridAxis axis) {
-    for (uint32_t i = 0; i < g.count; ++i) {
-        LayoutGridItem& it = g.item(i);
-        it.shimStart = 0;
-        it.shimEnd = 0;
+// and those aligned by their last baseline by the track where it ends. The items of a subgrid along the rows join the
+// groups of the parent's rows that they are in.
+void shimBaselines(LayoutGridContainer& g, PrLayoutGridAxis axis) {
+    for (uint32_t k = 0; k < g.sizerCount; ++k) {
+        LayoutGridSizer s = g.sizer(k);
+        if (s.item == kLayoutGridItemNone)
+            continue;
+        LayoutGridItem& it = g.grid(s.grid).item(s.item);
+        it.shimStart[s.axis] = 0;
+        it.shimEnd[s.axis] = 0;
     }
     if (axis != PrLayoutGridAxis_Rows)
         return;
+    for (uint32_t k = 0; k < g.sizerCount; ++k)
+        findBaselineExtents(g, k);
     uint32_t trackCount = g.axes[axis].trackCount;
     RawArray<double>& above = g.scratch().sizes;
     uint32_t mark = above.count;
     above.resize(mark + 2 * trackCount);
     for (uint32_t k = mark; k < above.count; ++k)
         above.data[k] = 0;
-    bool any = false;
-    // The extent above the baseline of each item in its group, measured from its margin box's start, and below it.
-    auto extents = [&](uint32_t i, double* before, double* after) {
-        findContentContributions(g, i, axis);
-        const LayoutGridItem& it = g.item(i);
-        PrLayoutUnit columns = areaOf(g, it, PrLayoutGridAxis_Columns);
-        LayoutEdges e = layoutEdgesFromBox(g.state.styles, layoutLogicalBox(*it.box, g.mode()), columns);
-        bool last = it.place[axis] == LayoutGridPlace_LastBaseline;
-        const LayoutBaseline& b = last ? it.last : it.first;
-        double outer = it.minContent;
-        double size = outer - rawOf(marginsAcross(e, axis));
-        double baseline = b.present ? rawOf(b.offset) : size;
-        *before = rawOf(e.margin[LayoutSide_BlockStart]) + baseline;
-        *after = outer - *before;
-    };
-    for (uint32_t i = 0; i < g.count; ++i) {
-        const LayoutGridItem& it = g.item(i);
-        bool first = it.place[axis] == LayoutGridPlace_Baseline;
-        if (!first && it.place[axis] != LayoutGridPlace_LastBaseline)
-            continue;
-        any = true;
-        double before = 0;
-        double after = 0;
-        extents(i, &before, &after);
-        uint32_t slot = first ? uint32_t(it.start[axis]) : trackCount + uint32_t(it.end[axis] - 1);
-        double extent = first ? before : after;
-        above.data[mark + slot] = prF64Max(above.data[mark + slot], extent);
-    }
-    if (any) {
-        for (uint32_t i = 0; i < g.count; ++i) {
-            bool first = g.item(i).place[axis] == LayoutGridPlace_Baseline;
-            if (!first && g.item(i).place[axis] != LayoutGridPlace_LastBaseline)
+    if (raiseBaselineExtents(g, above.data + mark, trackCount)) {
+        for (uint32_t k = 0; k < g.sizerCount; ++k) {
+            const LayoutGridSizer& s = g.sizer(k);
+            if (!s.aligned)
                 continue;
-            double before = 0;
-            double after = 0;
-            extents(i, &before, &after);
-            LayoutGridItem& it = g.item(i);
-            if (first)
-                it.shimStart = above.data[mark + uint32_t(it.start[axis])] - before;
+            LayoutGridItem& it = g.grid(s.grid).item(s.item);
+            if (s.first)
+                it.shimStart[s.axis] = above.data[mark + uint32_t(s.start)] - s.before;
             else
-                it.shimEnd = above.data[mark + trackCount + uint32_t(it.end[axis] - 1)] - after;
+                it.shimEnd[s.axis] = above.data[mark + trackCount + uint32_t(s.end - 1)] - s.after;
         }
     }
     above.count = mark;
@@ -1471,43 +2046,43 @@ void shimBaselines(Grid& g, PrLayoutGridAxis axis) {
 // Resolves the intrinsic sizes of the tracks of `axis` sized under `space` (css-grid-1/#algo-content): from the items
 // that span one track, then from those that span more, by increasing span, and then from those that span flexible
 // tracks. A growth limit that is still infinite becomes its track's base size.
-void resolveIntrinsicSizes(Grid& g, PrLayoutGridAxis axis, LayoutGridSpace space) {
+void resolveIntrinsicSizes(LayoutGridContainer& g, PrLayoutGridAxis axis, LayoutGridSpace space) {
     shimBaselines(g, axis);
     bool constrained = space != LayoutGridSpace_Definite;
     uint32_t widest = 1;
-    for (uint32_t i = 0; i < g.count; ++i) {
-        LayoutGridItem& it = g.item(i);
-        it.spansFlexible[axis] = spansFlexibleTrack(g, it, axis);
-        uint32_t span = uint32_t(it.end[axis] - it.start[axis]);
-        if (!it.spansFlexible[axis] && span > widest)
+    for (uint32_t k = 0; k < g.sizerCount; ++k) {
+        LayoutGridSizer& s = g.sizer(k);
+        s.spansFlexible = spansFlexibleTrack(g, axis, s.start, s.end);
+        uint32_t span = uint32_t(s.end - s.start);
+        if (!s.spansFlexible && span > widest)
             widest = span;
     }
 
     // The items that span one track that is not flexible set its intrinsic sizes directly.
-    for (uint32_t i = 0; i < g.count; ++i) {
-        const LayoutGridItem& it = g.item(i);
-        if (it.end[axis] - it.start[axis] != 1 || it.spansFlexible[axis])
+    for (uint32_t i = 0; i < g.sizerCount; ++i) {
+        LayoutGridSizer s = g.sizer(i);
+        if (s.end - s.start != 1 || s.spansFlexible)
             continue;
-        uint32_t t = uint32_t(it.start[axis]);
+        uint32_t t = uint32_t(s.start);
         LayoutGridSizing min = g.track(axis, t).min;
         LayoutGridSizing max = g.track(axis, t).max;
         if (!isIntrinsic(min) && !isIntrinsic(max))
             continue;
         double base = 0;
         if (min == LayoutGridSizing_MinContent)
-            base = minContentOf(g, i, axis);
+            base = sizerMinContent(g, i);
         else if (min == LayoutGridSizing_MaxContent)
-            base = maxContentOf(g, i, axis);
+            base = sizerMaxContent(g, i);
         else if (min == LayoutGridSizing_Auto)
-            base = constrained ? limitedMinContentOf(g, i, axis) : minimumOf(g, i, axis);
+            base = constrained ? limitedMinContentOf(g, i, axis) : sizerMinimum(g, i);
         double limit = -1;
         if (max == LayoutGridSizing_MinContent)
-            limit = minContentOf(g, i, axis);
+            limit = sizerMinContent(g, i);
         else if (maxIsMaxContent(max))
-            limit = maxContentOf(g, i, axis);
+            limit = sizerMaxContent(g, i);
         if (max == LayoutGridSizing_FitContent)
             limit = prF64Min(limit, g.track(axis, t).maxFixed);
-        GridTrack& track = g.track(axis, t);
+        LayoutGridSizedTrack& track = g.track(axis, t);
         track.base = prF64Max(track.base, base);
         if (limit >= 0)
             track.limit = track.limit == kPrF64Infinity ? limit : prF64Max(track.limit, limit);
@@ -1516,53 +2091,57 @@ void resolveIntrinsicSizes(Grid& g, PrLayoutGridAxis axis, LayoutGridSpace space
 
     // The items that span more tracks, none flexible, by increasing span, and then every item that spans a flexible
     // track, whose contributions go only to flexible tracks.
-    RawArray<uint32_t> group;
+    RawArray<uint32_t>& group = g.scratch().group;
+    uint32_t groupMark = group.count;
     for (uint32_t span = 2; span <= widest + 1; ++span) {
         bool flexible = span == widest + 1;
-        group.clear();
-        for (uint32_t i = 0; i < g.count; ++i) {
-            const LayoutGridItem& it = g.item(i);
-            bool spans = uint32_t(it.end[axis] - it.start[axis]) == span;
-            if (flexible ? it.spansFlexible[axis] : !it.spansFlexible[axis] && spans)
+        group.count = groupMark;
+        for (uint32_t i = 0; i < g.sizerCount; ++i) {
+            const LayoutGridSizer& s = g.sizer(i);
+            bool spans = uint32_t(s.end - s.start) == span;
+            if (flexible ? s.spansFlexible : !s.spansFlexible && spans)
                 group.push(i);
         }
-        if (group.count == 0)
+        uint32_t members = group.count - groupMark;
+        if (members == 0)
             continue;
-        auto only = [&](bool selected, const GridTrack& track) {
+        auto only = [&](bool selected, const LayoutGridSizedTrack& track) {
             return selected && (!flexible || track.max == LayoutGridSizing_Flex);
         };
         auto minimum = [&](uint32_t i) {
-            return constrained ? limitedMinContentOf(g, i, axis) : minimumOf(g, i, axis);
+            return constrained ? limitedMinContentOf(g, i, axis) : sizerMinimum(g, i);
         };
-        auto minContent = [&](uint32_t i) { return minContentOf(g, i, axis); };
-        auto maxContent = [&](uint32_t i) { return maxContentOf(g, i, axis); };
+        auto minContent = [&](uint32_t i) { return sizerMinContent(g, i); };
+        auto maxContent = [&](uint32_t i) { return sizerMaxContent(g, i); };
         auto limitedMaxContent = [&](uint32_t i) { return limitedMaxContentOf(g, i, axis); };
-        distribute(g, axis, group.data, group.count, false,
-            [&](const GridTrack& t) { return only(isIntrinsic(t.min), t); }, minimum,
+        distribute(g, axis, group.data + groupMark, members, false,
+            [&](const LayoutGridSizedTrack& t) { return only(isIntrinsic(t.min), t); }, minimum,
             LayoutGridBeyond_Intrinsic, flexible, false);
-        distribute(g, axis, group.data, group.count, false, [&](const GridTrack& t) {
+        distribute(g, axis, group.data + groupMark, members, false, [&](const LayoutGridSizedTrack& t) {
             return only(t.min == LayoutGridSizing_MinContent || t.min == LayoutGridSizing_MaxContent, t);
         }, minContent, LayoutGridBeyond_Intrinsic, flexible, false);
         if (space == LayoutGridSpace_MaxContent)
-            distribute(g, axis, group.data, group.count, false, [&](const GridTrack& t) {
+            distribute(g, axis, group.data + groupMark, members, false, [&](const LayoutGridSizedTrack& t) {
                 return only(t.min == LayoutGridSizing_Auto || t.min == LayoutGridSizing_MaxContent, t);
             }, limitedMaxContent, LayoutGridBeyond_MaxContent, flexible, false);
-        distribute(g, axis, group.data, group.count, false,
-            [&](const GridTrack& t) { return only(t.min == LayoutGridSizing_MaxContent, t); }, maxContent,
+        distribute(g, axis, group.data + groupMark, members, false,
+            [&](const LayoutGridSizedTrack& t) { return only(t.min == LayoutGridSizing_MaxContent, t); }, maxContent,
             LayoutGridBeyond_MaxContent, flexible, false);
         raiseLimits(g, axis);
         if (flexible)
             continue;
         for (uint32_t t = 0; t < g.axes[axis].trackCount; ++t)
             g.track(axis, t).infinitelyGrowable = false;
-        distribute(g, axis, group.data, group.count, true, [](const GridTrack& t) { return isIntrinsic(t.max); },
+        distribute(g, axis, group.data + groupMark, members, true,
+            [](const LayoutGridSizedTrack& t) { return isIntrinsic(t.max); },
             minContent, LayoutGridBeyond_Limits, false, true);
-        distribute(g, axis, group.data, group.count, true, [](const GridTrack& t) { return maxIsMaxContent(t.max); },
+        distribute(g, axis, group.data + groupMark, members, true,
+            [](const LayoutGridSizedTrack& t) { return maxIsMaxContent(t.max); },
             maxContent, LayoutGridBeyond_Limits, false, false);
     }
-    group.reset();
+    group.count = groupMark;
     for (uint32_t t = 0; t < g.axes[axis].trackCount; ++t) {
-        GridTrack& track = g.track(axis, t);
+        LayoutGridSizedTrack& track = g.track(axis, t);
         track.infinitelyGrowable = false;
         if (track.limit == kPrF64Infinity)
             track.limit = track.base;
@@ -1570,7 +2149,7 @@ void resolveIntrinsicSizes(Grid& g, PrLayoutGridAxis axis, LayoutGridSpace space
 }
 
 // Returns the sum of the base sizes of the tracks of `axis` and of the gaps between them.
-double totalOf(const Grid& g, PrLayoutGridAxis axis) {
+double totalOf(const LayoutGridContainer& g, PrLayoutGridAxis axis) {
     uint32_t count = g.axes[axis].trackCount;
     double sum = 0;
     for (uint32_t t = 0; t < count; ++t)
@@ -1581,14 +2160,14 @@ double totalOf(const Grid& g, PrLayoutGridAxis axis) {
 // Returns the size of an fr of the tracks of `axis` from `first` to `end`, which fill `space`
 // (css-grid-1/#algo-find-fr-size). A flexible track whose share would fall below its base size is treated as
 // inflexible, and the size is found again.
-double frSizeOf(Grid& g, PrLayoutGridAxis axis, int32_t first, int32_t end, double space) {
+double frSizeOf(LayoutGridContainer& g, PrLayoutGridAxis axis, int32_t first, int32_t end, double space) {
     for (int32_t t = first; t < end; ++t)
         g.track(axis, uint32_t(t)).frozen = g.track(axis, uint32_t(t)).max != LayoutGridSizing_Flex;
     for (;;) {
         double leftover = space - gapsWithin(g, axis, first, end);
         double factors = 0;
         for (int32_t t = first; t < end; ++t) {
-            const GridTrack& track = g.track(axis, uint32_t(t));
+            const LayoutGridSizedTrack& track = g.track(axis, uint32_t(t));
             if (track.frozen)
                 leftover -= track.base;
             else
@@ -1597,7 +2176,7 @@ double frSizeOf(Grid& g, PrLayoutGridAxis axis, int32_t first, int32_t end, doub
         double fr = leftover / prF64Max(factors, 1);
         bool again = false;
         for (int32_t t = first; t < end; ++t) {
-            GridTrack& track = g.track(axis, uint32_t(t));
+            LayoutGridSizedTrack& track = g.track(axis, uint32_t(t));
             if (!track.frozen && fr * track.maxFixed < track.base) {
                 track.frozen = true;
                 again = true;
@@ -1611,7 +2190,7 @@ double frSizeOf(Grid& g, PrLayoutGridAxis axis, int32_t first, int32_t end, doub
 // Expands the flexible tracks of `axis` (css-grid-1/#algo-flex-tracks). The used flex fraction is zero under a
 // min-content constraint or with no free space, fills a definite space, and is otherwise the largest that the flexible
 // tracks' base sizes and the items that cross them ask for, refound against the container's limits if it passes them.
-void expandFlexibleTracks(Grid& g, PrLayoutGridAxis axis, LayoutGridSpace space, double available) {
+void expandFlexibleTracks(LayoutGridContainer& g, PrLayoutGridAxis axis, LayoutGridSpace space, double available) {
     uint32_t count = g.axes[axis].trackCount;
     bool any = false;
     for (uint32_t t = 0; t < count && !any; ++t)
@@ -1625,23 +2204,21 @@ void expandFlexibleTracks(Grid& g, PrLayoutGridAxis axis, LayoutGridSpace space,
         fr = frSizeOf(g, axis, 0, int32_t(count), available);
     } else {
         for (uint32_t t = 0; t < count; ++t) {
-            const GridTrack& track = g.track(axis, t);
+            const LayoutGridSizedTrack& track = g.track(axis, t);
             if (track.max == LayoutGridSizing_Flex)
                 fr = prF64Max(fr, track.maxFixed > 1 ? track.base / track.maxFixed : track.base);
         }
-        for (uint32_t i = 0; i < g.count; ++i) {
-            const LayoutGridItem& it = g.item(i);
-            if (!spansFlexibleTrack(g, it, axis))
-                continue;
-            int32_t first = it.start[axis];
-            int32_t end = it.end[axis];
-            fr = prF64Max(fr, frSizeOf(g, axis, first, end, maxContentOf(g, i, axis)));
+        for (uint32_t k = 0; k < g.sizerCount; ++k) {
+            int32_t first = g.sizer(k).start;
+            int32_t end = g.sizer(k).end;
+            if (spansFlexibleTrack(g, axis, first, end))
+                fr = prF64Max(fr, frSizeOf(g, axis, first, end, sizerMaxContent(g, k)));
         }
         // A grid that the fraction makes smaller than the container's minimum or larger than its maximum is sized with
         // the fraction that fills that limit.
         double total = 0;
         for (uint32_t t = 0; t < count; ++t) {
-            const GridTrack& track = g.track(axis, t);
+            const LayoutGridSizedTrack& track = g.track(axis, t);
             double flexed = track.max == LayoutGridSizing_Flex ? prF64Max(track.base, fr * track.maxFixed) : track.base;
             total += flexed + gapAfter(g, axis, t);
         }
@@ -1653,27 +2230,37 @@ void expandFlexibleTracks(Grid& g, PrLayoutGridAxis axis, LayoutGridSpace space,
         }
     }
     for (uint32_t t = 0; t < count; ++t) {
-        GridTrack& track = g.track(axis, t);
+        LayoutGridSizedTrack& track = g.track(axis, t);
         if (track.max == LayoutGridSizing_Flex && fr * track.maxFixed > track.base)
             track.base = fr * track.maxFixed;
     }
 }
 
+void sizeSubgridAxes(LayoutGridContainer& g, PrLayoutGridAxis axis);
+
 // Sizes the tracks of `axis` under `space`, filling `available` if the space is definite, by the track sizing algorithm
 // (css-grid-1/#algo-track-sizing): it initializes them, resolves their intrinsic sizes, maximizes them, expands the
 // flexible ones and stretches the auto ones.
-void sizeTracks(Grid& g, PrLayoutGridAxis axis, LayoutGridSpace space, double available) {
+void sizeTracks(LayoutGridContainer& g, PrLayoutGridAxis axis, LayoutGridSpace space, double available) {
     uint32_t count = g.axes[axis].trackCount;
     for (uint32_t t = 0; t < count; ++t) {
-        GridTrack& track = g.track(axis, t);
+        LayoutGridSizedTrack& track = g.track(axis, t);
         track.base = track.min == LayoutGridSizing_Fixed ? track.minFixed : 0;
         track.limit = track.max == LayoutGridSizing_Fixed ? track.maxFixed : kPrF64Infinity;
         if (track.limit < track.base)
             track.limit = track.base;
         track.infinitelyGrowable = false;
     }
-    for (uint32_t i = 0; i < g.count; ++i)
-        g.item(i).known = 0;
+    sizeSubgridAxes(g, axis);
+    RawArray<LayoutGridSizer>& sizers = g.scratch().sizers;
+    g.sizerMark = sizers.count;
+    collectSizers(g, axis);
+    g.sizerCount = sizers.count - g.sizerMark;
+    for (uint32_t k = 0; k < g.sizerCount; ++k) {
+        const LayoutGridSizer& sizer = g.sizer(k);
+        if (sizer.item != kLayoutGridItemNone)
+            g.grid(sizer.grid).item(sizer.item).known[sizer.axis] = 0;
+    }
     resolveIntrinsicSizes(g, axis, space);
 
     // Maximizes the tracks: positive free space grows every base size equally up to its growth limit. Under a
@@ -1695,14 +2282,16 @@ void sizeTracks(Grid& g, PrLayoutGridAxis axis, LayoutGridSpace space, double av
                 g.track(axis, t).base = g.track(axis, t).limit;
         } else {
             share(g, axis, all.data + mark, count, free,
-                [](const GridTrack& track) { return track.limit - track.base - track.incurred; },
-                [](const GridTrack&) { return 1.0; });
+                [](const LayoutGridSizedTrack& track) { return track.limit - track.base - track.incurred; },
+                [](const LayoutGridSizedTrack&) { return 1.0; });
             for (uint32_t t = 0; t < count; ++t)
                 g.track(axis, t).base += g.track(axis, t).incurred;
         }
         all.count = mark;
     }
     expandFlexibleTracks(g, axis, space, available);
+    g.scratch().sizers.count = g.sizerMark;
+    g.sizerCount = 0;
 
     // Stretches the auto tracks over the free space that is left, or over what the container's minimum leaves if the
     // space is indefinite (css-grid-1/#algo-stretch).
@@ -1719,7 +2308,7 @@ void sizeTracks(Grid& g, PrLayoutGridAxis axis, LayoutGridSpace space, double av
     for (uint32_t t = 0; t < count; ++t)
         autos += g.track(axis, t).max == LayoutGridSizing_Auto && !g.track(axis, t).collapsed ? 1 : 0;
     for (uint32_t t = 0; t < count && autos != 0; ++t) {
-        GridTrack& track = g.track(axis, t);
+        LayoutGridSizedTrack& track = g.track(axis, t);
         if (track.max == LayoutGridSizing_Auto && !track.collapsed)
             track.base += left / double(autos);
     }
@@ -1730,8 +2319,8 @@ void sizeTracks(Grid& g, PrLayoutGridAxis axis, LayoutGridSpace space, double av
 
 // Returns true if a track of `axis` other than a collapsed one follows the track `t`, with none of the tracks between
 // them collapsed, so that the space that distributed alignment adds goes between them (css-grid-1/#collapsed-gutter).
-bool separates(const Grid& g, PrLayoutGridAxis axis, uint32_t t) {
-    const GridAxis& a = g.axes[axis];
+bool separates(const LayoutGridContainer& g, PrLayoutGridAxis axis, uint32_t t) {
+    const LayoutGridContainerAxis& a = g.axes[axis];
     if (t + 1 >= a.trackCount || g.track(axis, t).collapsed)
         return false;
     for (uint32_t u = t + 1; u < a.trackCount; ++u) {
@@ -1746,7 +2335,7 @@ bool separates(const Grid& g, PrLayoutGridAxis axis, uint32_t t) {
 // free space between the tracks that are not collapsed, and fall back to start or safe center where they cannot. Normal
 // and stretch, whose auto tracks took the free space, act as start. `left` and `right` are the line-left and line-right
 // sides along the inline axis, and start along the block axis. A safe alignment of tracks that overflow is start.
-void alignTracks(Grid& g, PrLayoutGridAxis axis, double size) {
+void alignTracks(LayoutGridContainer& g, PrLayoutGridAxis axis, double size) {
     uint32_t count = g.axes[axis].trackCount;
     double free = size - totalOf(g, axis);
     uint32_t visible = 0;
@@ -1795,11 +2384,164 @@ void alignTracks(Grid& g, PrLayoutGridAxis axis, double size) {
     }
     double cursor = leading;
     for (uint32_t t = 0; t < count; ++t) {
-        GridTrack& track = g.track(axis, t);
+        LayoutGridSizedTrack& track = g.track(axis, t);
         track.offset = cursor;
         cursor += track.base + gapAfter(g, axis, t) + (separates(g, axis, t) ? between : 0);
     }
     g.placed[axis] = true;
+    ++g.axes[axis].placements;
+}
+
+// Returns the size of the content box along the standalone axis `own` of the subgrid that is the item `i` of `g`, which
+// its area in `g` and its own sizing properties decide, or a negative size if that is indefinite. The axis of `g` that
+// `own` runs along must be placed.
+PrLayoutUnit standaloneSizeOf(const LayoutGridContainer& g, uint32_t i, PrLayoutGridAxis own) {
+    LayoutGridItem it = g.item(i);
+    LayoutStyles* styles = g.state->styles;
+    PrLayoutUnit columns = areaOf(g, it, PrLayoutGridAxis_Columns);
+    PrLayoutUnit rows = axisPlaced(g, PrLayoutGridAxis_Rows) ? areaOf(g, it, PrLayoutGridAxis_Rows) : layoutUnit(-1);
+    LayoutEdges e = layoutEdgesFromBox(styles, layoutLogicalBox(*it.box, g.mode()), columns);
+    LayoutRequests requests = requestsOf(g, it, columns, rows, e);
+    LayoutMode mode = layoutOwnMode(g.state->tree, it.node);
+    LayoutEdges inner = layoutEdgesFromBox(styles, layoutLogicalBox(*it.box, mode), it.orthogonal ? rows : columns);
+    if (own == PrLayoutGridAxis_Columns)
+        return layoutUnitMax(kLayoutUnitZero, requests.inlineAxis.size - layoutEdgesInline(inner));
+    if (requests.blockAxis.definite)
+        return layoutUnitMax(kLayoutUnitZero, requests.blockAxis.size - layoutEdgesBlock(inner));
+    return layoutUnit(-1);
+}
+
+// Sets the size of the content box of `n` along its standalone axis `own`, and the bases that its items' percentages
+// resolve against along it.
+void setStandaloneSize(LayoutGridContainer& n, PrLayoutGridAxis own, PrLayoutUnit size) {
+    n.size[own] = size;
+    if (own == PrLayoutGridAxis_Columns) {
+        n.content.available = size;
+        n.content.percentInline = size;
+        n.content.containing.inlineSize = size;
+    } else {
+        n.content.percentBlock = size;
+        n.content.containing.blockSize = size;
+    }
+}
+
+uint32_t setUpGrid(LayoutGridContainer& g);
+
+// Sets up the grid of the item `i` of `g`, a subgrid, whose items size the tracks of `g` in its place along its
+// subgridded axes while `g` is laid out (css-grid-2/#subgrid-item-contribution). A grid set up again keeps its index in
+// the scratch grids, and its own subgrids are set up anew. Its standalone axis takes its size from the item's area in
+// `g` if the axis of `g` that it runs along is placed, which decides its automatic repetitions and the percentages
+// along it.
+void setUpSubgrid(LayoutGridContainer& g, uint32_t i) {
+    LayoutTree* tree = g.state->tree;
+    LayoutStyles* styles = g.state->styles;
+    LayoutGridItem it = g.item(i);
+    LayoutGridScratch& s = g.scratch();
+    uint32_t index = it.subgrid;
+    if (index == kLayoutGridNone) {
+        if (s.gridCount == s.grids.count)
+            s.grids.push(allocZeroed<LayoutGridContainer>());
+        index = s.gridCount++;
+    }
+    LayoutGridContainer& n = g.grid(index);
+    PrLayoutStyleIndex style = layoutTreeNode(tree, it.node).style;
+    n = LayoutGridContainer{
+        .state = g.state,
+        .node = it.node,
+        .index = index,
+        .style = &layoutGridStyle(styles, style),
+        .flex = &layoutFlexStyle(styles, style),
+        .content = LayoutSpace{
+            .mode = layoutOwnMode(tree, it.node),
+            .available = layoutUnit(-1),
+            .percentInline = layoutUnit(-1),
+            .percentBlock = layoutUnit(-1),
+            .containing = LayoutLogicalSize{layoutUnit(-1), layoutUnit(-1)},
+            .blockLimit = g.content.blockLimit,
+            .fallback = g.content.fallback,
+        },
+        .size = {layoutUnit(-1), layoutUnit(-1)},
+        .minSize = {kLayoutUnitZero, kLayoutUnitZero},
+        .maxSize = {layoutUnit(-1), layoutUnit(-1)},
+        .parent = g.index,
+        .parentItem = i,
+        .baselineMark = kLayoutGridNone,
+    };
+    for (PrLayoutGridAxis own = 0; own < PrLayoutGridAxis_Count; ++own) {
+        PrLayoutGridAxis along = linkOf(g, it, own).parentAxis;
+        if (!it.subgridded[along] && axisPlaced(g, along))
+            setStandaloneSize(n, own, standaloneSizeOf(g, i, own));
+    }
+    LayoutSubgridSpace subgrid;
+    n.subgrid = beginSubgridInputs(g, it, subgrid);
+    setUpGrid(n);
+    endSubgridInputs(g, n.subgrid);
+    n.subgrid = nullptr;
+    g.item(i).subgrid = index;
+}
+
+// Sets up the grid of each item of `g` that is a subgrid (setUpSubgrid). A grid sets up its subgrids again once its
+// columns are placed, so that what their setup reads of those columns is final: the percentages of their edges and
+// gaps, and the size of a standalone axis along them.
+void setUpSubgrids(LayoutGridContainer& g) {
+    for (uint32_t i = 0; i < g.count; ++i) {
+        const LayoutGridItem& it = g.item(i);
+        if (it.subgridded[PrLayoutGridAxis_Columns] || it.subgridded[PrLayoutGridAxis_Rows])
+            setUpSubgrid(g, i);
+    }
+}
+
+// Sizes and places the tracks of the standalone axis `own` of the subgrid that is the item `i` of `g`. They fill the
+// subgrid's content box along that axis (standaloneSizeOf). If that size is indefinite, they are sized under a
+// max-content constraint. They are sized again only if that size or the placement of the subgrid's other axis changes.
+// Once its columns are first placed, the subgrid sets up its own subgrids again.
+void sizeSubgridStandalone(LayoutGridContainer& g, uint32_t i, PrLayoutGridAxis own) {
+    PrLayoutUnit size = standaloneSizeOf(g, i, own);
+    LayoutGridContainer& n = g.grid(g.item(i).subgrid);
+    PrLayoutGridAxis other = own == PrLayoutGridAxis_Columns ? PrLayoutGridAxis_Rows : PrLayoutGridAxis_Columns;
+    uint32_t placements = axisPlacements(n, other);
+    if (n.standaloneSized && n.standaloneSize == size && n.standalonePlacements == placements)
+        return;
+    if (size != n.size[own]) {
+        if (n.axes[own].repetitions != 0) {
+            // The number of repetitions follows the size, and with it the placement of the items.
+            setUpSubgrid(g, i);
+        } else {
+            setStandaloneSize(n, own, size);
+            const PrLayoutLength gap = own == PrLayoutGridAxis_Columns ? n.flex->columnGap : n.flex->rowGap;
+            n.axes[own].gap = layoutGapResolve(g.state->styles, gap, size);
+            n.axes[own].gutter = n.axes[own].gap;
+            fillTracks(n, own, size);
+        }
+    }
+    if (layoutIsDefinite(size)) {
+        sizeTracks(n, own, LayoutGridSpace_Definite, rawOf(size));
+        alignTracks(n, own, rawOf(size));
+    } else {
+        sizeTracks(n, own, LayoutGridSpace_MaxContent, 0);
+        alignTracks(n, own, totalOf(n, own));
+    }
+    n.standaloneSized = true;
+    n.standaloneSize = size;
+    n.standalonePlacements = placements;
+    if (own == PrLayoutGridAxis_Columns && n.axes[own].placements == 1)
+        setUpSubgrids(n);
+}
+
+// Sizes and places the standalone axes of the subgrids, at any depth, whose items size `axis` of `g`, because those
+// items' contributions read their areas along the standalone axis. A standalone axis is sized only once the axis of `g`
+// that it runs along is placed, so that the subgrid's size along it is known.
+void sizeSubgridAxes(LayoutGridContainer& g, PrLayoutGridAxis axis) {
+    PrLayoutGridAxis other = axis == PrLayoutGridAxis_Columns ? PrLayoutGridAxis_Rows : PrLayoutGridAxis_Columns;
+    for (uint32_t i = 0; i < g.count; ++i) {
+        if (!g.item(i).subgridded[axis] || g.item(i).subgrid == kLayoutGridNone)
+            continue;
+        PrLayoutGridAxis along = subgridAxisAlong(g.grid(g.item(i).subgrid), axis);
+        PrLayoutGridAxis own = along == PrLayoutGridAxis_Columns ? PrLayoutGridAxis_Rows : PrLayoutGridAxis_Columns;
+        if (!g.grid(g.item(i).subgrid).axes[own].subgridded && axisPlaced(g, other))
+            sizeSubgridStandalone(g, i, own);
+        sizeSubgridAxes(g.grid(g.item(i).subgrid), along);
+    }
 }
 
 // Returns where an item aligned by `alignment`, or by the container's `items` if `alignment` is auto, sits along `axis`
@@ -1809,12 +2551,12 @@ void alignTracks(Grid& g, PrLayoutGridAxis axis, double size) {
 // the item's own sides along the axis, and `left` and `right` are the line-left and line-right sides along the inline
 // axis and start along the block axis. Baseline alignment needs the item's block axis to run along `axis`, and
 // otherwise falls back to safe self-start or safe self-end (css-align-3/#baseline-values).
-LayoutGridPlace placeOf(const Grid& g, const LayoutGridItem& it, PrLayoutGridAxis axis, PrLayoutAlignment alignment,
-        PrLayoutAlignment items, bool stretches, bool ratio, bool* safe) {
+LayoutGridPlace placeOf(const LayoutGridContainer& g, const LayoutGridItem& it, PrLayoutGridAxis axis,
+        PrLayoutAlignment alignment, PrLayoutAlignment items, bool stretches, bool ratio, bool* safe) {
     PrLayoutAlignment align = (alignment & kPrLayoutAlignmentValueMask) == PrLayoutAlignment_Auto ? items : alignment;
     *safe = (align & PrLayoutAlignmentFlag_Safe) != 0;
     PrLayoutAlignment value = PrLayoutAlignment(align & kPrLayoutAlignmentValueMask);
-    LayoutMode own = layoutOwnMode(g.state.tree, it.node);
+    LayoutMode own = layoutOwnMode(g.state->tree, it.node);
     LayoutSide start = startSideOf(axis);
     // The item's own start side along the axis.
     LayoutSide ownStart =
@@ -1855,7 +2597,7 @@ LayoutGridPlace placeOf(const Grid& g, const LayoutGridItem& it, PrLayoutGridAxi
 // Returns true if the item's size along `axis` depends on the size of an intrinsically sized track it spans, so that it
 // takes no part in baseline alignment there (css-grid-1/#row-align). A flexible track counts as intrinsically sized if
 // the container's size along the axis is indefinite.
-bool baselineIsCyclic(const Grid& g, const LayoutGridItem& it, PrLayoutGridAxis axis) {
+bool baselineIsCyclic(const LayoutGridContainer& g, const LayoutGridItem& it, PrLayoutGridAxis axis) {
     AxisSizes sizes = axisSizesOf(layoutLogicalBox(*it.box, g.mode()), axis);
     auto reads = [](PrLayoutLength length) {
         return layoutLengthIsStretch(length) || (layoutLengthIsFixed(length) && layoutLengthReadsBase(length));
@@ -1863,7 +2605,7 @@ bool baselineIsCyclic(const Grid& g, const LayoutGridItem& it, PrLayoutGridAxis 
     if (!reads(sizes.size) && !reads(sizes.min) && !reads(sizes.max))
         return false;
     for (int32_t t = it.start[axis]; t < it.end[axis]; ++t) {
-        const GridTrack& track = g.track(axis, uint32_t(t));
+        const LayoutGridSizedTrack& track = g.track(axis, uint32_t(t));
         if (isIntrinsic(track.min) || isIntrinsic(track.max) ||
                 (track.max == LayoutGridSizing_Flex && !layoutIsDefinite(g.size[axis])))
             return true;
@@ -1873,7 +2615,7 @@ bool baselineIsCyclic(const Grid& g, const LayoutGridItem& it, PrLayoutGridAxis 
 
 // Resolves where each item sits along each axis of its area (placeOf), once the item is placed and its spanned tracks
 // are known. An auto margin along an axis places the item there instead of its alignment.
-void resolvePlaces(Grid& g) {
+void resolvePlaces(LayoutGridContainer& g) {
     for (uint32_t i = 0; i < g.count; ++i) {
         LayoutGridItem& it = g.item(i);
         LayoutLogicalBox logical = layoutLogicalBox(*it.box, g.mode());
@@ -1884,9 +2626,17 @@ void resolvePlaces(Grid& g) {
             bool autoMargins = layoutLengthIsAuto(logical.margin[startSideOf(axis)]) ||
                 layoutLengthIsAuto(logical.margin[endSideOf(axis)]);
             it.autoMargins[axis] = autoMargins;
+            // A subgrid is stretched along a subgridded axis, and its self-alignment is ignored there
+            // (css-grid-2/#subgrid-box-alignment).
+            if (it.subgridded[axis]) {
+                it.autoMargins[axis] = false;
+                it.place[axis] = LayoutGridPlace_Stretch;
+                it.safe[axis] = false;
+                continue;
+            }
             bool stretches = layoutLengthIsAuto(sizes.size) && !autoMargins;
             PrLayoutAlignment self = axis == PrLayoutGridAxis_Columns ? it.flex->justifySelf : it.flex->alignSelf;
-            PrLayoutAlignment items = axis == PrLayoutGridAxis_Columns ? g.flex.justifyItems : g.flex.alignItems;
+            PrLayoutAlignment items = axis == PrLayoutGridAxis_Columns ? g.flex->justifyItems : g.flex->alignItems;
             it.safe[axis] = false;
             if (autoMargins)
                 it.place[axis] = LayoutGridPlace_Start;
@@ -1935,8 +2685,8 @@ LayoutGridScratch& scratchOf(LayoutState& state) {
 
 // Collects the items of the grid container `node` in order-modified document order
 // (css-display-4/#order-modified-document-order), and counts its children out of flow.
-uint32_t collectItems(Grid& g) {
-    LayoutTree* tree = g.state.tree;
+uint32_t collectItems(LayoutGridContainer& g) {
+    LayoutTree* tree = g.state->tree;
     RawArray<LayoutGridItem>& items = g.scratch().items;
     g.mark = items.count;
     uint32_t outOfFlow = 0;
@@ -1951,6 +2701,7 @@ uint32_t collectItems(Grid& g) {
         it.orthogonal = layoutIsOrthogonalRoot(tree, c, g.mode());
         it.replaced = layoutTreeNode(tree, c).kind == PrLayoutNodeKind_Replaced;
         it.anonymous = grid == nullptr;
+        it.subgrid = kLayoutGridNone;
         items.push(it);
         ++g.count;
     };
@@ -1960,7 +2711,7 @@ uint32_t collectItems(Grid& g) {
             return;
         }
         PrLayoutStyleIndex style = layoutTreeNode(tree, c).style;
-        add(c, box, layoutFlexStyle(g.state.styles, style), &layoutGridStyle(g.state.styles, style));
+        add(c, box, layoutFlexStyle(g.state->styles, style), &layoutGridStyle(g.state->styles, style));
     },
         // A run of text is an anonymous item (css-grid-1/#grid-items), which is always placed automatically.
         [&](uint32_t first, uint32_t) { add(first, layoutAnonymousBoxStyle(), layoutAnonymousFlexStyle(), nullptr); });
@@ -1975,24 +2726,113 @@ uint32_t collectItems(Grid& g) {
     return outOfFlow;
 }
 
-// Sets up the grid of the container `node` with its content box in `content` and its sizes from `input`: its explicit
-// grid, its items, placed, and its implicit grid with its tracks. Returns the number of its children out of flow.
-uint32_t setUpGrid(Grid& g) {
-    LayoutStyles* styles = g.state.styles;
-    const LayoutGridTemplates* templates = &styles->grids;
-    const LayoutGridAreasEntry& areas = layoutGridAreasAt(templates, g.style.templateAreas);
-    const PrLayoutGridTracksIndex lists[PrLayoutGridAxis_Count] = {g.style.templateColumns, g.style.templateRows};
-    const PrLayoutGridTracksIndex autos[PrLayoutGridAxis_Count] = {g.style.autoColumns, g.style.autoRows};
-    const PrLayoutLength gaps[PrLayoutGridAxis_Count] = {g.flex.columnGap, g.flex.rowGap};
-    const PrLayoutAlignment contents[PrLayoutGridAxis_Count] = {g.flex.justifyContent, g.flex.alignContent};
+// Sets the extra margins of the items of `g` along each subgridded axis (css-grid-2/#subgrid-margins). At the edges of
+// `g`, it is that edge's extra margin (LayoutGridContainerAxis::outerStart). At an inner line, it is half the
+// difference between the gutter of `g` and the gap between its tracks (css-grid-2/#subgrid-gaps).
+void findExtras(LayoutGridContainer& g) {
     for (PrLayoutGridAxis axis = 0; axis < PrLayoutGridAxis_Count; ++axis) {
-        GridAxis& a = g.axes[axis];
-        a = GridAxis{};
+        const LayoutGridContainerAxis& a = g.axes[axis];
+        if (!a.subgridded)
+            continue;
+        PrLayoutUnit between = layoutUnit((a.gutter - a.gap).raw / 2);
+        int32_t n = int32_t(a.trackCount);
+        for (uint32_t i = 0; i < g.count; ++i) {
+            LayoutGridItem& it = g.item(i);
+            it.extra[startSideOf(axis)] = it.start[axis] == 0 ? a.outerStart : between;
+            it.extra[endSideOf(axis)] = it.end[axis] == n ? a.outerEnd : between;
+        }
+    }
+}
+
+// Sets up the tracks of the subgridded axis `axis` of `g`. In a grid that its parent set up during the parent's layout,
+// the axis uses the parent's tracks that it spans. In the subgrid's own layout, the axis has fixed tracks at the
+// positions that the parent gives, which places it, or auto tracks if the parent gives no positions.
+void setUpSubgridTracks(LayoutGridContainer& g, PrLayoutGridAxis axis) {
+    LayoutGridContainerAxis& a = g.axes[axis];
+    if (g.parent != kLayoutGridNone) {
+        const LayoutGridContainer& p = g.grid(g.parent);
+        const LayoutGridContainerAxis& pa = p.axes[a.parentAxis];
+        int32_t first = p.item(g.parentItem).start[a.parentAxis];
+        int32_t last = int32_t(a.trackCount) - 1;
+        // The index in the scratch tracks of the parent's track that is this axis's track `u`.
+        auto at = [&](int32_t u) {
+            int32_t t = a.against ? first + last - u : first + u;
+            return pa.trackMark + uint32_t(pa.reversed ? int32_t(pa.trackCount) - 1 - t : t);
+        };
+        a.reversed = pa.reversed != a.against;
+        a.trackMark = a.reversed ? at(last) : at(0);
+        a.collapses = pa.collapses;
+        return;
+    }
+    const LayoutSubgridAxis& sub = g.subgrid->axes[axis];
+    RawArray<LayoutGridSizedTrack>& tracks = g.scratch().tracks;
+    a.trackMark = tracks.count;
+    tracks.resize(tracks.count + a.trackCount);
+    for (uint32_t t = 0; t < a.trackCount; ++t) {
+        LayoutGridSizedTrack track{};
+        track.min = LayoutGridSizing_Auto;
+        track.max = LayoutGridSizing_Auto;
+        if (sub.starts != nullptr) {
+            double size = rawOf(sub.ends[t] - sub.starts[t]);
+            track.min = LayoutGridSizing_Fixed;
+            track.max = LayoutGridSizing_Fixed;
+            track.minFixed = size;
+            track.maxFixed = size;
+            track.base = size;
+            track.limit = size;
+            track.offset = rawOf(sub.starts[t]);
+        }
+        g.track(axis, t) = track;
+    }
+    g.placed[axis] = sub.starts != nullptr;
+}
+
+// Sets up the grid of the container `node` with its content box in `content` and its sizes from `input`: its explicit
+// grid, its items, placed, and its implicit grid with its tracks. An axis that a parent grid gives the container as a
+// subgrid takes its explicit grid, names and tracks from the parent (css-grid-2/#subgrids). Each item that is a subgrid
+// gets a grid of its own. Returns the number of its children out of flow.
+uint32_t setUpGrid(LayoutGridContainer& g) {
+    LayoutStyles* styles = g.state->styles;
+    const LayoutGridTemplates* templates = &styles->grids;
+    const LayoutGridAreasEntry& areas = layoutGridAreasAt(templates, g.style->templateAreas);
+    const PrLayoutGridTracksIndex lists[PrLayoutGridAxis_Count] = {g.style->templateColumns, g.style->templateRows};
+    const PrLayoutGridTracksIndex autos[PrLayoutGridAxis_Count] = {g.style->autoColumns, g.style->autoRows};
+    const PrLayoutLength gaps[PrLayoutGridAxis_Count] = {g.flex->columnGap, g.flex->rowGap};
+    const PrLayoutAlignment contents[PrLayoutGridAxis_Count] = {g.flex->justifyContent, g.flex->alignContent};
+    for (PrLayoutGridAxis axis = 0; axis < PrLayoutGridAxis_Count; ++axis) {
+        LayoutGridContainerAxis& a = g.axes[axis];
+        a = LayoutGridContainerAxis{};
+        g.placed[axis] = false;
+        const LayoutSubgridAxis* sub = g.subgrid != nullptr ? &g.subgrid->axes[axis] : nullptr;
+        if (sub != nullptr && sub->trackCount == 0)
+            sub = nullptr;
         a.tracks = &layoutGridTracksAt(templates, lists[axis]);
+        // A subgrid template of a container that is not a subgrid is none (css-grid-2/#subgrid-listing).
+        if (a.tracks->subgrid && sub == nullptr)
+            a.tracks = &layoutGridTracksAt(templates, kPrLayoutGridTracksNone);
         a.autos = &layoutGridTracksAt(templates, autos[axis]);
         a.gap = layoutGapResolve(styles, gaps[axis], g.size[axis]);
         a.gapReadsSize = layoutLengthIsFixed(gaps[axis]) && layoutLengthReadsBase(gaps[axis]);
         a.content = contents[axis];
+        a.gutter = a.gap;
+        if (sub != nullptr) {
+            // A subgrid whose gap is normal keeps its parent's gutter (css-grid-2/#subgrid-gaps).
+            a.subgridded = true;
+            a.gutter = layoutLengthIsFixed(gaps[axis]) ? a.gap : sub->gutter;
+            a.gap = sub->gap;
+            a.gapReadsSize = false;
+            a.outerStart = sub->outerStart;
+            a.outerEnd = sub->outerEnd;
+            a.explicitCount = int32_t(sub->trackCount);
+            if (g.parent != kLayoutGridNone) {
+                const LayoutGridContainer& p = g.grid(g.parent);
+                SubgridLink link = linkOf(p, p.item(g.parentItem), axis);
+                a.parentAxis = link.parentAxis;
+                a.against = link.against;
+            }
+            collectSubgridNames(g, a, *sub, areas, axis == PrLayoutGridAxis_Rows);
+            continue;
+        }
         if (a.tracks->repeat != PrLayoutGridRepeat_None) {
             a.repetitions = repetitionsOf(styles, *a.tracks, g.size[axis], g.minSize[axis], g.maxSize[axis], a.gap);
             a.collapses = a.tracks->repeat == PrLayoutGridRepeat_AutoFit;
@@ -2006,45 +2846,58 @@ uint32_t setUpGrid(Grid& g) {
     }
     uint32_t outOfFlow = collectItems(g);
     placeItems(g);
+    clampToSubgrid(g);
     findImplicitGrid(g);
-    for (PrLayoutGridAxis axis = 0; axis < PrLayoutGridAxis_Count; ++axis)
-        setUpTracks(g, axis, g.size[axis]);
+    for (PrLayoutGridAxis axis = 0; axis < PrLayoutGridAxis_Count; ++axis) {
+        if (g.axes[axis].subgridded)
+            setUpSubgridTracks(g, axis);
+        else
+            setUpTracks(g, axis, g.size[axis]);
+    }
+    findExtras(g);
     resolvePlaces(g);
+    setUpSubgrids(g);
     return outOfFlow;
 }
 
-// Frees the scratch memory that the grid set up.
-void tearDownGrid(Grid& g) {
+// Frees the scratch memory that the grid of a container's own layout set up, with the grids of its subgrids.
+void tearDownGrid(LayoutGridContainer& g) {
     LayoutGridScratch& s = g.scratch();
     s.items.count = g.mark;
     s.tracks.count = g.axes[PrLayoutGridAxis_Columns].trackMark;
     s.names.count = g.axes[PrLayoutGridAxis_Columns].nameMark;
+    s.areas.count = g.axes[PrLayoutGridAxis_Columns].areaMark;
+    s.gridCount = g.index;
 }
 
-// Returns the grid of `node` for a layout with `content` as its content box.
-Grid gridOf(LayoutState& state, LayoutNodeIndex node, const LayoutSpace& content) {
+// Returns the grid of `node` for a layout with `content` as its content box, a grid of the scratch grids.
+LayoutGridContainer& gridOf(LayoutState& state, LayoutNodeIndex node, const LayoutSpace& content) {
     PrLayoutStyleIndex style = layoutTreeNode(state.tree, node).style;
-    scratchOf(state);
-    return Grid{
-        .state = state,
+    LayoutGridScratch& s = scratchOf(state);
+    if (s.gridCount == s.grids.count)
+        s.grids.push(allocZeroed<LayoutGridContainer>());
+    uint32_t index = s.gridCount++;
+    LayoutGridContainer& g = *s.grids.data[index];
+    g = LayoutGridContainer{
+        .state = &state,
         .node = node,
-        .style = layoutGridStyle(state.styles, style),
-        .flex = layoutFlexStyle(state.styles, style),
+        .index = index,
+        .style = &layoutGridStyle(state.styles, style),
+        .flex = &layoutFlexStyle(state.styles, style),
         .content = content,
         .size = {content.containing.inlineSize, content.percentBlock},
         .minSize = {kLayoutUnitZero, kLayoutUnitZero},
         .maxSize = {layoutUnit(-1), layoutUnit(-1)},
-        .axes = {},
-        .placed = {false, false},
-        .mark = 0,
-        .count = 0,
+        .parent = kLayoutGridNone,
+        .baselineMark = kLayoutGridNone,
     };
+    return g;
 }
 
 // Sizes the rows of the grid, whose columns are sized and placed: under the container's definite block size, or
 // otherwise under a max-content constraint, and then again with that size if a percentage of the rows or of the row gap
 // reads it (css-grid-1/#track-sizes) or a row is flexible. Returns the size of the content box along the block axis.
-PrLayoutUnit sizeRows(Grid& g) {
+PrLayoutUnit sizeRows(LayoutGridContainer& g) {
     PrLayoutGridAxis rows = PrLayoutGridAxis_Rows;
     if (layoutIsDefinite(g.size[rows])) {
         sizeTracks(g, rows, LayoutGridSpace_Definite, rawOf(g.size[rows]));
@@ -2057,7 +2910,7 @@ PrLayoutUnit sizeRows(Grid& g) {
     // A flexible row takes its share of the free space that the size leaves, which can differ from its share of the
     // max-content constraint: a fraction of less than 1 in all leaves part of that space empty.
     bool again = g.axes[rows].gapReadsSize;
-    const GridAxis& a = g.axes[rows];
+    const LayoutGridContainerAxis& a = g.axes[rows];
     for (uint32_t t = 0; t < a.trackCount && !again; ++t) {
         const PrLayoutGridTrack& sizes = trackSizes(a, int32_t(t) - a.explicitStart);
         again = layoutLengthReadsBase(PrLayoutLength{sizes.min.bits}) ||
@@ -2065,17 +2918,9 @@ PrLayoutUnit sizeRows(Grid& g) {
     }
     if (again) {
         g.size[rows] = size;
-        g.axes[rows].gap = layoutGapResolve(g.state.styles, g.flex.rowGap, size);
-        RawArray<GridTrack>& tracks = g.scratch().tracks;
-        // The tracks are set up again with their percentages resolved.
-        uint32_t columnsEnd = a.trackMark;
-        uint32_t saved = tracks.count;
-        setUpTracks(g, rows, size);
-        // setUpTracks appended the rows anew past the old ones, which move down over them.
-        for (uint32_t t = 0; t < a.trackCount; ++t)
-            tracks.data[columnsEnd + t] = tracks.data[saved + t];
-        tracks.count = saved;
-        g.axes[rows].trackMark = columnsEnd;
+        g.axes[rows].gap = layoutGapResolve(g.state->styles, g.flex->rowGap, size);
+        // The tracks are set again with their percentages resolved.
+        fillTracks(g, rows, size);
         sizeTracks(g, rows, LayoutGridSpace_Definite, rawOf(size));
         g.size[rows] = layoutUnit(-1);
     }
@@ -2095,7 +2940,7 @@ LayoutBaseline itemBaseline(const LayoutGridItem& it, LayoutBaselineEdge edge) {
 // Returns the index of the item whose baseline is the container's first or last baseline (css-grid-1/#grid-baselines),
 // or `g.count` if it has none. The baseline comes from the first or last row that holds an item: from its items aligned
 // by baseline, or else from its first item in grid order.
-uint32_t baselineItemOf(const Grid& g, LayoutBaselineEdge edge) {
+uint32_t baselineItemOf(const LayoutGridContainer& g, LayoutBaselineEdge edge) {
     bool first = edge == LayoutBaselineEdge_First;
     uint32_t rows = g.axes[PrLayoutGridAxis_Rows].trackCount;
     // The row: the first that an item starts in, or the last that one ends in.
@@ -2172,10 +3017,10 @@ void absoluteEdges(const LayoutGridTemplates* templates, const AxisLines& lines,
 // and baseline alignment acting as start (css-grid-1/#static-position). The rectangle is the content box, or the grid
 // area of a child whose containing block is the container (css-position-3/#staticpos-rect). The content box is
 // `inlineSize` by `blockSize` from `origin`, and the container's padding is `padding`, by LayoutSide.
-void placeOutOfFlow(Grid& g, LayoutLogicalOffset origin, PrLayoutUnit inlineSize, PrLayoutUnit blockSize,
+void placeOutOfFlow(LayoutGridContainer& g, LayoutLogicalOffset origin, PrLayoutUnit inlineSize, PrLayoutUnit blockSize,
         const PrLayoutUnit* padding) {
-    LayoutTree* tree = g.state.tree;
-    const LayoutGridTemplates* templates = &g.state.styles->grids;
+    LayoutTree* tree = g.state->tree;
+    const LayoutGridTemplates* templates = &g.state->styles->grids;
     layoutEachItem(tree, g.node, [&](uint32_t c, const PrLayoutBoxStyle& box) {
         if (!layoutIsOutOfFlow(tree, c))
             return;
@@ -2183,11 +3028,11 @@ void placeOutOfFlow(Grid& g, LayoutLogicalOffset origin, PrLayoutUnit inlineSize
         PrLayoutUnit start[PrLayoutGridAxis_Count] = {kLayoutUnitZero, kLayoutUnitZero};
         PrLayoutUnit end[PrLayoutGridAxis_Count] = {inlineSize, blockSize};
         if (layoutHoldsPosition(tree, g.node, box.position)) {
-            const PrLayoutGridStyle& placement = layoutGridStyle(g.state.styles, layoutTreeNode(tree, c).style);
+            const PrLayoutGridStyle& placement = layoutGridStyle(g.state->styles, layoutTreeNode(tree, c).style);
             const PrLayoutGridLine starts[PrLayoutGridAxis_Count] = {placement.columnStart, placement.rowStart};
             const PrLayoutGridLine ends[PrLayoutGridAxis_Count] = {placement.columnEnd, placement.rowEnd};
             for (PrLayoutGridAxis axis = 0; axis < PrLayoutGridAxis_Count; ++axis) {
-                const GridAxis& a = g.axes[axis];
+                const LayoutGridContainerAxis& a = g.axes[axis];
                 start[axis] = kLayoutUnitZero - padding[startSideOf(axis)];
                 end[axis] = end[axis] + padding[endSideOf(axis)];
                 auto position = [&](uint32_t line) {
@@ -2205,12 +3050,12 @@ void placeOutOfFlow(Grid& g, LayoutLogicalOffset origin, PrLayoutUnit inlineSize
         it.node = c;
         it.box = &box;
         it.orthogonal = layoutIsOrthogonalRoot(tree, c, g.mode());
-        const PrLayoutFlexStyle& flex = layoutFlexStyle(g.state.styles, layoutTreeNode(tree, c).style);
+        const PrLayoutFlexStyle& flex = layoutFlexStyle(g.state->styles, layoutTreeNode(tree, c).style);
         LayoutStaticAlign aligns[PrLayoutGridAxis_Count] = {};
         bool safe[PrLayoutGridAxis_Count] = {};
         for (PrLayoutGridAxis axis = 0; axis < PrLayoutGridAxis_Count; ++axis) {
             PrLayoutAlignment self = axis == PrLayoutGridAxis_Columns ? flex.justifySelf : flex.alignSelf;
-            PrLayoutAlignment items = axis == PrLayoutGridAxis_Columns ? g.flex.justifyItems : g.flex.alignItems;
+            PrLayoutAlignment items = axis == PrLayoutGridAxis_Columns ? g.flex->justifyItems : g.flex->alignItems;
             LayoutGridPlace place = placeOf(g, it, axis, self, items, false, false, &safe[axis]);
             if (place == LayoutGridPlace_Center)
                 aligns[axis] = LayoutStaticAlign_Center;
@@ -2237,12 +3082,12 @@ void placeOutOfFlow(Grid& g, LayoutLogicalOffset origin, PrLayoutUnit inlineSize
             layoutStaticEdgesAligned(g.mode(), aligns[PrLayoutGridAxis_Columns], aligns[PrLayoutGridAxis_Rows],
                 safe[PrLayoutGridAxis_Columns], safe[PrLayoutGridAxis_Rows]);
         LayoutFragment* placeholder = layoutFragmentCreatePlaceholder(c, edges, layoutNodePositionScheme(tree, c));
-        g.state.scratch->children.push(LayoutLogicalChild{placeholder, origin + offset});
+        g.state->scratch->children.push(LayoutLogicalChild{placeholder, origin + offset});
     }, [](uint32_t, uint32_t) {});
 }
 
 // Keeps the lines of the grid for the boxes out of flow that the container holds, and sets `lines` to them.
-void keepLines(Grid& g, LayoutLogicalOffset origin, LayoutGridLines* lines) {
+void keepLines(LayoutGridContainer& g, LayoutLogicalOffset origin, LayoutGridLines* lines) {
     LayoutGridScratch& s = g.scratch();
     LayoutGridKept kept{};
     kept.mode = g.mode();
@@ -2251,7 +3096,8 @@ void keepLines(Grid& g, LayoutLogicalOffset origin, LayoutGridLines* lines) {
     kept.sizes = s.keptSizes.count;
     kept.names = s.keptNames.count;
     for (PrLayoutGridAxis axis = 0; axis < PrLayoutGridAxis_Count; ++axis) {
-        const GridAxis& a = g.axes[axis];
+        const LayoutGridContainerAxis& a = g.axes[axis];
+        kept.subgridded[axis] = a.subgridded;
         kept.trackCount[axis] = a.trackCount;
         kept.explicitStart[axis] = a.explicitStart;
         kept.explicitCount[axis] = a.explicitCount;
@@ -2285,11 +3131,29 @@ void layoutGridScratchDestroy(LayoutGridScratch* PR_NULLABLE scratch) {
     scratch->names.reset();
     scratch->occupied.reset();
     scratch->order.reset();
+    scratch->group.reset();
+    scratch->cursors.reset();
     scratch->sizes.reset();
     scratch->kept.reset();
     scratch->keptPositions.reset();
     scratch->keptSizes.reset();
     scratch->keptNames.reset();
+    scratch->areas.reset();
+    scratch->sizers.reset();
+    for (uint32_t i = 0; i < scratch->grids.count; ++i)
+        prMemoryFree(scratch->grids.data[i]);
+    scratch->grids.reset();
+    for (uint32_t d = 0; d < scratch->inputs.count; ++d) {
+        LayoutGridInputArrays& inputs = scratch->inputs.data[d];
+        for (PrLayoutGridAxis axis = 0; axis < PrLayoutGridAxis_Count; ++axis) {
+            inputs.names[axis].reset();
+            inputs.areas[axis].reset();
+            inputs.starts[axis].reset();
+            inputs.ends[axis].reset();
+        }
+        inputs.baselines.reset();
+    }
+    scratch->inputs.reset();
     prMemoryFree(scratch);
 }
 
@@ -2299,7 +3163,7 @@ struct LayoutGridLinesCopy {
     LayoutGridKept kept;
     RawArray<PrLayoutUnit> positions;
     RawArray<PrLayoutUnit> sizes;
-    RawArray<GridLineName> names;
+    RawArray<LayoutGridNamedLine> names;
 };
 
 LayoutGridLinesCopy* layoutGridLinesCopyCreate(LayoutState& state, const LayoutGridLines& lines) {
@@ -2351,37 +3215,66 @@ LayoutGridLines layoutGridLinesRestore(LayoutState& state, const LayoutGridLines
 LayoutContentOutcome layoutGridContent(LayoutState& state, LayoutNodeIndex node, const LayoutContentInput& input,
         LayoutGridLines* PR_NULLABLE lines) {
     bool builds = input.goal == LayoutContentGoal_Build;
-    Grid g = gridOf(state, node, *input.content);
+    LayoutGridContainer& g = gridOf(state, node, *input.content);
     g.size[PrLayoutGridAxis_Rows] = input.blockSize;
     g.minSize[PrLayoutGridAxis_Rows] = input.minBlock;
     g.maxSize[PrLayoutGridAxis_Rows] = input.maxBlock;
+    g.subgrid = input.subgrid;
     uint32_t outOfFlow = setUpGrid(g);
+    g.subgrid = nullptr;
     PrLayoutUnit inlineSize = g.size[PrLayoutGridAxis_Columns];
-
-    // The grid sizing algorithm (css-grid-1/#algo-grid-sizing): the columns, then the rows at the columns' sizes, with
-    // the columns placed by justify-content in the content box's definite inline size.
-    sizeTracks(g, PrLayoutGridAxis_Columns, LayoutGridSpace_Definite, rawOf(inlineSize));
-    alignTracks(g, PrLayoutGridAxis_Columns, rawOf(inlineSize));
-    PrLayoutUnit blockSize = sizeRows(g);
-    alignTracks(g, PrLayoutGridAxis_Rows, rawOf(blockSize));
-    // Orthogonal items contribute to the columns through the rows' sizes, so the columns are sized again with the rows
-    // known, and then the rows once more with the new columns (css-grid-1/#algo-grid-sizing).
-    bool orthogonal = false;
-    for (uint32_t i = 0; i < g.count && !orthogonal; ++i)
-        orthogonal = g.item(i).orthogonal;
-    if (orthogonal) {
+    // An axis whose tracks the parent grid placed, because the container is its subgrid, is not sized again.
+    bool given[PrLayoutGridAxis_Count] = {g.placed[PrLayoutGridAxis_Columns], g.placed[PrLayoutGridAxis_Rows]};
+    auto sizeColumns = [&]() {
+        if (given[PrLayoutGridAxis_Columns])
+            return;
         sizeTracks(g, PrLayoutGridAxis_Columns, LayoutGridSpace_Definite, rawOf(inlineSize));
         alignTracks(g, PrLayoutGridAxis_Columns, rawOf(inlineSize));
-        blockSize = sizeRows(g);
-        alignTracks(g, PrLayoutGridAxis_Rows, rawOf(blockSize));
+    };
+    auto sizeAllRows = [&]() {
+        if (given[PrLayoutGridAxis_Rows]) {
+            if (layoutIsDefinite(g.size[PrLayoutGridAxis_Rows]))
+                return g.size[PrLayoutGridAxis_Rows];
+            const LayoutGridContainerAxis& a = g.axes[PrLayoutGridAxis_Rows];
+            PrLayoutUnit end = unitOf(trackEnd(g, PrLayoutGridAxis_Rows, int32_t(a.trackCount) - 1));
+            return layoutUnitMax(kLayoutUnitZero, end - a.outerEnd);
+        }
+        PrLayoutUnit size = sizeRows(g);
+        alignTracks(g, PrLayoutGridAxis_Rows, rawOf(size));
+        return size;
+    };
+    bool orthogonal = false;
+    bool subgrids = false;
+    for (uint32_t i = 0; i < g.count; ++i) {
+        orthogonal = orthogonal || g.item(i).orthogonal;
+        subgrids = subgrids || g.item(i).subgrid != kLayoutGridNone;
     }
 
-    // Lays out each item in its area at its final request, or measures it for a solve, and aligns it there.
+    // The grid sizing algorithm (css-grid-1/#algo-grid-sizing): the columns, then the rows at the columns' sizes, with
+    // the columns placed by justify-content in the content box's definite inline size. The subgrids are set up again
+    // once the columns are placed (setUpSubgrids).
+    sizeColumns();
+    if (subgrids)
+        setUpSubgrids(g);
+    PrLayoutUnit blockSize = sizeAllRows();
+    // Orthogonal items contribute to the columns through the rows' sizes, so the columns are sized again with the rows
+    // known, and then the rows once more with the new columns (css-grid-1/#algo-grid-sizing).
+    if (orthogonal) {
+        if (subgrids)
+            setUpSubgrids(g);
+        sizeColumns();
+        blockSize = sizeAllRows();
+    }
+
+    // Lays out each item in its area at its final request, or measures it for a solve, and aligns it there. The
+    // fragments are placed once each item's baseline position is known, below.
     RawArray<LayoutLogicalChild>& children = state.scratch->children;
+    uint32_t childMark = children.count;
+    if (builds)
+        children.resize(childMark + g.count);
     LayoutContentOutcome outcome{};
     outcome.contentBlock = layoutIsDefinite(input.blockSize) ? input.blockSize : blockSize;
-    uint32_t built = 0;
-    for (uint32_t i = 0; i < g.count; ++i) {
+    auto layOutItem = [&](uint32_t i) {
         LayoutGridItem copy = g.item(i);
         PrLayoutUnit columns = areaOf(g, copy, PrLayoutGridAxis_Columns);
         PrLayoutUnit rows = areaOf(g, copy, PrLayoutGridAxis_Rows);
@@ -2389,15 +3282,17 @@ LayoutContentOutcome layoutGridContent(LayoutState& state, LayoutNodeIndex node,
         LayoutEdges e = layoutEdgesFromBox(state.styles, logical, columns);
         LayoutRequests requests = requestsOf(g, copy, columns, rows, e);
         LayoutSpace space = areaSpace(g, columns, rows);
-        const LayoutFragment* fragment = nullptr;
+        LayoutSubgridSpace subgrid;
+        layoutSpaceSetSubgrid(space, beginSubgridInputs(g, copy, subgrid));
         if (builds) {
             LayoutResult result = layoutFinal(state, copy.node, space, requests);
-            fragment = result.fragment;
+            const LayoutFragment* fragment = result.fragment;
             LayoutLogicalSize size = layoutLogicalSize(g.mode(), fragment->extent);
             copy.size[PrLayoutGridAxis_Columns] = size.inlineSize;
             copy.size[PrLayoutGridAxis_Rows] = size.blockSize;
             copy.first = layoutFragmentBaseline(fragment, LayoutBaselineEdge_First);
             copy.last = layoutFragmentBaseline(fragment, LayoutBaselineEdge_Last);
+            children.data[childMark + i] = LayoutLogicalChild{fragment, LayoutLogicalOffset{}};
         } else {
             LayoutMeasurement m = layoutMeasure(state, copy.node, space, requests,
                 input.goal == LayoutContentGoal_Baselines ? LayoutMeasureKind_Baselines : LayoutMeasureKind_Size);
@@ -2407,6 +3302,7 @@ LayoutContentOutcome layoutGridContent(LayoutState& state, LayoutNodeIndex node,
             copy.first = m.first;
             copy.last = m.last;
         }
+        endSubgridInputs(g, layoutSpaceSubgrid(space));
         for (LayoutSide side = 0; side < LayoutSide_Count; ++side)
             copy.margin[side] = e.margin[side];
         for (PrLayoutGridAxis axis = 0; axis < PrLayoutGridAxis_Count; ++axis) {
@@ -2415,60 +3311,103 @@ LayoutContentOutcome layoutGridContent(LayoutState& state, LayoutNodeIndex node,
             PrLayoutUnit free = area - copy.size[axis] - start - copy.margin[endSideOf(axis)];
             bool autoStart = copy.autoMargins[axis] && layoutLengthIsAuto(logical.margin[startSideOf(axis)]);
             bool autoEnd = copy.autoMargins[axis] && layoutLengthIsAuto(logical.margin[endSideOf(axis)]);
-            copy.offset[axis] = unitOf(trackStart(g, axis, copy.start[axis])) +
+            copy.offset[axis] = unitOf(trackStart(g, axis, copy.start[axis])) + copy.extra[startSideOf(axis)] +
                 offsetInArea(copy.place[axis], copy.safe[axis], free, start, autoStart, autoEnd);
         }
         g.item(i) = copy;
-        if (fragment != nullptr) {
-            // The fragment is pushed once the item's baseline position is known, below.
-            children.push(LayoutLogicalChild{fragment, LayoutLogicalOffset{}});
+    };
+    auto alignedByBaseline = [&](const LayoutGridItem& it) {
+        LayoutGridPlace place = it.place[PrLayoutGridAxis_Rows];
+        return place == LayoutGridPlace_Baseline || place == LayoutGridPlace_LastBaseline;
+    };
+    // An item that is a subgrid along the rows joins their baseline-sharing groups, so it is laid out once the extents
+    // of the groups are known.
+    auto joinsRows = [&](const LayoutGridItem& it) {
+        return it.subgrid != kLayoutGridNone && it.subgridded[PrLayoutGridAxis_Rows];
+    };
+    bool anyBaseline = false;
+    bool anyJoins = false;
+    for (uint32_t i = 0; i < g.count; ++i) {
+        anyBaseline = anyBaseline || alignedByBaseline(g.item(i));
+        anyJoins = anyJoins || joinsRows(g.item(i));
+    }
+    for (uint32_t i = 0; i < g.count; ++i) {
+        if (!joinsRows(g.item(i)))
+            layOutItem(i);
+    }
+
+    // The extents of the rows' baseline-sharing groups, two for each row, measured from the tracks' edges
+    // (raiseBaselineExtents), in the scratch sizes from `extentMark`. They start from those that a parent grid gives
+    // the rows, and take in the items of `g` as laid out. The items of its subgrids along the rows take part as
+    // measured when the rows were sized, and those subgrids are then laid out with the extents.
+    uint32_t rowCount = g.axes[PrLayoutGridAxis_Rows].trackCount;
+    RawArray<double>& extents = g.scratch().sizes;
+    uint32_t extentMark = extents.count;
+    if (anyBaseline || anyJoins) {
+        extents.resize(extentMark + 2 * rowCount);
+        for (uint32_t k = extentMark; k < extents.count; ++k)
+            extents.data[k] = 0;
+        const LayoutSubgridAxis* rows = input.subgrid != nullptr ? &input.subgrid->axes[PrLayoutGridAxis_Rows] : nullptr;
+        if (rows != nullptr && rows->firstBaselines != nullptr && rows->trackCount == rowCount) {
+            for (uint32_t t = 0; t < rowCount; ++t) {
+                extents.data[extentMark + t] = rawOf(rows->firstBaselines[t]);
+                extents.data[extentMark + rowCount + t] = rawOf(rows->lastBaselines[t]);
+            }
         }
+        for (uint32_t i = 0; i < g.count; ++i) {
+            const LayoutGridItem& it = g.item(i);
+            if (!alignedByBaseline(it))
+                continue;
+            bool first = it.place[PrLayoutGridAxis_Rows] == LayoutGridPlace_Baseline;
+            PrLayoutUnit baseline = itemBaseline(it, first ? LayoutBaselineEdge_First : LayoutBaselineEdge_Last).offset;
+            double before = rawOf(it.extra[LayoutSide_BlockStart] + it.margin[LayoutSide_BlockStart] + baseline);
+            double after = rawOf(it.size[PrLayoutGridAxis_Rows] - baseline + it.margin[LayoutSide_BlockEnd] +
+                it.extra[LayoutSide_BlockEnd]);
+            uint32_t slot = rowCount + uint32_t(it.end[PrLayoutGridAxis_Rows] - 1);
+            if (first)
+                slot = uint32_t(it.start[PrLayoutGridAxis_Rows]);
+            extents.data[extentMark + slot] = prF64Max(extents.data[extentMark + slot], first ? before : after);
+        }
+    }
+    if (anyJoins) {
+        RawArray<LayoutGridSizer>& sizers = g.scratch().sizers;
+        g.sizerMark = sizers.count;
+        collectSizers(g, PrLayoutGridAxis_Rows);
+        g.sizerCount = sizers.count - g.sizerMark;
+        for (uint32_t k = 0; k < g.sizerCount; ++k) {
+            if (g.sizer(k).grid != g.index)
+                findBaselineExtents(g, k);
+            else
+                g.sizer(k).aligned = false;
+        }
+        raiseBaselineExtents(g, extents.data + extentMark, rowCount);
+        sizers.count = g.sizerMark;
+        g.sizerCount = 0;
+        g.baselineMark = extentMark;
+        for (uint32_t i = 0; i < g.count; ++i) {
+            if (joinsRows(g.item(i)))
+                layOutItem(i);
+        }
+        g.baselineMark = kLayoutGridNone;
     }
 
     // Aligns the items aligned by their baseline in each row's baseline-sharing groups: those aligned by their first
     // baseline at the row where their span starts, and those aligned by their last baseline at the row where it ends.
-    uint32_t rowCount = g.axes[PrLayoutGridAxis_Rows].trackCount;
-    RawArray<double>& extents = g.scratch().sizes;
-    uint32_t extentMark = extents.count;
-    extents.resize(extentMark + 2 * rowCount);
-    for (uint32_t k = extentMark; k < extents.count; ++k)
-        extents.data[k] = 0;
-    bool anyBaseline = false;
-    for (uint32_t i = 0; i < g.count; ++i) {
-        const LayoutGridItem& it = g.item(i);
-        LayoutGridPlace place = it.place[PrLayoutGridAxis_Rows];
-        if (place != LayoutGridPlace_Baseline && place != LayoutGridPlace_LastBaseline)
+    for (uint32_t i = 0; i < g.count && anyBaseline; ++i) {
+        LayoutGridItem& it = g.item(i);
+        if (!alignedByBaseline(it))
             continue;
-        anyBaseline = true;
-        bool first = place == LayoutGridPlace_Baseline;
+        bool first = it.place[PrLayoutGridAxis_Rows] == LayoutGridPlace_Baseline;
         PrLayoutUnit baseline = itemBaseline(it, first ? LayoutBaselineEdge_First : LayoutBaselineEdge_Last).offset;
-        double before = rawOf(it.margin[LayoutSide_BlockStart] + baseline);
-        double after = rawOf(it.size[PrLayoutGridAxis_Rows] - baseline + it.margin[LayoutSide_BlockEnd]);
-        uint32_t slot;
-        if (first)
-            slot = uint32_t(it.start[PrLayoutGridAxis_Rows]);
-        else
-            slot = rowCount + uint32_t(it.end[PrLayoutGridAxis_Rows] - 1);
-        extents.data[extentMark + slot] = prF64Max(extents.data[extentMark + slot], first ? before : after);
-    }
-    if (anyBaseline) {
-        for (uint32_t i = 0; i < g.count; ++i) {
-            LayoutGridItem& it = g.item(i);
-            LayoutGridPlace place = it.place[PrLayoutGridAxis_Rows];
-            if (place != LayoutGridPlace_Baseline && place != LayoutGridPlace_LastBaseline)
-                continue;
-            bool first = place == LayoutGridPlace_Baseline;
-            PrLayoutUnit baseline = itemBaseline(it, first ? LayoutBaselineEdge_First : LayoutBaselineEdge_Last).offset;
-            if (first) {
-                double shared = extents.data[extentMark + uint32_t(it.start[PrLayoutGridAxis_Rows])];
-                double start = trackStart(g, PrLayoutGridAxis_Rows, it.start[PrLayoutGridAxis_Rows]);
-                it.offset[PrLayoutGridAxis_Rows] = unitOf(start + shared - rawOf(baseline));
-            } else {
-                double shared = extents.data[extentMark + rowCount + uint32_t(it.end[PrLayoutGridAxis_Rows] - 1)];
-                double end = trackEnd(g, PrLayoutGridAxis_Rows, it.end[PrLayoutGridAxis_Rows] - 1);
-                PrLayoutUnit size = it.size[PrLayoutGridAxis_Rows];
-                it.offset[PrLayoutGridAxis_Rows] = unitOf(end - shared + rawOf(size - baseline)) - size;
-            }
+        if (first) {
+            double extent = extents.data[extentMark + uint32_t(it.start[PrLayoutGridAxis_Rows])];
+            double start = trackStart(g, PrLayoutGridAxis_Rows, it.start[PrLayoutGridAxis_Rows]);
+            it.offset[PrLayoutGridAxis_Rows] = unitOf(start + extent - rawOf(baseline));
+        } else {
+            double extent = extents.data[extentMark + rowCount + uint32_t(it.end[PrLayoutGridAxis_Rows] - 1)];
+            double end = trackEnd(g, PrLayoutGridAxis_Rows, it.end[PrLayoutGridAxis_Rows] - 1);
+            PrLayoutUnit size = it.size[PrLayoutGridAxis_Rows];
+            it.offset[PrLayoutGridAxis_Rows] = unitOf(end - extent + rawOf(size - baseline)) - size;
         }
     }
     extents.count = extentMark;
@@ -2476,7 +3415,7 @@ LayoutContentOutcome layoutGridContent(LayoutState& state, LayoutNodeIndex node,
     // Places the fragments, each moved by its relative position, and gathers the bounds of the items' margin boxes and
     // of the grid, which a scroll container's scrollable overflow holds (css-grid-1/#overflow).
     LayoutLogicalOffset origin = input.origin;
-    uint32_t childMark = children.count - (builds ? g.count : 0);
+    uint32_t built = 0;
     for (uint32_t i = 0; i < g.count; ++i) {
         const LayoutGridItem& it = g.item(i);
         LayoutLogicalOffset at{it.offset[PrLayoutGridAxis_Columns], it.offset[PrLayoutGridAxis_Rows]};
@@ -2519,6 +3458,16 @@ LayoutContentOutcome layoutGridContent(LayoutState& state, LayoutNodeIndex node,
             gridStart.inlineOffset + unitOf(totalOf(g, PrLayoutGridAxis_Columns)),
             gridStart.blockOffset + unitOf(totalOf(g, PrLayoutGridAxis_Rows)),
         };
+        // Along a subgridded axis, the tracks are the parent's, which extend past the content box into the subgrid's
+        // padding, border and margin. The grid's extent along that axis is the content box.
+        if (g.axes[PrLayoutGridAxis_Columns].subgridded) {
+            gridStart.inlineOffset = kLayoutUnitZero;
+            gridEnd.inlineOffset = inlineSize;
+        }
+        if (g.axes[PrLayoutGridAxis_Rows].subgridded) {
+            gridStart.blockOffset = kLayoutUnitZero;
+            gridEnd.blockOffset = outcome.contentBlock;
+        }
         if (built == 0) {
             outcome.itemsStart = gridStart;
             outcome.itemsEnd = gridEnd;
@@ -2613,8 +3562,11 @@ LayoutFragment* layoutGridFinish(LayoutState& state, const LayoutGridLines& line
     uint32_t sizes = kept.sizes;
     for (PrLayoutGridAxis axis = 0; axis < PrLayoutGridAxis_Count; ++axis) {
         axes[axis] = LayoutGridAxisTracks{
-            kept.trackCount[axis], kept.explicitStart[axis], kept.repetitions[axis],
-            s.keptSizes.data + sizes,
+            .count = kept.trackCount[axis],
+            .explicitStart = kept.explicitStart[axis],
+            .repetitions = kept.repetitions[axis],
+            .subgridded = kept.subgridded[axis],
+            .sizes = s.keptSizes.data + sizes,
         };
         sizes += kept.trackCount[axis];
     }
@@ -2636,7 +3588,7 @@ LayoutIntrinsicSizes layoutGridIntrinsic(LayoutState& state, LayoutNodeIndex nod
         .blockLimit = input.blockLimit,
         .fallback = input.fallback,
     };
-    Grid g = gridOf(state, node, content);
+    LayoutGridContainer& g = gridOf(state, node, content);
     // The container's limits, if they are fixed, set the repetitions of an automatic repetition of its columns
     // (css-grid-1/#auto-repeat). Its preferred size is the size that its intrinsic sizes stand in for, so it does not:
     // a grid of a fixed width and no limits has the intrinsic sizes of one repetition.
@@ -2647,7 +3599,9 @@ LayoutIntrinsicSizes layoutGridIntrinsic(LayoutState& state, LayoutNodeIndex nod
     PrLayoutUnit least = layoutFixedInner(state.styles, box, logical.minInlineSize, layoutUnit(-1), edges);
     g.maxSize[PrLayoutGridAxis_Columns] = most;
     g.minSize[PrLayoutGridAxis_Columns] = layoutIsDefinite(least) ? least : kLayoutUnitZero;
+    g.subgrid = input.subgrid;
     setUpGrid(g);
+    g.subgrid = nullptr;
     LayoutIntrinsicSizes sizes{};
     sizeTracks(g, PrLayoutGridAxis_Columns, LayoutGridSpace_MinContent, 0);
     sizes.minContent = unitOf(totalOf(g, PrLayoutGridAxis_Columns));

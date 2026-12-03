@@ -113,6 +113,30 @@ struct Stage {
         return prLayoutGridTracksIntern(f.tree, &desc);
     }
 
+    // Interns a subgrid's <line-name-list> that covers `lines` lines and gives them `names`.
+    PrLayoutGridTracksIndex subgrid(Span<const PrLayoutGridLineName> names = {}, uint32_t lines = 0) {
+        PrLayoutGridTrackList desc{
+            .names = names.data(),
+            .nameCount = names.count(),
+            .subgrid = true,
+            .lineCount = lines,
+        };
+        return prLayoutGridTracksIntern(f.tree, &desc);
+    }
+
+    // Creates a grid container under `parent` that is a subgrid along its columns, placed by `placement`, with padding
+    // of `padding` on each side. Its columns' template is `list`, or a subgrid that names no lines if none is given.
+    PrLayoutNode subgrid(PrLayoutNode parent, PrLayoutGridStyle placement, float padding = 0,
+            const PrLayoutFlexStyle& flex = prLayoutFlexStyleDefault(),
+            PrLayoutGridTracksIndex list = kPrLayoutGridTracksNone) {
+        placement.templateColumns = list != kPrLayoutGridTracksNone ? list : subgrid();
+        PrLayoutBoxStyle box = block();
+        box.display = PrLayoutDisplay_Grid;
+        for (PrLayoutLength& side : box.padding)
+            side = prLayoutLengthPx(padding);
+        return add(parent, box, placement, flex);
+    }
+
     PrLayoutName name(const char* text) { return prLayoutNameIntern(f.tree, text); }
 
     // Creates a grid container under `parent`, `width` wide if given.
@@ -766,3 +790,317 @@ TEST_CASE("a grid of a fixed width has the intrinsic sizes of one automatic repe
     // Its automatic minimum as a flex item is its min-content size, one 50px column, so it shrinks to the 50px left.
     CHECK(s.width(g) == doctest::Approx(50));
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Subgrids
+
+TEST_CASE("a subgrid's items size the parent's tracks that it spans, and are placed in them") {
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack list[] = {autoTrack(), autoTrack()};
+    style.templateColumns = s.tracks(list);
+    PrLayoutNode g = s.grid(s.root, style, 300);
+    PrLayoutNode sub = s.subgrid(g, columns(line(1), line(-1)));
+    PrLayoutNode a = s.item(sub, columns(line(1)), 40, 20);
+    PrLayoutNode b = s.item(sub, columns(line(2)), 60, 20);
+    PrLayoutNode below = s.item(g, area(line(2), line(2), PrLayoutGridLine{}, PrLayoutGridLine{}), -1, 10);
+    s.layout();
+    // The free 200px goes to the two auto columns equally, from 40px and 60px.
+    CHECK(s.width(sub) == doctest::Approx(300));
+    CHECK(s.left(a) == doctest::Approx(0));
+    CHECK(s.width(a) == doctest::Approx(40));
+    CHECK(s.left(b) == doctest::Approx(140));
+    CHECK(s.left(below) == doctest::Approx(140));
+    CHECK(s.width(below) == doctest::Approx(160));
+}
+
+TEST_CASE("a subgrid's lines take the names of its parent's, and the names of its own list") {
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack list[] = {fixed(50), fixed(50), fixed(50)};
+    const PrLayoutGridLineName names[] = {{1, s.name("middle")}};
+    style.templateColumns = s.tracks(list, names);
+    PrLayoutNode g = s.grid(s.root, style);
+    const PrLayoutGridLineName own[] = {{2, s.name("late")}};
+    PrLayoutNode sub = s.subgrid(g, columns(line(1), line(-1)), 0, prLayoutFlexStyleDefault(), s.subgrid(own, 3));
+    PrLayoutNode inherited = s.item(sub, columns(line(1, s.name("middle"))), -1, 10);
+    PrLayoutNode local = s.item(sub, columns(line(1, s.name("late"))), -1, 10);
+    s.layout();
+    CHECK(s.left(inherited) == doctest::Approx(50));
+    CHECK(s.left(local) == doctest::Approx(100));
+}
+
+TEST_CASE("a subgrid's edges are extra margins of its items at its edges, which size the parent's tracks") {
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack list[] = {autoTrack(), autoTrack()};
+    style.templateColumns = s.tracks(list);
+    PrLayoutNode g = s.grid(s.root, style);
+    PrLayoutNode sub = s.subgrid(g, columns(line(1), line(-1)), 10);
+    PrLayoutNode a = s.item(sub, columns(line(1)), 40, 20);
+    PrLayoutNode b = s.item(sub, columns(line(2)), 60, 20);
+    PrLayoutGridStyle next = area(line(2), line(1), PrLayoutGridLine{}, PrLayoutGridLine{});
+    PrLayoutNode first = s.item(g, next, -1, 10);
+    s.layout();
+    // The padding is room before the first item and after the last one: the auto columns grow from 50px and 70px to
+    // share the free 480px.
+    CHECK(s.left(a) == doctest::Approx(10));
+    CHECK(s.width(first) == doctest::Approx(290));
+    CHECK(s.left(b) == doctest::Approx(290));
+}
+
+TEST_CASE("half the difference between a subgrid's gap and its parent's is an extra margin between its items") {
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack list[] = {fixed(100), fixed(100)};
+    style.templateColumns = s.tracks(list);
+    PrLayoutFlexStyle spaced = prLayoutFlexStyleDefault();
+    spaced.columnGap = prLayoutLengthPx(20);
+    PrLayoutNode g = s.grid(s.root, style, -1, spaced);
+    PrLayoutFlexStyle tight = prLayoutFlexStyleDefault();
+    tight.columnGap = prLayoutLengthPx(0);
+    PrLayoutNode sub = s.subgrid(g, columns(line(1), line(-1)), 0, tight);
+    PrLayoutNode a = s.item(sub, columns(line(1)), -1, 10);
+    PrLayoutNode b = s.item(sub, columns(line(2)), -1, 10);
+    s.layout();
+    // The subgrid's gap of 0 against the parent's 20px gives its items an extra margin of -10px on each side of the
+    // inner line, so the stretched items extend into the parent's gap.
+    CHECK(s.width(a) == doctest::Approx(110));
+    CHECK(s.left(b) == doctest::Approx(110));
+    CHECK(s.width(b) == doctest::Approx(110));
+}
+
+TEST_CASE("a subgrid with no items keeps the room of its edges in the tracks that it spans") {
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack list[] = {autoTrack(), autoTrack()};
+    style.templateColumns = s.tracks(list);
+    PrLayoutBoxStyle shrink = block();
+    shrink.display = PrLayoutDisplay_InlineGrid;
+    shrink.width = prLayoutLengthAuto();
+    PrLayoutNode g = s.add(s.root, shrink, style);
+    PrLayoutNode sub = s.subgrid(g, columns(line(1), line(-1)), 15);
+    s.layout();
+    CHECK(s.width(g) == doctest::Approx(30));
+    CHECK(s.width(sub) == doctest::Approx(30));
+}
+
+TEST_CASE("a subgrid's items are clamped to its explicit grid, across the flow before they are placed automatically") {
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack list[] = {fixed(50), fixed(50)};
+    style.templateColumns = s.tracks(list);
+    PrLayoutNode g = s.grid(s.root, style);
+    PrLayoutNode sub = s.subgrid(g, columns(line(1), line(-1)));
+    // Column 5 is past the subgrid's two columns, so the item is clamped to the last one, and the next item placed
+    // there automatically goes to the next row.
+    PrLayoutNode past = s.item(sub, columns(line(5)), -1, 10);
+    PrLayoutNode last = s.item(sub, columns(line(2)), -1, 10);
+    s.layout();
+    CHECK(s.left(past) == doctest::Approx(50));
+    CHECK(s.left(last) == doctest::Approx(50));
+    CHECK(s.top(last) == doctest::Approx(s.top(past) + 10));
+}
+
+TEST_CASE("a subgrid's edge whose track holds none of its items keeps its room in that track alone") {
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack list[] = {autoTrack(), autoTrack(), autoTrack()};
+    style.templateColumns = s.tracks(list);
+    PrLayoutBoxStyle shrink = block();
+    shrink.display = PrLayoutDisplay_InlineGrid;
+    shrink.width = prLayoutLengthAuto();
+    PrLayoutNode g = s.add(s.root, shrink, style);
+    PrLayoutNode sub = s.subgrid(g, columns(line(1), line(-1)), 15);
+    PrLayoutNode a = s.item(sub, columns(line(1)), 40, 10);
+    PrLayoutNode below = s.item(g, area(line(2), line(3), PrLayoutGridLine{}, PrLayoutGridLine{}), -1, 10);
+    s.layout();
+    // The first column holds the item and the padding before it, 55px. The empty middle column takes nothing, and the
+    // last one the padding after the subgrid's last track.
+    CHECK(s.left(a) == doctest::Approx(15));
+    CHECK(s.width(g) == doctest::Approx(70));
+    CHECK(s.left(below) == doctest::Approx(55));
+    CHECK(s.width(below) == doctest::Approx(15));
+}
+
+TEST_CASE("a subgrid's items share the baselines of the rows that it shares with its parent's items") {
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack columnTracks[] = {fixed(100), fixed(100)};
+    style.templateColumns = s.tracks(columnTracks);
+    PrLayoutFlexStyle flex = prLayoutFlexStyleDefault();
+    flex.alignItems = PrLayoutAlignment_Baseline;
+    PrLayoutNode g = s.grid(s.root, style, -1, flex);
+    // The parent's item ends its line 50px down, pushed by its padding. The subgrid's item, in the same row, follows
+    // it.
+    PrLayoutBoxStyle padded = block();
+    padded.padding[PrRectSide_Top] = prLayoutLengthPx(30);
+    PrLayoutNode a = s.add(g, padded, columns(line(1)), flex);
+    s.word(a, 20);
+    PrLayoutGridStyle placement = columns(line(2));
+    placement.templateRows = s.subgrid();
+    PrLayoutBoxStyle grid = block();
+    grid.display = PrLayoutDisplay_Grid;
+    PrLayoutNode sub = s.add(g, grid, placement, flex);
+    PrLayoutNode b = s.item(sub, prLayoutGridStyleDefault(), -1, -1, flex);
+    s.word(b, 20);
+    s.layout();
+    CHECK(s.top(a) == doctest::Approx(0));
+    CHECK(s.top(b) == doctest::Approx(30));
+    CHECK(s.height(g) == doctest::Approx(50));
+}
+
+TEST_CASE("a subgrid along the rows sizes the parent's rows that it spans with its items") {
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack columnTracks[] = {fixed(100), fixed(50)};
+    const PrLayoutGridTrack rowTracks[] = {autoTrack(), autoTrack()};
+    style.templateColumns = s.tracks(columnTracks);
+    style.templateRows = s.tracks(rowTracks);
+    PrLayoutNode g = s.grid(s.root, style);
+    PrLayoutGridStyle placement = area(line(1), line(1), line(-1), PrLayoutGridLine{});
+    placement.templateRows = s.subgrid();
+    PrLayoutBoxStyle grid = block();
+    grid.display = PrLayoutDisplay_Grid;
+    PrLayoutNode sub = s.add(g, grid, placement);
+    PrLayoutNode a = s.item(sub, rows(line(1)), -1, 30);
+    PrLayoutNode b = s.item(sub, rows(line(2)), -1, 50);
+    PrLayoutNode beside = s.item(g, area(line(2), line(2), PrLayoutGridLine{}, PrLayoutGridLine{}), -1, 10);
+    s.layout();
+    CHECK(s.top(a) == doctest::Approx(0));
+    CHECK(s.top(b) == doctest::Approx(30));
+    CHECK(s.top(beside) == doctest::Approx(30));
+    CHECK(s.height(sub) == doctest::Approx(80));
+}
+
+TEST_CASE("a subgrid's percentage padding along a subgridded axis takes room in the parent's tracks") {
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack columnTracks[] = {fixed(200), fixed(50)};
+    const PrLayoutGridTrack rowTracks[] = {autoTrack(), autoTrack()};
+    style.templateColumns = s.tracks(columnTracks);
+    style.templateRows = s.tracks(rowTracks);
+    PrLayoutNode g = s.grid(s.root, style);
+    PrLayoutGridStyle placement = area(line(1), line(1), line(-1), PrLayoutGridLine{});
+    placement.templateRows = s.subgrid();
+    PrLayoutBoxStyle grid = block();
+    grid.display = PrLayoutDisplay_Grid;
+    grid.padding[PrRectSide_Top] = prLayoutLengthPercent(10);
+    PrLayoutNode sub = s.add(g, grid, placement);
+    PrLayoutNode a = s.item(sub, rows(line(1)), -1, 30);
+    PrLayoutNode beside = s.item(g, area(line(2), line(2), PrLayoutGridLine{}, PrLayoutGridLine{}), -1, 10);
+    s.layout();
+    // The padding is 10% of the subgrid's 200px column, which the first row holds before the item.
+    CHECK(s.top(a) == doctest::Approx(20));
+    CHECK(s.top(beside) == doctest::Approx(50));
+}
+
+TEST_CASE("a subgrid's standalone axis repeats automatically to fill the size that the parent's track gives it") {
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack columnTracks[] = {fixed(300), fixed(50)};
+    const PrLayoutGridTrack rowTracks[] = {autoTrack(), autoTrack(), autoTrack()};
+    style.templateColumns = s.tracks(columnTracks);
+    style.templateRows = s.tracks(rowTracks);
+    PrLayoutNode g = s.grid(s.root, style);
+    PrLayoutGridStyle placement = area(line(1), line(1), line(-1), PrLayoutGridLine{});
+    placement.templateRows = s.subgrid();
+    const PrLayoutGridTrack repeated[] = {fixed(100)};
+    placement.templateColumns = s.repeating(repeated, 0, 1, PrLayoutGridRepeat_AutoFill);
+    PrLayoutBoxStyle grid = block();
+    grid.display = PrLayoutDisplay_Grid;
+    PrLayoutNode sub = s.add(g, grid, placement);
+    PrLayoutNode a = s.item(sub, prLayoutGridStyleDefault(), -1, 20);
+    PrLayoutNode b = s.item(sub, prLayoutGridStyleDefault(), -1, 20);
+    s.item(sub, prLayoutGridStyleDefault(), -1, 20);
+    PrLayoutNode beside = s.item(g, area(line(3), line(2), PrLayoutGridLine{}, PrLayoutGridLine{}), -1, 5);
+    s.layout();
+    // Three columns fit the subgrid's 300px, so its items share the first row, which alone has a size.
+    CHECK(s.top(b) == doctest::Approx(s.top(a)));
+    CHECK(s.left(b) - s.left(a) == doctest::Approx(100));
+    CHECK(s.top(beside) - s.top(g) == doctest::Approx(20));
+}
+
+TEST_CASE("a subgrid inside a subgrid takes the tracks of the outermost grid, whose tracks its items size") {
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack list[] = {autoTrack(), autoTrack()};
+    style.templateColumns = s.tracks(list);
+    PrLayoutNode g = s.grid(s.root, style, 300);
+    PrLayoutNode outer = s.subgrid(g, columns(line(1), line(-1)), 5);
+    PrLayoutNode inner = s.subgrid(outer, columns(line(1), line(-1)), 5);
+    PrLayoutNode a = s.item(inner, columns(line(1)), 40, 20);
+    PrLayoutNode b = s.item(inner, columns(line(2)), 60, 20);
+    PrLayoutNode below = s.item(g, area(line(2), line(2), PrLayoutGridLine{}, PrLayoutGridLine{}), -1, 10);
+    s.layout();
+    // The columns start from 50px and 70px with both subgrids' padding, and share the free 180px.
+    CHECK(s.left(a) - s.left(g) == doctest::Approx(10));
+    CHECK(s.left(below) - s.left(g) == doctest::Approx(140));
+    CHECK(s.left(b) - s.left(g) == doctest::Approx(140));
+}
+
+TEST_CASE("a subgrid that runs opposite to its parent maps its first track to the parent's last") {
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack list[] = {fixed(50), fixed(100)};
+    style.templateColumns = s.tracks(list);
+    PrLayoutNode g = s.grid(s.root, style);
+    s.font.direction = PrTextDirection_Rtl;
+    PrLayoutNode sub = s.subgrid(g, columns(line(1), line(-1)));
+    PrLayoutNode first = s.item(sub, columns(line(1)), -1, 10);
+    PrLayoutNode second = s.item(sub, columns(line(2)), -1, 10);
+    s.layout();
+    CHECK(s.left(first) - s.left(g) == doctest::Approx(50));
+    CHECK(s.width(first) == doctest::Approx(100));
+    CHECK(s.left(second) - s.left(g) == doctest::Approx(0));
+    CHECK(s.width(second) == doctest::Approx(50));
+}
+
+TEST_CASE("an orthogonal subgrid's rows run along its parent's columns") {
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack list[] = {fixed(50), fixed(100)};
+    style.templateColumns = s.tracks(list);
+    PrLayoutNode g = s.grid(s.root, style);
+    PrLayoutGridStyle placement = columns(line(1), line(-1));
+    placement.templateRows = s.subgrid();
+    PrLayoutBoxStyle grid = block();
+    grid.display = PrLayoutDisplay_Grid;
+    grid.height = prLayoutLengthPx(40);
+    s.font.writingMode = PrLayoutWritingMode_VerticalLr;
+    PrLayoutNode sub = s.add(g, grid, placement);
+    PrLayoutNode first = s.item(sub, rows(line(1)));
+    PrLayoutNode second = s.item(sub, rows(line(2)));
+    s.layout();
+    // In vertical-lr the subgrid's rows go left to right, as the parent's columns do.
+    CHECK(s.left(first) - s.left(g) == doctest::Approx(0));
+    CHECK(s.width(first) == doctest::Approx(50));
+    CHECK(s.left(second) - s.left(g) == doctest::Approx(50));
+    CHECK(s.width(second) == doctest::Approx(100));
+}
+
+TEST_CASE("a parent's item aligned by its baseline follows the baseline of a subgrid's item in its row") {
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack columnTracks[] = {fixed(100), fixed(100)};
+    style.templateColumns = s.tracks(columnTracks);
+    PrLayoutFlexStyle flex = prLayoutFlexStyleDefault();
+    flex.alignItems = PrLayoutAlignment_Baseline;
+    PrLayoutNode g = s.grid(s.root, style, -1, flex);
+    PrLayoutNode a = s.add(g, block(), columns(line(1)), flex);
+    s.word(a, 20);
+    PrLayoutGridStyle placement = columns(line(2));
+    placement.templateRows = s.subgrid();
+    PrLayoutBoxStyle grid = block();
+    grid.display = PrLayoutDisplay_Grid;
+    PrLayoutNode sub = s.add(g, grid, placement, flex);
+    PrLayoutBoxStyle padded = block();
+    padded.padding[PrRectSide_Top] = prLayoutLengthPx(30);
+    PrLayoutNode b = s.add(sub, padded, prLayoutGridStyleDefault(), flex);
+    s.word(b, 20);
+    s.layout();
+    CHECK(s.top(b) - s.top(g) == doctest::Approx(0));
+    CHECK(s.top(a) - s.top(g) == doctest::Approx(30));
+    CHECK(s.height(g) == doctest::Approx(50));
+}
+
