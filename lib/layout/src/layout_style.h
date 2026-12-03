@@ -123,6 +123,10 @@ struct LayoutStyleTraits {
 
     bool multiColumn;               // true if a box of the record is a multi-column container (css-multicol-1)
 
+    // A box styled by it establishes a block formatting context whatever its node and containing block
+    // (layoutStyleEstablishesContext).
+    bool establishesContext;
+
     // True if the box's text-overflow is ellipsis, its overflow clips in the horizontal axis, and its lines are
     // horizontal. The lines of such a box may end with an ellipsis (css-overflow-4/#text-overflow).
     bool ellipsis;

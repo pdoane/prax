@@ -1158,11 +1158,13 @@ void layoutTreeChangeStyle(LayoutTree* tree, LayoutNodeIndex index, PrLayoutStyl
         // What the placeholder of a box out of flow reads, and what decides which box holds the boxes out of flow, are
         // inputs of its parent as well as its own, and may move a box to another holder.
         bool holds = boxBefore.transformed != boxAfter.transformed || boxBefore.filtered != boxAfter.filtered ||
-            boxBefore.holds != boxAfter.holds;
+            boxBefore.holds != boxAfter.holds || boxBefore.containLayout != boxAfter.containLayout ||
+            boxBefore.containPaint != boxAfter.containPaint;
         bool holding = boxBefore.position != boxAfter.position || boxBefore.display != boxAfter.display ||
             boxBefore.staticInline != boxAfter.staticInline || holds;
         // A change of whether the box is transformed or filtered, or of its `holds`, changes which box holds the boxes
-        // out of flow in its subtree, and nothing else of layout. If nothing else that layout reads changed, and the
+        // out of flow in its subtree, and nothing else of layout. A change of its containment changes which box holds
+        // them too, and more of layout besides (sameButHolding). If nothing else that layout reads changed, and the
         // last layout found no box out of flow in the box's subtree, the change affects only how the box paints.
         bool onlyHolding = holding && holds && sameButHolding(tree->styles, was, style) && !mayHoldOutOfFlow(tree, index);
         if (onlyHolding) {

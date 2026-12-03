@@ -1053,9 +1053,11 @@ TEST_CASE("will-change makes a stacking context and a containing block for each 
     CHECK(page.box("p").holds == PrLayoutHeldBoxes_Absolute);
     CHECK(page.bounds("pa").left == 50.0f);
     CHECK(page.bounds("pf").left == 0.0f);
-    // contain makes one, and holds every box out of flow in it.
-    CHECK(page.box("c").stacks);
+    // contain makes one, and holds every box out of flow in it, as layout and paint containment do. Layout decides
+    // where they apply, so the box paints whole without a record that says it stacks.
+    CHECK(!page.box("c").stacks);
     CHECK(page.box("c").holds == PrLayoutHeldBoxes_All);
+    CHECK(prLayoutNodeStackingAncestor(prCssPresentationTree(page.presentation), page.node("c")) == page.node("c"));
     CHECK(page.bounds("ca").left == 60.0f);
     CHECK(page.bounds("cf").left == 60.0f);
     CHECK(page.box("i").stacks);
@@ -1737,6 +1739,16 @@ TEST_CASE("containment on the root or the body keeps the body's writing mode and
     CHECK(visibility.font("r").writingMode == PrLayoutWritingMode_HorizontalTb);
     Page container("<html id=r><body id=b style='writing-mode: vertical-rl; container-type: size'></body></html>");
     CHECK(container.font("r").writingMode == PrLayoutWritingMode_HorizontalTb);
+}
+
+TEST_CASE("paint containment reaches layout as itself, which clips, and leaves overflow as computed") {
+    Page page("<div id=d style='contain: paint'></div><div id=s style='contain: strict; overflow-y: scroll'></div>");
+    CHECK(page.box("d").containPaint);
+    CHECK(page.box("d").overflowX == PrLayoutOverflow_Visible);
+    CHECK(page.box("d").overflowY == PrLayoutOverflow_Visible);
+    CHECK(page.box("s").containPaint);
+    CHECK(page.box("s").containLayout);
+    CHECK(page.box("s").overflowY == PrLayoutOverflow_Scroll);
 }
 
 TEST_CASE("writing-mode, text-orientation, dominant-baseline and unicode-bidi reach layout") {

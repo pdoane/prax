@@ -1785,3 +1785,14 @@ PrLayoutNode prLayoutNodeScrollContainer(const PrLayoutTree* tree, PrLayoutNode 
     }
     return kPrLayoutNodeNone;
 }
+
+PrLayoutNode prLayoutNodeStackingAncestor(const PrLayoutTree* tree, PrLayoutNode node) {
+    const LayoutTree* t = tree;
+    for (LayoutNodeIndex at = layoutNodeIndex(t, node); at != kPrLayoutNodeNone; at = layoutTreeNode(t, at).parent) {
+        if (layoutTreeNode(t, at).parent == kPrLayoutNodeNone)
+            break;
+        if (layoutNodePaintsWhole(t, at))
+            return layoutNodeName(t, at);
+    }
+    return kPrLayoutNodeNone;
+}

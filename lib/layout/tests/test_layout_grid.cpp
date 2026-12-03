@@ -1104,3 +1104,26 @@ TEST_CASE("a parent's item aligned by its baseline follows the baseline of a sub
     CHECK(s.height(g) == doctest::Approx(50));
 }
 
+TEST_CASE("a grid container with layout containment or a size query container is no subgrid") {
+    for (uint32_t kind = 0; kind < 2; ++kind) {
+        CAPTURE(kind);
+        Stage s;
+        PrLayoutGridStyle style = prLayoutGridStyleDefault();
+        const PrLayoutGridTrack list[] = {fixed(50), fixed(100)};
+        style.templateColumns = s.tracks(list);
+        PrLayoutNode g = s.grid(s.root, style);
+        PrLayoutGridStyle placement = columns(line(1), line(-1));
+        placement.templateColumns = s.subgrid();
+        PrLayoutBoxStyle grid = block();
+        grid.display = PrLayoutDisplay_Grid;
+        grid.containLayout = kind == 0;
+        grid.sizeQueries = kind == 1;
+        PrLayoutNode sub = s.add(g, grid, placement);
+        PrLayoutNode second = s.item(sub, columns(line(2)), -1, 10);
+        s.layout();
+        // Its subgrid template is none, so its two implicit auto columns share its 150px, where a subgrid's would be
+        // the parent's 50px and 100px.
+        CHECK(s.left(second) - s.left(g) == doctest::Approx(75));
+        CHECK(s.width(second) == doctest::Approx(75));
+    }
+}

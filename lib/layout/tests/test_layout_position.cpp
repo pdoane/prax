@@ -538,6 +538,104 @@ TEST_CASE("a transform makes a box the containing block of absolute and fixed bo
     }
 }
 
+TEST_CASE("layout and paint containment make a box the containing block of absolute and fixed boxes, but not an inline box") {
+    for (uint32_t kind = 0; kind < 2; ++kind) {
+        Stage s(true, 80);
+        PrLayoutBoxStyle holder = sized(block(), 120, 60);
+        holder.margin[PrRectSide_Left] = prLayoutLengthPx(60);
+        holder.containLayout = kind == 0;
+        holder.containPaint = kind == 1;
+        PrLayoutNode node = s.add(s.stage, holder);
+        PrLayoutBoxStyle fixedBox = inset(square(), 0, 0, kAuto, kAuto);
+        fixedBox.position = PrLayoutPosition_Fixed;
+        PrLayoutNode fixed = s.add(node, fixedBox);
+        PrLayoutBoxStyle span = inlineBox();
+        span.containLayout = 1;
+        PrLayoutNode inlineNode = s.add(s.stage, span);
+        s.text(inlineNode, "x");
+        s.layout();
+        CHECK(s.left(fixed) == 160);
+        CHECK(s.top(fixed) == 0);
+        CHECK(prLayoutNodeHoldsAbsolute(s.f.tree, node));
+        CHECK(prLayoutNodeHoldsFixed(s.f.tree, node));
+        CHECK_FALSE(prLayoutNodeHoldsFixed(s.f.tree, inlineNode));
+    }
+}
+
+TEST_CASE("containment applies to an atomic inline replaced box, which makes a stacking context, and not to an inline box") {
+    Stage s(true);
+    s.text(s.stage, "ab");
+    PrLayoutBoxStyle contained = prLayoutBoxStyleDefault();
+    contained.containPaint = 1;
+    PrLayoutNode image = replaced(s.f, s.stage, contained, natural(10, 10));
+    PrLayoutNode span = s.add(s.stage, contained);
+    s.text(span, "x");
+    s.layout();
+    CHECK(prLayoutNodeStackingAncestor(s.f.tree, image) == image);
+    CHECK(prLayoutNodeHoldsFixed(s.f.tree, image));
+    CHECK(prLayoutNodeStackingAncestor(s.f.tree, span) == s.stage);
+    CHECK_FALSE(prLayoutNodeHoldsFixed(s.f.tree, span));
+}
+
+TEST_CASE("a record that holds all makes a stacking context where containment applies, and not on an inline box") {
+    Stage s(true);
+    PrLayoutBoxStyle holder = block(20);
+    holder.holds = PrLayoutHeldBoxes_All;
+    PrLayoutNode box = s.add(s.stage, holder);
+    PrLayoutBoxStyle span = prLayoutBoxStyleDefault();
+    span.holds = PrLayoutHeldBoxes_All;
+    PrLayoutNode line = s.div(s.stage);
+    PrLayoutNode inlineNode = s.add(line, span);
+    s.text(inlineNode, "x");
+    s.layout();
+    CHECK(prLayoutNodeStackingAncestor(s.f.tree, box) == box);
+    CHECK(prLayoutNodeStackingAncestor(s.f.tree, inlineNode) == s.stage);
+}
+
+TEST_CASE("paint containment clips a box's content at its overflow clip edge, whatever its overflow") {
+    Stage s(true);
+    PrLayoutBoxStyle clip = sized(block(), 50, 50);
+    clip.containPaint = 1;
+    PrLayoutNode clipper = s.add(s.stage, clip);
+    PrLayoutNode wide = s.add(clipper, sized(block(), 100, 20));
+    PrLayoutNode open = s.add(s.stage, sized(block(), 50, 50));
+    PrLayoutNode wider = s.add(open, sized(block(), 100, 20));
+    s.layout();
+    CHECK(s.hit(25, 10) == wide);
+    CHECK(s.hit(75, 10) == s.stage);
+    CHECK(s.hit(75, 60) == wider);
+}
+
+TEST_CASE("a size query container and a box with layout containment establish formatting contexts, which avoid floats") {
+    Stage s;
+    s.add(s.stage, floatLeft(30, 30));
+    PrLayoutBoxStyle query = block(10);
+    query.sizeQueries = 1;
+    PrLayoutNode queried = s.add(s.stage, query);
+    PrLayoutBoxStyle layout = block(10);
+    layout.containLayout = 1;
+    PrLayoutNode contained = s.add(s.stage, layout);
+    PrLayoutNode plain = s.add(s.stage, block(10));
+    s.layout();
+    CHECK(s.left(queried) == 30);
+    CHECK(s.left(contained) == 30);
+    CHECK(s.left(plain) == 0);
+}
+
+TEST_CASE("an inline-block with layout containment has no baseline, so the bottom of its margin box sits on the line's") {
+    Stage s;
+    PrLayoutNode line = s.div(s.stage);
+    PrLayoutNode plain = s.add(line, inlineBlock(30, 40));
+    s.text(plain, "x");
+    PrLayoutBoxStyle layout = inlineBlock(30, 40);
+    layout.containLayout = 1;
+    PrLayoutNode contained = s.add(line, layout);
+    s.text(contained, "x");
+    s.layout();
+    // The plain box aligns the baseline of its text near its top with the line's, and so sits lower.
+    CHECK(s.top(contained) < s.top(plain));
+}
+
 TEST_CASE("a fixed box no transform holds is placed in the viewport, and stays as the document scrolls") {
     Stage s(true);
     s.add(s.stage, block(1000));
@@ -1018,6 +1116,29 @@ TEST_CASE("a change of what holds a box out of flow lays out the holders before 
     prLayoutNodeSetStyle(s.f.tree, holder, s.f.style(transformed(inner), nullptr, nullptr, &s.style));
     s.layout();
     CHECK(s.left(box) == 110);
+    // Layout or paint containment makes the box the containing block of every box out of flow in it.
+    prLayoutNodeSetStyle(s.f.tree, holder, s.f.style(inner, nullptr, nullptr, &s.style));
+    s.layout();
+    CHECK(s.left(box) == 180);
+    CHECK(verified(s.f.tree));
+    PrLayoutBoxStyle contained = inner;
+    contained.containLayout = 1;
+    prLayoutNodeSetStyle(s.f.tree, holder, s.f.style(contained, nullptr, nullptr, &s.style));
+    s.layout();
+    CHECK(s.left(box) == 110);
+    CHECK(verified(s.f.tree));
+    prLayoutNodeSetStyle(s.f.tree, holder, s.f.style(inner, nullptr, nullptr, &s.style));
+    s.layout();
+    CHECK(s.left(box) == 180);
+    CHECK(verified(s.f.tree));
+    contained = inner;
+    contained.containPaint = 1;
+    contained.overflowX = PrLayoutOverflow_Clip;
+    contained.overflowY = PrLayoutOverflow_Clip;
+    prLayoutNodeSetStyle(s.f.tree, holder, s.f.style(contained, nullptr, nullptr, &s.style));
+    s.layout();
+    CHECK(s.left(box) == 110);
+    CHECK(verified(s.f.tree));
 }
 
 TEST_CASE("a transform appearing or going lays out nothing where nothing out of flow is in its box") {

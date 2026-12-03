@@ -436,8 +436,8 @@ bool cssParsePropertyValue(PrCssProperty property, CssTokenStream* ts, CssValueP
     } else {
         CssMatcher m = matcherOf(ts, pool, state, nullptr, resolved);
         matched = matchAll(&m, kCssPropertyGrammarRoot[resolved], CssValueDef_Count, false, out);
-        // The strings of grid-template-areas must form a template, and a subgrid's line names may repeat to fill once,
-        // which the grammar alone does not check.
+        // The strings of grid-template-areas must form a template, and a subgrid's <line-name-list> may have at most
+        // one auto-fill repetition. The grammar alone checks neither.
         if (matched && resolved == PrCssProperty_GridTemplateAreas)
             matched = cssGridAreasFold(pool, values, pool->values.count - values);
         if (matched && (resolved == PrCssProperty_GridTemplateRows || resolved == PrCssProperty_GridTemplateColumns))

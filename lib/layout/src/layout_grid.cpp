@@ -657,10 +657,12 @@ void findSubgridded(const LayoutGridContainer& g, LayoutGridItem& it, int32_t* a
         it.subgridded[axis] = false;
         autoSpan[axis] = 1;
     }
-    // Size containment, and a will-change that names contain, establish an independent formatting context.
-    const PrLayoutBoxStyle& box = *it.box;
-    bool independent = box.holds == PrLayoutHeldBoxes_All || box.containInline || box.containBlock;
-    if (it.anonymous || it.replaced || !layoutIsGridContainer(box) || independent)
+    // Layout or paint containment, or being a size query container, forces an independent formatting context, and with
+    // it no subgrid.
+    if (it.anonymous || it.replaced || !layoutIsGridContainer(*it.box))
+        return;
+    LayoutTree* tree = g.state->tree;
+    if (layoutForcesIndependentContextAs(tree, it.node, layoutTreeNode(tree, it.node).style))
         return;
     const LayoutGridTemplates* templates = &g.state->styles->grids;
     const PrLayoutGridTracksIndex lists[PrLayoutGridAxis_Count] = {it.grid->templateColumns, it.grid->templateRows};

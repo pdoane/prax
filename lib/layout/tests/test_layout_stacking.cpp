@@ -1422,7 +1422,7 @@ TEST_CASE("a box whose record holds boxes out of flow is their containing block,
     s.layout();
     CHECK(left(a) == 30.0f);
     CHECK(left(f) == 30.0f);
-    // An inline box holds none for All.
+    // An inline box holds none for All, as containment does not apply to it.
     PrLayoutBoxStyle span = prLayoutBoxStyleDefault();
     span.holds = PrLayoutHeldBoxes_All;
     s.text(s.stage, "xx");

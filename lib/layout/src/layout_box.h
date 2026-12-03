@@ -92,6 +92,14 @@ inline bool layoutIsScrollContainer(const PrLayoutBoxStyle& box) {
     return (scrolls(box.overflowX) || scrolls(box.overflowY)) && !layoutDisplayNeverScrolls(box.display);
 }
 
+// Returns true if layout and paint containment can apply to a box of `display`: it is not an internal table box other
+// than a cell (css-contain-2/#containment-layout). Neither applies to a box laid out as an inline box either, which its
+// display alone does not decide (layoutContainmentAppliesAs).
+inline bool layoutDisplayTakesContainment(PrLayoutDisplay display) {
+    return !prLayoutDisplayIsLayoutInternal(display) || display == PrLayoutDisplay_TableCell ||
+        display == PrLayoutDisplay_TableCaption;
+}
+
 // The axes in which a box clips its content.
 struct LayoutClips {
     bool x;
@@ -100,8 +108,12 @@ struct LayoutClips {
 
 // Returns the axes in which a box styled by `box` clips its content (css-overflow-3/#overflow-control). A scroll
 // container clips in both axes, whatever its pair of values. A box that only clips does so in the axes whose overflow
-// is clip, and a table also in those whose overflow is hidden. A table's track or track group clips nothing.
+// is clip, and a table also in those whose overflow is hidden. A table's track or track group clips nothing. Paint
+// containment clips in both axes, as an overflow of clip does (css-contain-2/#containment-paint). An inline box, to
+// which neither applies, has no box fragment to clip.
 inline LayoutClips layoutClips(const PrLayoutBoxStyle& box) {
+    if (box.containPaint && layoutDisplayTakesContainment(box.display))
+        return LayoutClips{true, true};
     if (box.overflowX == PrLayoutOverflow_Visible && box.overflowY == PrLayoutOverflow_Visible)
         return LayoutClips{false, false};
     if (layoutIsScrollContainer(box))
@@ -465,15 +477,41 @@ struct LayoutOuterMode {
 // No font group (LayoutOuterMode::font).
 constexpr uint32_t kLayoutFontGroupNone = 0xffffffffu;
 
-// Returns true if the box of `node`, styled by `box`, establishes a block formatting context for its content
-// (CSS2/#block-formatting, css-writing-modes-4/#block-flow, css-position-3/#position-property). These boxes are the
-// root, a float, a box out of flow, a scroll container, flow-root, inline-block, an outside marker, a flex or grid
-// container, a table, a table cell, a caption, a multi-column container (css-multicol-1/#the-multi-column-model), and a
-// box whose writing mode differs from that of its containing block, `outer`. The content of a flex or grid container or
-// a table is independent of its context (css-flexbox-2/#flex-containers, css-grid-1/#grid-containers,
-// css-tables-3/#fixup-algorithm).
-inline bool layoutEstablishesContext(const LayoutTree* tree, LayoutNodeIndex node, const PrLayoutBoxStyle& box,
-        LayoutOuterMode outer) {
+// Returns true if layout and paint containment, and the effects that will-change asks for when it names contain, apply
+// to the box of `node` styled by `style`. They apply to any box but one laid out as an inline box, which is not atomic,
+// and an internal table box other than a cell (css-contain-2/#containment-layout, css-will-change-1/#will-change).
+bool layoutContainmentAppliesAs(const LayoutTree* tree, LayoutNodeIndex node, PrLayoutStyleIndex style);
+
+// Returns true if the box of `node` styled by `style` has layout or paint containment (PrLayoutBoxStyle::containLayout)
+// that applies to it (layoutContainmentAppliesAs).
+inline bool layoutIsContainedAs(const LayoutTree* tree, LayoutNodeIndex node, PrLayoutStyleIndex style) {
+    const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, style);
+    return (box.containLayout || box.containPaint) && layoutContainmentAppliesAs(tree, node, style);
+}
+
+// Returns true if a box styled by `box` may have the effects of containment, as far as its style decides: it has layout
+// or paint containment, or will-change names contain (PrLayoutHeldBoxes_All), and its display takes containment. A box
+// with the effects of containment, one of these to which containment applies (layoutContainmentAppliesAs), makes a
+// stacking context and is the containing block of every box out of flow in it. Whether it is laid out as an inline box
+// decides the rest.
+inline bool layoutMayHaveContainmentEffects(const PrLayoutBoxStyle& box) {
+    return (box.containLayout || box.containPaint || box.holds == PrLayoutHeldBoxes_All) &&
+        layoutDisplayTakesContainment(box.display);
+}
+
+// Returns true if the box of `node` styled by `style` must establish an independent formatting context, and so is no
+// subgrid (css-grid-2/#subgrid-listing): it has layout or paint containment (layoutIsContainedAs), or it is a size
+// query container (PrLayoutBoxStyle::sizeQueries).
+inline bool layoutForcesIndependentContextAs(const LayoutTree* tree, LayoutNodeIndex node, PrLayoutStyleIndex style) {
+    return layoutBoxStyle(tree->styles, style).sizeQueries || layoutIsContainedAs(tree, node, style);
+}
+
+// Returns true if a box styled by `box` establishes a block formatting context for its content whatever its node and
+// its containing block: a float, a box out of flow, a scroll container, flow-root, inline-block, an outside marker, a
+// flex or grid container, a table, a table cell, a caption, a size query container (PrLayoutBoxStyle::sizeQueries), and
+// a multi-column container (css-multicol-1/#the-multi-column-model), which `multiColumn` says it is
+// (LayoutStyleTraits::multiColumn). A record's traits hold the answer (LayoutStyleTraits::establishesContext).
+inline bool layoutStyleEstablishesContext(const PrLayoutBoxStyle& box, bool multiColumn) {
     // The displays whose boxes establish a context, by PrLayoutDisplay.
     constexpr uint32_t kDisplays = 1u << PrLayoutDisplay_FlowRoot | 1u << PrLayoutDisplay_InlineBlock |
         1u << PrLayoutDisplay_Marker | 1u << PrLayoutDisplay_Flex | 1u << PrLayoutDisplay_InlineFlex |
@@ -481,11 +519,23 @@ inline bool layoutEstablishesContext(const LayoutTree* tree, LayoutNodeIndex nod
         1u << PrLayoutDisplay_InlineTable | 1u << PrLayoutDisplay_TableCell | 1u << PrLayoutDisplay_TableCaption |
         1u << PrLayoutDisplay_PageMargin | 1u << PrLayoutDisplay_BlockMath | 1u << PrLayoutDisplay_InlineMath;
     static_assert(PrLayoutDisplay_InlineMath < 32, "every display has a bit");
-    if ((kDisplays >> box.display & 1u) != 0 || node == tree->root || box.floating != PrLayoutFloat_None ||
-            layoutPositionIsOutOfFlow(box.position) || layoutIsScrollContainer(box))
-        return true;
+    return (kDisplays >> box.display & 1u) != 0 || box.floating != PrLayoutFloat_None ||
+        layoutPositionIsOutOfFlow(box.position) || layoutIsScrollContainer(box) || box.sizeQueries || multiColumn;
+}
+
+// Returns true if the box of `node`, whose box group is `box`, establishes a block formatting context for its content
+// (CSS2/#block-formatting, css-writing-modes-4/#block-flow, css-position-3/#position-property). These boxes are the
+// root, a box whose style establishes one (layoutStyleEstablishesContext), a box with layout or paint containment
+// (layoutIsContainedAs), and a box whose writing mode differs from that of its containing block, `outer`. The content
+// of a flex or grid container or a table is independent of its context (css-flexbox-2/#flex-containers,
+// css-grid-1/#grid-containers, css-tables-3/#fixup-algorithm). Layout asks this of each block-level child in a flow, so
+// what the style alone decides is found once, in the traits of the node's record.
+inline bool layoutEstablishesContext(const LayoutTree* tree, LayoutNodeIndex node, const PrLayoutBoxStyle& box,
+        LayoutOuterMode outer) {
     PrLayoutStyleIndex style = layoutTreeNode(tree, node).style;
-    if (layoutHasColumns(tree->styles, style))
+    if (layoutStyleTraits(tree->styles, style).establishesContext || node == tree->root)
+        return true;
+    if ((box.containLayout || box.containPaint) && layoutContainmentAppliesAs(tree, node, style))
         return true;
     if (layoutStyle(tree->styles, style).groups[PrLayoutGroup_Font] == outer.font)
         return false;
@@ -785,8 +835,8 @@ inline int32_t layoutStackLevel(const LayoutTree* tree, LayoutNodeIndex node) {
 // auto, a fixed or sticky box, a page-margin box, a box with opacity below 1 (css-color-4/#transparency) or with an
 // effect of the compositing group, a box with a transform if transforms apply to it
 // (css-transforms-1/#transform-rendering), a box that a compositor animates, because an animated property has the
-// effect of will-change (web-animations-1/#side-effects-section), and a box whose record says that it stacks
-// (PrLayoutBoxStyle::stacks).
+// effect of will-change (web-animations-1/#side-effects-section), a box with the effects of containment
+// (layoutMayHaveContainmentEffects), and a box whose record says that it stacks (PrLayoutBoxStyle::stacks).
 bool layoutIsStackingContextAs(const LayoutTree* tree, LayoutNodeIndex node, PrLayoutStyleIndex style);
 inline bool layoutIsStackingContext(const LayoutTree* tree, LayoutNodeIndex node) {
     return layoutIsStackingContextAs(tree, node, layoutTreeNode(tree, node).style);
@@ -796,7 +846,8 @@ inline bool layoutIsStackingContext(const LayoutTree* tree, LayoutNodeIndex node
 // last phase of its stacking context. This is the case if it is positioned or makes a stacking context. A transform
 // other than none makes one whatever its matrix (css-transforms-1/#transform-rendering, css-color-4/#transparency), and
 // so does a flex or grid item whose z-index is not auto (css-flexbox-2/#painting, css-grid-1/#z-order), a page-margin
-// box (css-page-3/#painting), and a box whose record says that it stacks.
+// box (css-page-3/#painting), a box with the effects of containment (layoutMayHaveContainmentEffects), and a box whose
+// record says that it stacks (PrLayoutBoxStyle::stacks).
 //
 // Painting late is separate from containing the stack levels of the descendants of the box, which only a stacking
 // context does. A positioned box at z-index auto paints as a stacking container
@@ -836,11 +887,11 @@ LayoutStyleTraits layoutStyleTraitsFromIndex(const LayoutStyles* styles, PrLayou
 // out as an inline box.
 bool layoutIsTransformed(const LayoutTree* tree, LayoutNodeIndex node);
 
-// Returns true if the box of `node` is the containing block of every box out of flow in it: a transform applies to it,
-// or its record says that it holds all (PrLayoutBoxStyle::holds), and it is not laid out as an inline box, or it has a
-// filter or a backdrop filter and is not a root (filter-effects-1/#FilterProperty,
-// filter-effects-2/#BackdropFilterProperty). A filtered inline box holds them as a positioned inline box holds
-// absolutely positioned boxes.
+// Returns true if the box of `node` is the containing block of every box out of flow in it. A box that is not laid out
+// as an inline box holds them if a transform applies to it, or if it has the effects of containment
+// (layoutMayHaveContainmentEffects). Any box other than the root holds them if it has a filter or a backdrop filter
+// (filter-effects-1/#FilterProperty, filter-effects-2/#BackdropFilterProperty). A filtered inline box holds them as a
+// positioned inline box holds absolutely positioned boxes.
 bool layoutHoldsAll(const LayoutTree* tree, LayoutNodeIndex node);
 
 // layoutHoldsAbsolute returns true if the box of `node` is the containing block of the absolutely positioned boxes in

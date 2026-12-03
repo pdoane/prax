@@ -314,6 +314,11 @@ void prLayoutNodeScrollMargin(const PrLayoutTree* tree, PrLayoutNode element, Pr
 // for the viewport.
 PrLayoutNode prLayoutNodeScrollContainer(const PrLayoutTree* tree, PrLayoutNode node);
 
+// Returns the nearest box, from the box of `node` outward, that is positioned or makes a stacking context, and so
+// paints as a unit in its stacking context (CSS2/#elaborate-stacking-contexts). Returns kPrLayoutNodeNone if there is
+// none below the root.
+PrLayoutNode prLayoutNodeStackingAncestor(const PrLayoutTree* tree, PrLayoutNode node);
+
 #if defined(__cplusplus)
 }
 #endif

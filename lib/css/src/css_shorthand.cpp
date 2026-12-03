@@ -728,8 +728,8 @@ bool expandGrid(const Expansion* e, Items value) {
     return true;
 }
 
-// Returns true unless the rows or the columns that a grid shorthand set are a subgrid's line names that repeat to fill
-// more than once (cssGridTrackListValid).
+// Returns false if the rows or columns that a grid shorthand sets are a subgrid's <line-name-list> with more than one
+// auto-fill repetition (cssGridTrackListValid), and true otherwise.
 bool trackListsValid(const Expansion* e) {
     const PrCssProperty axes[] = {PrCssProperty_GridTemplateRows, PrCssProperty_GridTemplateColumns};
     for (PrCssProperty property : axes) {

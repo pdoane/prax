@@ -220,6 +220,28 @@ TEST_CASE("a forced column break starts a new column, and balancing keeps it") {
     CHECK(s.height(s.container) == 100);
 }
 
+TEST_CASE("a forced column break inside a box that establishes a formatting context breaks the box there") {
+    // A flow root and a box with layout containment each establish a formatting context of their own, and fit their
+    // column whole, but break where a column break is forced inside them.
+    const bool contains[] = {false, true};
+    for (bool contained : contains) {
+        Stage s;
+        PrLayoutBoxStyle root = block();
+        if (contained)
+            root.containLayout = 1;
+        else
+            root.display = PrLayoutDisplay_FlowRoot;
+        PrLayoutNode wrapper = s.add(s.container, root);
+        PrLayoutFragmentationStyle column = before(PrLayoutBreak_Column);
+        PrLayoutNode first = s.box(wrapper, 30);
+        PrLayoutNode second = s.box(wrapper, 30, &column);
+        s.layout();
+        CHECK(s.left(first) == 0);
+        CHECK(s.left(second) == 220);
+        CHECK(s.top(second) == 0);
+    }
+}
+
 TEST_CASE("a page break does not break a column") {
     Stage s;
     PrLayoutFragmentationStyle page = before(PrLayoutBreak_Page);

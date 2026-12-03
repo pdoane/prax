@@ -59,8 +59,8 @@ their rows; the diff of a change to it is what the change did.
 | css/css-color                    |     376/376 |   11658/12968 |   89.8% |
 | css/css-color-adjust             |       36/36 |       169/191 |   88.4% |
 | css/css-color-hdr                |         4/4 |        66/116 |   56.8% |
-| css/css-conditional              |     466/467 |     2475/3459 |   71.5% |
-| css/css-contain                  |     571/583 |       599/973 |   61.5% |
+| css/css-conditional              |     466/467 |     2478/3459 |   71.6% |
+| css/css-contain                  |     571/583 |       682/973 |   70.0% |
 | css/css-content                  |       78/78 |       286/322 |   88.8% |
 | css/css-counter-styles           |     259/259 |       399/402 |   99.2% |
 | css/css-display                  |     249/249 |       550/776 |   70.8% |
@@ -72,7 +72,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-forced-color-adjust      |         4/4 |          9/14 |   64.2% |
 | css/css-forms                    |       23/23 |         64/81 |   79.0% |
 | css/css-gaps                     |     549/549 |     3645/4622 |   78.8% |
-| css/css-grid                     |   1354/1354 |   11985/12793 |   93.6% |
+| css/css-grid                     |   1354/1354 |   11986/12793 |   93.6% |
 | css/css-highlight-api            |     134/134 |       176/290 |   60.6% |
 | css/css-image-animation          |       23/23 |         13/27 |   48.1% |
 | css/css-images                   |     507/508 |     2696/4061 |   66.3% |
@@ -82,13 +82,13 @@ their rows; the diff of a change to it is what the change did.
 | css/css-masking                  |     556/559 |     6386/6855 |   93.1% |
 | css/css-mixins                   |       55/55 |       173/603 |   28.6% |
 | css/css-motion-path              |         1/1 |           1/1 |  100.0% |
-| css/css-multicol                 |     717/717 |     1896/2228 |   85.0% |
+| css/css-multicol                 |     717/717 |     1895/2228 |   85.0% |
 | css/css-nesting                  |       47/47 |       105/149 |   70.4% |
-| css/css-overflow                 |     683/686 |      856/1486 |   57.6% |
+| css/css-overflow                 |     683/686 |      853/1486 |   57.4% |
 | css/css-overscroll-behavior      |       12/12 |         96/97 |   98.9% |
-| css/css-page                     |     258/258 |       239/385 |   62.0% |
+| css/css-page                     |     258/258 |       241/385 |   62.5% |
 | css/css-parser-api               |         1/1 |          5/71 |    7.0% |
-| css/css-position                 |     376/388 |     1656/1770 |   93.5% |
+| css/css-position                 |     376/388 |     1657/1770 |   93.6% |
 | css/css-properties-values-api    |     123/123 |      692/1393 |   49.6% |
 | css/css-pseudo                   |     339/342 |      739/1126 |   65.6% |
 | css/css-ruby                     |     178/178 |       118/247 |   47.7% |
@@ -116,7 +116,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-writing-modes            |   1234/1234 |     1295/1555 |   83.2% |
 | css/css-zoom                     |         1/1 |           1/1 |  100.0% |
 | css/cssom                        |     283/283 |     3478/4403 |   78.9% |
-| css/cssom-view                   |     236/238 |     1916/2582 |   74.2% |
+| css/cssom-view                   |     236/238 |     1917/2582 |   74.2% |
 | css/fetching                     |         0/1 |           1/1 |  100.0% |
 | css/fill-stroke                  |       11/11 |       374/410 |   91.2% |
 | css/filter-effects               |     389/392 |     3151/3308 |   95.2% |
@@ -133,7 +133,7 @@ their rows; the diff of a change to it is what the change did.
 | web-animations/interfaces        |       46/47 |       702/868 |   80.8% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       30/34 |       378/404 |   93.5% |
-| **total**                        | 32328/32502 | 177275/214057 |   82.8% |
+| **total**                        | 32328/32502 | 177362/214057 |   82.8% |
 
 ## dom
 
@@ -228,10 +228,10 @@ their rows; the diff of a change to it is what the change did.
 | html/links                                          |       6/7 |           4/7 |   57.1% |
 | html/meta                                           |       0/1 |           0/1 |    0.0% |
 | html/obsolete                                       |     20/20 |         48/60 |   80.0% |
-| html/rendering                                      |   487/490 |   10936/11508 |   95.0% |
+| html/rendering                                      |   487/490 |   10937/11508 |   95.0% |
 | html/scripting                                      |       3/3 |           1/4 |   25.0% |
 | html/select                                         |       1/1 |           1/1 |  100.0% |
-| html/semantics                                      | 2546/2913 |   10982/20240 |   54.2% |
+| html/semantics                                      | 2546/2913 |   10980/20240 |   54.2% |
 | html/syntax                                         |   249/250 |     6684/6914 |   96.6% |
 | html/the-xhtml-syntax                               |     15/15 |   21368/25609 |   83.4% |
 | html/user-activation                                |     14/21 |         32/46 |   69.5% |
@@ -264,7 +264,7 @@ their rows; the diff of a change to it is what the change did.
 | workers/multi-globals                               |       1/1 |           0/1 |    0.0% |
 | workers/same-site-cookies                           |       6/6 |           0/6 |    0.0% |
 | workers/semantics                                   |     23/29 |          0/32 |    0.0% |
-| **total**                                           | 8406/9539 | 129245/157306 |   82.1% |
+| **total**                                           | 8406/9539 | 129244/157306 |   82.1% |
 
 ## infrastructure
 
@@ -395,7 +395,7 @@ their rows; the diff of a change to it is what the change did.
 | Module                 |     Files |     Tests | Passing |
 |------------------------|----------:|----------:|--------:|
 | svg                    |       3/3 | 1749/1749 |  100.0% |
-| svg/animations         |   319/319 |   364/364 |  100.0% |
+| svg/animations         |   319/319 |   363/364 |   99.7% |
 | svg/as-image           |       2/2 |       2/2 |  100.0% |
 | svg/coordinate-systems |     26/26 |     70/72 |   97.2% |
 | svg/crashtests         |     22/22 |     22/22 |  100.0% |
@@ -419,7 +419,7 @@ their rows; the diff of a change to it is what the change did.
 | svg/text               |   125/126 |   246/267 |   92.1% |
 | svg/top-level-document |       1/1 |       1/1 |  100.0% |
 | svg/types              |     98/98 | 1111/1118 |   99.3% |
-| **total**              | 1342/1346 | 6623/6732 |   98.3% |
+| **total**              | 1342/1346 | 6622/6732 |   98.3% |
 
 ## url
 
