@@ -357,7 +357,7 @@ void fillFromReport(PrHtmlPerformanceEntry* entry, const PrHtmlWindow* window, c
         prRawStringReset(&entry->contentType);
         if (report->contentType.data != nullptr) {
             PrTextBuffer essence{};
-            prTextBufferAppend(&essence, prMimeTypeEssence(report->contentType));
+            prTextBufferAppend(&essence, prMimeTypeEssenceFromString(report->contentType));
             prTextBufferAsciiLower(&essence);
             entry->contentType = prRawStringCopy(prMimeTypeMinimize(prTextBufferView(&essence)));
             prTextBufferReset(&essence);

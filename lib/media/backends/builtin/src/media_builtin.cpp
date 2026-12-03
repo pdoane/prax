@@ -93,7 +93,7 @@ bool readMovie(PrByteView resource, PrMediaInfo* out) {
 }
 
 PrMediaSupport supportsType(PrMediaCodec*, PrStringView type) {
-    PrStringView essence = prMimeTypeEssence(type);
+    PrStringView essence = prMimeTypeEssenceFromString(type);
     if (prAsciiEqualsFold(essence, "video/mp4") || prAsciiEqualsFold(essence, "audio/mp4"))
         return PrMediaSupport_Maybe;
     return PrMediaSupport_No;

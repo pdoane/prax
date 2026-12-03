@@ -1182,11 +1182,12 @@ PrCharset prCharsetFromLabel(PrStringView label) {
 }
 
 PrCharset prCharsetFromMimeType(PrStringView type) {
-    PrRawString label = prRawStringNull();
-    if (!prMimeTypeParameter(type, "charset", &label))
-        return PrCharset_None;
-    PrCharset charset = prCharsetFromLabel(prRawStringView(&label));
-    prRawStringReset(&label);
+    PrMimeType* parsed = nullptr;
+    PrStringView label{nullptr, 0};
+    PrCharset charset = PrCharset_None;
+    if (prMimeTypeCreate(type, &parsed) && prMimeTypeParameter(parsed, "charset", &label))
+        charset = prCharsetFromLabel(label);
+    prMimeTypeDestroy(parsed);
     return charset;
 }
 

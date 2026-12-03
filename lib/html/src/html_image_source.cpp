@@ -107,7 +107,7 @@ bool matches(PrStringView query, const HtmlImageEnvironment& environment) {
 // Returns true if the environment decodes images of the MIME type `type`, as a source element's type must say
 // (html/#update-the-source-set). SVG images are drawn whatever the codec.
 bool decodes(PrStringView type, const HtmlImageEnvironment& environment) {
-    PrStringView essence = prMimeTypeEssence(type);
+    PrStringView essence = prMimeTypeEssenceFromString(type);
     char lower[64];
     if (essence.size == 0 || essence.size > sizeof(lower))
         return false;

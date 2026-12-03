@@ -587,7 +587,7 @@ typedef void (*PrTextureOpenFn)(void* PR_NULLABLE context, PrStatus status, cons
 // Opens the resource that `bytes` provides as a source, and passes the result to `done`.
 //
 // The call reads the bytes, which may complete later (pr/blob.h). It classifies the first bytes and `name`
-// (pr/mime_sniff.h). The first format in the set that reads the media type makes the source. If a format returns
+// (pr/mime_format.h). The first format in the set that reads the media type makes the source. If a format returns
 // NotSupported for the bytes, the next format tries. The source retains `bytes` and reads them again for each read.
 //
 // Bytes that are still arriving open as soon as their first bytes describe the texture: the set tries the bytes that

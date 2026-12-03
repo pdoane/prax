@@ -4,7 +4,7 @@
 #include "pr/array.h"
 #include "pr/count_of.h"
 #include "pr/float.h"
-#include "pr/mime_sniff.h"
+#include "pr/mime_format.h"
 #include "pr/min_max.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
@@ -41,7 +41,7 @@ bool built(PrStringView language) {
 
 // Returns the language of the media type that the classifier gives `text`, the content of the file at `path`, or null.
 const PrSyntaxLanguage* PR_NULLABLE classified(const PrSyntaxRegistry* registry, PrStringView path, PrStringView text) {
-    PrMimeFormatInfo info = prMimeFormatInfo(prMimeSniff(prStringBytes(text), path));
+    PrMimeFormatInfo info = prMimeFormatInfo(prMimeFormatFromBytes(prStringBytes(text), path));
     return prSyntaxRegistryFromMediaType(registry, info.type);
 }
 

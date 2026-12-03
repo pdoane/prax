@@ -23,7 +23,7 @@
 #include "pr/layout_scene.h"
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
-#include "pr/mime_sniff.h"
+#include "pr/mime_format.h"
 #include "pr/string_view.h"
 #include "pr/syntax.h"
 #include "pr/syntax_treesitter_languages.h"
@@ -329,7 +329,7 @@ int measureFile(const char* path) {
     });
     b.registry = prSyntaxRegistryCreate();
     prSyntaxTreeSitterAddLanguages(b.registry);
-    PrStringView type = prMimeFormatInfo(prMimeSniff(mapping, path)).type;
+    PrStringView type = prMimeFormatInfo(prMimeFormatFromBytes(mapping, path)).type;
     const PrSyntaxLanguage* language = prSyntaxRegistryFromMediaType(b.registry, type);
     if (language != nullptr) {
         b.syntax = prSyntaxTreeCreate(language, b.registry, b.buffer);

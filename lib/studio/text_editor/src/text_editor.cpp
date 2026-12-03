@@ -18,7 +18,7 @@
 #include "pr/layout_query.h"
 #include "pr/lsp.h"
 #include "pr/mem.h"
-#include "pr/mime_sniff.h"
+#include "pr/mime_format.h"
 #include "pr/raw_array.h"
 #include "pr/raw_string.h"
 #include "pr/string_ops.h"
@@ -2449,7 +2449,7 @@ PrStatus prTextEditorDocumentCreate(PrTextEditor* editor, const PrTextEditorDocu
     PrStringView type = desc->mediaType;
     if (type.isEmpty()) {
         PrByteView bytes = file != nullptr ? prBlobBytes(file) : prStringBytes(desc->text);
-        type = prMimeFormatInfo(prMimeSniff(bytes, desc->path.isEmpty() ? desc->name : desc->path)).type;
+        type = prMimeFormatInfo(prMimeFormatFromBytes(bytes, desc->path.isEmpty() ? desc->name : desc->path)).type;
     }
     document->mediaType = prRawStringCopy(type);
     if (editor->languages != nullptr)
