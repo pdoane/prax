@@ -2,6 +2,7 @@
 //
 // html - https://html.spec.whatwg.org/multipage/document-sequences.html
 
+#include "pr/ascii.h"
 #include "pr/compress.h"
 #include "pr/compress_select.h"
 #include "pr/html_forms.h"
@@ -1454,6 +1455,37 @@ TEST_CASE("an icon link whose type the host cannot decode names no icon") {
     CHECK(iconUrl(nullptr, source, "https://example.test/") == "https://example.test/b.svg");
     CHECK(iconUrl(images, "<link rel=icon type='image/x-icon; charset=x' href=c.ico>", "https://example.test/") ==
         "https://example.test/c.ico");
+    prImageCodecSetDestroy(images);
+    prCompressCodecSetDestroy(compress);
+}
+
+TEST_CASE("an image's request accepts the negotiated formats that the host decodes, and no others") {
+    PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
+    PrImageCodec* codecs[] = {
+        prImageCodecCreate(PrImageCodecBackend_Builtin, "image/png", compress),
+        prImageCodecCreate(PrImageCodecBackend_Builtin, "image/webp", compress),
+    };
+    REQUIRE(codecs[0] != nullptr);
+    REQUIRE(codecs[1] != nullptr);
+    PrImageCodecSet* images = prImageCodecSetCreate(codecs, 2);
+    TestFetcher fetcher;
+    String accept;
+    fetcher.answer = [&](PrFetchInterceptRequest* request) {
+        const PrFetchRequestDesc& desc = request->desc;
+        for (uint32_t i = 0; i < desc.headerCount; ++i) {
+            if (prAsciiEqualsFold(desc.headers[i].name, "Accept"))
+                accept = desc.headers[i].value;
+        }
+        fetcher.respondTo(request, "", 404, "text/plain");
+    };
+    PrHtmlHost host = prHtmlHostDefault();
+    host.fetcher = fetcher.fetcher;
+    host.images = images;
+    PrHtmlPage* page = prHtmlPageCreate(&host);
+    REQUIRE(prHtmlPageLoad(page, "<img src=a>", "https://example.test/", nullptr) == PrStatus_Ok);
+    fetcher.settle(prHtmlPageAgent(page));
+    CHECK(accept == "image/webp,image/apng,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5");
+    prHtmlPageDestroy(page);
     prImageCodecSetDestroy(images);
     prCompressCodecSetDestroy(compress);
 }

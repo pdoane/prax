@@ -1,0 +1,40 @@
+# The files on which lib/image's AVIF codec and libavif disagree on purpose, each with why. An entry is its keys, then
+# its sentence on indented lines, and the entries are sorted by their first key.
+
+libavif/alpha_noispe.avif
+    The alpha image has no ispe property. The codec takes the alpha's extent from its picture, which must be the color
+    image's, where libavif's strict mode refuses the file.
+
+libavif/circle_auxl_two_targets.avif
+    The alpha image's auxl reference names the color image and the Exif item. lib/heif takes the first image that it
+    names as its master, so the image has alpha, where libavif ignores an auxl reference to more than one item.
+
+libavif/clap_irot_imir_non_essential.avif
+    The clap, irot and imir properties are not marked essential, which MIAF requires of transformative properties. The
+    codec applies them as it would essential ones, where libavif refuses the file.
+
+libavif/color_grid_alpha_grid_shared_tiles.avif
+    The color grid and the alpha grid have the same tiles, so the alpha is the luma of the color tiles. The codec decodes
+    the tiles once for each grid, where libavif does not implement tiles that two grids share.
+
+libavif/color_grid_alpha_item_shared_in_auxl.avif
+    One alpha image is the auxiliary image of both tiles of the color grid, so the codec makes a grid of it, where
+    libavif shows no alpha.
+
+libavif/extended_pixi.avif
+    The sequence header gives the chroma sample position CSP_VERTICAL, whose chroma lies on the first luma column (AV1
+    6.4.2). The codec upsamples chroma about that position, where libavif upsamples chroma about the position halfway
+    between luma samples whatever the sequence header says.
+
+libavif/pyramid_pymd.avif
+    The file's grpl box has an entity group that libavif reads as truncated. The codec does not read entity groups, and
+    shows the primary image.
+
+libavif/seine_sdr_gainmap_gammazero.avif
+libavif/supported_gainmap_writer_version_with_extra_bytes.avif
+    The file's gain map, a tmap image, has metadata that libavif refuses. The codec shows the primary image, the base
+    image, and does not read the gain map.
+
+libavif/sofa_grid1x5_420_dimg_repeat.avif
+    The grid names its fourth tile again in place of its fifth. lib/heif reads a grid's dimg reference as it is, so the
+    codec shows the tile twice, where libavif refuses a grid that repeats a tile.

@@ -75,6 +75,9 @@ SUITES = [
     # The AV1 images of AVIF files and libaom's AV1 test vectors, decoded by lib/av1 beside dav1d.
     Suite("av1", ("av1_avif", "libavif_test_data", "aom_test_vectors"), ("av1-avif/.git", "libavif/.git",
           "aom-test-vectors/commit"), ("tools.suite.av1",), ("av1_compare",)),
+    # The AVIF files of the AVIF specification and of libavif, decoded by lib/image's AVIF codec beside libavif.
+    Suite("avif", ("av1_avif", "libavif_test_data"), ("av1-avif/.git", "libavif/.git"), ("tools.suite.avif",),
+          ("avif_compare",)),
     # OpenEXR's test images, and images that OpenEXR's encoder writes in every compression, decoded by lib/exr beside
     # OpenEXR's core library.
     Suite("exr", ("openexr_images",), ("openexr-images/.git",), ("tools.suite.exr",), ("exr_compare",)),

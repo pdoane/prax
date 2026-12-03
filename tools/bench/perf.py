@@ -119,10 +119,11 @@ def engine_suffix(engine):
 
 
 # Other engines whose rows a benchmark may measure beside the engine's own rows, as the flex benchmark measures Yoga and
-# Taffy, the vterm benchmark measures libvterm, the numbers benchmark measures the C++ standard library, and the
-# compression benchmarks measure each format's reference library and Apple's libcompression. The show command compares
-# the engine with them.
-OTHERS = ("yoga", "taffy", "libvterm", "std", "zlib", "brotli", "zstd", "apple")
+# Taffy, the vterm benchmark measures libvterm, the numbers benchmark measures the C++ standard library, the
+# compression benchmarks measure each format's reference library and Apple's libcompression, and the av1 benchmark
+# measures dav1d and libavif, in C and with dav1d's assembly. The show command compares the engine with them.
+OTHERS = ("yoga", "taffy", "libvterm", "std", "zlib", "brotli", "zstd", "apple", "dav1d", "dav1d-asm", "libavif",
+          "libavif-asm")
 
 
 def throughput(row):
@@ -132,12 +133,21 @@ def throughput(row):
     return "%.0f" % (row["bytes"] / (1 << 20) / (row["time"] / 1e3))
 
 
+def megapixels(row):
+    """Returns the megapixels per second at which a row decoded its `pixels`, or "-" if the row has no pixels or
+    time."""
+    if row is None or not row.get("pixels") or not row.get("time"):
+        return "-"
+    return "%.1f" % (row["pixels"] / 1e6 / (row["time"] / 1e3))
+
+
 def print_engines(results):
     """Prints each row of the engine beside the rows of the same name from the other engines. The columns are the
     engine's instructions, each other engine's instructions and cycles as multiples of the engine's, and each engine's
     time for one call. Further columns appear if the rows carry the data: MiB per second for rows that count their
-    bytes, the work that each engine did from a row's shape (the boxes laid out, reused and measured), the bytes that a
-    terminal's lines hold per line, and how many rows of the screen match the engine's.
+    bytes, megapixels per second for rows that count their pixels, the work that each engine did from a row's shape
+    (the boxes laid out, reused and measured), the bytes that a terminal's lines hold per line, and how many rows of the
+    screen match the engine's.
 
     Instructions compare two builds of one engine reliably, but not two engines. Waiting, such as on memory that an
     engine allocates, costs cycles that retire no instructions, so the cycles compare the engines."""
@@ -146,6 +156,7 @@ def print_engines(results):
     ours = by_name.get("prax", {})
     every = [row for rows in results["engines"].values() for row in rows]
     sized = any("bytes" in row for row in every)
+    pictured = any("pixels" in row for row in every)
     shaped = any("shape" in row for row in every)
     screens = any("sameRows" in row for row in every)
     lined = any("lineBytes" in row for row in every)
@@ -163,6 +174,8 @@ def print_engines(results):
               + ["time"] + ["time " + e for e in engines])
     if sized:
         header += ["MiB/s"] + ["MiB/s " + e for e in engines]
+    if pictured:
+        header += ["MP/s"] + ["MP/s " + e for e in engines]
     if shaped:
         header += ["work"] + ["work " + e for e in engines]
     if lined:
@@ -186,6 +199,8 @@ def print_engines(results):
         cells += [duration(counts["time"])] + [duration(r["counts"]["time"]["time"]) if r else "-" for r in theirs]
         if sized:
             cells += [throughput(row)] + [throughput(r) for r in theirs]
+        if pictured:
+            cells += [megapixels(row)] + [megapixels(r) for r in theirs]
         if shaped:
             cells += [shape(row)] + [shape(r) for r in theirs]
         if lined:
@@ -198,6 +213,8 @@ def print_engines(results):
           "faster.")
     if sized:
         print("MiB/s: the bytes processed per second, on the clock.")
+    if pictured:
+        print("MP/s: the megapixels decoded per second, on the clock.")
     if shaped:
         print("work: laid out/reused/measured.")
     if lined:

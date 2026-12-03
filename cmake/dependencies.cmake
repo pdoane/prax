@@ -204,6 +204,15 @@ pr_dependency(dav1d
     SOURCE_SUBDIR none
 )
 
+# libavif v1.4.2, the AVIF reference library, which tools/suite/avif compares lib/image's AVIF codec with. It decodes
+# with the dav1d of tools/suite/av1.
+pr_dependency(libavif
+    URL https://github.com/AOMediaCodec/libavif/archive/refs/tags/v1.4.2.tar.gz
+    URL_HASH SHA256=2b645287340ba5a631d268b551dc2d72bd73ac33335962dd36dcdb6d8366921d
+    DOWNLOAD_NAME libavif-1.4.2.tar.gz
+    SOURCE_SUBDIR none
+)
+
 # OpenEXR v3.3.15, the reference implementation of OpenEXR: its core library's decoders, which tools/suite/exr compares
 # lib/exr's decoder with, and its encoders, which write the files of each compression that the comparison
 # decodes. libdeflate v1.18 is the Deflate library that OpenEXR's build compiles into the core library at that version.

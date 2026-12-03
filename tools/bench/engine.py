@@ -330,6 +330,51 @@ def exr(args):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
+# av1
+
+# The cases of the av1 benchmark, under third_party: AVIF files of the AVIF specification's test files, from Microsoft
+# and Link-U, of each bit depth and subsampling, small and 4K, a grid, and frames with and without CDEF, loop
+# restoration and film grain; and the first frame of the 8-bit test vector of film grain. `av1_bench --info` says what
+# each one's frames use.
+AV1_CASES = (
+    "av1-avif/testFiles/Microsoft/Summer_Nature_4k.avif",
+    "av1-avif/testFiles/Microsoft/bbb_4k.avif",
+    "av1-avif/testFiles/Microsoft/Mexico.avif",
+    "av1-avif/testFiles/Microsoft/Mexico_YUV444.avif",
+    "av1-avif/testFiles/Microsoft/Chimera_10bit_cropped_to_1920x1008.avif",
+    "av1-avif/testFiles/Microsoft/kids_720p.avif",
+    "av1-avif/testFiles/Microsoft/Summer_in_Tomsk_720p_5x4_grid.avif",
+    "av1-avif/testFiles/Link-U/hato.profile0.8bpc.yuv420.no-cdef.avif",
+    "av1-avif/testFiles/Link-U/hato.profile2.10bpc.yuv422.no-cdef.no-restoration.avif",
+    "av1-avif/testFiles/Link-U/hato.profile2.12bpc.yuv422.monochrome.avif",
+    "av1-avif/testFiles/Link-U/fox.profile1.10bpc.yuv444.avif",
+    "av1-avif/testFiles/Link-U/fox.profile2.12bpc.yuv420.avif",
+    "av1-avif/testFiles/Link-U/kimono.avif",
+    "aom-test-vectors/av1-1-b8-23-film_grain-50.ivf",
+)
+
+
+def av1_options(parser):
+    parser.add_argument("cases", nargs="*", help="cases by a word of the file's name, as 4k or fox; every case by "
+                        "default")
+
+
+def av1(args):
+    """Runs av1_bench over each case and groups its rows by engine: lib/av1's and lib/image's filed as prax, beside
+    dav1d's and libavif's in C and, where the build assembles dav1d's assembly, with it (av1_bench_asm)."""
+    paths = [os.path.join(common.ROOT, "third_party", case) for case in AV1_CASES]
+    missing = [path for path in paths if not os.path.exists(path)]
+    if missing:
+        sys.exit("the av1 benchmark's files are missing; run ./dev.sh fetch av1_avif aom_test_vectors")
+    if args.cases:
+        paths = [path for path in paths if any(word in os.path.basename(path) for word in args.cases)]
+    engines = by_engine(args, "av1_bench", paths)
+    if os.path.exists(os.path.join(args.bin, "av1_bench_asm")):
+        engines.update(by_engine(args, "av1_bench_asm", paths))
+    return engines, paths
+
+
+# ----------------------------------------------------------------------------------------------------------------------
 # numbers
 
 def numbers_options(parser):

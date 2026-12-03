@@ -19,6 +19,8 @@ target_sources(pr_image PRIVATE
 
 # Prax's own codecs, one for each format, which the build includes together.
 pr_backend(image builtin INCLUDE backends/png/include SOURCES
+    backends/avif/src/image_avif.cpp
+    backends/avif/src/image_avif_convert.cpp
     backends/bmp/src/image_bmp.cpp
     backends/dds/src/image_dds.cpp
     backends/emjc/src/image_emjc.cpp
@@ -36,6 +38,7 @@ pr_backend(image builtin INCLUDE backends/png/include SOURCES
     backends/webp/src/image_webp.cpp
 )
 if (PR_IMAGE_BUILTIN)
+    pr_headers(pr_image PUBLIC backends/avif/include)
     pr_headers(pr_image PUBLIC backends/bmp/include)
     pr_headers(pr_image PUBLIC backends/dds/include)
     pr_headers(pr_image PUBLIC backends/emjc/include)
@@ -50,8 +53,9 @@ if (PR_IMAGE_BUILTIN)
     pr_headers(pr_image PUBLIC backends/tga/include)
     pr_headers(pr_image PUBLIC backends/tiff/include)
     pr_headers(pr_image PUBLIC backends/webp/include)
-    target_link_libraries(pr_image PRIVATE prax::bmp prax::dds prax::emjc prax::exr prax::gif prax::hdr prax::ico
-                                           prax::jpeg prax::ktx prax::png prax::psd prax::qoi prax::tga prax::tiff prax::webp)
+    target_link_libraries(pr_image PRIVATE prax::av1 prax::bmp prax::dds prax::emjc prax::exr prax::gif prax::hdr
+                                           prax::heif prax::ico prax::isobmff prax::jpeg prax::ktx prax::png prax::psd
+                                           prax::qoi prax::tga prax::tiff prax::webp)
 endif()
 
 # The codec of Apple's ImageIO, which a program chooses over Prax's own for a format.
@@ -71,6 +75,7 @@ if (PR_DEVELOP)
         tests/test_image_c.c
         backends/shared/tests/test_image_codecs.cpp
         backends/shared/tests/test_image_codecs_c.c
+        backends/avif/tests/test_image_avif.cpp
         backends/bmp/tests/test_image_bmp.cpp
         backends/dds/tests/test_image_dds.cpp
         backends/emjc/tests/test_image_emjc.cpp
@@ -92,8 +97,9 @@ if (PR_DEVELOP)
     pr_resources(image_tests
         ${PROJECT_SOURCE_DIR}/suites/prax/workloads/support/cat.jpg@stream/progressive.jpg
         ${PROJECT_SOURCE_DIR}/suites/prax/html-04-the-elements-of-html/support/flag-exif-144dpi.jpg@stream/baseline.jpg)
-    target_link_libraries(image_tests PRIVATE harness_codecs prax::color prax::compress prax::compress_select
-                                              prax::gpu prax::image_select prax::png prax::texture)
+    target_link_libraries(image_tests PRIVATE harness_codecs prax::av1 prax::color prax::compress prax::heif
+                                              prax::compress_select prax::gpu prax::image_select prax::png
+                                              prax::texture)
     if (PR_IMAGE_IMAGEIO)
         target_sources(image_tests PRIVATE backends/imageio/tests/test_image_imageio.cpp)
         target_link_libraries(image_tests PRIVATE "-framework ImageIO" "-framework CoreGraphics"

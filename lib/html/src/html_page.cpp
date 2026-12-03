@@ -14,6 +14,7 @@
 #include "pr/css_presentation.h"
 #include "pr/dom_xml.h"
 #include "pr/float.h"
+#include "pr/image.h"
 #include "pr/image_texture_source.h"
 #include "pr/mime.h"
 #include "pr/mime_sniff.h"
@@ -702,6 +703,26 @@ void answerFetch(HtmlFetch* fetch, PrStatus status) {
     htmlWindowQueueTask(fetch->page->window, completeFetchTask, fetch, dropFetch);
 }
 
+// The media types of the formats that a server may choose between by a request's Accept header, as a CDN chooses AVIF
+// or WebP over JPEG for a client that names them.
+constexpr PrStringView kNegotiatedImages[] = {"image/avif", "image/webp", "image/apng"};
+
+// Returns the Accept header of a request for an image: the negotiated formats that `images` decodes, before the value
+// that fetch/#fetching gives an image's request, so that a server sends only those that the page decodes.
+PrRawString imageAccept(const PrImageCodecSet* images) {
+    PrTextBuffer value{};
+    for (PrStringView type : kNegotiatedImages) {
+        if (!prImageCodecSetSupportsType(images, type))
+            continue;
+        prTextBufferAppend(&value, type);
+        prTextBufferAppend(&value, ",");
+    }
+    prTextBufferAppend(&value, "image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5");
+    PrRawString accept = prRawStringCopy(prTextBufferView(&value));
+    prTextBufferReset(&value);
+    return accept;
+}
+
 // Fetches `url`, an absolute URL without a fragment, for `destination` with `settings`, and calls `done` with `data`
 // and the result. The result of a data: URL, or a network error for a context without a fetcher, is passed during this
 // call. Any other result is passed in a task once the response arrives. If the context drops the fetch first, it calls
@@ -731,6 +752,8 @@ void startFetch(PrHtmlPage* page, PrStringView url, DomFetchDestination destinat
         return;
     }
     HtmlFetch* fetch = createFetch(page, url, destination, settings);
+    if (destination == DomFetchDestination_Image && page->host.images != nullptr)
+        fetch->requestHeaders.push(HtmlFetchHeader{prRawStringCopy("Accept"), imageAccept(page->host.images)});
     fetch->initiator = initiator;
     // An element's valid attribute overrides its document's policy (html/#referrer-policy-attribute).
     domReferrerPolicyFromToken(referrerPolicy, &fetch->referrerPolicy);
@@ -1836,10 +1859,6 @@ bool decodeImage(void* PR_NULLABLE context, PrByteView bytes, PrStringView url, 
     PrHtmlPage* page = static_cast<PrHtmlPage*>(context);
     PrStringView text = prStringFromBytes(bytes);
     *out = DomDecodedImage{};
-    uint32_t width = 0;
-    uint32_t height = 0;
-    if (!htmlImageSize(text, &width, &height))
-        return false;
     if (htmlImageIsSvg(text)) {
         out->variants = htmlSvgImageVariants(page, text, url, false, &out->natural);
     } else if (page->host.images != nullptr && prImageTextureSourceOpenBytes(bytes, page->host.images, nullptr,
@@ -1893,7 +1912,8 @@ PrTextureCacheState decodeState(PrTextureCache* PR_NULLABLE textures, const PrTe
 // Shows `bytes` as the element's image, according to the state of its current request, and notifies the element's
 // presentation. A raster image starts to realize in the window's textures, so that it is decoded before it is drawn.
 // The window waits for that decode (htmlImagesShow). Returns false for a raster image that does not decode. That is an
-// image whose bytes do not open within the image library's limits, or whose realization failed at once.
+// image whose bytes do not open within the image library's limits, or whose realization failed at once, or any raster
+// image of a host that decodes none. The natural size is the decoded image's, or the SVG image's own.
 bool showImage(PrHtmlPage* page, PrDomElement* element, PrStringView bytes) {
     DomElementState* state = element->state;
     prTextureSourceRelease(state->picture);
@@ -1901,7 +1921,12 @@ bool showImage(PrHtmlPage* page, PrDomElement* element, PrStringView bytes) {
     domImageVariantsRelease(state->variants);
     state->variants = DomImageVariants{};
     bool decodes = true;
-    if (state->image == PrDomImageState_CompletelyAvailable && htmlImageIsSvg(bytes)) {
+    uint32_t svgWidth = 0;
+    uint32_t svgHeight = 0;
+    if (state->image == PrDomImageState_CompletelyAvailable && htmlSvgImageSize(bytes, &svgWidth, &svgHeight)) {
+        state->naturalWidth = svgWidth;
+        state->naturalHeight = svgHeight;
+        correctForDensity(state);
         bool rendering = element->space == PrDomNamespace_Svg;
         state->variants = htmlSvgImageVariants(page, bytes, prRawStringView(&state->imageUrl), rendering,
             &state->vectorNatural);
@@ -1920,6 +1945,9 @@ bool showImage(PrHtmlPage* page, PrDomElement* element, PrStringView bytes) {
             correctForDensity(state);
             htmlImageWaitDecode(page->window, element, nullptr);
         }
+    } else if (state->image == PrDomImageState_CompletelyAvailable) {
+        // A raster image is not a supported image type for a host that decodes none (html/#img-error).
+        decodes = false;
     }
     imageContentChanged(element);
     return decodes;
@@ -2064,9 +2092,7 @@ void imageFetched(void* PR_NULLABLE data, const DomFetchResult* result) {
     if (isCurrent(fetch)) {
         DomElementState* state = fetch->element->state;
         state->imageFetching = false;
-        bool loaded = result->status == PrStatus_Ok &&
-            htmlImageSize(domFetchText(result), &state->naturalWidth, &state->naturalHeight);
-        correctForDensity(state);
+        bool loaded = result->status == PrStatus_Ok;
         PrStringView url = prRawStringView(&fetch->url);
         PrStringView request = prStringSlice(url, 0, prStringFindByte(url, '#'));
         DomCorsSettings cors = corsOf(fetch->element);
@@ -2125,8 +2151,6 @@ void updateImage(PrHtmlPage* page, PrDomElement* element, PrStringView source, d
         PrRawString request = prUrlSerialize(url, PrUrlSerialization_ExcludeFragment);
         if (const HtmlAvailableImage* available = availableImage(page, prRawStringView(&request), corsOf(element))) {
             PrStringView bytes = prStringFromBytes(prBlobBytes(available->bytes));
-            htmlImageSize(bytes, &state->naturalWidth, &state->naturalHeight);
-            correctForDensity(state);
             state->image = PrDomImageState_CompletelyAvailable;
             state->imageCrossOrigin = available->crossOrigin;
             bool decodes = showImage(page, element, bytes);
@@ -2209,10 +2233,9 @@ void objectFetched(void* PR_NULLABLE data, const DomFetchResult* result) {
         if (!domFetchIsOk(result)) {
             queueElementEvent(fetch->page, element, true);
         } else if (prAsciiStartsWithFold(essence, "image/") && !prMimeTypeIsXml(essence)) {
-            bool decoded = htmlImageSize(domFetchText(result), &state->naturalWidth, &state->naturalHeight);
-            if (decoded)
-                state->image = PrDomImageState_CompletelyAvailable;
-            if (!showImage(fetch->page, element, decoded ? domFetchText(result) : PrStringView{})) {
+            bool decoded = true;
+            state->image = PrDomImageState_CompletelyAvailable;
+            if (!showImage(fetch->page, element, domFetchText(result))) {
                 decoded = false;
                 breakImage(element);
             }

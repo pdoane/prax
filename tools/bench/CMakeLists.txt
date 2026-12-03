@@ -4,6 +4,18 @@
 pr_harness(image_bench prax::image image_bench.cpp)
 target_link_libraries(image_bench PRIVATE prax::compress_select prax::image_select prax::compress prax::image)
 
+# What decoding AV1 still images and AVIF files costs in lib/av1 and lib/image's AVIF codec, beside dav1d and libavif
+# (tools/suite/av1 and tools/suite/avif), which ./dev.sh bench av1 runs. av1_bench_asm measures dav1d and libavif with
+# dav1d's assembly, where the build assembles it, which a program cannot link beside dav1d's C.
+pr_harness(av1_bench prax::av1 av1_bench.cpp)
+target_link_libraries(av1_bench PRIVATE dav1d_reference libavif_reference prax::heif prax::image prax::core_cpp)
+target_compile_definitions(av1_bench PRIVATE PR_AV1_BENCH_ASM=0)
+if (TARGET dav1d_asm)
+    pr_harness(av1_bench_asm prax::av1 av1_bench.cpp)
+    target_link_libraries(av1_bench_asm PRIVATE dav1d_asm libavif_asm prax::heif prax::image prax::core_cpp)
+    target_compile_definitions(av1_bench_asm PRIVATE PR_AV1_BENCH_ASM=1)
+endif()
+
 # What converting numbers to text and back costs in lib/core and in the standard library's <charconv>, which
 # ./dev.sh bench numbers runs.
 pr_harness(number_bench prax::core_cpp number_bench.cpp)

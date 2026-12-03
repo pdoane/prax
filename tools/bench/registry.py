@@ -11,6 +11,7 @@ exposes, such as whole frames, recording and rendering, or the browser example. 
 
 import glob
 import os
+import platform
 
 from tools.bench import common
 from tools.bench import engine
@@ -87,6 +88,11 @@ TESTS = os.path.join(common.ROOT, "lib")
 FLEX = os.path.join(common.ROOT, "tools", "bench", "flex_bench")
 # The directory that holds the vterm benchmark's harness and the adapters for its engines.
 VTERM = os.path.join(common.ROOT, "tools", "bench", "vterm_bench")
+
+# The av1 benchmark's harnesses: av1_bench_asm too where tools/suite/av1 builds dav1d with its assembly, on a 64-bit Arm
+# processor that is not running Windows.
+AV1_HARNESSES = ["av1_bench"] + (["av1_bench_asm"] if platform.machine().lower() in ("arm64", "aarch64")
+                                 and os.name != "nt" else [])
 
 BENCHES = [
     # Scripted benchmarks: the same file runs in pr_shell and in browsers.
@@ -188,6 +194,10 @@ BENCHES = [
           options=engine.exr_options,
           sources=[os.path.join(common.ROOT, "tools", "suite", "exr", name)
                    for name in ("exr_compare.cpp", "exr_reference.cpp")]),
+    Bench("av1", "decoding AVIF images and an AV1 key frame of each bit depth and subsampling, small and 4K, with lib/av1 "
+          "and with dav1d in C and with its assembly, and whole AVIF files to RGB with lib/image and with libavif",
+          AV1_HARNESSES, fetch=["av1_avif", "aom_test_vectors"], run=engine.av1,
+          options=engine.av1_options, sources=[os.path.join(common.ROOT, "tools", "bench", "av1_bench.cpp")]),
     Bench("image-decode", "decoding the PNG and JPEG images of WPT's images directory",
           ["image_bench"], fetch=["wpt"], run=engine.image_decode, options=engine.image_decode_options,
           sources=[os.path.join(common.ROOT, "tools", "bench", "image_bench.cpp")]),

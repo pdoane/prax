@@ -2294,10 +2294,6 @@ TEST_CASE("an img whose image fails to decode after its header is broken, fires 
     REQUIRE(prImageCodecSetEncode(images, "image/png", pixels, nullptr, 0, &size) == PrStatus_Ok);
     Array<uint8_t> png(size);
     REQUIRE(prImageCodecSetEncode(images, "image/png", pixels, png.data(), size, &size) == PrStatus_Ok);
-    uint32_t width = 0;
-    uint32_t height = 0;
-    REQUIRE(htmlImageSize(prStringFromBytes(PrByteView{png.data(), png.count()}), &width, &height));
-    CHECK(width == 4);
     Array<uint8_t> cut;
     cut.append(PrByteView{png.data(), 33});
     const uint8_t garbage[24] = {0, 0, 0, 12, 'I', 'D', 'A', 'T', 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0, 0, 0, 0};
@@ -2487,7 +2483,7 @@ TEST_CASE("an img selects the source that matches, decodes and suits the display
     REQUIRE(prImageCodecSetEncode(images, "image/png", pixels, png.data(), size, &size) == PrStatus_Ok);
     {
         // A picture's source of a type that the codec does not decode is passed over for the next.
-        Viewed page("<picture><source type=image/avif srcset=http://test/a.avif>"
+        Viewed page("<picture><source type=image/jxl srcset=http://test/a.jxl>"
             "<source srcset='http://test/one.png, http://test/two.png 2x'>"
             "<img id=p src=http://test/fallback.png></picture>"
             "<img id=w srcset='http://test/w400.png 400w, http://test/w800.png 800w'"

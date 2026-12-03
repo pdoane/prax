@@ -5,6 +5,7 @@
 #include "pr/assert.h"
 #include "pr/count_of.h"
 #if defined(PR_IMAGE_HAS_BUILTIN)
+#include "pr/image_avif.h"
 #include "pr/image_bmp.h"
 #include "pr/image_dds.h"
 #include "pr/image_emjc.h"
@@ -37,10 +38,11 @@ constexpr uint64_t kBuiltin = 1u << PrImageCodecBackend_Builtin;
 constexpr uint64_t kBuiltin = 0;
 #endif
 #if defined(PR_IMAGE_HAS_IMAGEIO)
-constexpr uint64_t kWithImageio = kBuiltin | 1u << PrImageCodecBackend_ImageIO;
+constexpr uint64_t kImageio = 1u << PrImageCodecBackend_ImageIO;
 #else
-constexpr uint64_t kWithImageio = kBuiltin;
+constexpr uint64_t kImageio = 0;
 #endif
+constexpr uint64_t kWithImageio = kBuiltin | kImageio;
 
 // The formats that Prax has.
 enum {
@@ -59,6 +61,7 @@ enum {
     ImageKind_Bmp,
     ImageKind_Dds,
     ImageKind_Psd,
+    ImageKind_Avif,
 };
 typedef uint8_t ImageKind;
 
@@ -91,6 +94,7 @@ constexpr ImageSelectFormat kFormats[] = {
         {.name = "image_psd", .names = kNames, .count = 3, .built = kWithImageio},
     },
     {"image/x-tga", ImageKind_Tga, {.name = "image_tga", .names = kNames, .count = 3, .built = kWithImageio}},
+    {"image/avif", ImageKind_Avif, {.name = "image_avif", .names = kNames, .count = 3, .built = kWithImageio}},
 };
 
 const ImageSelectFormat* PR_NULLABLE formatOf(PrStringView type) {
@@ -119,6 +123,7 @@ PrImageCodec* PR_NULLABLE createBuiltin(ImageKind kind, const PrCompressCodecSet
         case ImageKind_Bmp: return prImageBmpCreate();
         case ImageKind_Dds: return prImageDdsCreate();
         case ImageKind_Psd: return prImagePsdCreate();
+        case ImageKind_Avif: return prImageAvifCreate();
     }
     PR_ASSERT(false && "a format of kFormats");
     return nullptr;

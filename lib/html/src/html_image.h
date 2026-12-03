@@ -1,6 +1,5 @@
-// Images
-//
-// mimesniff - https://mimesniff.spec.whatwg.org/#matching-an-image-type-pattern
+// SVG images, which the engine draws itself. Every other image is a raster image, which the host's image codecs decode,
+// and whose natural size the decode gives.
 
 #pragma once
 
@@ -13,10 +12,9 @@ PR_ASSUME_NONNULL_BEGIN
 
 namespace pr_impl {
 
-// Returns true if `bytes` are an image of a type that the engine accepts, and writes the natural size that the image's
-// header records. Writes zero for a dimension that the image leaves to its containing document, which an SVG image can
-// do.
-bool htmlImageSize(PrStringView bytes, uint32_t* width, uint32_t* height);
+// Returns true if `bytes` are an SVG image, and writes the natural size that its root element's width and height give.
+// Writes zero for a dimension that the image leaves to its containing document.
+bool htmlSvgImageSize(PrStringView bytes, uint32_t* width, uint32_t* height);
 
 // Returns true if `bytes` are an SVG image. The engine draws an SVG image itself instead of passing it to the host's
 // decoder.
