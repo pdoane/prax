@@ -302,15 +302,19 @@ struct FragmentGroupFrame {
     // its own space, of equal scale on both axes, at the device's resolution.
     bool local;
 
-    PrMatrix3 toDevice;        // local: its layer's pixels to target pixels
+    PrMatrix3 toDevice;        // its layer's pixels to target pixels: the identity for a layer that is not local
     PrAffine2 toLocal;         // local: the group's space to its layer's pixels
 
-    // A projected group (PrDrawGroup::projection) is local, and its layer holds its plane at the projection's scale. It
-    // is not a backdrop root: `under` is the layer that it draws over, resampled into its plane, once a backdrop reads
-    // it, and `beneath` is that layer, as its index plus one.
+    // A projected group (PrDrawGroup::projection) is local, and its layer holds its plane at the projection's scale.
+    // `under` is then the layer that it draws over, resampled into its plane, once its backdrop or filter reads it.
     bool projected;
     PrDrawProjection projection;
+
+    // The layer that a group with a layer draws over, as its index plus one, and what lies beneath the group resampled
+    // into its layer through `toDevice`, likewise, which is made the first time a backdrop inside the group reads
+    // through it. Only a group that is not a backdrop root is read through (prDrawGroupIsBackdropRoot).
     uint32_t beneath;
+    uint32_t seen;
 
     // A group with a layer of the host's (PrDrawGroup::layer) is local, and its layer is the host's texture in its own
     // texels. `drawn` is the revision that the texture held when the walk claimed the group's contents

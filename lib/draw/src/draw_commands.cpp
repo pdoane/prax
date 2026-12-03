@@ -361,6 +361,8 @@ void dumpCommand(PrRawString* out, const PrDrawCommand& command) {
             }
             if (g->isolated)
                 appendText(out, " isolated");
+            if (g->backdropRoot)
+                appendText(out, " backdrop-root");
             if (g->knockout)
                 appendText(out, " knockout");
             if (g->filter != nullptr)

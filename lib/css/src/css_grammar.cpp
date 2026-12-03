@@ -3875,11 +3875,11 @@ extern const CssGrammarNode kCssGrammarNodes[] = {
     CSS_GRAMMAR_NODE(CssGrammarType_Literal, 0, 1, ','),
     CSS_GRAMMAR_NODE(CssGrammarType_Type, 0, 1, CssValueDef_AngularColorStop),
 
-    // <animateable-feature> = scroll-position | contents | <custom-ident>  [css-will-change]
+    // <animateable-feature> = scroll-position | contents | <property-name>  [css-will-change (amended)]
     CSS_GRAMMAR_NODE(CssGrammarType_OneOf, 0, 4, 0),
     CSS_GRAMMAR_NODE(CssGrammarType_Keyword, 0, 1, PrCssKeyword_ScrollPosition),
     CSS_GRAMMAR_NODE(CssGrammarType_Keyword, 0, 1, PrCssKeyword_Contents),
-    CSS_GRAMMAR_NODE(CssGrammarType_Terminal, 0, 1, CssTerminal_CustomIdent),
+    CSS_GRAMMAR_NODE(CssGrammarType_Terminal, 0, 1, CssTerminal_PropertyName),
 
     // <animation-action> = none | play | play-once | play-forwards | play-backwards | pause | reset | replay  [animation-triggers]
     CSS_GRAMMAR_NODE(CssGrammarType_KeywordSet, 0, 9, 0),

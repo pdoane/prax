@@ -45,9 +45,9 @@ their rows; the diff of a change to it is what the change did.
 | css/CSS2/visufx                  |       55/55 |       187/188 |   99.4% |
 | css/CSS2/visuren                 |       34/34 |         34/34 |  100.0% |
 | css/CSS2/zindex                  |       31/31 |         31/31 |  100.0% |
-| css/CSS2/zorder                  |         1/1 |           0/1 |    0.0% |
+| css/CSS2/zorder                  |         1/1 |           1/1 |  100.0% |
 | css/WOFF2                        |     298/298 |       298/298 |  100.0% |
-| css/compositing                  |       80/81 |       211/233 |   90.5% |
+| css/compositing                  |       80/81 |       214/233 |   91.8% |
 | css/css-align                    |     296/296 |     4044/5364 |   75.3% |
 | css/css-anchor-position          |     520/526 |   10379/13918 |   74.5% |
 | css/css-animations               |     206/207 |     1201/1509 |   79.5% |
@@ -55,18 +55,18 @@ their rows; the diff of a change to it is what the change did.
 | css/css-borders                  |     181/181 |     1424/1670 |   85.2% |
 | css/css-box                      |     148/148 |      960/1132 |   84.8% |
 | css/css-break                    |   1250/1250 |     1014/1915 |   52.9% |
-| css/css-cascade                  |     157/157 |      843/1147 |   73.4% |
+| css/css-cascade                  |     157/157 |      844/1148 |   73.5% |
 | css/css-color                    |     376/376 |   11658/12968 |   89.8% |
 | css/css-color-adjust             |       36/36 |       169/191 |   88.4% |
 | css/css-color-hdr                |         4/4 |        66/116 |   56.8% |
 | css/css-conditional              |     466/467 |     2475/3459 |   71.5% |
-| css/css-contain                  |     571/583 |       598/973 |   61.4% |
+| css/css-contain                  |     571/583 |       599/973 |   61.5% |
 | css/css-content                  |       78/78 |       286/322 |   88.8% |
 | css/css-counter-styles           |     259/259 |       399/402 |   99.2% |
-| css/css-display                  |     249/249 |       549/776 |   70.7% |
+| css/css-display                  |     249/249 |       550/776 |   70.8% |
 | css/css-easing                   |       14/14 |       104/158 |   65.8% |
 | css/css-env                      |       11/11 |         12/53 |   22.6% |
-| css/css-flexbox                  |   1412/1412 |     5366/5794 |   92.6% |
+| css/css-flexbox                  |   1412/1412 |     5368/5794 |   92.6% |
 | css/css-font-loading             |       31/32 |       179/249 |   71.8% |
 | css/css-fonts                    |     558/558 |     8494/9046 |   93.8% |
 | css/css-forced-color-adjust      |         4/4 |          9/14 |   64.2% |
@@ -76,7 +76,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-highlight-api            |     134/134 |       176/290 |   60.6% |
 | css/css-image-animation          |       23/23 |         13/27 |   48.1% |
 | css/css-images                   |     507/508 |     2696/4061 |   66.3% |
-| css/css-inline                   |     251/251 |      725/1047 |   69.2% |
+| css/css-inline                   |     251/251 |      726/1047 |   69.3% |
 | css/css-lists                    |     224/224 |     1056/1159 |   91.1% |
 | css/css-logical                  |       91/92 |     1194/1371 |   87.0% |
 | css/css-masking                  |     556/559 |     6386/6855 |   93.1% |
@@ -104,22 +104,22 @@ their rows; the diff of a change to it is what the change did.
 | css/css-tables                   |     340/340 |      942/1113 |   84.6% |
 | css/css-text                     |   1866/1877 |     4656/6185 |   75.2% |
 | css/css-text-decor               |     364/365 |     1404/1693 |   82.9% |
-| css/css-transforms               |     912/922 |     5581/6326 |   88.2% |
+| css/css-transforms               |     912/922 |     5582/6326 |   88.2% |
 | css/css-transitions              |     141/142 |     3190/3453 |   92.3% |
 | css/css-typed-om                 |     370/372 |    9289/12919 |   71.9% |
-| css/css-ui                       |   1076/1076 |     2741/2899 |   94.5% |
+| css/css-ui                       |   1076/1076 |     2743/2899 |   94.6% |
 | css/css-values                   |     512/512 |    5769/10374 |   55.6% |
 | css/css-variables                |     249/249 |       601/774 |   77.6% |
-| css/css-view-transitions         |     435/494 |     1176/1753 |   67.0% |
+| css/css-view-transitions         |     435/494 |     1188/1753 |   67.7% |
 | css/css-viewport                 |     135/137 |       553/720 |   76.8% |
-| css/css-will-change              |       53/53 |       206/221 |   93.2% |
+| css/css-will-change              |       53/53 |       221/221 |  100.0% |
 | css/css-writing-modes            |   1234/1234 |     1295/1555 |   83.2% |
 | css/css-zoom                     |         1/1 |           1/1 |  100.0% |
 | css/cssom                        |     283/283 |     3478/4403 |   78.9% |
 | css/cssom-view                   |     236/238 |     1916/2582 |   74.2% |
 | css/fetching                     |         0/1 |           1/1 |  100.0% |
 | css/fill-stroke                  |       11/11 |       374/410 |   91.2% |
-| css/filter-effects               |     389/392 |     3149/3308 |   95.1% |
+| css/filter-effects               |     389/392 |     3151/3308 |   95.2% |
 | css/geometry                     |       28/28 |     1172/1203 |   97.4% |
 | css/mediaqueries                 |       94/94 |       444/478 |   92.8% |
 | css/motion                       |     148/148 |     4810/5061 |   95.0% |
@@ -127,13 +127,13 @@ their rows; the diff of a change to it is what the change did.
 | css/selectors                    |     518/527 |     5780/6069 |   95.2% |
 | resize-observer                  |       36/39 |       119/135 |   88.1% |
 | web-animations                   |         1/1 |       164/218 |   75.2% |
-| web-animations/animation-model   |       34/34 |     2245/2792 |   80.4% |
+| web-animations/animation-model   |       34/34 |     2253/2792 |   80.6% |
 | web-animations/animation-trigger |         3/3 |           0/3 |    0.0% |
 | web-animations/crashtests        |       39/39 |         39/39 |  100.0% |
 | web-animations/interfaces        |       46/47 |       702/868 |   80.8% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       30/34 |       378/404 |   93.5% |
-| **total**                        | 32328/32502 | 177113/214056 |   82.7% |
+| **total**                        | 32328/32502 | 177163/214057 |   82.7% |
 
 ## dom
 

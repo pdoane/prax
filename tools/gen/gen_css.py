@@ -594,6 +594,9 @@ GRAMMAR_AMENDMENTS = {
     # css-transitions-1/#single-transition-property: the <custom-ident> names a property, and "unrecognized properties
     # must be kept in the list".
     "<single-transition-property>": "all | <property-name>",
+    # css-will-change-1/#typedef-animateable-feature: the <custom-ident> names a property, and one that names no
+    # property is allowed.
+    "<animateable-feature>": "scroll-position | contents | <property-name>",
     # css-nesting-1/#nest-selector: `&` is a simple selector allowed anywhere in a compound
     # selector, even before a type selector.
     "<compound-selector>": "[ '&'* <type-selector>? [ <subclass-selector> | '&' ]* ]!",
@@ -939,15 +942,16 @@ STYLE_GROUPS = [
             "transform-box", "perspective", "perspective-origin", "backface-visibility",
         ]),
     StyleGroup(
-        "Compositing", False, "read by compositing: clip paths, masks, filters and blending",
+        "Compositing", False, "read by compositing: clip paths, masks, filters, blending and view transition names",
         ("Few elements clip, mask, filter or blend, so clip paths, mask layers, mask borders, filters and blending are "
          "a group of their own (css-masking-1, filter-effects-1, compositing-1), apart from the effects that more "
-         "elements declare."),
+         "elements declare. view-transition-name joins them because, like them, it makes a backdrop root "
+         "(css-view-transitions-1/#named-and-transitioning)."),
         [
             "clip-path", "clip", "filter", "backdrop-filter", "mix-blend-mode", "isolation", "mask-image", "mask-mode",
             "mask-repeat", "mask-position", "mask-size", "mask-origin", "mask-clip", "mask-composite",
             "mask-border-source", "mask-border-mode", "mask-border-slice", "mask-border-width", "mask-border-outset",
-            "mask-border-repeat",
+            "mask-border-repeat", "view-transition-name",
         ]),
     StyleGroup(
         "Animation", False, "which the presentation runs",
@@ -1096,7 +1100,7 @@ NOT_COMPUTED = {
     "timeline-trigger-active-range-end", "timeline-trigger-active-range-start", "timeline-trigger-name",
     "timeline-trigger-source", "touch-action", "transform-style", "trigger-scope", "view-timeline-axis",
     "view-timeline-inset", "view-timeline-name", "view-transition-class", "view-transition-group",
-    "view-transition-name", "view-transition-scope", "voice-balance", "voice-duration", "voice-family", "voice-pitch",
+    "view-transition-scope", "voice-balance", "voice-duration", "voice-family", "voice-pitch",
     "voice-range", "voice-rate", "voice-stress", "voice-volume", "window-drag", "word-space-transform", "wrap-after",
     "wrap-before", "wrap-flow", "wrap-inside", "wrap-through", "zoom",
 }

@@ -109,9 +109,10 @@ struct Frame {
     uint32_t clipDepth;             // the number of clips in force at the push
     CpuTarget parent;
 
-    // local: what lies beneath, resampled into the offscreen's space. projected: what lies beneath the plane, resampled
-    // into the offscreen through the projection once a backdrop reads it (`underReady`). A projected group is not a
-    // backdrop root.
+    // What lies beneath the group, resampled into its offscreen over at least the offscreen's box, which `under.box`
+    // holds until then: at the push for a local group whose backdrop or filter reads it, and otherwise the first time a
+    // backdrop inside a group that is not a backdrop root reads through it (`underReady`). A projected group's is what
+    // lies beneath its plane, resampled through the projection.
     CpuTarget under;
     bool underReady;
 
@@ -1023,18 +1024,18 @@ CpuTarget resampleUnder(Renderer& r, const CpuTarget& beneath, const CpuPlacemen
     return under;
 }
 
-const CpuTarget& projectedUnder(Renderer& r, uint32_t index);
+const CpuTarget& groupUnder(Renderer& r, uint32_t index);
 
 // Returns what a backdrop reads beneath the drawing into `top`, the target of the frames below `count`. That is `top`,
-// unless the innermost group among those frames that has an offscreen is projected. A projected group is not a backdrop
-// root, so its offscreen is then read over what lies beneath its plane.
+// unless the innermost group among those frames that has an offscreen is not a backdrop root
+// (prDrawGroupIsBackdropRoot). Its offscreen is then read over what lies beneath the group.
 CpuTarget seenThrough(Renderer& r, uint32_t count, const CpuTarget& top) {
     for (uint32_t i = count; i-- > 0;) {
         if (!r.frames.data[i].layered)
             continue;
         if (prDrawGroupIsBackdropRoot(r.frames.data[i].group))
             return top;
-        const CpuTarget& under = projectedUnder(r, i);
+        const CpuTarget& under = groupUnder(r, i);
         const uint32_t bytes = cpuPixelBytes(top.format);
         size_t size = size_t(prIRectWidth(top.box)) * prIRectHeight(top.box) * bytes;
         CpuTarget out{
@@ -1065,16 +1066,19 @@ CpuTarget seenThrough(Renderer& r, uint32_t count, const CpuTarget& top) {
     return top;
 }
 
-// Returns what lies beneath the projected group at `index`, resampled into its offscreen through the projection. It is
+// Returns what lies beneath the group at `index`, which has an offscreen, resampled into it (Frame::under). It is
 // computed the first time it is read, which is before anything draws over its parent again.
-const CpuTarget& projectedUnder(Renderer& r, uint32_t index) {
+const CpuTarget& groupUnder(Renderer& r, uint32_t index) {
     if (!r.frames.data[index].underReady) {
         CpuTarget beneath = seenThrough(r, index, r.frames.data[index].parent);
         Frame& frame = r.frames.data[index];
         CpuPlacement placement{};
-        placement.kind = PlacementKind_Projective;
-        placement.transform = prAffine2Identity();
-        placement.unproject = frame.projection.layerToTarget;
+        placement.transform = frame.local ? frame.localToDevice.affine : prAffine2Identity();
+        if (frame.projected) {
+            placement.kind = PlacementKind_Projective;
+            placement.transform = prAffine2Identity();
+            placement.unproject = frame.projection.layerToTarget;
+        }
         frame.under = resampleUnder(r, beneath, placement, index, frame.under.box);
         frame.underReady = true;
     }
@@ -1109,7 +1113,7 @@ void pushProjectedGroup(Renderer& r, Frame& frame) {
     r.frames.push(frame);
     if (g->backdrop != nullptr) {
         layer.drawn = box;
-        const CpuTarget& under = projectedUnder(r, r.frames.count - 1);
+        const CpuTarget& under = groupUnder(r, r.frames.count - 1);
         CpuFilterInputs inputs = filterInputs(r, frame, &under);
         cpuApplyFilter(g->backdrop, inputs, layer);
     }
@@ -1270,8 +1274,7 @@ void pushGroup(Renderer& r, const PrDrawCommand& c, const PrDrawCommand* push, u
         if (g->backdrop != nullptr || prDrawFilterReadsBackdrop(g->filter)) {
             CpuTarget beneath = seenThrough(r, r.frames.count, frame.parent);
             frame.under = resampleUnder(r, beneath, placement, r.frames.count, prIRectOutset(box, reach));
-        } else {
-            frame.under = CpuTarget{nullptr, 0, PrIRect{0, 0, 0, 0}, r.target.format, false, PrIRect{0, 0, 0, 0}};
+            frame.underReady = true;
         }
         r.transforms.push(frame.xform);
     } else {
@@ -1282,6 +1285,8 @@ void pushGroup(Renderer& r, const PrDrawCommand& c, const PrDrawCommand* push, u
     }
     if (prIRectIsEmpty(box))
         box = PrIRect{0, 0, 0, 0};
+    if (!frame.underReady)
+        frame.under = CpuTarget{nullptr, 0, box, r.target.format, false, box};
     const uint32_t bytes = cpuPixelBytes(r.target.format);
     size_t size = size_t(prIRectWidth(box)) * prIRectHeight(box) * bytes;
     CpuTarget layer{
@@ -1425,7 +1430,7 @@ void popGroup(Renderer& r) {
         // The frame's own entry is still in place above the frames' count, so a projected group's beneath can be read.
         CpuTarget beneath;
         if (frame.projected)
-            beneath = projectedUnder(r, r.frames.count);
+            beneath = groupUnder(r, r.frames.count);
         else if (frame.local)
             beneath = frame.under;
         else

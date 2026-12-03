@@ -5,11 +5,12 @@
 //
 // A stacking context paints the boxes in it that are below level 0 after its own decoration, and those at level 0 and
 // above after its content, each level in tree order (CSS2/#elaborate-stacking-contexts,
-// css-position-4/#paint-a-stacking-context). Which boxes those are, at which levels and in which contexts, depends only
-// on the box tree and the styles. A context's list is found from the box tree when a paint first needs it. The tree
-// keeps the list current as the tree changes: inserting, removing or restyling a box moves the entries of its subtree,
-// each to its place by level and tree order. Layout changes no list. Each box of a list is where the last layout placed
-// it (LayoutPlacement).
+// css-position-4/#paint-a-stacking-context). Inside a flex or grid container, the children and the boxes in them are in
+// order-modified document order (css-flexbox-2/#painting, css-grid-1/#z-order). Which boxes those are, at which levels
+// and in which contexts, depends only on the box tree and the styles. A context's list is found from the box tree when
+// a paint first needs it. The tree keeps the list current as the tree changes: inserting, removing or restyling a box
+// moves the entries of its subtree, each to its place by level and then by order-modified document order. Layout
+// changes no list. Each box of a list is where the last layout placed it (LayoutPlacement).
 
 #pragma once
 
@@ -22,6 +23,7 @@ PR_ASSUME_NONNULL_BEGIN
 
 namespace pr_impl {
 
+struct LayoutStyles;
 struct LayoutTree;
 
 // A box that paints whole in a stacking context (layoutNodePaintsWhole), at its stack level.
@@ -31,9 +33,9 @@ struct LayoutStackedBox {
 };
 
 // A stacking context's list: the boxes that paint whole in it and that no stacking context inside it contains, sorted
-// by level and then by tree order (CSS2/#elaborate-stacking-contexts). A positioned box at stack level auto is one such
-// box, and the boxes that paint whole in it belong to its context's list, after it. The list depends only on the box
-// tree and the styles, which layout does not change.
+// by level and then by order-modified document order (CSS2/#elaborate-stacking-contexts). A positioned box at stack
+// level auto is one such box, and the boxes that paint whole in it belong to its context's list, after it. The list
+// depends only on the box tree and the styles, which layout does not change.
 struct LayoutStackingList {
     LayoutNodeIndex context;        // kPrLayoutNodeNone if the list is free
     RawArray<LayoutStackedBox> boxes;
@@ -56,8 +58,23 @@ struct LayoutWholePieces {
     uint32_t count;
 };
 
+// A child of a container whose children are in order-modified document order, with its order and its index among its
+// siblings in tree order (layoutStackingItemOrder).
+struct LayoutOrderedChild {
+    int32_t order;
+    uint32_t index;
+    LayoutNodeIndex node;
+};
+
+// Returns the order of a box styled by `style` among its siblings, if it is a child of a flex or grid container
+// (css-display-4/#order-property). A box out of flow is not an item, and its order has no effect
+// (css-flexbox-1/#abspos-items), so it is 0.
+int32_t layoutStackingItemOrder(const LayoutStyles* styles, PrLayoutStyleIndex style);
+
 // The stacking contexts' lists. Each is found when a paint or a hit test first needs it, kept current as the tree
-// changes, and found again if stale.
+// changes, and found again if stale. Only a box that makes a stacking context holds a list. No change keeps the list of
+// other boxes current, so the tree frees a box's list when the box stops making a stacking context
+// (layoutStackingContextChanged).
 //
 // A box that paints whole paints in its list each of its pieces. Its placement gives the first, and the others are in
 // the fragments of the roots of fragmentation contexts that layout registers: a paginated root and multi-column
@@ -66,10 +83,11 @@ struct LayoutWholePieces {
 struct LayoutStacking {
     RawArray<LayoutStackingList> lists;
     RawArray<uint32_t> freeLists;
-    HashIndex byContext;              // `lists` by the context's node
-    uint32_t versions;                // number of list versions given out since the tree was created
-    uint32_t listsFound;              // number of lists found since the last layout or paint began
-    RawArray<LayoutStackedBox> moved; // the boxes a change moves, which each change empties
+    HashIndex byContext;                  // `lists` by the context's node
+    uint32_t versions;                    // number of list versions given out since the tree was created
+    uint32_t listsFound;                  // number of lists found since the last layout or paint began
+    RawArray<LayoutStackedBox> moved;     // the boxes a change moves, which each change empties
+    RawArray<LayoutOrderedChild> ordered; // scratch for sorting children by order, empty between uses
 
     RawArray<LayoutNodeIndex> fragmentationRoots; // sorted, and may hold a node that is no longer a root
     RawArray<LayoutWholePiece> pieces;            // sorted by node
@@ -118,9 +136,13 @@ void layoutStackingRemoving(LayoutTree* tree, LayoutNodeIndex node);
 
 // Inserts the boxes of the subtree of `node` into the list of the context it paints in, each at its place by level and
 // tree order. Called after `node` is inserted, or after the change that layoutStackingRemoving was told of is made.
-// Marks the boxes around it as leading to it if it paints whole or leads to a box that does, and drops its own list if
-// it makes no stacking context.
+// Marks the boxes around it as leading to it if it paints whole or leads to a box that does.
 void layoutStackingInserted(LayoutTree* tree, LayoutNodeIndex node);
+
+// Frees the list of `node` if it no longer makes a stacking context. Called after any change that can decide whether it
+// makes one: a change to its style, a change to its parent's style (which decides whether a z-index applies to it and
+// whether it is laid out as an inline box), and its insertion under a parent.
+void layoutStackingContextChanged(LayoutTree* tree, LayoutNodeIndex node);
 
 // Marks every list stale, because a change of the root makes and unmakes stacking contexts.
 void layoutStackingStaleAll(LayoutTree* tree);
@@ -138,9 +160,16 @@ void layoutStackingAddFragmentationRoot(LayoutTree* tree, LayoutNodeIndex node);
 // Returns the pieces of the box `node`, which paints whole, other than the one that its placement gives.
 LayoutWholePieces layoutWholePiecesOf(const LayoutTree* tree, LayoutNodeIndex node);
 
-// Checks each list that is not stale against finding it again from the box tree. Returns the context of the first list
-// that differs, or kPrLayoutNodeNone.
-uint32_t layoutStackingVerify(const LayoutTree* tree);
+// The first list that layoutStackingVerify found wrong: the context that holds it, or kPrLayoutNodeNone if every list
+// is right, and how it is wrong.
+struct LayoutStackingFailure {
+    LayoutNodeIndex context;
+    const char* PR_NULLABLE problem;
+};
+
+// Checks that each list is held by a box that makes a stacking context, and each list that is not stale against finding
+// it again from the box tree.
+LayoutStackingFailure layoutStackingVerify(const LayoutTree* tree);
 
 } // namespace pr_impl
 

@@ -115,6 +115,7 @@ struct LayoutStyleTraits {
     bool composites;                // its opacity is below one, or `layer`, or its compositing group makes a group
     bool transforms;                // its effects group has a transform other than the identity (layoutHasTransform)
     bool fixedBackground;           // a background layer of its decoration is fixed to the viewport
+    bool outlined;                  // its outline has a style other than none and a nonzero width
 
     // A table's row group, row or cell styled by it may paint whole, and then paints the track backgrounds behind its
     // cells itself.

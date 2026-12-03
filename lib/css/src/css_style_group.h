@@ -21,7 +21,8 @@ enum {
     CssStyleGroup_Background,     // not inherited, read by painting: the background's color and layers, corners, and
                                   // shadows
     CssStyleGroup_Effect,         // not inherited, read by compositing: opacity, transforms and stacking
-    CssStyleGroup_Compositing,    // not inherited, read by compositing: clip paths, masks, filters and blending
+    CssStyleGroup_Compositing,    // not inherited, read by compositing: clip paths, masks, filters, blending and view
+                                  // transition names
     CssStyleGroup_Animation,      // not inherited, which the presentation runs
     CssStyleGroup_Generated,      // not inherited, read by the presentation: generated content, counters, appearance,
                                   // selection

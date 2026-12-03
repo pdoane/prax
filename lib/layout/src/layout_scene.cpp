@@ -310,6 +310,7 @@ void addLayer(LayoutTree* tree, LayoutScene* scene, LayoutNodeIndex node, const 
     layer.segmentStart = scene->segments.count;
     layer.segmentCount = chunk->segments.count;
     uint32_t fixedAt = 0;
+    uint32_t outlinesAt = 0;
     for (uint32_t i = 0; i < chunk->segments.count; ++i) {
         const LayoutPaintSegment& segment = chunk->segments.data[i];
         prDrawListRetain(segment.list);
@@ -318,9 +319,12 @@ void addLayer(LayoutTree* tree, LayoutScene* scene, LayoutNodeIndex node, const 
             scene->fixedClips.push(chunk->fixed.data[fixedAt++].clip);
             fixed = scene->fixedClips.count;
         }
+        bool outlines = outlinesAt < chunk->outlines.count && chunk->outlines.data[outlinesAt] == i;
+        if (outlines)
+            ++outlinesAt;
         scene->segments.push(LayoutSceneSegment{
             segment.list, resolve(tree, scene, index, base, segment.scroll),
-            segment.offset, fixed,
+            segment.offset, fixed, outlines,
         });
     }
     layer.slotStart = scene->slots.count;
@@ -682,6 +686,9 @@ struct Player {
             return;
         LayerEffects e = layerEffects(scene, l, options.effects, options.effectCount);
         float opacity = e.opacity;
+        // The root's layer does not isolate here: play wraps it in the page group, which isolates it together with the
+        // root's background color.
+        bool isolates = l.isolates && l.parent != kPaintScrollNone;
         bool transformed = e.transform != nullptr;
         LayerPlane plane{};
         PrDAffine2 affine{};
@@ -695,7 +702,7 @@ struct Player {
         bool framed = layerFramed(l, fx, transformed);
         PrLayoutVec at{};
         uint32_t outer = frames.place(index, framed, &at);
-        bool grouped = !framed && (fx != nullptr || opacity < 1 || l.isolates) && !projected;
+        bool grouped = !framed && (fx != nullptr || opacity < 1 || isolates) && !projected;
         // A framed layer is placed by its own containers, which stay open after it. Its pieces are in its own frame,
         // which no container open around it is in. A group holds the containers of its layer's pieces.
         PrDrawList* around = list;
@@ -712,14 +719,14 @@ struct Player {
         if (grouped && fx == nullptr) {
             PrDrawGroup group = prDrawGroupDefault();
             group.opacity = opacity;
-            group.isolated = l.isolates;
+            group.isolated = isolates;
             prDrawListPushGroup(list, &group);
         }
         // A projected layer's opacity applies where its plane lands, outside its effects. Effects outside a frame
         // filter all that the containers around them show.
         LayoutEffectsPushed pushed{};
         if (fx != nullptr)
-            pushed = layoutEffectsPush(*fx, projected ? 1 : opacity, l.isolates, list);
+            pushed = layoutEffectsPush(*fx, projected ? 1 : opacity, isolates, list);
         bool scoped = framed || grouped;
         uint32_t outerScope = scoped ? beginScope() : scope;
         uint32_t played = 0;
@@ -949,8 +956,9 @@ struct ScrollFinder {
                 }
                 if (segmentNext && (!slotNext || !before(slotAt, segmentAt))) {
                     const LayoutSceneSegment& segment = scene->segments.data[l.segmentStart + g++];
-                    // A segment fixed to the viewport paints a background, which its box's other segments hold too.
-                    if (segment.fixed != 0)
+                    // A segment fixed to the viewport paints a background, which its box's other segments hold too. An
+                    // outline takes no pointer.
+                    if (segment.fixed != 0 || segment.outlines)
                         continue;
                     while (t < takenEnd && scene->taken.data[t].segment < g - 1)
                         ++t;
@@ -1005,6 +1013,27 @@ struct ScrollFinder {
         piecesTo(nullptr);
     }
 };
+
+// Returns `top` over `bottom`, source-over on encoded values as a target blends, both straight alpha.
+PrColor colorOver(PrColor top, PrColor bottom) {
+    float alpha = top.a + bottom.a * (1 - top.a);
+    if (alpha <= 0)
+        return PrColor{0, 0, 0, 0};
+    auto over = [&](float a, float b) { return (a * top.a + b * bottom.a * (1 - top.a)) / alpha; };
+    return PrColor{over(top.r, bottom.r), over(top.g, bottom.g), over(top.b, bottom.b), alpha};
+}
+
+// Returns true if something blends in the root's layer. The layer then plays in the page group together with the root's
+// background color, separate from the canvas color that the host set (compositing-1/#pagebackdrop).
+bool pageGrouped(const LayoutScene* scene) {
+    return scene->layers.count != 0 && scene->layers.data[0].isolates;
+}
+
+// Returns the color that fills the canvas beneath the root's layer: the host's canvas color, with the root's background
+// color over it unless the page group draws that color.
+PrColor fillColor(const LayoutScene* scene) {
+    return pageGrouped(scene) ? scene->hostCanvasColor : colorOver(scene->rootBackground, scene->hostCanvasColor);
+}
 
 // Adds to `runs` the root's background layers drawn over `canvas`, from the bottom up, positioned in the root's boxes,
 // with its border box at `border` (css-backgrounds-3/#root-background). A layer fixed to the viewport is a run of its
@@ -1127,15 +1156,6 @@ void drawRoots(LayoutTree* tree) {
     }
 }
 
-// Returns `top` over `bottom`, source-over on encoded values as a target blends, both straight alpha.
-PrColor colorOver(PrColor top, PrColor bottom) {
-    float alpha = top.a + bottom.a * (1 - top.a);
-    if (alpha <= 0)
-        return PrColor{0, 0, 0, 0};
-    auto over = [&](float a, float b) { return (a * top.a + b * bottom.a * (1 - top.a)) / alpha; };
-    return PrColor{over(top.r, bottom.r), over(top.g, bottom.g), over(top.b, bottom.b), alpha};
-}
-
 } // namespace
 
 bool layoutSceneIsCurrent(const LayoutTree* tree) {
@@ -1167,7 +1187,8 @@ const PrLayoutScene* layoutScene(LayoutTree* tree) {
     unscened = {};
     scene->pixelRatio = tree->styles->targetPixelRatio;
     scene->caretHidden = tree->carets.hidden;
-    scene->canvasColor = prColorFromColor16(tree->canvasColor);
+    scene->hostCanvasColor = prColorFromColor16(tree->canvasColor);
+    scene->rootBackground = PrColor{0, 0, 0, 0};
     scene->viewportWheelEvents = tree->viewportWheelEvents;
     scene->scrollbarsWhileActive = tree->scrollbarsWhileActive;
     const LayoutFragment* viewport = tree->fragment;
@@ -1181,7 +1202,7 @@ const PrLayoutScene* layoutScene(LayoutTree* tree) {
             // A background that blends draws its color in its group (canvasLayers).
             PrColor background = prColorFromColor16(scene->canvasDecoration.background);
             if (!layoutBackgroundAt(&tree->styles->backgrounds, scene->canvasDecoration.backgroundLayers).blends)
-                scene->canvasColor = colorOver(background, scene->canvasColor);
+                scene->rootBackground = background;
             scene->canvasLayersHash =
                 layoutBackgroundAt(&tree->styles->backgrounds, scene->canvasDecoration.backgroundLayers).hash;
             scene->canvasBorder = layoutRectAt(root.offset, root.fragment->extent);
@@ -1270,21 +1291,40 @@ void layoutScenePlay(const LayoutScene* scene, PrDrawList* list, const PrLayoutS
             .offsets = offsets.data,
             .frames = {.scene = scene},
         };
-        if (scene->canvasColor.a > 0 && !filled) {
+        // A canvas fill also covers the viewport's scrollbar gutters.
+        auto fill = [&](PrColor color) {
+            if (color.a <= 0)
+                return;
             if (scene->viewportGutters) {
                 PrRect viewport{
                     0, 0, prLayoutUnitToPx(scene->canvasViewport.x),
                     prLayoutUnitToPx(scene->canvasViewport.y),
                 };
-                prDrawListRect(list, viewport, {.color = scene->canvasColor, .edges = PrDrawEdges_Snapped});
+                prDrawListRect(list, viewport, {.color = color, .edges = PrDrawEdges_Snapped});
             }
             player.enter(0, kPaintScrollNone);
-            prDrawListRect(list, prLayoutRectToPx(scene->canvas),
-                {.color = scene->canvasColor, .edges = PrDrawEdges_Snapped});
+            prDrawListRect(list, prLayoutRectToPx(scene->canvas), {.color = color, .edges = PrDrawEdges_Snapped});
+        };
+        // What blends in the root's layer blends with the root's background, in the page group, whose backdrop is
+        // transparent and which composites over the color that the host set beneath the root
+        // (compositing-1/#pagebackdrop). The root is a backdrop root (filter-effects-2/#BackdropRoot), so a backdrop in
+        // the page reads nothing of that color either.
+        bool page = pageGrouped(scene);
+        if (!filled)
+            fill(fillColor(scene));
+        if (page) {
+            player.closeTo(0);
+            PrDrawGroup group = prDrawGroupDefault();
+            group.isolated = true;
+            group.backdropRoot = true;
+            prDrawListPushGroup(list, &group);
+            fill(scene->rootBackground);
         }
         player.canvas();
         player.layer(0);
         player.closeTo(0);
+        if (page)
+            prDrawListPopGroup(list);
         player.reset();
     };
     if (scene->pages.count == 0 || content) {
@@ -1294,7 +1334,7 @@ void layoutScenePlay(const LayoutScene* scene, PrDrawList* list, const PrLayoutS
         // its box and its content clipped to its bleed area, as prLayoutTreePaintPage records it. Nothing plays between
         // or around the sheets.
         PrLayoutVec port = scene->scrolls.data[0].portExtent;
-        PrColor16 canvas = prColor16FromColor(scene->canvasColor);
+        PrColor16 canvas = prColor16FromColor(fillColor(scene));
         for (uint32_t i = 0; i < scene->pages.count; ++i) {
             const LayoutScenePage& page = scene->pages.data[i];
             PrLayoutPageSheet sheet = prLayoutPageBoxSheet(&page.box);
@@ -1530,7 +1570,7 @@ void prLayoutScenePlay(const PrLayoutScene* scene, PrDrawList* list, const PrLay
 }
 
 PrColor16 prLayoutSceneCanvasColor(const PrLayoutScene* scene) {
-    return prColor16FromColor(scene->canvasColor);
+    return prColor16FromColor(fillColor(scene));
 }
 
 uint32_t prLayoutSceneEmbeds(const PrLayoutScene* scene, PrLayoutSceneEmbed* PR_NULLABLE out, uint32_t capacity) {

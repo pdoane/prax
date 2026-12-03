@@ -14,11 +14,57 @@ namespace pr_impl {
 
 namespace {
 
+// Returns the order of the child `node` of a flex or grid container among its siblings (layoutStackingItemOrder). Text
+// is in an anonymous item at order 0.
+int32_t orderOf(const LayoutTree* tree, LayoutNodeIndex node) {
+    const LayoutTreeNode& n = layoutTreeNode(tree, node);
+    return layoutKindIsBox(n.kind) ? layoutStackingItemOrder(tree->styles, n.style) : 0;
+}
+
+// Returns true if order-modified document order differs from tree order for the children of `node`: `node` lays them
+// out as items, and an item has an order other than 0 (css-display-4/#order-modified-document-order).
+bool reordersChildren(const LayoutTree* tree, LayoutNodeIndex node) {
+    const LayoutTreeNode& n = layoutTreeNode(tree, node);
+    if (!layoutChildrenAreItems(n.children))
+        return false;
+    for (LayoutNodeIndex child = n.first; child != kPrLayoutNodeNone; child = layoutTreeNode(tree, child).next) {
+        if (orderOf(tree, child) != 0)
+            return true;
+    }
+    return false;
+}
+
+// Calls `fn` for each child of `node`, in order-modified document order, which is tree order unless reordersChildren.
+// Children that are reordered are sorted in `ordered`, past what it holds, which `fn` may use the same way; the call
+// leaves `ordered` as it found it.
+template <typename Fn>
+void eachChild(const LayoutTree* tree, LayoutNodeIndex node, RawArray<LayoutOrderedChild>& ordered, Fn fn) {
+    if (!reordersChildren(tree, node)) {
+        for (LayoutNodeIndex child = layoutTreeNode(tree, node).first; child != kPrLayoutNodeNone;
+                child = layoutTreeNode(tree, child).next)
+            fn(child);
+        return;
+    }
+    uint32_t start = ordered.count;
+    for (LayoutNodeIndex child = layoutTreeNode(tree, node).first; child != kPrLayoutNodeNone;
+            child = layoutTreeNode(tree, child).next)
+        ordered.push(LayoutOrderedChild{orderOf(tree, child), ordered.count - start, child});
+    uint32_t end = ordered.count;
+    sortItems(Span<LayoutOrderedChild>{ordered.data + start, end - start},
+        [](const LayoutOrderedChild& a, const LayoutOrderedChild& b) {
+            return a.order < b.order || (a.order == b.order && a.index < b.index);
+        });
+    for (uint32_t i = start; i < end; ++i)
+        fn(ordered.data[i].node);
+    ordered.count = start;
+}
+
 // Appends to `out` the boxes in the subtree of `node` that paint whole in the stacking context that `node` paints in,
-// in tree order: `node` if it paints whole, and the boxes inside it unless it makes a stacking context of its own. A
-// node absent from the final tree, and everything it holds, contributes none (layoutIsAbsent). A fresh search also
-// visits the nodes that do not lead to a box that paints whole.
-void collect(const LayoutTree* tree, LayoutNodeIndex node, bool fresh, RawArray<LayoutStackedBox>& out) {
+// in order-modified document order: `node` if it paints whole, and the boxes inside it unless it makes a stacking
+// context of its own. A node absent from the final tree, and everything it holds, contributes none (layoutIsAbsent). A
+// fresh search also visits the nodes that do not lead to a box that paints whole. `ordered` is scratch for eachChild.
+void collect(const LayoutTree* tree, LayoutNodeIndex node, bool fresh, RawArray<LayoutStackedBox>& out,
+        RawArray<LayoutOrderedChild>& ordered) {
     const LayoutTreeNode& n = layoutTreeNode(tree, node);
     if ((!fresh && !n.leadsWhole) || n.kind == PrLayoutNodeKind_Text || n.kind == PrLayoutNodeKind_LineBreak ||
             layoutIsAbsent(tree, node))
@@ -27,8 +73,7 @@ void collect(const LayoutTree* tree, LayoutNodeIndex node, bool fresh, RawArray<
         out.push(LayoutStackedBox{node, layoutStackLevel(tree, node)});
     if (layoutIsStackingContext(tree, node))
         return;
-    for (LayoutNodeIndex child = n.first; child != kPrLayoutNodeNone; child = layoutTreeNode(tree, child).next)
-        collect(tree, child, fresh, out);
+    eachChild(tree, node, ordered, [&](LayoutNodeIndex child) { collect(tree, child, fresh, out, ordered); });
 }
 
 // A box found for a list, with its position in tree order among the list's boxes.
@@ -37,12 +82,12 @@ struct FoundBox {
     uint32_t order;
 };
 
-// Sets `out` to the list of the stacking context `context`, found from the box tree.
-void findList(const LayoutTree* tree, LayoutNodeIndex context, bool fresh, RawArray<LayoutStackedBox>& out, uint32_t* zero) {
+// Sets `out` to the list of the stacking context `context`, found from the box tree. `ordered` is scratch for
+// eachChild.
+void findList(const LayoutTree* tree, LayoutNodeIndex context, bool fresh, RawArray<LayoutStackedBox>& out, uint32_t* zero,
+        RawArray<LayoutOrderedChild>& ordered) {
     out.clear();
-    for (LayoutNodeIndex child = layoutTreeNode(tree, context).first; child != kPrLayoutNodeNone;
-            child = layoutTreeNode(tree, child).next)
-        collect(tree, child, fresh, out);
+    eachChild(tree, context, ordered, [&](LayoutNodeIndex child) { collect(tree, child, fresh, out, ordered); });
     RawArray<FoundBox> found;
     for (uint32_t i = 0; i < out.count; ++i)
         found.push(FoundBox{out.data[i], i});
@@ -78,9 +123,10 @@ uint32_t depthOf(const LayoutTree* tree, LayoutNodeIndex node) {
     return depth;
 }
 
-// Returns true if `a` is before `b` in tree order, given that both are in one tree. The cost is their depths plus the
-// siblings between their subtrees, walked from both ends.
-bool treeBefore(const LayoutTree* tree, LayoutNodeIndex a, LayoutNodeIndex b) {
+// Returns true if `a` precedes `b` in order-modified document order, given that both are in one tree
+// (css-flexbox-2/#painting, css-grid-1/#z-order). The cost is their depths plus the siblings between their subtrees,
+// walked from both ends.
+bool orderModifiedBefore(const LayoutTree* tree, LayoutNodeIndex a, LayoutNodeIndex b) {
     if (a == b)
         return false;
     uint32_t da = depthOf(tree, a);
@@ -99,7 +145,15 @@ bool treeBefore(const LayoutTree* tree, LayoutNodeIndex a, LayoutNodeIndex b) {
         a = layoutTreeNode(tree, a).parent;
         b = layoutTreeNode(tree, b).parent;
     }
-    // Siblings: each walks forward from its own position until it meets the other or ends.
+    // Sibling items with different orders sort by order. Otherwise, each sibling walks forward from its own position
+    // until it meets the other or ends.
+    LayoutNodeIndex parent = layoutTreeNode(tree, a).parent;
+    if (parent != kPrLayoutNodeNone && layoutChildrenAreItems(layoutTreeNode(tree, parent).children)) {
+        int32_t orderA = orderOf(tree, a);
+        int32_t orderB = orderOf(tree, b);
+        if (orderA != orderB)
+            return orderA < orderB;
+    }
     for (LayoutNodeIndex x = a, y = b;;) {
         x = layoutTreeNode(tree, x).next;
         if (x == b || y == kPrLayoutNodeNone)
@@ -111,12 +165,12 @@ bool treeBefore(const LayoutTree* tree, LayoutNodeIndex a, LayoutNodeIndex b) {
 }
 
 // Returns the index in `list` at which the box `node` at `level` is or would go: after the boxes at lower levels, and
-// after those at its level that precede it in tree order.
+// after those at its level that precede it in order-modified document order.
 uint32_t placeOf(const LayoutTree* tree, const LayoutStackingList& list, LayoutNodeIndex node, int32_t level) {
     const LayoutStackedBox* boxes = list.boxes.data;
     uint32_t first = partitionPoint(0, list.boxes.count, [&](uint32_t i) { return boxes[i].level < level; });
     uint32_t end = partitionPoint(first, list.boxes.count, [&](uint32_t i) { return boxes[i].level == level; });
-    return partitionPoint(first, end, [&](uint32_t i) { return treeBefore(tree, boxes[i].node, node); });
+    return partitionPoint(first, end, [&](uint32_t i) { return orderModifiedBefore(tree, boxes[i].node, node); });
 }
 
 // Returns the list of the context that `node` paints in if the cache holds it current, and null otherwise. A stale list
@@ -198,6 +252,10 @@ void findPieces(const LayoutTree* tree) {
 
 } // namespace
 
+int32_t layoutStackingItemOrder(const LayoutStyles* styles, PrLayoutStyleIndex style) {
+    return layoutStyleTraits(styles, style).positioned ? 0 : layoutFlexStyle(styles, style).order;
+}
+
 bool layoutNodePaintsWholeAs(const LayoutTree* tree, LayoutNodeIndex node, PrLayoutStyleIndex style) {
     const LayoutTreeNode& n = layoutTreeNode(tree, node);
     if (!layoutKindIsBox(n.kind) || n.parent == kPrLayoutNodeNone ||
@@ -247,7 +305,7 @@ LayoutStackedBoxes layoutStackingList(const LayoutTree* tree, LayoutNodeIndex co
     }
     LayoutStackingList& list = s.lists.data[at];
     if (list.stale) {
-        findList(tree, context, false, list.boxes, &list.zero);
+        findList(tree, context, false, list.boxes, &list.zero, s.ordered);
         list.stale = false;
         list.version = ++s.versions;
         ++s.listsFound;
@@ -266,7 +324,7 @@ void layoutStackingRemoving(LayoutTree* tree, LayoutNodeIndex node) {
         return;
     LayoutStacking& s = tree->stacking;
     s.moved.clear();
-    collect(tree, node, false, s.moved);
+    collect(tree, node, false, s.moved, s.ordered);
     for (uint32_t i = 0; i < s.moved.count; ++i) {
         const LayoutStackedBox& box = s.moved.data[i];
         uint32_t at = placeOf(tree, *list, box.node, box.level);
@@ -286,12 +344,6 @@ void layoutStackingRemoving(LayoutTree* tree, LayoutNodeIndex node) {
 void layoutStackingInserted(LayoutTree* tree, LayoutNodeIndex node) {
     LayoutStacking& s = tree->stacking;
     LayoutTreeNode& n = tree->nodes.data[node];
-    // If no list is held, as while a tree is built, only the marks change.
-    if (s.lists.count != 0 && !layoutIsStackingContext(tree, node)) {
-        uint32_t own = listAt(s, node);
-        if (own != kHashMissing)
-            dropList(s, own);
-    }
     // The marks are a superset of the boxes that paint whole, and the record's traits alone decide them.
     if (layoutKindIsBox(n.kind) && layoutStyleTraits(tree->styles, n.style).mayPaintWhole)
         n.leadsWhole = true;
@@ -307,13 +359,22 @@ void layoutStackingInserted(LayoutTree* tree, LayoutNodeIndex node) {
     if (list == nullptr)
         return;
     s.moved.clear();
-    collect(tree, node, false, s.moved);
+    collect(tree, node, false, s.moved, s.ordered);
     for (uint32_t i = 0; i < s.moved.count; ++i) {
         const LayoutStackedBox& box = s.moved.data[i];
         list->boxes.insert(placeOf(tree, *list, box.node, box.level), box);
     }
     if (s.moved.count != 0)
         listChanged(s, *list);
+}
+
+void layoutStackingContextChanged(LayoutTree* tree, LayoutNodeIndex node) {
+    // If no list is held, as while a tree is built, there is none to free.
+    if (tree->stacking.lists.count == 0 || layoutIsStackingContext(tree, node))
+        return;
+    uint32_t at = listAt(tree->stacking, node);
+    if (at != kHashMissing)
+        dropList(tree->stacking, at);
 }
 
 void layoutStackingStaleAll(LayoutTree* tree) {
@@ -336,6 +397,7 @@ void layoutStackingReset(LayoutStacking& stacking) {
     stacking.freeLists.reset();
     stacking.byContext.reset();
     stacking.moved.reset();
+    stacking.ordered.reset();
     stacking.fragmentationRoots.reset();
     stacking.pieces.reset();
     stacking.piecesFound = false;
@@ -383,22 +445,30 @@ LayoutWholePieces layoutWholePiecesOf(const LayoutTree* tree, LayoutNodeIndex no
     return LayoutWholePieces{pieces.data + at, stop - at};
 }
 
-uint32_t layoutStackingVerify(const LayoutTree* tree) {
+LayoutStackingFailure layoutStackingVerify(const LayoutTree* tree) {
     const LayoutStacking& stacking = tree->stacking;
     RawArray<LayoutStackedBox> boxes;
-    LayoutNodeIndex differs = kPrLayoutNodeNone;
-    for (uint32_t i = 0; i < stacking.lists.count && differs == kPrLayoutNodeNone; ++i) {
+    RawArray<LayoutOrderedChild> ordered;
+    LayoutStackingFailure failure{.context = kPrLayoutNodeNone};
+    for (uint32_t i = 0; i < stacking.lists.count && failure.context == kPrLayoutNodeNone; ++i) {
         const LayoutStackingList& list = stacking.lists.data[i];
-        if (list.context == kPrLayoutNodeNone || list.stale || !tree->nodes.data[list.context].live)
+        if (list.context == kPrLayoutNodeNone || !tree->nodes.data[list.context].live)
+            continue;
+        if (!layoutIsStackingContext(tree, list.context)) {
+            failure = {list.context, "a box that makes no stacking context holds a stacking list"};
+            continue;
+        }
+        if (list.stale)
             continue;
         uint32_t zero = 0;
-        findList(tree, list.context, true, boxes, &zero);
+        findList(tree, list.context, true, boxes, &zero, ordered);
         if (boxes.count != list.boxes.count || zero != list.zero ||
                 !prMemEquals(boxes.data, list.boxes.data, sizeof(LayoutStackedBox) * boxes.count))
-            differs = list.context;
+            failure = {list.context, "the cached stacking list differs from finding it again"};
     }
     boxes.reset();
-    return differs;
+    ordered.reset();
+    return failure;
 }
 
 } // namespace pr_impl

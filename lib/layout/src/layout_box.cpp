@@ -572,7 +572,7 @@ bool layoutIsStackingContextAs(const LayoutTree* tree, LayoutNodeIndex node, PrL
     if (!layoutStyleTraits(tree->styles, style).mayStack)
         return false;
     const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, style);
-    if (box.position == PrLayoutPosition_Fixed || box.position == PrLayoutPosition_Sticky ||
+    if (box.position == PrLayoutPosition_Fixed || box.position == PrLayoutPosition_Sticky || box.stacks ||
             box.display == PrLayoutDisplay_PageMargin || (box.zIndexed && layoutZIndexApplies(tree, node, box)))
         return true;
     const LayoutStyleTraits& traits = layoutStyleTraits(tree->styles, style);
@@ -583,12 +583,14 @@ bool layoutIsStackingContextAs(const LayoutTree* tree, LayoutNodeIndex node, PrL
 
 bool layoutPaintsWholeAs(const LayoutTree* tree, LayoutNodeIndex node, PrLayoutStyleIndex style) {
     const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, style);
-    return box.position != PrLayoutPosition_Static || box.transformed || layoutOwnsLayer(tree->styles, style) ||
-        box.display == PrLayoutDisplay_PageMargin || (box.zIndexed && layoutInItemContainer(tree, node));
+    return box.position != PrLayoutPosition_Static || box.transformed || box.stacks ||
+        layoutOwnsLayer(tree->styles, style) || box.display == PrLayoutDisplay_PageMargin ||
+        (box.zIndexed && layoutInItemContainer(tree, node));
 }
 
 bool layoutInlinePaintsWhole(const LayoutStyles* styles, PrLayoutStyleIndex style) {
-    return layoutBoxStyle(styles, style).position != PrLayoutPosition_Static || layoutInlineOwnsLayer(styles, style);
+    const PrLayoutBoxStyle& box = layoutBoxStyle(styles, style);
+    return box.position != PrLayoutPosition_Static || box.stacks || layoutInlineOwnsLayer(styles, style);
 }
 
 bool layoutOwnsLayer(const LayoutStyles* styles, PrLayoutStyleIndex style) {
@@ -626,11 +628,11 @@ LayoutStyleTraits layoutStyleTraitsFromIndex(const LayoutStyles* styles, PrLayou
     bool moved = box.position != PrLayoutPosition_Static || box.display == PrLayoutDisplay_PageMargin;
     const PrLayoutFlexStyle& flex = layoutTableAt(styles->flex, record.groups[PrLayoutGroup_Flex]);
     uint32_t justifySelf = flex.justifySelf & kPrLayoutAlignmentValueMask;
-    PrLayoutBackgroundIndex backgrounds =
-        layoutTableAt(styles->decoration, record.groups[PrLayoutGroup_Decoration]).backgroundLayers;
+    const PrLayoutDecorationStyle& decoration =
+        layoutTableAt(styles->decoration, record.groups[PrLayoutGroup_Decoration]);
     bool fixedBackground = false;
-    if (backgrounds != kPrLayoutBackgroundNone) {
-        const LayoutBackground& layers = layoutBackgroundAt(&styles->backgrounds, backgrounds);
+    if (decoration.backgroundLayers != kPrLayoutBackgroundNone) {
+        const LayoutBackground& layers = layoutBackgroundAt(&styles->backgrounds, decoration.backgroundLayers);
         for (uint32_t i = 0; i < layers.count && !fixedBackground; ++i)
             fixedBackground = layers.layers[i].attachment == PrLayoutBackgroundAttachment_Fixed;
     }
@@ -655,16 +657,17 @@ LayoutStyleTraits layoutStyleTraitsFromIndex(const LayoutStyles* styles, PrLayou
         .childKind = layoutChildKindFromStyle(PrLayoutNodeKind_Element, &box, positioned),
         .vertical = vertical,
         .positioned = positioned,
-        .mayPaintWhole = moved || layered || box.zIndexed,
+        .mayPaintWhole = moved || layered || box.zIndexed || box.stacks,
         .mayStack = box.position == PrLayoutPosition_Fixed || box.position == PrLayoutPosition_Sticky || box.zIndexed ||
-            layered || box.display == PrLayoutDisplay_PageMargin,
+            box.stacks || layered || box.display == PrLayoutDisplay_PageMargin,
         .children = children,
         .justifies = justifySelf != PrLayoutAlignment_Auto && justifySelf != PrLayoutAlignment_Normal,
         .justifiesItems = (flex.justifyItems & kPrLayoutAlignmentValueMask) != PrLayoutAlignment_Normal,
         .composites = effects.opacity < 1 || effects.layer || grouped,
         .transforms = transforms,
         .fixedBackground = fixedBackground,
-        .wholeTablePart = (moved || layered || box.zIndexed) && (layoutDisplayIsRowGroup(box.display) ||
+        .outlined = decoration.outlineStyle != PrDrawBorderStyle_None && decoration.outlineWidth > kLayoutUnitZero,
+        .wholeTablePart = (moved || layered || box.zIndexed || box.stacks) && (layoutDisplayIsRowGroup(box.display) ||
             box.display == PrLayoutDisplay_TableRow || box.display == PrLayoutDisplay_TableCell),
         .multiColumn = multiColumn,
         .ellipsis = box.textOverflow == PrLayoutTextOverflow_Ellipsis && box.overflowX != PrLayoutOverflow_Visible && !vertical,
@@ -683,11 +686,11 @@ bool layoutHoldsAll(const LayoutTree* tree, LayoutNodeIndex node) {
     if (n.kind == PrLayoutNodeKind_Text || n.kind == PrLayoutNodeKind_LineBreak)
         return false;
     const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, n.style);
-    // A transform does not apply to an inline box, and a filter does. A filtered root holds nothing: its fixed boxes
-    // stay the viewport's (filter-effects-1/#FilterProperty).
+    // A transform and All do not apply to an inline box, and a filter does. A filtered root holds nothing: its fixed
+    // boxes stay the viewport's (filter-effects-1/#FilterProperty).
     if (box.filtered && n.parent != kPrLayoutNodeNone)
         return true;
-    return box.transformed && !layoutIsInlineBox(tree, node);
+    return (box.transformed || box.holds == PrLayoutHeldBoxes_All) && !layoutIsInlineBox(tree, node);
 }
 
 LayoutNodeIndex layoutNodeHolder(const LayoutTree* tree, LayoutNodeIndex node, LayoutNodeIndex* PR_NULLABLE containing) {

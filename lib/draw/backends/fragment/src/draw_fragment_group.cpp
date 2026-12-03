@@ -101,19 +101,19 @@ uint32_t stackedOf(FragmentWalk& w, uint32_t top, uint32_t under, PrColor16 colo
     return texture;
 }
 
-uint32_t projectedBeneath(FragmentWalk& w, uint32_t layer, PrDrawLayerCause cause);
+uint32_t seenBeneath(FragmentWalk& w, uint32_t layer, PrDrawLayerCause cause);
 void placeLayer(FragmentWalk& w, FragmentPaint& r, const FragmentLayer& layer, const PrMatrix3& toSpace,
     PrDrawExtend extend = PrDrawExtend_None);
 
 // Writes the textures that a backdrop reads beneath drawing into the layer, bottom first, and returns their number.
 // They are in the layer's pixels, over `read`. The layer is read over what lies beneath the target if it is the list's
-// own layer, and over what lies beneath a projected group's plane if it holds that plane. Writes whether the color
-// beneath the target lies under them. `cause` is what reads them.
+// own layer, and over what lies beneath its group if the group is not a backdrop root. Writes whether the color beneath
+// the target lies under them. `cause` is what reads them.
 uint32_t texturesUnder(FragmentWalk& w, uint32_t layer, PrIRect read, PrDrawLayerCause cause, uint32_t out[2], bool* colored) {
     *colored = false;
     uint32_t top = w.b->layers.data[layer - 1].texture;
     if (layer != w.root) {
-        uint32_t below = projectedBeneath(w, layer, cause);
+        uint32_t below = seenBeneath(w, layer, cause);
         uint32_t count = 0;
         if (below != 0)
             out[count++] = below;
@@ -157,38 +157,38 @@ uint32_t resampledUnder(FragmentWalk& w, uint32_t beneath, const PrMatrix3& toDe
     return under;
 }
 
-// Returns the texture of what lies beneath the plane of the projected group whose layer is `layer`, resampled into that
-// layer, or 0 if `layer` is not the layer of a projected group that is not a backdrop root. It is built the first time
-// a backdrop reads it, which is before anything draws over the group's parent again. `cause` is what reads it.
-uint32_t projectedBeneath(FragmentWalk& w, uint32_t layer, PrDrawLayerCause cause) {
+// Returns the texture of what lies beneath the group whose layer is `layer`, resampled into that layer
+// (FragmentGroupFrame::seen), or 0 if `layer` is not the layer of a group that is not a backdrop root. It is built the
+// first time a backdrop reads it, which is before anything draws over the group's parent again. `cause` is what reads
+// it.
+uint32_t seenBeneath(FragmentWalk& w, uint32_t layer, PrDrawLayerCause cause) {
     for (uint32_t i = w.groups.count; i-- > 0;) {
         if (w.groups.data[i].layer != layer)
             continue;
-        if (!w.groups.data[i].projected || prDrawGroupIsBackdropRoot(w.groups.data[i].group))
+        if (prDrawGroupIsBackdropRoot(w.groups.data[i].group) || w.groups.data[i].beneath == 0)
             return 0;
-        if (w.groups.data[i].beneath == 0)
-            return 0;
-        if (w.groups.data[i].under == 0) {
+        if (w.groups.data[i].seen == 0) {
             const FragmentLayer drawn = w.b->layers.data[layer - 1];
             FragmentGroupFrame frame = w.groups.data[i];
-            uint32_t under = resampledUnder(w, frame.beneath, frame.toDevice, prIRectAt(drawn.origin, drawn.extent), cause);
-            w.groups.data[i].under = fragmentLayerIndex(w, under) + 1;
+            uint32_t seen = resampledUnder(w, frame.beneath, frame.toDevice, prIRectAt(drawn.origin, drawn.extent), cause);
+            w.groups.data[i].seen = fragmentLayerIndex(w, seen) + 1;
         }
-        return w.b->layers.data[w.groups.data[i].under - 1].texture;
+        return w.b->layers.data[w.groups.data[i].seen - 1].texture;
     }
     return 0;
 }
 
 // Returns the texture of what lies beneath a group, over the box. This is the layer that the group draws over. If that
-// is the list's own layer, the texture is that layer read over what lies beneath the target, and if it holds a
-// projected group's plane, that layer read over what lies beneath the plane. Only a host redraw takes a pass. What lies
-// beneath the target is read alone only if the list drew nothing in the box. `cause` is what reads the texture.
+// is the list's own layer, the texture is that layer read over what lies beneath the target, and if it is the layer of
+// a group that is not a backdrop root, that layer read over what lies beneath that group. Only a host redraw takes a
+// pass. What lies beneath the target is read alone only if the list drew nothing in the box. `cause` is what reads the
+// texture.
 uint32_t underOf(FragmentWalk& w, const FragmentGroupFrame& frame, PrIRect box, PrDrawLayerCause cause) {
     if (frame.under == 0)
         return 0;
     uint32_t under = w.b->layers.data[frame.under - 1].texture;
     if (frame.under != w.root) {
-        uint32_t below = projectedBeneath(w, frame.under, cause);
+        uint32_t below = seenBeneath(w, frame.under, cause);
         // A layer that nothing has drawn into is transparent over what lies beneath it. The reader still needs a
         // texture if nothing lies beneath.
         if (below != 0 && fragmentLayerIsBlank(w, frame.under))
@@ -297,6 +297,7 @@ bool pushLocalGroup(FragmentWalk& w, const PrDrawCommand& c, FragmentGroupFrame&
     if (prIRectIsEmpty(box))
         return false;
     // What lies beneath, resampled into the group's space.
+    frame.beneath = frame.under;
     uint32_t under = 0;
     if (g.backdrop != nullptr && frame.under != 0)
         under = resampledUnder(w, frame.under, frame.toDevice, prIRectOutset(box, reach), PrDrawLayerCause_Backdrop);
@@ -554,6 +555,8 @@ void pushGroup(FragmentWalk& w, const PrDrawCommand& c, const PrDrawCommand* pus
         pushHiddenGroup(w, frame);
         return;
     }
+    frame.beneath = frame.under;
+    frame.toDevice = prMatrix3FromAffine2(prAffine2Identity());
     uint32_t backdrop = 0;
     FragmentWalkClip outer = fragmentClipOf(w);
     if (g.backdrop != nullptr && frame.under != 0) {

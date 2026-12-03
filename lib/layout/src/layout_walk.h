@@ -7,10 +7,14 @@
 //
 // A stacking context paints in phases (CSS2/#elaborate-stacking-contexts, css-position-4/#paint-a-stacking-context):
 // its own background and border, then the boxes of its list below level 0, then the backgrounds and borders of the
-// block boxes in its flow, then its floats, then their inline content, and then the boxes of its list at level 0 and
-// above, each whole (layout_stacking.h). The phases of its content skip every box that paints whole, because a list
-// holds those boxes. A box that paints whole and makes no stacking context paints only its own content's phases, and
-// the boxes that paint whole in it belong to its context. A float paints as if it made a stacking context, as an
+// block boxes in its flow, then its floats, then their inline content, then its own outline and those of the boxes in
+// its flow, and then the boxes of its list at level 0 and above, each whole (layout_stacking.h). Outlines paint over
+// the content in flow, so that content cannot hide them, and under the boxes of the list, which can
+// (w3c/csswg-drafts#14513). A box that paints whole, a float and an inline-block each paint the outlines of their own
+// content after their inline content in the same way. The outlines phase reaches only the boxes that lead to an outline
+// (LayoutTreeNode::leadsOutline). The phases of its content skip every box that paints whole, because a list holds
+// those boxes. A box that paints whole and makes no stacking context paints only its own content's phases, and the
+// boxes that paint whole in it belong to its context. A float paints as if it made a stacking context, as an
 // inline-block does on its line, and so does a flex item, with its container's inline content.
 //
 // A box of a list paints where the last layout placed it (LayoutPlacement), in its own containers: the boxes that clip
@@ -47,6 +51,8 @@ enum {
     LayoutPhase_Blocks,             // the backgrounds and borders of the block boxes in flow
     LayoutPhase_Floats,             // the floats, each as if it made a stacking context
     LayoutPhase_Inlines,            // their inline content
+    LayoutPhase_Outlines,           // the outlines of the boxes that the other phases visit; only for a visitor that
+                                    // draws outlines (LayoutWalkVisitor::kOutlines)
     LayoutPhase_Body,               // a box that paints whole, all of its phases; a cache key, not a pass
     LayoutPhase_Atomic,             // an inline-block in its line's inline content, or a float: its decoration, then
                                     // its block-level content, its floats and its inline content; a cache key, not a
@@ -185,11 +191,16 @@ typedef uint8_t LayoutPushed;
 // own it takes separately rather than visiting them, and where it replays its cached recording of a subtree or a run of
 // children for a phase.
 struct LayoutWalkVisitor {
+    // True for a visitor that draws outlines, for which the walk visits each box's outline in the outlines phase.
+    static constexpr bool kOutlines = false;
+
     // Returns true if the walk enters the subtree of `fragment` at `offset`.
     bool enters(const LayoutFragment*, PrLayoutVec) const { return true; }
 
-    // Called for a box's border box.
+    // `box` is called with a box's border box to record its decoration. `outline` is called with it in the outlines
+    // phase to record its outline.
     void box(const LayoutFragment*, PrLayoutRect, bool, bool) {}
+    void outline(const LayoutFragment*, PrLayoutRect, bool) {}
 
     // Called for an inline box's row around a block-level box inside it, which paints nothing: in the blocks phase,
     // beneath the block, and again in the inlines phase, among the inline box's parts on lines in content order.
@@ -453,6 +464,48 @@ struct LayoutWalk {
 
     // --- Lines ---
 
+    // Returns true if `child`, a child of a line whose ellipsis starts at `ellipsisAt`, is content that the ellipsis
+    // replaces, which does not paint. That content is the glyphs of text past the ellipsis, each atomic inline that
+    // starts at or past the ellipsis along the line, and the parts of inline boxes that the ellipsis marks
+    // (LayoutFragmentFlag_Elided).
+    static bool elided(const LayoutChild& child, PrLayoutUnit ellipsisAt) {
+        const LayoutFragment* c = child.fragment;
+        if (c->kind == LayoutFragmentKind_Inline)
+            return (c->flags & LayoutFragmentFlag_Elided) != 0;
+        return (c->kind == LayoutFragmentKind_Box || c->kind == LayoutFragmentKind_Replaced) &&
+            child.offset.x >= ellipsisAt;
+    }
+
+    // Returns where the ellipsis that ends `line` starts along it, or kLayoutUnitMax if the line has none that shows.
+    PrLayoutUnit ellipsisStart(const LayoutFragment* line) {
+        if ((line->flags & LayoutFragmentFlag_Ellipsis) == 0 || !ellipsisShows(line))
+            return PrLayoutUnit{kLayoutUnitMax};
+        return line->children[line->childCount - 1].offset.x;
+    }
+
+    // Visits the outlines of a line's inline content from child `first` to `end`: those of the parts of its inline
+    // boxes and of its replaced elements. An inline-block visits its own outlines, and an inline box that paints whole
+    // visits the outlines of its own parts.
+    void lineOutlines(const LayoutFragment* line, PrLayoutVec offset, uint32_t first, uint32_t end) {
+        PrLayoutUnit ellipsisAt = ellipsisStart(line);
+        bool ellipsis = ellipsisAt != PrLayoutUnit{kLayoutUnitMax};
+        for (uint32_t i = first; i < end; ++i) {
+            const LayoutChild& child = line->children[i];
+            const LayoutFragment* c = child.fragment;
+            if (layoutFragmentIsPoint(c) || (ellipsis && elided(child, ellipsisAt)))
+                continue;
+            if (c->kind == LayoutFragmentKind_Inline && layoutNodeInlinePaintsWhole(tree, c->node)) {
+                uint32_t parts = 0;
+                i = layoutGroupEnd(line, i, &parts) - 1;
+                continue;
+            }
+            bool outlined = c->kind == LayoutFragmentKind_Inline ||
+                (c->kind == LayoutFragmentKind_Replaced && !layoutFragmentPaintsWhole(tree, c));
+            if (outlined && drawsOutlines(c->node))
+                visitor.outline(c, layoutRectAt(offset + child.offset, c->extent), isVisible(c->node));
+        }
+    }
+
     // Visits a line's inline content from child `first` to `end`, except for the atomic inlines and inline boxes that
     // paint whole, whose own phases visit their parts and content on the line.
     void lineRange(const LayoutFragment* line, PrLayoutVec offset, uint32_t first, uint32_t end) {
@@ -460,16 +513,13 @@ struct LayoutWalk {
         // ellipsis, each atomic inline that starts at or past the ellipsis along the line, and the parts of inline
         // boxes that the ellipsis marks (LayoutFragmentFlag_Elided). If the ellipsis does not show, all of the line
         // paints.
-        bool ellipsis = (line->flags & LayoutFragmentFlag_Ellipsis) != 0 && ellipsisShows(line);
-        PrLayoutUnit elided = ellipsis ? line->children[line->childCount - 1].offset.x : PrLayoutUnit{kLayoutUnitMax};
+        PrLayoutUnit ellipsisAt = ellipsisStart(line);
+        bool ellipsis = ellipsisAt != PrLayoutUnit{kLayoutUnitMax};
         for (uint32_t i = first; i < end; ++i) {
             const LayoutChild& child = line->children[i];
             const LayoutFragment* c = child.fragment;
             PrLayoutVec at = offset + child.offset;
-            if (layoutFragmentIsPoint(c))
-                continue;
-            if (ellipsis && ((c->kind == LayoutFragmentKind_Inline && (c->flags & LayoutFragmentFlag_Elided) != 0) ||
-                    ((c->kind == LayoutFragmentKind_Box || c->kind == LayoutFragmentKind_Replaced) && child.offset.x >= elided)))
+            if (layoutFragmentIsPoint(c) || (ellipsis && elided(child, ellipsisAt)))
                 continue;
             bool visible = isVisible(c->node);
             if (c->kind == LayoutFragmentKind_Text) {
@@ -542,6 +592,8 @@ struct LayoutWalk {
         blocks(fragment, from);
         content(fragment, from, LayoutPhase_Floats);
         content(fragment, from, LayoutPhase_Inlines);
+        outline(fragment, from);
+        contentOutlines(fragment, from);
         visitor.leaveSubtree();
     }
 
@@ -551,6 +603,7 @@ struct LayoutWalk {
         if (fragment->kind == LayoutFragmentKind_Replaced) {
             visitor.box(fragment, layoutRectAt(at, fragment->extent), isVisible(fragment->node), false);
             visitor.replaced(fragment, at, isVisible(fragment->node));
+            outline(fragment, at);
             return;
         }
         inlineBlock(fragment, at);
@@ -700,8 +753,12 @@ struct LayoutWalk {
         bool visible = isVisible(node);
         if (context)
             paintList(node, at.base, true);
-        const LayoutPhase phases[] = {LayoutPhase_Blocks, LayoutPhase_Floats, LayoutPhase_Inlines};
+        const LayoutPhase phases[] = {
+            LayoutPhase_Blocks, LayoutPhase_Floats, LayoutPhase_Inlines, LayoutPhase_Outlines,
+        };
         for (LayoutPhase phase : phases) {
+            if (phase == LayoutPhase_Outlines && !drawsOutlines(node))
+                break;
             LayoutPieces walked = layoutPiecesFrom(at.container, at.base, node, at.at);
             LayoutPiece piece{};
             while (layoutPiecesNext(walked, &piece)) {
@@ -713,13 +770,19 @@ struct LayoutWalk {
                 const LayoutFragment* line = piece.fragment;
                 if (phase == LayoutPhase_Floats) {
                     lineFloats(line, piece.parts, piece.end);
-                } else if (phase == LayoutPhase_Inlines) {
+                } else if (phase == LayoutPhase_Inlines || phase == LayoutPhase_Outlines) {
                     for (uint32_t k = piece.first; k < piece.parts; ++k) {
                         const LayoutChild& part = line->children[k];
-                        visitor.box(part.fragment, layoutRectAt(piece.offset + part.offset, part.fragment->extent),
-                            visible, false);
+                        PrLayoutRect rect = layoutRectAt(piece.offset + part.offset, part.fragment->extent);
+                        if (phase == LayoutPhase_Inlines)
+                            visitor.box(part.fragment, rect, visible, false);
+                        else
+                            visitor.outline(part.fragment, rect, visible);
                     }
-                    lineRange(line, piece.offset, piece.parts, piece.end);
+                    if (phase == LayoutPhase_Inlines)
+                        lineRange(line, piece.offset, piece.parts, piece.end);
+                    else
+                        lineOutlines(line, piece.offset, piece.parts, piece.end);
                 }
             }
         }
@@ -750,6 +813,28 @@ struct LayoutWalk {
         content(fragment, offset, LayoutPhase_Blocks);
         if (table && isVisible(fragment->node))
             visitor.gridBorders(fragment, offset);
+    }
+
+    // For a visitor that draws outlines, visits the outline of the box `fragment` at `offset`, if it has a node.
+    void outline(const LayoutFragment* fragment, PrLayoutVec offset) {
+        if (fragment->node != kPrLayoutNodeNone && drawsOutlines(fragment->node))
+            visitor.outline(fragment, layoutRectAt(offset, fragment->extent), isVisible(fragment->node));
+    }
+
+    // For a visitor that draws outlines, visits the outlines of the boxes in the content of the box `fragment` at
+    // `offset`.
+    void contentOutlines(const LayoutFragment* fragment, PrLayoutVec offset) {
+        if (fragment->kind != LayoutFragmentKind_Replaced && drawsOutlines(fragment->node))
+            content(fragment, offset, LayoutPhase_Outlines);
+    }
+
+    // Returns true if the walk visits the outlines phase in the subtree of `node`: the visitor draws outlines, and a
+    // box in the subtree may have one (LayoutTreeNode::leadsOutline). The subtree of an anonymous box,
+    // kPrLayoutNodeNone, is visited, since the box around it leads to an outline.
+    bool drawsOutlines(LayoutNodeIndex node) const {
+        if constexpr (Visitor::kOutlines)
+            return node == kPrLayoutNodeNone || layoutTreeNode(tree, node).leadsOutline;
+        return false;
     }
 
     // Visits the content of a box at `offset` for one phase.
@@ -817,6 +902,9 @@ struct LayoutWalk {
         // The floats phase reaches only floats, through the boxes that hold them.
         if (phase == LayoutPhase_Floats && (c->flags & LayoutFragmentFlag_Float) == 0 && !layoutFragmentHoldsFloats(c))
             return;
+        // The outlines phase reaches only the boxes that lead to an outline.
+        if (phase == LayoutPhase_Outlines && !drawsOutlines(c->node))
+            return;
         // A box out of flow, and therefore its placeholder, paints from a list, as does a box that paints whole.
         if ((c->flags & LayoutFragmentFlag_OutOfFlow) != 0 || c->kind == LayoutFragmentKind_Placeholder ||
                 layoutFragmentPaintsWhole(tree, c))
@@ -840,6 +928,8 @@ struct LayoutWalk {
         if (c->kind == LayoutFragmentKind_Line) {
             if (phase == LayoutPhase_Inlines)
                 lineRange(c, at, 0, c->childCount);
+            else if (phase == LayoutPhase_Outlines)
+                lineOutlines(c, at, 0, c->childCount);
             return;
         }
         if ((c->flags & LayoutFragmentFlag_Float) != 0) {
@@ -855,6 +945,8 @@ struct LayoutWalk {
                 visitor.box(c, layoutRectAt(at, c->extent), isVisible(c->node), false);
             else if (phase == LayoutPhase_Inlines)
                 visitor.replaced(c, at, isVisible(c->node));
+            else if (phase == LayoutPhase_Outlines)
+                visitor.outline(c, layoutRectAt(at, c->extent), isVisible(c->node));
             return;
         }
         if (c->kind == LayoutFragmentKind_Around) {
@@ -868,6 +960,8 @@ struct LayoutWalk {
         PrLayoutVec from = visitor.enterSubtree(c, at, phase);
         if (phase == LayoutPhase_Blocks && c->node != kPrLayoutNodeNone)
             visitor.box(c, layoutRectAt(from, c->extent), isVisible(c->node), false);
+        if (phase == LayoutPhase_Outlines && c->node != kPrLayoutNodeNone)
+            visitor.outline(c, layoutRectAt(from, c->extent), isVisible(c->node));
         if (phase == LayoutPhase_Blocks)
             blocks(c, from);
         else
@@ -946,6 +1040,15 @@ struct LayoutWalk {
         blocks(fragment, offset);
         content(fragment, offset, LayoutPhase_Floats);
         content(fragment, offset, LayoutPhase_Inlines);
+        if (drawsOutlines(fragment->node)) {
+            // A clip rectangle clips the box's own outline as it does its decoration.
+            if (clipped)
+                visitor.pushBoxClip(layoutClipRect(tree, fragment->node, layoutRectAt(offset, fragment->extent)));
+            outline(fragment, offset);
+            if (clipped)
+                visitor.popBoxClip();
+            contentOutlines(fragment, offset);
+        }
         if (context)
             paintList(fragment->node, offset, false);
     }
