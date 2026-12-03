@@ -48,7 +48,8 @@ def binary(name, build=BUILD):
 
 # The help for `--match`, which is the same in every runner.
 MATCH_HELP = ("run only the cases whose key matches this glob, as tests16:* or template:43; a glob "
-              "without an index runs the files or directories it names, as css-syntax")
+              "without an index runs the files or directories it names, as css-syntax. Given more than once, the "
+              "run takes the cases that any of the globs names")
 
 # The number of cases that a run not narrowed by `--match` prints under "to look at".
 SHOWN = 20
@@ -326,7 +327,7 @@ def arguments(binary, tests):
     outcome_arguments(ap)
     ap.add_argument("--binary", default=binary, help="the harness the cases run through")
     ap.add_argument("--tests", default=tests, help="the corpus")
-    ap.add_argument("--match", metavar="GLOB", help=MATCH_HELP)
+    ap.add_argument("--match", metavar="GLOB", action="append", help=MATCH_HELP)
     ap.add_argument("--verbose", action="store_true", help="print every case, and each entry that excuses one")
     ap.add_argument("--failures", action="store_true", help="print every case that fails, and how")
     ap.add_argument("--list", action="store_true", help="count the corpus and run nothing")
@@ -356,19 +357,23 @@ def names(name, pattern):
 
 
 def selected(key, match):
-    """Returns true if the run was asked for `key`. No pattern selects every case, and a pattern without an index
-    selects every case in the files that it names."""
+    """Returns true if `match` selects `key`. `match` is the run's list of patterns, or None to select every case. A
+    pattern without an index selects every case in the files that it names."""
     if match is None:
         return True
-    if ":" not in match:
-        return names(key.rsplit(":", 1)[0], match)
-    return fnmatch.fnmatch(key, match)
+    return any(names(key.rsplit(":", 1)[0], pattern) if ":" not in pattern else fnmatch.fnmatch(key, pattern)
+               for pattern in match)
 
 
 def holds(name, match):
-    """Returns true if the file `name` can hold a case that the run was asked for: if the part of the pattern before
-    the index names the file or a directory that holds it."""
-    return match is None or names(name, match.split(":", 1)[0])
+    """Returns true if the file `name` can hold a selected case: if, for some pattern in `match`, the part before its
+    index names the file or a directory that holds it."""
+    return match is None or any(names(name, pattern.split(":", 1)[0]) for pattern in match)
+
+
+def described(match):
+    """Returns `match` joined into one string for an error message."""
+    return ", ".join(match or [])
 
 
 def clip(match):
@@ -661,5 +666,5 @@ def compare(files, args, data, width, answer, agrees, show):
             results.case(case.key, int(ok), lines=() if ok else show(case, got, cut), part=name,
                          label=case.label or "")
     if not results.parts:
-        sys.exit("no cases matched %s" % args.match)
+        sys.exit("no cases matched %s" % described(args.match))
     return results.finish()

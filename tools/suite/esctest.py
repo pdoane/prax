@@ -195,7 +195,7 @@ def main():
     selected = [case for _, part in parts for case in part if data.runs(case.key, args.match)]
     chosen = {case.key for case in selected}
     if not selected:
-        sys.exit("no cases matched %s" % args.match)
+        sys.exit("no cases matched %s" % corpus.described(args.match))
     found = run(args.binary, args.tests, [case.name for case in selected])
 
     # esctest's failures are counted, as a scoreboard counts them, and its errata record where esctest is wrong.

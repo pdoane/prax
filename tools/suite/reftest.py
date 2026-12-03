@@ -439,7 +439,7 @@ def main():
     every = suite.cases()
     cases = [c for c in every if data.runs(c.key, args.match)]
     if not cases:
-        sys.exit("no cases matched %s" % args.match)
+        sys.exit("no cases matched %s" % corpus.described(args.match))
     left = sum(1 for c in every if corpus.selected(c.key, args.match)) - len(cases)
     if args.list:
         print("%d cases" % len(cases))

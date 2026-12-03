@@ -649,7 +649,7 @@ void uiPrepare(Ui* ui, PrGpuCommands* commands, PrUVec2 extent, PrPixelFormat fo
         prDrawListPopClip(list);
     }
     prDrawListPopTransform(list);
-    // The controls' tree, which the frame committed, at the display's pixel ratio over the renders.
+    // Records the controls' scene, which the frame committed, over the renders at the display's pixel ratio.
     prLayoutCompositorPlay(ui->compositor, 0, prAffine2Scale(PrVec2{ui->pixelRatio, ui->pixelRatio}), list);
     PrDrawTarget target{.extent = extent, .format = format, .commands = commands};
     prDrawFramePrepare(ui->frame, list, &target);

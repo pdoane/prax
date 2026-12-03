@@ -10,7 +10,6 @@ point that its Part 1 does not list, which must be in every form. The run fails 
 not record, a recorded case that agrees, or an entry that names no case.
 """
 
-import fnmatch
 import json
 import os
 import subprocess
@@ -64,7 +63,6 @@ def main():
         print("\nThe harness counts the cases of each part as it runs them.")
         return 0
     corpus.require(args.binary, "unicode")
-    narrowed = args.match is not None and ":" in args.match
     outcome = corpus.Results(args, suite)
     keys = set()
     for part in parts:
@@ -81,7 +79,7 @@ def main():
         for index in range(cases):
             key = "%s:%d" % (part, index)
             keys.add(key)
-            if narrowed and not fnmatch.fnmatch(key, args.match):
+            if not corpus.selected(key, args.match):
                 continue
             if index in left:
                 outcome.left += 1

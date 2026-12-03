@@ -18,8 +18,7 @@ css/css-images/gradient/gradient-longer-hue-lch-006.html maxDifference=0-1;total
     lightness and chroma move by a fraction of a level on their way back to LCH, and up to two one-level columns of 40
     pixels differ from the test, which names no midpoint. A stop held in floats agrees with the test in every column.
 css/css-masking/clip-path/clip-path-inline-007.html maxDifference=0-64;totalPixels=0-370
-    The span's outline follows its rounded border box and paints over its square Ahem glyph, as outlines paint over the
-    content in flow (w3c/csswg-drafts#14513), so the pixels that the clip path's curved edge crosses blend the outline's
-    red with the glyph's green, where the reference has only green. Chrome's render shows the same fringe, differing
-    from the reference in 308 pixels by up to 49. The engine's coverage of the curve leaves a little more of it, in 364
-    pixels by up to 64, against the test's 332 and 62.
+    The span's outline follows its rounded border box and paints over its square Ahem glyph, because outlines paint
+    after in-flow content (w3c/csswg-drafts#14513). Where the clip path's curved edge crosses the outline, the
+    outline's red blends with the glyph's green, while the reference shows only green. The engine's coverage of the
+    curve differs in 364 pixels by up to 64, past the test's own allowance of 332 pixels by up to 62.
