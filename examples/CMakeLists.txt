@@ -3,13 +3,6 @@
 # the repository's root, as examples/<name>/<header>. An example's target is named for its directory, which
 # `./dev.sh example <name>` builds and runs.
 
-# A page reads only the files that it packages, not the host's files as the tests under Node.js do.
-if (EMSCRIPTEN)
-    get_directory_property(PR_EXAMPLE_LINK_OPTIONS LINK_OPTIONS)
-    list(REMOVE_ITEM PR_EXAMPLE_LINK_OPTIONS -sNODERAWFS=1)
-    set_directory_properties(PROPERTIES LINK_OPTIONS "${PR_EXAMPLE_LINK_OPTIONS}")
-endif()
-
 # Adds the example `name` for every platform:
 #
 #   pr_example(<name> <source>... [FONT_BUNDLES <bundle>...] [FONT_FILES <file>...] [DATA <path>...]

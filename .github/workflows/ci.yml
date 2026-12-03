@@ -79,9 +79,7 @@ jobs:
 
       - name: Install the build's tools
         run: |
-          # CMake 4.5 makes the directory-wide options of CMakeLists.txt an author warning, which ./dev.sh makes an
-          # error.
-          python -m pip install --disable-pip-version-check "cmake>=4.0,<4.5" ninja
+          python -m pip install --disable-pip-version-check "cmake>=4.0" ninja
           case "$RUNNER_OS" in
             macOS) brew install ccache ;;
             Linux) sudo apt-get update -q && sudo apt-get install -y --no-install-recommends ccache ;;

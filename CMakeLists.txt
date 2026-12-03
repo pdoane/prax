@@ -53,8 +53,9 @@ if (PR_VISIONOS)
                     COMMAND_ERROR_IS_FATAL ANY)
     cmake_path(GET swiftc PARENT_PATH swift_bin)
     set(PR_SWIFT_LINK_DIRECTORIES ${CMAKE_OSX_SYSROOT}/usr/lib/swift ${swift_bin}/../lib/swift/${swift_platform})
-    add_link_options("$<$<LINK_LANGUAGE:Swift>:SHELL:-Xclang-linker -isysroot -Xclang-linker ${CMAKE_OSX_SYSROOT}>"
-                     "$<$<LINK_LANGUAGE:Swift>:LINKER:-no_warn_duplicate_libraries>")
+    list(APPEND PR_BUILD_LINK_OPTIONS
+        "$<$<LINK_LANGUAGE:Swift>:SHELL:-Xclang-linker -isysroot -Xclang-linker ${CMAKE_OSX_SYSROOT}>"
+        "$<$<LINK_LANGUAGE:Swift>:LINKER:-no_warn_duplicate_libraries>")
 endif()
 if (APPLE)
     if (CMAKE_OSX_ARCHITECTURES)
@@ -69,7 +70,7 @@ if (APPLE)
         message(FATAL_ERROR "Prax runs on ${CMAKE_SYSTEM_NAME} 26 or newer, and this build targets ${CMAKE_OSX_DEPLOYMENT_TARGET}")
     endif()
 elseif (WIN32)
-    add_compile_definitions(WINVER=0x0A00 _WIN32_WINNT=0x0A00 NTDDI_VERSION=0x0A000006)
+    list(APPEND PR_BUILD_COMPILE_DEFINITIONS WINVER=0x0A00 _WIN32_WINNT=0x0A00 NTDDI_VERSION=0x0A000006)
 endif()
 
 # What the build makes. By default it makes the libraries, and installs them where Prax is built on its own. A
@@ -154,45 +155,46 @@ set(CMAKE_LINK_LIBRARIES_STRATEGY REORDER_FREELY)
 # carry-less multiplication that every processor of that level has, which CRC-32 folds with. Every target builds for it,
 # the third-party ones included. MSVC's intrinsics need no option.
 if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-    add_compile_options($<IF:$<C_COMPILER_ID:MSVC>,/arch:AVX2,-march=x86-64-v3> $<$<NOT:$<C_COMPILER_ID:MSVC>>:-mpclmul>)
+    list(APPEND PR_BUILD_COMPILE_OPTIONS $<IF:$<C_COMPILER_ID:MSVC>,/arch:AVX2,-march=x86-64-v3>
+        $<$<NOT:$<C_COMPILER_ID:MSVC>>:-mpclmul>)
 endif()
 
 # MSVC reads sources as UTF-8, preprocesses as the standard says, and lets an object hold more sections than its
 # default, which the generated tables pass.
 if (MSVC)
-    add_compile_options(/utf-8 /Zc:preprocessor /bigobj)
+    list(APPEND PR_BUILD_COMPILE_OPTIONS /utf-8 /Zc:preprocessor /bigobj)
     # The C library's standard functions, such as fopen, and its POSIX ones, such as dup, are not deprecated in favor of
     # Microsoft's own.
-    add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
+    list(APPEND PR_BUILD_COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
     # A program's main thread gets 8 MB of stack on macOS and Linux, and 1 MB on Windows unless the program reserves
     # more. The build's programs reserve 8 MB. Recursion that the library bounds, such as a CSS value's nesting to
     # kPrCssValueMaxDepth, then fits in a Debug build's frames as it does elsewhere. QuickJS's own limit of 1 MB also
     # fits inside the stack instead of matching all of it.
-    add_link_options(/STACK:8388608)
+    list(APPEND PR_BUILD_LINK_OPTIONS /STACK:8388608)
 endif()
 
 # A library that adapts a platform facility, such as lib/compress's codec of Apple's Compression library, links the
 # facility's system library for every program that links the library. A program that does not use the facility then
 # loads none of it.
 if (APPLE)
-    add_link_options(LINKER:-dead_strip_dylibs)
+    list(APPEND PR_BUILD_LINK_OPTIONS LINKER:-dead_strip_dylibs)
     # A program exports nothing: no library loads it or looks up its symbols. Without exports, the linker binds the weak
     # definitions that C++ emits for inline functions and templates within the program, rather than leaving dyld to
     # coalesce each of them at launch, which in a Debug build costs a large program tens of milliseconds every time it
     # starts.
-    add_link_options("$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:LINKER:-no_exported_symbols>")
+    list(APPEND PR_BUILD_LINK_OPTIONS "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:LINKER:-no_exported_symbols>")
 endif()
 
 # Emscripten's programs get 8 MB of stack, as the platforms' main threads do, and a heap that grows. WebAssembly's
 # 128-bit SIMD, which every browser that runs WebAssembly well has, lets loops vectorize.
 if (EMSCRIPTEN)
-    add_compile_options(-msimd128)
-    add_link_options(-sSTACK_SIZE=8388608 -sALLOW_MEMORY_GROWTH=1)
+    list(APPEND PR_BUILD_COMPILE_OPTIONS -msimd128)
+    list(APPEND PR_BUILD_LINK_OPTIONS -sSTACK_SIZE=8388608 -sALLOW_MEMORY_GROWTH=1)
     # Debug compiles with the optimizer's first level, and keeps its assertions. Without it, a function keeps each of its
     # temporaries in a WebAssembly local, and the engine's frame for QuickJS's interpreter grows so large that a few
     # nested calls of JavaScript exhaust the engine's own stack, which neither Node.js nor a browser lets a page raise,
     # long before QuickJS's limit stops them.
-    add_compile_options($<$<CONFIG:Debug>:-O1>)
+    list(APPEND PR_BUILD_COMPILE_OPTIONS $<$<CONFIG:Debug>:-O1>)
 endif()
 
 if (PR_DEVELOP)
@@ -202,10 +204,12 @@ if (PR_DEVELOP)
     # The programs are in the build directory's root, where dev.sh and the runners find them.
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
     # Under Emscripten, the tests run under Node.js and read and write the host's files, and doctest's failed
-    # requirements throw, which WebAssembly's own exceptions carry.
+    # requirements throw, which WebAssembly's own exceptions carry. A web page (PR_WEB_PAGE) reads only the files that
+    # it packages.
     if (EMSCRIPTEN)
-        add_compile_options(-fwasm-exceptions)
-        add_link_options(-fwasm-exceptions -sNODERAWFS=1)
+        list(APPEND PR_BUILD_COMPILE_OPTIONS -fwasm-exceptions)
+        list(APPEND PR_BUILD_LINK_OPTIONS -fwasm-exceptions
+            $<$<NOT:$<BOOL:$<TARGET_PROPERTY:PR_WEB_PAGE>>>:-sNODERAWFS=1>)
     endif()
 endif()
 
@@ -375,6 +379,7 @@ if (PR_INSTALL)
     include(cmake/install.cmake)
 endif()
 pr_stage_resources()
+pr_build_options(${CMAKE_CURRENT_SOURCE_DIR})
 if (PR_DEVELOP)
     pr_write_tests()
 endif()
