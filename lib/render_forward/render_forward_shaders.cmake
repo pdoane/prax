@@ -27,7 +27,8 @@ function(_pr_render_forward_passes target set scope)
     pr_render_pass_shaders(${target} ${name}ForwardSurfaces SET ${set} SOURCE ${sources}/render_forward_surfaces.slang
         SLOTS ${sources}/render_forward_uniforms.h
         VERTEX_PER_GEOMETRY surfaceVertex
-        FRAGMENT_PER_SHADER surfacePixel surfacePixelOf)
+        FRAGMENT_PER_SHADER surfacePixel surfacePixelOf
+        FRAGMENT_PER_SHADER surfacePunctualPixel surfacePunctualPixelOf)
 
     string(SUBSTRING ${name} 0 1 first)
     string(SUBSTRING ${name} 1 -1 rest)
@@ -72,7 +73,7 @@ const PrRenderForwardShaders* ${first}${rest}ForwardShaders(void) {
         kDepthMaskVertex,
         kDepthMaskPixel,
         kSurfaceVertex,
-        kSurfacePixel,
+        {kSurfacePixel, kSurfacePunctualPixel},
     };
     return &shaders;
 }

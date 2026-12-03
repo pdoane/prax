@@ -81,14 +81,15 @@ typedef struct PrRenderGbufferShaders {
 
     // By geometry of the set (PrRenderGeometry), the vertex shaders of the depth, of the G-buffer's surfaces and of the
     // other surfaces, and the masked depth's fragment shader. By shader of the set (prRenderShaderSetShader), the
-    // fragment shader that writes the G-buffer, and the fragment shader of the other surfaces. A shader's G-buffer
-    // shader is empty if the layout does not store its material type: the renderer draws its surfaces forward.
+    // fragment shader that writes the G-buffer, and by class of shading (PrRenderShadingClass) and then by shader, the
+    // fragment shader of the other surfaces. A shader's G-buffer shader is empty if the layout does not store its
+    // material type: the renderer draws its surfaces forward.
     const PrStringView* depthMaskVertex;
     const PrStringView* depthMaskFragment;
     const PrStringView* geometryVertex;
     const PrStringView* geometryFragment;
     const PrStringView* surfaceVertex;
-    const PrStringView* surfaceFragment;
+    const PrStringView* PR_NONNULL surfaceFragment[PrRenderShadingClass_Count];
 
     // The layout's targets, by the index of the field of its structure that each holds.
     uint32_t targetCount;

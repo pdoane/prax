@@ -368,6 +368,51 @@ TEST_CASE("a scene's meter reads the lights and the environment as the shaders c
     prRenderSceneDestroy(f.render, scene);
 }
 
+TEST_CASE("a frame's lights name the shadow's caster, and take the punctual shading class until one has an area") {
+    RenderTest f;
+    PrRenderScene scene = prRenderSceneCreate(f.render);
+    PrRenderFrameLights lights = prRenderSceneFrameLights(f.render, scene);
+    CHECK(lights.shadowCaster == kPrRenderNoLight);
+    CHECK(prRenderShadingClass(&lights) == PrRenderShadingClass_Punctual);
+
+    // A point light, and then two suns, of which the first casts the shadow.
+    PrRenderUpdate* update = prRenderUpdateBegin(f.render, scene);
+    PrRenderLightDesc point = prRenderLightDescDefault();
+    point.kind = PrRenderLightKind_Point;
+    prRenderLightAdd(update, &point);
+    PrRenderLightDesc sun = prRenderLightDescDefault();
+    sun.castsShadows = true;
+    prRenderLightAdd(update, &sun);
+    prRenderLightAdd(update, &sun);
+    prRenderUpdateCommit(update);
+    f.frame();
+    lights = prRenderSceneFrameLights(f.render, scene);
+    CHECK(lights.shadowCaster == 1);
+    CHECK(lights.areaCount == 0);
+    CHECK(prRenderShadingClass(&lights) == PrRenderShadingClass_Punctual);
+
+    // A sphere has an area, which only the general class shades.
+    update = prRenderUpdateBegin(f.render, scene);
+    PrRenderLightDesc sphere = prRenderLightDescDefault();
+    sphere.kind = PrRenderLightKind_Sphere;
+    sphere.radius = 0.5f;
+    PrRenderLight sphereLight = prRenderLightAdd(update, &sphere);
+    prRenderUpdateCommit(update);
+    f.frame();
+    lights = prRenderSceneFrameLights(f.render, scene);
+    CHECK(lights.shadowCaster == 1);
+    CHECK(lights.areaCount == 1);
+    CHECK(prRenderShadingClass(&lights) == PrRenderShadingClass_General);
+
+    update = prRenderUpdateBegin(f.render, scene);
+    prRenderLightRemove(update, sphereLight);
+    prRenderUpdateCommit(update);
+    f.frame();
+    lights = prRenderSceneFrameLights(f.render, scene);
+    CHECK(prRenderShadingClass(&lights) == PrRenderShadingClass_Punctual);
+    prRenderSceneDestroy(f.render, scene);
+}
+
 TEST_CASE("a meter takes a reading of each view that it reads, and has none once it is destroyed") {
     RenderTest f;
     PrRenderScene scene = prRenderSceneCreate(f.render);

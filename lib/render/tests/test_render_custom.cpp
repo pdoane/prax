@@ -138,9 +138,11 @@ TEST_CASE("a shader set lists the library's material types and then its own, wit
     CHECK(visbuffer->surfaceHandles.size != 0);
     CHECK(visbuffer->visibilityHandles.size != 0);
     CHECK(forward->surfaceVertex[set->layoutCount - 1] == "surfaceVertex4");
-    CHECK(forward->surfaceFragment[toon.firstVariant].size != 0);
+    for (const PrStringView* surfaceFragment : forward->surfaceFragment)
+        CHECK(surfaceFragment[toon.firstVariant].size != 0);
     CHECK(visbuffer->depthMaskFragment[0] == "depthMaskPixel0");
-    CHECK(visbuffer->shadeFragment[toon.firstVariant].size != 0);
+    for (const PrStringView* shadeFragment : visbuffer->shadeFragment)
+        CHECK(shadeFragment[toon.firstVariant].size != 0);
 
     // A renderer draws with the set that its passes were compiled with, or with the library's.
     {

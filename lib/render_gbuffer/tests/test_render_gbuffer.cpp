@@ -48,7 +48,8 @@ TEST_CASE("a layout's shaders name its targets and the variants of the types tha
         PrStringView name = set->materialTypes[set->variants[variant].type].name;
         CAPTURE(name);
         CHECK((shaders->geometryFragment[variant].size != 0) == (name == "KhronosPbr"));
-        CHECK(shaders->surfaceFragment[variant].size != 0);
+        for (const PrStringView* surfaceFragment : shaders->surfaceFragment)
+            CHECK(surfaceFragment[variant].size != 0);
     }
 }
 

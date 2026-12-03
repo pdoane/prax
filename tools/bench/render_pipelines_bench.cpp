@@ -129,10 +129,14 @@ void forEachShader(const PrRenderShaderSet* set, Fn each) {
     }
 }
 
-// Measures the masked depth of each geometry, and the surfaces of each shader, of one renderer's libraries.
+// The name that a pipeline of a class of shading (PrRenderShadingClass) is measured under, after its pass's.
+const char* const kShadingNames[PrRenderShadingClass_Count] = {"", " punctual"};
+
+// Measures the masked depth of each geometry, and the surfaces of each class of shading and shader, of one renderer's
+// libraries.
 void measureDraws(const Bench& b, PrByteView depthBytes, const PrStringView* depthVertex,
         const PrStringView* depthFragment, PrByteView surfaceBytes, const PrStringView* surfaceVertex,
-        const PrStringView* surfaceFragment, PrStringView surfaceName) {
+        const PrStringView* const* surfaceFragments, PrStringView surfaceName) {
     const PrRenderShaderSet* set = b.set->set;
     PrGpuShaderLibrary* depth = libraryOf(b.device, depthBytes);
     PrGpuShaderLibrary* surfaces = libraryOf(b.device, surfaceBytes);
@@ -145,17 +149,20 @@ void measureDraws(const Bench& b, PrByteView depthBytes, const PrStringView* dep
     }
     if (surfaces == nullptr)
         return;
-    forEachShader(set, [&](uint32_t shader, uint32_t g) {
-        if (surfaceFragment[shader].size == 0)
-            return;
-        PrGpuGraphicsPipelineDesc desc = drawDesc(surfaces, set, g);
-        desc.vertex = surfaceVertex[g];
-        desc.fragment = surfaceFragment[shader];
-        desc.formats.colorCount = 1;
-        desc.formats.color[0] = kColorFormat;
-        desc.blend[0] = prGpuBlendPremultiplied();
-        measure(b, format("{} {}", surfaceName, shader), &desc, surfaceBytes);
-    });
+    for (uint32_t c = 0; c < PrRenderShadingClass_Count; ++c) {
+        const PrStringView* surfaceFragment = surfaceFragments[c];
+        forEachShader(set, [&](uint32_t shader, uint32_t g) {
+            if (surfaceFragment[shader].size == 0)
+                return;
+            PrGpuGraphicsPipelineDesc desc = drawDesc(surfaces, set, g);
+            desc.vertex = surfaceVertex[g];
+            desc.fragment = surfaceFragment[shader];
+            desc.formats.colorCount = 1;
+            desc.formats.color[0] = kColorFormat;
+            desc.blend[0] = prGpuBlendPremultiplied();
+            measure(b, format("{} {}{}", surfaceName, shader, kShadingNames[c]), &desc, surfaceBytes);
+        });
+    }
     prGpuShaderLibraryDestroy(surfaces);
     prGpuShaderLibraryDestroy(depth);
 }
@@ -188,21 +195,24 @@ void measureVisbuffer(Bench b) {
             measure(b, format("visibility {}{}", k, mask != 0 ? " mask" : ""), &desc, p.visibilityHandles);
         }
     }
-    // The background, and then the shading of each shader, each over the pixels whose stencil holds it.
-    for (uint32_t i = 0; i <= set->shaderCount; ++i) {
-        if (i > 0 && p.shadeFragment[i - 1].size == 0)
-            continue;
-        PrGpuGraphicsPipelineDesc desc = prGpuGraphicsPipelineDescDefault(visibility);
-        desc.vertex = "shadeVertex";
-        desc.fragment = i == 0 ? PrStringView("shadeBackground") : p.shadeFragment[i - 1];
-        desc.formats.colorCount = 1;
-        desc.formats.color[0] = kColorFormat;
-        desc.formats.depthStencil = PrGpuFormat_D32FS8;
-        desc.stencilTest = true;
-        desc.stencilReadMask = 0xff;
-        desc.stencilFront = PrGpuStencilFace{.compare = PrGpuCompare_Equal};
-        desc.stencilBack = desc.stencilFront;
-        measure(b, i == 0 ? format("background") : format("shade {}", i - 1), &desc, p.visibilityHandles);
+    // The background, and then the shading of each class and shader, each over the pixels whose stencil holds it.
+    for (uint32_t c = 0; c < PrRenderShadingClass_Count; ++c) {
+        for (uint32_t i = c == 0 ? 0 : 1; i <= set->shaderCount; ++i) {
+            if (i > 0 && p.shadeFragment[c][i - 1].size == 0)
+                continue;
+            PrGpuGraphicsPipelineDesc desc = prGpuGraphicsPipelineDescDefault(visibility);
+            desc.vertex = "shadeVertex";
+            desc.fragment = i == 0 ? PrStringView("shadeBackground") : p.shadeFragment[c][i - 1];
+            desc.formats.colorCount = 1;
+            desc.formats.color[0] = kColorFormat;
+            desc.formats.depthStencil = PrGpuFormat_D32FS8;
+            desc.stencilTest = true;
+            desc.stencilReadMask = 0xff;
+            desc.stencilFront = PrGpuStencilFace{.compare = PrGpuCompare_Equal};
+            desc.stencilBack = desc.stencilFront;
+            measure(b, i == 0 ? format("background") : format("shade {}{}", i - 1, kShadingNames[c]), &desc,
+                p.visibilityHandles);
+        }
     }
     // The motion of a view's pixels, which traced shadows follow.
     measure(b, "motion", nullptr, p.visibilityHandles, visibility, "visibilityMotion");
@@ -234,12 +244,16 @@ void measureGbuffer(Bench b) {
     PrGpuShaderLibrary* light = libraryOf(b.device, p.lightHandles);
     if (light == nullptr)
         return;
-    PrGpuGraphicsPipelineDesc desc = prGpuGraphicsPipelineDescDefault(light);
-    desc.vertex = "lightVertex";
-    desc.fragment = "lightPixel";
-    desc.formats.colorCount = 1;
-    desc.formats.color[0] = kColorFormat;
-    measure(b, "light", &desc, p.lightHandles);
+    // The lighting's entry point of each class of shading (render_gbuffer_light.slang).
+    const char* const lightFragments[PrRenderShadingClass_Count] = {"lightPixel", "lightPunctualPixel"};
+    for (uint32_t c = 0; c < PrRenderShadingClass_Count; ++c) {
+        PrGpuGraphicsPipelineDesc desc = prGpuGraphicsPipelineDescDefault(light);
+        desc.vertex = "lightVertex";
+        desc.fragment = lightFragments[c];
+        desc.formats.colorCount = 1;
+        desc.formats.color[0] = kColorFormat;
+        measure(b, format("light{}", kShadingNames[c]), &desc, p.lightHandles);
+    }
     prGpuShaderLibraryDestroy(light);
 }
 

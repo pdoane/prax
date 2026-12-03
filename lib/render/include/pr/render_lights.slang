@@ -30,6 +30,45 @@ interface IRenderLights {
     float visibility(uint index, PrRenderLightRecord light) {
         return 1;
     }
+
+    // Returns false for a list that holds no light of an area, as a constant, so that the shading of a point compiles
+    // without their code. A list that returns false and holds one has it shaded as a point at its center.
+    bool areas() {
+        return true;
+    }
+}
+
+// The lights of `L` in a frame whose lights have no area: the shading of a point that they light compiles without the
+// code of lights of an area. A renderer gives them to a pass's specialization for frames without such lights.
+struct RenderPunctualLights<L : IRenderLights> : IRenderLights {
+    L lights;
+
+    uint count() {
+        return lights.count();
+    }
+
+    uint index(uint i) {
+        return lights.index(i);
+    }
+
+    PrRenderLightRecord light(uint index) {
+        return lights.light(index);
+    }
+
+    override float visibility(uint index, PrRenderLightRecord light) {
+        return lights.visibility(index, light);
+    }
+
+    override bool areas() {
+        return false;
+    }
+}
+
+// Returns `lights` as lights without an area (RenderPunctualLights).
+RenderPunctualLights<L> renderPunctualLights<L : IRenderLights>(L lights) {
+    RenderPunctualLights<L> punctual;
+    punctual.lights = lights;
+    return punctual;
 }
 
 #if defined(PR_RENDER_SLOTS)

@@ -1,7 +1,8 @@
 // The deferred renderer's lighting: a draw over the whole view that shades each pixel once from what the G-buffer
 // holds, by the shading model that the pixel holds, and draws the environment where the view's depth holds no surface.
-// pr_render_pass_shaders compiles it with a shader set and a layout, with lightModel, a dispatch over the models of the
-// stored types, which calls lightOf for the pixel's model (render_gbuffer_shaders.cmake).
+// pr_render_pass_shaders compiles it with a shader set and a layout, with lightModel and lightPunctualModel, dispatches
+// over the models of the stored types, which call lightOf and lightPunctualOf for the pixel's model
+// (render_gbuffer_shaders.cmake).
 
 #include "pr/render_gbuffer.slang"
 #include "pr/render_whole.slang"
@@ -46,8 +47,10 @@ float4 lightShow(int2 pixel) {
 
 // Returns the radiance that leaves the surface of the model S that `stored` holds, at the point that `inputs` describe,
 // which the view's pixel `pixel` shows, toward the camera, as scene-referred linear sRGB times the view's exposure, or
-// what the view shows of the surface in its place.
-float4 lightOf<S : IRenderGbufferSurface>(RenderGbufferLayout stored, RenderSurfaceInputs inputs, int2 pixel) {
+// what the view shows of the surface in its place, for a frame of the shading class whose lights have no area if
+// `Punctual` (PrRenderShadingClass).
+float4 lightWith<S : IRenderGbufferSurface, let Punctual : bool>(RenderGbufferLayout stored, RenderSurfaceInputs inputs,
+    int2 pixel) {
     float emission;
     S surface = S.unpack(stored, inputs, emission);
     if (frame.show == kLightShowNormal)
@@ -56,8 +59,21 @@ float4 lightOf<S : IRenderGbufferSurface>(RenderGbufferLayout stored, RenderSurf
     RenderClusterLights lights = gbufferLightsAt(inputs.position);
     if (frame.areaShadows != 0)
         lights.areaVisibility = prGpuGet<Texture2D<float>>(frame.areaShadows).Load(int3(pixel, 0));
-    float3 radiance = renderShade(surface, inputs, toEye, emission, lights, gbufferSurroundingsAt(inputs, toEye));
+    RenderSurroundings surroundings = gbufferSurroundingsAt(inputs, toEye);
+    float3 radiance = Punctual ?
+        renderShade(surface, inputs, toEye, emission, renderPunctualLights(lights), surroundings) :
+        renderShade(surface, inputs, toEye, emission, lights, surroundings);
     return float4(radiance * frame.camera.exposure, 1);
+}
+
+// The lighting of each class (PrRenderShadingClass), which the pass dispatches over the models (lightModel and
+// lightPunctualModel).
+float4 lightOf<S : IRenderGbufferSurface>(RenderGbufferLayout stored, RenderSurfaceInputs inputs, int2 pixel) {
+    return lightWith<S, false>(stored, inputs, pixel);
+}
+
+float4 lightPunctualOf<S : IRenderGbufferSurface>(RenderGbufferLayout stored, RenderSurfaceInputs inputs, int2 pixel) {
+    return lightWith<S, true>(stored, inputs, pixel);
 }
 
 // Returns the point of the world that the camera's target shows at `pixel` at the depth `depth`.
@@ -76,9 +92,9 @@ float4 lightVertex(uint id : SV_VertexID) : SV_Position {
 }
 
 // Returns the radiance of what the pixel shows, as scene-referred linear sRGB times the view's exposure: the
-// environment's where it shows no surface.
-[shader("fragment")]
-float4 lightPixel(float4 position : SV_Position) : SV_Target {
+// environment's where it shows no surface, and a surface lit by the dispatch over the models of the class of shading
+// whose lights have no area if `Punctual`.
+float4 lightPixelWith<let Punctual : bool>(float4 position) {
     int2 pixel = int2(position.xy);
     float depth = prGpuGet<Texture2D<float>>(frame.depth).Load(int3(pixel, 0));
     if (frame.show >= kLightShowShadowSamples)
@@ -99,5 +115,17 @@ float4 lightPixel(float4 position : SV_Position) : SV_Target {
     inputs.worldScale = 1;
     inputs.material = 0;
     RenderGbufferLayout stored = renderGbufferLoad(pixel);
-    return lightModel(renderGbufferModel(stored), stored, inputs, pixel);
+    uint model = renderGbufferModel(stored);
+    return Punctual ? lightPunctualModel(model, stored, inputs, pixel) : lightModel(model, stored, inputs, pixel);
+}
+
+// The pass's entry point for each class (PrRenderShadingClass).
+[shader("fragment")]
+float4 lightPixel(float4 position : SV_Position) : SV_Target {
+    return lightPixelWith<false>(position);
+}
+
+[shader("fragment")]
+float4 lightPunctualPixel(float4 position : SV_Position) : SV_Target {
+    return lightPixelWith<true>(position);
 }

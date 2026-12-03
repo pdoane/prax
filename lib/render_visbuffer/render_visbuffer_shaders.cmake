@@ -26,13 +26,15 @@ function(_pr_render_visbuffer_passes target set scope)
         FRAGMENT_PER_GEOMETRY depthMaskPixel depthMaskPixelOf)
     pr_render_pass_shaders(${target} ${name}VisbufferSurfaces SET ${set} SOURCE ${sources}/render_visbuffer_surfaces.slang
         VERTEX_PER_GEOMETRY surfaceVertex
-        FRAGMENT_PER_SHADER surfacePixel surfacePixelOf)
+        FRAGMENT_PER_SHADER surfacePixel surfacePixelOf
+        FRAGMENT_PER_SHADER surfacePunctualPixel surfacePunctualPixelOf)
     pr_render_pass_shaders(${target} ${name}VisbufferVisibility SET ${set}
         SOURCE ${sources}/render_visbuffer_visibility.slang
         VERTEX_PER_TRIANGLES visibilityVertex
         FRAGMENT_PER_TRIANGLES visibilityPixel visibilityOf RETURNS uint2 SV_Target
         FRAGMENT_PER_TRIANGLES visibilityMaskPixel visibilityMaskOf RETURNS uint2 SV_Target
-        FRAGMENT_PER_SHADER_TRIANGLES shadePixel shadeOf)
+        FRAGMENT_PER_SHADER_TRIANGLES shadePixel shadeOf
+        FRAGMENT_PER_SHADER_TRIANGLES shadePunctualPixel shadePunctualOf)
 
     string(SUBSTRING ${name} 0 1 first)
     string(SUBSTRING ${name} 1 -1 rest)
@@ -77,11 +79,11 @@ const PrRenderVisbufferShaders* ${first}${rest}VisbufferShaders(void) {
         kDepthMaskVertex,
         kDepthMaskPixel,
         kSurfaceVertex,
-        kSurfacePixel,
+        {kSurfacePixel, kSurfacePunctualPixel},
         kVisibilityVertex,
         kVisibilityPixel,
         kVisibilityMaskPixel,
-        kShadePixel,
+        {kShadePixel, kShadePunctualPixel},
     };
     return &shaders;
 }

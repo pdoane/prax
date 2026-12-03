@@ -71,21 +71,21 @@ typedef struct PrRenderVisbufferShaders {
     PrByteView visibilityHandles;
 
     // By geometry of the set (PrRenderGeometry), the vertex shaders of the depth and of the surfaces, and the masked
-    // depth's fragment shader. By shader of the set (prRenderShaderSetShader), the surfaces' fragment shader. By kind
-    // of geometry (PrRenderGeometryKind), the visibility's vertex shader and its fragment shaders, of every material
-    // and of a masked one, which are empty for a kind without triangles: the renderer draws such a kind's blended draws
-    // alone.
+    // depth's fragment shader. By class of shading (PrRenderShadingClass) and then by shader of the set
+    // (prRenderShaderSetShader), the surfaces' fragment shader. By kind of geometry (PrRenderGeometryKind), the
+    // visibility's vertex shader and its fragment shaders, of every material and of a masked one, which are empty for a
+    // kind without triangles: the renderer draws such a kind's blended draws alone.
     const PrStringView* depthMaskVertex;
     const PrStringView* depthMaskFragment;
     const PrStringView* surfaceVertex;
-    const PrStringView* surfaceFragment;
+    const PrStringView* PR_NONNULL surfaceFragment[PrRenderShadingClass_Count];
     const PrStringView* visibilityVertex;
     const PrStringView* visibilityFragment;
     const PrStringView* visibilityMaskFragment;
 
-    // By shader of the set, the fragment shader that shades the pixels of the shader's triangles, which is empty for a
-    // kind without triangles.
-    const PrStringView* shadeFragment;
+    // By class of shading and then by shader of the set, the fragment shader that shades the pixels of the shader's
+    // triangles, which is empty for a kind without triangles.
+    const PrStringView* PR_NONNULL shadeFragment[PrRenderShadingClass_Count];
 } PrRenderVisbufferShaders;
 
 // Creates a visibility buffer renderer for `render`, which outlives it, with `shaders`, which are compiled with the

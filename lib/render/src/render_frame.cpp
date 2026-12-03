@@ -159,12 +159,17 @@ PrRenderFrameLights prRenderSceneFrameLights(const PrRender* render, PrRenderSce
     lights.records = s->lightRecords.data;
     for (uint32_t i = 0; i < lights.count; ++i) {
         const PrRenderLightDesc& light = s->lightDescs.data[i];
-        if (light.kind == PrRenderLightKind_Directional && light.castsShadows) {
+        bool caster = light.kind == PrRenderLightKind_Directional && light.castsShadows;
+        if (caster && lights.shadowCaster == kPrRenderNoLight)
             lights.shadowCaster = i;
-            break;
-        }
+        if (light.kind >= PrRenderLightKind_Sphere)
+            ++lights.areaCount;
     }
     return lights;
+}
+
+PrRenderShadingClass prRenderShadingClass(const PrRenderFrameLights* lights) {
+    return lights->areaCount == 0 ? PrRenderShadingClass_Punctual : PrRenderShadingClass_General;
 }
 
 PrRenderLightRecord prRenderLightRecordFromDesc(const PrRenderLightDesc* desc) {

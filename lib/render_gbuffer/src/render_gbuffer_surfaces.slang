@@ -20,10 +20,12 @@ float4 surfaceColor(PrRenderMaterialRecord material, float4 shaded) {
 }
 
 // Returns what a fragment draws of a material of the type M, with the attributes that it interpolated and the textures
-// that the build fills for the type: the material's surface, shaded by the type's shading model. It is inlined so that
-// a type's entry point is its body.
+// that the build fills for the type: the material's surface, shaded by the type's shading model, for a frame of the
+// shading class whose lights have no area if `Punctual` (PrRenderShadingClass). It is inlined so that a type's entry
+// point is its body.
 [ForceInline]
-float4 surfacePixelOf<M : IRenderMaterial>(RenderSurfaceInputs inputs, M.Attributes attributes, M.Textures textures) {
+float4 surfacePixelWith<M : IRenderMaterial, let Punctual : bool>(RenderSurfaceInputs inputs, M.Attributes attributes,
+    M.Textures textures) {
     PrRenderMaterialRecord material = renderMaterial(inputs.material);
     float3 toEye = renderShadingToEye(frame.camera, inputs);
     // A surface that does not blend is the one that its pixel shows, whose traced shadow the view holds.
@@ -33,6 +35,22 @@ float4 surfacePixelOf<M : IRenderMaterial>(RenderSurfaceInputs inputs, M.Attribu
             frame.camera.targetExtent.xy);
         lights.areaVisibility = prGpuGet<Texture2D<float>>(frame.areaShadows).Load(int3(int2(pixel), 0));
     }
-    return surfaceColor(material, renderShadeAlpha(renderMaterialSurface<M>(material, inputs, attributes, textures),
-        inputs, toEye, renderMaterialEmission(material), lights, gbufferSurroundingsAt(inputs, toEye)));
+    M.Surface surface = renderMaterialSurface<M>(material, inputs, attributes, textures);
+    float emission = renderMaterialEmission(material);
+    RenderSurroundings surroundings = gbufferSurroundingsAt(inputs, toEye);
+    return surfaceColor(material, Punctual ?
+        renderShadeAlpha(surface, inputs, toEye, emission, renderPunctualLights(lights), surroundings) :
+        renderShadeAlpha(surface, inputs, toEye, emission, lights, surroundings));
+}
+
+// The surfaces of each class (PrRenderShadingClass), which the pass compiles for each shader.
+[ForceInline]
+float4 surfacePixelOf<M : IRenderMaterial>(RenderSurfaceInputs inputs, M.Attributes attributes, M.Textures textures) {
+    return surfacePixelWith<M, false>(inputs, attributes, textures);
+}
+
+[ForceInline]
+float4 surfacePunctualPixelOf<M : IRenderMaterial>(RenderSurfaceInputs inputs, M.Attributes attributes,
+    M.Textures textures) {
+    return surfacePixelWith<M, true>(inputs, attributes, textures);
 }

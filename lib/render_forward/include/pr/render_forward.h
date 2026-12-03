@@ -65,11 +65,12 @@ typedef struct PrRenderForwardShaders {
     PrByteView surfaceSlots;
 
     // By geometry of the set (PrRenderGeometry), the vertex shaders of the depth and of the surfaces, and the masked
-    // depth's fragment shader. By shader of the set (prRenderShaderSetShader), the surfaces' fragment shader.
+    // depth's fragment shader. By class of shading (PrRenderShadingClass) and then by shader of the set
+    // (prRenderShaderSetShader), the surfaces' fragment shader.
     const PrStringView* depthMaskVertex;
     const PrStringView* depthMaskFragment;
     const PrStringView* surfaceVertex;
-    const PrStringView* surfaceFragment;
+    const PrStringView* PR_NONNULL surfaceFragment[PrRenderShadingClass_Count];
 } PrRenderForwardShaders;
 
 // Creates a forward renderer for `render`, which outlives it, with `shaders`, which are compiled with the renderer's

@@ -77,9 +77,10 @@ float4 visbufferShow(int2 pixel) {
 }
 
 // Returns the radiance of a pixel of a triangle of T, the triangles of a kind of geometry whose materials are of one
-// shader of the set, as scene-referred linear sRGB times the view's exposure. The stencil test runs the fragment shader
-// only where the visibility pass drew a triangle of that shader.
-float4 shadeOf<T : IRenderTriangles>(float4 position) {
+// shader of the set, as scene-referred linear sRGB times the view's exposure, for a frame of the shading class whose
+// lights have no area if `Punctual` (PrRenderShadingClass). The stencil test runs the fragment shader only where the
+// visibility pass drew a triangle of that shader.
+float4 shadeWith<T : IRenderTriangles, let Punctual : bool>(float4 position) {
     uint2 shown = prGpuGet<Texture2D<uint2>>(frame.visibility).Load(int3(int2(position.xy), 0));
     uint content = shown.x >> 24;
     T.Corners corners;
@@ -89,9 +90,21 @@ float4 shadeOf<T : IRenderTriangles>(float4 position) {
     float3 toEye = renderShadingToEye(frame.camera, inputs);
     if (frame.show != kVisbufferShowNone)
         return visbufferShow(int2(position.xy));
-    float4 radiance = T.radiance(material, inputs, corners, toEye,
-        visbufferShadowedLightsAt(inputs.position, int2(position.xy)), visbufferSurroundingsAt(inputs, toEye));
+    RenderClusterLights lights = visbufferShadowedLightsAt(inputs.position, int2(position.xy));
+    RenderSurroundings surroundings = visbufferSurroundingsAt(inputs, toEye);
+    float4 radiance = Punctual ?
+        T.radiance(material, inputs, corners, toEye, renderPunctualLights(lights), surroundings) :
+        T.radiance(material, inputs, corners, toEye, lights, surroundings);
     return float4(radiance.rgb * frame.camera.exposure, 1);
+}
+
+// The shading of each class (PrRenderShadingClass), which the pass compiles for each shader.
+float4 shadeOf<T : IRenderTriangles>(float4 position) {
+    return shadeWith<T, false>(position);
+}
+
+float4 shadePunctualOf<T : IRenderTriangles>(float4 position) {
+    return shadeWith<T, true>(position);
 }
 
 [shader("vertex")]

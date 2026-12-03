@@ -103,10 +103,14 @@ typedef ${layout} RenderGbufferLayout;
     pr_render_pass_shaders(${target} ${name}GbufferLight SET ${set} INCLUDE ${include}
         SOURCE ${layout_head} ${sources}/render_gbuffer_light.slang
         MODEL_DISPATCH lightModel lightOf RETURNS float4 PARAMETERS RenderGbufferLayout RenderSurfaceInputs int2
+        MATERIALS ${stores}
+        MODEL_DISPATCH lightPunctualModel lightPunctualOf RETURNS float4
+            PARAMETERS RenderGbufferLayout RenderSurfaceInputs int2
         MATERIALS ${stores})
     pr_render_pass_shaders(${target} ${name}GbufferSurfaces SET ${set} SOURCE ${sources}/render_gbuffer_surfaces.slang
         VERTEX_PER_GEOMETRY surfaceVertex
-        FRAGMENT_PER_SHADER surfacePixel surfacePixelOf)
+        FRAGMENT_PER_SHADER surfacePixel surfacePixelOf
+        FRAGMENT_PER_SHADER surfacePunctualPixel surfacePunctualPixelOf)
 
     string(SUBSTRING ${name} 0 1 first)
     string(SUBSTRING ${name} 1 -1 rest)
@@ -160,7 +164,7 @@ const PrRenderGbufferShaders* ${first}${rest}GbufferShaders(void) {
         kGeometryVertex,
         kGeometryPixel,
         kSurfaceVertex,
-        kSurfacePixel,
+        {kSurfacePixel, kSurfacePunctualPixel},
         ${target_count},
         formats,
     };

@@ -77,7 +77,7 @@ float shadowLuminance(float3 color) {
 // faces it at the point, as luminance, times the cosine of the light's middle to the normal, widened by the light's
 // angular radius so that a light partly above the horizon has a weight. Zero is a light that cannot reach the point.
 float shadowWeight(PrRenderLightRecord record, RenderSurfaceInputs inputs) {
-    RenderShadingLight light = renderShadingLight(record, false, renderFrameShadow(), renderFrameCamera(), inputs);
+    RenderShadingLight light = renderShadingLight(record, false, renderFrameShadow(), renderFrameCamera(), inputs, true);
     if (light.surface.kind == kRenderLightSurfaceNone)
         return 0;
     float facing = saturate(dot(inputs.normal, light.toLight) + sin(light.angularRadius));

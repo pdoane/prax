@@ -205,13 +205,22 @@ float renderLightAngularRadius(PrRenderLightRecord light, float3 position) {
 // (IRenderLights::visibility). Its direction is toward the middle of its surface. Its irradiance is that of the plane
 // that faces that direction, as the solid angle of its surface times its luminance: exact for a sphere, and the area
 // that the surface shows over the distance squared for the others, which is exact far from the light. The angular
-// radius is that of the cone of the same solid angle.
+// radius is that of the cone of the same solid angle. Without `areas`, the light is taken to have none
+// (IRenderLights::areas), and the code of an area is not compiled where the argument is a constant.
 RenderShadingLight renderShadingLight(PrRenderLightRecord record, bool shadowed, PrRenderShadowRecord shadow,
-    PrRenderCameraRecord camera, RenderSurfaceInputs inputs) {
+    PrRenderCameraRecord camera, RenderSurfaceInputs inputs, bool areas) {
     RenderShadingLight light;
-    light.surface = renderLightSurface(record, inputs.position);
     light.visibility = 1;
-    if (uint(record.direction.w) >= kPrRenderLightSphere) {
+    if (!areas) {
+        light.surface.kind = kRenderLightSurfaceNone;
+        light.surface.center = record.position.xyz - inputs.position;
+        light.surface.axisX = float3(0, 0, 0);
+        light.surface.axisY = float3(0, 0, 0);
+        light.surface.luminance = float3(0, 0, 0);
+    } else {
+        light.surface = renderLightSurface(record, inputs.position);
+    }
+    if (areas && uint(record.direction.w) >= kPrRenderLightSphere) {
         float3 offset = record.position.xyz - inputs.position;
         float length2 = dot(offset, offset);
         light.toLight = length2 > 0 ? offset * rsqrt(length2) : inputs.normal;
@@ -255,7 +264,8 @@ float3 renderShade<S : IRenderSurface, L : IRenderLights, A : IRenderSurrounding
     for (uint i = 0; i < count; ++i) {
         uint index = lights.index(i);
         PrRenderLightRecord record = lights.light(index);
-        RenderShadingLight light = renderShadingLight(record, index == shadow.light, shadow, camera, inputs);
+        RenderShadingLight light = renderShadingLight(record, index == shadow.light, shadow, camera, inputs,
+            lights.areas());
         light.visibility *= lights.visibility(index, record);
         color += surface.directRadiance(context, toEye, light);
     }

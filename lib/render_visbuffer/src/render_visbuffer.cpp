@@ -65,10 +65,11 @@ typedef uint8_t PipelineKind;
 struct PipelineKey {
     PipelineKind kind;
     PrRenderDrawCullFlags cull;
-    bool shadow;                // draws the light's view, whose depth grows with distance
-    bool mask;                  // a visibility pipeline that tests a masked material's alpha
-    uint32_t geometry;          // the geometry of the shader set that the pipeline draws, or a visibility's kind
-    uint32_t shader;            // the shader of the set that a surface's or a shading's pipeline shades with
+    bool shadow;                  // draws the light's view, whose depth grows with distance
+    bool mask;                    // a visibility pipeline that tests a masked material's alpha
+    uint32_t geometry;            // the geometry of the shader set that the pipeline draws, or a visibility's kind
+    uint32_t shader;              // the shader of the set that a surface's or a shading's pipeline shades with
+    PrRenderShadingClass shading; // the class of a surface's or a shading's pipeline
 };
 
 // A pipeline that the renderer made, and the states that it was made for, as one number.
@@ -130,7 +131,7 @@ PrStatus createDeviceObjects(RenderVisbuffer* v) {
 
 uint64_t packKey(const PipelineKey& key) {
     return uint64_t(key.kind) | uint64_t(key.cull) << 4 | uint64_t(key.shadow) << 12 | uint64_t(key.mask) << 13 |
-        uint64_t(key.geometry) << 16 | uint64_t(key.shader) << 32;
+        uint64_t(key.shading) << 14 | uint64_t(key.geometry) << 16 | uint64_t(key.shader) << 32;
 }
 
 // Sets the states of a pipeline that draws with a depth test, at one sample per pixel. A triangle faces front if its
@@ -166,7 +167,7 @@ PrGpuGraphicsPipelineDesc describePipeline(const RenderVisbuffer* v, const Pipel
             prRenderGeometryVertexLayout(v->shaders, key.geometry, &desc.vertexLayout);
             setDrawStates(&desc, key);
             desc.vertex = v->passes->surfaceVertex[key.geometry];
-            desc.fragment = v->passes->surfaceFragment[key.shader];
+            desc.fragment = v->passes->surfaceFragment[key.shading][key.shader];
             desc.depthCompare = PrGpuCompare_GreaterEqual;
             desc.formats.colorCount = 1;
             desc.formats.color[0] = kColorFormat;
@@ -209,7 +210,7 @@ PrGpuGraphicsPipelineDesc describePipeline(const RenderVisbuffer* v, const Pipel
             desc.vertex = "shadeVertex";
             desc.fragment = "shadeBackground";
             if (key.kind == PipelineKind_Shade)
-                desc.fragment = v->passes->shadeFragment[key.shader];
+                desc.fragment = v->passes->shadeFragment[key.shading][key.shader];
             desc.formats.colorCount = 1;
             desc.formats.color[0] = kColorFormat;
             desc.formats.depthStencil = kDepthFormat;
@@ -260,6 +261,7 @@ struct ViewContext {
     uint32_t contentCount;
     PrGpuGraphBuffer materials;                   // the renderer's materials' records
     PrRenderClusters clusters;                    // the view's lights
+    PrRenderShadingClass shading;                 // the class that the view's lights take (prRenderShadingClass)
     bool shadow;                                  // the light's view
     PrGpuGraphTexture shadowMap;                  // the shadow map that the view's surfaces read, or none
     PrGpuGraphTexture visibility;                 // which content, draw and triangle each pixel of the view shows
@@ -336,7 +338,7 @@ PrRenderPassPipeline passPipeline(void* PR_NULLABLE context, const PrRenderPipel
         if (v->passes->visibilityVertex[request->kind].size == 0)
             return PrRenderPassPipeline{};
         uint32_t shader = prRenderShaderSetShader(v->shaders, request->geometry, request->variant);
-        if (shader == kPrRenderNoShader || v->passes->shadeFragment[shader].size == 0)
+        if (shader == kPrRenderNoShader || v->passes->shadeFragment[PrRenderShadingClass_General][shader].size == 0)
             return PrRenderPassPipeline{};
         state->view->shown[shader / 32] |= 1u << (shader % 32);
         if (state->stencil != shader + 1) {
@@ -345,7 +347,8 @@ PrRenderPassPipeline passPipeline(void* PR_NULLABLE context, const PrRenderPipel
         }
     } else if (key.kind == PipelineKind_Surface) {
         key.shader = prRenderShaderSetShader(v->shaders, request->geometry, request->variant);
-        if (key.shader == kPrRenderNoShader || v->passes->surfaceFragment[key.shader].size == 0)
+        key.shading = state->view->shading;
+        if (key.shader == kPrRenderNoShader || v->passes->surfaceFragment[key.shading][key.shader].size == 0)
             return PrRenderPassPipeline{};
     }
     PrGpuPipeline pipeline = pipelineFor(v, key);
@@ -413,7 +416,7 @@ void drawShade(void* PR_NULLABLE context, PrGpuPass* pass) {
         if (i > 0) {
             if ((c.shown[(i - 1) / 32] & (1u << ((i - 1) % 32))) == 0)
                 continue;
-            key = PipelineKey{.kind = PipelineKind_Shade, .shader = i - 1};
+            key = PipelineKey{.kind = PipelineKind_Shade, .shader = i - 1, .shading = c.shading};
         }
         PrGpuPipeline pipeline = pipelineFor(c.visbuffer, key);
         if (pipeline.id == 0)
@@ -878,6 +881,7 @@ void prRenderVisbufferAdd(PrRenderVisbuffer* visbuffer, PrGpuGraph* graph, const
             .contentCount = desc->contentCount,
             .materials = materials,
             .clusters = clusters,
+            .shading = prRenderShadingClass(&lights),
             .shadowMap = shadowed ? shadowMap : PrGpuGraphTexture{},
             .visibility = visibility,
             .behind = behind,

@@ -163,10 +163,26 @@ typedef struct PrRenderFrameLights {
 
     // The index of the first directional light that casts shadows, which casts the frame's shadow, or kPrRenderNoLight.
     uint32_t shadowCaster;
+
+    // The lights that have an area (PrRenderLightKind_Sphere and the kinds after it).
+    uint32_t areaCount;
 } PrRenderFrameLights;
 
 // Returns a scene's lights as of the frame that began last. A scene that does not exist has no lights and no buffer.
 PrRenderFrameLights prRenderSceneFrameLights(const PrRender* render, PrRenderScene scene);
+
+// The specializations of a frame renderer's passes that shade lights. Each pass that shades a point by its lights has
+// an entry point for each class, which shades exactly what the general one does for the frames that the class takes,
+// compiled without the code that those frames never reach. A renderer draws a frame with the smallest class that takes
+// it (prRenderShadingClass).
+typedef enum PrRenderShadingClass {
+    PrRenderShadingClass_General,   // every frame
+    PrRenderShadingClass_Punctual,  // a frame whose lights have no area
+    PrRenderShadingClass_Count,
+} PrRenderShadingClass;
+
+// Returns the smallest class of shading that takes a frame lit by `lights`.
+PrRenderShadingClass prRenderShadingClass(const PrRenderFrameLights* lights);
 
 // Returns a light as the shaders read it.
 PrRenderLightRecord prRenderLightRecordFromDesc(const PrRenderLightDesc* desc);

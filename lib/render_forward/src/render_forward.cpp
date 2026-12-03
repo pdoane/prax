@@ -57,10 +57,11 @@ struct PipelineKey {
     PipelineKind kind;
     PrRenderDrawCullFlags cull;
     uint8_t samples;
-    bool shadow;                // draws the light's view, whose depth grows with distance
-    bool blend;                 // blends over the target, and tests depth without writing it
-    uint32_t geometry;          // the geometry of the shader set that the pipeline draws
-    uint32_t shader;            // the shader of the set that a surface's pipeline shades with
+    bool shadow;                  // draws the light's view, whose depth grows with distance
+    bool blend;                   // blends over the target, and tests depth without writing it
+    uint32_t geometry;            // the geometry of the shader set that the pipeline draws
+    uint32_t shader;              // the shader of the set that a surface's pipeline shades with
+    PrRenderShadingClass shading; // the class of a surface's pipeline
 };
 
 // A pipeline that the renderer made, and the states that it was made for, as one number.
@@ -144,7 +145,7 @@ PrStatus createDeviceObjects(RenderForward* f) {
 
 uint64_t packKey(const PipelineKey& key) {
     return uint64_t(key.kind) | uint64_t(key.cull) << 4 | uint64_t(key.samples) << 8 | uint64_t(key.shadow) << 12 |
-        uint64_t(key.blend) << 13 | uint64_t(key.geometry) << 16 | uint64_t(key.shader) << 32;
+        uint64_t(key.blend) << 13 | uint64_t(key.shading) << 14 | uint64_t(key.geometry) << 16 | uint64_t(key.shader) << 32;
 }
 
 // Sets the states of a pipeline that draws a geometry with a depth test. A triangle faces front if its vertices run
@@ -179,7 +180,7 @@ PrGpuGraphicsPipelineDesc describePipeline(const RenderForward* f, const Pipelin
             PrGpuGraphicsPipelineDesc desc = prGpuGraphicsPipelineDescDefault(f->libraries[Library_Surfaces]);
             setDrawStates(f, &desc, key);
             desc.vertex = f->passes->surfaceVertex[key.geometry];
-            desc.fragment = f->passes->surfaceFragment[key.shader];
+            desc.fragment = f->passes->surfaceFragment[key.shading][key.shader];
             desc.depthCompare = PrGpuCompare_GreaterEqual;
             desc.formats.colorCount = 1;
             desc.formats.color[0] = kColorFormat;
@@ -250,6 +251,7 @@ struct ViewContext {
     uint32_t contentCount;
     PrGpuGraphBuffer materials;             // the renderer's materials' records
     PrRenderClusters clusters;              // the view's lights
+    PrRenderShadingClass shading;           // the class that the view's lights take (prRenderShadingClass)
 
     // The cube that a pass binds as the environment on a device without bindless, and its sampler.
     PrGpuTexture environment;
@@ -386,7 +388,8 @@ PrRenderPassPipeline passPipeline(void* PR_NULLABLE context, const PrRenderPipel
     key.geometry = request->geometry;
     if (key.kind == PipelineKind_Surface) {
         key.shader = prRenderShaderSetShader(f->shaders, request->geometry, request->variant);
-        if (key.shader == kPrRenderNoShader || f->passes->surfaceFragment[key.shader].size == 0)
+        key.shading = state->view->shading;
+        if (key.shader == kPrRenderNoShader || f->passes->surfaceFragment[key.shading][key.shader].size == 0)
             return PrRenderPassPipeline{};
     }
     PrGpuPipeline pipeline = pipelineFor(f, key);
@@ -849,6 +852,7 @@ void prRenderForwardAdd(PrRenderForward* forward, PrGpuGraph* graph, const PrRen
             .contentCount = desc->contentCount,
             .materials = materials,
             .clusters = clusters,
+            .shading = prRenderShadingClass(&lights),
             .environment = environment.cube,
             .environmentSampler = environment.sampler,
             .samples = samples,
