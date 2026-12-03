@@ -25,7 +25,8 @@ void* prMemoryRealloc(void* PR_NULLABLE memory, size_t size);
 void prMemoryFree(void* PR_NULLABLE memory);
 
 // Returns the number of bytes that `memory` can hold, which is at least the number it was allocated with, or zero if
-// the platform cannot tell.
+// the platform cannot tell. The number is the same for as long as `memory` is allocated, so that a count of memory in
+// use may add it when it allocates and subtract it when it frees.
 size_t prMemoryUsableSize(const void* memory);
 
 // Gives the free memory that the allocator holds back to the system. Otherwise the allocator may keep that memory for a
