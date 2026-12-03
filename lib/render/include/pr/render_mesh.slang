@@ -80,25 +80,26 @@ RenderSurfaceInputs renderVaryingInputs(RenderVaryings input, bool isFront) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Triangles
 
-// The corners of a triangle of an instance, in the world, and the indices of their vertices.
+// The corners of a triangle of an instance's mesh: their positions in the world, their normals and tangents in the
+// mesh, which are linear in the corners and are taken to the world once at a point of the triangle, and the indices of
+// their vertices in the mesh.
 struct RenderMeshTriangle {
     float3 position[3];
-    float3 normal[3];       // not of unit length
-    float4 tangent[3];      // not of unit length, and the handedness in the world in w
+    float3 normal[3];
+    float4 tangent[3];      // the handedness in the mesh in w
     uint index[3];
 };
 
 // Returns the triangle `primitive` of a part of an instance's mesh.
 RenderMeshTriangle renderMeshTriangle(PrRenderInstanceRecord instance, PrRenderPartRecord part, uint primitive) {
-    float sign = renderWorldSign(instance);
     RenderMeshTriangle triangle;
     for (uint corner = 0; corner < 3; ++corner) {
         uint index = renderIndexPull(part, primitive * 3 + corner);
         RenderVertex vertex = renderVertexPull(part, index);
         triangle.index[corner] = index;
         triangle.position[corner] = renderWorldPoint(instance, vertex.position);
-        triangle.normal[corner] = renderWorldNormal(instance, vertex.normal.xyz);
-        triangle.tangent[corner] = float4(renderWorldDirection(instance, vertex.tangent.xyz), vertex.tangent.w * sign);
+        triangle.normal[corner] = vertex.normal.xyz;
+        triangle.tangent[corner] = vertex.tangent;
     }
     return triangle;
 }
@@ -177,14 +178,15 @@ RenderSurfaceInputs renderMeshPointInputs(PrRenderDrawRecord draw, PrRenderInsta
     float3 w = point.weights;
     float facing = point.isFront ? 1.0 : -1.0;
 
-    float4 tangent = triangle.tangent[0] * w.x + triangle.tangent[1] * w.y + triangle.tangent[2] * w.z;
+    float3 normal = triangle.normal[0] * w.x + triangle.normal[1] * w.y + triangle.normal[2] * w.z;
+    float3 tangent = triangle.tangent[0].xyz * w.x + triangle.tangent[1].xyz * w.y + triangle.tangent[2].xyz * w.z;
     RenderSurfaceInputs inputs;
     inputs.position = triangle.position[0] * w.x + triangle.position[1] * w.y + triangle.position[2] * w.z;
-    inputs.normal =
-        normalize(triangle.normal[0] * w.x + triangle.normal[1] * w.y + triangle.normal[2] * w.z) * facing;
+    inputs.normal = normalize(renderWorldNormal(instance, normal)) * facing;
     float3 across = cross(triangle.position[1] - triangle.position[0], triangle.position[2] - triangle.position[0]);
     inputs.geometricNormal = normalize(dot(across, inputs.normal) < 0 ? -across : across);
-    inputs.tangent = float4(tangent.xyz * facing, triangle.tangent[0].w);
+    inputs.tangent = float4(renderWorldDirection(instance, tangent) * facing,
+        triangle.tangent[0].w * renderWorldSign(instance));
     inputs.worldScale = renderWorldScale(instance);
     inputs.material = draw.material;
     corners.draw = draw;
