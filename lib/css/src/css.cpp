@@ -426,7 +426,7 @@ CssValueNode nodeOf(const PrCssValueFields* fields, CssValuePool* pool) {
 }
 
 // The fields of a node are read and written by value. The kind and the property share a word, and the union is two.
-static_assert(sizeof(PrCssValueFields) == 24, "PrCssValueFields grew");
+PR_SIZE_AUDIT(PrCssValueFields, 24);
 
 PrCssValueFields fieldsOf(CssValueRun run, uint32_t index) {
     const CssValueNode* node = &run.values[index];

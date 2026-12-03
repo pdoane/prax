@@ -1679,7 +1679,7 @@ UNDECLARING = re.compile(
     r"^\s*(?:#\s*(?:if|ifdef|ifndef|elif|else|endif|error|pragma|include|import)\b"
     r"|PR_(?:ASSUME_NONNULL|NO_PADDING)_(?:BEGIN|END)\b"
     r"|(?:inline\s+)?namespace\b[^;]*\{|extern\s+\"C\"\s*\{|\}"
-    r"|using\b|PR_STATIC_ASSERT\b|static_assert\b"
+    r"|using\b|PR_STATIC_ASSERT\b|PR_SIZE_AUDIT\b|static_assert\b"
     r"|(?:struct|class)\s+\w+\s*;|@class\s+[\w\s,]+;)")
 
 

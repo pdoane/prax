@@ -323,6 +323,12 @@ class Namespaces(unittest.TestCase):
         lint.check_documented(report, 'lib/a/src/a.h', '@interface PrAView : NSView\n@end\n')
         self.assertEqual([p[2] for p in report.problems], ['undocumented'])
 
+    def test_an_assertion_or_a_size_audit_declares_nothing_to_document(self):
+        report = lint.Report()
+        lint.check_documented(report, 'lib/a/src/a.h', '// A cell.\nstruct Cell {\n    int x;\n};\n\n'
+                              'PR_SIZE_AUDIT(Cell, 4);\nstatic_assert(alignof(Cell) == 4);\n')
+        self.assertEqual(report.problems, [])
+
     def test_pr_impl_is_spelled_out_only_by_a_macro(self):
         source = ('#define ASSERT(c) \\\n    ::pr_impl::fail(c)\n'
                   '// pr_impl::inComment\n'

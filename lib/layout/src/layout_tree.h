@@ -153,7 +153,7 @@ struct LayoutTreeNode {
 
 // Every node pays for each byte of the struct, so data that only one kind holds shares a union, or lives in a table of
 // its own.
-static_assert(sizeof(LayoutTreeNode) == 56);
+PR_SIZE_AUDIT(LayoutTreeNode, 56);
 
 // An element's record for the first formatted line of its block container (prLayoutNodeSetFirstLineStyle), which the
 // tree holds a reference to.

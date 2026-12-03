@@ -158,9 +158,7 @@ struct LayoutSceneSegment {
 };
 
 // The scene holds a segment for each run of each layer's recording.
-#if UINTPTR_MAX == UINT64_MAX
-static_assert(sizeof(LayoutSceneSegment) == 24);
-#endif
+PR_SIZE_AUDIT(LayoutSceneSegment, 24);
 
 // A run of the root's background layers over the canvas. A run either holds layers that scroll with the document, in
 // the viewport's content space, or holds one layer fixed to the viewport, in the viewport's space.

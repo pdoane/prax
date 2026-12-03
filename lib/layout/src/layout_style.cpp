@@ -40,12 +40,16 @@ uint32_t tableHash(const T& value) {
     return uint32_t(prHashBytes(&value, sizeof(T), kLayoutSeed));
 }
 
-// The groups' sizes, which determine the cost of hashing and comparing a style, so that a change to one is noticed. The
-// font's holds a pointer, and this is its size where a pointer is 64 bits.
-#if UINTPTR_MAX == UINT64_MAX
-static_assert(sizeof(PrLayoutFontStyle) == 56);
-#endif
-static_assert(sizeof(PrLayoutBoxStyle) == 136);
+// The groups' sizes, which determine the cost of hashing and comparing a style.
+PR_SIZE_AUDIT(PrLayoutFontStyle, 56);
+PR_SIZE_AUDIT(PrLayoutBoxStyle, 136);
+PR_SIZE_AUDIT(PrLayoutEffectStyle, 132);
+PR_SIZE_AUDIT(PrLayoutColorStyle, 12);
+PR_SIZE_AUDIT(PrLayoutDecorationStyle, 168);
+PR_SIZE_AUDIT(PrLayoutFlexStyle, 32);
+PR_SIZE_AUDIT(PrLayoutTableStyle, 32);
+PR_SIZE_AUDIT(PrLayoutFragmentationStyle, 16);
+PR_SIZE_AUDIT(PrLayoutScrollStyle, 64);
 
 // A background clip and a geometry box name a box with the value of its PrLayoutVisualBox.
 static_assert(int(PrLayoutBackgroundClip_BorderBox) == int(PrLayoutVisualBox_BorderBox) &&
@@ -55,21 +59,14 @@ static_assert(int(PrLayoutGeometryBox_BorderBox) == int(PrLayoutVisualBox_Border
     int(PrLayoutGeometryBox_PaddingBox) == int(PrLayoutVisualBox_PaddingBox) &&
     int(PrLayoutGeometryBox_ContentBox) == int(PrLayoutVisualBox_ContentBox));
 
-static_assert(sizeof(PrLayoutEffectStyle) == 132);
-static_assert(sizeof(PrLayoutColorStyle) == 12);
-static_assert(sizeof(PrLayoutDecorationStyle) == 168);
-static_assert(sizeof(PrLayoutFlexStyle) == 32);
-static_assert(sizeof(PrLayoutTableStyle) == 32);
-static_assert(sizeof(PrLayoutFragmentationStyle) == 16);
-static_assert(sizeof(PrLayoutScrollStyle) == 64);
-
 // A record is five 8-byte words of group indices and one 4-byte index. The hash mixes the words with products, which is
 // faster than the general hash, whose loop runs over the bytes.
-static_assert(sizeof(PrLayoutStyle) == 44);
+PR_SIZE_AUDIT(PrLayoutStyle, 44);
 template <>
 uint32_t tableHash(const PrLayoutStyle& value) {
     constexpr uint64_t kMix = 0x9e3779b97f4a7c15ull;
     uint64_t words[6] = {};
+    static_assert(sizeof(PrLayoutStyle) <= sizeof(words));
     prMemCopy(words, &value, sizeof(PrLayoutStyle));
     return uint32_t(prHashFold((words[0] * kMix) ^ words[1] ^ (words[5] * kMix),
         (words[2] ^ kMix) + (words[3] + words[4] * kMix) * kMix));

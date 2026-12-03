@@ -151,6 +151,16 @@ PR_ASSUME_NONNULL_BEGIN
 #define PR_STATIC_ASSERT(condition) _Static_assert(condition, #condition)
 #endif
 
+// Audits the size of a record that is critical to memory or speed, such as one that a tree holds one of for each node,
+// so that a change to its size shows in review. It fails compilation unless `type` is `bytes` bytes, an integer
+// literal, on a target of 64-bit pointers, and checks nothing on others. The size is not a constraint: a change that
+// grows or shrinks the record updates the literal.
+#if UINTPTR_MAX == UINT64_MAX
+#define PR_SIZE_AUDIT(type, bytes) PR_STATIC_ASSERT(sizeof(type) == bytes)
+#else
+#define PR_SIZE_AUDIT(type, bytes) PR_STATIC_ASSERT(sizeof(type) != 0)
+#endif
+
 // Declares a function that never returns, in C and C++: `PR_NORETURN void f(void);`.
 #if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
 #define PR_NORETURN [[noreturn]]
