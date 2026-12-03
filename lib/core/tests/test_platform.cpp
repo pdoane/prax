@@ -1,6 +1,7 @@
 #include "pr/core_libc.h"
 #include "pr/core_mimalloc.h"
 #include "pr/mem.h"
+#include "pr/memory.h"
 #include "pr/random.h"
 #include "pr/thread.h"
 #include "pr/time.h"
@@ -87,11 +88,39 @@ TEST_CASE("the mimalloc backend allocates, resizes and frees") {
     prCoreMimallocFreeBytes(zeroed);
 }
 
+TEST_CASE("a block's usable size stays the same while it is allocated, whatever is allocated and freed beside it") {
+    // Blocks of many sizes, a third of them freed and the gaps filled with blocks of other sizes, so that blocks are
+    // allocated beside each survivor.
+    constexpr uint32_t kCount = 600;
+    void* blocks[kCount] = {};
+    size_t usable[kCount] = {};
+    for (uint32_t i = 0; i < kCount; ++i) {
+        blocks[i] = prMemoryAlloc(1 + (i * 37) % 251);
+        usable[i] = prMemoryUsableSize(blocks[i]);
+    }
+    for (uint32_t i = 0; i < kCount; i += 3) {
+        prMemoryFree(blocks[i]);
+        blocks[i] = nullptr;
+    }
+    void* fillers[kCount] = {};
+    for (uint32_t i = 0; i < kCount; ++i)
+        fillers[i] = prMemoryAlloc(1 + (i * 53) % 97);
+    uint32_t changed = 0;
+    for (uint32_t i = 0; i < kCount; ++i) {
+        if (blocks[i] != nullptr && prMemoryUsableSize(blocks[i]) != usable[i])
+            ++changed;
+        prMemoryFree(blocks[i]);
+        prMemoryFree(fillers[i]);
+    }
+    CHECK(changed == 0);
+}
+
 TEST_CASE("the C library backend allocates, resizes and frees") {
     uint8_t* bytes = static_cast<uint8_t*>(prCoreLibcAllocBytes(32));
     REQUIRE(bytes != nullptr);
     prMemFill(bytes, 7, 32);
-    CHECK(prCoreLibcUsableBytes(bytes) >= 32);
+    size_t usable = prCoreLibcUsableBytes(bytes);
+    CHECK((usable == 0 || usable >= 32));
 
     bytes = static_cast<uint8_t*>(prCoreLibcReallocBytes(bytes, 4096));
     REQUIRE(bytes != nullptr);

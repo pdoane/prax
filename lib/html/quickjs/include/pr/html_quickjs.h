@@ -69,10 +69,10 @@ void prJsHtmlEngineDestroy(PrJsHtmlEngine* PR_NULLABLE engine);
 // Returns `host` with the engine running its browsing context's scripts in a realm of their own. The result's execute,
 // parseModule, compile and microtask run scripts, and its browsing context fetches the modules that they import. Its
 // settle waits for module scripts, its opened sets the realm's global, and its frame gives an iframe's browsing context
-// a realm of its own; each also calls `host`'s own, if it has one, and the frame calls it before the engine takes the
-// iframe's host, which the host's frame must not give to the engine itself. The result's other members are `host`'s. If
-// `scripting` is Disabled, the result's execute is null, which disables scripting, and so is that of each iframe's
-// host.
+// a realm of its own. Each of these also calls `host`'s own member, if it has one. The frame member calls `host`'s
+// frame before the engine wraps the iframe's host, so `host`'s frame must not pass the iframe's host to the engine
+// itself. The result's other members are `host`'s. If `scripting` is Disabled, the result's execute is null, which
+// disables scripting, and so is that of each iframe's host.
 PrHtmlHost prJsHtmlEngineHost(PrJsHtmlEngine* engine, const PrHtmlHost* host, PrJsHtmlScripting scripting);
 
 // Performs a microtask checkpoint (html/#perform-a-microtask-checkpoint): runs the queued jobs of every realm, then

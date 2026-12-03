@@ -105,8 +105,13 @@ struct Tab {
     // thread takes it.
     PrMutex mutex{};
     TabInfo published;
-    Array<String> opened;    // the URLs that the page's hyperlinks asked to show in new tabs
     bool changed = false;
+
+    // `opened` holds the tabs that the page's thread created for the page's window.open() calls and hyperlinks. The
+    // window's thread adds them to the strip after this tab. `closing` is true if a script closed the tab's page, and
+    // the window's thread then closes the tab.
+    Array<Tab*> opened;
+    bool closing = false;
 
     // A print that the page's thread made for the window's thread to save, under the mutex: the document's bytes, the
     // file that a Save dialog answered for it, and whether it was written. `printed` is true from the print until the
@@ -206,6 +211,10 @@ struct Browser {
     PrThread thread{};
     bool started = false;
     Array<Tab*> open;
+
+    // The window frame of the page thread's latest Open task. Pages that window.open() opens start at its display and
+    // preferences. Used on the page's thread.
+    PrAppFrame pageFrame{};
 
     // The URLs that the history holds, which make links to them visited (html/#selector-visited). The pages' restyles
     // read the set, on the page's thread and its workers. Tasks on the page's thread change it, which run between

@@ -195,6 +195,12 @@ css/selectors/parsing/parse-has-slotted.tentative.html:0-17
     css-shadow-1/#selectordef-has-slotted defines :has-slotted with no argument; no spec has the
     functional form the corpus tests.
 
+html/browsers/history/the-location-interface/scripted_click_location_assign_during_load.html:0
+    html/#location-object-navigate replaces the entry of a document that has yet to completely
+    load unless the incumbent global has transient activation, which a scripted click() does not
+    give. The test expects a push, which an older version of the rule gave to navigations from
+    click handlers. Chrome, Firefox and WebKit replace, as the engine does.
+
 html/semantics/forms/the-select-element/customizable-select/selectedcontent-insertion-removal.html:0
     html/#the-selectedcontent-element: a selectedcontent's removing steps run "update a select's
     selectedcontent" for the select it leaves, which fills the next selectedcontent. The corpus

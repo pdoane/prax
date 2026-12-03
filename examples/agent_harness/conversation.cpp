@@ -421,11 +421,12 @@ void Conversation::makePage() {
     host.fetcher = network;
     // The page runs no script. Its iframes, the visuals, run theirs in the engine, as far as their sandbox allows.
     host.frame = frameHost;
-    // A hyperlink opens in the user's browser.
-    host.openWindow = [](void* PR_NULLABLE context, PrHtmlPage*, PrStringView url) {
+    // A hyperlink opens in the user's browser. The host opens no page of its own, so window.open() returns null.
+    host.openWindow = [](void* PR_NULLABLE context, PrHtmlPage*, const PrHtmlWindowOpening* opening) -> PrHtmlPage* {
         Conversation* c = static_cast<Conversation*>(context);
         if (c->window != nullptr)
-            prAppOpenUrl(prAppWindowApp(c->window), url);
+            prAppOpenUrl(prAppWindowApp(c->window), prHtmlWindowOpeningUrl(opening));
+        return nullptr;
     };
     page = prHtmlPageCreate(&host);
     prHtmlPageLoad(page, kPage, "about:conversation", nullptr);

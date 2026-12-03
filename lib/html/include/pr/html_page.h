@@ -72,7 +72,29 @@ typedef struct PrHtmlResponseHeaders {
     PrStringView contentType;           // Content-Type: the resource's MIME type
     PrStringView contentLanguage;       // Content-Language: the languages of the resource's audience
     PrStringView referrerPolicy;        // Referrer-Policy (referrer-policy/#parse-referrer-policy-from-header), or null
+
+    // Cross-Origin-Opener-Policy (html/#the-coop-headers) and Cross-Origin-Embedder-Policy (html/#the-coep-headers).
+    // Each holds the values of its headers, joined by commas, or null if the response has none.
+    PrStringView crossOriginOpenerPolicy;
+    PrStringView crossOriginEmbedderPolicy;
 } PrHtmlResponseHeaders;
+
+// A request from a page for a new top-level browsing context (PrHtmlHost::openWindow). The host creates the new
+// context's page with prHtmlPageOpen. The request and every view that it returns are valid only during the openWindow
+// call.
+typedef struct PrHtmlWindowOpening PrHtmlWindowOpening;
+
+// Returns true if the request asks for a popup (html/#popup-window-is-requested): a window with minimal browser UI,
+// which a host may show outside its tabs.
+bool prHtmlWindowOpeningIsPopup(const PrHtmlWindowOpening* opening);
+
+// Returns true if the requesting window has transient activation (html/#transient-activation). A host with a popup
+// blocker refuses a request without it.
+bool prHtmlWindowOpeningIsActivated(const PrHtmlWindowOpening* opening);
+
+// Returns the serialized URL that the new page navigates to once it is created: about:blank if window.open() named no
+// URL. A host that shows the URL elsewhere, such as in the system browser, may do so and return no page.
+PrStringView prHtmlWindowOpeningUrl(const PrHtmlWindowOpening* opening);
 
 // Which animation frames a page's event loop runs (html/#update-the-rendering).
 enum {
@@ -146,16 +168,25 @@ typedef struct PrHtmlHost {
     // default host. Null gives each such page the default host, which runs no scripts.
     void (*PR_NULLABLE frame)(void* PR_NULLABLE context, PrHtmlPage* parent, struct PrHtmlHost* child);
 
-    // Asks the host to show `url` in a new top-level browsing context with no opener, because a hyperlink's target
-    // names no browsing context that the page can reach (html/#the-rules-for-choosing-a-navigable). The call is made
-    // from the page's event loop. It consumes the window's transient activation, and a window without one makes no call
-    // (html/#popup-blocker). If null, such a hyperlink does nothing.
-    void (*PR_NULLABLE openWindow)(void* PR_NULLABLE context, PrHtmlPage* page, PrStringView url);
+    // Asks the host for the page of a new top-level browsing context that the window of `page` opens, as `opening`
+    // describes, through window.open() or through a hyperlink whose target names no context that the page can reach
+    // (html/#the-rules-for-choosing-a-navigable). The host creates the page with prHtmlPageOpen during this call, shows
+    // it as it shows its other pages (a popup may get a window of its own), and returns it. The host owns the page.
+    // `opening` is valid only during the call. The engine then navigates the page from the window of `page`. Returning
+    // null opens nothing, as a popup blocker does. The call is made from the page's event loop. If it returns a page,
+    // the window's transient activation is consumed. If null, nothing opens.
+    PrHtmlPage* PR_NULLABLE (*PR_NULLABLE openWindow)(void* PR_NULLABLE context, PrHtmlPage* page,
+        const PrHtmlWindowOpening* opening);
+
+    // Asks the host to close `page`, a top-level browsing context that a script closed (html/#dom-window-close), as if
+    // the user had closed it. The call is made from a task of the page's event loop. The host destroys the page after
+    // the call returns. If null, scripts cannot close pages.
+    void (*PR_NULLABLE closeWindow)(void* PR_NULLABLE context, PrHtmlPage* page);
 
     // Called when the page's window opens, which prHtmlPageWindow then returns: once the page is created, before
-    // anything loads in it, and each time a navigation commits a document that has a window of its own, which is every
-    // document but one that takes the window of the initial about:blank by having its origin
-    // (html/#initialise-the-document-object). The document has its URL by then.
+    // anything loads in it, and each time a navigation commits a document with a new window. A document that has the
+    // origin of the initial about:blank reuses that window instead (html/#initialise-the-document-object). The
+    // document's URL is set before the call.
     void (*PR_NULLABLE windowOpened)(void* PR_NULLABLE context, PrHtmlPage* page);
 
     // Called when a document commits, once its window's time origin is set and before any of its content runs. A host
@@ -229,7 +260,8 @@ typedef struct PrHtmlHost {
     PrHtmlStorageProvider* PR_NULLABLE sessionStorage;
 
     // The session history that the page's documents take entries in, which must outlive it. If null, the page keeps one
-    // of its own, whose first entry is its initial about:blank document's, as an iframe's page does.
+    // of its own, whose first entry is its initial about:blank document's. An iframe's page always records its entries
+    // in its top-level page's history and ignores this member.
     PrHtmlSessionHistory* PR_NULLABLE sessionHistory;
 
     // The monotonic clock, in milliseconds, that the window's timers, animation frames and animations run on. It never
@@ -268,8 +300,14 @@ static inline PrHtmlHost prHtmlHostDefault(void) {
 // disables scripting.
 PrHtmlPage* prHtmlPageCreate(const PrHtmlHost* PR_NULLABLE host);
 
+// Creates the page of the new top-level browsing context that `opening` requests, as prHtmlPageCreate does. Call it
+// only from within PrHtmlHost::openWindow. Unless the context has no opener, its initial about:blank has the opener's
+// origin. The page runs on the agent of the page that opened it, and `host`'s agent is ignored.
+PrHtmlPage* prHtmlPageOpen(const PrHtmlHost* PR_NULLABLE host, const PrHtmlWindowOpening* opening);
+
 // Destroys the page and its Window. First destroys the runtime of the Window's scripts, and every object that refers to
-// the Window, such as an event targeted at it. The document lives on while references to it remain.
+// the Window, such as an event targeted at it. The document lives on while references to it remain. The scripts that
+// hold the page's browsing context see it closed.
 void prHtmlPageDestroy(PrHtmlPage* PR_NULLABLE page);
 
 // Traverses the page's session history by `delta` entries (html/#traverse-the-history-by-a-delta), as a user's back and
@@ -297,12 +335,12 @@ PrDomAgent* prHtmlPageAgent(PrHtmlPage* page);
 // at `url`, and `source` is not read. Markdown (text/markdown) makes an HTML document whose body holds what
 // prHtmlSetMarkdown gives, with lib/markdown's default options, and the document runs no script. A JavaScript or JSON
 // type, text/css, text/plain or text/vtt makes a text document (html/#read-text), whose body holds `source` as the text
-// of a pre element. The HTML parser parses text/html, or a response without a Content-Type. Any other type, such as
-// application/pdf, is not shown: the call returns NotSupported and leaves the current Document in place, as a
-// navigation to such a resource does (html/#navigate-non-Document). The first language of the Content-Language header
-// is the document's default language if no pragma sets one (html/#pragma-set-default-language). If an XML document is
-// not well-formed, its content is replaced with a parsererror element that describes the error, in the same way as for
-// DOMParser.
+// of a pre element. The HTML parser parses text/html, or a response without a Content-Type. The engine does not render
+// any other type, such as application/pdf. For those, the call returns NotSupported and leaves the current Document in
+// place, as a navigation to such a resource does (html/#navigate-non-Document). The first language of the
+// Content-Language header is the document's default language if no pragma sets one (html/#pragma-set-default-language).
+// If an XML document is not well-formed, its content is replaced with a parsererror element that describes the error,
+// in the same way as for DOMParser.
 //
 // The parse waits in tasks for each script that blocks it and is fetched, and the end of the load waits for whatever
 // delays it, as for a streamed load. A document that fetches nothing loads within this call. If the URL parser rejects
@@ -411,10 +449,10 @@ void prHtmlPageSetDefaultCharset(PrHtmlPage* page, PrCharset charset);
 // viewport is its iframe's content box, which its parent sets.
 void prHtmlPageSetViewport(PrHtmlPage* page, PrVec2 extent);
 
-// Returns the extent in CSS pixels that the document is laid out in, as a script's query lays it out: the viewport, or
-// while the document is printed, its first page area. A frame's viewport is first brought up to date with its iframe's
-// content box. A host that brings the presentation up to date apart from a view, as to start the fetches that its
-// styles name, lays it out at this extent.
+// Returns the extent, in CSS pixels, that the document is laid out in for a script's layout query: the viewport, or the
+// first page area while the document is printed. A frame first updates its viewport from its iframe's content box. A
+// host that updates the presentation without a view, for example to start the fetches that its styles name, lays it out
+// at this extent.
 PrVec2 prHtmlPageLayoutExtent(PrHtmlPage* page);
 
 // Sets the display that the document is shown on, which is prAppDisplayDefault until a host sets it. The media features

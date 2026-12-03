@@ -340,8 +340,9 @@ TEST_CASE("the engine passes a hyperlink's request for a new browsing context to
     String opened;
     PrHtmlHost host = prHtmlHostDefault();
     host.context = &opened;
-    host.openWindow = [](void* context, PrHtmlPage*, PrStringView url) {
-        static_cast<String*>(context)->assign(url);
+    host.openWindow = [](void* context, PrHtmlPage*, const PrHtmlWindowOpening* opening) -> PrHtmlPage* {
+        static_cast<String*>(context)->assign(prHtmlWindowOpeningUrl(opening));
+        return nullptr;
     };
     PrJsHtmlEngineDesc desc{};
     PrJsHtmlEngine* engine = prJsHtmlEngineCreate(&desc);

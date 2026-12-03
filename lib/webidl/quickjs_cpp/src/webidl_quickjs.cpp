@@ -22,6 +22,8 @@ struct Interface {
     int unforgeableCount;
     const JsCollection* PR_NULLABLE collection;
     JSCFunction* PR_NULLABLE constructor;
+    const JSCFunctionListEntry* PR_NULLABLE globalMembers;    // JsClassDefinition::globalMembers
+    int globalMemberCount;
 };
 
 // The runtime's interfaces, which it frees with itself.
@@ -879,6 +881,114 @@ bool isDataView(JSContext* ctx, JSValueConst value, JSValue* buffer, size_t* off
     return true;
 }
 
+// The objects of a [Global] interface's prototype chain (webidl/#Global): its prototype, of immutablePrototypeClass,
+// and its named properties object, of namedPropertiesClass, whose opaque is a NamedProperties. Each is an immutable
+// prototype exotic object (ECMA-262 #sec-immutable-prototype-exotic-objects), whose prototype is the one that it was
+// created with.
+JSClassID immutablePrototypeClass;
+JSClassID namedPropertiesClass;
+
+typedef int NamedPropertyFn(JSContext* ctx, JSPropertyDescriptor* PR_NULLABLE desc, JSValueConst global, JSAtom name);
+
+// A realm's named properties object: the interface's [[GetOwnProperty]], and the object that the realm keeps with its
+// global (JS_SetGlobalData), whose named properties the object presents. The object is undefined until the realm's
+// global is defined (jsDefineGlobal). It is the realm's, whichever realm the access comes from.
+struct NamedProperties {
+    NamedPropertyFn* hook;
+    JSValue global;
+};
+
+void namedPropertiesFinalizer(JSRuntime* runtime, JSValue object) {
+    NamedProperties* properties = static_cast<NamedProperties*>(JS_GetOpaque(object, namedPropertiesClass));
+    if (properties == nullptr)
+        return;
+    JS_FreeValueRT(runtime, properties->global);
+    prMemoryFree(properties);
+}
+
+void namedPropertiesMark(JSRuntime* runtime, JSValueConst object, JS_MarkFunc* mark) {
+    NamedProperties* properties = static_cast<NamedProperties*>(JS_GetOpaque(object, namedPropertiesClass));
+    if (properties != nullptr)
+        JS_MarkValue(runtime, properties->global, mark);
+}
+
+int immutableSetPrototype(JSContext* ctx, JSValueConst object, JSValueConst prototype, bool throws) {
+    JSValue current = JS_GetPrototype(ctx, object);
+    if (JS_IsException(current))
+        return -1;
+    bool same = JS_IsStrictEqual(ctx, current, prototype);
+    JS_FreeValue(ctx, current);
+    if (!same && throws) {
+        JS_ThrowTypeError(ctx, "The prototype of this object cannot be set");
+        return -1;
+    }
+    return same ? 1 : 0;
+}
+
+int namedPropertiesOwnProperty(JSContext* ctx, JSPropertyDescriptor* PR_NULLABLE desc, JSValueConst object, JSAtom name) {
+    NamedProperties* properties = static_cast<NamedProperties*>(JS_GetOpaque(object, namedPropertiesClass));
+    if (properties == nullptr || JS_IsUndefined(properties->global))
+        return 0;
+    return properties->hook(ctx, desc, properties->global, name);
+}
+
+JSClassExoticMethods kImmutablePrototypeExotic = {.set_prototype = immutableSetPrototype};
+JSClassExoticMethods kNamedPropertiesExotic = {
+    .get_own_property = namedPropertiesOwnProperty,
+    .set_prototype = immutableSetPrototype,
+};
+
+// Returns the atom of %Symbol.toStringTag%, which the caller frees.
+JSAtom toStringTagAtom(JSContext* ctx) {
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue symbol = JS_GetPropertyStr(ctx, global, "Symbol");
+    JSValue tag = JS_GetPropertyStr(ctx, symbol, "toStringTag");
+    JSAtom atom = JS_ValueToAtom(ctx, tag);
+    JS_FreeValue(ctx, tag);
+    JS_FreeValue(ctx, symbol);
+    JS_FreeValue(ctx, global);
+    return atom;
+}
+
+// Returns a new prototype for the [Global] interface that `definition` describes, above its named properties object if
+// it has named properties, above its base's prototype.
+JSValue newGlobalPrototype(JSContext* ctx, const JsClassDefinition& definition) {
+    JSRuntime* runtime = JS_GetRuntime(ctx);
+    jsRegisterClass(runtime, &immutablePrototypeClass,
+        JSClassDef{"ImmutablePrototype", nullptr, nullptr, nullptr, &kImmutablePrototypeExotic, nullptr});
+    jsRegisterClass(runtime, &namedPropertiesClass, JSClassDef{
+        "NamedProperties", namedPropertiesFinalizer, namedPropertiesMark, nullptr, &kNamedPropertiesExotic,
+        nullptr,
+    });
+    JSValue above = JS_NULL;
+    if (definition.base != nullptr) {
+        above = JS_GetClassProto(ctx, *definition.base);
+    } else {
+        JSValue object = JS_NewObject(ctx);
+        above = JS_GetPrototype(ctx, object);
+        JS_FreeValue(ctx, object);
+    }
+    if (definition.globalNamedProperty != nullptr) {
+        JSValue properties = JS_NewObjectProtoClass(ctx, above, namedPropertiesClass);
+        NamedProperties* held = alloc<NamedProperties>();
+        *held = NamedProperties{.hook = definition.globalNamedProperty, .global = JS_UNDEFINED};
+        JS_SetOpaque(properties, held);
+        // Its class string is the interface's name and "Properties" (webidl/#named-properties-object).
+        PrRawString name = prRawStringCopy(definition.name);
+        prRawStringAppend(&name, "Properties");
+        JSAtom tag = toStringTagAtom(ctx);
+        JSValue value = jsNewStringView(ctx, prRawStringView(&name));
+        JS_DefinePropertyValue(ctx, properties, tag, value, JS_PROP_CONFIGURABLE);
+        JS_FreeAtom(ctx, tag);
+        prRawStringReset(&name);
+        JS_FreeValue(ctx, above);
+        above = properties;
+    }
+    JSValue proto = JS_NewObjectProtoClass(ctx, above, immutablePrototypeClass);
+    JS_FreeValue(ctx, above);
+    return proto;
+}
+
 } // namespace
 
 bool Uint32Sequence::read(JSValueConst input) {
@@ -1151,7 +1261,7 @@ JSValue jsDefineClass(JSContext* ctx, const JsClassDefinition& definition) {
     *interface = {
         definition.base != nullptr ? *definition.base : 0, definition.indexed, definition.named,
         definition.unforgeable, definition.unforgeableCount, definition.collection,
-        definition.constructor,
+        definition.constructor, definition.globalMembers, definition.globalMemberCount,
     };
     bool unforgeable = definition.unforgeable != nullptr;
     for (const Interface* at = parent; at != nullptr && !unforgeable;
@@ -1167,13 +1277,15 @@ JSValue jsDefineClass(JSContext* ctx, const JsClassDefinition& definition) {
         .prepared = unforgeable ? defineUnforgeable : nullptr,
         .wrapped = definition.wrapped,
         .slot = definition.slot,
-        .exotic = definition.indexed != nullptr || definition.named != nullptr ? &kPlatformExotic : nullptr,
+        .exotic = definition.indexed != nullptr || definition.named != nullptr ? &kPlatformExotic : definition.exotic,
+        .forward = definition.forward,
         .data = interface,
     };
     jsDeclareClass(runtime, declared);
     JSClassID id = *definition.id;
 
-    JSValue proto = JS_NewObject(ctx);
+    bool isGlobal = definition.globalMembers != nullptr;
+    JSValue proto = isGlobal ? newGlobalPrototype(ctx, definition) : JS_NewObject(ctx);
     JS_SetPropertyFunctionList(ctx, proto, definition.proto, definition.protoCount);
     if (definition.secure != nullptr && secure)
         JS_SetPropertyFunctionList(ctx, proto, definition.secure, definition.secureCount);
@@ -1192,7 +1304,8 @@ JSValue jsDefineClass(JSContext* ctx, const JsClassDefinition& definition) {
     if (definition.base != nullptr) {
         PR_ASSERT(*definition.base != 0 && JS_IsRegisteredClass(runtime, *definition.base));
         JSValue base = JS_GetClassProto(ctx, *definition.base);
-        JS_SetPrototype(ctx, proto, base);
+        if (!isGlobal)
+            JS_SetPrototype(ctx, proto, base);
         JSValue baseConstructor = JS_GetPropertyStr(ctx, base, "constructor");
         if (JS_IsFunction(ctx, baseConstructor))
             JS_SetPrototype(ctx, constructor, baseConstructor);
@@ -1215,6 +1328,36 @@ JSValue jsDefineClass(JSContext* ctx, const JsClassDefinition& definition) {
         JS_FreeValue(ctx, global);
     }
     return constructor;
+}
+
+bool jsDefineGlobal(JSContext* ctx, JSClassID id, JSValueConst object) {
+    JSRuntime* runtime = JS_GetRuntime(ctx);
+    const Interface* interface = interfaceOf(runtime, id);
+    JSValue proto = JS_GetClassProto(ctx, id);
+    bool ok = JS_SetPrototype(ctx, object, proto) >= 0;
+    if (ok && interface != nullptr && interface->globalMembers != nullptr)
+        ok = JS_SetPropertyFunctionList(ctx, object, interface->globalMembers, interface->globalMemberCount) >= 0;
+    for (const Interface* at = interface; ok && at != nullptr; at = at->base != 0 ? interfaceOf(runtime, at->base) : nullptr) {
+        if (at->unforgeable != nullptr)
+            ok = JS_SetPropertyFunctionList(ctx, object, at->unforgeable, at->unforgeableCount) >= 0;
+    }
+    // The class string comes from the interface's prototype, not one of the global's own.
+    JSAtom tag = toStringTagAtom(ctx);
+    ok = ok && JS_DeleteProperty(ctx, object, tag, 0) >= 0;
+    JS_FreeAtom(ctx, tag);
+    // The realm's named properties object presents the named properties of the realm's own global.
+    JSValue global = JS_GetGlobalObject(ctx);
+    if (ok && JS_IsStrictEqual(ctx, global, object)) {
+        JSValue above = JS_GetPrototype(ctx, proto);
+        if (NamedProperties* properties = static_cast<NamedProperties*>(JS_GetOpaque(above, namedPropertiesClass))) {
+            JS_FreeValue(ctx, properties->global);
+            properties->global = JS_DupValue(ctx, JS_GetGlobalData(ctx));
+        }
+        JS_FreeValue(ctx, above);
+    }
+    JS_FreeValue(ctx, global);
+    JS_FreeValue(ctx, proto);
+    return ok;
 }
 
 void jsWebidlBind(JSContext* ctx) {

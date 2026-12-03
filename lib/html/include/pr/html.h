@@ -1267,16 +1267,72 @@ bool prHtmlWindowIsSameOrigin(const PrHtmlWindow* a, const PrHtmlWindow* b);
 bool prHtmlWindowIsSameOriginDomain(const PrHtmlWindow* a, const PrHtmlWindow* b);
 
 // Returns true if the window's browsing context is gone (html/#dom-window-closed): its page was destroyed, or its
-// iframe removed.
+// iframe removed, or the window is no longer the context's, or a script closed the context (prHtmlWindowClose).
 bool prHtmlWindowIsClosed(const PrHtmlWindow* window);
+
+// A browsing context (html/#browsing-context): the sequence of windows that a page shows, which scripts hold as a
+// single WindowProxy (html/#windowproxy). It is reference counted, and it lives while its page shows it or a reference
+// to it remains. It is a separate object from its windows, so a const window gives access to a mutable context.
+typedef struct PrHtmlBrowsingContext PrHtmlBrowsingContext;
+
+// Returns the browsing context that `window` belongs to. A window keeps its context after its page navigates away from
+// it or closes.
+PrHtmlBrowsingContext* prHtmlWindowBrowsingContext(const PrHtmlWindow* window);
+
+// Returns the window that the context's WindowProxy presents (html/#concept-windowproxy-window): the window of its
+// active document. Once no page shows the context, this is the last window that it showed, or null once that window has
+// been freed.
+PrHtmlWindow* PR_NULLABLE prHtmlBrowsingContextWindow(const PrHtmlBrowsingContext* context);
+
+// Takes and releases a reference to the context.
+void prHtmlBrowsingContextRetain(PrHtmlBrowsingContext* context);
+void prHtmlBrowsingContextRelease(PrHtmlBrowsingContext* PR_NULLABLE context);
+
+// Runs the window open steps (html/#window-open-steps) for `window.open(url, target, features)`, called by a script
+// whose entry window is `source`. `target` names the browsing context to navigate, looked up from `window`'s context,
+// or asks for a new top-level context, which the host of `window`'s page creates (PrHtmlHost::openWindow). Unless it
+// opens without an opener, a new context's opener is `window`'s context, and so is that of an existing context that
+// `target` names. `features` is the comma-separated feature list (html/#concept-window-open-features-tokenize). `url`
+// is parsed against `source`'s document, which also starts the navigation. An empty `url` opens about:blank. On
+// success, writes the window of the chosen context to `out`, or null if there is none or it was opened without an
+// opener. Returns Syntax if `url` does not parse.
+//
+// The spec looks up `target` from the entry window's context, and makes that context the opener (whatwg/html#1431). The
+// engine uses `window`'s context for both, so that iframe.contentWindow.open(url, "_self") navigates the iframe.
+PrStatus prHtmlWindowOpen(PrHtmlWindow* window, PrHtmlWindow* source, PrStringView url, PrStringView target,
+    PrStringView features, PrHtmlWindow* PR_NULLABLE* PR_NONNULL out);
+
+// Closes the window's browsing context for a script whose incumbent window is `incumbent` (html/#dom-window-close), if
+// the window's context is a top-level context that is script-closable (html/#script-closable), the incumbent's context
+// is familiar with it, and the incumbent's sandbox allows it to navigate the context. The context reports closed at
+// once (prHtmlWindowIsClosed). The host closes the page later, from a task (PrHtmlHost::closeWindow). Does nothing if
+// the host does not close pages.
+void prHtmlWindowClose(PrHtmlWindow* window, PrHtmlWindow* incumbent);
+
+// Returns the opener of the window's browsing context (html/#dom-opener), or null if it has none.
+// prHtmlWindowDisownOpener clears the opener, as setting window.opener to null does.
+PrHtmlBrowsingContext* PR_NULLABLE prHtmlWindowOpener(const PrHtmlWindow* window);
+void prHtmlWindowDisownOpener(PrHtmlWindow* window);
+
+// Returns true if the window's top-level browsing context is a popup (html/#is-popup). A popup's BarProp objects report
+// that they are not visible (html/#dom-barprop-visible).
+bool prHtmlWindowIsPopup(const PrHtmlWindow* window);
 
 // Returns the origin of the window's document, serialized (html/#dom-origin): "null" for an opaque origin, as that of a
 // document that an iframe's sandbox gives one of its own.
 PrRawString prHtmlWindowOrigin(const PrHtmlWindow* window);
 
-// Returns true if the window is a secure context (html/#secure-context): the URL of the document of its top-level
-// window, its top-level creation URL, is potentially trustworthy (prUrlIsPotentiallyTrustworthy) and not a data: URL.
-bool prHtmlWindowIsSecureContext(PrHtmlWindow* window);
+// Returns true if the window is a secure context (html/#secure-context): its top-level creation URL, the URL of its
+// top-level window's document when its document committed, is potentially trustworthy (prUrlIsPotentiallyTrustworthy)
+// and is not a data: URL. A top-level document at about:blank takes the secureness of the document that gave it its
+// origin. The answer is fixed for the window's lifetime, as what its realm exposes is.
+bool prHtmlWindowIsSecureContext(const PrHtmlWindow* window);
+
+// Returns true if the window has the cross-origin isolated capability
+// (html/#concept-settings-object-cross-origin-isolated-capability). Its browsing context group must be cross-origin
+// isolated, which a top-level document with the opener policy same-origin-plus-COEP makes it. Its document must also be
+// allowed the cross-origin-isolated feature, which by default only documents of the top-level origin are.
+bool prHtmlWindowIsCrossOriginIsolated(const PrHtmlWindow* window);
 
 // Returns a component of the URL of the window's document (html/#the-location-interface).
 PrRawString prHtmlWindowLocation(const PrHtmlWindow* window, PrUrlComponent component);
@@ -1294,8 +1350,10 @@ typedef uint8_t PrHtmlHistoryHandling;
 // replaces its entry. Any other URL navigates the window's page to another document from a task (prHtmlPageNavigate),
 // whose entry the document's commit pushes or replaces. `source` is the window that starts the navigation. An href is
 // parsed against the URL of its document, and the navigation is fetched from its origin. A javascript: URL runs in
-// `self` if `source` has the same origin (html/#navigate-to-a-javascript:-url). Returns Syntax if the href does not
-// parse, and NotSupported for a URL of another document if the page's host has no fetcher.
+// `self` if `source` has the same origin (html/#navigate-to-a-javascript:-url). A document that has yet to completely
+// load replaces its entry unless `source` has transient activation. Returns Syntax if the href does not parse,
+// NotAllowed if `source` may not navigate the window (html/#allowed-to-navigate), and NotSupported for a URL of another
+// document if the page's host has no fetcher.
 PrStatus prHtmlWindowSetLocation(PrHtmlWindow* window, PrHtmlWindow* source, PrUrlComponent component, PrStringView value,
     PrHtmlHistoryHandling handling);
 

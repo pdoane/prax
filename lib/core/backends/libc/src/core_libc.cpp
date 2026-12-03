@@ -26,7 +26,12 @@ void prCoreLibcFreeBytes(void* memory) {
 }
 
 size_t prCoreLibcUsableBytes(const void* memory) {
-#if defined(__APPLE__)
+#if defined(__EMSCRIPTEN__)
+    // emmalloc, which a program that links mimalloc allocates from, grows a block in use when it aligns the block
+    // allocated after it, so its usable size is not the same for the block's life.
+    (void)memory;
+    return 0;
+#elif defined(__APPLE__)
     return malloc_size(memory);
 #elif defined(_WIN32)
     return _msize(const_cast<void*>(memory));

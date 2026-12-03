@@ -1758,19 +1758,68 @@ bool prHtmlWindowIsSameOriginDomain(const PrHtmlWindow* a, const PrHtmlWindow* b
 }
 
 bool prHtmlWindowIsClosed(const PrHtmlWindow* window) {
-    return window->document == nullptr || htmlDocumentPage(window->document) == nullptr;
+    const HtmlBrowsingContext* context = window->context;
+    return context->page == nullptr || context->page->window != window || context->closing;
+}
+
+PrHtmlBrowsingContext* prHtmlWindowBrowsingContext(const PrHtmlWindow* window) {
+    return static_cast<PrHtmlBrowsingContext*>(window->context);
+}
+
+PrHtmlWindow* PR_NULLABLE prHtmlBrowsingContextWindow(const PrHtmlBrowsingContext* context) {
+    return context->window;
+}
+
+void prHtmlBrowsingContextRetain(PrHtmlBrowsingContext* context) {
+    htmlBrowsingContextRetain(context);
+}
+
+void prHtmlBrowsingContextRelease(PrHtmlBrowsingContext* PR_NULLABLE context) {
+    htmlBrowsingContextRelease(context);
+}
+
+PrStatus prHtmlWindowOpen(PrHtmlWindow* window, PrHtmlWindow* source, PrStringView url, PrStringView target,
+        PrStringView features, PrHtmlWindow* PR_NULLABLE* PR_NONNULL out) {
+    return htmlPageOpen(window, source, url, target, features, out);
+}
+
+void prHtmlWindowClose(PrHtmlWindow* window, PrHtmlWindow* incumbent) {
+    htmlPageClose(window, incumbent);
+}
+
+PrHtmlBrowsingContext* PR_NULLABLE prHtmlWindowOpener(const PrHtmlWindow* window) {
+    return static_cast<PrHtmlBrowsingContext*>(window->context->opener);
+}
+
+void prHtmlWindowDisownOpener(PrHtmlWindow* window) {
+    HtmlBrowsingContext* context = window->context;
+    htmlBrowsingContextRelease(context->opener);
+    context->opener = nullptr;
+}
+
+bool prHtmlWindowIsPopup(const PrHtmlWindow* window) {
+    return htmlTopWindow(window)->context->popup;
 }
 
 PrRawString prHtmlWindowOrigin(const PrHtmlWindow* window) {
     return htmlWindowOrigin(window);
 }
 
-bool prHtmlWindowIsSecureContext(PrHtmlWindow* window) {
-    PrHtmlWindow* top = htmlTopWindow(window);
-    if (top->document == nullptr)
+bool prHtmlWindowIsSecureContext(const PrHtmlWindow* window) {
+    return window->secureContext;
+}
+
+bool prHtmlWindowIsCrossOriginIsolated(const PrHtmlWindow* window) {
+    const HtmlBrowsingContextGroup* group = htmlTopWindow(window)->context->group;
+    if (group == nullptr || !group->crossOriginIsolated)
         return false;
-    const PrUrl* url = top->document->url;
-    return prUrlScheme(url) != "data" && prUrlIsPotentiallyTrustworthy(url);
+    // The feature's default allowlist is self (html/#cross-origin-isolated-feature): each document from the top-level
+    // one down to the window's is of its parent's origin.
+    for (const PrHtmlWindow* at = window; at->parent != nullptr; at = at->parent) {
+        if (!htmlWindowIsSameOrigin(at, at->parent))
+            return false;
+    }
+    return true;
 }
 
 PrRawString prHtmlWindowLocation(const PrHtmlWindow* window, PrUrlComponent component) {
@@ -1782,6 +1831,10 @@ PrStatus prHtmlWindowSetLocation(PrHtmlWindow* window, PrHtmlWindow* source, PrU
     // A document that is not fully active navigates nowhere (html/#navigate).
     if (!htmlWindowIsFullyActive(window))
         return PrStatus_Ok;
+    // html/#location-object-navigate: a document that has yet to completely load replaces its entry, unless the user
+    // activated the source.
+    if (!htmlWindowIsCompletelyLoaded(window) && !prHtmlWindowHasTransientActivation(source))
+        handling = PrHtmlHistoryHandling_Replace;
     PrDomDocument* document = window->document;
     PrUrl* copy = nullptr;
     if (component == PrUrlComponent_Href) {

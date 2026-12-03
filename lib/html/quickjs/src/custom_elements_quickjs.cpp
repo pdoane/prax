@@ -97,13 +97,11 @@ JSValue elementToJs(JSContext* ctx, PrDomElement* element) {
 
 // Returns the registry of the current global's window, or null if it has none.
 Registry* PR_NULLABLE currentRegistry(JSContext* ctx) {
-    JSValue global = JS_GetGlobalObject(ctx);
-    JSValue window = JS_GetPrototype(ctx, global);
+    // The window's object, which the context keeps with its global, holds the registry.
+    JSValueConst window = JS_GetGlobalData(ctx);
     JSValue object = JS_IsObject(window) ? jsSameObject(ctx, window, "customElements") : JS_UNDEFINED;
     Registry* registry = static_cast<Registry*>(jsHandleIn(ctx, object, registryClass));
     JS_FreeValue(ctx, object);
-    JS_FreeValue(ctx, window);
-    JS_FreeValue(ctx, global);
     return registry;
 }
 

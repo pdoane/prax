@@ -1078,15 +1078,34 @@ TEST_CASE("a navigation that a document starts is fetched from its origin, and t
     prHtmlSessionHistoryDestroy(history);
 }
 
-TEST_CASE("a hyperlink whose target names no browsing context needs the user's activation for a new one") {
-    struct Opened {
-        Array<String> urls;
-    } opened;
+// A host that opens a page for each new top-level browsing context that a window with transient activation asks for, as
+// a browser with a popup blocker does, and records the URLs that they navigate to. It destroys its pages with itself,
+// before the page that opened them.
+struct PopupHost {
+    Array<String> urls;
+    Array<PrHtmlPage*> pages;
+
+    ~PopupHost() {
+        for (PrHtmlPage* page : pages)
+            prHtmlPageDestroy(page);
+    }
+
+    static PrHtmlPage* PR_NULLABLE open(void* context, PrHtmlPage*, const PrHtmlWindowOpening* opening) {
+        PopupHost& host = *static_cast<PopupHost*>(context);
+        if (!prHtmlWindowOpeningIsActivated(opening))
+            return nullptr;
+        host.urls.emplace(prHtmlWindowOpeningUrl(opening));
+        PrHtmlPage* page = prHtmlPageOpen(nullptr, opening);
+        host.pages.push(page);
+        return page;
+    }
+};
+
+TEST_CASE("a hyperlink whose target names no browsing context asks the host for one, which a popup blocker refuses") {
+    PopupHost opened;
     PrHtmlHost host = prHtmlHostDefault();
     host.context = &opened;
-    host.openWindow = [](void* context, PrHtmlPage*, PrStringView url) {
-        static_cast<Opened*>(context)->urls.emplace(url);
-    };
+    host.openWindow = PopupHost::open;
     PrHtmlPage* page = prHtmlPageCreate(&host);
     REQUIRE(prHtmlPageLoad(page, "<a id=blank target=_BLANK href=one></a><a id=unknown target=nowhere href=two></a>"
         "<a id=dangling target=\"x\n<\" href=three></a><a id=script target=_blank href=\"javascript:1\"></a>",
@@ -1099,7 +1118,7 @@ TEST_CASE("a hyperlink whose target names no browsing context needs the user's a
     click("blank");
     CHECK(opened.urls.isEmpty());
     CHECK(!prHtmlWindowHasStickyActivation(window));
-    const char* const kIds[] = {"blank", "unknown", "dangling"};
+    const char* const kIds[] = {"blank", "unknown", "dangling", "script"};
     for (const char* id : kIds) {
         prHtmlWindowNotifyUserActivation(window);
         CHECK(prHtmlWindowHasTransientActivation(window));
@@ -1108,12 +1127,77 @@ TEST_CASE("a hyperlink whose target names no browsing context needs the user's a
         CHECK(prHtmlWindowHasStickyActivation(window));
     }
     click("blank");
-    prHtmlWindowNotifyUserActivation(window);
-    click("script");
-    CHECK(prHtmlWindowHasTransientActivation(window));
     CHECK(opened.urls == Array<String>({
-        "https://example.test/one", "https://example.test/two", "https://example.test/three",
+        "https://example.test/one", "https://example.test/two", "https://example.test/three", "javascript:1",
     }));
+    // The context that a hyperlink opens by name has that name, and the link's window as its opener. One that _blank
+    // opens has neither.
+    REQUIRE(opened.pages.count() == 4);
+    PrHtmlWindow* blank = prHtmlPageWindow(opened.pages[0]);
+    PrHtmlWindow* named = prHtmlPageWindow(opened.pages[1]);
+    CHECK(prHtmlWindowOpener(blank) == nullptr);
+    CHECK(prHtmlWindowOpener(named) == prHtmlWindowBrowsingContext(window));
+    CHECK(String::adopt(prHtmlWindowName(named)) == "nowhere");
+    CHECK(String::adopt(prHtmlWindowName(blank)) == "");
+    for (PrHtmlPage* opening : opened.pages)
+        prHtmlPageDestroy(opening);
+    opened.pages.clear();
+    prHtmlPageDestroy(page);
+}
+
+TEST_CASE("a frame's navigations take steps in its top-level traversable's history, which traversals follow") {
+    LaterHost later;
+    PrHtmlHost host = later.host();
+    PrHtmlPage* page = prHtmlPageCreate(&host);
+    REQUIRE(prHtmlPageLoad(page, "<iframe id=f src=one></iframe>", "https://example.test/", nullptr) == PrStatus_Ok);
+    auto arrive = [&](const char* name) {
+        later.settle(page);
+        REQUIRE(later.waitingFor(name) == 1);
+        later.answer(name, "<p>");
+        later.settle(page);
+    };
+    PrHtmlWindow* top = prHtmlPageWindow(page);
+    auto length = [&] {
+        uint32_t count = 0;
+        REQUIRE(prHtmlHistoryLength(top, &count) == PrStatus_Ok);
+        return count;
+    };
+    auto frameUrl = [&] {
+        return String::adopt(prDomDocumentUrl(prHtmlWindowDocument(prHtmlWindowFrame(top, 0))));
+    };
+    // The frame's first document replaces its initial about:blank, which took the step that the page has.
+    arrive("/one");
+    CHECK(length() == 1);
+    CHECK(frameUrl() == "https://example.test/one");
+
+    // A navigation of the frame and one within the page each take a step, which both windows count.
+    PrHtmlWindow* frame = prHtmlWindowFrame(top, 0);
+    REQUIRE(prHtmlWindowSetLocation(frame, frame, PrUrlComponent_Href, "two", PrHtmlHistoryHandling_Push) ==
+        PrStatus_Ok);
+    arrive("/two");
+    REQUIRE(prHtmlWindowSetLocation(top, top, PrUrlComponent_Hash, "x", PrHtmlHistoryHandling_Push) == PrStatus_Ok);
+    CHECK(length() == 3);
+    uint32_t frameLength = 0;
+    REQUIRE(prHtmlHistoryLength(prHtmlWindowFrame(top, 0), &frameLength) == PrStatus_Ok);
+    CHECK(frameLength == 3);
+
+    // Going back moves only the navigable whose entry the step changes: the page within its document, then the frame to
+    // its first document, which loads again.
+    prHtmlPageTraverse(page, -1);
+    later.settle(page);
+    CHECK(String::adopt(prHtmlWindowLocation(top, PrUrlComponent_Hash)) == "");
+    CHECK(frameUrl() == "https://example.test/two");
+    prHtmlPageTraverse(page, -1);
+    arrive("/one");
+    CHECK(frameUrl() == "https://example.test/one");
+    CHECK(length() == 3);
+
+    // Removing the frame removes its steps.
+    PrDomElement* element = prDomNodeGetElementById(prDomDocumentAsNode(prHtmlWindowDocument(top)), "f");
+    REQUIRE(element != nullptr);
+    prDomNodeRemove(prDomElementAsNode(element));
+    later.settle(page);
+    CHECK(length() == 2);
     prHtmlPageDestroy(page);
 }
 
@@ -1509,6 +1593,29 @@ TEST_CASE("an iframe's document has the URL that its source redirected to, with 
     prHtmlPageDestroy(page);
 }
 
+TEST_CASE("an iframe of another origin navigates the page around it only once the user activated it") {
+    TestFetcher fetcher;
+    fetcher.answer = [&](PrFetchInterceptRequest* request) {
+        fetcher.respondTo(request, "<p>frame", 200, "text/html", "https://other.test/frame.html");
+    };
+    PrHtmlHost host = prHtmlHostDefault();
+    host.fetcher = fetcher.fetcher;
+    PrHtmlPage* page = prHtmlPageCreate(&host);
+    REQUIRE(prHtmlPageLoad(page, "<iframe src=frame.html></iframe>", "https://example.test/", nullptr) == PrStatus_Ok);
+    fetcher.settle(prHtmlPageAgent(page));
+    PrHtmlWindow* top = prHtmlPageWindow(page);
+    PrHtmlWindow* frame = prHtmlWindowFrame(top, 0);
+    REQUIRE(frame != nullptr);
+    auto navigate = [&] {
+        return prHtmlWindowSetLocation(top, frame, PrUrlComponent_Href, "https://example.test/away",
+            PrHtmlHistoryHandling_Push);
+    };
+    CHECK(navigate() == PrStatus_NotAllowed);
+    prHtmlWindowNotifyUserActivation(frame);
+    CHECK(navigate() == PrStatus_Ok);
+    prHtmlPageDestroy(page);
+}
+
 TEST_CASE("a sandboxed iframe navigates the page around it only as its sandbox allows") {
     TestFetcher fetcher;
     PrHtmlHost host = prHtmlHostDefault();
@@ -1560,22 +1667,16 @@ TEST_CASE("the window of a frame whose page navigated away names no parent, and 
 }
 
 TEST_CASE("a sandboxed iframe opens a new browsing context only if its sandbox allows popups") {
-    struct Opened {
-        Array<String> urls;
-
-        static void open(void* context, PrHtmlPage*, PrStringView url) {
-            static_cast<Opened*>(context)->urls.push(String(url));
-        }
-    } opened;
+    PopupHost opened;
     TestFetcher fetcher;
     PrHtmlHost host = prHtmlHostDefault();
     host.context = &opened;
     host.fetcher = fetcher.fetcher;
-    host.openWindow = Opened::open;
+    host.openWindow = PopupHost::open;
     // Each iframe opens windows as the page does.
     host.frame = [](void* context, PrHtmlPage*, PrHtmlHost* child) {
         child->context = context;
-        child->openWindow = Opened::open;
+        child->openWindow = PopupHost::open;
     };
     PrHtmlPage* page = prHtmlPageCreate(&host);
     REQUIRE(prHtmlPageLoad(page, "<iframe sandbox srcdoc='<a id=a target=_blank href=https://example.test/a>a</a>'>"
@@ -1591,6 +1692,9 @@ TEST_CASE("a sandboxed iframe opens a new browsing context only if its sandbox a
         prHtmlElementClick(prHtmlElementQuery(prDomElementAsEventTarget(link)));
     }
     CHECK(opened.urls == Array<String>({"https://example.test/b"}));
+    for (PrHtmlPage* opening : opened.pages)
+        prHtmlPageDestroy(opening);
+    opened.pages.clear();
     prHtmlPageDestroy(page);
 }
 

@@ -262,6 +262,29 @@ struct JsClassDefinition {
     const JsNamed* PR_NULLABLE named;
     const JsReferences* PR_NULLABLE references;
 
+    // The regular members of a [Global] interface (webidl/#Global), which each global object of the interface has as
+    // its own (jsDefineGlobal), rather than its prototype.
+    const JSCFunctionListEntry* PR_NULLABLE globalMembers;
+    int globalMemberCount;
+
+    // For a [Global] interface with named properties, the [[GetOwnProperty]] of its named properties object
+    // (webidl/#named-properties-object), in the form that QuickJS's exotic get_own_property takes, except that it
+    // receives `global`, the object that the named properties object's realm keeps with its global (JS_SetGlobalData),
+    // whichever realm the access comes from. The object sits between the interface's prototype and its base interface's
+    // prototype. Its prototype is immutable, like the interface prototype's.
+    int (*PR_NULLABLE globalNamedProperty)(JSContext* ctx, JSPropertyDescriptor* PR_NULLABLE desc, JSValueConst global,
+        JSAtom name);
+
+    // The exotic behavior of a class that is not a legacy platform object (it has neither `indexed` nor `named`), such
+    // as a WindowProxy, whose properties are its Window's (JsClass::exotic).
+    JSClassExoticMethods* PR_NULLABLE exotic;
+
+    // For a class whose objects stand in for another platform object, as a WindowProxy stands in for its browsing
+    // context's Window: returns the handle that `object` unwraps to as a `base` for a function of `ctx`'s realm, or
+    // null if it unwraps to none there. jsHandleIn and jsThis consult it for a base that the class does not derive
+    // from.
+    JsForwardFn* PR_NULLABLE forward;
+
     // The [LegacyUnforgeable] members, which each object has as its own properties (webidl/#LegacyUnforgeable), as do
     // the objects of every class that derives from this one.
     const JSCFunctionListEntry* PR_NULLABLE unforgeable;
@@ -286,9 +309,9 @@ struct JsClassDefinition {
     bool secureContext;
 };
 
-// Answers whether a realm is a secure context (html/#secure-context), which decides whether it exposes the
-// [SecureContext] interfaces and members (webidl/#SecureContext). The embedder sets the query for a runtime before it
-// defines classes. A realm of a runtime with no query is a secure context, as a host with no notion of one is.
+// Answers whether a realm is a secure context (html/#secure-context), which decides whether it exposes [SecureContext]
+// interfaces and members (webidl/#SecureContext). The embedder sets the query on a runtime before it defines classes.
+// Without a query, every realm counts as a secure context.
 typedef bool JsSecureContextQuery(JSContext* ctx);
 void jsSetSecureContextQuery(JSRuntime* runtime, JsSecureContextQuery* PR_NULLABLE query);
 bool jsIsSecureContext(JSContext* ctx);
@@ -315,6 +338,10 @@ bool jsIsSecureContext(JSContext* ctx);
 #define PR_JS_UNFORGEABLE_GET(name, getter)                                                        \
     jsUnforgeable(JS_CGETSET_DEF(name, JsCallScoped<getter>::call, nullptr))
 
+// A [LegacyUnforgeable] attribute with a setter, which is not configurable.
+#define PR_JS_UNFORGEABLE_GET_SET(name, getter, setter)                                            \
+    jsUnforgeable(JS_CGETSET_DEF(name, JsCallScoped<getter>::call, JsScoped<setter>::call))
+
 // The fields of a JsClassDefinition that every class of handles fills. The mark function is jsMarker of `classId`, and
 // the count is the number of entries in `protoList`. The remaining fields follow.
 #define PR_JS_CLASS(interface, classId, classFinalizer, protoList)                                 \
@@ -330,6 +357,13 @@ bool jsIsSecureContext(JSContext* ctx);
 // Defines the class that `definition` describes, and returns its constructor, which the caller frees. jsDerives and the
 // handle lookups treat the class as derived from `base`, whichever modules define the two classes.
 JSValue jsDefineClass(JSContext* ctx, const JsClassDefinition& definition);
+
+// Makes `object` a global object of the [Global] interface of class `id` (webidl/#Global): it takes the interface's
+// prototype as its own, and the interface's regular and [LegacyUnforgeable] members as its own properties. It takes its
+// class string from the prototype rather than having its own. If `object` is the realm's global, the realm's named
+// properties object presents the named properties of the object that the realm keeps with its global
+// (JS_SetGlobalData), which must be set first. Returns false with an exception pending if it cannot.
+bool jsDefineGlobal(JSContext* ctx, JSClassID id, JSValueConst object);
 
 // A FrozenArray<DOMString> attribute's getter.
 template <const JSClassID* PR_NONNULL Id, auto Write>

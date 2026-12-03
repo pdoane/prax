@@ -48,6 +48,33 @@ generator takes them from WHATWG's `entities.json`.
   documents. The page is the navigable: each document that it commits
   has a Window of its own, and the host learns of each Window as it opens and closes (`PrHtmlHost::windowOpened`,
   `windowClosed`). A navigation within the document, to a fragment, keeps its Window.
+- A page shows a browsing context, which outlives its Windows. Script holds a browsing context as its WindowProxy, one
+  object per context that every realm shares, which presents the Window that the context currently shows. A realm's
+  `window`, `self`, `globalThis` and global `this` are its own context's WindowProxy, and its global object never
+  reaches script. A WindowProxy of a context whose Window has another origin-domain presents only the cross-origin
+  members.
+- If `window.open()` or a hyperlink names a target that the page cannot reach, the page asks its host for a new
+  top-level context (`PrHtmlHost::openWindow`). The host creates and owns the new page (`prHtmlPageOpen`), or refuses,
+  as a popup blocker does. Unless it opens with noopener, the new context's opener is the opening window's context,
+  and it joins the opener's browsing context group. A target name can reach any context in that group. `close()` asks
+  the host to close a page that a script opened (`closeWindow`). A top-level navigation applies the opener policy
+  (`Cross-Origin-Opener-Policy`) of each redirect and of the final response. If a policy requires a browsing context
+  group switch, the page gets a new context in a new group, and scripts that held the old context see it closed.
+- A window's secureness (`isSecureContext`, and the `[SecureContext]` members that its realm exposes) is fixed when its
+  document commits. A top-level document at about:blank takes the secureness of the document that gave it its origin,
+  rather than counting as potentially trustworthy, and a document whose secureness differs from that of the initial
+  about:blank gets a new Window instead of reusing it.
+- The engine adds a navigation rule that HTML does not have (html/#allowed-to-navigate): a cross-origin frame may
+  navigate its top-level traversable only after the user has activated it, or if its sandbox grants
+  `allow-top-navigation`, so that an embedded document cannot take the page away from the user. A refused navigation
+  throws a `SecurityError`, as one that the sandbox refuses does.
+- `window.open()` looks up its target from the context of the window whose `open()` is called, and makes that context
+  the opener, where HTML uses the entry window's context (whatwg/html#1431). So `iframe.contentWindow.open(url,
+  "_self")` navigates the iframe.
+- A history traversal that a script starts requires the script's window to be allowed to navigate every navigable that
+  the traversal changes. HTML checks only the navigables whose document the traversal replaces
+  (html/#apply-the-history-step), which would let a sandboxed frame move an ancestor between the entries of the
+  ancestor's document.
 - The session history (`PrHtmlSessionHistory`, `pr/html_history.h`) is the host's for a tab, and outlives the browsing
   contexts that its navigations make. Each document that a browsing context loads takes an entry: a new one after the
   current entry, which drops those after it, or the entry that a traversal or a `location.replace()` asked for. A

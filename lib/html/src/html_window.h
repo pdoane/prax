@@ -63,6 +63,7 @@ constexpr double kHtmlFrameInterval = 1000.0 / kHtmlFrameRate;
 // Declared below, and in html_media.h.
 struct HtmlWindow;
 struct HtmlMedia;
+struct HtmlBrowsingContext;
 
 // The flags of a sandboxing flag set (html/#sandboxing-flag-set). A set flag takes the capability away.
 enum {
@@ -106,6 +107,27 @@ inline constexpr PrStringView kHtmlSandboxTokens[] = {
     "allow-storage-access-by-user-activation",
 };
 constexpr uint32_t kHtmlSandboxTokenCount = uint32_t(countOf(kHtmlSandboxTokens));
+
+// An opener policy value (html/#cross-origin-opener-policy-value).
+enum {
+    HtmlOpenerPolicy_UnsafeNone,
+    HtmlOpenerPolicy_SameOriginAllowPopups,
+    HtmlOpenerPolicy_SameOrigin,
+    HtmlOpenerPolicy_SameOriginPlusCoep,    // same-origin, in a cross-origin isolated group
+    HtmlOpenerPolicy_NoopenerAllowPopups,
+};
+typedef uint8_t HtmlOpenerPolicy;
+
+// Returns true for same-origin and same-origin-plus-COEP, which isolate a document from every other origin.
+inline bool htmlOpenerPolicyIsSameOrigin(HtmlOpenerPolicy policy) {
+    return policy == HtmlOpenerPolicy_SameOrigin || policy == HtmlOpenerPolicy_SameOriginPlusCoep;
+}
+
+// Returns true if two serialized origins (html/#ascii-serialisation-of-an-origin) are the same origin. Every opaque
+// origin serializes as "null", which cannot tell two of them apart, so an opaque origin never matches.
+inline bool htmlOriginIsSame(PrStringView a, PrStringView b) {
+    return a == b && a != "null";
+}
 
 // An iframe element and the window of the browsing context that it contains (html/#content-navigable).
 struct HtmlFrame {
@@ -153,6 +175,22 @@ struct HtmlWindow : DomCountedTarget {
     CssMediaEnvironment media;                // the environment that its document's media queries are evaluated against
     PrHtmlPreferenceObject preferences[PrHtmlPreference_Count];
     PrHtmlWindow* PR_NULLABLE parent;         // the window whose document holds the iframe of this window, held
+
+    // The browsing context whose window this is or was, held (html_browsing_context.h).
+    HtmlBrowsingContext* context;
+
+    // The window whose document gave this window's about:blank document its origin (html/#determining-the-origin),
+    // held, or null: for a top-level window opened by script, the opener's window, and for a document at about:blank
+    // that another window's navigation committed, that window. A window without one takes its origin from its URL, or
+    // from its parent.
+    PrHtmlWindow* PR_NULLABLE creator;
+
+    HtmlOpenerPolicy openerPolicy;            // its document's opener policy (html/#cross-origin-opener-policy)
+
+    // True if its environment is a secure context (html/#secure-context). Its realm exposes [SecureContext] members by
+    // this value, so it is fixed when its document commits, and a document of another secureness gets a new window.
+    bool secureContext;
+
     HtmlSandboxFlags sandbox;                 // its document's active sandboxing flag set
     PrRawString domain;                       // the domain of the origin it is the source of, or null
     PrDomElement* PR_NULLABLE currentScript;  // the current script of its document (html/#dom-document-currentscript)
@@ -219,8 +257,11 @@ struct HtmlWindow : DomCountedTarget {
     double timeOriginWall;     // the same moment of the system time, in milliseconds since the Unix epoch
     PrHtmlPerformance performance;
     PrHtmlScreenOrientation orientation;
-    HtmlSessionHistory* history;                    // the session history that its documents take entries in
+    HtmlSessionHistory* history;                    // the session history of its top-level traversable
+    uint64_t historyNavigable;                      // its navigable's number in the history (HtmlHistoryEntry)
     uint64_t historyDocument;                       // its document's number in the history, or 0 before it has one
+    PrFetchEmbedderPolicy embedderPolicy;           // its document's embedder policy
+    bool errorDocument;                             // true if its document is the error page of a failed navigation
     uint32_t historyGeneration;                     // changed each time its history state is set (prHtmlHistoryState)
     PrHtmlStorage storage[PrHtmlStorageKind_Count]; // by kind, whose providers are its host's
 
@@ -318,8 +359,12 @@ void htmlWindowQueueTask(PrHtmlWindow* window, void (*run)(void* data), void* da
 // Returns the origin of the window's document (html/#concept-origin), serialized
 // (html/#ascii-serialisation-of-an-origin). This is the origin of the document's URL, or the origin of the parent
 // window for a document at about:blank or about:srcdoc, or an opaque origin of its own for a document that is sandboxed
-// into one (HtmlSandboxFlag_Origin).
+// into one (HtmlSandboxFlag_Origin) or is an error page (PrHtmlWindow::errorDocument).
 PrRawString htmlWindowOrigin(const PrHtmlWindow* window);
+
+// Returns true if the window's document has an opaque origin of its own rather than an inherited one, because it is
+// sandboxed or is the error page of a failed navigation (html/#navigate-ua-inline).
+bool htmlWindowHasOwnOpaqueOrigin(const PrHtmlWindow* window);
 
 // Returns the flags that a sandbox attribute's value sets (html/#parse-a-sandboxing-directive): every flag, except
 // those that its tokens allow.
@@ -327,7 +372,8 @@ HtmlSandboxFlags htmlSandboxParse(PrStringView value);
 
 // Returns true if the sandbox of `source` lets it navigate `target` (html/#allowed-to-navigate). A sandboxed document
 // navigates itself and the frames inside it, and its top-level traversable only as its sandbox's top-level navigation
-// flags allow.
+// flags allow. A frame of another origin than its top-level traversable navigates it only with sticky activation or a
+// sandbox that grants allow-top-navigation.
 bool htmlWindowAllowedToNavigate(const PrHtmlWindow* source, const PrHtmlWindow* target);
 
 // Returns true if two windows' documents have the same origin-domain (html/#same-origin-domain): the same origin and no
@@ -426,8 +472,8 @@ void htmlWindowScrollToFragment(PrHtmlWindow* window);
 
 // Navigates `window` to `url` (html/#navigate), which the call takes. `source` is the window that starts the
 // navigation. A URL that differs from the document's only in a fragment navigates to that fragment
-// (html/#navigate-fragid). Any other URL navigates through htmlPageNavigate with `referrerPolicy`. Returns NotSupported
-// if the host does not navigate.
+// (html/#navigate-fragid). Any other URL navigates through htmlPageNavigate with `referrerPolicy`. Returns NotAllowed
+// if `source` may not navigate `window` (htmlWindowAllowedToNavigate), and NotSupported if the host does not navigate.
 PrStatus htmlWindowNavigate(PrHtmlWindow* window, PrHtmlWindow* source, PrUrl* url, PrHtmlHistoryHandling handling,
     PrFetchReferrerPolicy referrerPolicy);
 

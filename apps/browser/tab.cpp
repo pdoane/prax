@@ -57,14 +57,8 @@ PrDomHostState linkState(void* context, PrHtmlPage*, const PrDomElement* element
     return visited ? PrDomHostState_Visited : PrDomHostState(0);
 }
 
-// Asks the window's thread to show a hyperlink's URL in a new tab.
-void openWindow(void* context, PrHtmlPage*, PrStringView url) {
-    Tab& tab = *static_cast<Tab*>(context);
-    prMutexLock(&tab.mutex);
-    tab.opened.emplace(url);
-    prMutexUnlock(&tab.mutex);
-    browserWantFrame(*tab.browser, frameCauseBit(FrameCause_Tab));
-}
+PrHtmlPage* PR_NULLABLE openWindow(void* context, PrHtmlPage*, const PrHtmlWindowOpening* opening);
+void closeWindow(void* context, PrHtmlPage*);
 
 // Returns the host of a tab's page, before the script engine takes it. The tab's iframes share its session history.
 PrHtmlHost pageHost(Tab& tab) {
@@ -74,6 +68,7 @@ PrHtmlHost pageHost(Tab& tab) {
     host.fetcher = b.fetcher;
     host.frame = frameHost;
     host.openWindow = openWindow;
+    host.closeWindow = closeWindow;
     host.elementState = linkState;
     host.agent = b.agent;
     host.font = b.font;
@@ -140,12 +135,25 @@ void traceUpdate(void* PR_NULLABLE context, const PrHtmlViewUpdate* update) {
     }
 }
 
-// Opens a tab's page at the extent of `window`, with its view, and navigates it to `url` unless it is empty.
-void openPage(Browser& b, Tab& tab, const PrAppFrame& window, bool shown, const String& url) {
+// Returns a new tab, which shows `url` once its page opens, or the start page if `url` is empty.
+Tab* newTab(Browser& b, PrStringView url) {
+    Tab* tab = new Tab;
+    tab->browser = &b;
+    tab->view.store(nullptr);
+    tab->shown.store(false);
+    prMutexInit(&tab->mutex);
+    tab->info.url = url;
+    tab->info.loading = !url.isEmpty();
+    return tab;
+}
+
+// Creates the tab's page and view at the extent of `window`. If `opening` is not null, the page is the new top-level
+// browsing context that `opening` asks for (prHtmlPageOpen). Otherwise it is a new page that the user opened.
+void openPage(Browser& b, Tab& tab, const PrAppFrame& window, bool shown, const PrHtmlWindowOpening* PR_NULLABLE opening) {
     tab.history = prHtmlSessionHistoryCreate();
     PrHtmlHost host = pageHost(tab);
     PrHtmlHost scripted = prJsHtmlEngineHost(b.engine, &host, PrJsHtmlScripting_Enabled);
-    tab.page = prHtmlPageCreate(&scripted);
+    tab.page = opening != nullptr ? prHtmlPageOpen(&scripted, opening) : prHtmlPageCreate(&scripted);
     prHtmlPageSetViewport(tab.page, window.extent);
     prHtmlPageSetDisplay(tab.page, &window.display);
     prHtmlPageSetUserPreferences(tab.page, &window.preferences);
@@ -162,8 +170,38 @@ void openPage(Browser& b, Tab& tab, const PrAppFrame& window, bool shown, const 
     prHtmlViewSetWindow(made, b.window);
     tab.view.store(made);
     b.open.push(&tab);
-    if (!url.isEmpty())
-        navigate(tab, url);
+}
+
+// Creates a tab for a new top-level browsing context that the opener's page asks for through window.open() or a
+// hyperlink with a target, and returns its page, which the caller navigates. The browser blocks popups: it refuses an
+// opening without transient user activation (html/#transient-activation). Runs on the page's thread. The new page
+// starts at the opener's layout extent, and at the display and preferences of the page thread's latest Open task. The
+// window's thread adds the tab to the strip after the opener and shows it (tabsRefresh).
+PrHtmlPage* PR_NULLABLE openWindow(void* context, PrHtmlPage*, const PrHtmlWindowOpening* opening) {
+    Tab& opener = *static_cast<Tab*>(context);
+    Browser& b = *opener.browser;
+    if (!prHtmlWindowOpeningIsActivated(opening))
+        return nullptr;
+    Tab* tab = newTab(b, prHtmlWindowOpeningUrl(opening));
+    tab->pending = tab->info.url;
+    tab->loadStarted = prTimePerfNow();
+    PrAppFrame window = b.pageFrame;
+    window.extent = prHtmlPageLayoutExtent(opener.page);
+    openPage(b, *tab, window, false, opening);
+    prMutexLock(&opener.mutex);
+    opener.opened.push(tab);
+    prMutexUnlock(&opener.mutex);
+    browserWantFrame(b, frameCauseBit(FrameCause_Tab));
+    return tab->page;
+}
+
+// Asks the window's thread to close the tab, whose page a script closed.
+void closeWindow(void* context, PrHtmlPage*) {
+    Tab& tab = *static_cast<Tab*>(context);
+    prMutexLock(&tab.mutex);
+    tab.closing = true;
+    prMutexUnlock(&tab.mutex);
+    browserWantFrame(*tab.browser, frameCauseBit(FrameCause_Tab));
 }
 
 // Frees a tab's view, page and session history. The engine's realm for the page goes with the page.
@@ -250,7 +288,10 @@ void runTask(void* PR_NULLABLE context) {
     Browser& b = *task->browser;
     switch (task->kind) {
         case TaskKind_Open:
-            openPage(b, *task->tab, task->window, task->shown, task->url);
+            b.pageFrame = task->window;
+            openPage(b, *task->tab, task->window, task->shown, nullptr);
+            if (!task->url.isEmpty())
+                navigate(*task->tab, task->url);
             break;
         case TaskKind_Navigate:
             navigate(*task->tab, task->url);
@@ -396,6 +437,19 @@ struct Saving {
     Array<uint8_t> bytes;
 };
 
+// Adds the tabs that the page's thread opened for the tab to the strip, after the tab, and activates each in turn, so
+// the last one shows.
+void adoptOpened(Browser& b, Tab& tab) {
+    prMutexLock(&tab.mutex);
+    Array<Tab*> opened = move(tab.opened);
+    prMutexUnlock(&tab.mutex);
+    for (Tab* added : opened) {
+        b.tabs.push(added);
+        prKitTabsInsert(b.tabStrip, tabId(*added), prKitTabsIndex(b.tabStrip, tabId(tab)) + 1);
+        tabActivate(b, *added);
+    }
+}
+
 // Saves what a tab's print made to the file that its Save dialog answered, or says why it cannot.
 void savePrint(Browser& b, Array<uint8_t> bytes, PrAppDataSource file, bool ok) {
     if (!ok) {
@@ -414,13 +468,7 @@ void savePrint(Browser& b, Array<uint8_t> bytes, PrAppDataSource file, bool ok) 
 } // namespace
 
 Tab* tabOpen(Browser& b, PrStringView url, uint32_t index) {
-    Tab* tab = new Tab;
-    tab->browser = &b;
-    tab->view.store(nullptr);
-    tab->shown.store(false);
-    prMutexInit(&tab->mutex);
-    tab->info.url = url;
-    tab->info.loading = !url.isEmpty();
+    Tab* tab = newTab(b, url);
     b.tabs.push(tab);
     prKitTabsInsert(b.tabStrip, tabId(*tab), index);
     post(b,
@@ -466,6 +514,7 @@ void tabsShowHistory(Browser& b) {
 }
 
 void tabClose(Browser& b, Tab& tab) {
+    adoptOpened(b, tab);
     if (!addressIsBlank(tab.info.url)) {
         b.closed.push(tab.info.url);
         if (b.closed.count() > kMaxClosed)
@@ -515,15 +564,19 @@ void tabPrint(Browser& b, Tab& tab, PrAppDataSource file) {
 
 bool tabsRefresh(Browser& b) {
     bool changed = false;
-    Array<String> opened;
+    Array<Tab*> opening;
+    Array<Tab*> closing;
     for (Tab* tab : b.tabs) {
         prMutexLock(&tab->mutex);
         bool taken = tab->changed;
         if (taken)
             tab->info = tab->published;
         tab->changed = false;
-        opened.append(tab->opened.span());
-        tab->opened.clear();
+        if (!tab->opened.isEmpty())
+            opening.push(tab);
+        if (tab->closing)
+            closing.push(tab);
+        tab->closing = false;
         bool printed = tab->printed;
         Array<uint8_t> printBytes = move(tab->printBytes);
         PrAppDataSource printFile = tab->printFile;
@@ -536,9 +589,11 @@ bool tabsRefresh(Browser& b) {
             record(b, *tab);
         changed = changed || taken;
     }
-    for (const String& url : opened)
-        tabOpenNext(b, url);
-    return changed || !opened.isEmpty();
+    for (Tab* tab : opening)
+        adoptOpened(b, *tab);
+    for (Tab* tab : closing)
+        tabClose(b, *tab);
+    return changed || !opening.isEmpty() || !closing.isEmpty();
 }
 
 void tabsForget(Browser& b, PrStringView url) {
