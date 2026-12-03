@@ -12,8 +12,15 @@ namespace pr {
 namespace {
 
 // The stack size available to a runtime's calls before one throws a RangeError: QuickJS's default, or four times it
-// under AddressSanitizer, which grows every frame.
+// where frames are larger. AddressSanitizer grows every frame, and MSVC gives QuickJS's interpreter a frame of several
+// KB, as it does not share stack between the locals of its opcodes, so that the default holds a few hundred calls,
+// fewer than a page's framework nests. Every thread that runs JavaScript has 8 MB of stack (CMakeLists.txt), which
+// leaves room for native code after either.
+#if defined(_MSC_VER) && !defined(__clang__)
+constexpr size_t kJsStackSize = 4 * JS_DEFAULT_STACK_SIZE;
+#else
 constexpr size_t kJsStackSize = (PR_ADDRESS_SANITIZER ? 4 : 1) * JS_DEFAULT_STACK_SIZE;
+#endif
 
 // A runtime allocates through the library's allocator (pr/alloc.h).
 constexpr JSMallocFunctions kJsAllocator = {

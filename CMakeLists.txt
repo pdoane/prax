@@ -168,8 +168,8 @@ if (MSVC)
     list(APPEND PR_BUILD_COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
     # A program's main thread gets 8 MB of stack on macOS and Linux, and 1 MB on Windows unless the program reserves
     # more. The build's programs reserve 8 MB. Recursion that the library bounds, such as a CSS value's nesting to
-    # kPrCssValueMaxDepth, then fits in a Debug build's frames as it does elsewhere. QuickJS's own limit of 1 MB also
-    # fits inside the stack instead of matching all of it.
+    # kPrCssValueMaxDepth, then fits in a Debug build's frames as it does elsewhere. QuickJS's own limit, which MSVC's
+    # larger frames raise to 4 MB (quickjs_binding.cpp), also fits inside the stack instead of matching all of it.
     list(APPEND PR_BUILD_LINK_OPTIONS /STACK:8388608)
 endif()
 
