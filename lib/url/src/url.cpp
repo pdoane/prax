@@ -138,6 +138,34 @@ void setHash(PrUrl* url, PrStringView value) {
     urlParseFrom(url, withoutPrefix(value, '#'), UrlState_Fragment);
 }
 
+// Returns true if the serialized host is an IPv4 address. A host that ends in a number parses as one
+// (url/#ends-in-a-number-checker), so no domain has a numeric last label.
+bool isIpv4Host(PrStringView host) {
+    if (host.size == 0 || !prAsciiIsDigit(host.data[host.size - 1]))
+        return false;
+    for (size_t i = 0; i < host.size; ++i) {
+        if (!prAsciiIsDigit(host.data[i]) && host.data[i] != '.')
+            return false;
+    }
+    return true;
+}
+
+// Returns true if the URL, whose scheme is not blob, has a tuple origin that is potentially trustworthy
+// (secure-contexts/#is-origin-trustworthy): its scheme is https or wss, or its host is a loopback address, localhost,
+// or a subdomain of localhost.
+bool isTrustworthyTuple(const Url* url) {
+    PrStringView scheme = prRawStringView(&url->scheme);
+    bool tuple = scheme == "http" || scheme == "https" || scheme == "ws" || scheme == "wss" || scheme == "ftp";
+    if (!tuple)
+        return false;
+    if (scheme == "https" || scheme == "wss")
+        return true;
+    PrStringView host = prRawStringView(&url->host);
+    return host == "[::1]" || (isIpv4Host(host) && prStringStartsWith(host, "127.")) ||
+        prAsciiEqualsFold(host, "localhost") || prAsciiEqualsFold(host, "localhost.") ||
+        prAsciiEndsWithFold(host, ".localhost") || prAsciiEndsWithFold(host, ".localhost.");
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -178,6 +206,23 @@ bool prUrlHasSameOrigin(const PrUrl* url, const PrUrl* other) {
     prRawStringReset(&a);
     prRawStringReset(&b);
     return same;
+}
+
+bool prUrlIsPotentiallyTrustworthy(const PrUrl* url) {
+    PrStringView scheme = prUrlScheme(url);
+    if (scheme == "about")
+        return prUrlPath(url) == "blank" || prUrlPath(url) == "srcdoc";
+    if (scheme == "data" || scheme == "file")
+        return true;
+    // A blob: URL's origin is that of the URL that its path holds.
+    if (scheme == "blob") {
+        PrUrl* inner = nullptr;
+        bool trustworthy = urlParse(prUrlPath(url), nullptr, PrCharset_Utf8, &inner) == PrStatus_Ok &&
+            (prUrlScheme(inner) == "http" || prUrlScheme(inner) == "https") && isTrustworthyTuple(inner);
+        urlDestroy(inner);
+        return trustworthy;
+    }
+    return isTrustworthyTuple(url);
 }
 
 PrStatus prUrlHostParse(PrStringView input, PrRawString* out) {

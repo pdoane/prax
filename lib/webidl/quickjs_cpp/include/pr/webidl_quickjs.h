@@ -233,6 +233,12 @@ struct JsClassDefinition {
     JSClassGCMark* mark;
     const JSCFunctionListEntry* proto;
     int protoCount;
+
+    // The [SecureContext] members of the prototype, which it has only in a realm that is a secure context
+    // (webidl/#SecureContext, jsIsSecureContext).
+    const JSCFunctionListEntry* PR_NULLABLE secure;
+    int secureCount;
+
     const JSCFunctionListEntry* PR_NULLABLE statics;
     int staticCount;
     const JsConstant* PR_NULLABLE constants;
@@ -275,7 +281,17 @@ struct JsClassDefinition {
     void* PR_NULLABLE* PR_NONNULL (*PR_NULLABLE slot)(void* handle);
 
     bool unexposed;     // the global does not name the interface
+
+    // The interface is [SecureContext]: the global names it only in a realm that is a secure context.
+    bool secureContext;
 };
+
+// Answers whether a realm is a secure context (html/#secure-context), which decides whether it exposes the
+// [SecureContext] interfaces and members (webidl/#SecureContext). The embedder sets the query for a runtime before it
+// defines classes. A realm of a runtime with no query is a secure context, as a host with no notion of one is.
+typedef bool JsSecureContextQuery(JSContext* ctx);
+void jsSetSecureContextQuery(JSRuntime* runtime, JsSecureContextQuery* PR_NULLABLE query);
+bool jsIsSecureContext(JSContext* ctx);
 
 // The entries of a prototype's member list. Web IDL operations and attributes are enumerable (webidl/#js-attributes,
 // webidl/#js-operations), and @@toStringTag names the interface. Each method and setter runs inside the runtime's
@@ -307,6 +323,9 @@ struct JsClassDefinition {
 
 // The constant fields of a JsClassDefinition, from the array `list`.
 #define PR_JS_CONSTANTS(list) .constants = list, .constantCount = int(countOf(list))
+
+// The [SecureContext] member fields of a JsClassDefinition, from the array `list`.
+#define PR_JS_SECURE(list) .secure = list, .secureCount = int(countOf(list))
 
 // Defines the class that `definition` describes, and returns its constructor, which the caller frees. jsDerives and the
 // handle lookups treat the class as derived from `base`, whichever modules define the two classes.

@@ -2779,8 +2779,27 @@ void replaceWindow(PrHtmlPage* page) {
 // Returns the measurements of the fetch that is loading the page's document so far. Returns false if no fetch is.
 bool documentFetchReport(PrHtmlPage* page, HtmlResourceReport* out);
 
+// Returns true if the document at `url` that the page's load begins takes the window of the initial about:blank that
+// the page shows: one whose origin is the initial document's (html/#initialise-the-document-object). A document at a
+// URL that matches about:blank, or at about:srcdoc, inherits that origin. Any other has its URL's, which the opaque
+// origin of a top-level initial about:blank never matches.
+bool keepsInitialWindow(const PrHtmlPage* page, const PrUrl* url) {
+    if (page->loaded)
+        return false;
+    if (prUrlScheme(url) == "about" &&
+            (prUrlPath(url) == "blank" || (prUrlPath(url) == "srcdoc" && prUrlQuery(url).data == nullptr)))
+        return true;
+    PrRawString initial = htmlWindowOrigin(page->window);
+    PrRawString origin = prUrlOrigin(url);
+    bool same = prRawStringView(&initial) == prRawStringView(&origin) && prRawStringView(&initial) != "null";
+    prRawStringReset(&initial);
+    prRawStringReset(&origin);
+    return same;
+}
+
 // Starts a new document at `url` for a load of a response with `headers`. The window's last document is discarded, and
-// the new document is loading. A response without a Content-Type is HTML.
+// the new document is loading in a new window, unless it takes the window of an initial about:blank. A response without
+// a Content-Type is HTML.
 PrStatus beginDocument(PrHtmlPage* page, PrStringView url, const PrHtmlResponseHeaders* PR_NULLABLE headers) {
     PrHtmlResponseHeaders given = headers != nullptr ? *headers : PrHtmlResponseHeaders{};
     PrStringView contentType = given.contentType.data != nullptr ? given.contentType : "text/html";
@@ -2809,17 +2828,21 @@ PrStatus beginDocument(PrHtmlPage* page, PrStringView url, const PrHtmlResponseH
         releaseWaiting(page);
         dropModules(page);
         dropElementEvents(page);
+    }
+    // The host learns of a new window once its document has its URL, which decides what the window's realm exposes.
+    bool replacing = !keepsInitialWindow(page, documentUrl);
+    if (replacing) {
         closeWindow(page);
         htmlDocumentSetReplaced(page->window->document);
         discardDocument(page);
         replaceWindow(page);
         newDocument(page);
-        if (page->host.windowOpened != nullptr)
-            page->host.windowOpened(page->host.context, page);
     }
     PrDomDocument* document = page->window->document;
     prUrlDestroy(document->url);
     document->url = documentUrl;
+    if (replacing && page->host.windowOpened != nullptr)
+        page->host.windowOpened(page->host.context, page);
     // The document takes its entry in the session history, and the history state is the entry's.
     PrRawString committed = prUrlSerialize(documentUrl, PrUrlSerialization_Whole);
     HtmlSessionHistory* history = page->window->history;

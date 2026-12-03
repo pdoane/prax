@@ -148,6 +148,7 @@ private:
     void markdown(PrDomElement* host, PrStringView text);
     PrDomElement* widget(PrDomElement* parent, PrStringView code);
     static void frameHost(void* PR_NULLABLE context, PrHtmlPage* parent, PrHtmlHost* child);
+    static void nestedFrameHost(void* PR_NULLABLE context, PrHtmlPage* parent, PrHtmlHost* child);
     void showEntry(Cursor& cursor, uint32_t entry);
     void showAssistant(PrDomElement* message, uint32_t entry);
     PrDomElement* buildCall(uint32_t entry, uint32_t index);

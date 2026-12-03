@@ -152,7 +152,7 @@ their rows; the diff of a change to it is what the change did.
 | domparsing/tentative             |     25/36 |       42/1104 |    3.8% |
 | input-events                     |     32/34 |      118/3248 |    3.6% |
 | intersection-observer            |   110/113 |       284/347 |   81.8% |
-| pointerevents                    |   175/228 |     1007/1367 |   73.6% |
+| pointerevents                    |   175/228 |     1008/1367 |   73.7% |
 | pointerevents/bugs               |       1/2 |           0/2 |    0.0% |
 | pointerevents/compat             |     12/15 |         24/56 |   42.8% |
 | pointerevents/crashtests         |       1/1 |           1/1 |  100.0% |
@@ -188,7 +188,7 @@ their rows; the diff of a change to it is what the change did.
 | uievents/textInput               |       5/7 |          7/22 |   31.8% |
 | webidl                           |       2/2 |       167/192 |   86.9% |
 | webidl/ecmascript-binding        |     42/43 |       238/314 |   75.7% |
-| **total**                        | 1751/1878 | 101118/116653 |   86.6% |
+| **total**                        | 1751/1878 | 101119/116653 |   86.6% |
 
 ## encoding
 
@@ -247,6 +247,7 @@ their rows; the diff of a change to it is what the change did.
 | quirks/text-decoration-doesnt-propagate-into-tables |       2/2 |           1/2 |   50.0% |
 | quirks/unitless-length                              |       6/6 |     4638/4819 |   96.2% |
 | requestidlecallback                                 |     19/20 |         50/58 |   86.2% |
+| secure-contexts                                     |       2/8 |         27/51 |   52.9% |
 | webmessaging                                        |     43/47 |         56/64 |   87.5% |
 | webmessaging/broadcastchannel                       |      7/12 |          0/45 |    0.0% |
 | webmessaging/message-channels                       |     11/14 |         13/23 |   56.5% |
@@ -264,25 +265,25 @@ their rows; the diff of a change to it is what the change did.
 | workers/multi-globals                               |       1/1 |           0/1 |    0.0% |
 | workers/same-site-cookies                           |       6/6 |           0/6 |    0.0% |
 | workers/semantics                                   |     23/29 |          0/32 |    0.0% |
-| **total**                                           | 8412/9539 | 129480/157560 |   82.1% |
+| **total**                                           | 8414/9547 | 129507/157611 |   82.1% |
 
 ## infrastructure
 
 | Module                       |   Files |   Tests | Passing |
 |------------------------------|--------:|--------:|--------:|
 | infrastructure               |     1/1 |     1/1 |  100.0% |
-| infrastructure/assumptions   |   11/11 |   24/27 |   88.8% |
+| infrastructure/assumptions   |   11/11 |   25/27 |   92.5% |
 | infrastructure/channels      |     2/3 |     0/3 |    0.0% |
 | infrastructure/crash-tests   |     2/2 |     2/2 |  100.0% |
 | infrastructure/crashtests    |     2/2 |     2/2 |  100.0% |
 | infrastructure/expected-fail |   10/15 |    3/20 |   15.0% |
 | infrastructure/reftest       |   41/43 |   28/43 |   65.1% |
-| infrastructure/server        |   15/15 |   33/64 |   51.5% |
+| infrastructure/server        |   14/15 |   14/36 |   38.8% |
 | infrastructure/testdriver    |   46/61 |   23/91 |   25.2% |
 | infrastructure/testharness   |     2/2 |     3/5 |   60.0% |
 | infrastructure/window        |     2/2 |     1/2 |   50.0% |
 | infrastructure/wpt-metadata  |     6/6 |     0/6 |    0.0% |
-| **total**                    | 140/163 | 120/266 |   45.1% |
+| **total**                    | 139/163 | 102/238 |   42.8% |
 
 ## mathml
 

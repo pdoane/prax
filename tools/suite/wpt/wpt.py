@@ -108,7 +108,7 @@ SUITES = {
             "intersection-observer"),
     "encoding": ("encoding",),
     "html": ("html", "custom-elements", "focus", "inert", "quirks", "html-ruby-extensions", "png", "apng", "gif",
-             "webstorage", "workers", "webmessaging", "requestidlecallback"),
+             "webstorage", "workers", "webmessaging", "requestidlecallback", "secure-contexts"),
     "infrastructure": ("infrastructure",),
     "mathml": ("mathml",),
     "mimesniff": ("mimesniff",),

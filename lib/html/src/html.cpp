@@ -1765,6 +1765,14 @@ PrRawString prHtmlWindowOrigin(const PrHtmlWindow* window) {
     return htmlWindowOrigin(window);
 }
 
+bool prHtmlWindowIsSecureContext(PrHtmlWindow* window) {
+    PrHtmlWindow* top = htmlTopWindow(window);
+    if (top->document == nullptr)
+        return false;
+    const PrUrl* url = top->document->url;
+    return prUrlScheme(url) != "data" && prUrlIsPotentiallyTrustworthy(url);
+}
+
 PrRawString prHtmlWindowLocation(const PrHtmlWindow* window, PrUrlComponent component) {
     return prUrlComponent(window->document->url, component);
 }

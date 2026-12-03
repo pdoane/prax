@@ -235,17 +235,6 @@ PrStringView serializedOrigin(const BuiltinFetch* fetch) {
     return fetch->taintedOrigin ? PrStringView{"null"} : prRawStringView(&fetch->origin);
 }
 
-// Returns true if the URL is potentially trustworthy (secure-contexts/#is-url-trustworthy).
-bool isTrustworthy(const PrUrl* url) {
-    PrStringView scheme = prUrlScheme(url);
-    if (scheme == "about")
-        return prUrlPath(url) == "blank" || prUrlPath(url) == "srcdoc";
-    if (scheme == "data" || scheme == "https" || scheme == "wss" || scheme == "file")
-        return true;
-    PrStringView host = prUrlHost(url);
-    return host == "[::1]" || prStringStartsWith(host, "127.") || host == "localhost" || prAsciiEndsWithFold(host, ".localhost");
-}
-
 // Return the URL as a referrer sends it (referrer-policy/#strip-url): without its credentials and fragment, or as its
 // origin alone. Each returns the null string for a URL whose scheme is local.
 PrRawString strippedUrl(const PrUrl* url) {
@@ -288,7 +277,7 @@ void determineReferrer(BuiltinFetch* fetch, const PrUrl* current) {
     PrRawString sourceOrigin = prUrlOrigin(source);
     PrRawString currentOrigin = prUrlOrigin(current);
     bool same = isSameOrigin(prRawStringView(&sourceOrigin), prRawStringView(&currentOrigin));
-    bool downgrade = isTrustworthy(source) && !isTrustworthy(current);
+    bool downgrade = prUrlIsPotentiallyTrustworthy(source) && !prUrlIsPotentiallyTrustworthy(current);
     prRawStringReset(&sourceOrigin);
     prRawStringReset(&currentOrigin);
     prUrlDestroy(source);

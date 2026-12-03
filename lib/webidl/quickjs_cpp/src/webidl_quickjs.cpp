@@ -1126,8 +1126,22 @@ bool jsBufferSource(JSContext* ctx, JSValueConst value, const uint8_t* PR_NULLAB
     return true;
 }
 
+// The key of a runtime's secure context query (jsSetSecureContextQuery).
+constexpr char kSecureContextKey = 0;
+
+void jsSetSecureContextQuery(JSRuntime* runtime, JsSecureContextQuery* PR_NULLABLE query) {
+    jsSetRuntimeData(runtime, &kSecureContextKey, reinterpret_cast<const void*>(query));
+}
+
+bool jsIsSecureContext(JSContext* ctx) {
+    JsSecureContextQuery* query = reinterpret_cast<JsSecureContextQuery*>(
+        const_cast<void*>(jsRuntimeData(JS_GetRuntime(ctx), &kSecureContextKey)));
+    return query == nullptr || query(ctx);
+}
+
 JSValue jsDefineClass(JSContext* ctx, const JsClassDefinition& definition) {
     JSRuntime* runtime = JS_GetRuntime(ctx);
+    bool secure = jsIsSecureContext(ctx);
     Interface* interface = *definition.id != 0 ? const_cast<Interface*>(interfaceOf(runtime, *definition.id)) : nullptr;
     if (interface == nullptr) {
         interface = alloc<Interface>();
@@ -1161,6 +1175,8 @@ JSValue jsDefineClass(JSContext* ctx, const JsClassDefinition& definition) {
 
     JSValue proto = JS_NewObject(ctx);
     JS_SetPropertyFunctionList(ctx, proto, definition.proto, definition.protoCount);
+    if (definition.secure != nullptr && secure)
+        JS_SetPropertyFunctionList(ctx, proto, definition.secure, definition.secureCount);
     if (definition.collection != nullptr)
         defineCollection(ctx, proto, id, *definition.collection);
     if (definition.iterator != nullptr)
@@ -1192,7 +1208,7 @@ JSValue jsDefineClass(JSContext* ctx, const JsClassDefinition& definition) {
         JS_SetPropertyFunctionList(ctx, constructor, definition.statics, definition.staticCount);
     JS_SetClassProto(ctx, id, proto);
 
-    if (!definition.unexposed) {
+    if (!definition.unexposed && (!definition.secureContext || secure)) {
         JSValue global = JS_GetGlobalObject(ctx);
         JS_DefinePropertyValueStr(ctx, global, definition.name, JS_DupValue(ctx, constructor),
             JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
