@@ -87,7 +87,7 @@ const PrSyntaxLanguage* prSyntaxRegistryLanguage(const PrSyntaxRegistry* registr
 }
 
 const PrSyntaxLanguage* PR_NULLABLE prSyntaxRegistryFromMediaType(const PrSyntaxRegistry* registry, PrStringView type) {
-    PrStringView essence = prMimeTypeEssence(type);
+    PrStringView essence = prMimeTypeEssenceFromString(type);
     if (essence.size == 0)
         return nullptr;
     // The suffix of a structured syntax is the last `+` of the subtype and what follows it.

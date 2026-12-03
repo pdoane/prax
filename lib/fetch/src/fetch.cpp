@@ -18,6 +18,33 @@
 namespace pr_impl {
 namespace {
 
+// Returns the value that starts at `*at` in `values`, split as fetch/#header-value-get-decode-and-split splits values.
+// The value ends at the first comma outside a quoted string, and the tabs and spaces around it are removed. Moves `*at`
+// past the comma, or past the end of `values` after the last value.
+PrStringView nextHeaderValue(PrStringView values, size_t* at) {
+    size_t start = *at;
+    size_t position = start;
+    while (position < values.size && values.data[position] != ',') {
+        if (values.data[position] != '"') {
+            ++position;
+            continue;
+        }
+        // A quoted string runs to its closing quote, past any character that a backslash escapes, or to the end.
+        ++position;
+        while (position < values.size && values.data[position] != '"') {
+            if (values.data[position] == '\\')
+                ++position;
+            ++position;
+        }
+        if (position < values.size)
+            ++position;
+    }
+    if (position > values.size)
+        position = values.size;
+    *at = position + 1;
+    return stringTrimBy(prStringSlice(values, start, position - start), prAsciiIsTabOrSpace);
+}
+
 constexpr PrStringView kBackendNames[PrFetchNetworkBackend_Count] = {"default", "builtin"};
 
 // The backends that the build has, which Default creates the first of, and then Default, so that a build without
@@ -326,7 +353,7 @@ bool prFetchIsCorsSafelistedRequestHeader(PrStringView name, PrStringView value)
     if (prAsciiEqualsFold(name, "content-type")) {
         if (hasUnsafeHeaderByte(value))
             return false;
-        PrStringView essence = prMimeTypeEssence(value);
+        PrStringView essence = prMimeTypeEssenceFromString(value);
         return prAsciiEqualsFold(essence, "application/x-www-form-urlencoded") ||
             prAsciiEqualsFold(essence, "multipart/form-data") || prAsciiEqualsFold(essence, "text/plain");
     }
@@ -338,6 +365,42 @@ bool prFetchIsCorsSafelistedRequestHeader(PrStringView name, PrStringView value)
 bool prFetchIsNoCorsSafelistedRequestHeaderName(PrStringView name) {
     return prAsciiEqualsFold(name, "accept") || prAsciiEqualsFold(name, "accept-language") ||
         prAsciiEqualsFold(name, "content-language") || prAsciiEqualsFold(name, "content-type");
+}
+
+bool prFetchExtractMimeType(PrStringView values, PrMimeType* PR_NULLABLE* PR_NONNULL out) {
+    *out = nullptr;
+    if (values.data == nullptr)
+        return false;
+    // The charset of the preceding values with the same essence, if `hasCharset` is true.
+    PrTextBuffer charset{};
+    bool hasCharset = false;
+    for (size_t at = 0; at <= values.size;) {
+        PrMimeType* type = nullptr;
+        if (!prMimeTypeCreate(nextHeaderValue(values, &at), &type) || prMimeTypeEssence(type) == "*/*") {
+            prMimeTypeDestroy(type);
+            continue;
+        }
+        PrStringView named{nullptr, 0};
+        bool names = prMimeTypeParameter(type, "charset", &named);
+        if (*out == nullptr || prMimeTypeEssence(type) != prMimeTypeEssence(*out)) {
+            prTextBufferClear(&charset);
+            prTextBufferAppend(&charset, named);
+            hasCharset = names;
+        } else if (!names && hasCharset) {
+            prMimeTypeSetParameter(type, "charset", prTextBufferView(&charset));
+        }
+        prMimeTypeDestroy(*out);
+        *out = type;
+    }
+    prTextBufferReset(&charset);
+    return *out != nullptr;
+}
+
+bool prFetchIsNoSniff(PrStringView value) {
+    if (value.data == nullptr)
+        return false;
+    size_t at = 0;
+    return prAsciiEqualsFold(nextHeaderValue(value, &at), "nosniff");
 }
 
 bool prFetchIsNoCorsSafelistedRequestHeader(PrStringView name, PrStringView value) {

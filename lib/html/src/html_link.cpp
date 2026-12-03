@@ -212,7 +212,7 @@ PrRawString htmlLinkIconUrl(const PrDomDocument* document, const PrImageCodecSet
         if (href.size == 0)
             continue;
         // The codec takes a type's essence in lowercase. A type longer than any image type's is not one.
-        PrStringView essence = prMimeTypeEssence(domAttributeValue(element, "type"));
+        PrStringView essence = prMimeTypeEssenceFromString(domAttributeValue(element, "type"));
         if (codec != nullptr && essence.size != 0) {
             char lowered[kIconTypeMaxSize];
             if (essence.size > sizeof lowered)

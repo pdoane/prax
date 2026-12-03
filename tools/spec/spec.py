@@ -31,7 +31,8 @@ SPECS = os.path.join(ROOT, "third_party", "specs")
 
 # WHATWG standards, each in its own repository, with the file of its source if that is not <name>.bs.
 WHATWG = {"html": "source", "dom": None, "url": None, "fetch": None, "encoding": None, "infra": None, "streams": "index.bs",
-          "console": None, "webidl": "index.bs", "storage": None, "compat": "compatibility.bs", "xhr": None}
+          "console": None, "webidl": "index.bs", "storage": None, "compat": "compatibility.bs", "xhr": None,
+          "mimesniff": None}
 
 
 # W3C specifications in repositories of their own, each with the path of its source in its repository.

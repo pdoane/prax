@@ -303,6 +303,15 @@ their rows; the diff of a change to it is what the change did.
 | media-source/mse-for-webcodecs |   0/3 |     0/3 |    0.0% |
 | **total**                      | 66/82 | 362/525 |   68.9% |
 
+## mimesniff
+
+| Module               | Files |     Tests | Passing |
+|----------------------|------:|----------:|--------:|
+| mimesniff/media      |   1/1 |      6/42 |   14.2% |
+| mimesniff/mime-types |   2/2 | 1072/1939 |   55.2% |
+| mimesniff/sniffing   |   3/3 |       2/7 |   28.5% |
+| **total**            |   6/6 | 1080/1988 |   54.3% |
+
 ## networking
 
 | Module                             |     Files |       Tests | Passing |
@@ -324,7 +333,7 @@ their rows; the diff of a change to it is what the change did.
 | fetch/content-disposition          |       2/2 |         8/8 |  100.0% |
 | fetch/content-encoding             |     13/13 |        9/36 |   25.0% |
 | fetch/content-length               |       4/4 |       26/40 |   65.0% |
-| fetch/content-type                 |       4/4 |      31/154 |   20.1% |
+| fetch/content-type                 |       4/4 |     106/154 |   68.8% |
 | fetch/corb                         |     19/22 |       31/85 |   36.4% |
 | fetch/cross-origin-resource-policy |       9/9 |       27/48 |   56.2% |
 | fetch/data-urls                    |       3/3 |     120/161 |   74.5% |
@@ -365,7 +374,7 @@ their rows; the diff of a change to it is what the change did.
 | websockets/security                |       4/4 |         2/4 |   50.0% |
 | websockets/stream                  |     21/21 |       0/159 |    0.0% |
 | websockets/unload-a-document       |     11/11 |        0/11 |    0.0% |
-| **total**                          | 2353/2581 | 10694/18660 |   57.3% |
+| **total**                          | 2353/2581 | 10769/18660 |   57.7% |
 
 ## performance
 

@@ -88,14 +88,15 @@ bool isMarkdownDocument(const PrDomDocument* document) {
 // or none, is parsed with the extensions that GitHub renders.
 PrMarkdownOptions markdownOptionsOf(PrStringView type) {
     PrMarkdownOptions options = prMarkdownOptionsDefault();
-    PrRawString variant = prRawStringNull();
-    if (prMimeTypeParameter(type, "variant", &variant)) {
-        if (prAsciiEqualsFold(prRawStringView(&variant), "CommonMark"))
+    PrMimeType* parsed = nullptr;
+    PrStringView variant{nullptr, 0};
+    if (prMimeTypeCreate(type, &parsed) && prMimeTypeParameter(parsed, "variant", &variant)) {
+        if (prAsciiEqualsFold(variant, "CommonMark"))
             options.extensions = 0;
-        else if (prAsciiEqualsFold(prRawStringView(&variant), "GFM"))
+        else if (prAsciiEqualsFold(variant, "GFM"))
             options.extensions = PrMarkdownExtensionFlag_Gfm;
     }
-    prRawStringReset(&variant);
+    prMimeTypeDestroy(parsed);
     return options;
 }
 
@@ -791,7 +792,7 @@ void moduleFetched(void* PR_NULLABLE data, const DomFetchResult* result) {
     HtmlModuleIndex index = fetch->module;
     prMemoryFree(fetch);
     PrHtmlModuleType type = page->modules.data[index].type;
-    PrStringView essence = prMimeTypeEssence(result->contentType);
+    PrStringView essence = prMimeTypeEssenceFromString(result->contentType);
     bool typed = type == PrHtmlModuleType_Json ? prMimeTypeIsJson(essence) : prMimeTypeIsJavaScript(essence);
     if (!domFetchIsOk(result) || !typed) {
         page->modules.data[index].state = HtmlModuleState_Failed;
@@ -2139,7 +2140,7 @@ void objectFetched(void* PR_NULLABLE data, const DomFetchResult* result) {
     if (isCurrent(fetch) && inWindow(fetch->page, element)) {
         DomElementState* state = element->state;
         PrStringView type = domAttributeValue(element, "type");
-        PrStringView essence = prMimeTypeEssence(type.size != 0 ? type : result->contentType);
+        PrStringView essence = prMimeTypeEssenceFromString(type.size != 0 ? type : result->contentType);
         if (!domFetchIsOk(result)) {
             queueElementEvent(fetch->page, element, true);
         } else if (prAsciiStartsWithFold(essence, "image/") && !prMimeTypeIsXml(essence)) {
@@ -2785,7 +2786,7 @@ PrStatus beginDocument(PrHtmlPage* page, PrStringView url, const PrHtmlResponseH
     page->window->revealing = true;
     document->kind = prMimeTypeIsXml(contentType) ? DomDocumentKind_Xml : DomDocumentKind_Html;
     PrTextBuffer essence = {};
-    prTextBufferAppend(&essence, prMimeTypeEssence(contentType));
+    prTextBufferAppend(&essence, prMimeTypeEssenceFromString(contentType));
     prTextBufferAsciiLower(&essence);
     prRawStringReset(&document->contentType);
     document->contentType = prTextBufferTake(&essence);

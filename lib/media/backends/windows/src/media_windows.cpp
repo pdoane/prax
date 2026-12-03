@@ -425,16 +425,18 @@ bool hasDecoder(PrStringView codec) {
 }
 
 PrMediaSupport supportsType(PrMediaCodec*, PrStringView type) {
-    PrStringView essence = prMimeTypeEssence(type);
+    PrStringView essence = prMimeTypeEssenceFromString(type);
     bool known = false;
     for (PrStringView container : kContainerTypes)
         known |= prAsciiEqualsFold(essence, container);
     if (!known)
         return PrMediaSupport_No;
-    PrRawString parameter{};
-    if (!prMimeTypeParameter(type, "codecs", &parameter))
+    PrMimeType* parsed = nullptr;
+    PrStringView codecs{nullptr, 0};
+    if (!prMimeTypeCreate(type, &parsed) || !prMimeTypeParameter(parsed, "codecs", &codecs)) {
+        prMimeTypeDestroy(parsed);
         return PrMediaSupport_Maybe;
-    PrStringView codecs = prRawStringView(&parameter);
+    }
     // A type that names its codecs, which the system decodes, is probably playable.
     PrMediaSupport support = PrMediaSupport_Probably;
     size_t from = 0;
@@ -449,7 +451,7 @@ PrMediaSupport supportsType(PrMediaCodec*, PrStringView type) {
             support = PrMediaSupport_No;
         from = end + 1;
     }
-    prRawStringReset(&parameter);
+    prMimeTypeDestroy(parsed);
     return support;
 }
 

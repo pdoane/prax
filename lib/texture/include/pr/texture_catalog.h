@@ -78,7 +78,7 @@ PrTextureCatalogState prTextureCatalogSource(PrTextureCatalog* catalog, PrString
 
 // Returns the state of the source named `name` as prTextureCatalogSource does. The first ask of a name reads `bytes`,
 // which the source retains, as for a resource of an archive or of the network. `name` identifies the resource, and
-// helps to classify it where it ends in an extension (pr/mime_sniff.h).
+// helps to classify it where it ends in an extension (pr/mime_format.h).
 PrTextureCatalogState prTextureCatalogSourceFromBytes(PrTextureCatalog* catalog, PrStringView name,
     const PrBlobSource* bytes, const PrTextureSource* PR_NULLABLE* PR_NONNULL out);
 

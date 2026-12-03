@@ -481,7 +481,7 @@ PrStatus prXhrOverrideMimeType(PrXhr* xhr, PrStringView mime) {
     if (xhr->state == PrXhrState_Loading || xhr->state == PrXhrState_Done)
         return PrStatus_InvalidState;
     prRawStringReset(&xhr->overrideMime);
-    PrStringView essence = prMimeTypeEssence(mime);
+    PrStringView essence = prMimeTypeEssenceFromString(mime);
     xhr->overrideMime = prRawStringCopy(essence.size != 0 ? mime : PrStringView("application/octet-stream"));
     return PrStatus_Ok;
 }

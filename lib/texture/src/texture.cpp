@@ -9,7 +9,7 @@
 #include "pr/float16.h"
 #include "pr/mem.h"
 #include "pr/memory.h"
-#include "pr/mime_sniff.h"
+#include "pr/mime_format.h"
 #include "pr/mutex.h"
 #include "pr/raw_array.h"
 #include "pr/texture_backend.h"
@@ -69,8 +69,8 @@ struct TextureOpen {
 // comes from the first format of the set that reads the media type of the blob and does not refuse the blob.
 PrStatus textureOpen(const TextureOpen& open, PrBlob* blob, bool partial, const PrTextureSource* PR_NULLABLE* PR_NONNULL out) {
     PrByteView all = prBlobBytes(blob);
-    PrByteView prefix{all.data, all.size < kPrMimeSniffBytes ? all.size : size_t(kPrMimeSniffBytes)};
-    PrStringView type = prMimeFormatInfo(prMimeSniff(prefix, PrStringView{open.name, open.nameSize})).type;
+    PrByteView prefix{all.data, all.size < kPrMimeFormatMaxBytes ? all.size : size_t(kPrMimeFormatMaxBytes)};
+    PrStringView type = prMimeFormatInfo(prMimeFormatFromBytes(prefix, PrStringView{open.name, open.nameSize})).type;
     PrStatus status = PrStatus_NotSupported;
     for (uint32_t i = 0; i < open.set->formats.count; ++i) {
         const PrTextureFormat* format = open.set->formats.data[i];

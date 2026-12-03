@@ -133,7 +133,7 @@ typedef struct PrTextEditorDocumentDesc {
     PrStringView name;                          // the file name of a text of no file, or empty
 
     // The media type of the text, as the host's classification gives it, or empty for the editor to classify the text
-    // by its first bytes and by its file's path or `name` (pr/mime_sniff.h).
+    // by its first bytes and by its file's path or `name` (pr/mime_format.h).
     PrStringView mediaType;
 
     bool readOnly;                              // the document refuses its user's edits

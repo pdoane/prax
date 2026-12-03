@@ -12,6 +12,7 @@
 #include "pr/byte_view.h"
 #include "pr/compress.h"
 #include "pr/http.h"
+#include "pr/mime.h"
 #include "pr/net.h"
 #include "pr/status.h"
 #include "pr/storage.h"
@@ -410,6 +411,17 @@ bool prFetchIsCorsSafelistedRequestHeader(PrStringView name, PrStringView value)
 // Returns true if `name` is Accept, Accept-Language, Content-Language or Content-Type
 // (fetch/#no-cors-safelisted-request-header-name).
 bool prFetchIsNoCorsSafelistedRequestHeaderName(PrStringView name);
+
+// Extracts a MIME type (fetch/#concept-header-extract-mime-type) from `values`, the values of the Content-Type headers
+// combined, or the null view if there are none. The result is the last value that parses as a MIME type other than */*.
+// If it has no charset, it takes the charset of the preceding values with the same essence. Writes the type to `*out`
+// and returns true. Returns false, and writes null, if no value parses.
+bool prFetchExtractMimeType(PrStringView values, PrMimeType* PR_NULLABLE* PR_NONNULL out);
+
+// Returns true if the response opts out of sniffing (fetch/#determine-nosniff), which it does if the first value is
+// nosniff. `value` holds the values of the X-Content-Type-Options headers combined, or is the null view if there are
+// none.
+bool prFetchIsNoSniff(PrStringView value);
 
 // Returns true if a no-cors request may carry the header (fetch/#no-cors-safelisted-request-header): a
 // no-CORS-safelisted name with a value that is CORS-safelisted.

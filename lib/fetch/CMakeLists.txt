@@ -4,8 +4,8 @@ pr_library(fetch INCLUDE include
     src/fetch_blob.cpp
     src/fetch_load.cpp
 )
-target_link_libraries(pr_fetch PUBLIC prax::net prax::http prax::compress prax::storage PRIVATE prax::core_cpp
-                                      prax::mime)
+target_link_libraries(pr_fetch PUBLIC prax::net prax::http prax::compress prax::mime prax::storage PRIVATE
+                                      prax::core_cpp)
 
 if (PR_FETCH_BUILTIN)
     target_sources(pr_fetch PRIVATE

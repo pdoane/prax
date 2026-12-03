@@ -10,7 +10,7 @@
 // made with it, at a time.
 //
 // A resource's language is the language of its media type. The registry reads no file names: what a resource's name
-// tells about its text reaches the registry through the media type that a classifier gives it (pr/mime_sniff.h).
+// tells about its text reaches the registry through the media type that a classifier gives it (pr/mime_format.h).
 
 #pragma once
 
@@ -88,7 +88,7 @@ uint32_t prSyntaxRegistryLanguageCount(const PrSyntaxRegistry* registry);
 const PrSyntaxLanguage* prSyntaxRegistryLanguage(const PrSyntaxRegistry* registry, uint32_t index);
 
 // Returns the language of the media type `type`, in any case, or null. `type` is an essence or a whole type, whose
-// parameters do not matter, such as a type that a classifier gives a resource (pr/mime_sniff.h). A language that lists
+// parameters do not matter, such as a type that a classifier gives a resource (pr/mime_format.h). A language that lists
 // the essence wins over one that lists its structured syntax suffix, so glTF's `model/gltf+json` reads as JSON.
 const PrSyntaxLanguage* PR_NULLABLE prSyntaxRegistryFromMediaType(const PrSyntaxRegistry* registry, PrStringView type);
 

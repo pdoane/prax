@@ -764,10 +764,12 @@ bool audioDecode(AppleSampleAudio* d, const PrMediaBufferedFrame* frame, const P
 }
 
 PrMediaSupport supportsSourceType(PrMediaCodec*, PrStringView type) {
-    PrRawString parameter{};
-    if (!prMimeTypeParameter(type, "codecs", &parameter))
+    PrMimeType* parsed = nullptr;
+    PrStringView codecs{nullptr, 0};
+    if (!prMimeTypeCreate(type, &parsed) || !prMimeTypeParameter(parsed, "codecs", &codecs)) {
+        prMimeTypeDestroy(parsed);
         return PrMediaSupport_Maybe;
-    PrStringView codecs = prRawStringView(&parameter);
+    }
     PrMediaSupport support = PrMediaSupport_Probably;
     size_t from = 0;
     while (from <= codecs.size && support != PrMediaSupport_No) {
@@ -786,7 +788,7 @@ PrMediaSupport supportsSourceType(PrMediaCodec*, PrStringView type) {
             support = PrMediaSupport_No;
         from = end + 1;
     }
-    prRawStringReset(&parameter);
+    prMimeTypeDestroy(parsed);
     return support;
 }
 

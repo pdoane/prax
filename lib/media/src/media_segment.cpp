@@ -642,7 +642,7 @@ using namespace pr_impl;
 struct PrMediaSegmentParser : MediaSegmentParser {};
 
 PrMediaByteStream prMediaByteStreamFromType(PrStringView type) {
-    PrStringView essence = prMimeTypeEssence(type);
+    PrStringView essence = prMimeTypeEssenceFromString(type);
     if (prAsciiEqualsFold(essence, "video/mp4") || prAsciiEqualsFold(essence, "audio/mp4"))
         return PrMediaByteStream_Mp4;
     return PrMediaByteStream_None;

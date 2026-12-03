@@ -775,3 +775,38 @@ TEST_CASE("fetch: a load destroyed before its response arrives delivers nothing"
     prMutexReset(&owner.mutex);
     reset(&fixture);
 }
+
+TEST_CASE("the MIME type of a response is the last of its Content-Type values that parses, with an earlier charset") {
+    auto extracted = [](PrStringView values) {
+        PrMimeType* type = nullptr;
+        if (!prFetchExtractMimeType(values, &type))
+            return String("<failure>");
+        String serialized = String::adopt(prMimeTypeSerialize(type));
+        prMimeTypeDestroy(type);
+        return serialized;
+    };
+    CHECK(extracted(PrStringView{nullptr, 0}) == "<failure>");
+    CHECK(extracted(", text/plain") == "text/plain");
+    CHECK(extracted("text/html, text/plain") == "text/plain");
+    CHECK(extracted("text/plain;charset=gbk, text/plain") == "text/plain;charset=gbk");
+    CHECK(extracted("text/plain;charset=gbk, text/html") == "text/html");
+    CHECK(extracted("text/plain;charset=gbk;x=foo, text/plain") == "text/plain;charset=gbk");
+    // An inherited charset keeps the value that needed quoting.
+    CHECK(extracted("text/plain;charset=\"a;b\", text/plain") == "text/plain;charset=\"a;b\"");
+    CHECK(extracted("text/plain;charset=gbk, text/plain;charset=utf-8, text/plain") == "text/plain;charset=gbk");
+    // */* is never the type, and an earlier value stands.
+    CHECK(extracted("text/plain, */*") == "text/plain");
+    CHECK(extracted("*/*") == "<failure>");
+    // A comma in a quoted string is the value's own.
+    CHECK(extracted("text/html;x=\", text/plain") == "text/html;x=\", text/plain\"");
+    CHECK(extracted("text/html;\", \\\", text/plain") == "text/html");
+    CHECK(extracted("text/html;\", \", text/plain") == "text/plain");
+}
+
+TEST_CASE("a response opts out of sniffing if its first X-Content-Type-Options value is nosniff") {
+    CHECK(prFetchIsNoSniff("nosniff"));
+    CHECK(prFetchIsNoSniff(" NoSniff , other"));
+    CHECK_FALSE(prFetchIsNoSniff("other, nosniff"));
+    CHECK_FALSE(prFetchIsNoSniff(""));
+    CHECK_FALSE(prFetchIsNoSniff(PrStringView{nullptr, 0}));
+}

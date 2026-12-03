@@ -11,6 +11,7 @@
 #include "pr/dom.h"
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
+#include "pr/mime_sniff.h"
 #include "pr/string_view.h"
 
 #include "dom/src/dom_attribute.h"
@@ -121,10 +122,11 @@ struct DomFetchResult {
     PrStatus status;
     uint16_t responseStatus;        // the response's status (fetch/#concept-response-status), or 0 for a network error
     PrBlob* PR_NULLABLE body;
-    PrStringView contentType;       // the Content-Type header, or the null view for none
+    PrStringView contentType;       // the MIME type that the Content-Type headers give, or the null view for none
     PrStringView contentLanguage;   // the Content-Language header, or the null view for none
     PrStringView url;               // the response's URL after redirects, without its fragment, or the null view
     bool opaque;                    // true for an opaque response (fetch/#concept-filtered-response-opaque)
+    PrMimeSniffFlags sniffFlags;    // the flags of the response's metadata (mimesniff/#handling-a-resource)
 };
 
 // Returns the body of `result` as text, valid during the call that receives the result: the empty view for a body of no

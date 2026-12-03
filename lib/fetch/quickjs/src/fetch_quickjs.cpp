@@ -786,6 +786,21 @@ JSValue bodyUsedGet(JSContext* ctx, JSValueConst responseObject) {
     return response != nullptr ? JS_NewBool(ctx, response->body.used) : JS_EXCEPTION;
 }
 
+// Appends the serialized MIME type of a body with `headers` to `out` (fetch/#concept-body-mime-type). Appends nothing
+// if the Content-Type headers give no type (fetch/#concept-header-extract-mime-type).
+void bodyMimeType(const JsHeaders* headers, PrTextBuffer* out) {
+    PrTextBuffer values = {};
+    bool present = combinedValue(headers, "content-type", &values);
+    PrMimeType* type = nullptr;
+    if (present && prFetchExtractMimeType(prTextBufferView(&values), &type)) {
+        PrRawString serialized = prMimeTypeSerialize(type);
+        prTextBufferAppend(out, prRawStringView(&serialized));
+        prRawStringReset(&serialized);
+    }
+    prMimeTypeDestroy(type);
+    prTextBufferReset(&values);
+}
+
 // text(), json(), arrayBuffer() and bytes(), selected by the magic. A body that its signal errored rejects with the
 // signal's reason, however often it is read.
 JSValue readMethod(JSContext* ctx, JSValueConst responseObject, int, JSValueConst*, int magic) {
@@ -804,7 +819,7 @@ JSValue readMethod(JSContext* ctx, JSValueConst responseObject, int, JSValueCons
     PrTextBuffer type = {};
     JsHeaders* headers = headersOfResponse(ctx, responseObject);
     if (magic == Read_Blob && headers != nullptr)
-        combinedValue(headers, "content-type", &type);
+        bodyMimeType(headers, &type);
     JSValue promise = consume(ctx, &response->body, Read(magic), prTextBufferView(&type));
     prTextBufferReset(&type);
     return promise;
@@ -1083,7 +1098,7 @@ JSValue requestRead(JSContext* ctx, JSValueConst requestObject, int, JSValueCons
     PrTextBuffer type = {};
     JsHeaders* headers = headersOfResponse(ctx, requestObject);
     if (magic == Read_Blob && headers != nullptr)
-        combinedValue(headers, "content-type", &type);
+        bodyMimeType(headers, &type);
     JSValue promise = consume(ctx, &request->body, Read(magic), prTextBufferView(&type));
     prTextBufferReset(&type);
     return promise;
