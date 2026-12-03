@@ -79,7 +79,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-inline                   |     251/251 |      725/1047 |   69.2% |
 | css/css-lists                    |     224/224 |     1056/1159 |   91.1% |
 | css/css-logical                  |       91/92 |     1192/1371 |   86.9% |
-| css/css-masking                  |     555/559 |     6384/6855 |   93.1% |
+| css/css-masking                  |     556/559 |     6385/6855 |   93.1% |
 | css/css-mixins                   |       55/55 |       173/603 |   28.6% |
 | css/css-motion-path              |         1/1 |           1/1 |  100.0% |
 | css/css-multicol                 |     717/717 |     1896/2228 |   85.0% |
@@ -133,7 +133,7 @@ their rows; the diff of a change to it is what the change did.
 | web-animations/interfaces        |       46/47 |       702/868 |   80.8% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       30/34 |       378/404 |   93.5% |
-| **total**                        | 32327/32502 | 177014/214056 |   82.6% |
+| **total**                        | 32328/32502 | 177015/214056 |   82.6% |
 
 ## dom
 
@@ -219,7 +219,7 @@ their rows; the diff of a change to it is what the change did.
 | gif                                                 |       1/1 |           0/1 |    0.0% |
 | html-ruby-extensions                                |     84/84 |          4/84 |    4.7% |
 | html/browsers                                       |   570/770 |      794/2353 |   33.7% |
-| html/canvas                                         | 2651/2876 |     1769/5247 |   33.7% |
+| html/canvas                                         | 2652/2876 |     1769/5247 |   33.7% |
 | html/dom                                            |   343/353 |   61869/66723 |   92.7% |
 | html/editing                                        |   122/254 |       523/846 |   61.8% |
 | html/embedded-content                               |       1/1 |           0/2 |    0.0% |
@@ -231,7 +231,7 @@ their rows; the diff of a change to it is what the change did.
 | html/rendering                                      |   487/490 |   10936/11508 |   95.0% |
 | html/scripting                                      |       3/3 |           1/4 |   25.0% |
 | html/select                                         |       1/1 |           1/1 |  100.0% |
-| html/semantics                                      | 2543/2913 |   10870/20239 |   53.7% |
+| html/semantics                                      | 2546/2913 |   10982/20240 |   54.2% |
 | html/syntax                                         |   249/250 |     6684/6914 |   96.6% |
 | html/the-xhtml-syntax                               |     15/15 |   21368/25609 |   83.4% |
 | html/user-activation                                |     14/21 |         32/46 |   69.5% |
@@ -264,14 +264,14 @@ their rows; the diff of a change to it is what the change did.
 | workers/multi-globals                               |       1/1 |           0/1 |    0.0% |
 | workers/same-site-cookies                           |       6/6 |           0/6 |    0.0% |
 | workers/semantics                                   |     23/29 |          0/32 |    0.0% |
-| **total**                                           | 8402/9539 | 129130/157305 |   82.0% |
+| **total**                                           | 8406/9539 | 129242/157306 |   82.1% |
 
 ## infrastructure
 
 | Module                       |   Files |   Tests | Passing |
 |------------------------------|--------:|--------:|--------:|
 | infrastructure               |     1/1 |     1/1 |  100.0% |
-| infrastructure/assumptions   |   10/11 |   23/26 |   88.4% |
+| infrastructure/assumptions   |   11/11 |   24/27 |   88.8% |
 | infrastructure/channels      |     2/3 |     0/3 |    0.0% |
 | infrastructure/crash-tests   |     2/2 |     2/2 |  100.0% |
 | infrastructure/crashtests    |     2/2 |     2/2 |  100.0% |
@@ -282,7 +282,7 @@ their rows; the diff of a change to it is what the change did.
 | infrastructure/testharness   |     2/2 |     3/5 |   60.0% |
 | infrastructure/window        |     2/2 |     1/2 |   50.0% |
 | infrastructure/wpt-metadata  |     6/6 |     0/6 |    0.0% |
-| **total**                    | 139/163 | 116/265 |   43.7% |
+| **total**                    | 140/163 | 117/266 |   43.9% |
 
 ## mathml
 
@@ -298,19 +298,19 @@ their rows; the diff of a change to it is what the change did.
 
 | Module                         | Files |   Tests | Passing |
 |--------------------------------|------:|--------:|--------:|
-| media-source                   | 62/72 | 361/464 |   77.8% |
+| media-source                   | 63/72 | 364/465 |   78.2% |
 | media-source/dedicated-worker  |   4/7 |    1/58 |    1.7% |
 | media-source/mse-for-webcodecs |   0/3 |     0/3 |    0.0% |
-| **total**                      | 66/82 | 362/525 |   68.9% |
+| **total**                      | 67/82 | 365/526 |   69.3% |
 
 ## mimesniff
 
 | Module               | Files |     Tests | Passing |
 |----------------------|------:|----------:|--------:|
-| mimesniff/media      |   1/1 |      6/42 |   14.2% |
+| mimesniff/media      |   1/1 |     42/42 |  100.0% |
 | mimesniff/mime-types |   2/2 | 1072/1939 |   55.2% |
 | mimesniff/sniffing   |   3/3 |       2/7 |   28.5% |
-| **total**            |   6/6 | 1080/1988 |   54.3% |
+| **total**            |   6/6 | 1116/1988 |   56.1% |
 
 ## networking
 
@@ -342,9 +342,9 @@ their rows; the diff of a change to it is what the change did.
 | fetch/images                       |       1/1 |         1/1 |  100.0% |
 | fetch/metadata                     |     61/87 |    354/1675 |   21.1% |
 | fetch/nosniff                      |       6/6 |       55/65 |   84.6% |
-| fetch/orb                          |     11/14 |      83/147 |   56.4% |
+| fetch/orb                          |     10/14 |      82/147 |   55.7% |
 | fetch/origin                       |       0/1 |         2/2 |  100.0% |
-| fetch/range                        |      8/10 |        9/57 |   15.7% |
+| fetch/range                        |      8/10 |       12/57 |   21.0% |
 | fetch/redirect-navigate            |       1/2 |       0/121 |    0.0% |
 | fetch/redirects                    |       2/2 |         3/7 |   42.8% |
 | fetch/security                     |      8/10 |       38/79 |   48.1% |
@@ -374,7 +374,7 @@ their rows; the diff of a change to it is what the change did.
 | websockets/security                |       4/4 |         2/4 |   50.0% |
 | websockets/stream                  |     21/21 |       0/159 |    0.0% |
 | websockets/unload-a-document       |     11/11 |        0/11 |    0.0% |
-| **total**                          | 2355/2581 | 10865/18660 |   58.2% |
+| **total**                          | 2354/2581 | 10867/18660 |   58.2% |
 
 ## performance
 
@@ -384,11 +384,11 @@ their rows; the diff of a change to it is what the change did.
 | navigation-timing              |   56/58 |   398/451 |   88.2% |
 | performance-timeline           |   36/38 |   104/117 |   88.8% |
 | resource-timing                |  86/101 |   650/940 |   69.1% |
-| resource-timing/initiator-type |   14/16 |     27/44 |   61.3% |
+| resource-timing/initiator-type |   14/16 |     31/44 |   70.4% |
 | resource-timing/tentative      |   19/31 |      0/62 |    0.0% |
 | server-timing                  |     8/9 |   421/444 |   94.8% |
 | user-timing                    |   36/36 |   625/629 |   99.3% |
-| **total**                      | 268/302 | 2267/2739 |   82.7% |
+| **total**                      | 268/302 | 2271/2739 |   82.9% |
 
 ## svg
 
