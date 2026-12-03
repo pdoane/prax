@@ -2809,7 +2809,7 @@ PrStatus swapChainCreate(PrGpuDevice* device, const PrSurface* surface, const Pr
     native->SetMaximumFrameLatency(2);
     D3d11SwapChain* sc = allocZeroed<D3d11SwapChain>();
     static_cast<PrGpuSwapChain&>(*sc) = kSwapChainFunctions;
-    sc->device = device;
+    gpuSharedSwapChainInit(sc, device, surface, desc);
     sc->info = info;
     sc->sync = sync;
     sc->swapChain = native;

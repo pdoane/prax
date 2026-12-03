@@ -24,7 +24,7 @@ extern "C" {
 
 // How a Canvas 2D renderer is created.
 typedef struct PrDrawCanvasOptions {
-    // Draws the glyphs that are pictures, or null to draw them as nothing. The decoder must outlive the renderer.
+    // Draws SVG and bitmap glyphs, or null to draw them as nothing. The decoder must outlive the renderer.
     PrDrawGlyphDecoder* PR_NULLABLE glyphDecoder;
 } PrDrawCanvasOptions;
 

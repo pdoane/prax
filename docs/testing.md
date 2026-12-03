@@ -203,7 +203,7 @@ prax fit` lists the pages that do not fit their 600 by 800 viewport.
 ## Examples and apps
 
 The examples under `examples/` and the apps under `apps/` are applications over the public headers. Each one's
-`main()` composes everything that runs it, directly or through `lib/studio/app`. The files that
+`main()` composes everything that runs it. The files that
 each reads, such as its font bundles, are its resources (`pr/resource.h`), which its build stages with it on every
 platform. An example shows what a library does. An app is for daily use, and keeps its model in a library of its own,
 which its unit tests link. Each is checked by running it. `./dev.sh example <name> [args...]` builds an example and

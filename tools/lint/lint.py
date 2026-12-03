@@ -2819,7 +2819,6 @@ TAGS = {
     "lib/websocket": ("WebSocket",),
     "lib/webview": ("WebView",),
     "lib/mathml": ("MathMl",),
-    "lib/studio/app": ("StudioApp", "StudioWindow"),
     "lib/studio/icons": ("StudioIcon",),
 }
 

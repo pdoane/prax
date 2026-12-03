@@ -331,10 +331,8 @@ void requestAttention(PrAppWindow*) {
     [NSApp requestUserAttention:NSInformationalRequest];
 }
 
-PrStatus surface(const PrAppWindow* window, PrSurface* out) {
-    out->kind = PrSurfaceKind_NsView;
-    out->handle = (__bridge void*)appKitObjectOf(window).view;
-    return PrStatus_Ok;
+PrSurface surface(const PrAppWindow* window) {
+    return PrSurface{.kind = PrSurfaceKind_NsView, .handle = (__bridge void*)appKitObjectOf(window).view};
 }
 
 } // namespace

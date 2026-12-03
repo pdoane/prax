@@ -108,7 +108,7 @@ PrStatus swapChainCreate(PrGpuDevice* device, const PrSurface* surface, const Pr
         return PrStatus_NotSupported;
     SwapChain* s = allocZeroed<SwapChain>();
     static_cast<PrGpuSwapChain&>(*s) = kSwapChainFunctions;
-    s->device = device;
+    gpuSharedSwapChainInit(s, device, surface, desc);
     s->info = PrGpuSwapChainInfo{.format = PrGpuFormat_Rgba8, .space = PrColorSpace_Srgb};
     s->transparent = (desc->flags & PrGpuSwapChainFlag_Transparent) != 0;
     s->selector = prRawStringCopy(static_cast<const char*>(surface->handle));

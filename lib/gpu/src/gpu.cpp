@@ -414,16 +414,19 @@ PrGpuTextureDesc prGpuTextureDesc2d(PrGpuFormat format, PrUVec2 extent, PrGpuTex
     };
 }
 
+bool prGpuTextureDescMatches(const PrGpuTextureDesc* a, const PrGpuTextureDesc* b) {
+    return a->kind == b->kind && a->format == b->format && a->usage == b->usage && a->levels == b->levels &&
+        a->samples == b->samples && a->extent.width == b->extent.width && a->extent.height == b->extent.height &&
+        a->extent.depth == b->extent.depth;
+}
+
 PrStatus prGpuTextureEnsure(PrGpuDevice* device, const PrGpuTextureDesc* desc, PrGpuTexture* texture) {
-    if (texture->id != 0) {
+    if (texture->id != 0 && refusal(device) == PrStatus_Ok) {
         PrGpuTextureDesc held = device->textureDescFn(device, *texture);
-        if (held.kind == desc->kind && held.format == desc->format && held.usage == desc->usage &&
-                held.levels == desc->levels && held.samples == desc->samples &&
-                held.extent.width == desc->extent.width && held.extent.height == desc->extent.height &&
-                held.extent.depth == desc->extent.depth)
+        if (prGpuTextureDescMatches(&held, desc))
             return PrStatus_Ok;
-        device->textureReleaseFn(device, *texture);
     }
+    prGpuTextureRelease(device, *texture);
     return prGpuTextureCreate(device, desc, texture);
 }
 
@@ -538,13 +541,14 @@ PrStatus prGpuTextureCreate(PrGpuDevice* device, const PrGpuTextureDesc* desc, P
     return device->textureCreateFn(device, desc, out);
 }
 
-PrStatus prGpuTextureCreateView(PrGpuDevice* device, PrGpuTexture texture, PrGpuTextureViewDesc desc, PrGpuTexture* out) {
+PrStatus prGpuTextureCreateView(PrGpuDevice* device, PrGpuTexture texture, const PrGpuTextureViewDesc* desc,
+        PrGpuTexture* out) {
     *out = PrGpuTexture{};
     PR_ASSERT(texture.id != 0);
     PrStatus refused = refusal(device);
     if (refused != PrStatus_Ok)
         return refused;
-    PrGpuTextureViewDesc view = desc;
+    PrGpuTextureViewDesc view = *desc;
     PrGpuTextureDesc of = device->textureDescFn(device, texture);
     if (view.format == PrGpuFormat_None)
         view.format = of.format;
@@ -1184,26 +1188,20 @@ void prGpuPassDrawIndexedIndirect(PrGpuPass* pass, PrGpuBuffer buffer, uint64_t 
 // ---------------------------------------------------------------------------------------------------------------------
 // Swap chains
 
-PrStatus prGpuSwapChainCreate(PrGpuDevice* device, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
+PrStatus prGpuSwapChainCreate(PrGpuDevice* device, PrSurface surface, const PrGpuSwapChainDesc* desc,
         PrGpuSwapChain* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
     PrStatus refused = refusal(device);
     if (refused != PrStatus_Ok)
         return refused;
-    PrStatus status = device->swapChainCreateFn(device, surface, desc, out);
-    if (status == PrStatus_Ok) {
-        (*out)->surface = *surface;
-        (*out)->desc = *desc;
-    }
-    return status;
+    return device->swapChainCreateFn(device, &surface, desc, out);
 }
 
-PrStatus prGpuSwapChainEnsure(PrGpuDevice* device, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
+PrStatus prGpuSwapChainEnsure(PrGpuDevice* device, PrSurface surface, const PrGpuSwapChainDesc* desc,
         PrGpuSwapChain* PR_NULLABLE* PR_NONNULL swapChain) {
     PrGpuSwapChain* held = *swapChain;
-    if (held != nullptr && held->deviceFn(held) == device && held->surface.kind == surface->kind &&
-            held->surface.handle == surface->handle && held->desc.intent == desc->intent &&
-            held->desc.flags == desc->flags && held->desc.anchor == desc->anchor && held->desc.sync == desc->sync)
+    if (held != nullptr && refusal(device) == PrStatus_Ok && held->deviceFn(held) == device &&
+            held->surface.kind == surface.kind && held->surface.handle == surface.handle && held->desc == *desc)
         return PrStatus_Ok;
     prGpuSwapChainDestroy(held);
     return prGpuSwapChainCreate(device, surface, desc, swapChain);

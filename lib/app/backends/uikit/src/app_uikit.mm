@@ -451,10 +451,8 @@ void dragStart(PrAppWindow* window, const PrAppDragDesc*) {
     [uiKitObjectOf(window).host deliver:event to:window];
 }
 
-PrStatus surface(const PrAppWindow* window, PrSurface* out) {
-    out->kind = PrSurfaceKind_UiView;
-    out->handle = (__bridge void*)uiKitObjectOf(window).view;
-    return PrStatus_Ok;
+PrSurface surface(const PrAppWindow* window) {
+    return PrSurface{.kind = PrSurfaceKind_UiView, .handle = (__bridge void*)uiKitObjectOf(window).view};
 }
 
 // Calls the window's handler with an event. A window that the program destroyed during the call is freed.

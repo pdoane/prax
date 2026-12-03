@@ -109,10 +109,11 @@ struct Frame {
     uint32_t clipDepth;             // the number of clips in force at the push
     CpuTarget parent;
 
-    // What lies beneath the group, resampled into its offscreen over at least the offscreen's box, which `under.box`
-    // holds until then: at the push for a local group whose backdrop or filter reads it, and otherwise the first time a
-    // backdrop inside a group that is not a backdrop root reads through it (`underReady`). A projected group's is what
-    // lies beneath its plane, resampled through the projection.
+    // What lies beneath the group, resampled into its offscreen and covering at least the offscreen's box. Until it is
+    // computed (`underReady`), `under.box` holds that box. A local group whose backdrop or filter reads it computes it
+    // at the push. Otherwise it is computed the first time a backdrop inside a group that is not a backdrop root reads
+    // through the group. For a projected group, it is what lies beneath the group's plane, resampled through the
+    // projection.
     CpuTarget under;
     bool underReady;
 
@@ -720,10 +721,11 @@ CpuTexture* PR_NULLABLE sourceTexture(Renderer& r, const PrDrawSource& source, P
         if (desc.levels > 1 && cpuSamplesInPlace(levels[0], format, source.alpha)) {
             for (uint8_t i = 1; i < desc.levels && i < 16; ++i) {
                 PrGpuTexture view{};
-                if (prGpuTextureCreateView(r.cpu->device, source.texture, PrGpuTextureViewDesc{
-                        .kind = PrGpuTextureKind_2d,
-                        .subresources = PrGpuSubresources{.firstLevel = i, .levels = 1, .layers = 1},
-                }, &view) != PrStatus_Ok)
+                PrGpuTextureViewDesc levelView{
+                    .kind = PrGpuTextureKind_2d,
+                    .subresources = PrGpuSubresources{.firstLevel = i, .levels = 1, .layers = 1},
+                };
+                if (prGpuTextureCreateView(r.cpu->device, source.texture, &levelView, &view) != PrStatus_Ok)
                     break;
                 PrGpuNativePixels level{};
                 bool read = prGpuTextureNative(r.cpu->device, view, PrGpuNativeKind_Pixels, &level);
@@ -1697,8 +1699,8 @@ void drawGlyphs(Renderer& r, const PrDrawCommand& c) {
         uint16_t glyph = run->glyphs[i].id;
         if (c.stroke == nullptr) {
             float pixelsPerEm = prDrawGlyphPixelsPerEm(run, i, r.transforms.last().affine);
-            PrDrawList* drawn =
-                prDrawGlyphCacheList(r.cpu->glyphs, run->font, glyph, pixelsPerEm, &run->palette, foreground);
+            PrDrawList* drawn = prDrawGlyphCacheList(r.cpu->glyphs, run->font, glyph, pixelsPerEm, &run->palette,
+                foreground, nullptr);
             if (drawn != nullptr) {
                 drawColorGlyph(r, c, drawn, i);
                 continue;

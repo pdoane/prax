@@ -1,3 +1,4 @@
+#include "pr/alloc.h"
 #include "pr/draw_commands.h"
 #include "pr/draw_list.h"
 #include "pr/hash.h"
@@ -224,6 +225,23 @@ using namespace pr_impl;
 
 TEST_CASE("the public headers compile as C") {
     CHECK(prTestUiCApi() == 0);
+}
+
+TEST_CASE("a frame's description from a window's frame takes its time, extent, display and preferences") {
+    PrAppFrame frame{
+        .time = 2,
+        .delta = 0.5,
+        .extent = PrVec2{300, 200},
+        .display = {.pixelRatio = 2},
+        .preferences = {.scrollbarsTakeSpace = true},
+    };
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(&frame, 4);
+    CHECK(desc.time == 2);
+    CHECK(desc.delta == 0.5);
+    CHECK(desc.extent.x == 300);
+    CHECK(desc.maxRounds == 4);
+    CHECK(desc.display.pixelRatio == 2);
+    CHECK(desc.preferences.scrollbarsTakeSpace);
 }
 
 TEST_CASE("a context's first round routes nothing, and the next routes what was queued") {
@@ -1962,7 +1980,6 @@ TEST_CASE("without a host, a popup floats in the overlay against its anchor, and
     CHECK(r.top == 460.0f);
     CHECK(r.bottom == 560.0f);
     CHECK(prUiNodeViewport(f.ui, shown) == kPrUiViewportMain);
-    CHECK(prUiViewports(f.ui, nullptr, 0) == 0);
     // A press beside the popup reaches what is under it.
     f.down(400, 100);
     f.frame();
@@ -1982,41 +1999,214 @@ TEST_CASE("without a host, a popup floats in the overlay against its anchor, and
     CHECK_FALSE(underPressed);
 }
 
-// A window whose content is at `origin` on one display, which converts its points to and from that display.
-struct PlacedWindow : PrAppWindow {
-    PrVec2 origin{};
+struct TestDesktop;
 
-    explicit PlacedWindow(PrVec2 at) : PrAppWindow{}, origin(at) {
-        pointToDisplayFn = [](const PrAppWindow* window, PrVec2 point, PrAppDisplayPosition* out) {
-            PrVec2 o = static_cast<const PlacedWindow*>(window)->origin;
-            *out = PrAppDisplayPosition{.display = 1, .position = PrVec2{o.x + point.x, o.y + point.y}};
-            return true;
+// A window of a test desktop, whose content is at `origin` on the desktop's one display, which converts its points to
+// and from that display. It keeps what it was created with and what was asked of it.
+struct DesktopWindow : PrAppWindow {
+    TestDesktop* desktop;
+    uint32_t serial;                // the window's place among those that the desktop opened
+    PrVec2 origin;
+    PrAppWindowDesc desc;
+    PrUVec2 extent;
+    PrAppPopupPlacement placement;
+    uint32_t frameRequests;
+
+    // Makes the window, whose storage is zeroed, a window of `on` at `at`.
+    void place(TestDesktop* on, PrVec2 at);
+};
+
+// A Desktop application that opens each window at `nextOrigin`, which moves right past it. The windows that it opened
+// and that are still open are in `opened`, in the order that they opened.
+struct TestDesktop : PrApp {
+    DesktopWindow main{};
+    PrVec2 nextOrigin{400, 300};
+    Array<DesktopWindow*> opened;
+    uint32_t windows = 0;           // the windows that the desktop has opened
+
+    TestDesktop() : PrApp{} {
+        main.place(this, PrVec2{100, 100});
+        windowModelFn = [](const PrApp*) -> PrAppWindowModel { return PrAppWindowModel_Desktop; };
+        windowCreateFn = [](PrApp* app, const PrAppWindowDesc* desc, PrAppWindow* PR_NULLABLE* out) -> PrStatus {
+            TestDesktop* d = static_cast<TestDesktop*>(app);
+            DesktopWindow* window = allocZeroed<DesktopWindow>();
+            window->place(d, d->nextOrigin);
+            window->serial = d->windows++;
+            window->desc = *desc;
+            window->extent = desc->extent;
+            window->placement = desc->popup;
+            d->opened.push(window);
+            d->nextOrigin.x += 1000;
+            *out = window;
+            return PrStatus_Ok;
         };
-        pointFromDisplayFn = [](const PrAppWindow* window, const PrAppDisplayPosition* position, PrVec2* out) {
-            PrVec2 o = static_cast<const PlacedWindow*>(window)->origin;
-            *out = PrVec2{position->position.x - o.x, position->position.y - o.y};
-            return true;
-        };
+    }
+
+    ~TestDesktop() {
+        REQUIRE(opened.isEmpty());
     }
 };
 
-// A host that shows every portal in one window.
-struct OneWindowHost {
-    PlacedWindow* window;
+void DesktopWindow::place(TestDesktop* on, PrVec2 at) {
+    desktop = on;
+    origin = at;
+    destroyFn = [](PrAppWindow* window) {
+        DesktopWindow* w = static_cast<DesktopWindow*>(window);
+        Array<DesktopWindow*>& opened = w->desktop->opened;
+        opened.erase(opened.find(w));
+        prMemoryFree(w);
+    };
+    appFn = [](const PrAppWindow* window) -> PrApp* { return static_cast<const DesktopWindow*>(window)->desktop; };
+    requestFrameFn = [](PrAppWindow* window) { ++static_cast<DesktopWindow*>(window)->frameRequests; };
+    setExtentFn = [](PrAppWindow* window, PrUVec2 extent) { static_cast<DesktopWindow*>(window)->extent = extent; };
+    setPopupPlacementFn = [](PrAppWindow* window, const PrAppPopupPlacement* placement) {
+        static_cast<DesktopWindow*>(window)->placement = *placement;
+    };
+    pointToDisplayFn = [](const PrAppWindow* window, PrVec2 point, PrAppDisplayPosition* out) {
+        PrVec2 o = static_cast<const DesktopWindow*>(window)->origin;
+        *out = PrAppDisplayPosition{.display = 1, .position = PrVec2{o.x + point.x, o.y + point.y}};
+        return true;
+    };
+    pointFromDisplayFn = [](const PrAppWindow* window, const PrAppDisplayPosition* position, PrVec2* out) {
+        PrVec2 o = static_cast<const DesktopWindow*>(window)->origin;
+        *out = PrVec2{position->position.x - o.x, position->position.y - o.y};
+        return true;
+    };
+}
 
-    static PrAppWindow* PR_NULLABLE windowOf(void* context, PrUiViewport) {
-        return static_cast<OneWindowHost*>(context)->window;
-    }
-};
-
-TEST_CASE("a host shows each portal in a viewport of its own, which the pointer reaches from a capture elsewhere") {
+TEST_CASE("a Desktop context opens a window for each portal against its parent's, and moves, routes and closes it") {
+    TestDesktop desktop;
     UiFixture f;
-    PlacedWindow main{PrVec2{100, 100}};
-    PlacedWindow popupWindow{PrVec2{400, 300}};
-    OneWindowHost host{.window = &popupWindow};
-    prUiSetWindow(f.ui, &main);
-    PrUiHost desc{.window = OneWindowHost::windowOf, .context = &host};
-    prUiSetHost(f.ui, &desc);
+    prUiSetWindow(f.ui, &desktop.main);
+    bool open = true;
+    bool dialog = false;
+    PrUiViewport subParent = kPrUiViewportMain;
+    float width = 100;
+    PrRect anchor{10, 10, 60, 60};
+    PrLayoutNode item = kPrLayoutNodeNone;
+    PrLayoutNode inner = kPrLayoutNodeNone;
+    bool itemClicked = false;
+    f.build = [&] {
+        if (!open)
+            return;
+        PrUiPortalDesc popup{.kind = PrUiPortalKind_Popup, .placement = {.anchor = anchor}};
+        if (dialog)
+            popup = PrUiPortalDesc{.kind = PrUiPortalKind_Dialog, .modal = true};
+        PrLayoutNode portal = prUiPortal(f.ui, prHashString("menu", 0), &popup, 0);
+        item = f.block(portal, width, 40, PrUiFlag_Pressable);
+        itemClicked = itemClicked || prUiClicked(f.ui, item, 0);
+        // A second portal floats from the main viewport, or from the first portal's.
+        PrUiPortalDesc sub{.kind = PrUiPortalKind_Popup, .parent = subParent};
+        PrLayoutNode later = prUiPortal(f.ui, prHashString("submenu", 0), &sub, 0);
+        inner = f.block(later, 50, 20);
+    };
+    f.frame();
+    f.frame();
+    REQUIRE(desktop.opened.count() == 2);
+    DesktopWindow* menu = desktop.opened[0];
+    DesktopWindow* submenu = desktop.opened[1];
+    PrUiViewport viewport = prUiNodeViewport(f.ui, item);
+    CHECK(viewport != kPrUiViewportMain);
+    CHECK(menu->desc.role == PrAppWindowRole_Popup);
+    CHECK(menu->desc.parent == &desktop.main);
+    CHECK(submenu->desc.parent == &desktop.main);
+    CHECK(menu->extent.x == 100);
+    CHECK(menu->extent.y == 40);
+    CHECK(menu->frameRequests != 0);
+
+    // The portal's window shows the context's cursor. Without a renderer it presents nothing, so it draws again at the
+    // context's next frame, though nothing changed.
+    PrAppFrame frame{.extent = PrVec2{100, 40}, .display = {.pixelRatio = 1}};
+    auto present = [&](DesktopWindow* window) {
+        return window->desc.handler.frame(window->desc.handler.context, window, &frame);
+    };
+    PrAppOutput output = present(menu);
+    CHECK(output.cursor == prUiOutput(f.ui).cursor);
+    uint32_t requests = menu->frameRequests;
+    f.frame();
+    CHECK(menu->frameRequests == requests + 1);
+
+    // The window's events go to the portal's viewport, and ask the context's window for the frame that routes them. A
+    // request to close the window is not taken.
+    uint32_t mainRequests = desktop.main.frameRequests;
+    PrAppEvent down{
+        .kind = PrAppEventKind_PointerDown,
+        .pointer = {.position = PrVec2{20, 10}, .button = 0, .clicks = 1},
+    };
+    PrAppEvent up{.kind = PrAppEventKind_PointerUp, .pointer = {.position = PrVec2{20, 10}, .button = 0}};
+    PrAppEvent closing{.kind = PrAppEventKind_CloseRequested};
+    menu->desc.handler.event(menu->desc.handler.context, menu, &down);
+    menu->desc.handler.event(menu->desc.handler.context, menu, &up);
+    menu->desc.handler.event(menu->desc.handler.context, menu, &closing);
+    CHECK(desktop.main.frameRequests == mainRequests + 2);
+    f.frame();
+    f.frame();
+    CHECK(itemClicked);
+    CHECK(desktop.opened.count() == 2);
+
+    // A portal that floats from another viewport opens again, against that viewport's window.
+    uint32_t submenuSerial = submenu->serial;
+    subParent = viewport;
+    f.frame();
+    REQUIRE(desktop.opened.count() == 2);
+    CHECK(desktop.opened[0] == menu);
+    CHECK(desktop.opened[1]->serial != submenuSerial);
+    CHECK(desktop.opened[1]->desc.parent == menu);
+
+    // A wider portal resizes its window, and a new anchor moves it.
+    width = 120;
+    anchor = PrRect{20, 10, 70, 60};
+    f.frame();
+    f.frame();
+    CHECK(menu->extent.x == 120);
+    CHECK(menu->placement.anchor.left == 20);
+
+    // A portal that becomes a dialog opens another window, after the first and the one that floats from it close.
+    uint32_t menuSerial = menu->serial;
+    dialog = true;
+    f.frame();
+    f.frame();
+    REQUIRE(desktop.opened.count() == 2);
+    CHECK(desktop.opened[0]->serial != menuSerial);
+    CHECK(desktop.opened[0]->desc.role == PrAppWindowRole_Dialog);
+    CHECK(desktop.opened[0]->desc.modal);
+
+    // Portals that close close their windows, and so does a context that leaves its window.
+    open = false;
+    f.frame();
+    CHECK(desktop.opened.isEmpty());
+    open = true;
+    f.frame();
+    f.frame();
+    CHECK(desktop.opened.count() == 2);
+    prUiSetWindow(f.ui, nullptr);
+    CHECK(desktop.opened.isEmpty());
+    f.frame();
+    CHECK(desktop.opened.isEmpty());
+    CHECK(prUiNodeViewport(f.ui, item) == kPrUiViewportMain);
+}
+
+TEST_CASE("a context whose window has no windows for its portals shows them in the overlay") {
+    TestDesktop desktop;
+    desktop.windowModelFn = [](const PrApp*) -> PrAppWindowModel { return PrAppWindowModel_Single; };
+    UiFixture f;
+    prUiSetWindow(f.ui, &desktop.main);
+    PrLayoutNode item = kPrLayoutNodeNone;
+    f.build = [&] {
+        PrUiPortalDesc popup{.kind = PrUiPortalKind_Popup, .placement = {.anchor = PrRect{10, 10, 60, 60}}};
+        item = f.block(prUiPortal(f.ui, prHashString("menu", 0), &popup, 0), 100, 40);
+    };
+    f.frame();
+    f.frame();
+    CHECK(desktop.opened.isEmpty());
+    CHECK(prUiNodeViewport(f.ui, item) == kPrUiViewportMain);
+    prUiSetWindow(f.ui, nullptr);
+}
+
+TEST_CASE("a Desktop context shows each portal in a viewport of its own, which the pointer reaches from a capture elsewhere") {
+    TestDesktop desktop;
+    UiFixture f;
+    prUiSetWindow(f.ui, &desktop.main);
     PrLayoutNode handle = kPrLayoutNodeNone;
     PrLayoutNode item = kPrLayoutNodeNone;
     bool itemHovered = false;
@@ -2032,17 +2222,17 @@ TEST_CASE("a host shows each portal in a viewport of its own, which the pointer 
             prUiSetTextInput(f.ui, PrRect{5, 6, 6, 20}, PrAppTextInputKind_Text);
     };
     f.frame();
-    PrUiViewportInfo info{};
-    REQUIRE(prUiViewports(f.ui, &info, 1) == 1);
-    CHECK(info.parent == kPrUiViewportMain);
-    CHECK(info.extent.x == 100.0f);
-    CHECK(info.extent.y == 40.0f);
-    CHECK(prLayoutNodeIsValid(f.tree, info.root));
-    CHECK(prUiNodeViewport(f.ui, item) == info.viewport);
+    REQUIRE(desktop.opened.count() == 1);
+    DesktopWindow& popupWindow = *desktop.opened[0];
+    CHECK(popupWindow.desc.parent == &desktop.main);
+    CHECK(popupWindow.extent.x == 100);
+    CHECK(popupWindow.extent.y == 40);
+    PrUiViewport viewport = prUiNodeViewport(f.ui, item);
+    CHECK(viewport != kPrUiViewportMain);
     CHECK(prUiNodeViewport(f.ui, handle) == kPrUiViewportMain);
     // The compositor holds the portal's root as a content of its own, which the portal's window plays.
     PrDrawList* played = prDrawListCreate();
-    prLayoutCompositorPlay(f.compositor, info.viewport, played);
+    prLayoutCompositorPlay(f.compositor, viewport, prAffine2Identity(), played);
     CHECK_FALSE(String::adopt(prDrawListDump(played)).isEmpty());
     prDrawListRelease(played);
 
@@ -2053,12 +2243,12 @@ TEST_CASE("a host shows each portal in a viewport of its own, which the pointer 
     PrUiViewport over = kPrUiViewportMain;
     PrVec2 at{};
     CHECK(prUiPointer(f.ui, &over, &at));
-    CHECK(over == info.viewport);
+    CHECK(over == viewport);
     CHECK(at.x == 20.0f);
     CHECK(at.y == 10.0f);
     // The main viewport's Leave after the pointer entered the portal's leaves the hover where it is.
     f.push(PrAppEvent{.kind = PrAppEventKind_PointerLeave, .pointer = {.position = PrVec2{801, 210}}});
-    f.viewport = info.viewport;
+    f.viewport = viewport;
     f.move(30, 10);
     f.frame();
     CHECK(itemHovered);
@@ -2081,7 +2271,7 @@ TEST_CASE("a host shows each portal in a viewport of its own, which the pointer 
 
     // A click that the portal's viewport reports reaches the item, which takes the focus. The caret of its text is in
     // the portal's window.
-    f.viewport = info.viewport;
+    f.viewport = viewport;
     f.press(20, 10);
     f.frame();
     CHECK(itemClicked);
@@ -2094,14 +2284,10 @@ TEST_CASE("a host shows each portal in a viewport of its own, which the pointer 
 }
 
 TEST_CASE("a popup in a viewport of its own has scrollbars that the pointer hovers and drags, from any viewport") {
+    TestDesktop desktop;
     UiFixture f;
     f.preferences.scrollbarsTakeSpace = true;
-    PlacedWindow main{PrVec2{100, 100}};
-    PlacedWindow popupWindow{PrVec2{400, 300}};
-    OneWindowHost host{.window = &popupWindow};
-    prUiSetWindow(f.ui, &main);
-    PrUiHost desc{.window = OneWindowHost::windowOf, .context = &host};
-    prUiSetHost(f.ui, &desc);
+    prUiSetWindow(f.ui, &desktop.main);
     PrLayoutNode scroller = kPrLayoutNodeNone;
     PrLayoutNode content = kPrLayoutNodeNone;
     f.build = [&] {
@@ -2119,14 +2305,14 @@ TEST_CASE("a popup in a viewport of its own has scrollbars that the pointer hove
         content = f.block(scroller, 200, 1000, PrUiFlag_Pressable);
     };
     f.frame();
-    PrUiViewportInfo info{};
-    REQUIRE(prUiViewports(f.ui, &info, 1) == 1);
-    CHECK(info.extent.x == 200.0f);
-    CHECK(info.extent.y == 220.0f);
+    REQUIRE(desktop.opened.count() == 1);
+    CHECK(desktop.opened[0]->extent.x == 200);
+    CHECK(desktop.opened[0]->extent.y == 220);
+    PrUiViewport viewport = prUiNodeViewport(f.ui, scroller);
     auto offset = [&] { return prLayoutUnitToPx(prLayoutNodeScroll(f.tree, scroller).y); };
     // The pointer on the popup's vertical scrollbar, the right 15 px of the scroller, is over the scroller, and not its
     // content.
-    f.viewport = info.viewport;
+    f.viewport = viewport;
     f.move(100, 120);
     f.frame();
     CHECK(prUiIsHovered(f.ui, content));
@@ -2155,7 +2341,7 @@ TEST_CASE("a popup in a viewport of its own has scrollbars that the pointer hove
     CHECK(offset() == doctest::Approx(40 * kPerPx).epsilon(0.01));
     // A wheel over the popup scrolls it.
     float dragged = offset();
-    f.viewport = info.viewport;
+    f.viewport = viewport;
     f.time += 1;
     f.wheel(100, 120, 0, 60);
     f.frame();
@@ -2164,14 +2350,10 @@ TEST_CASE("a popup in a viewport of its own has scrollbars that the pointer hove
 }
 
 TEST_CASE("a popup in a viewport of its own shows an overlay scrollbar as the wheel scrolls it, and the pointer hovers it") {
+    TestDesktop desktop;
     UiFixture f;
     f.preferences.scrollbarsTakeSpace = false;
-    PlacedWindow main{PrVec2{100, 100}};
-    PlacedWindow popupWindow{PrVec2{400, 300}};
-    OneWindowHost host{.window = &popupWindow};
-    prUiSetWindow(f.ui, &main);
-    PrUiHost desc{.window = OneWindowHost::windowOf, .context = &host};
-    prUiSetHost(f.ui, &desc);
+    prUiSetWindow(f.ui, &desktop.main);
     PrLayoutNode scroller = kPrLayoutNodeNone;
     PrLayoutNode content = kPrLayoutNodeNone;
     f.build = [&] {
@@ -2187,14 +2369,14 @@ TEST_CASE("a popup in a viewport of its own shows an overlay scrollbar as the wh
         content = f.block(scroller, 200, 1000, PrUiFlag_Pressable);
     };
     f.frame();
-    PrUiViewportInfo info{};
-    REQUIRE(prUiViewports(f.ui, &info, 1) == 1);
-    f.viewport = info.viewport;
+    PrUiViewport viewport = prUiNodeViewport(f.ui, scroller);
+    REQUIRE(viewport != kPrUiViewportMain);
+    f.viewport = viewport;
     f.move(100, 100);
     f.wheel(100, 100, 0, 60);
     f.frame();
     CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, scroller).y) == 60);
-    CHECK(prLayoutCompositorScrollbarShows(f.compositor, info.viewport, scroller));
+    CHECK(prLayoutCompositorScrollbarShows(f.compositor, viewport, scroller));
     // The vertical overlay's band is the right 12 px, over the content.
     f.move(195, 100);
     f.frame();

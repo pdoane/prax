@@ -189,6 +189,11 @@ double prTextureCacheNextFrame(const PrTextureCache* cache);
 // the consumer asks and draws again.
 uint64_t prTextureCacheArrivals(const PrTextureCache* cache);
 
+// Returns the number of calls to prTextureCacheTrim so far, each of which ends one of the cache's frames. A consumer
+// that keeps state for the cache's frames, such as a glyph decoder that keeps the sources asked for in a frame,
+// compares it with the count it recorded. Any thread may call it, without the cache's lock.
+uint64_t prTextureCacheTrims(const PrTextureCache* cache);
+
 // Returns the state of `source` for `ask`, and queues its realization if the cache does not have it. For Ready and
 // Partial, writes the region to `*out`. Otherwise zeroes `*out`.
 //
@@ -247,8 +252,9 @@ PrStatus prTextureCacheStatus(PrTextureCache* cache, const PrTextureSource* sour
 //   recently asked first.
 //
 // The cost is proportional to what the trim cancels and evicts, not to the number of textures in the cache. A texture
-// whose source something else holds is never evicted. If its holder lets go later, a following trim finds it.
-void prTextureCacheTrim(PrTextureCache* cache);
+// whose source something else holds is never evicted. If its holder lets go later, a following trim finds it. Returns
+// true if the trim cancelled a realization, which a frame of another consumer may still want.
+bool prTextureCacheTrim(PrTextureCache* cache);
 
 // Counts of what a cache holds and has done.
 typedef struct PrTextureCacheInfo {
@@ -260,6 +266,7 @@ typedef struct PrTextureCacheInfo {
     uint32_t waiting;                           // realizations that have not started
     uint32_t inFlight;                          // realizations that have started and not completed
     uint64_t cancelled;                         // realizations that a trim cancelled before they started
+    uint64_t trims;                             // calls to prTextureCacheTrim, each ending one of the cache's frames
 } PrTextureCacheInfo;
 
 // Returns the cache's counts.

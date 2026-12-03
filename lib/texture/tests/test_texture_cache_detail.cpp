@@ -275,13 +275,15 @@ TEST_CASE("waiting realizations start by priority, then by the frame that asked,
     CHECK(prTextureCacheRealize(cache, sources[3], askOf(0), &region) == PrTextureCacheState_Pending);
     CHECK(prTextureCacheInfo(cache).waiting == 2);
     CHECK(log.count() == 1);
-    prTextureCacheTrim(cache);
+    uint64_t trims = prTextureCacheTrims(cache);
+    CHECK_FALSE(prTextureCacheTrim(cache));
+    CHECK(prTextureCacheTrims(cache) == trims + 1);
     // The second frame asks again for the low one, and for a new one. It leaves out the stale one, and the trim of the
     // frame cancels that one.
     CHECK(prTextureCacheRealize(cache, sources[1], askOf(0, PrTextureCachePriority_Low), &region) ==
         PrTextureCacheState_Pending);
     CHECK(prTextureCacheRealize(cache, sources[2], askOf(0), &region) == PrTextureCacheState_Pending);
-    prTextureCacheTrim(cache);
+    CHECK(prTextureCacheTrim(cache));
     PrTextureCacheInfo info = prTextureCacheInfo(cache);
     CHECK(info.waiting == 2);
     CHECK(info.cancelled == 1);

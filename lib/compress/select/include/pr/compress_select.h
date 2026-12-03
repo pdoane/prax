@@ -1,6 +1,6 @@
 // The selector for lib/compress's codecs: the choice of the backend of each bare format, and a set of every format for
-// a program that wants them all. Programs and composition libraries link it. A program that wants only some formats
-// builds its set from their codecs' own constructors instead, and carries only those.
+// a program that wants them all. Programs link it. A program that wants only some formats builds its set from their
+// codecs' own constructors instead, and carries only those.
 
 #pragma once
 

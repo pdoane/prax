@@ -342,7 +342,7 @@ void buildScenePanel(PrKit* kit, PrLayoutNode panel, EditorState& editor) {
     };
     PrLayoutNode view = prKitTreeView(kit, panel, content, {.place = {.flex = PrKitFlex_Fill}});
     PrUi* ui = kit->ui;
-    PrKitWindow window = prKitListWindow(kit, view);
+    PrKitRowWindow window = prKitListWindow(kit, view);
     for (uint32_t i = window.first; i < window.first + window.count; ++i) {
         Entity& entity = *editor.find(editor.sceneRows[i]);
         PrLayoutNode node =

@@ -50,7 +50,7 @@ void createFakeWindow(FakeApp& fake) {
     w.setTitleFn = [](PrAppWindow* window, PrStringView) { call(window, "title"); };
     w.titleFn = [](const PrAppWindow*) -> PrStringView { return "Fake"; };
     w.requestAttentionFn = [](PrAppWindow* window) { call(window, "attention"); };
-    w.surfaceFn = [](const PrAppWindow*, PrSurface*) -> PrStatus { return PrStatus_InvalidState; };
+    w.surfaceFn = [](const PrAppWindow*) { return PrSurface{.kind = PrSurfaceKind_NsView}; };
 }
 
 void createFake(FakeApp& fake) {
@@ -151,6 +151,13 @@ TEST_CASE("a run passes the handler to the backend, and a window created during 
     CHECK(run.window == &fake.window);
 }
 
+TEST_CASE("a frame's extent in target pixels is its extent at its display's pixel ratio, rounded") {
+    PrAppFrame frame{.extent = PrVec2{100.4f, 50.2f}, .display = {.pixelRatio = 1.5f}};
+    PrUVec2 extent = prAppFrameTargetExtent(&frame);
+    CHECK(extent.x == 151);
+    CHECK(extent.y == 75);
+}
+
 TEST_CASE("a window is created only while its application runs") {
     FakeApp fake{};
     createFake(fake);
@@ -173,8 +180,7 @@ TEST_CASE("the interface passes calls through") {
     prAppWindowFocus(window);
     prAppStop(app);
     CHECK(prAppWindowTitle(window) == "Fake");
-    PrSurface surface{};
-    CHECK(prAppWindowSurface(window, &surface) == PrStatus_InvalidState);
+    CHECK(prAppWindowSurface(window).kind == PrSurfaceKind_NsView);
     prAppWindowDestroy(window);
     prAppWindowDestroy(nullptr);
     prAppDestroy(app);

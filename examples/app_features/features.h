@@ -1,8 +1,9 @@
 // The model of app_features, its pages, and the parts that the pages share.
 //
 // Each page tries one area of lib/app by hand. The control window shows the page that the sidebar selects, beside a log
-// of every event that reaches the application and its windows. The pages own nothing: they read and change the model,
-// which main.cpp creates and routes the events to.
+// of every event that reaches the application and its windows. The pages own nothing. They read and change the model,
+// which main.cpp creates and routes the events to, and they open and close the example's windows through main.cpp
+// (openWindow, closeWindow).
 
 #pragma once
 
@@ -11,7 +12,7 @@
 #include "pr/kit.h"
 #include "pr/kit_choice.h"
 #include "pr/string.h"
-#include "pr/studio_app.h"
+#include "pr/ui.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -76,19 +77,52 @@ struct KeptTabs {
     ~KeptTabs() { prKitTabsDestroy(tabs); }
 };
 
+struct Features;
+
+// What a page sees of an open window: the platform window, the UI context and kit that its rounds build with, and the
+// window's last frame.
+struct Window {
+    PrAppWindow* window = nullptr;
+    PrUi* ui = nullptr;
+    PrKit* kit = nullptr;
+    PrAppFrame frame{};
+};
+
+// Describes a window for openWindow. `window` describes the platform window, whose handler main.cpp sets. `build`
+// builds the window's content in each round under `content`, which fills the viewport inside the safe area and below
+// the title bar. A window with Custom decoration shows its title in its own title bar. `event` receives each of the
+// window's events before the UI context, and returns true to consume it. The user's request to close the window closes
+// it unless `event` consumes the request. `closed` is called as the window closes, before its kit is destroyed.
+struct WindowDesc {
+    PrAppWindowDesc window{};
+    void (*build)(Features& f, Window& window, PrLayoutNode content) = nullptr;
+    bool (*PR_NULLABLE event)(Features& f, Window& window, const PrAppEvent& e) = nullptr;
+    void (*PR_NULLABLE closed)(Features& f, Window& window) = nullptr;
+};
+
+// What opens and closes the example's windows, which main.cpp composes: each with its own UI context and kit, which
+// render with the device that every window shares. `open` opens a window as `desc` describes into `*out`, and returns
+// what prAppWindowCreate returns. `close` closes a window and its child windows after the current callback returns,
+// because a round may still be building the window.
+struct WindowHost {
+    PrStatus (*open)(void* PR_NULLABLE context, const WindowDesc& desc, Window* PR_NULLABLE* PR_NONNULL out);
+    void (*close)(void* PR_NULLABLE context, Window& window);
+    void* PR_NULLABLE context;
+};
+
 // The model of every window.
 struct Features {
-    PrStudioApp* app = nullptr;
-    PrStudioWindow* control = nullptr;
-    PrStudioWindow* second = nullptr;
-    PrStudioWindow* backdrop = nullptr;
-    PrStudioWindow* overlay = nullptr;
-    PrStudioWindow* popup = nullptr;
-    PrStudioWindow* dialog = nullptr;
-    PrStudioWindow* borderless = nullptr;
+    PrApp* app = nullptr;
+    WindowHost host{};
+    Window* PR_NULLABLE control = nullptr;
+    Window* PR_NULLABLE second = nullptr;
+    Window* PR_NULLABLE backdrop = nullptr;
+    Window* PR_NULLABLE overlay = nullptr;
+    Window* PR_NULLABLE popup = nullptr;
+    Window* PR_NULLABLE dialog = nullptr;
+    Window* PR_NULLABLE borderless = nullptr;
 
     Page page = Page_Lifecycle;
-    PrAppFrame frame{};             // the control window's last frame, as the Displays page shows it
 
     // The events that reached the application and its windows, the latest last.
     Array<String> log;
@@ -215,8 +249,14 @@ struct Features {
 // Returns the model that a callback's context points to.
 Features& featuresOf(void* context);
 
-// The platform's application, and the control window's platform window, or null once it is closed.
-PrApp* appOf(const Features& f);
+// Opens a window through the model's host as `desc` describes into `*out`, and returns what prAppWindowCreate returns.
+// On failure, `*out` is null and `closed` is not called.
+PrStatus openWindow(Features& f, const WindowDesc& desc, Window* PR_NULLABLE* PR_NONNULL out);
+
+// Closes the window through the model's host (WindowHost::close). Null does nothing.
+void closeWindow(Features& f, Window* PR_NULLABLE window);
+
+// The control window's platform window, or null once it is closed.
 PrAppWindow* PR_NULLABLE controlOf(const Features& f);
 
 // Adds a line to the log, and asks the control window for a frame that shows it.
@@ -230,9 +270,6 @@ void logEvent(Features& f, PrStringView who, const PrAppEvent& e);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Building blocks
-
-// Shows the window's title in its custom title bar (PrStudioWindowDesc::titleBar).
-void titleBar(void* context, PrStudioWindow* window, PrLayoutNode bar);
 
 // A panel with a caption, which holds one feature's controls.
 PrLayoutNode section(PrKit* kit, PrLayoutNode parent, PrStringView title);

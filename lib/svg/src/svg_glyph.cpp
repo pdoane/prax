@@ -11,8 +11,11 @@
 #include "pr/dom_xml.h"
 #include "pr/draw_commands.h"
 #include "pr/draw_glyph_backend.h"
+#include "pr/hash.h"
+#include "pr/hash_index.h"
 #include "pr/image_texture_source.h"
 #include "pr/integer.h"
+#include "pr/mem.h"
 #include "pr/raw_array.h"
 #include "pr/string_ops.h"
 #include "pr/svg.h"
@@ -29,8 +32,11 @@ constexpr uint32_t kDocumentCacheSize = 8;
 // The largest document that the decoder inflates, as a multiple of its compressed size.
 constexpr size_t kMaxInflation = 64;
 
-// The number of glyph images whose sources the decoder keeps. The decoder drops the least recently used image first. A
-// dropped source stays alive until every use of the glyph cache that can draw it has released it.
+// The number of idle glyph images whose sources the decoder keeps. The texture cache identifies a texture by its
+// source, so the decoder keeps the source of every image asked for since the cache's last trim, however many there are.
+// A glyph whose texture has not arrived is asked for again in each frame until it does. Beyond this number, the decoder
+// drops the least recently asked image among those not asked for since the last trim. A dropped source stays alive
+// until every use of the glyph cache that can draw it has released it.
 constexpr uint32_t kImageCacheSize = 64;
 
 // A glyph's image from a bitmap strike, opened as a source. The font, the glyph and the strike are its key.
@@ -40,6 +46,7 @@ struct OpenedImage {
     float strike;
     const PrTextureSource* PR_NULLABLE source;  // null for an image that did not open
     uint64_t used;
+    uint64_t trim;      // the texture cache's trim count when the image was last asked for (prTextureCacheTrims)
 };
 
 // A document parsed from a font, keyed by the font and the document's index in it.
@@ -56,6 +63,7 @@ struct SvgDecoder : PrDrawGlyphDecoder {
     PrTextureCache* PR_NULLABLE textures;
     RawArray<ParsedDocument> documents;
     RawArray<OpenedImage> images;
+    HashIndex imageIndex;                      // index of `images` by font, glyph and strike
     uint64_t clock;
     RawArray<uint8_t> inflated;
     RawArray<char> text;                       // the palette's custom properties, with names and values end to end
@@ -182,10 +190,19 @@ void destroyDecoder(PrDrawGlyphDecoder* decoder) {
     for (const OpenedImage& image : d->images)
         prTextureSourceRelease(image.source);
     d->images.reset();
+    d->imageIndex.reset();
     d->inflated.reset();
     d->text.reset();
     d->properties.reset();
     prMemoryFree(d);
+}
+
+// Returns the hash of an opened image's key.
+uint32_t imageHash(uint64_t font, uint16_t glyph, float strike) {
+    uint32_t bits = 0;
+    static_assert(sizeof bits == sizeof strike);
+    prMemCopy(&bits, &strike, sizeof bits);
+    return uint32_t(prHashMixKeys(font, (uint64_t(glyph) << 32) | bits));
 }
 
 // Returns the source of the glyph's image, or null if the image does not open. The image is opened once, and the
@@ -193,27 +210,45 @@ void destroyDecoder(PrDrawGlyphDecoder* decoder) {
 const PrTextureSource* PR_NULLABLE imageSourceOf(SvgDecoder& d, const PrFont* font, uint16_t glyph,
         const PrFontGlyphImage& image) {
     uint64_t id = prFontId(font);
+    uint64_t trim = prTextureCacheTrims(d.textures);
     ++d.clock;
-    for (OpenedImage& opened : d.images.span()) {
-        if (opened.font == id && opened.glyph == glyph && opened.strike == image.pixelsPerEm) {
-            opened.used = d.clock;
-            return opened.source;
-        }
+    uint32_t hash = imageHash(id, glyph, image.pixelsPerEm);
+    uint32_t found = d.imageIndex.find(hash, [&](uint32_t i) {
+        const OpenedImage& opened = d.images.data[i];
+        return opened.font == id && opened.glyph == glyph && opened.strike == image.pixelsPerEm;
+    });
+    if (found != kHashMissing) {
+        OpenedImage& opened = d.images.data[found];
+        opened.used = d.clock;
+        opened.trim = trim;
+        return opened.source;
     }
     const PrTextureSource* source = nullptr;
     prImageTextureSourceOpenBytes(image.bytes, d.imageCodec, nullptr, PrImageTextureColor_Srgb, &source);
-    if (d.images.count == kImageCacheSize) {
-        uint32_t oldest = 0;
-        for (uint32_t i = 1; i < d.images.count; ++i) {
-            if (d.images.data[i].used < d.images.data[oldest].used)
+    if (d.images.count >= kImageCacheSize) {
+        uint32_t oldest = d.images.count;
+        for (uint32_t i = 0; i < d.images.count; ++i) {
+            const OpenedImage& opened = d.images.data[i];
+            if (opened.trim != trim && (oldest == d.images.count || opened.used < d.images.data[oldest].used))
                 oldest = i;
         }
-        // A use holds the source while it draws the glyph's region, so the source is destroyed only after every use has
-        // released it.
-        prTextureSourceRelease(d.images.data[oldest].source);
-        d.images.erase(oldest);
+        if (oldest != d.images.count) {
+            // A use holds the source while it draws the glyph's region, so the source is destroyed only after every use
+            // has released it.
+            const OpenedImage& dropped = d.images.data[oldest];
+            prTextureSourceRelease(dropped.source);
+            d.imageIndex.erase(imageHash(dropped.font, dropped.glyph, dropped.strike), oldest);
+            uint32_t last = d.images.count - 1;
+            if (oldest != last) {
+                const OpenedImage& moved = d.images.data[last];
+                d.imageIndex.relocate(imageHash(moved.font, moved.glyph, moved.strike), last, oldest);
+                d.images.data[oldest] = moved;
+            }
+            d.images.pop();
+        }
     }
-    d.images.push(OpenedImage{id, glyph, image.pixelsPerEm, source, d.clock});
+    d.imageIndex.insert(hash, d.images.count);
+    d.images.push(OpenedImage{id, glyph, image.pixelsPerEm, source, d.clock, trim});
     return source;
 }
 

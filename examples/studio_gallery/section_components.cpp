@@ -91,7 +91,7 @@ void sectionTree(PrKit* kit, PrLayoutNode parent, GalleryState& state) {
     PrLayoutNode view =
         prKitTreeView(kit, panel, content, {.place = {.height = prKitPx(300), .flex = PrKitFlex_Fixed}});
     PrUi* ui = kit->ui;
-    PrKitWindow window = prKitListWindow(kit, view);
+    PrKitRowWindow window = prKitListWindow(kit, view);
     for (uint32_t i = window.first; i < window.first + window.count; ++i) {
         uint32_t key = tree.keys[i];
         TreeNode* node = findTreeNode(tree, key);
@@ -362,7 +362,7 @@ void sectionTables(PrKit* kit, PrLayoutNode parent, GalleryState& state) {
         uint32_t order[16];
         PR_ASSERT(count <= countOf(order));
         sortAssetOrder(assets, count, AssetSort(table.sort.column), !table.sort.descending, order);
-        PrKitWindow window = prKitListWindow(kit, view);
+        PrKitRowWindow window = prKitListWindow(kit, view);
         for (uint32_t i = window.first; i < window.first + window.count; ++i) {
             const AssetRow& asset = assets[order[i]];
             PrKitTableRow row{.index = i, .item = order[i], .selected = selectionHolds(table.selection, order[i])};
@@ -386,7 +386,7 @@ void sectionTables(PrKit* kit, PrLayoutNode parent, GalleryState& state) {
         PrLayoutNode panel = demoPanel(kit, prKitBox(kit, section, {}, fit), "OVERFLOWING COLUMNS", "SCROLLS BOTH AXES", true);
         PrKitListViewStyle style{.place = {.height = prKitPx(110), .maxWidth = prKitPx(380), .flex = PrKitFlex_Fixed}};
         PrLayoutNode view = prKitTable(kit, panel, {.count = count, .columns = wide, .columnCount = countOf(wide)}, style);
-        PrKitWindow window = prKitListWindow(kit, view);
+        PrKitRowWindow window = prKitListWindow(kit, view);
         for (uint32_t i = window.first; i < window.first + window.count; ++i)
             assetCells(kit, prKitTableRow(kit, view, {.index = i, .item = i}), assets[i]);
     }

@@ -452,7 +452,7 @@ struct VulkanSwapImage {
 
 // A swap chain, and the frames in flight that use its images.
 struct VulkanSwapChain : GpuSharedSwapChain {
-    VkSurfaceKHR surface;
+    VkSurfaceKHR nativeSurface;
     VkSwapchainKHR swapChain;
     VkFormat format;
     VkColorSpaceKHR space;

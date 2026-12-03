@@ -193,12 +193,12 @@ typedef struct PrGpuDeviceOptions {
     // prGpuDeviceCreate returns null for it.
     bool slotsOnly;
 
-    // The pool that runs the device's creation as a job, or null to create the device during the constructor. A
-    // creation can take hundreds of milliseconds. On the web, creation is asynchronous with or without a pool.
+    // The task pool that runs the device's creation and the backend's other asynchronous work, or null. Without a pool,
+    // prGpuDeviceCreate creates the device before it returns, except on the web, where creation is always asynchronous.
     PrTaskPool* PR_NULLABLE pool;
 
-    // Called when the device's creation, which is asynchronous and can take hundreds of milliseconds, is done, or null
-    // for no call. The device is usable once it is ready (prGpuDeviceIsReady).
+    // Called once the device's creation is done, or null for no call. Creation can take hundreds of milliseconds. The
+    // device is usable once it is ready (prGpuDeviceIsReady).
     PrGpuDeviceReadyFn PR_NULLABLE ready;
     void* PR_NULLABLE readyContext;
 
@@ -648,9 +648,13 @@ typedef struct PrGpuTextureDesc {
 // Returns a description of a 2D texture of one level and one sample.
 PrGpuTextureDesc prGpuTextureDesc2d(PrGpuFormat format, PrUVec2 extent, PrGpuTextureUsageFlags usage);
 
-// Makes `*texture` a texture on `device` that `desc` describes, apart from its name. Keeps a texture that already is
-// one, and otherwise releases it, if it is not zero, and creates another. Returns Ok for a texture kept, and otherwise
-// what prGpuTextureCreate returns. On failure, `*texture` is zero.
+// Returns true if `a` and `b` describe the same texture, ignoring their names.
+bool prGpuTextureDescMatches(const PrGpuTextureDesc* a, const PrGpuTextureDesc* b);
+
+// Makes `*texture` match `desc`, ignoring its name. If `*texture` already has the description's kind, format, usage,
+// levels, samples and extent, keeps it and returns Ok. Otherwise releases `*texture`, if it is not zero, creates a
+// texture as prGpuTextureCreate does, and returns that call's status. Returns Lost, after releasing `*texture`, if the
+// device is lost. On failure, `*texture` is zero.
 PrStatus prGpuTextureEnsure(PrGpuDevice* device, const PrGpuTextureDesc* desc, PrGpuTexture* texture);
 
 // Returns the number of levels of a full mip chain of a texture of `extent`, down to one texel.
@@ -732,7 +736,8 @@ typedef struct PrGpuTextureViewDesc {
 // one is visible through the other. A view may outlive its texture, and it keeps the memory alive.
 //
 // Returns Limit if the device has no handle left, and Lost if the device is lost. On failure, `*out` is zero.
-PrStatus prGpuTextureCreateView(PrGpuDevice* device, PrGpuTexture texture, PrGpuTextureViewDesc desc, PrGpuTexture* out);
+PrStatus prGpuTextureCreateView(PrGpuDevice* device, PrGpuTexture texture, const PrGpuTextureViewDesc* desc,
+    PrGpuTexture* out);
 
 // Take and drop a reference to the texture or view, as buffers' references are taken and dropped (prGpuBufferRetain).
 // The release of the last destroys it: the work submitted before that release may still use it, and work submitted
@@ -1632,13 +1637,16 @@ enum {
 };
 typedef uint8_t PrGpuSwapChainSync;
 
-// What a swap chain shows, and how it presents.
+// What a swap chain shows, and how it presents. prGpuSwapChainEnsure compares descriptions as bytes.
+PR_NO_PADDING_BEGIN
 typedef struct PrGpuSwapChainDesc {
     PrGpuSwapChainIntent intent;
     PrGpuSwapChainFlags flags;
     PrGpuSwapChainAnchor anchor;
     PrGpuSwapChainSync sync;
+    PR_EQUALITY(PrGpuSwapChainDesc)
 } PrGpuSwapChainDesc;
+PR_NO_PADDING_END
 
 // The format and the color space of the textures that a swap chain presents, which its device chooses for the swap
 // chain's intent. They combine as follows:
@@ -1655,6 +1663,7 @@ typedef struct PrGpuSwapChainDesc {
 typedef struct PrGpuSwapChainInfo {
     PrGpuFormat format;
     PrColorSpace space;
+    PrGpuSwapChainIntent intent;    // the intent that the swap chain was created with
 
     // When the frames reach the display: as the description asked, or Vsync where the platform lacks that, as each
     // backend documents.
@@ -1665,15 +1674,15 @@ typedef struct PrGpuSwapChainInfo {
 // presents within the window's display transaction: from the thread that runs the window, while it draws a frame, so
 // that a resize shows each frame at the window's size. Returns NotSupported for a kind of surface the device cannot
 // present to, and Lost if the device is lost. On failure, `*out` is null.
-PrStatus prGpuSwapChainCreate(PrGpuDevice* device, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
+PrStatus prGpuSwapChainCreate(PrGpuDevice* device, PrSurface surface, const PrGpuSwapChainDesc* desc,
     PrGpuSwapChain* PR_NULLABLE* PR_NONNULL out);
 
-// Makes `*swapChain` a swap chain on `device` that presents to `surface` as `desc` describes. Keeps a swap chain that
-// already does, and otherwise destroys it, if it is not null, and creates another, as an application does when its
-// surface or what it shows changes, or when it has a new device. A swap chain of another device must be one whose
-// device is not yet destroyed. Returns Ok for a swap chain kept, and otherwise what prGpuSwapChainCreate returns. On
-// failure, `*swapChain` is null.
-PrStatus prGpuSwapChainEnsure(PrGpuDevice* device, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
+// Makes `*swapChain` a swap chain of `device` that presents to `surface` as `desc` describes. If `*swapChain` already
+// is one, keeps it and returns Ok. Otherwise destroys `*swapChain`, if it is not null, creates a swap chain as
+// prGpuSwapChainCreate does, and returns that call's status. Returns Lost, after destroying `*swapChain`, if the device
+// is lost. An application calls this before each frame, so that a new device, surface or description replaces the swap
+// chain. The device of an existing `*swapChain` must not have been destroyed. On failure, `*swapChain` is null.
+PrStatus prGpuSwapChainEnsure(PrGpuDevice* device, PrSurface surface, const PrGpuSwapChainDesc* desc,
     PrGpuSwapChain* PR_NULLABLE* PR_NONNULL swapChain);
 
 // Waits for the frames in flight, then frees the swap chain and the textures of its images.
@@ -1723,9 +1732,9 @@ PrStatus prGpuSwapChainAcquire(PrGpuSwapChain* swapChain, PrUVec2 extent, PrGpuS
 // use the texture again.
 void prGpuSwapChainPresent(PrGpuSwapChain* swapChain, PrGpuCommands* commands);
 
-// Called on the device's thread once the frame that a swap chain captured is done, with the frame's texels, which hold
-// what `info` says: the swap chain's when the frame acquired its texture (prGpuSwapChainInfo). The texels are valid
-// only during the call. They are empty if the device was lost first.
+// Called on the device's thread once the frame that a swap chain captured is done. `texels` holds the frame in the
+// format and color space of `info`, which is the swap chain's info at the time the frame acquired its texture
+// (prGpuSwapChainInfo). The texels are valid only during the call. They are empty if the device was lost first.
 typedef void (*PrGpuCaptureFn)(void* PR_NULLABLE context, PrPixelView texels, PrGpuSwapChainInfo info);
 
 // Captures the next frame that the swap chain acquires a texture for. That frame draws into a texture that the swap

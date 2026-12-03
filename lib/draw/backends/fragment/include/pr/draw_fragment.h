@@ -37,7 +37,7 @@ enum { kPrDrawFragmentAtlasMinSize = 64 };
 // How the backend draws. A test that compares the backend's optimizations with the paths that they replace creates the
 // backend with those paths (pr/draw_fragment_reference.h).
 typedef struct PrDrawFragmentOptions {
-    PrDrawGlyphDecoder* PR_NULLABLE glyphDecoder;   // draws the glyphs that are pictures; without it, they draw nothing
+    PrDrawGlyphDecoder* PR_NULLABLE glyphDecoder;   // draws SVG and bitmap glyphs; without it, they draw nothing
     PrDrawFragmentPaths paths;
 
     // The side length of the glyph atlas pages, in texels. A full atlas empties a page that holds no glyph or path that

@@ -14,8 +14,8 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// Creates a decoder for glyphs that are pictures. The decoder draws the SVG document of a glyph that has one. For a
-// glyph without a document, it draws the image from the glyph's bitmap strikes (prFontGlyphImage).
+// Creates a decoder of SVG and bitmap glyphs. The decoder draws the SVG document of a glyph that has one. For a glyph
+// without a document, it draws the image from the glyph's bitmap strikes (prFontGlyphImage).
 //
 // The decoder decodes images with `imageCodec` and inflates gzip-compressed documents with `compressCodec`. It draws
 // images and the rasters of documents from `textures`. `textures` must be on the device of the renderer that the

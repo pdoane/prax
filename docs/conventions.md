@@ -18,7 +18,7 @@ lib/<module>/backends/<backend>/  a backend of the module's interface, with publ
 lib/<module>/backends/shared/     code that the module's backends share, laid out like a backend, with internal
                                   headers in src. Only the module's backends and comparisons include it
 lib/<module>/select/              the module's selector, the library prax::<module>_select, which creates an object of
-                                  a chosen backend. Programs and composition libraries link it
+                                  a chosen backend. Programs link it
 lib/<module>/comparisons/<name>/  a backend that wraps another implementation for comparison with the module. It is
                                   not a product backend, but it follows a backend's rules
 lib/<module>/CMakeLists.txt       the module's library and backends, its layers' libraries, and its tests
@@ -96,7 +96,7 @@ tools/harness/                    code shared by the harnesses, the tools and th
 | file-local | no prefix, in one anonymous namespace per file |
 | binding | `js` prefix inside a binding and in the QuickJS toolkits. A binding's C API is `prJs<Tag>`, as in `PrJsHtmlEngine` |
 | predicates | `Is` + adjective, `Has` + noun, or a third-person verb (`prIRectContains`). In an immediate-mode UI, a query about an event in the current frame is a past participle (`prUiClicked`) |
-| structures | `Desc` holds what a call cannot proceed without, such as a handle, an extent or a name, and is never null. Every member of `Options` has a default: it has a `Default` function, and null means the defaults. `Info` is reported. A `Desc` whose neutral value is not all zeros has a `Default` function too |
+| structures | `Desc` holds what a call cannot proceed without, such as a handle, an extent or a name, and is never null. Every member of `Options` has a default: it has a `Default` function, and null means the defaults. `Info` is reported. A `Desc` whose neutral value is not all zeros has a `Default` function too. A call takes a `Desc` or `Options` by `const` pointer, whatever its size |
 | width and height | `extent`. A `size` is one number |
 | frame | the work for one displayed frame, at every layer: `PrAppFrame`, `prUiFrame`, `prLayoutTreeBeginFrame`, `PrDrawFrame` |
 | pixels | a `px` is a CSS or logical pixel. A target pixel is a pixel of the surface being drawn into: a window's drawable, a texture, a screenshot. The engine draws to targets, not devices, so it has no device pixels |
@@ -301,13 +301,10 @@ says what they must contain.
   coders share, such as the copy of an LZ77 match, lives in `lib/entropy`.
 - **Choosing a backend.** A program's `main` is its composition root: it decides how the pieces fit together, and so
   which backends they use. A library takes its objects from its caller. It calls a backend's own constructor only if it
-  needs that particular backend, and `lint.py` lists those cases (`backend-header`). A composition library, such as
-  `lib/studio/app`, puts the pieces together for programs of a typical shape, and chooses backends as a program would.
-  A program of another shape composes the pieces itself.
-  A module with backends has a selector, `lib/<module>/select`, which programs and composition libraries link. The
-  selector lists the
-  backends in an enum, `Pr<Interface>Backend`, whose first member is `Default` and last is `Count`. `Default` is the
-  backend that the environment variable `PR_BACKEND_<NAME>` chooses. If the variable chooses nothing, `Default` is the
+  needs that particular backend, and `lint.py` lists those cases (`backend-header`).
+  A module with backends has a selector, `lib/<module>/select`, which programs link. The selector lists the backends
+  in an enum, `Pr<Interface>Backend`, whose first member is `Default` and last is `Count`. `Default` is the backend
+  that the environment variable `PR_BACKEND_<NAME>` chooses. If the variable chooses nothing, `Default` is the
   platform's own backend, or the first one that the build includes. The selector returns the interface's descriptor
   (`pr<Interface>SelectInterface`). `lib/backend` uses the descriptor to name the backends, to report which ones the
   build includes, and to read the variable (`pr/backend.h`). A program takes no argument that chooses a backend.

@@ -41,16 +41,16 @@ String modifierNames(PrAppModifierFlags modifiers) {
 
 } // namespace
 
-void pagePointer(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
-    PrAppWindow* app = prStudioWindowAppWindow(window);
+void pagePointer(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
+    PrAppWindow* app = window.window;
     PrLayoutNode s = section(kit, parent, "POINTER");
     line(kit, s, format("over the window: {}   at ({:.0f}, {:.0f})", f.inside ? "yes" : "no", f.pointer.x,
         f.pointer.y));
     line(kit, s, format("movement ({:.1f}, {:.1f})   travelled ({:.0f}, {:.0f})", f.movement.x, f.movement.y,
         f.travelled.x, f.travelled.y));
     PrAppDisplayPosition screen{};
-    if (prAppPointerPosition(appOf(f), &screen))
+    if (prAppPointerPosition(f.app, &screen))
         line(kit, s, format("on display {:x} at ({:.0f}, {:.0f})", screen.display, screen.position.x,
             screen.position.y));
     PrLayoutNode r = row(kit, s);
@@ -68,7 +68,7 @@ void pagePointer(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
     // The pointer's position on the screen comes with no event, so each frame asks for the next while it is followed.
     prKitToggle(kit, r, {.value = &f.trackScreen, .label = "Follow on screen"}, {});
     if (f.trackScreen)
-        prUiRequestFrame(prStudioWindowUi(window));
+        prUiRequestFrame(window.ui);
     prKitToggle(kit, r, {.value = &f.logMoves, .label = "Log moves"}, {});
     note(kit, s, "Confined keeps the pointer in the window. Locked hides the cursor, which stays, and moves report only "
         "movement; Raw without the system's acceleration. Escape frees the pointer. The web locks the pointer through "
@@ -77,7 +77,7 @@ void pagePointer(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
     PrLayoutNode cursors = section(kit, parent, "CURSORS");
     note(kit, cursors, "Hover each cell for its cursor. The web shows the CSS cursor of each name.");
     PrLayoutNode grid = row(kit, cursors);
-    PrUi* ui = prStudioWindowUi(window);
+    PrUi* ui = window.ui;
     for (uint32_t i = 0; i < PrAppCursor_Count; ++i) {
         PrLayoutNode cell = prKitPanel(kit, grid, {}, PrKitPanelStyle{
             .box = {.padding = prKitEdgesAll(kPrKitSpace3)},
@@ -89,15 +89,15 @@ void pagePointer(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
     }
 }
 
-void pageKeys(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
+void pageKeys(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
     PrLayoutNode s = section(kit, parent, "LAST KEY");
     if (f.lastKey.kind == PrAppEventKind_KeyDown || f.lastKey.kind == PrAppEventKind_KeyUp) {
         const PrAppKeyboardEvent& k = f.lastKey.keyboard;
         PrStringView name = prAppKeyName(k.key);
         String key = name.isEmpty() && k.key > ' ' && k.key < 127 ? format("{:c}", char(k.key)) : String(name);
         line(kit, s, format("{} {}  key {}  code {}  text \"{}\"{}{}", prAppEventKindName(f.lastKey.kind),
-            prAppKeyCodeLabel(appOf(f), k.code), key, prAppKeyCodeName(k.code), f.lastKeyText,
+            prAppKeyCodeLabel(f.app, k.code), key, prAppKeyCodeName(k.code), f.lastKeyText,
             k.repeat ? "  repeat" : "", k.composing ? "  composing" : ""));
         line(kit, s, format("modifiers {}", modifierNames(f.lastKey.modifiers)));
     } else {
@@ -107,7 +107,7 @@ void pageKeys(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
     PrLayoutNode labels = section(kit, parent, "KEY LABELS IN THE CURRENT LAYOUT");
     PrLayoutNode grid = row(kit, labels);
     for (PrAppKeyCode code : kLabeledKeys)
-        line(kit, grid, format("{}={}", prAppKeyCodeName(code), prAppKeyCodeLabel(appOf(f), code)));
+        line(kit, grid, format("{}={}", prAppKeyCodeName(code), prAppKeyCodeLabel(f.app, code)));
     note(kit, labels, "Switch the keyboard layout, as to French or German: KeyboardLayoutChanged arrives, and the labels "
         "follow the layout. On the web, only Chrome reports labels, through its Keyboard Map.");
 
@@ -123,8 +123,8 @@ void pageKeys(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
         "Japanese, to log CompositionUpdate and CompositionEnd.");
 }
 
-void pageGestures(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
+void pageGestures(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
     PrLayoutNode s = section(kit, parent, "GESTURES");
     line(kit, s, format("scale {:.2f}   rotation {:.1f} degrees   smart magnifies {}", f.scale, f.rotation,
         f.smartMagnifies));
@@ -146,8 +146,8 @@ void pageGestures(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
         line(kit, t, format("touch {} at ({:.2f}, {:.2f})", touch.id, touch.position.x, touch.position.y));
 }
 
-bool inputWindowEvent(Features& f, PrStudioWindow* window, const PrAppEvent& e) {
-    PrAppWindow* app = prStudioWindowAppWindow(window);
+bool inputWindowEvent(Features& f, Window& window, const PrAppEvent& e) {
+    PrAppWindow* app = window.window;
     switch (e.kind) {
         case PrAppEventKind_PointerEnter:
             f.inside = true;

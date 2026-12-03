@@ -35,6 +35,11 @@ PrStringView prAppWindowStateName(PrAppWindowState state) {
     return appNameOf(kWindowStates, state);
 }
 
+PrUVec2 prAppFrameTargetExtent(const PrAppFrame* frame) {
+    float ratio = frame->display.pixelRatio;
+    return PrUVec2{uint32_t(frame->extent.x * ratio + 0.5f), uint32_t(frame->extent.y * ratio + 0.5f)};
+}
+
 PrStatus prAppWindowCreate(PrApp* app, const PrAppWindowDesc* desc, PrAppWindow* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
     PR_ASSERT(desc->handler.open != nullptr && desc->handler.frame != nullptr && desc->handler.event != nullptr);
@@ -216,8 +221,8 @@ void prAppWindowSetDocument(PrAppWindow* window, PrStringView path, bool edited)
         window->setDocumentFn(window, path, edited);
 }
 
-PrStatus prAppWindowSurface(const PrAppWindow* window, PrSurface* out) {
-    return window->surfaceFn(window, out);
+PrSurface prAppWindowSurface(const PrAppWindow* window) {
+    return window->surfaceFn(window);
 }
 
 void prAppWindowDragStart(PrAppWindow* window, const PrAppDragDesc* desc) {

@@ -99,6 +99,11 @@ void hostWantFrame(void* PR_NULLABLE context) {
     ++static_cast<Host*>(context)->wanted;
 }
 
+// The host's target is at one pixel per px.
+PrAffine2 hostTarget(void* PR_NULLABLE) {
+    return prAffine2Identity();
+}
+
 void hostPresent(void* PR_NULLABLE context, PrDrawList* list, PrColor16) {
     Host* host = static_cast<Host*>(context);
     ++host->presented;
@@ -4076,7 +4081,7 @@ TEST_CASE("a compositor plays a scene with its tracks' effects, and no paint") {
     track.keyframeCount = 2;
 
     Host host;
-    PrLayoutCompositorDesc desc{.context = &host, .now = hostNow, .present = hostPresent};
+    PrLayoutCompositorDesc desc{.context = &host, .now = hostNow, .present = hostPresent, .target = hostTarget};
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
     prLayoutCompositorFrame(compositor);
     CHECK(host.presented == 0);
@@ -4112,6 +4117,7 @@ TEST_CASE("a compositor with a thread presents frames while the caller's thread 
         .context = &host,
         .now = hostNow,
         .present = [](void* PR_NULLABLE, PrDrawList*, PrColor16) {},
+        .target = hostTarget,
         .interval = 1,
     };
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
@@ -4144,7 +4150,13 @@ TEST_CASE("a compositor's own scroll moves with the scene that scroll anchoring 
         f.element(root, block(10));
     f.layout(px(20, 20));
     Host host;
-    PrLayoutCompositorDesc desc{.context = &host, .now = hostNow, .present = hostPresent, .wantFrame = hostWantFrame};
+    PrLayoutCompositorDesc desc{
+        .context = &host,
+        .now = hostNow,
+        .present = hostPresent,
+        .target = hostTarget,
+        .wantFrame = hostWantFrame,
+    };
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
     PrLayoutScrollFn apply = [](void* PR_NULLABLE context, const PrLayoutScroll* scroll) {
         prLayoutNodeSetScroll(static_cast<PrLayoutTree*>(context), scroll->node, scroll->offset);
@@ -4187,7 +4199,7 @@ TEST_CASE("the wheel waits over a box whose wheel blocks and what its descendant
     f.element(root, block(20));
     f.layout(px(20, 20));
     Host host;
-    PrLayoutCompositorDesc desc{.context = &host, .now = hostNow, .present = hostPresent};
+    PrLayoutCompositorDesc desc{.context = &host, .now = hostNow, .present = hostPresent, .target = hostTarget};
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
     auto commit = [&] {
         const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
@@ -4238,7 +4250,7 @@ TEST_CASE("over a positioned box that lies over a scroll container, the wheel wa
     f.element(root, block(1000));
     f.layout(px(300, 300));
     Host host;
-    PrLayoutCompositorDesc desc{.context = &host, .now = hostNow, .present = hostPresent};
+    PrLayoutCompositorDesc desc{.context = &host, .now = hostNow, .present = hostPresent, .target = hostTarget};
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
     const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
     commitTree(compositor, f.tree, scene, 0, 0);
@@ -4269,7 +4281,7 @@ TEST_CASE("a scroll container whose overscroll behavior contains a scroll keeps 
     REQUIRE(prLayoutNodeScrollInfo(f.tree, s, &info));
     CHECK(info.chainAxes == PrLayoutScrollFlag_X);
     Host host;
-    PrLayoutCompositorDesc desc{.context = &host, .now = hostNow, .present = hostPresent};
+    PrLayoutCompositorDesc desc{.context = &host, .now = hostNow, .present = hostPresent, .target = hostTarget};
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
     const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
     commitTree(compositor, f.tree, scene, 0, 0);
@@ -4497,7 +4509,13 @@ TEST_CASE("a compositor scrolls what a user scrolls, and hands the offsets back"
     f.element(root, block(40));
     f.layout(px(20, 20));
     Host host;
-    PrLayoutCompositorDesc desc{.context = &host, .now = hostNow, .present = hostPresent, .wantFrame = hostWantFrame};
+    PrLayoutCompositorDesc desc{
+        .context = &host,
+        .now = hostNow,
+        .present = hostPresent,
+        .target = hostTarget,
+        .wantFrame = hostWantFrame,
+    };
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
     auto commit = [&](uint32_t applied) {
         const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
@@ -4625,7 +4643,7 @@ TEST_CASE("a compositor shows an embedded scene in its slot, and scrolls into it
     const PrLayoutScene* innerScene = prLayoutTreeScene(inner);
 
     Host host;
-    PrLayoutCompositorDesc desc{.context = &host, .now = hostNow, .present = hostPresent};
+    PrLayoutCompositorDesc desc{.context = &host, .now = hostNow, .present = hostPresent, .target = hostTarget};
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
     commitTree(compositor, f.tree, outer, 0, 0);
     commitTree(compositor, inner, innerScene, 7, 0);
@@ -4695,7 +4713,13 @@ TEST_CASE("a compositor wants frames for the contents that its presented scene s
     const PrLayoutScene* second = prLayoutTreeScene(inner);
 
     Host host;
-    PrLayoutCompositorDesc desc{.context = &host, .now = hostNow, .present = hostPresent, .wantFrame = hostWantFrame};
+    PrLayoutCompositorDesc desc{
+        .context = &host,
+        .now = hostNow,
+        .present = hostPresent,
+        .target = hostTarget,
+        .wantFrame = hostWantFrame,
+    };
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
     commitTree(compositor, f.tree, outer, 0, 0);
     commitTree(compositor, inner, first, 7, 0);

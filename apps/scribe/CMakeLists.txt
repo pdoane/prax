@@ -11,8 +11,9 @@ if (PR_SYNTAX_TREESITTER)
 endif()
 
 pr_app(scribe main.cpp FONT_BUNDLES NotoMono NerdFontSymbols)
-target_link_libraries(scribe PRIVATE prax::compress_select prax::image_select scribe_editor prax::studio_app
-                                     prax::font_bundle prax::text)
+target_link_libraries(scribe PRIVATE prax::compress_select prax::image_select scribe_editor prax::app prax::app_select
+                                     prax::draw prax::draw_select prax::gpu prax::gpu_select prax::layout prax::task
+                                     prax::studio_kit prax::svg prax::texture prax::font_bundle prax::text prax::ui)
 
 if (PR_DEVELOP)
     pr_module_tests(scribe_editor tests/test_scribe.cpp)

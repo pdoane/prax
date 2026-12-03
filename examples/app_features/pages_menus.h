@@ -4,7 +4,6 @@
 #pragma once
 
 #include "pr/app.h"
-#include "pr/studio_app.h"
 
 #include "examples/app_features/features.h"
 
@@ -19,8 +18,8 @@ void installMenuBar(Features& f);
 void showStatusItem(Features& f);
 
 // Build the pages under `parent`, a column of the control window.
-void pageMenus(Features& f, PrStudioWindow* window, PrLayoutNode parent);
-void pageStatusItems(Features& f, PrStudioWindow* window, PrLayoutNode parent);
+void pageMenus(Features& f, Window& window, PrLayoutNode parent);
+void pageStatusItems(Features& f, Window& window, PrLayoutNode parent);
 
 // Take the choices and the openings of the menus, and the clicks of the status item. Each returns true for an event
 // that it took.

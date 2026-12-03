@@ -76,9 +76,10 @@ a 3D renderer needs it.
 - **The stream always succeeds.** A command buffer allocates per-frame data from a stream of upload memory that is
   reclaimed once its work completes, and grows as recording needs it. Running out of memory loses the device, which
   hosts already handle.
-- **Creation is asynchronous.** `prGpuDeviceCreate` returns the device at once. The creation runs on a task pool that
-  the application provides, or during the call without one. The device does no work until it is ready. A failed
-  creation leaves the device lost, so an application recovers from it as from a loss.
+- **Creation can be asynchronous.** With a task pool (`PrGpuDeviceOptions::pool`), `prGpuDeviceCreate` returns the
+  device at once and the creation runs on the pool. Without one, the creation runs during the call, except on the web,
+  where it is always asynchronous. The device does no work until it is ready. A failed creation leaves the device lost,
+  so an application recovers from it as from a loss.
 - **Device loss** is a state, not an error path. A lost device refuses new work, completes every fence, and reads back
   zeros. The application destroys every object and makes them again on a new device.
 
@@ -226,12 +227,13 @@ A swap chain presents to an application's surface (`pr/surface.h`), and its devi
 its textures for what the swap chain shows. SDR is 8-bit sRGB everywhere. For HDR, Metal presents scRGB in half
 floats, Direct3D 12 presents HDR10 to a display in HDR mode and linear scRGB elsewhere, and Vulkan presents linear scRGB
 where the surface takes it and HDR10 where it takes that. An application converts its colors for what
-`prGpuSwapChainInfo` reports, as the examples' presenter does.
+`prGpuSwapChainInfo` reports, as lib/draw's presenter does (`pr/draw_display.h`).
 
 A frame (`prGpuSwapChainAcquire`) is a render target that is only drawn to, so that the compositor reads it fastest.
-A capture (`prGpuSwapChainRequestCapture`) draws the next frame into a texture of the swap chain's own instead, which
-the frame's present reads back and gives to the capture's function with what they hold (`PrGpuSwapChainInfo`), and
-does not show that frame. lib/image converts the texels to the form that their consumer takes (`prImageFormatFromPixelFormat`).
+A capture (`prGpuSwapChainRequestCapture`) draws the next frame into a texture that the swap chain owns, instead of a
+texture of the surface, and does not show that frame. The frame's present reads the texture back and passes the texels
+to the capture's function with the swap chain's format and color space (`PrGpuSwapChainInfo`). lib/image converts them
+to the form that their consumer takes (`prImageFormatFromPixelFormat`, `prImageConvert`).
 
 A swap chain's sync says when its frames reach the display (`PrGpuSwapChainSync`): each in turn at a vertical blank,
 the newest at a vertical blank, replacing a frame that waits, or at once, tearing. A swap chain reports the mode that it

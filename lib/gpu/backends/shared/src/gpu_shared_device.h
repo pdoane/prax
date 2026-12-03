@@ -151,6 +151,11 @@ inline bool gpuSharedDeviceIsReady(const GpuSharedDevice* device) {
 // The backend's textureReleaseFn calls it for the release that retires the texture.
 void gpuSharedTextureForget(GpuSharedDevice* device, PrGpuTexture texture);
 
+// Initializes the shared state of a swap chain that `device` creates for `surface` and `desc`: its device and its
+// creation arguments, which prGpuSwapChainEnsure compares against and prGpuSwapChainInfo reports the intent of.
+void gpuSharedSwapChainInit(GpuSharedSwapChain* swapChain, PrGpuDevice* device, const PrSurface* surface,
+    const PrGpuSwapChainDesc* desc);
+
 // The objects' functions that read the shared state.
 PrGpuDevice* gpuSharedCommandsDevice(const PrGpuCommands* commands);
 PrGpuCommands* gpuSharedPassCommands(const PrGpuPass* pass);

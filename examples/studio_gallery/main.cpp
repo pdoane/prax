@@ -1,65 +1,286 @@
-// The Studio Kit gallery: every widget of Studio Kit, live, in Studio's window (pr/studio_window.h).
+// The Studio Kit gallery: every widget of Studio Kit, live, in a window of the platform.
 //
-// main() is the composition root: the gallery's model, whose choice of theme the window's kit draws in.
+// main() runs the platform's application. Its callbacks create the window and what the gallery renders with: the GPU
+// device, the texture cache that the gallery's images realize in, the layout tree and compositor, the UI context and
+// the kit, and the fonts that the gallery carries. The kit uses the palette that the gallery selects, or the one for
+// the user's color scheme. The swap chain asks for HDR, so that the color pickers can show colors outside sRGB.
 
-#include "pr/assert.h"
-#include "pr/compress_select.h"
+#include "pr/app.h"
+#include "pr/app_select.h"
 #include "pr/count_of.h"
+#include "pr/draw_display.h"
+#include "pr/draw_list.h"
+#include "pr/draw_renderer.h"
+#include "pr/draw_select.h"
 #include "pr/font_bundle.h"
-#include "pr/image_select.h"
+#include "pr/font_set.h"
+#include "pr/gpu.h"
+#include "pr/gpu_select.h"
+#include "pr/kit.h"
+#include "pr/kit_theme.h"
+#include "pr/kit_window.h"
+#include "pr/layout_compositor.h"
+#include "pr/layout_tree.h"
 #include "pr/print.h"
-#include "pr/studio_app.h"
+#include "pr/task.h"
+#include "pr/text.h"
+#include "pr/texture_cache.h"
+#include "pr/ui.h"
 
 #include "examples/studio_gallery/gallery_view.h"
 
+using namespace gallery;
+using namespace pr;
+
 namespace {
 
-using namespace gallery;
+// The GPU objects that the window renders with: the device, its renderer, the display shader and the window's
+// presenter. They are created once the device is ready. If the device is lost, all of them are destroyed and created
+// again on a new device. The texture cache realizes textures on the device while the device exists.
+struct Gpu {
+    PrGpuDevice* PR_NULLABLE device = nullptr;
+    PrDrawRenderer* PR_NULLABLE renderer = nullptr;
+    PrDrawDisplay* PR_NULLABLE display = nullptr;
+    PrDrawPresenter* PR_NULLABLE presenter = nullptr;
+};
 
-GalleryState& stateOf(void* context) {
-    return *static_cast<GalleryState*>(context);
+// The gallery's state and everything main composes for its window. `chrome` holds the title bar, safe area and backdrop
+// that the last frame reported, for the round that builds the window's root (prKitWindow). `pool` creates the GPU
+// device, so that the window shows before the device is ready.
+struct Gallery {
+    GalleryState state;
+    PrApp* app = nullptr;
+    PrAppWindow* PR_NULLABLE window = nullptr;
+    PrTaskPool* PR_NULLABLE pool = nullptr;
+    PrFontSet* PR_NULLABLE fonts = nullptr;
+    PrTextShaper* shaper = nullptr;
+    PrLayoutTree* tree = nullptr;
+    PrLayoutCompositor* compositor = nullptr;
+    PrDrawList* list = nullptr;
+    PrUi* ui = nullptr;
+    PrKit* kit = nullptr;
+    PrTextureCache* PR_NULLABLE textures = nullptr;
+    Gpu gpu;
+    PrKitWindow chrome{};
+    bool failed = false;            // true if the run stopped on a failure
+};
+
+Gallery& galleryOf(void* context) {
+    return *static_cast<Gallery*>(context);
 }
 
-// Gives the kit the palette of the theme that the gallery chose, or keeps the user's preferred color scheme's.
-void paletteOf(void* context, PrStudioWindow*, const PrAppUserPreferences*, PrKitPalette* palette) {
-    switch (stateOf(context).theme) {
-        case GalleryTheme_Dark: *palette = prKitPaletteStudio(PrKitThemeVariant_Dark); break;
-        case GalleryTheme_Light: *palette = prKitPaletteStudio(PrKitThemeVariant_Light); break;
+// Prints `message` and stops the application with a failure.
+void fail(Gallery& g, PrStringView message) {
+    printError("studio_gallery: {}\n", message);
+    g.failed = true;
+    prAppStop(g.app);
+}
+
+// Detaches the texture cache from the device, then destroys the device and every object created on it.
+void closeGpu(Gallery& g) {
+    prTextureCacheSetDevice(g.textures, nullptr);
+    prDrawPresenterDestroy(g.gpu.presenter);
+    prDrawDisplayDestroy(g.gpu.display);
+    prDrawRendererDestroy(g.gpu.renderer);
+    prGpuDeviceDestroy(g.gpu.device);
+    g.gpu = Gpu{};
+}
+
+// Returns true if the window can render. Creates the device on the pool if there is none, or replaces a lost one. Once
+// the device is ready, creates the renderer, the display shader and the presenter, and attaches the texture cache. The
+// device's ready callback wakes the application, whose Wake event requests a frame. A device that fails before the
+// window rendered with it, or that cannot render to the window, stops the application.
+bool openGpu(Gallery& g) {
+    Gpu& gpu = g.gpu;
+    if (gpu.device != nullptr && prGpuDeviceIsReady(gpu.device) && prGpuDeviceIsLost(gpu.device)) {
+        if (gpu.presenter == nullptr) {
+            fail(g, "no GPU device to render with");
+            return false;
+        }
+        closeGpu(g);
+    }
+    if (gpu.device == nullptr) {
+        PrGpuDeviceOptions options = prGpuDeviceOptionsDefault();
+        options.pool = g.pool;
+        options.ready = [](void* PR_NULLABLE context, PrGpuDevice*) { prAppWake(static_cast<PrApp*>(context)); };
+        options.readyContext = g.app;
+        gpu.device = prGpuDeviceCreate(PrGpuBackend_Default, &options);
+        if (gpu.device == nullptr) {
+            fail(g, "no GPU device to render with");
+            return false;
+        }
+    }
+    if (!prGpuDeviceIsReady(gpu.device) || prGpuDeviceIsLost(gpu.device))
+        return false;
+    if (gpu.presenter != nullptr)
+        return true;
+    if (gpu.renderer == nullptr) {
+        if (prDrawRendererCreate(PrDrawRendererBackend_Default, gpu.device, nullptr, &gpu.renderer) != PrStatus_Ok) {
+            fail(g, "the GPU device has no renderer");
+            return false;
+        }
+        gpu.display = prDrawDisplayCreate(gpu.device);
+        prTextureCacheSetDevice(g.textures, gpu.device);
+    }
+    PrDrawPresenterDesc desc{
+        .renderer = gpu.renderer,
+        .display = gpu.display,
+        .surface = prAppWindowSurface(g.window),
+        .swapChain = {.intent = PrGpuSwapChainIntent_Hdr},
+    };
+    PrStatus status = prDrawPresenterCreate(&desc, &gpu.presenter);
+    if (status == PrStatus_NotSupported)
+        fail(g, "the GPU device cannot render to the window");
+    return status == PrStatus_Ok;
+}
+
+// Declares a round: the window's root, and the gallery in its content.
+void build(void* context, PrUi*, const PrUiRound*) {
+    Gallery& g = galleryOf(context);
+    buildGallery(g.kit, prKitWindow(g.kit, &g.chrome).content, g.state);
+}
+
+// Sets the palette of the theme that the gallery chose, or of the user's color scheme.
+void setPalette(Gallery& g, PrAppColorScheme scheme) {
+    switch (g.state.theme) {
+        case GalleryTheme_Dark: scheme = PrAppColorScheme_Dark; break;
+        case GalleryTheme_Light: scheme = PrAppColorScheme_Light; break;
         default: break;
     }
+    prKitSetStudioPalette(g.kit, scheme);
+}
+
+// Runs the UI's rounds, records the compositor's frame at the display's pixel ratio, and renders it into the window
+// cleared to the scene's canvas color. Each window frame is also a frame of the texture cache, and an animated image
+// requests a frame for its next picture.
+PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
+    Gallery& g = galleryOf(context);
+    if (!openGpu(g))
+        return PrAppOutput{};
+    // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
+    prDrawPresenterWait(g.gpu.presenter);
+    prTextureCacheSetTime(g.textures, f->time);
+    setPalette(g, f->preferences.colorScheme);
+    g.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f, 4);
+    prUiFrame(g.ui, &desc, build, &g);
+    float ratio = f->display.pixelRatio;
+    prDrawListClear(g.list);
+    PrColor16 canvas = prLayoutCompositorPlay(g.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), g.list);
+    PrDrawPresentDesc present{
+        .list = g.list,
+        .extent = prAppFrameTargetExtent(f),
+        .clear = canvas,
+        .headroom = f->display.headroom,
+        .gamut = f->display.gamut,
+    };
+    prDrawPresenterPresent(g.gpu.presenter, &present);
+    // Ends the cache's frame. The trim may evict a texture that no frame drew since the previous trim and that nothing
+    // else holds.
+    prTextureCacheTrim(g.textures);
+    PrAppOutput output = prUiOutput(g.ui);
+    double next = prTextureCacheNextFrame(g.textures);
+    if (next != 0 && (output.frameTime == 0 || next < output.frameTime))
+        output.frameTime = next;
+    return output;
+}
+
+bool open(void*, PrAppWindow* window, const PrAppFrame*) {
+    prAppWindowRequestFrame(window);
+    return true;
+}
+
+// Passes the event to the UI context. A request to close the window stops the gallery.
+void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
+    Gallery& g = galleryOf(context);
+    if (e->kind == PrAppEventKind_CloseRequested) {
+        prAppStop(g.app);
+        return;
+    }
+    prUiPushEvent(g.ui, kPrUiViewportMain, e);
+    prAppWindowRequestFrame(window);
+}
+
+// Creates the pool, the texture cache, the fonts, the layout tree, the compositor, the UI context and the kit that the
+// gallery builds in, and the window, whose first frame creates the GPU device.
+bool start(void* context, PrApp*) {
+    Gallery& g = galleryOf(context);
+    g.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
+    // If an image arrives after a frame was drawn without it, the cache wakes the application, and the Wake event
+    // requests a frame.
+    PrTextureCacheDesc texturesDesc = prTextureCacheDescDefault(nullptr);
+    texturesDesc.arrived = [](void* PR_NULLABLE context) { prAppWake(static_cast<PrApp*>(context)); };
+    texturesDesc.arrivedContext = g.app;
+    g.textures = prTextureCacheCreate(&texturesDesc);
+    g.fonts = prFontSetCreate(nullptr);
+    const PrFontBundle bundles[] = {PrFontBundle_Complete};
+    if (prFontBundleInstall(g.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
+        printError("studio_gallery: the font bundles among its resources could not be installed\n");
+        g.failed = true;
+        return false;
+    }
+    g.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
+    PrLayoutTreeDesc treeDesc{.shaper = g.shaper};
+    g.tree = prLayoutTreeCreate(&treeDesc);
+    // The compositor's clock is the monotonic clock in milliseconds, the clock that PrAppFrame::time counts in seconds.
+    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    g.compositor = prLayoutCompositorCreate(&compositorDesc);
+    g.list = prDrawListCreate();
+    PrUiDesc uiDesc{.tree = g.tree, .compositor = g.compositor};
+    g.ui = prUiCreate(&uiDesc);
+    PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, g.fonts);
+    g.kit = prKitCreate(g.ui, &theme);
+    prKitSetTextures(g.kit, g.textures);
+    PrAppWindowDesc desc{
+        .title = "Studio Kit Gallery",
+        .extent = {1440, 900},
+        .handler = {.context = &g, .open = open, .frame = frame, .event = event},
+    };
+    if (prAppWindowCreate(g.app, &desc, &g.window) != PrStatus_Ok) {
+        printError("studio_gallery: the window could not be created\n");
+        g.failed = true;
+        return false;
+    }
+    prUiSetWindow(g.ui, g.window);
+    return true;
+}
+
+// Requests a frame of the window on a Wake event, which the device's ready callback and the texture cache's arrival
+// callback send.
+void wake(void* context, PrApp*, const PrAppEvent* e) {
+    Gallery& g = galleryOf(context);
+    if (e->kind == PrAppEventKind_Wake && g.window != nullptr)
+        prAppWindowRequestFrame(g.window);
+}
+
+// Destroys what start and the frames created, in reverse order of creation. The device goes first, because nothing else
+// holds its objects.
+void shutdown(void* context, PrApp*) {
+    Gallery& g = galleryOf(context);
+    closeGpu(g);
+    prKitDestroy(g.kit);
+    prUiDestroy(g.ui);
+    prAppWindowDestroy(g.window);
+    prDrawListRelease(g.list);
+    prLayoutCompositorDestroy(g.compositor);
+    prLayoutTreeDestroy(g.tree);
+    prTextShaperDestroy(g.shaper);
+    prFontSetDestroy(g.fonts);
+    prTextureCacheDestroy(g.textures);
+    prTaskPoolDestroy(g.pool);
 }
 
 } // namespace
 
 int main() {
     prCrashHandler();
-    static GalleryState state;
-    PrFontSet* fonts = prFontSetCreate(nullptr);
-    const PrFontBundle bundles[] = {PrFontBundle_Complete};
-    if (prFontBundleInstall(fonts, bundles, uint32_t(countOf(bundles))) == 0) {
-        printError("studio_gallery: the font bundles among its resources could not be installed\n");
-        prFontSetDestroy(fonts);
+    static Gallery g;
+    g.app = prAppCreate(PrAppBackend_Default, nullptr);
+    if (g.app == nullptr) {
+        printError("studio_gallery: the build has no platform application\n");
         return 1;
     }
-    PrStudioWindowDesc desc{
-        .title = "Studio Kit Gallery",
-        .extent = {1440, 900},
-        .intent = PrGpuSwapChainIntent_Hdr,
-        .palette = paletteOf,
-        .build = [](void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2) {
-            buildGallery(prStudioWindowKit(window), root, stateOf(context));
-        },
-        .context = &state,
-    };
-    // The program decodes every format that Prax has.
-    PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
-    PrImageCodecSet* images = compress != nullptr ? prImageCodecSetCreateDefault(compress) : nullptr;
-    PrStudioAppDesc app{.fonts = fonts, .compress = compress, .images = images, .window = &desc};
-    PrStatus status = prStudioAppRun(&app);
-    prImageCodecSetDestroy(images);
-    prCompressCodecSetDestroy(compress);
-    prFontSetDestroy(fonts);
-    if (status == PrStatus_NotSupported)
-        printError("studio_gallery: no GPU device to render with\n");
-    return status == PrStatus_Ok ? 0 : 1;
+    prAppRun(g.app, PrAppHandler{.context = &g, .start = start, .event = wake, .shutdown = shutdown});
+    prAppDestroy(g.app);
+    return g.failed ? 1 : 0;
 }

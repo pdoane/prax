@@ -10,7 +10,6 @@
 #include "pr/layout_query.h"
 #include "pr/layout_tree.h"
 #include "pr/print.h"
-#include "pr/studio_window.h"
 
 namespace terminal {
 
@@ -44,9 +43,6 @@ constexpr float kFontSize = 13;
 
 // The monospaced family that the terminals are set in.
 const PrFontFamily kMono{.generic = PrFontGeneric_Monospace};
-
-// The extent that a new window opens at, in px.
-constexpr PrUVec2 kWindowExtent{820, 560};
 
 // Binds `chord` to the command `id` of the window, if `chord` is not empty. The binding is an override, because the
 // terminal binds every chord that it can send to its program.
@@ -127,8 +123,9 @@ PrTerminal* PR_NULLABLE selectedOf(TerminalWindow& w) {
 // the tab selected in its place takes focus.
 void vacated(TerminalWindow& w, bool selected) {
     if (prKitTabsCount(w.tabs) == 0) {
-        if (w.window != nullptr)
-            prStudioWindowDestroy(w.window);
+        TerminalHost& host = w.app->host;
+        if (host.close != nullptr)
+            host.close(host.context, w);
         return;
     }
     if (selected)
@@ -153,7 +150,7 @@ void applyMove(TerminalWindow& w, const PrKitTabMove& move) {
         moveTab(app, terminal, w, move.index);
         return;
     }
-    if (app.studio == nullptr || prKitTabsCount(w.tabs) < 2)
+    if (app.host.open == nullptr || prKitTabsCount(w.tabs) < 2)
         return;
     bool placed = move.position.display != kPrAppDisplayNone;
     if (TerminalWindow* torn = newWindow(app, placed ? &move.position : nullptr))
@@ -173,38 +170,7 @@ void closeApp(TerminalApp& app) {
 }
 
 TerminalWindow* PR_NULLABLE newWindow(TerminalApp& app, const PrAppDisplayPosition* PR_NULLABLE position) {
-    PR_ASSERT(app.studio != nullptr);
-    PrAppWindowPlacement placement = PrAppWindowPlacement_Default;
-    if (position != nullptr)
-        placement = PrAppWindowPlacement_Position;
-    TerminalWindow* w = new TerminalWindow{};
-    PrStudioWindowDesc desc{
-        .title = "Terminal",
-        .extent = kWindowExtent,
-        .placement = placement,
-        .position = position != nullptr ? *position : PrAppDisplayPosition{},
-        .build = [](void* context, PrStudioWindow*, PrLayoutNode root, PrVec2 extent) {
-            buildWindow(windowOf(context), root, extent);
-        },
-        .close = [](void* context, PrStudioWindow*, PrStatus) {
-            TerminalWindow* closing = static_cast<TerminalWindow*>(context);
-            closeWindow(*closing);
-            delete closing;
-        },
-        .context = w,
-    };
-    // The Studio window makes its kit as it is created, so the window takes tabs before it opens.
-    PrStudioWindow* window = nullptr;
-    if (prStudioWindowCreate(app.studio, &desc, &window) != PrStatus_Ok) {
-        delete w;
-        return nullptr;
-    }
-    w->window = window;
-    w->kit = prStudioWindowKit(window);
-    w->ui = prStudioWindowUi(window);
-    w->appWindow = prStudioWindowAppWindow(window);
-    openWindow(app, *w);
-    return w;
+    return app.host.open != nullptr ? app.host.open(app.host.context, position) : nullptr;
 }
 
 void openWindow(TerminalApp& app, TerminalWindow& w) {
@@ -226,16 +192,13 @@ void openWindow(TerminalApp& app, TerminalWindow& w) {
         cycle(windowOf(c), -1);
     });
     addCommand(w, "window.new", "New Window", kNewWindow, [](void* c, const PrCommandArgs*) {
-        TerminalApp& app = *windowOf(c).app;
-        if (app.studio == nullptr)
-            return;
-        if (TerminalWindow* opened = newWindow(app, nullptr))
+        if (TerminalWindow* opened = newWindow(*windowOf(c).app, nullptr))
             openTab(*opened);
     });
     addCommand(w, "app.quit", "Quit", kQuit, [](void* c, const PrCommandArgs*) {
         TerminalApp& app = *windowOf(c).app;
-        if (app.studio != nullptr)
-            prStudioAppStop(app.studio);
+        if (app.app != nullptr)
+            prAppStop(app.app);
     });
     // The browser's zoom chords, with the primary modifier: Command on a Mac and Control elsewhere. Elsewhere this
     // takes Control with minus away from the program, as the platforms' own terminals do.
@@ -282,15 +245,15 @@ void openTab(TerminalWindow& w) {
     if (PrTerminal* selected = selectedOf(w))
         directory = prTerminalWorkingDirectory(selected);
     PrTerminalDesc desc{
-        .app = app.studio != nullptr ? prStudioAppApp(app.studio) : nullptr,
+        .app = app.app,
         .font = fontOf(app),
         .launcher = app.launcher,
         .program = app.program,
         .arguments = arguments.isEmpty() ? nullptr : &arguments[0],
         .argumentCount = arguments.count(),
         .directory = prRawStringView(&directory),
-        .compress = app.studio != nullptr ? prStudioAppCompress(app.studio) : nullptr,
-        .images = app.studio != nullptr ? prStudioAppImages(app.studio) : nullptr,
+        .compress = app.compress,
+        .images = app.images,
         .scrollback = app.scrollback,
         .notificationTag = app.nextTag,
     };

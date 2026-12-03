@@ -1,30 +1,58 @@
-// The display shader (draw_display.h).
+// Displays: the display shader and presenters (draw_display.h).
 
 #include "pr/draw_display.h"
 
+#include "pr/align.h"
 #include "pr/alloc.h"
 #include "pr/color_space.h"
 #include "pr/float16.h"
+#include "pr/image.h"
 #include "pr/raw_array.h"
 
 #include "draw/src/kDrawDisplayShaders.h"
 
-struct PrDrawDisplay {
-    PrGpuDevice* device;
-    PrGpuShaderLibrary* library;
-    PrGpuPipeline pipeline;     // for `format`, made on first use
-    PrGpuFormat format;
+namespace pr_impl {
 
-    // The most OKLCH chroma that each gamut of kGamuts holds at each lightness and hue, in red, as half floats: a
-    // column for each hue and a row for each lightness from 0 to 1.
+// The display shader's pipeline for targets of one format.
+struct DrawDisplayPipeline {
+    PrGpuFormat format;
+    PrGpuPipeline pipeline;     // zero if the device could not create it
+};
+
+// The display shader on a device (PrDrawDisplay).
+struct DrawDisplay {
+    PrGpuDevice* device;
+
+    // The shader library, created for the first frame that needs mapping, and whether its creation was attempted. It
+    // stays null on a device that takes none of the shaders.
+    PrGpuShaderLibrary* PR_NULLABLE library;
+    bool loaded;
+
+    RawArray<DrawDisplayPipeline> pipelines;
+
+    // The most OKLCH chroma that each gamut that the shader maps into (kGamuts) holds at each lightness and hue, in
+    // red, as half floats: a column for each hue and a row for each lightness from 0 to 1.
     PrGpuTexture tables[3];
 };
 
-namespace pr_impl {
+// A presenter (PrDrawPresenter). `mapped` is the half-float texture that frames render into while the swap chain needs
+// mapping (prDrawDisplayRender). `capture` and `captureContext` belong to the latest capture request.
+struct DrawPresenter {
+    PrDrawRenderer* renderer;
+    PrDrawDisplay* display;
+    PrGpuSwapChain* swapChain;
+    PrDrawFrame* frame;
+    PrGpuTexture mapped;
+    PrDrawCaptureFn PR_NULLABLE capture;
+    void* PR_NULLABLE captureContext;
+};
 
 namespace {
 
-// The extent of a gamut's table (PrDrawDisplay::tables): its hues and its lightnesses.
+// The gamuts that the shader maps into, which index DrawDisplay::tables.
+constexpr PrColorSpace kGamuts[3] = {PrColorSpace_Srgb, PrColorSpace_DisplayP3, PrColorSpace_Rec2020};
+
+// The extent of a gamut's table (DrawDisplay::tables): its hues and its lightnesses.
 constexpr uint32_t kTableHues = 256;
 constexpr uint32_t kTableLightnesses = 64;
 
@@ -51,12 +79,9 @@ struct DisplayArguments {
     uint32_t _pad;
 };
 
-// The gamuts that the shader maps into, which index PrDrawDisplay::tables.
-constexpr PrColorSpace kGamuts[3] = {PrColorSpace_Srgb, PrColorSpace_DisplayP3, PrColorSpace_Rec2020};
-
-// Returns the gamut that the shader maps into for a display's: the one of sRGB, Display P3 and Rec. 2020 whose
-// primaries the display's are, or Rec. 2020 for any other, which is the widest.
-PrColorSpace gamutOf(PrColorSpace gamut) {
+// Returns the gamut of kGamuts that the shader maps into for a display with the primaries of `gamut`: sRGB, Display P3,
+// or Rec. 2020 for any other, which is the widest.
+PrColorSpace mappedGamut(PrColorSpace gamut) {
     switch (gamut) {
         case PrColorSpace_Srgb:
         case PrColorSpace_SrgbLinear: return PrColorSpace_Srgb;
@@ -66,8 +91,8 @@ PrColorSpace gamutOf(PrColorSpace gamut) {
     }
 }
 
-// Returns the space of a gamut of gamutOf in linear light.
-PrColorSpace linearOf(PrColorSpace gamut) {
+// Returns the linear-light form of a gamut of kGamuts.
+PrColorSpace linearGamut(PrColorSpace gamut) {
     if (gamut == PrColorSpace_Srgb)
         return PrColorSpace_SrgbLinear;
     return gamut == PrColorSpace_DisplayP3 ? PrColorSpace_DisplayP3Linear : PrColorSpace_Rec2100Linear;
@@ -86,7 +111,7 @@ void writeMatrix(PrColorSpace from, PrColorSpace to, float rows[3][4]) {
         rows[row][3] = 0;
 }
 
-// Returns the table of the most chroma that the gamut holds, or zero if the device cannot make it.
+// Returns the table of the most chroma that the gamut holds, or zero if the device cannot create it.
 PrGpuTexture createTable(PrGpuDevice* device, PrColorSpace gamut) {
     PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Rgba16F, PrUVec2{kTableHues, kTableLightnesses},
         PrGpuTextureUsageFlag_Sampled);
@@ -112,22 +137,85 @@ PrGpuTexture createTable(PrGpuDevice* device, PrColorSpace gamut) {
     return table;
 }
 
-// Returns the pipeline for the pass's target's format, made the first time that format is drawn in. Returns zero if the
-// device makes none.
-PrGpuPipeline pipelineFor(PrDrawDisplay* display, PrGpuFormat format) {
-    if (display->pipeline.id != 0 && display->format == format)
-        return display->pipeline;
-    prGpuPipelineRelease(display->device, display->pipeline);
+// The step, in target pixels, that the half-float texture's extent is rounded up to, so that resizing a window does not
+// recreate the texture at every frame.
+constexpr uint32_t kMappedGranularity = 256;
+
+// Creates the shader library and the gamut tables on first use. Returns false if the device takes none of the shaders.
+bool load(DrawDisplay* display) {
+    if (!display->loaded) {
+        display->loaded = true;
+        PrGpuShaderLibrary* library = nullptr;
+        if (prGpuShaderLibraryCreate(display->device, kDrawDisplayShaders, sizeof(kDrawDisplayShaders), &library) !=
+                PrStatus_Ok)
+            return false;
+        display->library = library;
+        for (uint32_t i = 0; i < 3; ++i)
+            display->tables[i] = createTable(display->device, kGamuts[i]);
+    }
+    return display->library != nullptr;
+}
+
+// Returns the pipeline for targets of `format`, created the first time that a target of the format is drawn into.
+// Returns zero if the device cannot create it.
+PrGpuPipeline pipelineFor(DrawDisplay* display, PrGpuFormat format) {
+    for (const DrawDisplayPipeline& held : display->pipelines) {
+        if (held.format == format)
+            return held.pipeline;
+    }
     PrGpuGraphicsPipelineDesc desc = prGpuGraphicsPipelineDescDefault(display->library);
     desc.vertex = "wholeVertex";
     desc.fragment = "convertPixel";
     desc.formats.colorCount = 1;
     desc.formats.color[0] = format;
     desc.name = "display";
-    display->pipeline = PrGpuPipeline{};
-    prGpuPipelineCreateGraphics(display->device, &desc, &display->pipeline);
-    display->format = format;
-    return display->pipeline;
+    PrGpuPipeline pipeline{};
+    prGpuPipelineCreateGraphics(display->device, &desc, &pipeline);
+    display->pipelines.push(DrawDisplayPipeline{.format = format, .pipeline = pipeline});
+    return pipeline;
+}
+
+// Returns true if lib/draw's colors can render directly into a swap chain's texture that `info` describes: 8-bit sRGB
+// that the format does not encode, so that the renderer's encoded values are stored as they are.
+bool rendersDirectly(PrGpuSwapChainInfo info) {
+    return info.space == PrColorSpace_Srgb && (info.format == PrGpuFormat_Bgra8 || info.format == PrGpuFormat_Rgba8);
+}
+
+// Returns the space of the values that the shader writes into a swap chain's texture that `info` describes. A format
+// that encodes sRGB takes linear values.
+PrColorSpace writtenSpace(PrGpuSwapChainInfo info) {
+    if (info.space == PrColorSpace_Srgb && prGpuFormatIsSrgb(info.format))
+        return PrColorSpace_SrgbLinear;
+    return info.space;
+}
+
+// Converts the texels of a captured frame to straight 8-bit sRGB and passes them to the presenter's capture.
+void captured(void* PR_NULLABLE context, PrPixelView texels, PrGpuSwapChainInfo info) {
+    DrawPresenter* presenter = static_cast<DrawPresenter*>(context);
+    PrDrawCaptureFn capture = presenter->capture;
+    if (capture == nullptr)
+        return;
+    PrPixelFormat held{};
+    if (texels.data == nullptr || !prGpuFormatToPixelFormat(info.format, &held)) {
+        capture(presenter->captureContext, PrPixelView{});
+        return;
+    }
+    PrImageColor color{.encoding = PrImageColorEncoding_Named, .space = info.space};
+    PrImageFormat from = prImageFormatFromPixelFormat(held, PrImageAlpha_Premultiplied, color);
+    PrImageFormat to{
+        .model = PrColorModel_Rgb,
+        .sample = PrImageSample_U8,
+        .alpha = PrImageAlpha_Straight,
+        .color = {.encoding = PrImageColorEncoding_Named, .space = PrColorSpace_Srgb},
+    };
+    RawArray<uint8_t> pixels;
+    pixels.resize(texels.extent.x * texels.extent.y * 4);
+    PrPixels rgba{pixels.data, size_t(texels.extent.x) * 4, texels.extent};
+    if (prImageConvert(texels, &from, rgba, &to, 0) == PrStatus_Ok)
+        capture(presenter->captureContext, prPixelsView(rgba));
+    else
+        capture(presenter->captureContext, PrPixelView{});
+    pixels.reset();
 }
 
 } // namespace
@@ -136,18 +224,14 @@ PrGpuPipeline pipelineFor(PrDrawDisplay* display, PrGpuFormat format) {
 
 using namespace pr_impl;
 
-PrStatus prDrawDisplayCreate(PrGpuDevice* device, PrDrawDisplay* PR_NULLABLE* PR_NONNULL out) {
-    *out = nullptr;
-    PrGpuShaderLibrary* library = nullptr;
-    if (prGpuShaderLibraryCreate(device, kDrawDisplayShaders, sizeof(kDrawDisplayShaders), &library) != PrStatus_Ok)
-        return PrStatus_NotSupported;
+// C opaque types
+struct PrDrawDisplay : DrawDisplay {};
+struct PrDrawPresenter : DrawPresenter {};
+
+PrDrawDisplay* prDrawDisplayCreate(PrGpuDevice* device) {
     PrDrawDisplay* display = allocZeroed<PrDrawDisplay>();
     display->device = device;
-    display->library = library;
-    for (uint32_t i = 0; i < 3; ++i)
-        display->tables[i] = createTable(device, kGamuts[i]);
-    *out = display;
-    return PrStatus_Ok;
+    return display;
 }
 
 void prDrawDisplayDestroy(PrDrawDisplay* PR_NULLABLE display) {
@@ -155,20 +239,24 @@ void prDrawDisplayDestroy(PrDrawDisplay* PR_NULLABLE display) {
         return;
     for (PrGpuTexture table : display->tables)
         prGpuTextureRelease(display->device, table);
-    prGpuPipelineRelease(display->device, display->pipeline);
+    for (const DrawDisplayPipeline& held : display->pipelines)
+        prGpuPipelineRelease(display->device, held.pipeline);
+    display->pipelines.reset();
     prGpuShaderLibraryDestroy(display->library);
     prMemoryFree(display);
 }
 
-void prDrawDisplayDraw(PrDrawDisplay* display, PrGpuPass* pass, PrGpuTexture frame, const PrDrawDisplayDesc* desc) {
-    PrColorSpace gamut = gamutOf(desc->gamut);
+void prDrawDisplayDraw(PrDrawDisplay* display, PrGpuPass* pass, PrGpuTexture source, const PrDrawDisplayDesc* desc) {
+    if (!load(display))
+        return;
+    PrColorSpace gamut = mappedGamut(desc->gamut);
     uint32_t index = gamut == PrColorSpace_Srgb ? 0 : gamut == PrColorSpace_DisplayP3 ? 1 : 2;
     PrGpuPipeline pipeline = pipelineFor(display, prGpuPassFormats(pass).color[0]);
     if (pipeline.id == 0 || display->tables[index].id == 0)
         return;
     DisplayArguments arguments{};
-    writeMatrix(PrColorSpace_SrgbLinear, linearOf(gamut), arguments.toGamut);
-    writeMatrix(linearOf(gamut), PrColorSpace_SrgbLinear, arguments.fromGamut);
+    writeMatrix(PrColorSpace_SrgbLinear, linearGamut(gamut), arguments.toGamut);
+    writeMatrix(linearGamut(gamut), PrColorSpace_SrgbLinear, arguments.fromGamut);
     writeMatrix(PrColorSpace_SrgbLinear, PrColorSpace_Rec2100Linear, arguments.toOutput);
     arguments.limit = desc->headroom > 1 ? desc->headroom : 1;
     if (desc->target == PrColorSpace_Rec2100Pq)
@@ -180,8 +268,126 @@ void prDrawDisplayDraw(PrDrawDisplay* display, PrGpuPass* pass, PrGpuTexture fra
     arguments.pqWhite = kPqWhite;
     PrGpuCommands* commands = prGpuPassCommands(pass);
     prGpuCommandsSetPipeline(commands, pipeline);
-    prGpuCommandsSetTexture(commands, 0, frame, PrGpuSampler{});
+    prGpuCommandsSetTexture(commands, 0, source, PrGpuSampler{});
     prGpuCommandsSetTexture(commands, 1, display->tables[index], PrGpuSampler{});
     prGpuCommandsSetUniforms(commands, &arguments, sizeof(arguments));
     prGpuPassDraw(pass, 3, 1, 0, 0);
+}
+
+PrStatus prDrawDisplayRender(PrDrawDisplay* display, PrDrawFrame* frame, PrGpuTexture* mapped, PrGpuCommands* commands,
+        PrGpuTexture color, PrGpuSwapChainInfo info, const PrDrawPresentDesc* desc) {
+    PrGpuSubresources all{};
+    PrGpuTexture target = color;
+    PrPixelFormat format = PrPixelFormat_RgbaF16;
+    bool direct = rendersDirectly(info);
+    if (direct) {
+        prGpuTextureRelease(display->device, *mapped);
+        *mapped = PrGpuTexture{};
+        prGpuFormatToPixelFormat(info.format, &format);
+    } else {
+        if (!load(display))
+            return PrStatus_NotSupported;
+        PrUVec2 held{alignUp(desc->extent.x, kMappedGranularity), alignUp(desc->extent.y, kMappedGranularity)};
+        PrGpuTextureDesc mappedDesc = prGpuTextureDesc2d(PrGpuFormat_Rgba16F, held,
+            PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
+        mappedDesc.name = "display frame";
+        PrStatus status = prGpuTextureEnsure(display->device, &mappedDesc, mapped);
+        if (status != PrStatus_Ok)
+            return status;
+        target = *mapped;
+    }
+    // The previous frame's mapping read the texture, and this frame overwrites it.
+    PrGpuAccessFlags before = direct ? PrGpuAccessFlag_Discard : PrGpuAccessFlag_FragmentRead | PrGpuAccessFlag_Discard;
+    prGpuCommandsTextureBarrier(commands, target, all, before, PrGpuAccessFlag_ColorAttachment);
+    PrDrawTarget drawn{.extent = desc->extent, .format = format, .commands = commands};
+    if (desc->list != nullptr)
+        prDrawFramePrepare(frame, desc->list, &drawn);
+    // The target holds premultiplied colors.
+    PrColor clear = prColorFromColor16(desc->clear);
+    PrColor premultiplied{clear.r * clear.a, clear.g * clear.a, clear.b * clear.a, clear.a};
+    PrGpuPassDesc passDesc = prGpuPassDescColor(target, PrGpuLoad_Clear, premultiplied);
+    PrGpuPass* pass = prGpuPassBegin(commands, &passDesc);
+    if (desc->list != nullptr)
+        prDrawFrameRender(frame, pass, PrIVec2{0, 0});
+    prGpuPassEnd(pass);
+    if (!direct) {
+        prGpuCommandsTextureBarrier(commands, target, all, PrGpuAccessFlag_ColorAttachment,
+            PrGpuAccessFlag_FragmentRead);
+        prGpuCommandsTextureBarrier(commands, color, all, PrGpuAccessFlag_Discard, PrGpuAccessFlag_ColorAttachment);
+        PrGpuPassDesc shown = prGpuPassDescColor(color, PrGpuLoad_Discard, PrColor{});
+        PrGpuPass* mapping = prGpuPassBegin(commands, &shown);
+        // Only an HDR swap chain shows colors brighter than SDR white.
+        bool hdr = info.intent == PrGpuSwapChainIntent_Hdr;
+        PrDrawDisplayDesc mappedTo{
+            .target = writtenSpace(info),
+            .headroom = hdr ? desc->headroom : 1,
+            .gamut = desc->gamut,
+        };
+        prDrawDisplayDraw(display, mapping, target, &mappedTo);
+        prGpuPassEnd(mapping);
+    }
+    prGpuCommandsTextureBarrier(commands, color, all, PrGpuAccessFlag_ColorAttachment, PrGpuAccessFlag_Present);
+    if (desc->done != nullptr)
+        prGpuCommandsOnDone(commands, desc->done, desc->doneContext);
+    return PrStatus_Ok;
+}
+
+PrStatus prDrawPresenterCreate(const PrDrawPresenterDesc* desc, PrDrawPresenter* PR_NULLABLE* PR_NONNULL out) {
+    *out = nullptr;
+    PrGpuDevice* device = prDrawRendererDevice(desc->renderer);
+    PR_ASSERT(device == desc->display->device);
+    PrGpuSwapChain* swapChain = nullptr;
+    PrStatus status = prGpuSwapChainCreate(device, desc->surface, &desc->swapChain, &swapChain);
+    if (status != PrStatus_Ok)
+        return status;
+    PrDrawPresenter* presenter = allocZeroed<PrDrawPresenter>();
+    presenter->renderer = desc->renderer;
+    presenter->display = desc->display;
+    presenter->swapChain = swapChain;
+    presenter->frame = prDrawFrameCreate(desc->renderer);
+    *out = presenter;
+    return PrStatus_Ok;
+}
+
+void prDrawPresenterDestroy(PrDrawPresenter* PR_NULLABLE presenter) {
+    if (presenter == nullptr)
+        return;
+    prGpuSwapChainDestroy(presenter->swapChain);
+    prGpuTextureRelease(presenter->display->device, presenter->mapped);
+    prDrawFrameDestroy(presenter->frame);
+    prMemoryFree(presenter);
+}
+
+void prDrawPresenterWait(PrDrawPresenter* presenter) {
+    prGpuSwapChainWait(presenter->swapChain);
+}
+
+PrStatus prDrawPresenterPresent(PrDrawPresenter* presenter, const PrDrawPresentDesc* desc) {
+    PrGpuSwapChainFrame acquired{};
+    PrStatus status = prGpuSwapChainAcquire(presenter->swapChain, desc->extent, &acquired);
+    if (status != PrStatus_Ok)
+        return status;
+    PrGpuCommands* commands = nullptr;
+    if (!prGpuCommandsBegin(presenter->display->device, nullptr, &commands))
+        return PrStatus_InvalidState;
+    PrGpuSwapChainInfo info = prGpuSwapChainInfo(presenter->swapChain);
+    status = prDrawDisplayRender(presenter->display, presenter->frame, &presenter->mapped, commands, acquired.color,
+        info, desc);
+    if (status != PrStatus_Ok) {
+        prGpuCommandsCancel(commands);
+        return status;
+    }
+    prGpuSwapChainPresent(presenter->swapChain, commands);
+    prGpuCommandsSubmit(commands);
+    return PrStatus_Ok;
+}
+
+PrDrawStats prDrawPresenterStats(const PrDrawPresenter* presenter) {
+    return prDrawFrameStats(presenter->frame);
+}
+
+void prDrawPresenterRequestCapture(PrDrawPresenter* presenter, PrDrawCaptureFn capture, void* PR_NULLABLE context) {
+    presenter->capture = capture;
+    presenter->captureContext = context;
+    prGpuSwapChainRequestCapture(presenter->swapChain, captured, presenter);
 }

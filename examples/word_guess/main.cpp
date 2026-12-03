@@ -1,17 +1,31 @@
-// The word guess game: guess a hidden five-letter word in six tries, in Studio's window (pr/studio_window.h).
+// The word guess game: guess a hidden five-letter word in six tries, in a window of the platform.
 //
-// main() is the composition root: the game, the builder of its elements over the window's context, and the system's
-// fonts. Where the build reads no system fonts, as on the web, the game's text is set in a font that it packages.
+// main() runs the platform's application. Its callbacks create the window and what the game renders with: the GPU
+// device, the layout tree and compositor, the UI context and the kit, and the fonts. The game uses the system's fonts,
+// or the font that it packages if the platform has none, as on the web.
 
+#include "pr/app.h"
+#include "pr/app_select.h"
+#include "pr/array.h"
 #include "pr/blob.h"
-#include "pr/compress_select.h"
 #include "pr/construct.h"
+#include "pr/draw_display.h"
+#include "pr/draw_list.h"
+#include "pr/draw_renderer.h"
+#include "pr/draw_select.h"
 #include "pr/font.h"
 #include "pr/font_set.h"
-#include "pr/image_select.h"
+#include "pr/gpu.h"
+#include "pr/gpu_select.h"
+#include "pr/kit.h"
+#include "pr/kit_window.h"
+#include "pr/layout_compositor.h"
+#include "pr/layout_tree.h"
 #include "pr/print.h"
 #include "pr/resource.h"
-#include "pr/studio_app.h"
+#include "pr/task.h"
+#include "pr/text.h"
+#include "pr/ui.h"
 
 #include "examples/word_guess/word_guess_view.h"
 
@@ -24,20 +38,52 @@ namespace {
 constexpr PrStringView kPackagedFont = "font_bundle/NotoSans[wdth,wght].ttf";
 constexpr PrStringView kPackagedFamily = "Noto Sans";
 
-// The game, what its view draws with, which lives as long as the app, and the builder of its view, which lives from the
-// window's opening to its closing, as its context does.
+// The GPU objects that the window renders with: the device, its renderer, the display shader and the window's
+// presenter. They are created once the device is ready. If the device is lost, all of them are destroyed and created
+// again on a new device. Nothing else holds objects of the device.
+struct Gpu {
+    PrGpuDevice* PR_NULLABLE device = nullptr;
+    PrDrawRenderer* PR_NULLABLE renderer = nullptr;
+    PrDrawDisplay* PR_NULLABLE display = nullptr;
+    PrDrawPresenter* PR_NULLABLE presenter = nullptr;
+};
+
+// The game's state and everything main composes for its window. `chrome` holds the title bar, safe area and backdrop
+// that the last frame reported, for the round that builds the window's root (prKitWindow). `pool` creates the GPU
+// device, so that the window shows before the device is ready.
 struct WordGuess {
-    WordGuessApp app{};
+    WordGuessState state{};
+    PrApp* app = nullptr;
+    PrAppWindow* PR_NULLABLE window = nullptr;
+    PrTaskPool* PR_NULLABLE pool = nullptr;
+    PrFontSet* fonts = nullptr;
+    PrFontSystem* PR_NULLABLE system = nullptr;
+    PrTextShaper* shaper = nullptr;
     UiResources* resources = nullptr;
-    UiBuilder* ui = nullptr;
+    PrLayoutTree* tree = nullptr;
+    PrLayoutCompositor* compositor = nullptr;
+    PrDrawList* list = nullptr;
+    PrUi* ui = nullptr;
+    PrKit* kit = nullptr;
+    UiBuilder* builder = nullptr;
+    Gpu gpu;
+    PrKitWindow chrome{};
+    bool failed = false;            // true if the run stopped on a failure
 };
 
 WordGuess& wordGuessOf(void* context) {
     return *static_cast<WordGuess*>(context);
 }
 
-// Sets the text of `fonts` in the system's fonts, and returns the system, or else in the packaged font, and returns
-// null.
+// Prints `message` and stops the application with a failure.
+void fail(WordGuess& w, PrStringView message) {
+    printError("word_guess: {}\n", message);
+    w.failed = true;
+    prAppStop(w.app);
+}
+
+// Gives `fonts` the system's fonts and returns the font system. If the platform has no font system, as on the web, adds
+// the packaged font as the system-ui family and returns null.
 PrFontSystem* PR_NULLABLE useFonts(PrFontSet* fonts) {
     PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
     if (system != nullptr) {
@@ -56,72 +102,196 @@ PrFontSystem* PR_NULLABLE useFonts(PrFontSet* fonts) {
     return nullptr;
 }
 
-// Starts the game that the arguments give, if they give one: its answer, then the guesses already made, each five
-// letters. Returns false if they give none, or one that is not five letters.
-bool startGiven(Game& game, int argc, char** argv) {
-    if (argc < 2)
-        return false;
-    auto upper = [](PrStringView word, char* out) {
-        if (word.size != kWordLength)
+// Destroys the device and every object created on it.
+void closeGpu(Gpu& gpu) {
+    prDrawPresenterDestroy(gpu.presenter);
+    prDrawDisplayDestroy(gpu.display);
+    prDrawRendererDestroy(gpu.renderer);
+    prGpuDeviceDestroy(gpu.device);
+    gpu = Gpu{};
+}
+
+// Returns true if the window can render. Creates the device on the pool if there is none, or replaces a lost one. Once
+// the device is ready, creates the renderer, the display shader and the presenter. The device's ready callback wakes
+// the application, whose Wake event requests a frame. A device that fails before the window rendered with it, or that
+// cannot render to the window, stops the application.
+bool openGpu(WordGuess& w) {
+    Gpu& gpu = w.gpu;
+    if (gpu.device != nullptr && prGpuDeviceIsReady(gpu.device) && prGpuDeviceIsLost(gpu.device)) {
+        if (gpu.presenter == nullptr) {
+            fail(w, "no GPU device to render with");
             return false;
-        for (uint32_t i = 0; i < kWordLength; ++i)
-            out[i] = char(word.data[i] >= 'a' ? word.data[i] - 'a' + 'A' : word.data[i]);
-        return true;
-    };
-    startGame(game, 0);
-    if (!upper(PrStringView(argv[1]), game.answer))
-        return false;
-    for (int i = 2; i < argc; ++i) {
-        char guess[kWordLength];
-        if (!upper(PrStringView(argv[i]), guess))
-            return false;
-        for (char letter : guess)
-            typeLetter(game, letter, 0);
-        submitGuess(game, 0);
+        }
+        closeGpu(gpu);
     }
+    if (gpu.device == nullptr) {
+        PrGpuDeviceOptions options = prGpuDeviceOptionsDefault();
+        options.pool = w.pool;
+        options.ready = [](void* PR_NULLABLE context, PrGpuDevice*) { prAppWake(static_cast<PrApp*>(context)); };
+        options.readyContext = w.app;
+        gpu.device = prGpuDeviceCreate(PrGpuBackend_Default, &options);
+        if (gpu.device == nullptr) {
+            fail(w, "no GPU device to render with");
+            return false;
+        }
+    }
+    if (!prGpuDeviceIsReady(gpu.device) || prGpuDeviceIsLost(gpu.device))
+        return false;
+    if (gpu.presenter != nullptr)
+        return true;
+    if (gpu.renderer == nullptr) {
+        if (prDrawRendererCreate(PrDrawRendererBackend_Default, gpu.device, nullptr, &gpu.renderer) != PrStatus_Ok) {
+            fail(w, "the GPU device has no renderer");
+            return false;
+        }
+        gpu.display = prDrawDisplayCreate(gpu.device);
+    }
+    PrDrawPresenterDesc desc{
+        .renderer = gpu.renderer,
+        .display = gpu.display,
+        .surface = prAppWindowSurface(w.window),
+        .swapChain = {.intent = PrGpuSwapChainIntent_Sdr},
+    };
+    PrStatus status = prDrawPresenterCreate(&desc, &gpu.presenter);
+    if (status == PrStatus_NotSupported)
+        fail(w, "the GPU device cannot render to the window");
+    return status == PrStatus_Ok;
+}
+
+// Declares a round: the window's root, and the game's view in its content.
+void build(void* context, PrUi*, const PrUiRound*) {
+    WordGuess& w = wordGuessOf(context);
+    PrKitWindowParts parts = prKitWindow(w.kit, &w.chrome);
+    buildWordGuess(w.state, *w.builder, parts.content);
+}
+
+// Runs the UI's rounds, records the compositor's frame at the display's pixel ratio, and renders it into the window
+// cleared to the scene's canvas color.
+PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
+    WordGuess& w = wordGuessOf(context);
+    if (!openGpu(w))
+        return PrAppOutput{};
+    // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
+    prDrawPresenterWait(w.gpu.presenter);
+    prKitSetStudioPalette(w.kit, f->preferences.colorScheme);
+    w.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f, 4);
+    prUiFrame(w.ui, &desc, build, &w);
+    float ratio = f->display.pixelRatio;
+    prDrawListClear(w.list);
+    PrColor16 canvas = prLayoutCompositorPlay(w.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), w.list);
+    PrDrawPresentDesc present{
+        .list = w.list,
+        .extent = prAppFrameTargetExtent(f),
+        .clear = canvas,
+        .headroom = f->display.headroom,
+        .gamut = f->display.gamut,
+    };
+    prDrawPresenterPresent(w.gpu.presenter, &present);
+    return prUiOutput(w.ui);
+}
+
+bool open(void*, PrAppWindow* window, const PrAppFrame*) {
+    prAppWindowRequestFrame(window);
     return true;
+}
+
+// Passes the event to the UI context. A request to close the window stops the game.
+void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
+    WordGuess& w = wordGuessOf(context);
+    if (e->kind == PrAppEventKind_CloseRequested) {
+        prAppStop(w.app);
+        return;
+    }
+    prUiPushEvent(w.ui, kPrUiViewportMain, e);
+    prAppWindowRequestFrame(window);
+}
+
+// Creates the pool, the fonts, the layout tree, the compositor, the UI context and the kit that the view builds in, and
+// the window, whose first frame creates the GPU device.
+bool start(void* context, PrApp*) {
+    WordGuess& w = wordGuessOf(context);
+    w.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
+    w.fonts = prFontSetCreate(nullptr);
+    w.system = useFonts(w.fonts);
+    w.resources = create<UiResources>(w.fonts);
+    w.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
+    PrLayoutTreeDesc treeDesc{.shaper = w.shaper};
+    w.tree = prLayoutTreeCreate(&treeDesc);
+    // The compositor's clock is the monotonic clock in milliseconds, the clock that PrAppFrame::time counts in seconds.
+    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    w.compositor = prLayoutCompositorCreate(&compositorDesc);
+    w.list = prDrawListCreate();
+    PrUiDesc uiDesc{.tree = w.tree, .compositor = w.compositor};
+    w.ui = prUiCreate(&uiDesc);
+    PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, w.fonts);
+    w.kit = prKitCreate(w.ui, &theme);
+    UiBuilderDesc builder{.ui = w.ui, .resources = w.resources};
+    w.builder = create<UiBuilder>(builder);
+    PrAppWindowDesc desc{
+        .title = "Word Guess",
+        .extent = {540, 900},
+        .minExtent = {480, 780},
+        .handler = {.context = &w, .open = open, .frame = frame, .event = event},
+    };
+    if (prAppWindowCreate(w.app, &desc, &w.window) != PrStatus_Ok) {
+        printError("word_guess: the window could not be created\n");
+        w.failed = true;
+        return false;
+    }
+    prUiSetWindow(w.ui, w.window);
+    return true;
+}
+
+// Requests a frame of the window on a Wake event, which the device's ready callback sends.
+void wake(void* context, PrApp*, const PrAppEvent* e) {
+    WordGuess& w = wordGuessOf(context);
+    if (e->kind == PrAppEventKind_Wake && w.window != nullptr)
+        prAppWindowRequestFrame(w.window);
+}
+
+// Destroys what start and the frames created, in reverse order of creation. The device goes first, because nothing else
+// holds its objects.
+void shutdown(void* context, PrApp*) {
+    WordGuess& w = wordGuessOf(context);
+    closeGpu(w.gpu);
+    destroy(w.builder);
+    prKitDestroy(w.kit);
+    prUiDestroy(w.ui);
+    prAppWindowDestroy(w.window);
+    prDrawListRelease(w.list);
+    prLayoutCompositorDestroy(w.compositor);
+    prLayoutTreeDestroy(w.tree);
+    prTextShaperDestroy(w.shaper);
+    destroy(w.resources);
+    prFontSetDestroy(w.fonts);
+    prFontSystemDestroy(w.system);
+    prTaskPoolDestroy(w.pool);
 }
 
 } // namespace
 
+// Usage: word_guess [answer [guess...]]. The arguments start a game with `answer`, with each `guess` already made. Each
+// word has five ASCII letters.
 int main(int argc, char** argv) {
     prCrashHandler();
-    static WordGuess wordGuess;
-    if (startGiven(wordGuess.app.game, argc, argv))
-        wordGuess.app.started = true;
-    PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrFontSystem* system = useFonts(fonts);
-    wordGuess.resources = create<UiResources>(fonts);
-    PrStudioWindowDesc desc{
-        .title = "Word Guess",
-        .extent = {540, 900},
-        .minExtent = {480, 780},
-        .open = [](void* context, PrStudioWindow* window) {
-            UiBuilderDesc builder{.ui = prStudioWindowUi(window), .resources = wordGuessOf(context).resources};
-            wordGuessOf(context).ui = create<UiBuilder>(builder);
-            return true;
-        },
-        .build = [](void* context, PrStudioWindow*, PrLayoutNode root, PrVec2) {
-            WordGuess& w = wordGuessOf(context);
-            buildWordGuess(w.app, *w.ui, root);
-        },
-        .close = [](void* context, PrStudioWindow*, PrStatus) {
-            destroy(wordGuessOf(context).ui);
-            wordGuessOf(context).ui = nullptr;
-        },
-        .context = &wordGuess,
-    };
-    // The program decodes every format that Prax has.
-    PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
-    PrImageCodecSet* images = compress != nullptr ? prImageCodecSetCreateDefault(compress) : nullptr;
-    PrStudioAppDesc app{.fonts = fonts, .compress = compress, .images = images, .window = &desc};
-    PrStatus status = prStudioAppRun(&app);
-    prImageCodecSetDestroy(images);
-    prCompressCodecSetDestroy(compress);
-    destroy(wordGuess.resources);
-    prFontSetDestroy(fonts);
-    prFontSystemDestroy(system);
-    if (status == PrStatus_NotSupported)
-        printError("word_guess: no GPU device to render with\n");
-    return status == PrStatus_Ok ? 0 : 1;
+    static WordGuess w;
+    if (argc >= 2) {
+        Array<PrStringView> guesses;
+        for (int i = 2; i < argc; ++i)
+            guesses.push(PrStringView(argv[i]));
+        w.state.started = startGameWith(w.state.game, PrStringView(argv[1]), guesses.span());
+        if (!w.state.started) {
+            printError("usage: word_guess [answer [guess...]], each word five letters\n");
+            return 2;
+        }
+    }
+    w.app = prAppCreate(PrAppBackend_Default, nullptr);
+    if (w.app == nullptr) {
+        printError("word_guess: the build has no platform application\n");
+        return 1;
+    }
+    prAppRun(w.app, PrAppHandler{.context = &w, .start = start, .event = wake, .shutdown = shutdown});
+    prAppDestroy(w.app);
+    return w.failed ? 1 : 0;
 }

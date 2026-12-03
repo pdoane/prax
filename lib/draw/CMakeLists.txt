@@ -18,7 +18,7 @@ pr_library(draw INCLUDE include
     backends/shared/src/draw_shared_memory.cpp
 )
 target_link_libraries(pr_draw PUBLIC prax::path prax::font prax::image prax::texture prax::geom prax::gpu prax::color
-                                     prax::compress prax::task
+                                     prax::compress prax::surface prax::task
                               PRIVATE prax::core_cpp)
 # The display shader, which maps a frame of lib/draw's colors to a display (pr/draw_display.h).
 pr_slang(pr_draw src/draw_display.slang VARIABLE kDrawDisplayShaders)
@@ -73,7 +73,7 @@ if (PR_DRAW_TRIANGLES)
     pr_slang(pr_draw backends/triangles/src/draw_triangles.slang VARIABLE kDrawTrianglesShaders)
 endif()
 
-# The selector for renderer and writer backends. Programs and composition libraries link it.
+# The selector for renderer and writer backends. Programs link it.
 pr_select(draw INCLUDE select/include SOURCES select/src/draw_select.cpp LINK prax::gpu)
 
 if (PR_DEVELOP)

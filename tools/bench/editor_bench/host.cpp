@@ -6,7 +6,6 @@
 #include "pr/kit_theme.h"
 #include "pr/layout_frame.h"
 #include "pr/text_harfbuzz.h"
-#include "pr/time.h"
 
 namespace editor_bench {
 
@@ -29,10 +28,7 @@ void buildRound(void* context, PrUi*, const PrUiRound*) {
 void createTree(Host& host, const PrKitTheme& theme) {
     PrLayoutTreeDesc desc{.shaper = host.shaper, .targetPixelRatio = host.display.pixelRatio};
     host.tree = prLayoutTreeCreate(&desc);
-    PrLayoutCompositorDesc compositorDesc{
-        .now = [](void* PR_NULLABLE) { return prTimeMonotonicMilliseconds(); },
-        .canvasFilled = true,
-    };
+    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
     host.compositor = prLayoutCompositorCreate(&compositorDesc);
     PrUiDesc uiDesc{.tree = host.tree, .compositor = host.compositor};
     host.ui = prUiCreate(&uiDesc);
@@ -100,9 +96,10 @@ void hostFrame(Host& host, double time, double delta, PrVec2 extent, const PrApp
         host.attach(host.context, host);
     host.attached = true;
     host.rounds = prUiFrame(host.ui, &desc, buildRound, &host);
-    // The frame committed the tree's scene to the compositor, whose frame records it in target pixels.
+    // The frame committed the tree's scene to the compositor, whose frame records it at the display's pixel ratio.
     prDrawListClear(host.list);
-    host.canvas = prLayoutCompositorPlay(host.compositor, 0, host.list);
+    PrAffine2 target = prAffine2Scale(PrVec2{display.pixelRatio, display.pixelRatio});
+    host.canvas = prLayoutCompositorPlay(host.compositor, 0, target, host.list);
 }
 
 PrColor hostClearColor(const Host& host) {

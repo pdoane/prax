@@ -38,17 +38,17 @@ void hideFor(Features& f, Hiding hiding) {
         return;
     f.hiding = hiding;
     if (hiding == Hiding_App)
-        prAppSetHidden(appOf(f), true);
+        prAppSetHidden(f.app, true);
     else if (PrAppWindow* control = controlOf(f))
         prAppWindowSetVisible(control, false);
-    prAppTimerSet(appOf(f), kTimerUnhide, kHideSeconds, 0);
+    prAppTimerSet(f.app, kTimerUnhide, kHideSeconds, 0);
 }
 
 void unhide(Features& f) {
     if (f.hiding == Hiding_None)
         return;
     if (f.hiding == Hiding_App)
-        prAppSetHidden(appOf(f), false);
+        prAppSetHidden(f.app, false);
     // Showing a window leaves the keyboard where it is, so the control window takes it as well.
     if (PrAppWindow* control = controlOf(f))
         prAppWindowFocus(control);
@@ -64,9 +64,9 @@ void askToQuit(Features& f, bool sessionEnding) {
         prAppWindowFocus(control);
 }
 
-void pageLifecycle(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
-    PrApp* app = appOf(f);
+void pageLifecycle(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
+    PrApp* app = f.app;
     if (f.quitPending) {
         PrLayoutNode ask = section(kit, parent, "QUIT REQUESTED");
         note(kit, ask, f.quitSessionEnding ? "The session was ending, and the application kept it from ending." :
@@ -116,9 +116,9 @@ void pageLifecycle(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
         "and the application quits as the event returns. To ask first, it cancels the quit and this page asks whether to quit.");
 }
 
-void pageTimers(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
-    PrApp* app = appOf(f);
+void pageTimers(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
+    PrApp* app = f.app;
     PrLayoutNode s = section(kit, parent, "TIMERS");
     PrLayoutNode r = row(kit, s);
     if (button(kit, r, "Fire once in 1 s"))
@@ -139,8 +139,8 @@ void pageTimers(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
         "open. A browser fires the timers of a hidden tab at most once a second.");
 }
 
-void pageOpen(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
+void pageOpen(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
     PrLayoutNode launch = section(kit, parent, "LAUNCH");
     if (f.launchArguments.isEmpty())
         line(kit, launch, "no arguments");
@@ -181,7 +181,7 @@ bool applicationEvent(Features& f, const PrAppEvent& e) {
         case PrAppEventKind_QuitRequested:
             // Without a cancel, the run stops as the event returns.
             if (f.confirmQuit) {
-                prAppQuitCancel(appOf(f));
+                prAppQuitCancel(f.app);
                 askToQuit(f, e.quit.sessionEnding);
             }
             return true;
@@ -192,8 +192,8 @@ bool applicationEvent(Features& f, const PrAppEvent& e) {
             for (uint32_t i = 0; i < e.open.argumentCount; ++i)
                 f.openArguments.push(String(e.open.arguments[i]));
             if (e.open.source != kPrAppDataSourceNone) {
-                prAppDataReadFiles(appOf(f), e.open.source, openedFiles, &f);
-                prAppDataReadUrls(appOf(f), e.open.source, openedUrls, &f);
+                prAppDataReadFiles(f.app, e.open.source, openedFiles, &f);
+                prAppDataReadUrls(f.app, e.open.source, openedUrls, &f);
             }
             f.page = Page_Open;
             return true;

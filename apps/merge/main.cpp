@@ -1,7 +1,9 @@
-// Prax Merge: a comparison of two files, or a merge of two files that each changed a base, in Studio's window.
+// Prax Merge: a comparison of two files, or a merge of two files that each changed a base, in a window.
 //
-// main() is the composition root: Studio's text editor (pr/text_editor.h) in Studio's window (pr/studio_window.h), with
-// a menu bar of its commands and a status line.
+// main() runs the platform's application. Its callbacks create the window and what it shows: Studio's text editor
+// (pr/text_editor.h) under a menu bar of its commands, and a status line. They also create what the window renders
+// with: the GPU device, a texture cache for SVG and bitmap glyphs such as emoji, the layout tree and compositor, the UI
+// context and the kit.
 //
 // Usage: merge [--trace] old new
 //        merge [--trace] base left right result
@@ -23,26 +25,43 @@
 // Perforce runs it as P4DIFF, with the old file and the new, and as P4MERGE, with the base, theirs, yours and the
 // result, so that the left side is theirs.
 
+#include "pr/app.h"
+#include "pr/app_select.h"
 #include "pr/assert.h"
 #include "pr/command.h"
 #include "pr/command_keymap.h"
 #include "pr/command_ui.h"
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
+#include "pr/draw_display.h"
+#include "pr/draw_glyph.h"
+#include "pr/draw_list.h"
+#include "pr/draw_renderer.h"
+#include "pr/draw_select.h"
 #include "pr/file.h"
 #include "pr/font_bundle.h"
+#include "pr/gpu.h"
+#include "pr/gpu_select.h"
 #include "pr/image_select.h"
+#include "pr/kit.h"
 #include "pr/kit_command.h"
 #include "pr/kit_menu.h"
 #include "pr/kit_text.h"
+#include "pr/kit_theme.h"
+#include "pr/kit_window.h"
+#include "pr/layout_compositor.h"
 #include "pr/layout_query.h"
+#include "pr/layout_tree.h"
 #include "pr/print.h"
 #include "pr/string.h"
 #include "pr/string_view.h"
-#include "pr/studio_app.h"
+#include "pr/svg_glyph.h"
 #include "pr/syntax.h"
+#include "pr/task.h"
 #include "pr/text_editor.h"
 #include "pr/text_font.h"
+#include "pr/texture_cache.h"
+#include "pr/time.h"
 #include "pr/ui.h"
 #if defined(MERGE_HAS_TREESITTER)
 #include "pr/syntax_treesitter_languages.h"
@@ -65,24 +84,56 @@ struct Menu {
     Array<PrStringView> items;
 };
 
-// The merge in its window.
+// The GPU objects that the window renders with: the device, its renderer, the display shader and the window's
+// presenter. They are created once the device is ready. If the device is lost, all of them are destroyed and created
+// again on a new device. The texture cache realizes textures on the device while the device exists.
+struct Gpu {
+    PrGpuDevice* PR_NULLABLE device = nullptr;
+    PrDrawRenderer* PR_NULLABLE renderer = nullptr;
+    PrDrawDisplay* PR_NULLABLE display = nullptr;
+    PrDrawPresenter* PR_NULLABLE presenter = nullptr;
+};
+
+// The merge and everything main composes for its window. `chrome` holds the title bar, safe area and backdrop that the
+// last frame reported, for the round that builds the window's root (prKitWindow). `pool` creates the GPU device, so
+// that the window shows before the device is ready. For --trace, `lastFrame` is when the last frame ended, and
+// `firstEvent` is when the oldest event that no frame has taken arrived.
 struct MergeApp {
     Invocation invocation;
 
-    PrKit* kit = nullptr;
-    PrUi* ui = nullptr;
     PrApp* app = nullptr;
-    PrTextFont* font = nullptr;
+    PrAppWindow* PR_NULLABLE window = nullptr;
+    PrTaskPool* PR_NULLABLE pool = nullptr;
+    PrCompressCodecSet* PR_NULLABLE compress = nullptr;
+    PrImageCodecSet* PR_NULLABLE images = nullptr;
+    PrFontSet* PR_NULLABLE fonts = nullptr;
+    PrFontSystem* PR_NULLABLE system = nullptr;
+    PrTextShaper* shaper = nullptr;
+    PrLayoutTree* tree = nullptr;
+    PrLayoutCompositor* compositor = nullptr;
+    PrDrawList* list = nullptr;
+    PrTextureCache* textures = nullptr;
+    PrDrawGlyphDecoder* glyphs = nullptr;
+    PrUi* ui = nullptr;
+    PrKit* kit = nullptr;
+    Gpu gpu;
+    PrKitWindow chrome{};
+    PrVec2 extent{};                            // the viewport extent of the last frame, in px
+    PrTimePerf lastFrame{};
+    PrTimePerf firstEvent{};
+    bool failed = false;                        // true if the run stopped on a failure
+
+    PrTextFont* PR_NULLABLE font = nullptr;
     PrSyntaxRegistry* languages = nullptr;
     PrCommandRegistry* commands = nullptr;
     PrCommandKeymap* keymap = nullptr;
-    PrTextEditor* editor = nullptr;
-    PrTextEditorDocument* result = nullptr;   // of a merge
+    PrTextEditor* PR_NULLABLE editor = nullptr;
+    PrTextEditorDocument* result = nullptr;     // the result document of a merge, or null for a comparison
 
     Array<Menu> menus;
     PrLayoutNode menuBar = kPrLayoutNodeNone;
-    float menuHeight = 0;                     // of the menu bar, at the last layout
-    bool menuOpen = false;                    // a menu was open in the last round
+    float menuHeight = 0;                       // the menu bar's height at the last layout
+    bool menuOpen = false;                      // true if a menu was open in the last round
 };
 
 MergeApp& appOf(void* context) {
@@ -154,7 +205,6 @@ void closeEditor(MergeApp& m) {
     prSyntaxRegistryDestroy(m.languages);
     prCommandKeymapDestroy(m.keymap);
     prCommandRegistryDestroy(m.commands);
-    prTextFontRelease(m.font);
     m.editor = nullptr;
 }
 
@@ -223,9 +273,11 @@ String statusLine(MergeApp& m) {
     return line;
 }
 
-// Declares a round: the menu bar, the editor below it, and the status line.
-void build(void* context, PrStudioWindow*, PrLayoutNode root, PrVec2 extent) {
+// Declares a round: the window's root, and the menu bar, the editor below it, and the status line in its content.
+void build(void* context, PrUi*, const PrUiRound*) {
     MergeApp& m = appOf(context);
+    PrLayoutNode root = prKitWindow(m.kit, &m.chrome).content;
+    PrVec2 extent = m.extent;
     prCommandScope(m.ui, root, m.commands, m.keymap, "");
     m.menuBar = prKitMenuBar(m.kit, root, {});
     bool menuOpen = false;
@@ -253,8 +305,9 @@ void build(void* context, PrStudioWindow*, PrLayoutNode root, PrVec2 extent) {
     prKitLabel(m.kit, root, {.text = statusLine(m)}, {.role = PrKitTextRole_BodySmall, .tone = PrKitTone_Muted});
 }
 
-bool laidOut(void* context, PrStudioWindow*) {
-    MergeApp& m = appOf(context);
+// Gives the editor the layout of the frame, and keeps the menu bar's height. Returns true if another frame would show
+// something different.
+bool afterLayout(MergeApp& m) {
     bool again = prTextEditorLaidOut(m.editor);
     PrRect bar = prLayoutRectToPx(prLayoutNodeBounds(prUiTree(m.ui), m.menuBar, PrLayoutCoordinates_Viewport));
     if (bar.bottom - bar.top != m.menuHeight) {
@@ -264,26 +317,250 @@ bool laidOut(void* context, PrStudioWindow*) {
     return again;
 }
 
-bool open(void* context, PrStudioWindow* window) {
+// Prints `message` and stops the application with a failure.
+void fail(MergeApp& m, PrStringView message) {
+    printError("merge: {}\n", message);
+    m.failed = true;
+    prAppStop(m.app);
+}
+
+// Detaches the texture cache from the device, then destroys the device and every object created on it.
+void closeGpu(MergeApp& m) {
+    prTextureCacheSetDevice(m.textures, nullptr);
+    prDrawPresenterDestroy(m.gpu.presenter);
+    prDrawDisplayDestroy(m.gpu.display);
+    prDrawRendererDestroy(m.gpu.renderer);
+    prGpuDeviceDestroy(m.gpu.device);
+    m.gpu = Gpu{};
+}
+
+// Returns true if the window can render. Creates the device on the pool if there is none, or replaces a lost one. Once
+// the device is ready, creates the renderer, the display shader and the presenter, and attaches the texture cache. The
+// device's ready callback wakes the application, whose Wake event requests a frame. A device that fails before the
+// window rendered with it, or that cannot render to the window, stops the application.
+bool openGpu(MergeApp& m) {
+    Gpu& gpu = m.gpu;
+    if (gpu.device != nullptr && prGpuDeviceIsReady(gpu.device) && prGpuDeviceIsLost(gpu.device)) {
+        if (gpu.presenter == nullptr) {
+            fail(m, "no GPU device to render with");
+            return false;
+        }
+        closeGpu(m);
+    }
+    if (gpu.device == nullptr) {
+        PrGpuDeviceOptions options = prGpuDeviceOptionsDefault();
+        options.pool = m.pool;
+        options.ready = [](void* PR_NULLABLE context, PrGpuDevice*) { prAppWake(static_cast<PrApp*>(context)); };
+        options.readyContext = m.app;
+        gpu.device = prGpuDeviceCreate(PrGpuBackend_Default, &options);
+        if (gpu.device == nullptr) {
+            fail(m, "no GPU device to render with");
+            return false;
+        }
+    }
+    if (!prGpuDeviceIsReady(gpu.device) || prGpuDeviceIsLost(gpu.device))
+        return false;
+    if (gpu.presenter != nullptr)
+        return true;
+    if (gpu.renderer == nullptr) {
+        PrDrawRendererOptions options = prDrawRendererOptionsDefault();
+        options.glyphDecoder = m.glyphs;
+        if (prDrawRendererCreate(PrDrawRendererBackend_Default, gpu.device, &options, &gpu.renderer) != PrStatus_Ok) {
+            fail(m, "the GPU device has no renderer");
+            return false;
+        }
+        gpu.display = prDrawDisplayCreate(gpu.device);
+        prTextureCacheSetDevice(m.textures, gpu.device);
+    }
+    PrDrawPresenterDesc desc{
+        .renderer = gpu.renderer,
+        .display = gpu.display,
+        .surface = prAppWindowSurface(m.window),
+        .swapChain = {.intent = PrGpuSwapChainIntent_Sdr},
+    };
+    PrStatus status = prDrawPresenterCreate(&desc, &gpu.presenter);
+    if (status == PrStatus_NotSupported)
+        fail(m, "the GPU device cannot render to the window");
+    return status == PrStatus_Ok;
+}
+
+// Prints the times of a frame that took long, by its phases, or that came after a long gap or long after input arrived,
+// in milliseconds.
+void trace(const MergeApp& m, PrTimePerf started, PrTimePerf waited, uint32_t rounds, PrTimePerf built,
+        PrTimePerf played, PrTimePerf ended) {
+    double total = prTimePerfMilliseconds(started, ended);
+    double gap = m.lastFrame.ticks != 0 ? prTimePerfMilliseconds(m.lastFrame, started) : 0;
+    double input = m.firstEvent.ticks != 0 ? prTimePerfMilliseconds(m.firstEvent, started) : 0;
+    if (total <= kTraceSlowFrame && gap <= kTraceLongGap && input <= kTraceLongGap)
+        return;
+    printError("frame {:.0f}x{:.0f}: total {:.1f} (wait {:.1f}, rounds {} {:.1f}, play {:.1f}, render {:.1f}), "
+        "gap {:.1f}, input waited {:.1f}\n", m.extent.x, m.extent.y, total, prTimePerfMilliseconds(started, waited),
+        rounds, prTimePerfMilliseconds(waited, built), prTimePerfMilliseconds(built, played),
+        prTimePerfMilliseconds(played, ended), gap, input);
+}
+
+// Runs the UI's rounds, records the compositor's frame at the display's pixel ratio, and renders it into the window
+// cleared to the scene's canvas color. Each window frame is also a frame of the texture cache, and an animated image
+// requests a frame for its next picture.
+PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     MergeApp& m = appOf(context);
+    PrTimePerf started = prTimePerfNow();
+    if (!openGpu(m))
+        return PrAppOutput{};
+    // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
+    prDrawPresenterWait(m.gpu.presenter);
+    PrTimePerf waited = prTimePerfNow();
+    prTextureCacheSetTime(m.textures, f->time);
+    prKitSetStudioPalette(m.kit, f->preferences.colorScheme);
+    m.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
+    m.extent = f->extent;
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f, 4);
+    uint32_t rounds = prUiFrame(m.ui, &desc, build, &m);
+    if (afterLayout(m))
+        prUiRequestFrame(m.ui);
+    PrTimePerf built = prTimePerfNow();
+    float ratio = f->display.pixelRatio;
+    prDrawListClear(m.list);
+    PrColor16 canvas = prLayoutCompositorPlay(m.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), m.list);
+    PrTimePerf played = prTimePerfNow();
+    PrDrawPresentDesc present{
+        .list = m.list,
+        .extent = prAppFrameTargetExtent(f),
+        .clear = canvas,
+        .headroom = f->display.headroom,
+        .gamut = f->display.gamut,
+    };
+    prDrawPresenterPresent(m.gpu.presenter, &present);
+    // Ends the cache's frame. The trim may evict a texture that no frame drew since the previous trim and that nothing
+    // else holds.
+    prTextureCacheTrim(m.textures);
+    PrTimePerf ended = prTimePerfNow();
+    if (m.invocation.trace)
+        trace(m, started, waited, rounds, built, played, ended);
+    m.lastFrame = ended;
+    m.firstEvent = PrTimePerf{};
+    PrAppOutput output = prUiOutput(m.ui);
+    double next = prTextureCacheNextFrame(m.textures);
+    if (next != 0 && (output.frameTime == 0 || next < output.frameTime))
+        output.frameTime = next;
+    return output;
+}
+
+bool open(void*, PrAppWindow* window, const PrAppFrame*) {
+    prAppWindowRequestFrame(window);
+    return true;
+}
+
+// Passes the event to the UI context. A request to close the window ends the merge.
+void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
+    MergeApp& m = appOf(context);
+    if (m.firstEvent.ticks == 0)
+        m.firstEvent = prTimePerfNow();
+    if (e->kind == PrAppEventKind_CloseRequested) {
+        prAppStop(m.app);
+        return;
+    }
+    prUiPushEvent(m.ui, kPrUiViewportMain, e);
+    prAppWindowRequestFrame(window);
+}
+
+// Creates the pool, the texture cache, the codecs and the glyph decoder, the fonts, the layout tree, the compositor,
+// the UI context, the kit, and the editor in the monospace font. Opens the documents of the invocation and creates the
+// window, whose first frame creates the GPU device. Returns false if a file cannot be read or the result cannot be
+// written.
+bool start(void* context, PrApp*) {
+    MergeApp& m = appOf(context);
+    m.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
+    // If an image arrives after a frame was drawn without it, the cache wakes the application, and the Wake event
+    // requests a frame.
+    PrTextureCacheDesc texturesDesc = prTextureCacheDescDefault(nullptr);
+    texturesDesc.arrived = [](void* PR_NULLABLE context) { prAppWake(static_cast<PrApp*>(context)); };
+    texturesDesc.arrivedContext = m.app;
+    m.textures = prTextureCacheCreate(&texturesDesc);
+    // The program decodes every format that Prax has.
+    m.compress = prCompressCodecSetCreateDefault();
+    m.images = m.compress != nullptr ? prImageCodecSetCreateDefault(m.compress) : nullptr;
+    m.glyphs = prSvgGlyphDecoderCreate(m.images, m.compress, m.textures);
+    // The text is set in Noto Sans Mono. Everything else uses the system's fonts.
+    m.fonts = prFontSetCreate(nullptr);
+    const PrFontBundle bundles[] = {PrFontBundle_NotoMono};
+    if (prFontBundleInstall(m.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
+        printError("merge: the font bundles among its resources could not be installed\n");
+        m.failed = true;
+        return false;
+    }
+    m.system = prFontSystemCreate(PrFontSystemBackend_Default);
+    prFontSetSetSystem(m.fonts, m.system);
+    m.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
+    PrLayoutTreeDesc treeDesc{.shaper = m.shaper};
+    m.tree = prLayoutTreeCreate(&treeDesc);
+    // The compositor's clock is the monotonic clock in milliseconds, the clock that PrAppFrame::time counts in seconds.
+    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    m.compositor = prLayoutCompositorCreate(&compositorDesc);
+    m.list = prDrawListCreate();
+    PrUiDesc contextDesc{.tree = m.tree, .compositor = m.compositor};
+    m.ui = prUiCreate(&contextDesc);
+    PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, m.fonts);
+    m.kit = prKitCreate(m.ui, &theme);
+    prKitSetTextures(m.kit, m.textures);
     PrFontFamily mono{.generic = PrFontGeneric_Monospace};
     PrFontStyle style = prFontStyleDefault();
     style.size = 13;
-    PrTextFontDesc font{.set = prStudioWindowFonts(window), .families = &mono, .familyCount = 1, .style = style};
+    PrTextFontDesc font{.set = m.fonts, .families = &mono, .familyCount = 1, .style = style};
     m.font = prTextFontCreate(&font);
-    m.kit = prStudioWindowKit(window);
-    m.ui = prStudioWindowUi(window);
-    m.app = prStudioWindowApp(window);
     openEditor(m);
-    return openTask(m);
+    if (!openTask(m)) {
+        m.failed = true;
+        return false;
+    }
+    PrStringView title = "Prax Merge: Compare";
+    if (m.invocation.task == Task_Merge)
+        title = "Prax Merge";
+    PrAppWindowDesc desc{
+        .title = title,
+        .extent = {1400, 900},
+        .handler = {.context = &m, .open = open, .frame = frame, .event = event},
+    };
+    if (prAppWindowCreate(m.app, &desc, &m.window) != PrStatus_Ok) {
+        printError("merge: the window could not be created\n");
+        m.failed = true;
+        return false;
+    }
+    prUiSetWindow(m.ui, m.window);
+    return true;
 }
 
-void trace(void*, const PrStudioWindowFrameTimes* t) {
-    if (t->total <= kTraceSlowFrame && t->gap <= kTraceLongGap && t->inputWait <= kTraceLongGap)
-        return;
-    printError("frame {:.0f}x{:.0f}: total {:.1f} (wait {:.1f}, rounds {} {:.1f}, scene {:.1f}, play {:.1f}, "
-        "render {:.1f}), gap {:.1f}, input waited {:.1f}\n", t->extent.x, t->extent.y, t->total, t->wait, t->rounds,
-        t->build, t->scene, t->play, t->render, t->gap, t->inputWait);
+// Requests a frame of the window on a Wake event, which the device's ready callback and the texture cache's arrival
+// callback send.
+void wake(void* context, PrApp*, const PrAppEvent* e) {
+    MergeApp& m = appOf(context);
+    if (e->kind == PrAppEventKind_Wake && m.window != nullptr)
+        prAppWindowRequestFrame(m.window);
+}
+
+// Destroys what start and the frames created, in reverse order of creation. The device goes first, because nothing else
+// holds its objects.
+void shutdown(void* context, PrApp*) {
+    MergeApp& m = appOf(context);
+    closeGpu(m);
+    if (m.editor != nullptr)
+        closeEditor(m);
+    prTextFontRelease(m.font);
+    prKitDestroy(m.kit);
+    prUiDestroy(m.ui);
+    prAppWindowDestroy(m.window);
+    m.window = nullptr;
+    prDrawListRelease(m.list);
+    prLayoutCompositorDestroy(m.compositor);
+    prLayoutTreeDestroy(m.tree);
+    prTextShaperDestroy(m.shaper);
+    prFontSetDestroy(m.fonts);
+    prFontSystemDestroy(m.system);
+    prDrawGlyphDecoderDestroy(m.glyphs);
+    prTextureCacheDestroy(m.textures);
+    prImageCodecSetDestroy(m.images);
+    prCompressCodecSetDestroy(m.compress);
+    prTaskPoolDestroy(m.pool);
 }
 
 } // namespace
@@ -298,46 +575,16 @@ int main(int argc, char** argv) {
         printError("{}", kUsage);
         return 2;
     }
-    bool merging = m.invocation.task == Task_Merge;
-    PrStringView title = "Prax Merge: Compare";
-    if (merging)
-        title = "Prax Merge";
-    // The text is set in Noto Sans Mono. Everything else uses the system's fonts.
-    PrFontSet* fonts = prFontSetCreate(nullptr);
-    const PrFontBundle bundles[] = {PrFontBundle_NotoMono};
-    if (prFontBundleInstall(fonts, bundles, uint32_t(countOf(bundles))) == 0) {
-        printError("merge: the font bundles among its resources could not be installed\n");
-        prFontSetDestroy(fonts);
+    m.app = prAppCreate(PrAppBackend_Default, nullptr);
+    if (m.app == nullptr) {
+        printError("merge: the build has no platform application\n");
         return 1;
     }
-    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
-    prFontSetSetSystem(fonts, system);
-    PrStudioWindowDesc desc{
-        .title = title,
-        .extent = {1400, 900},
-        .open = open,
-        .build = build,
-        .laidOut = laidOut,
-        .close = [](void* context, PrStudioWindow*, PrStatus) {
-            if (appOf(context).editor != nullptr)
-                closeEditor(appOf(context));
-        },
-        .trace = m.invocation.trace ? trace : nullptr,
-        .context = &m,
-    };
-    // The program decodes every format that Prax has.
-    PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
-    PrImageCodecSet* images = compress != nullptr ? prImageCodecSetCreateDefault(compress) : nullptr;
-    PrStudioAppDesc app{.fonts = fonts, .compress = compress, .images = images, .window = &desc};
-    PrStatus status = prStudioAppRun(&app);
-    prImageCodecSetDestroy(images);
-    prCompressCodecSetDestroy(compress);
-    prFontSetDestroy(fonts);
-    prFontSystemDestroy(system);
-    if (status == PrStatus_NotSupported)
-        printError("merge: no GPU device to render with\n");
-    if (status != PrStatus_Ok)
+    prAppRun(m.app, PrAppHandler{.context = &m, .start = start, .event = wake, .shutdown = shutdown});
+    prAppDestroy(m.app);
+    if (m.failed)
         return 1;
     // The result's file says how the merge ended, whatever the window held when it closed.
+    bool merging = m.invocation.task == Task_Merge;
     return !merging || fileConflicts(m.invocation.result) == 0 ? 0 : 1;
 }

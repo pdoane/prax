@@ -15,7 +15,7 @@ using namespace pr;
 namespace crossword {
 
 // The game, what the player has earned, and what the view keeps between rounds.
-struct CrosswordApp {
+struct CrosswordState {
     Game game;
     uint32_t puzzle;                // the index of the puzzle being played
     uint32_t coins;
@@ -27,7 +27,7 @@ struct CrosswordApp {
 
 // Declares a round of the view under `root`, which fills a viewport of `extent` px, and plays the round's input. The
 // builder's resources draw the view's icons.
-void buildCrossword(CrosswordApp& app, UiBuilder& ui, PrLayoutNode root, PrVec2 extent);
+void buildCrossword(CrosswordState& state, UiBuilder& ui, PrLayoutNode root, PrVec2 extent);
 
 } // namespace crossword
 

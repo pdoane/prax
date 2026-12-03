@@ -61,6 +61,17 @@ TEST_CASE("a game accepts only whole words from its lists, and ends when won or 
     CHECK(game.typed == 0);
 }
 
+TEST_CASE("a game started with words takes five ASCII letters in either case, and nothing else") {
+    Game game;
+    CHECK(startGameWith(game, "Crane", Span<const PrStringView>{}));
+    CHECK(game.answer[0] == 'C');
+    CHECK(game.answer[4] == 'E');
+    CHECK_FALSE(startGameWith(game, "cran3", Span<const PrStringView>{}));
+    CHECK_FALSE(startGameWith(game, "cranes", Span<const PrStringView>{}));
+    const PrStringView guesses[] = {"sl-te"};
+    CHECK_FALSE(startGameWith(game, "crane", guesses));
+}
+
 TEST_CASE("every word of the lists is five lowercase letters") {
     const PrStringView lists[] = {kAnswers, kGuesses};
     for (PrStringView list : lists) {

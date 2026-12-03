@@ -214,7 +214,7 @@ lowers both kinds to lists. Hinting applies only under a plain scale, and shapin
   headroom, in linear light, with a knee that keeps their hue (`prColorToneMap`), maps colors into the display's gamut
   by reducing their chroma in OKLCH as CSS Color 4 specifies (`prColorGamutMap`), and encodes them as its swap chain
   holds colors, all in a last pass of its own over the composited render. The display shader does so on the device,
-  in a pass of the application's, from a table of the most chroma at each lightness and hue (`prColorGamutMaxChroma`),
+  in a pass that a presenter records, from a table of the most chroma at each lightness and hue (`prColorGamutMaxChroma`),
   which lies within a just noticeable difference of the CPU's search (`pr/draw_display.h`). The layer of a render that
   reads a backdrop composites source-over what the target held: a render owns what it draws, and what lies beneath
   belongs to whoever owns the render pass.

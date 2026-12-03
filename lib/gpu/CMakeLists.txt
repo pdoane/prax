@@ -90,7 +90,7 @@ if (PR_GPU_WEBGPU)
     pr_js_library(pr_gpu backends/webgpu/src/gpu_webgpu.js)
 endif()
 
-# The selector for device backends. Programs and composition libraries link it.
+# The selector for device backends. Programs link it.
 pr_select(gpu INCLUDE select/include SOURCES select/src/gpu_select.cpp)
 
 if (PR_DEVELOP)

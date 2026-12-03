@@ -30,7 +30,6 @@
 #include "pr/storage.h"
 #include "pr/storage_memory.h"
 #include "pr/svg_quickjs.h"
-#include "pr/time.h"
 #include "pr/tls.h"
 #include "pr/url_quickjs.h"
 #include "pr/xhr_quickjs.h"
@@ -313,7 +312,7 @@ std::shared_ptr<HtmlSource> loadHtml(const fs::path& path, const std::string& qu
     PrHtmlHost scripted = prJsHtmlEngineHost(h.engine, &host,
         scripts ? PrJsHtmlScripting_Enabled : PrJsHtmlScripting_Disabled);
     h.page = prHtmlPageCreate(&scripted);
-    PrLayoutCompositorDesc compositor{.now = [](void* PR_NULLABLE) { return prTimeMonotonicMilliseconds(); }};
+    PrLayoutCompositorDesc compositor{};
     h.compositor = prLayoutCompositorCreate(&compositor);
     PrHtmlViewDesc view{.page = h.page, .compositor = h.compositor};
     h.view = prHtmlViewCreate(&view);
@@ -337,7 +336,7 @@ void drawHtml(HtmlSource& html, PrDrawList* list, float width, float height, con
     prHtmlViewSetDisplay(html.view, &display);
     prHtmlViewSetUserPreferences(html.view, &preferences);
     prHtmlViewFlush(html.view);
-    prLayoutCompositorPlay(html.compositor, 0, list);
+    prLayoutCompositorPlay(html.compositor, 0, prAffine2Identity(), list);
     // A draw of the loaded document counts once nothing of it is left to show.
     PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(html.page));
     bool complete = !prHtmlPageIsNavigating(html.page) &&

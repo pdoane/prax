@@ -511,6 +511,19 @@ void prKitSetTheme(PrKit* kit, const PrKitTheme* theme) {
     makeLooks(*kit);
 }
 
+void prKitSetPalette(PrKit* kit, const PrKitPalette* palette) {
+    if (prMemEquals(palette, &kit->theme.palette, sizeof *palette))
+        return;
+    prUiForget(kit->ui, kit);
+    kit->theme.palette = *palette;
+    makeLooks(*kit);
+}
+
+void prKitSetStudioPalette(PrKit* kit, PrAppColorScheme scheme) {
+    PrKitPalette palette = prKitPaletteStudio(prKitThemeVariantFromColorScheme(scheme));
+    prKitSetPalette(kit, &palette);
+}
+
 bool prKitActivated(const PrKit* kit, PrLayoutNode node) {
     return prUiActivated(kit->ui, node);
 }

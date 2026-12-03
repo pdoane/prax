@@ -303,10 +303,16 @@ void playEmbedded(void* PR_NULLABLE context, uint64_t embed, PrLayoutVec, PrDraw
 // A pause in scrolling longer than this is a pause by the user, not a stall.
 constexpr double kScrollIdleMillis = 2000;
 
-// Makes a frame at the clock's time of the content committed for `start`. Records it into `into` if it is not null, and
-// otherwise into the compositor's list, which it presents. Returns the frame's canvas color, or transparent while
-// nothing is committed for `start`.
-PrColor16 frame(LayoutCompositor* c, PrDrawList* PR_NULLABLE into, uint64_t start) {
+// Returns the transform to the target of the frames that the compositor presents, or the identity for one that presents
+// none.
+PrAffine2 presentTarget(const LayoutCompositor* c) {
+    return c->desc.present != nullptr ? c->desc.target(c->desc.context) : prAffine2Identity();
+}
+
+// Makes a frame at the clock's time of the content committed for `start`, which `target` maps from the scene's px to
+// the space of the list. Records it into `into` if it is not null, and otherwise into the compositor's list, which it
+// presents. Returns the frame's canvas color, or transparent while nothing is committed for `start`.
+PrColor16 frame(LayoutCompositor* c, PrDrawList* PR_NULLABLE into, uint64_t start, PrAffine2 target) {
     PrTimePerf started = prTimePerfNow();
     double time = c->desc.now(c->desc.context);
     prMutexLock(&c->mutex);
@@ -398,7 +404,9 @@ PrColor16 frame(LayoutCompositor* c, PrDrawList* PR_NULLABLE into, uint64_t star
     if (into == nullptr)
         prDrawListClear(c->list);
     c->depth = 0;
+    prDrawListPushTransformAffine2(list, target);
     playPart(c, *root, list, c->desc.canvasFilled);
+    prDrawListPopTransform(list);
     PrColor16 canvas = prLayoutSceneCanvasColor(root->scene);
     for (uint32_t i = 0; i < c->parts.count; ++i)
         prLayoutSceneRelease(c->parts.data[i].scene);
@@ -445,7 +453,7 @@ void serve(void* PR_NULLABLE context) {
         prMutexUnlock(&c->mutex);
         if (ending)
             break;
-        frame(c, nullptr, 0);
+        frame(c, nullptr, 0, presentTarget(c));
         prThreadSleep(c->desc.interval);
     }
 }
@@ -531,6 +539,7 @@ using namespace pr_impl;
 struct PrLayoutCompositor : LayoutCompositor {};
 
 PrLayoutCompositor* prLayoutCompositorCreate(const PrLayoutCompositorDesc* desc) {
+    PR_ASSERT(desc->present == nullptr || desc->target != nullptr);
     PrLayoutCompositor* c = allocZeroed<PrLayoutCompositor>();
     c->desc = *desc;
     if (c->desc.now == nullptr)
@@ -572,6 +581,7 @@ void prLayoutCompositorDestroy(PrLayoutCompositor* PR_NULLABLE compositor) {
 void prLayoutCompositorCommit(PrLayoutCompositor* compositor, const PrLayoutCommit* commit) {
     LayoutCompositor* c = compositor;
     prLayoutSceneRetain(commit->scene);
+    PR_ASSERT(commit->embed != 0 || prAffine2IsIdentity(commit->transform));
     prMutexLock(&c->mutex);
     CompositorContent* content = contentOf(c, commit->embed);
     // A commit of what a frame shows already, as a client that commits each of its frames makes, wants no frame.
@@ -742,12 +752,12 @@ uint32_t prLayoutCompositorTakeScrolls(PrLayoutCompositor* compositor, const uin
 
 void prLayoutCompositorFrame(PrLayoutCompositor* compositor) {
     PR_ASSERT(!compositor->threaded);
-    frame(compositor, nullptr, 0);
+    frame(compositor, nullptr, 0, presentTarget(compositor));
 }
 
-PrColor16 prLayoutCompositorPlay(PrLayoutCompositor* compositor, uint64_t embed, PrDrawList* list) {
+PrColor16 prLayoutCompositorPlay(PrLayoutCompositor* compositor, uint64_t embed, PrAffine2 transform, PrDrawList* list) {
     PR_ASSERT(!compositor->threaded);
-    return frame(compositor, list, embed);
+    return frame(compositor, list, embed, transform);
 }
 
 bool prLayoutCompositorWantsFrame(const PrLayoutCompositor* compositor) {

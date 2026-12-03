@@ -1,5 +1,5 @@
 // The selector for lib/draw's backends. It reports which renderers and writers the build includes, and creates one of a
-// given backend. Programs and composition libraries link it.
+// given backend. Programs link it.
 
 #pragma once
 

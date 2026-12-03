@@ -29,9 +29,9 @@ void shared(void* context, PrStatus status) {
 
 } // namespace
 
-void pageShell(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
-    PrApp* app = appOf(f);
+void pageShell(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
+    PrApp* app = f.app;
     PrLayoutNode n = section(kit, parent, "NOTIFICATIONS");
     if (button(kit, n, "Post a notification")) {
         PrAppNotificationDesc desc{
@@ -56,15 +56,15 @@ void pageShell(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
     PrLayoutNode share = prKitButton(kit, shares, {.text = "Share"}, {});
     if (prKitActivated(kit, share)) {
         PrAppDataContent content{.forms = PrAppDataFormFlag_Text, .text = f.shareText};
-        prAppWindowShare(prStudioWindowAppWindow(window), &content, boundsOf(kit, share), shared, &f);
+        prAppWindowShare(window.window, &content, boundsOf(kit, share), shared, &f);
     }
     note(kit, s, "The share sheet points at the button, and lists services such as Mail, Messages and AirDrop. On the "
         "web, Web Share shows the system's share sheet where the browser has one, as Safari and phones' browsers do.");
 }
 
-void pagePower(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
-    PrApp* app = appOf(f);
+void pagePower(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
+    PrApp* app = f.app;
     PrLayoutNode p = section(kit, parent, "POWER");
     PrAppPower power = prAppPower(app);
     line(kit, p, format("source {}   level {}   charging {}   low power {}", prAppPowerSourceName(power.source),
@@ -91,9 +91,9 @@ void pagePower(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
         "ScreenLocked. The web cannot tell either.");
 }
 
-void pageSensors(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
-    PrApp* app = appOf(f);
+void pageSensors(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
+    PrApp* app = f.app;
     PrLayoutNode s = section(kit, parent, "MOTION SENSORS");
     for (uint32_t i = 0; i < PrAppSensor_Count; ++i) {
         PrLayoutNode r = row(kit, s);
@@ -112,7 +112,7 @@ void pageSensors(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
 
     PrLayoutNode h = section(kit, parent, "HAPTICS");
     PrLayoutNode haptics = row(kit, h);
-    PrUi* ui = prStudioWindowUi(window);
+    PrUi* ui = window.ui;
     for (uint32_t i = 0; i < countOf(f.hapticHovered); ++i) {
         PrLayoutNode cell = prKitButton(kit, haptics, {.text = prAppHapticName(PrAppHaptic(i))}, {});
         // A pointer on a trackpad feels the haptic as it enters, and a touch as it activates.
@@ -139,11 +139,11 @@ void pageSensors(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
         "page is fullscreen. A desktop does not turn, so the choice changes nothing there.");
 }
 
-void pageDisplays(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
+void pageDisplays(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
     PrLayoutNode s = section(kit, parent, "DISPLAYS");
     PrAppDisplayInfo displays[8];
-    uint32_t count = prAppDisplays(appOf(f), displays, uint32_t(countOf(displays)));
+    uint32_t count = prAppDisplays(f.app, displays, uint32_t(countOf(displays)));
     for (uint32_t i = 0; i < count && i < countOf(displays); ++i) {
         const PrAppDisplayInfo& d = displays[i];
         line(kit, s, format("{}{} ({:x})", d.name.isEmpty() ? PrStringView("unnamed") : d.name, d.main ? ", main" : "", d.id));
@@ -157,7 +157,7 @@ void pageDisplays(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
         "only the display that the window is on, and its zoom changes the pixel ratio.");
 
     PrLayoutNode w = section(kit, parent, "THIS WINDOW'S FRAME");
-    const PrAppFrame& frame = f.frame;
+    const PrAppFrame& frame = window.frame;
     line(kit, w, format("extent {:.0f} x {:.0f} at {}x, headroom {:.1f}", frame.extent.x, frame.extent.y,
         frame.display.pixelRatio, frame.display.headroom));
     line(kit, w,

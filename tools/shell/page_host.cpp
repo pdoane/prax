@@ -1683,7 +1683,7 @@ bool PageHost::paint(Page* page, Media media, PrVec2 viewport, const PrAppDispla
         return false;
     // The list is the caller's, with what the caller has recorded in it, so the document is recorded in it once.
     prHtmlViewFlush(view);
-    prLayoutCompositorPlay(page->compositor, 0, list);
+    prLayoutCompositorPlay(page->compositor, 0, prAffine2Identity(), list);
     if (state_->verify && media == Media_Print)
         verifyPrint(page, prHtmlPagePresentation(page->htmlPage));
     else if (state_->verify)

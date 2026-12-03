@@ -22,8 +22,14 @@
 // The page runs on the window's thread. Before each frame, the stream delivers the pieces that its rate allows, the
 // page runs its due tasks, and the view's compositor records the page into a draw list (prLayoutCompositorPlay) for the
 // pane that the last frame laid out. The pane is a replaced element whose painter embeds that list.
+//
+// main() runs the platform's application. Its callbacks create the window and what it renders with: the GPU device, the
+// texture cache that the page's and the controls' images realize in, the decoder of SVG and bitmap glyphs such as
+// emoji, the layout tree and compositor, the UI context and the kit of the controls, and the fonts that the example
+// carries.
 
 #include "pr/app.h"
+#include "pr/app_select.h"
 #include "pr/array.h"
 #include "pr/assert.h"
 #include "pr/atomic.h"
@@ -32,11 +38,16 @@
 #include "pr/count_of.h"
 #include "pr/css_view.h"
 #include "pr/dom.h"
+#include "pr/draw_display.h"
 #include "pr/draw_list.h"
+#include "pr/draw_renderer.h"
+#include "pr/draw_select.h"
 #include "pr/file.h"
 #include "pr/float.h"
 #include "pr/float_convert.h"
 #include "pr/font_bundle.h"
+#include "pr/gpu.h"
+#include "pr/gpu_select.h"
 #include "pr/hash.h"
 #include "pr/html.h"
 #include "pr/html_markdown.h"
@@ -51,7 +62,11 @@
 #include "pr/kit_input.h"
 #include "pr/kit_panel.h"
 #include "pr/kit_text.h"
+#include "pr/kit_theme.h"
+#include "pr/kit_window.h"
+#include "pr/layout_compositor.h"
 #include "pr/layout_frame.h"
+#include "pr/layout_tree.h"
 #include "pr/layout_unit.h"
 #include "pr/markdown.h"
 #include "pr/min_max.h"
@@ -59,11 +74,13 @@
 #include "pr/print.h"
 #include "pr/resource.h"
 #include "pr/string.h"
-#include "pr/studio_app.h"
+#include "pr/svg_glyph.h"
 #include "pr/text.h"
 #include "pr/text_font.h"
 #include "pr/texture.h"
+#include "pr/texture_cache.h"
 #include "pr/time.h"
+#include "pr/ui.h"
 
 namespace {
 
@@ -828,7 +845,7 @@ void advance(Stream& s, double delta) {
     }
     PrDrawList* recorded = prDrawListCreate();
     prHtmlViewFlush(s.view);
-    prLayoutCompositorPlay(s.compositor, 0, recorded);
+    prLayoutCompositorPlay(s.compositor, 0, prAffine2Identity(), recorded);
     prDrawListFreeze(recorded);
     prDrawListRelease(s.recorded);
     s.recorded = recorded;
@@ -989,8 +1006,19 @@ void buildApp(void* context, PrKit* kit, PrLayoutNode root) {
 // ---------------------------------------------------------------------------------------------------------------------
 // The window
 
-// The example in Studio's window: the stream, and where the pointer last moved, in logical pixels. A run that captures
-// frames keeps the prefix of their files, the seconds between them, the codecs that encode them, and how far it is.
+// The GPU objects that the window renders with: the device, its renderer, the display shader and the window's
+// presenter. They are created once the device is ready. If the device is lost, all of them are destroyed and created
+// again on a new device. The texture cache realizes textures on the device while the device exists.
+struct Gpu {
+    PrGpuDevice* PR_NULLABLE device = nullptr;
+    PrDrawRenderer* PR_NULLABLE renderer = nullptr;
+    PrDrawDisplay* PR_NULLABLE display = nullptr;
+    PrDrawPresenter* PR_NULLABLE presenter = nullptr;
+};
+
+// The example's stream, the capture that the arguments ask for, and everything main composes for its window. `chrome`
+// holds the title bar, safe area and backdrop that the last frame reported, for the round that builds the window's root
+// (prKitWindow). `pool` creates the GPU device, so that the window shows before the device is ready.
 struct Example {
     Stream stream;
     PrVec2 pointer{};
@@ -998,56 +1026,48 @@ struct Example {
     double every = 1;
     PrUVec2 size{1280, 860};            // of the window, in logical pixels
     bool rateGiven = false;             // the arguments chose the rate, which an image sample's then keeps
-    const PrImageCodecSet* images = nullptr;
     double elapsed = 0;
     double nextCapture = 0;
     uint32_t captures = 0;
     bool last = false;                  // the capture that is asked for is the one after the stream ended
     Atomic<bool> capturing;
     Atomic<bool> done;
+
+    PrApp* app = nullptr;
+    PrAppWindow* PR_NULLABLE window = nullptr;
+    PrTaskPool* PR_NULLABLE pool = nullptr;
+    PrCompressCodecSet* PR_NULLABLE compress = nullptr;
+    PrImageCodecSet* PR_NULLABLE images = nullptr;
+    PrTextureFormatSet* PR_NULLABLE formats = nullptr;
+    PrFontSet* PR_NULLABLE fonts = nullptr;
+    PrTextShaper* shaper = nullptr;
+    PrLayoutTree* tree = nullptr;
+    PrLayoutCompositor* compositor = nullptr;
+    PrDrawList* list = nullptr;
+    PrUi* ui = nullptr;
+    PrKit* kit = nullptr;
+    PrTextureCache* textures = nullptr;
+    PrDrawGlyphDecoder* glyphs = nullptr;
+    Gpu gpu;
+    PrKitWindow chrome{};
+    bool failed = false;                // true if the run stopped on a failure
 };
 
 Example& exampleOf(void* context) {
     return *static_cast<Example*>(context);
 }
 
-// Opens the stream, whose page renders its text in the window's fonts and shaper, as the UI does.
-bool open(void* context, PrStudioWindow* window) {
-    Example& e = exampleOf(context);
-    PrTextFontDesc font{.set = prStudioWindowFonts(window), .style = prFontStyleDefault()};
-    e.stream.font = prTextFontCreate(&font);
-    e.stream.shaper = prStudioWindowShaper(window);
-    restart(e.stream);
-    return true;
-}
-
-// Writes the frame that the window captured to the next file of the capture. Called on the GPU device's thread. The PNG
-// takes straight sRGB, which the swap chain's texels convert to.
-void writeCapture(void* PR_NULLABLE context, PrPixelView texels, PrGpuSwapChainInfo info) {
+// Writes the captured pixels as a PNG to the capture's next file. Called on the device's thread.
+void writeCapture(void* PR_NULLABLE context, PrPixelView rgba) {
     Example& e = exampleOf(context);
     String path = format("{}_{:02}.png", e.capture, e.captures);
     bool written = false;
-    PrPixelFormat held{};
-    if (texels.data != nullptr && prGpuFormatToPixelFormat(info.format, &held)) {
-        PrImageColor color{.encoding = PrImageColorEncoding_Named, .space = info.space};
-        PrImageFormat from = prImageFormatFromPixelFormat(held, PrImageAlpha_Premultiplied, color);
-        PrImageFormat to{
-            .model = PrColorModel_Rgb,
-            .sample = PrImageSample_U8,
-            .alpha = PrImageAlpha_Straight,
-            .color = {.encoding = PrImageColorEncoding_Named, .space = PrColorSpace_Srgb},
-        };
-        Array<uint8_t> pixels;
-        pixels.resize(texels.extent.x * texels.extent.y * 4);
-        PrPixels rgba{pixels.data(), size_t(texels.extent.x) * 4, texels.extent};
-        if (prImageConvert(texels, &from, rgba, &to, 0) == PrStatus_Ok) {
-            size_t size = 0;
-            prImageCodecSetEncode(e.images, "image/png", prPixelsView(rgba), nullptr, 0, &size);
-            Array<uint8_t> png;
-            png.resize(uint32_t(size));
-            written = prImageCodecSetEncode(e.images, "image/png", prPixelsView(rgba), png.data(), png.count(),
-                &size) == PrStatus_Ok && prFileWrite(path, PrByteView{png.data(), size});
-        }
+    size_t size = 0;
+    if (rgba.data != nullptr && prImageCodecSetEncode(e.images, "image/png", rgba, nullptr, 0, &size) == PrStatus_Ok) {
+        Array<uint8_t> png;
+        png.resize(uint32_t(size));
+        written = prImageCodecSetEncode(e.images, "image/png", rgba, png.data(), png.count(), &size) == PrStatus_Ok &&
+            prFileWrite(path, PrByteView{png.data(), size});
     }
     if (!written)
         printError("incremental: cannot write {}\n", path);
@@ -1057,53 +1077,273 @@ void writeCapture(void* PR_NULLABLE context, PrPixelView texels, PrGpuSwapChainI
     e.capturing.store(false);
 }
 
-// Delivers the pieces of the stream that its rate allows before the frame's rounds read the page, and asks for the
-// captures that are due.
-void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
-    Example& e = exampleOf(context);
+// Prints `message` and stops the application with a failure.
+void fail(Example& e, PrStringView message) {
+    printError("incremental: {}\n", message);
+    e.failed = true;
+    prAppStop(e.app);
+}
+
+// Detaches the texture cache from the device, then destroys the device and every object created on it.
+void closeGpu(Example& e) {
+    prTextureCacheSetDevice(e.textures, nullptr);
+    prDrawPresenterDestroy(e.gpu.presenter);
+    prDrawDisplayDestroy(e.gpu.display);
+    prDrawRendererDestroy(e.gpu.renderer);
+    prGpuDeviceDestroy(e.gpu.device);
+    e.gpu = Gpu{};
+}
+
+// Returns true if the window can render. Creates the device on the pool if there is none, or replaces a lost one. Once
+// the device is ready, creates the renderer, the display shader and the presenter, and attaches the texture cache. The
+// device's ready callback wakes the application, whose Wake event requests a frame. A device that fails before the
+// window rendered with it, or that cannot render to the window, stops the application.
+bool openGpu(Example& e) {
+    Gpu& gpu = e.gpu;
+    if (gpu.device != nullptr && prGpuDeviceIsReady(gpu.device) && prGpuDeviceIsLost(gpu.device)) {
+        if (gpu.presenter == nullptr) {
+            fail(e, "no GPU device to render with");
+            return false;
+        }
+        closeGpu(e);
+    }
+    if (gpu.device == nullptr) {
+        PrGpuDeviceOptions options = prGpuDeviceOptionsDefault();
+        options.pool = e.pool;
+        options.ready = [](void* PR_NULLABLE context, PrGpuDevice*) { prAppWake(static_cast<PrApp*>(context)); };
+        options.readyContext = e.app;
+        gpu.device = prGpuDeviceCreate(PrGpuBackend_Default, &options);
+        if (gpu.device == nullptr) {
+            fail(e, "no GPU device to render with");
+            return false;
+        }
+    }
+    if (!prGpuDeviceIsReady(gpu.device) || prGpuDeviceIsLost(gpu.device))
+        return false;
+    if (gpu.presenter != nullptr)
+        return true;
+    if (gpu.renderer == nullptr) {
+        PrDrawRendererOptions options = prDrawRendererOptionsDefault();
+        options.glyphDecoder = e.glyphs;
+        if (prDrawRendererCreate(PrDrawRendererBackend_Default, gpu.device, &options, &gpu.renderer) != PrStatus_Ok) {
+            fail(e, "the GPU device has no renderer");
+            return false;
+        }
+        gpu.display = prDrawDisplayCreate(gpu.device);
+        prTextureCacheSetDevice(e.textures, gpu.device);
+    }
+    PrDrawPresenterDesc desc{
+        .renderer = gpu.renderer,
+        .display = gpu.display,
+        .surface = prAppWindowSurface(e.window),
+        .swapChain = {.intent = PrGpuSwapChainIntent_Sdr},
+    };
+    PrStatus status = prDrawPresenterCreate(&desc, &gpu.presenter);
+    if (status == PrStatus_NotSupported)
+        fail(e, "the GPU device cannot render to the window");
+    return status == PrStatus_Ok;
+}
+
+// Delivers the pieces of the stream that its rate allows before the frame's rounds read the page. Returns true if a
+// capture is due in this frame. Stops the application once a capturing run has written its last capture.
+bool beginFrame(Example& e, const PrAppFrame* f) {
     e.stream.display = f->display;
     e.stream.preferences = f->preferences;
     advance(e.stream, f->delta);
     if (e.capture.isEmpty())
-        return;
+        return false;
     if (e.done.load()) {
-        prAppStop(prStudioWindowApp(window));
-        return;
+        prAppStop(e.app);
+        return false;
     }
     e.elapsed += f->delta;
     if (e.capturing.load() || e.last || e.elapsed < e.nextCapture)
-        return;
+        return false;
     e.last = finished(e.stream);
     e.nextCapture += e.every;
     e.capturing.store(true);
-    prStudioWindowCapture(window, writeCapture, &e);
-}
-
-// Takes Escape, which quits, and the wheel over the pane, which scrolls the page and stops it following the end when it
-// scrolls up.
-bool event(void* context, PrStudioWindow* window, const PrAppEvent* ev) {
-    Example& e = exampleOf(context);
-    if (ev->kind == PrAppEventKind_KeyDown && ev->keyboard.key == PrAppKey_Escape) {
-        prAppStop(prStudioWindowApp(window));
-        return true;
-    }
-    if (ev->kind == PrAppEventKind_PointerMove)
-        e.pointer = ev->pointer.position;
-    if (ev->kind != PrAppEventKind_Scroll || !prRectContains(e.stream.pane, e.pointer))
-        return false;
-    float delta = prAppEventScrollPixels(ev, kLineHeight).y;
-    e.stream.scrollBy += double(delta);
-    if (delta < 0)
-        e.stream.follow = false;
     return true;
 }
 
-// A stream that is delivering, a page that has tasks, or a run that captures needs the next frame.
-bool laidOut(void* context, PrStudioWindow*) {
-    const Example& e = exampleOf(context);
+// Returns true if the window needs another frame: while a stream delivers, while the page has tasks, or while the run
+// captures.
+bool needsFrame(const Example& e) {
     const Stream& s = e.stream;
     bool streaming = !s.paused && !finished(s);
     return streaming || !e.capture.isEmpty() || prDomAgentNextTaskDelay(prHtmlPageAgent(s.page)) >= 0;
+}
+
+// Declares a round: the window's root, and the controls and the pane in its content.
+void build(void* context, PrUi*, const PrUiRound*) {
+    Example& e = exampleOf(context);
+    buildApp(&e.stream, e.kit, prKitWindow(e.kit, &e.chrome).content);
+}
+
+// Runs the UI's rounds, records the compositor's frame at the display's pixel ratio, and renders it into the window
+// cleared to the scene's canvas color. A frame that takes a capture renders into a texture of the swap chain and shows
+// nothing, and another frame follows it, whether or not the display shows the window. Each window frame also ends a
+// frame of the texture cache, and an animated image requests a frame for its next picture.
+PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
+    Example& e = exampleOf(context);
+    if (!openGpu(e))
+        return PrAppOutput{};
+    // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
+    prDrawPresenterWait(e.gpu.presenter);
+    prTextureCacheSetTime(e.textures, f->time);
+    bool capturing = beginFrame(e, f);
+    e.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f, 4);
+    prUiFrame(e.ui, &desc, build, &e);
+    if (needsFrame(e))
+        prUiRequestFrame(e.ui);
+    float ratio = f->display.pixelRatio;
+    prDrawListClear(e.list);
+    PrColor16 canvas = prLayoutCompositorPlay(e.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), e.list);
+    if (capturing)
+        prDrawPresenterRequestCapture(e.gpu.presenter, writeCapture, &e);
+    PrDrawPresentDesc present{
+        .list = e.list,
+        .extent = prAppFrameTargetExtent(f),
+        .clear = canvas,
+        .headroom = f->display.headroom,
+        .gamut = f->display.gamut,
+    };
+    prDrawPresenterPresent(e.gpu.presenter, &present);
+    if (capturing)
+        prAppWindowRequestUnpacedFrame(window);
+    // Ends the cache's frame. The trim may evict a texture that no frame drew since the previous trim and that nothing
+    // else holds.
+    prTextureCacheTrim(e.textures);
+    PrAppOutput output = prUiOutput(e.ui);
+    double next = prTextureCacheNextFrame(e.textures);
+    if (next != 0 && (output.frameTime == 0 || next < output.frameTime))
+        output.frameTime = next;
+    return output;
+}
+
+bool open(void*, PrAppWindow* window, const PrAppFrame*) {
+    prAppWindowRequestFrame(window);
+    return true;
+}
+
+// Takes Escape and a request to close the window, which quit, and the wheel over the pane, which scrolls the page and
+// stops it following the end when it scrolls up. The UI context takes the rest.
+void event(void* context, PrAppWindow* window, const PrAppEvent* ev) {
+    Example& e = exampleOf(context);
+    bool escape = ev->kind == PrAppEventKind_KeyDown && ev->keyboard.key == PrAppKey_Escape;
+    if (escape || ev->kind == PrAppEventKind_CloseRequested) {
+        prAppStop(e.app);
+        return;
+    }
+    if (ev->kind == PrAppEventKind_PointerMove)
+        e.pointer = ev->pointer.position;
+    if (ev->kind == PrAppEventKind_Scroll && prRectContains(e.stream.pane, e.pointer)) {
+        float delta = prAppEventScrollPixels(ev, kLineHeight).y;
+        e.stream.scrollBy += double(delta);
+        if (delta < 0)
+            e.stream.follow = false;
+    } else {
+        prUiPushEvent(e.ui, kPrUiViewportMain, ev);
+    }
+    prAppWindowRequestFrame(window);
+}
+
+// Creates the pool, the codecs and the pictures that the image samples stream, the texture cache and the glyph decoder,
+// the fonts, the layout tree, the compositor, the UI context and the kit of the controls, the stream, which renders its
+// text in the same fonts and shaper, and the window, whose first frame creates the GPU device.
+bool start(void* context, PrApp*) {
+    Example& e = exampleOf(context);
+    e.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
+    // The program decodes every format that Prax has. The image samples stream pictures that the example carries, and
+    // PNGs that it encodes from the photograph.
+    e.compress = prCompressCodecSetCreateDefault();
+    e.images = e.compress != nullptr ? prImageCodecSetCreateDefault(e.compress) : nullptr;
+    if (e.images != nullptr) {
+        PrTextureFormat* format = prImageTextureFormatCreate(e.images, PrImageTextureColor_Srgb);
+        e.formats = prTextureFormatSetCreate(&format, 1);
+        Stream& s = e.stream;
+        s.formats = e.formats;
+        s.images[Sample_BaselineJpeg] = resourceOr("incremental/baseline.jpg", "incremental/small/baseline.jpg");
+        s.images[Sample_ProgressiveJpeg] = resourceOr("incremental/progressive.jpg", "incremental/small/progressive.jpg");
+        s.images[Sample_Png] = photoPng(e.compress, e.images, s.images[Sample_BaselineJpeg], false);
+        s.images[Sample_InterlacedPng] = photoPng(e.compress, e.images, s.images[Sample_BaselineJpeg], true);
+        s.images[Sample_Gif] = resourceOr("incremental/wave.gif", "incremental/small/cycle.gif");
+        if (!e.rateGiven)
+            s.rate = rateOf(s, s.sample);
+    }
+    // If an image arrives after a frame was drawn without it, the cache wakes the application, and the Wake event
+    // requests a frame.
+    PrTextureCacheDesc texturesDesc = prTextureCacheDescDefault(nullptr);
+    texturesDesc.arrived = [](void* PR_NULLABLE context) { prAppWake(static_cast<PrApp*>(context)); };
+    texturesDesc.arrivedContext = e.app;
+    e.textures = prTextureCacheCreate(&texturesDesc);
+    e.glyphs = prSvgGlyphDecoderCreate(e.images, e.compress, e.textures);
+    e.fonts = prFontSetCreate(nullptr);
+    const PrFontBundle bundles[] = {PrFontBundle_Complete};
+    if (prFontBundleInstall(e.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
+        printError("incremental: the font bundles among its resources could not be installed\n");
+        e.failed = true;
+        return false;
+    }
+    e.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
+    PrLayoutTreeDesc treeDesc{.shaper = e.shaper};
+    e.tree = prLayoutTreeCreate(&treeDesc);
+    // The compositor's clock is the monotonic clock in milliseconds, the clock that PrAppFrame::time counts in seconds.
+    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    e.compositor = prLayoutCompositorCreate(&compositorDesc);
+    e.list = prDrawListCreate();
+    PrUiDesc uiDesc{.tree = e.tree, .compositor = e.compositor};
+    e.ui = prUiCreate(&uiDesc);
+    PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, e.fonts);
+    e.kit = prKitCreate(e.ui, &theme);
+    prKitSetTextures(e.kit, e.textures);
+    PrTextFontDesc font{.set = e.fonts, .style = prFontStyleDefault()};
+    e.stream.font = prTextFontCreate(&font);
+    e.stream.shaper = e.shaper;
+    restart(e.stream);
+    PrAppWindowDesc desc{
+        .title = "Prax Incremental",
+        .extent = e.size,
+        .handler = {.context = &e, .open = open, .frame = frame, .event = event},
+    };
+    if (prAppWindowCreate(e.app, &desc, &e.window) != PrStatus_Ok) {
+        printError("incremental: the window could not be created\n");
+        e.failed = true;
+        return false;
+    }
+    prUiSetWindow(e.ui, e.window);
+    return true;
+}
+
+// Requests a frame of the window on a Wake event, which the device's ready callback and the texture cache's arrival
+// callback send.
+void wake(void* context, PrApp*, const PrAppEvent* ev) {
+    Example& e = exampleOf(context);
+    if (ev->kind == PrAppEventKind_Wake && e.window != nullptr)
+        prAppWindowRequestFrame(e.window);
+}
+
+// Destroys what start and the frames created, in reverse order of creation. The device goes first, because nothing else
+// holds its objects.
+void shutdown(void* context, PrApp*) {
+    Example& e = exampleOf(context);
+    closeGpu(e);
+    closeStream(e.stream);
+    prTextFontRelease(e.stream.font);
+    prKitDestroy(e.kit);
+    prUiDestroy(e.ui);
+    prAppWindowDestroy(e.window);
+    prDrawListRelease(e.list);
+    prLayoutCompositorDestroy(e.compositor);
+    prLayoutTreeDestroy(e.tree);
+    prTextShaperDestroy(e.shaper);
+    prFontSetDestroy(e.fonts);
+    prDrawGlyphDecoderDestroy(e.glyphs);
+    prTextureCacheDestroy(e.textures);
+    prTextureFormatSetDestroy(e.formats);
+    prImageCodecSetDestroy(e.images);
+    prCompressCodecSetDestroy(e.compress);
+    prTaskPoolDestroy(e.pool);
 }
 
 // Reads the sample, the rate and the capture that the arguments choose into `example`. Returns false for an argument
@@ -1160,62 +1400,16 @@ int main(int argc, char** argv) {
     prCrashHandler();
     static Example e;
     if (!readArguments(argc, argv, &e)) {
-        printError("usage: incremental [--sample markdown|chat|html|baseline-jpeg|progressive-jpeg|png|interlaced-png|gif] [--rate <bytes a second>] "
-            "[--size <width>x<height>] [--capture <prefix> [--every <seconds>]]\n");
+        printError("usage: incremental [--sample markdown|chat|html|baseline-jpeg|progressive-jpeg|png|interlaced-png|gif] "
+            "[--rate <bytes a second>] [--size <width>x<height>] [--capture <prefix> [--every <seconds>]]\n");
         return 2;
     }
-    PrFontSet* fonts = prFontSetCreate(nullptr);
-    const PrFontBundle bundles[] = {PrFontBundle_Complete};
-    if (prFontBundleInstall(fonts, bundles, uint32_t(countOf(bundles))) == 0) {
-        printError("incremental: the font bundles among its resources could not be installed\n");
-        prFontSetDestroy(fonts);
+    e.app = prAppCreate(PrAppBackend_Default, nullptr);
+    if (e.app == nullptr) {
+        printError("incremental: the build has no platform application\n");
         return 1;
     }
-    PrStudioWindowDesc desc{
-        .title = "Prax Incremental",
-        .extent = e.size,
-        .open = open,
-        .palette = [](void*, PrStudioWindow*, const PrAppUserPreferences*, PrKitPalette* palette) {
-            *palette = prKitPaletteStudio(PrKitThemeVariant_Dark);
-        },
-        .beginFrame = beginFrame,
-        .event = event,
-        .build = [](void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2) {
-            buildApp(&exampleOf(context).stream, prStudioWindowKit(window), root);
-        },
-        .laidOut = laidOut,
-        .close = [](void* context, PrStudioWindow*, PrStatus) {
-            Stream& s = exampleOf(context).stream;
-            closeStream(s);
-            prTextFontRelease(s.font);
-        },
-        .context = &e,
-    };
-    // The program decodes every format that Prax has.
-    PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
-    PrImageCodecSet* images = compress != nullptr ? prImageCodecSetCreateDefault(compress) : nullptr;
-    PrTextureFormatSet* formats = nullptr;
-    if (images != nullptr) {
-        PrTextureFormat* format = prImageTextureFormatCreate(images, PrImageTextureColor_Srgb);
-        formats = prTextureFormatSetCreate(&format, 1);
-        e.stream.formats = formats;
-        e.images = images;
-        e.stream.images[Sample_BaselineJpeg] = resourceOr("incremental/baseline.jpg", "incremental/small/baseline.jpg");
-        e.stream.images[Sample_ProgressiveJpeg] =
-            resourceOr("incremental/progressive.jpg", "incremental/small/progressive.jpg");
-        e.stream.images[Sample_Png] = photoPng(compress, images, e.stream.images[Sample_BaselineJpeg], false);
-        e.stream.images[Sample_InterlacedPng] = photoPng(compress, images, e.stream.images[Sample_BaselineJpeg], true);
-        e.stream.images[Sample_Gif] = resourceOr("incremental/wave.gif", "incremental/small/cycle.gif");
-        if (!e.rateGiven)
-            e.stream.rate = rateOf(e.stream, e.stream.sample);
-    }
-    PrStudioAppDesc app{.fonts = fonts, .compress = compress, .images = images, .window = &desc};
-    PrStatus status = prStudioAppRun(&app);
-    prTextureFormatSetDestroy(formats);
-    prImageCodecSetDestroy(images);
-    prCompressCodecSetDestroy(compress);
-    prFontSetDestroy(fonts);
-    if (status == PrStatus_NotSupported)
-        printError("incremental: no GPU device to render with\n");
-    return status == PrStatus_Ok ? 0 : 1;
+    prAppRun(e.app, PrAppHandler{.context = &e, .start = start, .event = wake, .shutdown = shutdown});
+    prAppDestroy(e.app);
+    return e.failed ? 1 : 0;
 }

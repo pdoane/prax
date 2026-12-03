@@ -339,7 +339,7 @@ TEST_CASE("metal4 presents frames, with the transaction only in a live resize un
         PrSurface surface{PrSurfaceKind_NsView, (__bridge void*)view};
         PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Sdr};
         PrGpuSwapChain* transactional = nullptr;
-        REQUIRE(prGpuSwapChainCreate(f.device, &surface, &desc, &transactional) == PrStatus_Ok);
+        REQUIRE(prGpuSwapChainCreate(f.device, surface, &desc, &transactional) == PrStatus_Ok);
         CAMetalLayer* layer = (CAMetalLayer*)view.layer;
         CHECK(layer.presentsWithTransaction);
         for (int frame = 0; frame < 4; ++frame) {
@@ -353,7 +353,7 @@ TEST_CASE("metal4 presents frames, with the transaction only in a live resize un
         PrSurface threadedSurface{PrSurfaceKind_NsView, (__bridge void*)threadedView};
         desc.flags = PrGpuSwapChainFlag_Threaded;
         PrGpuSwapChain* threaded = nullptr;
-        REQUIRE(prGpuSwapChainCreate(f.device, &threadedSurface, &desc, &threaded) == PrStatus_Ok);
+        REQUIRE(prGpuSwapChainCreate(f.device, threadedSurface, &desc, &threaded) == PrStatus_Ok);
         CAMetalLayer* threadedLayer = (CAMetalLayer*)threadedView.layer;
         for (int frame = 0; frame < 4; ++frame) {
             PrGpuFence fence = presentFrame(f.device, threaded);
@@ -374,7 +374,7 @@ TEST_CASE("metal4's HDR swap chain reports what its layer holds, for the display
         PrSurface surface{PrSurfaceKind_NsView, (__bridge void*)view};
         PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Hdr};
         PrGpuSwapChain* swapChain = nullptr;
-        REQUIRE(prGpuSwapChainCreate(f.device, &surface, &desc, &swapChain) == PrStatus_Ok);
+        REQUIRE(prGpuSwapChainCreate(f.device, surface, &desc, &swapChain) == PrStatus_Ok);
         NSScreen* screen = NSScreen.mainScreen;
         bool beyondSdr = screen != nil && screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1;
         CAMetalLayer* layer = (CAMetalLayer*)view.layer;

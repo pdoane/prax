@@ -40,8 +40,8 @@ struct ClipboardWindow : PrAppWindow {
 };
 
 struct Clipboard {
-    ClipboardApp app;
-    ClipboardWindow window;
+    ClipboardApp app{};
+    ClipboardWindow window{};
 
     Clipboard() {
         app.dataReadFn = [](PrApp* a, const PrAppDataRead* read) {

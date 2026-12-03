@@ -204,7 +204,7 @@ typedef struct PrDrawStats {
 
 // Options that every renderer backend takes. A backend's other options keep their defaults.
 typedef struct PrDrawRendererOptions {
-    PrDrawGlyphDecoder* PR_NULLABLE glyphDecoder;   // draws the glyphs that are pictures; without it, they draw nothing
+    PrDrawGlyphDecoder* PR_NULLABLE glyphDecoder;   // draws SVG and bitmap glyphs; without it, they draw nothing
 } PrDrawRendererOptions;
 
 // Returns options with no glyph decoder.

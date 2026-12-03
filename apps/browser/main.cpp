@@ -208,10 +208,10 @@ void openChrome(Browser& b) {
     // from any thread asks the window for a frame.
     PrLayoutCompositorDesc compositor{
         .context = &b,
-        .now = [](void* PR_NULLABLE) { return prTimeMonotonicMilliseconds(); },
         .present = [](void* PR_NULLABLE context, PrDrawList* list, PrColor16 canvas) {
             browserPresent(*static_cast<Browser*>(context), list, canvas);
         },
+        .target = [](void* PR_NULLABLE context) { return browserTarget(*static_cast<Browser*>(context)); },
         .wantFrame =
             [](void* PR_NULLABLE context) { browserWantFrame(*static_cast<Browser*>(context), kFrameCompositorAsked); },
         .canvasFilled = true,
@@ -272,13 +272,18 @@ int main(int argc, char** argv) {
     b.device = prGpuDeviceCreate(PrGpuBackend_Default, &device);
     openShared(b);
     openChrome(b);
-    PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
+    // The chrome's menus and popups show in windows of their own, as a Desktop application's do.
+    PrAppOptions options = prAppOptionsDefault();
+    options.windowModel = PrAppWindowModel_Desktop;
+    PrApp* app = prAppCreate(PrAppBackend_Default, &options);
     prAppRun(app, browserHandler(b));
     prAppDestroy(app);
-    prTaskPoolDestroy(b.pool);
+    // The device outlives what draws on it: the compositor's last frame and the pages' lists hold its host textures.
     closeChrome(b);
     closeShared(b);
+    prGpuDeviceDestroy(b.device);
+    prTaskPoolDestroy(b.pool);
     prFontSetDestroy(b.fonts);
     prFontSystemDestroy(b.system);
-    return 0;
+    return b.failed ? 1 : 0;
 }

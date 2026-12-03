@@ -1,14 +1,26 @@
-// The application features: every feature of lib/app (pr/app.h) in a window of Studio (pr/studio_window.h), to try by
-// hand.
+// The application features: every feature of lib/app (pr/app.h) in windows of the platform, to try by hand.
 //
 // The control window has a sidebar of pages, grouped by area, the page that the sidebar selects, and a log of the
-// events that reach the application and its windows. main() is the composition root, the model is Features, and the
-// pages are in the pages_*.cpp files.
+// events that reach the application and its windows. The model is Features, and the pages are in the pages_*.cpp files.
+//
+// main() runs the platform's application with the Desktop window model. Its callbacks compose the example: the fonts,
+// the shaper, the GPU device, renderer and display shader that every window shares, a texture cache for SVG and bitmap
+// glyphs such as emoji, and the windows that the pages open (WindowHost). Each window has its own layout tree,
+// compositor, UI context, kit and presenter, and shows its menus and popups in separate platform windows.
 
+#include "pr/app_select.h"
 #include "pr/compress_select.h"
+#include "pr/construct.h"
 #include "pr/count_of.h"
+#include "pr/draw_display.h"
+#include "pr/draw_glyph.h"
+#include "pr/draw_list.h"
+#include "pr/draw_renderer.h"
+#include "pr/draw_select.h"
 #include "pr/font_bundle.h"
 #include "pr/font_set.h"
+#include "pr/gpu.h"
+#include "pr/gpu_select.h"
 #include "pr/image_select.h"
 #include "pr/integer.h"
 #include "pr/kit_box.h"
@@ -16,7 +28,14 @@
 #include "pr/kit_choice.h"
 #include "pr/kit_panel.h"
 #include "pr/kit_text.h"
+#include "pr/kit_theme.h"
+#include "pr/kit_window.h"
+#include "pr/layout_compositor.h"
+#include "pr/layout_tree.h"
 #include "pr/print.h"
+#include "pr/svg_glyph.h"
+#include "pr/text.h"
+#include "pr/texture_cache.h"
 #include "pr/ui.h"
 
 #include "examples/app_features/features.h"
@@ -42,7 +61,7 @@ struct SidebarEntry {
     const char* group;
     const char* label;
     Page page;
-    void (*build)(Features& f, PrStudioWindow* window, PrLayoutNode parent);
+    void (*build)(Features& f, Window& window, PrLayoutNode parent);
 };
 
 // The pages, without those of features that the web lacks.
@@ -137,52 +156,6 @@ void buildLog(Features& f, PrKit* kit, PrLayoutNode parent) {
         });
 }
 
-void buildControl(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2) {
-    Features& f = featuresOf(context);
-    PrKit* kit = prStudioWindowKit(window);
-    PrLayoutNode columns = prKitBox(kit, root, {}, PrKitBoxStyle{
-        .direction = PrKitDirection_Row,
-        .place = {.flex = PrKitFlex_Fill},
-    });
-    buildSidebar(f, kit, columns);
-    PrLayoutNode page = prKitBox(kit, columns, {}, PrKitBoxStyle{
-        .overflow = PrKitOverflow_ScrollY,
-        .gap = kPrKitSpace4,
-        .padding = prKitEdgesAll(kPrKitSpace4),
-        .place = {.flex = PrKitFlex_Fill},
-    });
-    for (const SidebarEntry& entry : kSidebar) {
-        if (entry.page == f.page)
-            entry.build(f, window, page);
-    }
-    buildLog(f, kit, columns);
-}
-
-// Logs the control window's events, and gives them to the areas that take them.
-bool controlEvent(void* context, PrStudioWindow* window, const PrAppEvent* e) {
-    Features& f = featuresOf(context);
-    bool noisy = e->kind == PrAppEventKind_PointerMove || e->kind == PrAppEventKind_DragOver ||
-        e->kind == PrAppEventKind_Scroll || e->kind == PrAppEventKind_Gesture ||
-        e->kind == PrAppEventKind_TrackpadTouches;
-    if (!noisy || f.logMoves)
-        logEvent(f, "control", *e);
-    bool consumed = inputWindowEvent(f, window, *e);
-    consumed = menusWindowEvent(f, *e) || consumed;
-    consumed = dataWindowEvent(f, *e) || consumed;
-    return consumed;
-}
-
-// Logs the application's events, and gives them to the areas that take them.
-void appEvent(void* context, PrStudioApp*, const PrAppEvent* e) {
-    Features& f = featuresOf(context);
-    bool noisy = e->kind == PrAppEventKind_Sensor || (e->kind == PrAppEventKind_Timer && e->tag == kTimerRepeat);
-    if (e->kind != PrAppEventKind_Wake && (!noisy || f.logMoves))
-        logEvent(f, "app", *e);
-    if (applicationEvent(f, *e) || windowsAppEvent(f, *e) || menusAppEvent(f, *e) || dataAppEvent(f, *e))
-        return;
-    deviceAppEvent(f, *e);
-}
-
 // The largest width or height that --extent accepts, in px.
 constexpr uint64_t kExtentMax = 16384;
 
@@ -207,96 +180,491 @@ PrUVec2 extentArgument(const Array<String>& arguments, PrUVec2 fallback) {
     return fallback;
 }
 
+void buildControl(Features& f, Window& window, PrLayoutNode content) {
+    PrKit* kit = window.kit;
+    PrLayoutNode columns = prKitBox(kit, content, {}, PrKitBoxStyle{
+        .direction = PrKitDirection_Row,
+        .place = {.flex = PrKitFlex_Fill},
+    });
+    buildSidebar(f, kit, columns);
+    PrLayoutNode page = prKitBox(kit, columns, {}, PrKitBoxStyle{
+        .overflow = PrKitOverflow_ScrollY,
+        .gap = kPrKitSpace4,
+        .padding = prKitEdgesAll(kPrKitSpace4),
+        .place = {.flex = PrKitFlex_Fill},
+    });
+    for (const SidebarEntry& entry : kSidebar) {
+        if (entry.page == f.page)
+            entry.build(f, window, page);
+    }
+    buildLog(f, kit, columns);
+}
+
+// Logs the control window's events, and gives them to the areas that take them.
+bool controlEvent(Features& f, Window& window, const PrAppEvent& e) {
+    bool noisy = e.kind == PrAppEventKind_PointerMove || e.kind == PrAppEventKind_DragOver ||
+        e.kind == PrAppEventKind_Scroll || e.kind == PrAppEventKind_Gesture || e.kind == PrAppEventKind_TrackpadTouches;
+    if (!noisy || f.logMoves)
+        logEvent(f, "control", e);
+    bool consumed = inputWindowEvent(f, window, e);
+    consumed = menusWindowEvent(f, e) || consumed;
+    consumed = dataWindowEvent(f, e) || consumed;
+    return consumed;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Composition
+
+// The GPU objects that every window shares: the device, its renderer and the display shader. They are created once the
+// device is ready. If the device is lost, they are destroyed with every window's presenter and created again on a new
+// device. The texture cache realizes textures on the device while the device exists.
+struct Gpu {
+    PrGpuDevice* PR_NULLABLE device = nullptr;
+    PrDrawRenderer* PR_NULLABLE renderer = nullptr;
+    PrDrawDisplay* PR_NULLABLE display = nullptr;
+};
+
+struct Example;
+
+// A window that main.cpp composed: what the pages see of it (Window), the page's callbacks, the parent window, and the
+// objects it renders with. `chrome` holds what the last frame reported, for prKitWindow. A transparent window's swap
+// chain presents alpha. `framed` is true if the window began a frame since the texture cache's last trim. reapWindows
+// destroys a window marked `closing` after the callback that closed it returns.
+struct Composed final : Window {
+    Example* example = nullptr;
+    void (*build)(Features& f, Window& window, PrLayoutNode content) = nullptr;
+    bool (*PR_NULLABLE event)(Features& f, Window& window, const PrAppEvent& e) = nullptr;
+    void (*PR_NULLABLE closed)(Features& f, Window& window) = nullptr;
+    PrAppWindow* PR_NULLABLE parent = nullptr;
+    PrLayoutTree* tree = nullptr;
+    PrLayoutCompositor* compositor = nullptr;
+    PrDrawList* list = nullptr;
+    PrDrawPresenter* PR_NULLABLE presenter = nullptr;
+    PrKitWindow chrome{};
+    PrAppWindowDecoration decoration = PrAppWindowDecoration_System;
+    bool transparent = false;
+    bool framed = false;
+    bool closing = false;
+};
+
+// The model and the objects its windows share. `windows` lists the open windows in the order they opened. `pool`
+// creates the GPU device, so that the windows show before the device is ready.
+struct Example {
+    Features features;
+    PrApp* app = nullptr;
+    PrTaskPool* PR_NULLABLE pool = nullptr;
+    PrCompressCodecSet* PR_NULLABLE compress = nullptr;
+    PrImageCodecSet* PR_NULLABLE images = nullptr;
+    PrFontSet* fonts = nullptr;
+    PrFontSystem* PR_NULLABLE system = nullptr;
+    PrTextShaper* shaper = nullptr;
+    PrTextureCache* textures = nullptr;
+    PrDrawGlyphDecoder* glyphs = nullptr;
+    Array<Composed*> windows;
+    Gpu gpu;
+    bool failed = false;            // true if the run stopped on a failure
+    bool stopping = false;
+};
+
+Example& exampleOf(void* context) {
+    return *static_cast<Example*>(context);
+}
+
+Composed& composedOf(void* context) {
+    return *static_cast<Composed*>(context);
+}
+
+// Prints `message` and stops the application with a failure.
+void fail(Example& x, PrStringView message) {
+    printError("app_features: {}\n", message);
+    x.failed = true;
+    prAppStop(x.app);
+}
+
+// Detaches the texture cache from the device, destroys every window's presenter and the presenters of its portals'
+// windows, then destroys the renderer, the display shader and the device.
+void closeGpu(Example& x) {
+    prTextureCacheSetDevice(x.textures, nullptr);
+    for (Composed* w : x.windows) {
+        prUiSetRenderer(w->ui, nullptr, nullptr);
+        prDrawPresenterDestroy(w->presenter);
+        w->presenter = nullptr;
+    }
+    prDrawDisplayDestroy(x.gpu.display);
+    prDrawRendererDestroy(x.gpu.renderer);
+    prGpuDeviceDestroy(x.gpu.device);
+    x.gpu = Gpu{};
+}
+
+// Returns true if the windows can render. Creates the device on the pool if there is none, or replaces a lost one. Once
+// the device is ready, creates the renderer and the display shader, and attaches the texture cache. The device's ready
+// callback wakes the application, whose Wake event requests a frame of every window. A device that fails before a
+// window rendered with it stops the application.
+bool openGpu(Example& x) {
+    Gpu& gpu = x.gpu;
+    if (gpu.device != nullptr && prGpuDeviceIsReady(gpu.device) && prGpuDeviceIsLost(gpu.device)) {
+        if (gpu.renderer == nullptr) {
+            fail(x, "no GPU device to render with");
+            return false;
+        }
+        closeGpu(x);
+    }
+    if (gpu.device == nullptr) {
+        PrGpuDeviceOptions options = prGpuDeviceOptionsDefault();
+        options.pool = x.pool;
+        options.ready = [](void* PR_NULLABLE context, PrGpuDevice*) { prAppWake(static_cast<PrApp*>(context)); };
+        options.readyContext = x.app;
+        gpu.device = prGpuDeviceCreate(PrGpuBackend_Default, &options);
+        if (gpu.device == nullptr) {
+            fail(x, "no GPU device to render with");
+            return false;
+        }
+    }
+    if (!prGpuDeviceIsReady(gpu.device) || prGpuDeviceIsLost(gpu.device))
+        return false;
+    if (gpu.renderer == nullptr) {
+        PrDrawRendererOptions options = prDrawRendererOptionsDefault();
+        options.glyphDecoder = x.glyphs;
+        if (prDrawRendererCreate(PrDrawRendererBackend_Default, gpu.device, &options, &gpu.renderer) != PrStatus_Ok) {
+            fail(x, "the GPU device has no renderer");
+            return false;
+        }
+        gpu.display = prDrawDisplayCreate(gpu.device);
+        prTextureCacheSetDevice(x.textures, gpu.device);
+    }
+    return true;
+}
+
+// Returns true if `w` can render. Creates the device, and the window's presenter on it, if they do not exist yet, and
+// gives the window's UI context the renderer that its portals' windows present with. A transparent window's presenter
+// presents alpha.
+bool openPresenter(Example& x, Composed& w) {
+    if (!openGpu(x))
+        return false;
+    if (w.presenter == nullptr) {
+        PrDrawPresenterDesc desc{
+            .renderer = x.gpu.renderer,
+            .display = x.gpu.display,
+            .surface = prAppWindowSurface(w.window),
+            .swapChain = {
+                .intent = PrGpuSwapChainIntent_Sdr,
+                .flags = PrGpuSwapChainFlags(w.transparent ? PrGpuSwapChainFlag_Transparent : 0),
+            },
+        };
+        PrStatus status = prDrawPresenterCreate(&desc, &w.presenter);
+        if (status == PrStatus_NotSupported)
+            fail(x, "the GPU device cannot render to the window");
+        if (status != PrStatus_Ok)
+            return false;
+    }
+    prUiSetRenderer(w.ui, x.gpu.renderer, x.gpu.display);
+    return true;
+}
+
+// Marks `window` and its child windows for closing (WindowHost::close). reapWindows destroys them after the current
+// callback returns.
+void closeComposed(void* PR_NULLABLE context, Window& window) {
+    Example& x = exampleOf(context);
+    Composed& closing = static_cast<Composed&>(window);
+    if (closing.closing)
+        return;
+    closing.closing = true;
+    for (Composed* w : x.windows) {
+        if (w->parent == closing.window)
+            closeComposed(context, *w);
+    }
+}
+
+// Destroys the windows marked `closing`, the latest first, so that a child window goes before its parent. For each
+// window, calls the page's `closed`, then destroys the UI objects, which close the portal windows, the presenter and
+// the platform window.
+void reapWindows(Example& x) {
+    for (uint32_t i = x.windows.count(); i-- > 0;) {
+        Composed* w = x.windows[i];
+        if (!w->closing)
+            continue;
+        if (w->closed != nullptr)
+            w->closed(x.features, *w);
+        x.windows.erase(i);
+        prKitDestroy(w->kit);
+        prUiDestroy(w->ui);
+        prDrawPresenterDestroy(w->presenter);
+        prAppWindowDestroy(w->window);
+        prDrawListRelease(w->list);
+        prLayoutCompositorDestroy(w->compositor);
+        prLayoutTreeDestroy(w->tree);
+        destroy(w);
+        // A `closed` callback may close a window that this pass has already passed, so the pass starts over.
+        i = x.windows.count();
+    }
+}
+
+// Sets the texture cache's time. If this window has already begun a frame since the last trim, trims the cache and
+// starts a new period for every window. If the trim cancelled a realization that was waiting, a window that has not
+// drawn since the last trim may have asked for it, and is asked for a frame.
+void beginWindowFrame(Example& x, Composed& w, double time) {
+    prTextureCacheSetTime(x.textures, time);
+    if (w.framed) {
+        bool anyCancelled = prTextureCacheTrim(x.textures);
+        for (Composed* other : x.windows) {
+            if (anyCancelled && !other->framed && !other->closing)
+                prAppWindowRequestFrame(other->window);
+            other->framed = false;
+        }
+    }
+    w.framed = true;
+}
+
+// Declares a round: the window's root, with its title in its own title bar, and the page's content.
+void build(void* context, PrUi*, const PrUiRound*) {
+    Composed& w = composedOf(context);
+    PrKitWindowParts parts = prKitWindow(w.kit, &w.chrome);
+    if (w.decoration == PrAppWindowDecoration_Custom)
+        prKitLabel(w.kit, parts.titleBar, {.text = prAppWindowTitle(w.window)}, {.role = PrKitTextRole_Strong});
+    w.build(w.example->features, w, parts.content);
+}
+
+// Runs the UI's rounds, records the compositor's frame at the display's pixel ratio, and renders it into the window
+// cleared to the scene's canvas color. Then destroys the windows that the frame closed.
+PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
+    Composed& w = composedOf(context);
+    Example& x = *w.example;
+    if (w.closing || !openPresenter(x, w))
+        return PrAppOutput{};
+    // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
+    prDrawPresenterWait(w.presenter);
+    beginWindowFrame(x, w, f->time);
+    w.frame = *f;
+    prKitSetStudioPalette(w.kit, f->preferences.colorScheme);
+    w.chrome = prKitWindowFromAppFrame(f, window, w.decoration);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f, 4);
+    prUiFrame(w.ui, &desc, build, &w);
+    float ratio = f->display.pixelRatio;
+    prDrawListClear(w.list);
+    PrColor16 canvas = prLayoutCompositorPlay(w.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), w.list);
+    PrDrawPresentDesc present{
+        .list = w.list,
+        .extent = prAppFrameTargetExtent(f),
+        .clear = canvas,
+        .headroom = f->display.headroom,
+        .gamut = f->display.gamut,
+    };
+    prDrawPresenterPresent(w.presenter, &present);
+    PrAppOutput output = prUiOutput(w.ui);
+    // An animated image changes at a known time, so the window requests a frame for then.
+    double next = prTextureCacheNextFrame(x.textures);
+    if (next != 0 && (output.frameTime == 0 || next < output.frameTime))
+        output.frameTime = next;
+    reapWindows(x);
+    return output;
+}
+
+bool open(void*, PrAppWindow* window, const PrAppFrame*) {
+    prAppWindowRequestFrame(window);
+    return true;
+}
+
+// Passes the event to the page, and then to the window's UI context unless the page took it. The user's request to
+// close the window closes it unless the page took the request.
+void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
+    Composed& w = composedOf(context);
+    Example& x = *w.example;
+    if (w.closing)
+        return;
+    bool taken = w.event != nullptr && w.event(x.features, w, *e);
+    if (!taken && e->kind == PrAppEventKind_CloseRequested)
+        closeComposed(&x, w);
+    else if (!taken)
+        prUiPushEvent(w.ui, kPrUiViewportMain, e);
+    if (!w.closing)
+        prAppWindowRequestFrame(window);
+    reapWindows(x);
+}
+
+// Opens a window as `desc` describes (WindowHost::open), with its own layout tree, compositor, UI context and kit. The
+// context shows its portals in separate windows. A window with a backdrop is made transparent, so that the backdrop
+// shows through.
+PrStatus openComposed(void* PR_NULLABLE context, const WindowDesc& desc, Window* PR_NULLABLE* PR_NONNULL out) {
+    Example& x = exampleOf(context);
+    *out = nullptr;
+    Composed* w = create<Composed>();
+    w->example = &x;
+    w->build = desc.build;
+    w->event = desc.event;
+    w->closed = desc.closed;
+    w->parent = desc.window.parent;
+    w->decoration = desc.window.decoration;
+    w->transparent = desc.window.transparent || desc.window.backdrop != PrAppWindowBackdrop_Opaque;
+    PrLayoutTreeDesc treeDesc{.shaper = x.shaper};
+    w->tree = prLayoutTreeCreate(&treeDesc);
+    // The compositor's clock is the monotonic clock in milliseconds, the clock that PrAppFrame::time counts in seconds.
+    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    w->compositor = prLayoutCompositorCreate(&compositorDesc);
+    w->list = prDrawListCreate();
+    PrUiDesc uiDesc{.tree = w->tree, .compositor = w->compositor};
+    w->ui = prUiCreate(&uiDesc);
+    PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, x.fonts);
+    w->kit = prKitCreate(w->ui, &theme);
+    prKitSetTextures(w->kit, x.textures);
+    PrAppWindowDesc windowDesc = desc.window;
+    windowDesc.transparent = w->transparent;
+    windowDesc.handler = PrAppWindowHandler{.context = w, .open = open, .frame = frame, .event = event};
+    PrStatus status = prAppWindowCreate(x.app, &windowDesc, &w->window);
+    if (status != PrStatus_Ok) {
+        prKitDestroy(w->kit);
+        prUiDestroy(w->ui);
+        prDrawListRelease(w->list);
+        prLayoutCompositorDestroy(w->compositor);
+        prLayoutTreeDestroy(w->tree);
+        destroy(w);
+        return status;
+    }
+    prUiSetWindow(w->ui, w->window);
+    x.windows.push(w);
+    *out = w;
+    return PrStatus_Ok;
+}
+
+// Opens the control window, which is the application: closing it quits, whatever other windows are open or hidden.
+// --backdrop opens the backdrop window at once, with the backdrop that it names.
+bool openControl(Example& x) {
+    Features& f = x.features;
+    WindowDesc desc{
+        .window = {
+            .title = "App Features",
+            .extent = extentArgument(f.launchArguments, PrUVec2{1360, 880}),
+            .minExtent = {960, 560},
+            .decoration = PrAppWindowDecoration_Custom,
+        },
+        .build = buildControl,
+        .event = controlEvent,
+        .closed = [](Features& f, Window&) {
+            f.control = nullptr;
+            Example& x = exampleOf(f.host.context);
+            if (!x.stopping)
+                prAppStop(x.app);
+        },
+    };
+    if (openWindow(f, desc, &f.control) != PrStatus_Ok)
+        return false;
+    const PrStringView backdrops[] = {"opaque", "transparent", "blur"};
+    for (uint32_t i = 0; i + 1 < f.launchArguments.count(); ++i) {
+        if (f.launchArguments[i] != "--backdrop")
+            continue;
+        for (uint32_t b = 0; b < countOf(backdrops); ++b) {
+            if (f.launchArguments[i + 1] == backdrops[b]) {
+                f.chosenBackdrop = PrAppWindowBackdrop(b);
+                openBackdrop(f);
+            }
+        }
+    }
+    return true;
+}
+
+// Creates the pool, the texture cache, the codecs and the decoder of SVG and bitmap glyphs, the fonts, the shaper, and
+// the control window, whose first frame creates the GPU device.
+bool start(void* context, PrApp*) {
+    Example& x = exampleOf(context);
+    x.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
+    // If an image arrives after a frame was drawn without it, the cache wakes the application, and the Wake event
+    // requests a frame of every window.
+    PrTextureCacheDesc texturesDesc = prTextureCacheDescDefault(nullptr);
+    texturesDesc.arrived = [](void* PR_NULLABLE context) { prAppWake(static_cast<PrApp*>(context)); };
+    texturesDesc.arrivedContext = x.app;
+    x.textures = prTextureCacheCreate(&texturesDesc);
+    x.compress = prCompressCodecSetCreateDefault();
+    x.images = x.compress != nullptr ? prImageCodecSetCreateDefault(x.compress) : nullptr;
+    x.glyphs = prSvgGlyphDecoderCreate(x.images, x.compress, x.textures);
+    // The system's fonts, or the Standard14 bundle if the platform has no font system, as on the web.
+    x.fonts = prFontSetCreate(nullptr);
+    x.system = prFontSystemCreate(PrFontSystemBackend_Default);
+    const PrFontBundle bundles[] = {PrFontBundle_Standard14};
+    if (x.system != nullptr) {
+        prFontSetSetSystem(x.fonts, x.system);
+    } else if (prFontBundleInstall(x.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
+        printError("app_features: the font bundles among its resources could not be installed\n");
+        x.failed = true;
+        return false;
+    }
+    x.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
+    x.features.app = x.app;
+    x.features.host = WindowHost{.open = openComposed, .close = closeComposed, .context = &x};
+    if (!openControl(x)) {
+        printError("app_features: the control window could not be created\n");
+        x.failed = true;
+        return false;
+    }
+    return true;
+}
+
+// Logs the application's events and passes them to the areas that take them. A Wake event, which the device or the
+// texture cache sends, requests a frame of every window. Then destroys the windows that the areas closed.
+void appEvent(void* context, PrApp*, const PrAppEvent* e) {
+    Example& x = exampleOf(context);
+    Features& f = x.features;
+    if (e->kind == PrAppEventKind_Wake) {
+        for (Composed* w : x.windows) {
+            if (!w->closing)
+                prAppWindowRequestFrame(w->window);
+        }
+    }
+    bool noisy = e->kind == PrAppEventKind_Sensor || (e->kind == PrAppEventKind_Timer && e->tag == kTimerRepeat);
+    if (e->kind != PrAppEventKind_Wake && (!noisy || f.logMoves))
+        logEvent(f, "app", *e);
+    if (!applicationEvent(f, *e) && !windowsAppEvent(f, *e) && !menusAppEvent(f, *e) && !dataAppEvent(f, *e))
+        deviceAppEvent(f, *e);
+    reapWindows(x);
+}
+
+// Cancels the reads that the pages asked for, destroys the status item, closes every window, then destroys what they
+// shared, the device first.
+void shutdown(void* context, PrApp*) {
+    Example& x = exampleOf(context);
+    Features& f = x.features;
+    x.stopping = true;
+    prAppCancel(x.app, &f);
+    prAppStatusItemDestroy(f.statusItem);
+    f.statusItem = nullptr;
+    for (Composed* w : x.windows)
+        w->closing = true;
+    reapWindows(x);
+    closeGpu(x);
+    prTextShaperDestroy(x.shaper);
+    prFontSetDestroy(x.fonts);
+    prFontSystemDestroy(x.system);
+    prDrawGlyphDecoderDestroy(x.glyphs);
+    prTextureCacheDestroy(x.textures);
+    prImageCodecSetDestroy(x.images);
+    prCompressCodecSetDestroy(x.compress);
+    prTaskPoolDestroy(x.pool);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     prCrashHandler();
-    static Features features;
-    features.page = kSidebar[0].page;
+    static Example x;
+    Features& f = x.features;
+    f.page = kSidebar[0].page;
     for (int i = 1; i < argc; ++i)
-        features.launchArguments.push(String(argv[i]));
+        f.launchArguments.push(String(argv[i]));
     for (uint32_t i = 0; i < 4; ++i)
-        prKitTabsInsert(features.controlTabs.tabs, features.nextTab++, i);
-    // The system's fonts, or Standard14 where the build has no system to ask, as on the web.
-    PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
-    const PrFontBundle bundles[] = {PrFontBundle_Standard14};
-    if (system != nullptr) {
-        prFontSetSetSystem(fonts, system);
-    } else if (prFontBundleInstall(fonts, bundles, uint32_t(countOf(bundles))) == 0) {
-        printError("app_features: the font bundles among its resources could not be installed\n");
-        prFontSetDestroy(fonts);
-        return 1;
-    }
-    PrStudioWindowDesc control{
-        .title = "App Features",
-        .extent = extentArgument(features.launchArguments, PrUVec2{1360, 880}),
-        .minExtent = {960, 560},
-        .decoration = PrAppWindowDecoration_Custom,
-        .open = [](void* context, PrStudioWindow* window) {
-            Features& f = featuresOf(context);
-            f.app = prStudioWindowStudioApp(window);
-            f.control = window;
-            // --backdrop opens the backdrop window at once, with the backdrop that it names.
-            const PrStringView backdrops[] = {"opaque", "transparent", "blur"};
-            for (uint32_t i = 0; i + 1 < f.launchArguments.count(); ++i) {
-                if (f.launchArguments[i] != "--backdrop")
-                    continue;
-                for (uint32_t b = 0; b < countOf(backdrops); ++b) {
-                    if (f.launchArguments[i + 1] == backdrops[b]) {
-                        f.chosenBackdrop = PrAppWindowBackdrop(b);
-                        openBackdrop(f);
-                    }
-                }
-            }
-            return true;
-        },
-        .beginFrame = [](void* context, PrStudioWindow*, const PrAppFrame* frame) { featuresOf(context).frame = *frame; },
-        .event = controlEvent,
-        .build = buildControl,
-        .titleBar = titleBar,
-        // The control window is the application, so closing it quits, whatever other windows are open or hidden.
-        .close = [](void* context, PrStudioWindow*, PrStatus) {
-            Features& f = featuresOf(context);
-            f.control = nullptr;
-            prStudioAppStop(f.app);
-        },
-        .context = &features,
-    };
+        prKitTabsInsert(f.controlTabs.tabs, f.nextTab++, i);
     // A second launch hands its arguments to this one, which the Open page shows.
     PrAppOptions options = prAppOptionsDefault();
     options.singleInstance = "org.prax.app-features";
     // The application asks for Desktop windows, or Single for --single-window.
     options.windowModel = PrAppWindowModel_Desktop;
-    for (const String& argument : features.launchArguments) {
+    for (const String& argument : f.launchArguments) {
         if (argument == "--single-window")
             options.windowModel = PrAppWindowModel_Single;
     }
-    // The program decodes every format that Prax has.
-    PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
-    PrImageCodecSet* images = compress != nullptr ? prImageCodecSetCreateDefault(compress) : nullptr;
-    PrStudioAppDesc app{
-        .fonts = fonts,
-        .options = &options,
-        .compress = compress,
-        .images = images,
-        .window = &control,
-        .event = appEvent,
-        .shutdown = [](void* context, PrStudioApp* studio) {
-            Features& f = featuresOf(context);
-            prAppCancel(prStudioAppApp(studio), &f);
-            if (f.statusItem != nullptr)
-                prAppStatusItemDestroy(f.statusItem);
-            f.statusItem = nullptr;
-        },
-        .context = &features,
-    };
-    PrStatus status = prStudioAppRun(&app);
-    prImageCodecSetDestroy(images);
-    prCompressCodecSetDestroy(compress);
-    prFontSetDestroy(fonts);
-    prFontSystemDestroy(system);
-    if (status == PrStatus_NotSupported)
-        printError("app_features: no GPU device to render with\n");
-    return status == PrStatus_Ok ? 0 : 1;
+    x.app = prAppCreate(PrAppBackend_Default, &options);
+    if (x.app == nullptr) {
+        printError("app_features: the build has no platform application\n");
+        return 1;
+    }
+    prAppRun(x.app, PrAppHandler{.context = &x, .start = start, .event = appEvent, .shutdown = shutdown});
+    prAppDestroy(x.app);
+    return x.failed ? 1 : 0;
 }

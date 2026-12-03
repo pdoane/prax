@@ -1,7 +1,7 @@
 // Backend choices: the descriptor of an interface whose backend is chosen, and the choices that the environment makes.
 //
-// Each module with backends has a selector library, lib/<module>/select, which programs and composition libraries link.
-// A selector's Default reads the environment variable PR_BACKEND_<NAME> of its interface:
+// Each module with backends has a selector library, lib/<module>/select, which programs link. A selector's Default
+// reads the environment variable PR_BACKEND_<NAME> of its interface:
 //
 //     PR_BACKEND_GPU=vulkan
 //     PR_BACKEND_COMPRESS_DEFLATE=apple

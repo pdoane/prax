@@ -49,7 +49,7 @@ struct Structured {
         prHtmlViewSetViewport(view, PrVec2{400, 400});
         prHtmlViewSetMarking(view, PrLayoutMarking_Content);
         prHtmlViewFlush(view);
-        prLayoutCompositorPlay(compositor, 0, list);
+        prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), list);
         prHtmlStructureAppend(page, structure);
     }
 

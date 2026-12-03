@@ -186,7 +186,7 @@ PrGpuPipeline mipmapPipeline(GpuSharedDevice* device, PrGpuFormat format) {
     return pipeline;
 }
 
-// A capture's function and context, and what the texels that the read gives it hold.
+// A capture's function and context, and the swap chain's info for the texels that the read returns.
 struct GpuSharedCapture {
     PrGpuCaptureFn capture;
     void* PR_NULLABLE context;
@@ -279,6 +279,13 @@ void gpuSharedTextureForget(GpuSharedDevice* device, PrGpuTexture texture) {
     prMutexUnlock(&device->mutex);
 }
 
+void gpuSharedSwapChainInit(GpuSharedSwapChain* swapChain, PrGpuDevice* device, const PrSurface* surface,
+        const PrGpuSwapChainDesc* desc) {
+    swapChain->device = device;
+    swapChain->surface = *surface;
+    swapChain->desc = *desc;
+}
+
 PrGpuDevice* gpuSharedCommandsDevice(const PrGpuCommands* commands) {
     return static_cast<const GpuSharedCommands*>(commands)->device;
 }
@@ -302,6 +309,7 @@ PrGpuDevice* gpuSharedSwapChainDevice(const PrGpuSwapChain* swapChain) {
 PrGpuSwapChainInfo gpuSharedSwapChainInfo(const PrGpuSwapChain* swapChain) {
     const GpuSharedSwapChain* sc = static_cast<const GpuSharedSwapChain*>(swapChain);
     PrGpuSwapChainInfo info = sc->info;
+    info.intent = sc->desc.intent;
     info.sync = sc->sync;
     return info;
 }
@@ -378,14 +386,16 @@ void gpuSharedGenerateMipmaps(PrGpuCommands* commands, PrGpuTexture texture, PrG
     for (uint8_t level = 1; level < desc.levels; ++level) {
         PrGpuTexture from{};
         PrGpuTexture into{};
-        prGpuTextureCreateView(device, texture, PrGpuTextureViewDesc{
+        PrGpuTextureViewDesc fromView{
             .kind = PrGpuTextureKind_2d,
             .subresources = PrGpuSubresources{.firstLevel = uint8_t(level - 1), .levels = 1, .layers = 1},
-        }, &from);
-        prGpuTextureCreateView(device, texture, PrGpuTextureViewDesc{
+        };
+        prGpuTextureCreateView(device, texture, &fromView, &from);
+        PrGpuTextureViewDesc intoView{
             .kind = PrGpuTextureKind_2d,
             .subresources = PrGpuSubresources{.firstLevel = level, .levels = 1, .layers = 1},
-        }, &into);
+        };
+        prGpuTextureCreateView(device, texture, &intoView, &into);
         PrGpuPassDesc pass = prGpuPassDescColor(into, PrGpuLoad_Discard, PrColor{});
         pass.name = "mip level";
         prGpuCommandsSetTexture(commands, 0, from, sampler);

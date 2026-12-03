@@ -410,7 +410,7 @@ TEST_CASE("vulkan presents frames to a window's swap chain, and resizes it") {
     PrSurface surface{PrSurfaceKind_Hwnd, window};
     PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Sdr};
     PrGpuSwapChain* swapChain = nullptr;
-    REQUIRE(prGpuSwapChainCreate(f.device, &surface, &desc, &swapChain) == PrStatus_Ok);
+    REQUIRE(prGpuSwapChainCreate(f.device, surface, &desc, &swapChain) == PrStatus_Ok);
     CHECK(prGpuSwapChainInfo(swapChain).space == PrColorSpace_Srgb);
     const PrUVec2 extents[] = {{320, 240}, {320, 240}, {200, 100}, {200, 100}, {200, 100}};
     for (PrUVec2 extent : extents) {

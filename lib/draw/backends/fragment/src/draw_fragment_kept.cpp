@@ -550,7 +550,9 @@ bool fragmentSourceTexture(FragmentWalk& w, const PrDrawSource& source, PrRect t
         prAffine2Scale(PrVec2{width / prRectWidth(area), height / prRectHeight(area)}))));
     const PrDrawList* outer = w.list;
     w.list = source.list;
+    uint32_t perUseBefore = w.perUseGlyphs;
     fragmentRunCommands(w, prDrawListCommands(source.list), prDrawListCommandCount(source.list));
+    keeps = keeps && w.perUseGlyphs == perUseBefore;
     w.list = outer;
     w.transforms.pop();
     fragmentLeaveLayer(w);
@@ -625,6 +627,7 @@ void fragmentEmbed(FragmentWalk& w, const PrDrawList* list) {
         }
     }
     Counts before = countsOf(w);
+    uint32_t perUseBefore = w.perUseGlyphs;
     PrIRect drawnBefore{};
     if (w.tracks.last()) {
         drawnBefore = w.drawn.last();
@@ -648,7 +651,9 @@ void fragmentEmbed(FragmentWalk& w, const PrDrawList* list) {
     entry->key = key;
     entry->kept = false;
     w.list = outer;
-    if (!again)
+    // A list that drew a per-use glyph is not kept. The next build walks it again, and keeps it once its glyphs are
+    // final.
+    if (!again || w.perUseGlyphs != perUseBefore)
         return;
     entry->drawn = drawn;
     entry->whole = liesInside(w, list, key.transform);

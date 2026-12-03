@@ -1,5 +1,5 @@
 // The selector for lib/app's backends. It reports which application backends the build includes, and creates an
-// application of a given backend. Programs and composition libraries link it.
+// application of a given backend. Programs link it.
 
 #pragma once
 

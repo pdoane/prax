@@ -377,7 +377,16 @@ int main(int argc, char** argv) {
     host.compress = b.compress;
     host.now = clockFn;
     b.page = prHtmlPageCreate(&host);
-    PrLayoutCompositorDesc compositorDesc{.context = &b, .now = clockFn, .present = present, .canvasFilled = true};
+    PrLayoutCompositorDesc compositorDesc{
+        .context = &b,
+        .now = clockFn,
+        .present = present,
+        .target = [](void* PR_NULLABLE context) {
+            float ratio = static_cast<Bench*>(context)->pixelRatio;
+            return prAffine2Scale(PrVec2{ratio, ratio});
+        },
+        .canvasFilled = true,
+    };
     b.compositor = prLayoutCompositorCreate(&compositorDesc);
     PrHtmlViewDesc viewDesc{.page = b.page, .compositor = b.compositor, .jobBudget = b.jobBudget};
     b.view = prHtmlViewCreate(&viewDesc);

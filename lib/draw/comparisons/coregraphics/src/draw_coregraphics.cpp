@@ -931,7 +931,7 @@ void drawGlyphs(Renderer& r, const PrDrawCommand& c) {
     for (uint32_t i = 0; i < run->glyphCount; ++i) {
         uint16_t glyph = run->glyphs[i].id;
         float pixelsPerEm = prDrawGlyphPixelsPerEm(run, i, toTarget(r));
-        PrDrawList* drawn = prDrawGlyphCacheList(r.cg->glyphs, font, glyph, pixelsPerEm, &run->palette, foreground);
+        PrDrawList* drawn = prDrawGlyphCacheList(r.cg->glyphs, font, glyph, pixelsPerEm, &run->palette, foreground, nullptr);
         if (drawn != nullptr) {
             drawColorGlyph(r, c, drawn, i);
             continue;

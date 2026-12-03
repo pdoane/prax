@@ -432,7 +432,7 @@ Painted paintedAtTwoTimes(const char* html) {
         prHtmlViewSetViewport(view, PrVec2{800, 600});
         PrDrawList* list = prDrawListCreate();
         prHtmlViewFlush(view);
-        prLayoutCompositorPlay(compositor, 0, list);
+        prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), list);
         prHtmlViewDestroy(view);
         prLayoutCompositorDestroy(compositor);
         PrRawString dump = prDrawListDump(list);

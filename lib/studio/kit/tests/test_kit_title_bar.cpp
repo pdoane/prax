@@ -1,9 +1,13 @@
 // Studio Kit's title bar: its band drags the window, its controls take presses, and its window buttons are the
-// system's.
+// system's. Also the window root that holds the title bar, and the palette that follows the user's color scheme.
 
+#include "pr/app_backend.h"
 #include "pr/kit_box.h"
 #include "pr/kit_button.h"
+#include "pr/kit_theme.h"
 #include "pr/kit_title_bar.h"
+#include "pr/kit_window.h"
+#include "pr/mem.h"
 #include "pr/span.h"
 #include "pr/ui.h"
 
@@ -71,4 +75,75 @@ TEST_CASE("a title bar keeps its content out of the system's insets, and a windo
     f.frame();
     f.frame();
     CHECK(regionsOf(f).isEmpty());
+}
+
+TEST_CASE("a window's root pads its content to the safe area, below its own title bar, where keys start") {
+    KitFixture f;
+    PrKitWindow window{.safeArea = {.top = 20, .right = 0, .bottom = 10, .left = 30}};
+    f.window = &window;
+    PrLayoutNode inner = kPrLayoutNodeNone;
+    f.build = [&](PrLayoutNode root) { inner = prKitBox(f.kit, root, PrKitBox{}, {}); };
+    f.frame();
+    f.frame();
+    CHECK(f.parts.titleBar == kPrLayoutNodeNone);
+    PrRect content = f.bounds(inner);
+    CHECK(content.left == 30);
+    CHECK(content.top == 20);
+    CHECK(regionsOf(f).isEmpty());
+
+    // A custom title bar is at the top, and drags the window. The content fills the rest.
+    window = PrKitWindow{.titleBar = {.height = 28}, .decoration = PrAppWindowDecoration_Custom};
+    f.frame();
+    f.frame();
+    REQUIRE(f.parts.titleBar != kPrLayoutNodeNone);
+    CHECK(f.parts.content != f.parts.titleBar);
+    CHECK(f.bounds(inner).top >= 28);
+    REQUIRE(!regionsOf(f).isEmpty());
+    CHECK(regionsOf(f)[0].kind == PrAppTitleBarRegionKind_Drag);
+}
+
+TEST_CASE("over a backdrop, a window's root leaves the canvas to the backdrop") {
+    KitFixture f;
+    PrKitWindow window{};
+    f.window = &window;
+    f.frame();
+    PrColor opaque = prColorFromColor16(prLayoutSceneCanvasColor(prLayoutTreeScene(f.tree)));
+    CHECK(opaque.a == 1);
+    window.backdrop = PrAppWindowBackdrop_Blur;
+    f.frame();
+    PrColor shown = prColorFromColor16(prLayoutSceneCanvasColor(prLayoutTreeScene(f.tree)));
+    CHECK(shown.a == 0);
+}
+
+TEST_CASE("a kit's palette follows the color scheme, and the same palette changes nothing") {
+    KitFixture f;
+    PrKitPalette light = prKitPaletteStudio(prKitThemeVariantFromColorScheme(PrAppColorScheme_Light));
+    PrKitPalette dark = prKitPaletteStudio(prKitThemeVariantFromColorScheme(PrAppColorScheme_Dark));
+    CHECK_FALSE(prMemEquals(&light, &dark, sizeof light));
+    prKitSetPalette(f.kit, &dark);
+    CHECK(prMemEquals(&f.kit->theme.palette, &dark, sizeof dark));
+    PrKitLook look = f.kit->looks[PrKitLookId_Count - 1];
+    prKitSetPalette(f.kit, &light);
+    CHECK(prMemEquals(&f.kit->theme.palette, &light, sizeof light));
+    CHECK_FALSE(prMemEquals(&f.kit->looks[PrKitLookId_Count - 1], &look, sizeof look));
+    // Studio's palette for a scheme is the palette of the scheme's variant.
+    prKitSetStudioPalette(f.kit, PrAppColorScheme_Dark);
+    CHECK(prMemEquals(&f.kit->theme.palette, &dark, sizeof dark));
+}
+
+TEST_CASE("a kit window takes its title bar, safe area, backdrop and decoration from the window's frame") {
+    PrAppFrame frame{
+        .titleBar = {.height = 28},
+        .backdrop = PrAppWindowBackdrop_Blur,
+        .safeArea = {.top = 4, .left = 6},
+    };
+    struct StateWindow : PrAppWindow {};
+    StateWindow window{};
+    window.stateFn = [](const PrAppWindow*) -> PrAppWindowState { return PrAppWindowState_Maximized; };
+    PrKitWindow kitWindow = prKitWindowFromAppFrame(&frame, &window, PrAppWindowDecoration_Custom);
+    CHECK(kitWindow.titleBar.height == 28);
+    CHECK(kitWindow.backdrop == PrAppWindowBackdrop_Blur);
+    CHECK(kitWindow.safeArea.left == 6);
+    CHECK(kitWindow.decoration == PrAppWindowDecoration_Custom);
+    CHECK(kitWindow.maximized);
 }

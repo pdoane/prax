@@ -396,6 +396,35 @@ struct UiDeferred {
     void* PR_NULLABLE context;
 };
 
+struct Ui;
+
+// The window that shows a portal's viewport (prUiSetRenderer). It holds the parent, kind, modality and passthrough that
+// the window was opened with. A change to any of them replaces the window. It holds the portal's placement, extent and
+// root as of the last frame, the presenter once the window has presented, and the list that the window's frames play
+// the viewport into. It also holds what the window last presented: the revision of the root's drawing
+// (prLayoutNodeDrawingRevision), the cursor and the drop answer. The window draws again only if one of these changes,
+// if the compositor scrolled, or if its last frame presented nothing. `kept` marks the windows that the frame's portals
+// keep while showPortalWindows decides which to close.
+struct UiPortalWindow {
+    Ui* ui;
+    PrUiViewport viewport;
+    PrAppWindow* window;
+    PrUiViewport parent;
+    PrUiPortalKind kind;
+    bool modal;
+    bool passthrough;
+    PrAppPopupPlacement placement;
+    PrVec2 extent;
+    PrLayoutNode root;
+    PrDrawPresenter* PR_NULLABLE presenter;
+    PrDrawList* list;
+    bool presented;
+    uint64_t drawn;
+    PrAppCursor cursor;
+    PrAppDragOperation dropOperation;
+    bool kept;
+};
+
 // A context: the data it holds for the tree's nodes, its rounds, and the input that it routes.
 struct Ui {
     PrLayoutTree* tree;
@@ -578,12 +607,25 @@ struct Ui {
 
     // --- Portals ---
 
-    // The portals of the committed tree and of the round being built, by their place in their last round. A host shows
-    // each in a viewport of its own, whose root has `portalRootStyle`, laid out in `portalExtent`.
+    // The portals of the committed tree and of the round being built, in the order of their last round. While `hosted`,
+    // each portal shows in a viewport of its own, laid out in `portalExtent`, whose root has `portalRootStyle`. The
+    // viewport shows in a window of `portalWindows`, which lists each portal's window after its parent's, and which
+    // presents with `portalRenderer` and `portalDisplay`. The portals are hosted if the context's window belongs to a
+    // Desktop application.
     RawArray<UiPortal> portals;
     uint32_t portalOrder;           // the number of portals that the round being built has created
     bool hosted;
-    PrUiHost host;
+    PrDrawRenderer* PR_NULLABLE portalRenderer;
+    PrDrawDisplay* PR_NULLABLE portalDisplay;
+    uint32_t portalScrolls;         // the compositor's count of scrolls when the portals' windows last drew
+
+    // The extent, in px, of the work area of `workDisplay`, the display that showed the context's window at the last
+    // frame that laid out the portals, or kPrAppDisplayNone if none is known. A frame enumerates the displays only when
+    // the window moves to another display or the frame's display changes.
+    PrAppDisplayId workDisplay;
+    PrVec2 workExtent;
+
+    RawArray<UiPortalWindow*> portalWindows;
     PrLayoutStyleIndex portalRootStyle;
     PrVec2 portalExtent;
     RawArray<PrLayoutRoot> roots;    // the roots of the round's layout
@@ -745,11 +787,21 @@ const UiPortal* PR_NULLABLE hostedPortal(const Ui* ui, PrUiViewport viewport) {
     return nullptr;
 }
 
+// Returns the index in the context's portal windows of the window of `viewport`, or kArrayMissing.
+uint32_t portalWindowIndex(const Ui* ui, PrUiViewport viewport) {
+    for (uint32_t i = 0; i < ui->portalWindows.count; ++i) {
+        if (ui->portalWindows.data[i]->viewport == viewport)
+            return i;
+    }
+    return kArrayMissing;
+}
+
 // Returns the window that shows `viewport`, or null if none does.
 PrAppWindow* PR_NULLABLE viewportWindow(const Ui* ui, PrUiViewport viewport) {
     if (viewport == kPrUiViewportMain)
         return ui->window;
-    return ui->hosted ? ui->host.window(ui->host.context, viewport) : nullptr;
+    uint32_t index = portalWindowIndex(ui, viewport);
+    return index != kArrayMissing ? ui->portalWindows.data[index]->window : nullptr;
 }
 
 // Writes `point`, in px of viewport `from`, to `out` in px of viewport `to`, through the display that their windows are
@@ -1418,10 +1470,10 @@ void commit(Ui* ui) {
     const PrLayoutScene* scene = prLayoutTreeScene(ui->tree);
     ui->scrollOffsets.resize(prLayoutSceneScrolls(ui->tree, scene, nullptr, 0));
     prLayoutSceneScrolls(ui->tree, scene, ui->scrollOffsets.data, ui->scrollOffsets.count);
-    float ratio = ui->display.pixelRatio;
+    // The scene is committed in px. Each window's frame scales it to the pixels of its target.
     PrLayoutCommit commit{
         .scene = scene,
-        .transform = prAffine2Scale(PrVec2{ratio, ratio}),
+        .transform = prAffine2Identity(),
         .scrolls = ui->scrollOffsets.data,
         .scrollCount = ui->scrollOffsets.count,
     };
@@ -2750,6 +2802,277 @@ void memoRebuild(void* PR_NULLABLE context, PrUi* pub, PrLayoutNode node) {
     buildMemo(ui, pub, node, *record.type, record.context, record.inputs, nullptr);
 }
 
+// Queues the event for `viewport` (prUiPushEvent).
+void queueEvent(Ui* ui, PrUiViewport viewport, const PrAppEvent* event) {
+    PR_ASSERT(!ui->building);
+    UiQueued queued{
+        .event = *event,
+        .viewport = viewport,
+        .textStart = ui->queueText.count,
+        .target = kPrLayoutNodeNone,
+    };
+    // The queue holds the text, and the event holds its size alone.
+    PrStringView text = prAppEventText(event);
+    prAppEventSetText(&queued.event, PrStringView{nullptr, text.size});
+    if (text.size != 0)
+        ui->queueText.append(text.data, uint32_t(text.size));
+    // An event's source is valid only during the event, so the queue keeps it until the round that routes the event.
+    if (prAppEventSource(event) != kPrAppDataSourceNone && ui->window != nullptr) {
+        queued.retainer = prAppWindowApp(ui->window);
+        prAppEventRetain(queued.retainer, event);
+    }
+    ui->queue.push(queued);
+}
+
+// Returns the viewport that shows `node` (prUiNodeViewport).
+PrUiViewport nodeViewportOf(const Ui* ui, PrLayoutNode node) {
+    PrLayoutNode top = node;
+    for (PrLayoutNode at = node; at != kPrLayoutNodeNone; at = parentOf(ui, at))
+        top = at;
+    for (uint32_t i = 0; i < ui->portals.count; ++i) {
+        const UiPortal& s = ui->portals.data[i];
+        if (s.root != kPrLayoutNodeNone && s.root == top)
+            return s.key;
+    }
+    return kPrUiViewportMain;
+}
+
+// Returns the context's output (prUiOutput).
+PrAppOutput outputOf(const Ui* ui) {
+    // A caret in a portal's viewport is in that viewport's window.
+    PrUiViewport focused = nodeViewportOf(ui, ui->focus);
+    PrAppWindow* textInputWindow = focused != kPrUiViewportMain ? viewportWindow(ui, focused) : nullptr;
+    // The compositor wants frames as its scrollbars fade, at a time on its clock in milliseconds.
+    double fade = prLayoutCompositorFrameTime(ui->compositor) / 1000;
+    double frameTime = fade != 0 && (ui->frameTime == 0 || fade < ui->frameTime) ? fade : ui->frameTime;
+    return PrAppOutput{
+        .cursor = ui->cursor,
+        .wantsFrame = ui->frameRequested || ui->tweening || ui->repeating || ui->nextActivations.count != 0 ||
+            ui->queue.count != 0 || prLayoutCompositorWantsFrame(ui->compositor),
+        .hasTextInput = ui->hasTextInput,
+        .textInputKind = ui->textInputKind,
+        .textInput = ui->textInput,
+        .textInputWindow = textInputWindow,
+        .frameTime = frameTime,
+        .titleBarRegions = ui->titleBarRegions.data,
+        .titleBarRegionCount = ui->titleBarRegions.count,
+        .dropOperation = dropOperationOf(ui),
+    };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Portal windows
+
+// Returns true if the pointer passes through the portal.
+bool passesThrough(const UiPortal& s) {
+    return (s.flags & (PrUiFlag_Transparent | PrUiFlag_SubtreeTransparent)) != 0;
+}
+
+// Returns the extent of a portal's window in whole px for the portal's extent: rounded, and at least 1 on each axis.
+PrUVec2 portalWindowExtent(PrVec2 extent) {
+    uint32_t x = uint32_t(extent.x + 0.5f);
+    uint32_t y = uint32_t(extent.y + 0.5f);
+    return PrUVec2{x > 0 ? x : 1, y > 0 ? y : 1};
+}
+
+bool samePlacement(const PrAppPopupPlacement& a, const PrAppPopupPlacement& b) {
+    return prMemEquals(&a.anchor, &b.anchor, sizeof a.anchor) && a.side == b.side && a.align == b.align &&
+        a.adjust == b.adjust && a.offset.x == b.offset.x && a.offset.y == b.offset.y;
+}
+
+// Returns the extent of the work area of the display that shows the context's window, in px, or zero if the platform
+// does not report it. The extent is cached for the display (Ui::workDisplay).
+PrVec2 workExtentOf(Ui* ui) {
+    PrAppDisplayPosition at{};
+    if (!prAppWindowPosition(ui->window, &at))
+        return PrVec2{};
+    if (at.display != kPrAppDisplayNone && at.display == ui->workDisplay)
+        return ui->workExtent;
+    PrAppDisplayInfo display{};
+    if (!prAppDisplayInfoFromId(prAppWindowApp(ui->window), at.display, &display))
+        return PrVec2{};
+    ui->workDisplay = at.display;
+    ui->workExtent =
+        PrVec2{display.workArea.right - display.workArea.left, display.workArea.bottom - display.workArea.top};
+    return ui->workExtent;
+}
+
+bool portalWindowOpen(void*, PrAppWindow* window, const PrAppFrame*) {
+    prAppWindowRequestFrame(window);
+    return true;
+}
+
+// Plays the portal's viewport at the frame's pixel ratio and presents it with the window's presenter, which the first
+// frame that has a renderer creates. The window shows the context's cursor and answers drags as the context does. The
+// rest of the output, the caret included, is in the output of the context's window.
+PrAppOutput portalWindowFrame(void* context, PrAppWindow* window, const PrAppFrame* frame) {
+    UiPortalWindow* p = static_cast<UiPortalWindow*>(context);
+    Ui* ui = p->ui;
+    PrAppOutput output = outputOf(ui);
+    p->cursor = output.cursor;
+    p->dropOperation = output.dropOperation;
+    p->drawn = prLayoutNodeDrawingRevision(ui->tree, p->root);
+    p->presented = false;
+    if (ui->portalRenderer != nullptr && p->presenter == nullptr) {
+        PrDrawPresenterDesc desc{
+            .renderer = ui->portalRenderer,
+            .display = ui->portalDisplay,
+            .surface = prAppWindowSurface(window),
+            .swapChain = {.intent = PrGpuSwapChainIntent_Sdr},
+        };
+        prDrawPresenterCreate(&desc, &p->presenter);
+    }
+    if (p->presenter != nullptr) {
+        prDrawPresenterWait(p->presenter);
+        float ratio = frame->display.pixelRatio;
+        prDrawListClear(p->list);
+        PrColor16 canvas = prLayoutCompositorPlay(ui->compositor, p->viewport, prAffine2Scale(PrVec2{ratio, ratio}), p->list);
+        PrDrawPresentDesc present{
+            .list = p->list,
+            .extent = prAppFrameTargetExtent(frame),
+            .clear = canvas,
+            .headroom = frame->display.headroom,
+            .gamut = frame->display.gamut,
+        };
+        p->presented = prDrawPresenterPresent(p->presenter, &present) == PrStatus_Ok;
+    }
+    return PrAppOutput{.cursor = p->cursor, .frameTime = output.frameTime, .dropOperation = p->dropOperation};
+}
+
+// Queues the event for the portal's viewport and requests a frame of the context's window, which routes it. A request
+// to close the window is ignored, because the portal closes only when its widget's state closes it.
+void portalWindowEvent(void* context, PrAppWindow*, const PrAppEvent* event) {
+    UiPortalWindow* p = static_cast<UiPortalWindow*>(context);
+    if (event->kind == PrAppEventKind_CloseRequested)
+        return;
+    queueEvent(p->ui, p->viewport, event);
+    prAppWindowRequestFrame(p->ui->window);
+}
+
+// Opens a window for the portal against `parent`, the window of the viewport that the portal floats from. Returns null
+// if the platform opens none.
+UiPortalWindow* PR_NULLABLE openPortalWindow(Ui* ui, const UiPortal& s, PrAppWindow* parent) {
+    UiPortalWindow* p = allocZeroed<UiPortalWindow>();
+    *p = UiPortalWindow{
+        .ui = ui,
+        .viewport = s.key,
+        .parent = s.desc.parent,
+        .kind = s.desc.kind,
+        .modal = s.desc.modal,
+        .passthrough = passesThrough(s),
+        .placement = s.desc.placement,
+        .extent = s.extent,
+        .root = s.root,
+        .list = prDrawListCreate(),
+    };
+    bool dialog = s.desc.kind == PrUiPortalKind_Dialog;
+    PrAppWindowDesc desc{
+        .extent = portalWindowExtent(s.extent),
+        .role = PrAppWindowRole(dialog ? PrAppWindowRole_Dialog : PrAppWindowRole_Popup),
+        .parent = parent,
+        .modal = s.desc.modal,
+        .decoration = PrAppWindowDecoration_None,
+        .pointerPassthrough = p->passthrough,
+        .placement = PrAppWindowPlacement(dialog ? PrAppWindowPlacement_Center : PrAppWindowPlacement_Default),
+        .popup = s.desc.placement,
+        .handler = {.context = p, .open = portalWindowOpen, .frame = portalWindowFrame, .event = portalWindowEvent},
+    };
+    if (prAppWindowCreate(prAppWindowApp(ui->window), &desc, &p->window) != PrStatus_Ok) {
+        prDrawListRelease(p->list);
+        prMemoryFree(p);
+        return nullptr;
+    }
+    ui->portalWindows.push(p);
+    return p;
+}
+
+// Destroys the presenter of the portal's window, then closes the window and frees it.
+void closePortalWindow(Ui* ui, uint32_t index) {
+    UiPortalWindow* p = ui->portalWindows.data[index];
+    prDrawPresenterDestroy(p->presenter);
+    prAppWindowDestroy(p->window);
+    prDrawListRelease(p->list);
+    prMemoryFree(p);
+    ui->portalWindows.erase(index);
+}
+
+// Closes every portal's window, each before its parent's.
+void closePortalWindows(Ui* ui) {
+    while (ui->portalWindows.count != 0)
+        closePortalWindow(ui, ui->portalWindows.count - 1);
+    ui->portalWindows.reset();
+}
+
+// Sets whether the portals are hosted: whether the context's window belongs to a Desktop application, the only window
+// model with separate windows for popups and dialogs.
+void decideHosted(Ui* ui) {
+    ui->hosted = ui->window != nullptr && prAppWindowModel(prAppWindowApp(ui->window)) == PrAppWindowModel_Desktop;
+}
+
+// Updates the portals' windows to match the frame's portals. Closes the window of each portal that is gone, that
+// changed parent, kind, modality or passthrough, or whose parent's window closes. Opens a window for each new portal,
+// and moves and resizes the rest. A window draws again if it is new, if the drawing of the portal's root, the cursor or
+// the drop answer changed, or if the compositor scrolled since the windows last drew.
+void showPortalWindows(Ui* ui) {
+    if (!ui->hosted)
+        return;
+    for (UiPortalWindow* p : ui->portalWindows)
+        p->kept = false;
+    // A portal comes after its parent, so that the parent's window is decided first.
+    for (uint32_t i = 0; i < ui->portals.count; ++i) {
+        const UiPortal& s = ui->portals.data[i];
+        uint32_t index = s.root != kPrLayoutNodeNone ? portalWindowIndex(ui, s.key) : kArrayMissing;
+        if (index == kArrayMissing)
+            continue;
+        UiPortalWindow& p = *ui->portalWindows.data[index];
+        bool parentKept = s.desc.parent == kPrUiViewportMain;
+        if (!parentKept) {
+            uint32_t parent = portalWindowIndex(ui, s.desc.parent);
+            parentKept = parent != kArrayMissing && ui->portalWindows.data[parent]->kept;
+        }
+        p.kept = parentKept && p.parent == s.desc.parent && p.kind == s.desc.kind && p.modal == s.desc.modal &&
+            p.passthrough == passesThrough(s);
+    }
+    for (uint32_t i = ui->portalWindows.count; i-- > 0;) {
+        if (!ui->portalWindows.data[i]->kept)
+            closePortalWindow(ui, i);
+    }
+    if (ui->portals.count == 0)
+        return;
+    PrAppOutput output = outputOf(ui);
+    // Scroll offsets reach the compositor without a change to a drawing, so a scroll redraws every portal's window.
+    uint32_t scrolls = prLayoutCompositorStats(ui->compositor).scrolls;
+    bool scrolled = scrolls != ui->portalScrolls;
+    ui->portalScrolls = scrolls;
+    for (uint32_t i = 0; i < ui->portals.count; ++i) {
+        const UiPortal& s = ui->portals.data[i];
+        if (s.root == kPrLayoutNodeNone || s.extent.x <= 0 || s.extent.y <= 0)
+            continue;
+        uint32_t index = portalWindowIndex(ui, s.key);
+        if (index == kArrayMissing) {
+            PrAppWindow* parent = viewportWindow(ui, s.desc.parent);
+            UiPortalWindow* opened = parent != nullptr ? openPortalWindow(ui, s, parent) : nullptr;
+            if (opened != nullptr)
+                prAppWindowRequestFrame(opened->window);
+            continue;
+        }
+        UiPortalWindow& p = *ui->portalWindows.data[index];
+        PrUVec2 extent = portalWindowExtent(s.extent);
+        PrUVec2 was = portalWindowExtent(p.extent);
+        if (extent.x != was.x || extent.y != was.y)
+            prAppWindowSetExtent(p.window, extent);
+        if (s.desc.kind == PrUiPortalKind_Popup && !samePlacement(s.desc.placement, p.placement))
+            prAppWindowSetPopupPlacement(p.window, &s.desc.placement);
+        p.placement = s.desc.placement;
+        p.extent = s.extent;
+        p.root = s.root;
+        bool changed = scrolled || !p.presented || prLayoutNodeDrawingRevision(ui->tree, s.root) != p.drawn ||
+            output.cursor != p.cursor || output.dropOperation != p.dropOperation;
+        if (changed)
+            prAppWindowRequestFrame(p.window);
+    }
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -2781,6 +3104,7 @@ PrUi* prUiCreate(const PrUiDesc* desc) {
 void prUiDestroy(PrUi* PR_NULLABLE ui) {
     if (ui == nullptr)
         return;
+    closePortalWindows(ui);
     cancelPaste(ui);
     releaseRetained(ui);
     ui->retained.reset();
@@ -2867,9 +3191,13 @@ PrLayoutTree* prUiTree(const PrUi* ui) {
 }
 
 void prUiSetWindow(PrUi* ui, PrAppWindow* PR_NULLABLE window) {
-    if (window != ui->window)
+    PR_ASSERT(!ui->building);
+    if (window != ui->window) {
         cancelPaste(ui);
+        closePortalWindows(ui);
+    }
     ui->window = window;
+    decideHosted(ui);
 }
 
 PrAppWindow* PR_NULLABLE prUiWindow(const PrUi* ui) {
@@ -2877,24 +3205,7 @@ PrAppWindow* PR_NULLABLE prUiWindow(const PrUi* ui) {
 }
 
 void prUiPushEvent(PrUi* ui, PrUiViewport viewport, const PrAppEvent* event) {
-    PR_ASSERT(!ui->building);
-    UiQueued queued{
-        .event = *event,
-        .viewport = viewport,
-        .textStart = ui->queueText.count,
-        .target = kPrLayoutNodeNone,
-    };
-    // The queue holds the text, and the event holds its size alone.
-    PrStringView text = prAppEventText(event);
-    prAppEventSetText(&queued.event, PrStringView{nullptr, text.size});
-    if (text.size != 0)
-        ui->queueText.append(text.data, uint32_t(text.size));
-    // An event's source is valid only during the event, so the queue keeps it until the round that routes the event.
-    if (prAppEventSource(event) != kPrAppDataSourceNone && ui->window != nullptr) {
-        queued.retainer = prAppWindowApp(ui->window);
-        prAppEventRetain(queued.retainer, event);
-    }
-    ui->queue.push(queued);
+    queueEvent(ui, viewport, event);
 }
 
 void prUiPaste(PrUi* ui, PrLayoutNode control) {
@@ -2907,6 +3218,17 @@ void prUiPaste(PrUi* ui, PrLayoutNode control) {
     prAppDataReadText(prAppWindowApp(ui->window), kPrAppDataSourceClipboard, pasteRead, ui);
 }
 
+PrUiFrameDesc prUiFrameDescFromAppFrame(const PrAppFrame* frame, uint32_t maxRounds) {
+    return PrUiFrameDesc{
+        .time = frame->time,
+        .delta = frame->delta,
+        .extent = frame->extent,
+        .maxRounds = maxRounds,
+        .display = frame->display,
+        .preferences = frame->preferences,
+    };
+}
+
 uint32_t prUiFrame(PrUi* ui, const PrUiFrameDesc* desc, PrUiBuildFn build, void* PR_NULLABLE context) {
     PR_ASSERT(!ui->building);
     PR_ASSERT(desc->display.pixelRatio > 0);
@@ -2914,6 +3236,7 @@ uint32_t prUiFrame(PrUi* ui, const PrUiFrameDesc* desc, PrUiBuildFn build, void*
     if (ui->display != desc->display || ui->preferences != desc->preferences) {
         ui->resetRound = ui->roundId + 1;
         ++ui->epoch;
+        ui->workDisplay = kPrAppDisplayNone;
     }
     ui->display = desc->display;
     ui->preferences = desc->preferences;
@@ -2923,8 +3246,9 @@ uint32_t prUiFrame(PrUi* ui, const PrUiFrameDesc* desc, PrUiBuildFn build, void*
     prLayoutTreeSetScrollbarsWhileActive(ui->tree,
         desc->preferences.scrollbarVisibility == PrAppScrollbarVisibility_WhileActive);
     ui->viewport = desc->extent;
-    bool bounded = desc->portalExtent.x > 0 && desc->portalExtent.y > 0;
-    ui->portalExtent = bounded ? desc->portalExtent : desc->extent;
+    // The portals' own viewports are laid out in the work area of the display.
+    PrVec2 work = ui->hosted ? workExtentOf(ui) : PrVec2{};
+    ui->portalExtent = work.x > 0 && work.y > 0 ? work : desc->extent;
     if (prLayoutTreeTargetPixelRatio(ui->tree) != desc->display.pixelRatio)
         prLayoutTreeSetTargetPixelRatio(ui->tree, desc->display.pixelRatio);
     uint32_t limit = desc->maxRounds != 0 ? desc->maxRounds : 1;
@@ -2972,6 +3296,7 @@ uint32_t prUiFrame(PrUi* ui, const PrUiFrameDesc* desc, PrUiBuildFn build, void*
     buildTitleBarRegions(ui);
     compactQueue(ui);
     commit(ui);
+    showPortalWindows(ui);
     return rounds;
 }
 
@@ -3101,45 +3426,22 @@ PrLayoutNode prUiPortal(PrUi* ui, PrUiKey key, const PrUiPortalDesc* desc, PrUiF
 }
 
 PrUiViewport prUiNodeViewport(const PrUi* ui, PrLayoutNode node) {
-    PrLayoutNode top = node;
-    for (PrLayoutNode at = node; at != kPrLayoutNodeNone; at = parentOf(ui, at))
-        top = at;
-    for (uint32_t i = 0; i < ui->portals.count; ++i) {
-        const UiPortal& s = ui->portals.data[i];
-        if (s.root != kPrLayoutNodeNone && s.root == top)
-            return s.key;
-    }
-    return kPrUiViewportMain;
+    return nodeViewportOf(ui, node);
 }
 
-void prUiSetHost(PrUi* ui, const PrUiHost* PR_NULLABLE host) {
+void prUiSetRenderer(PrUi* ui, PrDrawRenderer* PR_NULLABLE renderer, PrDrawDisplay* PR_NULLABLE display) {
     PR_ASSERT(!ui->building);
-    ui->hosted = host != nullptr;
-    ui->host = host != nullptr ? *host : PrUiHost{};
-}
-
-uint32_t prUiViewports(const PrUi* ui, PrUiViewportInfo* PR_NULLABLE out, uint32_t capacity) {
-    uint32_t count = 0;
-    for (uint32_t i = 0; i < ui->portals.count; ++i) {
-        const UiPortal& s = ui->portals.data[i];
-        if (s.root == kPrLayoutNodeNone)
-            continue;
-        if (count < capacity) {
-            out[count] = PrUiViewportInfo{
-                .viewport = s.key,
-                .parent = s.desc.parent,
-                .kind = s.desc.kind,
-                .modal = s.desc.modal,
-                .passthrough = (s.flags & (PrUiFlag_Transparent | PrUiFlag_SubtreeTransparent)) != 0,
-                .placement = s.desc.placement,
-                .top = s.desc.top,
-                .root = s.root,
-                .extent = s.extent,
-            };
-        }
-        ++count;
+    PR_ASSERT((renderer == nullptr) == (display == nullptr));
+    if (renderer == ui->portalRenderer && display == ui->portalDisplay)
+        return;
+    for (UiPortalWindow* p : ui->portalWindows) {
+        prDrawPresenterDestroy(p->presenter);
+        p->presenter = nullptr;
+        p->presented = false;
+        prAppWindowRequestFrame(p->window);
     }
-    return count;
+    ui->portalRenderer = renderer;
+    ui->portalDisplay = display;
 }
 
 void* prUiProvide(PrUi* ui, PrLayoutNode node, const void* owner, uint64_t key, uint32_t size) {
@@ -3265,25 +3567,7 @@ void prUiTitleBarRegion(PrUi* ui, PrLayoutNode node, PrAppTitleBarRegionKind kin
 }
 
 PrAppOutput prUiOutput(const PrUi* ui) {
-    // A caret in a portal's viewport is in that viewport's window.
-    PrUiViewport focused = prUiNodeViewport(ui, ui->focus);
-    PrAppWindow* textInputWindow = focused != kPrUiViewportMain ? viewportWindow(ui, focused) : nullptr;
-    // The compositor wants frames as its scrollbars fade, at a time on its clock in milliseconds.
-    double fade = prLayoutCompositorFrameTime(ui->compositor) / 1000;
-    double frameTime = fade != 0 && (ui->frameTime == 0 || fade < ui->frameTime) ? fade : ui->frameTime;
-    return PrAppOutput{
-        .cursor = ui->cursor,
-        .wantsFrame = ui->frameRequested || ui->tweening || ui->repeating || ui->nextActivations.count != 0 ||
-            ui->queue.count != 0 || prLayoutCompositorWantsFrame(ui->compositor),
-        .hasTextInput = ui->hasTextInput,
-        .textInputKind = ui->textInputKind,
-        .textInput = ui->textInput,
-        .textInputWindow = textInputWindow,
-        .frameTime = frameTime,
-        .titleBarRegions = ui->titleBarRegions.data,
-        .titleBarRegionCount = ui->titleBarRegions.count,
-        .dropOperation = dropOperationOf(ui),
-    };
+    return outputOf(ui);
 }
 
 bool prUiIsPressed(const PrUi* ui, PrLayoutNode node, uint8_t button) {

@@ -84,7 +84,7 @@ void chosen(Features& f, uint64_t tag) {
         case Tag_Paste:
             // The Paste item pastes the clipboard's text into the control window's focused field.
             if (f.control != nullptr) {
-                PrUi* ui = prStudioWindowUi(f.control);
+                PrUi* ui = f.control->ui;
                 prUiPaste(ui, prUiFocus(ui));
             }
             break;
@@ -152,7 +152,7 @@ void installMenuBar(Features& f) {
         {.role = PrAppMenuRole_Help, .submenu = &help},
     };
     PrAppMenu bar{.tag = Tag_MenuBar, .items = top, .count = uint32_t(countOf(top))};
-    prAppSetMenuBar(appOf(f), f.appMenuBar ? &bar : nullptr);
+    prAppSetMenuBar(f.app, f.appMenuBar ? &bar : nullptr);
 
     static const PrAppMenuItem kOwn[] = {{.tag = Tag_WindowOnly, .title = "An item of this window alone"}};
     PrAppMenu own{.tag = Tag_WindowBarMenu, .title = "This Window", .items = kOwn, .count = uint32_t(countOf(kOwn))};
@@ -183,12 +183,12 @@ void showStatusItem(Features& f) {
         prAppStatusItemSet(f.statusItem, &desc);
         return;
     }
-    PrStatus status = prAppStatusItemCreate(appOf(f), &desc, &f.statusItem);
+    PrStatus status = prAppStatusItemCreate(f.app, &desc, &f.statusItem);
     logLine(f, format("status item: {}", statusName(status)));
 }
 
-void pageMenus(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
+void pageMenus(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
     PrLayoutNode s = section(kit, parent, "MENU BARS");
     PrLayoutNode r = row(kit, s);
     PrLayoutNode app = prKitToggle(kit, r, {.value = &f.appMenuBar, .label = "Application's menu bar"}, {});
@@ -209,7 +209,7 @@ void pageMenus(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
     });
     prKitLabel(kit, area, {.text = "Right-click here"}, {.tone = PrKitTone_Muted});
     // A secondary click on the area opens the system's context menu at the pointer.
-    PrUi* ui = prStudioWindowUi(window);
+    PrUi* ui = window.ui;
     prUiSetFlags(ui, area, PrUiFlag_Pressable);
     PrVec2 at{};
     if (prUiClicked(ui, area, 1) && prUiPointer(ui, nullptr, &at)) {
@@ -220,12 +220,12 @@ void pageMenus(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
             {.title = "Checked", .flags = PrAppMenuItemFlag_Checked},
         };
         PrAppMenu menu{.tag = Tag_ContextMenu, .items = kItems, .count = uint32_t(countOf(kItems))};
-        prAppWindowShowMenu(prStudioWindowAppWindow(window), &menu, at);
+        prAppWindowShowMenu(window.window, &menu, at);
     }
 }
 
-void pageStatusItems(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
+void pageStatusItems(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
     PrLayoutNode s = section(kit, parent, "STATUS ITEM");
     PrLayoutNode r = row(kit, s);
     if (button(kit, r, f.statusItem == nullptr ? "Add status item" : "Update status item"))

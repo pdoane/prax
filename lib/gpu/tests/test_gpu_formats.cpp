@@ -692,8 +692,8 @@ TEST_CASE("a device samples the blocks of each compressed format that it has, as
             PrGpuTexture second{};
             PrGpuSubresources secondLevel{.firstLevel = 1, .levels = 1};
             PrGpuTextureKind flat = PrGpuTextureKind_2d;
-            REQUIRE(prGpuTextureCreateView(f.device, uploaded,
-                PrGpuTextureViewDesc{.kind = flat, .subresources = secondLevel}, &second) == PrStatus_Ok);
+            PrGpuTextureViewDesc secondView{.kind = flat, .subresources = secondLevel};
+            REQUIRE(prGpuTextureCreateView(f.device, uploaded, &secondView, &second) == PrStatus_Ok);
             CHECK(mismatches(format, halfBlocks.data(), kHalfColumns, half, sample(f, second), tolerance) == 0);
             prGpuTextureRelease(f.device, second);
             prGpuTextureRelease(f.device, uploaded);
@@ -718,8 +718,8 @@ TEST_CASE("a device samples the blocks of each compressed format that it has, as
                 PrGpuAccessFlag_ShaderRead);
             gpuSubmitAndWait(commands);
             CHECK(mismatches(format, blocks.data(), kColumns, extent, sample(f, copied), tolerance) == 0);
-            REQUIRE(prGpuTextureCreateView(f.device, copied,
-                PrGpuTextureViewDesc{.kind = flat, .subresources = secondLevel}, &second) == PrStatus_Ok);
+            PrGpuTextureViewDesc copiedView{.kind = flat, .subresources = secondLevel};
+            REQUIRE(prGpuTextureCreateView(f.device, copied, &copiedView, &second) == PrStatus_Ok);
             CHECK(mismatches(format, halfBlocks.data(), kHalfColumns, half, sample(f, second), tolerance) == 0);
             prGpuTextureRelease(f.device, second);
             prGpuBufferRelease(f.device, buffer);
@@ -775,9 +775,8 @@ TEST_CASE("a device that places channels samples each swizzled format as its swi
             CHECK(mismatches(format, texels.data(), extent.x, extent, sample(f, texture), 1) == 0);
             // A view reads the texture's texels as the texture does.
             PrGpuTexture view{};
-            REQUIRE(prGpuTextureCreateView(f.device, texture,
-                PrGpuTextureViewDesc{.kind = PrGpuTextureKind_2d, .subresources = PrGpuSubresources{}}, &view) ==
-                PrStatus_Ok);
+            PrGpuTextureViewDesc wholeView{.kind = PrGpuTextureKind_2d, .subresources = PrGpuSubresources{}};
+            REQUIRE(prGpuTextureCreateView(f.device, texture, &wholeView, &view) == PrStatus_Ok);
             CHECK(mismatches(format, texels.data(), extent.x, extent, sample(f, view), 1) == 0);
             prGpuTextureRelease(f.device, view);
             prGpuTextureRelease(f.device, texture);
@@ -818,8 +817,8 @@ TEST_CASE("a texture sampled through its Srgb form decodes its bits, and through
                 PrGpuTextureRegion region = prGpuTextureRegion2d(PrUVec2{0, 0}, PrUVec2{4, 2});
                 prGpuTextureUpload(f.device, texture, &region, data.data(), 4 * bytes, uint32_t(data.count()));
                 PrGpuTexture view{};
-                REQUIRE(prGpuTextureCreateView(f.device, texture, PrGpuTextureViewDesc{.format = other}, &view) ==
-                    PrStatus_Ok);
+                PrGpuTextureViewDesc otherView{.format = other};
+                REQUIRE(prGpuTextureCreateView(f.device, texture, &otherView, &view) == PrStatus_Ok);
                 CHECK(prGpuTextureDesc(f.device, view).format == other);
                 const PrGpuTexture through[2] = {texture, view};
                 for (PrGpuTexture read : through) {

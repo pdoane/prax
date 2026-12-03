@@ -82,6 +82,17 @@ struct Game {
 // Starts a game of `puzzle`, with the cursor on its first across slot.
 void startGame(Game& game, const PuzzleData* puzzle);
 
+// How much of a new game is already played: nothing, the first six answers, or the whole grid with two hints used.
+enum {
+    Progress_None,
+    Progress_Part,
+    Progress_Solved,
+};
+typedef uint8_t Progress;
+
+// Starts a game of `puzzle` with `progress` already played, for screenshots and tests.
+void startGameAt(Game& game, const PuzzleData* puzzle, Progress progress);
+
 // Advances the clock by `seconds` while the game is played.
 void tick(Game& game, double seconds);
 

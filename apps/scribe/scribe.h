@@ -81,7 +81,7 @@ void openText(Scribe& s, PrStringView text, PrStringView name);
 // document that shows (prTextEditorDocumentWorkspace).
 void openTerminal(Scribe& s);
 
-// Frees the editor, its documents, the terminals and the commands.
+// Frees the editor, its documents, the terminals and the commands. The font belongs to the caller, which created it.
 void closeEditor(Scribe& s);
 
 // Declares a round of Scribe under `root`.

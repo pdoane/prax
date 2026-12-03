@@ -639,7 +639,7 @@ PrStatus swapChainCreate(PrGpuDevice* device, const PrSurface* surface, const Pr
     GpuMetalDevice* d = gpuMetalDeviceFrom(device);
 #if TARGET_OS_VISION
     if (surface->kind == PrSurfaceKind_CompositorServices)
-        return gpuMetalCompositorSwapChainCreate(device, surface, out);
+        return gpuMetalCompositorSwapChainCreate(device, surface, desc, out);
 #endif
     @autoreleasepool {
         CAMetalLayer* layer = layerOf(surface, desc);
@@ -670,7 +670,7 @@ PrStatus swapChainCreate(PrGpuDevice* device, const PrSurface* surface, const Pr
             [d->queue addResidencySet:layer.residencySet];
         GpuMetalSwapChain* sc = allocZeroed<GpuMetalSwapChain>();
         static_cast<PrGpuSwapChain&>(*sc) = *d->swapChainFunctions;
-        sc->device = device;
+        gpuSharedSwapChainInit(sc, device, surface, desc);
         sc->info = info;
         sc->sync = sync;
         sc->intent = desc->intent;

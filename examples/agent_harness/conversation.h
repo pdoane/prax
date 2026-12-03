@@ -25,6 +25,7 @@
 #include "pr/map.h"
 #include "pr/net.h"
 #include "pr/set.h"
+#include "pr/span.h"
 #include "pr/storage.h"
 #include "pr/string.h"
 #include "pr/string_view.h"
@@ -47,7 +48,7 @@ using namespace pr;
 struct ConversationModel {
     const Transcript* transcript = nullptr;
     bool events = false;                        // the harness's records show
-    const Array<String>* unsent = nullptr;      // replies that the user sent, which go no further
+    Span<const String> unsent;                  // replies that the user sent, which go no further; valid during show
 };
 
 // Called on any thread when the page has a task to run, which the host runs at its next frame (runTasks).
@@ -63,20 +64,20 @@ struct Conversation {
     Conversation(const Conversation&) = delete;
     Conversation& operator=(const Conversation&) = delete;
 
-    // Makes the page, with `font` and `shaper` for its text and `renderer` for its visuals' canvases. Each must outlive
-    // the page, which lasts until releaseText, the next setText, or the conversation's end.
-    void setText(PrTextFont* font, PrTextShaper* shaper, PrDrawRenderer* PR_NULLABLE renderer);
+    // Makes the page, with `font` and `shaper` for its text and `renderer` for its visuals' canvases. If `compositor`
+    // is not null, it is the window's compositor, and the page commits to it in the slot that place makes. If it is
+    // null, the page presents through a compositor of its own, whose frames paint draws. Each must outlive the page,
+    // which lasts until closePage, the next openPage, or the conversation's destruction.
+    void openPage(PrTextFont* font, PrTextShaper* shaper, PrDrawRenderer* PR_NULLABLE renderer,
+        PrLayoutCompositor* PR_NULLABLE compositor);
 
-    // Frees the page, and with it what the page holds of the font, the shaper and the renderer, such as the textures of
-    // its visuals' canvases on the renderer's device. The conversation shows nothing until the next setText.
-    void releaseText();
+    // Frees the page, and with it what the page holds of the font, the shaper, the renderer and the compositor, such as
+    // the textures of its visuals' canvases on the renderer's device. The conversation shows nothing until the next
+    // openPage.
+    void closePage();
 
     // Sets the window whose clipboard the page copies to, or none.
     void setWindow(PrAppWindow* PR_NULLABLE window);
-
-    // Shows the page in the slot that place makes, through `compositor`, the window's, which outlives the conversation.
-    // A conversation without one presents the page through a compositor of its own, whose frames paint records.
-    void setCompositor(PrLayoutCompositor* compositor);
 
     // Sets what wakes the host for the page's tasks, and what receives the conversation's replies.
     void setHost(ConversationWakeFn wake, ConversationReplyFn reply, void* PR_NULLABLE context);
@@ -181,7 +182,7 @@ private:
     PrHtmlPage* PR_NULLABLE page = nullptr;
     PrHtmlView* PR_NULLABLE view = nullptr;
     PrLayoutCompositor* PR_NULLABLE compositor = nullptr; // presents the view's scenes, the window's or `own`
-    PrLayoutCompositor* PR_NULLABLE own = nullptr;        // the compositor of a conversation that no window shows
+    PrLayoutCompositor* PR_NULLABLE own = nullptr;        // the compositor of a page that no window shows
     PrDomElement* PR_NULLABLE column = nullptr;           // the element that holds the conversation's parts
     PrDomElement* PR_NULLABLE themeStyle = nullptr;       // the style element of the theme
     PrCssStyleSheet* PR_NULLABLE markdownSheet = nullptr; // the sheet that every response's shadow root adopts

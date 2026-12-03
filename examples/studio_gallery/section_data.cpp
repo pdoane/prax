@@ -42,7 +42,7 @@ PrLayoutNode buildList(PrKit* kit, PrLayoutNode parent, CollectionsState& collec
     };
     PrLayoutNode view = prKitListView(
         kit, parent, {.count = collections.assets.count(), .selection = &collections.cursor}, style);
-    PrKitWindow window = prKitListWindow(kit, view);
+    PrKitRowWindow window = prKitListWindow(kit, view);
     for (uint32_t i = window.first; i < window.first + window.count; ++i) {
         const CollectionAsset& asset = collections.assets[i];
         bool selected = selectionHolds(collections.selection, i);
@@ -70,7 +70,7 @@ PrLayoutNode buildGrid(PrKit* kit, PrLayoutNode parent, CollectionsState& collec
     };
     PrLayoutNode view = prKitListView(
         kit, parent, {.count = collections.assets.count(), .selection = &collections.cursor}, style);
-    PrKitWindow window = prKitListWindow(kit, view);
+    PrKitRowWindow window = prKitListWindow(kit, view);
     for (uint32_t i = window.first; i < window.first + window.count; ++i) {
         const CollectionAsset& asset = collections.assets[i];
         PrKitTile item{.index = i, .item = i, .selected = selectionHolds(collections.selection, i)};
@@ -94,7 +94,7 @@ PrLayoutNode buildTree(PrKit* kit, PrLayoutNode parent, CollectionsState& collec
     };
     PrLayoutNode view =
         prKitTreeView(kit, parent, tree, {.place = {.height = prKitPx(kViewHeight), .flex = PrKitFlex_Fixed}});
-    PrKitWindow window = prKitListWindow(kit, view);
+    PrKitRowWindow window = prKitListWindow(kit, view);
     for (uint32_t i = window.first; i < window.first + window.count; ++i) {
         uint32_t key = collections.treeKeys[i];
         bool selected = selectionHolds(collections.treeSelection, key);

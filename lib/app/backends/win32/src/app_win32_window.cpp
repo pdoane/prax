@@ -861,10 +861,8 @@ void setProgress(PrAppWindow* base, PrAppProgressState state, float progress) {
     win32ApplyTaskbar(window);
 }
 
-PrStatus surface(const PrAppWindow* base, PrSurface* out) {
-    out->kind = PrSurfaceKind_Hwnd;
-    out->handle = static_cast<const Win32Window*>(base)->window;
-    return PrStatus_Ok;
+PrSurface surface(const PrAppWindow* base) {
+    return PrSurface{.kind = PrSurfaceKind_Hwnd, .handle = static_cast<const Win32Window*>(base)->window};
 }
 
 // Places a new window as its description asks. By default, a window cascades from the last one that opened, and the

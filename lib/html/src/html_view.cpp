@@ -2565,10 +2565,9 @@ PrHtmlViewUpdate prHtmlViewUpdate(PrHtmlView* view) {
         update.committedExtent = view->jobExtent;
         update.committedMillis = prLayoutWorkerJobTime(domAgentLayoutWorker(view->inbox->agent),
             prCssPresentationTree(presentation));
-        float ratio = view->page->display.pixelRatio;
-        // The presented document is in the target's pixels, and an embedded one in px of its slot at its zoom.
-        float scale = view->embed == 0 ? ratio : view->zoom;
-        PrAffine2 transform = prAffine2Scale(PrVec2{scale, scale});
+        // The presented document is in its px, which a frame maps to its target, and an embedded one in px of its slot
+        // at its zoom.
+        PrAffine2 transform = view->embed == 0 ? prAffine2Identity() : prAffine2Scale(PrVec2{view->zoom, view->zoom});
         update.committed = commitScene(view, view->page, presentation, view->embed, transform);
         for (uint32_t i = 0; i < view->frames.count; ++i) {
             ViewFrame& frame = view->frames.data[i];
@@ -2781,7 +2780,7 @@ bool prHtmlViewWriteDocument(PrHtmlView* view, PrDrawWriter* writer, PrDrawWrite
     } else {
         PrDrawList* list = prDrawListCreate();
         prHtmlViewFlush(view);
-        prLayoutCompositorPlay(view->compositor, view->embed, list);
+        prLayoutCompositorPlay(view->compositor, view->embed, prAffine2Identity(), list);
         pages.push(PrDrawPage{.list = list, .extent = view->extent});
     }
     PrTimePerf painted = prTimePerfNow();

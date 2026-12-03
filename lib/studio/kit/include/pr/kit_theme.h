@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "pr/app_user_preferences.h"
 #include "pr/base.h"
 #include "pr/color.h"
 #include "pr/font_set.h"
@@ -219,6 +220,10 @@ typedef struct PrKitTheme {
 
 // Returns Studio's palette of `variant`.
 PrKitPalette prKitPaletteStudio(PrKitThemeVariant variant);
+
+// Returns the variant of Studio's palettes for the user's preferred color scheme (PrAppUserPreferences): Dark for a
+// dark scheme, and Light otherwise.
+PrKitThemeVariant prKitThemeVariantFromColorScheme(PrAppColorScheme scheme);
 
 // Returns Studio's theme of `variant`, which uses the generic families of `fonts`: system-ui for `ui`, and monospace
 // for `mono`.

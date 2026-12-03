@@ -191,8 +191,8 @@ TEST_CASE("a memory texture written through its Srgb form encodes the values, an
     PrGpuTexture texture{};
     REQUIRE(prGpuTextureCreate(d.device, &desc, &texture) == PrStatus_Ok);
     PrGpuTexture plain{};
-    REQUIRE(prGpuTextureCreateView(d.device, texture, PrGpuTextureViewDesc{.format = PrGpuFormat_Rgba8}, &plain) ==
-        PrStatus_Ok);
+    PrGpuTextureViewDesc plainView{.format = PrGpuFormat_Rgba8};
+    REQUIRE(prGpuTextureCreateView(d.device, texture, &plainView, &plain) == PrStatus_Ok);
     CHECK(prGpuTextureDesc(d.device, plain).format == PrGpuFormat_Rgba8);
     // Half of linear light encodes to 188 through the Srgb form, and is stored as 128 through the plain form.
     PrGpuBufferDesc readback{.size = 16, .memory = PrGpuMemory_Readback};
@@ -231,10 +231,11 @@ TEST_CASE("a memory view covers its level and layer of the texture's memory") {
     PrGpuTexture array{};
     REQUIRE(prGpuTextureCreate(d.device, &desc, &array) == PrStatus_Ok);
     PrGpuTexture view{};
-    REQUIRE(prGpuTextureCreateView(d.device, array, PrGpuTextureViewDesc{
+    PrGpuTextureViewDesc levelView{
         .kind = PrGpuTextureKind_2d,
         .subresources = PrGpuSubresources{.firstLevel = 1, .levels = 1, .firstLayer = 1, .layers = 1},
-    }, &view) == PrStatus_Ok);
+    };
+    REQUIRE(prGpuTextureCreateView(d.device, array, &levelView, &view) == PrStatus_Ok);
     PrGpuTextureDesc viewed = prGpuTextureDesc(d.device, view);
     CHECK(viewed.extent.width == 2);
     CHECK(viewed.extent.depth == 1);
@@ -316,7 +317,7 @@ TEST_CASE("a memory device presents to no surface") {
     PrSurface window{.kind = PrSurfaceKind_Hwnd};
     PrGpuSwapChainDesc desc{};
     PrGpuSwapChain* swapChain = nullptr;
-    CHECK(prGpuSwapChainCreate(d.device, &window, &desc, &swapChain) == PrStatus_NotSupported);
+    CHECK(prGpuSwapChainCreate(d.device, window, &desc, &swapChain) == PrStatus_NotSupported);
 }
 
 TEST_CASE("a memory texture destroyed after work that uses it is recorded lasts until that work has run") {

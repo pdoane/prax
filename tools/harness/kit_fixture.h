@@ -22,6 +22,7 @@
 #include "pr/image_select.h"
 #include "pr/kit.h"
 #include "pr/kit_panel.h"
+#include "pr/kit_window.h"
 #include "pr/layout_frame.h"
 #include "pr/layout_query.h"
 #include "pr/layout_scene.h"
@@ -59,7 +60,7 @@ inline bool kitVerified(PrLayoutTree* tree) {
 // The pixels that KitFixture::render starts from, beneath the tree's content. render plays the scene without filling
 // the canvas (PrLayoutScenePlayOptions::canvasFilled), so these pixels stand in for it.
 enum {
-    KitCanvas_Cleared,          // the canvas color, as a Studio window's pass clears to it (KitFixture::canvas)
+    KitCanvas_Cleared,          // the canvas color, as a window's render pass clears to it (KitFixture::canvas)
     KitCanvas_Unfilled,         // transparent, so that the pixels show only what the content draws
 };
 typedef uint8_t KitCanvas;
@@ -82,9 +83,8 @@ struct KitFixture {
     PrKit* kit;
 
     // The memory device that the fixture renders on, and the cache on that device. The images of the kit and the images
-    // of glyphs realize in the cache, each when it is first asked for. `glyphs` is the decoder for glyphs that are
-    // images, which the renderer of a Studio window also has. `compress` and `images` are the codecs that the decoder
-    // uses.
+    // of glyphs realize in the cache, each when it is first asked for. `glyphs` decodes SVG and bitmap glyphs, as an
+    // application's renderer does. `compress` and `images` are the codecs that the decoder uses.
     PrGpuDevice* memory = prGpuMemoryCreate(nullptr);
     PrTextureCache* textures = cacheOn(memory);
     PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
@@ -99,6 +99,12 @@ struct KitFixture {
 
     PrLayoutNode root = kPrLayoutNodeNone;            // a panel that fills the viewport and holds the build's widgets
     PrKitBackground background = PrKitBackground_App; // what the root is drawn on
+
+    // The window that each round builds the root with (prKitWindow), or null for a plain panel. With a window, `root`
+    // is the window's content. `parts` holds what prKitWindow returned in the last round.
+    const PrKitWindow* PR_NULLABLE window = nullptr;
+    PrKitWindowParts parts{};
+
     double time = 0;
     PrAppDisplay display = prAppDisplayDefault();  // the display that each frame is shown on
     PrAppUserPreferences preferences = prAppUserPreferencesDefault();
@@ -162,7 +168,12 @@ struct KitFixture {
                 },
                 .background = background,
             };
-            root = prKitPanel(kit, kPrLayoutNodeNone, {}, style);
+            if (window != nullptr) {
+                parts = prKitWindow(kit, window);
+                root = parts.content;
+            } else {
+                root = prKitPanel(kit, kPrLayoutNodeNone, {}, style);
+            }
             if (edit != nullptr)
                 prUiSetEditSink(ui, root, edit, editContext);
             if (build)
@@ -219,8 +230,8 @@ struct KitFixture {
     static constexpr uint32_t kRenderWidth = 800;
     static constexpr uint32_t kRenderHeight = 600;
 
-    // Returns the color that a Studio window would clear to beneath the last frame. It is the scene's canvas color
-    // (prLayoutSceneCanvasColor), which comes from the root's background.
+    // Returns the color that a window's render pass would clear to beneath the last frame. It is the scene's canvas
+    // color (prLayoutSceneCanvasColor), which comes from the root's background.
     PrColor canvas() {
         const PrLayoutScene* scene = prLayoutTreeScene(tree);
         PrColor color = prColorFromColor16(prLayoutSceneCanvasColor(scene));
@@ -238,7 +249,7 @@ struct KitFixture {
         if (prDrawRendererCreate(PrDrawRendererBackend_Cpu, memory, &rendererOptions, &renderer) != PrStatus_Ok)
             return false;
         PrDrawList* list = prDrawListCreate();
-        prLayoutCompositorPlay(compositor, 0, list);
+        prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), list);
         rgba->clear();
         rgba->resize(kRenderWidth * kRenderHeight * 4);
         if (canvas == KitCanvas_Cleared) {
