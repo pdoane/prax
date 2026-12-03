@@ -569,7 +569,7 @@ void Transcript::link() {
     // A session's file may hold the records of its subagents' conversations, which are not its own. A subagent's file
     // holds only its own conversation, whose messages are all on a sidechain.
     bool own = true;
-    for (const Entry& entry : entries.span()) {
+    for (const Entry& entry : entries) {
         if ((entry.kind == EntryKind_User || entry.kind == EntryKind_Assistant) && !entry.sidechain)
             own = false;
     }

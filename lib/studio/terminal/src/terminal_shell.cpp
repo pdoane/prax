@@ -164,10 +164,10 @@ bool terminalShellIntegrate(PrStringView program, PrStringView directory, const 
 }
 
 void terminalShellLaunchReset(TerminalShellLaunch* launch) {
-    for (PrRawString& argument : launch->arguments.span())
+    for (PrRawString& argument : launch->arguments)
         prRawStringReset(&argument);
     launch->arguments.reset();
-    for (PrRawString& entry : launch->environment.span())
+    for (PrRawString& entry : launch->environment)
         prRawStringReset(&entry);
     launch->environment.reset();
 }

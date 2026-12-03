@@ -642,7 +642,7 @@ void retire(Device* d, uint32_t id, bool texture) {
 // Frees what was waiting for command buffers that have all run. The caller holds the mutex.
 void collect(Device* d) {
     uint64_t oldest = UINT64_MAX;
-    for (uint64_t serial : d->open.span())
+    for (uint64_t serial : d->open)
         oldest = serial < oldest ? serial : oldest;
     uint32_t kept = 0;
     for (uint32_t i = 0; i < d->retired.count; ++i) {
@@ -951,7 +951,7 @@ void commandsCancel(PrGpuCommands* commands) {
     d->open.removeFirst(c->serial);
     collect(d);
     prMutexUnlock(&d->mutex);
-    for (const Op& op : c->ops.span()) {
+    for (const Op& op : c->ops) {
         if (op.kind == OpKind_Done)
             op.done(op.context, PrGpuOutcome_Cancelled, 0);
     }

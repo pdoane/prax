@@ -195,7 +195,7 @@ void endedRelease(FragmentEnded* e) {
 void buildEnded(void* PR_NULLABLE context, PrGpuOutcome outcome, double) {
     FragmentEnded* e = static_cast<FragmentEnded*>(context);
     if (outcome == PrGpuOutcome_Cancelled) {
-        for (const FragmentClaim& c : e->claims.span()) {
+        for (const FragmentClaim& c : e->claims) {
             Atomic<uint64_t>* drawn = reinterpret_cast<Atomic<uint64_t>*>(c.drawn);
             uint64_t expected = c.claimed;
             drawn->cas(expected, c.held);
@@ -454,7 +454,7 @@ void destroyFrame(PrDrawFrame* handle) {
     // The frame's kept layers go with it.
     RawArray<uint32_t>& releases = frame->storage->releases;
     releases.clear();
-    for (const FragmentKeptLayer& k : frame->storage->kept.span())
+    for (const FragmentKeptLayer& k : frame->storage->kept)
         releases.push(k.texture);
     fragmentDeviceReleaseKept(r->state, releases.data, releases.count);
     storageDestroy(r->fragment, frame->storage);

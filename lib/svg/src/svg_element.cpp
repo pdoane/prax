@@ -667,7 +667,7 @@ bool prSvgSvgElementCheckHit(PrSvgElement* svgElement, PrSvgElement* element, Pr
     if (q.outermost != nullptr)
         findHits(q, svgElement, &found);
     bool hit = elements.count != 0;
-    for (PrDomNode* node : elements.span())
+    for (PrDomNode* node : elements)
         hit = hit && found.find(node) != kArrayMissing;
     hitQueryEnd(q);
     found.reset();
@@ -684,7 +684,7 @@ void prSvgSvgElementGetHitList(PrSvgElement* svgElement, PrDomRect rect, PrSvgEl
     hitQueryEnd(q);
     if (reference != nullptr) {
         uint32_t kept = 0;
-        for (PrDomNode* node : found.span()) {
+        for (PrDomNode* node : found) {
             if (node != reference && prDomNodeContains(reference, node))
                 found.data[kept++] = node;
         }

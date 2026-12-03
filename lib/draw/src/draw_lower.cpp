@@ -769,7 +769,7 @@ void lowerSide(Border& b, uint32_t side) {
                 continue;
             }
             PrRect reach{kPrF32Infinity, kPrF32Infinity, -kPrF32Infinity, -kPrF32Infinity};
-            for (PrVec2 point : dash.span())
+            for (PrVec2 point : dash)
                 reach = PrRect{
                     prF32Min(reach.left, point.x), prF32Min(reach.top, point.y),
                     prF32Max(reach.right, point.x), prF32Max(reach.bottom, point.y),

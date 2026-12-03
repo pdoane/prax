@@ -97,7 +97,7 @@ RunHolds holdsOf(const FragmentWalk& w, const FilterRun& run, uint32_t texture) 
     // The source's alpha and the empty layer hold no color, which reads alike in either form.
     if (texture != 0 && (texture == run.sourceAlpha || texture == run.empty))
         return RunHolds_Alpha;
-    for (uint32_t t : run.linear.span()) {
+    for (uint32_t t : run.linear) {
         if (t == texture)
             return RunHolds_Linear;
     }
@@ -128,7 +128,7 @@ uint32_t stepOver(FragmentWalk& w, FilterRun& run, PrIRect box, PrIRect region, 
 // Returns the layer of the run converted from `input` to color premultiplied in linear light, or to encoded color, over
 // the run's box. The run converts a layer once in each direction.
 uint32_t convertedOf(FragmentWalk& w, FilterRun& run, uint32_t input, bool toLinear) {
-    for (const Conversion& k : run.conversions.span()) {
+    for (const Conversion& k : run.conversions) {
         if (k.input == input && k.toLinear == toLinear)
             return k.texture;
     }
@@ -227,7 +227,7 @@ int32_t kernelRadius(float sigma) {
 void blurKernel(FragmentWalk& w, FragmentFilter& step, float sigma) {
     if (!(sigma > 0))
         return;
-    for (const FragmentBlurKernel& k : w.kernels.span()) {
+    for (const FragmentBlurKernel& k : w.kernels) {
         if (k.sigma == sigma) {
             step.data = k.data;
             step.dataCount = k.count;
@@ -370,7 +370,7 @@ bool holds(PrIRect outer, PrIRect inner) {
 // over a box that it holds.
 uint32_t reduceStep(FragmentWalk& w, FilterRun& run, PrIRect box, uint32_t in, bool halveX, bool halveY,
         PrImageEdgeMode edge, PrIRect edges, uint32_t flags) {
-    for (const Reduction& r : run.reductions.span()) {
+    for (const Reduction& r : run.reductions) {
         if (r.input == in && r.halveX == halveX && r.halveY == halveY && r.edge == edge && r.flags == flags &&
                 prMemEquals(&r.edges, &edges, sizeof edges) && holds(r.box, box))
             return r.texture;
@@ -917,7 +917,7 @@ uint32_t fragmentRunFilter(FragmentWalk& w, const PrDrawFilter* filter, uint32_t
                 producer = run.producers.data[i];
         }
         bool read = false;
-        for (uint32_t r : run.read.span())
+        for (uint32_t r : run.read)
             read = read || r == result;
         if (producer != 0 && !read)
             w.b->filters.data[producer - 1].flags |= FragmentFilterFlag_EncodeResult;

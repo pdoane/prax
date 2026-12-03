@@ -349,7 +349,7 @@ struct BundleFonts {
 const PrFont* PR_NULLABLE bundleFont(const char* file) {
     static BundleFonts fonts;
     prMutexLock(&fonts.mutex);
-    for (const BundleFonts::Entry& entry : fonts.entries.span()) {
+    for (const BundleFonts::Entry& entry : fonts.entries) {
         if (PrStringView(entry.file) == file) {
             prMutexUnlock(&fonts.mutex);
             return entry.font;

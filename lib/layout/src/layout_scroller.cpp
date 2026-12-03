@@ -315,7 +315,7 @@ bool prLayoutScrollerStep(PrLayoutScroller* scroller, double time, PrLayoutScrol
         stepped.push(Stepped{scroll.link, offset, done});
     }
     s->scrolls.count = kept;
-    for (const Stepped& step : stepped.span()) {
+    for (const Stepped& step : stepped) {
         PrLayoutScrollLinkInfo info{};
         if (s->host.describe(s->host.context, step.link, &info) && info.offset != step.offset)
             s->host.move(s->host.context, step.link, clampOffset(step.offset, info.range));

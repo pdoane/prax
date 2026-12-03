@@ -103,7 +103,7 @@ bool isImportCopy(GpuSharedDevice* device, PrGpuTexture texture) {
         return false;
     prMutexLock(&device->mutex);
     bool found = false;
-    for (uint32_t id : device->importCopies.span())
+    for (uint32_t id : device->importCopies)
         found |= id == texture.id;
     prMutexUnlock(&device->mutex);
     return found;

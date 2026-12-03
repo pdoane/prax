@@ -354,7 +354,7 @@ void fragmentShareLayers(FragmentWalk& w) {
     PR_ASSERT(t.order.count == n);
     prMemCopy(b.closed.data, t.order.data, sizeof(uint32_t) * n);
     // The entries of shared layers read their boxes.
-    for (FragmentTexture& e : b.textures.span()) {
+    for (FragmentTexture& e : b.textures) {
         if (e.hostTexture != 0)
             continue;
         uint32_t at = fragmentLayerIndex(w, e.texture);
@@ -374,7 +374,7 @@ void fragmentOrderPasses(FragmentWalk& w) {
     starts.resize(b.passes.count);
     b.ordered.clear();
     uint32_t next = 0;
-    for (uint32_t c : b.closed.span()) {
+    for (uint32_t c : b.closed) {
         FragmentPass pass = b.passes.data[c];
         pass.first = next;
         starts.data[c] = next;
@@ -595,7 +595,7 @@ void fragmentOrderClasses(FragmentWalk& w, const FragmentFrame& frame) {
             continue;
         b.sorted.resize(pass.count);
         uint32_t at = 0;
-        for (const FragmentClassRun& run : runs.span()) {
+        for (const FragmentClassRun& run : runs) {
             for (uint32_t m = run.first; m != kArrayMissing; m = next.data[m])
                 b.sorted.data[at++] = instances[m];
         }
@@ -608,7 +608,7 @@ void fragmentOrderClasses(FragmentWalk& w, const FragmentFrame& frame) {
 void fragmentSpanLayers(FragmentWalk& w) {
     FragmentFrameStorage& b = *w.b;
     RawArray<FragmentLayer>& layers = b.layers;
-    for (FragmentLayer& l : layers.span()) {
+    for (FragmentLayer& l : layers) {
         l.firstPass = kFragmentPassesEnd;
         l.lastPass = 0;
     }
@@ -670,11 +670,11 @@ void fragmentSpanLayers(FragmentWalk& w) {
         }
     }
     // An atlas is in use from the first pass of its layers to the last that reads one of them.
-    for (FragmentAtlas& a : b.atlases.span()) {
+    for (FragmentAtlas& a : b.atlases) {
         a.firstPass = kFragmentPassesEnd;
         a.lastPass = 0;
     }
-    for (const FragmentLayer& l : layers.span()) {
+    for (const FragmentLayer& l : layers) {
         if (l.atlas == 0)
             continue;
         FragmentAtlas& a = b.atlases.data[l.atlas - 1];

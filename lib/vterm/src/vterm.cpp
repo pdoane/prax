@@ -1584,7 +1584,7 @@ size_t prVtermLinesMemorySize(const PrVterm* vterm) {
     }
     const RawArray<VtermLineCacheEntry>& entries = vterm->lineCache.entries;
     size += sizeof(VtermLineCacheEntry) * entries.capacity;
-    for (const VtermLineCacheEntry& entry : entries.span())
+    for (const VtermLineCacheEntry& entry : entries)
         size += sizeof(PrVtermCell) * entry.cells.capacity + sizeof(uint32_t) * entry.codePoints.capacity;
     return size;
 }

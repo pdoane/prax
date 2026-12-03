@@ -163,13 +163,13 @@ bool buildEnvironment(const PrProcessDesc* desc, RawArray<wchar_t>* block) {
         }
         if (inherited != nullptr)
             FreeEnvironmentStringsW(inherited);
-        for (wchar_t* variable : variables.span())
+        for (wchar_t* variable : variables)
             block->append(variable, uint32_t(lstrlenW(variable)) + 1);
         block->push(0);
     }
-    for (wchar_t* variable : variables.span())
+    for (wchar_t* variable : variables)
         prMemoryFree(variable);
-    for (wchar_t* name : removed.span())
+    for (wchar_t* name : removed)
         prMemoryFree(name);
     variables.reset();
     removed.reset();

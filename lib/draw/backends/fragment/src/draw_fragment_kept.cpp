@@ -385,7 +385,7 @@ bool keepPrepared(FragmentWalk& w, FragmentPreparedList& p, const Counts& before
     p.values.append(b.values.data + before.values, after.values - before.values);
     p.paints.append(b.paints.data + before.paints, after.paints - before.paints);
     p.clips.append(b.clips.data + before.clips, after.clips - before.clips);
-    for (FragmentPaint& r : p.paints.span()) {
+    for (FragmentPaint& r : p.paints) {
         if (r.texture != 0) {
             r.texture = tableOfTexture(b.textures.data[r.texture - 1].texture, true);
             if (r.texture == 0)
@@ -451,7 +451,7 @@ void fragmentAddKept(FragmentWalk& w, const FragmentKeptKey& key, uint32_t textu
 }
 
 void fragmentDropDrawnKept(FragmentFrameStorage* b) {
-    for (uint32_t texture : b->keptDrawnTextures.span()) {
+    for (uint32_t texture : b->keptDrawnTextures) {
         uint32_t at = fragmentFindKeptTexture(b, texture);
         if (at == kArrayMissing)
             continue;
@@ -482,7 +482,7 @@ void fragmentEvictKept(FragmentWalk& w) {
     sortItems(evictable.span(), [&](uint32_t x, uint32_t y) { return b->kept.data[x].used < b->kept.data[y].used; });
     // The layers are in the order of their last use, so the first that is neither idle nor needed for the budget ends
     // the evictions.
-    for (uint32_t i : evictable.span()) {
+    for (uint32_t i : evictable) {
         FragmentKeptLayer& k = b->kept.data[i];
         if (f->build - k.used <= kKeptIdleBuilds && b->keptTexels <= f->sourceBudget)
             break;

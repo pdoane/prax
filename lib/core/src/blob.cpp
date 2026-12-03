@@ -252,7 +252,7 @@ void feedComplete(Span<PrBlobRead*> reads, PrStatus status, PrBlob* blob) {
 // Takes the waiting reads that the feed now satisfies, in order. Called with the lock held.
 void takeSatisfied(FeedState& state, RawArray<PrBlobRead*>* reads) {
     uint32_t kept = 0;
-    for (PrBlobRead* read : state.waiting.span()) {
+    for (PrBlobRead* read : state.waiting) {
         if (feedSatisfies(state, read))
             reads->push(read);
         else

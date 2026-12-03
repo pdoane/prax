@@ -1654,7 +1654,7 @@ uint32_t nextDigitRow(const Stack& s, uint32_t index) {
 // the left. A carry goes over the column of the next row that its place among the carries matches, from the right
 // (mathml4/#presm_mscarries), and a line of a given length spans the columns that a number of as many digits would.
 void assignColumns(Math& m, Stack& s) {
-    for (StackRow& row : s.rows.span()) {
+    for (StackRow& row : s.rows) {
         if (row.part != PrLayoutMathStackPart_Number)
             continue;
         int32_t position = m.items.data[row.firstItem].math->stackPosition;
@@ -1699,9 +1699,9 @@ void layColumns(Math& m, Stack& s) {
         last = any ? (column > last ? column : last) : column;
         any = true;
     };
-    for (const StackDigit& d : s.digits.span())
+    for (const StackDigit& d : s.digits)
         include(d.column);
-    for (const StackRow& row : s.rows.span()) {
+    for (const StackRow& row : s.rows) {
         if (row.firstColumn != kStackNoColumn) {
             include(row.firstColumn);
             include(row.lastColumn);
@@ -1713,7 +1713,7 @@ void layColumns(Math& m, Stack& s) {
     s.columnWidth.resize(count);
     for (uint32_t c = 0; c < count; ++c)
         s.columnWidth.data[c] = kLayoutUnitZero;
-    for (const StackDigit& d : s.digits.span()) {
+    for (const StackDigit& d : s.digits) {
         if (partOf(m.items.data[d.item]) == PrLayoutMathStackPart_Carry)
             continue;
         PrLayoutUnit& width = s.columnWidth.data[d.column - first];
@@ -1737,7 +1737,7 @@ void layColumns(Math& m, Stack& s) {
 // characters at those places. A digit wider than its column overflows the other side. A carry goes beside its column as
 // its location says, at its center for a location that is not east or west.
 void placeColumns(Math& m, Stack& s) {
-    for (StackDigit& d : s.digits.span()) {
+    for (StackDigit& d : s.digits) {
         PrLayoutUnit columnX = s.columnX.data[d.column - s.firstColumn];
         PrLayoutUnit columnWidth = s.columnWidth.data[d.column - s.firstColumn];
         Item& it = m.items.data[d.item];
@@ -1809,7 +1809,7 @@ void stackRows(Math& m, Stack& s) {
     PrLayoutUnit carryGap = half(gap);
     PrLayoutUnit rule = m.font.u(c.fractionRuleThickness);
     s.itemY.resizeZeroed(m.items.count);
-    for (StackRow& row : s.rows.span()) {
+    for (StackRow& row : s.rows) {
         for (uint32_t i = row.firstItem; i < row.endItem; ++i) {
             const Item& it = m.items.data[i];
             bool first = i == row.firstItem;
@@ -1859,7 +1859,7 @@ void stackRows(Math& m, Stack& s) {
     PrLayoutUnit lastBaseline = kLayoutUnitZero;
     bool anyRow = false;
     bool afterLine = false;
-    for (StackRow& row : s.rows.span()) {
+    for (StackRow& row : s.rows) {
         if (row.part == PrLayoutMathStackPart_Carry)
             continue;
         if (row.part == PrLayoutMathStackPart_Line) {
@@ -1943,7 +1943,7 @@ void stackRows(Math& m, Stack& s) {
         }
     }
     // Lines across their columns, or across the stack.
-    for (const StackRow& row : s.rows.span()) {
+    for (const StackRow& row : s.rows) {
         if (row.part != PrLayoutMathStackPart_Line || row.bar)
             continue;
         const PrLayoutMathStyle& style = *m.items.data[row.firstItem].math;
@@ -1994,14 +1994,14 @@ void layStack(Math& m, uint32_t begin, uint32_t end, uint32_t result, Stack& s) 
 // from 1 at the top, or from -1 at the bottom.
 const StackRow* PR_NULLABLE alignedRow(const Stack& s, int32_t index) {
     uint32_t count = 0;
-    for (const StackRow& row : s.rows.span())
+    for (const StackRow& row : s.rows)
         count += row.part == PrLayoutMathStackPart_Number ? 1 : 0;
     if (count == 0)
         return nullptr;
     int32_t wanted = index > 0 ? index - 1 : int32_t(count) + index;
     if (index == 0 || wanted < 0 || wanted >= int32_t(count))
         wanted = 0;
-    for (const StackRow& row : s.rows.span()) {
+    for (const StackRow& row : s.rows) {
         if (row.part == PrLayoutMathStackPart_Number && wanted-- == 0)
             return &row;
     }
@@ -2025,7 +2025,7 @@ PrLayoutUnit alignedBaseline(const Math& m, PrLayoutUnit height, PrLayoutUnit ro
 Extent finishStack(Math& m, Stack& s, PrLayoutUnit baseline, PrLayoutUnit width) {
     for (uint32_t i = 0; i < m.items.count; ++i)
         m.items.data[i].shift = baseline - s.itemY.data[i];
-    for (const StackPaint& p : s.paints.span()) {
+    for (const StackPaint& p : s.paints) {
         if (p.kind == LayoutMathPaintKind_Rule) {
             pushRule(m, p.x0, p.y0 - baseline, p.x1 - p.x0, p.y1 - p.y0);
         } else if (p.kind == LayoutMathPaintKind_Line) {
@@ -2129,7 +2129,7 @@ Extent longDivision(Math& m) {
     // The dividend is the first row of digits after the bar or at the top.
     const StackRow* dividend = nullptr;
     const StackRow* bar = nullptr;
-    for (const StackRow& row : s.rows.span()) {
+    for (const StackRow& row : s.rows) {
         if (row.bar)
             bar = &row;
         if (row.part == PrLayoutMathStackPart_Number && dividend == nullptr && (!resultOnTop || bar != nullptr))
@@ -2145,7 +2145,7 @@ Extent longDivision(Math& m) {
             m.items.data[i].x += dx;
         if (resultOnTop)
             result.x += dx;
-        for (StackPaint& p : s.paints.span()) {
+        for (StackPaint& p : s.paints) {
             p.x0 += dx;
             p.x1 += dx;
         }
@@ -2282,12 +2282,12 @@ Extent longDivision(Math& m) {
     PrLayoutUnit top = kLayoutUnitZero;
     for (uint32_t i = 0; i < m.items.count; ++i)
         top = layoutUnitMin(top, s.itemY.data[i] - m.items.data[i].ascent);
-    for (const StackPaint& p : s.paints.span())
+    for (const StackPaint& p : s.paints)
         top = layoutUnitMin(top, layoutUnitMin(p.y0, p.y1));
     if (top < kLayoutUnitZero) {
         for (uint32_t i = 0; i < m.items.count; ++i)
             s.itemY.data[i] -= top;
-        for (StackPaint& p : s.paints.span()) {
+        for (StackPaint& p : s.paints) {
             p.y0 -= top;
             p.y1 -= top;
         }
@@ -2443,7 +2443,7 @@ Extent breakLines(Math& m, uint32_t begin, uint32_t end, const Extent& e, PrLayo
     RawArray<BreakPoint> points;
     breakPoints(m, begin, end, &points);
     bool forced = false;
-    for (const BreakPoint& p : points.span())
+    for (const BreakPoint& p : points)
         forced = forced || p.penalty <= kPrLayoutMathForcedBreak;
     if (points.count == 0 || (!forced && (width <= kLayoutUnitZero || e.width <= width))) {
         points.reset();
@@ -2452,7 +2452,7 @@ Extent breakLines(Math& m, uint32_t begin, uint32_t end, const Extent& e, PrLayo
     // The first relation of the first line, past which the lines after it start.
     PrLayoutUnit start = m.items.data[begin].x;
     PrLayoutUnit indent = m.font.u(2);
-    for (const BreakPoint& p : points.span()) {
+    for (const BreakPoint& p : points) {
         const Item& it = m.items.data[p.item];
         if (it.math->breakPenalty == 500) {
             PrLayoutUnit after = it.x + it.width + it.math->rightSpace - start;

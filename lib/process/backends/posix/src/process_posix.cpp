@@ -859,9 +859,9 @@ struct LaunchStrings {
 };
 
 void launchStringsReset(LaunchStrings* strings) {
-    for (char* argument : strings->argv.span())
+    for (char* argument : strings->argv)
         prMemoryFree(argument);
-    for (char* variable : strings->owned.span())
+    for (char* variable : strings->owned)
         prMemoryFree(variable);
     strings->argv.reset();
     strings->variables.reset();

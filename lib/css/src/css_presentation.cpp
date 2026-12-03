@@ -7489,7 +7489,7 @@ const CssSheetData* userAgentSheet(PrStringView source) {
     static UserAgentSheets sheets;
     uint64_t hash = prHashBytes(source.data, source.size, 0);
     prMutexLock(&sheets.mutex);
-    for (const UserAgentSheets::Entry& entry : sheets.entries.span()) {
+    for (const UserAgentSheets::Entry& entry : sheets.entries) {
         if (entry.hash == hash && prRawStringView(&entry.source) == source) {
             prMutexUnlock(&sheets.mutex);
             return entry.data;

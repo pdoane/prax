@@ -73,7 +73,7 @@ void sweep(Vterm* vterm) {
             VtermStoredLine& line = screen.rows.slots.data[i];
             if (line.linksRevision != line.revision)
                 lineCollect(&line);
-            for (PrVtermLinkIndex link : line.links.span())
+            for (PrVtermLinkIndex link : line.links)
                 mark(links, link);
         }
     }
@@ -146,7 +146,7 @@ PrVtermLinkIndex linkOpen(Vterm* vterm, PrStringView id, PrStringView uri) {
 } // namespace
 
 void vtermLinksReset(VtermLinks* links) {
-    for (VtermLinkEntry& link : links->entries.span()) {
+    for (VtermLinkEntry& link : links->entries) {
         prRawStringReset(&link.uri);
         prRawStringReset(&link.id);
     }

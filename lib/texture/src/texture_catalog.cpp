@@ -314,7 +314,7 @@ void prTextureCatalogDestroy(PrTextureCatalog* PR_NULLABLE catalog) {
         }
     }
     prMutexUnlock(&catalog->lock);
-    for (const PrTextureSource* source : held.span())
+    for (const PrTextureSource* source : held)
         prTextureSourceRelease(source);
     held.reset();
     releaseNames(catalog);
@@ -370,7 +370,7 @@ void prTextureCatalogForget(PrTextureCatalog* catalog, PrStringView name) {
 void prTextureCatalogTrim(PrTextureCatalog* catalog) {
     RawArray<const PrTextureSource*> idle;
     prMutexLock(&catalog->lock);
-    for (CatalogEntry* entry : catalog->entries.span()) {
+    for (CatalogEntry* entry : catalog->entries) {
         if (entry->held && entry->lastAsked != catalog->trims) {
             entry->held = false;
             idle.push(entry->source);
@@ -379,7 +379,7 @@ void prTextureCatalogTrim(PrTextureCatalog* catalog) {
     ++catalog->trims;
     prMutexUnlock(&catalog->lock);
     // A release calls into the names, which takes the lock, so the sources are released after the unlock.
-    for (const PrTextureSource* source : idle.span())
+    for (const PrTextureSource* source : idle)
         prTextureSourceRelease(source);
     idle.reset();
 }

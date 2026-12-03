@@ -612,7 +612,7 @@ void counterValues(const Pass& p, PrStringView name, uint32_t page, PrLayoutMarg
             return;
         }
     }
-    for (const PageCounter& c : p.pageCounters.span()) {
+    for (const PageCounter& c : p.pageCounters) {
         if (c.name == name) {
             out.push(c.value);
             return;
@@ -645,7 +645,7 @@ bool countPage(Pass& p, RawArray<PageCounter>& counters, const CssComputedStyle*
     auto counterOf = [&](PrStringView name) -> int32_t& {
         if (name == "page")
             return p.page;
-        for (PageCounter& c : counters.span()) {
+        for (PageCounter& c : counters) {
             if (c.name == name)
                 return c.value;
         }
@@ -743,7 +743,7 @@ void piecesOf(Pass& p, uint32_t page, PrLayoutMarginBox which, const CssComputed
     prTextBufferReset(&number);
     // What the pieces are made from: their text, the images and whether each has loaded, which a pass after one loads
     // makes again, and the running elements, which a pass after any change to the presentation copies again.
-    for (const Piece& piece : pieces.span()) {
+    for (const Piece& piece : pieces) {
         char kind = char('t' + piece.kind);
         made.push(kind);
         if (piece.kind == PieceKind_Text) {
@@ -801,7 +801,7 @@ PrLayoutNode makeBox(Pass& p, const CssComputedStyle* style, PrLayoutStyleIndex 
     PrCssPresentation* r = p.r;
     PrLayoutNode box = prLayoutNodeCreateElement(p.tree, r->root, record);
     CssValueRun content = cssComputedValue(style, PrCssProperty_Content);
-    for (const Piece& piece : pieces.span()) {
+    for (const Piece& piece : pieces) {
         switch (piece.kind) {
             case PieceKind_Text:
                 prLayoutNodeCreateText(p.tree, box, PrStringView{text.data + piece.start, piece.end - piece.start});
@@ -838,7 +838,7 @@ void eraseSlot(PrCssPresentation* r, CssPageMarginSlot& slot) {
 
 // Releases the styles of the pass.
 void endPass(Pass& p) {
-    for (KindStyles& kind : p.kinds.span()) {
+    for (KindStyles& kind : p.kinds) {
         cssComputedStyleRelease(kind.context);
         for (const CssComputedStyle* style : kind.boxes)
             cssComputedStyleRelease(style);
@@ -941,7 +941,7 @@ void cssPresentationSetPageMargins(PrCssPresentation* presentation, const CssPag
             piecesOf(p, page, which, style, text, pieces, made);
             PrStringView kept = prRawStringView(&slot.made);
             bool copies = false;
-            for (const Piece& piece : pieces.span())
+            for (const Piece& piece : pieces)
                 copies = copies || piece.kind == PieceKind_Element;
             if (slot.node != kPrLayoutNodeNone && prLayoutNodeIsValid(r->tree, slot.node) && !copies &&
                     slot.record == styles->records[which] && kept == PrStringView{made.data, made.count})
@@ -975,7 +975,7 @@ void cssPresentationClearPageMargins(PrCssPresentation* presentation) {
 }
 
 void cssPageMarginsReset(CssPageMargins& margins) {
-    for (CssPageMarginSlot& slot : margins.slots.span())
+    for (CssPageMarginSlot& slot : margins.slots)
         prRawStringReset(&slot.made);
     margins.slots.reset();
     margins.nodes.reset();
