@@ -32,15 +32,29 @@ Array<uint8_t> join(Span<const Array<uint8_t>> parts) {
     return out;
 }
 
-// Returns a track whose handler is `handler`, of `width` by `height` as its tkhd box declares.
-Array<uint8_t> track(const char* handler, uint32_t width, uint32_t height) {
-    Array<uint8_t> header(76);
+// Returns track `id`, whose handler is `handler`, of `width` by `height` as its tkhd box declares, with one sample
+// entry and no samples.
+Array<uint8_t> track(uint32_t id, const char* handler, uint32_t width, uint32_t height) {
+    Array<uint8_t> header(12);
+    appendU32(&header, id);
+    header.resize(76);
     appendU32(&header, width << 16);
     appendU32(&header, height << 16);
+    Array<uint8_t> media(12);
+    appendU32(&media, 1000);
+    media.resize(24);
     Array<uint8_t> named(8);
     named.append(reinterpret_cast<const uint8_t*>(handler), 4);
     named.resize(named.count() + 12);
-    const Array<uint8_t> parts[] = {box("tkhd", header), box("mdia", box("hdlr", named))};
+    Array<uint8_t> descriptions(4);
+    appendU32(&descriptions, 1);
+    descriptions.append(box("mp4v", Array<uint8_t>(78)).span());
+    const Array<uint8_t> mdia[] = {
+        box("mdhd", media),
+        box("hdlr", named),
+        box("minf", box("stbl", box("stsd", descriptions))),
+    };
+    const Array<uint8_t> parts[] = {box("tkhd", header), box("mdia", join(mdia))};
     return box("trak", join(parts));
 }
 
@@ -97,7 +111,7 @@ using namespace pr_impl;
 
 TEST_CASE("the built-in codec reads a movie's duration and its first video track's extent, and decodes no frames") {
     PrMediaCodec* codec = prMediaBuiltinCreate();
-    const Array<uint8_t> tracks[] = {track("soun", 0, 0), track("vide", 320, 240), track("vide", 8, 8)};
+    const Array<uint8_t> tracks[] = {track(1, "soun", 0, 0), track(2, "vide", 320, 240), track(3, "vide", 8, 8)};
     Array<uint8_t> bytes = movie(2500, join(tracks));
     PrMediaDecoder* decoder = nullptr;
     PrMediaInfo info{};
@@ -112,7 +126,7 @@ TEST_CASE("the built-in codec reads a movie's duration and its first video track
     CHECK(!prMediaDecoderFrame(decoder, 0, &frame));
     prMediaDecoderDestroy(decoder);
 
-    Array<uint8_t> audio = movie(1000, track("soun", 0, 0));
+    Array<uint8_t> audio = movie(1000, track(1, "soun", 0, 0));
     REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(audio)), &decoder, &info) == PrStatus_Ok);
     CHECK(!info.hasVideo);
     CHECK(info.videoExtent.x == 0);

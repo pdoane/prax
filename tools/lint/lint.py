@@ -3328,36 +3328,6 @@ def check_module_dependencies(report):
                            "%s links %s, but includes none of its headers" % (target.name, linked))
 
 
-# The format libraries. Each holds the API of one format (docs/conventions.md, "Formats").
-FORMAT_LIBRARIES = ("basis", "bc", "bmp", "dds", "etc2", "exr", "hdr", "ktx", "lz4", "psd", "qoi", "tga", "webp", "zstd")
-
-# The interfaces that read formats. Their backends adapt the format libraries.
-FORMAT_INTERFACES = ("compress", "image", "texture")
-
-
-def check_format_dependencies(report):
-    """Only the backends of an interface reach a format. A file of an interface in FORMAT_INTERFACES that is outside
-    the interface's backends/ includes no header of a format library. The interface's own sources then depend on no
-    format, and a program carries only the adapters that it creates."""
-    graph = modules.targets(ROOT)
-    owners = modules.header_owners(ROOT, graph)
-    for name in FORMAT_INTERFACES:
-        target = graph.get(name)
-        if target is None:
-            continue
-        for path in sorted(modules.files(ROOT, target)):
-            if "/backends/" in posix(path):
-                continue
-            with open(path, encoding="utf-8") as f:
-                text = f.read()
-            for match in re.finditer(r'^#include "pr/([^"]+)"', text, re.M):
-                owner = owners.get(match.group(1))
-                if owner in FORMAT_LIBRARIES:
-                    report.add(path, line_of(text, match.start()), "format-dependency",
-                               "%s includes pr/%s, a header of the format library %s, outside its backends" %
-                               (name, match.group(1), owner))
-
-
 def is_test(path):
     """Returns true for a unit test, its fixture, or a program beside them, such as a conformance runner."""
     return "/tests/" in posix(path)
@@ -3609,7 +3579,6 @@ def main():
     check_function_names(report, public_headers, texts)
     check_unique_names(report, code_files("lib/**/*.[ch]", "lib/**/*.cpp", "lib/**/*.mm"))
     check_module_dependencies(report)
-    check_format_dependencies(report)
 
     # Every text file of the working tree, tracked or new, has the line endings that .gitattributes keeps. A file whose
     # extension .gitattributes marks binary is not text, whatever its bytes.

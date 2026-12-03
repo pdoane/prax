@@ -292,13 +292,14 @@ says what they must contain.
   `pr<Interface><Backend>Create`, in the backend's own header, and takes whatever only that backend needs. An
   interface is replaced whole.
 - **Formats.** A file format that Prax reads or writes is a library of its own, `lib/<format>`, which expresses the
-  format in its own terms, as `lib/png` and `lib/gltf` do. An interface that reads several formats, such as
-  `lib/image` or `lib/compress`, adapts each format library in a backend of its own, which is a codec of one format.
-  A caller holds a set of codecs (`PrImageCodecSet`, `PrCompressCodecSet`), which owns them in priority order, and the
-  first codec of a set that reads a format reads it. A program links only the codecs that it creates, so a program
-  that names no WebP codec carries no WebP decoder. A codec of the platform, such as ImageIO's, is another backend of
-  the same formats. A program puts it in a set in place of Prax's own, or beside it. What the format libraries'
-  coders share, such as the copy of an LZ77 match, lives in `lib/entropy`.
+  format in its own terms, as `lib/png` and `lib/gltf` do. Its API stands on its own: any program or library that needs
+  the format uses it directly, as `lib/media` reads movies through `lib/isobmff`. An interface that reads several
+  formats, such as `lib/image` or `lib/compress`, offers each format as a codec, a backend that adapts the format's
+  library to the interface. A caller holds a set of codecs (`PrImageCodecSet`, `PrCompressCodecSet`), which owns them in
+  priority order, and the first codec of a set that reads a format reads it. A program links only the codecs that it
+  creates, so a program that names no WebP codec carries no WebP decoder. A codec of the platform, such as ImageIO's, is
+  another backend of the same formats. A program puts it in a set in place of Prax's own, or beside it. What the format
+  libraries' coders share, such as the copy of an LZ77 match, lives in `lib/entropy`.
 - **Choosing a backend.** A program's `main` is its composition root: it decides how the pieces fit together, and so
   which backends they use. A library takes its objects from its caller. It calls a backend's own constructor only if it
   needs that particular backend, and `lint.py` lists those cases (`backend-header`).

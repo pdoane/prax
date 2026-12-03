@@ -6,7 +6,7 @@ pr_library(media INCLUDE include
     src/media_source.cpp
     src/media_source_decoder.cpp
 )
-target_link_libraries(pr_media PUBLIC prax::core prax::gpu PRIVATE prax::core_cpp prax::mime)
+target_link_libraries(pr_media PUBLIC prax::core prax::gpu PRIVATE prax::core_cpp prax::isobmff prax::mime)
 
 if (PR_MEDIA_BUILTIN)
     target_sources(pr_media PRIVATE backends/builtin/src/media_builtin.cpp)
