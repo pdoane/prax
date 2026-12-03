@@ -35,7 +35,7 @@ namespace {
 thread_local const Notifier* PR_NULLABLE tNotifying = nullptr;
 
 bool isObserved(const Notifier& notifier, uint64_t id) {
-    for (const NotifierObserver& observer : notifier.observers.span()) {
+    for (const NotifierObserver& observer : notifier.observers) {
         if (observer.id == id)
             return true;
     }
@@ -86,12 +86,12 @@ void prNotifierNotify(PrNotifier* notifier) {
     }
     ++notifier->notifying;
     RawArray<NotifierObserver> called;
-    for (const NotifierObserver& observer : notifier->observers.span())
+    for (const NotifierObserver& observer : notifier->observers)
         called.push(observer);
     prMutexUnlock(&notifier->lock);
     const Notifier* outer = tNotifying;
     tNotifying = notifier;
-    for (const NotifierObserver& observer : called.span()) {
+    for (const NotifierObserver& observer : called) {
         // An observer that an earlier one removed is not called.
         prMutexLock(&notifier->lock);
         bool observed = isObserved(*notifier, observer.id);

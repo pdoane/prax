@@ -1961,7 +1961,7 @@ void queueImageEvent(PrHtmlPage* page, PrDomElement* element, bool error) {
     const DomElementState* state = element->state;
     bool pending = !error && decodeState(page->window->textures, state->picture) == PrTextureCacheState_Pending;
     if (pending) {
-        for (HtmlImageDecode& decode : page->window->imageDecodes.span()) {
+        for (HtmlImageDecode& decode : page->window->imageDecodes) {
             if (decode.element == element && decode.generation == state->generation && decode.events == nullptr &&
                     decode.promise.settle == nullptr) {
                 decode.events = page;
@@ -4158,7 +4158,7 @@ bool htmlImagesWantFrame(const PrHtmlWindow* window) {
 void htmlImagesDrop(PrHtmlWindow* window) {
     RawArray<HtmlImageDecode> decodes = window->imageDecodes;
     window->imageDecodes = RawArray<HtmlImageDecode>{};
-    for (HtmlImageDecode& decode : decodes.span()) {
+    for (HtmlImageDecode& decode : decodes) {
         // A discarded document's request fires no event.
         if (decode.events != nullptr) {
             --decode.events->delayingFetches;

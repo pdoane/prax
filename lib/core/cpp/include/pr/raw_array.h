@@ -39,6 +39,12 @@ struct RawArray {
     uint32_t count = 0;
     uint32_t capacity = 0;
 
+    // The elements, for a range-based for.
+    T* PR_NULLABLE begin() { return data; }
+    T* PR_NULLABLE end() { return data + count; }
+    const T* PR_NULLABLE begin() const { return data; }
+    const T* PR_NULLABLE end() const { return data + count; }
+
     // Appends an uninitialized element and returns it.
     T& emplace() {
         PR_ASSERT(count != 0xffffffffu);

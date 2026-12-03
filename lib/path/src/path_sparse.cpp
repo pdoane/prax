@@ -368,11 +368,11 @@ void sortRefs(PathSparseRasterizer* f) {
     auto sortBy = [&](uint32_t keys, auto keyOf) {
         starts.resize(keys + 1);
         prMemZero(starts.data, (keys + 1) * sizeof(uint32_t));
-        for (const Ref& r : f->refs.span())
+        for (const Ref& r : f->refs)
             ++starts.data[keyOf(r) + 1];
         for (uint32_t k = 0; k < keys; ++k)
             starts.data[k + 1] += starts.data[k];
-        for (const Ref& r : f->refs.span())
+        for (const Ref& r : f->refs)
             f->sortedRefs.data[starts.data[keyOf(r)]++] = r;
         RawArray<Ref> sorted = f->sortedRefs;
         f->sortedRefs = f->refs;

@@ -792,12 +792,12 @@ void takeLayers(FragmentDevice* d, const FragmentFrame* frame, FragmentFrameStat
     sortItems(order.span(), [&](uint32_t a, uint32_t b) { return firstOf(a) < firstOf(b); });
     RawArray<uint32_t>& ending = d->ending;
     ending.clear();
-    for (uint32_t i : order.span())
+    for (uint32_t i : order)
         ending.push(i);
     sortItems(ending.span(), [&](uint32_t a, uint32_t b) { return lastOf(a) < lastOf(b); });
     auto pooledOf = [&](uint32_t i) { return i < layerCount ? state.layers.data[i] : atlases.data[i - layerCount]; };
     uint32_t ended = 0;
-    for (uint32_t i : order.span()) {
+    for (uint32_t i : order) {
         uint32_t start = firstOf(i);
         // The users whose last pass came before this one's first pass give their textures back.
         for (; ended < ending.count && lastOf(ending.data[ended]) < start; ++ended) {
@@ -995,7 +995,7 @@ bool fragmentDeviceHasSlots(const FragmentDevice* device) {
 void fragmentDeviceStats(const FragmentDevice* d, const FragmentFrame* frame, PrDrawStats* out) {
     out->passes = 1;
     out->listSplits = frame->listSplits;
-    for (const FragmentPooledLayer& l : d->pool.span()) {
+    for (const FragmentPooledLayer& l : d->pool) {
         if (l.texture.id == 0)
             continue;
         uint64_t level = uint64_t(l.width) * l.height * prGpuFormatBlock(l.format).bytes;

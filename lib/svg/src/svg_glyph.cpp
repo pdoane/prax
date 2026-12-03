@@ -179,7 +179,7 @@ void destroyDecoder(PrDrawGlyphDecoder* decoder) {
     for (uint32_t i = 0; i < d->documents.count; ++i)
         prDomDocumentRelease(d->documents.data[i].document);
     d->documents.reset();
-    for (const OpenedImage& image : d->images.span())
+    for (const OpenedImage& image : d->images)
         prTextureSourceRelease(image.source);
     d->images.reset();
     d->inflated.reset();

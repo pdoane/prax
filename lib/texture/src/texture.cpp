@@ -895,7 +895,7 @@ void tilesRead(void* PR_NULLABLE context, PrTextureRead* read) {
 
 void tilesRelease(void* PR_NULLABLE context) {
     TilesSource* source = static_cast<TilesSource*>(context);
-    for (const PrTextureTile& tile : source->tiles.span())
+    for (const PrTextureTile& tile : source->tiles)
         prTextureSourceRelease(tile.source);
     source->tiles.reset();
     prMemoryFree(source);
@@ -1429,7 +1429,7 @@ const PrTextureSource* PR_NULLABLE prTextureSourceCreateTiles(const PrTextureTil
     }
     // The pixels of each tile, converted to the texture's format and alpha.
     PrGpuFormat format = floats ? PrGpuFormat_Rgba16F : PrGpuFormat_Rgba8;
-    for (PrTextureTile& tile : tiles->tiles.span()) {
+    for (PrTextureTile& tile : tiles->tiles) {
         PrTextureConvertDesc convert = prTextureConvertDescDefault(format);
         convert.alpha = PrTextureAlpha_Straight;
         const PrTextureSource* converted = prTextureSourceCreateConvert(tile.source, &convert);
@@ -1472,14 +1472,14 @@ PrTextureFormatSet* prTextureFormatSetCreate(PrTextureFormat* PR_NONNULL const* 
 void prTextureFormatSetDestroy(PrTextureFormatSet* PR_NULLABLE set) {
     if (set == nullptr)
         return;
-    for (PrTextureFormat* format : set->formats.span())
+    for (PrTextureFormat* format : set->formats)
         prTextureFormatDestroy(format);
     set->formats.reset();
     prMemoryFree(set);
 }
 
 bool prTextureFormatSetSupportsType(const PrTextureFormatSet* set, PrStringView type) {
-    for (const PrTextureFormat* format : set->formats.span()) {
+    for (const PrTextureFormat* format : set->formats) {
         if (prTextureFormatSupportsType(format, type))
             return true;
     }

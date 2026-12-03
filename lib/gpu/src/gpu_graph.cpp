@@ -368,7 +368,7 @@ void markRecorded(GpuGraph* g) {
             changed = true;
         }
     }
-    for (const Use& use : g->uses.span()) {
+    for (const Use& use : g->uses) {
         if (g->passes.data[use.pass].isRecorded)
             ++g->resources.data[use.resource].users;
     }
@@ -638,7 +638,7 @@ void orderPasses(GpuGraph* g, PassIndex* order, uint32_t count) {
         if (g->passes.data[pass].isRecorded)
             order[at++] = pass;
     }
-    for (const Edge& edge : g->edges.span()) {
+    for (const Edge& edge : g->edges) {
         if (g->passes.data[edge.from].isRecorded && g->passes.data[edge.to].isRecorded)
             ++unmet[edge.to];
     }
@@ -665,7 +665,7 @@ void orderPasses(GpuGraph* g, PassIndex* order, uint32_t count) {
 
 // Drops the graph's references to the resources that the frame imported.
 void releaseImports(GpuGraph* graph) {
-    for (const Resource& resource : graph->resources.span()) {
+    for (const Resource& resource : graph->resources) {
         if (resource.isFrame)
             continue;
         if (resource.isTexture)
@@ -702,7 +702,7 @@ void prGpuGraphDestroy(PrGpuGraph* PR_NULLABLE graph) {
         return;
     if (!graph->isRecorded)
         releaseImports(graph);
-    for (const Lent& lent : graph->lent.span())
+    for (const Lent& lent : graph->lent)
         prGpuTextureRelease(graph->device, lent.texture);
     graph->resources.reset();
     graph->passes.reset();
@@ -888,7 +888,7 @@ PrGpuGraphStats prGpuGraphRecord(PrGpuGraph* graph, PrGpuCommands* commands) {
     markRecorded(graph);
 
     uint32_t count = 0;
-    for (const Pass& pass : graph->passes.span())
+    for (const Pass& pass : graph->passes)
         count += pass.isRecorded ? 1 : 0;
     PassIndex* order = graph->frame.alloc<PassIndex>(count);
     orderPasses(graph, order, count);

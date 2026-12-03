@@ -379,7 +379,7 @@ void sizedRelease(void* PR_NULLABLE context) {
     HtmlSvgImageSized* image = static_cast<HtmlSvgImageSized*>(context);
     if (image->references.fetchSub(1) != 1)
         return;
-    for (const HtmlSvgImageBuild& build : image->builds.span())
+    for (const HtmlSvgImageBuild& build : image->builds)
         prSvgImageRelease(build.still);
     image->builds.reset();
     prMutexReset(&image->mutex);
@@ -392,7 +392,7 @@ const PrSvgImage* PR_NULLABLE buildAt(PrStringView bytes, PrStringView url, cons
 
 // Returns the image's build at `extent`, or null if it has none. The caller holds the image's mutex.
 const PrSvgImage* PR_NULLABLE sizedFind(const HtmlSvgImageSized* image, PrVec2 extent) {
-    for (const HtmlSvgImageBuild& build : image->builds.span()) {
+    for (const HtmlSvgImageBuild& build : image->builds) {
         if (build.extent.x == extent.x && build.extent.y == extent.y)
             return build.still;
     }
@@ -555,7 +555,7 @@ void variantsRelease(void* PR_NULLABLE context) {
     HtmlSvgImageVariants* variants = static_cast<HtmlSvgImageVariants*>(context);
     if (variants->references.fetchSub(1) != 1)
         return;
-    for (const HtmlSvgImageVariant& variant : variants->variants.span()) {
+    for (const HtmlSvgImageVariant& variant : variants->variants) {
         prLayoutPainterRelease(variant.painter);
         prSvgImageRelease(variant.still);
     }
@@ -577,7 +577,7 @@ bool serves(const HtmlSvgImageVariant& variant, DomImageEnvironment environment)
 
 PrLayoutPainter variantsPainter(void* PR_NULLABLE context, DomImageEnvironment environment) {
     HtmlSvgImageVariants* variants = static_cast<HtmlSvgImageVariants*>(context);
-    for (const HtmlSvgImageVariant& variant : variants->variants.span()) {
+    for (const HtmlSvgImageVariant& variant : variants->variants) {
         if (serves(variant, environment))
             return variant.painter;
     }
@@ -632,7 +632,7 @@ DomImageVariants htmlSvgImageVariants(PrHtmlPage* page, PrStringView bytes, PrSt
 }
 
 bool htmlSvgImagesWantFrame(const PrHtmlPage* page) {
-    for (const HtmlSvgImage* image : page->svgImages.span()) {
+    for (const HtmlSvgImage* image : page->svgImages) {
         if (!image->finished && (prF64IsNan(image->origin) || htmlWindowWantsFrame(image->page->window)))
             return true;
     }
@@ -665,11 +665,11 @@ bool htmlSvgImagesFrame(PrHtmlPage* page, double now) {
 }
 
 void htmlSvgImagesReset(PrHtmlPage* page) {
-    for (HtmlSvgImage* image : page->svgImages.span())
+    for (HtmlSvgImage* image : page->svgImages)
         forget(image);
     page->svgImages.reset();
     // Variants that outlive the page build no more, and keep the painters that they have.
-    for (HtmlSvgImageVariants* variants : page->svgImageVariants.span()) {
+    for (HtmlSvgImageVariants* variants : page->svgImageVariants) {
         variants->page = nullptr;
         variantsRelease(variants);
     }

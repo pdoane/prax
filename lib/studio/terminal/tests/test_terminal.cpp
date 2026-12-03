@@ -407,7 +407,7 @@ Array<String> textLinks(PrStringView text) {
     RawArray<TerminalTextLink> links;
     terminalTextLinks(text, &links);
     Array<String> out;
-    for (const TerminalTextLink& link : links.span()) {
+    for (const TerminalTextLink& link : links) {
         PrStringView target = prStringSlice(text, link.targetStart, link.targetEnd - link.targetStart);
         if (link.kind == TerminalTextLinkKind_Url) {
             out.push(concat("url|", target));
@@ -448,7 +448,7 @@ String taken(PrRawString string) {
 
 Array<String> strings(const RawArray<PrRawString>& array) {
     Array<String> out;
-    for (const PrRawString& string : array.span())
+    for (const PrRawString& string : array)
         out.push(String(prRawStringView(&string)));
     return out;
 }

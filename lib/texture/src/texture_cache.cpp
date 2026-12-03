@@ -611,7 +611,7 @@ bool placeSlot(TextureCache& c, PrGpuFormat format, PrTextureAlpha alpha, PrUVec
         }
     }
     uint32_t size = kFirstPageSize;
-    for (const CachePage* page : c.pages.span()) {
+    for (const CachePage* page : c.pages) {
         if (page != nullptr && page->format == format && page->alpha == alpha && page->size * 2 > size)
             size = page->size * 2;
     }
@@ -1243,7 +1243,7 @@ void freeAll(TextureCache& c, bool players) {
         stopPlayer(c, c.oldestPlayer);
     while (c.entries.count != 0)
         removeEntry(c, c.entries.data[c.entries.count - 1]);
-    for (CachePage* page : c.pages.span()) {
+    for (CachePage* page : c.pages) {
         if (page != nullptr)
             destroyPage(c, page);
     }
@@ -1383,7 +1383,7 @@ CacheShow* showOf(TextureCache& c, const PrTextureSource* source) {
 
 // Returns the player of the show on the timeline `timeline`, which is created if the timeline has none yet.
 CachePlayer* playerOf(TextureCache& c, CacheShow& show, uint64_t timeline) {
-    for (CachePlayer* player : show.players.span()) {
+    for (CachePlayer* player : show.players) {
         if (player->timeline == timeline)
             return player;
     }
@@ -1396,7 +1396,7 @@ CachePlayer* playerOf(TextureCache& c, CacheShow& show, uint64_t timeline) {
 // Returns the picture of serial `serial` that a player of the show holds, or null. Timelines that show the same picture
 // of a source share it, and so share its texture.
 const PrTextureSource* PR_NULLABLE pictureOf(const CacheShow& show, uint64_t serial) {
-    for (const CachePlayer* player : show.players.span()) {
+    for (const CachePlayer* player : show.players) {
         if (player->current != nullptr && player->serial == serial)
             return player->current;
         if (player->shown != nullptr && player->shownSerial == serial)

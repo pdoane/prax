@@ -295,7 +295,7 @@ VtermPackedFlags packWrite(VtermScrollback* scrollback, const PackedParts& parts
         runBytes = 0;
     uint32_t linkBytes = 0;
     uint32_t linkEnd = 0;
-    for (const VtermPackedRun& run : linkRuns.span()) {
+    for (const VtermPackedRun& run : linkRuns) {
         linkBytes += countBytes(run.start - linkEnd) + countBytes(run.count) + countBytes(run.link);
         linkEnd = run.start + run.count;
     }
@@ -318,7 +318,7 @@ VtermPackedFlags packWrite(VtermScrollback* scrollback, const PackedParts& parts
         }
     }
     linkEnd = 0;
-    for (const VtermPackedRun& run : linkRuns.span()) {
+    for (const VtermPackedRun& run : linkRuns) {
         at = countWrite(at, run.start - linkEnd);
         at = countWrite(at, run.count);
         at = countWrite(at, run.link);
@@ -934,7 +934,7 @@ bool rewrapPacked(Vterm* vterm, ResizeSource* source, uint32_t first, uint32_t l
                 --end;
             }
         }
-        for (const VtermPackedRun& run : runs.span()) {
+        for (const VtermPackedRun& run : runs) {
             if (run.start >= end)
                 break;
             uint32_t count = run.start + run.count < end ? run.count : end - run.start;
@@ -1199,7 +1199,7 @@ void primaryResize(Vterm* vterm, uint32_t columns, uint32_t rows, uint32_t* colu
         line.revision = vtermRevise(vterm);
         fresh.push(line);
     }
-    for (VtermStoredLine& line : spare.span())
+    for (VtermStoredLine& line : spare)
         lineReset(&line);
     spare.reset();
     taken.reset();
@@ -1865,7 +1865,7 @@ PrVtermLine vtermLineRead(const Vterm* vterm, uint32_t index) {
 
 void vtermLineCacheReset(Vterm* vterm) {
     RawArray<VtermLineCacheEntry>& entries = vterm->lineCache.entries;
-    for (VtermLineCacheEntry& entry : entries.span()) {
+    for (VtermLineCacheEntry& entry : entries) {
         entry.cells.reset();
         entry.codePoints.reset();
     }
@@ -1979,7 +1979,7 @@ void vtermScreensReset(Vterm* vterm) {
     for (VtermScreen& screen : vterm->screens)
         vtermRowsReset(&screen.rows);
     vtermScrollbackReset(&vterm->scrollback);
-    for (VtermLineCacheEntry& entry : vterm->lineCache.entries.span()) {
+    for (VtermLineCacheEntry& entry : vterm->lineCache.entries) {
         entry.cells.reset();
         entry.codePoints.reset();
     }

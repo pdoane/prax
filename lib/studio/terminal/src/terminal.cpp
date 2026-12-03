@@ -490,7 +490,7 @@ bool setsName(const PrStringView* PR_NULLABLE entries, uint32_t count, PrStringV
 }
 
 void rowsReset(Terminal* terminal) {
-    for (TerminalRow& row : terminal->rows.span()) {
+    for (TerminalRow& row : terminal->rows) {
         prDrawListRelease(row.backgrounds);
         prDrawListRelease(row.list);
     }
@@ -521,10 +521,10 @@ void resizeProcess(Terminal* terminal, PrUVec2 extent) {
 // Frees what the start of the program needs.
 void launchReset(Terminal* terminal) {
     prRawStringReset(&terminal->program);
-    for (PrRawString& argument : terminal->arguments.span())
+    for (PrRawString& argument : terminal->arguments)
         prRawStringReset(&argument);
     terminal->arguments.reset();
-    for (PrRawString& variable : terminal->environment.span())
+    for (PrRawString& variable : terminal->environment)
         prRawStringReset(&variable);
     terminal->environment.reset();
 }
@@ -535,10 +535,10 @@ void launchProcess(Terminal* terminal, PrUVec2 extent) {
     PR_ASSERT(!terminal->launched);
     terminal->launched = true;
     RawArray<PrStringView> arguments;
-    for (const PrRawString& argument : terminal->arguments.span())
+    for (const PrRawString& argument : terminal->arguments)
         arguments.push(prRawStringView(&argument));
     RawArray<PrStringView> environment;
-    for (const PrRawString& variable : terminal->environment.span())
+    for (const PrRawString& variable : terminal->environment)
         environment.push(prRawStringView(&variable));
     PrUVec2 cell = cellPixels(terminal);
     PrProcessDesc desc{
@@ -582,7 +582,7 @@ void launchProcess(Terminal* terminal, PrUVec2 extent) {
 }
 
 void imagesReset(Terminal* terminal) {
-    for (TerminalImage& image : terminal->images.span())
+    for (TerminalImage& image : terminal->images)
         prTextureSourceRelease(image.image);
     terminal->images.clear();
 }
@@ -962,7 +962,7 @@ bool linkAt(const Terminal* terminal, TerminalSpan cell, TerminalLink* link) {
     terminalTextLinks(PrStringView{text.text.data, text.text.count}, &found);
     bool linked = false;
     const uint32_t* columns = text.columns.data;
-    for (const TerminalTextLink& candidate : found.span()) {
+    for (const TerminalTextLink& candidate : found) {
         if (cell.first < columns[candidate.start] || cell.first > columns[candidate.end - 1])
             continue;
         PrStringView target{text.text.data + candidate.targetStart, candidate.targetEnd - candidate.targetStart};
@@ -1967,7 +1967,7 @@ void drawGutter(const Terminal* terminal, PrDrawList* list) {
 // The drawing image for the screen image `key`, which the snapshot made, or null if there is none. Marks it as shown by
 // the current drawing, so that imagesTrim keeps it.
 const PrTextureSource* PR_NULLABLE drawImageOf(Terminal* terminal, uint64_t key) {
-    for (TerminalImage& image : terminal->images.span()) {
+    for (TerminalImage& image : terminal->images) {
         if (image.key == key) {
             image.drawing = terminal->drawings;
             return image.image;
@@ -1979,7 +1979,7 @@ const PrTextureSource* PR_NULLABLE drawImageOf(Terminal* terminal, uint64_t key)
 // Makes the drawing image for the screen image `key`, if it does not exist yet. It lasts until a drawing does not show
 // it. The caller holds the screen's lock.
 void imageMake(Terminal* terminal, uint64_t key) {
-    for (const TerminalImage& image : terminal->images.span()) {
+    for (const TerminalImage& image : terminal->images) {
         if (image.key == key)
             return;
     }
@@ -2015,7 +2015,7 @@ bool drawImages(Terminal* terminal, PrDrawList* list, int64_t low, int64_t high)
     const PrVec2 cell = terminal->drawer.metrics.cell;
     uint32_t topIndex = snapshot.topIndex;
     PrRect screen{0, 0, float(snapshot.extent.x) * cell.x, float(snapshot.lines.count) * cell.y};
-    for (const PrVtermPlacement& placement : terminal->placements.span()) {
+    for (const PrVtermPlacement& placement : terminal->placements) {
         if (placement.z < low || placement.z >= high)
             continue;
         float left = float(placement.column) * cell.x;
@@ -2126,12 +2126,12 @@ void snapshotTake(Terminal* terminal, double time) {
     uint32_t placements = prVtermPlacements(vterm, snapshot.topIndex, count, nullptr, 0);
     terminal->placements.resize(placements);
     prVtermPlacements(vterm, snapshot.topIndex, count, terminal->placements.data, placements);
-    for (const PrVtermPlacement& placement : terminal->placements.span())
+    for (const PrVtermPlacement& placement : terminal->placements)
         imageMake(terminal, placement.image);
 }
 
 void snapshotReset(TerminalSnapshot* snapshot) {
-    for (TerminalViewLine& line : snapshot->lines.span()) {
+    for (TerminalViewLine& line : snapshot->lines) {
         line.cells.reset();
         line.codePoints.reset();
     }
@@ -2392,7 +2392,7 @@ PrTerminal* prTerminalCreate(const PrTerminalDesc* desc) {
             prRawStringView(&directory), desc->environment, desc->environmentCount, &launch);
         prRawStringReset(&directory);
         if (integrated) {
-            for (const PrRawString& argument : launch.arguments.span())
+            for (const PrRawString& argument : launch.arguments)
                 launchArguments.push(prRawStringView(&argument));
             arguments = launchArguments.data;
             argumentCount = launchArguments.count;
@@ -2428,7 +2428,7 @@ PrTerminal* prTerminalCreate(const PrTerminalDesc* desc) {
     // The environment: the variables that identify the terminal, then the caller's, then the shell integration's. The
     // integration's variables replace the caller's of the same name.
     RawArray<PrStringView> integration;
-    for (const PrRawString& entry : launch.environment.span())
+    for (const PrRawString& entry : launch.environment)
         integration.push(prRawStringView(&entry));
     RawArray<PrStringView> environment;
     for (PrStringView variable : kEnvironment) {
@@ -2446,7 +2446,7 @@ PrTerminal* prTerminalCreate(const PrTerminalDesc* desc) {
     terminal->program = prRawStringCopy(program);
     for (uint32_t i = 0; i < argumentCount; ++i)
         terminal->arguments.push(prRawStringCopy(arguments[i]));
-    for (PrStringView variable : environment.span())
+    for (PrStringView variable : environment)
         terminal->environment.push(prRawStringCopy(variable));
     environment.reset();
     integration.reset();

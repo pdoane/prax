@@ -599,7 +599,7 @@ void prCssElementScrollIntoView(PrDomElement* element, const PrCssScrollIntoView
         const PlannedScroll& p = planned.data[i];
         prLayoutNodeSetScroll(cssPresentationOwnTree(p.presentation), p.node, p.from);
     }
-    for (const PlannedScroll& p : planned.span())
+    for (const PlannedScroll& p : planned)
         cssPresentationScrollTo(p.presentation, p.node, p.to, true);
     planned.reset();
     frames.reset();

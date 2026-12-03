@@ -1265,7 +1265,7 @@ void destroyBackend(PrDrawRenderer* renderer) {
     CanvasBackend* backend = static_cast<CanvasBackend*>(renderer);
     prDrawCanvasClose(backend->pageState);
     prDrawGlyphCacheDestroy(backend->glyphCache);
-    for (CanvasGlyph& g : backend->glyphs.span())
+    for (CanvasGlyph& g : backend->glyphs)
         prPathDestroy(g.path);
     backend->glyphs.reset();
     backend->freeGlyphs.reset();

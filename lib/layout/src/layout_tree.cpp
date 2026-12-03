@@ -961,7 +961,7 @@ bool paintsChanged(const PrLayoutBackgroundLayer* PR_NULLABLE layers, uint32_t c
     for (uint32_t i = 0; i < count; ++i) {
         if (layers[i].kind != PrLayoutImageKind_Painter)
             continue;
-        for (void* context : changed.span()) {
+        for (void* context : changed) {
             if (layers[i].painter.context == context)
                 return true;
         }
@@ -1353,7 +1353,7 @@ void layoutTreeNoteRevision(LayoutTree* tree, const PrLayoutPainter& painter) {
     if (painter.revision == nullptr)
         return;
     tree->revisedPainters = true;
-    for (const LayoutPainterRevision& seen : tree->painterRevisions.span()) {
+    for (const LayoutPainterRevision& seen : tree->painterRevisions) {
         if (seen.context == painter.context)
             return;
     }
@@ -2118,13 +2118,13 @@ bool prLayoutTreeRepaintPainters(PrLayoutTree* tree) {
     RawArray<LayoutPainterRevision> now;
     RawArray<void*> changed;
     eachRevisedPainter(t, [&](const PrLayoutPainter& painter) {
-        for (const LayoutPainterRevision& seen : now.span()) {
+        for (const LayoutPainterRevision& seen : now) {
             if (seen.context == painter.context)
                 return;
         }
         uint64_t revision = painter.revision(painter.context);
         now.push(LayoutPainterRevision{painter.context, revision});
-        for (const LayoutPainterRevision& was : t->painterRevisions.span()) {
+        for (const LayoutPainterRevision& was : t->painterRevisions) {
             if (was.context == painter.context && was.revision != revision)
                 changed.push(painter.context);
         }
@@ -2139,10 +2139,10 @@ bool prLayoutTreeRepaintPainters(PrLayoutTree* tree) {
         if (painter.revision == nullptr)
             continue;
         bool held = false;
-        for (const LayoutPainterRevision& seen : t->painterRevisions.span())
+        for (const LayoutPainterRevision& seen : t->painterRevisions)
             held = held || seen.context == painter.context;
         bool revised = false;
-        for (void* c : changed.span())
+        for (void* c : changed)
             revised = revised || c == painter.context;
         if (!held || revised)
             layoutPainterDrawingsErase(&drawings, i);
@@ -2153,7 +2153,7 @@ bool prLayoutTreeRepaintPainters(PrLayoutTree* tree) {
     }
     const LayoutStyles* styles = t->styles;
     auto contains = [&](void* PR_NULLABLE context) {
-        for (void* c : changed.span()) {
+        for (void* c : changed) {
             if (c == context)
                 return true;
         }
@@ -2359,7 +2359,7 @@ void prLayoutTreeLayout(PrLayoutTree* tree, const PrLayoutRoot* roots, uint32_t 
     // item measured without the scrollbar that it is placed with settles too.
     if (!t->relaying) {
         bool again = false;
-        for (const LayoutScrollbarStart& s : t->resettled.span()) {
+        for (const LayoutScrollbarStart& s : t->resettled) {
             const LayoutTreeNode& n = nodeAt(t, s.node);
             if (!n.live || n.scrollbars == s.start)
                 continue;

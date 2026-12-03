@@ -331,7 +331,7 @@ int64_t screenTop(const Vterm* vterm, VtermScreenKind kind) {
 }
 
 VtermStoredImage* imageFromKey(VtermGraphicsStore* store, uint64_t key) {
-    for (VtermStoredImage& image : store->images.span()) {
+    for (VtermStoredImage& image : store->images) {
         if (image.key == key)
             return &image;
     }
@@ -339,7 +339,7 @@ VtermStoredImage* imageFromKey(VtermGraphicsStore* store, uint64_t key) {
 }
 
 VtermStoredImage* imageFromId(VtermGraphicsStore* store, uint32_t id) {
-    for (VtermStoredImage& image : store->images.span()) {
+    for (VtermStoredImage& image : store->images) {
         if (image.id == id)
             return &image;
     }
@@ -349,7 +349,7 @@ VtermStoredImage* imageFromId(VtermGraphicsStore* store, uint32_t id) {
 // The newest image with the number `number`.
 VtermStoredImage* imageFromNumber(VtermGraphicsStore* store, uint32_t number) {
     VtermStoredImage* newest = nullptr;
-    for (VtermStoredImage& image : store->images.span()) {
+    for (VtermStoredImage& image : store->images) {
         if (image.number == number && (newest == nullptr || image.key > newest->key))
             newest = &image;
     }
@@ -366,7 +366,7 @@ VtermStoredImage* imageOf(VtermGraphicsStore* store, const GraphicsCommand& comm
 }
 
 bool hasPlacements(const VtermGraphicsStore* store, uint64_t key) {
-    for (const VtermStoredPlacement& placement : store->placements.span()) {
+    for (const VtermStoredPlacement& placement : store->placements) {
         if (placement.image == key)
             return true;
     }
@@ -387,7 +387,7 @@ void imageRemove(Vterm* vterm, VtermGraphicsStore* store, uint32_t index) {
 }
 
 void storeReset(Vterm* vterm, VtermGraphicsStore* store) {
-    for (VtermStoredImage& image : store->images.span()) {
+    for (VtermStoredImage& image : store->images) {
         vterm->graphics.bytes -= image.pixels.count;
         image.pixels.reset();
     }
@@ -948,7 +948,7 @@ void deleteCommand(Vterm* vterm, const GraphicsCommand& command) {
             removeWhere([&](const VtermStoredPlacement& p) { return !p.isVirtual && p.z == command.z; });
             break;
         case 'r':
-            for (const VtermStoredImage& image : store.images.span()) {
+            for (const VtermStoredImage& image : store.images) {
                 if (image.id != 0 && image.id >= command.x && image.id <= command.y)
                     touched.push(image.key);
             }
@@ -958,7 +958,7 @@ void deleteCommand(Vterm* vterm, const GraphicsCommand& command) {
             break;
     }
     if (freeing) {
-        for (uint64_t key : touched.span()) {
+        for (uint64_t key : touched) {
             for (uint32_t i = 0; i < store.images.count; ++i) {
                 if (store.images.data[i].key == key && !hasPlacements(&store, key)) {
                     imageRemove(vterm, &store, i);
@@ -1189,14 +1189,14 @@ PlaceholderCell placeholderRead(const PrVtermLine& line, uint32_t column, const 
 const VtermStoredPlacement* virtualPlacement(const VtermGraphicsStore* store, uint32_t id, uint32_t placement,
         const VtermStoredImage** image) {
     const VtermStoredImage* found = nullptr;
-    for (const VtermStoredImage& candidate : store->images.span()) {
+    for (const VtermStoredImage& candidate : store->images) {
         if (candidate.id == id)
             found = &candidate;
     }
     if (found == nullptr)
         return nullptr;
     const VtermStoredPlacement* chosen = nullptr;
-    for (const VtermStoredPlacement& candidate : store->placements.span()) {
+    for (const VtermStoredPlacement& candidate : store->placements) {
         if (candidate.isVirtual && candidate.image == found->key && (placement == 0 || candidate.id == placement))
             chosen = &candidate;
     }
@@ -1282,7 +1282,7 @@ void vtermGraphicsInit(VtermGraphics* graphics, const PrVtermDesc* desc) {
 
 void vtermGraphicsReset(VtermGraphics* graphics) {
     for (VtermGraphicsStore& store : graphics->stores) {
-        for (VtermStoredImage& image : store.images.span())
+        for (VtermStoredImage& image : store.images)
             image.pixels.reset();
         store.images.reset();
         store.placements.reset();
@@ -1630,7 +1630,7 @@ void prVtermSetCellPixelExtent(PrVterm* vterm, PrUVec2 extent) {
 
 bool prVtermImage(const PrVterm* vterm, uint64_t key, PrVtermImage* out) {
     for (const VtermGraphicsStore& store : vterm->graphics.stores) {
-        for (const VtermStoredImage& image : store.images.span()) {
+        for (const VtermStoredImage& image : store.images) {
             if (image.key == key) {
                 *out = PrVtermImage{.extent = image.extent, .pixels = image.pixels.data};
                 return true;
@@ -1656,7 +1656,7 @@ uint32_t prVtermPlacements(const PrVterm* vterm, uint32_t first, uint32_t count,
         int64_t allowedEnd = lines;
         if (kind == VtermScreenKind_Primary && vterm->active != VtermScreenKind_Primary)
             allowedEnd = scrollback;
-        for (const VtermStoredPlacement& placement : store.placements.span()) {
+        for (const VtermStoredPlacement& placement : store.placements) {
             if (placement.isVirtual)
                 continue;
             int64_t index = lineIndex(vterm, VtermScreenKind(kind), placement.line);
@@ -1669,7 +1669,7 @@ uint32_t prVtermPlacements(const PrVterm* vterm, uint32_t first, uint32_t count,
             if (top >= bottom || bottom <= int64_t(first) || top >= int64_t(first) + count)
                 continue;
             const VtermStoredImage* image = nullptr;
-            for (const VtermStoredImage& candidate : store.images.span()) {
+            for (const VtermStoredImage& candidate : store.images) {
                 if (candidate.key == placement.image)
                     image = &candidate;
             }

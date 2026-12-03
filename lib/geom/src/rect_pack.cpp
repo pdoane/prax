@@ -140,7 +140,7 @@ PrRectPack* prRectPackCreate(const PrRectPackDesc* desc) {
 void prRectPackDestroy(PrRectPack* PR_NULLABLE pack) {
     if (pack == nullptr)
         return;
-    for (PackShelf& shelf : pack->shelves.span())
+    for (PackShelf& shelf : pack->shelves)
         shelf.free.reset();
     pack->shelves.reset();
     prMemoryFree(pack);
@@ -204,7 +204,7 @@ void prRectPackRemove(PrRectPack* pack, PrIRect rect) {
 
 PrRectPackInfo prRectPackInfo(const PrRectPack* pack) {
     uint64_t bytes = uint64_t(pack->shelves.capacity) * sizeof(PackShelf);
-    for (const PackShelf& shelf : pack->shelves.span())
+    for (const PackShelf& shelf : pack->shelves)
         bytes += uint64_t(shelf.free.capacity) * sizeof(PackRun);
     return PrRectPackInfo{.rects = pack->rects, .shelves = pack->shelfCount, .height = pack->top, .bytes = bytes};
 }
