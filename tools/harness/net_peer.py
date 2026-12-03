@@ -177,12 +177,14 @@ class Http(http.server.BaseHTTPRequestHandler):
     # The method and headers that the last CORS preflight asked for, which /cors reports.
     preflight = "none"
 
-    # The CORS response headers that /cors sends, by the name of the query parameter that gives each.
-    CORS_HEADERS = {
+    # The response headers that /cors sends, keyed by the query parameter that gives each value: the CORS headers and
+    # Cross-Origin-Resource-Policy.
+    RESPONSE_HEADERS = {
         "origin": "Access-Control-Allow-Origin",
         "credentials": "Access-Control-Allow-Credentials",
         "methods": "Access-Control-Allow-Methods",
         "headers": "Access-Control-Allow-Headers",
+        "corp": "Cross-Origin-Resource-Policy",
     }
 
     def answer_cors(self, query):
@@ -198,7 +200,7 @@ class Http(http.server.BaseHTTPRequestHandler):
             body = ("%s %s" % (self.command, Http.preflight)).encode()
             Http.preflight = "none"
         self.send_response(302 if target is not None and self.command != "OPTIONS" else 200)
-        for name, header in self.CORS_HEADERS.items():
+        for name, header in self.RESPONSE_HEADERS.items():
             for value in parameters.get(name, []):
                 self.send_header(header, value)
         if target is not None and self.command != "OPTIONS":

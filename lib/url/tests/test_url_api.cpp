@@ -137,6 +137,16 @@ TEST_CASE("a host's public suffix and registrable domain follow the Public Suffi
     }
 }
 
+TEST_CASE("hosts are schemelessly same site if they share a registrable domain, or are one host without one") {
+    CHECK(prUrlHostsAreSchemelesslySameSite("a.example.com", "b.example.com"));
+    CHECK(prUrlHostsAreSchemelesslySameSite("example.com", "www.example.com"));
+    CHECK_FALSE(prUrlHostsAreSchemelesslySameSite("a.github.io", "b.github.io"));
+    CHECK_FALSE(prUrlHostsAreSchemelesslySameSite("example.com", "example.org"));
+    CHECK(prUrlHostsAreSchemelesslySameSite("127.0.0.1", "127.0.0.1"));
+    CHECK_FALSE(prUrlHostsAreSchemelesslySameSite("127.0.0.1", "127.0.0.2"));
+    CHECK_FALSE(prUrlHostsAreSchemelesslySameSite("localhost.example", "127.0.0.1"));
+}
+
 TEST_CASE("a host parses as a special URL's host does") {
     PrRawString parsed{};
     REQUIRE(prUrlHostParse("EXAMPLE.Com", &parsed) == PrStatus_Ok);

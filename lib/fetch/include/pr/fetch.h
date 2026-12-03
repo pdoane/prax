@@ -134,8 +134,14 @@ typedef struct PrFetchTiming {
     bool crossOriginRedirect;       // true if a redirect led from one origin to another
 } PrFetchTiming;
 
-// What happened to a fetch. Each event is delivered once, except Readable.
+// What happened to a fetch. Redirect is delivered once for each redirect that the fetch follows, and Readable each time
+// bytes arrive while none were waiting. Every other event is delivered at most once.
 enum {
+    // A redirect response that the fetch is about to follow (fetch/#http-redirect-fetch). During the event, prFetchUrl,
+    // prFetchStatus and the headers describe the redirect response. A fetcher whose host follows redirects itself does
+    // not deliver this event.
+    PrFetchEvent_Redirect,
+
     PrFetchEvent_Response,      // the response's status and headers arrived
     PrFetchEvent_Readable,      // bytes of the body arrived while none were waiting to be read
     PrFetchEvent_End,           // the body is complete; the bytes that arrived before can still be read
@@ -172,6 +178,45 @@ typedef uint8_t PrFetchInitiator;
 // Returns the name of `initiator` as initiatorType spells it.
 PrStringView prFetchInitiatorName(PrFetchInitiator initiator);
 
+// An embedder policy value (html/#embedder-policy-value). It states what a document or worker requires of the resources
+// that it loads from other origins without CORS.
+enum {
+    PrFetchEmbedderPolicy_UnsafeNone,       // no requirement
+    PrFetchEmbedderPolicy_RequireCorp,      // every such response has a Cross-Origin-Resource-Policy that allows it
+    PrFetchEmbedderPolicy_Credentialless,   // as RequireCorp, but only for responses to requests with credentials;
+                                            // no-cors requests to other origins send none
+};
+typedef uint8_t PrFetchEmbedderPolicy;
+
+// Returns true if `policy` is compatible with cross-origin isolation (html/#compatible-with-cross-origin-isolation).
+bool prFetchEmbedderPolicyIsolates(PrFetchEmbedderPolicy policy);
+
+// The facts of a response that the cross-origin resource policy check reads beyond its header.
+enum {
+    // The response's request includes credentials (fetch/#response-request-includes-credentials).
+    PrFetchCorpCheckFlag_IncludesCredentials = 1u << 0,
+
+    // The response is to a nested navigation, which only an embedder policy restricts.
+    PrFetchCorpCheckFlag_ForNavigation = 1u << 1,
+};
+typedef uint8_t PrFetchCorpCheckFlags;
+
+// A response that the cross-origin resource policy check (fetch/#cross-origin-resource-policy-check) decides on, and
+// the document or worker that would use it.
+typedef struct PrFetchCorpCheckDesc {
+    PrStringView origin;                    // the serialized origin of the document or worker
+    PrFetchEmbedderPolicy embedderPolicy;   // the embedder policy of the document or worker
+    PrStringView url;                       // the response's URL
+
+    // The value of the response's Cross-Origin-Resource-Policy headers, or the null view if it has none.
+    PrStringView policy;
+
+    PrFetchCorpCheckFlags flags;
+} PrFetchCorpCheckDesc;
+
+// Returns true if the cross-origin resource policy check allows the response to be used.
+bool prFetchCrossOriginResourcePolicyAllows(const PrFetchCorpCheckDesc* desc);
+
 // A request (fetch/#concept-request).
 typedef struct PrFetchRequestDesc {
     PrStringView url;           // an absolute URL
@@ -196,6 +241,12 @@ typedef struct PrFetchRequestDesc {
     // no referrer. The policy decides how much of it the request sends.
     PrStringView referrer;
     PrFetchReferrerPolicy referrerPolicy;
+
+    // The embedder policy of the request's client (fetch/#concept-request-client). If the cross-origin resource policy
+    // check refuses the response to a no-cors request to another origin, the fetch fails with a network error. If the
+    // policy is Credentialless, a no-cors request to another origin sends no credentials
+    // (fetch/#cross-origin-embedder-policy-allows-credentials).
+    PrFetchEmbedderPolicy embedderPolicy;
 } PrFetchRequestDesc;
 
 // The library's backends of fetchers, which the build turns on (README.md), and Default, the first that the build has.
@@ -273,8 +324,8 @@ PrNet* prFetchNetworkNet(const PrFetchNetwork* fetcher);
 double prFetchNetworkNow(const PrFetchNetwork* fetcher);
 
 // Starts fetching what `desc` requests, and writes the fetch to `*out`. The fetch delivers its events to `event`:
-// Response once the response arrives, then its body, or Fail. Its first event comes after this call. Returns
-// InvalidData for a URL or a referrer that does not parse. On failure, `*out` is null.
+// Redirect for each redirect that it follows, then Response and the body, or Fail. Its first event comes after this
+// call. Returns InvalidData for a URL or a referrer that does not parse. On failure, `*out` is null.
 PrStatus prFetchCreate(PrFetchNetwork* fetcher, const PrFetchRequestDesc* desc, PrFetchFn PR_NULLABLE event,
     void* PR_NULLABLE context, PrFetch* PR_NULLABLE* PR_NONNULL out);
 
@@ -282,7 +333,8 @@ PrStatus prFetchCreate(PrFetchNetwork* fetcher, const PrFetchRequestDesc* desc, 
 // during its own callback.
 void prFetchDestroy(PrFetch* PR_NULLABLE fetch);
 
-// Returns the response's status (fetch/#concept-response-status), or zero before Response and for a network error.
+// Returns the response's status (fetch/#concept-response-status): the redirect's during Redirect, and zero before the
+// first response and for a network error.
 uint16_t prFetchStatus(const PrFetch* fetch);
 
 // Returns the URL of the response, after the redirects that the fetch followed, without its fragment. The view is valid
@@ -296,8 +348,14 @@ PrFetchResponseType prFetchResponseType(const PrFetch* fetch);
 uint32_t prFetchHeaderCount(const PrFetch* fetch);
 PrFetchHeader prFetchHeader(const PrFetch* fetch, uint32_t index);
 
-// Returns the value of the response's first header named `name`, or the null view if it has none.
-PrStringView prFetchHeaderValue(const PrFetch* fetch, PrStringView name);
+// Returns the values of the response's headers named `name`, combined as getting a header combines them
+// (fetch/#concept-header-list-get), or the null string if it has none. The caller releases the string with
+// prRawStringReset.
+PrRawString prFetchHeaderCombined(const PrFetch* fetch, PrStringView name);
+
+// Extracts the MIME type of the response from its Content-Type headers (prFetchExtractMimeType), and writes it to
+// `*out`. Returns false, and writes null, if the headers give no type.
+bool prFetchResponseMimeType(const PrFetch* fetch, PrMimeType* PR_NULLABLE* PR_NONNULL out);
 
 // Copies up to `capacity` bytes of the body that arrived into `output`, and returns how many it copied. The body is
 // decoded from its content codings. Returns zero once every byte that arrived has been read. Readable is delivered
@@ -412,16 +470,32 @@ bool prFetchIsCorsSafelistedRequestHeader(PrStringView name, PrStringView value)
 // (fetch/#no-cors-safelisted-request-header-name).
 bool prFetchIsNoCorsSafelistedRequestHeaderName(PrStringView name);
 
+// Returns the values of the headers in `headers` named `name`, combined as getting a header combines them
+// (fetch/#concept-header-list-get), or the null string if there are none. The caller releases the string with
+// prRawStringReset.
+PrRawString prFetchHeaderListCombined(const PrFetchHeader* PR_NULLABLE headers, uint32_t count, PrStringView name);
+
 // Extracts a MIME type (fetch/#concept-header-extract-mime-type) from `values`, the values of the Content-Type headers
 // combined, or the null view if there are none. The result is the last value that parses as a MIME type other than */*.
 // If it has no charset, it takes the charset of the preceding values with the same essence. Writes the type to `*out`
 // and returns true. Returns false, and writes null, if no value parses.
 bool prFetchExtractMimeType(PrStringView values, PrMimeType* PR_NULLABLE* PR_NONNULL out);
 
+// Returns true if `scheme` is a local scheme (fetch/#local-scheme): about, blob or data.
+bool prFetchSchemeIsLocal(PrStringView scheme);
+
 // Returns true if the response opts out of sniffing (fetch/#determine-nosniff), which it does if the first value is
 // nosniff. `value` holds the values of the X-Content-Type-Options headers combined, or is the null view if there are
 // none.
 bool prFetchIsNoSniff(PrStringView value);
+
+// Returns true if main fetch (fetch/#main-fetch) turns the response to a request for `destination` into a network error
+// because of its MIME type. A script is blocked if its type is an audio, image or video type or text/csv
+// (fetch/#should-response-to-request-be-blocked-due-to-mime-type?). If the response opts out of sniffing, a script is
+// also blocked unless its type is a JavaScript MIME type, and a style sheet unless its type is text/css
+// (fetch/#should-response-to-request-be-blocked-due-to-nosniff?). `type` is the type that the response's Content-Type
+// headers give (prFetchExtractMimeType), or null if they give none. `noSniff` is the result of prFetchIsNoSniff.
+bool prFetchIsBlockedByMimeType(PrFetchDestination destination, const PrMimeType* PR_NULLABLE type, bool noSniff);
 
 // Returns true if a no-cors request may carry the header (fetch/#no-cors-safelisted-request-header): a
 // no-CORS-safelisted name with a value that is CORS-safelisted.

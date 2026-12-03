@@ -94,6 +94,7 @@ struct HtmlFetch {
     PrRawString serverTiming;
     PrRawString sentReferrer;
     PrRawString responseReferrerPolicy;        // the Referrer-Policy headers joined by commas
+    PrMimeSniffFlags sniffFlags;               // the flags of the response's metadata (mimesniff/#handling-a-resource)
     PrFetchTiming timing;
     PrNetError error;
 

@@ -1205,8 +1205,9 @@ TEST_CASE("a script's fetch sends what it asks, and receives the response filter
         const PrFetchHeader headers[] = {
             {"Content-Type", "text/plain"}, {"Set-Cookie", "a=b"},
             {"X-Exposed", "1"}, {"X-Hidden", "2"},
-            {"Access-Control-Expose-Headers", "X-Exposed"},
+            {"Access-Control-Expose-Headers", "X-Exposed"}, {"Access-Control-Allow-Origin", "*"},
         };
+        // Only the CORS response allows other origins, which the fetcher checks.
         PrFetchResponseType type = PrFetchResponseType_Basic;
         if (prStringEndsWith(url, "/cors"))
             type = PrFetchResponseType_Cors;
@@ -1216,7 +1217,7 @@ TEST_CASE("a script's fetch sends what it asks, and receives the response filter
             .status = 201,
             .type = type,
             .headers = headers,
-            .headerCount = 5,
+            .headerCount = type == PrFetchResponseType_Cors ? 6u : 5u,
             .body = PrByteView{reinterpret_cast<const uint8_t*>("body"), 4},
         };
         later.fetcher.respondWith(request, response);

@@ -7,16 +7,28 @@
 #include "pr/fetch_backend.h"
 #include "pr/mime.h"
 #include "pr/string_ops.h"
+#include "pr/string_trim.h"
 #include "pr/text_buffer.h"
 #include "pr/time.h"
+#include "pr/url.h"
 
 #if defined(PR_FETCH_HAS_BUILTIN)
 #include "pr/fetch_builtin.h"
-#include "pr/string_trim.h"
 #endif
 
 namespace pr_impl {
 namespace {
+
+// Appends `value` to `combined`, the null string or the values of the headers before it of the same name, as header
+// list combination appends it (fetch/#concept-header-list-combine).
+void appendCombined(PrRawString* combined, PrStringView value) {
+    if (prRawStringIsNull(combined)) {
+        *combined = prRawStringCopy(value);
+        return;
+    }
+    prRawStringAppend(combined, ", ");
+    prRawStringAppend(combined, value);
+}
 
 // Returns the value that starts at `*at` in `values`, split as fetch/#header-value-get-decode-and-split splits values.
 // The value ends at the first comma outside a quoted string, and the tabs and spaces around it are removed. Moves `*at`
@@ -125,6 +137,63 @@ bool anyListItem(PrStringView value, Visit visit) {
     return found;
 }
 
+// The value of a Cross-Origin-Resource-Policy header (fetch/#http-cross-origin-resource-policy). None stands for a
+// missing or unrecognized value.
+enum {
+    ResourcePolicy_None,
+    ResourcePolicy_SameOrigin,
+    ResourcePolicy_SameSite,
+    ResourcePolicy_CrossOrigin,
+};
+typedef uint8_t ResourcePolicy;
+
+// The parts of a cross-origin resource policy check that both of its internal checks read.
+struct ResourcePolicyCheck {
+    const PrFetchCorpCheckDesc* desc;
+    const PrUrl* url;               // the response's URL
+    PrStringView urlOrigin;         // the serialized origin of the response's URL
+    ResourcePolicy policy;
+    bool sameSite;                  // true if the document or worker is same site with the response (isSameSite)
+};
+
+// Returns true if a document or worker of the serialized `origin` is same site with a response at `url`
+// (html/#same-site), as the policy same-site requires. A response from an https URL is same site only for an https
+// origin.
+bool isSameSite(PrStringView origin, const PrUrl* url) {
+    PrUrl* parsed = nullptr;
+    if (origin == "null" || prUrlCreate(origin, nullptr, PrCharset_Utf8, &parsed) != PrStatus_Ok)
+        return false;
+    bool sameSite =
+        prUrlHost(url).data != nullptr && prUrlHostsAreSchemelesslySameSite(prUrlHost(parsed), prUrlHost(url)) &&
+        (prUrlScheme(parsed) == "https" || prUrlScheme(url) != "https");
+    prUrlDestroy(parsed);
+    return sameSite;
+}
+
+// Runs fetch/#cross-origin-resource-policy-internal-check under `embedderPolicy`.
+bool resourcePolicyAllows(const ResourcePolicyCheck& check, PrFetchEmbedderPolicy embedderPolicy) {
+    bool forNavigation = (check.desc->flags & PrFetchCorpCheckFlag_ForNavigation) != 0;
+    bool includesCredentials = (check.desc->flags & PrFetchCorpCheckFlag_IncludesCredentials) != 0;
+    if (forNavigation && embedderPolicy == PrFetchEmbedderPolicy_UnsafeNone)
+        return true;
+    ResourcePolicy policy = check.policy;
+    if (policy == ResourcePolicy_None) {
+        if (embedderPolicy == PrFetchEmbedderPolicy_RequireCorp ||
+                (embedderPolicy == PrFetchEmbedderPolicy_Credentialless && (includesCredentials || forNavigation)))
+            policy = ResourcePolicy_SameOrigin;
+    }
+    switch (policy) {
+        case ResourcePolicy_None:
+        case ResourcePolicy_CrossOrigin:
+            return true;
+        case ResourcePolicy_SameOrigin:
+            return check.desc->origin != "null" && check.desc->origin == check.urlOrigin;
+        case ResourcePolicy_SameSite:
+            break;
+    }
+    return check.sameSite;
+}
+
 } // namespace
 } // namespace pr_impl
 
@@ -137,6 +206,33 @@ PrStringView prFetchInitiatorName(PrFetchInitiator initiator) {
     };
     PR_ASSERT(initiator <= PrFetchInitiator_XmlHttpRequest);
     return kNames[initiator];
+}
+
+bool prFetchEmbedderPolicyIsolates(PrFetchEmbedderPolicy policy) {
+    return policy == PrFetchEmbedderPolicy_RequireCorp || policy == PrFetchEmbedderPolicy_Credentialless;
+}
+
+bool prFetchCrossOriginResourcePolicyAllows(const PrFetchCorpCheckDesc* desc) {
+    PrUrl* url = nullptr;
+    if (prUrlCreate(desc->url, nullptr, PrCharset_Utf8, &url) != PrStatus_Ok)
+        return false;
+    PrRawString urlOrigin = prUrlOrigin(url);
+    ResourcePolicyCheck check{.desc = desc, .url = url, .urlOrigin = prRawStringView(&urlOrigin)};
+    // The value is case-sensitive. Several headers combine into a list, which matches no value.
+    if (desc->policy == "same-origin")
+        check.policy = ResourcePolicy_SameOrigin;
+    else if (desc->policy == "same-site")
+        check.policy = ResourcePolicy_SameSite;
+    else if (desc->policy == "cross-origin")
+        check.policy = ResourcePolicy_CrossOrigin;
+    if (check.policy == ResourcePolicy_SameSite)
+        check.sameSite = isSameSite(desc->origin, url);
+    // A response that the check refuses under the embedder policy unsafe-none is refused under every embedder policy.
+    bool allowed = resourcePolicyAllows(check, PrFetchEmbedderPolicy_UnsafeNone) &&
+        resourcePolicyAllows(check, desc->embedderPolicy);
+    prRawStringReset(&urlOrigin);
+    prUrlDestroy(url);
+    return allowed;
 }
 
 PrFetchNetworkBackend prFetchNetworkBackendFromName(PrStringView name) {
@@ -230,14 +326,22 @@ PrFetchHeader prFetchHeader(const PrFetch* fetch, uint32_t index) {
     return fetch->headerFn(fetch, index);
 }
 
-PrStringView prFetchHeaderValue(const PrFetch* fetch, PrStringView name) {
+PrRawString prFetchHeaderCombined(const PrFetch* fetch, PrStringView name) {
+    PrRawString combined = prRawStringNull();
     uint32_t count = prFetchHeaderCount(fetch);
     for (uint32_t i = 0; i < count; ++i) {
         PrFetchHeader header = prFetchHeader(fetch, i);
         if (prAsciiEqualsFold(header.name, name))
-            return header.value;
+            appendCombined(&combined, header.value);
     }
-    return PrStringView{nullptr, 0};
+    return combined;
+}
+
+bool prFetchResponseMimeType(const PrFetch* fetch, PrMimeType* PR_NULLABLE* PR_NONNULL out) {
+    PrRawString values = prFetchHeaderCombined(fetch, "content-type");
+    bool extracted = prFetchExtractMimeType(prRawStringView(&values), out);
+    prRawStringReset(&values);
+    return extracted;
 }
 
 size_t prFetchRead(PrFetch* fetch, uint8_t* PR_NULLABLE output, size_t capacity) {
@@ -367,6 +471,16 @@ bool prFetchIsNoCorsSafelistedRequestHeaderName(PrStringView name) {
         prAsciiEqualsFold(name, "content-language") || prAsciiEqualsFold(name, "content-type");
 }
 
+PrRawString prFetchHeaderListCombined(const PrFetchHeader* PR_NULLABLE headers, uint32_t count, PrStringView name) {
+    PR_ASSERT(headers != nullptr || count == 0);
+    PrRawString combined = prRawStringNull();
+    for (uint32_t i = 0; i < count; ++i) {
+        if (prAsciiEqualsFold(headers[i].name, name))
+            appendCombined(&combined, headers[i].value);
+    }
+    return combined;
+}
+
 bool prFetchExtractMimeType(PrStringView values, PrMimeType* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
     if (values.data == nullptr)
@@ -396,11 +510,28 @@ bool prFetchExtractMimeType(PrStringView values, PrMimeType* PR_NULLABLE* PR_NON
     return *out != nullptr;
 }
 
+bool prFetchSchemeIsLocal(PrStringView scheme) {
+    return scheme == "about" || scheme == "blob" || scheme == "data";
+}
+
 bool prFetchIsNoSniff(PrStringView value) {
     if (value.data == nullptr)
         return false;
     size_t at = 0;
     return prAsciiEqualsFold(nextHeaderValue(value, &at), "nosniff");
+}
+
+bool prFetchIsBlockedByMimeType(PrFetchDestination destination, const PrMimeType* PR_NULLABLE type, bool noSniff) {
+    bool script = destination == PrFetchDestination_Script;
+    if (!script && destination != PrFetchDestination_Style)
+        return false;
+    PrStringView essence = type != nullptr ? prMimeTypeEssence(type) : PrStringView{nullptr, 0};
+    if (script && type != nullptr && (prStringStartsWith(essence, "audio/") || prStringStartsWith(essence, "image/") ||
+            prStringStartsWith(essence, "video/") || essence == "text/csv"))
+        return true;
+    if (!noSniff)
+        return false;
+    return script ? type == nullptr || !prMimeTypeIsJavaScript(essence) : type == nullptr || essence != "text/css";
 }
 
 bool prFetchIsNoCorsSafelistedRequestHeader(PrStringView name, PrStringView value) {

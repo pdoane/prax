@@ -74,6 +74,10 @@ PrStringView prUrlHostPublicSuffix(PrStringView host);
 // view of `host`. Returns the null view for a host that is not a domain, or that is a public suffix itself.
 PrStringView prUrlHostRegistrableDomain(PrStringView host);
 
+// Returns true if tuple origins whose hosts are `a` and `b` are schemelessly same site (html/#schemelessly-same-site):
+// the same host, which has no registrable domain, or hosts with the same registrable domain.
+bool prUrlHostsAreSchemelesslySameSite(PrStringView a, PrStringView b);
+
 // Return the URL's components (url/#concept-url), each as text. The views stay valid until the URL changes. A null
 // host, query or fragment is the null view. The path is as url/#url-path-serializer writes it.
 PrStringView prUrlScheme(const PrUrl* url);

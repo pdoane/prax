@@ -73,8 +73,7 @@ void probeEvent(void* PR_NULLABLE context, PrFetch* fetch, PrFetchEvent event) {
     if (event == PrFetchEvent_Response) {
         probe->status = prFetchStatus(fetch);
         probe->type = prFetchResponseType(fetch);
-        PrStringView type = prFetchHeaderValue(fetch, "content-type");
-        probe->contentType.assign(type);
+        probe->contentType = String::adopt(prFetchHeaderCombined(fetch, "content-type"));
         PrStringView url = prFetchUrl(fetch);
         probe->url.assign(url);
     }
@@ -219,6 +218,61 @@ TEST_CASE("a host's answer may give the URL that redirects left its response at"
     CHECK(prNetNullRun(net));
     CHECK(moved.status == 200);
     CHECK(moved.url == "http://example.com/moved/here");
+    prFetchNetworkDestroy(fetcher);
+    prNetDestroy(net);
+}
+
+TEST_CASE("a host's answer passes main fetch's CORS, resource policy and MIME type checks, or the fetch fails") {
+    PrNet* net = prNetNullCreate();
+    struct Answer {
+        PrFetchResponseType type;
+        PrFetchHeader headers[2];
+        uint32_t headerCount;
+    };
+    Answer given{};
+    PrFetchInterceptDesc desc{
+        .net = net,
+        .request = [](void* PR_NULLABLE context, PrFetchInterceptRequest* request) {
+            Answer* answer = static_cast<Answer*>(context);
+            PrFetchInterceptResponse response{
+                .status = 200,
+                .type = answer->type,
+                .headers = answer->headers,
+                .headerCount = answer->headerCount,
+            };
+            prFetchInterceptRequestRespond(request, &response);
+        },
+        .context = &given,
+    };
+    PrFetchNetwork* fetcher = prFetchInterceptCreate(&desc);
+    auto fetchWith = [&](Answer answer, PrFetchDestination destination, PrFetchEmbedderPolicy policy) {
+        given = answer;
+        Probe probe{};
+        PrFetchRequestDesc request{
+            .url = "https://other.test/x",
+            .destination = destination,
+            .origin = "https://example.test",
+            .embedderPolicy = policy,
+        };
+        REQUIRE(prFetchCreate(fetcher, &request, probeEvent, &probe, &probe.fetch) == PrStatus_Ok);
+        prNetNullRun(net);
+        return probe.error;
+    };
+    constexpr PrFetchDestination kEmpty = PrFetchDestination_Empty;
+    constexpr PrFetchEmbedderPolicy kNone = PrFetchEmbedderPolicy_UnsafeNone;
+    // A CORS response must allow the request's origin.
+    CHECK(fetchWith({.type = PrFetchResponseType_Cors}, kEmpty, kNone) == PrNetError_Blocked);
+    CHECK(fetchWith({PrFetchResponseType_Cors, {{"Access-Control-Allow-Origin", "*"}}, 1}, kEmpty, kNone) ==
+        PrNetError_None);
+    // An opaque response must pass the client's embedder policy.
+    CHECK(fetchWith({.type = PrFetchResponseType_Opaque}, kEmpty, PrFetchEmbedderPolicy_RequireCorp) ==
+        PrNetError_Blocked);
+    CHECK(fetchWith({PrFetchResponseType_Opaque, {{"Cross-Origin-Resource-Policy", "cross-origin"}}, 1}, kEmpty,
+        PrFetchEmbedderPolicy_RequireCorp) == PrNetError_None);
+    // A script that opts out of sniffing must have a JavaScript type.
+    Answer text{PrFetchResponseType_Basic, {{"Content-Type", "text/plain"}, {"X-Content-Type-Options", "nosniff"}}, 2};
+    CHECK(fetchWith(text, PrFetchDestination_Script, kNone) == PrNetError_Blocked);
+    CHECK(fetchWith(text, kEmpty, kNone) == PrNetError_None);
     prFetchNetworkDestroy(fetcher);
     prNetDestroy(net);
 }

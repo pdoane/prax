@@ -246,6 +246,14 @@ PrStringView prUrlHostRegistrableDomain(PrStringView host) {
     return prStringFrom(host, start);
 }
 
+bool prUrlHostsAreSchemelesslySameSite(PrStringView a, PrStringView b) {
+    PrStringView domainA = prUrlHostRegistrableDomain(a);
+    PrStringView domainB = prUrlHostRegistrableDomain(b);
+    if (domainA.data == nullptr)
+        return a == b && domainB.data == nullptr;
+    return domainB.data != nullptr && domainA == domainB;
+}
+
 PrStringView prUrlScheme(const PrUrl* url) {
     return prRawStringView(&url->scheme);
 }
