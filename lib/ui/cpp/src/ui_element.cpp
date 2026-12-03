@@ -498,8 +498,8 @@ PrLayoutStyleIndex recordOf(UiBuilder::State& b, const Inherited& inherited) {
         };
         PrLayoutBackgroundLayer layer = prLayoutBackgroundLayerDefault();
         layer.kind = PrLayoutImageKind_Gradient;
-        layer.clip = PrLayoutBackgroundBox_BorderBox;
-        layer.origin = PrLayoutBackgroundBox_BorderBox;
+        layer.clip = PrLayoutBackgroundClip_BorderBox;
+        layer.origin = PrLayoutVisualBox_BorderBox;
         layer.gradient = prLayoutGradientDefault();
         layer.gradient.kind = gradientKind;
         layer.gradient.angle = gradientAngle;

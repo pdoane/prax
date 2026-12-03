@@ -202,6 +202,15 @@ struct LayoutWalkVisitor {
     // True for a visitor that draws outlines, for which the walk visits each box's outline in the outlines phase.
     static constexpr bool kOutlines = false;
 
+    // True for a visitor of a box's flow, such as the walk that records the text that clips a background
+    // (PrLayoutBackgroundClip_Text). The walk visits each box in flow at its place in the flow, including a box that
+    // paints whole, with its effects. It visits no stacking context's list, so it skips the boxes out of flow.
+    static constexpr bool kFlow = false;
+
+    // True for a visitor that records the parts of a scroll container's background that its content's recording holds.
+    // The walk calls scrolledBackground for such a visitor.
+    static constexpr bool kScrolledBackgrounds = false;
+
     // Returns true if the walk enters the subtree of `fragment` at `offset`.
     bool enters(const LayoutFragment*, PrLayoutVec) const { return true; }
 
@@ -235,6 +244,11 @@ struct LayoutWalkVisitor {
     // Called for a scroll container's content, with its padding box and its scroll offset, and for a box that only
     // clips. Returns how far a scroll container's content moves.
     PrLayoutVec pushScroll(const LayoutFragment*, PrLayoutRect, PrLayoutVec) { return kLayoutVecZero; }
+
+    // Called once for each scroll container whose record has LayoutStyleTraits::scrolledBackground, inside the
+    // container, right after its decoration, with its padding box. The visitor records the parts of the container's
+    // background that belong to its content's recording, which paint beneath all of the content.
+    void scrolledBackground(const LayoutFragment*, PrLayoutRect) {}
     void popScroll() {}
     void pushClip(const LayoutFragment*, PrLayoutRect) {}
     void popClip() {}
@@ -337,6 +351,14 @@ struct LayoutWalk {
 
     const LayoutTreeNode& nodeOf(const LayoutFragment* fragment) const { return layoutTreeNode(tree, fragment->node); }
 
+    // Returns true if the inline box `node` paints whole, from its stacking context's list rather than in the phases of
+    // its lines. For a flow visitor this is always false: it visits every inline box in its lines.
+    bool inlinePaintsWhole(LayoutNodeIndex node) const {
+        if constexpr (Visitor::kFlow)
+            return false;
+        return layoutNodeInlinePaintsWhole(tree, node);
+    }
+
     // Returns true if the fragment of `node` is visible. An anonymous box or a line has no node, and is visible: what
     // it holds is visible or hidden as its own nodes are.
     bool isVisible(LayoutNodeIndex node) const {
@@ -361,6 +383,21 @@ struct LayoutWalk {
         const LayoutChild& floated = parent->children[uint32_t(int32_t(line) + anchor->anchor.sibling)];
         *out = LayoutChild{floated.fragment, base + floated.offset};
         return true;
+    }
+
+    // Visits the decoration of the box `fragment` at `at` (LayoutWalkVisitor::box), with `root` true for the root box.
+    // Then, if the box is a scroll container, visits the parts of its background that its content's recording holds.
+    void decorate(const LayoutFragment* fragment, PrLayoutVec at, bool visible, bool root) {
+        visitor.box(fragment, layoutRectAt(at, fragment->extent), visible, root);
+        if constexpr (Visitor::kScrolledBackgrounds) {
+            if (fragment->kind == LayoutFragmentKind_Box && fragment->node != kPrLayoutNodeNone &&
+                    layoutStyleTraits(styles, nodeOf(fragment).style).scrolledBackground &&
+                    layoutFragmentScrolls(tree, fragment)) {
+                LayoutWalkEntered entered = enterContent(fragment, at);
+                visitor.scrolledBackground(fragment, layoutPaddingBox(tree, fragment, at));
+                leaveContent(entered);
+            }
+        }
     }
 
     // --- Containers ---
@@ -503,7 +540,7 @@ struct LayoutWalk {
             const LayoutFragment* c = child.fragment;
             if (layoutFragmentIsPoint(c) || (ellipsis && elided(child, ellipsisAt)))
                 continue;
-            if (c->kind == LayoutFragmentKind_Inline && layoutNodeInlinePaintsWhole(tree, c->node)) {
+            if (c->kind == LayoutFragmentKind_Inline && inlinePaintsWhole(c->node)) {
                 uint32_t parts = 0;
                 i = layoutGroupEnd(line, i, &parts) - 1;
                 continue;
@@ -539,22 +576,25 @@ struct LayoutWalk {
                 continue;
             }
             if (c->kind == LayoutFragmentKind_Inline) {
-                if (layoutNodeInlinePaintsWhole(tree, c->node)) {
+                if (inlinePaintsWhole(c->node)) {
                     uint32_t parts = 0;
                     i = layoutGroupEnd(line, i, &parts) - 1;
                     continue;
                 }
-                visitor.box(c, layoutRectAt(at, c->extent), visible, false);
+                decorate(c, at, visible, false);
                 continue;
             }
             if ((c->kind == LayoutFragmentKind_Replaced || c->kind == LayoutFragmentKind_Box) &&
-                    layoutFragmentPaintsWhole(tree, c))
+                    layoutFragmentPaintsWhole(tree, c)) {
+                if constexpr (Visitor::kFlow)
+                    whole(c, at, false);
                 continue;
+            }
             if (c->kind == LayoutFragmentKind_Box) {
                 inlineBlock(c, at);
                 continue;
             }
-            visitor.box(c, layoutRectAt(at, c->extent), visible, false);
+            decorate(c, at, visible, false);
             if (c->kind == LayoutFragmentKind_Replaced)
                 visitor.replaced(c, at, visible);
         }
@@ -574,18 +614,22 @@ struct LayoutWalk {
         for (uint32_t i = first; i < end; ++i) {
             const LayoutFragment* c = line->children[i].fragment;
             if (c->kind == LayoutFragmentKind_Inline) {
-                if (layoutNodeInlinePaintsWhole(tree, c->node)) {
+                if (inlinePaintsWhole(c->node)) {
                     uint32_t parts = 0;
                     i = layoutGroupEnd(line, i, &parts) - 1;
                 }
                 continue;
             }
             LayoutChild floated{};
-            if (c->kind != LayoutFragmentKind_FloatAnchor || !anchored(c, place, &floated) ||
-                    layoutFragmentPaintsWhole(tree, floated.fragment) ||
-                    !visitor.enters(floated.fragment, floated.offset))
+            if (c->kind != LayoutFragmentKind_FloatAnchor || !anchored(c, place, &floated))
                 continue;
-            atomic(floated.fragment, floated.offset);
+            bool paintsWhole = layoutFragmentPaintsWhole(tree, floated.fragment);
+            if ((paintsWhole && !Visitor::kFlow) || !visitor.enters(floated.fragment, floated.offset))
+                continue;
+            if (paintsWhole)
+                whole(floated.fragment, floated.offset, false);
+            else
+                atomic(floated.fragment, floated.offset);
         }
     }
 
@@ -597,7 +641,7 @@ struct LayoutWalk {
             return;
         PrLayoutVec from = visitor.enterSubtree(fragment, at, LayoutPhase_Atomic);
         if (fragment->node != kPrLayoutNodeNone)
-            visitor.box(fragment, layoutRectAt(from, fragment->extent), isVisible(fragment->node), false);
+            decorate(fragment, from, isVisible(fragment->node), false);
         blocks(fragment, from);
         content(fragment, from, LayoutPhase_Floats);
         content(fragment, from, LayoutPhase_Inlines);
@@ -610,7 +654,7 @@ struct LayoutWalk {
     // way as inlineBlock.
     void atomic(const LayoutFragment* fragment, PrLayoutVec at) {
         if (fragment->kind == LayoutFragmentKind_Replaced) {
-            visitor.box(fragment, layoutRectAt(at, fragment->extent), isVisible(fragment->node), false);
+            decorate(fragment, at, isVisible(fragment->node), false);
             visitor.replaced(fragment, at, isVisible(fragment->node));
             outline(fragment, at);
             return;
@@ -757,7 +801,7 @@ struct LayoutWalk {
     // in its rows, its floats and their floats, its parts and content line by line, and the boxes of its list at 0 and
     // above.
     void inlineBody(LayoutNodeIndex node, LayoutWalkPlace at) {
-        bool context = layoutIsStackingContext(tree, node);
+        bool context = !Visitor::kFlow && layoutIsStackingContext(tree, node);
         LayoutWalkPlace saved = place;
         bool visible = isVisible(node);
         if (context)
@@ -770,34 +814,39 @@ struct LayoutWalk {
                 break;
             LayoutPieces walked = layoutPiecesFrom(at.container, at.base, node, at.at);
             LayoutPiece piece{};
-            while (layoutPiecesNext(walked, &piece)) {
-                if (piece.kind == LayoutPieceKind_Row) {
-                    around(piece.fragment, piece.offset, phase);
-                    continue;
-                }
-                place = LayoutWalkPlace{at.container, at.base, piece.at};
-                const LayoutFragment* line = piece.fragment;
-                if (phase == LayoutPhase_Floats) {
-                    lineFloats(line, piece.parts, piece.end);
-                } else if (phase == LayoutPhase_Inlines || phase == LayoutPhase_Outlines) {
-                    for (uint32_t k = piece.first; k < piece.parts; ++k) {
-                        const LayoutChild& part = line->children[k];
-                        PrLayoutRect rect = layoutRectAt(piece.offset + part.offset, part.fragment->extent);
-                        if (phase == LayoutPhase_Inlines)
-                            visitor.box(part.fragment, rect, visible, false);
-                        else
-                            visitor.outline(part.fragment, rect, visible);
-                    }
-                    if (phase == LayoutPhase_Inlines)
-                        lineRange(line, piece.offset, piece.parts, piece.end);
-                    else
-                        lineOutlines(line, piece.offset, piece.parts, piece.end);
-                }
-            }
+            while (layoutPiecesNext(walked, &piece))
+                inlinePiece(piece, at, phase, visible);
         }
         place = saved;
         if (context)
             paintList(node, at.base, false);
+    }
+
+    // Visits `piece` of an inline box for one phase: a row around a block inside the box, or the group of the box's
+    // parts on a line and its content there. `at` holds the box's container and its content's place.
+    void inlinePiece(const LayoutPiece& piece, const LayoutWalkPlace& at, LayoutPhase phase, bool visible) {
+        if (piece.kind == LayoutPieceKind_Row) {
+            around(piece.fragment, piece.offset, phase);
+            return;
+        }
+        place = LayoutWalkPlace{at.container, at.base, piece.at};
+        const LayoutFragment* line = piece.fragment;
+        if (phase == LayoutPhase_Floats) {
+            lineFloats(line, piece.parts, piece.end);
+        } else if (phase == LayoutPhase_Inlines || phase == LayoutPhase_Outlines) {
+            for (uint32_t k = piece.first; k < piece.parts; ++k) {
+                const LayoutChild& part = line->children[k];
+                PrLayoutRect rect = layoutRectAt(piece.offset + part.offset, part.fragment->extent);
+                if (phase == LayoutPhase_Inlines)
+                    visitor.box(part.fragment, rect, visible, false);
+                else
+                    visitor.outline(part.fragment, rect, visible);
+            }
+            if (phase == LayoutPhase_Inlines)
+                lineRange(line, piece.offset, piece.parts, piece.end);
+            else
+                lineOutlines(line, piece.offset, piece.parts, piece.end);
+        }
     }
 
     // --- Boxes ---
@@ -914,15 +963,26 @@ struct LayoutWalk {
         // The outlines phase reaches only the boxes that lead to an outline.
         if (phase == LayoutPhase_Outlines && !drawsOutlines(c->node))
             return;
-        // A box out of flow, and therefore its placeholder, paints from a list, as does a box that paints whole.
-        if ((c->flags & LayoutFragmentFlag_OutOfFlow) != 0 || c->kind == LayoutFragmentKind_Placeholder ||
-                layoutFragmentPaintsWhole(tree, c))
+        // A box out of flow, and therefore its placeholder, paints from a list, as does a box that paints whole. A flow
+        // visitor visits a box in flow that paints whole once: in the floats phase for a float, and otherwise in the
+        // blocks phase.
+        if ((c->flags & LayoutFragmentFlag_OutOfFlow) != 0 || c->kind == LayoutFragmentKind_Placeholder)
             return;
+        if (layoutFragmentPaintsWhole(tree, c)) {
+            bool floated = (c->flags & LayoutFragmentFlag_Float) != 0;
+            if constexpr (Visitor::kFlow) {
+                if (phase == (floated ? LayoutPhase_Floats : LayoutPhase_Blocks))
+                    whole(c, base + child.offset, false);
+            }
+            return;
+        }
         // A float anchored on a line is a piece of an inline box around it that paints whole.
-        if (lines && (c->flags & LayoutFragmentFlag_Float) != 0 && layoutInOwningInline(tree, c->node))
-            return;
+        if constexpr (!Visitor::kFlow) {
+            if (lines && (c->flags & LayoutFragmentFlag_Float) != 0 && layoutInOwningInline(tree, c->node))
+                return;
+        }
         // A row is a piece of its inline box, which paints it if the box paints whole.
-        if (c->kind == LayoutFragmentKind_Around && layoutNodeInlinePaintsWhole(tree, c->node))
+        if (c->kind == LayoutFragmentKind_Around && inlinePaintsWhole(c->node))
             return;
         PrLayoutVec at = base + child.offset;
         // A flex item paints in the same way as an inline-block, with its container's inline content, in order-modified
@@ -951,7 +1011,7 @@ struct LayoutWalk {
         // (CSS2/#painting-order).
         if (c->kind == LayoutFragmentKind_Replaced) {
             if (phase == LayoutPhase_Blocks)
-                visitor.box(c, layoutRectAt(at, c->extent), isVisible(c->node), false);
+                decorate(c, at, isVisible(c->node), false);
             else if (phase == LayoutPhase_Inlines)
                 visitor.replaced(c, at, isVisible(c->node));
             else if (phase == LayoutPhase_Outlines)
@@ -968,7 +1028,7 @@ struct LayoutWalk {
         // The visitor returns the offset from which it visits the subtree, in place of `at`.
         PrLayoutVec from = visitor.enterSubtree(c, at, phase);
         if (phase == LayoutPhase_Blocks && c->node != kPrLayoutNodeNone)
-            visitor.box(c, layoutRectAt(from, c->extent), isVisible(c->node), false);
+            decorate(c, from, isVisible(c->node), false);
         if (phase == LayoutPhase_Outlines && c->node != kPrLayoutNodeNone)
             visitor.outline(c, layoutRectAt(from, c->extent), isVisible(c->node));
         if (phase == LayoutPhase_Blocks)
@@ -1037,13 +1097,14 @@ struct LayoutWalk {
         if (fragment->node != kPrLayoutNodeNone) {
             if (styles->wholeTableParts != 0 && layoutStyleTraits(styles, nodeOf(fragment).style).wholeTablePart)
                 visitor.trackBackgrounds(fragment, offset);
-            visitor.box(fragment, layoutRectAt(offset, fragment->extent), isVisible(fragment->node), root);
+            decorate(fragment, offset, isVisible(fragment->node), root);
         }
         if (fragment->kind == LayoutFragmentKind_Replaced)
             visitor.replaced(fragment, offset, isVisible(fragment->node));
         if (clipped)
             visitor.popBoxClip();
-        bool context = fragment->node != kPrLayoutNodeNone && layoutIsStackingContext(tree, fragment->node);
+        bool context = !Visitor::kFlow && fragment->node != kPrLayoutNodeNone &&
+            layoutIsStackingContext(tree, fragment->node);
         if (context)
             paintList(fragment->node, offset, true);
         blocks(fragment, offset);
@@ -1114,6 +1175,32 @@ void layoutWalk(const LayoutTree* tree, Visitor& visitor) {
         return;
     LayoutWalk<Visitor> w{.tree = tree, .styles = tree->styles, .visitor = visitor};
     w.viewport(tree->fragment);
+    w.release();
+}
+
+// Visits the content of the box `fragment` at `at`, but not the box itself, with a flow visitor
+// (LayoutWalkVisitor::kFlow).
+template <typename Visitor>
+void layoutWalkFlow(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutVec at, Visitor& visitor) {
+    static_assert(Visitor::kFlow);
+    LayoutWalk<Visitor> w{.tree = tree, .styles = tree->styles, .visitor = visitor};
+    w.blocks(fragment, at);
+    w.content(fragment, at, LayoutPhase_Floats);
+    w.content(fragment, at, LayoutPhase_Inlines);
+    w.release();
+}
+
+// Visits `piece` of the inline box `node`, the group of its parts on one line and its content there, with a flow
+// visitor. `at` holds the box's container, its content's place, and the line that holds the box's opening part.
+template <typename Visitor>
+void layoutWalkInlinePiece(const LayoutTree* tree, LayoutNodeIndex node, const LayoutWalkPlace& at,
+        const LayoutPiece& piece, Visitor& visitor) {
+    static_assert(Visitor::kFlow);
+    LayoutWalk<Visitor> w{.tree = tree, .styles = tree->styles, .visitor = visitor};
+    bool visible = w.isVisible(node);
+    const LayoutPhase phases[] = {LayoutPhase_Blocks, LayoutPhase_Floats, LayoutPhase_Inlines};
+    for (LayoutPhase phase : phases)
+        w.inlinePiece(piece, at, phase, visible);
     w.release();
 }
 

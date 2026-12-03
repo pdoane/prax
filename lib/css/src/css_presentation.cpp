@@ -1052,14 +1052,20 @@ CssValueRun bottomLayerItem(const CssComputedStyle* style, PrCssProperty propert
     return cssListItem(run, items, bottom % items.count);
 }
 
-// Returns the box that the background color paints within: the bottom layer's clip.
-PrLayoutBackgroundBox backgroundClipOf(const CssComputedStyle* style) {
-    CssValueRun clip = bottomLayerItem(style, PrCssProperty_BackgroundClip);
+// Returns the painting area that a background-clip item clips its layer to.
+PrLayoutBackgroundClip clipOf(CssValueRun clip) {
+    if (hasKeyword(clip, PrCssKeyword_Text))
+        return PrLayoutBackgroundClip_Text;
     if (hasKeyword(clip, PrCssKeyword_ContentBox))
-        return PrLayoutBackgroundBox_ContentBox;
+        return PrLayoutBackgroundClip_ContentBox;
     if (hasKeyword(clip, PrCssKeyword_PaddingBox))
-        return PrLayoutBackgroundBox_PaddingBox;
-    return PrLayoutBackgroundBox_BorderBox;
+        return PrLayoutBackgroundClip_PaddingBox;
+    return PrLayoutBackgroundClip_BorderBox;
+}
+
+// Returns the painting area of the background color, which is the bottom layer's clip.
+PrLayoutBackgroundClip backgroundClipOf(const CssComputedStyle* style) {
+    return clipOf(bottomLayerItem(style, PrCssProperty_BackgroundClip));
 }
 
 // Returns what the background color is attached to: the bottom layer's attachment.
@@ -1772,13 +1778,13 @@ struct ColorTarget {
 };
 
 // Returns the box of a computed <visual-box>.
-PrLayoutBackgroundBox backgroundBoxOf(CssValueRun run, PrLayoutBackgroundBox fallback) {
+PrLayoutVisualBox backgroundBoxOf(CssValueRun run, PrLayoutVisualBox fallback) {
     if (hasKeyword(run, PrCssKeyword_ContentBox))
-        return PrLayoutBackgroundBox_ContentBox;
+        return PrLayoutVisualBox_ContentBox;
     if (hasKeyword(run, PrCssKeyword_PaddingBox))
-        return PrLayoutBackgroundBox_PaddingBox;
+        return PrLayoutVisualBox_PaddingBox;
     if (hasKeyword(run, PrCssKeyword_BorderBox))
-        return PrLayoutBackgroundBox_BorderBox;
+        return PrLayoutVisualBox_BorderBox;
     return fallback;
 }
 
@@ -2108,9 +2114,9 @@ PrLayoutBackgroundIndex backgroundLayersOf(PrCssPresentation* r, const CssComput
                 layer.attachment = PrLayoutBackgroundAttachment_Scroll;
         }
         if (originItems.count != 0)
-            layer.origin = backgroundBoxOf(cssListItem(origins, originItems, i), PrLayoutBackgroundBox_PaddingBox);
+            layer.origin = backgroundBoxOf(cssListItem(origins, originItems, i), PrLayoutVisualBox_PaddingBox);
         if (clipItems.count != 0)
-            layer.clip = backgroundBoxOf(cssListItem(clips, clipItems, i), PrLayoutBackgroundBox_BorderBox);
+            layer.clip = clipOf(cssListItem(clips, clipItems, i));
         if (blendItems.count != 0)
             mixBlendOf(cssValueRunFirstKeyword(cssListItem(blends, blendItems, i)), &layer.blendMode, &layer.composite);
         r->backgroundLayers.push(layer);
@@ -2319,15 +2325,15 @@ void clipRectOf(PrCssPresentation* r, CssValueRun clip, PrLayoutCompositingStyle
 // Returns the box that a keyword of `property`, mask-origin or mask-clip, names on a box with CSS layout. fill-box is
 // the content box for mask-clip (css-masking-1/#the-mask-clip), and the initial value, the border box, for mask-origin
 // (css-masking-1/#the-mask-origin). stroke-box and view-box are the border box for both.
-PrLayoutBackgroundBox maskBoxOf(CssValueRun run, PrCssProperty property) {
+PrLayoutVisualBox maskBoxOf(CssValueRun run, PrCssProperty property) {
     switch (cssValueRunFirstKeyword(run)) {
-        case PrCssKeyword_ContentBox: return PrLayoutBackgroundBox_ContentBox;
+        case PrCssKeyword_ContentBox: return PrLayoutVisualBox_ContentBox;
         case PrCssKeyword_FillBox:
             if (property == PrCssProperty_MaskClip)
-                return PrLayoutBackgroundBox_ContentBox;
-            return PrLayoutBackgroundBox_BorderBox;
-        case PrCssKeyword_PaddingBox: return PrLayoutBackgroundBox_PaddingBox;
-        default: return PrLayoutBackgroundBox_BorderBox;
+                return PrLayoutVisualBox_ContentBox;
+            return PrLayoutVisualBox_BorderBox;
+        case PrCssKeyword_PaddingBox: return PrLayoutVisualBox_PaddingBox;
+        default: return PrLayoutVisualBox_BorderBox;
     }
 }
 

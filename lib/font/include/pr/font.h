@@ -509,6 +509,10 @@ PrColor prFontPaletteEntry(const PrFont* font, const PrFontPalette* PR_NULLABLE 
 // Returns true if the glyph has color layers (OpenType COLR).
 bool prFontGlyphHasColor(const PrFont* font, uint16_t glyph);
 
+// Returns true if any glyph of the font may draw in its own colors: the font has color layers (COLR), bitmap strikes
+// (sbix, CBDT) or SVG documents of glyphs. A font for which this is false draws every glyph in the paint it is given.
+bool prFontHasColorGlyphs(const PrFont* font);
+
 // Walks the color layers of the glyph through `painter`. Colors come from `palette`, or from the first palette if it is
 // null. `foreground` is the color used if the font asks for the text color. Returns false and paints nothing for a
 // glyph with no color layers. The font holds none of its locks while it calls the painter, so the painter may use the

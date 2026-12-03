@@ -16,6 +16,7 @@
 #include "pr/texture.h"
 #include "pr/thread.h"
 
+#include "layout/src/layout_paint.h"
 #include "layout/src/layout_tree.h"
 #include "layout/tests/layout_fixture.h"
 
@@ -397,6 +398,129 @@ PrLayoutScrollInfo scrollInfo(const Fixture& f, PrLayoutNode node) {
     PrLayoutScrollInfo info{};
     REQUIRE(prLayoutNodeScrollInfo(f.tree, node, &info));
     return info;
+}
+
+const PrLayoutColorStop kRedStops[] = {
+    {.position = prLayoutLengthAuto(), .color = PR_COLOR16(1, 0, 0, 1)},
+    {.position = prLayoutLengthAuto(), .color = PR_COLOR16(1, 0, 0, 1)},
+};
+const PrLayoutColorStop kWhiteStops[] = {
+    {.position = prLayoutLengthAuto(), .color = PR_COLOR16(1, 1, 1, 1)},
+    {.position = prLayoutLengthAuto(), .color = PR_COLOR16(1, 1, 1, 1)},
+};
+
+// Returns a layer that text clips, of a gradient of `stops` over the box's top `height` px, drawn once.
+PrLayoutBackgroundLayer textBand(const PrLayoutColorStop (&stops)[2], float height) {
+    PrLayoutBackgroundLayer layer = prLayoutBackgroundLayerDefault();
+    layer.kind = PrLayoutImageKind_Gradient;
+    layer.gradient = prLayoutGradientDefault();
+    layer.gradient.stops = stops;
+    layer.gradient.stopCount = 2;
+    layer.repeatX = PrLayoutBackgroundRepeat_NoRepeat;
+    layer.repeatY = PrLayoutBackgroundRepeat_NoRepeat;
+    layer.sizeX = prLayoutLengthPercent(100);
+    layer.sizeY = prLayoutLengthPx(height);
+    layer.clip = PrLayoutBackgroundClip_Text;
+    return layer;
+}
+
+// Returns a style of `box` with a blue background under `layers`, which text clips.
+PrLayoutStyleIndex textClipped(Fixture& f, const PrLayoutBoxStyle& box, const PrLayoutBackgroundLayer* layers, uint32_t count) {
+    PrLayoutStyle record = prLayoutStyleDefault();
+    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(f.tree, &box);
+    PrLayoutDecorationStyle clipped = prLayoutDecorationStyleDefault();
+    clipped.background = prColor16FromColor(PrColor{0, 0, 1, 1});
+    clipped.backgroundClip = PrLayoutBackgroundClip_Text;
+    clipped.backgroundLayers = prLayoutBackgroundIntern(f.tree, layers, count);
+    record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(f.tree, &clipped);
+    return prLayoutStyleIntern(f.tree, &record);
+}
+
+// Returns a style of a block box whose text is `color`.
+PrLayoutStyleIndex lineStyle(Fixture& f, PrColor16 color) {
+    PrLayoutStyle record = prLayoutStyleDefault();
+    PrLayoutBoxStyle box = block();
+    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(f.tree, &box);
+    PrLayoutColorStyle text = prLayoutColorStyleDefault();
+    text.color = color;
+    record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(f.tree, &text);
+    return prLayoutStyleIntern(f.tree, &record);
+}
+
+// Adds `count` lines of transparent text to `parent`, and returns them.
+Array<PrLayoutNode> addLines(Fixture& f, PrLayoutNode parent, uint32_t count) {
+    Array<PrLayoutNode> lines;
+    for (uint32_t i = 0; i < count; ++i) {
+        lines.push(prLayoutNodeCreateElement(f.tree, parent, lineStyle(f, PR_COLOR16(0, 0, 0, 0))));
+        f.text(lines.last(), "line");
+    }
+    return lines;
+}
+
+// Sets the text of `lines` to `color`.
+void colorLines(Fixture& f, const Array<PrLayoutNode>& lines, PrColor16 color) {
+    for (PrLayoutNode line : lines)
+        prLayoutNodeSetStyle(f.tree, line, lineStyle(f, color));
+}
+
+// Red over the top half of a gradient's box and blue over the bottom half.
+const PrLayoutColorStop kSplitStops[] = {
+    {.position = prLayoutLengthPercent(50), .color = PR_COLOR16(1, 0, 0, 1)},
+    {.position = prLayoutLengthPercent(50), .color = PR_COLOR16(0, 0, 1, 1)},
+};
+
+// Returns a style of `box` whose background is only `layer`, which text clips.
+PrLayoutStyleIndex textFilled(Fixture& f, const PrLayoutBoxStyle& box, const PrLayoutBackgroundLayer& layer) {
+    PrLayoutStyle record = prLayoutStyleDefault();
+    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(f.tree, &box);
+    PrLayoutDecorationStyle clipped = prLayoutDecorationStyleDefault();
+    clipped.backgroundClip = PrLayoutBackgroundClip_Text;
+    clipped.backgroundLayers = prLayoutBackgroundIntern(f.tree, &layer, 1);
+    record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(f.tree, &clipped);
+    return prLayoutStyleIntern(f.tree, &record);
+}
+
+// Returns true if the tree's painting masks a group.
+bool masksGroup(PrLayoutTree* tree) {
+    PrDrawList* list = prDrawListCreate();
+    prLayoutTreePaint(tree, list);
+    PrRawString dump = prDrawListDump(list);
+    prDrawListRelease(list);
+    bool masks = prStringContains(prRawStringView(&dump), " mask alpha");
+    prRawStringReset(&dump);
+    return masks;
+}
+
+// Checks that `clipped`, the box at the top left of `width` by `height` pixels with a background that text clips,
+// covers the pixels that `plain` does, the same box with opaque text and no background, and that the text shows red
+// above `split` and blue below, showing some of each that the split leaves room for.
+void checkTextClipped(PrByteView clipped, PrByteView plain, uint32_t width, uint32_t height, uint32_t split) {
+    uint32_t red = 0;
+    uint32_t blue = 0;
+    uint32_t uncovered = 0;
+    uint32_t miscolored = 0;
+    for (uint32_t y = 0; y < height; ++y) {
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint8_t* c = clipped.data + (size_t(y) * width + x) * 4;
+            const uint8_t* p = plain.data + (size_t(y) * width + x) * 4;
+            if (c[3] != p[3])
+                ++uncovered;
+            if (c[3] < 128)
+                continue;
+            bool isRed = c[0] > 128 && c[1] < 128 && c[2] < 128;
+            bool isBlue = c[0] < 128 && c[1] < 128 && c[2] > 128;
+            red += isRed ? 1 : 0;
+            blue += isBlue ? 1 : 0;
+            if (!isRed && !isBlue)
+                ++miscolored;
+            else if (isRed != (y < split))
+                ++miscolored;
+        }
+    }
+    CHECK(uncovered == 0);
+    CHECK(miscolored == 0);
+    CHECK((red > 0) == (split > 0));
+    CHECK((blue > 0) == (split < height));
 }
 
 } // namespace
@@ -1750,6 +1874,189 @@ TEST_CASE("an image is drawn from the preview that has enough texels for the siz
     CHECK(verified(f.tree));
 }
 
+TEST_CASE("a background that text clips is painted again when a layer in its flow paints its text otherwise") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutDecorationStyle clipped = prLayoutDecorationStyleDefault();
+    clipped.background = prColor16FromColor(PrColor{0, 0, 1, 1});
+    clipped.backgroundClip = PrLayoutBackgroundClip_Text;
+    PrLayoutNode box = f.element(root, block(), &clipped);
+    PrLayoutEffectStyle layered = prLayoutEffectStyleDefault();
+    layered.layer = true;
+    PrLayoutNode inner = f.element(box, block(), nullptr, &layered);
+    f.text(inner, "ab");
+    f.layout(px(100, 100));
+    renderPaint(f.tree, 100, 100);
+    CHECK(verified(f.tree));
+
+    // An underline, which changes the layer's painting and not its layout, is text that the box's background reads.
+    PrLayoutDecorationStyle underlined = prLayoutDecorationStyleDefault();
+    underlined.textDecorationLine = PrLayoutTextDecorationLine_Underline;
+    prLayoutNodeSetStyle(f.tree, inner, f.style(block(), &underlined, &layered));
+    f.layout(px(100, 100));
+    renderPaint(f.tree, 100, 100);
+    CHECK(verified(f.tree));
+}
+
+TEST_CASE("a scroll container's background that text clips stays with the box, and its text's coverage scrolls") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBoxStyle scroller = block(40);
+    scroller.overflowX = PrLayoutOverflow_Hidden;
+    scroller.overflowY = PrLayoutOverflow_Hidden;
+    PrLayoutBackgroundLayer band = textBand(kRedStops, 20);
+    PrLayoutNode box = prLayoutNodeCreateElement(f.tree, root, textClipped(f, scroller, &band, 1));
+    Array<PrLayoutNode> lines = addLines(f, box, 8);
+    f.layout(px(100, 100));
+    renderPaint(f.tree, 100, 100);
+
+    // Scrolled after a paint, so that the recording made before the scroll plays: the band stays at the box's top, over
+    // the text that scrolled there.
+    PrLayoutVec offsets[] = {px(0, 20), px(0, 7)};
+    for (PrLayoutVec offset : offsets) {
+        prLayoutNodeSetScroll(f.tree, box, offset);
+        Array<uint8_t> clipped = render(f.tree, 100, 40);
+        CHECK(verified(f.tree));
+        prLayoutNodeSetStyle(f.tree, box, f.style(scroller));
+        colorLines(f, lines, PR_COLOR16(0, 0, 0, 1));
+        f.layout(px(100, 100));
+        Array<uint8_t> plain = render(f.tree, 100, 40);
+        checkTextClipped(clipped, plain, 100, 40, 20);
+        prLayoutNodeSetStyle(f.tree, box, textClipped(f, scroller, &band, 1));
+        colorLines(f, lines, PR_COLOR16(0, 0, 0, 0));
+        f.layout(px(100, 100));
+    }
+}
+
+TEST_CASE("a scroll inside a box whose background text clips moves the text that the background shows through") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBackgroundLayer band = textBand(kRedStops, 20);
+    PrLayoutNode box = prLayoutNodeCreateElement(f.tree, root, textClipped(f, block(), &band, 1));
+    PrLayoutBoxStyle scroller = block(40);
+    scroller.overflowX = PrLayoutOverflow_Hidden;
+    scroller.overflowY = PrLayoutOverflow_Hidden;
+    PrLayoutNode inner = f.element(box, scroller);
+    Array<PrLayoutNode> lines = addLines(f, inner, 8);
+    f.layout(px(100, 100));
+    renderPaint(f.tree, 100, 100);
+
+    prLayoutNodeSetScroll(f.tree, inner, px(0, 13));
+    Array<uint8_t> clipped = render(f.tree, 100, 40);
+    CHECK(verified(f.tree));
+    prLayoutNodeSetStyle(f.tree, box, f.style(block()));
+    colorLines(f, lines, PR_COLOR16(0, 0, 0, 1));
+    f.layout(px(100, 100));
+    Array<uint8_t> plain = render(f.tree, 100, 40);
+    checkTextClipped(clipped, plain, 100, 40, 20);
+}
+
+TEST_CASE("a scroll container's background that its content holds is recorded once, though each phase enters it") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBoxStyle scroller = block(40);
+    scroller.overflowX = PrLayoutOverflow_Hidden;
+    scroller.overflowY = PrLayoutOverflow_Hidden;
+    PrLayoutDecorationStyle local = background(PrColor{0, 0, 1, 0.5f});
+    local.backgroundAttachment = PrLayoutBackgroundAttachment_Local;
+    PrLayoutNode box = f.element(root, scroller, &local);
+    f.text(f.element(box, block()), "line");
+    f.layout(px(100, 100));
+    CHECK(pixel(render(f.tree, 100, 40), 100, 90, 30) == "0 0 128 128");
+}
+
+TEST_CASE("the text of a relatively positioned box in the flow masks a background that text clips where it is moved") {
+    // The line, at the box's top in flow, is moved down 20px, out of the red band and into the blue beneath.
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBackgroundLayer band = textBand(kRedStops, 20);
+    PrLayoutNode box = prLayoutNodeCreateElement(f.tree, root, textClipped(f, block(40), &band, 1));
+    Array<PrLayoutNode> lines = addLines(f, box, 1);
+    PrLayoutBoxStyle moved = block();
+    moved.position = PrLayoutPosition_Relative;
+    moved.inset[PrRectSide_Top] = prLayoutLengthPx(20);
+    PrLayoutStyle record = prLayoutStyleDefault();
+    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(f.tree, &moved);
+    PrLayoutColorStyle transparent = prLayoutColorStyleDefault();
+    transparent.color = PR_COLOR16(0, 0, 0, 0);
+    record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(f.tree, &transparent);
+    prLayoutNodeSetStyle(f.tree, lines[0], prLayoutStyleIntern(f.tree, &record));
+    f.layout(px(100, 100));
+    Array<uint8_t> clipped = render(f.tree, 100, 40);
+    prLayoutNodeSetStyle(f.tree, box, f.style(block(40)));
+    transparent.color = PR_COLOR16(0, 0, 0, 1);
+    record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(f.tree, &transparent);
+    prLayoutNodeSetStyle(f.tree, lines[0], prLayoutStyleIntern(f.tree, &record));
+    f.layout(px(100, 100));
+    Array<uint8_t> plain = render(f.tree, 100, 40);
+    checkTextClipped(clipped, plain, 100, 40, 0);
+}
+
+TEST_CASE("the parts of a background that text clips blend among themselves, as one group masked by the text") {
+    // White multiplies the blue color beneath it to blue within the text; it would show white if it blended with the
+    // transparent start of a group of its own.
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBackgroundLayer white = textBand(kWhiteStops, 40);
+    white.blendMode = PrDrawBlendMode_Multiply;
+    PrLayoutNode box = prLayoutNodeCreateElement(f.tree, root, textClipped(f, block(40), &white, 1));
+    Array<PrLayoutNode> lines = addLines(f, box, 1);
+    f.layout(px(100, 100));
+    Array<uint8_t> clipped = render(f.tree, 100, 40);
+    prLayoutNodeSetStyle(f.tree, box, f.style(block(40)));
+    colorLines(f, lines, PR_COLOR16(0, 0, 0, 1));
+    f.layout(px(100, 100));
+    Array<uint8_t> plain = render(f.tree, 100, 40);
+    checkTextClipped(clipped, plain, 100, 40, 0);
+}
+
+TEST_CASE("a background that text clips to one gradient fills the text with the gradient, and masks no group") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutNode box = prLayoutNodeCreateElement(f.tree, root, textFilled(f, block(40), textBand(kSplitStops, 40)));
+    Array<PrLayoutNode> lines = addLines(f, box, 2);
+    f.layout(px(100, 100));
+    CHECK_FALSE(masksGroup(f.tree));
+    Array<uint8_t> clipped = render(f.tree, 100, 40);
+    prLayoutNodeSetStyle(f.tree, box, f.style(block(40)));
+    colorLines(f, lines, PR_COLOR16(0, 0, 0, 1));
+    f.layout(px(100, 100));
+    Array<uint8_t> plain = render(f.tree, 100, 40);
+    checkTextClipped(clipped, plain, 100, 40, 20);
+}
+
+TEST_CASE("text that a transform moves takes the gradient that text clips from where it is moved to") {
+    // The line, at the box's top in flow, is moved down 20px, out of the red half and into the blue.
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutNode box = prLayoutNodeCreateElement(f.tree, root, textFilled(f, block(40), textBand(kSplitStops, 40)));
+    PrLayoutEffectStyle moved = prLayoutEffectStyleDefault();
+    moved.transform = prLayoutTransformFromAffine2(prAffine2Translate(PrVec2{0, 20}));
+    PrLayoutNode inner = f.element(box, block(), nullptr, &moved);
+    Array<PrLayoutNode> lines = addLines(f, inner, 1);
+    f.layout(px(100, 100));
+    CHECK_FALSE(masksGroup(f.tree));
+    Array<uint8_t> clipped = render(f.tree, 100, 40);
+    prLayoutNodeSetStyle(f.tree, box, f.style(block(40)));
+    colorLines(f, lines, PR_COLOR16(0, 0, 0, 1));
+    f.layout(px(100, 100));
+    Array<uint8_t> plain = render(f.tree, 100, 40);
+    checkTextClipped(clipped, plain, 100, 40, 0);
+}
+
+TEST_CASE("text with color glyphs masks a background that text clips, since its glyphs paint their own colors") {
+    Fixture f;
+    f.family("Twemoji.ttf", "twemoji-glyf_colr_1");
+    const PrFontFallbackFamily families[] = {{"twemoji-glyf_colr_1", 0, PrFontGeneric_None}};
+    prFontSetSetFallbackFamilies(f.fonts, families, 1);
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutNode box = prLayoutNodeCreateElement(f.tree, root, textFilled(f, block(40), textBand(kSplitStops, 40)));
+    f.text(box, "a\xf0\x9f\x98\x80");
+    f.layout(px(100, 100));
+    CHECK(masksGroup(f.tree));
+    CHECK(verified(f.tree));
+}
+
 TEST_CASE("a paint leaves out an image whose texture is pending, and is recorded again only once the texture arrives") {
     Fixture f;
     PrTextureCache* cache = harnessTextureCacheCreate(harnessMemoryDevice());
@@ -1972,7 +2279,7 @@ TEST_CASE("a background is painted within the box background-clip names, and an 
         box.padding[side] = prLayoutLengthPx(5);
     }
     PrLayoutDecorationStyle decoration = background(PrColor{1, 0, 0, 1});
-    decoration.backgroundClip = PrLayoutBackgroundBox_ContentBox;
+    decoration.backgroundClip = PrLayoutBackgroundClip_ContentBox;
     decoration.outlineStyle = PrDrawBorderStyle_Solid;
     decoration.outlineWidth = prLayoutUnitFromPx(2);
     decoration.outlineOffset = prLayoutUnitFromPx(1);
@@ -2062,6 +2369,37 @@ TEST_CASE("only the boxes on the way to an outline lead to it, and a stacking co
     f.layout(px(60, 60));
     renderPaint(f.tree, 60, 60);
     CHECK(leads(plain));
+    CHECK(verified(f.tree));
+}
+
+TEST_CASE("each line of an inline box whose background text clips is masked by the text of its line") {
+    Fixture f;
+    PrLayoutBoxStyle narrow = block();
+    narrow.width = prLayoutLengthPx(40);
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, narrow);
+    PrLayoutDecorationStyle clipped = prLayoutDecorationStyleDefault();
+    clipped.background = prColor16FromColor(PrColor{0, 0, 1, 1});
+    clipped.backgroundClip = PrLayoutBackgroundClip_Text;
+    PrLayoutNode span = f.element(root, inlineBox(), &clipped);
+    f.text(span, "ab ab ab ab ab ab");
+    f.layout(px(60, 100));
+    REQUIRE(prLayoutNodeBoxes(f.tree, span, PrLayoutCoordinates_Viewport, nullptr, 0) > 1);
+    Array<uint8_t> pixels = render(f.tree, 60, 100);
+    // Each line shows blue through its glyphs, which paint black over it: their antialiased edges are bluer than they
+    // are red.
+    uint32_t lines = prLayoutNodeBoxes(f.tree, span, PrLayoutCoordinates_Viewport, nullptr, 0);
+    PrLayoutRect boxes[8] = {};
+    REQUIRE(lines <= 8);
+    prLayoutNodeBoxes(f.tree, span, PrLayoutCoordinates_Viewport, boxes, lines);
+    for (uint32_t i = 0; i < lines; ++i) {
+        PrRect box = prLayoutRectToPx(boxes[i]);
+        bool blue = false;
+        for (uint32_t y = uint32_t(box.top); y < uint32_t(box.bottom) && y < 100; ++y) {
+            for (uint32_t x = uint32_t(box.left); x < uint32_t(box.right) && x < 60; ++x)
+                blue = blue || pixels[(y * 60 + x) * 4 + 2] > pixels[(y * 60 + x) * 4] + 20;
+        }
+        CHECK(blue);
+    }
     CHECK(verified(f.tree));
 }
 
@@ -4789,3 +5127,4 @@ TEST_CASE("scrollbars that show while active show as their container scrolls, li
     CHECK_FALSE(prLayoutScrollbarActivityShows(activity, node, 9 + kPrLayoutScrollbarLinger + kPrLayoutScrollbarFade));
     prLayoutScrollbarActivityDestroy(activity);
 }
+

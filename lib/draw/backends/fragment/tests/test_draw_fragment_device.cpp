@@ -2892,32 +2892,42 @@ TEST_CASE("the fragment renderer fills paths alike whether tessellated, in strip
     });
 }
 
-TEST_CASE("the fragment renderer draws glyphs from the atlas as the cpu backend fills them") {
+TEST_CASE("the fragment renderer draws glyphs from the atlas as the cpu backend fills them, in a color or a brush") {
+    // A gradient across the text, from red to blue, which each glyph samples where it lies.
+    const PrDrawColorStop stops[] = {
+        {.offset = 0, .color = PR_COLOR16(0.9f, 0.1f, 0.1f, 1)},
+        {.offset = 1, .color = PR_COLOR16(0.1f, 0.1f, 0.9f, 1)},
+    };
+    const PrDrawBrush across = prDrawBrushLinear(PrVec2{4, 0}, PrVec2{124, 0}, stops, 2);
+    const PrDrawPaint paints[] = {{.color = PR_COLOR16(0.1f, 0.1f, 0.1f, 1)}, {.brush = &across}};
     onEachTier([&](PrGpuDevice* gpuDevice) {
-        const PrFont* font = load("NotoSans[wdth,wght].ttf");
-        PrDrawList* list = prDrawListCreate();
-        const char* text = "Handgloves";
-        Array<PrFontGlyph> glyphs;
-        float x = 4.3f;
-        for (const char* c = text; *c != 0; ++c) {
-            uint16_t id = prFontCodePointGlyph(font, uint32_t(*c));
-            glyphs.push(PrFontGlyph{id, {x, 30.6f}});
-            x += prFontGlyphAdvance(font, id, 0) * 22;
+        for (const PrDrawPaint& paint : paints) {
+            CAPTURE(paint.brush != nullptr);
+            const PrFont* font = load("NotoSans[wdth,wght].ttf");
+            PrDrawList* list = prDrawListCreate();
+            const char* text = "Handgloves";
+            Array<PrFontGlyph> glyphs;
+            float x = 4.3f;
+            for (const char* c = text; *c != 0; ++c) {
+                uint16_t id = prFontCodePointGlyph(font, uint32_t(*c));
+                glyphs.push(PrFontGlyph{id, {x, 30.6f}});
+                x += prFontGlyphAdvance(font, id, 0) * 22;
+            }
+            PrFontGlyphRun run{};
+            run.font = font;
+            run.size = 22;
+            run.glyphs = glyphs.data();
+            run.glyphCount = glyphs.count();
+            prDrawListGlyphs(list, &run, PrVec2{}, paint);
+            Device device(gpuDevice, 128, 40);
+            Array<uint8_t> drawn = device.render(list);
+            Array<uint8_t> expected = cpuRender(list, 128, 40);
+            CHECK(inked(drawn) == doctest::Approx(inked(expected)).epsilon(0.01));
+        // Glyphs land within an eighth of a pixel of where they are drawn, in the colors that the paint gives there.
+            CHECK(fractionDiffering(drawn, expected, 48) <= 0.01);
+            prDrawListRelease(list);
+            prFontRelease(font);
         }
-        PrFontGlyphRun run{};
-        run.font = font;
-        run.size = 22;
-        run.glyphs = glyphs.data();
-        run.glyphCount = glyphs.count();
-        prDrawListGlyphs(list, &run, PrVec2{}, {.color = PrColor{0.1f, 0.1f, 0.1f, 1}});
-        Device device(gpuDevice, 128, 40);
-        Array<uint8_t> drawn = device.render(list);
-        Array<uint8_t> expected = cpuRender(list, 128, 40);
-        CHECK(inked(drawn) == doctest::Approx(inked(expected)).epsilon(0.01));
-        // Glyphs land within an eighth of a pixel of where they are drawn.
-        CHECK(fractionDiffering(drawn, expected, 48) <= 0.01);
-        prDrawListRelease(list);
-        prFontRelease(font);
     });
 }
 

@@ -192,23 +192,44 @@ struct LayoutPaintSegment {
 // The bounds of some of the boxes recorded into a recording's segment, which a user's scroll needs and the segment's
 // commands do not give, in the segment's list's space. `segment` is the segment's index in
 // LayoutPaintRecording::segments. A recording lists them apart from its segments, one for each segment that holds such
-// boxes, as it does LayoutPaintFixed, so that a recording without them is no larger and a part without them is appended
-// as before. LayoutPaintRecording says which boxes each list bounds.
+// boxes, as it does LayoutPaintPinned, so that a recording without them is no larger and a part without them is
+// appended as before. LayoutPaintRecording says which boxes each list bounds.
 struct LayoutPaintBounds {
     uint32_t segment;
     PrLayoutRect rect;
 };
 
-// A recording's segment that holds a background layer fixed to the viewport (PrLayoutBackgroundAttachment_Fixed).
-// `segment` is the segment's index in LayoutPaintRecording::segments. The segment's list is in the viewport's space, so
-// the layer stays in place while its box scrolls. The layer paints only within `clip`, which is in the segment's own
-// space, so the clip moves with the box. No other commands are recorded into the segment.
-//
-// A recording lists these separately instead of marking each LayoutPaintSegment. Few recordings have a fixed layer, and
-// a mark on every segment would make all of them larger.
-struct LayoutPaintFixed {
-    uint32_t segment;
+// What a segment's list stays fixed to while the containers around the segment scroll (LayoutPaintPinning).
+enum {
+    LayoutPaintPin_None,         // nothing: the list moves with the segment, which is not pinned
+    LayoutPaintPin_Viewport,     // the viewport: the list is in the viewport's space, and no scroll moves it
+    LayoutPaintPin_Scrollport,   // the scroll container whose content holds the segment, which its scroll leaves
+};
+typedef uint8_t LayoutPaintPin;
+
+// How the list of a pinned segment paints. The list stays in place while a scroll moves the segment. It holds a
+// background layer fixed to the viewport (PrLayoutBackgroundAttachment_Fixed), or the parts of a scroll container's
+// background that the text in its content clips (PrLayoutBackgroundClip_Text), which stay with the box while the text
+// scrolls. `pin` says what the list stays fixed to, and is never LayoutPaintPin_None. The list paints within `clip`,
+// and within the coverage that `mask` draws if `mask` is not null, in a group that blends and composites with
+// `blendMode` and `composite`. The clip and the mask are in the segment's space, so they move with the segment.
+// Whatever holds a pinning holds a reference to its mask.
+struct LayoutPaintPinning {
     PrLayoutRect clip;
+    PrDrawList* PR_NULLABLE mask;
+    LayoutPaintPin pin;
+    PrDrawBlendMode blendMode;
+    PrDrawComposite composite;
+};
+
+// A pinned segment of a recording, whose index in LayoutPaintRecording::segments is `segment`. No other commands are
+// recorded into the segment.
+//
+// A recording lists these separately instead of marking each LayoutPaintSegment. Few recordings have one, and a mark on
+// every segment would make all of them larger.
+struct LayoutPaintPinned {
+    uint32_t segment;
+    LayoutPaintPinning pinning;
 };
 
 // A recording holds, in painting order and in its own space, its segments, the containers whose content it records, the
@@ -224,12 +245,13 @@ struct LayoutPaintRecording {
     RawArray<LayoutPaintSlot> slots;         // in painting order
     RawArray<LayoutPaintRegion> regions;
     RawArray<LayoutPaintListed> lists;
-    RawArray<LayoutPaintFixed> fixed;        // in the order of their segments
+    RawArray<LayoutPaintPinned> pinned;      // in the order of their segments
 
-    // The segments that hold only outlines, in order. An outline takes no pointer, so a user's scroll over it starts in
-    // what lies beneath it.
+    // The indices of the segments that hold only outlines, in increasing order. An outline does not take the pointer,
+    // so a user's scroll over it starts in what lies beneath it.
     RawArray<uint32_t> outlines;
-    RawArray<LayoutPaintBox> boxes;          // its containers' boxes that are not their clips (LayoutPaintScroll)
+
+    RawArray<LayoutPaintBox> boxes;         // its containers' boxes that are not their clips (LayoutPaintScroll)
 
     // The boxes that take the pointer (layoutHitFinds) while the scroll container that holds them does not, where a
     // user's scroll starts in that container though nothing else it holds takes the pointer.
@@ -315,6 +337,9 @@ struct LayoutPaintRun {
     uint32_t placed;                // LayoutCache::placed when it recorded them
 };
 
+// The storage that recording works in (LayoutPaintCache::scratch).
+struct LayoutPaintScratch;
+
 // The recordings that paints reuse.
 struct LayoutPaintCache {
     RawArray<LayoutPaintChunk> chunks;
@@ -328,7 +353,11 @@ struct LayoutPaintCache {
     // dropped. A part being recorded takes its storage from them, so that recording the same parts again allocates
     // nothing.
     RawArray<LayoutPaintRecording> spare;
-    uint32_t paints;                // number of paints made, including the one in progress
+
+    // The storage that recording works in, emptied, so that recording the same chunks again allocates nothing. Null
+    // until the first recording, and while a recording holds it. The cache owns it.
+    LayoutPaintScratch* PR_NULLABLE scratch;
+    uint32_t paints;               // number of paints made, including the one in progress
 };
 
 // Forgets every recording of the tree's paints and the asks that they wait for, so that the next paint draws every

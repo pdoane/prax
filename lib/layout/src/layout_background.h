@@ -169,11 +169,11 @@ void layoutBackgroundCountLayers(LayoutCompounds* compounds, const PrLayoutBackg
 // The boxes of a box whose background paints, in the space of the list it paints into. `area` is where a layer paints,
 // if it is not empty, in place of the box that the layer's clip names: the canvas, for the root's background.
 struct LayoutBackgroundBoxes {
-    PrRect boxes[3];                // by PrLayoutBackgroundBox
+    PrRect boxes[3];                // by PrLayoutVisualBox
     PrRect area;
 
-    // If `rounded`, the boxes with their corners, by PrLayoutBackgroundBox, which the background is clipped to the
-    // curves of (css-backgrounds-3/#corner-clipping). Otherwise every corner is square.
+    // If `rounded`, the boxes with their corners, by PrLayoutVisualBox, which the background is clipped to the curves
+    // of (css-backgrounds-3/#corner-clipping). Otherwise every corner is square.
     PrCornerRect shapes[3];
     bool rounded;
 };
@@ -183,9 +183,33 @@ struct LayoutBackgroundBoxes {
 void layoutBackgroundDrawGradient(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutGradient& g, PrRect box,
     PrRect rect, PrDrawEdges edges, PrDrawList* list);
 
+// A background layer that paints as one fill: a color or a brush over one rect, which composites with the layer's blend
+// mode and operator (layoutBackgroundFillOf). It owns the stops of its brush, which layoutBackgroundFillReset frees.
+struct LayoutBackgroundFill {
+    PrRect rect;                        // where the layer paints, within its clip box but not its curve; empty for none
+    PrDrawBrush brush;                  // if `brushed`; its stops are `stops`
+    PrColor16 color;                    // if not `brushed`
+    bool brushed;
+    PrDrawBlendMode blendMode;
+    PrDrawComposite composite;
+    RawArray<PrDrawColorStop> stops;
+};
+
+// Returns the paint of `fill`, which points into `fill`, with its edges as `edges` says.
+PrDrawPaint layoutBackgroundFillPaint(const LayoutBackgroundFill& fill, PrDrawEdges edges);
+
+// Sets `out` to the fill of the background layer `layer` and returns true if the layer paints as one fill, as
+// layoutBackgroundPaintLayer records it: a gradient with no filter whose one tile covers what it paints. A layer that
+// paints nothing is a fill with an empty rect. Returns false for any other layer.
+bool layoutBackgroundFillOf(const LayoutCompounds* compounds, const PrLayoutBackgroundLayer& layer,
+    const LayoutBackgroundBoxes& boxes, LayoutBackgroundFill* out);
+
+// Frees the stops of `fill`.
+void layoutBackgroundFillReset(LayoutBackgroundFill* fill);
+
 // Gives `boxes` the corners of `border`, the border box's shape: the padding box's and the content box's corners are
 // the border box's, reduced by the widths between them (css-backgrounds-3/#corner-shaping). Only the boxes in `used`, a
-// mask of PrLayoutBackgroundBox bits, are given their shapes, since insetting a shape costs more than its use.
+// mask of PrLayoutVisualBox bits, are given their shapes, since insetting a shape costs more than its use.
 void layoutBackgroundRound(LayoutBackgroundBoxes& boxes, const PrCornerRect& border, uint32_t used);
 
 // Returns the size of a tile of the background layer `layer` in a positioning area of `area`

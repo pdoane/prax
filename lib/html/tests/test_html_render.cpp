@@ -5069,8 +5069,8 @@ TEST_CASE("background layers project in order, each taking its item of every bac
     CHECK(top.sizeY.bits == prLayoutLengthAuto().bits);
     CHECK(top.repeatX == PrLayoutBackgroundRepeat_NoRepeat);
     CHECK(top.repeatY == PrLayoutBackgroundRepeat_NoRepeat);
-    CHECK(top.origin == PrLayoutBackgroundBox_ContentBox);
-    CHECK(top.clip == PrLayoutBackgroundBox_PaddingBox);
+    CHECK(top.origin == PrLayoutVisualBox_ContentBox);
+    CHECK(top.clip == PrLayoutBackgroundClip_PaddingBox);
     PrLayoutBackgroundLayer bottom = prLayoutBackgroundLayer(tree, a.backgroundLayers, 1);
     CHECK(bottom.gradient.kind == PrLayoutGradientKind_Conic);
     CHECK(bottom.gradient.angle == 90.0f);
@@ -5080,7 +5080,7 @@ TEST_CASE("background layers project in order, each taking its item of every bac
     CHECK(bottom.repeatX == PrLayoutBackgroundRepeat_Repeat);
     CHECK(bottom.repeatY == PrLayoutBackgroundRepeat_NoRepeat);
     // The color takes the bottom layer's clip.
-    CHECK(a.backgroundClip == PrLayoutBackgroundBox_BorderBox);
+    CHECK(a.backgroundClip == PrLayoutBackgroundClip_BorderBox);
 
     PrLayoutBackgroundLayer radial = prLayoutBackgroundLayer(tree, page.decoration("b").backgroundLayers, 0);
     CHECK(radial.gradient.kind == PrLayoutGradientKind_Radial);
@@ -5286,13 +5286,13 @@ TEST_CASE("outline and background-clip project onto the decoration group, an out
     CHECK(page.decoration("a").outlineWidth.raw == prLayoutUnitFromPx(3).raw);
     CHECK(page.decoration("a").outlineOffset.raw == prLayoutUnitFromPx(2).raw);
     CHECK(sameColor(page.decoration("a").outlineColor, PrColor{0, 0, 1, 1}));
-    CHECK(page.decoration("a").backgroundClip == PrLayoutBackgroundBox_ContentBox);
+    CHECK(page.decoration("a").backgroundClip == PrLayoutBackgroundClip_ContentBox);
     CHECK(page.decoration("b").outlineStyle == PrDrawBorderStyle_Solid);
     // The offset computes unsnapped, and layout snaps it as a border width, as it does the outline's width.
     CHECK(page.decoration("b").outlineOffset.raw == prLayoutUnitFromPx(-0.1f).raw);
     CHECK(page.decoration("c").outlineStyle == PrDrawBorderStyle_None);
     CHECK(page.decoration("c").outlineWidth.raw == 0);
-    CHECK(page.decoration("c").backgroundClip == PrLayoutBackgroundBox_BorderBox);
+    CHECK(page.decoration("c").backgroundClip == PrLayoutBackgroundClip_BorderBox);
 }
 
 TEST_CASE("box-shadow projects onto the decoration group as a list of shadows from the top one down") {

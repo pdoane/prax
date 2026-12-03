@@ -126,8 +126,9 @@ const PrDrawCommand* PR_NULLABLE prDrawListCommands(const PrDrawList* list);
 // Returns the index of the PopGroup that closes the PushGroup at `push` in `commands`, or `count` if none closes it.
 uint32_t prDrawCommandGroupEnd(const PrDrawCommand* commands, uint32_t count, uint32_t push);
 
-// Returns the commands as text, one per line, for tests and diagnostics. The commands of an embedded list follow the
-// Embed command, indented one level deeper.
+// Returns the commands as text, one per line, for tests and diagnostics. The commands of a list that a command reads
+// follow the command, indented one level deeper: an embedded list's, and the list that its brush or its group's mask
+// reads.
 PrRawString prDrawListDump(const PrDrawList* list);
 
 #if defined(__cplusplus)

@@ -1137,6 +1137,10 @@ bool prFontGlyphHasColor(const PrFont* font, uint16_t glyph) {
     return glyph < font->glyphCount && colrHasGlyph(font->colr, glyph);
 }
 
+bool prFontHasColorGlyphs(const PrFont* font) {
+    return font->colr.colr.size != 0 || font->strikes || font->svg;
+}
+
 bool prFontGlyphPaint(const PrFont* font, uint16_t glyph, const PrFontPalette* PR_NULLABLE palette,
         PrColor foreground, const PrFontPainter* painter) {
     const Font* data = font;

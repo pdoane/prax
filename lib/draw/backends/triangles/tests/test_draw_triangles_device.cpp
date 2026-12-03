@@ -198,30 +198,43 @@ TEST_CASE("the triangles renderer draws a frame on the device") {
     prDrawListRelease(list);
 }
 
-TEST_CASE("the triangles renderer draws glyphs from the atlas as the cpu backend covers them") {
-    Device device(128, 64);
-    const PrFont* font = load("NotoSans[wdth,wght].ttf");
-    PrDrawList* list = prDrawListCreate();
-    Array<PrFontGlyph> glyphs;
-    PrVec2 pen{8, 44};
-    for (const char* c = "Hxg"; *c != 0; ++c) {
-        uint16_t id = prFontCodePointGlyph(font, uint32_t(*c));
-        glyphs.push(PrFontGlyph{id, pen});
-        pen.x += prFontGlyphAdvance(font, id, 0) * 32;
-    }
-    PrFontGlyphRun run{};
-    run.font = font;
-    run.size = 32;
-    run.glyphs = glyphs.data();
-    run.glyphCount = glyphs.count();
-    prDrawListGlyphs(list, &run, PrVec2{}, {.color = PrColor{0, 0, 0, 1}});
-    Array<uint8_t> drawn = device.render(list);
-    double ink = inked(cpuRender(list, 128, 64));
-    CHECK(inked(drawn) == doctest::Approx(ink).epsilon(0.02));
+TEST_CASE("the triangles renderer draws glyphs from the atlas as the cpu backend covers them, in a color or a brush") {
+    // A gradient across the text, from red to blue, which each glyph samples where it lies.
+    const PrDrawColorStop stops[] = {
+        {.offset = 0, .color = PR_COLOR16(0.9f, 0.1f, 0.1f, 1)},
+        {.offset = 1, .color = PR_COLOR16(0.1f, 0.1f, 0.9f, 1)},
+    };
+    const PrDrawBrush across = prDrawBrushLinear(PrVec2{8, 0}, PrVec2{120, 0}, stops, 2);
+    const PrDrawPaint paints[] = {{.color = PR_COLOR16(0, 0, 0, 1)}, {.brush = &across}};
+    for (const PrDrawPaint& paint : paints) {
+        CAPTURE(paint.brush != nullptr);
+        Device device(128, 64);
+        const PrFont* font = load("NotoSans[wdth,wght].ttf");
+        PrDrawList* list = prDrawListCreate();
+        Array<PrFontGlyph> glyphs;
+        PrVec2 pen{8, 44};
+        for (const char* c = "Hxg"; *c != 0; ++c) {
+            uint16_t id = prFontCodePointGlyph(font, uint32_t(*c));
+            glyphs.push(PrFontGlyph{id, pen});
+            pen.x += prFontGlyphAdvance(font, id, 0) * 32;
+        }
+        PrFontGlyphRun run{};
+        run.font = font;
+        run.size = 32;
+        run.glyphs = glyphs.data();
+        run.glyphCount = glyphs.count();
+        prDrawListGlyphs(list, &run, PrVec2{}, paint);
+        Array<uint8_t> drawn = device.render(list);
+        Array<uint8_t> expected = cpuRender(list, 128, 64);
+        double ink = inked(expected);
+        CHECK(inked(drawn) == doctest::Approx(ink).epsilon(0.02));
+    // The glyphs take the colors that the paint gives where they lie.
+        CHECK(fractionDiffering(drawn, expected, 48) <= 0.02);
     // The text is drawn again, from the atlas that is already on the device.
-    CHECK(inked(device.render(list)) == doctest::Approx(ink).epsilon(0.02));
-    prDrawListRelease(list);
-    prFontRelease(font);
+        CHECK(inked(device.render(list)) == doctest::Approx(ink).epsilon(0.02));
+        prDrawListRelease(list);
+        prFontRelease(font);
+    }
 }
 
 TEST_CASE("the triangles renderer draws the host's texture of straight texels as the cpu backend draws their image") {

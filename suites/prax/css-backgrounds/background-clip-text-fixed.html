@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>background-clip: text, fixed and in a scroll container</title>
+<link rel=stylesheet href=../shared/page.css>
+<style>
+  figure { margin-right: 10px; }
+  .sc { width: 140px; height: 80px; margin: 10px; overflow: hidden; outline: 1px dashed rgba(31, 36, 48, 0.4); }
+  .sc div { padding: 0 6px; }
+  .t { font: 700 16px/20px sans-serif; color: transparent; background: linear-gradient(#4f81bd 40px, #d68a3c 40px) no-repeat; background-clip: text; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Backgrounds 4 · 2.8 Painting Area: the background-clip property</div>
+  <h1>background-clip: text, fixed and in a scroll container</h1>
+  <p class=pr-lede><q>text: The background is painted within (clipped to) the intersection of the border box and the
+  geometry of the text including any decorations and emphasis marks in the element and its in-flow and floated
+  descendants.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-backgrounds-4/#background-clip">CSS Backgrounds 4 §2.8</a></span>
+  Lines are 20px apart; the background is blue in its top 40px, orange below.</p>
+</header>
+
+<section>
+  <h2>fixed: the background stays with the viewport</h2>
+  <p><q>fixed: The background is fixed with regard to the viewport.</q> <q>Even if an box is a scroll container, a
+  fixed background doesn't move with the box.</q> Each frame, 200 by 100, is scrolled 40px.</p>
+  <figure>
+    <div class=pr-stage><iframe class=pr-view srcdoc="<style>body { margin: 0; height: 300px } div { padding: 0 6px } .t { font: 700 16px/20px sans-serif; color: transparent; background: linear-gradient(#4f81bd 40px, #d68a3c 40px) no-repeat fixed; background-clip: text }</style><div class=t><div>line 1</div><div>line 2</div><div>line 3</div><div>line 4</div><div>line 5</div><div>line 6</div><div>line 7</div><div>line 8</div><div>line 9</div><div>line 10</div></div><script>scrollTo(0, 40); addEventListener('load', () => scrollTo(0, 40))</script>"></iframe></div>
+    <figcaption>The frame scrolled: lines 3 and 4 blue at its top, 5 to 7 orange.</figcaption>
+  </figure>
+  <figure class=pr-erratum>
+    <div class=pr-stage><iframe class=pr-view srcdoc="<style>body { margin: 0 } div { padding: 0 6px } .t { height: 100px; overflow: hidden; padding: 0; font: 700 16px/20px sans-serif; color: transparent; background: linear-gradient(#4f81bd 40px, #d68a3c 40px) no-repeat fixed; background-clip: text }</style><div class=t id=s><div>line 1</div><div>line 2</div><div>line 3</div><div>line 4</div><div>line 5</div><div>line 6</div><div>line 7</div><div>line 8</div><div>line 9</div><div>line 10</div></div><script>const s = document.getElementById('s'); s.scrollTop = 40; addEventListener('load', () => { s.scrollTop = 40 })</script>"></iframe></div>
+    <figcaption>A scroll container as big as the frame, scrolled: the same, lines 3 and 4 blue, 5 to 7
+    orange. <span class=pr-flag>Chrome</span> Lines 1 to 5, as if not scrolled.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>A scroll container in the box</h2>
+  <p>The dashed box scrolls in a box 80px tall, whose background its text clips where it is drawn.</p>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-medium"><div class=t style="width: 160px; height: 80px"><div class=sc style="margin: 0" data-scroll=20><div>line 1</div><div>line 2</div><div>line 3</div><div>line 4</div><div>line 5</div><div>line 6</div><div>line 7</div><div>line 8</div></div></div></div>
+    <figcaption>Scrolled 20px: lines 2 and 3 blue, 4 and 5 orange. <span class=pr-flag>Chrome</span> Lines 2 to 4, only line 2 blue.</figcaption>
+  </figure>
+</section>
+
+<script>
+const scroll = () => { for (const s of document.querySelectorAll("[data-scroll]")) s.scrollTop = Number(s.dataset.scroll); };
+scroll();
+addEventListener("load", scroll);
+</script>
+</body>
+</html>

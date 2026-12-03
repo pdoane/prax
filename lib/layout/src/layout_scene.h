@@ -153,9 +153,14 @@ struct LayoutSceneSegment {
     PrDrawList* list;               // frozen; the scene holds a reference to it
     uint32_t scroll;                // kPaintScrollNone for none, past the viewport
     PrLayoutVec offset;             // position of the list's space in its layer's space
-    uint32_t fixed;                 // index plus one of its clip in fixedClips if it is fixed to the viewport, or 0
-    bool outlines;                  // it holds only outlines, which take no pointer (LayoutPaintRecording::outlines)
+    uint32_t pinned : 31;           // 1 + the index of its pinning in LayoutScene::pinned if it is pinned, or 0
+    uint32_t outlines : 1;          // it holds only outlines (LayoutPaintRecording::outlines)
 };
+
+// The scene holds a segment for each run of each layer's recording.
+#if UINTPTR_MAX == UINT64_MAX
+static_assert(sizeof(LayoutSceneSegment) == 24);
+#endif
 
 // A run of the root's background layers over the canvas. A run either holds layers that scroll with the document, in
 // the viewport's content space, or holds one layer fixed to the viewport, in the viewport's space.
@@ -181,7 +186,7 @@ struct LayoutScene {
     RawArray<LayoutPaintBox> boxes;           // its containers' boxes that are not their clips
     RawArray<LayoutSticky> stickies;          // what decides the offsets of the sticky boxes
     RawArray<LayoutSceneSegment> segments;
-    RawArray<PrLayoutRect> fixedClips;       // the clips of the segments fixed to the viewport (LayoutPaintFixed)
+    RawArray<LayoutPaintPinning> pinned;     // of the pinned segments; the scene holds a reference to each mask
     RawArray<LayoutSceneSlot> slots;         // each layer's run in painting order
     RawArray<LayoutSceneScrollbars> scrollbars;
 
@@ -210,8 +215,9 @@ struct LayoutScene {
     // (prLayoutSceneCanvasColor).
     PrColor hostCanvasColor;
     PrColor rootBackground;
-    float pixelRatio;               // the tree's target pixels per px, to which playing rounds scroll offsets
-    bool caretHidden;               // true if the slots of the carets play nothing
+
+    float pixelRatio;              // the tree's target pixels per px, to which playing rounds scroll offsets
+    bool caretHidden;              // true if the slots of the carets play nothing
 
     // The moves that scroll anchoring made to the tree's offsets since the scene before this one
     // (prLayoutSceneScrollAdjustments).

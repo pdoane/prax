@@ -2,6 +2,7 @@
 
 #include "layout/src/layout_paint.h"
 
+#include "pr/alloc.h"
 #include "pr/assert.h"
 #include "pr/draw_commands.h"
 #include "pr/draw_list.h"
@@ -27,6 +28,133 @@ enum {
     LayoutPaintContent_Outlines,    // outlines, which do not take the pointer (LayoutPaintRecording::outlines)
 };
 typedef uint8_t LayoutPaintContent;
+
+// The storage that a recording's walk works in (LayoutPaintCache::scratch). The paint cache keeps it between
+// recordings, emptied, so that recording allocates nothing once the storage has grown to what the recordings need.
+struct LayoutPaintScratch {
+    // The containers that the walk is in, innermost last. The containers around the chunk's box come first, then the
+    // chunk's own containers. Each is named by its node (PaintRefKind_Container), or is the chunk's own space, the
+    // space of the layer around it, or none.
+    RawArray<LayoutPaintContainerRef> stack;
+
+    // The containers whose content the open recordings record. Each belongs to the innermost recording that first
+    // entered it, and records how many parts were open around it there and its index in that recording's containers.
+    //
+    // A box that only clips has a container for each of its fragments, which clips to that fragment's own padding box
+    // (css-break-4/#break-decoration). Its fragments' containers are told apart by `key`, the fragment's clip in the
+    // chunk's space, which is zero for the other kinds of container. `opened` holds the fragment that the walk entered
+    // last, which a reference to the container by node names, and `others` holds the box's other fragments.
+    struct Opened {
+        LayoutNodeIndex node;
+        PrLayoutRect key;
+        uint32_t depth;
+        uint32_t index;
+    };
+    RawArray<Opened> opened;
+    HashIndex openedIndex;          // `opened` by node
+    RawArray<Opened> others;
+
+    // The columns of the table whose backgrounds gridBackgrounds is recording, in order. Each entry is a column box
+    // with the column group around it, or a column group with no column boxes, with their rectangles.
+    struct GridColumn {
+        LayoutNodeIndex node;
+        LayoutNodeIndex group;
+        PrLayoutRect rect;
+        PrLayoutRect groupRect;
+    };
+    RawArray<GridColumn> columns;
+
+    // A part being recorded separately, to be cached: a block subtree, a run of a box's children, or a run of a list's
+    // boxes. A part that places a box through a box outside it records the placed box's position separately from the
+    // part, and is not cached. A run of a list's boxes checks the positions of its boxes when it is replayed, and is
+    // not cached if one of the boxes it places is for the chunk to check.
+    struct Subtree {
+        const LayoutFragment* PR_NULLABLE fragment; // null for a run of a list
+        LayoutPhase phase;
+        uint32_t run;                  // 0 for the fragment's subtree, or 1 + the index of a run
+        PrLayoutVec offset;            // in the chunk's space, which is its recording's origin
+        LayoutPaintContainerRef entry; // the container the walk was in when it began
+        LayoutPaintRecording recording;
+        PrDrawList* PR_NULLABLE outerList; // the list the enclosing recording used when it began
+        LayoutPaintContainerRef outerCurrent;
+        PrLayoutVec outerOrigin;
+        uint32_t commands;               // `commands` when it started
+        uint32_t visits;                 // `visits` when it started
+        LayoutPaintContent outerContent; // the kind of content that `outerList` holds
+        bool placesOutside;
+
+        // For a run of a list: its boxes, and the position of its first box in the viewport's content.
+        const LayoutStackedBox* PR_NULLABLE boxes;
+        uint32_t count;
+        PrLayoutVec first;
+    };
+    RawArray<Subtree> subtrees;        // innermost last
+
+    // The containers of a part being appended, as named by the recording it is appended to.
+    RawArray<LayoutPaintContainerRef> mapped;
+
+    // Scratch: the stretch along a text fragment's line that each of its highlights covers, in px, empty if it covers
+    // none of it, and the cuts where a stretch starts or ends.
+    struct HighlightStretch {
+        float lo;
+        float hi;
+        uint32_t range;             // by index of the node's highlights
+    };
+    RawArray<HighlightStretch> highlightStretches;
+    RawArray<uint32_t> highlightsReaching;
+    RawArray<float> highlightCuts;
+
+    // The text of the glyph runs of the fragment being recorded, for a paint that marks content: by glyph, the bytes of
+    // the node's text that each glyph was shaped from, and the text and clusters of one run.
+    RawArray<uint32_t> glyphStarts;
+    RawArray<uint32_t> glyphEnds;
+    RawArray<uint32_t> runClusters;
+    RawArray<char> runText;
+    RawArray<uint32_t> stopBytes;   // the bytes of the fragment's caret stops, in the text's order
+
+    // By caret of the tree: the fragment that holds the caret, once Painter::caretsSearched is true.
+    RawArray<const LayoutFragment*> caretFragments;
+
+    // Empties the storage, keeping its memory.
+    void clear() {
+        stack.clear();
+        opened.clear();
+        openedIndex.clear();
+        others.clear();
+        columns.clear();
+        subtrees.clear();
+        mapped.clear();
+        highlightStretches.clear();
+        highlightsReaching.clear();
+        highlightCuts.clear();
+        glyphStarts.clear();
+        glyphEnds.clear();
+        runClusters.clear();
+        runText.clear();
+        stopBytes.clear();
+        caretFragments.clear();
+    }
+
+    // Frees the storage.
+    void reset() {
+        stack.reset();
+        opened.reset();
+        openedIndex.reset();
+        others.reset();
+        columns.reset();
+        subtrees.reset();
+        mapped.reset();
+        highlightStretches.reset();
+        highlightsReaching.reset();
+        highlightCuts.reset();
+        glyphStarts.reset();
+        glyphEnds.reset();
+        runClusters.reset();
+        runText.reset();
+        stopBytes.reset();
+        caretFragments.reset();
+    }
+};
 
 namespace {
 
@@ -60,13 +188,15 @@ uint32_t runFind(const LayoutPaintCache& cache, LayoutNodeIndex node, LayoutPhas
 void clearRecording(LayoutPaintRecording& recording) {
     for (uint32_t i = 0; i < recording.segments.count; ++i)
         prDrawListRelease(recording.segments.data[i].list);
+    for (uint32_t i = 0; i < recording.pinned.count; ++i)
+        prDrawListRelease(recording.pinned.data[i].pinning.mask);
     recording.segments.clear();
     recording.scrolls.clear();
     recording.layers.clear();
     recording.slots.clear();
     recording.regions.clear();
     recording.lists.clear();
-    recording.fixed.clear();
+    recording.pinned.clear();
     recording.outlines.clear();
     recording.taken.clear();
     recording.raised.clear();
@@ -82,7 +212,7 @@ void resetRecording(LayoutPaintRecording& recording) {
     recording.slots.reset();
     recording.regions.reset();
     recording.lists.reset();
-    recording.fixed.reset();
+    recording.pinned.reset();
     recording.outlines.reset();
     recording.taken.reset();
     recording.raised.reset();
@@ -98,7 +228,7 @@ void spareRecording(LayoutPaintCache& cache, LayoutPaintRecording& recording) {
     clearRecording(recording);
     bool stored = recording.segments.capacity != 0 || recording.scrolls.capacity != 0 ||
         recording.layers.capacity != 0 || recording.slots.capacity != 0 || recording.regions.capacity != 0 ||
-        recording.lists.capacity != 0 || recording.fixed.capacity != 0 || recording.outlines.capacity != 0 ||
+        recording.lists.capacity != 0 || recording.pinned.capacity != 0 || recording.outlines.capacity != 0 ||
         recording.taken.capacity != 0 || recording.raised.capacity != 0;
     if (!stored)
         return;
@@ -191,27 +321,42 @@ bool tableChangedSince(const LayoutTree* tree, LayoutNodeIndex node, uint32_t re
     return false;
 }
 
-// Returns true if what a recording of `fragment` read from its nodes has changed since the paint `recorded` made it.
-// The recording reads a box's subtree, as tracked by LayoutTreeNode::paintSubtree, the record of a text's parent, which
-// the text of an anonymous block reads from outside the block, and for a table part that paints whole, the tracks
-// around it.
-bool changedSince(const LayoutTree* tree, const LayoutFragment* fragment, uint32_t recorded) {
-    if (fragment->node != kPrLayoutNodeNone) {
-        const LayoutTreeNode& n = layoutTreeNode(tree, fragment->node);
-        if (n.paintSubtree >= recorded ||
-                (n.kind == PrLayoutNodeKind_Text && layoutTreeNode(tree, n.parent).paintChanged >= recorded))
-            return true;
-        if (tree->styles->wholeTableParts == 0 || n.kind == PrLayoutNodeKind_Text ||
-                fragment->kind != LayoutFragmentKind_Box)
-            return false;
-        bool part = layoutStyleTraits(tree->styles, n.style).wholeTablePart;
-        return part && layoutFragmentPaintsWhole(tree, fragment) && tableChangedSince(tree, fragment->node, recorded);
-    }
+bool changedSince(const LayoutTree* tree, const LayoutFragment* fragment, uint32_t recorded);
+
+// Returns true if `fragment`, the fragment of a box, is a table part that paints whole and a change since the paint
+// `recorded` reached the tracks around it (tableChangedSince). Table parts that paint whole are rare, so this is kept
+// out of changedSince, which a replay asks of each box that it replays.
+PR_NOINLINE bool tablePartChangedSince(const LayoutTree* tree, const LayoutFragment* fragment, uint32_t recorded) {
+    return layoutStyleTraits(tree->styles, layoutTreeNode(tree, fragment->node).style).wholeTablePart &&
+        layoutFragmentPaintsWhole(tree, fragment) && tableChangedSince(tree, fragment->node, recorded);
+}
+
+// Returns true if what a recording of `fragment`, a fragment with no node, read from its nodes has changed since the
+// paint `recorded` made it: what a recording of any of its children read (changedSince).
+PR_NOINLINE bool anonymousChangedSince(const LayoutTree* tree, const LayoutFragment* fragment, uint32_t recorded) {
     for (uint32_t i = 0; i < fragment->childCount; ++i) {
         if (changedSince(tree, fragment->children[i].fragment, recorded))
             return true;
     }
     return false;
+}
+
+// Returns true if what a recording of `fragment` read from its nodes has changed since the paint `recorded` made it.
+// The recording reads a box's subtree, as tracked by LayoutTreeNode::paintSubtree, the record of a text's parent, which
+// the text of an anonymous block reads from outside the block, and for a table part that paints whole, the tracks
+// around it. A replay asks this of each box that it replays, so the rarer cases are out of line, and the common one, a
+// box, takes no frame.
+bool changedSince(const LayoutTree* tree, const LayoutFragment* fragment, uint32_t recorded) {
+    if (fragment->node == kPrLayoutNodeNone)
+        return anonymousChangedSince(tree, fragment, recorded);
+    const LayoutTreeNode& n = layoutTreeNode(tree, fragment->node);
+    if (n.paintSubtree >= recorded)
+        return true;
+    if (n.kind == PrLayoutNodeKind_Text)
+        return layoutTreeNode(tree, n.parent).paintChanged >= recorded;
+    if (tree->styles->wholeTableParts == 0 || fragment->kind != LayoutFragmentKind_Box)
+        return false;
+    return tablePartChangedSince(tree, fragment, recorded);
 }
 
 // Returns true if each list in `lists` still has the version that the recording found.
@@ -317,8 +462,9 @@ typedef uint8_t RecordSubs;
 // coordinates stay as small as its parts' coordinates however far down the chunk they lie. The walk's offsets are in
 // the chunk's space, in units, and each becomes a float only after the origin of the recording it records into is
 // subtracted from it.
-struct Painter : LayoutWalkVisitor {
+struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
     static constexpr bool kOutlines = true;
+    static constexpr bool kScrolledBackgrounds = true;
 
     const LayoutTree* tree;
     const LayoutStyles* styles;
@@ -351,99 +497,18 @@ struct Painter : LayoutWalkVisitor {
     const LayoutPaintRecording* PR_NULLABLE takesIn = nullptr;
     LayoutPaintContainerRef takesFor{};
 
-    // The containers that the walk is in, innermost last. The containers around the chunk's box come first, then the
-    // chunk's own containers. Each is named by its node (PaintRefKind_Container), or is the chunk's own space, the
-    // space of the layer around it, or none.
-    RawArray<LayoutPaintContainerRef> stack;
-
-    // The containers whose content the open recordings record. Each belongs to the innermost recording that first
-    // entered it, and records how many parts were open around it there and its index in that recording's containers.
-    //
-    // A box that only clips has a container for each of its fragments, which clips to that fragment's own padding box
-    // (css-break-4/#break-decoration). Its fragments' containers are told apart by `key`, the fragment's clip in the
-    // chunk's space, which is zero for the other kinds of container. `opened` holds the fragment that the walk entered
-    // last, which a reference to the container by node names, and `others` holds the box's other fragments.
-    struct Opened {
-        LayoutNodeIndex node;
-        PrLayoutRect key;
-        uint32_t depth;
-        uint32_t index;
-    };
-    RawArray<Opened> opened;
-    HashIndex openedIndex;          // `opened` by node
-    RawArray<Opened> others;
-
     // The batch of commands being recorded. The list embeds the batch once it is full or the list ends, so that a
     // player can use the bounds of each batch to skip the batches outside what it shows.
     PrDrawList* PR_NULLABLE batch;
     uint32_t batched;
     bool held;                      // the batch is a box's decoration, which its clip rectangle clips whole
     PrLayoutRect heldClip;
+    uint32_t groups;                // the groups open in the batch, which holds the batch until they close
 
     uint32_t commands;              // recorded or embedded so far
     uint32_t visits;                // boxes and text runs visited so far
 
-    // The columns of the table whose backgrounds gridBackgrounds is recording, in order. Each entry is a column box
-    // with the column group around it, or a column group with no column boxes, with their rectangles.
-    struct GridColumn {
-        LayoutNodeIndex node;
-        LayoutNodeIndex group;
-        PrLayoutRect rect;
-        PrLayoutRect groupRect;
-    };
-    RawArray<GridColumn> columns;
-
-    // A part being recorded separately, to be cached: a block subtree, a run of a box's children, or a run of a list's
-    // boxes. A part that places a box through a box outside it records the placed box's position separately from the
-    // part, and is not cached. A run of a list's boxes checks the positions of its boxes when it is replayed, and is
-    // not cached if one of the boxes it places is for the chunk to check.
-    struct Subtree {
-        const LayoutFragment* PR_NULLABLE fragment; // null for a run of a list
-        LayoutPhase phase;
-        uint32_t run;                  // 0 for the fragment's subtree, or 1 + the index of a run
-        PrLayoutVec offset;            // in the chunk's space, which is its recording's origin
-        LayoutPaintContainerRef entry; // the container the walk was in when it began
-        LayoutPaintRecording recording;
-        PrDrawList* PR_NULLABLE outerList; // the list the enclosing recording used when it began
-        LayoutPaintContent outerContent;   // the kind of content that `outerList` holds
-        LayoutPaintContainerRef outerCurrent;
-        PrLayoutVec outerOrigin;
-        uint32_t commands;             // `commands` when it started
-        uint32_t visits;               // `visits` when it started
-        bool placesOutside;
-
-        // For a run of a list: its boxes, and the position of its first box in the viewport's content.
-        const LayoutStackedBox* PR_NULLABLE boxes;
-        uint32_t count;
-        PrLayoutVec first;
-    };
-    RawArray<Subtree> subtrees;        // innermost last
-
-    // The containers of a part being appended, as named by the recording it is appended to.
-    RawArray<LayoutPaintContainerRef> mapped;
-
-    // Scratch: the stretch along a text fragment's line that each of its highlights covers, in px, empty if it covers
-    // none of it, and the cuts where a stretch starts or ends.
-    struct HighlightStretch {
-        float lo;
-        float hi;
-        uint32_t range;             // by index of the node's highlights
-    };
-    RawArray<HighlightStretch> highlightStretches;
-    RawArray<uint32_t> highlightsReaching;
-    RawArray<float> highlightCuts;
-
-    // The text of the glyph runs of the fragment being recorded, for a paint that marks content: by glyph, the bytes of
-    // the node's text that each glyph was shaped from, and the text and clusters of one run.
-    RawArray<uint32_t> glyphStarts;
-    RawArray<uint32_t> glyphEnds;
-    RawArray<uint32_t> runClusters;
-    RawArray<char> runText;
-    RawArray<uint32_t> stopBytes;   // the bytes of the fragment's caret stops, in the text's order
-
-    // By caret of the tree: the fragment that holds the caret, once `caretsSearched` is true.
-    RawArray<const LayoutFragment*> caretFragments;
-    bool caretsSearched;
+    bool caretsSearched;            // caretFragments holds the carets' fragments
 
     // Returns the reference by which the chunk names the content of its root's viewport: its own space in the root's
     // chunk, and the root's own space in any other chunk.
@@ -571,7 +636,7 @@ struct Painter : LayoutWalkVisitor {
     void recorded() {
         ++commands;
         ++stats->commandsRecorded;
-        if (++batched >= kPaintBatch && !held)
+        if (++batched >= kPaintBatch && !held && groups == 0)
             flush();
     }
 
@@ -593,6 +658,7 @@ struct Painter : LayoutWalkVisitor {
     void flush() {
         if (batch == nullptr)
             return;
+        PR_ASSERT(groups == 0);
         PrDrawList* to = target(batchContent);
         if (held)
             prDrawListPushClipRect(to, prLayoutRectToPx(layoutRectMoved(heldClip, kLayoutVecZero - origin)),
@@ -615,13 +681,16 @@ struct Painter : LayoutWalkVisitor {
         current = scroll;
     }
 
-    // Records `content` as a segment fixed to the viewport (LayoutPaintFixed). `content` is in the viewport's space,
-    // and `clip` is in the recording's space. Takes the reference that the caller holds. What follows starts a segment
-    // of its own.
-    void fixed(PrDrawList* content, PrRect clip) {
+    // Records `content` as a pinned segment in the current container, which paints as `pinning` says. Takes over the
+    // caller's reference to `content` and adds a reference to the mask. What follows starts a new segment. No group is
+    // open in the batch, which the segment ends.
+    void pin(PrDrawList* content, const LayoutPaintPinning& pinning) {
+        PR_ASSERT(groups == 0 && pinning.pin != LayoutPaintPin_None);
         flush();
         LayoutPaintRecording& to = into();
-        to.fixed.push(LayoutPaintFixed{to.segments.count, prLayoutRectFromPx(clip)});
+        if (pinning.mask != nullptr)
+            prDrawListRetain(pinning.mask);
+        to.pinned.push(LayoutPaintPinned{.segment = to.segments.count, .pinning = pinning});
         to.segments.push(LayoutPaintSegment{.list = content, .scroll = current, .offset = kLayoutVecZero});
         list = nullptr;
         recorded();
@@ -705,7 +774,7 @@ struct Painter : LayoutWalkVisitor {
         PrLayoutVec moved = at - origin;
         // Most parts are in one container, the one that the walk is in, and name nothing.
         bool names = part.scrolls.count != 0 || part.layers.count != 0 || part.slots.count != 0 ||
-            part.regions.count != 0 || part.fixed.count != 0 || part.outlines.count != 0 || part.taken.count != 0 ||
+            part.regions.count != 0 || part.pinned.count != 0 || part.outlines.count != 0 || part.taken.count != 0 ||
             part.raised.count != 0;
         bool here = part.segments.count == 0 || (part.segments.count == 1 && part.segments.data[0].scroll == top());
         bool plain = !names && here;
@@ -786,9 +855,8 @@ struct Painter : LayoutWalkVisitor {
         };
         // A segment that the part starts also becomes a segment of the recording, with its list taken as it is, and the
         // first segment continues the current one. A part therefore costs only its segments, however deeply the parts
-        // around it are nested. A segment fixed to the viewport, or one of outlines, is taken as it is and joins no
-        // other.
-        uint32_t fixedAt = 0;
+        // around it are nested. A pinned segment or a segment of outlines is taken as it is and joins no other segment.
+        uint32_t pinnedAt = 0;
         uint32_t outlinesAt = 0;
         uint32_t takenAt = 0;
         uint32_t raisedAt = 0;
@@ -796,10 +864,13 @@ struct Painter : LayoutWalkVisitor {
             const LayoutPaintSegment& s = part.segments.data[i];
             before(i);
             segment(map(s.scroll));
-            if (fixedAt < part.fixed.count && part.fixed.data[fixedAt].segment == i) {
+            if (pinnedAt < part.pinned.count && part.pinned.data[pinnedAt].segment == i) {
                 flush();
                 prDrawListRetain(s.list);
-                to.fixed.push(LayoutPaintFixed{to.segments.count, part.fixed.data[fixedAt++].clip});
+                const LayoutPaintPinning& pinning = part.pinned.data[pinnedAt++].pinning;
+                if (pinning.mask != nullptr)
+                    prDrawListRetain(pinning.mask);
+                to.pinned.push(LayoutPaintPinned{.segment = to.segments.count, .pinning = pinning});
                 to.segments.push(LayoutPaintSegment{.list = s.list, .scroll = current, .offset = s.offset + moved});
                 list = nullptr;
                 continue;
@@ -1083,7 +1154,6 @@ struct Painter : LayoutWalkVisitor {
 
     PrLayoutVec pushScroll(const LayoutFragment* fragment, PrLayoutRect padding, PrLayoutVec) {
         container(fragment->node, fragment, padding, LayoutContainerKind_Scroll);
-        localBackground(fragment, padding);
         return kLayoutVecZero;
     }
 
@@ -1114,36 +1184,104 @@ struct Painter : LayoutWalkVisitor {
         }
     }
 
-    // Records the background layers of the box `node`, from the bottom layer up. `boxes` are the box's background
-    // boxes. If the box `scrolls`, the layers attached to its content are left to the content's recording. A layer
-    // fixed to the viewport is recorded as a segment of its own. If a transform applies to the box, a fixed layer is
-    // recorded as a scrolling layer instead (css-transforms-1/#transform-rendering), and so is a fixed layer of a
-    // background that blends, which is one group. If `clip` is given, each layer paints within it as well; a fixed
-    // layer ends the batch, so no clip is open across one.
-    void backgroundLayers(LayoutNodeIndex node, const LayoutBackground& layers, const LayoutBackgroundBoxes& boxes,
-            bool scrolls, const PrRect* clip = nullptr) {
-        // A transform is looked for only if a layer is fixed, since that search walks the box's ancestors.
-        int8_t viewportFixed = -1;
+    // The text that masks the parts of a box's background clipped to text (PrLayoutBackgroundClip_Text): the text in
+    // the flow of the box `fragment`, or of the inline box whose fragment it is on that fragment's line. The coverage
+    // of the text is recorded once over `area`, in the recording's space, when a part first needs it (textCoverage),
+    // and releaseTextMask releases it.
+    struct TextMask {
+        const LayoutFragment* fragment;
+        PrLayoutVec at;                         // the top left of the border box of `fragment`, in the walk's space
+        PrRect area;
+
+        // True if the box is a scroll container whose content records the parts. The coverage is then in the space of
+        // the unscrolled content, as the content's recording is.
+        bool scrolls;
+
+        // True once a fill of the text found a font with color glyphs (textFill), so that no other part tries one.
+        bool colored;
+
+        PrDrawList* PR_NULLABLE coverage;       // null until recorded
+    };
+
+    // The run of text-clipped parts of a background that is open (enterTextRun). A run is one group that the coverage
+    // of `mask` masks. A run in place records into the batch. A pinned run records into a list of its own, which
+    // becomes a pinned segment when the run ends.
+    struct TextClipRun {
+        TextMask* mask;
+        bool open;
+        LayoutPaintPin pin;                     // what the open run is pinned to, or LayoutPaintPin_None in place
+        bool drew;                              // a part of the open pinned run recorded a command
+        PrDrawList* PR_NULLABLE content;        // the list of the open pinned run
+        LayoutPaintPinning pinning;             // how the segment of the open pinned run paints
+    };
+
+    // Records the background of the box `node`: its color within the box `colorClip` of `colorBoxes`, or within its
+    // text, and then its layers, from the bottom layer up, and ends the run of text-clipped parts in `run`. `boxes` are
+    // the box's background boxes. If the box `scrolls`, the content's recording records the layers attached to the
+    // content and the text-clipped layers (scrolledBackground). A layer fixed to the viewport is recorded as a pinned
+    // segment, unless a transform applies to the box or the layers blend as one group; then it is recorded as a
+    // scrolling layer (css-transforms-1/#transform-rendering). If `clip` is given, each layer also paints within it. A
+    // pinned segment ends the batch, so no clip is open across one.
+    void paintBackground(LayoutNodeIndex node, PrColor16 color, const LayoutBackgroundBoxes& colorBoxes,
+            PrLayoutBackgroundClip colorClip, const LayoutBackground& layers, const LayoutBackgroundBoxes& boxes,
+            bool scrolls, const PrRect* PR_NULLABLE clip, TextClipRun& run) {
+        // A fixed layer looks for a transform once, since the search walks the box's ancestors.
+        bool fixedKnown = false;
+        bool viewportFixed = false;
+        auto pinOf = [&](const PrLayoutBackgroundLayer& layer) {
+            if (layer.attachment != PrLayoutBackgroundAttachment_Fixed)
+                return LayoutPaintPin_None;
+            if (!fixedKnown) {
+                viewportFixed = fixesToViewport(node, layers);
+                fixedKnown = true;
+            }
+            return viewportFixed ? LayoutPaintPin_Viewport : LayoutPaintPin_None;
+        };
+        auto skipped = [&](const PrLayoutBackgroundLayer& layer) {
+            return scrolls && (layer.clip == PrLayoutBackgroundClip_Text ||
+                layer.attachment == PrLayoutBackgroundAttachment_Local);
+        };
+        // Whether the layer below `i`, the part above it, is text-clipped and pinned to `pin`, so that it joins a run.
+        auto joins = [&](uint32_t i, LayoutPaintPin pin) {
+            if (i == 0)
+                return false;
+            const PrLayoutBackgroundLayer& above = layers.layers[i - 1];
+            return !skipped(above) && above.clip == PrLayoutBackgroundClip_Text && pinOf(above) == pin;
+        };
+        if (colorClip == PrLayoutBackgroundClip_Text)
+            textColor(run, LayoutPaintPin_None, color, colorBoxes, joins(layers.count, LayoutPaintPin_None));
+        else if (paintColor(out(), color, colorBoxes, prLayoutBackgroundClipBox(colorClip)))
+            recorded();
         for (uint32_t i = layers.count; i-- > 0;) {
             const PrLayoutBackgroundLayer& layer = layers.layers[i];
-            if (layer.attachment == PrLayoutBackgroundAttachment_Local && scrolls)
+            if (skipped(layer))
                 continue;
-            bool fixed = layer.attachment == PrLayoutBackgroundAttachment_Fixed;
-            if (fixed && viewportFixed < 0)
-                viewportFixed = layers.blends || transformedAround(node) ? 0 : 1;
-            if (fixed && viewportFixed == 1) {
-                PrRect area = boxes.boxes[layer.clip];
+            LayoutPaintPin pin = pinOf(layer);
+            if (layer.clip == PrLayoutBackgroundClip_Text) {
+                textLayer(run, pin, layer, boxes, clip, joins(i, pin));
+                continue;
+            }
+            bool pinned = pin != LayoutPaintPin_None;
+            leaveTextRun(run);
+            if (pinned) {
+                PrRect area = boxes.boxes[prLayoutBackgroundClipBox(layer.clip)];
                 fixedLayer(layer, clip != nullptr ? prRectIntersect(area, *clip) : area);
                 continue;
             }
             if (clip != nullptr)
                 prDrawListPushClipRect(out(), *clip, PrDrawEdges_Aliased);
-            bool painted = layoutBackgroundPaintLayer(tree->textures, &styles->compounds, layer, boxes, out());
+            if (layoutBackgroundPaintLayer(tree->textures, &styles->compounds, layer, boxes, out()))
+                recorded();
             if (clip != nullptr)
                 prDrawListPopClip(out());
-            if (painted)
-                recorded();
         }
+        leaveTextRun(run);
+    }
+
+    // Returns true if a fixed layer of `layers`, the background of the box `node`, is fixed to the viewport. It is,
+    // unless a transform applies to the box or to a box around it, or the layers blend, which makes them one group.
+    bool fixesToViewport(LayoutNodeIndex node, const LayoutBackground& layers) const {
+        return !layers.blends && !transformedAround(node);
     }
 
     // Returns true if a transform applies to the box `node` or to a box around it.
@@ -1155,67 +1293,410 @@ struct Painter : LayoutWalkVisitor {
         return false;
     }
 
-    // Records a background layer that is fixed to the viewport. The layer is sized and placed in the viewport
-    // (css-backgrounds-3/#valdef-background-attachment-fixed), in the viewport's space. It paints within `clip`, which
-    // is in the recording's space.
+    // Records a background layer that is fixed to the viewport, as a pinned segment. The layer is sized and placed in
+    // the viewport (css-backgrounds-3/#valdef-background-attachment-fixed), in the viewport's space. It paints within
+    // `clip`, which is in the recording's space.
     void fixedLayer(const PrLayoutBackgroundLayer& layer, PrRect clip) {
-        PrRect viewport{0, 0, prLayoutUnitToPx(tree->viewport.x), prLayoutUnitToPx(tree->viewport.y)};
-        LayoutBackgroundBoxes boxes{.boxes = {viewport, viewport, viewport}, .area = viewport};
         PrDrawList* content = prDrawListCreate();
-        if (layoutBackgroundPaintLayer(tree->textures, &styles->compounds, layer, boxes, content))
-            fixed(content, clip);
-        else
+        if (!layoutBackgroundPaintLayer(tree->textures, &styles->compounds, layer, viewportBoxes(), content)) {
             prDrawListRelease(content);
+            return;
+        }
+        pin(content, LayoutPaintPinning{
+            .clip = prLayoutRectFromPx(clip),
+            .pin = LayoutPaintPin_Viewport,
+            .blendMode = PrDrawBlendMode_Normal,
+            .composite = PrDrawComposite_SourceOver,
+        });
+    }
+
+    // Returns the background boxes of a layer fixed to the viewport: the viewport's, in its space.
+    LayoutBackgroundBoxes viewportBoxes() const {
+        PrRect viewport{0, 0, prLayoutUnitToPx(tree->viewport.x), prLayoutUnitToPx(tree->viewport.y)};
+        return LayoutBackgroundBoxes{.boxes = {viewport, viewport, viewport}, .area = viewport};
+    }
+
+    // Opens a group in the batch, which holds the batch until closeGroup closes the group, since a list that is
+    // embedded must have no open pushes.
+    void openGroup(const PrDrawGroup& group) {
+        prDrawListPushGroup(out(), &group);
+        ++groups;
+    }
+    void closeGroup() {
+        PR_ASSERT(groups != 0);
+        prDrawListPopGroup(out());
+        --groups;
+        recorded();
     }
 
     // Opens the isolated group of a background whose layers blend (compositing-1/#background-blend-mode), so that they
     // blend with the layers below them and the background color, not with what lies beneath the box. The group covers
-    // the border box and the painting area of `boxes`. The batch is held until the group closes, since a list that is
-    // embedded must have no open pushes. Returns whether the batch was held before, which closeBlending takes.
-    bool openBlending(const LayoutBackgroundBoxes& boxes) {
-        bool wasHeld = held;
-        held = true;
+    // the border box and the painting area of `boxes`. closeGroup closes it.
+    void openBlending(const LayoutBackgroundBoxes& boxes) {
         PrDrawGroup group = prDrawGroupDefault();
         group.isolated = true;
-        group.bounds = boxes.boxes[PrLayoutBackgroundBox_BorderBox];
+        group.bounds = boxes.boxes[PrLayoutVisualBox_BorderBox];
         if (boxes.area.right > boxes.area.left && boxes.area.bottom > boxes.area.top)
             group.bounds = prRectUnion(group.bounds, boxes.area);
-        prDrawListPushGroup(out(), &group);
-        return wasHeld;
-    }
-    void closeBlending(bool wasHeld) {
-        prDrawListPopGroup(out());
-        held = wasHeld;
-        recorded();
+        openGroup(group);
     }
 
-    // Records the background color within the box `clip` of `boxes`, if it paints.
-    void backgroundColor(PrColor16 color, const LayoutBackgroundBoxes& boxes, PrLayoutBackgroundBox clip) {
+    // Records `color` over the box `clip` of `boxes` into `to`. Returns true if it recorded anything.
+    static bool paintColor(PrDrawList* to, PrColor16 color, const LayoutBackgroundBoxes& boxes, PrLayoutVisualBox clip) {
         PrRect rect = boxes.boxes[clip];
         if (!(prFloat16ToFloat(color.a) > 0) || !(rect.right > rect.left) || !(rect.bottom > rect.top))
-            return;
+            return false;
         if (boxes.rounded)
-            prDrawListCornerRect(out(), boxes.shapes[clip], {.color = color, .edges = PrDrawEdges_Snapped});
+            prDrawListCornerRect(to, boxes.shapes[clip], {.color = color, .edges = PrDrawEdges_Snapped});
         else
-            prDrawListRect(out(), rect, {.color = color, .edges = PrDrawEdges_Snapped});
-        recorded();
+            prDrawListRect(to, rect, {.color = color, .edges = PrDrawEdges_Snapped});
+        return true;
     }
 
-    // Records the background layers that are attached to the content of the scroll container `fragment`, whose padding
-    // box is `padding`. They are recorded under the content, so they scroll with it. The color is recorded with them if
-    // the bottom layer is attached to the content. The layers are placed and painted relative to the scrollable
-    // overflow area rather than to the border (css-backgrounds-3/#valdef-background-attachment-local). The border box
-    // and the padding box are that area, and the content box is the area inside the padding. The root's layers paint
-    // the canvas instead.
-    void localBackground(const LayoutFragment* fragment, PrLayoutRect padding) {
+    // Records the color of a text-clipped background within the text of the mask of `run`, in a run pinned to `pin`.
+    // The color is the bottom of the background, so it opens the run. `joined` says whether the next part of the
+    // background joins its run.
+    void textColor(TextClipRun& run, LayoutPaintPin pin, PrColor16 color, const LayoutBackgroundBoxes& boxes, bool joined) {
+        if (!(prFloat16ToFloat(color.a) > 0))
+            return;
+        if (!joined && pin == LayoutPaintPin_None) {
+            LayoutBackgroundFill fill{
+                .rect = boxes.boxes[PrLayoutVisualBox_BorderBox],
+                .color = color,
+                .blendMode = PrDrawBlendMode_Normal,
+                .composite = PrDrawComposite_SourceOver,
+            };
+            if (textFill(run, fill, boxes, nullptr))
+                return;
+        }
+        enterTextRun(run, pin, PrDrawBlendMode_Normal, PrDrawComposite_SourceOver, nullptr);
+        if (paintColor(runList(run), color, boxes, PrLayoutVisualBox_BorderBox))
+            drewInRun(run);
+    }
+
+    // Records a text-clipped background layer within the text of the mask of `run`, in a run pinned to `pin`, and
+    // within `clip` if it is given. If the layer opens the run, the run's group takes its blend mode and operator, and
+    // the layer paints inside the group as normal source-over. `joined` says whether the next part of the background
+    // joins the layer's run.
+    void textLayer(TextClipRun& run, LayoutPaintPin pin, const PrLayoutBackgroundLayer& layer,
+            const LayoutBackgroundBoxes& boxes, const PrRect* PR_NULLABLE clip, bool joined) {
+        bool alone = !joined && pin == LayoutPaintPin_None && !(run.open && run.pin == pin);
+        LayoutBackgroundFill fill{};
+        if (alone && layoutBackgroundFillOf(&styles->compounds, layer, boxes, &fill)) {
+            bool filled = textFill(run, fill, boxes, clip);
+            layoutBackgroundFillReset(&fill);
+            if (filled)
+                return;
+        }
+        PrLayoutBackgroundLayer painted = layer;
+        if (enterTextRun(run, pin, layer.blendMode, layer.composite, clip)) {
+            painted.blendMode = PrDrawBlendMode_Normal;
+            painted.composite = PrDrawComposite_SourceOver;
+        }
+        // A pinned run is clipped by its segment's clip.
+        bool clips = clip != nullptr && pin == LayoutPaintPin_None;
+        PrDrawList* to = runList(run);
+        if (clips)
+            prDrawListPushClipRect(to, *clip, PrDrawEdges_Aliased);
+        const LayoutBackgroundBoxes& placed = pin == LayoutPaintPin_Viewport ? viewportBoxes() : boxes;
+        if (layoutBackgroundPaintLayer(tree->textures, &styles->compounds, painted, placed, to))
+            drewInRun(run);
+        if (clips)
+            prDrawListPopClip(to);
+    }
+
+    // Returns the list that the open run records into, and counts a command that a part of the run recorded there.
+    PrDrawList* runList(const TextClipRun& run) {
+        return run.pin != LayoutPaintPin_None ? run.content : out();
+    }
+    void drewInRun(TextClipRun& run) {
+        if (run.pin != LayoutPaintPin_None)
+            run.drew = true;
+        else
+            recorded();
+    }
+
+    // Records a text-clipped part of a background that is alone in its run and in place as the text of the mask of
+    // `run` filled with `fill`, within `fill`'s rect, the curve of the border box if `boxes` are rounded, and `clip` if
+    // it is given. It draws no group and no mask, and paints as the run would except where glyphs or decorations
+    // overlap: each composites on its own, as text in its own color does. Ends the open run. Returns false, and records
+    // nothing, if the text holds a font with color glyphs, which paint their own colors under any fill.
+    bool textFill(TextClipRun& run, const LayoutBackgroundFill& fill, const LayoutBackgroundBoxes& boxes,
+            const PrRect* PR_NULLABLE clip) {
+        if (run.mask->colored)
+            return false;
+        leaveTextRun(run);
+        if (prRectIsEmpty(fill.rect) || (!fill.brushed && !(prFloat16ToFloat(fill.color.a) > 0)))
+            return true;
+        PrDrawList* filled = prDrawListCreate();
+        // The clips are those that the part would paint within, with the same edges.
+        if (clip != nullptr)
+            prDrawListPushClipRect(filled, *clip, PrDrawEdges_Aliased);
+        prDrawListPushClipRect(filled, fill.rect, PrDrawEdges_Snapped);
+        bool curved = boxes.rounded && prRectIsEmpty(boxes.area);
+        if (curved)
+            prDrawListPushClipCornerRect(filled, boxes.shapes[PrLayoutVisualBox_BorderBox], PrDrawEdges_Snapped);
+        PrDrawPaint paint = layoutBackgroundFillPaint(fill, PrDrawEdges_Antialiased);
+        bool plain = walkText(*run.mask, filled, &paint);
+        run.mask->colored = !plain;
+        if (curved)
+            prDrawListPopClip(filled);
+        prDrawListPopClip(filled);
+        if (clip != nullptr)
+            prDrawListPopClip(filled);
+        if (plain) {
+            prDrawListEmbed(out(), filled, PrDVec2{0, 0});
+            recorded();
+        }
+        prDrawListRelease(filled);
+        return plain;
+    }
+
+    // Opens a run of text-clipped background parts pinned to `pin`, closing the open run first, unless the open run is
+    // already pinned to `pin`. Returns true if it opened a run. A run is one group, masked by the coverage of the text
+    // over the mask's area, that blends and composites with `blendMode` and `composite`. These are the blend mode and
+    // operator of the run's bottom part, which paints inside the group as normal source-over: a masked group draws into
+    // a transparent layer, so a part's own blend mode would have nothing to blend with there. A run in place records
+    // into the batch, which the run's group holds until the run ends. A pinned run records into a list of its own,
+    // clipped to `clip` if it is given. Records the coverage if it is not yet recorded.
+    bool enterTextRun(TextClipRun& run, LayoutPaintPin pin, PrDrawBlendMode blendMode, PrDrawComposite composite,
+            const PrRect* PR_NULLABLE clip) {
+        if (run.open && run.pin == pin)
+            return false;
+        leaveTextRun(run);
+        TextMask& mask = *run.mask;
+        PrDrawList* coverage = textCoverage(mask);
+        run.open = true;
+        run.pin = pin;
+        if (pin != LayoutPaintPin_None) {
+            run.drew = false;
+            run.content = prDrawListCreate();
+            run.pinning = LayoutPaintPinning{
+                .clip = prLayoutRectFromPx(clip != nullptr ? prRectIntersect(mask.area, *clip) : mask.area),
+                .mask = coverage,
+                .pin = pin,
+                .blendMode = blendMode,
+                .composite = composite,
+            };
+            return true;
+        }
+        // The mask covers whole pixels, so that its texels align with pixels.
+        PrRect area = mask.area;
+        PrRect texels{prF32Floor(area.left), prF32Floor(area.top), prF32Ceil(area.right), prF32Ceil(area.bottom)};
+        PrDrawMask drawn = prDrawMaskFromList(coverage, texels, PrDrawMaskMode_Alpha, PrColorSpace_Srgb);
+        PrDrawGroup group = prDrawGroupDefault();
+        group.bounds = area;
+        group.mask = &drawn;
+        group.blendMode = blendMode;
+        group.composite = composite;
+        openGroup(group);
+        return true;
+    }
+
+    // Ends the open run, if there is one: closes its group, or records its pinned segment if it drew anything.
+    void leaveTextRun(TextClipRun& run) {
+        if (!run.open)
+            return;
+        run.open = false;
+        if (run.pin == LayoutPaintPin_None) {
+            closeGroup();
+            return;
+        }
+        PrDrawList* content = run.content;
+        run.content = nullptr;
+        if (run.drew)
+            pin(content, run.pinning);
+        else
+            prDrawListRelease(content);
+    }
+
+    // Returns the coverage of the text of `mask`, recording it on the first call.
+    PrDrawList* textCoverage(TextMask& mask) {
+        if (mask.coverage != nullptr)
+            return mask.coverage;
+        mask.coverage = prDrawListCreate();
+        walkText(mask, mask.coverage, nullptr);
+        return mask.coverage;
+    }
+
+    // Records the text of `mask` into `into` (TextWalk): opaque if `paint` is null, and otherwise in `paint`. Returns
+    // false if a paint was given and the text holds a font with color glyphs, which leaves what it recorded incomplete.
+    bool walkText(const TextMask& mask, PrDrawList* into, const PrDrawPaint* PR_NULLABLE paint) {
+        TextWalk walk{
+            .painter = *this,
+            .into = into,
+            .unscrolled = mask.scrolls ? mask.fragment->node : kPrLayoutNodeNone,
+            .paint = paint,
+            .frame = prAffine2Identity(),
+        };
+        if (mask.fragment->kind != LayoutFragmentKind_Inline) {
+            layoutWalkFlow(tree, mask.fragment, mask.at, walk);
+        } else {
+            LayoutWalkPlace place{};
+            LayoutPiece piece{};
+            if (inlinePiece(mask.fragment, mask.at, &place, &piece))
+                layoutWalkInlinePiece(tree, mask.fragment->node, place, piece, walk);
+        }
+        walk.pushed.reset();
+        walk.frames.reset();
+        walk.scrolled.reset();
+        return !walk.colored;
+    }
+
+    // Releases the coverage that `mask` recorded. No run of the mask is open.
+    static void releaseTextMask(TextMask& mask, const TextClipRun& run) {
+        PR_ASSERT(!run.open && run.content == nullptr);
+        prDrawListRelease(mask.coverage);
+        mask.coverage = nullptr;
+    }
+
+    // A walk of a box's flow that records its text (TextMask): the glyphs and text decorations of the box and of the
+    // boxes in its flow, excluding boxes out of flow (css-backgrounds-4/#valdef-background-clip-text). It records them
+    // without content marks, opaque for a coverage, or in the fill of a part (textFill). Its commands are not the
+    // recording's, so it counts none of them. A flat transform of a box in the flow moves its text. A projection is
+    // ignored, and the text stays untransformed.
+    struct TextWalk : LayoutWalkVisitor {
+        static constexpr bool kFlow = true;
+
+        Painter& painter;
+        PrDrawList* into;
+        LayoutNodeIndex unscrolled; // the scroll container whose own scroll is left out, or kPrLayoutNodeNone
+
+        // The fill of the text, or null for opaque coverage. Its brush is in the recording's space. Each command takes
+        // the brush moved into the command's own space, so that it lies across the text as it lies across the box.
+        const PrDrawPaint* PR_NULLABLE paint;
+        PrAffine2 frame;            // maps the space of the commands recorded next onto the recording's space
+        bool colored = false;       // the text that `paint` fills has a font with color glyphs, so the walk stopped
+
+        RawArray<bool> pushed;      // by transform that the walk is in, whether the walk pushed it
+        RawArray<PrAffine2> frames; // by transform that the walk is in, `frame` outside it
+        RawArray<bool> scrolled;    // by scroll container that the walk is in, whether the walk clipped it
+
+        void text(const LayoutFragment* fragment, PrLayoutVec at, bool visible, uint32_t drawn) {
+            if (!visible || drawn == 0 || colored)
+                return;
+            PrDrawPaint fill{.color = PR_COLOR16(1, 1, 1, 1)};
+            if (paint != nullptr) {
+                const PrFont* const* fonts = layoutFragmentTextFonts(fragment);
+                const LayoutFragmentFontRange* ranges = layoutFragmentTextRanges(fragment);
+                for (uint32_t i = 0; i < fragment->text.rangeCount; ++i) {
+                    if (prFontHasColorGlyphs(fonts[ranges[i].font])) {
+                        colored = true;
+                        return;
+                    }
+                }
+                fill = *paint;
+            }
+            PrDrawList* target = into;
+            auto to = [target]() { return target; };
+            painter.decorationLines(fragment, at,
+                PrLayoutTextDecorationLine_Underline | PrLayoutTextDecorationLine_Overline, &fill, frame, to);
+            painter.glyphCommands(into, fragment, at - painter.origin, fill, frame, drawn, 0);
+            painter.decorationLines(fragment, at, PrLayoutTextDecorationLine_LineThrough, &fill, frame, to);
+        }
+
+        // The scroll container `unscrolled` is neither scrolled nor clipped here, matching the content's recording. The
+        // container scrolls and clips both when the scene plays.
+        PrLayoutVec pushScroll(const LayoutFragment* fragment, PrLayoutRect padding, PrLayoutVec scroll) {
+            bool own = fragment->node == unscrolled;
+            scrolled.push(!own);
+            if (own)
+                return kLayoutVecZero;
+            pushClip(fragment, padding);
+            return scroll;
+        }
+        void popScroll() {
+            if (scrolled.last())
+                popClip();
+            scrolled.pop();
+        }
+        void pushClip(const LayoutFragment*, PrLayoutRect rect) {
+            PrRect clip = prLayoutRectToPx(layoutRectMoved(rect, kLayoutVecZero - painter.origin));
+            prDrawListPushClipRect(into, clip, PrDrawEdges_Aliased);
+        }
+        void popClip() { prDrawListPopClip(into); }
+
+        // The plane is in the walk's space. The text is in the recording's space, offset from it by the origin.
+        void pushTransform(const PrDMatrix3& plane) {
+            PrDAffine2 affine{};
+            bool flat = prDAffine2FromDMatrix3(&plane, &affine);
+            frames.push(frame);
+            if (flat) {
+                PrVec2 shift = prLayoutVecToPx(painter.origin);
+                PrAffine2 moved = prAffine2Concat(prAffine2Translate(shift), prAffine2FromDAffine2(affine));
+                PrAffine2 local = prAffine2Concat(moved, prAffine2Translate(-shift));
+                prDrawListPushTransformAffine2(into, local);
+                frame = prAffine2Concat(local, frame);
+            }
+            pushed.push(flat);
+        }
+        void popTransform() {
+            if (pushed.last())
+                prDrawListPopTransform(into);
+            pushed.pop();
+            frame = frames.last();
+            frames.pop();
+        }
+    };
+
+    // Finds the piece of an inline box that holds its part `part`, which is at `at`: the group of its parts on the line
+    // of `part`. Sets `place` to the box's container, with its content placed so that `part` is at `at`, and the line
+    // that holds the box's opening part. Returns false if the box has no container or the part is not found.
+    bool inlinePiece(const LayoutFragment* part, PrLayoutVec at, LayoutWalkPlace* place, LayoutPiece* found) const {
+        LayoutPlacement placement = layoutCachePlacement(tree->cache, part->node);
+        const LayoutFragment* container =
+            placement.parent != kPrLayoutNodeNone ? layoutCachePlaced(tree->cache, placement.parent) : nullptr;
+        if (container == nullptr)
+            return false;
+        LayoutPieces pieces = layoutPiecesFrom(container, kLayoutVecZero, part->node, placement.at);
+        LayoutPiece piece{};
+        while (layoutPiecesNext(pieces, &piece)) {
+            for (uint32_t k = piece.first; piece.kind != LayoutPieceKind_Row && k < piece.parts; ++k) {
+                const LayoutChild& child = piece.fragment->children[k];
+                if (child.fragment != part)
+                    continue;
+                PrLayoutVec base = at - piece.offset - child.offset;
+                *place = LayoutWalkPlace{container, base, placement.at};
+                *found = piece;
+                found->offset = piece.offset + base;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Records, beneath the content of the scroll container `fragment` with padding box `padding`, the parts of its
+    // background that the content's recording holds: the layers attached to the content, which scroll with it, and the
+    // text-clipped parts, whose coverage scrolls with the text. The root's layers paint the canvas instead.
+    //
+    // The layers attached to the content are placed and painted relative to the scrollable overflow area rather than to
+    // the border (css-backgrounds-3/#valdef-background-attachment-local). The border box and the padding box are that
+    // area, and the content box is the area inside the padding. The color is recorded with them if the bottom layer is
+    // attached to the content.
+    //
+    // A text-clipped part attached to the box or fixed to the viewport stays in place while the text scrolls, so its
+    // runs are pinned segments (LayoutPaintPin). These runs are outside the group of a background whose layers blend,
+    // because a segment cannot be inside a group.
+    void scrolledBackground(const LayoutFragment* fragment, PrLayoutRect padding) {
         const LayoutTreeNode& n = layoutTreeNode(tree, fragment->node);
         if (fragment->node == tree->root || layoutColorStyle(styles, n.style).visibility != PrLayoutVisibility_Visible)
             return;
         const PrLayoutDecorationStyle& decoration = layoutDecorationStyle(styles, n.style);
         const LayoutBackground& layers = layoutBackgroundAt(&styles->backgrounds, decoration.backgroundLayers);
-        bool color = decoration.backgroundAttachment == PrLayoutBackgroundAttachment_Local &&
-            prFloat16ToFloat(decoration.background.a) > 0;
-        if (layers.count == 0 && !color)
+        bool painted = prFloat16ToFloat(decoration.background.a) > 0;
+        bool local = decoration.backgroundAttachment == PrLayoutBackgroundAttachment_Local;
+        bool colorText = painted && decoration.backgroundClip == PrLayoutBackgroundClip_Text;
+        bool localLayers = false;
+        bool textLayers = false;
+        for (uint32_t i = 0; i < layers.count; ++i) {
+            const PrLayoutBackgroundLayer& layer = layers.layers[i];
+            if (layer.clip == PrLayoutBackgroundClip_Text)
+                textLayers = true;
+            else if (layer.attachment == PrLayoutBackgroundAttachment_Local)
+                localLayers = true;
+        }
+        bool localColor = painted && local && !colorText;
+        if (!localColor && !localLayers && !colorText && !textLayers)
             return;
         const PrLayoutBoxStyle& box = layoutBoxStyle(styles, n.style);
         PrLayoutRect content = layoutScrollContent(tree, fragment, box);
@@ -1229,19 +1710,67 @@ struct Painter : LayoutWalkVisitor {
             area.bottom + prLayoutUnitToPx(fragment->extent.y - inner.bottom),
         };
         LayoutBackgroundBoxes boxes = layoutBackgroundBoxes(styles, fragment, box, framed);
-        boxes.boxes[PrLayoutBackgroundBox_BorderBox] = boxes.boxes[PrLayoutBackgroundBox_PaddingBox];
-        // The layers that scroll with the content blend among themselves, and with the color if it scrolls too.
-        bool wasHeld = layers.blends && openBlending(boxes);
-        if (color)
-            backgroundColor(decoration.background, boxes, decoration.backgroundClip);
+        boxes.boxes[PrLayoutVisualBox_BorderBox] = boxes.boxes[PrLayoutVisualBox_PaddingBox];
+        if (localColor || localLayers) {
+            // The layers that scroll with the content blend among themselves, and with the color if it scrolls too.
+            if (layers.blends)
+                openBlending(boxes);
+            if (localColor && paintColor(out(), decoration.background, boxes,
+                    prLayoutBackgroundClipBox(decoration.backgroundClip)))
+                recorded();
+            for (uint32_t i = layers.count; i-- > 0;) {
+                const PrLayoutBackgroundLayer& layer = layers.layers[i];
+                if (layer.attachment == PrLayoutBackgroundAttachment_Local && layer.clip != PrLayoutBackgroundClip_Text &&
+                        layoutBackgroundPaintLayer(tree->textures, &styles->compounds, layer, boxes, out()))
+                    recorded();
+            }
+            if (layers.blends)
+                closeGroup();
+        }
+        if (!colorText && !textLayers)
+            return;
+
+        // The text-clipped parts, masked by the text over the union of the content's area and the border box. The parts
+        // attached to the box are placed in its border box, at the content's unscrolled position.
+        PrLayoutVec corner = start - PrLayoutVec{inner.left, inner.top};
+        PrRect border = prLayoutRectToPx(layoutRectMoved(layoutRectAt(kLayoutVecZero, fragment->extent), corner - origin));
+        TextMask mask{.fragment = fragment, .at = corner, .area = prRectUnion(framed, border), .scrolls = true};
+        TextClipRun run{.mask = &mask};
+        LayoutBackgroundBoxes placed = layoutBackgroundBoxes(styles, fragment, box, border);
+        bool fixedKnown = false;
+        bool viewportFixed = false;
+        auto pinOf = [&](const PrLayoutBackgroundLayer& layer) {
+            if (layer.attachment == PrLayoutBackgroundAttachment_Local)
+                return LayoutPaintPin_None;
+            if (layer.attachment == PrLayoutBackgroundAttachment_Fixed && !fixedKnown) {
+                viewportFixed = fixesToViewport(fragment->node, layers);
+                fixedKnown = true;
+            }
+            bool fixed = layer.attachment == PrLayoutBackgroundAttachment_Fixed && viewportFixed;
+            return fixed ? LayoutPaintPin_Viewport : LayoutPaintPin_Scrollport;
+        };
+        // Whether the next text-clipped layer below `i`, the part above it, is pinned to `pin`, so that it joins a run.
+        // The other layers are recorded apart from these parts, and come between none of them.
+        auto joins = [&](uint32_t i, LayoutPaintPin pin) {
+            while (i-- > 0) {
+                if (layers.layers[i].clip == PrLayoutBackgroundClip_Text)
+                    return pinOf(layers.layers[i]) == pin;
+            }
+            return false;
+        };
+        if (colorText) {
+            LayoutPaintPin pin = local ? LayoutPaintPin_None : LayoutPaintPin_Scrollport;
+            textColor(run, pin, decoration.background, local ? boxes : placed, joins(layers.count, pin));
+        }
         for (uint32_t i = layers.count; i-- > 0;) {
             const PrLayoutBackgroundLayer& layer = layers.layers[i];
-            if (layer.attachment == PrLayoutBackgroundAttachment_Local &&
-                    layoutBackgroundPaintLayer(tree->textures, &styles->compounds, layer, boxes, out()))
-                recorded();
+            if (layer.clip != PrLayoutBackgroundClip_Text)
+                continue;
+            LayoutPaintPin pin = pinOf(layer);
+            textLayer(run, pin, layer, pin == LayoutPaintPin_None ? boxes : placed, nullptr, joins(i, pin));
         }
-        if (layers.blends)
-            closeBlending(wasHeld);
+        leaveTextRun(run);
+        releaseTextMask(mask, run);
     }
 
     void pushClip(const LayoutFragment* fragment, PrLayoutRect rect) {
@@ -1539,6 +2068,36 @@ struct Painter : LayoutWalkVisitor {
             recorded();
     }
 
+    // What of its decoration a box paints, by its kind of table box (css-tables-3/#drawing-cell-backgrounds,
+    // css-tables-3/#empty-cell-rendering). Corners do not apply to a track, nor to a table or cell whose borders
+    // collapse (css-backgrounds-3/#corner-clipping).
+    struct Decorated {
+        bool shows;                     // false for a cell that empty-cells hides, which paints no decoration
+        bool decorates;                 // it paints a background and shadows; false for a track or track group
+        bool borders;                   // it paints its own border; false where its grid draws collapsed borders
+        bool rounds;                    // its corners apply
+    };
+
+    // Returns what of its decoration the box `fragment`, styled by `style` and `box`, paints.
+    Decorated decoratedAs(const LayoutFragment* fragment, PrLayoutStyleIndex style, const PrLayoutBoxStyle& box) const {
+        Decorated decorated{.shows = true, .decorates = true, .borders = true, .rounds = true};
+        if (box.display < PrLayoutDisplay_Table)
+            return decorated;
+        if (layoutDisplayIsTrack(box.display)) {
+            decorated.decorates = false;
+            decorated.borders = false;
+        } else if (layoutIsTable(box) && (fragment->flags & LayoutFragmentFlag_Table) != 0) {
+            decorated.borders = layoutTableStyle(styles, style).borderCollapse != PrLayoutBorderCollapse_Collapse;
+        } else if (box.display == PrLayoutDisplay_TableCell) {
+            decorated.borders = !layoutTableCellCollapses(tree, fragment->node);
+            decorated.shows = !decorated.borders ||
+                layoutColorStyle(styles, style).emptyCells != PrLayoutEmptyCells_Hide ||
+                !layoutTableCellIsEmpty(fragment);
+        }
+        decorated.rounds = decorated.decorates && decorated.borders;
+        return decorated;
+    }
+
     // Records a box's background, unless the canvas took the background, and then its border. The background is its
     // color, within the box that its background-clip names, and its layers over it. A side at which an inline box
     // breaks across lines has no border (css-break-4/#break-decoration), and each of an inline box's fragments places
@@ -1565,27 +2124,17 @@ struct Painter : LayoutWalkVisitor {
         const PrLayoutBoxStyle& box = layoutBoxStyle(styles, style);
         if (box.position != PrLayoutPosition_Static)
             raisePositioned(fragment, at, decoration, visible);
-        bool borders = true;
-        bool decorates = true;
-        if (box.display >= PrLayoutDisplay_Table) {
-            if (layoutDisplayIsTrack(box.display)) {
-                decorates = false;
-                borders = false;
-            } else if (layoutIsTable(box) && (fragment->flags & LayoutFragmentFlag_Table) != 0) {
-                // A replaced element that displays as a table is laid out as a replaced box, which has no grid.
-                at = layoutRectMoved(layoutFragmentTableGrid(fragment).rect, PrLayoutVec{at.left, at.top});
-                borders = layoutTableStyle(styles, style).borderCollapse != PrLayoutBorderCollapse_Collapse;
-            } else if (box.display == PrLayoutDisplay_TableCell) {
-                borders = !layoutTableCellCollapses(tree, fragment->node);
-                if (borders && layoutColorStyle(styles, style).emptyCells == PrLayoutEmptyCells_Hide &&
-                        layoutTableCellIsEmpty(fragment))
-                    return;
-            }
-        }
+        Decorated decorated = decoratedAs(fragment, style, box);
+        if (!decorated.shows)
+            return;
+        bool borders = decorated.borders;
+        bool decorates = decorated.decorates;
+        // A table decorates its grid. A replaced element that displays as a table is laid out as a replaced box, which
+        // has no grid.
+        if (layoutIsTable(box) && (fragment->flags & LayoutFragmentFlag_Table) != 0)
+            at = layoutRectMoved(layoutFragmentTableGrid(fragment).rect, PrLayoutVec{at.left, at.top});
         PrRect rect = prLayoutRectToPx(layoutRectMoved(at, kLayoutVecZero - origin));
-        // Corners do not apply to a track, nor to a table or cell whose borders collapse
-        // (css-backgrounds-3/#corner-clipping).
-        bool rounded = decorates && borders && layoutHasCorners(decoration);
+        bool rounded = decorated.rounds && layoutHasCorners(decoration);
         PrCornerRect shape;
         if (rounded)
             shape = layoutBorderShape(styles, decoration, rect, fragment->broken);
@@ -1598,19 +2147,29 @@ struct Painter : LayoutWalkVisitor {
         if (decorates && !root && (prFloat16ToFloat(background.a) > 0 || layers.count != 0)) {
             LayoutBackgroundBoxes boxes = layoutBackgroundBoxes(styles, fragment, box, rect);
             if (rounded) {
-                uint32_t used = 1u << decoration.backgroundClip;
+                uint32_t used = 1u << prLayoutBackgroundClipBox(decoration.backgroundClip);
                 for (uint32_t i = 0; i < layers.count; ++i)
-                    used |= 1u << layers.layers[i].clip;
+                    used |= 1u << prLayoutBackgroundClipBox(layers.layers[i].clip);
                 layoutBackgroundRound(boxes, shape, used);
             }
+            // The content of a scroll container records the parts of its background that are attached to the content or
+            // clipped to its text (scrolledBackground).
             bool scrolls = layoutFragmentScrolls(tree, fragment);
-            bool colorScrolls = scrolls && decoration.backgroundAttachment == PrLayoutBackgroundAttachment_Local;
-            bool wasHeld = layers.blends && openBlending(boxes);
-            if (!colorScrolls)
-                backgroundColor(background, boxes, decoration.backgroundClip);
-            backgroundLayers(fragment->node, layers, boxes, scrolls);
+            bool colorScrolls = scrolls && (decoration.backgroundAttachment == PrLayoutBackgroundAttachment_Local ||
+                decoration.backgroundClip == PrLayoutBackgroundClip_Text);
+            TextMask mask{
+                .fragment = fragment,
+                .at = PrLayoutVec{at.left, at.top},
+                .area = boxes.boxes[PrLayoutVisualBox_BorderBox],
+            };
+            TextClipRun run{.mask = &mask};
             if (layers.blends)
-                closeBlending(wasHeld);
+                openBlending(boxes);
+            PrColor16 color = colorScrolls ? PR_COLOR16(0, 0, 0, 0) : background;
+            paintBackground(fragment->node, color, boxes, decoration.backgroundClip, layers, boxes, scrolls, nullptr, run);
+            if (layers.blends)
+                closeGroup();
+            releaseTextMask(mask, run);
         }
         if (decorates && !root)
             shadows(decoration, box, shape, true);
@@ -1656,9 +2215,10 @@ struct Painter : LayoutWalkVisitor {
         }
     }
 
-    // Records a box's outline (css-ui-4/#outline-props), around its border box, or a table's around its whole box,
-    // captions included. Its corners follow the border box's, but for a track, and a table or cell whose borders
-    // collapse, which have none. A cell that empty-cells hides paints no outline, as it paints no decoration.
+    // Records a box's outline (css-ui-4/#outline-props) around its border box, or around a table's whole box, captions
+    // included. Its corners follow the border box's corners, except for a track, or a table or cell whose borders
+    // collapse, which have square corners. A cell that empty-cells hides paints no outline, as it paints no decoration.
+    // The box() visit of the box counts it as visited and repainted.
     void outline(const LayoutFragment* fragment, PrLayoutRect at, bool visible) {
         if (!visible)
             return;
@@ -1668,21 +2228,10 @@ struct Painter : LayoutWalkVisitor {
         if (decoration.outlineStyle == PrDrawBorderStyle_None || outlineWidth <= kLayoutUnitZero ||
                 prFloat16ToFloat(decoration.outlineColor.a) <= 0)
             return;
-        const PrLayoutBoxStyle& box = layoutBoxStyle(styles, style);
-        bool rounded = layoutHasCorners(decoration);
-        if (box.display >= PrLayoutDisplay_Table) {
-            if (layoutDisplayIsTrack(box.display)) {
-                rounded = false;
-            } else if (layoutIsTable(box) && (fragment->flags & LayoutFragmentFlag_Table) != 0) {
-                rounded = rounded && layoutTableStyle(styles, style).borderCollapse != PrLayoutBorderCollapse_Collapse;
-            } else if (box.display == PrLayoutDisplay_TableCell) {
-                bool collapses = layoutTableCellCollapses(tree, fragment->node);
-                if (!collapses && layoutColorStyle(styles, style).emptyCells == PrLayoutEmptyCells_Hide &&
-                        layoutTableCellIsEmpty(fragment))
-                    return;
-                rounded = rounded && !collapses;
-            }
-        }
+        Decorated decorated = decoratedAs(fragment, style, layoutBoxStyle(styles, style));
+        if (!decorated.shows)
+            return;
+        bool rounded = decorated.rounds && layoutHasCorners(decoration);
         PrRect whole = prLayoutRectToPx(layoutRectMoved(at, kLayoutVecZero - origin));
         // A negative offset shrinks the outline into the border box, but the outline's outer edge is never smaller than
         // twice its width in either dimension (css-ui-4/#negative-offset). The offset snaps as the width does
@@ -1852,12 +2401,12 @@ struct Painter : LayoutWalkVisitor {
             PrLayoutRect area = column.node != kPrLayoutNodeNone ? column.rect : column.groupRect;
             if (!startsIn(area, rect))
                 continue;
-            trackBackground(column.group, column.groupRect, rect);
-            trackBackground(column.node, column.rect, rect);
+            trackBackground(column.group, column.groupRect, cell, rect);
+            trackBackground(column.node, column.rect, cell, rect);
             break;
         }
-        trackBackground(group, groupRect, rect);
-        trackBackground(row, rowRect, rect);
+        trackBackground(group, groupRect, cell, rect);
+        trackBackground(row, rowRect, cell, rect);
     }
 
     // Returns true if the cell whose border box is `cell` starts in the column whose box is `area`: the boxes overlap,
@@ -1870,10 +2419,11 @@ struct Painter : LayoutWalkVisitor {
     }
 
     // Records the background of the table track or track group `node`, if it is not kPrLayoutNodeNone and is visible.
-    // The background is positioned in the box `area`, and painted over the whole of `cell`, which is its border box
-    // (css-tables-3/#drawing-cell-backgrounds). A collapsed track has an empty box, and its background is positioned in
-    // the cell (css-tables-3/#visibility-collapse-track-rendering).
-    void trackBackground(LayoutNodeIndex node, PrLayoutRect area, PrLayoutRect cell) {
+    // The background is positioned in the box `area`, and painted over the whole of `cell`, the border box of the cell
+    // `cellFragment` (css-tables-3/#drawing-cell-backgrounds). A text-clipped track background is clipped to the text
+    // of that cell. A collapsed track has an empty box, and its background is positioned in the cell
+    // (css-tables-3/#visibility-collapse-track-rendering).
+    void trackBackground(LayoutNodeIndex node, PrLayoutRect area, const LayoutFragment* cellFragment, PrLayoutRect cell) {
         if (node == kPrLayoutNodeNone)
             return;
         if (area.right == area.left || area.bottom == area.top)
@@ -1888,12 +2438,21 @@ struct Painter : LayoutWalkVisitor {
         PrRect box = prLayoutRectToPx(layoutRectMoved(area, kLayoutVecZero - origin));
         PrRect clip = prLayoutRectToPx(layoutRectMoved(cell, kLayoutVecZero - origin));
         LayoutBackgroundBoxes boxes{.boxes = {box, box, box}, .area = clip};
-        bool wasHeld = layers.blends && openBlending(boxes);
-        LayoutBackgroundBoxes cellBoxes{.boxes = {clip, clip, clip}};
-        backgroundColor(decoration.background, cellBoxes, PrLayoutBackgroundBox_BorderBox);
-        backgroundLayers(node, layers, boxes, false, &clip);
         if (layers.blends)
-            closeBlending(wasHeld);
+            openBlending(boxes);
+        LayoutBackgroundBoxes cellBoxes{.boxes = {clip, clip, clip}};
+        TextMask mask{
+            .fragment = cellFragment,
+            .at = PrLayoutVec{cell.left, cell.top},
+            .area = cellBoxes.boxes[PrLayoutVisualBox_BorderBox],
+        };
+        TextClipRun run{.mask = &mask};
+        bool text = decoration.backgroundClip == PrLayoutBackgroundClip_Text;
+        PrLayoutBackgroundClip colorClip = text ? PrLayoutBackgroundClip_Text : PrLayoutBackgroundClip_BorderBox;
+        paintBackground(node, decoration.background, cellBoxes, colorClip, layers, boxes, false, &clip, run);
+        if (layers.blends)
+            closeGroup();
+        releaseTextMask(mask, run);
     }
 
     // Records what the math box `fragment` at `at` draws beside its children, in its color: its rules, strokes and
@@ -2088,8 +2647,8 @@ struct Painter : LayoutWalkVisitor {
         uint64_t key = markKey(fragment->node);
         if (key != 0)
             prDrawListPushMark(into, key);
-        // The content is clipped in each axis that the box clips to its overflow clip edge, the content box's by
-        // default, and to the curves of the edge's corners (css-overflow-4/#overflow-clip-margin).
+        // In each axis that the box clips, the content is clipped to its overflow clip edge, which is the content box
+        // by default, and to the curves of that edge's corners (css-overflow-4/#overflow-clip-margin).
         LayoutClips axes = layoutClips(layoutBoxStyle(styles, style));
         bool clips = axes.x || axes.y;
         if (clips) {
@@ -2328,22 +2887,43 @@ struct Painter : LayoutWalkVisitor {
         return span;
     }
 
-    void decorate(const LayoutFragment* fragment, PrLayoutVec at, bool under) {
+    // Records the lines of `wanted` that decorate the text `fragment` at `at`, and counts their commands.
+    void decorate(const LayoutFragment* fragment, PrLayoutVec at, PrLayoutTextDecorationLines wanted) {
+        counted(decorationLines(fragment, at, wanted, nullptr, prAffine2Identity(), [this]() { return out(); }));
+    }
+
+    // Counts `count` commands recorded into the batch.
+    void counted(uint32_t count) {
+        commands += count;
+        stats->commandsRecorded += count;
+        batched += count;
+    }
+
+    // Records the lines of `wanted` that the boxes around the text `fragment` at `at` decorate it with
+    // (css-text-decor-4/#line-decoration), in `paint` if it is given and otherwise in each box's decoration color.
+    // `frame` maps the space of the list's current commands onto the space of the paint's brush (inBrushSpace). Records
+    // into the list that `into` returns, which it asks for only if a line paints. Returns the number of commands.
+    template <typename IntoFn>
+    uint32_t decorationLines(const LayoutFragment* fragment, PrLayoutVec at, PrLayoutTextDecorationLines wanted,
+            const PrDrawPaint* PR_NULLABLE paint, PrAffine2 frame, IntoFn into) const {
         const LayoutFragmentText& text = fragment->text;
         if (text.glyphCount == 0 || text.rangeCount == 0 || fragment->turn != LayoutTextTurn_None ||
                 layoutStyleTraits(styles, layoutFragmentStyle(tree, fragment)).vertical)
-            return;
-        PrLayoutTextDecorationLines wanted = PrLayoutTextDecorationLine_LineThrough;
-        if (under)
-            wanted = PrLayoutTextDecorationLine_Underline | PrLayoutTextDecorationLine_Overline;
+            return 0;
         const LayoutFragmentFontRange& range = layoutFragmentTextRanges(fragment)[0];
         const PrFont* font = layoutFragmentTextFonts(fragment)[range.font];
         float size = text.size * range.scale;
         PrVec2 offset = prLayoutVecToPx(at - origin);
         float baseline = text.glyphs[0].position.y;
         float length = layoutTextLength(tree, fragment);
-        PrDrawList* into = nullptr;
+        PrDrawList* target = nullptr;
+        uint32_t count = 0;
         PrFontMetrics metrics{};
+        PrAffine2 lineSpace = prAffine2Translate(PrVec2{0, offset.y});
+        PrDrawBrush brush{};
+        PrDrawPaint painted{};
+        if (paint != nullptr)
+            painted = inBrushSpace(*paint, prAffine2Concat(lineSpace, frame), &brush);
         for (LayoutNodeIndex n = layoutTreeNode(tree, fragment->node).parent; n != kPrLayoutNodeNone;
                 n = layoutTreeNode(tree, n).parent) {
             const PrLayoutDecorationStyle& d = layoutDecorationStyle(styles, layoutTreeNode(tree, n).style);
@@ -2372,11 +2952,10 @@ struct Painter : LayoutWalkVisitor {
                     line = PrLayoutTextDecorationLines(line << 1)) {
                 if ((lines & line) == 0)
                     continue;
-                if (into == nullptr) {
+                if (target == nullptr) {
                     metrics = prFontMetrics(font);
-                    into = out();
-                    prDrawListPushTransformSnapped(into,
-                        prDAffine2FromAffine2(prAffine2Translate(PrVec2{0, offset.y})), PrDrawSnapFlag_Y);
+                    target = into();
+                    prDrawListPushTransformSnapped(target, prDAffine2FromAffine2(lineSpace), PrDrawSnapFlag_Y);
                 }
                 bool through = line == PrLayoutTextDecorationLine_LineThrough;
                 float thickness = (through ? metrics.strikeoutThickness : metrics.underlineThickness) * size;
@@ -2411,20 +2990,18 @@ struct Painter : LayoutWalkVisitor {
                     .wavelength = thickness * 4,
                     .amplitude = thickness,
                 };
-                prDrawListDecoration(into, &drawn, {.color = d.textDecorationColor});
-                ++commands;
-                ++stats->commandsRecorded;
-                ++batched;
+                prDrawListDecoration(target, &drawn,
+                    paint != nullptr ? painted : PrDrawPaint{.color = d.textDecorationColor});
+                ++count;
             }
             if (layoutIsAtomicInline(tree, n) || layoutIsOutOfFlow(tree, n) || layoutIsFloat(tree, n))
                 break;
         }
-        if (into != nullptr) {
-            prDrawListPopTransform(into);
-            commands += 2;
-            stats->commandsRecorded += 2;
-            batched += 2;
+        if (target != nullptr) {
+            prDrawListPopTransform(target);
+            count += 2;
         }
+        return count;
     }
 
     // Returns the record that the text `fragment` paints its glyphs in. An ellipsis paints in the record of its block
@@ -2451,7 +3028,7 @@ struct Painter : LayoutWalkVisitor {
             caretSlots(fragment, at);
             return;
         }
-        decorate(fragment, at, true);
+        decorate(fragment, at, PrLayoutTextDecorationLine_Underline | PrLayoutTextDecorationLine_Overline);
         PrVec2 offset = prLayoutVecToPx(at - origin);
         PrColor16 color = layoutColorStyle(styles, textStyle(fragment)).color;
         // The glyphs are placed from the fragment's corner, in the frame of a horizontal line that a turn rotates by a
@@ -2515,7 +3092,7 @@ struct Painter : LayoutWalkVisitor {
                 prDrawListPopMark(into);
             prDrawListPopTransform(into);
         }
-        decorate(fragment, at, false);
+        decorate(fragment, at, PrLayoutTextDecorationLine_LineThrough);
         ++stats->textFragmentsRecorded;
         stats->glyphCommandsRecorded += text.rangeCount;
         caretSlots(fragment, at);
@@ -2530,7 +3107,7 @@ struct Painter : LayoutWalkVisitor {
         float length = layoutTextLength(tree, fragment);
         uint32_t start = layoutTextStart(fragment);
         uint32_t before = commands;
-        decorate(fragment, at, true);
+        decorate(fragment, at, PrLayoutTextDecorationLine_Underline | PrLayoutTextDecorationLine_Overline);
         PrDrawList* into = out();
         auto record = [&]() {
             ++commands;
@@ -2638,15 +3215,40 @@ struct Painter : LayoutWalkVisitor {
             }
             record();
         }
-        decorate(fragment, at, false);
+        decorate(fragment, at, PrLayoutTextDecorationLine_LineThrough);
         ++stats->textFragmentsRecorded;
         if (commands != before && batched >= kPaintBatch)
             flush();
     }
 
+    // Returns `paint` for commands in a space that `frame` maps onto the space of its brush, if it has one: its brush
+    // is copied to `storage`, moved by the inverse of `frame`, and the paint returned points to it. The snapping of a
+    // transform that the commands are in moves them by less than a pixel, which the brush does not follow.
+    static PrDrawPaint inBrushSpace(const PrDrawPaint& paint, PrAffine2 frame, PrDrawBrush* storage) {
+        PrAffine2 inverse{};
+        if (paint.brush == nullptr || !prAffine2Invert(frame, &inverse))
+            return paint;
+        *storage = *paint.brush;
+        storage->transform = prAffine2Concat(storage->transform, inverse);
+        PrDrawPaint moved = paint;
+        moved.brush = storage;
+        return moved;
+    }
+
     // Records the glyphs of a text fragment at `offset` from the origin in `color`, one command for each of its font
-    // ranges, as text does.
+    // ranges, as text does, and counts the commands.
     void glyphs(PrDrawList* into, const LayoutFragment* fragment, PrLayoutVec offset, PrColor16 color, uint32_t drawn) {
+        counted(glyphCommands(into, fragment, offset, {.color = color}, prAffine2Identity(), drawn,
+            markKey(fragment->node)));
+        stats->glyphCommandsRecorded += fragment->text.rangeCount;
+    }
+
+    // Records the glyphs of a text fragment at `offset` from the origin into `into` in `paint`, one command for each of
+    // its font ranges, inside the content mark `key` unless it is 0. `frame` maps the space of the list's current
+    // commands onto the space of the paint's brush (inBrushSpace). Returns the number of commands, not counting the
+    // mark's.
+    uint32_t glyphCommands(PrDrawList* into, const LayoutFragment* fragment, PrLayoutVec offset, const PrDrawPaint& paint,
+            PrAffine2 frame, uint32_t drawn, uint64_t key) {
         const LayoutFragmentText& text = fragment->text;
         PrVec2 at = prLayoutVecToPx(offset);
         bool turned = fragment->turn != LayoutTextTurn_None;
@@ -2664,9 +3266,10 @@ struct Painter : LayoutWalkVisitor {
             blockAxis = PrDrawSnapFlag_X;
         }
         prDrawListPushTransformSnapped(into, prDAffine2FromAffine2(placed), blockAxis);
+        PrDrawBrush brush{};
+        PrDrawPaint painted = inBrushSpace(paint, prAffine2Concat(placed, frame), &brush);
         const PrFont* const* fonts = layoutFragmentTextFonts(fragment);
         const LayoutFragmentFontRange* ranges = layoutFragmentTextRanges(fragment);
-        uint64_t key = markKey(fragment->node);
         if (key != 0) {
             glyphText(fragment);
             prDrawListPushMark(into, key);
@@ -2680,16 +3283,13 @@ struct Painter : LayoutWalkVisitor {
             run.glyphCount = (ranges[i].glyphEnd < drawn ? ranges[i].glyphEnd : drawn) - start;
             if (key != 0)
                 runTextOf(fragment, start, &run);
-            prDrawListGlyphs(into, &run, pen, {.color = color});
+            prDrawListGlyphs(into, &run, pen, painted);
             start = ranges[i].glyphEnd;
         }
         if (key != 0)
             prDrawListPopMark(into);
         prDrawListPopTransform(into);
-        commands += text.rangeCount + 2;
-        stats->commandsRecorded += text.rangeCount + 2;
-        batched += text.rangeCount + 2;
-        stats->glyphCommandsRecorded += text.rangeCount;
+        return text.rangeCount + 2;
     }
 };
 
@@ -2793,6 +3393,12 @@ void record(LayoutTree* tree, LayoutPaintChunk& chunk, const LayoutFragment* fra
         .stats = &tree->stats,
         .current = layoutPaintOwn(kPaintScrollNone),
     };
+    // The painter works in the cache's storage, which it takes for the recording so that a recording made while it
+    // records would start its own.
+    LayoutPaintScratch* scratch = tree->paint.scratch;
+    tree->paint.scratch = nullptr;
+    if (scratch != nullptr)
+        static_cast<LayoutPaintScratch&>(painter) = *scratch;
     LayoutWalk<Painter> w{.tree = tree, .styles = tree->styles, .visitor = painter};
     RawArray<LayoutNodeIndex> around;
     layoutContainerChain(tree, layoutNodeContainer(tree, chunk.node), around);
@@ -2801,22 +3407,16 @@ void record(LayoutTree* tree, LayoutPaintChunk& chunk, const LayoutFragment* fra
     w.layer(chunk.node, fragment, opening, root);
     w.release();
     painter.flush();
-    painter.subtrees.reset();
-    painter.stack.reset();
-    painter.opened.reset();
-    painter.openedIndex.reset();
-    painter.others.reset();
-    painter.columns.reset();
-    painter.mapped.reset();
-    painter.highlightStretches.reset();
-    painter.highlightsReaching.reset();
-    painter.caretFragments.reset();
-    painter.highlightCuts.reset();
-    painter.glyphStarts.reset();
-    painter.glyphEnds.reset();
-    painter.runClusters.reset();
-    painter.runText.reset();
-    painter.stopBytes.reset();
+    painter.clear();
+    if (scratch == nullptr)
+        scratch = allocZeroed<LayoutPaintScratch>();
+    static_cast<LayoutPaintScratch&>(*scratch) = painter;
+    if (tree->paint.scratch == nullptr) {
+        tree->paint.scratch = scratch;
+    } else {
+        scratch->reset();
+        prMemoryFree(scratch);
+    }
     // Scenes embed the recording on whatever thread plays them.
     for (uint32_t i = 0; i < chunk.segments.count; ++i)
         prDrawListFreeze(chunk.segments.data[i].list);
@@ -2833,6 +3433,18 @@ bool sameBox(const LayoutPaintChunk& a, uint32_t x, const LayoutPaintChunk& b, u
     return p.rect == q.rect && p.curved == q.curved;
 }
 
+// Returns true if two lists, either of which may be null, record the same commands.
+bool sameList(const PrDrawList* PR_NULLABLE a, const PrDrawList* PR_NULLABLE b) {
+    if (a == nullptr || b == nullptr)
+        return a == b;
+    PrRawString x = prDrawListDump(a);
+    PrRawString y = prDrawListDump(b);
+    bool same = prRawStringView(&x) == prRawStringView(&y);
+    prRawStringReset(&x);
+    prRawStringReset(&y);
+    return same;
+}
+
 bool sameRecording(const LayoutPaintChunk& a, const LayoutPaintChunk& b) {
     if (a.segments.count != b.segments.count || a.scrolls.count != b.scrolls.count ||
             a.layers.count != b.layers.count || a.slots.count != b.slots.count)
@@ -2844,7 +3456,7 @@ bool sameRecording(const LayoutPaintChunk& a, const LayoutPaintChunk& b) {
                 x.scroll != y.scroll || x.segment != y.segment || x.order != y.order)
             return false;
     }
-    if (a.outer.count != b.outer.count || a.fixed.count != b.fixed.count || a.regions.count != b.regions.count ||
+    if (a.outer.count != b.outer.count || a.pinned.count != b.pinned.count || a.regions.count != b.regions.count ||
             a.taken.count != b.taken.count || a.raised.count != b.raised.count || a.outlines.count != b.outlines.count)
         return false;
     for (uint32_t i = 0; i < a.outlines.count; ++i) {
@@ -2863,8 +3475,11 @@ bool sameRecording(const LayoutPaintChunk& a, const LayoutPaintChunk& b) {
         if (a.regions.data[i].rect != b.regions.data[i].rect || a.regions.data[i].scroll != b.regions.data[i].scroll)
             return false;
     }
-    for (uint32_t i = 0; i < a.fixed.count; ++i) {
-        if (a.fixed.data[i].segment != b.fixed.data[i].segment || a.fixed.data[i].clip != b.fixed.data[i].clip)
+    for (uint32_t i = 0; i < a.pinned.count; ++i) {
+        const LayoutPaintPinning& x = a.pinned.data[i].pinning;
+        const LayoutPaintPinning& y = b.pinned.data[i].pinning;
+        if (a.pinned.data[i].segment != b.pinned.data[i].segment || x.clip != y.clip || x.pin != y.pin ||
+                x.blendMode != y.blendMode || x.composite != y.composite || !sameList(x.mask, y.mask))
             return false;
     }
     for (uint32_t i = 0; i < a.outer.count; ++i) {
@@ -2930,6 +3545,11 @@ void layoutPaintCacheReset(LayoutPaintCache& cache) {
     for (uint32_t i = 0; i < cache.spare.count; ++i)
         resetRecording(cache.spare.data[i]);
     cache.spare.reset();
+    if (cache.scratch != nullptr) {
+        cache.scratch->reset();
+        prMemoryFree(cache.scratch);
+        cache.scratch = nullptr;
+    }
 }
 
 LayoutBackgroundBoxes layoutBackgroundBoxes(const LayoutStyles* styles, const LayoutFragment* fragment,
@@ -2953,9 +3573,9 @@ LayoutBackgroundBoxes layoutBackgroundBoxes(const LayoutStyles* styles, const La
     content.top += inset[1][PrRectSide_Top];
     content.right -= inset[1][PrRectSide_Right];
     content.bottom -= inset[1][PrRectSide_Bottom];
-    boxes.boxes[PrLayoutBackgroundBox_BorderBox] = border;
-    boxes.boxes[PrLayoutBackgroundBox_PaddingBox] = padding;
-    boxes.boxes[PrLayoutBackgroundBox_ContentBox] = content;
+    boxes.boxes[PrLayoutVisualBox_BorderBox] = border;
+    boxes.boxes[PrLayoutVisualBox_PaddingBox] = padding;
+    boxes.boxes[PrLayoutVisualBox_ContentBox] = content;
     return boxes;
 }
 

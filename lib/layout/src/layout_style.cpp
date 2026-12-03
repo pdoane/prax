@@ -46,6 +46,15 @@ uint32_t tableHash(const T& value) {
 static_assert(sizeof(PrLayoutFontStyle) == 56);
 #endif
 static_assert(sizeof(PrLayoutBoxStyle) == 136);
+
+// A background clip and a geometry box name a box with the value of its PrLayoutVisualBox.
+static_assert(int(PrLayoutBackgroundClip_BorderBox) == int(PrLayoutVisualBox_BorderBox) &&
+    int(PrLayoutBackgroundClip_PaddingBox) == int(PrLayoutVisualBox_PaddingBox) &&
+    int(PrLayoutBackgroundClip_ContentBox) == int(PrLayoutVisualBox_ContentBox));
+static_assert(int(PrLayoutGeometryBox_BorderBox) == int(PrLayoutVisualBox_BorderBox) &&
+    int(PrLayoutGeometryBox_PaddingBox) == int(PrLayoutVisualBox_PaddingBox) &&
+    int(PrLayoutGeometryBox_ContentBox) == int(PrLayoutVisualBox_ContentBox));
+
 static_assert(sizeof(PrLayoutEffectStyle) == 132);
 static_assert(sizeof(PrLayoutColorStyle) == 12);
 static_assert(sizeof(PrLayoutDecorationStyle) == 168);
@@ -504,6 +513,8 @@ void addedRecord(LayoutStyles* c, const PrLayoutStyle& style, PrLayoutStyleIndex
     c->traits.data[index] = layoutStyleTraitsFromIndex(c, index);
     if (c->traits.data[index].wholeTablePart)
         ++c->wholeTableParts;
+    if (c->traits.data[index].textClip)
+        ++c->textClips;
     if (isMathRecord(c, style, index))
         ++c->mathRecords;
 }
@@ -774,6 +785,8 @@ void layoutStylesCollect(LayoutStyles* styles) {
         countGroups(c, layoutTableAt(c->style, i), 0xffffffffu);
         if (c->traits.data[i].wholeTablePart)
             --c->wholeTableParts;
+        if (c->traits.data[i].textClip)
+            --c->textClips;
         if (isMathRecord(c, layoutTableAt(c->style, i), i))
             --c->mathRecords;
     });
@@ -1106,8 +1119,8 @@ PrLayoutBackgroundLayer prLayoutBackgroundLayerDefault(void) {
     layer.repeatX = PrLayoutBackgroundRepeat_Repeat;
     layer.repeatY = PrLayoutBackgroundRepeat_Repeat;
     layer.attachment = PrLayoutBackgroundAttachment_Scroll;
-    layer.origin = PrLayoutBackgroundBox_PaddingBox;
-    layer.clip = PrLayoutBackgroundBox_BorderBox;
+    layer.origin = PrLayoutVisualBox_PaddingBox;
+    layer.clip = PrLayoutBackgroundClip_BorderBox;
     layer.size = PrLayoutBackgroundSize_Lengths;
     layer.blendMode = PrDrawBlendMode_Normal;
     layer.composite = PrDrawComposite_SourceOver;
@@ -1198,7 +1211,7 @@ PrLayoutShapeIndex prLayoutShapeIntern(PrLayoutTree* tree, const PrLayoutShape* 
 PrLayoutMaskLayer prLayoutMaskLayerDefault(void) {
     PrLayoutMaskLayer layer{};
     layer.image = prLayoutBackgroundLayerDefault();
-    layer.image.origin = PrLayoutBackgroundBox_BorderBox;
+    layer.image.origin = PrLayoutVisualBox_BorderBox;
     layer.mode = PrLayoutMaskMode_MatchSource;
     layer.composite = PrDrawComposite_SourceOver;
     return layer;
