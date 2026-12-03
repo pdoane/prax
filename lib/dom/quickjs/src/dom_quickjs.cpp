@@ -304,6 +304,7 @@ JSClassID classifyEvent(void* handle) {
         case PrDomEventKind_Focus: return prJsDomFocusEventClass;
         case PrDomEventKind_Mouse: return prJsDomMouseEventClass;
         case PrDomEventKind_Wheel: return prJsDomWheelEventClass;
+        case PrDomEventKind_Pointer: return prJsDomPointerEventClass;
         case PrDomEventKind_Keyboard: return prJsDomKeyboardEventClass;
         case PrDomEventKind_Composition: return prJsDomCompositionEventClass;
         case PrDomEventKind_Input: return prJsDomInputEventClass;
@@ -599,6 +600,8 @@ bool mouseInitRead(JSContext* ctx, JSValueConst dictionary, bool present, PrDomM
             !jsDictNumber(ctx, dictionary, "button", &button) || !jsDictNumber(ctx, dictionary, "buttons", &buttons) ||
             !jsDictNumber(ctx, dictionary, "clientX", &init->clientX) ||
             !jsDictNumber(ctx, dictionary, "clientY", &init->clientY) ||
+            !jsDictNumber(ctx, dictionary, "movementX", &init->movementX) ||
+            !jsDictNumber(ctx, dictionary, "movementY", &init->movementY) ||
             !dictTarget(ctx, dictionary, "relatedTarget", &init->relatedTarget) ||
             !jsDictNumber(ctx, dictionary, "screenX", &init->screenX) ||
             !jsDictNumber(ctx, dictionary, "screenY", &init->screenY))
@@ -627,6 +630,8 @@ enum {
     MouseMember_ScreenY,
     MouseMember_ClientX,
     MouseMember_ClientY,
+    MouseMember_MovementX,
+    MouseMember_MovementY,
     MouseMember_Button,
     MouseMember_Buttons,
     MouseMember_Control,
@@ -646,6 +651,8 @@ JSValue mouseMember(JSContext* ctx, JSValueConst eventObject, int magic) {
         case MouseMember_ScreenY: return JS_NewFloat64(ctx, members.screenY);
         case MouseMember_ClientX: return JS_NewFloat64(ctx, members.clientX);
         case MouseMember_ClientY: return JS_NewFloat64(ctx, members.clientY);
+        case MouseMember_MovementX: return JS_NewFloat64(ctx, members.movementX);
+        case MouseMember_MovementY: return JS_NewFloat64(ctx, members.movementY);
         case MouseMember_Button: return JS_NewInt32(ctx, members.button);
         case MouseMember_Buttons: return JS_NewInt32(ctx, members.buttons);
         case MouseMember_Control: return JS_NewBool(ctx, (members.modifiers & PrDomModifier_Control) != 0);
@@ -757,6 +764,173 @@ constexpr JsConstant kWheelEventConstants[] = {
     {"DOM_DELTA_LINE", PrDomDeltaMode_Line},
     {"DOM_DELTA_PAGE", PrDomDeltaMode_Page},
 };
+
+// ---------------------------------------------------------------------------------------------------------------------
+// PointerEvent (pointerevents4/#pointerevent-interface)
+
+// Reads a sequence<PointerEvent> dictionary member into `out`, taking a reference to each event, which the caller
+// releases. Returns false with an exception pending on failure.
+bool pointerEventsMember(JSContext* ctx, JSValueConst dictionary, const char* name, RawArray<PrDomPointerEvent*>* out) {
+    JSValue value = JS_GetPropertyStr(ctx, dictionary, name);
+    if (JS_IsException(value))
+        return false;
+    bool ok = JS_IsUndefined(value) || jsSequence(ctx, value, [&](JSValue item) {
+        PrDomEvent* event = jsHandleAs<PrDomEvent>(ctx, item, prJsDomEventClass);
+        PrDomPointerEvent* pointer = prDomPointerEventQuery(event);
+        if (pointer != nullptr) {
+            prDomEventRetain(event);
+            out->push(pointer);
+        } else {
+            JS_ThrowTypeError(ctx, "%s holds a value that is not a PointerEvent", name);
+        }
+        JS_FreeValue(ctx, item);
+        return pointer != nullptr;
+    });
+    JS_FreeValue(ctx, value);
+    return ok;
+}
+
+// Reads a member that is a long (webidl/#js-long), writing whether it is given.
+bool longMember(JSContext* ctx, JSValueConst dictionary, const char* name, int32_t* out, bool* PR_NULLABLE given = nullptr) {
+    double value = 0;
+    bool present = false;
+    if (!jsDictNumber(ctx, dictionary, name, &value, &present))
+        return false;
+    if (present)
+        *out = toLong(ctx, value);
+    if (given != nullptr)
+        *given = present;
+    return true;
+}
+
+// Reads a member that is a float or a double that is not unrestricted (webidl/#js-double), which throws a TypeError for
+// NaN and the infinities, writing whether it is given.
+bool finiteMember(JSContext* ctx, JSValueConst dictionary, const char* name, double* out, bool* PR_NULLABLE given = nullptr) {
+    bool present = false;
+    if (!jsDictNumber(ctx, dictionary, name, out, &present))
+        return false;
+    if (present && !prF64IsFinite(*out)) {
+        JS_ThrowTypeError(ctx, "%s is not a finite number", name);
+        return false;
+    }
+    if (given != nullptr)
+        *given = present;
+    return true;
+}
+
+JSValue pointerEventConstruct(JSContext* ctx, JSValueConst newTarget, int argc, JSValueConst* argv) {
+    StringArgument type = {ctx};
+    StringArgument pointerType = {ctx};
+    bool present = false;
+    PrDomPointerEventInit init = prDomPointerEventInitDefault();
+    RawArray<PrDomPointerEvent*> coalesced;
+    RawArray<PrDomPointerEvent*> predicted;
+    auto release = [&] {
+        for (uint32_t i = 0; i < coalesced.count; ++i)
+            prDomEventRelease(prDomPointerEventAsEvent(coalesced.data[i]));
+        for (uint32_t i = 0; i < predicted.count; ++i)
+            prDomEventRelease(prDomPointerEventAsEvent(predicted.data[i]));
+        coalesced.reset();
+        predicted.reset();
+    };
+    JSValueConst dictionary = argc > 1 ? argv[1] : JS_UNDEFINED;
+    if (!jsArgCount(ctx, argc, 1) || !type.read(argv[0]) || !jsDictionary(ctx, dictionary, &present) ||
+            !mouseInitRead(ctx, dictionary, present, &init.mouse))
+        return JS_EXCEPTION;
+    // The members are read in lexicographic order (webidl/#js-dictionary). A float is rounded as Math.fround rounds.
+    double pressure = 0;
+    double tangential = 0;
+    bool read = !present || (finiteMember(ctx, dictionary, "altitudeAngle", &init.altitudeAngle, &init.hasAltitudeAngle) &&
+        finiteMember(ctx, dictionary, "azimuthAngle", &init.azimuthAngle, &init.hasAzimuthAngle) &&
+        pointerEventsMember(ctx, dictionary, "coalescedEvents", &coalesced) &&
+        finiteMember(ctx, dictionary, "height", &init.height) &&
+        jsDictBool(ctx, dictionary, "isPrimary", &init.isPrimary) &&
+        longMember(ctx, dictionary, "persistentDeviceId", &init.persistentDeviceId) &&
+        longMember(ctx, dictionary, "pointerId", &init.pointerId) &&
+        jsDictString(ctx, dictionary, "pointerType", &pointerType) &&
+        pointerEventsMember(ctx, dictionary, "predictedEvents", &predicted) &&
+        finiteMember(ctx, dictionary, "pressure", &pressure) &&
+        finiteMember(ctx, dictionary, "tangentialPressure", &tangential) &&
+        longMember(ctx, dictionary, "tiltX", &init.tiltX, &init.hasTiltX) &&
+        longMember(ctx, dictionary, "tiltY", &init.tiltY, &init.hasTiltY) &&
+        longMember(ctx, dictionary, "twist", &init.twist) && finiteMember(ctx, dictionary, "width", &init.width));
+    if (!read) {
+        release();
+        return JS_EXCEPTION;
+    }
+    init.pressure = float(pressure);
+    init.tangentialPressure = float(tangential);
+    init.pointerType = pointerType.value();
+    init.coalescedEvents = coalesced.data;
+    init.coalescedCount = coalesced.count;
+    init.predictedEvents = predicted.data;
+    init.predictedCount = predicted.count;
+    PrDomPointerEvent* event = prDomPointerEventCreate(type.value(), &init);
+    release();
+    JSValue object =
+        ownedToJs(ctx, prJsDomPointerEventClass, JS_UNDEFINED, prDomPointerEventAsEvent(event), prDomEventRelease);
+    return jsConstructed(ctx, newTarget, object);
+}
+
+// Implements the PointerEvent's members, selected by the magic.
+enum {
+    PointerMember_PointerId,
+    PointerMember_Width,
+    PointerMember_Height,
+    PointerMember_Pressure,
+    PointerMember_TangentialPressure,
+    PointerMember_TiltX,
+    PointerMember_TiltY,
+    PointerMember_Twist,
+    PointerMember_AltitudeAngle,
+    PointerMember_AzimuthAngle,
+    PointerMember_PointerType,
+    PointerMember_IsPrimary,
+    PointerMember_PersistentDeviceId,
+};
+typedef uint8_t PointerMember;
+
+JSValue pointerMember(JSContext* ctx, JSValueConst eventObject, int magic) {
+    PrDomPointerEvent* event = prDomPointerEventQuery(jsThis<PrDomEvent>(ctx, eventObject, prJsDomPointerEventClass));
+    if (event == nullptr)
+        return JS_EXCEPTION;
+    PrDomPointerEventInit members = prDomPointerEventMembers(event);
+    switch (magic) {
+        case PointerMember_PointerId: return JS_NewInt32(ctx, members.pointerId);
+        case PointerMember_Width: return JS_NewFloat64(ctx, members.width);
+        case PointerMember_Height: return JS_NewFloat64(ctx, members.height);
+        case PointerMember_Pressure: return JS_NewFloat64(ctx, double(members.pressure));
+        case PointerMember_TangentialPressure: return JS_NewFloat64(ctx, double(members.tangentialPressure));
+        case PointerMember_TiltX: return JS_NewInt32(ctx, members.tiltX);
+        case PointerMember_TiltY: return JS_NewInt32(ctx, members.tiltY);
+        case PointerMember_Twist: return JS_NewInt32(ctx, members.twist);
+        case PointerMember_AltitudeAngle: return JS_NewFloat64(ctx, members.altitudeAngle);
+        case PointerMember_AzimuthAngle: return JS_NewFloat64(ctx, members.azimuthAngle);
+        case PointerMember_PointerType: return jsNewStringView(ctx, members.pointerType);
+        case PointerMember_IsPrimary: return JS_NewBool(ctx, members.isPrimary);
+        default: return JS_NewInt32(ctx, members.persistentDeviceId);
+    }
+}
+
+// pointerevents4/#dom-pointerevent-getcoalescedevents and pointerevents4/#dom-pointerevent-getpredictedevents, selected
+// by the magic: 0 for the coalesced events and 1 for the predicted.
+JSValue pointerEvents(JSContext* ctx, JSValueConst eventObject, int, JSValueConst*, int magic) {
+    PrDomPointerEvent* event = prDomPointerEventQuery(jsThis<PrDomEvent>(ctx, eventObject, prJsDomPointerEventClass));
+    if (event == nullptr)
+        return JS_EXCEPTION;
+    uint32_t count = 0;
+    PrDomPointerEvent* const* events =
+        magic == 0 ? prDomPointerEventCoalesced(event, &count) : prDomPointerEventPredicted(event, &count);
+    JSValue array = JS_NewArray(ctx);
+    for (uint32_t i = 0; i < count && !JS_IsException(array); ++i) {
+        JSValue item = jsWrapAs(ctx, prJsDomEventClass, JS_NULL, prDomPointerEventAsEvent(events[i]), false);
+        if (JS_IsException(item) || JS_SetPropertyUint32(ctx, array, i, item) < 0) {
+            JS_FreeValue(ctx, array);
+            array = JS_EXCEPTION;
+        }
+    }
+    return array;
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // KeyboardEvent (uievents/#interface-keyboardevent) and CompositionEvent (uievents/#interface-compositionevent)
@@ -3212,6 +3386,8 @@ constexpr JSCFunctionListEntry kMouseEventProto[] = {
     PR_JS_MAGIC_GET("shiftKey", mouseMember, MouseMember_Shift),
     PR_JS_MAGIC_GET("altKey", mouseMember, MouseMember_Alt),
     PR_JS_MAGIC_GET("metaKey", mouseMember, MouseMember_Meta),
+    PR_JS_MAGIC_GET("movementX", mouseMember, MouseMember_MovementX),
+    PR_JS_MAGIC_GET("movementY", mouseMember, MouseMember_MovementY),
     PR_JS_MAGIC_GET("button", mouseMember, MouseMember_Button),
     PR_JS_MAGIC_GET("buttons", mouseMember, MouseMember_Buttons),
     PR_JS_GET("relatedTarget", mouseRelatedTarget),
@@ -3225,6 +3401,25 @@ constexpr JSCFunctionListEntry kWheelEventProto[] = {
     PR_JS_MAGIC_GET("deltaY", wheelMember, WheelMember_DeltaY),
     PR_JS_MAGIC_GET("deltaZ", wheelMember, WheelMember_DeltaZ),
     PR_JS_MAGIC_GET("deltaMode", wheelMember, WheelMember_DeltaMode),
+};
+
+constexpr JSCFunctionListEntry kPointerEventProto[] = {
+    PR_JS_TAG("PointerEvent"),
+    PR_JS_MAGIC_GET("pointerId", pointerMember, PointerMember_PointerId),
+    PR_JS_MAGIC_GET("width", pointerMember, PointerMember_Width),
+    PR_JS_MAGIC_GET("height", pointerMember, PointerMember_Height),
+    PR_JS_MAGIC_GET("pressure", pointerMember, PointerMember_Pressure),
+    PR_JS_MAGIC_GET("tangentialPressure", pointerMember, PointerMember_TangentialPressure),
+    PR_JS_MAGIC_GET("tiltX", pointerMember, PointerMember_TiltX),
+    PR_JS_MAGIC_GET("tiltY", pointerMember, PointerMember_TiltY),
+    PR_JS_MAGIC_GET("twist", pointerMember, PointerMember_Twist),
+    PR_JS_MAGIC_GET("altitudeAngle", pointerMember, PointerMember_AltitudeAngle),
+    PR_JS_MAGIC_GET("azimuthAngle", pointerMember, PointerMember_AzimuthAngle),
+    PR_JS_MAGIC_GET("pointerType", pointerMember, PointerMember_PointerType),
+    PR_JS_MAGIC_GET("isPrimary", pointerMember, PointerMember_IsPrimary),
+    PR_JS_MAGIC_GET("persistentDeviceId", pointerMember, PointerMember_PersistentDeviceId),
+    PR_JS_MAGIC("getCoalescedEvents", 0, pointerEvents, 0),
+    PR_JS_MAGIC("getPredictedEvents", 0, pointerEvents, 1),
 };
 
 constexpr JSCFunctionListEntry kKeyboardEventProto[] = {
@@ -3664,6 +3859,13 @@ constexpr JsClassDefinition kClasses[] = {
         .base = &prJsDomMouseEventClass,
     },
     {
+        PR_JS_CLASS("PointerEvent", prJsDomPointerEventClass, jsViewFinalizer<&prJsDomPointerEventClass>,
+            kPointerEventProto),
+        .constructor = pointerEventConstruct,
+        .length = 1,
+        .base = &prJsDomMouseEventClass,
+    },
+    {
         PR_JS_CLASS("KeyboardEvent", prJsDomKeyboardEventClass, jsViewFinalizer<&prJsDomKeyboardEventClass>,
             kKeyboardEventProto),
         PR_JS_CONSTANTS(kKeyboardEventConstants),
@@ -3860,6 +4062,7 @@ JSClassID prJsDomUiEventClass;
 JSClassID prJsDomFocusEventClass;
 JSClassID prJsDomMouseEventClass;
 JSClassID prJsDomWheelEventClass;
+JSClassID prJsDomPointerEventClass;
 JSClassID prJsDomKeyboardEventClass;
 JSClassID prJsDomCompositionEventClass;
 JSClassID prJsDomInputEventClass;

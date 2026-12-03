@@ -7,6 +7,7 @@
 #include "pr/ascii.h"
 #include "pr/assert.h"
 #include "pr/charset.h"
+#include "pr/float.h"
 #include "pr/string_array.h"
 #include "pr/string_ops.h"
 #include "pr/text_buffer.h"
@@ -243,8 +244,15 @@ void setMouseMembers(PrDomEvent* event, const PrDomMouseEventInit& init) {
     if (event->mouse == nullptr)
         event->mouse = allocZeroed<DomMouseEventData>();
     *event->mouse = DomMouseEventData{
-        init.modifiers, init.button,  init.buttons, init.screenX,
-        init.screenY,   init.clientX, init.clientY,
+        .modifiers = init.modifiers,
+        .button = init.button,
+        .buttons = init.buttons,
+        .screenX = init.screenX,
+        .screenY = init.screenY,
+        .clientX = init.clientX,
+        .clientY = init.clientY,
+        .movementX = init.movementX,
+        .movementY = init.movementY,
     };
     domEventTargetAssign(&event->related, init.relatedTarget);
     domEventTargetAssign(&event->relatedTarget, event->related);
@@ -276,6 +284,60 @@ PrDomElement* PR_NULLABLE scopeElement(PrDomNode* node) {
         default:
             return prDomNodeParentElement(node);
     }
+}
+
+// Computes the tilts, in whole degrees rounded as Math.round rounds, of a pointer at `altitude` and `azimuth`, in
+// radians (pointerevents4/#converting-between-tiltx-tilty-and-altitudeangle-azimuthangle).
+void tiltsOf(double altitude, double azimuth, int32_t* tiltX, int32_t* tiltY) {
+    double x = 0;
+    double y = 0;
+    if (altitude == 0) {
+        // The pointer lies in the X-Y plane, along an axis or between two of them.
+        if (azimuth == 0 || azimuth == 2 * kPrF64Pi || (azimuth > 3 * kPrF64Pi / 2 && azimuth < 2 * kPrF64Pi) ||
+                (azimuth > 0 && azimuth < kPrF64Pi / 2))
+            x = kPrF64Pi / 2;
+        if (azimuth == kPrF64Pi || (azimuth > kPrF64Pi / 2 && azimuth < 3 * kPrF64Pi / 2))
+            x = -kPrF64Pi / 2;
+        if (azimuth == kPrF64Pi / 2 || (azimuth > 0 && azimuth < kPrF64Pi))
+            y = kPrF64Pi / 2;
+        if (azimuth == 3 * kPrF64Pi / 2 || (azimuth > kPrF64Pi && azimuth < 2 * kPrF64Pi))
+            y = -kPrF64Pi / 2;
+    } else {
+        double tangent = prF64Tan(altitude);
+        x = prF64Atan(prF64Cos(azimuth) / tangent);
+        y = prF64Atan(prF64Sin(azimuth) / tangent);
+    }
+    *tiltX = int32_t(prF64Floor(x * 180 / kPrF64Pi + 0.5));
+    *tiltY = int32_t(prF64Floor(y * 180 / kPrF64Pi + 0.5));
+}
+
+// Computes the altitude and azimuth angles, in radians, of a pointer at `tiltX` and `tiltY`, in degrees.
+void anglesOf(int32_t tiltX, int32_t tiltY, double* altitude, double* azimuth) {
+    double x = tiltX * kPrF64Pi / 180;
+    double y = tiltY * kPrF64Pi / 180;
+    bool edge = tiltX == 90 || tiltX == -90 || tiltY == 90 || tiltY == -90;
+    *azimuth = 0;
+    if (tiltX == 0) {
+        if (tiltY > 0)
+            *azimuth = kPrF64Pi / 2;
+        else if (tiltY < 0)
+            *azimuth = 3 * kPrF64Pi / 2;
+    } else if (tiltY == 0) {
+        if (tiltX < 0)
+            *azimuth = kPrF64Pi;
+    } else if (!edge) {
+        *azimuth = prF64Atan2(prF64Tan(y), prF64Tan(x));
+        if (*azimuth < 0)
+            *azimuth += 2 * kPrF64Pi;
+    }
+    if (edge)
+        *altitude = 0;
+    else if (tiltX == 0)
+        *altitude = kPrF64Pi / 2 - prF64Abs(y);
+    else if (tiltY == 0)
+        *altitude = kPrF64Pi / 2 - prF64Abs(x);
+    else
+        *altitude = prF64Atan(1.0 / prF64Sqrt(prF64Tan(x) * prF64Tan(x) + prF64Tan(y) * prF64Tan(y)));
 }
 
 } // namespace
@@ -457,7 +519,7 @@ bool prDomCustomEventInitCustomEvent(PrDomCustomEvent* event, PrStringView type,
 PrDomUiEvent* PR_NULLABLE prDomUiEventQuery(PrDomEvent* PR_NULLABLE object) {
     bool ui = object != nullptr && (object->kind == PrDomEventKind_Ui || object->kind == PrDomEventKind_Focus ||
         object->kind == PrDomEventKind_Mouse || object->kind == PrDomEventKind_Wheel ||
-        object->kind == PrDomEventKind_Input ||
+        object->kind == PrDomEventKind_Pointer || object->kind == PrDomEventKind_Input ||
         object->kind == PrDomEventKind_Keyboard || object->kind == PrDomEventKind_Composition);
     return ui ? static_cast<PrDomUiEvent*>(object) : nullptr;
 }
@@ -481,6 +543,7 @@ uint32_t prDomUiEventWhich(const PrDomUiEvent* event) {
     switch (event->kind) {
         case PrDomEventKind_Mouse:
         case PrDomEventKind_Wheel:
+        case PrDomEventKind_Pointer:
             return event->mouse != nullptr ? uint32_t(event->mouse->button + 1) : 1;
         case PrDomEventKind_Keyboard:
             if (event->keyboard == nullptr)
@@ -541,7 +604,8 @@ PrDomModifiers prDomModifiersFromKey(PrStringView key) {
 }
 
 PrDomMouseEvent* PR_NULLABLE prDomMouseEventQuery(PrDomEvent* PR_NULLABLE object) {
-    bool mouse = object != nullptr && (object->kind == PrDomEventKind_Mouse || object->kind == PrDomEventKind_Wheel);
+    bool mouse = object != nullptr && (object->kind == PrDomEventKind_Mouse || object->kind == PrDomEventKind_Wheel ||
+        object->kind == PrDomEventKind_Pointer);
     return mouse ? static_cast<PrDomMouseEvent*>(object) : nullptr;
 }
 
@@ -567,10 +631,26 @@ PrDomMouseEventInit prDomMouseEventMembers(PrDomMouseEvent* event) {
         members.screenY = mouse->screenY;
         members.clientX = mouse->clientX;
         members.clientY = mouse->clientY;
+        members.movementX = mouse->movementX;
+        members.movementY = mouse->movementY;
         members.button = mouse->button;
         members.buttons = mouse->buttons;
     }
     return members;
+}
+
+void prDomMouseEventSetPlace(PrDomMouseEvent* event, const PrDomMousePlace* place) {
+    if (event->mouse == nullptr)
+        event->mouse = allocZeroed<DomMouseEventData>();
+    event->mouse->placed = true;
+    event->mouse->place = *place;
+}
+
+bool prDomMouseEventPlace(const PrDomMouseEvent* event, PrDomMousePlace* out) {
+    if (event->mouse == nullptr || !event->mouse->placed)
+        return false;
+    *out = event->mouse->place;
+    return true;
 }
 
 void prDomMouseEventInitMouseEvent(PrDomMouseEvent* event, PrStringView type, const PrDomMouseEventInit* init) {
@@ -606,6 +686,82 @@ PrDomWheelEventInit prDomWheelEventMembers(PrDomWheelEvent* event) {
     members.deltaZ = event->wheel->deltaZ;
     members.deltaMode = event->wheel->deltaMode;
     return members;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// PointerEvent
+
+PrDomPointerEvent* PR_NULLABLE prDomPointerEventQuery(PrDomEvent* PR_NULLABLE object) {
+    return object != nullptr && object->kind == PrDomEventKind_Pointer ? static_cast<PrDomPointerEvent*>(object) : nullptr;
+}
+
+PrDomPointerEvent* prDomPointerEventCreate(PrStringView type, const PrDomPointerEventInit* PR_NULLABLE init) {
+    PrDomPointerEventInit values = init != nullptr ? *init : prDomPointerEventInitDefault();
+    PrDomPointerEvent* event = domEventCreate<PrDomPointerEvent>(type, values.mouse.ui.event, PrDomEventKind_Pointer);
+    setMouseMembers(event, values.mouse);
+    DomPointerEventData* data = allocZeroed<DomPointerEventData>();
+    event->pointer = data;
+    data->pointerId = values.pointerId;
+    data->width = values.width;
+    data->height = values.height;
+    data->pressure = values.pressure;
+    data->tangentialPressure = values.tangentialPressure;
+    data->twist = values.twist;
+    data->isPrimary = values.isPrimary;
+    data->persistentDeviceId = values.persistentDeviceId;
+    data->pointerType = prRawStringCopy(values.pointerType);
+    // A form of the orientation that the init gives none of is found from the other, and members of a form that it
+    // gives in part take their defaults: tilts of 0, an altitude of pi/2 and an azimuth of 0.
+    bool tilts = values.hasTiltX || values.hasTiltY;
+    bool angles = values.hasAltitudeAngle || values.hasAzimuthAngle;
+    data->tiltX = values.hasTiltX ? values.tiltX : 0;
+    data->tiltY = values.hasTiltY ? values.tiltY : 0;
+    data->altitudeAngle = values.hasAltitudeAngle ? values.altitudeAngle : kPrF64Pi / 2;
+    data->azimuthAngle = values.hasAzimuthAngle ? values.azimuthAngle : 0;
+    if (tilts && !angles)
+        anglesOf(data->tiltX, data->tiltY, &data->altitudeAngle, &data->azimuthAngle);
+    else if (angles && !tilts)
+        tiltsOf(data->altitudeAngle, data->azimuthAngle, &data->tiltX, &data->tiltY);
+    for (uint32_t i = 0; i < values.coalescedCount; ++i) {
+        prDomEventRetain(prDomPointerEventAsEvent(values.coalescedEvents[i]));
+        data->coalesced.push(values.coalescedEvents[i]);
+    }
+    for (uint32_t i = 0; i < values.predictedCount; ++i) {
+        prDomEventRetain(prDomPointerEventAsEvent(values.predictedEvents[i]));
+        data->predicted.push(values.predictedEvents[i]);
+    }
+    return event;
+}
+
+PrDomPointerEventInit prDomPointerEventMembers(PrDomPointerEvent* event) {
+    const DomPointerEventData* data = event->pointer;
+    PrDomPointerEventInit members = prDomPointerEventInitDefault();
+    members.mouse = prDomMouseEventMembers(event);
+    members.pointerId = data->pointerId;
+    members.width = data->width;
+    members.height = data->height;
+    members.pressure = data->pressure;
+    members.tangentialPressure = data->tangentialPressure;
+    members.tiltX = data->tiltX;
+    members.tiltY = data->tiltY;
+    members.twist = data->twist;
+    members.altitudeAngle = data->altitudeAngle;
+    members.azimuthAngle = data->azimuthAngle;
+    members.hasTiltX = members.hasTiltY = members.hasAltitudeAngle = members.hasAzimuthAngle = true;
+    members.pointerType = prRawStringView(&data->pointerType);
+    members.isPrimary = data->isPrimary;
+    members.persistentDeviceId = data->persistentDeviceId;
+    return members;
+}
+
+PrDomPointerEvent* PR_NONNULL const* PR_NULLABLE prDomPointerEventCoalesced(const PrDomPointerEvent* event, uint32_t* count) {
+    *count = event->pointer->coalesced.count;
+    return event->pointer->coalesced.data;
+}
+
+PrDomPointerEvent* PR_NONNULL const* PR_NULLABLE prDomPointerEventPredicted(const PrDomPointerEvent* event, uint32_t* count) {
+    *count = event->pointer->predicted.count;
+    return event->pointer->predicted.data;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

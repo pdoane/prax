@@ -3269,6 +3269,15 @@ TEST_CASE("a presentation lays out and records on its own thread while the docum
     prDrawListRelease(list);
 }
 
+TEST_CASE("a hit passes through a replaced element that takes no pointer to the box beneath it") {
+    // The topmost box is the image's, which takes no pointer, so the hit is the link that holds it, as apple.com's
+    // navigation draws its labels.
+    Page page("<!doctype html><style>body { margin: 0 } a { display: block; width: 40px; height: 20px }"
+        "svg { pointer-events: none; display: block }</style>"
+        "<a id=a href=#><svg width=40 height=20><rect width=40 height=20 /></svg></a>");
+    CHECK(prCssPresentationHitTest(page.presentation, prLayoutVecFromPx(PrVec2{5, 5})) == prDomElementAsNode(byId(page, "a")));
+}
+
 TEST_CASE("queries between a removal and the next update answer no node that left the document") {
     Page page("<style>body { margin: 0 } div { height: 20px }</style><div id=a></div><div id=b></div>");
     PrDomNode* a = prDomElementAsNode(byId(page, "a"));

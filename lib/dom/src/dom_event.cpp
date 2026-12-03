@@ -171,6 +171,18 @@ PrDomEventTarget* PR_NULLABLE retarget(PrDomEventTarget* PR_NULLABLE target, PrD
     }
 }
 
+// Sets the target of an event that is dispatching. The coalesced and predicted events of a trusted PointerEvent take
+// the same target (pointerevents4/#dom-pointerevent-getcoalescedevents).
+void assignTarget(PrDomEvent* event, PrDomEventTarget* PR_NULLABLE target) {
+    domEventTargetAssign(&event->target, target);
+    if (event->pointer == nullptr || !event->trusted)
+        return;
+    for (PrDomPointerEvent* item : event->pointer->coalesced)
+        domEventTargetAssign(&item->target, target);
+    for (PrDomPointerEvent* item : event->pointer->predicted)
+        domEventTargetAssign(&item->target, target);
+}
+
 // dom/#concept-event-listener-invoke for the capture listeners, or for the other listeners. The listeners are those
 // that the target has when invocation starts, in the order in which they were added. A listener that is removed during
 // invocation is not called.
@@ -396,6 +408,16 @@ void domEventRelease(PrDomEvent* PR_NULLABLE event) {
     }
     prMemoryFree(event->mouse);
     prMemoryFree(event->wheel);
+    if (DomPointerEventData* pointer = event->pointer) {
+        prRawStringReset(&pointer->pointerType);
+        for (uint32_t i = 0; i < pointer->coalesced.count; ++i)
+            prDomEventRelease(pointer->coalesced.data[i]);
+        for (uint32_t i = 0; i < pointer->predicted.count; ++i)
+            prDomEventRelease(pointer->predicted.data[i]);
+        pointer->coalesced.reset();
+        pointer->predicted.reset();
+        prMemoryFree(pointer);
+    }
     if (event->keyboard != nullptr) {
         prRawStringReset(&event->keyboard->key);
         prRawStringReset(&event->keyboard->code);
@@ -439,7 +461,8 @@ bool domEventDispatch(PrDomEventTarget* target, PrDomEvent* event, PrDomEventTar
     PrDomEventTarget* origin = targetOverride != nullptr ? targetOverride : target;
     // A click that is a MouseEvent activates its target or, if the event bubbles, the nearest parent with activation
     // behavior.
-    bool activation = event->kind == PrDomEventKind_Mouse && prRawStringView(&event->type) == "click";
+    bool activation = (event->kind == PrDomEventKind_Mouse || event->kind == PrDomEventKind_Pointer) &&
+        prRawStringView(&event->type) == "click";
     PrDomEventTarget* activationTarget = activation && hasActivationBehavior(target) ? target : nullptr;
     // An event whose related target, retargeted against the target, is the target itself is dispatched to no one.
     // Otherwise its path ends at a parent that is its related target, unless the target is already under that parent.
@@ -468,14 +491,14 @@ bool domEventDispatch(PrDomEventTarget* target, PrDomEvent* event, PrDomEventTar
     // the target retargeted to its own tree. The first entry of the path is at the target. So is a host if the target
     // in its shadow tree is retargeted to it.
     for (uint32_t i = event->path.count; i-- > 0;) {
-        domEventTargetAssign(&event->target, retarget(origin, event->path.data[i]));
+        assignTarget(event, retarget(origin, event->path.data[i]));
         domEventTargetAssign(&event->relatedTarget, retarget(related, event->path.data[i]));
         bool atTarget = i == 0 || event->target == event->path.data[i];
         event->phase = atTarget ? PrDomEventPhase_AtTarget : PrDomEventPhase_Capturing;
         invoke(event->path.data[i], event, true);
     }
     for (uint32_t i = 0; i < event->path.count; ++i) {
-        domEventTargetAssign(&event->target, retarget(origin, event->path.data[i]));
+        assignTarget(event, retarget(origin, event->path.data[i]));
         domEventTargetAssign(&event->relatedTarget, retarget(related, event->path.data[i]));
         bool atTarget = i == 0 || event->target == event->path.data[i];
         if (!atTarget && !event->bubbles)
@@ -486,14 +509,14 @@ bool domEventDispatch(PrDomEventTarget* target, PrDomEvent* event, PrDomEventTar
     // dom/#concept-event-dispatch leaves the targets retargeted to the outermost tree, and clears them if that tree is
     // still a shadow tree.
     PrDomEventTarget* outermost = event->path.count != 0 ? event->path.last() : origin;
-    domEventTargetAssign(&event->target, retarget(origin, outermost));
+    assignTarget(event, retarget(origin, outermost));
     domEventTargetAssign(&event->relatedTarget, retarget(related, outermost));
     auto inShadow = [](PrDomEventTarget* PR_NULLABLE item) {
         PrDomNode* node = domNodeFromTarget(item);
         return node != nullptr && domNodeShadowRoot(domNodeRoot(node)) != nullptr;
     };
     if (inShadow(event->target) || inShadow(event->relatedTarget)) {
-        domEventTargetAssign(&event->target, nullptr);
+        assignTarget(event, nullptr);
         domEventTargetAssign(&event->relatedTarget, nullptr);
     }
 

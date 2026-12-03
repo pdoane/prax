@@ -733,10 +733,12 @@ PrLayoutNode cssPresentationScrollBox(PrCssPresentation* presentation, const PrD
 // Returns the node of the document that a layout node presents, or null.
 PrDomNode* PR_NULLABLE cssPresentationNodeFromLayout(const PrCssPresentation* presentation, PrLayoutNode node);
 
-// Appends the nodes under `point`, in viewport coordinates as of the last layout, to `out`, topmost first and each
-// once. These are the nodes whose boxes are hit (prCssPresentationHitTest), up to `limit` of the topmost boxes. Before
-// an outermost svg element come the elements of its content that are hit there, and the nodes of a foreignObject's
-// content come before the foreignObject. An element of a use element's shadow tree stands for itself.
+// Appends the topmost `limit` nodes under `point`, in viewport coordinates as of the last layout, to `out`, topmost
+// first and each once. These are the nodes whose boxes are hit (prCssPresentationHitTest). A hit box may contribute no
+// node: a replaced element whose pointer-events is none contributes only the nodes of its content. The elements of an
+// outermost svg element's content that are hit come before the svg element, and the nodes of a foreignObject's content
+// come before the foreignObject. An element of a use element's shadow tree stands for itself. The hit test stops once
+// it has found `limit` nodes.
 void cssPresentationHits(PrCssPresentation* presentation, PrLayoutVec point, uint32_t limit, RawArray<PrDomNode*>* out);
 
 // Returns the element's computed style as of the last update, or null if the presentation did not style it.

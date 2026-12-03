@@ -8029,20 +8029,23 @@ PrDomNode* PR_NULLABLE cssPresentationNodeFromLayout(const PrCssPresentation* pr
 void cssPresentationHits(PrCssPresentation* presentation, PrLayoutVec point, uint32_t limit, RawArray<PrDomNode*>* out) {
     own(presentation);
     PrLayoutTree* tree = presentation->tree;
-    // Most points hit few boxes, which one walk finds. A walk that finds more than the first guess walks again.
-    RawArray<PrLayoutNode> boxes;
-    boxes.resize(limit < 16 ? limit : 16);
-    uint32_t total = prLayoutTreeHitTest(tree, point, boxes.data, boxes.count);
-    if (total > boxes.count && limit > boxes.count) {
-        boxes.resize(total < limit ? total : limit);
-        prLayoutTreeHitTest(tree, point, boxes.data, boxes.count);
-    }
-    boxes.count = total < boxes.count ? total : boxes.count;
+    uint32_t start = out->count;
     auto add = [&](PrDomNode* PR_NULLABLE node) {
-        if (node != nullptr && out->find(node) == kArrayMissing)
+        if (node != nullptr && out->count - start < limit && out->find(node) == kArrayMissing)
             out->push(node);
     };
-    for (uint32_t i = 0; i < boxes.count; ++i) {
+    // Most points hit few boxes, which one walk finds. Only if those boxes give too few nodes does a second walk find
+    // the rest.
+    RawArray<PrLayoutNode> boxes;
+    boxes.resize(16);
+    uint32_t total = prLayoutTreeHitTest(tree, point, boxes.data, boxes.count);
+    uint32_t found = total < boxes.count ? total : boxes.count;
+    for (uint32_t i = 0; i < total && out->count - start < limit; ++i) {
+        if (i == found) {
+            boxes.resize(total);
+            prLayoutTreeHitTest(tree, point, boxes.data, boxes.count);
+            found = total;
+        }
         PrDomNode* node = seen(presenter(presentation, boxes.data[i]));
         const PrDomElement* element = node != nullptr ? domElementFromNode(node) : nullptr;
         const CssPresentationSvg* svg = element != nullptr ? svgFind(presentation, element) : nullptr;
@@ -8070,7 +8073,8 @@ void cssPresentationHits(PrCssPresentation* presentation, PrLayoutVec point, uin
             }
             hits.reset();
         }
-        // A replaced element that takes no pointer is found only for its content.
+        // An element whose pointer-events is none is not hit itself. Layout returns such a box only for a replaced
+        // element, whose content may still be hit.
         const CssComputedStyle* style = element != nullptr ? cssPresentationStyle(presentation, element) : nullptr;
         if (style == nullptr || cssComputedFirstKeyword(style, PrCssProperty_PointerEvents) != PrCssKeyword_None)
             add(node);

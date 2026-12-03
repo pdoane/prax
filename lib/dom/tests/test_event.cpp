@@ -68,6 +68,26 @@ void addTrace(PrDomNode* node, Trace* state, bool capture, uint64_t identity) {
 
 using namespace pr_impl;
 
+TEST_CASE("a trusted PointerEvent's coalesced events take its target as its dispatch sets it") {
+    PrDomDocument* document = domDocumentCreate(DomDocumentKind_Html);
+    PrDomPointerEvent* member = prDomPointerEventCreate("pointermove", nullptr);
+    PrDomPointerEventInit init = prDomPointerEventInitDefault();
+    init.coalescedEvents = &member;
+    init.coalescedCount = 1;
+    PrDomPointerEvent* event = prDomPointerEventCreate("pointermove", &init);
+    PrDomEvent* base = prDomPointerEventAsEvent(event);
+    uint32_t count = 0;
+    PrDomPointerEvent* const* coalesced = prDomPointerEventCoalesced(event, &count);
+    REQUIRE(count == 1);
+    CHECK(prDomEventTarget(prDomPointerEventAsEvent(coalesced[0])) == nullptr);
+    base->trusted = true;
+    domEventDispatch(targetOf(document), base);
+    CHECK(prDomEventTarget(prDomPointerEventAsEvent(coalesced[0])) == targetOf(document));
+    prDomEventRelease(prDomPointerEventAsEvent(member));
+    prDomEventRelease(base);
+    domNodeRelease(document);
+}
+
 TEST_CASE("a target holds no listener list until a listener is added") {
     PrDomDocument* document = domDocumentCreate(DomDocumentKind_Html);
     PrDomNode* node = domDocumentFragmentCreate(document);

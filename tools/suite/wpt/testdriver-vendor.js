@@ -151,6 +151,26 @@
         return sendInput(events);
     };
 
+    // Returns the state of a pointer source (webdriver2/#dfn-pointer-input-source): where it is, its type, and the
+    // host's id for it, unique among the sequence's pointers. The first pointer of a type is its primary.
+    function pointerOf(source, pointers) {
+        const type = (source.parameters && source.parameters.pointerType) || "mouse";
+        const known = Object.values(pointers);
+        return {x: 0, y: 0, type, id: known.length, primary: !known.some(other => other.type === type)};
+    }
+
+    // Returns the fields of a pointer's event that say which pointer it is and how it touches: its type, its id and
+    // whether it is primary, and the action's pressure, tilt, twist and contact size where it gives them
+    // (webdriver2/#dfn-process-pointer-parameters).
+    function pointerFields(pointer, action) {
+        const fields = {pointerType: pointer.type, pointerId: pointer.id, primary: pointer.primary};
+        for (const name of ["pressure", "tiltX", "tiltY", "twist", "width", "height"]) {
+            if (typeof action[name] === "number")
+                fields[name] = action[name];
+        }
+        return fields;
+    }
+
     // Perform Actions (webdriver2/#perform-actions): the sources' actions run tick by tick, each tick's events
     // dispatched together, and a tick lasts as long as its longest pause or duration.
     internal.action_sequence = async function (sources, context) {
@@ -168,7 +188,7 @@
                 const action = source.actions[tick];
                 if (!action)
                     continue;
-                const pointer = pointers[source.id] || (pointers[source.id] = {x: 0, y: 0});
+                const pointer = pointers[source.id] || (pointers[source.id] = pointerOf(source, pointers));
                 duration = Math.max(duration, action.duration || 0);
                 switch (action.type) {
                     case "keyDown": {
@@ -187,13 +207,18 @@
                     }
                     case "pointerMove": {
                         [pointer.x, pointer.y] = inViewport(pointOf(action, pointer));
-                        events.push({type: "pointerMove", x: pointer.x, y: pointer.y, modifiers});
+                        events.push({type: "pointerMove", x: pointer.x, y: pointer.y, modifiers,
+                                     ...pointerFields(pointer, action)});
                         break;
                     }
                     case "pointerDown":
                     case "pointerUp":
                         events.push({type: action.type, x: pointer.x, y: pointer.y, button: buttonOf(action.button),
-                                     modifiers});
+                                     modifiers, ...pointerFields(pointer, action)});
+                        break;
+                    case "pointerCancel":
+                        events.push({type: "pointerCancel", x: pointer.x, y: pointer.y, modifiers,
+                                     ...pointerFields(pointer, action)});
                         break;
                     case "scroll": {
                         const [x, y] = inViewport(pointOf(action, pointer));

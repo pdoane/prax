@@ -593,11 +593,18 @@ PrAppCursor cursorOf(const ViewHit& hit) {
 
 bool fireMouse(HtmlView* v, PrStringView type, PrDomElement* element, PrVec2 point, const PrAppEvent* event,
     PrDomElement* PR_NULLABLE related = nullptr);
-void fireBoundaries(HtmlView* v, PrDomElement* PR_NULLABLE from, PrDomElement* PR_NULLABLE to, PrVec2 point);
+HtmlPointer& pointerOf(HtmlView* v, const PrAppEvent* event);
+void processCapture(HtmlView* v, HtmlPointer& pointer, const PrAppEvent* event);
+void movePointer(HtmlView* v, HtmlPointer& pointer, PrDomElement* PR_NULLABLE to, PrVec2 point, const PrAppEvent* event);
+void moveMouse(HtmlView* v, PrDomElement* PR_NULLABLE to, PrVec2 point);
+PrDomElement* PR_NULLABLE boundaryElement(PrDomNode* PR_NULLABLE node);
+bool firePointer(const HtmlPointer& pointer, PrStringView type, PrDomNode* target, PrVec2 point,
+    const PrAppEvent* event, int16_t button, PrDomElement* PR_NULLABLE related, int32_t detail);
 
 // Hovers the element under the pointer, and takes the cursor there. The pointer's entry and exit fire their boundary
-// events, and its move a mousemove, one for the moves since the last hover, as a browser coalesces them into a frame
-// (pointerevents4/#mouse-event-order).
+// events, its own and then the legacy mouse's, and its move a pointermove and then a mousemove, one for the moves since
+// the last hover, as a browser coalesces them into a frame (pointerevents4/#mapping-for-devices-that-support-hover). A
+// captured pointer's events go to its capture, and only the capture is entered.
 void hover(HtmlView* v) {
     v->hoverDue = false;
     bool moved = v->moved;
@@ -607,18 +614,24 @@ void hover(HtmlView* v) {
     bool scrollbar = (v->scrollbarOver || v->thumbDragging) && v->scrollbarElement != nullptr;
     v->cursor = scrollbar ? PrAppCursor_Arrow : cursorOf(hit);
     PrDomElement* element = scrollbar ? v->scrollbarElement : hit.element;
-    if (element != v->hovered) {
-        PrDomElement* left = v->hovered;
-        v->hovered = element;
-        if (element != nullptr)
-            prDomNodeRetain(prDomElementAsNode(element));
-        designate(v, element, prHtmlDocumentSetHover);
-        fireBoundaries(v, left, element, hit.point);
-        if (left != nullptr)
-            prDomNodeRelease(prDomElementAsNode(left));
+    HtmlPointer& pointer = pointerOf(v, &v->lastMove);
+    if (moved)
+        processCapture(v, pointer, &v->lastMove);
+    PrDomNode* captured = pointer.captureTarget;
+    PrDomElement* target = captured != nullptr ? boundaryElement(captured) : element;
+    if (target != nullptr)
+        prDomNodeRetain(prDomElementAsNode(target));
+    movePointer(v, pointer, target, hit.point, &v->lastMove);
+    if (pointer.primary)
+        moveMouse(v, target, hit.point);
+    PrDomNode* moveTarget = captured != nullptr ? captured : target != nullptr ? prDomElementAsNode(target) : nullptr;
+    if (moved && moveTarget != nullptr && prDomNodeIsConnected(moveTarget)) {
+        firePointer(pointer, "pointermove", moveTarget, hit.point, &v->lastMove, -1, nullptr, 0);
+        if (pointer.primary && !pointer.preventMouse && target != nullptr && domIsConnected(target))
+            fireMouse(v, "mousemove", target, hit.point, &v->lastMove);
     }
-    if (moved && element != nullptr && domIsConnected(element))
-        fireMouse(v, "mousemove", element, hit.point, &v->lastMove);
+    if (target != nullptr)
+        prDomNodeRelease(prDomElementAsNode(target));
 }
 
 // Returns where a wheel of `phase` falls in its sequence (PrLayoutWheelPhase).
@@ -933,6 +946,54 @@ void notifyActivation(const PrDomElement* element) {
         prHtmlWindowNotifyUserActivation(window);
 }
 
+PrLayoutNode boxOf(HtmlView* v, PrDomElement* element);
+
+// Returns the place where a mouse event at `point`, in the viewport of the document of `element`, occurred, with its
+// offset and layer coordinates unresolved (prHtmlMouseEventResolvePlace).
+PrDomMousePlace placeOf(const PrDomElement* element, PrVec2 point) {
+    PrHtmlWindow* window = prHtmlDocumentDefaultView(element->document);
+    PrDomMousePlace place{.pageX = double(point.x), .pageY = double(point.y)};
+    if (window != nullptr) {
+        place.pageX += prHtmlWindowScrollX(window);
+        place.pageY += prHtmlWindowScrollY(window);
+    }
+    place.offsetX = place.layerX = place.pageX;
+    place.offsetY = place.layerY = place.pageY;
+    return place;
+}
+
+// Resolves the offset and layer coordinates of `place`, where a mouse event at `point`, in the viewport of the document
+// of `element`, occurred. They are relative to the element's box, or to the nearest ancestor box if the element has
+// none, such as an element inside an outer svg element. Unlike cssom-view-1/#dom-mouseevent-offsetx, the engine maps
+// the offset through the transforms that apply to the box. A point inside a transformed box then has an offset within
+// its padding box.
+void resolvePlace(PrDomElement* element, PrVec2 point, PrDomMousePlace* place) {
+    place->resolved = true;
+    PrHtmlPage* page = htmlDocumentPage(element->document);
+    PrCssPresentation* presentation = page != nullptr ? prHtmlPagePresentation(page) : nullptr;
+    if (presentation == nullptr || prHtmlPageIsRenderBlocked(page))
+        return;
+    cssPresentationFlush(presentation);
+    PrLayoutNode box = kPrLayoutNodeNone;
+    for (PrDomElement* at = element; at != nullptr && box == kPrLayoutNodeNone;
+            at = prDomNodeParentElement(prDomElementAsNode(at)))
+        box = prCssPresentationLayoutNode(presentation, prDomElementAsNode(at));
+    if (box == kPrLayoutNodeNone)
+        return;
+    PrLayoutTree* tree = prCssPresentationTree(presentation);
+    PrLayoutVec local{};
+    if (prLayoutNodeLocalPoint(tree, box, prLayoutVecFromPx(point), &local)) {
+        place->offsetX = prLayoutUnitToPxDouble(local.x - prLayoutNodeBorderWidth(tree, box, PrRectSide_Left));
+        place->offsetY = prLayoutUnitToPxDouble(local.y - prLayoutNodeBorderWidth(tree, box, PrRectSide_Top));
+    }
+    PrLayoutNode layer = prLayoutNodeStackingAncestor(tree, box);
+    if (layer != kPrLayoutNodeNone) {
+        PrLayoutRect bounds = prLayoutNodeBounds(tree, layer, PrLayoutCoordinates_Viewport);
+        place->layerX = double(point.x) - prLayoutUnitToPxDouble(bounds.left);
+        place->layerY = double(point.y) - prLayoutUnitToPxDouble(bounds.top);
+    }
+}
+
 // Fires a MouseEvent of `type` at `element` for the pointer's action, at `point` in the viewport of the element's
 // document.
 bool fireMouse(HtmlView* v, PrStringView type, PrDomElement* element, PrVec2 point, const PrAppEvent* event,
@@ -951,13 +1012,213 @@ bool fireMouse(HtmlView* v, PrStringView type, PrDomElement* element, PrVec2 poi
     init.screenY = double(event->pointer.position.y);
     init.clientX = double(point.x);
     init.clientY = double(point.y);
+    if (type == "mousemove") {
+        init.movementX = double(event->pointer.movement.x);
+        init.movementY = double(event->pointer.movement.y);
+    }
     init.button = mouseButtonOf(event->pointer.button);
     init.buttons = v->buttons;
     init.modifiers = modifiersOf(event->modifiers);
     PrDomMouseEvent* mouse = prDomMouseEventCreate(type, &init);
+    PrDomMousePlace place = placeOf(element, point);
+    prDomMouseEventSetPlace(mouse, &place);
     bool proceed = dispatchTrusted(prDomNodeAsEventTarget(prDomElementAsNode(element)), prDomMouseEventAsEvent(mouse));
     prDomEventRelease(prDomMouseEventAsEvent(mouse));
     return proceed;
+}
+
+// Returns the pointerId of the host's pointer `hostId` of `type`. The mouse is 1, an id that a user agent may reserve
+// for it (pointerevents4/#dom-pointerevent-pointerid), and every other pointer takes an id past it from the host's.
+int32_t pointerIdOf(PrAppPointerType type, uint32_t hostId) {
+    return type == PrAppPointerType_Mouse ? 1 : int32_t(hostId & 0x3fffffff) + 2;
+}
+
+// Returns the pointerType of a pointer of `type` (pointerevents4/#dom-pointerevent-pointertype).
+PrStringView pointerTypeName(PrAppPointerType type) {
+    switch (type) {
+        case PrAppPointerType_Pen: return "pen";
+        case PrAppPointerType_Touch: return "touch";
+        default: return "mouse";
+    }
+}
+
+// Returns true if a pointer of `type` can hover: it has a position while no button is down. A touch has a position only
+// while it touches (pointerevents4/#mapping-for-devices-that-do-not-support-hover).
+bool hovers(PrAppPointerType type) {
+    return type != PrAppPointerType_Touch;
+}
+
+// Returns the active pointer of the view's top-level traversable for the host's pointer of `event`, activating it if
+// needed. Only the view's event handlers activate and remove pointers, so the pointer stays valid while listeners run.
+HtmlPointer& pointerOf(HtmlView* v, const PrAppEvent* event) {
+    PrAppPointerType type = event->pointer.type;
+    int32_t id = pointerIdOf(type, event->pointer.id);
+    return *htmlPointerActivate(v->page, id, event->pointer.id, type, event->pointer.primary);
+}
+
+// Fires a PointerEvent of `type` at `target` for the host's `event` of `pointer`, at `point` in the viewport of the
+// target's document, and returns true if no listener canceled it
+// (pointerevents4/#firing-events-using-the-pointerevent-interface). `button` is the button whose state changed, or -1
+// for none. A pointermove holds itself as its one coalesced event, which neither bubbles nor can be canceled. Each
+// event bubbles, can be canceled and is composed as its type says, and its detail is 0 but for a click's.
+bool firePointer(const HtmlPointer& pointer, PrStringView type, PrDomNode* target, PrVec2 point,
+        const PrAppEvent* event, int16_t button, PrDomElement* PR_NULLABLE related, int32_t detail) {
+    bool boundary = type == "pointerenter" || type == "pointerleave";
+    bool uncancelable = boundary || type == "pointercancel" || type == "gotpointercapture" ||
+        type == "lostpointercapture" || type == "pointerrawupdate";
+    PrDomDocument* document = prDomNodeOwnerDocument(target);
+    if (document == nullptr)
+        document = prDomDocumentQuery(prDomNodeAsEventTarget(target));
+    PrDomPointerEventInit init = prDomPointerEventInitDefault();
+    PrDomMouseEventInit& mouse = init.mouse;
+    mouse.ui = prDomUiEventInitDefault();
+    mouse.ui.event.bubbles = !boundary;
+    mouse.ui.event.cancelable = !uncancelable;
+    mouse.ui.event.composed = !boundary;
+    mouse.ui.view = document != nullptr ? document->global : nullptr;
+    mouse.ui.detail = detail;
+    mouse.relatedTarget = related != nullptr ? prDomNodeAsEventTarget(prDomElementAsNode(related)) : nullptr;
+    mouse.screenX = double(event->pointer.position.x);
+    mouse.screenY = double(event->pointer.position.y);
+    mouse.clientX = double(point.x);
+    mouse.clientY = double(point.y);
+    if (type == "pointermove") {
+        mouse.movementX = double(event->pointer.movement.x);
+        mouse.movementY = double(event->pointer.movement.y);
+    }
+    mouse.button = button;
+    mouse.buttons = pointer.buttons;
+    mouse.modifiers = modifiersOf(event->modifiers);
+    init.pointerId = pointer.id;
+    PrVec2 contact = event->pointer.contactSize;
+    init.width = contact.x > 0 ? double(contact.x) : 1;
+    init.height = contact.y > 0 ? double(contact.y) : 1;
+    // A device without pressure reports 0.5 while a button is down, and 0 otherwise.
+    init.pressure = event->pointer.pressure > 0 || pointer.buttons == 0 ? event->pointer.pressure : 0.5f;
+    if (pointer.buttons == 0 && pointer.type == PrAppPointerType_Mouse)
+        init.pressure = 0;
+    init.tiltX = int32_t(prF32Round(event->pointer.tilt.x));
+    init.tiltY = int32_t(prF32Round(event->pointer.tilt.y));
+    init.hasTiltX = init.hasTiltY = true;
+    init.twist = int32_t(event->pointer.twist);
+    init.pointerType = pointerTypeName(pointer.type);
+    init.isPrimary = pointer.primary;
+    PrDomPointerEvent* coalesced = nullptr;
+    if (type == "pointermove") {
+        PrDomPointerEventInit member = init;
+        member.mouse.ui.event.bubbles = false;
+        member.mouse.ui.event.cancelable = false;
+        coalesced = prDomPointerEventCreate(type, &member);
+        prDomPointerEventAsEvent(coalesced)->trusted = true;
+        init.coalescedEvents = &coalesced;
+        init.coalescedCount = 1;
+    }
+    PrDomPointerEvent* fired = prDomPointerEventCreate(type, &init);
+    if (PrDomElement* element = prDomElementQuery(prDomNodeAsEventTarget(target))) {
+        PrDomMousePlace place = placeOf(element, point);
+        prDomMouseEventSetPlace(prDomMouseEventQuery(prDomPointerEventAsEvent(fired)), &place);
+    }
+    if (coalesced != nullptr)
+        prDomEventRelease(prDomPointerEventAsEvent(coalesced));
+    bool proceed = dispatchTrusted(prDomNodeAsEventTarget(target), prDomPointerEventAsEvent(fired));
+    prDomEventRelease(prDomPointerEventAsEvent(fired));
+    return proceed;
+}
+
+// Runs the process pending pointer capture steps for `pointer` (pointerevents4/#process-pending-pointer-capture): fires
+// lostpointercapture at the capture that ends and gotpointercapture at the capture that begins, each with the
+// attributes of the host's `event`, and puts the pending capture in force. A pending capture whose element has left its
+// document is cleared. A capture in force whose element has left its document moves to that document.
+void processCapture(HtmlView* v, HtmlPointer& pointer, const PrAppEvent* event) {
+    if (pointer.pending != nullptr && !domIsConnected(pointer.pending))
+        htmlPointerSetPending(&pointer, nullptr);
+    PrDomElement* overridden = pointer.captureTarget != nullptr ? domElementFromNode(pointer.captureTarget) : nullptr;
+    if (overridden != nullptr && !domIsConnected(overridden))
+        htmlPointerSetCaptureTarget(&pointer, prDomDocumentAsNode(overridden->document));
+    PrDomNode* ending = pointer.captureTarget;
+    PrDomElement* beginning = pointer.pending;
+    PrDomNode* begun = beginning != nullptr ? prDomElementAsNode(beginning) : nullptr;
+    if (ending == begun)
+        return;
+    // The events' listeners may change the capture, so the targets are held while they run.
+    if (ending != nullptr)
+        prDomNodeRetain(ending);
+    if (begun != nullptr)
+        prDomNodeRetain(begun);
+    if (ending != nullptr)
+        firePointer(pointer, "lostpointercapture", ending, v->pointer, event, -1, nullptr, 0);
+    if (begun != nullptr)
+        firePointer(pointer, "gotpointercapture", begun, v->pointer, event, -1, nullptr, 0);
+    htmlPointerSetCaptureTarget(&pointer, pointer.pending);
+    if (ending != nullptr)
+        prDomNodeRelease(ending);
+    if (begun != nullptr)
+        prDomNodeRelease(begun);
+}
+
+// The boundary events of a move from one element to another, in the order in which a move fires them.
+enum {
+    Boundary_Out,
+    Boundary_Leave,
+    Boundary_Over,
+    Boundary_Enter,
+};
+typedef uint8_t Boundary;
+
+void fireBoundaries(HtmlView* v, PrDomElement* PR_NULLABLE from, PrDomElement* PR_NULLABLE to,
+    void (*fire)(HtmlView*, void*, Boundary, PrDomElement*, PrDomElement*), void* context);
+
+// Moves `pointer` from its previous target to `to`, firing its boundary events (pointerout, pointerleave, pointerover
+// and pointerenter), and makes `to` its previous target.
+void movePointer(HtmlView* v, HtmlPointer& pointer, PrDomElement* PR_NULLABLE to, PrVec2 point, const PrAppEvent* event) {
+    if (to == pointer.previous)
+        return;
+    struct Fired {
+        HtmlPointer* pointer;
+        PrVec2 point;
+        const PrAppEvent* event;
+    } fired{&pointer, point, event};
+    auto fire = [](HtmlView*, void* context, Boundary kind, PrDomElement* target, PrDomElement* related) {
+        constexpr const char* kTypes[] = {"pointerout", "pointerleave", "pointerover", "pointerenter"};
+        const Fired& f = *static_cast<const Fired*>(context);
+        firePointer(*f.pointer, kTypes[kind], prDomElementAsNode(target), f.point, f.event, -1, related, 0);
+    };
+    PrDomElement* from = pointer.previous;
+    if (from != nullptr)
+        prDomNodeRetain(prDomElementAsNode(from));
+    htmlPointerSetPrevious(&pointer, to);
+    fireBoundaries(v, from, to, fire, &fired);
+    if (from != nullptr)
+        prDomNodeRelease(prDomElementAsNode(from));
+}
+
+// Moves the effective position of the legacy mouse pointer to `to`, which the element that the user designates follows,
+// and fires the mouse's boundary events (pointerevents4/#tracking-the-effective-position-of-the-legacy-mouse-pointer).
+void moveMouse(HtmlView* v, PrDomElement* PR_NULLABLE to, PrVec2 point) {
+    // An element that left its document while the pointer's own boundary events ran is not entered.
+    if (to == v->hovered || (to != nullptr && !domIsConnected(to)))
+        return;
+    PrDomElement* left = v->hovered;
+    v->hovered = to;
+    if (to != nullptr)
+        prDomNodeRetain(prDomElementAsNode(to));
+    designate(v, to, prHtmlDocumentSetHover);
+    struct Fired {
+        PrVec2 point;
+    } fired{point};
+    auto fire = [](HtmlView* view, void* context, Boundary kind, PrDomElement* target, PrDomElement* related) {
+        constexpr const char* kTypes[] = {"mouseout", "mouseleave", "mouseover", "mouseenter"};
+        fireMouse(view, kTypes[kind], target, static_cast<const Fired*>(context)->point, &view->lastMove, related);
+    };
+    fireBoundaries(v, left, to, fire, &fired);
+    if (left != nullptr)
+        prDomNodeRelease(prDomElementAsNode(left));
+}
+
+// Returns the element that `node`, a pointer's capture, stands for in boundary events: the element, or none for a
+// document.
+PrDomElement* PR_NULLABLE boundaryElement(PrDomNode* PR_NULLABLE node) {
+    return node != nullptr ? domElementFromNode(node) : nullptr;
 }
 
 // Returns true if `ancestor` is a shadow-including inclusive ancestor of `node`.
@@ -969,26 +1230,26 @@ bool includesShadow(const PrDomNode* ancestor, const PrDomNode* node) {
     return false;
 }
 
-// Fires the boundary events of the pointer's move from `from` to `to`, either of which may be null
-// (pointerevents4/#mouse-event-order): mouseout at the element left, and mouseleave at it and each of its
-// shadow-including ancestors that does not hold the element entered, innermost first; then mouseover at the element
-// entered, and mouseenter at each of its ancestors that does not hold the element left, outermost first. An element
-// that left the document hears nothing.
-void fireBoundaries(HtmlView* v, PrDomElement* PR_NULLABLE from, PrDomElement* PR_NULLABLE to, PrVec2 point) {
-    const PrAppEvent* event = &v->lastMove;
+// Fires the boundary events of a move from `from` to `to`, either of which may be null
+// (pointerevents4/#mouse-event-order), through `fire`, which takes the kind of event (Boundary), its target and its
+// related target: out at the element left, and leave at it and each of its shadow-including ancestors that does not
+// hold the element entered, innermost first; then over at the element entered, and enter at each of its ancestors that
+// does not hold the element left, outermost first. An element that left the document hears nothing.
+void fireBoundaries(HtmlView* v, PrDomElement* PR_NULLABLE from, PrDomElement* PR_NULLABLE to,
+        void (*fire)(HtmlView*, void*, Boundary, PrDomElement*, PrDomElement*), void* context) {
     if (from != nullptr && domIsConnected(from)) {
-        fireMouse(v, "mouseout", from, point, event, to);
+        fire(v, context, Boundary_Out, from, to);
         for (PrDomNode* at = prDomElementAsNode(from); at != nullptr; at = domShadowIncludingParent(at)) {
             PrDomElement* element = domElementFromNode(at);
             if (to != nullptr && includesShadow(at, prDomElementAsNode(to)))
                 break;
             if (element != nullptr)
-                fireMouse(v, "mouseleave", element, point, event, to);
+                fire(v, context, Boundary_Leave, element, to);
         }
     }
     if (to == nullptr || !domIsConnected(to))
         return;
-    fireMouse(v, "mouseover", to, point, event, from);
+    fire(v, context, Boundary_Over, to, from);
     RawArray<PrDomElement*> entered;
     for (PrDomNode* at = prDomElementAsNode(to); at != nullptr; at = domShadowIncludingParent(at)) {
         if (from != nullptr && includesShadow(at, prDomElementAsNode(from)))
@@ -998,9 +1259,197 @@ void fireBoundaries(HtmlView* v, PrDomElement* PR_NULLABLE from, PrDomElement* P
     }
     for (uint32_t i = entered.count; i > 0; --i) {
         if (domIsConnected(entered.data[i - 1]))
-            fireMouse(v, "mouseenter", entered.data[i - 1], point, event, from);
+            fire(v, context, Boundary_Enter, entered.data[i - 1], from);
     }
     entered.reset();
+}
+
+void pressText(HtmlView* v, PrDomElement* element, PrVec2 point, const PrAppEvent* event);
+
+// Presses a button of the host's pointer of `event` (pointerevents4/#dfn-pointerdown). The first button that goes down
+// fires a pointerdown, and a further one a pointermove (pointerevents4/#chorded-button-interactions). A pointerdown
+// that a listener cancels suppresses the press's compatibility mouse events. A press that the mousedown, if any, does
+// not cancel moves the focus (html/#focus-processing-model).
+PrHtmlViewEventResult pressPointer(HtmlView* view, const PrAppEvent* event) {
+    view->pointer = event->pointer.position;
+    view->pointed = true;
+    // A press on a scrollbar is the scrollbar's, and reaches nothing beneath it.
+    if (event->pointer.button == 0 && pressScrollbar(view, event->pointer.position))
+        return PrHtmlViewEventResult_Handled;
+    ViewHit hit = hitAt(view, event->pointer.position);
+    PrDomElement* element = hit.element;
+    if (element == nullptr)
+        return PrHtmlViewEventResult_Ignored;
+    HtmlPointer& pointer = pointerOf(view, event);
+    int16_t button = mouseButtonOf(event->pointer.button);
+    bool first = pointer.buttons == 0;
+    // A pointer that cannot hover fires a mousemove before it first touches
+    // (pointerevents4/#mapping-for-devices-that-do-not-support-hover).
+    if (first && !hovers(pointer.type) && pointer.primary)
+        fireMouse(view, "mousemove", element, hit.point, event);
+    pointer.buttons = uint16_t(pointer.buttons | buttonBit(button));
+    view->buttons = uint16_t(view->buttons | buttonBit(button));
+    processCapture(view, pointer, event);
+    PrDomNode* captured = pointer.captureTarget;
+    PrDomElement* target = captured != nullptr ? boundaryElement(captured) : element;
+    PrDomNode* targetNode = captured != nullptr ? captured : prDomElementAsNode(element);
+    prDomNodeRetain(targetNode);
+    movePointer(view, pointer, target, hit.point, event);
+    if (pointer.primary)
+        moveMouse(view, target, hit.point);
+    if (PrDomDocument* document = prDomNodeOwnerDocument(targetNode))
+        htmlPointerSetActiveDocument(&pointer, document);
+    // A pointer that cannot hover is captured by the element that it touches, as if its pointerdown's listeners ran
+    // after setPointerCapture (pointerevents4/#implicit-pointer-capture).
+    if (first && !hovers(pointer.type) && target != nullptr)
+        htmlPointerSetPending(&pointer, target);
+    if (first) {
+        htmlPointerSetDownTarget(&pointer, target);
+        if (!firePointer(pointer, "pointerdown", targetNode, hit.point, event, button, nullptr, 0))
+            pointer.preventMouse = true;
+    } else {
+        firePointer(pointer, "pointermove", targetNode, hit.point, event, button, nullptr, 0);
+    }
+    // The pointerdown's listeners may have taken the element out of its document, which then is neither active nor
+    // focused.
+    bool connected = domIsConnected(element);
+    if (connected)
+        designate(view, element, prHtmlDocumentSetActive);
+    if (button == 0) {
+        // A multi-click continues only on the element that it began on.
+        view->presses = element == view->pressElement && event->pointer.clicks > 1 ? event->pointer.clicks : 1;
+        view->pressElement = element;
+    }
+    notifyActivation(element);
+    bool proceed = true;
+    if (pointer.primary && !pointer.preventMouse && target != nullptr && domIsConnected(target))
+        proceed = fireMouse(view, "mousedown", target, hit.point, event);
+    if (proceed && connected) {
+        htmlFocusPress(element);
+        if (button == 0 && htmlTextControlIsEditable(element))
+            pressText(view, element, hit.point, event);
+    }
+    if (button == 0) {
+        release(view);
+        view->pressed = element;
+        prDomNodeRetain(prDomElementAsNode(element));
+    }
+    prDomNodeRelease(targetNode);
+    return PrHtmlViewEventResult_Handled;
+}
+
+// Releases the capture of `pointer` once its last button is up or it is canceled
+// (pointerevents4/#implicit-release-of-pointer-capture), and moves it to where it is with no capture: the element under
+// it, or out of the document for a pointer that cannot hover, which then is no longer active.
+void endPress(HtmlView* view, HtmlPointer& pointer, const PrAppEvent* event, PrDomElement* PR_NULLABLE under, PrVec2 point) {
+    htmlPointerSetPending(&pointer, nullptr);
+    processCapture(view, pointer, event);
+    pointer.preventMouse = false;
+    htmlPointerSetDownTarget(&pointer, nullptr);
+    PrDomElement* to = hovers(pointer.type) ? under : nullptr;
+    movePointer(view, pointer, to, point, event);
+    if (pointer.primary)
+        moveMouse(view, to, point);
+}
+
+// Releases a button of the host's pointer of `event` (pointerevents4/#dfn-pointerup). The last button that goes up
+// fires a pointerup, and an earlier one a pointermove. Its mouseup follows unless the press's pointerdown was canceled,
+// and then a click for the main button or an auxclick for another, which no canceled pointerdown suppresses
+// (pointerevents4/#click-auxclick-and-contextmenu).
+PrHtmlViewEventResult releasePointer(HtmlView* view, const PrAppEvent* event) {
+    view->pointer = event->pointer.position;
+    view->pointed = true;
+    if (event->pointer.button == 0 && view->thumbDragging) {
+        releaseThumb(view, event->pointer.position);
+        return PrHtmlViewEventResult_Handled;
+    }
+    HtmlPointer& pointer = pointerOf(view, event);
+    int16_t button = mouseButtonOf(event->pointer.button);
+    pointer.buttons = uint16_t(pointer.buttons & ~buttonBit(button));
+    view->buttons = uint16_t(view->buttons & ~buttonBit(button));
+    bool last = pointer.buttons == 0;
+    designate(view, nullptr, prHtmlDocumentSetActive);
+    ViewHit hit = hitAt(view, event->pointer.position);
+    PrDomElement* element = hit.element;
+    processCapture(view, pointer, event);
+    PrDomNode* captured = pointer.captureTarget;
+    PrDomElement* target = captured != nullptr ? boundaryElement(captured) : element;
+    PrDomNode* targetNode = captured != nullptr ? captured : element != nullptr ? prDomElementAsNode(element) : nullptr;
+    if (targetNode == nullptr) {
+        if (button == 0)
+            release(view);
+        return PrHtmlViewEventResult_Ignored;
+    }
+    prDomNodeRetain(targetNode);
+    movePointer(view, pointer, target, hit.point, event);
+    if (pointer.primary)
+        moveMouse(view, target, hit.point);
+    firePointer(pointer, last ? "pointerup" : "pointermove", targetNode, hit.point, event, button, nullptr, 0);
+    if (pointer.primary && !pointer.preventMouse && target != nullptr && domIsConnected(target))
+        fireMouse(view, "mouseup", target, hit.point, event);
+    // A click goes to the capture's target if the pointerup was captured, and otherwise to the nearest element that
+    // contained both the press's target and the release's.
+    PrDomElement* clicked = nullptr;
+    if (captured != nullptr) {
+        clicked = target;
+    } else if (pointer.downTarget != nullptr && element != nullptr) {
+        PrDomNode* common = prDomElementAsNode(element);
+        while (common != nullptr && !prDomNodeContains(common, prDomElementAsNode(pointer.downTarget)))
+            common = prDomNodeParentNode(common);
+        clicked = common != nullptr ? prDomElementQuery(prDomNodeAsEventTarget(common)) : nullptr;
+    }
+    if (clicked != nullptr)
+        prDomNodeRetain(prDomElementAsNode(clicked));
+    // A pointer that cannot hover leaves before its click
+    // (pointerevents4/#mapping-for-devices-that-do-not-support-hover).
+    if (last && !hovers(pointer.type))
+        endPress(view, pointer, event, element, hit.point);
+    if (clicked != nullptr) {
+        int32_t detail = button == 0 ? int32_t(view->presses) : 1;
+        firePointer(pointer, button == 0 ? "click" : "auxclick", prDomElementAsNode(clicked), hit.point, event,
+            button, nullptr, detail);
+        prDomNodeRelease(prDomElementAsNode(clicked));
+    }
+    if (last && hovers(pointer.type))
+        endPress(view, pointer, event, element, hit.point);
+    if (last && !hovers(pointer.type))
+        htmlPointerRemove(view->page, pointer.id);
+    if (button == 0)
+        release(view);
+    prDomNodeRelease(targetNode);
+    return PrHtmlViewEventResult_Handled;
+}
+
+// Suppresses the stream of the host's pointer of `event` (pointerevents4/#suppressing-a-pointer-event-stream): fires
+// pointercancel, pointerout and pointerleave, and releases its capture. A pointer that cannot hover is then no longer
+// active.
+void cancelPointer(HtmlView* view, const PrAppEvent* event) {
+    HtmlPointer& pointer = pointerOf(view, event);
+    PrDomNode* captured = pointer.captureTarget;
+    PrDomNode* target = captured;
+    if (target == nullptr && pointer.previous != nullptr)
+        target = prDomElementAsNode(pointer.previous);
+    if (target != nullptr) {
+        prDomNodeRetain(target);
+        if (prDomNodeIsConnected(target))
+            firePointer(pointer, "pointercancel", target, view->pointer, event, -1, nullptr, 0);
+        prDomNodeRelease(target);
+    }
+    pointer.buttons = 0;
+    movePointer(view, pointer, nullptr, view->pointer, event);
+    endPress(view, pointer, event, nullptr, view->pointer);
+    htmlPointerRemove(view->page, pointer.id);
+}
+
+// Handles the host's pointer of `event` leaving the view: the pointer leaves every element, and so does the legacy
+// mouse if the pointer is primary. A captured pointer stays where it is.
+void leavePointer(HtmlView* view, const PrAppEvent* event) {
+    HtmlPointer& pointer = pointerOf(view, event);
+    if (pointer.captureTarget != nullptr)
+        return;
+    movePointer(view, pointer, nullptr, view->pointer, event);
+    if (pointer.primary)
+        moveMouse(view, nullptr, view->pointer);
 }
 
 // Fires a synthetic click at `element`, as a key activates it (html/#fire-a-synthetic-pointer-event). The click runs
@@ -1591,6 +2040,8 @@ bool fireWheel(HtmlView* v, PrDomElement* element, PrVec2 point, const PrAppEven
     init.deltaY = double(delta.y);
     init.deltaMode = PrDomDeltaMode_Pixel;
     PrDomWheelEvent* wheel = prDomWheelEventCreate("wheel", &init);
+    PrDomMousePlace place = placeOf(element, point);
+    prDomMouseEventSetPlace(prDomMouseEventQuery(prDomWheelEventAsEvent(wheel)), &place);
     bool proceed = dispatchTrusted(prDomNodeAsEventTarget(prDomElementAsNode(element)), prDomWheelEventAsEvent(wheel));
     prDomEventRelease(prDomWheelEventAsEvent(wheel));
     return proceed;
@@ -1965,67 +2416,16 @@ PrHtmlViewEventResult handleEvent(HtmlView* view, const PrAppEvent* event, ViewE
             return PrHtmlViewEventResult_Handled;
         case PrAppEventKind_Scroll:
             return wheel(view, event, flags);
-        case PrAppEventKind_PointerDown: {
-            view->pointer = event->pointer.position;
-            view->pointed = true;
-            // A press on a scrollbar is the scrollbar's, and reaches nothing beneath it.
-            if (event->pointer.button == 0 && pressScrollbar(view, event->pointer.position))
-                return PrHtmlViewEventResult_Handled;
-            ViewHit hit = hitAt(view, event->pointer.position);
-            PrDomElement* element = hit.element;
-            if (element == nullptr)
-                return PrHtmlViewEventResult_Ignored;
-            int16_t button = mouseButtonOf(event->pointer.button);
-            view->buttons = uint16_t(view->buttons | buttonBit(button));
-            designate(view, element, prHtmlDocumentSetActive);
-            if (button == 0) {
-                // A multi-click continues only on the element that it began on.
-                view->presses = element == view->pressElement && event->pointer.clicks > 1 ? event->pointer.clicks : 1;
-                view->pressElement = element;
-            }
-            // A press that no listener cancels moves the focus (html/#focus-processing-model).
-            notifyActivation(element);
-            if (fireMouse(view, "mousedown", element, hit.point, event)) {
-                htmlFocusPress(element);
-                if (button == 0 && htmlTextControlIsEditable(element))
-                    pressText(view, element, hit.point, event);
-            }
-            if (button == 0) {
-                release(view);
-                view->pressed = element;
-                prDomNodeRetain(prDomElementAsNode(element));
-            }
+        case PrAppEventKind_PointerDown:
+            return pressPointer(view, event);
+        case PrAppEventKind_PointerUp:
+            return releasePointer(view, event);
+        case PrAppEventKind_PointerCancel:
+            cancelPointer(view, event);
             return PrHtmlViewEventResult_Handled;
-        }
-        case PrAppEventKind_PointerUp: {
-            view->pointer = event->pointer.position;
-            view->pointed = true;
-            if (event->pointer.button == 0 && view->thumbDragging) {
-                releaseThumb(view, event->pointer.position);
-                return PrHtmlViewEventResult_Handled;
-            }
-            int16_t button = mouseButtonOf(event->pointer.button);
-            view->buttons = uint16_t(view->buttons & ~buttonBit(button));
-            designate(view, nullptr, prHtmlDocumentSetActive);
-            ViewHit hit = hitAt(view, event->pointer.position);
-            PrDomElement* element = hit.element;
-            if (element != nullptr) {
-                fireMouse(view, "mouseup", element, hit.point, event);
-                // pointerevents4/#click: a click goes to the nearest element that contained both the press and the
-                // release.
-                if (button == 0 && view->pressed != nullptr) {
-                    PrDomNode* common = prDomElementAsNode(element);
-                    while (common != nullptr && !prDomNodeContains(common, prDomElementAsNode(view->pressed)))
-                        common = prDomNodeParentNode(common);
-                    PrDomElement* clicked = common != nullptr ? prDomElementQuery(prDomNodeAsEventTarget(common)) : nullptr;
-                    if (clicked != nullptr)
-                        fireMouse(view, "click", clicked, hit.point, event);
-                }
-            }
-            if (button == 0)
-                release(view);
-            return element != nullptr ? PrHtmlViewEventResult_Handled : PrHtmlViewEventResult_Ignored;
-        }
+        case PrAppEventKind_PointerLeave:
+            leavePointer(view, event);
+            return PrHtmlViewEventResult_Handled;
         default:
             return PrHtmlViewEventResult_Ignored;
     }
@@ -2087,6 +2487,11 @@ void prHtmlViewDestroy(PrHtmlView* PR_NULLABLE view) {
     endScrollbar(view);
     if (view->hovered != nullptr)
         prDomNodeRelease(prDomElementAsNode(view->hovered));
+    if (view->caretDocument != nullptr)
+        prDomNodeRelease(prDomDocumentAsNode(view->caretDocument));
+    if (view->presented != nullptr)
+        prDomNodeRelease(prDomDocumentAsNode(view->presented));
+    htmlPointersReset(view->page);
     for (uint32_t i = 0; i < view->frames.count; ++i)
         prLayoutCompositorRemove(view->compositor, view->frames.data[i].embed);
     // An embedded document's slot shows nothing once the view is gone.
@@ -2430,6 +2835,19 @@ PrHtmlViewEventResult prHtmlViewEvent(PrHtmlView* view, const PrAppEvent* event)
     if (event->kind == PrAppEventKind_Scroll)
         forwardAllScrolls(view);
     return handleEvent(view, event, scrollInCompositor(view->inbox, event));
+}
+
+void prHtmlMouseEventResolvePlace(PrDomMouseEvent* event) {
+    PrDomMousePlace place{};
+    if (!prDomMouseEventPlace(event, &place) || place.resolved)
+        return;
+    PrDomEvent* base = prDomMouseEventAsEvent(event);
+    PrDomElement* element = prDomElementQuery(prDomEventTarget(base));
+    PrDomMouseEventInit members = prDomMouseEventMembers(event);
+    if (element != nullptr)
+        resolvePlace(element, PrVec2{float(members.clientX), float(members.clientY)}, &place);
+    place.resolved = true;
+    prDomMouseEventSetPlace(event, &place);
 }
 
 void prHtmlViewPostEvent(PrHtmlView* view, const PrAppEvent* event) {

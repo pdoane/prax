@@ -35,6 +35,7 @@ typedef struct PrDomUiEvent PrDomUiEvent;
 typedef struct PrDomFocusEvent PrDomFocusEvent;
 typedef struct PrDomMouseEvent PrDomMouseEvent;
 typedef struct PrDomWheelEvent PrDomWheelEvent;
+typedef struct PrDomPointerEvent PrDomPointerEvent;
 typedef struct PrDomKeyboardEvent PrDomKeyboardEvent;
 typedef struct PrDomCompositionEvent PrDomCompositionEvent;
 typedef struct PrDomInputEvent PrDomInputEvent;
@@ -109,6 +110,7 @@ enum {
     PrDomEventKind_AnimationPlayback,  // web-animations-1/#the-animationplaybackevent-interface
     PrDomEventKind_Mouse,              // pointerevents4/#mouseevent-interface
     PrDomEventKind_Wheel,              // pointerevents4/#interface-wheelevent
+    PrDomEventKind_Pointer,            // pointerevents4/#pointerevent-interface
     PrDomEventKind_Keyboard,           // uievents/#interface-keyboardevent
     PrDomEventKind_Composition,        // uievents/#interface-compositionevent
     PrDomEventKind_Input,              // uievents/#interface-inputevent
@@ -326,8 +328,10 @@ typedef uint16_t PrDomModifiers;
 // Returns the modifier that a key value names, in the form that getModifierState takes, or zero if it names none.
 PrDomModifiers prDomModifiersFromKey(PrStringView key);
 
-// The members of MouseEventInit (pointerevents4/#dom-mouseeventinit), and of the EventModifierInit that it extends
-// (uievents/#dictdef-eventmodifierinit).
+// The members of MouseEventInit (pointerevents4/#dom-mouseeventinit), of the EventModifierInit that it extends
+// (uievents/#dictdef-eventmodifierinit), and of Pointer Lock's partial dictionary
+// (pointerlock-2/#dom-mouseevent-movementx). movementX and movementY are the pointer's movement, in CSS pixels, since
+// the previous mousemove in the target's window.
 typedef struct PrDomMouseEventInit {
     PrDomUiEventInit ui;
     PrDomModifiers modifiers;
@@ -335,6 +339,8 @@ typedef struct PrDomMouseEventInit {
     double screenY;
     double clientX;
     double clientY;
+    double movementX;
+    double movementY;
     int16_t button;                 // button that changed: 0 the main, 1 the auxiliary, 2 the secondary
     uint16_t buttons;               // buttons held, one bit each: 1 the main, 2 the secondary, 4 the auxiliary
     PrDomEventTarget* PR_NULLABLE relatedTarget;
@@ -355,6 +361,30 @@ PrDomMouseEvent* prDomMouseEventCreate(PrStringView type, const PrDomMouseEventI
 
 // Returns the event's members, as its init gave them. The related target is retargeted by the current dispatch.
 PrDomMouseEventInit prDomMouseEventMembers(PrDomMouseEvent* event);
+
+// The position at which a MouseEvent occurred. The user agent records it when it dispatches the event, and the event
+// keeps it afterwards. All values are in CSS pixels. pageX and pageY are relative to the initial containing block
+// (cssom-view-1/#dom-mouseevent-pagex). offsetX and offsetY are relative to the padding edge of the target's box
+// (cssom-view-1/#dom-mouseevent-offsetx). layerX and layerY are relative to the border box of the nearest box, starting
+// from the target's, that paints as a whole within its stacking context, or to the initial containing block if there is
+// none. The offset and layer coordinates depend on the layout, so the user agent may leave them unresolved, equal to
+// the page coordinates, and resolve them on first read while the event is dispatched.
+typedef struct PrDomMousePlace {
+    double pageX;
+    double pageY;
+    double offsetX;
+    double offsetY;
+    double layerX;
+    double layerY;
+    bool resolved;      // true if the offset and layer coordinates are resolved
+} PrDomMousePlace;
+
+// Records where the event occurred.
+void prDomMouseEventSetPlace(PrDomMouseEvent* event, const PrDomMousePlace* place);
+
+// Writes where the event occurred to `out` and returns true if its dispatcher recorded it. An event created by script
+// has no recorded place, and initMouseEvent clears it.
+bool prDomMouseEventPlace(const PrDomMouseEvent* event, PrDomMousePlace* out);
 
 // Initializes the event with the steps of the legacy initMouseEvent (pointerevents4/#dom-mouseevent-initmouseevent),
 // from every member of `init` except composed and buttons, which the event keeps. Does nothing while the event is being
@@ -402,6 +432,71 @@ PrDomWheelEvent* prDomWheelEventCreate(PrStringView type, const PrDomWheelEventI
 
 // Returns the event's members, as its init gave them. The related target is retargeted by the current dispatch.
 PrDomWheelEventInit prDomWheelEventMembers(PrDomWheelEvent* event);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// PointerEvent : MouseEvent (pointerevents4)
+//
+// A pointer's orientation has two forms, tilts and angles (pointerevents4/#dom-pointerevent-tiltx,
+// pointerevents4/#dom-pointerevent-altitudeangle). If an init gives only one form, the event computes the other from
+// it.
+
+// Converts a PointerEvent to each interface that it inherits from.
+PR_HANDLE_UPCAST(DomPointerEvent, DomMouseEvent, MouseEvent)
+PR_HANDLE_UPCAST(DomPointerEvent, DomUiEvent, UiEvent)
+PR_HANDLE_UPCAST(DomPointerEvent, DomEvent, Event)
+
+// The members of PointerEventInit (pointerevents4/#dom-pointereventinit). The tilts and the angles have no default, so
+// an init says whether it gives them. The coalesced and predicted events need only be valid during the call, and the
+// created event takes its own references.
+typedef struct PrDomPointerEventInit {
+    PrDomMouseEventInit mouse;
+    int32_t pointerId;
+    double width;
+    double height;
+    float pressure;
+    float tangentialPressure;
+    int32_t tiltX;
+    int32_t tiltY;
+    int32_t twist;
+    double altitudeAngle;
+    double azimuthAngle;
+    PrStringView pointerType;       // "mouse", "pen", "touch", or another string, or empty
+    bool isPrimary;
+    bool hasTiltX;
+    bool hasTiltY;
+    bool hasAltitudeAngle;
+    bool hasAzimuthAngle;
+    int32_t persistentDeviceId;
+    PrDomPointerEvent* PR_NONNULL const* PR_NULLABLE coalescedEvents;
+    uint32_t coalescedCount;
+    PrDomPointerEvent* PR_NONNULL const* PR_NULLABLE predictedEvents;
+    uint32_t predictedCount;
+} PrDomPointerEventInit;
+
+// Returns an init with the defaults of PointerEventInit: a width and height of 1, and every other member false, null,
+// empty or zero.
+static inline PrDomPointerEventInit prDomPointerEventInitDefault(void) {
+    PrDomPointerEventInit value = {.mouse = prDomMouseEventInitDefault(), .width = 1, .height = 1};
+    return value;
+}
+
+// Returns an Event as a PointerEvent, or null if it is not one.
+PrDomPointerEvent* PR_NULLABLE prDomPointerEventQuery(PrDomEvent* PR_NULLABLE object);
+
+// Creates a PointerEvent of `type`, with one reference that the caller holds. The event holds a reference to each of
+// its coalesced and predicted events. A null `init` means prDomPointerEventInitDefault.
+PrDomPointerEvent* prDomPointerEventCreate(PrStringView type, const PrDomPointerEventInit* PR_NULLABLE init);
+
+// Returns the event's members, with both forms of its orientation. The pointer type is valid as long as the event is.
+// The returned init leaves the coalesced and predicted events empty.
+PrDomPointerEventInit prDomPointerEventMembers(PrDomPointerEvent* event);
+
+// Returns the event's coalesced events (pointerevents4/#dom-pointerevent-getcoalescedevents) or its predicted events
+// (pointerevents4/#dom-pointerevent-getpredictedevents), and their number. The events are valid as long as the event
+// is. The dispatch of a trusted event sets their targets as it sets the event's. Those of an event that script
+// dispatches keep their last target.
+PrDomPointerEvent* PR_NONNULL const* PR_NULLABLE prDomPointerEventCoalesced(const PrDomPointerEvent* event, uint32_t* count);
+PrDomPointerEvent* PR_NONNULL const* PR_NULLABLE prDomPointerEventPredicted(const PrDomPointerEvent* event, uint32_t* count);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // KeyboardEvent : UIEvent (uievents)

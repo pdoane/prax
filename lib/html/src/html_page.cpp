@@ -4334,6 +4334,7 @@ void prHtmlPageDestroy(PrHtmlPage* PR_NULLABLE page) {
     page->inOrder.reset();
     dropElementEvents(page);
     page->elementEvents.reset();
+    htmlPointersReset(page);
     htmlImagesDrop(page->window);
     closeWindow(page);
     if (page->host.closed != nullptr)

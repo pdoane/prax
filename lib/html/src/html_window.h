@@ -403,6 +403,10 @@ PrHtmlWindow* PR_NULLABLE htmlFrameWindow(const PrDomElement* container);
 // document or a document that its browsing context no longer shows.
 PrDomElement* PR_NULLABLE htmlFrameContainer(const PrDomDocument* document);
 
+// Returns the top-level window of `window`: the window whose document no frame holds.
+PrHtmlWindow* htmlTopWindow(PrHtmlWindow* window);
+const PrHtmlWindow* htmlTopWindow(const PrHtmlWindow* window);
+
 // Returns the window of the frame at `index` among the window's frames in the tree order of their containers.
 PrHtmlWindow* PR_NULLABLE htmlWindowFrameInTreeOrder(const PrHtmlWindow* window, uint32_t index);
 

@@ -1019,6 +1019,17 @@ PrDomElement* PR_NULLABLE htmlFrameContainer(const PrDomDocument* document) {
     return nullptr;
 }
 
+PrHtmlWindow* htmlTopWindow(PrHtmlWindow* window) {
+    PrHtmlWindow* top = window;
+    while (top->parent != nullptr)
+        top = top->parent;
+    return top;
+}
+
+const PrHtmlWindow* htmlTopWindow(const PrHtmlWindow* window) {
+    return htmlTopWindow(const_cast<PrHtmlWindow*>(window));
+}
+
 PrHtmlWindow* PR_NULLABLE htmlWindowFrameInTreeOrder(const PrHtmlWindow* window, uint32_t index) {
     if (index >= window->frames.count)
         return nullptr;

@@ -17,7 +17,9 @@
 #include "pr/html.h"
 #include "pr/html_console_quickjs.h"
 #include "pr/html_history.h"
+#include "pr/html_pointer.h"
 #include "pr/html_storage.h"
+#include "pr/html_view.h"
 #include "pr/integer.h"
 #include "pr/memory.h"
 #include "pr/quickjs_binding.h"
@@ -299,6 +301,27 @@ JSValue setMarkup(JSContext* ctx, JSValueConst elementObject, JSValueConst input
     }
     PrStatus status = prHtmlSetOuterHtml(element, value.value());
     return status == PrStatus_Ok ? JS_UNDEFINED : jsDomExceptionThrow(ctx, "NoModificationAllowedError");
+}
+
+// pointerevents4/#dom-element-setpointercapture, pointerevents4/#dom-element-releasepointercapture and
+// pointerevents4/#dom-element-haspointercapture, selected by the magic: 0, 1 and 2. The pointer id is a long.
+JSValue pointerCapture(JSContext* ctx, JSValueConst elementObject, int argc, JSValueConst* argv, int magic) {
+    PrDomElement* element = jsThis<PrDomElement>(ctx, elementObject, prJsDomElementClass);
+    int32_t id = 0;
+    if (element == nullptr || !jsArgCount(ctx, argc, 1) || JS_ToInt32(ctx, &id, argv[0]) < 0)
+        return JS_EXCEPTION;
+    if (magic == 2)
+        return JS_NewBool(ctx, prHtmlElementHasPointerCapture(element, id));
+    PrStatus status = PrStatus_Ok;
+    if (magic == 0)
+        status = prHtmlElementSetPointerCapture(element, id);
+    else
+        status = prHtmlElementReleasePointerCapture(element, id);
+    if (status == PrStatus_NotFound)
+        return jsDomExceptionThrow(ctx, "NotFoundError");
+    if (status == PrStatus_InvalidState)
+        return jsDomExceptionThrow(ctx, "InvalidStateError");
+    return JS_UNDEFINED;
 }
 
 JSValue insertAdjacentHtml(JSContext* ctx, JSValueConst elementObject, int argc, JSValueConst* argv) {
@@ -3412,6 +3435,9 @@ constexpr JSCFunctionListEntry kDomElementProto[] = {
     PR_JS_MAGIC_GET_SET("innerHTML", markup, setMarkup, 0),
     PR_JS_MAGIC_GET_SET("outerHTML", markup, setMarkup, 1),
     PR_JS_METHOD("insertAdjacentHTML", 2, insertAdjacentHtml),
+    PR_JS_MAGIC("setPointerCapture", 1, pointerCapture, 0),
+    PR_JS_MAGIC("releasePointerCapture", 1, pointerCapture, 1),
+    PR_JS_MAGIC("hasPointerCapture", 1, pointerCapture, 2),
 };
 
 // The members that HTML adds to Document, in the DOM's class.
@@ -3464,6 +3490,45 @@ constexpr JSCFunctionListEntry kStorageProto[] = {
 constexpr JSCFunctionListEntry kShadowRootProto[] = {
     PR_JS_GET_SET("innerHTML", shadowMarkup, setShadowMarkup),
     PR_JS_GET("activeElement", activeElement),
+};
+
+// Returns one of a MouseEvent's position coordinates, chosen by `magic` in the order pageX, pageY, offsetX, offsetY,
+// layerX, layerY. An event that the user agent dispatched returns the place recorded at dispatch (PrDomMousePlace),
+// whose offset and layer coordinates are resolved on their first read during the dispatch. For any other event, the
+// page coordinates are the client coordinates plus the scroll of the current realm's window
+// (cssom-view-1/#dom-mouseevent-pagex), and the offset and layer coordinates equal the page coordinates
+// (cssom-view-1/#dom-mouseevent-offsetx).
+JSValue mousePlaceGet(JSContext* ctx, JSValueConst eventObject, int magic) {
+    PrDomMouseEvent* event = jsThis<PrDomMouseEvent>(ctx, eventObject, prJsDomMouseEventClass);
+    if (event == nullptr)
+        return JS_EXCEPTION;
+    PrDomMousePlace place{};
+    bool placed = prDomMouseEventPlace(event, &place);
+    bool dispatching = prDomEventPhase(prDomMouseEventAsEvent(event)) != PrDomEventPhase_None;
+    if (placed && !place.resolved && magic >= 2 && dispatching) {
+        prHtmlMouseEventResolvePlace(event);
+        prDomMouseEventPlace(event, &place);
+    }
+    if (!placed) {
+        PrDomMouseEventInit members = prDomMouseEventMembers(event);
+        PrHtmlWindow* window = globalWindow(ctx);
+        place.pageX = members.clientX + (window != nullptr ? prHtmlWindowScrollX(window) : 0);
+        place.pageY = members.clientY + (window != nullptr ? prHtmlWindowScrollY(window) : 0);
+        place.offsetX = place.layerX = place.pageX;
+        place.offsetY = place.layerY = place.pageY;
+    }
+    const double values[] = {place.pageX, place.pageY, place.offsetX, place.offsetY, place.layerX, place.layerY};
+    return JS_NewFloat64(ctx, values[magic]);
+}
+
+// The members of CSSOM View that HTML adds to MouseEvent, in the DOM's class, and layerX and layerY.
+constexpr JSCFunctionListEntry kMouseEventProto[] = {
+    PR_JS_MAGIC_GET("pageX", mousePlaceGet, 0),
+    PR_JS_MAGIC_GET("pageY", mousePlaceGet, 1),
+    PR_JS_MAGIC_GET("offsetX", mousePlaceGet, 2),
+    PR_JS_MAGIC_GET("offsetY", mousePlaceGet, 3),
+    PR_JS_MAGIC_GET("layerX", mousePlaceGet, 4),
+    PR_JS_MAGIC_GET("layerY", mousePlaceGet, 5),
 };
 
 // The members that HTML gives HTML, SVG and MathML elements alike: HTMLOrSVGElement's members and GlobalEventHandlers.
@@ -4321,6 +4386,7 @@ void jsHtmlBind(JSContext* ctx) {
         {prJsDomElementClass, kDomElementProto, int(countOf(kDomElementProto))},
         {prJsDomDocumentClass, kDocumentProto, int(countOf(kDocumentProto))},
         {prJsDomShadowRootClass, kShadowRootProto, int(countOf(kShadowRootProto))},
+        {prJsDomMouseEventClass, kMouseEventProto, int(countOf(kMouseEventProto))},
     };
     for (const Extension& extended : extensions) {
         JSValue proto = JS_GetClassProto(ctx, extended.id);

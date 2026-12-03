@@ -10,6 +10,7 @@
 #include "pr/html.h"
 #include "pr/html_forms.h"
 #include "pr/html_page.h"
+#include "pr/html_pointer.h"
 #include "pr/html_structure.h"
 #include "pr/html_view.h"
 #include "pr/image_select.h"
@@ -562,6 +563,37 @@ void wheelDown(Viewed& page, PrVec2 point, float pixels) {
         PrLayoutWheelPhase_Unknown, false, page.now);
     frameOf(page);
 }
+
+// Records the events at each element of a page as type@id, and joins those of an input.
+struct PointerLog {
+    Array<String> log;
+    bool cancelDown = false;
+    PrDomElement* capture = nullptr;
+
+    static void record(void* context, PrDomEvent* event) {
+        PointerLog& self = *static_cast<PointerLog*>(context);
+        PrStringView type = prDomEventType(event);
+        PrDomElement* element = prDomElementQuery(prDomEventCurrentTarget(event));
+        PrStringView id = element != nullptr ? prDomElementGetAttribute(element, "id") : PrStringView{"?"};
+        self.log.push(format("{}@{}", type, id));
+        if (type == "pointerdown" && self.cancelDown)
+            prDomEventPreventDefault(event);
+        if (type == "pointerdown" && self.capture != nullptr) {
+            PrDomPointerEvent* pointer = prDomPointerEventQuery(event);
+            prHtmlElementSetPointerCapture(self.capture, prDomPointerEventMembers(pointer).pointerId);
+        }
+    }
+
+    String take() {
+        String joined;
+        for (const String& entry : log) {
+            joined.append(entry);
+            joined.append(' ');
+        }
+        log.clear();
+        return joined;
+    }
+};
 
 } // namespace
 
@@ -1691,6 +1723,55 @@ TEST_CASE("the pointer reaches the elements of a frame's document, in that docum
     CHECK(heard == Array<String>({"mousedown 5,10"}));
 }
 
+TEST_CASE("a mouse event records where it occurred: on the page, in its target's padding box, and in its layer") {
+    // The container is positioned and scaled by 2 from its top left, which is 20 down the page. The target's border box
+    // is 3 in from the container's left, with a border of 2.
+    Viewed page("<style>body { margin: 0; height: 2000px }</style>"
+        "<div id=c style='position: relative; margin-top: 20px; transform: scale(2); transform-origin: 0 0'>"
+        "<div id=t style='width: 10px; height: 10px; border: 2px solid; margin-left: 3px'></div></div>");
+    PrCssScrollToOptions scroll{.hasTop = true, .top = 10};
+    prHtmlWindowScroll(prHtmlPageWindow(page.page), &scroll);
+    prHtmlViewUpdate(page.view);
+    struct Heard {
+        bool placed = false;
+        PrDomMousePlace place{};
+    } heard;
+    PrDomEventListener listener{
+        [](void* context, PrDomEvent* event) {
+            Heard& h = *static_cast<Heard*>(context);
+            // The offset and layer coordinates are unresolved until a listener asks for them.
+            PrDomMousePlace unresolved{};
+            REQUIRE(prDomMouseEventPlace(prDomMouseEventQuery(event), &unresolved));
+            CHECK_FALSE(unresolved.resolved);
+            CHECK(unresolved.offsetX == unresolved.pageX);
+            prHtmlMouseEventResolvePlace(prDomMouseEventQuery(event));
+            h.placed = prDomMouseEventPlace(prDomMouseEventQuery(event), &h.place);
+        },
+        &heard,
+        1,
+        nullptr,
+        nullptr,
+    };
+    PrDomEventTarget* target = prDomNodeAsEventTarget(prDomElementAsNode(page.byId("t")));
+    prDomEventTargetAddEventListener(target, "mousedown", &listener, nullptr);
+    // The container's top left is at (0, 10) in the viewport. The press at (16, 20) is at (8, 5) in the container, (5,
+    // 5) in the target's border box, and (3, 3) in its padding box.
+    clickAt(page, PrVec2{16, 20});
+    REQUIRE(heard.placed);
+    CHECK(heard.place.pageX == 16.0);
+    CHECK(heard.place.pageY == 30.0);
+    CHECK(heard.place.offsetX == 3.0);
+    CHECK(heard.place.offsetY == 3.0);
+    CHECK(heard.place.layerX == 16.0);
+    CHECK(heard.place.layerY == 10.0);
+
+    // An event that script makes records no place.
+    PrDomMouseEvent* made = prDomMouseEventCreate("mousedown", nullptr);
+    PrDomMousePlace place{};
+    CHECK_FALSE(prDomMouseEventPlace(made, &place));
+    prDomEventRelease(prDomMouseEventAsEvent(made));
+}
+
 TEST_CASE("the wheel scrolls a frame's document, then the page around it, unless the frame's root contains the scroll") {
     const bool kContains[] = {false, true};
     for (bool contain : kContains) {
@@ -1826,6 +1907,89 @@ TEST_CASE("a pointer's move fires mousemove, and its entry and exit the boundary
     // Leaving inner for its parent leaves inner alone.
     CHECK(moveTo(10, 30) == "mouseout@inner mouseout@outer mouseleave@inner mouseover@outer mousemove@outer ");
     CHECK(moveTo(10, 70) == "mouseout@outer mouseleave@outer mouseover@other mouseenter@other mousemove@other ");
+}
+
+TEST_CASE("a pointer's events come before its mouse events, which a canceled pointerdown suppresses but not its click") {
+    Viewed page("<style>body { margin: 0 } div { height: 50px }</style><div id=a></div><div id=b></div>");
+    prHtmlViewUpdate(page.view);
+    page.settle();
+    PointerLog log;
+    PrDomEventListener listener{PointerLog::record, &log, 1, nullptr, nullptr};
+    const char* const kTypes[] = {
+        "pointerover", "pointerenter", "pointermove", "pointerdown", "pointerup", "mouseover", "mouseenter",
+        "mousemove", "mousedown", "mouseup", "click",
+    };
+    for (const char* type : kTypes)
+        prDomEventTargetAddEventListener(prDomElementAsEventTarget(page.byId("a")), type, &listener, nullptr);
+    auto send = [&](PrAppEventKind kind) {
+        PrAppEvent event{.kind = kind, .pointer = {.position = PrVec2{10, 10}}};
+        prHtmlViewEvent(page.view, &event);
+        prHtmlViewUpdate(page.view);
+        page.settle();
+        return log.take();
+    };
+    CHECK(send(PrAppEventKind_PointerMove) ==
+        "pointerover@a pointerenter@a mouseover@a mouseenter@a pointermove@a mousemove@a ");
+    CHECK(send(PrAppEventKind_PointerDown) == "pointerdown@a mousedown@a ");
+    CHECK(send(PrAppEventKind_PointerUp) == "pointerup@a mouseup@a click@a ");
+    log.cancelDown = true;
+    CHECK(send(PrAppEventKind_PointerDown) == "pointerdown@a ");
+    CHECK(send(PrAppEventKind_PointerUp) == "pointerup@a click@a ");
+    // The press's end lifts the suppression.
+    log.cancelDown = false;
+    CHECK(send(PrAppEventKind_PointerDown) == "pointerdown@a mousedown@a ");
+}
+
+TEST_CASE("a pointer captured in its pointerdown sends its events to the capture until its pointerup releases it") {
+    Viewed page("<style>body { margin: 0 } div { height: 50px }</style><div id=a></div><div id=b></div>");
+    prHtmlViewUpdate(page.view);
+    page.settle();
+    PointerLog log;
+    log.capture = page.byId("a");
+    PrDomEventListener listener{PointerLog::record, &log, 1, nullptr, nullptr};
+    const char* const kTypes[] = {
+        "pointerdown", "pointermove", "pointerup", "gotpointercapture", "lostpointercapture", "pointerover",
+        "pointerout", "click",
+    };
+    const char* const kIds[] = {"a", "b"};
+    for (const char* id : kIds) {
+        for (const char* type : kTypes)
+            prDomEventTargetAddEventListener(prDomElementAsEventTarget(page.byId(id)), type, &listener, nullptr);
+    }
+    auto send = [&](PrAppEventKind kind, float y) {
+        PrAppEvent event{.kind = kind, .pointer = {.position = PrVec2{10, y}}};
+        prHtmlViewEvent(page.view, &event);
+        prHtmlViewUpdate(page.view);
+        page.settle();
+        return log.take();
+    };
+    send(PrAppEventKind_PointerMove, 10);
+    CHECK(send(PrAppEventKind_PointerDown, 10) == "pointerdown@a ");
+    // The next event puts the capture in force, and goes to it though the pointer is over b.
+    CHECK(send(PrAppEventKind_PointerMove, 70) == "gotpointercapture@a pointermove@a ");
+    CHECK(prHtmlElementHasPointerCapture(page.byId("a"), 1));
+    // The pointerup is captured, and so is its click. Its end releases the capture, and the pointer enters b.
+    CHECK(send(PrAppEventKind_PointerUp, 70) == "pointerup@a click@a lostpointercapture@a pointerout@a pointerover@b ");
+    CHECK_FALSE(prHtmlElementHasPointerCapture(page.byId("a"), 1));
+}
+
+TEST_CASE("an active pointer belongs to the top-level traversable, and stays active as it navigates") {
+    Viewed page("<style>body { margin: 0 } div { height: 50px }</style><div id=a></div>");
+    prHtmlViewUpdate(page.view);
+    page.settle();
+    PrAppEvent down{.kind = PrAppEventKind_PointerDown, .pointer = {.position = PrVec2{10, 10}}};
+    prHtmlViewEvent(page.view, &down);
+    page.settle();
+    REQUIRE(prHtmlPageLoad(page.page, "<div id=b></div>", "https://example.test/next", nullptr) == PrStatus_Ok);
+    page.settle();
+    // The pointer is still active, with its button down, though its events went to the previous document, so the new
+    // document's element takes no capture.
+    CHECK(prHtmlElementSetPointerCapture(page.byId("b"), 1) == PrStatus_Ok);
+    CHECK_FALSE(prHtmlElementHasPointerCapture(page.byId("b"), 1));
+    PrAppEvent up{.kind = PrAppEventKind_PointerUp, .pointer = {.position = PrVec2{10, 10}}};
+    prHtmlViewEvent(page.view, &up);
+    page.settle();
+    CHECK(prHtmlElementSetPointerCapture(page.byId("b"), 1) == PrStatus_Ok);
 }
 
 TEST_CASE("a pointer that moves while the layout thread lays out hovers as the view next updates") {

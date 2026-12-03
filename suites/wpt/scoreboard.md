@@ -52,7 +52,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-anchor-position          |     520/526 |   10379/13918 |   74.5% |
 | css/css-animations               |     206/207 |     1201/1509 |   79.5% |
 | css/css-backgrounds              |     858/859 |     6381/6946 |   91.8% |
-| css/css-borders                  |     181/181 |     1428/1670 |   85.5% |
+| css/css-borders                  |     181/181 |     1431/1670 |   85.6% |
 | css/css-box                      |     148/148 |      960/1132 |   84.8% |
 | css/css-break                    |   1250/1250 |     1014/1915 |   52.9% |
 | css/css-cascade                  |     157/157 |      844/1152 |   73.2% |
@@ -116,7 +116,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-writing-modes            |   1234/1234 |     1295/1555 |   83.2% |
 | css/css-zoom                     |         1/1 |           1/1 |  100.0% |
 | css/cssom                        |     283/283 |     3478/4403 |   78.9% |
-| css/cssom-view                   |     236/238 |     1917/2582 |   74.2% |
+| css/cssom-view                   |     236/238 |     1928/2582 |   74.6% |
 | css/fetching                     |         0/1 |           1/1 |  100.0% |
 | css/fill-stroke                  |       11/11 |       374/410 |   91.2% |
 | css/filter-effects               |     389/392 |     3151/3308 |   95.2% |
@@ -124,7 +124,7 @@ their rows; the diff of a change to it is what the change did.
 | css/mediaqueries                 |       94/94 |       444/478 |   92.8% |
 | css/motion                       |     148/148 |     4810/5061 |   95.0% |
 | css/printing                     |       31/31 |         21/31 |   67.7% |
-| css/selectors                    |     518/527 |     5780/6069 |   95.2% |
+| css/selectors                    |     519/527 |     5782/6069 |   95.2% |
 | resize-observer                  |       37/39 |       121/135 |   89.6% |
 | web-animations                   |         1/1 |       164/218 |   75.2% |
 | web-animations/animation-model   |       34/34 |     2253/2792 |   80.6% |
@@ -133,7 +133,7 @@ their rows; the diff of a change to it is what the change did.
 | web-animations/interfaces        |       46/47 |       702/868 |   80.8% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       30/34 |       378/404 |   93.5% |
-| **total**                        | 32330/32502 | 177464/214077 |   82.8% |
+| **total**                        | 32331/32502 | 177480/214077 |   82.9% |
 
 ## dom
 
@@ -143,7 +143,7 @@ their rows; the diff of a change to it is what the change did.
 | dom/abort                        |       9/9 |         40/40 |  100.0% |
 | dom/collections                  |     12/12 |         50/56 |   89.2% |
 | dom/crashtests                   |       4/4 |           4/4 |  100.0% |
-| dom/events                       |   196/202 |       616/846 |   72.8% |
+| dom/events                       |   196/202 |       617/846 |   72.9% |
 | dom/lists                        |       5/5 |       187/189 |   98.9% |
 | dom/nodes                        |   396/404 |   14587/15295 |   95.3% |
 | dom/ranges                       |     72/72 |   44512/44706 |   99.5% |
@@ -152,13 +152,13 @@ their rows; the diff of a change to it is what the change did.
 | domparsing/tentative             |     25/36 |       42/1104 |    3.8% |
 | input-events                     |     32/34 |      118/3248 |    3.6% |
 | intersection-observer            |   110/113 |       284/347 |   81.8% |
-| pointerevents                    |   102/228 |       196/667 |   29.3% |
+| pointerevents                    |   175/228 |     1007/1367 |   73.6% |
 | pointerevents/bugs               |       1/2 |           0/2 |    0.0% |
-| pointerevents/compat             |     10/15 |          7/52 |   13.4% |
+| pointerevents/compat             |     12/15 |         24/56 |   42.8% |
 | pointerevents/crashtests         |       1/1 |           1/1 |  100.0% |
 | pointerevents/parsing            |       3/3 |          9/15 |   60.0% |
-| pointerevents/persistentDeviceId |       2/3 |           1/4 |   25.0% |
-| pointerevents/pointerlock        |       3/8 |           0/8 |    0.0% |
+| pointerevents/persistentDeviceId |       2/3 |           4/4 |  100.0% |
+| pointerevents/pointerlock        |       1/8 |           0/8 |    0.0% |
 | selection                        |     93/95 |   33738/33845 |   99.6% |
 | selection/anonymous              |       3/3 |         13/13 |  100.0% |
 | selection/bidi                   |       3/3 |         18/92 |   19.5% |
@@ -176,19 +176,19 @@ their rows; the diff of a change to it is what the change did.
 | shadow-dom/reference-target      |     14/15 |         1/635 |    0.1% |
 | shadow-dom/untriaged             |     59/59 |       242/256 |   94.5% |
 | uievents                         |       4/4 |       154/174 |   88.5% |
-| uievents/click                   |       3/7 |           3/7 |   42.8% |
+| uievents/click                   |       4/7 |           4/9 |   44.4% |
 | uievents/constructors            |       2/2 |         21/21 |  100.0% |
 | uievents/focusevents             |       1/1 |           2/2 |  100.0% |
-| uievents/interface               |       2/3 |           0/6 |    0.0% |
+| uievents/interface               |       2/3 |           4/6 |   66.6% |
 | uievents/keyboard                |       6/6 |         17/17 |  100.0% |
 | uievents/legacy                  |       1/1 |           4/4 |  100.0% |
 | uievents/legacy-domevents-tests  |       4/4 |           4/5 |   80.0% |
-| uievents/mouse                   |     22/23 |        29/140 |   20.7% |
+| uievents/mouse                   |     22/23 |        96/146 |   65.7% |
 | uievents/order-of-events         |     13/16 |         11/17 |   64.7% |
 | uievents/textInput               |       5/7 |          7/22 |   31.8% |
 | webidl                           |       2/2 |       167/192 |   86.9% |
 | webidl/ecmascript-binding        |     42/43 |       238/314 |   75.7% |
-| **total**                        | 1677/1878 | 100214/115941 |   86.4% |
+| **total**                        | 1751/1878 | 101118/116653 |   86.6% |
 
 ## encoding
 
@@ -231,12 +231,12 @@ their rows; the diff of a change to it is what the change did.
 | html/rendering                                      |   487/490 |   10942/11508 |   95.0% |
 | html/scripting                                      |       3/3 |           1/4 |   25.0% |
 | html/select                                         |       1/1 |           1/1 |  100.0% |
-| html/semantics                                      | 2546/2913 |   10980/20240 |   54.2% |
+| html/semantics                                      | 2547/2913 |   11207/20494 |   54.6% |
 | html/syntax                                         |   249/250 |     6684/6914 |   96.6% |
 | html/the-xhtml-syntax                               |     15/15 |   21368/25609 |   83.4% |
-| html/user-activation                                |     14/21 |         32/46 |   69.5% |
+| html/user-activation                                |     17/21 |         32/46 |   69.5% |
 | html/webappapis                                     |   300/329 |     2254/2881 |   78.2% |
-| inert                                               |     25/29 |        53/112 |   47.3% |
+| inert                                               |     27/29 |        57/112 |   50.8% |
 | png                                                 |       4/4 |           3/4 |   75.0% |
 | png/apng                                            |     29/29 |         10/29 |   34.4% |
 | png/errors                                          |       3/3 |           3/3 |  100.0% |
@@ -264,7 +264,7 @@ their rows; the diff of a change to it is what the change did.
 | workers/multi-globals                               |       1/1 |           0/1 |    0.0% |
 | workers/same-site-cookies                           |       6/6 |           0/6 |    0.0% |
 | workers/semantics                                   |     23/29 |          0/32 |    0.0% |
-| **total**                                           | 8406/9539 | 129249/157306 |   82.1% |
+| **total**                                           | 8412/9539 | 129480/157560 |   82.1% |
 
 ## infrastructure
 
@@ -278,11 +278,11 @@ their rows; the diff of a change to it is what the change did.
 | infrastructure/expected-fail |   10/15 |    3/20 |   15.0% |
 | infrastructure/reftest       |   41/43 |   28/43 |   65.1% |
 | infrastructure/server        |   15/15 |   33/64 |   51.5% |
-| infrastructure/testdriver    |   46/61 |   20/91 |   21.9% |
+| infrastructure/testdriver    |   46/61 |   23/91 |   25.2% |
 | infrastructure/testharness   |     2/2 |     3/5 |   60.0% |
 | infrastructure/window        |     2/2 |     1/2 |   50.0% |
 | infrastructure/wpt-metadata  |     6/6 |     0/6 |    0.0% |
-| **total**                    | 140/163 | 117/266 |   43.9% |
+| **total**                    | 140/163 | 120/266 |   45.1% |
 
 ## mathml
 
