@@ -60,6 +60,7 @@ pr_library(css INCLUDE include
     src/css_value.cpp
     src/css_value_def.cpp
     src/css_view.cpp
+    src/css_will_change.cpp
 )
 target_link_libraries(pr_css PUBLIC prax::dom prax::core prax::url prax::layout prax::draw prax::font prax::geom prax::task
                                     prax::app prax::color

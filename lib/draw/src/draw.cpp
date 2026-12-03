@@ -306,12 +306,13 @@ PrDrawGroup prDrawGroupDefault(void) {
 bool prDrawGroupHasEffect(const PrDrawGroup* group) {
     return !(group->opacity >= 1) || group->composite != PrDrawComposite_SourceOver ||
         group->blendMode != PrDrawBlendMode_Normal || group->filter != nullptr ||
-        group->backdrop != nullptr || group->mask != nullptr || group->isolated ||
+        group->backdrop != nullptr || group->mask != nullptr || group->isolated || group->backdropRoot ||
         group->knockout || group->projection != nullptr || group->space != PrColorSpace_Srgb || group->layer != nullptr;
 }
 
 bool prDrawGroupIsBackdropRoot(const PrDrawGroup* group) {
-    PrDrawGroup flat = *group;
-    flat.projection = nullptr;
-    return prDrawGroupHasEffect(&flat);
+    PrDrawGroup through = *group;
+    through.projection = nullptr;
+    through.isolated = false;
+    return prDrawGroupHasEffect(&through);
 }

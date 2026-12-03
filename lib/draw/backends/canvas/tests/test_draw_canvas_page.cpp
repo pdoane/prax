@@ -436,6 +436,42 @@ TEST_CASE("the canvas renderer filters a group with blurs and drop shadows") {
     }
 }
 
+TEST_CASE("the canvas renderer reads a backdrop through an isolated group that is not a backdrop root") {
+    Renderers r;
+    PrDrawFilterNode blur{};
+    blur.kind = PrDrawFilterKind_Blur;
+    blur.inputs[0] = PrDrawFilterInput_Backdrop;
+    blur.blur.sigma = PrVec2{3, 3};
+    // A backdrop draws over its filter's region, which is the inner group's box.
+    PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
+    prDrawFilterBuilderSetRegion(builder, PrRect{24, 4, 120, 60});
+    prDrawFilterBuilderAdd(builder, &blur);
+    const PrDrawFilter* filter = prDrawFilterCreate(builder);
+    prDrawFilterBuilderDestroy(builder);
+    // The backdrop reads the square beneath the group through the group's layer, unless the group is a backdrop root.
+    const bool roots[] = {false, true};
+    for (bool root : roots) {
+        CAPTURE(root);
+        PrDrawList* list = prDrawListCreate();
+        prDrawListRect(list, PrRect{8, 8, 56, 56}, {.color = PrColor{0.8f, 0.1f, 0.1f, 1}});
+        PrDrawGroup isolated = prDrawGroupDefault();
+        isolated.isolated = true;
+        isolated.backdropRoot = root;
+        prDrawListPushGroup(list, &isolated);
+        prDrawListRect(list, PrRect{40, 16, 100, 48}, {.color = PrColor{0.1f, 0.5f, 0.9f, 1}});
+        PrDrawGroup inner = prDrawGroupDefault();
+        inner.bounds = PrRect{24, 4, 120, 60};
+        inner.backdrop = filter;
+        prDrawListPushGroup(list, &inner);
+        prDrawListRect(list, PrRect{24, 4, 120, 60}, {.color = PrColor{1, 1, 1, 0.2f}});
+        prDrawListPopGroup(list);
+        prDrawListPopGroup(list);
+        agree(r.compare(list, PrUVec2{128, 64}, 16), 0.03, 0.05);
+        prDrawListRelease(list);
+    }
+    prDrawFilterRelease(filter);
+}
+
 TEST_CASE("the canvas renderer casts drop and inner shadows") {
     Renderers r;
     PrDrawList* list = prDrawListCreate();

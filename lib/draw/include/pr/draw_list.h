@@ -220,12 +220,13 @@ typedef struct PrDrawGroupSurface {
 // composites against the surface's initial state. A group whose only effect is isolation draws Direct if nothing in it
 // reads what lies beneath it and the clips cover none of its pixels in part: a layer meets the clips' coverage once,
 // and contents that overlap would meet it once each. A reader is a command or a group that composites other than
-// source-over and normal, a knockout group, a group that reads a backdrop, a group in another color space, a Clear that
-// is not opaque, or written pixels, in the group or in a list that it plays. A group whose only effects are opacity and
-// isolation draws Faded if it holds one painting command, among pushes and pops of transforms, clips and marks: a fill
-// of a Rect, a CornerRect or an Ellipse, with any brush, that composites source-over and normal. Such a command's
-// coverage does not overlap itself, so its color scaled by the opacity renders what the layer would, and it meets the
-// clips' coverage once. Any other group draws into a layer.
+// source-over and normal, a knockout group, a group in another color space, a Clear that is not opaque, or written
+// pixels, in the group or in a list that it plays. A backdrop is no reader: the group is no backdrop root, so a
+// backdrop inside reads what lies beneath it in either way (prDrawGroupIsBackdropRoot). A group whose only effects are
+// opacity and isolation draws Faded if it holds one painting command, among pushes and pops of transforms, clips and
+// marks: a fill of a Rect, a CornerRect or an Ellipse, with any brush, that composites source-over and normal. Such a
+// command's coverage does not overlap itself, so its color scaled by the opacity renders what the layer would, and it
+// meets the clips' coverage once. Any other group draws into a layer.
 PrDrawGroupDrawing prDrawGroupDrawing(const PrDrawCommand* push, uint32_t count, PrDrawGroupSurface surface);
 
 // Returns true if a rectangle clip of `rect`, in target pixels, with antialiased edges, covers some pixel of `box` in

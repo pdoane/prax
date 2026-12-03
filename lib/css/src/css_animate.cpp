@@ -509,7 +509,7 @@ bool compositedNow(const PrCssPresentation* presentation, const PrCssKeyframeEff
     const PrDomNode* target = effect->target;
     if (effect->pseudo != CssPseudo_None)
         target = cssPresentationPseudoNode(presentation, effect->target, effect->pseudo);
-    return target != nullptr && cssAnimateComposited(presentation, target);
+    return target != nullptr && cssAnimateSideEffects(presentation, target).layer;
 }
 
 // Makes the effect of a CSS animation or transition of `target`, with its timing from the style, and an animation that
@@ -962,19 +962,24 @@ const CssComputedStyle* cssAnimateApply(PrCssPresentation* presentation, const P
     return style;
 }
 
-bool cssAnimateComposited(const PrCssPresentation* presentation, const PrDomNode* target) {
+CssAnimateSideEffects cssAnimateSideEffects(const PrCssPresentation* presentation, const PrDomNode* target) {
+    CssAnimateSideEffects side{};
     const RawArray<PrCssKeyframeEffect*>* effects = effectsOf(presentation, target);
     for (uint32_t i = 0; effects != nullptr && i < effects->count; ++i) {
-        const PrCssAnimation* a = effects->data[i]->animation;
-        if (!a->composited)
+        const PrCssKeyframeEffect* effect = effects->data[i];
+        PrLayoutComputedTiming timing = cssAnimationComputedTiming(effect->animation);
+        // An effect is in effect while it has a progress. It is current before its active interval, and in it until its
+        // animation finishes.
+        bool finished = prCssAnimationPlayState(effect->animation) == PrCssPlayState_Finished;
+        bool started = timing.phase != PrLayoutEffectPhase_None && timing.phase != PrLayoutEffectPhase_Before;
+        bool current = timing.phase == PrLayoutEffectPhase_Before || (started && !finished);
+        if (prF64IsNan(timing.progress) && !current)
             continue;
-        PrLayoutComputedTiming timing = cssAnimationComputedTiming(a);
-        // An effect that has not reached its end, or that fills past it, keeps the target a layer.
-        if (!prF64IsNan(timing.progress) || timing.phase == PrLayoutEffectPhase_Before ||
-                (timing.phase != PrLayoutEffectPhase_None && prCssAnimationPlayState(a) != PrCssPlayState_Finished))
-            return true;
+        side.layer = side.layer || effect->animation->composited;
+        for (uint32_t k = 0; k < effect->frames.count; ++k)
+            side.will |= cssWillChangeFromProperty(effect->frames.data[k].property);
     }
-    return false;
+    return side;
 }
 
 const RawArray<PrLayoutTrack>& cssAnimateTracks(PrCssPresentation* presentation, AnimationNodeFn layoutNode,

@@ -22,6 +22,7 @@
 
 #include "css/src/css_animations.h"
 #include "css/src/css_style.h"
+#include "css/src/css_will_change.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -51,9 +52,18 @@ void cssAnimateRestyled(PrCssPresentation* presentation, const PrDomNode* target
 const CssComputedStyle* cssAnimateApply(PrCssPresentation* presentation, const PrDomNode* target,
     const CssComputedStyle* base, bool composited, const CssColorEnvironment& environment);
 
-// Returns true if the target has a composited effect that applies now or later. The target's box is a layer for such an
-// effect.
-bool cssAnimateComposited(const PrCssPresentation* presentation, const PrDomNode* target);
+// What the effects of a target require of its box while they are current or in effect (web-animations-1/#current,
+// web-animations-1/#in-effect).
+struct CssAnimateSideEffects {
+    bool layer;                 // true if the compositor runs one of the effects, which makes the box a layer
+
+    // The effects that will-change would request for the properties that the effects animate
+    // (web-animations-1/#side-effects-section).
+    CssWillChangeFlags will;
+};
+
+// Returns what the target's current and in-effect effects require of its box.
+CssAnimateSideEffects cssAnimateSideEffects(const PrCssPresentation* presentation, const PrDomNode* target);
 
 // Return the layout node that presents a target, and the style of the target without its animations.
 typedef PrLayoutNode (*AnimationNodeFn)(const PrCssPresentation* presentation, const PrDomNode* target);

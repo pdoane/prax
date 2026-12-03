@@ -48,8 +48,9 @@ struct LayoutSceneLayer {
     uint32_t effects;               // its entry in the scene's effects, or kPaintScrollNone for none
     float opacity;
 
-    // Something in the layer blends with what lies beneath, so the layer's group is isolated
-    // (compositing-1/#isolation).
+    // Something in the layer blends with what lies beneath it, so the layer's group is isolated
+    // (compositing-1/#isolation). For the root's layer, the page group provides the isolation, and that group also
+    // holds the root's background color (compositing-1/#pagebackdrop).
     bool isolates;
 
     // The layer's own border box is a target of the pointer (layoutHitFinds), so that a user's scroll over it starts in
@@ -153,6 +154,7 @@ struct LayoutSceneSegment {
     uint32_t scroll;                // kPaintScrollNone for none, past the viewport
     PrLayoutVec offset;             // position of the list's space in its layer's space
     uint32_t fixed;                 // index plus one of its clip in fixedClips if it is fixed to the viewport, or 0
+    bool outlines;                  // it holds only outlines, which take no pointer (LayoutPaintRecording::outlines)
 };
 
 // A run of the root's background layers over the canvas. A run either holds layers that scroll with the document, in
@@ -200,7 +202,14 @@ struct LayoutScene {
     bool scrollbarsWhileActive;
 
     PrLayoutRect canvas;            // in the viewport's content space
-    PrColor canvasColor;            // the color that fills the canvas (prLayoutSceneCanvasColor)
+
+    // The canvas color that the host set, and the root's background color drawn over it, which is transparent if the
+    // root's background blends, because its group then draws the color (canvasLayers). Content that blends in the
+    // root's layer blends with the root's background color and not with the host's (compositing-1/#pagebackdrop), so
+    // the color that fills the canvas depends on whether the root's layer plays in the page group
+    // (prLayoutSceneCanvasColor).
+    PrColor hostCanvasColor;
+    PrColor rootBackground;
     float pixelRatio;               // the tree's target pixels per px, to which playing rounds scroll offsets
     bool caretHidden;               // true if the slots of the carets play nothing
 

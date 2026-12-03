@@ -225,6 +225,10 @@ struct LayoutPaintRecording {
     RawArray<LayoutPaintRegion> regions;
     RawArray<LayoutPaintListed> lists;
     RawArray<LayoutPaintFixed> fixed;        // in the order of their segments
+
+    // The segments that hold only outlines, in order. An outline takes no pointer, so a user's scroll over it starts in
+    // what lies beneath it.
+    RawArray<uint32_t> outlines;
     RawArray<LayoutPaintBox> boxes;          // its containers' boxes that are not their clips (LayoutPaintScroll)
 
     // The boxes that take the pointer (layoutHitFinds) while the scroll container that holds them does not, where a

@@ -788,6 +788,34 @@ TEST_CASE("a backdrop filter filters what lies beneath the box, within its borde
     CHECK(pixel(pixels, 200, 75, 75) == kRedPixel);
 }
 
+TEST_CASE("an invisible box filters nothing beneath it, though a visible child of it shows") {
+    Stage s;
+    s.add(s.stage, sized(200, 100), kRed);
+    PrLayoutFilter gray{.kind = PrLayoutFilterKind_Grayscale, .amount = 1};
+    PrLayoutCompositingStyle c = prLayoutCompositingStyleDefault();
+    c.backdrop = prLayoutFilterIntern(s.f.tree, &gray, 1);
+    PrLayoutBoxStyle box = absolute(50, 0, 100, 50);
+    box.filtered = 1;
+    PrLayoutNode hidden = s.add(s.stage, box, PrColor{0, 0, 1, 1}, &c);
+    PrLayoutStyle record = prLayoutStyleRecord(s.f.tree, prLayoutNodeStyle(s.f.tree, hidden));
+    PrLayoutColorStyle color = prLayoutColorStyleDefault();
+    color.visibility = PrLayoutVisibility_Hidden;
+    record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(s.f.tree, &color);
+    prLayoutNodeSetStyle(s.f.tree, hidden, prLayoutStyleIntern(s.f.tree, &record));
+    PrLayoutColorStyle shown = prLayoutColorStyleDefault();
+    PrLayoutStyle child = prLayoutStyleDefault();
+    PrLayoutBoxStyle childBox = sized(20, 20);
+    child.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(s.f.tree, &childBox);
+    PrLayoutDecorationStyle green = background(PrColor{0, 1, 0, 1});
+    child.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(s.f.tree, &green);
+    child.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(s.f.tree, &shown);
+    prLayoutNodeCreateElement(s.f.tree, hidden, prLayoutStyleIntern(s.f.tree, &child));
+    Array<uint8_t> pixels = s.pixels();
+    // Neither the box's background nor its backdrop filter draws, and its child does.
+    CHECK(pixel(pixels, 200, 100, 30) == kRedPixel);
+    CHECK(pixel(pixels, 200, 60, 10) == kGreenPixel);
+}
+
 TEST_CASE("a box that blends multiplies what lies beneath it, up to the group of the box around it") {
     Stage s;
     PrLayoutCompositingStyle multiply = prLayoutCompositingStyleDefault();
@@ -805,6 +833,72 @@ TEST_CASE("a box that blends multiplies what lies beneath it, up to the group of
     CHECK(pixel(pixels, 200, 50, 25) == kGreenPixel);
     CHECK(pixel(pixels, 200, 150, 25) == "255 255 0 255");
     CHECK(pixel(pixels, 200, 50, 75) == "0 255 255 255");
+}
+
+TEST_CASE("what blends in the root blends with the root's background, and not with the canvas color beneath it") {
+    // The root's group is the page group, whose backdrop is transparent and which holds the root's background
+    // (compositing-1/#pagebackdrop). Cyan multiplies a yellow background to green, and stays cyan over a yellow canvas.
+    Stage s;
+    PrLayoutCompositingStyle multiply = prLayoutCompositingStyleDefault();
+    multiply.blendMode = PrDrawBlendMode_Multiply;
+    s.add(s.stage, sized(100, 50), PrColor{0, 1, 1, 1}, &multiply);
+    const char* expected = nullptr;
+    SUBCASE("the root's background") {
+        PrLayoutStyle record = prLayoutStyleDefault();
+        PrLayoutBoxStyle box = block();
+        box.width = prLayoutLengthPx(200);
+        box.height = prLayoutLengthPx(200);
+        box.position = PrLayoutPosition_Relative;
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(s.f.tree, &box);
+        PrLayoutDecorationStyle yellow = background(PrColor{1, 1, 0, 1});
+        record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(s.f.tree, &yellow);
+        prLayoutNodeSetStyle(s.f.tree, s.stage, prLayoutStyleIntern(s.f.tree, &record));
+        expected = kGreenPixel;
+    }
+    SUBCASE("the canvas color beneath a root without a background") {
+        prLayoutTreeSetCanvasColor(s.f.tree, prColor16FromColor(PrColor{1, 1, 0, 1}));
+        expected = "0 255 255 255";
+    }
+    Array<uint8_t> pixels = s.pixels();
+    CHECK(pixel(pixels, 200, 50, 25) == expected);
+    // Beside the box, the canvas shows yellow either way.
+    CHECK(pixel(pixels, 200, 150, 25) == "255 255 0 255");
+    CHECK(verified(s.f.tree));
+}
+
+TEST_CASE("the canvas color of a scene whose root plays in the page group is the host's alone") {
+    // The page group draws the root's background, so the fill beneath it, which a host that fills the canvas itself
+    // reads, holds only the canvas color that the host set (compositing-1/#pagebackdrop).
+    Stage s;
+    prLayoutTreeSetCanvasColor(s.f.tree, prColor16FromColor(PrColor{1, 1, 1, 1}));
+    PrLayoutStyle record = prLayoutStyleDefault();
+    PrLayoutBoxStyle box = sized(200, 200);
+    box.position = PrLayoutPosition_Relative;
+    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(s.f.tree, &box);
+    PrLayoutDecorationStyle yellow = background(PrColor{1, 1, 0, 1});
+    record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(s.f.tree, &yellow);
+    prLayoutNodeSetStyle(s.f.tree, s.stage, prLayoutStyleIntern(s.f.tree, &record));
+    PrLayoutCompositingStyle multiply = prLayoutCompositingStyleDefault();
+    SUBCASE("nothing blends: the root's background over the host's color") {
+        s.add(s.stage, sized(100, 50), PrColor{0, 1, 1, 1});
+        s.pixels();
+        const PrLayoutScene* scene = prLayoutTreeScene(s.f.tree);
+        PrColor color = prColorFromColor16(prLayoutSceneCanvasColor(scene));
+        CHECK((color.r == 1 && color.g == 1 && color.b == 0 && color.a == 1));
+        prLayoutSceneRelease(scene);
+    }
+    SUBCASE("something blends: the host's color alone") {
+        multiply.blendMode = PrDrawBlendMode_Multiply;
+        s.add(s.stage, sized(100, 50), PrColor{0, 1, 1, 1}, &multiply);
+        Array<uint8_t> pixels = s.pixels();
+        const PrLayoutScene* scene = prLayoutTreeScene(s.f.tree);
+        PrColor color = prColorFromColor16(prLayoutSceneCanvasColor(scene));
+        CHECK((color.r == 1 && color.g == 1 && color.b == 1 && color.a == 1));
+        prLayoutSceneRelease(scene);
+        // The root's background still paints once, in the group.
+        CHECK(pixel(pixels, 200, 150, 25) == "255 255 0 255");
+    }
+    CHECK(verified(s.f.tree));
 }
 
 TEST_CASE("every stacking context isolates what blends in it, and takes a layer only while something does") {

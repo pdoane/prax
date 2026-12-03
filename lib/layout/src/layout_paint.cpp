@@ -21,6 +21,13 @@
 
 namespace pr_impl {
 
+// The kind of content that a batch or a segment of a recording holds.
+enum {
+    LayoutPaintContent_Other,       // anything but outlines
+    LayoutPaintContent_Outlines,    // outlines, which do not take the pointer (LayoutPaintRecording::outlines)
+};
+typedef uint8_t LayoutPaintContent;
+
 namespace {
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -60,6 +67,7 @@ void clearRecording(LayoutPaintRecording& recording) {
     recording.regions.clear();
     recording.lists.clear();
     recording.fixed.clear();
+    recording.outlines.clear();
     recording.taken.clear();
     recording.raised.clear();
     recording.boxes.clear();
@@ -75,6 +83,7 @@ void resetRecording(LayoutPaintRecording& recording) {
     recording.regions.reset();
     recording.lists.reset();
     recording.fixed.reset();
+    recording.outlines.reset();
     recording.taken.reset();
     recording.raised.reset();
     recording.boxes.reset();
@@ -89,8 +98,8 @@ void spareRecording(LayoutPaintCache& cache, LayoutPaintRecording& recording) {
     clearRecording(recording);
     bool stored = recording.segments.capacity != 0 || recording.scrolls.capacity != 0 ||
         recording.layers.capacity != 0 || recording.slots.capacity != 0 || recording.regions.capacity != 0 ||
-        recording.lists.capacity != 0 || recording.fixed.capacity != 0 || recording.taken.capacity != 0 ||
-        recording.raised.capacity != 0;
+        recording.lists.capacity != 0 || recording.fixed.capacity != 0 || recording.outlines.capacity != 0 ||
+        recording.taken.capacity != 0 || recording.raised.capacity != 0;
     if (!stored)
         return;
     if (cache.spare.count < kPaintSpareRecordings)
@@ -309,6 +318,8 @@ typedef uint8_t RecordSubs;
 // the chunk's space, in units, and each becomes a float only after the origin of the recording it records into is
 // subtracted from it.
 struct Painter : LayoutWalkVisitor {
+    static constexpr bool kOutlines = true;
+
     const LayoutTree* tree;
     const LayoutStyles* styles;
     LayoutPaintChunk* chunk;
@@ -327,6 +338,12 @@ struct Painter : LayoutWalkVisitor {
     PrDrawList* PR_NULLABLE list;
     LayoutPaintContainerRef current;
     PrLayoutVec origin;
+
+    // The kind of content that is recorded now, that `batch` holds, and that `list` holds. A segment of outlines holds
+    // only outlines (LayoutPaintRecording::outlines).
+    LayoutPaintContent contentNow = LayoutPaintContent_Other;
+    LayoutPaintContent batchContent = LayoutPaintContent_Other;
+    LayoutPaintContent segmentContent = LayoutPaintContent_Other;
 
     // Whether `takesFor`, in the recording `takesIn`, takes the pointer, if `takesKnown` (currentTakes).
     bool takesKnown = false;
@@ -388,6 +405,7 @@ struct Painter : LayoutWalkVisitor {
         LayoutPaintContainerRef entry; // the container the walk was in when it began
         LayoutPaintRecording recording;
         PrDrawList* PR_NULLABLE outerList; // the list the enclosing recording used when it began
+        LayoutPaintContent outerContent;   // the kind of content that `outerList` holds
         LayoutPaintContainerRef outerCurrent;
         PrLayoutVec outerOrigin;
         uint32_t commands;             // `commands` when it started
@@ -531,10 +549,22 @@ struct Painter : LayoutWalkVisitor {
         segment(resolve(top()));
     }
 
+    // Returns the batch, and starts one if there is none or if the batch holds outlines and what is recorded is not
+    // one, or the other way around. Returns the batch for what is recorded now. Ends a batch of another kind of content
+    // first.
     PrDrawList* out() {
-        if (batch == nullptr)
+        settle();
+        if (batch == nullptr) {
             batch = prDrawListCreate();
+            batchContent = contentNow;
+        }
         return batch;
+    }
+
+    // Ends the batch if it holds another kind of content than what is recorded now.
+    void settle() {
+        if (batch != nullptr && batchContent != contentNow)
+            flush();
     }
 
     // Counts a recorded command, and ends the batch if it holds enough.
@@ -545,11 +575,16 @@ struct Painter : LayoutWalkVisitor {
             flush();
     }
 
-    // Returns the current segment's list, and starts a segment of the innermost recording if there is none.
-    PrDrawList* target() {
-        if (list == nullptr) {
+    // Returns the current segment's list for `content`. Starts a segment of the innermost recording if there is none,
+    // or if the current segment holds another kind of content (LayoutPaintRecording::outlines).
+    PrDrawList* target(LayoutPaintContent content) {
+        if (list == nullptr || segmentContent != content) {
             list = prDrawListCreate();
-            into().segments.push(LayoutPaintSegment{.list = list, .scroll = current, .offset = kLayoutVecZero});
+            LayoutPaintRecording& to = into();
+            if (content == LayoutPaintContent_Outlines)
+                to.outlines.push(to.segments.count);
+            to.segments.push(LayoutPaintSegment{.list = list, .scroll = current, .offset = kLayoutVecZero});
+            segmentContent = content;
         }
         return list;
     }
@@ -558,7 +593,7 @@ struct Painter : LayoutWalkVisitor {
     void flush() {
         if (batch == nullptr)
             return;
-        PrDrawList* to = target();
+        PrDrawList* to = target(batchContent);
         if (held)
             prDrawListPushClipRect(to, prLayoutRectToPx(layoutRectMoved(heldClip, kLayoutVecZero - origin)),
                 PrDrawEdges_Snapped);
@@ -603,13 +638,14 @@ struct Painter : LayoutWalkVisitor {
 
     // Embeds a recording's list, moved from its own space into the current list's.
     void embedMoved(PrDrawList* recording, PrLayoutVec moved) {
-        prDrawListEmbed(target(), recording, layoutOffset(moved));
+        prDrawListEmbed(target(LayoutPaintContent_Other), recording, layoutOffset(moved));
     }
 
     // Adds `rect`, in the current list's space, to the bounds in `run` of the current segment, which it starts if there
     // is none (LayoutPaintBounds).
     void bound(RawArray<LayoutPaintBounds>& run, PrLayoutRect rect) {
-        target();
+        settle();
+        target(contentNow);
         uint32_t segment = into().segments.count - 1;
         if (run.count != 0 && run.data[run.count - 1].segment == segment) {
             PrLayoutRect& bounds = run.data[run.count - 1].rect;
@@ -669,7 +705,8 @@ struct Painter : LayoutWalkVisitor {
         PrLayoutVec moved = at - origin;
         // Most parts are in one container, the one that the walk is in, and name nothing.
         bool names = part.scrolls.count != 0 || part.layers.count != 0 || part.slots.count != 0 ||
-            part.regions.count != 0 || part.fixed.count != 0 || part.taken.count != 0 || part.raised.count != 0;
+            part.regions.count != 0 || part.fixed.count != 0 || part.outlines.count != 0 || part.taken.count != 0 ||
+            part.raised.count != 0;
         bool here = part.segments.count == 0 || (part.segments.count == 1 && part.segments.data[0].scroll == top());
         bool plain = !names && here;
         if (plain) {
@@ -749,8 +786,10 @@ struct Painter : LayoutWalkVisitor {
         };
         // A segment that the part starts also becomes a segment of the recording, with its list taken as it is, and the
         // first segment continues the current one. A part therefore costs only its segments, however deeply the parts
-        // around it are nested. A segment fixed to the viewport is taken as it is and joins no other.
+        // around it are nested. A segment fixed to the viewport, or one of outlines, is taken as it is and joins no
+        // other.
         uint32_t fixedAt = 0;
+        uint32_t outlinesAt = 0;
         uint32_t takenAt = 0;
         uint32_t raisedAt = 0;
         for (uint32_t i = 0; i < part.segments.count; ++i) {
@@ -761,6 +800,15 @@ struct Painter : LayoutWalkVisitor {
                 flush();
                 prDrawListRetain(s.list);
                 to.fixed.push(LayoutPaintFixed{to.segments.count, part.fixed.data[fixedAt++].clip});
+                to.segments.push(LayoutPaintSegment{.list = s.list, .scroll = current, .offset = s.offset + moved});
+                list = nullptr;
+                continue;
+            }
+            if (outlinesAt < part.outlines.count && part.outlines.data[outlinesAt] == i) {
+                flush();
+                prDrawListRetain(s.list);
+                ++outlinesAt;
+                to.outlines.push(to.segments.count);
                 to.segments.push(LayoutPaintSegment{.list = s.list, .scroll = current, .offset = s.offset + moved});
                 list = nullptr;
                 continue;
@@ -801,6 +849,7 @@ struct Painter : LayoutWalkVisitor {
         flush();
         part.entry = top();
         part.outerList = list;
+        part.outerContent = segmentContent;
         part.outerCurrent = current;
         part.outerOrigin = origin;
         part.commands = commands;
@@ -820,6 +869,7 @@ struct Painter : LayoutWalkVisitor {
         flush();
         Subtree s = subtrees.data[--subtrees.count];
         list = s.outerList;
+        segmentContent = s.outerContent;
         current = s.outerCurrent;
         origin = s.outerOrigin;
         append(s.recording, s.offset);
@@ -1495,17 +1545,15 @@ struct Painter : LayoutWalkVisitor {
             recorded();
     }
 
-    // Records a box's background, unless the canvas took the background, and then its border and its outline. The
-    // background is its color, within the box that its background-clip names, and its layers over it. A side at which
-    // an inline box breaks across lines has no border (css-break-4/#break-decoration), and each of an inline box's
-    // fragments places its background layers in its own boxes. The outline is painted with the box's decoration, so a
-    // box painted later covers it, whereas CSS2/#elaborate-stacking-contexts paints outlines last in their stacking
-    // context.
+    // Records a box's background, unless the canvas took the background, and then its border. The background is its
+    // color, within the box that its background-clip names, and its layers over it. A side at which an inline box
+    // breaks across lines has no border (css-break-4/#break-decoration), and each of an inline box's fragments places
+    // its background layers in its own boxes. Its outline paints later, in the outlines phase (outline).
     //
-    // A table's tracks and track groups paint only their outlines. Their cells paint their backgrounds
-    // (gridBackgrounds). A table paints its background and border over its grid, and its outline around its whole box,
-    // captions included. A table or cell whose borders collapse paints no border, because its grid draws the collapsed
-    // borders (gridBorders). A cell that empty-cells hides paints nothing (css-tables-3/#empty-cell-rendering).
+    // A table's tracks and track groups paint no decoration, only their outlines. Their cells paint their backgrounds
+    // (gridBackgrounds). A table paints its background and border over its grid. A table or cell whose borders collapse
+    // paints no border, because its grid draws the collapsed borders (gridBorders). A cell that empty-cells hides
+    // paints nothing (css-tables-3/#empty-cell-rendering).
     void box(const LayoutFragment* fragment, PrLayoutRect at, bool visible, bool root) {
         ++visits;
         repainted(fragment->node);
@@ -1525,7 +1573,6 @@ struct Painter : LayoutWalkVisitor {
             raisePositioned(fragment, at, decoration, visible);
         bool borders = true;
         bool decorates = true;
-        PrRect whole = prLayoutRectToPx(layoutRectMoved(at, kLayoutVecZero - origin));
         if (box.display >= PrLayoutDisplay_Table) {
             if (layoutDisplayIsTrack(box.display)) {
                 decorates = false;
@@ -1613,55 +1660,84 @@ struct Painter : LayoutWalkVisitor {
                 .clip = held ? layoutRectMoved(heldClip, kLayoutVecZero - origin) : PrLayoutRect{},
             });
         }
+    }
+
+    // Records a box's outline (css-ui-4/#outline-props), around its border box, or a table's around its whole box,
+    // captions included. Its corners follow the border box's, but for a track, and a table or cell whose borders
+    // collapse, which have none. A cell that empty-cells hides paints no outline, as it paints no decoration.
+    void outline(const LayoutFragment* fragment, PrLayoutRect at, bool visible) {
+        if (!visible)
+            return;
+        PrLayoutStyleIndex style = layoutFragmentStyle(tree, fragment);
+        const PrLayoutDecorationStyle& decoration = layoutDecorationStyle(styles, style);
         PrLayoutUnit outlineWidth = layoutBorderWidth(styles, decoration.outlineWidth);
-        if (decoration.outlineStyle != PrDrawBorderStyle_None && outlineWidth > kLayoutUnitZero &&
-                prFloat16ToFloat(decoration.outlineColor.a) > 0) {
-            // A negative offset shrinks the outline into the border box, but the outline's outer edge is never smaller
-            // than twice its width in either dimension (css-ui-4/#negative-offset). The offset snaps as the width does
-            // (w3c/csswg-drafts#12906). The outline follows the border box's corners
-            // (css-borders-4/#corner-shape-rendering): its inner edge is the border box's shape moved by the offset,
-            // grown as a shadow's spread grows it or shrunk, and its outer edge is that edge grown by the width, whose
-            // curves the width then insets back to the inner edge.
-            float width = prLayoutUnitToPx(outlineWidth);
-            float outset = prLayoutUnitToPx(layoutSnapBorderWidth(styles, decoration.outlineOffset)) + width;
-            float outsetX = prF32Max(outset, (2 * width - (whole.right - whole.left)) / 2);
-            float outsetY = prF32Max(outset, (2 * width - (whole.bottom - whole.top)) / 2);
-            PrDrawBorder outline{};
-            if (rounded) {
-                PrCornerRect corners = layoutBorderShape(styles, decoration, whole, fragment->broken);
-                float offsetX = outsetX - width;
-                float offsetY = outsetY - width;
-                float grown[PrRectSide_Count] = {
-                    prF32Max(offsetY, 0), prF32Max(offsetX, 0), prF32Max(offsetY, 0),
-                    prF32Max(offsetX, 0),
-                };
-                float shrunk[PrRectSide_Count] = {
-                    prF32Max(-offsetY, 0), prF32Max(-offsetX, 0), prF32Max(-offsetY, 0),
-                    prF32Max(-offsetX, 0),
-                };
-                PrCornerRect inner = prCornerRectInset(prCornerRectOutset(corners, grown), shrunk);
-                outline.shape = inner;
-                outline.shape.rect = PrRect{
-                    inner.rect.left - width, inner.rect.top - width, inner.rect.right + width,
-                    inner.rect.bottom + width,
-                };
-                for (PrCorner& c : outline.shape.corners) {
-                    if (c.radii.x > 0 && c.radii.y > 0)
-                        c.radii = PrVec2{c.radii.x + width, c.radii.y + width};
-                }
-            } else {
-                outline.shape = prCornerRectRound(
-                    PrRect{whole.left - outsetX, whole.top - outsetY, whole.right + outsetX, whole.bottom + outsetY}, 0);
+        if (decoration.outlineStyle == PrDrawBorderStyle_None || outlineWidth <= kLayoutUnitZero ||
+                prFloat16ToFloat(decoration.outlineColor.a) <= 0)
+            return;
+        const PrLayoutBoxStyle& box = layoutBoxStyle(styles, style);
+        bool rounded = layoutHasCorners(decoration);
+        if (box.display >= PrLayoutDisplay_Table) {
+            if (layoutDisplayIsTrack(box.display)) {
+                rounded = false;
+            } else if (layoutIsTable(box) && (fragment->flags & LayoutFragmentFlag_Table) != 0) {
+                rounded = rounded && layoutTableStyle(styles, style).borderCollapse != PrLayoutBorderCollapse_Collapse;
+            } else if (box.display == PrLayoutDisplay_TableCell) {
+                bool collapses = layoutTableCellCollapses(tree, fragment->node);
+                if (!collapses && layoutColorStyle(styles, style).emptyCells == PrLayoutEmptyCells_Hide &&
+                        layoutTableCellIsEmpty(fragment))
+                    return;
+                rounded = rounded && !collapses;
             }
-            for (PrDrawBorderSide& s : outline.sides)
-                s = PrDrawBorderSide{
-                    .width = prLayoutUnitToPx(outlineWidth),
-                    .style = decoration.outlineStyle,
-                    .color = decoration.outlineColor,
-                };
-            prDrawListBorder(out(), &outline, {.edges = PrDrawEdges_Snapped});
-            recorded();
         }
+        PrRect whole = prLayoutRectToPx(layoutRectMoved(at, kLayoutVecZero - origin));
+        // A negative offset shrinks the outline into the border box, but the outline's outer edge is never smaller than
+        // twice its width in either dimension (css-ui-4/#negative-offset). The offset snaps as the width does
+        // (w3c/csswg-drafts#12906). The outline follows the border box's corners
+        // (css-borders-4/#corner-shape-rendering): its inner edge is the border box's shape moved by the offset, grown
+        // as a shadow's spread grows it or shrunk, and its outer edge is that edge grown by the width, whose curves the
+        // width then insets back to the inner edge.
+        float width = prLayoutUnitToPx(outlineWidth);
+        float outset = prLayoutUnitToPx(layoutSnapBorderWidth(styles, decoration.outlineOffset)) + width;
+        float outsetX = prF32Max(outset, (2 * width - (whole.right - whole.left)) / 2);
+        float outsetY = prF32Max(outset, (2 * width - (whole.bottom - whole.top)) / 2);
+        PrDrawBorder outline{};
+        if (rounded) {
+            PrCornerRect corners = layoutBorderShape(styles, decoration, whole, fragment->broken);
+            float offsetX = outsetX - width;
+            float offsetY = outsetY - width;
+            float grown[PrRectSide_Count] = {
+                prF32Max(offsetY, 0), prF32Max(offsetX, 0), prF32Max(offsetY, 0),
+                prF32Max(offsetX, 0),
+            };
+            float shrunk[PrRectSide_Count] = {
+                prF32Max(-offsetY, 0), prF32Max(-offsetX, 0), prF32Max(-offsetY, 0),
+                prF32Max(-offsetX, 0),
+            };
+            PrCornerRect inner = prCornerRectInset(prCornerRectOutset(corners, grown), shrunk);
+            outline.shape = inner;
+            outline.shape.rect = PrRect{
+                inner.rect.left - width, inner.rect.top - width, inner.rect.right + width,
+                inner.rect.bottom + width,
+            };
+            for (PrCorner& c : outline.shape.corners) {
+                if (c.radii.x > 0 && c.radii.y > 0)
+                    c.radii = PrVec2{c.radii.x + width, c.radii.y + width};
+            }
+        } else {
+            outline.shape = prCornerRectRound(
+                PrRect{whole.left - outsetX, whole.top - outsetY, whole.right + outsetX, whole.bottom + outsetY}, 0);
+        }
+        for (PrDrawBorderSide& s : outline.sides)
+            s = PrDrawBorderSide{
+                .width = prLayoutUnitToPx(outlineWidth),
+                .style = decoration.outlineStyle,
+                .color = decoration.outlineColor,
+            };
+        // The outline goes into a batch and a segment of outlines, which does not take the pointer.
+        contentNow = LayoutPaintContent_Outlines;
+        prDrawListBorder(out(), &outline, {.edges = PrDrawEdges_Snapped});
+        recorded();
+        contentNow = LayoutPaintContent_Other;
     }
 
     // Records the backgrounds of a table's column groups, columns, row groups and rows behind its cells, in that order
@@ -2770,8 +2846,12 @@ bool sameRecording(const LayoutPaintChunk& a, const LayoutPaintChunk& b) {
             return false;
     }
     if (a.outer.count != b.outer.count || a.fixed.count != b.fixed.count || a.regions.count != b.regions.count ||
-            a.taken.count != b.taken.count || a.raised.count != b.raised.count)
+            a.taken.count != b.taken.count || a.raised.count != b.raised.count || a.outlines.count != b.outlines.count)
         return false;
+    for (uint32_t i = 0; i < a.outlines.count; ++i) {
+        if (a.outlines.data[i] != b.outlines.data[i])
+            return false;
+    }
     for (uint32_t i = 0; i < a.taken.count; ++i) {
         if (a.taken.data[i].segment != b.taken.data[i].segment || a.taken.data[i].rect != b.taken.data[i].rect)
             return false;

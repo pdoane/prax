@@ -584,7 +584,7 @@ typedef struct PrDrawGroupLayer {
 // A group draws its contents into a layer that starts transparent, or into the host's texture (`layer`). It then
 // composites the result, times its opacity and mask, onto the target with its operator and blend mode. A group with no
 // effect draws its contents straight onto the target. Such a group has full opacity, source-over and normal, no filter,
-// backdrop, mask, projection or layer, and is neither isolated nor knockout.
+// backdrop, mask, projection or layer, and is neither isolated, knockout nor a backdrop root.
 //
 // `bounds` is where the group's contents may draw, in the current space, or empty if that is unknown. It is the area of
 // the contents, not of the group's result: a filter's result reaches past it by the filter's spread, within the
@@ -599,8 +599,13 @@ typedef struct PrDrawGroup {
     PrDrawBlendMode blendMode;
 
     // Draws into a layer even with no other effect, so that blend modes inside the group do not reach what lies
-    // beneath.
+    // beneath. Isolation alone does not make a backdrop root (prDrawGroupIsBackdropRoot): a backdrop inside reads what
+    // lies beneath the group, under what the group drew before it.
     bool isolated;
+
+    // Makes the group a backdrop root even with no other effect, so that a backdrop inside reads only what the group
+    // drew before it.
+    bool backdropRoot;
 
     bool knockout;                              // each child composites against the group's initial state
     const PrDrawFilter* PR_NULLABLE filter;     // applied to the contents
@@ -622,7 +627,7 @@ typedef struct PrDrawGroup {
     //
     // A projection alone does not make a group a backdrop root (prDrawGroupIsBackdropRoot). The group's own backdrop
     // reads what lies beneath the plane on the target, mapped back through the projection into the plane, and filters
-    // there. A backdrop inside a group that is not a root reads the same, beneath what the group drew before it.
+    // there. A backdrop inside a group that is not a root reads the same, under what the group drew before it.
     const PrMatrix4* PR_NULLABLE projection;
 
     // The space in which the group's result blends and composites onto what lies beneath: sRGB, or sRGB-linear for
@@ -646,7 +651,8 @@ PrDrawGroup prDrawGroupDefault(void);
 bool prDrawGroupHasEffect(const PrDrawGroup* group);
 
 // Returns true if a backdrop inside the group reads only what the group drew before it. Every group with an effect is a
-// backdrop root, except a projected group with no other effect.
+// backdrop root, except one whose only effects are a projection and isolation, through which a backdrop inside reads
+// what lies beneath the group.
 bool prDrawGroupIsBackdropRoot(const PrDrawGroup* group);
 
 #if defined(__cplusplus)

@@ -5,6 +5,7 @@
 #include "pr/layout_tree.h"
 #include "pr/string.h"
 
+#include "layout/src/layout_box.h"
 #include "layout/src/layout_stacking.h"
 #include "layout/src/layout_tree.h"
 #include "layout/tests/layout_fixture.h"
@@ -471,6 +472,34 @@ TEST_CASE("flex items paint whole as inline-blocks, in order-modified document o
         s.layout();
         // A is laid out after B, at 40, and over it.
         CHECK(s.hit(50, 10) == first);
+    }
+    SUBCASE("the boxes in items are in their context's list in order-modified document order, which order moves") {
+        Stage s;
+        PrLayoutNode container = s.add(s.stage, flex);
+        PrLayoutFlexStyle later = prLayoutFlexStyleDefault();
+        later.order = 1;
+        PrLayoutNode first = s.f.element(container, positioned(a), nullptr, nullptr, &s.style, &later);
+        PrLayoutNode firstChild = s.add(first, absolute(0, 0, 10, 10));
+        PrLayoutNode second = s.add(container, positioned(b));
+        PrLayoutNode secondChild = s.add(second, absolute(0, 0, 10, 10));
+        s.layout();
+        CHECK(listOf(s, s.stage) == Array<PrLayoutNode>({second, secondChild, first, firstChild}));
+        PrLayoutFlexStyle earlier = prLayoutFlexStyleDefault();
+        earlier.order = -1;
+        prLayoutNodeSetStyle(s.f.tree, first, s.f.style(positioned(a), nullptr, nullptr, &s.style, &earlier));
+        s.layout();
+        CHECK(listOf(s, s.stage) == Array<PrLayoutNode>({first, firstChild, second, secondChild}));
+        // A box that joins an item takes its place by the item's order.
+        PrLayoutNode joined = s.add(second, absolute(0, 0, 10, 10));
+        s.layout();
+        CHECK(listOf(s, s.stage) == Array<PrLayoutNode>({first, firstChild, second, secondChild, joined}));
+        // Out of flow, A is no item, and its order has no effect: it is in tree order, before B.
+        prLayoutNodeSetStyle(s.f.tree, first, s.f.style(absolute(0, 0, 60, 40), nullptr, nullptr, &s.style, &later));
+        s.layout();
+        CHECK(listOf(s, s.stage) == Array<PrLayoutNode>({first, firstChild, second, secondChild, joined}));
+        prLayoutNodeSetStyle(s.f.tree, first, s.f.style(positioned(a), nullptr, nullptr, &s.style, &later));
+        s.layout();
+        CHECK(listOf(s, s.stage) == Array<PrLayoutNode>({second, secondChild, joined, first, firstChild}));
     }
     SUBCASE("a static item's z-index applies, and is its context's") {
         Stage s;
@@ -1348,6 +1377,154 @@ TEST_CASE("changes of what makes a stacking context, and of what is laid out, ag
     }
 }
 
+TEST_CASE("a box whose record stacks makes a stacking context at level 0, with no layer of its own") {
+    // C is static. Stacking, it contains U at -1, which paints over C's background; not stacking, U is under it.
+    Stage s(100);
+    PrLayoutBoxStyle stacking = sized(block(), 100, 40);
+    stacking.stacks = 1;
+    PrLayoutNode c = s.add(s.stage, stacking);
+    PrLayoutNode u = s.at(c, absolute(0, 0, 50, 20), -1);
+    s.layout();
+    render(s.f.tree, 400, 400);
+    CHECK(listOf(s, s.stage) == Array<PrLayoutNode>({c}));
+    CHECK(listOf(s, c) == Array<PrLayoutNode>({u}));
+    CHECK(s.hit(10, 10) == u);
+    CHECK(!layoutHasLayer(s.f.tree, layoutNodeIndex(s.f.tree, c)));
+    s.set(c, sized(block(), 100, 40));
+    s.layout();
+    render(s.f.tree, 400, 400);
+    CHECK(listOf(s, s.stage) == Array<PrLayoutNode>({u}));
+    CHECK(s.hit(10, 10) == c);
+    s.set(c, stacking);
+    s.layout();
+    CHECK(s.hit(10, 10) == u);
+}
+
+TEST_CASE("a box whose record holds boxes out of flow is their containing block, unless laid out as an inline box") {
+    Stage s(100);
+    PrLayoutBoxStyle holder = sized(block(), 100, 40);
+    holder.margin[PrRectSide_Left] = prLayoutLengthPx(30);
+    PrLayoutNode h = s.add(s.stage, holder);
+    PrLayoutNode a = s.add(h, absolute(0, 0, 10, 10));
+    PrLayoutBoxStyle fixedBox = absolute(0, 0, 10, 10);
+    fixedBox.position = PrLayoutPosition_Fixed;
+    PrLayoutNode f = s.add(h, fixedBox);
+    auto left = [&](PrLayoutNode node) { return s.f.bounds(node).left - s.stageBounds().left; };
+    s.layout();
+    CHECK(left(a) == 0.0f);
+    holder.holds = PrLayoutHeldBoxes_Absolute;
+    s.set(h, holder);
+    s.layout();
+    CHECK(left(a) == 30.0f);
+    CHECK(left(f) == -s.stageBounds().left);
+    holder.holds = PrLayoutHeldBoxes_All;
+    s.set(h, holder);
+    s.layout();
+    CHECK(left(a) == 30.0f);
+    CHECK(left(f) == 30.0f);
+    // An inline box holds none for All.
+    PrLayoutBoxStyle span = prLayoutBoxStyleDefault();
+    span.holds = PrLayoutHeldBoxes_All;
+    s.text(s.stage, "xx");
+    PrLayoutNode i = s.add(s.stage, span);
+    PrLayoutNode inside = s.add(i, absolute(0, 0, 10, 10));
+    s.layout();
+    CHECK(left(inside) == 0.0f);
+}
+
+TEST_CASE("a box that stops making a stacking context gives up its list, which holds nothing that joins it after") {
+    // C makes a stacking context and holds its list, which no box paints whole in. A change stops C making one, an
+    // absolute A joins C and paints in the stage's list, and a change makes C a context again, whose list holds A. Each
+    // layout checks that no box that makes no context holds a list.
+    Stage s(100);
+    PrLayoutEffectStyle zero = level(0);
+    auto rejoin = [&](PrLayoutNode c, auto makeContext) {
+        PrLayoutNode a = s.add(c, absolute(0, 0, 50, 20));
+        s.layout();
+        render(s.f.tree, 400, 400);
+        CHECK(listOf(s, s.stage) == Array<PrLayoutNode>({c, a}));
+        makeContext();
+        s.layout();
+        render(s.f.tree, 400, 400);
+        CHECK(listOf(s, s.stage) == Array<PrLayoutNode>({c}));
+        CHECK(listOf(s, c) == Array<PrLayoutNode>({a}));
+        CHECK(s.hit(10, 10) == a);
+        // Erasing A takes it out of C's list, which holds it.
+        prLayoutTreeErase(s.f.tree, a);
+        s.layout();
+        CHECK(listOf(s, c) == Array<PrLayoutNode>());
+        CHECK(s.hit(10, 10) == c);
+    };
+    SUBCASE("its own z-index going to auto") {
+        PrLayoutNode c = s.add(s.stage, zIndexed(positioned(sized(block(), 100, 40))), &zero);
+        s.layout();
+        CHECK(listOf(s, c) == Array<PrLayoutNode>());
+        s.set(c, positioned(sized(block(), 100, 40)));
+        s.layout();
+        rejoin(c, [&] { s.set(c, zIndexed(positioned(sized(block(), 100, 40))), &zero); });
+    }
+    SUBCASE("its container turning from flex to block, so that its z-index no longer applies") {
+        PrLayoutBoxStyle flex = sized(block(), 200, 40);
+        flex.display = PrLayoutDisplay_Flex;
+        PrLayoutNode container = s.add(s.stage, flex);
+        PrLayoutNode c = s.add(container, zIndexed(sized(block(), 100, 40)), &zero);
+        s.layout();
+        CHECK(listOf(s, c) == Array<PrLayoutNode>());
+        // At the static C, the absolute A paints in the stage's list, which holds no C.
+        s.set(container, sized(block(), 200, 40));
+        s.layout();
+        PrLayoutNode a = s.add(c, absolute(0, 0, 50, 20));
+        s.layout();
+        render(s.f.tree, 400, 400);
+        CHECK(listOf(s, s.stage) == Array<PrLayoutNode>({a}));
+        s.set(container, flex);
+        s.layout();
+        render(s.f.tree, 400, 400);
+        CHECK(listOf(s, s.stage) == Array<PrLayoutNode>({c}));
+        CHECK(listOf(s, c) == Array<PrLayoutNode>({a}));
+        CHECK(s.hit(10, 10) == a);
+        prLayoutTreeErase(s.f.tree, a);
+        s.layout();
+        CHECK(listOf(s, c) == Array<PrLayoutNode>());
+    }
+    SUBCASE("its container's writing mode, so that a transformed inline box is no longer laid out as an inline-block") {
+        PrLayoutFontStyle vertical = s.style;
+        vertical.writingMode = PrLayoutWritingMode_VerticalRl;
+        PrLayoutBoxStyle box = sized(block(), 200, 100);
+        PrLayoutNode container = s.f.element(s.stage, box, nullptr, nullptr, &vertical);
+        PrLayoutBoxStyle moved = sized(prLayoutBoxStyleDefault(), 20, 20);
+        moved.transformed = 1;
+        PrLayoutEffectStyle effects = prLayoutEffectStyleDefault();
+        effects.transform = prLayoutTransformFromAffine2(prAffine2Translate(PrVec2{1, 0}));
+        PrLayoutNode c = s.add(container, moved, &effects);
+        s.layout();
+        CHECK(listOf(s, c) == Array<PrLayoutNode>());
+        s.set(container, box);
+        s.layout();
+        PrLayoutNode a = s.add(c, absolute(0, 0, 50, 20));
+        s.layout();
+        render(s.f.tree, 400, 400);
+        CHECK(listOf(s, s.stage) == Array<PrLayoutNode>({a}));
+        prLayoutNodeSetStyle(s.f.tree, container, s.f.style(box, nullptr, nullptr, &vertical));
+        s.layout();
+        render(s.f.tree, 400, 400);
+        CHECK(listOf(s, s.stage) == Array<PrLayoutNode>({c}));
+        CHECK(listOf(s, c) == Array<PrLayoutNode>({a}));
+        prLayoutTreeErase(s.f.tree, a);
+        s.layout();
+        CHECK(listOf(s, c) == Array<PrLayoutNode>());
+    }
+    SUBCASE("its insertion under a parent, having made one as a root while out of the tree") {
+        PrLayoutNode c = s.add(s.stage, positioned(sized(block(), 100, 40)));
+        s.layout();
+        prLayoutTreeRemove(s.f.tree, c);
+        CHECK(listOf(s, c) == Array<PrLayoutNode>());
+        prLayoutTreeInsert(s.f.tree, s.stage, c, kPrLayoutNodeNone);
+        s.layout();
+        rejoin(c, [&] { s.set(c, zIndexed(positioned(sized(block(), 100, 40))), &zero); });
+    }
+}
+
 TEST_CASE("an atomic inline that paints whole paints its own decoration, at auto, -1, 1 and of opacity") {
     for (int kind = 0; kind < 4; ++kind) {
         CAPTURE(kind);
@@ -1576,4 +1753,16 @@ TEST_CASE("a stacking context's recording that clips, scroll containers and laye
         CHECK(s.hit(10, 10) == listed);
         CHECK(verified(s.f.tree));
     }
+}
+
+TEST_CASE("an item's order is its flex order, and a positioned box's is 0") {
+    Fixture f;
+    PrLayoutFlexStyle ordered = prLayoutFlexStyleDefault();
+    ordered.order = 3;
+    PrLayoutStyleIndex item = f.style(block(), nullptr, nullptr, nullptr, &ordered);
+    CHECK(layoutStackingItemOrder(f.tree->styles, item) == 3);
+    PrLayoutBoxStyle positioned = block();
+    positioned.position = PrLayoutPosition_Absolute;
+    PrLayoutStyleIndex outOfFlow = f.style(positioned, nullptr, nullptr, nullptr, &ordered);
+    CHECK(layoutStackingItemOrder(f.tree->styles, outOfFlow) == 0);
 }

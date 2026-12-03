@@ -1190,19 +1190,22 @@ pages of paged media (css-page-3), by the rules of css-break-4. It is an input o
 
 Painting and hit testing share one walk in CSS painting order (`layout_walk.h`). A stacking context paints its
 background and border, then the boxes of its list below level 0, then its flow's block backgrounds, then its floats,
-each as if it made a stacking context, then their inline content, and then the boxes of its list at level 0 and above.
-The phases of its content pass over every box that paints whole (a positioned box, or a box that makes a stacking
+each as if it made a stacking context, then their inline content, then the outlines of its own box and of the boxes in
+its flow, and then the boxes of its list at level 0 and above. Outlines paint over the content in flow, which cannot hide
+them, and under the boxes of the list, which can (w3c/csswg-drafts#14513). The outlines phase follows a mark on each
+node that leads to a box with an outline, so a tree with one focus ring walks only toward it. The phases of its
+content pass over every box that paints whole (a positioned box, or a box that makes a stacking
 context), and over every box out of flow and placeholder. Tree order is logical: a line's children are in it, and the
 floats phase visits the floats where their parents hold them. A fragment says whether it belongs to a float and
 whether floats are among its descendants, so the floats phase walks only toward them. An inline-block that does not
 paint whole paints at its place on its line as if it made a stacking context: its decoration, its block-level content,
-then its inline content. The root's background paints the canvas.
+its inline content, then its outlines. The root's background paints the canvas.
 
-A box's decoration is its shadows, its background, its border, and its outline, painted with them, after the border.
-Its outer shadows paint first, beneath its background, and its inset shadows paint over the background, beneath the
-border (css-backgrounds-3/#box-shadow). The tree interns a box's shadows as a list, as it does its filters, and a
-layer's bounds take in the reach of its box's outer shadows. A later box covers the outline, whereas CSS2's Appendix E
-paints outlines last in their stacking context. A visitor of the walk
+A box's decoration is its shadows, its background and its border; its outline paints in the outlines phase. Its outer
+shadows paint first, beneath its background, and its inset shadows paint over the background, beneath the border
+(css-backgrounds-3/#box-shadow). The tree interns a box's shadows as a list, as it does its filters, and a layer's
+bounds take in the reach of its box's outer shadows. Outlines record into segments of their own, which do not take the
+pointer, so a user's scroll over an outline starts in what lies beneath it. A visitor of the walk
 declares only what it does, over defaults that decline, and says which subtrees it enters. Hit testing enters a
 subtree only if the area in which its boxes can be hit, through the transforms of the boxes that paint whole, holds the
 point. The tree keeps each fragment's area while it holds the fragment and the effects of the fragment's nodes are the
@@ -1229,7 +1232,9 @@ and layers, so that nothing beneath the box shows through the blending. A backgr
 records no group. Within a blending background, a layer fixed to the viewport is placed as a scrolling layer, as it is
 under a transform, since the group is one recording. A scroll container's layers that scroll with its content form a
 group of their own. The root's blending background is one group over the canvas, with its color in it, and the canvas's
-color is then the tree's alone.
+color is then the tree's alone. If something blends in the root's layer, the scene plays that layer in the page group
+(compositing-1/#pagebackdrop): an isolated group that holds the root's background color and is a backdrop root, over
+the tree's canvas color, so that what blends there blends with the root's background and not with the host's color.
 
 An image of a layer, a mask layer or a mask border may carry a filter list, as filter() does
 (filter-effects-1/#FilterCSSImageValue). The image is drawn at its concrete object size, the tile's size, and the list
@@ -1253,16 +1258,22 @@ extent records again the boxes that have a fixed layer.
 
 Painting order comes from the box tree, and positions come from layout. A stacking context keeps the list of the boxes
 that paint whole in it (`layout_stacking.h`): the boxes in its subtree that no stacking context inside it contains,
-sorted by level and then by tree order. The stacking contexts are the root, a positioned box whose z-index is not auto,
-a fixed or sticky box, a box with opacity, a box with a transform or a perspective where transforms apply, a box with a
-clip path, a mask, a filter, a backdrop filter, a blend mode or isolation, and a box that a compositor animates. A clip
+sorted by level and then in order-modified document order (css-display-4/#order-modified-document-order), which is
+tree order outside flex and grid containers. The stacking contexts are the root, a positioned box or a flex or grid item
+whose z-index is not auto, a fixed or sticky box, a page-margin box, a box with opacity, a box with a transform or a
+perspective where transforms apply, a box with a clip path, a mask, a filter, a backdrop filter, a blend mode,
+isolation or a view transition name, a box for which will-change names a property that would make one, and a box that a
+compositor animates. A clip
 rectangle makes none. It clips as an overflow clip does, as a container around the box's content, and it also clips
 the box's own decoration (css-masking-1/#clip-property). A positioned box at z-index auto paints only its own content,
-and the boxes that paint whole in it belong to its context's list, after it in tree order
+and the boxes that paint whole in it belong to its context's list, after it in order-modified document order
 (CSS2/#elaborate-stacking-contexts). A list is found from the box tree, following a mark on each node that leads to a
-box that paints whole, when a paint or a hit test first needs it. It is found again if an insertion, a removal, or a
-change of whether a box paints whole, of its level, or of whether it makes a stacking context, makes the list stale.
-Layout changes no list.
+box that paints whole, when a paint or a hit test first needs it. An insertion, a removal, or a change of whether a box
+paints whole, of its level, of its order among flex or grid items, or of whether it makes a stacking context, moves the
+affected boxes within the lists that hold them. Only a box that makes a stacking context holds a list. A box that stops
+making one, through a change to its own style or its parent's style or through its insertion, frees its list and finds
+it again if it makes one again. A list that a
+change cannot keep current, as when the root changes, is found again. Layout changes no list.
 
 A box of a list paints where the last layout placed it (`LayoutPlacement`, under Trees), from its stacking context, in
 its own containers: the boxes that clip their content or stick along its placements, which for a box out of flow are its

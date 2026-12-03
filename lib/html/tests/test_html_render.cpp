@@ -193,6 +193,10 @@ struct Page {
     PrLayoutTableStyle table(const char* id) {
         return prLayoutTableStyleRecord(prCssPresentationTree(presentation), style(id).groups[PrLayoutGroup_Table]);
     }
+    PrLayoutCompositingStyle compositing(const char* id) {
+        return prLayoutCompositingStyleRecord(prCssPresentationTree(presentation),
+            style(id).groups[PrLayoutGroup_Compositing]);
+    }
 };
 
 bool sameColor(PrColor a, PrColor b) {
@@ -1032,6 +1036,64 @@ TEST_CASE("will-change makes the containing block and the stacking context that 
     CHECK(page.effects("o").layer);
     CHECK(!page.box("n").transformed);
     CHECK(!page.effects("n").layer);
+}
+
+TEST_CASE("will-change makes a stacking context and a containing block for each property that would, with no layer") {
+    Page page("<!doctype html><style>body { margin: 0 } div { height: 10px }"
+        ".c { position: absolute; left: 0; top: 0; width: 5px; height: 5px }</style>"
+        "<div id=p style='will-change: position; margin-left: 50px'>"
+        "<div id=pa class=c></div><div id=pf class=c style='position: fixed'></div></div>"
+        "<div id=c style='will-change: contain; margin-left: 60px'>"
+        "<div id=ca class=c></div><div id=cf class=c style='position: fixed'></div></div>"
+        "<div id=i style='will-change: isolation'></div><div id=z style='will-change: z-index'></div>"
+        "<div id=zs style='will-change: z-index; z-index: 3'></div>"
+        "<div id=o style='will-change: offset-path'></div><div id=v style='will-change: view-transition-name'></div>");
+    // position makes a stacking context, and holds the absolutely positioned boxes in it but not the fixed ones.
+    CHECK(page.box("p").stacks);
+    CHECK(page.box("p").holds == PrLayoutHeldBoxes_Absolute);
+    CHECK(page.bounds("pa").left == 50.0f);
+    CHECK(page.bounds("pf").left == 0.0f);
+    // contain makes one, and holds every box out of flow in it.
+    CHECK(page.box("c").stacks);
+    CHECK(page.box("c").holds == PrLayoutHeldBoxes_All);
+    CHECK(page.bounds("ca").left == 60.0f);
+    CHECK(page.bounds("cf").left == 60.0f);
+    CHECK(page.box("i").stacks);
+    CHECK(page.box("i").holds == PrLayoutHeldBoxes_None);
+    // z-index makes a box at auto a box at level 0, and leaves a box's own level.
+    CHECK(page.box("z").zIndexed);
+    CHECK(page.effects("z").zIndex == 0);
+    CHECK(!page.box("z").stacks);
+    CHECK(page.effects("zs").zIndex == 3);
+    // offset-path acts as a transform, and view-transition-name makes a backdrop root.
+    CHECK(page.box("o").transformed);
+    CHECK(page.compositing("v").backdropRoot);
+    // None of them gives the box a layer of its own.
+    const char* const unlayered[] = {"p", "c", "i", "z"};
+    for (const char* id : unlayered)
+        CHECK(!page.effects(id).layer);
+}
+
+TEST_CASE("will-change names a property in any case, and a shorthand names its longhands") {
+    Page page("<!doctype html><div id=u style='will-change: TRANSFORM'></div>"
+        "<div id=o style='will-change: offset'></div><div id=m style='will-change: mask'></div>"
+        "<div id=s style='will-change: transform-style'></div><div id=x style='will-change: unknown-prop'></div>");
+    CHECK(page.box("u").transformed);
+    CHECK(page.box("o").transformed);
+    CHECK(page.compositing("m").backdropRoot);
+    // preserve-3d makes a containing block for all descendants and a stacking context.
+    CHECK(page.box("s").transformed);
+    CHECK(page.box("s").stacks);
+    CHECK(!page.box("x").transformed);
+    CHECK(!page.box("x").stacks);
+}
+
+TEST_CASE("a view transition name makes a stacking context and a backdrop root") {
+    Page page("<!doctype html><div id=n style='view-transition-name: card'></div><div id=a></div>"
+        "<div id=x style='view-transition-name: none'></div>");
+    CHECK(page.compositing("n").backdropRoot);
+    CHECK(!page.compositing("a").backdropRoot);
+    CHECK(!page.compositing("x").backdropRoot);
 }
 
 TEST_CASE("presentational hints map the legacy attributes of each element") {
@@ -3641,6 +3703,25 @@ TEST_CASE("a CSS animation runs its keyframes, iterations and direction") {
     CHECK(px(page.box("b").width) == doctest::Approx(35));
     frame(page, 6000);
     CHECK(px(page.box("b").width) == doctest::Approx(110));
+}
+
+TEST_CASE("an animation acts as will-change on the properties it animates while it is current or in effect") {
+    // Before its delay ends the animation of scale and of position is current, so the box is transformed and stacks as
+    // if will-change named them. Once it ends without a fill, neither applies. Filling forwards, both stay.
+    Page page("<style>@keyframes k { from, to { scale: 1; position: static } }"
+        "#a { animation: k 1s 1s } #b { animation: k 1s forwards }</style><div id=a></div><div id=b></div>");
+    frame(page, 500);
+    CHECK(page.box("a").transformed);
+    CHECK(page.box("a").stacks);
+    CHECK(page.box("a").holds == PrLayoutHeldBoxes_Absolute);
+    frame(page, 1500);
+    CHECK(page.box("a").transformed);
+    frame(page, 2500);
+    CHECK_FALSE(page.box("a").transformed);
+    CHECK_FALSE(page.box("a").stacks);
+    CHECK(page.box("a").holds == PrLayoutHeldBoxes_None);
+    CHECK(page.box("b").transformed);
+    CHECK(page.box("b").stacks);
 }
 
 TEST_CASE("a keyframe of initial, inherit or unset takes the value that the keyword gives in a declaration") {

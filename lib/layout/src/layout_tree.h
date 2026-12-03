@@ -89,7 +89,16 @@ struct LayoutTreeNode {
     uint32_t paintChanged;
     uint32_t paintSubtree;
 
-    uint32_t generation;            // raised when the node is freed, so that its old names name nothing (PrLayoutNode)
+    // Raised when the node is freed, so that its old names name nothing (PrLayoutNode). It wraps at 2^30, which a slot
+    // would reach only after that many frees.
+    uint32_t generation : 30;
+
+    // True if it or a box in its subtree has an outline (LayoutStyleTraits::outlined). The outlines phase follows these
+    // flags (LayoutPhase_Outlines). A change sets the flag along the ancestors. Nothing clears it, so it may lead to
+    // nothing.
+    uint32_t leadsOutline : 1;
+    uint32_t _pad : 1;
+
     PrLayoutNodeKind kind : 4;
     PrLayoutRenderedFlags rendered : 4;
     LayoutDirtyFlags dirty : 5;

@@ -1570,6 +1570,51 @@ TEST_CASE("a backdrop on or inside a projected group reads what lies beneath thr
     prDrawFilterRelease(filter);
 }
 
+TEST_CASE("a backdrop inside an isolated group reads what lies beneath it, unless the group is a backdrop root") {
+    // Red lies beneath the left half. A backdrop that moves what it reads to the right finds it through the group.
+    PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
+    PrDrawFilterNode offset{};
+    offset.kind = PrDrawFilterKind_Offset;
+    offset.inputs[0] = PrDrawFilterInput_Backdrop;
+    offset.offset = PrVec2{16, 0};
+    prDrawFilterBuilderAdd(builder, &offset);
+    const PrDrawFilter* filter = prDrawFilterCreate(builder);
+    prDrawFilterBuilderDestroy(builder);
+
+    PrDrawGroup inner = prDrawGroupDefault();
+    inner.bounds = PrRect{0, 0, 32, 32};
+    inner.backdrop = filter;
+    // The group draws into a layer if what it holds blends, and straight onto the target if not. The backdrop reads the
+    // same either way: the red beneath, and the green that the group drew before it.
+    const PrDrawBlendMode blends[] = {PrDrawBlendMode_Multiply, PrDrawBlendMode_Normal};
+    const bool roots[] = {false, true};
+    for (PrDrawBlendMode blend : blends) {
+        CAPTURE(int(blend));
+        for (bool root : roots) {
+            CAPTURE(root);
+            Target t = target(32, 32);
+            PrDrawList* list = prDrawListCreate();
+            prDrawListRect(list, PrRect{0, 0, 16, 32}, {.color = kRed});
+            PrDrawGroup isolated = prDrawGroupDefault();
+            isolated.isolated = true;
+            isolated.backdropRoot = root;
+            prDrawListPushGroup(list, &isolated);
+            prDrawListRect(list, PrRect{0, 16, 16, 32}, {.color = kGreen, .blendMode = blend});
+            prDrawListPushGroup(list, &inner);
+            prDrawListPopGroup(list);
+            prDrawListPopGroup(list);
+            CHECK(render(t, list) == PrStatus_Ok);
+            // A backdrop root's backdrop reads only what the group drew.
+            CHECK(pixel(t, 24, 8) == (root ? "0 0 0 0" : "255 0 0 255"));
+            CHECK(pixel(t, 24, 24) == "0 255 0 255");
+            CHECK(pixel(t, 8, 8) == "255 0 0 255");
+            CHECK(pixel(t, 8, 24) == "0 255 0 255");
+            prDrawListRelease(list);
+        }
+    }
+    prDrawFilterRelease(filter);
+}
+
 TEST_CASE("a projected group whose plane is edge-on draws nothing") {
     PrMatrix4 edge = prMatrix4Rotate(PrVec3{0, 1, 0}, 3.14159265f / 2);
     PrMatrix4 eye = prMatrix4Perspective(10);

@@ -452,6 +452,17 @@ enum {
 };
 typedef uint8_t PrLayoutScrollbarWidth;
 
+// Which boxes out of flow a box is the containing block of for a reason other than its position, transform and filter
+// (PrLayoutBoxStyle::holds): none, the absolutely positioned boxes, as a positioned box is, or all of them, as a box
+// whose will-change names contain is (css-will-change-1/#will-change). A box laid out as an inline box holds none for
+// All.
+enum {
+    PrLayoutHeldBoxes_None,
+    PrLayoutHeldBoxes_Absolute,
+    PrLayoutHeldBoxes_All,
+};
+typedef uint8_t PrLayoutHeldBoxes;
+
 // When a scroll container keeps room for a scrollbar that takes room (css-overflow-3/#scrollbar-gutter-property). Auto
 // keeps it while the box has the scrollbar, Stable keeps it whether or not the content overflows, and StableBothEdges
 // also keeps as much on the opposite side.
@@ -623,11 +634,20 @@ typedef struct PrLayoutBoxStyle {
 
     // What shows at the end of a line that overflows a block container whose overflow clips in the inline axis.
     PrLayoutTextOverflow textOverflow : 1;
-    uint8_t _pad2 : 1;
+
+    // It makes a stacking context, and paints whole at stack level 0 as a positioned box does, for a reason that has no
+    // other effect on how it paints: will-change names position, isolation or contain, a non-initial value of which
+    // would make one (css-will-change-1/#will-change).
+    uint8_t stacks : 1;
 
     // A scroll container: how wide its scrollbars are. The root's value applies to the viewport.
     PrLayoutScrollbarWidth scrollbarWidth : 2;
-    uint8_t _pad3 : 6;
+
+    // The boxes out of flow in it that it is the containing block of, though its position, transform and filter would
+    // not make it one: will-change names position or contain, a non-initial value of which would
+    // (css-will-change-1/#will-change).
+    PrLayoutHeldBoxes holds : 2;
+    uint8_t _pad3 : 4;
     uint8_t _pad4;
 
     uint16_t intrinsicCharacters;
@@ -1489,8 +1509,9 @@ typedef struct PrLayoutCompositingStyle {
     PrDrawBlendMode blendMode;          // mix-blend-mode (compositing-1/#mix-blend-mode)
     PrDrawComposite composite;          // source-over, or plus-lighter for that mix-blend-mode
 
-    // The box is a backdrop root and a stacking context, though it applies nothing, because will-change names a
-    // property that would make it one (filter-effects-2/#BackdropRoot, css-will-change-1/#will-change).
+    // The box is a backdrop root and a stacking context although it applies no effect: will-change names a property
+    // that would make it one (filter-effects-2/#BackdropRoot, css-will-change-1/#will-change), or it has a view
+    // transition name (css-view-transitions-1/#named-and-transitioning).
     bool backdropRoot;
     uint8_t _pad[1];
 } PrLayoutCompositingStyle;

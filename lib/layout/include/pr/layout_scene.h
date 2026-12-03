@@ -111,9 +111,11 @@ uint32_t prLayoutSceneSampleTracks(const PrLayoutScene* scene, const PrLayoutTra
 void prLayoutScenePlay(const PrLayoutScene* scene, PrDrawList* list, const PrLayoutScenePlayOptions* PR_NULLABLE options);
 
 // Returns the color that fills the scene's canvas beneath its content, straight alpha: the root's background color over
-// the tree's canvas color (prLayoutTreeSetCanvasColor), source-over on encoded values as a target blends. The fill
-// covers the viewport. An application that owns the render pass may fill it with this color more cheaply than a draw
-// can, as the pass's clear, and tells the player that it did (PrLayoutScenePlayOptions::canvasFilled).
+// the tree's canvas color (prLayoutTreeSetCanvasColor), source-over on encoded values as a target blends. Where
+// something blends in the root, the root's background color is the page group's (compositing-1/#pagebackdrop), which
+// the player draws, and the fill is the tree's canvas color alone. The fill covers the viewport. An application that
+// owns the render pass may fill it with this color more cheaply than a draw can, as the pass's clear, and tells the
+// player that it did (PrLayoutScenePlayOptions::canvasFilled).
 PrColor16 prLayoutSceneCanvasColor(const PrLayoutScene* scene);
 
 // ---------------------------------------------------------------------------------------------------------------------

@@ -83,13 +83,15 @@ constexpr PrCssProperty kEffectProperties[] = {
 
 // Few elements clip, mask, filter or blend, so clip paths, mask layers, mask borders, filters and blending are a group
 // of their own (css-masking-1, filter-effects-1, compositing-1), apart from the effects that more elements declare.
+// view-transition-name joins them because, like them, it makes a backdrop root
+// (css-view-transitions-1/#named-and-transitioning).
 constexpr PrCssProperty kCompositingProperties[] = {
     PrCssProperty_ClipPath, PrCssProperty_Clip, PrCssProperty_Filter, PrCssProperty_BackdropFilter,
     PrCssProperty_MixBlendMode, PrCssProperty_Isolation, PrCssProperty_MaskImage, PrCssProperty_MaskMode,
     PrCssProperty_MaskRepeat, PrCssProperty_MaskPosition, PrCssProperty_MaskSize, PrCssProperty_MaskOrigin,
     PrCssProperty_MaskClip, PrCssProperty_MaskComposite, PrCssProperty_MaskBorderSource, PrCssProperty_MaskBorderMode,
     PrCssProperty_MaskBorderSlice, PrCssProperty_MaskBorderWidth, PrCssProperty_MaskBorderOutset,
-    PrCssProperty_MaskBorderRepeat,
+    PrCssProperty_MaskBorderRepeat, PrCssProperty_ViewTransitionName,
 };
 
 constexpr PrCssProperty kAnimationProperties[] = {
@@ -190,7 +192,7 @@ extern const CssStyleGroupProperties kCssStyleGroupProperties[CssStyleGroup_Coun
     {kDecorationProperties, 19},     // Decoration
     {kBackgroundProperties, 22},     // Background
     {kEffectProperties, 12},         // Effect
-    {kCompositingProperties, 20},    // Compositing
+    {kCompositingProperties, 21},    // Compositing
     {kAnimationProperties, 14},      // Animation
     {kGeneratedProperties, 7},       // Generated
     {kListProperties, 4},            // List
@@ -929,7 +931,7 @@ extern const CssStyleSlot kCssStyleSlots[PrCssProperty_Count] = {
     {CssStyleGroup_Count, 0},           // view-timeline-name
     {CssStyleGroup_Count, 0},           // view-transition-class
     {CssStyleGroup_Count, 0},           // view-transition-group
-    {CssStyleGroup_Count, 0},           // view-transition-name
+    {CssStyleGroup_Compositing, 20},    // view-transition-name
     {CssStyleGroup_Count, 0},           // view-transition-scope
     {CssStyleGroup_Color, 7},           // visibility
     {CssStyleGroup_Count, 0},           // voice-balance

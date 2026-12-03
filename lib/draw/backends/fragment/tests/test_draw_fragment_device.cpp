@@ -2389,6 +2389,44 @@ TEST_CASE("the fragment renderer stacks backdrops, each reading what lies beneat
     });
 }
 
+TEST_CASE("the fragment renderer reads a backdrop through an isolated group that is not a root, as the cpu backend does") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        PrDrawFilterNode invert = nodeOf(PrDrawFilterKind_ColorMatrix);
+        const float matrix[20] = {-1, 0, 0, 0, 1, 0, -1, 0, 0, 1, 0, 0, -1, 0, 1, 0, 0, 0, 1, 0};
+        for (uint32_t i = 0; i < 20; ++i)
+            invert.matrix.m[i / 5][i % 5] = matrix[i];
+        const PrDrawFilter* filter = filterOf(invert);
+        // The group draws into a layer, since a square in it blends. A backdrop inside reads the square beneath the
+        // group through the layer, unless the group is a backdrop root.
+        const bool roots[] = {false, true};
+        for (bool root : roots) {
+            CAPTURE(root);
+            Device device(gpuDevice, 64, 64);
+            PrDrawList* list = prDrawListCreate();
+            prDrawListRect(list, PrRect{0, 0, 64, 64}, {.color = PrColor{0.95f, 0.95f, 0.9f, 1}});
+            prDrawListRect(list, PrRect{8, 8, 32, 32}, {.color = PrColor{0.8f, 0.1f, 0.1f, 1}});
+            PrDrawGroup isolated = prDrawGroupDefault();
+            isolated.isolated = true;
+            isolated.backdropRoot = root;
+            prDrawListPushGroup(list, &isolated);
+            prDrawListRect(list, PrRect{28, 28, 52, 52},
+                {.color = PrColor{0.1f, 0.6f, 0.1f, 1}, .blendMode = PrDrawBlendMode_Multiply});
+            PrDrawGroup inner = prDrawGroupDefault();
+            inner.bounds = PrRect{16, 16, 48, 48};
+            inner.backdrop = filter;
+            prDrawListPushGroup(list, &inner);
+            prDrawListRect(list, PrRect{16, 16, 48, 48}, {.color = PrColor{1, 1, 0, 0.25f}});
+            prDrawListPopGroup(list);
+            prDrawListPopGroup(list);
+            Array<uint8_t> drawn = device.render(list);
+            Array<uint8_t> expected = cpuRender(list, 64, 64);
+            CHECK(fractionDiffering(drawn, expected, 4) == 0);
+            prDrawListRelease(list);
+        }
+        prDrawFilterRelease(filter);
+    });
+}
+
 TEST_CASE("the fragment renderer composites a group in sRGB-linear as the cpu backend does") {
     onEachTier([&](PrGpuDevice* gpuDevice) {
         Device device(gpuDevice, 64, 32);

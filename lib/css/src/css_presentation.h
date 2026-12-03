@@ -241,7 +241,7 @@ struct CssPresentationEntry {
 
     const CssComputedStyle* PR_NULLABLE base;  // style without animations if they change it, else null
     bool animated;                             // the element has a transition or a CSS animation
-    bool composited;                           // an animation is composited, and the element's box is a layer
+    CssAnimateSideEffects sideEffects;         // what the element's animations require of its box
     bool boxed;                                // the node generates a box, as the last restyle said, and the tree has
                                                // the box once the box operations apply
 

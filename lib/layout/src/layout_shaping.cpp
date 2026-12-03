@@ -140,6 +140,16 @@ bool keepsMarks(const LayoutState& state, LayoutNodeIndex node) {
     return layoutTreeNode(state.tree, node).kind != PrLayoutNodeKind_Text && laidOutApart(state, node);
 }
 
+// Clears the change marks of `node`, a node of an inline formatting context that the context lays out whole, and
+// invalidates any result that the node keeps from a layout in which it was laid out apart, as an atomic inline is. That
+// result predates the changes that the marks record, and nothing would invalidate it once the marks are cleared.
+void takeMarks(LayoutState& state, LayoutNodeIndex node) {
+    LayoutTreeNode& n = state.tree->nodes.data[node];
+    if (n.dirty != 0 && n.kind != PrLayoutNodeKind_Text)
+        layoutCacheInvalidate(state.tree->cache, node);
+    n.dirty = 0;
+}
+
 // Returns true if the edge of the inline box styled by `style` at `side`, in its own writing mode `mode`, interrupts
 // shaping between the text on either side of it (css-text-3/#boundary-shaping). This is the case if the box has a
 // non-zero inline-axis margin, border or padding there, as specified, has a vertical alignment other than the initial
@@ -168,7 +178,7 @@ LayoutNodeIndex collect(LayoutState& state, LayoutInlineShaping& t, LayoutNodeIn
     // whose own layout reads its marks.
     auto take = [&](LayoutNodeIndex taken) {
         if (state.reuse && !keepsMarks(state, taken))
-            state.tree->nodes.data[taken].dirty = 0;
+            takeMarks(state, taken);
         t.nodes.push(taken);
     };
     take(node);
@@ -497,7 +507,7 @@ void clearChanges(LayoutState& state, const LayoutInlineShaping& t) {
     for (uint32_t i = 0; i < t.nodes.count; ++i) {
         LayoutNodeIndex node = t.nodes.data[i];
         if (!keepsMarks(state, node))
-            state.tree->nodes.data[node].dirty = 0;
+            takeMarks(state, node);
     }
 }
 

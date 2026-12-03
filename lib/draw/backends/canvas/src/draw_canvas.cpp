@@ -60,9 +60,10 @@ extern "C" void prDrawCanvasStroke(float width, uint32_t cap, uint32_t join, flo
 extern "C" void prDrawCanvasClip(uint32_t rule);
 extern "C" void prDrawCanvasClear(float r, float g, float b, float a);
 extern "C" void prDrawCanvasShadowFill(float shift, float sigma, float r, float g, float b, float a, uint32_t rule);
-extern "C" void prDrawCanvasPushLayer(int32_t left, int32_t top, uint32_t width, uint32_t height);
+extern "C" void prDrawCanvasPushLayer(int32_t left, int32_t top, uint32_t width, uint32_t height, bool root);
 extern "C" void prDrawCanvasPopLayer(float alpha, uint32_t operation, const float* filters, uint32_t count);
-extern "C" void prDrawCanvasBackdrop(const float* filters, uint32_t count);
+extern "C" void prDrawCanvasBackdrop(const float* filters, uint32_t count, int32_t left, int32_t top, uint32_t width,
+    uint32_t height);
 extern "C" void prDrawCanvasPushMask(void);
 extern "C" void prDrawCanvasPopMask(bool luminance, bool invert);
 extern "C" void prDrawCanvasPushList(uint32_t width, uint32_t height);
@@ -1029,9 +1030,10 @@ void pushClip(Walk& w, const PrPath* shape, PrAffine2 m, PrPathFillRule rule) {
 }
 
 // Fills `out` with the filters that the context applies for `filter`, in target pixels under `m`, and returns their
-// number. The context applies a chain of blurs and drop shadows of the contents. Any other graph has no filters, and
-// the group draws unfiltered.
-uint32_t writeFilters(RawArray<float>& out, const PrDrawFilter* PR_NULLABLE filter, PrAffine2 m) {
+// number. The context applies a chain of blurs and drop shadows of the contents, or for a group's `backdrop`, of what
+// lies beneath it, which its first node may read as either input. Any other graph has no filters, and the group draws
+// unfiltered.
+uint32_t writeFilters(RawArray<float>& out, const PrDrawFilter* PR_NULLABLE filter, PrAffine2 m, bool backdrop) {
     out.clear();
     if (filter == nullptr)
         return 0;
@@ -1041,7 +1043,8 @@ uint32_t writeFilters(RawArray<float>& out, const PrDrawFilter* PR_NULLABLE filt
     for (uint32_t i = 0; i < count; ++i) {
         const PrDrawFilterNode& n = nodes[i];
         int32_t previous = i == 0 ? PrDrawFilterInput_Source : int32_t(i - 1);
-        if (n.inputs[0] != previous)
+        bool beneath = backdrop && i == 0 && n.inputs[0] == PrDrawFilterInput_Backdrop;
+        if (n.inputs[0] != previous && !beneath)
             return 0;
         if (n.kind == PrDrawFilterKind_Blur) {
             out.push(float(CanvasFilter_Blur));
@@ -1088,10 +1091,15 @@ uint32_t pushGroup(Walk& w, const PrDrawCommand* commands, uint32_t count, uint3
     if (prIRectIsEmpty(box) || g->projection != nullptr)
         return prDrawCommandGroupEnd(commands, count, index);
     group.box = box;
-    prDrawCanvasPushLayer(box.left, box.top, prIRectWidth(box), prIRectHeight(box));
+    prDrawCanvasPushLayer(box.left, box.top, prIRectWidth(box), prIRectHeight(box), prDrawGroupIsBackdropRoot(g));
     if (g->backdrop != nullptr) {
-        uint32_t filters = writeFilters(w.backend->operands, g->backdrop, current(w).affine);
-        prDrawCanvasBackdrop(w.backend->operands.data, filters);
+        // The filter reads what lies beneath the whole layer, which reaches past the filter's region as far as the
+        // filter reads, and draws within its region.
+        PrRect region = prDrawFilterRegion(g->backdrop);
+        PrIRect shown = prRectIsEmpty(region) ? box : prIRectIntersect(box, deviceBox(current(w).affine, region));
+        uint32_t filters = writeFilters(w.backend->operands, g->backdrop, current(w).affine, true);
+        prDrawCanvasBackdrop(w.backend->operands.data, filters, shown.left - box.left, shown.top - box.top,
+            prIRectWidth(shown), prIRectHeight(shown));
     }
     forgetState(w);
     w.groups.push(group);
@@ -1124,7 +1132,7 @@ void popGroup(Walk& w) {
         w.transforms.pop();
         prDrawCanvasPopMask(g->mask->mode == PrDrawMaskMode_Luminance, g->mask->invert);
     }
-    uint32_t filters = writeFilters(w.backend->operands, g->filter, group.transform.affine);
+    uint32_t filters = writeFilters(w.backend->operands, g->filter, group.transform.affine, false);
     prDrawCanvasPopLayer(prF32Clamp(g->opacity, 0, 1), canvasOperation(group.composite, group.blendMode),
         w.backend->operands.data, filters);
     forgetState(w);

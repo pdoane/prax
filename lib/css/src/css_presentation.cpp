@@ -202,40 +202,6 @@ double pxOf(CssValueRun run) {
     return px;
 }
 
-// The effects that a will-change value asks for ahead of a change (css-will-change-1/#will-change): a property that it
-// names makes the containing block and the stacking context that a value of that property other than its initial one
-// would.
-struct WillChange {
-    bool transforms;                // a transform or a perspective: a containing block for all descendants
-    bool composites;                // opacity: a stacking context that composites as a layer, and a backdrop root
-    bool filters;                   // a filter or a backdrop filter: a containing block for all descendants, and a
-                                    // backdrop root
-    bool groups;                    // a clip path, a mask or a blend mode: a backdrop root
-};
-
-WillChange willChangeOf(CssValueRun run) {
-    WillChange will{};
-    for (uint32_t i = 0; i < run.count; i += run.values[i].next) {
-        const CssValueNode* value = &run.values[i];
-        PrStringView name;
-        if (value->kind == PrCssValueKind_Keyword)
-            name = cssKeywordName(cssValueKeyword(value));
-        else if (value->kind == PrCssValueKind_Ident)
-            name = cssValueText(run, value);
-        else
-            name = PrStringView{};
-        const PrStringView transforms[] = {"transform", "translate", "rotate", "scale", "perspective"};
-        for (PrStringView property : transforms)
-            will.transforms = will.transforms || prAsciiEqualsFold(name, property);
-        will.composites = will.composites || prAsciiEqualsFold(name, "opacity");
-        will.filters = will.filters || prAsciiEqualsFold(name, "filter") || prAsciiEqualsFold(name, "backdrop-filter");
-        const PrStringView groups[] = {"clip-path", "mask", "mask-image", "mask-border", "mix-blend-mode"};
-        for (PrStringView property : groups)
-            will.groups = will.groups || prAsciiEqualsFold(name, property);
-    }
-    return will;
-}
-
 // Returns true if the display generates a ruby box (css-ruby-1/#ruby-display). Every ruby box is inline-level.
 bool rubyDisplay(CssValueRun run) {
     switch (cssValueRunFirstKeyword(run)) {
@@ -2534,11 +2500,21 @@ PrLayoutFilterIndex filterListOf(PrCssPresentation* r, CssValueRun run, const Cs
 // interned by the tree, and sets `filtered` if its filter or backdrop filter is not none, or `will` names either. The
 // default group is index 0, which most styles take without reading the properties.
 PrLayoutGroupIndex compositingOf(PrCssPresentation* r, const CssComputedStyle* style, const ColorTarget& target,
-        const WillChange& will, bool* filtered) {
-    *filtered = will.filters;
-    bool backdropRoot = will.composites || will.filters || will.groups;
-    if (style->groups[CssStyleGroup_Compositing] == r->styles.initial[CssStyleGroup_Compositing] && !backdropRoot)
+        CssWillChangeFlags will, bool* filtered) {
+    *filtered = (will & CssWillChangeFlag_Filters) != 0;
+    const CssWillChangeFlags backdropRoots =
+        CssWillChangeFlag_Composites | CssWillChangeFlag_Filters | CssWillChangeFlag_Groups;
+    bool initial = style->groups[CssStyleGroup_Compositing] == r->styles.initial[CssStyleGroup_Compositing];
+    if (initial && (will & backdropRoots) == 0)
         return 0;
+    // A view-transition-name other than none makes the box a backdrop root, and therefore a stacking context
+    // (css-view-transitions-1/#named-and-transitioning). The initial group's name is none.
+    bool named = false;
+    if (!initial) {
+        CssValueRun name = cssComputedValue(style, PrCssProperty_ViewTransitionName);
+        named = name.count != 0 && cssValueRunFirstKeyword(name) != PrCssKeyword_None;
+    }
+    bool backdropRoot = (will & backdropRoots) != 0 || named;
     RawArray<PrLayoutSource> sources;
     PrLayoutCompositingStyle c = prLayoutCompositingStyleDefault();
     clipPathOf(r, cssComputedValue(style, PrCssProperty_ClipPath), &c, sources);
@@ -2581,11 +2557,11 @@ const PrTextFeatureSet* PR_NULLABLE featureSetOf(PrCssPresentation* r, const Css
     return r->featureSets.last().set;
 }
 
-// Returns the layout record that a computed style projects onto in `presentation`. The record has a layer of its own if
-// a compositor animates its effects. Sets `readsOutside` if a color resolved for the display's headroom or the user's
-// preferred scheme.
+// Returns the layout record that a computed style projects onto in `presentation`, including what the element's
+// animations require of its box (`animated`). Sets `readsOutside` if a color resolved for the display's headroom or the
+// user's preferred scheme.
 PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, const Presentation& presentation,
-        bool layer, bool* readsOutside) {
+        CssAnimateSideEffects animated, bool* readsOutside) {
 
     PrLayoutStyle record = prLayoutStyleDefault();
 
@@ -2753,9 +2729,9 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
     // (css-transforms-2/#perspective-property). A length that does not resolve is none, the initial value.
     double perspectivePx = 0;
     bool perspectives = cssResolveLength(cssComputedValue(style, PrCssProperty_Perspective), 0, 0, &perspectivePx);
-    WillChange will = willChangeOf(cssComputedValue(style, PrCssProperty_WillChange));
-    box.transformed = perspectives || will.transforms;
-    layer = layer || will.composites;
+    CssWillChangeFlags will = cssWillChangeFromValue(cssComputedValue(style, PrCssProperty_WillChange)) | animated.will;
+    box.transformed = perspectives || (will & CssWillChangeFlag_Transforms) != 0;
+    bool layer = animated.layer || (will & CssWillChangeFlag_Composites) != 0;
     PrLayoutTransform transform = prLayoutTransformIdentity();
     if (anyTransform) {
         PrLayoutTransformList functions =
@@ -2764,9 +2740,17 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
         // A translation by a percentage before a perspective counts as zero (prLayoutTransformListTransform).
         transform = prLayoutTransformListTransform(&functions);
     }
-    // Layout reads whether the box's z-index is auto. Only painting reads its integer.
+    // Layout reads whether the box's z-index is auto. Only painting reads its integer. If will-change names z-index, a
+    // box whose z-index is auto is given stack level 0. It paints in the same place as auto, but it makes a stacking
+    // context wherever z-index applies.
     CssValueRun zIndex = cssComputedValue(style, PrCssProperty_ZIndex);
-    box.zIndexed = zIndex.count == 1 && zIndex.values[0].kind == PrCssValueKind_Integer;
+    bool leveled = zIndex.count == 1 && zIndex.values[0].kind == PrCssValueKind_Integer;
+    box.zIndexed = leveled || (will & CssWillChangeFlag_Levels) != 0;
+    box.stacks = (will & (CssWillChangeFlag_Positions | CssWillChangeFlag_Isolates | CssWillChangeFlag_Contains)) != 0;
+    if ((will & CssWillChangeFlag_Contains) != 0)
+        box.holds = PrLayoutHeldBoxes_All;
+    else if ((will & CssWillChangeFlag_Positions) != 0)
+        box.holds = PrLayoutHeldBoxes_Absolute;
     // Layout reads whether the box's visibility is collapse. Painting reads whether it is visible.
     box.collapsed = cssComputedFirstKeyword(style, PrCssProperty_Visibility) == PrCssKeyword_Collapse;
     bool unanchored = cssComputedFirstKeyword(style, PrCssProperty_OverflowAnchor) == PrCssKeyword_None;
@@ -3034,7 +3018,7 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
     if (anyTransform || layer)
         effect.backfaceHidden = cssComputedFirstKeyword(style, PrCssProperty_BackfaceVisibility) == PrCssKeyword_Hidden;
     effect.layer = layer;
-    if (box.zIndexed)
+    if (leveled)
         effect.zIndex = int32_t(zIndex.values[0].number);
     // The content of a foreignObject's svg element applies the foreignObject's transform and effects.
     if (presentation.placed)
@@ -3078,10 +3062,10 @@ bool isOutsideMarker(const CssComputedStyle* item) {
 // only those apply to a marker box that css-lists-3/#marker-properties lists, and the box takes the initial values of
 // the others. The inherited values also reach the marker's text, whose record is the box's. An outside marker's box is
 // a marker box, which layout places beside its list item's first line.
-PrLayoutStyleIndex recordOf(PrCssPresentation* r, const PrDomNode* node, const CssComputedStyle* style, bool layer,
-        bool* readsOutside) {
+PrLayoutStyleIndex recordOf(PrCssPresentation* r, const PrDomNode* node, const CssComputedStyle* style,
+        CssAnimateSideEffects animated, bool* readsOutside) {
     if (!isPseudo(node) || !cssPseudoIsMarker(static_cast<const CssPresentationPseudo*>(node)->pseudo))
-        return project(r, style, presentationOf(node), layer, readsOutside);
+        return project(r, style, presentationOf(node), animated, readsOutside);
     CssComputedStyle marker{};
     for (uint32_t g = 0; g < CssStyleGroup_Count; ++g)
         marker.groups[g] = cssStyleGroupInherited(CssStyleGroup(g)) ? style->groups[g] : r->styles.initial[g];
@@ -3090,7 +3074,7 @@ PrLayoutStyleIndex recordOf(PrCssPresentation* r, const PrDomNode* node, const C
     marker.font = style->font;
     const CssComputedStyle* item = r->entries.data[cssPresentationNodeEntry(r, node->parent)].style;
     return project(r, &marker, Presentation{.bidi = style, .outsideMarker = isOutsideMarker(item), .marker = true},
-        layer, readsOutside);
+        animated, readsOutside);
 }
 
 // Projects the box of `node` again at the next update, if it has one, though its style may not change.
@@ -3205,7 +3189,7 @@ PrLayoutStyleIndex refineRecord(PrCssPresentation* r, const PrDomElement* elemen
 PrLayoutStyleIndex projectEntry(PrCssPresentation* r, CssPresentationEntry& entry) {
     entry.readsOutside = false;
     r->projecting = entry.node;
-    PrLayoutStyleIndex record = recordOf(r, entry.node, entry.style, entry.composited, &entry.readsOutside);
+    PrLayoutStyleIndex record = recordOf(r, entry.node, entry.style, entry.sideEffects, &entry.readsOutside);
     if (const PrDomElement* element = domElementFromNode(entry.node))
         record = refineRecord(r, element, entry.style, record);
     r->readsOutside = r->readsOutside || entry.readsOutside;
@@ -4417,7 +4401,7 @@ const CssComputedStyle* lineStyleOf(PrCssPresentation* r, PrLayoutNode box, cons
 void lineRecords(PrCssPresentation* r, CssPresentationFirsts& firsts, PrLayoutNode box, const CssComputedStyle* style,
         RawArray<LinedBox>& lined, bool container) {
     bool reads = false;
-    prLayoutNodeSetFirstLineStyle(r->tree, box, recordOf(r, presented(r, box), style, false, &reads));
+    prLayoutNodeSetFirstLineStyle(r->tree, box, recordOf(r, presented(r, box), style, CssAnimateSideEffects{}, &reads));
     r->readsOutside = r->readsOutside || reads;
     firsts.lined.push(box);
     cssComputedStyleRetain(style);
@@ -4636,7 +4620,7 @@ void applyFirsts(PrCssPresentation* r) {
         if (style == nullptr)
             continue;
         bool reads = false;
-        PrLayoutStyleIndex record = project(r, style, Presentation{}, false, &reads);
+        PrLayoutStyleIndex record = project(r, style, Presentation{}, CssAnimateSideEffects{}, &reads);
         r->readsOutside = r->readsOutside || reads;
         if (outer != kHashMissing) {
             // The innermost letter's style is the box's.
@@ -5161,7 +5145,7 @@ PrLayoutStyleIndex anonymousRecord(PrCssPresentation* r, const CssComputedStyle*
     anonymous.custom = parent->custom;
     anonymous.locale = parent->locale;
     anonymous.font = parent->font;
-    return project(r, &anonymous, Presentation{.image = image}, false, readsOutside);
+    return project(r, &anonymous, Presentation{.image = image}, CssAnimateSideEffects{}, readsOutside);
 }
 
 // The default object size of a marker image, in ems: 0.4em square, which csswg-drafts#4207 proposes in place of the 1em
@@ -5364,7 +5348,7 @@ bool visitPseudo(Walk& w, uint32_t at, uint32_t which, CssPseudo kind, PrDomElem
         if (entry.animated)
             cssAnimateForget(r, pseudo);
         entry.animated = false;
-        entry.composited = false;
+        entry.sideEffects = CssAnimateSideEffects{};
         cssComputedStyleRelease(entry.style);
         cssComputedStyleRelease(entry.base);
         entry.style = nullptr;
@@ -5410,9 +5394,10 @@ bool visitPseudo(Walk& w, uint32_t at, uint32_t which, CssPseudo kind, PrDomElem
         cssComputedStyleRelease(base);
     }
     entry.style = pseudoStyle;
-    bool composited = entry.animated && cssAnimateComposited(r, pseudo);
-    bool layerChanged = composited != entry.composited;
-    entry.composited = composited;
+    CssAnimateSideEffects sideEffects = entry.animated ? cssAnimateSideEffects(r, pseudo) : CssAnimateSideEffects{};
+    bool sideEffectsChanged =
+        sideEffects.layer != entry.sideEffects.layer || sideEffects.will != entry.sideEffects.will;
+    entry.sideEffects = sideEffects;
     if (!generatesPseudo(element, kind, pseudoStyle)) {
         bool changed = false;
         if (entry.boxed) {
@@ -5438,7 +5423,7 @@ bool visitPseudo(Walk& w, uint32_t at, uint32_t which, CssPseudo kind, PrDomElem
     bool content = groups || sized || (flags & DomStyleFlag_Self) != 0;
     // Whether a marker is outside depends on its list item's style, which its record reads.
     bool outside = marker && parent != nullptr && isOutsideMarker(parent);
-    bool restyled = pseudoStyle != old || layerChanged || entry.reprojectPending || outside != pseudo->outside;
+    bool restyled = pseudoStyle != old || sideEffectsChanged || entry.reprojectPending || outside != pseudo->outside;
     pseudo->outside = outside;
     bool counts = cssCountsPseudo(r, pseudoStyle, kind);
     // The marks of quotes come from the quotes and the languages of the pseudo-element's ancestors, which a restyle of
@@ -5652,10 +5637,13 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
         if (style == base)
             cssComputedStyleRelease(base);
     }
-    bool composited = r->entries.data[at].animated && cssAnimateComposited(r, element);
-    bool layerChanged = composited != r->entries.data[at].composited;
-    r->entries.data[at].composited = composited;
-    bool restyled = style != old || layerChanged || r->entries.data[at].reprojectPending;
+    CssPresentationEntry& animatedEntry = r->entries.data[at];
+    CssAnimateSideEffects sideEffects =
+        animatedEntry.animated ? cssAnimateSideEffects(r, element) : CssAnimateSideEffects{};
+    bool sideEffectsChanged =
+        sideEffects.layer != animatedEntry.sideEffects.layer || sideEffects.will != animatedEntry.sideEffects.will;
+    animatedEntry.sideEffects = sideEffects;
+    bool restyled = style != old || sideEffectsChanged || r->entries.data[at].reprojectPending;
     r->entries.data[at].reprojectPending = false;
     // The content of svg elements reads the computed values, and any element may be in it or be referenced from it.
     if (valuesChanged)
@@ -6367,14 +6355,14 @@ void projectCanvas(PrCssPresentation* r, PrDomElement* root, PrDomElement* PR_NU
             bodyEntry.readsOutside = false;
             r->projecting = body;
             prLayoutNodeSetStyle(r->tree, bodyEntry.layoutNode,
-                project(r, bodyEntry.style, Presentation{}, bodyEntry.composited, &bodyEntry.readsOutside));
+                project(r, bodyEntry.style, Presentation{}, bodyEntry.sideEffects, &bodyEntry.readsOutside));
             r->readsOutside = r->readsOutside || bodyEntry.readsOutside;
         }
         r->projecting = root;
         setCanvasColor(r, rootEntry.style, &rootEntry.readsOutside);
         Presentation alone{.fillsViewport = domIsOuterSvg(root)};
         PrLayoutStyleIndex rootRecord =
-            project(r, rootEntry.style, alone, rootEntry.composited, &rootEntry.readsOutside);
+            project(r, rootEntry.style, alone, rootEntry.sideEffects, &rootEntry.readsOutside);
         prLayoutNodeSetStyle(r->tree, rootEntry.layoutNode, rootRecord);
         r->readsOutside = r->readsOutside || rootEntry.readsOutside;
         return;
@@ -6404,9 +6392,9 @@ void projectCanvas(PrCssPresentation* r, PrDomElement* root, PrDomElement* PR_NU
     setCanvasColor(r, rootEntry.style, &reads);
     Presentation bodyShare{.dropBackground = propagates, .dropOverflow = scrolls};
     r->projecting = root;
-    prLayoutNodeSetStyle(r->tree, rootEntry.layoutNode, project(r, rootEntry.style, rootShare, rootEntry.composited, &reads));
+    prLayoutNodeSetStyle(r->tree, rootEntry.layoutNode, project(r, rootEntry.style, rootShare, rootEntry.sideEffects, &reads));
     r->projecting = body;
-    prLayoutNodeSetStyle(r->tree, bodyEntry.layoutNode, project(r, bodyEntry.style, bodyShare, bodyEntry.composited, &reads));
+    prLayoutNodeSetStyle(r->tree, bodyEntry.layoutNode, project(r, bodyEntry.style, bodyShare, bodyEntry.sideEffects, &reads));
     rootEntry.readsOutside = reads;
     bodyEntry.readsOutside = reads;
     r->readsOutside = r->readsOutside || reads;
@@ -6416,7 +6404,7 @@ void projectCanvas(PrCssPresentation* r, PrDomElement* root, PrDomElement* PR_NU
 // style, with the composited animations that a compositor shows sampled at the presentation's time.
 const CssComputedStyle* presentedStyle(PrCssPresentation* r, uint32_t at) {
     const CssPresentationEntry& entry = r->entries.data[at];
-    if (!entry.composited) {
+    if (!entry.sideEffects.layer) {
         cssComputedStyleRetain(entry.style);
         return entry.style;
     }
@@ -6660,7 +6648,7 @@ bool verifyPseudo(PrCssPresentation* r, PrDomElement* element, uint32_t at, uint
     }
     if (same && boxes) {
         bool reads = false;
-        PrLayoutStyleIndex record = recordOf(r, pseudo, cached, r->entries.data[own].composited, &reads);
+        PrLayoutStyleIndex record = recordOf(r, pseudo, cached, r->entries.data[own].sideEffects, &reads);
         if (same && record != prLayoutNodeStyle(r->tree, node)) {
             same = differs(out, element, name);
             prTextBufferAppend(&out->what, ": the box's layout record");
@@ -6748,7 +6736,7 @@ bool verifyElement(PrCssPresentation* r, PrDomElement* element, const CssCompute
     bool canvas = parentStyle == nullptr || element == domDocumentBody(r->document);
     if (box && !canvas) {
         bool reads = false;
-        PrLayoutStyleIndex record = project(r, cached, presentationOf(element), r->entries.data[at].composited, &reads);
+        PrLayoutStyleIndex record = project(r, cached, presentationOf(element), r->entries.data[at].sideEffects, &reads);
         record = refineRecord(r, element, cached, record);
         if (record != prLayoutNodeStyle(r->tree, node))
             return differs(out, domNode, "the box's layout record");
@@ -6829,7 +6817,7 @@ bool verifyElement(PrCssPresentation* r, PrDomElement* element, const CssCompute
             bool reads = false;
             PrLayoutStyleIndex textStyle = kPrLayoutStyleNone;
             if (contents)
-                textStyle = project(r, cached, presentationOf(element), r->entries.data[at].composited, &reads);
+                textStyle = project(r, cached, presentationOf(element), r->entries.data[at].sideEffects, &reads);
             if (prLayoutNodeStyle(r->tree, childBox) != textStyle)
                 return differs(out, child, "the record the text is set in");
         }
@@ -8007,7 +7995,7 @@ const CssComputedStyle* cssPresentationStyleOfBlocks(PrCssPresentation* presenta
 
 PrLayoutStyleIndex cssPresentationRecord(PrCssPresentation* presentation, const CssComputedStyle* style) {
     bool reads = false;
-    return project(presentation, style, Presentation{}, false, &reads);
+    return project(presentation, style, Presentation{}, CssAnimateSideEffects{}, &reads);
 }
 
 PrLayoutStyleIndex cssPresentationAnonymousRecord(PrCssPresentation* presentation, const CssComputedStyle* parent) {
@@ -8656,7 +8644,7 @@ uint32_t prCssPresentationTracks(PrCssPresentation* presentation, PrLayoutTrack*
     own(presentation);
     auto layoutNode = [](const PrCssPresentation* d, const PrDomNode* target) {
         uint32_t at = cssPresentationNodeEntry(d, target);
-        if (at != kHashMissing && d->entries.data[at].composited)
+        if (at != kHashMissing && d->entries.data[at].sideEffects.layer)
             return d->entries.data[at].layoutNode;
         return PrLayoutNode(kPrLayoutNodeNone);
     };

@@ -50,6 +50,16 @@ void unlist(RawArray<uint32_t>& list, LayoutNodeIndex node) {
     }
 }
 
+// Marks the ancestors of `node` as leading to an outline if `node` leads to one (LayoutTreeNode::leadsOutline). Stops
+// at an ancestor already marked, whose own ancestors are.
+void leadToOutline(LayoutTree* tree, LayoutNodeIndex node) {
+    if (!tree->nodes.data[node].leadsOutline)
+        return;
+    for (LayoutNodeIndex at = tree->nodes.data[node].parent;
+            at != kPrLayoutNodeNone && !tree->nodes.data[at].leadsOutline; at = tree->nodes.data[at].parent)
+        tree->nodes.data[at].leadsOutline = true;
+}
+
 // Sets the record of the node `index` to `style`, without retaining or releasing either record.
 void setStyle(LayoutTree* tree, LayoutNodeIndex index, PrLayoutStyleIndex style) {
     LayoutTreeNode& n = tree->nodes.data[index];
@@ -71,6 +81,10 @@ void setStyle(LayoutTree* tree, LayoutNodeIndex index, PrLayoutStyleIndex style)
     }
     // A line break takes part as inline content, unless its display is none.
     n.childKind = box || traits.childKind == LayoutChildKind_None ? traits.childKind & 0x7u : LayoutChildKind_Inline;
+    if (box && traits.outlined) {
+        n.leadsOutline = true;
+        leadToOutline(tree, index);
+    }
 }
 
 // Removes the record of the element `node` for the first formatted line, which it must have, and releases the tree's
@@ -420,6 +434,7 @@ void appendNew(LayoutTree* tree, LayoutNodeIndex parent, LayoutNodeIndex node) {
     if (layoutChildrenAreItems(p.children) && layoutIsRunContent(n))
         markDirty(tree, node);
     layoutStackingInserted(tree, node);
+    leadToOutline(tree, node);
 }
 
 // Destroys each shaping that names a font group in the tree's changedFonts, and marks its context's first node dirty.
@@ -591,8 +606,8 @@ void markPainted(LayoutTree* tree, LayoutNodeIndex node, bool beyondLayer) {
     }
 }
 
-// Returns true if two records differ, for layout, only in whether the box is transformed or filtered. Those decide
-// whether the box holds the boxes out of flow in it.
+// Returns true if, for layout, two records differ only in what decides which boxes out of flow the box holds: whether
+// it is transformed or filtered, and PrLayoutBoxStyle::holds.
 bool sameButHolding(const LayoutStyles* styles, PrLayoutStyleIndex a, PrLayoutStyleIndex b) {
     if (layoutStyle(styles, a).groups[PrLayoutGroup_Font] != layoutStyle(styles, b).groups[PrLayoutGroup_Font] ||
             layoutStyle(styles, a).groups[PrLayoutGroup_Flex] != layoutStyle(styles, b).groups[PrLayoutGroup_Flex])
@@ -601,6 +616,7 @@ bool sameButHolding(const LayoutStyles* styles, PrLayoutStyleIndex a, PrLayoutSt
     PrLayoutBoxStyle y = layoutBoxStyle(styles, b);
     x.transformed = y.transformed;
     x.filtered = y.filtered;
+    x.holds = y.holds;
     return prMemEquals(&x, &y, sizeof(PrLayoutBoxStyle));
 }
 
@@ -1141,12 +1157,13 @@ void layoutTreeChangeStyle(LayoutTree* tree, LayoutNodeIndex index, PrLayoutStyl
             ++tree->cache.placed;
         // What the placeholder of a box out of flow reads, and what decides which box holds the boxes out of flow, are
         // inputs of its parent as well as its own, and may move a box to another holder.
-        bool holds = boxBefore.transformed != boxAfter.transformed || boxBefore.filtered != boxAfter.filtered;
+        bool holds = boxBefore.transformed != boxAfter.transformed || boxBefore.filtered != boxAfter.filtered ||
+            boxBefore.holds != boxAfter.holds;
         bool holding = boxBefore.position != boxAfter.position || boxBefore.display != boxAfter.display ||
             boxBefore.staticInline != boxAfter.staticInline || holds;
-        // A transform or a filter appearing or disappearing changes which box holds the boxes out of flow in its
-        // subtree, and nothing else of layout. If nothing else that layout reads changed, and the last layout found no
-        // box out of flow in the box's subtree, the change affects only how the box paints.
+        // A change of whether the box is transformed or filtered, or of its `holds`, changes which box holds the boxes
+        // out of flow in its subtree, and nothing else of layout. If nothing else that layout reads changed, and the
+        // last layout found no box out of flow in the box's subtree, the change affects only how the box paints.
         bool onlyHolding = holding && holds && sameButHolding(tree->styles, was, style) && !mayHoldOutOfFlow(tree, index);
         if (onlyHolding) {
             // Nothing for layout to do.
@@ -1183,7 +1200,10 @@ void layoutTreeChangeStyle(LayoutTree* tree, LayoutNodeIndex index, PrLayoutStyl
     const LayoutStyleTraits& traitsAfter = layoutStyleTraits(tree->styles, style);
     bool layerChanged = false;
     bool stacking = false;
-    bool listed = boxBefore.display != boxAfter.display || boxBefore.collapsed != boxAfter.collapsed;
+    // An item's order places it among its siblings in the lists (layout_stacking.h).
+    bool reordered = n.parent != kPrLayoutNodeNone && layoutChildrenAreItems(nodeAt(tree, n.parent).children) &&
+        layoutStackingItemOrder(tree->styles, was) != layoutStackingItemOrder(tree->styles, style);
+    bool listed = boxBefore.display != boxAfter.display || boxBefore.collapsed != boxAfter.collapsed || reordered;
     bool contextBefore = false;
     bool contextAfter = false;
     if (traitsBefore.mayPaintWhole || traitsAfter.mayPaintWhole || traitsBefore.mayStack || traitsAfter.mayStack) {
@@ -1235,6 +1255,14 @@ void layoutTreeChangeStyle(LayoutTree* tree, LayoutNodeIndex index, PrLayoutStyl
     layoutStyleRetain(tree->styles, style);
     layoutStyleRelease(tree->styles, was);
     setStyle(tree, index, style);
+    // The change may stop the box, or a child of it, from making a stacking context. Whether a z-index applies to a
+    // child depends on whether the box lays out its children as items. Whether a child is laid out as an inline box
+    // depends on the box's writing mode.
+    if (contextBefore != contextAfter)
+        layoutStackingContextChanged(tree, index);
+    for (LayoutNodeIndex child = n.first; (modes || items) && child != kPrLayoutNodeNone; child =
+            nodeAt(tree, child).next)
+        layoutStackingContextChanged(tree, child);
     // Whether the box is out of flow, or generates a box at all, ends the runs of text around it in a flex or grid
     // container, and the container's font is the font of its anonymous items.
     if (n.parent != kPrLayoutNodeNone &&
@@ -1292,7 +1320,9 @@ void layoutTreeInsert(LayoutTree* tree, LayoutNodeIndex parentIndex, LayoutNodeI
         b.previous = index;
     }
     markRunNeighbours(tree, index);
+    layoutStackingContextChanged(tree, index);
     layoutStackingInserted(tree, index);
+    leadToOutline(tree, index);
 }
 
 void layoutTreeRemove(LayoutTree* tree, LayoutNodeIndex index) {
@@ -2451,9 +2481,9 @@ bool prLayoutTreeVerify(PrLayoutTree* tree, PrLayoutTreeDifference* PR_NULLABLE 
             }
         }
         if (same) {
-            LayoutNodeIndex node = layoutStackingVerify(t);
-            if (node != kPrLayoutNodeNone) {
-                mismatch(&found, node, "the cached stacking list differs from finding it again");
+            LayoutStackingFailure failure = layoutStackingVerify(t);
+            if (failure.context != kPrLayoutNodeNone) {
+                mismatch(&found, failure.context, failure.problem);
                 same = false;
             }
         }

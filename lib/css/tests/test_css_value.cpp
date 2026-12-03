@@ -239,6 +239,15 @@ TEST_CASE("a property name that matches a property parses as that property, and 
     CHECK(serialized("transition-property", "TOP, -WebKit-Transform, unknown-prop, --Custom") ==
         "TOP, -WebKit-Transform, unknown-prop, --Custom");
     CHECK(serialized("will-change", "TRANSFORM, Opacity, unknown-prop") == "TRANSFORM, Opacity, unknown-prop");
+
+    Source w("Opacity, unknown-prop, contents");
+    REQUIRE(w.parseProperty("will-change", &span));
+    run = cssValuePoolRun(&w.pool, span);
+    REQUIRE(run.count == 5);
+    REQUIRE(run.values[0].kind == PrCssValueKind_Property);
+    CHECK(cssValueProperty(&run.values[0]) == PrCssProperty_Opacity);
+    CHECK(run.values[2].kind == PrCssValueKind_Ident);
+    CHECK(run.values[4].kind == PrCssValueKind_Keyword);
 }
 
 TEST_CASE("a dashed ident needs the two hyphens, however they are escaped") {

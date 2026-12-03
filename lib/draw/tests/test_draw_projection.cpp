@@ -242,13 +242,19 @@ TEST_CASE("a backdrop in or on a projected group reads beneath the list") {
     CHECK(prDrawListReadsBackdrop(list));
     prDrawListRelease(list);
 
-    // A projection alone does not make a backdrop root, and a backdrop does.
+    // A projection or isolation alone does not make a backdrop root, and a backdrop, opacity or the flag does.
     CHECK(prDrawGroupIsBackdropRoot(&projected));
     projected.backdrop = nullptr;
+    CHECK(!prDrawGroupIsBackdropRoot(&projected));
+    projected.isolated = true;
     CHECK(!prDrawGroupIsBackdropRoot(&projected));
     projected.opacity = 0.5f;
     CHECK(prDrawGroupIsBackdropRoot(&projected));
     projected.opacity = 1;
+    projected.backdropRoot = true;
+    CHECK(prDrawGroupIsBackdropRoot(&projected));
+    projected.backdropRoot = false;
+    projected.isolated = false;
     list = prDrawListCreate();
     prDrawListPushGroup(list, &projected);
     prDrawListPushGroup(list, &inner);

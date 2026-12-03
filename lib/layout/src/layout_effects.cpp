@@ -1369,8 +1369,10 @@ bool layoutEffectsResolve(const LayoutTree* tree, LayoutNodeIndex node, const La
     // The root is the outermost backdrop root, so nothing lies beneath it within one, and its backdrop filter reads
     // nothing (filter-effects-2/#BackdropRoot).
     bool root = layoutTreeNode(tree, node).parent == kPrLayoutNodeNone;
-    // A box without area filters nothing beneath it.
-    if (!hidden && !root && c.backdrop != kPrLayoutFilterNone && !prRectIsEmpty(border)) {
+    // A box without area filters nothing beneath it. The backdrop filter is part of the box's own painting, so an
+    // invisible box draws none, even if its descendants show (CSS2/#visibility).
+    bool visible = layoutColorStyle(styles, style).visibility == PrLayoutVisibility_Visible;
+    if (!hidden && !root && visible && c.backdrop != kPrLayoutFilterNone && !prRectIsEmpty(border)) {
         bool unused = false;
         out->backdropShape = layoutBorderShape(styles, layoutDecorationStyle(styles, style), border);
         out->backdrop = filterOf(&styles->effectLists, c.backdrop, border, border, true, border, &unused, &hidden);
@@ -1439,6 +1441,7 @@ LayoutEffectsPushed layoutEffectsPush(const LayoutResolvedEffects& effects, floa
     group.blendMode = e.blendMode;
     group.composite = e.composite;
     group.isolated = true;
+    group.backdropRoot = e.backdropRoot;
     group.filter = e.filter;
     group.backdrop = e.backdrop;
     PrDrawMask mask{};

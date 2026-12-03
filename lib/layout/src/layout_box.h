@@ -781,10 +781,12 @@ inline int32_t layoutStackLevel(const LayoutTree* tree, LayoutNodeIndex node) {
 }
 
 // Returns true if the box of `node` makes a stacking context, which contains the stack levels of its descendants
-// (CSS2/#stacking-context). These boxes are the root, a positioned box whose z-index is not auto, a fixed or sticky
-// box, a page-margin box, a box with opacity below 1 (css-color-4/#transparency), a box with a transform if transforms
-// apply to it (css-transforms-1/#transform-rendering), and a box that a compositor animates, because an animated
-// property has the effect of will-change (web-animations-1/#side-effects-section).
+// (CSS2/#stacking-context). These boxes are the root, a positioned box or a flex or grid item whose z-index is not
+// auto, a fixed or sticky box, a page-margin box, a box with opacity below 1 (css-color-4/#transparency) or with an
+// effect of the compositing group, a box with a transform if transforms apply to it
+// (css-transforms-1/#transform-rendering), a box that a compositor animates, because an animated property has the
+// effect of will-change (web-animations-1/#side-effects-section), and a box whose record says that it stacks
+// (PrLayoutBoxStyle::stacks).
 bool layoutIsStackingContextAs(const LayoutTree* tree, LayoutNodeIndex node, PrLayoutStyleIndex style);
 inline bool layoutIsStackingContext(const LayoutTree* tree, LayoutNodeIndex node) {
     return layoutIsStackingContextAs(tree, node, layoutTreeNode(tree, node).style);
@@ -793,8 +795,8 @@ inline bool layoutIsStackingContext(const LayoutTree* tree, LayoutNodeIndex node
 // Returns true if the box of `node`, which has a fragment of its own and is styled by `style`, is painted whole in the
 // last phase of its stacking context. This is the case if it is positioned or makes a stacking context. A transform
 // other than none makes one whatever its matrix (css-transforms-1/#transform-rendering, css-color-4/#transparency), and
-// so does a flex or grid item whose z-index is not auto (css-flexbox-2/#painting, css-grid-1/#z-order), and a
-// page-margin box (css-page-3/#painting).
+// so does a flex or grid item whose z-index is not auto (css-flexbox-2/#painting, css-grid-1/#z-order), a page-margin
+// box (css-page-3/#painting), and a box whose record says that it stacks.
 //
 // Painting late is separate from containing the stack levels of the descendants of the box, which only a stacking
 // context does. A positioned box at z-index auto paints as a stacking container
@@ -803,8 +805,9 @@ inline bool layoutIsStackingContext(const LayoutTree* tree, LayoutNodeIndex node
 bool layoutPaintsWholeAs(const LayoutTree* tree, LayoutNodeIndex node, PrLayoutStyleIndex style);
 
 // Returns true if the inline box styled by `style` is painted whole. It is if it is positioned, or makes a stacking
-// context through its opacity or because a compositor animates it. A transform does not apply to an inline box. Its
-// parts on lines, its rows around the blocks in it, and its floats then paint together (layout_walk.h).
+// context through its opacity, because a compositor animates it, or because its record says that it stacks
+// (PrLayoutBoxStyle::stacks). A transform does not apply to an inline box. Its parts on lines, its rows around the
+// blocks in it, and its floats then paint together (layout_walk.h).
 bool layoutInlinePaintsWhole(const LayoutStyles* styles, PrLayoutStyleIndex style);
 
 // Returns true if a box with a fragment of its own, styled by `style`, has a layer of its own, which a scene plays with
@@ -833,22 +836,25 @@ LayoutStyleTraits layoutStyleTraitsFromIndex(const LayoutStyles* styles, PrLayou
 // out as an inline box.
 bool layoutIsTransformed(const LayoutTree* tree, LayoutNodeIndex node);
 
-// Returns true if the box of `node` is the containing block of every box out of flow in it: a transform applies to it
-// and it is not laid out as an inline box, or it has a filter or a backdrop filter and is not a root
-// (filter-effects-1/#FilterProperty, filter-effects-2/#BackdropFilterProperty). A filtered inline box holds them as a
-// positioned inline box holds absolutely positioned boxes.
+// Returns true if the box of `node` is the containing block of every box out of flow in it: a transform applies to it,
+// or its record says that it holds all (PrLayoutBoxStyle::holds), and it is not laid out as an inline box, or it has a
+// filter or a backdrop filter and is not a root (filter-effects-1/#FilterProperty,
+// filter-effects-2/#BackdropFilterProperty). A filtered inline box holds them as a positioned inline box holds
+// absolutely positioned boxes.
 bool layoutHoldsAll(const LayoutTree* tree, LayoutNodeIndex node);
 
 // layoutHoldsAbsolute returns true if the box of `node` is the containing block of the absolutely positioned boxes in
 // it, and layoutHoldsFixed returns true if it is the containing block of the fixed boxes in it
-// (css-position-3/#def-cb). A positioned box holds absolutely positioned boxes, and a box that holds all holds both
-// (layoutHoldsAll). A positioned inline box is the containing block of the absolutely positioned boxes in it, but the
-// block container whose lines hold it lays them out (layoutNodeHolder).
+// (css-position-3/#def-cb). A positioned box holds absolutely positioned boxes, as does a box whose record says so
+// (PrLayoutBoxStyle::holds), and a box that holds all holds both (layoutHoldsAll). A positioned inline box is the
+// containing block of the absolutely positioned boxes in it, but the block container whose lines hold it lays them out
+// (layoutNodeHolder).
 inline bool layoutHoldsAbsolute(const LayoutTree* tree, LayoutNodeIndex node) {
     const LayoutTreeNode& n = layoutTreeNode(tree, node);
     if (n.kind == PrLayoutNodeKind_Text || n.kind == PrLayoutNodeKind_LineBreak)
         return false;
-    return layoutBoxStyle(tree->styles, n.style).position != PrLayoutPosition_Static || layoutHoldsAll(tree, node);
+    const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, n.style);
+    return box.position != PrLayoutPosition_Static || box.holds == PrLayoutHeldBoxes_Absolute || layoutHoldsAll(tree, node);
 }
 inline bool layoutHoldsFixed(const LayoutTree* tree, LayoutNodeIndex node) {
     return layoutHoldsAll(tree, node);

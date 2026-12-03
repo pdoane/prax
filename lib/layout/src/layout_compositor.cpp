@@ -570,6 +570,7 @@ void prLayoutCompositorDestroy(PrLayoutCompositor* PR_NULLABLE compositor) {
 void prLayoutCompositorCommit(PrLayoutCompositor* compositor, const PrLayoutCommit* commit) {
     LayoutCompositor* c = compositor;
     prLayoutSceneRetain(commit->scene);
+    PR_ASSERT(commit->embed != 0 || prAffine2IsIdentity(commit->transform));
     prMutexLock(&c->mutex);
     CompositorContent* content = contentOf(c, commit->embed);
     // A commit of what a frame shows already, as a client that commits each of its frames makes, wants no frame.

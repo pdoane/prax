@@ -1989,6 +1989,82 @@ TEST_CASE("a background is painted within the box background-clip names, and an 
     CHECK(verified(f.tree));
 }
 
+TEST_CASE("an outline paints over the content in flow of its stacking context and under the boxes of its list") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    // A box 40 by 40 whose outline, 4px wide, is offset 10px into its border box: from 6 to 10 on each side.
+    PrLayoutBoxStyle outlined = block(40);
+    outlined.width = prLayoutLengthPx(40);
+    PrLayoutDecorationStyle decoration = prLayoutDecorationStyleDefault();
+    decoration.outlineStyle = PrDrawBorderStyle_Solid;
+    decoration.outlineWidth = prLayoutUnitFromPx(4);
+    decoration.outlineOffset = prLayoutUnitFromPx(-10);
+    decoration.outlineColor = prColor16FromColor(PrColor{0, 0, 1, 1});
+    PrLayoutNode box = f.element(root, outlined, &decoration);
+    // A child in flow fills the box red, and a later sibling in flow is pulled up over its bottom half in green.
+    PrLayoutDecorationStyle red = background(PrColor{1, 0, 0, 1});
+    PrLayoutBoxStyle child = block(40);
+    f.element(box, child, &red);
+    PrLayoutBoxStyle sibling = block(20);
+    sibling.width = prLayoutLengthPx(40);
+    sibling.margin[PrRectSide_Top] = prLayoutLengthPx(-20);
+    PrLayoutDecorationStyle green = background(PrColor{0, 1, 0, 1});
+    f.element(root, sibling, &green);
+    f.layout(px(60, 60));
+    Array<uint8_t> pixels = render(f.tree, 60, 60);
+    // The outline is over the child and over the later sibling, both in flow.
+    CHECK(pixel(pixels, 60, 8, 15) == "0 0 255 255");
+    CHECK(pixel(pixels, 60, 8, 25) == "0 0 255 255");
+    CHECK(pixel(pixels, 60, 20, 15) == "255 0 0 255");
+    CHECK(pixel(pixels, 60, 20, 25) == "0 255 0 255");
+    CHECK(verified(f.tree));
+
+    // A positioned child, which its stacking context's list paints, covers the outline.
+    PrLayoutDecorationStyle yellow = background(PrColor{1, 1, 0, 1});
+    f.element(box, placedAt(0, 0, 40, 40), &yellow);
+    f.layout(px(60, 60));
+    pixels = render(f.tree, 60, 60);
+    CHECK(pixel(pixels, 60, 8, 15) == "255 255 0 255");
+    CHECK(verified(f.tree));
+}
+
+TEST_CASE("only the boxes on the way to an outline lead to it, and a stacking context's outlines share one segment") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutDecorationStyle outlined = prLayoutDecorationStyleDefault();
+    outlined.outlineStyle = PrDrawBorderStyle_Solid;
+    outlined.outlineWidth = prLayoutUnitFromPx(2);
+    outlined.outlineColor = prColor16FromColor(PrColor{0, 0, 1, 1});
+    PrLayoutNode leading = f.element(root, block());
+    PrLayoutNode first = f.element(leading, inlineBox(), &outlined);
+    f.text(first, "a");
+    PrLayoutNode second = f.element(leading, inlineBox(), &outlined);
+    f.text(second, "b");
+    PrLayoutNode plain = f.element(root, block());
+    PrLayoutNode inner = f.element(plain, block(10));
+    f.layout(px(60, 60));
+    renderPaint(f.tree, 60, 60);
+    const LayoutTree* t = f.tree;
+    auto leads = [&](PrLayoutNode node) { return layoutTreeNode(t, layoutNodeIndex(t, node)).leadsOutline; };
+    CHECK(leads(root));
+    CHECK(leads(leading));
+    CHECK(leads(first));
+    CHECK(leads(second));
+    CHECK(!leads(plain));
+    CHECK(!leads(inner));
+    // Both outlines, on one line, are in the root's chunk, in one segment of outlines.
+    const LayoutPaintChunk& chunk = t->paint.chunks.data[t->paint.byNode.data[layoutNodeIndex(t, root)]];
+    CHECK(chunk.outlines.count == 1);
+    CHECK(verified(f.tree));
+
+    // An outline set later leads its ancestors to it.
+    prLayoutNodeSetStyle(f.tree, inner, f.style(block(10), &outlined));
+    f.layout(px(60, 60));
+    renderPaint(f.tree, 60, 60);
+    CHECK(leads(plain));
+    CHECK(verified(f.tree));
+}
+
 TEST_CASE("an outer shadow paints outside the border box and beneath it, and an inset shadow inside the padding box") {
     Fixture f;
     PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
@@ -3329,6 +3405,40 @@ TEST_CASE("an inline context keeps its shaped text while only its width or what 
     f.layout(px(100, 100));
     CHECK(prLayoutTreeStats(f.tree).inlinesShaped == 1);
     CHECK(verified(f.tree));
+}
+
+TEST_CASE("a box laid out as an inline box between layouts as an inline-block keeps no result from before") {
+    // A span in a writing mode other than its container's is laid out as an inline-block, which keeps its result. A
+    // change of the container's writing mode lays it out as an inline box, whose context takes the change inside it, a
+    // new box out of flow. Another lays it out as an inline-block again, from that change and not from the result it
+    // kept, so that the box out of flow is in the fragment of its containing block.
+    Fixture f;
+    PrLayoutFontStyle horizontal = prLayoutFontStyleDefault();
+    horizontal.font = textFontOf(20);
+    horizontal.lineHeight = prLayoutLineHeightPx(40);
+    PrLayoutFontStyle vertical = horizontal;
+    vertical.writingMode = PrLayoutWritingMode_VerticalRl;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block(), nullptr, nullptr, &horizontal);
+    PrLayoutBoxStyle relative = block();
+    relative.position = PrLayoutPosition_Relative;
+    PrLayoutNode stage = f.element(root, relative, nullptr, nullptr, &horizontal);
+    PrLayoutBoxStyle sized = block(100);
+    sized.width = prLayoutLengthPx(200);
+    PrLayoutNode container = f.element(stage, sized, nullptr, nullptr, &vertical);
+    PrLayoutNode span = f.element(container, inlineBox(), nullptr, nullptr, &horizontal);
+    f.layout(px(400, 400));
+    CHECK(verified(f.tree));
+    prLayoutNodeSetStyle(f.tree, container, f.style(sized, nullptr, nullptr, &horizontal));
+    f.layout(px(400, 400));
+    PrLayoutBoxStyle out = block(20);
+    out.position = PrLayoutPosition_Absolute;
+    PrLayoutNode absolute = f.element(span, out, nullptr, nullptr, &horizontal);
+    f.layout(px(400, 400));
+    CHECK(verified(f.tree));
+    prLayoutNodeSetStyle(f.tree, container, f.style(sized, nullptr, nullptr, &vertical));
+    f.layout(px(400, 400));
+    CHECK(verified(f.tree));
+    CHECK(f.bounds(absolute).bottom - f.bounds(absolute).top == 20.0f);
 }
 
 TEST_CASE("a paint keeps the recordings of the boxes with layers of their own where nothing they paint changed") {

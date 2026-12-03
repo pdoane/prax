@@ -23,6 +23,15 @@ css/WOFF2/tabledata-glyf-origlength-003.xht
     font of four glyphs whose advances are not the reference's. Chrome and Safari draw each
     differently from its reference too.
 
+css/compositing/mix-blend-mode/mix-blend-mode-creates-stacking-context.html:0
+    z-index computes to its specified value (css-position-3/#z-index), so a blend mode that makes a stacking context
+    leaves the computed z-index auto. Chrome, Firefox and WebKit return auto, as the engine does.
+
+css/compositing/mix-blend-mode/mix-blend-mode-stacking-context-001.html
+    The red box has opacity 0.9 as well as multiply, so 10% of the aqua beneath shows through the black that multiply
+    gives (compositing-1/#blending): rgb(0, 25, 25), where the reference is black. Chrome and Firefox draw rgb(0, 26, 26)
+    and rgb(0, 25, 25), as the engine does.
+
 css/css-conditional/js/CSS-supports-details-content-pseudo-parsing.html:7
 css/css-forms/parsing/picker-select-pseudo-element.html:17
     css-pseudo-4/#element-backed: "All pseudo-classes and pseudo-elements are syntactically

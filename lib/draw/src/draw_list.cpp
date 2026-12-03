@@ -1310,8 +1310,7 @@ PrDrawGroupDrawing prDrawGroupDrawing(const PrDrawCommand* push, uint32_t count,
                 ++depth;
                 fadable = false;
                 reads = reads || inner.composite != PrDrawComposite_SourceOver ||
-                    inner.blendMode != PrDrawBlendMode_Normal || inner.knockout || inner.backdrop != nullptr ||
-                    prDrawFilterReadsBackdrop(inner.filter) || inner.space != PrColorSpace_Srgb;
+                    inner.blendMode != PrDrawBlendMode_Normal || inner.knockout || inner.space != PrColorSpace_Srgb;
                 break;
             }
             case PrDrawCommandKind_PopGroup:
@@ -1320,8 +1319,7 @@ PrDrawGroupDrawing prDrawGroupDrawing(const PrDrawCommand* push, uint32_t count,
             case PrDrawCommandKind_Embed: {
                 DestinationReads inner = listDestinationReads(c.embed.list);
                 fadable = false;
-                reads = reads || inner.always || inner.clears || prDrawListReadsBackdrop(c.embed.list) ||
-                    prDrawListWritesPixels(c.embed.list);
+                reads = reads || inner.always || inner.clears || prDrawListWritesPixels(c.embed.list);
                 break;
             }
             case PrDrawCommandKind_PushTransformAffine2:
