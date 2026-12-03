@@ -12,6 +12,7 @@
 #include "pr/media_backend.h"
 #include "pr/memory.h"
 #include "pr/mime.h"
+#include "pr/mime_format.h"
 #include "pr/mutex.h"
 #include "pr/raw_array.h"
 #include "pr/thread.h"
@@ -119,21 +120,29 @@ double secondsOf(CMTime time) {
     return CMTIME_IS_NUMERIC(time) ? CMTimeGetSeconds(time) : kPrF64Nan;
 }
 
-// Returns the uniform type identifier of the container that the bytes begin with, or nil for none that AVFoundation
-// reads.
+// Returns the uniform type identifier of the container that prMimeFormatFromBytes identifies from the bytes, or nil for
+// a container that AVFoundation does not read.
 NSString* PR_NULLABLE containerType(PrByteView bytes) {
-    const uint8_t* b = bytes.data;
-    if (bytes.size >= 12 && memcmp(b + 4, "ftyp", 4) == 0)
-        return memcmp(b + 8, "qt  ", 4) == 0 ? AVFileTypeQuickTimeMovie : AVFileTypeMPEG4;
-    if (bytes.size >= 8 && (memcmp(b + 4, "moov", 4) == 0 || memcmp(b + 4, "mdat", 4) == 0))
-        return AVFileTypeQuickTimeMovie;
-    if (bytes.size >= 12 && memcmp(b, "RIFF", 4) == 0 && memcmp(b + 8, "WAVE", 4) == 0)
-        return AVFileTypeWAVE;
-    if (bytes.size >= 3 && (memcmp(b, "ID3", 3) == 0 || (b[0] == 0xff && (b[1] & 0xe0) == 0xe0)))
-        return AVFileTypeMPEGLayer3;
-    if (bytes.size >= 4 && memcmp(b, "\x1a\x45\xdf\xa3", 4) == 0)
-        return @"org.webmproject.webm";
-    return nil;
+    switch (prMimeFormatFromBytes(bytes, "")) {
+        case PrMimeFormat_Mp4:
+            return AVFileTypeMPEG4;
+        case PrMimeFormat_M4a:
+            return AVFileTypeAppleM4A;
+        case PrMimeFormat_QuickTime:
+            return AVFileTypeQuickTimeMovie;
+        case PrMimeFormat_Wav:
+            return AVFileTypeWAVE;
+        case PrMimeFormat_Aiff:
+            return AVFileTypeAIFF;
+        case PrMimeFormat_Mp3:
+            return AVFileTypeMPEGLayer3;
+        case PrMimeFormat_Flac:
+            return @"org.xiph.flac";
+        case PrMimeFormat_Webm:
+            return @"org.webmproject.webm";
+        default:
+            return nil;
+    }
 }
 
 // Releases the frames, and empties the list.
