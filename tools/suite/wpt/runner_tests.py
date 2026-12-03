@@ -634,7 +634,7 @@ class DiscoveryTests(unittest.TestCase):
                     page.write(text)
             with patch.object(wpt, "unbuilt", return_value=None):
                 default, left = wpt.select(root, ["css"])
-                explicit, _ = wpt.select(root, ["css"], match="css/css-a/input.html")
+                explicit, _ = wpt.select(root, ["css"], match=["css/css-a/input.html"])
                 other, _ = wpt.select(root, ["dom"])
         self.assertEqual([name for _, name, _ in default],
                          ["css/css-a/b.html",
@@ -744,13 +744,22 @@ class RulingsTests(unittest.TestCase):
 
 class MatchTests(unittest.TestCase):
     def test_a_glob_without_an_index_names_files_or_directories(self):
-        self.assertTrue(corpus.selected("css-syntax/a.html:3", "css-syntax"))
-        self.assertTrue(corpus.selected("css-syntax/charset/b.html:0", "css-syntax"))
-        self.assertTrue(corpus.selected("css-syntax/a.html:3", "css-syntax/a.html"))
-        self.assertFalse(corpus.selected("css-syntax-x/a.html:3", "css-syntax"))
-        self.assertTrue(corpus.holds("css-syntax/charset/b.html", "css-syntax/charset"))
-        self.assertTrue(corpus.selected("template:43", "template:4*"))
-        self.assertFalse(corpus.selected("template:53", "template:4*"))
+        self.assertTrue(corpus.selected("css-syntax/a.html:3", ["css-syntax"]))
+        self.assertTrue(corpus.selected("css-syntax/charset/b.html:0", ["css-syntax"]))
+        self.assertTrue(corpus.selected("css-syntax/a.html:3", ["css-syntax/a.html"]))
+        self.assertFalse(corpus.selected("css-syntax-x/a.html:3", ["css-syntax"]))
+        self.assertTrue(corpus.holds("css-syntax/charset/b.html", ["css-syntax/charset"]))
+        self.assertTrue(corpus.selected("template:43", ["template:4*"]))
+        self.assertFalse(corpus.selected("template:53", ["template:4*"]))
+
+    def test_several_globs_select_what_any_of_them_names(self):
+        match = ["css-syntax/a.html", "template:4*"]
+        self.assertTrue(corpus.selected("css-syntax/a.html:3", match))
+        self.assertTrue(corpus.selected("template:43", match))
+        self.assertFalse(corpus.selected("template:53", match))
+        self.assertTrue(corpus.holds("template", match))
+        self.assertFalse(corpus.holds("css-syntax/b.html", match))
+        self.assertTrue(corpus.selected("anything:1", None))
 
 
 if __name__ == "__main__":

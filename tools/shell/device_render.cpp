@@ -17,7 +17,7 @@ namespace shell {
 struct DeviceRender {
     PrGpuDevice* device;
     PrTextureCache* textures;
-    PrDrawGlyphDecoder* glyphs;     // draws the glyphs that are pictures, realizing them in `textures`
+    PrDrawGlyphDecoder* glyphs; // decodes SVG and bitmap glyphs into textures of `textures`
     PrDrawRenderer* renderer;
     PrDrawFrame* frame;
     double gpuSeconds;          // the device's time on the command buffer of the last render
@@ -47,7 +47,7 @@ DeviceRender* PR_NULLABLE deviceRenderCreate(PrDrawRendererBackend backend, cons
 void deviceRenderDestroy(DeviceRender* PR_NULLABLE render) {
     if (render == nullptr)
         return;
-    // The renderer uses the glyph decoder, and the decoder the cache.
+    // The renderer uses the glyph decoder, and the decoder uses the cache, so they are destroyed in that order.
     prDrawFrameDestroy(render->frame);
     prDrawRendererDestroy(render->renderer);
     prDrawGlyphDecoderDestroy(render->glyphs);

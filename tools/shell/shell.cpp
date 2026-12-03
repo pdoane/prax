@@ -161,18 +161,21 @@ constexpr PrVec2 kDefaultViewport = {800, 600};
 // The renderers that captures are drawn with. A renderer on the device, and the device, are made on first use, and kept
 // for the process, which a served shell renders many pages in.
 struct Renderers {
-    // The codecs with which the renderers' glyph decoders decode the glyphs that are pictures. The caller owns them.
+    // The codecs that the renderers' glyph decoders decode SVG and bitmap glyphs with. main owns them.
     const PrImageCodecSet* images = nullptr;
     const PrCompressCodecSet* compress = nullptr;
 
+    // The cpu renderer, the decoder of its SVG and bitmap glyphs, and the texture cache on its device, which the
+    // decoder realizes glyphs in. main owns the cache.
     PrDrawRenderer* cpu = nullptr;
-    PrDrawGlyphDecoder* PR_NULLABLE cpuGlyphs = nullptr;  // the cpu renderer's decoder, realizing in `cpuTextures`
-    PrTextureCache* PR_NULLABLE cpuTextures = nullptr;    // on the cpu renderer's device. The caller owns it.
+    PrDrawGlyphDecoder* PR_NULLABLE cpuGlyphs = nullptr;
+    PrTextureCache* PR_NULLABLE cpuTextures = nullptr;
+
     DeviceRender* device = nullptr;
     PrDrawRendererBackend deviceBackend = PrDrawRendererBackend_Default;   // the backend of `device`, once it was tried
 
-    // The renderers outlive the pages that they present, so they go after the page host. Each renderer goes before its
-    // glyph decoder.
+    // The renderers outlive the pages that they present, so they are destroyed after the page host. Each renderer is
+    // destroyed before the glyph decoder that it uses.
     ~Renderers() {
         deviceRenderDestroy(device);
         prDrawRendererDestroy(cpu);
@@ -1069,7 +1072,7 @@ int main(int argc, char** argv) {
     PrTextureCacheDesc texturesDesc = prTextureCacheDescDefault(memory);
     PrTextureCache* textures = memory != nullptr ? prTextureCacheCreate(&texturesDesc) : nullptr;
     std::unique_ptr<PrTextureCache, decltype(&prTextureCacheDestroy)> texturesOwner(textures, prTextureCacheDestroy);
-    // The renderers' glyph decoders decode the glyphs that are pictures, such as emoji, with these codecs.
+    // The codecs that decode SVG and bitmap glyphs, such as emoji, for the renderers' glyph decoders.
     std::unique_ptr<PrCompressCodecSet, decltype(&prCompressCodecSetDestroy)> compress(
         prCompressCodecSetCreateDefault(), prCompressCodecSetDestroy);
     std::unique_ptr<PrImageCodecSet, decltype(&prImageCodecSetDestroy)> images(

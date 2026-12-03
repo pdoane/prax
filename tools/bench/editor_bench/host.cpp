@@ -96,7 +96,7 @@ void hostFrame(Host& host, double time, double delta, PrVec2 extent, const PrApp
         host.attach(host.context, host);
     host.attached = true;
     host.rounds = prUiFrame(host.ui, &desc, buildRound, &host);
-    // The frame committed the tree's scene to the compositor, whose frame records it at the display's pixel ratio.
+    // Records the scene that the frame committed to the compositor, at the display's pixel ratio.
     prDrawListClear(host.list);
     PrAffine2 target = prAffine2Scale(PrVec2{display.pixelRatio, display.pixelRatio});
     host.canvas = prLayoutCompositorPlay(host.compositor, 0, target, host.list);

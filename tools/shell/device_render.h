@@ -14,15 +14,17 @@ PR_ASSUME_NONNULL_BEGIN
 
 namespace shell {
 
-// A device, a renderer on it, and the texture cache of the device.
+// A device, a renderer on it, the texture cache of the device, and the decoder of the renderer's SVG and bitmap glyphs.
 struct DeviceRender;
 
-// Creates the renderer of `backend`, which renders on a device, on the system's default device. Returns null if the
-// platform has no device that it runs on.
+// Creates the renderer of `backend`, which renders on a device, on the system's default device. The renderer's glyph
+// decoder decodes SVG and bitmap glyphs with `images` and `compress`, which must outlive the DeviceRender. Returns null
+// if the platform has no device that the renderer runs on.
 DeviceRender* PR_NULLABLE deviceRenderCreate(PrDrawRendererBackend backend, const PrImageCodecSet* images,
     const PrCompressCodecSet* compress);
 
-// Frees the renderer, the cache and the device. Every page that realizes its images in the cache must be gone.
+// Destroys the renderer, the glyph decoder, the cache and the device. Every page that realizes its images in the cache
+// must be gone.
 void deviceRenderDestroy(DeviceRender* PR_NULLABLE render);
 
 // Returns the texture cache on the renderer's device. A list that the renderer draws realizes its images in this cache.

@@ -42,11 +42,11 @@ W3C = {"uievents": "main/index.bs", "uievents-key": "gh-pages/index.html", "uiev
        "user-timing": "main/index.bs", "navigation-timing": "main/index.bs", "resource-timing": "main/index.bs",
        "server-timing": "main/index.bs", "file-api": "main/index.bs", "media-source-2": "main/media-source-respec.html",
        "mse-byte-stream-format-isobmff": "gh-pages/index.html", "mathml-core": "main/spec.html",
-       "mathml4": "main/spec.html"}
+       "mathml4": "main/spec.html", "pointerlock-2": "gh-pages/index.html"}
 
 # The repositories of the W3C specifications whose repository is not named for the specification.
 W3C_REPOSITORIES = {"intersection-observer": "IntersectionObserver", "file-api": "FileAPI",
-                    "media-source-2": "media-source", "mathml4": "mathml"}
+                    "media-source-2": "media-source", "mathml4": "mathml", "pointerlock-2": "pointerlock"}
 
 # The prefix of an SVG 2 chapter's name: svg2-styling is master/styling.bs, or master/styling.html for a chapter that
 # is not yet in Bikeshed.

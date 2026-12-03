@@ -15,8 +15,8 @@ USAGE = {
     "suite": """\
 ./dev.sh suite [debug|asan] [name] [args...]
     one suite, or every suite that is checked out, past any that fails. Extra arguments go to that suite's runner.
-    --match <glob> narrows the run to the cases it names and prints their answers whole. `debug` and `asan` run that
-    build's harnesses
+    --match <glob> narrows the run to the cases that the glob names and prints their answers whole. Given more than
+    once, the run takes the cases that any of the globs names. `debug` and `asan` run that build's harnesses
 ./dev.sh suite <name> --ab [--base REF | --base-dir DIR] [args...]
     a suite's run, with each case that passes more or fewer tests than at the base: REF, which is HEAD with changes in
     the tree and HEAD^ without, or the sources in DIR. A commit's harnesses are built once, and its results are kept

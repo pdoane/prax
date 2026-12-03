@@ -437,8 +437,8 @@ def main():
 
 
 def wait_for_stdin_end():
-    """Returns once stdin ends, which is how a client stops the server. What arrives on stdin is read in chunks and
-    dropped, so that no input, however long, grows the process."""
+    """Returns when stdin reaches end of file, which is how a client stops the server. Reads and discards the input in
+    chunks, so that the process's memory does not grow with the input."""
     while sys.stdin.buffer.read1(65536):
         pass
 
