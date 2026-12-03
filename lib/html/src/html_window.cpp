@@ -106,6 +106,13 @@ PrCssPresentation* PR_NULLABLE presentationOf(const PrHtmlWindow* window) {
     return presentation != nullptr ? presentation : nullptr;
 }
 
+// Returns true if the document's presentation changed since the last rendering update ended: an update outside one, as
+// a script's query for layout or a host's makes, restyled what a task changed, so that the presentation has no work
+// left, but the steps of a rendering update, such as the observations, have yet to see the change.
+bool changedSinceFrame(const PrHtmlWindow* window, const PrCssPresentation* presentation) {
+    return presentation->version != window->renderedVersion;
+}
+
 // Returns true if a rendering update has steps to run for the window's document that a script observes: a top-level
 // document's autofocus candidates to flush, or resize or intersection observations to compute for the first time.
 bool awaitsRenderingSteps(const PrHtmlWindow* window) {
@@ -132,7 +139,8 @@ bool showsNothingNew(const PrHtmlWindow* window, PrCssPresentation* presentation
 double framesToDue(const PrHtmlWindow* window) {
     PrCssPresentation* presentation = presentationOf(window);
     if (window->frameRequests.count != 0 || window->revealing || window->taskHead != window->tasks.count ||
-            presentation == nullptr || cssPresentationHasWork(presentation) || awaitsRenderingSteps(window))
+            presentation == nullptr || cssPresentationHasWork(presentation) || changedSinceFrame(window, presentation) ||
+            awaitsRenderingSteps(window))
         return 1;
     if (window->animationFrames != PrHtmlAnimationFrames_Observed && !showsNothingNew(window, presentation))
         return 1;
@@ -157,7 +165,8 @@ double frameDue(const PrHtmlWindow* window) {
 // document is to be revealed, if it awaits the steps of a rendering update (awaitsRenderingSteps), if its animations
 // are running or have an event ahead, such as an SVG animation's begin, if scroll or animation events are due, if a
 // canvas or a video shows a picture that is out of date, if an animated SVG image that it shows wants an update, or if
-// its styles changed. An opportunity before an animation event ahead may run no frame (framesToDue).
+// its styles changed, since the last update ended (changedSinceFrame). An opportunity before an animation event ahead
+// may run no frame (framesToDue).
 bool rendersNext(const PrHtmlWindow* window) {
     if (htmlWindowRenderBlocked(window))
         return false;
@@ -167,7 +176,7 @@ bool rendersNext(const PrHtmlWindow* window) {
         htmlImagesWantFrame(window) || htmlMediaWantsFrame(window) || awaitsRenderingSteps(window) ||
         (page != nullptr && htmlSvgImagesWantFrame(page)) || (presentation != nullptr &&
             (prCssPresentationIsAnimating(presentation) || cssPresentationHasWork(presentation) ||
-                cssAnimateNextEventTime(presentation->document) >= 0));
+                changedSinceFrame(window, presentation) || cssAnimateNextEventTime(presentation->document) >= 0));
 }
 
 // Returns true if the window's event loop runs a rendering update at its next rendering opportunity. A driven window's
@@ -285,6 +294,8 @@ void runFrame(PrHtmlWindow* window, double now) {
             cssPresentationFlush(presentation);
         window->rendered(window->renderedContext);
     }
+    if (PrCssPresentation* presentation = presentationOf(window))
+        window->renderedVersion = presentation->version;
 }
 
 // Runs the first queued task, if there is one.
@@ -926,7 +937,7 @@ bool htmlWindowIsIdle(const PrHtmlWindow* window) {
     return window->taskHead == window->tasks.count && window->frameRequests.count == 0 && !window->revealing &&
         !awaitsRenderingSteps(window) && !htmlMediaAwaitsPicture(window) &&
         (presentation == nullptr || (!cssPresentationHasWork(presentation) &&
-            !cssAnimateHaveEventsAhead(presentation->document)));
+            !changedSinceFrame(window, presentation) && !cssAnimateHaveEventsAhead(presentation->document)));
 }
 
 bool htmlWindowIsFullyActive(const PrHtmlWindow* window) {

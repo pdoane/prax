@@ -410,6 +410,12 @@ void prHtmlPageSetDefaultCharset(PrHtmlPage* page, PrCharset charset);
 // viewport is its iframe's content box, which its parent sets.
 void prHtmlPageSetViewport(PrHtmlPage* page, PrVec2 extent);
 
+// Returns the extent in CSS pixels that the document is laid out in, as a script's query lays it out: the viewport, or
+// while the document is printed, its first page area. A frame's viewport is first brought up to date with its iframe's
+// content box. A host that brings the presentation up to date apart from a view, as to start the fetches that its
+// styles name, lays it out at this extent.
+PrVec2 prHtmlPageLayoutExtent(PrHtmlPage* page);
+
 // Sets the display that the document is shown on, which is prAppDisplayDefault until a host sets it. The media features
 // that describe a display follow it: resolution, color-gamut and dynamic-range. The layout snaps to its pixel ratio,
 // and colors resolve for its headroom. Only the styles that read the headroom are projected again when the headroom

@@ -580,6 +580,15 @@ TEST_CASE("::first-line and ::first-letter take their rules, and the first lette
     CHECK(resolved(page, "b", PrCssProperty_FontWeight, "::first-letter") == "400");
 }
 
+TEST_CASE("a first letter taken from a ::before's content is a box before the rest of that content") {
+    Page page("<!doctype html><style>p::before { content: 'xyz' } p::first-letter { font-weight: 700 }</style>"
+        "<p id=a>a</p>");
+    CHECK(verified(page.presentation));
+    prDomElementSetAttribute(prDomNodeGetElementById(prDomDocumentAsNode(page.document), "a"), "style", "font-size: 20px");
+    prHtmlPresentationUpdate(page.presentation, prLayoutVecFromPx(PrVec2{800, 600}));
+    CHECK(verified(page.presentation));
+}
+
 TEST_CASE("::first-line and ::first-letter ignore the properties that do not apply to them") {
     Page page("<style>#a::first-line, #a::first-letter { margin-top: 5px; position: absolute; order: 2; opacity: 0.5 }"
         "</style><p id=a>text</p>");
@@ -4522,6 +4531,119 @@ TEST_CASE("an intersection observer reports a target's crossings of its threshol
     CHECK(prDomAgentIsIdle(prHtmlPageAgent(page)));
     prCssIntersectionObserverDisconnect(later);
     prCssIntersectionObserverRelease(later);
+    prCssIntersectionObserverDisconnect(observer);
+    prCssIntersectionObserverRelease(observer);
+    prHtmlPageDestroy(page);
+}
+
+TEST_CASE("an intersection observer sees a change that a host laid out before the next rendering update") {
+    Page fonts("");
+    SteppedClock clock;
+    PrHtmlHost host = prHtmlHostDefault();
+    host.context = &clock;
+    host.now = steppedNow;
+    host.font = fonts.defaultFont;
+    host.shaper = fonts.shaper;
+    PrHtmlPage* page = prHtmlPageCreate(&host);
+    // The target reaches the viewport only through its container's overflow clip margin.
+    REQUIRE(prHtmlPageLoad(page, "<!doctype html><style>body { margin: 0 } #c { width: 100px; height: 100px; "
+        "overflow: clip; overflow-clip-margin: 50px } #t { position: relative; top: -200px; left: -200px; "
+        "width: 1000px; height: 1000px }</style><div style='height: 610px'></div><div id=c><div id=t></div></div>",
+        "about:blank", nullptr) == PrStatus_Ok);
+    PrHtmlWindow* window = prHtmlPageWindow(page);
+    PrDomDocument* document = prHtmlWindowDocument(window);
+    PrDomElement* container = prDomNodeGetElementById(prDomDocumentAsNode(document), "c");
+    PrDomElement* target = prDomNodeGetElementById(prDomDocumentAsNode(document), "t");
+    REQUIRE(container != nullptr);
+    REQUIRE(target != nullptr);
+    using Entries = Array<PrCssIntersectionObserverEntry>;
+    Entries entries;
+    PrCssIntersectionCallback callback{};
+    callback.context = &entries;
+    callback.invoke = [](void* PR_NULLABLE context, PrCssIntersectionObserver* observer) {
+        Entries& delivered = *static_cast<Entries*>(context);
+        PrCssIntersectionObserverEntry entry{};
+        while (prCssIntersectionObserverTakeRecords(observer, &entry, 1) != 0) {
+            delivered.push(entry);
+            prDomNodeRelease(prDomElementAsNode(entry.target));
+        }
+    };
+    PrCssIntersectionObserverInit init = prCssIntersectionObserverInitDefault();
+    PrCssIntersectionObserver* observer = nullptr;
+    REQUIRE(prCssIntersectionObserverCreate(document, &init, &callback, &observer) == PrStatus_Ok);
+    prCssIntersectionObserverObserve(observer, target);
+    clock.now = 20;
+    runDue(page);
+
+    // The target shows within the clip edge, 50px past the container's padding box on each side.
+    REQUIRE(entries.count() == 1);
+    CHECK(entries[0].isIntersecting);
+    CHECK(entries[0].intersectionRect.x == 0.0);
+    CHECK(entries[0].intersectionRect.width == 150.0);
+    CHECK(entries[0].intersectionRect.y == 560.0);
+    CHECK(entries[0].intersectionRect.height == 40.0);
+
+    // A change that the host lays out before the next opportunity, as it does to start the fetches that the change
+    // needs, still runs a rendering update, which reports the target clipped out of the viewport.
+    REQUIRE(prDomAgentIsIdle(prHtmlPageAgent(page)));
+    REQUIRE(prDomElementSetAttribute(container, "style", "overflow-clip-margin: 0px") == PrStatus_Ok);
+    prHtmlPresentationUpdate(prHtmlPagePresentation(page), prLayoutVecFromPx(PrVec2{800, 600}));
+    CHECK_FALSE(prDomAgentIsIdle(prHtmlPageAgent(page)));
+    clock.now = 40;
+    runDue(page);
+    REQUIRE(entries.count() == 2);
+    CHECK_FALSE(entries[1].isIntersecting);
+    CHECK(prDomAgentIsIdle(prHtmlPageAgent(page)));
+    prCssIntersectionObserverDisconnect(observer);
+    prCssIntersectionObserverRelease(observer);
+    prHtmlPageDestroy(page);
+}
+
+TEST_CASE("an intersection observer's root that clips without scrolling bounds the intersection by its content clip") {
+    Page fonts("");
+    SteppedClock clock;
+    PrHtmlHost host = prHtmlHostDefault();
+    host.context = &clock;
+    host.now = steppedNow;
+    host.font = fonts.defaultFont;
+    host.shaper = fonts.shaper;
+    PrHtmlPage* page = prHtmlPageCreate(&host);
+    REQUIRE(prHtmlPageLoad(page, "<!doctype html><style>body { margin: 0 } #r { width: 100px; height: 100px; "
+        "padding: 10px; border: 5px solid; overflow: clip } #t { width: 1000px; height: 1000px }</style>"
+        "<div id=r><div id=t></div></div>", "about:blank", nullptr) == PrStatus_Ok);
+    PrHtmlWindow* window = prHtmlPageWindow(page);
+    PrDomDocument* document = prHtmlWindowDocument(window);
+    PrDomElement* root = prDomNodeGetElementById(prDomDocumentAsNode(document), "r");
+    PrDomElement* target = prDomNodeGetElementById(prDomDocumentAsNode(document), "t");
+    REQUIRE(root != nullptr);
+    REQUIRE(target != nullptr);
+    using Entries = Array<PrCssIntersectionObserverEntry>;
+    Entries entries;
+    PrCssIntersectionCallback callback{};
+    callback.context = &entries;
+    callback.invoke = [](void* PR_NULLABLE context, PrCssIntersectionObserver* observer) {
+        Entries& delivered = *static_cast<Entries*>(context);
+        PrCssIntersectionObserverEntry entry{};
+        while (prCssIntersectionObserverTakeRecords(observer, &entry, 1) != 0) {
+            delivered.push(entry);
+            prDomNodeRelease(prDomElementAsNode(entry.target));
+        }
+    };
+    PrCssIntersectionObserverInit init = prCssIntersectionObserverInitDefault();
+    init.root = prDomElementAsNode(root);
+    PrCssIntersectionObserver* observer = nullptr;
+    REQUIRE(prCssIntersectionObserverCreate(document, &init, &callback, &observer) == PrStatus_Ok);
+    prCssIntersectionObserverObserve(observer, target);
+    clock.now = 20;
+    runDue(page);
+
+    // The root's padding box, inside its border, bounds both the root and the intersection.
+    REQUIRE(entries.count() == 1);
+    CHECK(entries[0].isIntersecting);
+    CHECK(entries[0].rootBounds.x == 5.0);
+    CHECK(entries[0].rootBounds.width == 120.0);
+    CHECK(entries[0].intersectionRect.x == 15.0);
+    CHECK(entries[0].intersectionRect.width == 110.0);
     prCssIntersectionObserverDisconnect(observer);
     prCssIntersectionObserverRelease(observer);
     prHtmlPageDestroy(page);

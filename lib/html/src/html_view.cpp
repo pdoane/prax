@@ -25,6 +25,7 @@
 
 #include "css/src/css_page.h"
 #include "css/src/css_presentation.h"
+#include "css/src/css_presentation_hooks.h"
 #include "css/src/css_presentation_page.h"
 #include "css/src/css_serialize.h"
 #include "dom/src/dom_agent.h"
@@ -91,7 +92,8 @@ struct HtmlView {
     RawArray<uint64_t> taking;                   // scratch: the embeds whose offsets the view takes
     double jobBudget;
     PrLayoutMarking marking;                     // what the trees of its documents mark
-    PrCssPresentation* PR_NULLABLE presentation; // the browsing context's presentation, as the view last saw it
+    PrDomDocument* PR_NULLABLE presented;        // the browsing context's document as the view last saw it, which the
+                                                 // view holds, so that a later document cannot take its address
     PrVec2 extent;                               // in CSS pixels
     bool posted;                                 // true if the presentation has a job whose scene the view has not
                                                  // committed
@@ -127,10 +129,10 @@ struct HtmlView {
     PrDomModifiers keyModifiers;
     PrDomElement* PR_NULLABLE spaced;
 
-    // The tree and the text node that show the focused text control's selection and caret, the caret's offset, and
-    // where the caret stands.
-    PrLayoutTree* PR_NULLABLE caretTree;
-    PrCssPresentation* PR_NULLABLE caretPresentation;   // the presentation of `caretTree`
+    // The document that shows the focused text control's selection and caret, which the view holds, the text node of
+    // its layout tree that shows them, the caret's offset, and where the caret stands. A navigation can discard the
+    // document's presentation and its tree, so the view reaches them only through the document (caretPresentationOf).
+    PrDomDocument* PR_NULLABLE caretDocument;
     PrLayoutNode caretNode;
     uint32_t caretOffset;
     uint32_t caretAnchor;
@@ -139,10 +141,6 @@ struct HtmlView {
     PrRect textInput;
     bool hasTextInput;
 
-    // The layout tree and the node of the focused element that takes text input. The tree shows that node as edited
-    // (prLayoutTreeSetEdited).
-    PrLayoutTree* PR_NULLABLE editedTree;
-    PrLayoutNode editedNode;
     bool caretCollapsed;            // true if the control has a caret rather than a selection
     bool caretShown;                // true if the caret stands in the on part of its blink
     bool caretHidden;               // true if the host keeps the caret out of renders
@@ -194,13 +192,19 @@ PrDomDocument* documentOf(HtmlView* v) {
     return prHtmlWindowDocument(prHtmlPageWindow(v->page));
 }
 
-// Returns the browsing context's presentation, which a navigation replaces, with the view's job budget set on it.
 void pageBoxOf(void* PR_NULLABLE context, const PrLayoutPageContext* page, PrLayoutPageBox* box);
 
+// Returns the browsing context's presentation, which a navigation replaces along with the document, with the view's job
+// budget set on it.
 PrCssPresentation* PR_NULLABLE presentationOf(HtmlView* v) {
     PrCssPresentation* presentation = prHtmlPagePresentation(v->page);
-    if (presentation != v->presentation) {
-        v->presentation = presentation;
+    PrDomDocument* document = documentOf(v);
+    if (document != v->presented) {
+        if (document != nullptr)
+            prDomNodeRetain(prDomDocumentAsNode(document));
+        if (v->presented != nullptr)
+            prDomNodeRelease(prDomDocumentAsNode(v->presented));
+        v->presented = document;
         v->posted = false;
         v->changed = true;
         if (presentation != nullptr)
@@ -306,9 +310,11 @@ void sceneScrolls(PrCssPresentation* presentation, const PrLayoutScene* scene, R
 // The maximum number of offsets that the view takes from a presentation at once.
 constexpr uint32_t kTakenScrolls = 16;
 
-// Commits the scene that the presentation recorded for `embed`, if it recorded one, with the presentation's composited
-// animations and scroll offsets. Sizes the frames whose slots the scene holds. Returns true if it committed a scene.
-bool commitScene(HtmlView* v, PrCssPresentation* presentation, uint64_t embed, PrAffine2 transform) {
+// Commits the scene that the presentation of `page` recorded for `embed`, if it recorded one, with the presentation's
+// composited animations and scroll offsets. Sizes the frames whose slots the scene holds. Returns true if it committed
+// a scene. The animations' times are on the presentation's timeline, which starts at the time origin of the page's
+// window (hr-time-3/#sec-time-origin), and move onto the clock that the window reads, which the compositor reads too.
+bool commitScene(HtmlView* v, PrHtmlPage* page, PrCssPresentation* presentation, uint64_t embed, PrAffine2 transform) {
     const PrLayoutScene* scene = prCssPresentationTakeScene(presentation);
     if (scene == nullptr)
         return false;
@@ -316,6 +322,11 @@ bool commitScene(HtmlView* v, PrCssPresentation* presentation, uint64_t embed, P
     uint32_t count = prCssPresentationTracks(presentation, nullptr, 0);
     v->tracks.resize(count);
     prCssPresentationTracks(presentation, v->tracks.data, count);
+    double origin = prHtmlPageWindow(page)->timeOrigin;
+    for (PrLayoutTrack& track : v->tracks) {
+        if (!prF64IsNan(track.playback.startTime))
+            track.playback.startTime += origin;
+    }
     sceneScrolls(presentation, scene, v->scrolls);
     PrLayoutCommit commit{
         .embed = embed,
@@ -1791,13 +1802,25 @@ void dragText(HtmlView* v, PrDomElement* element, PrVec2 point, double time) {
     caretMoved(v, time);
 }
 
+// Returns the presentation that shows the caret, or null if no caret is shown or its document's presentation is gone.
+PrCssPresentation* PR_NULLABLE caretPresentationOf(const HtmlView* v) {
+    return v->caretDocument != nullptr ? cssPresentationOf(v->caretDocument) : nullptr;
+}
+
+// Finds where the caret stands in the last layout, in the viewport's coordinates. Returns false if no caret is shown,
+// or the layout no longer holds it.
+bool caretAt(const HtmlView* v, PrLayoutRect* rect) {
+    PrCssPresentation* shown = caretPresentationOf(v);
+    PrLayoutTree* tree = shown != nullptr ? prCssPresentationTree(shown) : nullptr;
+    return tree != nullptr && prLayoutNodeIsValid(tree, v->caretNode) &&
+        prLayoutNodeTextCaret(tree, v->caretNode, v->caretShownAt, v->caretAffinity, PrLayoutCoordinates_Viewport, rect);
+}
+
 // Finds where the caret of the text control being edited stands in the last layout.
 void placeTextInput(HtmlView* v) {
     v->hasTextInput = false;
     PrLayoutRect rect{};
-    if (v->caretTree != nullptr && prLayoutNodeIsValid(v->caretTree, v->caretNode) &&
-            prLayoutNodeTextCaret(v->caretTree, v->caretNode, v->caretShownAt, v->caretAffinity,
-                PrLayoutCoordinates_Viewport, &rect)) {
+    if (caretAt(v, &rect)) {
         v->textInput = prLayoutRectToPx(rect);
         v->hasTextInput = true;
     }
@@ -1812,36 +1835,29 @@ bool caretBlinksOn(const HtmlView* v) {
 // Shows the selection and the caret of the focused editable text control, and clears those of the last one.
 void showTextControl(HtmlView* v) {
     PrDomElement* target = keyTarget(v);
-    // The focused element is edited only if it takes text input and, for a text control, is editable.
-    PrDomElement* focused = target != nullptr ? target->document->focused : nullptr;
-    bool isControl =
-        focused != nullptr && (domIsHtml(focused, PrDomTag_Input) || domIsHtml(focused, PrDomTag_Textarea));
-    if (focused != nullptr && (!htmlTakesTextInput(focused) || (isControl && !htmlTextControlIsEditable(focused))))
-        focused = nullptr;
-    PrCssPresentation* focusedShown = focused != nullptr ? presentationOfDocument(v, focused->document) : nullptr;
-    PrLayoutTree* editedTree = nullptr;
-    PrLayoutNode edited = kPrLayoutNodeNone;
-    if (focusedShown != nullptr) {
-        editedTree = prCssPresentationTree(focusedShown);
-        edited = prCssPresentationLayoutNode(focusedShown, prDomElementAsNode(focused));
-    }
-    if (v->editedTree != nullptr && (v->editedTree != editedTree || v->editedNode != edited))
-        prLayoutTreeSetEdited(v->editedTree, kPrLayoutNodeNone);
-    v->editedTree = edited != kPrLayoutNodeNone ? editedTree : nullptr;
-    v->editedNode = edited;
-    if (v->editedTree != nullptr)
-        prLayoutTreeSetEdited(v->editedTree, edited);
+    // The focused element can become editable or not, or get another box, while it keeps the focus. Its document's
+    // presentation is brought up to date first, so that its box is there to mark.
+    if (target != nullptr && presentationOfDocument(v, target->document) != nullptr)
+        htmlFocusUpdateEdited(target->document);
     bool editing = target != nullptr && target == target->document->focused && htmlTextControlIsEditable(target);
     PrCssPresentation* shown = editing ? presentationOfDocument(v, target->document) : nullptr;
     PrLayoutNode node = shown != nullptr ? prCssPresentationFieldText(shown, target) : kPrLayoutNodeNone;
     PrLayoutTree* tree = shown != nullptr ? prCssPresentationTree(shown) : nullptr;
-    if (v->caretTree != nullptr && (v->caretTree != tree || v->caretNode != node)) {
-        prLayoutTreeSetCarets(v->caretTree, nullptr, 0);
-        if (v->caretNode != kPrLayoutNodeNone && prLayoutNodeIsValid(v->caretTree, v->caretNode))
-            prLayoutNodeSetHighlights(v->caretTree, v->caretNode, nullptr, 0);
+    PrCssPresentation* last = caretPresentationOf(v);
+    if (last != nullptr && (last != shown || v->caretNode != node)) {
+        PrLayoutTree* lastTree = prCssPresentationTree(last);
+        prLayoutTreeSetCarets(lastTree, nullptr, 0);
+        if (prLayoutNodeIsValid(lastTree, v->caretNode))
+            prLayoutNodeSetHighlights(lastTree, v->caretNode, nullptr, 0);
     }
-    v->caretTree = node != kPrLayoutNodeNone ? tree : nullptr;
-    v->caretPresentation = node != kPrLayoutNodeNone ? shown : nullptr;
+    PrDomDocument* document = node != kPrLayoutNodeNone ? target->document : nullptr;
+    if (document != v->caretDocument) {
+        if (document != nullptr)
+            prDomNodeRetain(prDomDocumentAsNode(document));
+        if (v->caretDocument != nullptr)
+            prDomNodeRelease(prDomDocumentAsNode(v->caretDocument));
+        v->caretDocument = document;
+    }
     v->caretNode = node;
     v->hasTextInput = false;
     if (node == kPrLayoutNodeNone)
@@ -1886,13 +1902,11 @@ void showTextControl(HtmlView* v) {
 // Brings the caret that the user moved into view, once a layout holds it (revealPosted).
 void revealCaret(HtmlView* v) {
     PrLayoutRect rect{};
-    if (!v->revealPosted || v->caretTree == nullptr || !prLayoutNodeIsValid(v->caretTree, v->caretNode) ||
-            !prLayoutNodeTextCaret(v->caretTree, v->caretNode, v->caretShownAt, v->caretAffinity,
-                PrLayoutCoordinates_Viewport, &rect))
+    if (!v->revealPosted || !caretAt(v, &rect))
         return;
     v->revealPosted = false;
     rect.right = rect.left + prLayoutUnitFromPx(1);
-    prCssPresentationReveal(v->caretPresentation, v->caretNode, rect);
+    prCssPresentationReveal(caretPresentationOf(v), v->caretNode, rect);
 }
 
 // Brings the document up to date on the caller's thread, as prHtmlViewPrepare describes.
@@ -2114,10 +2128,10 @@ void prHtmlViewSetUserPreferences(PrHtmlView* view, const PrAppUserPreferences* 
 PrHtmlViewUpdate prHtmlViewUpdate(PrHtmlView* view) {
     PrHtmlViewUpdate update{.extent = view->extent};
     // The caret's blink is a change of what the view shows, and so is a selection that a script set.
-    if (view->caretTree != nullptr && view->caretCollapsed && caretBlinksOn(view) != view->caretShown)
+    if (view->caretDocument != nullptr && view->caretCollapsed && caretBlinksOn(view) != view->caretShown)
         view->changed = true;
     PrDomElement* edited = keyTarget(view);
-    if (view->caretTree != nullptr && edited != nullptr && htmlTextControlIsEditable(edited)) {
+    if (view->caretDocument != nullptr && edited != nullptr && htmlTextControlIsEditable(edited)) {
         PrTextEditSelection s = prTextEditViewSelections(domTextControlSync(edited)->view)[0];
         if (s.anchor != view->caretAnchor || s.caret != view->caretOffset)
             view->changed = true;
@@ -2150,14 +2164,14 @@ PrHtmlViewUpdate prHtmlViewUpdate(PrHtmlView* view) {
         // The presented document is in the target's pixels, and an embedded one in px of its slot at its zoom.
         float scale = view->embed == 0 ? ratio : view->zoom;
         PrAffine2 transform = prAffine2Scale(PrVec2{scale, scale});
-        update.committed = commitScene(view, presentation, view->embed, transform);
+        update.committed = commitScene(view, view->page, presentation, view->embed, transform);
         for (uint32_t i = 0; i < view->frames.count; ++i) {
             ViewFrame& frame = view->frames.data[i];
             PrCssPresentation* inner = frame.posted ? frameRender(view, frame) : nullptr;
             frame.posted = false;
             if (inner != nullptr) {
                 update.framesBlocks += prLayoutTreeStats(prCssPresentationTree(inner)).blocksLaidOut;
-                commitScene(view, inner, frame.embed, prAffine2Identity());
+                commitScene(view, frame.page, inner, frame.embed, prAffine2Identity());
             }
         }
         // A new scene can put a box with another cursor under a pointer that has not moved, or change the cursor of the

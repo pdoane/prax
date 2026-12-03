@@ -804,8 +804,9 @@ uint32_t slotCell(const Table& t, const RawArray<uint32_t>& slots, uint32_t mark
 // Resolves the borders of each segment of the grid lines of a collapsing table, and from them the used borders of its
 // cells and its own (css-tables-3/#border-conflict-resolution-algorithm). A cell's border on a side is half of the
 // widest segment along that side, and a line's width is split with its greater half toward the start of its axis, so
-// that the two cells that share it sum to its width. The table's border on a side is the outer half of the widest
-// segment of its outermost line on that side, and its padding is ignored (css-tables-3/#collapsed-style-overrides).
+// that the two cells that share it sum to its width. A segment that lies inside a cell spanning across it has no
+// border, since the cell covers it. The table's border on a side is the outer half of the widest segment of its
+// outermost line on that side, and its padding is ignored (css-tables-3/#collapsed-style-overrides).
 void resolveBorders(Table& t) {
     const LayoutTree* tree = t.state.tree;
     LayoutTableParts& s = t.scratch();
@@ -837,8 +838,8 @@ void resolveBorders(Table& t) {
             Resolution r;
             uint32_t before = line != 0 ? slotCell(t, slots, mark, line - 1, c) : kNone;
             uint32_t after = line != t.rowCount ? slotCell(t, slots, mark, line, c) : kNone;
-            if (before == after)
-                before = kNone;
+            if (before != kNone && before == after)
+                continue;
             if (before != kNone)
                 r.consider(tree, cellNode(before), blockEnd);
             if (after != kNone)
@@ -868,8 +869,8 @@ void resolveBorders(Table& t) {
             Resolution r;
             uint32_t before = line != 0 ? slotCell(t, slots, mark, row, line - 1) : kNone;
             uint32_t after = line != t.columnCount ? slotCell(t, slots, mark, row, line) : kNone;
-            if (before == after)
-                before = kNone;
+            if (before != kNone && before == after)
+                continue;
             if (before != kNone)
                 r.consider(tree, cellNode(before), inlineEnd);
             if (after != kNone)
@@ -2493,7 +2494,12 @@ LayoutTableOutcome layoutTableContent(LayoutState& state, LayoutNodeIndex node, 
     bool definiteCells = layoutResolves(logical.blockSize, percentBlock);
 
     PrLayoutUnit contentInline = layoutUnitMax(kLayoutUnitZero, input.inlineSize - layoutEdgesInline(t.edges));
-    t.cellInput = LayoutIntrinsicInput{t.mode, layoutUnit(-1), layoutUnit(-1), space.fallback};
+    t.cellInput = LayoutIntrinsicInput{
+        .mode = t.mode,
+        .percentBlock = layoutUnit(-1),
+        .blockLimit = layoutUnit(-1),
+        .fallback = space.fallback,
+    };
     LayoutSpace cells = cellSpace(t, space, contentInline, layoutUnit(-1));
     if (!sized) {
         measureCells(t);
@@ -2621,7 +2627,12 @@ LayoutIntrinsicSizes layoutTableIntrinsic(LayoutState& state, LayoutNodeIndex no
     Table t = beginTable(state, node, runLast);
     buildGrid(t);
     findEdges(t, layoutUnit(-1));
-    t.cellInput = LayoutIntrinsicInput{t.mode, layoutUnit(-1), layoutUnit(-1), input.fallback};
+    t.cellInput = LayoutIntrinsicInput{
+        .mode = t.mode,
+        .percentBlock = layoutUnit(-1),
+        .blockLimit = layoutUnit(-1),
+        .fallback = input.fallback,
+    };
     measureCells(t);
     measureColumns(t);
     GridWidths grid = gridWidths(t);

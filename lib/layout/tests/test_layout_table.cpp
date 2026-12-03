@@ -785,6 +785,43 @@ TEST_CASE("each column of a column group paints its background behind its own ce
     CHECK(pixel(pixels, 100, 45, 15) == "0 255 0 255");
 }
 
+TEST_CASE("collapsed borders draw no line through a cell that spans it") {
+    Stage s;
+    Styled styled = spacedTable(0);
+    styled.table.borderCollapse = PrLayoutBorderCollapse_Collapse;
+    PrLayoutNode table = s.add(s.root, styled);
+    Styled cell = Stage::of(PrLayoutDisplay_TableCell);
+    setBorder(cell, 2, PrColor{1, 0, 0, 1});
+    cell.decoration.background = prColor16FromColor(PrColor{0, 1, 0, 1});
+    // A spans the first two columns, and E the two rows.
+    PrLayoutNode row1 = s.part(table, PrLayoutDisplay_TableRow);
+    Styled wide = cell;
+    wide.table.columnSpan = 2;
+    PrLayoutNode a = s.add(row1, wide);
+    s.word(a, 20, 10);
+    Styled tall = cell;
+    tall.table.rowSpan = 2;
+    PrLayoutNode e = s.add(row1, tall);
+    s.word(e, 20, 10);
+    PrLayoutNode row2 = s.part(table, PrLayoutDisplay_TableRow);
+    PrLayoutNode b = s.add(row2, cell);
+    s.word(b, 20, 10);
+    PrLayoutNode c = s.add(row2, cell);
+    s.word(c, 20, 10);
+    s.layout(100, 60);
+    Array<uint8_t> pixels = render(s.f.tree, 100, 60);
+    uint32_t between = uint32_t(s.left(c));
+    uint32_t below = uint32_t(s.top(b));
+    uint32_t inA = uint32_t(s.top(a) + s.height(a) / 2);
+    uint32_t inE = uint32_t(s.left(e) + s.width(e) / 2);
+    // The line between B and C is red. The same line inside A, and the line between the rows inside E, have no border.
+    CHECK(pixel(pixels, 100, between, below + 5) == "255 0 0 255");
+    CHECK(pixel(pixels, 100, between - 1, inA) == "0 255 0 255");
+    CHECK(pixel(pixels, 100, between, inA) == "0 255 0 255");
+    CHECK(pixel(pixels, 100, inE, below - 1) == "0 255 0 255");
+    CHECK(pixel(pixels, 100, inE, below) == "0 255 0 255");
+}
+
 TEST_CASE("a table that is not visible draws no collapsed borders") {
     Stage s;
     Styled styled = spacedTable(0);

@@ -118,15 +118,6 @@ void setStartingPoint(PrDomDocument* document, PrDomElement* PR_NULLABLE element
 
 PrDomDocument* PR_NULLABLE frameDocument(const PrDomElement* element);
 
-// Returns `focused` if the user edits its text: it takes text input and, for a text control, is editable. Returns null
-// otherwise.
-const PrDomElement* PR_NULLABLE editedOf(const PrDomElement* PR_NULLABLE focused) {
-    if (focused == nullptr || !htmlTakesTextInput(focused))
-        return nullptr;
-    bool control = domIsHtml(focused, PrDomTag_Input) || domIsHtml(focused, PrDomTag_Textarea);
-    return !control || htmlTextControlIsEditable(focused) ? focused : nullptr;
-}
-
 // Runs html/#focus-update-steps between two focused areas of a document, each of which is an element or the viewport.
 // The area that loses focus fires blur and focusout, and the area that gains it fires focus and focusin. The viewport
 // has the focus while blur and focusout are dispatched, and a focus change that their listeners make persists. An
@@ -143,7 +134,7 @@ void focusUpdate(PrDomDocument* document, PrDomElement* PR_NULLABLE old, PrDomEl
         }
         document->focused = nullptr;
         cssPresentationStateMoved(old, nullptr, states, 3);
-        cssPresentationEdited(document, nullptr);
+        htmlFocusUpdateEdited(document);
         fireFocusEvent(old, "blur", false, focused);
         fireFocusEvent(old, "focusout", true, focused);
         if (document->focused != nullptr)
@@ -156,7 +147,7 @@ void focusUpdate(PrDomDocument* document, PrDomElement* PR_NULLABLE old, PrDomEl
     if (focused != nullptr)
         setStartingPoint(document, focused);
     cssPresentationStateMoved(nullptr, focused, states, 3);
-    cssPresentationEdited(document, editedOf(focused));
+    htmlFocusUpdateEdited(document);
     if (focused != nullptr) {
         fireFocusEvent(focused, "focus", false, old);
         fireFocusEvent(focused, "focusin", true, old);
@@ -496,6 +487,13 @@ bool htmlTakesTextInput(const PrDomElement* element) {
     }
     DomContentEditable editable = domContentEditable(domAttributeValue(element, "contenteditable"));
     return editable == DomContentEditable_True || editable == DomContentEditable_PlaintextOnly;
+}
+
+void htmlFocusUpdateEdited(const PrDomDocument* document) {
+    const PrDomElement* focused = document->focused;
+    bool control = focused != nullptr && (domIsHtml(focused, PrDomTag_Input) || domIsHtml(focused, PrDomTag_Textarea));
+    bool edited = focused != nullptr && htmlTakesTextInput(focused) && (!control || htmlTextControlIsEditable(focused));
+    cssPresentationEdited(document, edited ? focused : nullptr);
 }
 
 bool htmlFocusable(const PrDomElement* element) {

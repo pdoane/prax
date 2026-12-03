@@ -1292,6 +1292,21 @@ TEST_CASE("a textarea shows its value, not its children, and the view reports wh
     CHECK(rect.left > 0);
 }
 
+TEST_CASE("a view that showed a focused text control's caret goes on to show the document that replaces it") {
+    // The navigation discards the presentation that showed the caret and marked the control as edited.
+    EditedArea e("<textarea id=t>ab</textarea>");
+    e.page.settle();
+    REQUIRE(prHtmlViewOutput(e.page.view).hasTextInput);
+    REQUIRE(prHtmlPageLoad(e.page.page, "<textarea id=t>cd</textarea>", "about:blank", nullptr) == PrStatus_Ok);
+    e.page.settle();
+    e.page.settle();
+    CHECK(!prHtmlViewOutput(e.page.view).hasTextInput);
+    prHtmlFocus(e.page.byId("t"), nullptr);
+    e.page.settle();
+    e.page.settle();
+    CHECK(prHtmlViewOutput(e.page.view).hasTextInput);
+}
+
 TEST_CASE("without a focused element, keys go to the body") {
     Viewed page("<body id=body>");
     HeardKeys heard;
@@ -3326,6 +3341,31 @@ TEST_CASE("a compositor's frame shows the composited animations at the time of i
     Array<uint8_t> half = paintAt(500);
     CHECK(redAt(half, 5, 10) == 0);
     CHECK(redAt(half, 25, 10) == 255);
+}
+
+TEST_CASE("a compositor's frame shows a composited animation of a document whose time origin is past zero") {
+    Viewed page("<p>");
+    // The document loads at 5s on the clock, which its timeline counts from, and the compositor reads the clock.
+    page.now = 5000;
+    REQUIRE(prHtmlPageLoad(page.page, "<style>body { margin: 0 } div { width: 20px; height: 20px; "
+        "background: rgb(255, 0, 0) } @keyframes fade { from { opacity: 1 } to { opacity: 0 } }"
+        "#m { animation: fade 1000ms linear }</style><div id=m></div>", "about:blank", nullptr) == PrStatus_Ok);
+    auto paintAt = [&](double time) {
+        page.now = time;
+        prHtmlViewUpdate(page.view);
+        PrDrawList* list = prDrawListCreate();
+        prHtmlViewFlush(page.view);
+        prLayoutCompositorPlay(page.compositor, 0, list);
+        Array<uint8_t> drawn = presentation(list);
+        prDrawListRelease(list);
+        return drawn;
+    };
+    paintAt(5000);
+    CHECK(prCssPresentationTracks(prHtmlPagePresentation(page.page), nullptr, 0) == 1);
+    // Halfway through, the box is half faded, as the compositor samples the animation at its clock's time.
+    Array<uint8_t> half = paintAt(5500);
+    CHECK(redAt(half, 5, 10) > 96);
+    CHECK(redAt(half, 5, 10) < 160);
 }
 
 TEST_CASE("an important declaration overrides an animation of its property, composited or not") {

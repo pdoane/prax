@@ -6797,8 +6797,22 @@ bool verifyPseudo(PrCssPresentation* r, PrDomElement* element, uint32_t at, uint
         }
         bool content = true;
         bool contentReads = false;
-        eachGenerated(r, cached, kind, element, pseudo->counters, &contentReads, [&](PrStringView text) {
-            content = content && run != kPrLayoutNodeNone && prLayoutNodeText(r->tree, run) == text;
+        eachGenerated(r, cached, kind, element, pseudo->counters, &contentReads, [&](PrStringView generated) {
+            // A first letter taken from generated text has its own box before the text's box, and the text's box holds
+            // the rest of the text (CssPresentationFirsts::letterBox).
+            const CssPresentationFirsts* taken = nullptr;
+            for (uint32_t k = 0; k < r->firsts.count && run != kPrLayoutNodeNone && taken == nullptr; ++k) {
+                if (r->firsts.data[k].letterBox == run)
+                    taken = &r->firsts.data[k];
+            }
+            if (taken != nullptr)
+                run = prLayoutNodeNextSibling(r->tree, run);
+            bool text = run != kPrLayoutNodeNone && prLayoutNodeKind(r->tree, run) == PrLayoutNodeKind_Text;
+            if (taken != nullptr)
+                content = content && text && taken->letterSource == run &&
+                    PrStringView{taken->letterFull.data, taken->letterFull.count} == generated;
+            else
+                content = content && text && prLayoutNodeText(r->tree, run) == generated;
             run = run != kPrLayoutNodeNone ? prLayoutNodeNextSibling(r->tree, run) : run;
         }, [&](CssValueRun value) {
             PrStringView reference{};
