@@ -241,6 +241,12 @@ typedef uint8_t PrHtmlViewEventResult;
 // The events that the view fires are trusted.
 PrHtmlViewEventResult prHtmlViewEvent(PrHtmlView* view, const PrAppEvent* event);
 
+// Resolves the offset and layer coordinates of a MouseEvent that a view dispatches (PrDomMousePlace), against its
+// current target and the layout of the target's document, and records them in the event. A binding calls this on the
+// first read of those coordinates during the dispatch, so that an event whose coordinates no listener reads costs no
+// layout query. Does nothing if the event has no unresolved place.
+void prHtmlMouseEventResolvePlace(PrDomMouseEvent* event);
+
 // Pass what a host's window gives the view from the window's thread, which is the compositor's, to the agent's thread.
 // Each is applied in a task of the agent: an event as prHtmlViewEvent dispatches it, with a copy of its text; a frame's
 // extent, display and preferences as prHtmlViewSetViewport, prHtmlViewSetDisplay and prHtmlViewSetUserPreferences set

@@ -22,6 +22,7 @@
 #include "html/src/html_charset.h"
 #include "html/src/html_parser.h"
 #include "html/src/html_performance.h"
+#include "html/src/html_pointer.h"
 #include "html/src/html_window.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -369,6 +370,10 @@ struct HtmlPage {
     // What the document is printed on while `printed` is set (prHtmlPageSetPrint).
     bool printed;
     PrHtmlPrintDesc print;
+
+    // The active pointers of a top-level traversable's page, which outlive its documents (html_pointer.h). A frame's
+    // page has none.
+    RawArray<HtmlPointer> pointers;
 
     RawArray<HtmlElementEvent> elementEvents;     // events for its document's embedded content, in the order queued
     RawArray<HtmlAvailableImage> availableImages; // the images of its document that an img shows at once

@@ -25,6 +25,7 @@ extern JSClassID prJsDomUiEventClass;
 extern JSClassID prJsDomFocusEventClass;
 extern JSClassID prJsDomMouseEventClass;
 extern JSClassID prJsDomWheelEventClass;
+extern JSClassID prJsDomPointerEventClass;
 extern JSClassID prJsDomKeyboardEventClass;
 extern JSClassID prJsDomCompositionEventClass;
 extern JSClassID prJsDomInputEventClass;

@@ -1,6 +1,7 @@
 # HTML: its elements, parsing, and the Window, which runs documents' scripts in the QuickJS layer.
 pr_library(html INCLUDE include
     src/html_page.cpp
+    src/html_pointer.cpp
     src/html.cpp
     src/html_boxes.cpp
     src/html_canvas.cpp

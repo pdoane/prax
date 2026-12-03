@@ -891,7 +891,8 @@ bool readInputEvent(JSContext* ctx, JSValueConst value, InputEvent* out) {
     };
     constexpr Kind kKinds[] = {
         {"pointerMove", PrAppEventKind_PointerMove}, {"pointerDown", PrAppEventKind_PointerDown},
-        {"pointerUp", PrAppEventKind_PointerUp},     {"scroll", PrAppEventKind_Scroll},
+        {"pointerUp", PrAppEventKind_PointerUp},     {"pointerCancel", PrAppEventKind_PointerCancel},
+        {"scroll", PrAppEventKind_Scroll},
         {"keyDown", PrAppEventKind_KeyDown},         {"keyUp", PrAppEventKind_KeyUp},
         {"text", PrAppEventKind_Text},
     };
@@ -919,9 +920,30 @@ bool readInputEvent(JSContext* ctx, JSValueConst value, InputEvent* out) {
             break;
         case PrAppEventKind_Text:
             break;
-        default:
-            event.pointer = {.position = position, .button = uint8_t(number("button"))};
+        default: {
+            std::string pointerType = string("pointerType");
+            PrAppPointerType device = PrAppPointerType_Mouse;
+            if (pointerType == "pen")
+                device = PrAppPointerType_Pen;
+            else if (pointerType == "touch")
+                device = PrAppPointerType_Touch;
+            JSValue primary = JS_GetPropertyStr(ctx, value, "primary");
+            bool isPrimary = JS_IsUndefined(primary) || JS_ToBool(ctx, primary) > 0;
+            JS_FreeValue(ctx, primary);
+            event.pointer = {
+                .position = position,
+                .button = uint8_t(number("button")),
+                .type = device,
+                .primary = isPrimary,
+                .clicks = 1,
+                .id = uint32_t(number("pointerId")),
+                .pressure = float(number("pressure")),
+                .tilt = {float(number("tiltX")), float(number("tiltY"))},
+                .twist = float(number("twist")),
+                .contactSize = {float(number("width")), float(number("height"))},
+            };
             break;
+        }
     }
     out->text = string("text");
     JSValue gesture = JS_GetPropertyStr(ctx, value, "gesture");
@@ -931,7 +953,8 @@ bool readInputEvent(JSContext* ctx, JSValueConst value, InputEvent* out) {
 }
 
 // sendInput(events): queues the page's input, a list of events, each an object with a type (pointerMove, pointerDown,
-// pointerUp, scroll, keyDown, keyUp or text) and the fields of PrAppEvent that the type uses: x, y, button, deltaX,
+// pointerUp, pointerCancel, scroll, keyDown, keyUp or text) and the fields of PrAppEvent that the type uses: x, y,
+// button, pointerType (mouse, pen or touch), pointerId, primary, pressure, tiltX, tiltY, twist, width, height, deltaX,
 // deltaY, modifiers as PrAppModifierFlags, key as a key value of UI Events, code as a code of UI Events, and text. A
 // scroll with `gesture` set starts a gesture of its own, as the first wheel of an automation's action sequence does.
 // The host dispatches it through the page's view as a task, as a user's input arrives, and resolves the promise

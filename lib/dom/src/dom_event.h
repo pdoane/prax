@@ -84,6 +84,10 @@ struct DomMouseEventData {
     double screenY;
     double clientX;
     double clientY;
+    double movementX;
+    double movementY;
+    bool placed;                // `place` holds where the event occurred (prDomMouseEventSetPlace)
+    PrDomMousePlace place;
 };
 
 // The data that a WheelEvent carries beyond a MouseEvent (pointerevents4/#interface-wheelevent).
@@ -92,6 +96,26 @@ struct DomWheelEventData {
     double deltaY;
     double deltaZ;
     uint32_t deltaMode;
+};
+
+// The data that a PointerEvent carries beyond a MouseEvent (pointerevents4/#pointerevent-interface), with both forms of
+// its orientation filled in. It holds a reference to each of its coalesced and predicted events.
+struct DomPointerEventData {
+    int32_t pointerId;
+    int32_t tiltX;
+    int32_t tiltY;
+    int32_t twist;
+    int32_t persistentDeviceId;
+    float pressure;
+    float tangentialPressure;
+    double width;
+    double height;
+    double altitudeAngle;
+    double azimuthAngle;
+    PrRawString pointerType;
+    RawArray<PrDomPointerEvent*> coalesced;
+    RawArray<PrDomPointerEvent*> predicted;
+    bool isPrimary;
 };
 
 // The data that a KeyboardEvent carries beyond a UIEvent (uievents/#interface-keyboardevent), with the legacy codes
@@ -152,6 +176,7 @@ struct DomEvent {
     DomAnimationEventData* PR_NULLABLE animation; // data of a TransitionEvent or AnimationEvent, or null
     DomMouseEventData* PR_NULLABLE mouse;         // data of a MouseEvent, or null for one that createEvent made
     DomWheelEventData* PR_NULLABLE wheel;         // data of a WheelEvent, or null for any other event
+    DomPointerEventData* PR_NULLABLE pointer;     // data of a PointerEvent, or null for any other event
     DomKeyboardEventData* PR_NULLABLE keyboard;   // data of a KeyboardEvent, or null for one that createEvent made
     PrRawString composition;                      // data attribute of a CompositionEvent or an InputEvent
     PrRawString inputType;                        // inputType attribute of an InputEvent
@@ -319,6 +344,7 @@ struct PrDomUiEvent : PrDomEvent {};
 struct PrDomFocusEvent : PrDomUiEvent {};
 struct PrDomMouseEvent : PrDomUiEvent {};
 struct PrDomWheelEvent : PrDomMouseEvent {};
+struct PrDomPointerEvent : PrDomMouseEvent {};
 struct PrDomKeyboardEvent : PrDomUiEvent {};
 struct PrDomCompositionEvent : PrDomUiEvent {};
 struct PrDomInputEvent : PrDomUiEvent {};
