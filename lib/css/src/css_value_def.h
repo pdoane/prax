@@ -329,6 +329,7 @@ enum {
     CssValueDef_PredefinedRgb,                      // <predefined-rgb>
     CssValueDef_PredefinedRgbParams,                // <predefined-rgb-params>
     CssValueDef_ProgressSource,                     // <progress-source>
+    CssValueDef_PropertyName,                       // <property-name>
     CssValueDef_PseudoClassSelector,                // <pseudo-class-selector>
     CssValueDef_PseudoCompoundSelector,             // <pseudo-compound-selector>
     CssValueDef_PseudoElementSelector,              // <pseudo-element-selector>

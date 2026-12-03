@@ -50,8 +50,8 @@ their rows; the diff of a change to it is what the change did.
 | css/compositing                  |       80/81 |       211/233 |   90.5% |
 | css/css-align                    |     296/296 |     4044/5364 |   75.3% |
 | css/css-anchor-position          |     520/526 |   10379/13918 |   74.5% |
-| css/css-animations               |     206/207 |     1195/1509 |   79.1% |
-| css/css-backgrounds              |     858/859 |     6363/6946 |   91.6% |
+| css/css-animations               |     206/207 |     1201/1509 |   79.5% |
+| css/css-backgrounds              |     858/859 |     6364/6946 |   91.6% |
 | css/css-borders                  |     181/181 |     1424/1670 |   85.2% |
 | css/css-box                      |     148/148 |      960/1132 |   84.8% |
 | css/css-break                    |   1250/1250 |     1014/1915 |   52.9% |
@@ -68,7 +68,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-env                      |       11/11 |         12/53 |   22.6% |
 | css/css-flexbox                  |   1412/1412 |     5366/5794 |   92.6% |
 | css/css-font-loading             |       31/32 |       179/249 |   71.8% |
-| css/css-fonts                    |     558/558 |     8457/9046 |   93.4% |
+| css/css-fonts                    |     558/558 |     8494/9046 |   93.8% |
 | css/css-forced-color-adjust      |         4/4 |          9/14 |   64.2% |
 | css/css-forms                    |       23/23 |         64/81 |   79.0% |
 | css/css-gaps                     |     549/549 |     3646/4622 |   78.8% |
@@ -78,8 +78,8 @@ their rows; the diff of a change to it is what the change did.
 | css/css-images                   |     507/508 |     2696/4061 |   66.3% |
 | css/css-inline                   |     251/251 |      725/1047 |   69.2% |
 | css/css-lists                    |     224/224 |     1056/1159 |   91.1% |
-| css/css-logical                  |       91/92 |     1192/1371 |   86.9% |
-| css/css-masking                  |     556/559 |     6385/6855 |   93.1% |
+| css/css-logical                  |       91/92 |     1194/1371 |   87.0% |
+| css/css-masking                  |     556/559 |     6386/6855 |   93.1% |
 | css/css-mixins                   |       55/55 |       173/603 |   28.6% |
 | css/css-motion-path              |         1/1 |           1/1 |  100.0% |
 | css/css-multicol                 |     717/717 |     1896/2228 |   85.0% |
@@ -89,7 +89,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-page                     |     258/258 |       239/385 |   62.0% |
 | css/css-parser-api               |         1/1 |          5/71 |    7.0% |
 | css/css-position                 |     376/388 |     1656/1770 |   93.5% |
-| css/css-properties-values-api    |     123/123 |      691/1393 |   49.6% |
+| css/css-properties-values-api    |     123/123 |      692/1393 |   49.6% |
 | css/css-pseudo                   |     339/342 |      739/1126 |   65.6% |
 | css/css-ruby                     |     178/178 |       118/247 |   47.7% |
 | css/css-scroll-anchoring         |       77/78 |         92/98 |   93.8% |
@@ -105,14 +105,14 @@ their rows; the diff of a change to it is what the change did.
 | css/css-text                     |   1866/1877 |     4656/6185 |   75.2% |
 | css/css-text-decor               |     364/365 |     1404/1693 |   82.9% |
 | css/css-transforms               |     912/922 |     5581/6326 |   88.2% |
-| css/css-transitions              |     141/142 |     3183/3453 |   92.1% |
+| css/css-transitions              |     141/142 |     3190/3453 |   92.3% |
 | css/css-typed-om                 |     370/372 |    9289/12919 |   71.9% |
 | css/css-ui                       |   1076/1076 |     2741/2899 |   94.5% |
-| css/css-values                   |     512/512 |    5765/10374 |   55.5% |
-| css/css-variables                |     249/249 |       584/774 |   75.4% |
+| css/css-values                   |     512/512 |    5769/10374 |   55.6% |
+| css/css-variables                |     249/249 |       601/774 |   77.6% |
 | css/css-view-transitions         |     435/494 |     1176/1753 |   67.0% |
 | css/css-viewport                 |     135/137 |       553/720 |   76.8% |
-| css/css-will-change              |       53/53 |       186/221 |   84.1% |
+| css/css-will-change              |       53/53 |       206/221 |   93.2% |
 | css/css-writing-modes            |   1234/1234 |     1295/1555 |   83.2% |
 | css/css-zoom                     |         1/1 |           1/1 |  100.0% |
 | css/cssom                        |     283/283 |     3478/4403 |   78.9% |
@@ -127,13 +127,13 @@ their rows; the diff of a change to it is what the change did.
 | css/selectors                    |     518/527 |     5780/6069 |   95.2% |
 | resize-observer                  |       36/39 |       119/135 |   88.1% |
 | web-animations                   |         1/1 |       164/218 |   75.2% |
-| web-animations/animation-model   |       34/34 |     2243/2792 |   80.3% |
+| web-animations/animation-model   |       34/34 |     2245/2792 |   80.4% |
 | web-animations/animation-trigger |         3/3 |           0/3 |    0.0% |
 | web-animations/crashtests        |       39/39 |         39/39 |  100.0% |
 | web-animations/interfaces        |       46/47 |       702/868 |   80.8% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       30/34 |       378/404 |   93.5% |
-| **total**                        | 32328/32502 | 177015/214056 |   82.6% |
+| **total**                        | 32328/32502 | 177113/214056 |   82.7% |
 
 ## dom
 

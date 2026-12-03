@@ -4250,917 +4250,926 @@ extern const PrCssKeyword kCssExcludedIdents[] = {
     PrCssKeyword_Span,
     PrCssKeyword_Auto,
     PrCssKeyword_Unknown,
+    PrCssKeyword_None,
+    PrCssKeyword_Unknown,
+    PrCssKeyword_WillChange,
+    PrCssKeyword_None,
+    PrCssKeyword_All,
+    PrCssKeyword_Auto,
+    PrCssKeyword_ScrollPosition,
+    PrCssKeyword_Contents,
+    PrCssKeyword_Unknown,
 };
 
 extern const uint8_t kCssPropertyExcludedIdents[PrCssProperty_Count] = {
-    0,  // -webkit-box-align
-    0,  // -webkit-box-flex
-    0,  // -webkit-box-ordinal-group
-    0,  // -webkit-box-orient
-    0,  // -webkit-box-pack
-    0,  // -webkit-line-clamp
-    0,  // -webkit-text-fill-color
-    0,  // -webkit-text-stroke
-    0,  // -webkit-text-stroke-color
-    0,  // -webkit-text-stroke-width
-    0,  // -webkit-user-select
-    0,  // accent-color
-    0,  // align-content
-    0,  // align-items
-    0,  // align-self
-    0,  // alignment-baseline
-    0,  // all
-    0,  // anchor-name
-    0,  // anchor-scope
-    0,  // animation
-    0,  // animation-composition
-    0,  // animation-delay
-    0,  // animation-delay-end
-    0,  // animation-delay-start
-    0,  // animation-direction
-    0,  // animation-duration
-    0,  // animation-fill-mode
-    0,  // animation-iteration-count
-    0,  // animation-name
-    0,  // animation-play-state
-    0,  // animation-range
-    0,  // animation-range-center
-    0,  // animation-range-end
-    0,  // animation-range-start
-    0,  // animation-timeline
-    0,  // animation-timing-function
-    0,  // animation-trigger
-    0,  // appearance
-    0,  // aspect-ratio
-    0,  // backdrop-filter
-    0,  // backface-visibility
-    0,  // background
-    0,  // background-attachment
-    0,  // background-blend-mode
-    0,  // background-clip
-    0,  // background-color
-    0,  // background-image
-    0,  // background-origin
-    0,  // background-position
-    0,  // background-position-block
-    0,  // background-position-inline
-    0,  // background-position-x
-    0,  // background-position-y
-    0,  // background-repeat
-    0,  // background-repeat-block
-    0,  // background-repeat-inline
-    0,  // background-repeat-x
-    0,  // background-repeat-y
-    0,  // background-size
-    0,  // baseline-shift
-    0,  // baseline-source
-    0,  // block-ellipsis
-    0,  // block-size
-    0,  // block-step
-    0,  // block-step-align
-    0,  // block-step-insert
-    0,  // block-step-round
-    0,  // block-step-size
-    0,  // bookmark-label
-    0,  // bookmark-level
-    0,  // bookmark-state
-    0,  // border
-    0,  // border-block
-    0,  // border-block-clip
-    0,  // border-block-color
-    0,  // border-block-end
-    0,  // border-block-end-clip
-    0,  // border-block-end-color
-    0,  // border-block-end-radius
-    0,  // border-block-end-style
-    0,  // border-block-end-width
-    0,  // border-block-start
-    0,  // border-block-start-clip
-    0,  // border-block-start-color
-    0,  // border-block-start-radius
-    0,  // border-block-start-style
-    0,  // border-block-start-width
-    0,  // border-block-style
-    0,  // border-block-width
-    0,  // border-bottom
-    0,  // border-bottom-clip
-    0,  // border-bottom-color
-    0,  // border-bottom-left-radius
-    0,  // border-bottom-radius
-    0,  // border-bottom-right-radius
-    0,  // border-bottom-style
-    0,  // border-bottom-width
-    0,  // border-boundary
-    0,  // border-clip
-    0,  // border-collapse
-    0,  // border-color
-    0,  // border-end-end-radius
-    0,  // border-end-start-radius
-    0,  // border-image
-    0,  // border-image-outset
-    0,  // border-image-repeat
-    0,  // border-image-slice
-    0,  // border-image-source
-    0,  // border-image-width
-    0,  // border-inline
-    0,  // border-inline-clip
-    0,  // border-inline-color
-    0,  // border-inline-end
-    0,  // border-inline-end-clip
-    0,  // border-inline-end-color
-    0,  // border-inline-end-radius
-    0,  // border-inline-end-style
-    0,  // border-inline-end-width
-    0,  // border-inline-start
-    0,  // border-inline-start-clip
-    0,  // border-inline-start-color
-    0,  // border-inline-start-radius
-    0,  // border-inline-start-style
-    0,  // border-inline-start-width
-    0,  // border-inline-style
-    0,  // border-inline-width
-    0,  // border-left
-    0,  // border-left-clip
-    0,  // border-left-color
-    0,  // border-left-radius
-    0,  // border-left-style
-    0,  // border-left-width
-    0,  // border-limit
-    0,  // border-radius
-    0,  // border-right
-    0,  // border-right-clip
-    0,  // border-right-color
-    0,  // border-right-radius
-    0,  // border-right-style
-    0,  // border-right-width
-    0,  // border-shape
-    0,  // border-spacing
-    0,  // border-start-end-radius
-    0,  // border-start-start-radius
-    0,  // border-style
-    0,  // border-top
-    0,  // border-top-clip
-    0,  // border-top-color
-    0,  // border-top-left-radius
-    0,  // border-top-radius
-    0,  // border-top-right-radius
-    0,  // border-top-style
-    0,  // border-top-width
-    0,  // border-width
-    0,  // bottom
-    0,  // box-decoration-break
-    0,  // box-shadow
-    0,  // box-shadow-blur
-    0,  // box-shadow-color
-    0,  // box-shadow-offset
-    0,  // box-shadow-position
-    0,  // box-shadow-spread
-    0,  // box-sizing
-    0,  // box-snap
-    0,  // break-after
-    0,  // break-before
-    0,  // break-inside
-    0,  // caption-side
-    0,  // caret
-    0,  // caret-animation
-    0,  // caret-color
-    0,  // caret-shape
-    0,  // clear
-    0,  // clip
-    0,  // clip-path
-    0,  // clip-rule
-    0,  // color
-    0,  // color-adjust
-    0,  // color-interpolation
-    0,  // color-interpolation-filters
-    1,  // color-scheme
-    0,  // column-count
-    0,  // column-fill
-    0,  // column-gap
-    0,  // column-height
-    0,  // column-rule
-    0,  // column-rule-break
-    0,  // column-rule-color
-    0,  // column-rule-inset
-    0,  // column-rule-inset-cap
-    0,  // column-rule-inset-cap-end
-    0,  // column-rule-inset-cap-start
-    0,  // column-rule-inset-end
-    0,  // column-rule-inset-junction
-    0,  // column-rule-inset-junction-end
-    0,  // column-rule-inset-junction-start
-    0,  // column-rule-inset-start
-    0,  // column-rule-style
-    0,  // column-rule-visibility-items
-    0,  // column-rule-width
-    0,  // column-span
-    0,  // column-width
-    0,  // column-wrap
-    0,  // columns
-    0,  // contain
-    0,  // contain-intrinsic-block-size
-    0,  // contain-intrinsic-height
-    0,  // contain-intrinsic-inline-size
-    0,  // contain-intrinsic-size
-    0,  // contain-intrinsic-width
-    0,  // container
-    0,  // container-name
-    0,  // container-type
-    0,  // content
-    0,  // content-visibility
-    0,  // continue
-    0,  // copy-into
-    0,  // corner
-    0,  // corner-block-end
-    0,  // corner-block-end-shape
-    0,  // corner-block-start
-    0,  // corner-block-start-shape
-    0,  // corner-bottom
-    0,  // corner-bottom-left
-    0,  // corner-bottom-left-shape
-    0,  // corner-bottom-right
-    0,  // corner-bottom-right-shape
-    0,  // corner-bottom-shape
-    0,  // corner-end-end
-    0,  // corner-end-end-shape
-    0,  // corner-end-start
-    0,  // corner-end-start-shape
-    0,  // corner-inline-end
-    0,  // corner-inline-end-shape
-    0,  // corner-inline-start
-    0,  // corner-inline-start-shape
-    0,  // corner-left
-    0,  // corner-left-shape
-    0,  // corner-right
-    0,  // corner-right-shape
-    0,  // corner-shape
-    0,  // corner-start-end
-    0,  // corner-start-end-shape
-    0,  // corner-start-start
-    0,  // corner-start-start-shape
-    0,  // corner-top
-    0,  // corner-top-left
-    0,  // corner-top-left-shape
-    0,  // corner-top-right
-    0,  // corner-top-right-shape
-    0,  // corner-top-shape
-    0,  // counter-increment
-    0,  // counter-reset
-    0,  // counter-set
-    0,  // cue
-    0,  // cue-after
-    0,  // cue-before
-    0,  // cursor
-    0,  // cx
-    0,  // cy
-    0,  // d
-    0,  // direction
-    0,  // display
-    0,  // dominant-baseline
-    0,  // dynamic-range-limit
-    0,  // empty-cells
-    0,  // event-trigger
-    0,  // event-trigger-name
-    0,  // event-trigger-source
-    0,  // field-sizing
-    0,  // fill
-    0,  // fill-break
-    0,  // fill-color
-    0,  // fill-image
-    0,  // fill-opacity
-    0,  // fill-origin
-    0,  // fill-position
-    0,  // fill-repeat
-    0,  // fill-rule
-    0,  // fill-size
-    0,  // filter
-    0,  // flex
-    0,  // flex-basis
-    0,  // flex-direction
-    0,  // flex-flow
-    0,  // flex-grow
-    0,  // flex-line-count
-    0,  // flex-shrink
-    0,  // flex-wrap
-    0,  // float
-    0,  // float-defer
-    0,  // float-offset
-    0,  // float-reference
-    0,  // flood-color
-    0,  // flood-opacity
-    0,  // flow-from
-    0,  // flow-into
-    0,  // flow-tolerance
-    0,  // font
-    0,  // font-family
-    0,  // font-feature-settings
-    0,  // font-kerning
-    0,  // font-language-override
-    0,  // font-optical-sizing
-    0,  // font-palette
-    0,  // font-size
-    0,  // font-size-adjust
-    0,  // font-style
-    0,  // font-synthesis
-    0,  // font-synthesis-position
-    0,  // font-synthesis-small-caps
-    0,  // font-synthesis-style
-    0,  // font-synthesis-weight
-    0,  // font-variant
-    0,  // font-variant-alternates
-    0,  // font-variant-caps
-    0,  // font-variant-east-asian
-    0,  // font-variant-emoji
-    0,  // font-variant-ligatures
-    0,  // font-variant-numeric
-    0,  // font-variant-position
-    0,  // font-variation-settings
-    0,  // font-weight
-    0,  // font-width
-    0,  // footnote-display
-    0,  // footnote-policy
-    0,  // forced-color-adjust
-    0,  // frame-sizing
-    0,  // gap
-    0,  // glyph-orientation-vertical
-    0,  // grid
-    6,  // grid-area
-    0,  // grid-auto-columns
-    0,  // grid-auto-flow
-    0,  // grid-auto-rows
-    6,  // grid-column
-    6,  // grid-column-end
-    6,  // grid-column-start
-    6,  // grid-row
-    6,  // grid-row-end
-    6,  // grid-row-start
-    0,  // grid-template
-    0,  // grid-template-areas
-    0,  // grid-template-columns
-    0,  // grid-template-rows
-    0,  // hanging-punctuation
-    0,  // height
-    0,  // hyphenate-character
-    0,  // hyphenate-limit-chars
-    0,  // hyphenate-limit-last
-    0,  // hyphenate-limit-lines
-    0,  // hyphenate-limit-zone
-    0,  // hyphens
-    0,  // image-animation
-    0,  // image-orientation
-    0,  // image-rendering
-    0,  // image-resolution
-    0,  // initial-letter
-    0,  // initial-letter-align
-    0,  // initial-letter-wrap
-    0,  // inline-size
-    0,  // inline-sizing
-    0,  // input-security
-    0,  // inset
-    0,  // inset-block
-    0,  // inset-block-end
-    0,  // inset-block-start
-    0,  // inset-inline
-    0,  // inset-inline-end
-    0,  // inset-inline-start
-    0,  // interactivity
-    0,  // interest-delay
-    0,  // interest-delay-end
-    0,  // interest-delay-start
-    0,  // interpolate-size
-    0,  // isolation
-    0,  // justify-content
-    0,  // justify-items
-    0,  // justify-self
-    0,  // left
-    0,  // letter-spacing
-    0,  // lighting-color
-    0,  // line-break
-    0,  // line-clamp
-    0,  // line-fit-edge
-    0,  // line-grid
-    0,  // line-height
-    0,  // line-height-step
-    0,  // line-padding
-    0,  // line-snap
-    0,  // link-parameters
-    0,  // list-style
-    0,  // list-style-image
-    0,  // list-style-position
-    0,  // list-style-type
-    0,  // margin
-    0,  // margin-block
-    0,  // margin-block-end
-    0,  // margin-block-start
-    0,  // margin-bottom
-    0,  // margin-break
-    0,  // margin-inline
-    0,  // margin-inline-end
-    0,  // margin-inline-start
-    0,  // margin-left
-    0,  // margin-right
-    0,  // margin-top
-    0,  // margin-trim
-    0,  // marker
-    0,  // marker-end
-    0,  // marker-mid
-    0,  // marker-side
-    0,  // marker-start
-    0,  // mask
-    0,  // mask-border
-    0,  // mask-border-mode
-    0,  // mask-border-outset
-    0,  // mask-border-repeat
-    0,  // mask-border-slice
-    0,  // mask-border-source
-    0,  // mask-border-width
-    0,  // mask-clip
-    0,  // mask-composite
-    0,  // mask-image
-    0,  // mask-mode
-    0,  // mask-origin
-    0,  // mask-position
-    0,  // mask-repeat
-    0,  // mask-size
-    0,  // mask-type
-    0,  // math-depth
-    0,  // math-shift
-    0,  // math-style
-    0,  // max-block-size
-    0,  // max-height
-    0,  // max-inline-size
-    0,  // max-lines
-    0,  // max-size
-    0,  // max-width
-    0,  // min-block-size
-    0,  // min-height
-    0,  // min-inline-size
-    0,  // min-intrinsic-sizing
-    0,  // min-size
-    0,  // min-width
-    0,  // mix-blend-mode
-    0,  // nav-down
-    0,  // nav-left
-    0,  // nav-right
-    0,  // nav-up
-    0,  // object-fit
-    0,  // object-position
-    0,  // object-view-box
-    0,  // offset
-    0,  // offset-anchor
-    0,  // offset-distance
-    0,  // offset-path
-    0,  // offset-position
-    0,  // offset-rotate
-    0,  // opacity
-    0,  // order
-    0,  // orphans
-    0,  // outline
-    0,  // outline-color
-    0,  // outline-offset
-    0,  // outline-style
-    0,  // outline-width
-    0,  // overflow
-    0,  // overflow-anchor
-    0,  // overflow-block
-    0,  // overflow-clip-margin
-    0,  // overflow-clip-margin-block
-    0,  // overflow-clip-margin-block-end
-    0,  // overflow-clip-margin-block-start
-    0,  // overflow-clip-margin-bottom
-    0,  // overflow-clip-margin-inline
-    0,  // overflow-clip-margin-inline-end
-    0,  // overflow-clip-margin-inline-start
-    0,  // overflow-clip-margin-left
-    0,  // overflow-clip-margin-right
-    0,  // overflow-clip-margin-top
-    0,  // overflow-inline
-    0,  // overflow-wrap
-    0,  // overflow-x
-    0,  // overflow-y
-    0,  // overlay
-    0,  // overscroll-behavior
-    0,  // overscroll-behavior-block
-    0,  // overscroll-behavior-inline
-    0,  // overscroll-behavior-x
-    0,  // overscroll-behavior-y
-    0,  // padding
-    0,  // padding-block
-    0,  // padding-block-end
-    0,  // padding-block-start
-    0,  // padding-bottom
-    0,  // padding-inline
-    0,  // padding-inline-end
-    0,  // padding-inline-start
-    0,  // padding-left
-    0,  // padding-right
-    0,  // padding-top
-    0,  // page
-    0,  // page-break-after
-    0,  // page-break-before
-    0,  // page-break-inside
-    0,  // paint-order
-    0,  // path-length
-    0,  // pause
-    0,  // pause-after
-    0,  // pause-before
-    0,  // perspective
-    0,  // perspective-origin
-    0,  // place-content
-    0,  // place-items
-    0,  // place-self
-    0,  // pointer-events
-    0,  // pointer-timeline
-    0,  // pointer-timeline-axis
-    0,  // pointer-timeline-name
-    0,  // position
-    0,  // position-anchor
-    0,  // position-area
-    0,  // position-try
-    0,  // position-try-fallbacks
-    0,  // position-try-order
-    0,  // position-visibility
-    0,  // print-color-adjust
-    0,  // quotes
-    0,  // r
-    0,  // reading-flow
-    0,  // reading-order
-    0,  // region-fragment
-    0,  // resize
-    0,  // rest
-    0,  // rest-after
-    0,  // rest-before
-    0,  // right
-    0,  // rotate
-    0,  // row-gap
-    0,  // row-rule
-    0,  // row-rule-break
-    0,  // row-rule-color
-    0,  // row-rule-inset
-    0,  // row-rule-inset-cap
-    0,  // row-rule-inset-cap-end
-    0,  // row-rule-inset-cap-start
-    0,  // row-rule-inset-end
-    0,  // row-rule-inset-junction
-    0,  // row-rule-inset-junction-end
-    0,  // row-rule-inset-junction-start
-    0,  // row-rule-inset-start
-    0,  // row-rule-style
-    0,  // row-rule-visibility-items
-    0,  // row-rule-width
-    0,  // ruby-align
-    0,  // ruby-merge
-    0,  // ruby-overhang
-    0,  // ruby-position
-    0,  // rule
-    0,  // rule-break
-    0,  // rule-color
-    0,  // rule-inset
-    0,  // rule-inset-cap
-    0,  // rule-inset-end
-    0,  // rule-inset-junction
-    0,  // rule-inset-start
-    0,  // rule-overlap
-    0,  // rule-style
-    0,  // rule-visibility-items
-    0,  // rule-width
-    0,  // rx
-    0,  // ry
-    0,  // scale
-    0,  // scroll-axis-lock
-    0,  // scroll-behavior
-    0,  // scroll-initial-target
-    0,  // scroll-margin
-    0,  // scroll-margin-block
-    0,  // scroll-margin-block-end
-    0,  // scroll-margin-block-start
-    0,  // scroll-margin-bottom
-    0,  // scroll-margin-inline
-    0,  // scroll-margin-inline-end
-    0,  // scroll-margin-inline-start
-    0,  // scroll-margin-left
-    0,  // scroll-margin-right
-    0,  // scroll-margin-top
-    0,  // scroll-marker-group
-    0,  // scroll-padding
-    0,  // scroll-padding-block
-    0,  // scroll-padding-block-end
-    0,  // scroll-padding-block-start
-    0,  // scroll-padding-bottom
-    0,  // scroll-padding-inline
-    0,  // scroll-padding-inline-end
-    0,  // scroll-padding-inline-start
-    0,  // scroll-padding-left
-    0,  // scroll-padding-right
-    0,  // scroll-padding-top
-    0,  // scroll-snap-align
-    0,  // scroll-snap-stop
-    0,  // scroll-snap-type
-    0,  // scroll-target-group
-    0,  // scroll-timeline
-    0,  // scroll-timeline-axis
-    0,  // scroll-timeline-name
-    0,  // scrollbar-color
-    0,  // scrollbar-gutter
-    0,  // scrollbar-width
-    0,  // shape-image-threshold
-    0,  // shape-inside
-    0,  // shape-margin
-    0,  // shape-outside
-    0,  // shape-padding
-    0,  // shape-rendering
-    0,  // size
-    0,  // slider-orientation
-    0,  // spatial-navigation-action
-    0,  // spatial-navigation-contain
-    0,  // spatial-navigation-function
-    0,  // speak
-    0,  // speak-as
-    0,  // stop-color
-    0,  // stop-opacity
-    0,  // string-set
-    0,  // stroke
-    0,  // stroke-align
-    0,  // stroke-alignment
-    0,  // stroke-break
-    0,  // stroke-color
-    0,  // stroke-dash-corner
-    0,  // stroke-dash-justify
-    0,  // stroke-dashadjust
-    0,  // stroke-dasharray
-    0,  // stroke-dashcorner
-    0,  // stroke-dashoffset
-    0,  // stroke-image
-    0,  // stroke-linecap
-    0,  // stroke-linejoin
-    0,  // stroke-miterlimit
-    0,  // stroke-opacity
-    0,  // stroke-origin
-    0,  // stroke-position
-    0,  // stroke-repeat
-    0,  // stroke-size
-    0,  // stroke-width
-    0,  // tab-size
-    0,  // table-layout
-    0,  // text-align
-    0,  // text-align-all
-    0,  // text-align-last
-    0,  // text-anchor
-    0,  // text-autospace
-    0,  // text-box
-    0,  // text-box-edge
-    0,  // text-box-trim
-    0,  // text-combine-upright
-    0,  // text-decoration
-    0,  // text-decoration-color
-    0,  // text-decoration-inset
-    0,  // text-decoration-line
-    0,  // text-decoration-skip
-    0,  // text-decoration-skip-box
-    0,  // text-decoration-skip-ink
-    0,  // text-decoration-skip-self
-    0,  // text-decoration-skip-spaces
-    0,  // text-decoration-style
-    0,  // text-decoration-thickness
-    0,  // text-emphasis
-    0,  // text-emphasis-color
-    0,  // text-emphasis-position
-    0,  // text-emphasis-skip
-    0,  // text-emphasis-style
-    0,  // text-fit
-    0,  // text-group-align
-    0,  // text-indent
-    0,  // text-justify
-    0,  // text-orientation
-    0,  // text-overflow
-    0,  // text-rendering
-    0,  // text-shadow
-    0,  // text-size-adjust
-    0,  // text-spacing
-    0,  // text-spacing-trim
-    0,  // text-transform
-    0,  // text-underline-offset
-    0,  // text-underline-position
-    0,  // text-wrap
-    0,  // text-wrap-mode
-    0,  // text-wrap-style
-    0,  // timeline-scope
-    0,  // timeline-trigger
-    0,  // timeline-trigger-activation-range
-    0,  // timeline-trigger-activation-range-end
-    0,  // timeline-trigger-activation-range-start
-    0,  // timeline-trigger-active-range
-    0,  // timeline-trigger-active-range-end
-    0,  // timeline-trigger-active-range-start
-    0,  // timeline-trigger-name
-    0,  // timeline-trigger-source
-    0,  // top
-    0,  // touch-action
-    0,  // transform
-    0,  // transform-box
-    0,  // transform-origin
-    0,  // transform-style
-    0,  // transition
-    0,  // transition-behavior
-    0,  // transition-delay
-    0,  // transition-duration
-    0,  // transition-property
-    0,  // transition-timing-function
-    0,  // translate
-    0,  // trigger-scope
-    0,  // unicode-bidi
-    0,  // user-select
-    0,  // vector-effect
-    0,  // vertical-align
-    0,  // view-timeline
-    0,  // view-timeline-axis
-    0,  // view-timeline-inset
-    0,  // view-timeline-name
-    0,  // view-transition-class
-    0,  // view-transition-group
-    0,  // view-transition-name
-    0,  // view-transition-scope
-    0,  // visibility
-    0,  // voice-balance
-    0,  // voice-duration
-    0,  // voice-family
-    0,  // voice-pitch
-    0,  // voice-range
-    0,  // voice-rate
-    0,  // voice-stress
-    0,  // voice-volume
-    0,  // white-space
-    0,  // white-space-collapse
-    0,  // white-space-trim
-    0,  // widows
-    0,  // width
-    0,  // will-change
-    0,  // window-drag
-    0,  // word-break
-    0,  // word-space-transform
-    0,  // word-spacing
-    0,  // wrap-after
-    0,  // wrap-before
-    0,  // wrap-flow
-    0,  // wrap-inside
-    0,  // wrap-through
-    0,  // writing-mode
-    0,  // x
-    0,  // y
-    0,  // z-index
-    0,  // zoom
-    0,  // -webkit-align-content
-    0,  // -webkit-align-items
-    0,  // -webkit-align-self
-    0,  // -webkit-animation
-    0,  // -webkit-animation-delay
-    0,  // -webkit-animation-direction
-    0,  // -webkit-animation-duration
-    0,  // -webkit-animation-fill-mode
-    0,  // -webkit-animation-iteration-count
-    0,  // -webkit-animation-name
-    0,  // -webkit-animation-play-state
-    0,  // -webkit-animation-timing-function
-    0,  // -webkit-appearance
-    0,  // -webkit-backface-visibility
-    0,  // -webkit-background-clip
-    0,  // -webkit-background-origin
-    0,  // -webkit-background-size
-    0,  // -webkit-border-bottom-left-radius
-    0,  // -webkit-border-bottom-right-radius
-    0,  // -webkit-border-radius
-    0,  // -webkit-border-top-left-radius
-    0,  // -webkit-border-top-right-radius
-    0,  // -webkit-box-shadow
-    0,  // -webkit-box-sizing
-    0,  // -webkit-filter
-    0,  // -webkit-flex
-    0,  // -webkit-flex-basis
-    0,  // -webkit-flex-direction
-    0,  // -webkit-flex-flow
-    0,  // -webkit-flex-grow
-    0,  // -webkit-flex-shrink
-    0,  // -webkit-flex-wrap
-    0,  // -webkit-justify-content
-    0,  // -webkit-mask
-    0,  // -webkit-mask-box-image
-    0,  // -webkit-mask-box-image-outset
-    0,  // -webkit-mask-box-image-repeat
-    0,  // -webkit-mask-box-image-slice
-    0,  // -webkit-mask-box-image-source
-    0,  // -webkit-mask-box-image-width
-    0,  // -webkit-mask-clip
-    0,  // -webkit-mask-composite
-    0,  // -webkit-mask-image
-    0,  // -webkit-mask-origin
-    0,  // -webkit-mask-position
-    0,  // -webkit-mask-repeat
-    0,  // -webkit-mask-size
-    0,  // -webkit-order
-    0,  // -webkit-perspective
-    0,  // -webkit-perspective-origin
-    0,  // -webkit-text-size-adjust
-    0,  // -webkit-transform
-    0,  // -webkit-transform-origin
-    0,  // -webkit-transform-style
-    0,  // -webkit-transition
-    0,  // -webkit-transition-delay
-    0,  // -webkit-transition-duration
-    0,  // -webkit-transition-property
-    0,  // -webkit-transition-timing-function
-    0,  // font-stretch
-    0,  // grid-column-gap
-    0,  // grid-gap
-    0,  // grid-row-gap
-    0,  // word-wrap
+    0,   // -webkit-box-align
+    0,   // -webkit-box-flex
+    0,   // -webkit-box-ordinal-group
+    0,   // -webkit-box-orient
+    0,   // -webkit-box-pack
+    0,   // -webkit-line-clamp
+    0,   // -webkit-text-fill-color
+    0,   // -webkit-text-stroke
+    0,   // -webkit-text-stroke-color
+    0,   // -webkit-text-stroke-width
+    0,   // -webkit-user-select
+    0,   // accent-color
+    0,   // align-content
+    0,   // align-items
+    0,   // align-self
+    0,   // alignment-baseline
+    0,   // all
+    0,   // anchor-name
+    0,   // anchor-scope
+    0,   // animation
+    0,   // animation-composition
+    0,   // animation-delay
+    0,   // animation-delay-end
+    0,   // animation-delay-start
+    0,   // animation-direction
+    0,   // animation-duration
+    0,   // animation-fill-mode
+    0,   // animation-iteration-count
+    0,   // animation-name
+    0,   // animation-play-state
+    0,   // animation-range
+    0,   // animation-range-center
+    0,   // animation-range-end
+    0,   // animation-range-start
+    0,   // animation-timeline
+    0,   // animation-timing-function
+    0,   // animation-trigger
+    0,   // appearance
+    0,   // aspect-ratio
+    0,   // backdrop-filter
+    0,   // backface-visibility
+    0,   // background
+    0,   // background-attachment
+    0,   // background-blend-mode
+    0,   // background-clip
+    0,   // background-color
+    0,   // background-image
+    0,   // background-origin
+    0,   // background-position
+    0,   // background-position-block
+    0,   // background-position-inline
+    0,   // background-position-x
+    0,   // background-position-y
+    0,   // background-repeat
+    0,   // background-repeat-block
+    0,   // background-repeat-inline
+    0,   // background-repeat-x
+    0,   // background-repeat-y
+    0,   // background-size
+    0,   // baseline-shift
+    0,   // baseline-source
+    0,   // block-ellipsis
+    0,   // block-size
+    0,   // block-step
+    0,   // block-step-align
+    0,   // block-step-insert
+    0,   // block-step-round
+    0,   // block-step-size
+    0,   // bookmark-label
+    0,   // bookmark-level
+    0,   // bookmark-state
+    0,   // border
+    0,   // border-block
+    0,   // border-block-clip
+    0,   // border-block-color
+    0,   // border-block-end
+    0,   // border-block-end-clip
+    0,   // border-block-end-color
+    0,   // border-block-end-radius
+    0,   // border-block-end-style
+    0,   // border-block-end-width
+    0,   // border-block-start
+    0,   // border-block-start-clip
+    0,   // border-block-start-color
+    0,   // border-block-start-radius
+    0,   // border-block-start-style
+    0,   // border-block-start-width
+    0,   // border-block-style
+    0,   // border-block-width
+    0,   // border-bottom
+    0,   // border-bottom-clip
+    0,   // border-bottom-color
+    0,   // border-bottom-left-radius
+    0,   // border-bottom-radius
+    0,   // border-bottom-right-radius
+    0,   // border-bottom-style
+    0,   // border-bottom-width
+    0,   // border-boundary
+    0,   // border-clip
+    0,   // border-collapse
+    0,   // border-color
+    0,   // border-end-end-radius
+    0,   // border-end-start-radius
+    0,   // border-image
+    0,   // border-image-outset
+    0,   // border-image-repeat
+    0,   // border-image-slice
+    0,   // border-image-source
+    0,   // border-image-width
+    0,   // border-inline
+    0,   // border-inline-clip
+    0,   // border-inline-color
+    0,   // border-inline-end
+    0,   // border-inline-end-clip
+    0,   // border-inline-end-color
+    0,   // border-inline-end-radius
+    0,   // border-inline-end-style
+    0,   // border-inline-end-width
+    0,   // border-inline-start
+    0,   // border-inline-start-clip
+    0,   // border-inline-start-color
+    0,   // border-inline-start-radius
+    0,   // border-inline-start-style
+    0,   // border-inline-start-width
+    0,   // border-inline-style
+    0,   // border-inline-width
+    0,   // border-left
+    0,   // border-left-clip
+    0,   // border-left-color
+    0,   // border-left-radius
+    0,   // border-left-style
+    0,   // border-left-width
+    0,   // border-limit
+    0,   // border-radius
+    0,   // border-right
+    0,   // border-right-clip
+    0,   // border-right-color
+    0,   // border-right-radius
+    0,   // border-right-style
+    0,   // border-right-width
+    0,   // border-shape
+    0,   // border-spacing
+    0,   // border-start-end-radius
+    0,   // border-start-start-radius
+    0,   // border-style
+    0,   // border-top
+    0,   // border-top-clip
+    0,   // border-top-color
+    0,   // border-top-left-radius
+    0,   // border-top-radius
+    0,   // border-top-right-radius
+    0,   // border-top-style
+    0,   // border-top-width
+    0,   // border-width
+    0,   // bottom
+    0,   // box-decoration-break
+    0,   // box-shadow
+    0,   // box-shadow-blur
+    0,   // box-shadow-color
+    0,   // box-shadow-offset
+    0,   // box-shadow-position
+    0,   // box-shadow-spread
+    0,   // box-sizing
+    0,   // box-snap
+    0,   // break-after
+    0,   // break-before
+    0,   // break-inside
+    0,   // caption-side
+    0,   // caret
+    0,   // caret-animation
+    0,   // caret-color
+    0,   // caret-shape
+    0,   // clear
+    0,   // clip
+    0,   // clip-path
+    0,   // clip-rule
+    0,   // color
+    0,   // color-adjust
+    0,   // color-interpolation
+    0,   // color-interpolation-filters
+    1,   // color-scheme
+    0,   // column-count
+    0,   // column-fill
+    0,   // column-gap
+    0,   // column-height
+    0,   // column-rule
+    0,   // column-rule-break
+    0,   // column-rule-color
+    0,   // column-rule-inset
+    0,   // column-rule-inset-cap
+    0,   // column-rule-inset-cap-end
+    0,   // column-rule-inset-cap-start
+    0,   // column-rule-inset-end
+    0,   // column-rule-inset-junction
+    0,   // column-rule-inset-junction-end
+    0,   // column-rule-inset-junction-start
+    0,   // column-rule-inset-start
+    0,   // column-rule-style
+    0,   // column-rule-visibility-items
+    0,   // column-rule-width
+    0,   // column-span
+    0,   // column-width
+    0,   // column-wrap
+    0,   // columns
+    0,   // contain
+    0,   // contain-intrinsic-block-size
+    0,   // contain-intrinsic-height
+    0,   // contain-intrinsic-inline-size
+    0,   // contain-intrinsic-size
+    0,   // contain-intrinsic-width
+    0,   // container
+    0,   // container-name
+    0,   // container-type
+    0,   // content
+    0,   // content-visibility
+    0,   // continue
+    0,   // copy-into
+    0,   // corner
+    0,   // corner-block-end
+    0,   // corner-block-end-shape
+    0,   // corner-block-start
+    0,   // corner-block-start-shape
+    0,   // corner-bottom
+    0,   // corner-bottom-left
+    0,   // corner-bottom-left-shape
+    0,   // corner-bottom-right
+    0,   // corner-bottom-right-shape
+    0,   // corner-bottom-shape
+    0,   // corner-end-end
+    0,   // corner-end-end-shape
+    0,   // corner-end-start
+    0,   // corner-end-start-shape
+    0,   // corner-inline-end
+    0,   // corner-inline-end-shape
+    0,   // corner-inline-start
+    0,   // corner-inline-start-shape
+    0,   // corner-left
+    0,   // corner-left-shape
+    0,   // corner-right
+    0,   // corner-right-shape
+    0,   // corner-shape
+    0,   // corner-start-end
+    0,   // corner-start-end-shape
+    0,   // corner-start-start
+    0,   // corner-start-start-shape
+    0,   // corner-top
+    0,   // corner-top-left
+    0,   // corner-top-left-shape
+    0,   // corner-top-right
+    0,   // corner-top-right-shape
+    0,   // corner-top-shape
+    0,   // counter-increment
+    0,   // counter-reset
+    0,   // counter-set
+    0,   // cue
+    0,   // cue-after
+    0,   // cue-before
+    0,   // cursor
+    0,   // cx
+    0,   // cy
+    0,   // d
+    0,   // direction
+    0,   // display
+    0,   // dominant-baseline
+    0,   // dynamic-range-limit
+    0,   // empty-cells
+    0,   // event-trigger
+    0,   // event-trigger-name
+    0,   // event-trigger-source
+    0,   // field-sizing
+    0,   // fill
+    0,   // fill-break
+    0,   // fill-color
+    0,   // fill-image
+    0,   // fill-opacity
+    0,   // fill-origin
+    0,   // fill-position
+    0,   // fill-repeat
+    0,   // fill-rule
+    0,   // fill-size
+    0,   // filter
+    0,   // flex
+    0,   // flex-basis
+    0,   // flex-direction
+    0,   // flex-flow
+    0,   // flex-grow
+    0,   // flex-line-count
+    0,   // flex-shrink
+    0,   // flex-wrap
+    0,   // float
+    0,   // float-defer
+    0,   // float-offset
+    0,   // float-reference
+    0,   // flood-color
+    0,   // flood-opacity
+    0,   // flow-from
+    0,   // flow-into
+    0,   // flow-tolerance
+    0,   // font
+    0,   // font-family
+    0,   // font-feature-settings
+    0,   // font-kerning
+    0,   // font-language-override
+    0,   // font-optical-sizing
+    0,   // font-palette
+    0,   // font-size
+    0,   // font-size-adjust
+    0,   // font-style
+    0,   // font-synthesis
+    0,   // font-synthesis-position
+    0,   // font-synthesis-small-caps
+    0,   // font-synthesis-style
+    0,   // font-synthesis-weight
+    0,   // font-variant
+    0,   // font-variant-alternates
+    0,   // font-variant-caps
+    0,   // font-variant-east-asian
+    0,   // font-variant-emoji
+    0,   // font-variant-ligatures
+    0,   // font-variant-numeric
+    0,   // font-variant-position
+    0,   // font-variation-settings
+    0,   // font-weight
+    0,   // font-width
+    0,   // footnote-display
+    0,   // footnote-policy
+    0,   // forced-color-adjust
+    0,   // frame-sizing
+    0,   // gap
+    0,   // glyph-orientation-vertical
+    0,   // grid
+    6,   // grid-area
+    0,   // grid-auto-columns
+    0,   // grid-auto-flow
+    0,   // grid-auto-rows
+    6,   // grid-column
+    6,   // grid-column-end
+    6,   // grid-column-start
+    6,   // grid-row
+    6,   // grid-row-end
+    6,   // grid-row-start
+    0,   // grid-template
+    0,   // grid-template-areas
+    0,   // grid-template-columns
+    0,   // grid-template-rows
+    0,   // hanging-punctuation
+    0,   // height
+    0,   // hyphenate-character
+    0,   // hyphenate-limit-chars
+    0,   // hyphenate-limit-last
+    0,   // hyphenate-limit-lines
+    0,   // hyphenate-limit-zone
+    0,   // hyphens
+    0,   // image-animation
+    0,   // image-orientation
+    0,   // image-rendering
+    0,   // image-resolution
+    0,   // initial-letter
+    0,   // initial-letter-align
+    0,   // initial-letter-wrap
+    0,   // inline-size
+    0,   // inline-sizing
+    0,   // input-security
+    0,   // inset
+    0,   // inset-block
+    0,   // inset-block-end
+    0,   // inset-block-start
+    0,   // inset-inline
+    0,   // inset-inline-end
+    0,   // inset-inline-start
+    0,   // interactivity
+    0,   // interest-delay
+    0,   // interest-delay-end
+    0,   // interest-delay-start
+    0,   // interpolate-size
+    0,   // isolation
+    0,   // justify-content
+    0,   // justify-items
+    0,   // justify-self
+    0,   // left
+    0,   // letter-spacing
+    0,   // lighting-color
+    0,   // line-break
+    0,   // line-clamp
+    0,   // line-fit-edge
+    0,   // line-grid
+    0,   // line-height
+    0,   // line-height-step
+    0,   // line-padding
+    0,   // line-snap
+    0,   // link-parameters
+    0,   // list-style
+    0,   // list-style-image
+    0,   // list-style-position
+    0,   // list-style-type
+    0,   // margin
+    0,   // margin-block
+    0,   // margin-block-end
+    0,   // margin-block-start
+    0,   // margin-bottom
+    0,   // margin-break
+    0,   // margin-inline
+    0,   // margin-inline-end
+    0,   // margin-inline-start
+    0,   // margin-left
+    0,   // margin-right
+    0,   // margin-top
+    0,   // margin-trim
+    0,   // marker
+    0,   // marker-end
+    0,   // marker-mid
+    0,   // marker-side
+    0,   // marker-start
+    0,   // mask
+    0,   // mask-border
+    0,   // mask-border-mode
+    0,   // mask-border-outset
+    0,   // mask-border-repeat
+    0,   // mask-border-slice
+    0,   // mask-border-source
+    0,   // mask-border-width
+    0,   // mask-clip
+    0,   // mask-composite
+    0,   // mask-image
+    0,   // mask-mode
+    0,   // mask-origin
+    0,   // mask-position
+    0,   // mask-repeat
+    0,   // mask-size
+    0,   // mask-type
+    0,   // math-depth
+    0,   // math-shift
+    0,   // math-style
+    0,   // max-block-size
+    0,   // max-height
+    0,   // max-inline-size
+    0,   // max-lines
+    0,   // max-size
+    0,   // max-width
+    0,   // min-block-size
+    0,   // min-height
+    0,   // min-inline-size
+    0,   // min-intrinsic-sizing
+    0,   // min-size
+    0,   // min-width
+    0,   // mix-blend-mode
+    0,   // nav-down
+    0,   // nav-left
+    0,   // nav-right
+    0,   // nav-up
+    0,   // object-fit
+    0,   // object-position
+    0,   // object-view-box
+    0,   // offset
+    0,   // offset-anchor
+    0,   // offset-distance
+    0,   // offset-path
+    0,   // offset-position
+    0,   // offset-rotate
+    0,   // opacity
+    0,   // order
+    0,   // orphans
+    0,   // outline
+    0,   // outline-color
+    0,   // outline-offset
+    0,   // outline-style
+    0,   // outline-width
+    0,   // overflow
+    0,   // overflow-anchor
+    0,   // overflow-block
+    0,   // overflow-clip-margin
+    0,   // overflow-clip-margin-block
+    0,   // overflow-clip-margin-block-end
+    0,   // overflow-clip-margin-block-start
+    0,   // overflow-clip-margin-bottom
+    0,   // overflow-clip-margin-inline
+    0,   // overflow-clip-margin-inline-end
+    0,   // overflow-clip-margin-inline-start
+    0,   // overflow-clip-margin-left
+    0,   // overflow-clip-margin-right
+    0,   // overflow-clip-margin-top
+    0,   // overflow-inline
+    0,   // overflow-wrap
+    0,   // overflow-x
+    0,   // overflow-y
+    0,   // overlay
+    0,   // overscroll-behavior
+    0,   // overscroll-behavior-block
+    0,   // overscroll-behavior-inline
+    0,   // overscroll-behavior-x
+    0,   // overscroll-behavior-y
+    0,   // padding
+    0,   // padding-block
+    0,   // padding-block-end
+    0,   // padding-block-start
+    0,   // padding-bottom
+    0,   // padding-inline
+    0,   // padding-inline-end
+    0,   // padding-inline-start
+    0,   // padding-left
+    0,   // padding-right
+    0,   // padding-top
+    0,   // page
+    0,   // page-break-after
+    0,   // page-break-before
+    0,   // page-break-inside
+    0,   // paint-order
+    0,   // path-length
+    0,   // pause
+    0,   // pause-after
+    0,   // pause-before
+    0,   // perspective
+    0,   // perspective-origin
+    0,   // place-content
+    0,   // place-items
+    0,   // place-self
+    0,   // pointer-events
+    0,   // pointer-timeline
+    0,   // pointer-timeline-axis
+    0,   // pointer-timeline-name
+    0,   // position
+    0,   // position-anchor
+    0,   // position-area
+    0,   // position-try
+    0,   // position-try-fallbacks
+    0,   // position-try-order
+    0,   // position-visibility
+    0,   // print-color-adjust
+    0,   // quotes
+    0,   // r
+    0,   // reading-flow
+    0,   // reading-order
+    0,   // region-fragment
+    0,   // resize
+    0,   // rest
+    0,   // rest-after
+    0,   // rest-before
+    0,   // right
+    0,   // rotate
+    0,   // row-gap
+    0,   // row-rule
+    0,   // row-rule-break
+    0,   // row-rule-color
+    0,   // row-rule-inset
+    0,   // row-rule-inset-cap
+    0,   // row-rule-inset-cap-end
+    0,   // row-rule-inset-cap-start
+    0,   // row-rule-inset-end
+    0,   // row-rule-inset-junction
+    0,   // row-rule-inset-junction-end
+    0,   // row-rule-inset-junction-start
+    0,   // row-rule-inset-start
+    0,   // row-rule-style
+    0,   // row-rule-visibility-items
+    0,   // row-rule-width
+    0,   // ruby-align
+    0,   // ruby-merge
+    0,   // ruby-overhang
+    0,   // ruby-position
+    0,   // rule
+    0,   // rule-break
+    0,   // rule-color
+    0,   // rule-inset
+    0,   // rule-inset-cap
+    0,   // rule-inset-end
+    0,   // rule-inset-junction
+    0,   // rule-inset-start
+    0,   // rule-overlap
+    0,   // rule-style
+    0,   // rule-visibility-items
+    0,   // rule-width
+    0,   // rx
+    0,   // ry
+    0,   // scale
+    0,   // scroll-axis-lock
+    0,   // scroll-behavior
+    0,   // scroll-initial-target
+    0,   // scroll-margin
+    0,   // scroll-margin-block
+    0,   // scroll-margin-block-end
+    0,   // scroll-margin-block-start
+    0,   // scroll-margin-bottom
+    0,   // scroll-margin-inline
+    0,   // scroll-margin-inline-end
+    0,   // scroll-margin-inline-start
+    0,   // scroll-margin-left
+    0,   // scroll-margin-right
+    0,   // scroll-margin-top
+    0,   // scroll-marker-group
+    0,   // scroll-padding
+    0,   // scroll-padding-block
+    0,   // scroll-padding-block-end
+    0,   // scroll-padding-block-start
+    0,   // scroll-padding-bottom
+    0,   // scroll-padding-inline
+    0,   // scroll-padding-inline-end
+    0,   // scroll-padding-inline-start
+    0,   // scroll-padding-left
+    0,   // scroll-padding-right
+    0,   // scroll-padding-top
+    0,   // scroll-snap-align
+    0,   // scroll-snap-stop
+    0,   // scroll-snap-type
+    0,   // scroll-target-group
+    0,   // scroll-timeline
+    0,   // scroll-timeline-axis
+    0,   // scroll-timeline-name
+    0,   // scrollbar-color
+    0,   // scrollbar-gutter
+    0,   // scrollbar-width
+    0,   // shape-image-threshold
+    0,   // shape-inside
+    0,   // shape-margin
+    0,   // shape-outside
+    0,   // shape-padding
+    0,   // shape-rendering
+    0,   // size
+    0,   // slider-orientation
+    0,   // spatial-navigation-action
+    0,   // spatial-navigation-contain
+    0,   // spatial-navigation-function
+    0,   // speak
+    0,   // speak-as
+    0,   // stop-color
+    0,   // stop-opacity
+    0,   // string-set
+    0,   // stroke
+    0,   // stroke-align
+    0,   // stroke-alignment
+    0,   // stroke-break
+    0,   // stroke-color
+    0,   // stroke-dash-corner
+    0,   // stroke-dash-justify
+    0,   // stroke-dashadjust
+    0,   // stroke-dasharray
+    0,   // stroke-dashcorner
+    0,   // stroke-dashoffset
+    0,   // stroke-image
+    0,   // stroke-linecap
+    0,   // stroke-linejoin
+    0,   // stroke-miterlimit
+    0,   // stroke-opacity
+    0,   // stroke-origin
+    0,   // stroke-position
+    0,   // stroke-repeat
+    0,   // stroke-size
+    0,   // stroke-width
+    0,   // tab-size
+    0,   // table-layout
+    0,   // text-align
+    0,   // text-align-all
+    0,   // text-align-last
+    0,   // text-anchor
+    0,   // text-autospace
+    0,   // text-box
+    0,   // text-box-edge
+    0,   // text-box-trim
+    0,   // text-combine-upright
+    0,   // text-decoration
+    0,   // text-decoration-color
+    0,   // text-decoration-inset
+    0,   // text-decoration-line
+    0,   // text-decoration-skip
+    0,   // text-decoration-skip-box
+    0,   // text-decoration-skip-ink
+    0,   // text-decoration-skip-self
+    0,   // text-decoration-skip-spaces
+    0,   // text-decoration-style
+    0,   // text-decoration-thickness
+    0,   // text-emphasis
+    0,   // text-emphasis-color
+    0,   // text-emphasis-position
+    0,   // text-emphasis-skip
+    0,   // text-emphasis-style
+    0,   // text-fit
+    0,   // text-group-align
+    0,   // text-indent
+    0,   // text-justify
+    0,   // text-orientation
+    0,   // text-overflow
+    0,   // text-rendering
+    0,   // text-shadow
+    0,   // text-size-adjust
+    0,   // text-spacing
+    0,   // text-spacing-trim
+    0,   // text-transform
+    0,   // text-underline-offset
+    0,   // text-underline-position
+    0,   // text-wrap
+    0,   // text-wrap-mode
+    0,   // text-wrap-style
+    0,   // timeline-scope
+    0,   // timeline-trigger
+    0,   // timeline-trigger-activation-range
+    0,   // timeline-trigger-activation-range-end
+    0,   // timeline-trigger-activation-range-start
+    0,   // timeline-trigger-active-range
+    0,   // timeline-trigger-active-range-end
+    0,   // timeline-trigger-active-range-start
+    0,   // timeline-trigger-name
+    0,   // timeline-trigger-source
+    0,   // top
+    0,   // touch-action
+    0,   // transform
+    0,   // transform-box
+    0,   // transform-origin
+    0,   // transform-style
+    9,   // transition
+    0,   // transition-behavior
+    0,   // transition-delay
+    0,   // transition-duration
+    9,   // transition-property
+    0,   // transition-timing-function
+    0,   // translate
+    0,   // trigger-scope
+    0,   // unicode-bidi
+    0,   // user-select
+    0,   // vector-effect
+    0,   // vertical-align
+    0,   // view-timeline
+    0,   // view-timeline-axis
+    0,   // view-timeline-inset
+    0,   // view-timeline-name
+    0,   // view-transition-class
+    0,   // view-transition-group
+    0,   // view-transition-name
+    0,   // view-transition-scope
+    0,   // visibility
+    0,   // voice-balance
+    0,   // voice-duration
+    0,   // voice-family
+    0,   // voice-pitch
+    0,   // voice-range
+    0,   // voice-rate
+    0,   // voice-stress
+    0,   // voice-volume
+    0,   // white-space
+    0,   // white-space-collapse
+    0,   // white-space-trim
+    0,   // widows
+    0,   // width
+    11,  // will-change
+    0,   // window-drag
+    0,   // word-break
+    0,   // word-space-transform
+    0,   // word-spacing
+    0,   // wrap-after
+    0,   // wrap-before
+    0,   // wrap-flow
+    0,   // wrap-inside
+    0,   // wrap-through
+    0,   // writing-mode
+    0,   // x
+    0,   // y
+    0,   // z-index
+    0,   // zoom
+    0,   // -webkit-align-content
+    0,   // -webkit-align-items
+    0,   // -webkit-align-self
+    0,   // -webkit-animation
+    0,   // -webkit-animation-delay
+    0,   // -webkit-animation-direction
+    0,   // -webkit-animation-duration
+    0,   // -webkit-animation-fill-mode
+    0,   // -webkit-animation-iteration-count
+    0,   // -webkit-animation-name
+    0,   // -webkit-animation-play-state
+    0,   // -webkit-animation-timing-function
+    0,   // -webkit-appearance
+    0,   // -webkit-backface-visibility
+    0,   // -webkit-background-clip
+    0,   // -webkit-background-origin
+    0,   // -webkit-background-size
+    0,   // -webkit-border-bottom-left-radius
+    0,   // -webkit-border-bottom-right-radius
+    0,   // -webkit-border-radius
+    0,   // -webkit-border-top-left-radius
+    0,   // -webkit-border-top-right-radius
+    0,   // -webkit-box-shadow
+    0,   // -webkit-box-sizing
+    0,   // -webkit-filter
+    0,   // -webkit-flex
+    0,   // -webkit-flex-basis
+    0,   // -webkit-flex-direction
+    0,   // -webkit-flex-flow
+    0,   // -webkit-flex-grow
+    0,   // -webkit-flex-shrink
+    0,   // -webkit-flex-wrap
+    0,   // -webkit-justify-content
+    0,   // -webkit-mask
+    0,   // -webkit-mask-box-image
+    0,   // -webkit-mask-box-image-outset
+    0,   // -webkit-mask-box-image-repeat
+    0,   // -webkit-mask-box-image-slice
+    0,   // -webkit-mask-box-image-source
+    0,   // -webkit-mask-box-image-width
+    0,   // -webkit-mask-clip
+    0,   // -webkit-mask-composite
+    0,   // -webkit-mask-image
+    0,   // -webkit-mask-origin
+    0,   // -webkit-mask-position
+    0,   // -webkit-mask-repeat
+    0,   // -webkit-mask-size
+    0,   // -webkit-order
+    0,   // -webkit-perspective
+    0,   // -webkit-perspective-origin
+    0,   // -webkit-text-size-adjust
+    0,   // -webkit-transform
+    0,   // -webkit-transform-origin
+    0,   // -webkit-transform-style
+    9,   // -webkit-transition
+    0,   // -webkit-transition-delay
+    0,   // -webkit-transition-duration
+    9,   // -webkit-transition-property
+    0,   // -webkit-transition-timing-function
+    0,   // font-stretch
+    0,   // grid-column-gap
+    0,   // grid-gap
+    0,   // grid-row-gap
+    0,   // word-wrap
 };
 
 extern const CssKeywordForm kCssKeywordForms[] = {
-    { 0x02b4035504e0ull, { PrCssKeyword_RepeatY, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // no-repeat repeat: repeat-y
-    { 0x035502b404e0ull, { PrCssKeyword_RepeatX, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // repeat no-repeat: repeat-x
-    { 0x0065016704e0ull, { PrCssKeyword_Flex, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block flex: flex
+    { 0x02b4035504e1ull, { PrCssKeyword_RepeatY, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // no-repeat repeat: repeat-y
+    { 0x035502b404e1ull, { PrCssKeyword_RepeatX, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // repeat no-repeat: repeat-x
+    { 0x0065016704e1ull, { PrCssKeyword_Flex, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block flex: flex
     { 0x006501730244ull, { PrCssKeyword_ListItem, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block flow list-item: list-item
-    { 0x0065017304e0ull, { PrCssKeyword_Block, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block flow: block
+    { 0x0065017304e1ull, { PrCssKeyword_Block, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block flow: block
     { 0x006501740244ull, { PrCssKeyword_FlowRoot, PrCssKeyword_ListItem, PrCssKeyword_Unknown } },  // block flow-root list-item: flow-root list-item
-    { 0x0065017404e0ull, { PrCssKeyword_FlowRoot, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block flow-root: flow-root
-    { 0x0065019804e0ull, { PrCssKeyword_Grid, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block grid: grid
-    { 0x0065024404e0ull, { PrCssKeyword_ListItem, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block list-item: list-item
-    { 0x0065043904e0ull, { PrCssKeyword_Table, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block table: table
-    { 0x0173024404e0ull, { PrCssKeyword_ListItem, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // flow list-item: list-item
-    { 0x017304e004e0ull, { PrCssKeyword_Block, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // flow: block
-    { 0x01db016704e0ull, { PrCssKeyword_InlineFlex, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // inline flex: inline-flex
+    { 0x0065017404e1ull, { PrCssKeyword_FlowRoot, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block flow-root: flow-root
+    { 0x0065019804e1ull, { PrCssKeyword_Grid, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block grid: grid
+    { 0x0065024404e1ull, { PrCssKeyword_ListItem, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block list-item: list-item
+    { 0x0065043904e1ull, { PrCssKeyword_Table, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block table: table
+    { 0x0173024404e1ull, { PrCssKeyword_ListItem, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // flow list-item: list-item
+    { 0x017304e104e1ull, { PrCssKeyword_Block, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // flow: block
+    { 0x01db016704e1ull, { PrCssKeyword_InlineFlex, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // inline flex: inline-flex
     { 0x01db01730244ull, { PrCssKeyword_Inline, PrCssKeyword_ListItem, PrCssKeyword_Unknown } },  // inline flow list-item: inline list-item
-    { 0x01db017304e0ull, { PrCssKeyword_Inline, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // inline flow: inline
-    { 0x01db017404e0ull, { PrCssKeyword_InlineBlock, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // inline flow-root: inline-block
-    { 0x01db019804e0ull, { PrCssKeyword_InlineGrid, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // inline grid: inline-grid
-    { 0x01db037f04e0ull, { PrCssKeyword_Ruby, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // inline ruby: ruby
-    { 0x01db043904e0ull, { PrCssKeyword_InlineTable, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // inline table: inline-table
+    { 0x01db017304e1ull, { PrCssKeyword_Inline, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // inline flow: inline
+    { 0x01db017404e1ull, { PrCssKeyword_InlineBlock, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // inline flow-root: inline-block
+    { 0x01db019804e1ull, { PrCssKeyword_InlineGrid, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // inline grid: inline-grid
+    { 0x01db037f04e1ull, { PrCssKeyword_Ruby, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // inline ruby: ruby
+    { 0x01db043904e1ull, { PrCssKeyword_InlineTable, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // inline table: inline-table
     { 0x038401730244ull, { PrCssKeyword_RunIn, PrCssKeyword_ListItem, PrCssKeyword_Unknown } },  // run-in flow list-item: run-in list-item
-    { 0x0384017304e0ull, { PrCssKeyword_RunIn, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // run-in flow: run-in
-    { 0x0067006604e0ull, { PrCssKeyword_Block, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block-start block-end: block
-    { 0x02b4035504e0ull, { PrCssKeyword_RepeatY, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // no-repeat repeat: repeat-y
-    { 0x035502b404e0ull, { PrCssKeyword_RepeatX, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // repeat no-repeat: repeat-x
-    { 0x006603ee04e0ull, { PrCssKeyword_BlockEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block-end span-all: block-end
-    { 0x006703ee04e0ull, { PrCssKeyword_BlockStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block-start span-all: block-start
-    { 0x0095009504e0ull, { PrCssKeyword_Center, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // center center: center
-    { 0x0095009504e0ull, { PrCssKeyword_Center, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // center center: center
-    { 0x0095009504e0ull, { PrCssKeyword_Center, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // center center: center
-    { 0x0095009504e0ull, { PrCssKeyword_Center, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // center center: center
-    { 0x0095009504e0ull, { PrCssKeyword_Center, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // center center: center
-    { 0x0137013704e0ull, { PrCssKeyword_End, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // end end: end
-    { 0x021b03ee04e0ull, { PrCssKeyword_Left, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // left span-all: left
-    { 0x036a03ee04e0ull, { PrCssKeyword_Right, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // right span-all: right
-    { 0x03a703ee04e0ull, { PrCssKeyword_SelfBlockEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // self-block-end span-all: self-block-end
-    { 0x03a803ee04e0ull, { PrCssKeyword_SelfBlockStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // self-block-start span-all: self-block-start
-    { 0x03a903a904e0ull, { PrCssKeyword_SelfEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // self-end self-end: self-end
-    { 0x03ad03ad04e0ull, { PrCssKeyword_SelfStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // self-start self-start: self-start
-    { 0x03ae03ee04e0ull, { PrCssKeyword_SelfXEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // self-x-end span-all: self-x-end
-    { 0x03af03ee04e0ull, { PrCssKeyword_SelfXStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // self-x-start span-all: self-x-start
-    { 0x03ee007304e0ull, { PrCssKeyword_Bottom, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all bottom: bottom
-    { 0x03ee01dd04e0ull, { PrCssKeyword_InlineEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all inline-end: inline-end
-    { 0x03ee01e204e0ull, { PrCssKeyword_InlineStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all inline-start: inline-start
-    { 0x03ee03ab04e0ull, { PrCssKeyword_SelfInlineEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all self-inline-end: self-inline-end
-    { 0x03ee03ac04e0ull, { PrCssKeyword_SelfInlineStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all self-inline-start: self-inline-start
-    { 0x03ee03b004e0ull, { PrCssKeyword_SelfYEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all self-y-end: self-y-end
-    { 0x03ee03b104e0ull, { PrCssKeyword_SelfYStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all self-y-start: self-y-start
-    { 0x03ee03ee04e0ull, { PrCssKeyword_SpanAll, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-all: span-all
-    { 0x03ee03ee04e0ull, { PrCssKeyword_SpanAll, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-all: span-all
-    { 0x03ee03ee04e0ull, { PrCssKeyword_SpanAll, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-all: span-all
-    { 0x03ee03ee04e0ull, { PrCssKeyword_SpanAll, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-all: span-all
-    { 0x03ee03ee04e0ull, { PrCssKeyword_SpanAll, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-all: span-all
-    { 0x03ee03f104e0ull, { PrCssKeyword_SpanBottom, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-bottom: span-bottom
-    { 0x03ee03f304e0ull, { PrCssKeyword_SpanInlineEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-inline-end: span-inline-end
-    { 0x03ee03f404e0ull, { PrCssKeyword_SpanInlineStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-inline-start: span-inline-start
-    { 0x03ee03fa04e0ull, { PrCssKeyword_SpanSelfInlineEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-self-inline-end: span-self-inline-end
-    { 0x03ee03fb04e0ull, { PrCssKeyword_SpanSelfInlineStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-self-inline-start: span-self-inline-start
-    { 0x03ee03ff04e0ull, { PrCssKeyword_SpanSelfYEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-self-y-end: span-self-y-end
-    { 0x03ee040004e0ull, { PrCssKeyword_SpanSelfYStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-self-y-start: span-self-y-start
-    { 0x03ee040204e0ull, { PrCssKeyword_SpanTop, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-top: span-top
-    { 0x03ee040504e0ull, { PrCssKeyword_SpanYEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-y-end: span-y-end
-    { 0x03ee040604e0ull, { PrCssKeyword_SpanYStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-y-start: span-y-start
-    { 0x03ee046104e0ull, { PrCssKeyword_Top, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all top: top
-    { 0x03ee04c504e0ull, { PrCssKeyword_YEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all y-end: y-end
-    { 0x03ee04c604e0ull, { PrCssKeyword_YStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all y-start: y-start
-    { 0x03ef03ee04e0ull, { PrCssKeyword_SpanBlockEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-block-end span-all: span-block-end
-    { 0x03f003ee04e0ull, { PrCssKeyword_SpanBlockStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-block-start span-all: span-block-start
-    { 0x03f203f204e0ull, { PrCssKeyword_SpanEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-end span-end: span-end
-    { 0x03f503ee04e0ull, { PrCssKeyword_SpanLeft, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-left span-all: span-left
-    { 0x03f603ee04e0ull, { PrCssKeyword_SpanRight, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-right span-all: span-right
-    { 0x03f703ee04e0ull, { PrCssKeyword_SpanSelfBlockEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-self-block-end span-all: span-self-block-end
-    { 0x03f803ee04e0ull, { PrCssKeyword_SpanSelfBlockStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-self-block-start span-all: span-self-block-start
-    { 0x03f903f904e0ull, { PrCssKeyword_SpanSelfEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-self-end span-self-end: span-self-end
-    { 0x03fc03fc04e0ull, { PrCssKeyword_SpanSelfStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-self-start span-self-start: span-self-start
-    { 0x03fd03ee04e0ull, { PrCssKeyword_SpanSelfXEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-self-x-end span-all: span-self-x-end
-    { 0x03fe03ee04e0ull, { PrCssKeyword_SpanSelfXStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-self-x-start span-all: span-self-x-start
-    { 0x0401040104e0ull, { PrCssKeyword_SpanStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-start span-start: span-start
-    { 0x040303ee04e0ull, { PrCssKeyword_SpanXEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-x-end span-all: span-x-end
-    { 0x040403ee04e0ull, { PrCssKeyword_SpanXStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-x-start span-all: span-x-start
-    { 0x0416041604e0ull, { PrCssKeyword_Start, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // start start: start
-    { 0x04b103ee04e0ull, { PrCssKeyword_XEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // x-end span-all: x-end
-    { 0x04ba03ee04e0ull, { PrCssKeyword_XStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // x-start span-all: x-start
-    { 0x01c401c404e0ull, { PrCssKeyword_Ideographic, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // ideographic ideographic: ideographic
-    { 0x01c501c504e0ull, { PrCssKeyword_IdeographicInk, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // ideographic-ink ideographic-ink: ideographic-ink
-    { 0x044d044d04e0ull, { PrCssKeyword_Text, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // text text: text
+    { 0x0384017304e1ull, { PrCssKeyword_RunIn, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // run-in flow: run-in
+    { 0x0067006604e1ull, { PrCssKeyword_Block, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block-start block-end: block
+    { 0x02b4035504e1ull, { PrCssKeyword_RepeatY, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // no-repeat repeat: repeat-y
+    { 0x035502b404e1ull, { PrCssKeyword_RepeatX, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // repeat no-repeat: repeat-x
+    { 0x006603ee04e1ull, { PrCssKeyword_BlockEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block-end span-all: block-end
+    { 0x006703ee04e1ull, { PrCssKeyword_BlockStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // block-start span-all: block-start
+    { 0x0095009504e1ull, { PrCssKeyword_Center, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // center center: center
+    { 0x0095009504e1ull, { PrCssKeyword_Center, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // center center: center
+    { 0x0095009504e1ull, { PrCssKeyword_Center, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // center center: center
+    { 0x0095009504e1ull, { PrCssKeyword_Center, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // center center: center
+    { 0x0095009504e1ull, { PrCssKeyword_Center, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // center center: center
+    { 0x0137013704e1ull, { PrCssKeyword_End, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // end end: end
+    { 0x021b03ee04e1ull, { PrCssKeyword_Left, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // left span-all: left
+    { 0x036a03ee04e1ull, { PrCssKeyword_Right, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // right span-all: right
+    { 0x03a703ee04e1ull, { PrCssKeyword_SelfBlockEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // self-block-end span-all: self-block-end
+    { 0x03a803ee04e1ull, { PrCssKeyword_SelfBlockStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // self-block-start span-all: self-block-start
+    { 0x03a903a904e1ull, { PrCssKeyword_SelfEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // self-end self-end: self-end
+    { 0x03ad03ad04e1ull, { PrCssKeyword_SelfStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // self-start self-start: self-start
+    { 0x03ae03ee04e1ull, { PrCssKeyword_SelfXEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // self-x-end span-all: self-x-end
+    { 0x03af03ee04e1ull, { PrCssKeyword_SelfXStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // self-x-start span-all: self-x-start
+    { 0x03ee007304e1ull, { PrCssKeyword_Bottom, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all bottom: bottom
+    { 0x03ee01dd04e1ull, { PrCssKeyword_InlineEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all inline-end: inline-end
+    { 0x03ee01e204e1ull, { PrCssKeyword_InlineStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all inline-start: inline-start
+    { 0x03ee03ab04e1ull, { PrCssKeyword_SelfInlineEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all self-inline-end: self-inline-end
+    { 0x03ee03ac04e1ull, { PrCssKeyword_SelfInlineStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all self-inline-start: self-inline-start
+    { 0x03ee03b004e1ull, { PrCssKeyword_SelfYEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all self-y-end: self-y-end
+    { 0x03ee03b104e1ull, { PrCssKeyword_SelfYStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all self-y-start: self-y-start
+    { 0x03ee03ee04e1ull, { PrCssKeyword_SpanAll, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-all: span-all
+    { 0x03ee03ee04e1ull, { PrCssKeyword_SpanAll, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-all: span-all
+    { 0x03ee03ee04e1ull, { PrCssKeyword_SpanAll, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-all: span-all
+    { 0x03ee03ee04e1ull, { PrCssKeyword_SpanAll, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-all: span-all
+    { 0x03ee03ee04e1ull, { PrCssKeyword_SpanAll, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-all: span-all
+    { 0x03ee03f104e1ull, { PrCssKeyword_SpanBottom, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-bottom: span-bottom
+    { 0x03ee03f304e1ull, { PrCssKeyword_SpanInlineEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-inline-end: span-inline-end
+    { 0x03ee03f404e1ull, { PrCssKeyword_SpanInlineStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-inline-start: span-inline-start
+    { 0x03ee03fa04e1ull, { PrCssKeyword_SpanSelfInlineEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-self-inline-end: span-self-inline-end
+    { 0x03ee03fb04e1ull, { PrCssKeyword_SpanSelfInlineStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-self-inline-start: span-self-inline-start
+    { 0x03ee03ff04e1ull, { PrCssKeyword_SpanSelfYEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-self-y-end: span-self-y-end
+    { 0x03ee040004e1ull, { PrCssKeyword_SpanSelfYStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-self-y-start: span-self-y-start
+    { 0x03ee040204e1ull, { PrCssKeyword_SpanTop, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-top: span-top
+    { 0x03ee040504e1ull, { PrCssKeyword_SpanYEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-y-end: span-y-end
+    { 0x03ee040604e1ull, { PrCssKeyword_SpanYStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all span-y-start: span-y-start
+    { 0x03ee046104e1ull, { PrCssKeyword_Top, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all top: top
+    { 0x03ee04c604e1ull, { PrCssKeyword_YEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all y-end: y-end
+    { 0x03ee04c704e1ull, { PrCssKeyword_YStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-all y-start: y-start
+    { 0x03ef03ee04e1ull, { PrCssKeyword_SpanBlockEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-block-end span-all: span-block-end
+    { 0x03f003ee04e1ull, { PrCssKeyword_SpanBlockStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-block-start span-all: span-block-start
+    { 0x03f203f204e1ull, { PrCssKeyword_SpanEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-end span-end: span-end
+    { 0x03f503ee04e1ull, { PrCssKeyword_SpanLeft, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-left span-all: span-left
+    { 0x03f603ee04e1ull, { PrCssKeyword_SpanRight, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-right span-all: span-right
+    { 0x03f703ee04e1ull, { PrCssKeyword_SpanSelfBlockEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-self-block-end span-all: span-self-block-end
+    { 0x03f803ee04e1ull, { PrCssKeyword_SpanSelfBlockStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-self-block-start span-all: span-self-block-start
+    { 0x03f903f904e1ull, { PrCssKeyword_SpanSelfEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-self-end span-self-end: span-self-end
+    { 0x03fc03fc04e1ull, { PrCssKeyword_SpanSelfStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-self-start span-self-start: span-self-start
+    { 0x03fd03ee04e1ull, { PrCssKeyword_SpanSelfXEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-self-x-end span-all: span-self-x-end
+    { 0x03fe03ee04e1ull, { PrCssKeyword_SpanSelfXStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-self-x-start span-all: span-self-x-start
+    { 0x0401040104e1ull, { PrCssKeyword_SpanStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-start span-start: span-start
+    { 0x040303ee04e1ull, { PrCssKeyword_SpanXEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-x-end span-all: span-x-end
+    { 0x040403ee04e1ull, { PrCssKeyword_SpanXStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // span-x-start span-all: span-x-start
+    { 0x0416041604e1ull, { PrCssKeyword_Start, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // start start: start
+    { 0x04b203ee04e1ull, { PrCssKeyword_XEnd, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // x-end span-all: x-end
+    { 0x04bb03ee04e1ull, { PrCssKeyword_XStart, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // x-start span-all: x-start
+    { 0x01c401c404e1ull, { PrCssKeyword_Ideographic, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // ideographic ideographic: ideographic
+    { 0x01c501c504e1ull, { PrCssKeyword_IdeographicInk, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // ideographic-ink ideographic-ink: ideographic-ink
+    { 0x044d044d04e1ull, { PrCssKeyword_Text, PrCssKeyword_Unknown, PrCssKeyword_Unknown } },  // text text: text
 };
 
 extern const CssKeywordFormRun kCssPropertyKeywordForms[PrCssProperty_Count] = {

@@ -208,6 +208,39 @@ TEST_CASE("a custom ident excludes the keywords its property's prose names") {
     CHECK(matches("grid-template-areas", "\"span auto\""));
 }
 
+TEST_CASE("transition-property and will-change exclude the keywords that their prose names from their custom idents") {
+    CHECK_FALSE(matches("transition-property", "none, top"));
+    CHECK_FALSE(matches("transition-property", "top, none"));
+    CHECK(serialized("transition-property", "none") == "none");
+    CHECK(serialized("transition", "none 1s") == "none 1s");
+    const PrStringView excluded[] = {"transform, will-change", "transform, none", "transform, all", "transform, auto"};
+    for (PrStringView value : excluded) {
+        INFO(textOf(value));
+        CHECK_FALSE(matches("will-change", value));
+    }
+    // scroll-position and contents are not valid as names, but are valid as keywords of the list.
+    CHECK(matches("will-change", "transform, scroll-position, contents"));
+}
+
+TEST_CASE("a property name that matches a property parses as that property, and any other name as an ident") {
+    Source s("TOP, -WebKit-Transform, unknown-prop, --Custom");
+    CssValueSpan span;
+    REQUIRE(s.parseProperty("transition-property", &span));
+    CssValueRun run = cssValuePoolRun(&s.pool, span);
+    REQUIRE(run.count == 7);
+    REQUIRE(run.values[0].kind == PrCssValueKind_Property);
+    CHECK(cssValueProperty(&run.values[0]) == PrCssProperty_Top);
+    REQUIRE(run.values[2].kind == PrCssValueKind_Property);
+    CHECK(cssValueProperty(&run.values[2]) == cssPropertyFromText("-webkit-transform"));
+    CHECK(run.values[4].kind == PrCssValueKind_Ident);
+    CHECK(run.values[6].kind == PrCssValueKind_Ident);
+    CHECK(cssValueText(run, &run.values[0]) == "TOP");
+    // Every name is a <custom-ident>, which serializes as written (cssom-1/#serialize-a-css-component-value).
+    CHECK(serialized("transition-property", "TOP, -WebKit-Transform, unknown-prop, --Custom") ==
+        "TOP, -WebKit-Transform, unknown-prop, --Custom");
+    CHECK(serialized("will-change", "TRANSFORM, Opacity, unknown-prop") == "TRANSFORM, Opacity, unknown-prop");
+}
+
 TEST_CASE("a dashed ident needs the two hyphens, however they are escaped") {
     const PrStringView texts[] = {"--x", "\\--x", "-\\-x"};
     for (PrStringView text : texts) {

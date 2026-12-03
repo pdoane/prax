@@ -59,6 +59,7 @@ enum {
     CssValueAuxFlag_Production = 0xffff,      // production: the CssValueDef that it matched
     CssValueAuxFlag_Literal = 0xffff,         // literal: the character
     CssValueAuxFlag_Longhand = 0xffff,        // longhand: the PrCssProperty that the component sets
+    CssValueAuxFlag_Property = 0xffff,        // property: the PrCssProperty that the identifier names
     CssValueAuxFlag_ColorSpace = 0x00ff,      // color: PrColorSpace
 
     // Color: set for sRGB written as a hex color, rgb() or rgba() rather than color().
@@ -93,7 +94,7 @@ struct CssValueNode {
         struct {
             uint32_t start;     // index into CssValuePool.text
             uint32_t length;
-        } text;                 // Ident, String, Url, Tokens
+        } text;                 // Ident, Property, String, Url, Tokens
         double number;          // Integer, Number, Percentage, Dimension
         struct {
             uint32_t first;     // the code point that the range starts at
@@ -360,10 +361,16 @@ inline PrStringView cssValuePoolText(const CssValuePool* pool, const CssValueNod
     return PrStringView{pool->text.data + value->text.start, value->text.length};
 }
 
+// Returns the property that a value of kind Property names.
+inline PrCssProperty cssValueProperty(const CssValueNode* value) {
+    PR_ASSERT(value->kind == PrCssValueKind_Property);
+    return PrCssProperty(value->aux & CssValueAuxFlag_Property);
+}
+
 // Returns true if a value of `kind` holds text.
 inline bool cssValueHasText(PrCssValueKind kind) {
-    return kind == PrCssValueKind_Ident || kind == PrCssValueKind_String || kind == PrCssValueKind_Url ||
-        kind == PrCssValueKind_Tokens;
+    return kind == PrCssValueKind_Ident || kind == PrCssValueKind_Property || kind == PrCssValueKind_String ||
+        kind == PrCssValueKind_Url || kind == PrCssValueKind_Tokens;
 }
 
 // Returns true if a value of `kind` is a number: an integer, a number, a percentage or a dimension.

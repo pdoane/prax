@@ -557,6 +557,19 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
 const CssComputedStyle* cssCascadeBlocks(const CssRuleSet* set, CssStyleBuilder* builder, CssCascadeScratch* scratch,
     const CssCascadeInput& input, const CssDeclarationBlock* PR_NONNULL const* PR_NONNULL blocks, uint32_t count);
 
+// Called with a longhand that a declaration sets and the value that the declaration gives it. The value is the empty
+// run if it is invalid at computed-value time (css-values-5/#invalid-at-computed-value-time). It is valid only during
+// the call.
+typedef void (*CssDeclaredValueFn)(void* PR_NULLABLE context, PrCssProperty longhand, CssValueRun value);
+
+// Calls `fn` with each longhand that `declaration` in `block` sets: the declared property, or each longhand of a
+// declared shorthand. Substitution reads the custom properties `custom` and the attributes of `element`
+// (css-values-5/#substitute-arbitrary-substitution-function), and the result is parsed as the declared property. A
+// shorthand is substituted and parsed once for all of its longhands.
+void cssCascadeDeclaredValues(CssCascadeScratch* scratch, const CssDeclarationBlock* block,
+    const CssDeclaration* declaration, const CssCustomProperties* PR_NULLABLE custom, const PrDomElement* element,
+    CssDeclaredValueFn fn, void* PR_NULLABLE context);
+
 // Returns the pseudo-elements among ::first-line and ::first-letter that `element` originates, as bits by CssPseudo. An
 // element originates one if an entry of `set` for that pseudo-element matches it. If `set` has no such entries, returns
 // 0 without matching.

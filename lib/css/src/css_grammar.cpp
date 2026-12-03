@@ -6526,10 +6526,10 @@ extern const CssGrammarNode kCssGrammarNodes[] = {
     CSS_GRAMMAR_NODE(CssGrammarType_Terminal, 0, 1, CssTerminal_Time),
     CSS_GRAMMAR_NODE(CssGrammarType_Type, 0, 1, CssValueDef_TransitionBehaviorValue),
 
-    // <single-transition-property> = all | <custom-ident>  [css-transitions]
+    // <single-transition-property> = all | <property-name>  [css-transitions (amended)]
     CSS_GRAMMAR_NODE(CssGrammarType_OneOf, 0, 3, 0),
     CSS_GRAMMAR_NODE(CssGrammarType_Keyword, 0, 1, PrCssKeyword_All),
-    CSS_GRAMMAR_NODE(CssGrammarType_Terminal, 0, 1, CssTerminal_CustomIdent),
+    CSS_GRAMMAR_NODE(CssGrammarType_Terminal, 0, 1, CssTerminal_PropertyName),
 
     // <slash-separated-border-radius-syntax> = <length-percentage [0,∞]> [ / <length-percentage [0,∞]> ]?  [css-borders]
     CSS_GRAMMAR_NODE(CssGrammarType_Sequence, 0, 5, 0),
@@ -8663,6 +8663,9 @@ extern const CssGrammarNode kCssGrammarNodes[] = {
     // <percentage> = prose
     CSS_GRAMMAR_NODE(CssGrammarType_Terminal, 0, 1, CssTerminal_Percentage),
 
+    // <property-name> = prose
+    CSS_GRAMMAR_NODE(CssGrammarType_Terminal, 0, 1, CssTerminal_PropertyName),
+
     // <resolution> = prose
     CSS_GRAMMAR_NODE(CssGrammarType_Terminal, 0, 1, CssTerminal_Resolution),
 
@@ -8754,7 +8757,7 @@ extern const CssGrammarNode kCssGrammarNodes[] = {
     CSS_GRAMMAR_NODE(CssGrammarType_Terminal, 0, 1, CssTerminal_WholeValue),
 };
 
-extern const uint32_t kCssGrammarNodeCount = 6304;
+extern const uint32_t kCssGrammarNodeCount = 6305;
 
 extern const CssGrammarFirst kCssGrammarFirsts[] = {
     { kCssGrammarFirstEmpty, 0x0ull },
@@ -9259,8 +9262,9 @@ extern const uint16_t kCssGrammarFirstOf[] = {
     23, 51, 51, 68, 52, 53, 68, 1, 1, 53, 53, 53, 30, 1, 1, 53,
     1, 1, 53, 48, 9, 1, 31, 31, 1, 1, 32, 55, 32, 9, 10, 31,
     9, 77, 77, 31, 1, 1, 2, 13, 21, 1, 54, 2, 23, 20, 31, 31,
-    74, 27, 9, 32, 31, 20, 1, 9, 31, 106, 104, 31, 31, 54, 31, 31,
-    31, 98, 31, 31, 32, 23, 31, 55, 31, 31, 31, 31, 20, 31, 31, 31,
+    74, 27, 1, 9, 32, 31, 20, 1, 9, 31, 106, 104, 31, 31, 54, 31,
+    31, 31, 98, 31, 31, 32, 23, 31, 55, 31, 31, 31, 31, 20, 31, 31,
+    31,
 };
 
 extern const CssGrammarShape kCssGrammarShapes[] = {
@@ -10052,6 +10056,7 @@ extern const CssGrammarShape kCssGrammarShapes[] = {
     CssGrammarShape_Once, CssGrammarShape_Once, CssGrammarShape_Once, CssGrammarShape_Once, CssGrammarShape_Once, CssGrammarShape_Once, CssGrammarShape_Once, CssGrammarShape_Once,
     CssGrammarShape_Once, CssGrammarShape_Once, CssGrammarShape_Once, CssGrammarShape_Once, CssGrammarShape_Once, CssGrammarShape_Once, CssGrammarShape_Once, CssGrammarShape_Once,
     CssGrammarShape_Once, CssGrammarShape_Once, CssGrammarShape_Once, CssGrammarShape_Once, CssGrammarShape_Once, CssGrammarShape_Once, CssGrammarShape_Once, CssGrammarShape_Once,
+    CssGrammarShape_Once,
 };
 
 extern const uint64_t kCssGrammarLiteralBit[128] = {

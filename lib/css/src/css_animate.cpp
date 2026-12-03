@@ -242,6 +242,9 @@ struct KeyframeContext {
     CssAnimateContext animation;
     const CssComputedStyle* PR_NULLABLE reverted;
 
+    // The target's computed custom properties, which supply the values of the var() references in keyframe values.
+    const CssCustomProperties* PR_NULLABLE custom;
+
     const CssStyleContext& of(PrCssProperty property) const {
         return property == PrCssProperty_FontSize ? fontSize : property == PrCssProperty_LineHeight ? lineHeight : own;
     }
@@ -254,7 +257,7 @@ KeyframeContext keyframeContext(const CssComputedStyle* base, const CssAnimateCo
     context.parentWeight = c.parent != nullptr ? cssStyleFontWeight(c.parent) : 400;
     context.parentColor = c.parent != nullptr ? cssStyleColor(c.parent, kCssDefaultColorEnvironment) : PrColor{0, 0, 0, 1};
     context.viewport = c.viewport;
-    KeyframeContext contexts{context, context, context, c.parent, nullptr, nullptr, c, nullptr};
+    KeyframeContext contexts{context, context, context, c.parent, nullptr, nullptr, c, nullptr, base->custom};
     contexts.lineHeight.font = cssFontBases(cssStyleFontSize(base), context.font.lh);
     contexts.own.font = cssStyleFontBases(base);
     if (c.parent == nullptr) {
@@ -339,11 +342,26 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
             if (property >= PrCssProperty_Count || declaration->important)
                 continue;
             CssValueRun run = cssDeclarationValue(block, declaration);
-            if (run.count == 0 || run.values[0].kind == PrCssValueKind_Tokens)
+            if (run.count == 0)
                 continue;
+            CssPropertySpan longhands = kCssPropertyLonghands[property];
+            // A value that holds arbitrary substitution functions is substituted with the target's custom properties
+            // and parsed again, and each longhand that the declaration sets takes the result. A longhand whose value is
+            // invalid at computed-value time computes as unset (css-values-5/#invalid-at-computed-value-time).
+            if (run.values[0].kind == PrCssValueKind_Tokens) {
+                auto addDeclared = [](void* add, PrCssProperty longhand, CssValueRun value) {
+                    const CssValueNode unset = cssKeywordValue(PrCssKeyword_Unset);
+                    if (value.count == 0)
+                        value = CssValueRun{&unset, 1, nullptr};
+                    (*static_cast<decltype(addValue)*>(add))(longhand, value);
+                };
+                CssCascadeScratch* scratch = &context.presentation->threads.data[0].scratch;
+                cssCascadeDeclaredValues(scratch, block, declaration, context.custom, originOf(context.target),
+                    addDeclared, &addValue);
+                continue;
+            }
             // A shorthand's values come as its longhands, except a CSS-wide keyword, which the shorthand keeps and
             // which gives each of its longhands that keyword.
-            CssPropertySpan longhands = kCssPropertyLonghands[property];
             if (longhands.count == 0) {
                 addValue(property, run);
             } else if (run.count == 1 && run.values[0].kind == PrCssValueKind_Keyword &&
@@ -582,18 +600,13 @@ int32_t transitionItem(CssValueRun list, const CssListItems& items, PrCssPropert
             found = int32_t(i);
             continue;
         }
-        PrStringView name;
-        if (value->kind == PrCssValueKind_Keyword)
-            name = cssKeywordName(cssValueKeyword(value));
-        else if (value->kind == PrCssValueKind_Ident)
-            name = cssValueText(item, value);
-        else
-            name = PrStringView{};
-        PrCssProperty named = cssPropertyFromText(name);
+        if (value->kind != PrCssValueKind_Property)
+            continue;
+        PrCssProperty named = kCssPropertyAlias[cssValueProperty(value)];
         if (named == property)
             found = int32_t(i);
         // A shorthand names its longhands.
-        CssPropertySpan longhands = named < PrCssProperty_Count ? kCssPropertyLonghands[named] : CssPropertySpan{};
+        CssPropertySpan longhands = kCssPropertyLonghands[named];
         for (uint32_t k = 0; k < longhands.count; ++k) {
             if (kCssPropertyRuns[longhands.start + k] == property)
                 found = int32_t(i);

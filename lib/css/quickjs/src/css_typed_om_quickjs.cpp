@@ -1674,6 +1674,10 @@ JSValue reifyItem(JSContext* ctx, const PrCssValue* value, uint32_t first, uint3
                 prRawStringReset(&text);
                 break;
             }
+            // A property name holds only characters that serialize as themselves.
+            case PrCssValueKind_Property:
+                reified = newKeyword(ctx, fields.text);
+                break;
             case PrCssValueKind_Url:
                 if (!shorthand)
                     reified = newStyle(ctx, TypedKind_Image, value, first, end, property);

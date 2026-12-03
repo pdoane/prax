@@ -13,6 +13,7 @@
 #include "css/src/css_color_value.h"
 #include "css/src/css_keyword.h"
 #include "css/src/css_path.h"
+#include "css/src/css_property.h"
 #include "css/src/css_selector.h"
 #include "css/src/css_value_def.h"
 
@@ -698,6 +699,7 @@ void serializeValue(const Values* v, uint32_t index, CssValueDef parent) {
             break;
         }
         case PrCssValueKind_Ident:
+        case PrCssValueKind_Property:
             serializeIdent(v, value, parent);
             break;
         case PrCssValueKind_String:
