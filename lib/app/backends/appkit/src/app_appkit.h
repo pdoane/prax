@@ -215,10 +215,15 @@ PR_ASSUME_NONNULL_BEGIN
 @interface PrAppKitHost : NSObject <NSApplicationDelegate, UNUserNotificationCenterDelegate>
 @property(nonatomic) PrApp* PR_NULLABLE app;
 @property(nonatomic) BOOL headless;
+@property(nonatomic) BOOL background;    // never brings itself forward (PrAppOptions)
 @property(nonatomic) BOOL running;
 @property(nonatomic) BOOL inCallback;    // a callback is running, and no other may start
 @property(nonatomic) uint8_t permission; // notification permission, a AppKitPermission
 @property(nonatomic, strong) NSMutableArray<PrAppKitWindow*>* windows;
+
+// The application that was in front when a background application started, which it gives back an activation to until
+// its launch has passed.
+@property(nonatomic, strong) NSRunningApplication* PR_NULLABLE launcher;
 
 // Notifications that wait for the user to answer the permission request, oldest first.
 @property(nonatomic, strong) NSMutableArray<UNNotificationRequest*>* waiting;

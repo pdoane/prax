@@ -5,6 +5,7 @@
 #include "pr/app_backend.h"
 #include "pr/assert.h"
 #include "pr/count_of.h"
+#include "pr/environment.h"
 
 #include "app/src/app_names.h"
 
@@ -28,7 +29,10 @@ PrStringView prAppWindowModelName(PrAppWindowModel model) {
 }
 
 PrAppOptions prAppOptionsDefault(void) {
-    return PrAppOptions{.presence = PrAppPresence_Regular};
+    PrRawString background = prEnvironmentVariable("PR_APP_BACKGROUND");
+    PrAppOptions options{.background = prRawStringView(&background) == "1", .presence = PrAppPresence_Regular};
+    prRawStringReset(&background);
+    return options;
 }
 
 void prAppDestroy(PrApp* PR_NULLABLE app) {

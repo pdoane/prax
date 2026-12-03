@@ -62,18 +62,22 @@ PrStringView prAppWindowModelName(PrAppWindowModel model);
 
 // Options for creating an application.
 //
-// A headless application never shows its windows, and the system never activates it. If `singleInstance` is not empty,
-// it names the application within the user's session. When a second process with the same name launches, it passes its
-// request to the running process as an Open event. Its own prAppRun then returns without calling the handler.
+// A headless application never shows its windows, and the system never activates it. A background application shows its
+// windows without bringing itself forward: they open behind the active application's, which keeps the keyboard, until
+// the user brings it forward. If `singleInstance` is not empty, it names the application within the user's session.
+// When a second process with the same name launches, it passes its request to the running process as an Open event. Its
+// own prAppRun then returns without calling the handler.
 typedef struct PrAppOptions {
     bool headless;
+    bool background;
     PrAppPresence presence;
     PrAppWindowModel windowModel;   // the model that the program asks for (prAppWindowModel)
     PrStringView singleInstance;
 } PrAppOptions;
 
 // Returns the default options: an application that shows on the screen, with Regular presence, a Single window and no
-// single instance.
+// single instance. It is a background application if the environment variable PR_APP_BACKGROUND is 1, as tools that run
+// applications for a person who works in another set it.
 PrAppOptions prAppOptionsDefault(void);
 
 // The callbacks of an application. Each one receives `context`, and every one must be set.

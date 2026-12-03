@@ -233,6 +233,10 @@ void focus(PrAppWindow* window) {
         [NSApp unhide:nil];
     if (object.window.miniaturized)
         [object.window deminiaturize:nil];
+    if (object.host.background && !object.overlay) {
+        [object.window orderFront:nil];
+        return;
+    }
     [object.window makeKeyAndOrderFront:nil];
     if (!object.overlay)
         [NSApp activate];
@@ -1487,7 +1491,8 @@ using namespace pr_impl;
 }
 // Shows the window as its role does: an overlay without taking the keyboard, a popup and a dialog over their parent, a
 // modal dialog with decoration as a sheet on it, and any other window in front, made the key window and active if
-// `activate`. A modal dialog without decoration blocks its parent.
+// `activate` and the application is not a background one, which orders it in front of its own windows alone. A modal
+// dialog without decoration blocks its parent.
 - (void)present:(BOOL)activate {
     NSWindow* parent = self.parent.window;
     if (self.overlay) {
@@ -1502,7 +1507,7 @@ using namespace pr_impl;
             [self.parent blockBy:self];
         if (self.role == PrAppWindowRole_Dialog)
             [self.window makeKeyWindow];
-    } else if (activate) {
+    } else if (activate && !self.host.background) {
         [self.window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
     } else {

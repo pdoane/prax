@@ -1,6 +1,7 @@
 #include "pr/app.h"
 #include "pr/app_backend.h"
 #include "pr/array.h"
+#include "pr/environment.h"
 #include "pr/string.h"
 #include "pr/vec.h"
 
@@ -149,6 +150,23 @@ TEST_CASE("a run passes the handler to the backend, and a window created during 
     });
     CHECK(run.seen == Array<String>({"start", "wake", "shutdown"}));
     CHECK(run.window == &fake.window);
+}
+
+TEST_CASE("the default options make a background application when PR_APP_BACKGROUND is 1") {
+    PrRawString saved = prEnvironmentVariable("PR_APP_BACKGROUND");
+    String before(prRawStringView(&saved));
+    prRawStringReset(&saved);
+    REQUIRE(prEnvironmentSetVariable("PR_APP_BACKGROUND", "1"));
+    CHECK(prAppOptionsDefault().background);
+    REQUIRE(prEnvironmentSetVariable("PR_APP_BACKGROUND", "0"));
+    CHECK_FALSE(prAppOptionsDefault().background);
+    REQUIRE(prEnvironmentRemoveVariable("PR_APP_BACKGROUND"));
+    PrAppOptions options = prAppOptionsDefault();
+    CHECK_FALSE(options.background);
+    CHECK_FALSE(options.headless);
+    CHECK(options.presence == PrAppPresence_Regular);
+    if (before.count() != 0)
+        REQUIRE(prEnvironmentSetVariable("PR_APP_BACKGROUND", before));
 }
 
 TEST_CASE("a window is created only while its application runs") {
