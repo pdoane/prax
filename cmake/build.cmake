@@ -122,6 +122,27 @@ function(pr_third_party_directory dir)
     endforeach()
 endfunction()
 
+# Gives every target that the build compiles or links in the directory `dir`, and in its subdirectories, the options
+# that the whole build shares, the third-party targets included: PR_BUILD_COMPILE_OPTIONS,
+# PR_BUILD_COMPILE_DEFINITIONS and PR_BUILD_LINK_OPTIONS, which hold what the platform or the build's programs require of
+# every object and every link, such as the instruction set. They come before a target's own options, so that a target
+# can override them. Called once every target exists.
+function(pr_build_options dir)
+    get_property(targets DIRECTORY ${dir} PROPERTY BUILDSYSTEM_TARGETS)
+    foreach (target IN LISTS targets)
+        get_target_property(type ${target} TYPE)
+        if (NOT type STREQUAL "INTERFACE_LIBRARY" AND NOT type STREQUAL "UTILITY")
+            target_compile_options(${target} BEFORE PRIVATE ${PR_BUILD_COMPILE_OPTIONS})
+            target_compile_definitions(${target} PRIVATE ${PR_BUILD_COMPILE_DEFINITIONS})
+            target_link_options(${target} BEFORE PRIVATE ${PR_BUILD_LINK_OPTIONS})
+        endif()
+    endforeach()
+    get_property(subdirectories DIRECTORY ${dir} PROPERTY SUBDIRECTORIES)
+    foreach (subdirectory IN LISTS subdirectories)
+        pr_build_options(${subdirectory})
+    endforeach()
+endfunction()
+
 # Shaders: Slang, compiled at build time into a shader library for each backend that the platform builds (Metal on Apple
 # platforms, Direct3D 12 on Windows, and Vulkan where the build has it), by shader_library.cmake. `source` compiles into
 # a header that holds the library's bytes as `const unsigned char <VARIABLE>[]`, which a source includes by the path of
@@ -320,12 +341,6 @@ function(pr_page_tests module)
         endif()
     endif()
     target_link_libraries(${name} PRIVATE ${tested} prax::core_cpp test_main pr_warnings)
-    # The page has no file system of the host's, which the tests under Node.js read and write.
-    get_target_property(options ${name} LINK_OPTIONS)
-    if (options)
-        list(REMOVE_ITEM options -sNODERAWFS=1)
-        set_target_properties(${name} PROPERTIES LINK_OPTIONS "${options}")
-    endif()
     set(shell ${PROJECT_SOURCE_DIR}/tools/harness/page_tests.html)
     set_target_properties(${name} PROPERTIES SUFFIX ".html" PR_WEB_PAGE TRUE)
     # The tests wait for the page's work as they wait for a device's anywhere, so the program suspends while the page

@@ -31,8 +31,8 @@ function(pr_patch_arguments variable name directory)
     endif()
     find_package(Git REQUIRED)
     set(${variable} SOURCE_DIR ${FETCHCONTENT_BASE_DIR}/${name}-src-${hash}
-        PATCH_COMMAND ${CMAKE_COMMAND} -E env GIT_CEILING_DIRECTORIES=${FETCHCONTENT_BASE_DIR}
-        ${GIT_EXECUTABLE} apply ${patches} PARENT_SCOPE)
+        PATCH_COMMAND ${CMAKE_COMMAND} -DGIT=${GIT_EXECUTABLE} -DDIRECTORY=${directory}
+        -DCEILING=${FETCHCONTENT_BASE_DIR} -P ${PROJECT_SOURCE_DIR}/cmake/apply_patches.cmake PARENT_SCOPE)
 endfunction()
 
 # A dependency whose sources a target of the engine compiles, or whose headers it reads, is fetched without its own
