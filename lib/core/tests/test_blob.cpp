@@ -38,9 +38,9 @@ struct Deferred {
     // Completes the reads that were started, with the bytes "deferred" in the ranges that they ask for.
     void poll() {
         for (PrBlobRead* read : pending) {
-            PrBlob* whole = prBlobCopy(prStringBytes("deferred"));
+            const PrBlob* whole = prBlobCopy(prStringBytes("deferred"));
             PrBlobRange range = prBlobReadRange(read);
-            PrBlob* part = prBlobSlice(whole, range.offset, range.size);
+            const PrBlob* part = prBlobSlice(whole, range.offset, range.size);
             prBlobRelease(whole);
             prBlobReadComplete(read, PrStatus_Ok, part, 0);
         }
@@ -48,7 +48,7 @@ struct Deferred {
     }
 };
 
-PrStatus readAll(const PrBlobSource* source, PrBlob* PR_NULLABLE* PR_NONNULL out) {
+PrStatus readAll(const PrBlobSource* source, const PrBlob* PR_NULLABLE* PR_NONNULL out) {
     return prBlobSourceRead(source, prBlobRangeWhole(), out);
 }
 
@@ -70,10 +70,10 @@ TEST_CASE("a blob source calls its provider for each read, and releases its cont
         .context = &counted,
         .size = kPrBlobSizeUnknown,
     };
-    PrBlobSource* source = prBlobSourceCreate(&desc);
+    const PrBlobSource* source = prBlobSourceCreate(&desc);
     prBlobSourceRetain(source);
     for (uint32_t i = 0; i < 2; ++i) {
-        PrBlob* blob = nullptr;
+        const PrBlob* blob = nullptr;
         REQUIRE(readAll(source, &blob) == PrStatus_Ok);
         CHECK(contentsOf(blob) == "counted");
         prBlobRelease(blob);
@@ -86,10 +86,10 @@ TEST_CASE("a blob source calls its provider for each read, and releases its cont
 }
 
 TEST_CASE("a blob source made from a blob keeps the blob, and one made from a file reads the file's current contents") {
-    PrBlob* blob = prBlobCopy(prStringBytes("kept"));
-    PrBlobSource* kept = prBlobSourceCreateBlob(blob);
+    const PrBlob* blob = prBlobCopy(prStringBytes("kept"));
+    const PrBlobSource* kept = prBlobSourceCreateBlob(blob);
     prBlobRelease(blob);
-    PrBlob* read = nullptr;
+    const PrBlob* read = nullptr;
     REQUIRE(readAll(kept, &read) == PrStatus_Ok);
     CHECK(contentsOf(read) == "kept");
     prBlobRelease(read);
@@ -97,7 +97,7 @@ TEST_CASE("a blob source made from a blob keeps the blob, and one made from a fi
 
     String path = format("{}/blob_source.txt", testFolder());
     REQUIRE(prFileWrite(path, prStringBytes("first")));
-    PrBlobSource* file = prBlobSourceCreateFile(path);
+    const PrBlobSource* file = prBlobSourceCreateFile(path);
     REQUIRE(readAll(file, &read) == PrStatus_Ok);
     CHECK(contentsOf(read) == "first");
     prBlobRelease(read);
@@ -114,7 +114,7 @@ TEST_CASE("a blob source made from a blob keeps the blob, and one made from a fi
 TEST_CASE("a read whose provider completes later calls its callback at that time, and a wait returns once the read is done") {
     Deferred deferred;
     PrBlobSourceDesc desc{.start = Deferred::start, .context = &deferred, .size = 8};
-    PrBlobSource* source = prBlobSourceCreate(&desc);
+    const PrBlobSource* source = prBlobSourceCreate(&desc);
     CHECK(prBlobSourceSize(source) == 8);
     uint32_t calls = 0;
     PrBlobReadDesc read = prBlobReadDescDefault();
@@ -135,15 +135,15 @@ TEST_CASE("a read whose provider completes later calls its callback at that time
 
 TEST_CASE("a ranged read through nested range sources reads the matching bytes of the base source, into a blob or "
         "storage") {
-    PrBlob* blob = prBlobCopy(prStringBytes("an archive of entries"));
-    PrBlobSource* archive = prBlobSourceCreateBlob(blob);
+    const PrBlob* blob = prBlobCopy(prStringBytes("an archive of entries"));
+    const PrBlobSource* archive = prBlobSourceCreateBlob(blob);
     prBlobRelease(blob);
     // An entry of the archive, and a part of that entry.
-    PrBlobSource* entry = prBlobSourceCreateRange(archive, PrBlobRange{3, 7});
-    PrBlobSource* part = prBlobSourceCreateRange(entry, PrBlobRange{2, 100});
+    const PrBlobSource* entry = prBlobSourceCreateRange(archive, PrBlobRange{3, 7});
+    const PrBlobSource* part = prBlobSourceCreateRange(entry, PrBlobRange{2, 100});
     CHECK(prBlobSourceSize(entry) == 7);
     CHECK(prBlobSourceSize(part) == 5);
-    PrBlob* read = nullptr;
+    const PrBlob* read = nullptr;
     REQUIRE(readAll(entry, &read) == PrStatus_Ok);
     CHECK(contentsOf(read) == "archive");
     prBlobRelease(read);
@@ -165,8 +165,8 @@ TEST_CASE("a ranged read through nested range sources reads the matching bytes o
     // A range over a provider that completes later completes when that provider does.
     Deferred deferred;
     PrBlobSourceDesc later{.start = Deferred::start, .context = &deferred, .size = 8};
-    PrBlobSource* slow = prBlobSourceCreate(&later);
-    PrBlobSource* tail = prBlobSourceCreateRange(slow, PrBlobRange{5, kPrBlobSizeUnknown});
+    const PrBlobSource* slow = prBlobSourceCreate(&later);
+    const PrBlobSource* tail = prBlobSourceCreateRange(slow, PrBlobRange{5, kPrBlobSizeUnknown});
     PrBlobReadDesc whole = prBlobReadDescDefault();
     PrBlobRead* pending = prBlobReadCreate(tail, &whole);
     CHECK(!prBlobReadIsDone(pending));
@@ -193,7 +193,7 @@ TEST_CASE("a feed serves the bytes that have arrived, and reads that wait for mo
     CHECK(prBlobSourceProgress(source).available == 4);
 
     // A read of what has arrived completes at once.
-    PrBlob* first = nullptr;
+    const PrBlob* first = nullptr;
     REQUIRE(prBlobSourceRead(source, PrBlobRange{0, 4}, &first) == PrStatus_Ok);
     CHECK(contentsOf(first) == "arri");
 
@@ -252,7 +252,7 @@ TEST_CASE("a feed that fails fails the reads that wait for more, and keeps the b
     CHECK(progress.complete);
     CHECK(progress.status == PrStatus_Io);
     CHECK(progress.available == 4);
-    PrBlob* blob = nullptr;
+    const PrBlob* blob = nullptr;
     REQUIRE(prBlobSourceRead(source, PrBlobRange{0, 4}, &blob) == PrStatus_Ok);
     CHECK(contentsOf(blob) == "half");
     prBlobRelease(blob);
@@ -277,7 +277,7 @@ TEST_CASE("a feed that is destroyed before its end fails with Lost, and its sour
 
 TEST_CASE("a range of a feed arrives as the feed does") {
     PrBlobFeed* feed = prBlobFeedCreate(kPrBlobSizeUnknown);
-    PrBlobSource* range = prBlobSourceCreateRange(prBlobFeedSource(feed), PrBlobRange{2, 4});
+    const PrBlobSource* range = prBlobSourceCreateRange(prBlobFeedSource(feed), PrBlobRange{2, 4});
     CHECK(prBlobSourceNotifier(range) == prBlobSourceNotifier(prBlobFeedSource(feed)));
     prBlobFeedAppend(feed, prStringBytes("abc"));
     PrBlobProgress progress = prBlobSourceProgress(range);
@@ -288,7 +288,7 @@ TEST_CASE("a range of a feed arrives as the feed does") {
     CHECK(progress.available == 4);
     CHECK(progress.complete);
     // A source whose bytes are all there is complete.
-    PrBlobSource* memory = prBlobSourceCreateBlob(prBlobCopy(prStringBytes("all")));
+    const PrBlobSource* memory = prBlobSourceCreateBlob(prBlobCopy(prStringBytes("all")));
     CHECK(prBlobSourceNotifier(memory) == nullptr);
     progress = prBlobSourceProgress(memory);
     CHECK(progress.complete);

@@ -25,13 +25,13 @@ struct NetPeer {
     uint16_t tlsTruncating;
     uint16_t tlsExpired;
     uint16_t tlsUntrusted;
-    uint16_t http;              // HTTP over TCP
-    uint16_t https;             // HTTP over TLS
-    uint16_t ws;                // WebSocket over TCP
-    uint16_t wss;               // WebSocket over TLS
-    uint16_t comfy;             // a fake ComfyUI server, over TCP
-    uint16_t closed;            // a port that nothing listens on
-    PrBlob* PR_NULLABLE ca;     // DER
+    uint16_t http;                // HTTP over TCP
+    uint16_t https;               // HTTP over TLS
+    uint16_t ws;                  // WebSocket over TCP
+    uint16_t wss;                 // WebSocket over TLS
+    uint16_t comfy;               // a fake ComfyUI server, over TCP
+    uint16_t closed;              // a port that nothing listens on
+    const PrBlob* PR_NULLABLE ca; // DER
 };
 
 // Reads the peer from the directory that PR_NET_PEER names. Returns false if the tests run without the peer.

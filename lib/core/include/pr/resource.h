@@ -27,7 +27,7 @@ bool prResourceNameIsValid(PrStringView name);
 // Returns a blob of the bytes of the resource `name`, which the caller releases (prBlobRelease). The platform either
 // maps the resource or reads it. An empty resource gives a blob of no bytes. Returns null if `name` is not well formed
 // or the program has no such resource. May be called from any thread.
-PrBlob* PR_NULLABLE prResourceOpen(PrStringView name);
+const PrBlob* PR_NULLABLE prResourceOpen(PrStringView name);
 
 #if defined(__cplusplus)
 }

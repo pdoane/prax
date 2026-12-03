@@ -150,8 +150,7 @@ TEST_CASE("a compressed tiff is not supported, and one whose strips run past the
     for (uint32_t i = 0; i < 12; ++i)
         pixels.push(7);
     Array<uint8_t> file = writeTiff(TiffLayout{2, 2, 3, 2, 0xffff, 2, 5, false}, pixels);
-    PrImageSource source{};
-    source.memory = file;
+    PrByteView source = file;
     PrImageDecoder* decoder = nullptr;
     CHECK(testDecoderOpen(testCodec(), source, nullptr, &decoder) == PrStatus_NotSupported);
     file = writeTiff(TiffLayout{2, 2, 3, 2, 0xffff, 2, 1, false}, pixels);

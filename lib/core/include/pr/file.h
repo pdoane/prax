@@ -22,7 +22,7 @@ extern "C" {
 // Returns a blob of the bytes of the file at the UTF-8 `path`, which the caller releases (prBlobRelease). The platform
 // either maps the file or reads it, and the blob's bytes are those of the file when it was opened. An empty file gives
 // a blob of no bytes. Returns null if the file cannot be opened or is not a regular file.
-PrBlob* PR_NULLABLE prFileOpen(PrStringView path);
+const PrBlob* PR_NULLABLE prFileOpen(PrStringView path);
 
 // What a path names.
 enum {

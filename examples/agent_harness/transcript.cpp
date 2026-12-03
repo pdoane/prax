@@ -162,7 +162,7 @@ void indexWindow(PrJson* json, PrStringView window, bool head, SessionInfo& info
 
 // Reads the title and the directory of the session at `info.path`.
 void indexSession(PrJson* json, SessionInfo& info) {
-    PrBlob* blob = prFileOpen(info.path);
+    const PrBlob* blob = prFileOpen(info.path);
     if (blob == nullptr)
         return;
     PrByteView bytes = prBlobBytes(blob);
@@ -230,7 +230,7 @@ void addAgents(PrJson* json, PrStringView directory, Array<AgentInfo>& agents) {
         agent.path = joinPath(directory, file);
         String meta(prStringSlice(file, 0, file.count() - 6));
         meta.append(".meta.json");
-        if (PrBlob* blob = prFileOpen(joinPath(directory, meta))) {
+        if (const PrBlob* blob = prFileOpen(joinPath(directory, meta))) {
             PrByteView bytes = prBlobBytes(blob);
             if (prJsonParse(json, PrStringView{reinterpret_cast<const char*>(bytes.data), bytes.size}, nullptr)) {
                 agent.agentType = stringOf(json, 0, "agentType");
@@ -247,7 +247,7 @@ constexpr size_t kNoCall = ~size_t(0);
 
 // Returns where the transcript at `path` holds the call `toolUseId`, or kNoCall if it does not.
 size_t callAt(PrStringView path, PrStringView toolUseId) {
-    PrBlob* blob = toolUseId.size != 0 ? prFileOpen(path) : nullptr;
+    const PrBlob* blob = toolUseId.size != 0 ? prFileOpen(path) : nullptr;
     if (blob == nullptr)
         return kNoCall;
     PrByteView bytes = prBlobBytes(blob);
@@ -411,7 +411,7 @@ bool Transcript::refresh() {
     }
     if (info.size == consumed)
         return false;
-    PrBlob* blob = prFileOpen(path);
+    const PrBlob* blob = prFileOpen(path);
     if (blob == nullptr)
         return false;
     PrByteView bytes = prBlobBytes(blob);
@@ -429,7 +429,7 @@ bool Transcript::refresh() {
 }
 
 String Transcript::record(RecordRange range) const {
-    PrBlob* blob = prFileOpen(path);
+    const PrBlob* blob = prFileOpen(path);
     if (blob == nullptr)
         return String();
     PrByteView bytes = prBlobBytes(blob);

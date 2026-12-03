@@ -17,7 +17,7 @@ namespace {
 // An open document: the decoder, the bytes of the file that it reads, and the decoder of its thumbnail, if the
 // thumbnail is its preview.
 struct PsdReader : PrImageReader {
-    uint8_t* bytes;
+    const PrBlob* bytes;
     PrPsdDecoder* psd;
     PrImageDecoder* PR_NULLABLE thumbnail;
     PrImageFormat format;           // of the document's pixels
@@ -50,7 +50,7 @@ void close(PrImageReader* reader) {
     PsdReader* psd = static_cast<PsdReader*>(reader);
     prImageDecoderDestroy(psd->thumbnail);
     prPsdDecoderDestroy(psd->psd);
-    prMemoryFree(psd->bytes);
+    prBlobRelease(psd->bytes);
     prMemoryFree(psd);
 }
 
@@ -97,19 +97,17 @@ bool converts(const PrImageFormat& format, const PrImageFormat& to) {
         PrImageConversionFlag_AssumeSrgb) == PrStatus_Ok;
 }
 
-// Opens the thumbnail of `psd` through `set`, within what the document leaves of `limits`. Returns null if it does not
-// open as a preview: smaller than the document on an axis, larger on neither, and of pixels that convert to the
-// document's.
-PrImageDecoder* PR_NULLABLE openThumbnail(const PrImageCodecSet* set, const PrPsdInfo& psd, const PrImageFormat& format,
-        const PrImageLimits* limits) {
+// Opens the thumbnail of `psd`, whose file is `file`, through `set`, within what the document leaves of `limits`.
+// Returns null if it does not open as a preview: smaller than the document on an axis, larger on neither, and of pixels
+// that convert to the document's.
+PrImageDecoder* PR_NULLABLE openThumbnail(const PrImageCodecSet* set, const PrBlob* file, const PrPsdInfo& psd,
+        const PrImageFormat& format, const PrImageLimits* limits) {
     if (psd.thumbnail.size == 0)
         return nullptr;
     PrImageLimits thumbnailLimits = *limits;
     thumbnailLimits.workingBytes = limits->workingBytes - psd.workingBytes;
     PrImageDecoder* decoder = prImageDecoderCreate(set);
-    PrImageSource source{};
-    source.memory = psd.thumbnail;
-    const PrStatus status = prImageDecoderOpen(decoder, source, &thumbnailLimits);
+    const PrStatus status = imageOpenPart(decoder, file, psd.thumbnail, &thumbnailLimits);
     if (status == PrStatus_Ok) {
         const PrImageInfo& info = *prImageDecoderInfo(decoder);
         const PrUVec2 e = info.extent;
@@ -121,24 +119,20 @@ PrImageDecoder* PR_NULLABLE openThumbnail(const PrImageCodecSet* set, const PrPs
     return nullptr;
 }
 
-uint32_t headerBytes(const PrImageCodec*) {
-    return kPrPsdHeaderBytes;
-}
-
 bool supportsType(const PrImageCodec*, PrStringView type) {
     return type == "image/vnd.adobe.photoshop";
 }
 
-bool recognize(const PrImageCodec*, PrByteView prefix) {
-    return prPsdHasSignature(prefix);
+PrImageRecognition recognize(const PrImageCodec*, PrByteView prefix, bool complete, uint64_t* needed) {
+    return imageRecognizeSignature(prefix, complete, kPrPsdHeaderBytes, prPsdHasSignature, needed);
 }
 
-PrStatus open(const PrImageCodec*, const PrImageCodecSet* set, const PrImageSource* source, const PrImageLimits* limits,
+PrStatus open(const PrImageCodec*, const PrImageCodecSet* set, const PrBlob* blob, bool, const PrImageLimits* limits,
         PrImageReader* PR_NULLABLE* PR_NONNULL out, PrImageInfo* info) {
     *out = nullptr;
-    uint8_t* bytes = nullptr;
-    size_t size = 0;
-    PrStatus status = imageReadSource(source, *limits, sizeof(PsdReader), &bytes, &size);
+    const uint8_t* bytes = prBlobBytes(blob).data;
+    size_t size = prBlobBytes(blob).size;
+    PrStatus status = imageCheckBytes(blob, *limits, sizeof(PsdReader));
     if (status != PrStatus_Ok)
         return status;
     const PrPsdLimits psdLimits{
@@ -150,7 +144,6 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet* set, const PrImageSour
     PrPsdDecoder* psd = nullptr;
     status = prPsdDecoderCreate(PrByteView{bytes, size}, &psdLimits, size + sizeof(PsdReader), &psd);
     if (psd == nullptr) {
-        prMemoryFree(bytes);
         return status;
     }
     const PrPsdInfo& psdInfo = *prPsdDecoderInfo(psd);
@@ -160,7 +153,7 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet* set, const PrImageSour
         .alpha = PrImageAlpha(psdInfo.alpha ? PrImageAlpha_Straight : PrImageAlpha_None),
         .color = colorOf(psdInfo),
     };
-    PrImageDecoder* thumbnail = openThumbnail(set, psdInfo, format, limits);
+    PrImageDecoder* thumbnail = openThumbnail(set, blob, psdInfo, format, limits);
     *info = PrImageInfo{
         .extent = psdInfo.extent,
         .format = format,
@@ -182,7 +175,8 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet* set, const PrImageSour
         reader->readPreviewFn = readPreview;
         reader->previewEmbeddedFn = previewEmbedded;
     }
-    reader->bytes = bytes;
+    reader->bytes = blob;
+    prBlobRetain(blob);
     reader->psd = psd;
     reader->thumbnail = thumbnail;
     reader->format = format;
@@ -192,12 +186,7 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet* set, const PrImageSour
 }
 
 // The codec has no state, so one serves every call and nothing is destroyed.
-PrImageCodec gCodec = {
-    .headerBytesFn = headerBytes,
-    .supportsTypeFn = supportsType,
-    .recognizeFn = recognize,
-    .decoderOpenFn = open,
-};
+PrImageCodec gCodec = {.supportsTypeFn = supportsType, .recognizeFn = recognize, .decoderOpenFn = open};
 
 } // namespace
 

@@ -78,7 +78,7 @@ bool readLine(SuiteRender* out, PrStringView line, PrStringView root) {
         prTextBufferAppend(&file, value);
         PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();
         const PrFont* font = nullptr;
-        PrBlob* opened = prFileOpen(prTextBufferView(&file));
+        const PrBlob* opened = prFileOpen(prTextBufferView(&file));
         prTextBufferReset(&file);
         PrStatus status = opened != nullptr ? prFontCreate(opened, 0, nullptr, &font) : PrStatus_NotFound;
         prBlobRelease(opened);
@@ -121,7 +121,7 @@ bool readLine(SuiteRender* out, PrStringView line, PrStringView root) {
 
 // Reads the settings file at `path` into `out`.
 bool readFile(SuiteRender* out, PrStringView path, PrStringView root) {
-    PrBlob* blob = prFileOpen(path);
+    const PrBlob* blob = prFileOpen(path);
     if (blob == nullptr)
         return false;
     PrByteView mapping = prBlobBytes(blob);

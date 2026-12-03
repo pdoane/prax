@@ -29,7 +29,7 @@ namespace {
 Array<uint8_t> readFont(PrStringView name) {
     String path = format("{}/{}", PR_FONTS_DIR, name);
     Array<uint8_t> bytes;
-    PrBlob* file = prFileOpen(path);
+    const PrBlob* file = prFileOpen(path);
     if (file != nullptr) {
         bytes.append(prBlobBytes(file).data, uint32_t(prBlobBytes(file).size));
         prBlobRelease(file);

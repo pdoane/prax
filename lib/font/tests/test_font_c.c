@@ -8,7 +8,7 @@ int prTestFontCApi(void) {
     static const unsigned char bytes[] = {0, 1, 2, 3};
     const PrFont* font = NULL;
     PrByteView view = {bytes, sizeof(bytes)};
-    PrBlob* blob = prBlobCopy(view);
+    const PrBlob* blob = prBlobCopy(view);
     int result = prFontCreate(blob, 0, NULL, &font) != PrStatus_InvalidData;
     prBlobRelease(blob);
     result |= font != NULL;

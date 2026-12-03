@@ -358,7 +358,7 @@ const PrFont* PR_NULLABLE bundleFont(const char* file) {
     PrRawString name = prRawStringCopy("font_bundle/");
     prRawStringAppend(&name, file);
     const PrFont* PR_NULLABLE font = nullptr;
-    PrBlob* resource = prResourceOpen(prRawStringView(&name));
+    const PrBlob* resource = prResourceOpen(prRawStringView(&name));
     prRawStringReset(&name);
     if (resource != nullptr && prFontCreate(resource, 0, nullptr, &font) != PrStatus_Ok)
         font = nullptr;

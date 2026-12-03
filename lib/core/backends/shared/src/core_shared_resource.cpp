@@ -8,13 +8,13 @@
 
 namespace pr_impl {
 
-PrBlob* PR_NULLABLE resourceFileOpen(PrStringView directory, PrStringView name) {
+const PrBlob* PR_NULLABLE resourceFileOpen(PrStringView directory, PrStringView name) {
     if (directory.isEmpty())
         return nullptr;
     PrTextBuffer path{};
     prTextBufferAppend(&path, directory);
     prFilePathAppend(&path, name);
-    PrBlob* blob = prFileOpen(prTextBufferView(&path));
+    const PrBlob* blob = prFileOpen(prTextBufferView(&path));
     prTextBufferReset(&path);
     return blob;
 }

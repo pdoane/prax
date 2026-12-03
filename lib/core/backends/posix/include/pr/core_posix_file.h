@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 // Returns a blob of the file at `path`, which it maps, or null if the file cannot be mapped.
-PrBlob* PR_NULLABLE prCorePosixFileOpen(PrStringView path);
+const PrBlob* PR_NULLABLE prCorePosixFileOpen(PrStringView path);
 
 // Reads what the file system records about the file at `path` into `out`. Returns false if there is no such file or it
 // cannot be read.

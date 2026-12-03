@@ -370,7 +370,7 @@ int main(int argc, char** argv) {
     w.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     requestDevice(w);
     // The example's own video is its resource, and a video that the arguments name is a file of the host.
-    PrBlob* video = path.isEmpty() ? prResourceOpen("cat.mp4") : prFileOpen(path);
+    const PrBlob* video = path.isEmpty() ? prResourceOpen("cat.mp4") : prFileOpen(path);
     if (path.isEmpty())
         path = "cat.mp4";
     if (video == nullptr) {

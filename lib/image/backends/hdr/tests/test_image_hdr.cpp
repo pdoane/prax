@@ -54,8 +54,7 @@ struct Decoded {
 // read's otherwise.
 Decoded decodeHdr(const Array<uint8_t>& file, const PrImageLimits* PR_NULLABLE limits = nullptr) {
     Decoded decoded;
-    PrImageSource source{};
-    source.memory = PrByteView{file.data(), file.count()};
+    PrByteView source = PrByteView{file.data(), file.count()};
     PrImageDecoder* decoder = nullptr;
     decoded.status = testDecoderOpen(testCodec(), source, limits, &decoder);
     if (decoder == nullptr)

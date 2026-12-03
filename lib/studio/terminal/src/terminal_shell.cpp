@@ -46,7 +46,7 @@ PrRawString pathJoin(PrStringView directory, PrStringView part) {
 
 // Returns true if the file at `path` holds `bytes`.
 bool fileHolds(PrStringView path, PrByteView bytes) {
-    PrBlob* file = prFileOpen(path);
+    const PrBlob* file = prFileOpen(path);
     if (file == nullptr)
         return false;
     PrByteView held = prBlobBytes(file);

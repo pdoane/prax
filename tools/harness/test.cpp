@@ -87,7 +87,7 @@ String testFolder() {
 }
 
 Array<uint8_t> readFile(PrStringView path) {
-    PrBlob* blob = prFileOpen(path);
+    const PrBlob* blob = prFileOpen(path);
     REQUIRE_MESSAGE(blob != nullptr, "cannot read ", String(path));
     PrByteView read = prBlobBytes(blob);
     Array<uint8_t> bytes;

@@ -121,7 +121,7 @@ struct DomFetchRequest {
 struct DomFetchResult {
     PrStatus status;
     uint16_t responseStatus;        // the response's status (fetch/#concept-response-status), or 0 for a network error
-    PrBlob* PR_NULLABLE body;
+    const PrBlob* PR_NULLABLE body;
     PrStringView contentType;       // the MIME type that the Content-Type headers give, or the null view for none
     PrStringView contentLanguage;   // the Content-Language header, or the null view for none
     PrStringView url;               // the response's URL after redirects, without its fragment, or the null view

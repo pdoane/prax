@@ -93,7 +93,7 @@ PrFontSystem* PR_NULLABLE useFonts(PrFontSet* fonts) {
         prFontSetSetSystem(fonts, system);
         return system;
     }
-    PrBlob* resource = prResourceOpen(kPackagedFont);
+    const PrBlob* resource = prResourceOpen(kPackagedFont);
     const PrFont* font = nullptr;
     if (resource != nullptr && prFontCreate(resource, 0, nullptr, &font) == PrStatus_Ok) {
         PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();

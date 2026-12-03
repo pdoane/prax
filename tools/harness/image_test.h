@@ -47,8 +47,8 @@ inline const PrImageCodecSet* testCodec() {
 
 // Creates a decoder of `codec` and opens `source` with it. Returns the status of the open. `*out` is the decoder if the
 // status is Ok or Truncated, and null otherwise.
-inline PrStatus testDecoderOpen(const PrImageCodecSet* codec, PrImageSource source, const PrImageLimits* PR_NULLABLE limits,
-        PrImageDecoder* PR_NULLABLE* PR_NONNULL out) {
+inline PrStatus testDecoderOpenSource(const PrImageCodecSet* codec, const PrBlobSource* source,
+        const PrImageLimits* PR_NULLABLE limits, PrImageDecoder* PR_NULLABLE* PR_NONNULL out) {
     PrImageDecoder* decoder = prImageDecoderCreate(codec);
     PrStatus status = prImageDecoderOpen(decoder, source, limits);
     if (status != PrStatus_Ok && status != PrStatus_Truncated) {
@@ -59,14 +59,23 @@ inline PrStatus testDecoderOpen(const PrImageCodecSet* codec, PrImageSource sour
     return status;
 }
 
+// Opens a copy of `bytes`, the whole of an image, as testDecoderOpenSource opens a source.
+inline PrStatus testDecoderOpen(const PrImageCodecSet* codec, PrByteView bytes, const PrImageLimits* PR_NULLABLE limits,
+        PrImageDecoder* PR_NULLABLE* PR_NONNULL out) {
+    const PrBlob* blob = prBlobCopy(bytes);
+    const PrBlobSource* source = prBlobSourceCreateBlob(blob);
+    PrStatus status = testDecoderOpenSource(codec, source, limits, out);
+    prBlobSourceRelease(source);
+    prBlobRelease(blob);
+    return status;
+}
+
 // Returns a decoder of the test codec with the image in `bytes` open, or null if the image does not open.
 inline PrImageDecoder* PR_NULLABLE testImageOpen(const uint8_t* PR_NULLABLE bytes, size_t size) {
     if (bytes == nullptr && size != 0)
         return nullptr;
-    PrImageSource source{};
-    source.memory = PrByteView{bytes, size};
     PrImageDecoder* decoder = nullptr;
-    testDecoderOpen(testCodec(), source, nullptr, &decoder);
+    testDecoderOpen(testCodec(), PrByteView{bytes, size}, nullptr, &decoder);
     return decoder;
 }
 

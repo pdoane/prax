@@ -160,7 +160,7 @@ TEST_CASE("a jpeg appended in pieces of any size decodes as it arrives, with wor
     const char* kNames[2] = {"jpeg/baseline.jpg", "jpeg/progressive.jpg"};
     for (const char* name : kNames) {
         CAPTURE(name);
-        PrBlob* blob = prResourceOpen(name);
+        const PrBlob* blob = prResourceOpen(name);
         REQUIRE(blob != nullptr);
         const PrByteView file = prBlobBytes(blob);
         PrJpegDecoder* whole = nullptr;

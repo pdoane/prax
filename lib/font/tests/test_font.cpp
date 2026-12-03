@@ -232,8 +232,9 @@ const PrFont* PR_NULLABLE systemEmoji() {
 Array<uint8_t> decodeGlyphImage(PrImageCodecSet* codec, const PrFontGlyphImage& image) {
     PrImageDecoder* decoder = prImageDecoderCreate(codec);
     Array<uint8_t> pixels;
-    PrImageSource source{};
-    source.memory = image.bytes;
+    const PrBlob* blob = prBlobCopy(image.bytes);
+    const PrBlobSource* source = prBlobSourceCreateBlob(blob);
+    prBlobRelease(blob);
     if (prImageDecoderOpen(decoder, source, nullptr) == PrStatus_Ok) {
         const PrUVec2 extent = prImageDecoderInfo(decoder)->extent;
         pixels.resize(extent.x * extent.y * 4);
@@ -243,6 +244,7 @@ Array<uint8_t> decodeGlyphImage(PrImageCodecSet* codec, const PrFontGlyphImage& 
             pixels.clear();
     }
     prImageDecoderDestroy(decoder);
+    prBlobSourceRelease(source);
     return pixels;
 }
 

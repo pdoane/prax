@@ -32,7 +32,7 @@ constexpr uint32_t kMaxPreviews = 3;
 // An open JPEG. It holds the decoder, the bytes of the file that the decoder reads, the decoder of the embedded
 // thumbnail, and the previews, largest first.
 struct JpegReader : PrImageReader {
-    uint8_t* bytes;
+    const PrBlob* bytes;
     PrJpegDecoder* jpeg;
     PrJpegDecoder* PR_NULLABLE thumbnail;
     PrStatus openStatus;    // Ok, or Truncated for a file that ends early
@@ -72,7 +72,7 @@ void close(PrImageReader* reader) {
     JpegReader* jpeg = static_cast<JpegReader*>(reader);
     prJpegDecoderDestroy(jpeg->thumbnail);
     prJpegDecoderDestroy(jpeg->jpeg);
-    prMemoryFree(jpeg->bytes);
+    prBlobRelease(jpeg->bytes);
     prMemoryFree(jpeg);
 }
 
@@ -105,16 +105,12 @@ PrStatus readPreview(PrImageReader* reader, uint32_t preview, PrPixels output) {
     return status == PrStatus_Ok ? jpeg->openStatus : status;
 }
 
-uint32_t headerBytes(const PrImageCodec*) {
-    return kPrJpegSignatureBytes;
-}
-
 bool supportsType(const PrImageCodec*, PrStringView type) {
     return type == "image/jpeg";
 }
 
-bool recognize(const PrImageCodec*, PrByteView prefix) {
-    return prJpegHasSignature(prefix);
+PrImageRecognition recognize(const PrImageCodec*, PrByteView prefix, bool complete, uint64_t* needed) {
+    return imageRecognizeSignature(prefix, complete, kPrJpegSignatureBytes, prJpegHasSignature, needed);
 }
 
 // Returns the image interface's info of the JPEG of `jpegInfo`, without previews.
@@ -162,8 +158,10 @@ uint64_t work(const PrImageReader* reader) {
     return prJpegDecoderWork(static_cast<const JpegReader*>(reader)->jpeg);
 }
 
-// A reader of appended bytes reads the image at its full extent, and has no previews.
-PrStatus streamOpen(const PrImageCodec*, const PrImageLimits* limits, PrImageReader* PR_NULLABLE* PR_NONNULL out) {
+// A reader of appended bytes reads the image at its full extent, and has no previews. Opens a reader of the incomplete
+// bytes in `blob`, which decodes them and the bytes that arrive after them.
+PrStatus openArriving(const PrBlob* blob, const PrImageLimits* limits, PrImageReader* PR_NULLABLE* PR_NONNULL out,
+        PrImageInfo* info) {
     const PrJpegLimits jpegLimits{
         .pixels = limits->pixels,
         .workingBytes = limits->workingBytes,
@@ -183,16 +181,23 @@ PrStatus streamOpen(const PrImageCodec*, const PrImageLimits* limits, PrImageRea
     reader->workFn = work;
     reader->jpeg = jpeg;
     reader->openStatus = PrStatus_Truncated;
+    status = append(reader, prBlobBytes(blob), false, info);
+    if (status != PrStatus_Ok && status != PrStatus_Truncated) {
+        close(reader);
+        return status;
+    }
     *out = reader;
-    return PrStatus_Ok;
+    return status;
 }
 
-PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrImageSource* source, const PrImageLimits* limits,
+PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrBlob* blob, bool complete, const PrImageLimits* limits,
         PrImageReader* PR_NULLABLE* PR_NONNULL out, PrImageInfo* info) {
     *out = nullptr;
-    uint8_t* bytes = nullptr;
-    size_t size = 0;
-    PrStatus status = imageReadSource(source, *limits, sizeof(JpegReader), &bytes, &size);
+    if (!complete)
+        return openArriving(blob, limits, out, info);
+    const uint8_t* bytes = prBlobBytes(blob).data;
+    size_t size = prBlobBytes(blob).size;
+    PrStatus status = imageCheckBytes(blob, *limits, sizeof(JpegReader));
     if (status != PrStatus_Ok)
         return status;
     const PrJpegLimits jpegLimits{
@@ -205,7 +210,6 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrImageSource* 
     PrJpegDecoder* jpeg = nullptr;
     status = prJpegDecoderCreate(PrByteView{bytes, size}, &jpegLimits, size + sizeof(JpegReader), &jpeg);
     if (jpeg == nullptr) {
-        prMemoryFree(bytes);
         return status;
     }
     const PrJpegInfo& jpegInfo = *prJpegDecoderInfo(jpeg);
@@ -242,7 +246,8 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrImageSource* 
         reader->previews[at] = JpegPreview{0, extent};
         ++info->previewCount;
     }
-    reader->bytes = bytes;
+    reader->bytes = blob;
+    prBlobRetain(blob);
     reader->jpeg = jpeg;
     reader->openStatus = status;
     *out = reader;
@@ -251,11 +256,10 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrImageSource* 
 
 // The codec has no state, so one serves every call and nothing is destroyed.
 PrImageCodec gCodec = {
-    .headerBytesFn = headerBytes,
     .supportsTypeFn = supportsType,
     .recognizeFn = recognize,
     .decoderOpenFn = open,
-    .streamOpenFn = streamOpen,
+    .streams = true,
 };
 
 } // namespace

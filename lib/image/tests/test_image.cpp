@@ -1,4 +1,5 @@
 #include "pr/array.h"
+#include "pr/blob.h"
 #include "pr/image.h"
 #include "pr/image_backend.h"
 #include "pr/image_exif.h"
@@ -21,30 +22,38 @@ PrImageFormat rgbaFormat() {
     };
 }
 
+// A source of 8 bytes, or of the first `size` of them, which counts its reads and fails them with `result`.
 struct Reader {
     uint8_t bytes[8] = {'t', 'e', 's', 't', 1, 2, 3, 4};
+    uint64_t size = sizeof(bytes);
     uint32_t reads = 0;
-    uint64_t lastOffset = 0;
-    size_t lastSize = 0;
+    PrBlobRange lastRange = {};
     PrStatus result = PrStatus_Ok;
+    const PrBlobSource* made = nullptr;
 
-    static PrStatus read(void* context, uint64_t offset, void* out, size_t size) {
+    ~Reader() { prBlobSourceRelease(made); }
+
+    static void start(void* PR_NULLABLE context, PrBlobRead* read) {
         Reader& reader = *static_cast<Reader*>(context);
         ++reader.reads;
-        reader.lastOffset = offset;
-        reader.lastSize = size;
+        reader.lastRange = prBlobReadRange(read);
         if (reader.result != PrStatus_Ok) {
-            return reader.result;
+            prBlobReadComplete(read, reader.result, nullptr, 0);
+            return;
         }
-        if (offset > sizeof(reader.bytes) || size > sizeof(reader.bytes) - size_t(offset)) {
-            return PrStatus_Io;
-        }
-        prMemCopy(out, reader.bytes + offset, size);
-        return PrStatus_Ok;
+        const PrBlob* all = prBlobCreate(PrByteView{reader.bytes, size_t(reader.size)},
+            [](void* PR_NULLABLE, PrByteView) {}, nullptr);
+        const PrBlob* range = prBlobSlice(all, reader.lastRange.offset, reader.lastRange.size);
+        prBlobRelease(all);
+        prBlobReadComplete(read, PrStatus_Ok, range, 0);
     }
 
-    PrImageSource source() {
-        return {.readAt = read, .stream = {this, sizeof(bytes)}};
+    const PrBlobSource* source() {
+        if (made == nullptr) {
+            PrBlobSourceDesc desc{.start = start, .context = this, .size = size};
+            made = prBlobSourceCreate(&desc);
+        }
+        return made;
     }
 };
 
@@ -67,7 +76,7 @@ struct FakeCodec {
     mutable uint32_t opens = 0;
     mutable uint32_t closes = 0;
     mutable uint32_t decodes = 0;
-    bool rereadPrefix = false;
+    mutable PrByteView opened = {};
     PrStatus openResult = PrStatus_Ok;
     PrImageInfo info = {.extent = {2, 2}, .format = rgbaFormat(), .frameCount = 1, .playCount = 1};
 
@@ -79,33 +88,29 @@ struct FakeCodec {
         return *reinterpret_cast<const FakeCodec*>(codec);
     }
 
-    static uint32_t headerBytesOf(const PrImageCodec* codec) {
-        return reinterpret_cast<const FakeCodec*>(codec)->headerBytes;
-    }
-
     static bool supportsType(const PrImageCodec*, PrStringView type) {
         return type.size == 10 && prMemCompare(type.data, "image/test", 10) == 0;
     }
 
-    static bool recognize(const PrImageCodec* codec, PrByteView prefix) {
+    // Recognizes an image by its first `headerBytes` bytes, which begin with a 't'.
+    static PrImageRecognition recognize(const PrImageCodec* codec, PrByteView prefix, bool complete, uint64_t* needed) {
         const FakeCodec& fake = of(codec);
         ++fake.classifications;
         fake.prefixSize = prefix.size;
-        return fake.matches && prefix.size != 0 && prefix.data[0] == 't';
+        if (prefix.size < fake.headerBytes && !complete) {
+            *needed = fake.headerBytes;
+            return PrImageRecognition_More;
+        }
+        const bool matches = fake.matches && prefix.size != 0 && prefix.data[0] == 't';
+        return matches ? PrImageRecognition_Yes : PrImageRecognition_No;
     }
 
-    static PrStatus open(const PrImageCodec* codec, const PrImageCodecSet*, const PrImageSource* source,
+    static PrStatus open(const PrImageCodec* codec, const PrImageCodecSet*, const PrBlob* bytes, bool,
             const PrImageLimits*, PrImageReader** out, PrImageInfo* info) {
         const FakeCodec& fake = of(codec);
         ++fake.opens;
+        fake.opened = prBlobBytes(bytes);
         *out = nullptr;
-        if (fake.rereadPrefix) {
-            uint8_t prefix[4] = {};
-            PrStatus read = prImageSourceRead(source, 0, prefix, sizeof(prefix));
-            if (read != PrStatus_Ok) {
-                return read;
-            }
-        }
         if (fake.openResult == PrStatus_Ok || fake.openResult == PrStatus_Truncated) {
             fake.reader.fake = &fake;
             fake.reader.closeFn = close;
@@ -143,12 +148,7 @@ struct FakeCodec {
     // Returns a set of this codec alone, which the fake keeps.
     const PrImageCodecSet* codec(uint32_t size = 4) {
         headerBytes = size;
-        record = PrImageCodec{
-            .headerBytesFn = headerBytesOf,
-            .supportsTypeFn = supportsType,
-            .recognizeFn = recognize,
-            .decoderOpenFn = open,
-        };
+        record = PrImageCodec{.supportsTypeFn = supportsType, .recognizeFn = recognize, .decoderOpenFn = open};
         PrImageCodec* member = &record;
         set = prImageCodecSetCreate(&member, 1);
         return set;
@@ -252,7 +252,7 @@ TEST_CASE("the public header compiles as C") {
     CHECK(prTestImageCApi() == 0);
 }
 
-TEST_CASE("a decoder reads the codec's prefix once and opens images one at a time") {
+TEST_CASE("a decoder reads complete bytes once and opens images one at a time") {
     Reader reader;
     FakeCodec fake;
     const PrImageCodecSet* codec = fake.codec(6);
@@ -260,8 +260,8 @@ TEST_CASE("a decoder reads the codec's prefix once and opens images one at a tim
     CHECK(fake.opens == 0);
     REQUIRE(prImageDecoderOpen(decoder, reader.source(), nullptr) == PrStatus_Ok);
     CHECK(reader.reads == 1);
-    CHECK(reader.lastOffset == 0);
-    CHECK(reader.lastSize == 6);
+    CHECK(reader.lastRange.offset == 0);
+    CHECK(reader.lastRange.size == kPrBlobSizeUnknown);
     CHECK(fake.classifications == 1);
     CHECK(fake.opens == 1);
     REQUIRE(prImageDecoderOpen(decoder, reader.source(), nullptr) == PrStatus_Ok);
@@ -278,27 +278,89 @@ TEST_CASE("a decoder reads the codec's prefix once and opens images one at a tim
 
 TEST_CASE("image classification shares the available short prefix") {
     Reader reader;
-    PrImageSource source = reader.source();
-    source.stream.size = 2;
+    reader.size = 2;
     FakeCodec fake;
     const PrImageCodecSet* codec = fake.codec(8);
     PrImageDecoder* decoder = prImageDecoderCreate(codec);
-    REQUIRE(prImageDecoderOpen(decoder, source, nullptr) == PrStatus_Ok);
+    REQUIRE(prImageDecoderOpen(decoder, reader.source(), nullptr) == PrStatus_Ok);
     CHECK(reader.reads == 1);
-    CHECK(reader.lastSize == 2);
     CHECK(fake.prefixSize == 2);
     prImageDecoderDestroy(decoder);
 }
 
-TEST_CASE("codec inspection reuses the prefix without another positioned read") {
+TEST_CASE("a codec reads the source's bytes without a copy") {
     Reader reader;
     FakeCodec fake;
-    fake.rereadPrefix = true;
     const PrImageCodecSet* codec = fake.codec();
     PrImageDecoder* decoder = prImageDecoderCreate(codec);
     REQUIRE(prImageDecoderOpen(decoder, reader.source(), nullptr) == PrStatus_Ok);
-    CHECK(reader.reads == 1);
+    CHECK(fake.opened.data == reader.bytes);
+    CHECK(fake.opened.size == sizeof(reader.bytes));
     prImageDecoderDestroy(decoder);
+}
+
+TEST_CASE("a codec that does not stream opens once the bytes are complete") {
+    Reader reader;
+    FakeCodec fake;
+    const PrImageCodecSet* codec = fake.codec();
+    PrBlobFeed* feed = prBlobFeedCreate(sizeof(reader.bytes));
+    prBlobFeedAppend(feed, PrByteView{reader.bytes, 5});
+    PrImageDecoder* decoder = prImageDecoderCreate(codec);
+    CHECK(prImageDecoderOpen(decoder, prBlobFeedSource(feed), nullptr) == PrStatus_Truncated);
+    CHECK(fake.classifications == 1);
+    CHECK(fake.opens == 0);
+    CHECK(prImageDecoderInfo(decoder)->extent.x == 0);
+    prBlobFeedAppend(feed, PrByteView{reader.bytes + 5, 3});
+    CHECK(prImageDecoderUpdate(decoder) == PrStatus_Truncated);
+    CHECK(fake.opens == 0);
+    prBlobFeedEnd(feed);
+    REQUIRE(prImageDecoderUpdate(decoder) == PrStatus_Ok);
+    CHECK(fake.classifications == 1);
+    CHECK(fake.opens == 1);
+    CHECK(fake.opened.size == sizeof(reader.bytes));
+    CHECK(prImageDecoderInfo(decoder)->extent.x == 2);
+    CHECK(prImageDecoderUpdate(decoder) == PrStatus_Ok);
+    CHECK(fake.opens == 1);
+    prImageDecoderDestroy(decoder);
+    prBlobFeedDestroy(feed);
+}
+
+TEST_CASE("bytes that fail end where they stopped, and settle the decoder") {
+    Reader reader;
+    FakeCodec fake;
+    fake.openResult = PrStatus_Truncated;
+    const PrImageCodecSet* codec = fake.codec(2);
+    PrBlobFeed* feed = prBlobFeedCreate(sizeof(reader.bytes));
+    prBlobFeedAppend(feed, PrByteView{reader.bytes, 5});
+    PrImageDecoder* decoder = prImageDecoderCreate(codec);
+    CHECK(prImageDecoderOpen(decoder, prBlobFeedSource(feed), nullptr) == PrStatus_Truncated);
+    CHECK(fake.opens == 0);
+    prBlobFeedFail(feed, PrStatus_Io);
+    // The codec opens the bytes that arrived, as bytes that nothing follows, and the image stays open.
+    CHECK(prImageDecoderUpdate(decoder) == PrStatus_Truncated);
+    CHECK(fake.opens == 1);
+    CHECK(fake.opened.size == 5);
+    CHECK(prImageDecoderInfo(decoder)->extent.x == 2);
+    CHECK(prImageDecoderUpdate(decoder) == PrStatus_Truncated);
+    CHECK(fake.opens == 1);
+    prImageDecoderDestroy(decoder);
+    prBlobFeedDestroy(feed);
+}
+
+TEST_CASE("bytes that fail before a codec recognizes them fail the open with the source's failure") {
+    Reader reader;
+    FakeCodec fake;
+    fake.matches = false;
+    const PrImageCodecSet* codec = fake.codec(4);
+    PrBlobFeed* feed = prBlobFeedCreate(sizeof(reader.bytes));
+    prBlobFeedAppend(feed, PrByteView{reader.bytes, 2});
+    prBlobFeedFail(feed, PrStatus_Io);
+    PrImageDecoder* decoder = prImageDecoderCreate(codec);
+    CHECK(prImageDecoderOpen(decoder, prBlobFeedSource(feed), nullptr) == PrStatus_Io);
+    CHECK(fake.prefixSize == 2);
+    CHECK(fake.opens == 0);
+    prImageDecoderDestroy(decoder);
+    prBlobFeedDestroy(feed);
 }
 
 TEST_CASE("unmatched image codecs do not open a decoder") {
@@ -331,24 +393,6 @@ TEST_CASE("a failed open leaves no image open") {
     }
 }
 
-TEST_CASE("image source bounds are checked before callbacks") {
-    Reader reader;
-    PrImageSource source = reader.source();
-    uint8_t result[4] = {};
-    CHECK(prImageSourceRead(&source, 6, result, 4) != PrStatus_Ok);
-    CHECK(prImageSourceRead(&source, UINT64_MAX, result, 2) != PrStatus_Ok);
-    CHECK(reader.reads == 0);
-    REQUIRE(prImageSourceRead(&source, 4, result, 4) == PrStatus_Ok);
-    CHECK(result[0] == 1);
-    CHECK(result[3] == 4);
-    CHECK(reader.reads == 1);
-    source = {.memory = {reader.bytes, sizeof(reader.bytes)}};
-    REQUIRE(prImageSourceRead(&source, 4, result, 4) == PrStatus_Ok);
-    CHECK(result[0] == 1);
-    CHECK(result[3] == 4);
-    CHECK(prImageSourceRead(&source, 7, result, 2) != PrStatus_Ok);
-}
-
 TEST_CASE("image dispatch propagates source I/O failure without classification") {
     Reader reader;
     reader.result = PrStatus_Io;
@@ -362,25 +406,59 @@ TEST_CASE("image dispatch propagates source I/O failure without classification")
     CHECK(fake.opens == 0);
 }
 
-TEST_CASE("image dispatch applies input and header ceilings before reading") {
-    const bool inputLimits[] = {false, true};
-    for (bool inputLimit : inputLimits) {
-        Reader reader;
-        FakeCodec fake;
-        const PrImageCodecSet* codec = fake.codec();
-        PrImageLimits limits = prImageLimitsDefault();
-        if (inputLimit) {
-            limits.inputBytes = 7;
-        } else {
-            limits.headerBytes = 3;
-        }
-        PrImageDecoder* decoder = prImageDecoderCreate(codec);
-        CHECK(prImageDecoderOpen(decoder, reader.source(), &limits) == PrStatus_Limit);
-        CHECK(prImageDecoderInfo(decoder)->frameCount == 0);
-        prImageDecoderDestroy(decoder);
-        CHECK(reader.reads == 0);
-        CHECK(fake.opens == 0);
+TEST_CASE("image dispatch applies the input ceiling before reading") {
+    Reader reader;
+    FakeCodec fake;
+    const PrImageCodecSet* codec = fake.codec();
+    PrImageLimits limits = prImageLimitsDefault();
+    limits.inputBytes = 7;
+    PrImageDecoder* decoder = prImageDecoderCreate(codec);
+    CHECK(prImageDecoderOpen(decoder, reader.source(), &limits) == PrStatus_Limit);
+    CHECK(prImageDecoderInfo(decoder)->frameCount == 0);
+    prImageDecoderDestroy(decoder);
+    CHECK(reader.reads == 0);
+    CHECK(fake.opens == 0);
+}
+
+TEST_CASE("a codec that needs more bytes to recognize an image than the limits allow fails the open") {
+    Reader reader;
+    FakeCodec fake;
+    const PrImageCodecSet* codec = fake.codec(4);
+    PrImageLimits limits = prImageLimitsDefault();
+    limits.headerBytes = 3;
+    PrImageDecoder* decoder = prImageDecoderCreate(codec);
+    CHECK(prImageDecoderOpen(decoder, reader.source(), &limits) == PrStatus_Limit);
+    CHECK(fake.prefixSize == 3);
+    CHECK(fake.opens == 0);
+    limits.headerBytes = 4;
+    CHECK(prImageDecoderOpen(decoder, reader.source(), &limits) == PrStatus_Ok);
+    prImageDecoderDestroy(decoder);
+}
+
+TEST_CASE("a codec is asked again once the bytes that it needs to recognize an image arrive") {
+    Reader reader;
+    FakeCodec fake;
+    const PrImageCodecSet* codec = fake.codec(6);
+    PrBlobFeed* feed = prBlobFeedCreate(sizeof(reader.bytes));
+    PrImageDecoder* decoder = prImageDecoderCreate(codec);
+    CHECK(prImageDecoderOpen(decoder, prBlobFeedSource(feed), nullptr) == PrStatus_Truncated);
+    CHECK(fake.classifications == 1);
+    for (uint32_t i = 0; i < 5; ++i) {
+        prBlobFeedAppend(feed, PrByteView{reader.bytes + i, 1});
+        CHECK(prImageDecoderUpdate(decoder) == PrStatus_Truncated);
     }
+    CHECK(fake.classifications == 1);
+    prBlobFeedAppend(feed, PrByteView{reader.bytes + 5, 1});
+    CHECK(prImageDecoderUpdate(decoder) == PrStatus_Truncated);
+    CHECK(fake.classifications == 2);
+    CHECK(fake.prefixSize == 6);
+    prBlobFeedAppend(feed, PrByteView{reader.bytes + 6, 2});
+    prBlobFeedEnd(feed);
+    CHECK(prImageDecoderUpdate(decoder) == PrStatus_Ok);
+    CHECK(fake.classifications == 2);
+    CHECK(fake.opens == 1);
+    prImageDecoderDestroy(decoder);
+    prBlobFeedDestroy(feed);
 }
 
 TEST_CASE("image dispatch rejects malformed descriptions and closes codec handles") {

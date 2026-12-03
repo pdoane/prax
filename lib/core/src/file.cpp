@@ -108,7 +108,7 @@ void appendParts(PrTextBuffer* out, uint32_t rootEnd, PrStringView path, size_t 
 
 using namespace pr_impl;
 
-PrBlob* PR_NULLABLE prFileOpen(PrStringView path) {
+const PrBlob* PR_NULLABLE prFileOpen(PrStringView path) {
     return PR_PLATFORM_FILE_OPEN(path);
 }
 

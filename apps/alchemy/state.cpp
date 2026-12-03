@@ -937,9 +937,7 @@ PrUVec2 selectedPixels(AppState& state, Array<uint8_t>* pixels) {
     const GalleryEntry* entry = gallerySelected(state.gallery);
     if (entry == nullptr)
         return PrUVec2{0, 0};
-    Array<uint8_t> bytes = readFile(entry->path);
-    PrImageSource source{};
-    source.memory = bytes;
+    const PrBlobSource* source = prBlobSourceCreateFile(entry->path);
     PrImageDecoder* decoder = prImageDecoderCreate(state.codec);
     PrUVec2 extent{0, 0};
     if (prImageDecoderOpen(decoder, source, nullptr) == PrStatus_Ok) {
@@ -952,6 +950,7 @@ PrUVec2 selectedPixels(AppState& state, Array<uint8_t>* pixels) {
             extent = shown;
     }
     prImageDecoderDestroy(decoder);
+    prBlobSourceRelease(source);
     return extent;
 }
 

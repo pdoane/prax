@@ -28,10 +28,10 @@ PrRawString executablePath() {
 
 using namespace pr_impl;
 
-PrBlob* PR_NULLABLE prCorePosixResourceOpen(PrStringView name) {
+const PrBlob* PR_NULLABLE prCorePosixResourceOpen(PrStringView name) {
     PrRawString executable = executablePath();
     PrRawString directory = resourceDirectoryBeside(prRawStringView(&executable));
-    PrBlob* blob = resourceFileOpen(prRawStringView(&directory), name);
+    const PrBlob* blob = resourceFileOpen(prRawStringView(&directory), name);
     prRawStringReset(&directory);
     prRawStringReset(&executable);
     return blob;

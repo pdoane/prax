@@ -451,7 +451,7 @@ void decoderAudioWait(PrMediaDecoder* decoder, uint32_t frames) {
     prMediaAudioQueueWait(static_cast<AppleDecoder*>(decoder)->queue, frames);
 }
 
-PrStatus decoderCreate(PrMediaCodec*, PrBlob* blob, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
+PrStatus decoderCreate(PrMediaCodec*, const PrBlob* blob, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
     @autoreleasepool {
         PrByteView bytes = prBlobBytes(blob);
         NSString* type = containerType(bytes);

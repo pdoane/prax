@@ -464,8 +464,8 @@ TEST_CASE("a format set opens bytes with the first format of their media type th
     PrTextureFormatSet* opener = prTextureFormatSetCreate(formats, 3);
     CHECK(prTextureFormatSetSupportsType(opener, "image/png"));
     CHECK(!prTextureFormatSetSupportsType(opener, "image/jpeg"));
-    PrBlob* blob = prBlobCopy(PrByteView{kPngSignature, sizeof(kPngSignature)});
-    PrBlobSource* bytes = prBlobSourceCreateBlob(blob);
+    const PrBlob* blob = prBlobCopy(PrByteView{kPngSignature, sizeof(kPngSignature)});
+    const PrBlobSource* bytes = prBlobSourceCreateBlob(blob);
     prBlobRelease(blob);
     const PrTextureSource* source = nullptr;
     CHECK(textureOpenAwait(opener, bytes, "a.png", nullptr, &source) == PrStatus_InvalidData);

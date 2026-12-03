@@ -312,6 +312,40 @@ PrTextureCache* cacheOn(PrGpuDevice* device) {
     return prTextureCacheCreate(&desc);
 }
 
+// Opens the whole of `file` with `decoder`. Returns the status of the open.
+PrStatus openWhole(PrImageDecoder* decoder, const Array<uint8_t>& file) {
+    const PrBlob* blob = prBlobCopy(file);
+    const PrBlobSource* source = prBlobSourceCreateBlob(blob);
+    PrStatus status = prImageDecoderOpen(decoder, source, nullptr);
+    prBlobSourceRelease(source);
+    prBlobRelease(blob);
+    return status;
+}
+
+// A decoder of the bytes of a feed, which a test appends in pieces as they would arrive.
+struct Arriving {
+    PrBlobFeed* feed = prBlobFeedCreate(kPrBlobSizeUnknown);
+    PrImageDecoder* decoder;
+    bool opened = false;
+
+    explicit Arriving(const PrImageCodecSet* images) : decoder(prImageDecoderCreate(images)) {}
+    ~Arriving() {
+        prImageDecoderDestroy(decoder);
+        prBlobFeedDestroy(feed);
+    }
+
+    // Appends `bytes`, the last of the file if `end` is set, and returns the status of the decoder's update.
+    PrStatus append(PrByteView bytes, bool end) {
+        prBlobFeedAppend(feed, bytes);
+        if (end)
+            prBlobFeedEnd(feed);
+        if (opened)
+            return prImageDecoderUpdate(decoder);
+        opened = true;
+        return prImageDecoderOpen(decoder, prBlobFeedSource(feed), nullptr);
+    }
+};
+
 } // namespace
 
 } // namespace pr_impl
@@ -414,7 +448,7 @@ TEST_CASE("an interlaced PNG fed in pieces shows the whole picture coarsely befo
 
 TEST_CASE("a progressive JPEG fed in pieces shows the whole picture at the precision of its scans so far") {
     Formats formats;
-    PrBlob* blob = prResourceOpen("stream/progressive.jpg");
+    const PrBlob* blob = prResourceOpen("stream/progressive.jpg");
     REQUIRE(blob != nullptr);
     Array<uint8_t> file;
     file.append(prBlobBytes(blob));
@@ -644,8 +678,8 @@ TEST_CASE("an ask that does not play shows an image whose bytes are arriving as 
 
 TEST_CASE("an image decodes as its bytes arrive in pieces of any size, with work proportional to the file") {
     Formats formats;
-    PrBlob* jpeg = prResourceOpen("stream/progressive.jpg");
-    PrBlob* baseline = prResourceOpen("stream/baseline.jpg");
+    const PrBlob* jpeg = prResourceOpen("stream/progressive.jpg");
+    const PrBlob* baseline = prResourceOpen("stream/baseline.jpg");
     REQUIRE(jpeg != nullptr);
     REQUIRE(baseline != nullptr);
     Array<uint8_t> files[5];
@@ -658,9 +692,7 @@ TEST_CASE("an image decodes as its bytes arrive in pieces of any size, with work
     prBlobRelease(baseline);
     for (const Array<uint8_t>& file : files) {
         PrImageDecoder* whole = prImageDecoderCreate(formats.images);
-        PrImageSource source{};
-        source.memory = PrByteView{file.data(), file.count()};
-        REQUIRE(prImageDecoderOpen(whole, source, nullptr) == PrStatus_Ok);
+        REQUIRE(openWhole(whole, file) == PrStatus_Ok);
         const PrUVec2 extent = prImageDecoderInfo(whole)->extent;
         const uint32_t frames = prImageDecoderInfo(whole)->frameCount;
         Array<uint8_t> expected(extent.x * extent.y * 4);
@@ -668,12 +700,12 @@ TEST_CASE("an image decodes as its bytes arrive in pieces of any size, with work
         const uint32_t kPieces[3] = {1, 6, 4096};
         for (uint32_t piece : kPieces) {
             CAPTURE(piece);
-            PrImageDecoder* decoder = prImageDecoderCreate(formats.images);
-            REQUIRE(prImageDecoderOpenStream(decoder, nullptr) == PrStatus_Ok);
+            Arriving arriving(formats.images);
+            PrImageDecoder* decoder = arriving.decoder;
             PrStatus status = PrStatus_Truncated;
             for (uint32_t at = 0; at < file.count(); at += piece) {
                 uint32_t size = file.count() - at < piece ? file.count() - at : piece;
-                status = prImageDecoderAppend(decoder, PrByteView{file.data() + at, size}, at + size == file.count());
+                status = arriving.append(PrByteView{file.data() + at, size}, at + size == file.count());
                 REQUIRE((status == PrStatus_Ok || status == PrStatus_Truncated));
             }
             CHECK(status == PrStatus_Ok);
@@ -688,7 +720,6 @@ TEST_CASE("an image decodes as its bytes arrive in pieces of any size, with work
             // The work is a few times the bytes and the samples, whatever the pieces: no piece reads again what the
             // pieces before it read.
             CHECK(prImageDecoderWork(decoder) <= uint64_t(file.count()) * 16 + uint64_t(expected.count()) * 4);
-            prImageDecoderDestroy(decoder);
         }
         prImageDecoderDestroy(whole);
     }
@@ -741,7 +772,7 @@ TEST_CASE("an animated PNG that is still arriving plays the frames that are whol
 
 TEST_CASE("a baseline JPEG fed in pieces shows the rows of blocks that have arrived") {
     Formats formats;
-    PrBlob* blob = prResourceOpen("stream/baseline.jpg");
+    const PrBlob* blob = prResourceOpen("stream/baseline.jpg");
     REQUIRE(blob != nullptr);
     Array<uint8_t> file;
     file.append(prBlobBytes(blob));
@@ -872,7 +903,7 @@ TEST_CASE("an arriving JPEG shows its embedded thumbnail once the thumbnail's by
 
 TEST_CASE("a JPEG that arrived in pieces offers the previews of the whole file once its bytes are complete") {
     Formats formats;
-    PrBlob* blob = prResourceOpen("stream/progressive.jpg");
+    const PrBlob* blob = prResourceOpen("stream/progressive.jpg");
     REQUIRE(blob != nullptr);
     Array<uint8_t> file;
     file.append(prBlobBytes(blob));
@@ -968,7 +999,7 @@ TEST_CASE("an arriving PSD shows its thumbnail once the image resources have arr
 
 TEST_CASE("an arriving baseline JPEG shows exactly the rows of blocks that have arrived, and mid gray below them") {
     Formats formats;
-    PrBlob* blob = prResourceOpen("stream/baseline.jpg");
+    const PrBlob* blob = prResourceOpen("stream/baseline.jpg");
     REQUIRE(blob != nullptr);
     Array<uint8_t> file;
     file.append(prBlobBytes(blob));
@@ -984,9 +1015,7 @@ TEST_CASE("an arriving baseline JPEG shows exactly the rows of blocks that have 
     }
     REQUIRE(mcuHeight != 0);
     PrImageDecoder* whole = prImageDecoderCreate(formats.images);
-    PrImageSource source{};
-    source.memory = PrByteView{file.data(), file.count()};
-    REQUIRE(prImageDecoderOpen(whole, source, nullptr) == PrStatus_Ok);
+    REQUIRE(openWhole(whole, file) == PrStatus_Ok);
     const PrUVec2 extent = prImageDecoderInfo(whole)->extent;
     Array<uint8_t> final(extent.x * extent.y * 4);
     REQUIRE(prImageDecoderReadRgba8(whole, 0, PrImageAlpha_Straight, PrImageOrientation_Identity,
@@ -994,8 +1023,8 @@ TEST_CASE("an arriving baseline JPEG shows exactly the rows of blocks that have 
     prImageDecoderDestroy(whole);
     const uint32_t mcuRows = (extent.y + mcuHeight - 1) / mcuHeight;
 
-    PrImageDecoder* decoder = prImageDecoderCreate(formats.images);
-    REQUIRE(prImageDecoderOpenStream(decoder, nullptr) == PrStatus_Ok);
+    Arriving arriving(formats.images);
+    PrImageDecoder* decoder = arriving.decoder;
     Array<uint8_t> got(final.count());
     const size_t row = size_t(extent.x) * 4;
     // At each read, some number of rows of MCUs `whole` are the final decode's, and the rows of MCUs after the one that
@@ -1007,7 +1036,7 @@ TEST_CASE("an arriving baseline JPEG shows exactly the rows of blocks that have 
     for (uint32_t at = 0; at < file.count(); at += 5) {
         const uint32_t size = file.count() - at < 5 ? file.count() - at : 5;
         const bool end = at + size == file.count();
-        prImageDecoderAppend(decoder, PrByteView{file.data() + at, size}, end);
+        arriving.append(PrByteView{file.data() + at, size}, end);
         if (prImageDecoderReadRgba8(decoder, 0, PrImageAlpha_Straight, PrImageOrientation_Identity,
                 PrPixels{got.data(), row, extent}) != PrStatus_Truncated)
             continue;
@@ -1035,16 +1064,13 @@ TEST_CASE("an arriving baseline JPEG shows exactly the rows of blocks that have 
     REQUIRE(prImageDecoderReadRgba8(decoder, 0, PrImageAlpha_Straight, PrImageOrientation_Identity,
         PrPixels{got.data(), row, extent}) == PrStatus_Ok);
     CHECK(prMemEquals(got.data(), final.data(), final.count()));
-    prImageDecoderDestroy(decoder);
 }
 
 TEST_CASE("the arriving frame of a gif shows exactly its pixels that have arrived, over the frame before it") {
     Formats formats;
     Array<uint8_t> file = animatedGif(4, 10, true);
     PrImageDecoder* whole = prImageDecoderCreate(formats.images);
-    PrImageSource source{};
-    source.memory = PrByteView{file.data(), file.count()};
-    REQUIRE(prImageDecoderOpen(whole, source, nullptr) == PrStatus_Ok);
+    REQUIRE(openWhole(whole, file) == PrStatus_Ok);
     const PrUVec2 extent = prImageDecoderInfo(whole)->extent;
     const uint32_t count = extent.x * extent.y;
     Array<uint8_t> frames[4];
@@ -1054,13 +1080,13 @@ TEST_CASE("the arriving frame of a gif shows exactly its pixels that have arrive
             PrPixels{frames[f].data(), extent.x * 4, extent}) == PrStatus_Ok);
     }
     prImageDecoderDestroy(whole);
-    PrImageDecoder* decoder = prImageDecoderCreate(formats.images);
-    REQUIRE(prImageDecoderOpenStream(decoder, nullptr) == PrStatus_Ok);
+    Arriving arriving(formats.images);
+    PrImageDecoder* decoder = arriving.decoder;
     Array<uint8_t> got(count * 4);
     const Array<uint8_t> none(count * 4);
     uint32_t arrived[4] = {};
     for (uint32_t at = 0; at < file.count(); ++at) {
-        prImageDecoderAppend(decoder, PrByteView{file.data() + at, 1}, at + 1 == file.count());
+        arriving.append(PrByteView{file.data() + at, 1}, at + 1 == file.count());
         const PrImageInfo& info = *prImageDecoderInfo(decoder);
         if (info.extent.x == 0)
             continue;
@@ -1082,5 +1108,4 @@ TEST_CASE("the arriving frame of a gif shows exactly its pixels that have arrive
         }
         REQUIRE(matched);
     }
-    prImageDecoderDestroy(decoder);
 }

@@ -14,7 +14,7 @@ namespace {
 
 // An open GIF: the decoder, and the bytes of the file that it reads.
 struct GifReader : PrImageReader {
-    uint8_t* bytes;
+    const PrBlob* bytes;
     PrGifDecoder* gif;
     PrStatus openStatus;    // Ok, or Truncated for a file that ends early
     bool hasFrames;         // false for a file cut before its first frame, which the interface counts as one
@@ -23,7 +23,7 @@ struct GifReader : PrImageReader {
 void close(PrImageReader* reader) {
     GifReader* gif = static_cast<GifReader*>(reader);
     prGifDecoderDestroy(gif->gif);
-    prMemoryFree(gif->bytes);
+    prBlobRelease(gif->bytes);
     prMemoryFree(gif);
 }
 
@@ -43,16 +43,12 @@ PrStatus read(PrImageReader* reader, uint32_t frame, uint32_t, PrPixels output) 
     return status == PrStatus_Ok ? gif->openStatus : status;
 }
 
-uint32_t headerBytes(const PrImageCodec*) {
-    return kPrGifSignatureBytes;
-}
-
 bool supportsType(const PrImageCodec*, PrStringView type) {
     return type == "image/gif";
 }
 
-bool recognize(const PrImageCodec*, PrByteView prefix) {
-    return prGifHasSignature(prefix);
+PrImageRecognition recognize(const PrImageCodec*, PrByteView prefix, bool complete, uint64_t* needed) {
+    return imageRecognizeSignature(prefix, complete, kPrGifSignatureBytes, prGifHasSignature, needed);
 }
 
 // Returns the image interface's info of the GIF of `gifInfo`.
@@ -87,7 +83,9 @@ uint64_t work(const PrImageReader* reader) {
     return prGifDecoderWork(static_cast<const GifReader*>(reader)->gif);
 }
 
-PrStatus streamOpen(const PrImageCodec*, const PrImageLimits* limits, PrImageReader* PR_NULLABLE* PR_NONNULL out) {
+// Opens a reader of the incomplete bytes in `blob`, which decodes them and the bytes that arrive after them.
+PrStatus openArriving(const PrBlob* blob, const PrImageLimits* limits, PrImageReader* PR_NULLABLE* PR_NONNULL out,
+        PrImageInfo* info) {
     const PrGifLimits gifLimits{
         .pixels = limits->pixels,
         .workingBytes = limits->workingBytes,
@@ -108,16 +106,23 @@ PrStatus streamOpen(const PrImageCodec*, const PrImageLimits* limits, PrImageRea
     reader->workFn = work;
     reader->gif = gif;
     reader->openStatus = PrStatus_Truncated;
+    status = append(reader, prBlobBytes(blob), false, info);
+    if (status != PrStatus_Ok && status != PrStatus_Truncated) {
+        close(reader);
+        return status;
+    }
     *out = reader;
-    return PrStatus_Ok;
+    return status;
 }
 
-PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrImageSource* source, const PrImageLimits* limits,
+PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrBlob* blob, bool complete, const PrImageLimits* limits,
         PrImageReader* PR_NULLABLE* PR_NONNULL out, PrImageInfo* info) {
     *out = nullptr;
-    uint8_t* bytes = nullptr;
-    size_t size = 0;
-    PrStatus status = imageReadSource(source, *limits, sizeof(GifReader), &bytes, &size);
+    if (!complete)
+        return openArriving(blob, limits, out, info);
+    const uint8_t* bytes = prBlobBytes(blob).data;
+    size_t size = prBlobBytes(blob).size;
+    PrStatus status = imageCheckBytes(blob, *limits, sizeof(GifReader));
     if (status != PrStatus_Ok)
         return status;
     const PrGifLimits gifLimits{
@@ -131,7 +136,6 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrImageSource* 
     PrGifDecoder* gif = nullptr;
     status = prGifDecoderCreate(PrByteView{bytes, size}, &gifLimits, size + sizeof(GifReader), &gif);
     if (gif == nullptr) {
-        prMemoryFree(bytes);
         return status;
     }
     const PrGifInfo& gifInfo = *prGifDecoderInfo(gif);
@@ -140,7 +144,8 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrImageSource* 
     reader->closeFn = close;
     reader->frameInfoFn = frameInfo;
     reader->readFn = read;
-    reader->bytes = bytes;
+    reader->bytes = blob;
+    prBlobRetain(blob);
     reader->gif = gif;
     reader->openStatus = status;
     reader->hasFrames = gifInfo.frameCount != 0;
@@ -150,11 +155,10 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrImageSource* 
 
 // The codec has no state, so one serves every call and nothing is destroyed.
 PrImageCodec gCodec = {
-    .headerBytesFn = headerBytes,
     .supportsTypeFn = supportsType,
     .recognizeFn = recognize,
     .decoderOpenFn = open,
-    .streamOpenFn = streamOpen,
+    .streams = true,
 };
 
 } // namespace

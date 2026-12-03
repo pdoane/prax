@@ -17,9 +17,10 @@ struct PngCodec : PrImageCodec {
     const PrCompressCodecSet* compress;
 };
 
-// An open PNG: the decoder, and the bytes of the file that it reads.
+// An open PNG: the decoder, and the blob of the file that it reads, or null for bytes that are arriving, which the
+// decoder keeps what it needs of.
 struct PngReader : PrImageReader {
-    uint8_t* bytes;
+    const PrBlob* bytes;
     PrPngDecoder* png;
     PrStatus openStatus;    // Ok, or Truncated for a file that ends early
 };
@@ -42,7 +43,7 @@ PrImageColor colorOf(const PrPngInfo& info) {
 void close(PrImageReader* reader) {
     PngReader* png = static_cast<PngReader*>(reader);
     prPngDecoderDestroy(png->png);
-    prMemoryFree(png->bytes);
+    prBlobRelease(png->bytes);
     prMemoryFree(png);
 }
 
@@ -58,16 +59,12 @@ PrStatus read(PrImageReader* reader, uint32_t frame, uint32_t, PrPixels output) 
     return status == PrStatus_Ok ? png->openStatus : status;
 }
 
-uint32_t headerBytes(const PrImageCodec*) {
-    return kPrPngSignatureBytes;
-}
-
 bool supportsType(const PrImageCodec*, PrStringView type) {
     return type == "image/png" || type == "image/apng";
 }
 
-bool recognize(const PrImageCodec*, PrByteView prefix) {
-    return prPngHasSignature(prefix);
+PrImageRecognition recognize(const PrImageCodec*, PrByteView prefix, bool complete, uint64_t* needed) {
+    return imageRecognizeSignature(prefix, complete, kPrPngSignatureBytes, prPngHasSignature, needed);
 }
 
 // Returns the image interface's info of the PNG of `pngInfo`.
@@ -123,11 +120,12 @@ uint64_t work(const PrImageReader* reader) {
     return prPngDecoderWork(static_cast<const PngReader*>(reader)->png);
 }
 
-PrStatus streamOpen(const PrImageCodec* imageCodec, const PrImageLimits* limits, PrImageReader* PR_NULLABLE* PR_NONNULL out) {
-    const PrPngLimits pngLimits = pngLimitsOf(*limits);
+// Opens a reader of the incomplete bytes of a PNG, which decodes them as they arrive.
+PrStatus openArriving(const PngCodec& codec, const PrBlob* blob, const PrImageLimits& limits,
+        PrImageReader* PR_NULLABLE* PR_NONNULL out, PrImageInfo* info) {
+    const PrPngLimits pngLimits = pngLimitsOf(limits);
     PrPngDecoder* png = nullptr;
-    PrStatus status = prPngDecoderCreateStream(static_cast<const PngCodec*>(imageCodec)->compress, &pngLimits,
-        sizeof(PngReader), &png);
+    PrStatus status = prPngDecoderCreateStream(codec.compress, &pngLimits, sizeof(PngReader), &png);
     if (status != PrStatus_Ok)
         return status;
     PngReader* reader = allocZeroed<PngReader>();
@@ -138,32 +136,37 @@ PrStatus streamOpen(const PrImageCodec* imageCodec, const PrImageLimits* limits,
     reader->workFn = work;
     reader->png = png;
     reader->openStatus = PrStatus_Truncated;
-    *out = reader;
-    return PrStatus_Ok;
-}
-
-PrStatus open(const PrImageCodec* imageCodec, const PrImageCodecSet*, const PrImageSource* source,
-        const PrImageLimits* limits, PrImageReader* PR_NULLABLE* PR_NONNULL out, PrImageInfo* info) {
-    *out = nullptr;
-    uint8_t* bytes = nullptr;
-    size_t size = 0;
-    PrStatus status = imageReadSource(source, *limits, sizeof(PngReader), &bytes, &size);
-    if (status != PrStatus_Ok)
-        return status;
-    const PrPngLimits pngLimits = pngLimitsOf(*limits);
-    PrPngDecoder* png = nullptr;
-    status = prPngDecoderCreate(PrByteView{bytes, size}, static_cast<const PngCodec*>(imageCodec)->compress,
-        &pngLimits, size + sizeof(PngReader), &png);
-    if (png == nullptr) {
-        prMemoryFree(bytes);
+    status = append(reader, prBlobBytes(blob), false, info);
+    if (status != PrStatus_Ok && status != PrStatus_Truncated) {
+        close(reader);
         return status;
     }
+    *out = reader;
+    return status;
+}
+
+PrStatus open(const PrImageCodec* imageCodec, const PrImageCodecSet*, const PrBlob* blob, bool complete,
+        const PrImageLimits* limits, PrImageReader* PR_NULLABLE* PR_NONNULL out, PrImageInfo* info) {
+    *out = nullptr;
+    const PngCodec& codec = *static_cast<const PngCodec*>(imageCodec);
+    if (!complete)
+        return openArriving(codec, blob, *limits, out, info);
+    PrStatus status = imageCheckBytes(blob, *limits, sizeof(PngReader));
+    if (status != PrStatus_Ok)
+        return status;
+    const PrByteView bytes = prBlobBytes(blob);
+    const PrPngLimits pngLimits = pngLimitsOf(*limits);
+    PrPngDecoder* png = nullptr;
+    status = prPngDecoderCreate(bytes, codec.compress, &pngLimits, bytes.size + sizeof(PngReader), &png);
+    if (png == nullptr)
+        return status;
     *info = infoOf(*prPngDecoderInfo(png));
     PngReader* reader = allocZeroed<PngReader>();
     reader->closeFn = close;
     reader->frameInfoFn = frameInfo;
     reader->readFn = read;
-    reader->bytes = bytes;
+    prBlobRetain(blob);
+    reader->bytes = blob;
     reader->png = png;
     reader->openStatus = status;
     *out = reader;
@@ -191,11 +194,10 @@ using namespace pr_impl;
 PrImageCodec* prImagePngCreate(const PrCompressCodecSet* compress) {
     PngCodec* codec = allocZeroed<PngCodec>();
     codec->destroyFn = destroy;
-    codec->headerBytesFn = headerBytes;
     codec->supportsTypeFn = supportsType;
     codec->recognizeFn = recognize;
     codec->decoderOpenFn = open;
-    codec->streamOpenFn = streamOpen;
+    codec->streams = true;
     codec->encodeFn = encode;
     codec->compress = compress;
     return codec;

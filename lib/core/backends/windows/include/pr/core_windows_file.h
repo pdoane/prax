@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 // Returns a blob of the file at the UTF-8 `path`, which it maps, or null if the file cannot be mapped.
-PrBlob* PR_NULLABLE prCoreWindowsFileOpen(PrStringView path);
+const PrBlob* PR_NULLABLE prCoreWindowsFileOpen(PrStringView path);
 
 // Reads what the file system records about the file at the UTF-8 `path` into `out`. Returns false if there is no such
 // file or it cannot be read.

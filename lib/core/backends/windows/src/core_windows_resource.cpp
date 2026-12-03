@@ -35,10 +35,10 @@ PrRawString executablePath() {
 
 using namespace pr_impl;
 
-PrBlob* PR_NULLABLE prCoreWindowsResourceOpen(PrStringView name) {
+const PrBlob* PR_NULLABLE prCoreWindowsResourceOpen(PrStringView name) {
     PrRawString executable = executablePath();
     PrRawString directory = resourceDirectoryBeside(prRawStringView(&executable));
-    PrBlob* blob = resourceFileOpen(prRawStringView(&directory), name);
+    const PrBlob* blob = resourceFileOpen(prRawStringView(&directory), name);
     prRawStringReset(&directory);
     prRawStringReset(&executable);
     return blob;

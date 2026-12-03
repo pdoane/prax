@@ -19,7 +19,7 @@ struct ExrCodec : PrImageCodec {
 
 // An open image: lib/exr's, and the bytes of the file that it reads.
 struct ExrReader : PrImageReader {
-    uint8_t* bytes;
+    const PrBlob* bytes;
     PrExrImage* exr;
 };
 
@@ -39,7 +39,7 @@ PrImageColor colorOf(const PrColorChromaticities& chromaticities) {
 void close(PrImageReader* reader) {
     ExrReader* exr = static_cast<ExrReader*>(reader);
     prExrImageDestroy(exr->exr);
-    prMemoryFree(exr->bytes);
+    prBlobRelease(exr->bytes);
     prMemoryFree(exr);
 }
 
@@ -56,24 +56,20 @@ PrUVec2 levelExtent(const PrImageReader* reader, uint32_t level) {
     return prExrImageLevelExtent(static_cast<const ExrReader*>(reader)->exr, level);
 }
 
-uint32_t headerBytes(const PrImageCodec*) {
-    return kPrExrSignatureBytes;
-}
-
 bool supportsType(const PrImageCodec*, PrStringView type) {
     return type == "image/x-exr" || type == "image/aces";
 }
 
-bool recognize(const PrImageCodec*, PrByteView prefix) {
-    return prExrHasSignature(prefix);
+PrImageRecognition recognize(const PrImageCodec*, PrByteView prefix, bool complete, uint64_t* needed) {
+    return imageRecognizeSignature(prefix, complete, kPrExrSignatureBytes, prExrHasSignature, needed);
 }
 
-PrStatus open(const PrImageCodec* imageCodec, const PrImageCodecSet*, const PrImageSource* source,
+PrStatus open(const PrImageCodec* imageCodec, const PrImageCodecSet*, const PrBlob* blob, bool,
         const PrImageLimits* limits, PrImageReader* PR_NULLABLE* PR_NONNULL out, PrImageInfo* info) {
     *out = nullptr;
-    uint8_t* bytes = nullptr;
-    size_t size = 0;
-    PrStatus status = imageReadSource(source, *limits, sizeof(ExrReader), &bytes, &size);
+    const uint8_t* bytes = prBlobBytes(blob).data;
+    size_t size = prBlobBytes(blob).size;
+    PrStatus status = imageCheckBytes(blob, *limits, sizeof(ExrReader));
     if (status != PrStatus_Ok)
         return status;
     const PrExrLimits exrLimits{
@@ -87,7 +83,6 @@ PrStatus open(const PrImageCodec* imageCodec, const PrImageCodecSet*, const PrIm
     status = prExrImageCreate(PrByteView{bytes, size}, static_cast<const ExrCodec*>(imageCodec)->compress, &exrLimits,
         size + sizeof(ExrReader), &exr);
     if (exr == nullptr) {
-        prMemoryFree(bytes);
         return status;
     }
     const PrExrPartInfo& part = *prExrImagePartInfo(exr);
@@ -111,7 +106,8 @@ PrStatus open(const PrImageCodec* imageCodec, const PrImageCodecSet*, const PrIm
     reader->frameInfoFn = frameInfo;
     reader->readFn = read;
     reader->levelExtentFn = levelExtent;
-    reader->bytes = bytes;
+    reader->bytes = blob;
+    prBlobRetain(blob);
     reader->exr = exr;
     *out = reader;
     return status;
@@ -130,7 +126,6 @@ using namespace pr_impl;
 PrImageCodec* prImageExrCreate(const PrCompressCodecSet* compress) {
     ExrCodec* codec = allocZeroed<ExrCodec>();
     codec->destroyFn = destroy;
-    codec->headerBytesFn = headerBytes;
     codec->supportsTypeFn = supportsType;
     codec->recognizeFn = recognize;
     codec->decoderOpenFn = open;

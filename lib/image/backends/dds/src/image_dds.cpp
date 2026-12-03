@@ -17,7 +17,7 @@ constexpr uint32_t kMagicBytes = 4;
 
 // An open texture: the PrDdsTexture, and the bytes of the file that it reads.
 struct DdsReader : PrImageReader {
-    uint8_t* bytes;
+    const PrBlob* bytes;
     PrDdsTexture* texture;
 };
 
@@ -44,7 +44,7 @@ bool usable(PrStatus status) {
 void close(PrImageReader* reader) {
     DdsReader* dds = static_cast<DdsReader*>(reader);
     prDdsTextureDestroy(dds->texture);
-    prMemoryFree(dds->bytes);
+    prBlobRelease(dds->bytes);
     prMemoryFree(dds);
 }
 
@@ -57,24 +57,20 @@ PrStatus read(PrImageReader* reader, uint32_t frame, uint32_t level, PrPixels ou
     return prDdsTextureRead(static_cast<DdsReader*>(reader)->texture, frame, level, output);
 }
 
-uint32_t headerBytes(const PrImageCodec*) {
-    return kMagicBytes;
-}
-
 bool supportsType(const PrImageCodec*, PrStringView type) {
     return type == "image/vnd.ms-dds";
 }
 
-bool recognize(const PrImageCodec*, PrByteView prefix) {
-    return prDdsHasSignature(prefix);
+PrImageRecognition recognize(const PrImageCodec*, PrByteView prefix, bool complete, uint64_t* needed) {
+    return imageRecognizeSignature(prefix, complete, kMagicBytes, prDdsHasSignature, needed);
 }
 
-PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrImageSource* source, const PrImageLimits* limits,
+PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrBlob* blob, bool, const PrImageLimits* limits,
         PrImageReader* PR_NULLABLE* PR_NONNULL out, PrImageInfo* info) {
     *out = nullptr;
-    uint8_t* bytes = nullptr;
-    size_t size = 0;
-    PrStatus status = imageReadSource(source, *limits, sizeof(DdsReader), &bytes, &size);
+    const uint8_t* bytes = prBlobBytes(blob).data;
+    size_t size = prBlobBytes(blob).size;
+    PrStatus status = imageCheckBytes(blob, *limits, sizeof(DdsReader));
     if (status != PrStatus_Ok)
         return status;
     PrDdsTexture* texture = nullptr;
@@ -105,26 +101,21 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrImageSource* 
     }
     if (!usable(status)) {
         prDdsTextureDestroy(texture);
-        prMemoryFree(bytes);
         return status;
     }
     DdsReader* reader = allocZeroed<DdsReader>();
     reader->closeFn = close;
     reader->frameInfoFn = frameInfo;
     reader->readFn = read;
-    reader->bytes = bytes;
+    reader->bytes = blob;
+    prBlobRetain(blob);
     reader->texture = texture;
     *out = reader;
     return status;
 }
 
 // The codec has no state, so one serves every call and nothing is destroyed.
-PrImageCodec gCodec = {
-    .headerBytesFn = headerBytes,
-    .supportsTypeFn = supportsType,
-    .recognizeFn = recognize,
-    .decoderOpenFn = open,
-};
+PrImageCodec gCodec = {.supportsTypeFn = supportsType, .recognizeFn = recognize, .decoderOpenFn = open};
 
 } // namespace
 

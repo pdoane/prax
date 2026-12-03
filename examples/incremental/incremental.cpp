@@ -516,7 +516,7 @@ float rateOf(const Stream& s, Sample sample) {
 // Returns the bytes of the program's resource `name`.
 String resource(PrStringView name) {
     String bytes;
-    PrBlob* blob = prResourceOpen(name);
+    const PrBlob* blob = prResourceOpen(name);
     if (blob != nullptr)
         bytes.append(prStringFromBytes(prBlobBytes(blob)));
     prBlobRelease(blob);
@@ -565,8 +565,9 @@ String ringsPng(const PrCompressCodecSet* compress, bool interlaced) {
 String photoPng(const PrCompressCodecSet* compress, const PrImageCodecSet* images, const String& jpeg, bool interlaced) {
     constexpr uint32_t kWidth = 400;
     PrImageDecoder* decoder = prImageDecoderCreate(images);
-    PrImageSource source{};
-    source.memory = PrByteView{reinterpret_cast<const uint8_t*>(jpeg.data()), jpeg.count()};
+    const PrBlob* blob = prBlobCopy(PrByteView{reinterpret_cast<const uint8_t*>(jpeg.data()), jpeg.count()});
+    const PrBlobSource* source = prBlobSourceCreateBlob(blob);
+    prBlobRelease(blob);
     Array<uint8_t> full;
     PrUVec2 extent{};
     if (jpeg.count() != 0 && prImageDecoderOpen(decoder, source, nullptr) == PrStatus_Ok) {
@@ -578,6 +579,7 @@ String photoPng(const PrCompressCodecSet* compress, const PrImageCodecSet* image
             extent = PrUVec2{};
     }
     prImageDecoderDestroy(decoder);
+    prBlobSourceRelease(source);
     if (extent.x < kWidth)
         return ringsPng(compress, interlaced);
     // Each pixel of the reduction is the mean of the block of the photograph's pixels that it covers.

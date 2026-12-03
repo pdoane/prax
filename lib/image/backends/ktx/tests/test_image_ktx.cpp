@@ -17,7 +17,7 @@ using namespace harness;
 
 PrStatus openStatus(const Array<uint8_t>& file) {
     PrImageDecoder* decoder = nullptr;
-    PrStatus status = testDecoderOpen(testCodec(), PrImageSource{.memory = {file.data(), file.count()}}, nullptr, &decoder);
+    PrStatus status = testDecoderOpen(testCodec(), PrByteView{file.data(), file.count()}, nullptr, &decoder);
     prImageDecoderDestroy(decoder);
     return status;
 }

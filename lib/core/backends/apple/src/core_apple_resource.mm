@@ -43,6 +43,6 @@ PrStringView resourceDirectory() {
 
 using namespace pr_impl;
 
-PrBlob* PR_NULLABLE prCoreAppleResourceOpen(PrStringView name) {
+const PrBlob* PR_NULLABLE prCoreAppleResourceOpen(PrStringView name) {
     return resourceFileOpen(resourceDirectory(), name);
 }

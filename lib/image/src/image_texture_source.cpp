@@ -26,12 +26,10 @@ constexpr uint32_t kDefaultFrame = 100;
 // The number of decoders that the frames of an animated image keep open between reads.
 constexpr uint32_t kFrameDecoders = 4;
 
-// A decoder that the frames of an animated image keep open, the bytes that it reads, and the frame after the last that
-// it decoded. A read takes it for itself while it decodes, so no two reads share a decoder at once.
+// A decoder that the frames of an animated image keep open, and the frame after the last that it decoded. A read takes
+// it for itself while it decodes, so no two reads share a decoder at once.
 struct FrameDecoder {
     PrImageDecoder* PR_NULLABLE decoder;
-    PrBlob* PR_NULLABLE bytes;
-    uint64_t fed;                           // the bytes appended to a decoder of arriving bytes
     uint32_t next;
     bool busy;
     uint64_t used;                          // the value of `uses` when it was last taken
@@ -55,22 +53,19 @@ struct ImageFrames {
 void framesRelease(ImageFrames* PR_NULLABLE frames) {
     if (frames == nullptr || frames->references.fetchSub(1) != 1)
         return;
-    for (FrameDecoder& decoder : frames->decoders) {
+    for (FrameDecoder& decoder : frames->decoders)
         prImageDecoderDestroy(decoder.decoder);
-        prBlobRelease(decoder.bytes);
-    }
     prMutexReset(&frames->mutex);
     prMemoryFree(frames->ends);
     prMemoryFree(frames);
 }
 
-// What the sources of an image whose bytes are still arriving share: a decoder of the image as a stream, to which each
-// byte is appended once as it arrives (prImageDecoderAppend), and the picture of the last revision. A revision is a
-// snapshot of what the decoder holds, taken when a consumer asks what the source shows after the decoder changed, so
-// revisions follow the consumer's frames, not the arrival of the bytes. `notifier` is notified once after the decoder
-// changes, and again only after a consumer has asked. Once the bytes are complete, the picture is the image of every
-// byte, and an animation's frames play from the decoders that `frames` keeps. `mutex` guards the decoder and the
-// revision.
+// What the sources of an image whose bytes are still arriving share: a decoder of the image's source, which decodes
+// each byte once as it arrives (prImageDecoderUpdate), and the picture of the last revision. A revision is a snapshot
+// of what the decoder holds, taken when a consumer asks what the source shows after the decoder changed, so revisions
+// follow the consumer's frames, not the arrival of the bytes. `notifier` is notified once after the decoder changes,
+// and again only after a consumer has asked. Once the bytes are complete, the picture is the image of every byte, and
+// an animation's frames play from the decoders that `frames` keeps. `mutex` guards the decoder and the revision.
 struct ImageStream {
     Atomic<uint32_t> references;
     PrMutex mutex;
@@ -78,7 +73,8 @@ struct ImageStream {
     PrImageDecoder* decoder;
     PrNotifier* notifier;
     uint64_t observer;
-    uint64_t fed;                           // the bytes appended to the decoder
+    uint64_t arrived;                       // the bytes that had arrived when the decoder last updated
+    bool opened;                            // the decoder has opened the source
     bool changed;                           // the decoder changed since the last revision
     bool notified;                          // the notifier was notified since a consumer last asked
     uint32_t revision;
@@ -91,8 +87,8 @@ struct ImageStream {
     PrImageLimits bounds;                       // what a decoder of the stream's bytes is opened within
     ImageFrames* PR_NULLABLE frames;            // the frames of a complete animation
 
-    // The decoders that read the whole frames of an animation while its bytes arrive. Each is a decoder of the bytes as
-    // a stream too, appended what has arrived when a read takes it, so that consumers that play the frames each keep a
+    // The decoders that read the whole frames of an animation while its bytes arrive. Each is a decoder of the source
+    // too, updated with what has arrived when a read takes it, so that consumers that play the frames each keep a
     // decoder moving forward, as the decoders of a complete animation do.
     ImageFrames* PR_NULLABLE arriving;
     const PrTextureSource* PR_NULLABLE picture; // the last revision, and its serial
@@ -195,15 +191,15 @@ PrImageLimits imageLimits(const PrTextureLimits& limits, uint64_t inputBytes) {
 }
 
 // Opens the image in `bytes` with a decoder of `codec`, within the limits of a texture with `limits`, and stores the
-// decoder at `*out`. If `partial` is set, the bytes are the first of an image, and an image that opens from incomplete
-// input opens.
-PrStatus imageOpen(const PrImageCodecSet* codec, PrByteView bytes, const PrTextureLimits& limits, bool partial,
+// decoder at `*out`. If `partial` is set, the bytes are the first of an image whose bytes are arriving, which open as a
+// file that ends early.
+PrStatus imageOpen(const PrImageCodecSet* codec, const PrBlob* bytes, const PrTextureLimits& limits, bool partial,
         PrImageDecoder* PR_NULLABLE* PR_NONNULL out) {
     PrImageDecoder* decoder = prImageDecoderCreate(codec);
-    PrImageSource source{};
-    source.memory = bytes;
-    PrImageLimits bounds = imageLimits(limits, bytes.size);
+    const PrBlobSource* source = prBlobSourceCreateBlob(bytes);
+    PrImageLimits bounds = imageLimits(limits, prBlobBytes(bytes).size);
     PrStatus status = prImageDecoderOpen(decoder, source, &bounds);
+    prBlobSourceRelease(source);
     if (status == PrStatus_Truncated) {
         // Of complete bytes, some frame or level does not read, so the image is not a texture.
         status = partial ? PrStatus_Ok : PrStatus_InvalidData;
@@ -322,8 +318,8 @@ FrameDecoder* PR_NULLABLE takeDecoder(ImageFrames& frames, uint32_t frame) {
 }
 
 // Decodes frame `image.frame` of an animated image into `read`, with a decoder that the frames keep open. `blob` holds
-// the image's bytes, which the decoder keeps reading.
-PrStatus decodeFrame(const ImageTexture& image, PrBlob* blob, PrTextureRead* read) {
+// the image's bytes, which a new decoder opens.
+PrStatus decodeFrame(const ImageTexture& image, const PrBlob* blob, PrTextureRead* read) {
     ImageFrames& frames = *image.frames;
     prMutexLock(&frames.mutex);
     FrameDecoder* kept = takeDecoder(frames, image.frame);
@@ -333,12 +329,8 @@ PrStatus decodeFrame(const ImageTexture& image, PrBlob* blob, PrTextureRead* rea
     FrameDecoder& taken = kept != nullptr ? *kept : own;
     PrStatus status = PrStatus_Ok;
     if (taken.decoder == nullptr) {
-        status = imageOpen(image.codec, prBlobBytes(blob), image.limits, false, &taken.decoder);
-        if (status == PrStatus_Ok) {
-            prBlobRetain(blob);
-            taken.bytes = blob;
-            taken.next = 0;
-        }
+        status = imageOpen(image.codec, blob, image.limits, false, &taken.decoder);
+        taken.next = 0;
     }
     if (status == PrStatus_Ok && prImageDecoderInfo(taken.decoder)->frameCount != image.image.frameCount)
         status = PrStatus_InvalidData;
@@ -350,9 +342,7 @@ PrStatus decodeFrame(const ImageTexture& image, PrBlob* blob, PrTextureRead* rea
     if (kept == nullptr || status != PrStatus_Ok) {
         // A decoder that failed starts over at its next read.
         prImageDecoderDestroy(taken.decoder);
-        prBlobRelease(taken.bytes);
         taken.decoder = nullptr;
-        taken.bytes = nullptr;
     }
     taken.next = image.frame + 1;
     if (kept != nullptr) {
@@ -364,8 +354,8 @@ PrStatus decodeFrame(const ImageTexture& image, PrBlob* blob, PrTextureRead* rea
 }
 
 // Decodes the levels and layers that `read` asks for from `bytes`. `bytes` is the image's bytes from a second read of
-// the blob.
-PrStatus decodeRead(const ImageTexture& image, PrByteView bytes, PrTextureRead* read) {
+// its source.
+PrStatus decodeRead(const ImageTexture& image, const PrBlob* bytes, PrTextureRead* read) {
     PrImageDecoder* decoder = nullptr;
     PrStatus status = imageOpen(image.codec, bytes, image.limits, false, &decoder);
     // The second read must return the image that the source describes. The frames of an image whose bytes arrive grow
@@ -390,8 +380,8 @@ PrStatus decodeRead(const ImageTexture& image, PrByteView bytes, PrTextureRead* 
 }
 
 // Decodes whole frame `image.frame` of an animation whose bytes are arriving into `read`, with a decoder of the bytes
-// that the stream keeps (ImageStream::arriving). The decoder takes the bytes that have arrived since it last read, so
-// it reads no byte twice, and the frame is whole in them. Nothing waits for bytes.
+// that the stream keeps (ImageStream::arriving). The decoder takes the bytes that have arrived since it last updated,
+// so it reads no byte twice, and the frame is whole in them. Nothing waits for bytes.
 PrStatus decodeArrivingFrame(const ImageTexture& image, PrTextureRead* read) {
     ImageStream& stream = *image.stream;
     ImageFrames& frames = *stream.arriving;
@@ -403,20 +393,10 @@ PrStatus decodeArrivingFrame(const ImageTexture& image, PrTextureRead* read) {
     PrStatus status = PrStatus_Ok;
     if (taken.decoder == nullptr) {
         taken.decoder = prImageDecoderCreate(image.codec);
-        status = prImageDecoderOpenStream(taken.decoder, &stream.bounds);
-        taken.fed = 0;
+        status = prImageDecoderOpen(taken.decoder, stream.bytes, &stream.bounds);
         taken.next = 0;
-    }
-    const PrBlobProgress progress = prBlobSourceProgress(stream.bytes);
-    if (status == PrStatus_Ok && progress.available > taken.fed) {
-        PrBlob* blob = nullptr;
-        status = prBlobSourceRead(stream.bytes, PrBlobRange{taken.fed, progress.available - taken.fed}, &blob);
-        if (status == PrStatus_Ok) {
-            const bool end = progress.complete && progress.status == PrStatus_Ok;
-            status = prImageDecoderAppend(taken.decoder, prBlobBytes(blob), end);
-            taken.fed = progress.available;
-        }
-        prBlobRelease(blob);
+    } else {
+        status = prImageDecoderUpdate(taken.decoder);
     }
     if (status == PrStatus_Truncated)
         status = PrStatus_Ok;
@@ -433,7 +413,6 @@ PrStatus decodeArrivingFrame(const ImageTexture& image, PrTextureRead* read) {
     if (kept == nullptr || status != PrStatus_Ok) {
         prImageDecoderDestroy(taken.decoder);
         taken.decoder = nullptr;
-        taken.fed = 0;
     }
     taken.next = image.frame + 1;
     if (kept != nullptr) {
@@ -448,11 +427,11 @@ PrStatus decodeArrivingFrame(const ImageTexture& image, PrTextureRead* read) {
 // hold it. Nothing waits for bytes.
 PrStatus decodeArrivedPreview(const ImageTexture& image, PrTextureRead* read) {
     const PrBlobProgress progress = prBlobSourceProgress(image.bytes);
-    PrBlob* blob = nullptr;
+    const PrBlob* blob = nullptr;
     PrStatus status = prBlobSourceRead(image.bytes, PrBlobRange{0, progress.available}, &blob);
     PrImageDecoder* decoder = nullptr;
     if (status == PrStatus_Ok)
-        status = imageOpen(image.codec, prBlobBytes(blob), image.limits, !progress.complete, &decoder);
+        status = imageOpen(image.codec, blob, image.limits, !progress.complete, &decoder);
     if (status == PrStatus_Ok && prImageDecoderInfo(decoder)->previewCount < image.preview)
         status = PrStatus_InvalidData;
     if (status == PrStatus_Ok) {
@@ -488,7 +467,7 @@ void sourceRead(void* PR_NULLABLE context, PrTextureRead* read) {
         if (status == PrStatus_Ok && held.image->frames != nullptr && held.image->frame != 0)
             status = decodeFrame(*held.image, prBlobReadBlob(blob), held.read);
         else if (status == PrStatus_Ok)
-            status = decodeRead(*held.image, prBlobBytes(prBlobReadBlob(blob)), held.read);
+            status = decodeRead(*held.image, prBlobReadBlob(blob), held.read);
         prBlobReadDestroy(blob);
         prTextureReadComplete(held.read, status);
     };
@@ -587,8 +566,8 @@ void readStreamFrames(ImageStream& s) {
     s.playCount = info.playCount;
 }
 
-// Appends the bytes that have arrived since the last append to the stream's decoder, each once, and ends the stream
-// when the bytes are complete or fail. Sets `changed` if the decoder or the stream changed. Called with the mutex held.
+// Updates the stream's decoder with the bytes that have arrived since its last update, and ends the stream when the
+// bytes are complete or fail. Sets `changed` if the decoder or the stream changed. Called with the mutex held.
 void streamAppend(ImageStream& s) {
     const PrBlobProgress progress = prBlobSourceProgress(s.bytes);
     if (progress.complete && !s.ended) {
@@ -598,17 +577,14 @@ void streamAppend(ImageStream& s) {
     if (s.complete)
         return;
     const bool end = progress.complete && progress.status == PrStatus_Ok;
-    if (progress.available > s.fed || end) {
-        PrBlob* blob = nullptr;
-        PrByteView appended{};
-        if (progress.available > s.fed) {
-            if (prBlobSourceRead(s.bytes, PrBlobRange{s.fed, progress.available - s.fed}, &blob) != PrStatus_Ok)
-                return;
-            appended = prBlobBytes(blob);
-        }
-        PrStatus status = prImageDecoderAppend(s.decoder, appended, end);
-        prBlobRelease(blob);
-        s.fed = progress.available;
+    if (progress.available > s.arrived || end) {
+        PrStatus status = PrStatus_Ok;
+        if (s.opened)
+            status = prImageDecoderUpdate(s.decoder);
+        else
+            status = prImageDecoderOpen(s.decoder, s.bytes, &s.bounds);
+        s.opened = true;
+        s.arrived = progress.available;
         s.changed = true;
         if (prImageDecoderInfo(s.decoder)->extent.x != 0)
             readStreamFrames(s);
@@ -700,7 +676,7 @@ const PrTextureSource* PR_NULLABLE wholeOf(const ImageTexture& image) {
     ImageStream& stream = *image.stream;
     if (stream.whole != nullptr)
         return stream.whole;
-    PrBlob* blob = nullptr;
+    const PrBlob* blob = nullptr;
     if (prBlobSourceRead(stream.bytes, prBlobRangeWhole(), &blob) == PrStatus_Ok) {
         const PrTextureSource* made = nullptr;
         if (sourceCreate(stream.bytes, blob, image.codec, image.limits, stream.color, false, &made) == PrStatus_Ok) {
@@ -882,7 +858,7 @@ PrStatus sourceCreate(const PrBlobSource* bytes, const PrBlob* blob, const PrIma
         const PrTextureSource* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
     PrImageDecoder* decoder = nullptr;
-    PrStatus status = imageOpen(codec, prBlobBytes(blob), limits, partial, &decoder);
+    PrStatus status = imageOpen(codec, blob, limits, partial, &decoder);
     if (status != PrStatus_Ok)
         return status;
     const PrImageInfo& info = *prImageDecoderInfo(decoder);
@@ -962,8 +938,8 @@ PrStatus sourceCreate(const PrBlobSource* bytes, const PrBlob* blob, const PrIma
         return PrStatus_Limit;
     }
     if (partial) {
-        // The stream's decoder takes the bytes that have arrived now, and then each piece as it arrives. Its input is
-        // bounded by the pixels of the texture, as a whole file's is by its size.
+        // The stream's decoder opens the source with the bytes that have arrived now, and updates as each piece
+        // arrives. Its input is bounded by the pixels of the texture, as a whole file's is by its size.
         ImageStream* stream = allocZeroed<ImageStream>();
         stream->references.storeRelaxed(1);
         prMutexInit(&stream->mutex);
@@ -974,7 +950,6 @@ PrStatus sourceCreate(const PrBlobSource* bytes, const PrBlob* blob, const PrIma
         stream->decoder = prImageDecoderCreate(codec);
         const uint64_t pixels = uint64_t(limits.extent) * limits.extent;
         stream->bounds = imageLimits(limits, pixels * 16);
-        prImageDecoderOpenStream(stream->decoder, &stream->bounds);
         stream->observer = prNotifierObserve(prBlobSourceNotifier(bytes), streamChanged, stream);
         streamChanged(stream);
         image.stream = stream;
@@ -1027,8 +1002,8 @@ PrStatus prImageTextureSourceOpenBytes(PrByteView bytes, const PrImageCodecSet* 
         const PrTextureLimits* PR_NULLABLE limits,
         PrImageTextureColor color, const PrTextureSource* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
-    PrBlob* blob = prBlobCopy(bytes);
-    PrBlobSource* source = prBlobSourceCreateBlob(blob);
+    const PrBlob* blob = prBlobCopy(bytes);
+    const PrBlobSource* source = prBlobSourceCreateBlob(blob);
     PrTextureLimits bounds = limits != nullptr ? *limits : prTextureLimitsDefault();
     PrStatus status = sourceCreate(source, blob, codec, bounds, color, false, out);
     prBlobRelease(blob);

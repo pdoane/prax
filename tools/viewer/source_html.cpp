@@ -265,7 +265,7 @@ std::shared_ptr<HtmlSource> loadHtml(const fs::path& path, const std::string& qu
         suite::suiteRenderReadFonts(h.fonts, settings.string(), fs::path(kThirdParty).parent_path().string());
     if (!relativeTo(path, wptCheckout()).empty()) {
         std::string ahem = (wptCheckout() / "fonts" / "Ahem.ttf").string();
-        PrBlob* blob = prFileOpen(ahem);
+        const PrBlob* blob = prFileOpen(ahem);
         const PrFont* face = nullptr;
         if (blob != nullptr && prFontCreate(blob, 0, nullptr, &face) == PrStatus_Ok) {
             PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();

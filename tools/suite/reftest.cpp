@@ -68,14 +68,10 @@ struct Image {
 
 // Reads the PNG at `path` as straight RGBA. Returns false if it cannot be read.
 bool readPng(const PrImageCodecSet* imageCodec, const std::string& path, Image* out) {
-    PrTextBuffer bytes = {};
-    if (!harnessReadFile(&bytes, path.c_str()))
-        return false;
-    PrStringView view = prTextBufferView(&bytes);
-    PrImageSource source{};
-    source.memory = PrByteView{reinterpret_cast<const uint8_t*>(view.data), view.size};
+    const PrBlobSource* source = prBlobSourceCreateFile(path.c_str());
     PrImageDecoder* decoder = prImageDecoderCreate(imageCodec);
     bool ok = prImageDecoderOpen(decoder, source, nullptr) == PrStatus_Ok;
+    prBlobSourceRelease(source);
     if (ok) {
         const PrImageInfo* info = prImageDecoderInfo(decoder);
         const bool swaps = prImageOrientationSwapsAxes(info->orientation);
@@ -86,7 +82,6 @@ bool readPng(const PrImageCodecSet* imageCodec, const std::string& path, Image* 
         ok = prImageDecoderReadRgba8(decoder, 0, PrImageAlpha_Straight, info->orientation, pixels) == PrStatus_Ok;
     }
     prImageDecoderDestroy(decoder);
-    prTextBufferReset(&bytes);
     return ok;
 }
 

@@ -81,8 +81,7 @@ TEST_CASE("a qoi past the limits does not open") {
     Array<uint8_t> file = writeQoi(64, 64, 4, 0, rgba);
     PrImageLimits limits = prImageLimitsDefault();
     limits.pixels = 64 * 64 - 1;
-    PrImageSource source{};
-    source.memory = file;
+    PrByteView source = file;
     PrImageDecoder* decoder = nullptr;
     CHECK(testDecoderOpen(testCodec(), source, &limits, &decoder) == PrStatus_Limit);
 }

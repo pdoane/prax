@@ -19,21 +19,21 @@ PrStringView textOf(const PrBlob* blob) {
 using namespace pr_impl;
 
 TEST_CASE("a resource opens as a blob of the file that the build staged for it") {
-    PrBlob* blob = prResourceOpen("fixtures/greeting.txt");
+    const PrBlob* blob = prResourceOpen("fixtures/greeting.txt");
     REQUIRE(blob != nullptr);
     CHECK(textOf(blob) == "resource bytes\n");
     prBlobRelease(blob);
 }
 
 TEST_CASE("each file of a directory that is a resource is a resource under the directory's name") {
-    PrBlob* blob = prResourceOpen("fixtures/nested/inner.txt");
+    const PrBlob* blob = prResourceOpen("fixtures/nested/inner.txt");
     REQUIRE(blob != nullptr);
     CHECK(textOf(blob) == "nested\n");
     prBlobRelease(blob);
 }
 
 TEST_CASE("an empty resource opens as a blob of no bytes") {
-    PrBlob* blob = prResourceOpen("fixtures/empty.txt");
+    const PrBlob* blob = prResourceOpen("fixtures/empty.txt");
     REQUIRE(blob != nullptr);
     CHECK(prBlobBytes(blob).size == 0);
     prBlobRelease(blob);

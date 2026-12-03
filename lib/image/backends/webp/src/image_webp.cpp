@@ -15,7 +15,7 @@ namespace {
 
 // An open WebP: the decoder, and the bytes of the file that it reads.
 struct WebpReader : PrImageReader {
-    uint8_t* bytes;
+    const PrBlob* bytes;
     PrWebpDecoder* webp;
     PrStatus openStatus;    // Ok, or Truncated for a file that ends before its RIFF size, which every read reports
 };
@@ -23,7 +23,7 @@ struct WebpReader : PrImageReader {
 void close(PrImageReader* reader) {
     WebpReader* webp = static_cast<WebpReader*>(reader);
     prWebpDecoderDestroy(webp->webp);
-    prMemoryFree(webp->bytes);
+    prBlobRelease(webp->bytes);
     prMemoryFree(webp);
 }
 
@@ -38,24 +38,20 @@ PrStatus read(PrImageReader* reader, uint32_t frame, uint32_t, PrPixels output) 
     return status == PrStatus_Ok ? webp->openStatus : status;
 }
 
-uint32_t headerBytes(const PrImageCodec*) {
-    return kPrWebpSignatureBytes;
-}
-
 bool supportsType(const PrImageCodec*, PrStringView type) {
     return type == "image/webp";
 }
 
-bool recognize(const PrImageCodec*, PrByteView prefix) {
-    return prWebpHasSignature(prefix);
+PrImageRecognition recognize(const PrImageCodec*, PrByteView prefix, bool complete, uint64_t* needed) {
+    return imageRecognizeSignature(prefix, complete, kPrWebpSignatureBytes, prWebpHasSignature, needed);
 }
 
-PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrImageSource* source, const PrImageLimits* limits,
+PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrBlob* blob, bool, const PrImageLimits* limits,
         PrImageReader* PR_NULLABLE* PR_NONNULL out, PrImageInfo* info) {
     *out = nullptr;
-    uint8_t* bytes = nullptr;
-    size_t size = 0;
-    PrStatus status = imageReadSource(source, *limits, sizeof(WebpReader), &bytes, &size);
+    const uint8_t* bytes = prBlobBytes(blob).data;
+    size_t size = prBlobBytes(blob).size;
+    PrStatus status = imageCheckBytes(blob, *limits, sizeof(WebpReader));
     if (status != PrStatus_Ok)
         return status;
     const PrWebpLimits webpLimits{
@@ -70,14 +66,12 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrImageSource* 
     PrWebpDecoder* webp = nullptr;
     status = prWebpDecoderCreate(PrByteView{bytes, size}, &webpLimits, size + sizeof(WebpReader), &webp);
     if (webp == nullptr) {
-        prMemoryFree(bytes);
         return status;
     }
     const PrWebpInfo& webpInfo = *prWebpDecoderInfo(webp);
     // A file that ends before its first frame is whole has no frame to read.
     if (webpInfo.frameCount == 0) {
         prWebpDecoderDestroy(webp);
-        prMemoryFree(bytes);
         return PrStatus_Truncated;
     }
     ImageMetadata exif{};
@@ -105,7 +99,8 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrImageSource* 
     reader->closeFn = close;
     reader->frameInfoFn = frameInfo;
     reader->readFn = read;
-    reader->bytes = bytes;
+    reader->bytes = blob;
+    prBlobRetain(blob);
     reader->webp = webp;
     reader->openStatus = status;
     *out = reader;
@@ -113,12 +108,7 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrImageSource* 
 }
 
 // The codec has no state, so one serves every call and nothing is destroyed.
-PrImageCodec gCodec = {
-    .headerBytesFn = headerBytes,
-    .supportsTypeFn = supportsType,
-    .recognizeFn = recognize,
-    .decoderOpenFn = open,
-};
+PrImageCodec gCodec = {.supportsTypeFn = supportsType, .recognizeFn = recognize, .decoderOpenFn = open};
 
 } // namespace
 

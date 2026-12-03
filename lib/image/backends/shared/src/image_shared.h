@@ -1,21 +1,30 @@
-// What the image codecs share as they adapt the format libraries: the whole input of an image in memory, and the
-// meaning of the color code points that several formats carry.
+// What the image codecs share as they adapt the format libraries: the recognition of an image by its signature, the
+// bound on the whole input of an image, and the meaning of the color code points that several formats carry.
 
 #pragma once
 
 #include "pr/base.h"
+#include "pr/blob.h"
 #include "pr/color.h"
 #include "pr/image.h"
+#include "pr/image_backend.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
 namespace pr_impl {
 
-// Reads the whole of `source` into storage that the caller frees with prMemoryFree, and writes it and its size to
-// `*out` and `*size`. `readerBytes` is what the codec's reader holds besides. Returns Limit if the input and the reader
-// exceed the limits, or the source's read failure.
-PrStatus imageReadSource(const PrImageSource* source, const PrImageLimits& limits, uint64_t readerBytes,
-    uint8_t* PR_NULLABLE* PR_NONNULL out, size_t* size);
+// Recognizes an image by its first `signatureBytes` bytes, which `hasSignature` checks, as a codec's `recognizeFn`
+// does: More until the prefix holds them, unless it holds every byte of the image.
+PrImageRecognition imageRecognizeSignature(PrByteView prefix, bool complete, uint64_t signatureBytes,
+    bool (*hasSignature)(PrByteView bytes), uint64_t* needed);
+
+// Returns Limit if `bytes`, the whole input of an image, which its reader keeps, and the `readerBytes` that the reader
+// holds besides exceed the working limit.
+PrStatus imageCheckBytes(const PrBlob* bytes, const PrImageLimits& limits, uint64_t readerBytes);
+
+// Opens `part`, bytes within `container`'s, with `decoder`, as an image of its own, such as one that a container format
+// embeds. The decoder reads a slice of the container's blob, without a copy.
+PrStatus imageOpenPart(PrImageDecoder* decoder, const PrBlob* container, PrByteView part, const PrImageLimits* limits);
 
 // Returns the space that the code points of Rec. ITU-T H.273 name: colour primaries, transfer characteristics, matrix
 // coefficients and the full-range flag. Only RGB at full range names a space. Returns PrColorSpace_Count for code

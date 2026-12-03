@@ -81,12 +81,12 @@ TEST_CASE("a file is written whole, replaced while a mapping of it stays valid, 
     REQUIRE(prFileCreateDirectory(PR_CORE_TEST_DIR));
     String path = pathOf("written.txt");
     REQUIRE(prFileWrite(path, bytesOf("first")));
-    PrBlob* first = prFileOpen(path);
+    const PrBlob* first = prFileOpen(path);
     REQUIRE(first != nullptr);
     CHECK(contentsOf(prBlobBytes(first)) == "first");
 
     REQUIRE(prFileWrite(path, bytesOf("second, and longer")));
-    PrBlob* second = prFileOpen(path);
+    const PrBlob* second = prFileOpen(path);
     REQUIRE(second != nullptr);
     CHECK(contentsOf(prBlobBytes(second)) == "second, and longer");
     CHECK(contentsOf(prBlobBytes(first)) == "first");
@@ -95,7 +95,7 @@ TEST_CASE("a file is written whole, replaced while a mapping of it stays valid, 
 
     // An empty file opens as a blob of no bytes.
     REQUIRE(prFileWrite(path, PrByteView{nullptr, 0}));
-    PrBlob* empty = prFileOpen(path);
+    const PrBlob* empty = prFileOpen(path);
     REQUIRE(empty != nullptr);
     CHECK(prBlobBytes(empty).size == 0);
     prBlobRelease(empty);
@@ -327,7 +327,7 @@ TEST_CASE("a file moves or copies to an unused name with its contents, and never
     CHECK(prFileMove(original, pathOf("moved/into")) == PrStatus_NotAllowed);
     CHECK(prFileMove(original, moved) == PrStatus_Ok);
     CHECK(prFileMove(original, pathOf("moved/again.txt")) == PrStatus_NotFound);
-    PrBlob* blobs[3] = {prFileOpen(moved), prFileOpen(copied), prFileOpen(taken)};
+    const PrBlob* blobs[3] = {prFileOpen(moved), prFileOpen(copied), prFileOpen(taken)};
     PrStringView expected[3] = {"contents", "contents", "other"};
     for (uint32_t i = 0; i < 3; ++i) {
         REQUIRE(blobs[i] != nullptr);

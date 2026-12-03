@@ -10,6 +10,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/blob.h"
 #include "pr/byte_view.h"
 #include "pr/color.h"
 #include "pr/compress.h"
@@ -154,22 +155,6 @@ typedef struct PrImageFrameInfo {
     uint32_t durationMs;    // how long the frame shows, as encoded
 } PrImageFrameInfo;
 
-// Called to read `size` bytes at `offset` of a stream into `out`. Returns Ok only if it filled all of them.
-typedef PrStatus (*PrImageReadAtFn)(void* PR_NULLABLE context, uint64_t offset, void* out, size_t size);
-
-// The bytes of an image, which do not change. They are in `memory` if `readAt` is null. Otherwise `readAt` reads them
-// from `stream`, which holds `size` bytes.
-typedef struct PrImageSource {
-    PrImageReadAtFn PR_NULLABLE readAt;
-    union {
-        PrByteView memory;
-        struct {
-            void* PR_NULLABLE context;
-            uint64_t size;
-        } stream;
-    };
-} PrImageSource;
-
 // The largest amounts of resources that an image may use. Each is a hard limit, which the functions here enforce for
 // every codec.
 typedef struct PrImageLimits {
@@ -180,7 +165,7 @@ typedef struct PrImageLimits {
     uint64_t work;          // the bounded steps of decoding, as a codec counts them
     uint32_t frames;
     uint32_t metadataBytes;
-    uint32_t headerBytes;
+    uint32_t headerBytes;   // the bytes from an image's start that a codec may need to recognize it
 } PrImageLimits;
 
 // The assumptions a conversion may make when color is uncharacterized.
@@ -216,13 +201,6 @@ PrStatus prImageCodecSetEncode(const PrImageCodecSet* set, PrStringView type, Pr
 // Returns the default limits, which bound the resources that the images of a page can reasonably use.
 PrImageLimits prImageLimitsDefault(void);
 
-// Returns the size of `source` in bytes.
-uint64_t prImageSourceSize(const PrImageSource* source);
-
-// Reads exactly `size` bytes at `offset` of `source` into `out`. Returns Io for a range past the end, or if `readAt`
-// fails.
-PrStatus prImageSourceRead(const PrImageSource* source, uint64_t offset, void* PR_NULLABLE out, size_t size);
-
 // Creates a decoder that opens images with the codecs of `set`, which must outlive it. The decoder keeps its storage
 // from one image to the next.
 PrImageDecoder* prImageDecoderCreate(const PrImageCodecSet* set);
@@ -230,34 +208,35 @@ PrImageDecoder* prImageDecoderCreate(const PrImageCodecSet* set);
 // Closes the open image, if any, and frees the decoder.
 void prImageDecoderDestroy(PrImageDecoder* PR_NULLABLE decoder);
 
-// Closes the open image, if any, and opens the image in `source`. Null `limits` means the defaults. The storage of
-// `source` and its context must stay valid until the image is closed.
-//
-// Returns NotSupported if no codec of the set recognizes the image, Limit if the image exceeds `limits`, and Truncated
-// if the image opens from incomplete input. Any failure other than Truncated leaves no image open.
-PrStatus prImageDecoderOpen(PrImageDecoder* decoder, PrImageSource source, const PrImageLimits* PR_NULLABLE limits);
+// An image is opened from a blob source, whose bytes may still be arriving (pr/blob.h). The decoder reads the bytes
+// that have arrived and never waits for the rest. A codec that streams decodes the bytes as they arrive, and keeps its
+// state from one update to the next, so the work of every update is proportional to the file and its pixels however the
+// bytes arrive: PNG inflates and unfilters the rows as they arrive, JPEG decodes the units of each scan as their data
+// arrives, and GIF expands the codes of the frame that is arriving. Any other codec opens the image once its bytes are
+// complete, and reads them from the source's blob without copying them.
 
-// Closes the open image, if any.
+// Closes the open image, if any, and opens the image whose bytes `source` provides, within `limits`, or the defaults if
+// they are null. The decoder retains the source until the image is closed.
+//
+// Returns NotSupported if no codec of the set recognizes the image, Limit if the image exceeds `limits`, Io if the
+// source's bytes cannot be read, the source's failure if its bytes fail before a codec can recognize them, and
+// Truncated while the bytes are arriving, or if they end, complete or failed, before the image does. Bytes that fail
+// after a codec recognizes them end where they stopped, and the image reads as far as they go. An image that the
+// arrived bytes do not yet describe has an info of zero. Any failure other than Truncated leaves no image open.
+PrStatus prImageDecoderOpen(PrImageDecoder* decoder, const PrBlobSource* source, const PrImageLimits* PR_NULLABLE limits);
+
+// Decodes the bytes of the open image's source that have arrived since it was opened or last updated, and returns the
+// status that prImageDecoderOpen would return for the bytes so far. Once the info has an extent, the reads read what
+// has arrived: the frames that have begun, each as far as it has arrived, with Truncated for one that has not arrived
+// whole. A failure, and the end of an image whose bytes are complete, are kept: a later update returns the same.
+PrStatus prImageDecoderUpdate(PrImageDecoder* decoder);
+
+// Closes the open image, if any, and releases its source.
 void prImageDecoderClose(PrImageDecoder* decoder);
 
-// Streams. An image whose bytes arrive in pieces opens as a stream: the caller appends each piece, and the decoder
-// decodes what the pieces complete. A codec that streams keeps its state from one piece to the next, so the work of all
-// the pieces is proportional to the file and its pixels, however the bytes are divided: PNG inflates and unfilters the
-// rows as they arrive, JPEG decodes the units of each scan as their data arrives, and GIF expands the codes of the
-// frame that is arriving. Any other codec keeps the bytes until they end, and then opens them whole.
-
-// Closes the open image, if any, and opens a stream within `limits`, or the defaults if they are null. Its info is zero
-// until the appended bytes describe the image.
-PrStatus prImageDecoderOpenStream(PrImageDecoder* decoder, const PrImageLimits* PR_NULLABLE limits);
-
-// Appends the next bytes of the stream's image. `end` says that no bytes follow. Returns Truncated while the image is
-// not whole, which the reads also say, Ok once it is, NotSupported if no codec recognizes the first bytes, and the
-// failures of prImageDecoderOpen, which the stream keeps. Once the info has an extent, the reads read what has arrived:
-// the frames that have begun, each as far as it has arrived, with Truncated for one that has not arrived whole.
-PrStatus prImageDecoderAppend(PrImageDecoder* decoder, PrByteView bytes, bool end);
-
-// Returns the work that a stream's appends and reads have done, as its codec counts it: the bytes that they read, and
-// the samples that they produced. A caller measures that the work is proportional to the file and its pixels with it.
+// Returns the work that the updates and reads of an image opened from arriving bytes have done, as its codec counts it:
+// the bytes that they read, and the samples that they produced. A caller measures that the work is proportional to the
+// file and its pixels with it.
 uint64_t prImageDecoderWork(const PrImageDecoder* decoder);
 
 // The functions below read the open image.

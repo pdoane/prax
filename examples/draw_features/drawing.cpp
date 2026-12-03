@@ -257,8 +257,9 @@ const PrTextureSource* PR_NULLABLE decodedCard() {
     prImageCodecSetEncode(imageCodec, "image/png", card, nullptr, 0, &size);
     Array<uint8_t> png(size);
     prImageCodecSetEncode(imageCodec, "image/png", card, png.data(), png.count(), &size);
-    PrImageSource source{};
-    source.memory = png;
+    const PrBlob* blob = prBlobCopy(png);
+    const PrBlobSource* source = prBlobSourceCreateBlob(blob);
+    prBlobRelease(blob);
     PrImageDecoder* decoder = prImageDecoderCreate(imageCodec);
     Array<uint8_t> decoded(kTestCardSize * kTestCardSize * 4);
     if (prImageDecoderOpen(decoder, source, nullptr) == PrStatus_Ok &&
@@ -266,6 +267,7 @@ const PrTextureSource* PR_NULLABLE decodedCard() {
                 PrPixels{decoded.data(), kTestCardSize * 4, {kTestCardSize, kTestCardSize}}) == PrStatus_Ok)
         cachedDecoded = imageOf(decoded, kTestCardSize, kTestCardSize, PrTextureAlpha_Premultiplied);
     prImageDecoderDestroy(decoder);
+    prBlobSourceRelease(source);
     prImageCodecSetDestroy(imageCodec);
     prCompressCodecSetDestroy(compressCodec);
     return cachedDecoded;

@@ -331,7 +331,7 @@ void completeFetch(HtmlFetch* fetch) {
         return;
     }
     // The body that the fetch read becomes a blob without a copy, which a receiver that keeps it retains.
-    PrBlob* body = nullptr;
+    const PrBlob* body = nullptr;
     if (fetch->status == PrStatus_Ok) {
         body = prBlobCreate(PrByteView{fetch->body.data, fetch->body.count}, freeBody, nullptr);
         fetch->body = RawArray<uint8_t>{};
@@ -716,7 +716,7 @@ void startFetch(PrHtmlPage* page, PrStringView url, DomFetchDestination destinat
         if (prAsciiStartsWithFold(url, "data:"))
             status = prUrlProcessData(url, body, &contentType);
         // The decoded body becomes a blob without a copy, which a receiver that keeps it retains.
-        PrBlob* blob = nullptr;
+        const PrBlob* blob = nullptr;
         if (status == PrStatus_Ok)
             blob = prBlobCreate(prStringBytes(prRawStringView(body)), freeDataBody, body);
         else

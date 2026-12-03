@@ -14,7 +14,7 @@ namespace pr_impl {
 
 // Returns a blob of the file of the resource `name`, a well-formed name, under `directory`, or null if `directory` is
 // empty or the file cannot be opened.
-PrBlob* PR_NULLABLE resourceFileOpen(PrStringView directory, PrStringView name);
+const PrBlob* PR_NULLABLE resourceFileOpen(PrStringView directory, PrStringView name);
 
 // The directory of the resources of a program that is not in an application bundle: <executable>.resources beside the
 // executable at `executable`, without the executable's extension, so that a.exe's are in a.resources. Returns the empty

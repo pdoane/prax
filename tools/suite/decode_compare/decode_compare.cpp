@@ -32,15 +32,10 @@ struct Decoded {
 
 Decoded decode(const char* path) {
     Decoded decoded;
-    PrTextBuffer bytes = {};
-    if (!harnessReadFile(&bytes, path)) {
-        decoded.status = PrStatus_Io;
-        return decoded;
-    }
-    PrImageSource source{};
-    source.memory = PrByteView{reinterpret_cast<const uint8_t*>(bytes.data), bytes.size};
+    const PrBlobSource* source = prBlobSourceCreateFile(path);
     PrImageDecoder* decoder = nullptr;
-    decoded.status = testDecoderOpen(testCodec(), source, nullptr, &decoder);
+    decoded.status = testDecoderOpenSource(testCodec(), source, nullptr, &decoder);
+    prBlobSourceRelease(source);
     if (decoder != nullptr) {
         const PrImageInfo& info = *prImageDecoderInfo(decoder);
         const bool swap = prImageOrientationSwapsAxes(info.orientation);
@@ -53,7 +48,6 @@ Decoded decode(const char* path) {
             decoded.status = read;
         prImageDecoderDestroy(decoder);
     }
-    prTextBufferReset(&bytes);
     return decoded;
 }
 

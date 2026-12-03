@@ -88,8 +88,7 @@ TEST_CASE("a bmp's embedded profile is its color") {
 
 TEST_CASE("a bmp whose rows end early opens truncated") {
     Array<uint8_t> file = writeBmp(2, Array<uint8_t>({1, 2, 3, 4}), 0, {});
-    PrImageSource source{};
-    source.memory = file;
+    PrByteView source = file;
     PrImageDecoder* decoder = nullptr;
     REQUIRE(testDecoderOpen(testCodec(), source, nullptr, &decoder) == PrStatus_Truncated);
     Array<uint8_t> rgba(8);

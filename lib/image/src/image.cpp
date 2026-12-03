@@ -6,7 +6,7 @@
 #include "pr/assert.h"
 #include "pr/image_backend.h"
 #include "pr/mem.h"
-#include "pr/raw_array.h"
+#include "pr/min_max.h"
 
 #include "image/src/convert.h"
 
@@ -16,48 +16,30 @@ namespace pr_impl {
 struct ImageCodecSet {
     PrImageCodec** codecs;
     uint32_t count;
-    uint32_t headerBytes;   // the most bytes that a codec of the set recognizes an image by
 };
 
 namespace {
 
-// A decoder of one open image. Reads of the source use the prefix shown to the codecs instead of reading it again.
+// A decoder of the image that a blob source provides. It hands the codec the bytes of the source that have arrived: all
+// of them once, to open the image, and for a reader that opened from incomplete bytes, each later piece once. The
+// functions that decode take the set's codecs beside the decoder from the C API's functions, which see the set's handle
+// as the set.
 struct ImageDecoder {
     const PrImageCodecSet* set;
-    PrImageReader* reader;
-    PrImageSource original;
-    PrImageSource source;
+    const PrBlobSource* PR_NULLABLE source;     // of the open image, which the decoder retains
+    const PrImageCodec* PR_NULLABLE codec;      // the codec that recognized the image
+    uint32_t asking;                            // the first codec of the set that has not said No
+    uint64_t needed;                            // the bytes that it needs to tell whether it decodes the image
+    PrImageReader* PR_NULLABLE reader;
     PrImageLimits limits;
     PrImageInfo info;
-    uint8_t* PR_NULLABLE prefix;
-    size_t prefixSize;
-    size_t prefixCapacity;
-
-    // A stream of appended bytes (prImageDecoderOpenStream): the bytes kept until a codec recognizes them, and all of
-    // them for a codec that decodes only whole files, the codec, and whether the image has been described.
-    bool streaming;
-    bool streamDescribed;
-    PrStatus streamStatus;
-    RawArray<uint8_t> streamBytes;
-    const PrImageCodec* PR_NULLABLE streamCodec;
+    uint64_t taken;                             // the bytes of the source that the codec has
+    PrStatus status;                            // the status of the bytes so far
+    bool settled;                               // the status is final: a failure, or the end of complete bytes
 };
 
 bool usable(PrStatus status) {
     return status == PrStatus_Ok || status == PrStatus_Truncated;
-}
-
-PrStatus readCached(void* PR_NULLABLE context, uint64_t offset, void* out, size_t size) {
-    ImageDecoder* decoder = static_cast<ImageDecoder*>(context);
-    uint8_t* target = static_cast<uint8_t*>(out);
-    if (offset < decoder->prefixSize) {
-        size_t remaining = decoder->prefixSize - size_t(offset);
-        size_t copied = size < remaining ? size : remaining;
-        prMemCopy(target, decoder->prefix + size_t(offset), copied);
-        offset += copied;
-        size -= copied;
-        target += copied;
-    }
-    return size == 0 ? PrStatus_Ok : prImageSourceRead(&decoder->original, offset, target, size);
 }
 
 // Computes the number of bytes of packed pixels of the format and size. Returns false for a format that is not valid,
@@ -122,6 +104,168 @@ PrUVec2 levelExtent(const ImageDecoder& data, uint32_t level) {
     if (data.reader->levelExtentFn != nullptr)
         return data.reader->levelExtentFn(data.reader, level);
     return prImageLevelExtent(data.info.extent, level);
+}
+
+// Reads `range` of the decoder's source into `*out`. Returns Io if the bytes cannot be read.
+PrStatus readSource(const ImageDecoder& d, PrBlobRange range, const PrBlob* PR_NULLABLE* PR_NONNULL out) {
+    return prBlobSourceRead(d.source, range, out) == PrStatus_Ok ? PrStatus_Ok : PrStatus_Io;
+}
+
+// Completes the info that a reader reported: a reader that reports no levels or faces has one of each, the image being
+// its own mip chain and not a cube.
+void completeInfo(PrImageInfo* info) {
+    info->levelCount = info->levelCount != 0 ? info->levelCount : 1;
+    info->levelColumns = info->levelColumns != 0 ? info->levelColumns : 1;
+    info->faceCount = info->faceCount != 0 ? info->faceCount : 1;
+}
+
+// Checks the info that a reader reported the first time that it describes the image. A reader of complete bytes
+// describes it when it opens, and one of arriving bytes once they give the extent.
+PrStatus checkInfo(const ImageDecoder& d, const PrImageInfo& info, bool described, bool complete) {
+    if (described || (info.extent.x == 0 && !complete))
+        return PrStatus_Ok;
+    PrStatus status = validateInfo(info, d.limits, d.reader->levelExtentFn != nullptr);
+    if (status == PrStatus_Ok && !validPreviews(*d.reader, info))
+        status = PrStatus_InvalidData;
+    return status;
+}
+
+// Opens the reader of the codec that recognized the image, with `bytes`, which hold every byte if `complete` is set.
+PrStatus openReader(ImageDecoder& d, const PrBlob* bytes, bool complete) {
+    PrImageInfo info{};
+    PrStatus status = d.codec->decoderOpenFn(d.codec, d.set, bytes, complete, &d.limits, &d.reader, &info);
+    d.taken = prBlobBytes(bytes).size;
+    if (!usable(status))
+        return status;
+    if (d.reader == nullptr)
+        return PrStatus_InvalidData;
+    completeInfo(&info);
+    PrStatus checked = checkInfo(d, info, false, complete);
+    if (checked != PrStatus_Ok)
+        return checked;
+    d.info = info;
+    return status;
+}
+
+// Asks the codecs of `codecs`, the decoder's set's, from the one that it asks next, whether they decode the image whose
+// first `available` bytes have arrived, which `whole` holds if it is not null. `complete` says that no bytes follow
+// them. Sets the decoder's codec to the first that says Yes, or the bytes that the codec it asks needs if it says More.
+// Returns Truncated while the codecs need more bytes, NotSupported if every codec says No, and Limit for a codec that
+// needs more bytes than the limits allow.
+PrStatus recognize(ImageDecoder& d, const ImageCodecSet& codecs, const PrBlob* PR_NULLABLE whole, uint64_t available,
+        bool complete) {
+    // The codecs see the bytes that have arrived, up to the limit of the bytes that recognition reads.
+    const uint64_t size = min(available, uint64_t(d.limits.headerBytes));
+    const bool all = complete && available <= d.limits.headerBytes;
+    const PrBlob* prefix = nullptr;
+    PrStatus status = PrStatus_Ok;
+    if (whole != nullptr)
+        prefix = prBlobSlice(whole, 0, size);
+    else
+        status = readSource(d, PrBlobRange{0, size}, &prefix);
+    if (status != PrStatus_Ok)
+        return status;
+    const PrByteView bytes = prBlobBytes(prefix);
+    status = PrStatus_NotSupported;
+    for (; d.asking < codecs.count; ++d.asking) {
+        const PrImageCodec* codec = codecs.codecs[d.asking];
+        uint64_t needed = 0;
+        const PrImageRecognition recognition = codec->recognizeFn(codec, bytes, all, &needed);
+        if (recognition == PrImageRecognition_Yes) {
+            d.codec = codec;
+            status = PrStatus_Ok;
+            break;
+        }
+        if (recognition == PrImageRecognition_More) {
+            PR_ASSERT(!all && needed > bytes.size);
+            d.needed = needed;
+            status = needed > d.limits.headerBytes ? PrStatus_Limit : PrStatus_Truncated;
+            break;
+        }
+    }
+    prBlobRelease(prefix);
+    return status;
+}
+
+// Hands the codec of `codecs`, the decoder's set's, the bytes that have arrived since it last took some, and returns
+// the status of the bytes so far. `complete` says that no bytes follow them: every byte is there, or the bytes failed
+// after those that arrived.
+PrStatus advance(ImageDecoder& d, const ImageCodecSet& codecs, const PrBlobProgress& progress, bool complete) {
+    // Complete bytes are read whole, once, to open the image. The size of a source whose bytes are all there may not be
+    // known until they are read, and those of one that failed are the bytes that arrived.
+    const PrBlob* whole = nullptr;
+    if (progress.available != kPrBlobSizeUnknown && progress.available > d.limits.inputBytes)
+        return PrStatus_Limit;
+    if (complete && d.reader == nullptr) {
+        const bool failed = progress.status != PrStatus_Ok;
+        PrStatus status = readSource(d, failed ? PrBlobRange{0, progress.available} : prBlobRangeWhole(), &whole);
+        if (status != PrStatus_Ok)
+            return status;
+    }
+    const uint64_t available = whole != nullptr ? prBlobBytes(whole).size : progress.available;
+    PrStatus status = d.status;
+    if (available > d.limits.inputBytes)
+        status = PrStatus_Limit;
+    else if (d.codec == nullptr && (complete || available >= d.needed))
+        status = recognize(d, codecs, whole, available, complete);
+    if (d.codec != nullptr && usable(status)) {
+        if (d.reader == nullptr && (complete || d.codec->streams)) {
+            const PrBlob* bytes = whole;
+            status = PrStatus_Ok;
+            if (bytes == nullptr)
+                status = readSource(d, PrBlobRange{0, available}, &bytes);
+            else
+                prBlobRetain(bytes);
+            if (status == PrStatus_Ok)
+                status = openReader(d, bytes, complete);
+            prBlobRelease(bytes);
+        } else if (d.reader != nullptr && d.reader->appendFn != nullptr && (available > d.taken || complete)) {
+            const PrBlob* bytes = nullptr;
+            status = PrStatus_Ok;
+            if (available > d.taken)
+                status = readSource(d, PrBlobRange{d.taken, available - d.taken}, &bytes);
+            if (status == PrStatus_Ok) {
+                PrImageInfo info = d.info;
+                PrByteView appended = bytes != nullptr ? prBlobBytes(bytes) : PrByteView{};
+                status = d.reader->appendFn(d.reader, appended, complete, &info);
+                d.taken = available;
+                if (usable(status)) {
+                    completeInfo(&info);
+                    PrStatus checked = checkInfo(d, info, d.info.extent.x != 0, complete);
+                    if (checked != PrStatus_Ok)
+                        status = checked;
+                    else
+                        d.info = info;
+                }
+            }
+            prBlobRelease(bytes);
+        } else if (d.reader == nullptr) {
+            status = PrStatus_Truncated;
+        }
+    }
+    prBlobRelease(whole);
+    return status;
+}
+
+// Decodes what has arrived of the decoder's source with `codecs`, its set's, and settles its status once the bytes end
+// or fail to decode. Bytes that fail end where they stopped, and the image decodes as far as they go, unless no codec
+// recognizes the bytes that arrived, which fails with the source's failure. A failure closes the reader.
+PrStatus update(ImageDecoder& d, const ImageCodecSet& codecs) {
+    if (d.settled)
+        return d.status;
+    const PrBlobProgress progress = prBlobSourceProgress(d.source);
+    const bool failed = progress.complete && progress.status != PrStatus_Ok;
+    d.status = advance(d, codecs, progress, progress.complete);
+    if (failed && d.codec == nullptr && d.status == PrStatus_NotSupported)
+        d.status = progress.status;
+    if (!usable(d.status) || progress.complete)
+        d.settled = true;
+    if (!usable(d.status) && d.reader != nullptr) {
+        d.reader->closeFn(d.reader);
+        d.reader = nullptr;
+        d.info = PrImageInfo{};
+    }
+    return d.status;
 }
 
 // Reads one picture of the open image in the image's own format. The picture is the frame or the preview at `index`.
@@ -231,8 +375,6 @@ PrImageCodecSet* prImageCodecSetCreate(PrImageCodec* PR_NONNULL const* PR_NULLAB
     for (uint32_t i = 0; i < count; ++i) {
         PR_ASSERT(codecs[i] != nullptr);
         set->codecs[i] = codecs[i];
-        uint32_t headerBytes = codecs[i]->headerBytesFn(codecs[i]);
-        set->headerBytes = headerBytes > set->headerBytes ? headerBytes : set->headerBytes;
     }
     set->count = count;
     return set;
@@ -279,25 +421,6 @@ PrImageLimits prImageLimitsDefault(void) {
     };
 }
 
-uint64_t prImageSourceSize(const PrImageSource* source) {
-    return source->readAt == nullptr ? source->memory.size : source->stream.size;
-}
-
-PrStatus prImageSourceRead(const PrImageSource* source, uint64_t offset, void* PR_NULLABLE out, size_t size) {
-    PR_ASSERT(out != nullptr || size == 0);
-    uint64_t length = prImageSourceSize(source);
-    if (offset > length || uint64_t(size) > length - offset)
-        return PrStatus_Io;
-    if (size == 0)
-        return PrStatus_Ok;
-    if (source->readAt == nullptr) {
-        prMemCopy(out, source->memory.data + size_t(offset), size);
-        return PrStatus_Ok;
-    }
-    PrStatus status = source->readAt(source->stream.context, offset, out, size);
-    return status == PrStatus_Ok ? status : PrStatus_Io;
-}
-
 PrImageDecoder* prImageDecoderCreate(const PrImageCodecSet* set) {
     PrImageDecoder* decoder = allocZeroed<PrImageDecoder>();
     decoder->set = set;
@@ -308,167 +431,43 @@ void prImageDecoderDestroy(PrImageDecoder* PR_NULLABLE decoder) {
     if (decoder == nullptr)
         return;
     prImageDecoderClose(decoder);
-    prMemoryFree(decoder->prefix);
     prMemoryFree(decoder);
 }
 
-PrStatus prImageDecoderOpen(PrImageDecoder* decoder, PrImageSource source, const PrImageLimits* PR_NULLABLE limits) {
-    ImageDecoder* data = decoder;
+PrStatus prImageDecoderOpen(PrImageDecoder* decoder, const PrBlobSource* source, const PrImageLimits* PR_NULLABLE limits) {
+    ImageDecoder& d = *decoder;
     prImageDecoderClose(decoder);
-    const PrImageCodecSet* set = data->set;
-    PrImageLimits budget = limits != nullptr ? *limits : prImageLimitsDefault();
-    PR_ASSERT(source.readAt != nullptr || source.memory.data != nullptr || source.memory.size == 0);
-    uint64_t size = prImageSourceSize(&source);
-    if (size > budget.inputBytes)
+    d.limits = limits != nullptr ? *limits : prImageLimitsDefault();
+    if (sizeof(ImageDecoder) > d.limits.workingBytes)
         return PrStatus_Limit;
-    if (size == 0)
-        return PrStatus_NotSupported;
-    uint32_t headerBytes = set->headerBytes;
-    if (headerBytes > budget.headerBytes)
-        return PrStatus_Limit;
-    size_t prefixSize = size < headerBytes ? size_t(size) : headerBytes;
-    uint64_t overhead = sizeof(ImageDecoder) + uint64_t(prefixSize);
-    if (overhead > budget.workingBytes)
-        return PrStatus_Limit;
-    if (prefixSize > data->prefixCapacity) {
-        prMemoryFree(data->prefix);
-        data->prefix = static_cast<uint8_t*>(prMemoryAlloc(prefixSize));
-        data->prefixCapacity = prefixSize;
-    }
-    PrStatus status = prImageSourceRead(&source, 0, data->prefix, prefixSize);
-    if (status != PrStatus_Ok)
-        return status;
-    const PrImageCodec* codec = nullptr;
-    for (uint32_t i = 0; i < set->count && codec == nullptr; ++i) {
-        if (set->codecs[i]->recognizeFn(set->codecs[i], PrByteView{data->prefix, prefixSize}))
-            codec = set->codecs[i];
-    }
-    if (codec == nullptr)
-        return PrStatus_NotSupported;
-    data->original = source;
-    data->limits = budget;
-    data->limits.workingBytes -= overhead;
-    data->prefixSize = prefixSize;
-    data->source.readAt = readCached;
-    data->source.stream.context = data;
-    data->source.stream.size = size;
-    status = codec->decoderOpenFn(codec, set, &data->source, &data->limits, &data->reader, &data->info);
-    if (usable(status)) {
-        // A reader that reports no levels or faces has one of each. The image is its own mip chain and is not a cube.
-        if (data->info.levelCount == 0)
-            data->info.levelCount = 1;
-        if (data->info.levelColumns == 0)
-            data->info.levelColumns = 1;
-        if (data->info.faceCount == 0)
-            data->info.faceCount = 1;
-        PrStatus validation = PrStatus_InvalidData;
-        if (data->reader != nullptr)
-            validation = validateInfo(data->info, data->limits, data->reader->levelExtentFn != nullptr);
-        if (validation == PrStatus_Ok && !validPreviews(*data->reader, data->info))
-            validation = PrStatus_InvalidData;
-        if (data->reader == nullptr)
-            status = PrStatus_InvalidData;
-        else if (validation != PrStatus_Ok)
-            status = validation;
-    }
-    if (!usable(status))
+    d.limits.workingBytes -= sizeof(ImageDecoder);
+    prBlobSourceRetain(source);
+    d.source = source;
+    d.status = PrStatus_Truncated;
+    PrStatus status = update(d, *d.set);
+    if (!usable(status)) {
         prImageDecoderClose(decoder);
+        return status;
+    }
     return status;
+}
+
+PrStatus prImageDecoderUpdate(PrImageDecoder* decoder) {
+    PR_ASSERT(decoder->source != nullptr);
+    return update(*decoder, *decoder->set);
 }
 
 void prImageDecoderClose(PrImageDecoder* decoder) {
     if (decoder->reader != nullptr)
         decoder->reader->closeFn(decoder->reader);
-    decoder->reader = nullptr;
-    decoder->info = PrImageInfo{};
-    decoder->prefixSize = 0;
-    decoder->streaming = false;
-    decoder->streamDescribed = false;
-    decoder->streamStatus = PrStatus_Ok;
-    decoder->streamBytes.reset();
-    decoder->streamCodec = nullptr;
-}
-
-PrStatus prImageDecoderOpenStream(PrImageDecoder* decoder, const PrImageLimits* PR_NULLABLE limits) {
-    prImageDecoderClose(decoder);
-    decoder->limits = limits != nullptr ? *limits : prImageLimitsDefault();
-    decoder->streaming = true;
-    decoder->streamStatus = PrStatus_Truncated;
-    return PrStatus_Ok;
-}
-
-PrStatus prImageDecoderAppend(PrImageDecoder* decoder, PrByteView bytes, bool end) {
-    ImageDecoder& d = *decoder;
-    PR_ASSERT(d.streaming);
-    if (d.streamStatus != PrStatus_Truncated)
-        return d.streamStatus;
-    if (d.streamBytes.count + bytes.size > d.limits.inputBytes) {
-        d.streamStatus = PrStatus_Limit;
-        return d.streamStatus;
-    }
-    PrByteView appended = bytes;
-    // The first bytes are kept until they are enough for a codec to recognize, or are all that there are.
-    if (d.streamCodec == nullptr) {
-        if (bytes.size != 0)
-            d.streamBytes.append(bytes.data, uint32_t(bytes.size));
-        if (d.streamBytes.count < d.set->headerBytes && !end)
-            return d.streamStatus;
-        for (uint32_t i = 0; i < d.set->count && d.streamCodec == nullptr; ++i) {
-            if (d.set->codecs[i]->recognizeFn(d.set->codecs[i], PrByteView{d.streamBytes.data, d.streamBytes.count}))
-                d.streamCodec = d.set->codecs[i];
-        }
-        if (d.streamCodec == nullptr) {
-            d.streamStatus = PrStatus_NotSupported;
-            return d.streamStatus;
-        }
-        if (d.streamCodec->streamOpenFn != nullptr) {
-            PrStatus status = d.streamCodec->streamOpenFn(d.streamCodec, &d.limits, &d.reader);
-            if (status != PrStatus_Ok) {
-                d.streamStatus = status;
-                return status;
-            }
-            appended = PrByteView{d.streamBytes.data, d.streamBytes.count};
-        }
-    } else if (d.reader == nullptr && bytes.size != 0) {
-        d.streamBytes.append(bytes.data, uint32_t(bytes.size));
-    }
-    PrStatus status = PrStatus_Truncated;
-    if (d.reader != nullptr && d.reader->appendFn != nullptr) {
-        PrImageInfo info = d.info;
-        status = d.reader->appendFn(d.reader, appended, end, &info);
-        if (appended.data == d.streamBytes.data)
-            d.streamBytes.reset();
-        if (usable(status) && info.extent.x != 0) {
-            // A reader that reports no levels or faces has one of each.
-            info.levelCount = info.levelCount != 0 ? info.levelCount : 1;
-            info.levelColumns = info.levelColumns != 0 ? info.levelColumns : 1;
-            info.faceCount = info.faceCount != 0 ? info.faceCount : 1;
-            if (!d.streamDescribed && validateInfo(info, d.limits, false) != PrStatus_Ok)
-                status = PrStatus_Limit;
-            d.info = info;
-            d.streamDescribed = true;
-        }
-    } else if (end) {
-        // A codec that decodes only whole files opens the stream's bytes once they are all there.
-        d.source = PrImageSource{};
-        d.source.memory = PrByteView{d.streamBytes.data, d.streamBytes.count};
-        status = d.streamCodec->decoderOpenFn(d.streamCodec, d.set, &d.source, &d.limits, &d.reader, &d.info);
-        if (usable(status) && d.reader != nullptr) {
-            d.info.levelCount = d.info.levelCount != 0 ? d.info.levelCount : 1;
-            d.info.levelColumns = d.info.levelColumns != 0 ? d.info.levelColumns : 1;
-            d.info.faceCount = d.info.faceCount != 0 ? d.info.faceCount : 1;
-            d.streamDescribed = true;
-        }
-    }
-    if (!usable(status) || status == PrStatus_Ok || end)
-        d.streamStatus = status;
-    return status;
+    prBlobSourceRelease(decoder->source);
+    *static_cast<ImageDecoder*>(decoder) = ImageDecoder{.set = decoder->set};
 }
 
 uint64_t prImageDecoderWork(const PrImageDecoder* decoder) {
     if (decoder->reader != nullptr && decoder->reader->workFn != nullptr)
         return decoder->reader->workFn(decoder->reader);
-    return decoder->streamBytes.count;
+    return decoder->taken;
 }
 
 const PrImageInfo* prImageDecoderInfo(const PrImageDecoder* decoder) {

@@ -551,7 +551,7 @@ void openSourceDecoder(HtmlMedia* media) {
     pictureChanged(media);
 }
 
-bool resourceArrived(HtmlMedia* media, PrBlob* body) {
+bool resourceArrived(HtmlMedia* media, const PrBlob* body) {
     PrMediaCodec* codec = media->window != nullptr ? media->window->mediaCodec : nullptr;
     PrMediaInfo info{};
     if (codec == nullptr || prMediaDecoderCreate(codec, body, &media->decoder, &info) != PrStatus_Ok)

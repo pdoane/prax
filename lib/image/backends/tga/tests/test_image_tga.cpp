@@ -54,8 +54,7 @@ TEST_CASE("a tga from the bottom left reads upright through its orientation") {
 TEST_CASE("bytes that no tga header allows do not open as a tga") {
     Array<uint8_t> file = writeTga(2, 2, 8, {});
     file[2] = 7;
-    PrImageSource source{};
-    source.memory = file;
+    PrByteView source = file;
     PrImageDecoder* decoder = nullptr;
     CHECK(testDecoderOpen(testCodec(), source, nullptr, &decoder) == PrStatus_NotSupported);
 }

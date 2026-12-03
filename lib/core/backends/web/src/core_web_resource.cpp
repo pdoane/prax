@@ -33,9 +33,9 @@ PrRawString resourceDirectory() {
 
 using namespace pr_impl;
 
-PrBlob* PR_NULLABLE prCoreWebResourceOpen(PrStringView name) {
+const PrBlob* PR_NULLABLE prCoreWebResourceOpen(PrStringView name) {
     PrRawString directory = resourceDirectory();
-    PrBlob* blob = resourceFileOpen(prRawStringView(&directory), name);
+    const PrBlob* blob = resourceFileOpen(prRawStringView(&directory), name);
     prRawStringReset(&directory);
     return blob;
 }

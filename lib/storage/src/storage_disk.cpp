@@ -54,7 +54,7 @@ struct DiskStorage : PrStorage {
 // A record read from a store: the buffer of a record that is not yet written, or the blob of its file.
 struct DiskRecord {
     StorageBuffer* PR_NULLABLE buffer;
-    PrBlob* PR_NULLABLE file;
+    const PrBlob* PR_NULLABLE file;
 };
 
 void appendPath(const DiskStorage* storage, uint64_t file, PrTextBuffer* out) {
@@ -171,7 +171,7 @@ void unlockAndDrain(DiskStorage* storage) {
 void readIndex(DiskStorage* storage) {
     PrTextBuffer path{};
     appendPath(storage, 0, &path);
-    PrBlob* blob = prFileOpen(prTextBufferView(&path));
+    const PrBlob* blob = prFileOpen(prTextBufferView(&path));
     prTextBufferReset(&path);
     if (blob == nullptr)
         return;

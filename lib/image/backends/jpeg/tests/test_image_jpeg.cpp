@@ -1466,7 +1466,7 @@ TEST_CASE("jpeg inspection charges every progressive scan against work") {
     PrImageLimits limits = prImageLimitsDefault();
     limits.work = uint64_t(vector.width) * vector.height * 3;
     PrImageDecoder* decoder = nullptr;
-    CHECK(testDecoderOpen(codec, {.memory = {vector.bytes.data(), vector.bytes.count()}}, &limits, &decoder) ==
+    CHECK(testDecoderOpen(codec, PrByteView{vector.bytes.data(), vector.bytes.count()}, &limits, &decoder) ==
         PrStatus_Limit);
     CHECK(decoder == nullptr);
 }

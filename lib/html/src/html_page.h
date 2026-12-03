@@ -186,7 +186,7 @@ struct HtmlAvailableImage {
     PrRawString url;
     DomCorsSettings cors;           // the CORS mode of the request
     bool crossOrigin;               // the response is CORS-cross-origin (html/#cors-cross-origin)
-    PrBlob* bytes;                  // the response's body, which the list retains
+    const PrBlob* bytes;            // the response's body, which the list retains
 };
 
 // A module of a window's module map (html/#module-map), by its index in the browsing context's modules.

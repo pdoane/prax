@@ -67,7 +67,8 @@ struct TextureOpen {
 
 // Returns a source of `blob`, which holds the bytes of `open`, or the first of them if `partial` is set. The source
 // comes from the first format of the set that reads the media type of the blob and does not refuse the blob.
-PrStatus textureOpen(const TextureOpen& open, PrBlob* blob, bool partial, const PrTextureSource* PR_NULLABLE* PR_NONNULL out) {
+PrStatus textureOpen(const TextureOpen& open, const PrBlob* blob, bool partial,
+        const PrTextureSource* PR_NULLABLE* PR_NONNULL out) {
     PrByteView all = prBlobBytes(blob);
     PrByteView prefix{all.data, all.size < kPrMimeFormatMaxBytes ? all.size : size_t(kPrMimeFormatMaxBytes)};
     PrStringView type = prMimeFormatInfo(prMimeFormatFromBytes(prefix, PrStringView{open.name, open.nameSize})).type;
@@ -929,7 +930,7 @@ void tryArrived(void* PR_NULLABLE context) {
     PrStatus status = progress.status;
     const PrTextureSource* source = nullptr;
     if (status == PrStatus_Ok) {
-        PrBlob* blob = nullptr;
+        const PrBlob* blob = nullptr;
         PrBlobRange range{0, progress.complete ? kPrBlobSizeUnknown : progress.available};
         status = prBlobSourceRead(open->bytes, range, &blob);
         if (status == PrStatus_Ok)

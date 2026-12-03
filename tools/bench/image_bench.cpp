@@ -9,6 +9,7 @@
 #include "pr/assert.h"
 #include "pr/compress.h"
 #include "pr/compress_select.h"
+#include "pr/file.h"
 #include "pr/image.h"
 #include "pr/image_select.h"
 #include "pr/raw_array.h"
@@ -57,21 +58,24 @@ int main(int argc, char** argv) {
     PrCompressCodecSet* compressCodec = prCompressCodecSetCreateDefault();
     PrImageCodecSet* imageCodec = prImageCodecSetCreateDefault(compressCodec);
     PrImageDecoder* decoder = prImageDecoderCreate(imageCodec);
-    PrTextBuffer file{};
     RawArray<uint8_t> pixels;
     RawArray<uint8_t> stream;
     RawArray<uint8_t> inflated;
     int status = 0;
     for (int i = 1; i < argc; ++i) {
-        if (!harnessReadFile(&file, argv[i])) {
+        const PrBlob* file = prFileOpen(PrStringView{argv[i], strlen(argv[i])});
+        if (file == nullptr) {
             fprintf(stderr, "cannot read %s\n", argv[i]);
             status = 1;
             continue;
         }
-        PrByteView bytes{reinterpret_cast<const uint8_t*>(file.data), file.size};
-        PrImageSource source{};
-        source.memory = bytes;
-        if (prImageDecoderOpen(decoder, source, nullptr) != PrStatus_Ok) {
+        // The decoder keeps the file while the image is open, which `bytes` views until then.
+        PrByteView bytes = prBlobBytes(file);
+        const PrBlobSource* source = prBlobSourceCreateBlob(file);
+        PrStatus opened = prImageDecoderOpen(decoder, source, nullptr);
+        prBlobSourceRelease(source);
+        prBlobRelease(file);
+        if (opened != PrStatus_Ok) {
             fprintf(stderr, "cannot open %s\n", argv[i]);
             status = 1;
             continue;
@@ -132,7 +136,6 @@ int main(int argc, char** argv) {
         prTextBufferReset(&row);
         prImageDecoderClose(decoder);
     }
-    prTextBufferReset(&file);
     pixels.reset();
     stream.reset();
     inflated.reset();

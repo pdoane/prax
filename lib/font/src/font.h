@@ -27,7 +27,7 @@ struct Font;
 // to.
 struct FontData {
     Atomic<uint32_t> references;
-    PrBlob* blob;
+    const PrBlob* blob;
     const uint8_t* bytes;           // the blob's bytes
     size_t size;
 

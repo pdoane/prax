@@ -55,7 +55,7 @@ CssDeclaredName reflected(uint32_t descriptor) {
 // Returns the font of the first face of the file in `blob`, which the font retains, or null if the bytes are not a font
 // that the engine reads. `compress` decompresses a WOFF file, whose font holds the decoded file instead. If `compress`
 // is null, a WOFF file is not read.
-const PrFont* PR_NULLABLE fontOf(PrBlob* blob, const PrCompressCodecSet* PR_NULLABLE compress) {
+const PrFont* PR_NULLABLE fontOf(const PrBlob* blob, const PrCompressCodecSet* PR_NULLABLE compress) {
     PrByteView bytes = prBlobBytes(blob);
     bool woff = bytes.size >= 4 && bytes.data[0] == 'w' && bytes.data[1] == 'O' && bytes.data[2] == 'F';
     const PrFont* font = nullptr;
@@ -585,7 +585,7 @@ PrCssFontFace* cssFontFaceCreate(PrStringView family, PrStringView source, PrByt
     face->fromData = data.data != nullptr;
     if (face->fromData) {
         // The script's buffer is its own, so the font holds a copy.
-        PrBlob* copy = prBlobCopy(data);
+        const PrBlob* copy = prBlobCopy(data);
         face->font = fontOf(copy, compress);
         prBlobRelease(copy);
         // css-font-loading-3/#font-face-constructor: data that is not a font fails as a syntax error.

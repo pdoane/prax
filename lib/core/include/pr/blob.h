@@ -27,23 +27,23 @@ typedef void (*PrBlobReleaseFn)(void* PR_NULLABLE context, PrByteView bytes);
 
 // Returns a blob of `bytes`, which it takes: they stay valid and unchanged until `release` is called with `context` and
 // the bytes, once the blob's last reference is released. The caller holds the blob's one reference.
-PrBlob* prBlobCreate(PrByteView bytes, PrBlobReleaseFn release, void* PR_NULLABLE context);
+const PrBlob* prBlobCreate(PrByteView bytes, PrBlobReleaseFn release, void* PR_NULLABLE context);
 
 // Returns a blob of a copy of `bytes`. The caller holds the blob's one reference.
-PrBlob* prBlobCopy(PrByteView bytes);
+const PrBlob* prBlobCopy(PrByteView bytes);
 
 // Returns the blob's bytes, which stay valid while a reference to the blob is held.
 PrByteView prBlobBytes(const PrBlob* blob);
 
 // Takes a reference to the blob. May be called from any thread.
-void prBlobRetain(PrBlob* blob);
+void prBlobRetain(const PrBlob* blob);
 
 // Releases a reference to the blob. The last one frees the blob and releases its bytes. May be called from any thread.
-void prBlobRelease(PrBlob* PR_NULLABLE blob);
+void prBlobRelease(const PrBlob* PR_NULLABLE blob);
 
 // Returns a blob of the `size` bytes of `blob` from `offset`, clamped to its bytes, which shares them and keeps `blob`
 // alive. The caller holds the blob's one reference.
-PrBlob* prBlobSlice(PrBlob* blob, uint64_t offset, uint64_t size);
+const PrBlob* prBlobSlice(const PrBlob* blob, uint64_t offset, uint64_t size);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Blob sources
@@ -123,19 +123,19 @@ typedef struct PrBlobSourceDesc {
 } PrBlobSourceDesc;
 
 // Creates a source. The caller holds the one reference.
-PrBlobSource* prBlobSourceCreate(const PrBlobSourceDesc* desc);
+const PrBlobSource* prBlobSourceCreate(const PrBlobSourceDesc* desc);
 
 // Creates a source of the bytes of `blob`, which the source retains. The bytes stay in memory as long as the source
 // lives. Use it for bytes that nothing can read again. Its reads complete during the call.
-PrBlobSource* prBlobSourceCreateBlob(PrBlob* blob);
+const PrBlobSource* prBlobSourceCreateBlob(const PrBlob* blob);
 
 // Creates a source of the file at `path`. Each read opens the file again (prFileOpen) and completes during the call. A
 // read fails with Io if the file cannot be opened.
-PrBlobSource* prBlobSourceCreateFile(PrStringView path);
+const PrBlobSource* prBlobSourceCreateFile(PrStringView path);
 
 // Creates a source of `range` of the bytes of `source`, which the new source retains. A read of the new source reads
 // the matching range of `source`.
-PrBlobSource* prBlobSourceCreateRange(const PrBlobSource* source, PrBlobRange range);
+const PrBlobSource* prBlobSourceCreateRange(const PrBlobSource* source, PrBlobRange range);
 
 // Add and release a reference. The last release calls the source's `release` function.
 void prBlobSourceRetain(const PrBlobSource* source);
@@ -179,7 +179,7 @@ PrStatus prBlobReadStatus(const PrBlobRead* read);
 
 // Returns the bytes of a read without storage that succeeded. The blob is valid until the read is destroyed. The caller
 // retains it to keep it longer.
-PrBlob* PR_NULLABLE prBlobReadBlob(const PrBlobRead* read);
+const PrBlob* PR_NULLABLE prBlobReadBlob(const PrBlobRead* read);
 
 // Returns the number of bytes that the read produced. It is less than the range's size if the range extends past the
 // end of the resource.
@@ -190,7 +190,7 @@ void prBlobReadDestroy(PrBlobRead* PR_NULLABLE read);
 
 // Reads `range` of the source into a blob and blocks until the read completes. Writes the blob to `*out`. The caller
 // releases it. Returns the read's status. On failure, `*out` is null.
-PrStatus prBlobSourceRead(const PrBlobSource* source, PrBlobRange range, PrBlob* PR_NULLABLE* PR_NONNULL out);
+PrStatus prBlobSourceRead(const PrBlobSource* source, PrBlobRange range, const PrBlob* PR_NULLABLE* PR_NONNULL out);
 
 // For a provider. Return the range that the read asks for, and the storage that receives the bytes, or null if the read
 // wants a blob.
@@ -204,7 +204,7 @@ uint8_t* PR_NULLABLE prBlobReadStorage(const PrBlobRead* read);
 // `bytes` and the number of bytes in `byteCount`.
 //
 // The read's `done` callback runs during the call. A read must be completed exactly once.
-void prBlobReadComplete(PrBlobRead* read, PrStatus status, PrBlob* PR_NULLABLE bytes, uint64_t byteCount);
+void prBlobReadComplete(PrBlobRead* read, PrStatus status, const PrBlob* PR_NULLABLE bytes, uint64_t byteCount);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Feeds

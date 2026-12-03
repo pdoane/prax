@@ -258,7 +258,7 @@ void runWatch(void* PR_NULLABLE context) {
 
 using namespace pr_impl;
 
-PrBlob* PR_NULLABLE prCorePosixFileOpen(PrStringView path) {
+const PrBlob* PR_NULLABLE prCorePosixFileOpen(PrStringView path) {
     char* terminated = prPosixStringCopy(path);
     if (terminated == nullptr)
         return nullptr;
@@ -267,7 +267,7 @@ PrBlob* PR_NULLABLE prCorePosixFileOpen(PrStringView path) {
     if (fd < 0)
         return nullptr;
     struct stat info;
-    PrBlob* blob = nullptr;
+    const PrBlob* blob = nullptr;
     if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode)) {
         // An empty file has nothing to map.
         if (info.st_size == 0) {

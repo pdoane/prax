@@ -14,7 +14,7 @@ extern "C" {
 #endif
 
 // Returns a blob of the resource `name`, a well-formed name, or null if the program has no such resource.
-PrBlob* PR_NULLABLE prCoreWindowsResourceOpen(PrStringView name);
+const PrBlob* PR_NULLABLE prCoreWindowsResourceOpen(PrStringView name);
 
 #if defined(__cplusplus)
 }

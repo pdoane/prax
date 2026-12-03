@@ -95,8 +95,9 @@ const PrCompressCodecSet* compress() {
 // Returns an empty array if the image does not decode.
 Array<uint8_t> decode(const PrImageCodecSet* set, const Array<uint8_t>& bytes, PrImageInfo* info = nullptr) {
     PrImageDecoder* decoder = prImageDecoderCreate(set);
-    PrImageSource source{};
-    source.memory = PrByteView{bytes.data(), bytes.count()};
+    const PrBlob* blob = prBlobCopy(bytes);
+    const PrBlobSource* source = prBlobSourceCreateBlob(blob);
+    prBlobRelease(blob);
     Array<uint8_t> out;
     if (prImageDecoderOpen(decoder, source, nullptr) == PrStatus_Ok) {
         const PrImageInfo& opened = *prImageDecoderInfo(decoder);
@@ -109,6 +110,7 @@ Array<uint8_t> decode(const PrImageCodecSet* set, const Array<uint8_t>& bytes, P
             out.clear();
     }
     prImageDecoderDestroy(decoder);
+    prBlobSourceRelease(source);
     return out;
 }
 

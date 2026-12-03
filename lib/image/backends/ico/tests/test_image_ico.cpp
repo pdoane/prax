@@ -66,7 +66,7 @@ Array<uint8_t> bitmap(uint16_t bits) {
 
 PrStatus open(const Array<uint8_t>& bytes, PrImageDecoder** decoder, const PrImageLimits* limits = nullptr) {
     const PrImageCodecSet* codec = testCodec();
-    return testDecoderOpen(codec, {.memory = {bytes.data(), bytes.count()}}, limits, decoder);
+    return testDecoderOpen(codec, PrByteView{bytes.data(), bytes.count()}, limits, decoder);
 }
 
 Array<uint8_t> decode(PrImageDecoder* decoder) {

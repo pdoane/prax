@@ -63,8 +63,7 @@ TEST_CASE("a psd reads as its merged image, with its thumbnail as a preview") {
 TEST_CASE("a psd without a real merged image is not supported") {
     Array<uint8_t> version({0, 0, 0, 1, 0});
     Array<uint8_t> file = psdFile(PsdLayout{}, {}, psdResource(0x0421, version), Array<uint8_t>(12));
-    PrImageSource source{};
-    source.memory = file;
+    PrByteView source = file;
     PrImageDecoder* decoder = nullptr;
     CHECK(testDecoderOpen(testCodec(), source, nullptr, &decoder) == PrStatus_NotSupported);
 }

@@ -14,13 +14,13 @@
 using namespace pr;
 
 struct PrBlob {
-    Atomic<uint32_t> references;
+    mutable Atomic<uint32_t> references;
     PrByteView bytes;
     PrBlobReleaseFn PR_NULLABLE release;   // null for a copy, which follows the blob in its allocation
     void* PR_NULLABLE context;
 };
 
-PrBlob* prBlobCreate(PrByteView bytes, PrBlobReleaseFn release, void* PR_NULLABLE context) {
+const PrBlob* prBlobCreate(PrByteView bytes, PrBlobReleaseFn release, void* PR_NULLABLE context) {
     PrBlob* blob = static_cast<PrBlob*>(prMemoryAllocZeroed(sizeof(PrBlob)));
     blob->references.storeRelaxed(1);
     blob->bytes = bytes;
@@ -29,7 +29,7 @@ PrBlob* prBlobCreate(PrByteView bytes, PrBlobReleaseFn release, void* PR_NULLABL
     return blob;
 }
 
-PrBlob* prBlobCopy(PrByteView bytes) {
+const PrBlob* prBlobCopy(PrByteView bytes) {
     // The copy follows the blob in its allocation, so that freeing the blob frees it.
     PrBlob* blob = static_cast<PrBlob*>(prMemoryAllocZeroed(sizeof(PrBlob) + bytes.size));
     blob->references.storeRelaxed(1);
@@ -44,16 +44,16 @@ PrByteView prBlobBytes(const PrBlob* blob) {
     return blob->bytes;
 }
 
-void prBlobRetain(PrBlob* blob) {
+void prBlobRetain(const PrBlob* blob) {
     blob->references.fetchAdd(1);
 }
 
-void prBlobRelease(PrBlob* PR_NULLABLE blob) {
+void prBlobRelease(const PrBlob* PR_NULLABLE blob) {
     if (blob == nullptr || blob->references.fetchSub(1) != 1)
         return;
     if (blob->release != nullptr)
         blob->release(blob->context, blob->bytes);
-    prMemoryFree(blob);
+    prMemoryFree(const_cast<PrBlob*>(blob));
 }
 
 namespace pr_impl {
@@ -61,7 +61,7 @@ namespace pr_impl {
 namespace {
 
 void releaseSlice(void* PR_NULLABLE context, PrByteView) {
-    prBlobRelease(static_cast<PrBlob*>(context));
+    prBlobRelease(static_cast<const PrBlob*>(context));
 }
 
 // Returns the part of `bytes` that `range` names, clamped to `bytes`.
@@ -78,30 +78,30 @@ struct FileSource {
 };
 
 // Completes a read with the part of `blob` that the read asks for. Takes over the caller's reference to `blob`.
-void completeWith(PrBlobRead* read, PrBlob* blob) {
+void completeWith(PrBlobRead* read, const PrBlob* blob) {
     PrBlobRange range = prBlobReadRange(read);
     if (range.offset == 0 && range.size >= prBlobBytes(blob).size) {
         prBlobReadComplete(read, PrStatus_Ok, blob, 0);
         return;
     }
-    PrBlob* slice = prBlobSlice(blob, range.offset, range.size);
+    const PrBlob* slice = prBlobSlice(blob, range.offset, range.size);
     prBlobRelease(blob);
     prBlobReadComplete(read, PrStatus_Ok, slice, 0);
 }
 
 void startBlob(void* PR_NULLABLE context, PrBlobRead* read) {
-    PrBlob* blob = static_cast<PrBlob*>(context);
+    const PrBlob* blob = static_cast<const PrBlob*>(context);
     prBlobRetain(blob);
     completeWith(read, blob);
 }
 
 void releaseBlob(void* PR_NULLABLE context) {
-    prBlobRelease(static_cast<PrBlob*>(context));
+    prBlobRelease(static_cast<const PrBlob*>(context));
 }
 
 void startFile(void* PR_NULLABLE context, PrBlobRead* read) {
     const FileSource* file = static_cast<const FileSource*>(context);
-    PrBlob* blob = prFileOpen(PrStringView{reinterpret_cast<const char*>(file + 1), file->pathSize});
+    const PrBlob* blob = prFileOpen(PrStringView{reinterpret_cast<const char*>(file + 1), file->pathSize});
     if (blob == nullptr)
         prBlobReadComplete(read, PrStatus_Io, nullptr, 0);
     else
@@ -122,7 +122,7 @@ struct RangeSource {
 void rangeDone(void* PR_NULLABLE context, PrBlobRead* inner) {
     PrBlobRead* outer = static_cast<PrBlobRead*>(context);
     PrStatus status = prBlobReadStatus(inner);
-    PrBlob* blob = prBlobReadBlob(inner);
+    const PrBlob* blob = prBlobReadBlob(inner);
     uint64_t count = prBlobReadByteCount(inner);
     if (blob != nullptr)
         prBlobRetain(blob);
@@ -225,7 +225,7 @@ bool feedSatisfies(const FeedState& state, const PrBlobRead* read) {
 }
 
 // Returns a blob of the feed's bytes, which holds a reference to their storage. Called with the lock held.
-PrBlob* feedBlob(FeedState& state) {
+const PrBlob* feedBlob(FeedState& state) {
     if (state.storage == nullptr)
         return prBlobCopy(PrByteView{});
     state.storage->references.fetchAdd(1);
@@ -236,7 +236,7 @@ PrBlob* feedBlob(FeedState& state) {
 
 // Completes `reads`, which the feed satisfies, with the bytes in `blob`, or with `status` for a read whose range had
 // not arrived when the feed failed. Called without the lock.
-void feedComplete(Span<PrBlobRead*> reads, PrStatus status, PrBlob* blob) {
+void feedComplete(Span<PrBlobRead*> reads, PrStatus status, const PrBlob* blob) {
     for (PrBlobRead* read : reads) {
         PrBlobRange range = prBlobReadRange(read);
         bool held = range.size != kPrBlobSizeUnknown && range.offset + range.size <= prBlobBytes(blob).size;
@@ -267,7 +267,7 @@ void feedSettle(FeedState& state) {
     RawArray<PrBlobRead*> reads;
     takeSatisfied(state, &reads);
     PrStatus status = state.status;
-    PrBlob* blob = reads.count != 0 ? feedBlob(state) : nullptr;
+    const PrBlob* blob = reads.count != 0 ? feedBlob(state) : nullptr;
     prMutexUnlock(&state.lock);
     if (blob != nullptr)
         feedComplete(reads.span(), status, blob);
@@ -285,7 +285,7 @@ void startFeed(void* PR_NULLABLE context, PrBlobRead* read) {
         return;
     }
     PrStatus status = state.status;
-    PrBlob* blob = feedBlob(state);
+    const PrBlob* blob = feedBlob(state);
     prMutexUnlock(&state.lock);
     PrBlobRead* reads[] = {read};
     feedComplete(Span(reads, 1), status, blob);
@@ -353,14 +353,14 @@ void endBytes(FeedState& state, PrStatus status) {
 using namespace pr_impl;
 
 struct PrBlobSource {
-    Atomic<uint32_t> references;
+    mutable Atomic<uint32_t> references;
     PrBlobSourceDesc desc;
 };
 
 // A feed: its state, which its source shares, and the source.
 struct PrBlobFeed {
     FeedState* state;
-    PrBlobSource* source;
+    const PrBlobSource* source;
 };
 
 // A read: what it asks for, and once `done` is set, how it went. The lock and the condition serve its waits.
@@ -368,23 +368,24 @@ struct PrBlobRead {
     const PrBlobSource* source;
     PrBlobReadDesc desc;
     PrStatus status;
-    PrBlob* PR_NULLABLE blob;
+    const PrBlob* PR_NULLABLE blob;
     uint64_t byteCount;
     Atomic<bool> done;
     PrMutex lock;
     PrCondition completed;
 };
 
-PrBlob* prBlobSlice(PrBlob* blob, uint64_t offset, uint64_t size) {
+const PrBlob* prBlobSlice(const PrBlob* blob, uint64_t offset, uint64_t size) {
     prBlobRetain(blob);
-    return prBlobCreate(clampRange(prBlobBytes(blob), PrBlobRange{offset, size}), releaseSlice, blob);
+    return prBlobCreate(clampRange(prBlobBytes(blob), PrBlobRange{offset, size}), releaseSlice,
+        const_cast<PrBlob*>(blob));
 }
 
 PrBlobRange prBlobRangeWhole(void) {
     return PrBlobRange{0, kPrBlobSizeUnknown};
 }
 
-PrBlobSource* prBlobSourceCreate(const PrBlobSourceDesc* desc) {
+const PrBlobSource* prBlobSourceCreate(const PrBlobSourceDesc* desc) {
     PrBlobSource* source = static_cast<PrBlobSource*>(prMemoryAllocZeroed(sizeof(PrBlobSource)));
     source->references.storeRelaxed(1);
     source->desc = *desc;
@@ -393,13 +394,18 @@ PrBlobSource* prBlobSourceCreate(const PrBlobSourceDesc* desc) {
     return source;
 }
 
-PrBlobSource* prBlobSourceCreateBlob(PrBlob* blob) {
+const PrBlobSource* prBlobSourceCreateBlob(const PrBlob* blob) {
     prBlobRetain(blob);
-    PrBlobSourceDesc desc{.start = startBlob, .release = releaseBlob, .context = blob, .size = prBlobBytes(blob).size};
+    PrBlobSourceDesc desc{
+        .start = startBlob,
+        .release = releaseBlob,
+        .context = const_cast<PrBlob*>(blob),
+        .size = prBlobBytes(blob).size,
+    };
     return prBlobSourceCreate(&desc);
 }
 
-PrBlobSource* prBlobSourceCreateFile(PrStringView path) {
+const PrBlobSource* prBlobSourceCreateFile(PrStringView path) {
     FileSource* file = static_cast<FileSource*>(prMemoryAlloc(sizeof(FileSource) + path.size));
     file->pathSize = path.size;
     if (path.size != 0)
@@ -408,7 +414,7 @@ PrBlobSource* prBlobSourceCreateFile(PrStringView path) {
     return prBlobSourceCreate(&desc);
 }
 
-PrBlobSource* prBlobSourceCreateRange(const PrBlobSource* source, PrBlobRange range) {
+const PrBlobSource* prBlobSourceCreateRange(const PrBlobSource* source, PrBlobRange range) {
     uint64_t size = source->desc.size;
     if (size != kPrBlobSizeUnknown) {
         uint64_t offset = range.offset < size ? range.offset : size;
@@ -430,18 +436,17 @@ PrBlobSource* prBlobSourceCreateRange(const PrBlobSource* source, PrBlobRange ra
 }
 
 void prBlobSourceRetain(const PrBlobSource* source) {
-    const_cast<PrBlobSource*>(source)->references.fetchAdd(1);
+    source->references.fetchAdd(1);
 }
 
 void prBlobSourceRelease(const PrBlobSource* PR_NULLABLE source) {
-    PrBlobSource* held = const_cast<PrBlobSource*>(source);
-    if (held == nullptr || held->references.fetchSub(1) != 1)
+    if (source == nullptr || source->references.fetchSub(1) != 1)
         return;
-    PrNotifier* notifier = held->desc.notifier;
-    if (held->desc.release != nullptr)
-        held->desc.release(held->desc.context);
+    PrNotifier* notifier = source->desc.notifier;
+    if (source->desc.release != nullptr)
+        source->desc.release(source->desc.context);
     prNotifierRelease(notifier);
-    prMemoryFree(held);
+    prMemoryFree(const_cast<PrBlobSource*>(source));
 }
 
 uint64_t prBlobSourceSize(const PrBlobSource* source) {
@@ -493,7 +498,7 @@ PrStatus prBlobReadStatus(const PrBlobRead* read) {
     return read->status;
 }
 
-PrBlob* PR_NULLABLE prBlobReadBlob(const PrBlobRead* read) {
+const PrBlob* PR_NULLABLE prBlobReadBlob(const PrBlobRead* read) {
     PR_ASSERT(read->done.load());
     return read->blob;
 }
@@ -517,7 +522,7 @@ void prBlobReadDestroy(PrBlobRead* PR_NULLABLE read) {
     prMemoryFree(read);
 }
 
-PrStatus prBlobSourceRead(const PrBlobSource* source, PrBlobRange range, PrBlob* PR_NULLABLE* PR_NONNULL out) {
+PrStatus prBlobSourceRead(const PrBlobSource* source, PrBlobRange range, const PrBlob* PR_NULLABLE* PR_NONNULL out) {
     PrBlobReadDesc desc = prBlobReadDescDefault();
     desc.range = range;
     PrBlobRead* read = prBlobReadCreate(source, &desc);
@@ -538,7 +543,7 @@ uint8_t* PR_NULLABLE prBlobReadStorage(const PrBlobRead* read) {
     return read->desc.storage;
 }
 
-void prBlobReadComplete(PrBlobRead* read, PrStatus status, PrBlob* PR_NULLABLE bytes, uint64_t byteCount) {
+void prBlobReadComplete(PrBlobRead* read, PrStatus status, const PrBlob* PR_NULLABLE bytes, uint64_t byteCount) {
     PR_ASSERT(!read->done.load());
     if (status != PrStatus_Ok) {
         prBlobRelease(bytes);

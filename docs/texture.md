@@ -132,12 +132,12 @@ readable if the rest fail.
   have doubled, and every byte at the end (`prTextureFormatSetOpen`). A format that needs every byte, as KTX and DDS do,
   waits for them.
 - **An image shows revisions as its bytes arrive.** The source of an image that opened early changes
-  ([Sources that change](#sources-that-change)). Its bytes go to a decoder that keeps its state from one piece to
-  the next (`prImageDecoderAppend`): each byte is decoded once, so the work of an image is proportional to its bytes
-  and its pixels, however small the pieces. A revision is a snapshot of what the decoder holds, taken when a consumer
-  asks after the decoder changed, so revisions follow the consumer's frames, not the arrival of the bytes. A revision
-  is not complete, so the cache answers it as Partial. Once the bytes are complete, the source shows itself, the image
-  of every byte, and never changes again.
+  ([Sources that change](#sources-that-change)). Its bytes go to a decoder of its source that keeps its state from
+  one update to the next (`prImageDecoderUpdate`): each byte is decoded once, so the work of an image is proportional
+  to its bytes and its pixels, however small the pieces. A revision is a snapshot of what the decoder holds, taken
+  when a consumer asks after the decoder changed, so revisions follow the consumer's frames, not the arrival of the
+  bytes. A revision is not complete, so the cache answers it as Partial. Once the bytes are complete, the source shows
+  itself, the image of every byte, and never changes again.
 - **Each revision is a picture of its own.** No texels change under a held region. The cache frees superseded
   revisions as it frees an animation's past frames, and there is at most one revision for each frame that a consumer
   draws.

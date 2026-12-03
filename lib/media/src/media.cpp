@@ -118,7 +118,7 @@ PrMediaSupport prMediaCodecSupportsSourceType(PrMediaCodec* codec, PrStringView 
     return codec->supportsTypeFn(codec, type);
 }
 
-PrStatus prMediaDecoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out,
+PrStatus prMediaDecoderCreate(PrMediaCodec* codec, const PrBlob* blob, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out,
         PrMediaInfo* info) {
     *out = nullptr;
     *info = PrMediaInfo{};

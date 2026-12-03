@@ -52,7 +52,7 @@ struct ImageioCodec : PrImageCodec {
 };
 
 struct ImageioReader : PrImageReader {
-    uint8_t* bytes;
+    const PrBlob* bytes;
     CFDataRef data;                 // the bytes, without a copy
     CGImageSourceRef source;
     CGColorSpaceRef space;          // the space that the pixels are drawn in
@@ -110,7 +110,7 @@ void close(PrImageReader* reader) {
     CGColorSpaceRelease(imageio->space);
     CFRelease(imageio->source);
     CFRelease(imageio->data);
-    prMemoryFree(imageio->bytes);
+    prBlobRelease(imageio->bytes);
     prMemoryFree(imageio);
 }
 
@@ -173,10 +173,6 @@ void destroyCodec(PrImageCodec* codec) {
     prMemoryFree(imageio);
 }
 
-uint32_t headerBytes(const PrImageCodec*) {
-    return kHeaderBytes;
-}
-
 bool supportsType(const PrImageCodec* codec, PrStringView type) {
     return type == static_cast<const ImageioCodec*>(codec)->type;
 }
@@ -196,8 +192,13 @@ bool isFormat(const ImageioCodec& codec, PrByteView bytes) {
     return matches;
 }
 
-bool recognize(const PrImageCodec* codec, PrByteView prefix) {
-    return prefix.size != 0 && isFormat(*static_cast<const ImageioCodec*>(codec), prefix);
+PrImageRecognition recognize(const PrImageCodec* codec, PrByteView prefix, bool complete, uint64_t* needed) {
+    if (prefix.size < kHeaderBytes && !complete) {
+        *needed = kHeaderBytes;
+        return PrImageRecognition_More;
+    }
+    const bool format = prefix.size != 0 && isFormat(*static_cast<const ImageioCodec*>(codec), prefix);
+    return format ? PrImageRecognition_Yes : PrImageRecognition_No;
 }
 
 // Chooses the space that the image's pixels are drawn in: the image's own if it is RGB, and sRGB otherwise. Writes the
@@ -228,12 +229,12 @@ void chooseSpace(ImageioReader& reader, CGImageRef PR_NULLABLE image, PrImageCol
     *color = PrImageColor{.encoding = PrImageColorEncoding_Named, .space = PrColorSpace_Srgb};
 }
 
-PrStatus open(const PrImageCodec* codec, const PrImageCodecSet*, const PrImageSource* source, const PrImageLimits* limits,
+PrStatus open(const PrImageCodec* codec, const PrImageCodecSet*, const PrBlob* blob, bool, const PrImageLimits* limits,
         PrImageReader* PR_NULLABLE* PR_NONNULL out, PrImageInfo* info) {
     *out = nullptr;
-    uint8_t* bytes = nullptr;
-    size_t size = 0;
-    PrStatus status = imageReadSource(source, *limits, sizeof(ImageioReader), &bytes, &size);
+    const uint8_t* bytes = prBlobBytes(blob).data;
+    size_t size = prBlobBytes(blob).size;
+    PrStatus status = imageCheckBytes(blob, *limits, sizeof(ImageioReader));
     if (status != PrStatus_Ok)
         return status;
     CFDataRef data = CFDataCreateWithBytesNoCopy(kCFAllocatorDefault, bytes, CFIndex(size), kCFAllocatorNull);
@@ -254,14 +255,14 @@ PrStatus open(const PrImageCodec* codec, const PrImageCodecSet*, const PrImageSo
         if (imageSource != nullptr)
             CFRelease(imageSource);
         CFRelease(data);
-        prMemoryFree(bytes);
         return status;
     }
     ImageioReader* reader = allocZeroed<ImageioReader>();
     reader->closeFn = close;
     reader->frameInfoFn = frameInfo;
     reader->readFn = read;
-    reader->bytes = bytes;
+    reader->bytes = blob;
+    prBlobRetain(blob);
     reader->data = data;
     reader->source = imageSource;
     reader->extent = PrUVec2{uint32_t(width), uint32_t(height)};
@@ -329,7 +330,6 @@ PrImageCodec* PR_NULLABLE prImageImageIOCreate(PrStringView type) {
     }
     ImageioCodec* codec = allocZeroed<ImageioCodec>();
     codec->destroyFn = destroyCodec;
-    codec->headerBytesFn = headerBytes;
     codec->supportsTypeFn = supportsType;
     codec->recognizeFn = recognize;
     codec->decoderOpenFn = open;

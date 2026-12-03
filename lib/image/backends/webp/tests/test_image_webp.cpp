@@ -101,7 +101,7 @@ TEST_CASE("a webp past the decoder's limits is refused") {
     PrImageLimits limits = prImageLimitsDefault();
     limits.frames = 2;
     PrImageDecoder* decoder = nullptr;
-    CHECK(testDecoderOpen(testCodec(), PrImageSource{.memory = {vector.bytes.data(), vector.bytes.count()}}, &limits,
+    CHECK(testDecoderOpen(testCodec(), PrByteView{vector.bytes.data(), vector.bytes.count()}, &limits,
         &decoder) == PrStatus_Limit);
     CHECK(decoder == nullptr);
 }

@@ -114,7 +114,7 @@ PrFontDerivation prFontDerivationDefault(void);
 // or resource stays mapped (prFileOpen, prResourceOpen) and bytes that are the caller's are copied first (prBlobCopy).
 // A null `derivation` gives the default instance. Returns InvalidData if the bytes are not a font or the file has no
 // font `index`. On failure, `*out` is null.
-PrStatus prFontCreate(PrBlob* blob, uint32_t index, const PrFontDerivation* PR_NULLABLE derivation,
+PrStatus prFontCreate(const PrBlob* blob, uint32_t index, const PrFontDerivation* PR_NULLABLE derivation,
     const PrFont* PR_NULLABLE* PR_NONNULL out);
 
 // Creates a font in the same way as prFontCreate, from a WOFF or WOFF2 file in `bytes`, whose tables `codec`

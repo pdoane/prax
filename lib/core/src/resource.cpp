@@ -25,6 +25,6 @@ bool prResourceNameIsValid(PrStringView name) {
     return true;
 }
 
-PrBlob* PR_NULLABLE prResourceOpen(PrStringView name) {
+const PrBlob* PR_NULLABLE prResourceOpen(PrStringView name) {
     return prResourceNameIsValid(name) ? PR_PLATFORM_RESOURCE_OPEN(name) : nullptr;
 }

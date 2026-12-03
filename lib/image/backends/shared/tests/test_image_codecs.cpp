@@ -84,8 +84,7 @@ TEST_CASE("png, gif and jpeg headers past 64 megapixels open within limits that 
     limits.work = UINT64_MAX;
     const Array<uint8_t> headers[3] = {pngHeader(8193, 8193), gifHeader(8193, 8193), jpegHeader(0xC0, 8193, 8193)};
     for (const Array<uint8_t>& header : headers) {
-        PrImageSource source{};
-        source.memory = header;
+        PrByteView source = header;
         PrImageDecoder* decoder = nullptr;
         const PrStatus status = testDecoderOpen(testCodec(), source, &limits, &decoder);
         CHECK((status == PrStatus_Ok || status == PrStatus_Truncated));

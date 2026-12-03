@@ -27,7 +27,7 @@ TEST_CASE("a file that another reader holds open, sharing its removal, is still 
     REQUIRE(held != INVALID_HANDLE_VALUE);
     CHECK(prFileWrite(path, prStringBytes("second")));
     CloseHandle(held);
-    PrBlob* blob = prFileOpen(path);
+    const PrBlob* blob = prFileOpen(path);
     REQUIRE(blob != nullptr);
     CHECK(prStringFromBytes(prBlobBytes(blob)) == "second");
     prBlobRelease(blob);

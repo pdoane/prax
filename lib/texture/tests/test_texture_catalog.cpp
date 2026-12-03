@@ -59,7 +59,7 @@ struct LaterBytes {
 
     LaterBytes() { pending.store(nullptr); }
 
-    PrBlobSource* source() {
+    const PrBlobSource* source() {
         PrBlobSourceDesc desc{
             .start = [](void* PR_NULLABLE context, PrBlobRead* read) {
                 static_cast<LaterBytes*>(context)->pending.store(read);
@@ -84,9 +84,9 @@ struct LaterBytes {
 };
 
 // Returns a blob source of `bytes`.
-PrBlobSource* bytesOf(PrByteView bytes) {
-    PrBlob* blob = prBlobCopy(bytes);
-    PrBlobSource* source = prBlobSourceCreateBlob(blob);
+const PrBlobSource* bytesOf(PrByteView bytes) {
+    const PrBlob* blob = prBlobCopy(bytes);
+    const PrBlobSource* source = prBlobSourceCreateBlob(blob);
     prBlobRelease(blob);
     return source;
 }
@@ -104,7 +104,7 @@ TEST_CASE("a catalog gives one source for each name, and forgets the name when t
     PrTextureFormatSet* formats = format.set();
     PrTextureCatalogDesc desc = prTextureCatalogDescDefault(formats);
     PrTextureCatalog* catalog = prTextureCatalogCreate(&desc);
-    PrBlobSource* png = bytesOf(PrByteView{kPngSignature, sizeof(kPngSignature)});
+    const PrBlobSource* png = bytesOf(PrByteView{kPngSignature, sizeof(kPngSignature)});
 
     // Without a pool, the first ask opens the source.
     const PrTextureSource* first = nullptr;
@@ -144,8 +144,8 @@ TEST_CASE("a catalog keeps a failure until its name is forgotten, and a forgotte
     PrTextureCatalogDesc desc = prTextureCatalogDescDefault(formats);
     PrTextureCatalog* catalog = prTextureCatalogCreate(&desc);
     const uint8_t text[4] = {'t', 'e', 'x', 't'};
-    PrBlobSource* notPng = bytesOf(PrByteView{text, sizeof(text)});
-    PrBlobSource* png = bytesOf(PrByteView{kPngSignature, sizeof(kPngSignature)});
+    const PrBlobSource* notPng = bytesOf(PrByteView{text, sizeof(text)});
+    const PrBlobSource* png = bytesOf(PrByteView{kPngSignature, sizeof(kPngSignature)});
 
     const PrTextureSource* source = nullptr;
     CHECK(prTextureCatalogSourceFromBytes(catalog, "a", notPng, &source) == PrTextureCatalogState_Failed);
@@ -191,7 +191,7 @@ TEST_CASE("a catalog opens a source on its pool, tells the host, and holds the s
     desc.openedContext = &opened;
     PrTextureCatalog* catalog = prTextureCatalogCreate(&desc);
     LaterBytes bytes;
-    PrBlobSource* png = bytes.source();
+    const PrBlobSource* png = bytes.source();
 
     // The open waits for its bytes on the pool. Asks in the meantime find the name pending.
     const PrTextureSource* source = nullptr;
@@ -241,7 +241,7 @@ TEST_CASE("destroying a catalog runs none of the opens that wait in the pool's q
         }
     };
     PrBlobSourceDesc slowDesc{.start = Slow::start, .size = sizeof(kPngSignature)};
-    PrBlobSource* slow = prBlobSourceCreate(&slowDesc);
+    const PrBlobSource* slow = prBlobSourceCreate(&slowDesc);
     Atomic<uint32_t> reads;
     reads.store(0);
     PrBlobSourceDesc countedDesc{
@@ -252,7 +252,7 @@ TEST_CASE("destroying a catalog runs none of the opens that wait in the pool's q
         .context = &reads,
         .size = sizeof(kPngSignature),
     };
-    PrBlobSource* counted = prBlobSourceCreate(&countedDesc);
+    const PrBlobSource* counted = prBlobSourceCreate(&countedDesc);
     const PrTextureSource* source = nullptr;
     CHECK(prTextureCatalogSourceFromBytes(catalog, "slow", slow, &source) == PrTextureCatalogState_Pending);
     for (uint32_t i = 0; i < 40; ++i) {

@@ -537,7 +537,7 @@ void decoderDestroy(PrMediaDecoder* decoder) {
     prMemoryFree(static_cast<BuiltinDecoder*>(decoder));
 }
 
-PrStatus decoderCreate(PrMediaCodec*, PrBlob* blob, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
+PrStatus decoderCreate(PrMediaCodec*, const PrBlob* blob, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
     info->duration = kPrF64Nan;
     // The bytes say what the resource is, whatever type it was served as
     // (mimesniff/#sniffing-in-an-audio-or-video-context).

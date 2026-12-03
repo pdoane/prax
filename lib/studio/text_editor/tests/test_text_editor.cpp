@@ -233,7 +233,7 @@ TEST_CASE("text editor: a file opens, saves with its line endings, and a missing
     e.settle();
     e.run("file.save");
     CHECK(e.status() == "saved");
-    PrBlob* saved = prFileOpen(path);
+    const PrBlob* saved = prFileOpen(path);
     REQUIRE(saved != nullptr);
     CHECK(prStringFromBytes(prBlobBytes(saved)) == "za\r\nb\r\n");
     prBlobRelease(saved);
