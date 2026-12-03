@@ -28,13 +28,13 @@ struct Run {
     PrUVec2 extent{};
     uint32_t frames = 0;
     uint32_t renders = 0;
+    PrUVec2 rendered[2] = {};       // the extent of the view's first two renders, as each rendered
     float width = 30;               // of the view, in percent of the window's width
 
-    // What each capture saw: the extent of the frame, the extent that the view rendered at in that frame, and whether
-    // each tenth of the frame's width is red at its middle row. Written on the device's thread before `captured` rises.
+    // What each capture saw: the extent of the frame, and whether each tenth of the frame's width is red at its middle
+    // row. Written on the device's thread before `captured` rises, which may be after a later frame rendered.
     struct Capture {
         PrUVec2 frame;
-        PrUVec2 rendered;
         bool red[10];
     } captures[2] = {};
     Atomic<uint32_t> captured;
@@ -51,6 +51,8 @@ PrStudioWindowGpuOutput renderRed(void* PR_NULLABLE context, const PrStudioWindo
         run.extent = render->extent;
         run.device = render->device;
     }
+    if (run.renders < 2)
+        run.rendered[run.renders] = render->extent;
     ++run.renders;
     PrGpuGraphTexture texture = prGpuGraphImportTexture(render->graph, run.texture, PrGpuAccessFlag_ShaderRead);
     PrGpuGraphPassDesc pass{
@@ -69,7 +71,6 @@ void captured(void* PR_NULLABLE context, PrPixelView rgba) {
     uint32_t index = run.captured.load();
     Run::Capture& capture = run.captures[index];
     capture.frame = rgba.extent;
-    capture.rendered = run.extent;
     for (uint32_t i = 0; rgba.data != nullptr && i < 10; ++i) {
         const uint8_t* texel = rgba.data + (rgba.extent.y / 2) * rgba.stride + ((2 * i + 1) * rgba.extent.x / 20) * 4;
         capture.red[i] = texel[0] == 255 && texel[1] == 0 && texel[2] == 0;
@@ -150,10 +151,11 @@ TEST_CASE("a window renders a GPU view at its laid-out size in the frame that la
         CAPTURE(c);
         const Run::Capture& capture = run.captures[c];
         REQUIRE(capture.frame.x != 0);
-        // The view rendered at its size in target pixels in the frame that the capture took.
+        // The view rendered at its size in target pixels in the frame that the capture took: its first render in the
+        // first, and its second in the second.
         uint32_t tenths = c == 0 ? 3 : 7;
-        CHECK(capture.rendered.x * 100 == capture.frame.x * (c == 0 ? 30 : 70));
-        CHECK(capture.rendered.y == capture.frame.y);
+        CHECK(run.rendered[c].x * 100 == capture.frame.x * (c == 0 ? 30 : 70));
+        CHECK(run.rendered[c].y == capture.frame.y);
         for (uint32_t i = 0; i < 10; ++i) {
             CAPTURE(i);
             CHECK(capture.red[i] == (i < tenths));
