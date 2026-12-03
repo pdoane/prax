@@ -750,10 +750,14 @@ PR_NOINLINE bool avoiderChild(LayoutState& state, Container& c, Flow& flow, uint
     bool atTop = c.frag != nullptr && c.frag->fragmentainer.atTop && !c.frag->placedAny;
     bool breakable = c.frag != nullptr && runLast == kPrLayoutNodeNone && !layoutIsMonolithic(state.tree, child, mode) &&
         (atTop || !layoutAvoidsBreakInside(state.tree, child, c.frag->fragmentainer.kind));
-    if (c.frag != nullptr && (overflows || c.frag->childResume != nullptr) && breakable) {
-        // A box that establishes a formatting context of its own and that does not fit breaks inside, laid out again in
-        // the fragmentainer: a block container in its flow, a table between its rows (layout_table.h), a flex or grid
-        // container between its lines or rows, and a multi-column container between its rows of columns.
+    // A forced break inside the child is looked for, through its subtree, only if nothing else breaks it.
+    bool forced = breakable && !overflows && c.frag->childResume == nullptr &&
+        layoutHasForcedBreakInside(state.tree, child, c.frag->fragmentainer.kind);
+    if (breakable && (overflows || forced || c.frag->childResume != nullptr)) {
+        // A box that establishes a formatting context of its own breaks inside if it does not fit, or if a break is
+        // forced inside it. It is laid out again in the fragmentainer: a block container in its flow, a table between
+        // its rows (layout_table.h), a flex or grid container between its lines or rows, and a multi-column container
+        // between its rows of columns.
         LayoutFragmentainer childFrag = layoutFragmentainerMoved(c.frag->fragmentainer, placed.top, atTop);
         LayoutSpace fragmented = *content;
         LayoutFragmentation fragmentation{&childFrag, c.frag->childResume};

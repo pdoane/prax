@@ -1,5 +1,5 @@
-// Grid templates in CSS: the strings of grid-template-areas, read as rows of cell tokens, and what parsing checks of
-// track lists beyond their grammar.
+// Grid templates in CSS: the strings of grid-template-areas, read as rows of cell tokens, and the checks on track lists
+// that their grammar cannot express.
 //
 // css-grid-1 - https://drafts.csswg.org/css-grid-1/
 // css-grid-2 - https://drafts.csswg.org/css-grid-2/
@@ -56,9 +56,9 @@ bool cssGridAreaCells(PrStringView row, Cell cell) {
 // (css-grid-1/#grid-template-areas-property).
 bool cssGridAreasFold(CssValuePool* pool, uint32_t first, uint32_t count);
 
-// Returns true unless a value of grid-template-rows or grid-template-columns, the `count` values from `first` in
-// `pool`, is a subgrid's <line-name-list> with more than one auto-fill repetition, which may appear once in one
-// (css-grid-2/#auto-repeat).
+// Returns false if the value of grid-template-rows or grid-template-columns in the `count` values from `first` in
+// `pool` is a subgrid's <line-name-list> with more than one auto-fill repetition, and true otherwise. A
+// <line-name-list> allows at most one (css-grid-2/#subgrid-listing).
 bool cssGridTrackListValid(const CssValuePool* pool, uint32_t first, uint32_t count);
 
 } // namespace pr_impl

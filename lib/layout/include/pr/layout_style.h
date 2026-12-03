@@ -452,14 +452,13 @@ enum {
 };
 typedef uint8_t PrLayoutScrollbarWidth;
 
-// Which boxes out of flow a box is the containing block of for a reason other than its position, transform and filter
-// (PrLayoutBoxStyle::holds): none, the absolutely positioned boxes, as a positioned box is, or all of them, as a box
-// whose will-change names contain is (css-will-change-1/#will-change). A box laid out as an inline box holds none for
-// All.
+// The boxes out of flow for which a box is the containing block, for a reason other than its position, transform,
+// filter or containment (PrLayoutBoxStyle::holds). All also makes a stacking context. Like containment, it applies to
+// neither a non-atomic inline box nor an internal table box other than a cell (css-contain-2/#containment-layout).
 enum {
-    PrLayoutHeldBoxes_None,
-    PrLayoutHeldBoxes_Absolute,
-    PrLayoutHeldBoxes_All,
+    PrLayoutHeldBoxes_None,         // none
+    PrLayoutHeldBoxes_Absolute,     // the absolutely positioned boxes, as a positioned box holds them
+    PrLayoutHeldBoxes_All,          // every box out of flow, as a box with layout containment holds them
 };
 typedef uint8_t PrLayoutHeldBoxes;
 
@@ -632,22 +631,35 @@ typedef struct PrLayoutBoxStyle {
     // fragmentation context (css-contain-2/#containment-size, css-break-4/#monolithic).
     uint8_t containBlock : 1;
 
+    // It has layout containment, or paint containment (css-contain-2/#containment-layout,
+    // css-contain-2/#containment-paint). Neither applies to a non-atomic inline box or to an internal table box other
+    // than a cell. Either makes the box establish an independent formatting context, make a stacking context, and be
+    // the containing block of every box out of flow in it. A box with layout containment has no baseline for its parent
+    // to align it by. Paint containment clips the box's content in both axes, as an overflow of clip does, whatever its
+    // overflow.
+    uint8_t containLayout : 1;
+    uint8_t containPaint : 1;
+
+    // It is a size query container (css-conditional-5/#container-type), which establishes an independent formatting
+    // context. Its size containment is in containInline and containBlock.
+    uint8_t sizeQueries : 1;
+
     // What shows at the end of a line that overflows a block container whose overflow clips in the inline axis.
     PrLayoutTextOverflow textOverflow : 1;
 
-    // It makes a stacking context, and paints whole at stack level 0 as a positioned box does, for a reason that has no
-    // other effect on how it paints: will-change names position, isolation or contain, a non-initial value of which
-    // would make one (css-will-change-1/#will-change).
+    // It makes a stacking context, and paints as a unit at stack level 0 as a positioned box does, with no other effect
+    // on how it paints. A producer sets this if will-change names position or isolation, because a non-initial value of
+    // either would make a stacking context (css-will-change-1/#will-change).
     uint8_t stacks : 1;
 
     // A scroll container: how wide its scrollbars are. The root's value applies to the viewport.
     PrLayoutScrollbarWidth scrollbarWidth : 2;
 
-    // The boxes out of flow in it that it is the containing block of, though its position, transform and filter would
-    // not make it one: will-change names position or contain, a non-initial value of which would
-    // (css-will-change-1/#will-change).
+    // The boxes out of flow in it for which it is the containing block, beyond those that its position, transform,
+    // filter and containment make it hold. A producer sets this if will-change names position or contain, because a
+    // non-initial value of either would make the box their containing block (css-will-change-1/#will-change).
     PrLayoutHeldBoxes holds : 2;
-    uint8_t _pad3 : 4;
+    uint8_t _pad3 : 1;
     uint8_t _pad4;
 
     uint16_t intrinsicCharacters;

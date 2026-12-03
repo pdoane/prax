@@ -345,8 +345,9 @@ since everything it reads is geometry and a few facts of a box's record, so a do
   for them.
 - A box establishes a block formatting context (it keeps its children's margins and its floats, and grows to contain
   its floats) if it is the root, it floats, it is a scroll container, its display is `flow-root` or `inline-block`, it
-  is a flex or grid container, a table, a table cell or a caption, or its writing mode differs from its containing
-  block's.
+  is a flex or grid container, a table, a table cell or a caption, it has layout or paint containment, it is a size
+  query container, or its writing mode differs from its containing block's. Containment does not apply to a non-atomic
+  inline box or to an internal table box other than a cell, which layout decides from the tree.
   Overflow `clip` clips without establishing one. An inline-level block container and a float shrink to fit: an auto
   inline size is `fit-content`, and auto margins are zero. The root is laid out by block rules whatever its display,
   and if it floats, it floats to its side of the initial containing block.
@@ -608,8 +609,8 @@ where scroll offsets apply, and a scroll still records and lays out nothing.
   its limits, because its preferred size is what they stand in for. css-grid-1 counts the preferred size too, which
   would make a fixed-width grid's min-content size that width, and no implementation does.
 - **Subgrids** (css-grid-2/#subgrids). An item that is a grid container whose template along an axis is `subgrid` is a
-  subgrid along that axis, unless size containment, or a will-change that names contain, makes it establish an
-  independent formatting context. A subgridded axis has the tracks that the item spans in its parent and no
+  subgrid along that axis, unless layout or paint containment, or being a size query container, forces it to establish
+  an independent formatting context. A subgridded axis has the tracks that the item spans in its parent and no
   implicit tracks, so its items are clamped to its explicit grid. Its lines take the parent's explicit names and named
   areas as well as its own `<line-name-list>`. A parent sets up a grid for each of its subgrids, at any depth, and sets
   them up again once its columns are placed, so that the percentages of their edges and gaps and the size of a
@@ -1276,8 +1277,8 @@ sorted by level and then in order-modified document order (css-display-4/#order-
 tree order outside flex and grid containers. The stacking contexts are the root, a positioned box or a flex or grid item
 whose z-index is not auto, a fixed or sticky box, a page-margin box, a box with opacity, a box with a transform or a
 perspective where transforms apply, a box with a clip path, a mask, a filter, a backdrop filter, a blend mode,
-isolation or a view transition name, a box for which will-change names a property that would make one, and a box that a
-compositor animates. A clip
+isolation or a view transition name, a box with layout or paint containment where it applies, a box for which
+will-change names a property that would make one, and a box that a compositor animates. A clip
 rectangle makes none. It clips as an overflow clip does, as a container around the box's content, and it also clips
 the box's own decoration (css-masking-1/#clip-property). A positioned box at z-index auto paints only its own content,
 and the boxes that paint whole in it belong to its context's list, after it in order-modified document order

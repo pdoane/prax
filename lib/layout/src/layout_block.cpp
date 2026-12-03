@@ -288,14 +288,17 @@ bool clampChanges(LayoutState& state, const LayoutBaseline& baseline, PrLayoutUn
 // There are none if its writing mode is orthogonal to that of the space. They are clamped to its border box if it is a
 // scroll container. They are measured in the block direction of the space, which is the reverse of the content's if one
 // stacks blocks right to left and the other left to right. Sets their flags in `result`.
-void exportBaselines(LayoutState& state, const LayoutSpace& space, const PrLayoutBoxStyle& box, LayoutMode mode,
-        PrLayoutUnit blockSize, LayoutBaseline* edges, LayoutResult& result) {
+void exportBaselines(LayoutState& state, LayoutNodeIndex node, const LayoutSpace& space, const PrLayoutBoxStyle& box,
+        LayoutMode mode, PrLayoutUnit blockSize, LayoutBaseline* edges, LayoutResult& result) {
+    // A box with layout containment has no baseline for its parent to align it by (css-contain-2/#containment-layout).
     bool orthogonal = layoutIsOrthogonal(mode, space.mode);
+    bool contained =
+        box.containLayout && layoutContainmentAppliesAs(state.tree, node, layoutTreeNode(state.tree, node).style);
     for (uint32_t edge = 0; edge < LayoutBaselineEdge_Count; ++edge) {
         LayoutBaseline& baseline = edges[edge];
         if (!baseline.present)
             continue;
-        if (orthogonal) {
+        if (orthogonal || contained) {
             baseline.present = false;
             continue;
         }
@@ -1186,7 +1189,7 @@ LayoutResult containerPass(LayoutState& state, LayoutNodeIndex node, const Layou
     shellOf<kMath>(state, s, node, space, requests, runLast, anonymous, scrollbars);
     const PrLayoutBoxStyle& box = *s.box;
     LayoutMode mode = s.content.mode;
-    PR_ASSERT(space.bfc == nullptr ||
+    PR_ASSERT(space.bfc == nullptr || anonymous != nullptr ||
         !layoutEstablishesContext(state.tree, node, box, LayoutOuterMode{space.mode, kLayoutFontGroupNone}));
 
     // The content, laid out by the algorithm that the box's children name, and the fragment, which each algorithm
@@ -1285,7 +1288,7 @@ LayoutResult containerPass(LayoutState& state, LayoutNodeIndex node, const Layou
         result.flags |= LayoutResultFlag_FillsAvailable;
     result.marginInlineStart = s.e.margin[LayoutSide_InlineStart];
     if (measure != nullptr) {
-        exportBaselines(state, space, box, mode, content.blockSize, content.edges, result);
+        exportBaselines(state, s.node, space, box, mode, content.blockSize, content.edges, result);
         *measure = LayoutMeasurement{
             content.blockSize, content.edges[LayoutBaselineEdge_First],
             content.edges[LayoutBaselineEdge_Last],
@@ -1329,7 +1332,7 @@ LayoutResult containerPass(LayoutState& state, LayoutNodeIndex node, const Layou
     if (space.fragmentation != nullptr && s.anonymous == nullptr && measure == nullptr)
         markBroken(state, s, fragment, result.token != nullptr);
     result.fragment = fragment;
-    exportBaselines(state, space, box, mode, content.blockSize, content.edges, result);
+    exportBaselines(state, s.node, space, box, mode, content.blockSize, content.edges, result);
     layoutFragmentSetBaselines(fragment, content.edges[LayoutBaselineEdge_First],
         content.edges[LayoutBaselineEdge_Last]);
     return result;

@@ -38,7 +38,8 @@ enum {
     // Isolation: a stacking context.
     CssWillChangeFlag_Isolates = 1u << 5,
 
-    // Contain: a stacking context and a containing block for all descendants.
+    // Contain: a stacking context and a containing block for all descendants, as layout and paint containment create
+    // (css-contain-2/#containment-layout).
     CssWillChangeFlag_Contains = 1u << 6,
 
     // Z-index: a stack level, which creates a stacking context wherever z-index applies.

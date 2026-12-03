@@ -2823,7 +2823,9 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
     CssValueRun zIndex = cssComputedValue(style, PrCssProperty_ZIndex);
     bool leveled = zIndex.count == 1 && zIndex.values[0].kind == PrCssValueKind_Integer;
     box.zIndexed = leveled || (will & CssWillChangeFlag_Levels) != 0;
-    box.stacks = (will & (CssWillChangeFlag_Positions | CssWillChangeFlag_Isolates | CssWillChangeFlag_Contains)) != 0;
+    // Layout decides where the effects of containment apply, including those that will-change asks for when it names
+    // contain (PrLayoutHeldBoxes_All).
+    box.stacks = (will & (CssWillChangeFlag_Positions | CssWillChangeFlag_Isolates)) != 0;
     if ((will & CssWillChangeFlag_Contains) != 0)
         box.holds = PrLayoutHeldBoxes_All;
     else if ((will & CssWillChangeFlag_Positions) != 0)
@@ -2835,12 +2837,23 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
     aspectRatioOf(cssComputedValue(style, PrCssProperty_AspectRatio), box);
     // content-visibility: hidden skips the element's contents, which applies size containment
     // (css-contain-2/#content-visibility).
-    box.containInline = containsInline(cssComputedValue(style, PrCssProperty_Contain)) ||
-        containsInline(cssComputedValue(style, PrCssProperty_ContainerType)) ||
-        cssComputedFirstKeyword(style, PrCssProperty_ContentVisibility) == PrCssKeyword_Hidden;
-    box.containBlock = containsSize(cssComputedValue(style, PrCssProperty_Contain)) ||
-        containsSize(cssComputedValue(style, PrCssProperty_ContainerType)) ||
-        cssComputedFirstKeyword(style, PrCssProperty_ContentVisibility) == PrCssKeyword_Hidden;
+    CssValueRun contain = cssComputedValue(style, PrCssProperty_Contain);
+    CssValueRun containerType = cssComputedValue(style, PrCssProperty_ContainerType);
+    PrCssKeyword visibility = cssComputedFirstKeyword(style, PrCssProperty_ContentVisibility);
+    bool hidden = visibility == PrCssKeyword_Hidden;
+    box.containInline = containsInline(contain) || containsInline(containerType) || hidden;
+    box.containBlock = containsSize(contain) || containsSize(containerType) || hidden;
+    // contain: layout and contain: paint, and the content and strict values that include them, give layout and paint
+    // containment, as does any content-visibility other than visible (css-contain-2/#contain-property,
+    // css-contain-2/#content-visibility). Layout decides where they apply, and clips the content of a box with paint
+    // containment (css-contain-2/#containment-paint).
+    bool skips = visibility != PrCssKeyword_Visible;
+    box.containLayout = skips || hasKeyword(contain, PrCssKeyword_Layout) || hasKeyword(contain, PrCssKeyword_Content) ||
+        hasKeyword(contain, PrCssKeyword_Strict);
+    box.containPaint = skips || hasKeyword(contain, PrCssKeyword_Paint) || hasKeyword(contain, PrCssKeyword_Content) ||
+        hasKeyword(contain, PrCssKeyword_Strict);
+    PrCssKeyword container = cssValueRunFirstKeyword(containerType);
+    box.sizeQueries = container == PrCssKeyword_Size || container == PrCssKeyword_InlineSize;
     box.containIntrinsicWidth = containIntrinsicOf(r, cssComputedValue(style, PrCssProperty_ContainIntrinsicWidth));
     box.containIntrinsicHeight = containIntrinsicOf(r, cssComputedValue(style, PrCssProperty_ContainIntrinsicHeight));
     // A text field of fixed field sizing sizes its inline axis in characters, and not by the text it shows

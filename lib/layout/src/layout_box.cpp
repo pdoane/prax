@@ -438,6 +438,14 @@ bool layoutIsInlineBoxAs(const LayoutTree* tree, LayoutNodeIndex node, PrLayoutS
         layoutFontStyle(tree->styles, layoutTreeNode(tree, n.parent).style).writingMode && !layoutInItemContainer(tree, node);
 }
 
+bool layoutContainmentAppliesAs(const LayoutTree* tree, LayoutNodeIndex node, PrLayoutStyleIndex style) {
+    const LayoutTreeNode& n = layoutTreeNode(tree, node);
+    if (!layoutKindIsBox(n.kind))
+        return false;
+    return layoutDisplayTakesContainment(layoutBoxStyle(tree->styles, style).display) &&
+        !layoutIsInlineBoxAs(tree, node, style);
+}
+
 LayoutLineSides layoutLineSides(bool left, bool right, bool start, bool end, PrTextDirection direction) {
     bool ltr = direction == PrTextDirection_Ltr;
     return LayoutLineSides((left || (start && ltr) || (end && !ltr) ? LayoutLineSide_Left : 0) |
@@ -578,17 +586,27 @@ bool layoutIsStackingContextAs(const LayoutTree* tree, LayoutNodeIndex node, PrL
     const LayoutStyleTraits& traits = layoutStyleTraits(tree->styles, style);
     if (traits.composites)
         return true;
-    return (box.transformed || traits.transforms) && !layoutIsInlineBoxAs(tree, node, style);
+    // A transform and containment apply to a box other than an inline box, containment as its display decides
+    // (layoutContainmentAppliesAs).
+    if (!box.transformed && !traits.transforms && !layoutMayHaveContainmentEffects(box))
+        return false;
+    return !layoutIsInlineBoxAs(tree, node, style);
 }
 
 bool layoutPaintsWholeAs(const LayoutTree* tree, LayoutNodeIndex node, PrLayoutStyleIndex style) {
+    // Most records' traits rule it out, and a walk asks this of every box.
+    if (!layoutStyleTraits(tree->styles, style).mayPaintWhole)
+        return false;
     const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, style);
     return box.position != PrLayoutPosition_Static || box.transformed || box.stacks ||
         layoutOwnsLayer(tree->styles, style) || box.display == PrLayoutDisplay_PageMargin ||
-        (box.zIndexed && layoutInItemContainer(tree, node));
+        (box.zIndexed && layoutInItemContainer(tree, node)) ||
+        (layoutMayHaveContainmentEffects(box) && layoutContainmentAppliesAs(tree, node, style));
 }
 
 bool layoutInlinePaintsWhole(const LayoutStyles* styles, PrLayoutStyleIndex style) {
+    if (!layoutStyleTraits(styles, style).mayPaintWhole)
+        return false;
     const PrLayoutBoxStyle& box = layoutBoxStyle(styles, style);
     return box.position != PrLayoutPosition_Static || box.stacks || layoutInlineOwnsLayer(styles, style);
 }
@@ -653,13 +671,14 @@ LayoutStyleTraits layoutStyleTraitsFromIndex(const LayoutStyles* styles, PrLayou
     }
     bool vertical = layoutTableAt(styles->font, record.groups[PrLayoutGroup_Font]).writingMode !=
         PrLayoutWritingMode_HorizontalTb;
+    bool contained = layoutMayHaveContainmentEffects(box);
     return LayoutStyleTraits{
         .childKind = layoutChildKindFromStyle(PrLayoutNodeKind_Element, &box, positioned),
         .vertical = vertical,
         .positioned = positioned,
-        .mayPaintWhole = moved || layered || box.zIndexed || box.stacks,
+        .mayPaintWhole = moved || layered || box.zIndexed || box.stacks || contained,
         .mayStack = box.position == PrLayoutPosition_Fixed || box.position == PrLayoutPosition_Sticky || box.zIndexed ||
-            box.stacks || layered || box.display == PrLayoutDisplay_PageMargin,
+            box.stacks || contained || layered || box.display == PrLayoutDisplay_PageMargin,
         .children = children,
         .justifies = justifySelf != PrLayoutAlignment_Auto && justifySelf != PrLayoutAlignment_Normal,
         .justifiesItems = (flex.justifyItems & kPrLayoutAlignmentValueMask) != PrLayoutAlignment_Normal,
@@ -667,9 +686,11 @@ LayoutStyleTraits layoutStyleTraitsFromIndex(const LayoutStyles* styles, PrLayou
         .transforms = transforms,
         .fixedBackground = fixedBackground,
         .outlined = decoration.outlineStyle != PrDrawBorderStyle_None && decoration.outlineWidth > kLayoutUnitZero,
-        .wholeTablePart = (moved || layered || box.zIndexed || box.stacks) && (layoutDisplayIsRowGroup(box.display) ||
-            box.display == PrLayoutDisplay_TableRow || box.display == PrLayoutDisplay_TableCell),
+        .wholeTablePart = (moved || layered || box.zIndexed || box.stacks || contained) &&
+            (layoutDisplayIsRowGroup(box.display) ||
+                box.display == PrLayoutDisplay_TableRow || box.display == PrLayoutDisplay_TableCell),
         .multiColumn = multiColumn,
+        .establishesContext = layoutStyleEstablishesContext(box, multiColumn),
         .ellipsis = box.textOverflow == PrLayoutTextOverflow_Ellipsis && box.overflowX != PrLayoutOverflow_Visible && !vertical,
     };
 }
@@ -686,11 +707,14 @@ bool layoutHoldsAll(const LayoutTree* tree, LayoutNodeIndex node) {
     if (n.kind == PrLayoutNodeKind_Text || n.kind == PrLayoutNodeKind_LineBreak)
         return false;
     const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, n.style);
-    // A transform and All do not apply to an inline box, and a filter does. A filtered root holds nothing: its fixed
-    // boxes stay the viewport's (filter-effects-1/#FilterProperty).
+    // A transform and containment do not apply to an inline box, and a filter does. A filtered root holds nothing: its
+    // fixed boxes stay the viewport's (filter-effects-1/#FilterProperty).
     if (box.filtered && n.parent != kPrLayoutNodeNone)
         return true;
-    return (box.transformed || box.holds == PrLayoutHeldBoxes_All) && !layoutIsInlineBox(tree, node);
+    // Containment applies to a box other than an inline box as its display decides (layoutContainmentAppliesAs).
+    if (!box.transformed && !layoutMayHaveContainmentEffects(box))
+        return false;
+    return !layoutIsInlineBoxAs(tree, node, n.style);
 }
 
 LayoutNodeIndex layoutNodeHolder(const LayoutTree* tree, LayoutNodeIndex node, LayoutNodeIndex* PR_NULLABLE containing) {
