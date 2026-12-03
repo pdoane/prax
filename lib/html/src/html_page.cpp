@@ -16,6 +16,7 @@
 #include "pr/float.h"
 #include "pr/image_texture_source.h"
 #include "pr/mime.h"
+#include "pr/mime_sniff.h"
 #include "pr/net.h"
 #include "pr/string_ops.h"
 #include "pr/string_trim.h"
@@ -81,6 +82,52 @@ namespace {
 // the context builds from the Markdown, and it runs no script.
 bool isMarkdownDocument(const PrDomDocument* document) {
     return prRawStringView(&document->contentType) == "text/markdown";
+}
+
+// Returns the element that shows a resource of MIME type `essence` in a media document (html/#read-media), or
+// PrDomTag_Unknown if the resource is not an image, a video or an audio resource. An XML MIME type, such as an SVG
+// image's, is never media, since the XML parser loads it as a document.
+PrDomTag mediaHostOf(PrStringView essence) {
+    if (prMimeTypeIsXml(essence))
+        return PrDomTag_Unknown;
+    if (prAsciiStartsWithFold(essence, "image/"))
+        return PrDomTag_Img;
+    if (prAsciiStartsWithFold(essence, "video/"))
+        return PrDomTag_Video;
+    if (prAsciiStartsWithFold(essence, "audio/"))
+        return PrDomTag_Audio;
+    return PrDomTag_Unknown;
+}
+
+// How a browsing context shows a response of a MIME type (html/#loading-a-document).
+enum {
+    HtmlLoadKind_Html,
+    HtmlLoadKind_Xml,
+    HtmlLoadKind_Markdown, // an HTML document built from the Markdown (isMarkdownDocument)
+    HtmlLoadKind_Text,     // html/#read-text
+    HtmlLoadKind_Media,    // html/#read-media
+    HtmlLoadKind_HandOff,  // not shown: handed off to external software (html/#hand-off-to-external-software)
+};
+typedef uint8_t HtmlLoadKind;
+
+// Returns how a browsing context shows a response of the MIME type `type`. A type that the engine does not render, such
+// as a PDF's, since it has no PDF viewer, is handed off, and the context keeps its document. No type, or one that
+// mimesniff counts as unknown (mimesniff/#mime-type-sniffing-algorithm), is HTML.
+HtmlLoadKind loadKindOf(PrStringView type) {
+    PrStringView essence = prMimeTypeEssenceFromString(type);
+    if (essence.size == 0 || prAsciiEqualsFold(essence, "text/html") || prAsciiEqualsFold(essence, "unknown/unknown") ||
+            prAsciiEqualsFold(essence, "application/unknown") || essence == "*/*")
+        return HtmlLoadKind_Html;
+    if (prAsciiEqualsFold(essence, "text/markdown"))
+        return HtmlLoadKind_Markdown;
+    if (prMimeTypeIsXml(essence))
+        return HtmlLoadKind_Xml;
+    if (prMimeTypeIsJavaScript(essence) || prMimeTypeIsJson(essence) || prAsciiEqualsFold(essence, "text/css") ||
+            prAsciiEqualsFold(essence, "text/plain") || prAsciiEqualsFold(essence, "text/vtt"))
+        return HtmlLoadKind_Text;
+    if (mediaHostOf(essence) != PrDomTag_Unknown)
+        return HtmlLoadKind_Media;
+    return HtmlLoadKind_HandOff;
 }
 
 // Returns the options that parse Markdown of the content type `type`. Its variant parameter (RFC 7763) chooses
@@ -290,9 +337,14 @@ void completeFetch(HtmlFetch* fetch) {
         fetch->body = RawArray<uint8_t>{};
     }
     DomFetchResult result{
-        fetch->status, fetch->responseStatus, body, prRawStringView(&fetch->contentType),
-        prRawStringView(&fetch->contentLanguage), prRawStringView(&fetch->responseUrl),
-        fetch->responseType == PrFetchResponseType_Opaque,
+        .status = fetch->status,
+        .responseStatus = fetch->responseStatus,
+        .body = body,
+        .contentType = prRawStringView(&fetch->contentType),
+        .contentLanguage = prRawStringView(&fetch->contentLanguage),
+        .url = prRawStringView(&fetch->responseUrl),
+        .opaque = fetch->responseType == PrFetchResponseType_Opaque,
+        .sniffFlags = fetch->sniffFlags,
     };
     // A frame's document, which the callback may commit, takes the timing of this fetch (documentFetchReport).
     PrHtmlPage* page = fetch->page;
@@ -1664,13 +1716,21 @@ void frameFetched(void* PR_NULLABLE data, const DomFetchResult* result) {
     if (isCurrent(fetch) && inWindow(fetch->page, fetch->element)) {
         bool loaded = result->status == PrStatus_Ok;
         PrHtmlResponseHeaders headers{};
-        if (loaded)
+        if (loaded) {
+            PrMimeSniffResource resource{.supplied = result->contentType, .flags = result->sniffFlags};
+            PrStringView type = prMimeSniffComputedType(&resource, prStringBytes(domFetchText(result)));
             headers = PrHtmlResponseHeaders{
-                result->contentType, result->contentLanguage, referrerPolicyOfFetch(fetch->page),
+                .contentType = type,
+                .contentLanguage = result->contentLanguage,
+                .referrerPolicy = referrerPolicyOfFetch(fetch->page),
             };
-        PrRawString url = embedResponseUrl(fetch, result);
-        commitFrame(fetch, loaded ? domFetchText(result) : "", prRawStringView(&url), headers);
-        prRawStringReset(&url);
+        }
+        // A resource of a type that is handed off leaves the iframe's document in place (html/#navigate-non-Document).
+        if (!loaded || loadKindOf(headers.contentType) != HtmlLoadKind_HandOff) {
+            PrRawString url = embedResponseUrl(fetch, result);
+            commitFrame(fetch, loaded ? domFetchText(result) : "", prRawStringView(&url), headers);
+            prRawStringReset(&url);
+        }
     }
     dropEmbedFetch(fetch);
 }
@@ -2419,6 +2479,17 @@ void startParser(PrHtmlPage* page, PrDomDocument* document) {
     page->parser.host = HtmlParserHost{page, scripting ? prepareScript : nullptr, changeEncoding};
 }
 
+// Starts the HTML parser of the window's document for input that a caller feeds: as a text document's
+// (htmlParserOpenText) if its type is a text type, and otherwise as an HTML document's.
+void openParser(PrHtmlPage* page) {
+    PrDomDocument* document = page->window->document;
+    startParser(page, document);
+    if (loadKindOf(prRawStringView(&document->contentType)) == HtmlLoadKind_Text)
+        htmlParserOpenText(&page->parser);
+    else
+        htmlParserOpen(&page->parser);
+}
+
 // Prepares the context's XML parser for the window's document. The parser runs the scripts that it closes if the host
 // runs scripts.
 void startXmlParser(PrHtmlPage* page) {
@@ -2810,21 +2881,6 @@ PrStatus beginDocument(PrHtmlPage* page, PrStringView url, const PrHtmlResponseH
     return PrStatus_Ok;
 }
 
-// Returns the element that shows a resource of MIME type `essence` in a media document (html/#read-media), or
-// PrDomTag_Unknown if the resource is not an image, a video or an audio resource. An XML MIME type, such as an SVG
-// image's, is never media, since the XML parser loads it as a document.
-PrDomTag mediaHostOf(PrStringView essence) {
-    if (prMimeTypeIsXml(essence))
-        return PrDomTag_Unknown;
-    if (prAsciiStartsWithFold(essence, "image/"))
-        return PrDomTag_Img;
-    if (prAsciiStartsWithFold(essence, "video/"))
-        return PrDomTag_Video;
-    if (prAsciiStartsWithFold(essence, "audio/"))
-        return PrDomTag_Audio;
-    return PrDomTag_Unknown;
-}
-
 // Loads the window's new document as a media document (html/#read-media), whose body holds one element of `tag` with
 // the document's URL as its source, and stops its parse. The element fetches the resource itself, so the response's
 // bytes are not read. Returns the status of the end of the load (finishParse).
@@ -2903,11 +2959,20 @@ PrStatus restartDocument(PrHtmlPage* page) {
 
 // Parses the whole source of a load as HTML, decoded in the load's charset.
 void parseHtmlSource(PrHtmlPage* page, PrStringView source) {
-    startParser(page, page->window->document);
+    PrDomDocument* document = page->window->document;
     PrRawString decoded = {};
     page->loadSource = source;
     page->parsing = true;
-    htmlParse(&page->parser, prCharsetDecodeView(&page->decoder, source, PrCharsetInput_Final, &decoded));
+    PrStringView text = prCharsetDecodeView(&page->decoder, source, PrCharsetInput_Final, &decoded);
+    if (loadKindOf(prRawStringView(&document->contentType)) == HtmlLoadKind_Text) {
+        // A text document runs no script, so its parse never pauses.
+        openParser(page);
+        htmlParserAppend(&page->parser, text);
+        htmlParserClose(&page->parser);
+    } else {
+        startParser(page, document);
+        htmlParse(&page->parser, text);
+    }
     page->parsing = false;
     page->loadSource = PrStringView{nullptr, 0};
     prRawStringReset(&decoded);
@@ -2945,8 +3010,7 @@ void restartStream(PrHtmlPage* page) {
         endStream(page, status);
         return;
     }
-    startParser(page, page->window->document);
-    htmlParserOpen(&page->parser);
+    openParser(page);
     page->streamRead = 0;
     page->streamFlushed = false;
     page->streamQueued = false;
@@ -3366,48 +3430,7 @@ void runNavigation(void* data) {
     dropNavigation(navigation);
 }
 
-// The kinds of piece that the loop posts of a document's load.
-enum {
-    LoadPiece_Head,         // the response's URL and headers
-    LoadPiece_Body,         // a part of its body
-    LoadPiece_End,          // the end of its body
-    LoadPiece_Fail,         // a network error, or a URL that the fetcher does not take
-};
-typedef uint8_t LoadPiece;
-
-// A piece of a document's load, which a task carries from the loop to the agent.
-struct DocumentLoadPiece {
-    HtmlDocumentLoad* load;
-    LoadPiece kind;
-    PrRawString url;               // Head: the response's URL, with the fragment that the navigation asked for
-    PrRawString contentType;       // Head: the headers' values, or the null string for a header that is absent
-    PrRawString contentLanguage;
-    PrTextBuffer bytes;          // Body
-    PrNetError error;            // Fail: PrNetError_None for a URL that the fetcher does not take
-    PrRawString contentEncoding; // Head
-    PrRawString serverTiming;    // Head: the Server-Timing headers joined by commas
-    PrRawString referrerPolicy;  // Head: the Referrer-Policy headers joined by commas
-    PrRawString sentReferrer;    // Head: the referrer that the request sent
-    uint16_t responseStatus;     // Head
-    PrMimeSniffFlags sniffFlags; // Head: the flags of the response's metadata (mimesniff/#handling-a-resource)
-    PrFetchTiming timing;        // Head and End: the fetch's measurements so far
-};
-
-void releaseDocumentLoad(HtmlDocumentLoad* load) {
-    if (load->references.fetchSub(1) != 1)
-        return;
-    prRawStringReset(&load->url);
-    prRawStringReset(&load->origin);
-    prRawStringReset(&load->contentType);
-    prRawStringReset(&load->contentEncoding);
-    prRawStringReset(&load->serverTiming);
-    prRawStringReset(&load->referrer);
-    prRawStringReset(&load->sentReferrer);
-    prMutexReset(&load->lock);
-    prMemoryFree(load);
-}
-
-void freePiece(DocumentLoadPiece* piece) {
+void freePiece(HtmlDocumentLoadPiece* piece) {
     prRawStringReset(&piece->url);
     prRawStringReset(&piece->contentType);
     prRawStringReset(&piece->contentLanguage);
@@ -3417,6 +3440,22 @@ void freePiece(DocumentLoadPiece* piece) {
     prRawStringReset(&piece->sentReferrer);
     prTextBufferReset(&piece->bytes);
     prMemoryFree(piece);
+}
+
+void releaseDocumentLoad(HtmlDocumentLoad* load) {
+    if (load->references.fetchSub(1) != 1)
+        return;
+    if (load->head != nullptr)
+        freePiece(load->head);
+    prRawStringReset(&load->url);
+    prRawStringReset(&load->origin);
+    prRawStringReset(&load->contentType);
+    prRawStringReset(&load->contentEncoding);
+    prRawStringReset(&load->serverTiming);
+    prRawStringReset(&load->referrer);
+    prRawStringReset(&load->sentReferrer);
+    prMutexReset(&load->lock);
+    prMemoryFree(load);
 }
 
 // Returns why a navigation's fetch failed, as a sentence for the page that says so.
@@ -3474,14 +3513,57 @@ void endDocumentLoad(PrHtmlPage* page) {
     releaseDocumentLoad(load);
 }
 
+// Begins the document of the response whose head is `head`, as its computed type `type` says. A type that is handed off
+// leaves the navigable's document (html/#navigate-non-Document). Returns false if the load ends here.
+bool beginResponse(PrHtmlPage* page, const HtmlDocumentLoadPiece* head, PrStringView type) {
+    if (loadKindOf(type) == HtmlLoadKind_HandOff) {
+        dropDocumentLoad(page);
+        return false;
+    }
+    PrHtmlResponseHeaders headers{
+        .contentType = type,
+        .contentLanguage = prRawStringView(&head->contentLanguage),
+        .referrerPolicy = prRawStringView(&head->referrerPolicy),
+    };
+    if (htmlPageBeginStreamedLoad(page, prRawStringView(&head->url), &headers) == PrStatus_Ok)
+        return true;
+    PrRawString url = prRawStringCopy(prRawStringView(&page->documentLoad->url));
+    dropDocumentLoad(page);
+    loadFailure(page, prRawStringView(&url), PrNetError_None);
+    prRawStringReset(&url);
+    return false;
+}
+
+// Returns what the head of a document's response says of its type.
+PrMimeSniffResource resourceOf(const HtmlDocumentLoadPiece* head) {
+    return PrMimeSniffResource{.supplied = prRawStringView(&head->contentType), .flags = head->sniffFlags};
+}
+
+// Begins the document of a load whose head is waiting for sniffing, once the bytes received so far determine the type
+// or the body is `complete`. Then appends those bytes to the load. Returns false if the load ends here.
+bool beginSniffed(PrHtmlPage* page, HtmlDocumentLoad* load, bool complete) {
+    HtmlDocumentLoadPiece* head = load->head;
+    PrStringView bytes = prTextBufferView(&head->bytes);
+    PrMimeSniffResource resource = resourceOf(head);
+    if (prMimeSniffNeedsHeader(&resource) && !complete && bytes.size < kPrMimeSniffMaxHeaderBytes)
+        return true;
+    PrStringView type = prMimeSniffComputedType(&resource, prStringBytes(bytes));
+    load->head = nullptr;
+    bool begun = beginResponse(page, head, type);
+    if (begun && bytes.size != 0)
+        prHtmlPageAppendLoad(page, bytes);
+    freePiece(head);
+    return begun;
+}
+
 // Loads a piece that the loop posted, in a task of the agent, unless the page dropped the load.
 void receivePiece(void* PR_NULLABLE data) {
-    DocumentLoadPiece* piece = static_cast<DocumentLoadPiece*>(data);
+    HtmlDocumentLoadPiece* piece = static_cast<HtmlDocumentLoadPiece*>(data);
     HtmlDocumentLoad* load = piece->load;
     PrHtmlPage* page = load->page;
     if (page != nullptr) {
         switch (piece->kind) {
-            case LoadPiece_Head: {
+            case HtmlLoadPiece_Head: {
                 load->responded = true;
                 load->timing = piece->timing;
                 prRawStringReset(&load->contentType);
@@ -3493,23 +3575,27 @@ void receivePiece(void* PR_NULLABLE data) {
                 load->responseStatus = piece->responseStatus;
                 prRawStringReset(&load->sentReferrer);
                 load->sentReferrer = prRawStringClone(&piece->sentReferrer);
-                PrHtmlResponseHeaders headers{
-                    .contentType = prRawStringView(&piece->contentType),
-                    .contentLanguage = prRawStringView(&piece->contentLanguage),
-                    .referrerPolicy = prRawStringView(&piece->referrerPolicy),
-                };
-                if (htmlPageBeginStreamedLoad(page, prRawStringView(&piece->url), &headers) != PrStatus_Ok) {
-                    PrRawString url = prRawStringCopy(prRawStringView(&load->url));
-                    dropDocumentLoad(page);
-                    loadFailure(page, prRawStringView(&url), PrNetError_None);
-                    prRawStringReset(&url);
+                // A type that depends on the body waits for its resource header (mimesniff/#read-the-resource-header).
+                PrMimeSniffResource resource = resourceOf(piece);
+                if (!prMimeSniffNeedsHeader(&resource)) {
+                    beginResponse(page, piece, resource.supplied);
+                } else {
+                    load->head = piece;
+                    piece = nullptr;
                 }
                 break;
             }
-            case LoadPiece_Body:
-                prHtmlPageAppendLoad(page, prTextBufferView(&piece->bytes));
+            case HtmlLoadPiece_Body:
+                if (load->head == nullptr) {
+                    prHtmlPageAppendLoad(page, prTextBufferView(&piece->bytes));
+                    break;
+                }
+                prTextBufferAppend(&load->head->bytes, prTextBufferView(&piece->bytes));
+                beginSniffed(page, load, false);
                 break;
-            case LoadPiece_End: {
+            case HtmlLoadPiece_End: {
+                if (load->head != nullptr && !beginSniffed(page, load, true))
+                    break;
                 load->timing = piece->timing;
                 HtmlResourceReport report{};
                 if (documentFetchReport(page, &report)) {
@@ -3520,7 +3606,7 @@ void receivePiece(void* PR_NULLABLE data) {
                 prHtmlPageEndLoad(page);
                 break;
             }
-            case LoadPiece_Fail: {
+            case HtmlLoadPiece_Fail: {
                 PrRawString url = prRawStringCopy(prRawStringView(&load->url));
                 endDocumentLoad(page);
                 loadFailure(page, prRawStringView(&url), piece->error);
@@ -3530,11 +3616,12 @@ void receivePiece(void* PR_NULLABLE data) {
         }
     }
     releaseDocumentLoad(load);
-    freePiece(piece);
+    if (piece != nullptr)
+        freePiece(piece);
 }
 
 // Posts a piece to the agent, on the loop, unless the page dropped the load.
-void postPiece(HtmlDocumentLoad* load, DocumentLoadPiece* piece) {
+void postPiece(HtmlDocumentLoad* load, HtmlDocumentLoadPiece* piece) {
     piece->load = load;
     prMutexLock(&load->lock);
     bool dropped = load->dropped;
@@ -3555,15 +3642,15 @@ void endLoadOnLoop(HtmlDocumentLoad* load) {
     releaseDocumentLoad(load);
 }
 
-DocumentLoadPiece* newPiece(LoadPiece kind) {
-    DocumentLoadPiece* piece = allocZeroed<DocumentLoadPiece>();
+HtmlDocumentLoadPiece* newPiece(HtmlLoadPiece kind) {
+    HtmlDocumentLoadPiece* piece = allocZeroed<HtmlDocumentLoadPiece>();
     piece->kind = kind;
     return piece;
 }
 
 // Posts what the fetch's body has, on the loop.
 void postBody(HtmlDocumentLoad* load, PrFetch* fetch) {
-    DocumentLoadPiece* piece = newPiece(LoadPiece_Body);
+    HtmlDocumentLoadPiece* piece = newPiece(HtmlLoadPiece_Body);
     char chunk[16 * 1024];
     for (size_t got = prFetchRead(fetch, reinterpret_cast<uint8_t*>(chunk), sizeof(chunk)); got != 0;
             got = prFetchRead(fetch, reinterpret_cast<uint8_t*>(chunk), sizeof(chunk)))
@@ -3579,7 +3666,7 @@ void documentLoadEvent(void* PR_NULLABLE context, PrFetch* fetch, PrFetchEvent e
     HtmlDocumentLoad* load = static_cast<HtmlDocumentLoad*>(context);
     switch (event) {
         case PrFetchEvent_Response: {
-            DocumentLoadPiece* piece = newPiece(LoadPiece_Head);
+            HtmlDocumentLoadPiece* piece = newPiece(HtmlLoadPiece_Head);
             // The document's URL keeps the fragment that the navigation asked for, which the response's URL has not.
             PrTextBuffer url{};
             prTextBufferAppend(&url, prFetchUrl(fetch));
@@ -3611,14 +3698,14 @@ void documentLoadEvent(void* PR_NULLABLE context, PrFetch* fetch, PrFetchEvent e
             break;
         case PrFetchEvent_End: {
             postBody(load, fetch);
-            DocumentLoadPiece* piece = newPiece(LoadPiece_End);
+            HtmlDocumentLoadPiece* piece = newPiece(HtmlLoadPiece_End);
             piece->timing = prFetchTiming(fetch);
             postPiece(load, piece);
             endLoadOnLoop(load);
             break;
         }
         case PrFetchEvent_Fail: {
-            DocumentLoadPiece* piece = newPiece(LoadPiece_Fail);
+            HtmlDocumentLoadPiece* piece = newPiece(HtmlLoadPiece_Fail);
             piece->error = prFetchError(fetch);
             postPiece(load, piece);
             endLoadOnLoop(load);
@@ -3646,7 +3733,7 @@ void beginLoadOnLoop(void* PR_NULLABLE data) {
         .referrerPolicy = load->referrerPolicy,
     };
     if (prFetchCreate(load->fetcher, &desc, documentLoadEvent, load, &load->fetch) != PrStatus_Ok) {
-        postPiece(load, newPiece(LoadPiece_Fail));
+        postPiece(load, newPiece(HtmlLoadPiece_Fail));
         endLoadOnLoop(load);
     }
 }
@@ -4080,6 +4167,8 @@ bool htmlPresentationUpdate(PrCssPresentation* presentation, PrLayoutVec extent,
 PrStatus htmlPageBeginStreamedLoad(PrHtmlPage* page, PrStringView url, const PrHtmlResponseHeaders* PR_NULLABLE headers) {
     if (page->loading || page->runningScript || page->window->streaming)
         return PrStatus_InvalidState;
+    if (headers != nullptr && loadKindOf(headers->contentType) == HtmlLoadKind_HandOff)
+        return PrStatus_NotSupported;
     PrStatus status = beginDocument(page, url, headers);
     if (status != PrStatus_Ok)
         return status;
@@ -4100,8 +4189,7 @@ PrStatus htmlPageBeginStreamedLoad(PrHtmlPage* page, PrStringView url, const PrH
         htmlMarkdownBuilderInitDocument(page->markdown, page->window->document,
             HtmlParseFlag_DeclarativeShadowRoots, &page->markdownOptions);
     } else if (page->window->document->kind == DomDocumentKind_Html) {
-        startParser(page, page->window->document);
-        htmlParserOpen(&page->parser);
+        openParser(page);
     } else {
         startXmlParser(page);
     }
@@ -4281,6 +4369,8 @@ PrStatus prHtmlPageLoad(PrHtmlPage* page, PrStringView source, PrStringView url,
         const PrHtmlResponseHeaders* PR_NULLABLE headers) {
     if (page->loading || page->runningScript || page->window->streaming)
         return PrStatus_InvalidState;
+    if (headers != nullptr && loadKindOf(headers->contentType) == HtmlLoadKind_HandOff)
+        return PrStatus_NotSupported;
     dropDocumentLoad(page);
     PrStatus status = beginDocument(page, url, headers);
     if (status != PrStatus_Ok)

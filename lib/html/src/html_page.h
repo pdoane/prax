@@ -105,6 +105,36 @@ struct HtmlFetch {
     Atomic<uint32_t> references;
 };
 
+struct HtmlDocumentLoad;
+
+// The kinds of piece that the loop posts of a document's load.
+enum {
+    HtmlLoadPiece_Head,         // the response's URL and headers
+    HtmlLoadPiece_Body,         // a part of its body
+    HtmlLoadPiece_End,          // the end of its body
+    HtmlLoadPiece_Fail,         // a network error, or a URL that the fetcher does not take
+};
+typedef uint8_t HtmlLoadPiece;
+
+// A piece of a document's load, which a task carries from the loop to the agent.
+struct HtmlDocumentLoadPiece {
+    HtmlDocumentLoad* load;
+    HtmlLoadPiece kind;
+    PrRawString url;               // Head: the response's URL, with the fragment that the navigation asked for
+    PrRawString contentType;       // Head: the MIME type that the Content-Type headers give, or the null string
+                                   // (fetch/#concept-header-extract-mime-type)
+    PrRawString contentLanguage;
+    PrTextBuffer bytes;          // Body
+    PrNetError error;            // Fail: PrNetError_None for a URL that the fetcher does not take
+    PrRawString contentEncoding; // Head
+    PrRawString serverTiming;    // Head: the Server-Timing headers joined by commas
+    PrRawString referrerPolicy;  // Head: the Referrer-Policy headers joined by commas
+    PrRawString sentReferrer;    // Head: the referrer that the request sent
+    uint16_t responseStatus;     // Head
+    PrMimeSniffFlags sniffFlags; // Head: the flags of the response's metadata (mimesniff/#handling-a-resource)
+    PrFetchTiming timing;        // Head and End: the fetch's measurements so far
+};
+
 // The fetch of the document that a navigation loads into a page (prHtmlPageNavigate). The fetcher's loop runs it and
 // posts the response to the agent in pieces as they arrive: the response's head, each part of the body, and the end or
 // the network error. The page loads each piece in the task that receives it.
@@ -140,6 +170,10 @@ struct HtmlDocumentLoad {
     bool loopDone;                          // true once the fetch ended on the loop, or was cancelled there
 
     bool responded;                         // the agent's side: true once the response's head has arrived
+
+    // The agent's side: the response's head while the load reads the resource header that its computed type depends on
+    // (prMimeSniffComputedType), with the bytes of the body that have arrived so far.
+    HtmlDocumentLoadPiece* PR_NULLABLE head;
     PrMutex lock;
     bool dropped;
     Atomic<uint32_t> references;
