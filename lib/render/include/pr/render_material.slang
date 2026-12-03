@@ -239,12 +239,17 @@ bool renderMaterialHasTexture(RenderTexture texture) {
 // whose texels have not arrived is the stand-in that the type declares for it, scaled and biased alike.
 float4 renderMaterialSample(RenderTexture texture, RenderTexCoord coordinates) {
     PrRenderMaterialTextureRecord record = renderMaterialTextureRecord(texture);
-    float4 row0 = record.transform[0];
-    float4 row1 = record.transform[1];
-    float2 uv = coordinates.value;
-    float2 at = float2(dot(row0.xy, uv) + row0.z, dot(row1.xy, uv) + row1.z);
-    float2 dx = float2(dot(row0.xy, coordinates.dx), dot(row1.xy, coordinates.dx));
-    float2 dy = float2(dot(row0.xy, coordinates.dy), dot(row1.xy, coordinates.dy));
+    float2 at = coordinates.value;
+    float2 dx = coordinates.dx;
+    float2 dy = coordinates.dy;
+    if ((record.flags & kPrRenderTextureTransformed) != 0) {
+        // The rows are read here alone, the record's first field, so that a texture without a transform loads none.
+        float4 row0 = renderMaterialLoad<float4>(texture.record);
+        float4 row1 = renderMaterialLoad<float4>(texture.record + 16);
+        at = float2(dot(row0.xy, at) + row0.z, dot(row1.xy, at) + row1.z);
+        dx = float2(dot(row0.xy, dx), dot(row1.xy, dx));
+        dy = float2(dot(row0.xy, dy), dot(row1.xy, dy));
+    }
     return renderMaterialTextureValue(texture, record, at, dx, dy) * record.scale + record.bias;
 }
 

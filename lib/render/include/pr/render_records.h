@@ -286,10 +286,12 @@ struct PrRenderMaterialRecord {
     uint32_t _pad;
 };
 
-// What a texture's flags say: the material names a texture here, and in the bits above kPrRenderTextureSetShift the set
-// of texture coordinates that it reads, by the index among the type's attributes of that semantic, and above
-// kPrRenderTextureChannelShift the channel that a scalar input reads, 0 to 3 for red to alpha.
+// What a texture's flags say: the material names a texture here, its transform is not the identity, and in the bits
+// above kPrRenderTextureSetShift the set of texture coordinates that it reads, by the index among the type's attributes
+// of that semantic, and above kPrRenderTextureChannelShift the channel that a scalar input reads, 0 to 3 for red to
+// alpha. A shader reads the transform of a texture that the flags say has one alone.
 PR_RENDER_CONSTANT(kPrRenderTextureNamed, 1u << 0)
+PR_RENDER_CONSTANT(kPrRenderTextureTransformed, 1u << 1)
 PR_RENDER_CONSTANT(kPrRenderTextureSetShift, 8)
 PR_RENDER_CONSTANT(kPrRenderTextureChannelShift, 16)
 

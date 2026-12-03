@@ -338,6 +338,8 @@ uint32_t writeMaterial(const Render* r, const RenderMaterialState& state, PrRend
             .flags = uint32_t(use.texCoord) << kPrRenderTextureSetShift |
                 uint32_t(use.channel & 3) << kPrRenderTextureChannelShift,
         };
+        if (t.a != 1 || t.b != 0 || t.c != 0 || t.d != 1 || t.e != 0 || t.f != 0)
+            texture.flags |= kPrRenderTextureTransformed;
         uint32_t id = use.texture.id;
         if (id != 0) {
             // A texture that the material names and that has no texels is the value that the type declares for it, not
