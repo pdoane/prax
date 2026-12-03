@@ -264,6 +264,7 @@ struct ViewContext {
     PrRenderShadingClass shading;                 // the class that the view's lights take (prRenderShadingClass)
     bool shadow;                                  // the light's view
     PrGpuGraphTexture shadowMap;                  // the shadow map that the view's surfaces read, or none
+    PrGpuGraphBuffer shadowRanges;                // the ranges of the shadow map's depths, or none
     PrGpuGraphTexture visibility;                 // which content, draw and triangle each pixel of the view shows
     PrGpuGraphTexture behind;                     // the scene behind the view's blended draws, or none
     const PrRenderProbeFrame* PR_NULLABLE probes; // the probe volume that the view's surfaces read, or none
@@ -296,6 +297,8 @@ PassState passState(const ViewContext& c, PrGpuPass* pass, bool shades, bool rea
         return state;
     if (c.shadowMap.id != 0)
         state.uniforms.shadow.map = prGpuGraphTexture(c.graph, c.shadowMap).id;
+    if (c.shadowRanges.id != 0)
+        state.uniforms.shadow.ranges = prGpuGraphBuffer(c.graph, c.shadowRanges).id;
     if (readsBehind && c.behind.id != 0) {
         state.uniforms.behind = PrRenderBehindRecord{
             .texture = prGpuGraphTexture(c.graph, c.behind).id,
@@ -449,6 +452,8 @@ void useDraws(PrGpuGraph* graph, PrGpuGraphPass pass, const ViewContext& c, bool
         prRenderContentUse(c.contents[i], graph, pass);
     if (shades && c.shadowMap.id != 0)
         prGpuGraphUseTexture(graph, pass, c.shadowMap, PrGpuAccessFlag_FragmentRead);
+    if (shades && c.shadowRanges.id != 0)
+        prGpuGraphUseBuffer(graph, pass, c.shadowRanges, PrGpuAccessFlag_FragmentRead);
     if (shades && c.probes != nullptr)
         prRenderProbeFrameUse(c.probes, graph, pass, PrGpuAccessFlag_FragmentRead);
     if (shades && c.areaShadows.id != 0)
@@ -821,6 +826,7 @@ void prRenderVisbufferAdd(PrRenderVisbuffer* visbuffer, PrGpuGraph* graph, const
     RenderVisbufferUniforms uniforms = frameUniforms(v, *desc, environment, lights);
     PrGpuGraphBuffer materials = prGpuGraphImportBuffer(graph, prRenderMaterialBuffer(r), PrGpuAccessFlag_ShaderRead);
     PrGpuGraphTexture shadowMap{};
+    PrGpuGraphBuffer shadowRanges{};
     if (uniforms.shadow.light != kPrRenderNoLight && desc->shadowMapSize != 0) {
         PrMatrix4 worldToLight{};
         uint32_t light = uniforms.shadow.light;
@@ -829,6 +835,7 @@ void prRenderVisbufferAdd(PrRenderVisbuffer* visbuffer, PrGpuGraph* graph, const
         uniforms.shadow.light = light;
         uniforms.shadow.map = v->white.id;
         shadowMap = addShadowMap(v, graph, *desc, uniforms, worldToLight, materials);
+        shadowRanges = prRenderShadowRangesAdd(r, graph, shadowMap, desc->shadowMapSize);
     }
     if (shadowMap.id == 0)
         uniforms.shadow.light = kPrRenderNoLight;
@@ -883,6 +890,7 @@ void prRenderVisbufferAdd(PrRenderVisbuffer* visbuffer, PrGpuGraph* graph, const
             .clusters = clusters,
             .shading = prRenderShadingClass(&lights),
             .shadowMap = shadowed ? shadowMap : PrGpuGraphTexture{},
+            .shadowRanges = shadowed ? shadowRanges : PrGpuGraphBuffer{},
             .visibility = visibility,
             .behind = behind,
             .probes = desc->probes,

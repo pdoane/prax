@@ -31,6 +31,7 @@ pr_render_checks(render_checks
     tests/check_render_pathtrace_shadows.cpp
     tests/check_render_probes.cpp
     tests/check_render_rays.cpp
+    tests/check_render_shadow.cpp
     tests/check_render_source.cpp
     tests/check_render_sun.cpp)
 target_link_libraries(render_checks PRIVATE prax::geom prax::render_pathtrace render_test_shaders

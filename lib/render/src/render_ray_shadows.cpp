@@ -8,6 +8,7 @@
 #include "pr/mem.h"
 
 #include "render/src/kRenderShadowDenoiseShaders.h"
+#include "render/src/kRenderShadowRangesShaders.h"
 #include "render/src/kRenderShadowTraceRayShaders.h"
 #include "render/src/kRenderShadowTraceShaders.h"
 
@@ -37,6 +38,7 @@ constexpr ShadowPipelineSource kSources[RenderShadowPipeline_Count] = {
     {{kRenderShadowDenoiseShaders, sizeof(kRenderShadowDenoiseShaders)}, "motionStatic", "render motion"},
     {{kRenderShadowDenoiseShaders, sizeof(kRenderShadowDenoiseShaders)}, "shadowTemporal", "render ray shadows temporal"},
     {{kRenderShadowDenoiseShaders, sizeof(kRenderShadowDenoiseShaders)}, "shadowFilter", "render ray shadows filter"},
+    {{kRenderShadowRangesShaders, sizeof(kRenderShadowRangesShaders)}, "shadowRanges", "render shadow ranges"},
 };
 
 PrRenderVec4 rowOf(const PrMatrix4& matrix, uint32_t row, float sign) {

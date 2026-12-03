@@ -5,6 +5,8 @@
 
 #include "pr/base.h"
 #include "pr/geom.h"
+#include "pr/gpu_graph.h"
+#include "pr/render.h"
 #include "pr/render_records.h"
 #include "pr/render_scene.h"
 #include "pr/vec.h"
@@ -42,6 +44,14 @@ void prRenderShadowBoundsAddSphere(PrRenderShadowBounds* bounds, const PrMatrix4
 PrRenderShadowRecord prRenderShadowFit(const PrRenderLightDesc* light,
     PrRenderContentFrame* PR_NONNULL const* PR_NULLABLE contents,
     uint32_t contentCount, uint32_t mapSize, PrMatrix4* worldToLight);
+
+// Adds the work that finds the ranges of the depths of `map`, a shadow map of `mapSize` texels a side that the graph
+// draws before it, and returns their buffer (pr/render_shadow_ranges.slang), whose handle a renderer gives the shadow's
+// record (PrRenderShadowRecord::ranges). A pass that reads the record's map reads the buffer too. A filter of the map
+// then learns from a few blocks where all of a disc of the map is nearer to the light than a point, or none of it is,
+// and answers as its taps would without them. Adds nothing and returns none on a device without bindless, whose filter
+// takes every tap.
+PrGpuGraphBuffer prRenderShadowRangesAdd(PrRender* render, PrGpuGraph* graph, PrGpuGraphTexture map, uint32_t mapSize);
 
 #if defined(__cplusplus)
 }

@@ -21,6 +21,7 @@
 #include "pr/render_light_shapes.slang"
 #include "pr/render_lights.slang"
 #include "pr/render_scene.slang"
+#include "pr/render_shadow_ranges.slang"
 #include "pr/render_surface.slang"
 #include "pr/render_surroundings.slang"
 #include "pr/render_table.slang"
@@ -77,6 +78,35 @@ float renderShadowDepth(PrRenderShadowRecord shadow, int2 texel) {
     return prGpuGet<Texture2D<float>>(shadow.map).Load(int3(texel, 0));
 }
 
+// Returns the least and the greatest depth that the shadow's map holds in the texels from `low` to `high`, with the far
+// plane's past its edge, as the blocks of its ranges that cover them hold them (pr/render_shadow_ranges.slang). Returns
+// the widest range, from 0 to 1, if the shadow has no ranges.
+float2 renderShadowRange(PrRenderShadowRecord shadow, int2 low, int2 high) {
+    if (shadow.ranges == 0)
+        return float2(0, 1);
+    // The least level whose blocks are as wide as the texels, so that two blocks along each axis cover them.
+    uint size = uint(shadow.size);
+    uint extent = uint(max(high.x - low.x, high.y - low.y));
+    uint level = clamp(firstbithigh(extent) + 1, 1, renderShadowRangeLevels(size));
+    int2 first = low >> int(level);
+    int2 last = high >> int(level);
+    // Texels wider than the map's last level, which has one block, span more blocks than are read.
+    if (any(last - first > 1))
+        return float2(0, 1);
+    uint width = renderShadowRangeWidth(size, level);
+    uint start = renderShadowRangeFirst(size, level);
+    float2 range = float2(1, 0);
+    for (uint i = 0; i < 4; ++i) {
+        int2 block = first + int2(i & 1, i >> 1);
+        float2 held = float2(1, 1);
+        if (all(block >= 0) && all(block < int(width)))
+            held = prGpuLoad<float2>(shadow.ranges, (start + uint(block.y) * width + uint(block.x)) * 8);
+        if (all(block <= last))
+            range = float2(min(range.x, held.x), max(range.y, held.y));
+    }
+    return range;
+}
+
 #endif
 
 // Returns the depth that a shadow's map holds at the texel nearest to a place in it, where a texel's center is at whole
@@ -130,6 +160,9 @@ float2 renderShadowTap(uint index, uint count, inout float2 direction) {
 // moved off its surface by the width of a texel, and each depth by another, so that a surface does not shadow itself. A
 // depth past the map's far plane, such as that of ground beyond what casts shadows, is compared as a depth on that
 // plane, so that only what the map holds shadows it.
+//
+// The ranges of the map's depths, where the shadow has them, decide most points without the taps: those whose disc is
+// nearer to the light than none of the map, or than all of it.
 float renderShadowLight(PrRenderShadowRecord shadow, PrRenderCameraRecord camera, float3 position, float3 normal) {
     float texel = shadow.texel;
     float4 clip = renderClipPoint(shadow.view, position + normal * texel);
@@ -150,6 +183,18 @@ float renderShadowLight(PrRenderShadowRecord shadow, PrRenderCameraRecord camera
     float least = max(1.0, distance * camera.pixelSpread / texel);
     float spread = shadow.spread * shadow.depth / texel;
     float searchRadius = max(min(max(depth, 0) * spread, kRenderShadowMaxRadius), least);
+
+#if !defined(PR_RENDER_SLOTS)
+    // Where the ranges of the texels that the taps can read show that each tap would find what stands in the light's
+    // way, or that none would, the answer is the taps' without them. A tap's plane is no further from the point's depth
+    // than the slope over the disc's radius.
+    float reach = length(slope) * searchRadius;
+    float2 range = renderShadowRange(shadow, int2(floor(at - searchRadius + 0.5)), int2(floor(at + searchRadius + 0.5)));
+    if (range.x >= min(depth + reach, 1.0) - bias)
+        return 1;
+    if (range.y < min(depth - reach, 1.0) - bias)
+        return 0;
+#endif
 
     float blockers = 0;
     float blockerDepth = 0;

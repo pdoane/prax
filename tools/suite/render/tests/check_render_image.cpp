@@ -1647,14 +1647,15 @@ TEST_CASE("the views of a frame share the scene's shadow pass, and each is drawn
         other.camera = prCameraLookAt({-3, 3, 5}, {0, 0, 0}, prCameraPerspective(0.9f, 1, 0.1f));
         other.samples = 1;
         Image alone = f.view(gallery);
-        // One view: the light's cull and the shadow map, then the clustering of the view's lights, its cull, depth and
-        // surfaces, and the read.
-        CHECK(f.stats.passes == 7);
+        // One view: the light's cull and the shadow map, with its ranges on a device with bindless, then the clustering
+        // of the view's lights, its cull, depth and surfaces, and the read. A second view adds its own five.
+        uint32_t light = f.bindless ? 3 : 2;
+        CHECK(f.stats.passes == light + 5);
         Image otherAlone = f.view(other);
         const ViewDesc both[2] = {gallery, other};
         Array<Image> images;
         f.views(both, &images);
-        CHECK(f.stats.passes == 12);
+        CHECK(f.stats.passes == light + 10);
         CHECK(compare(images[0], alone, 0).over == 0);
         CHECK(compare(images[1], otherAlone, 0).over == 0);
     });

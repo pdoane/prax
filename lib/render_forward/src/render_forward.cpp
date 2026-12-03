@@ -260,6 +260,7 @@ struct ViewContext {
     uint8_t samples;
     bool shadow;                                  // the light's view
     PrGpuGraphTexture shadowMap;                  // the shadow map that the view's surfaces read, or none
+    PrGpuGraphBuffer shadowRanges;                // the ranges of the shadow map's depths, or none
     PrGpuGraphTexture behind;                     // the scene behind the view's blended draws, or none
     const PrRenderProbeFrame* PR_NULLABLE probes; // the probe volume that the view's surfaces read, or none
     PrUVec2 extent;
@@ -296,6 +297,8 @@ PassState passState(const ViewContext& c, PrGpuPass* pass, bool shades, bool rea
     if (shades && c.shadowMap.id != 0) {
         state.shadowMap = prGpuGraphTexture(c.graph, c.shadowMap);
         state.uniforms.shadow.map = state.shadowMap.id;
+        if (c.shadowRanges.id != 0)
+            state.uniforms.shadow.ranges = prGpuGraphBuffer(c.graph, c.shadowRanges).id;
     }
     if (shades && c.clusters.cells.id != 0)
         state.uniforms.clusters = prRenderClustersRecord(&c.clusters, c.graph);
@@ -495,6 +498,8 @@ void useDraws(PrGpuGraph* graph, PrGpuGraphPass pass, const ViewContext& c, bool
         prRenderContentUse(c.contents[i], graph, pass);
     if (shades && c.shadowMap.id != 0)
         prGpuGraphUseTexture(graph, pass, c.shadowMap, PrGpuAccessFlag_FragmentRead);
+    if (shades && c.shadowRanges.id != 0)
+        prGpuGraphUseBuffer(graph, pass, c.shadowRanges, PrGpuAccessFlag_FragmentRead);
     if (shades && c.probes != nullptr)
         prRenderProbeFrameUse(c.probes, graph, pass, PrGpuAccessFlag_FragmentRead);
 }
@@ -801,6 +806,7 @@ void prRenderForwardAdd(PrRenderForward* forward, PrGpuGraph* graph, const PrRen
     RenderForwardUniforms uniforms = frameUniforms(f, *desc, environment, lights);
     PrGpuGraphBuffer materials = prGpuGraphImportBuffer(graph, prRenderMaterialBuffer(r), PrGpuAccessFlag_ShaderRead);
     PrGpuGraphTexture shadowMap{};
+    PrGpuGraphBuffer shadowRanges{};
     if (uniforms.shadow.light != kPrRenderNoLight && desc->shadowMapSize != 0) {
         PrMatrix4 worldToLight{};
         uint32_t light = uniforms.shadow.light;
@@ -809,6 +815,7 @@ void prRenderForwardAdd(PrRenderForward* forward, PrGpuGraph* graph, const PrRen
         uniforms.shadow.light = light;
         uniforms.shadow.map = f->white.id;
         shadowMap = addShadowMap(f, graph, *desc, uniforms, worldToLight, materials);
+        shadowRanges = prRenderShadowRangesAdd(r, graph, shadowMap, desc->shadowMapSize);
     }
     if (shadowMap.id == 0)
         uniforms.shadow.light = kPrRenderNoLight;
@@ -857,6 +864,7 @@ void prRenderForwardAdd(PrRenderForward* forward, PrGpuGraph* graph, const PrRen
             .environmentSampler = environment.sampler,
             .samples = samples,
             .shadowMap = shadowed ? shadowMap : PrGpuGraphTexture{},
+            .shadowRanges = shadowed ? shadowRanges : PrGpuGraphBuffer{},
             .behind = behind,
             .probes = uniforms.probes.countX != 0 ? desc->probes : nullptr,
             .extent = extent,

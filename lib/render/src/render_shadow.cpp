@@ -6,12 +6,57 @@
 #include "pr/render_content.h"
 #include "pr/render_frame.h"
 
+#include "render/src/render.h"
+#include "render/src/render_ray_shadows.h"
+#include "render/src/render_shadow_ranges.h"
+
 namespace pr_impl {
 
 namespace {
 
 // The steps that the half width of a shadow map's view takes between one power of two and the next.
 constexpr float kShadowWidthSteps = 32;
+
+// The threads of a group of the ranges' dispatch along each axis (render_shadow_ranges.slang).
+constexpr uint32_t kRangesGroup = 8;
+
+// The width in blocks of a level of the ranges of a map of `size` texels a side (pr/render_shadow_ranges.slang).
+uint32_t rangeWidth(uint32_t size, uint32_t level) {
+    return (size + (1u << level) - 1) >> level;
+}
+
+// What the ranges' work reads while the graph records it.
+struct ShadowRanges {
+    Render* render;
+    PrGpuGraph* graph;
+    PrGpuGraphTexture map;
+    PrGpuGraphBuffer ranges;
+    uint32_t size;
+    uint32_t levels;
+};
+
+// Fills the levels of the ranges in turn, each from the one before.
+void recordRanges(void* PR_NULLABLE context, PrGpuCommands* commands) {
+    const ShadowRanges& c = *static_cast<const ShadowRanges*>(context);
+    Render* r = c.render;
+    PrGpuPipeline pipeline = renderShadowPipeline(r, RenderShadowPipeline_Ranges);
+    PrGpuBuffer ranges = prGpuGraphBuffer(c.graph, c.ranges);
+    RenderShadowRangesUniforms uniforms{
+        .map = prGpuGraphTexture(c.graph, c.map).id,
+        .ranges = ranges.id,
+        .rangesWrite = prGpuBufferStorageHandle(r->device, ranges),
+        .size = c.size,
+    };
+    prGpuCommandsSetPipeline(commands, pipeline);
+    for (uint32_t level = 1; level <= c.levels; ++level) {
+        if (level > 1)
+            prGpuCommandsBufferBarrier(commands, ranges, PrGpuAccessFlag_ComputeWrite, PrGpuAccessFlag_ComputeRead);
+        uniforms.level = level;
+        prGpuCommandsSetUniforms(commands, &uniforms, sizeof(uniforms));
+        uint32_t groups = (rangeWidth(c.size, level) + kRangesGroup - 1) / kRangesGroup;
+        prGpuCommandsDispatch(commands, PrGpuExtent{groups, groups, 1});
+    }
+}
 
 } // namespace
 
@@ -74,4 +119,37 @@ PrRenderShadowRecord prRenderShadowFit(const PrRenderLightDesc* light,
     shadow.depth = box.high.z - box.low.z + 2 * texel;
     shadow.spread = prF32Tan(prF32Clamp(light->angularRadius, 0, 1));
     return shadow;
+}
+
+PrGpuGraphBuffer prRenderShadowRangesAdd(PrRender* render, PrGpuGraph* graph, PrGpuGraphTexture map, uint32_t mapSize) {
+    Render* r = render;
+    if (mapSize < 2 || renderShadowPipeline(r, RenderShadowPipeline_Ranges).id == 0)
+        return PrGpuGraphBuffer{};
+    // As many levels as it takes for one block to cover the map, each block two floats.
+    uint32_t levels = 0;
+    uint64_t blocks = 0;
+    while ((1u << levels) < mapSize) {
+        ++levels;
+        uint64_t width = rangeWidth(mapSize, levels);
+        blocks += width * width;
+    }
+    PrGpuBufferDesc desc{
+        .size = blocks * 2 * sizeof(float),
+        .usage = PrGpuBufferUsageFlag_Storage,
+        .memory = PrGpuMemory_Device,
+        .name = "render shadow ranges",
+    };
+    ShadowRanges* context = static_cast<ShadowRanges*>(prGpuGraphAlloc(graph, sizeof(ShadowRanges)));
+    *context = ShadowRanges{
+        .render = r,
+        .graph = graph,
+        .map = map,
+        .ranges = prGpuGraphAddBuffer(graph, &desc),
+        .size = mapSize,
+        .levels = levels,
+    };
+    PrGpuGraphPass pass = prGpuGraphAddWork(graph, "render shadow ranges", recordRanges, context);
+    prGpuGraphUseTexture(graph, pass, map, PrGpuAccessFlag_ComputeRead);
+    prGpuGraphUseBuffer(graph, pass, context->ranges, PrGpuAccessFlag_ComputeWrite);
+    return context->ranges;
 }

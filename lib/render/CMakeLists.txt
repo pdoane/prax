@@ -50,6 +50,8 @@ pr_slang(pr_render src/render_shadow_trace.slang VARIABLE kRenderShadowTraceRayS
     DEFINES PR_RENDER_RAYS_HARDWARE)
 pr_slang(pr_render src/render_shadow_denoise.slang VARIABLE kRenderShadowDenoiseShaders
     INCLUDE ${render_shader_includes})
+# The ranges of a shadow map's depths, which a filter of the map reads by handle, run on devices with bindless alone.
+pr_slang(pr_render src/render_shadow_ranges.slang VARIABLE kRenderShadowRangesShaders INCLUDE ${render_shader_includes})
 
 # The passes that call the materials and the shading models are a shader set. The library's own set, with its types and
 # its model alone, is generated as an application's is, and is part of the library (render_shaders.cmake).

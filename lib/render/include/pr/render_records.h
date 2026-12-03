@@ -461,8 +461,10 @@ struct PrRenderShadowRecord {
     float spread;                   // the tangent of the shadowing light's angular radius
     uint32_t map;                   // the handle of the map
     uint32_t light;                 // the index in the light set of the light that casts it, or kPrRenderNoLight
+
+    // The handle of the buffer of the ranges of the map's depths (prRenderShadowRangesAdd), or 0 for none.
+    uint32_t ranges;
     uint32_t _pad0;
-    uint32_t _pad1;
 };
 
 // The scene behind the surfaces of the materials that read it (pr/render_behind.slang): the handle of the texture that

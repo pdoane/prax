@@ -375,6 +375,7 @@ enum {
     RenderShadowPipeline_Motion,
     RenderShadowPipeline_Temporal,
     RenderShadowPipeline_Filter,
+    RenderShadowPipeline_Ranges,            // the ranges of a shadow map's depths (prRenderShadowRangesAdd)
     RenderShadowPipeline_Count,
 };
 typedef uint8_t RenderShadowPipeline;

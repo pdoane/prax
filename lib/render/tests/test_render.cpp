@@ -727,14 +727,14 @@ TEST_CASE("the views of a frame share their scene's passes, and a view keeps its
     prRenderLightAdd(update, &sun);
     prRenderUpdateCommit(update);
     ViewDesc view = frontView(scene);
-    // One view: the light's cull and the shadow map, then the clustering of the view's lights, its cull, depth and
-    // surfaces, and the read. A second view adds its own five, and shares the light's two.
+    // One view: the light's cull, the shadow map and its ranges, then the clustering of the view's lights, its cull,
+    // depth and surfaces, and the read. A second view adds its own five, and shares the light's three.
     f.view(view);
-    CHECK(f.stats.passes == 7);
+    CHECK(f.stats.passes == 8);
     const ViewDesc views[2] = {view, view};
     Array<Image> images;
     f.views(views, &images);
-    CHECK(f.stats.passes == 12);
+    CHECK(f.stats.passes == 13);
     // A view that keeps its depth leaves a texture beside its color.
     f.frame();
     ViewTextures dropped = f.addView(view);
