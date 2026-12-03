@@ -411,6 +411,14 @@ bool prLayoutDisplayIsInlineBox(PrLayoutDisplay display);
 // inside a table (css-display-3/#layout-specific-display).
 bool prLayoutDisplayIsLayoutInternal(PrLayoutDisplay display);
 
+// A box edge that a property names (css-box-4/#typedef-visual-box).
+enum {
+    PrLayoutVisualBox_BorderBox,
+    PrLayoutVisualBox_PaddingBox,
+    PrLayoutVisualBox_ContentBox,
+};
+typedef uint8_t PrLayoutVisualBox;
+
 // What the sizing properties measure (css-sizing-3/#box-sizing).
 enum {
     PrLayoutBoxSizing_ContentBox,
@@ -580,6 +588,13 @@ typedef struct PrLayoutBoxStyle {
     PrLayoutLength padding[PrRectSide_Count];
     PrLayoutLength inset[PrRectSide_Count];     // a positioned box's insets
     PrLayoutUnit border[PrRectSide_Count];
+
+    // The overflow clip edge of a box whose overflow clips (css-overflow-4/#overflow-clip-margin), by PrRectSide. On
+    // each side, it is the edge of `clipBox`, moved outward by `clipMargin`, which is not negative. For a replaced box
+    // whose style names no box, a producer gives its content box.
+    PrLayoutUnit clipMargin[PrRectSide_Count];
+    PrLayoutVisualBox clipBox[PrRectSide_Count];
+
     float aspectRatio;                          // width over height of its preferred aspect ratio, or 0 for auto
     PrLayoutBaselineShift baselineShift;        // an inline-level box: how it moves once aligned
     PrLayoutDisplay display : 5;
@@ -635,8 +650,8 @@ typedef struct PrLayoutBoxStyle {
     // css-contain-2/#containment-paint). Neither applies to a non-atomic inline box or to an internal table box other
     // than a cell. Either makes the box establish an independent formatting context, make a stacking context, and be
     // the containing block of every box out of flow in it. A box with layout containment has no baseline for its parent
-    // to align it by. Paint containment clips the box's content in both axes, as an overflow of clip does, whatever its
-    // overflow.
+    // to align it by. Paint containment clips the box's content to its overflow clip edge in both axes, as an overflow
+    // of clip does, whatever its overflow.
     uint8_t containLayout : 1;
     uint8_t containPaint : 1;
 
@@ -668,7 +683,7 @@ typedef struct PrLayoutBoxStyle {
 PR_NO_PADDING_END
 
 // Returns the default box group: an inline box with auto sizes, no edges and no limits, aligned by its baseline with
-// its parent's baseline, normal unicode-bidi, and no containment.
+// its parent's baseline, normal unicode-bidi, no containment, and an overflow clip edge at the padding box.
 PrLayoutBoxStyle prLayoutBoxStyleDefault(void);
 
 // Interns or creates a box group and returns its index, or returns the box group at `index`.

@@ -168,29 +168,45 @@ const LayoutPositioned& positioned(const LayoutTree* tree, LayoutNodeIndex node)
     return cache.positioned.data[node];
 }
 
+// Returns the area that the box `fragment`, styled by `box`, adds to the overflow of its parent if it clips in an axis
+// of `clips` (layoutPassedOverflow). Boxes that clip are rare, so this is kept out of layoutPassedOverflow, which a
+// parent asks of each of its children.
+PR_NOINLINE PrLayoutRect clippedPassedOverflow(const LayoutTree* tree, const LayoutFragment* fragment,
+        const PrLayoutBoxStyle& box, LayoutClips clips) {
+    // In each axis that clips, the area is the box, plus what the content reaches within the overflow clip edge. A
+    // scroll container's edge lies within its border box, so only its border box counts.
+    PrLayoutRect own = layoutRectAt(kLayoutVecZero, fragment->extent);
+    if (layoutIsScrollContainer(box))
+        return own;
+    PrLayoutRect edge = layoutOverflowClipEdge(tree, fragment, box);
+    PrLayoutRect passed = fragment->overflow;
+    if (clips.x) {
+        passed.left = layoutUnitMin(own.left, layoutUnitMax(passed.left, edge.left));
+        passed.right = layoutUnitMax(own.right, layoutUnitMin(passed.right, edge.right));
+    }
+    if (clips.y) {
+        passed.top = layoutUnitMin(own.top, layoutUnitMax(passed.top, edge.top));
+        passed.bottom = layoutUnitMax(own.bottom, layoutUnitMin(passed.bottom, edge.bottom));
+    }
+    return passed;
+}
+
 } // namespace
 
 PrLayoutRect layoutPassedOverflow(const LayoutTree* tree, const LayoutFragment* fragment) {
-    PrLayoutRect own = layoutRectAt(kLayoutVecZero, fragment->extent);
     switch (fragment->kind) {
         case LayoutFragmentKind_Line:
         case LayoutFragmentKind_Around: return fragment->overflow;
         case LayoutFragmentKind_Box: break;
-        default: return own;
+        default: return layoutRectAt(kLayoutVecZero, fragment->extent);
     }
     if (fragment->node == kPrLayoutNodeNone)
         return fragment->overflow;
-    LayoutClips clips = layoutClips(layoutBoxStyle(tree->styles, layoutTreeNode(tree, fragment->node).style));
-    PrLayoutRect passed = fragment->overflow;
-    if (clips.x) {
-        passed.left = own.left;
-        passed.right = own.right;
-    }
-    if (clips.y) {
-        passed.top = own.top;
-        passed.bottom = own.bottom;
-    }
-    return passed;
+    const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, layoutTreeNode(tree, fragment->node).style);
+    LayoutClips clips = layoutClips(box);
+    if (!clips.x && !clips.y)
+        return fragment->overflow;
+    return clippedPassedOverflow(tree, fragment, box, clips);
 }
 
 void layoutFragmentSetOverflow(const LayoutTree* tree, LayoutFragment* fragment) {
@@ -324,6 +340,48 @@ PrLayoutRect layoutPaddingBox(const LayoutTree* tree, const LayoutFragment* frag
     };
     LayoutSideFlags gutters = layoutFragmentGutters(fragment);
     return gutters != 0 ? layoutGuttersInset(rect, gutters, layoutScrollbarRoom(tree, box)) : rect;
+}
+
+PrLayoutRect layoutContentBox(const LayoutTree* tree, const LayoutFragment* fragment, const PrLayoutBoxStyle& box) {
+    if (fragment->kind == LayoutFragmentKind_Replaced)
+        return fragment->replaced.content;
+    // Padding resolves on every side against the containing block's inline size (css-box-4/#padding-physical).
+    PrLayoutRect content = layoutPaddingBox(tree, fragment, box);
+    PrLayoutUnit base = kLayoutUnitZero;
+    if (fragment->kind == LayoutFragmentKind_Box)
+        base = layoutUnitMax(kLayoutUnitZero, fragment->box.containingInline);
+    auto in = [&](PrRectSide side) {
+        return layoutUnitMax(kLayoutUnitZero, layoutResolve(tree->styles, box.padding[side], base));
+    };
+    content.left += in(PrRectSide_Left);
+    content.top += in(PrRectSide_Top);
+    content.right = layoutUnitMax(content.left, content.right - in(PrRectSide_Right));
+    content.bottom = layoutUnitMax(content.top, content.bottom - in(PrRectSide_Bottom));
+    return content;
+}
+
+PrLayoutRect layoutOverflowClipEdge(const LayoutTree* tree, const LayoutFragment* fragment, const PrLayoutBoxStyle& box) {
+    PrLayoutRect padding = layoutPaddingBox(tree, fragment, box);
+    // The edges of the boxes, by PrLayoutVisualBox.
+    const PrLayoutRect edges[] = {
+        layoutRectAt(kLayoutVecZero, fragment->extent), padding, layoutContentBox(tree, fragment, box),
+    };
+    static_assert(PrLayoutVisualBox_BorderBox == 0 && PrLayoutVisualBox_PaddingBox == 1 &&
+        PrLayoutVisualBox_ContentBox == 2, "edges are by PrLayoutVisualBox");
+    // How far each side moves out from the edge of its box. A scroll container ignores an offset from its border box. A
+    // replaced box clips as overflow: clip does, whatever its overflow (css-overflow-4/#overflow-control), though the
+    // layout around it still treats it as a scroll container, as for a flex item's automatic minimum size.
+    bool scrolls = fragment->kind != LayoutFragmentKind_Replaced && layoutIsScrollContainer(box);
+    auto out = [&](PrRectSide side) {
+        return scrolls && box.clipBox[side] == PrLayoutVisualBox_BorderBox ? kLayoutUnitZero : box.clipMargin[side];
+    };
+    PrLayoutRect edge{
+        edges[box.clipBox[PrRectSide_Left]].left - out(PrRectSide_Left),
+        edges[box.clipBox[PrRectSide_Top]].top - out(PrRectSide_Top),
+        edges[box.clipBox[PrRectSide_Right]].right + out(PrRectSide_Right),
+        edges[box.clipBox[PrRectSide_Bottom]].bottom + out(PrRectSide_Bottom),
+    };
+    return scrolls ? layoutRectIntersect(edge, padding) : edge;
 }
 
 PrLayoutRect layoutScrollingArea(const LayoutTree* tree, const LayoutFragment* fragment, const PrLayoutBoxStyle& box,

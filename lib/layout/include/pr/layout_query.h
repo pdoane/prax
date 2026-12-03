@@ -59,11 +59,18 @@ PrLayoutRect prLayoutNodeBounds(PrLayoutTree* tree, PrLayoutNode node, PrLayoutC
 // box.
 PrLayoutRect prLayoutNodeReplacedContent(PrLayoutTree* tree, PrLayoutNode node);
 
-// Returns the part of the node's bounds in viewport coordinates that the last layout shows: cut, in the axes that each
-// clips, by the padding box of every box that clips the node's boxes along their placements, and by the viewport. A box
-// under a transform is cut by the bounds of the clip as it maps, so the part may be larger than what is drawn, never
-// smaller. Returns an empty rectangle at the origin if nothing of the node shows. A widget that animates asks for
-// frames only while it shows.
+// Writes to `out` the clip that the box of `node` applies to its content as of the last layout, in viewport
+// coordinates. In each axis in which its overflow clips, the clip is the overflow clip edge
+// (css-overflow-4/#overflow-clip-margin), and in another axis it is unbounded. A clip rectangle cuts it
+// (css-masking-1/#clip-property). Under a transform, the clip is the bounds of the transformed clip. Returns false if
+// the node has no box or its box clips nothing.
+bool prLayoutNodeContentClip(const PrLayoutTree* tree, PrLayoutNode node, PrLayoutRect* out);
+
+// Returns the part of the node's bounds in viewport coordinates that the last layout shows: cut by the clip of every
+// box that clips the node's boxes along their placements (prLayoutNodeContentClip), and by the viewport. A box under a
+// transform is cut by the bounds of the clip as it maps, so the part may be larger than what is drawn, never smaller.
+// Returns an empty rectangle at the origin if nothing of the node shows. A widget that animates asks for frames only
+// while it shows.
 PrLayoutRect prLayoutNodeShownBounds(PrLayoutTree* tree, PrLayoutNode node);
 
 // Maps `point`, in viewport coordinates as painted, into the coordinates of the node's first box (prLayoutNodeBoxes),
@@ -313,6 +320,11 @@ void prLayoutNodeScrollMargin(const PrLayoutTree* tree, PrLayoutNode element, Pr
 // contains it, following a box out of flow to its containing block (css-position-3/#def-cb). Returns kPrLayoutNodeNone
 // for the viewport.
 PrLayoutNode prLayoutNodeScrollContainer(const PrLayoutTree* tree, PrLayoutNode node);
+
+// Returns the nearest box around the box of `node` that clips its content, as of the last layout: one whose overflow
+// clips in an axis, or that has a clip rectangle. The search follows a box out of flow to its containing block
+// (css-position-3/#def-cb). Returns kPrLayoutNodeNone if only the viewport clips it.
+PrLayoutNode prLayoutNodeClipContainer(const PrLayoutTree* tree, PrLayoutNode node);
 
 // Returns the nearest box, from the box of `node` outward, that is positioned or makes a stacking context, and so
 // paints as a unit in its stacking context (CSS2/#elaborate-stacking-contexts). Returns kPrLayoutNodeNone if there is

@@ -42,7 +42,8 @@ PrLayoutRect hitBounds(const LayoutTree* tree, const LayoutFragment* fragment) {
     PrLayoutRect bounds = layoutRectAt(kLayoutVecZero, fragment->extent);
     LayoutClips clips = layoutFragmentClips(tree, fragment);
     bool clipped = layoutFragmentClipped(tree, fragment);
-    if (fragment->childCount == 0 || (clips.x && clips.y && !clipped))
+    // A scroll container's clip is within its box, unlike an overflow clip edge, which a margin can move out.
+    if (fragment->childCount == 0 || (clips.x && clips.y && !clipped && layoutFragmentScrolls(tree, fragment)))
         return bounds;
     LayoutQueries& queries = tree->queries;
     if (queries.hitEffects != tree->effects) {
@@ -59,13 +60,15 @@ PrLayoutRect hitBounds(const LayoutTree* tree, const LayoutFragment* fragment) {
         if (!layoutFragmentIsPoint(child.fragment))
             bounds = layoutRectUnion(bounds, placedHitBounds(tree, child.fragment, child.offset));
     }
+    // Content is cut at the overflow clip edge, which may reach past the box, and the box stays in its own bounds.
+    PrLayoutRect edge = clips.x || clips.y ? layoutOverflowClipEdge(tree, fragment, kLayoutVecZero) : own;
     if (clips.x) {
-        bounds.left = own.left;
-        bounds.right = own.right;
+        bounds.left = layoutUnitMin(own.left, layoutUnitMax(bounds.left, edge.left));
+        bounds.right = layoutUnitMax(own.right, layoutUnitMin(bounds.right, edge.right));
     }
     if (clips.y) {
-        bounds.top = own.top;
-        bounds.bottom = own.bottom;
+        bounds.top = layoutUnitMin(own.top, layoutUnitMax(bounds.top, edge.top));
+        bounds.bottom = layoutUnitMax(own.bottom, layoutUnitMin(bounds.bottom, edge.bottom));
     }
     // A clip rectangle may reach past the box, so the box stays in its own bounds.
     if (clipped)
@@ -162,14 +165,7 @@ struct HitTester : LayoutWalkVisitor {
     void popBoxClip() { outside.pop(); }
 
     PrLayoutVec pushScroll(const LayoutFragment* fragment, PrLayoutRect padding, PrLayoutVec scroll) {
-        if (layoutFragmentClipped(tree, fragment)) {
-            const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, layoutTreeNode(tree, fragment->node).style);
-            PrLayoutRect inner = layoutPaddingBox(tree, fragment, box);
-            PrLayoutVec corner{padding.left - inner.left, padding.top - inner.top};
-            padding = layoutRectIntersect(padding,
-                layoutClipRect(tree, fragment->node, layoutRectAt(corner, fragment->extent)));
-        }
-        pushClip(fragment, padding);
+        pushClip(fragment, layoutScrollClip(tree, fragment, padding));
         return scroll;
     }
     void popScroll() { popClip(); }
@@ -963,6 +959,50 @@ PrLayoutNode adjacentText(const PrLayoutTree* tree, PrLayoutNode root, PrLayoutN
     return kPrLayoutNodeNone;
 }
 
+// Writes the clip that the placed box `at`, whose fragment is `fragment`, applies to its content, in viewport
+// coordinates (prLayoutNodeContentClip). Returns false if the box clips nothing.
+bool contentClipOf(const LayoutTree* tree, LayoutNodeIndex at, const LayoutFragment* fragment, PrLayoutRect* out) {
+    LayoutClips clips = layoutFragmentClips(tree, fragment);
+    bool clipped = layoutFragmentClipped(tree, fragment);
+    if (!clips.x && !clips.y && !clipped)
+        return false;
+    Mapping m{.transform = prDAffine2Identity(), .painted = true, .sticky = true};
+    fromBox(tree, at, m);
+    PrLayoutRect clip = mapped(m, layoutOverflowClipEdge(tree, fragment, kLayoutVecZero));
+    if (!clips.x) {
+        clip.left = layoutUnit(-kLayoutClipUnbounded.raw);
+        clip.right = kLayoutClipUnbounded;
+    }
+    if (!clips.y) {
+        clip.top = layoutUnit(-kLayoutClipUnbounded.raw);
+        clip.bottom = kLayoutClipUnbounded;
+    }
+    if (clipped)
+        clip = layoutRectIntersect(clip,
+            mapped(m, layoutClipRect(tree, at, layoutRectAt(kLayoutVecZero, fragment->extent))));
+    *out = clip;
+    return true;
+}
+
+// Returns the nearest box around the box of `node` whose box style `accepts` accepts, following a box out of flow to
+// its containing block (css-position-3/#def-cb), or kPrLayoutNodeNone. The tree's root, the viewport's, is never one.
+template <typename Accepts>
+PrLayoutNode nearestContainer(const LayoutTree* tree, PrLayoutNode node, Accepts accepts) {
+    LayoutNodeIndex at = layoutNodeIndex(tree, node);
+    while (at != kPrLayoutNodeNone) {
+        LayoutNodeIndex around = layoutTreeNode(tree, at).parent;
+        if (layoutIsOutOfFlow(tree, at))
+            layoutNodeHolder(tree, at, &around);
+        at = around;
+        if (at == kPrLayoutNodeNone || layoutTreeNode(tree, at).parent == kPrLayoutNodeNone)
+            continue;
+        const LayoutTreeNode& n = layoutTreeNode(tree, at);
+        if (layoutKindIsElement(n.kind) && accepts(layoutBoxStyle(tree->styles, n.style)))
+            return layoutNodeName(tree, at);
+    }
+    return kPrLayoutNodeNone;
+}
+
 } // namespace
 
 bool layoutNodeLaidOut(const LayoutTree* tree, LayoutNodeIndex node) {
@@ -1091,37 +1131,30 @@ PrLayoutRect prLayoutNodeReplacedContent(PrLayoutTree* tree, PrLayoutNode node) 
     return fragment->replaced.content;
 }
 
+bool prLayoutNodeContentClip(const PrLayoutTree* tree, PrLayoutNode node, PrLayoutRect* out) {
+    if (!prLayoutNodeIsValid(tree, node))
+        return false;
+    uint32_t index = layoutNodeIndex(tree, node);
+    const LayoutFragment* fragment = layoutCachePlaced(tree->cache, index);
+    return fragment != nullptr && contentClipOf(tree, index, fragment, out);
+}
+
 PrLayoutRect prLayoutNodeShownBounds(PrLayoutTree* tree, PrLayoutNode node) {
     PrLayoutRect shown = prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Viewport);
     auto empty = [](PrLayoutRect r) { return r.right <= r.left || r.bottom <= r.top; };
     if (empty(shown))
         return PrLayoutRect{};
-    // Each box that the node's placements pass through clips them, in the axes in which it clips, to its padding box.
+    // Each box that the node's placements pass through clips them to the clip that it applies to its content.
     for (LayoutNodeIndex at = layoutCachePlacement(tree->cache, uint32_t(node)).parent; at != kPrLayoutNodeNone;
             at = layoutCachePlacement(tree->cache, at).parent) {
         const LayoutFragment* fragment = layoutCachePlaced(tree->cache, at);
         if (fragment == nullptr)
             break;
-        LayoutClips clips = layoutFragmentClips(tree, fragment);
-        bool clipped = layoutFragmentClipped(tree, fragment);
-        if (!clips.x && !clips.y && !clipped)
-            continue;
-        Mapping m{.transform = prDAffine2Identity(), .painted = true, .sticky = true};
-        fromBox(tree, at, m);
-        if (clipped) {
-            PrLayoutRect rect = mapped(m, layoutClipRect(tree, at, layoutRectAt(kLayoutVecZero, fragment->extent)));
-            shown = layoutRectIntersect(shown, rect);
+        PrLayoutRect clip{};
+        if (contentClipOf(tree, at, fragment, &clip)) {
+            shown = layoutRectIntersect(shown, clip);
             if (empty(shown))
                 return PrLayoutRect{};
-        }
-        PrLayoutRect clip = mapped(m, layoutPaddingBox(tree, fragment, kLayoutVecZero));
-        if (clips.x) {
-            shown.left = layoutUnitMax(shown.left, clip.left);
-            shown.right = layoutUnitMin(shown.right, clip.right);
-        }
-        if (clips.y) {
-            shown.top = layoutUnitMax(shown.top, clip.top);
-            shown.bottom = layoutUnitMin(shown.bottom, clip.bottom);
         }
     }
     PrLayoutRect viewport = layoutRectAt(kLayoutVecZero, tree->viewport);
@@ -1770,20 +1803,14 @@ void prLayoutNodeScrollMargin(const PrLayoutTree* tree, PrLayoutNode element, Pr
 }
 
 PrLayoutNode prLayoutNodeScrollContainer(const PrLayoutTree* tree, PrLayoutNode node) {
-    const LayoutTree* t = tree;
-    LayoutNodeIndex at = layoutNodeIndex(t, node);
-    while (at != kPrLayoutNodeNone) {
-        LayoutNodeIndex around = layoutTreeNode(t, at).parent;
-        if (layoutIsOutOfFlow(t, at))
-            layoutNodeHolder(t, at, &around);
-        at = around;
-        if (at == kPrLayoutNodeNone || layoutTreeNode(t, at).parent == kPrLayoutNodeNone)
-            continue;
-        const LayoutTreeNode& n = layoutTreeNode(t, at);
-        if (layoutKindIsElement(n.kind) && layoutIsScrollContainer(layoutBoxStyle(t->styles, n.style)))
-            return layoutNodeName(t, at);
-    }
-    return kPrLayoutNodeNone;
+    return nearestContainer(tree, node, [](const PrLayoutBoxStyle& box) { return layoutIsScrollContainer(box); });
+}
+
+PrLayoutNode prLayoutNodeClipContainer(const PrLayoutTree* tree, PrLayoutNode node) {
+    return nearestContainer(tree, node, [](const PrLayoutBoxStyle& box) {
+        LayoutClips clips = layoutClips(box);
+        return clips.x || clips.y || box.clipped;
+    });
 }
 
 PrLayoutNode prLayoutNodeStackingAncestor(const PrLayoutTree* tree, PrLayoutNode node) {

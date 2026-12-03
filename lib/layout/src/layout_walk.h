@@ -131,6 +131,14 @@ LayoutClips layoutFragmentClips(const LayoutTree* tree, const LayoutFragment* fr
 // Returns the padding box of a box fragment at `offset`.
 PrLayoutRect layoutPaddingBox(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutVec offset);
 
+// Returns the overflow clip edge of `fragment` placed at `offset` (layoutOverflowClipEdge).
+PrLayoutRect layoutOverflowClipEdge(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutVec offset);
+
+// Returns the clip of the scroll container `fragment` whose scrollport is `port`, in the space of `port`: its overflow
+// clip edge, which lies within the scrollport, cut by its clip rectangle if it has one. The scroll range still comes
+// from the whole scrollport.
+PrLayoutRect layoutScrollClip(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutRect port);
+
 // Returns the viewport's scroll offset, within its range.
 PrLayoutVec layoutViewportScroll(const LayoutTree* tree, const LayoutFragment* viewport);
 
@@ -365,14 +373,15 @@ struct LayoutWalk {
     }
 
     // Enters the container `fragment` at `offset`, a box that clips its content: a scroll container, or a box that only
-    // clips, whose clip is its padding box extended without limit in an axis that it does not clip, cut by its clip
-    // rectangle if it has one. Returns how far its content moves.
+    // clips, whose clip is its overflow clip edge extended without limit in an axis that it does not clip, cut by its
+    // clip rectangle if it has one. Returns how far its content moves.
     PrLayoutVec push(const LayoutFragment* fragment, PrLayoutVec offset) {
         PrLayoutVec scroll = kLayoutVecZero;
-        PrLayoutRect padding = layoutPaddingBox(tree, fragment, offset);
         if (layoutFragmentScrolls(tree, fragment)) {
+            PrLayoutRect padding = layoutPaddingBox(tree, fragment, offset);
             scroll = visitor.pushScroll(fragment, padding, layoutFragmentScroll(tree, fragment));
         } else {
+            PrLayoutRect padding = layoutOverflowClipEdge(tree, fragment, offset);
             LayoutClips clips = layoutFragmentClips(tree, fragment);
             if (!clips.x) {
                 padding.left = layoutUnit(-kLayoutClipUnbounded.raw);

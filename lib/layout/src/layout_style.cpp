@@ -45,7 +45,7 @@ uint32_t tableHash(const T& value) {
 #if UINTPTR_MAX == UINT64_MAX
 static_assert(sizeof(PrLayoutFontStyle) == 56);
 #endif
-static_assert(sizeof(PrLayoutBoxStyle) == 116);
+static_assert(sizeof(PrLayoutBoxStyle) == 136);
 static_assert(sizeof(PrLayoutEffectStyle) == 132);
 static_assert(sizeof(PrLayoutColorStyle) == 12);
 static_assert(sizeof(PrLayoutDecorationStyle) == 168);
@@ -963,6 +963,7 @@ PrLayoutBoxStyle prLayoutBoxStyleDefault(void) {
         box.margin[side] = prLayoutLengthPx(0);
         box.padding[side] = prLayoutLengthPx(0);
         box.inset[side] = prLayoutLengthAuto();
+        box.clipBox[side] = PrLayoutVisualBox_PaddingBox;
     }
     box.display = PrLayoutDisplay_Inline;
     box.boxSizing = PrLayoutBoxSizing_ContentBox;

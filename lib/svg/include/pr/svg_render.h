@@ -108,8 +108,8 @@ void prSvgElementDraw(PrSvgElement* svg, PrVec2 viewport, const PrSvgDrawOptions
 // Draws the content of the outermost svg element `svg` into `list`, as CSS lays it out: its width and height are the
 // CSS width and height of its box, so the content box, whose width and height are `extent` in CSS pixels, is its
 // viewport (SVG2/geometry.html#Sizing). The box's top left is the origin of the list's current transform. The element's
-// viewBox and preserveAspectRatio place the content in the viewport. The box applies the element's own opacity and
-// display, so the drawing leaves them out. Null options mean the defaults.
+// viewBox and preserveAspectRatio place the content in the viewport. The box applies the element's own opacity, display
+// and overflow, so the drawing leaves them out and does not clip. Null options mean the defaults.
 void prSvgElementDrawBox(PrSvgElement* svg, PrVec2 extent, const PrSvgDrawOptions* PR_NULLABLE options, PrDrawList* list);
 
 // The natural dimensions of an outermost svg element in CSS (css-images-3/#natural-dimensions), in CSS pixels. A width

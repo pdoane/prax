@@ -184,6 +184,21 @@ PrLayoutRect layoutPaddingBox(const LayoutTree* tree, const LayoutFragment* frag
     return layoutRectMoved(layoutPaddingBox(tree, fragment, box), offset);
 }
 
+PrLayoutRect layoutOverflowClipEdge(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutVec offset) {
+    const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, layoutTreeNode(tree, fragment->node).style);
+    return layoutRectMoved(layoutOverflowClipEdge(tree, fragment, box), offset);
+}
+
+PrLayoutRect layoutScrollClip(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutRect port) {
+    const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, layoutTreeNode(tree, fragment->node).style);
+    PrLayoutRect inner = layoutPaddingBox(tree, fragment, box);
+    PrLayoutVec corner{port.left - inner.left, port.top - inner.top};
+    PrLayoutRect clip = layoutRectMoved(layoutOverflowClipEdge(tree, fragment, box), corner);
+    if (layoutFragmentClipped(tree, fragment))
+        clip = layoutRectIntersect(clip, layoutClipRect(tree, fragment->node, layoutRectAt(corner, fragment->extent)));
+    return clip;
+}
+
 PrLayoutVec layoutViewportScroll(const LayoutTree* tree, const LayoutFragment* viewport) {
     PrLayoutRect port = layoutViewportPort(tree, viewport);
     PrLayoutVec extent{layoutRectWidth(port), layoutRectHeight(port)};

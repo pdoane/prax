@@ -1310,16 +1310,10 @@ struct Painter : LayoutWalkVisitor {
                 .kind = kind,
                 .box = kPaintScrollNone,
             };
-            // A scroll container's clip rectangle cuts the clip of its scrollport, but the whole scrollport still
-            // decides the scroll range.
-            PrLayoutRect clipped = clip;
-            if (scrolls && box.clipped) {
-                PrLayoutRect inner = layoutPaddingBox(tree, fragment, box);
-                PrLayoutVec corner{clip.left - inner.left, clip.top - inner.top};
-                PrLayoutRect rect = layoutClipRect(tree, node, layoutRectAt(corner, fragment->extent));
-                clipped = layoutRectIntersect(clip, rect);
-                made.clip = layoutClipMoved(clipped, kLayoutVecZero - origin);
-            }
+            // A scroll container clips to less than its scrollport where its overflow clip edge or clip rectangle cuts
+            // it, but the whole scrollport still decides the scroll range.
+            PrLayoutRect clipped = scrolls ? layoutScrollClip(tree, fragment, clip) : clip;
+            made.clip = layoutClipMoved(clipped, kLayoutVecZero - origin);
             if (kind != LayoutContainerKind_Sticky)
                 made.curved = layoutClipCorners(tree, fragment, clipped, made.corners);
             if (scrolls) {
@@ -2065,10 +2059,10 @@ struct Painter : LayoutWalkVisitor {
         return drawing;
     }
 
-    // Records a replaced box's content, clipped to its content box: a list or an image fitted to the box, or what its
-    // painter draws at the size that fitting gives it. The clip's edges snap as the content box's do. An image paints
-    // as an image brush over the rectangle it is fitted to, whose edges snap too, so that an image that fills the box
-    // covers whole target pixels. A list or a painter's drawing is placed with its origin on a target pixel.
+    // Records a replaced box's content, clipped to its overflow clip edge: a list or an image fitted to the box, or
+    // what its painter draws at the size that fitting gives it. The clip's edges snap as the content box's do. An image
+    // paints as an image brush over the rectangle it is fitted to, whose edges snap too, so that an image that fills
+    // the box covers whole target pixels. A list or a painter's drawing is placed with its origin on a target pixel.
     void replaced(const LayoutFragment* fragment, PrLayoutVec at, bool visible) {
         const LayoutReplaced& n = layoutReplaced(tree, fragment->node);
         if (!visible || n.contentKind == PrLayoutContentKind_None)
@@ -2094,20 +2088,25 @@ struct Painter : LayoutWalkVisitor {
         uint64_t key = markKey(fragment->node);
         if (key != 0)
             prDrawListPushMark(into, key);
-        // The content is clipped to the content box, and to the curves of its corners
-        // (css-backgrounds-3/#corner-clipping), unless the box's overflow is visible on both axes. On a replaced box,
-        // any other value clips (css-overflow-4/#overflow-control).
-        const PrLayoutBoxStyle& boxStyle = layoutBoxStyle(styles, style);
-        bool clips = boxStyle.overflowX != PrLayoutOverflow_Visible || boxStyle.overflowY != PrLayoutOverflow_Visible;
-        const PrLayoutDecorationStyle& decoration = layoutDecorationStyle(styles, style);
-        if (clips && layoutHasCorners(decoration)) {
-            PrRect border = prLayoutRectToPx(layoutRectAt(at - origin, fragment->extent));
-            LayoutBackgroundBoxes boxes{.boxes = {border, border, prLayoutRectToPx(box)}};
-            layoutBackgroundRound(boxes, layoutBorderShape(styles, decoration, border),
-                1u << PrLayoutBackgroundBox_ContentBox);
-            prDrawListPushClipCornerRect(into, boxes.shapes[PrLayoutBackgroundBox_ContentBox], PrDrawEdges_Snapped);
-        } else if (clips) {
-            prDrawListPushClipRect(into, prLayoutRectToPx(box), PrDrawEdges_Snapped);
+        // The content is clipped in each axis that the box clips to its overflow clip edge, the content box's by
+        // default, and to the curves of the edge's corners (css-overflow-4/#overflow-clip-margin).
+        LayoutClips axes = layoutClips(layoutBoxStyle(styles, style));
+        bool clips = axes.x || axes.y;
+        if (clips) {
+            PrLayoutRect edge = layoutOverflowClipEdge(tree, fragment, at - origin);
+            if (!axes.x) {
+                edge.left = layoutUnit(-kLayoutClipUnbounded.raw);
+                edge.right = kLayoutClipUnbounded;
+            }
+            if (!axes.y) {
+                edge.top = layoutUnit(-kLayoutClipUnbounded.raw);
+                edge.bottom = kLayoutClipUnbounded;
+            }
+            PrCornerRect shape{.rect = prLayoutRectToPx(edge)};
+            if (layoutClipCorners(tree, fragment, edge, shape.corners))
+                prDrawListPushClipCornerRect(into, shape, PrDrawEdges_Snapped);
+            else
+                prDrawListPushClipRect(into, shape.rect, PrDrawEdges_Snapped);
         }
         if (n.contentKind == PrLayoutContentKind_Image) {
             PrVec2 extent = prLayoutVecToPx(space);

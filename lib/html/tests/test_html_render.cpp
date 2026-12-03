@@ -2654,6 +2654,28 @@ TEST_CASE("a container length is a length that layout cannot hold, so each prope
     CHECK(verified(page.presentation));
 }
 
+TEST_CASE("only a box that clips takes its overflow clip margin into its box group") {
+    // overflow-clip-margin has an effect only on a box whose overflow clips or that has paint containment
+    // (css-overflow-4/#overflow-clip-margin, css-contain-2/#containment-paint). Any other box keeps the default edge.
+    Page page("<div id=v style='overflow-clip-margin: content-box 10px'>v</div>"
+        "<div id=c style='overflow: clip; overflow-clip-margin: content-box 10px'>c</div>"
+        "<div id=p style='contain: paint; overflow-clip-margin: border-box 5px'>p</div>");
+    PrLayoutBoxStyle v = page.box("v");
+    for (uint32_t side = 0; side < PrRectSide_Count; ++side) {
+        CHECK(v.clipBox[side] == PrLayoutVisualBox_PaddingBox);
+        CHECK(prLayoutUnitToPx(v.clipMargin[side]) == 0);
+    }
+    PrLayoutBoxStyle c = page.box("c");
+    PrLayoutBoxStyle p = page.box("p");
+    for (uint32_t side = 0; side < PrRectSide_Count; ++side) {
+        CHECK(c.clipBox[side] == PrLayoutVisualBox_ContentBox);
+        CHECK(prLayoutUnitToPx(c.clipMargin[side]) == 10);
+        CHECK(p.clipBox[side] == PrLayoutVisualBox_BorderBox);
+        CHECK(prLayoutUnitToPx(p.clipMargin[side]) == 5);
+    }
+    CHECK(verified(page.presentation));
+}
+
 TEST_CASE("a gap in a unit that layout cannot hold is normal") {
     // Layout resolves no container query lengths (css-conditional-5/#container-lengths).
     Page page("<div id=c style='display: grid; column-gap: 10cqw; row-gap: calc(100cqh / 3)'><p>a</p><p>b</p></div>"

@@ -128,8 +128,8 @@ inline LayoutClips layoutClips(const PrLayoutBoxStyle& box) {
 
 // Returns the area that `fragment` adds to the overflow of its parent, from its own top left
 // (css-overflow-3/#scrollable-overflow). The area is its box and, in each axis that it does not clip, what it reaches
-// past its box. A box that clips cuts its content at its clip edge, which lies within its border box, so only its
-// border box counts in that axis.
+// past its box. A box that clips cuts its content at its overflow clip edge in that axis (layoutOverflowClipEdge). A
+// scroll container's edge lies within its border box, so only the border box counts there.
 PrLayoutRect layoutPassedOverflow(const LayoutTree* tree, const LayoutFragment* fragment);
 
 // Sets the overflow of `fragment`, whose children are already placed, to its own box and what each child adds at its
@@ -209,6 +209,16 @@ inline PrLayoutRect layoutViewportContent(const LayoutTree* tree, const LayoutFr
 // room that it keeps for its scrollbars. The padding box of a scroll container is its scrollport where it is not
 // scrolled.
 PrLayoutRect layoutPaddingBox(const LayoutTree* tree, const LayoutFragment* fragment, const PrLayoutBoxStyle& box);
+
+// Returns the content box of the box `fragment`, styled by `box`, relative to its top left. A replaced box's is where
+// its layout placed its content.
+PrLayoutRect layoutContentBox(const LayoutTree* tree, const LayoutFragment* fragment, const PrLayoutBoxStyle& box);
+
+// Returns the overflow clip edge of the box `fragment`, styled by `box`, relative to its top left: the edge to which
+// the box clips its content, as overflow-clip-margin places it (css-overflow-4/#overflow-clip-margin,
+// PrLayoutBoxStyle::clipMargin). A scroll container's edge lies within its padding box, and an offset from its border
+// box does not apply. A replaced box's edge is placed as for overflow: clip, whatever its overflow.
+PrLayoutRect layoutOverflowClipEdge(const LayoutTree* tree, const LayoutFragment* fragment, const PrLayoutBoxStyle& box);
 
 // Returns the scrollable overflow of a scroll container `fragment` styled by `box`, from the top left of its padding
 // box, which is the unscrolled position of the scrollport.

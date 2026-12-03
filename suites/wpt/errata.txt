@@ -117,6 +117,24 @@ css/css-overflow/margin-block-end-scroll-area-001.html
     and Safari leave it out: each gives the box a scrollHeight of 301, not 401, so scrollTop
     stops at 101 and the red shows, as the engine does.
 
+css/css-overflow/overflow-clip-margin-010.html
+css/css-overflow/overflow-clip-margin-visual-box-and-value-with-border-radius.html
+    css-overflow-3/#overflow-clip-margin: the edge "is shaped in the corners exactly the same way
+    as an outer box-shadow with a spread radius of the same cumulative offset from the box's border
+    edge", as csswg-drafts#5896 resolved: "overflow-clip-margin uses the same corner-adjustment
+    formula as margin/etc", applied once to the offset from the border edge. The references take
+    the padding edge's radius and spread it by the offset from the padding edge, as Chrome does,
+    which rounds a 15px corner inside a 10px border to 15.55px at border-box 5px, not 20px. Firefox
+    gives 20px, as the engine does. WebKit does not support the property.
+
+css/css-overflow/overflow-no-interpolation.html:0,2-4,6-7,9-11,13-18,20-25,27-28,30-32,34-35,37-39,41
+    css-overflow-4/#overflow-clip-margin: its animation type is "per computed value if the
+    <visual-box> values match; otherwise discrete", as the draft has said since the longhands were
+    defined (csswg-drafts#7245), and no issue proposes otherwise. The test is for transitioning
+    discrete properties (csswg-drafts#4441) and takes overflow-clip-margin as one. The browsers
+    disagree: Chrome does not interpolate it, Firefox does, from 0px to 123px through 61.5px
+    halfway, and WebKit does not compute it.
+
 css/css-overflow/parsing/scroll-buttons-valid.html:29-36
     css-overflow-5/#scroll-buttons: "The :disabled pseudo-class can apply to ::scroll-button()",
     and nothing allows :enabled there; selectors-4/#pseudo-element-states: "Combinations that

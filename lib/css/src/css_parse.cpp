@@ -294,7 +294,18 @@ void foldProperty(PrCssProperty property, CssValuePool* pool, uint32_t first) {
                 pool->values.erase(first);
             break;
         case PrCssProperty_OverflowClipMargin:
-            // An omitted <visual-box> is padding-box, as csswg-drafts#13185 resolved. A value with nothing else is 0px.
+        case PrCssProperty_OverflowClipMarginBlock:
+        case PrCssProperty_OverflowClipMarginInline:
+        case PrCssProperty_OverflowClipMarginTop:
+        case PrCssProperty_OverflowClipMarginRight:
+        case PrCssProperty_OverflowClipMarginBottom:
+        case PrCssProperty_OverflowClipMarginLeft:
+        case PrCssProperty_OverflowClipMarginBlockStart:
+        case PrCssProperty_OverflowClipMarginBlockEnd:
+        case PrCssProperty_OverflowClipMarginInlineStart:
+        case PrCssProperty_OverflowClipMarginInlineEnd:
+            // An omitted <visual-box> is padding-box, as csswg-drafts#13185 resolved. A value that held only the box is
+            // 0px.
             if (cssValueIsKeyword(&pool->values.data[first], PrCssKeyword_PaddingBox)) {
                 pool->values.erase(first);
                 if (pool->values.count == first)

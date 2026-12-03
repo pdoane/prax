@@ -1217,7 +1217,7 @@ SvgViewportShape innerViewportOf(const PrDomElement* e, const CssComputedStyle* 
 
 // Returns the viewport of the root of a tree, an svg element in a viewport of its own: the box's content box, or the
 // viewport that its width and height size.
-SvgViewportShape rootViewportOf(const PrDomElement* e, const CssComputedStyle* style, bool box) {
+SvgViewportShape rootViewportOf(const PrDomElement* e, const CssComputedStyle* style, SvgRoot root) {
     SvgLengthPercentage width = svgStyleLength(style, PrCssProperty_Width);
     SvgLengthPercentage height = svgStyleLength(style, PrCssProperty_Height);
     if (svgStyleIs(style, PrCssProperty_Width, PrCssKeyword_Auto))
@@ -1225,10 +1225,12 @@ SvgViewportShape rootViewportOf(const PrDomElement* e, const CssComputedStyle* s
     if (svgStyleIs(style, PrCssProperty_Height, PrCssKeyword_Auto))
         height = SvgLengthPercentage{0, 100};
     SvgViewportShape v = viewportOf(e, style, SvgLengthPercentage{}, SvgLengthPercentage{}, width, height);
-    // The root of a document clips, whatever its overflow, since nothing outside it is drawn. An outermost svg element
-    // that other content holds clips as its overflow says, which the user agent's sheet makes hidden.
-    v.clips = v.clips || prDomDocumentElement(e->document) == e;
-    v.fills = box;
+    // The root of a document clips, whatever its overflow, since nothing outside it is drawn. The box of an outermost
+    // svg element that CSS lays out clips it, to the box's overflow clip edge (css-overflow-4/#overflow-clip-margin),
+    // so its viewport does not. Another clips as its overflow says, which the user agent's sheet makes hidden.
+    bool document = prDomDocumentElement(e->document) == e;
+    v.clips = document || (root != SvgRoot_Box && v.clips);
+    v.fills = root == SvgRoot_Box || root == SvgRoot_Image;
     // The magnification and panning transform is the document's, so it moves only the root of an SVG document, and not
     // an svg element that another document's content holds.
     if (svgIsMagnified(e) && prDomDocumentElement(e->document) == e) {
@@ -1494,9 +1496,8 @@ StyleParts rootParts(SvgRoot root) {
 
 // Builds the root of a tree from an svg element, and its descendants.
 void buildRoot(SvgBuilder& b, const PrDomElement* element, const CssComputedStyle* style, SvgRoot root) {
-    bool box = root == SvgRoot_Box || root == SvgRoot_Image;
     SvgNodeIndex node = addNode(b, SvgNodeKind_Viewport, element, style, kSvgNodeNone, rootParts(root), true);
-    b.tree->nodes.data[node].viewport = rootViewportOf(element, style, box);
+    b.tree->nodes.data[node].viewport = rootViewportOf(element, style, root);
     enterViewport(b, &b.tree->nodes.data[node].viewport);
     // A root whose conditions fail renders nothing (SVG2/struct.html#ConditionalProcessing).
     if (svgConditionsHoldIn(element))
@@ -1654,7 +1655,7 @@ Refreshed refresh(SvgBuilder& b, SvgNodeIndex index) {
     b.owner = savedOwner;
     SvgNode& now = tree->nodes.data[index];
     if (now.kind == SvgNodeKind_Viewport) {
-        now.viewport = root ? rootViewportOf(element, style, true) : innerViewportOf(element, style);
+        now.viewport = root ? rootViewportOf(element, style, SvgRoot_Box) : innerViewportOf(element, style);
         b.viewport = root ? b.build->viewport : userExtentOf(tree, now.parent, b.build->viewport);
         enterViewport(b, &now.viewport);
     }

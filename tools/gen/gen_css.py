@@ -899,8 +899,9 @@ STYLE_GROUPS = [
             "contain-intrinsic-width", "contain-intrinsic-height", "margin-top", "margin-right", "margin-bottom",
             "margin-left", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
             "padding-top", "padding-right", "padding-bottom", "padding-left", "overflow-x", "overflow-y",
-            "text-overflow", "overflow-anchor", "overscroll-behavior-x", "overscroll-behavior-y", "scrollbar-width",
-            "scrollbar-gutter", "contain",
+            "overflow-clip-margin-top", "overflow-clip-margin-right", "overflow-clip-margin-bottom",
+            "overflow-clip-margin-left", "text-overflow", "overflow-anchor", "overscroll-behavior-x",
+            "overscroll-behavior-y", "scrollbar-width", "scrollbar-gutter", "contain",
             "content-visibility", "container-type", "baseline-source", "alignment-baseline", "baseline-shift",
             "unicode-bidi", "table-layout", "input-security", "shape-outside", "shape-margin", "shape-image-threshold",
             "white-space-trim",
@@ -1076,9 +1077,7 @@ NOT_COMPUTED = {
     "interpolate-size", "line-break", "line-clamp", "line-fit-edge", "line-grid", "line-height-step", "line-padding",
     "line-snap", "link-parameters", "margin-break", "margin-trim", "marker-side", "max-lines", "min-intrinsic-sizing",
     "nav-down", "nav-left", "nav-right", "nav-up", "object-view-box", "offset-anchor", "offset-distance", "offset-path",
-    "offset-position", "offset-rotate", "overflow-clip-margin", "overflow-clip-margin-block",
-    "overflow-clip-margin-bottom", "overflow-clip-margin-inline", "overflow-clip-margin-left",
-    "overflow-clip-margin-right", "overflow-clip-margin-top", "overlay", "pause-after", "pause-before",
+    "offset-position", "offset-rotate", "overlay", "pause-after", "pause-before",
     "pointer-timeline-axis", "pointer-timeline-name", "position-anchor", "position-area", "position-try-fallbacks",
     "position-try-order", "position-visibility", "print-color-adjust", "reading-flow", "reading-order",
     "region-fragment", "resize", "rest-after", "rest-before", "row-rule-break", "row-rule-color",
@@ -1549,6 +1548,10 @@ SHORTHANDS = {
     "scroll-padding-inline": ("Pair", ends("scroll-padding-inline-")),
     # css-overflow-3/#propdef-overflow
     "overflow": ("Pair", ["overflow-x", "overflow-y"]),
+    # css-overflow-4/#propdef-overflow-clip-margin: a single value that sets every side.
+    "overflow-clip-margin": ("Same", sides("overflow-clip-margin-")),
+    "overflow-clip-margin-block": ("Same", ends("overflow-clip-margin-block-")),
+    "overflow-clip-margin-inline": ("Same", ends("overflow-clip-margin-inline-")),
     # css-overscroll-1/#propdef-overscroll-behavior
     "overscroll-behavior": ("Pair", ["overscroll-behavior-x", "overscroll-behavior-y"]),
     "gap": ("Pair", ["row-gap", "column-gap"]),                            # css-gaps-1/#propdef-gap

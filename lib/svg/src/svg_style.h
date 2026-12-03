@@ -27,6 +27,7 @@ namespace pr_impl {
 constexpr char kSvgStyle[] = "@namespace url(http://www.w3.org/2000/svg);\n"
     "@namespace xml url(http://www.w3.org/XML/1998/namespace);\n"
     "svg:not(:root), image, marker, pattern, symbol, foreignObject { overflow: hidden; }\n"
+    "svg:not(:root) { overflow-clip-margin: content-box; }\n"
     "*:not(svg), *:not(foreignObject) > svg { transform-origin: 0 0; }\n"
     "*[xml|space=preserve] { white-space-collapse: preserve-spaces; }\n"
     "*[xml|space=default] { white-space-collapse: collapse; }\n"
