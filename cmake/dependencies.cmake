@@ -11,8 +11,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/dependencies_tree_sitter.cmake)
 # The FetchContent arguments that apply the patches in `directory` to the fetched source tree of the dependency `name`.
 # A tree holds one set of patches, and git apply cannot apply a set to a tree that holds another. So the tree's directory
 # is named for the patches' hash, and any change to the patches, in either direction, extracts a new tree. Adding or
-# editing a patch configures the build again. The command runs Git outside the repository that holds the build directory,
-# which `git apply` would otherwise patch instead.
+# editing a patch configures the build again. The step (pr_patch.cmake) leaves a tree that holds the patches as it is.
 function(pr_patch_arguments variable name directory)
     file(GLOB patches CONFIGURE_DEPENDS ${directory}/*.patch)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${patches})
@@ -31,8 +30,8 @@ function(pr_patch_arguments variable name directory)
     endif()
     find_package(Git REQUIRED)
     set(${variable} SOURCE_DIR ${FETCHCONTENT_BASE_DIR}/${name}-src-${hash}
-        PATCH_COMMAND ${CMAKE_COMMAND} -E env GIT_CEILING_DIRECTORIES=${FETCHCONTENT_BASE_DIR}
-        ${GIT_EXECUTABLE} apply ${patches} PARENT_SCOPE)
+        PATCH_COMMAND ${CMAKE_COMMAND} -DGIT=${GIT_EXECUTABLE} -DCEILING=${FETCHCONTENT_BASE_DIR}
+        -DDIRECTORY=${directory} -P ${PROJECT_SOURCE_DIR}/cmake/pr_patch.cmake PARENT_SCOPE)
 endfunction()
 
 # A dependency whose sources a target of the engine compiles, or whose headers it reads, is fetched without its own
