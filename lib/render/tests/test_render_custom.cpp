@@ -1,6 +1,6 @@
-// A shader set of the tests' own (test_render_materials.slang), built as an application builds one: its reflection,
-// what a material of its types binds on each tier, and the pipelines that the frame renderers make for its types. What
-// its types draw is the prax-render suite's (tools/suite/prax/render_check.cpp).
+// A shader set of the tests' own (tools/harness/render_materials.slang), built as an application builds one: its
+// reflection, what a material of its types binds on each tier, and the pipelines that the frame renderers make for its
+// types. What its types draw is the prax-render suite's (tools/suite/prax/render_check.cpp).
 
 #include "pr/array.h"
 #include "pr/render.h"
@@ -11,11 +11,11 @@
 #include "pr/render_shaders.h"
 #include "pr/render_visbuffer.h"
 
-#include "render/tests/test_render_materials.h"
 #include "render_forward_shaders/TestRenderForwardShaders.h"
 #include "render_gbuffer_shaders/TestRenderGbufferShaders.h"
 #include "render_shaders/TestRenderShaders.h"
 #include "render_visbuffer_shaders/TestRenderVisbufferShaders.h"
+#include "tools/harness/render_materials.h"
 #include "tools/harness/render_test.h"
 
 #include "tools/harness/test.h"

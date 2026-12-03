@@ -8,7 +8,7 @@
 #if defined(__cplusplus)
 PR_ASSUME_NONNULL_BEGIN
 
-namespace pr_impl {
+namespace harness {
 #endif
 
 // The surfaces whose scattering the tests sample, by index.
@@ -33,7 +33,7 @@ struct TestScatterUniforms {
 };
 
 #if defined(__cplusplus)
-} // namespace pr_impl
+} // namespace harness
 
 PR_ASSUME_NONNULL_END
 #endif

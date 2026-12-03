@@ -5,7 +5,7 @@
 #include "pr/geom.h"
 #include "pr/model.h"
 
-#include "model/tests/model_fixture.h"
+#include "tools/harness/model_fixture.h"
 
 #include "tools/harness/test.h"
 

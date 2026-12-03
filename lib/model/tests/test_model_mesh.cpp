@@ -15,7 +15,7 @@
 #include "pr/string.h"
 
 #include "model/src/model_mesh.h"
-#include "model/tests/model_fixture.h"
+#include "tools/harness/model_fixture.h"
 #include "tools/harness/render_test.h"
 
 #include "tools/harness/test.h"

@@ -10,10 +10,10 @@
 #include "pr/usd_stage.h"
 
 #include "model/src/model.h"
-#include "model/tests/model_fixture.h"
 #include "render_forward_shaders/TestOpenPbrForwardShaders.h"
 #include "render_shaders/TestOpenPbrShaders.h"
 #include "render_visbuffer_shaders/TestOpenPbrVisbufferShaders.h"
+#include "tools/harness/model_fixture.h"
 #include "tools/harness/render_test.h"
 
 #include "tools/harness/test.h"

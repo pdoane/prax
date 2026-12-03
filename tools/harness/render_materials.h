@@ -1,4 +1,4 @@
-// The parameter records of the render tests' own material types (test_render_materials.slang), which C++ and Slang both
+// The parameter records of the render tests' own material types (render_materials.slang), which C++ and Slang both
 // compile, as an application's are.
 
 #pragma once
@@ -8,7 +8,7 @@
 #if !defined(__SLANG__)
 PR_ASSUME_NONNULL_BEGIN
 
-namespace pr_impl {
+namespace harness {
 #endif
 
 // A pattern of two colors: the part of `high` at the texture coordinates (u, v) and the scene's time t is 0.5 + 0.5 *
@@ -79,7 +79,7 @@ struct TestHeatParameters {
 };
 
 #if !defined(__SLANG__)
-} // namespace pr_impl
+} // namespace harness
 
 PR_ASSUME_NONNULL_END
 #endif

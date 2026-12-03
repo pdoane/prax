@@ -9,7 +9,7 @@
 #include "pr/render_material.slang"
 #include "pr/render_shading.slang"
 
-#include "test_render_materials.h"
+#include "render_materials.h"
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Rings: a pattern, lit by the library's model

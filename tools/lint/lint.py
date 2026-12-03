@@ -2307,7 +2307,7 @@ def check_include_paths(report, path, text):
 # harness's doctest header stands in for doctest's own, so it sorts and is allowed as doctest is (check_test_include).
 THIRD_PARTY = {
     "tools/harness/test.h": ("lib/*/tests/*", "examples/*/tests/*", "apps/*/tests/*", "tools/*/tests/*",
-                             "tools/harness/kit_fixture.h", "tools/harness/render_test.h",
+                             "tools/harness/kit_fixture.h", "tools/harness/model_fixture.h", "tools/harness/render_test.h",
                              "tools/harness/test.cpp"),
     "mimalloc.h": ("lib/core/backends/mimalloc/src/core_mimalloc.cpp",),
     "quickjs.h": ("lib/*/quickjs/*", "lib/*/quickjs_cpp/*", "lib/lottie/src/lottie_expression.cpp", "tools/shell/page_host.cpp",
@@ -2601,12 +2601,12 @@ def check_private_includes(report, path, text):
                    "%s reaches into %s's implementation; include its public headers" % (relative, module[:-1]))
     # A module's tests are as private as its implementation, with no library that shares them, except that a codec's
     # tests read the fixtures of the format library that it adapts: lib/<interface>/backends/<format>/tests reads
-    # lib/<format>/tests. An application's tests are private in the same way. An application includes them by their
+    # lib/<format>/tests. An application's tests, and a tool's, are private in the same way. They include them by their
     # paths from the root.
     codec = re.match(r"lib/\w+/backends/(\w+)/tests/", relative)
     for match in re.finditer(r'^#include "((?:[\w]+/)+?)tests/[^"]+"', text, re.M):
         owner = match.group(1)
-        module = owner if owner.startswith(APPLICATIONS) else "lib/" + owner
+        module = owner if owner.startswith(APPLICATIONS + ("tools/",)) else "lib/" + owner
         if codec is not None and module == "lib/%s/" % codec.group(1):
             continue
         if not relative.startswith(module):

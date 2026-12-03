@@ -21,7 +21,7 @@
 
 PR_ASSUME_NONNULL_BEGIN
 
-namespace pr_impl {
+namespace harness {
 
 using namespace pr;
 
@@ -264,6 +264,6 @@ inline String modelQuad(PrStringView materials, PrStringView more = "") {
 constexpr PrStringView kModelUnlitRed =
     R"({"pbrMetallicRoughness":{"baseColorFactor":[1,0,0,1]},"extensions":{"KHR_materials_unlit":{}}})";
 
-} // namespace pr_impl
+} // namespace harness
 
 PR_ASSUME_NONNULL_END

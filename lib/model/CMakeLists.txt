@@ -60,7 +60,7 @@ if (PR_DEVELOP)
         PR_MATERIALX_DIR="${PR_TEST_MATERIALX_DIR}")
     # The corpus harness, which tools/suite/model.py drives.
     pr_harness(model_corpus prax::model tests/model_corpus.cpp)
-    target_link_libraries(model_corpus PRIVATE prax::camera prax::compress_select prax::image_select prax::gpu_select prax::gltf
+    target_link_libraries(model_corpus PRIVATE prax::camera prax::compress_select prax::image_select prax::gpu_select
                                                prax::model_shaders
                                                prax::gpu prax::image
                                                prax::model_select prax::texture prax::texture_select

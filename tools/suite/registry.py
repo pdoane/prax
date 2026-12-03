@@ -102,6 +102,10 @@ SUITES = [
     Suite("prax-draco", (), (), ("tools.suite.prax.draco",), ("draco_encoded",)),
     # Shader sets that each break a rule of lib/render's, whose check must say what (suites/prax-shaders).
     Suite("prax-shaders", (), (), ("tools.suite.prax.shaders",), ()),
+    # lib/render and the libraries over it, drawn on each GPU device and judged by checks of their own
+    # (suites/prax-render).
+    Suite("prax-render", (), (), ("tools.suite.prax.render",),
+          ("render_checks", "model_checks", "features_checks")),
     # The USD working group's assets and the core specification's supplement, read by lib/usd and compared with
     # Pixar's OpenUSD, which runs from its wheel in a Python environment of its own.
     Suite("usd", ("usd_assets", "usd_spec_supplemental", "usd_core"), ("usd-assets/full_assets",), ("tools.suite.usd",),

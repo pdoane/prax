@@ -74,7 +74,7 @@ if (PR_DEVELOP)
     # library's types have, a material type of a model that shows what the library gives a shading model, and a type
     # that reads custom attributes of a mesh's vertices. The set has two tables of its own, which that model samples.
     pr_render_shaders(render_test_shaders TestRender
-        SOURCES tests/test_render_materials.slang
+        SOURCES ${PROJECT_SOURCE_DIR}/tools/harness/render_materials.slang
         TABLE Ramp EXTENT 4 2
         TABLE Flat EXTENT 2 2
         MATERIAL Rings STRUCT TestRings

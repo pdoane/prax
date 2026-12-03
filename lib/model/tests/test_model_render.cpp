@@ -19,8 +19,8 @@
 #include "pr/task.h"
 #include "pr/thread.h"
 
-#include "model/tests/model_fixture.h"
 #include "tools/harness/blob_fixture.h"
+#include "tools/harness/model_fixture.h"
 #include "tools/harness/render_test.h"
 
 #include "tools/harness/test.h"

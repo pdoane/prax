@@ -585,6 +585,11 @@ class PrivateIncludes(unittest.TestCase):
         self.assertEqual(self.problems('apps/scribe/tests/test_scribe_address.cpp', include), [])
         self.assertEqual(self.problems('apps/browser/tests/test_history.cpp', include), ['private-include'])
 
+    def test_a_tool_reaches_its_own_tests(self):
+        include = '#include "tools/suite/render/tests/render_check.h"\n'
+        self.assertEqual(self.problems('tools/suite/render/tests/check_render.cpp', include), [])
+        self.assertEqual(self.problems('tools/suite/basis/tests/test_basis_reference.cpp', include), ['private-include'])
+
     def test_the_web_libraries_share_their_implementations(self):
         self.assertEqual(self.problems('lib/html/src/html.cpp', '#include "dom/src/dom_node.h"\n'), [])
 
