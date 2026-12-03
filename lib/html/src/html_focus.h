@@ -16,6 +16,11 @@ namespace pr_impl {
 // (selectors-4/#the-focus-visible-pseudo).
 bool htmlTakesTextInput(const PrDomElement* element);
 
+// Tells the document's presentation which element the user edits (cssPresentationEdited): the focused element, if it
+// takes text input and, for a text control, is editable, and otherwise none. Focus changes call it, and so must
+// whatever changes whether the focused element is edited, or which box shows it.
+void htmlFocusUpdateEdited(const PrDomDocument* document);
+
 // Returns true if the element is a focusable area (html/#focusable-area). With a presentation, the element must be
 // rendered and interactive (cssPresentationIsInteractive), which brings the presentation's styles up to date. Without a
 // presentation, an element counts as rendered unless it or an ancestor has the hidden or the inert attribute.

@@ -57,7 +57,7 @@ typedef void (*PrLayoutWantFrameFn)(void* PR_NULLABLE context);
 // How a compositor presents. Its callbacks are called with `context`.
 typedef struct PrLayoutCompositorDesc {
     void* PR_NULLABLE context;
-    PrLayoutClockFn now;
+    PrLayoutClockFn PR_NULLABLE now;            // null for the monotonic clock (prTimeMonotonicMilliseconds)
     PrLayoutPresentFn PR_NULLABLE present;      // null for a host that records its frames (prLayoutCompositorPlay)
     PrLayoutWantFrameFn PR_NULLABLE wantFrame;  // null for a host that makes frames whether they are wanted or not
     double interval;                            // the milliseconds between frames its thread makes, or zero for none

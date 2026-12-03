@@ -7,7 +7,9 @@
 // independent formatting context, and this file lays out its content. The table's fragment is its wrapper box
 // (LayoutFragmentFlag_Table). The fragment's children are the table's captions and the parts of its grid: its column
 // groups, columns, row groups, rows and cells. The fragment also holds the rectangle of the grid, which the table's
-// decoration paints over, and the grid's collapsed borders.
+// decoration paints over, and the grid's collapsed borders. The wrapper box takes the table's position and z-index.
+// css-tables-3/#global-style-overrides gives z-index to the grid box instead, but z-index could never apply there,
+// because the grid box is not positioned (csswg-drafts#11689).
 //
 // The grid is found again from the tree at each layout, with the anonymous boxes that fix up the table's structure
 // (css-tables-3/#fixup-algorithm). Rows that are children of the table are in a row group with no box. Cells that are

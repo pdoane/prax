@@ -1131,18 +1131,18 @@ bool dispatchInput(HostState& s) {
     return any;
 }
 
-// Brings each page's presentation up to date at its viewport, and returns true if that started a fetch, which a server
-// is to answer, or whose response the host has already posted. An update computes the styles that no update has yet,
-// which start the fetches of the images that they name. A document whose load ended before its first rendering update,
-// as an XML document's may, has its images fetched only then. Writes to `started` whether a fetch now waits for a
-// server, where none waited before.
+// Brings each page's presentation up to date at the extent that it is laid out in, which is a frame's own, and returns
+// true if that started a fetch, which a server is to answer, or whose response the host has already posted. An update
+// computes the styles that no update has yet, which start the fetches of the images that they name. A document whose
+// load ended before its first rendering update, as an XML document's may, has its images fetched only then. Writes to
+// `started` whether a fetch now waits for a server, where none waited before.
 bool renderFetches(HostState& s, bool* started) {
     uint64_t posts = postsOf(s);
     bool network = waitsForNetwork(s);
     for (const std::unique_ptr<Page>& page : s.pages) {
         PrCssPresentation* presentation = page->htmlPage != nullptr ? prHtmlPagePresentation(page->htmlPage) : nullptr;
         if (presentation != nullptr)
-            prHtmlPresentationUpdate(presentation, prLayoutVecFromPx(page->viewport));
+            prHtmlPresentationUpdate(presentation, prLayoutVecFromPx(prHtmlPageLayoutExtent(page->htmlPage)));
     }
     runNetwork(s);
     *started = !network && waitsForNetwork(s);

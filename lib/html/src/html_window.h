@@ -214,6 +214,7 @@ struct HtmlWindow : DomCountedTarget {
     void (*PR_NULLABLE rendered)(void* PR_NULLABLE context); // called after each rendering update, or null
     void* PR_NULLABLE renderedContext;
     double lastFrame;          // the clock's time of the last rendering opportunity
+    uint64_t renderedVersion;  // the presentation's version that the last rendering update ended with
     double timeOrigin;         // hr-time-3/#sec-time-origin, on the clock
     double timeOriginWall;     // the same moment of the system time, in milliseconds since the Unix epoch
     PrHtmlPerformance performance;

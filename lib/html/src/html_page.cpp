@@ -4648,6 +4648,12 @@ void prHtmlPageSetViewport(PrHtmlPage* page, PrVec2 extent) {
     cssPresentationDocumentMediaChanged(page->window->document);
 }
 
+PrVec2 prHtmlPageLayoutExtent(PrHtmlPage* page) {
+    PrVec2 extent{};
+    viewportNow(page, &extent);
+    return extent;
+}
+
 void prHtmlPageSetDisplay(PrHtmlPage* page, const PrAppDisplay* display) {
     page->display = *display;
     if (cssMediaEnvironmentSetDisplay(&page->window->media, *display))

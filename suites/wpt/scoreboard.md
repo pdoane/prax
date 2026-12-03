@@ -59,7 +59,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-color                    |     376/376 |   11658/12968 |   89.8% |
 | css/css-color-adjust             |       36/36 |       169/191 |   88.4% |
 | css/css-color-hdr                |         4/4 |        66/116 |   56.8% |
-| css/css-conditional              |     466/467 |     2478/3459 |   71.6% |
+| css/css-conditional              |     466/467 |     2479/3459 |   71.6% |
 | css/css-contain                  |     571/583 |       682/973 |   70.0% |
 | css/css-content                  |       78/78 |       286/322 |   88.8% |
 | css/css-counter-styles           |     259/259 |       399/402 |   99.2% |
@@ -84,7 +84,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-motion-path              |         1/1 |           1/1 |  100.0% |
 | css/css-multicol                 |     717/717 |     1895/2228 |   85.0% |
 | css/css-nesting                  |       47/47 |       105/149 |   70.4% |
-| css/css-overflow                 |     683/686 |      910/1486 |   61.2% |
+| css/css-overflow                 |     684/686 |      911/1486 |   61.3% |
 | css/css-overscroll-behavior      |       12/12 |         96/97 |   98.9% |
 | css/css-page                     |     258/258 |       241/385 |   62.5% |
 | css/css-parser-api               |         1/1 |          5/71 |    7.0% |
@@ -101,7 +101,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-sizing                   |     786/787 |     5836/6574 |   88.7% |
 | css/css-style-attr               |       16/16 |         14/16 |   87.5% |
 | css/css-syntax                   |       50/50 |       376/446 |   84.3% |
-| css/css-tables                   |     340/340 |      942/1113 |   84.6% |
+| css/css-tables                   |     340/340 |      946/1113 |   84.9% |
 | css/css-text                     |   1866/1877 |     4656/6185 |   75.2% |
 | css/css-text-decor               |     364/365 |     1404/1693 |   82.9% |
 | css/css-transforms               |     912/922 |     5582/6326 |   88.2% |
@@ -125,7 +125,7 @@ their rows; the diff of a change to it is what the change did.
 | css/motion                       |     148/148 |     4810/5061 |   95.0% |
 | css/printing                     |       31/31 |         21/31 |   67.7% |
 | css/selectors                    |     518/527 |     5780/6069 |   95.2% |
-| resize-observer                  |       36/39 |       119/135 |   88.1% |
+| resize-observer                  |       37/39 |       121/135 |   89.6% |
 | web-animations                   |         1/1 |       164/218 |   75.2% |
 | web-animations/animation-model   |       34/34 |     2253/2792 |   80.6% |
 | web-animations/animation-trigger |         3/3 |           0/3 |    0.0% |
@@ -133,7 +133,7 @@ their rows; the diff of a change to it is what the change did.
 | web-animations/interfaces        |       46/47 |       702/868 |   80.8% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       30/34 |       378/404 |   93.5% |
-| **total**                        | 32328/32502 | 177456/214077 |   82.8% |
+| **total**                        | 32330/32502 | 177464/214077 |   82.8% |
 
 ## dom
 

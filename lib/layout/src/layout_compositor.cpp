@@ -533,6 +533,8 @@ struct PrLayoutCompositor : LayoutCompositor {};
 PrLayoutCompositor* prLayoutCompositorCreate(const PrLayoutCompositorDesc* desc) {
     PrLayoutCompositor* c = allocZeroed<PrLayoutCompositor>();
     c->desc = *desc;
+    if (c->desc.now == nullptr)
+        c->desc.now = [](void* PR_NULLABLE) { return prTimeMonotonicMilliseconds(); };
     PrLayoutScrollerHost host{.context = static_cast<LayoutCompositor*>(c), .describe = describeLink, .move = moveLink};
     c->scroller = prLayoutScrollerCreate(&host);
     c->list = prDrawListCreate();
