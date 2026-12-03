@@ -1250,6 +1250,17 @@ TEST_CASE("custom properties substitute into values") {
     CHECK(px(page.box("c").width) == 6.0f);
 }
 
+TEST_CASE("an empty custom property substitutes as nothing, declared or inherited, and is not missing") {
+    // A value of utility classes is a run of references, most of them to properties declared empty.
+    Page page("<style>* { --e: ; }#own { --w: 5px; width: calc(var(--w) var(--e) * 2) }"
+        "#outer { --f: ; }#inherited { width: calc(3px var(--f) + 4px) }#fallback { width: var(--e, 9px) 20px }"
+        "</style><div id=own></div><div id=outer><div id=inherited></div></div><div id=fallback></div>");
+    CHECK(px(page.box("own").width) == 10.0f);
+    CHECK(px(page.box("inherited").width) == 7.0f);
+    // An empty value is no fallback's occasion: `20px` alone is the width.
+    CHECK(px(page.box("fallback").width) == 20.0f);
+}
+
 TEST_CASE("custom properties layer over the root's, and hide, inherit and override them") {
     // The root declares many properties, so its descendants' sets layer over it rather than copy it.
     String html = "<style>:root {";
@@ -2130,6 +2141,45 @@ TEST_CASE("an inherited currentcolor and an animated color resolve for the displ
     float encodedFour = 1.055f * prF32Pow(4.0f, 1 / 2.4f) - 0.055f;
     CHECK(color("inherits").g == doctest::Approx(encodedFour).epsilon(0.01));
     CHECK(color("animated").g == doctest::Approx(encodedFour).epsilon(0.01));
+    CHECK(verified(presentation));
+    prHtmlPageDestroy(htmlPage);
+}
+
+TEST_CASE("a keyframe value substitutes the target's custom properties, for a longhand and for a shorthand") {
+    Page page("");
+    PrHtmlHost host = prHtmlHostDefault();
+    host.font = page.defaultFont;
+    host.shaper = page.shaper;
+    PrHtmlPage* htmlPage = prHtmlPageCreate(&host);
+    REQUIRE(prHtmlPageLoad(htmlPage, "<style>@keyframes vars { from, to { color: var(--c); margin: var(--m) } }"
+        "@keyframes missing { from, to { color: var(--none) } }"
+        "div { --c: rgb(0, 255, 0); --m: 7px; color: rgb(255, 0, 0) }</style>"
+        "<div id=animated style='animation: vars 100s'></div><div id=missing style='animation: missing 100s'></div>",
+        "about:blank", nullptr) == PrStatus_Ok);
+    PrCssPresentation* presentation = prHtmlPagePresentation(htmlPage);
+    PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(htmlPage));
+    PrLayoutTree* tree = prCssPresentationTree(presentation);
+    auto record = [&](const char* id) {
+        PrDomElement* element = prDomNodeGetElementById(prDomDocumentAsNode(document), id);
+        REQUIRE(element != nullptr);
+        PrLayoutNode node = prCssPresentationLayoutNode(presentation, prDomElementAsNode(element));
+        return prLayoutStyleRecord(tree, prLayoutNodeStyle(tree, node));
+    };
+    prHtmlPresentationUpdate(presentation, prLayoutVecFromPx(PrVec2{800, 600}));
+    auto color = [&](const char* id) {
+        return prColorFromColor16(prLayoutColorStyleRecord(tree, record(id).groups[PrLayoutGroup_Color]).color);
+    };
+    PrColor animated = color("animated");
+    CHECK(animated.r == doctest::Approx(0.0f));
+    CHECK(animated.g == doctest::Approx(1.0f));
+    PrLayoutBoxStyle box = prLayoutBoxStyleRecord(tree, record("animated").groups[PrLayoutGroup_Box]);
+    CHECK(box.margin[PrRectSide_Left].bits == prLayoutLengthPx(7).bits);
+    CHECK(box.margin[PrRectSide_Bottom].bits == prLayoutLengthPx(7).bits);
+    // A reference to no custom property is invalid at computed-value time, and the keyframe's value computes as unset.
+    // color inherits, so the element takes its parent's black over its own red.
+    PrColor missing = color("missing");
+    CHECK(missing.r == doctest::Approx(0.0f));
+    CHECK(missing.g == doctest::Approx(0.0f));
     CHECK(verified(presentation));
     prHtmlPageDestroy(htmlPage);
 }

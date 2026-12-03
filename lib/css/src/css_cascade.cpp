@@ -2055,8 +2055,10 @@ struct ComputedLookup {
     bool tainted;                   // an attr() was replaced
 
     Reference operator()(PrStringView name, PrTextBuffer* out) const {
+        // A custom property whose value is empty is still defined. A reference to it substitutes no tokens and does not
+        // take its fallback (css-variables-1/#defining-variables).
         PrStringView value{};
-        if (!cssCustomValue(custom, name, &value) || prStringTrim(value).size == 0)
+        if (!cssCustomValue(custom, name, &value))
             return Reference_Missing;
         prTextBufferAppend(out, value);
         return Reference_Found;
@@ -2143,6 +2145,21 @@ struct CustomEntry {
     PrTextBuffer resolved;
 };
 
+// Resolves `entry` to the value that the CSS-wide keyword `keyword` gives it, whether the keyword was declared or
+// resulted from substitution (css-variables-1/#defining-variables). initial gives the guaranteed-invalid value. The
+// other CSS-wide keywords take the parent's value, because custom properties inherit, or the guaranteed-invalid value
+// if the parent has none.
+void resolveWide(CustomEntry& entry, PrCssKeyword keyword, const CssCustomProperties* PR_NULLABLE parent) {
+    PrStringView inherited{};
+    prTextBufferClear(&entry.resolved);
+    if (keyword != PrCssKeyword_Initial && cssCustomValue(parent, entry.name, &inherited)) {
+        entry.resolution = Resolution_Resolved;
+        prTextBufferAppend(&entry.resolved, inherited);
+    } else {
+        entry.resolution = Resolution_Invalid;
+    }
+}
+
 // Resolves references among the element's declared custom properties, each property once. A name that the element does
 // not declare takes the parent's computed value, whose references are already substituted.
 struct CustomLookup {
@@ -2159,10 +2176,7 @@ struct CustomLookup {
             return ComputedLookup{parent, element, false}(name, out);
         if (!resolve(i))
             return Reference_Invalid;
-        PrStringView value = prTextBufferView(&entries->data[i].resolved);
-        if (prStringTrim(value).size == 0)
-            return Reference_Missing;
-        prTextBufferAppend(out, value);
+        prTextBufferAppend(out, prTextBufferView(&entries->data[i].resolved));
         return Reference_Found;
     }
 
@@ -2183,6 +2197,13 @@ struct CustomLookup {
             prTextBufferReset(&value);
             resolved.resolution = Resolution_Invalid;
             return false;
+        }
+        // A value that is a CSS-wide keyword after substitution acts as that keyword.
+        PrCssKeyword keyword = cssKeywordFromText(prStringTrim(prTextBufferView(&value)));
+        if (cssIsCssWideKeyword(keyword)) {
+            prTextBufferReset(&value);
+            resolveWide(resolved, keyword, parent);
+            return resolved.resolution == Resolution_Resolved;
         }
         resolved.resolved = value;
         resolved.resolution = Resolution_Resolved;
@@ -2220,18 +2241,8 @@ const CssCustomProperties* PR_NULLABLE customProperties(CssCascadeScratch& s, Cs
         CssValueRun run = cssDeclarationValue(c.block, c.declaration);
         PrCssKeyword keyword = customWideKeyword(run);
         CustomEntry entry{name, cssCustomHash(name), "", Resolution_Pending, {}};
-        if (keyword == PrCssKeyword_Initial) {
-            entry.resolution = Resolution_Invalid;
-        } else if (keyword != PrCssKeyword_Count) {
-            // inherit, unset and revert take the parent's value, because custom properties inherit.
-            PrStringView inherited{};
-            if (cssCustomValue(parent, name, &inherited)) {
-                entry.declared = inherited;
-                entry.resolution = Resolution_Resolved;
-                prTextBufferAppend(&entry.resolved, inherited);
-            } else {
-                entry.resolution = Resolution_Invalid;
-            }
+        if (keyword != PrCssKeyword_Count) {
+            resolveWide(entry, keyword, parent);
         } else if (run.count != 0 && cssValueHasText(run.values[0].kind)) {
             entry.declared = cssValueText(run, run.values);
         }
@@ -3539,6 +3550,22 @@ const CssComputedStyle* cssCascadeBlocks(const CssRuleSet* set, CssStyleBuilder*
     bool readsViewport = false;
     computeGroups(builder, s, input, style, &readsFont, &readsViewport);
     return style;
+}
+
+void cssCascadeDeclaredValues(CssCascadeScratch* scratch, const CssDeclarationBlock* block,
+        const CssDeclaration* declaration, const CssCustomProperties* PR_NULLABLE custom, const PrDomElement* element,
+        CssDeclaredValueFn fn, void* PR_NULLABLE context) {
+    // The scratch's parse of a shorthand may be for another element or other custom properties.
+    scratch->shorthand = nullptr;
+    CssPropertySpan longhands = kCssPropertyLonghands[declaration->property];
+    uint32_t count = longhands.count == 0 ? 1 : longhands.count;
+    for (uint32_t l = 0; l < count; ++l) {
+        PrCssProperty longhand = longhands.count == 0 ? declaration->property : kCssPropertyRuns[longhands.start + l];
+        // `fn` may style another element with the scratch.
+        scratch->element = element;
+        CssCascaded cascaded{.declaration = declaration, .block = block, .longhand = longhand};
+        fn(context, longhand, declaredValue(*scratch, cascaded, custom));
+    }
 }
 
 uint32_t cssCascadeOriginating(const CssRuleSet* set, CssCascadeScratch* scratch, const PrDomElement* element) {

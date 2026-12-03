@@ -322,6 +322,7 @@ extern const PrStringView kCssValueDefName[CssValueDef_Count] = {
     {"<predefined-rgb>", 16},
     {"<predefined-rgb-params>", 23},
     {"<progress-source>", 17},
+    {"<property-name>", 15},
     {"<pseudo-class-selector>", 23},
     {"<pseudo-compound-selector>", 26},
     {"<pseudo-element-selector>", 25},
@@ -586,14 +587,14 @@ extern const PrStringView kCssValueDefName[CssValueDef_Count] = {
 
 // Grammar roots, CssGrammarRoot_None where there is no grammar.
 extern const CssGrammarIndex kCssValueDefGrammarRoot[] = {
-    6286,  // <a-n-plus-b>
+    6287,  // <a-n-plus-b>
     2653,  // <absolute-size>
     2662,  // <age>
     2666,  // <alpha-value>
     2669,  // <anchor-name>
     2670,  // <anchor-side>
     2683,  // <anchor-size>
-    6287,  // <anchored-feature>
+    6288,  // <anchored-feature>
     2690,  // <anchored-in-parens>
     2700,  // <anchored-query>
     6244,  // <angle>
@@ -603,11 +604,11 @@ extern const CssGrammarIndex kCssValueDefGrammarRoot[] = {
     2720,  // <angular-color-stop-list>
     2727,  // <animateable-feature>
     2731,  // <animation-action>
-    6288,  // <any-value>
+    6289,  // <any-value>
     2740,  // <arc-command>
     2752,  // <arc-size>
     2755,  // <arc-sweep>
-    6289,  // <at-keyword-token>
+    6290,  // <at-keyword-token>
     2758,  // <attachment>
     2762,  // <attr-args>
     2767,  // <attr-matcher>
@@ -703,13 +704,13 @@ extern const CssGrammarIndex kCssValueDefGrammarRoot[] = {
     3289,  // <custom-params>
     3295,  // <custom-selector>
     3303,  // <dasharray>
-    6290,  // <dashed-function>
+    6291,  // <dashed-function>
     6249,  // <dashed-ident>
     6250,  // <decibel>
-    6291,  // <declaration>
+    6292,  // <declaration>
     6251,  // <declaration-value>
     3307,  // <default-value>
-    6292,  // <dimension>
+    6293,  // <dimension>
     6252,  // <dimension-token>
     3308,  // <discretionary-lig-values>
     3311,  // <display-box>
@@ -745,7 +746,7 @@ extern const CssGrammarIndex kCssValueDefGrammarRoot[] = {
     3483,  // <form-control-identifier>
     6256,  // <frequency>
     3484,  // <function-parameter>
-    6293,  // <function-token>
+    6294,  // <function-token>
     3490,  // <gap-auto-repeat-rule>
     3495,  // <gap-auto-rule-list>
     3501,  // <gap-repeat-rule>
@@ -800,7 +801,7 @@ extern const CssGrammarIndex kCssValueDefGrammarRoot[] = {
     3726,  // <legacy-rgba-syntax>
     6264,  // <length>
     6263,  // <length-percentage>
-    6294,  // <level>
+    6295,  // <level>
     3737,  // <light-dark-color>
     3742,  // <light-dark-image>
     3751,  // <line-color-list>
@@ -833,7 +834,7 @@ extern const CssGrammarIndex kCssValueDefGrammarRoot[] = {
     3859,  // <media-not>
     3862,  // <media-or>
     3865,  // <media-query>
-    6295,  // <media-query-list>
+    6296,  // <media-query-list>
     3437,  // <media-type>
     3875,  // <mf-boolean>
     3876,  // <mf-comparison>
@@ -900,6 +901,7 @@ extern const CssGrammarIndex kCssValueDefGrammarRoot[] = {
     4429,  // <predefined-rgb>
     4440,  // <predefined-rgb-params>
     4447,  // <progress-source>
+    6274,  // <property-name>
     4452,  // <pseudo-class-selector>
     4460,  // <pseudo-compound-selector>
     4463,  // <pseudo-element-selector>
@@ -932,20 +934,20 @@ extern const CssGrammarIndex kCssValueDefGrammarRoot[] = {
     4615,  // <repeat-line-width>
     4620,  // <repeat-style>
     4626,  // <repetition>
-    6274,  // <resolution>
+    6275,  // <resolution>
     4631,  // <reversed-counter-name>
     4633,  // <rounding-strategy>
     4639,  // <scope-boundaries>
-    6296,  // <scope-end>
-    6297,  // <scope-start>
+    6297,  // <scope-end>
+    6298,  // <scope-start>
     4650,  // <scroll-button-direction>
-    6298,  // <scroll-state-feature>
+    6299,  // <scroll-state-feature>
     4661,  // <scroll-state-in-parens>
     4671,  // <scroll-state-query>
     4685,  // <scroller>
     4689,  // <selector-list>
     4690,  // <self-position>
-    6275,  // <semitones>
+    6276,  // <semitones>
     4698,  // <shadow>
     4706,  // <shape-box>
     4710,  // <shape-command>
@@ -959,21 +961,21 @@ extern const CssGrammarIndex kCssValueDefGrammarRoot[] = {
     4758,  // <single-animation-timeline>
     4764,  // <single-transition>
     4772,  // <single-transition-property>
-    6299,  // <size-feature>
-    6276,  // <size-keyword>
+    6300,  // <size-feature>
+    6277,  // <size-keyword>
     4775,  // <slash-separated-border-radius-syntax>
     4780,  // <smooth-command>
     4795,  // <spacing-trim>
     4802,  // <spread-shadow>
     4812,  // <step-easing-function>
     4816,  // <step-position>
-    6277,  // <string>
-    6300,  // <string-token>
+    6278,  // <string>
+    6301,  // <string-token>
     4823,  // <style-feature>
     4827,  // <style-feature-boolean>
-    6301,  // <style-feature-name>
+    6302,  // <style-feature-name>
     4828,  // <style-feature-plain>
-    6302,  // <style-feature-value>
+    6303,  // <style-feature-value>
     4832,  // <style-in-parens>
     4842,  // <style-query>
     4856,  // <style-range>
@@ -1000,37 +1002,37 @@ extern const CssGrammarIndex kCssValueDefGrammarRoot[] = {
     4967,  // <syntax-single-component>
     4973,  // <syntax-string>
     4974,  // <syntax-type-name>
-    6278,  // <system-color>
+    6279,  // <system-color>
     4989,  // <system-font-family-name>
     4996,  // <target>
     5000,  // <text-edge>
-    6279,  // <time>
+    6280,  // <time>
     5017,  // <timeline-range-center-subject>
     5020,  // <timeline-range-name>
     5027,  // <track-breadth>
     5033,  // <track-list>
     5040,  // <track-repeat>
     5048,  // <track-size>
-    6280,  // <transform-function>
+    6281,  // <transform-function>
     5057,  // <transform-list>
     5058,  // <transition-behavior-value>
     5061,  // <try-size>
     5066,  // <try-tactic>
     5072,  // <type-selector>
-    6281,  // <unicode-range-token>
+    6282,  // <unicode-range-token>
     5077,  // <url>
     5080,  // <url-set>
-    6282,  // <url-token>
+    6283,  // <url-token>
     5089,  // <var-args>
     5094,  // <vertical-line-command>
-    6283,  // <view-transition-type>
+    6284,  // <view-transition-type>
     5109,  // <visual-box>
-    6284,  // <voice-family-name>
-    6303,  // <whole-value>
+    6285,  // <voice-family-name>
+    6304,  // <whole-value>
     5113,  // <wq-name>
     5116,  // <xyz-params>
     5123,  // <xyz-space>
-    6285,  // <zero>
+    6286,  // <zero>
     5127,  // abs()
     5129,  // acos()
     5131,  // alpha()
@@ -1171,11 +1173,12 @@ extern const uint64_t kCssValueDefNoWhitespace[bitsetWords(CssValueDef_Count)] =
     // <layer-name>, <legacy-pseudo-element-selector>, <mf-gt>, <mf-lt>
     UINT64_C(0x3000000000020800),
     // <ns-prefix>, <page-selector>, <pseudo-class-selector>, <pseudo-compound-selector>, <pseudo-element-selector>,
-    // <pseudo-page>, <pt-class-selector>, <pt-name-and-class-selector>
-    UINT64_C(0xfc00004004000000),
-    UINT64_C(0x0000000000000000),
+    // <pseudo-page>, <pt-class-selector>
+    UINT64_C(0xf800004004000000),
+    // <pt-name-and-class-selector>
+    UINT64_C(0x0000000000000001),
     // <syntax-single-component>, <type-selector>, <wq-name>
-    UINT64_C(0x0200400008000000),
+    UINT64_C(0x0400800010000000),
     UINT64_C(0x0000000000000000),
     UINT64_C(0x0000000000000000),
 };
@@ -1231,21 +1234,21 @@ extern const uint64_t kCssValueDefKeepsNode[bitsetWords(CssValueDef_Count)] = {
     // <overflow-position>, <page-selector>, <page-selector-list>, <page-size>, <paint>, <paint-box>, <param-spec>,
     // <polar-color-space>, <position-area>, <position-area-query>, <position-four>, <position-one>, <position-three>,
     // <position-two>, <predefined-rgb>, <predefined-rgb-params>, <progress-source>, <pseudo-class-selector>,
-    // <pseudo-compound-selector>, <pseudo-element-selector>, <pseudo-page>, <pt-class-selector>,
-    // <pt-name-and-class-selector>
-    UINT64_C(0xfffe8fe5677feeff),
-    // <pt-name-selector>, <query-in-parens>, <quote>, <radial-extent>, <radial-gradient-syntax>, <radial-shape>,
-    // <radial-size>, <random-cache-key>, <random-item-args>, <random-key>, <random-ua-ident>, <ratio>, <ray-size>,
-    // <rectangular-color-space>, <referrer-policy-modifier>, <relative-control-point>, <relative-real-selector>,
-    // <relative-selector>, <relative-size>, <repeat-line-color>, <repeat-line-style>, <repeat-line-width>,
-    // <repeat-style>, <repetition>, <reversed-counter-name>, <rounding-strategy>, <scope-boundaries>,
-    // <scroll-button-direction>, <scroll-state-in-parens>, <scroll-state-query>, <scroller>, <selector-list>,
-    // <self-position>, <shadow>, <shape-box>, <shape-command>, <side-or-corner>, <single-animation>,
-    // <single-animation-composition>, <single-animation-direction>, <single-animation-fill-mode>,
-    // <single-animation-iteration-count>, <single-animation-play-state>, <single-animation-timeline>,
-    // <single-transition>, <single-transition-property>, <slash-separated-border-radius-syntax>, <smooth-command>,
-    // <spacing-trim>, <spread-shadow>, <step-easing-function>, <step-position>
-    UINT64_C(0x1f9fff7d3bf5ffff),
+    // <pseudo-compound-selector>, <pseudo-element-selector>, <pseudo-page>, <pt-class-selector>
+    UINT64_C(0xfbfe8fe5677feeff),
+    // <pt-name-and-class-selector>, <pt-name-selector>, <query-in-parens>, <quote>, <radial-extent>,
+    // <radial-gradient-syntax>, <radial-shape>, <radial-size>, <random-cache-key>, <random-item-args>, <random-key>,
+    // <random-ua-ident>, <ratio>, <ray-size>, <rectangular-color-space>, <referrer-policy-modifier>,
+    // <relative-control-point>, <relative-real-selector>, <relative-selector>, <relative-size>, <repeat-line-color>,
+    // <repeat-line-style>, <repeat-line-width>, <repeat-style>, <repetition>, <reversed-counter-name>,
+    // <rounding-strategy>, <scope-boundaries>, <scroll-button-direction>, <scroll-state-in-parens>,
+    // <scroll-state-query>, <scroller>, <selector-list>, <self-position>, <shadow>, <shape-box>, <shape-command>,
+    // <side-or-corner>, <single-animation>, <single-animation-composition>, <single-animation-direction>,
+    // <single-animation-fill-mode>, <single-animation-iteration-count>, <single-animation-play-state>,
+    // <single-animation-timeline>, <single-transition>, <single-transition-property>,
+    // <slash-separated-border-radius-syntax>, <smooth-command>, <spacing-trim>, <spread-shadow>,
+    // <step-easing-function>, <step-position>
+    UINT64_C(0x3f3ffefa77ebffff),
     // <style-feature-boolean>, <style-feature-plain>, <style-in-parens>, <style-query>, <style-range>,
     // <style-range-value>, <supports-at-rule-fn>, <supports-condition>, <supports-decl>, <supports-env-fn>,
     // <supports-font-format-fn>, <supports-font-tech-fn>, <supports-import-condition>, <supports-in-parens>,
@@ -1254,24 +1257,24 @@ extern const uint64_t kCssValueDefKeepsNode[bitsetWords(CssValueDef_Count)] = {
     // <syntax-string>, <syntax-type-name>, <system-font-family-name>, <text-edge>, <timeline-range-center-subject>,
     // <timeline-range-name>, <track-breadth>, <track-list>, <track-repeat>, <track-size>, <transform-list>,
     // <transition-behavior-value>, <try-size>, <try-tactic>, <type-selector>, <url-set>, <var-args>,
-    // <vertical-line-command>, <visual-box>, <wq-name>, <xyz-params>, <xyz-space>, abs(), acos(), alpha()
-    UINT64_C(0xee5a7dfabfffdef5),
-    // anchor(), anchor-size(), asin(), atan(), atan2(), attr(), blur(), brightness(), calc(), calc-size(), circle(),
-    // clamp(), color(), color-layers(), color-mix(), conic-gradient(), content(), contrast(), contrast-color(), cos(),
-    // counter(), counters(), cross-fade(), cubic-bezier(), cycle(), drop-shadow(), dynamic-range-limit-mix(),
-    // element(), ellipse(), exp(), fade(), filter(), first-valid(), grayscale(), hdr-color(), hue-rotate(), hwb(),
-    // hypot(), ictcp(), image(), image-set(), inset(), interpolate(), invert(), jzazbz(), jzczhz(), lab(), lch(),
-    // leader(), linear(), linear-gradient(), log(), matrix(), matrix3d(), max(), media(), min(), mod(), oklab(),
-    // oklch(), opacity()
-    UINT64_C(0xffffffcffdffffff),
-    // palette-mix(), param(), path(), perspective(), polygon(), pow(), progress(), radial-gradient(), random(), ray(),
-    // rect(), rem(), repeating-conic-gradient(), repeating-linear-gradient(), repeating-radial-gradient(), rotate(),
-    // rotate3d(), rotateX(), rotateY(), rotateZ(), round(), running(), saturate(), scale(), scale3d(), scaleX(),
-    // scaleY(), scaleZ(), scroll(), sepia(), shape(), sign(), sin(), skew(), skewX(), skewY(), snap-block(),
-    // snap-inline(), sqrt(), src(), steps(), string(), stripes(), superellipse(), supports(), symbols(), tan(),
-    // target-counter(), target-counters(), target-text(), translate(), translate3d(), translateX(), translateY(),
-    // translateZ(), type(), url(), url-pattern(), view(), xywh()
-    UINT64_C(0x3ffffffffffe7fff),
+    // <vertical-line-command>, <visual-box>, <wq-name>, <xyz-params>, <xyz-space>, abs(), acos()
+    UINT64_C(0xdcb4fbf57fffbdea),
+    // alpha(), anchor(), anchor-size(), asin(), atan(), atan2(), attr(), blur(), brightness(), calc(), calc-size(),
+    // circle(), clamp(), color(), color-layers(), color-mix(), conic-gradient(), content(), contrast(),
+    // contrast-color(), cos(), counter(), counters(), cross-fade(), cubic-bezier(), cycle(), drop-shadow(),
+    // dynamic-range-limit-mix(), element(), ellipse(), exp(), fade(), filter(), first-valid(), grayscale(),
+    // hdr-color(), hue-rotate(), hwb(), hypot(), ictcp(), image(), image-set(), inset(), interpolate(), invert(),
+    // jzazbz(), jzczhz(), lab(), lch(), leader(), linear(), linear-gradient(), log(), matrix(), matrix3d(), max(),
+    // media(), min(), mod(), oklab(), oklch()
+    UINT64_C(0xffffff9ffbffffff),
+    // opacity(), palette-mix(), param(), path(), perspective(), polygon(), pow(), progress(), radial-gradient(),
+    // random(), ray(), rect(), rem(), repeating-conic-gradient(), repeating-linear-gradient(),
+    // repeating-radial-gradient(), rotate(), rotate3d(), rotateX(), rotateY(), rotateZ(), round(), running(),
+    // saturate(), scale(), scale3d(), scaleX(), scaleY(), scaleZ(), scroll(), sepia(), shape(), sign(), sin(), skew(),
+    // skewX(), skewY(), snap-block(), snap-inline(), sqrt(), src(), steps(), string(), stripes(), superellipse(),
+    // supports(), symbols(), tan(), target-counter(), target-counters(), target-text(), translate(), translate3d(),
+    // translateX(), translateY(), translateZ(), type(), url(), url-pattern(), view(), xywh()
+    UINT64_C(0x7ffffffffffcffff),
 };
 
 CssValueDef cssMathFunction(PrCssKeyword keyword) {

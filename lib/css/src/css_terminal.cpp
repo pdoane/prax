@@ -39,6 +39,7 @@ extern const PrStringView kCssTerminalName[CssTerminal_Count] = {
     {"<path-data>", 11},
     {"<percentage-token>", 18},
     {"<percentage>", 12},
+    {"<property-name>", 15},
     {"<resolution>", 12},
     {"<semitones>", 11},
     {"<size-keyword>", 14},

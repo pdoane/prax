@@ -492,6 +492,12 @@ CUSTOM_IDENT_EXCLUSIONS = {
     # css-grid-2/#typedef-grid-row-start-grid-line: <custom-ident> additionally excludes the
     # keywords span and auto.
     "<grid-line>": ["span", "auto"],
+    # css-transitions-1/#single-transition-property: "The <custom-ident> production in
+    # <single-transition-property> also excludes the keyword none".
+    "<single-transition-property>": ["none"],
+    # css-will-change-1/#typedef-animateable-feature: "The <custom-ident> production used here
+    # excludes the keywords will-change, none, all, auto, scroll-position, and contents".
+    "<animateable-feature>": ["will-change", "none", "all", "auto", "scroll-position", "contents"],
     # css-color-adjust-1/#propdef-color-scheme: "The normal, light, dark, and only keywords are not
     # valid <custom-ident>s in this property."
     "color-scheme": ["normal", "light", "dark", "only"],
@@ -527,6 +533,7 @@ PROSE_TOKENS = {
     # css-values-4/#identifier-value, css-values-4/#custom-idents, css-values-4/#dashed-idents,
     # css-values-4/#strings
     "<ident>": ["Ident"], "<custom-ident>": ["Ident"], "<dashed-ident>": ["Ident"],
+    "<property-name>": ["Ident"],
     "<string>": ["String"],
     # css-color-4/#hex-notation, css-color-4/#named-colors, css-color-4/#css-system-colors
     "<hex-color>": ["Hash"], "<named-color>": ["Ident"], "<system-color>": ["Ident"],
@@ -577,8 +584,16 @@ DEFERRED_DEFINITIONS = {
     ("svg-strokes", "stroke-dashoffset"),
 }
 
+# The terminals that match a <custom-ident>. <property-name> is the engine's own: a <custom-ident> that names a
+# property, which parses to a PrCssValueKind_Property if a property has that name. GRAMMAR_AMENDMENTS writes it in place
+# of each <custom-ident> that names a property.
+CUSTOM_IDENT_TERMINALS = ("<custom-ident>", "<property-name>")
+
 # Grammars that a spec amends in prose, as the value definition the amendment produces.
 GRAMMAR_AMENDMENTS = {
+    # css-transitions-1/#single-transition-property: the <custom-ident> names a property, and "unrecognized properties
+    # must be kept in the list".
+    "<single-transition-property>": "all | <property-name>",
     # css-nesting-1/#nest-selector: `&` is a simple selector allowed anywhere in a compound
     # selector, even before a type selector.
     "<compound-selector>": "[ '&'* <type-selector>? [ <subclass-selector> | '&' ]* ]!",
@@ -3218,10 +3233,11 @@ def custom_ident_exclusions(props, g):
     trees = [("value", name, None, tree) for (kind, name), tree in g.trees.items()
              if kind == "type"]
     grammars = {name: tree for kind, name, _, tree in trees}
+    def holds_ident(tree):
+        return any(reaches_type(trees, tree, t) or t in type_refs(tree) for t in CUSTOM_IDENT_TERMINALS)
     for key in CUSTOM_IDENT_EXCLUSIONS:
         tree = grammars.get(key) or g.trees.get(("property", key))
-        if tree is None or not (reaches_type(trees, tree, "<custom-ident>")
-                                or "<custom-ident>" in type_refs(tree)):
+        if tree is None or not holds_ident(tree):
             sys.exit("CUSTOM_IDENT_EXCLUSIONS: %s holds no <custom-ident>" % key)
     out = {}
     for name, e in props.items():
@@ -3242,7 +3258,7 @@ def custom_ident_exclusions(props, g):
                              if not (child.type == "type"
                                      and normalize_ref(child.value) in excluding)]
             stack += node.children
-        if reaches_type(trees, outside, "<custom-ident>") or "<custom-ident>" in type_refs(outside):
+        if holds_ident(outside):
             sys.exit("CUSTOM_IDENT_EXCLUSIONS: %s reaches a <custom-ident> outside %s"
                      % (name, ", ".join(excluding)))
         out[name] = [keyword for p in excluding for keyword in CUSTOM_IDENT_EXCLUSIONS[p]]
@@ -4722,11 +4738,13 @@ def compile_grammars(props, values, descs, pseudos, at_rules, shorthands, extra_
     trees = mark_shorthands(trees, shorthands)
 
     # Keyword ids are assigned in sorted order so the enum reads alphabetically, and the private keywords follow the
-    # others, so that one comparison tells them apart.
+    # others, so that one comparison tells them apart. Every word that CUSTOM_IDENT_EXCLUSIONS names is a keyword,
+    # so that the parser can compare it by id.
     names = sorted(({n.value for _, _, _, t in trees for n in walk(t)
                      if n.type in ("keyword", "atkeyword", "function")}
                     | {name[:-2] for name in TREE_COUNTING_FUNCTIONS}
-                    | set(EXTRA_KEYWORDS) | set(extra_keywords) | at_rules.keywords) - set(PRIVATE_KEYWORDS))
+                    | set(EXTRA_KEYWORDS) | set(extra_keywords) | at_rules.keywords
+                    | {k for words in CUSTOM_IDENT_EXCLUSIONS.values() for k in words}) - set(PRIVATE_KEYWORDS))
     g.keywords = {name: i for i, name in enumerate(names + sorted(PRIVATE_KEYWORDS))}
 
     g.value_terminals = reachable_terminals(values, trees)

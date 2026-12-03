@@ -102,6 +102,9 @@ bool cssParseIdent(const CssMatcher* m);
 // <custom-ident>
 bool cssParseCustomIdent(const CssMatcher* m);
 
+// <property-name>: a <custom-ident> that names a property.
+bool cssParsePropertyName(const CssMatcher* m);
+
 // <dashed-ident>
 bool cssParseDashedIdent(const CssMatcher* m);
 

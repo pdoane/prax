@@ -189,6 +189,11 @@ typedef uint8_t PrCssUnit;
 enum {
     PrCssValueKind_Keyword,        // `keyword`
     PrCssValueKind_Ident,          // `text`: an identifier that is not a keyword of the grammar
+
+    // `property` and `text`: an identifier that names a property, where the grammar takes identifiers as property names
+    // (<property-name>). An identifier there that names no property is an Ident.
+    PrCssValueKind_Property,
+
     PrCssValueKind_String,         // `text`
     PrCssValueKind_Url,            // `text`
     PrCssValueKind_Integer,        // `number`, in PrCssUnit_Number
@@ -260,9 +265,14 @@ enum { kPrCssValueMaxDepth = 1024 };
 // view. A string passed in is copied, and a string read out belongs to the value and is valid until the value changes.
 typedef struct PrCssValueFields {
     PrCssValueKind kind;
+    PrCssProperty property;        // Property: the property that `text` names
     union {
         PrCssKeyword keyword;      // Keyword, and Function: the function's name
-        PrStringView text;         // Ident, String, Url, Tokens
+
+        // Ident, String, Url, Tokens, and Property, whose text is as written and matches the name of `property` ASCII
+        // case-insensitively.
+        PrStringView text;
+
         struct {
             double value;
             PrCssUnit unit;

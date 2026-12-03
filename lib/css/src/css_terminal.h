@@ -43,6 +43,7 @@ enum {
     CssTerminal_PathData,                               // <path-data>
     CssTerminal_PercentageToken,                        // <percentage-token>
     CssTerminal_Percentage,                             // <percentage>
+    CssTerminal_PropertyName,                           // <property-name>
     CssTerminal_Resolution,                             // <resolution>
     CssTerminal_Semitones,                              // <semitones>
     CssTerminal_SizeKeyword,                            // <size-keyword>

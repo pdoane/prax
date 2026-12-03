@@ -364,6 +364,8 @@ bool fieldsValid(const PrCssValueFields* fields) {
         case PrCssValueKind_Calc:         return fields->calc <= PrCssCalc_Invert;
         case PrCssValueKind_Literal:      return fields->literal != 0 && fields->literal < 0x80;
         case PrCssValueKind_Longhand:     return fields->longhand < PrCssProperty_Count;
+        case PrCssValueKind_Property:
+            return fields->property < PrCssProperty_Count && cssPropertyFromText(fields->text) == fields->property;
         case PrCssValueKind_UnicodeRange:
             return fields->range.first <= fields->range.last && fields->range.last <= kPrUtf8MaxCodePoint;
         default:                      return fields->kind < PrCssValueKind_Production;
@@ -408,6 +410,11 @@ CssValueNode nodeOf(const PrCssValueFields* fields, CssValuePool* pool) {
         case PrCssValueKind_Longhand:
             node.aux = fields->longhand;
             break;
+        case PrCssValueKind_Property:
+            node.aux = fields->property;
+            node.text.start = cssValuePoolAddText(pool, fields->text);
+            node.text.length = uint32_t(fields->text.size);
+            break;
         case PrCssValueKind_UnicodeRange:
             node.range.first = fields->range.first;
             node.range.last = fields->range.last;
@@ -417,6 +424,9 @@ CssValueNode nodeOf(const PrCssValueFields* fields, CssValuePool* pool) {
     }
     return node;
 }
+
+// The fields of a node are read and written by value. The kind and the property share a word, and the union is two.
+static_assert(sizeof(PrCssValueFields) == 24, "PrCssValueFields grew");
 
 PrCssValueFields fieldsOf(CssValueRun run, uint32_t index) {
     const CssValueNode* node = &run.values[index];
@@ -453,6 +463,10 @@ PrCssValueFields fieldsOf(CssValueRun run, uint32_t index) {
             break;
         case PrCssValueKind_Longhand:
             fields.longhand = cssValueLonghand(node);
+            break;
+        case PrCssValueKind_Property:
+            fields.text = cssValueText(run, node);
+            fields.property = cssValueProperty(node);
             break;
         case PrCssValueKind_UnicodeRange:
             fields.range.first = node->range.first;

@@ -1205,6 +1205,7 @@ enum {
     PrCssKeyword_White,                        // white
     PrCssKeyword_Whitesmoke,                   // whitesmoke
     PrCssKeyword_Width,                        // width
+    PrCssKeyword_WillChange,                   // will-change
     PrCssKeyword_Window,                       // window
     PrCssKeyword_Windowframe,                  // windowframe
     PrCssKeyword_Windowtext,                   // windowtext

@@ -1014,6 +1014,28 @@ bool cssParseCustomIdent(const CssMatcher* m) {
     return textToken(m->ts, m->pool, CssTokenKind_Ident, PrCssValueKind_Ident);
 }
 
+// <property-name>: a <custom-ident> that names a property. An identifier that matches a property's name, ASCII
+// case-insensitively, becomes a Property, which keeps the identifier as written because a <custom-ident> serializes as
+// written (cssom-1/#serialize-a-css-component-value). Any other identifier stays an Ident, so that a list of names
+// keeps its positions (css-transitions-1/#transition-property-property).
+bool cssParsePropertyName(const CssMatcher* m) {
+    if (isReservedIdent(m->ts, m->ts->pos) || isExcludedIdent(m))
+        return false;
+    if (const CssValueNode* given = givenValue(m->ts); given != nullptr && given->kind == PrCssValueKind_Property) {
+        takeGiven(m->ts, m->pool);
+        return true;
+    }
+    if (!textToken(m->ts, m->pool, CssTokenKind_Ident, PrCssValueKind_Ident))
+        return false;
+    CssValueNode& name = m->pool->values.last();
+    PrCssProperty property = cssPropertyFromText(cssValuePoolText(m->pool, &name));
+    if (property != PrCssProperty_Count) {
+        name.kind = PrCssValueKind_Property;
+        name.aux = CssValueAuxFlags(property);
+    }
+    return true;
+}
+
 // <dashed-ident>
 bool cssParseDashedIdent(const CssMatcher* m) {
     if (!cssTokenIsDashedIdent(m->ts->tokens, m->ts->pos))
@@ -1697,6 +1719,7 @@ bool cssParseTerminal(const CssMatcher* m, CssTerminal terminal) {
         case CssTerminal_Ident:                       return cssParseIdent(m);
         case CssTerminal_CustomIdent:                 return cssParseCustomIdent(m);
         case CssTerminal_DashedIdent:                 return cssParseDashedIdent(m);
+        case CssTerminal_PropertyName:                return cssParsePropertyName(m);
         case CssTerminal_String:                      return cssParseString(m);
         case CssTerminal_PathData:                    return cssParsePathData(m);
 

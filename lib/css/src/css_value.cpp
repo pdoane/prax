@@ -9,6 +9,7 @@
 
 #include "css/src/css_keyword.h"
 #include "css/src/css_path.h"
+#include "css/src/css_property.h"
 #include "css/src/css_serialize.h"
 
 namespace pr_impl {
@@ -173,6 +174,7 @@ void writeTree(TokenWriter* w, uint32_t index) {
             addToken(w, CssTokenKind_Ident, cssKeywordName(cssValueKeyword(value)));
             break;
         case PrCssValueKind_Ident:
+        case PrCssValueKind_Property:
             addToken(w, CssTokenKind_Ident, cssValueText(w->run, value));
             break;
         case PrCssValueKind_Literal:
