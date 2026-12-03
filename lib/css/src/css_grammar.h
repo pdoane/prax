@@ -93,7 +93,7 @@ struct CssGrammarModifier {
     uint8_t range;         // index into kCssGrammarRanges
 };
 
-static_assert(sizeof(CssGrammarModifier) == 6);
+PR_SIZE_AUDIT(CssGrammarModifier, 6);
 
 // The modifier of a node that is taken once, with no flags and no range.
 enum { CssGrammarModifier_None = 0 };
@@ -246,7 +246,7 @@ struct CssGrammarRange {
     uint8_t _pad[7];
 };
 
-static_assert(sizeof(CssGrammarRange) == 24);
+PR_SIZE_AUDIT(CssGrammarRange, 24);
 
 // The range of a type with no bounds.
 enum { CssGrammarRange_None = 0 };

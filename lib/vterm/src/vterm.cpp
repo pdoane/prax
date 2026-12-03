@@ -19,7 +19,7 @@
 namespace pr_impl {
 
 // Cells are most of a terminal's memory, and a write of text moves them.
-static_assert(sizeof(PrVtermCell) == 24);
+PR_SIZE_AUDIT(PrVtermCell, 24);
 
 // The number of code points in a cluster fits its bit-field.
 static_assert(kPrVtermClusterMaxCodePoints < 32);

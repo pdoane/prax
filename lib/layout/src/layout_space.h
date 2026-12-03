@@ -205,10 +205,8 @@ struct LayoutSpace {
     } extras;
 };
 
-// A box's space is copied for each child, so it is kept small. This is its size where a pointer is 64 bits.
-#if UINTPTR_MAX == UINT64_MAX
-static_assert(sizeof(LayoutSpace) == 80);
-#endif
+// A box's space is copied for each child, so it is kept small.
+PR_SIZE_AUDIT(LayoutSpace, 80);
 
 // Return the inputs of `space` of each kind, or null if it holds none of that kind (LayoutSpace::extras).
 inline const LayoutCellSpace* PR_NULLABLE layoutSpaceCell(const LayoutSpace& space) {

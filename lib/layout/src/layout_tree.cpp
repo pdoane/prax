@@ -590,19 +590,32 @@ void markViewportPainters(LayoutTree* tree) {
 
 // Records that what recordings read of `node`'s subtree changed, and of each ancestor's subtree, up to the first
 // ancestor with a layer of its own, whose recording holds the node's. If `beyondLayer` is true, because `node` itself
-// may have lost or gained its layer, the marks continue past that ancestor.
+// may have lost or gained its layer, the marks continue past that ancestor. A box above that layer whose background is
+// clipped to text also reads the text in the layer, and is marked in the same way (LayoutStyleTraits::textClip). The
+// search for that box runs once per layer and paint, since a later mark in the layer stops at the marked layer.
 void markPainted(LayoutTree* tree, LayoutNodeIndex node, bool beyondLayer) {
     tree->pendingPaint |= LayoutInputFlag_Paint;
     uint32_t paints = tree->paint.paints;
+    LayoutNodeIndex layer = kPrLayoutNodeNone;
     for (uint32_t at = node; at != kPrLayoutNodeNone;) {
         LayoutTreeNode& n = nodeAt(tree, at);
         // An ancestor marked by this paint already has its own ancestors marked.
         if (at != node && n.paintSubtree == paints)
             break;
         n.paintSubtree = paints;
-        if (layoutHasLayer(tree, at) && (at != node || !beyondLayer))
+        if (layoutHasLayer(tree, at) && (at != node || !beyondLayer)) {
+            layer = at;
             break;
+        }
         at = n.parent;
+    }
+    if (layer == kPrLayoutNodeNone || tree->styles->textClips == 0)
+        return;
+    for (LayoutNodeIndex at = nodeAt(tree, layer).parent; at != kPrLayoutNodeNone; at = nodeAt(tree, at).parent) {
+        if (layoutStyleTraits(tree->styles, nodeAt(tree, at).style).textClip) {
+            markPainted(tree, at, false);
+            return;
+        }
     }
 }
 
@@ -2245,6 +2258,17 @@ void prLayoutNodeSetScroll(PrLayoutTree* tree, PrLayoutNode element, PrLayoutVec
         if ((n.scroll.x == kLayoutUnitZero) != (offset.x == kLayoutUnitZero) &&
                 layoutStyleTraits(t->styles, n.style).ellipsis)
             markPainted(t, index, false);
+        // The text coverage that a text-clipped background reads holds the text of the scroll containers in the box's
+        // flow at their scroll offsets, so a scroll of one of them repaints the box. The box's own scroll moves its
+        // coverage when the scene plays, and needs no repaint.
+        if (n.scroll != offset && t->styles->textClips != 0) {
+            for (LayoutNodeIndex at = n.parent; at != kPrLayoutNodeNone; at = nodeAt(t, at).parent) {
+                if (layoutStyleTraits(t->styles, nodeAt(t, at).style).textClip) {
+                    markPainted(t, at, false);
+                    break;
+                }
+            }
+        }
         n.scroll = offset;
     }
     layoutAnchoringScrolled(t, index, offset);

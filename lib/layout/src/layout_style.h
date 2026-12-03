@@ -115,6 +115,15 @@ struct LayoutStyleTraits {
     bool composites;                // its opacity is below one, or `layer`, or its compositing group makes a group
     bool transforms;                // its effects group has a transform other than the identity (layoutHasTransform)
     bool fixedBackground;           // a background layer of its decoration is fixed to the viewport
+
+    // Its background color or a background layer is clipped to text (PrLayoutBackgroundClip_Text). Its recording reads
+    // the text of the boxes in its flow, including boxes with layers of their own.
+    bool textClip;
+
+    // The content of a scroll container styled by it records part of its background: the background is attached to the
+    // content (PrLayoutBackgroundAttachment_Local), or clipped to text (textClip) (scrolledBackground).
+    bool scrolledBackground;
+
     bool outlined;                  // its outline has a style other than none and a nonzero width
 
     // A table's row group, row or cell styled by it may paint whole, and then paints the track backgrounds behind its
@@ -180,6 +189,10 @@ struct LayoutStyles {
     // The number of live records of a math box or of a box that lays out its children by math layout. While there are
     // none, block layout runs a copy without math layout's checks.
     uint32_t mathRecords;
+
+    // The number of live records whose traits have textClip. A tree with none never searches past a layer for a box
+    // whose background is clipped to text that changed (markPainted).
+    uint32_t textClips;
 
     RawArray<LayoutFontFaces> faces; // by PrLayoutGroupIndex, made on first use
 

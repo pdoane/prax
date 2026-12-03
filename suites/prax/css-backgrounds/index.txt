@@ -27,6 +27,8 @@ css-backgrounds-4/#background-position 2.7 Background Positioning Shorthand: the
 css-backgrounds-4/#background-clip 2.8 Painting Area: the background-clip property
     background-clip.html
     background-clip-text.html
+    background-clip-text-scroll.html
+    background-clip-text-fixed.html
 css-backgrounds-4/#background-origin 2.9 Positioning Area: the background-origin property
     background-origin.html
     background-origin-fixed.html

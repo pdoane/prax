@@ -527,19 +527,23 @@ bool gradientBrush(const LayoutCompounds* compounds, const PrLayoutGradient& g, 
     return true;
 }
 
-// Records one tile of a gradient into `list` over `rect`, drawn as it is over `tile`, with `rect`'s edges as `edges`
-// says, compositing by `blendMode` and `composite`.
-void drawGradient(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutGradient& g, PrRect tile, PrRect rect,
-        PrDrawEdges edges, PrDrawList* list, PrDrawBlendMode blendMode = PrDrawBlendMode_Normal,
-        PrDrawComposite composite = PrDrawComposite_SourceOver) {
+// Sets `out` to one tile of a gradient over `rect`, drawn as it is over `tile`, compositing by `blendMode` and
+// `composite`.
+void gradientFill(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutGradient& g, PrRect tile, PrRect rect,
+        PrDrawBlendMode blendMode, PrDrawComposite composite, LayoutBackgroundFill* out) {
     ResolvedStops resolved{};
-    PrDrawBrush brush{};
     PrColor16 solid{};
-    if (gradientBrush(compounds, g, tile, &resolved, &brush, &solid))
-        prDrawListRect(list, rect, {.brush = &brush, .composite = composite, .blendMode = blendMode, .edges = edges});
-    else if (prFloat16ToFloat(solid.a) > 0)
-        prDrawListRect(list, rect, {.color = solid, .composite = composite, .blendMode = blendMode, .edges = edges});
-    resolved.stops.reset();
+    *out = LayoutBackgroundFill{.rect = rect, .blendMode = blendMode, .composite = composite};
+    out->brushed = gradientBrush(compounds, g, tile, &resolved, &out->brush, &solid);
+    if (!out->brushed)
+        out->color = solid;
+    out->stops = resolved.stops;
+}
+
+// Records `fill` into `list`, with its rect's edges as `edges` says.
+void drawFill(const LayoutBackgroundFill& fill, PrDrawEdges edges, PrDrawList* list) {
+    if (fill.brushed || prFloat16ToFloat(fill.color.a) > 0)
+        prDrawListRect(list, fill.rect, layoutBackgroundFillPaint(fill, edges));
 }
 
 // What identifies a painter's drawing, as its bytes are hashed.
@@ -691,7 +695,7 @@ PrDrawSource unfilteredSource(LayoutTextures* PR_NULLABLE textures, const Layout
         }
         default:
             *drawn = prDrawListCreate();
-            drawGradient(compounds, layer.gradient, own, own, PrDrawEdges_Antialiased, *drawn);
+            layoutBackgroundDrawGradient(compounds, layer.gradient, own, own, PrDrawEdges_Antialiased, *drawn);
             return prDrawSourceList(*drawn, own);
     }
 }
@@ -783,7 +787,7 @@ bool placeLayer(const LayoutCompounds* compounds, const PrLayoutBackgroundLayer&
     if (layer.kind == PrLayoutImageKind_None)
         return false;
     PrRect area = boxes.boxes[layer.origin];
-    PrRect painted = isEmpty(boxes.area) ? boxes.boxes[layer.clip] : boxes.area;
+    PrRect painted = isEmpty(boxes.area) ? boxes.boxes[prLayoutBackgroundClipBox(layer.clip)] : boxes.area;
     PrVec2 extent{area.right - area.left, area.bottom - area.top};
     if (isEmpty(painted) || !(extent.x > 0) || !(extent.y > 0))
         return false;
@@ -832,18 +836,28 @@ void drawPlaced(const PrLayoutBackgroundLayer& layer, const LayerPlacement& at, 
         {.brush = &brush, .composite = layer.composite, .blendMode = layer.blendMode, .edges = PrDrawEdges_Snapped});
 }
 
+// Sets `out` to the fill of a layer placed at `at`, if the layer paints as one fill: a gradient with no filter, whose
+// one tile covers what it paints, so that it draws without tiling. Returns false otherwise.
+bool placedFill(const LayoutCompounds* compounds, const PrLayoutBackgroundLayer& layer, const LayerPlacement& at,
+        LayoutBackgroundFill* out) {
+    bool once = at.tile.left <= at.rect.left && at.tile.right >= at.rect.right && at.tile.top <= at.rect.top &&
+        at.tile.bottom >= at.rect.bottom;
+    if (layer.kind != PrLayoutImageKind_Gradient || layer.filterCount != 0 || !once)
+        return false;
+    gradientFill(compounds, layer.gradient, at.tile, at.rect, layer.blendMode, layer.composite, out);
+    return true;
+}
+
 // Records one layer. Returns true if it drew. A layer whose image has not arrived draws nothing.
 bool paintLayer(LayoutTextures* PR_NULLABLE textures, const LayoutCompounds* compounds,
         const PrLayoutBackgroundLayer& layer, const LayoutBackgroundBoxes& boxes, PrDrawList* list) {
     LayerPlacement at{};
     if (!placeLayer(compounds, layer, boxes, &at))
         return false;
-    // A tile that covers what paints draws once, without tiling.
-    bool once = at.tile.left <= at.rect.left && at.tile.right >= at.rect.right && at.tile.top <= at.rect.top &&
-        at.tile.bottom >= at.rect.bottom;
-    if (layer.kind == PrLayoutImageKind_Gradient && layer.filterCount == 0 && once) {
-        drawGradient(compounds, layer.gradient, at.tile, at.rect, PrDrawEdges_Snapped, list, layer.blendMode,
-            layer.composite);
+    LayoutBackgroundFill fill{};
+    if (placedFill(compounds, layer, at, &fill)) {
+        drawFill(fill, PrDrawEdges_Snapped, list);
+        layoutBackgroundFillReset(&fill);
         return true;
     }
     PrDrawList* drawn = nullptr;
@@ -872,7 +886,7 @@ PrDrawList* placedList(LayoutTextures& textures, const PrLayoutBackgroundLayer& 
         .tile = at.tile,
         .size = at.size,
         .spacing = at.spacing,
-        .clip = rounded ? boxes.shapes[layer.clip] : PrCornerRect{},
+        .clip = rounded ? boxes.shapes[prLayoutBackgroundClipBox(layer.clip)] : PrCornerRect{},
         .repeatsX = uint8_t(at.repeatsX),
         .repeatsY = uint8_t(at.repeatsY),
         .sampling = sampling,
@@ -898,7 +912,7 @@ PrDrawList* placedList(LayoutTextures& textures, const PrLayoutBackgroundLayer& 
     }
     PrDrawList* list = prDrawListCreate();
     if (rounded)
-        prDrawListPushClipCornerRect(list, boxes.shapes[layer.clip], PrDrawEdges_Snapped);
+        prDrawListPushClipCornerRect(list, boxes.shapes[prLayoutBackgroundClipBox(layer.clip)], PrDrawEdges_Snapped);
     drawPlaced(layer, at, prDrawSourceList(drawing, PrRect{0, 0, at.size.x, at.size.y}), sampling, list);
     if (rounded)
         prDrawListPopClip(list);
@@ -1048,7 +1062,35 @@ void layoutBackgroundCountLayers(LayoutCompounds* compounds, const PrLayoutBackg
 
 void layoutBackgroundDrawGradient(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutGradient& g, PrRect box,
         PrRect rect, PrDrawEdges edges, PrDrawList* list) {
-    drawGradient(compounds, g, box, rect, edges, list);
+    LayoutBackgroundFill fill{};
+    gradientFill(compounds, g, box, rect, PrDrawBlendMode_Normal, PrDrawComposite_SourceOver, &fill);
+    drawFill(fill, edges, list);
+    layoutBackgroundFillReset(&fill);
+}
+
+PrDrawPaint layoutBackgroundFillPaint(const LayoutBackgroundFill& fill, PrDrawEdges edges) {
+    return PrDrawPaint{
+        .color = fill.color,
+        .brush = fill.brushed ? &fill.brush : nullptr,
+        .composite = fill.composite,
+        .blendMode = fill.blendMode,
+        .edges = edges,
+    };
+}
+
+bool layoutBackgroundFillOf(const LayoutCompounds* compounds, const PrLayoutBackgroundLayer& layer,
+        const LayoutBackgroundBoxes& boxes, LayoutBackgroundFill* out) {
+    LayerPlacement at{};
+    if (!placeLayer(compounds, layer, boxes, &at)) {
+        *out = LayoutBackgroundFill{.blendMode = layer.blendMode, .composite = layer.composite};
+        return true;
+    }
+    return placedFill(compounds, layer, at, out);
+}
+
+void layoutBackgroundFillReset(LayoutBackgroundFill* fill) {
+    fill->stops.reset();
+    fill->brushed = false;
 }
 
 void layoutBackgroundRound(LayoutBackgroundBoxes& boxes, const PrCornerRect& border, uint32_t used) {
@@ -1095,7 +1137,7 @@ bool layoutBackgroundPaintLayer(LayoutTextures* PR_NULLABLE textures, const Layo
         return paintLayer(textures, compounds, layer, boxes, list);
     // The layer is clipped to the curve of its box as well as to the box. The clip is recorded whether or not the layer
     // paints, so the layer counts as recorded.
-    prDrawListPushClipCornerRect(list, boxes.shapes[layer.clip], PrDrawEdges_Snapped);
+    prDrawListPushClipCornerRect(list, boxes.shapes[prLayoutBackgroundClipBox(layer.clip)], PrDrawEdges_Snapped);
     paintLayer(textures, compounds, layer, boxes, list);
     prDrawListPopClip(list);
     return true;

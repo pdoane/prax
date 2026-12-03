@@ -401,16 +401,31 @@ void dumpCommand(PrRawString* out, const PrDrawCommand& command) {
     appendText(out, "\n");
 }
 
-// Appends the list's commands at `depth`. The commands of each embedded list follow its Embed command, one level
-// deeper.
+// Returns the list that an image brush reads, or null for a brush that reads none.
+const PrDrawList* PR_NULLABLE sourceList(const PrDrawBrush* PR_NULLABLE brush) {
+    if (brush == nullptr || brush->kind != PrDrawBrushKind_Image || brush->image.source.kind != PrDrawSourceKind_List)
+        return nullptr;
+    return brush->image.source.list;
+}
+
+// Appends the list's commands at `depth`. The commands of each list that a command reads follow it, one level deeper:
+// an embedded list's, and the list of its brush or of its group's mask.
 void dumpList(PrRawString* out, const PrDrawList* list, uint32_t depth) {
     const RawArray<PrDrawCommand>& commands = drawListCommands(list);
     for (uint32_t i = 0; i < commands.count; ++i) {
+        const PrDrawCommand& command = commands.data[i];
         for (uint32_t k = 0; k < depth; ++k)
             appendText(out, "  ");
-        dumpCommand(out, commands.data[i]);
-        if (commands.data[i].kind == PrDrawCommandKind_Embed)
-            dumpList(out, commands.data[i].embed.list, depth + 1);
+        dumpCommand(out, command);
+        const PrDrawList* read = nullptr;
+        if (command.kind == PrDrawCommandKind_Embed)
+            read = command.embed.list;
+        else if (command.kind == PrDrawCommandKind_PushGroup)
+            read = command.group->mask != nullptr ? sourceList(&command.group->mask->brush) : nullptr;
+        else
+            read = sourceList(command.brush);
+        if (read != nullptr)
+            dumpList(out, read, depth + 1);
     }
 }
 

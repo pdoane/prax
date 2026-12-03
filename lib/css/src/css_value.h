@@ -107,7 +107,7 @@ struct CssValueNode {
     };
 };
 
-static_assert(sizeof(CssValueNode) == 16);
+PR_SIZE_AUDIT(CssValueNode, 16);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Value pools

@@ -559,6 +559,21 @@ TEST_CASE("CFF2 outlines read as cubics") {
     prFontRelease(font);
 }
 
+TEST_CASE("a font has color glyphs if color layers or bitmap strikes draw any of its glyphs") {
+    const char* colored[] = {
+        "ColrTestGlyphs.ttf", "NotoColorEmoji.subset.multiple_size_tables.ttf",
+        "TwemojiSmileySbix.ttf",
+    };
+    for (const char* name : colored) {
+        const PrFont* font = load(name);
+        CHECK(prFontHasColorGlyphs(font));
+        prFontRelease(font);
+    }
+    const PrFont* plain = load("Literata.ttf");
+    CHECK_FALSE(prFontHasColorGlyphs(plain));
+    prFontRelease(plain);
+}
+
 TEST_CASE("color glyphs paint as balanced pushes and pops") {
     const PrFont* font = load("ColrTestGlyphs.ttf");
     CHECK(prFontPaletteCount(font) >= 1);

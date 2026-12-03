@@ -309,22 +309,28 @@ void addLayer(LayoutTree* tree, LayoutScene* scene, LayoutNodeIndex node, const 
     layer.scrollCount = chunk->scrolls.count;
     layer.segmentStart = scene->segments.count;
     layer.segmentCount = chunk->segments.count;
-    uint32_t fixedAt = 0;
+    uint32_t pinnedAt = 0;
     uint32_t outlinesAt = 0;
     for (uint32_t i = 0; i < chunk->segments.count; ++i) {
         const LayoutPaintSegment& segment = chunk->segments.data[i];
         prDrawListRetain(segment.list);
-        uint32_t fixed = 0;
-        if (fixedAt < chunk->fixed.count && chunk->fixed.data[fixedAt].segment == i) {
-            scene->fixedClips.push(chunk->fixed.data[fixedAt++].clip);
-            fixed = scene->fixedClips.count;
+        uint32_t pinned = 0;
+        if (pinnedAt < chunk->pinned.count && chunk->pinned.data[pinnedAt].segment == i) {
+            const LayoutPaintPinning& held = chunk->pinned.data[pinnedAt++].pinning;
+            if (held.mask != nullptr)
+                prDrawListRetain(held.mask);
+            scene->pinned.push(held);
+            pinned = scene->pinned.count;
         }
         bool outlines = outlinesAt < chunk->outlines.count && chunk->outlines.data[outlinesAt] == i;
         if (outlines)
             ++outlinesAt;
         scene->segments.push(LayoutSceneSegment{
-            segment.list, resolve(tree, scene, index, base, segment.scroll),
-            segment.offset, fixed, outlines,
+            .list = segment.list,
+            .scroll = resolve(tree, scene, index, base, segment.scroll),
+            .offset = segment.offset,
+            .pinned = pinned,
+            .outlines = outlines,
         });
     }
     layer.slotStart = scene->slots.count;
@@ -592,18 +598,49 @@ struct Player {
         return total;
     }
 
-    // Plays a segment of the layer at `layer`, in its container. A segment fixed to the viewport is clipped where its
-    // box is, and its list is moved back by the scroll offsets, so that it stays with the viewport.
+    // Plays a segment of the layer at `layer`, in its container. A pinned segment is clipped and masked at the
+    // segment's position. Its list is moved back by the scroll offsets that it ignores: every open container's offset
+    // for a list pinned to the viewport, or its own container's offset for one pinned to the scrollport.
     void segment(uint32_t layer, const LayoutSceneSegment& segment) {
         enter(segment.scroll, frames.frame.data[layer]);
         PrLayoutVec at = frames.origin.data[layer] + segment.offset;
-        if (segment.fixed == 0) {
+        if (segment.pinned == 0) {
             prDrawListEmbed(list, segment.list, layoutOffset(at));
             return;
         }
-        PrLayoutRect clip = layoutRectMoved(scene->fixedClips.data[segment.fixed - 1], at);
-        prDrawListPushClipRect(list, prLayoutRectToPx(clip), PrDrawEdges_Snapped);
-        prDrawListEmbed(list, segment.list, layoutOffset(scrolled()));
+        const LayoutPaintPinning& pinned = scene->pinned.data[segment.pinned - 1];
+        // The offset of the list from the segment. A list pinned to the scrollport is in its container's content, which
+        // enter left open.
+        PrLayoutVec moved = kLayoutVecZero;
+        if (pinned.pin == LayoutPaintPin_Viewport) {
+            moved = scrolled() - at;
+        } else {
+            PR_ASSERT(pinned.pin == LayoutPaintPin_Scrollport && open.count != 0 && open.last() == segment.scroll);
+            moved = offsets[segment.scroll];
+        }
+        prDrawListPushClipRect(list, prLayoutRectToPx(layoutRectMoved(pinned.clip, at)), PrDrawEdges_Snapped);
+        prDrawListPushTransformDAffine2(list, layoutTranslation(at));
+        bool grouped = pinned.mask != nullptr || pinned.blendMode != PrDrawBlendMode_Normal ||
+            pinned.composite != PrDrawComposite_SourceOver;
+        PrDrawMask mask{};
+        PrDrawGroup group = prDrawGroupDefault();
+        if (grouped) {
+            // The mask covers whole pixels, so that its texels align with pixels.
+            PrRect box = prLayoutRectToPx(pinned.clip);
+            PrRect area{prF32Floor(box.left), prF32Floor(box.top), prF32Ceil(box.right), prF32Ceil(box.bottom)};
+            group.bounds = area;
+            group.blendMode = pinned.blendMode;
+            group.composite = pinned.composite;
+            if (pinned.mask != nullptr) {
+                mask = prDrawMaskFromList(pinned.mask, area, PrDrawMaskMode_Alpha, PrColorSpace_Srgb);
+                group.mask = &mask;
+            }
+            prDrawListPushGroup(list, &group);
+        }
+        prDrawListEmbed(list, segment.list, layoutOffset(moved));
+        if (grouped)
+            prDrawListPopGroup(list);
+        prDrawListPopTransform(list);
         prDrawListPopClip(list);
     }
 
@@ -956,9 +993,9 @@ struct ScrollFinder {
                 }
                 if (segmentNext && (!slotNext || !before(slotAt, segmentAt))) {
                     const LayoutSceneSegment& segment = scene->segments.data[l.segmentStart + g++];
-                    // A segment fixed to the viewport paints a background, which its box's other segments hold too. An
-                    // outline takes no pointer.
-                    if (segment.fixed != 0 || segment.outlines)
+                    // A pinned segment paints a background, which the box's other segments also hold. An outline does
+                    // not take the pointer.
+                    if (segment.pinned != 0 || segment.outlines)
                         continue;
                     while (t < takenEnd && scene->taken.data[t].segment < g - 1)
                         ++t;
@@ -1366,7 +1403,9 @@ void layoutSceneDestroy(LayoutScene* scene) {
     for (uint32_t i = 0; i < scene->canvasRuns.count; ++i)
         prDrawListRelease(scene->canvasRuns.data[i].list);
     scene->canvasRuns.reset();
-    scene->fixedClips.reset();
+    for (uint32_t i = 0; i < scene->pinned.count; ++i)
+        prDrawListRelease(scene->pinned.data[i].mask);
+    scene->pinned.reset();
     for (uint32_t i = 0; i < scene->segments.count; ++i)
         prDrawListRelease(scene->segments.data[i].list);
     for (uint32_t i = 0; i < scene->effects.count; ++i)

@@ -707,10 +707,15 @@ LayoutStyleTraits layoutStyleTraitsFromIndex(const LayoutStyles* styles, PrLayou
     const PrLayoutDecorationStyle& decoration =
         layoutTableAt(styles->decoration, record.groups[PrLayoutGroup_Decoration]);
     bool fixedBackground = false;
+    bool textClip = decoration.backgroundClip == PrLayoutBackgroundClip_Text;
+    bool localBackground = decoration.backgroundAttachment == PrLayoutBackgroundAttachment_Local;
     if (decoration.backgroundLayers != kPrLayoutBackgroundNone) {
         const LayoutBackground& layers = layoutBackgroundAt(&styles->backgrounds, decoration.backgroundLayers);
-        for (uint32_t i = 0; i < layers.count && !fixedBackground; ++i)
-            fixedBackground = layers.layers[i].attachment == PrLayoutBackgroundAttachment_Fixed;
+        for (uint32_t i = 0; i < layers.count; ++i) {
+            fixedBackground = fixedBackground || layers.layers[i].attachment == PrLayoutBackgroundAttachment_Fixed;
+            localBackground = localBackground || layers.layers[i].attachment == PrLayoutBackgroundAttachment_Local;
+            textClip = textClip || layers.layers[i].clip == PrLayoutBackgroundClip_Text;
+        }
     }
     LayoutChildren children =
         layoutChildrenFromBox(box, layoutTableAt(styles->math, record.groups[PrLayoutGroup_Math]).kind);
@@ -743,6 +748,8 @@ LayoutStyleTraits layoutStyleTraitsFromIndex(const LayoutStyles* styles, PrLayou
         .composites = effects.opacity < 1 || effects.layer || grouped,
         .transforms = transforms,
         .fixedBackground = fixedBackground,
+        .textClip = textClip,
+        .scrolledBackground = textClip || localBackground,
         .outlined = decoration.outlineStyle != PrDrawBorderStyle_None && decoration.outlineWidth > kLayoutUnitZero,
         .wholeTablePart = (moved || layered || box.zIndexed || box.stacks || contained) &&
             (layoutDisplayIsRowGroup(box.display) ||

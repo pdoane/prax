@@ -51,7 +51,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-align                    |     296/296 |     4044/5364 |   75.3% |
 | css/css-anchor-position          |     520/526 |   10379/13918 |   74.5% |
 | css/css-animations               |     206/207 |     1201/1509 |   79.5% |
-| css/css-backgrounds              |     858/859 |     6364/6946 |   91.6% |
+| css/css-backgrounds              |     858/859 |     6381/6946 |   91.8% |
 | css/css-borders                  |     181/181 |     1428/1670 |   85.5% |
 | css/css-box                      |     148/148 |      960/1132 |   84.8% |
 | css/css-break                    |   1250/1250 |     1014/1915 |   52.9% |
@@ -133,7 +133,7 @@ their rows; the diff of a change to it is what the change did.
 | web-animations/interfaces        |       46/47 |       702/868 |   80.8% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       30/34 |       378/404 |   93.5% |
-| **total**                        | 32328/32502 | 177439/214077 |   82.8% |
+| **total**                        | 32328/32502 | 177456/214077 |   82.8% |
 
 ## dom
 

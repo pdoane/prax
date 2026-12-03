@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>background-clip: text as the text scrolls</title>
+<link rel=stylesheet href=../shared/page.css>
+<style>
+  figure { margin-right: 10px; }
+  .sc { width: 140px; height: 80px; margin: 10px; overflow: hidden; outline: 1px dashed rgba(31, 36, 48, 0.4); }
+  .sc div { padding: 0 6px; }
+  .t { font: 700 16px/20px sans-serif; color: transparent; background: linear-gradient(#4f81bd 40px, #d68a3c 40px) no-repeat; background-clip: text; }
+  .local { background-attachment: local; }
+  .auto { overflow: auto; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Backgrounds 4 · 2.8 Painting Area: the background-clip property</div>
+  <h1>background-clip: text as the text scrolls</h1>
+  <p class=pr-lede><q>text: The background is painted within (clipped to) the intersection of the border box and the
+  geometry of the text including any decorations and emphasis marks in the element and its in-flow and floated
+  descendants.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-backgrounds-4/#background-clip">CSS Backgrounds 4 §2.8</a></span>
+  Each dashed box, 140 by 80, scrolls eight lines 20px apart, its background blue in its top 40px and orange
+  below.</p>
+</header>
+
+<section>
+  <h2>scroll: the background stays, the text moves through it</h2>
+  <p><q>scroll: The background is fixed with regard to the box itself and does not scroll with its contents.</q></p>
+  <figure>
+    <div class="pr-stage pr-medium"><div class="sc t"><div>line 1</div><div>line 2</div><div>line 3</div><div>line 4</div><div>line 5</div><div>line 6</div><div>line 7</div><div>line 8</div></div></div>
+    <figcaption>Not scrolled: lines 1 and 2 blue, 3 and 4 orange.</figcaption>
+  </figure>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-medium"><div class="sc t" data-scroll=40><div>line 1</div><div>line 2</div><div>line 3</div><div>line 4</div><div>line 5</div><div>line 6</div><div>line 7</div><div>line 8</div></div></div>
+    <figcaption>Scrolled 40px: lines 3 and 4 blue, 5 and 6 orange. <span class=pr-flag>Chrome</span> Lines 1 to 4, unscrolled.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-medium"><div class="sc t auto"><div>line 1</div><div>line 2</div><div>line 3</div><div>line 4</div><div>line 5</div><div>line 6</div><div>line 7</div><div>line 8</div></div></div>
+    <figcaption>Scroll it: each line is blue in the box's top 40px.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>local: the background moves with the text</h2>
+  <p><q>local: The background is fixed with regard to the box's contents</q>: blue in their top 40px.</p>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-medium"><div class="sc t local" data-scroll=40><div>line 1</div><div>line 2</div><div>line 3</div><div>line 4</div><div>line 5</div><div>line 6</div><div>line 7</div><div>line 8</div></div></div>
+    <figcaption>Scrolled 40px: lines 3 to 6 orange. <span class=pr-flag>Chrome</span> Lines 1 to 4, unscrolled. <span class=pr-flag>Safari</span> Lines 5 and 6 only.</figcaption>
+  </figure>
+</section>
+
+<script>
+const scroll = () => { for (const s of document.querySelectorAll("[data-scroll]")) s.scrollTop = Number(s.dataset.scroll); };
+scroll();
+addEventListener("load", scroll);
+</script>
+</body>
+</html>

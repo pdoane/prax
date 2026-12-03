@@ -711,7 +711,7 @@ void drawImageLayer(LayoutTextures* textures, const LayoutCompounds* compounds, 
     out->mode = layer.mode == PrLayoutMaskMode_Luminance ? PrDrawMaskMode_Luminance : PrDrawMaskMode_Alpha;
     out->space = PrColorSpace_Srgb;
     boxes.area = layer.unclipped ? ink : PrRect{};
-    out->area = layer.unclipped ? ink : boxes.boxes[layer.image.clip];
+    out->area = layer.unclipped ? ink : boxes.boxes[prLayoutBackgroundClipBox(layer.image.clip)];
     if (layer.image.kind == PrLayoutImageKind_None || prRectIsEmpty(out->area))
         return;
     PrLayoutBackgroundLayer image = layer.image;
@@ -818,7 +818,7 @@ bool resolveMask(const LayoutTree* tree, PrLayoutMaskIndex index, const LayoutBa
     const LayoutStyles* styles = tree->styles;
     const LayoutEffectEntry& entry = layoutEffectAt(&styles->effectLists, LayoutEffectKind_Mask, index);
     const PrLayoutMask& mask = entry.mask;
-    PrRect border = boxes.boxes[PrLayoutBackgroundBox_BorderBox];
+    PrRect border = boxes.boxes[PrLayoutVisualBox_BorderBox];
     RawArray<DrawnLayer> layers;
     RawArray<PrDrawComposite> operators;
     bool draws = true;
@@ -906,10 +906,9 @@ EffectBoxes boxesOf(const LayoutTree* tree, const LayoutFragment* PR_NULLABLE fr
             r.right - sign * by[PrRectSide_Right], r.bottom - sign * by[PrRectSide_Bottom],
         };
     };
-    out.boxes.boxes[PrLayoutBackgroundBox_BorderBox] = border;
-    out.boxes.boxes[PrLayoutBackgroundBox_PaddingBox] = inset(border, out.widths, 1);
-    out.boxes.boxes[PrLayoutBackgroundBox_ContentBox] = inset(out.boxes.boxes[PrLayoutBackgroundBox_PaddingBox],
-        out.paddings, 1);
+    out.boxes.boxes[PrLayoutVisualBox_BorderBox] = border;
+    out.boxes.boxes[PrLayoutVisualBox_PaddingBox] = inset(border, out.widths, 1);
+    out.boxes.boxes[PrLayoutVisualBox_ContentBox] = inset(out.boxes.boxes[PrLayoutVisualBox_PaddingBox], out.paddings, 1);
     out.margin = inset(border, out.margins, -1);
     return out;
 }
@@ -919,7 +918,7 @@ EffectBoxes boxesOf(const LayoutTree* tree, const LayoutFragment* PR_NULLABLE fr
 // grown by the margins for the margin box as a shadow's spread grows them.
 PrCornerRect referenceShape(const LayoutStyles* styles, const PrLayoutDecorationStyle& decoration,
         const EffectBoxes& boxes, PrLayoutGeometryBox which) {
-    PrCornerRect border = layoutBorderShape(styles, decoration, boxes.boxes.boxes[PrLayoutBackgroundBox_BorderBox]);
+    PrCornerRect border = layoutBorderShape(styles, decoration, boxes.boxes.boxes[PrLayoutVisualBox_BorderBox]);
     switch (which) {
         case PrLayoutGeometryBox_PaddingBox: return prCornerRectInset(border, boxes.widths);
         case PrLayoutGeometryBox_ContentBox: {

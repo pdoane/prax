@@ -1241,6 +1241,18 @@ own boxes, as `box-decoration-break: clone` does. A scroll container's layers th
 are recorded with the content, so they scroll with it. They are placed and painted in the scrollable overflow area. The
 background color goes with them if the bottom layer is attached to the content.
 
+A background color or layer clipped to text (css-backgrounds-4/#valdef-background-clip-text) paints within the coverage
+of the text in its box's flow: the glyphs and text decorations of the box and of its in-flow and floated descendants,
+recorded opaque into a list of their own by a walk of the flow. Each fragment of an inline box masks with the text of
+its own line. Consecutive text-clipped parts paint as one run: a group masked by the coverage, which blends and
+composites as the run's bottom part does. A run in place of one part that paints as one fill, a color or a gradient
+drawn once, paints instead as the text itself in that fill, with no group and no mask, unless a font of the text has
+color glyphs, which paint their own colors under any fill. Where glyphs overlap they then composite twice, as they do in
+the text's own color. A scroll container's coverage is recorded with its content, so it scrolls with the text. A
+text-clipped part attached to the box, or fixed to the viewport, must stay in place while that text scrolls, so its run
+is a pinned segment: a segment whose list the scene moves back by the scroll that it ignores, within the segment's clip
+and the coverage as a mask, both of which move with the segment.
+
 A layer blends with the layers below it and the background color by its blend mode, or composites onto them by
 plus-lighter (compositing-1/#background-blend-mode). A background whose layers blend is an isolated group of its color
 and layers, so that nothing beneath the box shows through the blending. A background whose layers all blend normally
@@ -1266,7 +1278,7 @@ records no fill for the canvas, and the root's background layers play over the c
 the scene in the same pass lets the scene fill its canvas.
 
 A layer fixed to the viewport (`fixed`) is sized and placed in the viewport and recorded in the viewport's space, in a
-segment of its own. The segment keeps its box's clip. The scene plays the layer within that clip and offsets it by the
+pinned segment. The segment keeps its box's clip. The scene plays the layer within that clip and offsets it by the
 scroll offsets around it, so the layer stays in place on screen while its box scrolls. If a transform applies to the
 box, the layer is placed as a scrolling layer is (css-transforms-1/#transform-rendering). A change of the viewport's
 extent records again the boxes that have a fixed layer.

@@ -737,13 +737,21 @@ enum {
 };
 typedef uint8_t PrLayoutObjectFit;
 
-// The box that a background is positioned in or painted within (css-backgrounds-3/#background-origin).
+// The area that a background paints within (css-backgrounds-4/#background-clip): one of the box's boxes, with the value
+// of its PrLayoutVisualBox, or its text. Text is the glyphs and text decorations of the box and of its in-flow and
+// floated descendants, within the border box (css-backgrounds-4/#valdef-background-clip-text).
 enum {
-    PrLayoutBackgroundBox_BorderBox,
-    PrLayoutBackgroundBox_PaddingBox,
-    PrLayoutBackgroundBox_ContentBox,
+    PrLayoutBackgroundClip_BorderBox,
+    PrLayoutBackgroundClip_PaddingBox,
+    PrLayoutBackgroundClip_ContentBox,
+    PrLayoutBackgroundClip_Text,
 };
-typedef uint8_t PrLayoutBackgroundBox;
+typedef uint8_t PrLayoutBackgroundClip;
+
+// Returns the box that bounds a background clipped by `clip`: the box that `clip` names, or the border box for Text.
+static inline PrLayoutVisualBox prLayoutBackgroundClipBox(PrLayoutBackgroundClip clip) {
+    return clip == PrLayoutBackgroundClip_Text ? PrLayoutVisualBox_BorderBox : (PrLayoutVisualBox)clip;
+}
 
 // A box's background layers, by their place in their tree's table of backgrounds (prLayoutBackgroundIntern).
 typedef uint32_t PrLayoutBackgroundIndex;
@@ -833,7 +841,7 @@ typedef struct PrLayoutDecorationStyle {
     PrDrawBorderStyle borderStyle[PrRectSide_Count];
     PrDrawBorderStyle outlineStyle;
     PrLayoutObjectFit objectFit;
-    PrLayoutBackgroundBox backgroundClip;
+    PrLayoutBackgroundClip backgroundClip;
     PrLayoutBackgroundAttachment backgroundAttachment;
     PrDrawBorderStyle columnRuleStyle;
     PrLayoutTextDecorationLines textDecorationLine;
@@ -1195,8 +1203,8 @@ typedef struct PrLayoutBackgroundLayer {
     PrLayoutBackgroundRepeat repeatX;
     PrLayoutBackgroundRepeat repeatY;
     PrLayoutBackgroundAttachment attachment;
-    PrLayoutBackgroundBox origin;               // the box that it is positioned and sized in
-    PrLayoutBackgroundBox clip;                 // the box that it paints within
+    PrLayoutVisualBox origin;               // the box that it is positioned and sized in
+    PrLayoutBackgroundClip clip;            // what it paints within
     PrLayoutBackgroundSize size;
 
     // How the layer composites onto the layers below it and the background color
@@ -1339,7 +1347,7 @@ PrLayoutEffectStyle prLayoutEffectStyleRecord(const PrLayoutTree* tree, PrLayout
 
 // The box that a basic shape, a clip path or a mask layer is placed in (css-masking-1/#typedef-geometry-box). For a box
 // with CSS layout, fill-box is the content box, and stroke-box and view-box are the border box. The first three have
-// the values of PrLayoutBackgroundBox.
+// the values of PrLayoutVisualBox.
 enum {
     PrLayoutGeometryBox_BorderBox,
     PrLayoutGeometryBox_PaddingBox,
