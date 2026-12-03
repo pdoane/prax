@@ -81,4 +81,17 @@ bool cssGridAreasFold(CssValuePool* pool, uint32_t first, uint32_t count) {
     return true;
 }
 
+bool cssGridTrackListValid(const CssValuePool* pool, uint32_t first, uint32_t count) {
+    if (count == 0 || !cssValueIsKeyword(&pool->values.data[first], PrCssKeyword_Subgrid))
+        return true;
+    uint32_t fills = 0;
+    for (uint32_t i = first; i < first + count; i += pool->values.data[i].next) {
+        const CssValueNode* value = &pool->values.data[i];
+        if (cssValueIsFunction(value, PrCssKeyword_Repeat) && value->next > 1 &&
+                cssValueIsKeyword(&pool->values.data[i + 1], PrCssKeyword_AutoFill))
+            ++fills;
+    }
+    return fills <= 1;
+}
+
 } // namespace pr_impl

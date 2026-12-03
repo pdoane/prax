@@ -1246,6 +1246,10 @@ uint32_t prLayoutNodeGridLineNames(const PrLayoutTree* tree, PrLayoutNode node, 
             out[count] = PrLayoutGridLineName{uint32_t(int32_t(line) + tracks.explicitStart), name};
         ++count;
     };
+    if (tracks.subgridded) {
+        layoutGridTracksEachSubgridName(list, tracks.count, add);
+        return count;
+    }
     uint32_t repetitions = list.repeat != PrLayoutGridRepeat_None ? tracks.repetitions : 0;
     uint32_t shift = repetitions != 0 ? list.repeatCount * (repetitions - 1) : 0;
     for (uint32_t i = 0; i < list.nameCount; ++i) {
@@ -1261,6 +1265,13 @@ uint32_t prLayoutNodeGridLineNames(const PrLayoutTree* tree, PrLayoutNode node, 
             add(list.names[i].line + shift, list.names[i].name);
     }
     return count;
+}
+
+bool prLayoutNodeGridIsSubgridded(const PrLayoutTree* tree, PrLayoutNode node, PrLayoutGridAxis axis) {
+    const LayoutFragment* fragment = placedBoxOf(tree, node);
+    if (fragment == nullptr || (fragment->flags & LayoutFragmentFlag_Grid) == 0)
+        return false;
+    return layoutFragmentGridTracks(fragment, axis).subgridded;
 }
 
 PrStringView prLayoutNameText(const PrLayoutTree* tree, PrLayoutName name) {

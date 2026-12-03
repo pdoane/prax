@@ -314,17 +314,16 @@ PR_NOINLINE const LayoutCacheEntry* PR_NULLABLE resizedEntry(const LayoutState& 
     return &rekeyed;
 }
 
-// Returns true if the space holds inputs beyond its sizes that the context record of an entry keeps: outside markers,
-// or the inputs that a table gives a cell.
+// Returns true if the space holds inputs that the context record of an entry keeps: outside markers, or inputs beyond
+// its size requests (LayoutSpace::extras).
 bool hasExtras(const LayoutSpace& space) {
-    return !layoutLineExtentIsEmpty(space.marker) || space.cell != nullptr || space.stretch != nullptr;
+    return !layoutLineExtentIsEmpty(space.marker) || space.extrasKind != LayoutSpaceExtras_None;
 }
 
-// Returns true if the context record of an entry holds the same outside markers as `space`, the same inputs from a
-// table to a cell, and the same stretch size constraint.
+// Returns true if the context record of an entry holds the same outside markers as `space`, and the same inputs beyond
+// its size requests.
 bool sameExtras(const LayoutCacheContext& context, const LayoutSpace& space) {
-    return context.marker == space.marker && layoutCellSpacesEqual(context.cell, layoutCellSpaceFromSpace(space)) &&
-        layoutMathStretchesEqual(context.stretch, layoutMathStretchFromSpace(space));
+    return context.marker == space.marker && layoutSpaceExtrasMatch(context.extras, space);
 }
 
 // Returns the entry of `node` if it was laid out in `space` at `requests` and nothing in its subtree has changed since,
@@ -548,7 +547,7 @@ bool recordHolds(const LayoutState& state, LayoutNodeIndex node, const LayoutMea
     if ((r.flags & LayoutCacheFlag_Measured) == 0 || (r.flags & LayoutCacheFlag_Requests) != requestFlags(&requests) ||
             r.mode != space.mode || r.available != availableKey(space, &requests) ||
             (kind == LayoutMeasureKind_Baselines && (r.flags & LayoutCacheFlag_SizeOnly) != 0) ||
-            !layoutCellSpacesEqual(r.cell, layoutCellSpaceFromSpace(space)))
+            !layoutSpaceExtrasMatch(r.extras, space))
         return false;
     bool readsBlockBase = (r.flags & LayoutResultFlag_ReadsBlockBase) != 0;
     if ((readsBlockBase || (r.flags & LayoutCacheFlag_BlockFixed) != 0) &&
@@ -796,8 +795,7 @@ void layoutCacheStore(LayoutState& state, LayoutNodeIndex node, const LayoutSpac
     if (hasExtras(space)) {
         LayoutCacheContext& extras = contextOf(tree->cache, entry);
         extras.marker = space.marker;
-        extras.cell = layoutCellSpaceFromSpace(space);
-        extras.stretch = layoutMathStretchFromSpace(space);
+        extras.extras = layoutSpaceExtrasKey(space);
         entry.flags |= LayoutCacheFlag_SpaceExtras;
     }
     if (reads == nullptr)
@@ -880,7 +878,7 @@ void layoutCacheStoreMeasure(LayoutState& state, LayoutNodeIndex node, const Lay
         .flags = LayoutCacheFlags(flags | requestFlags(&requests) | LayoutCacheFlag_Measured |
             (kind == LayoutMeasureKind_Size ? LayoutCacheFlag_SizeOnly : 0)),
         .blockSize = blockSize,
-        .cell = layoutCellSpaceFromSpace(space),
+        .extras = layoutSpaceExtrasKey(space),
     };
     layoutBaselinesKeep(slots[0].baselines, first, last);
 }
@@ -907,7 +905,7 @@ bool layoutCacheFindIntrinsic(LayoutState& state, LayoutNodeIndex node, const La
     if (!state.reuse || node >= cache.intrinsics.count)
         return false;
     const LayoutIntrinsicEntry& entry = cache.intrinsics.data[node];
-    if (!entry.valid || entry.mode != input.mode ||
+    if (!entry.valid || entry.mode != input.mode || entry.subgrid != layoutSubgridKey(input.subgrid) ||
             (entry.readsPercentBlock && entry.percentBlock != input.percentBlock) ||
             (entry.readsFallback && entry.fallback != input.fallback))
         return false;
@@ -935,6 +933,7 @@ void layoutCacheStoreIntrinsic(LayoutState& state, LayoutNodeIndex node, const L
         .maxContent = sizes.maxContent,
         .percentBlock = input.percentBlock,
         .fallback = input.fallback,
+        .subgrid = layoutSubgridKey(input.subgrid),
         .mode = input.mode,
         .valid = true,
         .measured = cache.intrinsics.data[node].measured,

@@ -56,6 +56,9 @@ struct LayoutContentInput {
     bool scrolls;                           // true for a scroll container, whose scrollable overflow holds the item
                                             // margin boxes
     LayoutContentGoal goal;
+
+    // What a parent grid gives the box as a subgrid, from the box's space (LayoutSpace::extras), or null.
+    const LayoutSubgridSpace* PR_NULLABLE subgrid;
 };
 
 // What the content of a box that establishes an independent formatting context gives its shell: the block size of the

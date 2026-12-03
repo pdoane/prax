@@ -143,17 +143,24 @@ void layoutGridTemplatesInit(LayoutGridTemplates* templates) {
 
 PrLayoutGridTracksIndex layoutGridTemplatesInternTracks(LayoutGridTemplates* templates, LayoutCompounds* compounds,
         const PrLayoutGridTrackList& list) {
-    if (list.trackCount == 0)
+    if (list.trackCount == 0 && !list.subgrid)
         return kPrLayoutGridTracksNone;
-    PR_ASSERT(list.repeat == PrLayoutGridRepeat_None ||
+    // A subgrid's list names lines and has no tracks. Its only repetition is auto-fill, which fills its span.
+    PR_ASSERT(!list.subgrid || (list.trackCount == 0 && list.repeat != PrLayoutGridRepeat_AutoFit));
+    PR_ASSERT(list.subgrid || list.repeat == PrLayoutGridRepeat_None ||
         (list.repeatCount != 0 && list.repeatStart + list.repeatCount <= list.trackCount));
+    PR_ASSERT(!list.subgrid || list.repeat == PrLayoutGridRepeat_None ||
+        (list.repeatCount != 0 && list.repeatStart <= list.lineCount));
     for (uint32_t i = 0; i < list.trackCount; ++i)
         PR_ASSERT(isBreadth(list.tracks[i].min) && isBreadth(list.tracks[i].max));
     PrLayoutGridRepeat repeat = list.repeat;
     uint32_t repeatStart = repeat != PrLayoutGridRepeat_None ? list.repeatStart : 0;
     uint32_t repeatCount = repeat != PrLayoutGridRepeat_None ? list.repeatCount : 0;
     uint32_t repeatNameCount = repeat != PrLayoutGridRepeat_None ? list.repeatNameCount : 0;
+    uint32_t lineCount = list.subgrid ? list.lineCount : 0;
     RawArray<uint8_t> key;
+    appendKey(key, &list.subgrid, sizeof list.subgrid);
+    appendCount(key, lineCount);
     appendCount(key, list.trackCount);
     appendKey(key, list.tracks, sizeof(PrLayoutGridTrack) * list.trackCount);
     appendCount(key, list.nameCount);
@@ -173,6 +180,9 @@ PrLayoutGridTracksIndex layoutGridTemplatesInternTracks(LayoutGridTemplates* tem
         entry.repeatCount = repeatCount;
         entry.repeatNames = copyOf(list.repeatNames, repeatNameCount);
         entry.repeatNameCount = repeatNameCount;
+        entry.subgrid = list.subgrid;
+        entry.lineCount = lineCount;
+        entry.live = true;
         countTracks(compounds, entry.tracks, entry.trackCount, 1);
     });
 }
@@ -232,7 +242,7 @@ void layoutGridTemplatesCollect(LayoutGridTemplates* templates, LayoutCompounds*
     for (uint32_t k = 0; k < tracks.candidates.count; ++k) {
         uint32_t i = tracks.candidates.data[k];
         LayoutGridTracksEntry& entry = tracks.entries.data[i];
-        if (entry.tracks == nullptr || entry.references != 0)
+        if (!entry.live || entry.references != 0)
             continue;
         tracks.index.erase(entry.hash, i);
         countTracks(compounds, entry.tracks, entry.trackCount, 0xffffffffu);
@@ -258,7 +268,7 @@ bool layoutGridTemplatesVerify(const LayoutGridTemplates* templates) {
     const LayoutGridTable<LayoutGridAreasEntry>& areas = templates->areas;
     return layoutCandidatesCover(tracks.candidates, tracks.entries.count, [&](uint32_t i) {
         const LayoutGridTracksEntry& entry = tracks.entries.data[i];
-        return entry.tracks != nullptr && entry.references == 0;
+        return entry.live && entry.references == 0;
     }) && layoutCandidatesCover(areas.candidates, areas.entries.count, [&](uint32_t i) {
         const LayoutGridAreasEntry& entry = areas.entries.data[i];
         return entry.live && entry.references == 0;

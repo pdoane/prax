@@ -90,15 +90,6 @@ PrLayoutVec prLayoutNodeContentExtent(const PrLayoutTree* tree, PrLayoutNode nod
 // negative size for an inline box, text, an element that generates no box, or an erased node.
 PrLayoutUnit prLayoutNodeContainingInlineSize(const PrLayoutTree* tree, PrLayoutNode node);
 
-// An axis of a grid (css-grid-1/#grid-concepts): its columns, along the grid container's inline axis, or its rows,
-// along its block axis.
-enum {
-    PrLayoutGridAxis_Columns,
-    PrLayoutGridAxis_Rows,
-    PrLayoutGridAxis_Count,
-};
-typedef uint8_t PrLayoutGridAxis;
-
 // Writes up to `capacity` of the used sizes of the tracks of the grid container `node` along `axis` to `out`, from the
 // start of its implicit grid, as its last layout sized them, and returns the number of its tracks. A collapsed track's
 // size is zero (css-grid-1/#collapsed-grid-track). Returns zero if `node` is not a grid container with a box.
@@ -107,11 +98,18 @@ uint32_t prLayoutNodeGridTrackSizes(const PrLayoutTree* tree, PrLayoutNode node,
 
 // Writes up to `capacity` of the names that the template of the grid container `node` gives the lines along `axis` to
 // `out`, and returns the number of names. Each name's line is counted from the start of the implicit grid of the
-// container's last layout, whose automatic repetition is repeated as that layout repeated it. The names are in order of
-// their lines, and those of one line in the order that the template gives them. Names that areas give their edges are
-// not among them. Returns zero if `node` is not a grid container with a box.
+// container's last layout, whose automatic repetition is repeated as that layout repeated it. Along an axis that the
+// layout subgridded, they are the names of the container's own <line-name-list>, whose auto-fill repetition repeats as
+// many times as fit the lines of its span (css-grid-2/#resolved-track-list-subgrid). The names are in order of their
+// lines, and those of one line in the order that the template gives them. Names that areas give their edges, and names
+// that a parent grid gives a subgrid's lines, are not among them. Returns zero if `node` is not a grid container with a
+// box.
 uint32_t prLayoutNodeGridLineNames(const PrLayoutTree* tree, PrLayoutNode node, PrLayoutGridAxis axis,
     PrLayoutGridLineName* PR_NULLABLE out, uint32_t capacity);
+
+// Returns true if the last layout of the grid container `node` took its tracks along `axis` from its parent grid, as a
+// subgrid (css-grid-2/#subgrids). Returns false if `node` is not a grid container with a box.
+bool prLayoutNodeGridIsSubgridded(const PrLayoutTree* tree, PrLayoutNode node, PrLayoutGridAxis axis);
 
 // Returns the text that the tree interned for `name` (prLayoutNameIntern), valid for the tree's life.
 PrStringView prLayoutNameText(const PrLayoutTree* tree, PrLayoutName name);

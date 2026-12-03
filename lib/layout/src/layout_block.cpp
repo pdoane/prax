@@ -52,7 +52,8 @@ struct LayoutBandsMemo {
     LayoutNodeIndex node;
     LayoutNodeIndex parent;
     LayoutStoredSpace space;
-    LayoutContentInput input;
+    LayoutContentInput input;       // with `content` and `subgrid` null
+    uint64_t subgrid;               // the key of the input's `subgrid` (layoutSubgridKey)
     PrLayoutUnit axisSize;
     PrLayoutUnit axisEdges;
     PrLayoutUnit percentBlock;
@@ -179,7 +180,13 @@ PrLayoutUnit inlineSizeOf(LayoutState& state, LayoutNodeIndex node, const Layout
     bool measured = false;
     auto keyword = [&](PrLayoutLength length) {
         if (!measured) {
-            LayoutIntrinsicInput input{measure, space.percentBlock, layoutUnit(-1), space.fallback};
+            LayoutIntrinsicInput input{
+                .mode = measure,
+                .percentBlock = space.percentBlock,
+                .blockLimit = layoutUnit(-1),
+                .fallback = space.fallback,
+                .subgrid = layoutSpaceSubgrid(space),
+            };
             // An anonymous table has no edges, and nothing caches its sizes.
             if (runLast != kPrLayoutNodeNone)
                 intrinsic = layoutTableIntrinsic(state, node, runLast, input);
@@ -318,16 +325,17 @@ void exportBaselines(LayoutState& state, const LayoutSpace& space, const PrLayou
 // Replaces the margins and borders of a table cell in `e`, indexed by LayoutSide in its containing block's mode, and in
 // `inner`, indexed by LayoutSide in the cell's own `mode`. A cell has no margins
 // (css-tables-3/#global-style-overrides). If its table collapses its borders, the cell has the borders that the table
-// resolves (LayoutSpace::cellBorders).
+// resolves (LayoutCellSpace::borders).
 PR_NOINLINE void layoutCellEdges(LayoutEdges& e, LayoutEdges& inner, const LayoutSpace& space, LayoutMode mode) {
+    const LayoutCellSpace* cell = layoutSpaceCell(space);
     for (LayoutSide side = 0; side < LayoutSide_Count; ++side) {
         e.margin[side] = kLayoutUnitZero;
         e.marginAuto[side] = false;
         inner.margin[side] = kLayoutUnitZero;
         inner.marginAuto[side] = false;
-        if (space.cell != nullptr && space.cell->collapsed) {
-            e.border[side] = space.cell->borders[layoutPhysicalSide(space.mode, side)];
-            inner.border[side] = space.cell->borders[layoutPhysicalSide(mode, side)];
+        if (cell != nullptr && cell->collapsed) {
+            e.border[side] = cell->borders[layoutPhysicalSide(space.mode, side)];
+            inner.border[side] = cell->borders[layoutPhysicalSide(mode, side)];
         }
     }
 }
@@ -641,8 +649,7 @@ bool sameSpace(const LayoutStoredSpace& stored, const LayoutSpace& b) {
         a.percentBlock == b.percentBlock && a.containing.inlineSize == b.containing.inlineSize &&
         a.containing.blockSize == b.containing.blockSize && a.blockLimit == b.blockLimit &&
         a.fallback == b.fallback && a.autoInline == b.autoInline && a.autoBlock == b.autoBlock &&
-        a.stretchBlock == b.stretchBlock && layoutCellSpacesEqual(stored.cell, layoutCellSpaceFromSpace(b)) &&
-        layoutSpaceStretchesEqual(stored, b);
+        a.stretchBlock == b.stretchBlock && layoutSpaceExtrasMatch(stored.extras, b);
 }
 
 // Returns true if the band memo `m` holds the content of the box `s` for `input`.
@@ -651,7 +658,8 @@ bool sameBandsKey(const LayoutBandsMemo& m, const Shell& s, const LayoutContentI
             m.input.origin.inlineOffset != input.origin.inlineOffset ||
             m.input.origin.blockOffset != input.origin.blockOffset || m.input.blockSize != input.blockSize ||
             m.input.minBlock != input.minBlock || m.input.maxBlock != input.maxBlock ||
-            m.input.scrolls != input.scrolls || m.axisSize != s.axis.size || m.axisEdges != s.axis.edges ||
+            m.input.scrolls != input.scrolls || m.subgrid != layoutSubgridKey(input.subgrid) ||
+            m.axisSize != s.axis.size || m.axisEdges != s.axis.edges ||
             m.percentBlock != s.space->percentBlock || m.clamps != s.clamps)
         return false;
     for (LayoutSide side = 0; side < LayoutSide_Count; ++side) {
@@ -675,6 +683,8 @@ LayoutBandsMemo* keepBands(LayoutState& state, const Shell& s, const LayoutConte
     m->space = layoutStoredSpace(s.contentSpace);
     m->input = input;
     m->input.content = nullptr;
+    m->input.subgrid = nullptr;
+    m->subgrid = layoutSubgridKey(input.subgrid);
     m->axisSize = s.axis.size;
     m->axisEdges = s.axis.edges;
     m->percentBlock = s.space->percentBlock;
@@ -973,6 +983,7 @@ PR_NOINLINE void independentContent(LayoutState& state, Shell& s, LayoutContentG
         .maxBlock = limit(sizing.maxBlockSize, layoutUnit(-1)),
         .scrolls = s.scrolls,
         .goal = goal,
+        .subgrid = layoutSpaceSubgrid(*s.space),
     };
     for (LayoutSide side = 0; side < LayoutSide_Count; ++side)
         input.padding[side] = s.inner.padding[side];
@@ -1039,7 +1050,7 @@ LayoutMathInput mathInputOf(const Shell& s, uint32_t mark, const LayoutShellCont
         .contentInline = s.mathSized ? layoutUnit(-1) : s.contentSpace.containing.inlineSize,
         .contentBlock = s.contentSpace.containing.blockSize,
         .percentInline = s.mathSized ? s.space->percentInline : s.contentSpace.containing.inlineSize,
-        .stretch = s.space->stretch,
+        .stretch = layoutSpaceStretch(*s.space),
         .mark = mark,
         .baseline = first.present ? first.offset : kLayoutBaselineNone,
     };
@@ -1058,11 +1069,12 @@ void mathCellShift(LayoutState& state, const Shell& s, uint32_t mark, LayoutMath
     switch (layoutCellAlignFromBox(*s.box)) {
         case LayoutCellAlign_Middle: shift = layoutUnitMax(kLayoutUnitZero, free / 2); break;
         case LayoutCellAlign_Bottom: shift = layoutUnitMax(kLayoutUnitZero, free); break;
-        case LayoutCellAlign_Baseline:
-            if (s.space->cell != nullptr && s.space->cell->aligned)
-                shift = layoutUnitMax(kLayoutUnitZero,
-                    s.space->cell->baseline - (s.origin.blockOffset + outcome.baseline));
+        case LayoutCellAlign_Baseline: {
+            const LayoutCellSpace* cell = layoutSpaceCell(*s.space);
+            if (cell != nullptr && cell->aligned)
+                shift = layoutUnitMax(kLayoutUnitZero, cell->baseline - (s.origin.blockOffset + outcome.baseline));
             break;
+        }
         default: break;
     }
     if (shift == kLayoutUnitZero)

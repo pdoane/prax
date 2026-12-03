@@ -1252,10 +1252,11 @@ PR_NOINLINE PrLayoutUnit contentShift(const LayoutState& state, const Container&
             case LayoutCellAlign_Middle: return layoutUnitMax(kLayoutUnitZero, free / 2);
             case LayoutCellAlign_Bottom: return layoutUnitMax(kLayoutUnitZero, free);
             case LayoutCellAlign_Baseline: {
-                if (space.cell == nullptr || !space.cell->aligned)
+                const LayoutCellSpace* cell = layoutSpaceCell(space);
+                if (cell == nullptr || !cell->aligned)
                     return kLayoutUnitZero;
                 PrLayoutUnit own = first.present ? first.offset : contentEnd;
-                return layoutUnitMax(kLayoutUnitZero, space.cell->baseline - own);
+                return layoutUnitMax(kLayoutUnitZero, cell->baseline - own);
             }
             default: return kLayoutUnitZero;
         }

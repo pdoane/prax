@@ -410,13 +410,96 @@ void trackItemsOf(PrCssPresentation* r, CssValueRun run, uint32_t first, RawArra
     }
 }
 
+// The arguments of a computed repeat(): its count, and the items after the comma that it repeats.
+struct RepeatArgs {
+    const CssValueNode* count;  // an Integer, or the keyword of an automatic repetition
+    CssValueRun items;
+};
+
+// Reads the arguments of the repeat() function at `index` of `run`. Returns false if it has none.
+bool repeatArgsOf(CssValueRun run, uint32_t index, RepeatArgs* out) {
+    CssValueRun args = cssValueChildren(run, index);
+    if (args.count == 0)
+        return false;
+    uint32_t start = args.values[0].next;
+    if (start < args.count && cssValueIsLiteral(&args.values[start], ','))
+        start += args.values[start].next;
+    *out = RepeatArgs{.count = args.values, .items = CssValueRun{args.values + start, args.count - start, args.text}};
+    return true;
+}
+
+// Returns the number of times that a repetition by a count repeats its items.
+double repetitionsOf(const RepeatArgs& args) {
+    return args.count->kind == PrCssValueKind_Integer ? args.count->number : 1;
+}
+
+// Returns the line-name list of a computed `subgrid <line-name-list>?`, interned (css-grid-2/#subgrid-listing). Each
+// <line-names> names one line. A repetition by a count is expanded, and an auto-fill repetition is kept as one
+// repetition whose names are stored separately.
+PrLayoutGridTracksIndex subgridListOf(PrCssPresentation* r, CssValueRun run) {
+    r->gridNames.clear();
+    r->gridRepeatNames.clear();
+    PrLayoutGridTrackList list{.subgrid = true};
+    uint32_t line = 0;
+    // Adds each <line-names> block of `items` to `names`, one line per block, starting at line `*at`, and advances
+    // `*at`.
+    auto namesOf = [&](CssValueRun items, uint32_t* at, RawArray<PrLayoutGridLineName>& names) {
+        for (uint32_t k = 0; k < items.count && *at < uint32_t(kPrLayoutGridMaxLine);) {
+            if (!cssValueIsLiteral(&items.values[k], '[')) {
+                k += items.values[k].next;
+                continue;
+            }
+            lineNamesOf(r, items, &k, *at, names);
+            ++*at;
+        }
+    };
+    for (uint32_t i = 0; i < run.count;) {
+        const CssValueNode* value = &run.values[i];
+        if (cssValueIsLiteral(value, '[')) {
+            if (line < uint32_t(kPrLayoutGridMaxLine))
+                lineNamesOf(r, run, &i, line++, r->gridNames);
+            else
+                i += value->next;
+            continue;
+        }
+        uint32_t at = i;
+        i += value->next;
+        RepeatArgs args{};
+        if (!cssValueIsFunction(value, PrCssKeyword_Repeat) || !repeatArgsOf(run, at, &args))
+            continue;
+        if (cssValueIsKeyword(args.count, PrCssKeyword_AutoFill)) {
+            if (list.repeat != PrLayoutGridRepeat_None)
+                continue;
+            uint32_t count = 0;
+            namesOf(args.items, &count, r->gridRepeatNames);
+            if (count == 0)
+                continue;
+            list.repeat = PrLayoutGridRepeat_AutoFill;
+            list.repeatStart = line;
+            list.repeatCount = count;
+            continue;
+        }
+        double count = repetitionsOf(args);
+        for (double k = 0; k < count && line < uint32_t(kPrLayoutGridMaxLine); ++k)
+            namesOf(args.items, &line, r->gridNames);
+    }
+    list.names = r->gridNames.data;
+    list.nameCount = r->gridNames.count;
+    list.repeatNames = r->gridRepeatNames.data;
+    list.repeatNameCount = r->gridRepeatNames.count;
+    list.lineCount = line;
+    return prLayoutGridTracksIntern(r->tree, &list);
+}
+
 // Returns the track list that a computed grid-template-columns, grid-template-rows or implicit track size holds,
 // interned (css-grid-1/#track-sizing). A repetition by a count is expanded, and an automatic repetition is kept as one
-// repetition with its names apart. None, and subgrid, which the engine does not build, have no tracks.
+// repetition with its names apart. None has no tracks, and subgrid gives a line-name list (subgridListOf).
 PrLayoutGridTracksIndex trackListOf(PrCssPresentation* r, CssValueRun run) {
     PrCssKeyword keyword = cssValueRunFirstKeyword(run);
-    if (run.count == 0 || keyword == PrCssKeyword_None || hasKeyword(run, PrCssKeyword_Subgrid))
+    if (run.count == 0 || keyword == PrCssKeyword_None)
         return kPrLayoutGridTracksNone;
+    if (keyword == PrCssKeyword_Subgrid)
+        return subgridListOf(r, run);
     r->gridTracks.clear();
     r->gridNames.clear();
     r->gridRepeatNames.clear();
@@ -433,31 +516,25 @@ PrLayoutGridTracksIndex trackListOf(PrCssPresentation* r, CssValueRun run) {
             i += value->next;
             continue;
         }
-        // repeat(count, list): the count, a ',' and the list.
-        CssValueRun args = cssValueChildren(run, i);
+        RepeatArgs args{};
+        bool repeats = repeatArgsOf(run, i, &args);
         i += value->next;
-        if (args.count == 0)
+        if (!repeats)
             continue;
-        uint32_t listStart = args.values[0].next;
-        if (listStart < args.count && cssValueIsLiteral(&args.values[listStart], ','))
-            listStart += args.values[listStart].next;
-        CssValueRun items{args.values + listStart, args.count - listStart, args.text};
-        PrCssKeyword countKeyword = cssValueKeyword(&args.values[0]);
-        bool automatic = args.values[0].kind == PrCssValueKind_Keyword &&
-            (countKeyword == PrCssKeyword_AutoFill || countKeyword == PrCssKeyword_AutoFit);
+        bool fills = cssValueIsKeyword(args.count, PrCssKeyword_AutoFill);
+        bool automatic = fills || cssValueIsKeyword(args.count, PrCssKeyword_AutoFit);
         if (automatic && list.repeat == PrLayoutGridRepeat_None) {
-            list.repeat =
-                countKeyword == PrCssKeyword_AutoFill ? PrLayoutGridRepeat_AutoFill : PrLayoutGridRepeat_AutoFit;
+            list.repeat = fills ? PrLayoutGridRepeat_AutoFill : PrLayoutGridRepeat_AutoFit;
             list.repeatStart = r->gridTracks.count;
-            trackItemsOf(r, items, list.repeatStart, r->gridRepeatNames);
+            trackItemsOf(r, args.items, list.repeatStart, r->gridRepeatNames);
             list.repeatCount = r->gridTracks.count - list.repeatStart;
             if (list.repeatCount == 0)
                 list.repeat = PrLayoutGridRepeat_None;
             continue;
         }
-        double count = args.values[0].kind == PrCssValueKind_Integer ? args.values[0].number : 1;
+        double count = repetitionsOf(args);
         for (double k = 0; k < count && r->gridTracks.count < kPrLayoutGridMaxLine; ++k)
-            trackItemsOf(r, items, 0, r->gridNames);
+            trackItemsOf(r, args.items, 0, r->gridNames);
     }
     list.tracks = r->gridTracks.data;
     list.trackCount = r->gridTracks.count;
@@ -5912,10 +5989,12 @@ bool resolvesFromLayout(PrCssProperty property) {
 
 // Writes the used track list of the grid container `node` along `axis` (css-grid-1/#resolved-track-list): each track of
 // its implicit grid as its size in pixels, with the names of each line before it in one bracketed set. A grid with no
-// tracks writes none.
+// tracks writes none. A subgridded axis writes subgrid followed by one bracketed set per line, holding that line's
+// names, which is empty for a line with no names (css-grid-2/#resolved-track-list-subgrid).
 void serializeTrackList(PrTextBuffer* out, const PrCssPresentation* r, PrLayoutNode node, PrLayoutGridAxis axis) {
     uint32_t count = prLayoutNodeGridTrackSizes(r->tree, node, axis, nullptr, 0);
-    if (count == 0) {
+    bool subgrid = prLayoutNodeGridIsSubgridded(r->tree, node, axis);
+    if (count == 0 && !subgrid) {
         prTextBufferAppend(out, "none");
         return;
     }
@@ -5926,21 +6005,34 @@ void serializeTrackList(PrTextBuffer* out, const PrCssPresentation* r, PrLayoutN
     names.resize(prLayoutNodeGridLineNames(r->tree, node, axis, nullptr, 0));
     prLayoutNodeGridLineNames(r->tree, node, axis, names.data, names.count);
     uint32_t next = 0;
-    for (uint32_t line = 0; line <= count; ++line) {
-        bool opened = false;
-        for (; next < names.count && names.data[next].line == line; ++next) {
-            prTextBufferAppend(out, opened ? " " : line != 0 ? " [" : "[");
-            prTextBufferAppend(out, prLayoutNameText(r->tree, names.data[next].name));
-            opened = true;
-        }
-        if (opened)
+    if (subgrid) {
+        prTextBufferAppend(out, "subgrid");
+        for (uint32_t line = 0; line <= count; ++line) {
+            prTextBufferAppend(out, " [");
+            for (uint32_t first = next; next < names.count && names.data[next].line == line; ++next) {
+                if (next != first)
+                    prTextBufferAppendChar(out, ' ');
+                prTextBufferAppend(out, prLayoutNameText(r->tree, names.data[next].name));
+            }
             prTextBufferAppendChar(out, ']');
-        if (line == count)
-            break;
-        if (line != 0 || opened)
-            prTextBufferAppendChar(out, ' ');
-        cssSerializeNumber(out, double(prLayoutUnitToPx(sizes.data[line])));
-        prTextBufferAppend(out, "px");
+        }
+    } else {
+        for (uint32_t line = 0; line <= count; ++line) {
+            bool opened = false;
+            for (; next < names.count && names.data[next].line == line; ++next) {
+                prTextBufferAppend(out, opened ? " " : line != 0 ? " [" : "[");
+                prTextBufferAppend(out, prLayoutNameText(r->tree, names.data[next].name));
+                opened = true;
+            }
+            if (opened)
+                prTextBufferAppendChar(out, ']');
+            if (line == count)
+                break;
+            if (line != 0 || opened)
+                prTextBufferAppendChar(out, ' ');
+            cssSerializeNumber(out, double(prLayoutUnitToPx(sizes.data[line])));
+            prTextBufferAppend(out, "px");
+        }
     }
     sizes.reset();
     names.reset();

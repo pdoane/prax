@@ -728,6 +728,18 @@ bool expandGrid(const Expansion* e, Items value) {
     return true;
 }
 
+// Returns true unless the rows or the columns that a grid shorthand set are a subgrid's line names that repeat to fill
+// more than once (cssGridTrackListValid).
+bool trackListsValid(const Expansion* e) {
+    const PrCssProperty axes[] = {PrCssProperty_GridTemplateRows, PrCssProperty_GridTemplateColumns};
+    for (PrCssProperty property : axes) {
+        CssValueSpan span = slot(e, indexOf(e, property));
+        if (!cssGridTrackListValid(poolOf(e), span.start, span.count))
+            return false;
+    }
+    return true;
+}
+
 bool expand(const Expansion* e, Items value) {
     switch (kCssPropertyShorthand[e->shorthand]) {
         case CssShorthand_Box:           return expandBox(e, value);
@@ -746,8 +758,8 @@ bool expand(const Expansion* e, Items value) {
         case CssShorthand_FontVariant:   return expandFontVariant(e, value);
         case CssShorthand_GridArea:      return expandGridArea(e, value);
         case CssShorthand_GridLine:      return expandGridLine(e, value);
-        case CssShorthand_GridTemplate:  return expandGridTemplate(e, value);
-        case CssShorthand_Grid:          return expandGrid(e, value);
+        case CssShorthand_GridTemplate:  return expandGridTemplate(e, value) && trackListsValid(e);
+        case CssShorthand_Grid:          return expandGrid(e, value) && trackListsValid(e);
         case CssShorthand_Place:         return expandPlace(e, value);
         case CssShorthand_TextBox:       return expandTextBox(e, value);
         case CssShorthand_WhiteSpace:    return expandWhiteSpace(e, value);

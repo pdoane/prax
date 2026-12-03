@@ -1765,6 +1765,15 @@ PrLayoutTableStyle prLayoutTableStyleRecord(const PrLayoutTree* tree, PrLayoutGr
 // ---------------------------------------------------------------------------------------------------------------------
 // Grid group
 
+// An axis of a grid (css-grid-1/#grid-concepts): its columns, along the grid container's inline axis, or its rows,
+// along its block axis.
+enum {
+    PrLayoutGridAxis_Columns,
+    PrLayoutGridAxis_Rows,
+    PrLayoutGridAxis_Count,
+};
+typedef uint8_t PrLayoutGridAxis;
+
 // The furthest line from the explicit grid that a placement names, in either direction (css-grid-1/#overlarge-grids).
 // The implicit grid holds the lines from -kPrLayoutGridMaxLine through kPrLayoutGridMaxLine, and a placement past them
 // is clamped to them.
@@ -1801,16 +1810,24 @@ typedef uint8_t PrLayoutGridRepeat;
 // The automatic repetition repeats `repeatCount` of the tracks from `repeatStart`. The names of the lines inside one
 // repetition are in `repeatNames`, numbered from 0 before the repetition's first track to `repeatCount` after its last.
 // The names in `names` at the lines that bound the repetition are the names outside it, and stay at those lines.
+//
+// A subgrid's list (`subgrid`, css-grid-2/#subgrid-listing) is a <line-name-list>, with no tracks: the tracks of its
+// axis are those that it spans in its parent grid, if it is a subgrid when it is laid out. Its `names` name the lines
+// from 0 to `lineCount` - 1, one <line-names> each, a repetition by a count given as its names repeated. Its auto-fill
+// repetition, whose repeat is PrLayoutGridRepeat_AutoFill, puts `repeatCount` lines before the line at `repeatStart`,
+// with names from 0 in `repeatNames`, as many times as fit the lines of the subgrid's span.
 typedef struct PrLayoutGridTrackList {
     const PrLayoutGridTrack* PR_NULLABLE tracks;
     uint32_t trackCount;
     const PrLayoutGridLineName* PR_NULLABLE names;
     uint32_t nameCount;
     PrLayoutGridRepeat repeat;
+    bool subgrid;
     uint32_t repeatStart;
     uint32_t repeatCount;
     const PrLayoutGridLineName* PR_NULLABLE repeatNames;
     uint32_t repeatNameCount;
+    uint32_t lineCount;             // a subgrid's: the lines that `names` names, outside its repetition
 } PrLayoutGridTrackList;
 
 // A track list, by its place in its tree's table of track lists.
@@ -1819,8 +1836,9 @@ typedef uint32_t PrLayoutGridTracksIndex;
 // The track list with no tracks: none, as an explicit grid's tracks, and a single auto track, as implicit tracks.
 enum { kPrLayoutGridTracksNone = 0 };
 
-// Interns a track list and returns its index. A list with no tracks is kPrLayoutGridTracksNone. Equal lists are one
-// entry. The grid groups that name an entry keep it, and otherwise it stays valid until the next layout of the tree.
+// Interns a track list and returns its index. A list with no tracks that is not a subgrid's is kPrLayoutGridTracksNone.
+// Equal lists are one entry. The grid groups that name an entry keep it, and otherwise it stays valid until the next
+// layout of the tree.
 PrLayoutGridTracksIndex prLayoutGridTracksIntern(PrLayoutTree* tree, const PrLayoutGridTrackList* list);
 
 // A named grid area (css-grid-1/#grid-template-areas-property): its name, and the lines that bound it, counted from 0

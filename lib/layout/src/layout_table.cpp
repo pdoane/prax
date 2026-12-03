@@ -1523,7 +1523,7 @@ void measureRows(Table& t, const LayoutSpace& cells) {
         cell.inlineSize = spannedWidth(t, cell);
         LayoutCellSpace inputs = cellInputs(t, cell);
         LayoutSpace space = cells;
-        space.cell = inputs.collapsed ? &inputs : nullptr;
+        layoutSpaceSetCell(space, inputs.collapsed ? &inputs : nullptr);
         LayoutMeasurement m{};
         if (cell.orthogonal) {
             LayoutResult result = layoutFinal(t.state, cell.node, space, orthogonalRequests(cell.inlineSize));
@@ -1773,7 +1773,7 @@ void breakInsideRow(Table& t, const LayoutSpace& space, const LayoutSpace& cells
         }
         LayoutCellSpace inputs = cellInputs(t, cell);
         LayoutSpace s = cells;
-        s.cell = inputs.collapsed ? &inputs : nullptr;
+        layoutSpaceSetCell(s, inputs.collapsed ? &inputs : nullptr);
         LayoutFragmentation fragmentation{&fragmentainer, from};
         s.fragmentation = &fragmentation;
         LayoutRequests requests = contentRequests(cell.inlineSize);
@@ -1991,7 +1991,7 @@ void layOutCell(Table& t, uint32_t i, const LayoutSpace& cells, bool definiteTab
         // The anonymous cell keeps the layout that it was measured with.
         return;
     }
-    space.cell = inputs.collapsed || inputs.aligned ? &inputs : nullptr;
+    layoutSpaceSetCell(space, inputs.collapsed || inputs.aligned ? &inputs : nullptr);
     LayoutResult result;
     if (cell.runLast != kPrLayoutNodeNone)
         result = layoutAnonymousBlock(t.state, cell.node, cell.runLast, space, requests);

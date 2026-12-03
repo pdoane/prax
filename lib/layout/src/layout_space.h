@@ -89,6 +89,62 @@ inline LayoutRequest layoutBlockRequest(const LayoutRequests* PR_NULLABLE reques
     return requests != nullptr ? requests->blockAxis : LayoutRequest{};
 }
 
+// A named grid area along one axis: the `-start` and `-end` names that it gives the lines at its edges, and those lines
+// (css-grid-1/#implicit-named-lines). In what a parent grid gives a subgrid, the lines are clamped to the subgrid's
+// lines and numbered from 0 at its first line, so that `first` exceeds `last` if the subgrid runs opposite to its
+// parent (css-grid-2/#subgrid-area-inheritance).
+struct LayoutGridAreaLines {
+    PrLayoutName start;
+    PrLayoutName end;
+    uint32_t first;
+    uint32_t last;
+};
+
+// What a parent grid gives a subgrid along one of the subgrid's own axes (css-grid-2/#subgrids). `trackCount` is zero
+// if the axis is not subgridded.
+struct LayoutSubgridAxis {
+    uint32_t trackCount;            // the number of the parent's tracks that the subgrid spans: its explicit grid
+    uint32_t nameCount;
+    uint32_t areaCount;
+
+    // The explicitly-assigned names of the parent's lines that the subgrid spans, and the parent's named areas that
+    // overlap it, with lines numbered from 0 at the subgrid's first line (css-grid-2/#subgrid-line-name-inheritance).
+    const PrLayoutGridLineName* PR_NULLABLE names;
+    const LayoutGridAreaLines* PR_NULLABLE areas;
+
+    // The start and end edges of each of the `trackCount` tracks, from the start edge of the subgrid's content box
+    // along the axis, or null if the parent has not yet placed its tracks.
+    const PrLayoutUnit* PR_NULLABLE starts;
+    const PrLayoutUnit* PR_NULLABLE ends;
+
+    // The extents of the baseline-sharing groups of the parent's rows that the subgrid spans, which the subgrid's items
+    // join, `trackCount` of each: the distance from each row's start to the baseline of its first-baseline group, and
+    // from the baseline of its last-baseline group to the row's end, or zero if the row has no such group. They are
+    // null along the columns, or if the parent gives none.
+    const PrLayoutUnit* PR_NULLABLE firstBaselines;
+    const PrLayoutUnit* PR_NULLABLE lastBaselines;
+
+    // The gap between the tracks, which is the gap of the nearest grid along the axis that is not a subgrid, and the
+    // gutter between the parent's items, which a subgrid whose gap is normal keeps. Half the difference between the
+    // subgrid's gutter and the gap is an extra margin of the subgrid's items at each inner line
+    // (css-grid-2/#subgrid-gaps).
+    PrLayoutUnit gap;
+    PrLayoutUnit gutter;
+
+    // The extra margins of the subgrid's items at the start and end edges of the axis: the subgrid's margin, border and
+    // padding at that edge, plus the extra margin that the subgrid has there as an item of the parent
+    // (css-grid-2/#subgrid-margins).
+    PrLayoutUnit outerStart;
+    PrLayoutUnit outerEnd;
+};
+
+// What a parent grid gives a subgrid that it lays out (LayoutSpace::extras), by the subgrid's own axes, whose columns
+// run along its inline axis. A cached result is keyed on `key`, a hash of the rest, which is never zero.
+struct LayoutSubgridSpace {
+    LayoutSubgridAxis axes[PrLayoutGridAxis_Count];
+    uint64_t key;
+};
+
 // What a box is laid out in, stated in the box's own axes. Every size that the box sizes itself by is in its own inline
 // and block axes, whatever its containing block's axes are, and what its parent places it by is in the containing
 // block's axes. For a box in its containing block's flow, the bases equal `containing`. An orthogonal flow root has
@@ -131,25 +187,83 @@ struct LayoutSpace {
     // about the alphabetic baseline, or empty for none.
     LayoutLineExtent marker;
 
-    // What a table gives a table cell beyond its size requests, or null for any other box. The inputs stay valid during
-    // the call that receives the space. A cached result is keyed on them.
-    const LayoutCellSpace* PR_NULLABLE cell;
-
     // What a fragmentation context gives the box, or null outside one. It stays valid during the call that receives the
     // space. A cached result is never laid out with it: one that a fragmentainer does not break is the result of an
     // unfragmented layout.
     const LayoutFragmentation* PR_NULLABLE fragmentation;
 
-    // The stretch size constraint that a math parent lays out an embellished operator with, or null for none. It stays
-    // valid during the call that receives the space. A cached result is keyed on it.
-    const LayoutMathStretch* PR_NULLABLE stretch;
+    // What the box's parent gives it beyond its size requests, by kind: a table's inputs to a table cell, a math
+    // parent's stretch size constraint for an embellished operator, or a parent grid's inputs to a subgrid. Only the
+    // box reads them, and the spaces of its children do not carry them. They stay valid during the call that receives
+    // the space. A cached result is keyed on them (layoutSpaceExtrasKey). Code reads them through accessors that check
+    // the kind (layoutSpaceCell).
+    LayoutSpaceExtras extrasKind;
+    union {
+        const LayoutCellSpace* cell;
+        const LayoutMathStretch* stretch;
+        const LayoutSubgridSpace* subgrid;
+    } extras;
 };
 
-// A box's space is copied for each child, so its fields are ordered to leave no padding. This is its size where a
-// pointer is 64 bits.
+// A box's space is copied for each child, so it is kept small. This is its size where a pointer is 64 bits.
 #if UINTPTR_MAX == UINT64_MAX
 static_assert(sizeof(LayoutSpace) == 80);
 #endif
+
+// Return the inputs of `space` of each kind, or null if it holds none of that kind (LayoutSpace::extras).
+inline const LayoutCellSpace* PR_NULLABLE layoutSpaceCell(const LayoutSpace& space) {
+    return space.extrasKind == LayoutSpaceExtras_Cell ? space.extras.cell : nullptr;
+}
+inline const LayoutMathStretch* PR_NULLABLE layoutSpaceStretch(const LayoutSpace& space) {
+    return space.extrasKind == LayoutSpaceExtras_Stretch ? space.extras.stretch : nullptr;
+}
+inline const LayoutSubgridSpace* PR_NULLABLE layoutSpaceSubgrid(const LayoutSpace& space) {
+    return space.extrasKind == LayoutSpaceExtras_Subgrid ? space.extras.subgrid : nullptr;
+}
+
+// Set the inputs of `space` beyond its size requests to `cell`, `stretch` or `subgrid`, or to none if it is null.
+inline void layoutSpaceSetCell(LayoutSpace& space, const LayoutCellSpace* PR_NULLABLE cell) {
+    space.extrasKind = cell != nullptr ? LayoutSpaceExtras_Cell : LayoutSpaceExtras_None;
+    space.extras.cell = cell;
+}
+inline void layoutSpaceSetStretch(LayoutSpace& space, const LayoutMathStretch* PR_NULLABLE stretch) {
+    space.extrasKind = stretch != nullptr ? LayoutSpaceExtras_Stretch : LayoutSpaceExtras_None;
+    space.extras.stretch = stretch;
+}
+inline void layoutSpaceSetSubgrid(LayoutSpace& space, const LayoutSubgridSpace* PR_NULLABLE subgrid) {
+    space.extrasKind = subgrid != nullptr ? LayoutSpaceExtras_Subgrid : LayoutSpaceExtras_None;
+    space.extras.subgrid = subgrid;
+}
+
+// Returns the key that a result laid out with the subgrid inputs `subgrid` is cached by, or zero for none.
+inline uint64_t layoutSubgridKey(const LayoutSubgridSpace* PR_NULLABLE subgrid) {
+    return subgrid != nullptr ? subgrid->key : 0;
+}
+
+// Returns the inputs of `space` beyond its size requests, held by value.
+inline LayoutSpaceExtrasKey layoutSpaceExtrasKey(const LayoutSpace& space) {
+    LayoutSpaceExtrasKey key{};
+    key.kind = space.extrasKind;
+    switch (space.extrasKind) {
+        case LayoutSpaceExtras_Cell: key.cell = *space.extras.cell; break;
+        case LayoutSpaceExtras_Stretch: key.stretch = *space.extras.stretch; break;
+        case LayoutSpaceExtras_Subgrid: key.subgrid = space.extras.subgrid->key; break;
+        default: break;
+    }
+    return key;
+}
+
+// Returns true if `key` holds the same inputs as `space` holds beyond its size requests.
+inline bool layoutSpaceExtrasMatch(const LayoutSpaceExtrasKey& key, const LayoutSpace& space) {
+    if (key.kind != space.extrasKind)
+        return false;
+    switch (key.kind) {
+        case LayoutSpaceExtras_Cell: return layoutCellSpacesEqual(key.cell, *space.extras.cell);
+        case LayoutSpaceExtras_Stretch: return layoutMathStretchesEqual(key.stretch, *space.extras.stretch);
+        case LayoutSpaceExtras_Subgrid: return key.subgrid == space.extras.subgrid->key;
+        default: return true;
+    }
+}
 
 // Returns the fragmentainer that a box laid out in `space` is laid out in, or null outside a fragmentation context.
 inline const LayoutFragmentainer* PR_NULLABLE layoutSpaceFragmentainer(const LayoutSpace& space) {
@@ -162,43 +276,20 @@ inline const LayoutBreakToken* PR_NULLABLE layoutSpaceResume(const LayoutSpace& 
     return space.fragmentation != nullptr ? space.fragmentation->resume : nullptr;
 }
 
-// Returns the cell inputs of `space`, which are empty for a box that is not a table cell.
-inline LayoutCellSpace layoutCellSpaceFromSpace(const LayoutSpace& space) {
-    return space.cell != nullptr ? *space.cell : LayoutCellSpace{};
-}
-
-// Returns the stretch size constraint of `space`, which has no axis for a box that is not asked to stretch.
-inline LayoutMathStretch layoutMathStretchFromSpace(const LayoutSpace& space) {
-    return space.stretch != nullptr ? *space.stretch : LayoutMathStretch{};
-}
-
 // A space that outlives the call that received it, as the memos and handoffs of a layout keep the spaces that they
 // answer: the space with what it names by pointer, which lasts only for that call, held by value, and its pointers
 // cleared. Nothing lays out in a stored space; a layout compares it with a space that it is given (layoutStoredSpace).
 struct LayoutStoredSpace {
-    LayoutSpace space;              // `cell`, `fragmentation` and `stretch` are null
-    LayoutCellSpace cell;           // the cell inputs, which are empty for a box that is not a table cell
-    LayoutMathStretch stretch;      // the stretch size constraint, if `stretches`
-    bool stretches;
+    LayoutSpace space;              // with no fragmentation context and no extras
+    LayoutSpaceExtrasKey extras;    // the extras of the space (LayoutSpace::extras)
 };
 
 // Returns `space` as a stored space.
 inline LayoutStoredSpace layoutStoredSpace(const LayoutSpace& space) {
-    LayoutStoredSpace stored{
-        space, layoutCellSpaceFromSpace(space), layoutMathStretchFromSpace(space),
-        space.stretch != nullptr,
-    };
-    stored.space.cell = nullptr;
+    LayoutStoredSpace stored{.space = space, .extras = layoutSpaceExtrasKey(space)};
     stored.space.fragmentation = nullptr;
-    stored.space.stretch = nullptr;
+    layoutSpaceSetCell(stored.space, nullptr);
     return stored;
-}
-
-// Returns true if a stored space and `space` hold equal stretch size constraints, or neither holds one.
-inline bool layoutSpaceStretchesEqual(const LayoutStoredSpace& stored, const LayoutSpace& space) {
-    if (!stored.stretches || space.stretch == nullptr)
-        return !stored.stretches && space.stretch == nullptr;
-    return layoutMathStretchesEqual(stored.stretch, *space.stretch);
 }
 
 // Returns true if a box laid out in `space` is out of flow, so that its containing block sizes the space.
@@ -299,11 +390,20 @@ struct LayoutIntrinsicInput {
     PrLayoutUnit percentBlock;      // what the box's block-axis percentages resolve against; negative if indefinite
     PrLayoutUnit blockLimit;        // same as LayoutSpace::blockLimit
     PrLayoutVec fallback;           // same as LayoutSpace::fallback
+
+    // What a parent grid gives the box as a subgrid, or null (LayoutSpace::extras). Only the box reads it.
+    const LayoutSubgridSpace* PR_NULLABLE subgrid;
 };
 
 // Returns the input that measures a box laid out in `space`: its containing block, but with no inline base.
 inline LayoutIntrinsicInput layoutIntrinsicInputFromSpace(const LayoutSpace& space) {
-    return LayoutIntrinsicInput{space.mode, space.percentBlock, space.blockLimit, space.fallback};
+    return LayoutIntrinsicInput{
+        .mode = space.mode,
+        .percentBlock = space.percentBlock,
+        .blockLimit = space.blockLimit,
+        .fallback = space.fallback,
+        .subgrid = layoutSpaceSubgrid(space),
+    };
 }
 
 // A box's min-content and max-content inline sizes or contributions, and which parts of the input they read, so that a

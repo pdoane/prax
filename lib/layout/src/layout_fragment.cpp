@@ -46,6 +46,8 @@ struct GridAxisHeader {
     uint32_t count;
     int32_t explicitStart;
     uint32_t repetitions;
+    bool subgridded;                // same as LayoutGridAxisTracks::subgridded
+    uint8_t _pad[3];
 };
 
 static_assert(sizeof(PrLayoutRect) % alignof(uint32_t) == 0);
@@ -298,7 +300,12 @@ LayoutFragment* layoutFragmentGrid(LayoutFragment* built, const LayoutGridAxisTr
     fragment->flags |= LayoutFragmentFlag_Grid;
     size_t at = tail;
     for (uint32_t axis = 0; axis < PrLayoutGridAxis_Count; ++axis) {
-        GridAxisHeader header{axes[axis].count, axes[axis].explicitStart, axes[axis].repetitions};
+        GridAxisHeader header{
+            .count = axes[axis].count,
+            .explicitStart = axes[axis].explicitStart,
+            .repetitions = axes[axis].repetitions,
+            .subgridded = axes[axis].subgridded,
+        };
         prMemCopy(bytes + at, &header, sizeof header);
         at += sizeof header;
         if (header.count != 0)
@@ -319,8 +326,11 @@ LayoutGridAxisTracks layoutFragmentGridTracks(const LayoutFragment* grid, PrLayo
         bytes += sizeof header;
         if (a == axis)
             return LayoutGridAxisTracks{
-                header.count, header.explicitStart, header.repetitions,
-                header.count != 0 ? reinterpret_cast<const PrLayoutUnit*>(bytes) : nullptr,
+                .count = header.count,
+                .explicitStart = header.explicitStart,
+                .repetitions = header.repetitions,
+                .subgridded = header.subgridded,
+                .sizes = header.count != 0 ? reinterpret_cast<const PrLayoutUnit*>(bytes) : nullptr,
             };
         bytes += sizeof(PrLayoutUnit) * header.count;
     }
