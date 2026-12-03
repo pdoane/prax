@@ -1,0 +1,304 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -602,6 +602,8 @@
+ 
+     JSValue global_obj; /* global object */
+     JSValue global_var_obj; /* contains the global let/const definitions */
++    JSValue global_this; /* the this value of global code (JS_SetGlobalThis) */
++    JSValue global_data; /* the embedder's value for the global (JS_SetGlobalData) */
+ 
+     double time_origin;
+ 
+@@ -2990,6 +2992,8 @@
+ 
+     JS_MarkValue(rt, ctx->global_obj, mark_func);
+     JS_MarkValue(rt, ctx->global_var_obj, mark_func);
++    JS_MarkValue(rt, ctx->global_this, mark_func);
++    JS_MarkValue(rt, ctx->global_data, mark_func);
+ 
+     JS_MarkValue(rt, ctx->throw_type_error, mark_func);
+     JS_MarkValue(rt, ctx->eval_obj, mark_func);
+@@ -3072,6 +3076,8 @@
+ 
+     JS_FreeValue(ctx, ctx->global_obj);
+     JS_FreeValue(ctx, ctx->global_var_obj);
++    JS_FreeValue(ctx, ctx->global_this);
++    JS_FreeValue(ctx, ctx->global_data);
+ 
+     JS_FreeValue(ctx, ctx->throw_type_error);
+     JS_FreeValue(ctx, ctx->eval_obj);
+@@ -8008,6 +8014,31 @@
+ JSValue JS_GetGlobalObject(JSContext *ctx)
+ {
+     return js_dup(ctx->global_obj);
++}
++
++JSValue JS_GetGlobalThis(JSContext *ctx)
++{
++    return js_dup(ctx->global_this);
++}
++
++void JS_SetGlobalData(JSContext *ctx, JSValueConst data)
++{
++    JS_FreeValue(ctx, ctx->global_data);
++    ctx->global_data = js_dup(data);
++}
++
++JSValueConst JS_GetGlobalData(JSContext *ctx)
++{
++    return ctx->global_data;
++}
++
++int JS_SetGlobalThis(JSContext *ctx, JSValueConst this_val)
++{
++    JS_FreeValue(ctx, ctx->global_this);
++    ctx->global_this = js_dup(this_val);
++    return JS_DefinePropertyValue(ctx, ctx->global_obj, JS_ATOM_globalThis,
++                                  js_dup(this_val),
++                                  JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
+ }
+ 
+ /* WARNING: obj is freed */
+@@ -8722,6 +8753,11 @@
+ 
+     if (unlikely(p->class_id == JS_CLASS_PROXY))
+         return js_proxy_setPrototypeOf(ctx, obj, proto_val, throw_flag);
++    if (unlikely(p->is_exotic)) {
++        const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
++        if (em && em->set_prototype)
++            return em->set_prototype(ctx, obj, proto_val, throw_flag);
++    }
+     sh = p->shape;
+     if (sh->proto == proto)
+         return true;
+@@ -8815,6 +8851,16 @@
+     return ret;
+ }
+ 
++/* Return true if the object's class gives its prototype (get_prototype). */
++static inline bool js_has_exotic_prototype(JSContext *ctx, JSObject *p)
++{
++    const JSClassExoticMethods *em;
++    if (likely(!p->is_exotic))
++        return false;
++    em = ctx->rt->class_array[p->class_id].exotic;
++    return em && em->get_prototype;
++}
++
+ /* Return an Object, JS_NULL or JS_EXCEPTION in case of Proxy object. */
+ JSValue JS_GetPrototype(JSContext *ctx, JSValueConst obj)
+ {
+@@ -8824,6 +8870,8 @@
+         p = JS_VALUE_GET_OBJ(obj);
+         if (unlikely(p->class_id == JS_CLASS_PROXY)) {
+             val = js_proxy_getPrototypeOf(ctx, obj);
++        } else if (unlikely(js_has_exotic_prototype(ctx, p))) {
++            val = ctx->rt->class_array[p->class_id].exotic->get_prototype(ctx, obj);
+         } else {
+             p = p->shape->proto;
+             if (!p)
+@@ -8884,9 +8932,9 @@
+     p = JS_VALUE_GET_OBJ(val);
+     for(;;) {
+         proto1 = p->shape->proto;
+-        if (!proto1) {
++        if (!proto1 || unlikely(js_has_exotic_prototype(ctx, p))) {
+             /* slow case if proxy in the prototype chain */
+-            if (unlikely(p->class_id == JS_CLASS_PROXY)) {
++            if (unlikely(p->class_id == JS_CLASS_PROXY || js_has_exotic_prototype(ctx, p))) {
+                 JSValue obj1;
+                 obj1 = js_dup(JS_MKPTR(JS_TAG_OBJECT, (JSObject *)p));
+                 for(;;) {
+@@ -9282,6 +9330,12 @@
+ JSValue JS_GetProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop)
+ {
+     return JS_GetPropertyInternal(ctx, this_obj, prop, this_obj, false);
++}
++
++JSValue JS_GetPropertyReceiver(JSContext *ctx, JSValueConst obj, JSAtom prop,
++                               JSValueConst receiver)
++{
++    return JS_GetPropertyInternal(ctx, obj, prop, receiver, false);
+ }
+ 
+ static JSValue JS_ThrowTypeErrorPrivateNotFound(JSContext *ctx, JSAtom atom)
+@@ -9873,8 +9927,12 @@
+     p = JS_VALUE_GET_OBJ(obj);
+     if (unlikely(p->class_id == JS_CLASS_PROXY))
+         return js_proxy_isExtensible(ctx, obj);
+-    else
+-        return p->extensible;
++    if (unlikely(p->is_exotic)) {
++        const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
++        if (em && em->is_extensible)
++            return em->is_extensible(ctx, obj);
++    }
++    return p->extensible;
+ }
+ 
+ /* return -1 if exception (Proxy object only) or true/false */
+@@ -9887,6 +9945,11 @@
+     p = JS_VALUE_GET_OBJ(obj);
+     if (unlikely(p->class_id == JS_CLASS_PROXY))
+         return js_proxy_preventExtensions(ctx, obj);
++    if (unlikely(p->is_exotic)) {
++        const JSClassExoticMethods *em = ctx->rt->class_array[p->class_id].exotic;
++        if (em && em->prevent_extensions)
++            return em->prevent_extensions(ctx, obj);
++    }
+     if (is_typed_array(p->class_id)) {
+         JSTypedArray *ta = p->u.typed_array;
+         JSArrayBuffer *abuf = ta->buffer->u.array_buffer;
+@@ -10853,6 +10916,12 @@
+ int JS_SetProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSValue val)
+ {
+     return JS_SetPropertyInternal(ctx, this_obj, prop, val, JS_PROP_THROW);
++}
++
++int JS_SetPropertyReceiver(JSContext *ctx, JSValueConst obj, JSAtom prop,
++                           JSValue val, JSValueConst receiver, int flags)
++{
++    return JS_SetPropertyInternal2(ctx, obj, prop, val, receiver, flags);
+ }
+ 
+ /* flags can be JS_PROP_THROW or JS_PROP_THROW_STRICT */
+@@ -18324,7 +18393,7 @@
+                     if (likely(tag == JS_TAG_OBJECT))
+                         goto normal_this;
+                     if (tag == JS_TAG_NULL || tag == JS_TAG_UNDEFINED) {
+-                        val = js_dup(ctx->global_obj);
++                        val = js_dup(ctx->global_this);
+                     } else {
+                         val = JS_ToObject(ctx, this_obj);
+                         if (JS_IsException(val))
+@@ -38252,7 +38321,7 @@
+ 
+ JSValue JS_EvalFunction(JSContext *ctx, JSValue fun_obj)
+ {
+-    return JS_EvalFunctionInternal(ctx, fun_obj, ctx->global_obj, NULL, NULL);
++    return JS_EvalFunctionInternal(ctx, fun_obj, ctx->global_this, NULL, NULL);
+ }
+ 
+ #ifndef QJS_DISABLE_PARSER
+@@ -38457,12 +38526,12 @@
+         .line_num = 1,
+         .eval_flags = eval_flags
+     };
+-    return JS_EvalThis2(ctx, ctx->global_obj, input, input_len, &options);
++    return JS_EvalThis2(ctx, ctx->global_this, input, input_len, &options);
+ }
+ 
+ JSValue JS_Eval2(JSContext *ctx, const char *input, size_t input_len, JSEvalOptions *options)
+ {
+-    return JS_EvalThis2(ctx, ctx->global_obj, input, input_len, options);
++    return JS_EvalThis2(ctx, ctx->global_this, input, input_len, options);
+ }
+ 
+ int JS_ResolveModule(JSContext *ctx, JSValueConst obj)
+@@ -41132,7 +41201,7 @@
+ static JSValue js_global_eval(JSContext *ctx, JSValueConst this_val,
+                               int argc, JSValueConst *argv)
+ {
+-    return JS_EvalObject(ctx, ctx->global_obj, argv[0], JS_EVAL_TYPE_INDIRECT, -1);
++    return JS_EvalObject(ctx, ctx->global_this, argv[0], JS_EVAL_TYPE_INDIRECT, -1);
+ }
+ 
+ static JSValue js_global_isNaN(JSContext *ctx, JSValueConst this_val,
+@@ -41159,7 +41228,7 @@
+ static JSValue js_microtask_job(JSContext *ctx,
+                                 int argc, JSValueConst *argv)
+ {
+-    return JS_Call(ctx, argv[0], ctx->global_obj, 0, NULL);
++    return JS_Call(ctx, argv[0], ctx->global_this, 0, NULL);
+ }
+ 
+ static JSValue js_global_queueMicrotask(JSContext *ctx, JSValueConst this_val,
+@@ -41799,7 +41868,7 @@
+ 
+         args[0] = v;
+         args[1] = js_int64(idx);
+-        k = JS_Call(ctx, cb, ctx->global_obj, 2, args);
++        k = JS_Call(ctx, cb, ctx->global_this, 2, args);
+         if (JS_IsException(k))
+             goto exception;
+ 
+@@ -53921,7 +53990,7 @@
+ 
+         args[0] = v;
+         args[1] = js_int64(idx);
+-        k = JS_Call(ctx, cb, ctx->global_obj, 2, args);
++        k = JS_Call(ctx, cb, ctx->global_this, 2, args);
+         if (JS_IsException(k))
+             goto exception;
+ 
+@@ -58975,6 +59044,8 @@
+                                                   JS_CLASS_OBJECT, 64);
+     if (JS_IsException(ctx->global_obj))
+         return -1;
++    ctx->global_this = js_dup(ctx->global_obj);
++    ctx->global_data = JS_UNDEFINED;
+     ctx->global_var_obj = JS_NewObjectProtoClassAlloc(ctx, JS_NULL,
+                                                       JS_CLASS_OBJECT, 16);
+     if (JS_IsException(ctx->global_var_obj))
+@@ -59326,7 +59397,7 @@
+         return -1;
+ 
+     if (JS_DefinePropertyValue(ctx, ctx->global_obj, JS_ATOM_globalThis,
+-                               js_dup(ctx->global_obj),
++                               js_dup(ctx->global_this),
+                                JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE) < 0)
+         return -1;
+ 
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -692,6 +692,17 @@
+        have run script. */
+     int (*set_property)(JSContext *ctx, JSValueConst obj, JSAtom atom,
+                         JSValueConst value, JSValueConst receiver, int flags);
++    /* The following methods replace the object's own prototype and
++       extensibility, as a Proxy's traps do. Each may be NULL. */
++    /* return an object, JS_NULL or JS_EXCEPTION */
++    JSValue (*get_prototype)(JSContext *ctx, JSValueConst obj);
++    /* return < 0 if exception or true/false */
++    int (*set_prototype)(JSContext *ctx, JSValueConst obj,
++                         JSValueConst proto_val, bool throw_flag);
++    /* return < 0 if exception or true/false */
++    int (*is_extensible)(JSContext *ctx, JSValueConst obj);
++    /* return < 0 if exception or true/false */
++    int (*prevent_extensions)(JSContext *ctx, JSValueConst obj);
+ } JSClassExoticMethods;
+ 
+ #define JS_SET_PROPERTY_ORDINARY 2
+@@ -1028,6 +1039,14 @@
+ JS_EXTERN bool JS_IsDate(JSValueConst v);
+ 
+ JS_EXTERN JSValue JS_GetProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop);
++/* [[Get]] and [[Set]] of obj with another receiver, which an accessor
++   takes as its this, as an exotic object that forwards to obj passes
++   itself. */
++JS_EXTERN JSValue JS_GetPropertyReceiver(JSContext *ctx, JSValueConst obj,
++                                         JSAtom prop, JSValueConst receiver);
++JS_EXTERN int JS_SetPropertyReceiver(JSContext *ctx, JSValueConst obj,
++                                     JSAtom prop, JSValue val,
++                                     JSValueConst receiver, int flags);
+ JS_EXTERN JSValue JS_GetPropertyUint32(JSContext *ctx, JSValueConst this_obj,
+                                        uint32_t idx);
+ JS_EXTERN JSValue JS_GetPropertyInt64(JSContext *ctx, JSValueConst this_obj,
+@@ -1104,6 +1123,17 @@
+                               const char *input, size_t input_len,
+                               JSEvalOptions *options);
+ JS_EXTERN JSValue JS_GetGlobalObject(JSContext *ctx);
++/* The this value of global code and of a sloppy function called with an
++   undefined or null this, and the value of globalThis: the global object,
++   unless the embedder sets another that stands in for it, as a browser's
++   WindowProxy stands in for its Window. */
++JS_EXTERN JSValue JS_GetGlobalThis(JSContext *ctx);
++JS_EXTERN int JS_SetGlobalThis(JSContext *ctx, JSValueConst this_val);
++/* A value that the embedder keeps with the context's global object, which
++   the context holds: undefined until set. JS_GetGlobalData returns it
++   without a reference. */
++JS_EXTERN void JS_SetGlobalData(JSContext *ctx, JSValueConst data);
++JS_EXTERN JSValueConst JS_GetGlobalData(JSContext *ctx);
+ JS_EXTERN int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj);
+ JS_EXTERN int JS_DefineProperty(JSContext *ctx, JSValueConst this_obj,
+                                 JSAtom prop, JSValueConst val,

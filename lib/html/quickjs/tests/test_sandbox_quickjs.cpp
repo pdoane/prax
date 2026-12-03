@@ -128,12 +128,13 @@ TEST_CASE("a frame of another origin reaches its parent only through the members
         for (const read of [() => parent.document, () => parent.location.href, () => parent.name, () => top.document])
             try { read(); tries.push('read'); } catch (e) { tries.push(e.name); }
         tries.push(parent === top, parent.self === parent, parent.length, parent.closed, parent.opener, parent.then);
-        try { parent.foo = 1; tries.push('set'); } catch (e) { tries.push(e.name); }
+        for (const write of [() => { parent.foo = 1; }, () => { parent.location.foo = 1; }])
+            try { write(); tries.push('set'); } catch (e) { tries.push(e.name); }
         parent.postMessage(tries, '*');
     </script>"></iframe>)");
     REQUIRE(host.messages.count() == 1);
-    CHECK(host.messages[0] ==
-        R"(["SecurityError","SecurityError","SecurityError","SecurityError",true,true,1,false,null,null,"SecurityError"])");
+    CHECK(host.messages[0] == R"(["SecurityError","SecurityError","SecurityError","SecurityError",true,true,1,false,null,null,)"
+        R"("SecurityError","SecurityError"])");
 }
 
 TEST_CASE("an iframe's sandbox is a token list of the attribute, which supports its keywords") {

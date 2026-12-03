@@ -49,15 +49,17 @@ extern JSClassID prJsDomAbstractRangeClass;
 extern JSClassID prJsDomRangeClass;
 extern JSClassID prJsDomSelectionClass;
 
-// How the runtime finds a global object's associated Document (html/#concept-document-window). Node constructors create
-// their nodes in that document.
-typedef struct PrJsDomGlobalDocument {
+// How the runtime's globals relate to the DOM. `document` returns a global object's associated Document
+// (html/#concept-document-window), in which node constructors create their nodes. `target` returns the value that
+// script sees for an event target that belongs to a global, such as a Window's WindowProxy (html/#windowproxy), or
+// undefined for any other target.
+typedef struct PrJsDomGlobals {
     PrDomDocument* PR_NULLABLE (*PR_NONNULL document)(JSContext* ctx);
-} PrJsDomGlobalDocument;
+    JSValue (*PR_NONNULL target)(JSContext* ctx, PrDomEventTarget* target);
+} PrJsDomGlobals;
 
-// Sets how the runtime finds its global's associated Document. A module whose global has an associated Document calls
-// this.
-void prJsDomSetGlobalDocument(JSRuntime* runtime, const PrJsDomGlobalDocument* source);
+// Sets how the runtime's globals relate to the DOM. A module whose globals have associated Documents calls this.
+void prJsDomSetGlobals(JSRuntime* runtime, const PrJsDomGlobals* globals);
 
 // Sets the agent whose event loop runs the runtime's scripts, or clears it if `agent` is null. The [CEReactions]
 // members push onto that agent's reactions stack (html/#cereactions). A runtime runs one agent.
@@ -72,8 +74,8 @@ PrDomDocument* PR_NULLABLE prJsDomGlobalDocument(JSContext* ctx);
 // Returns the reason of the abort of the AbortSignal object `signal`, or undefined if it is not aborted.
 JSValue prJsDomAbortSignalReason(JSContext* ctx, JSValueConst signal);
 
-// Returns `target` as a JS value. This is the global object if `target` belongs to the global, and otherwise the
-// target's object, which keeps `owner` alive.
+// Returns `target` as a JS value: the value that PrJsDomGlobals::target gives, if any; otherwise the global's this
+// value if `target` is the global's; otherwise the target's object, which keeps `owner` alive.
 JSValue prJsDomWrapEventTarget(JSContext* ctx, JSValueConst owner, PrDomEventTarget* PR_NULLABLE target);
 
 // Returns the object of `document`, which has no owner.

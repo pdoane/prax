@@ -180,7 +180,7 @@ PrHtmlStorage* PR_NULLABLE prHtmlWindowStorage(PrHtmlWindow* window, PrHtmlStora
     // opaque, and its storage is the one area that every file: document shares, so that a page opened from its files
     // keeps what it stores.
     if (prRawStringView(&origin) == "null" && prUrlScheme(window->document->url) == "file" &&
-            (window->sandbox & HtmlSandboxFlag_Origin) == 0)
+            !htmlWindowHasOwnOpaqueOrigin(window))
         prRawStringReplace(&origin, "file://");
     if (storage->area == nullptr || prRawStringView(&storage->origin) != prRawStringView(&origin)) {
         htmlStorageReset(storage);

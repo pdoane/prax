@@ -231,14 +231,15 @@ struct InputEvent {
 };
 
 // Input that a page sent, which the host dispatches as a task, and the function that resolves the promise that
-// sendInput returned once it has.
+// sendInput returned once it has. The function belongs to the realm of the window that sent the input, so the input is
+// dropped when that window closes (dropInput).
 struct PendingInput {
     std::vector<InputEvent> events;
     JSValue resolve;
 };
 
 struct Page {
-    JSContext* PR_NULLABLE ctx; // the page's realm, once its browsing context is opened
+    JSContext* PR_NULLABLE ctx; // the realm of the page's window, or null while no window is open
     std::string name;           // what load was given, or the name of the page whose iframe holds the page
     std::string url;            // the URL that the page loads at
     HostState* host;
@@ -247,11 +248,12 @@ struct Page {
     bool finished = false;      // the page said it is done (stopRun), and nothing that it waits for matters
     uint32_t commits = 0;       // the documents that it has committed (committedHtml)
     bool requested = false;     // loaded by PageHost::load, rather than an iframe's
+    bool closing = false;       // a script closed the page; the run destroys it before its next turn (destroyClosed)
     bool verifyFailed = false;  // the page's presentation failed a check (PageHost::verifyRendering)
     Capture capture = Capture_None;
 
-    // The view that presents the page, made when it is first painted or sent input, and the input that the page sent
-    // and the host has yet to dispatch.
+    // The view that presents the page, created when the page is first painted or sent input and destroyed with the page
+    // (closedHtml), and the input that the page sent and the host has yet to dispatch.
     PrHtmlView* PR_NULLABLE view = nullptr;
     PrLayoutCompositor* PR_NULLABLE compositor = nullptr;   // presents the view's scenes, on the host's clock
     std::vector<PendingInput> input = {};
@@ -625,8 +627,62 @@ void startFrame(void* context, PrHtmlPage*, PrHtmlHost* child) {
     *child = startPage(*run->host, run->name, std::string());
 }
 
+// Drops the input that the page's window sent and the host has yet to dispatch, with the functions that resolve its
+// promises, while the window's realm still exists.
+void dropInput(Page* page) {
+    for (const PendingInput& pending : page->input)
+        JS_FreeValue(page->ctx, pending.resolve);
+    page->input.clear();
+}
+
+// Called before the page's window closes, when a navigation replaces the window or the page is destroyed. The window's
+// realm goes with it, and so does the input that the window sent.
+void windowClosedHtml(void* context, PrHtmlPage*) {
+    Page* page = static_cast<Page*>(context);
+    dropInput(page);
+    page->ctx = nullptr;
+}
+
+// Destroys the view and the compositor with the page, whoever destroys it: the host, or the engine for an iframe's page
+// that its element or its parent's destruction discards.
 void closedHtml(void* context, PrHtmlPage*) {
-    static_cast<Page*>(context)->htmlPage = nullptr;
+    Page* page = static_cast<Page*>(context);
+    prHtmlViewDestroy(page->view);
+    page->view = nullptr;
+    prLayoutCompositorDestroy(page->compositor);
+    page->compositor = nullptr;
+    page->htmlPage = nullptr;
+}
+
+// Opens a page for every new top-level browsing context that a script or a hyperlink asks for, with no popup blocker,
+// as wptrunner configures a browser. The new Page reports under the name of the page that opened it.
+PrHtmlPage* PR_NULLABLE openWindowHtml(void* context, PrHtmlPage*, const PrHtmlWindowOpening* opening) {
+    Page* opener = static_cast<Page*>(context);
+    HostState& s = *opener->host;
+    PrStringView url = prHtmlWindowOpeningUrl(opening);
+    PrHtmlHost host = startPage(s, opener->name, std::string(url.data, url.size));
+    Page& run = *static_cast<Page*>(host.context);
+    PrJsHtmlScripting scripting = s.scripts ? PrJsHtmlScripting_Enabled : PrJsHtmlScripting_Disabled;
+    PrHtmlHost scripted = prJsHtmlEngineHost(s.engine, &host, scripting);
+    PrHtmlPage* page = prHtmlPageOpen(&scripted, opening);
+    prHtmlPageSetUserPreferences(page, &s.preferences);
+    prHtmlPageSetViewport(page, run.viewport);
+    return page;
+}
+
+// Marks the page closed. The run destroys it after the task that closed it returns (destroyClosed).
+void closeWindowHtml(void* context, PrHtmlPage*) {
+    static_cast<Page*>(context)->closing = true;
+}
+
+// Destroys the pages that scripts closed. Their Page records stay in `pages`.
+void destroyClosed(HostState& s) {
+    for (const std::unique_ptr<Page>& page : s.pages) {
+        if (!page->closing || page->htmlPage == nullptr)
+            continue;
+        page->closing = false;
+        prHtmlPageDestroy(page->htmlPage);
+    }
 }
 
 // Reports how a requested page's load ended. A failure fails the page, and so does an XML document that is not
@@ -797,6 +853,9 @@ PrHtmlHost startPage(HostState& state, const std::string& name, const std::strin
         host.animationFrames = state.allFrames ? PrHtmlAnimationFrames_All : PrHtmlAnimationFrames_Observed;
     }
     host.frame = startFrame;
+    host.openWindow = openWindowHtml;
+    host.closeWindow = closeWindowHtml;
+    host.windowClosed = windowClosedHtml;
     host.closed = closedHtml;
     host.loaded = loadedHtml;
     if (state.verify)
@@ -1062,18 +1121,12 @@ void startRun(HostState& s) {
 // posts nothing more to it. The engine is destroyed before the pages, because the finalizers of its objects reach their
 // windows.
 void stopRun(HostState& s) {
-    for (const std::unique_ptr<Page>& page : s.pages) {
-        for (const PendingInput& pending : page->input)
-            JS_FreeValue(page->ctx, pending.resolve);
-        page->input.clear();
-    }
+    for (const std::unique_ptr<Page>& page : s.pages)
+        dropInput(page.get());
     prJsHtmlEngineDestroy(s.engine);
     s.engine = nullptr;
-    for (const std::unique_ptr<Page>& page : s.pages) {
-        prHtmlViewDestroy(page->view);
-        prLayoutCompositorDestroy(page->compositor);
+    for (const std::unique_ptr<Page>& page : s.pages)
         prHtmlPageDestroy(page->htmlPage);
-    }
     prHtmlStorageProviderDestroy(s.localStorage);
     prHtmlStorageProviderDestroy(s.sessionStorage);
     s.localStorage = nullptr;
@@ -1154,11 +1207,11 @@ bool dispatchInput(HostState& s) {
     return any;
 }
 
-// Brings each page's presentation up to date at the extent that it is laid out in, which is a frame's own, and returns
-// true if that started a fetch, which a server is to answer, or whose response the host has already posted. An update
-// computes the styles that no update has yet, which start the fetches of the images that they name. A document whose
-// load ended before its first rendering update, as an XML document's may, has its images fetched only then. Writes to
-// `started` whether a fetch now waits for a server, where none waited before.
+// Brings each page's presentation up to date at its layout extent (prHtmlPageLayoutExtent), and returns true if that
+// started a fetch, which a server is to answer, or whose response the host has already posted. An update computes the
+// styles that no update has yet, which start the fetches of the images that they name. A document whose load ended
+// before its first rendering update, as an XML document's may, has its images fetched only then. Writes to `started`
+// whether a fetch now waits for a server, where none waited before.
 bool renderFetches(HostState& s, bool* started) {
     uint64_t posts = postsOf(s);
     bool network = waitsForNetwork(s);
@@ -1495,6 +1548,7 @@ RunEnd PageHost::run(double timeout) {
     for (;;) {
         // Each turn runs one task, one rendering update or one wait, so the reads of the clock count from here.
         resetClockReads(s);
+        destroyClosed(s);
         // The deadline on the system's clock ends a run at a point that depends on how fast the machine is, so the run
         // says so (timing). The virtual clock's deadline does not.
         if (deadline >= 0 && prTimeMonotonicMilliseconds() >= deadline) {

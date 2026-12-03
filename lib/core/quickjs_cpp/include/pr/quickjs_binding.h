@@ -238,6 +238,11 @@ void jsLeaveRealm(JSContext* ctx);
 // the stack, returns the innermost realm entered, or else `ctx`.
 JSContext* jsIncumbentRealm(JSContext* ctx);
 
+// Returns the entry realm: the realm of the script or callback that the host ran last and that has not returned, which
+// is the innermost realm entered. A promise job that the engine runs enters no realm, so with no realm entered, this
+// returns the incumbent realm (jsIncumbentRealm), which is the job's realm when the job calls the native function.
+JSContext* jsEntryRealm(JSContext* ctx);
+
 // Queues `run` with `data` as a microtask, in the queue of the engine's promise jobs.
 void jsEnqueueNative(JSContext* ctx, void (*run)(void* data), void* data);
 
@@ -449,6 +454,9 @@ void jsSetMemberScope(JSRuntime* runtime, const JsMemberScope* PR_NULLABLE scope
 // process, although QuickJS numbers classes per runtime.
 void jsRegisterClass(JSRuntime* runtime, JSClassID* id, const JSClassDef& definition);
 
+// Returns the handle that `object` unwraps to as a `base` for a function of `ctx`'s realm, or null (JsClass::forward).
+typedef void* PR_NULLABLE JsForwardFn(JSContext* ctx, JSValueConst object, JSClassID base);
+
 // A class whose objects hold native handles (jsWrap), as jsDeclareClass declares it. A class inherits the references,
 // hooks and slot of its base unless it gives its own.
 struct JsClass {
@@ -476,6 +484,12 @@ struct JsClass {
     // The class's exotic behavior, for objects whose properties are not all their own.
     JSClassExoticMethods* PR_NULLABLE exotic;
 
+    // For a class whose objects stand in for another platform object, as a WindowProxy stands in for its browsing
+    // context's Window: returns the handle that `object` unwraps to as a `base` for a function of `ctx`'s realm, or
+    // null if it unwraps to none there. jsHandleIn and jsThis consult it for a base that the class does not derive
+    // from.
+    JsForwardFn* PR_NULLABLE forward;
+
     // What the layer that declares the class keeps for it in the runtime (jsClassData), which that layer owns.
     void* PR_NULLABLE data;
 };
@@ -491,7 +505,8 @@ void* PR_NULLABLE jsClassData(JSRuntime* runtime, JSClassID id);
 // Returns true if class `id` is `base` or derives from it.
 bool jsDerives(JSRuntime* runtime, JSClassID id, JSClassID base);
 
-// Returns the handle of `value` if its class is `base` or derives from it, and otherwise null.
+// Returns the handle of `value` if its class is `base` or derives from it, or the handle that it presents as a `base`
+// if its class forwards (JsClass::forward), and otherwise null.
 void* PR_NULLABLE jsHandleIn(JSContext* ctx, JSValueConst value, JSClassID base);
 
 // The maximum number of classes that the process defines. The process numbers them densely, starting after QuickJS's
@@ -526,7 +541,8 @@ Handle* PR_NULLABLE jsHandleAs(JSContext* ctx, JSValueConst value, JSClassID bas
     return static_cast<Handle*>(jsHandleIn(ctx, value, base));
 }
 
-// Returns the handle of the global object, if its class is `base` or derives from it.
+// Returns the handle of the object that the context keeps with its global (JS_SetGlobalData), such as the Window object
+// of a Window's global, if that object's class is `base` or derives from it.
 void* PR_NULLABLE jsGlobalHandleIn(JSContext* ctx, JSClassID base);
 
 // Returns the handle that `object` holds as a `base`. A call with no receiver, or with the global object as its

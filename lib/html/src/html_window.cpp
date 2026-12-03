@@ -23,6 +23,7 @@
 #include "dom/src/dom_collection.h"
 #include "dom/src/dom_element_state.h"
 #include "dom/src/dom_event.h"
+#include "html/src/html_browsing_context.h"
 #include "html/src/html_canvas.h"
 #include "html/src/html_document.h"
 #include "html/src/html_focus.h"
@@ -106,9 +107,9 @@ PrCssPresentation* PR_NULLABLE presentationOf(const PrHtmlWindow* window) {
     return presentation != nullptr ? presentation : nullptr;
 }
 
-// Returns true if the document's presentation changed since the last rendering update ended: an update outside one, as
-// a script's query for layout or a host's makes, restyled what a task changed, so that the presentation has no work
-// left, but the steps of a rendering update, such as the observations, have yet to see the change.
+// Returns true if the document's presentation changed since the last rendering update ended. A layout outside a
+// rendering update, such as a script's layout query or a host's update, can leave the presentation with no pending work
+// while the update's steps, such as the observers, have not yet seen the change.
 bool changedSinceFrame(const PrHtmlWindow* window, const PrCssPresentation* presentation) {
     return presentation->version != window->renderedVersion;
 }
@@ -495,9 +496,14 @@ void setTarget(PrDomDocument* document, PrDomElement* PR_NULLABLE element) {
         cssPresentationStateMoved(from, element, &state, 1);
 }
 
-// Frees a window once its last reference is released (DomCountedTarget::destroy).
+// Frees a window once its last reference is released (DomCountedTarget::destroy). Its browsing context no longer names
+// it.
 void freeWindow(DomCountedTarget* target) {
     PrHtmlWindow* window = static_cast<PrHtmlWindow*>(target);
+    if (window->context != nullptr && window->context->window == window)
+        window->context->window = nullptr;
+    htmlBrowsingContextRelease(window->context);
+    domEventTargetRelease(window->creator);
     if (window->document != nullptr && htmlDocumentFormerWindow(window->document) == window)
         htmlDocumentSetFormerWindow(window->document, nullptr);
     domNodeRelease(window->document);
@@ -516,17 +522,22 @@ void freeWindow(DomCountedTarget* target) {
 // Returns the window whose document's URL gives the window's document its origin. Two windows with the same source
 // share an origin even if it is opaque, whose serialization does not distinguish one from another.
 const PrHtmlWindow* originSource(const PrHtmlWindow* window) {
-    while (window->parent != nullptr && (window->sandbox & HtmlSandboxFlag_Origin) == 0) {
-        // A document at a URL that matches about:blank (html/#matches-about:blank), whose query may be anything, or at
-        // about:srcdoc, inherits its origin.
+    for (;;) {
+        if (htmlWindowHasOwnOpaqueOrigin(window))
+            return window;
+        // A document at a URL that matches about:blank (html/#matches-about:blank), whose query may be anything,
+        // inherits its origin from its creator, or else from its parent. A document at about:srcdoc inherits its
+        // parent's.
         const PrUrl* url = window->document->url;
-        bool inherits = prUrlScheme(url) == "about" && (prUrlPath(url) == "blank" ||
-            (prUrlPath(url) == "srcdoc" && prUrlQuery(url).data == nullptr));
-        if (!inherits)
-            break;
-        window = window->parent;
+        const PrHtmlWindow* from = nullptr;
+        if (prUrlScheme(url) == "about" && prUrlPath(url) == "blank")
+            from = window->creator != nullptr ? window->creator : window->parent;
+        else if (prUrlScheme(url) == "about" && prUrlPath(url) == "srcdoc" && prUrlQuery(url).data == nullptr)
+            from = window->parent;
+        if (from == nullptr)
+            return window;
+        window = from;
     }
-    return window;
 }
 
 // Sets the last activation timestamp of the descendants of `window` that have the origin of `origin` to `now`.
@@ -721,9 +732,13 @@ void htmlWindowQueueTask(PrHtmlWindow* window, void (*run)(void* data), void* da
 
 PrRawString htmlWindowOrigin(const PrHtmlWindow* window) {
     const PrHtmlWindow* source = originSource(window);
-    if ((source->sandbox & HtmlSandboxFlag_Origin) != 0)
+    if (htmlWindowHasOwnOpaqueOrigin(source))
         return prRawStringCopy("null");
     return prUrlOrigin(source->document->url);
+}
+
+bool htmlWindowHasOwnOpaqueOrigin(const PrHtmlWindow* window) {
+    return (window->sandbox & HtmlSandboxFlag_Origin) != 0 || window->errorDocument;
 }
 
 HtmlSandboxFlags htmlSandboxParse(PrStringView value) {
@@ -752,8 +767,18 @@ bool htmlWindowAllowedToNavigate(const PrHtmlWindow* source, const PrHtmlWindow*
         if (!activated && (sandbox & HtmlSandboxFlag_TopLevelNavigationWithoutActivation) != 0)
             return false;
     }
-    // A sandboxed document is no top-level traversable's one permitted sandboxed navigator, since it opens none.
-    if (top && source != target && !isAncestor(target, source) && (sandbox & HtmlSandboxFlag_Navigation) != 0)
+    // A sandboxed document may navigate a top-level traversable other than its own only if it is that traversable's one
+    // permitted sandboxed navigator, which it is for a traversable that it opened.
+    if (top && source != target && !isAncestor(target, source) && (sandbox & HtmlSandboxFlag_Navigation) != 0 &&
+            target->context->permittedNavigator != source->context)
+        return false;
+    // The engine adds a rule that the spec does not have: a cross-origin frame may navigate its top-level traversable
+    // only after the user has activated it, or if its sandbox grants allow-top-navigation. This stops an embedded
+    // document from taking the page away from the user. A refusal throws, as a refusal by the sandbox does
+    // (html/#navigate).
+    bool granted = sandbox != 0 && (sandbox & HtmlSandboxFlag_TopLevelNavigationWithoutActivation) == 0;
+    if (top && isAncestor(target, source) && !granted && !htmlWindowIsSameOrigin(source, target) &&
+            !prHtmlWindowHasStickyActivation(source))
         return false;
     return true;
 }
@@ -775,7 +800,7 @@ bool htmlWindowIsSameOriginDomain(const PrHtmlWindow* a, const PrHtmlWindow* b) 
 
 PrStringView htmlWindowEffectiveDomain(const PrHtmlWindow* window) {
     const PrHtmlWindow* source = originSource(window);
-    if ((source->sandbox & HtmlSandboxFlag_Origin) != 0)
+    if (htmlWindowHasOwnOpaqueOrigin(source))
         return PrStringView{};
     if (!prRawStringIsNull(&source->domain))
         return prRawStringView(&source->domain);
@@ -796,10 +821,10 @@ bool htmlWindowIsSameOrigin(const PrHtmlWindow* a, const PrHtmlWindow* b) {
     // A file: URL's origin is the implementation's to define (url/#concept-url-origin). The documents of file: URLs
     // share one, unless a sandbox gives one an opaque origin of its own, as they share one storage area.
     if (prUrlScheme(sourceA->document->url) == "file" && prUrlScheme(sourceB->document->url) == "file")
-        return ((sourceA->sandbox | sourceB->sandbox) & HtmlSandboxFlag_Origin) == 0;
+        return !htmlWindowHasOwnOpaqueOrigin(sourceA) && !htmlWindowHasOwnOpaqueOrigin(sourceB);
     PrRawString originA = htmlWindowOrigin(a);
     PrRawString originB = htmlWindowOrigin(b);
-    bool same = prRawStringView(&originA) == prRawStringView(&originB) && prRawStringView(&originA) != "null";
+    bool same = htmlOriginIsSame(prRawStringView(&originA), prRawStringView(&originB));
     prRawStringReset(&originA);
     prRawStringReset(&originB);
     return same;
@@ -1125,8 +1150,12 @@ PrStatus htmlWindowNavigate(PrHtmlWindow* window, PrHtmlWindow* source, PrUrl* u
         prUrlDestroy(url);
         HtmlHistoryCommit commit =
             handling == PrHtmlHistoryHandling_Replace ? HtmlHistoryCommit_Replace : HtmlHistoryCommit_Push;
-        bool navigated =
-            htmlPageNavigate(window, source, prRawStringView(&href), commit, window->history->index, referrerPolicy);
+        // html/#navigate: a navigation that the source is not allowed to make throws.
+        if (!htmlWindowAllowedToNavigate(source, window)) {
+            prRawStringReset(&href);
+            return PrStatus_NotAllowed;
+        }
+        bool navigated = htmlPageNavigate(window, source, prRawStringView(&href), commit, 0, referrerPolicy);
         prRawStringReset(&href);
         return navigated ? PrStatus_Ok : PrStatus_NotSupported;
     }
@@ -1160,16 +1189,24 @@ void htmlWindowFollowHyperlink(PrHtmlWindow* window, PrDomElement* element) {
         referrerPolicy = PrFetchReferrerPolicy_NoReferrer;
     else
         domReferrerPolicyFromToken(domAttributeValue(element, "referrerpolicy"), &referrerPolicy);
-    PrHtmlWindow* target = htmlPageChooseTarget(window, hyperlinkTarget(document, element));
-    if (target != nullptr && htmlWindowIsFullyActive(target)) {
-        htmlWindowNavigate(target, window, url, PrHtmlHistoryHandling_Push, referrerPolicy);
+    // html/#get-an-element's-noopener: a link opens without an opener if its rel says so, or if it opens a new context
+    // and its rel does not ask for one.
+    PrStringView target = hyperlinkTarget(document, element);
+    bool noopener = htmlRelHolds(element, "noopener") || htmlRelHolds(element, "noreferrer") ||
+        (!htmlRelHolds(element, "opener") && prAsciiEqualsFold(target, "_blank"));
+    PrRawString serialized = prUrlSerialize(url, PrUrlSerialization_Whole);
+    HtmlOpenFlags flags = noopener ? HtmlOpenFlag_NoOpener : 0;
+    HtmlChosenNavigable chosen = htmlPageChooseNavigable(window, target, flags, prRawStringView(&serialized));
+    prRawStringReset(&serialized);
+    if (chosen.window == nullptr || !htmlWindowIsFullyActive(chosen.window)) {
+        prUrlDestroy(url);
         return;
     }
-    PrRawString text = prUrlSerialize(url, PrUrlSerialization_Whole);
-    prUrlDestroy(url);
-    if (target == nullptr)
-        htmlPageOpenWindow(window, prRawStringView(&text));
-    prRawStringReset(&text);
+    // A new context navigates in place of its initial about:blank.
+    PrHtmlHistoryHandling handling = PrHtmlHistoryHandling_Push;
+    if (chosen.type != HtmlWindowType_ExistingOrNone)
+        handling = PrHtmlHistoryHandling_Replace;
+    htmlWindowNavigate(chosen.window, window, url, handling, referrerPolicy);
 }
 
 } // namespace pr_impl

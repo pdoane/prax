@@ -198,8 +198,9 @@ void htmlParserWrite(HtmlParser* parser, PrStringView text);
 // script-created one (html/#script-created-parser) for document.open(), and starts a parse that a caller feeds.
 void htmlParserOpen(HtmlParser* parser);
 
-// Opens the parser as htmlParserOpen does, for a text document (html/#read-text): as if the tokenizer had read a pre
-// start tag and a line feed, after which it reads the rest of its input in the PLAINTEXT state, as the pre's text.
+// Opens the parser for a text document (html/#read-text), as htmlParserOpen does, and then acts as if the tokenizer had
+// read a pre start tag and a line feed. The rest of the input is read in the PLAINTEXT state and becomes the pre's
+// text.
 void htmlParserOpenText(HtmlParser* parser);
 
 // Appends `text` to the open input and parses as far as it can. This is document.write() on a script-created parser,

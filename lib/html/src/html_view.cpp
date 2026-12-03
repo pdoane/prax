@@ -92,8 +92,8 @@ struct HtmlView {
     RawArray<uint64_t> taking;                   // scratch: the embeds whose offsets the view takes
     double jobBudget;
     PrLayoutMarking marking;                     // what the trees of its documents mark
-    PrDomDocument* PR_NULLABLE presented;        // the browsing context's document as the view last saw it, which the
-                                                 // view holds, so that a later document cannot take its address
+    PrDomDocument* PR_NULLABLE presented;        // the document that the view last presented, held so that its address
+                                                 // cannot be reused by a later document
     PrVec2 extent;                               // in CSS pixels
     bool posted;                                 // true if the presentation has a job whose scene the view has not
                                                  // committed
@@ -129,9 +129,9 @@ struct HtmlView {
     PrDomModifiers keyModifiers;
     PrDomElement* PR_NULLABLE spaced;
 
-    // The document that shows the focused text control's selection and caret, which the view holds, the text node of
-    // its layout tree that shows them, the caret's offset, and where the caret stands. A navigation can discard the
-    // document's presentation and its tree, so the view reaches them only through the document (caretPresentationOf).
+    // The focused text control's selection and caret: the document that shows them (held), the layout text node that
+    // shows them, the caret's offset, and its position. A navigation can discard the document's presentation and layout
+    // tree, so the view reaches them only through the document (caretPresentationOf).
     PrDomDocument* PR_NULLABLE caretDocument;
     PrLayoutNode caretNode;
     uint32_t caretOffset;
@@ -312,8 +312,8 @@ constexpr uint32_t kTakenScrolls = 16;
 
 // Commits the scene that the presentation of `page` recorded for `embed`, if it recorded one, with the presentation's
 // composited animations and scroll offsets. Sizes the frames whose slots the scene holds. Returns true if it committed
-// a scene. The animations' times are on the presentation's timeline, which starts at the time origin of the page's
-// window (hr-time-3/#sec-time-origin), and move onto the clock that the window reads, which the compositor reads too.
+// a scene. The presentation times its animations from the time origin of the page's window
+// (hr-time-3/#sec-time-origin). The commit converts them to the window's clock, which the compositor also reads.
 bool commitScene(HtmlView* v, PrHtmlPage* page, PrCssPresentation* presentation, uint64_t embed, PrAffine2 transform) {
     const PrLayoutScene* scene = prCssPresentationTakeScene(presentation);
     if (scene == nullptr)
@@ -601,10 +601,10 @@ PrDomElement* PR_NULLABLE boundaryElement(PrDomNode* PR_NULLABLE node);
 bool firePointer(const HtmlPointer& pointer, PrStringView type, PrDomNode* target, PrVec2 point,
     const PrAppEvent* event, int16_t button, PrDomElement* PR_NULLABLE related, int32_t detail);
 
-// Hovers the element under the pointer, and takes the cursor there. The pointer's entry and exit fire their boundary
-// events, its own and then the legacy mouse's, and its move a pointermove and then a mousemove, one for the moves since
-// the last hover, as a browser coalesces them into a frame (pointerevents4/#mapping-for-devices-that-support-hover). A
-// captured pointer's events go to its capture, and only the capture is entered.
+// Hovers the element under the pointer and takes its cursor. If the hovered element changes, the pointer's boundary
+// events fire, then those of the legacy mouse. A move fires one pointermove and then one mousemove for all moves since
+// the last hover, which coalesces them per frame (pointerevents4/#mapping-for-devices-that-support-hover). A captured
+// pointer's events go to its capture target, which is the only element it enters.
 void hover(HtmlView* v) {
     v->hoverDue = false;
     bool moved = v->moved;
@@ -1027,8 +1027,9 @@ bool fireMouse(HtmlView* v, PrStringView type, PrDomElement* element, PrVec2 poi
     return proceed;
 }
 
-// Returns the pointerId of the host's pointer `hostId` of `type`. The mouse is 1, an id that a user agent may reserve
-// for it (pointerevents4/#dom-pointerevent-pointerid), and every other pointer takes an id past it from the host's.
+// Returns the pointerId for the host's pointer `hostId` of `type`. The mouse is always 1, which a user agent may
+// reserve for it (pointerevents4/#dom-pointerevent-pointerid). Every other pointer gets 2 plus the low 30 bits of the
+// host's id.
 int32_t pointerIdOf(PrAppPointerType type, uint32_t hostId) {
     return type == PrAppPointerType_Mouse ? 1 : int32_t(hostId & 0x3fffffff) + 2;
 }
@@ -1058,9 +1059,9 @@ HtmlPointer& pointerOf(HtmlView* v, const PrAppEvent* event) {
 
 // Fires a PointerEvent of `type` at `target` for the host's `event` of `pointer`, at `point` in the viewport of the
 // target's document, and returns true if no listener canceled it
-// (pointerevents4/#firing-events-using-the-pointerevent-interface). `button` is the button whose state changed, or -1
-// for none. A pointermove holds itself as its one coalesced event, which neither bubbles nor can be canceled. Each
-// event bubbles, can be canceled and is composed as its type says, and its detail is 0 but for a click's.
+// (pointerevents4/#firing-events-using-the-pointerevent-interface). `button` is the button whose state changed, or -1.
+// Whether the event bubbles, can be canceled and is composed depends on its type. `detail` is 0 except for a click. A
+// pointermove carries a copy of itself as its only coalesced event, which neither bubbles nor can be canceled.
 bool firePointer(const HtmlPointer& pointer, PrStringView type, PrDomNode* target, PrVec2 point,
         const PrAppEvent* event, int16_t button, PrDomElement* PR_NULLABLE related, int32_t detail) {
     bool boundary = type == "pointerenter" || type == "pointerleave";
@@ -1192,8 +1193,9 @@ void movePointer(HtmlView* v, HtmlPointer& pointer, PrDomElement* PR_NULLABLE to
         prDomNodeRelease(prDomElementAsNode(from));
 }
 
-// Moves the effective position of the legacy mouse pointer to `to`, which the element that the user designates follows,
-// and fires the mouse's boundary events (pointerevents4/#tracking-the-effective-position-of-the-legacy-mouse-pointer).
+// Moves the effective position of the legacy mouse pointer to `to`
+// (pointerevents4/#tracking-the-effective-position-of-the-legacy-mouse-pointer), updates the hovered element, and fires
+// the mouse's boundary events.
 void moveMouse(HtmlView* v, PrDomElement* PR_NULLABLE to, PrVec2 point) {
     // An element that left its document while the pointer's own boundary events ran is not entered.
     if (to == v->hovered || (to != nullptr && !domIsConnected(to)))
@@ -1215,8 +1217,8 @@ void moveMouse(HtmlView* v, PrDomElement* PR_NULLABLE to, PrVec2 point) {
         prDomNodeRelease(prDomElementAsNode(left));
 }
 
-// Returns the element that `node`, a pointer's capture, stands for in boundary events: the element, or none for a
-// document.
+// Returns the element that a capture target `node` stands for in boundary events: the element itself, or null if the
+// capture target is a document.
 PrDomElement* PR_NULLABLE boundaryElement(PrDomNode* PR_NULLABLE node) {
     return node != nullptr ? domElementFromNode(node) : nullptr;
 }
@@ -1231,10 +1233,10 @@ bool includesShadow(const PrDomNode* ancestor, const PrDomNode* node) {
 }
 
 // Fires the boundary events of a move from `from` to `to`, either of which may be null
-// (pointerevents4/#mouse-event-order), through `fire`, which takes the kind of event (Boundary), its target and its
-// related target: out at the element left, and leave at it and each of its shadow-including ancestors that does not
-// hold the element entered, innermost first; then over at the element entered, and enter at each of its ancestors that
-// does not hold the element left, outermost first. An element that left the document hears nothing.
+// (pointerevents4/#mouse-event-order), through `fire`, which receives the kind of event (Boundary), the target and the
+// related target. The order is: out at the element left; leave at it and at each shadow-including ancestor that does
+// not contain the element entered, innermost first; over at the element entered; then enter at each of its ancestors
+// that does not contain the element left, outermost first. An element that has left the document receives nothing.
 void fireBoundaries(HtmlView* v, PrDomElement* PR_NULLABLE from, PrDomElement* PR_NULLABLE to,
         void (*fire)(HtmlView*, void*, Boundary, PrDomElement*, PrDomElement*), void* context) {
     if (from != nullptr && domIsConnected(from)) {
@@ -1338,9 +1340,9 @@ PrHtmlViewEventResult pressPointer(HtmlView* view, const PrAppEvent* event) {
     return PrHtmlViewEventResult_Handled;
 }
 
-// Releases the capture of `pointer` once its last button is up or it is canceled
-// (pointerevents4/#implicit-release-of-pointer-capture), and moves it to where it is with no capture: the element under
-// it, or out of the document for a pointer that cannot hover, which then is no longer active.
+// Releases the capture of `pointer` once its last button is up or the pointer is canceled
+// (pointerevents4/#implicit-release-of-pointer-capture). Then moves the pointer, uncaptured, to the element under it. A
+// pointer that cannot hover moves out of the document instead.
 void endPress(HtmlView* view, HtmlPointer& pointer, const PrAppEvent* event, PrDomElement* PR_NULLABLE under, PrVec2 point) {
     htmlPointerSetPending(&pointer, nullptr);
     processCapture(view, pointer, event);
@@ -1354,8 +1356,8 @@ void endPress(HtmlView* view, HtmlPointer& pointer, const PrAppEvent* event, PrD
 
 // Releases a button of the host's pointer of `event` (pointerevents4/#dfn-pointerup). The last button that goes up
 // fires a pointerup, and an earlier one a pointermove. Its mouseup follows unless the press's pointerdown was canceled,
-// and then a click for the main button or an auxclick for another, which no canceled pointerdown suppresses
-// (pointerevents4/#click-auxclick-and-contextmenu).
+// and then a click for the main button or an auxclick for another (pointerevents4/#click-auxclick-and-contextmenu). A
+// canceled pointerdown does not suppress the click or auxclick.
 PrHtmlViewEventResult releasePointer(HtmlView* view, const PrAppEvent* event) {
     view->pointer = event->pointer.position;
     view->pointed = true;

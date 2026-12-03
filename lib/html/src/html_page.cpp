@@ -232,6 +232,7 @@ void releaseFetch(HtmlFetch* fetch) {
     prRawStringReset(&fetch->serverTiming);
     prRawStringReset(&fetch->sentReferrer);
     prRawStringReset(&fetch->responseReferrerPolicy);
+    prRawStringReset(&fetch->responseEmbedderPolicy);
     prRawStringReset(&fetch->responseUrl);
     prMutexReset(&fetch->lock);
     prMemoryFree(fetch);
@@ -322,6 +323,7 @@ void freeDataBody(void* PR_NULLABLE context, PrByteView) {
 
 // Passes the response to the fetch's callback, and releases the agent's reference.
 void completeFetch(HtmlFetch* fetch) {
+    PrHtmlPage* page = fetch->page;
     reportFetch(fetch);
     unlinkFetch(fetch);
     if (fetch->scriptDone != nullptr) {
@@ -346,8 +348,8 @@ void completeFetch(HtmlFetch* fetch) {
         .opaque = fetch->responseType == PrFetchResponseType_Opaque,
         .sniffFlags = fetch->sniffFlags,
     };
-    // A frame's document, which the callback may commit, takes the timing of this fetch (documentFetchReport).
-    PrHtmlPage* page = fetch->page;
+    // A frame's document, which the callback may commit, takes the timing and the policies of this fetch
+    // (documentFetchReport, referrerPolicyOfFetch, embedderPolicyOfFetch).
     if (page != nullptr)
         page->completingFetch = fetch;
     fetch->done(fetch->data, &result);
@@ -506,9 +508,73 @@ ResponseMime responseMimeOf(const PrFetch* fetch) {
     return mime;
 }
 
+// Returns the URL and policy headers of the response that `fetch` received.
+HtmlNavigationResponse navigationResponseOf(PrFetch* fetch) {
+    return HtmlNavigationResponse{
+        .url = prRawStringCopy(prFetchUrl(fetch)),
+        .openerPolicy = prFetchHeaderCombined(fetch, "cross-origin-opener-policy"),
+        .embedderPolicy = prFetchHeaderCombined(fetch, "cross-origin-embedder-policy"),
+        .resourcePolicy = prFetchHeaderCombined(fetch, "cross-origin-resource-policy"),
+    };
+}
+
+// Returns the embedder policy of the frame document that `response` creates (htmlDocumentEmbedderPolicy), whose
+// container's document has `parentPolicy`, and whose navigation a document with `initiatorPolicy` started. `secure` is
+// the secureness of the container's environment, which a nested document shares. A response whose URL does not parse
+// creates no document, and gets `initiatorPolicy`.
+PrFetchEmbedderPolicy responseEmbedderPolicy(const HtmlNavigationResponse& response,
+        PrFetchEmbedderPolicy initiatorPolicy, PrFetchEmbedderPolicy parentPolicy, bool secure) {
+    PrUrl* url = nullptr;
+    if (prUrlCreate(prRawStringView(&response.url), nullptr, PrCharset_Utf8, &url) != PrStatus_Ok)
+        return initiatorPolicy;
+    PrFetchEmbedderPolicy policy = htmlDocumentEmbedderPolicy(url, prRawStringView(&response.embedderPolicy),
+        initiatorPolicy, parentPolicy, secure);
+    prUrlDestroy(url);
+    return policy;
+}
+
+// Returns true if the cross-origin resource policy check allows a frame whose container has `origin` and the embedder
+// policy `policy` to show `response`. html/#populating-a-session-history-entry runs the check for each HTTP(S)
+// response.
+bool nestedResponseAllowed(PrStringView origin, PrFetchEmbedderPolicy policy, const HtmlNavigationResponse& response) {
+    PrStringView url = prRawStringView(&response.url);
+    if (!prStringStartsWith(url, "http:") && !prStringStartsWith(url, "https:"))
+        return true;
+    PrFetchCorpCheckDesc desc{
+        .origin = origin,
+        .embedderPolicy = policy,
+        .url = url,
+        .policy = prRawStringView(&response.resourcePolicy),
+        .flags = PrFetchCorpCheckFlag_ForNavigation,
+    };
+    return prFetchCrossOriginResourcePolicyAllows(&desc);
+}
+
 // Receives the fetch's events on the loop.
 void fetchEvent(void* PR_NULLABLE context, PrFetch* handle, PrFetchEvent event) {
     HtmlFetch* fetch = static_cast<HtmlFetch*>(context);
+    // A frame document that its container fetches is refused if the container's embedder policy forbids it.
+    bool frame = fetch->mode == PrFetchMode_Navigate &&
+        (fetch->destination == DomFetchDestination_Document || fetch->destination == DomFetchDestination_Object);
+    if (frame && (event == PrFetchEvent_Response || event == PrFetchEvent_Redirect)) {
+        HtmlNavigationResponse response = navigationResponseOf(handle);
+        bool allowed = nestedResponseAllowed(prRawStringView(&fetch->origin), fetch->embedderPolicy, response);
+        if (allowed && event == PrFetchEvent_Response) {
+            PrFetchEmbedderPolicy policy =
+                responseEmbedderPolicy(response, fetch->embedderPolicy, fetch->embedderPolicy, fetch->secureClient);
+            allowed = !prFetchEmbedderPolicyIsolates(fetch->embedderPolicy) || prFetchEmbedderPolicyIsolates(policy);
+        }
+        prRawStringReset(&response.url);
+        prRawStringReset(&response.openerPolicy);
+        prRawStringReset(&response.embedderPolicy);
+        prRawStringReset(&response.resourcePolicy);
+        if (!allowed) {
+            fetch->timing = prFetchTiming(handle);
+            fetch->error = PrNetError_Blocked;
+            finishOnLoop(fetch, PrStatus_Io);
+            return;
+        }
+    }
     switch (event) {
         case PrFetchEvent_Response: {
             ResponseMime mime = responseMimeOf(handle);
@@ -518,6 +584,7 @@ void fetchEvent(void* PR_NULLABLE context, PrFetch* handle, PrFetchEvent event) 
             fetch->contentEncoding = prFetchHeaderCombined(handle, "content-encoding");
             fetch->serverTiming = prFetchHeaderCombined(handle, "server-timing");
             fetch->responseReferrerPolicy = prFetchHeaderCombined(handle, "referrer-policy");
+            fetch->responseEmbedderPolicy = prFetchHeaderCombined(handle, "cross-origin-embedder-policy");
             if (prFetchSentReferrer(handle).data != nullptr)
                 fetch->sentReferrer = prRawStringCopy(prFetchSentReferrer(handle));
             fetch->responseUrl = prRawStringCopy(prFetchUrl(handle));
@@ -554,6 +621,8 @@ void fetchEvent(void* PR_NULLABLE context, PrFetch* handle, PrFetchEvent event) 
             fetch->timing = prFetchTiming(handle);
             fetch->error = prFetchError(handle);
             finishOnLoop(fetch, PrStatus_Io);
+            break;
+        case PrFetchEvent_Redirect:
             break;
     }
 }
@@ -609,6 +678,7 @@ void beginOnLoop(void* PR_NULLABLE data) {
         .origin = prRawStringView(&fetch->origin),
         .referrer = prRawStringView(&fetch->referrer),
         .referrerPolicy = fetch->referrerPolicy,
+        .embedderPolicy = fetch->embedderPolicy,
     };
     PrStatus status = prFetchCreate(fetch->fetcher, &desc, fetchEvent, fetch, &fetch->fetch);
     headers.reset();
@@ -681,6 +751,8 @@ HtmlFetch* createFetch(PrHtmlPage* page, PrStringView url, DomFetchDestination d
     fetch->origin = htmlWindowOrigin(page->window);
     fetch->referrer = prUrlSerialize(page->window->document->url, PrUrlSerialization_Whole);
     fetch->referrerPolicy = page->window->document->referrerPolicy;
+    fetch->embedderPolicy = page->window->embedderPolicy;
+    fetch->secureClient = prHtmlWindowIsSecureContext(page->window);
     fetch->mode = settings.mode;
     fetch->credentials = settings.credentials;
     prMutexInit(&fetch->lock);
@@ -1545,6 +1617,8 @@ void frameViewport(PrHtmlPage* child, const PrDomElement* element) {
 // run and their media stops. Its parent destroys the page in a task of its own (reapDiscarded).
 void discardPage(PrHtmlPage* page) {
     page->discarded = true;
+    htmlHistoryForget(page->window->history, page->window->historyNavigable);
+    htmlBrowsingContextDiscard(page->context);
     domAgentRemoveGlobal(page->window->agent, page);
     htmlMediaReset(page->window);
     for (uint32_t i = 0; i < page->children.count; ++i)
@@ -1609,10 +1683,12 @@ void dropFrame(PrHtmlPage* page, PrDomElement* element) {
     }
 }
 
-// Whether a frame's document is the initial about:blank of an iframe whose src is being fetched.
+// Whether a frame's document is the initial about:blank of an iframe whose src is being fetched, or the error page of a
+// fetch that failed.
 enum {
     FrameDocument_Navigated,
     FrameDocument_InitialBlank,
+    FrameDocument_Error,
 };
 typedef uint8_t FrameDocument;
 
@@ -1664,19 +1740,14 @@ void attachFrame(PrHtmlPage* page, PrDomElement* element, PrStringView source, P
         childHost.renderer = page->host.renderer;
     if (childHost.sessionStorage == nullptr)
         childHost.sessionStorage = page->host.sessionStorage;
-    PrHtmlPage* child = prHtmlPageCreate(&childHost);
-    child->window->parent = window;
-    domEventTargetRetain(window);
-    child->window->sandbox = sandbox;
+    HtmlPageOptions options{.parent = window, .sandbox = sandbox};
+    PrHtmlPage* child = htmlPageCreate(&childHost, &options);
     child->initialBlank = kind == FrameDocument_InitialBlank;
     child->targetName = prRawStringCopy(domAttributeValue(element, "name"));
     child->defaultCharset = page->defaultCharset;
     prHtmlPageSetDisplay(child, &page->display);
     prHtmlPageSetUserPreferences(child, &page->preferences);
     child->visibility = page->visibility;
-    // The context made its first document's presentation before it had a parent.
-    if (child->presentation != nullptr)
-        child->presentation->embedding = PrCssPresentationEmbedding_Frame;
     page->children.push(child);
     window->frames.push(HtmlFrame{.container = element, .window = child->window});
     frameViewport(child, element);
@@ -1684,7 +1755,10 @@ void attachFrame(PrHtmlPage* page, PrDomElement* element, PrStringView source, P
     domElementState(element)->embedNatural = prLayoutNaturalSizeNone();
     if (domIsConnected(element))
         cssPresentationElementContentChanged(element);
+    if (kind == FrameDocument_Error)
+        child->navigationFailure = PrStatus_Io;
     prHtmlPageLoad(child, source, url, &headers);
+    child->navigationFailure = PrStatus_Ok;
 }
 
 // Returns true if the element is connected in the window's document, which is where its content loads.
@@ -1700,15 +1774,21 @@ PrStringView referrerPolicyOfFetch(const PrHtmlPage* page) {
     return fetch != nullptr ? prRawStringView(&fetch->responseReferrerPolicy) : PrStringView{nullptr, 0};
 }
 
+// Returns the Cross-Origin-Embedder-Policy of the response whose callback is running, or the null view.
+PrStringView embedderPolicyOfFetch(const PrHtmlPage* page) {
+    const HtmlFetch* fetch = page->completingFetch;
+    return fetch != nullptr ? prRawStringView(&fetch->responseEmbedderPolicy) : PrStringView{nullptr, 0};
+}
+
 // Replaces the initial about:blank of the iframe that `fetch` navigates with the document of `source` at `url`, as a
 // navigation of the iframe's browsing context would, with the sandbox that the navigation began with
 // (html/#determining-the-creation-sandboxing-flags).
-void commitFrame(EmbedFetch* fetch, PrStringView source, PrStringView url, const PrHtmlResponseHeaders& headers) {
+void commitFrame(EmbedFetch* fetch, PrStringView source, PrStringView url, const PrHtmlResponseHeaders& headers,
+        FrameDocument kind = FrameDocument_Navigated) {
     PrHtmlWindow* initial = htmlFrameWindow(fetch->element);
     HtmlSandboxFlags sandbox = initial != nullptr ? initial->sandbox : 0;
     dropFrame(fetch->page, fetch->element);
-    attachFrame(fetch->page, fetch->element, source, url, headers, FrameDocument_Navigated,
-        initial != nullptr ? &sandbox : nullptr);
+    attachFrame(fetch->page, fetch->element, source, url, headers, kind, initial != nullptr ? &sandbox : nullptr);
 }
 
 void frameFetched(void* PR_NULLABLE data, const DomFetchResult* result) {
@@ -1723,12 +1803,14 @@ void frameFetched(void* PR_NULLABLE data, const DomFetchResult* result) {
                 .contentType = type,
                 .contentLanguage = result->contentLanguage,
                 .referrerPolicy = referrerPolicyOfFetch(fetch->page),
+                .crossOriginEmbedderPolicy = embedderPolicyOfFetch(fetch->page),
             };
         }
         // A resource of a type that is handed off leaves the iframe's document in place (html/#navigate-non-Document).
         if (!loaded || loadKindOf(headers.contentType) != HtmlLoadKind_HandOff) {
             PrRawString url = embedResponseUrl(fetch, result);
-            commitFrame(fetch, loaded ? domFetchText(result) : "", prRawStringView(&url), headers);
+            commitFrame(fetch, loaded ? domFetchText(result) : "", prRawStringView(&url), headers,
+                loaded ? FrameDocument_Navigated : FrameDocument_Error);
             prRawStringReset(&url);
         }
     }
@@ -1762,9 +1844,15 @@ bool loadsItself(const PrHtmlPage* page, const PrUrl* url) {
     return found;
 }
 
-// Returns true if `url` matches about:blank (html/#matches-about:blank), which an iframe shows with no fetch.
+// Returns true if `url` matches about:blank (html/#matches-about:blank), whatever its query. An iframe shows such a URL
+// with no fetch.
 bool isBlank(const PrUrl* url) {
     return prUrlScheme(url) == "about" && prUrlPath(url) == "blank";
+}
+
+// Returns true if `url` is about:srcdoc (html/#about:srcdoc).
+bool isSrcdoc(const PrUrl* url) {
+    return prUrlScheme(url) == "about" && prUrlPath(url) == "srcdoc" && prUrlQuery(url).data == nullptr;
 }
 
 // Handles a change to an iframe's frame (html/#the-iframe-element). An iframe connected in the window's document
@@ -1788,7 +1876,7 @@ void frameChanged(PrHtmlPage* page, PrDomElement* element) {
             child = htmlFrameWindow(element);
         }
         PrRawString href = prUrlSerialize(resolved, PrUrlSerialization_Whole);
-        htmlPageNavigate(child, page->window, prRawStringView(&href), HtmlHistoryCommit_Replace, child->history->index);
+        htmlPageNavigate(child, page->window, prRawStringView(&href), HtmlHistoryCommit_Replace);
         prRawStringReset(&href);
         PrHtmlPage* childPage = htmlDocumentPage(child->document);
         if (initialInsertion && childPage != nullptr)
@@ -2633,6 +2721,7 @@ void continueEnd(PrHtmlPage* page) {
         htmlPerformanceLoadMoment(page->window, PrHtmlPerformanceMoment_LoadEventEnd);
         htmlPerformanceQueueNavigation(page->window);
     }
+    page->completelyLoaded = true;
     frameLoadEnded(page);
 }
 
@@ -2741,10 +2830,14 @@ void closeWindow(PrHtmlPage* page) {
 void replaceWindow(PrHtmlPage* page) {
     PrHtmlWindow* closed = page->window;
     PrHtmlWindow* window = htmlWindowCreate();
+    window->context = page->context;
+    htmlBrowsingContextRetain(page->context);
+    page->context->window = window;
     shareWithWindow(page, window);
     page->initialBlank = false;
     window->agent = closed->agent;
     window->history = closed->history;
+    window->historyNavigable = closed->historyNavigable;
     window->parent = closed->parent;
     if (window->parent != nullptr)
         domEventTargetRetain(window->parent);
@@ -2779,22 +2872,89 @@ void replaceWindow(PrHtmlPage* page) {
 // Returns the measurements of the fetch that is loading the page's document so far. Returns false if no fetch is.
 bool documentFetchReport(PrHtmlPage* page, HtmlResourceReport* out);
 
-// Returns true if the document at `url` that the page's load begins takes the window of the initial about:blank that
-// the page shows: one whose origin is the initial document's (html/#initialise-the-document-object). A document at a
-// URL that matches about:blank, or at about:srcdoc, inherits that origin. Any other has its URL's, which the opaque
-// origin of a top-level initial about:blank never matches.
-bool keepsInitialWindow(const PrHtmlPage* page, const PrUrl* url) {
-    if (page->loaded)
+void resetResponses(RawArray<HtmlNavigationResponse>* responses);
+
+// Returns true if the environment of a document at `url` that `page` commits is a secure context
+// (html/#secure-context), where `creator` is the window that gives a document at about:blank its origin. A nested
+// document's top-level creation URL is the URL of its top-level window's document. A top-level document at about:blank
+// takes the secureness of its creator, the document whose origin it has, so that a window reused for a later document
+// of that origin keeps the secureness that its realm was created with.
+bool isSecureDocument(const PrHtmlPage* page, const PrUrl* url, const PrHtmlWindow* PR_NULLABLE creator) {
+    if (const PrHtmlWindow* parent = page->window->parent)
+        return htmlTopWindow(parent)->secureContext;
+    if (creator != nullptr && isBlank(url))
+        return creator->secureContext;
+    return prUrlScheme(url) != "data" && prUrlIsPotentiallyTrustworthy(url);
+}
+
+// Applies the opener policies of `responses`, a top-level navigation's redirects and its final response, in turn
+// (html/#coop-enforce): each against the one before it, the first against the page's document. Returns whether any of
+// them requires a browsing context group switch, and the policy of the last, for the commit (beginDocument).
+HtmlOpenerPolicyResult enforceOpenerPolicies(const PrHtmlPage* page, const RawArray<HtmlNavigationResponse>& responses) {
+    PrRawString origin = htmlWindowOrigin(page->window);
+    HtmlOpenerPolicyResult result{.policy = page->window->openerPolicy};
+    bool initialBlank = !page->loaded;
+    for (const HtmlNavigationResponse& response : responses) {
+        PrUrl* url = nullptr;
+        if (prUrlCreate(prRawStringView(&response.url), nullptr, PrCharset_Utf8, &url) != PrStatus_Ok)
+            continue;
+        PrRawString responseOrigin = prUrlOrigin(url);
+        // A response's reserved environment is a top-level one, which is secure if its URL is potentially trustworthy.
+        bool secure = prUrlIsPotentiallyTrustworthy(url);
+        PrFetchEmbedderPolicy embedderPolicy = htmlEmbedderPolicyParse(prRawStringView(&response.embedderPolicy), secure);
+        HtmlOpenerPolicy responsePolicy = htmlOpenerPolicyParse(prRawStringView(&response.openerPolicy), embedderPolicy, secure);
+        prUrlDestroy(url);
+        result.switches = result.switches || htmlOpenerPolicySwitches(initialBlank, prRawStringView(&origin),
+            result.policy, prRawStringView(&responseOrigin), responsePolicy);
+        prRawStringReset(&origin);
+        origin = responseOrigin;
+        result.policy = responsePolicy;
+    }
+    prRawStringReset(&origin);
+    return result;
+}
+
+// Gives the page a new browsing context in a group of its own, which the document that it commits next shows
+// (html/#obtain-browsing-context-navigation). The context that it showed is discarded, with its opener and its group:
+// the scripts that hold it see it closed.
+void switchBrowsingContext(PrHtmlPage* page, HtmlOpenerPolicy policy) {
+    HtmlBrowsingContext* previous = page->context;
+    page->context = htmlBrowsingContextCreate(page, HtmlBrowsingContextKind_TopLevel, nullptr);
+    page->context->popupSandbox = page->window->sandbox;
+    // html/#obtain-browsing-context-navigation leaves the choice between logical and concrete isolation to the
+    // implementation. The engine chooses concrete, which grants the cross-origin isolated capability.
+    page->context->group->crossOriginIsolated = policy == HtmlOpenerPolicy_SameOriginPlusCoep;
+    htmlBrowsingContextDiscard(previous);
+    htmlBrowsingContextRelease(previous);
+}
+
+// Returns true if the document at `url`, whose origin comes from `creator` if it is at about:blank, reuses the window
+// of the page's initial about:blank. That requires the same origin (html/#initialise-the-document-object), and the same
+// secureness (isSecureDocument), which the window's realm was created with. A document at about:srcdoc, or at
+// about:blank with no creator, inherits the origin of the initial about:blank. Any other document has its URL's origin,
+// which never matches the opaque origin of a host-created top-level about:blank.
+bool keepsInitialWindow(const PrHtmlPage* page, const PrUrl* url, const PrHtmlWindow* PR_NULLABLE creator, bool secure) {
+    const PrHtmlWindow* window = page->window;
+    if (page->loaded || page->navigationFailure != PrStatus_Ok || secure != window->secureContext)
         return false;
-    if (prUrlScheme(url) == "about" &&
-            (prUrlPath(url) == "blank" || (prUrlPath(url) == "srcdoc" && prUrlQuery(url).data == nullptr)))
+    if (isSrcdoc(url))
         return true;
-    PrRawString initial = htmlWindowOrigin(page->window);
+    if (isBlank(url))
+        return creator == nullptr || htmlWindowIsSameOrigin(creator, window);
+    PrRawString initial = htmlWindowOrigin(window);
     PrRawString origin = prUrlOrigin(url);
-    bool same = prRawStringView(&initial) == prRawStringView(&origin) && prRawStringView(&initial) != "null";
+    bool same = htmlOriginIsSame(prRawStringView(&initial), prRawStringView(&origin));
     prRawStringReset(&initial);
     prRawStringReset(&origin);
     return same;
+}
+
+// Returns the embedder policy of the document at `url` that the page commits, whose response's
+// Cross-Origin-Embedder-Policy is `header`, and whose environment is `secure` (htmlDocumentEmbedderPolicy).
+PrFetchEmbedderPolicy documentEmbedderPolicy(const PrHtmlPage* page, const PrUrl* url, PrStringView header, bool secure) {
+    const PrHtmlWindow* parent = page->window->parent;
+    PrFetchEmbedderPolicy parentPolicy = parent != nullptr ? parent->embedderPolicy : page->initiatorEmbedderPolicy;
+    return htmlDocumentEmbedderPolicy(url, header, page->initiatorEmbedderPolicy, parentPolicy, secure);
 }
 
 // Starts a new document at `url` for a load of a response with `headers`. The window's last document is discarded, and
@@ -2812,15 +2972,6 @@ PrStatus beginDocument(PrHtmlPage* page, PrStringView url, const PrHtmlResponseH
         page->scriptCreated = false;
     }
     if (page->loaded) {
-        // html/#resetBCName: a top-level browsing context loses its name when it commits a document of another origin.
-        if (page->window->parent == nullptr) {
-            PrRawString before = prUrlOrigin(page->window->document->url);
-            PrRawString after = prUrlOrigin(documentUrl);
-            if (prRawStringView(&before) != prRawStringView(&after) || prRawStringView(&before) == "null")
-                prRawStringReset(&page->targetName);
-            prRawStringReset(&before);
-            prRawStringReset(&after);
-        }
         dropMarkdown(page);
         dropFetches(page);
         domXmlBuilderReset(&page->xml);
@@ -2829,28 +2980,86 @@ PrStatus beginDocument(PrHtmlPage* page, PrStringView url, const PrHtmlResponseH
         dropModules(page);
         dropElementEvents(page);
     }
-    // The host learns of a new window once its document has its URL, which decides what the window's realm exposes.
-    bool replacing = !keepsInitialWindow(page, documentUrl);
+    // A top-level document takes the opener policy of its response, which may move it to a new browsing context. A
+    // nested document has none (html/#obtain-coop).
+    bool topLevel = page->window->parent == nullptr;
+    if (topLevel && !page->hasOpenerPolicyResult) {
+        RawArray<HtmlNavigationResponse> responses;
+        responses.push(HtmlNavigationResponse{
+            .url = prUrlSerialize(documentUrl, PrUrlSerialization_ExcludeFragment),
+            .openerPolicy = prRawStringCopy(given.crossOriginOpenerPolicy),
+            .embedderPolicy = prRawStringCopy(given.crossOriginEmbedderPolicy),
+            .resourcePolicy = prRawStringNull(),
+        });
+        page->openerPolicyResult = enforceOpenerPolicies(page, responses);
+        resetResponses(&responses);
+    }
+    // A nested document keeps the opener policy that its navigable's initial about:blank inherited
+    // (html/#creating-a-new-browsing-context), since only a top-level navigation obtains one (html/#obtain-coop).
+    HtmlOpenerPolicy openerPolicy = topLevel ? page->openerPolicyResult.policy : page->window->openerPolicy;
+    bool switches = topLevel && page->openerPolicyResult.switches;
+    page->hasOpenerPolicyResult = false;
+    // A document at about:blank takes its origin from the window that started its navigation.
+    PrHtmlWindow* initiator = page->initiator;
+    page->initiator = nullptr;
+    PrHtmlWindow* creator = isBlank(documentUrl) ? initiator : nullptr;
+    if (creator == nullptr)
+        domEventTargetRelease(initiator);
+    bool secure = isSecureDocument(page, documentUrl, creator);
+    PrFetchEmbedderPolicy embedderPolicy = documentEmbedderPolicy(page, documentUrl, given.crossOriginEmbedderPolicy, secure);
+    if (switches)
+        switchBrowsingContext(page, openerPolicy);
+    // html/#resetBCName: a top-level browsing context loses its name when an opener policy moves it to a new group. It
+    // also loses its name when it commits a document whose origin differs from the previous document's, unless it is an
+    // auxiliary context that still has its opener. The first document after the initial about:blank keeps the name that
+    // the context was opened with. An about: document inherits its origin, so it never resets the name.
+    HtmlBrowsingContext* context = page->context;
+    bool reset = switches;
+    if (topLevel && page->loaded && prUrlScheme(documentUrl) != "about" &&
+            !(context->auxiliary && context->opener != nullptr)) {
+        PrRawString before = htmlWindowOrigin(page->window);
+        PrRawString after = prUrlOrigin(documentUrl);
+        reset = reset || !htmlOriginIsSame(prRawStringView(&before), prRawStringView(&after));
+        prRawStringReset(&before);
+        prRawStringReset(&after);
+    }
+    if (reset)
+        prRawStringReset(&page->targetName);
+    bool replacing = switches || !keepsInitialWindow(page, documentUrl, creator, secure);
     if (replacing) {
         closeWindow(page);
         htmlDocumentSetReplaced(page->window->document);
         discardDocument(page);
         replaceWindow(page);
         newDocument(page);
+        page->window->creator = creator;
+        page->window->secureContext = secure;
+    } else if (creator != nullptr) {
+        domEventTargetRelease(creator);
     }
     PrDomDocument* document = page->window->document;
     prUrlDestroy(document->url);
     document->url = documentUrl;
+    page->window->openerPolicy = openerPolicy;
+    page->window->embedderPolicy = embedderPolicy;
+    page->window->errorDocument = page->navigationFailure != PrStatus_Ok;
+    // The host is told about a new window only after its document has its URL, because the URL decides what the
+    // window's realm exposes.
     if (replacing && page->host.windowOpened != nullptr)
         page->host.windowOpened(page->host.context, page);
     // The document takes its entry in the session history, and the history state is the entry's.
     PrRawString committed = prUrlSerialize(documentUrl, PrUrlSerialization_Whole);
-    HtmlSessionHistory* history = page->window->history;
     PrHtmlNavigationType navigationType = PrHtmlNavigationType_Navigate;
-    if (history->commit == HtmlHistoryCommit_Traverse)
-        navigationType =
-            history->target == history->index ? PrHtmlNavigationType_Reload : PrHtmlNavigationType_BackForward;
-    page->window->historyDocument = htmlHistoryCommit(page->window->history, prRawStringView(&committed), false);
+    if (page->nextCommit == HtmlHistoryCommit_Traverse)
+        navigationType = PrHtmlNavigationType_BackForward;
+    else if (page->nextCommit == HtmlHistoryCommit_Reload)
+        navigationType = PrHtmlNavigationType_Reload;
+    // A frame's initial about:blank, which its container loads before any other document, keeps its initial entry.
+    HtmlHistoryCommit commit = page->initialBlank && !page->loaded ? HtmlHistoryCommit_Initial : page->nextCommit;
+    page->completelyLoaded = false;
+    page->window->historyDocument = htmlHistoryCommit(page->window->history, page->window->historyNavigable,
+        prRawStringView(&committed), commit, page->nextStep);
+    page->nextCommit = HtmlHistoryCommit_Push;
     ++page->window->historyGeneration;
     htmlWindowStartClock(page->window);
     HtmlResourceReport report{};
@@ -3341,27 +3550,166 @@ bool hasTargetName(const PrHtmlWindow* window, PrStringView name) {
     return page != nullptr && prRawStringView(&page->targetName) == name;
 }
 
-// Returns true if `source` is familiar with `window` (html/#familiar-with): their documents have the same origin, or
-// `source` has the origin of an ancestor of `window`. This keeps a page from navigating unrelated frames by name.
-bool isFamiliar(const PrHtmlWindow* source, const PrHtmlWindow* window) {
-    for (const PrHtmlWindow* at = window; at != nullptr; at = at->parent) {
-        if (htmlWindowIsSameOrigin(source, at))
-            return true;
-    }
-    return false;
-}
-
-// Returns the first window in the tree of `root`, in tree order, that has the target name `name` and with which
-// `source` is familiar, or null.
-PrHtmlWindow* PR_NULLABLE findTarget(const PrHtmlWindow* source, PrHtmlWindow* root, PrStringView name) {
-    if (hasTargetName(root, name) && isFamiliar(source, root))
+// Returns the first window of the tree of `root`, in tree order, whose browsing context has the target name `name` and
+// with which `current`'s is familiar, or with any if `familiar` is false.
+PrHtmlWindow* PR_NULLABLE findInTree(const PrHtmlWindow* current, PrHtmlWindow* root, PrStringView name, bool familiar) {
+    if (hasTargetName(root, name) && (!familiar || htmlBrowsingContextIsFamiliar(current, root)))
         return root;
     for (uint32_t i = 0; i < root->frames.count; ++i) {
-        PrHtmlWindow* found = findTarget(source, root->frames.data[i].window, name);
+        PrHtmlWindow* found = findInTree(current, root->frames.data[i].window, name, familiar);
         if (found != nullptr)
             return found;
     }
     return nullptr;
+}
+
+// Returns the window of the navigable that `name` names for `current` (html/#find-a-navigable-by-target-name): in the
+// tree of `current`, then in the tree of its top-level traversable, then in the trees of the other top-level contexts
+// of its group, in the order that they joined it, among the contexts with which `current`'s is familiar.
+PrHtmlWindow* PR_NULLABLE findByName(PrHtmlWindow* current, PrStringView name) {
+    PrHtmlWindow* top = current;
+    while (top->parent != nullptr)
+        top = top->parent;
+    if (PrHtmlWindow* found = findInTree(current, current, name, false))
+        return found;
+    if (PrHtmlWindow* found = findInTree(current, top, name, false))
+        return found;
+    const HtmlBrowsingContextGroup* group = top->context->group;
+    for (uint32_t i = 0; group != nullptr && i < group->contexts.count; ++i) {
+        const HtmlBrowsingContext* context = group->contexts.data[i];
+        if (context == top->context || context->page == nullptr)
+            continue;
+        if (PrHtmlWindow* found = findInTree(current, context->page->window, name, true))
+            return found;
+    }
+    return nullptr;
+}
+
+// A feature of window.open()'s features argument: its name, normalized, and its value, both lowercase.
+struct WindowFeature {
+    PrRawString name;
+    PrRawString value;
+};
+
+bool isFeatureSeparator(char c) {
+    return prAsciiIsSpace(c) || c == '=' || c == ',';
+}
+
+// Returns `text` in ASCII lowercase.
+PrRawString lowered(PrStringView text) {
+    PrTextBuffer buffer{};
+    prTextBufferAppend(&buffer, text);
+    prTextBufferAsciiLower(&buffer);
+    return prTextBufferTake(&buffer);
+}
+
+// Returns the name that a feature's name stands for (html/#normalizing-the-feature-name).
+PrStringView normalizedFeatureName(PrStringView name) {
+    if (name == "screenx")
+        return "left";
+    if (name == "screeny")
+        return "top";
+    if (name == "innerwidth")
+        return "width";
+    if (name == "innerheight")
+        return "height";
+    return name;
+}
+
+// Tokenizes the features argument of window.open() (html/#concept-window-open-features-tokenize) into `out`. A name
+// that repeats takes the value of its last appearance.
+void tokenizeFeatures(PrStringView features, RawArray<WindowFeature>* out) {
+    size_t at = 0;
+    while (at < features.size) {
+        while (at < features.size && isFeatureSeparator(features.data[at]))
+            ++at;
+        size_t start = at;
+        while (at < features.size && !isFeatureSeparator(features.data[at]))
+            ++at;
+        PrRawString collected = lowered(PrStringView{features.data + start, at - start});
+        PrRawString name = prRawStringCopy(normalizedFeatureName(prRawStringView(&collected)));
+        prRawStringReset(&collected);
+        while (at < features.size && features.data[at] != '=') {
+            if (features.data[at] == ',' || !isFeatureSeparator(features.data[at]))
+                break;
+            ++at;
+        }
+        PrStringView value = "";
+        if (at < features.size && isFeatureSeparator(features.data[at])) {
+            while (at < features.size && isFeatureSeparator(features.data[at]) && features.data[at] != ',')
+                ++at;
+            size_t valueStart = at;
+            while (at < features.size && !isFeatureSeparator(features.data[at]))
+                ++at;
+            value = PrStringView{features.data + valueStart, at - valueStart};
+        }
+        if (prRawStringView(&name).size == 0) {
+            prRawStringReset(&name);
+            continue;
+        }
+        uint32_t existing = 0;
+        while (existing < out->count && prRawStringView(&out->data[existing].name) != prRawStringView(&name))
+            ++existing;
+        if (existing < out->count) {
+            prRawStringReset(&name);
+            prRawStringReset(&out->data[existing].value);
+            out->data[existing].value = lowered(value);
+        } else {
+            out->push(WindowFeature{name, lowered(value)});
+        }
+    }
+}
+
+void resetFeatures(RawArray<WindowFeature>* features) {
+    for (WindowFeature& feature : *features) {
+        prRawStringReset(&feature.name);
+        prRawStringReset(&feature.value);
+    }
+    features->reset();
+}
+
+// Returns the value of the boolean feature `name` (html/#concept-window-open-features-parse-boolean), or `fallback` if
+// the features have none: true for an empty value, "yes" or "true", and otherwise for a value that parses as an integer
+// other than zero (html/#rules-for-parsing-integers).
+bool featureIsSet(const RawArray<WindowFeature>& features, PrStringView name, bool fallback) {
+    for (const WindowFeature& feature : features) {
+        if (prRawStringView(&feature.name) != name)
+            continue;
+        PrStringView value = prRawStringView(&feature.value);
+        if (value.size == 0 || value == "yes" || value == "true")
+            return true;
+        size_t at = 0;
+        while (at < value.size && prAsciiIsSpace(value.data[at]))
+            ++at;
+        if (at < value.size && (value.data[at] == '-' || value.data[at] == '+'))
+            ++at;
+        bool nonzero = false;
+        for (; at < value.size && prAsciiIsDigit(value.data[at]); ++at)
+            nonzero = nonzero || value.data[at] != '0';
+        return nonzero;
+    }
+    return fallback;
+}
+
+// Returns true if the features ask for a popup (html/#popup-window-is-requested).
+bool popupRequested(const RawArray<WindowFeature>& features) {
+    if (features.count == 0)
+        return false;
+    for (const WindowFeature& feature : features) {
+        if (prRawStringView(&feature.name) == "popup")
+            return featureIsSet(features, "popup", false);
+    }
+    if (!featureIsSet(features, "location", false) && !featureIsSet(features, "toolbar", false))
+        return true;
+    return !featureIsSet(features, "menubar", false) || !featureIsSet(features, "resizable", true) ||
+        !featureIsSet(features, "scrollbars", false) || !featureIsSet(features, "status", false);
+}
+
+// Asks the host of the closing page to close it (html/#definitely-close-a-top-level-traversable), from the task that
+// close() queued.
+void closePageTask(void* data) {
+    PrHtmlPage* page = static_cast<PrHtmlPage*>(data);
+    page->host.closeWindow(page->host.context, page);
 }
 
 // A navigation that a task hands to the host.
@@ -3371,11 +3719,14 @@ struct Navigation {
     PrRawString url;
     PrRawString origin;         // the origin of the document that started the navigation (HtmlDocumentLoad::origin)
     HtmlHistoryCommit commit;   // how the document that the navigation loads takes its entry
-    uint32_t target;
+    uint32_t step;              // the step of the entry that a traversal takes
     bool javascript;            // true if the URL's scheme is javascript
     PrRawString referrer;       // the URL of the document that started the navigation, or the null string
     PrFetchReferrerPolicy referrerPolicy;
-    bool sameOrigin;            // true if the document that started the navigation shares the origin of the page
+    PrFetchEmbedderPolicy embedderPolicy; // the embedder policy of the document that started the navigation
+    PrHtmlWindow* PR_NULLABLE source;     // the window that started the navigation, held, or null for a traversal
+    bool sameOrigin;                      // true if the document that started the navigation shares the origin of the
+                                          // page
 };
 
 void dropNavigation(void* data) {
@@ -3383,6 +3734,7 @@ void dropNavigation(void* data) {
     prRawStringReset(&navigation->url);
     prRawStringReset(&navigation->origin);
     prRawStringReset(&navigation->referrer);
+    domEventTargetRelease(navigation->source);
     prMemoryFree(navigation);
 }
 
@@ -3418,8 +3770,12 @@ void runJavascriptUrl(PrHtmlPage* page, const Navigation* navigation) {
         PrRawString documentUrl = prDomDocumentUrl(page->window->document);
         PrHtmlResponseHeaders headers{.contentType = "text/html;charset=utf-8"};
         abortDocument(page);
-        htmlHistoryExpect(page->window->history, HtmlHistoryCommit_Replace, page->window->history->index);
+        page->nextCommit = HtmlHistoryCommit_Replace;
         page->initialBlank = false;
+        // html/#evaluate-a-javascript:-url: the document has the active document's opener policy, which switches
+        // nothing.
+        page->openerPolicyResult = HtmlOpenerPolicyResult{.policy = page->window->openerPolicy};
+        page->hasOpenerPolicyResult = true;
         prHtmlPageLoad(page, prRawStringView(&result), prRawStringView(&documentUrl), &headers);
         prRawStringReset(&documentUrl);
     } else if (insertion && page->initialBlank) {
@@ -3442,7 +3798,12 @@ void runNavigation(void* data) {
             runJavascriptUrl(page, navigation);
         } else {
             abortDocument(page);
-            htmlHistoryExpect(page->window->history, navigation->commit, navigation->target);
+            page->nextCommit = navigation->commit;
+            page->nextStep = navigation->step;
+            page->initiatorEmbedderPolicy = navigation->embedderPolicy;
+            domEventTargetRelease(page->initiator);
+            page->initiator = navigation->source;
+            navigation->source = nullptr;
             prRawStringReset(&page->nextReferrer);
             page->nextReferrer = navigation->referrer;
             page->nextReferrerPolicy = navigation->referrerPolicy;
@@ -3453,7 +3814,18 @@ void runNavigation(void* data) {
     dropNavigation(navigation);
 }
 
+void resetResponses(RawArray<HtmlNavigationResponse>* responses) {
+    for (HtmlNavigationResponse& response : *responses) {
+        prRawStringReset(&response.url);
+        prRawStringReset(&response.openerPolicy);
+        prRawStringReset(&response.embedderPolicy);
+        prRawStringReset(&response.resourcePolicy);
+    }
+    responses->reset();
+}
+
 void freePiece(HtmlDocumentLoadPiece* piece) {
+    resetResponses(&piece->responses);
     prRawStringReset(&piece->url);
     prRawStringReset(&piece->contentType);
     prRawStringReset(&piece->contentLanguage);
@@ -3470,6 +3842,7 @@ void releaseDocumentLoad(HtmlDocumentLoad* load) {
         return;
     if (load->head != nullptr)
         freePiece(load->head);
+    resetResponses(&load->redirects);
     prRawStringReset(&load->url);
     prRawStringReset(&load->origin);
     prRawStringReset(&load->contentType);
@@ -3543,13 +3916,51 @@ bool beginResponse(PrHtmlPage* page, const HtmlDocumentLoadPiece* head, PrString
         dropDocumentLoad(page);
         return false;
     }
+    // A frame's container's embedder policy refuses each response that the cross-origin resource policy check refuses,
+    // and a final response whose document's embedder policy does not adhere to it
+    // (html/#check-a-navigation-response's-adherence-to-its-embedder-policy).
+    if (PrHtmlWindow* parent = page->window->parent) {
+        PrRawString origin = htmlWindowOrigin(parent);
+        bool allowed = true;
+        for (const HtmlNavigationResponse& response : head->responses)
+            allowed = allowed && nestedResponseAllowed(prRawStringView(&origin), parent->embedderPolicy, response);
+        prRawStringReset(&origin);
+        if (allowed && prFetchEmbedderPolicyIsolates(parent->embedderPolicy) && head->responses.count != 0) {
+            PrFetchEmbedderPolicy policy = responseEmbedderPolicy(head->responses.last(),
+                page->initiatorEmbedderPolicy, parent->embedderPolicy, parent->secureContext);
+            allowed = prFetchEmbedderPolicyIsolates(policy);
+        }
+        if (!allowed) {
+            PrRawString url = prRawStringCopy(prRawStringView(&page->documentLoad->url));
+            dropDocumentLoad(page);
+            loadFailure(page, prRawStringView(&url), PrNetError_Blocked);
+            prRawStringReset(&url);
+            return false;
+        }
+    }
+    if (page->window->parent == nullptr) {
+        page->openerPolicyResult = enforceOpenerPolicies(page, head->responses);
+        page->hasOpenerPolicyResult = true;
+        // A sandboxed top-level context loads no document that sets an opener policy (html/#process-a-navigate-fetch).
+        if (page->openerPolicyResult.policy != HtmlOpenerPolicy_UnsafeNone && page->window->sandbox != 0) {
+            page->hasOpenerPolicyResult = false;
+            PrRawString url = prRawStringCopy(prRawStringView(&page->documentLoad->url));
+            dropDocumentLoad(page);
+            loadFailure(page, prRawStringView(&url), PrNetError_Blocked);
+            prRawStringReset(&url);
+            return false;
+        }
+    }
     PrHtmlResponseHeaders headers{
         .contentType = type,
         .contentLanguage = prRawStringView(&head->contentLanguage),
         .referrerPolicy = prRawStringView(&head->referrerPolicy),
+        .crossOriginEmbedderPolicy =
+            head->responses.count != 0 ? prRawStringView(&head->responses.last().embedderPolicy) : PrStringView{},
     };
     if (htmlPageBeginStreamedLoad(page, prRawStringView(&head->url), &headers) == PrStatus_Ok)
         return true;
+    page->hasOpenerPolicyResult = false;
     PrRawString url = prRawStringCopy(prRawStringView(&page->documentLoad->url));
     dropDocumentLoad(page);
     loadFailure(page, prRawStringView(&url), PrNetError_None);
@@ -3709,6 +4120,9 @@ void documentLoadEvent(void* PR_NULLABLE context, PrFetch* fetch, PrFetchEvent e
             piece->contentEncoding = prFetchHeaderCombined(fetch, "content-encoding");
             piece->serverTiming = prFetchHeaderCombined(fetch, "server-timing");
             piece->referrerPolicy = prFetchHeaderCombined(fetch, "referrer-policy");
+            piece->responses = load->redirects;
+            load->redirects = RawArray<HtmlNavigationResponse>{};
+            piece->responses.push(navigationResponseOf(fetch));
             if (prFetchSentReferrer(fetch).data != nullptr)
                 piece->sentReferrer = prRawStringCopy(prFetchSentReferrer(fetch));
             piece->responseStatus = prFetchStatus(fetch);
@@ -3734,6 +4148,9 @@ void documentLoadEvent(void* PR_NULLABLE context, PrFetch* fetch, PrFetchEvent e
             endLoadOnLoop(load);
             break;
         }
+        case PrFetchEvent_Redirect:
+            load->redirects.push(navigationResponseOf(fetch));
+            break;
     }
 }
 
@@ -3940,6 +4357,41 @@ void sizeEmbeddedSvgs(PrDomDocument* document) {
     }
 }
 
+// Returns the opener policy of the initial about:blank that `creator`'s document creates: its top-level document's, if
+// it has the origin of that document (html/#creating-a-new-browsing-context).
+HtmlOpenerPolicy inheritedOpenerPolicy(const PrHtmlWindow* creator) {
+    const PrHtmlWindow* top = htmlTopWindow(creator);
+    return htmlWindowIsSameOrigin(creator, top) ? top->openerPolicy : HtmlOpenerPolicy_UnsafeNone;
+}
+
+// Gives the page's new browsing context what `opening` asks of it (html/#creating-a-new-auxiliary-browsing-context):
+// its name, its popup and sandbox flags, and, unless it opens without an opener, its opener. The opener's document
+// gives the initial about:blank its origin, opener policy and secureness.
+void applyOpening(PrHtmlPage* page, const PrHtmlWindowOpening* opening) {
+    HtmlBrowsingContext* context = page->context;
+    PrHtmlWindow* source = opening->source;
+    context->popup = opening->popup;
+    context->createdByWebContent = true;
+    context->popupSandbox = opening->popupSandbox;
+    page->window->sandbox = opening->popupSandbox;
+    if (opening->permitsSource) {
+        context->permittedNavigator = source->context;
+        htmlBrowsingContextRetain(source->context);
+    }
+    page->targetName = prRawStringCopy(opening->name);
+    if (opening->noopener)
+        return;
+    context->auxiliary = true;
+    context->opener = source->context;
+    htmlBrowsingContextRetain(source->context);
+    page->window->creator = source;
+    domEventTargetRetain(source);
+    page->window->openerPolicy = inheritedOpenerPolicy(source);
+    page->window->secureContext = source->secureContext;
+    page->window->embedderPolicy = source->embedderPolicy;
+    page->initiatorEmbedderPolicy = source->embedderPolicy;
+}
+
 } // namespace
 
 PrStatus htmlDocumentOpen(PrDomDocument* document) {
@@ -4083,8 +4535,13 @@ uint64_t htmlPageEmbed(const PrHtmlPage* page) {
     return uint64_t(uintptr_t(page));
 }
 
+bool htmlWindowIsCompletelyLoaded(const PrHtmlWindow* window) {
+    const PrHtmlPage* page = htmlDocumentPage(window->document);
+    return page == nullptr || page->window != window || page->completelyLoaded;
+}
+
 bool htmlPageNavigate(PrHtmlWindow* window, const PrHtmlWindow* PR_NULLABLE source, PrStringView url,
-        HtmlHistoryCommit commit, uint32_t target, PrFetchReferrerPolicy referrerPolicy) {
+        HtmlHistoryCommit commit, uint32_t step, PrFetchReferrerPolicy referrerPolicy) {
     PrHtmlPage* page = htmlDocumentPage(window->document);
     if (page == nullptr || page->window != window)
         return false;
@@ -4103,14 +4560,17 @@ bool htmlPageNavigate(PrHtmlWindow* window, const PrHtmlWindow* PR_NULLABLE sour
     // A traversal loads an entry that the session history holds already, as the user's back and forward buttons do, so
     // it reaches no URL that the user's navigations did not. Any other navigation is the document's own.
     navigation->origin = source == nullptr ? prRawStringNull() : htmlWindowOrigin(source);
+    navigation->embedderPolicy = source == nullptr ? PrFetchEmbedderPolicy_UnsafeNone : source->embedderPolicy;
     if (source != nullptr) {
+        navigation->source = const_cast<PrHtmlWindow*>(source);
+        domEventTargetRetain(navigation->source);
         navigation->referrer = prUrlSerialize(source->document->url, PrUrlSerialization_Whole);
         navigation->referrerPolicy = referrerPolicy;
         if (referrerPolicy == PrFetchReferrerPolicy_Default)
             navigation->referrerPolicy = source->document->referrerPolicy;
     }
     navigation->commit = commit;
-    navigation->target = target;
+    navigation->step = step;
     navigation->javascript = javascript;
     // The task belongs to the window, and a closed window runs no tasks, so the answer holds until the task runs.
     navigation->sameOrigin = source != nullptr && htmlWindowIsSameOrigin(source, window);
@@ -4118,37 +4578,128 @@ bool htmlPageNavigate(PrHtmlWindow* window, const PrHtmlWindow* PR_NULLABLE sour
     return true;
 }
 
-PrHtmlWindow* PR_NULLABLE htmlPageChooseTarget(PrHtmlWindow* window, PrStringView name) {
+HtmlChosenNavigable htmlPageChooseNavigable(PrHtmlWindow* window, PrStringView name, HtmlOpenFlags flags, PrStringView url) {
+    HtmlChosenNavigable chosen{.window = nullptr, .type = HtmlWindowType_ExistingOrNone};
+    PrHtmlWindow* top = htmlTopWindow(window);
     if (name.size == 0 || prAsciiEqualsFold(name, "_self"))
-        return window;
-    PrHtmlWindow* top = window;
-    while (top->parent != nullptr)
-        top = top->parent;
-    if (prAsciiEqualsFold(name, "_parent"))
-        return window->parent != nullptr ? window->parent : window;
-    if (prAsciiEqualsFold(name, "_top"))
-        return top;
-    if (prAsciiEqualsFold(name, "_blank"))
-        return nullptr;
-    for (PrHtmlWindow* ancestor = window; ancestor != nullptr; ancestor = ancestor->parent) {
-        if (hasTargetName(ancestor, name))
-            return ancestor;
+        chosen.window = window;
+    else if (prAsciiEqualsFold(name, "_parent"))
+        chosen.window = window->parent != nullptr ? window->parent : window;
+    else if (prAsciiEqualsFold(name, "_top"))
+        chosen.window = top;
+    else if (!prAsciiEqualsFold(name, "_blank"))
+        chosen.window = findByName(window, name);
+    if (chosen.window != nullptr)
+        return chosen;
+    // A new top-level traversable, unless the host blocks it, or a sandboxed document asks for it
+    // (html/#sandboxed-auxiliary-navigation-browsing-context-flag).
+    PrHtmlPage* page = htmlDocumentPage(window->document);
+    HtmlSandboxFlags sandbox = window->sandbox;
+    if (page == nullptr || page->host.openWindow == nullptr || (sandbox & HtmlSandboxFlag_AuxiliaryNavigation) != 0)
+        return chosen;
+    HtmlWindowType type = HtmlWindowType_NewAndUnrestricted;
+    // A document that is cross-origin with its top-level document, under a same-origin opener policy, opens new
+    // contexts only without an opener.
+    if (htmlOpenerPolicyIsSameOrigin(window->openerPolicy) && !htmlWindowIsSameOrigin(window, top)) {
+        flags |= HtmlOpenFlag_NoOpener;
+        name = "_blank";
+        type = HtmlWindowType_NewWithNoOpener;
     }
-    return findTarget(window, top, name);
+    HtmlWindowOpening fields{
+        .source = window,
+        .url = url,
+        .name = prAsciiEqualsFold(name, "_blank") ? PrStringView("") : name,
+        .noopener = (flags & HtmlOpenFlag_NoOpener) != 0,
+        .popup = (flags & HtmlOpenFlag_Popup) != 0,
+        .activated = prHtmlWindowHasTransientActivation(window),
+        .popupSandbox = (sandbox & HtmlSandboxFlag_PropagatesToAuxiliary) != 0 ? sandbox : 0,
+        .permitsSource = (sandbox & HtmlSandboxFlag_Navigation) != 0,
+    };
+    PrHtmlWindowOpening opening{fields};
+    PrHtmlPage* opened = page->host.openWindow(page->host.context, page, &opening);
+    if (opened == nullptr)
+        return chosen;
+    htmlWindowConsumeActivation(window);
+    chosen.window = opened->window;
+    chosen.type = type;
+    return chosen;
 }
 
-void htmlPageOpenWindow(PrHtmlWindow* window, PrStringView url) {
-    PrHtmlPage* page = htmlDocumentPage(window->document);
-    if (page == nullptr || page->host.openWindow == nullptr || hasJavascriptScheme(url))
+PrStatus htmlPageOpen(PrHtmlWindow* opener, PrHtmlWindow* source, PrStringView url, PrStringView target,
+        PrStringView features, PrHtmlWindow* PR_NULLABLE* PR_NONNULL out) {
+    *out = nullptr;
+    PrUrl* urlRecord = nullptr;
+    if (url.size != 0 && domDocumentParseUrl(source->document, url, &urlRecord) != PrStatus_Ok)
+        return PrStatus_Syntax;
+    if (target.size == 0)
+        target = "_blank";
+    RawArray<WindowFeature> tokenized;
+    tokenizeFeatures(features, &tokenized);
+    bool noreferrer = featureIsSet(tokenized, "noreferrer", false);
+    bool noopener = featureIsSet(tokenized, "noopener", false);
+    bool popup = popupRequested(tokenized);
+    resetFeatures(&tokenized);
+    PrFetchReferrerPolicy referrerPolicy = PrFetchReferrerPolicy_Default;
+    if (noreferrer) {
+        noopener = true;
+        referrerPolicy = PrFetchReferrerPolicy_NoReferrer;
+    }
+    PrRawString serialized = prRawStringCopy("about:blank");
+    if (urlRecord != nullptr) {
+        prRawStringReset(&serialized);
+        serialized = prUrlSerialize(urlRecord, PrUrlSerialization_Whole);
+    }
+    HtmlOpenFlags flags = HtmlOpenFlags((noopener ? HtmlOpenFlag_NoOpener : 0) | (popup ? HtmlOpenFlag_Popup : 0));
+    HtmlChosenNavigable chosen = htmlPageChooseNavigable(opener, target, flags, prRawStringView(&serialized));
+    prRawStringReset(&serialized);
+    PrHtmlWindow* window = chosen.window;
+    if (window == nullptr) {
+        prUrlDestroy(urlRecord);
+        return PrStatus_Ok;
+    }
+    if (chosen.type != HtmlWindowType_ExistingOrNone) {
+        if (urlRecord == nullptr)
+            prUrlCreate("about:blank", nullptr, PrCharset_Utf8, &urlRecord);
+        if (prUrlScheme(urlRecord) == "about" && prUrlPath(urlRecord) == "blank") {
+            // html/#url-and-history-update-steps: the initial about:blank takes the URL, as about:blank?foo.
+            PrDomDocument* document = window->document;
+            prUrlDestroy(document->url);
+            document->url = urlRecord;
+            htmlHistoryUpdate(window, prRawStringNull(), PrHtmlHistoryHandling_Replace);
+        } else {
+            htmlWindowNavigate(window, source, urlRecord, PrHtmlHistoryHandling_Replace, referrerPolicy);
+        }
+    } else if (urlRecord != nullptr) {
+        htmlWindowNavigate(window, source, urlRecord, PrHtmlHistoryHandling_Push, referrerPolicy);
+    }
+    // An existing context reached by name takes the caller's context as its opener, unless that would make it its own
+    // opener.
+    HtmlBrowsingContext* context = window->context;
+    if (!noopener && context != opener->context && context->opener != opener->context) {
+        htmlBrowsingContextRetain(opener->context);
+        htmlBrowsingContextRelease(context->opener);
+        context->opener = opener->context;
+    }
+    if (chosen.type == HtmlWindowType_NewWithNoOpener)
+        return PrStatus_Ok;
+    bool named = prAsciiEqualsFold(target, "_self") || prAsciiEqualsFold(target, "_parent") || prAsciiEqualsFold(target, "_top");
+    if (noopener && !named)
+        return PrStatus_Ok;
+    *out = window;
+    return PrStatus_Ok;
+}
+
+void htmlPageClose(PrHtmlWindow* window, PrHtmlWindow* incumbent) {
+    HtmlBrowsingContext* context = window->context;
+    PrHtmlPage* page = context->page;
+    if (page == nullptr || page->window != window || !context->topLevel || context->closing || page->host.closeWindow == nullptr)
         return;
-    // html/#the-rules-for-choosing-a-navigable: a sandboxed document opens no auxiliary browsing context.
-    if ((window->sandbox & HtmlSandboxFlag_AuxiliaryNavigation) != 0)
+    // html/#script-closable counts the top-level traversable's own entries, not those of its frames.
+    bool closable = context->createdByWebContent || htmlHistoryTopLevelEntryCount(window->history) == 1;
+    if (!closable || !htmlBrowsingContextIsFamiliar(incumbent, window) || !htmlWindowAllowedToNavigate(incumbent, window))
         return;
-    // html/#popup-blocker: a new top-level browsing context needs the user's recent interaction, and uses it up.
-    if (!prHtmlWindowHasTransientActivation(window))
-        return;
-    htmlWindowConsumeActivation(window);
-    page->host.openWindow(page->host.context, page, url);
+    context->closing = true;
+    htmlWindowQueueTask(window, closePageTask, page, nullptr);
 }
 
 void htmlPageFollowFrameScheme(PrHtmlPage* parent, PrHtmlPage* page) {
@@ -4283,20 +4834,52 @@ void htmlImagesDrop(PrHtmlWindow* window) {
     decodes.reset();
 }
 
-} // namespace pr_impl
-
-using namespace pr_impl;
-
-PrHtmlPage* prHtmlPageCreate(const PrHtmlHost* PR_NULLABLE host) {
+PrHtmlPage* htmlPageCreate(const PrHtmlHost* PR_NULLABLE host, const HtmlPageOptions* PR_NULLABLE options) {
+    HtmlPageOptions setup = options != nullptr ? *options : HtmlPageOptions{};
     PrHtmlPage* page = allocZeroed<PrHtmlPage>();
     page->window = htmlWindowCreate();
     page->host = host != nullptr ? *host : prHtmlHostDefault();
+    const PrHtmlWindowOpening* opening = setup.opening;
+    // An opened page runs where the page that opens it does, so that their scripts reach each other's objects.
+    if (opening != nullptr)
+        page->host.agent = opening->source->agent;
+    HtmlBrowsingContextGroup* group = nullptr;
+    if (opening != nullptr && !opening->noopener)
+        group = htmlTopWindow(opening->source)->context->group;
+    HtmlBrowsingContextKind kind =
+        setup.parent == nullptr ? HtmlBrowsingContextKind_TopLevel : HtmlBrowsingContextKind_Nested;
+    page->context = htmlBrowsingContextCreate(page, kind, group);
+    page->window->context = page->context;
+    htmlBrowsingContextRetain(page->context);
+    page->context->window = page->window;
+    // An initial about:blank is potentially trustworthy (secure-contexts/#is-url-trustworthy), unless it inherits the
+    // secureness of its top-level window or its opener.
+    page->window->secureContext = true;
+    if (setup.parent != nullptr) {
+        page->window->parent = setup.parent;
+        domEventTargetRetain(setup.parent);
+        page->window->embedderPolicy = setup.parent->embedderPolicy;
+        page->window->openerPolicy = inheritedOpenerPolicy(setup.parent);
+        page->window->secureContext = htmlTopWindow(setup.parent)->secureContext;
+        page->initiatorEmbedderPolicy = setup.parent->embedderPolicy;
+    }
+    page->window->sandbox = setup.sandbox;
+    if (opening != nullptr)
+        applyOpening(page, opening);
     shareWithWindow(page, page->window);
-    // A browsing context with no history of its host's keeps its own, whose first entry is its initial about:blank's.
-    page->ownsHistory = page->host.sessionHistory == nullptr;
-    page->window->history = page->ownsHistory ? prHtmlSessionHistoryCreate() : page->host.sessionHistory;
-    if (page->ownsHistory)
-        page->window->historyDocument = htmlHistoryCommit(page->window->history, "about:blank", true);
+    // A frame's entries are in its top-level traversable's joint session history, and a top-level browsing context with
+    // no history of its host's keeps its own. A frame's and an owned history's first entry is the initial
+    // about:blank's.
+    page->ownsHistory = setup.parent == nullptr && page->host.sessionHistory == nullptr;
+    if (setup.parent != nullptr) {
+        page->window->history = setup.parent->history;
+        page->window->historyNavigable = ++page->window->history->navigables;
+    } else {
+        page->window->history = page->ownsHistory ? prHtmlSessionHistoryCreate() : page->host.sessionHistory;
+    }
+    if (setup.parent != nullptr || page->ownsHistory)
+        page->window->historyDocument = htmlHistoryCommit(page->window->history, page->window->historyNavigable,
+            "about:blank", HtmlHistoryCommit_Initial, 0);
     page->ownsAgent = page->host.agent == nullptr;
     page->window->agent = page->ownsAgent ? prDomAgentCreate(nullptr) : page->host.agent;
     domAgentAddGlobal(page->window->agent, page, &kWindowTasks);
@@ -4333,6 +4916,31 @@ PrHtmlPage* prHtmlPageCreate(const PrHtmlHost* PR_NULLABLE host) {
     return page;
 }
 
+} // namespace pr_impl
+
+using namespace pr_impl;
+
+bool prHtmlWindowOpeningIsPopup(const PrHtmlWindowOpening* opening) {
+    return opening->popup;
+}
+
+bool prHtmlWindowOpeningIsActivated(const PrHtmlWindowOpening* opening) {
+    return opening->activated;
+}
+
+PrStringView prHtmlWindowOpeningUrl(const PrHtmlWindowOpening* opening) {
+    return opening->url;
+}
+
+PrHtmlPage* prHtmlPageCreate(const PrHtmlHost* PR_NULLABLE host) {
+    return htmlPageCreate(host, nullptr);
+}
+
+PrHtmlPage* prHtmlPageOpen(const PrHtmlHost* PR_NULLABLE host, const PrHtmlWindowOpening* opening) {
+    HtmlPageOptions options{.opening = opening};
+    return htmlPageCreate(host, &options);
+}
+
 void prHtmlPageDestroy(PrHtmlPage* PR_NULLABLE page) {
     if (page == nullptr)
         return;
@@ -4340,6 +4948,7 @@ void prHtmlPageDestroy(PrHtmlPage* PR_NULLABLE page) {
     if (page->scriptCreated)
         htmlParserReset(&page->parser);
     prRawStringReset(&page->targetName);
+    domEventTargetRelease(page->initiator);
     for (uint32_t i = 0; i < page->children.count; ++i)
         prHtmlPageDestroy(page->children.data[i]);
     page->children.reset();
@@ -4368,6 +4977,8 @@ void prHtmlPageDestroy(PrHtmlPage* PR_NULLABLE page) {
     discardDocument(page);
     if (page->ownsAgent)
         domAgentDestroy(page->window->agent);
+    htmlBrowsingContextDiscard(page->context);
+    htmlBrowsingContextRelease(page->context);
     domEventTargetRelease(page->window);
     prMemoryFree(page);
 }
@@ -4488,6 +5099,8 @@ PrStatus prHtmlPageNavigate(PrHtmlPage* page, PrStringView url) {
     if (status != PrStatus_Ok)
         return status;
     abortDocument(page);
+    domEventTargetRelease(page->initiator);
+    page->initiator = nullptr;
     return startNavigation(page, url, PrStringView{});
 }
 

@@ -1,6 +1,7 @@
 # HTML: its elements, parsing, and the Window, which runs documents' scripts in the QuickJS layer.
 pr_library(html INCLUDE include
     src/html_page.cpp
+    src/html_browsing_context.cpp
     src/html_pointer.cpp
     src/html.cpp
     src/html_boxes.cpp
@@ -37,7 +38,8 @@ target_link_libraries(pr_html PUBLIC prax::texture prax::text_edit prax::unicode
                                       prax::app prax::color prax::canvas prax::gpu prax::charset prax::css prax::dom
                                       prax::fetch prax::svg prax::url prax::image prax::media prax::draw prax::layout
                                      prax::markdown prax::storage prax::task
-                              PRIVATE prax::core_cpp prax::mathml prax::net prax::html_entity prax::text prax::locale prax::mime)
+                              PRIVATE prax::core_cpp prax::mathml prax::net prax::html_entity prax::text prax::locale prax::mime
+                                      prax::structured_field)
 
 if (PR_JS)
     pr_library(html_quickjs INCLUDE quickjs/include
@@ -65,6 +67,7 @@ if (PR_DEVELOP)
                                           PRIVATE prax::core_cpp pr_warnings prax::url)
     pr_module_tests(html
         tests/test_html_page.cpp
+        tests/test_html_browsing_context.cpp
         tests/test_html_c.c
         tests/test_html_charset.cpp
         tests/test_html_forms.cpp
@@ -90,7 +93,7 @@ if (PR_DEVELOP)
                                              prax::image prax::compress
                                              prax::draw prax::dom prax::font prax::layout
                                              prax::markdown html_test_fetch prax::task prax::locale
-                                             prax::net prax::fetch prax::svg)
+                                             prax::net prax::fetch prax::svg prax::url)
     target_compile_definitions(html_tests PRIVATE
         PR_FONTS_DIR="${PR_TEST_FONTS_DIR}"
         PR_HTML5LIB_DIR="${PR_TEST_HTML5LIB_DIR}"
@@ -144,6 +147,7 @@ if (PR_DEVELOP)
             quickjs/tests/test_sandbox_quickjs.cpp
             quickjs/tests/test_secure_context_quickjs.cpp
             quickjs/tests/test_style_quickjs.cpp
+            quickjs/tests/test_windows_quickjs.cpp
         )
         # test_agents_quickjs runs agents on their own threads.
         find_package(Threads REQUIRED)

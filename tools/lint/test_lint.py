@@ -1836,6 +1836,12 @@ class SpecReferences(unittest.TestCase):
         self.assertEqual(self.problems('// html/#attribute-value-(double-quoted)-state and '
                                        '(html/#document.write()).\n'), [])
 
+    def test_an_id_with_commas_in_its_parentheses(self):
+        self.assertEqual(self.problems('// html/#crossoriginset-(-o,-p,-v,-receiver-), then\n'), [])
+
+    def test_an_id_ending_in_a_question_mark(self):
+        self.assertEqual(self.problems('// (fetch/#should-response-to-request-be-blocked-due-to-nosniff?)\n'), [])
+
     def test_an_id_with_an_apostrophe(self):
         self.assertEqual(self.problems("// html/#update-a-select's-selectedcontent, and "
                                        "html/#data-state's output\n"), [])

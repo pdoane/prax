@@ -19,6 +19,7 @@
 #include "pr/vec.h"
 
 #include "dom/src/dom_xml.h"
+#include "html/src/html_browsing_context.h"
 #include "html/src/html_charset.h"
 #include "html/src/html_parser.h"
 #include "html/src/html_performance.h"
@@ -76,7 +77,9 @@ struct HtmlFetch {
     PrFetchCredentials credentials;
     PrFetchRedirect redirect;
     PrFetchReferrerPolicy referrerPolicy;
-    PrRawString method;            // the null string for GET
+    PrFetchEmbedderPolicy embedderPolicy; // the client's embedder policy, a frame document's container's too
+    bool secureClient;                    // the client is a secure context (html/#secure-context)
+    PrRawString method;                   // the null string for GET
     RawArray<HtmlFetchHeader> requestHeaders;
     RawArray<uint8_t> requestBody;
 
@@ -95,6 +98,7 @@ struct HtmlFetch {
     PrRawString serverTiming;
     PrRawString sentReferrer;
     PrRawString responseReferrerPolicy;        // the Referrer-Policy headers joined by commas
+    PrRawString responseEmbedderPolicy;        // the Cross-Origin-Embedder-Policy headers joined by commas
     PrMimeSniffFlags sniffFlags;               // the flags of the response's metadata (mimesniff/#handling-a-resource)
     PrFetchTiming timing;
     PrNetError error;
@@ -117,14 +121,22 @@ enum {
 };
 typedef uint8_t HtmlLoadPiece;
 
+// A response of a navigation's fetch: a redirect that the fetch followed, or its final response. The opener policy
+// check (html/#coop-enforce) applies to each, and in a frame so does the cross-origin resource policy check. Each
+// policy holds its headers joined by commas, or the null string.
+struct HtmlNavigationResponse {
+    PrRawString url;
+    PrRawString openerPolicy;   // Cross-Origin-Opener-Policy
+    PrRawString embedderPolicy; // Cross-Origin-Embedder-Policy
+    PrRawString resourcePolicy; // Cross-Origin-Resource-Policy
+};
+
 // A piece of a document's load, which a task carries from the loop to the agent.
 struct HtmlDocumentLoadPiece {
     HtmlDocumentLoad* load;
     HtmlLoadPiece kind;
-    PrRawString url;               // Head: the response's URL, with the fragment that the navigation asked for
-    PrRawString contentType;       // Head: the MIME type that the Content-Type headers give, or the null string
-                                   // (fetch/#concept-header-extract-mime-type)
-    PrRawString contentLanguage;
+    PrRawString url;             // Head: the response's URL, with the fragment that the navigation asked for
+    PrRawString contentLanguage; // Head: the Content-Language header
     PrTextBuffer bytes;          // Body
     PrNetError error;            // Fail: PrNetError_None for a URL that the fetcher does not take
     PrRawString contentEncoding; // Head
@@ -134,6 +146,13 @@ struct HtmlDocumentLoadPiece {
     uint16_t responseStatus;     // Head
     PrMimeSniffFlags sniffFlags; // Head: the flags of the response's metadata (mimesniff/#handling-a-resource)
     PrFetchTiming timing;        // Head and End: the fetch's measurements so far
+
+    // Head: the MIME type that the Content-Type headers give (fetch/#concept-header-extract-mime-type), or the null
+    // string.
+    PrRawString contentType;
+
+    // Head: the redirects that the fetch followed, then the response itself.
+    RawArray<HtmlNavigationResponse> responses;
 };
 
 // The fetch of the document that a navigation loads into a page (prHtmlPageNavigate). The fetcher's loop runs it and
@@ -167,13 +186,14 @@ struct HtmlDocumentLoad {
     // for a navigation that the user started, whose fetch has no client.
     PrRawString origin;
 
-    PrFetch* PR_NULLABLE fetch;             // the loop's side, while the fetch runs
-    bool loopDone;                          // true once the fetch ended on the loop, or was cancelled there
+    PrFetch* PR_NULLABLE fetch;                 // the loop's side, while the fetch runs
+    RawArray<HtmlNavigationResponse> redirects; // the loop's side: the redirects that the fetch followed so far
+    bool loopDone;                              // true once the fetch ended on the loop, or was cancelled there
 
     bool responded;                         // the agent's side: true once the response's head has arrived
 
-    // The agent's side: the response's head while the load reads the resource header that its computed type depends on
-    // (prMimeSniffComputedType), with the bytes of the body that have arrived so far.
+    // The agent's side: the response's head, held while the load waits for enough of the body to compute the type
+    // (prMimeSniffComputedType). It accumulates the body bytes that arrive in the meantime.
     HtmlDocumentLoadPiece* PR_NULLABLE head;
     PrMutex lock;
     bool dropped;
@@ -230,11 +250,18 @@ struct HtmlElementEvent {
     bool error;
 };
 
-// A browsing context (html/#browsing-context), which hosts a window.
+// The result of applying the opener policies of a navigation's responses (html/#coop-enforce).
+struct HtmlOpenerPolicyResult {
+    HtmlOpenerPolicy policy;    // the opener policy of the new document
+    bool switches;              // true if the browsing context needs a browsing context group switch
+};
+
+// A navigable (html/#navigable), which shows the windows of a browsing context, one at a time.
 struct HtmlPage {
-    PrHtmlWindow* window;       // the window of its active document (html/#nav-window)
-    HtmlParser parser;          // the parse that an HTML load runs
-    DomXmlBuilder xml;          // the parse that an XML load runs, whose parser is null outside one
+    PrHtmlWindow* window;         // the window of its active document (html/#nav-window)
+    HtmlBrowsingContext* context; // the browsing context that it shows, held (html/#nav-bc)
+    HtmlParser parser;            // the parse that an HTML load runs
+    DomXmlBuilder xml;            // the parse that an XML load runs, whose parser is null outside one
     PrHtmlHost host;
 
     DomDocumentHost documentHost;                 // the host through which the window's document fetches and queues
@@ -243,6 +270,17 @@ struct HtmlPage {
     const HtmlFetch* PR_NULLABLE completingFetch; // the fetch whose callback is running
     PrRawString nextReferrer;                     // what the next startNavigation sends, or the null string for none
     PrFetchReferrerPolicy nextReferrerPolicy;
+
+    // The embedder policy of the document that started the navigation that the page commits next, which a document at a
+    // URL of a local scheme inherits (html/#determining-navigation-params-policy-container).
+    PrFetchEmbedderPolicy initiatorEmbedderPolicy;
+
+    // The window whose script started the navigation that the page commits next, held, or null if the user, the host or
+    // the engine started it. A document at about:blank takes its origin (html/#determining-the-origin).
+    PrHtmlWindow* PR_NULLABLE initiator;
+
+    HtmlHistoryCommit nextCommit;                 // how the next document that it commits takes its entry
+    uint32_t nextStep;                            // the step of the entry that a traversal's document takes
     HtmlDocumentLoad* PR_NULLABLE documentLoad;   // the navigation's fetch of its next document (prHtmlPageNavigate)
 
     // The failure of the navigation whose error document is loading, which the end of the load reports in its place
@@ -291,12 +329,18 @@ struct HtmlPage {
     // The target name (html/#nav-target). An iframe's page takes it from the iframe's name attribute.
     PrRawString targetName;
 
+    // The result of applying the opener policies of the next committed navigation's responses, which its commit uses,
+    // if `hasOpenerPolicyResult`. A load that no navigation fetched uses only the headers of its own response.
+    HtmlOpenerPolicyResult openerPolicyResult;
+    bool hasOpenerPolicyResult;
+
     bool settleAtEnd;           // true if the end calls the host's settle hook
     PrStatus endStatus;         // the failure of a script, which ends the load
     uint32_t locationAt;        // the input offset that `line` and `column` count up to
     uint32_t line;
     uint32_t column;
     bool loaded;                // true once a load has run, so that the next load starts a new document
+    bool completelyLoaded;      // true once its document completely finished loading (html/#completely-loaded)
     bool loading;
     bool parsing;
     bool settling;                    // true while the settle hook is on the stack
@@ -377,9 +421,11 @@ struct HtmlPage {
 
     RawArray<HtmlElementEvent> elementEvents;     // events for its document's embedded content, in the order queued
     RawArray<HtmlAvailableImage> availableImages; // the images of its document that an img shows at once
-    bool ownsAgent;                               // true if the context owns its window's agent and destroys it with
+    bool ownsAgent;                               // true if the page owns its window's agent and destroys it with
                                                   // itself
-    bool ownsHistory;                             // true if the context owns its window's session history
+
+    // True if the page owns its window's session history, as a top-level page does if its host gives none.
+    bool ownsHistory;
 };
 
 // The dynamic markup insertion methods of a document (html/#dynamic-markup-insertion), which its browsing context
@@ -417,6 +463,10 @@ void htmlFrameAttributeChanged(PrDomElement* element, PrStringView name);
 // (PrLayoutContentKind_Embed). The id is never zero.
 uint64_t htmlPageEmbed(const PrHtmlPage* page);
 
+// Returns true if the window's document has completely finished loading (html/#completely-loaded), as one whose page is
+// gone has.
+bool htmlWindowIsCompletelyLoaded(const PrHtmlWindow* window);
+
 // Navigates the browsing context whose current window is `window` to the document at `url` (html/#navigate), through
 // its host, from a task. `source` is the window that starts the navigation, whose origin fetches the document, or null
 // for a traversal of the session history. A javascript: URL runs only if `source` has the origin of `window`. Any call
@@ -425,15 +475,46 @@ uint64_t htmlPageEmbed(const PrHtmlPage* page);
 // Returns false, and does nothing, if the window is not its browsing context's current window or the host does not
 // navigate.
 bool htmlPageNavigate(PrHtmlWindow* window, const PrHtmlWindow* PR_NULLABLE source, PrStringView url,
-    HtmlHistoryCommit commit = HtmlHistoryCommit_Push, uint32_t target = 0,
+    HtmlHistoryCommit commit = HtmlHistoryCommit_Push, uint32_t step = 0,
     PrFetchReferrerPolicy referrerPolicy = PrFetchReferrerPolicy_Default);
 
-// Returns the window of the browsing context that `name` chooses for a hyperlink of `window`
-// (html/#the-rules-for-choosing-a-navigable), or null if the link needs a new top-level browsing context.
-PrHtmlWindow* PR_NULLABLE htmlPageChooseTarget(PrHtmlWindow* window, PrStringView name);
+// How the rules for choosing a navigable came to their choice (html/#the-rules-for-choosing-a-navigable).
+enum {
+    HtmlWindowType_ExistingOrNone,
+    HtmlWindowType_NewAndUnrestricted,
+    HtmlWindowType_NewWithNoOpener,
+};
+typedef uint8_t HtmlWindowType;
 
-// Asks the host of the window's page to show `url` in a new top-level browsing context (PrHtmlHost::openWindow).
-void htmlPageOpenWindow(PrHtmlWindow* window, PrStringView url);
+// The result of the rules for choosing a navigable: the window of the chosen navigable's active document, or null if
+// none was chosen, and how it was chosen.
+struct HtmlChosenNavigable {
+    PrHtmlWindow* PR_NULLABLE window;
+    HtmlWindowType type;
+};
+
+// How a new top-level browsing context is opened.
+enum {
+    HtmlOpenFlag_NoOpener = 1u << 0,    // the new context has no opener (html/#noopener)
+    HtmlOpenFlag_Popup = 1u << 1,       // the new context is a popup (html/#popup-window-is-requested)
+};
+typedef uint8_t HtmlOpenFlags;
+
+// Applies the rules for choosing a navigable (html/#the-rules-for-choosing-a-navigable) for `name` from `window`. A
+// name that reaches no navigable asks the host of the window's page for a new top-level browsing context
+// (PrHtmlHost::openWindow), opened as `flags` say. Unless it opens with HtmlOpenFlag_NoOpener, the new context's opener
+// is `window`'s context. Creating it consumes the window's transient activation. The new page has not yet navigated:
+// the caller navigates it to `url`, which the host receives as the request's URL.
+HtmlChosenNavigable htmlPageChooseNavigable(PrHtmlWindow* window, PrStringView name, HtmlOpenFlags flags, PrStringView url);
+
+// Runs the window open steps (html/#window-open-steps) of `opener`, the window whose open() a script called, for a
+// script whose entry window is `source`, as prHtmlWindowOpen describes.
+PrStatus htmlPageOpen(PrHtmlWindow* opener, PrHtmlWindow* source, PrStringView url, PrStringView target,
+    PrStringView features, PrHtmlWindow* PR_NULLABLE* PR_NONNULL out);
+
+// Runs the close() steps of `window` (html/#dom-window-close) for a script of `incumbent`, as prHtmlWindowClose
+// describes.
+void htmlPageClose(PrHtmlWindow* window, PrHtmlWindow* incumbent);
 
 // Sets the preferred color scheme of the browsing context of an iframe of `parent` to the scheme that the iframe uses
 // in the presentation of `parent`'s document, as of its last update (css-color-adjust-1/#color-scheme-page). Changes
@@ -475,9 +556,36 @@ bool htmlImagesWantFrame(const PrHtmlWindow* window);
 // no event.
 void htmlImagesDrop(PrHtmlWindow* window);
 
+// A request from a page for a new top-level browsing context (PrHtmlHost::openWindow). It is valid only during the
+// openWindow call: `url` and `name` view the caller's storage, and the request holds no reference to `source`.
+struct HtmlWindowOpening {
+    PrHtmlWindow* source;           // the window that requests the context, which becomes its opener
+    PrStringView url;               // the URL that the new page navigates to
+    PrStringView name;              // the new context's target name
+    bool noopener;                  // true to open the context without an opener
+    bool popup;                     // true if the context is a popup (html/#popup-window-is-requested)
+    bool activated;                 // true if `source` had transient activation (html/#transient-activation)
+    HtmlSandboxFlags popupSandbox;  // html/#popup-sandboxing-flag-set
+    bool permitsSource;             // true if `source` becomes the one permitted sandboxed navigator
+};
+
+// How htmlPageCreate creates a page. A non-null `parent` makes it an iframe's page, with the sandbox that its container
+// gives. A non-null `opening` makes it the page of a top-level context that another page opened. With neither, it is
+// the page of a top-level context in a new group.
+struct HtmlPageOptions {
+    PrHtmlWindow* PR_NULLABLE parent;
+    HtmlSandboxFlags sandbox;
+    const PrHtmlWindowOpening* PR_NULLABLE opening;
+};
+
+// Creates a page as prHtmlPageCreate does, with `options`. A null `options` creates the page of a top-level context in
+// a new group.
+PrHtmlPage* htmlPageCreate(const PrHtmlHost* PR_NULLABLE host, const HtmlPageOptions* PR_NULLABLE options);
+
 } // namespace pr_impl
 
 // C opaque types
 struct PrHtmlPage : pr_impl::HtmlPage {};
+struct PrHtmlWindowOpening : pr_impl::HtmlWindowOpening {};
 
 PR_ASSUME_NONNULL_END

@@ -280,8 +280,8 @@ bool realmIsSecure(JSContext* ctx) {
     return realm == nullptr || realm->page == nullptr || prHtmlWindowIsSecureContext(prHtmlPageWindow(realm->page));
 }
 
-// Gives the realm a new context, with the engine's bindings. A window's realm binds once it has the window, which
-// decides what the bindings expose to a secure context.
+// Gives the realm a new context, with the engine's bindings. A window's realm binds only after it has its window,
+// because the window decides whether the realm is a secure context and so what the bindings expose.
 void bindContext(JsHtmlRealm* realm) {
     JsHtmlEngine* engine = realm->engine;
     realm->ctx = jsContextCreate(engine->runtime);
@@ -1000,9 +1000,14 @@ PrDomHostState elementState(void* context, PrHtmlPage* page, const PrDomElement*
     return host.elementState(host.context, page, element, wanted);
 }
 
-void openWindow(void* context, PrHtmlPage* page, PrStringView url) {
+PrHtmlPage* PR_NULLABLE openWindow(void* context, PrHtmlPage* page, const PrHtmlWindowOpening* opening) {
     const PrHtmlHost& host = static_cast<JsHtmlRealm*>(context)->host;
-    host.openWindow(host.context, page, url);
+    return host.openWindow(host.context, page, opening);
+}
+
+void closeWindow(void* context, PrHtmlPage* page) {
+    const PrHtmlHost& host = static_cast<JsHtmlRealm*>(context)->host;
+    host.closeWindow(host.context, page);
 }
 
 void loaded(void* context, PrHtmlPage* page, PrStatus status) {
@@ -1046,6 +1051,7 @@ PrHtmlHost engineHost(JsHtmlEngine* engine, const PrHtmlHost* host, bool scripti
     result.documentCommitted = host->documentCommitted != nullptr ? documentCommitted : nullptr;
     result.closed = closed;
     result.openWindow = host->openWindow != nullptr ? openWindow : nullptr;
+    result.closeWindow = host->closeWindow != nullptr ? closeWindow : nullptr;
     result.loaded = host->loaded != nullptr ? loaded : nullptr;
     result.elementState = host->elementState != nullptr ? elementState : nullptr;
     result.now = host->now != nullptr ? now : nullptr;

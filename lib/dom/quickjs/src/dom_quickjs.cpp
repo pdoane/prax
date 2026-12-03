@@ -32,8 +32,8 @@ JSClassID domTreeWalkerClass;
 
 namespace {
 
-// The key under which the runtime stores its PrJsDomGlobalDocument.
-constexpr char kGlobalDocumentKey = 0;
+// The key under which the runtime stores its PrJsDomGlobals.
+constexpr char kGlobalsKey = 0;
 
 // The key under which the runtime stores its agent (prJsDomSetAgent).
 constexpr char kAgentKey = 0;
@@ -242,8 +242,7 @@ PrDomNode* PR_NULLABLE nodeArgument(JSContext* ctx, JSValueConst value) {
 
 // Returns the document in which the global's constructors create nodes.
 PrDomDocument* PR_NULLABLE globalDocument(JSContext* ctx) {
-    const PrJsDomGlobalDocument* source = static_cast<const PrJsDomGlobalDocument*>(
-        jsRuntimeData(JS_GetRuntime(ctx), &kGlobalDocumentKey));
+    const PrJsDomGlobals* source = static_cast<const PrJsDomGlobals*>(jsRuntimeData(JS_GetRuntime(ctx), &kGlobalsKey));
     PrDomDocument* document = source != nullptr ? source->document(ctx) : nullptr;
     if (document == nullptr)
         JS_ThrowTypeError(ctx, "The global object has no document");
@@ -4101,8 +4100,8 @@ void prJsDomBind(JSContext* ctx) {
     jsAddClassifier(runtime, prJsDomEventClass, classifyEvent);
 }
 
-void prJsDomSetGlobalDocument(JSRuntime* runtime, const PrJsDomGlobalDocument* source) {
-    jsSetRuntimeData(runtime, &kGlobalDocumentKey, source);
+void prJsDomSetGlobals(JSRuntime* runtime, const PrJsDomGlobals* globals) {
+    jsSetRuntimeData(runtime, &kGlobalsKey, globals);
 }
 
 void prJsDomSetAgent(JSRuntime* runtime, PrDomAgent* PR_NULLABLE agent) {
@@ -4126,8 +4125,16 @@ JSValue prJsDomAbortSignalReason(JSContext* ctx, JSValueConst signal) {
 }
 
 JSValue prJsDomWrapEventTarget(JSContext* ctx, JSValueConst owner, PrDomEventTarget* PR_NULLABLE target) {
-    if (target != nullptr && jsGlobalHandleIn(ctx, prJsDomEventTargetClass) == target)
-        return JS_GetGlobalObject(ctx);
+    if (target == nullptr)
+        return JS_NULL;
+    const PrJsDomGlobals* globals = static_cast<const PrJsDomGlobals*>(jsRuntimeData(JS_GetRuntime(ctx), &kGlobalsKey));
+    if (globals != nullptr) {
+        JSValue value = globals->target(ctx, target);
+        if (!JS_IsUndefined(value))
+            return value;
+    }
+    if (jsGlobalHandleIn(ctx, prJsDomEventTargetClass) == target)
+        return JS_GetGlobalThis(ctx);
     return jsWrapAs(ctx, prJsDomEventTargetClass, owner, target, false);
 }
 

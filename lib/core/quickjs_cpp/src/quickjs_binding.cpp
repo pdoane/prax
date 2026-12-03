@@ -144,13 +144,16 @@ struct JsClassRecord {
     JSClassID ancestors[kClassMaxDepth];      // the classes it derives from, by depth, and itself
     JsClassify* PR_NULLABLE classifiers[kMaxClassifiers];
     uint32_t classifierCount;
-    const JsReferences* PR_NULLABLE references;                      // the class's own, or else its nearest base's
+
+    // The class's own hooks, or else its nearest base's.
+    const JsReferences* PR_NULLABLE references;
+    JsWrapped* PR_NULLABLE prepared;
+    JsWrapped* PR_NULLABLE wrapped;
+
     void* PR_NULLABLE* PR_NONNULL (*PR_NULLABLE slot)(void* handle); // where a handle keeps its family's object
-    JsWrapped* PR_NULLABLE prepared;                                 // the class's own, or else its nearest base's
-    JsWrapped* PR_NULLABLE wrapped;                                  // the class's own, or else its nearest base's
+    JsForwardFn* PR_NULLABLE forward;                                // JsClass::forward
     void* PR_NULLABLE data;                                          // what the declaring layer keeps for the class
-    bool defined;                                                    // jsDeclareClass declared it, and its objects are
-                                                                     // wrappers
+    bool defined;                                                    // true if jsDeclareClass declared it
 };
 
 struct JsRuntimeEntry {
@@ -679,6 +682,11 @@ JSContext* jsIncumbentRealm(JSContext* ctx) {
     return wrappers->realms.count != 0 ? wrappers->realms.last() : ctx;
 }
 
+JSContext* jsEntryRealm(JSContext* ctx) {
+    JsWrappers* wrappers = wrappersOf(JS_GetRuntime(ctx));
+    return wrappers->realms.count != 0 ? wrappers->realms.last() : jsIncumbentRealm(ctx);
+}
+
 void jsEnqueueNative(JSContext* ctx, void (*run)(void* data), void* data) {
     // The job's two arguments are the function and its data, passed as the numeric values of their addresses.
     auto job = [](JSContext* context, int, JSValueConst* argv) {
@@ -1124,6 +1132,7 @@ void jsDeclareClass(JSRuntime* runtime, const JsClass& definition) {
         record->prepared = nullptr;
     record->wrapped =
         definition.wrapped != nullptr ? definition.wrapped : parent != nullptr           ? parent->wrapped : nullptr;
+    record->forward = definition.forward;
     record->data = definition.data;
     record->defined = true;
 }
@@ -1147,9 +1156,15 @@ bool jsDerives(JSRuntime* runtime, JSClassID id, JSClassID base) {
 void* PR_NULLABLE jsHandleIn(JSContext* ctx, JSValueConst value, JSClassID base) {
     JSClassID actual = 0;
     void* opaque = JS_GetAnyOpaque(value, &actual);
-    if (opaque == nullptr || !jsDerives(JS_GetRuntime(ctx), actual, base))
+    if (opaque == nullptr)
         return nullptr;
-    return static_cast<JsWrapper*>(opaque)->handle;
+    JSRuntime* runtime = JS_GetRuntime(ctx);
+    if (jsDerives(runtime, actual, base))
+        return static_cast<JsWrapper*>(opaque)->handle;
+    const JsWrappers* wrappers = wrappersOf(runtime);
+    if (actual >= wrappers->classes.count || wrappers->classes.data[actual].forward == nullptr)
+        return nullptr;
+    return wrappers->classes.data[actual].forward(ctx, value, base);
 }
 
 void* PR_NULLABLE jsHandleInSet(JSValueConst value, const JsClassSet* set) {
@@ -1159,12 +1174,7 @@ void* PR_NULLABLE jsHandleInSet(JSValueConst value, const JsClassSet* set) {
 }
 
 void* PR_NULLABLE jsGlobalHandleIn(JSContext* ctx, JSClassID base) {
-    JSValue global = JS_GetGlobalObject(ctx);
-    JSValue prototype = JS_GetPrototype(ctx, global);
-    void* handle = jsHandleIn(ctx, prototype, base);
-    JS_FreeValue(ctx, prototype);
-    JS_FreeValue(ctx, global);
-    return handle;
+    return jsHandleIn(ctx, JS_GetGlobalData(ctx), base);
 }
 
 void jsAddClassifier(JSRuntime* runtime, JSClassID id, JsClassify* classify) {

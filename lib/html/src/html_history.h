@@ -16,40 +16,54 @@ PR_ASSUME_NONNULL_BEGIN
 
 namespace pr_impl {
 
-// A session history entry (html/#session-history-entry).
+// A session history entry (html/#session-history-entry) of one navigable of the traversable.
 struct HtmlHistoryEntry {
     PrRawString url;
     PrRawString state;          // html/#she-classic-history-api-state, serialized, or null
     uint64_t document;          // the number of the document whose entry it is (HtmlSessionHistory::documents)
+    uint64_t navigable;         // 0 for the top-level traversable, or a frame's number (HtmlSessionHistory::navigables)
+    uint32_t step;              // html/#she-step
     PrHtmlScrollRestoration scrollRestoration;
-    bool initial;               // the entry of a browsing context's initial about:blank, which its first load replaces
+    bool initial;               // the entry of a navigable's initial about:blank, which its first load replaces
 };
 
-// What the next document that a browsing context of the history commits does with its entry (htmlHistoryCommit).
+// How a document that a navigable commits takes its entry (htmlHistoryCommit).
 enum {
-    HtmlHistoryCommit_Push,     // pushes an entry after the current one, dropping the entries after it
-    HtmlHistoryCommit_Traverse, // takes the entry `target`, which keeps its state, as a traversal does
-    HtmlHistoryCommit_Replace,  // replaces the entry `target`, as location.replace() does
+    HtmlHistoryCommit_Push,     // pushes an entry at a new step after the current one, dropping the steps after it
+    HtmlHistoryCommit_Traverse, // takes the navigable's entry at a step, which keeps its state, as a traversal does
+    HtmlHistoryCommit_Reload,   // takes the navigable's current entry, which keeps its state
+    HtmlHistoryCommit_Replace,  // replaces the navigable's current entry, as location.replace() does
+
+    // Records a navigable's initial about:blank: replaces the navigable's current initial entry if it has one, and
+    // otherwise adds an entry at the current step.
+    HtmlHistoryCommit_Initial,
 };
 typedef uint8_t HtmlHistoryCommit;
 
-// A traversable's session history (html/#tn-session-history-entries), and its current entry
-// (html/#tn-current-session-history-step).
+// A top-level traversable's session history (html/#tn-session-history-entries): the entries of every navigable in it,
+// in the order of their steps, and its current step (html/#tn-current-session-history-step). A navigable's current
+// entry is its last entry at or before the current step, and a new frame's initial entry takes the current step, so
+// that only navigations add steps. Finding a navigable's entry at a step scans the entries, so each query costs time
+// linear in the length of the history, which stays short.
 struct HtmlSessionHistory {
     RawArray<HtmlHistoryEntry> entries;
-    uint32_t index;
     uint64_t documents;         // the number given to the last document that committed an entry
-    HtmlHistoryCommit commit;
-    uint32_t target;
+    uint64_t navigables;        // the number given to the last frame that took entries
+    uint32_t step;
 };
 
-// Sets how the next commit takes its entry. A commit of the initial about:blank is not affected.
-void htmlHistoryExpect(HtmlSessionHistory* history, HtmlHistoryCommit commit, uint32_t target);
+// Records the commit of a new document of `navigable` at `url`, in the entry that `commit` selects. `step` selects the
+// entry for a traversal. A push replaces the entry of the initial about:blank, if that entry is current. A commit with
+// no entry to take pushes one. Returns the document's number.
+uint64_t htmlHistoryCommit(HtmlSessionHistory* history, uint64_t navigable, PrStringView url, HtmlHistoryCommit commit,
+    uint32_t step);
 
-// Commits a new document at `url`, which takes an entry as htmlHistoryExpect last said, or replaces the initial
-// about:blank's entry if it is current, and otherwise pushes one. An `initial` document is a browsing context's initial
-// about:blank, which pushes an entry that the next commit replaces. Returns the document's number.
-uint64_t htmlHistoryCommit(HtmlSessionHistory* history, PrStringView url, bool initial);
+// Removes the entries of a destroyed frame's navigable (html/#destroy-a-child-navigable). The current step moves back
+// to the last remaining step at or before it.
+void htmlHistoryForget(HtmlSessionHistory* history, uint64_t navigable);
+
+// Returns the number of the top-level traversable's own entries, without those of its frames.
+uint32_t htmlHistoryTopLevelEntryCount(const HtmlSessionHistory* history);
 
 // Frees the entries.
 void htmlHistoryReset(HtmlSessionHistory* history);
@@ -63,7 +77,8 @@ void htmlHistoryNotify(PrHtmlWindow* window, PrStringView oldUrl);
 // html/#navigate-fragid). The document of an initial about:blank replaces its entry. The history state becomes `state`.
 void htmlHistoryUpdate(PrHtmlWindow* window, PrRawString state, PrHtmlHistoryHandling handling);
 
-// Queues a traversal of the window's session history by `delta` (prHtmlPageTraverse).
+// Queues a traversal of the window's session history by `delta` steps, which each navigable of the traversable follows
+// to its entry at the step it reaches (prHtmlPageTraverse). A delta of 0 reloads the window's document.
 void htmlHistoryTraverse(PrHtmlWindow* window, int32_t delta);
 
 } // namespace pr_impl

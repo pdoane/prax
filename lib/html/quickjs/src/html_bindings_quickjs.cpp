@@ -47,6 +47,7 @@ JSClassID htmlPerformanceClass;
 namespace {
 
 JSClassID htmlDomParserClass;
+JSClassID htmlBarPropClass;
 JSClassID htmlAnchorElementClass;
 JSClassID htmlAreaElementClass;
 JSClassID htmlBaseElementClass;
@@ -89,8 +90,8 @@ JSClassID htmlHashChangeEventClass;
 JSClassID htmlPreferenceManagerClass;
 JSClassID htmlPreferenceObjectClass;
 JSClassID htmlStorageClass;
-JSClassID htmlWindowPropertiesClass;
 JSClassID htmlCrossOriginWindowClass;
+JSClassID htmlWindowProxyClass;
 JSClassID htmlCrossOriginLocationClass;
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -196,7 +197,15 @@ PrDomDocument* PR_NULLABLE globalDocument(JSContext* ctx) {
     return window != nullptr ? prHtmlWindowDocument(window) : nullptr;
 }
 
-constexpr PrJsDomGlobalDocument kGlobalDocument = {globalDocument};
+JSValue windowProxyOf(JSContext* ctx, PrHtmlWindow* PR_NULLABLE window);
+
+// A window is held as its WindowProxy.
+JSValue globalTarget(JSContext* ctx, PrDomEventTarget* target) {
+    PrHtmlWindow* window = prHtmlWindowQuery(target);
+    return window != nullptr ? windowProxyOf(ctx, window) : JS_UNDEFINED;
+}
+
+constexpr PrJsDomGlobals kGlobals = {globalDocument, globalTarget};
 
 // The slots of a Window's object:
 // - the about-to-be-notified rejected promises (html/#about-to-be-notified-rejected-promises-list), as an array of
@@ -214,22 +223,336 @@ enum {
 };
 typedef uint8_t WindowSlot;
 
-// Returns the global object whose Window is `window`: its context's global, or else the window's own object, for a
-// window that runs no scripts. A window of another origin is its cross-origin object instead
-// (html/#cross-origin-objects).
-JSValue globalOf(JSContext* ctx, PrHtmlWindow* PR_NULLABLE window) {
+// The object that represents a window in a realm, and whether it is the window's cross-origin object.
+struct WindowObject {
+    JSValue object;
+    bool crossOrigin;
+};
+
+// Returns the object that represents `window` in `ctx`'s realm: the realm's own global for its own window, the global
+// of the window's realm for a window of the realm's origin-domain, and the window's cross-origin object for any other
+// (html/#cross-origin-objects). The object is null for a null window.
+WindowObject windowObjectIn(JSContext* ctx, PrHtmlWindow* PR_NULLABLE window) {
     if (window == nullptr)
-        return JS_NULL;
+        return WindowObject{.object = JS_NULL};
     PrHtmlWindow* current = globalWindow(ctx);
-    if (current != nullptr && current != window && !prHtmlWindowIsSameOriginDomain(current, window))
-        return jsWrap(ctx, htmlCrossOriginWindowClass, JS_NULL, window, false);
+    if (window == current)
+        return WindowObject{.object = JS_GetGlobalObject(ctx)};
+    if (current != nullptr && !prHtmlWindowIsSameOriginDomain(current, window))
+        return WindowObject{.object = jsWrap(ctx, htmlCrossOriginWindowClass, JS_NULL, window, false), .crossOrigin = true};
     JSValue object = jsWrap(ctx, htmlWindowClass, JS_NULL, window, false);
+    if (JS_IsException(object))
+        return WindowObject{.object = object};
     JSValue global = jsReference(ctx, object, WindowSlot_Global);
-    if (JS_IsUndefined(global))
-        return object;
-    JS_FreeValue(ctx, object);
-    return global;
+    if (!JS_IsUndefined(global)) {
+        JS_FreeValue(ctx, object);
+        return WindowObject{.object = global};
+    }
+    // A window whose page runs no script has no global, so its object takes a global's place and gets a global's
+    // members. The [LegacyUnforgeable] members come with the object. The regular members are added on first use, after
+    // which the object is its own global.
+    if (!jsDefineGlobal(ctx, htmlWindowClass, object)) {
+        JS_FreeValue(ctx, object);
+        return WindowObject{.object = JS_EXCEPTION};
+    }
+    jsSetReference(ctx, object, WindowSlot_Global, object);
+    return WindowObject{.object = object};
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// WindowProxy (html/#windowproxy)
+//
+// Script holds a browsing context's window as the context's WindowProxy: one object per context, which presents
+// whichever window the context shows now, so that a reference outlives the context's navigations. Each property
+// operation on a WindowProxy forwards to the object that represents its window in the accessing realm (windowObjectIn):
+// the window's global, or its cross-origin object if the window has another origin-domain. The WindowProxy answers for
+// its window's child navigables, by index, itself. A realm's global object never reaches script: its global this,
+// window, self, frames and globalThis are its own context's WindowProxy.
+
+// Returns the WindowProxy of the browsing context, or null for none.
+JSValue browsingContextValue(JSContext* ctx, PrHtmlBrowsingContext* PR_NULLABLE context) {
+    if (context == nullptr)
+        return JS_NULL;
+    return jsWrap(ctx, htmlWindowProxyClass, JS_NULL, context, false);
+}
+
+// Returns the WindowProxy of the browsing context whose window `window` is or was, or null for no window.
+JSValue windowProxyOf(JSContext* ctx, PrHtmlWindow* PR_NULLABLE window) {
+    return window != nullptr ? browsingContextValue(ctx, prHtmlWindowBrowsingContext(window)) : JS_NULL;
+}
+
+// Returns the window that a WindowProxy presents, or null once its context's last window is gone.
+PrHtmlWindow* PR_NULLABLE proxyWindow(JSContext* ctx, JSValueConst proxy) {
+    PrHtmlBrowsingContext* context = jsHandleAs<PrHtmlBrowsingContext>(ctx, proxy, htmlWindowProxyClass);
+    return context != nullptr ? prHtmlBrowsingContextWindow(context) : nullptr;
+}
+
+// Returns the object that a WindowProxy presents in `ctx`'s realm (windowObjectIn). The object is null once its
+// context's last window is gone.
+WindowObject proxyTarget(JSContext* ctx, JSValueConst proxy) {
+    return windowObjectIn(ctx, proxyWindow(ctx, proxy));
+}
+
+// QuickJS tags the atom of an array index below 2^31 with its top bit, and holds the index in the other bits. A larger
+// index is a string atom, which the traps treat as any other name: no window has that many child navigables.
+constexpr JSAtom kAtomTagInt = 1u << 31;
+
+// Returns true if `prop` is an array index property name, and writes the index to `out`.
+bool isArrayIndex(JSAtom prop, uint32_t* out) {
+    if ((prop & kAtomTagInt) == 0)
+        return false;
+    *out = prop & ~kAtomTagInt;
+    return true;
+}
+
+// Throws the SecurityError of an operation that a cross-origin object refuses (html/#cross-origin-objects).
+int throwCrossOrigin(JSContext* ctx) {
+    jsDomExceptionThrow(ctx, "SecurityError");
+    return -1;
+}
+
+// html/#windowproxy-getownproperty: the WindowProxy of a child navigable for an array index, and otherwise the window's
+// own property, or what its cross-origin object reports of it.
+int proxyGetOwnProperty(JSContext* ctx, JSPropertyDescriptor* PR_NULLABLE desc, JSValueConst proxy, JSAtom prop) {
+    PrHtmlWindow* window = proxyWindow(ctx, proxy);
+    WindowObject target = windowObjectIn(ctx, window);
+    if (JS_IsNull(target.object))
+        return 0;
+    if (JS_IsException(target.object))
+        return -1;
+    uint32_t index = 0;
+    if (isArrayIndex(prop, &index)) {
+        JS_FreeValue(ctx, target.object);
+        PrHtmlWindow* child = prHtmlWindowFrame(window, index);
+        if (child == nullptr)
+            return target.crossOrigin ? throwCrossOrigin(ctx) : 0;
+        if (desc != nullptr) {
+            *desc = JSPropertyDescriptor{
+                .flags = JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE,
+                .value = windowProxyOf(ctx, child),
+                .getter = JS_UNDEFINED,
+                .setter = JS_UNDEFINED,
+            };
+        }
+        return 1;
+    }
+    int found = JS_GetOwnProperty(ctx, desc, target.object, prop);
+    JS_FreeValue(ctx, target.object);
+    return found;
+}
+
+// html/#windowproxy-ownpropertykeys: the indices of the child navigables, then the window's own keys, or those that its
+// cross-origin object reports.
+int proxyOwnKeys(JSContext* ctx, JSPropertyEnum** tab, uint32_t* count, JSValueConst proxy) {
+    PrHtmlWindow* window = proxyWindow(ctx, proxy);
+    WindowObject target = windowObjectIn(ctx, window);
+    *tab = nullptr;
+    *count = 0;
+    if (JS_IsNull(target.object))
+        return 0;
+    if (JS_IsException(target.object))
+        return -1;
+    JSPropertyEnum* own = nullptr;
+    uint32_t ownCount = 0;
+    int status = JS_GetOwnPropertyNames(ctx, &own, &ownCount, target.object, JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK);
+    JS_FreeValue(ctx, target.object);
+    if (status < 0)
+        return status;
+    uint32_t frames = prHtmlWindowLength(window);
+    if (frames == 0) {
+        *tab = own;
+        *count = ownCount;
+        return 0;
+    }
+    // The list is freed with js_free, so it is allocated with js_malloc.
+    JSPropertyEnum* keys = static_cast<JSPropertyEnum*>(js_malloc(ctx, sizeof(JSPropertyEnum) * (frames + ownCount + 1)));
+    if (keys == nullptr) {
+        JS_FreePropertyEnum(ctx, own, ownCount);
+        return -1;
+    }
+    for (uint32_t i = 0; i < frames; ++i)
+        keys[i] = JSPropertyEnum{.is_enumerable = true, .atom = JS_NewAtomUInt32(ctx, i)};
+    for (uint32_t i = 0; i < ownCount; ++i)
+        keys[frames + i] = own[i];
+    js_free(ctx, own);
+    *tab = keys;
+    *count = frames + ownCount;
+    return 0;
+}
+
+// html/#windowproxy-delete: an array index whose child navigable exists cannot be deleted, and a window of another
+// origin-domain throws.
+int proxyDelete(JSContext* ctx, JSValueConst proxy, JSAtom prop) {
+    PrHtmlWindow* window = proxyWindow(ctx, proxy);
+    WindowObject target = windowObjectIn(ctx, window);
+    if (JS_IsNull(target.object))
+        return 1;
+    if (JS_IsException(target.object))
+        return -1;
+    if (target.crossOrigin) {
+        JS_FreeValue(ctx, target.object);
+        return throwCrossOrigin(ctx);
+    }
+    uint32_t index = 0;
+    int status = 0;
+    if (isArrayIndex(prop, &index))
+        status = prHtmlWindowFrame(window, index) == nullptr ? 1 : 0;
+    else
+        status = JS_DeleteProperty(ctx, target.object, prop, 0);
+    JS_FreeValue(ctx, target.object);
+    return status;
+}
+
+// html/#windowproxy-defineownproperty: an array index cannot be defined, and a window of another origin-domain throws.
+int proxyDefine(JSContext* ctx, JSValueConst proxy, JSAtom prop, JSValueConst value, JSValueConst getter,
+        JSValueConst setter, int flags) {
+    WindowObject target = proxyTarget(ctx, proxy);
+    if (JS_IsNull(target.object))
+        return 0;
+    if (JS_IsException(target.object))
+        return -1;
+    uint32_t index = 0;
+    int status = 0;
+    if (target.crossOrigin)
+        status = throwCrossOrigin(ctx);
+    else if (!isArrayIndex(prop, &index))
+        status = JS_DefineProperty(ctx, target.object, prop, value, getter, setter, flags);
+    JS_FreeValue(ctx, target.object);
+    return status;
+}
+
+// [[HasProperty]], which is ordinary over the WindowProxy's own properties (html/#windowproxy-getownproperty).
+int proxyHas(JSContext* ctx, JSValueConst proxy, JSAtom prop) {
+    uint32_t index = 0;
+    if (isArrayIndex(prop, &index)) {
+        int found = proxyGetOwnProperty(ctx, nullptr, proxy, prop);
+        if (found != 0)
+            return found;
+    }
+    WindowObject target = proxyTarget(ctx, proxy);
+    if (JS_IsNull(target.object))
+        return 0;
+    if (JS_IsException(target.object))
+        return -1;
+    int status = JS_HasProperty(ctx, target.object, prop);
+    JS_FreeValue(ctx, target.object);
+    return status;
+}
+
+// html/#windowproxy-get: the WindowProxy of a child navigable for an array index. Otherwise the window's [[Get]], whose
+// accessors take the receiver, the WindowProxy, as their this, or for a window of another origin-domain, its
+// cross-origin object's (CrossOriginGet).
+JSValue proxyGet(JSContext* ctx, JSValueConst proxy, JSAtom prop, JSValueConst receiver) {
+    PrHtmlWindow* window = proxyWindow(ctx, proxy);
+    uint32_t index = 0;
+    if (window != nullptr && isArrayIndex(prop, &index)) {
+        if (PrHtmlWindow* child = prHtmlWindowFrame(window, index))
+            return windowProxyOf(ctx, child);
+    }
+    WindowObject target = windowObjectIn(ctx, window);
+    if (JS_IsNull(target.object))
+        return JS_UNDEFINED;
+    if (JS_IsException(target.object))
+        return target.object;
+    JSValue value = JS_UNDEFINED;
+    if (target.crossOrigin)
+        value = JS_GetProperty(ctx, target.object, prop);
+    else
+        value = JS_GetPropertyReceiver(ctx, target.object, prop, receiver);
+    JS_FreeValue(ctx, target.object);
+    return value;
+}
+
+// html/#windowproxy-set: the window's [[Set]], with the WindowProxy as the receiver, so that accessors run with it as
+// their this and a new data property lands on the window through the WindowProxy. An array index then fails, as the
+// WindowProxy refuses to define it (proxyDefine). A window of another origin-domain uses its cross-origin object's
+// [[Set]] (CrossOriginSet).
+int proxySet(JSContext* ctx, JSValueConst proxy, JSAtom prop, JSValueConst value, JSValueConst receiver, int flags) {
+    WindowObject target = proxyTarget(ctx, proxy);
+    if (JS_IsNull(target.object))
+        return 0;
+    if (JS_IsException(target.object))
+        return -1;
+    int status = 0;
+    if (target.crossOrigin)
+        status = JS_SetProperty(ctx, target.object, prop, JS_DupValue(ctx, value));
+    else
+        status = JS_SetPropertyReceiver(ctx, target.object, prop, JS_DupValue(ctx, value), receiver, flags);
+    JS_FreeValue(ctx, target.object);
+    return status;
+}
+
+// html/#windowproxy-getprototypeof: the window's prototype, or null for a window of another origin-domain.
+JSValue proxyGetPrototype(JSContext* ctx, JSValueConst proxy) {
+    WindowObject target = proxyTarget(ctx, proxy);
+    if (JS_IsNull(target.object) || target.crossOrigin) {
+        JS_FreeValue(ctx, target.object);
+        return JS_NULL;
+    }
+    if (JS_IsException(target.object))
+        return target.object;
+    JSValue prototype = JS_GetPrototype(ctx, target.object);
+    JS_FreeValue(ctx, target.object);
+    return prototype;
+}
+
+// html/#windowproxy-setprototypeof: the prototype is immutable (SetImmutablePrototype).
+int proxySetPrototype(JSContext* ctx, JSValueConst proxy, JSValueConst prototype, bool throws) {
+    JSValue current = proxyGetPrototype(ctx, proxy);
+    if (JS_IsException(current))
+        return -1;
+    bool same = JS_IsStrictEqual(ctx, current, prototype);
+    JS_FreeValue(ctx, current);
+    if (!same && throws) {
+        JS_ThrowTypeError(ctx, "The prototype of a WindowProxy cannot be set");
+        return -1;
+    }
+    return same ? 1 : 0;
+}
+
+// html/#windowproxy-isextensible and html/#windowproxy-preventextensions: a WindowProxy stays extensible.
+int proxyIsExtensible(JSContext*, JSValueConst) {
+    return 1;
+}
+
+int proxyPreventExtensions(JSContext*, JSValueConst) {
+    return 0;
+}
+
+JSClassExoticMethods kWindowProxyExotic = {
+    .get_own_property = proxyGetOwnProperty,
+    .get_own_property_names = proxyOwnKeys,
+    .delete_property = proxyDelete,
+    .define_own_property = proxyDefine,
+    .has_property = proxyHas,
+    .get_property = proxyGet,
+    .set_property = proxySet,
+    .get_prototype = proxyGetPrototype,
+    .set_prototype = proxySetPrototype,
+    .is_extensible = proxyIsExtensible,
+    .prevent_extensions = proxyPreventExtensions,
+};
+
+// A WindowProxy unwraps to its context's window for a function of a realm with the window's origin-domain, and to the
+// window's cross-origin object for a function of any realm (JsClass::forward).
+void* PR_NULLABLE proxyForward(JSContext* ctx, JSValueConst proxy, JSClassID base) {
+    PrHtmlBrowsingContext* context = jsHandleAs<PrHtmlBrowsingContext>(ctx, proxy, htmlWindowProxyClass);
+    PrHtmlWindow* window = context != nullptr ? prHtmlBrowsingContextWindow(context) : nullptr;
+    if (window == nullptr)
+        return nullptr;
+    if (base == htmlCrossOriginWindowClass)
+        return window;
+    PrHtmlWindow* current = globalWindow(ctx);
+    bool reachable = current == nullptr || current == window || prHtmlWindowIsSameOriginDomain(current, window);
+    return reachable && jsDerives(JS_GetRuntime(ctx), htmlWindowClass, base) ? window : nullptr;
+}
+
+constexpr JsReferences kBrowsingContextReferences = {
+    .retain = [](void* handle) { prHtmlBrowsingContextRetain(static_cast<PrHtmlBrowsingContext*>(handle)); },
+    .release = [](void* handle) { prHtmlBrowsingContextRelease(static_cast<PrHtmlBrowsingContext*>(handle)); },
+};
+
+constexpr JSCFunctionListEntry kWindowProxyProto[] = {PR_JS_TAG("Window")};
 
 // ---------------------------------------------------------------------------------------------------------------------
 // DOMParser (html/#dom-parsing-and-serialization)
@@ -1584,7 +1907,7 @@ JSValue messageSource(JSContext* ctx, JSValueConst eventObject) {
     if (source == nullptr)
         return JS_NULL;
     PrHtmlWindow* window = prHtmlWindowQuery(source);
-    return window != nullptr ? globalOf(ctx, window) : jsWrap(ctx, htmlMessagePortClass, JS_UNDEFINED, source, false);
+    return window != nullptr ? windowProxyOf(ctx, window) : jsWrap(ctx, htmlMessagePortClass, JS_UNDEFINED, source, false);
 }
 
 // ports, a FrozenArray of the ports that a message transferred, or that the event was created with.
@@ -1873,7 +2196,7 @@ JSValue atob(JSContext* ctx, JSValueConst object, int argc, JSValueConst* argv) 
 // throws.
 void callWithGlobal(JsCallback* callback, int argc, JSValueConst* PR_NULLABLE argv) {
     JSContext* ctx = callback->ctx;
-    JSValue receiver = JS_GetGlobalObject(ctx);
+    JSValue receiver = JS_GetGlobalThis(ctx);
     JSValue result = jsCallbackCall(callback, nullptr, receiver, argc, argv);
     JS_FreeValue(ctx, receiver);
     if (JS_IsException(result))
@@ -1887,7 +2210,7 @@ void invokeTimer(void* PR_NULLABLE context) {
 
 // Calls the function that `data` holds first with the global as the receiver and the rest of `data` as the arguments.
 JSValue callTimerFunction(JSContext* ctx, JSValueConst, int, JSValueConst*, int, JSValueConst* data) {
-    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue global = JS_GetGlobalThis(ctx);
     int count = 0;
     JS_ToInt32(ctx, &count, data[1]);
     JSValue result = JS_Call(ctx, data[0], global, count, data + 2);
@@ -2105,24 +2428,117 @@ JSValue cancelAnimationFrame(JSContext* ctx, JSValueConst windowObject, int argc
     return JS_UNDEFINED;
 }
 
-// The magic of the [Replaceable] parent attribute, by which setReplaceable names it.
-constexpr int kParentMagic = 7;
+// The [Replaceable] attributes of Window, which are their getters' magic. setReplaceable names the property that it
+// defines by the magic (kReplaceableNames).
+enum {
+    ReplaceableAttribute_Performance,
+    ReplaceableAttribute_InnerWidth,
+    ReplaceableAttribute_InnerHeight,
+    ReplaceableAttribute_ScrollX,
+    ReplaceableAttribute_ScrollY,
+    ReplaceableAttribute_PageXOffset,
+    ReplaceableAttribute_PageYOffset,
+    ReplaceableAttribute_Parent,
+    ReplaceableAttribute_DevicePixelRatio,
+    ReplaceableAttribute_Length,
+    ReplaceableAttribute_Origin,
+    ReplaceableAttribute_Locationbar,
+    ReplaceableAttribute_Menubar,
+    ReplaceableAttribute_Personalbar,
+    ReplaceableAttribute_Scrollbars,
+    ReplaceableAttribute_Statusbar,
+    ReplaceableAttribute_Toolbar,
+    ReplaceableAttribute_Self,
+    ReplaceableAttribute_Frames,
+    ReplaceableAttribute_Count,
+};
+typedef uint8_t ReplaceableAttribute;
 
-// html/#dom-parent and html/#dom-top, selected by the magic: the global of the window's parent for kParentMagic, and
-// otherwise of its outermost ancestor, or the window's own global if it has no such ancestor.
+// The names of Window's [Replaceable] attributes, by ReplaceableAttribute.
+constexpr const char* kReplaceableNames[] = {
+    "performance",      "innerWidth", "innerHeight", "scrollX",     "scrollY",    "pageXOffset", "pageYOffset", "parent",
+    "devicePixelRatio", "length",     "origin",      "locationbar", "menubar",    "personalbar", "scrollbars",
+    "statusbar",        "toolbar",    "self",        "frames",
+};
+static_assert(countOf(kReplaceableNames) == ReplaceableAttribute_Count);
+
+// html/#dom-parent and html/#dom-top, selected by the magic: the global of the window's parent for
+// ReplaceableAttribute_Parent, and otherwise of its outermost ancestor, or the window's own global if it has no such
+// ancestor.
 JSValue ancestorOf(JSContext* ctx, PrHtmlWindow* PR_NULLABLE window, int magic) {
     if (window == nullptr)
         return JS_EXCEPTION;
     for (PrHtmlWindow* parent = prHtmlWindowParent(window); parent != nullptr; parent = prHtmlWindowParent(window)) {
         window = parent;
-        if (magic == kParentMagic)
+        if (magic == ReplaceableAttribute_Parent)
             break;
     }
-    return globalOf(ctx, window);
+    return windowProxyOf(ctx, window);
 }
 
 JSValue ancestor(JSContext* ctx, JSValueConst windowObject, int magic) {
     return ancestorOf(ctx, jsThis<PrHtmlWindow>(ctx, windowObject, htmlWindowClass), magic);
+}
+
+// close(), for a script of the incumbent realm (html/#dom-window-close).
+JSValue closeWindow(JSContext* ctx, PrHtmlWindow* PR_NULLABLE window) {
+    if (window == nullptr)
+        return JS_EXCEPTION;
+    if (PrHtmlWindow* incumbent = globalWindow(jsIncumbentRealm(ctx)))
+        prHtmlWindowClose(window, incumbent);
+    return JS_UNDEFINED;
+}
+
+// open(url, target, features) of `window` (html/#dom-open), whose source is the window of the entry realm. A URL that
+// does not parse throws a SyntaxError.
+JSValue openWindowFrom(JSContext* ctx, PrHtmlWindow* PR_NULLABLE window, int argc, JSValueConst* argv) {
+    if (window == nullptr)
+        return JS_EXCEPTION;
+    PrHtmlWindow* source = globalWindow(jsEntryRealm(ctx));
+    StringArgument url = {ctx, ""};
+    StringArgument target = {ctx, "_blank"};
+    StringArgument features = {ctx, ""};
+    StringArgument* arguments[] = {&url, &target, &features};
+    for (int i = 0; i < argc && i < 3; ++i) {
+        if (!JS_IsUndefined(argv[i]) && !arguments[i]->read(argv[i]))
+            return JS_EXCEPTION;
+    }
+    if (source == nullptr)
+        return JS_NULL;
+    PrHtmlWindow* opened = nullptr;
+    if (prHtmlWindowOpen(window, source, url.value(), target.value(), features.value(), &opened) != PrStatus_Ok)
+        return jsDomExceptionThrow(ctx, "SyntaxError");
+    return windowProxyOf(ctx, opened);
+}
+
+JSValue windowOpen(JSContext* ctx, JSValueConst windowObject, int argc, JSValueConst* argv) {
+    return openWindowFrom(ctx, jsThis<PrHtmlWindow>(ctx, windowObject, htmlWindowClass), argc, argv);
+}
+
+// html/#dom-opener
+JSValue windowOpener(JSContext* ctx, JSValueConst windowObject) {
+    PrHtmlWindow* window = jsThis<PrHtmlWindow>(ctx, windowObject, htmlWindowClass);
+    return window != nullptr ? browsingContextValue(ctx, prHtmlWindowOpener(window)) : JS_EXCEPTION;
+}
+
+// Setting opener to null forgets the opener. Any other value replaces the attribute with a property of the window that
+// holds it.
+JSValue setWindowOpener(JSContext* ctx, JSValueConst windowObject, JSValueConst value) {
+    PrHtmlWindow* window = jsThis<PrHtmlWindow>(ctx, windowObject, htmlWindowClass);
+    if (window == nullptr)
+        return JS_EXCEPTION;
+    if (JS_IsNull(value)) {
+        prHtmlWindowDisownOpener(window);
+        return JS_UNDEFINED;
+    }
+    int flags = JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE | JS_PROP_ENUMERABLE | JS_PROP_THROW;
+    if (JS_DefinePropertyValueStr(ctx, windowObject, "opener", JS_DupValue(ctx, value), flags) < 0)
+        return JS_EXCEPTION;
+    return JS_UNDEFINED;
+}
+
+JSValue windowClose(JSContext* ctx, JSValueConst windowObject, int, JSValueConst*) {
+    return closeWindow(ctx, jsThis<PrHtmlWindow>(ctx, windowObject, htmlWindowClass));
 }
 
 // html/#dom-window-closed.
@@ -2151,14 +2567,48 @@ JSValue performance(JSContext* ctx, JSValueConst windowObject, int) {
     return object;
 }
 
+// The reference slot in which a BarProp object holds the object of its window, its relevant global.
+constexpr uint32_t kBarPropWindowSlot = 0;
+
+// Returns the BarProp object for one of the window's bar attributes, creating it on first use. The window's object
+// holds each one, and each holds the window's object. A BarProp reports whether the window's browsing context shows
+// that part of the browser UI, which a popup does not (html/#dom-barprop-visible).
+JSValue barProp(JSContext* ctx, JSValueConst windowObject, int magic) {
+    PrHtmlWindow* window = jsThis<PrHtmlWindow>(ctx, windowObject, htmlWindowClass);
+    if (window == nullptr)
+        return JS_EXCEPTION;
+    JSValue holder = jsWrap(ctx, htmlWindowClass, JS_NULL, window, false);
+    if (JS_IsException(holder))
+        return holder;
+    const char* name = kReplaceableNames[magic];
+    JSValue object = jsSameObject(ctx, holder, name);
+    if (JS_IsUndefined(object)) {
+        object = jsNewValue(ctx, htmlBarPropClass, uint8_t(magic - ReplaceableAttribute_Locationbar));
+        if (!JS_IsException(object)) {
+            jsSetReference(ctx, object, kBarPropWindowSlot, holder);
+            jsSetSameObject(ctx, holder, name, object);
+        }
+    }
+    JS_FreeValue(ctx, holder);
+    return object;
+}
+
+// html/#dom-barprop-visible: false if the browsing context of the BarProp's window is a popup.
+JSValue barPropVisible(JSContext* ctx, JSValueConst object) {
+    if (jsThis<uint8_t>(ctx, object, htmlBarPropClass) == nullptr)
+        return JS_EXCEPTION;
+    JSValue windowObject = jsReference(ctx, object, kBarPropWindowSlot);
+    PrHtmlWindow* window = static_cast<PrHtmlWindow*>(jsHandleIn(ctx, windowObject, htmlWindowClass));
+    JS_FreeValue(ctx, windowObject);
+    return JS_NewBool(ctx, window == nullptr || !prHtmlWindowIsPopup(window));
+}
+
 // A [Replaceable] attribute's setter (webidl/#Replaceable): the value becomes an own property of the receiver, named by
 // the attribute that the magic selects.
 JSValue setReplaceable(JSContext* ctx, JSValueConst object, JSValueConst input, int magic) {
-    constexpr const char* kNames[] = {
-        "performance", "innerWidth",  "innerHeight", "scrollX",
-        "scrollY",     "pageXOffset", "pageYOffset", "parent",
-        "devicePixelRatio", "length",      "origin",
-    };
+    if (jsThis<PrHtmlWindow>(ctx, object, htmlWindowClass) == nullptr)
+        return JS_EXCEPTION;
+    const char* const* kNames = kReplaceableNames;
     if (JS_DefinePropertyValueStr(ctx, object, kNames[magic], JS_DupValue(ctx, input), JS_PROP_C_W_E) < 0)
         return JS_EXCEPTION;
     return JS_UNDEFINED;
@@ -2183,6 +2633,14 @@ JSValue windowIsSecureContext(JSContext* ctx, JSValueConst windowObject) {
     return JS_NewBool(ctx, prHtmlWindowIsSecureContext(window));
 }
 
+// html/#dom-crossoriginisolated
+JSValue windowIsCrossOriginIsolated(JSContext* ctx, JSValueConst windowObject) {
+    PrHtmlWindow* window = jsThis<PrHtmlWindow>(ctx, windowObject, htmlWindowClass);
+    if (window == nullptr)
+        return JS_EXCEPTION;
+    return JS_NewBool(ctx, prHtmlWindowIsCrossOriginIsolated(window));
+}
+
 // The [Replaceable] measures of the viewport (cssom-view-1/#extensions-to-the-window-interface), selected by the magic
 // by which setReplaceable names them.
 JSValue viewportGet(JSContext* ctx, JSValueConst windowObject, int magic) {
@@ -2190,11 +2648,11 @@ JSValue viewportGet(JSContext* ctx, JSValueConst windowObject, int magic) {
     if (window == nullptr)
         return JS_EXCEPTION;
     switch (magic) {
-        case 1: return JS_NewInt32(ctx, prHtmlWindowInnerWidth(window));
-        case 2: return JS_NewInt32(ctx, prHtmlWindowInnerHeight(window));
-        case 3:
-        case 5: return JS_NewFloat64(ctx, prHtmlWindowScrollX(window));
-        case 8: return JS_NewFloat64(ctx, prHtmlWindowDevicePixelRatio(window));
+        case ReplaceableAttribute_InnerWidth: return JS_NewInt32(ctx, prHtmlWindowInnerWidth(window));
+        case ReplaceableAttribute_InnerHeight: return JS_NewInt32(ctx, prHtmlWindowInnerHeight(window));
+        case ReplaceableAttribute_ScrollX:
+        case ReplaceableAttribute_PageXOffset: return JS_NewFloat64(ctx, prHtmlWindowScrollX(window));
+        case ReplaceableAttribute_DevicePixelRatio: return JS_NewFloat64(ctx, prHtmlWindowDevicePixelRatio(window));
         default: return JS_NewFloat64(ctx, prHtmlWindowScrollY(window));
     }
 }
@@ -2396,6 +2854,8 @@ JSValue windowLocation(JSContext* ctx, JSValueConst windowObject) {
 JSValue locationStatus(JSContext* ctx, PrStatus status) {
     if (status == PrStatus_Ok)
         return JS_UNDEFINED;
+    if (status == PrStatus_NotAllowed)
+        return jsDomExceptionThrow(ctx, "SecurityError");
     return jsDomExceptionThrow(ctx, status == PrStatus_Syntax ? "SyntaxError" : "NotSupportedError");
 }
 
@@ -2430,7 +2890,7 @@ PrHtmlWindow* PR_NULLABLE crossOriginWindow(JSContext* ctx, JSValueConst object)
 // window, self and frames.
 JSValue crossOriginSelf(JSContext* ctx, JSValueConst object) {
     PrHtmlWindow* window = crossOriginWindow(ctx, object);
-    return window != nullptr ? globalOf(ctx, window) : JS_EXCEPTION;
+    return window != nullptr ? windowProxyOf(ctx, window) : JS_EXCEPTION;
 }
 
 JSValue crossOriginAncestor(JSContext* ctx, JSValueConst object, int magic) {
@@ -2447,9 +2907,13 @@ JSValue crossOriginClosed(JSContext* ctx, JSValueConst object) {
     return window != nullptr ? JS_NewBool(ctx, prHtmlWindowIsClosed(window)) : JS_EXCEPTION;
 }
 
-// A browsing context that no script opened has no opener.
 JSValue crossOriginOpener(JSContext* ctx, JSValueConst object) {
-    return crossOriginWindow(ctx, object) != nullptr ? JS_NULL : JS_EXCEPTION;
+    PrHtmlWindow* window = crossOriginWindow(ctx, object);
+    return window != nullptr ? browsingContextValue(ctx, prHtmlWindowOpener(window)) : JS_EXCEPTION;
+}
+
+JSValue crossOriginClose(JSContext* ctx, JSValueConst object, int, JSValueConst*) {
+    return closeWindow(ctx, crossOriginWindow(ctx, object));
 }
 
 JSValue crossOriginLocation(JSContext* ctx, JSValueConst object) {
@@ -2492,8 +2956,8 @@ JSValue crossOriginReplace(JSContext* ctx, JSValueConst object, int argc, JSValu
     return navigateCrossOrigin(ctx, window, argv[0], PrHtmlHistoryHandling_Replace);
 }
 
-// Any other name of a cross-origin object throws a SecurityError, except "then", which reads as undefined so that a
-// promise can resolve to the object (html/#crossoriginpropertyfallback-(-p-)).
+// Any other name of a cross-origin Window or Location throws a SecurityError, except "then", which reads as undefined
+// so that a promise can resolve to the object (html/#crossoriginpropertyfallback-(-p-)).
 bool crossOriginNames(JSContext*, void*, RawArray<JSAtom>*) {
     return true;
 }
@@ -2504,9 +2968,30 @@ JSValue crossOriginItem(JSContext* ctx, JSValueConst, void*, PrStringView name) 
     return jsDomExceptionThrow(ctx, "SecurityError");
 }
 
-bool setCrossOriginItem(JSContext* ctx, JSValueConst, void*, PrStringView, JSValueConst) {
-    jsDomExceptionThrow(ctx, "SecurityError");
-    return false;
+// html/#crossoriginset-(-o,-p,-v,-receiver-): a set reaches the setter of a cross-origin accessor property, such as
+// location's href, which the object's prototype holds, and throws a SecurityError for any other name.
+bool setCrossOriginItem(JSContext* ctx, JSValueConst object, void*, PrStringView name, JSValueConst input) {
+    JSAtom atom = JS_NewAtomLen(ctx, name.data, name.size);
+    JSValue setter = JS_UNDEFINED;
+    JSValue members = JS_GetPrototype(ctx, object);
+    JSPropertyDescriptor desc;
+    if (JS_IsObject(members) && JS_GetOwnProperty(ctx, &desc, members, atom) > 0) {
+        setter = desc.setter;
+        JS_FreeValue(ctx, desc.value);
+        JS_FreeValue(ctx, desc.getter);
+    }
+    JS_FreeValue(ctx, members);
+    JS_FreeAtom(ctx, atom);
+    if (!JS_IsFunction(ctx, setter)) {
+        JS_FreeValue(ctx, setter);
+        jsDomExceptionThrow(ctx, "SecurityError");
+        return false;
+    }
+    JSValue result = JS_Call(ctx, setter, object, 1, &input);
+    JS_FreeValue(ctx, setter);
+    bool ok = !JS_IsException(result);
+    JS_FreeValue(ctx, result);
+    return ok;
 }
 
 constexpr JsNamed kCrossOriginNamed = {crossOriginNames, crossOriginItem, setCrossOriginItem, nullptr, 0};
@@ -2517,7 +3002,7 @@ uint32_t crossOriginFrameCount(void* handle) {
 }
 
 JSValue crossOriginFrame(JSContext* ctx, JSValueConst, void* handle, uint32_t index) {
-    return globalOf(ctx, prHtmlWindowFrame(static_cast<PrHtmlWindow*>(handle), index));
+    return windowProxyOf(ctx, prHtmlWindowFrame(static_cast<PrHtmlWindow*>(handle), index));
 }
 
 constexpr JsIndexed kCrossOriginFrames = {crossOriginFrameCount, crossOriginFrame, nullptr};
@@ -2548,7 +3033,7 @@ JSValue documentLocation(JSContext* ctx, JSValueConst documentObject) {
 
 JSValue defaultView(JSContext* ctx, JSValueConst documentObject) {
     PrDomDocument* document = jsThis<PrDomDocument>(ctx, documentObject, prJsDomDocumentClass);
-    return document != nullptr ? globalOf(ctx, prHtmlDocumentDefaultView(document)) : JS_EXCEPTION;
+    return document != nullptr ? windowProxyOf(ctx, prHtmlDocumentDefaultView(document)) : JS_EXCEPTION;
 }
 
 // The domain attribute, whose setter relaxes the document's origin to a registrable suffix of its host
@@ -2568,14 +3053,18 @@ JSValue setDocumentDomain(JSContext* ctx, JSValueConst documentObject, JSValueCo
     return JS_UNDEFINED;
 }
 
-// open(), which returns the document, and open(url, name, features), which is window.open(). The engine opens no
-// windows.
-JSValue documentOpen(JSContext* ctx, JSValueConst documentObject, int argc, JSValueConst*) {
+// open(), which returns the document, and open(url, name, features), which is window.open().
+JSValue documentOpen(JSContext* ctx, JSValueConst documentObject, int argc, JSValueConst* argv) {
     PrDomDocument* document = jsThis<PrDomDocument>(ctx, documentObject, prJsDomDocumentClass);
     if (document == nullptr)
         return JS_EXCEPTION;
-    if (argc > 2)
-        return jsDomExceptionThrow(ctx, "NotSupportedError");
+    // html/#dom-document-open-window: a document that is not fully active has no window to open from.
+    if (argc > 2) {
+        PrHtmlWindow* window = prHtmlDocumentDefaultView(document);
+        if (window == nullptr || prHtmlWindowIsClosed(window))
+            return jsDomExceptionThrow(ctx, "InvalidAccessError");
+        return openWindowFrom(ctx, window, argc, argv);
+    }
     PrStatus status = prHtmlDocumentOpen(document);
     return status == PrStatus_Ok ? JS_DupValue(ctx, documentObject) : jsDomExceptionThrow(ctx, "InvalidStateError");
 }
@@ -3229,10 +3718,11 @@ bool arrayIndexOf(PrStringView text, uint32_t* out) {
     return true;
 }
 
-// The Window's named properties object (html/#named-access-on-the-window-object). Its own properties are the elements
-// that the global's window names.
-int namedProperty(JSContext* ctx, JSPropertyDescriptor* PR_NULLABLE desc, JSValueConst, JSAtom atom) {
-    PrHtmlWindow* window = globalWindow(ctx);
+// The Window's named properties object (html/#named-access-on-the-window-object). Its own properties are the child
+// navigables and the elements that the window of `windowObject`, the realm's Window object, names. The WindowProxy
+// answers for array indices (proxyGetOwnProperty), so an array index names nothing here.
+int namedProperty(JSContext* ctx, JSPropertyDescriptor* PR_NULLABLE desc, JSValueConst windowObject, JSAtom atom) {
+    PrHtmlWindow* window = static_cast<PrHtmlWindow*>(jsHandleIn(ctx, windowObject, htmlWindowClass));
     JSValue key = JS_AtomToValue(ctx, atom);
     if (window == nullptr || JS_IsSymbol(key)) {
         JS_FreeValue(ctx, key);
@@ -3243,24 +3733,15 @@ int namedProperty(JSContext* ctx, JSPropertyDescriptor* PR_NULLABLE desc, JSValu
     JS_FreeValue(ctx, key);
     if (!read)
         return -1;
-    // html/#accessing-other-browsing-contexts: an array index names a frame, and nothing else.
     uint32_t index = 0;
-    PrHtmlWindow* frame = nullptr;
-    if (arrayIndexOf(name.value(), &index)) {
-        frame = prHtmlWindowFrame(window, index);
-        if (frame == nullptr)
-            return 0;
-    } else {
-        frame = prHtmlWindowFrameFromName(window, name.value());
-    }
-
-    JSValue global = JS_GetGlobalObject(ctx);
+    if (arrayIndexOf(name.value(), &index))
+        return 0;
+    PrHtmlWindow* frame = prHtmlWindowFrameFromName(window, name.value());
     JSValue value;
     if (frame != nullptr)
-        value = globalOf(ctx, frame);
+        value = windowProxyOf(ctx, frame);
     else
-        value = jsWrapAs(ctx, prJsDomElementClass, global, prHtmlWindowNamedItem(window, name.value()), false);
-    JS_FreeValue(ctx, global);
+        value = jsWrapAs(ctx, prJsDomElementClass, windowObject, prHtmlWindowNamedItem(window, name.value()), false);
     if (JS_IsException(value))
         return -1;
     if (JS_IsNull(value))
@@ -3277,23 +3758,6 @@ int namedProperty(JSContext* ctx, JSPropertyDescriptor* PR_NULLABLE desc, JSValu
         JS_FreeValue(ctx, value);
     }
     return 1;
-}
-
-JSClassExoticMethods kNamedPropertiesExotic = {.get_own_property = JsCallScoped<namedProperty>::call};
-
-// Puts the named properties object between Window.prototype and EventTarget.prototype.
-void defineNamedProperties(JSContext* ctx) {
-    JSRuntime* runtime = JS_GetRuntime(ctx);
-    JSClassDef definition = {"WindowProperties",      nullptr, nullptr, nullptr, &kNamedPropertiesExotic, nullptr};
-    jsRegisterClass(runtime, &htmlWindowPropertiesClass, definition);
-    JSValue proto = JS_GetClassProto(ctx, htmlWindowClass);
-    JSValue properties = JS_NewObjectClass(ctx, htmlWindowPropertiesClass);
-    JSValue above = JS_GetPrototype(ctx, proto);
-    JS_SetPrototype(ctx, properties, above);
-    JS_SetPrototype(ctx, proto, properties);
-    JS_FreeValue(ctx, above);
-    JS_FreeValue(ctx, properties);
-    JS_FreeValue(ctx, proto);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -3438,6 +3902,8 @@ constexpr JSCFunctionListEntry kDomParserProto[] = {
     PR_JS_METHOD("parseFromString", 2, parseFromString),
 };
 
+constexpr JSCFunctionListEntry kBarPropProto[] = {PR_JS_TAG("BarProp"), PR_JS_GET("visible", barPropVisible)};
+
 // The members that HTML adds to Element, in the DOM's class.
 constexpr JSCFunctionListEntry kDomElementProto[] = {
     PR_JS_MAGIC_GET_SET("innerHTML", markup, setMarkup, 0),
@@ -3529,7 +3995,7 @@ JSValue mousePlaceGet(JSContext* ctx, JSValueConst eventObject, int magic) {
     return JS_NewFloat64(ctx, values[magic]);
 }
 
-// The members of CSSOM View that HTML adds to MouseEvent, in the DOM's class, and layerX and layerY.
+// CSSOM View's MouseEvent members, with the non-standard layerX and layerY, added to the DOM's MouseEvent class.
 constexpr JSCFunctionListEntry kMouseEventProto[] = {
     PR_JS_MAGIC_GET("pageX", mousePlaceGet, 0),
     PR_JS_MAGIC_GET("pageY", mousePlaceGet, 1),
@@ -4077,8 +4543,9 @@ constexpr JSCFunctionListEntry kCrossOriginWindowProto[] = {
     PR_JS_GET("frames", crossOriginSelf),
     PR_JS_GET("length", crossOriginLength),
     PR_JS_MAGIC_GET("top", crossOriginAncestor, 0),
-    PR_JS_MAGIC_GET("parent", crossOriginAncestor, kParentMagic),
+    PR_JS_MAGIC_GET("parent", crossOriginAncestor, ReplaceableAttribute_Parent),
     PR_JS_GET("opener", crossOriginOpener),
+    PR_JS_METHOD("close", 0, crossOriginClose),
     PR_JS_GET("closed", crossOriginClosed),
     PR_JS_GET_SET("location", crossOriginLocation, setCrossOriginLocation),
     PR_JS_METHOD("postMessage", 1, crossOriginPostMessage),
@@ -4089,33 +4556,66 @@ constexpr JSCFunctionListEntry kCrossOriginLocationProto[] = {
     PR_JS_METHOD("replace", 1, crossOriginReplace),
 };
 
-constexpr JSCFunctionListEntry kWindowProto[] = {
-    PR_JS_TAG("Window"),
+constexpr JSCFunctionListEntry kWindowProto[] = {PR_JS_TAG("Window")};
+
+// html/#dom-window, html/#dom-self and html/#dom-frames: the window's WindowProxy.
+JSValue windowSelf(JSContext* ctx, JSValueConst windowObject) {
+    PrHtmlWindow* window = jsThis<PrHtmlWindow>(ctx, windowObject, htmlWindowClass);
+    return window != nullptr ? windowProxyOf(ctx, window) : JS_EXCEPTION;
+}
+
+JSValue windowSelfReplaceable(JSContext* ctx, JSValueConst windowObject, int) {
+    return windowSelf(ctx, windowObject);
+}
+
+JSValue windowTop(JSContext* ctx, JSValueConst windowObject) {
+    return ancestor(ctx, windowObject, 0);
+}
+
+// The [LegacyUnforgeable] members of Window, which each global object has as its own and cannot reconfigure.
+constexpr JSCFunctionListEntry kWindowUnforgeable[] = {
+    PR_JS_UNFORGEABLE_GET("window", windowSelf),
+    PR_JS_UNFORGEABLE_GET("document", document),
+    PR_JS_UNFORGEABLE_GET_SET("location", windowLocation, setWindowLocation),
+    PR_JS_UNFORGEABLE_GET("top", windowTop),
+};
+
+// The members of Window, a [Global] interface, which each global object has as its own (webidl/#Global).
+constexpr JSCFunctionListEntry kWindowMembers[] = {
+    PR_JS_GET_SET("opener", windowOpener, setWindowOpener),
     PR_JS_METHOD("postMessage", 1, postMessage),
-    PR_JS_GET("document", document),
     PR_JS_GET("navigator", navigator),
     PR_JS_GET("screen", screen),
     PR_JS_GET("crypto", crypto),
     PR_JS_GET("customElements", windowCustomElements),
     PR_JS_METHOD("getSelection", 0, windowGetSelection),
-    PR_JS_MAGIC_GET_SET("performance", performance, setReplaceable, 0),
-    PR_JS_MAGIC_GET_SET("innerWidth", viewportGet, setReplaceable, 1),
-    PR_JS_MAGIC_GET_SET("innerHeight", viewportGet, setReplaceable, 2),
-    PR_JS_MAGIC_GET_SET("devicePixelRatio", viewportGet, setReplaceable, 8),
-    PR_JS_MAGIC_GET_SET("length", windowLength, setReplaceable, 9),
-    PR_JS_MAGIC_GET_SET("origin", windowOrigin, setReplaceable, 10),
+    PR_JS_MAGIC_GET_SET("performance", performance, setReplaceable, ReplaceableAttribute_Performance),
+    PR_JS_MAGIC_GET_SET("innerWidth", viewportGet, setReplaceable, ReplaceableAttribute_InnerWidth),
+    PR_JS_MAGIC_GET_SET("innerHeight", viewportGet, setReplaceable, ReplaceableAttribute_InnerHeight),
+    PR_JS_MAGIC_GET_SET("devicePixelRatio", viewportGet, setReplaceable, ReplaceableAttribute_DevicePixelRatio),
+    PR_JS_MAGIC_GET_SET("length", windowLength, setReplaceable, ReplaceableAttribute_Length),
+    PR_JS_MAGIC_GET_SET("origin", windowOrigin, setReplaceable, ReplaceableAttribute_Origin),
     PR_JS_GET("isSecureContext", windowIsSecureContext),
-    PR_JS_MAGIC_GET_SET("scrollX", viewportGet, setReplaceable, 3),
-    PR_JS_MAGIC_GET_SET("scrollY", viewportGet, setReplaceable, 4),
-    PR_JS_MAGIC_GET_SET("pageXOffset", viewportGet, setReplaceable, 5),
-    PR_JS_MAGIC_GET_SET("pageYOffset", viewportGet, setReplaceable, 6),
+    PR_JS_GET("crossOriginIsolated", windowIsCrossOriginIsolated),
+    PR_JS_MAGIC_GET_SET("scrollX", viewportGet, setReplaceable, ReplaceableAttribute_ScrollX),
+    PR_JS_MAGIC_GET_SET("scrollY", viewportGet, setReplaceable, ReplaceableAttribute_ScrollY),
+    PR_JS_MAGIC_GET_SET("pageXOffset", viewportGet, setReplaceable, ReplaceableAttribute_PageXOffset),
+    PR_JS_MAGIC_GET_SET("pageYOffset", viewportGet, setReplaceable, ReplaceableAttribute_PageYOffset),
     PR_JS_MAGIC("scroll", 0, windowScroll, 0),
     PR_JS_MAGIC("scrollTo", 0, windowScroll, 0),
     PR_JS_MAGIC("scrollBy", 0, windowScroll, 1),
-    PR_JS_MAGIC_GET_SET("parent", ancestor, setReplaceable, kParentMagic),
-    PR_JS_MAGIC_GET("top", ancestor, 0),
+    PR_JS_MAGIC_GET_SET("parent", ancestor, setReplaceable, ReplaceableAttribute_Parent),
     PR_JS_GET("closed", windowClosed),
-    PR_JS_GET_SET("location", windowLocation, setWindowLocation),
+    PR_JS_MAGIC_GET_SET("locationbar", barProp, setReplaceable, ReplaceableAttribute_Locationbar),
+    PR_JS_MAGIC_GET_SET("menubar", barProp, setReplaceable, ReplaceableAttribute_Menubar),
+    PR_JS_MAGIC_GET_SET("personalbar", barProp, setReplaceable, ReplaceableAttribute_Personalbar),
+    PR_JS_MAGIC_GET_SET("scrollbars", barProp, setReplaceable, ReplaceableAttribute_Scrollbars),
+    PR_JS_MAGIC_GET_SET("statusbar", barProp, setReplaceable, ReplaceableAttribute_Statusbar),
+    PR_JS_MAGIC_GET_SET("toolbar", barProp, setReplaceable, ReplaceableAttribute_Toolbar),
+    PR_JS_METHOD("open", 0, windowOpen),
+    PR_JS_METHOD("close", 0, windowClose),
+    PR_JS_MAGIC_GET_SET("self", windowSelfReplaceable, setReplaceable, ReplaceableAttribute_Self),
+    PR_JS_MAGIC_GET_SET("frames", windowSelfReplaceable, setReplaceable, ReplaceableAttribute_Frames),
     PR_JS_GET_SET("name", windowName, setWindowName),
     PR_JS_GET("history", windowHistory),
     PR_JS_MAGIC_GET("localStorage", windowStorage, PrHtmlStorageKind_Local),
@@ -4137,6 +4637,14 @@ constexpr JSCFunctionListEntry kWindowProto[] = {
 };
 
 constexpr JsClassDefinition kClasses[] = {
+    {
+        .name = "BarProp",
+        .id = &htmlBarPropClass,
+        .finalizer = jsValueFinalizer,
+        .mark = jsValueMark,
+        .proto = kBarPropProto,
+        .protoCount = int(countOf(kBarPropProto)),
+    },
     {
         .name = "DOMParser",
         .id = &htmlDomParserClass,
@@ -4365,14 +4873,27 @@ constexpr JsClassDefinition kClasses[] = {
         .unexposed = true,
     },
     {
+        PR_JS_CLASS("WindowProxy", htmlWindowProxyClass, jsViewFinalizer<&htmlWindowProxyClass>, kWindowProxyProto),
+        .references = &kBrowsingContextReferences,
+        .exotic = &kWindowProxyExotic,
+        .forward = proxyForward,
+        .unexposed = true,
+    },
+    {
         PR_JS_CLASS("CrossOriginLocation", htmlCrossOriginLocationClass,
             jsViewFinalizer<&htmlCrossOriginLocationClass>, kCrossOriginLocationProto),
+        .named = &kCrossOriginNamed,
         .unexposed = true,
     },
     {
         PR_JS_CLASS("Window", htmlWindowClass, jsViewFinalizer<&htmlWindowClass>, kWindowProto),
         .base = &prJsDomEventTargetClass,
         .references = &kTargetReferences,
+        .globalMembers = kWindowMembers,
+        .globalMemberCount = int(countOf(kWindowMembers)),
+        .globalNamedProperty = JsCallScoped<namedProperty>::call,
+        .unforgeable = kWindowUnforgeable,
+        .unforgeableCount = int(countOf(kWindowUnforgeable)),
     },
 };
 
@@ -4451,13 +4972,12 @@ void jsHtmlBind(JSContext* ctx) {
         JS_SetPropertyFunctionList(ctx, abortSignal, kAbortSignalStatic, int(countOf(kAbortSignalStatic)));
     JS_FreeValue(ctx, abortSignal);
     JS_FreeValue(ctx, global);
-    defineNamedProperties(ctx);
 
     JSRuntime* runtime = JS_GetRuntime(ctx);
     jsAddClassifier(runtime, prJsDomElementClass, classifyElement);
     jsAddClassifier(runtime, prJsDomEventClass, classifyEvent);
     jsAddClassifier(runtime, prJsDomEventTargetClass, classifyEventTarget);
-    prJsDomSetGlobalDocument(runtime, &kGlobalDocument);
+    prJsDomSetGlobals(runtime, &kGlobals);
     jsSetExceptionReporter(runtime, &kReporter);
     JS_SetHostPromiseRejectionTracker(runtime, trackRejection, nullptr);
 }
@@ -4470,7 +4990,7 @@ JSValue jsHtmlContentWindow(JSContext* ctx, PrDomElement* PR_NULLABLE element) {
     if (element == nullptr)
         return JS_EXCEPTION;
     PrHtmlElement* container = prHtmlElementQuery(prDomNodeAsEventTarget(prDomElementAsNode(element)));
-    return globalOf(ctx, container != nullptr ? prHtmlElementContentWindow(container) : nullptr);
+    return windowProxyOf(ctx, container != nullptr ? prHtmlElementContentWindow(container) : nullptr);
 }
 
 JSValue jsHtmlContentDocument(JSContext* ctx, PrDomElement* PR_NULLABLE element) {
@@ -4514,7 +5034,9 @@ bool jsHtmlSetGlobal(JSContext* ctx, PrHtmlWindow* handle) {
     if (JS_IsException(object))
         return false;
     JSValue global = JS_GetGlobalObject(ctx);
-    bool ok = JS_SetPrototype(ctx, global, object) >= 0;
+    // The window's members replace those of the engine's own global, such as performance.
+    JS_SetGlobalData(ctx, object);
+    bool ok = jsDefineGlobal(ctx, htmlWindowClass, global);
     jsSetReference(ctx, object, WindowSlot_Global, global);
     // The document's object is held before script reaches any of its nodes, which script can also reach without it, as
     // through the window's named properties. A window keeps its document, since a new document gets a new window.
@@ -4522,15 +5044,10 @@ bool jsHtmlSetGlobal(JSContext* ctx, PrHtmlWindow* handle) {
     ok &= !JS_IsException(document);
     JS_FreeValue(ctx, document);
     ok &= jsCustomElementsSetGlobal(ctx, object, handle);
-    // html/#dom-window, html/#dom-self and html/#dom-frames, for a browsing context that no script opened.
-    constexpr const char* kSelves[] = {"window", "self", "frames"};
-    for (const char* name : kSelves)
-        ok &= JS_DefinePropertyValueStr(ctx, global, name, JS_DupValue(ctx, global), JS_PROP_CONFIGURABLE) >= 0;
-    ok &= JS_DefinePropertyValueStr(ctx, global, "opener", JS_NULL, JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE) >= 0;
-    // The engine's own performance object would hide the window's.
-    JSAtom performance = JS_NewAtom(ctx, "performance");
-    ok &= JS_DeleteProperty(ctx, global, performance, 0) >= 0;
-    JS_FreeAtom(ctx, performance);
+    // The realm's global this and globalThis are its browsing context's WindowProxy.
+    JSValue proxy = windowProxyOf(ctx, handle);
+    ok &= !JS_IsException(proxy) && JS_SetGlobalThis(ctx, proxy) >= 0;
+    JS_FreeValue(ctx, proxy);
     JS_FreeValue(ctx, global);
     JS_FreeValue(ctx, object);
     return ok;

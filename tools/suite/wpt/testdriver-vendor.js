@@ -151,8 +151,9 @@
         return sendInput(events);
     };
 
-    // Returns the state of a pointer source (webdriver2/#dfn-pointer-input-source): where it is, its type, and the
-    // host's id for it, unique among the sequence's pointers. The first pointer of a type is its primary.
+    // Returns the initial state of a pointer input source (webdriver2/#dfn-pointer-input-source): its position, its
+    // type, and an id that is unique among the sequence's pointers. The first pointer of each type is that type's
+    // primary pointer.
     function pointerOf(source, pointers) {
         const type = (source.parameters && source.parameters.pointerType) || "mouse";
         const known = Object.values(pointers);

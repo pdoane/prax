@@ -1114,7 +1114,42 @@ class HtmlHostTests(unittest.TestCase):
                 "true true true true maybe", "2 320 240 4 2", "NotSupportedError 4", "true false",
                 "true", "1.50 loadedmetadata,canplay,play,playing,seeking,seeked"])
 
-    def test_a_window_that_its_frame_navigated_away_from_keeps_its_document_and_navigates_nowhere(self):
+    def test_a_page_opens_a_popup_that_messages_its_opener_and_closes_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "pages").mkdir()
+            (root / "pages" / "popup.html").write_text(
+                "<p>popup</p><script>opener.postMessage(name, '*');"
+                "addEventListener('message', e => { if (e.data == 'close') close(); });</script>")
+            result = self.run_page(root,
+                "<script>const popup = open('popup.html', 'child');"
+                "print(popup.closed, popup.opener === window, popup.name);"
+                "addEventListener('message', e => {"
+                "  print(e.data, e.source === popup, popup.document.querySelector('p').textContent,"
+                "        open('', 'child') === popup);"
+                "  popup.postMessage('close', '*');"
+                "  setTimeout(() => { print(popup.closed); stopRun(); }, 50); });</script>")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            # The popup's WindowProxy follows its navigation from about:blank to popup.html, open('', 'child') finds the
+            # same popup by its name, and the popup's own close() closes it.
+            self.assertEqual(result.stdout.splitlines(),
+                             ["false true child", "child true popup true", "true"])
+
+    def test_the_view_of_an_iframe_that_sent_input_is_destroyed_with_the_iframes_page(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "pages").mkdir()
+            (root / "pages" / "frame.html").write_text(
+                "<script>sendInput([{type: 'pointerMove', x: 1, y: 1}]).then(() => parent.print('resolved'));</script>")
+            result = self.run_page(root,
+                "<iframe src=frame.html></iframe>"
+                "<script>setTimeout(() => { print(frames.length); stopRun(); }, 50);</script>")
+            # The input creates a view of the iframe's page. Destroying the parent's page destroys the iframe's page,
+            # and the view with it.
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ["resolved", "1"])
+
+    def test_a_frame_window_follows_its_navigation_and_the_location_it_held_navigates_nowhere(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "pages").mkdir()
@@ -1128,7 +1163,9 @@ class HtmlHostTests(unittest.TestCase):
                 "held.reload(); setTimeout(() => print(f.contentDocument.body.textContent), 20); },"
                 "{once: true}); }, {once: true});</script>")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines(), ["a.html a b b.html", "b"])
+            # The window that the page holds is the frame's WindowProxy, which presents the frame's new document. The
+            # Location that it held is the old window's, which keeps that document's URL.
+            self.assertEqual(result.stdout.splitlines(), ["a.html b b b.html", "b"])
 
     def test_a_video_is_replaced_at_its_resource_size_once_its_metadata_loads(self):
         with tempfile.TemporaryDirectory() as directory:

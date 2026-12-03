@@ -124,7 +124,7 @@ SUITES = {
 # The directories inside a suite's that no suite runs.
 NOT_RUN = {
     "css/css-device-adapt", "css/css-exclusions", "css/css-layout-api", "css/css-link-params", "css/css-navigation",
-    "html/capability-delegation", "html/cross-origin-embedder-policy", "html/cross-origin-opener-policy",
+    "html/capability-delegation",
     "html/document-isolation-policy", "html/syntax/speculative-parsing",
 }
 
