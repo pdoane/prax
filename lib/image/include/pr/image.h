@@ -46,8 +46,19 @@ enum {
     PrImageSample_F16,
     PrImageSample_F32,
     PrImageSample_U32,
+
+    // RGB alone: three 10-bit channels, then a 2-bit alpha, from the low bits of a 32-bit word in the machine's byte
+    // order (PrPixelFormat_Rgb10A2). Without alpha, the 2 bits are ignored.
+    PrImageSample_U10A2,
 };
 typedef uint8_t PrImageSample;
+
+// The order of the color channels in a pixel. Alpha, if there is any, comes last.
+enum {
+    PrImageOrder_Model,         // the order in which the model lists its channels
+    PrImageOrder_Reversed,      // the model's order reversed, for RGB alone: blue, green and red
+};
+typedef uint8_t PrImageOrder;
 
 // How alpha relates to the color channels.
 enum {
@@ -75,7 +86,7 @@ typedef struct PrImageColor {
     PrColorChromaticities chromaticities;   // Chromaticities: the primaries and white
 } PrImageColor;
 
-// Interleaved channels: the channels of `model` in order, then alpha if there is one. The space of a Named color has
+// Interleaved channels: the channels of `model` in `order`, then alpha if there is one. The space of a Named color has
 // `model` as its model, except that an RGB space also accepts Gray. A color of chromaticities is RGB or Gray, whose
 // gray is the luminance of the space.
 typedef struct PrImageFormat {
@@ -83,7 +94,12 @@ typedef struct PrImageFormat {
     PrImageSample sample;
     PrImageAlpha alpha;
     PrImageColor color;
+    PrImageOrder order;
 } PrImageFormat;
+
+// Returns the format of pixels of `format` whose colors `color` gives, with `alpha` where the format has an alpha
+// channel. A format of one channel is Gray.
+PrImageFormat prImageFormatFromPixelFormat(PrPixelFormat format, PrImageAlpha alpha, PrImageColor color);
 
 // How the stored pixels map to the displayed ones, as the EXIF orientation tag gives it.
 enum {

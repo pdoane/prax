@@ -1021,18 +1021,33 @@ bool open(void* context, PrStudioWindow* window) {
     return true;
 }
 
-// Writes the frame that the window captured to the next file of the capture. Called on the GPU device's thread.
-void writeCapture(void* PR_NULLABLE context, PrPixelView rgba) {
+// Writes the frame that the window captured to the next file of the capture. Called on the GPU device's thread. The PNG
+// takes straight sRGB, which the swap chain's texels convert to.
+void writeCapture(void* PR_NULLABLE context, PrPixelView texels, PrGpuSwapChainInfo info) {
     Example& e = exampleOf(context);
     String path = format("{}_{:02}.png", e.capture, e.captures);
-    size_t size = 0;
     bool written = false;
-    if (rgba.data != nullptr) {
-        prImageCodecSetEncode(e.images, "image/png", rgba, nullptr, 0, &size);
-        Array<uint8_t> png;
-        png.resize(uint32_t(size));
-        written = prImageCodecSetEncode(e.images, "image/png", rgba, png.data(), png.count(), &size) == PrStatus_Ok &&
-            prFileWrite(path, PrByteView{png.data(), size});
+    PrPixelFormat held{};
+    if (texels.data != nullptr && prGpuFormatToPixelFormat(info.format, &held)) {
+        PrImageColor color{.encoding = PrImageColorEncoding_Named, .space = info.space};
+        PrImageFormat from = prImageFormatFromPixelFormat(held, PrImageAlpha_Premultiplied, color);
+        PrImageFormat to{
+            .model = PrColorModel_Rgb,
+            .sample = PrImageSample_U8,
+            .alpha = PrImageAlpha_Straight,
+            .color = {.encoding = PrImageColorEncoding_Named, .space = PrColorSpace_Srgb},
+        };
+        Array<uint8_t> pixels;
+        pixels.resize(texels.extent.x * texels.extent.y * 4);
+        PrPixels rgba{pixels.data(), size_t(texels.extent.x) * 4, texels.extent};
+        if (prImageConvert(texels, &from, rgba, &to, 0) == PrStatus_Ok) {
+            size_t size = 0;
+            prImageCodecSetEncode(e.images, "image/png", prPixelsView(rgba), nullptr, 0, &size);
+            Array<uint8_t> png;
+            png.resize(uint32_t(size));
+            written = prImageCodecSetEncode(e.images, "image/png", prPixelsView(rgba), png.data(), png.count(),
+                &size) == PrStatus_Ok && prFileWrite(path, PrByteView{png.data(), size});
+        }
     }
     if (!written)
         printError("incremental: cannot write {}\n", path);

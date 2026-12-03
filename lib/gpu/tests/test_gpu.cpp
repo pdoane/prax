@@ -179,22 +179,55 @@ TEST_CASE("a backend's name names it, in any case") {
             prBackendIsBuilt(prGpuSelectInterface(), PrGpuBackend_Canvas2d)));
 }
 
-TEST_CASE("a capture's texels convert to 8-bit RGBA, half floats clamped, and other formats convert to nothing") {
-    const uint8_t bgra[] = {10, 20, 30, 40, 50, 60, 70, 80};
-    uint8_t rgba[8] = {};
-    PrPixels out{rgba, 4, PrUVec2{1, 2}};
-    REQUIRE(prGpuCaptureToRgba8(PrPixelView{bgra, 4, PrUVec2{1, 2}}, PrGpuFormat_Bgra8, out));
-    CHECK(Array<uint8_t>(rgba) == Array<uint8_t>({30, 20, 10, 40, 70, 60, 50, 80}));
-    const PrFloat16 half[] = {
-        prFloat16FromFloat(-1), prFloat16FromFloat(0.5f), prFloat16FromFloat(2),
-        prFloat16FromFloat(1),
-    };
-    uint8_t one[4] = {};
-    REQUIRE(prGpuCaptureToRgba8(PrPixelView{reinterpret_cast<const uint8_t*>(half), 8, PrUVec2{1, 1}},
-        PrGpuFormat_Rgba16F, PrPixels{one, 4, PrUVec2{1, 1}}));
-    CHECK(Array<uint8_t>(one) == Array<uint8_t>({0, 128, 255, 255}));
-    CHECK_FALSE(prGpuCaptureToRgba8(PrPixelView{bgra, 4, PrUVec2{1, 2}}, PrGpuFormat_Rgb10A2, out));
-    CHECK_FALSE(prGpuCaptureToRgba8(PrPixelView{nullptr, 4, PrUVec2{1, 2}}, PrGpuFormat_Bgra8, out));
+TEST_CASE("ensuring a buffer keeps one that the description describes, and otherwise makes another") {
+    onEachBackend([&](Fixture& f) {
+        PrGpuBufferDesc desc{.size = 256, .usage = PrGpuBufferUsageFlag_Storage, .memory = PrGpuMemory_Upload};
+        PrGpuBuffer buffer{};
+        REQUIRE(prGpuBufferEnsure(f.device, &desc, &buffer) == PrStatus_Ok);
+        REQUIRE(buffer.id != 0);
+        PrGpuBuffer first = buffer;
+        // The same description keeps the buffer, whatever its name.
+        desc.name = "named";
+        CHECK(prGpuBufferEnsure(f.device, &desc, &buffer) == PrStatus_Ok);
+        CHECK(buffer.id == first.id);
+        // Another size, usage or memory makes another.
+        desc.size = 512;
+        CHECK(prGpuBufferEnsure(f.device, &desc, &buffer) == PrStatus_Ok);
+        CHECK(prGpuBufferDesc(f.device, buffer).size == 512);
+        desc.usage = PrGpuBufferUsageFlag_Vertex;
+        CHECK(prGpuBufferEnsure(f.device, &desc, &buffer) == PrStatus_Ok);
+        CHECK(prGpuBufferDesc(f.device, buffer).usage == PrGpuBufferUsageFlag_Vertex);
+        desc.memory = PrGpuMemory_Device;
+        CHECK(prGpuBufferEnsure(f.device, &desc, &buffer) == PrStatus_Ok);
+        CHECK(prGpuBufferDesc(f.device, buffer).memory == PrGpuMemory_Device);
+        prGpuBufferRelease(f.device, buffer);
+    });
+}
+
+TEST_CASE("ensuring a texture keeps one that the description describes, and otherwise makes another") {
+    onEachBackend([&](Fixture& f) {
+        PrGpuTextureUsageFlags usage = PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget;
+        PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Rgba16F, PrUVec2{16, 8}, usage);
+        PrGpuTexture texture{};
+        REQUIRE(prGpuTextureEnsure(f.device, &desc, &texture) == PrStatus_Ok);
+        REQUIRE(texture.id != 0);
+        PrGpuTexture first = texture;
+        // The same description keeps the texture, whatever its name.
+        desc.name = "named";
+        CHECK(prGpuTextureEnsure(f.device, &desc, &texture) == PrStatus_Ok);
+        CHECK(texture.id == first.id);
+        // Another extent, format, usage or number of levels makes another.
+        desc.extent.width = 32;
+        CHECK(prGpuTextureEnsure(f.device, &desc, &texture) == PrStatus_Ok);
+        CHECK(prGpuTextureExtent(f.device, texture).x == 32);
+        desc.format = PrGpuFormat_Rgba8;
+        CHECK(prGpuTextureEnsure(f.device, &desc, &texture) == PrStatus_Ok);
+        CHECK(prGpuTextureDesc(f.device, texture).format == PrGpuFormat_Rgba8);
+        // A description that no texture can take leaves none.
+        desc.extent.width = prGpuDeviceInfo(f.device).maxTextureSize + 1;
+        CHECK(prGpuTextureEnsure(f.device, &desc, &texture) == PrStatus_Limit);
+        CHECK(texture.id == 0);
+    });
 }
 
 TEST_CASE("a device created on a pool refuses work until its creation runs, then calls back once") {

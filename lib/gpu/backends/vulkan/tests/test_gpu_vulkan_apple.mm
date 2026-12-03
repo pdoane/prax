@@ -30,14 +30,15 @@ TEST_CASE("vulkan captures a frame into the swap chain's own texture, which neve
             PrUVec2 extent{};
             uint8_t first[4] = {};
         } captured;
-        prGpuSwapChainRequestCapture(swapChain, [](void* PR_NULLABLE context, PrPixelView texels, PrGpuFormat format) {
+        PrGpuCaptureFn capture = [](void* PR_NULLABLE context, PrPixelView texels, PrGpuSwapChainInfo info) {
             Captured& c = *static_cast<Captured*>(context);
             ++c.calls;
-            c.format = format;
+            c.format = info.format;
             c.extent = texels.extent;
             if (texels.data != nullptr)
                 prMemCopy(c.first, texels.data, 4);
-        }, &captured);
+        };
+        prGpuSwapChainRequestCapture(swapChain, capture, &captured);
         prGpuSwapChainWait(swapChain);
         PrGpuSwapChainFrame frame{};
         REQUIRE(prGpuSwapChainAcquire(swapChain, PrUVec2{24, 16}, &frame) == PrStatus_Ok);

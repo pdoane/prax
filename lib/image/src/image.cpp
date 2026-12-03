@@ -190,6 +190,36 @@ using namespace pr_impl;
 struct PrImageCodecSet : ImageCodecSet {};
 struct PrImageDecoder : ImageDecoder {};
 
+PrImageFormat prImageFormatFromPixelFormat(PrPixelFormat format, PrImageAlpha alpha, PrImageColor color) {
+    PrImageFormat out{.model = PrColorModel_Rgb, .sample = PrImageSample_U8, .alpha = alpha, .color = color};
+    switch (format) {
+        case PrPixelFormat_Rgba8:
+            break;
+        case PrPixelFormat_Bgra8:
+            out.order = PrImageOrder_Reversed;
+            break;
+        case PrPixelFormat_Rgb10A2:
+            out.sample = PrImageSample_U10A2;
+            break;
+        case PrPixelFormat_RgbaF16:
+            out.sample = PrImageSample_F16;
+            break;
+        case PrPixelFormat_RgbaF32:
+            out.sample = PrImageSample_F32;
+            break;
+        case PrPixelFormat_R8:
+            out = PrImageFormat{.model = PrColorModel_Gray, .sample = PrImageSample_U8, .color = color};
+            break;
+        case PrPixelFormat_RF32:
+            out = PrImageFormat{.model = PrColorModel_Gray, .sample = PrImageSample_F32, .color = color};
+            break;
+        default:
+            PR_ASSERT(false);
+            break;
+    }
+    return out;
+}
+
 void prImageCodecDestroy(PrImageCodec* PR_NULLABLE codec) {
     if (codec != nullptr && codec->destroyFn != nullptr)
         codec->destroyFn(codec);

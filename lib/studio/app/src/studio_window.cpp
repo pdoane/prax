@@ -57,31 +57,20 @@ void build(void* context, PrUi*, const PrUiRound*) {
 // application's device, which is ready (studioAppMakeDevice). Returns why if the swap chain cannot be made.
 PrStatus openTarget(StudioAppState* app, StudioWindowTarget* target, PrAppWindow* appWindow, PrGpuSwapChainIntent intent,
         bool transparent) {
-    // Presenting alpha costs the compositor a blend, so that a change to or from it makes the swap chain again.
-    if (target->swapChain != nullptr && target->generation == app->generation && target->transparent == transparent)
-        return PrStatus_Ok;
-    studioWindowTargetClose(app, target);
     PrSurface surface{};
     PrGpuSwapChainFlags flags = transparent ? PrGpuSwapChainFlags(PrGpuSwapChainFlag_Transparent) : 0;
     PrGpuSwapChainDesc desc{.intent = intent, .flags = flags};
     target->intent = intent;
-    target->transparent = transparent;
     PrStatus status = prAppWindowSurface(appWindow, &surface);
     if (status == PrStatus_Ok)
-        status = prGpuSwapChainCreate(app->device, &surface, &desc, &target->swapChain);
+        status = prGpuSwapChainEnsure(app->device, &surface, &desc, &target->swapChain);
     if (status != PrStatus_Ok) {
         studioWindowTargetClose(app, target);
         return status;
     }
-    target->frame = prDrawFrameCreate(app->renderer);
-    target->generation = app->generation;
+    if (target->frame == nullptr)
+        target->frame = prDrawFrameCreate(app->renderer);
     return PrStatus_Ok;
-}
-
-// Makes the window's swap chain with the desc's intent. A window over a backdrop presents alpha.
-PrStatus openSwapChain(PrStudioWindow* w) {
-    bool transparent = w->backdrop != PrAppWindowBackdrop_Opaque;
-    return openTarget(w->studio, &w->target, w->appWindow, w->desc.intent, transparent);
 }
 
 // Tells the application when the window stops drawing, and when it draws again.
@@ -116,20 +105,10 @@ PrGpuTexture renderedFor(StudioAppState* app, StudioWindowTarget& target, PrUVec
     return target.rendered;
 }
 
-// Receives the texels of a frame that the swap chain captured, in the swap chain's format. Converts them to 8-bit RGBA
-// with encoded sRGB and premultiplied alpha, and passes them to the window's capture callback (prGpuCaptureToRgba8). A
-// format that holds no sRGB, such as the HDR10 format, yields no pixels. Called on the device's thread.
-void captured(void* PR_NULLABLE context, PrPixelView texels, PrGpuFormat format) {
+// Passes the texels of a frame that the swap chain captured to the window's capture callback.
+void captured(void* PR_NULLABLE context, PrPixelView texels, PrGpuSwapChainInfo info) {
     PrStudioWindow* w = static_cast<PrStudioWindow*>(context);
-    PrUVec2 extent = texels.extent;
-    RawArray<uint8_t> rgba;
-    rgba.resize(extent.x * extent.y * 4);
-    PrPixels pixels{rgba.data, size_t(extent.x) * 4, extent};
-    if (prGpuCaptureToRgba8(texels, format, pixels))
-        w->capture(w->captureContext, prPixelsView(pixels));
-    else
-        w->capture(w->captureContext, PrPixelView{});
-    rgba.reset();
+    w->capture(w->captureContext, texels, info);
 }
 
 // Renders `list` into the target's swap chain at `extent` target pixels and presents it, clearing to `canvas`, which is
@@ -438,7 +417,7 @@ PrAppOutput renderFrame(PrStudioWindow* w, const PrAppFrame* f) {
         reportDrawStatus(w, w->studio->deviceStatus);
         return PrAppOutput{};
     }
-    PrStatus status = openSwapChain(w);
+    PrStatus status = openTarget(w->studio, &w->target, w->appWindow, w->desc.intent, w->transparent);
     reportDrawStatus(w, status);
     if (status != PrStatus_Ok)
         return {};

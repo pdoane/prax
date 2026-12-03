@@ -45,6 +45,14 @@ uint32_t sampleBytes(PrImageSample sample) {
     }
 }
 
+// Returns true if the format's sample and order fit its model: a packed sample and a reversed order are RGB's alone.
+bool validLayout(const PrImageFormat& format) {
+    bool packed = format.sample == PrImageSample_U10A2;
+    if (format.order > PrImageOrder_Reversed || format.sample > PrImageSample_U10A2)
+        return false;
+    return (!packed && format.order == PrImageOrder_Model) || format.model == PrColorModel_Rgb;
+}
+
 bool validColor(const PrImageFormat& format) {
     const PrImageColor& color = format.color;
     switch (color.encoding) {
@@ -69,11 +77,11 @@ bool validColor(const PrImageFormat& format) {
 
 uint32_t pixelBytes(const PrImageFormat& format) {
     const uint32_t colors = colorChannels(format.model);
-    const uint32_t sample = sampleBytes(format.sample);
-    if (colors == 0 || sample == 0 || format.alpha > PrImageAlpha_Independent || !validColor(format)) {
+    if (colors == 0 || format.alpha > PrImageAlpha_Independent || !validColor(format) || !validLayout(format))
         return 0;
-    }
-    return (colors + (format.alpha != PrImageAlpha_None ? 1u : 0u)) * sample;
+    if (format.sample == PrImageSample_U10A2)
+        return 4;
+    return (colors + (format.alpha != PrImageAlpha_None ? 1u : 0u)) * sampleBytes(format.sample);
 }
 
 float floatFromBits(uint32_t bits) {
@@ -156,6 +164,47 @@ void writeSample(uint8_t* out, PrImageSample sample, double value) {
         const PrFloat16 narrow = prFloat16FromFloat(converted);
         prMemCopy(out, &narrow, sizeof(narrow));
     }
+}
+
+// Returns the place in a pixel of `format` of its color channel `c`, counted in the model's order.
+uint32_t channelPlace(const PrImageFormat& format, uint32_t c) {
+    return format.order == PrImageOrder_Reversed ? colorChannels(format.model) - 1 - c : c;
+}
+
+// Reads the color channels of the pixel at `input`, in the model's order, and its alpha, which is 1 without one.
+void readPixel(const uint8_t* input, const PrImageFormat& format, double* channels, double* alpha) {
+    const uint32_t colors = colorChannels(format.model);
+    if (format.sample == PrImageSample_U10A2) {
+        uint32_t word = 0;
+        prMemCopy(&word, input, sizeof(word));
+        for (uint32_t c = 0; c < 3; ++c)
+            channels[c] = ((word >> (10 * channelPlace(format, c))) & 0x3ff) / 1023.0;
+        *alpha = format.alpha != PrImageAlpha_None ? (word >> 30) / 3.0 : 1.0;
+        return;
+    }
+    const uint32_t sample = sampleBytes(format.sample);
+    for (uint32_t c = 0; c < colors; ++c)
+        channels[c] = readSample(input + channelPlace(format, c) * sample, format.sample);
+    *alpha = format.alpha != PrImageAlpha_None ? readSample(input + colors * sample, format.sample) : 1.0;
+}
+
+// Writes the color channels, in the model's order, and the alpha of a pixel of `format` to `output`.
+void writePixel(uint8_t* output, const PrImageFormat& format, const double* channels, double alpha) {
+    const uint32_t colors = colorChannels(format.model);
+    if (format.sample == PrImageSample_U10A2) {
+        uint32_t word = 0;
+        for (uint32_t c = 0; c < 3; ++c)
+            word |= uint32_t(clampUnit(channels[c]) * 1023.0 + 0.5) << (10 * channelPlace(format, c));
+        if (format.alpha != PrImageAlpha_None)
+            word |= uint32_t(clampUnit(alpha) * 3.0 + 0.5) << 30;
+        prMemCopy(output, &word, sizeof(word));
+        return;
+    }
+    const uint32_t sample = sampleBytes(format.sample);
+    for (uint32_t c = 0; c < colors; ++c)
+        writeSample(output + channelPlace(format, c) * sample, format.sample, channels[c]);
+    if (format.alpha != PrImageAlpha_None)
+        writeSample(output + colors * sample, format.sample, alpha);
 }
 
 // Converts a row of eight-bit pixels between alpha forms, and from gray to RGB.
@@ -305,8 +354,6 @@ struct ProfileConversion {
 PrStatus convertProfile(PrPixelView source, const PrImageFormat& from, const PrColorProfile* profile,
         PrPixels destination, const PrImageFormat& to) {
     const uint32_t sourceChannels = colorChannels(from.model);
-    const uint32_t sourceSample = sampleBytes(from.sample);
-    const uint32_t destinationSample = sampleBytes(to.sample);
     ProfileConversion conversion{.profile = profile, .space = to.color.space, .channels = sourceChannels};
     conversion.prepare(uint64_t(source.extent.x) * source.extent.y);
     for (uint32_t y = 0; y < source.extent.y; ++y) {
@@ -314,23 +361,19 @@ PrStatus convertProfile(PrPixelView source, const PrImageFormat& from, const PrC
         uint8_t* output = destination.data + size_t(y) * destination.stride;
         for (uint32_t x = 0; x < source.extent.x; ++x) {
             double channels[kPrColorProfileMaxChannels] = {};
-            for (uint32_t c = 0; c < sourceChannels; ++c)
-                channels[c] = readSample(input + c * sourceSample, from.sample);
             double alpha = 1.0;
-            if (from.alpha != PrImageAlpha_None)
-                alpha = readSample(input + sourceChannels * sourceSample, from.sample);
+            readPixel(input, from, channels, &alpha);
             if (from.alpha == PrImageAlpha_Premultiplied) {
                 for (uint32_t c = 0; c < sourceChannels; ++c)
                     channels[c] = alpha != 0 ? channels[c] / alpha : 0;
             }
             double converted[3];
             conversion.convert(channels, converted);
-            for (uint32_t c = 0; c < 3; ++c) {
-                double value = to.alpha == PrImageAlpha_Premultiplied ? converted[c] * alpha : converted[c];
-                writeSample(output + c * destinationSample, to.sample, value);
+            if (to.alpha == PrImageAlpha_Premultiplied) {
+                for (uint32_t c = 0; c < 3; ++c)
+                    converted[c] *= alpha;
             }
-            if (to.alpha != PrImageAlpha_None)
-                writeSample(output + 3 * destinationSample, to.sample, alpha);
+            writePixel(output, to, converted, alpha);
             input += pixelBytes(from);
             output += pixelBytes(to);
         }
@@ -479,11 +522,16 @@ PrStatus imageConvert(PrPixelView source, const PrImageFormat& from, PrPixels de
     const uint32_t destinationSample = sampleBytes(to.sample);
     const uint32_t sourcePixel = pixelBytes(from);
     const uint32_t destinationPixel = pixelBytes(to);
-    const bool identical = equalModel && equalColor && from.sample == to.sample && from.alpha == to.alpha;
+    const bool identical = equalModel && equalColor && from.sample == to.sample && from.alpha == to.alpha &&
+        from.order == to.order;
     // Converting eight bits to eight bits in one space needs no floating point. Premultiplying and unpremultiplying
     // round the exact quotient half up.
     const bool eightBit = from.sample == PrImageSample_U8 && to.sample == PrImageSample_U8 && !cmyk &&
+        from.order == PrImageOrder_Model && to.order == PrImageOrder_Model &&
         !(changeSpace && (fromSpace != toSpace || fromChromatic.matrix || toChromatic.matrix));
+    // Independent alpha keeps its stored value where the two formats store it alike.
+    const bool keepAlpha = from.alpha == PrImageAlpha_Independent && from.sample == to.sample &&
+        from.sample != PrImageSample_U10A2;
     for (uint32_t y = 0; y < source.extent.y; ++y) {
         const uint8_t* input = source.data + size_t(y) * source.stride;
         uint8_t* output = destination.data + size_t(y) * destination.stride;
@@ -497,12 +545,8 @@ PrStatus imageConvert(PrPixelView source, const PrImageFormat& from, PrPixels de
         }
         for (uint32_t x = 0; x < source.extent.x; ++x) {
             double channels[4] = {};
-            for (uint32_t c = 0; c < sourceChannels; ++c) {
-                channels[c] = readSample(input + c * sourceSample, from.sample);
-            }
             double alpha = 1.0;
-            if (from.alpha != PrImageAlpha_None)
-                alpha = readSample(input + sourceChannels * sourceSample, from.sample);
+            readPixel(input, from, channels, &alpha);
             if (from.alpha == PrImageAlpha_Premultiplied) {
                 for (uint32_t c = 0; c < sourceChannels; ++c) {
                     channels[c] = alpha != 0 ? channels[c] / alpha : 0;
@@ -539,16 +583,10 @@ PrStatus imageConvert(PrPixelView source, const PrImageFormat& from, PrPixels de
                     channels[c] *= alpha;
                 }
             }
-            for (uint32_t c = 0; c < destinationChannels; ++c) {
-                writeSample(output + c * destinationSample, to.sample, channels[c]);
-            }
-            if (to.alpha != PrImageAlpha_None) {
-                if (from.alpha == PrImageAlpha_Independent && from.sample == to.sample) {
-                    prMemCopy(output + destinationChannels * destinationSample, input + sourceChannels * sourceSample,
-                        sourceSample);
-                } else {
-                    writeSample(output + destinationChannels * destinationSample, to.sample, alpha);
-                }
+            writePixel(output, to, channels, alpha);
+            if (keepAlpha && to.alpha != PrImageAlpha_None) {
+                prMemCopy(output + destinationChannels * destinationSample, input + sourceChannels * sourceSample,
+                    sourceSample);
             }
             input += sourcePixel;
             output += destinationPixel;

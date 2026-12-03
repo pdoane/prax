@@ -186,16 +186,16 @@ PrGpuPipeline mipmapPipeline(GpuSharedDevice* device, PrGpuFormat format) {
     return pipeline;
 }
 
-// A capture's function and context, and the format of the texels that the read gives it.
+// A capture's function and context, and what the texels that the read gives it hold.
 struct GpuSharedCapture {
     PrGpuCaptureFn capture;
     void* PR_NULLABLE context;
-    PrGpuFormat format;
+    PrGpuSwapChainInfo info;
 };
 
 void captureRead(void* PR_NULLABLE context, PrPixelView texels) {
     GpuSharedCapture* c = static_cast<GpuSharedCapture*>(context);
-    c->capture(c->context, texels, c->format);
+    c->capture(c->context, texels, c->info);
     prMemoryFree(c);
 }
 
@@ -343,7 +343,7 @@ bool gpuSharedSwapChainPresentCapture(GpuSharedSwapChain* swapChain, PrGpuComman
     if (texture.id == 0)
         return false;
     GpuSharedCapture* c = allocZeroed<GpuSharedCapture>();
-    *c = GpuSharedCapture{swapChain->capture, swapChain->captureContext, swapChain->info.format};
+    *c = GpuSharedCapture{swapChain->capture, swapChain->captureContext, prGpuSwapChainInfo(swapChain)};
     // The frame leaves the texture as it leaves a texture of the surface, in the accesses of Present.
     prGpuCommandsReadTexture(commands, texture, PrGpuAccessFlag_Present, captureRead, c);
     prGpuTextureRelease(swapChain->device, texture);

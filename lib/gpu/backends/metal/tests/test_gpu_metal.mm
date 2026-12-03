@@ -399,6 +399,35 @@ TEST_CASE("metal presents frames, with the transaction always unless threaded") 
     }
 }
 
+TEST_CASE("ensuring a swap chain keeps one of the same surface and description, and otherwise makes another") {
+    Fixture f;
+    if (f.device == nullptr)
+        return;
+    @autoreleasepool {
+        NSView* view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 32, 32)];
+        PrSurface surface{PrSurfaceKind_NsView, (__bridge void*)view};
+        PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Sdr};
+        PrGpuSwapChain* swapChain = nullptr;
+        REQUIRE(prGpuSwapChainEnsure(f.device, &surface, &desc, &swapChain) == PrStatus_Ok);
+        PrGpuSwapChain* first = swapChain;
+        CHECK(prGpuSwapChainEnsure(f.device, &surface, &desc, &swapChain) == PrStatus_Ok);
+        CHECK(swapChain == first);
+        prGpuDeviceWait(f.device, presentFrame(f.device, swapChain));
+        // A swap chain that presents alpha replaces one that does not, and presents what it is asked to.
+        desc.flags = PrGpuSwapChainFlag_Transparent;
+        REQUIRE(prGpuSwapChainEnsure(f.device, &surface, &desc, &swapChain) == PrStatus_Ok);
+        CHECK_FALSE(((CAMetalLayer*)view.layer).opaque);
+        prGpuDeviceWait(f.device, presentFrame(f.device, swapChain));
+        // So does a swap chain of another surface.
+        NSView* other = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 32, 32)];
+        PrSurface otherSurface{PrSurfaceKind_NsView, (__bridge void*)other};
+        REQUIRE(prGpuSwapChainEnsure(f.device, &otherSurface, &desc, &swapChain) == PrStatus_Ok);
+        CHECK([other.layer isKindOfClass:[CAMetalLayer class]]);
+        prGpuDeviceWait(f.device, presentFrame(f.device, swapChain));
+        prGpuSwapChainDestroy(swapChain);
+    }
+}
+
 TEST_CASE("metal's swap chain waits for the display, or tears where it is asked to, and has no mode that replaces a frame") {
     Fixture f;
     if (f.device == nullptr)
@@ -448,14 +477,15 @@ TEST_CASE("metal captures a frame into the swap chain's own texture, from a view
             PrUVec2 extent{};
             uint8_t first[4] = {};
         } captured;
-        prGpuSwapChainRequestCapture(swapChain, [](void* PR_NULLABLE context, PrPixelView texels, PrGpuFormat format) {
+        PrGpuCaptureFn capture = [](void* PR_NULLABLE context, PrPixelView texels, PrGpuSwapChainInfo info) {
             Captured& c = *static_cast<Captured*>(context);
             ++c.calls;
-            c.format = format;
+            c.format = info.format;
             c.extent = texels.extent;
             if (texels.data != nullptr)
                 prMemCopy(c.first, texels.data, 4);
-        }, &captured);
+        };
+        prGpuSwapChainRequestCapture(swapChain, capture, &captured);
         PrGpuSwapChainFrame frame{};
         REQUIRE(prGpuSwapChainAcquire(swapChain, PrUVec2{24, 16}, &frame) == PrStatus_Ok);
         PrGpuTexture texture = frame.color;
@@ -481,7 +511,7 @@ TEST_CASE("metal captures a frame into the swap chain's own texture, from a view
         CHECK(captured.first[3] == 255);
 
         // A request that no frame took calls nothing once it is cancelled.
-        prGpuSwapChainRequestCapture(swapChain, [](void* PR_NULLABLE context, PrPixelView, PrGpuFormat) {
+        prGpuSwapChainRequestCapture(swapChain, [](void* PR_NULLABLE context, PrPixelView, PrGpuSwapChainInfo) {
             ++static_cast<Captured*>(context)->calls;
         }, &captured);
         prGpuSwapChainCancelCapture(swapChain);

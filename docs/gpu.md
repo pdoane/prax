@@ -230,8 +230,8 @@ where the surface takes it and HDR10 where it takes that. An application convert
 
 A frame (`prGpuSwapChainAcquire`) is a render target that is only drawn to, so that the compositor reads it fastest.
 A capture (`prGpuSwapChainRequestCapture`) draws the next frame into a texture of the swap chain's own instead, which
-the frame's present reads back and gives to the capture's function in the swap chain's format, and does not show that
-frame. `prGpuCaptureToRgba8` converts the texels to 8-bit RGBA.
+the frame's present reads back and gives to the capture's function with what they hold (`PrGpuSwapChainInfo`), and
+does not show that frame. lib/image converts the texels to the form that their consumer takes (`prImageFormatFromPixelFormat`).
 
 A swap chain's sync says when its frames reach the display (`PrGpuSwapChainSync`): each in turn at a vertical blank,
 the newest at a vertical blank, replacing a frame that waits, or at once, tearing. A swap chain reports the mode that it

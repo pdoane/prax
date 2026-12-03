@@ -52,6 +52,67 @@ TEST_CASE("image pixel formats size their pixels and reject invalid fields") {
     CHECK(prImageFormatSize(&bad) == 0);
 }
 
+TEST_CASE("an image's color channels are in the model's order or, for RGB, reversed, with alpha last") {
+    PrImageFormat bgra = format(PrImageSample_U8, PrImageAlpha_Straight);
+    bgra.order = PrImageOrder_Reversed;
+    CHECK(prImageFormatSize(&bgra) == 4);
+    uint8_t stored[] = {10, 20, 30, 200};
+    uint8_t read[4] = {};
+    REQUIRE(convert(buffer(stored, bgra), buffer(read, format(PrImageSample_U8, PrImageAlpha_Straight)), 0) ==
+        PrStatus_Ok);
+    CHECK(read[0] == 30);
+    CHECK(read[1] == 20);
+    CHECK(read[2] == 10);
+    CHECK(read[3] == 200);
+    uint8_t back[4] = {};
+    PrImageFormat rgba = format(PrImageSample_U8, PrImageAlpha_Straight);
+    REQUIRE(convert(buffer(read, rgba), buffer(back, bgra), 0) == PrStatus_Ok);
+    CHECK(prMemEquals(back, stored, 4));
+    // Only RGB reverses.
+    PrImageFormat gray = bgra;
+    gray.model = PrColorModel_Gray;
+    gray.color.space = PrColorSpace_Srgb;
+    CHECK(prImageFormatSize(&gray) == 0);
+}
+
+TEST_CASE("an image's 10-bit RGB packs into a word with 2 bits of alpha, from the low bits") {
+    PrImageFormat packed = format(PrImageSample_U10A2, PrImageAlpha_Premultiplied);
+    CHECK(prImageFormatSize(&packed) == 4);
+    // Red is 1023, green 0, blue 512, and alpha 3.
+    uint32_t word[] = {1023u | 0u << 10 | 512u << 20 | 3u << 30};
+    float read[4] = {};
+    REQUIRE(convert(buffer(word, packed), buffer(read, format(PrImageSample_F32, PrImageAlpha_Premultiplied)), 0) ==
+        PrStatus_Ok);
+    CHECK(read[0] == doctest::Approx(1));
+    CHECK(read[1] == doctest::Approx(0));
+    CHECK(read[2] == doctest::Approx(512 / 1023.0));
+    CHECK(read[3] == doctest::Approx(1));
+    uint32_t back[1] = {};
+    REQUIRE(convert(buffer(read, format(PrImageSample_F32, PrImageAlpha_Premultiplied)), buffer(back, packed), 0) ==
+        PrStatus_Ok);
+    CHECK(back[0] == word[0]);
+    // A packed sample is RGB's alone.
+    PrImageFormat gray = packed;
+    gray.model = PrColorModel_Gray;
+    CHECK(prImageFormatSize(&gray) == 0);
+}
+
+TEST_CASE("the formats of lib/core's pixels are images of their channels") {
+    PrImageColor srgb{.encoding = PrImageColorEncoding_Named, .space = PrColorSpace_Srgb};
+    PrImageFormat bgra = prImageFormatFromPixelFormat(PrPixelFormat_Bgra8, PrImageAlpha_Premultiplied, srgb);
+    CHECK(bgra.order == PrImageOrder_Reversed);
+    CHECK(bgra.alpha == PrImageAlpha_Premultiplied);
+    CHECK(prImageFormatSize(&bgra) == 4);
+    PrImageFormat packed = prImageFormatFromPixelFormat(PrPixelFormat_Rgb10A2, PrImageAlpha_Straight, srgb);
+    CHECK(packed.sample == PrImageSample_U10A2);
+    PrImageFormat half = prImageFormatFromPixelFormat(PrPixelFormat_RgbaF16, PrImageAlpha_Straight, srgb);
+    CHECK(prImageFormatSize(&half) == 8);
+    PrImageFormat single = prImageFormatFromPixelFormat(PrPixelFormat_R8, PrImageAlpha_Straight, srgb);
+    CHECK(single.model == PrColorModel_Gray);
+    CHECK(single.alpha == PrImageAlpha_None);
+    CHECK(prImageFormatSize(&single) == 1);
+}
+
 TEST_CASE("shared color space models validate image channel meaning") {
     struct Mapping {
         PrColorSpace space;
