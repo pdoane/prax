@@ -125,6 +125,7 @@ struct PrGpuPass {
 // is named for. pr/gpu.h fills the frame that `acquireFn` writes as a window's before the call, so a backend that
 // presents to a window writes only the frame's texture. A swap chain whose compositor chooses the frames' extent, as an
 // immersive surface's, sets `compositorExtent`: pr/gpu.h then checks no extent, and the backend writes the whole frame.
+// pr/gpu.h sets `surface` and `desc` to what the swap chain was created with (prGpuSwapChainEnsure).
 struct PrGpuSwapChain {
     PrGpuDevice* PR_NONNULL (*PR_NONNULL deviceFn)(const PrGpuSwapChain* swapChain);
     PrGpuSwapChainInfo (*infoFn)(const PrGpuSwapChain* swapChain);
@@ -135,6 +136,8 @@ struct PrGpuSwapChain {
     void (*requestCaptureFn)(PrGpuSwapChain* swapChain, PrGpuCaptureFn capture, void* PR_NULLABLE context);
     void (*cancelCaptureFn)(PrGpuSwapChain* swapChain);
     bool compositorExtent;
+    PrSurface surface;
+    PrGpuSwapChainDesc desc;
 };
 
 // The functions of a device's backend, at the start of its state. Each implements the function of pr/gpu.h that it is

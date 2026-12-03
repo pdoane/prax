@@ -174,10 +174,10 @@ PrStatus prStudioWindowCreate(PrStudioApp* app, const PrStudioWindowDesc* desc, 
 // returns.
 void prStudioWindowDestroy(PrStudioWindow* PR_NULLABLE window);
 
-// Called on the GPU device's thread with the pixels of the window's frame that a capture took: 8-bit RGBA, encoded sRGB
-// with premultiplied alpha, clamped to [0, 1]. The pixels are valid only during the call. They are empty if the frame
-// could not be read.
-typedef void (*PrStudioWindowCaptureFn)(void* PR_NULLABLE context, PrPixelView rgba);
+// Called on the GPU device's thread with the texels of the window's frame that a capture took, which hold what `info`
+// says (PrGpuCaptureFn), with premultiplied alpha. pr/image.h converts them (prImageFormatFromPixelFormat). The texels
+// are valid only during the call. They are empty if the frame could not be read.
+typedef void (*PrStudioWindowCaptureFn)(void* PR_NULLABLE context, PrPixelView texels, PrGpuSwapChainInfo info);
 
 // Captures the next frame that the window renders, as the GPU renders it: a frame that is laid out when the call comes,
 // or else the next. The frame renders into a texture of the swap chain's own and is not shown

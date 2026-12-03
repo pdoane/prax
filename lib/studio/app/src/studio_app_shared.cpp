@@ -71,7 +71,6 @@ bool studioAppMakeDevice(StudioAppState* app) {
             app->deviceStatus = status;
             return false;
         }
-        ++app->generation;
     }
     app->deviceStatus = PrStatus_Ok;
     return true;

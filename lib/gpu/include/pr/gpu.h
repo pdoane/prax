@@ -197,7 +197,8 @@ typedef struct PrGpuDeviceOptions {
     // creation can take hundreds of milliseconds. On the web, creation is asynchronous with or without a pool.
     PrTaskPool* PR_NULLABLE pool;
 
-    // Called when the device's creation is done, or null for no call.
+    // Called when the device's creation, which is asynchronous and can take hundreds of milliseconds, is done, or null
+    // for no call. The device is usable once it is ready (prGpuDeviceIsReady).
     PrGpuDeviceReadyFn PR_NULLABLE ready;
     void* PR_NULLABLE readyContext;
 
@@ -577,6 +578,11 @@ PrStatus prGpuBufferCreate(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrG
 void prGpuBufferRetain(PrGpuDevice* device, PrGpuBuffer buffer);
 void prGpuBufferRelease(PrGpuDevice* device, PrGpuBuffer buffer);
 
+// Makes `*buffer` a buffer on `device` that `desc` describes, apart from its name. Keeps a buffer that already is one,
+// with its contents, and otherwise releases it, if it is not zero, and creates another. Returns Ok for a buffer kept,
+// and otherwise what prGpuBufferCreate returns. On failure, `*buffer` is zero.
+PrStatus prGpuBufferEnsure(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrGpuBuffer* buffer);
+
 // Returns the description that the buffer was created with.
 PrGpuBufferDesc prGpuBufferDesc(const PrGpuDevice* device, PrGpuBuffer buffer);
 
@@ -641,6 +647,11 @@ typedef struct PrGpuTextureDesc {
 
 // Returns a description of a 2D texture of one level and one sample.
 PrGpuTextureDesc prGpuTextureDesc2d(PrGpuFormat format, PrUVec2 extent, PrGpuTextureUsageFlags usage);
+
+// Makes `*texture` a texture on `device` that `desc` describes, apart from its name. Keeps a texture that already is
+// one, and otherwise releases it, if it is not zero, and creates another. Returns Ok for a texture kept, and otherwise
+// what prGpuTextureCreate returns. On failure, `*texture` is zero.
+PrStatus prGpuTextureEnsure(PrGpuDevice* device, const PrGpuTextureDesc* desc, PrGpuTexture* texture);
 
 // Returns the number of levels of a full mip chain of a texture of `extent`, down to one texel.
 uint8_t prGpuMipLevels(PrUVec2 extent);
@@ -1657,6 +1668,14 @@ typedef struct PrGpuSwapChainInfo {
 PrStatus prGpuSwapChainCreate(PrGpuDevice* device, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
     PrGpuSwapChain* PR_NULLABLE* PR_NONNULL out);
 
+// Makes `*swapChain` a swap chain on `device` that presents to `surface` as `desc` describes. Keeps a swap chain that
+// already does, and otherwise destroys it, if it is not null, and creates another, as an application does when its
+// surface or what it shows changes, or when it has a new device. A swap chain of another device must be one whose
+// device is not yet destroyed. Returns Ok for a swap chain kept, and otherwise what prGpuSwapChainCreate returns. On
+// failure, `*swapChain` is null.
+PrStatus prGpuSwapChainEnsure(PrGpuDevice* device, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
+    PrGpuSwapChain* PR_NULLABLE* PR_NONNULL swapChain);
+
 // Waits for the frames in flight, then frees the swap chain and the textures of its images.
 void prGpuSwapChainDestroy(PrGpuSwapChain* PR_NULLABLE swapChain);
 
@@ -1704,10 +1723,10 @@ PrStatus prGpuSwapChainAcquire(PrGpuSwapChain* swapChain, PrUVec2 extent, PrGpuS
 // use the texture again.
 void prGpuSwapChainPresent(PrGpuSwapChain* swapChain, PrGpuCommands* commands);
 
-// Called on the device's thread once the frame that a swap chain captured is done, with the frame's texels in `format`,
-// the swap chain's format when the frame acquired its texture. The texels are valid only during the call. They are
-// empty if the device was lost first.
-typedef void (*PrGpuCaptureFn)(void* PR_NULLABLE context, PrPixelView texels, PrGpuFormat format);
+// Called on the device's thread once the frame that a swap chain captured is done, with the frame's texels, which hold
+// what `info` says: the swap chain's when the frame acquired its texture (prGpuSwapChainInfo). The texels are valid
+// only during the call. They are empty if the device was lost first.
+typedef void (*PrGpuCaptureFn)(void* PR_NULLABLE context, PrPixelView texels, PrGpuSwapChainInfo info);
 
 // Captures the next frame that the swap chain acquires a texture for. That frame draws into a texture that the swap
 // chain makes, of the format and the extent that a texture of the surface would have, so every pipeline made for the
@@ -1720,11 +1739,6 @@ void prGpuSwapChainRequestCapture(PrGpuSwapChain* swapChain, PrGpuCaptureFn capt
 
 // Drops a request that no frame has taken.
 void prGpuSwapChainCancelCapture(PrGpuSwapChain* swapChain);
-
-// Converts the texels of a captured frame (PrGpuCaptureFn) in `format` to 8-bit RGBA in `rgba`, which has the extent of
-// `texels`. The values keep their encoding and alpha, and each is clamped to [0, 1]. Returns false, and writes nothing,
-// for empty texels or a format other than Bgra8, Rgba8 and Rgba16F.
-bool prGpuCaptureToRgba8(PrPixelView texels, PrGpuFormat format, PrPixels rgba);
 
 #if defined(__cplusplus)
 }

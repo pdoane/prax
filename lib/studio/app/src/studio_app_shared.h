@@ -48,15 +48,13 @@ struct StudioAppState {
     PrTextureCache* textures;
     PrDrawGlyphDecoder* PR_NULLABLE glyphs;
 
-    // The device that every window renders on, the renderer on it, and how many times the renderer has been made. A
-    // window compares the count with its own to know when to make its swap chain again. The device's creation runs on
-    // the description's pool. The display shader is made on the device for the first frame whose swap chain holds more
-    // than 8-bit sRGB (studioAppDisplay), because a device that never makes such a swap chain, such as a canvas's, may
-    // have no shaders to run it.
+    // The device that every window renders on, and the renderer on it. The device's creation runs on the description's
+    // pool. The display shader is made on the device for the first frame whose swap chain holds more than 8-bit sRGB
+    // (studioAppDisplay), because a device that never makes such a swap chain, such as a canvas's, may have no shaders
+    // to run it.
     PrGpuDevice* PR_NULLABLE device;
     PrDrawRenderer* PR_NULLABLE renderer;
     PrDrawDisplay* PR_NULLABLE display;
-    uint32_t generation;
 
     // Ok, or why there is nothing to render with, from a failure until the device renders again: through the creation
     // of the device that replaces a lost one, and not through the first.
@@ -65,15 +63,13 @@ struct StudioAppState {
     RawArray<PrStudioWindow*> windows;  // in the order they opened
 };
 
-// What a platform window renders with on its application's device, made on the device of `generation`: its swap chain,
-// which presents alpha if `transparent`, the frame of the renderer, and, where the swap chain holds more than 8-bit
-// sRGB, the texture of half floats that the list renders into.
+// What a platform window renders with on its application's device: its swap chain, the frame of the renderer, and,
+// where the swap chain holds more than 8-bit sRGB, the texture of half floats that the list renders into. A lost device
+// closes it (studioWindowCloseDevice).
 struct StudioWindowTarget {
     PrGpuSwapChain* PR_NULLABLE swapChain;
     PrDrawFrame* PR_NULLABLE frame;
-    uint32_t generation;
     PrGpuSwapChainIntent intent;
-    bool transparent;
     PrGpuTexture rendered;
 };
 

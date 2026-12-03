@@ -374,6 +374,16 @@ void prGpuBufferRelease(PrGpuDevice* device, PrGpuBuffer buffer) {
         device->bufferReleaseFn(device, buffer);
 }
 
+PrStatus prGpuBufferEnsure(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrGpuBuffer* buffer) {
+    if (buffer->id != 0) {
+        PrGpuBufferDesc held = device->bufferDescFn(device, *buffer);
+        if (held.size == desc->size && held.usage == desc->usage && held.memory == desc->memory)
+            return PrStatus_Ok;
+        device->bufferReleaseFn(device, *buffer);
+    }
+    return prGpuBufferCreate(device, desc, buffer);
+}
+
 PrGpuBufferDesc prGpuBufferDesc(const PrGpuDevice* device, PrGpuBuffer buffer) {
     PR_ASSERT(buffer.id != 0);
     return device->bufferDescFn(device, buffer);
@@ -402,6 +412,19 @@ PrGpuTextureDesc prGpuTextureDesc2d(PrGpuFormat format, PrUVec2 extent, PrGpuTex
         .samples = 1,
         .extent = {extent.x, extent.y, 1},
     };
+}
+
+PrStatus prGpuTextureEnsure(PrGpuDevice* device, const PrGpuTextureDesc* desc, PrGpuTexture* texture) {
+    if (texture->id != 0) {
+        PrGpuTextureDesc held = device->textureDescFn(device, *texture);
+        if (held.kind == desc->kind && held.format == desc->format && held.usage == desc->usage &&
+                held.levels == desc->levels && held.samples == desc->samples &&
+                held.extent.width == desc->extent.width && held.extent.height == desc->extent.height &&
+                held.extent.depth == desc->extent.depth)
+            return PrStatus_Ok;
+        device->textureReleaseFn(device, *texture);
+    }
+    return prGpuTextureCreate(device, desc, texture);
 }
 
 uint8_t prGpuMipLevels(PrUVec2 extent) {
@@ -1167,7 +1190,23 @@ PrStatus prGpuSwapChainCreate(PrGpuDevice* device, const PrSurface* surface, con
     PrStatus refused = refusal(device);
     if (refused != PrStatus_Ok)
         return refused;
-    return device->swapChainCreateFn(device, surface, desc, out);
+    PrStatus status = device->swapChainCreateFn(device, surface, desc, out);
+    if (status == PrStatus_Ok) {
+        (*out)->surface = *surface;
+        (*out)->desc = *desc;
+    }
+    return status;
+}
+
+PrStatus prGpuSwapChainEnsure(PrGpuDevice* device, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
+        PrGpuSwapChain* PR_NULLABLE* PR_NONNULL swapChain) {
+    PrGpuSwapChain* held = *swapChain;
+    if (held != nullptr && held->deviceFn(held) == device && held->surface.kind == surface->kind &&
+            held->surface.handle == surface->handle && held->desc.intent == desc->intent &&
+            held->desc.flags == desc->flags && held->desc.anchor == desc->anchor && held->desc.sync == desc->sync)
+        return PrStatus_Ok;
+    prGpuSwapChainDestroy(held);
+    return prGpuSwapChainCreate(device, surface, desc, swapChain);
 }
 
 void prGpuSwapChainDestroy(PrGpuSwapChain* PR_NULLABLE swapChain) {
@@ -1217,32 +1256,3 @@ void prGpuSwapChainCancelCapture(PrGpuSwapChain* swapChain) {
     swapChain->cancelCaptureFn(swapChain);
 }
 
-bool prGpuCaptureToRgba8(PrPixelView texels, PrGpuFormat format, PrPixels rgba) {
-    bool known = format == PrGpuFormat_Bgra8 || format == PrGpuFormat_Rgba8 || format == PrGpuFormat_Rgba16F;
-    if (texels.data == nullptr || !known)
-        return false;
-    PR_ASSERT(rgba.extent.x == texels.extent.x && rgba.extent.y == texels.extent.y);
-    auto unit = [](float value) {
-        float clamped = value < 0 ? 0 : value > 1 ? 1 : value;
-        return uint8_t(clamped * 255 + 0.5f);
-    };
-    bool bgra = format == PrGpuFormat_Bgra8;
-    for (uint32_t y = 0; y < texels.extent.y; ++y) {
-        const uint8_t* from = texels.data + size_t(y) * texels.stride;
-        uint8_t* to = rgba.data + size_t(y) * rgba.stride;
-        for (uint32_t x = 0; x < texels.extent.x; ++x, to += 4) {
-            if (format == PrGpuFormat_Rgba16F) {
-                const PrFloat16* half = reinterpret_cast<const PrFloat16*>(from + x * 8);
-                for (uint32_t c = 0; c < 4; ++c)
-                    to[c] = unit(prFloat16ToFloat(half[c]));
-                continue;
-            }
-            const uint8_t* texel = from + x * 4;
-            to[0] = texel[bgra ? 2 : 0];
-            to[1] = texel[1];
-            to[2] = texel[bgra ? 0 : 2];
-            to[3] = texel[3];
-        }
-    }
-    return true;
-}
