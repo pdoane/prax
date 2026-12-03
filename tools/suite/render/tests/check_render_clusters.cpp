@@ -187,9 +187,9 @@ TEST_CASE("a view's clusters list every light that reaches each point that they 
 TEST_CASE("a frame lit by clusters equals the frame lit by one cluster of every light, on each tier") {
     const Array<TestDevice>& devices = testDevices();
     for (uint32_t i = 0; i + 1 < devices.count(); ++i) {
-        if (devices[i].backend != devices[i + 1].backend || devices[i].slotsOnly || !devices[i + 1].slotsOnly)
+        if (devices[i].slotsOnly || !devices[i + 1].slotsOnly)
             continue;
-        PrStringView backend = prBackendName(prGpuSelectInterface(), devices[i].backend);
+        PrStringView backend = devices[i].backend;
         CAPTURE(backend);
         Array<Image> clustered;
         Image slots;

@@ -149,10 +149,6 @@ PrGpuVulkanOptions prGpuVulkanOptionsDefault(void);
 // NotSupported if the system has no Vulkan loader or no adapter, or the adapter lacks a feature that the backend needs.
 PrGpuDevice* prGpuVulkanCreate(const PrGpuVulkanOptions* PR_NULLABLE options);
 
-// Returns the number of validation messages of error severity that the device's instance has reported. Always zero
-// without the validation layer. Tests check it after each case.
-uint32_t prGpuVulkanValidationErrors(const PrGpuDevice* device);
-
 // The device memory that a device allocated itself, which leaves out what the application's functions gave it.
 typedef struct PrGpuVulkanMemoryInfo {
     uint32_t allocations;       // VkDeviceMemory objects, which a device limits (maxMemoryAllocationCount)

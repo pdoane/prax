@@ -36,10 +36,6 @@ extern "C" {
 // adapter. Null `options` means the defaults, of which the pool and the ready callback apply.
 PrGpuDevice* prGpuWebgpuCreate(const PrGpuDeviceOptions* PR_NULLABLE options);
 
-// Returns the number of validation errors that the page has reported for the device's work, which WebGPU always
-// validates. Tests check it after each case.
-uint32_t prGpuWebgpuValidationErrors(const PrGpuDevice* device);
-
 // The calls of the page's side of the backend. prGpuWebgpuSlots gives `device` its GPUDevice's limits of slots before
 // the device is created: the bindings of a group, and the storage buffers, the sampled textures and samplers, and the
 // storage textures that every stage allows. prGpuWebgpuCreated gives `device` the page's id of its GPUDevice, or zero

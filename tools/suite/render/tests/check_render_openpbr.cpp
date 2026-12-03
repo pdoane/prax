@@ -466,9 +466,9 @@ TEST_CASE("OpenPBR's emission is its color times its luminance, under a coat tha
 TEST_CASE("an OpenPBR scene draws alike with slots and with bindless") {
     const Array<TestDevice>& devices = testDevices();
     for (uint32_t i = 0; i + 1 < devices.count(); ++i) {
-        if (devices[i].backend != devices[i + 1].backend || devices[i].slotsOnly || !devices[i + 1].slotsOnly)
+        if (devices[i].slotsOnly || !devices[i + 1].slotsOnly)
             continue;
-        PrStringView backend = prBackendName(prGpuSelectInterface(), devices[i].backend);
+        PrStringView backend = devices[i].backend;
         CAPTURE(backend);
         Image images[2];
         for (uint32_t tier = 0; tier < 2; ++tier) {

@@ -70,10 +70,6 @@
 #include "pr/texture.h"
 #include "pr/texture_select.h"
 
-#if defined(PR_RENDER_TEST_VULKAN)
-#include "pr/gpu_vulkan.h"
-#endif
-
 #include "tools/harness/harness.h"
 #include "tools/harness/harness_gpu.h"
 #include "tools/harness/harness_png.h"
@@ -175,12 +171,7 @@ void closeTarget(Target* target) {
 }
 
 uint32_t validationErrors(const Target& target) {
-#if defined(PR_RENDER_TEST_VULKAN)
-    if (target.backend == PrGpuBackend_Vulkan)
-        return prGpuVulkanValidationErrors(target.device);
-#endif
-    (void)target;
-    return 0;
+    return prGpuDeviceValidationErrors(target.device);
 }
 
 void readPicture(void* PR_NULLABLE context, PrPixelView texels) {

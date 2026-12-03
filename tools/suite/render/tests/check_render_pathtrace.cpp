@@ -109,16 +109,16 @@ void onEachTracer(Test test) {
     for (const TestDevice& device : testDevices()) {
         if ((prGpuDeviceInfo(device.device).features & PrGpuFeatureFlag_Bindless) == 0)
             continue;
-        PrStringView backend = prBackendName(prGpuSelectInterface(), device.backend);
+        PrStringView backend = device.backend;
         CAPTURE(backend);
-        uint32_t errors = validationErrors(device);
+        uint32_t errors = prGpuDeviceValidationErrors(device.device);
         const PrRenderRayTracing tracings[] = {PrRenderRayTracing_Auto, PrRenderRayTracing_Software};
         for (PrRenderRayTracing tracing : tracings) {
             CAPTURE(tracing);
             Tracer t(device, tracing);
             test(t);
         }
-        CHECK(validationErrors(device) == errors);
+        CHECK(prGpuDeviceValidationErrors(device.device) == errors);
     }
 }
 
@@ -981,7 +981,7 @@ TEST_CASE("each model's scattering samples the density that it states") {
     for (const TestDevice& device : testDevices()) {
         if ((prGpuDeviceInfo(device.device).features & PrGpuFeatureFlag_Bindless) == 0)
             continue;
-        PrStringView backend = prBackendName(prGpuSelectInterface(), device.backend);
+        PrStringView backend = device.backend;
         CAPTURE(backend);
         GpuFixture f(device);
         PrByteView bytes{kTestPathtraceScatterShaders, sizeof(kTestPathtraceScatterShaders)};

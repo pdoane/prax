@@ -1529,6 +1529,7 @@ PrGpuDevice* prGpuWebgpuCreate(const PrGpuDeviceOptions* PR_NULLABLE options) {
     d->pipelineGroupSizeFn = pipelineGroupSize;
     d->commandsBeginFn = commandsBegin;
     d->swapChainCreateFn = swapChainCreate;
+    d->validationErrorsFn = [](const PrGpuDevice* device) { return webgpuOf(device)->errors; };
     d->shaderTarget = PrGpuShaderTarget_Wgsl;
     d->info.backend = "WebGPU";
     d->info.adapter = "WebGPU";
@@ -1552,10 +1553,6 @@ PrGpuDevice* prGpuWebgpuCreate(const PrGpuDeviceOptions* PR_NULLABLE options) {
             gpuSharedDeviceFinish(d, PrStatus_NotSupported);
     }
     return d;
-}
-
-uint32_t prGpuWebgpuValidationErrors(const PrGpuDevice* device) {
-    return webgpuOf(device)->errors;
 }
 
 // A pipeline's slots are the stage's: its storage buffers, Buffer and RwBuffer slots alike, its sampled textures with

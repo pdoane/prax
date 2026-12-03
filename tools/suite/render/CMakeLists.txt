@@ -1,6 +1,6 @@
 # The checks of the prax-render suite (tools/suite/prax/render.py): lib/render, its frame renderers and the libraries
-# over it, drawn on each GPU device of the system and judged against closed forms, convergence, and what another
-# technique, tier or backend draws (tests/render_check.h). They are doctest binaries that the suite's runner drives,
+# over it, drawn on the GPU and judged against closed forms, convergence, and what another technique or binding tier
+# draws (tests/render_check.h). They are doctest binaries that the suite's runner drives,
 # and no unit test.
 
 # A doctest binary of checks, which links the tests' main() and the checks' fixture.
@@ -10,13 +10,6 @@ function(pr_render_checks name)
     target_link_libraries(${name} PRIVATE harness test_main prax::core_cpp prax::camera prax::gpu prax::gpu_select
                                           prax::render prax::render_forward prax::render_visbuffer
                                           prax::render_gbuffer prax::texture render_gbuffer_wide_shaders pr_warnings)
-    # The Vulkan backend and WebGPU count their validation's errors, which each check's fixture checks.
-    if (PR_GPU_VULKAN)
-        target_compile_definitions(${name} PRIVATE PR_RENDER_CHECK_VULKAN)
-    endif()
-    if (PR_GPU_WEBGPU)
-        target_compile_definitions(${name} PRIVATE PR_RENDER_CHECK_WEBGPU)
-    endif()
 endfunction()
 
 set(render_check_includes ${PROJECT_SOURCE_DIR}/lib/render/include ${PROJECT_SOURCE_DIR}/lib)

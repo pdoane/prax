@@ -173,7 +173,8 @@ struct PrGpuSwapChain {
 //
 // The backend's constructor fills the whole table before it returns. `stageFn` and `lostStatusFn` may be called from
 // then on. pr/gpu.h calls the others only once `stageFn` returns Ready, except `destroyFn`, which waits for the
-// creation. `lostStatusFn` returns Ok for a device that is not lost.
+// creation. `lostStatusFn` returns Ok for a device that is not lost. A null `validationErrorsFn` means that the backend
+// counts no validation errors.
 struct PrGpuDevice {
     void (*destroyFn)(PrGpuDevice* device);
     PrGpuDeviceInfo (*infoFn)(const PrGpuDevice* device);
@@ -182,6 +183,7 @@ struct PrGpuDevice {
     uint32_t (*inPlaceImportsFn)(const PrGpuDevice* device);
     PrGpuDeviceStage (*stageFn)(const PrGpuDevice* device);
     PrStatus (*lostStatusFn)(const PrGpuDevice* device);
+    uint32_t (*PR_NULLABLE validationErrorsFn)(const PrGpuDevice* device);
     void (*simulateLossFn)(PrGpuDevice* device);
     bool (*isCompleteFn)(const PrGpuDevice* device, PrGpuFence fence);
     void (*waitFn)(PrGpuDevice* device, PrGpuFence fence);

@@ -195,6 +195,10 @@ PrGpuDeviceInfo prGpuDeviceInfo(const PrGpuDevice* device) {
     return device->infoFn(device);
 }
 
+uint32_t prGpuDeviceValidationErrors(const PrGpuDevice* device) {
+    return device->validationErrorsFn != nullptr ? device->validationErrorsFn(device) : 0;
+}
+
 bool prGpuDeviceHasNative(const PrGpuDevice* device, PrGpuNativeKind kind) {
     return kind < PrGpuNativeKind_Count && created(device) && (device->nativeKindsFn(device) & (1u << kind)) != 0;
 }

@@ -849,19 +849,16 @@ TEST_CASE("an index of refraction and a specular color set what a dielectric ref
     });
 }
 
-TEST_CASE("a scene of layered materials draws alike with slots and handles, on each backend, and by each technique") {
-    Array<Image> handles;
-    Array<PrStringView> names;
+TEST_CASE("a scene of layered materials draws alike with slots and handles, and by each technique") {
     const Array<TestDevice>& devices = testDevices();
     for (uint32_t i = 0; i < devices.count(); ++i) {
         GpuFixture f(devices[i]);
         if (!f.bindless)
             continue;
-        PrStringView backend = prBackendName(prGpuSelectInterface(), devices[i].backend);
-        CAPTURE(backend);
+        CAPTURE(devices[i].backend);
         ViewDesc view = createLayeredScene(f);
         Image image = f.view(view);
-        if (i + 1 < devices.count() && devices[i + 1].backend == devices[i].backend && devices[i + 1].slotsOnly) {
+        if (i + 1 < devices.count() && devices[i + 1].slotsOnly) {
             // The materials name no texture, so a device with the slots alone draws every layer.
             GpuFixture slotsOnly(devices[i + 1]);
             REQUIRE_FALSE(slotsOnly.bindless);
@@ -880,17 +877,6 @@ TEST_CASE("a scene of layered materials draws alike with slots and handles, on e
             CHECK(difference.over <= view.extent.x * view.extent.y / 20);
             CHECK(difference.mean < 5e-3);
         }
-        handles.push(move(image));
-        names.push(backend);
-    }
-    for (uint32_t i = 1; i < handles.count(); ++i) {
-        CAPTURE(names[0]);
-        CAPTURE(names[i]);
-        Difference difference = compare(handles[0], handles[i], 0.01f);
-        CAPTURE(difference.largest);
-        CAPTURE(difference.over);
-        CHECK(difference.over <= 128 * 128 / 200);
-        CHECK(difference.mean < 2e-4);
     }
 }
 

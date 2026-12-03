@@ -260,6 +260,11 @@ PrStatus prGpuDeviceLostStatus(const PrGpuDevice* device);
 // Returns what the device is and what it can do. Before the device is ready, only the backend's name is set.
 PrGpuDeviceInfo prGpuDeviceInfo(const PrGpuDevice* device);
 
+// Returns the number of validation errors that the device has reported, on a backend that counts them, such as Vulkan's
+// layer and WebGPU's error scopes. Returns zero on a backend that does not, and on a device without validation
+// (PrGpuDeviceOptions::validation). Tests compare it before and after their work.
+uint32_t prGpuDeviceValidationErrors(const PrGpuDevice* device);
+
 // Returns true if the device hands out native objects of `kind`.
 bool prGpuDeviceHasNative(const PrGpuDevice* device, PrGpuNativeKind kind);
 

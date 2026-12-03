@@ -150,7 +150,6 @@ if (PR_DEVELOP)
         pr_page_tests(gpu tests/test_gpu.cpp tests/test_gpu_formats.cpp tests/test_gpu_graph.cpp tests/test_gpu_passes.cpp
             tests/test_gpu_c.c)
         target_link_libraries(gpu_page_tests PRIVATE prax::gpu_select prax::task)
-        target_compile_definitions(gpu_page_tests PRIVATE PR_GPU_TEST_WEBGPU)
         # The shaders that gpu_tests compiles, which a target of the same directory shares.
         target_sources(gpu_page_tests PRIVATE ${PROJECT_BINARY_DIR}/slang/gpu/tests/kTestGpuShaders.h
                                               ${PROJECT_BINARY_DIR}/slang/gpu/tests/kTestGpuPassShaders.h

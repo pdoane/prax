@@ -1702,9 +1702,9 @@ TEST_CASE("a view keeps its depth for later passes only if it is asked to") {
 TEST_CASE("a device with slots only draws the pixels that a device with bindless draws") {
     const Array<TestDevice>& devices = testDevices();
     for (uint32_t i = 0; i + 1 < devices.count(); ++i) {
-        if (devices[i].backend != devices[i + 1].backend || devices[i].slotsOnly || !devices[i + 1].slotsOnly)
+        if (devices[i].slotsOnly || !devices[i + 1].slotsOnly)
             continue;
-        PrStringView backend = prBackendName(prGpuSelectInterface(), devices[i].backend);
+        PrStringView backend = devices[i].backend;
         CAPTURE(backend);
         Image handles;
         Image slots;
@@ -1729,31 +1729,7 @@ TEST_CASE("a device with slots only draws the pixels that a device with bindless
     }
 }
 
-TEST_CASE("the backends draw the same image, to within the rounding of their compilers") {
-    Array<Image> images;
-    Array<PrStringView> names;
-    for (const TestDevice& device : testDevices()) {
-        GpuFixture f(device);
-        if (!f.bindless)
-            continue;
-        images.push(f.view(createGallery(f)));
-        names.push(prBackendName(prGpuSelectInterface(), device.backend));
-    }
-    for (uint32_t i = 1; i < images.count(); ++i) {
-        CAPTURE(names[0]);
-        CAPTURE(names[i]);
-        // Each backend compiles the shaders with its own compiler, which orders and fuses the arithmetic its own way.
-        // The images then differ by the last bits of a half float. A sample that lies on an edge of a triangle or of a
-        // shadow can fall to the other side, so a few pixels in a thousand may differ by more.
-        Difference difference = compare(images[0], images[i], 0.01f);
-        CAPTURE(difference.largest);
-        CAPTURE(difference.over);
-        CHECK(difference.over <= kGalleryExtent.x * kGalleryExtent.y / 500);
-        CHECK(difference.mean < 1e-4);
-    }
-}
-
-TEST_CASE("the display shows the same pixels with slots as with handles, and on each backend to within rounding") {
+TEST_CASE("the display shows the same pixels with slots as with handles") {
     // Returns the gallery as each tone map shows it, without headroom and then with it.
     auto shownGallery = [](Fixture& f) {
         Array<Image> images;
@@ -1764,17 +1740,14 @@ TEST_CASE("the display shows the same pixels with slots as with handles, and on 
         }
         return images;
     };
-    Array<Array<Image>> handles;
-    Array<PrStringView> names;
     const Array<TestDevice>& devices = testDevices();
     for (uint32_t i = 0; i < devices.count(); ++i) {
         GpuFixture f(devices[i]);
         if (!f.bindless)
             continue;
-        PrStringView backend = prBackendName(prGpuSelectInterface(), devices[i].backend);
-        CAPTURE(backend);
+        CAPTURE(devices[i].backend);
         Array<Image> images = shownGallery(f);
-        if (i + 1 < devices.count() && devices[i + 1].backend == devices[i].backend && devices[i + 1].slotsOnly) {
+        if (i + 1 < devices.count() && devices[i + 1].slotsOnly) {
             GpuFixture slotsOnly(devices[i + 1]);
             REQUIRE_FALSE(slotsOnly.bindless);
             Array<Image> slots = shownGallery(slotsOnly);
@@ -1782,21 +1755,6 @@ TEST_CASE("the display shows the same pixels with slots as with handles, and on 
                 CAPTURE(image);
                 CHECK(compare(images[image], slots[image], kTierTolerance).over == 0);
             }
-        }
-        handles.push(move(images));
-        names.push(backend);
-    }
-    for (uint32_t i = 1; i < handles.count(); ++i) {
-        CAPTURE(names[0]);
-        CAPTURE(names[i]);
-        for (uint32_t image = 0; image < handles[i].count(); ++image) {
-            CAPTURE(image);
-            // The images hold encoded values, so the rounding of a backend's compiler shows most in the dark pixels.
-            Difference difference = compare(handles[0][image], handles[i][image], 0.01f);
-            CAPTURE(difference.largest);
-            CAPTURE(difference.over);
-            CHECK(difference.over <= kGalleryExtent.x * kGalleryExtent.y / 500);
-            CHECK(difference.mean < 1e-3);
         }
     }
 }

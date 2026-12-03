@@ -774,6 +774,7 @@ PrGpuDevice* prGpuVulkanCreate(const PrGpuVulkanOptions* PR_NULLABLE options) {
     d->removed = removed;
     d->destroy = destroy;
     d->simulateLossFn = simulateLoss;
+    d->validationErrorsFn = [](const PrGpuDevice* device) { return vulkanDevice(device)->validationErrors.load(); };
     vulkanResourceFunctions(d);
     vulkanPipelineFunctions(d);
     vulkanCommandsFunctions(d);
@@ -782,10 +783,6 @@ PrGpuDevice* prGpuVulkanCreate(const PrGpuVulkanOptions* PR_NULLABLE options) {
     d->nativeKinds = 1u << PrGpuNativeKind_Vulkan;
     gpuSharedDeviceStart(d, d->options.pool, d->options.ready, d->options.readyContext);
     return d;
-}
-
-uint32_t prGpuVulkanValidationErrors(const PrGpuDevice* device) {
-    return vulkanDevice(device)->validationErrors.load();
 }
 
 PrGpuVulkanMemoryInfo prGpuVulkanMemoryInfo(const PrGpuDevice* device) {

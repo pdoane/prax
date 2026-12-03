@@ -1414,15 +1414,15 @@ The display draw applies an exposure, a tone map and sRGB's encoding.
 
 ## Testing
 
-The tests render small views offscreen and read them back as floats. They run on each backend that the system has a
-device for, with handles and with slots alone, under validation. A validation message fails a test. On the web, the
-page tests run them on WebGPU, with slots.
+The checks render small views offscreen and read them back as floats (`./dev.sh suite prax-render`). They run on the
+default backend, which `PR_BACKEND_GPU` chooses, with handles and with slots alone, under validation. A validation
+message fails a check. The unit tests check on the memory device what the library keeps and decides on the CPU.
 
 - **Against the equations.** A test computes what a pixel should hold and compares: a white furnace over each lobe and
   each layer, a mask's cutoff, the falloff of a light, a shadow's penumbra against the part of the light's disc in
   view, exposure against ISO 12232 and ISO 2720, the sky against its own integral and against published daylight, and
   deformation against the same arithmetic on the CPU.
-- **Against each other.** Slots are compared with handles, backend with backend, and each renderer with the forward
+- **Against each other.** Slots are compared with handles, and each renderer with the forward
   renderer away from geometric edges. The deferred renderer is compared through its wide layout, which loses nothing
   that the comparison can see. A comparison allows a difference only where the renderers differ by design, such as the
   derivatives that they give a material.
@@ -1432,10 +1432,8 @@ page tests run them on WebGPU, with slots.
 - **A shader set of the tests' own** has material types, shading models and tables that the library does not, so the
   tests draw what an application would add.
 - **`./dev.sh suite model`** draws each of Khronos's sample assets with every renderer and on both binding tiers.
-- **`PR_TEST_GPU_BACKENDS`** narrows the devices of a run to the backends that it names, separated by commas, as in
-  `PR_TEST_GPU_BACKENDS=metal,vulkan`. Every backend that the system has runs by default.
 
 `examples/render_features` has a page for each feature, as a small procedural scene. Its shader set adds material
 types, a shading model and a terrain of the example's own. `--page NAME --capture FILE` writes one page at a fixed
-time, `--list` names the pages, and `--visibility` and `--deferred` choose the renderer. Its tests draw every page with
-each renderer on each backend.
+time, `--list` names the pages, and `--visibility` and `--deferred` choose the renderer. Its checks draw every page with
+each renderer.

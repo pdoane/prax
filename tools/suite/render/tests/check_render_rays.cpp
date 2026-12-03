@@ -333,7 +333,7 @@ TEST_SUITE_BEGIN("render rays" * doctest::skip(!gpuTests()));
 
 TEST_CASE("rays through a ray scene meet what the reference meets, by its draws, in each form on each device") {
     for (const TestDevice& device : testDevices()) {
-        PrStringView backend = prBackendName(prGpuSelectInterface(), device.backend);
+        PrStringView backend = device.backend;
         CAPTURE(backend);
         CAPTURE(device.slotsOnly);
         bool rayQuery = (prGpuDeviceInfo(device.device).features & PrGpuFeatureFlag_RayQuery) != 0;

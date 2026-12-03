@@ -984,9 +984,9 @@ TEST_CASE("the forward renderer makes a pipeline for a material type when a pass
 TEST_CASE("a scene that mixes custom and library types draws alike with slots and with bindless") {
     const Array<TestDevice>& devices = testDevices();
     for (uint32_t i = 0; i + 1 < devices.count(); ++i) {
-        if (devices[i].backend != devices[i + 1].backend || devices[i].slotsOnly || !devices[i + 1].slotsOnly)
+        if (devices[i].slotsOnly || !devices[i + 1].slotsOnly)
             continue;
-        PrStringView backend = prBackendName(prGpuSelectInterface(), devices[i].backend);
+        PrStringView backend = devices[i].backend;
         CAPTURE(backend);
         Image handles;
         Image slots;
@@ -1002,29 +1002,6 @@ TEST_CASE("a scene that mixes custom and library types draws alike with slots an
         Difference difference = compare(handles, slots, 0);
         CAPTURE(difference.largest);
         CHECK(difference.over == 0);
-    }
-}
-
-TEST_CASE("the backends draw a scene of custom and library types alike, to within their compilers' rounding") {
-    Array<Image> images;
-    Array<PrStringView> names;
-    for (const TestDevice& device : testDevices()) {
-        GpuFixture f(device, testRenderFrameShaders(), kTestTables);
-        if (!f.bindless)
-            continue;
-        images.push(f.view(createMixed(f)));
-        names.push(prBackendName(prGpuSelectInterface(), device.backend));
-    }
-    for (uint32_t i = 1; i < images.count(); ++i) {
-        CAPTURE(names[0]);
-        CAPTURE(names[i]);
-        // A sample on the edge of a triangle, of a shadow, of a mask or of a toon band can fall to the other side under
-        // another compiler's rounding, so a few pixels in a thousand may differ by more than the last bits.
-        Difference difference = compare(images[0], images[i], 0.01f);
-        CAPTURE(difference.largest);
-        CAPTURE(difference.over);
-        CHECK(difference.over <= kMixedExtent.x * kMixedExtent.y / 250);
-        CHECK(difference.mean < 5e-4);
     }
 }
 

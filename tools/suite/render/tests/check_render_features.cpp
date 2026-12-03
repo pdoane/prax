@@ -1,7 +1,6 @@
 // Every page of the render features example, offscreen, as the tests of lib/render compare a scene: a device with the
 // slots alone draws the bytes that a device with handles draws, and the visibility buffer draws what the forward
-// renderer draws away from geometric edges. Each page is drawn at the time that a capture shows, on each backend that
-// the system has a device for, and on the web in a page, on its WebGPU, which has the slots alone.
+// renderer draws away from geometric edges. Each page is drawn at the time that a capture shows.
 
 #include "pr/array.h"
 #include "pr/camera.h"
@@ -485,9 +484,9 @@ TEST_CASE("every page draws with the path tracer") {
     for (const TestDevice& device : testDevices()) {
         if ((prGpuDeviceInfo(device.device).features & PrGpuFeatureFlag_Bindless) == 0)
             continue;
-        PrStringView backend = prBackendName(prGpuSelectInterface(), device.backend);
+        PrStringView backend = device.backend;
         CAPTURE(backend);
-        uint32_t errors = validationErrors(device);
+        uint32_t errors = prGpuDeviceValidationErrors(device.device);
         const PrRenderRayTracing tracings[] = {PrRenderRayTracing_Auto, PrRenderRayTracing_Software};
         for (PrRenderRayTracing tracing : tracings) {
             CAPTURE(int(tracing));
@@ -530,7 +529,7 @@ TEST_CASE("every page draws with the path tracer") {
             prRenderViewDestroy(traced);
             prRenderPathtraceDestroy(pathtrace);
         }
-        CHECK(validationErrors(device) == errors);
+        CHECK(prGpuDeviceValidationErrors(device.device) == errors);
     }
 }
 
@@ -539,19 +538,16 @@ TEST_CASE("every page draws alike with slots and with handles, and by every tech
     // The forward images of the last device with handles, by page, which the device of its backend with the slots alone
     // draws again.
     Array<Image> handles;
-    PrGpuBackend handlesBackend = PrGpuBackend_Default;
     for (const TestDevice& device : devices) {
-        PrStringView backend = prBackendName(prGpuSelectInterface(), device.backend);
+        PrStringView backend = device.backend;
         CAPTURE(backend);
         CAPTURE(device.slotsOnly);
-        uint32_t errors = validationErrors(device);
+        uint32_t errors = prGpuDeviceValidationErrors(device.device);
         {
             GpuFixture f(device, renderFeaturesFrameShaders());
-            bool compared = !f.bindless && device.backend == handlesBackend && handles.count() == pages().count();
-            if (f.bindless) {
+            bool compared = !f.bindless && handles.count() == pages().count();
+            if (f.bindless)
                 handles.clear();
-                handlesBackend = device.backend;
-            }
             for (uint32_t index = 0; index < pages().count(); ++index) {
                 const Page& page = pages()[index];
                 CAPTURE(page.name);
@@ -633,7 +629,7 @@ TEST_CASE("every page draws alike with slots and with handles, and by every tech
                 worldDestroy(f.render, &world);
             }
         }
-        CHECK(validationErrors(device) == errors);
+        CHECK(prGpuDeviceValidationErrors(device.device) == errors);
     }
 }
 
@@ -641,9 +637,9 @@ TEST_CASE("the probes page: its volume darkens the room that the walls enclose, 
     for (const TestDevice& device : testDevices()) {
         if ((prGpuDeviceInfo(device.device).features & PrGpuFeatureFlag_Bindless) == 0)
             continue;
-        PrStringView backend = prBackendName(prGpuSelectInterface(), device.backend);
+        PrStringView backend = device.backend;
         CAPTURE(backend);
-        uint32_t errors = validationErrors(device);
+        uint32_t errors = prGpuDeviceValidationErrors(device.device);
         {
             GpuFixture f(device, renderFeaturesFrameShaders(), {}, PrRenderRayTracing_Auto);
             World world;
@@ -700,7 +696,7 @@ TEST_CASE("the probes page: its volume darkens the room that the walls enclose, 
             }
             worldDestroy(f.render, &world);
         }
-        CHECK(validationErrors(device) == errors);
+        CHECK(prGpuDeviceValidationErrors(device.device) == errors);
     }
 }
 
@@ -726,9 +722,9 @@ TEST_CASE("the probes page against the path tracer: the volume converges to the 
     for (const TestDevice& device : testDevices()) {
         if ((prGpuDeviceInfo(device.device).features & PrGpuFeatureFlag_Bindless) == 0)
             continue;
-        PrStringView backend = prBackendName(prGpuSelectInterface(), device.backend);
+        PrStringView backend = device.backend;
         CAPTURE(backend);
-        uint32_t errors = validationErrors(device);
+        uint32_t errors = prGpuDeviceValidationErrors(device.device);
         {
             GpuFixture f(device, renderFeaturesFrameShaders(), {}, PrRenderRayTracing_Auto);
             World world;
@@ -808,7 +804,7 @@ TEST_CASE("the probes page against the path tracer: the volume converges to the 
             CHECK(lit.mean < unlit.mean);
             worldDestroy(f.render, &world);
         }
-        CHECK(validationErrors(device) == errors);
+        CHECK(prGpuDeviceValidationErrors(device.device) == errors);
     }
 }
 
@@ -824,9 +820,9 @@ TEST_CASE("the sun page against the path tracer: an image's sun as a light keeps
     for (const TestDevice& device : testDevices()) {
         if ((prGpuDeviceInfo(device.device).features & PrGpuFeatureFlag_Bindless) == 0)
             continue;
-        PrStringView backend = prBackendName(prGpuSelectInterface(), device.backend);
+        PrStringView backend = device.backend;
         CAPTURE(backend);
-        uint32_t errors = validationErrors(device);
+        uint32_t errors = prGpuDeviceValidationErrors(device.device);
         {
             GpuFixture f(device, renderFeaturesFrameShaders(), {}, PrRenderRayTracing_Auto);
             World world;
@@ -880,7 +876,7 @@ TEST_CASE("the sun page against the path tracer: an image's sun as a light keeps
             writeDifference(lit, reference, "sun_difference");
             worldDestroy(f.render, &world);
         }
-        CHECK(validationErrors(device) == errors);
+        CHECK(prGpuDeviceValidationErrors(device.device) == errors);
     }
 }
 
@@ -909,9 +905,9 @@ TEST_CASE("the sun's room against the path tracer: the patch through a screen, a
     for (const TestDevice& device : testDevices()) {
         if ((prGpuDeviceInfo(device.device).features & PrGpuFeatureFlag_Bindless) == 0)
             continue;
-        PrStringView backend = prBackendName(prGpuSelectInterface(), device.backend);
+        PrStringView backend = device.backend;
         CAPTURE(backend);
-        uint32_t errors = validationErrors(device);
+        uint32_t errors = prGpuDeviceValidationErrors(device.device);
         const char* screens[2] = {"masked bars", "blended sheet"};
         for (uint32_t pass = 0; pass < 2; ++pass) {
             CAPTURE(pass);
@@ -996,7 +992,7 @@ TEST_CASE("the sun's room against the path tracer: the patch through a screen, a
             writeCapture(lit, format("sun_room_{}", pass));
             worldDestroy(f.render, &world);
         }
-        CHECK(validationErrors(device) == errors);
+        CHECK(prGpuDeviceValidationErrors(device.device) == errors);
     }
 }
 
@@ -1045,10 +1041,10 @@ TEST_CASE("two views of the terrain in one frame draw it at the detail of each")
 
 TEST_CASE("the rays page traced: the forward renderer's surfaces, its shadows, and occlusion that converges") {
     for (const TestDevice& device : testDevices()) {
-        PrStringView backend = prBackendName(prGpuSelectInterface(), device.backend);
+        PrStringView backend = device.backend;
         CAPTURE(backend);
         CAPTURE(device.slotsOnly);
-        uint32_t errors = validationErrors(device);
+        uint32_t errors = prGpuDeviceValidationErrors(device.device);
         {
             GpuFixture f(device, renderFeaturesFrameShaders(), {}, PrRenderRayTracing_Auto);
             World world;
@@ -1185,7 +1181,7 @@ TEST_CASE("the rays page traced: the forward renderer's surfaces, its shadows, a
             prRenderRaySceneDestroy(run.rays);
             worldDestroy(f.render, &world);
         }
-        CHECK(validationErrors(device) == errors);
+        CHECK(prGpuDeviceValidationErrors(device.device) == errors);
     }
 }
 

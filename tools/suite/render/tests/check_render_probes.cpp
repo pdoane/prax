@@ -235,14 +235,14 @@ void onBindlessDevices(PrRenderRayTracing mode, Test test) {
         bool bindless = (prGpuDeviceInfo(device.device).features & PrGpuFeatureFlag_Bindless) != 0;
         if (!bindless)
             continue;
-        PrStringView backend = prBackendName(prGpuSelectInterface(), device.backend);
+        PrStringView backend = device.backend;
         CAPTURE(backend);
-        uint32_t errors = validationErrors(device);
+        uint32_t errors = prGpuDeviceValidationErrors(device.device);
         {
             GpuFixture f(device, testShaders(), kTables, mode);
             test(f);
         }
-        CHECK(validationErrors(device) == errors);
+        CHECK(prGpuDeviceValidationErrors(device.device) == errors);
     }
 }
 
@@ -522,7 +522,7 @@ TEST_CASE("ray queries and the scene in buffers give the same probes, and every 
         PrGpuFeatureFlags features = prGpuDeviceInfo(device.device).features;
         if ((features & PrGpuFeatureFlag_Bindless) == 0)
             continue;
-        PrStringView backend = prBackendName(prGpuSelectInterface(), device.backend);
+        PrStringView backend = device.backend;
         CAPTURE(backend);
         Array<Image> images;
         const PrRenderRayTracing modes[] = {PrRenderRayTracing_Auto, PrRenderRayTracing_Software};
@@ -566,7 +566,7 @@ TEST_CASE("the cost of a frame's update of every probe, by ray queries and in bu
         PrGpuFeatureFlags features = prGpuDeviceInfo(device.device).features;
         if ((features & PrGpuFeatureFlag_Bindless) == 0)
             continue;
-        PrStringView backend = prBackendName(prGpuSelectInterface(), device.backend);
+        PrStringView backend = device.backend;
         CAPTURE(backend);
         const PrRenderRayTracing modes[] = {PrRenderRayTracing_Auto, PrRenderRayTracing_Software};
         for (PrRenderRayTracing mode : modes) {

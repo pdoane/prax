@@ -3,11 +3,11 @@
 
 The checks are doctest cases in the harnesses that tools/suite/render builds: render_checks for lib/render, its frame
 renderers and the path tracer, model_checks for lib/model and its USD, and features_checks for the render_features
-example's pages. Each judges what it drew by itself (tools/suite/render/tests/render_check.h), on every device that
-the build and the system have. A case is a check, keyed `<file>:<n>`: its source file without `check_` and the place
-of the check in it, counted from 0. A part of the suite is a file. Each check runs in a process of its own, the
-checks that took longest the last time first, whose times the build keeps (prax-render-times.json). The checks share
-the GPU, so a few run at once: PR_RENDER_CHECKS, 3 by default.
+example's pages. Each judges what it drew by itself (tools/suite/render/tests/render_check.h), on the default GPU
+backend at both binding tiers; PR_BACKEND_GPU chooses another backend (pr/gpu_select.h). A case is a check, keyed
+`<file>:<n>`: its source file without `check_` and the place of the check in it, counted from 0. A part of the suite is
+a file. Each check runs in a process of its own, the checks that took longest the last time first, whose times the
+build keeps (prax-render-times.json). The checks share the GPU, so a few run at once: PR_RENDER_CHECKS, 3 by default.
 
 The run fails on a case that fails without an entry in the errata, a recorded case that passes, or an entry that names
 no case.

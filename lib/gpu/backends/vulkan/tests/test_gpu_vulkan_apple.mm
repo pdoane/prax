@@ -62,6 +62,6 @@ TEST_CASE("vulkan captures a frame into the swap chain's own texture, which neve
         CHECK(captured.first[0] + captured.first[2] == 0);
         prGpuSwapChainDestroy(swapChain);
     }
-    CHECK(prGpuVulkanValidationErrors(device) == 0);
+    CHECK(prGpuDeviceValidationErrors(device) == 0);
     prGpuDeviceDestroy(device);
 }

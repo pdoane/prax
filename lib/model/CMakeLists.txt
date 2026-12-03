@@ -66,7 +66,4 @@ if (PR_DEVELOP)
                                                prax::model_select prax::texture prax::texture_select
                                                prax::render prax::render_forward prax::render_visbuffer
                                                prax::render_gbuffer harness_png)
-    if (PR_GPU_VULKAN)
-        target_compile_definitions(model_corpus PRIVATE PR_RENDER_TEST_VULKAN)
-    endif()
 endif()

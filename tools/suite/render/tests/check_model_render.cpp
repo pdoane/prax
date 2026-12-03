@@ -495,9 +495,7 @@ TEST_CASE("a model draws the same pixels on a device with the slots alone as on 
         prModelDestroy(model);
     }
     for (uint32_t i = 1; i < images.count(); ++i) {
-        if (devices[i].backend != devices[i - 1].backend)
-            continue;
-        PrStringView backend = prBackendName(prGpuSelectInterface(), devices[i].backend);
+        PrStringView backend = devices[i].backend;
         CAPTURE(backend);
         Difference difference = compare(images[i - 1], images[i], 0);
         CHECK(difference.over == 0);
