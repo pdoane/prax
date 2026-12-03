@@ -45,8 +45,13 @@ struct LottieExpressions {
 namespace {
 
 // The stack size available to an expression's JavaScript before it is stopped. It is four times as large under
-// AddressSanitizer, which makes every stack frame larger.
+// AddressSanitizer, which makes every stack frame larger, and under MSVC, which gives QuickJS's interpreter a frame of
+// several KB.
+#if defined(_MSC_VER) && !defined(__clang__)
+constexpr size_t kExpressionStackSize = 4 * 1024 * 1024;
+#else
 constexpr size_t kExpressionStackSize = (PR_ADDRESS_SANITIZER ? 4 : 1) * 1024 * 1024;
+#endif
 
 // The maximum number of floats in a value converted into JavaScript.
 constexpr uint32_t kExpressionMaxFloats = 1u << 20;
