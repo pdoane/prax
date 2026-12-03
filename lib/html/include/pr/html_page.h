@@ -294,10 +294,13 @@ PrDomAgent* prHtmlPageAgent(PrHtmlPage* page);
 // response's headers, or null for none. The XML parser parses an XML MIME type (mimesniff/#xml-mime-type). Another
 // image type, or a video or audio type, makes a media document (html/#read-media). Its one element fetches the resource
 // at `url`, and `source` is not read. Markdown (text/markdown) makes an HTML document whose body holds what
-// prHtmlSetMarkdown gives, with lib/markdown's default options, and the document runs no script. The HTML parser parses
-// any other type, or a response without a Content-Type. The first language of the Content-Language header is the
-// document's default language if no pragma sets one (html/#pragma-set-default-language). If an XML document is not
-// well-formed, its content is replaced with a parsererror element that describes the error, in the same way as for
+// prHtmlSetMarkdown gives, with lib/markdown's default options, and the document runs no script. A JavaScript or JSON
+// type, text/css, text/plain or text/vtt makes a text document (html/#read-text), whose body holds `source` as the text
+// of a pre element. The HTML parser parses text/html, or a response without a Content-Type. Any other type, such as
+// application/pdf, is not shown: the call returns NotSupported and leaves the current Document in place, as a
+// navigation to such a resource does (html/#navigate-non-Document). The first language of the Content-Language header
+// is the document's default language if no pragma sets one (html/#pragma-set-default-language). If an XML document is
+// not well-formed, its content is replaced with a parsererror element that describes the error, in the same way as for
 // DOMParser.
 //
 // The parse waits in tasks for each script that blocks it and is fetched, and the end of the load waits for whatever

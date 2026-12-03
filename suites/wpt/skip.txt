@@ -25,9 +25,9 @@ html/semantics/tabular-data/processing-model-1/span-limits.html
     span 65,534 rows and more, which take a run seconds of DOM work and layout to check a clamp.
 
 html/semantics/embedded-content/the-img-element/list-of-available-images-does-not-coalesce-in-flight-requests.sub.tentative.html
-    a result that varies between runs: the test usually fails and occasionally passes. whatwg/html#7005 is open on
-    whether an in-flight image request enters the list of available images, and the test says itself that no browser
-    keeps two requests for the same image apart, as it expects.
+    a result that varies between runs, from a race in the server: the engine sends both image requests, but the
+    handler (resources/image-and-stash.py) increments its count as a take and a put with no lock, so two requests
+    that arrive together usually count once. Two plain HTTP clients sending them together lose a count most times.
 
 media-source/mediasource-appendbuffer-quota-exceeded.html
     a denial of service: it appends media until the source buffer's quota refuses more, so its cost is the quota.

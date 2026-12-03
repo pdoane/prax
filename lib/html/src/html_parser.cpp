@@ -3067,6 +3067,15 @@ void htmlParserOpen(HtmlParser* parser) {
     parser->tokenizer.open = true;
 }
 
+void htmlParserOpenText(HtmlParser* parser) {
+    htmlParserOpen(parser);
+    htmlTokenizerMakeTag(&parser->tokenizer, HtmlTokenKind_StartTag, "pre");
+    htmlParserProcess(parser);
+    htmlTokenizerMakeCharacters(&parser->tokenizer, "\n");
+    htmlParserProcess(parser);
+    htmlTokenizerSetState(&parser->tokenizer, HtmlState_Plaintext, PrStringView{});
+}
+
 void htmlParserAppend(HtmlParser* parser, PrStringView text) {
     htmlTokenizerAppend(&parser->tokenizer, text);
     if (!parser->paused)

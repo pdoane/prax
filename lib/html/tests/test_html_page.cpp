@@ -1700,3 +1700,118 @@ TEST_CASE("a click on a details element's summary opens and closes it, and each 
     CHECK(toggles.states == Array<String>({"closed>open", "open>closed", "closed>closed"}));
     prHtmlPageDestroy(page);
 }
+
+TEST_CASE("a text type loads as a text document, whose pre holds the text without parsing it as markup") {
+    constexpr PrStringView kTypes[] = {"text/plain", "text/css", "application/json", "text/javascript", "text/vtt"};
+    for (PrStringView type : kTypes) {
+        CAPTURE(String(type));
+        PrHtmlPage* page = prHtmlPageCreate(nullptr);
+        PrHtmlResponseHeaders headers{.contentType = type};
+        REQUIRE(prHtmlPageLoad(page, "<b>a</b> &amp;\n", "https://example.test/a", &headers) == PrStatus_Ok);
+        PrRawString html = prHtmlOuterHtml(prDomDocumentElement(prHtmlWindowDocument(prHtmlPageWindow(page))));
+        CHECK(prRawStringView(&html) ==
+            "<html><head></head><body><pre>&lt;b&gt;a&lt;/b&gt; &amp;amp;\n</pre></body></html>");
+        prRawStringReset(&html);
+        prHtmlPageDestroy(page);
+    }
+}
+
+TEST_CASE("a type that the engine does not render leaves the document in place, for a load and for an iframe") {
+    TestFetcher fetcher;
+    fetcher.answer = [&](PrFetchInterceptRequest* request) {
+        fetcher.respondTo(request, "%PDF-1.4", 200, "application/pdf");
+    };
+    PrHtmlHost host = prHtmlHostDefault();
+    host.fetcher = fetcher.fetcher;
+    PrHtmlPage* page = prHtmlPageCreate(&host);
+    REQUIRE(prHtmlPageLoad(page, "<iframe src=doc.pdf></iframe>", "https://example.test/", nullptr) == PrStatus_Ok);
+    fetcher.settle(prHtmlPageAgent(page));
+    PrHtmlWindow* frame = prHtmlWindowFrame(prHtmlPageWindow(page), 0);
+    REQUIRE(frame != nullptr);
+    PrRawString url = prDomDocumentUrl(prHtmlWindowDocument(frame));
+    CHECK(prRawStringView(&url) == "about:blank");
+    prRawStringReset(&url);
+    PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
+    PrHtmlResponseHeaders headers{.contentType = "application/pdf"};
+    CHECK(prHtmlPageLoad(page, "%PDF-1.4", "https://example.test/doc.pdf", &headers) == PrStatus_NotSupported);
+    CHECK(prHtmlWindowDocument(prHtmlPageWindow(page)) == document);
+    prHtmlPageDestroy(page);
+}
+
+TEST_CASE("a navigation's response without a type has the type that its bytes are sniffed as") {
+    struct Case {
+        PrStringView body;
+        PrStringView contentType;
+        PrStringView options;
+        PrStringView documentType; // the type of the document that the navigation shows, or the null view for none
+    };
+    constexpr PrStringView kNone{nullptr, 0};
+    const Case kCases[] = {
+        {"<p>markup", kNone, kNone, "text/html"},
+        {"plain words", kNone, kNone, "text/plain"},
+        {"<p>markup", "*/*", kNone, "text/html"},
+        // An unknown type that opts out of sniffing is never sniffed as HTML.
+        {"<p>markup", kNone, "nosniff", "text/plain"},
+        // Binary bytes are handed off, and the navigable keeps its document.
+        {"\x01\x02\x03", kNone, kNone, kNone},
+    };
+    for (const Case& c : kCases) {
+        CAPTURE(String(c.body));
+        CAPTURE(String(c.options));
+        TestFetcher fetcher;
+        fetcher.answer = [&](PrFetchInterceptRequest* request) {
+            PrFetchHeader headers[2];
+            uint32_t count = 0;
+            if (c.contentType.data != nullptr)
+                headers[count++] = PrFetchHeader{"Content-Type", c.contentType};
+            if (c.options.data != nullptr)
+                headers[count++] = PrFetchHeader{"X-Content-Type-Options", c.options};
+            fetcher.respondWith(request, PrFetchInterceptResponse{
+                .status = 200,
+                .headers = headers,
+                .headerCount = count,
+                .body = prStringBytes(c.body),
+            });
+        };
+        PrHtmlHost host = prHtmlHostDefault();
+        host.fetcher = fetcher.fetcher;
+        PrHtmlPage* page = prHtmlPageCreate(&host);
+        REQUIRE(prHtmlPageNavigate(page, "https://example.test/resource") == PrStatus_Ok);
+        fetcher.settle(prHtmlPageAgent(page));
+        PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
+        PrRawString url = prDomDocumentUrl(document);
+        if (c.documentType.data == nullptr) {
+            CHECK(prRawStringView(&url) == "about:blank");
+        } else {
+            CHECK(prRawStringView(&url) == "https://example.test/resource");
+            CHECK(String(prDomDocumentContentType(document)) == String(c.documentType));
+        }
+        prRawStringReset(&url);
+        prHtmlPageDestroy(page);
+    }
+}
+
+TEST_CASE("an iframe's source without a type has the type that its bytes are sniffed as") {
+    TestFetcher fetcher;
+    fetcher.answer = [&](PrFetchInterceptRequest* request) {
+        if (prStringEndsWith(TestFetcher::urlOf(request), "/text"))
+            fetcher.respondTo(request, "plain words");
+        else
+            fetcher.respondTo(request, "\x01\x02\x03");
+    };
+    PrHtmlHost host = prHtmlHostDefault();
+    host.fetcher = fetcher.fetcher;
+    PrHtmlPage* page = prHtmlPageCreate(&host);
+    REQUIRE(prHtmlPageLoad(page, "<iframe src=text></iframe><iframe src=binary></iframe>", "https://example.test/",
+        nullptr) == PrStatus_Ok);
+    fetcher.settle(prHtmlPageAgent(page));
+    PrHtmlWindow* text = prHtmlWindowFrame(prHtmlPageWindow(page), 0);
+    PrHtmlWindow* binary = prHtmlWindowFrame(prHtmlPageWindow(page), 1);
+    REQUIRE(text != nullptr);
+    REQUIRE(binary != nullptr);
+    CHECK(prDomDocumentContentType(prHtmlWindowDocument(text)) == "text/plain");
+    PrRawString url = prDomDocumentUrl(prHtmlWindowDocument(binary));
+    CHECK(prRawStringView(&url) == "about:blank");
+    prRawStringReset(&url);
+    prHtmlPageDestroy(page);
+}

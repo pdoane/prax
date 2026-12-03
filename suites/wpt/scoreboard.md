@@ -218,12 +218,12 @@ their rows; the diff of a change to it is what the change did.
 | focus                                               |     17/43 |         10/51 |   19.6% |
 | gif                                                 |       1/1 |           0/1 |    0.0% |
 | html-ruby-extensions                                |     84/84 |          4/84 |    4.7% |
-| html/browsers                                       |   570/770 |      794/2353 |   33.7% |
+| html/browsers                                       |   570/770 |      796/2353 |   33.8% |
 | html/canvas                                         | 2652/2876 |     1769/5247 |   33.7% |
 | html/dom                                            |   343/353 |   61869/66723 |   92.7% |
 | html/editing                                        |   122/254 |       523/846 |   61.8% |
 | html/embedded-content                               |       1/1 |           0/2 |    0.0% |
-| html/infrastructure                                 |   123/148 |      822/1135 |   72.4% |
+| html/infrastructure                                 |   123/148 |      823/1135 |   72.5% |
 | html/interaction                                    |   199/201 |       397/765 |   51.8% |
 | html/links                                          |       6/7 |           4/7 |   57.1% |
 | html/meta                                           |       0/1 |           0/1 |    0.0% |
@@ -264,7 +264,7 @@ their rows; the diff of a change to it is what the change did.
 | workers/multi-globals                               |       1/1 |           0/1 |    0.0% |
 | workers/same-site-cookies                           |       6/6 |           0/6 |    0.0% |
 | workers/semantics                                   |     23/29 |          0/32 |    0.0% |
-| **total**                                           | 8406/9539 | 129242/157306 |   82.1% |
+| **total**                                           | 8406/9539 | 129245/157306 |   82.1% |
 
 ## infrastructure
 
@@ -309,8 +309,8 @@ their rows; the diff of a change to it is what the change did.
 |----------------------|------:|----------:|--------:|
 | mimesniff/media      |   1/1 |     42/42 |  100.0% |
 | mimesniff/mime-types |   2/2 | 1072/1939 |   55.2% |
-| mimesniff/sniffing   |   3/3 |       2/7 |   28.5% |
-| **total**            |   6/6 | 1116/1988 |   56.1% |
+| mimesniff/sniffing   |   3/3 |       4/7 |   57.1% |
+| **total**            |   6/6 | 1118/1988 |   56.2% |
 
 ## networking
 
@@ -333,7 +333,7 @@ their rows; the diff of a change to it is what the change did.
 | fetch/content-disposition          |       2/2 |         8/8 |  100.0% |
 | fetch/content-encoding             |     13/13 |        9/36 |   25.0% |
 | fetch/content-length               |       4/4 |       26/40 |   65.0% |
-| fetch/content-type                 |       4/4 |     129/154 |   83.7% |
+| fetch/content-type                 |       4/4 |     147/154 |   95.4% |
 | fetch/corb                         |     20/22 |       37/85 |   43.5% |
 | fetch/cross-origin-resource-policy |       9/9 |       48/48 |  100.0% |
 | fetch/data-urls                    |       3/3 |     120/161 |   74.5% |
@@ -374,7 +374,7 @@ their rows; the diff of a change to it is what the change did.
 | websockets/security                |       4/4 |         2/4 |   50.0% |
 | websockets/stream                  |     21/21 |       0/159 |    0.0% |
 | websockets/unload-a-document       |     11/11 |        0/11 |    0.0% |
-| **total**                          | 2354/2581 | 10867/18660 |   58.2% |
+| **total**                          | 2354/2581 | 10885/18660 |   58.3% |
 
 ## performance
 
