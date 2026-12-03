@@ -3418,9 +3418,11 @@ constexpr JSCFunctionListEntry kPointerEventProto[] = {
     PR_JS_MAGIC_GET("pointerType", pointerMember, PointerMember_PointerType),
     PR_JS_MAGIC_GET("isPrimary", pointerMember, PointerMember_IsPrimary),
     PR_JS_MAGIC_GET("persistentDeviceId", pointerMember, PointerMember_PersistentDeviceId),
-    PR_JS_MAGIC("getCoalescedEvents", 0, pointerEvents, 0),
     PR_JS_MAGIC("getPredictedEvents", 0, pointerEvents, 1),
 };
+
+// The [SecureContext] members of PointerEvent.
+constexpr JSCFunctionListEntry kPointerEventSecure[] = {PR_JS_MAGIC("getCoalescedEvents", 0, pointerEvents, 0)};
 
 constexpr JSCFunctionListEntry kKeyboardEventProto[] = {
     PR_JS_TAG("KeyboardEvent"),
@@ -3861,6 +3863,7 @@ constexpr JsClassDefinition kClasses[] = {
     {
         PR_JS_CLASS("PointerEvent", prJsDomPointerEventClass, jsViewFinalizer<&prJsDomPointerEventClass>,
             kPointerEventProto),
+        PR_JS_SECURE(kPointerEventSecure),
         .constructor = pointerEventConstruct,
         .length = 1,
         .base = &prJsDomMouseEventClass,

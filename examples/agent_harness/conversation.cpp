@@ -477,13 +477,18 @@ void Conversation::makePage() {
     ++revision;
 }
 
-// Every iframe, at any depth, runs its scripts in the engine, as far as its sandbox allows.
-void Conversation::frameHost(void* PR_NULLABLE context, PrHtmlPage*, PrHtmlHost* child) {
-    Conversation* c = static_cast<Conversation*>(context);
+// An iframe of the page runs its scripts in the engine, as far as its sandbox allows.
+void Conversation::frameHost(void* PR_NULLABLE context, PrHtmlPage* parent, PrHtmlHost* child) {
+    nestedFrameHost(context, parent, child);
+    *child = prJsHtmlEngineHost(static_cast<Conversation*>(context)->engine, child, PrJsHtmlScripting_Enabled);
+}
+
+// Every iframe, at any depth, fetches through the conversation's network. A nested iframe needs no engine host from
+// here, because the engine gives each nested iframe its own realm.
+void Conversation::nestedFrameHost(void* PR_NULLABLE context, PrHtmlPage*, PrHtmlHost* child) {
     child->context = context;
-    child->frame = frameHost;
-    child->fetcher = c->network;
-    *child = prJsHtmlEngineHost(c->engine, child, PrJsHtmlScripting_Enabled);
+    child->frame = nestedFrameHost;
+    child->fetcher = static_cast<Conversation*>(context)->network;
 }
 
 // The engine goes before the page, since its scripts hold the visuals' documents, and with them the textures of their

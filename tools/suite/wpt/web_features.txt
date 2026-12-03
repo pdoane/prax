@@ -345,6 +345,7 @@ intersection-observer-v2                         open
 inverted-colors                                  build
 invoker-commands                                 build
 is                                               build
+is-secure-context                                build
 isolation                                        build
 js-modules                                       quickjs
 js-modules-shared-workers                        quickjs

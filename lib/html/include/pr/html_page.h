@@ -153,8 +153,9 @@ typedef struct PrHtmlHost {
     void (*PR_NULLABLE openWindow)(void* PR_NULLABLE context, PrHtmlPage* page, PrStringView url);
 
     // Called when the page's window opens, which prHtmlPageWindow then returns: once the page is created, before
-    // anything loads in it, and each time a navigation commits a document, which has a window of its own
-    // (html/#initialise-the-document-object).
+    // anything loads in it, and each time a navigation commits a document that has a window of its own, which is every
+    // document but one that takes the window of the initial about:blank by having its origin
+    // (html/#initialise-the-document-object). The document has its URL by then.
     void (*PR_NULLABLE windowOpened)(void* PR_NULLABLE context, PrHtmlPage* page);
 
     // Called when a document commits, once its window's time origin is set and before any of its content runs. A host

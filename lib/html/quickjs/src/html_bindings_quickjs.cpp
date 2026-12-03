@@ -2175,6 +2175,14 @@ JSValue windowOrigin(JSContext* ctx, JSValueConst windowObject, int) {
     return value;
 }
 
+// html/#dom-issecurecontext
+JSValue windowIsSecureContext(JSContext* ctx, JSValueConst windowObject) {
+    PrHtmlWindow* window = jsThis<PrHtmlWindow>(ctx, windowObject, htmlWindowClass);
+    if (window == nullptr)
+        return JS_EXCEPTION;
+    return JS_NewBool(ctx, prHtmlWindowIsSecureContext(window));
+}
+
 // The [Replaceable] measures of the viewport (cssom-view-1/#extensions-to-the-window-interface), selected by the magic
 // by which setReplaceable names them.
 JSValue viewportGet(JSContext* ctx, JSValueConst windowObject, int magic) {
@@ -3975,8 +3983,10 @@ constexpr JSCFunctionListEntry kNavigatorProto[] = {
     PR_JS_METHOD("sendBeacon", 1, navigatorSendBeacon),
     PR_JS_GET("hardwareConcurrency", navigatorHardwareConcurrency),
     PR_JS_GET("maxTouchPoints", navigatorMaxTouchPoints),
-    PR_JS_GET("preferences", preferences),
 };
+
+// The [SecureContext] members of Navigator.
+constexpr JSCFunctionListEntry kNavigatorSecure[] = {PR_JS_GET("preferences", preferences)};
 
 constexpr JSCFunctionListEntry kScreenProto[] = {
     PR_JS_TAG("Screen"),
@@ -4001,8 +4011,10 @@ constexpr JSCFunctionListEntry kScreenOrientationProto[] = {
 constexpr JSCFunctionListEntry kCryptoProto[] = {
     PR_JS_TAG("Crypto"),
     PR_JS_METHOD("getRandomValues", 1, cryptoGetRandomValues),
-    PR_JS_METHOD("randomUUID", 0, cryptoRandomUuid),
 };
+
+// The [SecureContext] members of Crypto.
+constexpr JSCFunctionListEntry kCryptoSecure[] = {PR_JS_METHOD("randomUUID", 0, cryptoRandomUuid)};
 
 constexpr JSCFunctionListEntry kPreferenceManagerProto[] = {
     PR_JS_TAG("PreferenceManager"),
@@ -4092,6 +4104,7 @@ constexpr JSCFunctionListEntry kWindowProto[] = {
     PR_JS_MAGIC_GET_SET("devicePixelRatio", viewportGet, setReplaceable, 8),
     PR_JS_MAGIC_GET_SET("length", windowLength, setReplaceable, 9),
     PR_JS_MAGIC_GET_SET("origin", windowOrigin, setReplaceable, 10),
+    PR_JS_GET("isSecureContext", windowIsSecureContext),
     PR_JS_MAGIC_GET_SET("scrollX", viewportGet, setReplaceable, 3),
     PR_JS_MAGIC_GET_SET("scrollY", viewportGet, setReplaceable, 4),
     PR_JS_MAGIC_GET_SET("pageXOffset", viewportGet, setReplaceable, 5),
@@ -4293,7 +4306,10 @@ constexpr JsClassDefinition kClasses[] = {
         .length = 1,
         .base = &prJsDomEventClass,
     },
-    {PR_JS_CLASS("Navigator", htmlNavigatorClass, jsViewFinalizer<&htmlNavigatorClass>, kNavigatorProto)},
+    {
+        PR_JS_CLASS("Navigator", htmlNavigatorClass, jsViewFinalizer<&htmlNavigatorClass>, kNavigatorProto),
+        PR_JS_SECURE(kNavigatorSecure),
+    },
     {PR_JS_CLASS("Screen", htmlScreenClass, jsViewFinalizer<&htmlScreenClass>, kScreenProto)},
     {
         PR_JS_CLASS("ScreenOrientation", htmlScreenOrientationClass,
@@ -4319,16 +4335,21 @@ constexpr JsClassDefinition kClasses[] = {
         .base = &prJsDomEventTargetClass,
         .references = &kTargetReferences,
     },
-    {PR_JS_CLASS("Crypto", htmlCryptoClass, jsViewFinalizer<&htmlCryptoClass>, kCryptoProto)},
+    {
+        PR_JS_CLASS("Crypto", htmlCryptoClass, jsViewFinalizer<&htmlCryptoClass>, kCryptoProto),
+        PR_JS_SECURE(kCryptoSecure),
+    },
     {
         PR_JS_CLASS("PreferenceManager", htmlPreferenceManagerClass,
-            jsViewFinalizer<&htmlPreferenceManagerClass>, kPreferenceManagerProto)
+            jsViewFinalizer<&htmlPreferenceManagerClass>, kPreferenceManagerProto),
+        .secureContext = true,
     },
     {
         PR_JS_CLASS("PreferenceObject", htmlPreferenceObjectClass,
             jsViewFinalizer<&htmlPreferenceObjectClass>, kPreferenceObjectProto),
         .base = &prJsDomEventTargetClass,
         .references = &kTargetReferences,
+        .secureContext = true,
     },
     {
         PR_JS_CLASS("Performance", htmlPerformanceClass, jsViewFinalizer<&htmlPerformanceClass>, kPerformanceProto),

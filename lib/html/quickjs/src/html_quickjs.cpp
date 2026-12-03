@@ -109,6 +109,10 @@ JsHtmlRealm* realmOf(JSContext* ctx) {
     return static_cast<JsHtmlRealm*>(JS_GetContextOpaque(ctx));
 }
 
+// Returns true if a realm is a secure context (jsSetSecureContextQuery): its window is one, or it has no window, as the
+// engine's own realm has none.
+bool realmIsSecure(JSContext* ctx);
+
 // The current time that Date reads in a realm: its window's (prHtmlWindowCurrentTime), or the system's for a realm
 // without a page.
 int64_t dateNow(JSContext* ctx) {
@@ -271,7 +275,13 @@ void bindFetch(JSContext* ctx) {
     JS_FreeValue(ctx, global);
 }
 
-// Gives the realm a new context, with the engine's bindings.
+bool realmIsSecure(JSContext* ctx) {
+    JsHtmlRealm* realm = realmOf(ctx);
+    return realm == nullptr || realm->page == nullptr || prHtmlWindowIsSecureContext(prHtmlPageWindow(realm->page));
+}
+
+// Gives the realm a new context, with the engine's bindings. A window's realm binds once it has the window, which
+// decides what the bindings expose to a secure context.
 void bindContext(JsHtmlRealm* realm) {
     JsHtmlEngine* engine = realm->engine;
     realm->ctx = jsContextCreate(engine->runtime);
@@ -285,10 +295,12 @@ void bindContext(JsHtmlRealm* realm) {
     bindFetch(realm->ctx);
 }
 
-JsHtmlRealm* createRealm(JsHtmlEngine* engine) {
+// Returns a new realm of the engine, which binds its context now if `bind` is set, and otherwise once its window opens.
+JsHtmlRealm* createRealm(JsHtmlEngine* engine, bool bind) {
     JsHtmlRealm* realm = allocZeroed<JsHtmlRealm>();
     realm->engine = engine;
-    bindContext(realm);
+    if (bind)
+        bindContext(realm);
     engine->realms.push(realm);
     return realm;
 }
@@ -890,7 +902,8 @@ PrHtmlHost engineHost(JsHtmlEngine* engine, const PrHtmlHost* host, bool scripti
 
 void frame(void* context, PrHtmlPage* parent, PrHtmlHost* child) {
     JsHtmlRealm* realm = static_cast<JsHtmlRealm*>(context);
-    realm->host.frame(realm->host.context, parent, child);
+    if (realm->host.frame != nullptr)
+        realm->host.frame(realm->host.context, parent, child);
     if (realm->engine != nullptr)
         *child = engineHost(realm->engine, child, realm->scripting);
 }
@@ -936,13 +949,12 @@ void windowOpened(void* context, PrHtmlPage* page) {
             realm->host.windowOpened(realm->host.context, page);
         return;
     }
-    if (realm->page != nullptr) {
-        freeContext(realm);
-        bindContext(realm);
-    } else {
+    if (realm->page == nullptr)
         addAgent(realm->engine, prHtmlPageAgent(page));
-    }
+    if (realm->ctx != nullptr)
+        freeContext(realm);
     realm->page = page;
+    bindContext(realm);
     if (!jsHtmlSetGlobal(realm->ctx, prHtmlPageWindow(page)))
         jsReportException(realm->ctx);
     const PrJsHtmlEngineDesc& desc = realm->engine->desc;
@@ -1015,7 +1027,9 @@ void rendered(void* context, PrHtmlPage* page) {
 
 // Returns `host` with the engine running its browsing context's scripts (prJsHtmlEngineHost).
 PrHtmlHost engineHost(JsHtmlEngine* engine, const PrHtmlHost* host, bool scripting) {
-    JsHtmlRealm* realm = createRealm(engine);
+    // A browsing context has one realm: a host that the engine runs already is not given to it again.
+    PR_ASSERT(host->windowOpened != windowOpened);
+    JsHtmlRealm* realm = createRealm(engine, false);
     realm->host = *host;
     realm->scripting = scripting;
     PrHtmlHost result = *host;
@@ -1026,7 +1040,7 @@ PrHtmlHost engineHost(JsHtmlEngine* engine, const PrHtmlHost* host, bool scripti
     result.compile = compile;
     result.evaluate = realm->scripting ? evaluate : nullptr;
     result.microtask = microtask;
-    result.frame = host->frame != nullptr ? frame : nullptr;
+    result.frame = frame;
     result.windowOpened = windowOpened;
     result.windowClosed = windowClosed;
     result.documentCommitted = host->documentCommitted != nullptr ? documentCommitted : nullptr;
@@ -1079,11 +1093,12 @@ PrJsHtmlEngine* prJsHtmlEngineCreate(const PrJsHtmlEngineDesc* desc) {
     engine->desc.binds = nullptr;
     engine->desc.bindCount = 0;
     engine->runtime = jsRuntimeCreate();
+    jsSetSecureContextQuery(engine->runtime, realmIsSecure);
     JS_SetDateNowFunc(engine->runtime, dateNow);
     prJsHtmlConsoleSetPrinter(engine->runtime, desc->console);
     JS_SetModuleLoaderFunc2(engine->runtime, normalizeModule, loadModule, checkImportAttributes, nullptr);
     JS_SetDynamicImportFunc(engine->runtime, importModule, nullptr);
-    engine->own = createRealm(engine);
+    engine->own = createRealm(engine, true);
     JSValue global = JS_GetGlobalObject(engine->own->ctx);
     JS_SetPropertyStr(engine->own->ctx, global, "self", JS_DupValue(engine->own->ctx, global));
     JS_FreeValue(engine->own->ctx, global);

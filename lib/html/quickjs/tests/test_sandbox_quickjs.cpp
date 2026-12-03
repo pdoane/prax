@@ -68,10 +68,9 @@ struct Host {
         }
     }
 
-    // Every iframe, at any depth, has a host whose scripts the engine runs.
+    // An iframe of the page has a host whose scripts the engine runs, which gives the iframes inside it theirs.
     static void frame(void* PR_NULLABLE context, PrHtmlPage*, PrHtmlHost* child) {
         child->context = context;
-        child->frame = frame;
         *child = prJsHtmlEngineHost(static_cast<Host*>(context)->engine, child, PrJsHtmlScripting_Enabled);
     }
 

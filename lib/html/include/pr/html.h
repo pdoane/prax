@@ -1274,6 +1274,10 @@ bool prHtmlWindowIsClosed(const PrHtmlWindow* window);
 // document that an iframe's sandbox gives one of its own.
 PrRawString prHtmlWindowOrigin(const PrHtmlWindow* window);
 
+// Returns true if the window is a secure context (html/#secure-context): the URL of the document of its top-level
+// window, its top-level creation URL, is potentially trustworthy (prUrlIsPotentiallyTrustworthy) and not a data: URL.
+bool prHtmlWindowIsSecureContext(PrHtmlWindow* window);
+
 // Returns a component of the URL of the window's document (html/#the-location-interface).
 PrRawString prHtmlWindowLocation(const PrHtmlWindow* window, PrUrlComponent component);
 

@@ -183,7 +183,17 @@ TEST_CASE("the host loads resolved URLs and executes source with its location") 
 }
 
 TEST_CASE("a script whose status is not ok fails, and not the load, and a failed URL keeps the document") {
-    struct State { uint32_t executed = 0; uint32_t loads = 0; } state;
+    struct State {
+        uint32_t executed = 0;
+        uint32_t loads = 0;
+        PrDomEventListener listener{
+            [](void* data, PrDomEvent*) { ++static_cast<State*>(data)->loads; },
+            this,
+            1,
+            nullptr,
+            nullptr,
+        };
+    } state;
     TestFetcher fetcher;
     fetcher.answer = [&](PrFetchInterceptRequest* request) {
         fetcher.respondTo(request, "A body with a status that is not ok is dropped.", 404);
@@ -195,15 +205,13 @@ TEST_CASE("a script whose status is not ok fails, and not the load, and a failed
         ++static_cast<State*>(data)->executed;
         return PrStatus_Ok;
     };
-    PrHtmlPage* page = prHtmlPageCreate(&host);
-    PrDomEventListener listener{
-        [](void* data, PrDomEvent*) { ++static_cast<State*>(data)->loads; },
-        &state,
-        1,
-        nullptr,
-        nullptr,
+    // The load listener goes on each window that the page opens: the document of another origin than the initial
+    // about:blank has a window of its own.
+    host.windowOpened = [](void* data, PrHtmlPage* page) {
+        prDomEventTargetAddEventListener(prHtmlWindowAsEventTarget(prHtmlPageWindow(page)), "load",
+            &static_cast<State*>(data)->listener, nullptr);
     };
-    prDomEventTargetAddEventListener(prHtmlWindowAsEventTarget(prHtmlPageWindow(page)), "load", &listener, nullptr);
+    PrHtmlPage* page = prHtmlPageCreate(&host);
     CHECK(prHtmlPageLoad(page, "<script src='missing.js'></script><script>later</script>",
         "https://example.test/", nullptr) == PrStatus_Ok);
     fetcher.settle(prHtmlPageAgent(page));
@@ -441,6 +449,17 @@ TEST_CASE("module execution follows parsing and precedes host settlement and loa
         uint32_t scripts = 0;
         bool settled = false;
         bool loaded = false;
+        PrDomEventListener listener{
+            [](void* data, PrDomEvent*) {
+                State* state = static_cast<State*>(data);
+                CHECK(state->settled);
+                state->loaded = true;
+            },
+            this,
+            1,
+            nullptr,
+            nullptr,
+        };
     } state;
     PrHtmlHost host = prHtmlHostDefault();
     host.context = &state;
@@ -472,19 +491,13 @@ TEST_CASE("module execution follows parsing and precedes host settlement and loa
         state->settled = true;
         return PrStatus_Ok;
     };
-    PrDomEventListener listener{
-        [](void* data, PrDomEvent*) {
-            State* state = static_cast<State*>(data);
-            CHECK(state->settled);
-            state->loaded = true;
-        },
-        &state,
-        1,
-        nullptr,
-        nullptr,
+    // The load listener goes on each window that the page opens: the document of another origin than the initial
+    // about:blank has a window of its own.
+    host.windowOpened = [](void* data, PrHtmlPage* page) {
+        prDomEventTargetAddEventListener(prHtmlWindowAsEventTarget(prHtmlPageWindow(page)), "load",
+            &static_cast<State*>(data)->listener, nullptr);
     };
     PrHtmlPage* page = prHtmlPageCreate(&host);
-    prDomEventTargetAddEventListener(prHtmlWindowAsEventTarget(prHtmlPageWindow(page)), "load", &listener, nullptr);
     CHECK(prHtmlPageLoad(page, "<base href='/modules/'><script type=module>module</script>"
         "<script>classic</script><p id=later>later</p>", "https://example.test/page", nullptr) == PrStatus_Ok);
     CHECK(state.loaded);
@@ -492,7 +505,22 @@ TEST_CASE("module execution follows parsing and precedes host settlement and loa
 }
 
 TEST_CASE("a style element fires load for each update of its block, and the window's load waits for it") {
-    struct State { uint32_t loads = 0; uint32_t errors = 0; uint32_t loadsAtWindowLoad = 0; } state;
+    struct State {
+        uint32_t loads = 0;
+        uint32_t errors = 0;
+        uint32_t loadsAtWindowLoad = 0;
+        PrDomEventListener* PR_NULLABLE captured = nullptr; // the listener that the settlement adds to the document
+        PrDomEventListener listener{
+            [](void* data, PrDomEvent*) {
+                State* state = static_cast<State*>(data);
+                state->loadsAtWindowLoad = state->loads;
+            },
+            this,
+            1,
+            nullptr,
+            nullptr,
+        };
+    } state;
     PrDomEventListener load{
         [](void* data, PrDomEvent*) { ++static_cast<State*>(data)->loads; },
         &state,
@@ -507,22 +535,19 @@ TEST_CASE("a style element fires load for each update of its block, and the wind
         nullptr,
         nullptr,
     };
-    PrDomEventListener window{
-        [](void* data, PrDomEvent*) {
-            State* state = static_cast<State*>(data);
-            state->loadsAtWindowLoad = state->loads;
-        },
-        &state,
-        1,
-        nullptr,
-        nullptr,
+    PrHtmlHost host = prHtmlHostDefault();
+    host.context = &state;
+    // The load listener goes on each window that the page opens: the document of another origin than the initial
+    // about:blank has a window of its own.
+    host.windowOpened = [](void* data, PrHtmlPage* page) {
+        prDomEventTargetAddEventListener(prHtmlWindowAsEventTarget(prHtmlPageWindow(page)), "load",
+            &static_cast<State*>(data)->listener, nullptr);
     };
-    PrHtmlPage* page = prHtmlPageCreate(nullptr);
-    PrHtmlWindow* view = prHtmlPageWindow(page);
-    prDomEventTargetAddEventListener(prHtmlWindowAsEventTarget(view), "load", &window, nullptr);
+    PrHtmlPage* page = prHtmlPageCreate(&host);
     // The listeners are added when the style element is created, before its block is updated.
     CHECK(prHtmlPageLoad(page, "<style id=s></style><style id=e></style>", "https://example.test/", nullptr) ==
         PrStatus_Ok);
+    PrHtmlWindow* view = prHtmlPageWindow(page);
     PrDomNode* root = prDomDocumentAsNode(prHtmlWindowDocument(view));
     PrDomElement* style = prDomNodeGetElementById(root, "s");
     PrDomElement* failing = prDomNodeGetElementById(root, "e");
@@ -545,22 +570,20 @@ TEST_CASE("a style element fires load for each update of its block, and the wind
 
     // The window's load event waits for the load events that its style elements fire. A listener that captures them at
     // the document, added once the document is parsed, receives them before the window's load.
-    state = State{};
-    struct Waiting { State* state; PrDomEventListener* load; } waiting = {&state, &load};
-    PrHtmlHost host = prHtmlHostDefault();
-    host.context = &waiting;
+    state.loads = 0;
+    state.errors = 0;
+    state.loadsAtWindowLoad = 0;
+    state.captured = &load;
     host.settle = [](void* data, PrHtmlPage* page) -> PrStatus {
-        Waiting* waiting = static_cast<Waiting*>(data);
+        State* state = static_cast<State*>(data);
         PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
         PrDomEventTarget* target = prDomNodeAsEventTarget(prDomDocumentAsNode(document));
         PrDomAddEventListenerOptions options = prDomAddEventListenerOptionsDefault(target, "load");
         options.capture = true;
-        prDomEventTargetAddEventListener(target, "load", waiting->load, &options);
+        prDomEventTargetAddEventListener(target, "load", state->captured, &options);
         return PrStatus_Ok;
     };
     page = prHtmlPageCreate(&host);
-    view = prHtmlPageWindow(page);
-    prDomEventTargetAddEventListener(prHtmlWindowAsEventTarget(view), "load", &window, nullptr);
     CHECK(prHtmlPageLoad(page, "<style>a {}</style>", "https://example.test/", nullptr) == PrStatus_Ok);
     CHECK(state.loadsAtWindowLoad == 1);
     prHtmlPageDestroy(page);

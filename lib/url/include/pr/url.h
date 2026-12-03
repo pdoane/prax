@@ -56,6 +56,13 @@ PrRawString prUrlOrigin(const PrUrl* url);
 // same as no other.
 bool prUrlHasSameOrigin(const PrUrl* url, const PrUrl* other);
 
+// Returns true if the URL is potentially trustworthy (secure-contexts/#is-url-trustworthy): about:blank, about:srcdoc,
+// a data: URL, or a URL whose origin is potentially trustworthy (secure-contexts/#is-origin-trustworthy). A potentially
+// trustworthy origin has the scheme https or wss, or a loopback address, localhost, or a subdomain of localhost as its
+// host. A file: URL is potentially trustworthy, and a URL with any other opaque origin is not. The check does not
+// allocate, except to parse the URL that a blob: URL holds.
+bool prUrlIsPotentiallyTrustworthy(const PrUrl* url);
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Hosts (url/#hosts-(domains-and-ip-addresses))
 //
@@ -74,8 +81,9 @@ PrStringView prUrlHostPublicSuffix(PrStringView host);
 // view of `host`. Returns the null view for a host that is not a domain, or that is a public suffix itself.
 PrStringView prUrlHostRegistrableDomain(PrStringView host);
 
-// Returns true if tuple origins whose hosts are `a` and `b` are schemelessly same site (html/#schemelessly-same-site):
-// the same host, which has no registrable domain, or hosts with the same registrable domain.
+// Returns true if two tuple origins with the hosts `a` and `b` are schemelessly same site
+// (html/#schemelessly-same-site). That is the case if the hosts have the same registrable domain, or if they are equal
+// and have no registrable domain.
 bool prUrlHostsAreSchemelesslySameSite(PrStringView a, PrStringView b);
 
 // Return the URL's components (url/#concept-url), each as text. The views stay valid until the URL changes. A null

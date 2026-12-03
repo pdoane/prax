@@ -166,3 +166,31 @@ TEST_CASE("a lone surrogate in text that the URL API takes is U+FFFD, as in a US
     CHECK(prUrlSearchParamsHas(params, "\xEF\xBF\xBD", PrStringView{}));
     prUrlDestroy(url);
 }
+
+TEST_CASE("a URL is potentially trustworthy by its scheme, its host, or the URL that a blob: URL holds") {
+    struct Case {
+        const char* url;
+        bool trustworthy;
+    };
+    const Case kCases[] = {
+        {"https://example.org/", true},   {"wss://example.org/", true},
+        {"http://example.org/", false},   {"ws://example.org/", false},
+        {"http://localhost:8000/", true}, {"http://a.localhost/", true},
+        {"http://127.0.0.1:8000/", true}, {"http://127.1.2.3/", true},
+        {"http://[::1]:80/", true},       {"http://[::2]/", false},
+        {"file:///tmp/a.html", true},     {"data:text/html,x", true},
+        {"about:blank", true},            {"about:srcdoc", true},
+        {"about:other", false},           {"blob:https://example.org/id", true},
+        {"blob:http://example.org/id", false},
+        // Only an IPv4 address is in 127.0.0.0/8, and an opaque origin is never trustworthy.
+        {"http://127.example/", false},   {"http://127.0.0.1./", true},
+        {"http://localhost./", true},     {"foo://127.0.0.1/", false},
+        {"blob:http://localhost/id", true},
+    };
+    for (const Case& c : kCases) {
+        CAPTURE(c.url);
+        PrUrl* url = parse(c.url);
+        CHECK(prUrlIsPotentiallyTrustworthy(url) == c.trustworthy);
+        prUrlDestroy(url);
+    }
+}
