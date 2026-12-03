@@ -208,6 +208,10 @@ typedef struct PrAppFrame {
     PrRect keyboard;
 } PrAppFrame;
 
+// Returns the frame's extent in target pixels: its extent at its display's pixel ratio, each axis rounded to the
+// nearest pixel.
+PrUVec2 prAppFrameTargetExtent(const PrAppFrame* frame);
+
 // The result of a frame, which the window applies. A library that draws a view reports its own output, as prUiOutput
 // and prHtmlViewOutput do. A host of several views combines their outputs with prAppOutputPlaced and prAppOutputMerge.
 typedef struct PrAppOutput {
@@ -429,8 +433,8 @@ void prAppWindowSetProgress(PrAppWindow* window, PrAppProgressState state, float
 // file. macOS shows the file's icon in the title bar and a dot in the close button for unsaved changes.
 void prAppWindowSetDocument(PrAppWindow* window, PrStringView path, bool edited);
 
-// Writes the window's native surface to `out`. The surface is valid until the window is destroyed.
-PrStatus prAppWindowSurface(const PrAppWindow* window, PrSurface* out);
+// Returns the window's native surface, which is valid until the window is destroyed.
+PrSurface prAppWindowSurface(const PrAppWindow* window);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Drags

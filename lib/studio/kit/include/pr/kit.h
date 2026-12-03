@@ -67,6 +67,15 @@ PrTextureCache* PR_NULLABLE prKitTextures(const PrKit* kit);
 // theme.
 void prKitSetTheme(PrKit* kit, const PrKitTheme* theme);
 
+// Replaces the palette of the kit's theme and keeps the rest of the theme, as an application does to follow the user's
+// color scheme (prKitThemeVariantFromColorScheme). Setting the palette that the kit already has does nothing. Call
+// between rounds.
+void prKitSetPalette(PrKit* kit, const PrKitPalette* palette);
+
+// Sets Studio's palette for `scheme` (prKitPaletteStudio), as an application does at each frame to follow the user's
+// color scheme (PrAppUserPreferences::colorScheme). Call between rounds.
+void prKitSetStudioPalette(PrKit* kit, PrAppColorScheme scheme);
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Events
 

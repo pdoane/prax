@@ -16,7 +16,7 @@ extern "C" {
 
 // How the backend draws.
 typedef struct PrDrawCpuOptions {
-    PrDrawGlyphDecoder* PR_NULLABLE glyphDecoder;   // draws the glyphs that are pictures; without it, they draw nothing
+    PrDrawGlyphDecoder* PR_NULLABLE glyphDecoder;   // draws SVG and bitmap glyphs; without it, they draw nothing
 
     // Draws each glyph at the phase of a target pixel that an atlas holds it at (prDrawGlyphPlace), as a backend that
     // draws glyphs from an atlas does, instead of exactly where its run places it. A glyph then covers the same pixels

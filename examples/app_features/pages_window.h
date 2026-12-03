@@ -4,7 +4,6 @@
 #pragma once
 
 #include "pr/app.h"
-#include "pr/studio_app.h"
 
 #include "examples/app_features/features.h"
 
@@ -22,11 +21,11 @@ void openSecond(Features& f, const PrAppDisplayPosition* PR_NULLABLE at);
 void toggleOverlay(Features& f);
 
 // Build the pages under `parent`, a column of the control window.
-void pageWindows(Features& f, PrStudioWindow* window, PrLayoutNode parent);
-void pageTaskbar(Features& f, PrStudioWindow* window, PrLayoutNode parent);
-void pagePopups(Features& f, PrStudioWindow* window, PrLayoutNode parent);
-void pageBackdrops(Features& f, PrStudioWindow* window, PrLayoutNode parent);
-void pageTabs(Features& f, PrStudioWindow* window, PrLayoutNode parent);
+void pageWindows(Features& f, Window& window, PrLayoutNode parent);
+void pageTaskbar(Features& f, Window& window, PrLayoutNode parent);
+void pagePopups(Features& f, Window& window, PrLayoutNode parent);
+void pageBackdrops(Features& f, Window& window, PrLayoutNode parent);
+void pageTabs(Features& f, Window& window, PrLayoutNode parent);
 
 // Takes the timer of an attention request and the overlay's hotkey. Returns true for an event that it took.
 bool windowsAppEvent(Features& f, const PrAppEvent& e);

@@ -3,11 +3,14 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/span.h"
 #include "pr/string_view.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
 namespace word_guess {
+
+using namespace pr;
 
 // The letters of a word, and the guesses of a game.
 constexpr uint32_t kWordLength = 5;
@@ -62,6 +65,10 @@ void markGuess(const char* guess, const char* answer, Mark* out);
 
 // Starts a game whose answer is the word list's word `index`, wrapping.
 void startGame(Game& game, uint32_t index);
+
+// Starts a game whose answer is `answer`, with `guesses` already made. Each word is five ASCII letters, in either case.
+// Returns false, leaving the game unchanged, if a word is not.
+bool startGameWith(Game& game, PrStringView answer, Span<const PrStringView> guesses);
 
 // Types a letter, A to Z, or erases the last, while the game is played.
 void typeLetter(Game& game, char letter, double time);

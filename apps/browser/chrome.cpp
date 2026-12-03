@@ -24,6 +24,7 @@
 #include "pr/kit_menu.h"
 #include "pr/kit_panel.h"
 #include "pr/kit_text.h"
+#include "pr/kit_window.h"
 #include "pr/min_max.h"
 #include "pr/storage.h"
 #include "pr/string.h"
@@ -647,10 +648,8 @@ void chromeBuild(Browser& b) {
         prUiSetFocus(b.ui, kPrLayoutNodeNone);
         chrome.releaseFocus = false;
     }
-    PrKitPanelStyle style{
-        .box = {.overflow = PrKitOverflow_Clip, .place = {.width = prKitPercent(100), .height = prKitPercent(100)}},
-    };
-    PrLayoutNode root = prKitPanel(b.kit, kPrLayoutNodeNone, {}, style);
+    PrKitWindow window{.safeArea = b.safeArea, .backdrop = b.backdrop};
+    PrLayoutNode root = prKitWindow(b.kit, &window).content;
     prCommandScope(b.ui, root, b.commands, b.keymap, "");
     buildTabs(b, root);
     Tab& tab = *browserActiveTab(b);

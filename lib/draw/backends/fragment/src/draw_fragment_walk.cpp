@@ -1437,8 +1437,10 @@ void drawGlyphs(FragmentWalk& w, const PrDrawCommand& c) {
     for (uint32_t i = 0; i < run.glyphCount; ++i) {
         if (c.stroke == nullptr) {
             float pixelsPerEm = prDrawGlyphPixelsPerEm(&run, i, w.transforms.last().affine);
-            PrDrawList* drawn =
-                prDrawGlyphCacheList(w.f->lists, run.font, run.glyphs[i].id, pixelsPerEm, &run.palette, foreground);
+            bool perUse = false;
+            PrDrawList* drawn = prDrawGlyphCacheList(w.f->lists, run.font, run.glyphs[i].id, pixelsPerEm, &run.palette,
+                foreground, &perUse);
+            w.perUseGlyphs += perUse ? 1 : 0;
             if (drawn != nullptr) {
                 PrDrawGroup group{};
                 PrDrawCommand commands[kPrDrawGlyphMaxCommands];

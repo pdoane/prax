@@ -1,6 +1,7 @@
 // Tests of the display shader on the platform's GPU.
 
 #include "pr/draw_display.h"
+#include "pr/draw_select.h"
 #include "pr/float.h"
 #include "pr/gpu.h"
 
@@ -25,8 +26,7 @@ struct Texels {
 void mapped(const Texels& frame, PrColorSpace space, Texels* out) {
     PrGpuDevice* device = nullptr;
     REQUIRE(gpuDeviceCreate(PrGpuBackend_Default, nullptr, &device) == PrStatus_Ok);
-    PrDrawDisplay* display = nullptr;
-    REQUIRE(prDrawDisplayCreate(device, &display) == PrStatus_Ok);
+    PrDrawDisplay* display = prDrawDisplayCreate(device);
     PrUVec2 extent{kTexels, 1};
     PrGpuTextureDesc frameDesc = prGpuTextureDesc2d(PrGpuFormat_Rgba32F, extent, PrGpuTextureUsageFlag_Sampled);
     PrGpuTextureDesc targetDesc = prGpuTextureDesc2d(PrGpuFormat_Rgba32F, extent,
@@ -128,6 +128,132 @@ TEST_CASE("the display shader keeps the frame's alpha, with colors premultiplied
         CHECK(out.at[3].r == doctest::Approx(out.at[3].g));
         CHECK(out.at[1].r < out.at[0].r);
     }
+}
+
+TEST_CASE("a frame renders directly into an 8-bit sRGB texture, and maps into any other through a texture of its own") {
+    PrGpuDevice* device = nullptr;
+    REQUIRE(gpuDeviceCreate(PrGpuBackend_Default, nullptr, &device) == PrStatus_Ok);
+    PrDrawRenderer* renderer = nullptr;
+    REQUIRE(prDrawRendererCreate(PrDrawRendererBackend_Default, device, nullptr, &renderer) == PrStatus_Ok);
+    PrDrawFrame* drawFrame = prDrawFrameCreate(renderer);
+    PrDrawDisplay* display = prDrawDisplayCreate(device);
+    PrGpuTexture mapped{};
+    PrUVec2 extent{kTexels, 1};
+    PrColor16 clear = PR_COLOR16(0.5f, 0.25f, 1, 1);
+    // Renders a frame that clears to `clear` into a swap chain's texture of `format` that `info` describes, and returns
+    // the texture's first texel.
+    auto frame = [&](PrGpuFormat format, PrGpuSwapChainInfo info) {
+        PrGpuTextureDesc desc = prGpuTextureDesc2d(format, extent,
+            PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
+        PrGpuTexture color{};
+        REQUIRE(prGpuTextureCreate(device, &desc, &color) == PrStatus_Ok);
+        PrGpuCommands* commands = nullptr;
+        REQUIRE(prGpuCommandsBegin(device, nullptr, &commands));
+        PrDrawPresentDesc present{.extent = extent, .clear = clear, .headroom = 1, .gamut = PrColorSpace_Srgb};
+        REQUIRE(prDrawDisplayRender(display, drawFrame, &mapped, commands, color, info, &present) == PrStatus_Ok);
+        gpuSubmitAndWait(commands);
+        Texels out{};
+        if (format == PrGpuFormat_Rgba32F) {
+            PrPixels read{reinterpret_cast<uint8_t*>(out.at), sizeof out, extent};
+            gpuTextureRead(device, color, PrGpuAccessFlag_Present, PrIVec2{0, 0}, read);
+        } else {
+            uint8_t bytes[kTexels * 4];
+            PrPixels read{bytes, sizeof bytes, extent};
+            gpuTextureRead(device, color, PrGpuAccessFlag_Present, PrIVec2{0, 0}, read);
+            out.at[0] = PrColor{bytes[0] / 255.0f, bytes[1] / 255.0f, bytes[2] / 255.0f, bytes[3] / 255.0f};
+        }
+        prGpuTextureRelease(device, color);
+        return out.at[0];
+    };
+
+    // An 8-bit sRGB texture takes lib/draw's colors as they are, and needs no texture of the frame's own.
+    PrColor direct = frame(PrGpuFormat_Rgba8, PrGpuSwapChainInfo{.format = PrGpuFormat_Rgba8});
+    CHECK(mapped.id == 0);
+    CHECK(prF32Abs(direct.r - 0.5f) < 0.01f);
+    CHECK(prF32Abs(direct.b - 1) < 0.01f);
+
+    // A format that encodes sRGB maps through the texture, and the shader writes linear values that the format then
+    // encodes, so the texel holds the color unchanged.
+    PrColor encoded = frame(PrGpuFormat_Rgba8Srgb, PrGpuSwapChainInfo{.format = PrGpuFormat_Rgba8Srgb});
+    CHECK(mapped.id != 0);
+    CHECK(prF32Abs(encoded.r - 0.5f) < 0.02f);
+    CHECK(prF32Abs(encoded.g - 0.25f) < 0.02f);
+
+    // A linear texture maps to linear light.
+    PrGpuSwapChainInfo linear{
+        .format = PrGpuFormat_Rgba32F,
+        .space = PrColorSpace_SrgbLinear,
+        .intent = PrGpuSwapChainIntent_Hdr,
+    };
+    PrColor mappedColor = frame(PrGpuFormat_Rgba32F, linear);
+    checkColor(mappedColor, PrColor{linearOf(0.5f), linearOf(0.25f), linearOf(1), 1});
+    // The next frame that maps renders into the same texture, and a frame that does not releases it.
+    PrGpuTexture held = mapped;
+    frame(PrGpuFormat_Rgba32F, linear);
+    CHECK(mapped.id == held.id);
+    frame(PrGpuFormat_Rgba8, PrGpuSwapChainInfo{.format = PrGpuFormat_Rgba8});
+    CHECK(mapped.id == 0);
+    prDrawDisplayDestroy(display);
+    prDrawFrameDestroy(drawFrame);
+    prDrawRendererDestroy(renderer);
+    prGpuDeviceDestroy(device);
+}
+
+TEST_CASE("a frame renders a list over its clear color, mapped where the swap chain takes the display shader") {
+    PrGpuDevice* device = nullptr;
+    REQUIRE(gpuDeviceCreate(PrGpuBackend_Default, nullptr, &device) == PrStatus_Ok);
+    PrDrawRenderer* renderer = nullptr;
+    REQUIRE(prDrawRendererCreate(PrDrawRendererBackend_Default, device, nullptr, &renderer) == PrStatus_Ok);
+    PrDrawFrame* drawFrame = prDrawFrameCreate(renderer);
+    PrDrawDisplay* display = prDrawDisplayCreate(device);
+    PrGpuTexture mapped{};
+    PrUVec2 extent{8, 4};
+    // The list covers the left half in white, over a clear of opaque black.
+    PrDrawList* list = prDrawListCreate();
+    prDrawListRect(list, PrRect{0, 0, 4, 4}, {.color = PrColor{1, 1, 1, 1}});
+    auto render = [&](PrGpuFormat format, PrGpuSwapChainInfo info, const PrDrawList* drawn, float* left, float* right) {
+        PrGpuTextureDesc desc = prGpuTextureDesc2d(format, extent,
+            PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
+        PrGpuTexture color{};
+        REQUIRE(prGpuTextureCreate(device, &desc, &color) == PrStatus_Ok);
+        PrGpuCommands* commands = nullptr;
+        REQUIRE(prGpuCommandsBegin(device, nullptr, &commands));
+        PrDrawPresentDesc present{
+            .list = drawn,
+            .extent = extent,
+            .clear = PR_COLOR16(0, 0, 0, 1),
+            .headroom = 1,
+            .gamut = PrColorSpace_Srgb,
+        };
+        REQUIRE(prDrawDisplayRender(display, drawFrame, &mapped, commands, color, info, &present) == PrStatus_Ok);
+        gpuSubmitAndWait(commands);
+        float texels[8 * 4 * 4] = {};
+        uint8_t bytes[8 * 4 * 4] = {};
+        bool wide = format == PrGpuFormat_Rgba32F;
+        PrPixels read = wide ? PrPixels{reinterpret_cast<uint8_t*>(texels), 8 * 16, extent} : PrPixels{bytes, 8 * 4, extent};
+        gpuTextureRead(device, color, PrGpuAccessFlag_Present, PrIVec2{0, 0}, read);
+        *left = wide ? texels[(8 + 1) * 4] : bytes[(8 + 1) * 4] / 255.0f;
+        *right = wide ? texels[(8 + 6) * 4] : bytes[(8 + 6) * 4] / 255.0f;
+        prGpuTextureRelease(device, color);
+    };
+    float left = 0;
+    float right = 1;
+    render(PrGpuFormat_Rgba8, PrGpuSwapChainInfo{.format = PrGpuFormat_Rgba8}, list, &left, &right);
+    CHECK(left > 0.99f);
+    CHECK(right < 0.01f);
+    PrGpuSwapChainInfo linear{.format = PrGpuFormat_Rgba32F, .space = PrColorSpace_SrgbLinear};
+    render(PrGpuFormat_Rgba32F, linear, list, &left, &right);
+    CHECK(left == doctest::Approx(1).epsilon(0.01));
+    CHECK(right == doctest::Approx(0).epsilon(0.01));
+    // Without a list, the frame is its clear color.
+    render(PrGpuFormat_Rgba8, PrGpuSwapChainInfo{.format = PrGpuFormat_Rgba8}, nullptr, &left, &right);
+    CHECK(left < 0.01f);
+    prDrawListRelease(list);
+    prGpuTextureRelease(device, mapped);
+    prDrawDisplayDestroy(display);
+    prDrawFrameDestroy(drawFrame);
+    prDrawRendererDestroy(renderer);
+    prGpuDeviceDestroy(device);
 }
 
 TEST_SUITE_END();

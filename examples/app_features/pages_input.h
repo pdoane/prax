@@ -4,7 +4,6 @@
 #pragma once
 
 #include "pr/app.h"
-#include "pr/studio_app.h"
 
 #include "examples/app_features/features.h"
 
@@ -13,13 +12,13 @@ PR_ASSUME_NONNULL_BEGIN
 namespace features {
 
 // Build the pages under `parent`, a column of the control window.
-void pagePointer(Features& f, PrStudioWindow* window, PrLayoutNode parent);
-void pageKeys(Features& f, PrStudioWindow* window, PrLayoutNode parent);
-void pageGestures(Features& f, PrStudioWindow* window, PrLayoutNode parent);
+void pagePointer(Features& f, Window& window, PrLayoutNode parent);
+void pageKeys(Features& f, Window& window, PrLayoutNode parent);
+void pageGestures(Features& f, Window& window, PrLayoutNode parent);
 
 // Records the control window's pointer, keys, gestures and touches, and takes Escape while the window holds the
 // pointer. Returns true for an event that it consumed.
-bool inputWindowEvent(Features& f, PrStudioWindow* window, const PrAppEvent& e);
+bool inputWindowEvent(Features& f, Window& window, const PrAppEvent& e);
 
 } // namespace features
 

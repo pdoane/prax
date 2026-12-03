@@ -4,7 +4,6 @@
 #pragma once
 
 #include "pr/app.h"
-#include "pr/studio_app.h"
 
 #include "examples/app_features/features.h"
 
@@ -21,9 +20,9 @@ void unhide(Features& f);
 void askToQuit(Features& f, bool sessionEnding);
 
 // Build the pages under `parent`, a column of the control window.
-void pageLifecycle(Features& f, PrStudioWindow* window, PrLayoutNode parent);
-void pageTimers(Features& f, PrStudioWindow* window, PrLayoutNode parent);
-void pageOpen(Features& f, PrStudioWindow* window, PrLayoutNode parent);
+void pageLifecycle(Features& f, Window& window, PrLayoutNode parent);
+void pageTimers(Features& f, Window& window, PrLayoutNode parent);
+void pageOpen(Features& f, Window& window, PrLayoutNode parent);
 
 // Takes the application's wakes, timers, quit requests and open requests. Returns true for an event that it took.
 bool applicationEvent(Features& f, const PrAppEvent& e);

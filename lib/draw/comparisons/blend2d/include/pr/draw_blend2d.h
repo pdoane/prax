@@ -19,7 +19,7 @@ typedef struct PrDrawBlend2dOptions {
     // including the calling thread.
     uint32_t threads;
 
-    PrDrawGlyphDecoder* PR_NULLABLE glyphDecoder;   // draws the glyphs that are pictures; without it, they draw nothing
+    PrDrawGlyphDecoder* PR_NULLABLE glyphDecoder;   // draws SVG and bitmap glyphs; without it, they draw nothing
 
     // The memory device that the renderer renders on. If it is null, the renderer creates a memory device and frees it
     // with itself.

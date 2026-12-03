@@ -1774,8 +1774,8 @@ void drawGlyphs(Walk& w, const PrDrawCommand& c) {
     for (uint32_t i = 0; i < run.glyphCount; ++i) {
         if (c.stroke == nullptr) {
             float pixelsPerEm = prDrawGlyphPixelsPerEm(&run, i, w.transforms.last().affine);
-            PrDrawList* drawn =
-                prDrawGlyphCacheList(w.t->lists, run.font, run.glyphs[i].id, pixelsPerEm, &run.palette, foreground);
+            PrDrawList* drawn = prDrawGlyphCacheList(w.t->lists, run.font, run.glyphs[i].id, pixelsPerEm, &run.palette,
+                foreground, nullptr);
             if (drawn != nullptr) {
                 PrDrawGroup group{};
                 PrDrawCommand commands[kPrDrawGlyphMaxCommands];

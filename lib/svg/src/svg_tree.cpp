@@ -1225,9 +1225,10 @@ SvgViewportShape rootViewportOf(const PrDomElement* e, const CssComputedStyle* s
     if (svgStyleIs(style, PrCssProperty_Height, PrCssKeyword_Auto))
         height = SvgLengthPercentage{0, 100};
     SvgViewportShape v = viewportOf(e, style, SvgLengthPercentage{}, SvgLengthPercentage{}, width, height);
-    // The root of a document clips, whatever its overflow, since nothing outside it is drawn. The box of an outermost
-    // svg element that CSS lays out clips it, to the box's overflow clip edge (css-overflow-4/#overflow-clip-margin),
-    // so its viewport does not. Another clips as its overflow says, which the user agent's sheet makes hidden.
+    // The root element of a document always clips, whatever its overflow, because nothing outside it is drawn. For an
+    // outermost svg element that CSS lays out, the box clips to its overflow clip edge
+    // (css-overflow-4/#overflow-clip-margin), so the viewport does not clip. Any other root clips as its overflow says,
+    // which the user agent's style sheet makes hidden.
     bool document = prDomDocumentElement(e->document) == e;
     v.clips = document || (root != SvgRoot_Box && v.clips);
     v.fills = root == SvgRoot_Box || root == SvgRoot_Image;

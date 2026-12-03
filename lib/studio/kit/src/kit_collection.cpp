@@ -712,10 +712,10 @@ PrLayoutNode prKitListView(PrKit* kit, PrLayoutNode parent, PrKitListView list, 
     return view;
 }
 
-PrKitWindow prKitListWindow(const PrKit* kit, PrLayoutNode view) {
+PrKitRowWindow prKitListWindow(const PrKit* kit, PrLayoutNode view) {
     const View* v = findView(*kit, view);
     PR_ASSERT(v != nullptr);
-    return PrKitWindow{.first = v->first, .count = v->count};
+    return PrKitRowWindow{.first = v->first, .count = v->count};
 }
 
 bool prKitSelectionEdited(const PrKit* kit, PrLayoutNode view, PrKitSelectionEdit* edit) {

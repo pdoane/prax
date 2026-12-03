@@ -108,6 +108,7 @@
 #include "pr/audio_memory.h"
 #include "pr/audio_mixer.h"
 #include "pr/compress.h"
+#include "pr/compress_select.h"
 #include "pr/draw_commands.h"
 #include "pr/draw_cpu.h"
 #include "pr/draw_renderer.h"
@@ -119,10 +120,12 @@
 #include "pr/font_hinter.h"
 #include "pr/gpu_select.h"
 #include "pr/image.h"
+#include "pr/image_select.h"
 #include "pr/layout_page.h"
 #include "pr/media.h"
 #include "pr/mem.h"
 #include "pr/string_ops.h"
+#include "pr/svg_glyph.h"
 #include "pr/text.h"
 #include "pr/time.h"
 
@@ -158,15 +161,22 @@ constexpr PrVec2 kDefaultViewport = {800, 600};
 // The renderers that captures are drawn with. A renderer on the device, and the device, are made on first use, and kept
 // for the process, which a served shell renders many pages in.
 struct Renderers {
+    // The codecs with which the renderers' glyph decoders decode the glyphs that are pictures. The caller owns them.
+    const PrImageCodecSet* images = nullptr;
+    const PrCompressCodecSet* compress = nullptr;
+
     PrDrawRenderer* cpu = nullptr;
-    PrTextureCache* PR_NULLABLE cpuTextures = nullptr;  // on the cpu renderer's device. The caller owns it.
+    PrDrawGlyphDecoder* PR_NULLABLE cpuGlyphs = nullptr;  // the cpu renderer's decoder, realizing in `cpuTextures`
+    PrTextureCache* PR_NULLABLE cpuTextures = nullptr;    // on the cpu renderer's device. The caller owns it.
     DeviceRender* device = nullptr;
     PrDrawRendererBackend deviceBackend = PrDrawRendererBackend_Default;   // the backend of `device`, once it was tried
 
-    // The renderers outlive the pages that they present, so they go after the page host.
+    // The renderers outlive the pages that they present, so they go after the page host. Each renderer goes before its
+    // glyph decoder.
     ~Renderers() {
         deviceRenderDestroy(device);
         prDrawRendererDestroy(cpu);
+        prDrawGlyphDecoderDestroy(cpuGlyphs);
     }
 };
 
@@ -176,7 +186,7 @@ struct Renderers {
 DeviceRender* PR_NULLABLE deviceRenderer(Renderers& r, PrDrawRendererBackend backend) {
     if (r.deviceBackend != backend) {
         deviceRenderDestroy(r.device);
-        r.device = deviceRenderCreate(backend);
+        r.device = deviceRenderCreate(backend, r.images, r.compress);
         r.deviceBackend = backend;
     }
     return r.device;
@@ -1059,12 +1069,21 @@ int main(int argc, char** argv) {
     PrTextureCacheDesc texturesDesc = prTextureCacheDescDefault(memory);
     PrTextureCache* textures = memory != nullptr ? prTextureCacheCreate(&texturesDesc) : nullptr;
     std::unique_ptr<PrTextureCache, decltype(&prTextureCacheDestroy)> texturesOwner(textures, prTextureCacheDestroy);
+    // The renderers' glyph decoders decode the glyphs that are pictures, such as emoji, with these codecs.
+    std::unique_ptr<PrCompressCodecSet, decltype(&prCompressCodecSetDestroy)> compress(
+        prCompressCodecSetCreateDefault(), prCompressCodecSetDestroy);
+    std::unique_ptr<PrImageCodecSet, decltype(&prImageCodecSetDestroy)> images(
+        prImageCodecSetCreateDefault(compress.get()), prImageCodecSetDestroy);
     Renderers renderers;
+    renderers.images = images.get();
+    renderers.compress = compress.get();
+    renderers.cpuGlyphs = prSvgGlyphDecoderCreate(images.get(), compress.get(), textures);
     // Glyphs are drawn at the phases that the fragment backend's atlas holds them at, so that runs that a page splits
     // differently from its reference draw alike, as reftests expect.
     PrDrawCpuOptions cpuOptions = prDrawCpuOptionsDefault();
     cpuOptions.glyphPhases = true;
     cpuOptions.device = memory;
+    cpuOptions.glyphDecoder = renderers.cpuGlyphs;
     renderers.cpu = prDrawCpuCreate(&cpuOptions);
     renderers.cpuTextures = textures;
     PageHost host(shaper.get(), mediaCodec.get(), mixer);

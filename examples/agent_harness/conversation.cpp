@@ -377,17 +377,20 @@ Conversation::~Conversation() {
     prJsonDestroy(json);
 }
 
-void Conversation::releaseText() {
+void Conversation::closePage() {
     destroyPage();
     font = nullptr;
     shaper = nullptr;
     renderer = nullptr;
 }
 
-void Conversation::setText(PrTextFont* textFont, PrTextShaper* textShaper, PrDrawRenderer* PR_NULLABLE drawRenderer) {
+void Conversation::openPage(PrTextFont* textFont, PrTextShaper* textShaper, PrDrawRenderer* PR_NULLABLE drawRenderer,
+        PrLayoutCompositor* PR_NULLABLE windowCompositor) {
+    destroyPage();
     font = textFont;
     shaper = textShaper;
     renderer = drawRenderer;
+    compositor = windowCompositor;
     makePage();
 }
 
@@ -397,10 +400,6 @@ void Conversation::setWindow(PrAppWindow* PR_NULLABLE to) {
         prHtmlViewSetWindow(view, window);
 }
 
-void Conversation::setCompositor(PrLayoutCompositor* to) {
-    compositor = to;
-}
-
 void Conversation::setHost(ConversationWakeFn wakeFn, ConversationReplyFn replyFn, void* PR_NULLABLE context) {
     wake = wakeFn;
     reply = replyFn;
@@ -408,7 +407,6 @@ void Conversation::setHost(ConversationWakeFn wakeFn, ConversationReplyFn replyF
 }
 
 void Conversation::makePage() {
-    destroyPage();
     // The visuals see what a browser's pages see. They reach the conversation by postMessage alone.
     PrJsHtmlBind* const binds[] = {prJsSvgBind, prJsMathMlBind, prJsUrlBind, prJsCharsetBind, prJsXhrBind};
     PrJsHtmlEngineDesc engineDesc{.binds = binds, .bindCount = uint32_t(countOf(binds)), .console = &kConsole};
@@ -465,10 +463,7 @@ void Conversation::makePage() {
     // The window's tree draws the canvas beneath the page, so the page draws none. In a window, the page fills the slot
     // that place makes, for the conversation's embed.
     if (compositor == nullptr) {
-        PrLayoutCompositorDesc compositorDesc{
-            .now = [](void* PR_NULLABLE) { return prTimeMonotonicMilliseconds(); },
-            .canvasFilled = true,
-        };
+        PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
         own = prLayoutCompositorCreate(&compositorDesc);
         compositor = own;
     }
@@ -506,8 +501,7 @@ void Conversation::destroyPage() {
     prLayoutCompositorDestroy(own);
     prHtmlPageDestroy(page);
     view = nullptr;
-    if (compositor == own)
-        compositor = nullptr;
+    compositor = nullptr;
     own = nullptr;
     page = nullptr;
     column = nullptr;
@@ -609,7 +603,7 @@ float Conversation::measure(float width) {
 void Conversation::paint(PrVec2 extent, PrDrawList* list) {
     prHtmlViewSetViewport(view, extent);
     prHtmlViewFlush(view);
-    prLayoutCompositorPlay(compositor, 0, list);
+    prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), list);
 }
 
 void Conversation::scrollTo(double top) {
@@ -856,7 +850,7 @@ PrDomElement* Conversation::buildCall(uint32_t entry, uint32_t index) {
         if (ask.size != 0)
             add(card, "div", "ask", ask);
         PrJsonValueIndex actions = prJsonMember(json, input, "actions");
-        bool answered = (typed != kNone && typed > entry) || !model.unsent->isEmpty();
+        bool answered = (typed != kNone && typed > entry) || !model.unsent.isEmpty();
         if (answered || prJsonCount(json, actions) == 0)
             return part;
         PrDomElement* row = add(card, "div", "actions");
@@ -937,7 +931,7 @@ void Conversation::showAssistant(PrDomElement* message, uint32_t entry) {
             case BlockKind_ToolUse: {
                 const Block* result = resultOf(t, block);
                 bool planShown = plan.entry == entry && plan.block == i;
-                bool answered = (typed != kNone && typed > entry) || !model.unsent->isEmpty();
+                bool answered = (typed != kNone && typed > entry) || !model.unsent.isEmpty();
                 // The text is the call's name and summary, and the plan that shows, which changes as later calls
                 // advance it.
                 uint64_t text = prHashString(block.summary, prHashString(block.name, 0));
@@ -1056,8 +1050,8 @@ void Conversation::show(const ConversationModel& next) {
         .transcript = uint64_t(uintptr_t(&t)),
         .revision = t.revision,
         .theme = themeGeneration,
-        .lastUnsent = next.unsent->isEmpty() ? 0 : prHashString(next.unsent->last(), 0),
-        .unsent = next.unsent->count(),
+        .lastUnsent = next.unsent.isEmpty() ? 0 : prHashString(next.unsent.last(), 0),
+        .unsent = next.unsent.count(),
         .events = next.events,
     };
     uint64_t key = prHashBytes(&inputs, sizeof inputs, 0);
@@ -1085,8 +1079,8 @@ void Conversation::show(const ConversationModel& next) {
     Cursor cursor{nodeOf(column), prDomNodeFirstChild(nodeOf(column))};
     for (uint32_t entry : t.conversation)
         showEntry(cursor, entry);
-    for (uint32_t i = 0; i < next.unsent->count(); ++i) {
-        const String& text = (*next.unsent)[i];
+    for (uint32_t i = 0; i < next.unsent.count(); ++i) {
+        const String& text = next.unsent[i];
         put(cursor, keyOf(PartKind_Unsent, i), textSignature(PartKind_Unsent, BlockKind_Text, text), [&] {
             PrDomElement* line = make("div", "user");
             add(line, "div", "bubble", text);

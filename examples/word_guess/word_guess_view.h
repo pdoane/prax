@@ -14,14 +14,14 @@ using namespace pr;
 namespace word_guess {
 
 // The game and what the view keeps between rounds.
-struct WordGuessApp {
+struct WordGuessState {
     Game game;
     bool started;
     uint32_t next;              // the word list's index of the next game's answer
 };
 
 // Declares a round of the view under `root`, which fills the window, and plays the round's input.
-void buildWordGuess(WordGuessApp& app, UiBuilder& ui, PrLayoutNode root);
+void buildWordGuess(WordGuessState& state, UiBuilder& ui, PrLayoutNode root);
 
 } // namespace word_guess
 

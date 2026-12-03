@@ -38,6 +38,35 @@ void startGame(Game& game, uint32_t index) {
     game.submittedAt = -1;
 }
 
+bool startGameWith(Game& game, PrStringView answer, Span<const PrStringView> guesses) {
+    auto fiveLetters = [](PrStringView word) {
+        if (word.size != kWordLength)
+            return false;
+        for (uint32_t i = 0; i < kWordLength; ++i) {
+            char c = word.data[i];
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
+                return false;
+        }
+        return true;
+    };
+    if (!fiveLetters(answer))
+        return false;
+    for (PrStringView guess : guesses) {
+        if (!fiveLetters(guess))
+            return false;
+    }
+    auto upper = [](char letter) { return char(letter >= 'a' ? letter - 'a' + 'A' : letter); };
+    startGame(game, 0);
+    for (uint32_t i = 0; i < kWordLength; ++i)
+        game.answer[i] = upper(answer.data[i]);
+    for (PrStringView guess : guesses) {
+        for (uint32_t i = 0; i < kWordLength; ++i)
+            typeLetter(game, upper(guess.data[i]), 0);
+        submitGuess(game, 0);
+    }
+    return true;
+}
+
 void typeLetter(Game& game, char letter, double time) {
     if (game.outcome != Outcome_Playing || game.typed == kWordLength)
         return;

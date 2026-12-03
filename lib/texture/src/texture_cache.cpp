@@ -185,7 +185,7 @@ struct TextureCache {
     uint32_t limit;                 // maximum number of realizations in flight, or zero for no limit, without a pool
     uint64_t orders;                // number of entries created
     uint64_t cancelled;
-    uint64_t trims;
+    Atomic<uint64_t> trims;         // number of trims; a consumer reads it without the lock
     uint64_t generation;            // number of moves to another device
     uint64_t realizations;
     Atomic<uint64_t> arrivals;      // number of realizations that have arrived; a consumer reads it without the lock
@@ -630,7 +630,7 @@ bool placeSlot(TextureCache& c, PrGpuFormat format, PrTextureAlpha alpha, PrUVec
         return false;
     PrGpuTexture plain{};
     PrGpuTextureViewDesc plainView{.format = prGpuFormatPlain(format)};
-    if (viewed && prGpuTextureCreateView(c.desc.device, texture, plainView, &plain) != PrStatus_Ok) {
+    if (viewed && prGpuTextureCreateView(c.desc.device, texture, &plainView, &plain) != PrStatus_Ok) {
         prGpuTextureRelease(c.desc.device, texture);
         return false;
     }
@@ -880,7 +880,7 @@ CacheEntry* PR_NULLABLE readyEntry(TextureCache& c, const PrTextureSource* sourc
 
 // Records an ask for a settled entry in this frame. The entry becomes the newest of the entries that a trim may evict.
 void touch(TextureCache& c, CacheEntry* entry) {
-    entry->lastAsked = c.trims;
+    entry->lastAsked = c.trims.loadRelaxed();
     if (entry->list == CacheList_Recent || entry->list == CacheList_Held)
         enlist(c, entry, CacheList_Recent, true);
     else if (entry->list == CacheList_Passing)
@@ -905,7 +905,7 @@ CacheEntry* waitingEntry(TextureCache& c, const PrTextureSource* source, const P
             .version = uint8_t(version),
             .ask = resolved,
             .order = c.orders++,
-            .lastAsked = c.trims,
+            .lastAsked = c.trims.loadRelaxed(),
             .source = source,
             .at = c.entries.count,
         };
@@ -924,8 +924,8 @@ CacheEntry* waitingEntry(TextureCache& c, const PrTextureSource* source, const P
         return entry;
     }
     bool waiting = entry->state == PrTextureCacheState_Pending && !entry->started;
-    bool moved = entry->lastAsked != c.trims || rankOf(resolved.priority) > rankOf(entry->priority);
-    entry->lastAsked = c.trims;
+    bool moved = entry->lastAsked != c.trims.loadRelaxed() || rankOf(resolved.priority) > rankOf(entry->priority);
+    entry->lastAsked = c.trims.loadRelaxed();
     if (rankOf(resolved.priority) > rankOf(entry->priority))
         entry->priority = resolved.priority;
     if (waiting && moved)
@@ -1037,7 +1037,7 @@ void finish(CacheJob* job, PrStatus status, PrTexture texture) {
         levels = made.levels;
         PrGpuTextureViewDesc view{.kind = made.kind, .format = prGpuFormatPlain(made.format)};
         if ((made.usage & PrGpuTextureUsageFlag_SrgbViews) != 0 && prGpuFormatIsSrgb(made.format))
-            status = prGpuTextureCreateView(c.desc.device, texture.texture, view, &plain);
+            status = prGpuTextureCreateView(c.desc.device, texture.texture, &view, &plain);
     }
     prMutexLock(&c.lock);
     // The entry is in flight, so nothing removed it.
@@ -1189,7 +1189,7 @@ void unlistPlayer(TextureCache& c, CachePlayer* player) {
 // Records an ask of the player: it becomes the newest in the list of players by their last ask.
 void touchPlayer(TextureCache& c, CachePlayer* player) {
     player->askedAt = c.time;
-    player->askedTrim = c.trims;
+    player->askedTrim = c.trims.loadRelaxed();
     if (c.newestPlayer == player)
         return;
     unlistPlayer(c, player);
@@ -1267,8 +1267,8 @@ bool levelsFrom(TextureCache& c, CacheEntry* entry, const CacheEntry& plain) {
             prGpuTextureCreate(device, &desc, &texture) != PrStatus_Ok)
         return false;
     PrGpuTexture view{};
-    if (plain.plain.id != 0 && prGpuTextureCreateView(device, texture,
-            PrGpuTextureViewDesc{.kind = desc.kind, .format = prGpuFormatPlain(desc.format)}, &view) != PrStatus_Ok) {
+    PrGpuTextureViewDesc plainFormView{.kind = desc.kind, .format = prGpuFormatPlain(desc.format)};
+    if (plain.plain.id != 0 && prGpuTextureCreateView(device, texture, &plainFormView, &view) != PrStatus_Ok) {
         prGpuTextureRelease(device, texture);
         return false;
     }
@@ -1595,6 +1595,10 @@ uint64_t prTextureCacheArrivals(const PrTextureCache* cache) {
     return cache->arrivals.load();
 }
 
+uint64_t prTextureCacheTrims(const PrTextureCache* cache) {
+    return cache->trims.loadRelaxed();
+}
+
 PrTextureCacheState prTextureCacheRealize(PrTextureCache* cache, const PrTextureSource* source,
         PrTextureCacheAsk ask, PrTextureRegion* out) {
     PR_ASSERT(ask.alpha == PrTextureAlpha_Straight || ask.alpha == PrTextureAlpha_Premultiplied);
@@ -1701,10 +1705,11 @@ PrStatus prTextureCacheStatus(PrTextureCache* cache, const PrTextureSource* sour
     return status;
 }
 
-void prTextureCacheTrim(PrTextureCache* cache) {
+bool prTextureCacheTrim(PrTextureCache* cache) {
     TextureCache& c = *cache;
     prMutexLock(&c.lock);
-    uint64_t current = c.trims;
+    uint64_t current = c.trims.loadRelaxed();
+    uint64_t cancelled = c.cancelled;
     // Cancels each realization that waits to start and that no ask of this frame wants. The queue holds only what the
     // last frames asked for, so the walk is short.
     for (uint32_t at = c.queue.count; at-- > 0;) {
@@ -1736,7 +1741,8 @@ void prTextureCacheTrim(PrTextureCache* cache) {
     // ends at the first that is still playing.
     while (c.oldestPlayer != nullptr) {
         const CachePlayer& player = *c.oldestPlayer;
-        bool idle = c.trims - player.askedTrim >= kPlayedTrims && (!c.timed || c.time - player.askedAt > kPlayedFor);
+        bool idle = c.trims.loadRelaxed() - player.askedTrim >= kPlayedTrims &&
+            (!c.timed || c.time - player.askedAt > kPlayedFor);
         if (!idle)
             break;
         stopPlayer(c, c.oldestPlayer);
@@ -1763,8 +1769,10 @@ void prTextureCacheTrim(PrTextureCache* cache) {
         else
             removeEntry(c, entry);
     }
-    ++c.trims;
+    c.trims.storeRelaxed(current + 1);
+    bool cancelledAny = c.cancelled != cancelled;
     prMutexUnlock(&c.lock);
+    return cancelledAny;
 }
 
 PrTextureCacheInfo prTextureCacheInfo(const PrTextureCache* cache) {
@@ -1779,6 +1787,7 @@ PrTextureCacheInfo prTextureCacheInfo(const PrTextureCache* cache) {
         .waiting = cache->queue.count,
         .inFlight = cache->inFlight,
         .cancelled = cache->cancelled,
+        .trims = cache->trims.loadRelaxed(),
     };
     prMutexUnlock(lock);
     return info;

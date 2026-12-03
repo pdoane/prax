@@ -4,7 +4,6 @@
 #pragma once
 
 #include "pr/app.h"
-#include "pr/studio_app.h"
 
 #include "examples/app_features/features.h"
 
@@ -17,9 +16,9 @@ namespace features {
 void showDialog(Features& f, PrAppFileDialogKind kind, PrAppFileDialogFlags flags);
 
 // Build the pages under `parent`, a column of the control window.
-void pageClipboard(Features& f, PrStudioWindow* window, PrLayoutNode parent);
-void pageDrags(Features& f, PrStudioWindow* window, PrLayoutNode parent);
-void pageFiles(Features& f, PrStudioWindow* window, PrLayoutNode parent);
+void pageClipboard(Features& f, Window& window, PrLayoutNode parent);
+void pageDrags(Features& f, Window& window, PrLayoutNode parent);
+void pageFiles(Features& f, Window& window, PrLayoutNode parent);
 
 // Writes the file that a drop asks a promise for. Returns true for an event that it consumed.
 bool dataWindowEvent(Features& f, const PrAppEvent& e);

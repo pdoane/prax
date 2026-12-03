@@ -30,6 +30,7 @@ pr_library(studio_kit INCLUDE kit/include
     kit/src/kit_text.cpp
     kit/src/kit_theme.cpp
     kit/src/kit_title_bar.cpp
+    kit/src/kit_window.cpp
 )
 target_link_libraries(pr_studio_kit PUBLIC prax::studio_command prax::studio_icons prax::texture prax::app prax::ui
                                            prax::layout prax::path
@@ -142,24 +143,4 @@ if (PR_DEVELOP AND (PR_PROCESS_POSIX OR PR_PROCESS_WINDOWS))
     target_link_libraries(studio_terminal_tests PRIVATE kit_fixture prax::app prax::draw prax::layout prax::text
                                                         prax::ui
                                                 prax::process prax::url prax::vterm prax::studio_kit)
-endif()
-
-# Studio's applications and their windows: an application's kits in windows of the platform, rendered with lib/draw on
-# one GPU device.
-pr_library(studio_app INCLUDE app/include
-    app/src/studio_app.cpp
-    app/src/studio_app_shared.cpp
-    app/src/studio_window.cpp
-)
-target_link_libraries(pr_studio_app PUBLIC prax::app prax::color prax::draw prax::font prax::gpu
-                                           prax::layout prax::studio_kit prax::task prax::text prax::texture prax::ui
-                                    PRIVATE prax::core_cpp prax::app_select prax::compress prax::draw_select prax::gpu_select
-                                            prax::image prax::svg)
-
-if (PR_DEVELOP)
-    pr_module_tests(studio_app
-        app/tests/test_studio_app.cpp
-        app/tests/test_studio_app_c.c
-    )
-    target_link_libraries(studio_app_tests PRIVATE prax::font)
 endif()

@@ -1,5 +1,5 @@
 // The selector for lib/gpu's backends. It reports which device backends the build includes, and creates a device of a
-// given backend. Programs and composition libraries link it.
+// given backend. Programs link it.
 
 #pragma once
 

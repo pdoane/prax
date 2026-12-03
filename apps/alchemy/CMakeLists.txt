@@ -23,8 +23,9 @@ pr_app(alchemy
     commands.cpp
     view.cpp
 )
-target_link_libraries(alchemy PRIVATE prax::compress_select prax::image_select alchemy_studio prax::studio_app prax::app
-                                      prax::studio_command
+target_link_libraries(alchemy PRIVATE prax::compress_select prax::image_select alchemy_studio prax::app
+                                      prax::app_select prax::draw_select prax::gpu prax::gpu_select prax::layout
+                                      prax::image prax::studio_command prax::text prax::texture
                                       prax::studio_kit prax::draw prax::ui prax::net prax::http prax::tls prax::websocket
                                       prax::core_cpp)
 

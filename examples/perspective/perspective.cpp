@@ -409,6 +409,7 @@ struct Window {
     PrDrawRenderer* renderer = nullptr;
     PrDrawFrame* frame = nullptr;
     Pipelines* pipelines = nullptr;
+    bool failed = false;            // true if the run stopped on a failure
     PrGpuTexture background{};      // the background, rendered first when the example provides it as a texture
 
     float time = 0;                 // the background's time in this frame, in seconds
@@ -491,14 +492,17 @@ bool creatingDevice(const Window& w) {
     return w.device != nullptr && !prGpuDeviceIsReady(w.device);
 }
 
-// Returns true if the window can render. Frees a lost device, which includes one whose creation failed, with everything
-// made on it, and creates another. Makes the swap chain for SDR, the renderer and the example's pipelines once the
-// device is ready.
+// Returns true if the window can render. Frees a lost device with everything created on it, and creates another. Once
+// the device is ready, creates the swap chain for SDR, the renderer and the example's pipelines. A device whose
+// creation failed, or that cannot render to the window, stops the application.
 bool openDevice(Window& w) {
     if (w.device != nullptr && prGpuDeviceIsLost(w.device)) {
         if (w.swapChain == nullptr) {
             printError("perspective: no GPU device to render with ({})\n",
                 prStatusName(prGpuDeviceLostStatus(w.device)));
+            w.failed = true;
+            prAppStop(w.app);
+            return false;
         }
         closeDevice(w);
     }
@@ -507,19 +511,20 @@ bool openDevice(Window& w) {
         return false;
     if (w.swapChain != nullptr)
         return true;
-    PrSurface surface{};
+    PrSurface surface = prAppWindowSurface(w.window);
     PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Sdr};
     // The window's images realize on its pool, in a cache on its device.
     PrTextureCacheDesc textures = prTextureCacheDescDefault(w.device);
     textures.tasks = w.pool;
     w.textures = prTextureCacheCreate(&textures);
     setTextures(w.panels, w.textures);
-    if (prAppWindowSurface(w.window, &surface) != PrStatus_Ok ||
-            prGpuSwapChainCreate(w.device, &surface, &desc, &w.swapChain) != PrStatus_Ok ||
+    if (prGpuSwapChainCreate(w.device, surface, &desc, &w.swapChain) != PrStatus_Ok ||
             prDrawRendererCreate(PrDrawRendererBackend_Default, w.device, nullptr, &w.renderer) != PrStatus_Ok ||
             (w.pipelines = pipelinesCreate(w.device)) == nullptr) {
         printError("perspective: the device cannot render to the window\n");
         closeDevice(w);
+        w.failed = true;
+        prAppStop(w.app);
         return false;
     }
     w.frame = prDrawFrameCreate(w.renderer);
@@ -613,10 +618,10 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     };
     prUiFrame(w.ui, &desc, build, &w);
 
-    // The frame committed the tree's scene to the compositor, whose frame records it into the list in target pixels.
+    // The frame committed the tree's scene to the compositor, whose frame records it into the list at the pixel ratio.
     // The background lies beneath the list in its pass, so the list fills its own canvas.
     prDrawListClear(w.list);
-    prLayoutCompositorPlay(w.compositor, 0, w.list);
+    prLayoutCompositorPlay(w.compositor, 0, prAffine2Scale(PrVec2{w.pixelRatio, w.pixelRatio}), w.list);
 
     PrUVec2 extent{uint32_t(prF32Round(f->extent.x * w.pixelRatio)), uint32_t(prF32Round(f->extent.y * w.pixelRatio))};
     if (extent.x != 0 && extent.y != 0)
@@ -680,7 +685,7 @@ int main() {
     w.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = w.shaper};
     w.tree = prLayoutTreeCreate(&treeDesc);
-    PrLayoutCompositorDesc compositorDesc{.now = [](void* PR_NULLABLE) { return prTimeMonotonicMilliseconds(); }};
+    PrLayoutCompositorDesc compositorDesc{};
     w.compositor = prLayoutCompositorCreate(&compositorDesc);
     PrUiDesc uiDesc{.tree = w.tree, .compositor = w.compositor};
     w.ui = prUiCreate(&uiDesc);
@@ -701,5 +706,5 @@ int main() {
     prTextShaperDestroy(w.shaper);
     prFontSetDestroy(w.fonts);
     closePanels(w.panels);
-    return 0;
+    return w.failed ? 1 : 0;
 }

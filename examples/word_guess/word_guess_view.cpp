@@ -203,16 +203,16 @@ void keyboard(UiBuilder& ui, PrLayoutNode parent, Game& game, double time) {
 
 } // namespace
 
-void buildWordGuess(WordGuessApp& app, UiBuilder& ui, PrLayoutNode root) {
+void buildWordGuess(WordGuessState& state, UiBuilder& ui, PrLayoutNode root) {
     PrUi* context = ui.ui();
     double time = ui.time();
-    if (!app.started) {
+    if (!state.started) {
         // The first game's answer comes from the clock, and each later game takes the next word.
-        app.next = uint32_t(time * 1000) % answerCount();
-        startGame(app.game, app.next++);
-        app.started = true;
+        state.next = uint32_t(time * 1000) % answerCount();
+        startGame(state.game, state.next++);
+        state.started = true;
     }
-    Game& game = app.game;
+    Game& game = state.game;
 
     // The physical keyboard types into the game wherever focus is.
     for (char letter = 'A'; letter <= 'Z'; ++letter) {
@@ -233,7 +233,7 @@ void buildWordGuess(WordGuessApp& app, UiBuilder& ui, PrLayoutNode root) {
         UiElement again = ui.div(page).mt(24).px(16).py(8).rounded(6).bg(kAccent).hoverBg(prColorFromHex(0x3d9bff))
             .textBase().semibold().cursorPointer().transition().text("Play again");
         if (again.clicked())
-            startGame(game, app.next++);
+            startGame(game, state.next++);
     }
 }
 

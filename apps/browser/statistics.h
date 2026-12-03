@@ -45,7 +45,7 @@ inline FrameCauses frameCauseBit(FrameCause cause) {
 struct FrameAverages {
     double framesPerSecond = 0;
     double cpu = 0;                 // milliseconds per frame on the window's thread, in present
-    double wait = 0;                // milliseconds of that spent waiting for a drawable
+    double wait = 0;                // milliseconds per frame waiting for the swap chain before the frame
     double gpu = 0;                 // milliseconds per frame on the GPU
 };
 

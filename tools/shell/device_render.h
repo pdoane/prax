@@ -2,9 +2,11 @@
 
 #pragma once
 
+#include "pr/compress.h"
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
+#include "pr/image.h"
 #include "pr/texture_cache.h"
 #include "pr/vec.h"
 
@@ -17,7 +19,8 @@ struct DeviceRender;
 
 // Creates the renderer of `backend`, which renders on a device, on the system's default device. Returns null if the
 // platform has no device that it runs on.
-DeviceRender* PR_NULLABLE deviceRenderCreate(PrDrawRendererBackend backend);
+DeviceRender* PR_NULLABLE deviceRenderCreate(PrDrawRendererBackend backend, const PrImageCodecSet* images,
+    const PrCompressCodecSet* compress);
 
 // Frees the renderer, the cache and the device. Every page that realizes its images in the cache must be gone.
 void deviceRenderDestroy(DeviceRender* PR_NULLABLE render);

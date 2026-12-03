@@ -706,9 +706,8 @@ void browserShow(Viewer& v, uint32_t index) {
         source.at.left + source.docWidth * zoom,
         source.at.top + source.docHeight * zoom,
     };
-    PrSurface host{};
-    if (prAppWindowSurface(v.window, &host) == PrStatus_Ok)
-        prWebViewShow(b.browser, &host, source.at, viewport);
+    PrSurface host = prAppWindowSurface(v.window);
+    prWebViewShow(b.browser, &host, source.at, viewport);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -943,11 +942,10 @@ void updateDifference(Viewer& v, const std::string& first, const std::string& se
 bool openViewer(Viewer& v) {
     PrApp* app = v.app;
     PrAppWindow* window = v.window;
-    PrSurface surface{};
+    PrSurface surface = prAppWindowSurface(window);
     PrGpuSwapChainDesc desc = swapChainDesc(false);
     if (gpuDeviceCreate(PrGpuBackend_Default, nullptr, &v.device) != PrStatus_Ok ||
-            prAppWindowSurface(window, &surface) != PrStatus_Ok ||
-            prGpuSwapChainCreate(v.device, &surface, &desc, &v.swapChain) != PrStatus_Ok) {
+            prGpuSwapChainCreate(v.device, surface, &desc, &v.swapChain) != PrStatus_Ok) {
         std::fprintf(stderr, "viewer: no GPU device to present with\n");
         return false;
     }
@@ -1101,11 +1099,10 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* frame) {
     PrPixelFormat chosen = v.choices.hdr ? PrPixelFormat_RgbaF16 : PrPixelFormat_Bgra8;
     bool ready = v.panes[0]->rendersIn(chosen) && v.panes[1]->rendersIn(chosen);
     if (v.choices.hdr != v.swapChainHdr && ready) {
-        PrSurface surface{};
+        PrSurface surface = prAppWindowSurface(window);
         PrGpuSwapChain* swapChain = nullptr;
         PrGpuSwapChainDesc desc = swapChainDesc(v.choices.hdr);
-        if (prAppWindowSurface(window, &surface) == PrStatus_Ok &&
-                prGpuSwapChainCreate(v.device, &surface, &desc, &swapChain) == PrStatus_Ok) {
+        if (prGpuSwapChainCreate(v.device, surface, &desc, &swapChain) == PrStatus_Ok) {
             prGpuSwapChainDestroy(v.swapChain);
             v.swapChain = swapChain;
             v.swapChainHdr = v.choices.hdr;
@@ -1233,13 +1230,14 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* frame) {
         // The swap chain's textures are only render targets, so the frame is drawn into them and mapped to the display.
         // A swap chain of 8-bit sRGB takes the frame's values unchanged.
         if (v.displayShader == nullptr)
-            prDrawDisplayCreate(v.device, &v.displayShader);
+            v.displayShader = prDrawDisplayCreate(v.device);
         PrGpuPassDesc shown = prGpuPassDescColor(drawable, PrGpuLoad_Clear, kBackdrop);
         PrGpuPass* mapPass = prGpuPassBegin(commands, &shown);
-        if (v.displayShader != nullptr) {
-            PrDrawDisplayDesc mapping{.target = info.space, .headroom = v.display.headroom, .gamut = v.display.gamut};
-            prDrawDisplayDraw(v.displayShader, mapPass, v.frame, &mapping);
-        }
+        // A format that encodes sRGB takes linear values.
+        bool encodes = info.space == PrColorSpace_Srgb && prGpuFormatIsSrgb(info.format);
+        PrColorSpace target = encodes ? PrColorSpace(PrColorSpace_SrgbLinear) : info.space;
+        PrDrawDisplayDesc mapping{.target = target, .headroom = v.display.headroom, .gamut = v.display.gamut};
+        prDrawDisplayDraw(v.displayShader, mapPass, v.frame, &mapping);
         prGpuPassEnd(mapPass);
         prGpuCommandsTextureBarrier(commands, drawable, all, PrGpuAccessFlag_ColorAttachment, PrGpuAccessFlag_Present);
         prGpuSwapChainPresent(v.swapChain, commands);

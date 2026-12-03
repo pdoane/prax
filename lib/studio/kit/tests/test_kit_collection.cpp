@@ -36,7 +36,7 @@ struct Rows {
 // Returns what the list or tree view `view` showed in the round. Its rows go under the first child of its scroll
 // container, which is the view, at the last commit.
 Rows rowsOf(KitFixture& f, PrLayoutNode view) {
-    PrKitWindow window = prKitListWindow(f.kit, view);
+    PrKitRowWindow window = prKitListWindow(f.kit, view);
     return Rows{
         .view = view,
         .content = prLayoutNodeFirstChild(f.tree, view),

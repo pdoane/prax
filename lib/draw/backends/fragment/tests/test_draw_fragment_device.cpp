@@ -6,6 +6,7 @@
 #include "pr/draw_filter.h"
 #include "pr/draw_fragment.h"
 #include "pr/draw_fragment_reference.h"
+#include "pr/draw_glyph_backend.h"
 #include "pr/draw_list.h"
 #include "pr/float.h"
 #include "pr/gpu.h"
@@ -4060,6 +4061,65 @@ TEST_CASE("the fragment renderer draws a kept embed, in place and moved by whole
             prDrawListRelease(frame);
         }
         prDrawListRelease(content);
+        prDrawListRelease(inner);
+        prFontRelease(font);
+    });
+}
+
+// A decoder whose pictures are textures that arrive late: until `arrived`, it draws nothing, for one use, as a decoder
+// does while it waits for a glyph's texture. Then it draws a green square that the glyph cache keeps.
+struct LateDecoder : PrDrawGlyphDecoder {
+    bool arrived = false;
+
+    LateDecoder() : PrDrawGlyphDecoder{} {
+        decodeFn = [](PrDrawGlyphDecoder* decoder, const PrFont*, uint16_t, float, const PrFontPalette*, PrColor,
+                PrDrawList* list) -> PrDrawGlyphDecoded {
+            if (!static_cast<LateDecoder*>(decoder)->arrived)
+                return PrDrawGlyphDecoded_Use;
+            prDrawListRect(list, PrRect{0, -1, 1, 0}, {.color = PrColor{0, 1, 0, 1}});
+            return PrDrawGlyphDecoded_Kept;
+        };
+    }
+};
+
+TEST_CASE("the fragment renderer keeps nothing that drew a glyph whose picture was for one build, and shows it later") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        // The glyph is an image, so the glyph cache asks the decoder for its picture.
+        const PrFont* font = load("TwemojiSmileySbix.ttf");
+        PrFontGlyph glyph{2, {8, 28}};
+        PrFontGlyphRun run{};
+        run.font = font;
+        run.size = 20;
+        run.glyphs = &glyph;
+        run.glyphCount = 1;
+        PrDrawList* inner = prDrawListCreate();
+        prDrawListGlyphs(inner, &run, PrVec2{}, {.color = PrColor{0, 0, 0, 1}});
+        // The glyph is drawn by an embed, whose records the renderer keeps, and in a list source, whose layer it keeps.
+        PrDrawList* frame = prDrawListCreate();
+        prDrawListEmbed(frame, inner, PrDVec2{0, 0});
+        PrDrawBrush brush = prDrawBrushImage(prDrawSourceList(inner, PrRect{0, 0, 40, 40}), PrRect{40, 0, 80, 40},
+            PrDrawSampling_Linear);
+        prDrawListRect(frame, PrRect{40, 0, 80, 40}, {.brush = &brush});
+        LateDecoder decoder;
+        PrDrawFragmentOptions options = optionsOf(PrDrawFragmentPaths_Tessellate);
+        options.glyphDecoder = &decoder;
+        Device device(gpuDevice, 80, 40, options);
+        // Green in the middle of the glyph's square, in the embed and in the list source.
+        auto green = [&](const Array<uint8_t>& pixels, uint32_t x) {
+            const uint8_t* p = pixels.data() + (size_t(18) * 80 + x) * 4;
+            return p[0] < 32 && p[1] > 224 && p[2] < 32;
+        };
+        // Builds while the picture waits, past the build that would keep what it drew.
+        for (int i = 0; i < 3; ++i) {
+            Array<uint8_t> pixels = device.render(frame);
+            CHECK_FALSE(green(pixels, 18));
+            CHECK_FALSE(green(pixels, 58));
+        }
+        decoder.arrived = true;
+        Array<uint8_t> pixels = device.render(frame);
+        CHECK(green(pixels, 18));
+        CHECK(green(pixels, 58));
+        prDrawListRelease(frame);
         prDrawListRelease(inner);
         prFontRelease(font);
     });

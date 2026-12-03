@@ -94,8 +94,8 @@ PrDrawGlyphDecoded prDrawGlyphDecoderDecode(PrDrawGlyphDecoder* decoder, const P
 // time.
 typedef struct PrDrawGlyphCache PrDrawGlyphCache;
 
-// Creates an empty cache, or frees one. `decoder` draws the glyphs that are pictures. Without it, those glyphs paint
-// nothing themselves.
+// Creates an empty cache, or frees one. `decoder` draws SVG and bitmap glyphs. Without it, those glyphs paint nothing
+// themselves.
 PrDrawGlyphCache* prDrawGlyphCacheCreate(PrDrawGlyphDecoder* PR_NULLABLE decoder);
 void prDrawGlyphCacheDestroy(PrDrawGlyphCache* PR_NULLABLE cache);
 
@@ -107,8 +107,13 @@ void prDrawGlyphCacheEnd(PrDrawGlyphCache* cache);
 // the glyph has color layers, the list holds them in the palette's colors, with `foreground` wherever the font asks for
 // the text color. Otherwise the list holds the glyph's picture from the decoder (prDrawGlyphDecoderDecode). Returns
 // null for a glyph that has neither. The list stays valid until the end of the use that requested it.
+//
+// If `perUse` is not null, sets `*perUse` to true if the list is valid for this use only, because the decoder's picture
+// is for one use (PrDrawGlyphDecoded_Use), as while the picture's textures have not arrived. A later use may draw the
+// glyph differently, so a renderer that keeps its drawing from one use to the next must keep nothing that drew this
+// glyph. A renderer that keeps nothing passes null.
 PrDrawList* PR_NULLABLE prDrawGlyphCacheList(PrDrawGlyphCache* cache, const PrFont* font, uint16_t glyph,
-    float pixelsPerEm, const PrFontPalette* PR_NULLABLE palette, PrColor foreground);
+    float pixelsPerEm, const PrFontPalette* PR_NULLABLE palette, PrColor foreground, bool* PR_NULLABLE perUse);
 
 // The maximum number of commands that play one glyph's list.
 enum { kPrDrawGlyphMaxCommands = 5 };

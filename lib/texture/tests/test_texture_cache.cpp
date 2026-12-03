@@ -118,10 +118,11 @@ TEST_CASE("a cache without an executor realizes a source during the first ask fo
     CHECK(texels.reads == 1);
     // The device made the second level from the first.
     PrGpuTexture second{};
-    REQUIRE(prGpuTextureCreateView(device, levels.texture.texture, PrGpuTextureViewDesc{
+    PrGpuTextureViewDesc levelView{
         .kind = PrGpuTextureKind_2d,
         .subresources = PrGpuSubresources{.firstLevel = 1, .levels = 1, .layers = 1},
-    }, &second) == PrStatus_Ok);
+    };
+    REQUIRE(prGpuTextureCreateView(device, levels.texture.texture, &levelView, &second) == PrStatus_Ok);
     CHECK(prMemEquals(texelAt(device, second, {0, 0}), red, 4));
     prGpuTextureRelease(device, second);
     // After every level is realized, an ask for one level also draws from that texture.

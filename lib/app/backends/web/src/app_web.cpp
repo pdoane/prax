@@ -1023,13 +1023,12 @@ void setIcon(PrAppWindow*, PrPixelView pixels) {
     prMemoryFree(packed);
 }
 
-PrStatus surface(const PrAppWindow* base, PrSurface* out) {
+PrSurface surface(const PrAppWindow* base) {
     const WebWindow* window = windowOf(base);
-    *out = PrSurface{
+    return PrSurface{
         .kind = PrSurfaceKind_HtmlCanvas,
         .handle = const_cast<char*>(prRawStringView(&window->selector).data),
     };
-    return PrStatus_Ok;
 }
 
 // The page locks the pointer for Locked and LockedRaw, which asks the browser for movement without acceleration, and

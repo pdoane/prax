@@ -123,7 +123,7 @@ their rows; the diff of a change to it is what the change did.
 | css/geometry                     |       28/28 |     1172/1203 |   97.4% |
 | css/mediaqueries                 |       94/94 |       444/478 |   92.8% |
 | css/motion                       |     148/148 |     4810/5061 |   95.0% |
-| css/printing                     |       31/31 |         21/31 |   67.7% |
+| css/printing                     |       31/31 |         22/31 |   70.9% |
 | css/selectors                    |     519/527 |     5782/6069 |   95.2% |
 | resize-observer                  |       37/39 |       121/135 |   89.6% |
 | web-animations                   |         1/1 |       164/218 |   75.2% |
@@ -133,7 +133,7 @@ their rows; the diff of a change to it is what the change did.
 | web-animations/interfaces        |       46/47 |       702/868 |   80.8% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       30/34 |       378/404 |   93.5% |
-| **total**                        | 32331/32502 | 177480/214077 |   82.9% |
+| **total**                        | 32331/32502 | 177481/214077 |   82.9% |
 
 ## dom
 

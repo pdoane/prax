@@ -432,7 +432,6 @@ void closeEditor(Scribe& s) {
     prSyntaxRegistryDestroy(s.languages);
     prCommandKeymapDestroy(s.keymap);
     prCommandRegistryDestroy(s.commands);
-    prTextFontRelease(s.font);
 }
 
 void buildScribe(Scribe& s, PrLayoutNode root, PrVec2 extent) {

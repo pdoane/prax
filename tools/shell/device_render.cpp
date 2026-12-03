@@ -4,6 +4,7 @@
 #include "pr/draw_select.h"
 #include "pr/gpu.h"
 #include "pr/gpu_select.h"
+#include "pr/svg_glyph.h"
 #include "pr/time.h"
 
 #include "tools/harness/harness_gpu.h"
@@ -16,29 +17,40 @@ namespace shell {
 struct DeviceRender {
     PrGpuDevice* device;
     PrTextureCache* textures;
+    PrDrawGlyphDecoder* glyphs;     // draws the glyphs that are pictures, realizing them in `textures`
     PrDrawRenderer* renderer;
     PrDrawFrame* frame;
     double gpuSeconds;          // the device's time on the command buffer of the last render
     double prepareSeconds;      // the CPU's time preparing the last render's frame
 };
 
-DeviceRender* PR_NULLABLE deviceRenderCreate(PrDrawRendererBackend backend) {
+DeviceRender* PR_NULLABLE deviceRenderCreate(PrDrawRendererBackend backend, const PrImageCodecSet* images,
+        const PrCompressCodecSet* compress) {
     PrGpuDevice* device = nullptr;
+    if (gpuDeviceCreate(PrGpuBackend_Default, nullptr, &device) != PrStatus_Ok)
+        return nullptr;
+    PrTextureCacheDesc texturesDesc = prTextureCacheDescDefault(device);
+    PrTextureCache* textures = prTextureCacheCreate(&texturesDesc);
+    PrDrawGlyphDecoder* glyphs = prSvgGlyphDecoderCreate(images, compress, textures);
+    PrDrawRendererOptions options = prDrawRendererOptionsDefault();
+    options.glyphDecoder = glyphs;
     PrDrawRenderer* renderer = nullptr;
-    if (gpuDeviceCreate(PrGpuBackend_Default, nullptr, &device) != PrStatus_Ok ||
-            prDrawRendererCreate(backend, device, nullptr, &renderer) != PrStatus_Ok) {
+    if (prDrawRendererCreate(backend, device, &options, &renderer) != PrStatus_Ok) {
+        prDrawGlyphDecoderDestroy(glyphs);
+        prTextureCacheDestroy(textures);
         prGpuDeviceDestroy(device);
         return nullptr;
     }
-    PrTextureCacheDesc textures = prTextureCacheDescDefault(device);
-    return new DeviceRender{device, prTextureCacheCreate(&textures), renderer, prDrawFrameCreate(renderer), 0, 0};
+    return new DeviceRender{device, textures, glyphs, renderer, prDrawFrameCreate(renderer), 0, 0};
 }
 
 void deviceRenderDestroy(DeviceRender* PR_NULLABLE render) {
     if (render == nullptr)
         return;
+    // The renderer uses the glyph decoder, and the decoder the cache.
     prDrawFrameDestroy(render->frame);
     prDrawRendererDestroy(render->renderer);
+    prDrawGlyphDecoderDestroy(render->glyphs);
     prTextureCacheDestroy(render->textures);
     prGpuDeviceDestroy(render->device);
     delete render;

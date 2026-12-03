@@ -110,6 +110,29 @@ void startGame(Game& game, const PuzzleData* puzzle) {
     game.cursor = game.slotCount != 0 ? game.slots[0].start : 0;
 }
 
+void startGameAt(Game& game, const PuzzleData* puzzle, Progress progress) {
+    startGame(game, puzzle);
+    if (progress == Progress_Solved) {
+        for (uint32_t cell = 0; cell < game.size * game.size; ++cell) {
+            if (game.solution[cell] != kBlock)
+                game.entries[cell] = game.solution[cell];
+        }
+        game.hints = 2;
+        game.elapsed = 728;
+        game.solved = true;
+    } else if (progress == Progress_Part) {
+        for (uint32_t i = 0; i < 6 && i < game.slotCount; ++i) {
+            const Slot& slot = game.slots[i];
+            for (uint32_t k = 0; k < slot.length; ++k) {
+                uint32_t cell = slotCell(game, slot, k);
+                game.entries[cell] = game.solution[cell];
+            }
+        }
+        game.elapsed = 95;
+        game.cursor = game.slots[game.slotCount / 2].start;
+    }
+}
+
 void tick(Game& game, double seconds) {
     if (!game.paused && !game.solved)
         game.elapsed += seconds;

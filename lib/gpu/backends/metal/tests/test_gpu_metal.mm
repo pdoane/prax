@@ -374,7 +374,7 @@ TEST_CASE("metal presents frames, with the transaction always unless threaded") 
         PrSurface surface{PrSurfaceKind_NsView, (__bridge void*)view};
         PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Sdr};
         PrGpuSwapChain* transactional = nullptr;
-        REQUIRE(prGpuSwapChainCreate(f.device, &surface, &desc, &transactional) == PrStatus_Ok);
+        REQUIRE(prGpuSwapChainCreate(f.device, surface, &desc, &transactional) == PrStatus_Ok);
         CAMetalLayer* layer = (CAMetalLayer*)view.layer;
         CHECK(layer.presentsWithTransaction);
         for (int frame = 0; frame < 4; ++frame) {
@@ -388,7 +388,7 @@ TEST_CASE("metal presents frames, with the transaction always unless threaded") 
         PrSurface threadedSurface{PrSurfaceKind_NsView, (__bridge void*)threadedView};
         desc.flags = PrGpuSwapChainFlag_Threaded;
         PrGpuSwapChain* threaded = nullptr;
-        REQUIRE(prGpuSwapChainCreate(f.device, &threadedSurface, &desc, &threaded) == PrStatus_Ok);
+        REQUIRE(prGpuSwapChainCreate(f.device, threadedSurface, &desc, &threaded) == PrStatus_Ok);
         CAMetalLayer* threadedLayer = (CAMetalLayer*)threadedView.layer;
         for (int frame = 0; frame < 4; ++frame) {
             PrGpuFence fence = presentFrame(f.device, threaded);
@@ -408,20 +408,20 @@ TEST_CASE("ensuring a swap chain keeps one of the same surface and description, 
         PrSurface surface{PrSurfaceKind_NsView, (__bridge void*)view};
         PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Sdr};
         PrGpuSwapChain* swapChain = nullptr;
-        REQUIRE(prGpuSwapChainEnsure(f.device, &surface, &desc, &swapChain) == PrStatus_Ok);
+        REQUIRE(prGpuSwapChainEnsure(f.device, surface, &desc, &swapChain) == PrStatus_Ok);
         PrGpuSwapChain* first = swapChain;
-        CHECK(prGpuSwapChainEnsure(f.device, &surface, &desc, &swapChain) == PrStatus_Ok);
+        CHECK(prGpuSwapChainEnsure(f.device, surface, &desc, &swapChain) == PrStatus_Ok);
         CHECK(swapChain == first);
         prGpuDeviceWait(f.device, presentFrame(f.device, swapChain));
         // A swap chain that presents alpha replaces one that does not, and presents what it is asked to.
         desc.flags = PrGpuSwapChainFlag_Transparent;
-        REQUIRE(prGpuSwapChainEnsure(f.device, &surface, &desc, &swapChain) == PrStatus_Ok);
+        REQUIRE(prGpuSwapChainEnsure(f.device, surface, &desc, &swapChain) == PrStatus_Ok);
         CHECK_FALSE(((CAMetalLayer*)view.layer).opaque);
         prGpuDeviceWait(f.device, presentFrame(f.device, swapChain));
         // So does a swap chain of another surface.
         NSView* other = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 32, 32)];
         PrSurface otherSurface{PrSurfaceKind_NsView, (__bridge void*)other};
-        REQUIRE(prGpuSwapChainEnsure(f.device, &otherSurface, &desc, &swapChain) == PrStatus_Ok);
+        REQUIRE(prGpuSwapChainEnsure(f.device, otherSurface, &desc, &swapChain) == PrStatus_Ok);
         CHECK([other.layer isKindOfClass:[CAMetalLayer class]]);
         prGpuDeviceWait(f.device, presentFrame(f.device, swapChain));
         prGpuSwapChainDestroy(swapChain);
@@ -447,7 +447,7 @@ TEST_CASE("metal's swap chain waits for the display, or tears where it is asked 
             PrSurface surface{PrSurfaceKind_NsView, (__bridge void*)view};
             PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Sdr, .sync = c.asked};
             PrGpuSwapChain* swapChain = nullptr;
-            REQUIRE(prGpuSwapChainCreate(f.device, &surface, &desc, &swapChain) == PrStatus_Ok);
+            REQUIRE(prGpuSwapChainCreate(f.device, surface, &desc, &swapChain) == PrStatus_Ok);
             CHECK(prGpuSwapChainInfo(swapChain).sync == c.given);
             CAMetalLayer* layer = (CAMetalLayer*)view.layer;
             CHECK(layer.displaySyncEnabled == (c.given == PrGpuSwapChainSync_Vsync));
@@ -467,7 +467,7 @@ TEST_CASE("metal captures a frame into the swap chain's own texture, from a view
         PrSurface surface{PrSurfaceKind_NsView, (__bridge void*)view};
         PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Sdr};
         PrGpuSwapChain* swapChain = nullptr;
-        REQUIRE(prGpuSwapChainCreate(f.device, &surface, &desc, &swapChain) == PrStatus_Ok);
+        REQUIRE(prGpuSwapChainCreate(f.device, surface, &desc, &swapChain) == PrStatus_Ok);
         CAMetalLayer* layer = (CAMetalLayer*)view.layer;
         CHECK(layer.framebufferOnly);
 
@@ -566,7 +566,7 @@ TEST_CASE("metal's HDR swap chain reports what its layer and its textures hold, 
         PrSurface surface{PrSurfaceKind_NsView, (__bridge void*)view};
         PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Hdr};
         PrGpuSwapChain* swapChain = nullptr;
-        REQUIRE(prGpuSwapChainCreate(f.device, &surface, &desc, &swapChain) == PrStatus_Ok);
+        REQUIRE(prGpuSwapChainCreate(f.device, surface, &desc, &swapChain) == PrStatus_Ok);
         NSScreen* screen = NSScreen.mainScreen;
         bool beyondSdr = screen != nil && screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1;
         CAMetalLayer* layer = (CAMetalLayer*)view.layer;

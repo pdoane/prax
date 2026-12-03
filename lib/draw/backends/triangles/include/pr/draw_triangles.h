@@ -19,7 +19,7 @@ extern "C" {
 
 // How the backend draws.
 typedef struct PrDrawTrianglesOptions {
-    PrDrawGlyphDecoder* PR_NULLABLE glyphDecoder; // draws the glyphs that are pictures; without it, they draw nothing
+    PrDrawGlyphDecoder* PR_NULLABLE glyphDecoder; // draws SVG and bitmap glyphs; without it, they draw nothing
     uint32_t atlasSize;                           // the side of a glyph atlas texture, in texels
 } PrDrawTrianglesOptions;
 

@@ -28,13 +28,14 @@ if (PR_JS)
                                            prax::audio
                                            prax::draw
                                             prax::layout prax::media prax::text prax::font prax::compress
-                                            prax::image
+                                            prax::compress_select prax::image prax::image_select prax::svg
                                            draw_compare harness pr_warnings)
 
     # The fragment renderer on the platform's device, which pr_shell renders with when asked.
     add_library(device_render STATIC device_render.cpp)
     target_include_directories(device_render PUBLIC ${PROJECT_SOURCE_DIR})
-    target_link_libraries(device_render PUBLIC prax::gpu_select prax::draw prax::draw_select prax::texture PRIVATE prax::gpu
-                                               pr_warnings)
+    target_link_libraries(device_render PUBLIC prax::gpu_select prax::draw prax::draw_select prax::texture
+                                                prax::image prax::compress
+                                        PRIVATE prax::gpu prax::svg pr_warnings)
     target_link_libraries(pr_shell PRIVATE device_render)
 endif()

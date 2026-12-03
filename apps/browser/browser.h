@@ -233,7 +233,11 @@ struct Browser {
     PrUi* PR_NULLABLE ui = nullptr;
     PrKit* PR_NULLABLE kit = nullptr;
     PrCache* PR_NULLABLE icons = nullptr;
-    PrAppColorScheme scheme = PrAppColorScheme_Light;
+
+    // The safe area and backdrop of the window's last frame, for prKitWindow.
+    PrAppInsets safeArea{};
+    PrAppWindowBackdrop backdrop = PrAppWindowBackdrop_Opaque;
+
     Chrome chrome;
 
     // The browser's commands and the chords bound to them (commands.h), and the context of each command, by its index
@@ -251,22 +255,27 @@ struct Browser {
     PrVec2 pointer{};
     uint32_t pageButtons = 0;
 
-    // What the window's thread presents with. A frame renders the compositor's list through `drawFrame`.
+    bool failed = false;                    // true if the run stopped on a failure
+
+    // What the window's thread presents with. The main window renders the compositor's list through `presenter`, and
+    // each portal window of the chrome renders through a presenter of its own, which the UI context creates
+    // (prUiSetRenderer).
     PrApp* PR_NULLABLE app = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrGpuDevice* PR_NULLABLE device = nullptr;
-    PrGpuSwapChain* PR_NULLABLE swapChain = nullptr;
     PrDrawRenderer* PR_NULLABLE renderer = nullptr;
-    PrDrawFrame* PR_NULLABLE drawFrame = nullptr;
+    PrDrawDisplay* PR_NULLABLE display = nullptr;
+    PrDrawPresenter* PR_NULLABLE presenter = nullptr;
 
     // The cache on `device` that realizes the images of the pages and the chrome. It realizes images on `pool` and
     // requests a frame when an image arrives.
     PrTextureCache* PR_NULLABLE textures = nullptr;
-    PrGpuTexture rendered{};        // the half floats that a frame renders into if the swap chain holds more than 8-bit
-                                    // sRGB
-    PrDrawDisplay* PR_NULLABLE display = nullptr;
-    PrUVec2 extent{};               // the window's frame's extent in target pixels
+
+    // Decodes SVG and bitmap glyphs, such as emoji, into textures of `textures`.
+    PrDrawGlyphDecoder* PR_NULLABLE glyphs = nullptr;
+
+    PrUVec2 extent{};                               // the extent of the window's last frame, in target pixels
     PrAppDisplay shownOn = prAppDisplayDefault();
 
     // The causes that other threads asked for a frame with since the window's thread last took them (FrameCauses and
@@ -296,7 +305,8 @@ struct Browser {
     uint32_t statsRendered = 0;
     uint32_t statsSkipped = 0;
     double statsCpu = 0;                         // milliseconds on the window's thread, in present
-    double statsWait = 0;                        // milliseconds of that spent waiting for a drawable
+    double statsWait = 0;                        // milliseconds that frames waited for the swap chain
+    double frameWait = 0;                        // milliseconds that this frame waited for the swap chain
     Atomic<uint64_t> statsGpu;                   // microseconds on the GPU, from zero as the browser is static
     uint32_t statsCauses[FrameCause_Count] = {}; // by FrameCause
     uint32_t statsOwn = 0;                       // frames that only the statistics' refresh asked for
@@ -345,7 +355,11 @@ Tab* PR_NULLABLE browserActiveTab(const Browser& b);
 
 // Presents the frame of the active tab's page, which its compositor made, with the chrome over it. `canvas` is the
 // color of the page's canvas. Called on the window's thread (PrLayoutPresentFn).
-void browserPresent(Browser& b, PrDrawList* list, PrColor16 canvas);
+void browserPresent(Browser& b, const PrDrawList* list, PrColor16 canvas);
+
+// Returns the transform from the chrome's px to the window's target pixels: the pixel ratio of the display that the
+// window's frame shows on (PrLayoutTargetFn).
+PrAffine2 browserTarget(const Browser& b);
 
 // Returns the handler that runs the browser's window (prAppRun), with `b` as its context.
 PrAppHandler browserHandler(Browser& b);

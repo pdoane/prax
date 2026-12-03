@@ -89,7 +89,7 @@ if (PR_APP_WEB)
     pr_js_library(pr_app backends/web/src/app_web.js)
 endif()
 
-# The selector for application backends. Programs and composition libraries link it.
+# The selector for application backends. Programs link it.
 pr_select(app INCLUDE select/include SOURCES select/src/app_select.cpp)
 
 if (PR_DEVELOP)

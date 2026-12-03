@@ -17,6 +17,7 @@
 #include "pr/array.h"
 #include "pr/atomic.h"
 #include "pr/blob_ref.h"
+#include "pr/draw_display.h"
 #include "pr/draw_host_texture.h"
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
@@ -45,10 +46,11 @@ struct Window {
     PrAppWindow* window = nullptr;
     PrTaskPool* pool = nullptr;
     PrGpuDevice* device = nullptr;
-    PrGpuSwapChain* swapChain = nullptr;
     PrDrawRenderer* renderer = nullptr;
-    PrDrawFrame* frame = nullptr;
+    PrDrawDisplay* display = nullptr;
+    PrDrawPresenter* presenter = nullptr;
     PrDrawList* list = nullptr;
+    bool failed = false;            // true if the run stopped on a failure
 
     PrMediaCodec* codec = nullptr;
     PrMediaDecoder* decoder = nullptr;
@@ -72,7 +74,7 @@ struct Window {
 // The text that the video fills.
 constexpr PrStringView kLetters = "PRAX";
 
-// Frees what the window made on its device, and the device.
+// Destroys the device and every object created on it.
 void closeDevice(Window& w) {
     // The list holds the frame that it drew, so it is emptied before the device goes.
     if (w.list != nullptr)
@@ -80,13 +82,13 @@ void closeDevice(Window& w) {
     prDrawHostTextureRelease(w.shown);
     w.shown = nullptr;
     w.frameSerial = 0;
-    prDrawFrameDestroy(w.frame);
+    prDrawPresenterDestroy(w.presenter);
+    prDrawDisplayDestroy(w.display);
     prDrawRendererDestroy(w.renderer);
-    prGpuSwapChainDestroy(w.swapChain);
     prGpuDeviceDestroy(w.device);
-    w.frame = nullptr;
+    w.presenter = nullptr;
+    w.display = nullptr;
     w.renderer = nullptr;
-    w.swapChain = nullptr;
     w.device = nullptr;
 }
 
@@ -107,29 +109,47 @@ void requestDevice(Window& w) {
     w.device = prGpuDeviceCreate(PrGpuBackend_Default, &options);
 }
 
-// Returns true if the window can render. Frees a lost device, which includes one whose creation failed, with everything
-// made on it, and creates another. Makes the swap chain for HDR and the renderer once the device is ready.
+// Prints `message` and stops the application with a failure.
+void fail(Window& w, PrStringView message) {
+    printError("video: {}\n", message);
+    w.failed = true;
+    prAppStop(w.app);
+}
+
+// Returns true if the window can render. Frees a lost device with everything created on it, and creates another. Once
+// the device is ready, creates the renderer and a presenter for HDR. A device whose creation failed, or that cannot
+// render to the window, stops the application.
 bool openDevice(Window& w) {
     if (w.device != nullptr && prGpuDeviceIsLost(w.device)) {
-        if (w.swapChain == nullptr)
+        if (w.presenter == nullptr) {
             printError("video: no GPU device to render with ({})\n", prStatusName(prGpuDeviceLostStatus(w.device)));
+            w.failed = true;
+            prAppStop(w.app);
+            return false;
+        }
         closeDevice(w);
     }
     requestDevice(w);
     if (w.device == nullptr || !prGpuDeviceIsReady(w.device) || prGpuDeviceIsLost(w.device))
         return false;
-    if (w.swapChain != nullptr)
+    if (w.presenter != nullptr)
         return true;
-    PrSurface surface{};
-    PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Hdr};
-    if (prAppWindowSurface(w.window, &surface) != PrStatus_Ok ||
-            prGpuSwapChainCreate(w.device, &surface, &desc, &w.swapChain) != PrStatus_Ok ||
-            prDrawRendererCreate(PrDrawRendererBackend_Default, w.device, nullptr, &w.renderer) != PrStatus_Ok) {
-        printError("video: the device cannot render to the window\n");
+    bool created = prDrawRendererCreate(PrDrawRendererBackend_Default, w.device, nullptr, &w.renderer) == PrStatus_Ok;
+    if (created) {
+        w.display = prDrawDisplayCreate(w.device);
+        PrDrawPresenterDesc desc{
+            .renderer = w.renderer,
+            .display = w.display,
+            .surface = prAppWindowSurface(w.window),
+            .swapChain = {.intent = PrGpuSwapChainIntent_Hdr},
+        };
+        created = prDrawPresenterCreate(&desc, &w.presenter) == PrStatus_Ok;
+    }
+    if (!created) {
         closeDevice(w);
+        fail(w, "the device cannot render to the window");
         return false;
     }
-    w.frame = prDrawFrameCreate(w.renderer);
     print("video: rendering with {} on {}\n", prDrawRendererName(w.renderer), prGpuDeviceInfo(w.device).backend);
     return true;
 }
@@ -235,30 +255,16 @@ void record(Window& w, float width, float height, double seconds) {
     }
 }
 
-// Renders the list into the swap chain's texture at `extent` target pixels and presents it.
-void render(Window& w, PrUVec2 extent) {
-    PrGpuSwapChainFrame frame{};
-    PrGpuCommands* commands = nullptr;
-    if (prGpuSwapChainAcquire(w.swapChain, extent, &frame) != PrStatus_Ok ||
-            !prGpuCommandsBegin(w.device, nullptr, &commands))
-        return;
-    PrGpuSwapChainInfo info = prGpuSwapChainInfo(w.swapChain);
-    PrPixelFormat format{};
-    if (!prGpuFormatToPixelFormat(info.format, &format)) {
-        prGpuCommandsCancel(commands);
-        return;
-    }
-    PrDrawTarget target{.extent = extent, .format = format, .commands = commands};
-    prDrawFramePrepare(w.frame, w.list, &target);
-    PrGpuSubresources all{};
-    prGpuCommandsTextureBarrier(commands, frame.color, all, PrGpuAccessFlag_Discard, PrGpuAccessFlag_ColorAttachment);
-    PrGpuPassDesc pass = prGpuPassDescColor(frame.color, PrGpuLoad_Clear, PrColor{0, 0, 0, 1});
-    PrGpuPass* encoder = prGpuPassBegin(commands, &pass);
-    prDrawFrameRender(w.frame, encoder, PrIVec2{0, 0});
-    prGpuPassEnd(encoder);
-    prGpuCommandsTextureBarrier(commands, frame.color, all, PrGpuAccessFlag_ColorAttachment, PrGpuAccessFlag_Present);
-    prGpuSwapChainPresent(w.swapChain, commands);
-    prGpuCommandsSubmit(commands);
+// Renders the list into the window at `extent` target pixels, cleared to black, and presents it.
+void render(Window& w, PrUVec2 extent, const PrAppDisplay& display) {
+    PrDrawPresentDesc present{
+        .list = w.list,
+        .extent = extent,
+        .clear = PR_COLOR16(0, 0, 0, 1),
+        .headroom = display.headroom,
+        .gamut = display.gamut,
+    };
+    prDrawPresenterPresent(w.presenter, &present);
 }
 
 bool open(void*, PrAppWindow*, const PrAppFrame*) {
@@ -269,7 +275,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     Window& w = *static_cast<Window*>(context);
     if (!openDevice(w))
         return PrAppOutput{};
-    prGpuSwapChainWait(w.swapChain);
+    prDrawPresenterWait(w.presenter);
     if (!w.paused)
         w.clock += f->delta;
     // The video loops.
@@ -287,9 +293,9 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     prDrawListPushTransformAffine2(w.list, prAffine2Scale(PrVec2{ratio, ratio}));
     record(w, f->extent.x, f->extent.y, seconds);
     prDrawListPopTransform(w.list);
-    PrUVec2 extent{uint32_t(f->extent.x * ratio + 0.5f), uint32_t(f->extent.y * ratio + 0.5f)};
+    PrUVec2 extent = prAppFrameTargetExtent(f);
     if (extent.x != 0 && extent.y != 0)
-        render(w, extent);
+        render(w, extent, f->display);
     return PrAppOutput{.wantsFrame = true};
 }
 
@@ -319,7 +325,12 @@ bool start(void* context, PrApp* app) {
         .extent = {960, 720},
         .handler = {.context = &w, .open = open, .frame = frame, .event = event},
     };
-    return prAppWindowCreate(app, &desc, &w.window) == PrStatus_Ok;
+    if (prAppWindowCreate(app, &desc, &w.window) != PrStatus_Ok) {
+        printError("video: the window could not be created\n");
+        w.failed = true;
+        return false;
+    }
+    return true;
 }
 
 // A wake asks the window for a frame, which takes up the device that became ready.
@@ -352,7 +363,7 @@ int main(int argc, char** argv) {
             path = argument;
         } else {
             printError("usage: video [FILE]\n");
-            return 1;
+            return 2;
         }
     }
     // The device is created on the pool while the video and the window open.
@@ -400,5 +411,5 @@ int main(int argc, char** argv) {
     prAppRun(app, {.context = &w, .start = start, .event = appEvent, .shutdown = shutdown});
     prAppDestroy(app);
     prTaskPoolDestroy(w.pool);
-    return 0;
+    return w.failed ? 1 : 0;
 }

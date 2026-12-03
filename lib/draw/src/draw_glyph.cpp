@@ -482,7 +482,8 @@ void prDrawGlyphCacheEnd(PrDrawGlyphCache* cache) {
 }
 
 PrDrawList* PR_NULLABLE prDrawGlyphCacheList(PrDrawGlyphCache* cache, const PrFont* font, uint16_t glyph,
-        float pixelsPerEm, const PrFontPalette* PR_NULLABLE palette, PrColor foreground) {
+        float pixelsPerEm, const PrFontPalette* PR_NULLABLE palette, PrColor foreground, bool* PR_NULLABLE perUse) {
+    bool once = false;
     GlyphKey key{};
     key.font = prFontId(font);
     key.glyph = glyph;
@@ -496,6 +497,8 @@ PrDrawList* PR_NULLABLE prDrawGlyphCacheList(PrDrawGlyphCache* cache, const PrFo
     } else if (cache->decoder != nullptr && prFontGlyphImage(font, glyph, pixelsPerEm, &image)) {
         key.strike = image.pixelsPerEm;
     } else {
+        if (perUse != nullptr)
+            *perUse = false;
         return nullptr;
     }
     uint32_t hash = hashOf(key);
@@ -504,23 +507,24 @@ PrDrawList* PR_NULLABLE prDrawGlyphCacheList(PrDrawGlyphCache* cache, const PrFo
     if (found != kHashMissing) {
         GlyphEntry& entry = cache->entries.data[found];
         // A picture that is valid for one use is decoded again in the next use.
-        if (!entry.perUse || entry.lastUsed == cache->use) {
-            entry.lastUsed = cache->use;
-            return entry.list;
+        if (entry.perUse && entry.lastUsed != cache->use) {
+            prDrawListRelease(entry.list);
+            entry.list = decodedList(*cache, font, glyph, pixelsPerEm, palette, foreground, &entry.perUse);
         }
-        prDrawListRelease(entry.list);
-        entry.list = decodedList(*cache, font, glyph, pixelsPerEm, palette, foreground, &entry.perUse);
         entry.lastUsed = cache->use;
+        if (perUse != nullptr)
+            *perUse = entry.perUse;
         return entry.list;
     }
-    bool perUse = false;
     PrDrawList* list = nullptr;
     if (layered)
         list = drawGlyphList(font, glyph, palette, foreground);
     else
-        list = decodedList(*cache, font, glyph, pixelsPerEm, palette, foreground, &perUse);
+        list = decodedList(*cache, font, glyph, pixelsPerEm, palette, foreground, &once);
     cache->index.insert(hash, cache->entries.count);
-    cache->entries.push(GlyphEntry{key, list, cache->use, perUse});
+    cache->entries.push(GlyphEntry{key, list, cache->use, once});
+    if (perUse != nullptr)
+        *perUse = once;
     return list;
 }
 

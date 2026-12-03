@@ -1,12 +1,12 @@
 // The terminal app's interface: terminals in tabs, in as many windows as the user opens. Each terminal runs the user's
 // shell, or the program given on the command line.
 //
-// The app keeps its tabs in no order, and each tab names the window that shows it. Every window is a Studio window of
-// its own (pr/studio_window.h), with its own kit and commands, and only draws its tabs. Its tab strip holds the tabs of
-// the window, in their order, and the one that shows (PrKitTabs). The app does its work on the terminals as it wakes,
-// whether or not a window draws them: it services every terminal, closes the tabs whose programs ended, and closes the
-// windows left without tabs. No window is the main one: the app quits when its last window closes, as its windows'
-// Studio application does.
+// The app keeps its tabs in no order, and each tab names the window that shows it. Each window is a platform window
+// with its own kit and commands, which the app's host opens and closes (TerminalHost). A window draws only its own
+// tabs. Its tab strip holds the tabs of the window, in their order, and the one that shows (PrKitTabs). The app does
+// its work on the terminals as it wakes, whether or not a window draws them: it services every terminal, closes the
+// tabs whose programs ended, and closes the windows left without tabs. No window is the main one: the app quits when
+// its last window closes.
 
 #pragma once
 
@@ -15,12 +15,13 @@
 #include "pr/color.h"
 #include "pr/command.h"
 #include "pr/command_keymap.h"
+#include "pr/compress.h"
 #include "pr/font_set.h"
+#include "pr/image.h"
 #include "pr/kit.h"
 #include "pr/kit_choice.h"
 #include "pr/process.h"
 #include "pr/string.h"
-#include "pr/studio_app.h"
 #include "pr/terminal.h"
 #include "pr/ui.h"
 
@@ -41,11 +42,27 @@ struct TerminalTab {
     TerminalWindow* window;
 };
 
+// The callbacks that open and close the app's windows. `open` opens a window at `position`, or where the platform
+// chooses if `position` is null, passes it to openWindow and returns it. It returns null if no window opens. `close`
+// closes a window that has no tabs left, calling closeWindow after the callback in which the window lost its last tab
+// returns. Both are null in tests, which create windows directly.
+struct TerminalHost {
+    TerminalWindow* PR_NULLABLE (*PR_NULLABLE open)(void* PR_NULLABLE context, const PrAppDisplayPosition* PR_NULLABLE position);
+    void (*PR_NULLABLE close)(void* PR_NULLABLE context, TerminalWindow& window);
+    void* PR_NULLABLE context;
+};
+
 // The app: the program that a new terminal runs, the terminals' fonts and scrollback, the tabs and the windows.
 struct TerminalApp {
-    // The Studio application that makes the windows, or null for an app whose windows are made by hand, as in tests.
-    PrStudioApp* PR_NULLABLE studio = nullptr;
+    // The platform's application, through which the terminals post notifications and which app.quit stops. Null in
+    // tests, which create windows directly.
+    PrApp* PR_NULLABLE app = nullptr;
+    TerminalHost host{};
     PrFontSet* PR_NULLABLE fonts = nullptr;    // provides the terminals' monospaced faces
+
+    // The codecs of the images that programs show (kitty's graphics protocol), or null for none.
+    const PrCompressCodecSet* PR_NULLABLE compress = nullptr;
+    const PrImageCodecSet* PR_NULLABLE images = nullptr;
     PrProcessLauncher* PR_NULLABLE launcher = nullptr;
 
     // The program that a new terminal runs, and its arguments. If `program` is empty, a terminal runs the user's shell.
@@ -69,8 +86,7 @@ struct TerminalApp {
 struct TerminalWindow {
     TerminalApp* PR_NULLABLE app = nullptr;
 
-    // The window's Studio window, or null for one made by hand, and what it draws with.
-    PrStudioWindow* PR_NULLABLE window = nullptr;
+    // The window's kit, UI context and platform window. `appWindow` is null for a window that a test creates directly.
     PrKit* PR_NULLABLE kit = nullptr;
     PrUi* PR_NULLABLE ui = nullptr;
     PrAppWindow* PR_NULLABLE appWindow = nullptr;
@@ -95,9 +111,8 @@ void openApp(TerminalApp& app);
 // Frees the launcher. The windows are closed first.
 void closeApp(TerminalApp& app);
 
-// Opens a Studio window of the app at `position`, or where the platform places a window for null, and returns it, or
-// returns null if the platform opens none. The window has no tabs until the caller gives it one (openTab, moveTab). It
-// frees itself as it closes.
+// Opens a window of the app through its host at `position`, or where the platform places a window for null, and returns
+// it, or returns null if the host opens none. The window has no tabs until the caller gives it one (openTab, moveTab).
 TerminalWindow* PR_NULLABLE newWindow(TerminalApp& app, const PrAppDisplayPosition* PR_NULLABLE position);
 
 // Adds a window to the app and creates its commands and its tabs' strip state. The caller sets the window's kit, ui and

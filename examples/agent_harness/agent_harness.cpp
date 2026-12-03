@@ -10,21 +10,32 @@
 //
 // The lists, the header and the composer are the kit's. The conversation is one HTML page (conversation.h), which the
 // harness builds from C.
+//
+// main() starts the platform's application, whose callbacks compose the window: the GPU device and what the window
+// draws with on it, the conversation's page, whose visuals' canvases are on the device, the layout tree and its
+// compositor, the context and the kit, and the fonts that the example carries.
 
 #include "pr/app.h"
+#include "pr/app_select.h"
 #include "pr/ascii.h"
 #include "pr/compress.h"
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
 #include "pr/draw_cpu.h"
+#include "pr/draw_display.h"
+#include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
+#include "pr/draw_select.h"
 #include "pr/file.h"
 #include "pr/float_convert.h"
 #include "pr/font_bundle.h"
 #include "pr/format.h"
+#include "pr/gpu.h"
+#include "pr/gpu_select.h"
 #include "pr/image.h"
 #include "pr/image_select.h"
 #include "pr/integer.h"
+#include "pr/kit.h"
 #include "pr/kit_box.h"
 #include "pr/kit_button.h"
 #include "pr/kit_choice.h"
@@ -35,12 +46,16 @@
 #include "pr/kit_panel.h"
 #include "pr/kit_text.h"
 #include "pr/kit_theme.h"
+#include "pr/kit_window.h"
+#include "pr/layout_compositor.h"
+#include "pr/layout_tree.h"
 #include "pr/min_max.h"
 #include "pr/print.h"
 #include "pr/set.h"
 #include "pr/sort.h"
 #include "pr/string_ops.h"
-#include "pr/studio_app.h"
+#include "pr/task.h"
+#include "pr/text.h"
 #include "pr/thread.h"
 #include "pr/time.h"
 #include "pr/ui.h"
@@ -62,10 +77,34 @@ constexpr uint64_t kTaskTimer = 2;
 // The widest that the conversation stands, in px, as a reader's column.
 constexpr float kColumnWidth = 820;
 
-// The example's state.
+// The GPU objects that the window renders with: the device, its renderer, the display shader and the window's
+// presenter. They are created once the device is ready. If the device is lost, all of them are destroyed and created
+// again on a new device. The conversation's page exists only while the device does, because its visuals' canvases hold
+// textures of the device.
+struct Gpu {
+    PrGpuDevice* PR_NULLABLE device = nullptr;
+    PrDrawRenderer* PR_NULLABLE renderer = nullptr;
+    PrDrawDisplay* PR_NULLABLE display = nullptr;
+    PrDrawPresenter* PR_NULLABLE presenter = nullptr;
+};
+
+// The example's state and everything main composes for its window. `chrome` holds the title bar, safe area and backdrop
+// that the last frame reported, for the round that builds the window's root (prKitWindow). `pool` creates the GPU
+// device, so that the window shows before the device is ready.
 struct Harness {
     PrApp* app = nullptr;
-    PrStudioWindow* window = nullptr;
+    PrAppWindow* PR_NULLABLE window = nullptr;
+    PrTaskPool* PR_NULLABLE pool = nullptr;
+    PrFontSet* PR_NULLABLE fonts = nullptr;
+    PrTextShaper* shaper = nullptr;
+    PrLayoutTree* tree = nullptr;
+    PrLayoutCompositor* compositor = nullptr;
+    PrDrawList* list = nullptr;
+    PrUi* ui = nullptr;
+    PrKit* kit = nullptr;
+    Gpu gpu;
+    PrKitWindow chrome{};
+    bool failed = false;            // true if the run stopped on a failure
     Array<Store> stores;
     Array<SessionInfo> sessions;
     uint32_t store = kNone;         // the store whose sessions the list shows, or every store's
@@ -166,7 +205,7 @@ void buildSessions(Harness& h, PrKit* kit, PrLayoutNode pane) {
         .rowHeight = 24,
         .place = {.flex = PrKitFlex_Fill},
     });
-    PrKitWindow window = prKitListWindow(kit, view);
+    PrKitRowWindow window = prKitListWindow(kit, view);
     for (uint32_t row = window.first; row < window.first + window.count; ++row) {
         uint32_t index = h.listed[row];
         const SessionInfo& session = h.sessions[index];
@@ -254,7 +293,7 @@ void buildConversation(Harness& h, PrKit* kit, PrLayoutNode pane) {
 
     // The conversation's page fills the pane between the header and the composer, and scrolls itself.
     h.conversation.setTheme(kit->theme);
-    h.conversation.show(ConversationModel{.transcript = &t, .events = h.events, .unsent = &h.unsent});
+    h.conversation.show(ConversationModel{.transcript = &t, .events = h.events, .unsent = h.unsent.span()});
     h.conversation.place(kit, pane, 1);
 
     PrLayoutNode footer = prKitBox(kit, pane, {}, {.padding = prKitEdgesXY(10, 16)});
@@ -293,7 +332,7 @@ void buildAgents(Harness& h, PrKit* kit, PrLayoutNode pane) {
         .selection = &h.agentSelection,
         .items = rows.data(),
     }, {.rowHeight = 24, .place = {.flex = PrKitFlex_Fill}});
-    PrKitWindow window = prKitListWindow(kit, view);
+    PrKitRowWindow window = prKitListWindow(kit, view);
     for (uint32_t r = window.first; r < window.first + window.count; ++r) {
         uint32_t agent = agentOf[r];
         PrLayoutNode node = prKitTreeRow(kit, view, {.index = r, .item = uint64_t(agent) + 1, .selected = agent == h.agent});
@@ -320,9 +359,11 @@ void buildAgents(Harness& h, PrKit* kit, PrLayoutNode pane) {
         showAgent(h, agentOf[h.agentSelection.lead]);
 }
 
-void build(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2) {
+// Declares a round: the window's root, and the sessions, the agents and the conversation in its content.
+void build(void* context, PrUi*, const PrUiRound*) {
     Harness& h = harnessOf(context);
-    PrKit* kit = prStudioWindowKit(window);
+    PrKit* kit = h.kit;
+    PrLayoutNode root = prKitWindow(kit, &h.chrome).content;
     PrLayoutNode split = prKitSplit(kit, root, {.count = 2, .weights = h.split}, {
         .direction = PrKitDirection_Row,
         .minShare = 0.12f,
@@ -341,67 +382,211 @@ void build(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2) {
 // ---------------------------------------------------------------------------------------------------------------------
 // The application
 
-bool open(void* context, PrStudioWindow* window) {
+// Returns a font set of the bundled fonts, or prints an error and returns null if the bundles cannot be installed.
+PrFontSet* PR_NULLABLE makeFonts() {
+    PrFontSet* fonts = prFontSetCreate(nullptr);
+    const PrFontBundle bundles[] = {PrFontBundle_Complete};
+    if (prFontBundleInstall(fonts, bundles, uint32_t(countOf(bundles))) != 0)
+        return fonts;
+    printError("agent_harness: the font bundles among its resources could not be installed\n");
+    prFontSetDestroy(fonts);
+    return nullptr;
+}
+
+// Prints `message` and stops the application with a failure.
+void fail(Harness& h, PrStringView message) {
+    printError("agent_harness: {}\n", message);
+    h.failed = true;
+    prAppStop(h.app);
+}
+
+// Closes the conversation's page, whose canvases hold textures of the device, then destroys the device and every object
+// created on it.
+void closeGpu(Harness& h) {
+    h.conversation.setWindow(nullptr);
+    h.conversation.closePage();
+    prDrawPresenterDestroy(h.gpu.presenter);
+    prDrawDisplayDestroy(h.gpu.display);
+    prDrawRendererDestroy(h.gpu.renderer);
+    prGpuDeviceDestroy(h.gpu.device);
+    h.gpu = Gpu{};
+}
+
+// Returns true if the window can render. Creates the device on the pool if there is none, or replaces a lost one. Once
+// the device is ready, creates the renderer, the display shader and the presenter, and the conversation's page, which
+// the next round fills with the transcript. The device's ready callback wakes the application, whose Wake event
+// requests a frame. A device that fails before the window rendered with it, or that cannot render to the window, stops
+// the application.
+bool openGpu(Harness& h) {
+    Gpu& gpu = h.gpu;
+    if (gpu.device != nullptr && prGpuDeviceIsReady(gpu.device) && prGpuDeviceIsLost(gpu.device)) {
+        if (gpu.presenter == nullptr) {
+            fail(h, "no GPU device to render with");
+            return false;
+        }
+        closeGpu(h);
+    }
+    if (gpu.device == nullptr) {
+        PrGpuDeviceOptions options = prGpuDeviceOptionsDefault();
+        options.pool = h.pool;
+        options.ready = [](void* PR_NULLABLE context, PrGpuDevice*) { prAppWake(static_cast<PrApp*>(context)); };
+        options.readyContext = h.app;
+        gpu.device = prGpuDeviceCreate(PrGpuBackend_Default, &options);
+        if (gpu.device == nullptr) {
+            fail(h, "no GPU device to render with");
+            return false;
+        }
+    }
+    if (!prGpuDeviceIsReady(gpu.device) || prGpuDeviceIsLost(gpu.device))
+        return false;
+    if (gpu.presenter != nullptr)
+        return true;
+    if (gpu.renderer == nullptr) {
+        if (prDrawRendererCreate(PrDrawRendererBackend_Default, gpu.device, nullptr, &gpu.renderer) != PrStatus_Ok) {
+            fail(h, "the GPU device has no renderer");
+            return false;
+        }
+        gpu.display = prDrawDisplayCreate(gpu.device);
+        h.conversation.openPage(h.font, h.shaper, gpu.renderer, h.compositor);
+        h.conversation.setWindow(h.window);
+    }
+    PrDrawPresenterDesc desc{
+        .renderer = gpu.renderer,
+        .display = gpu.display,
+        .surface = prAppWindowSurface(h.window),
+        .swapChain = {.intent = PrGpuSwapChainIntent_Sdr},
+    };
+    PrStatus status = prDrawPresenterCreate(&desc, &gpu.presenter);
+    if (status == PrStatus_NotSupported)
+        fail(h, "the GPU device cannot render to the window");
+    return status == PrStatus_Ok;
+}
+
+// Runs the conversation's due tasks and the UI's rounds, then requests the next frame at once if a task is due, or a
+// timer for when the next one is. Records the compositor's frame at the display's pixel ratio, and renders it into the
+// window cleared to the scene's canvas color.
+PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     Harness& h = harnessOf(context);
-    h.window = window;
-    PrTextFontDesc font{.set = prStudioWindowFonts(window), .style = prFontStyleDefault()};
+    if (!openGpu(h))
+        return PrAppOutput{};
+    // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
+    prDrawPresenterWait(h.gpu.presenter);
+    prKitSetStudioPalette(h.kit, f->preferences.colorScheme);
+    h.conversation.setDisplay(f->display, f->preferences);
+    h.conversation.runTasks();
+    h.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f, 4);
+    prUiFrame(h.ui, &desc, build, &h);
+    double next = h.conversation.nextTask();
+    if (next > 0)
+        prAppTimerSet(h.app, kTaskTimer, next / 1000, 0);
+    else if (next == 0)
+        prUiRequestFrame(h.ui);
+    float ratio = f->display.pixelRatio;
+    prDrawListClear(h.list);
+    PrColor16 canvas = prLayoutCompositorPlay(h.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), h.list);
+    PrDrawPresentDesc present{
+        .list = h.list,
+        .extent = prAppFrameTargetExtent(f),
+        .clear = canvas,
+        .headroom = f->display.headroom,
+        .gamut = f->display.gamut,
+    };
+    prDrawPresenterPresent(h.gpu.presenter, &present);
+    return prUiOutput(h.ui);
+}
+
+bool open(void*, PrAppWindow* window, const PrAppFrame*) {
+    prAppWindowRequestFrame(window);
+    return true;
+}
+
+// Passes the event to the UI context. A request to close the window stops the harness.
+void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
+    Harness& h = harnessOf(context);
+    if (e->kind == PrAppEventKind_CloseRequested) {
+        prAppStop(h.app);
+        return;
+    }
+    prUiPushEvent(h.ui, kPrUiViewportMain, e);
+    prAppWindowRequestFrame(window);
+}
+
+// Creates the pool, the fonts, the layout tree, the compositor, the UI context and the kit, the font of the
+// conversation's text, and the window, whose first frame creates the GPU device and the conversation's page. Follows
+// the transcript's file, has the conversation's tasks wake the application and its replies go to the composer's, and
+// shows the first session.
+bool start(void* context, PrApp*) {
+    Harness& h = harnessOf(context);
+    h.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
+    h.fonts = makeFonts();
+    if (h.fonts == nullptr) {
+        h.failed = true;
+        return false;
+    }
+    h.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
+    PrLayoutTreeDesc treeDesc{.shaper = h.shaper};
+    h.tree = prLayoutTreeCreate(&treeDesc);
+    // The compositor's clock is the monotonic clock in milliseconds, the clock that PrAppFrame::time counts in seconds.
+    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    h.compositor = prLayoutCompositorCreate(&compositorDesc);
+    h.list = prDrawListCreate();
+    PrUiDesc uiDesc{.tree = h.tree, .compositor = h.compositor};
+    h.ui = prUiCreate(&uiDesc);
+    PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, h.fonts);
+    h.kit = prKitCreate(h.ui, &theme);
+    PrTextFontDesc font{.set = h.fonts, .style = prFontStyleDefault()};
     h.font = prTextFontCreate(&font);
-    h.conversation.setText(h.font, prStudioWindowShaper(window), prStudioAppRenderer(prStudioWindowStudioApp(window)));
-    h.conversation.setWindow(prStudioWindowAppWindow(window));
-    h.conversation.setCompositor(prUiCompositor(prStudioWindowUi(window)));
+    prAppTimerSet(h.app, kFollowTimer, kFollowInterval, kFollowInterval);
+    h.conversation.setHost([](void* PR_NULLABLE c) { prAppWake(harnessOf(c).app); },
+        [](void* PR_NULLABLE c, PrStringView text) { harnessOf(c).unsent.push(String(text)); }, &h);
     if (!h.sessions.isEmpty()) {
         h.selection = PrKitSelection{};
         showSession(h, 0);
     }
+    PrAppWindowDesc desc{
+        .title = "Harness",
+        .extent = {1440, 900},
+        .handler = {.context = &h, .open = open, .frame = frame, .event = event},
+    };
+    if (prAppWindowCreate(h.app, &desc, &h.window) != PrStatus_Ok) {
+        printError("agent_harness: the window could not be created\n");
+        h.failed = true;
+        return false;
+    }
+    prUiSetWindow(h.ui, h.window);
     return true;
 }
 
-// Follows the transcript's file, and has the conversation's tasks wake the application, and its replies go to the
-// composer's.
-bool start(void* context, PrStudioApp* app) {
-    Harness& h = harnessOf(context);
-    h.app = prStudioAppApp(app);
-    prAppTimerSet(h.app, kFollowTimer, kFollowInterval, kFollowInterval);
-    h.conversation.setHost([](void* PR_NULLABLE c) { prAppWake(harnessOf(c).app); },
-        [](void* PR_NULLABLE c, PrStringView text) { harnessOf(c).unsent.push(String(text)); }, &h);
-    return true;
-}
-
-// Asks for the next frame at once if a task of the conversation is due, or when the next one is.
-bool laidOut(void* context, PrStudioWindow*) {
-    Harness& h = harnessOf(context);
-    double next = h.conversation.nextTask();
-    if (next > 0)
-        prAppTimerSet(h.app, kTaskTimer, next / 1000, 0);
-    return next == 0;
-}
-
-// Gives the conversation the frame's display and preferences, and runs its page's due tasks, before the frame's rounds.
-void beginFrame(void* context, PrStudioWindow*, const PrAppFrame* f) {
-    Harness& h = harnessOf(context);
-    h.conversation.setDisplay(f->display, f->preferences);
-    h.conversation.runTasks();
-}
-
-void close(void* context, PrStudioWindow*, PrStatus) {
-    Harness& h = harnessOf(context);
-    h.conversation.setWindow(nullptr);
-    // The page goes with the window, before the font that it sets text in and the device of its canvases' textures.
-    h.conversation.releaseText();
-    prTextFontRelease(h.font);
-    h.font = nullptr;
-    h.window = nullptr;
-}
-
-// Reads what the transcript's file gained, and draws a frame if it changed, or for the conversation's tasks.
-void event(void* context, PrStudioApp*, const PrAppEvent* e) {
+// Reads what was appended to the transcript's file, and requests a frame if the transcript changed, a task of the
+// conversation is due, or the device became ready.
+void appEvent(void* context, PrApp*, const PrAppEvent* e) {
     Harness& h = harnessOf(context);
     if (h.window == nullptr)
         return;
     bool follow = e->kind == PrAppEventKind_Timer && e->tag == kFollowTimer && h.transcript.refresh();
     bool task = e->kind == PrAppEventKind_Wake || (e->kind == PrAppEventKind_Timer && e->tag == kTaskTimer);
     if (follow || task)
-        prAppWindowRequestFrame(prStudioWindowAppWindow(h.window));
+        prAppWindowRequestFrame(h.window);
+}
+
+// Destroys the window's objects in reverse order of creation. The device and the conversation's page go first, before
+// the font that the page uses.
+void shutdown(void* context, PrApp*) {
+    Harness& h = harnessOf(context);
+    closeGpu(h);
+    prTextFontRelease(h.font);
+    h.font = nullptr;
+    prKitDestroy(h.kit);
+    prUiDestroy(h.ui);
+    prAppWindowDestroy(h.window);
+    h.window = nullptr;
+    prDrawListRelease(h.list);
+    prLayoutCompositorDestroy(h.compositor);
+    prLayoutTreeDestroy(h.tree);
+    prTextShaperDestroy(h.shaper);
+    prFontSetDestroy(h.fonts);
+    prTaskPoolDestroy(h.pool);
 }
 
 // Prints how long the stores took to list, and how long the largest sessions take to read, with what they hold.
@@ -433,7 +618,8 @@ void printStats(Harness& h, double listed) {
         // The conversation as the window shows it: one page, built and measured in the column.
         start = prTimeMonotonicMilliseconds();
         h.conversation.clear();
-        h.conversation.show(ConversationModel{.transcript = &h.transcript, .events = h.events, .unsent = &h.unsent});
+        ConversationModel model{.transcript = &h.transcript, .events = h.events, .unsent = h.unsent.span()};
+        h.conversation.show(model);
         double built = prTimeMonotonicMilliseconds() - start;
         float height = h.conversation.measure(kColumnWidth);
         print("{:24}{} parts, built in {:.0f} ms, {:.0f} px tall, laid out in {:.0f} ms\n", "",
@@ -471,7 +657,7 @@ bool renderSession(Harness& h, PrStringView session, double top, PrStringView pa
     PrDrawList* list = prDrawListCreate();
     h.conversation.paint(kExtent, list);
     prDrawListRelease(list);
-    h.conversation.show(ConversationModel{.transcript = &h.transcript, .events = h.events, .unsent = &h.unsent});
+    h.conversation.show(ConversationModel{.transcript = &h.transcript, .events = h.events, .unsent = h.unsent.span()});
     // The visuals fetch what they load from the network, whose answers arrive as tasks, and draw in frames. The
     // window's frames come every 16 ms or so.
     double deadline = prTimeMonotonicMilliseconds() + 5000;
@@ -523,6 +709,40 @@ bool renderSession(Harness& h, PrStringView session, double top, PrStringView pa
     return ok;
 }
 
+// Runs a mode that shows no window, over a conversation's page of its own:
+//
+// - --render <session> <path> [top] [events] renders the conversation of a session, by its place in the list or a part
+//   of its path, or of a subagent, by a part of its transcript's path, to a PNG.
+// - --stats prints how long the stores took to list, and how long the largest sessions take to read.
+//
+// Returns the program's exit status.
+int runWithoutWindow(Harness& h, int argc, char** argv, double listing) {
+    PrFontSet* fonts = makeFonts();
+    if (fonts == nullptr)
+        return 1;
+    PrTextShaper* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
+    PrTextFontDesc font{.set = fonts, .style = prFontStyleDefault()};
+    h.font = prTextFontCreate(&font);
+    PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, fonts);
+    h.conversation.openPage(h.font, shaper, nullptr, nullptr);
+    h.conversation.setTheme(theme);
+    bool ok = true;
+    if (PrStringView(argv[1]) == "--render") {
+        h.events = argc > 5 && PrStringView(argv[5]) == "events";
+        double top = -1;
+        if (argc > 4)
+            prF64ParsePrefix(argv[4], &top);
+        ok = renderSession(h, argv[2], top, argv[3]);
+    } else {
+        printStats(h, listing);
+    }
+    h.conversation.clear();
+    prTextFontRelease(h.font);
+    prTextShaperDestroy(shaper);
+    prFontSetDestroy(fonts);
+    return ok ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -532,61 +752,15 @@ int main(int argc, char** argv) {
     h.stores = findStores();
     h.sessions = listSessions(h.stores);
     listing = prTimeMonotonicMilliseconds() - listing;
-    PrFontSet* fonts = prFontSetCreate(nullptr);
-    const PrFontBundle bundles[] = {PrFontBundle_Complete};
-    if (prFontBundleInstall(fonts, bundles, uint32_t(countOf(bundles))) == 0) {
-        printError("agent_harness: the font bundles among its resources could not be installed\n");
-        prFontSetDestroy(fonts);
+    bool rendering = argc > 3 && PrStringView(argv[1]) == "--render";
+    if (rendering || (argc > 1 && PrStringView(argv[1]) == "--stats"))
+        return runWithoutWindow(h, argc, argv, listing);
+    h.app = prAppCreate(PrAppBackend_Default, nullptr);
+    if (h.app == nullptr) {
+        printError("agent_harness: the build has no platform application\n");
         return 1;
     }
-    // --render <session> <path> [top] [events] renders the conversation of a session, by its place in the list or a
-    // part of its path, or of a subagent, by a part of its transcript's path, to a PNG.
-    if (argc > 3 && PrStringView(argv[1]) == "--render") {
-        PrTextShaper* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
-        PrTextFontDesc font{.set = fonts, .style = prFontStyleDefault()};
-        h.font = prTextFontCreate(&font);
-        PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, fonts);
-        h.conversation.setText(h.font, shaper, nullptr);
-        h.conversation.setTheme(theme);
-        h.events = argc > 5 && PrStringView(argv[5]) == "events";
-        double top = -1;
-        if (argc > 4)
-            prF64ParsePrefix(argv[4], &top);
-        bool ok = renderSession(h, argv[2], top, argv[3]);
-        h.conversation.clear();
-        prTextFontRelease(h.font);
-        prTextShaperDestroy(shaper);
-        prFontSetDestroy(fonts);
-        return ok ? 0 : 1;
-    }
-    if (argc > 1 && PrStringView(argv[1]) == "--stats") {
-        PrTextShaper* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
-        PrTextFontDesc font{.set = fonts, .style = prFontStyleDefault()};
-        h.font = prTextFontCreate(&font);
-        PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, fonts);
-        h.conversation.setText(h.font, shaper, nullptr);
-        h.conversation.setTheme(theme);
-        printStats(h, listing);
-        h.conversation.clear();
-        prTextFontRelease(h.font);
-        prTextShaperDestroy(shaper);
-        prFontSetDestroy(fonts);
-        return 0;
-    }
-    PrStudioWindowDesc desc{
-        .title = "Harness",
-        .extent = {1440, 900},
-        .open = open,
-        .beginFrame = beginFrame,
-        .build = build,
-        .laidOut = laidOut,
-        .close = close,
-        .context = &h,
-    };
-    PrStudioAppDesc app{.fonts = fonts, .window = &desc, .start = start, .event = event, .context = &h};
-    PrStatus status = prStudioAppRun(&app);
-    prFontSetDestroy(fonts);
-    if (status == PrStatus_NotSupported)
-        printError("agent_harness: no GPU device to render with\n");
-    return status == PrStatus_Ok ? 0 : 1;
+    prAppRun(h.app, PrAppHandler{.context = &h, .start = start, .event = appEvent, .shutdown = shutdown});
+    prAppDestroy(h.app);
+    return h.failed ? 1 : 0;
 }

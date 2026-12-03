@@ -310,9 +310,9 @@ struct FragmentGroupFrame {
     bool projected;
     PrDrawProjection projection;
 
-    // The layer that a group with a layer draws over, as its index plus one, and what lies beneath the group resampled
-    // into its layer through `toDevice`, likewise, which is made the first time a backdrop inside the group reads
-    // through it. Only a group that is not a backdrop root is read through (prDrawGroupIsBackdropRoot).
+    // `beneath` is the layer that the group draws over, and `seen` is what lies beneath the group resampled into its
+    // layer through `toDevice`, each as a layer index plus one. `seen` is made the first time a backdrop inside the
+    // group reads through it, which happens only if the group is not a backdrop root (prDrawGroupIsBackdropRoot).
     uint32_t beneath;
     uint32_t seen;
 
@@ -346,6 +346,11 @@ struct FragmentBlurKernel {
 struct FragmentWalk {
     Fragment* f;
     FragmentFrameStorage* b;
+
+    // The number of glyphs drawn so far whose pictures are valid for this build only (prDrawGlyphCacheList). The walk
+    // keeps nothing that drew such a glyph, because a later build may draw it differently.
+    uint32_t perUseGlyphs;
+
     PrIRect target;
     bool extended;              // true if the target keeps colors outside [0, 1]
     RawArray<PrDrawTransform> transforms;

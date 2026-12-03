@@ -29,8 +29,8 @@ namespace {
 // How long a test waits for a program, in milliseconds.
 constexpr double kPatience = 10000;
 
-// A window of the app in a kit of its own, set up as its Studio window sets it up. The first window makes the app,
-// whose tabs run `program` with `arguments`, and a window made from another joins that window's app.
+// A window of the app in a kit of its own, set up as apps/terminal/main.cpp sets up a window. The first window makes
+// the app, whose tabs run `program` with `arguments`, and a window made from another joins that window's app.
 struct Window {
     KitFixture f;
     TerminalApp own;

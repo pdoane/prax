@@ -84,14 +84,14 @@ typedef struct PrKitListViewStyle {
 PrLayoutNode prKitListView(PrKit* kit, PrLayoutNode parent, PrKitListView list, PrKitListViewStyle style);
 
 // The rows that a view shows in a round: `count` rows from `first`.
-typedef struct PrKitWindow {
+typedef struct PrKitRowWindow {
     uint32_t first;
     uint32_t count;
-} PrKitWindow;
+} PrKitRowWindow;
 
 // Returns the window of a list, tree or table view: the rows that its scrollport showed at the last layout, scrolled to
 // where the round's wheel and keys left it, plus a few rows on either side. The caller creates them in order.
-PrKitWindow prKitListWindow(const PrKit* kit, PrLayoutNode view);
+PrKitRowWindow prKitListWindow(const PrKit* kit, PrLayoutNode view);
 
 // Returns true if a key or a click on a row edited the selection of a list, tree or table view in the current round,
 // and writes the edit to `edit`. The caller applies the edit once it has created the rows.

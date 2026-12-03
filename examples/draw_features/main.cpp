@@ -1,11 +1,11 @@
 // draw_features: the drawings of lib/draw's features and workloads, in a window.
 //
 // main() is the composition root. Each frame records the drawing into a draw list at the window's size and renders the
-// list with lib/draw's fragment renderer into the window's swap chain, which is made for HDR. Where the swap chain
-// holds more than 8-bit sRGB, as it does for a display that shows more, the list renders into a texture of half floats,
-// which the display shader then maps to the display (pr/draw_display.h); elsewhere into the swap chain itself. Left and
-// Right turn through the drawings, Space pauses the clock, and a caption under the drawing names it. The renderer draws
-// the glyphs that are pictures, SVG documents and bitmaps, with a decoder of its own.
+// list with lib/draw's fragment renderer through a presenter whose swap chain asks for HDR (pr/draw_display.h). If the
+// swap chain holds more than 8-bit sRGB, as it does for a display that shows more, the list renders into a texture of
+// half floats, which the display shader then maps to the display. Otherwise it renders into the swap chain itself. Left
+// and Right turn through the drawings, Space pauses the clock, and a caption under the drawing names it. The renderer
+// draws SVG and bitmap glyphs with a decoder of its own.
 //
 // `draw_features [word]` opens on the first drawing whose name contains the word.
 
@@ -54,18 +54,17 @@ struct Window {
     PrApp* app = nullptr;
     PrAppWindow* window = nullptr;
     PrGpuDevice* device = nullptr;
-    PrGpuSwapChain* swapChain = nullptr;
     PrDrawRenderer* renderer = nullptr;
-    PrDrawFrame* frame = nullptr;
+    PrDrawPresenter* presenter = nullptr;
+    bool failed = false;        // true if the run stopped on a failure
 
-    // The codecs and the decoder of the glyphs that are pictures, which outlive every renderer made on a device.
+    // The codecs and the decoder of SVG and bitmap glyphs, which outlive every renderer created on a device.
     PrCompressCodecSet* compressCodec = nullptr;
     PrImageCodecSet* imageCodec = nullptr;
     PrDrawGlyphDecoder* glyphDecoder = nullptr;
 
-    // Where the swap chain holds more than 8-bit sRGB: the texture of half floats that the list renders into, and the
-    // shader that maps it to the display.
-    PrGpuTexture rendered{};
+    // The display shader, which the presenter maps the list to the display with where the swap chain holds more than
+    // 8-bit sRGB.
     PrDrawDisplay* display = nullptr;
 
     PrTaskPool* pool = nullptr;
@@ -76,24 +75,19 @@ void announce(const Window& w) {
     print("{}: {}\n", w.drawings[w.drawing].name, w.drawings[w.drawing].description);
 }
 
-// Frees what the window made on its device, and the device.
+// Destroys the device and every object created on it.
 void closeDevice(Window& w) {
-    if (w.device != nullptr)
-        prGpuTextureRelease(w.device, w.rendered);
+    prDrawPresenterDestroy(w.presenter);
     prDrawDisplayDestroy(w.display);
-    prDrawFrameDestroy(w.frame);
     prDrawRendererDestroy(w.renderer);
     prDrawGlyphDecoderDestroy(w.glyphDecoder);
     w.glyphDecoder = nullptr;
     prTextureCacheDestroy(w.textures);
     w.textures = nullptr;
-    prGpuSwapChainDestroy(w.swapChain);
     prGpuDeviceDestroy(w.device);
-    w.rendered = PrGpuTexture{};
+    w.presenter = nullptr;
     w.display = nullptr;
-    w.frame = nullptr;
     w.renderer = nullptr;
-    w.swapChain = nullptr;
     w.device = nullptr;
 }
 
@@ -111,23 +105,25 @@ bool creatingDevice(const Window& w) {
     return w.device != nullptr && !prGpuDeviceIsReady(w.device);
 }
 
-// Returns true if the window can render. Frees a lost device, which includes one whose creation failed, with everything
-// made on it, and creates another. Makes the swap chain for HDR and the renderer once the device is ready.
+// Returns true if the window can render. Frees a lost device with everything created on it, and creates another. Once
+// the device is ready, creates the renderer and a presenter for HDR. A device whose creation failed, or that cannot
+// render to the window, stops the application.
 bool openDevice(Window& w) {
     if (w.device != nullptr && prGpuDeviceIsLost(w.device)) {
-        if (w.swapChain == nullptr) {
+        if (w.presenter == nullptr) {
             printError("draw_features: no GPU device to render with ({})\n",
                 prStatusName(prGpuDeviceLostStatus(w.device)));
+            w.failed = true;
+            prAppStop(w.app);
+            return false;
         }
         closeDevice(w);
     }
     requestDevice(w);
     if (w.device == nullptr || !prGpuDeviceIsReady(w.device) || prGpuDeviceIsLost(w.device))
         return false;
-    if (w.swapChain != nullptr)
+    if (w.presenter != nullptr)
         return true;
-    PrSurface surface{};
-    PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Hdr};
     // The window's images, and its glyphs' images, realize on its pool, in a cache on its device.
     PrTextureCacheDesc textures = prTextureCacheDescDefault(w.device);
     textures.tasks = w.pool;
@@ -135,77 +131,35 @@ bool openDevice(Window& w) {
     w.glyphDecoder = prSvgGlyphDecoderCreate(w.imageCodec, w.compressCodec, w.textures);
     PrDrawRendererOptions options = prDrawRendererOptionsDefault();
     options.glyphDecoder = w.glyphDecoder;
-    if (prAppWindowSurface(w.window, &surface) != PrStatus_Ok ||
-            prGpuSwapChainCreate(w.device, &surface, &desc, &w.swapChain) != PrStatus_Ok ||
-            prDrawRendererCreate(PrDrawRendererBackend_Fragment, w.device, &options, &w.renderer) != PrStatus_Ok) {
-        printError("draw_features: the device cannot render to the window\n");
-        closeDevice(w);
-        return false;
+    if (prDrawRendererCreate(PrDrawRendererBackend_Fragment, w.device, &options, &w.renderer) == PrStatus_Ok) {
+        w.display = prDrawDisplayCreate(w.device);
+        PrDrawPresenterDesc desc{
+            .renderer = w.renderer,
+            .display = w.display,
+            .surface = prAppWindowSurface(w.window),
+            .swapChain = {.intent = PrGpuSwapChainIntent_Hdr},
+        };
+        if (prDrawPresenterCreate(&desc, &w.presenter) == PrStatus_Ok)
+            return true;
     }
-    w.frame = prDrawFrameCreate(w.renderer);
-    return true;
+    printError("draw_features: the device cannot render to the window\n");
+    closeDevice(w);
+    w.failed = true;
+    prAppStop(w.app);
+    return false;
 }
 
-// Returns the texture of half floats that a frame of `extent` renders into, made again when the window grows past it.
-PrGpuTexture renderedFor(Window& w, PrUVec2 extent) {
-    PrUVec2 held = w.rendered.id != 0 ? prGpuTextureExtent(w.device, w.rendered) : PrUVec2{};
-    if (w.rendered.id == 0 || extent.x > held.x || extent.y > held.y) {
-        prGpuTextureRelease(w.device, w.rendered);
-        PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Rgba16F, extent,
-            PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
-        w.rendered = PrGpuTexture{};
-        prGpuTextureCreate(w.device, &desc, &w.rendered);
-    }
-    return w.rendered;
-}
-
-// Renders the list over the drawing's canvas into the swap chain's texture at `extent` target pixels and presents it.
+// Renders the list over the drawing's canvas into the window at `extent` target pixels and presents it.
 void render(Window& w, PrUVec2 extent, const PrAppDisplay& display) {
-    PrGpuSwapChainFrame frame{};
-    PrGpuCommands* commands = nullptr;
-    if (prGpuSwapChainAcquire(w.swapChain, extent, &frame) != PrStatus_Ok ||
-            !prGpuCommandsBegin(w.device, nullptr, &commands))
-        return;
-    PrGpuSwapChainInfo info = prGpuSwapChainInfo(w.swapChain);
-    // The list renders straight into an 8-bit sRGB drawable, and into any other drawable through the display shader,
-    // which is made for the first such frame, as a device that never makes such a drawable may have no shaders to run
-    // it.
-    PrPixelFormat direct{};
-    bool mapped = info.space != PrColorSpace_Srgb || !prGpuFormatToPixelFormat(info.format, &direct) ||
-        direct == PrPixelFormat_RgbaF16;
-    if (mapped && w.display == nullptr && prDrawDisplayCreate(w.device, &w.display) != PrStatus_Ok) {
-        prGpuCommandsCancel(commands);
-        return;
-    }
-    PrGpuTexture target = mapped ? renderedFor(w, extent) : frame.color;
-    PrDrawTarget into{
+    PrDrawPresentDesc present{
+        .list = w.list,
         .extent = extent,
-        .format = mapped ? PrPixelFormat(PrPixelFormat_RgbaF16) : direct,
-        .commands = commands,
+        .clear = drawingCanvas(w.drawings[w.drawing]),
+        .headroom = display.headroom,
+        .gamut = display.gamut,
     };
-    prDrawFramePrepare(w.frame, w.list, &into);
+    prDrawPresenterPresent(w.presenter, &present);
     prTextureCacheTrim(w.textures);
-    // The half floats rest in the accesses of shader reads between frames, and the drawable holds nothing yet.
-    PrGpuSubresources all{};
-    prGpuCommandsTextureBarrier(commands, target, all, mapped ? PrGpuAccessFlag_ShaderRead : PrGpuAccessFlag_Discard,
-        PrGpuAccessFlag_ColorAttachment);
-    PrGpuPassDesc pass = prGpuPassDescColor(target, PrGpuLoad_Clear, drawingCanvas(w.drawings[w.drawing]));
-    PrGpuPass* encoder = prGpuPassBegin(commands, &pass);
-    prDrawFrameRender(w.frame, encoder, PrIVec2{0, 0});
-    prGpuPassEnd(encoder);
-    if (mapped) {
-        prGpuCommandsTextureBarrier(commands, target, all, PrGpuAccessFlag_ColorAttachment, PrGpuAccessFlag_ShaderRead);
-        prGpuCommandsTextureBarrier(commands, frame.color, all, PrGpuAccessFlag_Discard,
-            PrGpuAccessFlag_ColorAttachment);
-        PrGpuPassDesc shown = prGpuPassDescColor(frame.color, PrGpuLoad_Discard, PrColor{});
-        encoder = prGpuPassBegin(commands, &shown);
-        PrDrawDisplayDesc mapping{.target = info.space, .headroom = display.headroom, .gamut = display.gamut};
-        prDrawDisplayDraw(w.display, encoder, target, &mapping);
-        prGpuPassEnd(encoder);
-    }
-    prGpuCommandsTextureBarrier(commands, frame.color, all, PrGpuAccessFlag_ColorAttachment, PrGpuAccessFlag_Present);
-    prGpuSwapChainPresent(w.swapChain, commands);
-    prGpuCommandsSubmit(commands);
 }
 
 bool open(void*, PrAppWindow*, const PrAppFrame*) {
@@ -217,7 +171,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     // Frames continue while the device is being created.
     if (!openDevice(w))
         return PrAppOutput{.wantsFrame = creatingDevice(w)};
-    prGpuSwapChainWait(w.swapChain);
+    prDrawPresenterWait(w.presenter);
     if (!w.paused)
         w.clock += f->delta;
 
@@ -233,7 +187,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     drawDrawing(drawing, w.list, w.shaper, nullptr, f->display, w.textures, f->extent.x, f->extent.y - kCaptionHeight, w.clock);
     prDrawListPopTransform(w.list);
 
-    PrUVec2 extent{uint32_t(f->extent.x * ratio + 0.5f), uint32_t(f->extent.y * ratio + 0.5f)};
+    PrUVec2 extent = prAppFrameTargetExtent(f);
     if (extent.x != 0 && extent.y != 0)
         render(w, extent, f->display);
     return PrAppOutput{.wantsFrame = true};
@@ -267,8 +221,11 @@ bool start(void* context, PrApp* app) {
         .extent = {1100, 828},
         .handler = {.context = &w, .open = open, .frame = frame, .event = event},
     };
-    if (prAppWindowCreate(app, &desc, &w.window) != PrStatus_Ok)
+    if (prAppWindowCreate(app, &desc, &w.window) != PrStatus_Ok) {
+        printError("draw_features: the window could not be created\n");
+        w.failed = true;
         return false;
+    }
     announce(w);
     return true;
 }
@@ -312,5 +269,5 @@ int main(int argc, char** argv) {
     prDrawListRelease(w.list);
     releaseDrawings();
     prTextShaperDestroy(w.shaper);
-    return 0;
+    return w.failed ? 1 : 0;
 }

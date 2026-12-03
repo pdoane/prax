@@ -28,12 +28,17 @@ Features& featuresOf(void* context) {
     return *static_cast<Features*>(context);
 }
 
-PrApp* appOf(const Features& f) {
-    return prStudioAppApp(f.app);
+PrStatus openWindow(Features& f, const WindowDesc& desc, Window* PR_NULLABLE* PR_NONNULL out) {
+    return f.host.open(f.host.context, desc, out);
+}
+
+void closeWindow(Features& f, Window* PR_NULLABLE window) {
+    if (window != nullptr)
+        f.host.close(f.host.context, *window);
 }
 
 PrAppWindow* PR_NULLABLE controlOf(const Features& f) {
-    return f.control != nullptr ? prStudioWindowAppWindow(f.control) : nullptr;
+    return f.control != nullptr ? f.control->window : nullptr;
 }
 
 void logLine(Features& f, PrStringView line) {
@@ -117,11 +122,6 @@ void logEvent(Features& f, PrStringView who, const PrAppEvent& e) {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Building blocks
-
-void titleBar(void*, PrStudioWindow* window, PrLayoutNode bar) {
-    PrKit* kit = prStudioWindowKit(window);
-    prKitLabel(kit, bar, {.text = prAppWindowTitle(prStudioWindowAppWindow(window))}, {.role = PrKitTextRole_Strong});
-}
 
 PrLayoutNode section(PrKit* kit, PrLayoutNode parent, PrStringView title) {
     PrLayoutNode box = prKitPanel(kit, parent, {}, PrKitPanelStyle{

@@ -114,12 +114,12 @@ constexpr PrGpuSwapChain kCompositorFunctions = {
 } // namespace
 
 PrStatus gpuMetalCompositorSwapChainCreate(PrGpuDevice* device, const PrSurface* surface,
-        PrGpuSwapChain* PR_NULLABLE* PR_NONNULL out) {
+        const PrGpuSwapChainDesc* desc, PrGpuSwapChain* PR_NULLABLE* PR_NONNULL out) {
     if (!gpuMetalDeviceFrom(device)->compositorPresents)
         return PrStatus_NotSupported;
     CompositorSwapChain* sc = allocZeroed<CompositorSwapChain>();
     static_cast<PrGpuSwapChain&>(*sc) = kCompositorFunctions;
-    sc->device = device;
+    gpuSharedSwapChainInit(sc, device, surface, desc);
     sc->info = PrGpuSwapChainInfo{PrGpuFormat_Bgra8Srgb, PrColorSpace_Srgb};
     sc->drawable = static_cast<cp_drawable_t PR_NULLABLE const*>(surface->handle);
     *out = sc;

@@ -63,7 +63,7 @@ PrStatus rebuild(VulkanDevice* d, VulkanSwapChain* s, VkExtent2D requested) {
     waitFrames(d, s);
     VkExtent2D extent = requested;
     VkSurfaceCapabilitiesKHR capabilities;
-    if (!vulkanCheck(d, d->vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(d->physical, s->surface, &capabilities)))
+    if (!vulkanCheck(d, d->vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(d->physical, s->nativeSurface, &capabilities)))
         return d->lost.load() ? PrStatus_Lost : PrStatus_InvalidState;
     if (capabilities.maxImageExtent.width == 0 || capabilities.maxImageExtent.height == 0)
         return PrStatus_InvalidState;
@@ -83,7 +83,7 @@ PrStatus rebuild(VulkanDevice* d, VulkanSwapChain* s, VkExtent2D requested) {
 
     VkSwapchainCreateInfoKHR info{};
     info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
-    info.surface = s->surface;
+    info.surface = s->nativeSurface;
     info.minImageCount = images;
     info.imageFormat = s->format;
     info.imageColorSpace = s->space;
@@ -140,10 +140,10 @@ PrStatus rebuild(VulkanDevice* d, VulkanSwapChain* s, VkExtent2D requested) {
 // Chooses the surface format for the intent, and the format and color space that the swap chain reports.
 void chooseFormat(VulkanDevice* d, VulkanSwapChain* s, PrGpuSwapChainIntent intent) {
     uint32_t count = 0;
-    d->vk.GetPhysicalDeviceSurfaceFormatsKHR(d->physical, s->surface, &count, nullptr);
+    d->vk.GetPhysicalDeviceSurfaceFormatsKHR(d->physical, s->nativeSurface, &count, nullptr);
     RawArray<VkSurfaceFormatKHR> formats;
     formats.resize(count);
-    d->vk.GetPhysicalDeviceSurfaceFormatsKHR(d->physical, s->surface, &count, formats.data);
+    d->vk.GetPhysicalDeviceSurfaceFormatsKHR(d->physical, s->nativeSurface, &count, formats.data);
     struct Choice {
         VkFormat format;
         VkColorSpaceKHR space;
@@ -237,8 +237,8 @@ PrStatus swapChainCreate(PrGpuDevice* device, const PrSurface* surface, const Pr
     d->vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(d->physical, native, &capabilities);
     VulkanSwapChain* s = allocZeroed<VulkanSwapChain>();
     static_cast<PrGpuSwapChain&>(*s) = kSwapChainFunctions;
-    s->device = device;
-    s->surface = native;
+    gpuSharedSwapChainInit(s, device, surface, desc);
+    s->nativeSurface = native;
     s->presentMode = presentModeOf(d, native, desc->sync, &s->sync);
     // A transparent swap chain presents premultiplied alpha where the surface composes it, and opaque elsewhere.
     s->compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -271,7 +271,7 @@ void swapChainDestroy(PrGpuSwapChain* swapChain) {
         d->vk.DestroySwapchainKHR(d->device, s->swapChain, nullptr);
     for (VkSemaphore acquired : s->acquired)
         d->vk.DestroySemaphore(d->device, acquired, nullptr);
-    d->vk.DestroySurfaceKHR(d->instance, s->surface, nullptr);
+    d->vk.DestroySurfaceKHR(d->instance, s->nativeSurface, nullptr);
     s->images.reset();
     prMemoryFree(s);
 }

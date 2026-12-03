@@ -45,7 +45,8 @@ uint32_t sampleBytes(PrImageSample sample) {
     }
 }
 
-// Returns true if the format's sample and order fit its model: a packed sample and a reversed order are RGB's alone.
+// Returns true if the format's sample and order are valid for its model. A packed sample and a reversed order are valid
+// for RGB only.
 bool validLayout(const PrImageFormat& format) {
     bool packed = format.sample == PrImageSample_U10A2;
     if (format.order > PrImageOrder_Reversed || format.sample > PrImageSample_U10A2)
@@ -166,7 +167,7 @@ void writeSample(uint8_t* out, PrImageSample sample, double value) {
     }
 }
 
-// Returns the place in a pixel of `format` of its color channel `c`, counted in the model's order.
+// Returns the position within a pixel of `format` of color channel `c`, where `c` counts in the model's order.
 uint32_t channelPlace(const PrImageFormat& format, uint32_t c) {
     return format.order == PrImageOrder_Reversed ? colorChannels(format.model) - 1 - c : c;
 }
@@ -529,7 +530,7 @@ PrStatus imageConvert(PrPixelView source, const PrImageFormat& from, PrPixels de
     const bool eightBit = from.sample == PrImageSample_U8 && to.sample == PrImageSample_U8 && !cmyk &&
         from.order == PrImageOrder_Model && to.order == PrImageOrder_Model &&
         !(changeSpace && (fromSpace != toSpace || fromChromatic.matrix || toChromatic.matrix));
-    // Independent alpha keeps its stored value where the two formats store it alike.
+    // Independent alpha is copied unchanged if both formats store it in the same sample.
     const bool keepAlpha = from.alpha == PrImageAlpha_Independent && from.sample == to.sample &&
         from.sample != PrImageSample_U10A2;
     for (uint32_t y = 0; y < source.extent.y; ++y) {

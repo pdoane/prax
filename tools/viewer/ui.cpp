@@ -21,7 +21,6 @@
 #include "pr/layout_scene.h"
 #include "pr/layout_tree.h"
 #include "pr/text.h"
-#include "pr/time.h"
 #include "pr/ui.h"
 
 #include "tools/viewer/document_tree.h"
@@ -214,7 +213,7 @@ void documentTree(const Round& r, PrLayoutNode parent, const Collection& collect
         }
         return shown;
     };
-    PrKitWindow window = prKitListWindow(kit, view);
+    PrKitRowWindow window = prKitListWindow(kit, view);
     uint32_t end = std::min(window.first + window.count, uint32_t(rows.size()));
     for (uint32_t i = window.first; i < end; ++i)
         rowAt(i);
@@ -518,10 +517,7 @@ Ui* uiCreate(PrGpuDevice* device, PrAppWindow* window) {
     PrLayoutTreeDesc tree{.shaper = ui->shaper};
     ui->layout = prLayoutTreeCreate(&tree);
     // The controls' frames record the compositor's frames, on the system's clock, which the frames' times count.
-    PrLayoutCompositorDesc compositor{
-        .now = [](void* PR_NULLABLE) { return prTimeMonotonicMilliseconds(); },
-        .canvasFilled = true,
-    };
+    PrLayoutCompositorDesc compositor{.canvasFilled = true};
     ui->compositor = prLayoutCompositorCreate(&compositor);
     PrUiDesc uiDesc{.tree = ui->layout, .compositor = ui->compositor};
     ui->ui = prUiCreate(&uiDesc);
@@ -653,8 +649,8 @@ void uiPrepare(Ui* ui, PrGpuCommands* commands, PrUVec2 extent, PrPixelFormat fo
         prDrawListPopClip(list);
     }
     prDrawListPopTransform(list);
-    // The controls' tree, which the frame committed, in target pixels over the renders.
-    prLayoutCompositorPlay(ui->compositor, 0, list);
+    // The controls' tree, which the frame committed, at the display's pixel ratio over the renders.
+    prLayoutCompositorPlay(ui->compositor, 0, prAffine2Scale(PrVec2{ui->pixelRatio, ui->pixelRatio}), list);
     PrDrawTarget target{.extent = extent, .format = format, .commands = commands};
     prDrawFramePrepare(ui->frame, list, &target);
 }

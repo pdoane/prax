@@ -100,7 +100,7 @@ void dialogAnswered(void* context, PrStatus status, PrAppDataSource source) {
         logLine(f, format("dialog: {}", status != PrStatus_Ok ? statusName(status) : PrStringView("canceled")));
         return;
     }
-    PrApp* app = appOf(f);
+    PrApp* app = f.app;
     prAppDataReadFiles(app, source, sourceFiles, &f);
     if (f.saving)
         prAppDataWriteFile(app, source, 0, 0, bytesOf(kSaved), written, &f);
@@ -169,12 +169,12 @@ void showDialog(Features& f, PrAppFileDialogKind kind, PrAppFileDialogFlags flag
         desc.types = kImages;
         desc.typeCount = uint32_t(countOf(kImages));
     }
-    prAppFileDialog(appOf(f), &desc, dialogAnswered, &f);
+    prAppFileDialog(f.app, &desc, dialogAnswered, &f);
 }
 
-void pageClipboard(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
-    PrApp* app = appOf(f);
+void pageClipboard(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
+    PrApp* app = f.app;
     PrLayoutNode w = section(kit, parent, "WRITE");
     PrLayoutNode writes = row(kit, w);
     if (button(kit, writes, "Text"))
@@ -247,10 +247,10 @@ void pageClipboard(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
         "and a write answers NotSupported.");
 }
 
-void pageDrags(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
-    PrUi* ui = prStudioWindowUi(window);
-    PrApp* app = appOf(f);
+void pageDrags(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
+    PrUi* ui = window.ui;
+    PrApp* app = f.app;
 
     PrLayoutNode in = section(kit, parent, "DROP INTO THE WINDOW");
     const PrUiPayload* dragging = prUiDragging(ui);
@@ -298,8 +298,8 @@ void pageDrags(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
         "target asks for it: drop it on the Finder or the Explorer to see DragPromise. The web cannot promise a file.");
 }
 
-void pageFiles(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
+void pageFiles(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
     PrLayoutNode s = section(kit, parent, "FILE DIALOGS");
     PrLayoutNode r = row(kit, s);
     if (button(kit, r, "Open a file"))
@@ -315,7 +315,7 @@ void pageFiles(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
         "application and the web must. The log lists each file. Save as writes a line to the file that it chose. The "
         "web's files have no paths, and only Chrome saves to the file chosen: other browsers save a download.");
 
-    PrApp* app = appOf(f);
+    PrApp* app = f.app;
     PrLayoutNode m = section(kit, parent, "FILE MANAGER AND TRASH");
     line(kit, m, f.lastPath.isEmpty() ? PrStringView("no path yet") : PrStringView(f.lastPath));
     PrLayoutNode manager = row(kit, m);
@@ -333,7 +333,7 @@ bool dataWindowEvent(Features& f, const PrAppEvent& e) {
     if (e.kind != PrAppEventKind_DragPromise)
         return false;
     f.promiseIndex = e.promise.index;
-    prAppDataWriteFile(appOf(f), e.promise.destination, 0, 0, bytesOf(kPromised), promiseWritten, &f);
+    prAppDataWriteFile(f.app, e.promise.destination, 0, 0, bytesOf(kPromised), promiseWritten, &f);
     return true;
 }
 

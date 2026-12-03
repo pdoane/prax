@@ -695,7 +695,7 @@ void buildBrowser(PrKit* kit, PrLayoutNode content, AppState& state, Commands& c
     PrKitListViewStyle style{.rowHeight = kTileHeight, .tileWidth = kTileWidth, .place = {.flex = PrKitFlex_Fill}};
     PrKitListView list{.count = gallery.entries.count(), .selection = &gallery.selection};
     PrLayoutNode view = prKitListView(kit, content, list, style);
-    PrKitWindow window = prKitListWindow(kit, view);
+    PrKitRowWindow window = prKitListWindow(kit, view);
     uint32_t pendingSelect = kPrKitRowNone;
     for (uint32_t i = window.first; i < window.first + window.count && i < gallery.entries.count(); ++i) {
         const GalleryEntry& entry = gallery.entries[i];

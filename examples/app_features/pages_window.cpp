@@ -55,8 +55,8 @@ bool logWindowEvent(Features& f, PrStringView who, const PrAppEvent& e) {
 
 // Builds the window's strip of `tabs`. It takes tabs from the other window's strip, `other`, and tears tabs of the
 // control window off into the second window.
-void buildTabs(Features& f, PrStudioWindow* window, PrLayoutNode parent, PrKitTabs* tabs, PrKitTabs* other) {
-    PrKit* kit = prStudioWindowKit(window);
+void buildTabs(Features& f, Window& window, PrLayoutNode parent, PrKitTabs* tabs, PrKitTabs* other) {
+    PrKit* kit = window.kit;
     PrLayoutNode strip = prKitTabStrip(kit, parent, {.tabs = tabs, .group = kTabGroup, .reorderable = true}, {});
     PrKitTabMove move{};
     if (prKitTabMoved(kit, strip, &move) && move.kind == PrKitTabMoveKind_Received) {
@@ -79,10 +79,9 @@ void buildTabs(Features& f, PrStudioWindow* window, PrLayoutNode parent, PrKitTa
     }
 }
 
-void buildSecond(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2) {
-    Features& f = featuresOf(context);
-    PrKit* kit = prStudioWindowKit(window);
-    PrLayoutNode body = prKitBox(kit, root, {}, PrKitBoxStyle{
+void buildSecond(Features& f, Window& window, PrLayoutNode content) {
+    PrKit* kit = window.kit;
+    PrLayoutNode body = prKitBox(kit, content, {}, PrKitBoxStyle{
         .gap = kPrKitSpace4,
         .padding = prKitEdgesAll(kPrKitSpace4),
     });
@@ -90,12 +89,18 @@ void buildSecond(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec
     buildTabs(f, window, body, f.secondTabs.tabs, f.controlTabs.tabs);
 }
 
+// Clears `slot` if it still holds `window`. The slot may already hold a newer window, such as a popup that replaced the
+// closing one.
+void forget(Window* PR_NULLABLE& slot, Window& window) {
+    if (slot == &window)
+        slot = nullptr;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Backdrops and the overlay
 
-void buildBackdrop(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2) {
-    Features& f = featuresOf(context);
-    PrKit* kit = prStudioWindowKit(window);
+void buildBackdrop(Features& f, Window& window, PrLayoutNode content) {
+    PrKit* kit = window.kit;
     // Over the desktop as it is, the window's background is half transparent, so that the content stays readable. A
     // blur is the background itself.
     PrColor background = kit->theme.palette.bg0;
@@ -103,7 +108,7 @@ void buildBackdrop(void* context, PrStudioWindow* window, PrLayoutNode root, PrV
     if (f.chosenBackdrop == PrAppWindowBackdrop_Transparent)
         canvas = PrColor{background.r, background.g, background.b, 0.5f};
     prLayoutTreeSetCanvasColor(kit->tree, prColor16FromColor(canvas));
-    PrLayoutNode body = prKitBox(kit, root, {}, PrKitBoxStyle{
+    PrLayoutNode body = prKitBox(kit, content, {}, PrKitBoxStyle{
         .gap = kPrKitSpace4,
         .padding = prKitEdgesAll(kPrKitSpace5),
         .place = {.flex = PrKitFlex_Fill},
@@ -114,7 +119,7 @@ void buildBackdrop(void* context, PrStudioWindow* window, PrLayoutNode root, PrV
     uint32_t chosen = f.chosenBackdrop;
     if (segmented(kit, body, names, 3, &chosen)) {
         f.chosenBackdrop = PrAppWindowBackdrop(chosen);
-        prAppWindowSetBackdrop(prStudioWindowAppWindow(window), f.chosenBackdrop);
+        prAppWindowSetBackdrop(window.window, f.chosenBackdrop);
     }
     PrLayoutNode chip = prKitPanel(kit, body, {}, PrKitPanelStyle{
         .box = {.padding = {kPrKitSpace3, kPrKitSpace4, kPrKitSpace3, kPrKitSpace4}},
@@ -130,56 +135,53 @@ void created(Features& f, PrStringView what, PrStatus status) {
         logLine(f, format("{}: {}", what, statusName(status)));
 }
 
-void buildOverlay(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2) {
-    Features& f = featuresOf(context);
-    PrKit* kit = prStudioWindowKit(window);
-    PrLayoutNode body = prKitBox(kit, root, {}, PrKitBoxStyle{
+void buildOverlay(Features& f, Window& window, PrLayoutNode content) {
+    PrKit* kit = window.kit;
+    PrLayoutNode body = prKitBox(kit, content, {}, PrKitBoxStyle{
         .gap = kPrKitSpace3,
         .padding = prKitEdgesAll(kPrKitSpace5),
     });
     prKitLabel(kit, body, {.text = "Overlay"}, {.role = PrKitTextRole_Heading});
-    PrAppWindow* app = prStudioWindowAppWindow(window);
-    note(kit, body, prAppWindowIsActive(app) ? "Has the keyboard: type, or press Escape to hide." :
+    note(kit, body, prAppWindowIsActive(window.window) ? "Has the keyboard: type, or press Escape to hide." :
         "Control-Option-Space toggles this overlay and focuses it.");
     line(kit, body, format("typed: {}", f.typed));
 }
 
 void openOverlay(Features& f) {
-    PrStudioWindowDesc desc{
-        .title = "Overlay",
-        .extent = {380, 150},
-        .role = PrAppWindowRole_Overlay,
-        .backdrop = PrAppWindowBackdrop_Blur,
-        .hidden = true,
-        .pointerPassthrough = f.passthrough,
-        .placement = PrAppWindowPlacement_Center,
-        .event = [](void* context, PrStudioWindow* window, const PrAppEvent* e) {
-            Features& f = featuresOf(context);
-            logWindowEvent(f, "overlay", *e);
-            if (e->kind == PrAppEventKind_KeyDown && e->keyboard.key == PrAppKey_Escape) {
-                prAppWindowSetVisible(prStudioWindowAppWindow(window), false);
-                return true;
-            }
-            if (e->kind == PrAppEventKind_Text)
-                f.typed.append(e->input.text);
-            return false;
+    WindowDesc desc{
+        .window = {
+            .title = "Overlay",
+            .extent = {380, 150},
+            .role = PrAppWindowRole_Overlay,
+            .backdrop = PrAppWindowBackdrop_Blur,
+            .hidden = true,
+            .pointerPassthrough = f.passthrough,
+            .placement = PrAppWindowPlacement_Center,
         },
         .build = buildOverlay,
-        .close = [](void* context, PrStudioWindow*, PrStatus) { featuresOf(context).overlay = nullptr; },
-        .context = &f,
+        .event = [](Features& f, Window& window, const PrAppEvent& e) {
+            logWindowEvent(f, "overlay", e);
+            if (e.kind == PrAppEventKind_KeyDown && e.keyboard.key == PrAppKey_Escape) {
+                prAppWindowSetVisible(window.window, false);
+                return true;
+            }
+            if (e.kind == PrAppEventKind_Text)
+                f.typed.append(e.input.text);
+            return false;
+        },
+        .closed = [](Features& f, Window& window) { forget(f.overlay, window); },
     };
-    created(f, "overlay", prStudioWindowCreate(f.app, &desc, &f.overlay));
+    created(f, "overlay", openWindow(f, desc, &f.overlay));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Popups and dialogs
 
-// A popup menu of five items. Choosing an item closes it, and so does a press elsewhere, which asks it to close: the
-// window takes no CloseRequested, so Studio closes it.
-void buildPopup(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2) {
-    Features& f = featuresOf(context);
-    PrKit* kit = prStudioWindowKit(window);
-    PrLayoutNode body = prKitPanel(kit, root, {}, PrKitPanelStyle{
+// A popup menu of five items. Choosing an item closes it. A press elsewhere sends CloseRequested, which the window's
+// `event` does not consume, so the window closes.
+void buildPopup(Features& f, Window& window, PrLayoutNode content) {
+    PrKit* kit = window.kit;
+    PrLayoutNode body = prKitPanel(kit, content, {}, PrKitPanelStyle{
         .box = {.gap = kPrKitSpace1, .padding = prKitEdgesAll(kPrKitSpace2), .place = {.flex = PrKitFlex_Fill}},
         .background = PrKitBackground_Raised,
         .rules = PrKitRuleFlag_All,
@@ -187,70 +189,68 @@ void buildPopup(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2
     for (uint32_t i = 1; i <= 5; ++i) {
         if (button(kit, body, format("Item {}", i))) {
             logLine(f, format("popup item {} chosen", i));
-            prStudioWindowDestroy(window);
+            closeWindow(f, &window);
         }
     }
 }
 
 void openPopup(Features& f) {
-    if (f.popup != nullptr)
-        prStudioWindowDestroy(f.popup);
+    closeWindow(f, f.popup);
     f.popupPlacement.anchor = f.popupAnchor;
-    PrStudioWindowDesc desc{
-        .title = "Popup",
-        .extent = {160, 190},
-        .role = PrAppWindowRole_Popup,
-        .parent = f.control,
-        .popup = f.popupPlacement,
-        .event = [](void* context, PrStudioWindow*, const PrAppEvent* e) {
-            return logWindowEvent(featuresOf(context), "popup", *e);
+    WindowDesc desc{
+        .window = {
+            .title = "Popup",
+            .extent = {160, 190},
+            .role = PrAppWindowRole_Popup,
+            .parent = controlOf(f),
+            .popup = f.popupPlacement,
         },
         .build = buildPopup,
-        .close = [](void* context, PrStudioWindow*, PrStatus) { featuresOf(context).popup = nullptr; },
-        .context = &f,
+        .event = [](Features& f, Window&, const PrAppEvent& e) { return logWindowEvent(f, "popup", e); },
+        .closed = [](Features& f, Window& window) { forget(f.popup, window); },
     };
-    created(f, "popup", prStudioWindowCreate(f.app, &desc, &f.popup));
+    created(f, "popup", openWindow(f, desc, &f.popup));
 }
 
 // A dialog that closes with its button, or with its close button, whose CloseRequested the window does not take.
-void buildDialog(void*, PrStudioWindow* window, PrLayoutNode root, PrVec2) {
-    PrKit* kit = prStudioWindowKit(window);
-    PrLayoutNode body = prKitBox(kit, root, {}, PrKitBoxStyle{
+void buildDialog(Features& f, Window& window, PrLayoutNode content) {
+    PrKit* kit = window.kit;
+    PrLayoutNode body = prKitBox(kit, content, {}, PrKitBoxStyle{
         .gap = kPrKitSpace4,
         .padding = prKitEdgesAll(kPrKitSpace5),
     });
-    prKitLabel(kit, body, {.text = prAppWindowTitle(prStudioWindowAppWindow(window))}, {.role = PrKitTextRole_Heading});
+    prKitLabel(kit, body, {.text = prAppWindowTitle(window.window)}, {.role = PrKitTextRole_Heading});
     note(kit, body, "A dialog stays above the control window and follows it. A modal dialog is a sheet without a title "
         "bar, which dims the control window and takes its input while it shows.");
     if (button(kit, body, "Close"))
-        prStudioWindowDestroy(window);
+        closeWindow(f, &window);
 }
 
-bool logDialogEvent(void* context, PrStudioWindow*, const PrAppEvent* e) {
-    return logWindowEvent(featuresOf(context), "dialog", *e);
+bool logDialogEvent(Features& f, Window&, const PrAppEvent& e) {
+    return logWindowEvent(f, "dialog", e);
 }
 
 void openDialog(Features& f) {
-    PrStudioWindowDesc desc{
-        .title = f.modal ? "Modal dialog" : "Dialog",
-        .extent = {420, 200},
-        .role = PrAppWindowRole_Dialog,
-        .parent = f.control,
-        .modal = f.modal,
-        .event = logDialogEvent,
+    WindowDesc desc{
+        .window = {
+            .title = f.modal ? "Modal dialog" : "Dialog",
+            .extent = {420, 200},
+            .role = PrAppWindowRole_Dialog,
+            .parent = controlOf(f),
+            .modal = f.modal,
+        },
         .build = buildDialog,
-        .close = [](void* context, PrStudioWindow*, PrStatus) { featuresOf(context).dialog = nullptr; },
-        .context = &f,
+        .event = logDialogEvent,
+        .closed = [](Features& f, Window& window) { forget(f.dialog, window); },
     };
-    created(f, "dialog", prStudioWindowCreate(f.app, &desc, &f.dialog));
+    created(f, "dialog", openWindow(f, desc, &f.dialog));
 }
 
 // A window without decoration, which has no title bar and closes from its content. Its field shows that it takes the
 // keyboard.
-void buildBorderless(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2) {
-    Features& f = featuresOf(context);
-    PrKit* kit = prStudioWindowKit(window);
-    PrLayoutNode body = prKitBox(kit, root, {}, PrKitBoxStyle{
+void buildBorderless(Features& f, Window& window, PrLayoutNode content) {
+    PrKit* kit = window.kit;
+    PrLayoutNode body = prKitBox(kit, content, {}, PrKitBoxStyle{
         .gap = kPrKitSpace4,
         .padding = prKitEdgesAll(kPrKitSpace5),
     });
@@ -258,65 +258,66 @@ void buildBorderless(void* context, PrStudioWindow* window, PrLayoutNode root, P
     note(kit, body, "The window has no title bar and no buttons of the system's. It takes the keyboard all the same.");
     textField(kit, body, 1, f.borderlessText, "Type here");
     if (button(kit, body, "Close"))
-        prStudioWindowDestroy(window);
+        closeWindow(f, &window);
 }
 
 void openBorderless(Features& f) {
-    PrStudioWindowDesc desc{
-        .title = "Borderless",
-        .extent = {360, 220},
-        .decoration = PrAppWindowDecoration_None,
-        .placement = PrAppWindowPlacement_Center,
-        .event = logDialogEvent,
+    WindowDesc desc{
+        .window = {
+            .title = "Borderless",
+            .extent = {360, 220},
+            .decoration = PrAppWindowDecoration_None,
+            .placement = PrAppWindowPlacement_Center,
+        },
         .build = buildBorderless,
-        .close = [](void* context, PrStudioWindow*, PrStatus) { featuresOf(context).borderless = nullptr; },
-        .context = &f,
+        .event = logDialogEvent,
+        .closed = [](Features& f, Window& window) { forget(f.borderless, window); },
     };
-    created(f, "borderless", prStudioWindowCreate(f.app, &desc, &f.borderless));
+    created(f, "borderless", openWindow(f, desc, &f.borderless));
 }
 
 } // namespace
 
 void openBackdrop(Features& f) {
     // The window is transparent, so that it can show each backdrop in turn, whichever it opens with.
-    PrStudioWindowDesc desc{
-        .title = "Backdrop",
-        .extent = {480, 320},
-        .decoration = PrAppWindowDecoration_Custom,
-        .backdrop = f.chosenBackdrop,
-        .transparent = true,
+    WindowDesc desc{
+        .window = {
+            .title = "Backdrop",
+            .extent = {480, 320},
+            .decoration = PrAppWindowDecoration_Custom,
+            .backdrop = f.chosenBackdrop,
+            .transparent = true,
+        },
         .build = buildBackdrop,
-        .titleBar = titleBar,
-        .close = [](void* context, PrStudioWindow*, PrStatus) { featuresOf(context).backdrop = nullptr; },
-        .context = &f,
+        .closed = [](Features& f, Window& window) { forget(f.backdrop, window); },
     };
-    created(f, "backdrop", prStudioWindowCreate(f.app, &desc, &f.backdrop));
+    created(f, "backdrop", openWindow(f, desc, &f.backdrop));
 }
 
 void openSecond(Features& f, const PrAppDisplayPosition* PR_NULLABLE at) {
-    PrStudioWindowDesc desc{
-        .title = "Second Window",
-        .extent = {520, 240},
-        .decoration = PrAppWindowDecoration_Custom,
-        .placement = PrAppWindowPlacement(at != nullptr ? PrAppWindowPlacement_Position : PrAppWindowPlacement_Default),
-        .position = at != nullptr ? *at : PrAppDisplayPosition{},
-        .event = [](void* context, PrStudioWindow*, const PrAppEvent* e) {
-            return logWindowEvent(featuresOf(context), "second", *e);
+    PrAppWindowPlacement placement = PrAppWindowPlacement_Default;
+    if (at != nullptr)
+        placement = PrAppWindowPlacement_Position;
+    WindowDesc desc{
+        .window = {
+            .title = "Second Window",
+            .extent = {520, 240},
+            .decoration = PrAppWindowDecoration_Custom,
+            .placement = placement,
+            .position = at != nullptr ? *at : PrAppDisplayPosition{},
         },
         .build = buildSecond,
-        .titleBar = titleBar,
-        .close = [](void* context, PrStudioWindow*, PrStatus) {
-            Features& f = featuresOf(context);
-            f.second = nullptr;
+        .event = [](Features& f, Window&, const PrAppEvent& e) { return logWindowEvent(f, "second", e); },
+        .closed = [](Features& f, Window& window) {
+            forget(f.second, window);
             // The tabs of a window that closes go back to the control window.
             PrKitTabs* control = f.controlTabs.tabs;
             PrKitTabs* second = f.secondTabs.tabs;
             while (prKitTabsCount(second) > 0)
                 prKitTabsMove(second, control, prKitTabsAt(second, 0), prKitTabsCount(control));
         },
-        .context = &f,
     };
-    created(f, "second", prStudioWindowCreate(f.app, &desc, &f.second));
+    created(f, "second", openWindow(f, desc, &f.second));
 }
 
 void toggleOverlay(Features& f) {
@@ -324,7 +325,7 @@ void toggleOverlay(Features& f) {
         openOverlay(f);
     if (f.overlay == nullptr)
         return;
-    PrAppWindow* overlay = prStudioWindowAppWindow(f.overlay);
+    PrAppWindow* overlay = f.overlay->window;
     if (prAppWindowIsVisible(overlay)) {
         prAppWindowSetVisible(overlay, false);
     } else {
@@ -333,9 +334,9 @@ void toggleOverlay(Features& f) {
     }
 }
 
-void pageWindows(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
-    PrAppWindow* app = prStudioWindowAppWindow(window);
+void pageWindows(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
+    PrAppWindow* app = window.window;
 
     PrLayoutNode s = section(kit, parent, "THIS WINDOW");
     PrAppDisplayPosition position{};
@@ -344,7 +345,7 @@ void pageWindows(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
             position.display, position.position.x, position.position.y));
     line(kit, s, format("active: {}   visible: {}   occluded: {}", prAppWindowIsActive(app) ? "yes" : "no",
         prAppWindowIsVisible(app) ? "yes" : "no", prAppWindowIsOccluded(app) ? "yes" : "no"));
-    line(kit, s, format("window model: {}", prAppWindowModelName(prAppWindowModel(appOf(f)))));
+    line(kit, s, format("window model: {}", prAppWindowModelName(prAppWindowModel(f.app))));
     PrLayoutNode states = row(kit, s);
     for (PrAppWindowState state = PrAppWindowState_Normal; state <= PrAppWindowState_Fullscreen; ++state) {
         if (button(kit, states, prAppWindowStateName(state)))
@@ -352,9 +353,9 @@ void pageWindows(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
     }
 #if defined(__EMSCRIPTEN__)
     // The page itself covers the machine's display, beyond what Fullscreen does for a window of the page.
-    bool page = prAppWebIsHostFullscreen(appOf(f));
+    bool page = prAppWebIsHostFullscreen(f.app);
     if (button(kit, states, page ? "Return the page" : "Page on the whole display"))
-        prAppWebSetHostFullscreen(appOf(f), !page);
+        prAppWebSetHostFullscreen(f.app, !page);
 #endif
     PrLayoutNode titles = row(kit, s);
     line(kit, titles, "title:");
@@ -394,20 +395,20 @@ void pageWindows(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
     if (prKitActivated(kit, prKitToggle(kit, order, above, {})))
         prAppWindowSetKeepAbove(app, f.keepAbove);
     if (button(kit, order, "Request attention in 3 s"))
-        prAppTimerSet(appOf(f), kTimerAttention, 3, 0);
+        prAppTimerSet(f.app, kTimerAttention, 3, 0);
     note(kit, look, "Opacity fades the whole window, its content and its frame alike. A backdrop, on the Backdrops page, "
         "instead clears only the background behind the content. Switch to another application before the attention "
         "request fires: the Dock icon bounces, or the taskbar button flashes.");
 }
 
-void pageTaskbar(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
-    PrAppWindow* app = prStudioWindowAppWindow(window);
+void pageTaskbar(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
+    PrAppWindow* app = window.window;
 
     PrLayoutNode badge = section(kit, parent, "BADGE");
     PrLayoutNode r = row(kit, badge);
     if (textField(kit, r, 1, f.badge, "Badge, such as 3"))
-        prAppSetBadge(appOf(f), f.badge);
+        prAppSetBadge(f.app, f.badge);
     note(kit, badge, "The badge shows on the Dock icon, as the overlay of the taskbar button, or on the icon of an "
         "installed web app, through the Badging API. An empty badge clears it.");
 
@@ -451,16 +452,16 @@ void pageTaskbar(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
         prAppWindowSetDocument(app, f.lastPath, f.documentEdited);
     PrLayoutNode recent = row(kit, document);
     if (button(kit, recent, "Add to recent documents", f.lastPath.isEmpty()))
-        prAppRecentDocumentAdd(appOf(f), f.lastPath);
+        prAppRecentDocumentAdd(f.app, f.lastPath);
     if (button(kit, recent, "Clear recent documents"))
-        prAppRecentDocumentsClear(appOf(f));
+        prAppRecentDocumentsClear(f.app);
     note(kit, document, "macOS shows the document's icon in a system title bar, and the unsaved dot in the close "
         "button. This window draws its own title bar, so it shows only the dot. Recent documents are listed in the Dock "
         "icon's menu and in File > Open Recent.");
 }
 
-void pagePopups(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
+void pagePopups(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
     PrLayoutNode s = section(kit, parent, "POPUPS");
     const PrStringView sides[] = {"Below", "Above", "After", "Before"};
     uint32_t side = f.popupPlacement.side;
@@ -524,40 +525,40 @@ void pagePopups(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
         if (f.dialog == nullptr)
             openDialog(f);
         else
-            prStudioWindowDestroy(f.dialog);
+            closeWindow(f, f.dialog);
     }
     if (button(kit, r, f.borderless == nullptr ? "Open window without decoration" : "Close window without decoration")) {
         if (f.borderless == nullptr)
             openBorderless(f);
         else
-            prStudioWindowDestroy(f.borderless);
+            closeWindow(f, f.borderless);
     }
 }
 
-void pageBackdrops(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
+void pageBackdrops(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
     PrLayoutNode b = section(kit, parent, "BACKDROP");
     if (button(kit, b, f.backdrop == nullptr ? "Open backdrop window" : "Close backdrop window")) {
         if (f.backdrop == nullptr)
             openBackdrop(f);
         else
-            prStudioWindowDestroy(f.backdrop);
+            closeWindow(f, f.backdrop);
     }
     note(kit, b, "The backdrop window shows the desktop through a transparent window, or blurred behind it. Launched "
         "with --backdrop opaque, transparent or blur, the application opens it at once.");
 
     PrLayoutNode s = section(kit, parent, "OVERLAY AND GLOBAL HOTKEY");
     PrLayoutNode r = row(kit, s);
-    bool shown = f.overlay != nullptr && prAppWindowIsVisible(prStudioWindowAppWindow(f.overlay));
+    bool shown = f.overlay != nullptr && prAppWindowIsVisible(f.overlay->window);
     if (button(kit, r, shown ? "Hide overlay" : "Show and focus overlay"))
         toggleOverlay(f);
     if (f.overlay != nullptr && !shown && button(kit, r, "Show overlay without focus"))
-        prAppWindowSetVisible(prStudioWindowAppWindow(f.overlay), true);
+        prAppWindowSetVisible(f.overlay->window, true);
     PrLayoutNode passthrough = prKitToggle(kit, r, {.value = &f.passthrough, .label = "Pointer passes through"}, {});
     if (prKitActivated(kit, passthrough) && f.overlay != nullptr)
-        prAppWindowSetPointerPassthrough(prStudioWindowAppWindow(f.overlay), f.passthrough);
+        prAppWindowSetPointerPassthrough(f.overlay->window, f.passthrough);
     PrLayoutNode keys = row(kit, s);
-    PrApp* app = appOf(f);
+    PrApp* app = f.app;
     if (button(kit, keys, f.hotkeyRegistered ? "Unregister Control-Option-Space" : "Register Control-Option-Space")) {
         if (f.hotkeyRegistered) {
             prAppHotkeyUnregister(app, kOverlayHotkey);
@@ -578,8 +579,8 @@ void pageBackdrops(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
         "keyboard without activating this application.");
 }
 
-void pageTabs(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
-    PrKit* kit = prStudioWindowKit(window);
+void pageTabs(Features& f, Window& window, PrLayoutNode parent) {
+    PrKit* kit = window.kit;
     PrLayoutNode s = section(kit, parent, "TABS BETWEEN WINDOWS");
     buildTabs(f, window, s, f.controlTabs.tabs, f.secondTabs.tabs);
     PrLayoutNode r = row(kit, s);
@@ -587,10 +588,10 @@ void pageTabs(Features& f, PrStudioWindow* window, PrLayoutNode parent) {
         if (f.second == nullptr)
             openSecond(f, nullptr);
         else
-            prStudioWindowDestroy(f.second);
+            closeWindow(f, f.second);
     }
     if (f.second != nullptr) {
-        PrAppWindow* second = prStudioWindowAppWindow(f.second);
+        PrAppWindow* second = f.second->window;
         bool shown = prAppWindowIsVisible(second);
         if (button(kit, r, shown ? "Hide second window" : "Show second window"))
             prAppWindowSetVisible(second, !shown);

@@ -41,9 +41,9 @@ constexpr PrStudioIconKind kSections[] = {
     PrStudioIconKind_Palette,
 };
 
-// The view's state for a round: the app, and the builder that draws it.
+// The state and the builder that one round of the view uses.
 struct View {
-    CrosswordApp& app;
+    CrosswordState& state;
     UiBuilder& ui;
 };
 
@@ -101,10 +101,10 @@ void header(const View& view, UiBuilder& ui, PrLayoutNode page) {
     ui.div(bar).flex1();
     PrLayoutNode streak = pill(ui, bar);
     icon(view, streak, PrStudioIconKind_Flame, 18, kFlame);
-    ui.span(streak).text(format("{} day streak", view.app.streak));
+    ui.span(streak).text(format("{} day streak", view.state.streak));
     PrLayoutNode coins = pill(ui, bar);
     coin(ui, coins, 18);
-    ui.span(coins).text(format("{}", view.app.coins));
+    ui.span(coins).text(format("{}", view.state.coins));
     UiElement settings = ui.div(bar).size(40).roundedFull().bg(kPanelRaised).border(1).borderColor(kLine).flexRow()
         .itemsCenter().justifyCenter().cursorPointer();
     PrLayoutNode settingsNode = settings;
@@ -117,12 +117,12 @@ void sidebar(const View& view, UiBuilder& ui, PrLayoutNode body) {
         .borderColor(kLine).backdropBlur(12);
     iconButton(view, ui, sections, PrStudioIconKind_ChevronRight, 44, false);
     for (uint32_t i = 0; i < countOf(kSections); ++i) {
-        if (iconButton(view, ui, sections, kSections[i], 44, view.app.section == i))
-            view.app.section = i;
+        if (iconButton(view, ui, sections, kSections[i], 44, view.state.section == i))
+            view.state.section = i;
     }
     ui.div(column).flex1();
     // The clock, which pauses and resumes the game.
-    Game& game = view.app.game;
+    Game& game = view.state.game;
     PrLayoutNode clock = ui.div(column).flexCol().itemsCenter().gap(8).py(12).w(64).rounded(18).bg(kPanel).border(1)
         .borderColor(kLine).backdropBlur(12);
     ui.span(clock).text(clockText(game.elapsed)).textSm().semibold().textColor(game.paused ? kMuted : kText);
@@ -265,7 +265,7 @@ uint32_t rewards(const Game& game, Reward* out) {
 }
 
 void solvedPanel(const View& view, UiBuilder& ui, PrLayoutNode panel) {
-    Game& game = view.app.game;
+    Game& game = view.state.game;
     PrLayoutNode title = ui.div(panel).flexRow().itemsCenter().gap(12);
     icon(view, title, PrStudioIconKind_Sparkles, 28, kGold);
     ui.span(title).text("Solved!").text3xl().bold();
@@ -291,7 +291,7 @@ void solvedPanel(const View& view, UiBuilder& ui, PrLayoutNode panel) {
     ui.span(sum).text(format("+{}", total)).ml(6).textLg().bold().textColor(kGold);
     PrLayoutNode streak = ui.div(panel).flexRow().itemsCenter().gap(8).semibold();
     icon(view, streak, PrStudioIconKind_Flame, 18, kFlame);
-    ui.span(streak).text(format("{} day streak", view.app.streak));
+    ui.span(streak).text(format("{} day streak", view.state.streak));
 
     PrLayoutNode share = ui.div(panel).flexRow().itemsCenter().gap(12).p(16).rounded(14).border(1).borderColor(kLine);
     PrLayoutNode text = ui.div(share).flex1().flexCol().gap(2).textSm().textColor(kMuted);
@@ -308,29 +308,30 @@ void solvedPanel(const View& view, UiBuilder& ui, PrLayoutNode panel) {
         PrAppWindow* window = prUiWindow(ui.ui());
         if (window != nullptr)
             prAppDataWriteText(prAppWindowApp(window), kPrAppDataSourceClipboard, summary);
-        view.app.copied = true;
+        view.state.copied = true;
     }
-    icon(view, copyNode, view.app.copied ? PrStudioIconKind_Check : PrStudioIconKind_Copy, 16, view.app.copied ? kGood : kText);
-    ui.span(copyNode).text(view.app.copied ? "Copied" : "Copy");
+    bool copied = view.state.copied;
+    icon(view, copyNode, copied ? PrStudioIconKind_Check : PrStudioIconKind_Copy, 16, copied ? kGood : kText);
+    ui.span(copyNode).text(view.state.copied ? "Copied" : "Copy");
 
     ui.div(panel).flex1();
     PrLayoutNode actions = ui.div(panel).flexRow().gap(12);
     if (button(view, ui, actions, "Next puzzle", PrStudioIconKind_ArrowRight, true)) {
-        view.app.puzzle = (view.app.puzzle + 1) % puzzleCount();
-        startGame(game, puzzleAt(view.app.puzzle));
-        view.app.rewarded = false;
-        view.app.copied = false;
+        view.state.puzzle = (view.state.puzzle + 1) % puzzleCount();
+        startGame(game, puzzleAt(view.state.puzzle));
+        view.state.rewarded = false;
+        view.state.copied = false;
     }
     if (button(view, ui, actions, "Change size", PrStudioIconKind_Grid, false)) {
-        view.app.puzzle = (view.app.puzzle + 1) % puzzleCount();
-        startGame(game, puzzleAt(view.app.puzzle));
-        view.app.rewarded = false;
-        view.app.copied = false;
+        view.state.puzzle = (view.state.puzzle + 1) % puzzleCount();
+        startGame(game, puzzleAt(view.state.puzzle));
+        view.state.rewarded = false;
+        view.state.copied = false;
     }
 }
 
 void playingPanel(const View& view, UiBuilder& ui, PrLayoutNode panel) {
-    Game& game = view.app.game;
+    Game& game = view.state.game;
     PrLayoutNode title = ui.div(panel).flexRow().itemsBaseline().justifyBetween();
     ui.span(title).text(game.puzzle->name).text2xl().bold();
     ui.span(title).text(format("{}×{}", game.size, game.size)).textSm().textColor(kMuted);
@@ -370,23 +371,23 @@ void keys(PrUi* context, PrLayoutNode root, Game& game) {
 
 } // namespace
 
-void buildCrossword(CrosswordApp& app, UiBuilder& ui, PrLayoutNode root, PrVec2 extent) {
-    View view{.app = app, .ui = ui};
-    if (app.game.puzzle == nullptr)
-        startGame(app.game, puzzleAt(app.puzzle));
+void buildCrossword(CrosswordState& state, UiBuilder& ui, PrLayoutNode root, PrVec2 extent) {
+    View view{.state = state, .ui = ui};
+    if (state.game.puzzle == nullptr)
+        startGame(state.game, puzzleAt(state.puzzle));
     PrUi* context = ui.ui();
-    Game& game = app.game;
+    Game& game = state.game;
     const PrUiRound* round = prUiCurrentRound(context);
     tick(game, round->delta);
     keys(context, root, game);
-    if (game.solved && !app.rewarded) {
+    if (game.solved && !state.rewarded) {
         // A solved game pays its coins and extends the streak once, before anything shows the totals.
         Reward lines[4];
         uint32_t count = rewards(game, lines);
         for (uint32_t i = 0; i < count; ++i)
-            app.coins += lines[i].coins;
-        app.streak += 1;
-        app.rewarded = true;
+            state.coins += lines[i].coins;
+        state.streak += 1;
+        state.rewarded = true;
     }
     if (!game.solved && !game.paused)
         prUiRequestFrameAt(context, round->time + (1 - (game.elapsed - double(uint32_t(game.elapsed)))));

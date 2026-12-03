@@ -23,7 +23,7 @@ TEST_CASE("vulkan captures a frame into the swap chain's own texture, which neve
         PrSurface surface{PrSurfaceKind_NsView, (__bridge void*)view};
         PrGpuSwapChainDesc desc{.intent = PrGpuSwapChainIntent_Sdr};
         PrGpuSwapChain* swapChain = nullptr;
-        REQUIRE(prGpuSwapChainCreate(device, &surface, &desc, &swapChain) == PrStatus_Ok);
+        REQUIRE(prGpuSwapChainCreate(device, surface, &desc, &swapChain) == PrStatus_Ok);
         struct Captured {
             uint32_t calls = 0;
             PrGpuFormat format = PrGpuFormat_None;

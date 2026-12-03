@@ -192,6 +192,10 @@ PrKitPalette prKitPaletteStudio(PrKitThemeVariant variant) {
     return variant == PrKitThemeVariant_Light ? kLight : kDark;
 }
 
+PrKitThemeVariant prKitThemeVariantFromColorScheme(PrAppColorScheme scheme) {
+    return scheme == PrAppColorScheme_Dark ? PrKitThemeVariant_Dark : PrKitThemeVariant_Light;
+}
+
 PrKitTheme prKitThemeStudio(PrKitThemeVariant variant, PrFontSet* PR_NULLABLE fonts) {
     PrKitTheme theme{};
     theme.palette = prKitPaletteStudio(variant);

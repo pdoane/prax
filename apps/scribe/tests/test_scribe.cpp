@@ -47,7 +47,10 @@ struct Editor {
         settle();
     }
 
-    ~Editor() { closeEditor(s); }
+    ~Editor() {
+        closeEditor(s);
+        prTextFontRelease(s.font);
+    }
 
     // Runs frames until the editor has nothing more to show.
     void settle() {

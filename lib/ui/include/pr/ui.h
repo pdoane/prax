@@ -17,6 +17,10 @@
 #include "pr/app_display.h"
 #include "pr/app_user_preferences.h"
 #include "pr/base.h"
+#include "pr/color.h"
+#include "pr/draw_display.h"
+#include "pr/draw_list.h"
+#include "pr/draw_renderer.h"
 #include "pr/layout_animation.h"
 #include "pr/layout_compositor.h"
 #include "pr/layout_frame.h"
@@ -52,7 +56,9 @@ typedef struct PrUiDesc {
 // Creates a context. The tree and the compositor must outlive the context.
 PrUi* prUiCreate(const PrUiDesc* desc);
 
-// Destroys the context and any input still queued.
+// Destroys the context and any input still queued, and closes the portals' windows. The context's window, its
+// application, and the renderer and display that the portals' windows present with (prUiSetRenderer) must still be
+// valid.
 void prUiDestroy(PrUi* PR_NULLABLE ui);
 
 // Returns the compositor that the context commits its tree to (PrUiDesc::compositor). A widget that shows content that
@@ -66,12 +72,13 @@ PrLayoutTree* prUiTree(const PrUi* ui);
 // Sets the window that shows the context's main viewport, or none, or returns it. The window is the context's way to
 // the platform: what its widgets ask of the system goes through the window and its application, and the context's
 // output is the window's. Without a window, the context and its widgets work within the tree alone, and what needs the
-// system does nothing. Setting another window drops what the context waits for from the previous one.
+// system does nothing. Setting another window drops what the context waits for from the previous one and closes the
+// portals' windows. The next frame opens them again against the new window. Call between frames.
 void prUiSetWindow(PrUi* ui, PrAppWindow* PR_NULLABLE window);
 PrAppWindow* PR_NULLABLE prUiWindow(const PrUi* ui);
 
 // A viewport that shows a root of the tree: the main viewport, which shows the round's first root, or the viewport of a
-// portal that a host shows (prUiSetHost), which is the portal's key.
+// portal that shows in a window of its own, which is the portal's key.
 typedef uint64_t PrUiViewport;
 
 // The main viewport.
@@ -105,22 +112,21 @@ typedef struct PrUiRound {
 // pointers returned by event queries after it returns.
 typedef void (*PrUiBuildFn)(void* PR_NULLABLE context, PrUi* ui, const PrUiRound* round);
 
-// Parameters for one frame.
+// Parameters for one frame (prUiFrameDescFromAppFrame).
 typedef struct PrUiFrameDesc {
     double time;                    // seconds, from the host's monotonic clock
     double delta;                   // seconds since the previous frame
     PrVec2 extent;                  // main viewport size in px, used for each round's layout
     uint32_t maxRounds;             // upper limit on rounds in the frame; 0 means 1
 
-    // The greatest extent of a portal's own viewport in px, such as the work area of the display, which portals are
-    // laid out in. Zero means `extent`.
-    PrVec2 portalExtent;
-
     // The display that the frame is shown on, whose pixel ratio the tree lays out for, and the user's preferences. A
     // build reads them through prUiDisplay and prUiUserPreferences.
     PrAppDisplay display;
     PrAppUserPreferences preferences;
 } PrUiFrameDesc;
+
+// Returns the parameters of a frame of a window's frame `frame`, in up to `maxRounds` rounds.
+PrUiFrameDesc prUiFrameDescFromAppFrame(const PrAppFrame* frame, uint32_t maxRounds);
 
 // Runs a frame of up to `desc->maxRounds` rounds. Each round routes input, calls `build`, and lays out the tree.
 //
@@ -131,7 +137,8 @@ typedef struct PrUiFrameDesc {
 // round limit is reached stays queued for the next frame.
 //
 // The frame ends by committing the tree's scene and scroll offsets to the context's compositor, whose frames the host
-// presents. Returns the number of rounds run.
+// presents. If the portals show in windows of their own, the frame then updates the portals' windows. Returns the
+// number of rounds run.
 uint32_t prUiFrame(PrUi* ui, const PrUiFrameDesc* desc, PrUiBuildFn build, void* PR_NULLABLE context);
 
 // Returns the round being built. Valid only during a build.
@@ -258,10 +265,10 @@ PrLayoutNode prUiOverlay(PrUi* ui);
 // Portals
 //
 // A portal floats over the context's window, such as a menu, a tooltip or a dialog. It floats in the overlay, unless
-// the context has a host, which shows each portal in a viewport of its own: a window that the context's window owns, on
-// its display and at its pixel ratio. A library creates a portal the same way in both cases, and the context lays it
-// out and places it. The context's frame lays out every portal, and its output speaks for the windows of all of them
-// (prUiOutput).
+// the context's window belongs to a Desktop application. Then each portal shows in a viewport of its own: a window that
+// the context's window owns, on its display and at its pixel ratio. A library creates a portal the same way in both
+// cases, and the context lays it out and places it. The context's frame lays out every portal, and its output speaks
+// for the windows of all of them (prUiOutput).
 
 // How a portal is placed against its parent viewport.
 enum {
@@ -271,9 +278,9 @@ enum {
 typedef uint8_t PrUiPortalKind;
 
 // A portal. A Popup opens against `placement`'s anchor, in px of `parent`. A Dialog in the overlay is centered on its
-// parent, or `top` px below the parent's top if `top` is nonzero, and a host may place it otherwise, as a sheet. A
-// modal Dialog takes the input of its parent while it shows. In the overlay, the context covers the parent beneath the
-// dialog with an element of record `cover`, which takes the pointer, or a transparent one for 0.
+// parent, or `top` px below the parent's top if `top` is nonzero, and a window of its own may be placed otherwise, as a
+// sheet. A modal Dialog takes the input of its parent while it shows. In the overlay, the context covers the parent
+// beneath the dialog with an element of record `cover`, which takes the pointer, or a transparent one for 0.
 //
 // A portal that `holdsWheel` is transient, as a menu, a select's list or a popover is: while it shows, a wheel scrolls
 // only within it or the portals that opened after it, and a wheel anywhere else scrolls nothing, as with the menus of
@@ -298,39 +305,23 @@ PrLayoutNode prUiPortal(PrUi* ui, PrUiKey key, const PrUiPortalDesc* desc, PrUiF
 // Geometry queries on the node answer in px of that viewport.
 PrUiViewport prUiNodeViewport(const PrUi* ui, PrLayoutNode node);
 
-// Returns the window that shows the viewport of a portal, or null if none does yet.
-typedef PrAppWindow* PR_NULLABLE (*PrUiViewportWindowFn)(void* PR_NULLABLE context, PrUiViewport viewport);
-
-// What shows the portals of a context in viewports of their own: windows that the context's window (prUiSetWindow)
-// owns, on that window's display. The context converts points between the windows (prAppWindowPointToDisplay), so that
-// a pointer that one viewport captures can reach another, and names the window that holds the text being edited in its
-// output.
-typedef struct PrUiHost {
-    PrUiViewportWindowFn window;
-    void* PR_NULLABLE context;
-} PrUiHost;
-
-// Sets the host that shows the context's portals, or none to show them in the overlay. Call between frames.
-void prUiSetHost(PrUi* ui, const PrUiHost* PR_NULLABLE host);
-
-// A portal that a host shows, as of the last frame: its viewport, the viewport it floats from, and its place against
-// that viewport (PrUiPortalDesc). `root` is the root that the viewport shows (prLayoutNodeDraw), and `extent` the
-// portal's extent in px. `passthrough` is true if the pointer passes through it.
-typedef struct PrUiViewportInfo {
-    PrUiViewport viewport;
-    PrUiViewport parent;
-    PrUiPortalKind kind;
-    bool modal;
-    bool passthrough;
-    PrAppPopupPlacement placement;
-    float top;
-    PrLayoutNode root;
-    PrVec2 extent;
-} PrUiViewportInfo;
-
-// Writes up to `capacity` of the portals that the host shows to `out`, each after its parent and below the portals
-// after it, and returns their number.
-uint32_t prUiViewports(const PrUi* ui, PrUiViewportInfo* PR_NULLABLE out, uint32_t capacity);
+// Sets the renderer and the display shader that the portals' windows present with, both on one device, or neither.
+// Without them, the windows present nothing, and each draws again at the first frame after they are set. Setting them
+// destroys the presenters of the previous ones, so an application that loses its device sets neither before it destroys
+// them. The renderer and the display must stay valid until they are replaced or the context is destroyed. Call between
+// frames.
+//
+// A context whose window (prUiSetWindow) belongs to a Desktop application shows each of its portals in a viewport of
+// its own, laid out in the work area of the window's display. The context opens a Popup or Dialog window for the
+// viewport, owned by the window of the viewport that the portal floats from, and moves, resizes and closes it as the
+// portal changes. Each frame of a portal's window plays the portal's viewport from the compositor at the frame's pixel
+// ratio and presents it through a presenter of the window's own (pr/draw_display.h), cleared to the scene's canvas
+// color. A portal's window shows the context's cursor and drop answer. It draws again when they change, when the
+// drawing of the portal's root changes, or when the compositor scrolls or animates. The window's events go to the
+// context in the portal's viewport, and request a frame of the context's window, which routes them. The context
+// converts points between the windows (prAppWindowPointToDisplay), so that a pointer captured in one viewport can reach
+// another. Its output names the window that holds the caret of the text being edited.
+void prUiSetRenderer(PrUi* ui, PrDrawRenderer* PR_NULLABLE renderer, PrDrawDisplay* PR_NULLABLE display);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Contexts and signals

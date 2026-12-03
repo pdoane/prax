@@ -107,8 +107,8 @@ target_link_libraries(draw_features_drawings PUBLIC prax::compress_select prax::
                                              PRIVATE prax::color prax::compress prax::image prax::path prax::svg
                                                      pr_warnings)
 
-# The feature drawings in a window, rendered on the GPU and mapped to the display, with the glyphs that are pictures
-# decoded by lib/svg's decoder.
+# The feature drawings in a window, rendered on the GPU and mapped to the display, with SVG and bitmap glyphs decoded by
+# lib/svg's decoder.
 pr_example(draw_features draw_features/main.cpp)
 target_link_libraries(draw_features PRIVATE prax::compress_select prax::image_select prax::gpu_select prax::texture
                                             draw_features_drawings prax::app
@@ -124,13 +124,13 @@ pr_example(editor
     editor/hud.cpp
     FONT_BUNDLES Complete
 )
-target_link_libraries(editor PRIVATE prax::compress_select prax::image_select prax::studio_app prax::font_bundle
-                                     prax::studio_kit prax::draw
+target_link_libraries(editor PRIVATE prax::app prax::app_select prax::draw prax::draw_select prax::gpu prax::gpu_select
+                                     prax::font_bundle prax::studio_kit
                                      prax::layout prax::ui
-                                     prax::ui_cpp prax::text prax::font prax::color prax::core_cpp)
+                                     prax::ui_cpp prax::text prax::font prax::color prax::core_cpp prax::task)
 
-# The application features: each feature of lib/app in Studio's windows, with a log of their events, to try by hand.
-# Its bundle on macOS opens documents and a URL scheme.
+# The application features: each feature of lib/app in windows of the platform, with a log of their events, to try by
+# hand. Its bundle on macOS opens documents and a URL scheme.
 pr_example(app_features
     app_features/main.cpp
     app_features/features.cpp
@@ -144,9 +144,9 @@ pr_example(app_features
     INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/app_features/Info.plist.in
     MULTIPLE_SCENES
 )
-target_link_libraries(app_features PRIVATE prax::compress_select prax::image_select prax::studio_app prax::font_bundle
-                                           prax::font
-                                           prax::studio_kit prax::layout
+target_link_libraries(app_features PRIVATE prax::compress_select prax::image_select prax::font_bundle prax::font
+                                           prax::app_select prax::draw prax::draw_select prax::gpu prax::gpu_select
+                                           prax::studio_kit prax::layout prax::svg prax::text prax::texture
                                            prax::ui prax::app prax::color prax::core_cpp)
 
 # The Studio Kit gallery: every widget of the kit, live, over a model of its own.
@@ -162,10 +162,10 @@ pr_example(studio_gallery
     studio_gallery/section_data.cpp
     FONT_BUNDLES Complete
 )
-target_link_libraries(studio_gallery PRIVATE prax::compress_select prax::image_select prax::studio_app prax::font_bundle
-                                             prax::text_edit
+target_link_libraries(studio_gallery PRIVATE prax::app prax::app_select prax::draw prax::draw_select prax::gpu
+                                             prax::gpu_select prax::font prax::font_bundle prax::text prax::text_edit
                                              prax::studio_kit prax::texture
-                                             prax::layout prax::ui prax::color prax::core_cpp)
+                                             prax::layout prax::ui prax::color prax::core_cpp prax::task)
 
 # The perspective example: Kit panels standing in 3D over a background that the application draws with its own
 # pipeline, their backdrops reading its pixels through the projection.
@@ -183,27 +183,38 @@ target_link_libraries(perspective PRIVATE prax::compress_select prax::image_sele
                                           prax::gpu prax::layout prax::task prax::text prax::font_bundle
                                           prax::image prax::compress prax::core_cpp)
 
-# The agent harness example: an agent harness's shape, on the session transcripts of Claude Code.
+# The agent harness example: an agent harness's shape, on the session transcripts of Claude Code. Its conversation and
+# its transcripts are a library of their own, which the harness and its tests link.
+add_library(agent_harness_conversation STATIC agent_harness/conversation.cpp agent_harness/transcript.cpp)
+target_include_directories(agent_harness_conversation PUBLIC ${PROJECT_SOURCE_DIR})
+target_link_libraries(agent_harness_conversation PUBLIC prax::studio_kit prax::ui prax::json prax::html
+                                                        prax::html_quickjs prax::svg_quickjs prax::mathml_quickjs
+                                                        prax::url_quickjs prax::charset_quickjs prax::xhr_quickjs
+                                                        prax::quickjs prax::fetch prax::net prax::http prax::tls
+                                                        prax::storage prax::dom prax::css prax::markdown prax::layout
+                                                        prax::text prax::draw prax::app prax::core prax::core_cpp
+                                                 PRIVATE pr_warnings)
 pr_example(agent_harness
     agent_harness/agent_harness.cpp
-    agent_harness/conversation.cpp
-    agent_harness/transcript.cpp
     FONT_BUNDLES Complete
 )
-target_link_libraries(agent_harness PRIVATE prax::studio_app prax::font_bundle prax::app prax::studio_kit prax::ui prax::json
-                                      prax::html prax::html_quickjs prax::svg_quickjs prax::mathml_quickjs
-                                      prax::url_quickjs prax::charset_quickjs prax::xhr_quickjs prax::quickjs
-                                      prax::fetch prax::net prax::http prax::tls prax::storage prax::dom prax::css
-                                      prax::markdown prax::layout prax::text prax::draw prax::image_select
-                                      prax::compress_select prax::image prax::compress prax::core prax::core_cpp)
+target_link_libraries(agent_harness PRIVATE agent_harness_conversation prax::app prax::app_select prax::draw
+                                      prax::draw_select prax::gpu prax::gpu_select prax::layout prax::studio_kit
+                                      prax::text prax::ui prax::font_bundle prax::image_select
+                                      prax::compress_select prax::image prax::compress prax::task)
+if (PR_DEVELOP)
+    pr_module_tests(agent_harness_conversation agent_harness/tests/test_conversation.cpp)
+    target_link_libraries(agent_harness_conversation_tests PRIVATE kit_fixture prax::text)
+endif()
 
 # The incremental example: Markdown and HTML rendered as they arrive in pieces, beside Kit's controls for the stream.
 pr_example(incremental
     incremental/incremental.cpp
     FONT_BUNDLES Complete
 )
-target_link_libraries(incremental PRIVATE prax::compress_select prax::image_select prax::studio_app prax::font_bundle
-                                          prax::app
+target_link_libraries(incremental PRIVATE prax::compress_select prax::image_select prax::font_bundle
+                                          prax::app prax::app_select prax::gpu prax::gpu_select prax::draw_select
+                                          prax::svg prax::ui
                                           prax::studio_kit prax::draw prax::layout
                                           prax::text prax::html prax::dom prax::css prax::markdown prax::core_cpp
                                           prax::image prax::png prax::texture)
@@ -228,8 +239,9 @@ pr_example(word_guess
     word_guess/word_guess_view.cpp
     FONT_FILES "NotoSans[wdth,wght].ttf"
 )
-target_link_libraries(word_guess PRIVATE prax::compress_select prax::image_select word_guess_game prax::studio_app
-                                         prax::font prax::ui_cpp prax::core_cpp)
+target_link_libraries(word_guess PRIVATE word_guess_game prax::app prax::app_select prax::draw prax::draw_select
+                                         prax::gpu prax::gpu_select prax::layout prax::studio_kit prax::text prax::ui
+                                         prax::font prax::ui_cpp prax::core_cpp prax::task)
 if (PR_DEVELOP)
     pr_module_tests(word_guess_game word_guess/tests/test_word_guess_game.cpp)
 endif()
@@ -245,10 +257,9 @@ pr_example(crossword
     crossword/crossword_view.cpp
     FONT_FILES "NotoSans[wdth,wght].ttf"
 )
-target_link_libraries(crossword PRIVATE prax::compress_select prax::image_select crossword_game prax::studio_app
-                                        prax::studio_icons prax::font
-                                        prax::ui_cpp
-                                        prax::app prax::core_cpp)
+target_link_libraries(crossword PRIVATE crossword_game prax::app prax::app_select prax::draw prax::draw_select prax::gpu
+                                        prax::gpu_select prax::layout prax::studio_kit prax::studio_icons prax::text
+                                        prax::ui prax::font prax::ui_cpp prax::core_cpp prax::task)
 if (PR_DEVELOP)
     pr_module_tests(crossword_game crossword/tests/test_crossword_game.cpp)
 endif()

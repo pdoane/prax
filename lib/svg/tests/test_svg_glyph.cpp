@@ -7,6 +7,7 @@
 #include "pr/image_select.h"
 #include "pr/string.h"
 #include "pr/svg_glyph.h"
+#include "pr/task.h"
 #include "pr/vec.h"
 
 #include "tools/harness/harness_textures.h"
@@ -218,6 +219,51 @@ TEST_CASE("a glyph with no document is an image, and without an image codec noth
     prCompressCodecSetDestroy(compressCodec);
     prFontRelease(smiley);
     prFontRelease(sans);
+}
+
+TEST_CASE("every image glyph of a frame arrives, however many the frame draws, while their textures realize later") {
+    // A frame draws more image glyphs than the decoder keeps the sources of once they are idle. Each is a font of its
+    // own, whose one glyph is an image. The cache realizes on a pool, so that each ask before the texture arrives draws
+    // nothing, and the glyph cache asks again in the next frame.
+    PrCompressCodecSet* compressCodec = prCompressCodecSetCreateDefault();
+    PrImageCodecSet* imageCodec = prImageCodecSetCreateDefault(compressCodec);
+    PrTaskPool* pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 2);
+    PrTextureCacheDesc desc = prTextureCacheDescDefault(harnessMemoryDevice());
+    desc.tasks = pool;
+    PrTextureCache* textures = prTextureCacheCreate(&desc);
+    PrDrawGlyphDecoder* decoder = prSvgGlyphDecoderCreate(imageCodec, compressCodec, textures);
+    constexpr uint32_t kGlyphs = 200;
+    Array<const PrFont*> fonts;
+    for (uint32_t i = 0; i < kGlyphs; ++i)
+        fonts.push(load("TwemojiSmileySbix.ttf"));
+    Array<bool> kept;
+    kept.resize(kGlyphs);
+    uint32_t keptCount = 0;
+    PrDrawList* list = prDrawListCreate();
+    // Each frame asks for every glyph that the glyph cache has not kept, and then trims the cache.
+    bool arrived = awaitUntil("every glyph's texture", [&] {
+        for (uint32_t i = 0; i < kGlyphs; ++i) {
+            if (kept[i])
+                continue;
+            prDrawListClear(list);
+            if (prDrawGlyphDecoderDecode(decoder, fonts[i], 2, 64, nullptr, PrColor{0, 0, 0, 1}, list) ==
+                    PrDrawGlyphDecoded_Kept) {
+                kept[i] = true;
+                ++keptCount;
+            }
+        }
+        prTextureCacheTrim(textures);
+        return keptCount == kGlyphs;
+    });
+    CHECK(arrived);
+    prDrawListRelease(list);
+    prDrawGlyphDecoderDestroy(decoder);
+    prTextureCacheDestroy(textures);
+    prTaskPoolDestroy(pool);
+    for (const PrFont* font : fonts)
+        prFontRelease(font);
+    prImageCodecSetDestroy(imageCodec);
+    prCompressCodecSetDestroy(compressCodec);
 }
 
 TEST_CASE("a gzip-compressed document draws as it does uncompressed, and not without a compress codec") {

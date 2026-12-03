@@ -97,11 +97,12 @@ void prHtmlViewSetViewport(PrHtmlView* view, PrVec2 extent);
 // Sets the zoom that an embedded document is shown at (PrHtmlViewDesc::embed): px of its slot per CSS pixel of the
 // document, so that its scene fills the slot. The host lays the document out in a viewport of the slot's extent over
 // the zoom, at the display's pixel ratio times the zoom. The zoom is 1 until this is set. A presented document is
-// zoomed by its pixel ratio alone.
+// committed in its CSS pixels, which the host's frames map to its target (prLayoutCompositorPlay).
 void prHtmlViewSetZoom(PrHtmlView* view, float zoom);
 
 // Sets the display that the view is shown on, and the user's preferences (prHtmlPageSetDisplay,
-// prHtmlPageSetUserPreferences). Scenes are committed and painted at the display's pixel ratio.
+// prHtmlPageSetUserPreferences). The document is laid out for the display's pixel ratio, which the host's frames show
+// it at.
 void prHtmlViewSetDisplay(PrHtmlView* view, const PrAppDisplay* display);
 void prHtmlViewSetUserPreferences(PrHtmlView* view, const PrAppUserPreferences* preferences);
 
