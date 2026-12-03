@@ -72,6 +72,9 @@ SUITES = [
     Suite("zstd", (), (), ("tools.suite.zstd",), ("zstd_compare",)),
     # libwebp's test data, decoded by lib/webp beside libwebp.
     Suite("webp", ("libwebp_test_data",), ("libwebp-test-data/.git",), ("tools.suite.webp",), ("webp_compare",)),
+    # The AV1 images of AVIF files and libaom's AV1 test vectors, decoded by lib/av1 beside dav1d.
+    Suite("av1", ("av1_avif", "libavif_test_data", "aom_test_vectors"), ("av1-avif/.git", "libavif/.git",
+          "aom-test-vectors/commit"), ("tools.suite.av1",), ("av1_compare",)),
     # OpenEXR's test images, and images that OpenEXR's encoder writes in every compression, decoded by lib/exr beside
     # OpenEXR's core library.
     Suite("exr", ("openexr_images",), ("openexr-images/.git",), ("tools.suite.exr",), ("exr_compare",)),

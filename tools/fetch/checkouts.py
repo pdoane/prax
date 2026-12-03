@@ -162,38 +162,6 @@ class Zip:
             os.remove(archive)
 
 
-class Captures:
-    """The pages of a checkout, each a path under `checkout`, captured into `directory` by tools/pages/pages.py with
-    what they load from other origins, so that they load the same on every run and without the network. A capture is
-    made once, and again only when the `stamp` changes, since what a server answers can change while the pin does
-    not."""
-
-    def __init__(self, directory, checkout, pages, stamp):
-        self.directory = directory
-        self.checkout = checkout
-        self.pages = pages
-        self.stamp = stamp
-
-    def fetch(self):
-        directory = os.path.join(THIRD_PARTY, self.directory)
-        stamp_file = os.path.join(directory, self.stamp[0])
-        try:
-            with open(stamp_file) as f:
-                current = f.read().strip()
-        except FileNotFoundError:
-            current = None
-        if current != self.stamp[1]:
-            shutil.rmtree(directory, ignore_errors=True)
-            os.makedirs(directory)
-            with open(stamp_file, "w") as f:
-                f.write(self.stamp[1] + "\n")
-        missing = [page for page in self.pages
-                   if not os.path.exists(os.path.join(directory, os.path.splitext(page)[0] + ".json"))]
-        if missing:
-            print("capturing %d pages of %s" % (len(missing), self.checkout), flush=True)
-            dev.python("tools.pages.pages", "local", os.path.join(THIRD_PARTY, self.checkout), directory, *missing)
-
-
 class Pages:
     """The real pages that the benchmarks read, captured by tools/pages/pages.py."""
 
@@ -290,8 +258,9 @@ PRINCE_SAMPLES = {
 # Thomas E. Dickey's esctest2, the maintained fork of George Nachman's esctest. Its tests send escape sequences to a
 # terminal and read the screen back through the terminal's reports.
 ESCTEST2_COMMIT = "2798f12149a19c3295e9b4853ab2da4b2eff1b2b"
-# Fred Wang's MathFonts, which holds math fonts as web fonts and Mozilla's MathML torture test, whose formulas stand
-# beside images of TeX's setting of them. The commit is of the site's branch (gh-pages), which holds the built fonts.
+# The AV1 Bitstream & Decoding Process Specification's source, whose sections lib/av1 implements and whose tables, as
+# the default CDFs, its generator reads.
+AV1_SPEC_COMMIT = "5e04f3f75e73a5898d7616c47c52f032144b8f80"
 # libwebp's test data: the conformance vectors of VP8, and images of the container's and the lossless format's features
 # and of their invalid forms, which the webp suite decodes with lib/image and with libwebp.
 LIBWEBP_TEST_DATA_COMMIT = "06ddd96e276c2c638a72d39d3c0f340afd61978c"
@@ -307,10 +276,30 @@ BMPSUITE_DIGEST = "f1b1f18c4f310b76bf317378e64f25b84f875a3d0976fab33ff10befdb35d
 PILLOW_COMMIT = "4728e8ab35421715499c829a46a0fea93ce33c5f"
 # The QOI reference images: each image as QOI and as PNG, which the bmpsuite suite decodes with lib/image.
 QOI_TEST_IMAGES_DIGEST = "bd557fb208222478d9eefcae59fb473d10e047fd7a8885fcff48861f86599165"
+# The AVIF specification's test files (AOMediaCodec/av1-avif): images of each profile, bit depth, subsampling, alpha,
+# grid and transform, from several encoders, which the av1 suite decodes with lib/av1 and with dav1d.
+AV1_AVIF_COMMIT = "bf4c18d1f3971069b75e87d6ee469790589f4f09"
+# libavif's test images, which the av1 suite decodes as it does the specification's.
+LIBAVIF_COMMIT = "117993187dd24c6ba9cc59c95d1a0467ca0611ae"
+# The libaom commit whose test/test_vectors.cc lists the AV1 test vectors that the av1 suite reads. Each vector is an
+# IVF file, and the .md5 beside it holds the MD5 of each frame's decoded planes.
+AOM_COMMIT = "b141d9c45db236335351c8a4b2a14b3ade27c937"
+# The AV1 test vectors that code still pictures or exercise the tools of intra frames: every frame of the all-intra and
+# the intra block copy vectors, and the first frame, a key frame, of the vectors of each quantizer, each frame size
+# about the edges of a superblock, film grain and monochrome.
+AOM_TEST_VECTORS = (
+    ["av1-1-b8-02-allintra.ivf", "av1-1-b8-16-intra_only-intrabc-extreme-dv.ivf"]
+    + ["av1-1-b%d-00-quantizer-%02d.ivf" % (depth, index) for depth in (8, 10) for index in range(64)]
+    + ["av1-1-b8-01-size-%dx%d.ivf" % (width, height) for sizes in ((16, 18, 32, 34, 64, 66),
+                                                                   (196, 198, 200, 202, 208, 210, 224, 226))
+       for width in sizes for height in sizes]
+    + ["av1-1-b%d-23-film_grain-50.ivf" % depth for depth in (8, 10)]
+    + ["av1-1-b%d-24-monochrome.ivf" % depth for depth in (8, 10)])
 # The files of the Silesia corpus.
 SILESIA_FILES = ("dickens", "mozilla", "mr", "nci", "ooffice", "osdb", "reymont", "samba", "sao", "webster", "xml",
                  "x-ray")
-
+# Fred Wang's MathFonts, which holds math fonts as web fonts and Mozilla's MathML torture test, whose formulas stand
+# beside images of TeX's setting of them. The commit is of the site's branch (gh-pages), which holds the built fonts.
 MATHFONTS_COMMIT = "9182b146cb64ac1a5e9cb92a09cd79612ca95d1c"
 
 UCD = "https://www.unicode.org/Public/17.0.0/ucd/"
@@ -742,6 +731,8 @@ CHECKOUTS = {
     # The RFCs that generators read. A published RFC never changes, so its number pins it.
     "rfcs": lambda: [Files("rfc", [(name, "https://www.rfc-editor.org/rfc/" + name)
                                    for name in ("rfc7932.txt", "rfc6386.txt", "rfc9649.txt")])],
+    # AOMediaCodec/av1-spec: the source of the AV1 specification.
+    "av1_spec": lambda: [Git("av1-spec", "https://github.com/AOMediaCodec/av1-spec.git", AV1_SPEC_COMMIT)],
     # webmproject/libwebp-test-data: the corpus of the webp suite (tools/suite/webp.py).
     "libwebp_test_data": lambda: [Git("libwebp-test-data", "https://github.com/webmproject/libwebp-test-data.git",
                                       LIBWEBP_TEST_DATA_COMMIT)],
@@ -758,6 +749,17 @@ CHECKOUTS = {
     # AcademySoftwareFoundation/openexr-images: the corpus of the exr suite (tools/suite/exr.py).
     "openexr_images": lambda: [Git("openexr-images", "https://github.com/AcademySoftwareFoundation/openexr-images.git",
                                    OPENEXR_IMAGES_COMMIT)],
+    # The AVIF images of the av1 suite (tools/suite/av1.py): AOMediaCodec/av1-avif's test files, from each encoder
+    # that contributed them, and libavif's test data.
+    "av1_avif": lambda: [Git("av1-avif", "https://github.com/AOMediaCodec/av1-avif.git", AV1_AVIF_COMMIT,
+                             "testFiles/Link-U", "testFiles/Microsoft", "testFiles/Xiph", "testFiles/Apple")],
+    "libavif_test_data": lambda: [Git("libavif", "https://github.com/AOMediaCodec/libavif.git", LIBAVIF_COMMIT,
+                                      "tests/data")],
+    # libaom's AV1 test vectors, each with the MD5s of its frames, for the av1 suite. Their bucket has no versions, so
+    # the libaom commit that lists them stamps them.
+    "aom_test_vectors": lambda: [Files("aom-test-vectors", [
+        (name + suffix, "https://storage.googleapis.com/aom-test-data/" + name + suffix)
+        for name in AOM_TEST_VECTORS for suffix in ("", ".md5")], ("commit", AOM_COMMIT))],
     # MathML Core's operator dictionary, the operators that stretch along the inline axis, the combining characters
     # that stand for spacing accents, and the glyph assemblies built from Unicode characters, for the MathML generator,
     # with MathML 3's dictionary, the last that lists the accent property, at its dated Recommendation.

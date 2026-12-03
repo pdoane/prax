@@ -197,6 +197,13 @@ pr_dependency(libwebp
     SOURCE_SUBDIR none
 )
 
+# dav1d 1.5.5, VideoLAN's AV1 decoder, which tools/suite/av1 compares lib/av1's decoder with.
+pr_dependency(dav1d
+    URL https://downloads.videolan.org/pub/videolan/dav1d/1.5.5/dav1d-1.5.5.tar.xz
+    URL_HASH SHA256=ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e
+    SOURCE_SUBDIR none
+)
+
 # OpenEXR v3.3.15, the reference implementation of OpenEXR: its core library's decoders, which tools/suite/exr compares
 # lib/exr's decoder with, and its encoders, which write the files of each compression that the comparison
 # decodes. libdeflate v1.18 is the Deflate library that OpenEXR's build compiles into the core library at that version.
