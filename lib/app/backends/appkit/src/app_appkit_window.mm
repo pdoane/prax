@@ -966,7 +966,8 @@ using namespace pr_impl;
     event.time = source.timestamp;
     event.keyboard.code = mac.code;
     event.modifiers = appKitModifiersOf(source.modifierFlags);
-    event.keyboard.repeat = kind == PrAppEventKind_KeyDown && source.isARepeat;
+    // A modifier's event is a change of the flags, which never repeats, and which raises on isARepeat.
+    event.keyboard.repeat = kind == PrAppEventKind_KeyDown && source.type == NSEventTypeKeyDown && source.isARepeat;
     event.keyboard.composing = composing;
     PrRawString text = prRawStringNull();
     if (mac.key != PrAppKey_Unknown) {
