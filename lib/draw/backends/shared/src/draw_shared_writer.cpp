@@ -3,7 +3,6 @@
 
 #include "draw/backends/shared/src/draw_shared_writer.h"
 
-#include "pr/draw_cpu.h"
 #include "pr/draw_glyph.h"
 #include "pr/draw_list.h"
 #include "pr/draw_lower.h"
@@ -118,7 +117,8 @@ PrRect rasterize(DrawSharedWalker& w, const PrDrawList* list, uint32_t first, ui
     size_t stride = size_t(extent.x) * 4;
     w.pixels.resizeZeroed(uint32_t(stride * extent.y));
     PrPixels pixels{w.pixels.data, stride, extent};
-    if (prDrawRendererRenderPartPixels(w.cpu, list, &part, pixels, PrPixelFormat_Rgba8) != PrStatus_Ok)
+    if (w.rasterizer == nullptr ||
+            prDrawRendererRenderPartPixels(w.rasterizer, list, &part, pixels, PrPixelFormat_Rgba8) != PrStatus_Ok)
         return kEmpty;
     DrawSharedImage image{
         .pixels = PrPixelView{w.pixels.data, stride, extent},
@@ -222,8 +222,8 @@ bool borderIsNative(const DrawSharedWalker& w, const PrDrawBorder* border) {
 bool textureImage(const DrawSharedWalker& w, const PrDrawSource& source, DrawSharedImage* out, PrRect* texels) {
     PrGpuNativePixels native{};
     PrPixelFormat format{};
-    if (source.kind != PrDrawSourceKind_Texture || source.texture.id == 0 ||
-            !prGpuTextureNative(prDrawRendererDevice(w.cpu), source.texture, PrGpuNativeKind_Pixels, &native) ||
+    if (source.kind != PrDrawSourceKind_Texture || source.texture.id == 0 || w.rasterizer == nullptr ||
+            !prGpuTextureNative(prDrawRendererDevice(w.rasterizer), source.texture, PrGpuNativeKind_Pixels, &native) ||
             !prGpuFormatToPixelFormat(prGpuFormatPlain(native.format), &format))
         return false;
     PrIRect whole{0, 0, int32_t(native.pixels.extent.x), int32_t(native.pixels.extent.y)};
@@ -644,20 +644,16 @@ void drawSharedGradientStops(const PrDrawBrush* brush, PrColor color, RawArray<D
     colors.reset();
 }
 
-void drawSharedWalkerInit(DrawSharedWalker& walker, const DrawSharedWriterOps& ops, PrGpuDevice* PR_NULLABLE device,
-        PrDrawGlyphDecoder* PR_NULLABLE glyphDecoder, float rasterScale) {
+void drawSharedWalkerInit(DrawSharedWalker& walker, const DrawSharedWriterOps& ops,
+        PrDrawRenderer* PR_NULLABLE rasterizer, float rasterScale) {
     walker = DrawSharedWalker{};
     walker.ops = ops;
-    PrDrawCpuOptions cpu = prDrawCpuOptionsDefault();
-    cpu.device = device;
-    cpu.glyphDecoder = glyphDecoder;
-    walker.cpu = prDrawCpuCreate(&cpu);
+    walker.rasterizer = rasterizer;
     walker.rasterScale = rasterScale;
     walker.path = prPathCreate();
 }
 
 void drawSharedWalkerReset(DrawSharedWalker& walker) {
-    prDrawRendererDestroy(walker.cpu);
     prPathDestroy(walker.path);
     prPathPolylineReset(&walker.polyline);
     prPathPolylineReset(&walker.aligned);

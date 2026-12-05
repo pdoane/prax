@@ -16,6 +16,7 @@
 #include "pr/draw_select.h"
 #include "pr/fetch.h"
 #include "pr/fetch_intercept.h"
+#include "pr/fetch_select.h"
 #include "pr/file.h"
 #include "pr/font_bundle.h"
 #include "pr/font_set.h"
@@ -25,6 +26,7 @@
 #include "pr/html_structure.h"
 #include "pr/html_view.h"
 #include "pr/http.h"
+#include "pr/http_select.h"
 #include "pr/image_select.h"
 #include "pr/json.h"
 #include "pr/layout_style.h"
@@ -34,15 +36,18 @@
 #include "pr/mem.h"
 #include "pr/net.h"
 #include "pr/net_null.h"
+#include "pr/net_select.h"
 #include "pr/quickjs_binding.h"
 #include "pr/storage_disk.h"
 #include "pr/storage_memory.h"
 #include "pr/string_ops.h"
 #include "pr/svg_quickjs.h"
 #include "pr/task.h"
+#include "pr/task_select.h"
 #include "pr/thread.h"
 #include "pr/time.h"
 #include "pr/tls.h"
+#include "pr/tls_select.h"
 #include "pr/url.h"
 #include "pr/url_percent.h"
 #include "pr/url_quickjs.h"
@@ -1388,7 +1393,8 @@ bool PageHost::useNetwork() {
         fprintf(stderr, "the network is chosen before any page loads\n");
         return false;
     }
-    if (!prNetBackendIsBuilt(PrNetBackend_Default) || !prTlsBackendIsBuilt(PrTlsBackend_Default)) {
+    if (!prBackendIsBuilt(prNetSelectInterface(), PrNetBackend_Default) ||
+            !prBackendIsBuilt(prTlsSelectInterface(), PrTlsBackend_Default)) {
         fprintf(stderr, "this build has no network\n");
         return false;
     }
@@ -1780,8 +1786,9 @@ bool PageHost::writeDocument(Page* page, Media media, const PrLayoutPageBox& pag
     PrDrawWriterOptions options = prDrawWriterOptionsDefault();
     options.compress = state_->compress;
     options.images = state_->images;
-    // The pages' textures are on the device that presents the pages. The writer reads the textures from that device.
-    options.device = state_->renderer != nullptr ? prDrawRendererDevice(state_->renderer) : nullptr;
+    // The writer rasterizes what its format cannot express with the renderer that presents the pages, and reads the
+    // pages' textures from that renderer's device.
+    options.rasterizer = state_->renderer;
     options.tasks = state_->workers;
     PrDrawWriter* writer = nullptr;
     std::vector<std::string> outputs;

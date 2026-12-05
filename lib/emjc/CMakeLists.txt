@@ -9,5 +9,6 @@ if (PR_DEVELOP)
         tests/test_emjc.cpp
         tests/test_emjc_c.c
     )
-    target_link_libraries(emjc_tests PRIVATE prax::compress)
+    target_link_libraries(emjc_tests PRIVATE)
+    target_link_libraries(emjc_tests PRIVATE prax::compress_builtin)
 endif()

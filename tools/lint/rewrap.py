@@ -20,10 +20,6 @@ import sys
 from tools.lint import lint
 
 
-# The extensions of the files whose `//` comments the script rewraps.
-EXTENSIONS = (".c", ".h", ".cpp", ".mm", ".slang")
-
-
 def sources():
     """Returns every hand-written C, C++, Objective-C and Slang file that lint reads."""
     patterns = ["lib/**/*.[ch]", "lib/**/*.cpp", "lib/**/*.mm", "lib/**/*.slang", "examples/**/*.[ch]",
@@ -139,7 +135,7 @@ def main():
     parser.add_argument("paths", nargs="*", help="files to rewrap; every source lint reads by default")
     paths = [os.path.abspath(p) for p in parser.parse_args().paths] or sources()
     for path in paths:
-        if not path.endswith(EXTENSIONS):
+        if not path.endswith(lint.REWRAP_EXTENSIONS):
             print("%s: not C, C++, Objective-C or Slang, left alone" % os.path.relpath(path, lint.ROOT),
                   file=sys.stderr)
             continue

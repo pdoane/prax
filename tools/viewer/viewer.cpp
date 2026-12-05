@@ -66,8 +66,10 @@
 #include "pr/gpu_select.h"
 #include "pr/image_select.h"
 #include "pr/layout_page.h"
+#include "pr/text_select.h"
 #include "pr/vec.h"
 #include "pr/webview.h"
+#include "pr/webview_select.h"
 
 #include "tools/harness/compare.h"
 #include "tools/harness/draw_renderers.h"
@@ -1334,7 +1336,7 @@ void keyDown(Viewer& v, PrApp* app, PrAppKey key, PrAppModifierFlags modifiers) 
         // The next shaper that the build has, Default among them.
         do
             first.text.shaper = PrTextShaperBackend((first.text.shaper + 1) % PrTextShaperBackend_Count);
-        while (!prTextShaperBackendIsBuilt(first.text.shaper));
+        while (!prBackendIsBuilt(prTextShaperSelectInterface(), first.text.shaper));
     } else if (key == 'P') {
         first.renderer = Renderer_Prax;
         first.media = first.media == Media_Print ? Media_Screen : Media_Print;
@@ -1557,8 +1559,8 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--renderer") == 0) {
             viewer.configName = value;
         } else if (std::strcmp(argv[i], "--shaper") == 0 &&
-                prTextShaperBackendIsBuilt(prTextShaperBackendFromName(value))) {
-            viewer.choices.panes[0].text.shaper = prTextShaperBackendFromName(value);
+                prBackendIsBuilt(prTextShaperSelectInterface(), prBackendFromName(prTextShaperSelectInterface(), value))) {
+            viewer.choices.panes[0].text.shaper = PrTextShaperBackend(prBackendFromName(prTextShaperSelectInterface(), value));
         } else if (std::strcmp(argv[i], "--hinting") == 0 && prFontHintingFromName(value) != PrFontHinting_Count) {
             viewer.choices.panes[0].text.hinting = prFontHintingFromName(value);
         } else if (std::strcmp(argv[i], "--media") == 0 && std::strcmp(value, "screen") == 0) {

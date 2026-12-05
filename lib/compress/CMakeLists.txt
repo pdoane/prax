@@ -13,20 +13,18 @@ pr_backend(compress builtin INCLUDE backends/deflate/include SOURCES
     backends/lzfse/src/compress_lzfse.cpp
     backends/lz4/src/compress_lz4.cpp
     backends/zstd/src/compress_zstd.cpp
+    LINK prax::deflate prax::brotli prax::lzfse prax::lz4 prax::zstd
 )
-if (PR_COMPRESS_BUILTIN)
-    pr_headers(pr_compress PUBLIC backends/brotli/include)
-    pr_headers(pr_compress PUBLIC backends/lzfse/include)
-    pr_headers(pr_compress PUBLIC backends/lz4/include)
-    pr_headers(pr_compress PUBLIC backends/zstd/include)
-    target_link_libraries(pr_compress PRIVATE prax::deflate prax::brotli prax::lzfse prax::lz4 prax::zstd)
+if (TARGET pr_compress_builtin)
+    pr_headers(pr_compress_builtin PUBLIC backends/brotli/include)
+    pr_headers(pr_compress_builtin PUBLIC backends/lzfse/include)
+    pr_headers(pr_compress_builtin PUBLIC backends/lz4/include)
+    pr_headers(pr_compress_builtin PUBLIC backends/zstd/include)
 endif()
 
 # The codec of Apple's Compression library, which a program chooses over Prax's own for a format.
-pr_backend(compress apple INCLUDE backends/apple/include SOURCES backends/apple/src/compress_apple.cpp)
-if (PR_COMPRESS_APPLE)
-    target_link_libraries(pr_compress PRIVATE compression)
-endif()
+pr_backend(compress apple INCLUDE backends/apple/include SOURCES backends/apple/src/compress_apple.cpp
+    LINK compression)
 
 # The selector: the choice of the backend of each bare format, and a set of every format.
 pr_select(compress INCLUDE select/include SOURCES select/src/compress_select.cpp)
@@ -38,4 +36,5 @@ if (PR_DEVELOP)
         tests/test_compress_c.c
     )
     target_link_libraries(compress_tests PRIVATE prax::compress_select)
+    target_link_libraries(compress_tests PRIVATE prax::compress_builtin)
 endif()

@@ -47,6 +47,10 @@ SIGNATURE = re.compile(
 
 # The commands that fix the problems that a check finds, if a tool can fix them. The report names each with the files.
 REWRAP = "./dev.sh rewrap"
+
+# The extensions of the files whose `//` comments rewrap refills. In other languages, such as JavaScript, `//` can
+# start a URL or a regular expression's text, so their comments are wrapped by hand.
+REWRAP_EXTENSIONS = (".c", ".h", ".cpp", ".mm", ".slang")
 LAYOUT = "./dev.sh layout"
 INCLUDES = "./dev.sh includes"
 SUITE_FIX = "./dev.sh prax fix"
@@ -897,6 +901,12 @@ def python_literals(text):
     return literals
 
 
+def rewrap_fix(path):
+    """Returns the command that fixes a comment's wrapping or alignment in `path`, or None if rewrap leaves the file's
+    language alone."""
+    return REWRAP if path.endswith(REWRAP_EXTENSIONS) else None
+
+
 def check_line_length(report, path, text, literals=None):
     """A line ends by LINE_LIMIT, except for text that cannot break there: a string literal that runs past the limit,
     followed only by what closes the expression, or a comment that is one word, as a spec reference can be. `literals`
@@ -919,7 +929,7 @@ def check_line_length(report, path, text, literals=None):
                 else re.fullmatch(r"[\s)\]};,{:]*", text[last[1]:end]) is not None)
             if not unbreakable and (prose or not within_limit(line)):
                 # A whole-line comment rewraps.
-                fix = REWRAP if prose and line.lstrip().startswith("//") else None
+                fix = rewrap_fix(path) if prose and line.lstrip().startswith("//") else None
                 report.add(path, number, "line-length",
                            "line is %d columns, past %d" % (len(line), LINE_LIMIT), fix)
         start = end + 1
@@ -977,7 +987,7 @@ def check_comment_columns(report, path, text):
         for number, _, at in run:
             if at != shared:
                 report.add(path, number, "comment-align",
-                           "comment beside code starts at column %d, not %d" % (at + 1, shared + 1), REWRAP)
+                           "comment beside code starts at column %d, not %d" % (at + 1, shared + 1), rewrap_fix(path))
 
     for number, line in enumerate(mask_raw_strings(text).split("\n"), 1):
         stripped = line.lstrip()
@@ -1628,7 +1638,7 @@ def check_comment_wrap(report, path, text):
         if len(lines[number].rstrip()) + 1 + len(rest.split()[0]) <= LINE_LIMIT:
             report.add(path, number + 2, "comment-wrap",
                        "a comment line breaks where it reaches column %d; the first word of this line fits on the "
-                       "line above" % LINE_LIMIT, REWRAP)
+                       "line above" % LINE_LIMIT, rewrap_fix(path))
 
 
 def check_trailing_comments(report, path, text):
@@ -2729,35 +2739,53 @@ def check_backend_includes(report, path, text):
 
 @functools.cache
 def backend_headers():
-    """Returns the interface module of each backend's public header, by the header's name: pr/<name>.h maps to
-    lib/<interface>/. What an interface's backends share is not a backend."""
+    """Returns the directory of the backend that declares each backend's public header, by the header's name:
+    pr/<name>.h maps to lib/<interface>/backends/<backend>/. What an interface's backends share is not a backend."""
     found = {}
     for header in glob.glob(os.path.join(ROOT, "lib/*/backends/*/include/pr/*.h")):
         parts = os.path.relpath(header, ROOT).replace(os.sep, "/").split("/")
         if parts[3] != "shared":
-            found[parts[-1]] = "lib/%s/" % parts[1]
+            found[parts[-1]] = "lib/%s/backends/%s/" % (parts[1], parts[3])
     return found
 
 
-# The backend headers that a library may include, by the library's directory. Such a library needs that particular
-# backend, so it calls the backend's own constructor instead of taking the object from its program. lib/draw's CPU
-# renderer draws on a memory device.
-BACKEND_HEADERS_NEEDED = {
-    "lib/draw/": ("gpu_memory.h",),
-}
+@functools.cache
+def selector_headers():
+    """Returns the module directory of each selector's public header, by the header's name: pr/<name>.h maps to
+    lib/<module>/."""
+    found = {}
+    for header in glob.glob(os.path.join(ROOT, "lib/*/select/include/pr/*.h")):
+        parts = os.path.relpath(header, ROOT).replace(os.sep, "/").split("/")
+        found[parts[-1]] = "lib/%s/" % parts[1]
+    return found
 
 
-def check_backend_headers(report, path, text, headers):
-    """A library uses another module's interface, never one of its backends, so that a program chooses the backend at
-    run time or brings its own (README.md). Only the interface's own module includes a backend's header. The exceptions
-    are in BACKEND_HEADERS_NEEDED. A test is a host, so it chooses its own backends."""
+def check_backend_headers(report, path, text, headers, selectors=None):
+    """A library never creates a backend, so that a program chooses each backend or brings its own (README.md): it takes
+    its objects from its caller, and reaches them through their interfaces. Only a backend's own files and its module's
+    selector include a backend's header. A test is a host, so it is not checked. Core binds its platform's backends at
+    compile time instead (lib/core/src/config.h, PR_USER_CONFIG), as a call through a table of functions would cost too
+    much for an operation as small as locking a mutex, so its own files are not checked either."""
     relative = os.path.relpath(path, ROOT).replace(os.sep, "/")
-    needed = next((names for module, names in BACKEND_HEADERS_NEEDED.items() if relative.startswith(module)), ())
+    if relative.startswith("lib/core/"):
+        return
     for match in re.finditer(r'^#include "pr/([^"]+)"', text, re.M):
-        interface = headers.get(match.group(1))
-        if interface is not None and not relative.startswith(interface) and match.group(1) not in needed:
+        # A selector creates backends, so only programs and tests may include one; a library receives its
+        # objects from its caller. A selector's own files include its header.
+        module = (selectors or {}).get(match.group(1))
+        if module is not None and not relative.startswith(module + "select/"):
             report.add(path, line_of(text, match.start()), "backend-header",
-                       "pr/%s is a backend of %s; use its interface" % (match.group(1), interface[:-1]))
+                       "pr/%s is %sselect's; a library takes the object from its caller" % (match.group(1), module))
+            continue
+        backend = headers.get(match.group(1))
+        if backend is None or relative.startswith(backend):
+            continue
+        module = backend[:backend.index("/backends/") + 1]
+        if relative.startswith(module + "select/"):
+            continue
+        report.add(path, line_of(text, match.start()), "backend-header",
+                   "pr/%s belongs to the backend %s; a library takes the object from its caller" %
+                   (match.group(1), backend[:-1]))
 
 
 @functools.cache
@@ -3474,7 +3502,7 @@ def check_any_source(path):
     if os.path.relpath(path, ROOT).replace(os.sep, "/").startswith("lib/"):
         check_example_includes(report, path, text)
         if not is_test(path):
-            check_backend_headers(report, path, text, backend_headers())
+            check_backend_headers(report, path, text, backend_headers(), selector_headers())
         backend = backend_of(path)
         if backend is None or backend.split("/")[-1] in OWN_BACKENDS:
             check_implementation_names(report, path, text)

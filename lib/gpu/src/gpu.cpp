@@ -209,6 +209,10 @@ void prGpuDeviceWaitIdle(PrGpuDevice* device) {
         device->waitIdleFn(device);
 }
 
+uint32_t prGpuDeviceValidationErrors(PrGpuDevice* device) {
+    return created(device) ? device->validationErrorsFn(device) : 0;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Formats
 
@@ -392,6 +396,7 @@ PrGpuBufferDesc prGpuBufferDesc(const PrGpuDevice* device, PrGpuBuffer buffer) {
 uint32_t prGpuBufferStorageHandle(const PrGpuDevice* device, PrGpuBuffer buffer) {
     PR_ASSERT(buffer.id != 0);
     PR_ASSERT(device->bufferDescFn(device, buffer).usage & PrGpuBufferUsageFlag_Storage);
+    PR_ASSERT(device->bufferDescFn(device, buffer).memory == PrGpuMemory_Device);
     return device->bufferStorageHandleFn(device, buffer);
 }
 
@@ -969,6 +974,7 @@ void prGpuCommandsSetBuffer(PrGpuCommands* commands, uint32_t slot, PrGpuBuffer 
 void prGpuCommandsSetRwBuffer(PrGpuCommands* commands, uint32_t slot, PrGpuBuffer buffer, uint64_t offset) {
     PR_ASSERT(slot < prGpuDeviceInfo(prGpuCommandsDevice(commands)).maxRwBufferSlots);
     PR_ASSERT(bindsToSlot(commands, buffer, offset));
+    PR_ASSERT(buffer.id == 0 || prGpuBufferDesc(prGpuCommandsDevice(commands), buffer).memory == PrGpuMemory_Device);
     commands->setRwBufferFn(commands, slot, buffer, offset);
 }
 

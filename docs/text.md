@@ -371,9 +371,10 @@ node's named children, as a block quote's markers, unless the query includes the
 injection are one document. An injected language injects in turn, four deep at most, as a script in an HTML block in
 Markdown's inline text. Each injection in the range asked for is parsed when spans of it are asked for, and its tree is
 kept: the edits move it, a query of the same ranges reuses it, and one of ranges that an edit touched parses it again
-incrementally. A tree that a query does not reach is dropped. Each built-in grammar has a header and a function of its
-own (`pr/syntax_treesitter_<language>.h`), so a program links only the grammars that it names, a host that offers them
-all adds them at once (`pr/syntax_treesitter_languages.h`), and a host can add a grammar of its own
+incrementally. A tree that a query does not reach is dropped. The tree-sitter backend's languages are a set, as
+image codecs are: each built-in grammar has a header and a function of its own (`pr/syntax_treesitter_<language>.h`),
+so a program links only the grammars that it names. A program that offers them all creates its registry with the
+selector (`prSyntaxRegistryCreateDefault`, `pr/syntax_select.h`), and a program can add a grammar of its own
 (`prSyntaxTreeSitterLanguageCreate`). `suites/prax/syntax` holds a source in each built-in language, to look at in
 Scribe.
 

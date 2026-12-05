@@ -31,5 +31,7 @@ if (PR_DEVELOP)
         tests/test_texture_c.c
     )
     target_link_libraries(texture_tests PRIVATE prax::color prax::gpu prax::gpu_select prax::task)
+    target_link_libraries(texture_tests PRIVATE prax::task_select)
+    target_link_libraries(texture_tests PRIVATE prax::gpu_memory)
     pr_slang(texture_tests tests/test_texture_compute.slang VARIABLE kTestTextureComputeShaders)
 endif()

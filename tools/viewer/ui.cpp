@@ -21,6 +21,7 @@
 #include "pr/layout_scene.h"
 #include "pr/layout_tree.h"
 #include "pr/text.h"
+#include "pr/text_select.h"
 #include "pr/ui.h"
 
 #include "tools/viewer/document_tree.h"
@@ -275,10 +276,10 @@ void praxControls(const Round& r, PrLayoutNode parent, PaneChoice& pane) {
                 return configs[b].family == configs[pane.config].family ? std::string(configs[b].name) : std::string();
             }, [&](uint32_t b) { pane.config = b; });
     }
-    select(kit, row(kit, parent, "Shaper"), std::string(prTextShaperBackendName(pane.text.shaper).data),
-        PrTextShaperBackend_Count, pane.text.shaper, [](uint32_t s) {
-            bool built = prTextShaperBackendIsBuilt(PrTextShaperBackend(s));
-            return built ? std::string(prTextShaperBackendName(PrTextShaperBackend(s)).data) : std::string();
+    const PrBackendInterface* shapers = prTextShaperSelectInterface();
+    select(kit, row(kit, parent, "Shaper"), std::string(prBackendName(shapers, pane.text.shaper).data),
+        PrTextShaperBackend_Count, pane.text.shaper, [shapers](uint32_t s) {
+            return prBackendIsBuilt(shapers, s) ? std::string(prBackendName(shapers, s).data) : std::string();
         }, [&](uint32_t s) { pane.text.shaper = PrTextShaperBackend(s); });
     select(kit, row(kit, parent, "Hinting"), std::string(prFontHintingName(pane.text.hinting).data),
         PrFontHinting_Count, pane.text.hinting,
@@ -499,7 +500,7 @@ std::string paneName(const PaneChoice& pane, const std::vector<RendererConfig>& 
         return reference.browsed && print ? reference.name + " (print)" : reference.name;
     }
     std::string prax = print ? "Prax (print), " : "Prax, ";
-    return prax + configs[pane.config].name + ", " + prTextShaperBackendName(pane.text.shaper).data + ", " +
+    return prax + configs[pane.config].name + ", " + prBackendName(prTextShaperSelectInterface(), pane.text.shaper).data + ", " +
         prFontHintingName(pane.text.hinting).data;
 }
 

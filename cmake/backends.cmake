@@ -1,20 +1,30 @@
 # The backends of a module, and its selector.
 #
-# A module declares each of its backends, and each unit of sources that several backends share. A backend builds if its
-# option PR_<MODULE>_<BACKEND> is on (pr_backend_option) and every variable in its WHEN is true. It adds its sources
-# and headers to the module's target and defines PR_<MODULE>_HAS_<BACKEND> there. It also adds each shared unit that it
-# uses, once. The module's selector (pr_select) receives the same definitions, so the selector and the module agree on
-# which backends the build includes.
+# A module declares each of its backends, and each unit of sources that several backends share. Each is a separate
+# library that links the module. The module never links its backends, so a backend may build on any library that
+# builds on the module. A backend builds if its option PR_<MODULE>_<BACKEND> is on (pr_backend_option) and every
+# variable in its WHEN list is true. A shared unit builds with the first backend that uses it. The module's selector
+# (pr_select) links every backend that builds, and gets a PR_<MODULE>_HAS_<BACKEND> definition for each.
 #
-#   pr_backend_shared(<module> <unit> [SOURCES <source>...] [INCLUDE <directory>])
-#   pr_backend(<module> <backend> [SOURCES <source>...] [INCLUDE <directory>] [SHARED <unit>...] [REQUIRES <backend>...]
-#       [WHEN <variable>...])
-#   pr_select(<module> [SOURCES <source>...] [INCLUDE <directory>] [LINK <target>...])
+#   pr_backend_shared(<module> <unit> [SOURCES <source>...] [INCLUDE <directory>] [LINK <target>...])
+#   pr_backend(<module> <backend> [UNSELECTED] [SOURCES <source>...] [INCLUDE <directory>] [SHARED <unit>...]
+#       [WHEN <variable>...] [LINK <target>...])
+#   pr_select(<module> [SET] [SOURCES <source>...] [INCLUDE <directory>] [LINK <target>...])
+#
+# A backend's library is pr_<module>_<backend>, linked as prax::<module>_<backend>. A shared unit's library is
+# pr_<module>_<unit>, named so that it cannot be mistaken for a backend. A backend links its module, whose backend
+# header it implements, and its shared units. LINK lists the library's other dependencies, linked privately unless
+# preceded by PUBLIC; a shared unit's LINK lists all of its dependencies. A backend never links another backend: it
+# uses other modules through their interfaces, and receives their objects from its caller. An UNSELECTED backend is
+# one that only a program creates, through the backend's own constructor, typically because it needs something that
+# only the program can provide; the selector neither offers nor links it.
+#
+# A module's CMakeLists.txt can add to a backend's library when the backend builds, by testing
+# `if (TARGET pr_<module>_<backend>)`.
 
-# Declares a unit of sources that backends of `module` share. The first backend that uses the unit adds it to the
-# module's target.
+# Declares a unit of sources shared by `module`'s backends. The first backend that uses the unit creates its library.
 function(pr_backend_shared module unit)
-    cmake_parse_arguments(PARSE_ARGV 2 SHARED "" "INCLUDE" "SOURCES")
+    cmake_parse_arguments(PARSE_ARGV 2 SHARED "" "INCLUDE" "SOURCES;LINK")
     string(TOUPPER "${module}_${unit}" key)
     set(sources)
     foreach(source IN LISTS SHARED_SOURCES)
@@ -28,14 +38,34 @@ function(pr_backend_shared module unit)
     endif()
     set_property(GLOBAL PROPERTY PR_SHARED_SOURCES_${key} "${sources}")
     set_property(GLOBAL PROPERTY PR_SHARED_INCLUDE_${key} "${include}")
-    set_property(GLOBAL PROPERTY PR_SHARED_ADDED_${key} FALSE)
+    set_property(GLOBAL PROPERTY PR_SHARED_LINK_${key} "${SHARED_LINK}")
     set_property(GLOBAL APPEND PROPERTY PR_SHARED_UNITS ${key})
 endfunction()
 
-# Declares a backend of `module`. It builds into the module's target if its option is on and every variable in WHEN is
-# true.
+# Creates the library of `module`'s shared unit, unless an earlier backend already created it.
+function(pr_backend_shared_library module unit)
+    string(TOUPPER "${module}_${unit}" key)
+    get_property(units GLOBAL PROPERTY PR_SHARED_UNITS)
+    if (NOT key IN_LIST units)
+        message(FATAL_ERROR "${module}: no shared unit ${unit} (pr_backend_shared)")
+    endif()
+    if (TARGET pr_${module}_${unit})
+        return()
+    endif()
+    get_property(sources GLOBAL PROPERTY PR_SHARED_SOURCES_${key})
+    get_property(include GLOBAL PROPERTY PR_SHARED_INCLUDE_${key})
+    get_property(linked GLOBAL PROPERTY PR_SHARED_LINK_${key})
+    if (include)
+        pr_library(${module}_${unit} INCLUDE ${include} ${sources})
+    else()
+        pr_library(${module}_${unit} ${sources})
+    endif()
+    target_link_libraries(pr_${module}_${unit} PRIVATE prax::core_cpp ${linked})
+endfunction()
+
+# Declares a backend of `module`. Its library builds if its option is on and every variable in WHEN is true.
 function(pr_backend module backend)
-    cmake_parse_arguments(PARSE_ARGV 2 BACKEND "" "INCLUDE" "SOURCES;SHARED;REQUIRES;WHEN")
+    cmake_parse_arguments(PARSE_ARGV 2 BACKEND "UNSELECTED" "INCLUDE" "SOURCES;SHARED;WHEN;LINK")
     string(TOUPPER "${module}" MODULE)
     string(TOUPPER "${backend}" BACKEND)
     set(option PR_${MODULE}_${BACKEND})
@@ -50,64 +80,48 @@ function(pr_backend module backend)
             return()
         endif()
     endforeach()
-    foreach(required IN LISTS BACKEND_REQUIRES)
-        string(TOUPPER "${required}" REQUIRED)
-        if (NOT PR_${MODULE}_${REQUIRED})
-            message(FATAL_ERROR "${module}'s ${backend} backend needs its ${required} backend: ${option} needs "
-                "PR_${MODULE}_${REQUIRED}")
-        endif()
-    endforeach()
-    set(target pr_${module})
-    if (BACKEND_SOURCES)
-        target_sources(${target} PRIVATE ${BACKEND_SOURCES})
-    endif()
+    set(target pr_${module}_${backend})
     if (BACKEND_INCLUDE)
-        pr_headers(${target} PUBLIC ${BACKEND_INCLUDE})
-    endif()
-    target_compile_definitions(${target} PRIVATE PR_${MODULE}_HAS_${BACKEND})
-    set_property(GLOBAL APPEND PROPERTY PR_BACKENDS_BUILT_${MODULE} ${BACKEND})
-    foreach(unit IN LISTS BACKEND_SHARED)
-        string(TOUPPER "${module}_${unit}" key)
-        get_property(units GLOBAL PROPERTY PR_SHARED_UNITS)
-        if (NOT key IN_LIST units)
-            message(FATAL_ERROR "pr_backend(${module} ${backend}): no shared unit ${unit} (pr_backend_shared)")
-        endif()
-        get_property(added GLOBAL PROPERTY PR_SHARED_ADDED_${key})
-        if (added)
-            continue()
-        endif()
-        get_property(sources GLOBAL PROPERTY PR_SHARED_SOURCES_${key})
-        get_property(include GLOBAL PROPERTY PR_SHARED_INCLUDE_${key})
-        if (sources)
-            target_sources(${target} PRIVATE ${sources})
-        endif()
-        if (include)
-            pr_headers(${target} PUBLIC ${include})
-        endif()
-        set_property(GLOBAL PROPERTY PR_SHARED_ADDED_${key} TRUE)
-    endforeach()
-endfunction()
-
-# Sets `out` to TRUE if the build includes `backend` of `module`, and FALSE otherwise. Call it after the module declares
-# the backend.
-function(pr_backend_built module backend out)
-    string(TOUPPER "${module}" MODULE)
-    string(TOUPPER "${backend}" BACKEND)
-    get_property(built GLOBAL PROPERTY PR_BACKENDS_BUILT_${MODULE})
-    if (BACKEND IN_LIST built)
-        set(${out} TRUE PARENT_SCOPE)
+        pr_library(${module}_${backend} INCLUDE ${BACKEND_INCLUDE} ${BACKEND_SOURCES})
     else()
-        set(${out} FALSE PARENT_SCOPE)
+        pr_library(${module}_${backend} ${BACKEND_SOURCES})
+    endif()
+    get_target_property(type ${target} TYPE)
+    set(scope PRIVATE)
+    if (type STREQUAL "INTERFACE_LIBRARY")
+        set(scope INTERFACE)
+    endif()
+    target_link_libraries(${target} PUBLIC prax::${module})
+    if (scope STREQUAL "PRIVATE")
+        target_link_libraries(${target} PRIVATE prax::core_cpp)
+    endif()
+    foreach(unit IN LISTS BACKEND_SHARED)
+        pr_backend_shared_library(${module} ${unit})
+        target_link_libraries(${target} ${scope} prax::${module}_${unit})
+    endforeach()
+    if (BACKEND_LINK)
+        target_link_libraries(${target} ${scope} ${BACKEND_LINK})
+    endif()
+    if (NOT BACKEND_UNSELECTED)
+        set_property(GLOBAL APPEND PROPERTY PR_BACKENDS_BUILT_${MODULE} ${BACKEND})
+        set_property(GLOBAL APPEND PROPERTY PR_BACKEND_TARGETS_${MODULE} prax::${module}_${backend})
     endif()
 endfunction()
 
-# Adds the selector library of `module`, prax::<module>_select. It links the module and lib/backend, and receives the
-# module's PR_<MODULE>_HAS_<BACKEND> definitions. Call it after the module declares its backends.
+# Adds `module`'s selector library, prax::<module>_select. It links the module, lib/backend, and every backend that
+# builds and is not UNSELECTED, and gets the module's PR_<MODULE>_HAS_<BACKEND> definitions. A SET selector only
+# creates a set of what every backend provides, as lib/syntax's registry of every language, and chooses no backend, so
+# it does not link lib/backend. Call it after the module declares its backends.
 function(pr_select module)
-    cmake_parse_arguments(PARSE_ARGV 1 SELECT "" "INCLUDE" "SOURCES;LINK")
+    cmake_parse_arguments(PARSE_ARGV 1 SELECT "SET" "INCLUDE" "SOURCES;LINK")
     string(TOUPPER "${module}" MODULE)
     pr_library(${module}_select INCLUDE ${SELECT_INCLUDE} ${SELECT_SOURCES})
-    target_link_libraries(pr_${module}_select PUBLIC prax::${module} prax::backend ${SELECT_LINK}
+    get_property(backends GLOBAL PROPERTY PR_BACKEND_TARGETS_${MODULE})
+    set(choice prax::backend)
+    if (SELECT_SET)
+        set(choice "")
+    endif()
+    target_link_libraries(pr_${module}_select PUBLIC prax::${module} ${choice} ${backends} ${SELECT_LINK}
         PRIVATE prax::core_cpp)
     get_property(built GLOBAL PROPERTY PR_BACKENDS_BUILT_${MODULE})
     foreach(backend IN LISTS built)

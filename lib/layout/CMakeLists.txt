@@ -91,7 +91,11 @@ if (PR_DEVELOP)
         tests/test_layout_writing_mode.cpp
     )
     target_compile_definitions(layout_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
-    target_link_libraries(layout_tests PRIVATE prax::compress_select prax::texture prax::text prax::draw prax::font
+    target_link_libraries(layout_tests PRIVATE prax::compress_select prax::texture prax::draw prax::font
                                                prax::locale prax::path
                                               )
+    target_link_libraries(layout_tests PRIVATE prax::font_freetype)
+    target_link_libraries(layout_tests PRIVATE prax::text_harfbuzz)
+    target_link_libraries(layout_tests PRIVATE harness_textures)
+    target_link_libraries(layout_tests PRIVATE prax::draw_cpu)
 endif()

@@ -623,6 +623,13 @@ class ModuleDependencies(unittest.TestCase):
                 lint.check_module_dependencies(report)
             return [(path, message) for path, _, _, message in report.problems]
 
+    def graph(self, cmake, files):
+        with tempfile.TemporaryDirectory() as root:
+            for path, text in {'CMakeLists.txt': cmake, **files}.items():
+                Path(root, path).parent.mkdir(parents=True, exist_ok=True)
+                Path(root, path).write_text(text)
+            return lint.modules.targets(root)
+
     def test_a_target_links_each_module_it_includes(self):
         self.assertEqual(self.problems(self.CMAKE, {'lib/path/src/path.cpp': '#include "pr/geom.h"\n'}), [])
 
@@ -684,11 +691,56 @@ class ModuleDependencies(unittest.TestCase):
                  'examples/viewer/main.cpp': '#include "pr/geom_select.h"\n'}
         self.assertEqual(self.problems(cmake, files), [])
 
-    def test_a_backend_adds_its_sources_to_its_module(self):
-        cmake = ('pr_library(geom INCLUDE lib/geom/include lib/geom/src/geom.cpp)\n'
+    def test_a_backend_is_a_library_that_links_its_module(self):
+        cmake = ('pr_library(core_cpp INCLUDE lib/core/cpp/include)\n'
+                 'pr_library(geom INCLUDE lib/geom/include lib/geom/src/geom.cpp)\n'
                  'pr_backend(geom fast INCLUDE lib/geom/backends/fast/include SOURCES lib/geom/backends/fast/src/fast.cpp)\n')
         files = {'lib/geom/backends/fast/src/fast.cpp': '#include "pr/geom.h"\n'}
         self.assertEqual(self.problems(cmake, files), [])
+        graph = self.graph(cmake, files)
+        self.assertEqual(graph['geom_fast'].links.get('geom'), 'PUBLIC')
+        self.assertNotIn('lib/geom/backends/fast/src/fast.cpp', graph['geom'].sources)
+
+    def test_a_selector_links_the_backends_that_it_offers(self):
+        cmake = ('pr_library(core_cpp INCLUDE lib/core/cpp/include)\n'
+                 'pr_library(backend INCLUDE lib/backend/include lib/backend/src/backend.cpp)\n'
+                 'pr_library(geom INCLUDE lib/geom/include lib/geom/src/geom.cpp)\n'
+                 'pr_backend(geom fast INCLUDE lib/geom/backends/fast/include SOURCES lib/geom/backends/fast/src/fast.cpp)\n'
+                 'pr_backend(geom hosted UNSELECTED SOURCES lib/geom/backends/hosted/src/hosted.cpp)\n'
+                 'pr_select(geom INCLUDE lib/geom/select/include SOURCES lib/geom/select/src/geom_select.cpp)\n')
+        files = {'lib/geom/backends/fast/src/fast.cpp': '#include "pr/geom.h"\n',
+                 'lib/geom/backends/fast/include/pr/geom_fast.h': '#include "pr/geom.h"\n',
+                 'lib/geom/backends/hosted/src/hosted.cpp': '#include "pr/geom.h"\n',
+                 'lib/geom/select/include/pr/geom_select.h': '#include "pr/backend.h"\n#include "pr/geom.h"\n',
+                 'lib/geom/select/src/geom_select.cpp': '#include "pr/geom_fast.h"\n#include "pr/geom_select.h"\n'}
+        self.assertEqual(self.problems(cmake, files), [])
+        links = self.graph(cmake, files)['geom_select'].links
+        self.assertIn('geom_fast', links)
+        self.assertNotIn('geom_hosted', links)
+
+    def test_a_set_selector_links_its_backends_and_chooses_none(self):
+        cmake = ('pr_library(core_cpp INCLUDE lib/core/cpp/include)\n'
+                 'pr_library(backend INCLUDE lib/backend/include lib/backend/src/backend.cpp)\n'
+                 'pr_library(geom INCLUDE lib/geom/include lib/geom/src/geom.cpp)\n'
+                 'pr_backend(geom fast INCLUDE lib/geom/backends/fast/include SOURCES lib/geom/backends/fast/src/fast.cpp)\n'
+                 'pr_select(geom SET INCLUDE lib/geom/select/include SOURCES lib/geom/select/src/geom_select.cpp)\n')
+        files = {'lib/geom/backends/fast/src/fast.cpp': '#include "pr/geom.h"\n',
+                 'lib/geom/backends/fast/include/pr/geom_fast.h': '#include "pr/geom.h"\n',
+                 'lib/geom/select/include/pr/geom_select.h': '#include "pr/geom.h"\n',
+                 'lib/geom/select/src/geom_select.cpp': '#include "pr/geom_fast.h"\n#include "pr/geom_select.h"\n'}
+        self.assertEqual(self.problems(cmake, files), [])
+        links = self.graph(cmake, files)['geom_select'].links
+        self.assertIn('geom_fast', links)
+        self.assertNotIn('backend', links)
+
+    def test_a_shared_unit_links_only_what_it_lists(self):
+        cmake = ('pr_library(core_cpp INCLUDE lib/core/cpp/include)\n'
+                 'pr_library(geom INCLUDE lib/geom/include lib/geom/src/geom.cpp)\n'
+                 'pr_backend_shared(geom common SOURCES lib/geom/backends/shared/src/common.cpp)\n')
+        files = {'lib/geom/backends/shared/src/common.cpp': '#include "pr/geom.h"\n'}
+        self.assertEqual(self.problems(cmake, files),
+                         [('lib/geom/backends/shared/src/common.cpp',
+                           'geom_common includes pr/geom.h, of geom, which it does not link')])
 
     def test_an_alias_is_a_target(self):
         cmake = ('add_library(pr_zlib STATIC lib/zlib/zlib.c)\n'
@@ -916,6 +968,12 @@ class CommentWrap(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             report.print()
         self.assertIn('fix comment-wrap with: ./dev.sh rewrap x.h', output.getvalue())
+
+    def test_the_report_names_rewrap_only_for_a_language_that_it_rewraps(self):
+        report = lint.Report()
+        lint.check_comment_wrap(report, os.path.join(lint.ROOT, 'x.js'), '// ' + 'word ' * 10 + '\n// next\n')
+        self.assertEqual(len(report.problems), 1)
+        self.assertEqual(report.fixes, {})
 
     def test_lines_that_stand_on_their_own(self):
         self.assertEqual(self.problems('// Short.\n//\n// Next paragraph.\n'), [])
@@ -1470,21 +1528,43 @@ class Wrappers(unittest.TestCase):
 class BackendHeaders(unittest.TestCase):
     def problems(self, path, text):
         report = lint.Report()
-        lint.check_backend_headers(report, os.path.join(lint.ROOT, path), text, {"draw_cpu.h": "lib/draw/"})
+        lint.check_backend_headers(report, os.path.join(lint.ROOT, path), text,
+                                   {"draw_cpu.h": "lib/draw/backends/cpu/"})
         return [message for _, _, _, message in report.problems]
 
-    def test_only_an_interfaces_module_includes_its_backends(self):
+    def test_only_a_backend_and_its_selector_include_its_header(self):
         include = '#include "pr/draw_cpu.h"\n'
-        self.assertEqual(self.problems('lib/draw/src/draw_renderer.cpp', include), [])
+        refused = ["pr/draw_cpu.h belongs to the backend lib/draw/backends/cpu; a library takes the object from its "
+                   "caller"]
         self.assertEqual(self.problems('lib/draw/backends/cpu/src/draw_cpu.cpp', include), [])
+        self.assertEqual(self.problems('lib/draw/select/src/draw_select.cpp', include), [])
         self.assertEqual(self.problems('lib/canvas/src/canvas.cpp', '#include "pr/draw_renderer.h"\n'), [])
-        self.assertEqual(self.problems('lib/canvas/src/canvas.cpp', include),
-                         ["pr/draw_cpu.h is a backend of lib/draw; use its interface"])
+        # Neither the module itself, nor a shared unit, nor another backend may create a backend.
+        self.assertEqual(self.problems('lib/draw/src/draw_renderer.cpp', include), refused)
+        self.assertEqual(self.problems('lib/draw/backends/shared/src/draw_shared_writer.cpp', include), refused)
+        self.assertEqual(self.problems('lib/draw/backends/pdf/src/draw_pdf.cpp', include), refused)
+        self.assertEqual(self.problems('lib/canvas/src/canvas.cpp', include), refused)
+
+    def test_a_library_includes_no_selector(self):
+        report = lint.Report()
+        selectors = {"text_select.h": "lib/text/"}
+        include = '#include "pr/text_select.h"\n'
+        lint.check_backend_headers(report, os.path.join(lint.ROOT, 'lib/studio/terminal/src/terminal.cpp'), include, {},
+                                   selectors)
+        lint.check_backend_headers(report, os.path.join(lint.ROOT, 'lib/text/select/src/text_select.cpp'), include, {},
+                                   selectors)
+        self.assertEqual([message for _, _, _, message in report.problems],
+                         ["pr/text_select.h is lib/text/select's; a library takes the object from its caller"])
+
+    def test_core_binds_its_backends_at_compile_time(self):
+        report = lint.Report()
+        lint.check_backend_headers(report, os.path.join(lint.ROOT, 'lib/core/src/config.h'),
+                                   '#include "pr/core_posix_thread.h"\n', lint.backend_headers())
+        self.assertEqual(report.problems, [])
 
     def test_the_backend_headers_are_found_in_the_tree(self):
         headers = lint.backend_headers()
-        self.assertEqual(headers.get("draw_cpu.h"), "lib/draw/")
-        self.assertEqual(headers.get("core_windows_file.h"), "lib/core/")
+        self.assertEqual(headers.get("draw_cpu.h"), "lib/draw/backends/cpu/")
         self.assertNotIn("draw_shared_atlas.h", headers)
         # A platform's helpers are core's, not a backend's.
         self.assertNotIn("windows_string.h", headers)
@@ -1495,7 +1575,8 @@ class BackendHeaders(unittest.TestCase):
         lint.check_backend_headers(report, path, '#include "pr/core_windows_file.h"\n#include "pr/windows_string.h"\n',
                                    lint.backend_headers())
         self.assertEqual([message for _, _, _, message in report.problems],
-                         ["pr/core_windows_file.h is a backend of lib/core; use its interface"])
+                         ["pr/core_windows_file.h belongs to the backend %s; a library takes the object from its "
+                          "caller" % lint.backend_headers()["core_windows_file.h"][:-1]])
 
 
 class SharedImplementation(unittest.TestCase):

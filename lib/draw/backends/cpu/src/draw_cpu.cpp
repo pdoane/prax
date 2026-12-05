@@ -178,7 +178,6 @@ struct Renderer {
 // paint, and a renderer for each depth of nesting. It drops whatever a render does not use.
 struct CpuBackend : PrDrawRenderer {
     PrGpuDevice* device;
-    bool ownsDevice;                    // true if the renderer created its device, and frees it
     bool glyphPhases;                   // PrDrawCpuOptions
     CpuTextureCache textures;
     PrDrawGlyphCache* glyphs;
@@ -1844,8 +1843,6 @@ void destroyBackend(PrDrawRenderer* renderer) {
     for (uint32_t i = 0; i < cpu->renderers.count; ++i)
         destroyRenderer(cpu->renderers.data[i]);
     cpu->renderers.reset();
-    if (cpu->ownsDevice)
-        prGpuDeviceDestroy(cpu->device);
     prMemoryFree(cpu);
 }
 
@@ -1887,15 +1884,12 @@ PrDrawCpuOptions prDrawCpuOptionsDefault(void) {
     return PrDrawCpuOptions{};
 }
 
-PrDrawRenderer* PR_NULLABLE prDrawCpuCreate(const PrDrawCpuOptions* PR_NULLABLE options) {
+PrDrawRenderer* PR_NULLABLE prDrawCpuCreate(PrGpuDevice* device, const PrDrawCpuOptions* PR_NULLABLE options) {
     PrDrawCpuOptions o = options != nullptr ? *options : prDrawCpuOptionsDefault();
-    bool owned = false;
-    PrGpuDevice* device = drawMemoryDevice(o.device, &owned);
-    if (device == nullptr)
+    if (!prGpuDeviceHasNative(device, PrGpuNativeKind_Pixels))
         return nullptr;
     CpuBackend* cpu = allocZeroed<CpuBackend>();
     cpu->device = device;
-    cpu->ownsDevice = owned;
     cpu->glyphs = prDrawGlyphCacheCreate(o.glyphDecoder);
     cpu->glyphPhases = o.glyphPhases;
     cpu->destroyFn = destroyBackend;

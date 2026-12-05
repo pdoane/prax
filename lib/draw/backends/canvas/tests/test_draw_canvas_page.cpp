@@ -45,8 +45,7 @@ struct Renderers {
         REQUIRE(gpuDeviceCreate(PrGpuBackend_Canvas2d, nullptr, &device) == PrStatus_Ok);
         REQUIRE(prDrawCanvasCreate(device, nullptr, &canvas) == PrStatus_Ok);
         PrDrawCpuOptions options = prDrawCpuOptionsDefault();
-        options.device = device;
-        cpu = prDrawCpuCreate(&options);
+        cpu = prDrawCpuCreate(device, &options);
         REQUIRE(cpu != nullptr);
     }
 

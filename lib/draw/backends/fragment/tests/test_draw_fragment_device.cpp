@@ -200,8 +200,7 @@ struct Device {
 Array<uint8_t> cpuRender(const PrDrawList* list, uint32_t width, uint32_t height) {
     Array<uint8_t> pixels(size_t(width) * height * 4);
     PrDrawCpuOptions options = prDrawCpuOptionsDefault();
-    options.device = harnessMemoryDevice();
-    PrDrawRenderer* renderer = prDrawCpuCreate(&options);
+    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), &options);
     PrPixels into{pixels.data(), size_t(width) * 4, {width, height}};
     REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
     prDrawRendererDestroy(renderer);
@@ -2550,7 +2549,7 @@ TEST_CASE("the fragment renderer reads what the host provides beneath a render a
 
         // The cpu backend reads what lies beneath from the pixels it draws into.
         Array<uint8_t> expected = cpuRender(background, kWidth, kHeight);
-        PrDrawRenderer* cpu = prDrawCpuCreate(nullptr);
+        PrDrawRenderer* cpu = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
         PrPixels place{expected.data() + size_t(kAt) * 4, size_t(kWidth) * 4, {kPanel, kPanel}};
         REQUIRE(prDrawRendererRenderPixels(cpu, panel, place, PrPixelFormat_Rgba8) == PrStatus_Ok);
         prDrawRendererDestroy(cpu);
@@ -2643,7 +2642,7 @@ TEST_CASE("the fragment renderer reads the host's texture alone beneath a backdr
         gpuTextureRead(device.gpuDevice, device.texture, PrGpuAccessFlag_ShaderRead, PrIVec2{0, 0}, out);
 
         Array<uint8_t> expected = columns;
-        PrDrawRenderer* cpu = prDrawCpuCreate(nullptr);
+        PrDrawRenderer* cpu = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
         PrPixels into{expected.data(), size_t(kSize) * 4, {kSize, kSize}};
         REQUIRE(prDrawRendererRenderPixels(cpu, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
         prDrawRendererDestroy(cpu);
@@ -2739,7 +2738,7 @@ TEST_CASE("the fragment renderer reads what lies beneath a turned group, as a te
         }
 
         Array<uint8_t> expected = cpuRender(columns, kSize, kSize);
-        PrDrawRenderer* cpu = prDrawCpuCreate(nullptr);
+        PrDrawRenderer* cpu = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
         PrPixels into{expected.data(), size_t(kSize) * 4, {kSize, kSize}};
         REQUIRE(prDrawRendererRenderPixels(cpu, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
         prDrawRendererDestroy(cpu);
@@ -2813,7 +2812,7 @@ TEST_CASE("the fragment renderer reads a solid color beneath a render as the cpu
             expected[i + 2] = drawn[2];
             expected[i + 3] = drawn[3];
         }
-        PrDrawRenderer* cpu = prDrawCpuCreate(nullptr);
+        PrDrawRenderer* cpu = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
         PrPixels into{expected.data(), size_t(kSize) * 4, {kSize, kSize}};
         REQUIRE(prDrawRendererRenderPixels(cpu, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
         prDrawRendererDestroy(cpu);
@@ -4328,7 +4327,7 @@ TEST_CASE("the fragment renderer renders colors past white into a half-float tar
             PrPixels{reinterpret_cast<uint8_t*>(drawn.data()), size_t(kSize) * 8, {kSize, kSize}});
 
         Array<PrFloat16> expected(drawn.count());
-        PrDrawRenderer* cpu = prDrawCpuCreate(nullptr);
+        PrDrawRenderer* cpu = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
         PrPixels into{reinterpret_cast<uint8_t*>(expected.data()), size_t(kSize) * 8, {kSize, kSize}};
         REQUIRE(prDrawRendererRenderPixels(cpu, list, into, PrPixelFormat_RgbaF16) == PrStatus_Ok);
         prDrawRendererDestroy(cpu);

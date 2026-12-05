@@ -1,4 +1,4 @@
-# Text shaping: the interface, and the backends that the build turns on.
+# Text shaping: the interface, the backends that the build enables, and their selector.
 pr_library(text INCLUDE include
     src/text.cpp
     src/text_break.cpp
@@ -12,24 +12,18 @@ pr_library(text INCLUDE include
 )
 target_link_libraries(pr_text PUBLIC prax::font prax::geom prax::unicode prax::locale PRIVATE prax::core_cpp)
 
-# What the backends share: the face and font states that a shaper keeps.
-if (PR_TEXT_KB OR PR_TEXT_SIMPLE OR PR_TEXT_HARFBUZZ OR PR_TEXT_CORETEXT)
-    target_sources(pr_text PRIVATE backends/shared/src/text_shared_font_cache.cpp)
-endif()
+# Code shared by Prax's shapers: the face and font state that a shaper keeps.
+pr_backend_shared(text font_cache SOURCES backends/shared/src/text_shared_font_cache.cpp LINK prax::text)
 
-if (PR_TEXT_KB)
+pr_backend(text kb SHARED font_cache INCLUDE backends/kb/include SOURCES backends/kb/src/text_kb.cpp
+    LINK prax::unicode)
+if (TARGET pr_text_kb)
     pr_dependency_available(kb)
-    target_sources(pr_text PRIVATE backends/kb/src/text_kb.cpp)
-    pr_headers(pr_text PUBLIC backends/kb/include)
-    target_include_directories(pr_text SYSTEM PRIVATE ${kb_SOURCE_DIR})
-    target_compile_definitions(pr_text PRIVATE PR_TEXT_HAS_KB)
+    target_include_directories(pr_text_kb SYSTEM PRIVATE ${kb_SOURCE_DIR})
 endif()
 
-if (PR_TEXT_SIMPLE)
-    target_sources(pr_text PRIVATE backends/simple/src/text_simple.cpp)
-    pr_headers(pr_text PUBLIC backends/simple/include)
-    target_compile_definitions(pr_text PRIVATE PR_TEXT_HAS_SIMPLE)
-endif()
+pr_backend(text simple SHARED font_cache INCLUDE backends/simple/include SOURCES backends/simple/src/text_simple.cpp
+    LINK prax::locale prax::unicode)
 
 # HarfBuzz, built as its single-source amalgamation, and the backend built on it.
 if (PR_TEXT_HARFBUZZ)
@@ -42,18 +36,16 @@ if (PR_TEXT_HARFBUZZ)
     pr_third_party(pr_harfbuzz)
     set_property(GLOBAL APPEND PROPERTY PR_LIBRARIES pr_harfbuzz)
 
-    target_sources(pr_text PRIVATE backends/harfbuzz/src/text_harfbuzz.cpp)
-    pr_headers(pr_text PUBLIC backends/harfbuzz/include)
-    target_compile_definitions(pr_text PRIVATE PR_TEXT_HAS_HARFBUZZ)
-    target_link_libraries(pr_text PRIVATE prax::harfbuzz)
 endif()
+pr_backend(text harfbuzz SHARED font_cache INCLUDE backends/harfbuzz/include SOURCES
+    backends/harfbuzz/src/text_harfbuzz.cpp LINK prax::harfbuzz)
 
-if (PR_TEXT_CORETEXT)
-    target_sources(pr_text PRIVATE backends/coretext/src/text_coretext.cpp)
-    pr_headers(pr_text PUBLIC backends/coretext/include)
-    target_compile_definitions(pr_text PRIVATE PR_TEXT_HAS_CORETEXT)
-    target_link_libraries(pr_text PUBLIC "-framework CoreText" "-framework CoreFoundation" "-framework CoreGraphics")
-endif()
+pr_backend(text coretext SHARED font_cache INCLUDE backends/coretext/include SOURCES
+    backends/coretext/src/text_coretext.cpp
+    LINK "-framework CoreText" "-framework CoreFoundation" "-framework CoreGraphics")
+
+# The shaper selector, which only programs link.
+pr_select(text INCLUDE select/include SOURCES select/src/text_select.cpp)
 
 if (PR_DEVELOP)
     pr_module_tests(text
@@ -67,6 +59,11 @@ if (PR_DEVELOP)
         backends/simple/tests/test_text_simple.cpp
         backends/simple/tests/test_text_simple_c.c
     )
-    target_link_libraries(text_tests PRIVATE prax::font prax::locale)
+    target_link_libraries(text_tests PRIVATE prax::font prax::locale prax::text_harfbuzz prax::text_kb prax::text_select
+                                             prax::text_simple)
+    target_link_libraries(text_tests PRIVATE prax::font_freetype prax::font_select)
+    if (TARGET pr_text_coretext)
+        target_link_libraries(text_tests PRIVATE prax::text_coretext)
+    endif()
     target_compile_definitions(text_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
 endif()

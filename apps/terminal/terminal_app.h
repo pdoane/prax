@@ -58,7 +58,8 @@ struct TerminalApp {
     // tests, which create windows directly.
     PrApp* PR_NULLABLE app = nullptr;
     TerminalHost host{};
-    PrFontSet* PR_NULLABLE fonts = nullptr;    // provides the terminals' monospaced faces
+    PrFontSet* PR_NULLABLE fonts = nullptr;     // provides the terminals' monospaced fonts
+    PrTextShaper* PR_NULLABLE shaper = nullptr; // shapes the terminals' text
 
     // The codecs of the images that programs show (kitty's graphics protocol), or null for none.
     const PrCompressCodecSet* PR_NULLABLE compress = nullptr;

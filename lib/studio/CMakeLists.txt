@@ -63,6 +63,7 @@ if (PR_DEVELOP)
                                                    prax::text
                                                    prax::draw
                                                    prax::layout prax::ui prax::ui_cpp prax::color prax::gpu)
+    target_link_libraries(studio_kit_tests PRIVATE prax::draw_cpu)
 endif()
 
 # Studio's commands: an application's verbs, their key bindings, and the scopes, menu items and command palette that
@@ -104,11 +105,13 @@ if (PR_DEVELOP)
     )
     target_link_libraries(studio_text_editor_tests PRIVATE kit_fixture prax::layout prax::text prax::ui
                                                            prax::studio_command prax::studio_kit prax::syntax prax::process)
+    target_link_libraries(studio_text_editor_tests PRIVATE prax::process_select)
     target_compile_definitions(studio_text_editor_tests PRIVATE
         TEXT_EDITOR_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/text_editor/tests"
         TEXT_EDITOR_TESTS_PYTHON="${Python3_EXECUTABLE}")
-    if (PR_SYNTAX_TREESITTER)
+    if (TARGET pr_syntax_treesitter)
         target_compile_definitions(studio_text_editor_tests PRIVATE TEXT_EDITOR_TESTS_HAVE_TREESITTER)
+        target_link_libraries(studio_text_editor_tests PRIVATE prax::syntax_treesitter)
     endif()
 endif()
 
@@ -143,4 +146,6 @@ if (PR_DEVELOP AND (PR_PROCESS_POSIX OR PR_PROCESS_WINDOWS))
     target_link_libraries(studio_terminal_tests PRIVATE kit_fixture prax::app prax::draw prax::layout prax::text
                                                         prax::ui
                                                 prax::process prax::url prax::vterm prax::studio_kit)
+    target_link_libraries(studio_terminal_tests PRIVATE prax::font_select)
+    target_link_libraries(studio_terminal_tests PRIVATE prax::process_select)
 endif()

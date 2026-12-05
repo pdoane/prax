@@ -8,7 +8,6 @@
 #pragma once
 
 #include "pr/base.h"
-#include "pr/string_view.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -26,27 +25,6 @@ typedef void (*PrTaskFn)(void* PR_NULLABLE context, uint32_t index, uint32_t thr
 
 // A job that a pool runs once (prTaskPoolPost).
 typedef void (*PrTaskJobFn)(void* PR_NULLABLE context);
-
-// The library's backends of pools, which the build turns on (README.md), and Default, the first that the build has.
-enum {
-    PrTaskPoolBackend_Default,
-    PrTaskPoolBackend_Builtin,
-    PrTaskPoolBackend_Count,
-};
-typedef uint8_t PrTaskPoolBackend;
-
-// Returns the backend that `name` names, as prTaskPoolBackendName spells it, ignoring case, or Count if it names none.
-PrTaskPoolBackend prTaskPoolBackendFromName(PrStringView name);
-
-// Returns the name of a backend in lowercase, as a command line spells it.
-PrStringView prTaskPoolBackendName(PrTaskPoolBackend backend);
-
-// Returns true if the build has the backend. The build has Default if it has any backend.
-bool prTaskPoolBackendIsBuilt(PrTaskPoolBackend backend);
-
-// Creates a pool of `threads` threads by the backend, which may be zero, so that a loop is at most `threads + 1` wide.
-// Returns null if the build does not have the backend.
-PrTaskPool* PR_NULLABLE prTaskPoolCreate(PrTaskPoolBackend backend, uint32_t threads);
 
 // Frees the pool, once the jobs posted to it have run. No loop may be running, and no job may be posted meanwhile.
 void prTaskPoolDestroy(PrTaskPool* PR_NULLABLE pool);

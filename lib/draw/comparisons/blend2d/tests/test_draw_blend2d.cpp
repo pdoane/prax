@@ -4,9 +4,13 @@
 #include "pr/min_max.h"
 #include "pr/vec.h"
 
+#include "tools/harness/harness_textures.h"
+
 #include "tools/harness/test.h"
 
 namespace pr_impl {
+
+using namespace harness;
 
 namespace {
 
@@ -38,11 +42,11 @@ size_t differing(const Array<uint8_t>& a, const Array<uint8_t>& b, int tolerance
 // Renders the list with cpu and with Blend2D, both synchronous and threaded. Returns the number of pixels where Blend2D
 // differs from cpu by more than `tolerance` levels. The two rasterizers differ by a few levels along antialiased edges.
 size_t againstCpu(const PrDrawList* list, uint32_t width, uint32_t height, int tolerance = 4) {
-    PrDrawRenderer* cpu = prDrawCpuCreate(nullptr);
+    PrDrawRenderer* cpu = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrDrawBlend2dOptions options = prDrawBlend2dOptionsDefault();
-    PrDrawRenderer* blend2d = prDrawBlend2dCreate(&options);
+    PrDrawRenderer* blend2d = prDrawBlend2dCreate(harnessMemoryDevice(), &options);
     options.threads = 4;
-    PrDrawRenderer* threaded = prDrawBlend2dCreate(&options);
+    PrDrawRenderer* threaded = prDrawBlend2dCreate(harnessMemoryDevice(), &options);
     Array<uint8_t> expected = render(cpu, list, width, height);
     Array<uint8_t> actual = render(blend2d, list, width, height);
     Array<uint8_t> async = render(threaded, list, width, height);
@@ -81,8 +85,8 @@ TEST_CASE("blend2d fills as cpu does, onto either format") {
     prDrawListRect(list, PrRect{4, 4, 28, 20}, {.color = PrColor{0.2f, 0.4f, 0.8f, 1}});
     prDrawListEllipse(list, PrVec2{40, 20}, PrVec2{12, 8}, 0, {.color = PrColor{0.9f, 0.3f, 0.1f, 0.5f}});
     CHECK(againstCpu(list, 64, 40) == 0);
-    PrDrawRenderer* cpu = prDrawCpuCreate(nullptr);
-    PrDrawRenderer* blend2d = prDrawBlend2dCreate(nullptr);
+    PrDrawRenderer* cpu = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
+    PrDrawRenderer* blend2d = prDrawBlend2dCreate(harnessMemoryDevice(), nullptr);
     CHECK(differing(render(cpu, list, 64, 40, PrPixelFormat_Rgba8), render(blend2d, list, 64, 40, PrPixelFormat_Rgba8), 4) == 0);
     prDrawRendererDestroy(cpu);
     prDrawRendererDestroy(blend2d);
@@ -217,7 +221,7 @@ TEST_CASE("blend2d draws no shadow, having no blur") {
     shadow.offset = PrVec2{6, 6};
     shadow.sigma = 4;
     prDrawListDropShadow(list, &shadow, {.color = PrColor{0, 0, 0, 0.5f}});
-    PrDrawRenderer* blend2d = prDrawBlend2dCreate(nullptr);
+    PrDrawRenderer* blend2d = prDrawBlend2dCreate(harnessMemoryDevice(), nullptr);
     CHECK(differing(render(blend2d, list, 96, 96), render(blend2d, plain, 96, 96), 0) == 0);
     prDrawRendererDestroy(blend2d);
     prDrawListRelease(plain);
@@ -254,7 +258,7 @@ TEST_CASE("blend2d composes transforms in doubles, so a shape far down and moved
     prDrawListPopTransform(far);
     PrDrawList* near = prDrawListCreate();
     prDrawListRect(near, PrRect{0, 0.25f, 8, 4.25f}, {.color = PrColor{0, 0, 0, 1}});
-    PrDrawRenderer* blend2d = prDrawBlend2dCreate(nullptr);
+    PrDrawRenderer* blend2d = prDrawBlend2dCreate(harnessMemoryDevice(), nullptr);
     CHECK(differing(render(blend2d, far, 8, 6), render(blend2d, near, 8, 6), 0) == 0);
     prDrawRendererDestroy(blend2d);
     prDrawListRelease(far);
@@ -270,7 +274,7 @@ TEST_CASE("blend2d draws a projected group through its projection's tangent, whe
     // An edge-on plane draws nothing.
     prDrawListClear(list);
     recordTilted(list, 1.5707964f, 300);
-    PrDrawRenderer* blend2d = prDrawBlend2dCreate(nullptr);
+    PrDrawRenderer* blend2d = prDrawBlend2dCreate(harnessMemoryDevice(), nullptr);
     Array<uint8_t> drawn = render(blend2d, list, 64, 64);
     CHECK(differing(drawn, Array<uint8_t>(drawn.count()), 0) == 0);
     prDrawRendererDestroy(blend2d);

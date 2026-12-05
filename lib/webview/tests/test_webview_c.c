@@ -1,4 +1,5 @@
 #include "pr/webview.h"
+#include "pr/webview_select.h"
 
 int prTestWebViewCApi(void);
 
@@ -8,5 +9,5 @@ int prTestWebViewCApi(void) {
     PrWebViewProcess process = {.role = PrWebViewProcessRole_Gpu, .id = 7};
     prWebViewDestroy(NULL);
     return desc.viewport.x != 40 || process.role != PrWebViewProcessRole_Gpu ||
-        prWebViewBackendName(PrWebViewBackend_WebView2).size != 8;
+        prBackendName(prWebViewSelectInterface(), PrWebViewBackend_WebView2).size != 8;
 }

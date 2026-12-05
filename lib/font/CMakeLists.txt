@@ -1,5 +1,5 @@
-# Fonts: the fonts of font files and the data that drawing needs from them, and the backends that the build turns on,
-# which hint glyphs and list the system's fonts.
+# Fonts: fonts loaded from font files and the data that drawing needs from them, the backends that the build enables
+# for hinting glyphs and listing the system's fonts, and their selector.
 pr_library(font INCLUDE include
     src/cff.cpp
     src/colr.cpp
@@ -30,26 +30,18 @@ if (PR_FONT_FREETYPE)
     pr_dependency_available(freetype)
     pr_third_party_directory(${freetype_SOURCE_DIR})
     set_property(GLOBAL APPEND PROPERTY PR_LIBRARIES freetype)
-
-    target_sources(pr_font PRIVATE backends/freetype/src/font_freetype.cpp)
-    pr_headers(pr_font PUBLIC backends/freetype/include)
-    target_compile_definitions(pr_font PRIVATE PR_FONT_HAS_FREETYPE)
-    target_link_libraries(pr_font PRIVATE freetype)
 endif()
+pr_backend(font freetype INCLUDE backends/freetype/include SOURCES backends/freetype/src/font_freetype.cpp
+    LINK freetype)
 
 # The backends of the system's fonts.
-if (PR_FONT_CORETEXT)
-    target_sources(pr_font PRIVATE backends/coretext/src/font_coretext.cpp)
-    pr_headers(pr_font PUBLIC backends/coretext/include)
-    target_compile_definitions(pr_font PRIVATE PR_FONT_HAS_CORETEXT)
-    target_link_libraries(pr_font PUBLIC "-framework CoreText" "-framework CoreFoundation")
-endif()
-if (PR_FONT_DIRECTWRITE)
-    target_sources(pr_font PRIVATE backends/directwrite/src/font_directwrite.cpp)
-    pr_headers(pr_font PUBLIC backends/directwrite/include)
-    target_compile_definitions(pr_font PRIVATE PR_FONT_HAS_DIRECTWRITE)
-    target_link_libraries(pr_font PUBLIC dwrite)
-endif()
+pr_backend(font coretext INCLUDE backends/coretext/include SOURCES backends/coretext/src/font_coretext.cpp
+    LINK prax::locale "-framework CoreText" "-framework CoreFoundation")
+pr_backend(font directwrite INCLUDE backends/directwrite/include SOURCES
+    backends/directwrite/src/font_directwrite.cpp LINK prax::locale dwrite)
+
+# The font system and hinter selector, which only programs link.
+pr_select(font INCLUDE select/include SOURCES select/src/font_select.cpp)
 
 if (PR_DEVELOP)
     pr_module_tests(font
@@ -62,21 +54,24 @@ if (PR_DEVELOP)
         tests/test_hvgl.cpp
         tests/test_woff.cpp
     )
-    target_link_libraries(font_tests PRIVATE prax::compress_select prax::image_select prax::path)
+    target_link_libraries(font_tests PRIVATE prax::compress_select prax::font_select prax::image_select prax::path)
     target_compile_definitions(font_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
-    if (PR_FONT_FREETYPE)
+    if (TARGET pr_font_freetype)
+        target_link_libraries(font_tests PRIVATE prax::font_freetype)
         target_sources(font_tests PRIVATE
             backends/freetype/tests/test_font_freetype.cpp
             backends/freetype/tests/test_font_freetype_c.c
         )
     endif()
-    if (PR_FONT_CORETEXT)
+    if (TARGET pr_font_coretext)
+        target_link_libraries(font_tests PRIVATE prax::font_coretext)
         target_sources(font_tests PRIVATE
             backends/coretext/tests/test_font_coretext.cpp
             backends/coretext/tests/test_font_coretext_c.c
         )
     endif()
-    if (PR_FONT_DIRECTWRITE)
+    if (TARGET pr_font_directwrite)
+        target_link_libraries(font_tests PRIVATE prax::font_directwrite)
         target_sources(font_tests PRIVATE
             backends/directwrite/tests/test_font_directwrite.cpp
             backends/directwrite/tests/test_font_directwrite_c.c

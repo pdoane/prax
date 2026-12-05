@@ -8,6 +8,7 @@
 #include "pr/min_max.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
+#include "pr/syntax_select.h"
 #include "pr/syntax_treesitter.h"
 #include "pr/syntax_treesitter_c.h"
 #include "pr/syntax_treesitter_cpp.h"
@@ -15,7 +16,6 @@
 #include "pr/syntax_treesitter_html.h"
 #include "pr/syntax_treesitter_javascript.h"
 #include "pr/syntax_treesitter_json.h"
-#include "pr/syntax_treesitter_languages.h"
 #include "pr/syntax_treesitter_markdown.h"
 #include "pr/syntax_treesitter_markdown_inline.h"
 #include "pr/syntax_treesitter_python.h"
@@ -47,13 +47,12 @@ const PrSyntaxLanguage* PR_NULLABLE classified(const PrSyntaxRegistry* registry,
 
 // A registry of the built-in languages, and the syntax tree of a buffer in one of them.
 struct Parsed {
-    PrSyntaxRegistry* registry = prSyntaxRegistryCreate();
+    PrSyntaxRegistry* registry = prSyntaxRegistryCreateDefault();
     PrTextEditBuffer* buffer = nullptr;
     PrTextEditView* view = nullptr;
     PrSyntaxTree* tree = nullptr;
 
     Parsed(const PrSyntaxLanguage* language, PrStringView text) {
-        prSyntaxTreeSitterAddLanguages(registry);
         buffer = prTextEditBufferCreate(text);
         view = prTextEditViewCreate(buffer);
         tree = prSyntaxTreeCreate(language, registry, buffer);
@@ -416,8 +415,7 @@ TEST_CASE("each built-in language is found by its file's classification, and its
         {"yaml", "config.yaml", "name: a\n", "name", "property"},
         {"zig", "main.zig", "const std = @import(\"std\");\n", "const", "keyword"},
     };
-    PrSyntaxRegistry* registry = prSyntaxRegistryCreate();
-    prSyntaxTreeSitterAddLanguages(registry);
+    PrSyntaxRegistry* registry = prSyntaxRegistryCreateDefault();
     for (const Case& c : cases) {
         if (!built(c.language))
             continue;
@@ -434,8 +432,7 @@ TEST_CASE("each built-in language is found by its file's classification, and its
 TEST_CASE("each built-in language is the language of a format that the classifier identifies") {
     // The languages that only an injection reaches, by name.
     const PrStringView kInjected[] = {"markdown_inline", "regex"};
-    PrSyntaxRegistry* registry = prSyntaxRegistryCreate();
-    prSyntaxTreeSitterAddLanguages(registry);
+    PrSyntaxRegistry* registry = prSyntaxRegistryCreateDefault();
     Array<const PrSyntaxLanguage*> reached;
     for (uint32_t i = 0; i < PrMimeFormat_Count; ++i) {
         PrStringView type = prMimeFormatInfo(PrMimeFormat(i)).type;
@@ -470,8 +467,7 @@ TEST_CASE("a media type's essence or its structured syntax suffix gives its lang
         {"javascript", "text/javascript"},
         {"yaml", "application/yaml"},
     };
-    PrSyntaxRegistry* registry = prSyntaxRegistryCreate();
-    prSyntaxTreeSitterAddLanguages(registry);
+    PrSyntaxRegistry* registry = prSyntaxRegistryCreateDefault();
     for (const Case& c : cases) {
         if (!built(c.language))
             continue;
@@ -486,8 +482,7 @@ TEST_CASE("a media type's essence or its structured syntax suffix gives its lang
 }
 
 TEST_CASE("JavaScript's regular expressions inject their grammar, and JSON with comments names its parts") {
-    PrSyntaxRegistry* registry = prSyntaxRegistryCreate();
-    prSyntaxTreeSitterAddLanguages(registry);
+    PrSyntaxRegistry* registry = prSyntaxRegistryCreateDefault();
     if (built("regex") && built("javascript")) {
         PrStringView text = "const re = /^[a-z]+(\\d{2})$/;\n";
         Parsed h(classified(registry, "match.js", text), text);

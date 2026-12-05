@@ -2,21 +2,17 @@
 pr_library(fetch INCLUDE include
     src/fetch.cpp
     src/fetch_blob.cpp
+    src/fetch_intercept.cpp
     src/fetch_load.cpp
 )
 target_link_libraries(pr_fetch PUBLIC prax::net prax::http prax::compress prax::mime prax::storage PRIVATE
                                       prax::core_cpp prax::url)
 
-# What the backends share: the header lists that a fetch owns, and the checks of main fetch that each response passes.
-pr_backend_shared(fetch shared SOURCES backends/shared/src/fetch_shared.cpp)
-
-pr_backend(fetch builtin SHARED shared INCLUDE backends/builtin/include SOURCES
+pr_backend(fetch builtin INCLUDE backends/builtin/include SOURCES
     backends/builtin/src/fetch_builtin.cpp
-    backends/builtin/src/fetch_cache.cpp
-)
-pr_backend(fetch intercept SHARED shared INCLUDE backends/intercept/include SOURCES
-    backends/intercept/src/fetch_intercept.cpp
-)
+    backends/builtin/src/fetch_cache.cpp LINK prax::mime prax::url)
+# The fetch network selector, which only programs link.
+pr_select(fetch INCLUDE select/include SOURCES select/src/fetch_select.cpp)
 
 if (PR_JS)
     pr_library(fetch_quickjs INCLUDE quickjs/include
@@ -30,11 +26,12 @@ endif()
 
 # Its tests run over the platform's sockets (lib/net).
 if (PR_DEVELOP AND PR_NET_SOCKETS)
-    pr_net_tests(fetch_tests tests/test_fetch.cpp tests/test_fetch_c.c)
-    target_link_libraries(fetch_tests PRIVATE prax::compress_select prax::fetch prax::http prax::storage
-                                              prax::task)
-    if (PR_FETCH_INTERCEPT)
-        target_sources(fetch_tests PRIVATE backends/intercept/tests/test_fetch_intercept.cpp)
-    endif()
+    pr_net_tests(fetch_tests tests/test_fetch.cpp tests/test_fetch_c.c tests/test_fetch_intercept.cpp)
+    target_link_libraries(fetch_tests PRIVATE prax::compress_select prax::fetch prax::fetch_select prax::http
+                                              prax::storage)
+    target_link_libraries(fetch_tests PRIVATE prax::net_null)
+    target_link_libraries(fetch_tests PRIVATE prax::http_select)
+    target_link_libraries(fetch_tests PRIVATE prax::task_builtin)
+    target_link_libraries(fetch_tests PRIVATE prax::fetch_builtin)
     target_compile_definitions(fetch_tests PRIVATE PR_FETCH_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/fetch_tests_files")
 endif()

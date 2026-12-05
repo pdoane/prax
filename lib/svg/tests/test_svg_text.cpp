@@ -10,6 +10,7 @@
 #include "pr/svg.h"
 #include "pr/svg_render.h"
 #include "pr/text_kb.h"
+#include "pr/text_select.h"
 
 #include "dom/src/dom_node.h"
 #include "svg/src/svg_document.h"

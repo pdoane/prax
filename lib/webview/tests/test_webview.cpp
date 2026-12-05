@@ -2,6 +2,7 @@
 #include "pr/string.h"
 #include "pr/webview.h"
 #include "pr/webview_backend.h"
+#include "pr/webview_select.h"
 
 #include "tools/harness/test.h"
 
@@ -64,11 +65,11 @@ TEST_CASE("the interface passes calls through, and an engine without printing or
 }
 
 TEST_CASE("backends are named in lowercase, and a backend that the build lacks creates nothing") {
-    CHECK(prWebViewBackendName(PrWebViewBackend_WebKit) == "webkit");
-    CHECK(prWebViewBackendFromName("WebView2") == PrWebViewBackend_WebView2);
-    CHECK(prWebViewBackendFromName("gecko") == PrWebViewBackend_Count);
+    CHECK(prBackendName(prWebViewSelectInterface(), PrWebViewBackend_WebKit) == "webkit");
+    CHECK(prBackendFromName(prWebViewSelectInterface(), "WebView2") == PrWebViewBackend_WebView2);
+    CHECK(prBackendFromName(prWebViewSelectInterface(), "gecko") == PrWebViewBackend_Count);
     for (PrWebViewBackend backend = PrWebViewBackend_WebKit; backend < PrWebViewBackend_Count; ++backend) {
-        if (prWebViewBackendIsBuilt(backend))
+        if (prBackendIsBuilt(prWebViewSelectInterface(), backend))
             continue;
         PrWebView* view = nullptr;
         PrWebViewDesc desc{.viewport = PrUVec2{10, 10}};

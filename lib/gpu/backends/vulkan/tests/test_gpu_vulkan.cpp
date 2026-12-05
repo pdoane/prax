@@ -66,7 +66,7 @@ struct Fixture {
         if (device == nullptr)
             return;
         prGpuShaderLibraryDestroy(library);
-        uint32_t errors = prGpuVulkanValidationErrors(device);
+        uint32_t errors = prGpuDeviceValidationErrors(device);
         prGpuDeviceDestroy(device);
         CHECK(errors == 0);
     }

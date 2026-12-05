@@ -27,5 +27,6 @@ if (PR_DEVELOP)
     )
     target_link_libraries(mathml_tests PRIVATE prax::css prax::dom prax::html prax::unicode prax::font prax::text
                                                prax::layout)
+    target_link_libraries(mathml_tests PRIVATE prax::text_harfbuzz)
     target_compile_definitions(mathml_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
 endif()

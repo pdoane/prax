@@ -763,10 +763,6 @@ PrGpuDevice* prGpuVulkanCreate(const PrGpuVulkanOptions* PR_NULLABLE options) {
     return d;
 }
 
-uint32_t prGpuVulkanValidationErrors(const PrGpuDevice* device) {
-    return vulkanDevice(device)->validationErrors.load();
-}
-
 PrGpuVulkanMemoryInfo prGpuVulkanMemoryInfo(const PrGpuDevice* device) {
     VulkanDevice* d = const_cast<VulkanDevice*>(vulkanDevice(device));
     prMutexLock(&d->memoryMutex);

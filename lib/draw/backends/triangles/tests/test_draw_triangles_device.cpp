@@ -92,8 +92,7 @@ struct Device {
 Array<uint8_t> cpuRender(const PrDrawList* list, uint32_t width, uint32_t height) {
     Array<uint8_t> pixels(size_t(width) * height * 4);
     PrDrawCpuOptions options = prDrawCpuOptionsDefault();
-    options.device = harnessMemoryDevice();
-    PrDrawRenderer* renderer = prDrawCpuCreate(&options);
+    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), &options);
     PrPixels into{pixels.data(), size_t(width) * 4, {width, height}};
     REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
     prDrawRendererDestroy(renderer);

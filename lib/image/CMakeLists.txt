@@ -12,13 +12,14 @@ target_link_libraries(pr_image PUBLIC prax::core prax::color prax::compress prax
                                PRIVATE prax::core_cpp)
 
 # What the codecs share: an image's input in memory, the meaning of color code points, and Exif metadata.
-target_sources(pr_image PRIVATE
+pr_backend_shared(image codec SOURCES
     backends/shared/src/image_shared.cpp
     backends/shared/src/metadata.cpp
+    LINK prax::color prax::image
 )
 
 # Prax's own codecs, one for each format, which the build includes together.
-pr_backend(image builtin INCLUDE backends/png/include SOURCES
+pr_backend(image builtin SHARED codec INCLUDE backends/png/include SOURCES
     backends/bmp/src/image_bmp.cpp
     backends/dds/src/image_dds.cpp
     backends/emjc/src/image_emjc.cpp
@@ -34,31 +35,30 @@ pr_backend(image builtin INCLUDE backends/png/include SOURCES
     backends/tga/src/image_tga.cpp
     backends/tiff/src/image_tiff.cpp
     backends/webp/src/image_webp.cpp
+    LINK prax::bmp prax::color prax::dds prax::emjc prax::exr prax::gif prax::hdr prax::ico prax::jpeg prax::ktx
+         prax::png prax::psd prax::qoi prax::tga prax::tiff prax::webp
+         PUBLIC prax::compress
 )
-if (PR_IMAGE_BUILTIN)
-    pr_headers(pr_image PUBLIC backends/bmp/include)
-    pr_headers(pr_image PUBLIC backends/dds/include)
-    pr_headers(pr_image PUBLIC backends/emjc/include)
-    pr_headers(pr_image PUBLIC backends/exr/include)
-    pr_headers(pr_image PUBLIC backends/gif/include)
-    pr_headers(pr_image PUBLIC backends/hdr/include)
-    pr_headers(pr_image PUBLIC backends/ico/include)
-    pr_headers(pr_image PUBLIC backends/jpeg/include)
-    pr_headers(pr_image PUBLIC backends/ktx/include)
-    pr_headers(pr_image PUBLIC backends/psd/include)
-    pr_headers(pr_image PUBLIC backends/qoi/include)
-    pr_headers(pr_image PUBLIC backends/tga/include)
-    pr_headers(pr_image PUBLIC backends/tiff/include)
-    pr_headers(pr_image PUBLIC backends/webp/include)
-    target_link_libraries(pr_image PRIVATE prax::bmp prax::dds prax::emjc prax::exr prax::gif prax::hdr prax::ico
-                                           prax::jpeg prax::ktx prax::png prax::psd prax::qoi prax::tga prax::tiff prax::webp)
+if (TARGET pr_image_builtin)
+    pr_headers(pr_image_builtin PUBLIC backends/bmp/include)
+    pr_headers(pr_image_builtin PUBLIC backends/dds/include)
+    pr_headers(pr_image_builtin PUBLIC backends/emjc/include)
+    pr_headers(pr_image_builtin PUBLIC backends/exr/include)
+    pr_headers(pr_image_builtin PUBLIC backends/gif/include)
+    pr_headers(pr_image_builtin PUBLIC backends/hdr/include)
+    pr_headers(pr_image_builtin PUBLIC backends/ico/include)
+    pr_headers(pr_image_builtin PUBLIC backends/jpeg/include)
+    pr_headers(pr_image_builtin PUBLIC backends/ktx/include)
+    pr_headers(pr_image_builtin PUBLIC backends/psd/include)
+    pr_headers(pr_image_builtin PUBLIC backends/qoi/include)
+    pr_headers(pr_image_builtin PUBLIC backends/tga/include)
+    pr_headers(pr_image_builtin PUBLIC backends/tiff/include)
+    pr_headers(pr_image_builtin PUBLIC backends/webp/include)
 endif()
 
 # The codec of Apple's ImageIO, which a program chooses over Prax's own for a format.
-pr_backend(image imageio INCLUDE backends/imageio/include SOURCES backends/imageio/src/image_imageio.cpp)
-if (PR_IMAGE_IMAGEIO)
-    target_link_libraries(pr_image PRIVATE "-framework ImageIO" "-framework CoreGraphics" "-framework CoreFoundation")
-endif()
+pr_backend(image imageio SHARED codec INCLUDE backends/imageio/include SOURCES backends/imageio/src/image_imageio.cpp
+    LINK "-framework ImageIO" "-framework CoreGraphics" "-framework CoreFoundation")
 
 # The selector: the choice of the backend of each format, and a set of every format.
 pr_select(image INCLUDE select/include SOURCES select/src/image_select.cpp LINK prax::compress)
@@ -69,8 +69,6 @@ if (PR_DEVELOP)
         tests/test_image.cpp
         tests/test_image_process.cpp
         tests/test_image_c.c
-        backends/shared/tests/test_image_codecs.cpp
-        backends/shared/tests/test_image_codecs_c.c
         backends/bmp/tests/test_image_bmp.cpp
         backends/dds/tests/test_image_dds.cpp
         backends/emjc/tests/test_image_emjc.cpp
@@ -88,13 +86,22 @@ if (PR_DEVELOP)
         backends/webp/tests/test_image_webp.cpp
     )
     target_sources(image_tests PRIVATE tests/test_image_texture_source.cpp tests/test_image_texture_stream.cpp)
+    if (TARGET pr_image_codec)
+        target_sources(image_tests PRIVATE backends/shared/tests/test_image_codecs.cpp
+                                           backends/shared/tests/test_image_codecs_c.c)
+        target_link_libraries(image_tests PRIVATE prax::image_codec)
+        target_link_libraries(image_tests PRIVATE prax::compress_builtin prax::gpu_memory prax::image_builtin)
+        if (TARGET pr_image_imageio)
+            target_link_libraries(image_tests PRIVATE prax::image_imageio)
+        endif()
+    endif()
     # A progressive JPEG that the stream tests feed in pieces.
     pr_resources(image_tests
         ${PROJECT_SOURCE_DIR}/suites/prax/workloads/support/cat.jpg@stream/progressive.jpg
         ${PROJECT_SOURCE_DIR}/suites/prax/html-04-the-elements-of-html/support/flag-exif-144dpi.jpg@stream/baseline.jpg)
-    target_link_libraries(image_tests PRIVATE harness_codecs prax::color prax::compress prax::compress_select
+    target_link_libraries(image_tests PRIVATE harness_codecs prax::color prax::compress_select
                                               prax::gpu prax::image_select prax::png prax::texture)
-    if (PR_IMAGE_IMAGEIO)
+    if (TARGET pr_image_imageio)
         target_sources(image_tests PRIVATE backends/imageio/tests/test_image_imageio.cpp)
         target_link_libraries(image_tests PRIVATE "-framework ImageIO" "-framework CoreGraphics"
                                                   "-framework CoreFoundation")

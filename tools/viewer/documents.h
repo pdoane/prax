@@ -19,6 +19,7 @@
 #include "pr/draw_writer.h"
 #include "pr/font.h"
 #include "pr/text.h"
+#include "pr/text_select.h"
 #include "pr/vec.h"
 
 #include "tools/viewer/source_html.h"

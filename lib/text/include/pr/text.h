@@ -184,32 +184,6 @@ typedef struct PrTextGlyph {
     PrTextGlyphFlags flags;
 } PrTextGlyph;
 
-// The library's backends of shapers, which the build turns on (README.md), and Default, the first that the build has of
-// HarfBuzz, kb, CoreText and the simple shaper.
-enum {
-    PrTextShaperBackend_Default,
-    PrTextShaperBackend_HarfBuzz,
-    PrTextShaperBackend_Kb,
-    PrTextShaperBackend_CoreText,
-    PrTextShaperBackend_Simple,
-    PrTextShaperBackend_Count,
-};
-typedef uint8_t PrTextShaperBackend;
-
-// Returns the backend that `name` names, as prTextShaperBackendName spells it, ignoring case, or Count if it names
-// none.
-PrTextShaperBackend prTextShaperBackendFromName(PrStringView name);
-
-// Returns the name of a backend in lowercase, as a command line spells it.
-PrStringView prTextShaperBackendName(PrTextShaperBackend backend);
-
-// Returns true if the build has the backend. The build has Default if it has any backend.
-bool prTextShaperBackendIsBuilt(PrTextShaperBackend backend);
-
-// Creates a shaper by the backend. A backend's own header documents how it shapes. Returns null if the build does not
-// have the backend.
-PrTextShaper* PR_NULLABLE prTextShaperCreate(PrTextShaperBackend backend);
-
 // Frees the shaper.
 void prTextShaperDestroy(PrTextShaper* PR_NULLABLE shaper);
 

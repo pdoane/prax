@@ -29,8 +29,7 @@ using namespace pr;
 // Returns a cpu renderer on the memory device that the tests' textures are on (harnessMemoryDevice).
 PrDrawRenderer* memoryRenderer() {
     PrDrawCpuOptions options = prDrawCpuOptionsDefault();
-    options.device = harnessMemoryDevice();
-    return prDrawCpuCreate(&options);
+    return prDrawCpuCreate(harnessMemoryDevice(), &options);
 }
 
 // Creates a texture of Rgba8 texels on the shared memory device. The caller releases the texture.
@@ -1768,8 +1767,7 @@ TEST_CASE("a group draws into the host's pixels, which keep each revision's cont
     PrGpuDevice* device = nullptr;
     REQUIRE(gpuDeviceCreate(PrGpuBackend_Memory, nullptr, &device) == PrStatus_Ok);
     PrDrawCpuOptions options = prDrawCpuOptionsDefault();
-    options.device = device;
-    PrDrawRenderer* renderer = prDrawCpuCreate(&options);
+    PrDrawRenderer* renderer = prDrawCpuCreate(device, &options);
     REQUIRE(renderer != nullptr);
     Target held = target(4, 4);
     PrGpuTexture texture{};
@@ -1830,8 +1828,7 @@ TEST_CASE("a texture of the device draws as a source, read in place, and again a
     PrGpuDevice* device = nullptr;
     REQUIRE(gpuDeviceCreate(PrGpuBackend_Memory, nullptr, &device) == PrStatus_Ok);
     PrDrawCpuOptions options = prDrawCpuOptionsDefault();
-    options.device = device;
-    PrDrawRenderer* renderer = prDrawCpuCreate(&options);
+    PrDrawRenderer* renderer = prDrawCpuCreate(device, &options);
     REQUIRE(renderer != nullptr);
     // A texture of 2 by 1 BGRA texels, red then blue.
     PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Bgra8, PrUVec2{2, 1}, PrGpuTextureUsageFlag_Sampled);

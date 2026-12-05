@@ -28,6 +28,7 @@
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
 #include "pr/font_bundle.h"
+#include "pr/font_select.h"
 #include "pr/gpu.h"
 #include "pr/gpu_select.h"
 #include "pr/image.h"
@@ -42,7 +43,9 @@
 #include "pr/string_ops.h"
 #include "pr/svg_glyph.h"
 #include "pr/task.h"
+#include "pr/task_select.h"
 #include "pr/text.h"
+#include "pr/text_select.h"
 #include "pr/texture_cache.h"
 #include "pr/ui.h"
 #include "pr/vterm.h"
@@ -385,6 +388,7 @@ bool start(void* context, PrApp*) {
     model.app = t.app;
     model.host = TerminalHost{.open = openTerminalWindow, .close = closeTerminalWindow, .context = &t};
     model.fonts = t.fonts;
+    model.shaper = t.shaper;
     model.compress = t.compress;
     model.images = t.images;
     openApp(model);

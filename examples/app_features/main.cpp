@@ -18,6 +18,7 @@
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
 #include "pr/font_bundle.h"
+#include "pr/font_select.h"
 #include "pr/font_set.h"
 #include "pr/gpu.h"
 #include "pr/gpu_select.h"
@@ -34,7 +35,9 @@
 #include "pr/layout_tree.h"
 #include "pr/print.h"
 #include "pr/svg_glyph.h"
+#include "pr/task_select.h"
 #include "pr/text.h"
+#include "pr/text_select.h"
 #include "pr/texture_cache.h"
 #include "pr/ui.h"
 

@@ -92,24 +92,6 @@ typedef struct PrWebSocketDesc {
     void* PR_NULLABLE context;
 } PrWebSocketDesc;
 
-// The library's backends of sources, which the build turns on (README.md), and Default, the first that the build has.
-enum {
-    PrWebSocketNetworkBackend_Default,
-    PrWebSocketNetworkBackend_Builtin,
-    PrWebSocketNetworkBackend_Count,
-};
-typedef uint8_t PrWebSocketNetworkBackend;
-
-// Returns the backend that `name` names, as prWebSocketNetworkBackendName spells it, ignoring case, or Count if it
-// names none.
-PrWebSocketNetworkBackend prWebSocketNetworkBackendFromName(PrStringView name);
-
-// Returns the name of a backend in lowercase, as a command line spells it.
-PrStringView prWebSocketNetworkBackendName(PrWebSocketNetworkBackend backend);
-
-// Returns true if the build has the backend. The build has Default if it has any backend.
-bool prWebSocketNetworkBackendIsBuilt(PrWebSocketNetworkBackend backend);
-
 // What a source runs on. Every backend takes the same description, so that an application creates its sockets with the
 // same code on every platform.
 typedef struct PrWebSocketNetworkDesc {
@@ -122,11 +104,6 @@ typedef struct PrWebSocketNetworkDesc {
     const PrByteView* PR_NULLABLE anchors;
     uint32_t anchorCount;
 } PrWebSocketNetworkDesc;
-
-// Creates a source by the backend, as `desc` describes. A backend's own header documents how it connects. Returns null
-// if the build does not have the backend. `desc`'s network and TLS source must outlive the source.
-PrWebSocketNetwork* PR_NULLABLE prWebSocketNetworkCreate(PrWebSocketNetworkBackend backend,
-    const PrWebSocketNetworkDesc* desc);
 
 // Frees the source. Its sockets must be destroyed first. Called on the network's loop, outside the callbacks of its
 // sockets.

@@ -24,7 +24,7 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// A source of fetches, created by prFetchNetworkCreate or by its backend's own constructor.
+// A network that performs fetches, created by prFetchNetworkCreate (pr/fetch_select.h) or by a backend's constructor.
 typedef struct PrFetchNetwork PrFetchNetwork;
 
 // The blob URLs that a source answers.
@@ -217,6 +217,45 @@ typedef struct PrFetchCorpCheckDesc {
 // Returns true if the cross-origin resource policy check allows the response to be used.
 bool prFetchCrossOriginResourcePolicyAllows(const PrFetchCorpCheckDesc* desc);
 
+// Returns true if a response with the `count` headers in `headers` passes the CORS check (fetch/#cors-check) for a
+// request with credentials mode `credentials` and serialized origin `origin` (fetch/#serializing-a-request-origin). If
+// the response repeats a CORS header, the combined value matches nothing, so the check fails.
+bool prFetchPassesCors(const PrFetchHeader* PR_NULLABLE headers, uint32_t count, PrFetchCredentials credentials,
+    PrStringView origin);
+
+// Returns true if the response's request includes credentials (fetch/#response-request-includes-credentials). This
+// requires a credentials mode that includes credentials for the URL's origin, and an embedder policy that allows them
+// (fetch/#cross-origin-embedder-policy-allows-credentials). The credentialless policy disallows them for a cross-origin
+// no-cors request.
+bool prFetchIncludesCredentials(PrFetchCredentials credentials, PrFetchMode mode, PrFetchEmbedderPolicy embedderPolicy,
+    PrFetchResponseType tainting);
+
+// The facts about a response that main fetch checks before a fetcher delivers it (fetch/#main-fetch).
+typedef struct PrFetchResponseCheck {
+    PrStringView url;                       // the response's URL
+    const PrFetchHeader* PR_NULLABLE headers;
+    uint32_t headerCount;
+
+    // `origin` is the request's serialized origin, "null" for an opaque origin, which the cross-origin resource policy
+    // check reads. `corsOrigin` is the origin that the CORS check compares, which is also "null" if the request's
+    // origin is tainted (fetch/#serializing-a-request-origin).
+    PrStringView origin;
+    PrStringView corsOrigin;
+
+    PrFetchDestination destination;
+    PrFetchCredentials credentials;
+    PrFetchEmbedderPolicy embedderPolicy;   // the embedder policy of the request's client
+    PrFetchResponseType tainting;           // the response tainting (fetch/#concept-request-response-tainting)
+    bool includesCredentials;               // as computed by prFetchIncludesCredentials
+    bool redirectFollowed;                  // a redirect that the fetch will follow, not the final response
+} PrFetchResponseCheck;
+
+// Returns true if a fetcher may deliver the response. A response to a CORS request must pass the CORS check
+// (prFetchPassesCors). An opaque response must pass the cross-origin resource policy check
+// (prFetchCrossOriginResourcePolicyAllows). The final response must have a MIME type that its destination accepts
+// (prFetchIsBlockedByMimeType). If the response is refused, the fetch fails with a network error.
+bool prFetchAdmitsResponse(const PrFetchResponseCheck* check);
+
 // A request (fetch/#concept-request).
 typedef struct PrFetchRequestDesc {
     PrStringView url;           // an absolute URL
@@ -248,24 +287,6 @@ typedef struct PrFetchRequestDesc {
     // (fetch/#cross-origin-embedder-policy-allows-credentials).
     PrFetchEmbedderPolicy embedderPolicy;
 } PrFetchRequestDesc;
-
-// The library's backends of fetchers, which the build turns on (README.md), and Default, the first that the build has.
-enum {
-    PrFetchNetworkBackend_Default,
-    PrFetchNetworkBackend_Builtin,
-    PrFetchNetworkBackend_Count,
-};
-typedef uint8_t PrFetchNetworkBackend;
-
-// Returns the backend that `name` names, as prFetchNetworkBackendName spells it, ignoring case, or Count if it names
-// none.
-PrFetchNetworkBackend prFetchNetworkBackendFromName(PrStringView name);
-
-// Returns the name of a backend in lowercase, as a command line spells it.
-PrStringView prFetchNetworkBackendName(PrFetchNetworkBackend backend);
-
-// Returns true if the build has the backend. The build has Default if it has any backend.
-bool prFetchNetworkBackendIsBuilt(PrFetchNetworkBackend backend);
 
 // The engine's default User-Agent value (fetch/#default-user-agent-value), which a fetcher sends if its host gives
 // none.
@@ -302,10 +323,6 @@ typedef struct PrFetchNetworkDesc {
     // kPrFetchDefaultUserAgent, and the empty view sends none.
     PrStringView userAgent;
 } PrFetchNetworkDesc;
-
-// Creates a fetcher by the backend, as `desc` describes. A backend's own header documents what it fetches. Returns null
-// if the build does not have the backend. `desc`'s HTTP source, codec and store must outlive the fetcher.
-PrFetchNetwork* PR_NULLABLE prFetchNetworkCreate(PrFetchNetworkBackend backend, const PrFetchNetworkDesc* desc);
 
 // Frees the source. Its fetches must be destroyed first. Called on the network's loop, outside the callbacks of its
 // fetches.
@@ -469,6 +486,28 @@ bool prFetchIsCorsSafelistedRequestHeader(PrStringView name, PrStringView value)
 // Returns true if `name` is Accept, Accept-Language, Content-Language or Content-Type
 // (fetch/#no-cors-safelisted-request-header-name).
 bool prFetchIsNoCorsSafelistedRequestHeaderName(PrStringView name);
+
+// An owned list of headers, for fetchers that need to keep headers. It copies the names and values, keeps them in the
+// order they were added, and hands them out as views, which remain valid until the list changes.
+typedef struct PrFetchHeaders PrFetchHeaders;
+
+// Creates an empty header list, or frees one.
+PrFetchHeaders* prFetchHeadersCreate(void);
+void prFetchHeadersDestroy(PrFetchHeaders* PR_NULLABLE headers);
+
+// Adds a copy of one header, or of each of `count` headers.
+void prFetchHeadersAdd(PrFetchHeaders* headers, PrStringView name, PrStringView value);
+void prFetchHeadersAppend(PrFetchHeaders* headers, const PrFetchHeader* PR_NULLABLE items, uint32_t count);
+
+// Removes every header, keeping the allocated storage.
+void prFetchHeadersClear(PrFetchHeaders* headers);
+
+// Returns the number of headers, and the headers in order, or null if there are none.
+uint32_t prFetchHeadersCount(const PrFetchHeaders* headers);
+const PrFetchHeader* PR_NULLABLE prFetchHeadersItems(const PrFetchHeaders* headers);
+
+// Returns the value of the first header named `name`, or the null view if there is none.
+PrStringView prFetchHeadersFind(const PrFetchHeaders* headers, PrStringView name);
 
 // Returns the values of the headers in `headers` named `name`, combined as getting a header combines them
 // (fetch/#concept-header-list-get), or the null string if there are none. The caller releases the string with

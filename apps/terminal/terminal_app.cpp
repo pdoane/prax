@@ -10,6 +10,7 @@
 #include "pr/layout_query.h"
 #include "pr/layout_tree.h"
 #include "pr/print.h"
+#include "pr/process_select.h"
 
 namespace terminal {
 
@@ -247,6 +248,7 @@ void openTab(TerminalWindow& w) {
     PrTerminalDesc desc{
         .app = app.app,
         .font = fontOf(app),
+        .shaper = app.shaper,
         .launcher = app.launcher,
         .program = app.program,
         .arguments = arguments.isEmpty() ? nullptr : &arguments[0],

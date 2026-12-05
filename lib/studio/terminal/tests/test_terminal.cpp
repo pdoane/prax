@@ -10,12 +10,14 @@
 #include "pr/environment.h"
 #include "pr/file.h"
 #include "pr/float.h"
+#include "pr/font_select.h"
 #include "pr/function.h"
 #include "pr/kit_theme.h"
 #include "pr/layout_frame.h"
 #include "pr/min_max.h"
 #include "pr/process.h"
 #include "pr/process_backend.h"
+#include "pr/process_select.h"
 #include "pr/raw_array.h"
 #include "pr/span.h"
 #include "pr/string.h"
@@ -262,6 +264,7 @@ struct Term {
         PrTerminalDesc desc{
             .app = window != nullptr ? prAppWindowApp(window) : nullptr,
             .font = font(13),
+            .shaper = f.shaper,
             .launcher = launcher,
             .program = program,
             .arguments = arguments.data(),

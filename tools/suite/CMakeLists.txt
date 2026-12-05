@@ -4,15 +4,19 @@
 add_library(suite_render STATIC suite_render.cpp)
 target_include_directories(suite_render PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(suite_render PUBLIC prax::font PRIVATE prax::core_cpp prax::color pr_warnings)
+target_link_libraries(suite_render PRIVATE prax::font_select)
 
 # The reftest harness, which the runners of every suite that compares renders drive: tools/suite/wpt/wpt.py and
 # tools/suite/reftest.py.
 pr_harness(reftest prax::svg reftest.cpp)
 target_compile_definitions(reftest PRIVATE PR_ROOT_DIR="${PROJECT_SOURCE_DIR}")
-target_link_libraries(reftest PRIVATE prax::compress_select prax::image_select prax::texture prax::gpu harness_png
+target_link_libraries(reftest PRIVATE prax::compress_select prax::image_select prax::texture harness_png
                                       prax::dom prax::draw draw_compare
                                       suite_render prax::image prax::compress prax::lottie
                                       prax::font prax::text prax::url)
+target_link_libraries(reftest PRIVATE prax::font_select)
+target_link_libraries(reftest PRIVATE prax::text_select)
+target_link_libraries(reftest PRIVATE prax::draw_cpu prax::gpu_memory)
 
 add_subdirectory(markdown)
 add_subdirectory(lottie)

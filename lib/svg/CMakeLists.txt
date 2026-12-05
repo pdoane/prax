@@ -56,8 +56,12 @@ if (PR_DEVELOP)
     # pixels is rendered on the CPU.
     target_link_libraries(svg_tests PRIVATE prax::compress_select prax::image_select prax::task prax::texture
                                             prax::css prax::dom prax::draw prax::font prax::geom
-                                            prax::path prax::text
+                                            prax::path
                                            )
+    target_link_libraries(svg_tests PRIVATE prax::text_kb prax::text_select)
+    target_link_libraries(svg_tests PRIVATE prax::task_select)
+    target_link_libraries(svg_tests PRIVATE harness_textures)
+    target_link_libraries(svg_tests PRIVATE prax::draw_cpu prax::draw_svg)
     target_compile_definitions(svg_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
     # lib/draw's SVG writer, read back.
     if (PR_DRAW_SVG)

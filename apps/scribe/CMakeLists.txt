@@ -6,7 +6,10 @@ target_link_libraries(scribe_editor PUBLIC prax::app prax::process prax::syntax 
                                            prax::studio_terminal prax::studio_text_editor prax::layout prax::ui
                                            prax::core_cpp
                                     PRIVATE pr_warnings prax::color)
-if (PR_SYNTAX_TREESITTER)
+target_link_libraries(scribe_editor PRIVATE prax::process_select)
+target_link_libraries(scribe_editor PRIVATE prax::syntax_select)
+# The tests of the languages' colors run where the build includes tree-sitter's languages.
+if (TARGET pr_syntax_treesitter)
     target_compile_definitions(scribe_editor PUBLIC SCRIBE_HAS_TREESITTER)
 endif()
 
@@ -14,9 +17,13 @@ pr_app(scribe main.cpp FONT_BUNDLES NotoMono NerdFontSymbols)
 target_link_libraries(scribe PRIVATE prax::compress_select prax::image_select scribe_editor prax::app prax::app_select
                                      prax::draw prax::draw_select prax::gpu prax::gpu_select prax::layout prax::task
                                      prax::studio_kit prax::svg prax::texture prax::font_bundle prax::text prax::ui)
+target_link_libraries(scribe PRIVATE prax::font_select)
+target_link_libraries(scribe PRIVATE prax::text_select)
+target_link_libraries(scribe PRIVATE prax::task_select)
 
 if (PR_DEVELOP)
     pr_module_tests(scribe_editor tests/test_scribe.cpp)
     target_link_libraries(scribe_editor_tests PRIVATE kit_fixture prax::font prax::layout prax::process prax::text
                                                       prax::ui prax::url)
+    target_link_libraries(scribe_editor_tests PRIVATE prax::process_select)
 endif()

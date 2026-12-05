@@ -1,4 +1,5 @@
 #include "pr/draw_cpu.h"
+#include "pr/gpu_memory.h"
 
 int prTestDrawCpuCApi(void);
 
@@ -6,7 +7,8 @@ int prTestDrawCpuCApi(void);
 int prTestDrawCpuCApi(void) {
     uint8_t bytes[4] = {0};
     PrPixels pixels = {bytes, 4, {1, 1}};
-    PrDrawRenderer* renderer = prDrawCpuCreate(NULL);
+    PrGpuDevice* device = prGpuMemoryCreate(NULL);
+    PrDrawRenderer* renderer = prDrawCpuCreate(device, NULL);
     PrDrawList* list = prDrawListCreate();
     PrColor16 white = PR_COLOR16(1, 1, 1, 1);
     PrRect all = {0, 0, 1, 1};
@@ -15,5 +17,6 @@ int prTestDrawCpuCApi(void) {
     int result = status != PrStatus_Ok || bytes[3] != 255;
     prDrawListRelease(list);
     prDrawRendererDestroy(renderer);
+    prGpuDeviceDestroy(device);
     return result;
 }

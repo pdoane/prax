@@ -2,63 +2,8 @@
 
 #include "pr/font_hinter.h"
 
-#include "pr/ascii.h"
 #include "pr/assert.h"
 #include "pr/font_hinter_backend.h"
-
-#if defined(PR_FONT_HAS_FREETYPE)
-#include "pr/font_freetype.h"
-#endif
-
-namespace pr_impl {
-
-namespace {
-
-constexpr PrStringView kBackendNames[PrFontHinterBackend_Count] = {"default", "freetype"};
-
-// The backends that the build has, which Default creates the first of, and then Default, so that a build without
-// backends creates none.
-constexpr PrFontHinterBackend kBuilt[] = {
-#if defined(PR_FONT_HAS_FREETYPE)
-    PrFontHinterBackend_FreeType,
-#endif
-    PrFontHinterBackend_Default,
-};
-
-} // namespace
-
-} // namespace pr_impl
-
-using namespace pr_impl;
-
-PrFontHinterBackend prFontHinterBackendFromName(PrStringView name) {
-    for (PrFontHinterBackend backend = 0; backend < PrFontHinterBackend_Count; ++backend) {
-        if (prAsciiEqualsFold(kBackendNames[backend], name))
-            return backend;
-    }
-    return PrFontHinterBackend_Count;
-}
-
-PrStringView prFontHinterBackendName(PrFontHinterBackend backend) {
-    return backend < PrFontHinterBackend_Count ? kBackendNames[backend] : PrStringView{};
-}
-
-bool prFontHinterBackendIsBuilt(PrFontHinterBackend backend) {
-    for (PrFontHinterBackend built : kBuilt) {
-        if (built != PrFontHinterBackend_Default && (built == backend || backend == PrFontHinterBackend_Default))
-            return true;
-    }
-    return false;
-}
-
-PrFontHinter* PR_NULLABLE prFontHinterCreate(PrFontHinterBackend backend) {
-    switch (backend == PrFontHinterBackend_Default ? kBuilt[0] : backend) {
-#if defined(PR_FONT_HAS_FREETYPE)
-        case PrFontHinterBackend_FreeType: return prFontFreeTypeCreate();
-#endif
-        default: return nullptr;
-    }
-}
 
 void prFontHinterDestroy(PrFontHinter* PR_NULLABLE hinter) {
     if (hinter != nullptr && hinter->destroyFn != nullptr)

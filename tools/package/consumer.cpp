@@ -4,8 +4,10 @@
 
 #include "pr/draw_list.h"
 #include "pr/font_hinter.h"
+#include "pr/font_select.h"
 #include "pr/html_quickjs.h"
 #include "pr/text.h"
+#include "pr/text_select.h"
 
 #include <stdio.h>
 

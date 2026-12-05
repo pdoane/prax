@@ -65,32 +65,6 @@ typedef struct PrMediaAudioChunk {
     bool ended;             // no frames follow until the decoder seeks
 } PrMediaAudioChunk;
 
-// The library's codec backends, which the build turns on (README.md), and Default. Default is the first backend in the
-// build whose constructor succeeds, trying the platform's own first.
-enum {
-    PrMediaCodecBackend_Default,
-    PrMediaCodecBackend_Apple,      // AVFoundation
-    PrMediaCodecBackend_Windows,    // Media Foundation
-    PrMediaCodecBackend_Web,        // a web page's video element
-    PrMediaCodecBackend_Builtin,
-    PrMediaCodecBackend_Count,
-};
-typedef uint8_t PrMediaCodecBackend;
-
-// Returns the backend that `name` names, as prMediaCodecBackendName spells it, ignoring case, or Count if it names
-// none.
-PrMediaCodecBackend prMediaCodecBackendFromName(PrStringView name);
-
-// Returns the name of a backend in lowercase, as a command line spells it.
-PrStringView prMediaCodecBackendName(PrMediaCodecBackend backend);
-
-// Returns true if the build has the backend. The build has Default if it has any backend.
-bool prMediaCodecBackendIsBuilt(PrMediaCodecBackend backend);
-
-// Creates a codec by the backend. A backend's own header documents what it reads. Returns null if the build does not
-// have the backend, or the backend's constructor fails.
-PrMediaCodec* PR_NULLABLE prMediaCodecCreate(PrMediaCodecBackend backend);
-
 // Frees the codec. Its decoders must be destroyed first.
 void prMediaCodecDestroy(PrMediaCodec* PR_NULLABLE codec);
 

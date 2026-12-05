@@ -1,6 +1,7 @@
 #include "pr/array.h"
 #include "pr/callback.h"
 #include "pr/http.h"
+#include "pr/http_select.h"
 #include "pr/lock.h"
 #include "pr/net_sockets.h"
 #include "pr/string.h"
@@ -8,6 +9,7 @@
 #include "pr/thread.h"
 #include "pr/time.h"
 #include "pr/websocket.h"
+#include "pr/websocket_select.h"
 
 #include "apps/alchemy/comfy_client.h"
 #include "tools/harness/net_peer.h"

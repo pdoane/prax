@@ -63,8 +63,10 @@ endif()
 if (PR_DEVELOP)
     # What the tests of lib/html host without a script engine: a fetcher that they answer, and modules that they parse.
     add_library(html_test_fetch STATIC tests/support/html_test_fetch.cpp)
-    target_link_libraries(html_test_fetch PUBLIC prax::dom prax::html prax::fetch prax::net
+    target_link_libraries(html_test_fetch PUBLIC prax::dom prax::html
                                           PRIVATE prax::core_cpp pr_warnings prax::url)
+    target_link_libraries(html_test_fetch PUBLIC prax::net_null)
+    target_link_libraries(html_test_fetch PUBLIC prax::fetch)
     pr_module_tests(html
         tests/test_html_page.cpp
         tests/test_html_browsing_context.cpp
@@ -86,14 +88,17 @@ if (PR_DEVELOP)
     # A browsing context's fetches on a network whose loop is a thread of its own, over the platform's sockets.
     if (PR_NET_SOCKETS AND PR_PLATFORM_THREADS)
         target_sources(html_tests PRIVATE tests/test_html_fetch_thread.cpp)
+        target_link_libraries(html_tests PRIVATE prax::net_sockets)
     endif()
-    # Rendering sets text with HarfBuzz in the fonts the checkout holds. The fetches of a browsing context run on a
-    # network whose loop is a thread of its own.
-    target_link_libraries(html_tests PRIVATE prax::texture prax::compress_select prax::image_select prax::app prax::css prax::text
-                                             prax::image prax::compress
-                                             prax::draw prax::dom prax::font prax::layout
-                                             prax::markdown html_test_fetch prax::task prax::locale
-                                             prax::net prax::fetch prax::svg prax::url)
+    # Rendering shapes text with HarfBuzz, using the fonts in the checkout.
+    target_link_libraries(html_tests PRIVATE prax::texture prax::compress_select prax::image_select prax::app
+                                     prax::css prax::image prax::compress prax::draw prax::dom prax::font
+                                     prax::layout prax::markdown html_test_fetch prax::task prax::locale prax::fetch
+                                     prax::svg prax::url)
+    target_link_libraries(html_tests PRIVATE prax::text_harfbuzz)
+    target_link_libraries(html_tests PRIVATE prax::task_builtin prax::task_select)
+    target_link_libraries(html_tests PRIVATE harness_textures)
+    target_link_libraries(html_tests PRIVATE prax::draw_cpu prax::fetch)
     target_compile_definitions(html_tests PRIVATE
         PR_FONTS_DIR="${PR_TEST_FONTS_DIR}"
         PR_HTML5LIB_DIR="${PR_TEST_HTML5LIB_DIR}"
@@ -118,21 +123,25 @@ if (PR_DEVELOP)
 
     # The style benchmark's cases through the C API, which ./dev.sh bench restyle runs beside the shell's.
     pr_harness(style_bench prax::html tests/style_bench.cpp)
-    target_link_libraries(style_bench PRIVATE prax::text prax::css prax::layout)
+    target_link_libraries(style_bench PRIVATE prax::css prax::layout)
+    target_link_libraries(style_bench PRIVATE prax::text_harfbuzz)
     target_compile_definitions(style_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
 
     # What a frame costs after each kind of change, and loading a page in pieces, which ./dev.sh bench frame runs.
     pr_harness(frame_bench prax::html tests/frame_bench.cpp)
-    target_link_libraries(frame_bench PRIVATE prax::text prax::css  prax::layout)
+    target_link_libraries(frame_bench PRIVATE prax::css  prax::layout)
+    target_link_libraries(frame_bench PRIVATE prax::text_harfbuzz)
     target_compile_definitions(frame_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
     pr_harness(list_bench prax::html tests/list_bench.cpp)
-    target_link_libraries(list_bench PRIVATE prax::text prax::css prax::layout)
+    target_link_libraries(list_bench PRIVATE prax::css prax::layout)
+    target_link_libraries(list_bench PRIVATE prax::text_harfbuzz)
     target_compile_definitions(list_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
 
     # Printing a long generated document and writing it as PDF and SVG, which ./dev.sh bench print runs.
     pr_harness(print_bench prax::html tests/print_bench.cpp)
-    target_link_libraries(print_bench PRIVATE prax::compress_select prax::text prax::draw prax::draw_select
+    target_link_libraries(print_bench PRIVATE prax::compress_select prax::draw prax::draw_select
                                               prax::compress prax::layout)
+    target_link_libraries(print_bench PRIVATE prax::text_harfbuzz)
     target_compile_definitions(print_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
 
     # The selector benchmark's cases through the C API, which ./dev.sh bench selectors runs beside the shell's.
@@ -156,6 +165,8 @@ if (PR_DEVELOP)
                                                          prax::dom prax::dom_quickjs prax::fetch prax::html prax::net
                                                          prax::svg_quickjs prax::mathml_quickjs prax::url_quickjs
                                                          prax::webidl_quickjs_cpp Threads::Threads)
+        target_link_libraries(html_quickjs_tests PRIVATE prax::net_null)
+        target_link_libraries(html_quickjs_tests PRIVATE prax::fetch)
         target_compile_definitions(html_quickjs_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
         pr_add_test(html_js_timers COMMAND pr_shell --html ${CMAKE_CURRENT_SOURCE_DIR}/tests/timers.html
                     PASS "timer host tests passed" TIMEOUT 10)

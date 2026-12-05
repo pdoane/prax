@@ -10,8 +10,10 @@
 #include "pr/layout_query.h"
 #include "pr/layout_tree.h"
 #include "pr/process.h"
+#include "pr/process_select.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
+#include "pr/syntax.h"
 #include "pr/text_editor.h"
 #include "pr/text_font.h"
 #include "pr/thread.h"
@@ -544,7 +546,7 @@ TEST_CASE("text editor: breakpoints follow their lines, and go with a removed li
 }
 
 TEST_CASE("text editor: a debugging session stops at a breakpoint, steps, shows its stack and variables, and ends" *
-        doctest::skip(!prProcessBackendIsBuilt(PrProcessBackend_Default))) {
+        doctest::skip(!prBackendIsBuilt(prProcessSelectInterface(), PrProcessBackend_Default))) {
     Editor e;
     PrStringView arguments[] = {TEXT_EDITOR_TESTS_DIR "/fake_debug_adapter.py"};
     PrTextEditorDebuggerDesc debugger{
@@ -652,7 +654,7 @@ TEST_CASE("text editor: a document's language is the language of its media type"
 }
 
 TEST_CASE("text editor: a language server's diagnostics, hover and definition reach the document" *
-        doctest::skip(!prProcessBackendIsBuilt(PrProcessBackend_Default))) {
+        doctest::skip(!prBackendIsBuilt(prProcessSelectInterface(), PrProcessBackend_Default))) {
     Editor e;
     PrStringView languages[] = {"c"};
     PrStringView arguments[] = {TEXT_EDITOR_TESTS_DIR "/fake_language_server.py"};

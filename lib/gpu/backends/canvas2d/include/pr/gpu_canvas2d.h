@@ -6,10 +6,10 @@
 // A swap chain presents to a surface of PrSurfaceKind_HtmlCanvas. Its textures are that canvas itself, so what is drawn
 // through the canvas shows without a copy. They hold Rgba8 in sRGB for every intent, and the canvas shows them opaque.
 //
-// A PrGpuCanvas is an index into `prGpuCanvases`, a table that the page's side of the backend keeps (gpu_canvas2d.js).
-// An entry either holds `canvas`, an OffscreenCanvas or a canvas element, and `context`, its 2D context, or it holds an
-// image that a context can draw, such as a VideoFrame, as `canvas` and no context. Page code that uses the table names
-// it as a dependency of its library (`__deps: ["$prGpuCanvases"]`).
+// A PrGpuCanvas is an index into `prGpuCanvases`, a table that lib/gpu's page code keeps (gpu_canvas.js). An entry
+// either holds `canvas`, an OffscreenCanvas or a canvas element, and `context`, its 2D context, or it holds an image
+// that a context can draw, such as a VideoFrame, as `canvas` and no context. Page code that uses the table names it as
+// a dependency of its library (`__deps: ["$prGpuCanvases"]`), and links lib/gpu.
 //
 // The device imports PrGpuImportKind_WebImage images. The handle is the PrGpuCanvas of an image's entry, which page
 // code made (prGpuCanvasAddImage). The texture's copy is a reference of its own to the image: a clone of a VideoFrame,

@@ -8,6 +8,7 @@
 #include "pr/mem.h"
 #include "pr/mutex.h"
 #include "pr/task.h"
+#include "pr/task_select.h"
 #include "pr/texture.h"
 #include "pr/texture_cache.h"
 #include "pr/thread.h"

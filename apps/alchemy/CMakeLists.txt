@@ -28,6 +28,13 @@ target_link_libraries(alchemy PRIVATE prax::compress_select prax::image_select a
                                       prax::image prax::studio_command prax::text prax::texture
                                       prax::studio_kit prax::draw prax::ui prax::net prax::http prax::tls prax::websocket
                                       prax::core_cpp)
+target_link_libraries(alchemy PRIVATE prax::font_select)
+target_link_libraries(alchemy PRIVATE prax::text_select)
+target_link_libraries(alchemy PRIVATE prax::tls_select)
+target_link_libraries(alchemy PRIVATE prax::net_select)
+target_link_libraries(alchemy PRIVATE prax::websocket_select)
+target_link_libraries(alchemy PRIVATE prax::http_select)
+target_link_libraries(alchemy PRIVATE prax::task_select)
 
 if (PR_DEVELOP)
     pr_module_tests(alchemy_studio
@@ -44,4 +51,6 @@ if (PR_DEVELOP)
     # The client's tests, which talk to the fake ComfyUI server of tools/harness/net_peer.py.
     pr_net_tests(alchemy_comfy_tests tests/test_comfy_client.cpp)
     target_link_libraries(alchemy_comfy_tests PRIVATE alchemy_studio prax::http prax::websocket)
+    target_link_libraries(alchemy_comfy_tests PRIVATE prax::websocket_select)
+    target_link_libraries(alchemy_comfy_tests PRIVATE prax::http_select)
 endif()

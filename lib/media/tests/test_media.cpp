@@ -1,6 +1,7 @@
 #include "pr/array.h"
 #include "pr/media.h"
 #include "pr/media_audio.h"
+#include "pr/media_select.h"
 #include "pr/thread.h"
 
 #include "tools/harness/test.h"
@@ -15,13 +16,13 @@ TEST_CASE("the public header compiles as C") {
 
 TEST_CASE("a backend is named as a command line spells it, and Default is built if any backend is") {
     for (PrMediaCodecBackend backend = 0; backend < PrMediaCodecBackend_Count; ++backend)
-        CHECK(prMediaCodecBackendFromName(prMediaCodecBackendName(backend)) == backend);
-    CHECK(prMediaCodecBackendFromName("BUILTIN") == PrMediaCodecBackend_Builtin);
-    CHECK(prMediaCodecBackendFromName("none") == PrMediaCodecBackend_Count);
-    bool any = prMediaCodecBackendIsBuilt(PrMediaCodecBackend_Apple) ||
-        prMediaCodecBackendIsBuilt(PrMediaCodecBackend_Windows) ||
-        prMediaCodecBackendIsBuilt(PrMediaCodecBackend_Builtin);
-    CHECK(prMediaCodecBackendIsBuilt(PrMediaCodecBackend_Default) == any);
+        CHECK(prBackendFromName(prMediaCodecSelectInterface(), prBackendName(prMediaCodecSelectInterface(), backend)) == backend);
+    CHECK(prBackendFromName(prMediaCodecSelectInterface(), "BUILTIN") == PrMediaCodecBackend_Builtin);
+    CHECK(prBackendFromName(prMediaCodecSelectInterface(), "none") == PrMediaCodecBackend_Count);
+    bool any = prBackendIsBuilt(prMediaCodecSelectInterface(), PrMediaCodecBackend_Apple) ||
+        prBackendIsBuilt(prMediaCodecSelectInterface(), PrMediaCodecBackend_Windows) ||
+        prBackendIsBuilt(prMediaCodecSelectInterface(), PrMediaCodecBackend_Builtin);
+    CHECK(prBackendIsBuilt(prMediaCodecSelectInterface(), PrMediaCodecBackend_Default) == any);
     PrMediaCodec* codec = prMediaCodecCreate(PrMediaCodecBackend_Default);
     CHECK((codec != nullptr) == any);
     prMediaCodecDestroy(codec);

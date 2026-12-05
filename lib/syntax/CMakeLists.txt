@@ -1,16 +1,17 @@
-# Syntax: the interface of languages and their syntax trees, the registry of languages and category names, and the
-# tree-sitter languages that the build turns on.
+# Syntax: the interface of languages and their syntax trees, the registry of languages and category names, the
+# tree-sitter backend's languages that the build enables, and the selector that registers them all.
 pr_library(syntax INCLUDE include
     src/syntax.cpp
 )
 target_link_libraries(pr_syntax PUBLIC prax::core prax::text_edit PRIVATE prax::core_cpp prax::mime prax::regex)
 
-# Adds the tree-sitter grammar of `language` to the syntax library, if PR_SYNTAX_LANGUAGES names it: a library of the
-# grammar's generated parser, in DIRECTORY/src, its source in the backend (syntax_treesitter_<language>.cpp), and a
+# Adds the tree-sitter grammar of `language` to the tree-sitter backend, if PR_SYNTAX_LANGUAGES names it: a library of
+# the grammar's generated parser, in DIRECTORY/src, its source in the backend (syntax_treesitter_<language>.cpp), and a
 # header, generated here, that declares the grammar's function, tree_sitter_<SYMBOL> (SYMBOL is `language` by default),
 # and holds its queries. The queries of each list are joined in order, so a query that builds on another's, as C++'s on
-# C's, lists that one first, and its own patterns, which come later, win where both name the same bytes. The library
-# defines PR_SYNTAX_HAS_<LANGUAGE> for each language that it builds in.
+# C's, lists that one first, and its own patterns, which come later, win where both name the same bytes. Each language
+# is its own object in the backend's static library, so a program that calls only some languages links only their
+# grammars. The selector defines PR_SYNTAX_HAS_<LANGUAGE> for each language that the backend builds in.
 #
 #   pr_syntax_grammar(<language> DIRECTORY <directory> [SYMBOL <name>] [HIGHLIGHTS <file>...] [INJECTIONS <file>...])
 function(pr_syntax_grammar language)
@@ -27,14 +28,14 @@ function(pr_syntax_grammar language)
         list(APPEND sources ${GRAMMAR_DIRECTORY}/src/scanner.c)
     endif()
     string(TOUPPER ${language} upper)
-    target_compile_definitions(pr_syntax PRIVATE PR_SYNTAX_HAS_${upper})
+    set_property(GLOBAL APPEND PROPERTY PR_SYNTAX_BUILT_LANGUAGES ${upper})
     set(target pr_tree_sitter_${language})
     add_library(${target} STATIC ${sources})
     target_include_directories(${target} PRIVATE ${GRAMMAR_DIRECTORY}/src)
     pr_third_party(${target})
     set_property(GLOBAL APPEND PROPERTY PR_LIBRARIES ${target})
-    target_link_libraries(pr_syntax PRIVATE ${target})
-    target_sources(pr_syntax PRIVATE backends/treesitter/src/syntax_treesitter_${language}.cpp)
+    target_link_libraries(pr_syntax_treesitter PRIVATE ${target})
+    target_sources(pr_syntax_treesitter PRIVATE backends/treesitter/src/syntax_treesitter_${language}.cpp)
 
     foreach (kind IN ITEMS HIGHLIGHTS INJECTIONS)
         set(${kind} "")
@@ -70,15 +71,11 @@ if (PR_SYNTAX_TREESITTER)
     pr_third_party(pr_tree_sitter)
     set_property(GLOBAL APPEND PROPERTY PR_LIBRARIES pr_tree_sitter)
 
-    target_sources(pr_syntax PRIVATE
-        backends/treesitter/src/syntax_treesitter.cpp
-        backends/treesitter/src/syntax_treesitter_languages.cpp
-    )
-    pr_headers(pr_syntax PUBLIC backends/treesitter/include)
-    target_compile_definitions(pr_syntax PRIVATE PR_SYNTAX_HAS_TREESITTER)
-    target_link_libraries(pr_syntax PRIVATE pr_tree_sitter)
+    # The tree-sitter backend: Prax's languages over tree-sitter's runtime, each in an object of its own.
+    pr_backend(syntax treesitter INCLUDE backends/treesitter/include SOURCES backends/treesitter/src/syntax_treesitter.cpp
+        LINK prax::regex pr_tree_sitter)
     set(PR_SYNTAX_GENERATED ${CMAKE_CURRENT_BINARY_DIR}/generated)
-    target_include_directories(pr_syntax PRIVATE ${PR_SYNTAX_GENERATED})
+    target_include_directories(pr_syntax_treesitter PRIVATE ${PR_SYNTAX_GENERATED})
 
     # The languages that the backend builds in: those that PR_SYNTAX_LANGUAGES_ONLY names, or every one
     # (cmake/dependencies_tree_sitter.cmake). The cache holds only a choice, so a build follows the languages that the
@@ -207,16 +204,25 @@ if (PR_SYNTAX_TREESITTER)
         HIGHLIGHTS ${zig}/queries/highlights.scm)
 endif()
 
+# The selector, which creates a registry of every language that the build includes. Each language has one
+# implementation, so the selector has no backend to choose.
+pr_select(syntax SET INCLUDE select/include SOURCES select/src/syntax_select.cpp)
+get_property(languages GLOBAL PROPERTY PR_SYNTAX_BUILT_LANGUAGES)
+foreach (language IN LISTS languages)
+    target_compile_definitions(pr_syntax_select PRIVATE PR_SYNTAX_HAS_${language})
+endforeach()
+
 if (PR_DEVELOP)
     pr_module_tests(syntax
         tests/test_syntax.cpp
         tests/test_syntax_c.c
     )
-    if (PR_SYNTAX_TREESITTER)
+    if (TARGET pr_syntax_treesitter)
         target_sources(syntax_tests PRIVATE
             backends/treesitter/tests/test_syntax_treesitter.cpp
             backends/treesitter/tests/test_syntax_treesitter_c.c
         )
+        target_link_libraries(syntax_tests PRIVATE prax::syntax_treesitter prax::syntax_select)
         # The tests reach each language by the media type that the classifier gives a file of it.
         target_link_libraries(syntax_tests PRIVATE prax::mime)
         # The tests check the languages that the build builds in.

@@ -328,7 +328,6 @@ struct WebgpuDevice : GpuSharedDevice {
     uint32_t page;                      // the page's id of the GPUDevice, or zero before it is ready
     bool waits;                         // the program suspends to wait for the page (prGpuWebgpuWaits)
     bool lost;
-    uint32_t errors;                    // the validation errors that the page reported
     WebgpuFeatures webgpuFeatures;
     GpuSharedTable<WebgpuResource> resources;
     GpuSharedTable<PrGpuSamplerDesc> samplers;
@@ -1559,10 +1558,6 @@ PrGpuDevice* prGpuWebgpuCreate(const PrGpuDeviceOptions* PR_NULLABLE options) {
     return d;
 }
 
-uint32_t prGpuWebgpuValidationErrors(const PrGpuDevice* device) {
-    return webgpuOf(device)->errors;
-}
-
 EMSCRIPTEN_KEEPALIVE void prGpuWebgpuCreated(void* device, uint32_t page, uint32_t maxTextureSize,
         uint32_t storageOffsetAlignment, uint32_t features) {
     WebgpuDevice* d = static_cast<WebgpuDevice*>(device);
@@ -1595,5 +1590,5 @@ EMSCRIPTEN_KEEPALIVE void prGpuWebgpuLost(void* device) {
 }
 
 EMSCRIPTEN_KEEPALIVE void prGpuWebgpuError(void* device) {
-    ++static_cast<WebgpuDevice*>(device)->errors;
+    static_cast<WebgpuDevice*>(device)->validationErrors.fetchAdd(1);
 }

@@ -9,16 +9,15 @@
 #include "pr/float.h"
 #include "pr/hash.h"
 #include "pr/kit_command.h"
-#if defined(SCRIBE_HAS_TREESITTER)
-#include "pr/syntax_treesitter_languages.h"
-#endif
 #include "pr/kit_menu.h"
 #include "pr/kit_text.h"
 #include "pr/kit_theme.h"
 #include "pr/layout_frame.h"
 #include "pr/layout_query.h"
 #include "pr/layout_tree.h"
+#include "pr/process_select.h"
 #include "pr/string.h"
+#include "pr/syntax_select.h"
 
 namespace scribe {
 
@@ -307,10 +306,7 @@ String statusLine(Scribe& s) {
 void openEditor(Scribe& s) {
     s.commands = prCommandRegistryCreate();
     s.keymap = prCommandKeymapCreate();
-    s.languages = prSyntaxRegistryCreate();
-#if defined(SCRIBE_HAS_TREESITTER)
-    prSyntaxTreeSitterAddLanguages(s.languages);
-#endif
+    s.languages = prSyntaxRegistryCreateDefault();
     s.menus = scribeMenus();
     s.launcher = prProcessLauncherCreate(PrProcessBackend_Default);
     PrTextEditorDesc desc{
@@ -407,6 +403,7 @@ void openTerminal(Scribe& s) {
     PrTerminalDesc desc{
         .app = s.app,
         .font = PrTextFontDesc{.set = s.fonts, .families = &mono, .familyCount = 1, .style = style},
+        .shaper = s.shaper,
         .launcher = s.launcher,
         .directory = prRawStringView(&directory),
         .scrollback = kPrTerminalScrollbackDefault,

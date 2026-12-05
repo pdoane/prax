@@ -107,6 +107,7 @@
 #include "pr/assert.h"
 #include "pr/audio_memory.h"
 #include "pr/audio_mixer.h"
+#include "pr/audio_select.h"
 #include "pr/compress.h"
 #include "pr/compress_select.h"
 #include "pr/draw_commands.h"
@@ -118,15 +119,18 @@
 #include "pr/file.h"
 #include "pr/float.h"
 #include "pr/font_hinter.h"
+#include "pr/font_select.h"
 #include "pr/gpu_select.h"
 #include "pr/image.h"
 #include "pr/image_select.h"
 #include "pr/layout_page.h"
 #include "pr/media.h"
+#include "pr/media_select.h"
 #include "pr/mem.h"
 #include "pr/string_ops.h"
 #include "pr/svg_glyph.h"
 #include "pr/text.h"
+#include "pr/text_select.h"
 #include "pr/time.h"
 
 #include "tools/harness/compare.h"
@@ -1021,20 +1025,20 @@ int main(int argc, char** argv) {
     bool virtualTime = std::find(args.begin(), args.end(), "--virtual-time") != args.end();
     for (size_t i = 0; i + 1 < args.size(); ++i) {
         if (args[i] == "--shaper") {
-            chosen = prTextShaperBackendFromName(args[i + 1]);
-            if (!prTextShaperBackendIsBuilt(chosen)) {
+            chosen = PrTextShaperBackend(prBackendFromName(prTextShaperSelectInterface(), args[i + 1]));
+            if (!prBackendIsBuilt(prTextShaperSelectInterface(), chosen)) {
                 fprintf(stderr, "--shaper names no shaper that the build has: %s\n", args[i + 1].c_str());
                 return 2;
             }
         } else if (args[i] == "--media") {
-            media = prMediaCodecBackendFromName(args[i + 1]);
-            if (!prMediaCodecBackendIsBuilt(media)) {
+            media = PrMediaCodecBackend(prBackendFromName(prMediaCodecSelectInterface(), args[i + 1]));
+            if (!prBackendIsBuilt(prMediaCodecSelectInterface(), media)) {
                 fprintf(stderr, "--media names no media codec that the build has: %s\n", args[i + 1].c_str());
                 return 2;
             }
         } else if (args[i] == "--audio") {
-            audio = prAudioOutputBackendFromName(args[i + 1]);
-            if (!prAudioOutputBackendIsBuilt(audio)) {
+            audio = PrAudioOutputBackend(prBackendFromName(prAudioOutputSelectInterface(), args[i + 1]));
+            if (!prBackendIsBuilt(prAudioOutputSelectInterface(), audio)) {
                 fprintf(stderr, "--audio names no audio output that the build has: %s\n", args[i + 1].c_str());
                 return 2;
             }
@@ -1085,9 +1089,8 @@ int main(int argc, char** argv) {
     // differently from its reference draw alike, as reftests expect.
     PrDrawCpuOptions cpuOptions = prDrawCpuOptionsDefault();
     cpuOptions.glyphPhases = true;
-    cpuOptions.device = memory;
     cpuOptions.glyphDecoder = renderers.cpuGlyphs;
-    renderers.cpu = prDrawCpuCreate(&cpuOptions);
+    renderers.cpu = prDrawCpuCreate(memory, &cpuOptions);
     renderers.cpuTextures = textures;
     PageHost host(shaper.get(), mediaCodec.get(), mixer);
     host.setRenderer(renderers.cpu);

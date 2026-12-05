@@ -48,8 +48,9 @@ function(pr_js_library target file)
     endif()
 endfunction()
 
-# Declares PR_<MODULE>_<BACKEND>, the option that builds a backend into its library. It is ON by default where
-# `default` is true, and in a development build or the examples' or the apps' wherever `supported` is true.
+# Declares PR_<MODULE>_<BACKEND>, the option that builds a backend's library, prax::<module>_<backend>. It defaults to
+# ON where `default` is true, and, in a development build or a build of the examples or apps, wherever `supported` is
+# true.
 #
 #   pr_backend_option(<option> <doc> <default> <supported>)
 function(pr_backend_option option doc default supported)

@@ -9,7 +9,6 @@
 #include "text/src/text.h"
 
 #include "pr/alloc.h"
-#include "pr/ascii.h"
 #include "pr/assert.h"
 #include "pr/atomic.h"
 #include "pr/float.h"
@@ -22,44 +21,11 @@
 #include "pr/utf8.h"
 #include "pr/vec.h"
 
-#if defined(PR_TEXT_HAS_HARFBUZZ)
-#include "pr/text_harfbuzz.h"
-#endif
-#if defined(PR_TEXT_HAS_KB)
-#include "pr/text_kb.h"
-#endif
-#if defined(PR_TEXT_HAS_CORETEXT)
-#include "pr/text_coretext.h"
-#endif
-#if defined(PR_TEXT_HAS_SIMPLE)
-#include "pr/text_simple.h"
-#endif
-
 namespace pr_impl {
 
 namespace {
 
 constexpr uint32_t kWholeRun = 0xffffffffu;
-
-constexpr PrStringView kBackendNames[PrTextShaperBackend_Count] = {"default", "harfbuzz", "kb", "coretext", "simple"};
-
-// The backends that the build has, in the order of preference, which Default creates the first of, and then Default, so
-// that a build without backends creates none.
-constexpr PrTextShaperBackend kBuilt[] = {
-#if defined(PR_TEXT_HAS_HARFBUZZ)
-    PrTextShaperBackend_HarfBuzz,
-#endif
-#if defined(PR_TEXT_HAS_KB)
-    PrTextShaperBackend_Kb,
-#endif
-#if defined(PR_TEXT_HAS_CORETEXT)
-    PrTextShaperBackend_CoreText,
-#endif
-#if defined(PR_TEXT_HAS_SIMPLE)
-    PrTextShaperBackend_Simple,
-#endif
-    PrTextShaperBackend_Default,
-};
 
 constexpr uint32_t tagOf(char a, char b, char c, char d) {
     return uint32_t(uint8_t(a)) << 24 | uint32_t(uint8_t(b)) << 16 | uint32_t(uint8_t(c)) << 8 | uint32_t(uint8_t(d));
@@ -611,44 +577,6 @@ void prTextFeatureSetApply(const PrTextFeatureSet* PR_NULLABLE set, PrTextRun* r
     run->synthesis = set->desc.synthesis;
     run->features = set->desc.features;
     run->featureCount = set->desc.featureCount;
-}
-
-PrTextShaperBackend prTextShaperBackendFromName(PrStringView name) {
-    for (PrTextShaperBackend backend = 0; backend < PrTextShaperBackend_Count; ++backend) {
-        if (prAsciiEqualsFold(kBackendNames[backend], name))
-            return backend;
-    }
-    return PrTextShaperBackend_Count;
-}
-
-PrStringView prTextShaperBackendName(PrTextShaperBackend backend) {
-    return backend < PrTextShaperBackend_Count ? kBackendNames[backend] : PrStringView{};
-}
-
-bool prTextShaperBackendIsBuilt(PrTextShaperBackend backend) {
-    for (PrTextShaperBackend built : kBuilt) {
-        if (built != PrTextShaperBackend_Default && (built == backend || backend == PrTextShaperBackend_Default))
-            return true;
-    }
-    return false;
-}
-
-PrTextShaper* PR_NULLABLE prTextShaperCreate(PrTextShaperBackend backend) {
-    switch (backend == PrTextShaperBackend_Default ? kBuilt[0] : backend) {
-#if defined(PR_TEXT_HAS_HARFBUZZ)
-        case PrTextShaperBackend_HarfBuzz: return prTextHarfBuzzCreate();
-#endif
-#if defined(PR_TEXT_HAS_KB)
-        case PrTextShaperBackend_Kb: return prTextKbCreate();
-#endif
-#if defined(PR_TEXT_HAS_CORETEXT)
-        case PrTextShaperBackend_CoreText: return prTextCoreTextCreate();
-#endif
-#if defined(PR_TEXT_HAS_SIMPLE)
-        case PrTextShaperBackend_Simple: return prTextSimpleCreate();
-#endif
-        default: return nullptr;
-    }
 }
 
 void prTextShaperDestroy(PrTextShaper* PR_NULLABLE shaper) {

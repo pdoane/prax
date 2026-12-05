@@ -13,10 +13,11 @@ lib/<module>/<layer>/             the module's layer for a language: a C layer s
                                   as cpp or quickjs_cpp. A layer is laid out like a module, with public headers in
                                   include/pr/, src and tests
 lib/<module>/tests                one doctest binary per module, plus one C translation unit of the public headers
-lib/<module>/backends/<backend>/  a backend of the module's interface, with public headers only. It is built into the
-                                  module's library when the build turns it on
-lib/<module>/backends/shared/     code that the module's backends share, laid out like a backend, with internal
-                                  headers in src. Only the module's backends and comparisons include it
+lib/<module>/backends/<backend>/  a backend of the module's interface, with public headers only. It builds the
+                                  library prax::<module>_<backend> when the backend's option is on
+lib/<module>/backends/shared/     code shared by some of the module's backends, laid out like a backend but with
+                                  internal headers in src. Each unit is a library, prax::<module>_<unit>. Only the
+                                  module's backends and comparisons include it
 lib/<module>/select/              the module's selector, the library prax::<module>_select, which creates an object of
                                   a chosen backend. Programs link it
 lib/<module>/comparisons/<name>/  a backend that wraps another implementation for comparison with the module. It is
@@ -58,11 +59,13 @@ tools/harness/                    code shared by the harnesses, the tools and th
 - A type that has a subject lives in that subject's module, however small, together with its operations. Color values
   are in `lib/color`, rectangles and transforms in `lib/geom`, and locales in `lib/locale`. The build assumes COMDAT
   folding, so functions that a consumer does not call add nothing to its binary.
-- An interface module defines a record of functions and the dispatch over it. It also holds the types that those
-  operations take and return, as `lib/app` holds displays and user preferences. Its library includes each backend that
-  the build turns on with the option `PR_<MODULE>_<BACKEND>` (README.md). The module's `CMakeLists.txt` declares each
-  backend with `pr_backend` (`cmake/backends.cmake`). With no backends, the library builds for a host that brings its
-  own.
+- An interface module defines a table of functions and the dispatch through it, along with the types that those
+  operations take and return, as `lib/app` defines displays and user preferences. Its library contains nothing else,
+  so a program that embeds Prax and supplies its own implementation links none of Prax's implementations. Each backend
+  that the build enables with its `PR_<MODULE>_<BACKEND>` option (README.md) is a separate library that links the
+  module. The module's `CMakeLists.txt` declares each backend with `pr_backend`, and each unit of code shared by some
+  backends with `pr_backend_shared` (`cmake/backends.cmake`). A shared unit is an implementation detail of Prax's
+  backends, not part of the interface: another implementation need not use it.
 - A target links each module whose headers its files include, and links publicly if a public header includes them. It
   links nothing that it does not include (`lint.py`, `module-dependency`). The link lines in a target's
   `CMakeLists.txt` therefore list its dependencies, and a new dependency shows up there. An engine library is declared
@@ -300,14 +303,24 @@ says what they must contain.
   the same formats. A program puts it in a set in place of Prax's own, or beside it. What the format libraries'
   coders share, such as the copy of an LZ77 match, lives in `lib/entropy`.
 - **Choosing a backend.** A program's `main` is its composition root: it decides how the pieces fit together, and so
-  which backends they use. A library takes its objects from its caller. It calls a backend's own constructor only if it
-  needs that particular backend, and `lint.py` lists those cases (`backend-header`).
-  A module with backends has a selector, `lib/<module>/select`, which programs link. The selector lists the backends
-  in an enum, `Pr<Interface>Backend`, whose first member is `Default` and last is `Count`. `Default` is the backend
-  that the environment variable `PR_BACKEND_<NAME>` chooses. If the variable chooses nothing, `Default` is the
-  platform's own backend, or the first one that the build includes. The selector returns the interface's descriptor
-  (`pr<Interface>SelectInterface`). `lib/backend` uses the descriptor to name the backends, to report which ones the
-  build includes, and to read the variable (`pr/backend.h`). A program takes no argument that chooses a backend.
+  which backends they use. A library never creates a backend, and a backend never creates or links another backend:
+  it receives objects from its caller and uses them through their interfaces, as a PDF writer rasterizes with the
+  renderer that its caller provides. Only a backend's own files, its module's selector, tests and programs include a
+  backend's header (`lint.py`, `backend-header`). Core is the exception: it binds its platform's backends at compile
+  time (`lib/core/src/config.h`, `PR_USER_CONFIG`), because an indirect call would cost too much for an operation as
+  small as locking a mutex.
+  An object that wraps an object from its caller, as an intercepting fetcher wraps a fetcher and a traced stream wraps a
+  stream, is not a backend. It does not choose an implementation, so it belongs in its module's library, and any
+  library may create one.
+  A program links the backend that it wants, or the module's selector, `lib/<module>/select`, which links every backend
+  that the build enables. A backend whose constructor needs something that only a program can provide, such as a
+  renderer to draw with, is `UNSELECTED`: the selector neither offers nor links it, and a program creates it with the
+  backend's own constructor. The selector lists the backends in an enum, `Pr<Interface>Backend`, whose first member is
+  `Default` and last is `Count`. `Default` uses the backend named by the environment variable `PR_BACKEND_<NAME>`, or,
+  if the variable is unset or empty, the platform's own backend or the first one that the build includes. The selector
+  returns the interface's descriptor (`pr<Interface>SelectInterface`). `lib/backend` uses the descriptor to name the
+  backends, to report which ones the build includes, and to read the variable (`pr/backend.h`). A program takes no
+  argument that chooses a backend.
   The selector's generic constructor, `pr<Interface>Create`, takes the backend as its first parameter, followed by the
   parameters of a backend's own constructor. Options that every backend shares replace a backend's own options. The
   generic constructor fails as the backend's constructor would. If the build does not include the backend, it returns

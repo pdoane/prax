@@ -2,63 +2,8 @@
 
 #include "pr/task.h"
 
-#include "pr/ascii.h"
 #include "pr/assert.h"
 #include "pr/task_backend.h"
-
-#if defined(PR_TASK_HAS_BUILTIN)
-#include "pr/task_builtin.h"
-#endif
-
-namespace pr_impl {
-
-namespace {
-
-constexpr PrStringView kBackendNames[PrTaskPoolBackend_Count] = {"default", "builtin"};
-
-// The backends that the build has, which Default creates the first of, and then Default, so that a build without
-// backends creates none.
-constexpr PrTaskPoolBackend kBuilt[] = {
-#if defined(PR_TASK_HAS_BUILTIN)
-    PrTaskPoolBackend_Builtin,
-#endif
-    PrTaskPoolBackend_Default,
-};
-
-} // namespace
-
-} // namespace pr_impl
-
-using namespace pr_impl;
-
-PrTaskPoolBackend prTaskPoolBackendFromName(PrStringView name) {
-    for (PrTaskPoolBackend backend = 0; backend < PrTaskPoolBackend_Count; ++backend) {
-        if (prAsciiEqualsFold(kBackendNames[backend], name))
-            return backend;
-    }
-    return PrTaskPoolBackend_Count;
-}
-
-PrStringView prTaskPoolBackendName(PrTaskPoolBackend backend) {
-    return backend < PrTaskPoolBackend_Count ? kBackendNames[backend] : PrStringView{};
-}
-
-bool prTaskPoolBackendIsBuilt(PrTaskPoolBackend backend) {
-    for (PrTaskPoolBackend built : kBuilt) {
-        if (built != PrTaskPoolBackend_Default && (built == backend || backend == PrTaskPoolBackend_Default))
-            return true;
-    }
-    return false;
-}
-
-PrTaskPool* PR_NULLABLE prTaskPoolCreate(PrTaskPoolBackend backend, uint32_t threads) {
-    switch (backend == PrTaskPoolBackend_Default ? kBuilt[0] : backend) {
-#if defined(PR_TASK_HAS_BUILTIN)
-        case PrTaskPoolBackend_Builtin: return prTaskBuiltinCreate(threads);
-#endif
-        default: (void)threads; return nullptr;
-    }
-}
 
 void prTaskPoolDestroy(PrTaskPool* PR_NULLABLE pool) {
     if (pool != nullptr && pool->destroyFn != nullptr)

@@ -30,31 +30,6 @@ typedef void (*PrAudioRenderFn)(void* PR_NULLABLE context, float* samples, uint3
 // A device that plays sound. Each backend provides its own constructor.
 typedef struct PrAudioOutput PrAudioOutput;
 
-// The library's backends of outputs, which the build turns on (README.md), and Default, the platform's own or else the
-// first that the build has.
-enum {
-    PrAudioOutputBackend_Default,
-    PrAudioOutputBackend_Apple,     // Core Audio
-    PrAudioOutputBackend_Windows,   // WASAPI
-    PrAudioOutputBackend_Memory,    // keeps the samples in memory
-    PrAudioOutputBackend_Count,
-};
-typedef uint8_t PrAudioOutputBackend;
-
-// Returns the backend that `name` names, as prAudioOutputBackendName spells it, ignoring case, or Count if it names
-// none.
-PrAudioOutputBackend prAudioOutputBackendFromName(PrStringView name);
-
-// Returns the name of a backend in lowercase, as a command line spells it.
-PrStringView prAudioOutputBackendName(PrAudioOutputBackend backend);
-
-// Returns true if the build has the backend. The build has Default if it has any backend.
-bool prAudioOutputBackendIsBuilt(PrAudioOutputBackend backend);
-
-// Creates an output of `format` by the backend. Returns null if the build does not have the backend, or the backend's
-// constructor fails, as it does on a system without an output device.
-PrAudioOutput* PR_NULLABLE prAudioOutputCreate(PrAudioOutputBackend backend, PrAudioFormat format);
-
 // Frees the output, which stops it first.
 void prAudioOutputDestroy(PrAudioOutput* PR_NULLABLE output);
 

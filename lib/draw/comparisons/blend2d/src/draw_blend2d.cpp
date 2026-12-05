@@ -54,7 +54,6 @@ struct CachedImage {
 
 struct Blend2dBackend : PrDrawRenderer {
     PrGpuDevice* device;
-    bool ownsDevice;                    // true if the renderer created its device, and frees it
     PrDrawBlend2dOptions options;
     RawArray<CachedImage> images;
     KeyIndex imageIndex;                // `images`, by key
@@ -1273,8 +1272,6 @@ void destroyBackend(PrDrawRenderer* renderer) {
     b2->images.reset();
     b2->imageIndex.reset();
     prDrawGlyphCacheDestroy(b2->glyphs);
-    if (b2->ownsDevice)
-        prGpuDeviceDestroy(b2->device);
     prMemoryFree(b2);
 }
 
@@ -1355,15 +1352,12 @@ PrDrawBlend2dOptions prDrawBlend2dOptionsDefault(void) {
     return PrDrawBlend2dOptions{};
 }
 
-PrDrawRenderer* PR_NULLABLE prDrawBlend2dCreate(const PrDrawBlend2dOptions* PR_NULLABLE options) {
+PrDrawRenderer* PR_NULLABLE prDrawBlend2dCreate(PrGpuDevice* device, const PrDrawBlend2dOptions* PR_NULLABLE options) {
     PrDrawBlend2dOptions o = options != nullptr ? *options : prDrawBlend2dOptionsDefault();
-    bool owned = false;
-    PrGpuDevice* device = drawMemoryDevice(o.device, &owned);
-    if (device == nullptr)
+    if (!prGpuDeviceHasNative(device, PrGpuNativeKind_Pixels))
         return nullptr;
     Blend2dBackend* b2 = allocZeroed<Blend2dBackend>();
     b2->device = device;
-    b2->ownsDevice = owned;
     b2->options = o;
     b2->glyphs = prDrawGlyphCacheCreate(b2->options.glyphDecoder);
     b2->destroyFn = destroyBackend;

@@ -12,5 +12,6 @@ if (PR_DEVELOP)
         tests/test_png_text.cpp
         tests/test_png_c.c
     )
-    target_link_libraries(png_tests PRIVATE prax::compress)
+    target_link_libraries(png_tests PRIVATE)
+    target_link_libraries(png_tests PRIVATE prax::compress_builtin)
 endif()

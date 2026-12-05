@@ -12,6 +12,7 @@
 #include "pr/assert.h"
 #include "pr/vec.h"
 #include "pr/webview.h"
+#include "pr/webview_select.h"
 
 #include "tools/harness/harness.h"
 #include "tools/harness/harness_png.h"

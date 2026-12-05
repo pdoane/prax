@@ -29,7 +29,9 @@
 #include "pr/print.h"
 #include "pr/status.h"
 #include "pr/task.h"
+#include "pr/task_select.h"
 #include "pr/text.h"
+#include "pr/text_select.h"
 #include "pr/texture_cache.h"
 #include "pr/time.h"
 

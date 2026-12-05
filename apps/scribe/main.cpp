@@ -20,6 +20,7 @@
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
 #include "pr/font_bundle.h"
+#include "pr/font_select.h"
 #include "pr/gpu.h"
 #include "pr/gpu_select.h"
 #include "pr/image_select.h"
@@ -32,8 +33,10 @@
 #include "pr/string_view.h"
 #include "pr/svg_glyph.h"
 #include "pr/task.h"
+#include "pr/task_select.h"
 #include "pr/text.h"
 #include "pr/text_font.h"
+#include "pr/text_select.h"
 #include "pr/texture_cache.h"
 #include "pr/time.h"
 #include "pr/ui.h"
@@ -297,6 +300,7 @@ bool start(void* context, PrApp*) {
     PrTextFontDesc font{.set = r.fonts, .families = &mono, .familyCount = 1, .style = style};
     s.font = prTextFontCreate(&font);
     s.fonts = r.fonts;
+    s.shaper = r.shaper;
     s.kit = r.kit;
     s.ui = r.ui;
     s.app = r.app;

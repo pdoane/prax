@@ -83,30 +83,6 @@ typedef struct PrTlsSessionInfo {
 // Returns the session's stream, which is the same object.
 PR_HANDLE_UPCAST(TlsSession, NetStream, Stream)
 
-// The library's backends of TLS, which the build turns on (README.md), and Default, which creates the platform's own if
-// the build has it, and otherwise the first that it has.
-enum {
-    PrTlsBackend_Default,
-    PrTlsBackend_Apple,         // Network.framework
-    PrTlsBackend_Schannel,
-    PrTlsBackend_Openssl,
-    PrTlsBackend_Count,
-};
-typedef uint8_t PrTlsBackend;
-
-// Returns the backend that `name` names, as prTlsBackendName spells it, ignoring case, or Count if it names none.
-PrTlsBackend prTlsBackendFromName(PrStringView name);
-
-// Returns the name of a backend in lowercase, as a command line spells it.
-PrStringView prTlsBackendName(PrTlsBackend backend);
-
-// Returns true if the build has the backend. The build has Default if it has any backend.
-bool prTlsBackendIsBuilt(PrTlsBackend backend);
-
-// Creates a source of sessions on `net` by the backend. A backend's own header documents what its sessions do. Returns
-// null if the build does not have the backend. `net` must outlive the source.
-PrTls* PR_NULLABLE prTlsCreate(PrTlsBackend backend, PrNet* net);
-
 // Frees the source. Its sessions must be destroyed first. Called from a thread other than the network's loop, before
 // the network is destroyed.
 void prTlsDestroy(PrTls* PR_NULLABLE tls);

@@ -25,4 +25,5 @@ if (PR_DEVELOP)
     )
     # What a test reads as pixels is rendered on the CPU, or on the platform's GPU for a bitmap on a device.
     target_link_libraries(canvas_tests PRIVATE prax::gpu_select prax::draw prax::draw_select prax::gpu)
+    target_link_libraries(canvas_tests PRIVATE prax::draw_cpu)
 endif()

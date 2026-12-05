@@ -21,7 +21,6 @@
 #include "pr/compress.h"
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
-#include "pr/draw_cpu.h"
 #include "pr/draw_display.h"
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
@@ -55,7 +54,9 @@
 #include "pr/sort.h"
 #include "pr/string_ops.h"
 #include "pr/task.h"
+#include "pr/task_select.h"
 #include "pr/text.h"
+#include "pr/text_select.h"
 #include "pr/thread.h"
 #include "pr/time.h"
 #include "pr/ui.h"
@@ -684,11 +685,15 @@ bool renderSession(Harness& h, PrStringView session, double top, PrStringView pa
         rgba[i + 2] = uint8_t(bg.b * 255);
         rgba[i + 3] = 255;
     }
-    PrDrawRenderer* renderer = prDrawCpuCreate(nullptr);
+    // The screenshot renders on the CPU, on its own memory device.
+    PrGpuDevice* memory = prGpuDeviceCreate(PrGpuBackend_Memory, nullptr);
+    PrDrawRenderer* renderer = nullptr;
     PrPixels pixels{rgba.data(), size_t(width) * 4, {width, height}};
-    bool ok = renderer != nullptr &&
+    bool ok = memory != nullptr &&
+        prDrawRendererCreate(PrDrawRendererBackend_Cpu, memory, nullptr, &renderer) == PrStatus_Ok &&
         prDrawRendererRenderPixels(renderer, list, pixels, PrPixelFormat_Rgba8) == PrStatus_Ok;
     prDrawRendererDestroy(renderer);
+    prGpuDeviceDestroy(memory);
     prDrawListRelease(list);
     PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
     PrImageCodecSet* images = compress != nullptr ? prImageCodecSetCreateDefault(compress) : nullptr;

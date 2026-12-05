@@ -117,8 +117,7 @@ TEST_CASE("a texture on the device draws fitted to its box and clipped by the pa
     CHECK(prRectWidth(f.bounds(node)) == 200.0f);
 
     PrDrawCpuOptions options = prDrawCpuOptionsDefault();
-    options.device = device;
-    PrDrawRenderer* renderer = prDrawCpuCreate(&options);
+    PrDrawRenderer* renderer = prDrawCpuCreate(device, &options);
     REQUIRE(renderer != nullptr);
     auto render = [&](uint32_t x, uint32_t y) {
         PrDrawList* list = prDrawListCreate();

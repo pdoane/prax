@@ -33,6 +33,7 @@ if (APPLE)
         coregraphics/src/draw_coregraphics.cpp
     )
     pr_headers(draw_coregraphics PUBLIC coregraphics/include)
+    target_link_libraries(draw_coregraphics PRIVATE prax::draw_memory)
     target_link_libraries(draw_coregraphics PUBLIC prax::draw "-framework CoreGraphics" "-framework CoreText"
                                             "-framework CoreFoundation" PRIVATE prax::core_cpp pr_warnings)
 endif()
@@ -54,23 +55,30 @@ add_library(draw_blend2d STATIC
     blend2d/src/draw_blend2d.cpp
 )
 pr_headers(draw_blend2d PUBLIC blend2d/include)
-target_link_libraries(draw_blend2d PUBLIC prax::draw PRIVATE prax::core_cpp blend2d::blend2d prax::path pr_warnings)
+target_link_libraries(draw_blend2d PUBLIC prax::draw PRIVATE prax::core_cpp prax::draw_memory blend2d::blend2d prax::path
+                                    pr_warnings)
 
 pr_module_tests(draw_imgui
     imgui/tests/test_draw_imgui.cpp
 )
 target_compile_definitions(draw_imgui_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
 target_link_libraries(draw_imgui_tests PRIVATE prax::gpu_select prax::draw prax::gpu)
+target_link_libraries(draw_imgui_tests PRIVATE prax::draw_cpu)
 
 pr_module_tests(draw_blend2d
     blend2d/tests/test_draw_blend2d.cpp
 )
-target_link_libraries(draw_blend2d_tests PRIVATE prax::draw)
+target_link_libraries(draw_blend2d_tests PRIVATE)
+target_link_libraries(draw_blend2d_tests PRIVATE harness_textures)
+target_link_libraries(draw_blend2d_tests PRIVATE prax::draw_cpu)
 
 if (APPLE)
     pr_module_tests(draw_coregraphics
         coregraphics/tests/test_draw_coregraphics.cpp
     )
-    target_link_libraries(draw_coregraphics_tests PRIVATE prax::draw prax::text)
+    target_link_libraries(draw_coregraphics_tests PRIVATE)
+    target_link_libraries(draw_coregraphics_tests PRIVATE prax::text_coretext)
+    target_link_libraries(draw_coregraphics_tests PRIVATE harness_textures)
+    target_link_libraries(draw_coregraphics_tests PRIVATE prax::draw_cpu)
     target_compile_definitions(draw_coregraphics_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
 endif()

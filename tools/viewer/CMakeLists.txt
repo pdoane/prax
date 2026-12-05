@@ -30,9 +30,15 @@ if ((APPLE OR WIN32) AND PR_JS)
                                                    prax::css
                                                    prax::dom prax::layout prax::html_quickjs prax::url_quickjs
                                                    prax::xhr_quickjs prax::charset_quickjs prax::svg_quickjs
-                                                   prax::mathml_quickjs prax::fetch prax::net prax::http prax::tls
+                                                   prax::mathml_quickjs prax::fetch prax::fetch_select prax::net
+                                                   prax::http prax::tls
                                                    prax::storage prax::font_bundle prax::compress prax::image
                                                    rlottie::rlottie pr_warnings)
+    target_link_libraries(viewer_documents PRIVATE prax::font_select)
+    target_link_libraries(viewer_documents PUBLIC prax::text_select)
+    target_link_libraries(viewer_documents PRIVATE prax::tls_select)
+    target_link_libraries(viewer_documents PRIVATE prax::net_select)
+    target_link_libraries(viewer_documents PRIVATE prax::http_select)
     if (APPLE)
         target_link_libraries(viewer_documents PRIVATE "-framework CoreGraphics")
     endif()
@@ -47,6 +53,9 @@ if ((APPLE OR WIN32) AND PR_JS)
                                          prax::font
                                          prax::font_bundle prax::geom prax::gpu prax::layout
                                          prax::studio_kit prax::text prax::ui prax::core_cpp pr_warnings)
+    target_link_libraries(viewer PRIVATE prax::text_select)
+    target_link_libraries(viewer PRIVATE prax::webview_select)
+    target_link_libraries(viewer PRIVATE prax::draw_fragment)
 
     # The tests of the viewer's own logic.
     add_executable(viewer_tests tests/test_source_html.cpp tests/test_zoom.cpp)

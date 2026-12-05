@@ -1,6 +1,7 @@
 #include "pr/array.h"
 #include "pr/float.h"
 #include "pr/font_freetype.h"
+#include "pr/font_select.h"
 #include "pr/locale_common.h"
 #include "pr/span.h"
 #include "pr/string.h"
@@ -11,6 +12,7 @@
 #include "pr/text_itemize.h"
 #include "pr/text_kb.h"
 #include "pr/text_layout.h"
+#include "pr/text_select.h"
 #include "pr/vec.h"
 #if defined(__APPLE__)
 #include "pr/text_coretext.h"
@@ -308,7 +310,7 @@ void checkVariationSequences(PrTextShaperBackend backend) {
     uint16_t a = prFontCodePointGlyph(font, 'A');
     const char* text = "\xf0\x9d\x92\x9c\xef\xb8\x81\xf0\x9d\x92\x9c\xe2\x88\x85\xef\xb8\x80" "A\xef\xb8\x81\xef\xb8\x81";
     PrTextShaper* shaper = prTextShaperCreate(backend);
-    CAPTURE(prTextShaperBackendName(backend));
+    CAPTURE(prBackendName(prTextShaperSelectInterface(), backend));
     const PrTextAxis axes[] = {PrTextAxis_Horizontal, PrTextAxis_Vertical};
     for (PrTextAxis axis : axes) {
         CAPTURE(int(axis));
@@ -1005,7 +1007,7 @@ TEST_CASE("a cluster of emoji presentation tries the emoji faces first") {
 TEST_CASE("a variation sequence shapes to the glyph that the font lists for it, with every backend but kb") {
     uint32_t backends = 0;
     for (uint32_t b = PrTextShaperBackend_Default + 1; b < PrTextShaperBackend_Count; ++b) {
-        if (!prTextShaperBackendIsBuilt(PrTextShaperBackend(b)) || b == PrTextShaperBackend_Kb)
+        if (!prBackendIsBuilt(prTextShaperSelectInterface(), PrTextShaperBackend(b)) || b == PrTextShaperBackend_Kb)
             continue;
         ++backends;
         checkVariationSequences(PrTextShaperBackend(b));
@@ -1015,7 +1017,7 @@ TEST_CASE("a variation sequence shapes to the glyph that the font lists for it, 
 
 // kb maps each code point to its glyph on its own, without the font's variation sequences.
 TEST_CASE("kb shapes a variation sequence to the glyph that the font lists for it" * doctest::should_fail()) {
-    REQUIRE(prTextShaperBackendIsBuilt(PrTextShaperBackend_Kb));
+    REQUIRE(prBackendIsBuilt(prTextShaperSelectInterface(), PrTextShaperBackend_Kb));
     checkVariationSequences(PrTextShaperBackend_Kb);
 }
 

@@ -66,9 +66,10 @@ pinned releases and checks each against its hash (`cmake/dependencies.cmake`). T
 - Each library is a CMake target named for its module (`prax::draw`, `prax::layout`), or for its module and language
   binding (`prax::html_quickjs`).
 - A target links the libraries it depends on, so a program names only the ones it calls.
-- A module defines an interface, and its library contains every backend of that interface that the build enables (the
-  `PR_<MODULE>_<BACKEND>` options below). A program chooses among them at run time, or disables them and provides its
-  own implementation.
+- An interface module's library contains only the interface, so a program that provides its own implementation
+  includes none of Prax's. Each backend that the build enables (the `PR_<MODULE>_<BACKEND>` options below) is a
+  separate library, `prax::<module>_<backend>`. A program links the backend it wants, or links the module's selector,
+  `prax::<module>_select`, which links every enabled backend and chooses among them at run time.
 - The applications in `examples/` and `apps/` are built this way; `examples/draw_gallery` is the smallest.
 
 Add the source tree to a project with FetchContent:
@@ -105,7 +106,7 @@ recursion limits assume that much, as macOS and Linux give a main thread. The op
 | --- | --- | --- |
 | `PR_JS` | `ON` | builds the QuickJS bindings and Lottie expressions |
 | `PR_CHARSET_LEGACY` | `ON` | decodes and encodes the Encoding Standard's legacy single-byte and multi-byte charsets; if it is off, a program has only UTF-8, UTF-16, replacement and x-user-defined |
-| `PR_<MODULE>_<BACKEND>` | see below | builds a backend of a module's interface |
+| `PR_<MODULE>_<BACKEND>` | see below | builds a backend of a module's interface as the library `prax::<module>_<backend>` |
 | `PR_INSTALL` | `ON` when Prax is the top-level project | generates the install rules and the CMake package |
 | `PR_PLATFORM_MIMALLOC` | `OFF` | allocates with mimalloc instead of the C library |
 | `PR_PLATFORM_THREADS` | `ON`, and `OFF` on the web | starts threads; without them, the program runs on one thread |
@@ -135,7 +136,6 @@ third-party library. A development build (`PR_DEVELOP`), an examples build (`PR_
 | draw writer | `PR_DRAW_SVG` | SVG documents, which need `PR_DRAW_CPU` | every platform | on |
 | draw writer | `PR_DRAW_PDF` | tagged PDF documents, which need `PR_DRAW_CPU` | every platform | on |
 | fetch | `PR_FETCH_BUILTIN` | the Fetch Standard over `lib/http` | every platform | on |
-| fetch | `PR_FETCH_INTERCEPT` | requests that the host answers, or passes to the next fetcher | every platform | on |
 | font hinter | `PR_FONT_FREETYPE` | FreeType | every platform | off |
 | system fonts | `PR_FONT_CORETEXT` | CoreText | Apple platforms | on |
 | system fonts | `PR_FONT_DIRECTWRITE` | DirectWrite | Windows | on |

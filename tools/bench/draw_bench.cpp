@@ -38,6 +38,7 @@
 #include "pr/gpu.h"
 #include "pr/gpu_select.h"
 #include "pr/image_select.h"
+#include "pr/text_select.h"
 #include "pr/vec.h"
 
 #include "examples/draw_features/drawing.h"
@@ -444,8 +445,8 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--pixel-ratio") == 0 && i + 1 < argc)
             pixelRatio = std::strtof(argv[++i], nullptr);
         else if (std::strcmp(argv[i], "--shaper") == 0 && i + 1 < argc &&
-                prTextShaperBackendIsBuilt(prTextShaperBackendFromName(argv[i + 1])))
-            shaper = prTextShaperBackendFromName(argv[++i]);
+                prBackendIsBuilt(prTextShaperSelectInterface(), prBackendFromName(prTextShaperSelectInterface(), argv[i + 1])))
+            shaper = PrTextShaperBackend(prBackendFromName(prTextShaperSelectInterface(), argv[++i]));
         else
             drawings.push_back(argv[i]);
     }

@@ -7,6 +7,7 @@
 #include "pr/compress_brotli.h"
 #include "pr/compress_deflate.h"
 #include "pr/count_of.h"
+#include "pr/font_select.h"
 #include "pr/font_set.h"
 #include "pr/resource.h"
 #include "pr/sort.h"

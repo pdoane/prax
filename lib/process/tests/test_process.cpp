@@ -4,6 +4,7 @@
 #include "pr/mem.h"
 #include "pr/mutex.h"
 #include "pr/process.h"
+#include "pr/process_select.h"
 #include "pr/span.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
@@ -214,11 +215,11 @@ TEST_CASE("process: backends are named, and Default creates the first that the b
 #else
     PrProcessBackend system = PrProcessBackend_Posix;
 #endif
-    CHECK(prProcessBackendFromName("Windows") == PrProcessBackend_Windows);
-    CHECK(prProcessBackendFromName("nothing") == PrProcessBackend_Count);
-    CHECK(prProcessBackendName(PrProcessBackend_Posix) == "posix");
-    CHECK(prProcessBackendIsBuilt(system));
-    CHECK(prProcessBackendIsBuilt(PrProcessBackend_Default));
+    CHECK(prBackendFromName(prProcessSelectInterface(), "Windows") == PrProcessBackend_Windows);
+    CHECK(prBackendFromName(prProcessSelectInterface(), "nothing") == PrProcessBackend_Count);
+    CHECK(prBackendName(prProcessSelectInterface(), PrProcessBackend_Posix) == "posix");
+    CHECK(prBackendIsBuilt(prProcessSelectInterface(), system));
+    CHECK(prBackendIsBuilt(prProcessSelectInterface(), PrProcessBackend_Default));
     PrProcessLauncher* launcher = prProcessLauncherCreate(PrProcessBackend_Default);
     REQUIRE(launcher != nullptr);
     prProcessLauncherDestroy(launcher);

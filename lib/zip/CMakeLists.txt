@@ -9,5 +9,6 @@ if (PR_DEVELOP)
         tests/test_zip.cpp
         tests/test_zip_c.c
     )
-    target_link_libraries(zip_tests PRIVATE prax::compress)
+    target_link_libraries(zip_tests PRIVATE)
+    target_link_libraries(zip_tests PRIVATE prax::compress_builtin)
 endif()

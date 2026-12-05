@@ -60,23 +60,6 @@ typedef struct PrHttpRequestDesc {
     void* PR_NULLABLE context;
 } PrHttpRequestDesc;
 
-// The library's backends of sources, which the build turns on (README.md), and Default, the first that the build has.
-enum {
-    PrHttpBackend_Default,
-    PrHttpBackend_Builtin,
-    PrHttpBackend_Count,
-};
-typedef uint8_t PrHttpBackend;
-
-// Returns the backend that `name` names, as prHttpBackendName spells it, ignoring case, or Count if it names none.
-PrHttpBackend prHttpBackendFromName(PrStringView name);
-
-// Returns the name of a backend in lowercase, as a command line spells it.
-PrStringView prHttpBackendName(PrHttpBackend backend);
-
-// Returns true if the build has the backend. The build has Default if it has any backend.
-bool prHttpBackendIsBuilt(PrHttpBackend backend);
-
 // A rule that connects the requests to a host at another address, as if the host's name resolved there. The request
 // keeps its own host: its Host field, its origin and the server name that TLS verifies are the host's.
 typedef struct PrHttpHostRule {
@@ -110,10 +93,6 @@ typedef struct PrHttpDesc {
     // The most connections that the source keeps open to one origin, or zero for six.
     uint32_t connectionsPerOrigin;
 } PrHttpDesc;
-
-// Creates a source by the backend, as `desc` describes. A backend's own header documents how it connects. Returns null
-// if the build does not have the backend. `desc`'s network and TLS source must outlive the source.
-PrHttp* PR_NULLABLE prHttpCreate(PrHttpBackend backend, const PrHttpDesc* desc);
 
 // Closes the source's connections and frees it. Its exchanges must be destroyed first. Called on the network's loop,
 // outside the callbacks of its exchanges.

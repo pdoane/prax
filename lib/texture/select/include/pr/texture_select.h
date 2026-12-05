@@ -1,6 +1,7 @@
-// The selector for lib/texture's formats. It creates a set of every texture format that Prax has. Programs link it. A
-// program that wants only some formats creates them itself (prKtxTextureFormatCreate, prDdsTextureFormatCreate,
-// prImageTextureFormatCreate), builds its own set, and links only those formats.
+// The selector for lib/texture's formats: it creates a set of every texture format that Prax supports. Only programs
+// link it, because a library never creates a backend. A program that wants only some formats creates them itself
+// (prKtxTextureFormatCreate, prDdsTextureFormatCreate, prImageTextureFormatCreate), builds its own set, and so links
+// only those formats.
 
 #pragma once
 

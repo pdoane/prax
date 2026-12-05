@@ -2601,6 +2601,6 @@ PrDrawWriter* prDrawPdfCreate(const PrDrawWriterOptions* PR_NULLABLE options) {
         .pushMark = pdfPushMark,
         .popMark = pdfPopMark,
     };
-    drawSharedWalkerInit(p->walker, ops, p->options.device, p->options.glyphDecoder, p->options.rasterScale);
+    drawSharedWalkerInit(p->walker, ops, p->options.rasterizer, p->options.rasterScale);
     return p;
 }

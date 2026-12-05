@@ -3,6 +3,7 @@
 #include "pr/compress_select.h"
 #include "pr/file.h"
 #include "pr/font.h"
+#include "pr/font_select.h"
 #include "pr/font_set.h"
 #include "pr/image_select.h"
 #include "pr/mem.h"

@@ -1,9 +1,9 @@
-// The web media codec: a resource played in a web page's video element, whose frames are the page's images.
+// The web media codec: plays a resource in a web page's video element, and hands out the page's images of it as frames.
 //
-// A decoder plays its resource muted and looping, and follows the times that it is asked for. It seeks if the time
-// asked for is far from where the video plays. A frame is an image of the page (PrGpuImportKind_WebImage), which a
-// Canvas 2D device imports, and has no pixels. The resource's metadata comes from the built-in codec, because the page
-// gives the video's metadata only once the video has loaded.
+// A decoder plays its resource muted and looping, and follows the times that it is asked for, seeking when a requested
+// time is far from the video's current position. A frame is a page image (PrGpuImportKind_WebImage), which a Canvas 2D
+// device imports, and has no pixels in memory. The resource's metadata comes from a codec that the caller supplies,
+// such as Prax's own, because the page reports a video's metadata only after it has loaded.
 
 #pragma once
 
@@ -16,8 +16,10 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// Creates a codec that reads what the page's video element plays. Returns null if the program runs without a page.
-PrMediaCodec* PR_NULLABLE prMediaWebCreate(void);
+// Creates a codec that decodes resources through the page's video element, and reads their metadata with `metadata`.
+// The codec takes ownership of `metadata` and destroys it with itself. Without `metadata`, a resource's metadata is
+// whatever the page reports. Returns null, and destroys `metadata`, if the program is not running in a web page.
+PrMediaCodec* PR_NULLABLE prMediaWebCreate(PrMediaCodec* PR_NULLABLE metadata);
 
 #if defined(__cplusplus)
 }

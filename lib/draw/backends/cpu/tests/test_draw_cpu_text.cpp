@@ -31,11 +31,10 @@ const PrFont* load(const char* name) {
 Array<uint8_t> render(const PrDrawList* list, uint32_t size, PrImageCodecSet* imageCodec = nullptr) {
     Array<uint8_t> bytes(size_t(size) * size * 4);
     PrDrawCpuOptions options = prDrawCpuOptionsDefault();
-    options.device = harnessMemoryDevice();
     PrDrawGlyphDecoder* decoder =
         imageCodec != nullptr ? prSvgGlyphDecoderCreate(imageCodec, nullptr, harnessMemoryTextures()) : nullptr;
     options.glyphDecoder = decoder;
-    PrDrawRenderer* renderer = prDrawCpuCreate(&options);
+    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), &options);
     PrPixels into{bytes.data(), size_t(size) * 4, {size, size}};
     REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
     prDrawRendererDestroy(renderer);

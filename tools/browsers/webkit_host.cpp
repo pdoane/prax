@@ -26,6 +26,7 @@
 #include "pr/assert.h"
 #include "pr/string_ops.h"
 #include "pr/webview.h"
+#include "pr/webview_select.h"
 
 #include "tools/harness/harness_png.h"
 

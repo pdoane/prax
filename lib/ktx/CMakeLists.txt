@@ -15,4 +15,5 @@ if (PR_DEVELOP)
         tests/test_ktx_texture_source.cpp
     )
     target_link_libraries(ktx_tests PRIVATE prax::compress_select prax::bc prax::etc2 prax::compress prax::gpu prax::texture)
+    target_link_libraries(ktx_tests PRIVATE prax::gpu_memory)
 endif()

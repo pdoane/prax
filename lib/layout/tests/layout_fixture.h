@@ -355,8 +355,7 @@ inline Array<uint8_t> render(PrLayoutTree* tree, uint32_t width, uint32_t height
     prLayoutTreePaint(tree, list);
     Array<uint8_t> bytes(size_t(width) * height * 4);
     PrDrawCpuOptions options = prDrawCpuOptionsDefault();
-    options.device = harnessMemoryDevice();
-    PrDrawRenderer* renderer = prDrawCpuCreate(&options);
+    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), &options);
     PrPixels into{bytes.data(), size_t(width) * 4, {width, height}};
     REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
     prDrawRendererDestroy(renderer);

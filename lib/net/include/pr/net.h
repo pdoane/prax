@@ -63,28 +63,6 @@ typedef struct PrNetConnectDesc {
     void* PR_NULLABLE context;
 } PrNetConnectDesc;
 
-// The library's backends of networks, which the build turns on (README.md), and Default, the first that the build has.
-enum {
-    PrNetBackend_Default,
-    PrNetBackend_Sockets,
-    PrNetBackend_Null,
-    PrNetBackend_Count,
-};
-typedef uint8_t PrNetBackend;
-
-// Returns the backend that `name` names, as prNetBackendName spells it, ignoring case, or Count if it names none.
-PrNetBackend prNetBackendFromName(PrStringView name);
-
-// Returns the name of a backend in lowercase, as a command line spells it.
-PrStringView prNetBackendName(PrNetBackend backend);
-
-// Returns true if the build has the backend. The build has Default if it has any backend.
-bool prNetBackendIsBuilt(PrNetBackend backend);
-
-// Creates a network by the backend. A backend's own header documents what its loop is. Returns null if the build does
-// not have the backend.
-PrNet* PR_NULLABLE prNetCreate(PrNetBackend backend);
-
 // Stops the loop and frees the network. Its streams, and every layer built over it, must be destroyed first. Called
 // from a thread other than the loop's. The tasks that were posted before run first.
 void prNetDestroy(PrNet* PR_NULLABLE net);

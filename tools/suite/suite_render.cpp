@@ -4,6 +4,7 @@
 
 #include "pr/array.h"
 #include "pr/file.h"
+#include "pr/font_select.h"
 #include "pr/font_set.h"
 #include "pr/string_ops.h"
 #include "pr/text_buffer.h"
