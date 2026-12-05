@@ -1,5 +1,6 @@
 #include "pr/audio.h"
 #include "pr/audio_memory.h"
+#include "pr/audio_select.h"
 #include "pr/thread.h"
 #include "pr/time.h"
 
@@ -29,9 +30,9 @@ TEST_CASE("the public headers compile as C") {
 }
 
 TEST_CASE("a backend's name round trips, ignoring case") {
-    CHECK(prAudioOutputBackendFromName("MEMORY") == PrAudioOutputBackend_Memory);
-    CHECK(prAudioOutputBackendName(PrAudioOutputBackend_Memory) == "memory");
-    CHECK(prAudioOutputBackendFromName("nothing") == PrAudioOutputBackend_Count);
+    CHECK(prBackendFromName(prAudioOutputSelectInterface(), "MEMORY") == PrAudioOutputBackend_Memory);
+    CHECK(prBackendName(prAudioOutputSelectInterface(), PrAudioOutputBackend_Memory) == "memory");
+    CHECK(prBackendFromName(prAudioOutputSelectInterface(), "nothing") == PrAudioOutputBackend_Count);
 }
 
 TEST_CASE("a memory output keeps what it renders, at the pace of the system's clock" *

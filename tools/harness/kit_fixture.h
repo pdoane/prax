@@ -10,10 +10,10 @@
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
 #include "pr/draw_commands.h"
+#include "pr/draw_cpu.h"
 #include "pr/draw_glyph.h"
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
-#include "pr/draw_select.h"
 #include "pr/font_bundle.h"
 #include "pr/font_set.h"
 #include "pr/function.h"
@@ -243,10 +243,10 @@ struct KitFixture {
     // it on the CPU, at one target pixel per px. `*rgba` receives kRenderWidth by kRenderHeight pixels of Rgba8, row by
     // row. `canvas` sets the pixels beneath the content. Returns false if rendering fails.
     bool render(Array<uint8_t>* rgba, KitCanvas canvas = KitCanvas_Cleared) {
-        PrDrawRenderer* renderer = nullptr;
-        PrDrawRendererOptions rendererOptions = prDrawRendererOptionsDefault();
+        PrDrawCpuOptions rendererOptions = prDrawCpuOptionsDefault();
         rendererOptions.glyphDecoder = glyphs;
-        if (prDrawRendererCreate(PrDrawRendererBackend_Cpu, memory, &rendererOptions, &renderer) != PrStatus_Ok)
+        PrDrawRenderer* renderer = prDrawCpuCreate(memory, &rendererOptions);
+        if (renderer == nullptr)
             return false;
         PrDrawList* list = prDrawListCreate();
         prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), list);

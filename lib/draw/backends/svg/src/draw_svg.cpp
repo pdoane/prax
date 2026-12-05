@@ -577,6 +577,6 @@ PrDrawWriter* prDrawSvgCreate(const PrDrawWriterOptions* PR_NULLABLE options) {
         .pushMark = svgPushMark,
         .popMark = svgPopMark,
     };
-    drawSharedWalkerInit(s->walker, ops, s->options.device, s->options.glyphDecoder, s->options.rasterScale);
+    drawSharedWalkerInit(s->walker, ops, s->options.rasterizer, s->options.rasterScale);
     return s;
 }

@@ -178,34 +178,14 @@ void prFontSetAddFileFamily(PrFontSet* set, PrStringView family, PrStringView pa
 // ---------------------------------------------------------------------------------------------------------------------
 // The system's fonts
 
-// The fonts installed on the system. When text first needs one, a set asks its system for a family that no set defines,
-// for the family of a generic family that no set binds, or for a fallback family for a cluster that no fallback family
-// serves. The system answers by adding the files that hold the family to the set (prFontSetAddFileFamily). The set
-// reads such a file only when text first matches its family. A system is thread-safe.
+// A font system: the fonts installed on the system. A set asks its system for a font when text first needs one: a
+// family that no set defines, the family for a generic family that no set binds, or a fallback family for a cluster
+// that no existing fallback family covers. The system answers by adding the family's files to the set
+// (prFontSetAddFileFamily), and the set reads each file only when text first uses its family. A system is thread-safe.
+// Created by prFontSystemCreate (pr/font_select.h) or by a backend's constructor.
 typedef struct PrFontSystem PrFontSystem;
 
-// The library's backends of the system's fonts, which the build turns on (README.md), and Default, the first that the
-// build has.
-enum {
-    PrFontSystemBackend_Default,
-    PrFontSystemBackend_CoreText,
-    PrFontSystemBackend_DirectWrite,
-    PrFontSystemBackend_Count,
-};
-typedef uint8_t PrFontSystemBackend;
-
-// Returns the backend that `name` names, as prFontSystemBackendName spells it, ignoring case, or Count if it names
-// none.
-PrFontSystemBackend prFontSystemBackendFromName(PrStringView name);
-
-// Returns the name of a backend in lowercase, as a command line spells it.
-PrStringView prFontSystemBackendName(PrFontSystemBackend backend);
-
-// Returns true if the build has the backend. The build has Default if it has any backend.
-bool prFontSystemBackendIsBuilt(PrFontSystemBackend backend);
-
-// Creates the system of `backend`, or returns null if the build does not have the backend. Destroy frees the system.
-PrFontSystem* PR_NULLABLE prFontSystemCreate(PrFontSystemBackend backend);
+// Frees the font system.
 void prFontSystemDestroy(PrFontSystem* PR_NULLABLE system);
 
 // Sets the system that the set asks for families, generic families and fallback families. A null `system` removes it.

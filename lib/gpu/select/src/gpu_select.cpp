@@ -38,8 +38,8 @@ constexpr PrStringView kBackendNames[PrGpuBackend_Count] = {
     "default", "metal", "metal4", "vulkan", "d3d12", "d3d11", "webgpu", "memory", "canvas2d",
 };
 
-// The backends that the build includes, the platform's own first and memory last. Default ends the list, so that a
-// build without backends creates no device.
+// The backends that the build includes, the platform's own first and memory last, followed by Default. In a build
+// without backends, Default creates nothing.
 constexpr PrGpuBackend kBuilt[] = {
 #if defined(PR_GPU_HAS_METAL)
     PrGpuBackend_Metal,
@@ -82,9 +82,9 @@ constexpr PrBackendInterface kInterface{
     .built = builtMask(),
 };
 
-// Creates a device of `backend`, which is not Default, with `o` in place of the backend's own options where they
-// overlap. Returns null if the build does not include the backend, or if the backend creates no device with the
-// options, as for slotsOnly on a backend whose devices all have bindless.
+// Creates a device with `backend`, which is not Default, using `o` in place of the backend's own options where they
+// overlap. Returns null if the build does not include the backend, or if the backend cannot create a device with these
+// options, as with slotsOnly on a backend whose devices all have bindless.
 PrGpuDevice* PR_NULLABLE create(PrGpuBackend backend, const PrGpuDeviceOptions& o) {
     // A build without a backend has no use for the options.
     (void)o;
@@ -127,7 +127,7 @@ PrGpuDevice* PR_NULLABLE create(PrGpuBackend backend, const PrGpuDeviceOptions& 
 #endif
 #if defined(PR_GPU_HAS_D3D12)
         case PrGpuBackend_D3d12: {
-            // Direct3D 12 always has bindless, and its slots are tested beside it.
+            // Direct3D 12 devices always have bindless; slot binding is tested alongside it.
             if (o.slotsOnly)
                 return nullptr;
             PrGpuD3d12Options d3d12 = prGpuD3d12OptionsDefault();
@@ -141,7 +141,7 @@ PrGpuDevice* PR_NULLABLE create(PrGpuBackend backend, const PrGpuDeviceOptions& 
 #endif
 #if defined(PR_GPU_HAS_D3D11)
         case PrGpuBackend_D3d11: {
-            // Direct3D 11 has no bindless, so every device of it binds resources only to slots.
+            // Direct3D 11 has no bindless, so its devices always bind resources to slots.
             PrGpuD3d11Options d3d11 = prGpuD3d11OptionsDefault();
             d3d11.validation = d3d11.validation || o.validation;
             d3d11.pool = o.pool;
@@ -153,7 +153,7 @@ PrGpuDevice* PR_NULLABLE create(PrGpuBackend backend, const PrGpuDeviceOptions& 
 #endif
 #if defined(PR_GPU_HAS_WEBGPU)
         case PrGpuBackend_Webgpu:
-            // WebGPU has no bindless, so every device of it binds resources only to slots.
+            // WebGPU has no bindless, so its devices always bind resources to slots.
             return prGpuWebgpuCreate(&o);
 #endif
 #if defined(PR_GPU_HAS_CANVAS2D)
@@ -169,12 +169,12 @@ PrGpuDevice* PR_NULLABLE create(PrGpuBackend backend, const PrGpuDeviceOptions& 
     }
 }
 
-// The backends that Default passes over, bit k for PrGpuBackend k: those whose creation failed with NotSupported. A
+// The backends that Default skips, bit k for PrGpuBackend k: those whose device creation failed with NotSupported. A
 // system that lacks a backend's API or adapter lacks it for the life of the process. Any thread may read and set it.
 Atomic<uint32_t> unsupported;
 
-// Returns the first backend of the build that Default does not pass over and that is not in `refused`. Returns Default
-// if there is none.
+// Returns the first backend in the build that Default does not skip and that is not in `refused`, or Default if there
+// is none.
 PrGpuBackend firstSupported(uint32_t refused = 0) {
     uint32_t passed = unsupported.load() | refused;
     for (PrGpuBackend built : kBuilt) {
@@ -189,8 +189,8 @@ void passOver(PrGpuBackend backend) {
     while (!unsupported.cas(passed, passed | (1u << backend))) {}
 }
 
-// How far a creation that Default started has come. The creating call and the ready callback each mark their arrival by
-// exchanging the stage. Whichever arrives second sees what the first did, and frees the creation.
+// The progress of a device creation started by Default. The creating call and the ready callback each record their
+// arrival by exchanging the stage. Whichever arrives second sees what the first did, and frees the creation.
 enum {
     DefaultStage_Creating,      // neither has arrived
     DefaultStage_Returned,      // the creating call returned the device, and the callback has yet to run
@@ -199,7 +199,8 @@ enum {
 };
 typedef uint8_t DefaultStage;
 
-// A creation that Default started. `refused` holds the backends that create no device with its options (createDefault).
+// A device creation started by Default. `refused` holds the backends that cannot create a device with its options
+// (createDefault).
 struct DefaultCreation {
     PrGpuBackend backend;
     uint32_t refused;
@@ -208,9 +209,9 @@ struct DefaultCreation {
     Atomic<DefaultStage> stage;
 };
 
-// Passes over the backend of a creation that failed with NotSupported. If the creation is done before the creating call
-// returns and another backend remains, the creating call tries that backend in place of the device. Otherwise this
-// calls the creator's ready callback.
+// The ready callback of a creation started by Default. If the creation failed with NotSupported, marks its backend to
+// be skipped (passOver). If it failed before the creating call returned, and another backend remains, the creating call
+// tries that backend instead of returning the device. Otherwise this calls the creator's ready callback.
 void defaultReady(void* PR_NULLABLE context, PrGpuDevice* device) {
     DefaultCreation* c = static_cast<DefaultCreation*>(context);
     bool failed = prGpuDeviceLostStatus(device) == PrStatus_NotSupported;
@@ -227,11 +228,11 @@ void defaultReady(void* PR_NULLABLE context, PrGpuDevice* device) {
         ready(readyContext, device);
 }
 
-// Creates a device as Default does without a choice from the environment: by the first backend that is not passed over
-// and creates a device with the options. If a creation's failure is known when it returns, this moves on to the next
-// backend at once. Otherwise the next creation passes over the failed backend.
+// Creates a device as Default does when the environment chooses no backend: with the first backend that is not skipped
+// and can create a device with the options. If a creation's failure is known when it returns, this moves on to the next
+// backend immediately. Otherwise later creations skip the failed backend.
 PrGpuDevice* PR_NULLABLE createDefault(const PrGpuDeviceOptions& o) {
-    // The backends that create no device with these options. Another creation's options may differ.
+    // The backends that cannot create a device with these options. Another creation's options may differ.
     uint32_t refused = 0;
     for (;;) {
         PrGpuBackend backend = firstSupported(refused);
@@ -247,14 +248,14 @@ PrGpuDevice* PR_NULLABLE createDefault(const PrGpuDeviceOptions& o) {
         chained.ready = defaultReady;
         chained.readyContext = c;
         PrGpuDevice* device = create(backend, chained);
-        // A backend that creates no device with the options returns null at once, and calls no ready callback.
+        // A backend that cannot create a device with the options returns null immediately, without a ready callback.
         if (device == nullptr) {
             prMemoryFree(c);
             refused |= 1u << backend;
             continue;
         }
         DefaultStage stage = c->stage.exchange(DefaultStage_Returned);
-        // The callback has yet to run, and frees the creation when it does.
+        // The callback has not run yet; it frees the creation when it does.
         if (stage == DefaultStage_Creating)
             return device;
         prMemoryFree(c);

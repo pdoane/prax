@@ -11,10 +11,13 @@
 #include "pr/string.h"
 
 #include "layout/tests/layout_fixture.h"
+#include "tools/harness/harness_textures.h"
 
 #include "tools/harness/test.h"
 
 namespace pr_impl {
+
+using namespace harness;
 
 namespace {
 
@@ -102,7 +105,7 @@ struct Book {
         PrDrawList* list = prDrawListCreate();
         prLayoutTreePaintPage(f.tree, index, list);
         Array<uint8_t> bytes(size_t(width) * height * 4);
-        PrDrawRenderer* renderer = prDrawCpuCreate(nullptr);
+        PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
         PrPixels into{bytes.data(), size_t(width) * 4, {width, height}};
         REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
         prDrawRendererDestroy(renderer);

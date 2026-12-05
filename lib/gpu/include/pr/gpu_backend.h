@@ -175,6 +175,7 @@ struct PrGpuDevice {
     bool (*isCompleteFn)(const PrGpuDevice* device, PrGpuFence fence);
     void (*waitFn)(PrGpuDevice* device, PrGpuFence fence);
     void (*waitIdleFn)(PrGpuDevice* device);
+    uint32_t (*validationErrorsFn)(PrGpuDevice* device);
     bool (*supportsFormatFn)(const PrGpuDevice* device, PrGpuFormat format, PrGpuTextureUsageFlags usage);
     bool srgbViews;
 

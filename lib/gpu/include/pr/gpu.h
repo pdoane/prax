@@ -247,6 +247,11 @@ void prGpuDeviceWait(PrGpuDevice* device, PrGpuFence fence);
 // Waits until the work submitted before the call is done.
 void prGpuDeviceWaitIdle(PrGpuDevice* device);
 
+// Returns the number of errors that the API's validation has reported for the device (PrGpuDeviceOptions::validation),
+// including those of the work submitted before the call that is done. Zero without validation, and where the API's
+// validation does not report to the backend. Tests check that it stays zero.
+uint32_t prGpuDeviceValidationErrors(PrGpuDevice* device);
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Formats
 
@@ -542,7 +547,7 @@ typedef struct PrGpuBuffer {
 // How a buffer may be used. Every buffer may be read by shaders through its handle, and be the source or target of a
 // copy.
 enum {
-    PrGpuBufferUsageFlag_Storage = 1u << 0,         // bound to slots, and written by shaders
+    PrGpuBufferUsageFlag_Storage = 1u << 0,         // bound to slots, and written by shaders if of Device memory
     PrGpuBufferUsageFlag_Index = 1u << 1,
     PrGpuBufferUsageFlag_Indirect = 1u << 2,
     PrGpuBufferUsageFlag_Vertex = 1u << 3,
@@ -586,8 +591,8 @@ PrStatus prGpuBufferEnsure(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrG
 // Returns the description that the buffer was created with.
 PrGpuBufferDesc prGpuBufferDesc(const PrGpuDevice* device, PrGpuBuffer buffer);
 
-// Returns the handle that shaders write the buffer through, which requires PrGpuBufferUsageFlag_Storage. It may differ
-// from the buffer's id, which shaders read it through.
+// Returns the handle that shaders write the buffer through, which requires PrGpuBufferUsageFlag_Storage and Device
+// memory. It may differ from the buffer's id, which shaders read it through.
 uint32_t prGpuBufferStorageHandle(const PrGpuDevice* device, PrGpuBuffer buffer);
 
 // Returns the bytes of an Upload or Readback buffer, valid while the buffer lives. The application synchronizes its
@@ -765,8 +770,9 @@ uint32_t prGpuTextureStorageHandle(const PrGpuDevice* device, PrGpuTexture textu
 PrStatus prGpuTextureCreateOverPixels(PrGpuDevice* device, PrGpuFormat format, PrPixels pixels,
     PrGpuTextureUsageFlags usage, PrGpuTexture* out);
 
-// The native object of PrGpuNativeKind_Canvas2d, for both a texture and a pass's attachment: a canvas of a web page, by
-// the name that the page's side of the backend gives it (pr/gpu_canvas2d.h). Zero names no canvas.
+// The native object of PrGpuNativeKind_Canvas2d, for both a texture and a pass's attachment: a web page's canvas, as
+// its index in the JavaScript table `prGpuCanvases` that lib/gpu keeps (gpu_canvas.js, pr/gpu_canvas2d.h). Zero means
+// no canvas.
 typedef uint32_t PrGpuCanvas;
 
 // The handle of a PrGpuImportKind_Pixels image: texels in memory in `format`, which must match a pixel format
@@ -1299,10 +1305,11 @@ void prGpuCommandsSetPipeline(PrGpuCommands* commands, PrGpuPipeline pipeline);
 // source samples the texture. Entry points that should not share slots are compiled from separate sources.
 //
 // A Buffer slot is read from `offset` bytes into the buffer, which is a multiple of the device's storageOffsetAlignment
-// (PrGpuDeviceInfo). An RwBuffer slot may also be written. The buffer of either has PrGpuBufferUsageFlag_Storage, or is
-// a buffer of the command buffer's stream allocated for it. A Texture slot is sampled with its sampler, or read by
-// texel without it, and its texture has PrGpuTextureUsageFlag_Sampled. An RwTexture slot is read and written without a
-// sampler, and its texture has PrGpuTextureUsageFlag_Storage.
+// (PrGpuDeviceInfo), and its buffer has PrGpuBufferUsageFlag_Storage or is a buffer of the command buffer's stream
+// allocated for it. An RwBuffer slot may also be written, and its buffer has PrGpuBufferUsageFlag_Storage and Device
+// memory. A Texture slot is sampled with its sampler, or read by texel without it, and its texture has
+// PrGpuTextureUsageFlag_Sampled. An RwTexture slot is read and written without a sampler, and its texture has
+// PrGpuTextureUsageFlag_Storage.
 //
 // A native draw (prGpuPassNativeDraw) unbinds every slot.
 void prGpuCommandsSetBuffer(PrGpuCommands* commands, uint32_t slot, PrGpuBuffer buffer, uint64_t offset);

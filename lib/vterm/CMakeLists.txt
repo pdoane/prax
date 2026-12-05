@@ -38,4 +38,5 @@ if (PR_DEVELOP)
     # drives it.
     pr_harness(vterm_esctest prax::vterm tests/vterm_esctest.cpp)
     target_link_libraries(vterm_esctest PRIVATE prax::process)
+    target_link_libraries(vterm_esctest PRIVATE prax::process_select)
 endif()

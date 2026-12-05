@@ -1,9 +1,11 @@
 #include "pr/array.h"
 #include "pr/http.h"
+#include "pr/http_select.h"
 #include "pr/net_sockets.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
 #include "pr/tls.h"
+#include "pr/tls_select.h"
 
 #include "tools/harness/net_peer.h"
 

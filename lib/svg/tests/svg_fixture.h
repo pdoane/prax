@@ -18,12 +18,15 @@
 #include "pr/svg.h"
 #include "pr/svg_render.h"
 
+#include "tools/harness/harness_textures.h"
+
 #include "tools/harness/test.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
 namespace pr_impl {
 
+using namespace harness;
 using namespace pr;
 
 // Returns `body` as the content of an outermost svg element in SVG's namespace, with xlink's declared.
@@ -106,7 +109,7 @@ struct Drawing {
             uint32_t height = uint32_t(extent.y);
             rendered.resize(width * height * 4);
             prMemFill(rendered.data(), 255, rendered.count());
-            PrDrawRenderer* renderer = prDrawCpuCreate(nullptr);
+            PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
             prDrawRendererRenderPixels(renderer, list, PrPixels{rendered.data(), size_t(width) * 4, {width, height}},
                 PrPixelFormat_Rgba8);
             prDrawRendererDestroy(renderer);

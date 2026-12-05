@@ -5,6 +5,7 @@
 #include "pr/mem.h"
 #include "pr/task.h"
 #include "pr/task_backend.h"
+#include "pr/task_select.h"
 #include "pr/utf8.h"
 
 #include "gpu/tests/gpu_fixture.h"

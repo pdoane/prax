@@ -25,13 +25,6 @@
 
 #include "font/src/sfnt.h"
 
-#if defined(PR_FONT_HAS_CORETEXT)
-#include "pr/font_coretext.h"
-#endif
-#if defined(PR_FONT_HAS_DIRECTWRITE)
-#include "pr/font_directwrite.h"
-#endif
-
 namespace pr_impl {
 
 namespace {
@@ -845,20 +838,6 @@ void fallbackClear(RawArray<FontFallback>& fallback) {
     fallback.clear();
 }
 
-constexpr PrStringView kSystemBackendNames[PrFontSystemBackend_Count] = {"default", "coretext", "directwrite"};
-
-// The backends of the system's fonts that the build has, which Default installs the first of, and then Default, so that
-// a build without backends installs none.
-constexpr PrFontSystemBackend kSystemBuilt[] = {
-#if defined(PR_FONT_HAS_CORETEXT)
-    PrFontSystemBackend_CoreText,
-#endif
-#if defined(PR_FONT_HAS_DIRECTWRITE)
-    PrFontSystemBackend_DirectWrite,
-#endif
-    PrFontSystemBackend_Default,
-};
-
 } // namespace
 
 } // namespace pr_impl
@@ -1015,38 +994,6 @@ void prFontSetAddFileFamily(PrFontSet* set, PrStringView family, PrStringView pa
         face.state = FaceState_Unread;
     }
     prMutexUnlock(&set->lock);
-}
-
-PrFontSystemBackend prFontSystemBackendFromName(PrStringView name) {
-    for (PrFontSystemBackend backend = 0; backend < PrFontSystemBackend_Count; ++backend) {
-        if (prAsciiEqualsFold(kSystemBackendNames[backend], name))
-            return backend;
-    }
-    return PrFontSystemBackend_Count;
-}
-
-PrStringView prFontSystemBackendName(PrFontSystemBackend backend) {
-    return backend < PrFontSystemBackend_Count ? kSystemBackendNames[backend] : PrStringView{};
-}
-
-bool prFontSystemBackendIsBuilt(PrFontSystemBackend backend) {
-    for (PrFontSystemBackend built : kSystemBuilt) {
-        if (built != PrFontSystemBackend_Default && (built == backend || backend == PrFontSystemBackend_Default))
-            return true;
-    }
-    return false;
-}
-
-PrFontSystem* PR_NULLABLE prFontSystemCreate(PrFontSystemBackend backend) {
-    switch (backend == PrFontSystemBackend_Default ? kSystemBuilt[0] : backend) {
-#if defined(PR_FONT_HAS_CORETEXT)
-        case PrFontSystemBackend_CoreText: return prFontCoreTextCreate();
-#endif
-#if defined(PR_FONT_HAS_DIRECTWRITE)
-        case PrFontSystemBackend_DirectWrite: return prFontDirectWriteCreate();
-#endif
-        default: return nullptr;
-    }
 }
 
 void prFontSystemDestroy(PrFontSystem* PR_NULLABLE system) {

@@ -14,6 +14,7 @@ if (PR_DEVELOP)
         tests/test_text_edit_c.c
         tests/test_text_edit_motion.cpp
     )
-    target_link_libraries(text_edit_tests PRIVATE prax::font prax::layout prax::text)
+    target_link_libraries(text_edit_tests PRIVATE prax::font prax::layout)
+    target_link_libraries(text_edit_tests PRIVATE prax::text_harfbuzz)
     target_compile_definitions(text_edit_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
 endif()

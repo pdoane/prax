@@ -38,7 +38,9 @@
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/fetch.h"
+#include "pr/fetch_select.h"
 #include "pr/font_bundle.h"
+#include "pr/font_select.h"
 #include "pr/font_set.h"
 #include "pr/gpu.h"
 #include "pr/gpu_select.h"
@@ -52,6 +54,7 @@
 #include "pr/layout_tree.h"
 #include "pr/net_null.h"
 #include "pr/task.h"
+#include "pr/task_select.h"
 #include "pr/text_harfbuzz.h"
 #include "pr/thread.h"
 

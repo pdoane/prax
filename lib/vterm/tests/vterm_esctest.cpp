@@ -10,6 +10,7 @@
 #include "pr/mutex.h"
 #include "pr/print.h"
 #include "pr/process.h"
+#include "pr/process_select.h"
 #include "pr/thread.h"
 #include "pr/vterm.h"
 

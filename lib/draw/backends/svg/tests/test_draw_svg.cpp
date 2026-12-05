@@ -9,6 +9,8 @@
 #include "pr/string.h"
 #include "pr/string_ops.h"
 
+#include "tools/harness/harness_textures.h"
+
 #include "tools/harness/test.h"
 
 extern "C" int prTestDrawSvgCApi(void);
@@ -34,6 +36,7 @@ Array<String> writePages(const PrDrawPage* pages, uint32_t count, PrStringView t
     PrImageCodecSet* images = prImageCodecSetCreateDefault(compress);
     PrDrawWriterOptions options = prDrawWriterOptionsDefault();
     options.images = images;
+    options.rasterizer = harnessRasterizer();
     PrDrawWriter* writer = prDrawSvgCreate(&options);
     Array<String> outputs;
     PrDrawDocumentDesc desc{.write = collect, .context = &outputs, .title = title};

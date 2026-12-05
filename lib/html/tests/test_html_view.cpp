@@ -21,6 +21,7 @@
 #include "pr/mem.h"
 #include "pr/string_ops.h"
 #include "pr/svg_element.h"
+#include "pr/task_select.h"
 #include "pr/text_harfbuzz.h"
 #include "pr/texture.h"
 #include "pr/time.h"

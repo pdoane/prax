@@ -1,5 +1,5 @@
-// The CPU draw backend, which renders on a memory device (PrGpuNativeKind_Pixels), drawing natively into the texels of
-// the passes that frames render into (prGpuPassNativeDraw).
+// The CPU draw backend: renders on a memory device (PrGpuNativeKind_Pixels) by drawing directly into the texels of each
+// frame's passes with native draws (prGpuPassNativeDraw).
 
 #pragma once
 
@@ -22,20 +22,16 @@ typedef struct PrDrawCpuOptions {
     // draws glyphs from an atlas does, instead of exactly where its run places it. A glyph then covers the same pixels
     // wherever its run puts it within the phase, so runs that a document splits differently draw alike.
     bool glyphPhases;
-
-    // The memory device that the renderer renders on. If it is null, the renderer creates a memory device
-    // (pr/gpu_memory.h) and frees it with itself.
-    PrGpuDevice* PR_NULLABLE device;
 } PrDrawCpuOptions;
 
-// Returns options with no glyph decoder, glyphs drawn where their runs place them, and a device of the renderer's own.
+// Returns the default options: no glyph decoder, and glyphs drawn at the positions that their runs give.
 PrDrawCpuOptions prDrawCpuOptionsDefault(void);
 
-// Creates a renderer that renders on a memory device into attachments of Rgba8, Bgra8 and Rgba16F, and blends
-// sRGB-encoded values. A group's layer (PrDrawGroupLayer) is a texture on the device, in Rgba8 or Rgba16F. Null options
-// mean the defaults. Returns null if the device is not a memory device, or if it is null and the build has no memory
-// device.
-PrDrawRenderer* PR_NULLABLE prDrawCpuCreate(const PrDrawCpuOptions* PR_NULLABLE options);
+// Creates a renderer on `device`, which must keep its texels in memory (PrGpuNativeKind_Pixels), as a memory device
+// does. The renderer draws into Rgba8, Bgra8 and Rgba16F attachments, and blends sRGB-encoded values. A group layer
+// (PrDrawGroupLayer) is a texture on the device, in Rgba8 or Rgba16F. The device must outlive the renderer. Null
+// options mean the defaults. Returns null if the device does not keep its texels in memory.
+PrDrawRenderer* PR_NULLABLE prDrawCpuCreate(PrGpuDevice* device, const PrDrawCpuOptions* PR_NULLABLE options);
 
 #if defined(__cplusplus)
 }

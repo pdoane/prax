@@ -32,8 +32,9 @@ struct Scribe {
     PrKit* PR_NULLABLE kit = nullptr;
     PrUi* PR_NULLABLE ui = nullptr;
     PrApp* PR_NULLABLE app = nullptr;
-    PrTextFont* PR_NULLABLE font = nullptr;    // what the text is set in
-    PrFontSet* PR_NULLABLE fonts = nullptr;    // provides the terminals' monospaced faces
+    PrTextFont* PR_NULLABLE font = nullptr;     // the font for the text
+    PrFontSet* PR_NULLABLE fonts = nullptr;     // provides the terminals' monospaced fonts
+    PrTextShaper* PR_NULLABLE shaper = nullptr; // shapes the terminals' text
 
     PrSyntaxRegistry* PR_NULLABLE languages = nullptr;
     PrCommandRegistry* PR_NULLABLE commands = nullptr;

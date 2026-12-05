@@ -36,8 +36,7 @@ struct MemoryCanvas {
         REQUIRE(gpuDeviceCreate(PrGpuBackend_Memory, nullptr, &device) == PrStatus_Ok);
         textures = harnessTextureCacheCreate(device);
         PrDrawCpuOptions cpu = prDrawCpuOptionsDefault();
-        cpu.device = device;
-        renderer = prDrawCpuCreate(&cpu);
+        renderer = prDrawCpuCreate(device, &cpu);
         PrCanvasDesc desc{
             .extent = PrUVec2{width, height},
             .settings = settings,

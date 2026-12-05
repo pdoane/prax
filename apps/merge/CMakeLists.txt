@@ -11,9 +11,10 @@ target_link_libraries(merge PRIVATE prax::compress_select prax::image_select mer
                                     prax::studio_command prax::studio_kit prax::svg prax::texture
                                     prax::studio_text_editor prax::font_bundle prax::syntax prax::text
                                     prax::ui prax::task)
-if (PR_SYNTAX_TREESITTER)
-    target_compile_definitions(merge PRIVATE MERGE_HAS_TREESITTER)
-endif()
+target_link_libraries(merge PRIVATE prax::font_select)
+target_link_libraries(merge PRIVATE prax::text_select)
+target_link_libraries(merge PRIVATE prax::task_select)
+target_link_libraries(merge PRIVATE prax::syntax_select)
 
 if (PR_DEVELOP)
     pr_module_tests(merge_model tests/test_merge.cpp)

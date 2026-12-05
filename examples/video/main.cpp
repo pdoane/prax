@@ -28,11 +28,14 @@
 #include "pr/gpu.h"
 #include "pr/gpu_select.h"
 #include "pr/media.h"
+#include "pr/media_select.h"
 #include "pr/print.h"
 #include "pr/resource.h"
 #include "pr/status.h"
 #include "pr/task.h"
+#include "pr/task_select.h"
 #include "pr/text.h"
+#include "pr/text_select.h"
 #include "pr/texture.h"
 
 namespace {

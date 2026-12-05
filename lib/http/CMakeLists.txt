@@ -1,18 +1,18 @@
-# HTTP: the interface, and the backend that the build turns on, HTTP/1.1 over lib/net and lib/tls.
+# HTTP: the interface, the enabled backend, which runs HTTP/1.1 over lib/net and lib/tls, and its selector.
 pr_library(http INCLUDE include
     src/http.cpp
 )
 target_link_libraries(pr_http PUBLIC prax::net prax::tls PRIVATE prax::core_cpp)
 
-if (PR_HTTP_BUILTIN)
-    target_sources(pr_http PRIVATE backends/builtin/src/http_builtin.cpp)
-    pr_headers(pr_http PUBLIC backends/builtin/include)
-    target_compile_definitions(pr_http PRIVATE PR_HTTP_HAS_BUILTIN)
-    target_link_libraries(pr_http PRIVATE prax::url)
-endif()
+pr_backend(http builtin INCLUDE backends/builtin/include SOURCES backends/builtin/src/http_builtin.cpp LINK prax::url)
+
+# The HTTP client selector, which only programs link.
+pr_select(http INCLUDE select/include SOURCES select/src/http_select.cpp)
 
 # Its tests run over the platform's sockets (lib/net).
 if (PR_DEVELOP AND PR_NET_SOCKETS)
     pr_net_tests(http_tests tests/test_http.cpp tests/test_http_c.c)
     target_link_libraries(http_tests PRIVATE prax::http prax::tls)
+    target_link_libraries(http_tests PRIVATE prax::tls_select)
+    target_link_libraries(http_tests PRIVATE prax::http_builtin prax::http_select)
 endif()

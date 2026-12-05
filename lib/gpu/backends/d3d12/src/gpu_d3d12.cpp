@@ -378,6 +378,8 @@ struct D3d12Device : GpuSharedDevice {
     ID3D12Device10* device;                        // held
     ID3D12CommandQueue* queue;                     // held
     IDXGIFactory6* PR_NULLABLE factory;            // held
+    ID3D12InfoQueue1* PR_NULLABLE messages;        // held; the debug layer's, with validation
+    DWORD messageCookie;                           // the registration of reportMessage with `messages`
     ID3D12RootSignature* rootSignature;            // held
     ID3D12DescriptorHeap* resourceHeap;            // held
     ID3D12DescriptorHeap* samplerHeap;             // held
@@ -534,10 +536,6 @@ PrGpuFormat gpuFormatOf(DXGI_FORMAT format) {
             return PrGpuFormat(f);
     }
     return PrGpuFormat_None;
-}
-
-bool isSrgb(PrGpuFormat format) {
-    return prGpuFormatIsSrgb(format);
 }
 
 // The format of a texture's resource: typeless for depth, which shader resource views read in a color format, and for
@@ -737,6 +735,8 @@ D3D12_BARRIER_LAYOUT layoutOf(PrGpuAccessFlags access) {
 
 // The accesses of a texture in `layout`, which leaves out those that the layout does not allow.
 D3D12_BARRIER_ACCESS textureAccessOf(PrGpuAccessFlags access, D3D12_BARRIER_LAYOUT layout) {
+    // A texture is never an index or an indirect buffer.
+    const PrGpuAccessFlags indexAccess = PrGpuAccessFlag_IndexRead | PrGpuAccessFlag_IndirectRead;
     switch (layout) {
         case D3D12_BARRIER_LAYOUT_UNDEFINED:
         case D3D12_BARRIER_LAYOUT_PRESENT: return D3D12_BARRIER_ACCESS_NO_ACCESS;
@@ -744,7 +744,7 @@ D3D12_BARRIER_ACCESS textureAccessOf(PrGpuAccessFlags access, D3D12_BARRIER_LAYO
         case D3D12_BARRIER_LAYOUT_RENDER_TARGET: return D3D12_BARRIER_ACCESS_RENDER_TARGET;
         case D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE: return D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE;
         case D3D12_BARRIER_LAYOUT_COPY_DEST: return D3D12_BARRIER_ACCESS_COPY_DEST;
-        default: return accessOf(access & ~(PrGpuAccessFlag_IndexRead | PrGpuAccessFlag_IndirectRead));
+        default: return accessOf(access & ~indexAccess);
     }
 }
 
@@ -785,21 +785,6 @@ uint32_t tableBase(const D3d12Device* d, bool samplers) {
 // Takes a free resource slot, or returns zero if none is left. The caller holds the mutex.
 uint32_t takeSlotLocked(D3d12Device* d) {
     return d->resources.take();
-}
-
-uint32_t takeSlot(D3d12Device* d) {
-    prMutexLock(&d->mutex);
-    uint32_t slot = takeSlotLocked(d);
-    prMutexUnlock(&d->mutex);
-    return slot;
-}
-
-// Frees a slot that was taken and never filled.
-void returnSlot(D3d12Device* d, uint32_t slot) {
-    prMutexLock(&d->mutex);
-    d->resources[slot] = D3d12Resource{};
-    d->resources.free(slot);
-    prMutexUnlock(&d->mutex);
 }
 
 // Frees a resource slot, its storage slot and what they hold. The caller holds the mutex.
@@ -1205,6 +1190,10 @@ void destroyDevice(GpuSharedDevice* device) {
     release(d->fence);
     release(d->factory);
     release(d->queue);
+    if (d->messages != nullptr) {
+        d->messages->UnregisterMessageCallback(d->messageCookie);
+        d->messages->Release();
+    }
     release(d->device);
     prMutexReset(&d->mutex);
     prConditionReset(&d->pendingSignal);
@@ -1435,7 +1424,10 @@ PrStatus bufferCreate(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrGpuBuf
         heap = D3D12_HEAP_TYPE_UPLOAD;
     else if (desc->memory == PrGpuMemory_Readback)
         heap = D3D12_HEAP_TYPE_READBACK;
-    bool storage = (desc->usage & PrGpuBufferUsageFlag_Storage) != 0;
+    // Shaders write a storage buffer of device memory alone, through its unordered access view; one of upload or
+    // readback memory binds to slots to be read, as every buffer is read, and the upload and readback heaps take no
+    // unordered access.
+    bool storage = (desc->usage & PrGpuBufferUsageFlag_Storage) != 0 && heap == D3D12_HEAP_TYPE_DEFAULT;
     uint64_t size = alignUp(desc->size, 16);
     // D3D12 zeroes a new committed resource's memory.
     D3D12_RESOURCE_FLAGS flags = storage ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
@@ -2290,7 +2282,7 @@ void commandsSetPipeline(PrGpuCommands* commands, PrGpuPipeline pipeline) {
     D3d12Commands* c = commandsOf(commands);
     c->pipeline = pipeline.id;
     const D3d12Pipeline& p = d3d12Of(device)->pipelines[pipeline.id];
-    if (D3d12Pass* pass = c->pass) {
+    if (c->pass != nullptr) {
         PR_ASSERT(!p.compute);
         c->list.list->SetPipelineState(p.state);
         c->list.list->IASetPrimitiveTopology(p.topology);
@@ -2446,8 +2438,9 @@ void commandsBufferBarrier(PrGpuCommands* commands, PrGpuBuffer buffer, PrGpuAcc
     // Only a buffer that shaders write takes unordered accesses.
     const D3d12Resource& r = d3d12Of(device)->resources[buffer.id];
     if (!(r.buffer.usage & PrGpuBufferUsageFlag_Storage)) {
-        before &= ~PrGpuAccessFlag_ShaderWrite;
-        after &= ~PrGpuAccessFlag_ShaderWrite;
+        const PrGpuAccessFlags shaderWrite = PrGpuAccessFlag_ShaderWrite;
+        before &= ~shaderWrite;
+        after &= ~shaderWrite;
     }
     D3D12_BUFFER_BARRIER b{};
     b.AccessBefore = accessOf(before);
@@ -3258,12 +3251,15 @@ void swapChainPresent(PrGpuSwapChain* handle, PrGpuCommands* commands) {
 // Creation
 
 // Writes the debug layer's errors and warnings to the standard error, except the warning for a clear of a texture made
-// without an optimized clear value, which no texture has.
+// without an optimized clear value, which no texture has, and counts the errors as the device's validation errors.
 void CALLBACK reportMessage(D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY severity, D3D12_MESSAGE_ID id,
-        LPCSTR description, void*) {
-    if (severity <= D3D12_MESSAGE_SEVERITY_WARNING && id != D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE &&
-            id != D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE)
-        fprintf(stderr, "d3d12: %s\n", description);
+        LPCSTR description, void* context) {
+    if (severity > D3D12_MESSAGE_SEVERITY_WARNING || id == D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE ||
+            id == D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE)
+        return;
+    if (severity <= D3D12_MESSAGE_SEVERITY_ERROR)
+        static_cast<D3d12Device*>(context)->validationErrors.fetchAdd(1);
+    fprintf(stderr, "d3d12: %s\n", description);
 }
 
 // Returns true if a device has what the backend needs: shader model 6.6's descriptor heaps, which resource binding tier
@@ -3517,13 +3513,11 @@ PrStatus initializeDevice(GpuSharedDevice* device) {
     }
     if (d->device == nullptr)
         return PrStatus_NotSupported;
-    if (o.validation && o.device == nullptr) {
-        ID3D12InfoQueue1* messages = nullptr;
-        if (SUCCEEDED(d->device->QueryInterface(IID_PPV_ARGS(&messages)))) {
-            DWORD cookie = 0;
-            messages->RegisterMessageCallback(reportMessage, D3D12_MESSAGE_CALLBACK_FLAG_NONE, nullptr, &cookie);
-        }
-        release(messages);
+    if (o.validation && o.device == nullptr && SUCCEEDED(d->device->QueryInterface(IID_PPV_ARGS(&d->messages))) &&
+            FAILED(d->messages->RegisterMessageCallback(reportMessage, D3D12_MESSAGE_CALLBACK_FLAG_NONE, d,
+                &d->messageCookie))) {
+        d->messages->Release();
+        d->messages = nullptr;
     }
     d->queue = static_cast<ID3D12CommandQueue*>(o.queue);
     if (d->queue != nullptr) {

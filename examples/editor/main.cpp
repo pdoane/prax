@@ -23,7 +23,9 @@
 #include "pr/print.h"
 #include "pr/string.h"
 #include "pr/task.h"
+#include "pr/task_select.h"
 #include "pr/text.h"
+#include "pr/text_select.h"
 #include "pr/ui.h"
 
 #include "examples/editor/editor_view.h"

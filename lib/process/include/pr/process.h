@@ -128,27 +128,6 @@ enum {
 };
 typedef uint8_t PrProcessInfoFlags;
 
-// The library's backends of launchers, which the build turns on (README.md), and Default, the first that the build has.
-enum {
-    PrProcessBackend_Default,
-    PrProcessBackend_Posix,
-    PrProcessBackend_Windows,
-    PrProcessBackend_Count,
-};
-typedef uint8_t PrProcessBackend;
-
-// Returns the backend that `name` names, as prProcessBackendName spells it, ignoring case, or Count if it names none.
-PrProcessBackend prProcessBackendFromName(PrStringView name);
-
-// Returns the name of a backend in lowercase, as a command line spells it.
-PrStringView prProcessBackendName(PrProcessBackend backend);
-
-// Returns true if the build has the backend. The build has Default if it has any backend.
-bool prProcessBackendIsBuilt(PrProcessBackend backend);
-
-// Creates a launcher by the backend. Returns null if the build does not have the backend.
-PrProcessLauncher* PR_NULLABLE prProcessLauncherCreate(PrProcessBackend backend);
-
 // Frees a launcher. The processes that it started must be destroyed first.
 void prProcessLauncherDestroy(PrProcessLauncher* PR_NULLABLE launcher);
 

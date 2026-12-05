@@ -2405,7 +2405,7 @@ PrTerminal* prTerminalCreate(const PrTerminalDesc* desc) {
     terminal->directory = prRawStringCopy(desc->directory);
 
     setFonts(terminal, desc->font);
-    terminal->drawer.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
+    terminal->drawer.shaper = desc->shaper;
     terminal->drawer.grid = prTextGridCreate();
     updateMetrics(terminal);
 
@@ -2478,7 +2478,6 @@ void prTerminalDestroy(PrTerminal* PR_NULLABLE terminal) {
     for (PrTextFont* font : terminal->drawer.fonts)
         prTextFontRelease(font);
     prTextGridDestroy(terminal->drawer.grid);
-    prTextShaperDestroy(terminal->drawer.shaper);
     terminal->drawer.text.reset();
     terminal->drawer.cells.reset();
     terminal->drawer.groups.reset();

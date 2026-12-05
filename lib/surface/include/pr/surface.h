@@ -42,18 +42,9 @@ typedef struct PrSurface {
 // ---------------------------------------------------------------------------------------------------------------------
 // Immersive sessions
 
-// A session of an immersive display: its compositor, the surface that its frames are drawn to, and where the viewer's
-// eyes are.
+// A session on an immersive display: its compositor, the surface that frames are drawn to, and the positions of the
+// viewer's eyes. Created by prSurfaceSessionCreate (pr/surface_select.h) or by a backend's constructor.
 typedef struct PrSurfaceSession PrSurfaceSession;
-
-// The library's session backends, which the build turns on (README.md), and Default, the first backend in the build
-// that the system supports.
-enum {
-    PrSurfaceSessionBackend_Default,
-    PrSurfaceSessionBackend_CompositorServices,
-    PrSurfaceSessionBackend_Count,
-};
-typedef uint8_t PrSurfaceSessionBackend;
 
 // What a session runs over, and the depth of its frames.
 typedef struct PrSurfaceSessionDesc {
@@ -92,15 +83,6 @@ typedef struct PrSurfaceFrame {
     uint8_t viewCount;
     PrSurfaceView views[kPrSurfaceMaxViews];
 } PrSurfaceFrame;
-
-// Returns true if the build has the backend. The build has Default if it has any backend.
-bool prSurfaceSessionBackendIsBuilt(PrSurfaceSessionBackend backend);
-
-// Creates a session by the backend over what `desc` names. Returns NotSupported if the build does not have the backend
-// or the system has no immersive display that it drives, and InvalidData if `desc` names no native object that the
-// backend runs over.
-PrStatus prSurfaceSessionCreate(PrSurfaceSessionBackend backend, const PrSurfaceSessionDesc* desc,
-    PrSurfaceSession* PR_NULLABLE* PR_NONNULL out);
 
 // Destroys the session. A device's swap chain over its surface is destroyed first.
 void prSurfaceSessionDestroy(PrSurfaceSession* PR_NULLABLE session);

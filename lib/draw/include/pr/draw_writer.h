@@ -7,6 +7,7 @@
 #include "pr/compress.h"
 #include "pr/draw_glyph.h"
 #include "pr/draw_list.h"
+#include "pr/draw_renderer.h"
 #include "pr/draw_structure.h"
 #include "pr/geom.h"
 #include "pr/image.h"
@@ -68,12 +69,12 @@ typedef struct PrDrawWriterOptions {
 
     const PrImageCodecSet* PR_NULLABLE images;      // encodes the images of a format that embeds them encoded, as PNG;
                                                     // without it, such a format writes no images
-    PrDrawGlyphDecoder* PR_NULLABLE glyphDecoder;   // draws SVG and bitmap glyphs; without it, they draw nothing
 
-    // The memory device (pr/gpu_memory.h) that holds the textures that the pages draw. The writer reads the textures
-    // from it and rasterizes on it. If it is null, the writer rasterizes on a device of its own, and the pages draw no
-    // textures.
-    PrGpuDevice* PR_NULLABLE device;
+    // The renderer that rasterizes what the format cannot express into pixels (prDrawRendererRenderPartPixels), such as
+    // the CPU renderer on a memory device. The textures that the pages draw must be on its device, from which the
+    // writer reads them. Without a renderer, the writer omits both and writes everything else. It must outlive the
+    // writer.
+    PrDrawRenderer* PR_NULLABLE rasterizer;
 
     float rasterScale;                              // the target pixels per px at which a writer rasterizes what its
                                                     // format cannot draw, finite and above zero

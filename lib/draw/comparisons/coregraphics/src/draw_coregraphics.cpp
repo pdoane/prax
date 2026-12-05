@@ -63,7 +63,6 @@ struct SizedFont {
 
 struct CgBackend : PrDrawRenderer {
     PrGpuDevice* device;
-    bool ownsDevice;                    // true if the renderer created its device, and frees it
     PrDrawCoreGraphicsOptions options;
     CGColorSpaceRef srgb;
     CGColorSpaceRef extended;
@@ -1289,8 +1288,6 @@ void destroyBackend(PrDrawRenderer* renderer) {
     CGColorSpaceRelease(cg->srgb);
     CGColorSpaceRelease(cg->extended);
     CGColorSpaceRelease(cg->gray);
-    if (cg->ownsDevice)
-        prGpuDeviceDestroy(cg->device);
     prMemoryFree(cg);
 }
 
@@ -1354,15 +1351,12 @@ PrDrawCoreGraphicsOptions prDrawCoreGraphicsOptionsDefault(void) {
     return PrDrawCoreGraphicsOptions{.fontSmoothing = true};
 }
 
-PrDrawRenderer* PR_NULLABLE prDrawCoreGraphicsCreate(const PrDrawCoreGraphicsOptions* PR_NULLABLE options) {
+PrDrawRenderer* PR_NULLABLE prDrawCoreGraphicsCreate(PrGpuDevice* device, const PrDrawCoreGraphicsOptions* PR_NULLABLE options) {
     PrDrawCoreGraphicsOptions o = options != nullptr ? *options : prDrawCoreGraphicsOptionsDefault();
-    bool owned = false;
-    PrGpuDevice* device = drawMemoryDevice(o.device, &owned);
-    if (device == nullptr)
+    if (!prGpuDeviceHasNative(device, PrGpuNativeKind_Pixels))
         return nullptr;
     CgBackend* cg = allocZeroed<CgBackend>();
     cg->device = device;
-    cg->ownsDevice = owned;
     cg->options = o;
     cg->glyphs = prDrawGlyphCacheCreate(cg->options.glyphDecoder);
     cg->destroyFn = destroyBackend;

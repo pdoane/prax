@@ -4,6 +4,7 @@
 #include "pr/span.h"
 #include "pr/string.h"
 #include "pr/task.h"
+#include "pr/task_select.h"
 
 #include "tools/harness/test.h"
 

@@ -26,7 +26,9 @@
 #include "pr/string_ops.h"
 #include "pr/svg_glyph.h"
 #include "pr/task.h"
+#include "pr/task_select.h"
 #include "pr/text.h"
+#include "pr/text_select.h"
 #include "pr/texture_cache.h"
 
 #include "examples/draw_features/drawing.h"

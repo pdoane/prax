@@ -26,8 +26,10 @@ if (PR_DEVELOP)
         tests/test_lottie_archive.cpp
         tests/test_lottie_c.c
     )
-    target_link_libraries(lottie_tests PRIVATE prax::compress_select prax::image_select prax::text prax::draw
+    target_link_libraries(lottie_tests PRIVATE prax::compress_select prax::image_select prax::draw
                                                prax::font prax::path)
+    target_link_libraries(lottie_tests PRIVATE prax::text_kb)
+    target_link_libraries(lottie_tests PRIVATE harness_textures)
     target_compile_definitions(lottie_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
     if (PR_JS)
         target_sources(lottie_tests PRIVATE tests/test_lottie_expression.cpp)

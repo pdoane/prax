@@ -60,10 +60,17 @@ if (PR_TOOLS)
                                                 prax::gpu
                                          PRIVATE draw_blend2d draw_imgui prax::svg
                                                  prax::core_cpp pr_warnings)
+    target_link_libraries(draw_renderers PRIVATE prax::draw_cpu prax::draw_fragment prax::draw_triangles prax::gpu_memory)
     if (APPLE)
         target_link_libraries(draw_renderers PRIVATE draw_coregraphics)
     endif()
 endif()
+
+# The textures that tests draw images with, and the memory device and CPU renderer shared by tests that render in
+# memory (harness_textures.h).
+add_library(harness_textures INTERFACE harness_textures.h)
+target_include_directories(harness_textures INTERFACE ${PROJECT_SOURCE_DIR})
+target_link_libraries(harness_textures INTERFACE prax::draw prax::draw_cpu prax::gpu_memory prax::texture)
 
 # The fixture of the tests of Studio Kit and of the libraries over it (kit_fixture.h): a kit that sets text in font
 # bundles, and the frames that drive it. Its resources, which each test that links it stages, are the bundles' files
@@ -73,6 +80,8 @@ add_library(kit_fixture INTERFACE kit_fixture.h)
 target_include_directories(kit_fixture INTERFACE ${PROJECT_SOURCE_DIR})
 pr_font_bundle_resources(kit_fixture FROM ${PR_TEST_FONTS_DIR} Complete NotoMono NerdFontSymbols)
 target_link_libraries(kit_fixture INTERFACE prax::compress_select prax::image_select prax::studio_kit prax::font_bundle
-                                            prax::font prax::text prax::draw prax::draw_select
+                                            prax::font prax::draw prax::draw_cpu
                                             prax::layout prax::ui prax::compress prax::image prax::svg prax::texture
-                                            prax::gpu harness_png doctest::doctest)
+                                            harness_png doctest::doctest)
+target_link_libraries(kit_fixture INTERFACE prax::text_harfbuzz)
+target_link_libraries(kit_fixture INTERFACE harness_textures prax::gpu_memory)

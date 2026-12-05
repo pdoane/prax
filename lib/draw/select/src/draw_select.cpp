@@ -86,18 +86,15 @@ constexpr PrBackendInterface kWriterInterface{
     .built = builtMask(kWritersBuilt, countOf(kWritersBuilt)),
 };
 
-// Creates a renderer of `backend`, which is not Default. Only the CPU renderer can create its own device.
-PrStatus createRenderer(PrDrawRendererBackend backend, PrGpuDevice* PR_NULLABLE device, const PrDrawRendererOptions& o,
+// Creates a renderer with `backend`, which is not Default.
+PrStatus createRenderer(PrDrawRendererBackend backend, PrGpuDevice* device, const PrDrawRendererOptions& o,
         PrDrawRenderer* PR_NULLABLE* PR_NONNULL out) {
-    if (backend != PrDrawRendererBackend_Cpu && device == nullptr)
-        return PrStatus_NotSupported;
     switch (backend) {
 #if defined(PR_DRAW_HAS_CPU)
         case PrDrawRendererBackend_Cpu: {
             PrDrawCpuOptions cpu = prDrawCpuOptionsDefault();
             cpu.glyphDecoder = o.glyphDecoder;
-            cpu.device = device;
-            *out = prDrawCpuCreate(&cpu);
+            *out = prDrawCpuCreate(device, &cpu);
             return *out != nullptr ? PrStatus_Ok : PrStatus_NotSupported;
         }
 #endif
@@ -136,7 +133,7 @@ const PrBackendInterface* prDrawRendererSelectInterface(void) {
     return &kRendererInterface;
 }
 
-PrStatus prDrawRendererCreate(PrDrawRendererBackend backend, PrGpuDevice* PR_NULLABLE device,
+PrStatus prDrawRendererCreate(PrDrawRendererBackend backend, PrGpuDevice* device,
         const PrDrawRendererOptions* PR_NULLABLE options, PrDrawRenderer* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
     PrDrawRendererOptions o = options != nullptr ? *options : prDrawRendererOptionsDefault();

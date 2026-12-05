@@ -1,7 +1,8 @@
-// Font hinters: the backends that fit glyph outlines to the pixel grid of the size at which they are drawn.
+// Font hinters: backends that fit glyph outlines to the pixel grid at the size at which they are drawn.
 //
-// A font reads its design outlines itself, and hints them through the hinter that its derivation names
-// (PrFontDerivation::hinter). A font without a hinter draws its design outlines at every size, whatever its hinting.
+// A font reads its design outlines itself, and hints them with the hinter named by its derivation
+// (PrFontDerivation::hinter). A font without a hinter draws its design outlines at every size, whatever its hinting
+// setting. Hinters are created by prFontHinterCreate (pr/font_select.h) or by a backend's constructor.
 
 #pragma once
 
@@ -14,28 +15,6 @@ PR_ASSUME_NONNULL_BEGIN
 #if defined(__cplusplus)
 extern "C" {
 #endif
-
-// The library's backends of hinters, which the build turns on (README.md), and Default, the first that the build has.
-enum {
-    PrFontHinterBackend_Default,
-    PrFontHinterBackend_FreeType,
-    PrFontHinterBackend_Count,
-};
-typedef uint8_t PrFontHinterBackend;
-
-// Returns the backend that `name` names, as prFontHinterBackendName spells it, ignoring case, or Count if it names
-// none.
-PrFontHinterBackend prFontHinterBackendFromName(PrStringView name);
-
-// Returns the name of a backend in lowercase, as a command line spells it.
-PrStringView prFontHinterBackendName(PrFontHinterBackend backend);
-
-// Returns true if the build has the backend. The build has Default if it has any backend.
-bool prFontHinterBackendIsBuilt(PrFontHinterBackend backend);
-
-// Creates a hinter by the backend. A backend's own header documents how it hints. Returns null if the build does not
-// have the backend.
-PrFontHinter* PR_NULLABLE prFontHinterCreate(PrFontHinterBackend backend);
 
 // Frees the hinter. No font that names it may remain.
 void prFontHinterDestroy(PrFontHinter* PR_NULLABLE hinter);

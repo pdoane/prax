@@ -8,6 +8,7 @@
 #include "pr/vec.h"
 
 #include "tools/harness/harness_gpu.h"
+#include "tools/harness/harness_textures.h"
 #include "tools/harness/test_gpu.h"
 
 #include "tools/harness/test.h"
@@ -83,7 +84,7 @@ const PrFont* load(const char* name) {
 // with.
 Array<uint8_t> cpuRender(const PrDrawList* list, uint32_t width, uint32_t height) {
     Array<uint8_t> pixels(size_t(width) * height * 4);
-    PrDrawRenderer* renderer = prDrawCpuCreate(nullptr);
+    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrPixels into{pixels.data(), size_t(width) * 4, {width, height}};
     REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
     prDrawRendererDestroy(renderer);

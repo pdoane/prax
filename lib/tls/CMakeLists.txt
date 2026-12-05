@@ -1,39 +1,31 @@
-# TLS: the interface, and the backends that the build turns on.
+# TLS: the interface, the backends that the build enables, and their selector.
 pr_library(tls INCLUDE include
     src/tls.cpp
 )
 target_link_libraries(pr_tls PUBLIC prax::net PRIVATE prax::core_cpp)
 
 # What the backends that run an engine over a transport share: OpenSSL's and SChannel's.
-if (PR_TLS_SCHANNEL OR PR_TLS_OPENSSL)
-    target_sources(pr_tls PRIVATE backends/shared/src/tls_shared.cpp)
-endif()
+pr_backend_shared(tls engine SOURCES backends/shared/src/tls_shared.cpp LINK prax::tls)
 
-if (PR_TLS_APPLE)
-    target_sources(pr_tls PRIVATE backends/apple/src/tls_apple.cpp)
-    pr_headers(pr_tls PUBLIC backends/apple/include)
-    target_compile_definitions(pr_tls PRIVATE PR_TLS_HAS_APPLE)
-    target_link_libraries(pr_tls PUBLIC "-framework Network" "-framework Security" "-framework CoreFoundation")
-endif()
+pr_backend(tls apple INCLUDE backends/apple/include SOURCES backends/apple/src/tls_apple.cpp
+    LINK "-framework Network" "-framework Security" "-framework CoreFoundation")
 
-if (PR_TLS_SCHANNEL)
-    target_sources(pr_tls PRIVATE backends/schannel/src/tls_schannel.cpp)
-    pr_headers(pr_tls PUBLIC backends/schannel/include)
-    target_compile_definitions(pr_tls PRIVATE PR_TLS_HAS_SCHANNEL)
-    target_link_libraries(pr_tls PUBLIC secur32 crypt32)
-endif()
+pr_backend(tls schannel SHARED engine INCLUDE backends/schannel/include SOURCES backends/schannel/src/tls_schannel.cpp
+    LINK secur32 crypt32)
 
 # The OpenSSL backend is written against OpenSSL 3.
 if (PR_TLS_OPENSSL)
     find_package(OpenSSL 3...<4 REQUIRED)
-    target_sources(pr_tls PRIVATE backends/openssl/src/tls_openssl.cpp)
-    pr_headers(pr_tls PUBLIC backends/openssl/include)
-    target_compile_definitions(pr_tls PRIVATE PR_TLS_HAS_OPENSSL)
-    target_link_libraries(pr_tls PUBLIC OpenSSL::SSL OpenSSL::Crypto)
 endif()
+pr_backend(tls openssl SHARED engine INCLUDE backends/openssl/include SOURCES backends/openssl/src/tls_openssl.cpp
+    LINK OpenSSL::SSL OpenSSL::Crypto)
+
+# The TLS selector, which only programs link.
+pr_select(tls INCLUDE select/include SOURCES select/src/tls_select.cpp)
 
 # Its tests run over the platform's sockets (lib/net).
 if (PR_DEVELOP AND PR_NET_SOCKETS)
     pr_net_tests(tls_tests tests/test_tls.cpp tests/test_tls_c.c)
     target_link_libraries(tls_tests PRIVATE prax::tls)
+    target_link_libraries(tls_tests PRIVATE prax::tls_select)
 endif()

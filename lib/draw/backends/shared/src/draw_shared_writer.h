@@ -149,7 +149,7 @@ struct DrawSharedStep {
 // The state of a writer's walks, which it keeps from one page to the next.
 struct DrawSharedWalker {
     DrawSharedWriterOps ops;
-    PrDrawRenderer* cpu;
+    PrDrawRenderer* PR_NULLABLE rasterizer;
     float rasterScale;                      // target pixels per px of what the walk rasterizes
 
     // Scratch, kept for its storage.
@@ -165,11 +165,10 @@ struct DrawSharedWalker {
     PrVec2 page;
 };
 
-// Prepares a walker that calls `ops`. The walker rasterizes with a renderer on `device`, or on a device of its own if
-// `device` is null. The renderer decodes picture glyphs with `glyphDecoder`. The walker reads the textures that the
-// pages draw from `device`.
-void drawSharedWalkerInit(DrawSharedWalker& walker, const DrawSharedWriterOps& ops, PrGpuDevice* PR_NULLABLE device,
-    PrDrawGlyphDecoder* PR_NULLABLE glyphDecoder, float rasterScale);
+// Prepares a walker that calls `ops`. The walker rasterizes with `rasterizer`, and reads the pages' textures from the
+// rasterizer's device. Without a rasterizer, the walker rasterizes nothing and reads no textures.
+void drawSharedWalkerInit(DrawSharedWalker& walker, const DrawSharedWriterOps& ops,
+    PrDrawRenderer* PR_NULLABLE rasterizer, float rasterScale);
 
 // Frees what the walker holds.
 void drawSharedWalkerReset(DrawSharedWalker& walker);

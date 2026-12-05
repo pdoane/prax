@@ -25,24 +25,6 @@ extern "C" {
 // An embedded page, created by its backend.
 typedef struct PrWebView PrWebView;
 
-// The library's backends of web views, which the build turns on (README.md), and Default, the platform's own.
-enum {
-    PrWebViewBackend_Default,
-    PrWebViewBackend_WebKit,
-    PrWebViewBackend_WebView2,
-    PrWebViewBackend_Count,
-};
-typedef uint8_t PrWebViewBackend;
-
-// Returns the backend that `name` names, as prWebViewBackendName spells it, ignoring case, or Count if it names none.
-PrWebViewBackend prWebViewBackendFromName(PrStringView name);
-
-// Returns the name of a backend in lowercase, as a command line spells it.
-PrStringView prWebViewBackendName(PrWebViewBackend backend);
-
-// Returns true if the build has the backend. The build has Default if it has any backend.
-bool prWebViewBackendIsBuilt(PrWebViewBackend backend);
-
 // Called once a page has loaded or failed to load. `status` is Ok if the page loaded.
 typedef void (*PrWebViewDoneFn)(void* PR_NULLABLE context, PrStatus status);
 
@@ -77,11 +59,6 @@ typedef struct PrWebViewProcess {
     PrWebViewProcessRole role;
     int32_t id;                 // the system's process identifier
 } PrWebViewProcess;
-
-// Creates a web view by the backend, as `desc` describes it, empty until a page loads. Its page keeps no data once the
-// view is destroyed, and renders at full speed whether or not it is seen. Returns NotSupported if the build does not
-// have the backend or the system lacks its engine. On failure, `*out` is null.
-PrStatus prWebViewCreate(PrWebViewBackend backend, const PrWebViewDesc* desc, PrWebView* PR_NULLABLE* PR_NONNULL out);
 
 // Frees the view.
 void prWebViewDestroy(PrWebView* PR_NULLABLE view);

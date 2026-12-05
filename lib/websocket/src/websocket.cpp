@@ -2,30 +2,14 @@
 
 #include "pr/websocket.h"
 
-#include "pr/ascii.h"
 #include "pr/assert.h"
 #include "pr/string_ops.h"
 #include "pr/utf8.h"
 #include "pr/websocket_backend.h"
 
-#if defined(PR_WEBSOCKET_HAS_BUILTIN)
-#include "pr/websocket_builtin.h"
-#endif
-
 namespace pr_impl {
 
 namespace {
-
-constexpr PrStringView kBackendNames[PrWebSocketNetworkBackend_Count] = {"default", "builtin"};
-
-// The backends that the build has, which Default creates the first of, and then Default, so that a build without
-// backends creates none.
-constexpr PrWebSocketNetworkBackend kBuilt[] = {
-#if defined(PR_WEBSOCKET_HAS_BUILTIN)
-    PrWebSocketNetworkBackend_Builtin,
-#endif
-    PrWebSocketNetworkBackend_Default,
-};
 
 bool isToken(PrStringView text) {
     if (text.size == 0)
@@ -55,37 +39,6 @@ bool areProtocols(const PrStringView* PR_NULLABLE protocols, uint32_t count) {
 } // namespace pr_impl
 
 using namespace pr_impl;
-
-PrWebSocketNetworkBackend prWebSocketNetworkBackendFromName(PrStringView name) {
-    for (PrWebSocketNetworkBackend backend = 0; backend < PrWebSocketNetworkBackend_Count; ++backend) {
-        if (prAsciiEqualsFold(kBackendNames[backend], name))
-            return backend;
-    }
-    return PrWebSocketNetworkBackend_Count;
-}
-
-PrStringView prWebSocketNetworkBackendName(PrWebSocketNetworkBackend backend) {
-    return backend < PrWebSocketNetworkBackend_Count ? kBackendNames[backend] : PrStringView{};
-}
-
-bool prWebSocketNetworkBackendIsBuilt(PrWebSocketNetworkBackend backend) {
-    for (PrWebSocketNetworkBackend built : kBuilt) {
-        if (built != PrWebSocketNetworkBackend_Default &&
-                (built == backend || backend == PrWebSocketNetworkBackend_Default))
-            return true;
-    }
-    return false;
-}
-
-PrWebSocketNetwork* PR_NULLABLE prWebSocketNetworkCreate(PrWebSocketNetworkBackend backend,
-        const PrWebSocketNetworkDesc* desc) {
-    switch (backend == PrWebSocketNetworkBackend_Default ? kBuilt[0] : backend) {
-#if defined(PR_WEBSOCKET_HAS_BUILTIN)
-        case PrWebSocketNetworkBackend_Builtin: return prWebSocketBuiltinCreate(desc);
-#endif
-        default: return nullptr;
-    }
-}
 
 void prWebSocketNetworkDestroy(PrWebSocketNetwork* PR_NULLABLE network) {
     if (network != nullptr)

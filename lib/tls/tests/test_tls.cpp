@@ -3,6 +3,7 @@
 #include "pr/string.h"
 #include "pr/string_ops.h"
 #include "pr/tls.h"
+#include "pr/tls_select.h"
 
 #include "tools/harness/net_peer.h"
 
@@ -29,9 +30,9 @@ struct Backend {
 Array<Backend> backends() {
     Array<Backend> found;
     for (PrTlsBackend backend = PrTlsBackend_Default + 1; backend < PrTlsBackend_Count; ++backend) {
-        if (!prTlsBackendIsBuilt(backend))
+        if (!prBackendIsBuilt(prTlsSelectInterface(), backend))
             continue;
-        PrStringView name = prTlsBackendName(backend);
+        PrStringView name = prBackendName(prTlsSelectInterface(), backend);
         bool streams = backend != PrTlsBackend_Apple;
         found.push(Backend{backend, String(name), streams, streams, streams});
     }

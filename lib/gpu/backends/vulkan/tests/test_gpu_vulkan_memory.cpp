@@ -41,7 +41,7 @@ struct MemoryFixture {
     ~MemoryFixture() {
         if (device == nullptr)
             return;
-        uint32_t errors = prGpuVulkanValidationErrors(device);
+        uint32_t errors = prGpuDeviceValidationErrors(device);
         prGpuDeviceDestroy(device);
         CHECK(errors == 0);
     }
@@ -229,7 +229,7 @@ TEST_CASE("vulkan places many buffers and textures in few allocations, and keeps
         PrGpuVulkanMemoryInfo empty = prGpuVulkanMemoryInfo(f.device);
         MESSAGE("after: ", empty.usedBytes, " bytes in ", empty.allocations, " allocations of ", empty.allocatedBytes);
         CHECK(empty.allocatedBytes - empty.usedBytes <= 3 * (uint64_t(16) << 20));
-        CHECK(prGpuVulkanValidationErrors(f.device) == 0);
+        CHECK(prGpuDeviceValidationErrors(f.device) == 0);
     }
 }
 

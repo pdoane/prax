@@ -1,4 +1,4 @@
-# Storage: the interface, and its stores in memory and on disk.
+# Storage: the store interface, with its memory and disk stores.
 pr_library(storage INCLUDE include
     src/storage.cpp
     src/storage_disk.cpp
@@ -12,6 +12,7 @@ if (PR_DEVELOP)
         tests/test_storage.cpp
         tests/test_storage_c.c
     )
-    target_link_libraries(storage_tests PRIVATE prax::task)
+    target_link_libraries(storage_tests PRIVATE)
+    target_link_libraries(storage_tests PRIVATE prax::task_builtin)
     target_compile_definitions(storage_tests PRIVATE PR_STORAGE_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/storage_tests_files")
 endif()

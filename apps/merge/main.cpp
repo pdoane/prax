@@ -40,6 +40,7 @@
 #include "pr/draw_select.h"
 #include "pr/file.h"
 #include "pr/font_bundle.h"
+#include "pr/font_select.h"
 #include "pr/gpu.h"
 #include "pr/gpu_select.h"
 #include "pr/image_select.h"
@@ -57,15 +58,15 @@
 #include "pr/string_view.h"
 #include "pr/svg_glyph.h"
 #include "pr/syntax.h"
+#include "pr/syntax_select.h"
 #include "pr/task.h"
+#include "pr/task_select.h"
 #include "pr/text_editor.h"
 #include "pr/text_font.h"
+#include "pr/text_select.h"
 #include "pr/texture_cache.h"
 #include "pr/time.h"
 #include "pr/ui.h"
-#if defined(MERGE_HAS_TREESITTER)
-#include "pr/syntax_treesitter_languages.h"
-#endif
 
 #include "apps/merge/merge.h"
 
@@ -166,10 +167,7 @@ bool resolved(const MergeApp& m) {
 void openEditor(MergeApp& m) {
     m.commands = prCommandRegistryCreate();
     m.keymap = prCommandKeymapCreate();
-    m.languages = prSyntaxRegistryCreate();
-#if defined(MERGE_HAS_TREESITTER)
-    prSyntaxTreeSitterAddLanguages(m.languages);
-#endif
+    m.languages = prSyntaxRegistryCreateDefault();
     PrTextEditorDesc desc{
         .kit = m.kit,
         .font = m.font,

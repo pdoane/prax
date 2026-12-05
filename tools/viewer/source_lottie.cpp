@@ -3,6 +3,7 @@
 #include "tools/viewer/source_lottie.h"
 
 #include "pr/compress_select.h"
+#include "pr/font_select.h"
 #include "pr/font_set.h"
 #include "pr/image_select.h"
 #include "pr/lottie.h"

@@ -5,4 +5,5 @@ if (PR_WEBVIEW_WEBKIT)
     # probes and stills capture.
     pr_harness(webkit_host prax::app webkit_host.cpp)
     target_link_libraries(webkit_host PRIVATE harness_png prax::app prax::app_select prax::webview)
+    target_link_libraries(webkit_host PRIVATE prax::webview_select)
 endif()

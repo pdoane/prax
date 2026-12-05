@@ -8,6 +8,7 @@
 #include "pr/string.h"
 
 #include "svg/tests/svg_fixture.h"
+#include "tools/harness/harness_textures.h"
 
 namespace pr_impl {
 
@@ -23,7 +24,9 @@ void collect(void* PR_NULLABLE context, uint32_t output, PrByteView bytes) {
 }
 
 String writeSvg(const PrDrawList* list) {
-    PrDrawWriter* writer = prDrawSvgCreate(nullptr);
+    PrDrawWriterOptions options = prDrawWriterOptionsDefault();
+    options.rasterizer = harnessRasterizer();
+    PrDrawWriter* writer = prDrawSvgCreate(&options);
     String out;
     PrDrawDocumentDesc desc{.write = collect, .context = &out};
     PrDrawPage page{.list = list, .extent = PrVec2{float(kSide), float(kSide)}};
@@ -36,7 +39,7 @@ String writeSvg(const PrDrawList* list) {
 Array<uint8_t> render(const PrDrawList* list) {
     Array<uint8_t> bytes(kSide * kSide * 4);
     prMemFill(bytes.data(), 255, bytes.count());
-    PrDrawRenderer* renderer = prDrawCpuCreate(nullptr);
+    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     prDrawRendererRenderPixels(renderer, list, PrPixels{bytes.data(), size_t(kSide) * 4, {kSide, kSide}},
         PrPixelFormat_Rgba8);
     prDrawRendererDestroy(renderer);

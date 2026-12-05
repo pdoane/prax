@@ -23,6 +23,7 @@ if (PR_DEVELOP)
         tests/test_ui_text_edit.cpp
         tests/test_ui_element.cpp
     )
-    target_link_libraries(ui_tests PRIVATE prax::draw prax::font prax::layout prax::text prax::text_edit prax::ui_cpp)
+    target_link_libraries(ui_tests PRIVATE prax::draw prax::font prax::layout prax::text_edit prax::ui_cpp)
+    target_link_libraries(ui_tests PRIVATE prax::text_harfbuzz)
     target_compile_definitions(ui_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
 endif()

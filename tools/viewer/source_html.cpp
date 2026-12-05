@@ -11,6 +11,7 @@
 #include "pr/css_view.h"
 #include "pr/dom.h"
 #include "pr/fetch.h"
+#include "pr/fetch_select.h"
 #include "pr/file.h"
 #include "pr/font_bundle.h"
 #include "pr/font_set.h"
@@ -20,6 +21,7 @@
 #include "pr/html_storage.h"
 #include "pr/html_view.h"
 #include "pr/http.h"
+#include "pr/http_select.h"
 #include "pr/image.h"
 #include "pr/image_select.h"
 #include "pr/layout_compositor.h"
@@ -27,10 +29,12 @@
 #include "pr/layout_query.h"
 #include "pr/mathml_quickjs.h"
 #include "pr/net.h"
+#include "pr/net_select.h"
 #include "pr/storage.h"
 #include "pr/storage_memory.h"
 #include "pr/svg_quickjs.h"
 #include "pr/tls.h"
+#include "pr/tls_select.h"
 #include "pr/url_quickjs.h"
 #include "pr/xhr_quickjs.h"
 
@@ -401,8 +405,9 @@ bool printHtml(HtmlSource& html, const fs::path& out, PrDrawWriterBackend format
     PrDrawWriterOptions options = prDrawWriterOptionsDefault();
     options.compress = html.compress;
     options.images = html.images;
-    // The pages' textures are on the device that presents them, which the writer reads them from.
-    options.device = html.renderer != nullptr ? prDrawRendererDevice(html.renderer) : nullptr;
+    // The writer rasterizes what its format cannot express with the renderer that presents the pages, and reads the
+    // pages' textures from that renderer's device.
+    options.rasterizer = html.renderer;
     PrDrawWriter* writer = nullptr;
     std::vector<std::string> outputs;
     bool ok = prDrawWriterCreate(format, &options, &writer) == PrStatus_Ok &&

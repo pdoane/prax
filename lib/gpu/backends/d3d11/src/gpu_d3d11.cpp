@@ -1971,7 +1971,7 @@ void slotViews(D3d11Replay& r, ID3D11ShaderResourceView* PR_NULLABLE* reads, ID3
         reads[i] = r.buffers[i].id != 0 ? bufferViewOf(d, r.buffers[i].id, r.buffers[i].offset).read : nullptr;
     for (uint32_t i = 0; i < kTextureSlots; ++i) {
         reads[kTextureRegister + i] = r.textures[i].id != 0 ? d->resources[r.textures[i].id].read : nullptr;
-        samplers[i] = r.textures[i].offset != 0 ? d->samplers[r.textures[i].offset] : nullptr;
+        samplers[i] = r.textures[i].offset != 0 ? d->samplers[uint32_t(r.textures[i].offset)] : nullptr;
     }
     for (uint32_t i = 0; i < kRwTextureSlots; ++i)
         writes[i] = r.rwTextures[i].id != 0 ? d->resources[r.rwTextures[i].id].write : nullptr;
@@ -2467,7 +2467,8 @@ void replay(D3d11Replay& r) {
     context->ClearState();
 }
 
-// Writes the debug layer's errors and warnings to the standard error. The caller holds the context mutex.
+// Writes the debug layer's errors and warnings to the standard error, and counts the errors as the device's validation
+// errors. The caller holds the context mutex.
 void reportMessages(D3d11Device* d) {
     if (d->messages == nullptr)
         return;
@@ -2478,11 +2479,24 @@ void reportMessages(D3d11Device* d) {
             continue;
         D3D11_MESSAGE* message = static_cast<D3D11_MESSAGE*>(prMemoryAlloc(size));
         if (SUCCEEDED(d->messages->GetMessage(i, message, &size)) &&
-                message->Severity <= D3D11_MESSAGE_SEVERITY_WARNING)
+                message->Severity <= D3D11_MESSAGE_SEVERITY_WARNING) {
+            if (message->Severity <= D3D11_MESSAGE_SEVERITY_ERROR)
+                d->validationErrors.fetchAdd(1);
             fprintf(stderr, "d3d11: %.*s\n", int(message->DescriptionByteLength), message->pDescription);
+        }
         prMemoryFree(message);
     }
     d->messages->ClearStoredMessages();
+}
+
+// Reads the messages that the debug layer stored since the last command buffer, such as those of a resource's creation,
+// before it counts the errors.
+uint32_t validationErrors(PrGpuDevice* device) {
+    D3d11Device* d = static_cast<D3d11Device*>(device);
+    prMutexLock(&d->contextMutex);
+    reportMessages(d);
+    prMutexUnlock(&d->contextMutex);
+    return d->validationErrors.load();
 }
 
 // Ends a command buffer: submitted, it replays its work on the device's context, and cancelled, it replays nothing and
@@ -3135,6 +3149,7 @@ PrGpuDevice* prGpuD3d11Create(const PrGpuD3d11Options* PR_NULLABLE options) {
     d->isCompleteFn = isComplete;
     d->waitFn = wait;
     d->waitIdleFn = waitIdle;
+    d->validationErrorsFn = validationErrors;
     d->supportsFormatFn = supportsFormat;
     d->bufferCreateFn = bufferCreate;
     d->bufferRetainFn = bufferRetain;

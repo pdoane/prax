@@ -7,10 +7,13 @@
 #include "pr/layout_tree.h"
 
 #include "layout/tests/layout_fixture.h"
+#include "tools/harness/harness_textures.h"
 
 #include "tools/harness/test.h"
 
 namespace pr_impl {
+
+using namespace harness;
 
 namespace {
 
@@ -46,7 +49,7 @@ float topOf(Fixture& f, PrLayoutNode node, PrLayoutCoordinates coordinates) {
 // Returns `list` drawn onto `width` by `height` RGBA pixels.
 Array<uint8_t> drawn(PrDrawList* list, uint32_t width, uint32_t height) {
     Array<uint8_t> bytes(width * height * 4);
-    PrDrawRenderer* renderer = prDrawCpuCreate(nullptr);
+    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrPixels into{bytes.data(), width * 4, {width, height}};
     REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
     prDrawRendererDestroy(renderer);

@@ -209,6 +209,7 @@ void gpuSharedDeviceInit(GpuSharedDevice* device) {
     device->inPlaceImportsFn = deviceInPlaceImports;
     device->stageFn = deviceStage;
     device->lostStatusFn = deviceLostStatus;
+    device->validationErrorsFn = gpuSharedDeviceValidationErrors;
     device->samplerInternFn = samplerIntern;
     device->textureImportFn = textureImport;
     device->stage.store(PrGpuDeviceStage_Creating);
@@ -226,6 +227,10 @@ void gpuSharedDeviceReset(GpuSharedDevice* device) {
     device->samplers.reset();
     device->importCopies.reset();
     prMutexReset(&device->mutex);
+}
+
+uint32_t gpuSharedDeviceValidationErrors(PrGpuDevice* device) {
+    return static_cast<GpuSharedDevice*>(device)->validationErrors.load();
 }
 
 PrGpuDeviceLimits gpuSharedDeviceLimits(PrGpuDeviceLimits asked) {

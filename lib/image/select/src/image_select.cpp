@@ -42,7 +42,7 @@ constexpr uint64_t kWithImageio = kBuiltin | 1u << PrImageCodecBackend_ImageIO;
 constexpr uint64_t kWithImageio = kBuiltin;
 #endif
 
-// The formats that Prax has.
+// The formats that Prax supports.
 enum {
     ImageKind_Png,
     ImageKind_Jpeg,
@@ -62,15 +62,15 @@ enum {
 };
 typedef uint8_t ImageKind;
 
-// A format that Prax has: its media type, its kind, and the descriptor of its codecs.
+// A format that Prax supports: its media type, its kind, and the descriptor of its backends.
 struct ImageSelectFormat {
     PrStringView type;
     ImageKind kind;
     PrBackendInterface interface;
 };
 
-// The formats, in the order that a set of every format holds them. Targa has no signature, so it is last, after every
-// format that a signature identifies. ImageIO does not decode KTX 2.0, EMJC or QOI.
+// The formats, in the order of the set of every format. Targa has no signature, so it comes last, after every format
+// that a signature identifies. ImageIO does not decode KTX 2.0, EMJC or QOI.
 constexpr ImageSelectFormat kFormats[] = {
     {"image/png", ImageKind_Png, {.name = "image_png", .names = kNames, .count = 3, .built = kWithImageio}},
     {"image/jpeg", ImageKind_Jpeg, {.name = "image_jpeg", .names = kNames, .count = 3, .built = kWithImageio}},
@@ -125,8 +125,8 @@ PrImageCodec* PR_NULLABLE createBuiltin(ImageKind kind, const PrCompressCodecSet
 }
 #endif
 
-// Returns the backend that Default stands for without a choice for `format`: Prax's own, or else the first that the
-// build includes.
+// Returns the backend that Default uses for `format` when the environment chooses none: Prax's own, or else the first
+// that the build includes.
 PrImageCodecBackend defaultBackend(const ImageSelectFormat& format) {
     for (uint32_t backend = PrImageCodecBackend_Builtin; backend < PrImageCodecBackend_Count; ++backend) {
         if (prBackendIsBuilt(&format.interface, backend))
@@ -172,20 +172,30 @@ PrImageCodec* PR_NULLABLE prImageCodecCreate(PrImageCodecBackend backend, PrStri
     }
 }
 
-PrImageCodecSet* PR_NULLABLE prImageCodecSetCreateDefault(const PrCompressCodecSet* compress) {
+PrStatus prImageCodecCreateDefaults(const PrCompressCodecSet* compress, PrImageCodec* PR_NULLABLE* PR_NONNULL out,
+        uint32_t* count) {
+    static_assert(countOf(kFormats) <= kPrImageMaxDefaultCodecs);
+    *count = 0;
     // A format with no backend in the build is left out.
-    PrImageCodec* codecs[countOf(kFormats)] = {};
-    uint32_t count = 0;
     for (const ImageSelectFormat& format : kFormats) {
         if (!prBackendIsBuilt(&format.interface, PrImageCodecBackend_Default))
             continue;
         PrImageCodec* codec = prImageCodecCreate(PrImageCodecBackend_Default, format.type, compress);
         if (codec == nullptr) {
-            for (uint32_t made = 0; made < count; ++made)
-                prImageCodecDestroy(codecs[made]);
-            return nullptr;
+            for (uint32_t made = 0; made < *count; ++made)
+                prImageCodecDestroy(out[made]);
+            *count = 0;
+            return PrStatus_NotFound;
         }
-        codecs[count++] = codec;
+        out[(*count)++] = codec;
     }
+    return PrStatus_Ok;
+}
+
+PrImageCodecSet* PR_NULLABLE prImageCodecSetCreateDefault(const PrCompressCodecSet* compress) {
+    PrImageCodec* codecs[kPrImageMaxDefaultCodecs] = {};
+    uint32_t count = 0;
+    if (prImageCodecCreateDefaults(compress, codecs, &count) != PrStatus_Ok)
+        return nullptr;
     return prImageCodecSetCreate(codecs, count);
 }

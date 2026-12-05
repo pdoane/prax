@@ -263,8 +263,9 @@ void printPage(Browser& b, Tab& tab, PrAppDataSource file) {
     PrDrawWriterOptions options = prDrawWriterOptionsDefault();
     options.compress = b.compress;
     options.images = b.images;
-    // The pages' textures are on the device that presents them, which the writer reads them from.
-    options.device = b.renderer != nullptr ? prDrawRendererDevice(b.renderer) : nullptr;
+    // The writer rasterizes what its format cannot express with the renderer that presents the pages, and reads the
+    // pages' textures from that renderer's device.
+    options.rasterizer = b.renderer;
     options.tasks = b.workers;
     PrDrawWriter* writer = nullptr;
     Array<uint8_t> bytes;

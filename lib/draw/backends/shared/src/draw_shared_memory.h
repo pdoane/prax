@@ -1,5 +1,5 @@
-// What the renderers that draw on the CPU share: a memory device to render on (PrGpuNativeKind_Pixels), and frames that
-// render natively into the texels of a pass's attachment (prGpuPassNativeDraw) while the pass's work runs.
+// Code shared by the CPU renderers: frames that draw directly into the texels of a pass's attachment with a native draw
+// (prGpuPassNativeDraw) while the pass's work runs, on a device whose texels are in memory (PrGpuNativeKind_Pixels).
 
 #pragma once
 
@@ -31,11 +31,6 @@ struct DrawMemoryFrame : PrDrawFrame {
     uint32_t drawn;
     RawArray<uint8_t> narrow;          // the 8-bit pixels of an RgbaF16 target, for a renderer that draws only 8 bits
 };
-
-// Returns the device that a renderer renders on. That is `device` if it is a memory device. If `device` is null, it is
-// a new memory device that the renderer owns. `*owned` says which. Returns null for a device of any other kind, or if
-// `device` is null and the build has no memory device.
-PrGpuDevice* PR_NULLABLE drawMemoryDevice(PrGpuDevice* PR_NULLABLE device, bool* owned);
 
 // Reads the texels in the rect of a Texture source and writes them to `out`, premultiplied, in `format` (Rgba8, Bgra8
 // or RgbaF16). The source's texture is on the memory device `device`. `out` has the extent of the rect rounded to whole

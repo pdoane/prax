@@ -60,12 +60,12 @@ std::vector<RendererConfig> createConfigs(PrGpuDevice* PR_NULLABLE device, PrTex
     deviceTextures = device != nullptr ? cacheOn(device, pack) : nullptr;
     PrDrawCpuOptions cpu = prDrawCpuOptionsDefault();
     cpu.glyphDecoder = glyphDecoder(memoryTextures);
-    cpu.device = memoryDevice;
     PrDrawBlend2dOptions blend2d = prDrawBlend2dOptionsDefault();
     blend2d.glyphDecoder = glyphDecoder(memoryTextures);
-    blend2d.device = memoryDevice;
     // Families in the order that the viewer's number keys choose them.
-    std::vector<RendererConfig> configs{RendererConfig{"cpu", prDrawCpuCreate(&cpu), "cpu", 0, memoryTextures}};
+    std::vector<RendererConfig> configs{
+        RendererConfig{"cpu", prDrawCpuCreate(memoryDevice, &cpu), "cpu", 0, memoryTextures},
+    };
     uint32_t family = 1;
     if (device != nullptr) {
         PrDrawTrianglesOptions triangles = prDrawTrianglesOptionsDefault();
@@ -114,13 +114,13 @@ std::vector<RendererConfig> createConfigs(PrGpuDevice* PR_NULLABLE device, PrTex
         if (anyFragment)
             ++family;
     }
-    configs.push_back(RendererConfig{"blend2d", prDrawBlend2dCreate(&blend2d), "blend2d", family++, memoryTextures});
+    PrDrawRenderer* blend2dRenderer = prDrawBlend2dCreate(memoryDevice, &blend2d);
+    configs.push_back(RendererConfig{"blend2d", blend2dRenderer, "blend2d", family++, memoryTextures});
 #if defined(__APPLE__)
     PrDrawCoreGraphicsOptions coreGraphics = prDrawCoreGraphicsOptionsDefault();
     coreGraphics.glyphDecoder = glyphDecoder(memoryTextures);
-    coreGraphics.device = memoryDevice;
     configs.push_back(RendererConfig{
-        "coregraphics", prDrawCoreGraphicsCreate(&coreGraphics), "coregraphics",
+        "coregraphics", prDrawCoreGraphicsCreate(memoryDevice, &coreGraphics), "coregraphics",
         family++, memoryTextures,
     });
 #endif

@@ -34,17 +34,17 @@ constexpr uint64_t builtMask() {
 
 constexpr uint64_t kBuilt = builtMask();
 
-// The descriptors of the bare formats, each with its own variable.
+// The backend descriptors of the bare formats, each with its own environment variable.
 constexpr PrBackendInterface kDeflate{.name = "compress_deflate", .names = kNames, .count = 3, .built = kBuilt};
 constexpr PrBackendInterface kBrotli{.name = "compress_brotli", .names = kNames, .count = 3, .built = kBuilt};
 constexpr PrBackendInterface kLzfse{.name = "compress_lzfse", .names = kNames, .count = 3, .built = kBuilt};
 
-// LZ4 and Zstandard have only Prax's codecs.
+// LZ4 and Zstandard have only Prax's own codecs.
 constexpr uint64_t kBuiltinOnly = kBuilt & (1u << PrCompressCodecBackend_Builtin);
 constexpr PrBackendInterface kLz4{.name = "compress_lz4", .names = kNames, .count = 3, .built = kBuiltinOnly};
 constexpr PrBackendInterface kZstd{.name = "compress_zstd", .names = kNames, .count = 3, .built = kBuiltinOnly};
 
-// The bare formats, in the order of a set of every format.
+// The bare formats, in the order of the set of every format.
 constexpr PrCompressFormat kBare[] = {
     PrCompressFormat_Deflate, PrCompressFormat_Brotli, PrCompressFormat_Lzfse, PrCompressFormat_Lz4,
     PrCompressFormat_Zstd,
@@ -64,7 +64,8 @@ PrCompressCodec* PR_NULLABLE createBuiltin(PrCompressFormat format) {
 }
 #endif
 
-// Returns the backend that Default stands for without a choice: Prax's own, or else the first that the build includes.
+// Returns the backend that Default uses when the environment chooses none: Prax's own, or else the first that the build
+// includes.
 PrCompressCodecBackend defaultBackend() {
     for (uint32_t backend = PrCompressCodecBackend_Builtin; backend < PrCompressCodecBackend_Count; ++backend) {
         if ((kBuilt >> backend & 1) != 0)

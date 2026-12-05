@@ -5,6 +5,7 @@
 #include "pr/blob.h"
 #include "pr/memory.h"
 #include "pr/task.h"
+#include "pr/task_select.h"
 #include "pr/texture.h"
 #include "pr/texture_backend.h"
 #include "pr/texture_catalog.h"

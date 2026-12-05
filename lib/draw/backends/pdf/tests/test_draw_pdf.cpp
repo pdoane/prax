@@ -10,6 +10,9 @@
 #include "pr/string.h"
 #include "pr/string_ops.h"
 #include "pr/task.h"
+#include "pr/task_select.h"
+
+#include "tools/harness/harness_textures.h"
 
 #include "tools/harness/test.h"
 
@@ -56,6 +59,7 @@ struct Pdf {
         PrDrawWriterOptions options = prDrawWriterOptionsDefault();
         options.compress = compress ? codec : nullptr;
         options.tasks = tasks;
+        options.rasterizer = harnessRasterizer();
         PrDrawWriter* writer = prDrawPdfCreate(&options);
         PrDrawDocumentDesc desc{
             .write = collect,

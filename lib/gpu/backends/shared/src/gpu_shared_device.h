@@ -72,6 +72,10 @@ struct GpuSharedDevice : PrGpuDevice {
     PrCondition stageSignal;
     bool created;
 
+    // The errors that the API's validation reported, which the shared `validationErrorsFn` returns. A backend whose
+    // validation stores its messages until it reads them installs a `validationErrorsFn` that reads them first.
+    Atomic<uint32_t> validationErrors;
+
     // True if the device was destroyed while a creation that the system finishes later ran (gpuSharedDeviceStartLater).
     // The creation frees the device once it finishes, without calling the ready callback.
     bool abandoned;
@@ -121,6 +125,9 @@ struct GpuSharedLibrary : PrGpuShaderLibrary {
 // `destroy`.
 void gpuSharedDeviceInit(GpuSharedDevice* device);
 void gpuSharedDeviceReset(GpuSharedDevice* device);
+
+// The shared `validationErrorsFn`, which returns the device's `validationErrors`.
+uint32_t gpuSharedDeviceValidationErrors(PrGpuDevice* device);
 
 // Returns the limits that a device's options ask for, each zero replaced by the default's (prGpuDeviceLimitsDefault). A
 // backend whose API allows less lowers them, and sizes its tables by what it keeps.

@@ -4,6 +4,7 @@
 
 #include "pr/draw_select.h"
 #include "pr/font_hinter.h"
+#include "pr/font_select.h"
 #include "pr/hash.h"
 
 #include "tools/shell/document_files.h"

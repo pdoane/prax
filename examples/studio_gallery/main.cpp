@@ -23,7 +23,9 @@
 #include "pr/layout_tree.h"
 #include "pr/print.h"
 #include "pr/task.h"
+#include "pr/task_select.h"
 #include "pr/text.h"
+#include "pr/text_select.h"
 #include "pr/texture_cache.h"
 #include "pr/ui.h"
 

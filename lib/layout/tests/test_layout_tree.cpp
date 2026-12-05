@@ -19,6 +19,7 @@
 #include "layout/src/layout_paint.h"
 #include "layout/src/layout_tree.h"
 #include "layout/tests/layout_fixture.h"
+#include "tools/harness/harness_textures.h"
 
 #include "tools/harness/test.h"
 
@@ -109,7 +110,7 @@ void hostPresent(void* PR_NULLABLE context, PrDrawList* list, PrColor16) {
     ++host->presented;
     host->pixels.clear();
     host->pixels.resize(20 * 20 * 4);
-    PrDrawRenderer* renderer = prDrawCpuCreate(nullptr);
+    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrPixels into{host->pixels.data(), size_t(20) * 4, {20, 20}};
     prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8);
     prDrawRendererDestroy(renderer);
@@ -218,7 +219,7 @@ Array<uint8_t> renderAt(PrLayoutTree* tree, uint32_t width, uint32_t height, flo
     prDrawListEmbed(list, painted, PrDVec2{0, 0});
     prDrawListPopTransform(list);
     Array<uint8_t> bytes(width * height * 4);
-    PrDrawRenderer* renderer = prDrawCpuCreate(nullptr);
+    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrPixels into{bytes.data(), size_t(width) * 4, {width, height}};
     REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
     prDrawRendererDestroy(renderer);
@@ -634,7 +635,7 @@ TEST_CASE("a scene's canvas is the root's background over the tree's canvas colo
         options.canvasFilled = filled;
         prLayoutScenePlay(scene, list, &options);
         Array<uint8_t> bytes(20 * 20 * 4);
-        PrDrawRenderer* renderer = prDrawCpuCreate(nullptr);
+        PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
         PrPixels into{bytes.data(), size_t(20) * 4, {20, 20}};
         REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
         prDrawRendererDestroy(renderer);
@@ -677,7 +678,7 @@ TEST_CASE("a box that covers the canvas paints its own background, which the can
     prLayoutScenePlay(scene, list, &options);
     prLayoutSceneRelease(scene);
     Array<uint8_t> bytes(20 * 20 * 4);
-    PrDrawRenderer* renderer = prDrawCpuCreate(nullptr);
+    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrPixels into{bytes.data(), size_t(20) * 4, {20, 20}};
     REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
     prDrawRendererDestroy(renderer);
@@ -895,7 +896,7 @@ TEST_CASE("a box that only clips scrolls by no offset, the tree's or a player's,
     options.scrollCount = 1;
     prLayoutScenePlay(scene, list, &options);
     Array<uint8_t> played(20 * 40 * 4);
-    PrDrawRenderer* renderer = prDrawCpuCreate(nullptr);
+    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrPixels into{played.data(), size_t(20) * 4, {20, 40}};
     REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
     prDrawRendererDestroy(renderer);
@@ -3345,7 +3346,7 @@ TEST_CASE("a scene scrolls a container's content as it plays, and a scroll recor
     options.scrollCount = 1;
     prLayoutScenePlay(scene, list, &options);
     Array<uint8_t> played(20 * 40 * 4);
-    PrDrawRenderer* renderer = prDrawCpuCreate(nullptr);
+    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrPixels into{played.data(), size_t(20) * 4, {20, 40}};
     REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
     prDrawRendererDestroy(renderer);

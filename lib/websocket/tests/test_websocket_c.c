@@ -1,5 +1,6 @@
 #include "pr/websocket.h"
 #include "pr/websocket_builtin.h"
+#include "pr/websocket_select.h"
 
 int prTestWebSocketCApi(void);
 
@@ -7,7 +8,8 @@ int prTestWebSocketCApi(void);
 int prTestWebSocketCApi(void) {
     prWebSocketNetworkDestroy(NULL);
     prWebSocketDestroy(NULL);
-    int result = prWebSocketNetworkBackendFromName(PR_SV("builtin")) != PrWebSocketNetworkBackend_Builtin;
-    result |= !prWebSocketNetworkBackendIsBuilt(PrWebSocketNetworkBackend_Default);
+    const PrBackendInterface* networks = prWebSocketNetworkSelectInterface();
+    int result = prBackendFromName(networks, PR_SV("builtin")) != PrWebSocketNetworkBackend_Builtin;
+    result |= !prBackendIsBuilt(networks, PrWebSocketNetworkBackend_Default);
     return result;
 }

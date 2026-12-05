@@ -8,6 +8,7 @@
 #include "pr/string.h"
 #include "pr/svg_glyph.h"
 #include "pr/task.h"
+#include "pr/task_select.h"
 #include "pr/vec.h"
 
 #include "tools/harness/harness_textures.h"
@@ -103,8 +104,7 @@ constexpr uint32_t kSize = 100;
 Array<uint8_t> render(const PrDrawList* list) {
     Array<uint8_t> bytes(kSize * kSize * 4);
     PrDrawCpuOptions options = prDrawCpuOptionsDefault();
-    options.device = harnessMemoryDevice();
-    PrDrawRenderer* renderer = prDrawCpuCreate(&options);
+    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), &options);
     PrPixels into{bytes.data(), size_t(kSize) * 4, {kSize, kSize}};
     REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
     prDrawRendererDestroy(renderer);

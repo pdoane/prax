@@ -115,9 +115,8 @@ TEST_CASE("a TIFF image in an sbix strike draws through the image codec") {
     PrImageCodecSet* imageCodec = prImageCodecSetCreateDefault(compressCodec);
     PrDrawGlyphDecoder* decoder = prSvgGlyphDecoderCreate(imageCodec, nullptr, harnessMemoryTextures());
     PrDrawCpuOptions options = prDrawCpuOptionsDefault();
-    options.device = harnessMemoryDevice();
     options.glyphDecoder = decoder;
-    PrDrawRenderer* renderer = prDrawCpuCreate(&options);
+    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), &options);
     // The image's 32 pixels at 32 pixels per em fill an em above the baseline: 40 to 72 across, 8 to 40 down.
     PrFontGlyph glyph{2, PrVec2{40, 40}};
     PrFontGlyphRun run{};

@@ -21,8 +21,8 @@ namespace {
 
 constexpr PrStringView kBackendNames[PrAppBackend_Count] = {"default", "appkit", "uikit", "win32", "web"};
 
-// The backends that the build includes, in order of preference. Default ends the list, so that a build without backends
-// creates no application.
+// The backends that the build includes, in order of preference, followed by Default. Default creates the first entry,
+// so in a build without backends it creates nothing.
 constexpr PrAppBackend kBuilt[] = {
 #if defined(PR_APP_HAS_APPKIT)
     PrAppBackend_AppKit,

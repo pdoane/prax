@@ -25,6 +25,7 @@
 #include "pr/draw_cpu.h"
 #include "pr/draw_glyph.h"
 #include "pr/font_hinter.h"
+#include "pr/font_select.h"
 #include "pr/font_set.h"
 #include "pr/gpu_memory.h"
 #include "pr/image.h"
@@ -37,6 +38,7 @@
 #include "pr/svg_glyph.h"
 #include "pr/svg_render.h"
 #include "pr/text.h"
+#include "pr/text_select.h"
 #include "pr/texture_cache.h"
 #include "pr/time.h"
 #include "pr/url_data.h"
@@ -397,8 +399,9 @@ int main(int argc, char** argv) {
     PrFontHinting hinting = PrFontHinting_None;
     for (int i = 1; i + 1 < argc; i += 2) {
         std::string value = argv[i + 1];
-        if (std::string(argv[i]) == "--shaper" && prTextShaperBackendIsBuilt(prTextShaperBackendFromName(value))) {
-            shaper = prTextShaperBackendFromName(value);
+        PrTextShaperBackend named = PrTextShaperBackend(prBackendFromName(prTextShaperSelectInterface(), value));
+        if (std::string(argv[i]) == "--shaper" && prBackendIsBuilt(prTextShaperSelectInterface(), named)) {
+            shaper = named;
         } else if (std::string(argv[i]) == "--hinting" && prFontHintingFromName(value) != PrFontHinting_Count) {
             hinting = prFontHintingFromName(value);
         } else if (std::string(argv[i]) != "--render") {
@@ -423,13 +426,12 @@ int main(int argc, char** argv) {
     PrTextureCacheDesc texturesDesc = prTextureCacheDescDefault(memory);
     PrTextureCache* textures = prTextureCacheCreate(&texturesDesc);
     PrDrawCpuOptions options = prDrawCpuOptionsDefault();
-    options.device = memory;
     PrDrawGlyphDecoder* glyphDecoder = prSvgGlyphDecoderCreate(imageCodec, compressCodec, textures);
     options.glyphDecoder = glyphDecoder;
     // Glyphs are drawn at an atlas's phases, so that runs that a document splits differently from its reference draw
     // alike, as reftests expect.
     options.glyphPhases = true;
-    PrDrawRenderer* renderer = prDrawCpuCreate(&options);
+    PrDrawRenderer* renderer = prDrawCpuCreate(memory, &options);
     HarnessCase test = {};
     while (harnessReadCase(&test)) {
         // Each case is a frame of the cache. The trim may evict what earlier cases drew and nothing holds now.

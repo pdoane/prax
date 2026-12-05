@@ -4,6 +4,8 @@
 #include "pr/string.h"
 #include "pr/text_coretext.h"
 
+#include "tools/harness/harness_textures.h"
+
 #include "tools/harness/test.h"
 
 using namespace harness;
@@ -73,8 +75,8 @@ using namespace pr_impl;
 // CoreText cannot paint a brush, so a glyph with a brush fills its outline.
 TEST_CASE("a glyph with a brush fills its outline as cpu does") {
     const PrFont* font = load("NotoSans[wdth,wght].ttf");
-    PrDrawRenderer* cg = prDrawCoreGraphicsCreate(nullptr);
-    PrDrawRenderer* cpu = prDrawCpuCreate(nullptr);
+    PrDrawRenderer* cg = prDrawCoreGraphicsCreate(harnessMemoryDevice(), nullptr);
+    PrDrawRenderer* cpu = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrDrawList* list = prDrawListCreate();
     const PrDrawColorStop stops[] = {
         {.offset = 0, .color = PrColor{0, 0, 0, 1}},
@@ -105,8 +107,8 @@ TEST_CASE("native text draws each glyph of a font at its defaults") {
     // Smoothing thickens glyphs, so the ink is comparable only without smoothing.
     PrDrawCoreGraphicsOptions options = prDrawCoreGraphicsOptionsDefault();
     options.fontSmoothing = false;
-    PrDrawRenderer* native = prDrawCoreGraphicsCreate(&options);
-    PrDrawRenderer* cpu = prDrawCpuCreate(nullptr);
+    PrDrawRenderer* native = prDrawCoreGraphicsCreate(harnessMemoryDevice(), &options);
+    PrDrawRenderer* cpu = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrDrawList* list = prDrawListCreate();
     for (uint32_t i = 0; i < prTextGlyphBufferGlyphCount(shaped); ++i) {
         uint16_t glyph = prTextGlyphBufferGlyphs(shaped)[i].id;
@@ -132,8 +134,8 @@ TEST_CASE("native text draws each glyph of a variation") {
     // Smoothing thickens glyphs, so the ink is comparable only without smoothing.
     PrDrawCoreGraphicsOptions options = prDrawCoreGraphicsOptionsDefault();
     options.fontSmoothing = false;
-    PrDrawRenderer* native = prDrawCoreGraphicsCreate(&options);
-    PrDrawRenderer* cpu = prDrawCpuCreate(nullptr);
+    PrDrawRenderer* native = prDrawCoreGraphicsCreate(harnessMemoryDevice(), &options);
+    PrDrawRenderer* cpu = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrDrawList* list = prDrawListCreate();
     const PrFontVariation points[][2] = {
         {{PR_FONT_TAG('w', 'g', 'h', 't'), 700}, {0, 0}},
@@ -170,8 +172,8 @@ TEST_CASE("an operator acts where its shape covers, and a group's across the cli
     prDrawListRect(list, PrRect{14, 14, 20, 20}, {.color = PrColor{0, 1, 0, 1}});
     prDrawListPopGroup(list);
     prDrawListPopClip(list);
-    PrDrawRenderer* cg = prDrawCoreGraphicsCreate(nullptr);
-    PrDrawRenderer* cpu = prDrawCpuCreate(nullptr);
+    PrDrawRenderer* cg = prDrawCoreGraphicsCreate(harnessMemoryDevice(), nullptr);
+    PrDrawRenderer* cpu = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     Array<uint8_t> drawn = render(cg, list, 48, 32);
     Array<uint8_t> expected = render(cpu, list, 48, 32);
     size_t differing = 0;
@@ -189,8 +191,8 @@ TEST_CASE("a group is masked by a gradient's alpha, or by its inverse, as cpu do
         {.offset = 1, .color = PrColor{0, 0, 0, 0}},
     };
     PrDrawBrush fade = prDrawBrushLinear(PrVec2{8, 0}, PrVec2{56, 0}, stops, 2);
-    PrDrawRenderer* cg = prDrawCoreGraphicsCreate(nullptr);
-    PrDrawRenderer* cpu = prDrawCpuCreate(nullptr);
+    PrDrawRenderer* cg = prDrawCoreGraphicsCreate(harnessMemoryDevice(), nullptr);
+    PrDrawRenderer* cpu = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     const bool inverts[] = {false, true};
     for (bool invert : inverts) {
         PrDrawMask mask = prDrawMaskDefault(&fade);
@@ -222,7 +224,7 @@ TEST_CASE("transforms compose in doubles, so a shape far down and moved back kee
     prDrawListPopTransform(far);
     PrDrawList* near = prDrawListCreate();
     prDrawListRect(near, PrRect{0, 0.25f, 8, 4.25f}, {.color = PrColor{0, 0, 0, 1}});
-    PrDrawRenderer* cg = prDrawCoreGraphicsCreate(nullptr);
+    PrDrawRenderer* cg = prDrawCoreGraphicsCreate(harnessMemoryDevice(), nullptr);
     CHECK(render(cg, far, 8, 6) == render(cg, near, 8, 6));
     prDrawRendererDestroy(cg);
     prDrawListRelease(far);
@@ -230,8 +232,8 @@ TEST_CASE("transforms compose in doubles, so a shape far down and moved back kee
 }
 
 TEST_CASE("a projected group draws through its projection's tangent, where cpu draws through the projection") {
-    PrDrawRenderer* cg = prDrawCoreGraphicsCreate(nullptr);
-    PrDrawRenderer* cpu = prDrawCpuCreate(nullptr);
+    PrDrawRenderer* cg = prDrawCoreGraphicsCreate(harnessMemoryDevice(), nullptr);
+    PrDrawRenderer* cpu = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrDrawList* list = prDrawListCreate();
     // A light tilt, which the tangent approximates within a fraction of a pixel.
     recordTilted(list, 0.35f, 300);

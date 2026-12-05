@@ -1,4 +1,4 @@
-# Networks: the interface, and the backend that the build turns on.
+# Networks: the interface, the backends that the build enables, and their selector.
 pr_library(net INCLUDE include
     src/net.cpp
 )
@@ -6,23 +6,20 @@ target_link_libraries(pr_net PUBLIC prax::core PRIVATE prax::core_cpp)
 
 # The network over the system's sockets: its loop is shared, and each platform's sockets are a source of their own,
 # Winsock's on Windows and BSD sockets' elsewhere.
-if (PR_NET_SOCKETS)
-    target_sources(pr_net PRIVATE backends/sockets/src/net_sockets.cpp)
-    pr_headers(pr_net PUBLIC backends/sockets/include)
-    target_compile_definitions(pr_net PRIVATE PR_NET_HAS_SOCKETS)
+pr_backend(net sockets INCLUDE backends/sockets/include SOURCES backends/sockets/src/net_sockets.cpp)
+if (TARGET pr_net_sockets)
     if (WIN32)
-        target_sources(pr_net PRIVATE backends/sockets/src/net_sockets_platform_windows.cpp)
-        target_link_libraries(pr_net PUBLIC ws2_32)
+        target_sources(pr_net_sockets PRIVATE backends/sockets/src/net_sockets_platform_windows.cpp)
+        target_link_libraries(pr_net_sockets PUBLIC ws2_32)
     else()
-        target_sources(pr_net PRIVATE backends/sockets/src/net_sockets_platform_posix.cpp)
+        target_sources(pr_net_sockets PRIVATE backends/sockets/src/net_sockets_platform_posix.cpp)
     endif()
 endif()
 
-if (PR_NET_NULL)
-    target_sources(pr_net PRIVATE backends/null/src/net_null.cpp)
-    pr_headers(pr_net PUBLIC backends/null/include)
-    target_compile_definitions(pr_net PRIVATE PR_NET_HAS_NULL)
-endif()
+pr_backend(net null INCLUDE backends/null/include SOURCES backends/null/src/net_null.cpp)
+
+# The network selector, which only programs link.
+pr_select(net INCLUDE select/include SOURCES select/src/net_select.cpp)
 
 if (PR_DEVELOP)
     # The tests of lib/net, lib/tls, lib/http and lib/fetch run against the servers of tools/harness/net_peer.py, which runs
@@ -31,15 +28,16 @@ if (PR_DEVELOP)
     # Adds the test binary `name` that tools/harness/net_peer.py runs.
     function(pr_net_tests name)
         add_executable(${name} ${ARGN})
-        target_link_libraries(${name} PRIVATE net_peer prax::net prax::core_cpp test_main pr_warnings)
+        target_link_libraries(${name} PRIVATE net_peer prax::net_sockets prax::core_cpp test_main pr_warnings)
         pr_add_test(${name} COMMAND ${Python3_EXECUTABLE} -m tools.harness.net_peer $<TARGET_FILE:${name}>
                     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
     endfunction()
 
-    if (PR_NET_SOCKETS)
+    if (TARGET pr_net_sockets)
         pr_net_tests(net_tests tests/test_net.cpp tests/test_net_c.c)
-        target_link_libraries(net_tests PRIVATE prax::net)
-        if (PR_NET_NULL)
+        target_link_libraries(net_tests PRIVATE)
+        target_link_libraries(net_tests PRIVATE prax::net_null)
+        if (TARGET pr_net_null)
             target_sources(net_tests PRIVATE backends/null/tests/test_net_null.cpp)
         endif()
     endif()

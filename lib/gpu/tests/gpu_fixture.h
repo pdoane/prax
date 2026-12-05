@@ -12,10 +12,6 @@
 
 #include "tools/harness/test.h"
 
-#if defined(PR_GPU_TEST_WEBGPU)
-#include "pr/gpu_webgpu.h"
-#endif
-
 PR_ASSUME_NONNULL_BEGIN
 
 namespace pr_impl {
@@ -56,14 +52,12 @@ struct Fixture {
         REQUIRE(status == PrStatus_Ok);
     }
 
-    // A device that counts its validation errors has none once the test is done.
+    // The device's validation reports no error by the end of the test.
     ~Fixture() {
-#if defined(PR_GPU_TEST_WEBGPU)
-        if (device != nullptr && backend == PrGpuBackend_Webgpu) {
+        if (device != nullptr) {
             prGpuDeviceWaitIdle(device);
-            CHECK(prGpuWebgpuValidationErrors(device) == 0);
+            CHECK(prGpuDeviceValidationErrors(device) == 0);
         }
-#endif
         prGpuShaderLibraryDestroy(library);
         prGpuDeviceDestroy(device);
     }

@@ -1,5 +1,5 @@
-// The selector for lib/draw's backends. It reports which renderers and writers the build includes, and creates one of a
-// given backend. Programs link it.
+// The selector for lib/draw's backends: it reports which renderers and writers the build includes, and creates either
+// with a chosen backend. Only programs link it, because a library never creates a backend.
 
 #pragma once
 
@@ -20,10 +20,11 @@ extern "C" {
 // ---------------------------------------------------------------------------------------------------------------------
 // Renderers
 
-// The renderer backends. The fragment and triangles renderers run on a device that runs their shaders. The Canvas 2D
-// renderer runs on a device whose textures are a web page's canvases, and the CPU renderer runs on a memory device.
-// Default is the backend that PR_BACKEND_RENDERER names (pr/backend.h). If the variable chooses nothing, Default is the
-// first of these that the build includes and the device runs, in the order fragment, triangles, Canvas 2D and CPU.
+// The renderer backends. The fragment and triangles renderers need a device that runs their shaders. The Canvas 2D
+// renderer needs a device whose textures are web page canvases, and the CPU renderer needs a memory device. Default
+// uses the backend that the PR_BACKEND_RENDERER environment variable names (pr/backend.h), or, if the variable is unset
+// or empty, the first of these that the build includes and the device can run, in the order fragment, triangles, Canvas
+// 2D, CPU.
 enum {
     PrDrawRendererBackend_Default,
     PrDrawRendererBackend_Cpu,
@@ -34,21 +35,21 @@ enum {
 };
 typedef uint8_t PrDrawRendererBackend;
 
-// Returns the descriptor of the renderer interface.
+// Returns the descriptor of the renderer backends (pr/backend.h), which names them and says which the build includes.
 const PrBackendInterface* prDrawRendererSelectInterface(void);
 
-// Creates a renderer of `backend` on `device`. Null options mean the defaults. Without a device, the CPU renderer
-// creates its own memory device (pr/draw_cpu.h), and the other backends return NotSupported. Returns NotSupported if
-// the build does not include the backend or the device cannot run it, and Lost if the device is lost. For Default, it
-// also fails as prBackendFromEnvironment does. On failure, `*out` is null.
-PrStatus prDrawRendererCreate(PrDrawRendererBackend backend, PrGpuDevice* PR_NULLABLE device,
+// Creates a renderer with `backend` on `device`, which must outlive it. Null options mean the defaults. Returns
+// NotSupported if the build does not include the backend or the device cannot run it, as the CPU renderer runs only on
+// a device whose texels are in memory. Returns Lost if the device is lost. For Default, it also fails as
+// prBackendFromEnvironment does. On failure, `*out` is null.
+PrStatus prDrawRendererCreate(PrDrawRendererBackend backend, PrGpuDevice* device,
     const PrDrawRendererOptions* PR_NULLABLE options, PrDrawRenderer* PR_NULLABLE* PR_NONNULL out);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Writers
 
-// The writer backends. Default is the backend that PR_BACKEND_WRITER names (pr/backend.h). If the variable chooses
-// nothing, Default is the first backend that the build includes.
+// The writer backends. Default uses the backend that the PR_BACKEND_WRITER environment variable names (pr/backend.h),
+// or, if the variable is unset or empty, the first backend that the build includes.
 enum {
     PrDrawWriterBackend_Default,
     PrDrawWriterBackend_Svg,
@@ -57,10 +58,10 @@ enum {
 };
 typedef uint8_t PrDrawWriterBackend;
 
-// Returns the descriptor of the writer interface.
+// Returns the descriptor of the writer backends (pr/backend.h), which names them and says which the build includes.
 const PrBackendInterface* prDrawWriterSelectInterface(void);
 
-// Creates a writer of `backend`. Null options mean the defaults (prDrawWriterOptionsDefault). Returns NotSupported if
+// Creates a writer with `backend`. Null options mean the defaults (prDrawWriterOptionsDefault). Returns NotSupported if
 // the build does not include the backend. For Default, it also fails as prBackendFromEnvironment does. On failure,
 // `*out` is null.
 PrStatus prDrawWriterCreate(PrDrawWriterBackend backend, const PrDrawWriterOptions* PR_NULLABLE options,

@@ -1,5 +1,5 @@
-// The CoreGraphics draw backend, which renders with Quartz 2D on a memory device (PrGpuNativeKind_Pixels), natively
-// into the passes that frames render into.
+// The CoreGraphics draw backend: renders with Quartz 2D on a memory device (PrGpuNativeKind_Pixels), drawing directly
+// into each frame's passes with native draws.
 
 #pragma once
 
@@ -18,18 +18,15 @@ typedef struct PrDrawCoreGraphicsOptions {
     bool fontSmoothing;                           // Quartz's font smoothing, which thickens glyphs
     PrDrawGlyphDecoder* PR_NULLABLE glyphDecoder; // draws SVG and bitmap glyphs; without it, they draw nothing
 
-    // The memory device that the renderer renders on. If it is null, the renderer creates a memory device and frees it
-    // with itself.
-    PrGpuDevice* PR_NULLABLE device;
 } PrDrawCoreGraphicsOptions;
 
-// Returns options with font smoothing, without a glyph decoder, on a device of the renderer's own.
+// Returns the default options: font smoothing on, and no glyph decoder.
 PrDrawCoreGraphicsOptions prDrawCoreGraphicsOptionsDefault(void);
 
-// Creates a renderer that renders on a memory device, into attachments of Rgba8 and Bgra8, through a bitmap context in
-// sRGB. Null options mean the defaults. Returns null if the device is not a memory device, or if it is null and the
-// build has no memory device.
-PrDrawRenderer* PR_NULLABLE prDrawCoreGraphicsCreate(const PrDrawCoreGraphicsOptions* PR_NULLABLE options);
+// Creates a renderer on `device`, which must keep its texels in memory (PrGpuNativeKind_Pixels). The renderer draws
+// into Rgba8 and Bgra8 attachments through an sRGB bitmap context. Null options mean the defaults. Returns null if the
+// device does not keep its texels in memory. The device must outlive the renderer.
+PrDrawRenderer* PR_NULLABLE prDrawCoreGraphicsCreate(PrGpuDevice* device, const PrDrawCoreGraphicsOptions* PR_NULLABLE options);
 
 #if defined(__cplusplus)
 }

@@ -17,9 +17,18 @@ target_link_libraries(browser PRIVATE prax::compress_select prax::image_select p
                                       prax::studio_kit prax::studio_command prax::ui
                                       prax::text prax::font
                                       prax::audio prax::draw prax::gpu prax::image prax::media
-                                      prax::compress prax::fetch prax::html prax::css prax::dom prax::layout
+                                      prax::compress prax::fetch prax::fetch_select prax::html prax::css prax::dom prax::layout
                                       prax::net prax::http prax::tls prax::storage prax::cache
                                       prax::task prax::core_cpp)
+target_link_libraries(browser PRIVATE prax::font_select)
+target_link_libraries(browser PRIVATE prax::media_select)
+target_link_libraries(browser PRIVATE prax::audio_select)
+target_link_libraries(browser PRIVATE prax::text_select)
+target_link_libraries(browser PRIVATE prax::tls_select)
+target_link_libraries(browser PRIVATE prax::net_select)
+target_link_libraries(browser PRIVATE prax::http_select)
+target_link_libraries(browser PRIVATE prax::task_select)
+target_link_libraries(browser PRIVATE prax::fetch)
 
 if (PR_DEVELOP)
     pr_module_tests(browser_model tests/test_address.cpp tests/test_favorites.cpp tests/test_frame_state.cpp

@@ -484,7 +484,6 @@ struct VulkanDevice : GpuSharedDevice {
     VkQueue queue;
     uint32_t queueFamily;
     VkDebugUtilsMessengerEXT messenger;
-    Atomic<uint32_t> validationErrors;
     Atomic<bool> lost;
     char adapter[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
     VkPhysicalDeviceLimits limits;

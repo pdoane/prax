@@ -4,7 +4,9 @@
 #include "pr/string.h"
 #include "pr/string_ops.h"
 #include "pr/tls.h"
+#include "pr/tls_select.h"
 #include "pr/websocket.h"
+#include "pr/websocket_select.h"
 
 #include "tools/harness/net_peer.h"
 

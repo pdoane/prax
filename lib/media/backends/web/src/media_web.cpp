@@ -8,7 +8,6 @@
 #include "pr/memory.h"
 
 #if defined(PR_MEDIA_HAS_BUILTIN)
-#include "pr/media_builtin.h"
 #endif
 
 // The page's side of the codec (media_web.js). A player plays the bytes of a resource of the MIME type `type` in a
@@ -24,7 +23,7 @@ namespace pr_impl {
 
 namespace {
 
-// The codec, and the built-in codec that reads its resources' metadata.
+// The codec, and the codec that reads its resources' metadata.
 struct WebCodec : PrMediaCodec {
     PrMediaCodec* PR_NULLABLE metadata;
 };
@@ -88,7 +87,7 @@ PrStatus decoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecoder* PR_NUL
     PrStringView type = typeOf(bytes);
     if (type.isNull())
         return PrStatus_NotSupported;
-    // The built-in codec reads the resource's metadata. The page loads the video's own metadata later.
+    // The metadata codec reads the resource's metadata now; the page provides the video's metadata only later.
     *info = PrMediaInfo{.duration = kPrF64Nan, .hasVideo = true};
     PrMediaDecoder* metadata = nullptr;
     if (c->metadata != nullptr && prMediaDecoderCreate(c->metadata, blob, &metadata, info) == PrStatus_Ok)
@@ -110,15 +109,15 @@ PrStatus decoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecoder* PR_NUL
 
 using namespace pr_impl;
 
-PrMediaCodec* PR_NULLABLE prMediaWebCreate(void) {
-    if (!prMediaWebAvailable())
+PrMediaCodec* PR_NULLABLE prMediaWebCreate(PrMediaCodec* PR_NULLABLE metadata) {
+    if (!prMediaWebAvailable()) {
+        prMediaCodecDestroy(metadata);
         return nullptr;
+    }
     WebCodec* codec = allocZeroed<WebCodec>();
     codec->destroyFn = destroy;
     codec->supportsTypeFn = supportsType;
     codec->decoderCreateFn = decoderCreate;
-#if defined(PR_MEDIA_HAS_BUILTIN)
-    codec->metadata = prMediaBuiltinCreate();
-#endif
+    codec->metadata = metadata;
     return codec;
 }

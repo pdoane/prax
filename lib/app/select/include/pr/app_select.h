@@ -1,5 +1,5 @@
-// The selector for lib/app's backends. It reports which application backends the build includes, and creates an
-// application of a given backend. Programs link it.
+// The selector for lib/app's backends: it reports which application backends the build includes, and creates an
+// application with a chosen backend. Only programs link it, because a library never creates a backend.
 
 #pragma once
 
@@ -13,8 +13,9 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// The application backends. Default is the backend that PR_BACKEND_APP names (pr/backend.h). If the variable chooses
-// nothing, Default is the platform's backend. A program can also supply a backend of its own (pr/app_backend.h).
+// The application backends. Default uses the backend that the PR_BACKEND_APP environment variable names (pr/backend.h),
+// or, if the variable is unset or empty, the platform's backend. A program can also supply its own backend
+// (pr/app_backend.h).
 enum {
     PrAppBackend_Default,
     PrAppBackend_AppKit,
@@ -25,12 +26,14 @@ enum {
 };
 typedef uint8_t PrAppBackend;
 
-// Returns the descriptor of the application interface.
+// Returns the descriptor of the application backends (pr/backend.h), which names them and says which the build
+// includes.
 const PrBackendInterface* prAppSelectInterface(void);
 
-// Creates an application of `backend`. Null options mean the defaults. Returns null if the build does not include the
-// backend, or if the backend cannot run where the program runs, as the web backend cannot outside a page. For Default,
-// it also returns null if PR_BACKEND_APP is not valid (prBackendFromEnvironment).
+// Creates an application with `backend`. Null options mean the defaults. Returns null if the build does not include the
+// backend, or if the backend cannot run in the current environment, as the web backend cannot outside a web page. For
+// Default, it also returns null if PR_BACKEND_APP names a backend that is unknown or not built
+// (prBackendFromEnvironment).
 PrApp* PR_NULLABLE prAppCreate(PrAppBackend backend, const PrAppOptions* PR_NULLABLE options);
 
 #if defined(__cplusplus)

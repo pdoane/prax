@@ -19,7 +19,6 @@
 #include "pr/url_percent.h"
 
 #include "fetch/backends/builtin/src/fetch_cache.h"
-#include "fetch/backends/shared/src/fetch_shared.h"
 
 namespace pr_impl {
 
@@ -60,9 +59,9 @@ typedef uint8_t FetchState;
 // Appends views of the list's headers to `out`, as headers of the fetch API or of the HTTP request that a fetch sends,
 // which both hold a name and a value.
 template <typename Header>
-void headersView(const FetchHeaderList* list, RawArray<Header>* out) {
-    for (uint32_t i = 0; i < list->names.count; ++i)
-        out->push(Header{prRawStringView(&list->names.data[i]), prRawStringView(&list->values.data[i])});
+void headersView(const PrFetchHeaders* list, RawArray<Header>* out) {
+    for (uint32_t i = 0; i < prFetchHeadersCount(list); ++i)
+        out->push(Header{prFetchHeadersItems(list)[i].name, prFetchHeadersItems(list)[i].value});
 }
 
 // A fetch. The memory outlives the fetch's destruction while `holds` is not zero: while one of its handlers runs, which
@@ -76,8 +75,8 @@ struct BuiltinFetch : PrFetch {
     FetchState state;
     PrRawString url;               // the URL being fetched, without its fragment
     PrRawString method;
-    FetchHeaderList requestHeaders;  // the request's own headers
-    FetchHeaderList sent;            // the headers of the request last sent, with the fetcher's
+    PrFetchHeaders* requestHeaders;  // the request's own headers
+    PrFetchHeaders* sent;            // headers of the last request sent, including the fetcher's
     PrRawString body;
     PrFetchDestination destination;
     PrFetchMode mode;
@@ -101,7 +100,7 @@ struct BuiltinFetch : PrFetch {
     // The response: its type, status and headers, and its body as it arrives.
     PrFetchResponseType type;
     uint16_t status;
-    FetchHeaderList response;
+    PrFetchHeaders* response;
     PrCompressDecoder* PR_NULLABLE decoder;
     RawArray<uint8_t> content;     // body bytes that arrived, from `contentStart`
     uint32_t contentStart;
@@ -127,9 +126,9 @@ void freeFetch(BuiltinFetch* fetch) {
     prFetchBlobRelease(fetch->blob);
     prRawStringReset(&fetch->url);
     prRawStringReset(&fetch->method);
-    fetchHeadersReset(&fetch->requestHeaders);
-    fetchHeadersReset(&fetch->sent);
-    fetchHeadersReset(&fetch->response);
+    prFetchHeadersDestroy(fetch->requestHeaders);
+    prFetchHeadersDestroy(fetch->sent);
+    prFetchHeadersDestroy(fetch->response);
     prRawStringReset(&fetch->body);
     prRawStringReset(&fetch->origin);
     prRawStringReset(&fetch->referrer);
@@ -348,20 +347,20 @@ void appendOriginHeader(BuiltinFetch* fetch, const PrUrl* current) {
             }
         }
     }
-    fetchHeadersAdd(&fetch->sent, "Origin", origin);
+    prFetchHeadersAdd(fetch->sent, "Origin", origin);
 }
 
 // Appends to `out` the names of the request's own headers that a request to another origin may send only after a
 // preflight (fetch/#cors-unsafe-request-header-names), lowercased, sorted and without repeats.
-void unsafeHeaderNames(const FetchHeaderList* headers, RawArray<PrRawString>* out) {
+void unsafeHeaderNames(const PrFetchHeaders* headers, RawArray<PrRawString>* out) {
     // The most bytes of safelisted values that a request sends without a preflight.
     constexpr size_t kSafelistMaxBytes = 1024;
     RawArray<uint32_t> unsafe{};
     RawArray<uint32_t> safelisted{};
     size_t safelistedBytes = 0;
-    for (uint32_t i = 0; i < headers->names.count; ++i) {
-        PrStringView value = prRawStringView(&headers->values.data[i]);
-        if (prFetchIsCorsSafelistedRequestHeader(prRawStringView(&headers->names.data[i]), value)) {
+    for (uint32_t i = 0; i < prFetchHeadersCount(headers); ++i) {
+        PrStringView value = prFetchHeadersItems(headers)[i].value;
+        if (prFetchIsCorsSafelistedRequestHeader(prFetchHeadersItems(headers)[i].name, value)) {
             safelisted.push(i);
             safelistedBytes += value.size;
         } else {
@@ -371,7 +370,7 @@ void unsafeHeaderNames(const FetchHeaderList* headers, RawArray<PrRawString>* ou
     if (safelistedBytes > kSafelistMaxBytes)
         unsafe.append(safelisted.span());
     for (uint32_t k = 0; k < unsafe.count; ++k) {
-        PrRawString name = prRawStringCopy(prRawStringView(&headers->names.data[unsafe.data[k]]));
+        PrRawString name = prRawStringCopy(prFetchHeadersItems(headers)[unsafe.data[k]].name);
         prAsciiLowerText(const_cast<char*>(prRawStringView(&name).data), prRawStringView(&name).size);
         uint32_t at = 0;
         while (at < out->count && prStringCompare(prRawStringView(&out->data[at]), prRawStringView(&name)) < 0)
@@ -391,7 +390,7 @@ bool needsPreflight(const BuiltinFetch* fetch) {
     if (!prFetchIsCorsSafelistedMethod(prRawStringView(&fetch->method)))
         return true;
     RawArray<PrRawString> names{};
-    unsafeHeaderNames(&fetch->requestHeaders, &names);
+    unsafeHeaderNames(fetch->requestHeaders, &names);
     bool unsafe = names.count != 0;
     for (uint32_t i = 0; i < names.count; ++i)
         prRawStringReset(&names.data[i]);
@@ -401,11 +400,11 @@ bool needsPreflight(const BuiltinFetch* fetch) {
 
 // Appends to `out` each token of the comma-separated values of the headers named `name`
 // (fetch/#extract-header-list-values). Returns false if a value is not a token.
-bool headerTokens(const FetchHeaderList* list, PrStringView name, RawArray<PrStringView>* out) {
-    for (uint32_t i = 0; i < list->names.count; ++i) {
-        if (!prAsciiEqualsFold(prRawStringView(&list->names.data[i]), name))
+bool headerTokens(const PrFetchHeaders* list, PrStringView name, RawArray<PrStringView>* out) {
+    for (uint32_t i = 0; i < prFetchHeadersCount(list); ++i) {
+        if (!prAsciiEqualsFold(prFetchHeadersItems(list)[i].name, name))
             continue;
-        PrStringView value = prRawStringView(&list->values.data[i]);
+        PrStringView value = prFetchHeadersItems(list)[i].value;
         size_t start = 0;
         while (start <= value.size) {
             size_t end = start;
@@ -477,15 +476,15 @@ void store(BuiltinFetch* fetch, PrByteView body) {
     response.status = fetch->status;
     response.requested = fetch->requested;
     response.received = prTimeSystemNow();
-    for (uint32_t i = 0; i < fetch->response.names.count; ++i) {
-        PrStringView name = prRawStringView(&fetch->response.names.data[i]);
+    for (uint32_t i = 0; i < prFetchHeadersCount(fetch->response); ++i) {
+        PrStringView name = prFetchHeadersItems(fetch->response)[i].name;
         // The body is stored decoded, so the headers that describe its encoding on the wire do not apply to it.
         if (prAsciiEqualsFold(name, "content-encoding") || prAsciiEqualsFold(name, "content-length") ||
                 prAsciiEqualsFold(name, "transfer-encoding"))
             continue;
-        response.headers.push(PrFetchHeader{name, prRawStringView(&fetch->response.values.data[i])});
+        response.headers.push(PrFetchHeader{name, prFetchHeadersItems(fetch->response)[i].value});
     }
-    PrStringView vary = fetchHeadersFind(&fetch->response, "vary");
+    PrStringView vary = prFetchHeadersFind(fetch->response, "vary");
     size_t start = 0;
     while (vary.data != nullptr && start <= vary.size) {
         size_t end = start;
@@ -493,7 +492,7 @@ void store(BuiltinFetch* fetch, PrByteView body) {
             ++end;
         PrStringView name = prStringTrim(prStringSlice(vary, start, end - start));
         if (name.size != 0)
-            response.varied.push(PrFetchHeader{name, fetchHeadersFind(&fetch->sent, name)});
+            response.varied.push(PrFetchHeader{name, prFetchHeadersFind(fetch->sent, name)});
         start = end + 1;
     }
     response.body = body;
@@ -554,7 +553,7 @@ void fetchCurrent(BuiltinFetch* fetch);
 // Follows the redirect that the response is (fetch/#http-redirect-fetch). Returns false if the response is to be
 // received as it is.
 bool followRedirect(BuiltinFetch* fetch) {
-    PrStringView location = fetchHeadersFind(&fetch->response, "location");
+    PrStringView location = prFetchHeadersFind(fetch->response, "location");
     if (!isRedirect(fetch->status) || location.data == nullptr || fetch->redirect == PrFetchRedirect_Manual)
         return false;
     if (fetch->redirect == PrFetchRedirect_Error || fetch->redirects == kMaxRedirects) {
@@ -618,7 +617,7 @@ bool followRedirect(BuiltinFetch* fetch) {
         prRawStringReset(&fetch->body);
     }
     dropExchange(fetch);
-    fetchHeadersClear(&fetch->response);
+    prFetchHeadersClear(fetch->response);
     fetch->status = 0;
     fetchCurrent(fetch);
     return true;
@@ -635,10 +634,10 @@ PrFetchResponseType typeOf(const BuiltinFetch* fetch) {
 bool passesTimingAllow(const BuiltinFetch* fetch) {
     if (!fetch->timing.timingAllowPassed)
         return false;
-    for (uint32_t i = 0; i < fetch->response.names.count; ++i) {
-        if (!prAsciiEqualsFold(prRawStringView(&fetch->response.names.data[i]), "timing-allow-origin"))
+    for (uint32_t i = 0; i < prFetchHeadersCount(fetch->response); ++i) {
+        if (!prAsciiEqualsFold(prFetchHeadersItems(fetch->response)[i].name, "timing-allow-origin"))
             continue;
-        PrStringView values = prRawStringView(&fetch->response.values.data[i]);
+        PrStringView values = prFetchHeadersItems(fetch->response)[i].value;
         size_t start = 0;
         while (start <= values.size) {
             size_t end = start;
@@ -661,12 +660,13 @@ bool passesTimingAllow(const BuiltinFetch* fetch) {
     return fetch->tainting == PrFetchResponseType_Basic;
 }
 
-// Returns true if the response may be received (fetchAdmitsResponse). The fetch fails otherwise.
+// Returns true if the response may be delivered (prFetchAdmitsResponse). Otherwise the fetch fails.
 bool admits(BuiltinFetch* fetch) {
     fetch->timing.timingAllowPassed = passesTimingAllow(fetch);
-    FetchResponseCheck check{
+    PrFetchResponseCheck check{
         .url = prRawStringView(&fetch->url),
-        .headers = &fetch->response,
+        .headers = prFetchHeadersItems(fetch->response),
+        .headerCount = prFetchHeadersCount(fetch->response),
         .origin = prRawStringView(&fetch->origin),
         .corsOrigin = serializedOrigin(fetch),
         .destination = fetch->destination,
@@ -674,10 +674,10 @@ bool admits(BuiltinFetch* fetch) {
         .embedderPolicy = fetch->embedderPolicy,
         .tainting = fetch->tainting,
         .includesCredentials =
-            fetchIncludesCredentials(fetch->credentials, fetch->mode, fetch->embedderPolicy, fetch->tainting),
+            prFetchIncludesCredentials(fetch->credentials, fetch->mode, fetch->embedderPolicy, fetch->tainting),
         .redirectFollowed = isRedirect(fetch->status) && fetch->redirect != PrFetchRedirect_Manual,
     };
-    bool allowed = fetchAdmitsResponse(check);
+    bool allowed = prFetchAdmitsResponse(&check);
     if (!allowed)
         fail(fetch, PrNetError_Blocked);
     return allowed;
@@ -686,9 +686,9 @@ bool admits(BuiltinFetch* fetch) {
 // Answers the request with the cached response `entry`, whose bytes the cache holds until this returns.
 void answerFromCache(BuiltinFetch* fetch, const FetchCachedResponse* entry) {
     fetch->status = entry->status;
-    fetchHeadersClear(&fetch->response);
+    prFetchHeadersClear(fetch->response);
     for (uint32_t i = 0; i < entry->headers.count; ++i)
-        fetchHeadersAdd(&fetch->response, entry->headers.data[i].name, entry->headers.data[i].value);
+        prFetchHeadersAdd(fetch->response, entry->headers.data[i].name, entry->headers.data[i].value);
     if (!admits(fetch))
         return;
     if (fetch->redirect != PrFetchRedirect_Manual && followRedirect(fetch))
@@ -709,9 +709,11 @@ void answerFromCache(BuiltinFetch* fetch, const FetchCachedResponse* entry) {
 
 // Looks the request up in the cache (fetch/#http-network-or-cache-fetch). Answers it and returns true for a fresh
 // entry. Keeps a stale entry that has a validator, and adds the conditional headers that revalidate it to the request.
-bool lookUp(BuiltinFetch* fetch, const RawArray<PrFetchHeader>& sent) {
+bool lookUp(BuiltinFetch* fetch) {
     BuiltinFetcher* fetcher = fetcherOf(fetch);
-    FetchCacheControl asked = fetchCacheControlFromHeaders(sent.data, sent.count);
+    const PrFetchHeader* sent = prFetchHeadersItems(fetch->sent);
+    uint32_t sentCount = prFetchHeadersCount(fetch->sent);
+    FetchCacheControl asked = fetchCacheControlFromHeaders(sent, sentCount);
     if (fetcher->cache == nullptr || prRawStringView(&fetch->method) != "GET" || asked.noStore)
         return false;
     PrStorageRecord record{};
@@ -719,7 +721,7 @@ bool lookUp(BuiltinFetch* fetch, const RawArray<PrFetchHeader>& sent) {
         return false;
     FetchCachedResponse entry{};
     bool answered = false;
-    if (fetchCacheRead(record.bytes, &entry) && fetchCacheVaryMatches(&entry, sent.data, sent.count)) {
+    if (fetchCacheRead(record.bytes, &entry) && fetchCacheVaryMatches(&entry, sent, sentCount)) {
         FetchCacheControl control = fetchCacheControlFromHeaders(entry.headers.data, entry.headers.count);
         double age = fetchCacheAge(&entry, prTimeSystemNow());
         // A request's max-age limits the age of the response that it accepts (rfc 9111 section 5.2.1.1).
@@ -732,9 +734,9 @@ bool lookUp(BuiltinFetch* fetch, const RawArray<PrFetchHeader>& sent) {
             PrStringView etag = fetchCacheHeader(entry.headers.data, entry.headers.count, "etag");
             PrStringView modified = fetchCacheHeader(entry.headers.data, entry.headers.count, "last-modified");
             if (etag.data != nullptr)
-                fetchHeadersAdd(&fetch->sent, "If-None-Match", etag);
+                prFetchHeadersAdd(fetch->sent, "If-None-Match", etag);
             if (modified.data != nullptr)
-                fetchHeadersAdd(&fetch->sent, "If-Modified-Since", modified);
+                prFetchHeadersAdd(fetch->sent, "If-Modified-Since", modified);
             if (etag.data != nullptr || modified.data != nullptr) {
                 fetch->revalidated = record;
                 record = PrStorageRecord{};
@@ -764,18 +766,18 @@ constexpr FetchCoding kCodings[] = {
 // Sends the fetch's request for `current`, its current URL, or answers it from the cache.
 void request(BuiltinFetch* fetch, const PrUrl* current) {
     BuiltinFetcher* fetcher = fetcherOf(fetch);
-    fetchHeadersClear(&fetch->sent);
-    for (uint32_t i = 0; i < fetch->requestHeaders.names.count; ++i)
-        fetchHeadersAdd(&fetch->sent, prRawStringView(&fetch->requestHeaders.names.data[i]),
-            prRawStringView(&fetch->requestHeaders.values.data[i]));
+    prFetchHeadersClear(fetch->sent);
+    for (uint32_t i = 0; i < prFetchHeadersCount(fetch->requestHeaders); ++i)
+        prFetchHeadersAdd(fetch->sent, prFetchHeadersItems(fetch->requestHeaders)[i].name,
+            prFetchHeadersItems(fetch->requestHeaders)[i].value);
     if (!prRawStringIsNull(&fetch->referrer))
-        fetchHeadersAdd(&fetch->sent, "Referer", prRawStringView(&fetch->referrer));
+        prFetchHeadersAdd(fetch->sent, "Referer", prRawStringView(&fetch->referrer));
     appendOriginHeader(fetch, current);
-    if (fetchHeadersFind(&fetch->sent, "user-agent").data == nullptr && prRawStringView(&fetcher->userAgent).size != 0)
-        fetchHeadersAdd(&fetch->sent, "User-Agent", prRawStringView(&fetcher->userAgent));
-    if (fetchHeadersFind(&fetch->sent, "accept").data == nullptr)
-        fetchHeadersAdd(&fetch->sent, "Accept", acceptOf(fetch->destination));
-    if (fetchHeadersFind(&fetch->sent, "accept-encoding").data == nullptr && fetcher->compress != nullptr) {
+    if (prFetchHeadersFind(fetch->sent, "user-agent").data == nullptr && prRawStringView(&fetcher->userAgent).size != 0)
+        prFetchHeadersAdd(fetch->sent, "User-Agent", prRawStringView(&fetcher->userAgent));
+    if (prFetchHeadersFind(fetch->sent, "accept").data == nullptr)
+        prFetchHeadersAdd(fetch->sent, "Accept", acceptOf(fetch->destination));
+    if (prFetchHeadersFind(fetch->sent, "accept-encoding").data == nullptr && fetcher->compress != nullptr) {
         // The codings that the set decodes, of those that chooseDecoder knows.
         PrTextBuffer codings{};
         for (const FetchCoding& coding : kCodings) {
@@ -786,14 +788,14 @@ void request(BuiltinFetch* fetch, const PrUrl* current) {
             prTextBufferAppend(&codings, coding.name);
         }
         if (codings.size != 0)
-            fetchHeadersAdd(&fetch->sent, "Accept-Encoding", prTextBufferView(&codings));
+            prFetchHeadersAdd(fetch->sent, "Accept-Encoding", prTextBufferView(&codings));
         prTextBufferReset(&codings);
     }
     fetch->timing.requestStart = nowOf(fetch);
-    if (lookUp(fetch, fetch->sent.views))
+    if (lookUp(fetch))
         return;
     RawArray<PrHttpHeader> headers{};
-    headersView(&fetch->sent, &headers);
+    headersView(fetch->sent, &headers);
     PrStringView body = prRawStringView(&fetch->body);
     PrHttpRequestDesc desc{
         .method = prRawStringView(&fetch->method),
@@ -815,7 +817,7 @@ void request(BuiltinFetch* fetch, const PrUrl* current) {
 // Chooses the decoder of the response's content coding. An unknown coding is passed on as it was sent.
 void chooseDecoder(BuiltinFetch* fetch) {
     BuiltinFetcher* fetcher = fetcherOf(fetch);
-    PrStringView coding = prStringTrim(fetchHeadersFind(&fetch->response, "content-encoding"));
+    PrStringView coding = prStringTrim(prFetchHeadersFind(fetch->response, "content-encoding"));
     if (fetcher->compress == nullptr || coding.size == 0)
         return;
     PrCompressFormat format = PrCompressFormat_Gzip;
@@ -847,22 +849,22 @@ void answerRevalidated(BuiltinFetch* fetch, PrHttpExchange* exchange) {
         fail(fetch, PrNetError_Protocol);
         return;
     }
-    FetchHeaderList merged{};
+    PrFetchHeaders* merged = prFetchHeadersCreate();
     uint32_t updates = prHttpExchangeHeaderCount(exchange);
     for (uint32_t i = 0; i < entry.headers.count; ++i) {
         bool replaced = false;
         for (uint32_t k = 0; k < updates && !replaced; ++k)
             replaced = prAsciiEqualsFold(prHttpExchangeHeader(exchange, k).name, entry.headers.data[i].name);
         if (!replaced)
-            fetchHeadersAdd(&merged, entry.headers.data[i].name, entry.headers.data[i].value);
+            prFetchHeadersAdd(merged, entry.headers.data[i].name, entry.headers.data[i].value);
     }
     for (uint32_t k = 0; k < updates; ++k) {
         PrHttpHeader header = prHttpExchangeHeader(exchange, k);
         if (!prAsciiEqualsFold(header.name, "content-length") && !prAsciiEqualsFold(header.name, "content-encoding"))
-            fetchHeadersAdd(&merged, header.name, header.value);
+            prFetchHeadersAdd(merged, header.name, header.value);
     }
     entry.headers.clear();
-    headersView(&merged, &entry.headers);
+    headersView(merged, &entry.headers);
     entry.requested = fetch->requested;
     entry.received = prTimeSystemNow();
     PrTextBuffer record{};
@@ -874,7 +876,7 @@ void answerRevalidated(BuiltinFetch* fetch, PrHttpExchange* exchange) {
     prStorageWrite(fetcher->cache, prRawStringView(&fetch->url), prStringBytes(bytes));
     prTextBufferReset(&record);
     fetchCachedResponseReset(&entry);
-    fetchHeadersReset(&merged);
+    prFetchHeadersDestroy(merged);
     dropRevalidated(fetch);
 }
 
@@ -889,17 +891,17 @@ void receiveResponse(BuiltinFetch* fetch, PrHttpExchange* exchange) {
         return;
     }
     dropRevalidated(fetch);
-    fetchHeadersClear(&fetch->response);
+    prFetchHeadersClear(fetch->response);
     for (uint32_t i = 0; i < prHttpExchangeHeaderCount(exchange); ++i) {
         PrHttpHeader header = prHttpExchangeHeader(exchange, i);
-        fetchHeadersAdd(&fetch->response, header.name, header.value);
+        prFetchHeadersAdd(fetch->response, header.name, header.value);
     }
     if (!admits(fetch))
         return;
     if (fetcher->cache != nullptr && !isSafe(fetch) && fetch->status >= 200 && fetch->status < 400) {
         // A request that may change the resource invalidates what the cache has of it (rfc 9111 section 4.4).
         prStorageRemove(fetcher->cache, prRawStringView(&fetch->url));
-        PrStringView location = fetchHeadersFind(&fetch->response, "location");
+        PrStringView location = prFetchHeadersFind(fetch->response, "location");
         PrUrl* base = nullptr;
         PrUrl* target = nullptr;
         prUrlCreate(prRawStringView(&fetch->url), nullptr, PrCharset_Utf8, &base);
@@ -917,10 +919,11 @@ void receiveResponse(BuiltinFetch* fetch, PrHttpExchange* exchange) {
         prUrlDestroy(target);
         prUrlDestroy(base);
     }
-    const RawArray<PrFetchHeader>& received = fetch->response.views;
+    const PrFetchHeader* received = prFetchHeadersItems(fetch->response);
+    uint32_t receivedCount = prFetchHeadersCount(fetch->response);
     bool storable = fetcher->cache != nullptr && prRawStringView(&fetch->method) == "GET" &&
-        fetchCacheIsStorable(fetch->status, received.data, received.count) &&
-        !fetchCacheControlFromHeaders(received.data, received.count).noStore;
+        fetchCacheIsStorable(fetch->status, received, receivedCount) &&
+        !fetchCacheControlFromHeaders(received, receivedCount).noStore;
     if (isRedirect(fetch->status) && fetch->redirect != PrFetchRedirect_Manual) {
         // A redirect's body is not read, so the cache stores it without one.
         if (storable && fetch->redirect == PrFetchRedirect_Follow)
@@ -940,7 +943,7 @@ void receiveResponse(BuiltinFetch* fetch, PrHttpExchange* exchange) {
 void preflight(BuiltinFetch* fetch) {
     BuiltinFetcher* fetcher = fetcherOf(fetch);
     RawArray<PrRawString> names{};
-    unsafeHeaderNames(&fetch->requestHeaders, &names);
+    unsafeHeaderNames(fetch->requestHeaders, &names);
     PrTextBuffer joined{};
     for (uint32_t i = 0; i < names.count; ++i) {
         if (i != 0)
@@ -949,19 +952,19 @@ void preflight(BuiltinFetch* fetch) {
         prRawStringReset(&names.data[i]);
     }
     names.reset();
-    fetchHeadersClear(&fetch->sent);
-    fetchHeadersAdd(&fetch->sent, "Accept", "*/*");
-    fetchHeadersAdd(&fetch->sent, "Access-Control-Request-Method", prRawStringView(&fetch->method));
+    prFetchHeadersClear(fetch->sent);
+    prFetchHeadersAdd(fetch->sent, "Accept", "*/*");
+    prFetchHeadersAdd(fetch->sent, "Access-Control-Request-Method", prRawStringView(&fetch->method));
     if (prTextBufferView(&joined).size != 0)
-        fetchHeadersAdd(&fetch->sent, "Access-Control-Request-Headers", prTextBufferView(&joined));
+        prFetchHeadersAdd(fetch->sent, "Access-Control-Request-Headers", prTextBufferView(&joined));
     prTextBufferReset(&joined);
-    fetchHeadersAdd(&fetch->sent, "Origin", serializedOrigin(fetch));
+    prFetchHeadersAdd(fetch->sent, "Origin", serializedOrigin(fetch));
     if (!prRawStringIsNull(&fetch->referrer))
-        fetchHeadersAdd(&fetch->sent, "Referer", prRawStringView(&fetch->referrer));
+        prFetchHeadersAdd(fetch->sent, "Referer", prRawStringView(&fetch->referrer));
     if (prRawStringView(&fetcher->userAgent).size != 0)
-        fetchHeadersAdd(&fetch->sent, "User-Agent", prRawStringView(&fetcher->userAgent));
+        prFetchHeadersAdd(fetch->sent, "User-Agent", prRawStringView(&fetcher->userAgent));
     RawArray<PrHttpHeader> headers{};
-    headersView(&fetch->sent, &headers);
+    headersView(fetch->sent, &headers);
     PrHttpRequestDesc desc{
         .method = "OPTIONS",
         .url = prRawStringView(&fetch->url),
@@ -1003,21 +1006,22 @@ bool allowsHeader(const BuiltinFetch* fetch, const RawArray<PrStringView>& list,
 
 // Receives the response to the CORS preflight, and sends the request if the response allows it.
 void receivePreflight(BuiltinFetch* fetch, PrHttpExchange* exchange) {
-    FetchHeaderList received{};
+    PrFetchHeaders* received = prFetchHeadersCreate();
     for (uint32_t i = 0; i < prHttpExchangeHeaderCount(exchange); ++i) {
         PrHttpHeader header = prHttpExchangeHeader(exchange, i);
-        fetchHeadersAdd(&received, header.name, header.value);
+        prFetchHeadersAdd(received, header.name, header.value);
     }
     uint16_t status = prHttpExchangeStatus(exchange);
     RawArray<PrStringView> methods{};
     RawArray<PrStringView> allowedHeaders{};
-    bool allowed = prFetchIsOkStatus(status) && fetchPassesCors(&received, fetch->credentials, serializedOrigin(fetch)) &&
-        headerTokens(&received, "access-control-allow-methods", &methods) &&
-        headerTokens(&received, "access-control-allow-headers", &allowedHeaders);
+    bool allowed = prFetchIsOkStatus(status) &&
+        prFetchPassesCors(prFetchHeadersItems(received), prFetchHeadersCount(received), fetch->credentials,
+            serializedOrigin(fetch)) && headerTokens(received, "access-control-allow-methods", &methods) &&
+        headerTokens(received, "access-control-allow-headers", &allowedHeaders);
     if (allowed && !prFetchIsCorsSafelistedMethod(prRawStringView(&fetch->method)))
         allowed = allowsMethod(fetch, methods);
     RawArray<PrRawString> names{};
-    unsafeHeaderNames(&fetch->requestHeaders, &names);
+    unsafeHeaderNames(fetch->requestHeaders, &names);
     for (uint32_t i = 0; i < names.count; ++i) {
         if (allowed)
             allowed = allowsHeader(fetch, allowedHeaders, prRawStringView(&names.data[i]));
@@ -1026,7 +1030,7 @@ void receivePreflight(BuiltinFetch* fetch, PrHttpExchange* exchange) {
     names.reset();
     methods.reset();
     allowedHeaders.reset();
-    fetchHeadersReset(&received);
+    prFetchHeadersDestroy(received);
     fetch->preflighting = false;
     dropExchange(fetch);
     if (!allowed) {
@@ -1153,7 +1157,7 @@ void answerLocally(BuiltinFetch* fetch) {
         fetch->content.append(bytes.data, uint32_t(bytes.size));
         PrTextBuffer length{};
         prTextBufferAppendU64(&length, bytes.size, 10);
-        fetchHeadersAdd(&fetch->response, "Content-Length", prTextBufferView(&length));
+        prFetchHeadersAdd(fetch->response, "Content-Length", prTextBufferView(&length));
         prTextBufferReset(&length);
         type = prRawStringCopy(prFetchBlobType(blob));
     } else if (prAsciiStartsWithFold(url, "data:")) {
@@ -1171,7 +1175,7 @@ void answerLocally(BuiltinFetch* fetch) {
         type = prRawStringCopy("text/html;charset=utf-8");
     }
     if (!prRawStringIsNull(&type))
-        fetchHeadersAdd(&fetch->response, "Content-Type", prRawStringView(&type));
+        prFetchHeadersAdd(fetch->response, "Content-Type", prRawStringView(&type));
     prRawStringReset(&type);
     fetch->status = 200;
     deliver(fetch, PrFetchEvent_Response);
@@ -1259,14 +1263,16 @@ PrFetchResponseType fetchResponseType(const PrFetch* handle) {
 
 uint32_t fetchHeaderCount(const PrFetch* handle) {
     const BuiltinFetch* fetch = static_cast<const BuiltinFetch*>(handle);
-    return fetch->state == FetchState_Failed || fetch->state < FetchState_Body ? 0 : fetch->response.names.count;
+    if (fetch->state == FetchState_Failed || fetch->state < FetchState_Body)
+        return 0;
+    return prFetchHeadersCount(fetch->response);
 }
 
 PrFetchHeader fetchHeader(const PrFetch* handle, uint32_t index) {
     const BuiltinFetch* fetch = static_cast<const BuiltinFetch*>(handle);
     return PrFetchHeader{
-        prRawStringView(&fetch->response.names.data[index]),
-        prRawStringView(&fetch->response.values.data[index]),
+        prFetchHeadersItems(fetch->response)[index].name,
+        prFetchHeadersItems(fetch->response)[index].value,
     };
 }
 
@@ -1344,8 +1350,10 @@ PrStatus createFetch(PrFetchNetwork* base, const PrFetchRequestDesc* desc, PrFet
     if (prFetchBlobIsUrl(prRawStringView(&fetch->url)))
         fetch->blob = prFetchBlobStoreResolve(fetch->fetcher->blobStore, prRawStringView(&fetch->url));
     fetch->method = prRawStringCopy(desc->method.data != nullptr ? desc->method : PrStringView{"GET"});
-    for (uint32_t i = 0; i < desc->headerCount; ++i)
-        fetchHeadersAdd(&fetch->requestHeaders, desc->headers[i].name, desc->headers[i].value);
+    fetch->requestHeaders = prFetchHeadersCreate();
+    fetch->sent = prFetchHeadersCreate();
+    fetch->response = prFetchHeadersCreate();
+    prFetchHeadersAppend(fetch->requestHeaders, desc->headers, desc->headerCount);
     fetch->body = prRawStringCopy(prStringFromBytes(desc->body));
     fetch->destination = desc->destination;
     fetch->redirect = desc->redirect;

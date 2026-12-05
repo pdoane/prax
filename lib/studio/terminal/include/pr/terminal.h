@@ -107,6 +107,9 @@ typedef struct PrTerminalDesc {
     // bold italic fonts from the same families.
     PrTextFontDesc font;
 
+    // The shaper for the screen's text. It must outlive the terminal.
+    PrTextShaper* shaper;
+
     // The launcher, which must outlive the terminal, or null to start no program, as where the build has no process
     // backend (prProcessLauncherCreate), so that the program fails to start (prTerminalLaunchStatus). The program that
     // it runs (PrProcessDesc) is a path or a name to search for in PATH. A null directory is the launcher's. The

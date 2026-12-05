@@ -26,7 +26,7 @@
 #include "pr/mime_format.h"
 #include "pr/string_view.h"
 #include "pr/syntax.h"
-#include "pr/syntax_treesitter_languages.h"
+#include "pr/syntax_select.h"
 #include "pr/text_harfbuzz.h"
 #include "pr/text_view.h"
 #include "pr/time.h"
@@ -327,8 +327,7 @@ int measureFile(const char* path) {
         b.buffer = prTextEditBufferCreate(text);
         b.view = prTextViewCreate(b.buffer);
     });
-    b.registry = prSyntaxRegistryCreate();
-    prSyntaxTreeSitterAddLanguages(b.registry);
+    b.registry = prSyntaxRegistryCreateDefault();
     PrStringView type = prMimeFormatInfo(prMimeFormatFromBytes(mapping, path)).type;
     const PrSyntaxLanguage* language = prSyntaxRegistryFromMediaType(b.registry, type);
     if (language != nullptr) {

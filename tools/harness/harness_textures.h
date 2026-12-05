@@ -49,8 +49,14 @@ inline PrDrawSource harnessImageSource(PrTextureCache* textures, const PrTexture
 // Returns a cpu renderer on the shared memory device, without a glyph decoder. The caller destroys the renderer.
 inline PrDrawRenderer* harnessMemoryRenderer() {
     PrDrawCpuOptions options = prDrawCpuOptionsDefault();
-    options.device = harnessMemoryDevice();
-    return prDrawCpuCreate(&options);
+    return prDrawCpuCreate(harnessMemoryDevice(), &options);
+}
+
+// Returns a CPU renderer on the shared memory device, which lives as long as the process, for writers to rasterize with
+// (PrDrawWriterOptions::rasterizer).
+inline PrDrawRenderer* harnessRasterizer() {
+    static PrDrawRenderer* renderer = harnessMemoryRenderer();
+    return renderer;
 }
 
 // Returns a source of the image's texels in the cache of the shared memory device. See harnessImageSource.

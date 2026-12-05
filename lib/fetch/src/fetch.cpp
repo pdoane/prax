@@ -2,21 +2,28 @@
 
 #include "pr/fetch.h"
 
+#include "pr/alloc.h"
 #include "pr/ascii.h"
 #include "pr/assert.h"
 #include "pr/fetch_backend.h"
+#include "pr/memory.h"
 #include "pr/mime.h"
+#include "pr/raw_array.h"
 #include "pr/string_ops.h"
 #include "pr/string_trim.h"
 #include "pr/text_buffer.h"
 #include "pr/time.h"
 #include "pr/url.h"
 
-#if defined(PR_FETCH_HAS_BUILTIN)
-#include "pr/fetch_builtin.h"
-#endif
-
 namespace pr_impl {
+
+// An owned header list: copies of the names and values, and views of them in the same order.
+struct FetchHeaders {
+    RawArray<PrRawString> names;
+    RawArray<PrRawString> values;
+    RawArray<PrFetchHeader> views;
+};
+
 namespace {
 
 // Appends `value` to `combined`, the null string or the values of the headers before it of the same name, as header
@@ -56,17 +63,6 @@ PrStringView nextHeaderValue(PrStringView values, size_t* at) {
     *at = position + 1;
     return stringTrimBy(prStringSlice(values, start, position - start), prAsciiIsTabOrSpace);
 }
-
-constexpr PrStringView kBackendNames[PrFetchNetworkBackend_Count] = {"default", "builtin"};
-
-// The backends that the build has, which Default creates the first of, and then Default, so that a build without
-// backends creates none.
-constexpr PrFetchNetworkBackend kBuilt[] = {
-#if defined(PR_FETCH_HAS_BUILTIN)
-    PrFetchNetworkBackend_Builtin,
-#endif
-    PrFetchNetworkBackend_Default,
-};
 
 bool isToken(PrStringView text) {
     if (text.size == 0)
@@ -194,10 +190,40 @@ bool resourcePolicyAllows(const ResourcePolicyCheck& check, PrFetchEmbedderPolic
     return check.sameSite;
 }
 
+// Returns the value of the header named `name` in `headers` if there is exactly one, or the null view otherwise.
+PrStringView onlyHeader(const PrFetchHeader* PR_NULLABLE headers, uint32_t count, PrStringView name) {
+    PrStringView found{nullptr, 0};
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!prAsciiEqualsFold(headers[i].name, name))
+            continue;
+        if (found.data != nullptr)
+            return PrStringView{nullptr, 0};
+        found = headers[i].value;
+    }
+    return found;
+}
+
+// Returns true if the final response is not blocked by its MIME type (fetch/#main-fetch).
+bool passesMimeTypeChecks(const PrFetchResponseCheck& check) {
+    if (check.destination != PrFetchDestination_Script && check.destination != PrFetchDestination_Style)
+        return true;
+    PrRawString types = prFetchHeaderListCombined(check.headers, check.headerCount, "content-type");
+    PrRawString options = prFetchHeaderListCombined(check.headers, check.headerCount, "x-content-type-options");
+    PrMimeType* type = nullptr;
+    prFetchExtractMimeType(prRawStringView(&types), &type);
+    bool blocked = prFetchIsBlockedByMimeType(check.destination, type, prFetchIsNoSniff(prRawStringView(&options)));
+    prMimeTypeDestroy(type);
+    prRawStringReset(&types);
+    prRawStringReset(&options);
+    return !blocked;
+}
+
 } // namespace
 } // namespace pr_impl
 
 using namespace pr_impl;
+
+struct PrFetchHeaders : FetchHeaders {};
 
 PrStringView prFetchInitiatorName(PrFetchInitiator initiator) {
     constexpr PrStringView kNames[] = {
@@ -235,37 +261,48 @@ bool prFetchCrossOriginResourcePolicyAllows(const PrFetchCorpCheckDesc* desc) {
     return allowed;
 }
 
-PrFetchNetworkBackend prFetchNetworkBackendFromName(PrStringView name) {
-    for (PrFetchNetworkBackend backend = 0; backend < PrFetchNetworkBackend_Count; ++backend) {
-        if (prAsciiEqualsFold(kBackendNames[backend], name))
-            return backend;
-    }
-    return PrFetchNetworkBackend_Count;
+bool prFetchPassesCors(const PrFetchHeader* PR_NULLABLE headers, uint32_t count, PrFetchCredentials credentials,
+        PrStringView origin) {
+    PrStringView allowed = onlyHeader(headers, count, "access-control-allow-origin");
+    if (allowed.data == nullptr)
+        return false;
+    bool include = credentials == PrFetchCredentials_Include;
+    if (!include && allowed == "*")
+        return true;
+    if (allowed != origin)
+        return false;
+    return !include || onlyHeader(headers, count, "access-control-allow-credentials") == "true";
 }
 
-PrStringView prFetchNetworkBackendName(PrFetchNetworkBackend backend) {
-    return backend < PrFetchNetworkBackend_Count ? kBackendNames[backend] : PrStringView{};
+bool prFetchIncludesCredentials(PrFetchCredentials credentials, PrFetchMode mode, PrFetchEmbedderPolicy embedderPolicy,
+        PrFetchResponseType tainting) {
+    bool same = tainting == PrFetchResponseType_Basic;
+    bool included = credentials == PrFetchCredentials_Include || (credentials == PrFetchCredentials_SameOrigin && same);
+    bool allowed = mode != PrFetchMode_NoCors || embedderPolicy != PrFetchEmbedderPolicy_Credentialless || same;
+    return included && allowed;
 }
 
-bool prFetchNetworkBackendIsBuilt(PrFetchNetworkBackend backend) {
-    for (PrFetchNetworkBackend built : kBuilt) {
-        if (built != PrFetchNetworkBackend_Default && (built == backend || backend == PrFetchNetworkBackend_Default))
-            return true;
+bool prFetchAdmitsResponse(const PrFetchResponseCheck* check) {
+    if (check->tainting == PrFetchResponseType_Cors &&
+            !prFetchPassesCors(check->headers, check->headerCount, check->credentials, check->corsOrigin))
+        return false;
+    if (check->tainting == PrFetchResponseType_Opaque) {
+        PrFetchCorpCheckDesc desc{
+            .origin = check->origin,
+            .embedderPolicy = check->embedderPolicy,
+            .url = check->url,
+            .policy = onlyHeader(check->headers, check->headerCount, "cross-origin-resource-policy"),
+        };
+        if (check->includesCredentials)
+            desc.flags = PrFetchCorpCheckFlag_IncludesCredentials;
+        if (!prFetchCrossOriginResourcePolicyAllows(&desc))
+            return false;
     }
-    return false;
+    return check->redirectFollowed || passesMimeTypeChecks(*check);
 }
 
 double prFetchClockNow(PrFetchClock clock) {
     return clock.now != nullptr ? clock.now(clock.context) : prTimeMonotonicMilliseconds();
-}
-
-PrFetchNetwork* PR_NULLABLE prFetchNetworkCreate(PrFetchNetworkBackend backend, const PrFetchNetworkDesc* desc) {
-    switch (backend == PrFetchNetworkBackend_Default ? kBuilt[0] : backend) {
-#if defined(PR_FETCH_HAS_BUILTIN)
-        case PrFetchNetworkBackend_Builtin: return prFetchBuiltinCreate(desc);
-#endif
-        default: return nullptr;
-    }
 }
 
 void prFetchNetworkDestroy(PrFetchNetwork* PR_NULLABLE fetcher) {
@@ -469,6 +506,71 @@ bool prFetchIsCorsSafelistedRequestHeader(PrStringView name, PrStringView value)
 bool prFetchIsNoCorsSafelistedRequestHeaderName(PrStringView name) {
     return prAsciiEqualsFold(name, "accept") || prAsciiEqualsFold(name, "accept-language") ||
         prAsciiEqualsFold(name, "content-language") || prAsciiEqualsFold(name, "content-type");
+}
+
+PrFetchHeaders* prFetchHeadersCreate(void) {
+    return allocZeroed<PrFetchHeaders>();
+}
+
+void prFetchHeadersDestroy(PrFetchHeaders* PR_NULLABLE headers) {
+    if (headers == nullptr)
+        return;
+    prFetchHeadersClear(headers);
+    headers->names.reset();
+    headers->values.reset();
+    headers->views.reset();
+    prMemoryFree(headers);
+}
+
+void prFetchHeadersAdd(PrFetchHeaders* headers, PrStringView name, PrStringView value) {
+    const PrRawString* names = headers->names.data;
+    const PrRawString* values = headers->values.data;
+    headers->names.push(prRawStringCopy(name));
+    headers->values.push(prRawStringCopy(value));
+    // A short string is stored inline in its PrRawString, so all the views must be rebuilt when the arrays move.
+    if (headers->names.data != names || headers->values.data != values) {
+        headers->views.clear();
+        for (uint32_t i = 0; i + 1 < headers->names.count; ++i)
+            headers->views.push(PrFetchHeader{
+                prRawStringView(&headers->names.data[i]),
+                prRawStringView(&headers->values.data[i]),
+            });
+    }
+    headers->views.push(PrFetchHeader{
+        prRawStringView(&headers->names.last()),
+        prRawStringView(&headers->values.last()),
+    });
+}
+
+void prFetchHeadersAppend(PrFetchHeaders* headers, const PrFetchHeader* PR_NULLABLE items, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i)
+        prFetchHeadersAdd(headers, items[i].name, items[i].value);
+}
+
+void prFetchHeadersClear(PrFetchHeaders* headers) {
+    for (uint32_t i = 0; i < headers->names.count; ++i) {
+        prRawStringReset(&headers->names.data[i]);
+        prRawStringReset(&headers->values.data[i]);
+    }
+    headers->names.clear();
+    headers->values.clear();
+    headers->views.clear();
+}
+
+uint32_t prFetchHeadersCount(const PrFetchHeaders* headers) {
+    return headers->views.count;
+}
+
+const PrFetchHeader* PR_NULLABLE prFetchHeadersItems(const PrFetchHeaders* headers) {
+    return headers->views.data;
+}
+
+PrStringView prFetchHeadersFind(const PrFetchHeaders* headers, PrStringView name) {
+    for (const PrFetchHeader& header : headers->views) {
+        if (prAsciiEqualsFold(header.name, name))
+            return header.value;
+    }
+    return PrStringView{nullptr, 0};
 }
 
 PrRawString prFetchHeaderListCombined(const PrFetchHeader* PR_NULLABLE headers, uint32_t count, PrStringView name) {

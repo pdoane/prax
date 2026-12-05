@@ -4,6 +4,7 @@
 #include "pr/gpu_memory.h"
 #include "pr/mem.h"
 #include "pr/task.h"
+#include "pr/task_select.h"
 #include "pr/texture.h"
 #include "pr/texture_cache.h"
 

@@ -7,6 +7,7 @@
 #include "pr/layout_query.h"
 #include "pr/layout_tree.h"
 #include "pr/process.h"
+#include "pr/process_select.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
 #include "pr/text_font.h"
@@ -36,6 +37,7 @@ struct Editor {
         PrTextFontDesc desc{.set = f.fonts, .families = &mono, .familyCount = 1, .style = style};
         s.font = prTextFontCreate(&desc);
         s.fonts = f.fonts;
+        s.shaper = f.shaper;
         s.kit = f.kit;
         s.ui = f.ui;
         openEditor(s);
@@ -525,7 +527,7 @@ TEST_CASE("Save waits for the load to finish") {
 }
 
 TEST_CASE("a click with the primary modifier on a terminal's reference to a file shows the file at its line" *
-        doctest::skip(!prProcessBackendIsBuilt(PrProcessBackend_Default))) {
+        doctest::skip(!prBackendIsBuilt(prProcessSelectInterface(), PrProcessBackend_Default))) {
     String folder = String(PrStringView(testFolder()));
     String path = format("{}/linked.txt", folder);
     String text = document(5);

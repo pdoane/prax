@@ -100,9 +100,13 @@ def targets(root):
     found = {}
     every = list(commands(root))
     libraries = {arguments[0][0] for _, command, arguments, _ in every if command == "pr_library" and arguments}
-    # A module's selector (pr_select) is an engine library named <module>_select.
+    # A module's selector (pr_select) is an engine library named <module>_select, a backend (pr_backend) is one named
+    # <module>_<backend>, and a shared unit (pr_backend_shared) is one named <module>_<unit>.
     libraries |= {arguments[0][0] + "_select" for _, command, arguments, _ in every
                   if command == "pr_select" and arguments}
+    libraries |= {arguments[0][0] + "_" + arguments[1][0] for _, command, arguments, _ in every
+                  if command in ("pr_backend", "pr_backend_shared") and len(arguments) >= 2}
+    backends = {}
 
     def name_of(value):
         """Returns the target that `value`, a CMake name, names: a library of the engine by its module's name, as
@@ -174,9 +178,10 @@ def targets(root):
             else:
                 create(name, "library", path, line, sources, directory, True)
         elif command in ("pr_select", "pr_backend", "pr_backend_shared"):
-            # A selector is a separate library that links its module and lib/backend. A backend, and a unit of sources
-            # that backends share, add their sources and headers to the module's library.
-            keywords = ("INCLUDE", "SOURCES", "LINK", "SHARED", "REQUIRES", "WHEN")
+            # Each is a separate library. A selector links its module, lib/backend unless it is a SET selector,
+            # and every backend of its module that is not UNSELECTED. A backend links its module and its shared
+            # units. A unit links what its LINK lists.
+            keywords = ("INCLUDE", "SOURCES", "LINK", "SHARED", "WHEN", "UNSELECTED", "SET")
             parts = {}
             current = None
             for value, value_line in (rest if command == "pr_select" else rest[1:]):
@@ -187,12 +192,21 @@ def targets(root):
                     parts[current].append((value, value_line))
             if command == "pr_select":
                 created = create(name + "_select", "library", path, line, parts.get("SOURCES", []), directory, True)
-                linked = [("prax::" + name, line), ("prax::backend", line), ("prax::core_cpp", line)]
+                linked = [("prax::" + name, line), ("prax::core_cpp", line)]
+                if "SET" not in parts:
+                    linked.append(("prax::backend", line))
+                linked += [("prax::" + backend, line) for backend in backends.get(name, [])]
                 link("prax::" + name + "_select", linked + parts.get("LINK", []), path, "PUBLIC")
-            else:
-                created = module(name)
-                created.sources += [source for source in (relative(value, directory)
-                                                          for value, _ in parts.get("SOURCES", [])) if source]
+
+            elif rest:
+                library = name + "_" + rest[0][0]
+                created = create(library, "library", path, line, parts.get("SOURCES", []), directory, True)
+                if command == "pr_backend":
+                    link("prax::" + library, [("prax::" + name, line)], path, "PUBLIC")
+                units = [("prax::" + name + "_" + unit, value_line) for unit, value_line in parts.get("SHARED", [])]
+                link("prax::" + library, [("prax::core_cpp", line)] + units + parts.get("LINK", []), path)
+                if command == "pr_backend" and "UNSELECTED" not in parts:
+                    backends.setdefault(name, []).append(library)
             for value, _ in parts.get("INCLUDE", []):
                 include = relative(value + "/", directory)
                 if include:
@@ -219,7 +233,7 @@ def targets(root):
         elif command == "pr_net_tests":
             # A test binary of the network modules links their test servers' support and the platform's sockets.
             create(name, "executable", path, line, rest, directory)
-            link(name, [("net_peer", line), ("prax::net", line), ("prax::core_cpp", line)], path)
+            link(name, [("net_peer", line), ("prax::net_sockets", line), ("prax::core_cpp", line)], path)
         elif command in ("pr_harness", "pr_example", "pr_app") and rest:
             # A harness links the module it exercises and the harness support. An example or an app links what it
             # names.

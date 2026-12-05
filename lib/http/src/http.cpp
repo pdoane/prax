@@ -2,63 +2,8 @@
 
 #include "pr/http.h"
 
-#include "pr/ascii.h"
 #include "pr/assert.h"
 #include "pr/http_backend.h"
-
-#if defined(PR_HTTP_HAS_BUILTIN)
-#include "pr/http_builtin.h"
-#endif
-
-namespace pr_impl {
-
-namespace {
-
-constexpr PrStringView kBackendNames[PrHttpBackend_Count] = {"default", "builtin"};
-
-// The backends that the build has, which Default creates the first of, and then Default, so that a build without
-// backends creates none.
-constexpr PrHttpBackend kBuilt[] = {
-#if defined(PR_HTTP_HAS_BUILTIN)
-    PrHttpBackend_Builtin,
-#endif
-    PrHttpBackend_Default,
-};
-
-} // namespace
-
-} // namespace pr_impl
-
-using namespace pr_impl;
-
-PrHttpBackend prHttpBackendFromName(PrStringView name) {
-    for (PrHttpBackend backend = 0; backend < PrHttpBackend_Count; ++backend) {
-        if (prAsciiEqualsFold(kBackendNames[backend], name))
-            return backend;
-    }
-    return PrHttpBackend_Count;
-}
-
-PrStringView prHttpBackendName(PrHttpBackend backend) {
-    return backend < PrHttpBackend_Count ? kBackendNames[backend] : PrStringView{};
-}
-
-bool prHttpBackendIsBuilt(PrHttpBackend backend) {
-    for (PrHttpBackend built : kBuilt) {
-        if (built != PrHttpBackend_Default && (built == backend || backend == PrHttpBackend_Default))
-            return true;
-    }
-    return false;
-}
-
-PrHttp* PR_NULLABLE prHttpCreate(PrHttpBackend backend, const PrHttpDesc* desc) {
-    switch (backend == PrHttpBackend_Default ? kBuilt[0] : backend) {
-#if defined(PR_HTTP_HAS_BUILTIN)
-        case PrHttpBackend_Builtin: return prHttpBuiltinCreate(desc);
-#endif
-        default: return nullptr;
-    }
-}
 
 void prHttpDestroy(PrHttp* PR_NULLABLE http) {
     if (http != nullptr)
