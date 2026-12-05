@@ -12,3 +12,6 @@ function run() {
     total += joined.replace('item1', 'x').length + joined.lastIndexOf('item2');
     return total;
 }
+
+// What run() returns, which js_bench checks before it measures.
+var checksum = 14153;

@@ -16,12 +16,10 @@ the scoreboard, as in WPT, and the errata record only where test262 is wrong.
 --gc-stress makes each case's heap collect at every safepoint, which finds a value that nothing roots, and in a build
 with assertions a write barrier that is missing. It leaves the scoreboard alone, since cases may run past their time.
 
---engine quickjs runs the cases in QuickJS (quickjs_test262.cpp) rather than lib/js, so that lib/js's conformance can
-be read against the engine that it replaces, and --every-feature runs the cases that features.txt leaves out too. Each
-leaves the scoreboard alone.
+--every-feature runs the cases that features.txt leaves out too. It leaves the scoreboard alone.
 
 Usage: python3 -m tools.suite.test262.test262 <suite> [--match GLOB] [--verbose] [--failures] [--list] [--gc-stress]
-                                              [--engine js|quickjs] [--every-feature]
+                                              [--every-feature]
 """
 
 import concurrent.futures
@@ -48,9 +46,6 @@ SUITES = {
     # ECMA-262 in lib/js.
     "test262": Config("js_test262", ("built-ins", "language", "annexB", "harness")),
 }
-
-# The harness of each engine that a suite runs in, by --engine.
-HARNESSES = {"js": "js_test262", "quickjs": "quickjs_test262"}
 
 # The seconds that one run of a case may take in the default build, which the harness enforces. A conformance case
 # takes milliseconds, so one that takes longer fails as slow, and its speed is a benchmark's to measure.
@@ -203,16 +198,10 @@ def main():
     ap = corpus.arguments(corpus.binary(config.harness), os.path.join(TEST262, "test"))
     ap.add_argument("--gc-stress", action="store_true",
                     help="collect at every safepoint of each case; leaves the scoreboard alone")
-    ap.add_argument("--engine", choices=sorted(HARNESSES), default="js",
-                    help="the engine that runs the cases; another than js leaves the scoreboard alone")
     ap.add_argument("--every-feature", action="store_true",
                     help="run the cases that features.txt leaves out too; leaves the scoreboard alone")
     args = ap.parse_args()
-    if args.engine != "js":
-        if args.gc_stress:
-            sys.exit("--gc-stress needs --engine js")
-        args.binary = corpus.binary(HARNESSES[args.engine])
-    args.diagnostic = args.gc_stress or args.engine != "js" or args.every_feature
+    args.diagnostic = args.gc_stress or args.every_feature
     if not all(os.path.isdir(os.path.join(args.tests, root)) for root in config.roots):
         sys.exit("test262 corpus missing; run ./dev.sh fetch test262")
     data = corpus.Data(suite)

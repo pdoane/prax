@@ -14,3 +14,6 @@ function run() {
         counter.add(i).add(1);
     return fib(20) + counter.total;
 }
+
+// What run() returns, which js_bench checks before it measures.
+var checksum = 2007765;

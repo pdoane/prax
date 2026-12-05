@@ -80,7 +80,7 @@ SUITES = [
     Suite("font-freetype", (), (), ("tools.suite.font_freetype",), ("font_compare",)),
     # test262's tests of ECMA-262, in lib/js.
     Suite("test262", ("test262",), ("test262-ecma262/test/language",), ("tools.suite.test262.test262", "test262"),
-          ("js_test262", "quickjs_test262")),
+          ("js_test262",)),
     # Our damaged inputs: decoders given each byte changed and each prefix (suites/prax-decoders).
     Suite("prax-decoders", (), (), ("tools.suite.prax.decoders",), ("decoder_check",)),
     # Our shapes: lib/path's fills and combinations over random polygons and curves (suites/prax-paths).

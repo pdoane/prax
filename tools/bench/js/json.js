@@ -14,3 +14,6 @@ function run() {
     }
     return total;
 }
+
+// What run() returns, which js_bench checks before it measures.
+var checksum = 39930;

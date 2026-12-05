@@ -7,16 +7,13 @@ target_include_directories(capture_fetcher PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(capture_fetcher PUBLIC prax::fetch prax::net
                                       PRIVATE harness prax::json prax::url prax::core pr_warnings)
 
-add_library(page_host STATIC page_host.cpp script_engine_js.cpp script_engine_quickjs.cpp server_control.cpp)
+add_library(page_host STATIC page_host.cpp script_engine.cpp server_control.cpp)
 target_include_directories(page_host PUBLIC ${PROJECT_SOURCE_DIR})
 pr_font_bundle_resources(page_host Standard14 Complete)
 target_link_libraries(page_host PUBLIC prax::compress_select prax::image_select prax::texture prax::app prax::audio
                                        prax::draw prax::draw_select prax::layout
                                        prax::media
-                                PRIVATE capture_fetcher prax::core_quickjs_cpp prax::html_quickjs
-                                        prax::svg_quickjs prax::mathml_quickjs prax::url_quickjs
-                                        prax::xhr_quickjs prax::wasm_quickjs prax::html_js
-                                        prax::charset_quickjs harness prax::font_bundle
+                                PRIVATE capture_fetcher prax::html_js harness prax::font_bundle
                                         prax::css prax::fetch prax::fetch_select prax::font
                                         prax::html prax::tls prax::url prax::json
                                         pr_warnings)

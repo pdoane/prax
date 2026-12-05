@@ -1312,21 +1312,20 @@ void jsValueStackInit(JsValueStack* stack);
 void jsValueStackDestroy(JsValueStack* stack);
 void jsValueStackTrim(JsValueStack* stack);
 
-// The native stack that the calls of script may use together by default (JsHeap::nativeStackSize), from the outermost
-// one's frame, past which a call throws a RangeError: enough for recursion through builtins, getters and generators
-// thousands of calls deep. Under AddressSanitizer, which grows every frame, and under MSVC, which gives the
-// interpreter's loop a frame of several KB, as it does not share stack between the locals of its instructions, the same
-// budget reaches less deep. It fits in the 8 MB of stack of every thread that runs script (CMakeLists.txt,
-// pr/thread.h), with room for native code past it. Under Emscripten the budget measures the stack that WebAssembly
-// keeps in its memory, for the locals whose addresses are taken, while the frames themselves are on the stack of the
-// JavaScript engine that runs the module, which Node.js and browsers keep at about 1 MB and do not let a page raise.
-// Those frames take a few times what the budget measures, so the budget is a fraction of the stack that they have.
+// The native stack that lib/js may use below its outermost entry by default (JsHeap::nativeStackSize), past which what
+// would take more throws a RangeError. Script's calls of script take none of it: they run in the interpreter's loop,
+// with their registers on the value stack, and kJsMaxActivations bounds them. Native recursion takes it: the parser and
+// the compiler take frames at each level of nested source, and each call of script that a builtin makes, as a getter, a
+// callback or a proxy's trap does, enters the interpreter again. The budget bounds bytes, not depth, so a build with
+// larger frames reaches less deep. A thread that runs script needs 8 MB of stack: the budget, and room for native code
+// past it. Under Emscripten the budget measures the stack that WebAssembly keeps in its memory, for the locals whose
+// addresses are taken, while the frames themselves are on the stack of the JavaScript engine that runs the module,
+// which Node.js and browsers keep at about 1 MB and do not let a page raise. Those frames take a few times what the
+// budget measures, so the budget is a fraction of the stack that they have.
 #if defined(__EMSCRIPTEN__)
 constexpr uintptr_t kJsNativeStackSize = 256 * 1024;
-#elif defined(_MSC_VER) && !defined(__clang__)
-constexpr uintptr_t kJsNativeStackSize = 4 * 1024 * 1024;
 #else
-constexpr uintptr_t kJsNativeStackSize = (PR_ADDRESS_SANITIZER ? 4 : 3) * 1024 * 1024;
+constexpr uintptr_t kJsNativeStackSize = 3 * 1024 * 1024;
 #endif
 
 // Returns true if a call would take the native stack past the heap's budget (JsHeap::nativeStackSize), which grows

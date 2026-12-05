@@ -38,20 +38,12 @@ def missing(bench):
     return None
 
 
-def engine_args(engine):
-    """Returns the pr_shell arguments that choose the script engine `engine`, or none, which leaves pr_shell's default,
-    lib/js."""
-    return ["--engine", engine] if engine else []
-
-
-def run_shell(bench, directory, timed=False, only=None, engine=None):
-    """Returns what the script reported in pr_shell, on the script engine `engine` or pr_shell's default (engine_args),
-    and the peak resident size of the process in bytes. The report is {rows, clock}, where `clock` is the resolution of
-    the clock that the script measured with, in milliseconds."""
+def run_shell(bench, directory, timed=False, only=None):
+    """Returns what the script reported in pr_shell, and the peak resident size of the process in bytes. The report is
+    {rows, clock}, where `clock` is the resolution of the clock that the script measured with, in milliseconds."""
     shell = common.binary(directory, "pr_shell")
-    chosen = engine_args(engine)
-    done, peak = common.run_peak([shell] + chosen + ["--prelude", prelude(bench, directory, timed, only),
-                                                     "--html", os.path.join(common.ROOT, SHELL_PAGE)])
+    done, peak = common.run_peak([shell, "--prelude", prelude(bench, directory, timed, only),
+                                  "--html", os.path.join(common.ROOT, SHELL_PAGE)])
     return json.loads(common.reported(done, "pr_shell").splitlines()[-1]), peak
 
 
@@ -62,21 +54,21 @@ def run(args):
     if problem:
         raise SystemExit(problem)
     bench = args.bench
-    results = {"prax": run_shell(bench, args.bin, engine=args.engine)[0]["rows"]}
+    results = {"prax": run_shell(bench, args.bin)[0]["rows"]}
     if bench.native:
         command = [common.binary(args.bin, bench.native)] + list(bench.inputs().values())
         results["prax (C)"] = common.run_json(command, bench.native)
     return results, list(bench.inputs().values())
 
 
-def kept(bench, directory, count, engine=None):
+def kept(bench, directory, count):
     """Measures what `count` runs of each case leave allocated. Each case runs `count` times in its own process, and
     again zero times, and the difference between the peak resident sizes of the two processes is what those runs kept.
     A case that frees what it discards keeps almost nothing, whatever the count. Returns [name, bytes] for each case."""
-    names = [row["name"] for row in run_shell(bench, directory, engine=engine)[0]["rows"]]
+    names = [row["name"] for row in run_shell(bench, directory)[0]["rows"]]
     out = []
     for name in names:
-        _, idle = run_shell(bench, directory, only={"name": name, "runs": 0}, engine=engine)
-        _, busy = run_shell(bench, directory, only={"name": name, "runs": count}, engine=engine)
+        _, idle = run_shell(bench, directory, only={"name": name, "runs": 0})
+        _, busy = run_shell(bench, directory, only={"name": name, "runs": count})
         out.append([name, max(0, busy - idle)])
     return out

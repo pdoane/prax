@@ -1,6 +1,5 @@
 // The lifetimes of the CSSOM's script objects in lib/js, which cross from lib/css into lib/dom: a sheet that a node
-// owns lives by the node's tree, and a declaration block by its rule or element. The cases follow those of the QuickJS
-// binding (lib/html/quickjs/tests/test_lifetime_quickjs.cpp) that reach the CSSOM.
+// owns lives by the node's tree, and a declaration block by its rule or element.
 
 #include "pr/count_of.h"
 #include "pr/css.h"

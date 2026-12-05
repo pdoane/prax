@@ -16,12 +16,6 @@ pr_library(canvas_js INCLUDE js/include
 target_link_libraries(pr_canvas_js PUBLIC prax::canvas prax::js prax::dom_js PRIVATE prax::html prax::webidl_js
                                    prax::webidl_js_cpp prax::core_cpp)
 
-pr_library(canvas_quickjs INCLUDE quickjs/include
-    quickjs/src/canvas_quickjs.cpp
-)
-target_link_libraries(pr_canvas_quickjs PUBLIC prax::canvas prax::quickjs PRIVATE prax::dom_quickjs prax::html
-                                        prax::webidl_quickjs_cpp prax::core_quickjs_cpp)
-
 if (PR_DEVELOP)
     pr_module_tests(canvas
         tests/test_canvas.cpp

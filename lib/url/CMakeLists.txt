@@ -16,12 +16,6 @@ pr_library(url_js INCLUDE js/include
 )
 target_link_libraries(pr_url_js PUBLIC prax::url prax::js PRIVATE prax::webidl_js_cpp prax::core_cpp)
 
-pr_library(url_quickjs INCLUDE quickjs/include
-    quickjs/src/url_quickjs.cpp
-)
-target_link_libraries(pr_url_quickjs PUBLIC prax::url prax::quickjs PRIVATE prax::webidl_quickjs_cpp
-                                     prax::core_quickjs_cpp)
-
 if (PR_DEVELOP)
     pr_module_tests(url
         tests/test_url_api_c.c
@@ -38,8 +32,4 @@ if (PR_DEVELOP)
     )
     # The urltestdata.json harness, which tools/suite/url_parsing.py drives.
     pr_harness(url_parsing prax::url tests/url_parsing.cpp)
-    pr_module_tests(url_quickjs
-        quickjs/tests/test_url_quickjs.cpp
-    )
-    target_link_libraries(url_quickjs_tests PRIVATE prax::core_quickjs_cpp)
 endif()

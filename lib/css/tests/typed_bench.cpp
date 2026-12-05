@@ -3,7 +3,7 @@
 // ./dev.sh bench typed-om runs this and prints its rows beside the rows that pr_shell reports. Each case is the case
 // that tools/bench/scripts/typed-om.js names, and does through C what the binding asks of C for the page. It builds the
 // values that the page's objects represent and calls C on them, measured the same way. The difference between the two
-// rows is therefore the cost of the binding and QuickJS. Here a style map is a style rule's block, while the page uses
+// rows is therefore the cost of the binding and lib/js. Here a style map is a style rule's block, while the page uses
 // an element's block.
 //
 // Usage: typed_bench [case]

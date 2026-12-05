@@ -4579,8 +4579,8 @@ def mark_shorthands(trees, shorthands):
 
 
 # The hand-written sources of the engine, which match values starting from the productions that they name.
-ENGINE_SOURCES = [os.path.join("lib", "css", "src"), os.path.join("lib", "css", "quickjs", "src"),
-                  os.path.join("lib", "dom", "src"), os.path.join("lib", "dom", "quickjs", "src")]
+ENGINE_SOURCES = [os.path.join("lib", "css", "src"), os.path.join("lib", "css", "js", "src"),
+                  os.path.join("lib", "dom", "src"), os.path.join("lib", "dom", "js", "src")]
 
 
 def engine_productions(values):

@@ -15,3 +15,6 @@ function run() {
         hash = (hash * 31 + i) % 1000003;
     return count + hash;
 }
+
+// What run() returns, which js_bench checks before it measures.
+var checksum = 669734;

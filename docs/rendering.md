@@ -7,7 +7,7 @@ and compositing in [layout.md](layout.md), and which thread reads the DOM in [do
 
 ## Forces
 
-1. **Script is slow, so the page's thread is precious.** QuickJS is an interpreter, several times slower than a JIT,
+1. **Script is slow, so the page's thread is precious.** lib/js is an interpreter, several times slower than a JIT,
    and nothing in the engine closes that gap. What the engine can do is keep everything that is not script off the
    page's thread or, if someone waits for that work on the page's thread, spread it across cores.
 2. **Mutation is the common case.** Pages change classes, attributes, inline style and subtrees all the time. Every

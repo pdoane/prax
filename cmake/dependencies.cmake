@@ -38,15 +38,6 @@ endfunction()
 # A dependency whose sources a target of the engine compiles, or whose headers it reads, is fetched without its own
 # build: SOURCE_SUBDIR names a directory that has no CMakeLists.txt.
 
-# QuickJS, with the changes that patches/quickjs makes, for whatever is built to run JavaScript.
-pr_patch_arguments(PR_QUICKJS_PATCH quickjs ${PROJECT_SOURCE_DIR}/patches/quickjs)
-pr_dependency(quickjs
-    URL https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz
-    URL_HASH SHA256=28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd
-    ${PR_QUICKJS_PATCH}
-    SOURCE_SUBDIR none
-)
-
 # HarfBuzz, which lib/text/backends/harfbuzz is built on, built as its single-source amalgamation.
 pr_dependency(harfbuzz
     URL https://github.com/harfbuzz/harfbuzz/releases/download/14.5.0/harfbuzz-14.5.0.tar.xz

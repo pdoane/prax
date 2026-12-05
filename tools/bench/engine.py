@@ -359,8 +359,8 @@ def js_options(parser):
 
 
 def js(args):
-    """Runs js_bench and groups its rows by engine. Each row is one engine's cost of one call of a script's run():
-    lib/js's rows are filed as prax, beside QuickJS's, filed as quickjs."""
+    """Runs js_bench and groups its rows by engine. Each row is lib/js's cost of one call of a script's run(), filed
+    as prax."""
     scripts = [path for path in js_scripts()
                if not args.cases or any(os.path.basename(path).startswith(case) for case in args.cases)]
     return by_engine(args, "js_bench", scripts), scripts

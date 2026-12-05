@@ -34,13 +34,6 @@ pr_library(svg_js INCLUDE js/include
 target_link_libraries(pr_svg_js PUBLIC prax::svg prax::js prax::dom_js prax::css_js
                                 PRIVATE prax::core_cpp prax::css prax::webidl_js prax::webidl_js_cpp)
 
-pr_library(svg_quickjs INCLUDE quickjs/include
-    quickjs/src/svg_quickjs.cpp
-    quickjs/src/svg_types_quickjs.cpp
-)
-target_link_libraries(pr_svg_quickjs PUBLIC prax::svg prax::quickjs prax::css_quickjs prax::dom_quickjs PRIVATE
-                                     prax::core_quickjs_cpp prax::webidl_quickjs_cpp prax::path)
-
 if (PR_DEVELOP)
     pr_module_tests(svg
         tests/test_svg.cpp

@@ -180,10 +180,7 @@ if (MSVC)
     # Microsoft's own.
     list(APPEND PR_BUILD_COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
     # A program's main thread gets 8 MB of stack on macOS and Linux, and 1 MB on Windows unless the program reserves
-    # more. The build's programs reserve 8 MB. Recursion that the library bounds, such as a CSS value's nesting to
-    # kPrCssValueMaxDepth, then fits in a Debug build's frames as it does elsewhere. The script engines' own limits,
-    # which MSVC's larger frames raise to 4 MB (js_heap.h, quickjs_binding.cpp), also fit inside the stack instead of
-    # matching all of it.
+    # more. The build's programs reserve 8 MB, as the other platforms give.
     list(APPEND PR_BUILD_LINK_OPTIONS /STACK:8388608)
 endif()
 
@@ -205,9 +202,9 @@ if (EMSCRIPTEN)
     list(APPEND PR_BUILD_COMPILE_OPTIONS -msimd128)
     list(APPEND PR_BUILD_LINK_OPTIONS -sSTACK_SIZE=8388608 -sALLOW_MEMORY_GROWTH=1)
     # Debug compiles with the optimizer's first level, and keeps its assertions. Without it, a function keeps each of its
-    # temporaries in a WebAssembly local, and the engine's frame for QuickJS's interpreter grows so large that a few
-    # nested calls of JavaScript exhaust the engine's own stack, which neither Node.js nor a browser lets a page raise,
-    # long before QuickJS's limit stops them.
+    # temporaries in a WebAssembly local, and the frame of lib/js's interpreter grows so large that a few
+    # nested calls of JavaScript exhaust the WebAssembly engine's own stack, which neither Node.js nor a browser lets a
+    # page raise, long before lib/js's limit stops them.
     list(APPEND PR_BUILD_COMPILE_OPTIONS $<$<CONFIG:Debug>:-O1>)
 endif()
 

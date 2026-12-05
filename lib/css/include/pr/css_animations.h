@@ -370,7 +370,7 @@ typedef struct PrCssAnimationCallback {
 bool prCssAnimationRunning(const PrCssAnimation* animation);
 
 // Sets what the document's animations tell the script binding, or nothing for null. The callback that it replaces is
-// released. The window clears it as its realm lets the document go.
+// released.
 void prCssDocumentSetAnimationCallback(PrDomDocument* document, const PrCssAnimationCallback* PR_NULLABLE callback);
 
 // Runs the finish notification steps that the callback scheduled, unless they were canceled since.

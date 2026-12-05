@@ -195,7 +195,7 @@ a window that another window covers may skip drawing.
 ## Reading the numbers
 
 - `(C)` measures run the same cases through the C API without the shell. The gap to the shell's measure is the cost of
-  the binding and QuickJS. Know it before choosing where to optimize.
+  the binding and lib/js. Know it before choosing where to optimize.
 - `bound` measures read the input once. They are the floor that every pass over the source is measured against.
 - `frame` rows with a card count in their name run the same change on a page twenty times larger. The cost of a change
   should depend on what it reaches, so a row that grows with the page is a defect. Its counters say what the frame did

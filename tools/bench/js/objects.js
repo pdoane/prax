@@ -15,3 +15,6 @@ function run() {
         sum += bag[key];
     return sum;
 }
+
+// What run() returns, which js_bench checks before it measures.
+var checksum = 4093790;

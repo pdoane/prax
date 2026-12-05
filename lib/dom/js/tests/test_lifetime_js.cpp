@@ -1,7 +1,6 @@
 // The lifetimes of the DOM's script objects in lib/js: what script stores on them lasts while script can observe it,
-// and what script lets go of is freed by a collection. The cases follow those of the QuickJS binding
-// (lib/html/quickjs/tests/test_lifetime_quickjs.cpp) that need only the DOM, and add the edges that this binding keeps
-// as script's: an observer of a node that lives, an event's target, a range's containers.
+// and what script lets go of is freed by a collection, through the edges that the binding keeps as script's: an
+// observer of a node that lives, an event's target, a range's containers.
 
 #include "pr/count_of.h"
 #include "pr/dom_js.h"

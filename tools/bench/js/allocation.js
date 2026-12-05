@@ -13,3 +13,6 @@ function run() {
         total += check(make(10));
     return total;
 }
+
+// What run() returns, which js_bench checks before it measures.
+var checksum = 16376;

@@ -17,3 +17,6 @@ function run() {
     total += values.map(v => v * 2).filter(v => v % 3 === 0).reduce((a, b) => a + b, 0);
     return total;
 }
+
+// What run() returns, which js_bench checks before it measures.
+var checksum = 1365336;

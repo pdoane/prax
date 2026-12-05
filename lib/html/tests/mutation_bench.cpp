@@ -3,7 +3,7 @@
 // ./dev.sh bench mutation runs this and prints its rows beside the rows that pr_shell reports. Each case is the one
 // that tools/bench/scripts/mutation.js names. It does through C what the page does through the DOM and the CSSOM,
 // batched and measured the same way. The difference between the two rows is therefore the cost of the binding and
-// QuickJS. The document belongs to a browsing context, as the page's does, with no scripting.
+// lib/js. The document belongs to a browsing context, as the page's does, with no scripting.
 //
 // Usage: mutation_bench <small.css> <large.css> [case]
 //

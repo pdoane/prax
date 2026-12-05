@@ -15,12 +15,6 @@ pr_library(charset_js INCLUDE js/include
 )
 target_link_libraries(pr_charset_js PUBLIC prax::charset prax::js PRIVATE prax::core_cpp)
 
-pr_library(charset_quickjs INCLUDE quickjs/include
-    quickjs/src/charset_quickjs.cpp
-)
-target_link_libraries(pr_charset_quickjs PUBLIC prax::charset prax::quickjs PRIVATE prax::webidl_quickjs_cpp
-                                         prax::core_quickjs_cpp)
-
 if (PR_DEVELOP)
     pr_module_tests(charset
         tests/test_charset.cpp
@@ -31,8 +25,4 @@ if (PR_DEVELOP)
     pr_module_tests(charset_js
         js/tests/test_charset_js.cpp
     )
-    pr_module_tests(charset_quickjs
-        quickjs/tests/test_charset_quickjs.cpp
-    )
-    target_link_libraries(charset_quickjs_tests PRIVATE prax::core_quickjs_cpp)
 endif()

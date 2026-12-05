@@ -7,7 +7,7 @@
 #   build     the engine implements it, when the work of its phase reaches it
 #   cut       the engine does not implement it
 #   open      undecided, and not built until it is decided
-#   quickjs   a feature of the JavaScript language, which the script engine provides
+#   js        a feature of the JavaScript language, which lib/js provides
 #
 # A feature that web-features does not name, often because no engine ships it, is ruled in the
 # last section once it is decided. It is named by the anchor of its definition.
@@ -347,9 +347,9 @@ invoker-commands                                 build
 is                                               build
 is-secure-context                                build
 isolation                                        build
-js-modules                                       quickjs
-js-modules-shared-workers                        quickjs
-js-modules-workers                               quickjs
+js-modules                                       js
+js-modules-shared-workers                        js
+js-modules-workers                               js
 justify-self-block                               build
 keyboard-events                                  build
 lab                                              build
@@ -620,7 +620,7 @@ time                                             build
 title                                            build
 title-attr                                       build
 toggleevent-source                               build
-top-level-await                                  quickjs
+top-level-await                                  js
 touch-action                                     build
 transferable-streams                             build
 transform-box                                    build

@@ -1,4 +1,4 @@
-# Lottie animations, drawn into draw lists. Their expressions run over QuickJS where the build runs JavaScript.
+# Lottie animations, drawn into draw lists. Their expressions run in lib/js.
 pr_library(lottie INCLUDE include
     src/lottie_archive.cpp
     src/lottie.cpp

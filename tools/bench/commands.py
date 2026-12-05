@@ -29,12 +29,11 @@ USAGE = {
     the benchmarks named, or every one, run once on the working tree's harnesses, and their measures, the other
     engines' beside the engine's where a benchmark runs them. Nothing is recorded. Other arguments go to the
     benchmarks' runs, as in --renderer cpu for draw
-./dev.sh bench browser [name...] [--browser NAME]... [--timeout S] [--serve] [--engine NAME]
+./dev.sh bench browser [name...] [--browser NAME]... [--timeout S] [--serve]
     the benchmarks that browsers run, or those named, timed in pr_shell and in every browser installed, or those
     named, side by side, and each browser's time as a multiple of the engine's. Nothing is recorded. --serve serves one
-    benchmark's page to open by hand. --engine runs pr_shell on that script engine, as --engine does for a scripted
-    benchmark's run
-./dev.sh bench kept [name...] [--count N] [--engine NAME]
+    benchmark's page to open by hand
+./dev.sh bench kept [name...] [--count N]
     what N runs of each case of those benchmarks keep, which must stay flat as N grows
 ./dev.sh bench terminals [workload...] [--terminal NAME]... [--runs N]
     macOS: the terminals benchmark's workloads, or those whose names start with a workload named, in the Prax terminal
@@ -44,13 +43,13 @@ USAGE = {
     terminal's memory at idle and after its scrollback fills. Only this command runs it. Nothing is recorded""",
     "profile": """\
 ./dev.sh profile [--optimized] [--base REF] [--seconds N] [--under NAME] [--rows N] <harness> [args...]
-./dev.sh profile [--optimized] [--base REF] [--seconds N] [--under NAME] [--rows N] [--engine NAME] bench <name> <case>
+./dev.sh profile [--optimized] [--base REF] [--seconds N] [--under NAME] [--rows N] bench <name> <case>
 ./dev.sh profile --gpu [--seconds N] <harness> [args...]
     where a harness of the default build spends its time, by function and by the innermost inlined line, or with
     --optimized, of the profile build: the code of the release build that the benchmarks measure, whose link-time
     optimization inlines across libraries, with line tables (tools/bench/profile.py, macOS), and with --base, the same harness of REF beside it, as shares of each side's
     samples. A frame_bench case or the invalidation harness's --element narrows it. `bench` runs one case of a scripted
-    benchmark, as in ./dev.sh profile bench layout "cards style", over and over in pr_shell, on the script engine that --engine names. --gpu records the
+    benchmark, as in ./dev.sh profile bench layout "cards style", over and over in pr_shell. --gpu records the
     harness's work on the GPU instead (tools/bench/gpu_profile.py, macOS): each encoder's time on each stage, the code
     size of the shaders that it compiled, and the registers that their pipelines spilled, as in ./dev.sh profile --gpu
     draw_bench --collection work terminal""",
@@ -62,16 +61,11 @@ USAGE = {
 }
 
 
-# The options whose value may also be a benchmark's name, as the script engine js is.
-VALUED = ("--engine",)
-
-
 def split(args):
-    """Returns the benchmarks that `args` name, and the rest of the arguments. An option's value is no name."""
+    """Returns the benchmarks that `args` name, and the rest of the arguments."""
     names, rest = [], []
-    for i, arg in enumerate(args):
-        valued = i > 0 and args[i - 1] in VALUED
-        (names if arg in registry.BY_NAME and not valued else rest).append(arg)
+    for arg in args:
+        (names if arg in registry.BY_NAME else rest).append(arg)
     return names, rest
 
 
@@ -173,23 +167,21 @@ def scripted(command, args):
     build(harnesses(names) + (["webkit_host"] if command == "browser" and dev.darwin() else []))
     power()
     fetch(names)
-    options = {"--browser": [], "--timeout": 300, "--serve": False, "--count": 100, "--engine": None}
+    options = {"--browser": [], "--timeout": 300, "--serve": False, "--count": 100}
     arguments = iter(rest)
     for argument in arguments:
         if argument == "--serve":
             options[argument] = True
         elif argument == "--browser":
             options[argument].append(next(arguments, None) or dev.fail("--browser names a browser"))
-        elif argument == "--engine":
-            options[argument] = next(arguments, None) or dev.fail("--engine names a script engine")
         elif argument in ("--timeout", "--count"):
             options[argument] = int(next(arguments, None) or dev.fail(argument + " takes a number"))
         else:
             dev.usage([], USAGE["bench"], 1)
     if command == "browser":
         sys.exit(browser.main(benches, options["--browser"], builds.RELEASE, options["--timeout"],
-                               options["--serve"], options["--engine"]))
-    perf.kept(benches, builds.RELEASE, options["--count"], options["--engine"])
+                               options["--serve"]))
+    perf.kept(benches, builds.RELEASE, options["--count"])
 
 
 def terminals(args):
@@ -268,9 +260,8 @@ def profile(argv):
     ref = None
     gpu = False
     options = []
-    engine = None
     mode = builds.MODES["default"]
-    while argv[:1] in (["--base"], ["--seconds"], ["--under"], ["--rows"], ["--gpu"], ["--engine"], ["--optimized"]):
+    while argv[:1] in (["--base"], ["--seconds"], ["--under"], ["--rows"], ["--gpu"], ["--optimized"]):
         if argv[0] in ("--gpu", "--optimized"):
             gpu = gpu or argv[0] == "--gpu"
             if argv[0] == "--optimized":
@@ -281,8 +272,6 @@ def profile(argv):
             dev.usage(argv, USAGE["profile"], 1)
         if argv[0] == "--base":
             ref = argv[1]
-        elif argv[0] == "--engine":
-            engine = argv[1]
         else:
             options += argv[:2]
         argv = argv[2:]
@@ -295,7 +284,7 @@ def profile(argv):
         if len(args) != 2:
             dev.usage(argv, USAGE["profile"], 1)
         fetch([args[0]])
-        args = perf.case_args(args[0], args[1], mode.directory, engine=engine)
+        args = perf.case_args(args[0], args[1], mode.directory)
         harness = "pr_shell"
     dev.run(["cmake", "--build", mode.directory, "--target", harness])
     if gpu:

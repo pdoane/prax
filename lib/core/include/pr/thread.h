@@ -23,9 +23,7 @@ typedef void (*PrThreadRunFn)(void* PR_NULLABLE context);
 // a thread and waiting on a condition are fatal, since nothing else would run, and a mutex is never contended.
 bool prThreadSupported(void);
 
-// Starts a thread that calls `run` with `context`, and returns at once. A thread that cannot start is fatal. The
-// thread's stack is as large as a main thread's on the platforms that the library runs on, 8 MiB, so that a thread runs
-// what a main thread does, such as a script that QuickJS bounds by its stack size.
+// Starts a thread that calls `run` with `context`, and returns at once. A thread that cannot start is fatal.
 void prThreadStart(PrThread* thread, PrThreadRunFn run, void* PR_NULLABLE context);
 
 // Waits for the thread's `run` to return. A thread is joined exactly once.

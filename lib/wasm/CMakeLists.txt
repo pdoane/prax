@@ -17,12 +17,6 @@ pr_library(wasm_js INCLUDE js/include
 )
 target_link_libraries(pr_wasm_js PUBLIC prax::wasm prax::js PRIVATE prax::core_cpp prax::mime)
 
-pr_library(wasm_quickjs INCLUDE quickjs/include
-    quickjs/src/wasm_quickjs.cpp
-)
-target_link_libraries(pr_wasm_quickjs PUBLIC prax::wasm prax::quickjs PRIVATE prax::webidl_quickjs_cpp
-                                      prax::core_quickjs_cpp)
-
 if (PR_DEVELOP)
     pr_module_tests(wasm
         tests/test_wasm.cpp
@@ -34,9 +28,3 @@ if (PR_DEVELOP)
     target_link_libraries(wasm_js_tests PRIVATE prax::js)
 endif()
 
-if (PR_DEVELOP)
-    pr_module_tests(wasm_quickjs
-        quickjs/tests/test_wasm_quickjs.cpp
-    )
-    target_link_libraries(wasm_quickjs_tests PRIVATE prax::core_quickjs_cpp)
-endif()
