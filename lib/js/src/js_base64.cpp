@@ -361,7 +361,7 @@ bool uint8ArrayToBase64(JsCallInfo* call) {
         return false;
     const char* digits = alphabet == 1 ? kBase64Url : kBase64;
     bool pad = !jsToBoolean(omitPadding);
-    if (size / 3 * 4 + 4 > kJsMaxStringLength)
+    if (size / 3 * 4 + 4 > realm->heap->maxStringLength)
         return jsThrow(realm, PrJsErrorKind_RangeError, "the base64 text is too long");
     RawArray<char> text{};
     for (size_t i = 0; i < size; i += 3) {
@@ -391,7 +391,7 @@ bool uint8ArrayToHex(JsCallInfo* call) {
     if (!thisUint8Array(call, &array) || !arrayBytes(call->realm, array, &data, &size))
         return false;
     constexpr char kDigits[] = "0123456789abcdef";
-    if (size > kJsMaxStringLength / 2)
+    if (size > call->heap->maxStringLength / 2)
         return jsThrow(call->realm, PrJsErrorKind_RangeError, "the hex text is too long");
     RawArray<char> text{};
     for (size_t i = 0; i < size; ++i) {

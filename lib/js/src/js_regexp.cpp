@@ -394,7 +394,7 @@ bool replaceRegExp(JsCallInfo* call, JsInternalObject* regexp, JsString* string,
         }
     }
     match.groups.reset();
-    JsStringBuilder out{};
+    JsStringBuilder out{.limit = realm->heap->maxStringLength};
     uint32_t next = 0;
     // A result past the longest string stops the replacing, which then throws.
     for (uint32_t i = 0; ok && i < found.count && !out.tooLong; ++i) {
@@ -638,7 +638,7 @@ bool stringReplace(JsCallInfo* call) {
             return false;
         replace = jsCellValue(replacement);
     }
-    JsStringBuilder out{};
+    JsStringBuilder out{.limit = realm->heap->maxStringLength};
     uint32_t next = 0;
     bool ok = true;
     // A result past the longest string stops the replacing, which then throws, and an interrupt stops it too.
@@ -959,7 +959,7 @@ bool regExpSymbolReplace(JsCallInfo* call) {
         if (!ok)
             break;
     }
-    JsStringBuilder out{};
+    JsStringBuilder out{.limit = realm->heap->maxStringLength};
     RawArray<PrJsValue> captures{};
     uint32_t next = 0;
     // A result past the longest string stops the replacing, which then throws.

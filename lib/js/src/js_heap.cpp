@@ -2049,7 +2049,7 @@ bool jsStackExhausted(JsHeap* heap) {
         heap->stackBase = here;
         return false;
     }
-    return heap->stackBase - here > kJsNativeStackSize;
+    return heap->stackBase - here > heap->nativeStackSize;
 }
 
 void jsStackMark(JsHeap* heap) {
@@ -2060,11 +2060,13 @@ void jsStackMark(JsHeap* heap) {
 
 bool jsStackPassed(const JsHeap* heap) {
     char marker = 0;
-    return heap->stackBase - uintptr_t(&marker) > kJsNativeStackSize;
+    return heap->stackBase - uintptr_t(&marker) > heap->nativeStackSize;
 }
 
 void jsHeapInit(JsHeap* heap) {
     heap->cacheEpoch = 1;
+    heap->nativeStackSize = kJsNativeStackSize;
+    heap->maxStringLength = kJsMaxStringLength;
     heap->collectionThreshold = kCollectionInterval;
     heap->bytesAtCollection = prMemoryThreadAllocated();
     heap->bytesAtFull = heap->bytesAtCollection;
@@ -2357,7 +2359,7 @@ JsString* PR_NULLABLE jsStringFromTextWithin(JsRealm* realm, PrStringView text) 
         return nullptr;
     }
     JsString* string = jsStringFromText(realm->heap, text);
-    if (string->length > kJsMaxStringLength) {
+    if (string->length > realm->heap->maxStringLength) {
         jsThrow(realm, PrJsErrorKind_RangeError, "the string is too long");
         return nullptr;
     }
@@ -2401,7 +2403,7 @@ int jsStringCompare(const JsString* a, const JsString* b) {
 }
 
 JsString* PR_NULLABLE jsStringConcat(JsRealm* realm, const JsString* a, const JsString* b) {
-    if (a->length != 0 && b->length != 0 && uint64_t(a->length) + b->length > kJsMaxStringLength) {
+    if (a->length != 0 && b->length != 0 && uint64_t(a->length) + b->length > realm->heap->maxStringLength) {
         jsThrow(realm, PrJsErrorKind_RangeError, "the string is too long");
         return nullptr;
     }
@@ -2596,7 +2598,7 @@ uint32_t jsStringFindLast(const JsString* haystack, const JsString* needle, uint
 }
 
 bool JsStringBuilder::fits(uint64_t units) {
-    if (!tooLong && uint64_t(length) + units > kJsMaxStringLength)
+    if (!tooLong && uint64_t(length) + units > (limit != 0 ? limit : kJsMaxStringLength))
         tooLong = true;
     return !tooLong;
 }
@@ -2668,7 +2670,7 @@ void JsStringBuilder::appendCodePoint(uint32_t codePoint) {
 }
 
 bool JsStringBuilder::finish(JsRealm* realm, PrJsValue* out) {
-    if (tooLong) {
+    if (tooLong || length > realm->heap->maxStringLength) {
         reset();
         return jsThrow(realm, PrJsErrorKind_RangeError, "the string is too long");
     }

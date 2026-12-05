@@ -1375,7 +1375,7 @@ bool serializeTree(Serializer* s, PrJsValue value, bool nested, bool parenless) 
     ++s->depth;
     bool ok = serializeObject(s, value, nested, parenless);
     --s->depth;
-    if (ok && s->out->size > kPrJsMaxStringLength)
+    if (ok && s->out->size > prJsHeapLimits(prJsRealmHeap(s->realm)).maxStringLength)
         return rangeError(s->realm, "The value's text is too long");
     return ok;
 }

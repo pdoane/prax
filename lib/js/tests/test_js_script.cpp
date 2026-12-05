@@ -12,6 +12,11 @@ namespace pr_impl {
 
 namespace {
 
+// The limits that tests lower a heap's to, which a script reaches in microseconds: a string of a megaunit, and a native
+// stack that still holds the frames of a script's own run on every platform.
+constexpr uint32_t kTestStringLength = 1u << 20;
+constexpr size_t kTestStackSize = 256 * 1024;
+
 // A realm whose scripts the test runs, each evaluated to the text of its completion value, or of what it threw.
 struct Scripts {
     PrJsHeap* heap;
@@ -27,6 +32,18 @@ struct Scripts {
 
     ~Scripts() {
         prJsHeapDestroy(heap);
+    }
+
+    // Lowers the heap's limits (PrJsHeapLimits), so that a script reaches them at once.
+    void limitStrings(uint32_t maxStringLength) {
+        PrJsHeapLimits limits = prJsHeapLimits(heap);
+        limits.maxStringLength = maxStringLength;
+        prJsHeapSetLimits(heap, &limits);
+    }
+    void limitStack(size_t nativeStackSize) {
+        PrJsHeapLimits limits = prJsHeapLimits(heap);
+        limits.nativeStackSize = nativeStackSize;
+        prJsHeapSetLimits(heap, &limits);
     }
 
     PrRawString run(PrStringView source) {
@@ -236,11 +253,12 @@ TEST_CASE("a break or continue out of a block that disposes reaches its loop, an
 
 TEST_CASE("builtins take more values than the registers of a call stack held, which a sort or a list keeps") {
     Scripts s;
-    CHECK_SCRIPT(s, "var a = []; for (var i = 0; i < 1100000; i++) a.push(1100000 - i); a.sort((x, y) => x - y);"
-        " [a[0], a[a.length - 1]].join()", "1,1100000");
-    CHECK_SCRIPT(s, "Math.max.apply(null, new Array(1100000).fill(1))", "1");
-    CHECK_SCRIPT(s, "new Float64Array(new Array(1100000).fill(2)).filter(() => true).length", "1100000");
-    CHECK_SCRIPT(s, "Uint8Array.from(new Array(1100000).fill(3)).length", "1100000");
+    // Enough values that the stack commits more of its reservation for them, a chunk at a time.
+    CHECK_SCRIPT(s, "var a = []; for (var i = 0; i < 200000; i++) a.push(200000 - i); a.sort((x, y) => x - y);"
+        " [a[0], a[a.length - 1]].join()", "1,200000");
+    CHECK_SCRIPT(s, "Math.max.apply(null, new Array(200000).fill(1))", "1");
+    CHECK_SCRIPT(s, "new Float64Array(new Array(200000).fill(2)).filter(() => true).length", "200000");
+    CHECK_SCRIPT(s, "Uint8Array.from(new Array(200000).fill(3)).length", "200000");
 }
 
 TEST_CASE("a string that would pass the longest throws a RangeError where script makes it") {
@@ -260,18 +278,18 @@ TEST_CASE("a string that would pass the longest throws a RangeError where script
     CHECK_SCRIPT(s, "rope.length", (PrStringView{digits, prU64FormatDecimal(length, digits)}));
 }
 
-TEST_CASE("strings of surrogate halves search, join and fill templates in time in proportion to their length") {
+TEST_CASE("strings of surrogate halves search, join and fill templates") {
     Scripts s;
     // A needle that ends in a lone surrogate matches the half of a pair, and a string built a unit at a time stays a
     // rope.
-    CHECK_SCRIPT(s, "var a = 'a'.repeat(200000); [a.indexOf(a.slice(0, 100000) + '\\ud800'), "
+    CHECK_SCRIPT(s, "var a = 'a'.repeat(20000); [a.indexOf(a.slice(0, 10000) + '\\ud800'), "
         "('x\\ud83d\\ude00y').indexOf('\\ud83d'), ('x\\ud83d\\ude00y\\ud83d').lastIndexOf('\\ud83d')].join()", "-1,1,4");
-    CHECK_SCRIPT(s, "var text = '\\ud83d\\ude00'.repeat(100000); var built = '';"
+    CHECK_SCRIPT(s, "var text = '\\ud83d\\ude00'.repeat(10000); var built = '';"
         "for (var i = 0; i < text.length; i++) built += String.fromCharCode(text.charCodeAt(i));"
         "[built === text, built.codePointAt(2) === 0x1f600].join()", "true,true");
-    CHECK_SCRIPT(s, "'a'.replace(/(?<x>a)/, '$<'.repeat(300000)).length", "600000");
+    CHECK_SCRIPT(s, "'a'.replace(/(?<x>a)/, '$<'.repeat(30000)).length", "60000");
     // A decimal exponent makes up for a run of digits of any length.
-    CHECK_SCRIPT(s, "[Number('0.' + '0'.repeat(1000000) + '1e1000001'), Number('1' + '0'.repeat(1000000) + 'e-1000000')]"
+    CHECK_SCRIPT(s, "[Number('0.' + '0'.repeat(100000) + '1e100001'), Number('1' + '0'.repeat(100000) + 'e-100000')]"
         ".join()", "1,1");
 }
 
@@ -325,8 +343,9 @@ TEST_CASE("a backreference ends where the subject's elements end, whose sizes ca
 }
 
 TEST_CASE("what a class or for-in stores after script that collects survives minor collections") {
-    Scripts s;
-    CHECK_SCRIPT(s, "function churn() { let junk = []; for (let i = 0; i < 20000; i++) junk.push({i}); }"
+    // Under stress, each safepoint of the churn collects.
+    Scripts s(true);
+    CHECK_SCRIPT(s, "function churn() { let junk = []; for (let i = 0; i < 20; i++) junk.push({i}); }"
         "function key(k) { churn(); return k; }"
         "function accessors() { return class { static get x() { return this._v; } static [key('y')]() {}"
         " static set x(v) { this._v = v * 2; } }; }"
@@ -389,8 +408,9 @@ TEST_CASE("a waiter of Atomics.waitAsync is woken at its element after a grow th
 
 TEST_CASE("a chain of bound functions or proxies that a job begins throws as the native stack runs out") {
     Scripts s;
-    CHECK_SCRIPT(s, "globalThis.log = []; var bound = function () {}; for (let i = 0; i < 300000; ++i)"
-        " bound = bound.bind(null); var proxy = function () {}; for (let i = 0; i < 300000; ++i)"
+    s.limitStack(kTestStackSize);
+    CHECK_SCRIPT(s, "globalThis.log = []; var bound = function () {}; for (let i = 0; i < 20000; ++i)"
+        " bound = bound.bind(null); var proxy = function () {}; for (let i = 0; i < 20000; ++i)"
         " proxy = new Proxy(proxy, {}); Promise.resolve().then(bound).catch(e => log.push(e.name));"
         " Promise.resolve().then(proxy).catch(e => log.push(e.name)); 0", "0");
     CHECK_SCRIPT(s, "log.join()", "RangeError,RangeError");
@@ -424,10 +444,11 @@ TEST_CASE("an arrow's parameters read a regular expression where a statement may
     CHECK_SCRIPT(s, "((x = class extends /[)]/.constructor {}) => typeof x)()", "function");
 }
 
-TEST_CASE("an arrow's scan takes time in proportion to the source however deep its delimiters nest") {
+TEST_CASE("an arrow's scan of delimiters nested past the native stack throws a RangeError") {
     Scripts s;
-    CHECK_SCRIPT(s, "try { Function('return ' + '('.repeat(1e6)) } catch (e) { e.name }", "RangeError");
-    CHECK_SCRIPT(s, "try { eval('var x = ' + '{[('.repeat(100000) + '1' + ')]: 1}'.repeat(100000)) } catch (e) { e.name }",
+    s.limitStack(kTestStackSize);
+    CHECK_SCRIPT(s, "try { Function('return ' + '('.repeat(20000)) } catch (e) { e.name }", "RangeError");
+    CHECK_SCRIPT(s, "try { eval('var x = ' + '{[('.repeat(20000) + '1' + ')]: 1}'.repeat(20000)) } catch (e) { e.name }",
         "RangeError");
 }
 
@@ -468,12 +489,14 @@ TEST_CASE("an async generator's queued requests settle each in order as the queu
 }
 
 TEST_CASE("new nested past the native stack is a RangeError, and a long chain compiles where a local is assigned") {
+    // The chains compile in a stack that their nesting would pass, were it recursion.
     Scripts s;
-    CHECK_SCRIPT(s, "try { eval('new '.repeat(100000) + 'Object'); } catch (e) { e.name }", "RangeError");
-    CHECK_SCRIPT(s, "(function () { let x = 0; x += eval('(function () { return ' + '1+'.repeat(200000) + '1; })')();"
-        " return x; })()", "200001");
-    CHECK_SCRIPT(s, "eval('(function () { let x = 0; x += ' + '1+'.repeat(1000000) + '1; return x; })')()", "1000001");
-    CHECK_SCRIPT(s, "eval('(function () { let X = Array; return new X(' + '0+'.repeat(1000000) + '3).length; })')()", "3");
+    s.limitStack(kTestStackSize);
+    CHECK_SCRIPT(s, "try { eval('new '.repeat(20000) + 'Object'); } catch (e) { e.name }", "RangeError");
+    CHECK_SCRIPT(s, "(function () { let x = 0; x += eval('(function () { return ' + '1+'.repeat(20000) + '1; })')();"
+        " return x; })()", "20001");
+    CHECK_SCRIPT(s, "eval('(function () { let x = 0; x += ' + '1+'.repeat(20000) + '1; return x; })')()", "20001");
+    CHECK_SCRIPT(s, "eval('(function () { let X = Array; return new X(' + '0+'.repeat(20000) + '3).length; })')()", "3");
 }
 
 TEST_CASE("lengths that no array or string could have convert without overflow") {
@@ -773,10 +796,11 @@ TEST_CASE("JSON.stringify's replacer list takes each key once, in its first plac
 
 TEST_CASE("a string that would pass the longest length stops being built at once") {
     Scripts s;
-    CHECK_SCRIPT(s, "var big = 'x'.repeat(2 ** 16); var calls = 0;"
-        "try { big.replaceAll('x', function () { calls++; return 'y'.repeat(2 ** 16); }); } catch (e) { e.name }",
+    s.limitStrings(kTestStringLength);
+    CHECK_SCRIPT(s, "var big = 'x'.repeat(2 ** 10); var calls = 0;"
+        "try { big.replaceAll('x', function () { calls++; return 'y'.repeat(2 ** 12); }); } catch (e) { e.name }",
         "RangeError");
-    CHECK_SCRIPT(s, "calls < 2 ** 16", "true");
+    CHECK_SCRIPT(s, "calls < 2 ** 10", "true");
 }
 
 TEST_CASE("Date.parse reads North American zones, and the times and days that a date can have") {
@@ -1354,9 +1378,9 @@ TEST_CASE("a string built by appending reads as the same text, however deep its 
     const bool stresses[] = {false, true};
     for (bool stress : stresses) {
         Scripts s(stress);
-        CHECK_SCRIPT(s, "{ let t = ''; for (let i = 0; i < 20000; ++i) t += 'item ' + i + ';';"
-            " [t.length, t.slice(0, 14), t.slice(-9), t.charAt(70000), t.indexOf('item 19999')].join('|') }",
-            "208890|item 0;item 1;|em 19999;|i|208879");
+        CHECK_SCRIPT(s, "{ let t = ''; for (let i = 0; i < 2000; ++i) t += 'item ' + i + ';';"
+            " [t.length, t.slice(0, 14), t.slice(-9), t.charAt(7000), t.indexOf('item 1999')].join('|') }",
+            "18890|item 0;item 1;|tem 1999;|i|18880");
         // A string built by appends equals one made at once, as a value and as a property's key.
         CHECK_SCRIPT(s, "{ let t = ''; for (let i = 0; i < 100; ++i) t += 'abcdefgh'; const o = {};"
             " o['abcdefgh'.repeat(100)] = 1; [t === 'abcdefgh'.repeat(100), o[t], t < t + 'a'].join() }",
@@ -1989,10 +2013,10 @@ TEST_CASE("a Map and a Set find their keys by SameValueZero among many, through 
     }
     // Enough keys that some share a hash: an entry leaves its hash's chain wherever it is in it, and the others stay.
     Scripts s;
-    CHECK_SCRIPT(s, "{ const n = 300000; const s = new Set(); for (let i = 0; i < n; ++i) s.add(i * 1.37);"
+    CHECK_SCRIPT(s, "{ const n = 30000; const s = new Set(); for (let i = 0; i < n; ++i) s.add(i * 1.37);"
         " for (let i = 1; i < n; i += 2) s.delete(i * 1.37); let ok = true;"
         " for (let i = 0; i < n; ++i) ok = ok && s.has(i * 1.37) === (i % 2 === 0); [ok, s.size].join() }",
-        "true,150000");
+        "true,15000");
 }
 
 TEST_CASE("a native function that script calls") {

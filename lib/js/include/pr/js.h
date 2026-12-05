@@ -76,9 +76,10 @@ typedef struct PrJsHeap PrJsHeap;
 // A global object and the builtins that it holds (below). Script runs in a realm, and a heap may hold several.
 typedef struct PrJsRealm PrJsRealm;
 
-// The most units that a string that script makes holds, past which making one throws a RangeError. A string that the
-// host makes of text may be longer, up to UINT32_MAX bytes, past which making it ends the process. A platform of 32-bit
-// addresses, whose memory holds a fraction of that, has a quarter of the limit, as V8 does there.
+// The most units that a string that script makes may hold in any heap, and the limit of a heap that its host does not
+// lower (PrJsHeapLimits). A string that the host makes of text may be longer, up to UINT32_MAX bytes, past which making
+// it ends the process. A platform of 32-bit addresses, whose memory holds a fraction of that, has a quarter of the
+// limit, as V8 does there.
 #if UINTPTR_MAX > 0xffffffffu
 PR_CONSTANT uint32_t kPrJsMaxStringLength = (1u << 30) - 1;
 #else
@@ -125,6 +126,19 @@ PrJsValue prJsBigIntFromUint64(PrJsHeap* heap, uint64_t value);
 
 // Creates an empty heap.
 PrJsHeap* prJsHeapCreate(void);
+
+// What script may take of a heap's host, past which what would take more throws a RangeError: the most units that a
+// string that script makes holds, at most kPrJsMaxStringLength, and the bytes of native stack that the calls of script
+// may use together, which the stack of each thread that runs the heap's script must hold, with room for native code
+// past them. A host lowers them where memory or stack is scarce, and a test does to reach them at once.
+typedef struct PrJsHeapLimits {
+    uint32_t maxStringLength;
+    size_t nativeStackSize;
+} PrJsHeapLimits;
+
+// The heap's limits, which are the platform's until the host sets them.
+PrJsHeapLimits prJsHeapLimits(const PrJsHeap* heap);
+void prJsHeapSetLimits(PrJsHeap* heap, const PrJsHeapLimits* limits);
 
 // Frees every object, and releases the handles that wrappers hold. The heap's data goes first (prJsHeapSetData), and
 // then no root may remain.

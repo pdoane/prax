@@ -1401,7 +1401,7 @@ bool joinElements(JsCallInfo* call, JsObject* object, uint64_t length, JsString*
             return result(call, jsCellValue(text(heap, "")));
     }
     heap->joining.push(object);
-    JsStringBuilder units{};
+    JsStringBuilder units{.limit = heap->maxStringLength};
     bool ok = true;
     // A result past the longest string stops the joining, which then throws, and an interrupt stops it too.
     for (uint64_t i = 0; i < length && ok && !units.tooLong; ++i) {
@@ -2229,7 +2229,7 @@ bool stringToWellFormed(JsCallInfo* call) {
 // The string in `form`, whose text `text` holds for the caller to reset, or false after throwing a RangeError if it
 // would be longer than the longest string.
 bool normalizedWithin(JsRealm* realm, const JsString* string, PrUnicodeNormalForm form, PrRawString* text, JsString** out) {
-    if (!prUnicodeNormalizeWithin(jsStringView(string), form, kJsMaxStringLength, text))
+    if (!prUnicodeNormalizeWithin(jsStringView(string), form, realm->heap->maxStringLength, text))
         return jsThrow(realm, PrJsErrorKind_RangeError, "the normalized string is too long");
     *out = jsStringFromTextWithin(realm, prRawStringView(text));
     return *out != nullptr;
@@ -2510,7 +2510,7 @@ bool stringRepeat(JsCallInfo* call) {
     count = jsToIntegerOrInfinity(count);
     if (count < 0 || !prF64IsFinite(count))
         return jsThrow(call->realm, PrJsErrorKind_RangeError, "invalid repeat count");
-    if (count * string->length > kJsMaxStringLength)
+    if (count * string->length > call->heap->maxStringLength)
         return jsThrow(call->realm, PrJsErrorKind_RangeError, "the string is too long");
     // The empty string repeated any number of times is itself.
     if (string->length == 0)
@@ -2539,7 +2539,7 @@ bool stringPad(JsCallInfo* call) {
         return false;
     if (filler->length == 0)
         return result(call, jsCellValue(string));
-    if (length > kJsMaxStringLength)
+    if (length > call->heap->maxStringLength)
         return jsThrow(call->realm, PrJsErrorKind_RangeError, "the string is too long");
     uint32_t fill = uint32_t(length) - string->length;
     JsStringBuilder units{};

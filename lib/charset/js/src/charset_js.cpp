@@ -108,7 +108,7 @@ bool decoderDecode(void* PR_NULLABLE context, PrJsCall* call) {
     if (!prJsValueIsUndefined(input))
         prJsValueBytes(input, true, &bytes);
     // Each byte decodes to a unit at most, so input no longer than a string can be decodes to one.
-    if (bytes.size > kPrJsMaxStringLength)
+    if (bytes.size > prJsHeapLimits(prJsRealmHeap(prJsCallRealm(call))).maxStringLength)
         return prJsThrowError(prJsCallRealm(call), PrJsErrorKind_RangeError, "the input is too long to decode");
     if (!decoder->doNotFlush)
         decoder->decoder = prCharsetDecoderMake(decoder->decoder.charset, decoder->decoder.flags);

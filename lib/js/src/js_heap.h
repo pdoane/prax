@@ -1312,15 +1312,15 @@ void jsValueStackInit(JsValueStack* stack);
 void jsValueStackDestroy(JsValueStack* stack);
 void jsValueStackTrim(JsValueStack* stack);
 
-// The native stack that the calls of script may use together, from the outermost one's frame, past which a call throws
-// a RangeError: enough for recursion through builtins, getters and generators thousands of calls deep. Under
-// AddressSanitizer, which grows every frame, and under MSVC, which gives the interpreter's loop a frame of several KB,
-// as it does not share stack between the locals of its instructions, the same budget reaches less deep. It fits in the
-// 8 MB of stack of every thread that runs script (CMakeLists.txt, pr/thread.h), with room for native code past it.
-// Under Emscripten the budget measures the stack that WebAssembly keeps in its memory, for the locals whose addresses
-// are taken, while the frames themselves are on the stack of the JavaScript engine that runs the module, which Node.js
-// and browsers keep at about 1 MB and do not let a page raise. Those frames take a few times what the budget measures,
-// so the budget is a fraction of the stack that they have.
+// The native stack that the calls of script may use together by default (JsHeap::nativeStackSize), from the outermost
+// one's frame, past which a call throws a RangeError: enough for recursion through builtins, getters and generators
+// thousands of calls deep. Under AddressSanitizer, which grows every frame, and under MSVC, which gives the
+// interpreter's loop a frame of several KB, as it does not share stack between the locals of its instructions, the same
+// budget reaches less deep. It fits in the 8 MB of stack of every thread that runs script (CMakeLists.txt,
+// pr/thread.h), with room for native code past it. Under Emscripten the budget measures the stack that WebAssembly
+// keeps in its memory, for the locals whose addresses are taken, while the frames themselves are on the stack of the
+// JavaScript engine that runs the module, which Node.js and browsers keep at about 1 MB and do not let a page raise.
+// Those frames take a few times what the budget measures, so the budget is a fraction of the stack that they have.
 #if defined(__EMSCRIPTEN__)
 constexpr uintptr_t kJsNativeStackSize = 256 * 1024;
 #elif defined(_MSC_VER) && !defined(__clang__)
@@ -1329,8 +1329,8 @@ constexpr uintptr_t kJsNativeStackSize = 4 * 1024 * 1024;
 constexpr uintptr_t kJsNativeStackSize = (PR_ADDRESS_SANITIZER ? 4 : 3) * 1024 * 1024;
 #endif
 
-// Returns true if a call would take the native stack past kJsNativeStackSize, which grows down, as a builtin that
-// recurses checks at each level. The outermost call records where the stack begins.
+// Returns true if a call would take the native stack past the heap's budget (JsHeap::nativeStackSize), which grows
+// down, as a builtin that recurses checks at each level. The outermost call records where the stack begins.
 bool jsStackExhausted(JsHeap* heap);
 
 // The same check for work that recurses outside script, as parsing and compiling do: the work marks where the stack
@@ -1515,6 +1515,8 @@ struct JsHeap {
     struct JsActivation* PR_NULLABLE activations;
     uint32_t activationCount;
     uintptr_t stackBase;                    // where the native stack was at the outermost of them
+    uintptr_t nativeStackSize;              // the stack that the calls may use (PrJsHeapLimits)
+    uint32_t maxStringLength;               // the most units of a string that script makes (PrJsHeapLimits)
 
     // The collection that marks, or the last one, by which a collection traces each realm that it reaches once
     // (JsRealm::markEpoch).
@@ -1736,7 +1738,12 @@ uint32_t jsStringFindLast(const JsString* haystack, const JsString* needle, uint
 struct JsStringBuilder {
     PrTextBuffer text;
     uint32_t length;
-    bool tooLong;               // an append would have passed kJsMaxStringLength, which this stopped short of
+    bool tooLong;               // an append would have passed the limit, which this stopped short of
+
+    // The most units that the builder takes, as a heap's limit for script's strings (JsHeap::maxStringLength) makes it,
+    // or 0 for the longest that any heap allows (kJsMaxStringLength). Whatever it is, finish throws for a string past
+    // its realm's heap's limit.
+    uint32_t limit;
 
     void append(const JsString* string);
     void appendSlice(const JsString* string, uint32_t start, uint32_t end);
@@ -1750,8 +1757,8 @@ struct JsStringBuilder {
     void appendUnit(uint16_t unit);
     void appendCodePoint(uint32_t codePoint);
 
-    // Writes the string, and leaves the builder empty. A string that would be longer than kJsMaxStringLength throws a
-    // RangeError instead, and returns false.
+    // Writes the string, and leaves the builder empty. A string that would be longer than the heap's limit for script's
+    // strings throws a RangeError instead, and returns false.
     bool finish(JsRealm* realm, PrJsValue* out);
 
     // Returns the string of a builder that cannot have grown past kJsMaxStringLength, as a part of a string cannot.
