@@ -709,12 +709,12 @@ CpuTexture* PR_NULLABLE sourceTexture(Renderer& r, const PrDrawSource& source, P
         // The source is a texture that the caller owns on the device. Its pixels are read in place while the render
         // runs. If the backend samples the pixels as they are stored, the texture's mip levels are read too, each
         // through a view of that level. The texture's key never equals the id of a list.
-        PrGpuNativePixels native{};
+        PrGpuNativeTexture native{};
         PrPixelFormat format{};
-        if (!prGpuTextureNative(r.cpu->device, source.texture, PrGpuNativeKind_Pixels, &native) ||
-                !prGpuFormatToPixelFormat(prGpuFormatPlain(native.format), &format))
+        if (!prGpuTextureNative(r.cpu->device, source.texture, PrGpuNativeTextureKind_Pixels, &native) ||
+                !prGpuFormatToPixelFormat(prGpuFormatPlain(native.pixels.format), &format))
             return nullptr;
-        PrPixelView levels[16] = {prPixelsView(native.pixels)};
+        PrPixelView levels[16] = {prPixelsView(native.pixels.pixels)};
         uint32_t levelCount = 1;
         PrGpuTextureDesc desc = prGpuTextureDesc(r.cpu->device, source.texture);
         if (desc.levels > 1 && cpuSamplesInPlace(levels[0], format, source.alpha)) {
@@ -726,12 +726,12 @@ CpuTexture* PR_NULLABLE sourceTexture(Renderer& r, const PrDrawSource& source, P
                 };
                 if (prGpuTextureCreateView(r.cpu->device, source.texture, &levelView, &view) != PrStatus_Ok)
                     break;
-                PrGpuNativePixels level{};
-                bool read = prGpuTextureNative(r.cpu->device, view, PrGpuNativeKind_Pixels, &level);
+                PrGpuNativeTexture level{};
+                bool read = prGpuTextureNative(r.cpu->device, view, PrGpuNativeTextureKind_Pixels, &level);
                 prGpuTextureRelease(r.cpu->device, view);
-                if (!read || !cpuSamplesInPlace(prPixelsView(level.pixels), format, source.alpha))
+                if (!read || !cpuSamplesInPlace(prPixelsView(level.pixels.pixels), format, source.alpha))
                     break;
-                levels[levelCount++] = prPixelsView(level.pixels);
+                levels[levelCount++] = prPixelsView(level.pixels.pixels);
             }
         }
         *texels = source.rect;
@@ -1143,9 +1143,9 @@ void pushHostGroup(Renderer& r, Frame& frame) {
         PrGpuTexture texture = g->layer->texture;
         PrPixelFormat held{};
         if (prGpuFormatToPixelFormat(prGpuTextureDesc(r.cpu->device, texture).format, &held)) {
-            PrGpuNativePixels native{};
-            prGpuTextureNative(r.cpu->device, texture, PrGpuNativeKind_Pixels, &native);
-            texels = native.pixels;
+            PrGpuNativeTexture native{};
+            prGpuTextureNative(r.cpu->device, texture, PrGpuNativeTextureKind_Pixels, &native);
+            texels = native.pixels.pixels;
             format = held;
         }
     }
@@ -1886,7 +1886,7 @@ PrDrawCpuOptions prDrawCpuOptionsDefault(void) {
 
 PrDrawRenderer* PR_NULLABLE prDrawCpuCreate(PrGpuDevice* device, const PrDrawCpuOptions* PR_NULLABLE options) {
     PrDrawCpuOptions o = options != nullptr ? *options : prDrawCpuOptionsDefault();
-    if (!prGpuDeviceHasNative(device, PrGpuNativeKind_Pixels))
+    if (!prGpuDeviceHasNativeTarget(device, PrGpuNativeTargetKind_Pixels))
         return nullptr;
     CpuBackend* cpu = allocZeroed<CpuBackend>();
     cpu->device = device;

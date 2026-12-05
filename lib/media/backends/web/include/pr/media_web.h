@@ -1,9 +1,10 @@
 // The web media codec: plays a resource in a web page's video element, and hands out the page's images of it as frames.
 //
 // A decoder plays its resource muted and looping, and follows the times that it is asked for, seeking when a requested
-// time is far from the video's current position. A frame is a page image (PrGpuImportKind_WebImage), which a Canvas 2D
-// device imports, and has no pixels in memory. The resource's metadata comes from a codec that the caller supplies,
-// such as Prax's own, because the page reports a video's metadata only after it has loaded.
+// time is far from the video's current position. A frame is a page image and has no pixels in memory. The decoder turns
+// a frame into a texture by drawing the image into the texture's canvas (prMediaFrameTexture), so it needs a device
+// whose passes draw into canvases (PrGpuNativeTargetKind_Canvas). The resource's metadata comes from a codec that the
+// caller supplies, such as Prax's own, because the page reports a video's metadata only after it has loaded.
 
 #pragma once
 

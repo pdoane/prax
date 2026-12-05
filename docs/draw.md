@@ -482,15 +482,14 @@ the paths whose coverage the CPU prepared; and the bytes of its data and of the 
   the device keeps it until that work is done.
 - A backdrop is provided at prepare time as a texture or a redraw function. Otherwise, what lies beneath is
   transparent.
-- The backends that draw on the CPU render on a memory device (`PrGpuNativeKind_Pixels`), such as the memory and
-  Canvas 2D devices. A frame renders natively into the texels of the pass's attachment, over what they hold, while the
-  pass runs (`prGpuPassNativeDraw`). It reads the textures that it draws in place (`prGpuTextureNative`). To draw into
-  pixels of its own, an application renders over a texture made on them (`prGpuTextureCreateOverPixels`), as
-  `prDrawRendererRenderPixels` does.
-- The `canvas` backend renders on a device whose textures are a web page's canvases (`PrGpuNativeKind_Canvas2d`). A
-  frame draws through the 2D context of the pass's attachment while the pass runs (`prGpuPassNativeDraw`). The device
-  keeps each texture's canvas and texels in step, so `canvas` and `cpu` can share one device, its textures and its swap
-  chains.
+- The CPU backends render on a device whose textures are texels in memory (`PrGpuNativeTargetKind_Pixels`), such as the
+  memory and Canvas 2D devices. A frame draws directly into the texels of the pass's attachment, over their existing
+  contents, while the pass runs (`prGpuPassNativeDraw`). It reads the textures that it draws in place
+  (`prGpuTextureNative`). To render into its own pixels, an application renders into a texture that adopts them
+  (`prGpuTextureAdopt`), as `prDrawRendererRenderPixels` does.
+- The `canvas` backend renders on a device whose textures are web page canvases (`PrGpuCanvas`). A frame draws through
+  the 2D context of the pass's attachment while the pass runs (`prGpuPassNativeDraw`). The device keeps each texture's
+  canvas and texels in sync, so `canvas` and `cpu` can share one device, its textures and its swap chains.
 - There is no global device state, and a backend never assumes that it is the device's only user.
 - A device renderer belongs to the native device that its driver was made on. When the device is lost (`pr/gpu.h`),
   the host destroys the renderer with the device and makes one on the new device, whose first prepare makes again what

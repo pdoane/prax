@@ -1,5 +1,5 @@
-// The Blend2D draw backend: renders with Blend2D on a memory device (PrGpuNativeKind_Pixels), drawing directly into
-// each frame's passes with native draws.
+// The Blend2D draw backend: renders with Blend2D on a memory device (PrGpuNativeTargetKind_Pixels), drawing directly
+// into each frame's passes with native draws.
 
 #pragma once
 
@@ -26,9 +26,9 @@ typedef struct PrDrawBlend2dOptions {
 // Returns the default options: synchronous rendering and no glyph decoder.
 PrDrawBlend2dOptions prDrawBlend2dOptionsDefault(void);
 
-// Creates a renderer on `device`, which must keep its texels in memory (PrGpuNativeKind_Pixels). The renderer draws
-// into Rgba8 and Bgra8 attachments. Null options mean the defaults. Returns null if the device does not keep its texels
-// in memory. The device must outlive the renderer.
+// Creates a renderer on `device`, which must keep its texels in memory (PrGpuNativeTargetKind_Pixels). The renderer
+// draws into Rgba8 and Bgra8 attachments. Null options mean the defaults. Returns null if the device does not keep its
+// texels in memory. The device must outlive the renderer.
 PrDrawRenderer* PR_NULLABLE prDrawBlend2dCreate(PrGpuDevice* device, const PrDrawBlend2dOptions* PR_NULLABLE options);
 
 #if defined(__cplusplus)

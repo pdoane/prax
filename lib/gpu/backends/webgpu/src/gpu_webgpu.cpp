@@ -44,8 +44,7 @@ extern "C" bool prGpuWebgpuPipelineCreate(uint32_t device, uint32_t id, const ui
 extern "C" void prGpuWebgpuPipelineRelease(uint32_t device, uint32_t id);
 extern "C" void prGpuWebgpuSubmit(uint32_t device, const uint32_t* words, uint32_t wordCount, const uint32_t* streams,
     uint32_t streamCount, uint64_t fence);
-extern "C" uint32_t prGpuWebgpuCanvasAttach(uint32_t device, const char* selector, size_t selectorSize, uint32_t width,
-    uint32_t height, bool transparent, uint32_t* format);
+extern "C" uint32_t prGpuWebgpuCanvasAttach(uint32_t device, const char* id, size_t idSize, bool transparent, uint32_t* format);
 extern "C" void prGpuWebgpuCanvasRelease(uint32_t device, uint32_t canvas);
 extern "C" void prGpuWebgpuCanvasAcquire(uint32_t device, uint32_t canvas, uint32_t id, uint32_t width, uint32_t height);
 
@@ -678,7 +677,6 @@ void textureRetain(PrGpuDevice* device, PrGpuTexture texture) {
 void textureRelease(PrGpuDevice* device, PrGpuTexture texture) {
     if (!webgpuOf(device)->resources.release(texture.id))
         return;
-    gpuSharedTextureForget(webgpuOf(device), texture);
     retire(webgpuOf(device), texture.id);
 }
 
@@ -1354,12 +1352,10 @@ void passDrawIndexedIndirect(PrGpuPass* pass, PrGpuBuffer buffer, uint64_t offse
 // ---------------------------------------------------------------------------------------------------------------------
 // Swap chains
 
-// A swap chain over a page's canvas, by its selector, which the page configures for the device once the first frame
-// gives its extent. The canvas's texture of each frame takes the id `texture`.
+// A swap chain over a page element's canvas (PrSurfaceKind_HtmlElement), which the page configures for the device when
+// the swap chain is created. Each frame's canvas texture is registered under the id `texture`.
 struct WebgpuSwapChain : GpuSharedSwapChain {
-    PrRawString selector;
-    bool transparent;
-    uint32_t canvas;            // the page's id of the canvas's context, or zero until the first frame
+    uint32_t canvas;            // the page's id for the canvas context
     PrUVec2 extent;
     uint32_t texture;
 };
@@ -1369,14 +1365,19 @@ extern const PrGpuSwapChain kSwapChainFunctions;
 PrStatus swapChainCreate(PrGpuDevice* device, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
         PrGpuSwapChain* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
-    if (surface->kind != PrSurfaceKind_HtmlCanvas)
+    if (surface->kind != PrSurfaceKind_HtmlElement)
+        return PrStatus_NotSupported;
+    PrStringView id = static_cast<const char*>(surface->handle);
+    bool transparent = (desc->flags & PrGpuSwapChainFlag_Transparent) != 0;
+    WebgpuFormat format = WebgpuFormat_Bgra8Unorm;
+    uint32_t canvas = prGpuWebgpuCanvasAttach(webgpuOf(device)->page, id.data, id.size, transparent, &format);
+    if (canvas == 0)
         return PrStatus_NotSupported;
     WebgpuSwapChain* s = allocZeroed<WebgpuSwapChain>();
     static_cast<PrGpuSwapChain&>(*s) = kSwapChainFunctions;
     gpuSharedSwapChainInit(s, device, surface, desc);
-    s->info = PrGpuSwapChainInfo{.format = PrGpuFormat_Bgra8, .space = PrColorSpace_Srgb};
-    s->transparent = (desc->flags & PrGpuSwapChainFlag_Transparent) != 0;
-    s->selector = prRawStringCopy(static_cast<const char*>(surface->handle));
+    s->info = PrGpuSwapChainInfo{.format = formatOfCanvas(format), .space = PrColorSpace_Srgb};
+    s->canvas = canvas;
     *out = s;
     return PrStatus_Ok;
 }
@@ -1386,9 +1387,7 @@ void swapChainDestroy(PrGpuSwapChain* swapChain) {
     WebgpuDevice* d = webgpuOf(s->device);
     if (s->texture != 0)
         retire(d, s->texture);
-    if (s->canvas != 0)
-        prGpuWebgpuCanvasRelease(d->page, s->canvas);
-    prRawStringReset(&s->selector);
+    prGpuWebgpuCanvasRelease(d->page, s->canvas);
     prMemoryFree(s);
 }
 
@@ -1402,14 +1401,6 @@ PrStatus swapChainAcquire(PrGpuSwapChain* swapChain, PrUVec2 extent, PrGpuSwapCh
     WebgpuDevice* d = webgpuOf(s->device);
     if (d->lost)
         return PrStatus_Lost;
-    if (s->canvas == 0) {
-        PrStringView selector = prRawStringView(&s->selector);
-        WebgpuFormat format = WebgpuFormat_Bgra8Unorm;
-        s->canvas = prGpuWebgpuCanvasAttach(d->page, selector.data, selector.size, extent.x, extent.y, s->transparent, &format);
-        if (s->canvas == 0)
-            return PrStatus_Lost;
-        s->info.format = formatOfCanvas(format);
-    }
     // The canvas's texture of each frame is new, so its id names it anew.
     if (s->texture == 0) {
         s->texture = addResource(d, WebgpuResource{.kind = WebgpuKind_Texture});

@@ -1,10 +1,10 @@
 // The video example: a video played with lib/media and drawn with lib/draw, in a window.
 //
-// main() is the composition root. Each frame asks the decoder for the video's frame at the clock's time, and makes a
-// texture of the frame's image (prGpuTextureImport). Metal imports a CVPixelBuffer without a copy, and a web page's
-// Canvas 2D device imports a VideoFrame without a copy. The list draws the texture as a source
-// (PrDrawSourceKind_Texture), fitted to the window, under rounded corners and over a shadow, with the video's progress
-// beneath it. Space pauses the clock, and Escape quits.
+// main() is the composition root. Each frame asks the decoder for the video frame at the clock's time, and the decoder
+// turns it into a texture (prMediaFrameTexture): on Metal by wrapping a CVPixelBuffer's IOSurface without a copy, and
+// on a web page's Canvas 2D device by drawing a VideoFrame into a canvas. The draw list draws the texture as a source
+// (PrDrawSourceKind_Texture), fitted to the window, with rounded corners and a shadow, and the video's progress bar
+// below it. Space pauses the clock, and Escape quits.
 //
 // T shows the video as the fill of text instead. A frame's texture is a source that a brush paints with, and a brush
 // fills glyphs as it fills any shape, so the letters are windows onto the video.
@@ -157,18 +157,25 @@ bool openDevice(Window& w) {
     return true;
 }
 
-// Makes the window's host texture show a decoded frame that has not been shown yet. The device imports the frame's
-// image in place if it can, and otherwise copies its texels. No list draws the last frame by now, so the import goes
-// into the same texture.
+// Updates the window's host texture to show a decoded frame that has not been shown yet, using the decoder to make the
+// texture. No draw list still uses the previous frame at this point, so the decoder may reuse the same texture.
 void showFrame(Window& w, const PrMediaFrame& f) {
     if (f.serial == w.frameSerial && w.shown != nullptr)
         return;
-    if (prDrawHostTextureImport(w.device, &f.image, PrTextureAlpha_None, &w.shown) != PrStatus_Ok)
+    struct Making {
+        PrMediaDecoder* decoder;
+        const PrMediaFrame* frame;
+    } making{w.decoder, &f};
+    PrStatus made = prDrawHostTextureUpdate(w.device, PrTextureAlpha_None, [](void* context, PrGpuDevice* on,
+        PrGpuTexture* texture) {
+            Making& m = *static_cast<Making*>(context);
+            return prMediaFrameTexture(m.decoder, m.frame, on, texture);
+        }, &making, &w.shown);
+    if (made != PrStatus_Ok)
         return;
     w.frameSerial = f.serial;
     if (!w.reported) {
-        bool inPlace = prGpuDeviceImportsInPlace(w.device, f.image.kind);
-        print("video: {} {} each frame\n", prGpuDeviceInfo(w.device).backend, inPlace ? "imports" : "copies");
+        print("video: {} shows each frame\n", prGpuDeviceInfo(w.device).backend);
         w.reported = true;
     }
 }
@@ -285,7 +292,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     double seconds = w.clock;
     if (prF64IsFinite(w.info.duration) && w.info.duration > 0)
         seconds = prF64FloorMod(w.clock, w.info.duration);
-    // The list lets go of the frame that it drew before the next frame is imported.
+    // Clear the draw list, releasing the previous frame, before the decoder makes the next one.
     prDrawListClear(w.list);
     PrMediaFrame decoded{};
     if (prMediaDecoderFrame(w.decoder, seconds, &decoded))

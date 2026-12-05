@@ -16,7 +16,6 @@ using namespace harness;
 #if TARGET_OS_OSX
 #import <AppKit/AppKit.h>
 #endif
-#import <CoreVideo/CoreVideo.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
@@ -120,7 +119,7 @@ struct AppMetal {
     id<MTLCommandBuffer> buffer;
 
     explicit AppMetal(PrGpuDevice* gpu) {
-        buffer = [(__bridge id<MTLCommandQueue>)prGpuMetalQueue(gpu) commandBuffer];
+        buffer = [(__bridge id<MTLCommandQueue>)prGpuDeviceNative(gpu).metal.queue commandBuffer];
     }
 };
 
@@ -169,7 +168,8 @@ TEST_CASE("metal records into the application's command buffer, around the appli
     PrGpuPipeline pipeline{};
     REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "slotFill", "slotFill", &pipeline) == PrStatus_Ok);
     PrGpuCommandsOptions options = prGpuCommandsOptionsDefault();
-    options.native = (__bridge void*)app.buffer;
+    PrGpuNativeCommands appCommands{.kind = PrGpuNativeCommandsKind_Metal, .metal = (__bridge void*)app.buffer};
+    options.native = &appCommands;
     PrGpuCommands* commands = nullptr;
     REQUIRE(prGpuCommandsBegin(f.device, &options, &commands));
     uint32_t seed[4] = {9, 9, 9, 9};
@@ -198,7 +198,8 @@ TEST_CASE("metal draws into the application's pass, and says which of the pass's
     PrGpuPipeline pipeline = f.upperHalf();
 
     PrGpuCommandsOptions options = prGpuCommandsOptionsDefault();
-    options.native = (__bridge void*)app.buffer;
+    PrGpuNativeCommands appCommands{.kind = PrGpuNativeCommandsKind_Metal, .metal = (__bridge void*)app.buffer};
+    options.native = &appCommands;
     PrGpuCommands* commands = nullptr;
     REQUIRE(prGpuCommandsBegin(f.device, &options, &commands));
     prGpuCommandsTextureBarrier(commands, target, PrGpuSubresources{}, PrGpuAccessFlag_Discard,
@@ -208,15 +209,16 @@ TEST_CASE("metal draws into the application's pass, and says which of the pass's
     // The application begins its pass, which clears the target to blue, and the device draws the upper half red into
     // it.
     MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor new];
-    void* native = nullptr;
-    REQUIRE(prGpuTextureNative(f.device, target, PrGpuNativeKind_Metal, &native));
-    rp.colorAttachments[0].texture = (__bridge id<MTLTexture>)native;
+    PrGpuNativeTexture native{};
+    REQUIRE(prGpuTextureNative(f.device, target, PrGpuNativeTextureKind_Metal, &native));
+    rp.colorAttachments[0].texture = (__bridge id<MTLTexture>)native.metal;
     rp.colorAttachments[0].loadAction = MTLLoadActionClear;
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 1, 1);
     id<MTLRenderCommandEncoder> encoder = [app.buffer renderCommandEncoderWithDescriptor:rp];
     PrGpuPassDesc passDesc{};
-    passDesc.native = (__bridge void*)encoder;
+    PrGpuNativeTarget appPass{.kind = PrGpuNativeTargetKind_Metal, .metal = {.encoder = (__bridge void*)encoder}};
+    passDesc.native = &appPass;
     passDesc.nativeFormats.colorCount = 1;
     passDesc.nativeFormats.color[0] = PrGpuFormat_Rgba8;
     passDesc.nativeFormats.samples = 1;
@@ -252,7 +254,7 @@ TEST_CASE("metal hands a native draw the pass's encoder, and draws after it with
     Fixture f;
     if (f.device == nullptr)
         return;
-    REQUIRE(prGpuDeviceHasNative(f.device, PrGpuNativeKind_Metal));
+    REQUIRE(prGpuDeviceHasNativeTarget(f.device, PrGpuNativeTargetKind_Metal));
     PrGpuTexture target = f.target();
     PrGpuPipeline pipeline = f.upperHalf();
     PrGpuCommands* commands = nullptr;
@@ -264,8 +266,8 @@ TEST_CASE("metal hands a native draw the pass's encoder, and draws after it with
 
     // The native draw narrows the scissor to the left half, which the device's draw after it does not keep.
     bool drawn = false;
-    prGpuPassNativeDraw(pass, PrGpuNativeKind_Metal, [](void* context, const void* native) {
-        const PrGpuMetalNativePass& objects = *static_cast<const PrGpuMetalNativePass*>(native);
+    prGpuPassNativeDraw(pass, PrGpuNativeTargetKind_Metal, [](void* context, const PrGpuNativeTarget* native) {
+        const PrGpuNativeMetalTarget& objects = native->metal;
         CHECK(objects.commandBuffer != nullptr);
         id<MTLRenderCommandEncoder> encoder = (__bridge id<MTLRenderCommandEncoder>)objects.encoder;
         [encoder setScissorRect:MTLScissorRect{0, 0, 4, 8}];
@@ -289,40 +291,41 @@ TEST_CASE("metal hands a native draw the pass's encoder, and draws after it with
     prGpuTextureRelease(f.device, target);
 }
 
-TEST_CASE("metal imports a CVPixelBuffer as a texture without copying it, and releases it once the texture is gone") {
+TEST_CASE("metal adopts the application's texture without copying it, and releases it once the texture is gone") {
     Fixture f;
     if (f.device == nullptr)
         return;
-    REQUIRE(prGpuDeviceImportsInPlace(f.device, PrGpuImportKind_CoreVideo));
-    // A buffer of 4 by 2 BGRA texels backed by an IOSurface, its first row blue and its second red.
-    NSDictionary* attributes = @{
-        (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
-        (id)kCVPixelBufferMetalCompatibilityKey: @YES,
-    };
-    CVPixelBufferRef buffer = nullptr;
-    REQUIRE(CVPixelBufferCreate(kCFAllocatorDefault, 4, 2, kCVPixelFormatType_32BGRA,
-        (__bridge CFDictionaryRef)attributes, &buffer) == kCVReturnSuccess);
-    CVPixelBufferLockBaseAddress(buffer, 0);
-    uint8_t* texels = static_cast<uint8_t*>(CVPixelBufferGetBaseAddress(buffer));
-    size_t stride = CVPixelBufferGetBytesPerRow(buffer);
+    REQUIRE(prGpuDeviceAdoptsTexture(f.device, PrGpuNativeTextureKind_Metal));
+    // A 4 by 2 BGRA texture created by the application, with a blue first row and a red second row.
+    id<MTLDevice> device = (__bridge id<MTLDevice>)prGpuDeviceNative(f.device).metal.device;
+    MTLTextureDescriptor* made = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+        width:4 height:2 mipmapped:NO];
+    made.usage = MTLTextureUsageShaderRead;
+    id<MTLTexture> owned = [device newTextureWithDescriptor:made];
+    uint8_t texels[2][4 * 4]{};
     for (uint32_t y = 0; y < 2; ++y) {
         for (uint32_t x = 0; x < 4; ++x) {
             const uint8_t bgra[4] = {uint8_t(y == 0 ? 255 : 0), 0, uint8_t(y == 1 ? 255 : 0), 255};
-            prMemCopy(texels + y * stride + x * 4, bgra, 4);
+            prMemCopy(texels[y] + x * 4, bgra, 4);
         }
     }
-    CVPixelBufferUnlockBaseAddress(buffer, 0);
+    [owned replaceRegion:MTLRegionMake2D(0, 0, 4, 2) mipmapLevel:0 withBytes:texels bytesPerRow:16];
 
     bool released = false;
-    PrGpuImport image{.kind = PrGpuImportKind_CoreVideo, .handle = buffer};
+    PrGpuNativeTexture native{.kind = PrGpuNativeTextureKind_Metal, .metal = (__bridge void*)owned};
+    PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Bgra8, PrUVec2{4, 2}, PrGpuTextureUsageFlag_Sampled);
     PrGpuTexture texture{};
-    REQUIRE(prGpuTextureImport(f.device, &image, [](void* context) { *static_cast<bool*>(context) = true; },
+    REQUIRE(prGpuTextureAdopt(f.device, &native, &desc, [](void* context) { *static_cast<bool*>(context) = true; },
         &released, &texture) == PrStatus_Ok);
-    CVPixelBufferRelease(buffer);
-    PrGpuTextureDesc desc = prGpuTextureDesc(f.device, texture);
-    CHECK(desc.format == PrGpuFormat_Bgra8);
-    CHECK(desc.extent.width == 4);
-    CHECK(desc.extent.height == 2);
+    owned = nil;
+    // A description that doesn't match the texture is rejected.
+    PrGpuTextureDesc unmatched = prGpuTextureDesc2d(PrGpuFormat_Rgba8, PrUVec2{4, 2}, PrGpuTextureUsageFlag_Sampled);
+    PrGpuTexture refused{};
+    CHECK(prGpuTextureAdopt(f.device, &native, &unmatched, nullptr, nullptr, &refused) == PrStatus_NotSupported);
+    PrGpuTextureDesc held = prGpuTextureDesc(f.device, texture);
+    CHECK(held.format == PrGpuFormat_Bgra8);
+    CHECK(held.extent.width == 4);
+    CHECK(held.extent.height == 2);
     uint32_t read[4 * 2]{};
     gpuTextureRead(f.device, texture, PrGpuAccessFlag_ShaderRead, PrIVec2{0, 0},
         PrPixels{reinterpret_cast<uint8_t*>(read), 4 * 4, PrUVec2{4, 2}});
@@ -349,7 +352,7 @@ TEST_CASE("metal frees the staging of an upload once the upload's work is done")
     PrGpuTexture texture{};
     REQUIRE(prGpuTextureCreate(f.device, &desc, &texture) == PrStatus_Ok);
     PrGpuTextureRegion region = prGpuTextureRegion2d(PrUVec2{0, 0}, PrUVec2{kSide, kSide});
-    id<MTLDevice> device = (__bridge id<MTLDevice>)prGpuMetalDevice(f.device);
+    id<MTLDevice> device = (__bridge id<MTLDevice>)prGpuDeviceNative(f.device).metal.device;
     prGpuTextureUpload(f.device, texture, &region, texels.data(), kSide * 4, 0);
     prGpuDeviceWaitIdle(f.device);
     NSUInteger before = device.currentAllocatedSize;

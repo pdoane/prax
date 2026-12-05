@@ -256,9 +256,9 @@ const PrTextureSource* streamed(const Formats& formats, const Array<uint8_t>& fi
 
 // Returns the first byte of the region's texels on the memory device.
 uint8_t firstByte(PrGpuDevice* device, const PrTextureRegion& region) {
-    PrGpuNativePixels native{};
-    REQUIRE(prGpuTextureNative(device, region.texture.texture, PrGpuNativeKind_Pixels, &native));
-    return native.pixels.data[size_t(region.rect.top) * native.pixels.stride + size_t(region.rect.left) * 4];
+    PrGpuNativeTexture native{};
+    REQUIRE(prGpuTextureNative(device, region.texture.texture, PrGpuNativeTextureKind_Pixels, &native));
+    return native.pixels.pixels.data[size_t(region.rect.top) * native.pixels.pixels.stride + size_t(region.rect.left) * 4];
 }
 
 // Asks the cache to play `source`, and lets go of the picture.

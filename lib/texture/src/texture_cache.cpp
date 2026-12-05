@@ -558,7 +558,7 @@ bool viewsSrgb(const PrGpuDevice* device) {
 // texture. A device with bindless reaches every texture by handle, so a page would only take hardware sampling and mip
 // levels from its slots. A memory device reads texels in place, so a page would only add a copy.
 bool packsByDefault(const TextureCache& c) {
-    return !prGpuDeviceHasNative(c.desc.device, PrGpuNativeKind_Pixels) &&
+    return !prGpuDeviceHasNativeTexture(c.desc.device, PrGpuNativeTextureKind_Pixels) &&
         (prGpuDeviceInfo(c.desc.device).features & PrGpuFeatureFlag_Bindless) == 0;
 }
 

@@ -60,8 +60,13 @@ bool prMediaDecoderFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* 
     }
     if (!decoder->frameFn(decoder, seconds, out))
         return false;
-    PR_ASSERT(out->image.handle != nullptr);
+    PR_ASSERT(out->image != nullptr);
     return true;
+}
+
+PrStatus prMediaFrameTexture(PrMediaDecoder* decoder, const PrMediaFrame* frame, PrGpuDevice* device, PrGpuTexture* texture) {
+    PR_ASSERT(decoder->frameTextureFn != nullptr && frame->image != nullptr);
+    return decoder->frameTextureFn(decoder, frame, device, texture);
 }
 
 bool prMediaDecoderAudioStart(PrMediaDecoder* decoder, uint32_t sampleRate, uint32_t channels, double seconds) {

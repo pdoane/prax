@@ -64,6 +64,10 @@ void gpuValidation() {
 String runTag() {
 #if defined(_WIN32)
     return String(std::to_string(_getpid()).c_str());
+#elif defined(__EMSCRIPTEN__)
+    // Emscripten's getpid returns the same value in every program. Under Node.js, use the real process ID to
+    // distinguish programs that run concurrently. A page has its own file system, so it needs no ID.
+    return String(std::to_string(EM_ASM_INT({ return typeof process !== "undefined" ? process.pid : 0; })).c_str());
 #else
     return String(std::to_string(getpid()).c_str());
 #endif

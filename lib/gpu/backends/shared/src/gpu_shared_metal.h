@@ -36,7 +36,6 @@
 #else
 #import <UIKit/UIKit.h>
 #endif
-#import <CoreVideo/CoreVideo.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
@@ -136,12 +135,8 @@ struct GpuMetalResource {
     };
     id PR_NULLABLE object;              // id<MTLBuffer> or id<MTLTexture>, retained
 
-    // An imported texture's image and the Metal texture of the image, both retained, and the function that is called
-    // once they are released.
-    CVPixelBufferRef PR_NULLABLE image;
-    CVMetalTextureRef PR_NULLABLE imageTexture;
-    PrGpuReleaseFn PR_NULLABLE release;
-    void* PR_NULLABLE releaseContext;
+    // An adopted texture's release callback, called once the texture and its views are freed. Each holds a reference.
+    GpuSharedAdoption* PR_NULLABLE adoption;
 };
 
 // A pipeline of either kind, with the state that a render encoder sets for it.
@@ -301,7 +296,6 @@ struct GpuMetalDevice : GpuSharedDevice {
     bool layered;                                    // renders to the layers of an array within a pass
     bool compositorPresents;                         // the backend encodes a GpuMetalDrawable's encodePresent
     id<MTLResidencySet> PR_NULLABLE residency;       // retained; null without GpuMetalDeviceFlag_Residency
-    CVMetalTextureCacheRef PR_NULLABLE textureCache; // made the first time an image is imported, under `mutex`
     id<MTLBuffer> resourceHeap;                      // retained
     id<MTLBuffer> samplerHeap;                       // retained
     Atomic<bool> lost;
@@ -492,13 +486,14 @@ void gpuMetalDeviceAddQueue(GpuMetalDevice* d, id queue);
 // Frees a device's shared state, whether its initialization succeeded or failed. The backend has freed its own.
 void gpuMetalDeviceReset(GpuMetalDevice* d);
 
-// Wraps the application's texture as a texture of the device.
+// Wraps a texture created outside the device, such as a drawable's, as a device texture. The device retains it until
+// the texture is destroyed.
 PrStatus gpuMetalTextureWrap(GpuMetalDevice* d, id<MTLTexture> texture, PrGpuTextureUsageFlags usage, PrGpuTexture* out);
 
-// Imports a CVPixelBuffer of one plane in BGRA, backed by an IOSurface, through the device's texture cache
-// (PrGpuDevice::textureImport).
-PrStatus gpuMetalTextureImport(PrGpuDevice* device, const PrGpuImport* image, PrGpuReleaseFn PR_NULLABLE release,
-    void* PR_NULLABLE context, PrGpuTexture* out);
+// Adopts an id<MTLTexture> created outside lib/gpu as a device texture (PrGpuDevice::textureAdopt). The device retains
+// it until the texture is destroyed.
+PrStatus gpuMetalTextureAdopt(PrGpuDevice* device, const PrGpuNativeTexture* native, const PrGpuTextureDesc* desc,
+    PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuTexture* out);
 
 // Fills a pass's color attachment in a pipeline descriptor of either API, other than whether it blends.
 template <typename Attachment>

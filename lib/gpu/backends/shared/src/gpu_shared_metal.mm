@@ -61,17 +61,6 @@ void setHeapEntry(id<MTLBuffer> heap, uint32_t slot, uint64_t value) {
     static_cast<uint64_t*>(heap.contents)[slot] = value;
 }
 
-// Frees a resource slot and what it holds. The caller holds the mutex. For an imported texture, releases the texture's
-// references to its image, and tells the importer.
-void releaseImage(GpuMetalResource& r) {
-    if (r.imageTexture != nullptr)
-        CFRelease(r.imageTexture);
-    if (r.image != nullptr)
-        CVPixelBufferRelease(r.image);
-    if (r.release != nullptr)
-        r.release(r.releaseContext);
-}
-
 void freeResource(GpuMetalDevice* d, uint32_t slot) {
     GpuMetalResource& r = d->resources[slot];
     if (r.object != nil) {
@@ -79,7 +68,7 @@ void freeResource(GpuMetalDevice* d, uint32_t slot) {
         d->residencyDirty = true;
         [r.object release];
     }
-    releaseImage(r);
+    gpuSharedAdoptionRelease(r.adoption);
     r = GpuMetalResource{};
     setHeapEntry(d->resourceHeap, slot, 0);
     d->resources.free(slot);
@@ -409,6 +398,11 @@ PrStatus textureCreateView(PrGpuDevice* device, PrGpuTexture texture, const PrGp
         [view release];
         if (slot == 0)
             return PrStatus_Limit;
+        // A view holds a reference to an adopted texture's release callback.
+        prMutexLock(&d->mutex);
+        d->resources[slot].adoption = d->resources[texture.id].adoption;
+        gpuSharedAdoptionRetain(d->resources[slot].adoption);
+        prMutexUnlock(&d->mutex);
         PrGpuTextureDesc& v = d->resources[slot].texture;
         v = desc;
         v.name = PrStringView{};
@@ -432,7 +426,6 @@ void textureRetain(PrGpuDevice* device, PrGpuTexture texture) {
 void textureRelease(PrGpuDevice* device, PrGpuTexture texture) {
     if (!gpuMetalDeviceFrom(device)->resources.release(texture.id))
         return;
-    gpuSharedTextureForget(gpuMetalDeviceFrom(device), texture);
     gpuMetalRetire(gpuMetalDeviceFrom(device), GpuMetalRetiredKind_Resource, texture.id);
 }
 
@@ -1515,8 +1508,7 @@ void gpuMetalDeviceInstall(GpuMetalDevice* d, PrGpuDeviceLimits limits) {
     d->pipelineGroupSizeFn = pipelineGroupSize;
     d->swapChainCreateFn = swapChainCreate;
     d->shaderTarget = PrGpuShaderTarget_Metal;
-    d->inPlaceImports = 1u << PrGpuImportKind_CoreVideo;
-    d->textureImportInPlace = gpuMetalTextureImport;
+    d->textureAdoptFn = gpuMetalTextureAdopt;
     d->info.maxTextureSize = 16384;
     d->info.maxBufferSlots = kGpuMetalBufferSlots;
     d->info.maxRwBufferSlots = kGpuMetalRwBufferSlots;
@@ -1595,7 +1587,7 @@ void gpuMetalDeviceReset(GpuMetalDevice* d) {
         [d->held.data[i].object release];
     for (uint32_t i = 1; i < d->resources.nextId; ++i) {
         [d->resources[i].object release];
-        releaseImage(d->resources[i]);
+        gpuSharedAdoptionRelease(d->resources[i].adoption);
     }
     for (uint32_t i = 1; i < d->samplers.nextId; ++i)
         [d->samplers[i] release];
@@ -1619,8 +1611,6 @@ void gpuMetalDeviceReset(GpuMetalDevice* d) {
     [d->resourceHeap release];
     [d->samplerHeap release];
     [d->residency release];
-    if (d->textureCache != nullptr)
-        CFRelease(d->textureCache);
     [d->queue release];
     [d->device release];
     prMutexReset(&d->mutex);
@@ -1647,40 +1637,27 @@ PrStatus gpuMetalTextureWrap(GpuMetalDevice* d, id<MTLTexture> texture, PrGpuTex
     return PrStatus_Ok;
 }
 
-PrStatus gpuMetalTextureImport(PrGpuDevice* device, const PrGpuImport* image, PrGpuReleaseFn PR_NULLABLE release,
-        void* PR_NULLABLE context, PrGpuTexture* out) {
+PrStatus gpuMetalTextureAdopt(PrGpuDevice* device, const PrGpuNativeTexture* native, const PrGpuTextureDesc* desc,
+        PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuTexture* out) {
     GpuMetalDevice* d = gpuMetalDeviceFrom(device);
+    id<MTLTexture> t = static_cast<id<MTLTexture>>(native->metal);
     *out = PrGpuTexture{};
-    CVPixelBufferRef buffer = static_cast<CVPixelBufferRef>(const_cast<void*>(image->handle));
-    if (CVPixelBufferGetPixelFormatType(buffer) != kCVPixelFormatType_32BGRA || CVPixelBufferIsPlanar(buffer) ||
-            CVPixelBufferGetIOSurface(buffer) == nullptr)
+    // The description must match the texture as it was created.
+    bool array = t.textureType == MTLTextureType2DArray;
+    bool described = (t.textureType == MTLTextureType2D || array) &&
+        desc->kind == (array ? PrGpuTextureKind_2dArray : PrGpuTextureKind_2d) &&
+        desc->format == gpuMetalFormatFromPixelFormat(t.pixelFormat) && desc->levels == t.mipmapLevelCount &&
+        desc->samples == t.sampleCount && desc->extent.width == t.width && desc->extent.height == t.height &&
+        desc->extent.depth == (array ? t.arrayLength : 1);
+    if (!described)
         return PrStatus_NotSupported;
-    @autoreleasepool {
-        prMutexLock(&d->mutex);
-        if (d->textureCache == nullptr)
-            CVMetalTextureCacheCreate(kCFAllocatorDefault, nullptr, d->device, nullptr, &d->textureCache);
-        CVMetalTextureCacheRef cache = d->textureCache;
-        prMutexUnlock(&d->mutex);
-        if (cache == nullptr)
-            return PrStatus_NotSupported;
-        CVMetalTextureRef made = nullptr;
-        size_t width = CVPixelBufferGetWidth(buffer);
-        size_t height = CVPixelBufferGetHeight(buffer);
-        if (CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, cache, buffer, nullptr,
-                MTLPixelFormatBGRA8Unorm, width, height, 0, &made) != kCVReturnSuccess)
-            return PrStatus_NotSupported;
-        PrStatus status = gpuMetalTextureWrap(d, CVMetalTextureGetTexture(made), PrGpuTextureUsageFlag_Sampled, out);
-        if (status != PrStatus_Ok) {
-            CFRelease(made);
-            return status;
-        }
-        GpuMetalResource& r = d->resources[out->id];
-        r.image = CVPixelBufferRetain(buffer);
-        r.imageTexture = made;
-        r.release = release;
-        r.releaseContext = context;
-        return PrStatus_Ok;
-    }
+    PrStatus status = gpuMetalTextureWrap(d, t, desc->usage, out);
+    if (status != PrStatus_Ok)
+        return status;
+    prMutexLock(&d->mutex);
+    d->resources[out->id].adoption = gpuSharedAdoptionCreate(release, context);
+    prMutexUnlock(&d->mutex);
+    return PrStatus_Ok;
 }
 
 } // namespace pr_impl

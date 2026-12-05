@@ -320,10 +320,10 @@ bool resolveSource(Walk& w, const PrDrawSource& source, PrRect tile, PrVec2 scal
         return false;
     switch (source.kind) {
         case PrDrawSourceKind_Texture: {
-            PrGpuCanvas canvas = 0;
-            if (!prGpuTextureNative(w.backend->device, source.texture, PrGpuNativeKind_Canvas2d, &canvas))
+            PrGpuNativeTexture held{};
+            if (!prGpuTextureNative(w.backend->device, source.texture, PrGpuNativeTextureKind_Canvas, &held))
                 return false;
-            *out = Source{.words = {CanvasSource_Texture, canvas}, .texels = source.rect, .extent = source.extent};
+            *out = Source{.words = {CanvasSource_Texture, held.canvas}, .texels = source.rect, .extent = source.extent};
             return true;
         }
         default: {
@@ -1247,9 +1247,9 @@ struct CanvasFrame : PrDrawFrame {
 };
 
 // Walks the part of the frame's list into the canvas, within the render's rectangle.
-void play(void* PR_NULLABLE context, const void* native) {
+void play(void* PR_NULLABLE context, const PrGpuNativeTarget* native) {
     CanvasFrame* frame = static_cast<CanvasFrame*>(context);
-    PrGpuCanvas canvas = *static_cast<const PrGpuCanvas*>(native);
+    PrGpuCanvas canvas = native->canvas;
     PrIVec2 origin = frame->origins.data[frame->played++];
     CanvasBackend* backend = frame->renderer;
     if (++backend->serial % 64 == 0)
@@ -1320,7 +1320,7 @@ PrStatus prepare(PrDrawFrame* frame, const PrDrawList* list, const PrDrawPart* p
 void renderFrame(PrDrawFrame* frame, PrGpuPass* pass, PrIVec2 origin) {
     CanvasFrame* f = static_cast<CanvasFrame*>(frame);
     f->origins.push(origin);
-    prGpuPassNativeDraw(pass, PrGpuNativeKind_Canvas2d, play, f);
+    prGpuPassNativeDraw(pass, PrGpuNativeTargetKind_Canvas, play, f);
 }
 
 PrDrawFrame* createFrame(PrDrawRenderer* renderer) {
@@ -1345,7 +1345,8 @@ PrDrawCanvasOptions prDrawCanvasOptionsDefault(void) {
 PrStatus prDrawCanvasCreate(PrGpuDevice* device, const PrDrawCanvasOptions* PR_NULLABLE options,
         PrDrawRenderer* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
-    if (!prGpuDeviceHasNative(device, PrGpuNativeKind_Canvas2d))
+    if (!prGpuDeviceHasNativeTarget(device, PrGpuNativeTargetKind_Canvas) ||
+            !prGpuDeviceHasNativeTexture(device, PrGpuNativeTextureKind_Canvas))
         return PrStatus_NotSupported;
     if (prGpuDeviceIsLost(device))
         return PrStatus_Lost;

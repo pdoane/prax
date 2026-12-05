@@ -1354,7 +1354,7 @@ PrDrawBlend2dOptions prDrawBlend2dOptionsDefault(void) {
 
 PrDrawRenderer* PR_NULLABLE prDrawBlend2dCreate(PrGpuDevice* device, const PrDrawBlend2dOptions* PR_NULLABLE options) {
     PrDrawBlend2dOptions o = options != nullptr ? *options : prDrawBlend2dOptionsDefault();
-    if (!prGpuDeviceHasNative(device, PrGpuNativeKind_Pixels))
+    if (!prGpuDeviceHasNativeTarget(device, PrGpuNativeTargetKind_Pixels))
         return nullptr;
     Blend2dBackend* b2 = allocZeroed<Blend2dBackend>();
     b2->device = device;

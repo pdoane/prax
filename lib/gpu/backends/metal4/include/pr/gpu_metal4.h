@@ -1,18 +1,18 @@
-// The Metal GPU backend on Metal 4, which is kept for experiments. pr/gpu_metal.h is the default Metal backend.
+// The Metal GPU backend on Metal 4, kept for experiments. pr/gpu_metal.h is the default Metal backend.
 //
-// The native objects cross this header as untyped pointers. A caller bridges them to their Objective-C types, such as
+// This header passes Metal objects as untyped pointers. Callers bridge them to their Objective-C types, such as
 // `id<MTLDevice>`.
 //
-// A swap chain for SDR holds Bgra8 in sRGB. A swap chain for HDR holds Rgba16F in scRGB, if the window's display has
-// EDR headroom, and the layer then presents colors past sRGB's gamut and past SDR white. On a display without EDR
-// headroom, an HDR swap chain holds what an SDR one does, whatever the display's gamut. A swap chain for wide gamut
-// holds Rgba16F in scRGB, without EDR, if the display's gamut is wider than sRGB's, and the layer then presents colors
-// past sRGB's gamut up to SDR white. Otherwise it holds what an SDR one does. A swap chain follows its window's
-// display: each acquire on the main thread checks the display again.
+// An SDR swap chain holds Bgra8 in sRGB. An HDR swap chain holds Rgba16F in scRGB if the window's display has EDR
+// headroom, and the layer then presents colors outside the sRGB gamut and brighter than SDR white. On a display without
+// EDR headroom, an HDR swap chain falls back to SDR, whatever the display's gamut. A wide-gamut swap chain holds
+// Rgba16F in scRGB without EDR if the display's gamut is wider than sRGB, and the layer then presents colors outside
+// the sRGB gamut up to SDR white; otherwise it falls back to SDR. A swap chain tracks its window's display: each
+// acquire on the main thread checks the display again.
 //
-// Every resource of the device is in one residency set, which the device's queue holds. An application that submits its
-// own command buffers that use the device's resources adds the set to its queue (prGpuMetal4ResidencySet). A device has
-// PrGpuFeatureFlag_Bindless unless it is created `slotsOnly`.
+// All of a device's resources are in a single residency set attached to the device's queue. An application that submits
+// its own command buffers that use the device's resources must add the set to its own queue (PrGpuNativeMetalDevice). A
+// device has PrGpuFeatureFlag_Bindless unless it is created with `slotsOnly`.
 
 #pragma once
 
@@ -50,32 +50,9 @@ PrGpuMetal4Options prGpuMetal4OptionsDefault(void);
 // device that supports Metal 4.
 PrGpuDevice* prGpuMetal4Create(const PrGpuMetal4Options* PR_NULLABLE options);
 
-// Return the native objects of a ready device, valid while it lives: its id<MTLDevice>, its id<MTL4CommandQueue>, and
-// the id<MTLResidencySet> that holds its resources.
-void* prGpuMetal4Device(const PrGpuDevice* device);
-void* prGpuMetal4Queue(const PrGpuDevice* device);
-void* prGpuMetal4ResidencySet(const PrGpuDevice* device);
-
-// The native objects of PrGpuNativeKind_Metal4. A texture's object is its id<MTLTexture> (void*), which is valid while
-// the texture lives. A pass's object is its encoder and the command buffer that it records into. A native draw
-// (prGpuPassNativeDraw) records its own work into them while the device records the draw, and they are valid only
-// during the draw. A native draw leaves the encoder open.
-typedef struct PrGpuMetal4NativePass {
-    void* encoder;          // the pass's id<MTL4RenderCommandEncoder>
-    void* commandBuffer;    // the id<MTL4CommandBuffer> that the pass records into
-} PrGpuMetal4NativePass;
-
-// The device imports a PrGpuImportKind_CoreVideo image in place. The image is a CVPixelBufferRef of one plane in
-// kCVPixelFormatType_32BGRA, backed by an IOSurface. The device retains the buffer, and the texture is in Bgra8.
-
-// Wraps the application's id<MTLTexture> as a texture of the device, which retains it until the texture is destroyed.
-// The application keeps what the texture holds. `usage` says how the device may use it. Returns Limit if the device has
-// no handle left.
-PrStatus prGpuMetal4TextureWrap(PrGpuDevice* device, void* texture, PrGpuTextureUsageFlags usage, PrGpuTexture* out);
-
-// A command buffer that records into the application's native one passes its id<MTL4CommandBuffer>, begun and not yet
-// ended, as PrGpuCommandsOptions::native. A pass of the application's passes its id<MTL4RenderCommandEncoder> as
-// PrGpuPassDesc::native.
+// The device hands out its own objects and those of its textures and passes as Metal 4 objects
+// (PrGpuNativeDeviceKind_Metal4). It adopts Metal 4 textures, and accepts an application's Metal 4 command buffer and
+// pass.
 
 #if defined(__cplusplus)
 }

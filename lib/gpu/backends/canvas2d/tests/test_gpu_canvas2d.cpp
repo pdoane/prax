@@ -19,6 +19,6 @@ TEST_CASE("a canvas2d device is lost without a page's canvases, and Default crea
     prGpuDeviceDestroy(device);
     REQUIRE(gpuDeviceCreate(PrGpuBackend_Default, nullptr, &device) == PrStatus_Ok);
     CHECK(prGpuDeviceInfo(device).backend == "memory");
-    CHECK(!prGpuDeviceHasNative(device, PrGpuNativeKind_Canvas2d));
+    CHECK(!prGpuDeviceHasNativeTarget(device, PrGpuNativeTargetKind_Canvas));
     prGpuDeviceDestroy(device);
 }

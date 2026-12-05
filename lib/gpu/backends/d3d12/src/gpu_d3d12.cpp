@@ -160,6 +160,9 @@ struct D3d12Resource {
     uint16_t resourceLayers;
     uint8_t firstLevel;
     uint16_t firstLayer;
+
+    // An adopted texture's release callback, called once the texture and its views are freed. Each holds a reference.
+    GpuSharedAdoption* PR_NULLABLE adoption;
 };
 
 struct D3d12Pipeline {
@@ -797,6 +800,7 @@ void freeResource(D3d12Device* d, uint32_t slot) {
     if (r.mapped != nullptr)
         r.resource->Unmap(0, nullptr);
     release(r.resource);
+    gpuSharedAdoptionRelease(r.adoption);
     r = D3d12Resource{};
     d->resources.free(slot);
 }
@@ -1691,12 +1695,18 @@ PrStatus textureCreateView(PrGpuDevice* device, PrGpuTexture texture, const PrGp
     v.extent.height = height != 0 ? height : 1;
     v.extent.depth = desc.kind == PrGpuTextureKind_3d ? desc.extent.depth : layers;
     t.resource->AddRef();
+    GpuSharedAdoption* adoption = t.adoption;
     uint32_t slot = addTexture(d, t.resource, v, t.format, t.resourceLevels, t.resourceLayers,
         uint8_t(t.firstLevel + subresources.firstLevel), uint16_t(t.firstLayer + subresources.firstLayer));
     if (slot == 0) {
         t.resource->Release();
         return PrStatus_Limit;
     }
+    // A view holds a reference to an adopted texture's release callback.
+    gpuSharedAdoptionRetain(adoption);
+    prMutexLock(&d->mutex);
+    d->resources[slot].adoption = adoption;
+    prMutexUnlock(&d->mutex);
     out->id = slot;
     return PrStatus_Ok;
 }
@@ -1708,7 +1718,6 @@ void textureRetain(PrGpuDevice* device, PrGpuTexture texture) {
 void textureRelease(PrGpuDevice* device, PrGpuTexture texture) {
     if (!d3d12Of(device)->resources.release(texture.id))
         return;
-    gpuSharedTextureForget(d3d12Of(device), texture);
     retire(d3d12Of(device), D3d12RetiredKind_Resource, texture.id);
 }
 
@@ -1981,7 +1990,8 @@ bool commandsBegin(PrGpuDevice* device, const PrGpuCommandsOptions* options, PrG
     D3d12Device* d = d3d12Of(device);
     D3d12List list{};
     if (options->native != nullptr) {
-        ID3D12GraphicsCommandList7* native = static_cast<ID3D12GraphicsCommandList7*>(options->native);
+        PR_ASSERT(options->native->kind == PrGpuNativeCommandsKind_D3d12);
+        ID3D12GraphicsCommandList7* native = static_cast<ID3D12GraphicsCommandList7*>(options->native->d3d12);
         native->AddRef();
         list.list = native;
     }
@@ -2673,6 +2683,7 @@ PrGpuPass* passBegin(PrGpuCommands* commands, const PrGpuPassDesc* desc) {
     static_cast<PrGpuPass&>(*pass) = kPassFunctions;
     pass->commands = c;
     if (desc->native != nullptr) {
+        PR_ASSERT(desc->native->kind == PrGpuNativeTargetKind_D3d12);
         // The application may have bound another root signature since the command buffer began.
         pass->native = true;
         pass->formats = desc->nativeFormats;
@@ -2799,13 +2810,13 @@ void passEnd(PrGpuPass* handle) {
 // Hands the pass's command list to a native draw, then binds the device's heaps and root signature again, covers a pass
 // of the device's own with the viewport and the scissor, and leaves the pass's pipeline and root data unset. An
 // application's pass reports every state as changed, since the native draw may have changed any of it.
-void passNativeDraw(PrGpuPass* handle, PrGpuNativeKind, PrGpuNativeDrawFn draw, void* PR_NULLABLE context) {
+void passNativeDraw(PrGpuPass* handle, PrGpuNativeTargetKind, PrGpuNativeDrawFn draw, void* PR_NULLABLE context) {
     PrGpuDevice* device = static_cast<GpuSharedPass*>(handle)->commands->device;
     D3d12Device* d = d3d12Of(device);
     D3d12Pass* pass = static_cast<D3d12Pass*>(handle);
     D3d12Commands* c = commandsOf(pass->commands);
-    PrGpuD3d12NativePass native{.commandList = c->list.list};
-    draw(context, &native);
+    PrGpuNativeTarget target{.kind = PrGpuNativeTargetKind_D3d12, .d3d12 = {.commandList = c->list.list}};
+    draw(context, &target);
     bindRoot(d, c);
     if (!pass->native)
         coverAttachments(pass, c->list.list);
@@ -2821,9 +2832,51 @@ void passNativeDraw(PrGpuPass* handle, PrGpuNativeKind, PrGpuNativeDrawFn draw, 
     c->changed |= PrGpuNativeStateFlags(~0u);
 }
 
+// Adopts an application's ID3D12Resource, a texture that `desc` describes. The device holds a reference to it until the
+// texture and its views are freed.
+PrStatus textureAdopt(PrGpuDevice* device, const PrGpuNativeTexture* native, const PrGpuTextureDesc* desc,
+        PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuTexture* out) {
+    *out = PrGpuTexture{};
+    D3d12Device* d = d3d12Of(device);
+    ID3D12Resource* r = static_cast<ID3D12Resource*>(native->d3d12);
+    D3D12_RESOURCE_DESC rd = r->GetDesc();
+    PrGpuFormat format = gpuFormatOf(rd.Format);
+    bool is3d = rd.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+    PrGpuTextureKind kind = PrGpuTextureKind_2d;
+    if (is3d)
+        kind = PrGpuTextureKind_3d;
+    else if (rd.DepthOrArraySize > 1)
+        kind = PrGpuTextureKind_2dArray;
+    bool described = format != PrGpuFormat_None && desc->kind == kind && desc->format == format &&
+        desc->levels == rd.MipLevels && desc->samples == rd.SampleDesc.Count && desc->extent.width == rd.Width &&
+        desc->extent.height == rd.Height && desc->extent.depth == rd.DepthOrArraySize;
+    if (!described)
+        return PrStatus_NotSupported;
+    PrGpuTextureDesc held = *desc;
+    held.name = PrStringView{};
+    r->AddRef();
+    uint32_t slot = addTexture(d, r, held, rd.Format, uint8_t(rd.MipLevels),
+        is3d ? uint16_t(1) : uint16_t(rd.DepthOrArraySize), 0, 0);
+    if (slot == 0) {
+        r->Release();
+        return PrStatus_Limit;
+    }
+    prMutexLock(&d->mutex);
+    d->resources[slot].adoption = gpuSharedAdoptionCreate(release, context);
+    prMutexUnlock(&d->mutex);
+    out->id = slot;
+    return PrStatus_Ok;
+}
+
+// The device's own native objects.
+PrGpuNativeDevice deviceNative(const PrGpuDevice* device) {
+    const D3d12Device* d = d3d12Of(device);
+    return PrGpuNativeDevice{.kind = PrGpuNativeDeviceKind_D3d12, .d3d12 = {.device = d->device, .queue = d->queue}};
+}
+
 // A texture's native object is its ID3D12Resource, which a view shares with its texture.
-bool textureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeKind, void* out) {
-    *static_cast<void**>(out) = textureOf(d3d12Of(device), texture.id).resource;
+bool textureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeTextureKind, PrGpuNativeTexture* out) {
+    out->d3d12 = textureOf(d3d12Of(device), texture.id).resource;
     return true;
 }
 
@@ -3611,11 +3664,15 @@ PrGpuDevice* prGpuD3d12Create(const PrGpuD3d12Options* PR_NULLABLE options) {
     d->pipelineReleaseFn = pipelineRelease;
     d->pipelineGroupSizeFn = pipelineGroupSize;
     d->commandsBeginFn = commandsBegin;
+    d->nativeFn = deviceNative;
     d->textureNativeFn = textureNative;
+    d->textureAdoptFn = textureAdopt;
     d->swapChainCreateFn = swapChainCreate;
     d->shaderTarget = PrGpuShaderTarget_Dxil;
     d->info.backend = "Direct3D 12";
-    d->nativeKinds = 1u << PrGpuNativeKind_D3d12;
+    d->nativeTargets = 1u << PrGpuNativeTargetKind_D3d12;
+    d->nativeTextures = 1u << PrGpuNativeTextureKind_D3d12;
+    d->adoptedTextures = 1u << PrGpuNativeTextureKind_D3d12;
     // A shader resource view places the channels that it is sampled with.
     d->info.features = PrGpuFeatureFlag_TextureCompressionBc | PrGpuFeatureFlag_Bindless | PrGpuFeatureFlag_Indirect |
         PrGpuFeatureFlag_TextureSwizzle | PrGpuFeatureFlag_BorderAddress;
@@ -3630,45 +3687,4 @@ PrGpuDevice* prGpuD3d12Create(const PrGpuD3d12Options* PR_NULLABLE options) {
     d->info.storageOffsetAlignment = 16;
     gpuSharedDeviceStart(d, d->options.pool, d->options.ready, d->options.readyContext);
     return d;
-}
-
-void* prGpuD3d12Device(const PrGpuDevice* device) {
-    return d3d12Of(device)->device;
-}
-
-void* prGpuD3d12Queue(const PrGpuDevice* device) {
-    return d3d12Of(device)->queue;
-}
-
-PrStatus prGpuD3d12TextureWrap(PrGpuDevice* device, void* resource, PrGpuTextureUsageFlags usage, PrGpuTexture* out) {
-    *out = PrGpuTexture{};
-    D3d12Device* d = d3d12Of(device);
-    ID3D12Resource* r = static_cast<ID3D12Resource*>(resource);
-    D3D12_RESOURCE_DESC rd = r->GetDesc();
-    PrGpuFormat format = gpuFormatOf(rd.Format);
-    if (format == PrGpuFormat_None)
-        return PrStatus_NotSupported;
-    bool is3d = rd.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
-    PrGpuTextureKind kind = PrGpuTextureKind_2d;
-    if (is3d)
-        kind = PrGpuTextureKind_3d;
-    else if (rd.DepthOrArraySize > 1)
-        kind = PrGpuTextureKind_2dArray;
-    PrGpuTextureDesc desc{
-        .kind = kind,
-        .format = format,
-        .usage = usage,
-        .levels = uint8_t(rd.MipLevels),
-        .samples = uint8_t(rd.SampleDesc.Count),
-        .extent = {uint32_t(rd.Width), uint32_t(rd.Height), uint32_t(rd.DepthOrArraySize)},
-    };
-    r->AddRef();
-    uint32_t slot = addTexture(d, r, desc, rd.Format, uint8_t(rd.MipLevels),
-        is3d ? uint16_t(1) : uint16_t(rd.DepthOrArraySize), 0, 0);
-    if (slot == 0) {
-        r->Release();
-        return PrStatus_Limit;
-    }
-    out->id = slot;
-    return PrStatus_Ok;
 }

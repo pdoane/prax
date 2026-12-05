@@ -1,13 +1,13 @@
-// A host texture: a picture that a host puts on the device itself and draws through draw lists, such as a frame of a
-// video or of an animation.
+// Host textures: images that the host uploads to the device itself and draws through draw lists, such as a video or
+// animation frame.
 //
-// A texture source is the right form for a picture that is drawn again and again, because the texture cache realizes it
-// once, at the size at which it shows, and evicts it later. A host texture is the form for a picture that shows for a
-// moment and is never asked for again. The host imports each new picture, draws it, and lets it go.
+// A texture source suits an image that is drawn repeatedly, because the texture cache renders it once, at its displayed
+// size, and evicts it later. A host texture suits an image that is shown briefly and never needed again: the host makes
+// each new image, draws it, and releases it.
 //
-// A host texture is shared by reference. The host holds it while it shows, and each draw list that draws it holds it
-// until the list is emptied or freed. Its device must outlive it: the host releases its host textures, and empties the
-// lists that draw them, before it destroys the device.
+// A host texture is reference-counted. The host holds a reference while the image is shown, and each draw list that
+// draws it holds one until the list is cleared or freed. The device must outlive its host textures: the host releases
+// them, and clears the lists that draw them, before destroying the device.
 
 #pragma once
 
@@ -25,20 +25,25 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// A picture on a device, shared by reference.
+// A reference-counted image on a device.
 typedef struct PrDrawHostTexture PrDrawHostTexture;
 
-// Puts `image` on `device` as a host texture whose texels have the alpha `alpha`, and writes the texture to `*texture`
-// with a reference for the caller. The device imports the image in place if it can, and otherwise copies its texels
-// (prGpuTextureImport).
+// Makes the texture for a host texture's new image on `device`, as prMediaFrameTexture does for a video frame.
+// `*texture` is zero or the texture of the previous image, which the function may write into, or release and replace.
+// Returns Ok, or the status of a failure, in which case `*texture` is unchanged.
+typedef PrStatus (*PrDrawHostTextureMakeFn)(void* PR_NULLABLE context, PrGpuDevice* device, PrGpuTexture* texture);
+
+// Makes a new image with `make` on `device`, as a host texture whose texels have alpha `alpha`, and writes the host
+// texture to `*texture` with a reference for the caller.
 //
-// `*texture` is null, or the host texture of an earlier import on the same device, whose reference the call takes. If
-// nothing else holds that texture, the call imports into it. Otherwise the call releases it and makes another, so the
-// lists that still draw the earlier picture keep it.
+// `*texture` is null or the host texture of a previous image, and the call takes over the caller's reference to it. If
+// no one else holds that host texture and it is on `device`, the call reuses it and passes its texture to `make`.
+// Otherwise the call releases it and creates a new host texture, passing zero to `make`, so that draw lists that still
+// draw the previous image keep it intact.
 //
-// On failure, `*texture` is left as it was, and the call returns the status of the import.
-PrStatus prDrawHostTextureImport(PrGpuDevice* device, const PrGpuImport* image, PrTextureAlpha alpha,
-    PrDrawHostTexture* PR_NULLABLE* PR_NONNULL texture);
+// On failure, `*texture` is unchanged and the call returns the status that `make` returned.
+PrStatus prDrawHostTextureUpdate(PrGpuDevice* device, PrTextureAlpha alpha, PrDrawHostTextureMakeFn make,
+    void* PR_NULLABLE context, PrDrawHostTexture* PR_NULLABLE* PR_NONNULL texture);
 
 // Adds or drops a reference. The last release frees the texture on its device.
 void prDrawHostTextureRetain(PrDrawHostTexture* texture);

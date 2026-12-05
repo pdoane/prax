@@ -1,4 +1,4 @@
-// Host textures: pictures that a host imports to the device and draws through draw lists.
+// Host textures: images that a host uploads to the device itself and draws through draw lists.
 
 #include "pr/draw_host_texture.h"
 
@@ -23,18 +23,18 @@ using namespace pr_impl;
 // C opaque types
 struct PrDrawHostTexture : DrawHostTexture {};
 
-PrStatus prDrawHostTextureImport(PrGpuDevice* device, const PrGpuImport* image, PrTextureAlpha alpha,
-        PrDrawHostTexture* PR_NULLABLE* PR_NONNULL texture) {
+PrStatus prDrawHostTextureUpdate(PrGpuDevice* device, PrTextureAlpha alpha, PrDrawHostTextureMakeFn make,
+        void* PR_NULLABLE context, PrDrawHostTexture* PR_NULLABLE* PR_NONNULL texture) {
     PrDrawHostTexture* previous = *texture;
-    // Only the caller holds the earlier texture, so no list draws it and the import may replace what it shows.
+    // Only the caller holds the previous texture, so no draw list uses it, and the new image can replace its contents.
     if (previous != nullptr && previous->device == device && previous->references.load() == 1) {
-        PrStatus status = prGpuTextureImport(device, image, nullptr, nullptr, &previous->texture);
+        PrStatus status = make(context, device, &previous->texture);
         if (status == PrStatus_Ok)
             previous->alpha = alpha;
         return status;
     }
     PrGpuTexture made{};
-    PrStatus status = prGpuTextureImport(device, image, nullptr, nullptr, &made);
+    PrStatus status = make(context, device, &made);
     if (status != PrStatus_Ok)
         return status;
     PrDrawHostTexture* next = allocZeroed<PrDrawHostTexture>();

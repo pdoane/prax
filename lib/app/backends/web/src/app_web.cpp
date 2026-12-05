@@ -173,7 +173,7 @@ struct WebWindow : PrAppWindow {
     WebApp* app;
     AppWindowDelivery delivery;
     uint32_t id;
-    PrRawString selector;           // the CSS selector of the canvas, with its NUL
+    PrRawString selector;           // the canvas's CSS selector, '#' followed by its ID, NUL-terminated
     PrRawString title;
     bool frameRequested;            // true if an animation frame is requested
     int frameTimeout;               // the timeout that requests a frame at the time that the last frame asked for, or 0
@@ -1025,9 +1025,10 @@ void setIcon(PrAppWindow*, PrPixelView pixels) {
 
 PrSurface surface(const PrAppWindow* base) {
     const WebWindow* window = windowOf(base);
+    // The canvas's ID follows the selector's '#'.
     return PrSurface{
-        .kind = PrSurfaceKind_HtmlCanvas,
-        .handle = const_cast<char*>(prRawStringView(&window->selector).data),
+        .kind = PrSurfaceKind_HtmlElement,
+        .handle = const_cast<char*>(prRawStringView(&window->selector).data + 1),
     };
 }
 

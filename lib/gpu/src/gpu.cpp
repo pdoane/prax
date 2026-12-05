@@ -12,9 +12,6 @@
 #include "pr/mutex.h"
 #include "pr/raw_array.h"
 
-#if defined(PR_GPU_HAS_COREVIDEO)
-#include "gpu/src/gpu_corevideo.h"
-#endif
 #include "gpu/src/gpu_formats.h"
 
 namespace pr_impl {
@@ -150,6 +147,28 @@ using namespace pr_impl;
 // ---------------------------------------------------------------------------------------------------------------------
 // Devices
 
+PrGpuNativeDevice prGpuDeviceNative(const PrGpuDevice* device) {
+    if (!created(device) || device->nativeFn == nullptr)
+        return PrGpuNativeDevice{};
+    return device->nativeFn(device);
+}
+
+bool prGpuDeviceHasNativeTarget(const PrGpuDevice* device, PrGpuNativeTargetKind kind) {
+    return kind < PrGpuNativeTargetKind_Count && created(device) && (device->nativeTargetsFn(device) & (1u << kind)) != 0;
+}
+
+bool prGpuDeviceHasNativeTexture(const PrGpuDevice* device, PrGpuNativeTextureKind kind) {
+    return kind < PrGpuNativeTextureKind_Count && created(device) && (device->nativeTexturesFn(device) & (1u << kind)) != 0;
+}
+
+bool prGpuDeviceAdoptsTexture(const PrGpuDevice* device, PrGpuNativeTextureKind kind) {
+    return kind < PrGpuNativeTextureKind_Count && created(device) && (device->adoptedTexturesFn(device) & (1u << kind)) != 0;
+}
+
+bool prGpuDeviceHasNativeBuffer(const PrGpuDevice* device, PrGpuNativeBufferKind kind) {
+    return kind < PrGpuNativeBufferKind_Count && created(device) && (device->nativeBuffersFn(device) & (1u << kind)) != 0;
+}
+
 PrGpuDeviceLimits prGpuDeviceLimitsDefault(void) {
     return PrGpuDeviceLimits{.resources = 65536, .samplers = 2048, .pipelines = 4096};
 }
@@ -176,14 +195,6 @@ PrStatus prGpuDeviceLostStatus(const PrGpuDevice* device) {
 
 PrGpuDeviceInfo prGpuDeviceInfo(const PrGpuDevice* device) {
     return device->infoFn(device);
-}
-
-bool prGpuDeviceHasNative(const PrGpuDevice* device, PrGpuNativeKind kind) {
-    return kind < PrGpuNativeKind_Count && created(device) && (device->nativeKindsFn(device) & (1u << kind)) != 0;
-}
-
-bool prGpuDeviceImportsInPlace(const PrGpuDevice* device, PrGpuImportKind kind) {
-    return kind < PrGpuImportKind_Count && created(device) && (device->inPlaceImportsFn(device) & (1u << kind)) != 0;
 }
 
 bool prGpuDeviceIsLost(const PrGpuDevice* device) {
@@ -393,6 +404,23 @@ PrGpuBufferDesc prGpuBufferDesc(const PrGpuDevice* device, PrGpuBuffer buffer) {
     return device->bufferDescFn(device, buffer);
 }
 
+bool prGpuBufferNative(PrGpuDevice* device, PrGpuBuffer buffer, PrGpuNativeBufferKind kind, PrGpuNativeBuffer* out) {
+    PR_ASSERT(prGpuDeviceHasNativeBuffer(device, kind));
+    PR_ASSERT(buffer.id != 0);
+    *out = PrGpuNativeBuffer{.kind = kind};
+    return device->bufferNativeFn(device, buffer, kind, out);
+}
+
+PrStatus prGpuBufferAdopt(PrGpuDevice* device, const PrGpuNativeBuffer* native, const PrGpuBufferDesc* desc,
+        PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuBuffer* out) {
+    *out = PrGpuBuffer{};
+    PR_ASSERT(prGpuDeviceHasNativeBuffer(device, native->kind));
+    PrStatus refused = refusal(device);
+    if (refused != PrStatus_Ok)
+        return refused;
+    return device->bufferAdoptFn(device, native, desc, release, context, out);
+}
+
 uint32_t prGpuBufferStorageHandle(const PrGpuDevice* device, PrGpuBuffer buffer) {
     PR_ASSERT(buffer.id != 0);
     PR_ASSERT(device->bufferDescFn(device, buffer).usage & PrGpuBufferUsageFlag_Storage);
@@ -588,54 +616,42 @@ uint32_t prGpuTextureStorageHandle(const PrGpuDevice* device, PrGpuTexture textu
     return device->textureStorageHandleFn(device, texture);
 }
 
-PrStatus prGpuTextureCreateOverPixels(PrGpuDevice* device, PrGpuFormat format, PrPixels pixels,
-        PrGpuTextureUsageFlags usage, PrGpuTexture* out) {
-    *out = PrGpuTexture{};
-    PR_ASSERT(prGpuDeviceHasNative(device, PrGpuNativeKind_Pixels));
+PrStatus prGpuTextureSetPixels(PrGpuDevice* device, PrGpuFormat format, PrPixelView pixels, PrGpuTexture* texture) {
     PR_ASSERT(pixels.extent.x != 0 && pixels.extent.y != 0);
-    PrStatus refused = refusal(device);
-    if (refused != PrStatus_Ok)
-        return refused;
-    return device->textureCreateOverPixelsFn(device, format, pixels, usage, out);
-}
-
-PrStatus prGpuTextureImport(PrGpuDevice* device, const PrGpuImport* image, PrGpuReleaseFn PR_NULLABLE release,
-        void* PR_NULLABLE context, PrGpuTexture* texture) {
-    PR_ASSERT(image->handle != nullptr);
-    PrStatus refused = refusal(device);
-    if (refused != PrStatus_Ok)
-        return refused;
-    return device->textureImportFn(device, image, release, context, texture);
-}
-
-bool prGpuImportLock(const PrGpuImport* image, PrGpuImportPixels* out) {
-    *out = PrGpuImportPixels{};
-    switch (image->kind) {
-        case PrGpuImportKind_Pixels:
-            *out = *static_cast<const PrGpuImportPixels*>(image->handle);
-            return true;
-#if defined(PR_GPU_HAS_COREVIDEO)
-        case PrGpuImportKind_CoreVideo:
-            return gpuCoreVideoLock(image->handle, out);
-#endif
-        default:
-            return false;
+    if (texture->id != 0) {
+        PrGpuTextureDesc held = prGpuTextureDesc(device, *texture);
+        if (held.format == format && held.extent.width == pixels.extent.x && held.extent.height == pixels.extent.y) {
+            prGpuTextureWrite(device, *texture, PrIVec2{0, 0}, pixels);
+            return PrStatus_Ok;
+        }
     }
+    PrGpuTextureDesc desc = prGpuTextureDesc2d(format, pixels.extent, PrGpuTextureUsageFlag_Sampled);
+    PrGpuTexture made{};
+    PrStatus status = prGpuTextureCreate(device, &desc, &made);
+    if (status != PrStatus_Ok)
+        return status;
+    prGpuTextureWrite(device, made, PrIVec2{0, 0}, pixels);
+    if (texture->id != 0)
+        prGpuTextureRelease(device, *texture);
+    *texture = made;
+    return PrStatus_Ok;
 }
 
-void prGpuImportUnlock(const PrGpuImport* image) {
-#if defined(PR_GPU_HAS_COREVIDEO)
-    if (image->kind == PrGpuImportKind_CoreVideo)
-        gpuCoreVideoUnlock(image->handle);
-#else
-    (void)image;
-#endif
-}
-
-bool prGpuTextureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeKind kind, void* out) {
-    PR_ASSERT(prGpuDeviceHasNative(device, kind));
+bool prGpuTextureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeTextureKind kind, PrGpuNativeTexture* out) {
+    PR_ASSERT(prGpuDeviceHasNativeTexture(device, kind));
     PR_ASSERT(texture.id != 0);
+    *out = PrGpuNativeTexture{.kind = kind};
     return device->textureNativeFn(device, texture, kind, out);
+}
+
+PrStatus prGpuTextureAdopt(PrGpuDevice* device, const PrGpuNativeTexture* native, const PrGpuTextureDesc* desc,
+        PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuTexture* out) {
+    *out = PrGpuTexture{};
+    PR_ASSERT(prGpuDeviceAdoptsTexture(device, native->kind));
+    PrStatus refused = refusal(device);
+    if (refused != PrStatus_Ok)
+        return refused;
+    return device->textureAdoptFn(device, native, desc, release, context, out);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1123,8 +1139,8 @@ void prGpuPassEnd(PrGpuPass* pass) {
     pass->endFn(pass);
 }
 
-void prGpuPassNativeDraw(PrGpuPass* pass, PrGpuNativeKind kind, PrGpuNativeDrawFn draw, void* PR_NULLABLE context) {
-    PR_ASSERT(prGpuDeviceHasNative(prGpuCommandsDevice(prGpuPassCommands(pass)), kind));
+void prGpuPassNativeDraw(PrGpuPass* pass, PrGpuNativeTargetKind kind, PrGpuNativeDrawFn draw, void* PR_NULLABLE context) {
+    PR_ASSERT(prGpuDeviceHasNativeTarget(prGpuCommandsDevice(prGpuPassCommands(pass)), kind));
     PR_ASSERT(pass->formatsFn(pass).colorCount != 0);
     pass->nativeDrawFn(pass, kind, draw, context);
 }

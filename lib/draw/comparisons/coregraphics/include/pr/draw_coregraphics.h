@@ -1,5 +1,5 @@
-// The CoreGraphics draw backend: renders with Quartz 2D on a memory device (PrGpuNativeKind_Pixels), drawing directly
-// into each frame's passes with native draws.
+// The CoreGraphics draw backend: renders with Quartz 2D on a memory device (PrGpuNativeTargetKind_Pixels), drawing
+// directly into each frame's passes with native draws.
 
 #pragma once
 
@@ -23,9 +23,9 @@ typedef struct PrDrawCoreGraphicsOptions {
 // Returns the default options: font smoothing on, and no glyph decoder.
 PrDrawCoreGraphicsOptions prDrawCoreGraphicsOptionsDefault(void);
 
-// Creates a renderer on `device`, which must keep its texels in memory (PrGpuNativeKind_Pixels). The renderer draws
-// into Rgba8 and Bgra8 attachments through an sRGB bitmap context. Null options mean the defaults. Returns null if the
-// device does not keep its texels in memory. The device must outlive the renderer.
+// Creates a renderer on `device`, which must keep its texels in memory (PrGpuNativeTargetKind_Pixels). The renderer
+// draws into Rgba8 and Bgra8 attachments through an sRGB bitmap context. Null options mean the defaults. Returns null
+// if the device does not keep its texels in memory. The device must outlive the renderer.
 PrDrawRenderer* PR_NULLABLE prDrawCoreGraphicsCreate(PrGpuDevice* device, const PrDrawCoreGraphicsOptions* PR_NULLABLE options);
 
 #if defined(__cplusplus)

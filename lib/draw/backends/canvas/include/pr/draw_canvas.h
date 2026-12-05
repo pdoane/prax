@@ -1,13 +1,12 @@
-// The Canvas 2D draw backend, which renders through the browser's 2D canvas. It runs on a device whose textures are a
-// web page's canvases (PrGpuNativeKind_Canvas2d, pr/gpu_canvas2d.h). A frame draws into the canvas of its pass's
-// attachment while the pass's work runs (prGpuPassNativeDraw), and the browser rasterizes its paths, gradients, images
-// and shadows.
+// The Canvas 2D draw backend: renders through the browser's 2D canvas, on a device whose textures are web page canvases
+// (PrGpuCanvas). A frame draws into the canvas of its pass's attachment while the pass's work runs
+// (prGpuPassNativeDraw), and the browser rasterizes the paths, gradients, images and shadows.
 //
-// The context draws what lib/draw specifies as closely as it can. It always antialiases, draws in 8-bit sRGB with its
-// own rasterization, and draws glyphs from their unhinted outlines. A group with an effect draws into a canvas of its
-// own. Of a group's filters, only a chain of blurs and drop shadows applies, and a group with any other filter graph
-// draws unfiltered. A projected group draws nothing. A brush that the context has no paint for, such as a diamond
-// gradient, is evaluated per pixel instead.
+// The 2D context matches lib/draw's specified output as closely as it can, but it always antialiases, draws in 8-bit
+// sRGB with the browser's own rasterization, and draws glyphs from their unhinted outlines. A group with an effect
+// draws into a separate canvas. Of a group's filters, only a chain of blurs and drop shadows is applied; a group with
+// any other filter graph is drawn unfiltered. A projected group draws nothing. A brush that the context has no
+// equivalent paint for, such as a diamond gradient, is evaluated per pixel instead.
 
 #pragma once
 

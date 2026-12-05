@@ -106,9 +106,9 @@ struct Revised {
 
 // Returns the first byte of the region's texels on the memory device.
 uint8_t firstByte(PrGpuDevice* device, const PrTextureRegion& region) {
-    PrGpuNativePixels native{};
-    REQUIRE(prGpuTextureNative(device, region.texture.texture, PrGpuNativeKind_Pixels, &native));
-    return native.pixels.data[size_t(region.rect.top) * native.pixels.stride + size_t(region.rect.left) * 4];
+    PrGpuNativeTexture native{};
+    REQUIRE(prGpuTextureNative(device, region.texture.texture, PrGpuNativeTextureKind_Pixels, &native));
+    return native.pixels.pixels.data[size_t(region.rect.top) * native.pixels.pixels.stride + size_t(region.rect.left) * 4];
 }
 
 // Asks to play `source` on `timeline`, and lets go of the picture that the answer names. Returns the state and the

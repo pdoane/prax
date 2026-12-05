@@ -50,11 +50,11 @@ struct MemoryFixture {
     template <typename Fn>
     Fn function(const char* name) const {
         PFN_vkGetInstanceProcAddr getInstanceProcAddr =
-            reinterpret_cast<PFN_vkGetInstanceProcAddr>(prGpuVulkanGetInstanceProcAddr(device));
-        VkInstance instance = static_cast<VkInstance>(prGpuVulkanInstance(device));
+            reinterpret_cast<PFN_vkGetInstanceProcAddr>(prGpuDeviceNative(device).vulkan.getInstanceProcAddr);
+        VkInstance instance = static_cast<VkInstance>(prGpuDeviceNative(device).vulkan.instance);
         PFN_vkGetDeviceProcAddr get =
             reinterpret_cast<PFN_vkGetDeviceProcAddr>(getInstanceProcAddr(instance, "vkGetDeviceProcAddr"));
-        return reinterpret_cast<Fn>(get(static_cast<VkDevice>(prGpuVulkanDevice(device)), name));
+        return reinterpret_cast<Fn>(get(static_cast<VkDevice>(prGpuDeviceNative(device).vulkan.device), name));
     }
 
     // Submits the uploads that wait, and waits until the device has retired what was destroyed.
@@ -330,14 +330,15 @@ TEST_CASE("vulkan takes device memory from the application's functions, and maps
         MemoryFixture f(options);
         if (f.device == nullptr)
             return;
-        app.device = static_cast<VkDevice>(prGpuVulkanDevice(f.device));
+        PrGpuNativeVulkanDevice native = prGpuDeviceNative(f.device).vulkan;
+        app.device = static_cast<VkDevice>(native.device);
         app.allocateMemory = f.function<PFN_vkAllocateMemory>("vkAllocateMemory");
         app.freeMemory = f.function<PFN_vkFreeMemory>("vkFreeMemory");
         PFN_vkGetInstanceProcAddr getInstanceProcAddr =
-            reinterpret_cast<PFN_vkGetInstanceProcAddr>(prGpuVulkanGetInstanceProcAddr(f.device));
+            reinterpret_cast<PFN_vkGetInstanceProcAddr>(native.getInstanceProcAddr);
         reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(getInstanceProcAddr(
-            static_cast<VkInstance>(prGpuVulkanInstance(f.device)), "vkGetPhysicalDeviceMemoryProperties"))(
-                static_cast<VkPhysicalDevice>(prGpuVulkanPhysicalDevice(f.device)), &app.properties);
+            static_cast<VkInstance>(native.instance), "vkGetPhysicalDeviceMemoryProperties"))(
+                static_cast<VkPhysicalDevice>(native.physicalDevice), &app.properties);
 
         Array<uint8_t> scratch(40000);
         Array<TestBuffer> buffers;

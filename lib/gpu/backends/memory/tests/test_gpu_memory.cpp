@@ -68,8 +68,8 @@ TEST_CASE("a memory device holds textures in memory and runs no shaders") {
     Device d;
     PrGpuDeviceInfo info = prGpuDeviceInfo(d.device);
     CHECK(info.backend == "memory");
-    CHECK(prGpuDeviceHasNative(d.device, PrGpuNativeKind_Pixels));
-    CHECK(!prGpuDeviceHasNative(d.device, PrGpuNativeKind_Canvas2d));
+    CHECK(prGpuDeviceHasNativeTarget(d.device, PrGpuNativeTargetKind_Pixels));
+    CHECK(!prGpuDeviceHasNativeTarget(d.device, PrGpuNativeTargetKind_Canvas));
     CHECK(info.maxTextureSize >= 16384);
     CHECK(prGpuDeviceSupportsFormat(d.device, PrGpuFormat_Bgra8, PrGpuTextureUsageFlag_RenderTarget));
     CHECK(prGpuDeviceSupportsFormat(d.device, PrGpuFormat_Rgba16F, PrGpuTextureUsageFlag_Sampled));
@@ -269,8 +269,8 @@ TEST_CASE("a memory pass draws through the application, in order with its clear,
     REQUIRE(prGpuCommandsBegin(d.device, nullptr, &commands));
     PrGpuPassDesc desc = prGpuPassDescColor(texture, PrGpuLoad_Clear, PrColor{1, 0, 0, 1});
     PrGpuPass* pass = prGpuPassBegin(commands, &desc);
-    prGpuPassNativeDraw(pass, PrGpuNativeKind_Pixels, [](void* context, const void* native) {
-        const PrGpuNativePixels& target = *static_cast<const PrGpuNativePixels*>(native);
+    prGpuPassNativeDraw(pass, PrGpuNativeTargetKind_Pixels, [](void* context, const PrGpuNativeTarget* native) {
+        const PrGpuNativePixels& target = native->pixels;
         Drawn& out = *static_cast<Drawn*>(context);
         out.extent = target.pixels.extent;
         out.format = target.format;
@@ -289,16 +289,23 @@ TEST_CASE("a memory pass draws through the application, in order with its clear,
     prGpuTextureRelease(d.device, texture);
 }
 
-TEST_CASE("a memory texture over the application's pixels draws and reads them in place, with their stride") {
+TEST_CASE("a memory device adopts the application's pixels, draws and reads them in place, and then releases them") {
     Device d;
+    CHECK(prGpuDeviceAdoptsTexture(d.device, PrGpuNativeTextureKind_Pixels));
     Array<uint8_t> pixels(3 * 16);
     prMemFill(pixels.data(), 7, pixels.count());
+    PrGpuNativeTexture adopted{
+        .kind = PrGpuNativeTextureKind_Pixels,
+        .pixels = {PrPixels{pixels.data(), 16, {3, 3}}, PrGpuFormat_Rgba8},
+    };
+    PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Rgba8, PrUVec2{3, 3}, PrGpuTextureUsageFlag_RenderTarget);
+    bool released = false;
     PrGpuTexture texture{};
-    REQUIRE(prGpuTextureCreateOverPixels(d.device, PrGpuFormat_Rgba8, PrPixels{pixels.data(), 16, {3, 3}},
-        PrGpuTextureUsageFlag_RenderTarget, &texture) == PrStatus_Ok);
-    PrGpuNativePixels native{};
-    REQUIRE(prGpuTextureNative(d.device, texture, PrGpuNativeKind_Pixels, &native));
-    PrPixels held = native.pixels;
+    REQUIRE(prGpuTextureAdopt(d.device, &adopted, &desc, [](void* context) { *static_cast<bool*>(context) = true; },
+        &released, &texture) == PrStatus_Ok);
+    PrGpuNativeTexture native{};
+    REQUIRE(prGpuTextureNative(d.device, texture, PrGpuNativeTextureKind_Pixels, &native));
+    PrPixels held = native.pixels.pixels;
     CHECK(held.data == pixels.data());
     CHECK(held.stride == 16);
     d.clear(texture, PrColor{0, 0, 1, 1});
@@ -306,10 +313,18 @@ TEST_CASE("a memory texture over the application's pixels draws and reads them i
     CHECK(pixels[16 * 2 + 8 + 2] == 255);
     // The four bytes past each row are the application's, which the texture leaves alone.
     CHECK(pixels[12] == 7);
-    PrGpuTexture unmatched{};
-    CHECK(prGpuTextureCreateOverPixels(d.device, PrGpuFormat_Rg8, PrPixels{pixels.data(), 16, {3, 3}},
-        PrGpuTextureUsageFlag_RenderTarget, &unmatched) == PrStatus_NotSupported);
+    // A description that doesn't match the pixels is rejected, and the release callback is never called.
+    PrGpuTextureDesc unmatched =
+        prGpuTextureDesc2d(PrGpuFormat_Rgba8, PrUVec2{4, 3}, PrGpuTextureUsageFlag_RenderTarget);
+    PrGpuTexture refused{};
+    bool refusedReleased = false;
+    CHECK(prGpuTextureAdopt(d.device, &adopted, &unmatched, [](void* context) { *static_cast<bool*>(context) = true; },
+        &refusedReleased, &refused) == PrStatus_NotSupported);
+    CHECK(refused.id == 0);
+    CHECK(!refusedReleased);
+    CHECK(!released);
     prGpuTextureRelease(d.device, texture);
+    CHECK(released);
 }
 
 TEST_CASE("a memory device presents to no surface") {
@@ -328,8 +343,8 @@ TEST_CASE("a memory texture destroyed after work that uses it is recorded lasts 
     PrGpuPassDesc desc = prGpuPassDescColor(texture, PrGpuLoad_Clear, PrColor{1, 0, 0, 1});
     PrGpuPass* pass = prGpuPassBegin(commands, &desc);
     uint8_t drawn = 0;
-    prGpuPassNativeDraw(pass, PrGpuNativeKind_Pixels, [](void* context, const void* native) {
-        *static_cast<uint8_t*>(context) = static_cast<const PrGpuNativePixels*>(native)->pixels.data[0];
+    prGpuPassNativeDraw(pass, PrGpuNativeTargetKind_Pixels, [](void* context, const PrGpuNativeTarget* native) {
+        *static_cast<uint8_t*>(context) = native->pixels.pixels.data[0];
     }, &drawn);
     prGpuPassEnd(pass);
     // The texture's slot stays taken, so a texture made now does not reuse it.
@@ -341,17 +356,12 @@ TEST_CASE("a memory texture destroyed after work that uses it is recorded lasts 
     prGpuTextureRelease(d.device, made);
 }
 
-TEST_CASE("a memory device imports pixels by copying them, and is done with them at once") {
+TEST_CASE("pixels set into no texture make a texture that shaders sample, which holds a copy of them") {
     Device d;
-    CHECK(!prGpuDeviceImportsInPlace(d.device, PrGpuImportKind_Pixels));
     const uint8_t texels[8] = {1, 2, 3, 4, 5, 6, 7, 8};
-    PrGpuImportPixels pixels{.pixels = PrPixelView{texels, 8, PrUVec2{2, 1}}, .format = PrGpuFormat_Rgba8};
-    PrGpuImport image{.kind = PrGpuImportKind_Pixels, .handle = &pixels};
-    bool released = false;
     PrGpuTexture texture{};
-    REQUIRE(prGpuTextureImport(d.device, &image, [](void* context) { *static_cast<bool*>(context) = true; }, &released,
-        &texture) == PrStatus_Ok);
-    CHECK(released);
+    REQUIRE(prGpuTextureSetPixels(d.device, PrGpuFormat_Rgba8, PrPixelView{texels, 8, PrUVec2{2, 1}}, &texture) ==
+        PrStatus_Ok);
     CHECK(prGpuTextureDesc(d.device, texture).usage == PrGpuTextureUsageFlag_Sampled);
     Array<uint8_t> read = d.read(texture);
     CHECK(prMemEquals(read.data(), texels, 8));
@@ -397,34 +407,25 @@ TEST_CASE("a memory device runs work while another thread makes and destroys tex
     prGpuTextureRelease(d.device, target);
 }
 
-TEST_CASE("an import that copies writes into the texture that it replaces, if the texture fits the image") {
+TEST_CASE("pixels set into a texture of their extent and format are written into it, and replace any other") {
     Device d;
     uint8_t texels[8] = {1, 2, 3, 4, 5, 6, 7, 8};
-    PrGpuImportPixels pixels{.pixels = PrPixelView{texels, 8, PrUVec2{2, 1}}, .format = PrGpuFormat_Rgba8};
-    PrGpuImport image{.kind = PrGpuImportKind_Pixels, .handle = &pixels};
     PrGpuTexture texture{};
-    REQUIRE(prGpuTextureImport(d.device, &image, nullptr, nullptr, &texture) == PrStatus_Ok);
+    REQUIRE(prGpuTextureSetPixels(d.device, PrGpuFormat_Rgba8, PrPixelView{texels, 8, PrUVec2{2, 1}}, &texture) ==
+        PrStatus_Ok);
     PrGpuTexture first = texture;
 
     // The next frame of the same extent and format lands in the same texture.
     texels[0] = 9;
-    REQUIRE(prGpuTextureImport(d.device, &image, nullptr, nullptr, &texture) == PrStatus_Ok);
+    REQUIRE(prGpuTextureSetPixels(d.device, PrGpuFormat_Rgba8, PrPixelView{texels, 8, PrUVec2{2, 1}}, &texture) ==
+        PrStatus_Ok);
     CHECK(texture.id == first.id);
     CHECK(d.read(texture)[0] == 9);
 
     // A frame of another extent replaces the texture.
-    pixels.pixels = PrPixelView{texels, 4, PrUVec2{1, 2}};
-    REQUIRE(prGpuTextureImport(d.device, &image, nullptr, nullptr, &texture) == PrStatus_Ok);
+    REQUIRE(prGpuTextureSetPixels(d.device, PrGpuFormat_Rgba8, PrPixelView{texels, 4, PrUVec2{1, 2}}, &texture) ==
+        PrStatus_Ok);
     CHECK(prGpuTextureExtent(d.device, texture) == PrUVec2{1, 2});
-
-    // A failed import leaves the texture as it was, and never releases the image.
-    PrGpuImport unknown{.kind = PrGpuImportKind_WebImage, .handle = &pixels};
-    PrGpuTexture held = texture;
-    bool released = false;
-    CHECK(prGpuTextureImport(d.device, &unknown, [](void* context) { *static_cast<bool*>(context) = true; }, &released,
-        &texture) == PrStatus_NotSupported);
-    CHECK(texture.id == held.id);
-    CHECK(!released);
     prGpuTextureRelease(d.device, texture);
 }
 

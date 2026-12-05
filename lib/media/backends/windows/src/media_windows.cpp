@@ -60,7 +60,7 @@ struct WindowsFrame {
 };
 
 struct WindowsDecoder : PrMediaDecoder {
-    PrGpuImportPixels pixels;       // the frame last returned, which its image points to (PrGpuImportKind_Pixels)
+    PrPixelView pixels;             // the Bgra8 texels of the most recently returned frame, which its image points to
     IMFSourceReader* reader;
     DWORD videoStream;
     bool hasVideo;
@@ -633,17 +633,14 @@ bool decoderFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out) {
         d->shown = nullptr;
         return false;
     }
-    d->pixels = PrGpuImportPixels{
-        .pixels = PrPixelView{pixels, size_t(frame.extent.x) * 4, frame.extent},
-        .format = PrGpuFormat_Bgra8,
-    };
-    *out = PrMediaFrame{
-        .image = PrGpuImport{.kind = PrGpuImportKind_Pixels, .handle = &d->pixels},
-        .time = frame.time,
-        .serial = frame.serial,
-        .current = current,
-    };
+    d->pixels = PrPixelView{pixels, size_t(frame.extent.x) * 4, frame.extent};
+    *out = PrMediaFrame{.image = &d->pixels, .time = frame.time, .serial = frame.serial, .current = current};
     return true;
+}
+
+// A frame's image is its texels in memory, which the device copies into the texture.
+PrStatus decoderFrameTexture(PrMediaDecoder*, const PrMediaFrame* frame, PrGpuDevice* device, PrGpuTexture* texture) {
+    return prGpuTextureSetPixels(device, PrGpuFormat_Bgra8, *static_cast<const PrPixelView*>(frame->image), texture);
 }
 
 bool decoderAudioStart(PrMediaDecoder* decoder, uint32_t sampleRate, uint32_t channels, double seconds) {
@@ -707,6 +704,7 @@ PrStatus decoderCreate(PrMediaCodec*, PrBlob* blob, PrMediaDecoder* PR_NULLABLE*
     WindowsDecoder* d = allocZeroed<WindowsDecoder>();
     d->destroyFn = decoderDestroy;
     d->frameFn = decoderFrame;
+    d->frameTextureFn = decoderFrameTexture;
     d->audioStartFn = decoderAudioStart;
     d->audioSeekFn = decoderAudioSeek;
     d->audioReadFn = decoderAudioRead;

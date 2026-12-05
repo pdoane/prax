@@ -263,6 +263,8 @@ struct VulkanImage {
     VulkanMemory memory;
     uint32_t references;
     bool owned;
+    PrGpuReleaseFn PR_NULLABLE release; // called when an adopted image's last reference is released
+    void* PR_NULLABLE releaseContext;
 };
 
 // The kinds of a slot of the bindless array.
@@ -291,7 +293,7 @@ inline uint32_t vulkanViewMask(uint8_t views) {
 // A slot of the bindless array, and what it holds.
 struct VulkanResource {
     VulkanSlotKind kind;
-    bool wrapped;               // true if the buffer is the application's
+    bool wrapped;               // adopted; owned by its creator
     uint32_t owner;             // for a storage view, the texture; otherwise zero
     uint32_t storage;           // a texture's storage slot, or zero
     VulkanMemory memory;        // the memory of a buffer that the device made
@@ -306,6 +308,10 @@ struct VulkanResource {
     uint16_t firstLayer;
     bool presentable;           // an image of a swap chain, which alone takes the layout of a present
     RawArray<VulkanAttachmentView> attachments;
+
+    // An adopted buffer's release callback, called once it is freed.
+    PrGpuReleaseFn PR_NULLABLE release;
+    void* PR_NULLABLE releaseContext;
 };
 
 // A sampler, by its slot.

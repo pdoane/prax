@@ -106,7 +106,8 @@ struct PrGpuPass {
     PrGpuAttachmentFormats (*formatsFn)(const PrGpuPass* pass);
     PrUVec2 (*extentFn)(const PrGpuPass* pass);
     void (*endFn)(PrGpuPass* pass);
-    void (*PR_NULLABLE nativeDrawFn)(PrGpuPass* pass, PrGpuNativeKind kind, PrGpuNativeDrawFn draw, void* PR_NULLABLE context);
+    void (*PR_NULLABLE nativeDrawFn)(PrGpuPass* pass, PrGpuNativeTargetKind kind, PrGpuNativeDrawFn draw,
+        void* PR_NULLABLE context);
     void (*setViewportFn)(PrGpuPass* pass, PrRect viewport, float minDepth, float maxDepth);
     void (*setScissorFn)(PrGpuPass* pass, PrIRect scissor);
     void (*setBlendConstantFn)(PrGpuPass* pass, PrColor constant);
@@ -141,34 +142,40 @@ struct PrGpuSwapChain {
     PrGpuSwapChainDesc desc;
 };
 
-// The functions of a device's backend, at the start of its state. Each implements the function of pr/gpu.h that it is
-// named for, after pr/gpu.h has checked the arguments. pr/gpu.h implements the rest of its interface from these, such
-// as writing textures and reading a texture in a command buffer.
+// The function table of a device backend, at the start of the backend's state. Each function implements the pr/gpu.h
+// function of the same name, after pr/gpu.h has checked the arguments. pr/gpu.h implements the rest of its interface on
+// top of these, such as texture writes and texture reads in a command buffer.
 //
-// `shaderTargetFn` returns the code that the backend runs, `nativeKindsFn` the native objects that the device hands
-// out, bit k for PrGpuNativeKind k, and `inPlaceImportsFn` the images that it imports in place, bit k for
-// PrGpuImportKind k. `shaderLibraryCreateFn` takes the entries whose code pr/gpu.h found for the backend, and the
-// library holds and frees them. The pipeline functions take entries that pr/gpu.h found and checked the stages of.
+// `shaderTargetFn` returns the shader code that the backend runs, and `nativeFn` the device's own API objects.
+// `nativeTargetsFn`, `nativeTexturesFn` and `nativeBuffersFn` return the kinds of pass target, texture object and
+// buffer object that the device hands out, and `adoptedTexturesFn` the kinds of texture object that it adopts. In each
+// mask, bit k stands for kind k of the corresponding enum. `shaderLibraryCreateFn` receives the entries whose code
+// pr/gpu.h found for the backend; the library takes ownership of them. The pipeline functions receive entries that
+// pr/gpu.h has found and whose stages it has checked.
 //
-// A backend counts the references of each buffer, texture and pipeline. The release of the last retires the resource as
-// the backend retires what it destroys, so the device frees it once the work submitted before is done.
+// A backend reference-counts each buffer, texture and pipeline. Releasing the last reference retires the resource in
+// the same way as destroying it, so the device frees it once previously submitted work is done.
 //
-// `supportsFormatFn` never sees PrGpuTextureUsageFlag_SrgbViews. `srgbViews` says that the device takes the flag for
-// every format that it supports in both sRGB forms. Such a device creates a texture with the flag and views it through
-// the other form. The format of a view is never None.
+// `supportsFormatFn` never sees PrGpuTextureUsageFlag_SrgbViews. `srgbViews` says that the device supports that flag
+// for every format that it supports in both its sRGB and its linear form. Such a device creates a texture with the flag
+// and views it in the other form. A view's format is never None.
 //
-// A null `textureCreateOverPixelsFn` means that the device does not hand out PrGpuNativeKind_Pixels, and a null
-// `textureNativeFn` that it hands out no native objects. Either is called only with a kind that the device hands out.
+// A null `nativeFn` means that the device has no graphics API of its own. A null `textureNativeFn` or `bufferNativeFn`
+// means that it hands out no texture or buffer objects. A null `textureAdoptFn` or `bufferAdoptFn` means that it adopts
+// none. Each of these is called only with a kind that the device hands out or adopts.
 //
-// The backend's constructor fills the whole table before it returns. `stageFn` and `lostStatusFn` may be called from
-// then on. pr/gpu.h calls the others only once `stageFn` returns Ready, except `destroyFn`, which waits for the
-// creation. `lostStatusFn` returns Ok for a device that is not lost.
+// The backend's constructor fills in the whole table before returning. `stageFn` and `lostStatusFn` may be called from
+// then on. pr/gpu.h calls the other functions only once `stageFn` returns Ready, except `destroyFn`, which waits for
+// the device's creation to finish. `lostStatusFn` returns Ok if the device is not lost.
 struct PrGpuDevice {
     void (*destroyFn)(PrGpuDevice* device);
     PrGpuDeviceInfo (*infoFn)(const PrGpuDevice* device);
     PrGpuShaderTarget (*shaderTargetFn)(const PrGpuDevice* device);
-    uint32_t (*nativeKindsFn)(const PrGpuDevice* device);
-    uint32_t (*inPlaceImportsFn)(const PrGpuDevice* device);
+    PrGpuNativeDevice (*PR_NULLABLE nativeFn)(const PrGpuDevice* device);
+    uint32_t (*nativeTargetsFn)(const PrGpuDevice* device);
+    uint32_t (*nativeTexturesFn)(const PrGpuDevice* device);
+    uint32_t (*nativeBuffersFn)(const PrGpuDevice* device);
+    uint32_t (*adoptedTexturesFn)(const PrGpuDevice* device);
     PrGpuDeviceStage (*stageFn)(const PrGpuDevice* device);
     PrStatus (*lostStatusFn)(const PrGpuDevice* device);
     void (*simulateLossFn)(PrGpuDevice* device);
@@ -186,6 +193,10 @@ struct PrGpuDevice {
     uint32_t (*bufferStorageHandleFn)(const PrGpuDevice* device, PrGpuBuffer buffer);
     void* PR_NONNULL (*PR_NONNULL bufferMapFn)(const PrGpuDevice* device, PrGpuBuffer buffer);
     void (*bufferUploadFn)(PrGpuDevice* device, PrGpuBuffer buffer, uint64_t offset, const void* data, uint64_t size);
+    bool (*PR_NULLABLE bufferNativeFn)(PrGpuDevice* device, PrGpuBuffer buffer, PrGpuNativeBufferKind kind,
+        PrGpuNativeBuffer* out);
+    PrStatus (*PR_NULLABLE bufferAdoptFn)(PrGpuDevice* device, const PrGpuNativeBuffer* native,
+        const PrGpuBufferDesc* desc, PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuBuffer* out);
 
     PrStatus (*textureCreateFn)(PrGpuDevice* device, const PrGpuTextureDesc* desc, PrGpuTexture* out);
     PrStatus (*textureCreateViewFn)(PrGpuDevice* device, PrGpuTexture texture, const PrGpuTextureViewDesc* desc,
@@ -196,11 +207,10 @@ struct PrGpuDevice {
     uint32_t (*textureStorageHandleFn)(const PrGpuDevice* device, PrGpuTexture texture);
     void (*textureUploadFn)(PrGpuDevice* device, PrGpuTexture texture, const PrGpuTextureRegion* region,
         const void* data, uint32_t rowBytes, uint32_t layerBytes);
-    PrStatus (*textureImportFn)(PrGpuDevice* device, const PrGpuImport* image, PrGpuReleaseFn PR_NULLABLE release,
-        void* PR_NULLABLE context, PrGpuTexture* texture);
-    PrStatus (*PR_NULLABLE textureCreateOverPixelsFn)(PrGpuDevice* device, PrGpuFormat format, PrPixels pixels,
-        PrGpuTextureUsageFlags usage, PrGpuTexture* out);
-    bool (*PR_NULLABLE textureNativeFn)(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeKind kind, void* out);
+    bool (*PR_NULLABLE textureNativeFn)(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeTextureKind kind,
+        PrGpuNativeTexture* out);
+    PrStatus (*PR_NULLABLE textureAdoptFn)(PrGpuDevice* device, const PrGpuNativeTexture* native,
+        const PrGpuTextureDesc* desc, PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuTexture* out);
 
     PrStatus (*samplerInternFn)(PrGpuDevice* device, const PrGpuSamplerDesc* desc, PrGpuSampler* out);
 

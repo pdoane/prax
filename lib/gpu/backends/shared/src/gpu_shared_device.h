@@ -32,26 +32,39 @@ struct GpuSharedMipmapPipeline {
     PrGpuPipeline pipeline;
 };
 
+// The release callback of an adopted texture (prGpuTextureAdopt), called once the device is done with the texture. The
+// texture and each of its views hold a reference.
+struct GpuSharedAdoption {
+    Atomic<uint32_t> references;
+    PrGpuReleaseFn PR_NULLABLE release;
+    void* PR_NULLABLE context;
+};
+
+// Returns an adoption for `release` with one reference, or null if `release` is null.
+GpuSharedAdoption* PR_NULLABLE gpuSharedAdoptionCreate(PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context);
+
+// Adds or drops a reference. Dropping the last reference calls the release callback and frees the adoption. A null
+// adoption is ignored.
+void gpuSharedAdoptionRetain(GpuSharedAdoption* PR_NULLABLE adoption);
+void gpuSharedAdoptionRelease(GpuSharedAdoption* PR_NULLABLE adoption);
+
 // A device: what it reports, the backend's own operations that the shared functions build on, and what they keep.
 struct GpuSharedDevice : PrGpuDevice {
     PrGpuShaderTarget shaderTarget;     // the code that the backend runs
     PrGpuDeviceInfo info;
-    uint32_t nativeKinds;               // bit k is set if the device hands out PrGpuNativeKind k
-    uint32_t inPlaceImports;            // bit k is set if the device imports PrGpuImportKind k in place
+    uint32_t nativeTargets;             // bit k is set if the device hands out PrGpuNativeTargetKind k
+    uint32_t nativeTextures;            // bit k is set if the device hands out PrGpuNativeTextureKind k
+    uint32_t nativeBuffers;             // bit k is set if the device hands out and adopts PrGpuNativeBufferKind k
+    uint32_t adoptedTextures;           // bit k is set if the device adopts PrGpuNativeTextureKind k
 
-    // Creates the sampler for a description that the device has not seen, and imports an image in place. A null
-    // `textureImportInPlace` means that the device imports nothing in place.
+    // Creates the sampler for a description that the device has not seen before.
     PrStatus (*samplerCreate)(PrGpuDevice* device, const PrGpuSamplerDesc* desc, PrGpuSampler* out);
-    PrStatus (*PR_NULLABLE textureImportInPlace)(PrGpuDevice* device, const PrGpuImport* image,
-        PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuTexture* out);
 
-    // Samplers by description, what draws mip levels, and the ids of the textures that imports made by copying, which a
-    // later import may write its copy into. `mutex` guards them.
+    // Samplers by description, and the mip level generator. `mutex` guards them.
     PrMutex mutex;
     RawArray<GpuSharedSampler> samplers;
     PrGpuShaderLibrary* PR_NULLABLE mipmapLibrary;
     RawArray<GpuSharedMipmapPipeline> mipmapPipelines;
-    RawArray<uint32_t> importCopies;
 
     // The backend's operations on the device's lifetime. `initialize` makes the objects that the device runs on, and
     // returns Ok or the status that the creation fails with. It runs on the creation's pool, or during the constructor.
@@ -153,10 +166,6 @@ void gpuSharedDeviceFinish(GpuSharedDevice* device, PrStatus status);
 inline bool gpuSharedDeviceIsReady(const GpuSharedDevice* device) {
     return device->stage.load() == PrGpuDeviceStage_Ready;
 }
-
-// Forgets a texture that the device destroys, so that a later texture of the same id is not taken for an import's copy.
-// The backend's textureReleaseFn calls it for the release that retires the texture.
-void gpuSharedTextureForget(GpuSharedDevice* device, PrGpuTexture texture);
 
 // Initializes the shared state of a swap chain that `device` creates for `surface` and `desc`: its device and its
 // creation arguments, which prGpuSwapChainEnsure compares against and prGpuSwapChainInfo reports the intent of.

@@ -131,9 +131,9 @@ struct AppVulkan {
 
     explicit AppVulkan(PrGpuDevice* gpu) {
         PFN_vkGetInstanceProcAddr getInstanceProcAddr =
-            reinterpret_cast<PFN_vkGetInstanceProcAddr>(prGpuVulkanGetInstanceProcAddr(gpu));
-        VkInstance instance = static_cast<VkInstance>(prGpuVulkanInstance(gpu));
-        device = static_cast<VkDevice>(prGpuVulkanDevice(gpu));
+            reinterpret_cast<PFN_vkGetInstanceProcAddr>(prGpuDeviceNative(gpu).vulkan.getInstanceProcAddr);
+        VkInstance instance = static_cast<VkInstance>(prGpuDeviceNative(gpu).vulkan.instance);
+        device = static_cast<VkDevice>(prGpuDeviceNative(gpu).vulkan.device);
         PFN_vkGetDeviceProcAddr get =
             reinterpret_cast<PFN_vkGetDeviceProcAddr>(getInstanceProcAddr(instance, "vkGetDeviceProcAddr"));
         PFN_vkCreateCommandPool createPool =
@@ -204,7 +204,8 @@ TEST_CASE("vulkan records into the application's command buffer, around the appl
     PrGpuPipeline pipeline{};
     REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "fill", "fill", &pipeline) == PrStatus_Ok);
     PrGpuCommandsOptions options = prGpuCommandsOptionsDefault();
-    options.native = native;
+    PrGpuNativeCommands appCommands{.kind = PrGpuNativeCommandsKind_Vulkan, .vulkan = native};
+    options.native = &appCommands;
     PrGpuCommands* commands = nullptr;
     REQUIRE(prGpuCommandsBegin(f.device, &options, &commands));
     uint32_t seed[4] = {9, 9, 9, 9};
@@ -281,13 +282,14 @@ TEST_CASE("vulkan draws into the application's pass, and says which of the pass'
     PrGpuTexture target = f.target();
     PrGpuPipeline pipeline = f.upperHalf();
     PrGpuBuffer readback = f.buffer(8 * 8 * 4, 0, PrGpuMemory_Readback);
-    uint64_t image = 0;
-    REQUIRE(prGpuTextureNative(f.device, target, PrGpuNativeKind_Vulkan, &image));
-    VkImageView view = app.view(reinterpret_cast<VkImage>(image));
+    PrGpuNativeTexture image{};
+    REQUIRE(prGpuTextureNative(f.device, target, PrGpuNativeTextureKind_Vulkan, &image));
+    VkImageView view = app.view(reinterpret_cast<VkImage>(image.vulkan));
 
     VkCommandBuffer native = app.begin();
     PrGpuCommandsOptions options = prGpuCommandsOptionsDefault();
-    options.native = native;
+    PrGpuNativeCommands appCommands{.kind = PrGpuNativeCommandsKind_Vulkan, .vulkan = native};
+    options.native = &appCommands;
     PrGpuCommands* commands = nullptr;
     REQUIRE(prGpuCommandsBegin(f.device, &options, &commands));
     prGpuCommandsTextureBarrier(commands, target, PrGpuSubresources{}, PrGpuAccessFlag_Discard,
@@ -311,7 +313,8 @@ TEST_CASE("vulkan draws into the application's pass, and says which of the pass'
     rendering.pColorAttachments = &attachment;
     app.cmdBeginRendering(native, &rendering);
     PrGpuPassDesc passDesc{};
-    passDesc.native = native;
+    PrGpuNativeTarget appPass{.kind = PrGpuNativeTargetKind_Vulkan, .vulkan = {.commandBuffer = native}};
+    passDesc.native = &appPass;
     passDesc.nativeFormats.colorCount = 1;
     passDesc.nativeFormats.color[0] = PrGpuFormat_Rgba8;
     passDesc.nativeFormats.samples = 1;
@@ -351,7 +354,7 @@ TEST_CASE("vulkan hands a native draw the pass's command buffer, and draws after
     Fixture f;
     if (f.device == nullptr)
         return;
-    REQUIRE(prGpuDeviceHasNative(f.device, PrGpuNativeKind_Vulkan));
+    REQUIRE(prGpuDeviceHasNativeTarget(f.device, PrGpuNativeTargetKind_Vulkan));
     AppVulkan app(f.device);
     PrGpuTexture target = f.target();
     PrGpuPipeline pipeline = f.upperHalf();
@@ -367,8 +370,8 @@ TEST_CASE("vulkan hands a native draw the pass's command buffer, and draws after
         AppVulkan* app;
         bool drawn;
     } drawn{&app, false};
-    prGpuPassNativeDraw(pass, PrGpuNativeKind_Vulkan, [](void* context, const void* native) {
-        const PrGpuVulkanNativePass& objects = *static_cast<const PrGpuVulkanNativePass*>(native);
+    prGpuPassNativeDraw(pass, PrGpuNativeTargetKind_Vulkan, [](void* context, const PrGpuNativeTarget* native) {
+        const PrGpuNativeVulkanTarget& objects = native->vulkan;
         Drawn& d = *static_cast<Drawn*>(context);
         CHECK(objects.pipelineLayout != 0);
         VkRect2D left{{0, 0}, {4, 8}};

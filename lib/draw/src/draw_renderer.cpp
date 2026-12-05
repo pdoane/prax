@@ -118,11 +118,16 @@ PrStatus prDrawRendererRenderPartPixels(PrDrawRenderer* renderer, const PrDrawLi
     PR_ASSERT(format == PrPixelFormat_Rgba8 || format == PrPixelFormat_Bgra8 || format == PrPixelFormat_RgbaF16);
     PR_ASSERT(size_t(pixels.extent.x) * prPixelFormatSize(format) <= pixels.stride);
     PrGpuDevice* device = prDrawRendererDevice(renderer);
-    if (!prGpuDeviceHasNative(device, PrGpuNativeKind_Pixels))
+    if (!prGpuDeviceHasNativeTarget(device, PrGpuNativeTargetKind_Pixels))
         return PrStatus_NotSupported;
-    constexpr PrGpuTextureUsageFlags kUsage = PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget;
+    PrGpuFormat gpuFormat = prGpuFormatFromPixelFormat(format);
+    PrGpuNativeTexture native{.kind = PrGpuNativeTextureKind_Pixels, .pixels = {pixels, gpuFormat}};
+    PrGpuTextureDesc described = prGpuTextureDesc2d(gpuFormat, pixels.extent,
+        PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
     PrGpuTexture texture{};
-    PrStatus status = prGpuTextureCreateOverPixels(device, prGpuFormatFromPixelFormat(format), pixels, kUsage, &texture);
+    PrStatus status = PrStatus_NotSupported;
+    if (prGpuDeviceAdoptsTexture(device, PrGpuNativeTextureKind_Pixels))
+        status = prGpuTextureAdopt(device, &native, &described, nullptr, nullptr, &texture);
     PrGpuCommands* commands = nullptr;
     if (status == PrStatus_Ok && !prGpuCommandsBegin(device, nullptr, &commands))
         status = PrStatus_Lost;

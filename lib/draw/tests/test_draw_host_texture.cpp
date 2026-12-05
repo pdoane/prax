@@ -1,4 +1,4 @@
-// Host textures: an import, the lists that hold a texture, and an import into a texture that nothing else holds.
+// Tests host textures: showing an image, draw lists holding a texture, and reusing a texture that nothing else holds.
 
 #include "pr/draw_host_texture.h"
 #include "pr/draw_list.h"
@@ -10,12 +10,14 @@ namespace pr_impl {
 
 namespace {
 
-// Imports a picture of 2 by 1 texels whose first byte is `value` into `*texture`.
+// Makes a 2 by 1 image whose first byte is `value` in `*texture`.
 PrStatus importValue(PrGpuDevice* device, uint8_t value, PrDrawHostTexture** texture) {
-    const uint8_t texels[8] = {value, 0, 0, 255, value, 0, 0, 255};
-    PrGpuImportPixels pixels{.pixels = PrPixelView{texels, 8, {2, 1}}, .format = PrGpuFormat_Rgba8};
-    PrGpuImport image{.kind = PrGpuImportKind_Pixels, .handle = &pixels};
-    return prDrawHostTextureImport(device, &image, PrTextureAlpha_Premultiplied, texture);
+    return prDrawHostTextureUpdate(device, PrTextureAlpha_Premultiplied, [](void* context, PrGpuDevice* on,
+        PrGpuTexture* made) {
+            uint8_t first = *static_cast<uint8_t*>(context);
+            const uint8_t texels[8] = {first, 0, 0, 255, first, 0, 0, 255};
+            return prGpuTextureSetPixels(on, PrGpuFormat_Rgba8, PrPixelView{texels, 8, {2, 1}}, made);
+        }, &value, texture);
 }
 
 } // namespace

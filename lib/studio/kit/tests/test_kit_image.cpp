@@ -89,8 +89,9 @@ TEST_CASE("a texture on the device draws fitted to its box and clipped by the pa
     }
     PrPixels held{texels.data(), 16, {4, 4}};
     PrGpuTexture texture{};
-    REQUIRE(prGpuTextureCreateOverPixels(device, PrGpuFormat_Rgba8, held, PrGpuTextureUsageFlag_Sampled, &texture) ==
-        PrStatus_Ok);
+    PrGpuNativeTexture native{.kind = PrGpuNativeTextureKind_Pixels, .pixels = {held, PrGpuFormat_Rgba8}};
+    PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Rgba8, held.extent, PrGpuTextureUsageFlag_Sampled);
+    REQUIRE(prGpuTextureAdopt(device, &native, &desc, nullptr, nullptr, &texture) == PrStatus_Ok);
 
     // A texture stretched over 200 by 100 px, in a box that clips it to 120 px.
     KitFixture f;

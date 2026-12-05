@@ -29,7 +29,11 @@ enum {
     PrSurfaceKind_CompositorServices,
 
     PrSurfaceKind_Hwnd,         // `handle` is a Win32 window's HWND
-    PrSurfaceKind_HtmlCanvas,   // `handle` is the CSS selector of a page's canvas, a NUL-terminated string
+
+    // `handle` is the ID of a web page element, as a NUL-terminated string. If the element is a canvas, a swap chain
+    // draws into it. Otherwise the swap chain adds a canvas that fills the element, and removes it when the swap chain
+    // is destroyed. The swap chain looks up the ID when it is created.
+    PrSurfaceKind_HtmlElement,
 };
 typedef uint8_t PrSurfaceKind;
 

@@ -1,12 +1,12 @@
-// The memory GPU backend: a memory device (PrGpuNativeKind_Pixels), which presents to no surface. An application that
-// renders without a GPU, such as a test or a tool, draws into texels natively (prGpuPassNativeDraw). It reads its
-// textures' texels in place (prGpuTextureNative), or creates textures over its own texels
-// (prGpuTextureCreateOverPixels).
+// The memory GPU backend: a device whose textures are texels in memory (PrGpuNativeTextureKind_Pixels), and which
+// presents to no surface. An application that renders without a GPU, such as a test or a tool, draws into texels with
+// native draws (prGpuPassNativeDraw). It can read its textures' texels in place (prGpuTextureNative), or wrap its own
+// texels in textures (prGpuTextureAdopt).
 //
-// The device runs a command buffer's work when it is submitted, on the thread that submits it, so every fence is
-// reached by then and no wait blocks. Passes load and clear their attachments, and the device runs no shaders. Textures
-// have one sample, and are of the uncompressed color formats with float and normalized components, without depth or
-// stencil.
+// The device runs a command buffer's work when it is submitted, on the submitting thread, so every fence has completed
+// by the time the call returns and no wait blocks. Passes load and clear their attachments, and the device runs no
+// shaders. Textures have one sample, and use only uncompressed color formats with float or normalized components; there
+// are no depth or stencil formats.
 
 #pragma once
 

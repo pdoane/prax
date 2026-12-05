@@ -1,25 +1,26 @@
-// The WebGPU GPU backend, on the WebGPU of the page that runs the program.
+// The WebGPU GPU backend, on the WebGPU implementation of the page that runs the program.
 //
-// WebGPU has no bindless, so a device binds resources only to slots (PrGpuFeatureFlag_Bindless is never set), and it
-// refuses a pipeline whose shaders reach resources by handle. Push data and uniforms are uniform buffers in the command
-// buffer's stream. Barriers do nothing, as WebGPU orders the accesses of its work itself.
+// WebGPU has no bindless resources, so a device binds resources only to slots (PrGpuFeatureFlag_Bindless is never set),
+// and rejects pipelines whose shaders access resources by handle. Push data and uniforms are passed as uniform buffers
+// in the command buffer's stream. Barriers do nothing, because WebGPU synchronizes resource accesses itself.
 //
-// WGSL fixes what a binding takes where pr/gpu.h does not, and the page's side meets pr/gpu.h's promises around it:
-// - A texture of floats that a source only reads by texel binds as unfilterable, so that a texture of depth binds to
-//   it. A format of 32-bit floats is sampled only where the device filters it ("float32-filterable").
-// - A storage texture that a shader only writes takes any format that stores: a pipeline compiles again for the format
-//   of the texture bound to it, where that differs from what the WGSL declares.
-// - A pipeline without a fragment shader draws in a pass with colors, and writes none of them.
-// - A copy between a buffer and a texture whose rows do not lie a multiple of 256 bytes apart copies row by row, and an
-//   upload of bytes that cover part of a word merges them into the word on the GPU.
+// WGSL fixes some binding properties that pr/gpu.h leaves open. The JavaScript side keeps pr/gpu.h's guarantees despite
+// them:
+// - A float texture that a shader only reads with texel loads is bound as unfilterable, so that a depth texture can be
+//   bound to it. A 32-bit float format is sampled with filtering only if the device supports "float32-filterable".
+// - A write-only storage texture accepts any storable format: if the bound texture's format differs from the one that
+//   the WGSL declares, the pipeline is recompiled for it.
+// - A pipeline without a fragment shader can draw in a pass with color attachments, and writes none of them.
+// - A copy between a buffer and a texture whose row stride is not a multiple of 256 bytes is done row by row. An upload
+//   that covers only part of a 4-byte word is merged into that word on the GPU.
 //
-// The page creates its devices asynchronously, and reaches fences only between its tasks. A program that suspends while
-// it waits for the page, as one linked with JSPI does (-sJSPI), creates a device as the other backends do, as a job of
-// the pool or during the call, and a wait for a fence returns once the page reaches it. In any other program, a device
-// is ready once the page's event loop finishes its creation, with or without a pool, and a wait returns at once. The
-// page's thread is the device's only thread.
+// The page creates devices asynchronously, and fences complete only between the page's tasks. A program that can
+// suspend while it waits for the page, such as one linked with JSPI (-sJSPI), creates a device as the other backends
+// do, on a pool job or during the call, and waiting on a fence returns once the fence completes. In any other program,
+// a device becomes ready once the page's event loop finishes creating it, with or without a pool, and waiting on a
+// fence returns immediately. The page's thread is the device's only thread.
 //
-// A swap chain presents to a page's canvas, which a surface of PrSurfaceKind_HtmlCanvas names, in 8-bit sRGB.
+// A swap chain presents in 8-bit sRGB to a page element, named by a surface of kind PrSurfaceKind_HtmlElement.
 
 #pragma once
 
