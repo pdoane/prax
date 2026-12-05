@@ -3,6 +3,7 @@
 
 #include "pr/array.h"
 #include "pr/count_of.h"
+#include "pr/float.h"
 #include "pr/js.h"
 #include "pr/js_class.h"
 #include "pr/string.h"
@@ -628,7 +629,7 @@ TEST_CASE("a collection marks a million objects") {
 TEST_CASE("values keep what they encode") {
     CHECK(prJsValueIsUndefined(PrJsValue{}));
     CHECK(prJsValueNumber(prJsNumber(-0.5)) == -0.5);
-    double nan = prJsValueNumber(prJsNumber(0.0 / 0.0));
+    double nan = prJsValueNumber(prJsNumber(kPrF64Nan));
     CHECK(nan != nan);
     CHECK(prJsValueObject(prJsNull()) == nullptr);
     CHECK(prJsValueObject(prJsNumber(16)) == nullptr);
