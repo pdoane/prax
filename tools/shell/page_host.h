@@ -38,8 +38,6 @@
 #include <string>
 #include <vector>
 
-struct JSContext;
-
 struct PrGpuDevice;
 struct PrHtmlPage;
 struct PrHtmlView;
@@ -54,6 +52,13 @@ struct Page;
 
 // The state of a host: its script runtime, event loop, network, fonts and pages.
 struct HostState;
+
+// The engines that a host can run pages on (script_engine.h).
+enum {
+    ScriptEngineKind_QuickJs,
+    ScriptEngineKind_Js,
+};
+typedef uint8_t ScriptEngineKind;
 
 // Whether a page is loaded to be captured, as a reftest or its reference.
 enum {
@@ -229,14 +234,21 @@ public:
     const std::string& captureWaitSource() const;
     void setCaptureWaitSource(const std::string& source);
 
-    // Returns the context that runs scripts outside any page, with the shell's functions: print(), readFile(path),
-    // counters(), loadResource(url), stopRun() and sendInput(events). A page's context has them too, and sendInput
-    // sends a page input through the view that presents it.
-    JSContext* scriptContext();
-
-    // Runs the script file in the script context, and the jobs that it queues. Returns false, saying why on stderr, if
-    // the file cannot be read or the script throws.
+    // Runs the script file in the engine's realm outside any page, and the jobs that it queues. Returns false, saying
+    // why on stderr, if the file cannot be read or the script throws. Every realm has the shell's functions
+    // (script_engine.h), and sendInput sends a page input through the view that presents it.
     bool runFile(const char* path);
+
+    // Returns true if the run's deadline (setTimeout) has passed on the system's clock, as a script that it interrupted
+    // finds.
+    bool pastDeadline() const;
+
+    // Runs the pages on `kind`'s engine, lib/js until this is called. Call it before any page loads.
+    void setScriptEngine(ScriptEngineKind kind);
+
+    // Makes the engine collect at every safepoint, from here and in every engine that the host starts after
+    // (ScriptEngine::collectAlways).
+    void collectAlways();
 
     // Starts loading the page at `location`, an absolute URL or a path, which loads at its file: URL. The page loads as
     // the host runs its tasks (run, advance). Returns null, saying why on stderr, if a path names no file. A page that

@@ -29,11 +29,12 @@ USAGE = {
     the benchmarks named, or every one, run once on the working tree's harnesses, and their measures, the other
     engines' beside the engine's where a benchmark runs them. Nothing is recorded. Other arguments go to the
     benchmarks' runs, as in --renderer cpu for draw
-./dev.sh bench browser [name...] [--browser NAME]... [--timeout S] [--serve]
+./dev.sh bench browser [name...] [--browser NAME]... [--timeout S] [--serve] [--engine NAME]
     the benchmarks that browsers run, or those named, timed in pr_shell and in every browser installed, or those
     named, side by side, and each browser's time as a multiple of the engine's. Nothing is recorded. --serve serves one
-    benchmark's page to open by hand
-./dev.sh bench kept [name...] [--count N]
+    benchmark's page to open by hand. --engine runs pr_shell on that script engine, as --engine does for a scripted
+    benchmark's run
+./dev.sh bench kept [name...] [--count N] [--engine NAME]
     what N runs of each case of those benchmarks keep, which must stay flat as N grows
 ./dev.sh bench terminals [workload...] [--terminal NAME]... [--runs N]
     macOS: the terminals benchmark's workloads, or those whose names start with a workload named, in the Prax terminal
@@ -42,23 +43,36 @@ USAGE = {
     GPU time and peak memory of the terminal's processes, as medians of N runs (2) after a warm-up, and each
     terminal's memory at idle and after its scrollback fills. Only this command runs it. Nothing is recorded""",
     "profile": """\
-./dev.sh profile [--base REF] [--seconds N] [--under NAME] [--rows N] <harness> [args...]
-./dev.sh profile [--base REF] [--seconds N] [--under NAME] [--rows N] bench <name> <case>
+./dev.sh profile [--optimized] [--base REF] [--seconds N] [--under NAME] [--rows N] <harness> [args...]
+./dev.sh profile [--optimized] [--base REF] [--seconds N] [--under NAME] [--rows N] [--engine NAME] bench <name> <case>
 ./dev.sh profile --gpu [--seconds N] <harness> [args...]
-    where a harness of the default build spends its time, by function and by the innermost inlined line
-    (tools/bench/profile.py, macOS), and with --base, the same harness of REF beside it, as shares of each side's
+    where a harness of the default build spends its time, by function and by the innermost inlined line, or with
+    --optimized, of the profile build: the code of the release build that the benchmarks measure, whose link-time
+    optimization inlines across libraries, with line tables (tools/bench/profile.py, macOS), and with --base, the same harness of REF beside it, as shares of each side's
     samples. A frame_bench case or the invalidation harness's --element narrows it. `bench` runs one case of a scripted
-    benchmark, as in ./dev.sh profile bench layout "cards style", over and over in pr_shell. --gpu records the
+    benchmark, as in ./dev.sh profile bench layout "cards style", over and over in pr_shell, on the script engine that --engine names. --gpu records the
     harness's work on the GPU instead (tools/bench/gpu_profile.py, macOS): each encoder's time on each stage, the code
     size of the shaders that it compiled, and the registers that their pipelines spilled, as in ./dev.sh profile --gpu
     draw_bench --collection work terminal""",
+    "disasm": """\
+./dev.sh disasm [default|debug|release|asan|tsan] <target> <name>
+    the machine code of each function of a target of the build whose demangled name contains NAME, as in
+    ./dev.sh disasm asan js_tests opCall: builds the target in that build (the default build if none is named), and
+    prints each function's instructions, as the platform's objdump disassembles them""",
 }
 
 
+# The options whose value may also be a benchmark's name, as the script engine js is.
+VALUED = ("--engine",)
+
+
 def split(args):
-    """Returns the benchmarks that `args` name, and the rest of the arguments."""
-    names = [arg for arg in args if arg in registry.BY_NAME]
-    return names, [arg for arg in args if arg not in registry.BY_NAME]
+    """Returns the benchmarks that `args` name, and the rest of the arguments. An option's value is no name."""
+    names, rest = [], []
+    for i, arg in enumerate(args):
+        valued = i > 0 and args[i - 1] in VALUED
+        (names if arg in registry.BY_NAME and not valued else rest).append(arg)
+    return names, rest
 
 
 def fetch(names):
@@ -159,21 +173,23 @@ def scripted(command, args):
     build(harnesses(names) + (["webkit_host"] if command == "browser" and dev.darwin() else []))
     power()
     fetch(names)
-    options = {"--browser": [], "--timeout": 300, "--serve": False, "--count": 100}
+    options = {"--browser": [], "--timeout": 300, "--serve": False, "--count": 100, "--engine": None}
     arguments = iter(rest)
     for argument in arguments:
         if argument == "--serve":
             options[argument] = True
         elif argument == "--browser":
             options[argument].append(next(arguments, None) or dev.fail("--browser names a browser"))
+        elif argument == "--engine":
+            options[argument] = next(arguments, None) or dev.fail("--engine names a script engine")
         elif argument in ("--timeout", "--count"):
             options[argument] = int(next(arguments, None) or dev.fail(argument + " takes a number"))
         else:
             dev.usage([], USAGE["bench"], 1)
     if command == "browser":
         sys.exit(browser.main(benches, options["--browser"], builds.RELEASE, options["--timeout"],
-                               options["--serve"]))
-    perf.kept(benches, builds.RELEASE, options["--count"])
+                               options["--serve"], options["--engine"]))
+    perf.kept(benches, builds.RELEASE, options["--count"], options["--engine"])
 
 
 def terminals(args):
@@ -216,45 +232,82 @@ def bench(argv):
         run(argv)
 
 
+def disasm(argv):
+    """Prints the machine code of the functions of a built target whose names contain a name."""
+    dev.usage(argv, USAGE["disasm"])
+    name = "default"
+    if argv[:1] and argv[0] in builds.MODES:
+        name, argv = argv[0], argv[1:]
+    if len(argv) != 2:
+        dev.usage(argv, USAGE["disasm"], 1)
+    target, wanted = argv
+    chosen = builds.build(name, [target])
+    binary = dev.executable(chosen.directory, target)
+    command = ["objdump", "--disassemble", "--demangle", "--no-show-raw-insn", binary]
+    if dev.darwin():
+        command = ["xcrun"] + command
+    listing = dev.output(command)
+    # A function's listing begins with a line "<address> <name>:" and ends at a blank line.
+    printing = False
+    found = 0
+    for line in listing.splitlines():
+        header = re.match(r"^[0-9a-f]+ <(.*)>:$", line)
+        if header:
+            printing = wanted in header.group(1)
+            found += printing
+        elif not line.strip():
+            printing = False
+        if printing:
+            print(line)
+    if found == 0:
+        dev.fail("%s has no function whose name contains %s" % (target, wanted))
+
+
 def profile(argv):
     dev.usage(argv, USAGE["profile"])
     ref = None
     gpu = False
     options = []
-    while argv[:1] in (["--base"], ["--seconds"], ["--under"], ["--rows"], ["--gpu"]):
-        if argv[0] == "--gpu":
-            gpu = True
+    engine = None
+    mode = builds.MODES["default"]
+    while argv[:1] in (["--base"], ["--seconds"], ["--under"], ["--rows"], ["--gpu"], ["--engine"], ["--optimized"]):
+        if argv[0] in ("--gpu", "--optimized"):
+            gpu = gpu or argv[0] == "--gpu"
+            if argv[0] == "--optimized":
+                mode = builds.MODES["profile"]
             argv = argv[1:]
             continue
         if len(argv) < 2:
             dev.usage(argv, USAGE["profile"], 1)
         if argv[0] == "--base":
             ref = argv[1]
+        elif argv[0] == "--engine":
+            engine = argv[1]
         else:
             options += argv[:2]
         argv = argv[2:]
     if not argv:
         dev.usage(argv, USAGE["profile"], 1)
     harness, args = argv[0], argv[1:]
-    # The default build's debug information names the lines that a harness spends its time in.
-    builds.configure(dev.ROOT, builds.DEFAULT, "RelWithDebInfo")
+    # The build's debug information names the lines that a harness spends its time in.
+    builds.configure(dev.ROOT, mode.directory, mode.build_type, mode.flags, entries=mode.cache_entries())
     if harness == "bench":
         if len(args) != 2:
             dev.usage(argv, USAGE["profile"], 1)
         fetch([args[0]])
-        args = perf.case_args(args[0], args[1], builds.DEFAULT)
+        args = perf.case_args(args[0], args[1], mode.directory, engine=engine)
         harness = "pr_shell"
-    dev.run(["cmake", "--build", builds.DEFAULT, "--target", harness])
+    dev.run(["cmake", "--build", mode.directory, "--target", harness])
     if gpu:
         if ref or any(option in options for option in ("--under", "--rows")):
             dev.usage(argv, USAGE["profile"], 1)
-        dev.python("tools.bench.gpu_profile", "--binary", dev.executable(builds.DEFAULT, harness), *options, "--", *args)
+        dev.python("tools.bench.gpu_profile", "--binary", dev.executable(mode.directory, harness), *options, "--", *args)
         return
     base_binary = []
     if ref:
         base = ab.Base(ref)
         directory = os.path.join(builds.AB, "profile")
-        base.compile(directory, builds.MODES["default"], [harness], log=os.path.join(builds.AB, "profile.log"))
+        base.compile(directory, mode, [harness], log=os.path.join(builds.AB, "profile.log"))
         base_binary = ["--base-binary", dev.executable(directory, harness)]
-    dev.python("tools.bench.profile", "--binary", dev.executable(builds.DEFAULT, harness), *base_binary, *options,
+    dev.python("tools.bench.profile", "--binary", dev.executable(mode.directory, harness), *base_binary, *options,
                "--", *args)

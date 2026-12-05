@@ -137,6 +137,34 @@ TEST_CASE("a reference to any node keeps its tree, and the tree its document") {
     CHECK(prMemoryLiveCount() == before);
 }
 
+TEST_CASE("a node keeps the document that it was made in through adoptions, which holds that document") {
+    size_t before = prMemoryLiveCount();
+    PrDomDocument* made = domDocumentCreate(DomDocumentKind_Html);
+    PrDomDocument* other = domDocumentCreate(DomDocumentKind_Html);
+    PrDomElement* div = domElementCreate(made, PrDomNamespace_Html, PrDomTag_Div, "");
+    PrDomText* text = domTextCreate(made, "text");
+    domAttach(div, text, nullptr);
+    domNodeRetain(div);
+    CHECK(prDomNodeCreationDocument(div) == made);
+    domAdopt(other, div);
+    CHECK(div->document == other);
+    CHECK(prDomNodeCreationDocument(div) == made);
+    CHECK(prDomNodeCreationDocument(text) == made);
+    CHECK(prDomNodeCreationDocument(other) == other);
+    // The records hold the document that the nodes were made in, which nothing else holds now.
+    domNodeRelease(made);
+    CHECK(made->retained == 2);
+    // A node that comes back to that document records nothing, and the document is the tree's again.
+    domAdopt(made, div);
+    CHECK(div->document == made);
+    CHECK(!div->madeElsewhere);
+    CHECK(prDomNodeCreationDocument(text) == made);
+    CHECK(other->creations->creations.count == 0);
+    domNodeRelease(other);
+    domNodeRelease(div);
+    CHECK(prMemoryLiveCount() == before);
+}
+
 TEST_CASE("a detached tree left with no references by a removal inside it is freed") {
     size_t before = prMemoryLiveCount();
     PrDomDocument* document = domDocumentCreate(DomDocumentKind_Html);

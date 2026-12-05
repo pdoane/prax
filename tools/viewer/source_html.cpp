@@ -3,7 +3,6 @@
 #include "tools/viewer/source_html.h"
 
 #include "pr/callback.h"
-#include "pr/charset_quickjs.h"
 #include "pr/compress.h"
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
@@ -16,8 +15,8 @@
 #include "pr/font_bundle.h"
 #include "pr/font_set.h"
 #include "pr/html.h"
+#include "pr/html_js.h"
 #include "pr/html_page.h"
-#include "pr/html_quickjs.h"
 #include "pr/html_storage.h"
 #include "pr/html_view.h"
 #include "pr/http.h"
@@ -27,16 +26,13 @@
 #include "pr/layout_compositor.h"
 #include "pr/layout_page.h"
 #include "pr/layout_query.h"
-#include "pr/mathml_quickjs.h"
 #include "pr/net.h"
 #include "pr/net_select.h"
 #include "pr/storage.h"
 #include "pr/storage_memory.h"
-#include "pr/svg_quickjs.h"
+#include "pr/time.h"
 #include "pr/tls.h"
 #include "pr/tls_select.h"
-#include "pr/url_quickjs.h"
-#include "pr/xhr_quickjs.h"
 
 #include "tools/shell/capture_fetcher.h"
 #include "tools/shell/document_files.h"
@@ -76,7 +72,7 @@ struct HtmlSource {
     PrHtmlStorageProvider* localStorage = nullptr;
     PrHtmlStorageProvider* sessionStorage = nullptr;
     PrDomAgent* agent = nullptr;
-    PrJsHtmlEngine* engine = nullptr;
+    PrHtmlJsEngine* engine = nullptr;
     PrHtmlSessionHistory* history = nullptr;
     PrHtmlPage* PR_NULLABLE page = nullptr;
     PrLayoutCompositor* compositor = nullptr;
@@ -146,13 +142,15 @@ std::string thirdPartyUrlOf(const fs::path& path, const std::string& query) {
         querySuffix(query);
 }
 
-void printConsole(JSContext*, PrJsHtmlConsoleLevel, uint32_t depth, PrStringView text) {
+void printConsole(void* PR_NULLABLE, PrJsRealm*, PrHtmlJsConsoleLevel, uint32_t depth, PrStringView text) {
     for (uint32_t i = 0; i < depth; ++i)
         std::fputs("  ", stderr);
     std::fprintf(stderr, "%.*s\n", int(text.size), text.data);
 }
 
-constexpr PrJsHtmlConsolePrinter kConsolePrinter = {printConsole};
+void printReport(void* PR_NULLABLE, PrJsRealm*, PrStringView text) {
+    std::fprintf(stderr, "%.*s\n", int(text.size), text.data);
+}
 
 // Returns the host of the page, before the script engine takes it. An iframe's page has the same host.
 PrHtmlHost pageHost(HtmlSource& html) {
@@ -175,12 +173,6 @@ PrHtmlHost pageHost(HtmlSource& html) {
     return host;
 }
 
-// Runs what follows of the page on the calling thread, whose stack the engine's scripts then run on. The viewer calls a
-// source from its own thread and from its panes' threads, one at a time.
-void enter(HtmlSource& html) {
-    prJsHtmlEngineAttachThread(html.engine);
-}
-
 // Lays the view out for its media: as pages on US letter paper for print, a page gap apart, or continuously.
 void setMedia(HtmlSource& html) {
     PrLayoutPageBox paper = prLayoutPageBoxDefault();
@@ -193,7 +185,7 @@ HtmlSource::~HtmlSource() {
     // The engine goes before the page, since its objects' finalizers reach the page's window.
     prHtmlViewDestroy(view);
     prLayoutCompositorDestroy(compositor);
-    prJsHtmlEngineDestroy(engine);
+    prHtmlJsEngineDestroy(engine);
     prHtmlPageDestroy(page);
     prHtmlSessionHistoryDestroy(history);
     prDomAgentSetWake(agent, nullptr, nullptr);
@@ -306,15 +298,13 @@ std::shared_ptr<HtmlSource> loadHtml(const fs::path& path, const std::string& qu
     // A task that another thread posts, as the network's responses are, wakes the app, whose next frame runs it.
     if (wokenApp != nullptr)
         prDomAgentSetWake(h.agent, [](void* PR_NULLABLE context) { prAppWake(static_cast<PrApp*>(context)); }, wokenApp);
-    PrJsHtmlBind* const binds[] = {prJsSvgBind, prJsMathMlBind, prJsUrlBind, prJsCharsetBind, prJsXhrBind};
-    PrJsHtmlEngineDesc engine{.binds = binds, .bindCount = uint32_t(countOf(binds)), .console = &kConsolePrinter};
-    h.engine = prJsHtmlEngineCreate(&engine);
-    prJsHtmlEngineAttachThread(h.engine);
+    // The viewer calls a source from its own thread and from its panes' threads, one at a time, as a heap allows.
+    PrHtmlJsEngineDesc engine{.report = printReport, .console = printConsole};
+    h.engine = prHtmlJsEngineCreate(&engine);
     h.history = prHtmlSessionHistoryCreate();
 
     PrHtmlHost host = pageHost(h);
-    PrHtmlHost scripted = prJsHtmlEngineHost(h.engine, &host,
-        scripts ? PrJsHtmlScripting_Enabled : PrJsHtmlScripting_Disabled);
+    PrHtmlHost scripted = prHtmlJsEngineHost(h.engine, &host, scripts);
     h.page = prHtmlPageCreate(&scripted);
     PrLayoutCompositorDesc compositor{};
     h.compositor = prLayoutCompositorCreate(&compositor);
@@ -329,13 +319,11 @@ std::shared_ptr<HtmlSource> loadHtml(const fs::path& path, const std::string& qu
 }
 
 void htmlRun(HtmlSource& html) {
-    enter(html);
     prDomAgentRun(html.agent, kTaskBudget);
 }
 
 void drawHtml(HtmlSource& html, PrDrawList* list, float width, float height, const PrAppDisplay& display,
         const PrAppUserPreferences& preferences) {
-    enter(html);
     prHtmlViewSetViewport(html.view, PrVec2{width, height});
     prHtmlViewSetDisplay(html.view, &display);
     prHtmlViewSetUserPreferences(html.view, &preferences);
@@ -350,7 +338,6 @@ void drawHtml(HtmlSource& html, PrDrawList* list, float width, float height, con
 }
 
 void htmlInput(HtmlSource& html, const PrAppEvent& event) {
-    enter(html);
     prHtmlViewEvent(html.view, &event);
 }
 
@@ -376,7 +363,6 @@ PrVec2 htmlScroll(HtmlSource& html) {
 }
 
 void htmlScrollTo(HtmlSource& html, PrVec2 offset) {
-    enter(html);
     PrCssScrollToOptions options{.hasLeft = true, .hasTop = true, .left = double(offset.x), .top = double(offset.y)};
     prHtmlWindowScroll(prHtmlPageWindow(html.page), &options);
 }
@@ -398,7 +384,6 @@ bool htmlLoaded(HtmlSource& html) {
 }
 
 bool printHtml(HtmlSource& html, const fs::path& out, PrDrawWriterBackend format) {
-    enter(html);
     PrLayoutPageBox paper = prLayoutPageBoxDefault();
     prHtmlViewSetPaged(html.view, &paper, 0);
     prHtmlViewPageCount(html.view);

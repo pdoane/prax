@@ -62,7 +62,7 @@ PrRawString windowBaseUrl(void* PR_NULLABLE context) {
 }
 
 // A window whose document its browsing context no longer shows fetches nothing.
-PrStatus windowFetch(void* PR_NULLABLE context, const PrFetchClientRequest* request, PrFetchResponseFn done,
+PrStatus windowFetch(void* PR_NULLABLE context, const PrFetchClientRequest* request, PrFetchResultFn done,
         void* PR_NULLABLE doneContext) {
     PrHtmlPage* page = prHtmlWindowPage(static_cast<PrHtmlWindow*>(context));
     return page != nullptr ? prHtmlPageFetch(page, request, done, doneContext) : PrStatus_Lost;
@@ -169,7 +169,7 @@ JSValue xhrOpen(JSContext* ctx, JSValueConst requestObject, int argc, JSValueCon
         return JS_EXCEPTION;
     bool async = argc < 3 || JS_ToBool(ctx, argv[2]) != 0;
     forgetResponse(ctx, requestObject);
-    return result(ctx, prXhrOpen(request, method.value(), url.value(), async));
+    return result(ctx, prXhrOpen(request, method.value(), url.value(), async, PrStringView{}, PrStringView{}));
 }
 
 JSValue xhrSetRequestHeader(JSContext* ctx, JSValueConst requestObject, int argc, JSValueConst* argv) {

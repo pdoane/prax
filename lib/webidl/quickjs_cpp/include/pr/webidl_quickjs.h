@@ -175,10 +175,10 @@ struct JsIndexed {
 // How a class's named properties behave: whether they are found before the prototype's properties
 // ([LegacyOverrideBuiltIns]), and whether they are enumerable ([LegacyUnenumerableNamedProperties]).
 enum {
-    JsNamedFlag_OverrideBuiltIns = 1 << 0,
-    JsNamedFlag_Unenumerable = 1 << 1,
+    JsNamedPropertyFlag_OverrideBuiltIns = 1 << 0,
+    JsNamedPropertyFlag_Unenumerable = 1 << 1,
 };
-typedef uint8_t JsNamedFlags;
+typedef uint8_t JsNamedPropertyFlags;
 
 // The named properties of a class's objects (webidl/#dfn-support-named-properties). A class with a named setter or
 // named deleter has `setItem` or `deleteItem`. Each function returns false, or an exception, if it threw.
@@ -190,7 +190,7 @@ struct JsNamed {
 
     bool (*PR_NULLABLE setItem)(JSContext* ctx, JSValueConst object, void* handle, PrStringView name, JSValueConst value);
     void (*PR_NULLABLE deleteItem)(void* handle, PrStringView name);
-    JsNamedFlags flags;
+    JsNamedPropertyFlags flags;
 };
 
 // A setlike or maplike class (webidl/#js-setlike, webidl/#js-maplike). Each object keeps a backing Set or Map that

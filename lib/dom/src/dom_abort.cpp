@@ -137,6 +137,29 @@ bool prDomAbortSignalAborted(const PrDomAbortSignal* signal) {
     return signal->aborted;
 }
 
+bool prDomAbortSignalHearsAbort(const PrDomAbortSignal* signal) {
+    if (!signal->dependent || signal->aborted || signal->sources.count == 0)
+        return false;
+    if (signal->algorithms.count != 0)
+        return true;
+    // An event handler of abort is among the listeners while it has a value.
+    const DomListeners* listeners = signal->listeners;
+    for (uint32_t i = 0; listeners != nullptr && i < listeners->entries.count; ++i) {
+        if (prRawStringView(&listeners->entries.data[i].type) == "abort")
+            return true;
+    }
+    return false;
+}
+
+uint32_t prDomAbortSignalSourceCount(const PrDomAbortSignal* signal) {
+    return signal->sources.count;
+}
+
+PrDomAbortSignal* prDomAbortSignalSource(const PrDomAbortSignal* signal, uint32_t index) {
+    PR_ASSERT(index < signal->sources.count);
+    return signal->sources.data[index];
+}
+
 void prDomAbortSignalSetReasonHandler(PrDomAbortSignal* signal, PrDomAbortReasonFn PR_NULLABLE invoke,
         void* PR_NULLABLE context) {
     signal->reasonHandler = invoke;

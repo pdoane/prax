@@ -87,7 +87,7 @@ Memory comes from the C library unless the build sets `PR_PLATFORM_MIMALLOC`, a 
 default instead. A library leaves the choice of allocator to its embedder, and `./dev.sh` sets the option for
 development and the benchmarks.
 
-A family for one platform, such as `apple`, `linux`, `windows` or `wasm`, holds what that platform does its own way. On
+A family for one platform, such as `apple`, `linux`, `windows` or `web`, holds what that platform does its own way. On
 that target, its defaults replace the shared family's for the groups it implements. `lib/core/src/config.h` chooses
 each group's default by target. A target that has no default for a group binds the group in its configuration.
 

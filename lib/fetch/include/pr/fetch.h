@@ -70,6 +70,17 @@ enum {
 };
 typedef uint8_t PrFetchMode;
 
+// How a request uses the HTTP cache (fetch/#concept-request-cache-mode).
+enum {
+    PrFetchCache_Default,
+    PrFetchCache_NoStore,
+    PrFetchCache_Reload,
+    PrFetchCache_NoCache,
+    PrFetchCache_ForceCache,
+    PrFetchCache_OnlyIfCached,
+};
+typedef uint8_t PrFetchCache;
+
 // To which origins a request sends credentials, and from which it accepts them
 // (fetch/#concept-request-credentials-mode).
 enum {
@@ -286,6 +297,12 @@ typedef struct PrFetchRequestDesc {
     // policy is Credentialless, a no-cors request to another origin sends no credentials
     // (fetch/#cross-origin-embedder-policy-allows-credentials).
     PrFetchEmbedderPolicy embedderPolicy;
+
+    // The Authorization that the URL's credentials give the request (fetch/#concept-request-use-url-credentials-flag),
+    // or the null view. A network fetch sends it, apart from the request's headers so that no preflight asks for it,
+    // once a 401 asks for it of a request that includes credentials, sets no Authorization of its own, and whose
+    // response tainting is not CORS (fetch/#http-network-or-cache-fetch).
+    PrStringView authorization;
 } PrFetchRequestDesc;
 
 // The engine's default User-Agent value (fetch/#default-user-agent-value), which a fetcher sends if its host gives
@@ -392,8 +409,9 @@ PrFetchTiming prFetchTiming(const PrFetch* fetch);
 // ---------------------------------------------------------------------------------------------------------------------
 // Whole responses
 
-// A response whose body has been read to its end. The views are valid during the call that receives the response.
-typedef struct PrFetchResponse {
+// The result of a fetch that reads the whole response: the response, with its body read to its end, or why none
+// arrived. The views are valid during the call that receives the result.
+typedef struct PrFetchResult {
     // Ok for a response, whatever its status. Any other value means that no response arrived: a network error, or a
     // reason that the receiver gives, such as Lost when the receiver went away first.
     PrStatus status;
@@ -403,13 +421,16 @@ typedef struct PrFetchResponse {
     const PrFetchHeader* PR_NULLABLE headers;
     uint32_t headerCount;
     PrByteView body;                            // decoded from its content codings
-} PrFetchResponse;
+} PrFetchResult;
 
-// Called once with a whole response.
-typedef void (*PrFetchResponseFn)(void* PR_NULLABLE context, const PrFetchResponse* response);
+// Called once with a fetch's result.
+typedef void (*PrFetchResultFn)(void* PR_NULLABLE context, const PrFetchResult* result);
 
 // Returns true if `status` is an ok status (fetch/#ok-status), from 200 to 299.
 bool prFetchIsOkStatus(uint16_t status);
+
+// Returns true if `status` is a redirect status (fetch/#redirect-status): 301, 302, 303, 307 or 308.
+bool prFetchIsRedirectStatus(uint16_t status);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Fetches of a client
@@ -441,6 +462,11 @@ typedef struct PrFetchClientRequest {
     // True if the request outlives its client (fetch/#request-keepalive-flag), as a beacon does: the client going away
     // stops waiting for the response, which is then Lost, without cancelling the request.
     bool keepalive;
+
+    // True if the URL's credentials are the request's (fetch/#concept-request-use-url-credentials-flag), as an
+    // XMLHttpRequest's are: the URL goes without them, which become its Authorization where it includes credentials. A
+    // URL with credentials is refused otherwise.
+    bool useUrlCredentials;
 } PrFetchClientRequest;
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -489,25 +515,28 @@ bool prFetchIsNoCorsSafelistedRequestHeaderName(PrStringView name);
 
 // An owned list of headers, for fetchers that need to keep headers. It copies the names and values, keeps them in the
 // order they were added, and hands them out as views, which remain valid until the list changes.
-typedef struct PrFetchHeaders PrFetchHeaders;
+typedef struct PrFetchHeaderList PrFetchHeaderList;
 
 // Creates an empty header list, or frees one.
-PrFetchHeaders* prFetchHeadersCreate(void);
-void prFetchHeadersDestroy(PrFetchHeaders* PR_NULLABLE headers);
+PrFetchHeaderList* prFetchHeaderListCreate(void);
+void prFetchHeaderListDestroy(PrFetchHeaderList* PR_NULLABLE headers);
 
 // Adds a copy of one header, or of each of `count` headers.
-void prFetchHeadersAdd(PrFetchHeaders* headers, PrStringView name, PrStringView value);
-void prFetchHeadersAppend(PrFetchHeaders* headers, const PrFetchHeader* PR_NULLABLE items, uint32_t count);
+void prFetchHeaderListAdd(PrFetchHeaderList* headers, PrStringView name, PrStringView value);
+void prFetchHeaderListAppend(PrFetchHeaderList* headers, const PrFetchHeader* PR_NULLABLE items, uint32_t count);
+
+// Removes every header named `name`, in any case, and keeps the others in order.
+void prFetchHeaderListRemove(PrFetchHeaderList* headers, PrStringView name);
 
 // Removes every header, keeping the allocated storage.
-void prFetchHeadersClear(PrFetchHeaders* headers);
+void prFetchHeaderListClear(PrFetchHeaderList* headers);
 
 // Returns the number of headers, and the headers in order, or null if there are none.
-uint32_t prFetchHeadersCount(const PrFetchHeaders* headers);
-const PrFetchHeader* PR_NULLABLE prFetchHeadersItems(const PrFetchHeaders* headers);
+uint32_t prFetchHeaderListCount(const PrFetchHeaderList* headers);
+const PrFetchHeader* PR_NULLABLE prFetchHeaderListItems(const PrFetchHeaderList* headers);
 
 // Returns the value of the first header named `name`, or the null view if there is none.
-PrStringView prFetchHeadersFind(const PrFetchHeaders* headers, PrStringView name);
+PrStringView prFetchHeaderListFind(const PrFetchHeaderList* headers, PrStringView name);
 
 // Returns the values of the headers in `headers` named `name`, combined as getting a header combines them
 // (fetch/#concept-header-list-get), or the null string if there are none. The caller releases the string with

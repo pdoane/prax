@@ -1,4 +1,4 @@
-// Evaluating a Lottie animation's expressions with QuickJS.
+// Evaluating a Lottie animation's expressions with lib/js.
 //
 // lottie-spec - https://lottie.github.io/lottie-spec/
 //
@@ -9,6 +9,7 @@
 
 #include "pr/alloc.h"
 #include "pr/assert.h"
+#include "pr/js.h"
 #include "pr/mem.h"
 #include "pr/raw_array.h"
 #include "pr/string_ops.h"
@@ -16,21 +17,19 @@
 #include "lottie/src/lottie_eval.h"
 #include "lottie/src/lottie_expression_prelude.h"
 
-#include "quickjs.h"
-
 namespace pr_impl {
 
 // An animation's expression evaluator, and the expressions it has compiled.
 struct LottieExpressions {
-    JSRuntime* runtime;
-    JSContext* ctx;
-    JSValue compile;            // converts an expression's source to its function
-    JSValue evaluate;           // the evaluator that the prelude returns, or the exception that it threw
+    PrJsHeap* heap;
+    PrJsRealm* realm;
+    PrJsRoot* PR_NULLABLE compile;      // converts an expression's source to its function
+    PrJsRoot* PR_NULLABLE evaluate;     // the evaluator that the prelude returns, or null if it threw
     const LottieAnimation* animation;
 
-    // The compiled functions, in compilation order, with undefined for an expression that did not compile. For each
+    // The compiled functions, in compilation order, with null for an expression that did not compile. For each
     // property, the index of its function, or kLottieNone if it is not compiled yet.
-    RawArray<JSValue> functions;
+    RawArray<PrJsRoot*> functions;
     RawArray<uint32_t> functionOf;
 
     // A cache of each property's value, because an expression is evaluated once per frame however often it is read. For
@@ -44,25 +43,8 @@ struct LottieExpressions {
 
 namespace {
 
-// The stack size available to an expression's JavaScript before it is stopped. It is four times as large under
-// AddressSanitizer, which makes every stack frame larger, and under MSVC, which gives QuickJS's interpreter a frame of
-// several KB.
-#if defined(_MSC_VER) && !defined(__clang__)
-constexpr size_t kExpressionStackSize = 4 * 1024 * 1024;
-#else
-constexpr size_t kExpressionStackSize = (PR_ADDRESS_SANITIZER ? 4 : 1) * 1024 * 1024;
-#endif
-
 // The maximum number of floats in a value converted into JavaScript.
 constexpr uint32_t kExpressionMaxFloats = 1u << 20;
-
-constexpr JSMallocFunctions kExpressionAllocator = {
-    [](void*, size_t count, size_t size) { return prMemoryAllocZeroed(count * size); },
-    [](void*, size_t size) { return prMemoryAlloc(size); },
-    [](void*, void* memory) { prMemoryFree(memory); },
-    [](void*, void* memory, size_t size) { return prMemoryRealloc(memory, size); },
-    [](const void* memory) { return prMemoryUsableSize(memory); },
-};
 
 // The accessor name for each role. Groups that only the interfaces use are named with "$".
 struct RoleName {
@@ -93,30 +75,40 @@ constexpr RoleName kRoleNames[] = {
     {"timeRemap", LottieRole_TimeRemap},
 };
 
-const LottieAnimation& animationOf(JSContext* ctx) {
-    return *static_cast<LottieExpressions*>(JS_GetContextOpaque(ctx))->animation;
+const LottieAnimation& animationOf(PrJsCall* call) {
+    return *static_cast<LottieExpressions*>(prJsRealmHostContext(prJsCallRealm(call)))->animation;
+}
+
+PrJsHeap* heapOf(PrJsCall* call) {
+    return prJsRealmHeap(prJsCallRealm(call));
+}
+
+double numberArg(PrJsCall* call, uint32_t index) {
+    double number = 0;
+    prJsValueToNumber(prJsCallRealm(call), prJsCallArg(call, index), &number);
+    return number;
 }
 
 // Returns the node that an argument names. Returns kLottieNone if the argument names no node, or an index past the
 // animation's nodes.
-uint32_t nodeArg(JSContext* ctx, JSValueConst value) {
+uint32_t nodeArg(PrJsCall* call, uint32_t index) {
     int32_t node = -1;
-    JS_ToInt32(ctx, &node, value);
-    return node < 0 || uint32_t(node) >= animationOf(ctx).nodes.count ? kLottieNone : uint32_t(node);
+    prJsValueToInt32(prJsCallRealm(call), prJsCallArg(call, index), &node);
+    return node < 0 || uint32_t(node) >= animationOf(call).nodes.count ? kLottieNone : uint32_t(node);
 }
 
-JSValue nodeValue(JSContext* ctx, uint32_t node) {
-    return JS_NewInt32(ctx, node == kLottieNone ? -1 : int32_t(node));
+PrJsValue nodeValue(uint32_t node) {
+    return prJsNumber(node == kLottieNone ? -1 : double(node));
 }
 
-const LottieNode* PR_NULLABLE nodeOf(JSContext* ctx, JSValueConst value) {
-    uint32_t node = nodeArg(ctx, value);
-    return node == kLottieNone ? nullptr : &animationOf(ctx).nodes.data[node];
+const LottieNode* PR_NULLABLE nodeOf(PrJsCall* call) {
+    uint32_t node = nodeArg(call, 0);
+    return node == kLottieNone ? nullptr : &animationOf(call).nodes.data[node];
 }
 
-const LottieLayer* PR_NULLABLE layerOf(JSContext* ctx, JSValueConst value) {
-    const LottieNode* node = nodeOf(ctx, value);
-    return node == nullptr || node->layer == kLottieNone ? nullptr : &animationOf(ctx).layers.data[node->layer];
+const LottieLayer* PR_NULLABLE layerOf(PrJsCall* call) {
+    const LottieNode* node = nodeOf(call);
+    return node == nullptr || node->layer == kLottieNone ? nullptr : &animationOf(call).layers.data[node->layer];
 }
 
 double secondsOf(const LottieAnimation& a, double frames) {
@@ -128,38 +120,37 @@ bool isPath(LottieRole role) {
 }
 
 // Converts floats to JavaScript: a number, an array, or a path, according to the role.
-JSValue floatsValue(JSContext* ctx, const float* values, uint32_t dims, LottieRole role) {
+PrJsValue floatsValue(PrJsRealm* realm, const float* values, uint32_t dims, LottieRole role) {
     if (dims == 1 && !isPath(role))
-        return JS_NewFloat64(ctx, double(values[0]));
-    JSValue array = JS_NewArray(ctx);
+        return prJsNumber(double(values[0]));
+    PrJsObject* array = prJsObjectCreateArray(realm);
     for (uint32_t i = 0; i < dims; ++i)
-        JS_SetPropertyUint32(ctx, array, i, JS_NewFloat64(ctx, double(values[i])));
+        prJsArrayPush(array, prJsNumber(double(values[i])));
     if (!isPath(role))
-        return array;
-    JSValue path = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, path, "$path", array);
-    return path;
+        return prJsObjectValue(array);
+    PrJsHeap* heap = prJsRealmHeap(realm);
+    PrJsObject* path = prJsObjectCreate(heap);
+    prJsObjectDefine(heap, path, "$path", prJsObjectValue(array), PrJsAttribute_All);
+    return prJsObjectValue(path);
 }
 
-JSValue stringValue(JSContext* ctx, const LottieAnimation& a, LottieString s) {
-    PrStringView text = lottieString(a, s);
-    return JS_NewStringLen(ctx, text.data, text.size);
+PrJsValue stringValue(PrJsHeap* heap, const LottieAnimation& a, LottieString s) {
+    return prJsString(heap, lottieString(a, s));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Natives
 
-JSValue nativeValue(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    const LottieAnimation& a = animationOf(ctx);
-    const LottieNode* node = nodeOf(ctx, argv[0]);
+bool nativeValue(void*, PrJsCall* call) {
+    const LottieAnimation& a = animationOf(call);
+    const LottieNode* node = nodeOf(call);
     if (node == nullptr || node->property == kLottieNone)
-        return JS_UNDEFINED;
-    double seconds = 0;
-    JS_ToFloat64(ctx, &seconds, argv[1]);
-    bool expressed = JS_ToBool(ctx, argv[2]) != 0;
+        return true;
+    double seconds = numberArg(call, 1);
+    bool expressed = prJsValueToBoolean(prJsCallArg(call, 2));
     uint32_t dims = lottieDims(a, node->property);
     if (dims == 0 || dims > kExpressionMaxFloats)
-        return JS_UNDEFINED;
+        return true;
     RawArray<float> values;
     values.reserve(dims);
     double frame = seconds * a.info.frameRate;
@@ -167,114 +158,116 @@ JSValue nativeValue(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
         lottieEvaluate(a, node->property, frame, values.data);
     else
         lottieEvaluateKeyframes(a, node->property, frame, values.data);
-    JSValue result = floatsValue(ctx, values.data, dims, node->role);
+    PrJsValue value = floatsValue(prJsCallRealm(call), values.data, dims, node->role);
     values.reset();
-    return result;
+    return prJsCallReturn(call, value);
 }
 
-JSValue nativeKeys(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    const LottieNode* node = nodeOf(ctx, argv[0]);
-    uint32_t count;
-    if (node == nullptr || node->property == kLottieNone)
-        count = 0;
-    else
-        count = animationOf(ctx).properties.data[node->property].keyframeCount;
-    return JS_NewUint32(ctx, count);
+bool nativeKeys(void*, PrJsCall* call) {
+    const LottieNode* node = nodeOf(call);
+    uint32_t count = 0;
+    if (node != nullptr && node->property != kLottieNone)
+        count = animationOf(call).properties.data[node->property].keyframeCount;
+    return prJsCallReturn(call, prJsNumber(count));
 }
 
-JSValue nativeKeyTime(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    const LottieAnimation& a = animationOf(ctx);
-    const LottieNode* node = nodeOf(ctx, argv[0]);
+bool nativeKeyTime(void*, PrJsCall* call) {
+    const LottieAnimation& a = animationOf(call);
+    const LottieNode* node = nodeOf(call);
     uint32_t index = 0;
-    JS_ToUint32(ctx, &index, argv[1]);
+    prJsValueToUint32(prJsCallRealm(call), prJsCallArg(call, 1), &index);
     if (node == nullptr || node->property == kLottieNone)
-        return JS_NewFloat64(ctx, 0);
+        return prJsCallReturn(call, prJsNumber(0));
     const LottieProperty& p = a.properties.data[node->property];
     if (index >= p.keyframeCount)
-        return JS_NewFloat64(ctx, 0);
-    return JS_NewFloat64(ctx, secondsOf(a, a.keyframes.data[p.keyframe + index].time));
+        return prJsCallReturn(call, prJsNumber(0));
+    return prJsCallReturn(call, prJsNumber(secondsOf(a, a.keyframes.data[p.keyframe + index].time)));
 }
 
-JSValue nativeKind(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    const LottieNode* node = nodeOf(ctx, argv[0]);
-    return JS_NewInt32(ctx, node == nullptr ? -1 : node->kind);
+bool nativeKind(void*, PrJsCall* call) {
+    const LottieNode* node = nodeOf(call);
+    return prJsCallReturn(call, prJsNumber(node == nullptr ? -1 : node->kind));
 }
 
-JSValue nativeRole(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    const LottieNode* node = nodeOf(ctx, argv[0]);
-    return JS_NewInt32(ctx, node == nullptr ? -1 : node->role);
+bool nativeRole(void*, PrJsCall* call) {
+    const LottieNode* node = nodeOf(call);
+    return prJsCallReturn(call, prJsNumber(node == nullptr ? -1 : node->role));
 }
 
-JSValue nativeName(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    const LottieNode* node = nodeOf(ctx, argv[0]);
-    return node == nullptr ? JS_NewString(ctx, "") : stringValue(ctx, animationOf(ctx), node->name);
+bool nativeName(void*, PrJsCall* call) {
+    const LottieNode* node = nodeOf(call);
+    PrJsHeap* heap = heapOf(call);
+    return prJsCallReturn(call,
+        node == nullptr ? prJsString(heap, "") : stringValue(heap, animationOf(call), node->name));
 }
 
-JSValue nativeMatchName(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    const LottieNode* node = nodeOf(ctx, argv[0]);
-    return node == nullptr ? JS_NewString(ctx, "") : stringValue(ctx, animationOf(ctx), node->matchName);
+bool nativeMatchName(void*, PrJsCall* call) {
+    const LottieNode* node = nodeOf(call);
+    PrJsHeap* heap = heapOf(call);
+    return prJsCallReturn(call,
+        node == nullptr ? prJsString(heap, "") : stringValue(heap, animationOf(call), node->matchName));
 }
 
-JSValue nativeIndex(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    const LottieNode* node = nodeOf(ctx, argv[0]);
-    return JS_NewInt32(ctx, node == nullptr ? 0 : node->index);
+bool nativeIndex(void*, PrJsCall* call) {
+    const LottieNode* node = nodeOf(call);
+    return prJsCallReturn(call, prJsNumber(node == nullptr ? 0 : node->index));
 }
 
-JSValue nativeParent(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    const LottieNode* node = nodeOf(ctx, argv[0]);
-    return nodeValue(ctx, node == nullptr ? kLottieNone : node->parent);
+bool nativeParent(void*, PrJsCall* call) {
+    const LottieNode* node = nodeOf(call);
+    return prJsCallReturn(call, nodeValue(node == nullptr ? kLottieNone : node->parent));
 }
 
-JSValue nativeChildren(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    const LottieAnimation& a = animationOf(ctx);
-    const LottieNode* node = nodeOf(ctx, argv[0]);
-    JSValue array = JS_NewArray(ctx);
-    uint32_t i = 0;
+bool nativeChildren(void*, PrJsCall* call) {
+    const LottieAnimation& a = animationOf(call);
+    const LottieNode* node = nodeOf(call);
+    PrJsObject* array = prJsObjectCreateArray(prJsCallRealm(call));
     for (uint32_t child = node != nullptr ? node->firstChild : kLottieNone; child != kLottieNone;
             child = a.nodes.data[child].nextSibling)
-        JS_SetPropertyUint32(ctx, array, i++, nodeValue(ctx, child));
-    return array;
+        prJsArrayPush(array, nodeValue(child));
+    return prJsCallReturn(call, prJsObjectValue(array));
 }
 
-JSValue nativeComp(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    const LottieAnimation& a = animationOf(ctx);
-    const LottieNode* node = nodeOf(ctx, argv[0]);
-    return nodeValue(ctx, node == nullptr || node->comp == kLottieNone ? kLottieNone : a.comps.data[node->comp].node);
+bool nativeComp(void*, PrJsCall* call) {
+    const LottieAnimation& a = animationOf(call);
+    const LottieNode* node = nodeOf(call);
+    return prJsCallReturn(call,
+        nodeValue(node == nullptr || node->comp == kLottieNone ? kLottieNone : a.comps.data[node->comp].node));
 }
 
-JSValue nativeCompSize(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    const LottieAnimation& a = animationOf(ctx);
-    const LottieNode* node = nodeOf(ctx, argv[0]);
+bool nativeCompSize(void*, PrJsCall* call) {
+    const LottieAnimation& a = animationOf(call);
+    const LottieNode* node = nodeOf(call);
     PrVec2 size{0, 0};
     if (node != nullptr && node->comp != kLottieNone)
         size = PrVec2{a.comps.data[node->comp].width, a.comps.data[node->comp].height};
     const float values[2] = {size.x, size.y};
-    return floatsValue(ctx, values, 2, LottieRole_None);
+    return prJsCallReturn(call, floatsValue(prJsCallRealm(call), values, 2, LottieRole_None));
 }
 
-JSValue nativeRoot(JSContext* ctx, JSValueConst, int, JSValueConst*) {
-    const LottieAnimation& a = animationOf(ctx);
-    return nodeValue(ctx, a.comps.count > 0 ? a.comps.data[0].node : kLottieNone);
+bool nativeRoot(void*, PrJsCall* call) {
+    const LottieAnimation& a = animationOf(call);
+    return prJsCallReturn(call, nodeValue(a.comps.count > 0 ? a.comps.data[0].node : kLottieNone));
 }
 
-JSValue nativeLayerIndex(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    const LottieLayer* layer = layerOf(ctx, argv[0]);
-    return JS_NewInt32(ctx, layer == nullptr ? 0 : layer->id);
+bool nativeLayerIndex(void*, PrJsCall* call) {
+    const LottieLayer* layer = layerOf(call);
+    return prJsCallReturn(call, prJsNumber(layer == nullptr ? 0 : layer->id));
 }
 
-JSValue nativeInPoint(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    const LottieLayer* layer = layerOf(ctx, argv[0]);
-    return JS_NewFloat64(ctx, layer == nullptr ? 0 : secondsOf(animationOf(ctx), layer->inPoint));
+bool nativeInPoint(void*, PrJsCall* call) {
+    const LottieLayer* layer = layerOf(call);
+    return prJsCallReturn(call, prJsNumber(layer == nullptr ? 0 : secondsOf(animationOf(call), layer->inPoint)));
 }
 
-JSValue nativeOutPoint(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    const LottieLayer* layer = layerOf(ctx, argv[0]);
-    return JS_NewFloat64(ctx, layer == nullptr ? 0 : secondsOf(animationOf(ctx), layer->outPoint));
+bool nativeOutPoint(void*, PrJsCall* call) {
+    const LottieLayer* layer = layerOf(call);
+    return prJsCallReturn(call, prJsNumber(layer == nullptr ? 0 : secondsOf(animationOf(call), layer->outPoint)));
 }
 
-JSValue nativeStartTime(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    const LottieLayer* layer = layerOf(ctx, argv[0]);
-    return JS_NewFloat64(ctx, layer == nullptr ? 0 : secondsOf(animationOf(ctx), layer->startTime));
+bool nativeStartTime(void*, PrJsCall* call) {
+    const LottieLayer* layer = layerOf(call);
+    return prJsCallReturn(call, prJsNumber(layer == nullptr ? 0 : secondsOf(animationOf(call), layer->startTime)));
 }
 
 // Returns the node of the layer's parent layer, or kLottieNone if the layer has no parent.
@@ -286,19 +279,17 @@ uint32_t parentLayerNode(const LottieAnimation& a, uint32_t node) {
     return parent == kLottieNone ? kLottieNone : a.layers.data[a.comps.data[n.comp].layers + parent].node;
 }
 
-JSValue nativeLayerParent(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    uint32_t node = nodeArg(ctx, argv[0]);
-    return nodeValue(ctx, node == kLottieNone ? node : parentLayerNode(animationOf(ctx), node));
+bool nativeLayerParent(void*, PrJsCall* call) {
+    uint32_t node = nodeArg(call, 0);
+    return prJsCallReturn(call, nodeValue(node == kLottieNone ? node : parentLayerNode(animationOf(call), node)));
 }
 
 // Returns the layer's transform to its composition's space, including the transforms of its parents, for toComp.
-JSValue nativeToComp(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    const LottieAnimation& a = animationOf(ctx);
-    double seconds = 0;
-    JS_ToFloat64(ctx, &seconds, argv[1]);
-    double frame = seconds * a.info.frameRate;
+bool nativeToComp(void*, PrJsCall* call) {
+    const LottieAnimation& a = animationOf(call);
+    double frame = numberArg(call, 1) * a.info.frameRate;
     PrMatrix4 m = prMatrix4Identity();
-    uint32_t node = nodeArg(ctx, argv[0]);
+    uint32_t node = nodeArg(call, 0);
     for (uint32_t n = 0; node != kLottieNone && a.nodes.data[node].layer != kLottieNone && n < a.layers.count; ++n) {
         const LottieLayer& layer = a.layers.data[a.nodes.data[node].layer];
         PrMatrix4 own = lottieTransformMatrix4(a, a.transforms.data[layer.transform], frame, layer.autoOrient);
@@ -308,24 +299,25 @@ JSValue nativeToComp(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
     PrAffine2 t = prAffine2Identity();
     prAffine2FromMatrix4(&m, &t);
     const float values[6] = {t.a, t.b, t.c, t.d, t.e, t.f};
-    return floatsValue(ctx, values, 6, LottieRole_None);
+    return prJsCallReturn(call, floatsValue(prJsCallRealm(call), values, 6, LottieRole_None));
 }
 
-JSValue nativeFrameRate(JSContext* ctx, JSValueConst, int, JSValueConst*) {
-    return JS_NewFloat64(ctx, animationOf(ctx).info.frameRate);
+bool nativeFrameRate(void*, PrJsCall* call) {
+    return prJsCallReturn(call, prJsNumber(animationOf(call).info.frameRate));
 }
 
-JSValue nativeRoles(JSContext* ctx, JSValueConst, int, JSValueConst*) {
-    JSValue roles = JS_NewObject(ctx);
+bool nativeRoles(void*, PrJsCall* call) {
+    PrJsHeap* heap = heapOf(call);
+    PrJsObject* roles = prJsObjectCreate(heap);
     for (const RoleName& r : kRoleNames)
-        JS_SetPropertyStr(ctx, roles, r.accessor, JS_NewInt32(ctx, r.role));
-    return roles;
+        prJsObjectDefine(heap, roles, r.accessor, prJsNumber(r.role), PrJsAttribute_All);
+    return prJsCallReturn(call, prJsObjectValue(roles));
 }
 
 struct Native {
     const char* name;
-    JSCFunction* function;
-    int length;
+    PrJsNativeFn function;
+    uint32_t length;
 };
 
 constexpr Native kNatives[] = {
@@ -343,14 +335,12 @@ constexpr Native kNatives[] = {
 constexpr const char* kCompile = "(function (source) { return new Function('$scope', 'with ($scope) {\\n' + source + '\\n}\\n'"
     " + 'return typeof $bm_rt === \"undefined\" ? undefined : $bm_rt;');})";
 
-JSValue run(JSContext* ctx, const char* source) {
-    PrStringView sourceView = source;
-    return JS_Eval(ctx, source, sourceView.size, "<lottie>", JS_EVAL_TYPE_GLOBAL);
-}
-
-JSValue takeException(JSContext* ctx) {
-    JS_FreeValue(ctx, JS_GetException(ctx));
-    return JS_UNDEFINED;
+// Runs a script of the evaluator's realm, and writes its completion value, or drops what it threw.
+bool run(LottieExpressions& e, const char* source, PrJsValue* out) {
+    if (prJsEvaluate(e.realm, source, "<lottie>", 1, out))
+        return true;
+    prJsExceptionTake(e.heap);
+    return false;
 }
 
 LottieExpressions* create(const LottieAnimation& a) {
@@ -366,78 +356,82 @@ LottieExpressions* create(const LottieAnimation& a) {
         e->valueOf.push(kLottieNone);
         e->answered.push(0);
     }
-    e->runtime = JS_NewRuntime2(&kExpressionAllocator, nullptr);
-    JS_SetMaxStackSize(e->runtime, kExpressionStackSize);
     // Expressions get only the language's built-in objects. With no host APIs, an expression gives the same value for
     // the same frame.
-    e->ctx = JS_NewContextRaw(e->runtime);
-    if (e->ctx == nullptr || JS_AddIntrinsicBaseObjects(e->ctx) || JS_AddIntrinsicEval(e->ctx) ||
-            JS_AddIntrinsicRegExp(e->ctx) || JS_AddIntrinsicJSON(e->ctx) || JS_AddIntrinsicMapSet(e->ctx) ||
-            JS_AddIntrinsicTypedArrays(e->ctx))
-        PR_FATAL("out of memory for a Lottie expression context");
-    JS_SetContextOpaque(e->ctx, e);
-    JSValue natives = JS_NewObject(e->ctx);
-    for (const Native& n : kNatives)
-        JS_SetPropertyStr(e->ctx, natives, n.name, JS_NewCFunction(e->ctx, n.function, n.name, n.length));
-    JSValue prelude = run(e->ctx, kExpressionPrelude);
-    JSValue global = JS_GetGlobalObject(e->ctx);
-    JSValue args[2] = {global, natives};
-    e->evaluate = JS_IsException(prelude) ? takeException(e->ctx) : JS_Call(e->ctx, prelude, JS_UNDEFINED, 2, args);
-    if (JS_IsException(e->evaluate))
-        e->evaluate = takeException(e->ctx);
-    JS_FreeValue(e->ctx, prelude);
-    JS_FreeValue(e->ctx, global);
-    JS_FreeValue(e->ctx, natives);
-    e->compile = run(e->ctx, kCompile);
+    e->heap = prJsHeapCreate();
+    const PrJsRealmDesc desc = {.hostContext = e};
+    e->realm = prJsRealmCreate(e->heap, &desc);
+    uint32_t scope = prJsScopeBegin(e->heap);
+    PrJsObject* natives = prJsObjectCreate(e->heap);
+    for (const Native& n : kNatives) {
+        PrJsObject* function = prJsObjectCreateFunction(e->realm, n.name, n.length, n.function, nullptr);
+        prJsObjectDefine(e->heap, natives, n.name, prJsObjectValue(function), PrJsAttribute_All);
+    }
+    PrJsValue prelude = prJsUndefined();
+    PrJsValue evaluator = prJsUndefined();
+    PrJsValue args[2] = {prJsObjectValue(prJsRealmGlobal(e->realm)), prJsObjectValue(natives)};
+    if (run(*e, kExpressionPrelude, &prelude)) {
+        if (prJsCall(e->realm, prelude, prJsUndefined(), args, 2, &evaluator))
+            e->evaluate = prJsRootCreate(e->heap, evaluator);
+        else
+            prJsExceptionTake(e->heap);
+    }
+    PrJsValue compile = prJsUndefined();
+    if (run(*e, kCompile, &compile))
+        e->compile = prJsRootCreate(e->heap, compile);
+    prJsScopeEnd(e->heap, scope);
     return e;
 }
 
-// Returns the property's compiled expression, or undefined if it does not compile.
-JSValue functionFor(LottieExpressions& e, uint32_t property) {
+// Returns the property's compiled expression, or null if it does not compile.
+PrJsRoot* PR_NULLABLE functionFor(LottieExpressions& e, uint32_t property) {
     uint32_t& slot = e.functionOf.data[property];
     if (slot != kLottieNone)
         return e.functions.data[slot];
     const LottieAnimation& a = *e.animation;
     const LottieProperty& p = a.properties.data[property];
-    JSValue text = JS_NewStringLen(e.ctx, a.strings.data + p.expression, p.expressionSize);
-    JSValue function = JS_Call(e.ctx, e.compile, JS_UNDEFINED, 1, &text);
-    JS_FreeValue(e.ctx, text);
-    if (JS_IsException(function))
-        function = takeException(e.ctx);
+    PrJsRoot* compiled = nullptr;
+    if (e.compile != nullptr) {
+        uint32_t scope = prJsScopeBegin(e.heap);
+        PrJsValue text = prJsString(e.heap, PrStringView{a.strings.data + p.expression, p.expressionSize});
+        PrJsValue function = prJsUndefined();
+        if (prJsCall(e.realm, prJsRootValue(e.compile), prJsUndefined(), &text, 1, &function))
+            compiled = prJsRootCreate(e.heap, function);
+        else
+            prJsExceptionTake(e.heap);
+        prJsScopeEnd(e.heap, scope);
+    }
     slot = e.functions.count;
-    e.functions.push(function);
-    return function;
+    e.functions.push(compiled);
+    return compiled;
 }
 
 // Reads the result into `value`: a number, an array or a path of `dims` floats. Returns false for anything else.
-bool readResult(JSContext* ctx, JSValueConst result, float* value, uint32_t dims) {
-    if (JS_IsNumber(result)) {
-        double v = 0;
-        JS_ToFloat64(ctx, &v, result);
-        value[0] = float(v);
+bool readResult(LottieExpressions& e, PrJsValue answer, float* value, uint32_t dims) {
+    if (prJsValueIsNumber(answer)) {
+        value[0] = float(prJsValueNumber(answer));
         return true;
     }
-    JSValue array;
-    if (JS_IsObject(result) && !JS_IsArray(result))
-        array = JS_GetPropertyStr(ctx, result, "$path");
-    else
-        array = JS_DupValue(ctx, result);
-    if (!JS_IsArray(array)) {
-        JS_FreeValue(ctx, array);
+    PrJsValue array = answer;
+    bool isArray = false;
+    if (!prJsValueIsArray(e.realm, answer, &isArray))
         return false;
-    }
+    if (!isArray && prJsValueObject(answer) != nullptr &&
+            (!prJsValueProperty(e.realm, answer, "$path", &array) || !prJsValueIsArray(e.realm, array, &isArray)))
+        return false;
+    if (!isArray)
+        return false;
+    PrJsValue count = prJsUndefined();
     uint32_t length = 0;
-    JSValue count = JS_GetPropertyStr(ctx, array, "length");
-    JS_ToUint32(ctx, &length, count);
-    JS_FreeValue(ctx, count);
+    if (!prJsValueProperty(e.realm, array, "length", &count) || !prJsValueToUint32(e.realm, count, &length))
+        return false;
     for (uint32_t i = 0; i < length && i < dims; ++i) {
-        JSValue item = JS_GetPropertyUint32(ctx, array, i);
+        PrJsValue item = prJsUndefined();
         double v = 0;
-        if (JS_ToFloat64(ctx, &v, item) == 0)
-            value[i] = float(v);
-        JS_FreeValue(ctx, item);
+        if (!prJsValueIndex(e.realm, array, i, &item) || !prJsValueToNumber(e.realm, item, &v))
+            return false;
+        value[i] = float(v);
     }
-    JS_FreeValue(ctx, array);
     return true;
 }
 
@@ -446,24 +440,30 @@ bool readResult(JSContext* ctx, JSValueConst result, float* value, uint32_t dims
 bool evaluate(LottieExpressions& e, uint32_t property, double frame, float* value) {
     const LottieAnimation& a = *e.animation;
     const LottieProperty& p = a.properties.data[property];
-    JSValue function = functionFor(e, property);
-    if (JS_IsUndefined(function) || JS_IsUndefined(e.evaluate))
+    PrJsRoot* function = functionFor(e, property);
+    if (function == nullptr || e.evaluate == nullptr)
         return false;
-    JSValue args[4] = {
-        JS_DupValue(e.ctx, function), JS_NewInt32(e.ctx, int32_t(p.node)),
-        JS_NewFloat64(e.ctx, secondsOf(a, frame)),
-        floatsValue(e.ctx, value, p.dims, a.nodes.data[p.node].role),
+    uint32_t scope = prJsScopeBegin(e.heap);
+    PrJsValue args[4] = {
+        prJsRootValue(function),
+        prJsNumber(double(p.node)),
+        prJsNumber(secondsOf(a, frame)),
+        floatsValue(e.realm, value, p.dims, a.nodes.data[p.node].role),
     };
-    JSValue result = JS_Call(e.ctx, e.evaluate, JS_UNDEFINED, 4, args);
-    for (JSValue& arg : args)
-        JS_FreeValue(e.ctx, arg);
-    bool read = false;
-    if (JS_IsException(result))
-        takeException(e.ctx);
-    else if (!JS_IsUndefined(result))
-        read = readResult(e.ctx, result, value, p.dims);
-    JS_FreeValue(e.ctx, result);
-    return read;
+    // The value is read into a copy, so that one that does not read leaves `value` as it was.
+    RawArray<float> read;
+    read.resize(p.dims);
+    prMemCopy(read.data, value, p.dims * sizeof(float));
+    PrJsValue answer = prJsUndefined();
+    bool ok = prJsCall(e.realm, prJsRootValue(e.evaluate), prJsUndefined(), args, 4, &answer) &&
+        !prJsValueIsUndefined(answer) && readResult(e, answer, read.data, p.dims);
+    if (prJsExceptionPending(e.heap))
+        prJsExceptionTake(e.heap);
+    if (ok)
+        prMemCopy(value, read.data, p.dims * sizeof(float));
+    read.reset();
+    prJsScopeEnd(e.heap, scope);
+    return ok;
 }
 
 } // namespace
@@ -498,17 +498,16 @@ void lottieExpressionsDestroy(LottieExpressions* PR_NULLABLE expressions) {
         return;
     LottieExpressions& e = *expressions;
     for (uint32_t i = 0; i < e.functions.count; ++i)
-        JS_FreeValue(e.ctx, e.functions.data[i]);
+        prJsRootDestroy(e.functions.data[i]);
     e.functions.reset();
     e.functionOf.reset();
     e.frameOf.reset();
     e.valueOf.reset();
     e.answered.reset();
     e.values.reset();
-    JS_FreeValue(e.ctx, e.compile);
-    JS_FreeValue(e.ctx, e.evaluate);
-    JS_FreeContext(e.ctx);
-    JS_FreeRuntime(e.runtime);
+    prJsRootDestroy(e.compile);
+    prJsRootDestroy(e.evaluate);
+    prJsHeapDestroy(e.heap);
     prMemoryFree(expressions);
 }
 

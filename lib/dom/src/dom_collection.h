@@ -17,6 +17,7 @@ namespace pr_impl {
 // The filter that selects the elements a collection holds.
 enum {
     DomCollectionFilter_QualifiedName,   // dom/#concept-getelementsbytagname
+    DomCollectionFilter_LocalName,       // dom/#concept-getelementsbytagnamens
     DomCollectionFilter_ClassNames,      // dom/#concept-getelementsbyclassname
     DomCollectionFilter_Children,        // the element children (dom/#dom-parentnode-children)
 
@@ -75,17 +76,26 @@ struct DomCollectionCache {
 // tree. The collection holds a reference to its root.
 struct DomHtmlCollection {
     PrDomNode* root;
-    PrRawString text;                  // the qualified name, or the class names
+    PrRawString text;                  // the qualified name, the local name, or the class names
+    PrRawString space;                 // the namespace of a local name, "*" for any, or the null string for none
     DomCollectionFilter filter;
     mutable DomCollectionCache cache;
 };
 
-// Creates a collection of the elements under `root` that `filter` accepts, with `text` as the filter's argument.
-PrDomHtmlCollection* domHtmlCollectionCreate(PrDomNode* root, DomCollectionFilter filter, PrStringView text);
+// Creates a collection of the elements under `root` that `filter` accepts, with `text` as the filter's argument, and
+// `space` as the namespace of DomCollectionFilter_LocalName's local name.
+PrDomHtmlCollection* domHtmlCollectionCreate(PrDomNode* root, DomCollectionFilter filter, PrStringView text,
+    PrStringView space = {});
 
 // Return the number of elements in the collection, and the element at `index` or null past the end.
 uint32_t domHtmlCollectionLength(const PrDomHtmlCollection* collection);
 PrDomElement* PR_NULLABLE domHtmlCollectionItem(const PrDomHtmlCollection* collection, uint32_t index);
+
+// Return the number of elements in an element's own collection that `filter` selects, as a form's controls or a
+// select's options, and the element at `index` or null past the end. The element's state keeps where the last read
+// reached, as a collection's cache does, so that reading the elements in turn walks the tree once.
+uint32_t domOwnCollectionLength(PrDomElement* root, DomCollectionFilter filter);
+PrDomElement* PR_NULLABLE domOwnCollectionItem(PrDomElement* root, DomCollectionFilter filter, uint32_t index);
 
 // Returns the first element whose ID is `name` or, for an HTML element, whose name attribute is `name`. Returns null
 // for the empty string (dom/#dom-htmlcollection-nameditem-key).

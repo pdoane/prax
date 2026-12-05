@@ -137,7 +137,7 @@ void releaseFetchValues(JSContext* ctx, JsHtmlFetch* fetch) {
 // Called once the browsing context has the response to a fetch(), or failed to fetch it. Resolves the fetch's promise
 // with a Response, or rejects it with a TypeError for a network error. A fetch whose document is gone is dropped
 // unsettled.
-void fetched(void* PR_NULLABLE context, const PrFetchResponse* response) {
+void fetched(void* PR_NULLABLE context, const PrFetchResult* response) {
     JsHtmlFetch* fetch = static_cast<JsHtmlFetch*>(context);
     JsHtmlRealm* realm = fetch->realm;
     if (realm->engine == nullptr) {
@@ -892,10 +892,12 @@ bool evaluate(void* context, PrHtmlPage*, PrStringView source, PrRawString* out)
     return isString;
 }
 
-void microtask(void* context, PrHtmlPage*, void (*run)(void* data), void* data) {
+bool microtask(void* context, PrHtmlPage*, void (*run)(void* data), void (*)(void* data), void* data) {
     JsHtmlRealm* realm = static_cast<JsHtmlRealm*>(context);
-    if (realm->engine != nullptr)
-        jsEnqueueNative(realm->ctx, run, data);
+    if (realm->engine == nullptr)
+        return false;
+    jsEnqueueNative(realm->ctx, run, data);
+    return true;
 }
 
 PrHtmlHost engineHost(JsHtmlEngine* engine, const PrHtmlHost* host, bool scripting);

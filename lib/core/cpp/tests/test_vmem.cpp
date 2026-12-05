@@ -1,8 +1,24 @@
 #include "pr/reserved_array.h"
+#include "pr/vmem.h"
 
 #include "tools/harness/test.h"
 
 using namespace pr_impl;
+
+TEST_CASE("a range inside a reservation is committed, decommitted and committed again as zero") {
+    constexpr size_t kRange = size_t(1) << 16;
+    uint8_t* base = static_cast<uint8_t*>(prVmemReserve(4 * kRange));
+    uint8_t* range = base + 2 * kRange;
+    prVmemCommit(range, kRange);
+    CHECK(range[0] == 0);
+    range[0] = 1;
+    range[kRange - 1] = 2;
+    prVmemDecommit(range, kRange);
+    prVmemCommit(range, kRange);
+    CHECK(range[0] == 0);
+    CHECK(range[kRange - 1] == 0);
+    prVmemFree(base, 4 * kRange);
+}
 
 TEST_CASE("a reservation is committed as it fills, and never moves") {
     ReservedArray<uint32_t> array;

@@ -10,13 +10,17 @@ pr_library(mathml INCLUDE include
 )
 target_link_libraries(pr_mathml PUBLIC prax::dom PRIVATE prax::core_cpp prax::css prax::layout prax::text prax::unicode)
 
-if (PR_JS)
-    pr_library(mathml_quickjs INCLUDE quickjs/include
-        quickjs/src/mathml_quickjs.cpp
-    )
-    target_link_libraries(pr_mathml_quickjs PUBLIC prax::mathml prax::quickjs prax::css_quickjs prax::dom_quickjs
-                                            PRIVATE prax::core_quickjs_cpp prax::webidl_quickjs_cpp)
-endif()
+pr_library(mathml_quickjs INCLUDE quickjs/include
+    quickjs/src/mathml_quickjs.cpp
+)
+target_link_libraries(pr_mathml_quickjs PUBLIC prax::mathml prax::quickjs prax::css_quickjs prax::dom_quickjs
+                                        PRIVATE prax::core_quickjs_cpp prax::webidl_quickjs_cpp)
+
+# MathML's elements in lib/js.
+pr_library(mathml_js INCLUDE js/include
+    js/src/mathml_js.cpp
+)
+target_link_libraries(pr_mathml_js PUBLIC prax::mathml prax::js prax::dom_js PRIVATE prax::core_cpp)
 
 if (PR_DEVELOP)
     pr_module_tests(mathml

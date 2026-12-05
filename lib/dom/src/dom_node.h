@@ -32,7 +32,7 @@ PR_SIZE_AUDIT(DomText, 128);
 PR_SIZE_AUDIT(DomComment, 128);
 PR_SIZE_AUDIT(DomProcessingInstruction, 160);
 PR_SIZE_AUDIT(DomDocumentType, 192);
-PR_SIZE_AUDIT(DomDocument, 664);
+PR_SIZE_AUDIT(DomDocument, 680);
 
 // Returns the fragment that a template element holds (html/#the-template-element), or null for any other element.
 inline PrDomNode* PR_NULLABLE domElementContents(const PrDomElement* element) {
@@ -132,6 +132,9 @@ PrDomEventTarget* PR_NULLABLE domEventHandlerTarget(PrDomEventTarget* target, Pr
 // Calls `visit` with the node, its shadow-including descendants, and the attributes of those that are elements.
 void domVisitSubtree(PrDomNode* root, void (*visit)(void* context, PrDomNode* node), void* context);
 
+// Returns the document that the node was made in (prDomNodeCreationDocument).
+PrDomDocument* domNodeCreationDocument(PrDomNode* node);
+
 // Adds or releases a reference to the document for an object that is not a node, such as a live range.
 void domDocumentRetain(PrDomDocument* document);
 void domDocumentRelease(PrDomDocument* PR_NULLABLE document);
@@ -206,6 +209,10 @@ void domScriptParserCreated(PrDomElement* element, bool fragment);
 
 // Returns the state that only some elements have, creating it on first use.
 DomElementState* domElementState(PrDomElement* element);
+
+// Gives the document a tree version that no document has had (PrDomDocument::treeVersion), as a change to its tree, or
+// a node's move into or out of it, makes the caches of its collections stale.
+void domTreeChanged(PrDomDocument* document);
 
 // Returns the shadow root that the element hosts, or null if it hosts none.
 inline PrDomShadowRoot* PR_NULLABLE domShadowRootOfHost(const PrDomElement* element) {

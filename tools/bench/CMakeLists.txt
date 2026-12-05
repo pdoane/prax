@@ -8,6 +8,10 @@ target_link_libraries(image_bench PRIVATE prax::compress_select prax::image_sele
 # ./dev.sh bench numbers runs.
 pr_harness(number_bench prax::core_cpp number_bench.cpp)
 
+# What running JavaScript costs in lib/js, beside QuickJS on the same scripts, which ./dev.sh bench js runs.
+pr_harness(js_bench prax::js js_bench.cpp)
+target_link_libraries(js_bench PRIVATE prax::quickjs)
+
 # The reference libraries of Deflate and Brotli, which compress_bench compares lib/compress with, built from their
 # sources for the development build alone: zlib without its gzip file functions, and Brotli's decoder and encoder.
 # Zstandard's is tools/suite/zstd's.
@@ -55,6 +59,21 @@ target_link_libraries(text_view_bench PRIVATE prax::draw_select prax::gpu_select
 target_link_libraries(text_view_bench PRIVATE prax::syntax_select)
 target_link_libraries(text_view_bench PRIVATE prax::text_harfbuzz)
 target_compile_definitions(text_view_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
+
+# The wasm-engines benchmark (./dev.sh bench wasm-engines), which runs the same modules in lib/wasm's interpreter and in
+# wasm3's, built from its core sources without its WASI and libc bindings.
+pr_dependency_available(wasm3)
+add_library(wasm3 STATIC
+    ${wasm3_SOURCE_DIR}/source/m3_bind.c ${wasm3_SOURCE_DIR}/source/m3_code.c ${wasm3_SOURCE_DIR}/source/m3_compile.c
+    ${wasm3_SOURCE_DIR}/source/m3_core.c ${wasm3_SOURCE_DIR}/source/m3_emit.c ${wasm3_SOURCE_DIR}/source/m3_env.c
+    ${wasm3_SOURCE_DIR}/source/m3_exec.c ${wasm3_SOURCE_DIR}/source/m3_function.c ${wasm3_SOURCE_DIR}/source/m3_info.c
+    ${wasm3_SOURCE_DIR}/source/m3_module.c ${wasm3_SOURCE_DIR}/source/m3_optimize.c
+    ${wasm3_SOURCE_DIR}/source/m3_parse.c)
+target_include_directories(wasm3 SYSTEM PUBLIC ${wasm3_SOURCE_DIR}/source)
+pr_third_party(wasm3)
+
+pr_harness(wasm_bench prax::wasm wasm_bench.cpp)
+target_link_libraries(wasm_bench PRIVATE wasm3)
 
 # The vterm benchmark (./dev.sh bench vterm), which writes the same program output to lib/vterm and to libvterm.
 # libvterm is built from its sources, as its Makefile builds them.
@@ -151,41 +170,39 @@ target_link_libraries(text_yoga_check PRIVATE prax::text_harfbuzz)
 target_compile_definitions(text_yoga_check PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
 pr_add_test(text_yoga_check COMMAND text_yoga_check)
 
-if (PR_JS)
-    # What the editor's frames cost, by stage, on the platform's device, over fixtures of the benchmark's own: the
-    # editor in Studio Kit's widgets, and in lib/ui's elements and components. ./dev.sh bench ui runs it.
-    add_executable(editor_bench
-        editor_bench/main.cpp
-        editor_bench/host.cpp
-        editor_bench/editor_state.cpp
-        editor_bench/editor_view.cpp
-        editor_bench/element_view.cpp
-        editor_bench/element_widgets.cpp
-        editor_bench/hud.cpp
-    )
-    target_include_directories(editor_bench PRIVATE ${PROJECT_SOURCE_DIR})
-    target_link_libraries(editor_bench PRIVATE prax::gpu_select prax::studio_kit prax::studio_icons prax::app harness
-                                               harness_png prax::text
-                                               prax::font_bundle
-                                               prax::draw prax::gpu prax::layout prax::ui
-                                               prax::ui_cpp prax::font prax::color prax::core_cpp
-                                               pr_warnings)
-    target_link_libraries(editor_bench PRIVATE prax::text_harfbuzz)
-    target_link_libraries(editor_bench PRIVATE prax::draw_fragment)
-    pr_font_bundle_resources(editor_bench Complete)
+# What the editor's frames cost, by stage, on the platform's device, over fixtures of the benchmark's own: the
+# editor in Studio Kit's widgets, and in lib/ui's elements and components. ./dev.sh bench ui runs it.
+add_executable(editor_bench
+    editor_bench/main.cpp
+    editor_bench/host.cpp
+    editor_bench/editor_state.cpp
+    editor_bench/editor_view.cpp
+    editor_bench/element_view.cpp
+    editor_bench/element_widgets.cpp
+    editor_bench/hud.cpp
+)
+target_include_directories(editor_bench PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(editor_bench PRIVATE prax::gpu_select prax::studio_kit prax::studio_icons prax::app harness
+                                           harness_png prax::text
+                                           prax::font_bundle
+                                           prax::draw prax::gpu prax::layout prax::ui
+                                           prax::ui_cpp prax::font prax::color prax::core_cpp
+                                           pr_warnings)
+target_link_libraries(editor_bench PRIVATE prax::text_harfbuzz)
+target_link_libraries(editor_bench PRIVATE prax::draw_fragment)
+pr_font_bundle_resources(editor_bench Complete)
 
-    # What a long document costs to load, scroll, hover, navigate and resize. ./dev.sh bench long-doc runs it.
-    add_executable(doc_bench doc_bench.cpp)
-    target_link_libraries(doc_bench PRIVATE prax::compress_select prax::image_select prax::gpu_select prax::html
-                                    prax::draw prax::gpu harness prax::font_bundle prax::font prax::css prax::layout
-                                    prax::fetch prax::fetch_select prax::task pr_warnings)
-    target_link_libraries(doc_bench PRIVATE prax::font_select)
-    target_link_libraries(doc_bench PRIVATE prax::text_harfbuzz)
-    target_link_libraries(doc_bench PRIVATE prax::net_null)
-    target_link_libraries(doc_bench PRIVATE prax::task_select)
-    target_link_libraries(doc_bench PRIVATE prax::draw_fragment)
-    pr_font_bundle_resources(doc_bench Complete)
-endif()
+# What a long document costs to load, scroll, hover, navigate and resize. ./dev.sh bench long-doc runs it.
+add_executable(doc_bench doc_bench.cpp)
+target_link_libraries(doc_bench PRIVATE prax::compress_select prax::image_select prax::gpu_select prax::html
+                                        prax::draw prax::gpu harness prax::font_bundle prax::font prax::css
+                                        prax::layout prax::fetch prax::fetch_select prax::task pr_warnings)
+target_link_libraries(doc_bench PRIVATE prax::font_select)
+target_link_libraries(doc_bench PRIVATE prax::text_harfbuzz)
+target_link_libraries(doc_bench PRIVATE prax::net_null)
+target_link_libraries(doc_bench PRIVATE prax::task_select)
+target_link_libraries(doc_bench PRIVATE prax::draw_fragment)
+pr_font_bundle_resources(doc_bench Complete)
 
 # What each drawing of draw_features costs to record and render with each backend, which needs the examples' drawings.
 # ./dev.sh bench draw runs it.

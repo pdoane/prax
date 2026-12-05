@@ -14,9 +14,13 @@ Reads the Unicode Character Database and emits:
                         scripts, joining types, vertical orientations, general categories, combining classes,
                         uppercase and lowercase mappings and case foldings
     unicode_normalization_data.cpp
-                        the canonical decompositions and primary composites that normalization reads
+                        the canonical and compatibility decompositions and primary composites that normalization
+                        reads
     unicode_idna_data.cpp
                         the IDNA Mapping Table of UTS #46
+    unicode_property_data.cpp
+                        the properties that unicode_property.h declares: the code points of each property that
+                        ECMAScript's property escapes name, by their names
 
 Usage: python3 -m tools.gen.gen_unicode [--ucd DIR] [--out DIR]
 """
@@ -88,7 +92,7 @@ EMOJI_FLAGS = {"Emoji": "PrUnicodeFlag_Emoji", "Emoji_Presentation": "PrUnicodeF
 FLAG_BITS = {"Emoji": 0, "Emoji_Presentation": 1, "Emoji_Modifier": 2, "Emoji_Modifier_Base": 3,
              "Emoji_Component": 4, "Extended_Pictographic": 5, "Lowercase": 6, "Uppercase": 7,
              "Default_Ignorable_Code_Point": 8, "Mark": 9, "Cased": 10, "Case_Ignorable": 11, "Soft_Dotted": 12,
-             "Variation_Selector": 13, "East_Asian_Wide": 14}
+             "Variation_Selector": 13, "East_Asian_Wide": 14, "ID_Start": 15, "ID_Continue": 16}
 
 MAX_CODE_POINT = 0x10FFFF
 
@@ -491,6 +495,44 @@ def case_folding(path):
     return sorted(mappings.items())
 
 
+def simple_uppercase(unicode_data):
+    """Returns the simple uppercase mapping of every code point that has one: UnicodeData's single code point."""
+    mappings = {}
+    with open(unicode_data, encoding="utf-8") as f:
+        for line in f:
+            parts = line.rstrip("\n").split(";")
+            if parts[UPPERCASE[0]]:
+                mappings[int(parts[0], 16)] = int(parts[UPPERCASE[0]], 16)
+    return sorted(mappings.items())
+
+
+def simple_folding(path):
+    """Returns the simple case folding of every code point that does not fold to itself: the mappings of status C and
+    S."""
+    mappings = {}
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            parts = [part.strip() for part in line.split("#", 1)[0].split(";")]
+            if len(parts) < 3 or parts[1] not in ("C", "S"):
+                continue
+            mappings[int(parts[0], 16)] = int(parts[2], 16)
+    return sorted(mappings.items())
+
+
+def case_orbits(simple_folds):
+    """Returns, for every code point that shares its simple case folding with another, the next code point of that set
+    in ascending order, the last leading back to the first."""
+    sets = {}
+    for code_point, folded in simple_folds:
+        sets.setdefault(folded, {folded}).add(code_point)
+    following = {}
+    for members in sets.values():
+        ordered = sorted(members)
+        for i, code_point in enumerate(ordered):
+            following[code_point] = ordered[(i + 1) % len(ordered)]
+    return sorted(following.items())
+
+
 def mapping_lookup(function, prefix):
     """Returns the definition of `function`, which writes the mapping of a code point from the tables <prefix>From and
     <prefix>To, or the code point itself if they do not hold it."""
@@ -515,9 +557,11 @@ def single_lookup(function, prefix):
 
 
 def canonical(unicode_data):
-    """Returns the canonical decomposition mapping of each code point that has one, one level deep, and the
-    Canonical_Combining_Class of each code point whose class is not zero."""
+    """Returns the canonical decomposition mapping of each code point that has one, one level deep, the compatibility
+    decomposition mapping of each code point whose mapping is tagged, one level deep, and the Canonical_Combining_Class
+    of each code point whose class is not zero."""
     decompositions = {}
+    compatibility = {}
     classes = {}
     with open(unicode_data, encoding="utf-8") as f:
         for line in f:
@@ -528,15 +572,21 @@ def canonical(unicode_data):
             parts = fields[5].split()
             if parts and not parts[0].startswith("<"):
                 decompositions[code_point] = [int(part, 16) for part in parts]
-    return decompositions, classes
+            elif parts:
+                compatibility[code_point] = [int(part, 16) for part in parts[1:]]
+    return decompositions, compatibility, classes
 
 
 def emit_normalization(path, ucd):
-    decompositions, classes = canonical(os.path.join(ucd, "UnicodeData.txt"))
+    decompositions, compatibility, classes = canonical(os.path.join(ucd, "UnicodeData.txt"))
 
     def full(code_point):
         parts = decompositions.get(code_point)
         return [code_point] if parts is None else [c for part in parts for c in full(part)]
+
+    def full_compatibility(code_point):
+        parts = decompositions.get(code_point, compatibility.get(code_point))
+        return [code_point] if parts is None else [c for part in parts for c in full_compatibility(part)]
 
     excluded = set()
     with open(os.path.join(ucd, "CompositionExclusions.txt"), encoding="utf-8") as f:
@@ -556,6 +606,14 @@ def emit_normalization(path, ucd):
     for code_point in decomposed:
         pool += full(code_point)
         starts.append(len(pool))
+    # The code points whose full compatibility decomposition is not their full canonical one: a tagged mapping, or one
+    # that a tagged mapping in it changes.
+    compatible = sorted(cp for cp in set(decompositions) | set(compatibility) if full_compatibility(cp) != full(cp))
+    compatible_starts = [0]
+    compatible_pool = []
+    for code_point in compatible:
+        compatible_pool += full_compatibility(code_point)
+        compatible_starts.append(len(compatible_pool))
     head = [NORMALIZATION_BANNER, '\n#include "unicode/src/unicode_normalization.h"\n\n#include "pr/count_of.h"\n'
             '#include "pr/search.h"\n']
     body = ["\nnamespace {\n",
@@ -565,6 +623,11 @@ def emit_normalization(path, ucd):
             "next\n// start ends it.\n",
             table("constexpr uint16_t kDecompositionStarts[]", starts, 16),
             table("constexpr uint32_t kDecompositions[]", ["0x%05x" % cp for cp in pool], 8),
+            "\n// The code points whose full compatibility decomposition differs from their full canonical one, in "
+            "order, and\n// where each one's starts in kCompatibilityDecompositions. The next start ends it.\n",
+            table("constexpr uint32_t kCompatibilityDecomposed[]", ["0x%05x" % cp for cp in compatible], 8),
+            table("constexpr uint16_t kCompatibilityStarts[]", compatible_starts, 16),
+            table("constexpr uint32_t kCompatibilityDecompositions[]", ["0x%05x" % cp for cp in compatible_pool], 8),
             "\n// The pairs that compose to a primary composite, as the first code point << 21 | the second, in order, "
             "and\n// the composite of each pair.\n",
             table("constexpr uint64_t kCompositionPairs[]", ["0x%011x" % key for key, _ in composites], 6),
@@ -576,6 +639,13 @@ def emit_normalization(path, ucd):
             "        return 0;\n"
             "    *out = kDecompositions + kDecompositionStarts[at];\n"
             "    return uint32_t(kDecompositionStarts[at + 1] - kDecompositionStarts[at]);\n}\n",
+            "\nuint32_t unicodeCompatibilityDecomposition(uint32_t codePoint, const uint32_t* PR_NULLABLE* PR_NONNULL "
+            "out) {\n"
+            "    uint32_t at = lowerBound(Span(kCompatibilityDecomposed), codePoint);\n"
+            "    if (at == countOf(kCompatibilityDecomposed) || kCompatibilityDecomposed[at] != codePoint)\n"
+            "        return unicodeDecomposition(codePoint, out);\n"
+            "    *out = kCompatibilityDecompositions + kCompatibilityStarts[at];\n"
+            "    return uint32_t(kCompatibilityStarts[at + 1] - kCompatibilityStarts[at]);\n}\n",
             "\nbool unicodeComposition(uint32_t first, uint32_t second, uint32_t* composite) {\n"
             "    uint64_t key = uint64_t(first) << 21 | second;\n"
             "    uint32_t at = lowerBound(Span(kCompositionPairs), key);\n"
@@ -702,7 +772,8 @@ def emit_data(path, ucd):
                                      else os.path.join(ucd, "emoji-data.txt")):
         for code_point in range(first, last + 1):
             flags[code_point] |= 1 << FLAG_BITS[value]
-    for case in ("Lowercase", "Uppercase", "Default_Ignorable_Code_Point", "Cased", "Case_Ignorable"):
+    for case in ("Lowercase", "Uppercase", "Default_Ignorable_Code_Point", "Cased", "Case_Ignorable", "ID_Start",
+                 "ID_Continue"):
         for first, last, _ in ranges(os.path.join(ucd, "DerivedCoreProperties.txt"), case):
             for code_point in range(first, last + 1):
                 flags[code_point] |= 1 << FLAG_BITS[case]
@@ -752,13 +823,16 @@ def emit_data(path, ucd):
     kana = small_kana(os.path.join(ucd, "UnicodeData.txt"))
     variants = math_variants(os.path.join(ucd, "UnicodeData.txt"))
     folded = case_folding(os.path.join(ucd, "CaseFolding.txt"))
+    simple_upper = simple_uppercase(os.path.join(ucd, "UnicodeData.txt"))
+    simple_folded = simple_folding(os.path.join(ucd, "CaseFolding.txt"))
+    orbits = case_orbits(simple_folded)
     category_index = {short: i for i, (short, _) in enumerate(GENERAL_CATEGORIES)}
     categories = fill("Cn", ranges(os.path.join(ucd, "DerivedGeneralCategory.txt")))
     unknown = set(categories) - set(category_index)
     if unknown:
         raise SystemExit("gen_unicode: General_Category values PrUnicodeGeneralCategory lacks: %s"
                          % ", ".join(sorted(unknown)))
-    _, combining = canonical(os.path.join(ucd, "UnicodeData.txt"))
+    _, _, combining = canonical(os.path.join(ucd, "UnicodeData.txt"))
     classes = [0] * (MAX_CODE_POINT + 1)
     for code_point, value in combining.items():
         classes[code_point] = value
@@ -778,7 +852,7 @@ def emit_data(path, ucd):
             staged("Grapheme", [grapheme_index[v] for v in grapheme], "uint8_t", "%d", 32),
             staged("Word", [word_index[v] for v in word], "uint8_t", "%d", 32),
             staged("IndicConjunct", [incb_index[v] for v in incb], "uint8_t", "%d", 32),
-            staged("Flag", flags, "uint16_t", "0x%04x", 12),
+            staged("Flag", flags, "uint32_t", "0x%05x", 12),
             staged("Script", [script_index[codes[v]] for v in scripts], "uint8_t", "%d", 24),
             staged("ScriptExtension", extension_of, index_type(len(extension_sets) + 1), "%d", 32),
             staged("Joining", [joining_members.index(JOINING[v]) for v in joining], "uint8_t", "%d", 32),
@@ -818,6 +892,15 @@ def emit_data(path, ucd):
             "the bits\n// above its 21, in order, and that form.\n",
             table("constexpr uint32_t kMathFrom[]", ["0x%07x" % cp for cp, _ in variants], 8),
             table("constexpr uint32_t kMathTo[]", ["0x%06x" % m for _, m in variants], 8),
+            "\n// Code points whose simple uppercase differs from themselves, in order, and that uppercase.\n",
+            table("constexpr uint32_t kSimpleUpperFrom[]", ["0x%06x" % cp for cp, _ in simple_upper], 8),
+            table("constexpr uint32_t kSimpleUpperTo[]", ["0x%06x" % m for _, m in simple_upper], 8),
+            "\n// Code points that do not fold to themselves, in order, and their simple case foldings.\n",
+            table("constexpr uint32_t kSimpleFoldFrom[]", ["0x%06x" % cp for cp, _ in simple_folded], 8),
+            table("constexpr uint32_t kSimpleFoldTo[]", ["0x%06x" % m for _, m in simple_folded], 8),
+            "\n// Code points that share their simple case folding with others, in order, and the next of them.\n",
+            table("constexpr uint32_t kOrbitFrom[]", ["0x%06x" % cp for cp, _ in orbits], 8),
+            table("constexpr uint32_t kOrbitTo[]", ["0x%06x" % m for _, m in orbits], 8),
             "\n// Code points that do not fold to themselves, in order, and their full case foldings: up to three code "
             "points,\n// padded with zeros.\n",
             table("constexpr uint32_t kFoldFrom[]", ["0x%06x" % cp for cp, _ in folded], 8),
@@ -861,11 +944,344 @@ def emit_data(path, ucd):
             mapping_lookup("prUnicodeTitlecase", "kTitle"),
             mapping_lookup("prUnicodeFold", "kFold"),
             single_lookup("prUnicodeFullWidth", "kWide"),
+            single_lookup("prUnicodeSimpleUppercase", "kSimpleUpper"),
+            single_lookup("prUnicodeSimpleFold", "kSimpleFold"),
+            "\nconst uint32_t* prUnicodeSimpleFoldSources(uint32_t* count) {\n"
+            "    *count = uint32_t(countOf(kSimpleFoldFrom));\n"
+            "    return kSimpleFoldFrom;\n}\n",
+            single_lookup("prUnicodeCaseOrbitNext", "kOrbit"),
             single_lookup("prUnicodeFullSizeKana", "kKana"),
             "\nuint32_t prUnicodeMathVariant(uint32_t codePoint, PrUnicodeMathVariant variant) {\n"
             "    uint32_t key = uint32_t(variant) << 21 | codePoint;\n"
             "    uint32_t at = lowerBound(Span(kMathFrom), key);\n"
             "    return at != countOf(kMathFrom) && kMathFrom[at] == key ? kMathTo[at] : codePoint;\n}\n"]
+    write(path, namespaced(head, body, public=True))
+
+
+EMOJI_URL = "https://www.unicode.org/Public/17.0.0/emoji/"
+PROPERTY_BANNER = gen_common.banner(__file__, UCD_URL + "PropList.txt", UCD_URL + "DerivedCoreProperties.txt",
+                                    UCD_URL + "emoji/emoji-data.txt", UCD_URL + "DerivedNormalizationProps.txt",
+                                    UCD_URL + "UnicodeData.txt", UCD_URL + "extracted/DerivedGeneralCategory.txt",
+                                    UCD_URL + "Scripts.txt", UCD_URL + "ScriptExtensions.txt",
+                                    UCD_URL + "PropertyValueAliases.txt", EMOJI_URL + "emoji-sequences.txt",
+                                    EMOJI_URL + "emoji-zwj-sequences.txt")
+
+# ECMAScript's properties of strings (ecma262/#table-binary-unicode-properties-of-strings), each a type of UTS #51's
+# sequence files, in the order that their strings are stored. RGI_Emoji is all of them.
+STRING_PROPERTIES = ["Basic_Emoji", "Emoji_Keycap_Sequence", "RGI_Emoji_Modifier_Sequence", "RGI_Emoji_Flag_Sequence",
+                     "RGI_Emoji_Tag_Sequence", "RGI_Emoji_ZWJ_Sequence"]
+
+# ECMAScript's binary properties (ecma262/#table-binary-unicode-properties), each with its alias and the UCD file that
+# lists it. ASCII, Any and Assigned are defined by the table itself, and Bidi_Mirrored is read from UnicodeData.txt.
+ECMA_BINARY = [
+    ("ASCII", None, None), ("ASCII_Hex_Digit", "AHex", "PropList.txt"), ("Alphabetic", "Alpha", "DerivedCoreProperties.txt"),
+    ("Any", None, None), ("Assigned", None, None), ("Bidi_Control", "Bidi_C", "PropList.txt"),
+    ("Bidi_Mirrored", "Bidi_M", None), ("Case_Ignorable", "CI", "DerivedCoreProperties.txt"),
+    ("Cased", None, "DerivedCoreProperties.txt"), ("Changes_When_Casefolded", "CWCF", "DerivedCoreProperties.txt"),
+    ("Changes_When_Casemapped", "CWCM", "DerivedCoreProperties.txt"),
+    ("Changes_When_Lowercased", "CWL", "DerivedCoreProperties.txt"),
+    ("Changes_When_NFKC_Casefolded", "CWKCF", "DerivedNormalizationProps.txt"),
+    ("Changes_When_Titlecased", "CWT", "DerivedCoreProperties.txt"),
+    ("Changes_When_Uppercased", "CWU", "DerivedCoreProperties.txt"), ("Dash", None, "PropList.txt"),
+    ("Default_Ignorable_Code_Point", "DI", "DerivedCoreProperties.txt"), ("Deprecated", "Dep", "PropList.txt"),
+    ("Diacritic", "Dia", "PropList.txt"), ("Emoji", None, "emoji-data.txt"), ("Emoji_Component", "EComp", "emoji-data.txt"),
+    ("Emoji_Modifier", "EMod", "emoji-data.txt"), ("Emoji_Modifier_Base", "EBase", "emoji-data.txt"),
+    ("Emoji_Presentation", "EPres", "emoji-data.txt"), ("Extended_Pictographic", "ExtPict", "emoji-data.txt"),
+    ("Extender", "Ext", "PropList.txt"), ("Grapheme_Base", "Gr_Base", "DerivedCoreProperties.txt"),
+    ("Grapheme_Extend", "Gr_Ext", "DerivedCoreProperties.txt"), ("Hex_Digit", "Hex", "PropList.txt"),
+    ("IDS_Binary_Operator", "IDSB", "PropList.txt"), ("IDS_Trinary_Operator", "IDST", "PropList.txt"),
+    ("ID_Continue", "IDC", "DerivedCoreProperties.txt"), ("ID_Start", "IDS", "DerivedCoreProperties.txt"),
+    ("Ideographic", "Ideo", "PropList.txt"), ("Join_Control", "Join_C", "PropList.txt"),
+    ("Logical_Order_Exception", "LOE", "PropList.txt"), ("Lowercase", "Lower", "DerivedCoreProperties.txt"),
+    ("Math", None, "DerivedCoreProperties.txt"), ("Noncharacter_Code_Point", "NChar", "PropList.txt"),
+    ("Pattern_Syntax", "Pat_Syn", "PropList.txt"), ("Pattern_White_Space", "Pat_WS", "PropList.txt"),
+    ("Quotation_Mark", "QMark", "PropList.txt"), ("Radical", None, "PropList.txt"),
+    ("Regional_Indicator", "RI", "PropList.txt"), ("Sentence_Terminal", "STerm", "PropList.txt"),
+    ("Soft_Dotted", "SD", "PropList.txt"), ("Terminal_Punctuation", "Term", "PropList.txt"),
+    ("Unified_Ideograph", "UIdeo", "PropList.txt"), ("Uppercase", "Upper", "DerivedCoreProperties.txt"),
+    ("Variation_Selector", "VS", "PropList.txt"), ("White_Space", "space", "PropList.txt"),
+    ("XID_Continue", "XIDC", "DerivedCoreProperties.txt"), ("XID_Start", "XIDS", "DerivedCoreProperties.txt"),
+]
+
+# The General_Category values that group others (UAX #44, table 12).
+CATEGORY_GROUPS = {"C": ["Cc", "Cf", "Cn", "Co", "Cs"], "L": ["Ll", "Lm", "Lo", "Lt", "Lu"], "LC": ["Ll", "Lt", "Lu"],
+                   "M": ["Mc", "Me", "Mn"], "N": ["Nd", "Nl", "No"],
+                   "P": ["Pc", "Pd", "Pe", "Pf", "Pi", "Po", "Ps"], "S": ["Sc", "Sk", "Sm", "So"],
+                   "Z": ["Zl", "Zp", "Zs"]}
+
+
+def merged(spans):
+    """Returns the code points of `spans`, pairs of first and last, as disjoint ranges in order, none adjacent."""
+    out = []
+    for first, last in sorted(spans):
+        if out and first <= out[-1][1] + 1:
+            out[-1] = (out[-1][0], max(out[-1][1], last))
+        else:
+            out.append((first, last))
+    return out
+
+
+def value_aliases(path, prop):
+    """Returns the names of each value of the property `prop` in PropertyValueAliases.txt: its short name first, then
+    its long name and any other aliases."""
+    out = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            parts = [part.strip() for part in line.split("#", 1)[0].split(";")]
+            if parts[0] == prop:
+                # A value whose short name is its long name, such as the script Ahom, lists the name twice.
+                out.append(list(dict.fromkeys(name for name in parts[1:] if name)))
+    return out
+
+
+def runs_by_value(values):
+    """Returns the ranges of the code points that have each value of a per-code-point list, keyed by value. A value
+    that is a tuple contributes to each of its members."""
+    out = {}
+    start = 0
+    for cp in range(1, MAX_CODE_POINT + 2):
+        if cp <= MAX_CODE_POINT and values[cp] == values[start]:
+            continue
+        members = values[start] if isinstance(values[start], tuple) else (values[start],)
+        for member in members:
+            spans = out.setdefault(member, [])
+            if spans and spans[-1][1] + 1 == start:
+                spans[-1] = (spans[-1][0], cp - 1)
+            else:
+                spans.append((start, cp - 1))
+        start = cp
+    return out
+
+
+def leb128(value):
+    out = []
+    while True:
+        byte = value & 0x7f
+        value >>= 7
+        if value:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return out
+
+
+def encoded(spans):
+    """Returns the bytes that hold `spans` as prUnicodePropertyRanges reads them: for each range, the gap from the end
+    of the one before and its size less one, each in LEB128."""
+    out = []
+    next_cp = 0
+    for first, last in spans:
+        out += leb128(first - next_cp) + leb128(last - first)
+        next_cp = last + 1
+    return out
+
+
+def name_table(declaration, entries):
+    """Returns a table of names, each with its set, in the byte order that the lookup searches."""
+    rows = sorted(entries, key=lambda entry: entry[0].encode("utf-8"))
+    for (a, _), (b, _) in zip(rows, rows[1:]):
+        if a == b:
+            raise SystemExit("gen_unicode: the property name %s names two sets" % a)
+    return table(declaration, ['{"%s", %d}' % (name, value) for name, value in rows], 3)
+
+
+def emoji_sequences(ucd):
+    """Returns each type of the emoji sequence files with its single code points, as spans, and its sequences of more
+    than one, in the files' order."""
+    singles = {name: [] for name in STRING_PROPERTIES}
+    sequences = {name: [] for name in STRING_PROPERTIES}
+    for name in ("emoji-sequences.txt", "emoji-zwj-sequences.txt"):
+        with open(os.path.join(ucd, name), encoding="utf-8") as f:
+            for line in f:
+                parts = [part.strip() for part in line.split("#", 1)[0].split(";")]
+                if len(parts) < 2:
+                    continue
+                kind = parts[1]
+                if kind not in singles:
+                    raise SystemExit("gen_unicode: an emoji sequence type that STRING_PROPERTIES lacks: %s" % kind)
+                if ".." in parts[0]:
+                    first, _, last = parts[0].partition("..")
+                    singles[kind].append((int(first, 16), int(last, 16)))
+                    continue
+                code_points = [int(cp, 16) for cp in parts[0].split()]
+                if len(code_points) == 1:
+                    singles[kind].append((code_points[0], code_points[0]))
+                else:
+                    sequences[kind].append(code_points)
+    return singles, sequences
+
+
+def emit_properties(path, ucd):
+    sets = []        # each set's ranges, in the order of its identifier
+
+    def add(spans):
+        sets.append(merged(spans))
+        return len(sets) - 1
+
+    lone = []
+    files = {}
+    for name, alias, source in ECMA_BINARY:
+        if name == "ASCII":
+            spans = [(0, 0x7f)]
+        elif name == "Any":
+            spans = [(0, MAX_CODE_POINT)]
+        elif name == "Assigned":
+            spans = [(first, last) for first, last, value in
+                     ranges(os.path.join(ucd, "DerivedGeneralCategory.txt")) if value != "Cn"]
+        elif name == "Bidi_Mirrored":
+            spans = [(cp, cp) for cp in mirrored(os.path.join(ucd, "UnicodeData.txt"))]
+        else:
+            if source not in files:
+                files[source] = ranges(os.path.join(ucd, source))
+            spans = [(first, last) for first, last, value in files[source] if value == name]
+            if not spans:
+                raise SystemExit("gen_unicode: %s lists no %s" % (source, name))
+        index = add(spans)
+        lone += [(name, index)] + ([(alias, index)] if alias else [])
+
+    # General_Category: each value, then each group of values.
+    categories = runs_by_value(fill("Cn", ranges(os.path.join(ucd, "DerivedGeneralCategory.txt"))))
+    category_sets = {}
+    for value in sorted(categories):
+        category_sets[value] = add(categories[value])
+    for group, members in sorted(CATEGORY_GROUPS.items()):
+        category_sets[group] = add([span for member in members for span in categories.get(member, [])])
+    category_names = []
+    for names in value_aliases(os.path.join(ucd, "PropertyValueAliases.txt"), "gc"):
+        if names[0] not in category_sets:
+            raise SystemExit("gen_unicode: a General_Category value without code points: %s" % names[0])
+        category_names += [(name, category_sets[names[0]]) for name in names]
+    lone += category_names
+
+    # Script and Script_Extensions, which share their values' names. A code point that Scripts.txt does not list is
+    # Unknown (Zzzz), and one that ScriptExtensions.txt does not list extends to its Script alone.
+    script_values = value_aliases(os.path.join(ucd, "PropertyValueAliases.txt"), "sc")
+    short = {}
+    for names in script_values:
+        for name in names:
+            short[name] = names[0]
+    scripts = fill("Zzzz", [(first, last, short[value])
+                            for first, last, value in ranges(os.path.join(ucd, "Scripts.txt"))])
+    extensions = [(script,) for script in scripts]
+    for first, last, value in ranges(os.path.join(ucd, "ScriptExtensions.txt")):
+        members = tuple(sorted(short[name] for name in value.split()))
+        extensions[first:last + 1] = [members] * (last - first + 1)
+    script_runs = runs_by_value(scripts)
+    extension_runs = runs_by_value(extensions)
+    script_names = []
+    script_sets = []
+    extension_sets = []
+    for index, names in enumerate(script_values):
+        script_sets.append(add(script_runs.get(names[0], [])))
+        extension_sets.append(add(extension_runs.get(names[0], [])))
+        script_names += [(name, index) for name in names]
+
+    # The properties of strings: each one's single code points as a set, and its longer strings in kStrings, where each
+    # is its count of code points and then the code points, and RGI_Emoji's are all of them.
+    singles, sequences = emoji_sequences(ucd)
+    strings = []
+    string_sets = []
+    for name in STRING_PROPERTIES:
+        start = len(strings)
+        for code_points in sequences[name]:
+            strings += [len(code_points)] + code_points
+        string_sets.append((add(singles[name]), start, len(strings)))
+        lone.append((name, string_sets[-1][0]))
+    string_sets.append((add([span for name in STRING_PROPERTIES for span in singles[name]]), 0, len(strings)))
+    lone.append(("RGI_Emoji", string_sets[-1][0]))
+
+    if len(sets) > 0x10000:
+        raise SystemExit("gen_unicode: more property sets than PrUnicodePropertySet holds")
+    stream = []
+    starts = []
+    for spans in sets:
+        starts.append(len(stream))
+        stream += encoded(spans)
+    starts.append(len(stream))
+
+    head = [PROPERTY_BANNER, '\n#include "pr/unicode_property.h"\n\n#include "pr/count_of.h"\n'
+            '#include "pr/search.h"\n#include "pr/string_ops.h"\n']
+    body = ["\nnamespace {\n",
+            "\n// A name of a property's value, or of a binary property, and what it names.\n"
+            "struct PropertyName {\n    const char* name;\n    uint16_t value;\n};\n",
+            "\n// The names that \\p{name} reads alone: the binary properties and the General_Category values, each "
+            "with its set.\n",
+            name_table("constexpr PropertyName kLoneNames[]", lone),
+            "\n// The names of the General_Category values, each with its set.\n",
+            name_table("constexpr PropertyName kCategoryNames[]", category_names),
+            "\n// The names of the Script values, each with the value's index in kScriptSets and kExtensionSets.\n",
+            name_table("constexpr PropertyName kScriptNames[]", script_names),
+            "\n// The set of each Script value, and of the Script_Extensions that hold it.\n",
+            table("constexpr uint16_t kScriptSets[]", [str(i) for i in script_sets], 16),
+            table("constexpr uint16_t kExtensionSets[]", [str(i) for i in extension_sets], 16),
+            "\n// The strings of the properties of strings: each its count of code points, then the code points.\n",
+            table("constexpr uint32_t kStrings[]", ["0x%x" % v for v in strings], 12),
+            "\n// Each property of strings: its set, and where its strings start and end in kStrings.\n"
+            "struct StringSet {\n    uint16_t set;\n    uint32_t start;\n    uint32_t end;\n};\n",
+            table("constexpr StringSet kStringSets[]", ["{%d, %d, %d}" % entry for entry in string_sets], 4),
+            "\n// Where each set's ranges start in kSetRanges, with the end of the last.\n",
+            table("constexpr uint32_t kSetStarts[]", [str(i) for i in starts], 12),
+            "\n// The ranges of each set, as encoded() writes them.\n",
+            table("constexpr uint8_t kSetRanges[]", ["0x%02x" % b for b in stream], 16),
+            "\n// Finds `name` in a table of names.\n"
+            "bool findName(Span<const PropertyName> names, PrStringView name, uint16_t* out) {\n"
+            "    uint32_t at = partitionPoint(0, names.count(),\n"
+            "        [&](uint32_t i) { return prStringCompare(names[i].name, name) < 0; });\n"
+            "    if (at == names.count() || prStringCompare(names[at].name, name) != 0)\n"
+            "        return false;\n"
+            "    *out = names[at].value;\n"
+            "    return true;\n}\n",
+            "\n// Reads a LEB128 number at `*at`, and moves past it.\n"
+            "uint32_t readNumber(uint32_t* at) {\n"
+            "    uint32_t value = 0;\n"
+            "    for (uint32_t shift = 0;; shift += 7) {\n"
+            "        uint8_t byte = kSetRanges[(*at)++];\n"
+            "        value |= uint32_t(byte & 0x7f) << shift;\n"
+            "        if ((byte & 0x80) == 0)\n"
+            "            return value;\n"
+            "    }\n}\n",
+            "\n// The property of strings whose code points are `set`, or null.\n"
+            "const StringSet* PR_NULLABLE stringSetOf(PrUnicodePropertySet set) {\n"
+            "    for (const StringSet& s : kStringSets) {\n"
+            "        if (s.set == set)\n"
+            "            return &s;\n"
+            "    }\n"
+            "    return nullptr;\n}\n",
+            "\n} // namespace\n",
+            "\nbool prUnicodePropertyFind(PrStringView name, PrStringView value, PrUnicodePropertySet* out) {\n"
+            "    if (value.data == nullptr)\n"
+            "        return findName(Span(kLoneNames), name, out);\n"
+            "    if (name == \"General_Category\" || name == \"gc\")\n"
+            "        return findName(Span(kCategoryNames), value, out);\n"
+            "    bool extensions = name == \"Script_Extensions\" || name == \"scx\";\n"
+            "    uint16_t script = 0;\n"
+            "    if ((!extensions && name != \"Script\" && name != \"sc\") || !findName(Span(kScriptNames), value, &script))\n"
+            "        return false;\n"
+            "    *out = extensions ? kExtensionSets[script] : kScriptSets[script];\n"
+            "    return true;\n}\n",
+            "\nuint32_t prUnicodePropertyRanges(PrUnicodePropertySet set, PrUnicodeRange* PR_NULLABLE out, uint32_t "
+            "capacity) {\n"
+            "    PR_ASSERT(set + 1u < countOf(kSetStarts));\n"
+            "    uint32_t count = 0;\n"
+            "    uint32_t next = 0;\n"
+            "    for (uint32_t at = kSetStarts[set]; at < kSetStarts[set + 1]; ++count) {\n"
+            "        uint32_t first = next + readNumber(&at);\n"
+            "        uint32_t last = first + readNumber(&at);\n"
+            "        if (count < capacity)\n"
+            "            out[count] = {first, last};\n"
+            "        next = last + 1;\n"
+            "    }\n"
+            "    return count;\n}\n",
+            "\nbool prUnicodePropertyHasStrings(PrUnicodePropertySet set) {\n"
+            "    return stringSetOf(set) != nullptr;\n}\n",
+            "\nuint32_t prUnicodePropertyStrings(PrUnicodePropertySet set, uint32_t* PR_NULLABLE out, uint32_t capacity) {\n"
+            "    const StringSet* strings = stringSetOf(set);\n"
+            "    if (strings == nullptr)\n"
+            "        return 0;\n"
+            "    uint32_t count = strings->end - strings->start;\n"
+            "    for (uint32_t i = 0; i < count && i < capacity; ++i)\n"
+            "        out[i] = kStrings[strings->start + i];\n"
+            "    return count;\n}\n"]
     write(path, namespaced(head, body, public=True))
 
 
@@ -890,6 +1306,7 @@ def main():
     emit_data(os.path.join(args.out, "unicode_data.cpp"), args.ucd)
     emit_normalization(os.path.join(args.out, "unicode_normalization_data.cpp"), args.ucd)
     emit_idna(os.path.join(args.out, "unicode_idna_data.cpp"), args.ucd)
+    emit_properties(os.path.join(args.out, "unicode_property_data.cpp"), args.ucd)
 
 
 if __name__ == "__main__":

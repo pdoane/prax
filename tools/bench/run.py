@@ -22,6 +22,8 @@ def main():
     parser = argparse.ArgumentParser(prog="run.py " + bench.name, description=bench.summary)
     parser.add_argument("--bin", default=common.RELEASE, metavar="DIR", help="where the harnesses are")
     parser.add_argument("--out", required=True, metavar="FILE", help="record the rows in FILE")
+    if bench.scripted:
+        parser.add_argument("--engine", metavar="NAME", help="the script engine that pr_shell runs the script on")
     bench.options(parser)
     args = parser.parse_args(sys.argv[2:])
     args.bench = bench

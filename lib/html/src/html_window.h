@@ -8,6 +8,7 @@
 #include "pr/count_of.h"
 #include "pr/dom.h"
 #include "pr/html.h"
+#include "pr/html_custom_elements.h"
 #include "pr/html_media_source.h"
 #include "pr/html_page.h"
 #include "pr/string_view.h"
@@ -223,6 +224,7 @@ struct HtmlWindow : DomCountedTarget {
     double lastActivation;
 
     bool inErrorReportingMode;                // true during an error event's dispatch (html/#report-an-exception)
+    bool workDropped;                         // htmlWindowClearTasks ran: what is scheduled after is let go at once
 
     // The canvases whose bitmaps changed since they were last shown, which the next rendering update shows. Each holds
     // its element (domNodeHold).
@@ -265,8 +267,10 @@ struct HtmlWindow : DomCountedTarget {
     uint32_t historyGeneration;                     // changed each time its history state is set (prHtmlHistoryState)
     PrHtmlStorage storage[PrHtmlStorageKind_Count]; // by kind, whose providers are its host's
 
-    // The custom element registry of the window's scripts, which each of the window's documents uses.
+    // The custom element registry of the window's scripts, which each of the window's documents uses, and the registry
+    // that the window owns, whose hooks those are when a script host gave it one (prHtmlWindowSetCustomElementHost).
     const PrDomCustomElementRegistry* PR_NULLABLE customElements;
+    PrHtmlCustomElementRegistry* PR_NULLABLE customElementRegistry;
 
     int32_t nextTimerId;       // the id that the last timer was given
     uint32_t nextFrameHandle;  // the handle that the last frame request was given
@@ -288,6 +292,7 @@ struct HtmlWindow : DomCountedTarget {
     int32_t runningTimer;
     uint32_t runningNesting;
     bool runningTimerCleared;
+    bool performingMicrotasks;      // a microtask runs, not the timer's task (prHtmlWindowSetPerformingMicrotasks)
 
     // True if the loaded document has not been revealed yet, and is to be revealed at the next rendering update
     // (html/#has-been-revealed).
@@ -411,7 +416,9 @@ uint32_t htmlWindowRequestAnimationFrame(PrHtmlWindow* window, const PrHtmlFrame
 // Cancels the request `handle` and releases its callback, even while its frame runs.
 void htmlWindowCancelAnimationFrame(PrHtmlWindow* window, uint32_t handle);
 
-// Drops every task, timer and frame request without running it.
+// Drops every task, timer and frame request without running it, as the window closes or its script engine goes, and
+// lets go at once of what is scheduled after, which would never run: script that holds the window's WindowProxy can
+// still schedule work on it.
 void htmlWindowClearTasks(PrHtmlWindow* window);
 
 // Returns true if nothing is pending except the rendering updates that animations and playing media want.

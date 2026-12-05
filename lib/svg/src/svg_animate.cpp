@@ -1964,15 +1964,17 @@ void requestScan(SvgAnimations* a) {
         return;
     a->scanQueued = true;
     domNodeRetain(a->document);
-    // A microtask runs before a script that the parser meets, which may dispatch an event that a value listens for.
-    if (host->queueMicrotask(host->context, scanTask, a->document))
-        return;
-    host->queueTask(host->context, scanTask, a->document, [](void* data) {
+    // A microtask runs before a script that the parser meets, which may dispatch an event that a value listens for. A
+    // scan that never runs lets its document queue another.
+    auto dropped = [](void* data) {
         PrDomDocument* document = static_cast<PrDomDocument*>(data);
         if (SvgAnimations* a = animationsOf(document))
             a->scanQueued = false;
         domNodeRelease(document);
-    });
+    };
+    if (host->queueMicrotask(host->context, scanTask, dropped, a->document))
+        return;
+    host->queueTask(host->context, scanTask, a->document, dropped);
 }
 
 // Returns the value that the animations give the attribute of `element`, or of its original if it is an instance in a

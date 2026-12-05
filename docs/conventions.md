@@ -48,6 +48,10 @@ tools/harness/                    code shared by the harnesses, the tools and th
   includes are its own layer's (`lint.py`, `binding-include`). The QuickJS layers build on two toolkits: core's
   (`lib/core/quickjs_cpp`), which wraps native handles as JS objects, and Web IDL's (`lib/webidl/quickjs_cpp`), which
   binds interfaces as Web IDL specifies.
+- An implementation is C++, except a source that must be C, such as an interpreter whose handlers tail-call each
+  other, which MSVC compiles as tail calls only in C. Such a source is `<name>.c`, and its header `<name>.h` beside it
+  is C that the module's C++ includes too. The header gives its declarations C linkage, outside any namespace, and
+  each begins with the module's word (`lint.py`, `linkage`).
 - A library reaches another library through its public headers. Only a library's own tests, bindings and backends
   include its implementation headers (`lint.py`, `private-include`). For now, CSS, DOM, HTML, SVG, MathML and XHR share
   their implementations. Core's C implementation uses only the header-only parts of `lib/core/cpp`, such as its atomics
@@ -131,9 +135,9 @@ Either it is the handle's Create (`createElement` is `prDomElementCreate`, `crea
 
 ## Comments
 
-Comments and docs are technical writing for engineers who know the field. Write clear, plain sentences that a
-technical editor would accept. [technical_writing.md](technical_writing.md) says how they should read. This section
-says what they must contain.
+Write clear and precise technical language in every comment and every document. That is the whole standard. The
+rules below and [technical_writing.md](technical_writing.md) describe common ways to fall short of it. They are not a
+checklist: a comment that satisfies them, or satisfies `lint.py`, but makes the reader decode it is still wrong.
 
 - A comment says what the name and type do not. If it adds nothing, remove it. `bool contentBased;` is not helped by
   `// its base is its content's`.

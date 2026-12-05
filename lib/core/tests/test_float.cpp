@@ -1,9 +1,12 @@
+#include "pr/bit_cast.h"
 #include "pr/float.h"
 #include "pr/float_convert.h"
 #include "pr/string.h"
 #include "pr/string_view.h"
 
 #include "tools/harness/test.h"
+
+using namespace pr;
 
 namespace pr_impl {
 
@@ -140,40 +143,110 @@ TEST_CASE("rounded digits are exact, and ties go to even") {
     auto text = [&] { return String(PrStringView(digits, d.count)); };
 
     // 0.125, 0.375, 2.5 and 3.5 are exact, so they are ties, which go to the even digit.
-    d = prF64SignificantDigits(0.125, 2, digits, sizeof(digits));
+    d = prF64SignificantDigits(0.125, 2, PrF64Rounding_TiesToEven, digits, sizeof(digits));
     CHECK(text() == "12");
     CHECK(d.exponent == 0);
-    d = prF64SignificantDigits(0.375, 2, digits, sizeof(digits));
+    d = prF64SignificantDigits(0.375, 2, PrF64Rounding_TiesToEven, digits, sizeof(digits));
     CHECK(text() == "38");
-    d = prF64FixedDigits(2.5, 0, digits, sizeof(digits));
+    d = prF64FixedDigits(2.5, 0, PrF64Rounding_TiesToEven, digits, sizeof(digits));
     CHECK(text() == "2");
     CHECK(d.exponent == 1);
-    d = prF64FixedDigits(3.5, 0, digits, sizeof(digits));
+    d = prF64FixedDigits(3.5, 0, PrF64Rounding_TiesToEven, digits, sizeof(digits));
     CHECK(text() == "4");
 
+    // A tie away rounds each of them to the greater magnitude, as ECMAScript's toFixed does.
+    d = prF64SignificantDigits(0.125, 2, PrF64Rounding_TiesAway, digits, sizeof(digits));
+    CHECK(text() == "13");
+    d = prF64FixedDigits(2.5, 0, PrF64Rounding_TiesAway, digits, sizeof(digits));
+    CHECK(text() == "3");
+    d = prF64FixedDigits(0.5, 0, PrF64Rounding_TiesAway, digits, sizeof(digits));
+    CHECK(text() == "1");
+    CHECK(d.exponent == 1);
+    d = prF64FixedDigits(0.5, 0, PrF64Rounding_TiesToEven, digits, sizeof(digits));
+    CHECK(d.count == 0);
+
     // 0.15 is a little below its decimal, so it rounds down, which no tie rule decides.
-    d = prF64SignificantDigits(0.15, 1, digits, sizeof(digits));
+    d = prF64SignificantDigits(0.15, 1, PrF64Rounding_TiesToEven, digits, sizeof(digits));
     CHECK(text() == "1");
 
     // A carry out of every digit raises the exponent.
-    d = prF64SignificantDigits(9.96, 2, digits, sizeof(digits));
+    d = prF64SignificantDigits(9.96, 2, PrF64Rounding_TiesToEven, digits, sizeof(digits));
     CHECK(text() == "10");
     CHECK(d.exponent == 2);
 
     // A value below half of the place rounds away.
-    d = prF64FixedDigits(0.0004, 3, digits, sizeof(digits));
+    d = prF64FixedDigits(0.0004, 3, PrF64Rounding_TiesToEven, digits, sizeof(digits));
     CHECK(d.count == 0);
 
     // Exact expansions, past the 17 digits that tell a double apart: one inside the table's exact range of powers, and
     // others outside it.
-    d = prF64SignificantDigits(0.1, 25, digits, sizeof(digits));
+    d = prF64SignificantDigits(0.1, 25, PrF64Rounding_TiesToEven, digits, sizeof(digits));
     CHECK(text() == "1000000000000000055511151");
     CHECK(d.exponent == 0);
-    d = prF64SignificantDigits(1e300, 19, digits, sizeof(digits));
+    d = prF64SignificantDigits(1e300, 19, PrF64Rounding_TiesToEven, digits, sizeof(digits));
     CHECK(text() == "1000000000000000053");
     CHECK(d.exponent == 301);
-    d = prF64FixedDigits(0x1p-1074, 330, digits, sizeof(digits));
+    d = prF64FixedDigits(0x1p-1074, 330, PrF64Rounding_TiesToEven, digits, sizeof(digits));
     CHECK(text() == "4940656");
+
+    // The exact expansion ends at its last digit that is not a zero.
+    d = prF64ExactDigits(0.1, digits, sizeof(digits));
+    CHECK(text() == "1000000000000000055511151231257827021181583404541015625");
+    CHECK(d.exponent == 0);
+    d = prF64ExactDigits(1234500, digits, sizeof(digits));
+    CHECK(text() == "12345");
+    CHECK(d.exponent == 7);
+    d = prF64ExactDigits(1234.5, digits, sizeof(digits));
+    CHECK(text() == "12345");
+    CHECK(d.exponent == 4);
+    d = prF64ExactDigits(0.5, digits, sizeof(digits));
+    CHECK(text() == "5");
+    CHECK(d.exponent == 0);
+    d = prF64ExactDigits(0x1p-20, digits, sizeof(digits));
+    CHECK(text() == "95367431640625");
+    CHECK(d.exponent == -6);
+    d = prF64ExactDigits(0x1p63, digits, sizeof(digits));
+    CHECK(text() == "9223372036854775808");
+    CHECK(d.exponent == 19);
+    d = prF64ExactDigits(0x1p-1074, digits, sizeof(digits));
+    CHECK(d.count == 751);
+    CHECK(d.exponent == -323);
+    d = prF64ExactDigits(1e300, digits, sizeof(digits));
+    CHECK(d.count == 300);
+    d = prF64ExactDigits(0x1.fffffffffffffp+1023, digits, sizeof(digits));
+    CHECK(text() == "179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368");
+    CHECK(d.exponent == 309);
+    // The longest expansion, the greatest subnormal's.
+    d = prF64ExactDigits(0x0.fffffffffffffp-1022, digits, sizeof(digits));
+    CHECK(d.count == 767);
+    CHECK(d.exponent == -307);
+    d = prF64ExactDigits(12345.67, digits, sizeof(digits));
+    CHECK(text() == "12345670000000000072759576141834259033203125");
+    CHECK(d.exponent == 5);
+}
+
+TEST_CASE("a value's exact digits are its significant digits of that count") {
+    // Random finite values across every exponent, checked against the digit generation of prF64SignificantDigits, which
+    // divides big integers rather than printing one.
+    uint64_t state = 0x9e3779b97f4a7c15ull;
+    char exact[kPrF64MaxExactDigits + 1];
+    char significant[kPrF64MaxExactDigits + 1];
+    for (uint32_t i = 0; i < 4000; ++i) {
+        state += 0x9e3779b97f4a7c15ull;
+        uint64_t z = state;
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+        z ^= z >> 31;
+        double value = bitCast<double>(z & 0x7fefffffffffffffull);
+        if (value == 0)
+            continue;
+        PrF64Digits a = prF64ExactDigits(value, exact, sizeof(exact));
+        PrF64Digits b =
+            prF64SignificantDigits(value, a.count, PrF64Rounding_TiesToEven, significant, sizeof(significant));
+        REQUIRE(a.count == b.count);
+        CHECK(a.exponent == b.exponent);
+        CHECK(String(PrStringView(exact, a.count)) == String(PrStringView(significant, b.count)));
+    }
 }
 
 TEST_CASE("a value to a number of significant digits rounds half away from zero") {

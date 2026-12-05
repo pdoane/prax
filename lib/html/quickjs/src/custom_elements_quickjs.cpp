@@ -247,7 +247,7 @@ void invoke(void* PR_NULLABLE context, PrDomElement* element, void* definition, 
     JS_FreeValue(ctx, callback);
 }
 
-void queueMicrotask(void* PR_NULLABLE context, void (*run)(void* data), void* data) {
+void queueMicrotask(void* PR_NULLABLE context, void (*run)(void* data), void (*)(void* data), void* data) {
     jsEnqueueNative(static_cast<Registry*>(context)->ctx, run, data);
 }
 

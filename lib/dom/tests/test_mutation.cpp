@@ -27,7 +27,7 @@ struct Microtasks {
         .sheetsChanged = [](void*) {},
         .queueTask = [](void*, void (*)(void*), void*, void (*)(void*)) {},
         .queueDelayingTask = [](void*, void (*)(void*), void*, void (*)(void*)) {},
-        .queueMicrotask = [](void* context, void (*run)(void*), void* data) {
+        .queueMicrotask = [](void* context, void (*run)(void*), void (*)(void*), void* data) {
             static_cast<Microtasks*>(context)->queued.push(Task{run, data});
             return true;
         },

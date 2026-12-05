@@ -2403,7 +2403,7 @@ constexpr JsIndexed kAttributeMapIndexed = {attributeMapLength, attributeMapItem
 // [LegacyUnenumerableNamedProperties], with no named setter or deleter.
 constexpr JsNamed kAttributeMapNamed = {
     attributeMapNames, attributeMapNamed, nullptr, nullptr,
-    JsNamedFlag_Unenumerable,
+    JsNamedPropertyFlag_Unenumerable,
 };
 
 // Implements the [SameObject] attributes (dom/#dom-element-attributes).
@@ -3276,7 +3276,8 @@ JSValue collectionNamed(JSContext* ctx, JSValueConst object, void* handle, PrStr
 constexpr JsIndexed kCollectionIndexed = {collectionLength, collectionItem, nullptr};
 
 // [LegacyUnenumerableNamedProperties], with no named setter or deleter.
-constexpr JsNamed kCollectionNamed = {collectionNames, collectionNamed, nullptr, nullptr, JsNamedFlag_Unenumerable};
+constexpr JsNamed kCollectionNamed =
+    {collectionNames, collectionNamed, nullptr, nullptr, JsNamedPropertyFlag_Unenumerable};
 constexpr JsIndexed kListIndexed = {listLength, listItem, nullptr};
 
 JSValue namedItem(JSContext* ctx, JSValueConst collectionObject, int argc, JSValueConst* argv) {
@@ -4209,16 +4210,11 @@ JSValue prJsDomSetEventHandler(JSContext* ctx, JSValueConst targetObject, JSValu
 }
 
 bool prJsDomInsertPositionRead(JSContext* ctx, JSValueConst value, PrDomInsertPosition* out) {
-    constexpr PrStringView kPositions[] = {"beforebegin", "afterbegin", "beforeend", "afterend"};
     StringArgument name = {ctx};
     if (!name.read(value))
         return false;
-    for (uint32_t i = 0; i < countOf(kPositions); ++i) {
-        if (prAsciiEqualsFold(name.value(), kPositions[i])) {
-            *out = PrDomInsertPosition(i);
-            return true;
-        }
-    }
+    if (prDomInsertPositionParse(name.value(), out) == PrStatus_Ok)
+        return true;
     jsDomExceptionThrow(ctx, "SyntaxError");
     return false;
 }

@@ -1124,7 +1124,7 @@ void cssAnimateDetach(PrCssPresentation* presentation) {
         listed.data[i]->listed = false;
         if (animations.callback.listed != nullptr)
             animations.callback.listed(animations.callback.context, listed.data[i], false);
-        prCssAnimationRelease(listed.data[i]);
+        domEventTargetUnhold(listed.data[i]);
     }
     listed.reset();
     for (uint32_t i = 0; i < animations.events.count; ++i)
@@ -1279,7 +1279,7 @@ RawArray<CssAnimateEvent> cssAnimateTakeEvents(PrDomDocument* document) {
 void cssAnimateEventReset(CssAnimateEvent* event) {
     prRawStringReset(&event->name);
     if (event->kind == PrDomEventKind_AnimationPlayback)
-        prCssAnimationRelease(static_cast<PrCssAnimation*>(event->target));
+        domEventTargetUnhold(static_cast<PrCssAnimation*>(event->target));
     else
         domNodeUnhold(static_cast<PrDomElement*>(event->target));
     prCssAnimationRelease(event->animation);

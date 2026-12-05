@@ -21,6 +21,12 @@ T* PR_NONNULL allocZeroed() {
     return static_cast<T*>(prMemoryAllocZeroed(sizeof(T)));
 }
 
+// Allocates zeroed storage for `count` of `T`.
+template <typename T>
+T* PR_NONNULL allocZeroedArray(size_t count) {
+    return static_cast<T*>(prMemoryAllocZeroed(count * sizeof(T)));
+}
+
 } // namespace pr
 
 PR_ASSUME_NONNULL_END

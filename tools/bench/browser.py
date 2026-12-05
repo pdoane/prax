@@ -162,10 +162,10 @@ cores: the cores an engine kept busy as it measured. time on cores: x for time t
 # Commands
 
 
-def serve(bench, directory):
+def serve(bench, directory, engine):
     """Serves the page for `bench` until interrupted, and compares the results of each browser that opens it with the
-    engine's."""
-    own = scripted.run_shell(bench, directory, timed=True)[0]
+    engine's, whose script engine is `engine` or pr_shell's default."""
+    own = scripted.run_shell(bench, directory, timed=True, engine=engine)[0]
     server = Server()
     print("open %s in any browser; ^C stops" % page(server, bench))
     try:
@@ -179,7 +179,7 @@ def serve(bench, directory):
         return 0
 
 
-def main(benches, names, directory, timeout, serving):
+def main(benches, names, directory, timeout, serving, engine=None):
     for bench in benches:
         problem = scripted.missing(bench)
         if problem:
@@ -187,7 +187,7 @@ def main(benches, names, directory, timeout, serving):
     if serving:
         if len(benches) != 1:
             sys.exit("--serve serves one benchmark; name it")
-        return serve(benches[0], directory)
+        return serve(benches[0], directory, engine)
     names = chosen(names, directory)
     print("%s; %s" % (", ".join("%s %s" % (name, BROWSERS[name].version()) for name in names), common.power()))
     print(LEGEND)
@@ -195,7 +195,7 @@ def main(benches, names, directory, timeout, serving):
     summary = []
     status = 0
     for bench in benches:
-        reports = {"prax": scripted.run_shell(bench, directory, timed=True)[0]}
+        reports = {"prax": scripted.run_shell(bench, directory, timed=True, engine=engine)[0]}
         for name in names:
             print("  %s: %s" % (bench.name, name), file=sys.stderr, flush=True)
             report = run_browser(server, name, bench, timeout, directory)

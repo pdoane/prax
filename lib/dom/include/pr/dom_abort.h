@@ -50,6 +50,14 @@ void prDomAbortSignalRelease(PrDomAbortSignal* PR_NULLABLE signal);
 // Returns true if the signal is aborted.
 bool prDomAbortSignalAborted(const PrDomAbortSignal* signal);
 
+// Returns true if a dependent signal may still abort and something hears its abort, a listener of abort or an abort
+// algorithm, so that it must live while one of its sources lives (dom/#abort-signal-garbage-collection).
+bool prDomAbortSignalHearsAbort(const PrDomAbortSignal* signal);
+
+// The signals that a dependent signal follows (dom/#abortsignal-source-signals), none of which is dependent.
+uint32_t prDomAbortSignalSourceCount(const PrDomAbortSignal* signal);
+PrDomAbortSignal* prDomAbortSignalSource(const PrDomAbortSignal* signal, uint32_t index);
+
 // Called as the signal is aborted with `reason`, the caller's value, which is valid only during the call. The signals
 // that an abort reaches are each given the reason before any of them runs its abort algorithms.
 typedef void (*PrDomAbortReasonFn)(void* PR_NULLABLE context, PrDomAbortSignal* signal, const void* PR_NULLABLE reason);

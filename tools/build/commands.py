@@ -15,48 +15,49 @@ from tools.lint import commands as lint
 
 USAGE = {
     "build": """\
-./dev.sh build [debug|release|asan|tsan] [wasm|PLATFORM|PLATFORM-sim] [--lean] [--configure | --keep-going]
+./dev.sh build [debug|release|asan|tsan] [web|node_js|PLATFORM|PLATFORM-sim] [--lean] [--configure | --keep-going]
                [--target NAME]...
     configure and build a configuration for a platform, the host's by default. The default configuration is optimized,
     with debug symbols and assertions (pr/assert.h), and without link-time optimization. `debug` builds without the
     optimizer. `release` adds link-time optimization and checks no assertions, and is what benchmarks measure. `asan` is Debug with the address and undefined behavior sanitizers, and
-    `tsan` is Debug with the thread sanitizer. `wasm` compiles to WebAssembly with Emscripten, which it fetches into
-    third_party/emsdk. A PLATFORM of UIKit's, ios, tvos or visionos, compiles for that platform's devices with Xcode's
-    SDK, on macOS, and PLATFORM-sim, as ios-sim, for its simulator. Each of these is in the default configuration or
-    `debug`, as in ./dev.sh build debug wasm. --lean builds the lean form, for a machine that only tests: no tools,
+    `tsan` is Debug with the thread sanitizer. `web` compiles to WebAssembly with Emscripten, which it fetches into
+    third_party/emsdk, for pages and for Node.js, so `node_js` builds the same. A PLATFORM of UIKit's, ios, tvos or
+    visionos, compiles for that platform's devices with Xcode's SDK, on macOS, and PLATFORM-sim, as ios-sim, for its
+    simulator. Each of these is in the default configuration or `debug`, as in ./dev.sh build debug web. --lean builds the lean form, for a machine that only tests: no tools,
     comparisons or examples, one font bundle, and ccache where it is installed (tools/build/build.py). --configure configures and builds nothing, which fetches everything that the build and its
     tests read. --keep-going builds past a failure and reports every error. --target builds only the targets named, and
     what they need""",
     "test": """\
-./dev.sh test [debug|asan|tsan] [wasm|PLATFORM-sim] [module] [args...]
+./dev.sh test [debug|asan|tsan] [node_js|web|PLATFORM-sim] [module] [args...]
     the unit tests and the tools' tests against that build's harnesses, with lint beside them, or one module's doctest
     binary with args, as in ./dev.sh test dom -ts="*keyword*" --success, from that build, which builds only that binary.
     With doctest's options and no module, as in ./dev.sh test -tc="*flood*", every binary runs the cases that the
-    options choose (tools/build/unit_tests.py). `wasm` runs the unit tests under Node.js, then the page tests
-    (pr_page_tests) in headless Chrome, and not the tools' tests, whose harnesses are the host's. A module's page tests
-    are named <module>_page, as in ./dev.sh test wasm draw_page. PLATFORM-sim, as ios-sim, runs the unit tests on a
+    options choose (tools/build/unit_tests.py). `node_js` runs the web build's unit tests under Node.js, and `web` its
+    page tests (pr_page_tests) in headless Chrome, and neither runs the tools' tests, whose harnesses are the host's. A
+    module's page tests are named <module>_page, as in ./dev.sh test web draw_page. PLATFORM-sim, as ios-sim, runs the
+    unit tests on a
     simulator device of the platform, the one that PR_SIMULATOR_DEVICE names or else the booted one or the first
     available, and not the tools' tests""",
     "ci": """\
-./dev.sh ci [--configure | --key] [default|debug|asan]... [macos|windows|linux|wasm|PLATFORM|PLATFORM-sim]...
+./dev.sh ci [--configure | --key] [default|debug|asan]... [macos|windows|linux|node_js|web|PLATFORM|PLATFORM-sim]...
     whether the tree is in a good state on this machine: lint beside each configuration of each platform named, each run
     past the failures of the others, and then a table of their outcomes, as in ./dev.sh ci debug ios. With no
     configuration named, they are the default and debug, and with no platform named, every platform that the machine
-    checks: its own, and on macOS WebAssembly and the devices of iOS, tvOS and visionOS too, and a simulator only when
-    it is named. Each runs the build's unit tests, with the tools' tests on the host's platform and the page tests on
-    WebAssembly, except the builds for devices, whose tests are built and not run. `asan` is the host's alone. Each
+    checks: its own, and on macOS Node.js, the web and the devices of iOS, tvOS and visionOS too, and a simulator only
+    when it is named. Each runs the build's unit tests, with the tools' tests on the host's platform, except the web,
+    which runs the page tests, and the builds for devices, whose tests are built and not run. `asan` is the host's alone. Each
     build is its lean form, which fetches only what its tests read (./dev.sh build --lean), and builds past a compile
     error, so that it reports every error (./dev.sh build --keep-going). --configure configures each build and fetches
     what lint reads, and builds and runs nothing: everything that the run fetches, which CI caches before it runs
     (.github/workflows/ci.yml). In CI, where third_party then holds what the run fetched and nothing else, it fails past
     a budget (FETCH_BUDGET). --key prints a hash of what decides what the run fetches, which changes when that does, as
     CI's cache of third_party is keyed""",
-    "example": """./dev.sh example [debug|release|asan|tsan] [wasm|ios|PLATFORM-sim] <name> [args...]
-./dev.sh example [debug] wasm|ios|PLATFORM-sim <name> --screenshot <png> [--seconds S] [--viewport WxH[@SCALE]]
+    "example": """./dev.sh example [debug|release|asan|tsan] [web|ios|PLATFORM-sim] <name> [args...]
+./dev.sh example [debug] web|ios|PLATFORM-sim <name> --screenshot <png> [--seconds S] [--viewport WxH[@SCALE]]
                  [args...]
     build an example under examples, and only what it needs, and run it with the arguments. A configuration builds it in
-    that configuration's build instead of the default build. wasm, ios and PLATFORM-sim accept debug and no other
-    configuration. `wasm` builds it for the web, serves the checkout, and opens its page in the system's browser, with
+    that configuration's build instead of the default build. web, ios and PLATFORM-sim accept debug and no other
+    configuration. `web` builds it for the web, serves the checkout, and opens its page in the system's browser, with
     the arguments and the PR_ environment variables in the page's query, until interrupted. --screenshot instead
     captures the page in headless Chrome after it has run for S seconds (4 by default), and prints what the page logged.
     The page is 960x720 CSS pixels, unless --viewport gives its size and its pixels per CSS pixel: 960x640@2 matches a
@@ -86,7 +87,7 @@ TEST_TIMEOUT = 60
 
 def build(argv):
     dev.usage(argv, USAGE["build"])
-    mode = builds.take_mode(argv)
+    mode, _ = builds.take_mode(argv)
     targets = []
     keep_going = False
     lean = False
@@ -108,52 +109,53 @@ def build(argv):
     builds.build(mode, targets, keep_going, lean, configure_only)
 
 
-def unit_tests(mode=None, lean=False, keep_going=False):
+def unit_tests(mode=None, lean=False, keep_going=False, platform=None, args=()):
     """Builds and runs every unit test of the build that `mode` names, or with `lean` its lean form, then the tools'
-    tests against its harnesses. With `keep_going`, the build reports every error (builds.build)."""
+    tests against its harnesses, with doctest's options `args`. On the web (`platform`), the tests are the build's page
+    tests instead. With `keep_going`, the build reports every error (builds.build)."""
     chosen = builds.build(mode, lean=lean, keep_going=keep_going)
-    # The tools' tests drive the host's harnesses, and run beside the build's own.
-    extra = [] if chosen.wasm or chosen.simulator else lint.tools_tests(chosen.environment())
-    if not unit_runner.run(chosen.directory, os.cpu_count() or 4, TEST_TIMEOUT, slowdown=chosen.slowdown, extra=extra):
-        sys.exit(1)
-    if chosen.wasm:
+    if platform == "web":
         for name in sorted(os.listdir(chosen.directory)):
             if name.endswith("_page_tests.html"):
-                run_page_tests(os.path.join(chosen.directory, name), [])
+                run_page_tests(os.path.join(chosen.directory, name), list(args))
+        return
+    # The tools' tests drive the host's harnesses, and run beside the build's own, which their options do not choose.
+    extra = [] if chosen.web or chosen.simulator or args else lint.tools_tests(chosen.environment())
+    if not unit_runner.run(chosen.directory, os.cpu_count() or 4, TEST_TIMEOUT, list(args), chosen.slowdown,
+                           extra=extra):
+        sys.exit(1)
 
 
 def test(argv):
     dev.usage(argv, USAGE["test"])
-    mode = builds.take_mode(argv, ("debug", "asan", "tsan"), ("wasm", *builds.SIMULATOR_PLATFORMS))
+    mode, platform = builds.take_mode(argv, ("debug", "asan", "tsan"),
+                                      (*builds.WEB_PLATFORMS, *builds.SIMULATOR_PLATFORMS))
     if not argv:
         # The whole run lints beside the build.
-        lint.beside(lambda: unit_tests(mode))
+        lint.beside(lambda: unit_tests(mode, platform=platform))
         return
     if argv[0].startswith("-"):
         # doctest's options choose the cases of every binary.
-        chosen = builds.build(mode)
-        if not unit_runner.run(chosen.directory, os.cpu_count() or 4, TEST_TIMEOUT, argv, chosen.slowdown):
-            sys.exit(1)
+        unit_tests(mode, platform=platform, args=argv)
         return
-    # One module's tests build only their binary, <module>_tests.
+    # One module's tests build only their binary, <module>_tests, or on the web their page.
     module, args = argv[0], argv[1:]
     chosen = builds.build(mode, [module + "_tests"])
-    page = os.path.join(chosen.directory, module + "_tests.html")
-    if chosen.wasm and os.path.exists(page):
-        run_page_tests(page, args)
-        return
-    binary = dev.executable(chosen.directory, module + "_tests", chosen.wasm, chosen.uikit)
+    ending = "_tests.html" if platform == "web" else "_tests.js" if chosen.web else "_tests"
+    binary = os.path.join(chosen.directory, module + ending)
+    if platform != "web":
+        binary = dev.executable(chosen.directory, module + "_tests", chosen.web, chosen.uikit)
     if not os.path.exists(binary):
-        suffix = ".js" if chosen.wasm else ""
-        endings = ["_tests" + suffix] + (["_tests.html"] if chosen.wasm else [])
-        names = sorted(name[:-len(ending)] for name in os.listdir(chosen.directory) for ending in endings
-                       if name.endswith(ending))
+        names = sorted(name[:-len(ending)] for name in os.listdir(chosen.directory) if name.endswith(ending))
         dev.fail("no unit tests named %s; one of: %s" % (module, " ".join(names)))
+    if platform == "web":
+        run_page_tests(binary, args)
+        return
     # A simulator build's binary runs on a simulator device, through its runner, and a network module's binary runs with
     # its peer's servers, which a simulator device reaches on the host.
     command = ([sys.executable, builds.SIMULATOR_RUNNER, "--platform", chosen.platform, binary] if chosen.simulator
                else [binary])
-    if chosen.wasm:
+    if chosen.web:
         dev.run([emsdk.node(chosen.directory), binary, *args])
     elif module in NETWORK_MODULES:
         dev.python("tools.harness.net_peer", *command, *args)
@@ -168,14 +170,15 @@ CI_DEFAULT_CONFIGURATIONS = ("default", "debug")
 
 # The names of the platforms in the run's steps.
 PLATFORM_NAMES = {
-    "macos": "macOS", "windows": "Windows", "linux": "Linux", "wasm": "wasm",
+    "macos": "macOS", "windows": "Windows", "linux": "Linux", "node_js": "Node.js", "web": "web",
     **{name: platform.system for name, platform in builds.UIKIT_PLATFORMS.items()},
     **{name + "-sim": platform.system + " simulator" for name, platform in builds.UIKIT_PLATFORMS.items()},
 }
 
-# The platforms other than the host's that ./dev.sh ci checks on macOS when none is named: the web and the devices of
-# UIKit's platforms. A simulator's tests run on a simulator device, which a run checks only when it names the platform.
-CI_DEFAULT_CROSS_PLATFORMS = ("wasm", *builds.UIKIT_PLATFORMS)
+# The platforms other than the host's that ./dev.sh ci checks on macOS when none is named: Node.js, the web and the
+# devices of UIKit's platforms. A simulator's tests run on a simulator device, which a run checks only when it names the
+# platform.
+CI_DEFAULT_CROSS_PLATFORMS = (*builds.WEB_PLATFORMS, *builds.UIKIT_PLATFORMS)
 
 
 def ci(argv):
@@ -214,9 +217,10 @@ def ci(argv):
                 steps.append((name + " (build)", built,
                               lambda built=built: builds.build(built, lean=True, keep_going=True)))
             else:
-                steps.append((name, built, lambda built=built: unit_tests(built, lean=True, keep_going=True)))
+                steps.append((name, built, lambda built=built, platform=platform: unit_tests(
+                    built, lean=True, keep_going=True, platform=platform)))
     if key:
-        print(fetch_key(any(builds.MODES[built].wasm for _, built, _ in steps)))
+        print(fetch_key(any(builds.MODES[built].web for _, built, _ in steps)))
         return
     if configure_only:
         lint.sources()
@@ -255,9 +259,9 @@ FETCH_FILES = ("cmake/dependencies.cmake", "cmake/dependencies_tree_sitter.cmake
                "cmake/test_data.cmake", "cmake/lean.cmake", "lib/font_bundle/font_bundle.cmake")
 
 
-def fetch_key(wasm):
+def fetch_key(web):
     """Returns a hash of what decides what ./dev.sh ci fetches: the files that pin and choose what its lean builds
-    fetch, the pins of lint's checkouts, and with `wasm`, the version of Emscripten's SDK."""
+    fetch, the pins of lint's checkouts, and with `web`, the version of Emscripten's SDK."""
     import hashlib
 
     digest = hashlib.sha256()
@@ -267,7 +271,7 @@ def fetch_key(wasm):
     for name in lint.SOURCES:
         for part in checkouts.CHECKOUTS[name]():
             digest.update(repr(sorted(vars(part).items())).encode() + b"\0")
-    if wasm:
+    if web:
         digest.update(emsdk.VERSION.encode())
     return digest.hexdigest()[:24]
 
@@ -386,7 +390,7 @@ def app(argv):
 
 
 def example(argv):
-    chosen = run_application("examples", USAGE["example"], argv, ("wasm", "ios", *builds.SIMULATOR_PLATFORMS))
+    chosen = run_application("examples", USAGE["example"], argv, ("web", "ios", *builds.SIMULATOR_PLATFORMS))
     if chosen is None:
         return
     mode, name, args = chosen

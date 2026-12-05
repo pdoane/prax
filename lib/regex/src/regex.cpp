@@ -6,8 +6,12 @@
 #include "pr/alloc.h"
 #include "pr/ascii.h"
 #include "pr/assert.h"
+#include "pr/atomic.h"
 #include "pr/raw_array.h"
 #include "pr/utf8.h"
+
+#include "regex/src/regex_ecma.h"
+#include "regex/src/regex_text.h"
 
 namespace pr_impl {
 
@@ -606,11 +610,14 @@ struct Visit {
     uint32_t value;
 };
 
-// A simulation of every thread of a program over a text at once.
+// A simulation of every thread of a program over a text at once, from `start`.
+template <typename Text>
 struct Matcher {
     const Program* program;
-    PrStringView text;
-    bool whole;                     // the match starts at the start of the text and ends at its end
+    const Text* text;
+    uint32_t start;
+    bool anchored;                  // the match starts at `start`
+    bool whole;                     // the match ends at the end of the text
     uint32_t slotCount;
     Threads lists[2];
     RawArray<uint32_t> work;
@@ -618,11 +625,11 @@ struct Matcher {
     RawArray<Visit> stack;
     bool matched;
 
-    // Adds the threads that the steps from `start` reach at `offset` without taking a code point, with `slots`, in the
+    // Adds the threads that the steps from `first` reach at `offset` without taking a code point, with `slots`, in the
     // order of preference.
-    void addThread(Threads& list, uint32_t start, uint32_t offset, uint32_t* slots) {
+    void addThread(Threads& list, uint32_t first, uint32_t offset, uint32_t* slots) {
         stack.clear();
-        stack.push(Visit{start, kSlotNone, 0});
+        stack.push(Visit{first, kSlotNone, 0});
         while (stack.count != 0) {
             Visit visit = stack.last();
             stack.pop();
@@ -652,7 +659,7 @@ struct Matcher {
                         stack.push(Visit{at + 1, kSlotNone, 0});
                     break;
                 case Op_End:
-                    if (offset == text.size)
+                    if (offset == text->size())
                         stack.push(Visit{at + 1, kSlotNone, 0});
                     break;
                 default:
@@ -694,12 +701,12 @@ struct Matcher {
         current->steps.clear();
         current->slots.clear();
         ++current->generation;
-        addFresh(*current, 0);
-        uint32_t offset = 0;
-        uint32_t size = uint32_t(text.size);
+        addFresh(*current, start);
+        uint32_t offset = start;
+        uint32_t size = text->size();
         for (;;) {
             uint32_t rune = 0;
-            uint32_t width = offset < size ? prWtf8Decode(text, offset, &rune) : 0;
+            uint32_t width = offset < size ? text->next(offset, &rune) : 0;
             uint32_t after = offset + width;
             next->steps.clear();
             next->slots.clear();
@@ -731,12 +738,12 @@ struct Matcher {
                 }
             }
             // A search may start at any offset, as the least preferred thread, until a match is found.
-            if (!whole && !matched && offset < size)
+            if (!anchored && !matched && offset < size)
                 addFresh(*next, after);
             Threads* swap = current;
             current = next;
             next = swap;
-            if (offset >= size || (current->steps.count == 0 && (matched || whole)))
+            if (offset >= size || (current->steps.count == 0 && (matched || anchored)))
                 break;
             offset = after;
         }
@@ -745,20 +752,22 @@ struct Matcher {
 };
 
 // Runs `program` over `text`, and writes the groups of a match to `out`.
-bool matchProgram(const Program* program, PrStringView text, bool whole, PrRegexGroup* PR_NULLABLE out,
-        uint32_t capacity) {
-    PR_ASSERT(text.size < 0xffffffffu);
-    Matcher m{};
+template <typename Text>
+bool matchProgram(const Program* program, const Text& text, uint32_t start, bool anchored, bool whole,
+        PrRegexGroup* PR_NULLABLE out, uint32_t capacity) {
+    Matcher<Text> m{};
     m.program = program;
-    m.text = text;
+    m.text = &text;
+    m.start = start;
+    m.anchored = anchored;
     m.whole = whole;
     m.slotCount = 2 * program->groups;
     bool matched = m.run();
     for (uint32_t g = 0; matched && g < program->groups && g < capacity; ++g) {
-        uint32_t start = m.best.data[2 * g];
-        uint32_t end = m.best.data[2 * g + 1];
-        bool set = start != kSlotNone && end != kSlotNone;
-        out[g] = set ? PrRegexGroup{start, end} : PrRegexGroup{kPrRegexGroupNone, kPrRegexGroupNone};
+        uint32_t from = m.best.data[2 * g];
+        uint32_t to = m.best.data[2 * g + 1];
+        bool set = from != kSlotNone && to != kSlotNone;
+        out[g] = set ? PrRegexGroup{from, to} : PrRegexGroup{kPrRegexGroupNone, kPrRegexGroupNone};
     }
     for (Threads& list : m.lists) {
         list.steps.reset();
@@ -777,6 +786,27 @@ void resetProgram(Program* program) {
     program->classes.reset();
 }
 
+// A compiled pattern: its syntax, and the program of that syntax.
+struct Regex {
+    Atomic<uint32_t> references;
+    PrRegexSyntax syntax;
+    Program program;            // the program of an RE2 pattern
+    RegexEcmaProgram ecma;
+};
+
+// Searches `text` as the regex's syntax reads it: an ECMAScript pattern without the u flag by UTF-16 code units, and
+// every other by code points.
+PrRegexOutcome searchText(const Regex* regex, PrStringView text, uint32_t start, bool anchored, bool whole,
+        const PrRegexSearchOptions* PR_NULLABLE options, PrRegexGroup* PR_NULLABLE out, uint32_t capacity) {
+    PR_ASSERT(text.size < 0xffffffffu);
+    if (regex->syntax == PrRegexSyntax_EcmaScript && (regex->ecma.flags & PrRegexFlag_Unicode) == 0)
+        return regexEcmaSearch(&regex->ecma, RegexWtf8UnitText{text}, start, anchored, whole, options, out, capacity);
+    if (regex->syntax == PrRegexSyntax_EcmaScript)
+        return regexEcmaSearch(&regex->ecma, RegexUtf8Text{text}, start, anchored, whole, options, out, capacity);
+    bool matched = matchProgram(&regex->program, RegexUtf8Text{text}, start, anchored, whole, out, capacity);
+    return matched ? PrRegexOutcome_Match : PrRegexOutcome_NoMatch;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -784,28 +814,34 @@ void resetProgram(Program* program) {
 using namespace pr_impl;
 
 // C opaque types
-struct PrRegex : Program {};
+struct PrRegex : Regex {};
 
-PrStatus prRegexCreate(PrStringView pattern, PrRegex* PR_NULLABLE* PR_NONNULL out) {
+PrStatus prRegexCreate(PrStringView pattern, const PrRegexOptions* PR_NULLABLE options, PrRegex* PR_NULLABLE* PR_NONNULL out) {
     PrRegex* regex = allocZeroed<PrRegex>();
-    regex->groups = 1;
-    Parser parser{};
-    parser.pattern = pattern;
-    parser.program = regex;
-    uint32_t root = parser.parse();
-    PrStatus status = parser.status;
-    if (status == PrStatus_Ok) {
-        Compiler compiler{};
-        compiler.program = regex;
-        compiler.nodes = &parser.nodes;
-        compiler.compile(root);
-        status = compiler.status;
-        compiler.chain.reset();
+    regex->references.storeRelaxed(1);
+    regex->syntax = options != nullptr ? options->syntax : PrRegexSyntax_Re2;
+    PrStatus status = PrStatus_Ok;
+    if (regex->syntax == PrRegexSyntax_EcmaScript) {
+        status = regexEcmaCompile(pattern, options->flags, &regex->ecma);
+    } else {
+        regex->program.groups = 1;
+        Parser parser{};
+        parser.pattern = pattern;
+        parser.program = &regex->program;
+        uint32_t root = parser.parse();
+        status = parser.status;
+        if (status == PrStatus_Ok) {
+            Compiler compiler{};
+            compiler.program = &regex->program;
+            compiler.nodes = &parser.nodes;
+            compiler.compile(root);
+            status = compiler.status;
+            compiler.chain.reset();
+        }
+        parser.nodes.reset();
     }
-    parser.nodes.reset();
     if (status != PrStatus_Ok) {
-        resetProgram(regex);
-        prMemoryFree(regex);
+        prRegexRelease(regex);
         *out = nullptr;
         return status;
     }
@@ -813,21 +849,37 @@ PrStatus prRegexCreate(PrStringView pattern, PrRegex* PR_NULLABLE* PR_NONNULL ou
     return PrStatus_Ok;
 }
 
-void prRegexDestroy(PrRegex* PR_NULLABLE regex) {
-    if (regex == nullptr)
+void prRegexRetain(PrRegex* regex) {
+    regex->references.fetchAddRelaxed(1);
+}
+
+void prRegexRelease(PrRegex* PR_NULLABLE regex) {
+    if (regex == nullptr || regex->references.fetchSub(1) != 1)
         return;
-    resetProgram(regex);
+    resetProgram(&regex->program);
+    regexEcmaReset(&regex->ecma);
     prMemoryFree(regex);
 }
 
 uint32_t prRegexGroupCount(const PrRegex* regex) {
-    return regex->groups;
+    return regex->syntax == PrRegexSyntax_EcmaScript ? regex->ecma.groups : regex->program.groups;
+}
+
+PrStringView prRegexGroupName(const PrRegex* regex, uint32_t index) {
+    if (regex->syntax != PrRegexSyntax_EcmaScript || index >= regex->ecma.names.count)
+        return PrStringView{};
+    return prRawStringView(&regex->ecma.names.data[index]);
 }
 
 bool prRegexSearch(const PrRegex* regex, PrStringView text, PrRegexGroup* PR_NULLABLE out, uint32_t capacity) {
-    return matchProgram(regex, text, false, out, capacity);
+    return searchText(regex, text, 0, false, false, nullptr, out, capacity) == PrRegexOutcome_Match;
 }
 
 bool prRegexMatch(const PrRegex* regex, PrStringView text, PrRegexGroup* PR_NULLABLE out, uint32_t capacity) {
-    return matchProgram(regex, text, true, out, capacity);
+    return searchText(regex, text, 0, true, true, nullptr, out, capacity) == PrRegexOutcome_Match;
+}
+
+PrRegexOutcome prRegexSearchFrom(const PrRegex* regex, PrStringView text, const PrRegexSearchOptions* options,
+        PrRegexGroup* PR_NULLABLE out, uint32_t capacity) {
+    return searchText(regex, text, options->start, options->anchored, false, options, out, capacity);
 }

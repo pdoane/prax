@@ -131,8 +131,8 @@ CASE_INSENSITIVE_ATTRIBUTES = [
 
 # The mixins that DomEventHandlerMixins has a flag for (html/#globaleventhandlers), each with its flag.
 HANDLER_MIXINS = {
-    "GlobalEventHandlers": "DomEventHandlerMixin_Global",
-    "WindowEventHandlers": "DomEventHandlerMixin_Window",
+    "GlobalEventHandlers": "PrDomEventHandlerMixin_Global",
+    "WindowEventHandlers": "PrDomEventHandlerMixin_Window",
 }
 
 # The event handlers whose event type is not their name without "on". HTML gives the type in prose beside each
@@ -432,16 +432,24 @@ def emit_handler_enum(path, handlers):
             "(html/#event-handler-idl-attributes). Each\n// enumerator ends with the attribute's name.\nenum {\n"]
     body += ["    PrDomEventHandler_%s,\n" % name for name in sorted(handlers)]
     body.append("\n    PrDomEventHandler_Count,\n};\ntypedef uint16_t PrDomEventHandler;\n")
+    body.append("\n// The mixins that declare an event handler (html/#globaleventhandlers, html/#windoweventhandlers).\n"
+                "enum {\n")
+    body += gen_common.enum_members([(ident + " = 1 << %d" % i, mixin) for i,
+                                     (mixin, ident) in enumerate(HANDLER_MIXINS.items())])
+    body.append("};\ntypedef uint8_t PrDomEventHandlerMixins;\n")
+    body.append("\n#if defined(__cplusplus)\nextern \"C\" {\n#endif\n")
+    body.append("\n// The name of the handler's IDL attribute.\n"
+                "PrStringView prDomEventHandlerName(PrDomEventHandler handler);\n")
+    body.append("\n// The mixins that declare the handler. A handler that only interfaces declare is in none.\n"
+                "PrDomEventHandlerMixins prDomEventHandlerMixins(PrDomEventHandler handler);\n")
+    body.append("\n#if defined(__cplusplus)\n}\n#endif\n")
     body.append("\nPR_ASSUME_NONNULL_END\n")
     write(path, head + body)
 
 
 def emit_handler_header(path):
     head = [HANDLER_BANNER, "\n#pragma once\n", '\n#include "pr/dom.h"\n#include "pr/dom_event_handler.h"\n']
-    body = ["\n// The event handler mixins, as flags (html/#globaleventhandlers).\nenum {\n"]
-    body += gen_common.enum_members([(ident + " = 1 << %d" % i, mixin) for i,
-                                     (mixin, ident) in enumerate(HANDLER_MIXINS.items())])
-    body.append("};\ntypedef uint8_t DomEventHandlerMixins;\n")
+    body = []
     body.append("\n// The type of the events that `handler` handles. It is the handler's name after \"on\", "
                 "except for the\n// legacy handlers whose type HTML spells differently.\n"
                 "PrStringView domEventHandlerType(PrDomEventHandler handler);\n")
@@ -451,8 +459,6 @@ def emit_handler_header(path):
     body.append("\n// Returns true if the interface of `element` declares `handler` itself, rather than through a mixin, which "
                 "gives it a content attribute (html/#event-handler-content-attributes).\n"
                 "bool domElementHasEventHandler(const PrDomElement* element, PrDomEventHandler handler);\n")
-    body.append("\n// The mixins that declare `handler`.\n"
-                "DomEventHandlerMixins domEventHandlerMixins(PrDomEventHandler handler);\n")
     body.append("\n// The event handler named `name`, or PrDomEventHandler_Count for a name that no "
                 "interface declares.\nPrDomEventHandler domEventHandlerFromName(PrStringView name);\n")
     write(path, namespaced(head, body))
@@ -491,18 +497,20 @@ def emit_handler_source(path, handlers):
     head = [HANDLER_BANNER, '\n#include "dom/src/dom_event_handler.h"\n',
             '\n#include "pr/name_table.h"\n', '\n#include "dom/src/dom_node.h"\n']
     body = ["namespace {\n", blob.tables(), lookup.tables(),
-            table("constexpr DomEventHandlerMixins kDomEventHandlerMixins[]", mixins, 1, names),
+            table("constexpr PrDomEventHandlerMixins kDomEventHandlerMixins[]", mixins, 1, names),
             "\n} // namespace\n",
             "\nPrStringView domEventHandlerType(PrDomEventHandler handler) {\n    return %s;\n}\n"
             % blob.view("handler"),
             emit_interface_types(),
-            "\nDomEventHandlerMixins domEventHandlerMixins(PrDomEventHandler handler) {\n"
-            "    return kDomEventHandlerMixins[handler];\n}\n",
             "\nPrDomEventHandler domEventHandlerFromName(PrStringView name) {\n"
             + lookup.lookup("name", "handler")
             + "    return %s ? PrDomEventHandler(handler) : PrDomEventHandler_Count;\n}\n"
             % lookup.confirm("name", lookup.name("handler"))]
-    write(path, namespaced(head, body))
+    api = ["\nPrStringView prDomEventHandlerName(PrDomEventHandler handler) {\n    return %s;\n}\n"
+           % lookup.name("handler"),
+           "\nPrDomEventHandlerMixins prDomEventHandlerMixins(PrDomEventHandler handler) {\n"
+           "    return kDomEventHandlerMixins[handler];\n}\n"]
+    write(path, namespaced(head, body, api=api))
 
 
 def main():

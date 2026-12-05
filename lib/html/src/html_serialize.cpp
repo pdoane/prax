@@ -1,11 +1,26 @@
 #include "html/src/html_serialize.h"
 
+#include "pr/raw_array.h"
 #include "pr/string_ops.h"
 
 #include "dom/src/dom_node.h"
 
 namespace pr_impl {
 namespace {
+
+// A serialization in progress, which stops once it would grow past what a buffer holds.
+struct HtmlWriter {
+    PrTextBuffer* text;
+    bool full;
+};
+
+void put(HtmlWriter* out, PrStringView text) {
+    if (out->full || text.size > UINT32_MAX - out->text->size) {
+        out->full = true;
+        return;
+    }
+    prTextBufferAppend(out->text, text);
+}
 
 // Returns true if serialization skips the element's children. These are the void elements (html/#void-elements), and
 // the legacy elements whose children serialization also skips.
@@ -55,7 +70,7 @@ bool isRawText(const PrDomNode* PR_NULLABLE parent) {
 }
 
 // Appends `text` escaped by html/#escapingString, in attribute mode if `attribute` is set.
-void appendEscaped(PrTextBuffer* out, PrStringView text, bool attribute) {
+void appendEscaped(HtmlWriter* out, PrStringView text, bool attribute) {
     size_t run = 0;
     for (size_t i = 0; i < text.size; ++i) {
         PrStringView replacement = {};
@@ -75,103 +90,156 @@ void appendEscaped(PrTextBuffer* out, PrStringView text, bool attribute) {
         }
         if (replacement.size == 0)
             continue;
-        prTextBufferAppend(out, PrStringView{text.data + run, uint32_t(i - run)});
-        prTextBufferAppend(out, replacement);
+        put(out, PrStringView{text.data + run, uint32_t(i - run)});
+        put(out, replacement);
         i += width - 1;
         run = i + 1;
     }
-    prTextBufferAppend(out, PrStringView{text.data + run, uint32_t(text.size - run)});
+    put(out, PrStringView{text.data + run, uint32_t(text.size - run)});
 }
 
 // Appends an attribute's serialized name, as html/#html-fragment-serialisation-algorithm writes it.
-void appendAttributeName(PrTextBuffer* out, const PrDomAttr* attribute) {
+void appendAttributeName(HtmlWriter* out, const PrDomAttr* attribute) {
     PrStringView name = prRawStringView(&attribute->name);
     switch (attribute->space) {
         case PrDomNamespace_Xml:
-            prTextBufferAppend(out, "xml:");
+            put(out, "xml:");
             break;
         case PrDomNamespace_XmlNs:
             if (name != "xmlns")
-                prTextBufferAppend(out, "xmlns:");
+                put(out, "xmlns:");
             break;
         case PrDomNamespace_XLink:
-            prTextBufferAppend(out, "xlink:");
+            put(out, "xlink:");
             break;
         default:
+            // An attribute in no namespace has no prefix, and one in any other is written by its qualified name.
+            if (PrStringView prefix = domAttributePrefix(attribute); prefix.data != nullptr) {
+                put(out, prefix);
+                put(out, ":");
+            }
             break;
     }
-    prTextBufferAppend(out, name);
+    put(out, name);
 }
 
-} // namespace
+// Appends an element's serialized tag name, as html/#html-fragment-serialisation-algorithm writes it: its local name in
+// the HTML, SVG and MathML namespaces, and its qualified name in any other.
+void appendElementName(HtmlWriter* out, const PrDomElement* element) {
+    bool known = element->space == PrDomNamespace_Html || element->space == PrDomNamespace_Svg ||
+        element->space == PrDomNamespace_MathMl;
+    if (!known && element->state != nullptr && !prRawStringIsNull(&element->state->prefix)) {
+        put(out, prRawStringView(&element->state->prefix));
+        put(out, ":");
+    }
+    put(out, domElementName(element));
+}
 
-void htmlSerializeNode(PrTextBuffer* out, const PrDomNode* node) {
+// The first child that serializes in `node`: a template's are its contents' (html/#the-template-element).
+const PrDomNode* PR_NULLABLE firstChild(const PrDomNode* node) {
+    if (domIsHtml(domElementFromNode(node), PrDomTag_Template)) {
+        const PrDomNode* contents = domElementContents(static_cast<const PrDomElement*>(node));
+        return contents != nullptr ? contents->first : nullptr;
+    }
+    return node->first;
+}
+
+// A node whose children are being serialized, and the element, if it is one, whose end tag follows them.
+struct OpenNode {
+    const PrDomNode* PR_NULLABLE next;
+    const PrDomElement* PR_NULLABLE element;
+};
+
+// Appends `node` itself, or opens it if its children follow.
+void serializeOne(HtmlWriter* out, const PrDomNode* node, RawArray<OpenNode>* open) {
     switch (node->type) {
         case PrDomNodeType_Element: {
             const PrDomElement* element = static_cast<const PrDomElement*>(node);
-            PrStringView name = domElementName(element);
-            prTextBufferAppend(out, "<");
-            prTextBufferAppend(out, name);
+            put(out, "<");
+            appendElementName(out, element);
             for (const PrDomAttr* attribute = element->firstAttribute; attribute != nullptr;
                     attribute = static_cast<const PrDomAttr*>(attribute->next)) {
-                prTextBufferAppend(out, " ");
+                put(out, " ");
                 appendAttributeName(out, attribute);
-                prTextBufferAppend(out, "=\"");
+                put(out, "=\"");
                 appendEscaped(out, prRawStringView(&attribute->value), true);
-                prTextBufferAppend(out, "\"");
+                put(out, "\"");
             }
-            prTextBufferAppend(out, ">");
-            if (skipsChildren(element))
-                return;
-            htmlSerializeChildren(out, node);
-            prTextBufferAppend(out, "</");
-            prTextBufferAppend(out, name);
-            prTextBufferAppend(out, ">");
+            put(out, ">");
+            if (!skipsChildren(element))
+                open->push({.next = firstChild(element), .element = element});
             return;
         }
         case PrDomNodeType_Text:
         case PrDomNodeType_CdataSection: {
             PrStringView data = prRawStringView(&static_cast<const PrDomCharacterData*>(node)->data);
             if (isRawText(node->parent))
-                prTextBufferAppend(out, data);
+                put(out, data);
             else
                 appendEscaped(out, data, false);
             return;
         }
         case PrDomNodeType_Comment:
-            prTextBufferAppend(out, "<!--");
-            prTextBufferAppend(out, prRawStringView(&static_cast<const PrDomCharacterData*>(node)->data));
-            prTextBufferAppend(out, "-->");
+            put(out, "<!--");
+            put(out, prRawStringView(&static_cast<const PrDomCharacterData*>(node)->data));
+            put(out, "-->");
             return;
         case PrDomNodeType_ProcessingInstruction: {
             const PrDomProcessingInstruction* instruction = static_cast<const PrDomProcessingInstruction*>(node);
-            prTextBufferAppend(out, "<?");
-            prTextBufferAppend(out, prRawStringView(&instruction->target));
-            prTextBufferAppend(out, " ");
-            prTextBufferAppend(out, prRawStringView(&instruction->data));
-            prTextBufferAppend(out, ">");
+            put(out, "<?");
+            put(out, prRawStringView(&instruction->target));
+            put(out, " ");
+            put(out, prRawStringView(&instruction->data));
+            put(out, ">");
             return;
         }
         case PrDomNodeType_DocumentType:
-            prTextBufferAppend(out, "<!DOCTYPE ");
-            prTextBufferAppend(out, prRawStringView(&static_cast<const PrDomDocumentType*>(node)->name));
-            prTextBufferAppend(out, ">");
+            put(out, "<!DOCTYPE ");
+            put(out, prRawStringView(&static_cast<const PrDomDocumentType*>(node)->name));
+            put(out, ">");
             return;
         default:
-            htmlSerializeChildren(out, node);
+            open->push({.next = node->first, .element = nullptr});
             return;
     }
 }
 
-void htmlSerializeChildren(PrTextBuffer* out, const PrDomNode* node) {
-    if (domIsHtml(domElementFromNode(node), PrDomTag_Template)) {
-        const PrDomNode* contents = domElementContents(static_cast<const PrDomElement*>(node));
-        if (contents == nullptr)
-            return;
-        node = contents;
+// Appends what the open nodes hold, and their end tags, in constant native stack whatever the depth of the tree.
+void serializeOpen(HtmlWriter* out, RawArray<OpenNode>* open) {
+    while (open->count != 0 && !out->full) {
+        OpenNode& parent = open->last();
+        const PrDomNode* child = parent.next;
+        if (child == nullptr) {
+            if (parent.element != nullptr) {
+                put(out, "</");
+                appendElementName(out, parent.element);
+                put(out, ">");
+            }
+            open->pop();
+            continue;
+        }
+        parent.next = child->next;
+        serializeOne(out, child, open);
     }
-    for (const PrDomNode* child = node->first; child != nullptr; child = child->next)
-        htmlSerializeNode(out, child);
+    open->reset();
+}
+
+} // namespace
+
+PrStatus htmlSerializeNode(PrTextBuffer* text, const PrDomNode* node) {
+    HtmlWriter out = {.text = text, .full = false};
+    RawArray<OpenNode> open{};
+    serializeOne(&out, node, &open);
+    serializeOpen(&out, &open);
+    return out.full ? PrStatus_Limit : PrStatus_Ok;
+}
+
+PrStatus htmlSerializeChildren(PrTextBuffer* text, const PrDomNode* node) {
+    HtmlWriter out = {.text = text, .full = false};
+    RawArray<OpenNode> open{};
+    open.push({.next = firstChild(node), .element = nullptr});
+    serializeOpen(&out, &open);
+    return out.full ? PrStatus_Limit : PrStatus_Ok;
 }
 
 } // namespace pr_impl

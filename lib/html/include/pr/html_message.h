@@ -39,8 +39,9 @@ PrHtmlMessagePort* PR_NULLABLE prHtmlMessagePortPeer(PrHtmlMessagePort* port);
 // Returns true if the port was transferred away, which leaves it with no peer and no messages.
 bool prHtmlMessagePortIsDetached(const PrHtmlMessagePort* port);
 
-// Returns true if the port belongs to a window. A transferred port has none until prHtmlMessagePortAdopt.
-bool prHtmlMessagePortHasWindow(const PrHtmlMessagePort* port);
+// Returns the window that the port belongs to, whose tasks deliver its messages. A transferred port has none until
+// prHtmlMessagePortAdopt.
+PrHtmlWindow* PR_NULLABLE prHtmlMessagePortWindow(const PrHtmlMessagePort* port);
 
 // Queues `serialized` for the peer, with the ports that the message transfers, in the format that the peer's host reads
 // (html/#message-port-post-message-steps). The call takes a reference to each of `ports` and copies the bytes. The

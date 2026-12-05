@@ -14,8 +14,8 @@
 #include "pr/dom.h"
 #include "pr/draw_renderer.h"
 #include "pr/fetch.h"
+#include "pr/html_js.h"
 #include "pr/html_page.h"
-#include "pr/html_quickjs.h"
 #include "pr/html_view.h"
 #include "pr/http.h"
 #include "pr/json.h"
@@ -163,7 +163,7 @@ private:
     PrDomAgent* agent;
 
     // The engine that runs the visuals' scripts, which exists while the page does.
-    PrJsHtmlEngine* PR_NULLABLE engine = nullptr;
+    PrHtmlJsEngine* PR_NULLABLE engine = nullptr;
 
     PrNet* PR_NULLABLE net;         // the network that the visuals fetch from, and the services over it
     PrTls* PR_NULLABLE tls;

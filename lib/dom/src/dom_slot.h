@@ -38,7 +38,8 @@ struct DomSlotted {
 // The state that a document keeps about its slots once it has a shadow root. Before that, none of its nodes is slotted,
 // and the mutation algorithms skip the slot steps.
 struct DomSlots {
-    RawArray<PrDomElement* PR_NONNULL> signals;   // dom/#signal-slot-list, in the order signaled
+    RawArray<PrDomElement* PR_NONNULL> signals;   // dom/#signal-slot-list, in the order signaled, each held until it
+                                                  // fires (domNodeHold), as a slot whose event is due lives
     RawArray<PrDomElement* PR_NONNULL> manual;    // slots with manually assigned nodes
     DomSlotsToken* PR_NULLABLE token;             // link of the microtask queued to fire slotchange at the slots
 
@@ -94,6 +95,12 @@ void domSlotsAttributeChanged(PrDomElement* element, PrStringView name);
 // Moves `node`, if it is a slot, from the slot lists of its document to those of `document`, when the node is adopted
 // into `document`.
 void domSlotsTransfer(PrDomDocument* document, PrDomNode* node);
+
+// Moves the pending signals of the slots that an adoption moved from `from` to `document`, after the adoption
+// completes. A moved signal keeps its hold and fires in `document`. If `document` cannot fire slotchange, the signal is
+// dropped and its hold released. The signal slot list belongs to the agent (dom/#signal-slot-list), so adoption does
+// not cancel a pending slotchange.
+void domSlotsAdopted(PrDomDocument* from, PrDomDocument* document);
 
 // Forgets a node that the document destroys. A slot may list the node as manually assigned, or the node may be a slot.
 void domSlotsForget(PrDomNode* node);

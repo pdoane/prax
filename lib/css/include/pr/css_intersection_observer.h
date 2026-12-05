@@ -110,6 +110,9 @@ void prCssIntersectionObserverObserve(PrCssIntersectionObserver* observer, PrDom
 void prCssIntersectionObserverUnobserve(PrCssIntersectionObserver* observer, PrDomElement* target);
 void prCssIntersectionObserverDisconnect(PrCssIntersectionObserver* observer);
 
+// Returns true if the observer observes an element, which keeps it alive (intersection-observer/#lifetime).
+bool prCssIntersectionObserverIsObserving(const PrCssIntersectionObserver* observer);
+
 // Takes up to `capacity` of the oldest queued entries into `out` and returns how many it took
 // (intersection-observer/#dom-intersectionobserver-takerecords). Each entry taken holds a reference to its target,
 // which the caller releases. A caller takes them all by calling until it takes none.

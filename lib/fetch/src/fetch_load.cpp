@@ -109,7 +109,7 @@ void arrive(void* PR_NULLABLE context) {
             const LoadHeader& header = load->responseHeaders.data[i];
             headers.push(PrFetchHeader{prRawStringView(&header.name), prRawStringView(&header.value)});
         }
-        PrFetchResponse response{
+        PrFetchResult response{
             .status = load->status,
             .type = load->type,
             .responseStatus = load->responseStatus,

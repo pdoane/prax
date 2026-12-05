@@ -1809,7 +1809,7 @@ JSValue parse(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int ma
     if (status == PrStatus_InvalidData)
         return JS_ThrowTypeError(ctx, "Not a property");
     if (status != PrStatus_Ok)
-        return jsDomExceptionThrow(ctx, "SyntaxError");
+        return JS_ThrowTypeError(ctx, "The value does not match the property's grammar");
     return magic == 1 ? reifyArray(ctx, value.value, &property.name) : reifyFirst(ctx, value.value, &property.name);
 }
 
@@ -2533,7 +2533,7 @@ JSValue channelsConvert(JSContext* ctx, JSValueConst, JSValueConst value) {
     return colorChannel(ctx, value, ChannelType_Percent, ColorIdl_Channel);
 }
 
-constexpr JsObservableArrayHooks kChannelsHooks = {channelsConvert, nullptr, nullptr};
+constexpr JsObservableArrayAttribute kChannelsHooks = {channelsConvert, nullptr, nullptr};
 
 // Returns the channels of a CSSColor, holding `channels`, which it takes.
 JSValue newChannels(JSContext* ctx, JSValueConst owner, JSValue* channels, uint32_t count) {

@@ -16,13 +16,16 @@ constexpr uint32_t kInitialCapacity = 64;
 
 using namespace pr_impl;
 
-PR_NOINLINE void prTextBufferReserve(PrTextBuffer* buffer, uint32_t size) {
-    PR_ASSERT(size <= UINT32_MAX - buffer->size);
-    uint32_t needed = buffer->size + size;
+PR_NOINLINE void prTextBufferReserve(PrTextBuffer* buffer, size_t size) {
+    if (size > UINT32_MAX - buffer->size)
+        PR_FATAL("a text buffer grew past UINT32_MAX bytes");
+    uint32_t needed = buffer->size + uint32_t(size);
     if (needed <= buffer->capacity)
         return;
-    PR_ASSERT(buffer->capacity <= UINT32_MAX / 2);
-    uint32_t doubled = buffer->capacity == 0 ? kInitialCapacity : buffer->capacity * 2;
+    // Doubling stops at the most that a buffer holds.
+    uint32_t doubled = kInitialCapacity;
+    if (buffer->capacity != 0)
+        doubled = buffer->capacity > UINT32_MAX / 2 ? UINT32_MAX : buffer->capacity * 2;
     uint32_t grown = doubled > needed ? doubled : needed;
     buffer->data = static_cast<char*>(prMemoryRealloc(buffer->data, grown));
     buffer->capacity = grown;

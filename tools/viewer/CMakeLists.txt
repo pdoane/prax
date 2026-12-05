@@ -1,4 +1,4 @@
-if ((APPLE OR WIN32) AND PR_JS)
+if (APPLE OR WIN32)
     # The documents that the viewer shows: the corpora's documents and their references.
     add_library(viewer_documents STATIC
         document_tree.cpp
@@ -28,10 +28,8 @@ if ((APPLE OR WIN32) AND PR_JS)
                                                   prax::app prax::lottie prax::font
                                            PRIVATE capture_fetcher prax::core_cpp prax::gpu prax::json prax::html
                                                    prax::css
-                                                   prax::dom prax::layout prax::html_quickjs prax::url_quickjs
-                                                   prax::xhr_quickjs prax::charset_quickjs prax::svg_quickjs
-                                                   prax::mathml_quickjs prax::fetch prax::fetch_select prax::net
-                                                   prax::http prax::tls
+                                                   prax::dom prax::layout prax::html_js
+                                                   prax::fetch prax::fetch_select prax::net prax::http prax::tls
                                                    prax::storage prax::font_bundle prax::compress prax::image
                                                    rlottie::rlottie pr_warnings)
     target_link_libraries(viewer_documents PRIVATE prax::font_select)

@@ -14,6 +14,7 @@
 #include "dom/src/dom_custom.h"
 #include "dom/src/dom_element_state.h"
 #include "dom/src/dom_hooks.h"
+#include "dom/src/dom_mutation.h"
 #include "dom/src/dom_select.h"
 #include "dom/src/dom_use.h"
 #include "html/src/html_adjust.h"
@@ -312,26 +313,108 @@ void hold(PrDomElement* PR_NULLABLE element) {
         domNodeRetain(element);
 }
 
-void pushHeld(RawArray<PrDomElement* PR_NULLABLE>* list, PrDomElement* PR_NULLABLE element) {
-    hold(element);
-    list->push(element);
+// Counts an element that joins the stack of open elements, or with a `delta` of -1 one that leaves it, and marks it.
+void countOpen(HtmlParser* p, PrDomElement* element, int32_t delta) {
+    if (element->space == PrDomNamespace_Html && element->tag < PrDomTag_Count)
+        p->openTags[element->tag] += uint32_t(delta);
+    if (delta > 0)
+        element->flags |= DomNodeFlag_ParserOpen;
+    else
+        element->flags = DomNodeFlags(element->flags & ~DomNodeFlag_ParserOpen);
 }
 
-void insertHeld(RawArray<PrDomElement* PR_NULLABLE>* list, uint32_t index, PrDomElement* element) {
-    hold(element);
-    list->insert(index, element);
+// Pushes an element onto the stack of open elements, which holds it while the parser holds the stack, or keeps it if no
+// tree holds it.
+void openPush(HtmlParser* p, PrDomElement* element) {
+    countOpen(p, element, 1);
+    if (p->holding) {
+        domNodeRetain(element);
+    } else if (element->parent == nullptr) {
+        domNodeRetain(element);
+        p->kept.push(element);
+    }
+    p->open.push(element);
 }
 
-void eraseHeld(RawArray<PrDomElement* PR_NULLABLE>* list, uint32_t index) {
-    PrDomElement* PR_NULLABLE element = list->data[index];
-    list->erase(index);
-    domNodeRelease(element);
+void openInsert(HtmlParser* p, uint32_t index, PrDomElement* element) {
+    countOpen(p, element, 1);
+    if (p->holding)
+        domNodeRetain(element);
+    p->open.insert(index, element);
 }
 
-void replaceHeld(RawArray<PrDomElement* PR_NULLABLE>* list, uint32_t index, PrDomElement* element) {
-    hold(element);
-    domNodeRelease(list->data[index]);
-    list->data[index] = element;
+void openErase(HtmlParser* p, uint32_t index) {
+    PrDomElement* element = p->open.data[index];
+    p->open.erase(index);
+    countOpen(p, element, -1);
+    if (p->holding)
+        domNodeRelease(element);
+}
+
+void openReplace(HtmlParser* p, uint32_t index, PrDomElement* element) {
+    countOpen(p, p->open.data[index], -1);
+    countOpen(p, element, 1);
+    if (p->holding) {
+        domNodeRetain(element);
+        domNodeRelease(p->open.data[index]);
+    }
+    p->open.data[index] = element;
+}
+
+// Holds an element that the list of active formatting elements names, as the stack holds its own, and lets it go.
+void formattingHold(HtmlParser* p, PrDomElement* element) {
+    if (p->holding) {
+        domNodeRetain(element);
+    } else if (element->parent == nullptr) {
+        domNodeRetain(element);
+        p->kept.push(element);
+    }
+}
+
+void formattingRelease(HtmlParser* p, PrDomElement* PR_NULLABLE element) {
+    if (p->holding && element != nullptr)
+        domNodeRelease(element);
+}
+
+// Holds the open elements and the active formatting elements while script runs within the parse, which could take them
+// from their tree.
+void enterScript(HtmlParser* p) {
+    if (!p->holding) {
+        for (PrDomElement* element : p->open)
+            domNodeRetain(element);
+        for (const HtmlFormatting& entry : p->formatting) {
+            if (entry.element != nullptr)
+                domNodeRetain(entry.element);
+        }
+        p->holding = true;
+    }
+    ++p->scripts;
+}
+
+void leaveScript(HtmlParser* p) {
+    --p->scripts;
+}
+
+// Lets go of the open elements and the active formatting elements once the parse runs again with no script running and
+// nothing paused, keeping the ones that script took out of their trees, which nothing else holds.
+void releaseOpen(HtmlParser* p) {
+    if (!p->holding || p->scripts != 0 || p->paused)
+        return;
+    // A connected element lives by its document. Any other may be in a subtree that script took out, which nothing else
+    // holds, or in template contents, which the parse keeps all the same.
+    auto release = [p](PrDomElement* element) {
+        if (domIsConnected(element))
+            domNodeRelease(element);
+        else
+            p->kept.push(element);
+    };
+    for (PrDomElement* element : p->open)
+        release(element);
+    for (const HtmlFormatting& entry : p->formatting) {
+        if (entry.element != nullptr)
+            release(entry.element);
+    }
+    p->holding = false;
 }
 
 // Pops the stack of open elements down to `count` elements. A popped option that is its select's selected option is
@@ -342,12 +425,14 @@ void replaceHeld(RawArray<PrDomElement* PR_NULLABLE>* list, uint32_t index, PrDo
 void truncateOpen(HtmlParser* p, uint32_t count) {
     while (p->open.count > count) {
         PrDomElement* element = p->open.data[--p->open.count];
+        countOpen(p, element, -1);
         if (domIsHtml(element, PrDomTag_Option))
             domOptionPopped(element);
         if (element->space == PrDomNamespace_Svg && element->tag == PrDomTag_Style)
             cssStyleBlockUpdate(element, DomInsertedBy_Parser);
         domNotifyElementParsed(element);
-        domNodeRelease(element);
+        if (p->holding)
+            domNodeRelease(element);
     }
 }
 
@@ -381,6 +466,8 @@ void popThrough(Tree* t, PrDomTag which) {
 
 // Returns true if the stack holds an element of this name anywhere. Several rules test this rather than a scope.
 bool hasOpen(const Tree* t, PrDomTag which) {
+    if (which < PrDomTag_Count && t->p->openTags[which] == 0)
+        return false;
     for (uint32_t i = t->p->open.count; i-- != 0;) {
         if (domIsHtml(t->p->open.data[i], which))
             return true;
@@ -395,6 +482,8 @@ bool parsingTemplateContents(const Tree* t) {
 }
 
 bool inScope(const Tree* t, PrDomTag which, Scope scope) {
+    if (which < PrDomTag_Count && t->p->openTags[which] == 0)
+        return false;
     for (uint32_t i = t->p->open.count; i-- != 0;) {
         PrDomElement* element = t->p->open.data[i];
         if (domIsHtml(element, which))
@@ -406,6 +495,10 @@ bool inScope(const Tree* t, PrDomTag which, Scope scope) {
 }
 
 bool inScopeHeading(const Tree* t) {
+    const uint32_t* counts = t->p->openTags;
+    if (counts[PrDomTag_H1] + counts[PrDomTag_H2] + counts[PrDomTag_H3] + counts[PrDomTag_H4] + counts[PrDomTag_H5] +
+            counts[PrDomTag_H6] == 0)
+        return false;
     for (uint32_t i = t->p->open.count; i-- != 0;) {
         PrDomElement* element = t->p->open.data[i];
         if (isHeading(element))
@@ -491,13 +584,13 @@ void eraseFormatting(HtmlParser* p, uint32_t index) {
         prRawStringReset(&entry.attributes[i].value);
     }
     prMemoryFree(entry.attributes);
-    domNodeRelease(entry.element);
+    formattingRelease(p, entry.element);
 }
 
 // Replaces the element of the entry at `index` with one created for the same start tag.
 void replaceFormatting(HtmlParser* p, uint32_t index, PrDomElement* element) {
-    hold(element);
-    domNodeRelease(p->formatting.data[index].element);
+    formattingHold(p, element);
+    formattingRelease(p, p->formatting.data[index].element);
     p->formatting.data[index].element = element;
 }
 
@@ -548,7 +641,7 @@ void pushFormatting(Tree* t, PrDomElement* element) {
             break;
         }
     }
-    hold(element);
+    formattingHold(t->p, element);
     t->p->formatting.push(entry);
 }
 
@@ -560,12 +653,10 @@ uint32_t formattingIndex(const Tree* t, const PrDomElement* element) {
     return t->p->formatting.count;
 }
 
+// Returns true if `element` is on the stack of open elements, as its mark says.
 bool isOpen(const Tree* t, const PrDomElement* element) {
-    for (uint32_t i = 0; i < t->p->open.count; ++i) {
-        if (t->p->open.data[i] == element)
-            return true;
-    }
-    return false;
+    (void)t;
+    return (element->flags & DomNodeFlag_ParserOpen) != 0;
 }
 
 // Returns the formatting element named `which` after the last marker, or null if there is none.
@@ -663,13 +754,41 @@ void insertionPlaceIn(Tree* t, PrDomElement* target, PrDomNode** parent, PrDomNo
     *parent = redirected(t, *parent);
 }
 
+// Takes `node` from its parent, as the DOM's remove does (dom/#concept-node-remove), with the record that the parent's
+// observers take.
+void detach(PrDomNode* node) {
+    PrDomNode* parent = node->parent;
+    if (parent == nullptr)
+        return;
+    PrDomNode* previous = node->previous;
+    PrDomNode* next = node->next;
+    domDetach(node);
+    if (domMutationsObserved(parent->document))
+        domQueueTreeRecord(parent, nullptr, 0, &node, 1, previous, next);
+}
+
+// Puts `node` in `parent` before `before`, or last, as the DOM's insert does (dom/#concept-node-insert), with the
+// records that the parents' observers take. A node that the tree builder moves leaves its parent first.
+void attach(PrDomNode* parent, PrDomNode* node, PrDomNode* PR_NULLABLE before) {
+    if (node->parent != nullptr && domMutationsObserved(node->parent->document)) {
+        domNodeRetain(node);
+        detach(node);
+        domAttach(parent, node, before);
+        domNodeRelease(node);
+    } else {
+        domAttach(parent, node, before);
+    }
+    if (domMutationsObserved(parent->document))
+        domQueueTreeRecord(parent, &node, 1, nullptr, 0, node->previous, node->next);
+}
+
 // Inserts `node` at the end of `into`, or, if that is null, at the appropriate place for inserting a node.
 void insertNode(Tree* t, PrDomNode* node, PrDomNode* PR_NULLABLE into) {
     PrDomNode* parent = into != nullptr ? redirected(t, into) : nullptr;
     PrDomNode* before = nullptr;
     if (parent == nullptr)
         insertionPlaceIn(t, current(t), &parent, &before);
-    domAttach(parent, node, before);
+    attach(parent, node, before);
 }
 
 // Adds the token's attributes that the element does not already have. This is what html/#parsing-main-inbody does to
@@ -732,10 +851,10 @@ void insertAt(PrDomNode* parent, PrDomNode* node, PrDomNode* PR_NULLABLE before)
     else
         possible = !holds || !domIsHostIncludingInclusiveAncestor(node, parent);
     if (!possible) {
-        domDetach(node);
+        detach(node);
         return;
     }
-    domAttach(parent, node, before);
+    attach(parent, node, before);
 }
 
 // Recreates an element for the entry's start tag (html/#create-an-element-for-the-token), with the namespace and name
@@ -754,6 +873,8 @@ PrDomElement* remake(HtmlParser* p, const HtmlFormatting& entry) {
 // (html/#creating-and-inserting-nodes). The element is held until the stack holds it.
 PrDomElement* insertElement(Tree* t, DomNamespaceId space, PrDomTag tag, PrStringView local,
         const HtmlFormatting* PR_NULLABLE entry) {
+    // The element is held from its creation until the stack holds it, since what creates it and inserts it may take and
+    // drop references of its own, or run script.
     PrDomElement* element = nullptr;
     bool constructed = false;
     if (entry != nullptr) {
@@ -768,6 +889,7 @@ PrDomElement* insertElement(Tree* t, DomNamespaceId space, PrDomTag tag, PrStrin
         bool script = registry != nullptr && t->p->context == nullptr && registry->lookup(registry->context,
             local.data != nullptr ? local : domTagName(tag), is) != nullptr;
         if (script) {
+            enterScript(t->p);
             ++document->throwOnDynamicMarkupInsertion;
             domCustomReactionsPush(registry->agent);
         }
@@ -778,6 +900,7 @@ PrDomElement* insertElement(Tree* t, DomNamespaceId space, PrDomTag tag, PrStrin
         if (script) {
             domCustomReactionsPop(registry->agent);
             --document->throwOnDynamicMarkupInsertion;
+            leaveScript(t->p);
         }
     } else {
         element = domElementCreate(creationDocument(t->p), space, tag, local);
@@ -797,9 +920,24 @@ PrDomElement* insertElement(Tree* t, DomNamespaceId space, PrDomTag tag, PrStrin
             (!domIsListed(element) || domAttributeValue(element, "form").data == nullptr) &&
             domNodeRoot(parent) == domNodeRoot(form))
         domFormAssociateParserInserted(element, form);
+    // html/#insert-an-element-at-the-adjusted-insertion-location: outside a fragment parse, the reactions that the
+    // insertion queues, as a custom element's connectedCallback, run in a queue of their own before the parser goes on.
+    const PrDomCustomElementRegistry* registry = parent->document->customElements;
+    bool reacts = registry != nullptr && t->p->context == nullptr;
+    if (reacts)
+        domCustomReactionsPush(registry->agent);
     t->p->inserting = true;
     insertAt(parent, element, before);
     t->p->inserting = false;
+    if (domIsConnected(element))
+        domCustomConnectionChanged(element);
+    if (reacts && domCustomReactionsQueued(registry->agent)) {
+        enterScript(t->p);
+        domCustomReactionsPop(registry->agent);
+        leaveScript(t->p);
+    } else if (reacts) {
+        domCustomReactionsPop(registry->agent);
+    }
     // A constructed element is held until its tree holds its object.
     if (constructed)
         domNodeUnhold(element);
@@ -817,7 +955,7 @@ PrDomElement* insertElement(Tree* t, DomNamespaceId space, PrDomTag tag, PrStrin
     if (domIsConnected(element))
         domUseConnectionChanged(element);
     domAutofocusInserted(element);
-    pushHeld(&t->p->open, element);
+    openPush(t->p, element);
     domNodeRelease(element);
     return element;
 }
@@ -879,7 +1017,7 @@ bool attachDeclarativeShadow(Tree* t) {
     PrDomElement* element = domElementCreate(host->document, PrDomNamespace_Html, PrDomTag_Template, PrStringView{});
     addAttributes(t, element, PrDomNamespace_Html);
     domTemplateNameShadow(element, shadow);
-    pushHeld(&t->p->open, element);
+    openPush(t->p, element);
     return true;
 }
 
@@ -922,15 +1060,18 @@ PrDomElement* insertForeignElement(Tree* t, DomNamespaceId space) {
 // Processes an SVG script element that the parser has popped (html/#parsing-main-inforeign,
 // SVG2/interact.html#ScriptElement). The host runs it as HTML prepares a script, with its href in place of src.
 void processSvgScript(Tree* t, PrDomElement* script) {
-    if (t->p->host.runScript != nullptr)
-        t->p->status = t->p->host.runScript(t->p->host.context, script);
+    if (t->p->host.runScript == nullptr)
+        return;
+    enterScript(t->p);
+    t->p->status = t->p->host.runScript(t->p->host.context, script);
+    leaveScript(t->p);
 }
 
 // An element that the tree builder creates itself. It has no attributes, because no token named it.
 PrDomElement* insertBare(Tree* t, PrDomTag tag) {
     PrDomElement* element = domElementCreate(creationDocument(t->p), PrDomNamespace_Html, tag, PrStringView{});
     insertNode(t, element, nullptr);
-    pushHeld(&t->p->open, element);
+    openPush(t->p, element);
     return element;
 }
 
@@ -946,7 +1087,7 @@ void insertText(Tree* t, PrStringView data) {
     }
     if (parent->type == PrDomNodeType_Document)
         return;
-    domAttach(parent, domTextCreate(parent->document, data), before);
+    attach(parent, domTextCreate(parent->document, data), before);
 }
 
 // What a mode does with the whitespace at the start of a character token (html/#parsing-main-inhtml).
@@ -1178,7 +1319,7 @@ void adoptionAgency(Tree* t, PrDomTag subject) {
                 entry = t->p->formatting.count;
             }
             if (entry == t->p->formatting.count) {
-                eraseHeld(&t->p->open, nodeIndex);
+                openErase(t->p, nodeIndex);
                 if (nodeIndex < furthestIndex)
                     --furthestIndex;
                 continue;
@@ -1186,7 +1327,7 @@ void adoptionAgency(Tree* t, PrDomTag subject) {
 
             PrDomElement* made = remake(t->p, t->p->formatting.data[entry]);
             replaceFormatting(t->p, entry, made);
-            replaceHeld(&t->p->open, nodeIndex, made);
+            openReplace(t->p, nodeIndex, made);
             node = made;
 
             if (lastNode == furthest)
@@ -1208,27 +1349,27 @@ void adoptionAgency(Tree* t, PrDomTag subject) {
 
         // The new element is held here until the stack and the list hold it. Its entry, for the same start tag, moves
         // to the bookmark.
-        hold(made);
+        domNodeRetain(made);
         HtmlFormatting moved = t->p->formatting.data[entry];
         t->p->formatting.erase(entry);
-        domNodeRelease(moved.element);
+        formattingRelease(t->p, moved.element);
         if (entry < bookmark)
             --bookmark;
         if (bookmark > t->p->formatting.count)
             bookmark = t->p->formatting.count;
         moved.element = made;
-        hold(made);
+        formattingHold(t->p, made);
         t->p->formatting.insert(bookmark, moved);
 
         for (uint32_t i = 0; i < t->p->open.count; ++i) {
             if (t->p->open.data[i] == formatting) {
-                eraseHeld(&t->p->open, i);
+                openErase(t->p, i);
                 if (i < furthestIndex)
                     --furthestIndex;
                 break;
             }
         }
-        insertHeld(&t->p->open, furthestIndex + 1, made);
+        openInsert(t->p, furthestIndex + 1, made);
         domNodeRelease(made);
     }
 }
@@ -1289,10 +1430,13 @@ bool inBodyStart(Tree* t) {
             error(t);
             if (t->p->open.count < 2 || !domIsHtml(t->p->open.data[1], PrDomTag_Body) || !t->p->framesetOk)
                 return false;
+            // The body is held through its removal and the pops, and is freed after them if nothing else holds it, as
+            // its record may.
             PrDomNode* body = t->p->open.data[1];
-            if (body->parent != nullptr)
-                domDetach(body);
+            domNodeRetain(body);
+            detach(body);
             truncateOpen(t->p, 1);
+            domNodeRelease(body);
             insertHtmlElement(t);
             t->p->mode = HtmlInsertionMode_InFrameset;
             return false;
@@ -1412,7 +1556,7 @@ bool inBodyStart(Tree* t) {
                     eraseFormatting(t->p, entry);
                 for (uint32_t i = 0; i < t->p->open.count; ++i) {
                     if (t->p->open.data[i] == open) {
-                        eraseHeld(&t->p->open, i);
+                        openErase(t->p, i);
                         break;
                     }
                 }
@@ -1709,7 +1853,7 @@ bool inBody(Tree* t) {
                     error(t);
                 for (uint32_t i = t->p->open.count; i-- != 0;) {
                     if (t->p->open.data[i] == form) {
-                        eraseHeld(&t->p->open, i);
+                        openErase(t->p, i);
                         break;
                     }
                 }
@@ -2074,7 +2218,7 @@ bool processIn(Tree* t, HtmlInsertionMode mode) {
                     bool hasSystem = (t->token.flags & HtmlTokenFlag_NoSystemId) == 0;
                     PrStringView publicId = hasPublic ? text(t, t->token.publicId) : PrStringView{""};
                     PrStringView systemId = hasSystem ? text(t, t->token.systemId) : PrStringView{""};
-                    domAttach(t->p->document, domDocumentTypeCreate(t->p->document, doctypeName, publicId, systemId), nullptr);
+                    attach(t->p->document, domDocumentTypeCreate(t->p->document, doctypeName, publicId, systemId), nullptr);
                     t->p->document->quirks = quirksOf(doctypeName, publicId, systemId,
                         (t->token.flags & HtmlTokenFlag_ForceQuirks) != 0, hasPublic, hasSystem);
                     t->p->mode = HtmlInsertionMode_BeforeHtml;
@@ -2106,8 +2250,8 @@ bool processIn(Tree* t, HtmlInsertionMode mode) {
                     if (t->tag == PrDomTag_Html) {
                         PrDomElement* html = domElementCreate(t->p->document, PrDomNamespace_Html, t->tag, t->name);
                         addAttributes(t, html, PrDomNamespace_Html);
-                        domAttach(t->p->document, html, nullptr);
-                        pushHeld(&t->p->open, html);
+                        attach(t->p->document, html, nullptr);
+                        openPush(t->p, html);
                         t->p->mode = HtmlInsertionMode_BeforeHead;
                         return false;
                     }
@@ -2125,8 +2269,8 @@ bool processIn(Tree* t, HtmlInsertionMode mode) {
             {
                 PrDomElement* html =
                     domElementCreate(t->p->document, PrDomNamespace_Html, PrDomTag_Html, PrStringView{});
-                domAttach(t->p->document, html, nullptr);
-                pushHeld(&t->p->open, html);
+                attach(t->p->document, html, nullptr);
+                openPush(t->p, html);
             }
             t->p->mode = HtmlInsertionMode_BeforeHead;
             return true;
@@ -2335,11 +2479,11 @@ bool processIn(Tree* t, HtmlInsertionMode mode) {
                         case PrDomTag_Template: case PrDomTag_Title: {
                             error(t);
                             if (t->p->head != nullptr)
-                                pushHeld(&t->p->open, t->p->head);
+                                openPush(t->p, t->p->head);
                             bool again = processIn(t, HtmlInsertionMode_InHead);
                             for (uint32_t i = t->p->open.count; i-- != 0;) {
                                 if (t->p->open.data[i] == t->p->head) {
-                                    eraseHeld(&t->p->open, i);
+                                    openErase(t->p, i);
                                     break;
                                 }
                             }
@@ -2387,8 +2531,11 @@ bool processIn(Tree* t, HtmlInsertionMode mode) {
                     pop(t);
                     t->p->mode = t->p->original;
                     cssStyleBlockUpdate(open, DomInsertedBy_Parser);
-                    if (t->tag == PrDomTag_Script && t->p->host.runScript != nullptr)
+                    if (t->tag == PrDomTag_Script && t->p->host.runScript != nullptr) {
+                        enterScript(t->p);
                         t->p->status = t->p->host.runScript(t->p->host.context, open);
+                        leaveScript(t->p);
+                    }
                     return false;
                 }
                 default:
@@ -2889,9 +3036,16 @@ void htmlParserInit(HtmlParser* parser, PrDomDocument* document, HtmlParseFlags 
 void htmlParserReset(HtmlParser* parser) {
     htmlTokenizerReset(&parser->tokenizer);
     parser->errors.reset();
-    while (parser->open.count != 0)
-        domNodeRelease(parser->open.data[--parser->open.count]);
+    while (parser->open.count != 0) {
+        PrDomElement* element = parser->open.data[--parser->open.count];
+        element->flags = DomNodeFlags(element->flags & ~DomNodeFlag_ParserOpen);
+        if (parser->holding)
+            domNodeRelease(element);
+    }
     parser->open.reset();
+    for (PrDomElement* element : parser->kept)
+        domNodeRelease(element);
+    parser->kept.reset();
     while (parser->formatting.count != 0)
         eraseFormatting(parser, parser->formatting.count - 1);
     parser->formatting.reset();
@@ -2960,7 +3114,7 @@ PrDomElement* htmlParserBeginFragment(HtmlParser* parser, PrDomElement* context)
     }
 
     PrDomElement* html = domElementCreate(parser->document, PrDomNamespace_Html, PrDomTag_Html, PrStringView{});
-    pushHeld(&parser->open, html);
+    openPush(parser, html);
 
     if (domIsHtml(context, PrDomTag_Template))
         parser->templateModes.push(HtmlInsertionMode_InTemplate);
@@ -2982,6 +3136,7 @@ PrDomElement* htmlParserBeginFragment(HtmlParser* parser, PrDomElement* context)
 
 void htmlParserProcess(HtmlParser* parser) {
     HtmlParser* p = parser;
+    releaseOpen(p);
     Tree tree(p);
     tree.token = p->tokenizer.token;
     if (tree.token.kind == HtmlTokenKind_StartTag || tree.token.kind == HtmlTokenKind_EndTag) {

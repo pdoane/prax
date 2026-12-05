@@ -756,7 +756,8 @@ PrCssStyleSheet* PR_NULLABLE prCssElementSheet(const PrDomElement* element) {
 }
 
 PrStringView prCssStyleSheetTitle(const PrCssStyleSheet* sheet) {
-    return prRawStringView(&sheet->title);
+    // cssom-1/#dom-stylesheet-title
+    return prRawStringIsEmpty(&sheet->title) ? PrStringView{} : prRawStringView(&sheet->title);
 }
 
 PrCssMediaList* prCssStyleSheetMedia(PrCssStyleSheet* sheet) {
@@ -2199,6 +2200,10 @@ void prCssHighlightSetType(PrCssHighlight* highlight, PrCssHighlightType type) {
 // ---------------------------------------------------------------------------------------------------------------------
 // HighlightRegistry
 
+PrDomDocument* prCssHighlightRegistryDocument(const PrCssHighlightRegistry* registry) {
+    return registry->document;
+}
+
 uint32_t prCssHighlightRegistrySize(PrCssHighlightRegistry* registry) {
     return cssHighlightRegistryLive(registry)->entries.count;
 }
@@ -2798,7 +2803,11 @@ PrStatus prCssDocumentRegisterProperty(PrDomDocument* document, const PrCssPrope
 }
 
 void prCssDocumentSetFontCallback(PrDomDocument* document, const PrCssFontCallback* PR_NULLABLE callback) {
-    cssDocumentRoot(document)->fontCallback = callback != nullptr ? *callback : PrCssFontCallback{};
+    CssRoot* style = cssDocumentRoot(document);
+    const PrCssFontCallback replaced = style->fontCallback;
+    style->fontCallback = callback != nullptr ? *callback : PrCssFontCallback{};
+    if (replaced.releaseFn != nullptr)
+        replaced.releaseFn(replaced.context);
 }
 
 PrCssFontFaceSet* prCssDocumentFonts(PrDomDocument* document) {
@@ -2810,8 +2819,10 @@ PrCssFontFaceSet* prCssDocumentFonts(PrDomDocument* document) {
 
 PrCssHighlightRegistry* prCssDocumentHighlights(PrDomDocument* document) {
     CssRoot* style = cssDocumentRoot(document);
-    if (style->highlights == nullptr)
+    if (style->highlights == nullptr) {
         style->highlights = allocZeroed<PrCssHighlightRegistry>();
+        style->highlights->document = document;
+    }
     return style->highlights;
 }
 

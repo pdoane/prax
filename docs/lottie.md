@@ -31,9 +31,8 @@ and corrections for older exporters are applied by file version.
 
 ## Expressions
 
-With `PR_JS`, QuickJS evaluates expressions once per frame, with After Effects' globals and an object tree that can be
-looked up by name, match name or index. If an expression throws, the property keeps its keyframed value. Without the
-option, keyframes are used.
+lib/js evaluates expressions once per frame, with After Effects' globals and an object tree that can be looked up by
+name, match name or index. If an expression throws, the property keeps its keyframed value.
 
 ## dotLottie
 

@@ -7,6 +7,8 @@
 #include "pr/alloc.h"
 #include "pr/ascii.h"
 #include "pr/assert.h"
+#include "pr/sort.h"
+#include "pr/span.h"
 #include "pr/string_ops.h"
 #include "pr/text_buffer.h"
 #include "pr/utf8.h"
@@ -418,6 +420,10 @@ void prUrlSearchParamsDestroy(PrUrlSearchParams* PR_NULLABLE params) {
     urlSearchParamsDestroy(params);
 }
 
+PrUrl* PR_NULLABLE prUrlSearchParamsUrl(const PrUrlSearchParams* params) {
+    return params->url;
+}
+
 void prUrlSearchParamsParse(PrUrlSearchParams* params, PrStringView input) {
     Utf8Views<1> scalars;
     urlSearchParamsParse(params, scalars.of(input));
@@ -512,13 +518,10 @@ void prUrlSearchParamsSet(PrUrlSearchParams* params, PrStringView name, PrString
 }
 
 void prUrlSearchParamsSort(PrUrlSearchParams* params) {
+    // A stable sort by code units, so that the pairs of a name keep their order (url/#dom-urlsearchparams-sort).
     RawArray<UrlPair>* pairs = &params->pairs;
-    for (uint32_t i = 1; i < pairs->count; ++i) {
-        UrlPair pair = pairs->data[i];
-        uint32_t j = i;
-        for (; j != 0 && lessUtf16(prRawStringView(&pair.name), prRawStringView(&pairs->data[j - 1].name)); --j)
-            pairs->data[j] = pairs->data[j - 1];
-        pairs->data[j] = pair;
-    }
+    stableSortItems(Span<UrlPair>{pairs->data, pairs->count}, [](const UrlPair& a, const UrlPair& b) {
+        return lessUtf16(prRawStringView(&a.name), prRawStringView(&b.name));
+    });
     urlSearchParamsUpdate(params);
 }

@@ -13,8 +13,15 @@ namespace {
 
 using Builder = DomXmlBuilder;
 
+// The node that takes what the parser makes next: the open element, whose template contents take its children if it is
+// a template (html/#parsing-xhtml-documents), or the document.
 PrDomNode* parentNode(Builder* b) {
-    return b->open.count != 0 ? static_cast<PrDomNode*>(b->open.last()) : b->document;
+    if (b->open.count == 0)
+        return b->document;
+    PrDomElement* open = b->open.last();
+    if (domIsHtml(open, PrDomTag_Template) && domElementContents(open) != nullptr)
+        return domElementContents(open);
+    return open;
 }
 
 bool isScript(const PrDomElement* element) {
@@ -22,13 +29,40 @@ bool isScript(const PrDomElement* element) {
         element->tag == PrDomTag_Script;
 }
 
+// Holds the open elements while script runs, which could take them from their tree.
+void holdOpen(Builder* b) {
+    if (b->holding)
+        return;
+    for (PrDomElement* element : b->open)
+        domNodeRetain(element);
+    b->holding = true;
+}
+
+// Lets go of the open elements once the parse runs again, keeping the ones that a script took out of every document,
+// which nothing else holds.
+void releaseOpen(Builder* b) {
+    if (!b->holding)
+        return;
+    for (PrDomElement* element : b->open) {
+        if (domIsConnected(element))
+            domNodeRelease(element);
+        else
+            b->kept.push(element);
+    }
+    b->holding = false;
+}
+
 PrStatus startElement(void* context, PrXmlParser* parser, const PrXmlName* name,
         const PrXmlAttribute* PR_NULLABLE attributes, uint32_t attributeCount) {
     Builder* b = static_cast<Builder*>(context);
+    releaseOpen(b);
     DomNamespaceId space = PrDomNamespace_None;
     if (!domNamespaceFromUrl(b->document, name->space, &space))
         return prXmlParserFail(parser, "the document names too many namespaces");
+    // The element is held from its creation until its insertion steps end, since what sets its attributes and inserts
+    // it may take and drop references of its own.
     PrDomElement* element = domElementCreateNs(b->document, space, name->prefix, name->local);
+    domNodeRetain(element);
     for (uint32_t i = 0; i < attributeCount; ++i) {
         const PrXmlAttribute& attribute = attributes[i];
         DomNamespaceId attributeSpace = PrDomNamespace_None;
@@ -38,7 +72,7 @@ PrStatus startElement(void* context, PrXmlParser* parser, const PrXmlName* name,
         }
         domSetAttributeNs(element, attributeSpace, attribute.name.prefix, attribute.name.local, attribute.value);
     }
-    domScriptParserCreated(element, false);
+    domScriptParserCreated(element, b->scripting.fragment);
     domAttach(parentNode(b), element, nullptr);
     // The insertion steps of a link obtain its sheet, and those of a meta set the document's default language. Embedded
     // content loads, and a use element joins its document's uses.
@@ -46,8 +80,8 @@ PrStatus startElement(void* context, PrXmlParser* parser, const PrXmlName* name,
     domMetaConnected(element);
     domEmbedChanged(element, {});
     domUseConnectionChanged(element);
-    domNodeRetain(element);
     b->open.push(element);
+    domNodeRelease(element);
     return PrStatus_Ok;
 }
 
@@ -55,15 +89,21 @@ PrStatus startElement(void* context, PrXmlParser* parser, const PrXmlName* name,
 // script (html/#parsing-xhtml-documents).
 PrStatus endElement(void* context, PrXmlParser* parser, const PrXmlName*) {
     Builder* b = static_cast<Builder*>(context);
+    releaseOpen(b);
     PrDomElement* element = b->open.data[--b->open.count];
     domNotifyStyleBlockUpdate(element, DomInsertedBy_Parser);
     domNotifyElementParsed(element);
     PrStatus status = PrStatus_Ok;
     if (isScript(element) && b->scripting.run != nullptr && !prXmlParserIsInEntity(parser)) {
+        // The script and the open elements live while it runs, and while the parse waits for it.
+        domNodeRetain(element);
+        holdOpen(b);
         PrXmlPosition at = prXmlParserContentStart(parser);
         status = b->scripting.run(b->scripting.context, element, at.line, at.column);
+        domNodeRelease(element);
+        if (!prXmlParserIsPaused(parser))
+            releaseOpen(b);
     }
-    domNodeRelease(element);
     return status;
 }
 
@@ -125,9 +165,14 @@ void domXmlBuilderInit(DomXmlBuilder* builder, PrDomDocument* document, DomXmlSc
 
 void domXmlBuilderReset(DomXmlBuilder* builder) {
     prXmlParserDestroy(builder->parser);
-    for (uint32_t i = 0; i < builder->open.count; ++i)
-        domNodeRelease(builder->open.data[i]);
+    if (builder->holding) {
+        for (PrDomElement* element : builder->open)
+            domNodeRelease(element);
+    }
     builder->open.reset();
+    for (PrDomElement* element : builder->kept)
+        domNodeRelease(element);
+    builder->kept.reset();
     *builder = DomXmlBuilder{};
 }
 

@@ -8,7 +8,8 @@ The profile is Instruments' Time Profiler (xctrace), on macOS, which samples eac
 sample measures time, not instructions, so work that waits on memory takes more samples than its instruction count
 suggests. Compare shares, not counts: two builds run their harness for the same time, and the faster one does more
 work in that time. Lines come from the binary's debug information, which dsymutil gathers and llvm-symbolizer reads.
-The default build keeps debug information, and the release build does not.
+The default build keeps debug information, and so does the profile build, which is the release build's code with line
+tables. The release build, which ships, does not.
 
 ./dev.sh profile builds the harnesses and runs this. Each recording is kept under build/profile.
 

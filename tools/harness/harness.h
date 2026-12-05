@@ -13,8 +13,8 @@ PR_ASSUME_NONNULL_BEGIN
 namespace harness {
 
 // The maximum number of fields, and of bytes, in the header line of a case.
-constexpr uint32_t kHarnessMaxFields = 4;
-constexpr uint32_t kHarnessMaxHeaderBytes = 256;
+constexpr uint32_t kHarnessMaxFields = 8;
+constexpr uint32_t kHarnessMaxHeaderBytes = 1024;
 
 // One case read from standard input: a header line with a byte count and the fields of the case, followed by that many
 // bytes.
@@ -68,7 +68,18 @@ struct HarnessCounters {
     double millis;                  // on the monotonic clock
     double gpu;                     // milliseconds that a device spent executing, if the caller counts them
     double cpu;                     // milliseconds that the process's threads ran on cores, summed over the threads
+    double collections;             // a collector's collections, if the caller counts them (HarnessCollectedFn)
+    double collectionMillis;        // the time of those collections
 };
+
+// What an engine's collector has done so far: its collections, and their total time in milliseconds.
+struct HarnessCollections {
+    double count;
+    double millis;
+};
+
+// Reads what an engine's collector has done so far.
+typedef HarnessCollections (*HarnessCollectedFn)(void* PR_NULLABLE context);
 
 // Returns the current counters.
 HarnessCounters harnessCounters();
@@ -78,14 +89,25 @@ HarnessCounters harnessSpent(const HarnessCounters& from, const HarnessCounters&
 HarnessCounters harnessSum(const HarnessCounters& a, const HarnessCounters& b);
 HarnessCounters harnessEach(const HarnessCounters& spent, double count);
 
+// The collections that a batch of an engine with a collector spans, if its calls bring that many on, and the time past
+// which a batch that has not spanned them stops: calls that allocate that little have too small a share of the
+// collector's work to matter.
+constexpr double kHarnessBatchCollections = 4;
+constexpr double kHarnessCollectionMillis = 250;
+
 // Returns the cost of one call of `run`.
 //
 // A first call fills the caches, so that later calls find them full. Batches of calls then grow until one batch retires
 // enough instructions that the cost of reading the counters is lost in it, or runs long enough that the cost must be
 // lost in it. Calls that wait for a device reach the second limit. If the system counts no instructions, the batches
 // grow until one runs long past the clock's resolution. The cost of the last batch is divided by its size.
+//
+// An engine that collects garbage does the work of its calls' garbage in collections that come later, where an engine
+// that counts references does it as it goes. With `collected`, which reads the engine's collector, a batch also grows
+// until it spans kHarnessBatchCollections collections, or runs for kHarnessCollectionMillis, so that a call's cost
+// includes its share of the collector's work, and the cost counts the collections.
 template <typename Run>
-HarnessCounters harnessMeasure(Run run) {
+HarnessCounters harnessMeasure(Run run, HarnessCollectedFn PR_NULLABLE collected = nullptr, void* PR_NULLABLE context = nullptr) {
     constexpr double kBatchInstructions = 5e6;
     constexpr double kCountedMillis = 20.0;
     constexpr double kBatchMillis = 20.0;
@@ -93,6 +115,7 @@ HarnessCounters harnessMeasure(Run run) {
     run();
     uint32_t batch = 1;
     for (;;) {
+        HarnessCollections collectedFrom = collected != nullptr ? collected(context) : HarnessCollections{};
         HarnessCounters from = harnessCounters();
         for (uint32_t i = 0; i < batch; ++i)
             run();
@@ -101,6 +124,16 @@ HarnessCounters harnessMeasure(Run run) {
         double reached = counted ? spent.instructions / kBatchInstructions : spent.millis / kBatchMillis;
         if (counted && spent.millis / kCountedMillis > reached)
             reached = spent.millis / kCountedMillis;
+        if (collected != nullptr) {
+            HarnessCollections collectedTo = collected(context);
+            spent.collections = collectedTo.count - collectedFrom.count;
+            spent.collectionMillis = collectedTo.millis - collectedFrom.millis;
+            double spanned = spent.collections / kHarnessBatchCollections;
+            if (spent.millis / kHarnessCollectionMillis > spanned)
+                spanned = spent.millis / kHarnessCollectionMillis;
+            if (spanned < reached)
+                reached = spanned;
+        }
         if (reached >= 1 || batch >= kMaxBatch)
             return harnessEach(spent, batch);
         // The next batch aims a little past the mark, based on what this batch reached.
@@ -125,8 +158,9 @@ void harnessRepeat(Run run) {
 
 // The counts of measured costs, keyed by the name of what each measures. A benchmark's row carries them as its "counts"
 // member: {"name": {"instructions": i, "cycles": c, "performanceInstructions": pi, "performanceCycles": pc, "energy":
-// mJ, "time": ms, "gpu": ms}, ...}. The "gpu" member is present only if a device worked. The time is also a member of
-// the row itself, under the name, and a browser's row has that member too.
+// mJ, "time": ms, "gpu": ms, "collections": n, "collectionTime": ms}, ...}. The "gpu" member is present only if a
+// device worked, and the collector's members only if the measure spanned a collection. The time is also a member of the
+// row itself, under the name, and a browser's row has that member too.
 struct HarnessCounts {
     PrTextBuffer text;
 };

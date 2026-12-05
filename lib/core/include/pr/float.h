@@ -24,6 +24,10 @@ double __cdecl log(double x);
 double __cdecl sin(double x);
 double __cdecl sqrt(double x);
 double __cdecl tan(double x);
+double __cdecl log10(double x);
+double __cdecl sinh(double x);
+double __cdecl cosh(double x);
+double __cdecl tanh(double x);
 double __cdecl atan2(double x, double y);
 double __cdecl fmod(double x, double y);
 double __cdecl pow(double x, double y);
@@ -31,6 +35,12 @@ PR_CRT_IMPORT double __cdecl cbrt(double x);
 PR_CRT_IMPORT double __cdecl ceil(double x);
 PR_CRT_IMPORT double __cdecl exp2(double x);
 PR_CRT_IMPORT double __cdecl log2(double x);
+PR_CRT_IMPORT double __cdecl log1p(double x);
+PR_CRT_IMPORT double __cdecl expm1(double x);
+PR_CRT_IMPORT double __cdecl asinh(double x);
+PR_CRT_IMPORT double __cdecl acosh(double x);
+PR_CRT_IMPORT double __cdecl atanh(double x);
+PR_CRT_IMPORT double __cdecl nearbyint(double x);
 PR_CRT_IMPORT float __cdecl exp2f(float x);
 PR_CRT_IMPORT double __cdecl floor(double x);
 PR_CRT_IMPORT double __cdecl round(double x);
@@ -191,6 +201,34 @@ static inline double prF64Exp2(double value) {
 static inline double prF64Log2(double value) {
     return PR_MATH_BUILTIN(log2)(value);
 }
+static inline double prF64Log10(double value) {
+    return PR_MATH_BUILTIN(log10)(value);
+}
+// log(1 + value) and exp(value) - 1, exact near zero, where the sum and the difference would lose the value's digits.
+static inline double prF64Log1p(double value) {
+    return PR_MATH_BUILTIN(log1p)(value);
+}
+static inline double prF64Expm1(double value) {
+    return PR_MATH_BUILTIN(expm1)(value);
+}
+static inline double prF64Sinh(double value) {
+    return PR_MATH_BUILTIN(sinh)(value);
+}
+static inline double prF64Cosh(double value) {
+    return PR_MATH_BUILTIN(cosh)(value);
+}
+static inline double prF64Tanh(double value) {
+    return PR_MATH_BUILTIN(tanh)(value);
+}
+static inline double prF64Asinh(double value) {
+    return PR_MATH_BUILTIN(asinh)(value);
+}
+static inline double prF64Acosh(double value) {
+    return PR_MATH_BUILTIN(acosh)(value);
+}
+static inline double prF64Atanh(double value) {
+    return PR_MATH_BUILTIN(atanh)(value);
+}
 static inline double prF64Floor(double value) {
     return PR_MATH_BUILTIN(floor)(value);
 }
@@ -202,6 +240,11 @@ static inline double prF64Round(double value) {
 }
 static inline double prF64Trunc(double value) {
     return PR_MATH_BUILTIN(trunc)(value);
+}
+
+// Rounds to the nearest integer, the even one of two that are as near (IEEE 754's roundTiesToEven).
+static inline double prF64RoundEven(double value) {
+    return PR_MATH_BUILTIN(nearbyint)(value);
 }
 static inline double prF64Fmod(double x, double y) {
     return PR_MATH_BUILTIN(fmod)(x, y);

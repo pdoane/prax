@@ -7,6 +7,7 @@
 #include "pr/alloc.h"
 #include "pr/ascii.h"
 #include "pr/assert.h"
+#include "pr/atomic.h"
 #include "pr/hash.h"
 #include "pr/name_table.h"
 #include "pr/string_array.h"
@@ -244,8 +245,54 @@ T* makeOwned(PrDomDocument* document, PrDomElement* host) {
     return fragment;
 }
 
-// Releases payloads and registrations, and leaves the allocation intact.
+// Releases payloads and registrations, and leaves the allocation intact. The position of `node`'s record in its
+// document's creations.
+uint32_t creationAt(const DomCreations* creations, const PrDomNode* node) {
+    uint32_t at = creations->index.find(prHashPointer(node, 0),
+        [&](uint32_t i) { return creations->creations.data[i].node == node; });
+    PR_ASSERT(at != kHashMissing);
+    return at;
+}
+
+// Removes the record of the document that `node`, which has one, was made in from its document, and returns that
+// document, whose reference passes to the caller.
+PrDomDocument* takeCreation(PrDomNode* node) {
+    DomCreations* creations = node->document->creations;
+    uint32_t at = creationAt(creations, node);
+    PrDomDocument* creation = creations->creations.data[at].document;
+    node->madeElsewhere = false;
+    creations->index.erase(prHashPointer(node, 0), at);
+    uint32_t last = creations->creations.count - 1;
+    if (at != last) {
+        creations->index.relocate(prHashPointer(creations->creations.data[last].node, 0), last, at);
+        creations->creations.data[at] = creations->creations.data[last];
+    }
+    creations->creations.pop();
+    return creation;
+}
+
+// Keeps the document that `node` was made in as the node moves to `document`.
+void keepCreation(PrDomNode* node, PrDomDocument* document) {
+    PrDomDocument* creation = node->document;
+    if (node->madeElsewhere)
+        creation = takeCreation(node);
+    else
+        domDocumentRetain(creation);
+    if (creation == document) {
+        domDocumentRelease(creation);
+        return;
+    }
+    if (document->creations == nullptr)
+        document->creations = allocZeroed<DomCreations>();
+    DomCreations* creations = document->creations;
+    creations->index.insert(prHashPointer(node, 0), creations->creations.count);
+    creations->creations.push(DomCreation{node, creation});
+    node->madeElsewhere = true;
+}
+
 void releaseNode(PrDomNode* node) {
+    if (node->madeElsewhere)
+        domDocumentRelease(takeCreation(node));
     domListenersDestroy(node->listeners);
     if (node->document->slots != nullptr)
         domSlotsForget(node);
@@ -263,6 +310,8 @@ void releaseNode(PrDomNode* node) {
                 prRawStringReset(&element->state->prefix);
                 prRawStringReset(&element->state->returnValue);
                 prRawStringReset(&element->state->imageUrl);
+                prRawStringReset(&element->state->lazyRequest);
+                prRawStringReset(&element->state->lazyReferrerPolicy);
                 prTextureSourceRelease(element->state->picture);
                 prLayoutPainterRelease(element->state->vector);
                 domImageVariantsRelease(element->state->variants);
@@ -362,40 +411,99 @@ void destroyTree(PrDomNode* root) {
 
 bool hasConnectionSteps(const PrDomElement* element);
 
-// Sets or clears the connected flag of `root` and its shadow-including descendants. Adds those with insertion or
-// removing steps to `stepped`, if given, in shadow-including tree order. `under` is the node that `root` is or was
-// linked under, and its tree keeps its elements by ID. The root of `under` is found only for an element with an ID.
-void setConnected(PrDomNode* root, bool connected, RawArray<PrDomElement* PR_NONNULL>* PR_NULLABLE stepped, PrDomNode* under) {
-    PrDomNode* scope = nullptr;
-    for (PrDomNode* node = root; node != nullptr; node = domNodeNext(root, node)) {
+// Sets or clears the connected flag of `node`, and runs the steps of the change that run no script: those of the node's
+// ID in the tree that `*scope` keeps, which is found from `under` when it is first needed, and its insertion or
+// removing steps, which it adds to `stepped`, if given. Returns the references to the node and the count of what it
+// owns outside its tree, for a node that disconnects, and 0 for one that connects.
+uint32_t connectNode(PrDomNode* node, bool connected, RawArray<PrDomElement* PR_NONNULL>* PR_NULLABLE stepped,
+        PrDomNode* under, PrDomNode* PR_NULLABLE* PR_NONNULL scope) {
+    if (connected)
+        node->flags |= DomNodeFlag_Connected;
+    else
+        node->flags &= DomNodeFlags(~DomNodeFlag_Connected);
+    uint32_t count = connected ? 0 : node->references;
+    PrDomElement* element = domElementFromNode(node);
+    if (element == nullptr)
+        return count;
+    if (!connected && element->state != nullptr)
+        count += element->state->outsideRetained;
+    if (domIsHtml(element, PrDomTag_Base)) {
         if (connected)
-            node->flags |= DomNodeFlag_Connected;
+            ++element->document->baseElements;
         else
-            node->flags &= DomNodeFlags(~DomNodeFlag_Connected);
-        PrDomElement* element = domElementFromNode(node);
-        if (element == nullptr)
-            continue;
-        if (domIsHtml(element, PrDomTag_Base)) {
-            if (connected)
-                ++element->document->baseElements;
-            else
-                --element->document->baseElements;
-        }
-        if (domIsHtml(element, PrDomTag_Meta))
-            domNotifyMetaChanged(element->document);
-        if ((element->flags & DomNodeFlag_Id) != 0) {
-            if (scope == nullptr)
-                scope = domNodeRoot(under);
-            if (connected)
-                addId(scope, element, domElementId(element));
-            else
-                removeId(scope, domElementId(element));
-        }
-        if (stepped != nullptr && hasConnectionSteps(element))
-            stepped->push(element);
-        if (PrDomShadowRoot* shadow = domShadowRootOfHost(element))
-            setConnected(shadow, connected, stepped, shadow);
+            --element->document->baseElements;
     }
+    if (domIsHtml(element, PrDomTag_Meta))
+        domNotifyMetaChanged(element->document);
+    if ((element->flags & DomNodeFlag_Id) != 0) {
+        if (*scope == nullptr)
+            *scope = domNodeRoot(under);
+        if (connected)
+            addId(*scope, element, domElementId(element));
+        else
+            removeId(*scope, domElementId(element));
+    }
+    if (stepped != nullptr && hasConnectionSteps(element))
+        stepped->push(element);
+    return count;
+}
+
+// Sets or clears the connected flag of `root` and its shadow-including descendants, as connectNode does for each, in
+// shadow-including tree order. `under` is the node that `root` is or was linked under, and its tree keeps its elements
+// by ID. The nodes that disconnect have their counts made anew, as their document's count no longer holds their
+// references, each as the walk leaves it, once the counts of what it owns are whole. Returns the count of `root` for a
+// subtree that disconnects, and 0 for one that connects.
+uint32_t connectNodes(PrDomNode* root, bool connected, RawArray<PrDomElement* PR_NONNULL>* PR_NULLABLE stepped,
+        PrDomNode* under) {
+    PrDomNode* scope = nullptr;
+    PrDomNode* node = root;
+    for (;;) {
+        uint32_t count = connectNode(node, connected, stepped, under, &scope);
+        PrDomElement* element = domElementFromNode(node);
+        if (PrDomShadowRoot* shadow = element != nullptr ? domShadowRootOfHost(element) : nullptr)
+            count += connectNodes(shadow, connected, stepped, shadow);
+        if (!connected)
+            node->retained = count;
+        if (node->first != nullptr) {
+            node = node->first;
+            continue;
+        }
+        // Leaves the node and each ancestor whose last child it ends, passing each count to the parent.
+        for (;;) {
+            if (node == root)
+                return connected ? 0 : root->retained;
+            PrDomNode* parent = node->parent;
+            if (!connected)
+                parent->retained += node->retained;
+            if (node->next != nullptr) {
+                node = node->next;
+                break;
+            }
+            node = parent;
+        }
+    }
+}
+
+// Connects or disconnects the subtree of `root` (connectNodes), and moves its count to its document or from it. A
+// subtree that connects holds its document no longer, as the document's tree holds it; one that disconnects holds it
+// while it has references.
+void setConnected(PrDomNode* root, bool connected, RawArray<PrDomElement* PR_NONNULL>* PR_NULLABLE stepped, PrDomNode* under) {
+    PrDomDocument* document = root->document;
+    if (connected) {
+        uint32_t count = root->retained;
+        if (count != 0) {
+            document->retained += count;
+            domDocumentRelease(document);
+        }
+        connectNodes(root, true, stepped, under);
+        return;
+    }
+    uint32_t count = connectNodes(root, false, stepped, under);
+    if (count == 0)
+        return;
+    domDocumentRetain(document);
+    PR_ASSERT(document->retained >= count);
+    document->retained -= count;
 }
 
 // Adds `count` references to the tree whose root is `root`. A tree other than the document's own tree holds a reference
@@ -417,52 +525,168 @@ bool treeTake(PrDomNode* root, uint32_t count) {
 
 void destroyDocument(PrDomDocument* document);
 
-// Adds `count` to the counts of `node` and each node that owns it, up to its root. Returns the root.
-PrDomNode* countUp(PrDomNode* node, uint32_t count) {
+// Returns true if the node's references count at its document, as the document's own do: the node is connected, as a
+// document always is.
+bool countedAtDocument(const PrDomNode* node) {
+    return (node->flags & DomNodeFlag_Connected) != 0;
+}
+
+// Returns true if `node`, which has or had an owner, is owned outside its owner's tree, across an edge that no child
+// list holds: an attribute, a pseudo-element of a presentation, or template contents.
+bool ownedOutsideTree(const PrDomNode* node) {
+    if ((node->flags & DomNodeFlag_OwnedOutside) != 0)
+        return true;
+    return node->type == PrDomNodeType_DocumentFragment && (node->flags & DomNodeFlag_ShadowRoot) == 0;
+}
+
+// Adds `count` to the count of what `owner` owns outside its tree (DomElementState::outsideRetained), or subtracts it
+// if `up` is false. Only an element keeps that count: a pseudo-element that owns its marker is never connected, so its
+// count is never made anew.
+PR_NOINLINE void countOutside(PrDomNode* owner, uint32_t count, bool up) {
+    PrDomElement* element = domElementFromNode(owner);
+    if (element == nullptr)
+        return;
+    DomElementState* state = domElementState(element);
+    PR_ASSERT(up || state->outsideRetained >= count);
+    state->outsideRetained += up ? count : 0u - count;
+}
+
+// Calls `visit` with each node whose count a change to the count of `node` reaches, and returns the root that takes the
+// change: `node` and each node that owns it, up to its root, or up to the first connected one, whose document, the
+// root, takes the change in its place. `outside` is called with each owner that the change reaches across an edge out
+// of its tree (ownedOutsideTree), and with `node` first if `kCrossing`, for a change that comes to it across one. The
+// parent of a node that is not connected is not connected either, nor is the host of its shadow root, unless the node
+// is owned outside its parent's children (DomNodeFlag_OwnedOutside), so only those nodes, the start and the hosts of
+// template contents are tested.
+template <bool kCrossing, typename Visit, typename Outside>
+PR_FORCE_INLINE PrDomNode* eachCountingOwner(PrDomNode* node, Visit visit, Outside outside) {
     PrDomNode* at = node;
+    if (kCrossing)
+        outside(at);
+    while ((at->flags & (DomNodeFlag_Connected | DomNodeFlag_OwnedOutside)) != 0) {
+        if (countedAtDocument(at)) {
+            visit(at->document);
+            return at->document;
+        }
+        if (at->parent == nullptr)
+            break;
+        visit(at);
+        at = at->parent;
+        outside(at);
+    }
     for (;;) {
-        at->retained += count;
-        PrDomNode* owner = domNodeOwner(at);
-        if (owner == nullptr)
+        visit(at);
+        if (at->parent != nullptr) {
+            at = at->parent;
+            continue;
+        }
+        if (at->type != PrDomNodeType_DocumentFragment)
             return at;
-        at = owner;
+        PrDomNode* host = static_cast<PrDomDocumentFragment*>(at)->host;
+        if (host == nullptr)
+            return at;
+        bool contents = (at->flags & DomNodeFlag_ShadowRoot) == 0;
+        at = host;
+        if (contents) {
+            outside(at);
+            if (countedAtDocument(at)) {
+                visit(at->document);
+                return at->document;
+            }
+        }
     }
 }
 
-// Subtracts `count` from the counts of `node` and each node that owns it, up to its root. Returns the root.
-PrDomNode* countDown(PrDomNode* node, uint32_t count) {
+// Adds `count` to the count of `node`, or subtracts it if `kUp` is false.
+template <bool kUp>
+PR_FORCE_INLINE void countAt(PrDomNode* node, uint32_t count) {
+    if (kUp) {
+        node->retained += count;
+    } else {
+        PR_ASSERT(node->retained >= count);
+        node->retained -= count;
+    }
+}
+
+// The walk of countBy across an edge out of a tree, which is a call of its own, so that the walk within a tree makes
+// none.
+template <bool kUp, bool kCrossing>
+PR_NOINLINE PrDomNode* countAcross(PrDomNode* node, uint32_t count) {
+    return eachCountingOwner<kCrossing>(node, [count](PrDomNode* at) { countAt<kUp>(at, count); },
+        [count](PrDomNode* at) { countOutside(at, count, kUp); });
+}
+
+// Adds `count` to the counts that a change to the count of `node` reaches (eachCountingOwner), or subtracts it if `kUp`
+// is false, for a change that comes to `node` across an edge out of its tree if `kCrossing`. Returns the root that took
+// it. The walk within a tree is this one, and the rest is countAcross's.
+template <bool kUp, bool kCrossing>
+PrDomNode* countBy(PrDomNode* node, uint32_t count) {
+    if (kCrossing || (node->flags & DomNodeFlag_OwnedOutside) != 0)
+        return countAcross<kUp, kCrossing>(node, count);
+    if (countedAtDocument(node)) {
+        countAt<kUp>(node->document, count);
+        return node->document;
+    }
     PrDomNode* at = node;
     for (;;) {
-        PR_ASSERT(at->retained >= count);
-        at->retained -= count;
-        PrDomNode* owner = domNodeOwner(at);
-        if (owner == nullptr)
+        countAt<kUp>(at, count);
+        if (at->parent != nullptr) {
+            at = at->parent;
+            continue;
+        }
+        if (at->type != PrDomNodeType_DocumentFragment)
             return at;
-        at = owner;
+        PrDomNode* host = static_cast<PrDomDocumentFragment*>(at)->host;
+        if (host == nullptr)
+            return at;
+        // A shadow root's host is connected only if the shadow root is, and template contents are owned outside the
+        // tree of their template.
+        if ((at->flags & DomNodeFlag_ShadowRoot) == 0)
+            return countAcross<kUp, true>(host, count);
+        at = host;
     }
+}
+
+// Adds `count` as countBy does. Returns the root that took it.
+template <bool kCrossing = false>
+PrDomNode* countUp(PrDomNode* node, uint32_t count) {
+    return countBy<true, kCrossing>(node, count);
+}
+
+// Subtracts `count` as countUp adds it. Returns the root that gave it.
+template <bool kCrossing = false>
+PrDomNode* countDown(PrDomNode* node, uint32_t count) {
+    return countBy<false, kCrossing>(node, count);
 }
 
 // Called after an owner has taken `node`, which was a root. The node's references now count toward the owner's tree.
-// That tree holds the document while it has any references, because the node no longer does.
+// That tree holds the document while it has any references, because the node no longer does. A node that joins a
+// connected tree is counted there as it connects (setConnected), or was counted there already, if it moves within it.
 void joinOwner(PrDomNode* node) {
+    PrDomNode* owner = domNodeOwner(node);
     uint32_t count = node->retained;
     if (count == 0)
         return;
-    PrDomNode* root = countUp(domNodeOwner(node), count);
+    bool outside = ownedOutsideTree(node);
+    if (countedAtDocument(owner) && !outside)
+        return;
+    PrDomNode* root = outside ? countUp<true>(owner, count) : countUp(owner, count);
     if (root->type != PrDomNodeType_Document && root->retained == count)
         domDocumentRetain(root->document);
     domDocumentRelease(node->document);
 }
 
 // Makes `node`, which `owner` has just released, the root of its own tree. The new tree takes its references from the
-// owner's tree. Neither tree is freed.
+// owner's tree. A connected node keeps its references at its document until it disconnects (setConnected), if it does.
+// Neither tree is freed.
 void leaveOwner(PrDomNode* node, PrDomNode* owner) {
-    addDetached(node);
+    if (countedAtDocument(node))
+        return;
     uint32_t count = node->retained;
     if (count == 0)
         return;
     domDocumentRetain(node->document);
-    PrDomNode* root = countDown(owner, count);
+    PrDomNode* root = ownedOutsideTree(node) ? countDown<true>(owner, count) : countDown(owner, count);
     if (root->retained == 0 && root->type != PrDomNodeType_Document)
         domDocumentRelease(root->document);
 }
@@ -497,6 +721,8 @@ void flushPending(RawArray<Pending>* line, bool up) {
     else
         top.node->retained -= top.count;
     if (line->count != 0) {
+        if (ownedOutsideTree(top.node))
+            countOutside(domNodeOwner(top.node), top.count, up);
         line->data[line->count - 1].count += top.count;
         return;
     }
@@ -520,17 +746,27 @@ void countEach(PrDomNode* const PR_NONNULL* PR_NULLABLE nodes, uint32_t count, b
         node->references += up ? 1u : ~0u;
         PrDomNode* owner = domNodeOwner(node);
         PrDomNode* start = node;
-        if (owner != nullptr) {
+        if (countedAtDocument(node)) {
+            start = node->document;
+        } else if (owner != nullptr) {
             node->retained += up ? 1u : ~0u;
+            if (ownedOutsideTree(node))
+                countOutside(owner, 1, up);
             if (line.count != 0 && line.last().node == owner) {
                 line.last().count += 1;
                 continue;
             }
             start = owner;
         }
+        // The line runs up the owners to the root, or to the first that its document counts, whose document is the
+        // line's root.
         above.count = 0;
         PrDomNode* at = start;
         while (at != nullptr && (at->flags & DomNodeFlag_Counting) == 0) {
+            if (countedAtDocument(at) && at->type != PrDomNodeType_Document) {
+                at = at->document;
+                continue;
+            }
             above.push(at);
             at = domNodeOwner(at);
         }
@@ -597,7 +833,10 @@ void autofocusRemoving(PrDomNode* child) {
     candidates.count = kept;
 }
 
-// Unlinks `child` from its parent and siblings, running the range, slot and focus steps of the change.
+// Unlinks `child` from its parent and siblings, running the range, slot and focus steps of the change. The child's
+// references move out of its parent's tree at the moment it is unlinked, or as it disconnects (setConnected). The steps
+// that run after the change may take or drop references in either tree, as a slot's signal holds its slot, so the
+// counts must already be correct.
 void unlink(PrDomNode* child) {
     startingPointRemoving(child);
     autofocusRemoving(child);
@@ -611,7 +850,7 @@ void unlink(PrDomNode* child) {
     bool slotted = child->document->slots != nullptr;
     PrDomElement* assigned = slotted ? domAssignedSlot(child) : nullptr;
 
-    ++parent->document->treeVersion;
+    domTreeChanged(parent->document);
     if (child->previous != nullptr)
         child->previous->next = child->next;
     else
@@ -625,6 +864,7 @@ void unlink(PrDomNode* child) {
     child->parent = nullptr;
     child->previous = nullptr;
     child->next = nullptr;
+    leaveOwner(child, parent);
     if (slotted)
         domSlotsRemoved(parent, child, assigned);
     domSelectUnlinked(child, parent);
@@ -632,10 +872,11 @@ void unlink(PrDomNode* child) {
 }
 
 // Links `child`, which has no parent, into the children of `parent` before `before`, running the range and slot steps
-// of the change.
+// of the change. The child's references move into its parent's tree at the moment it is linked, for the reason that
+// unlink gives, or as it connects (setConnected).
 void link(PrDomNode* parent, PrDomNode* child, PrDomNode* PR_NULLABLE before,
         RawArray<PrDomElement* PR_NONNULL>* PR_NULLABLE stepped) {
-    ++parent->document->treeVersion;
+    domTreeChanged(parent->document);
     child->parent = parent;
     child->next = before;
     child->previous = before != nullptr ? before->previous : parent->last;
@@ -649,6 +890,7 @@ void link(PrDomNode* parent, PrDomNode* child, PrDomNode* PR_NULLABLE before,
         child->next->previous = child;
     else
         parent->last = child;
+    joinOwner(child);
     if (domIsConnected(parent) != domIsConnected(child))
         setConnected(child, domIsConnected(parent), stepped, parent);
     domNotifyInserted(child);
@@ -677,12 +919,18 @@ DomNamespaceId transferNamespace(PrDomDocument* document, const PrDomNode* node,
     return moved;
 }
 
-void adoptTree(PrDomDocument* document, PrDomNode* node, uint32_t* moved);
+// A tree that an adoption moves: the root that is adopted, with its shadow trees, or a template's contents, which move
+// to the inert document of the document that their template moved to (html/#template-adopting-steps). The adoption
+// counts the live ranges of the trees that move with the root; a template's contents and what they hold move between
+// their own documents.
+struct AdoptedTree {
+    PrDomNode* root;
+    PrDomDocument* document;
+    bool counted;
+};
 
-// Moves `node` and the nodes that it owns to `document`, and adds the number of live ranges moved with them to `moved`.
-void adoptContents(PrDomDocument* document, PrDomNode* contents);
-
-void transferDocument(PrDomDocument* document, PrDomNode* node, uint32_t* moved) {
+// Moves `node` to `document`. A template's contents, which it holds of its own, follow as a `pending` tree.
+void transferNode(PrDomDocument* document, PrDomNode* node, RawArray<AdoptedTree>* pending) {
     node->space = transferNamespace(document, node, node->space);
     if (node->type == PrDomNodeType_Attribute) {
         PrDomAttr* attribute = static_cast<PrDomAttr*>(node);
@@ -691,6 +939,7 @@ void transferDocument(PrDomDocument* document, PrDomNode* node, uint32_t* moved)
     }
     domSlotsTransfer(document, node);
     PrDomDocument* from = node->document;
+    keepCreation(node, document);
     node->document = document;
     if (PrDomElement* element = domElementFromNode(node)) {
         if (domTagIsAtom(element->tag))
@@ -709,68 +958,135 @@ void transferDocument(PrDomDocument* document, PrDomNode* node, uint32_t* moved)
             attribute->space = transferNamespace(document, attribute, attribute->space);
             if (attribute->prefix != 0)
                 attribute->prefix = internPrefix(document, domAttributePrefix(attribute));
+            keepCreation(attribute, document);
             attribute->document = document;
         }
-        if (domElementContents(element) != nullptr && domNodeOwner(domElementContents(element)) == element)
-            adoptContents(domDocumentTemplateDocument(document), domElementContents(element));
-        if (PrDomShadowRoot* shadow = domShadowRootOfHost(element)) {
-            domSlotsEnable(document);
-            adoptTree(document, shadow, moved);
-            domNotifyShadowRootAdopted(shadow, from);
-        }
+        PrDomNode* contents = domElementContents(element);
+        if (contents != nullptr && domNodeOwner(contents) == element)
+            pending->push({.root = contents, .document = domDocumentTemplateDocument(document), .counted = false});
     }
-    for (PrDomNode* child = node->first; child != nullptr; child = child->next)
-        transferDocument(document, child, moved);
 }
 
-// Moves the tree of `node`, which is a root or an owned fragment, to `document`. Adds the number of live ranges in the
-// tree to `moved`. The outermost adoption moves the references of those ranges.
-void adoptTree(PrDomDocument* document, PrDomNode* node, uint32_t* moved) {
-    PrDomDocument* from = node->document;
-    transferDocument(document, node, moved);
-    if (from->ranges != nullptr)
-        *moved += domRangesAdopted(from, node);
-    if (from->iterators != nullptr)
-        domNodeIteratorsAdopted(from, node);
-}
-
-// Moves what `from` records about the nodes that just moved to `document`: their holds and their observers.
+// Moves what `from` records about the nodes that just moved to `document`: their holds, their observers and their
+// slots' signals.
 void moveRecords(PrDomDocument* from, PrDomDocument* document) {
     RawArray<PrDomNode* PR_NONNULL>& holds = from->holds;
     for (uint32_t i = holds.count; i-- != 0;) {
-        if (holds.data[i]->document == document) {
-            document->holds.push(holds.data[i]);
-            holds.data[i] = holds.data[--holds.count];
+        PrDomNode* held = holds.data[i];
+        if (held->document != document)
+            continue;
+        held->holdIndex = document->holds.count;
+        document->holds.push(held);
+        // The last hold takes its place, unless it was the last.
+        if (i != --holds.count) {
+            holds.data[i] = holds.data[holds.count];
+            holds.data[i]->holdIndex = i;
         }
     }
     domMutationObserversAdopted(from, document);
+    domSlotsAdopted(from, document);
 }
 
-// Moves the contents of a template to the inert document of the document that its template moved to
-// (html/#template-adopting-steps). The live ranges in the contents hold the inert document that they are in.
-void adoptContents(PrDomDocument* document, PrDomNode* contents) {
-    PrDomDocument* from = contents->document;
-    if (from == document)
-        return;
-    uint32_t moved = 0;
-    adoptTree(document, contents, &moved);
-    moveRecords(from, document);
-    document->retained += moved;
-    from->retained -= moved;
-}
+// The live ranges that moved from one document to another with the template contents of an adoption.
+struct DocumentMove {
+    PrDomDocument* from;
+    PrDomDocument* document;
+    uint32_t moved;
+};
 
-// Runs the host's adopting steps of the embedded content in `node` and its shadow-including descendants, once the whole
-// tree has moved.
-void embedsAdopted(const DomDocumentHost* host, PrDomNode* node) {
-    for (PrDomNode* at = node; at != nullptr; at = domNodeNext(node, at)) {
-        PrDomElement* element = domElementFromNode(at);
-        if (element == nullptr)
+// Moves the tree of `node`, which is a root or an owned fragment, to `document`, with the trees that it holds. Adds the
+// number of live ranges that move with it to `moved`, whose references the caller moves. The template contents move
+// their own, which the inert documents that they are in hold, and their records. The trees are a worklist, so that any
+// depth of nesting adopts in constant native stack.
+void adoptTree(PrDomDocument* document, PrDomNode* node, uint32_t* moved) {
+    RawArray<AdoptedTree> pending{};
+    RawArray<DocumentMove> contents{};
+    pending.push({.root = node, .document = document, .counted = true});
+    // The nodes move in shadow-including tree order (dom/#concept-shadow-including-tree-order): a node, its shadow
+    // root's tree, then its children, each a frame of the stack. A shadow root's tree ends at a frame below its
+    // descendants', which then counts its ranges and tells of its adoption.
+    struct Frame {
+        PrDomNode* node;
+        bool ends;
+    };
+    RawArray<Frame> frames{};
+    while (pending.count != 0) {
+        AdoptedTree tree = pending.data[--pending.count];
+        PrDomDocument* from = tree.root->document;
+        if (from == tree.document)
             continue;
-        if (domEmbeds(element))
-            host->embedAdopted(host->context, element);
-        if (PrDomShadowRoot* shadow = domShadowRootOfHost(element))
-            embedsAdopted(host, shadow);
+        uint32_t count = 0;
+        frames.push({.node = tree.root, .ends = false});
+        while (frames.count != 0) {
+            Frame frame = frames.data[--frames.count];
+            if (frame.ends) {
+                count += from->ranges != nullptr ? domRangesAdopted(from, frame.node) : 0;
+                if (from->iterators != nullptr)
+                    domNodeIteratorsAdopted(from, frame.node);
+                domNotifyShadowRootAdopted(static_cast<PrDomShadowRoot*>(frame.node), from);
+                continue;
+            }
+            transferNode(tree.document, frame.node, &pending);
+            for (PrDomNode* child = frame.node->last; child != nullptr; child = child->previous)
+                frames.push({.node = child, .ends = false});
+            PrDomElement* element = domElementFromNode(frame.node);
+            if (PrDomShadowRoot* shadow = element != nullptr ? domShadowRootOfHost(element) : nullptr) {
+                domSlotsEnable(tree.document);
+                frames.push({.node = shadow, .ends = true});
+                frames.push({.node = shadow, .ends = false});
+            }
+        }
+        count += from->ranges != nullptr ? domRangesAdopted(from, tree.root) : 0;
+        if (from->iterators != nullptr)
+            domNodeIteratorsAdopted(from, tree.root);
+        if (tree.counted) {
+            *moved += count;
+            continue;
+        }
+        DocumentMove* move = nullptr;
+        for (DocumentMove& entry : contents) {
+            if (entry.from == from && entry.document == tree.document)
+                move = &entry;
+        }
+        if (move == nullptr) {
+            contents.push({.from = from, .document = tree.document, .moved = 0});
+            move = &contents.last();
+        }
+        move->moved += count;
     }
+    for (const DocumentMove& move : contents) {
+        moveRecords(move.from, move.document);
+        move.document->retained += move.moved;
+        move.from->retained -= move.moved;
+    }
+    contents.reset();
+    frames.reset();
+    pending.reset();
+}
+
+// Tells the hosts of the documents that `node` moved from and to, if they ask, of the embedded content in `node` and
+// its shadow-including descendants, once the whole tree has moved: the host of the new document runs their adopting
+// steps, and the host of the old one lets go of them.
+void embedsAdopted(const DomDocumentHost* PR_NULLABLE from, const DomDocumentHost* PR_NULLABLE to, PrDomNode* node) {
+    RawArray<PrDomNode*> roots{};
+    roots.push(node);
+    while (roots.count != 0) {
+        PrDomNode* root = roots.data[--roots.count];
+        for (PrDomNode* at = root; at != nullptr; at = domNodeNext(root, at)) {
+            PrDomElement* element = domElementFromNode(at);
+            if (element == nullptr)
+                continue;
+            if (domEmbeds(element)) {
+                if (from != nullptr)
+                    from->embedAdoptedAway(from->context, element);
+                if (to != nullptr)
+                    to->embedAdopted(to->context, element);
+            }
+            if (PrDomShadowRoot* shadow = domShadowRootOfHost(element))
+                roots.push(shadow);
+        }
+    }
+    roots.reset();
 }
 
 // Returns the attribute of `element` in `space` named `name` or, if `lowered` is set, named the ASCII lowercase of
@@ -1173,9 +1489,9 @@ void eventHandlerAttributeChanged(PrDomElement* element, DomNamespaceId space, P
         return;
     // A handler of GlobalEventHandlers has a content attribute, and so does one that the element's interface declares
     // itself, and on a body or frameset element a handler of WindowEventHandlers.
-    DomEventHandlerMixins mixins = domEventHandlerMixins(handler);
+    PrDomEventHandlerMixins mixins = prDomEventHandlerMixins(handler);
     bool body = element->tag == PrDomTag_Body || element->tag == PrDomTag_Frameset;
-    if ((mixins & DomEventHandlerMixin_Global) == 0 && !(body && (mixins & DomEventHandlerMixin_Window) != 0) &&
+    if ((mixins & PrDomEventHandlerMixin_Global) == 0 && !(body && (mixins & PrDomEventHandlerMixin_Window) != 0) &&
             !domElementHasEventHandler(element, handler))
         return;
     PrDomEventTarget* target = domEventHandlerTarget(element, handler);
@@ -1230,7 +1546,7 @@ void scriptAttributeChanged(PrDomElement* element, DomNamespaceId space, PrStrin
 
 void attributeChanged(PrDomElement* element, DomNamespaceId space, PrStringView name,
         PrStringView oldValue, const PrRawString* PR_NULLABLE value) {
-    ++element->document->treeVersion;
+    domTreeChanged(element->document);
     PrStringView newValue = value != nullptr ? prRawStringView(value) : PrStringView{};
     // The classes change before the document's followers hear of the change, which may give the element others.
     if (space == PrDomNamespace_None && name == "class")
@@ -1308,6 +1624,7 @@ void destroyDocument(PrDomDocument* document) {
     PrDomDocument* origin = document->originDocument;
     document->originDocument = nullptr;
     prUrlDestroy(document->url);
+    prUrlDestroy(document->aboutBaseUrl);
     prRawStringReset(&document->contentType);
     prRawStringReset(&document->languagePragma);
     prRawStringReset(&document->languageHeader);
@@ -1336,6 +1653,13 @@ void destroyDocument(PrDomDocument* document) {
     // A tree with references holds its document, so the remaining trees have none.
     while (document->detached != nullptr)
         domFreeTree(document->detached);
+    // Each node's record went with the node.
+    if (DomCreations* creations = document->creations) {
+        PR_ASSERT(creations->creations.count == 0);
+        creations->creations.reset();
+        creations->index.reset();
+        prMemoryFree(creations);
+    }
     idsDestroy(document->ids);
     domClassesDestroy(document->classes);
     if (document->localNames != nullptr)
@@ -1358,6 +1682,7 @@ PrDomAttr* appendNew(PrDomElement* element, DomNamespaceId space, uint8_t prefix
         PrStringView value, uint32_t hash) {
     PrDomAttr* attribute = allocZeroed<PrDomAttr>();
     attribute->type = PrDomNodeType_Attribute;
+    attribute->flags = DomNodeFlag_OwnedOutside;
     attribute->document = element->document;
     attribute->space = space;
     attribute->name = prRawStringCopy(name);
@@ -1386,6 +1711,15 @@ void tellHeld(PrDomNode* node, bool held) {
     const PrDomTreeCallback& callback = node->document->treeCallback;
     if (callback.held != nullptr)
         callback.held(callback.context, node, held);
+}
+
+// html/#fallback-base-url: an about:srcdoc or about:blank document's about base URL, if it has one, and otherwise its
+// URL.
+const PrUrl* fallbackBaseUrl(const PrDomDocument* document) {
+    if (document->aboutBaseUrl != nullptr && prUrlScheme(document->url) == "about" &&
+            (prUrlPath(document->url) == "srcdoc" || prUrlPath(document->url) == "blank"))
+        return document->aboutBaseUrl;
+    return document->url;
 }
 
 } // namespace
@@ -1427,8 +1761,10 @@ bool domNamespaceFromUrl(PrDomDocument* document, PrStringView url, DomNamespace
 
 PrDomDocument* domDocumentCreate(DomDocumentKind kind) {
     PrDomDocument* document = allocZeroed<PrDomDocument>();
+    domTreeChanged(document);
     document->type = PrDomNodeType_Document;
     document->document = document;
+    // A document is connected (dom/#connected), and counts its own references (countedAtDocument).
     document->flags = DomNodeFlag_Connected;
     document->references = 1;
     document->retained = 1;
@@ -1501,6 +1837,7 @@ void domNodeHold(PrDomNode* node) {
     domNodeRetain(node);
     if (node->holds++ != 0)
         return;
+    node->holdIndex = node->document->holds.count;
     node->document->holds.push(node);
     tellHeld(node, true);
 }
@@ -1510,14 +1847,12 @@ void domNodeUnhold(PrDomNode* PR_NULLABLE node) {
         return;
     PR_ASSERT(node->holds != 0);
     if (--node->holds == 0) {
-        // Holds are mostly released in the reverse of the order in which they were taken.
+        // The last hold takes the node's place.
         RawArray<PrDomNode* PR_NONNULL>& holds = node->document->holds;
-        for (uint32_t i = holds.count; i-- != 0;) {
-            if (holds.data[i] == node) {
-                holds.data[i] = holds.data[--holds.count];
-                break;
-            }
-        }
+        PR_ASSERT(holds.data[node->holdIndex] == node);
+        PrDomNode* last = holds.data[--holds.count];
+        holds.data[node->holdIndex] = last;
+        last->holdIndex = node->holdIndex;
         tellHeld(node, false);
     }
     domNodeRelease(node);
@@ -1541,14 +1876,7 @@ bool domIsHostIncludingInclusiveAncestor(const PrDomNode* ancestor, const PrDomN
 }
 
 PrDomNode* domTreeRoot(PrDomNode* node) {
-    for (;;) {
-        if (domIsConnected(node))
-            return node->document;
-        PrDomNode* owner = domNodeOwner(node);
-        if (owner == nullptr)
-            return node;
-        node = owner;
-    }
+    return eachCountingOwner<false>(node, [](PrDomNode*) {}, [](PrDomNode*) {});
 }
 
 void domFreeTree(PrDomNode* root) {
@@ -1568,7 +1896,7 @@ PrDomEventTarget* PR_NULLABLE domEventHandlerTarget(PrDomEventTarget* target, Pr
     PrDomElement* element = domElementFromNode(domNodeFromTarget(target));
     if (!domIsHtml(element, PrDomTag_Body) && !domIsHtml(element, PrDomTag_Frameset))
         return target;
-    if ((domEventHandlerMixins(handler) & DomEventHandlerMixin_Window) == 0 && !reflectsWindow(handler))
+    if ((prDomEventHandlerMixins(handler) & PrDomEventHandlerMixin_Window) == 0 && !reflectsWindow(handler))
         return target;
     return element->document->global;
 }
@@ -1598,6 +1926,13 @@ void domVisitSubtree(PrDomNode* root, void (*visit)(void* context, PrDomNode* no
     roots.reset();
 }
 
+PrDomDocument* domNodeCreationDocument(PrDomNode* node) {
+    if (!node->madeElsewhere)
+        return node->document;
+    const DomCreations* creations = node->document->creations;
+    return creations->creations.data[creationAt(creations, node)].document;
+}
+
 void domDocumentRetain(PrDomDocument* document) {
     ++document->retained;
 }
@@ -1608,9 +1943,10 @@ void domDocumentRelease(PrDomDocument* PR_NULLABLE document) {
 }
 
 PrUrl* domDocumentBaseUrl(const PrDomDocument* document) {
-    // html/#document-base-url
+    // html/#document-base-url, whose first base element's href resolves against the fallback (html/#frozen-base-url).
+    const PrUrl* fallback = fallbackBaseUrl(document);
     if (document->baseElements == 0)
-        return prUrlClone(document->url);
+        return prUrlClone(fallback);
     for (const PrDomNode* node = domNodeNext(document, document); node != nullptr; node = domNodeNext(document, node)) {
         const PrDomElement* element = domElementFromNode(node);
         if (!domIsHtml(element, PrDomTag_Base))
@@ -1619,7 +1955,7 @@ PrUrl* domDocumentBaseUrl(const PrDomDocument* document) {
         if (href == nullptr)
             continue;
         PrUrl* base = nullptr;
-        if (prUrlCreate(prRawStringView(&href->value), document->url, document->charset, &base) == PrStatus_Ok) {
+        if (prUrlCreate(prRawStringView(&href->value), fallback, document->charset, &base) == PrStatus_Ok) {
             PrStringView scheme = prUrlScheme(base);
             if (scheme != "data" && scheme != "javascript")
                 return base;
@@ -1627,7 +1963,7 @@ PrUrl* domDocumentBaseUrl(const PrDomDocument* document) {
         }
         break;
     }
-    return prUrlClone(document->url);
+    return prUrlClone(fallback);
 }
 
 PrStatus domDocumentParseUrl(const PrDomDocument* document, PrStringView text, PrUrl* PR_NULLABLE* PR_NONNULL out) {
@@ -1810,6 +2146,11 @@ DomElementState* domElementState(PrDomElement* element) {
         element->state->imageUrl = prRawStringNull();
     }
     return element->state;
+}
+
+void domTreeChanged(PrDomDocument* document) {
+    static Atomic<uint64_t> versions;
+    document->treeVersion = versions.fetchAddRelaxed(1) + 1;
 }
 
 PrDomNode* PR_NULLABLE domClone(const PrDomNode* node, PrDomDocument* document, bool deep) {
@@ -2152,17 +2493,14 @@ void domAttach(PrDomNode* parent, PrDomNode* child, PrDomNode* PR_NULLABLE befor
     if (child->parent != nullptr) {
         // A move within one tree moves the child's references from one line of ancestors to another. The root's count,
         // on which the tree's lifetime depends, is unchanged. The contents of a template count toward the tree of their
-        // host, but are in another document, so a move out of them adopts the child.
-        if (domTreeRoot(child) == domTreeRoot(parent) && child->document == parent->document) {
-            uint32_t count = child->retained;
-            PrDomNode* previous = child->parent;
-            PrDomNode* from = domNodeRoot(previous);
+        // host, but are in another document, so a move out of them adopts the child; in an inert document, which holds
+        // its templates' contents itself, a move between them and the document's own tree connects or disconnects the
+        // child, which the move through its own root does.
+        if (domTreeRoot(child) == domTreeRoot(parent) && child->document == parent->document &&
+                domIsConnected(child) == domIsConnected(parent)) {
+            PrDomNode* from = domNodeRoot(child->parent);
             unlink(child);
-            if (count != 0)
-                countDown(previous, count);
             link(parent, child, before, stepped);
-            if (count != 0)
-                countUp(parent, count);
             // Moving a connected subtree between a document's tree and a shadow tree changes which tree keeps its
             // elements by ID.
             PrDomNode* to = domNodeRoot(parent);
@@ -2182,7 +2520,6 @@ void domAttach(PrDomNode* parent, PrDomNode* child, PrDomNode* PR_NULLABLE befor
     domAdopt(parent->document, child);
     removeDetached(child);
     link(parent, child, before, stepped);
-    joinOwner(child);
     treeMoved(child);
 }
 
@@ -2196,7 +2533,7 @@ void domDetach(PrDomNode* child, RawArray<PrDomElement* PR_NONNULL>* PR_NULLABLE
         setConnected(child, false, stepped, parent);
         domControlsDisconnected(child);
     }
-    leaveOwner(child, parent);
+    addDetached(child);
     treeMoved(child);
 }
 
@@ -2206,8 +2543,14 @@ void domAdopt(PrDomDocument* document, PrDomNode* node) {
     if (from == document)
         return;
     removeDetached(node);
+    // The records of the documents that the nodes were made in may hold the document's last references, which they
+    // release as the nodes move in, before the tree takes its own.
+    domDocumentRetain(document);
     uint32_t moved = 0;
     adoptTree(document, node, &moved);
+    // The collections of both documents may hold the moved nodes.
+    domTreeChanged(from);
+    domTreeChanged(document);
     addDetached(node);
     moveRecords(from, document);
     // The live ranges in the tree, and the tree itself if anything references it, hold the document.
@@ -2215,12 +2558,16 @@ void domAdopt(PrDomDocument* document, PrDomNode* node) {
         ++moved;
     document->retained += moved;
     treeMoved(node);
-    const DomDocumentHost* host = document->host;
-    if (host != nullptr && host->embedAdopted != nullptr && node->type != PrDomNodeType_Attribute)
-        embedsAdopted(host, node);
+    const DomDocumentHost* to = document->host;
+    const DomDocumentHost* away = from->host;
+    to = to != nullptr && to->embedAdopted != nullptr ? to : nullptr;
+    away = away != nullptr && away->embedAdoptedAway != nullptr ? away : nullptr;
+    if ((to != nullptr || away != nullptr) && node->type != PrDomNodeType_Attribute)
+        embedsAdopted(away, to, node);
     from->retained -= moved;
     if (from->retained == 0)
         destroyDocument(from);
+    domDocumentRelease(document);
 }
 
 PrStatus domPreInsert(PrDomNode* parent, PrDomNode* node, PrDomNode* PR_NULLABLE child) {
@@ -2546,6 +2893,7 @@ void domSetAttributeNs(PrDomElement* element, DomNamespaceId space, PrStringView
 PrDomAttr* domAttrCreate(PrDomDocument* document, DomNamespaceId space, PrStringView prefix,
         PrStringView name, PrStringView value) {
     PrDomAttr* attribute = make<PrDomAttr>(document, PrDomNodeType_Attribute);
+    attribute->flags = DomNodeFlag_OwnedOutside;
     attribute->space = space;
     attribute->name = prRawStringCopy(name);
     attribute->value = prRawStringCopy(value);
@@ -2593,6 +2941,7 @@ void domReplaceAttribute(PrDomElement* element, PrDomAttr* old, PrDomAttr* attri
         element->lastAttribute = attribute;
     old->parent = nullptr;
     joinOwner(attribute);
+    addDetached(old);
     leaveOwner(old, element);
     treeMoved(attribute);
     treeMoved(old);
@@ -2658,6 +3007,7 @@ void domRemoveAttributeNode(PrDomElement* element, PrDomAttr* attribute) {
     else
         element->lastAttribute = static_cast<PrDomAttr*>(attribute->previous);
     attribute->parent = nullptr;
+    addDetached(attribute);
     leaveOwner(attribute, element);
     treeMoved(attribute);
     attributeChanged(element, space, prRawStringView(&attribute->name), prRawStringView(&attribute->value), nullptr);

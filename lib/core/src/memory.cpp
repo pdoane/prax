@@ -20,6 +20,8 @@ namespace {
 Atomic<size_t> live;
 #endif
 
+thread_local size_t tAllocated = 0;
+
 void counted(void* PR_NULLABLE memory, bool made) {
 #if defined(PR_ALLOC_COUNT)
     if (memory == nullptr)
@@ -51,10 +53,12 @@ void* checked(void* PR_NULLABLE memory) {
 using namespace pr_impl;
 
 void* prMemoryAlloc(size_t size) {
+    tAllocated += size;
     return checked(PR_PLATFORM_ALLOC_BYTES(requested(size)));
 }
 
 void* prMemoryAllocZeroed(size_t size) {
+    tAllocated += size;
 #if defined(PR_PLATFORM_ALLOC_ZEROED_BYTES)
     return checked(PR_PLATFORM_ALLOC_ZEROED_BYTES(requested(size)));
 #else
@@ -67,6 +71,7 @@ void* prMemoryAllocZeroed(size_t size) {
 void* prMemoryRealloc(void* PR_NULLABLE memory, size_t size) {
     if (memory == nullptr)
         return prMemoryAlloc(size);
+    tAllocated += size;
     void* moved = PR_PLATFORM_REALLOC_BYTES(memory, requested(size));
     if (moved == nullptr)
         PR_FATAL("out of memory");
@@ -101,4 +106,8 @@ size_t prMemoryLiveCount(void) {
 #else
     return 0;
 #endif
+}
+
+size_t prMemoryThreadAllocated(void) {
+    return tAllocated;
 }

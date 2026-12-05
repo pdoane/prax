@@ -45,6 +45,30 @@ typedef struct PrDomQuad {
     PrDomPoint p[4];                        // the corners p1 to p4
 } PrDomQuad;
 
+// A DOMPoint, a DOMRect or a DOMMatrix whose value another module keeps, as an SVG value reflects an attribute.
+typedef struct PrDomReflected PrDomReflected;
+
+// The operations of the module that keeps a reflected value. `read` fills the value's copy before each use of it, and
+// `write` stores it after each change to it, and returns ReadOnly for a value that cannot change, which a binding
+// throws as a NoModificationAllowedError. `retain` and `release` count a binding's object's reference to it.
+typedef struct PrDomReflection {
+    void (*PR_NONNULL read)(PrDomReflected* reflected);
+    PrStatus (*PR_NONNULL write)(PrDomReflected* reflected);
+
+    void (*PR_NONNULL retain)(PrDomReflected* reflected);
+    void (*PR_NONNULL release)(PrDomReflected* reflected);
+} PrDomReflection;
+
+// A reflected value: the operations of its module, and the binding's copy of the value.
+struct PrDomReflected {
+    const PrDomReflection* reflection;
+    union {
+        PrDomPoint point;
+        PrDomRect rect;
+        PrDomMatrix matrix;
+    } value;
+};
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Making a matrix
 

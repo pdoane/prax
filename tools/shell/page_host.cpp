@@ -9,7 +9,6 @@
 #include "pr/base64.h"
 #include "pr/blob_ref.h"
 #include "pr/callback.h"
-#include "pr/charset_quickjs.h"
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
 #include "pr/css_presentation.h"
@@ -21,7 +20,6 @@
 #include "pr/font_bundle.h"
 #include "pr/font_set.h"
 #include "pr/html_page.h"
-#include "pr/html_quickjs.h"
 #include "pr/html_storage.h"
 #include "pr/html_structure.h"
 #include "pr/html_view.h"
@@ -32,16 +30,13 @@
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
 #include "pr/layout_wheel.h"
-#include "pr/mathml_quickjs.h"
 #include "pr/mem.h"
 #include "pr/net.h"
 #include "pr/net_null.h"
 #include "pr/net_select.h"
-#include "pr/quickjs_binding.h"
 #include "pr/storage_disk.h"
 #include "pr/storage_memory.h"
 #include "pr/string_ops.h"
-#include "pr/svg_quickjs.h"
 #include "pr/task.h"
 #include "pr/task_select.h"
 #include "pr/thread.h"
@@ -50,15 +45,13 @@
 #include "pr/tls_select.h"
 #include "pr/url.h"
 #include "pr/url_percent.h"
-#include "pr/url_quickjs.h"
-#include "pr/xhr_quickjs.h"
 
 #include "tools/harness/harness.h"
 #include "tools/shell/capture_fetcher.h"
 #include "tools/shell/document_files.h"
+#include "tools/shell/script_engine_js.h"
+#include "tools/shell/script_engine_quickjs.h"
 #include "tools/shell/server_control.h"
-
-#include "quickjs.h"
 
 #include <algorithm>
 #include <atomic>
@@ -104,10 +97,27 @@ else
     paints();
 )js";
 
+struct HostState;
+
+// What the engine asks of the host (HostState::shell).
+class HostShell final : public ScriptShell {
+public:
+    HostState* state = nullptr;
+
+    void realmOpened(Page* PR_NULLABLE page, ScriptRealm realm, PrHtmlPage* PR_NULLABLE htmlPage) override;
+    void stopPage(Page* page) override;
+    bool sendInput(Page* page, PrStringView events, std::string* error) override;
+    bool pastDeadline() override;
+    bool waitForModule(double delay) override;
+};
+
 struct HostState {
     bool timedOut = false;      // the run passed its timeout, so painting waits for no more of the network
 
-    PrJsHtmlEngine* engine = nullptr;       // runs the pages' scripts, and the host's own outside any page
+    ScriptEngineKind engineKind = ScriptEngineKind_Js;
+    bool collectAlways = false;             // the engine collects at every safepoint (PageHost::collectAlways)
+    HostShell shell;
+    std::unique_ptr<ScriptEngine> engine;   // runs the pages' scripts, and the host's own outside any page
     PrDomAgent* agent = nullptr;            // the single event loop that every page runs on
     PrFontSet* fonts = nullptr;
     PrTextFont* font = nullptr;             // the default text font of every page
@@ -235,18 +245,17 @@ struct InputEvent {
     bool gesture = false;
 };
 
-// Input that a page sent, which the host dispatches as a task, and the function that resolves the promise that
-// sendInput returned once it has. The function belongs to the realm of the window that sent the input, so the input is
-// dropped when that window closes (dropInput).
+// Input that a page sent, which the host dispatches as a task, and then has the engine resolve the promise that
+// sendInput returned. The promise belongs to the realm of the window that sent the input, so the input is dropped when
+// that window closes (dropInput).
 struct PendingInput {
     std::vector<InputEvent> events;
-    JSValue resolve;
 };
 
 struct Page {
-    JSContext* PR_NULLABLE ctx; // the realm of the page's window, or null while no window is open
-    std::string name;           // what load was given, or the name of the page whose iframe holds the page
-    std::string url;            // the URL that the page loads at
+    ScriptRealm PR_NULLABLE realm; // the realm of the page's window, or null while no window is open
+    std::string name;              // what load was given, or the name of the page whose iframe holds the page
+    std::string url;               // the URL that the page loads at
     HostState* host;
     PrHtmlPage* htmlPage = nullptr;  // null once destroyed
     bool ok = true;
@@ -274,37 +283,14 @@ struct Page {
 
 namespace {
 
-JSValue print(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    for (int i = 0; i < argc; ++i) {
-        const char* text = JS_ToCString(ctx, argv[i]);
-        if (text == nullptr)
-            return JS_EXCEPTION;
-        fputs(i != 0 ? " " : "", stdout);
-        fputs(text, stdout);
-        JS_FreeCString(ctx, text);
-    }
-    fputc('\n', stdout);
-    fflush(stdout);
-    return JS_UNDEFINED;
-}
-
-// The console's printer. Writes each message on a line of stderr, indented by its group's depth.
-void printConsole(JSContext*, PrJsHtmlConsoleLevel, uint32_t depth, PrStringView text) {
-    for (uint32_t i = 0; i < depth; ++i)
-        fputs("  ", stderr);
-    fwrite(text.data, 1, text.size, stderr);
-    fputc('\n', stderr);
-}
-
-constexpr PrJsHtmlConsolePrinter kConsolePrinter = {printConsole};
-
-// Runs the script file in `ctx`. Returns false, saying why on stderr, if the file cannot be read, or if the script
-// throws outside a window, which reports an author's exception to itself.
-bool runFile(JSContext* ctx, const char* path, bool window = false) {
+// Runs the script file in `realm`, or in the engine's realm outside any page if it is null. Returns false, saying why
+// on stderr, if the file cannot be read, or if the script throws outside a window, which reports an author's exception
+// to itself.
+bool runFile(HostState& s, ScriptRealm PR_NULLABLE realm, const char* path) {
     PrTextBuffer text = {};
     bool ok = harnessReadFile(&text, path);
     if (ok)
-        ok = prJsHtmlEngineRun(ctx, prTextBufferView(&text), path, 1, 1) || window;
+        ok = s.engine->run(realm, prTextBufferView(&text), path) || realm != nullptr;
     else
         fprintf(stderr, "cannot read %s\n", path);
     prTextBufferReset(&text);
@@ -632,12 +618,12 @@ void startFrame(void* context, PrHtmlPage*, PrHtmlHost* child) {
     *child = startPage(*run->host, run->name, std::string());
 }
 
-// Drops the input that the page's window sent and the host has yet to dispatch, with the functions that resolve its
-// promises, while the window's realm still exists.
+// Drops the input that the page's window sent and the host has yet to dispatch, with the engine's promises of it, while
+// the window's realm still exists.
 void dropInput(Page* page) {
-    for (const PendingInput& pending : page->input)
-        JS_FreeValue(page->ctx, pending.resolve);
     page->input.clear();
+    if (page->host->engine != nullptr)
+        page->host->engine->dropInput(page);
 }
 
 // Called before the page's window closes, when a navigation replaces the window or the page is destroyed. The window's
@@ -645,7 +631,7 @@ void dropInput(Page* page) {
 void windowClosedHtml(void* context, PrHtmlPage*) {
     Page* page = static_cast<Page*>(context);
     dropInput(page);
-    page->ctx = nullptr;
+    page->realm = nullptr;
 }
 
 // Destroys the view and the compositor with the page, whoever destroys it: the host, or the engine for an iframe's page
@@ -667,8 +653,7 @@ PrHtmlPage* PR_NULLABLE openWindowHtml(void* context, PrHtmlPage*, const PrHtmlW
     PrStringView url = prHtmlWindowOpeningUrl(opening);
     PrHtmlHost host = startPage(s, opener->name, std::string(url.data, url.size));
     Page& run = *static_cast<Page*>(host.context);
-    PrJsHtmlScripting scripting = s.scripts ? PrJsHtmlScripting_Enabled : PrJsHtmlScripting_Disabled;
-    PrHtmlHost scripted = prJsHtmlEngineHost(s.engine, &host, scripting);
+    PrHtmlHost scripted = s.engine->host(host, s.scripts);
     PrHtmlPage* page = prHtmlPageOpen(&scripted, opening);
     prHtmlPageSetUserPreferences(page, &s.preferences);
     prHtmlPageSetViewport(page, run.viewport);
@@ -711,12 +696,15 @@ void loadedHtml(void* context, PrHtmlPage* htmlPage, PrStatus status) {
             run->ok = false;
         }
     }
-    // A captured page runs the capture's wait once it has loaded, which stops the run (stopRun()) once the page is
-    // ready.
+    // A captured page runs the capture's wait once it has loaded, which says that the page is ready by calling stopRun,
+    // the last argument that it is given. The run stops at the page's next rendering update, after the update's
+    // animations, where WebDriver takes a screenshot (webdriver2/#take-screenshot), so that the capture shows what the
+    // page changed as it became ready, as an animation's sample of a value that the page then set.
     const std::string& wait = run->host->captureWait;
-    if (run->capture == Capture_Wait && run->ok && run->ctx != nullptr) {
-        std::string waiter = "(function () {\n" + wait + "\n}).call(window, location.href, stopRun);";
-        run->ok = prJsHtmlEngineRun(run->ctx, waiter, "capture-wait", 1, 1) && run->ok;
+    if (run->capture == Capture_Wait && run->ok && run->realm != nullptr) {
+        std::string waiter = "(function (captureUrl, stopRun) {\n" + wait +
+            "\n}).call(window, location.href, () => requestAnimationFrame(() => stopRun()));";
+        run->ok = run->host->engine->run(run->realm, waiter, "capture-wait") && run->ok;
     }
 }
 
@@ -868,45 +856,6 @@ PrHtmlHost startPage(HostState& state, const std::string& name, const std::strin
     return host;
 }
 
-// readFile(path): returns the text of the file, or null if it cannot be read.
-JSValue jsReadFile(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    if (argc < 1)
-        return JS_NULL;
-
-    const char* path = JS_ToCString(ctx, argv[0]);
-    if (path == nullptr)
-        return JS_EXCEPTION;
-
-    PrTextBuffer text = {};
-    bool read = harnessReadFile(&text, path);
-    JS_FreeCString(ctx, path);
-    JSValue value = read ? jsNewStringView(ctx, prTextBufferView(&text)) : JS_NULL;
-    prTextBufferReset(&text);
-    return value;
-}
-
-// counters(): returns what the process has spent so far, as harnessCounters counts it: {instructions, cycles,
-// performanceInstructions, performanceCycles, energy, time}. A benchmark measures with it if it is defined.
-JSValue jsCounters(JSContext* ctx, JSValueConst, int, JSValueConst*) {
-    HarnessCounters counters = harnessCounters();
-    JSValue value = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, value, "instructions", JS_NewFloat64(ctx, counters.instructions));
-    JS_SetPropertyStr(ctx, value, "cycles", JS_NewFloat64(ctx, counters.cycles));
-    JS_SetPropertyStr(ctx, value, "performanceInstructions", JS_NewFloat64(ctx, counters.performanceInstructions));
-    JS_SetPropertyStr(ctx, value, "performanceCycles", JS_NewFloat64(ctx, counters.performanceCycles));
-    JS_SetPropertyStr(ctx, value, "energy", JS_NewFloat64(ctx, counters.energy));
-    JS_SetPropertyStr(ctx, value, "time", JS_NewFloat64(ctx, counters.millis));
-    JS_SetPropertyStr(ctx, value, "cpu", JS_NewFloat64(ctx, counters.cpu));
-    return value;
-}
-
-// stopRun(): marks the page as done, and the run stops waiting for its timers, frames and animations.
-JSValue jsStopRun(JSContext* ctx, JSValueConst, int, JSValueConst*) {
-    if (Page* run = static_cast<Page*>(prJsHtmlEngineHostContext(ctx)))
-        run->finished = true;
-    return JS_UNDEFINED;
-}
-
 // Returns the named key that has the name of UI Events `name`, or else the printable key of its single ASCII character,
 // or PrAppKey_Unknown.
 PrAppKey keyNamed(const std::string& name) {
@@ -928,26 +877,16 @@ PrAppKeyCode codeNamed(const std::string& name) {
     return PrAppKeyCode_Unidentified;
 }
 
-// Reads one event of sendInput's list into `out`. Returns false if `value` is not an object of a known type.
-bool readInputEvent(JSContext* ctx, JSValueConst value, InputEvent* out) {
+// Reads one event of sendInput's list, at `value` of `json`, into `out`. Returns false if it is not an object of a
+// known type.
+bool readInputEvent(const PrJson* json, PrJsonValueIndex value, InputEvent* out) {
     auto string = [&](const char* name) {
-        JSValue field = JS_GetPropertyStr(ctx, value, name);
-        std::string result;
-        if (JS_IsString(field)) {
-            const char* chars = JS_ToCString(ctx, field);
-            result = chars != nullptr ? chars : "";
-            JS_FreeCString(ctx, chars);
-        }
-        JS_FreeValue(ctx, field);
-        return result;
+        PrStringView text = prJsonString(json, prJsonMember(json, value, name));
+        return text.data != nullptr ? std::string(text.data, text.size) : std::string();
     };
     auto number = [&](const char* name) {
-        JSValue field = JS_GetPropertyStr(ctx, value, name);
-        double result = 0;
-        if (JS_IsNumber(field))
-            JS_ToFloat64(ctx, &result, field);
-        JS_FreeValue(ctx, field);
-        return result;
+        PrJsonValueIndex field = prJsonMember(json, value, name);
+        return prJsonKind(json, field) == PrJsonKind_Number ? prJsonNumber(json, field, 0) : 0.0;
     };
     struct Kind {
         const char* name;
@@ -991,9 +930,10 @@ bool readInputEvent(JSContext* ctx, JSValueConst value, InputEvent* out) {
                 device = PrAppPointerType_Pen;
             else if (pointerType == "touch")
                 device = PrAppPointerType_Touch;
-            JSValue primary = JS_GetPropertyStr(ctx, value, "primary");
-            bool isPrimary = JS_IsUndefined(primary) || JS_ToBool(ctx, primary) > 0;
-            JS_FreeValue(ctx, primary);
+            // A pointer is primary unless the event says otherwise.
+            PrJsonKind primary = prJsonKind(json, prJsonMember(json, value, "primary"));
+            bool isPrimary = prJsonMember(json, value, "primary") == kPrJsonMissing || primary == PrJsonKind_True ||
+                (primary == PrJsonKind_Number && number("primary") != 0);
             event.pointer = {
                 .position = position,
                 .button = uint8_t(number("button")),
@@ -1010,85 +950,20 @@ bool readInputEvent(JSContext* ctx, JSValueConst value, InputEvent* out) {
         }
     }
     out->text = string("text");
-    JSValue gesture = JS_GetPropertyStr(ctx, value, "gesture");
-    out->gesture = JS_ToBool(ctx, gesture) > 0;
-    JS_FreeValue(ctx, gesture);
+    out->gesture = prJsonKind(json, prJsonMember(json, value, "gesture")) == PrJsonKind_True;
     return true;
 }
 
-// sendInput(events): queues the page's input, a list of events, each an object with a type (pointerMove, pointerDown,
-// pointerUp, pointerCancel, scroll, keyDown, keyUp or text) and the fields of PrAppEvent that the type uses: x, y,
-// button, pointerType (mouse, pen or touch), pointerId, primary, pressure, tiltX, tiltY, twist, width, height, deltaX,
-// deltaY, modifiers as PrAppModifierFlags, key as a key value of UI Events, code as a code of UI Events, and text. A
-// scroll with `gesture` set starts a gesture of its own, as the first wheel of an automation's action sequence does.
-// The host dispatches it through the page's view as a task, as a user's input arrives, and resolves the promise
-// returned.
-JSValue jsSendInput(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    Page* run = static_cast<Page*>(prJsHtmlEngineHostContext(ctx));
-    if (argc < 1 || run == nullptr)
-        return JS_ThrowTypeError(ctx, "sendInput takes a list of events in a page");
-    PendingInput pending;
-    int64_t length = 0;
-    JSValue count = JS_GetPropertyStr(ctx, argv[0], "length");
-    JS_ToInt64(ctx, &length, count);
-    JS_FreeValue(ctx, count);
-    for (int64_t i = 0; i < length; ++i) {
-        JSValue item = JS_GetPropertyUint32(ctx, argv[0], uint32_t(i));
-        InputEvent event;
-        bool read = readInputEvent(ctx, item, &event);
-        JS_FreeValue(ctx, item);
-        if (!read)
-            return JS_ThrowTypeError(ctx, "sendInput: event %lld has no known type", static_cast<long long>(i));
-        pending.events.push_back(std::move(event));
-    }
-    JSValue functions[2];
-    JSValue promise = JS_NewPromiseCapability(ctx, functions);
-    pending.resolve = functions[0];
-    JS_FreeValue(ctx, functions[1]);
-    run->input.push_back(std::move(pending));
-    return promise;
-}
-
-// Gives a realm the shell's functions. A page's realm also runs the preludes, once its global is its window.
-void realmOpened(void* context, JSContext* ctx, PrHtmlPage* PR_NULLABLE htmlPage) {
-    JSValue global = JS_GetGlobalObject(ctx);
-    JS_SetPropertyStr(ctx, global, "print", JS_NewCFunction(ctx, JsCallScoped<print>::call, "print", 1));
-    JS_SetPropertyStr(ctx, global, "readFile", JS_NewCFunction(ctx, JsCallScoped<jsReadFile>::call, "readFile", 1));
-    JS_SetPropertyStr(ctx, global, "stopRun", JS_NewCFunction(ctx, JsCallScoped<jsStopRun>::call, "stopRun", 0));
-    JS_SetPropertyStr(ctx, global, "sendInput", JS_NewCFunction(ctx, JsCallScoped<jsSendInput>::call, "sendInput", 1));
-    JS_SetPropertyStr(ctx, global, "counters", JS_NewCFunction(ctx, JsCallScoped<jsCounters>::call, "counters", 0));
-    JS_FreeValue(ctx, global);
-    Page* run = static_cast<Page*>(prJsHtmlEngineHostContext(ctx));
-    if (run == nullptr)
-        return;
-    run->ctx = ctx;
-    run->htmlPage = htmlPage;
-    for (const std::string& prelude : static_cast<HostState*>(context)->preludes)
-        run->ok = runFile(ctx, prelude.c_str(), true) && run->ok;
-}
-
-// Starts what pages run on: the script runtime, the event loop, and the clock. The pages' dates start at the system's
-// time, as pages expect. The network outlives the run. Interrupts the pages' scripts once the system's clock passes the
-// run's deadline (PageHost::setTimeout), so that a script that never returns to the event loop, or work that scripts
-// start without end, cannot keep the run past it. QuickJS asks every so many operations, and throws an uncatchable
-// error out of the running script once it answers true.
-int interruptPastDeadline(JSContext*, void* opaque) {
-    const HostState& s = *static_cast<const HostState*>(opaque);
-    return s.deadline >= 0 && prTimeMonotonicMilliseconds() >= s.deadline ? 1 : 0;
-}
-
+// Starts what pages run on: the script engine, the event loop, and the clock. The pages' dates start at the system's
+// time, as pages expect. The network outlives the run.
 void startRun(HostState& s) {
-    PrJsHtmlBind* const binds[] = {prJsSvgBind, prJsMathMlBind, prJsUrlBind, prJsCharsetBind, prJsXhrBind};
-    PrJsHtmlEngineDesc engine = {
-        .binds = binds,
-        .bindCount = uint32_t(countOf(binds)),
-        .console = &kConsolePrinter,
-        .context = &s,
-        .realmOpened = realmOpened,
-        .wait = waitForModule,
-    };
-    s.engine = prJsHtmlEngineCreate(&engine);
-    JS_SetInterruptHandler(JS_GetRuntime(prJsHtmlEngineContext(s.engine)), interruptPastDeadline, &s);
+    s.shell.state = &s;
+    if (s.engineKind == ScriptEngineKind_Js)
+        s.engine = scriptEngineJsCreate(&s.shell);
+    else
+        s.engine = scriptEngineQuickJsCreate(&s.shell);
+    if (s.collectAlways)
+        s.engine->collectAlways();
     s.deadline = -1;
     s.virtualDeadline = -1;
     s.sleepBudget = -1;
@@ -1128,8 +1003,7 @@ void startRun(HostState& s) {
 void stopRun(HostState& s) {
     for (const std::unique_ptr<Page>& page : s.pages)
         dropInput(page.get());
-    prJsHtmlEngineDestroy(s.engine);
-    s.engine = nullptr;
+    s.engine.reset();
     for (const std::unique_ptr<Page>& page : s.pages)
         prHtmlPageDestroy(page->htmlPage);
     prHtmlStorageProviderDestroy(s.localStorage);
@@ -1178,7 +1052,7 @@ void dispatchEvent(HostState& s, Page* page, const PrAppEvent& event) {
         prHtmlViewUpdate(view);
         prHtmlViewWait(view);
     }
-    prJsHtmlEngineCheckpoint(s.engine);
+    s.engine->checkpoint();
 }
 
 // Dispatches the input that the pages sent through their views, as a task, and resolves each sendInput's promise.
@@ -1204,9 +1078,8 @@ bool dispatchInput(HostState& s) {
                 }
                 dispatchEvent(s, page, input.event);
             }
-            JS_FreeValue(page->ctx, JS_Call(page->ctx, pending.resolve, JS_UNDEFINED, 0, nullptr));
-            JS_FreeValue(page->ctx, pending.resolve);
-            prJsHtmlEngineCheckpoint(s.engine);
+            s.engine->resolveInput(page);
+            s.engine->checkpoint();
         }
     }
     return any;
@@ -1251,6 +1124,54 @@ bool readPemCertificate(const std::filesystem::path& path, std::string* out) {
 }
 
 } // namespace
+
+// The page's input, a list of events, each an object with a type (pointerMove, pointerDown, pointerUp, pointerCancel,
+// scroll, keyDown, keyUp or text) and the fields of PrAppEvent that the type uses: x, y, button, pointerType (mouse,
+// pen or touch), pointerId, primary, pressure, tiltX, tiltY, twist, width, height, deltaX, deltaY, modifiers as
+// PrAppModifierFlags, key as a key value of UI Events, code as a code of UI Events, and text. A scroll with `gesture`
+// set starts a gesture of its own, as the first wheel of an automation's action sequence does. The host dispatches it
+// through the page's view as a task, as a user's input arrives (dispatchInput).
+bool HostShell::sendInput(Page* page, PrStringView events, std::string* error) {
+    PrJson* json = prJsonCreate();
+    bool ok = prJsonParseWtf8(json, events, kPrJsonMaxDepth, nullptr) && prJsonKind(json, 0) == PrJsonKind_Array;
+    PendingInput pending;
+    for (uint32_t i = 0; ok && i < prJsonCount(json, 0); ++i) {
+        InputEvent event;
+        ok = readInputEvent(json, prJsonElement(json, 0, i), &event);
+        if (ok)
+            pending.events.push_back(std::move(event));
+        else
+            *error = "sendInput: event " + std::to_string(i) + " has no known type";
+    }
+    prJsonDestroy(json);
+    if (ok)
+        page->input.push_back(std::move(pending));
+    return ok;
+}
+
+void HostShell::stopPage(Page* page) {
+    page->finished = true;
+}
+
+// A page's realm runs the preludes, once its global is its window.
+void HostShell::realmOpened(Page* PR_NULLABLE page, ScriptRealm realm, PrHtmlPage* PR_NULLABLE htmlPage) {
+    if (page == nullptr)
+        return;
+    page->realm = realm;
+    page->htmlPage = htmlPage;
+    for (const std::string& prelude : state->preludes)
+        page->ok = runFile(*state, realm, prelude.c_str()) && page->ok;
+}
+
+// Interrupts the pages' scripts once the system's clock passes the run's deadline (PageHost::setTimeout), so that a
+// script that never returns to the event loop, or work that scripts start without end, cannot keep the run past it.
+bool HostShell::pastDeadline() {
+    return state->deadline >= 0 && prTimeMonotonicMilliseconds() >= state->deadline;
+}
+
+bool HostShell::waitForModule(double delay) {
+    return page_host::waitForModule(state, delay);
+}
 
 PageHost::PageHost(PrTextShaper* shaper, PrMediaCodec* PR_NULLABLE media, PrAudioMixer* PR_NULLABLE mixer) :
         state_(std::make_unique<HostState>()) {
@@ -1367,7 +1288,7 @@ void PageHost::advance(double until) {
     if (s.now == nullptr)
         return;
     for (;;) {
-        if (!prJsHtmlEngineCheckpoint(s.engine))
+        if (!s.engine->checkpoint())
             return;
         runNetwork(s);
         double delay = prDomAgentNextTaskDelay(s.agent);
@@ -1442,12 +1363,28 @@ void PageHost::setCaptureWaitSource(const std::string& source) {
     state_->captureWait = source;
 }
 
-JSContext* PageHost::scriptContext() {
-    return prJsHtmlEngineContext(state_->engine);
+bool PageHost::runFile(const char* path) {
+    return page_host::runFile(*state_, nullptr, path) && state_->engine->checkpoint();
 }
 
-bool PageHost::runFile(const char* path) {
-    return page_host::runFile(scriptContext(), path) && prJsHtmlEngineCheckpoint(state_->engine);
+bool PageHost::pastDeadline() const {
+    return state_->deadline >= 0 && prTimeMonotonicMilliseconds() >= state_->deadline;
+}
+
+void PageHost::collectAlways() {
+    HostState& s = *state_;
+    s.collectAlways = true;
+    if (s.engine != nullptr)
+        s.engine->collectAlways();
+}
+
+void PageHost::setScriptEngine(ScriptEngineKind kind) {
+    HostState& s = *state_;
+    if (s.engineKind == kind)
+        return;
+    stopRun(s);
+    s.engineKind = kind;
+    startRun(s);
 }
 
 Page* PR_NULLABLE PageHost::load(const std::string& location, Capture capture) {
@@ -1463,8 +1400,7 @@ Page* PR_NULLABLE PageHost::load(const std::string& location, Capture capture) {
     }
     PrHtmlHost host = startPage(s, location, url);
     Page& run = *static_cast<Page*>(host.context);
-    PrJsHtmlScripting scripting = s.scripts ? PrJsHtmlScripting_Enabled : PrJsHtmlScripting_Disabled;
-    PrHtmlHost scripted = prJsHtmlEngineHost(s.engine, &host, scripting);
+    PrHtmlHost scripted = s.engine->host(host, s.scripts);
     PrHtmlPage* htmlPage = prHtmlPageCreate(&scripted);
     prHtmlPageSetUserPreferences(htmlPage, &s.preferences);
     prHtmlPageSetViewport(htmlPage, run.viewport);
@@ -1478,7 +1414,7 @@ Page* PR_NULLABLE PageHost::load(const std::string& location, Capture capture) {
         fprintf(stderr, "%s: cannot load %s: %.*s\n", run.name.c_str(), url.c_str(), int(name.size), name.data);
         run.ok = false;
     }
-    run.ok = prJsHtmlEngineCheckpoint(s.engine) && run.ok;
+    run.ok = s.engine->checkpoint() && run.ok;
     return &run;
 }
 
@@ -1562,7 +1498,7 @@ RunEnd PageHost::run(double timeout) {
             return RunEnd_TimedOut;
         }
         // A job that the deadline interrupted ends the run as the deadline does.
-        if (!prJsHtmlEngineCheckpoint(s.engine)) {
+        if (!s.engine->checkpoint()) {
             if (deadline < 0 || prTimeMonotonicMilliseconds() < deadline)
                 return RunEnd_Failed;
             reportDeadline(s);

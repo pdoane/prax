@@ -33,9 +33,14 @@ def banner(generator, *source):
     return "// %s\n" % text + "".join("// %s\n" % url for url in urls)
 
 
-def namespaced(head, body, public=False):
+def namespaced(head, body, public=False, api=None):
     """Returns a generated file that has `head` followed by `body`, with `body` in pr_impl inside an assume-nonnull
-    region. With `public`, what follows the anonymous namespace in `body` defines the C API, after pr_impl."""
+    region. With `public`, what follows the anonymous namespace in `body` defines the C API, after pr_impl. With `api`,
+    the C API is `api`, after the whole of `body`."""
+    if api is not None:
+        return (head + ["\nPR_ASSUME_NONNULL_BEGIN\n\nnamespace pr_impl {\n"] + body
+                + ["\n} // namespace pr_impl\n\nusing namespace pr_impl;\n"] + api
+                + ["\nPR_ASSUME_NONNULL_END\n"])
     if public:
         split = body.index("\n} // namespace\n") + 1
         return (head + ["\nPR_ASSUME_NONNULL_BEGIN\n\nnamespace pr_impl {\n"] + body[:split]

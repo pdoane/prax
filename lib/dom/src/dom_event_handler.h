@@ -12,27 +12,17 @@ PR_ASSUME_NONNULL_BEGIN
 
 namespace pr_impl {
 
-// The event handler mixins, as flags (html/#globaleventhandlers).
-enum {
-    DomEventHandlerMixin_Global = 1 << 0,  // GlobalEventHandlers
-    DomEventHandlerMixin_Window = 1 << 1,  // WindowEventHandlers
-};
-typedef uint8_t DomEventHandlerMixins;
-
 // The type of the events that `handler` handles. It is the handler's name after "on", except for the legacy handlers
 // whose type HTML spells differently.
 PrStringView domEventHandlerType(PrDomEventHandler handler);
 
-// Returns the type of the events that `handler` handles on `target`. An interface may give its handlers types of their
-// own: SVGAnimationElement's onend handles endEvent.
+// The type of the events that `handler` handles on `target`, whose interface may give its handlers types of their own,
+// as SVGAnimationElement's onend handles endEvent.
 PrStringView domEventHandlerTypeFor(const PrDomEventTarget* target, PrDomEventHandler handler);
 
-// Returns true if the interface of `element` declares `handler` itself rather than through a mixin. Such a handler has
-// a content attribute (html/#event-handler-content-attributes).
+// Returns true if the interface of `element` declares `handler` itself, rather than through a mixin, which gives it a
+// content attribute (html/#event-handler-content-attributes).
 bool domElementHasEventHandler(const PrDomElement* element, PrDomEventHandler handler);
-
-// The mixins that declare `handler`.
-DomEventHandlerMixins domEventHandlerMixins(PrDomEventHandler handler);
 
 // The event handler named `name`, or PrDomEventHandler_Count for a name that no interface declares.
 PrDomEventHandler domEventHandlerFromName(PrStringView name);

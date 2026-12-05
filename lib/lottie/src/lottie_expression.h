@@ -1,9 +1,6 @@
 // Evaluating a Lottie animation's expressions: JavaScript that After Effects evaluates for a property's value.
 //
 // lottie-spec - https://lottie.github.io/lottie-spec/
-//
-// A build with PR_JS evaluates expressions with QuickJS (lottie_expression.cpp). Any other build leaves every property
-// at its keyframe value (lottie_expression_none.cpp).
 
 #pragma once
 

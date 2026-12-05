@@ -8,6 +8,7 @@
 #include "pr/count_of.h"
 #include "pr/css.h"
 #include "pr/css_presentation.h"
+#include "pr/dom_xml_serialize.h"
 #include "pr/float.h"
 #include "pr/string_ops.h"
 #include "pr/svg.h"
@@ -131,25 +132,114 @@ PrDomNode* renderedTextFragment(PrDomDocument* document, PrStringView input) {
     return fragment;
 }
 
-// Parses `markup` in the context of `context` (html/#html-fragment-parsing-algorithm) and returns its children in a
-// fragment of the context's document. The caller releases the fragment's one reference.
-PrDomNode* parseFragment(PrDomElement* context, PrStringView markup) {
+// Appends a namespace declaration of `prefix`, or of the default namespace for the null view, to `space`, unless one of
+// the prefix is already in `declared`. A prefix declared as the empty string is out of scope, which an XML declaration
+// cannot say, so it is recorded and nothing is written.
+void declareNamespace(PrTextBuffer* source, RawArray<PrStringView>* declared, PrStringView prefix, PrStringView space) {
+    PrStringView key = prefix.data != nullptr ? prefix : PrStringView{""};
+    for (PrStringView seen : *declared) {
+        if (seen == key)
+            return;
+    }
+    declared->push(key);
+    if (prefix.data != nullptr && space.size == 0)
+        return;
+    prTextBufferAppend(source, prefix.data != nullptr ? " xmlns:" : " xmlns");
+    prTextBufferAppend(source, prefix);
+    prTextBufferAppend(source, "=\"");
+    for (char c : space) {
+        if (c == '"')
+            prTextBufferAppend(source, "&quot;");
+        else if (c == '&')
+            prTextBufferAppend(source, "&amp;");
+        else if (c == '<')
+            prTextBufferAppend(source, "&lt;");
+        else
+            prTextBufferAppendChar(source, c);
+    }
+    prTextBufferAppend(source, "\"");
+}
+
+// The XML fragment parsing algorithm (DOM-Parsing/#dfn-fragment-parsing-algorithm): the markup is the content of an
+// element that declares the namespace prefixes in scope at the context, and the default namespace, as the context and
+// its ancestors name them and their attributes declare them, the innermost first. Returns Syntax for markup that is not
+// well-formed. Its scripts never run.
+PrStatus parseXmlFragment(PrDomElement* context, PrStringView markup, PrDomNode** out) {
+    PrTextBuffer source = {};
+    prTextBufferAppend(&source, "<fragment");
+    RawArray<PrStringView> declared{};
+    for (PrDomNode* at = context; at != nullptr && at->type == PrDomNodeType_Element; at = at->parent) {
+        const PrDomElement* element = static_cast<const PrDomElement*>(at);
+        PrStringView space = prDomElementNamespaceUri(element);
+        if (space.data != nullptr)
+            declareNamespace(&source, &declared, prDomElementPrefix(element), space);
+        for (const PrDomAttr* attribute = element->firstAttribute; attribute != nullptr;
+                attribute = static_cast<const PrDomAttr*>(attribute->next)) {
+            PrStringView attributeSpace = prDomAttrNamespaceUri(attribute);
+            if (attributeSpace == "http://www.w3.org/2000/xmlns/") {
+                // xmlns:p declares p, and xmlns the default namespace.
+                PrStringView declares = {};
+                if (prDomAttrPrefix(attribute).data != nullptr)
+                    declares = prDomAttrLocalName(attribute);
+                declareNamespace(&source, &declared, declares, prDomAttrValue(attribute));
+            } else if (attributeSpace.data != nullptr && prDomAttrPrefix(attribute).data != nullptr) {
+                declareNamespace(&source, &declared, prDomAttrPrefix(attribute), attributeSpace);
+            }
+        }
+    }
+    declared.reset();
+    prTextBufferAppend(&source, ">");
+    prTextBufferAppend(&source, markup);
+    prTextBufferAppend(&source, "</fragment>");
+    // The markup parses into a document of its own, enabled as an XML document of the engine is, from which its nodes
+    // move to the context's.
+    PrDomDocument* scratch = domDocumentCreate(DomDocumentKind_Xml);
+    prCssEnable(scratch);
+    prSvgEnable(scratch);
+    htmlEnable(scratch);
+    Utf8Views<1> scalars;
+    DomXmlScripting scripting = {.context = nullptr, .run = nullptr, .fragment = true};
+    PrStatus status = domXmlParse(scratch, scalars.of(prTextBufferView(&source)), scripting, htmlXhtmlEntities(), nullptr);
+    scalars.reset();
+    prTextBufferReset(&source);
+    if (status != PrStatus_Ok) {
+        domDocumentRelease(scratch);
+        return PrStatus_Syntax;
+    }
+    PrDomNode* fragment = domDocumentFragmentCreate(context->document);
+    domNodeRetain(fragment);
+    PrDomNode* root = prDomDocumentElement(scratch);
+    while (root != nullptr && root->first != nullptr)
+        domAttach(fragment, root->first, nullptr);
+    domDocumentRelease(scratch);
+    *out = fragment;
+    return PrStatus_Ok;
+}
+
+// Parses `markup` in the context of `context` (DOM-Parsing/#dfn-fragment-parsing-algorithm): as HTML
+// (html/#html-fragment-parsing-algorithm) in an HTML document, and as XML in any other. Writes its children in a
+// fragment of the context's document, whose one reference the caller releases, or returns Syntax for XML that is not
+// well-formed.
+PrStatus parseFragment(PrDomElement* context, PrStringView markup, PrDomNode** out) {
+    if (context->document->kind != DomDocumentKind_Html)
+        return parseXmlFragment(context, markup, out);
     HtmlParser parser = {};
     htmlParserInit(&parser, context->document, 0);
-    PrDomNode* fragment = htmlParseFragment(&parser, context, markup);
+    *out = htmlParseFragment(&parser, context, markup);
     htmlParserReset(&parser);
-    return fragment;
+    return PrStatus_Ok;
 }
 
 // Parses a fragment as parseFragment does in `context`, or in a body element of the document if `context` is null.
-PrDomNode* parseFragmentOrBody(PrDomDocument* document, PrDomElement* PR_NULLABLE context, PrStringView markup) {
+PrStatus parseFragmentOrBody(PrDomDocument* document, PrDomElement* PR_NULLABLE context, PrStringView markup,
+        PrDomNode** out) {
     if (context != nullptr)
-        return parseFragment(context, markup);
+        return parseFragment(context, markup, out);
     PrDomElement* body = domElementCreate(document, PrDomNamespace_Html, PrDomTag_Body, PrStringView{});
     domNodeRetain(body);
-    PrDomNode* fragment = parseFragment(body, markup);
+    PrStatus status = parseFragment(body, markup, out);
     domNodeRelease(body);
-    return fragment;
+    return status;
 }
 
 // The media feature that each preference overrides, and the keywords that an override may take
@@ -355,27 +445,63 @@ PrDomDocument* prHtmlDomParserParseFromString(PrDomDocument* PR_NULLABLE creator
     return document;
 }
 
-PrRawString prHtmlInnerHtml(const PrDomNode* node) {
+PrStatus prHtmlSerializeFragment(const PrDomNode* node, bool requireWellFormed, PrRawString* out) {
+    const PrDomDocument* document = node->document;
+    if (node->type == PrDomNodeType_Document)
+        document = static_cast<const PrDomDocument*>(node);
+    if (document->kind == DomDocumentKind_Html) {
+        PrTextBuffer text = {};
+        PrStatus status = htmlSerializeChildren(&text, node);
+        *out = status == PrStatus_Ok ? prTextBufferTake(&text) : prRawStringNull();
+        prTextBufferReset(&text);
+        return status;
+    }
+    // A template's children are its contents' (html/#the-template-element).
+    const PrDomNode* parent = node;
+    if (const PrDomElement* element = domElementFromNode(node); element != nullptr && domElementContents(element) != nullptr)
+        parent = domElementContents(element);
     PrTextBuffer text = {};
-    htmlSerializeChildren(&text, node);
-    return prTextBufferTake(&text);
+    for (const PrDomNode* child = parent->first; child != nullptr; child = child->next) {
+        PrRawString part = prRawStringNull();
+        PrStatus status = prDomXmlSerialize(child, requireWellFormed, &part);
+        if (status == PrStatus_Ok && prRawStringView(&part).size > UINT32_MAX - text.size)
+            status = PrStatus_Limit;
+        if (status != PrStatus_Ok) {
+            prRawStringReset(&part);
+            prTextBufferReset(&text);
+            *out = prRawStringNull();
+            return status;
+        }
+        prTextBufferAppend(&text, prRawStringView(&part));
+        prRawStringReset(&part);
+    }
+    *out = prTextBufferTake(&text);
+    return PrStatus_Ok;
 }
 
-void prHtmlSetInnerHtml(PrDomNode* node, PrStringView markup) {
+PrStatus prHtmlSetInnerHtml(PrDomNode* node, PrStringView markup) {
     PrDomShadowRoot* shadow = domNodeShadowRoot(node);
     PrDomElement* context = shadow != nullptr ? shadow->host : domElementFromNode(node);
-    PrDomNode* fragment = parseFragment(context, markup);
+    PrDomNode* fragment = nullptr;
+    PrStatus status = parseFragment(context, markup, &fragment);
+    if (status != PrStatus_Ok)
+        return status;
     PrDomNode* target = node;
     if (domIsHtml(context, PrDomTag_Template) && shadow == nullptr)
         target = domElementContents(context);
     domReplaceAll(target, fragment);
     domNodeRelease(fragment);
+    return PrStatus_Ok;
 }
 
-PrRawString prHtmlOuterHtml(const PrDomElement* element) {
+PrStatus prHtmlOuterHtml(const PrDomElement* element, PrRawString* out) {
+    if (element->document->kind != DomDocumentKind_Html)
+        return prDomXmlSerialize(element, true, out);
     PrTextBuffer text = {};
-    htmlSerializeNode(&text, element);
-    return prTextBufferTake(&text);
+    PrStatus status = htmlSerializeNode(&text, element);
+    *out = status == PrStatus_Ok ? prTextBufferTake(&text) : prRawStringNull();
+    prTextBufferReset(&text);
+    return status;
 }
 
 PrStatus prHtmlSetOuterHtml(PrDomElement* element, PrStringView markup) {
@@ -383,10 +509,13 @@ PrStatus prHtmlSetOuterHtml(PrDomElement* element, PrStringView markup) {
     if (parent == nullptr)
         return PrStatus_Ok;
     if (parent->type == PrDomNodeType_Document)
-        return PrStatus_NotAllowed;
+        return PrStatus_ReadOnly;
     // If the parent is a document fragment, the markup is parsed as the contents of a body element.
-    PrDomNode* fragment = parseFragmentOrBody(element->document, domElementFromNode(parent), markup);
-    PrStatus status = domReplace(parent, fragment, element);
+    PrDomNode* fragment = nullptr;
+    PrStatus status = parseFragmentOrBody(element->document, domElementFromNode(parent), markup, &fragment);
+    if (status != PrStatus_Ok)
+        return status;
+    status = domReplace(parent, fragment, element);
     domNodeRelease(fragment);
     return status;
 }
@@ -395,13 +524,16 @@ PrStatus prHtmlInsertAdjacentHtml(PrDomElement* element, PrDomInsertPosition whe
     bool outside = where == PrDomInsertPosition_BeforeBegin || where == PrDomInsertPosition_AfterEnd;
     PrDomNode* context = outside ? domNodeParent(element) : element;
     if (context == nullptr || context->type == PrDomNodeType_Document)
-        return PrStatus_NotAllowed;
-    // If the context is not an element, or is an html element, the markup is parsed as the contents of a body element.
+        return PrStatus_ReadOnly;
+    // If the context is not an element, or is the html element of an HTML document, the markup is parsed as the
+    // contents of a body element.
     PrDomElement* contextElement = domElementFromNode(context);
-    if (domIsHtml(contextElement, PrDomTag_Html))
+    if (domIsHtml(contextElement, PrDomTag_Html) && context->document->kind == DomDocumentKind_Html)
         contextElement = nullptr;
-    PrDomNode* fragment = parseFragmentOrBody(element->document, contextElement, markup);
-    PrStatus status = PrStatus_Ok;
+    PrDomNode* fragment = nullptr;
+    PrStatus status = parseFragmentOrBody(element->document, contextElement, markup, &fragment);
+    if (status != PrStatus_Ok)
+        return status;
     switch (where) {
         case PrDomInsertPosition_BeforeBegin: status = domPreInsert(context, fragment, element); break;
         case PrDomInsertPosition_AfterBegin: status = domPreInsert(element, fragment, element->first); break;
@@ -543,7 +675,7 @@ PrStatus prHtmlWindowSendBeacon(PrHtmlWindow* window, PrStringView url, PrByteVi
         .initiator = PrFetchInitiator_Beacon,
         .keepalive = true,
     };
-    PrFetchResponseFn ignore = [](void* PR_NULLABLE, const PrFetchResponse*) {};
+    PrFetchResultFn ignore = [](void* PR_NULLABLE, const PrFetchResult*) {};
     status = prHtmlPageFetch(page, &request, ignore, nullptr);
     *queued = status == PrStatus_Ok;
     return status;
@@ -1137,12 +1269,48 @@ bool prHtmlCanvasElementImageSource(PrHtmlCanvasElement* element, PrCanvasImageS
     return htmlCanvasImageSource(element, out);
 }
 
+bool prHtmlIsCanvasImageSource(PrDomEventTarget* PR_NULLABLE target) {
+    PrDomElement* element = prDomElementQuery(target);
+    if (element == nullptr)
+        return false;
+    return prHtmlOrSvgImageElementIs(element) || prHtmlCanvasElementQuery(target) != nullptr ||
+        (prDomElementNamespace(element) == PrDomNamespace_Html && prDomElementTag(element) == PrDomTag_Video);
+}
+
+PrHtmlImageUsability prHtmlCanvasImageSourceCheck(PrDomEventTarget* PR_NULLABLE target, PrCanvasImageSource* out) {
+    *out = PrCanvasImageSource{};
+    PrDomElement* element = prDomElementQuery(target);
+    if (element != nullptr && prHtmlOrSvgImageElementIs(element)) {
+        PrDomImageState state = prHtmlOrSvgImageElementState(element);
+        if (state == PrDomImageState_Broken)
+            return PrHtmlImageUsability_Broken;
+        if (state != PrDomImageState_CompletelyAvailable || !prHtmlOrSvgImageElementImageSource(element, out))
+            return PrHtmlImageUsability_Bad;
+        if (out->extent.x == 0 || out->extent.y == 0) {
+            prTextureSourceRelease(out->image);
+            *out = PrCanvasImageSource{};
+            return PrHtmlImageUsability_Bad;
+        }
+        return PrHtmlImageUsability_Good;
+    }
+    if (PrHtmlCanvasElement* canvas = prHtmlCanvasElementQuery(target))
+        return prHtmlCanvasElementImageSource(canvas, out) ? PrHtmlImageUsability_Good : PrHtmlImageUsability_Broken;
+    if (element != nullptr && prDomElementNamespace(element) == PrDomNamespace_Html &&
+            prDomElementTag(element) == PrDomTag_Video)
+        return PrHtmlImageUsability_Bad;
+    return PrHtmlImageUsability_NotSource;
+}
+
 PrHtmlAnchorElement* PR_NULLABLE prHtmlAnchorElementQuery(PrDomEventTarget* PR_NULLABLE object) {
     return htmlElementQuery<PrHtmlAnchorElement>(object, PrDomTag_A);
 }
 
 PrHtmlAreaElement* PR_NULLABLE prHtmlAreaElementQuery(PrDomEventTarget* PR_NULLABLE object) {
     return htmlElementQuery<PrHtmlAreaElement>(object, PrDomTag_Area);
+}
+
+bool prHtmlElementIsHyperlink(const PrDomElement* element) {
+    return isHyperlinkElement(element);
 }
 
 PrRawString prHtmlHyperlinkComponent(const PrDomElement* element, PrUrlComponent component) {
@@ -1727,6 +1895,16 @@ PrHtmlWindow* PR_NULLABLE prHtmlWindowParent(PrHtmlWindow* window) {
     return window->parent;
 }
 
+bool prHtmlTargetOriginIsValid(PrStringView targetOrigin) {
+    if (targetOrigin == "/" || targetOrigin == "*")
+        return true;
+    PrUrl* url = nullptr;
+    if (prUrlCreate(targetOrigin, nullptr, PrCharset_Utf8, &url) != PrStatus_Ok)
+        return false;
+    prUrlDestroy(url);
+    return true;
+}
+
 PrStatus prHtmlWindowPostMessage(PrHtmlWindow* window, PrHtmlWindow* source, PrStringView serialized,
         PrDomEventTarget* PR_NONNULL const* PR_NULLABLE ports, uint32_t portCount, PrStringView targetOrigin) {
     PrRawString origin = prRawStringNull();
@@ -1757,6 +1935,10 @@ bool prHtmlWindowIsSameOriginDomain(const PrHtmlWindow* a, const PrHtmlWindow* b
     return htmlWindowIsSameOriginDomain(a, b);
 }
 
+bool prHtmlWindowScriptingDisabled(const PrHtmlWindow* window) {
+    return (window->sandbox & HtmlSandboxFlag_Scripts) != 0;
+}
+
 bool prHtmlWindowIsClosed(const PrHtmlWindow* window) {
     const HtmlBrowsingContext* context = window->context;
     return context->page == nullptr || context->page->window != window || context->closing;
@@ -1785,6 +1967,13 @@ PrStatus prHtmlWindowOpen(PrHtmlWindow* window, PrHtmlWindow* source, PrStringVi
 
 void prHtmlWindowClose(PrHtmlWindow* window, PrHtmlWindow* incumbent) {
     htmlPageClose(window, incumbent);
+}
+
+void prHtmlWindowFocus(PrHtmlWindow* window) {
+    if (prHtmlWindowIsClosed(window))
+        return;
+    if (PrDomElement* container = htmlFrameContainer(prHtmlWindowDocument(window)))
+        htmlFocus(container, HtmlFocusIndication_Script);
 }
 
 PrHtmlBrowsingContext* PR_NULLABLE prHtmlWindowOpener(const PrHtmlWindow* window) {
@@ -2003,6 +2192,10 @@ int32_t prHtmlWindowSetTimeout(PrHtmlWindow* window, const PrHtmlTimerHandler* h
     return htmlWindowSetTimeout(window, handler, timeout, repeats, false);
 }
 
+void prHtmlWindowSetPerformingMicrotasks(PrHtmlWindow* window, bool performing) {
+    window->performingMicrotasks = performing;
+}
+
 void prHtmlWindowClearTimeout(PrHtmlWindow* window, int32_t id) {
     htmlWindowClearTimeout(window, id);
 }
@@ -2040,6 +2233,10 @@ bool prHtmlWindowReportError(PrHtmlWindow* window, PrHtmlErrorEvent* event) {
     bool notHandled = dispatchReport(window, event);
     window->inErrorReportingMode = false;
     return notHandled;
+}
+
+void prHtmlWindowQueueTask(PrHtmlWindow* window, void (*run)(void* data), void* data, void (*PR_NULLABLE drop)(void* data)) {
+    htmlWindowQueueTask(window, run, data, drop);
 }
 
 bool prHtmlWindowNotifyRejection(PrHtmlWindow* window, PrHtmlPromiseRejectionEvent* event) {

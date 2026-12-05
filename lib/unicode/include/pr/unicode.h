@@ -70,7 +70,8 @@ typedef uint8_t PrUnicodeIndicConjunctBreak;
 // Mark. Cased, Case_Ignorable and Soft_Dotted are the properties that the conditions of case mapping read. A renderer
 // that does not support a default-ignorable code point shows nothing for it (The Unicode Standard, section 5.21).
 // EastAsianWide is an East_Asian_Width of Wide or Fullwidth (UAX #11). A character grid gives such a character two
-// cells.
+// cells. IdStart and IdContinue are ID_Start and ID_Continue, the code points that begin and continue an identifier
+// (UAX #31).
 enum {
     PrUnicodeFlag_Emoji = 1u << 0,
     PrUnicodeFlag_EmojiPresentation = 1u << 1,
@@ -87,8 +88,10 @@ enum {
     PrUnicodeFlag_SoftDotted = 1u << 12,
     PrUnicodeFlag_VariationSelector = 1u << 13,
     PrUnicodeFlag_EastAsianWide = 1u << 14,
+    PrUnicodeFlag_IdStart = 1u << 15,
+    PrUnicodeFlag_IdContinue = 1u << 16,
 };
-typedef uint16_t PrUnicodeFlags;
+typedef uint32_t PrUnicodeFlags;
 
 // Joining_Type: which sides of a character join, in a cursive script (The Unicode Standard, section 9.2).
 enum {
@@ -210,6 +213,19 @@ uint32_t prUnicodeMapCase(PrStringView text, size_t at, PrUnicodeCase target, Pr
 // mappings of CaseFolding.txt with status C or F, without the Turkic mappings. A code point with no folding folds to
 // itself. Two strings are equal without regard to case if their foldings are equal.
 uint32_t prUnicodeFold(uint32_t codePoint, uint32_t out[PR_NONNULL 3]);
+
+// Return the simple mappings of `codePoint`, each one code point: its uppercase in UnicodeData.txt, and its folding in
+// CaseFolding.txt with status C or S. A code point with no mapping maps to itself.
+uint32_t prUnicodeSimpleUppercase(uint32_t codePoint);
+uint32_t prUnicodeSimpleFold(uint32_t codePoint);
+
+// The code points whose simple folding (prUnicodeSimpleFold) is another code point, in order. Writes their count.
+const uint32_t* prUnicodeSimpleFoldSources(uint32_t* count);
+
+// Returns the next code point, in ascending order and back to the first, of those that share the simple case folding of
+// `codePoint`, or `codePoint` itself if no other does. Following it from a code point until it returns there visits
+// every code point equal to it without regard to case, as regular expressions compare them.
+uint32_t prUnicodeCaseOrbitNext(uint32_t codePoint);
 
 // Returns the full-width form of `codePoint`: the character whose <wide> compatibility decomposition is `codePoint`, or
 // the <narrow> decomposition of a half-width form. A code point with no full-width form maps to itself.

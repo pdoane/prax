@@ -335,6 +335,35 @@ void domEventTargetRelease(PrDomEventTarget* PR_NULLABLE target) {
     }
 }
 
+void domEventTargetHold(PrDomEventTarget* target) {
+    if (PrDomNode* node = domNodeFromTarget(target)) {
+        domNodeHold(node);
+        return;
+    }
+    if ((target->type & DomTargetTypeFlag_Part) != 0) {
+        domEventTargetHold(static_cast<DomPartTarget*>(target)->owner);
+        return;
+    }
+    domEventTargetRetain(target);
+    ++target->holds;
+}
+
+void domEventTargetUnhold(PrDomEventTarget* PR_NULLABLE target) {
+    if (target == nullptr)
+        return;
+    if (PrDomNode* node = domNodeFromTarget(target)) {
+        domNodeUnhold(node);
+        return;
+    }
+    if ((target->type & DomTargetTypeFlag_Part) != 0) {
+        domEventTargetUnhold(static_cast<DomPartTarget*>(target)->owner);
+        return;
+    }
+    PR_ASSERT(target->holds != 0);
+    --target->holds;
+    domEventTargetRelease(target);
+}
+
 void domEventTargetAssign(PrDomEventTarget* PR_NULLABLE* PR_NONNULL slot, PrDomEventTarget* PR_NULLABLE target) {
     if (*slot == target)
         return;
@@ -676,6 +705,11 @@ PrDomEventHandlerCallback domEventHandler(PrDomEventTarget* target, PrDomEventHa
 
 void domSetEventHandler(PrDomEventTarget* target, PrDomEventHandler handler,
         const PrDomEventHandlerCallback* PR_NULLABLE callback) {
+    if ((target->type & DomTargetTypeFlag_Counted) != 0) {
+        DomCountedTarget* counted = static_cast<DomCountedTarget*>(target);
+        if (counted->handlerSet != nullptr)
+            counted->handlerSet(counted, handler);
+    }
     DomEventHandlerEntry* entry = findHandler(target->listeners, handler);
     if (callback == nullptr || callback->invoke == nullptr) {
         // html/#deactivate-an-event-handler

@@ -6,6 +6,7 @@
 #pragma once
 
 #include "pr/atomic.h"
+#include "pr/css_intersection_observer.h"
 #include "pr/dom.h"
 #include "pr/fetch.h"
 #include "pr/html_page.h"
@@ -54,11 +55,12 @@ struct HtmlFetchHeader {
 // `scriptDone`, with every header that it exposes, and sends the method, headers and body that the script gave.
 struct HtmlFetch {
     // The agent's side, which the loop does not reach.
-    PrHtmlPage* PR_NULLABLE page;   // null once the context no longer waits for the fetch
-    HtmlFetch* PR_NULLABLE next;    // the next fetch in the context's list
+    PrHtmlPage* PR_NULLABLE page;    // null once the context no longer waits for the fetch
+    HtmlFetch* PR_NULLABLE next;     // the next fetch in the context's list
+    HtmlFetch* PR_NULLABLE previous; // and the one before it
     DomFetchDestination destination;
     DomFetchFn PR_NULLABLE done;
-    PrFetchResponseFn PR_NULLABLE scriptDone;
+    PrFetchResultFn PR_NULLABLE scriptDone;
     void* PR_NULLABLE data;
     void (*PR_NULLABLE drop)(void* PR_NULLABLE data);
     bool delaysLoad;            // true if its document's load event waits for it (html/#delay-the-load-event)
@@ -81,6 +83,7 @@ struct HtmlFetch {
     bool secureClient;                    // the client is a secure context (html/#secure-context)
     PrRawString method;                   // the null string for GET
     RawArray<HtmlFetchHeader> requestHeaders;
+    PrRawString urlAuthorization;         // what the URL's credentials give the request, or the null string
     RawArray<uint8_t> requestBody;
 
     // The loop's side: the fetch while it runs, and the response, which the agent's thread reads once it is posted.
@@ -198,6 +201,17 @@ struct HtmlDocumentLoad {
     PrMutex lock;
     bool dropped;
     Atomic<uint32_t> references;
+};
+
+// An image's request that waits for the microtask of html/#update-the-image-data, which fetches it or makes it wait to
+// load lazily once the attributes that the element was made with are all set, so that its loading attribute decides
+// whatever its place among them. It delays its page's document's load event until then.
+struct HtmlImageRequest {
+    struct PrHtmlPage* PR_NULLABLE page;    // the page whose document's load it delays, or null once that went
+    PrDomElement* element;                  // held
+    uint32_t generation;                    // the element's update that queued it, which a later update supersedes
+    uint32_t at;                            // its place in its page's image requests, while the page waits for it
+    PrRawString request;
 };
 
 // An image that the document fetched and decoded (html/#list-of-available-images): the URL that it was fetched at,
@@ -421,6 +435,14 @@ struct HtmlPage {
 
     RawArray<HtmlElementEvent> elementEvents;     // events for its document's embedded content, in the order queued
     RawArray<HtmlAvailableImage> availableImages; // the images of its document that an img shows at once
+
+    // The image requests that wait for their microtask to fetch or to wait lazily (ImageRequest), each of which delays
+    // its document's load event until then.
+    RawArray<HtmlImageRequest*> imageRequests;
+
+    // Its document's lazy load intersection observer (html/#lazy-load-intersection-observer), made by the first image
+    // that loads lazily, which observes the images that wait to load.
+    PrCssIntersectionObserver* PR_NULLABLE lazyLoadObserver;
     bool ownsAgent;                               // true if the page owns its window's agent and destroys it with
                                                   // itself
 

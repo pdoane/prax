@@ -161,8 +161,10 @@ typedef struct PrHtmlHost {
     bool (*PR_NULLABLE evaluate)(void* PR_NULLABLE context, PrHtmlPage* page, PrStringView source, PrRawString* out);
 
     // Queues `run`, called with `data`, as a microtask (html/#queue-a-microtask). The host runs it along with its
-    // script engine's jobs. If null, no microtasks run.
-    void (*PR_NULLABLE microtask)(void* PR_NULLABLE context, PrHtmlPage* page, void (*PR_NONNULL run)(void* data), void* data);
+    // script engine's jobs, or calls `drop` with `data` in its place if the engine goes first. Returns false, leaving
+    // `data` with the caller, if the host cannot queue it. If null, no microtasks run.
+    bool (*PR_NULLABLE microtask)(void* PR_NULLABLE context, PrHtmlPage* page, void (*PR_NONNULL run)(void* data),
+        void (*PR_NONNULL drop)(void* data), void* data);
 
     // Sets `child` to the host of a page that is about to be created for an iframe of `parent`. `child` starts as the
     // default host. Null gives each such page the default host, which runs no scripts.
@@ -382,8 +384,7 @@ void prHtmlPageImportModule(PrHtmlPage* page, PrStringView url, PrHtmlModuleType
 // destroyed first. The body is read whole before the response is passed. The fetch does not delay the document's load
 // event. Returns InvalidData, and never calls `done`, for a URL that does not parse or that has a username or a
 // password (fetch/#dom-request).
-PrStatus prHtmlPageFetch(PrHtmlPage* page, const PrFetchClientRequest* request, PrFetchResponseFn done,
-    void* PR_NULLABLE context);
+PrStatus prHtmlPageFetch(PrHtmlPage* page, const PrFetchClientRequest* request, PrFetchResultFn done, void* PR_NULLABLE context);
 
 // Cancels the fetch that prHtmlPageFetch started with `context` and has not answered (fetch/#fetch-controller-abort).
 // The fetch stops if it still runs, and its `done` is never called. Does nothing if no such fetch waits.

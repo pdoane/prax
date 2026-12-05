@@ -679,10 +679,35 @@ PrDomEventTarget* prDomEventTargetCreate(void);
 void prDomEventTargetRetain(PrDomEventTarget* target);
 void prDomEventTargetRelease(PrDomEventTarget* PR_NULLABLE target);
 
+// Returns true while the engine holds a target for pending work, such as an event to fire. Until that work runs, the
+// target's script state, such as its wrapper's listeners, must stay alive. A part is held while its owner is. A
+// dependent AbortSignal lives by its sources instead (prDomAbortSignalHearsAbort), which only a collector knows.
+bool prDomEventTargetHeld(const PrDomEventTarget* target);
+
+// Holds a target for pending work that the caller schedules outside the libraries that hold their own, as a script
+// binding's timer that will abort a signal does, until the caller lets it go once the work ran or was dropped. A hold
+// is also a reference (prDomEventTargetRetain).
+void prDomEventTargetHold(PrDomEventTarget* target);
+void prDomEventTargetUnhold(PrDomEventTarget* PR_NULLABLE target);
+
+// Returns the target that `target` is a part of, as a window's Performance is the window's, or null for a target that
+// is no part. A reference to a part is a reference to its owner.
+PrDomEventTarget* PR_NULLABLE prDomEventTargetPartOwner(const PrDomEventTarget* target);
+
+// Returns the document that a target which is not a node lives as long as, as a document's FontFaceSet does, or null
+// for a target that lives by references of its own. A reference to such a target is a reference to its document.
+PrDomDocument* PR_NULLABLE prDomEventTargetLifetimeDocument(const PrDomEventTarget* target);
+
 // Returns the slot in which the script binding of the target's agent stores the target's script object. The slot is
 // null while the target has no object. The engine reads the slot only to decide whether to report a node's moves
 // (PrDomTreeCallback).
 void* PR_NULLABLE* PR_NONNULL prDomEventTargetBinding(PrDomEventTarget* target);
+
+// Return and set whether the script binding freed the target's script object while the object held state, such as
+// properties that script added. Script must not meet such a target again, since it would get a new object without that
+// state.
+bool prDomEventTargetDropped(const PrDomEventTarget* target);
+void prDomEventTargetSetDropped(PrDomEventTarget* target, bool dropped);
 
 // Add `callback` as a listener for `type` (dom/#add-an-event-listener), or remove it (dom/#remove-an-event-listener).
 // Adding does nothing if the same listener is registered for `type` with the same capture. A null callback does
@@ -735,6 +760,14 @@ PrDomEventHandlerCallback prDomEventTargetEventHandler(PrDomEventTarget* target,
 void prDomEventTargetSetEventHandler(PrDomEventTarget* eventTarget, PrDomEventHandler handler,
     const PrDomEventHandlerCallback* PR_NULLABLE callback);
 
+// Calls `visitListener` with each event listener that the target holds, and `visitHandler` with the callback of each of
+// its event handlers that is set, so that a binding can report the values that its callbacks hold to its language's
+// collector. A binding knows its own callbacks by their invoke. Either function may be null.
+void prDomEventTargetVisitCallbacks(PrDomEventTarget* target,
+    void (*PR_NULLABLE visitListener)(void* PR_NULLABLE context, const PrDomEventListener* listener),
+    void (*PR_NULLABLE visitHandler)(void* PR_NULLABLE context, const PrDomEventHandlerCallback* handler),
+    void* PR_NULLABLE context);
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Node : EventTarget (dom)
 //
@@ -784,6 +817,12 @@ void prDomNodeRelease(PrDomNode* PR_NULLABLE node);
 // Returns the root of the node's tree: its document, or the unowned node that contains it.
 PrDomNode* prDomNodeTreeRoot(PrDomNode* node);
 
+// Returns true if something besides script keeps the tree whose root is `root` for script: a host that presents it, as
+// a window presents its document, or pending work of the engine that gives one of its nodes to script again
+// (PrDomTreeCallback's `held`). Script may meet such a tree's nodes again though it reaches none of them now, so a
+// binding keeps what script stored on them.
+bool prDomNodeTreeHeld(PrDomNode* root);
+
 // Returns the node that holds the node in its tree: its parent, an attribute's element, or the host of template
 // contents or a shadow root. Returns null for the root.
 PrDomNode* PR_NULLABLE prDomNodeTreeParent(PrDomNode* node);
@@ -799,6 +838,10 @@ bool prDomNodeIsConnected(const PrDomNode* node);
 
 // Returns the node's document, or null for a document.
 PrDomDocument* PR_NULLABLE prDomNodeOwnerDocument(PrDomNode* node);
+
+// Returns the document that the node was made in, which adoption does not change, and whose realm is the node's
+// (html/#concept-relevant-realm). A document's is itself.
+PrDomDocument* prDomNodeCreationDocument(PrDomNode* node);
 
 // Calls `visit` with the node, its shadow-including descendants (dom/#concept-shadow-including-descendant), and the
 // attributes of those that are elements. These are the nodes that move with it to another document.
@@ -1087,6 +1130,11 @@ bool prDomDocumentQuirks(const PrDomDocument* document);
 // Returns the document's DOMImplementation, which is a view of the document.
 PrDomImplementation* prDomDocumentImplementation(PrDomDocument* document);
 
+// Returns the inert document that holds the contents of the document's templates
+// (html/#appropriate-template-contents-owner-document), or null before its first template has any. An inert document is
+// its own.
+PrDomDocument* PR_NULLABLE prDomDocumentTemplateDocument(const PrDomDocument* document);
+
 // ---------------------------------------------------------------------------------------------------------------------
 // DOMImplementation (dom)
 
@@ -1235,6 +1283,10 @@ PrStringView prDomElementNamespaceUri(const PrDomElement* element);
 // Returns the element's namespace if the specs name it, or Other for a namespace that a script uses.
 PrDomNamespace prDomElementNamespace(const PrDomElement* element);
 
+// Returns true if the element is in the HTML namespace and its node document is an HTML document, whose names a script
+// gives in lowercase (dom/#concept-attribute-qualified-name).
+bool prDomElementIsHtmlInHtmlDocument(const PrDomElement* element);
+
 // Returns the element's namespace prefix, or the null view for none.
 PrStringView prDomElementPrefix(const PrDomElement* element);
 
@@ -1341,6 +1393,10 @@ enum {
     PrDomInsertPosition_AfterEnd,
 };
 typedef uint8_t PrDomInsertPosition;
+
+// Writes the position that `where` names, ASCII case-insensitively, as insertAdjacentElement's argument does
+// (dom/#dom-element-insertadjacentelement). Returns Syntax for a name of no position.
+PrStatus prDomInsertPositionParse(PrStringView where, PrDomInsertPosition* out);
 
 // Insert `element`, or a Text node with `data`, at `where` (dom/#dom-element-insertadjacentelement,
 // dom/#dom-element-insertadjacenttext). Insert nothing if the position is outside an element with no parent.
@@ -1485,12 +1541,15 @@ PrStringView prDomProcessingInstructionTarget(const PrDomProcessingInstruction* 
 // node that it is made from.
 
 // Create the collection of the node's element children (dom/#dom-parentnode-children); of the descendant elements of
-// `root` that have every class in `classNames` (dom/#dom-document-getelementsbyclassname); and of those that have the
-// qualified name `qualifiedName`, or of every descendant element for "*" (dom/#dom-document-getelementsbytagname).
-// `root` is a document, fragment or element. The caller destroys the collection.
+// `root` that have every class in `classNames` (dom/#dom-document-getelementsbyclassname); of those that have the
+// qualified name `qualifiedName`, or of every descendant element for "*" (dom/#dom-document-getelementsbytagname); and
+// of those in the namespace `space` with the local name `localName`, either of which "*" matches any of, and the null
+// view and the empty string of which name no namespace (dom/#dom-document-getelementsbytagnamens). `root` is a
+// document, fragment or element. The caller destroys the collection.
 PrDomHtmlCollection* prDomHtmlCollectionCreateChildren(PrDomNode* parent);
 PrDomHtmlCollection* prDomHtmlCollectionCreateByClassName(PrDomNode* root, PrStringView classNames);
 PrDomHtmlCollection* prDomHtmlCollectionCreateByTagName(PrDomNode* root, PrStringView qualifiedName);
+PrDomHtmlCollection* prDomHtmlCollectionCreateByTagNameNs(PrDomNode* root, PrStringView space, PrStringView localName);
 
 // Returns the node that the collection is rooted at (dom/#concept-collection).
 PrDomNode* prDomHtmlCollectionRoot(PrDomHtmlCollection* collection);
@@ -1647,6 +1706,17 @@ void prDomMutationObserverRelease(PrDomMutationObserver* PR_NULLABLE observer);
 // value or a filter for something they do not observe.
 PrStatus prDomMutationObserverObserve(PrDomMutationObserver* observer, PrDomNode* target,
     const PrDomMutationObserverInit* options, const PrStringView* PR_NULLABLE filter, uint32_t filterCount);
+
+// Returns the context of the observer's callback.
+void* PR_NULLABLE prDomMutationObserverContext(const PrDomMutationObserver* observer);
+
+// Returns true if a delivery of the observer's records is queued.
+bool prDomMutationObserverPending(const PrDomMutationObserver* observer);
+
+// Return the number of the observer's registrations, and the node of the one at `index`. A node that the observer is
+// registered on keeps it, as a script reaches it (dom/#registered-observer-list).
+uint32_t prDomMutationObserverRegistrationCount(const PrDomMutationObserver* observer);
+PrDomNode* prDomMutationObserverRegistrationNode(const PrDomMutationObserver* observer, uint32_t index);
 
 // Removes the observer's registrations, and drops its records (dom/#dom-mutationobserver-disconnect).
 void prDomMutationObserverDisconnect(PrDomMutationObserver* observer);
@@ -1980,9 +2050,10 @@ typedef struct PrDomCustomElementRegistry {
     void (*PR_NONNULL invoke)(void* PR_NULLABLE context, PrDomElement* element, void* definition,
         const PrDomCustomReaction* reaction);
 
-    // Runs `run` with `data` in a microtask (html/#queue-a-microtask). The DOM runs the reactions queued outside any
-    // [CEReactions] member in such a microtask.
-    void (*PR_NONNULL queueMicrotask)(void* PR_NULLABLE context, void (*PR_NONNULL run)(void* data), void* data);
+    // Runs `run` with `data` in a microtask (html/#queue-a-microtask), or `drop` with `data` if the microtask never
+    // runs. The DOM runs the reactions queued outside any [CEReactions] member in such a microtask.
+    void (*PR_NONNULL queueMicrotask)(void* PR_NULLABLE context, void (*PR_NONNULL run)(void* data),
+        void (*PR_NONNULL drop)(void* data), void* data);
 } PrDomCustomElementRegistry;
 
 // Returns true if `name` is a valid custom element name (html/#valid-custom-element-name). A name with a lone surrogate
@@ -2021,6 +2092,16 @@ PrDomShadowRoot* PR_NULLABLE prDomElementHostedShadowRoot(PrDomElement* element)
 // (selectors-5/#state-pseudo).
 void prDomElementSetCustomState(PrDomElement* element, PrStringView state, bool present);
 void prDomElementClearCustomStates(PrDomElement* element);
+
+// The element's custom states, in the order that they were added: their count, one of them, and whether the set has
+// `state`.
+uint32_t prDomElementCustomStateCount(const PrDomElement* element);
+PrStringView prDomElementCustomState(const PrDomElement* element, uint32_t index);
+bool prDomElementHasCustomState(const PrDomElement* element, PrStringView state);
+
+// Attaches the element's internals (html/#attached-internals), which an element has once. Returns false if they were
+// attached already.
+bool prDomElementAttachInternals(PrDomElement* element);
 
 // Options for how an agent runs the rendering of its documents.
 typedef struct PrDomAgentOptions {

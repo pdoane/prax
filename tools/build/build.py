@@ -32,10 +32,11 @@ EXAMPLE_CHECKOUTS = {"video": ["videos"]}
 DEFAULT = os.path.join(dev.ROOT, os.environ.get("PR_BUILD_DIR", "build"))
 DEBUG = os.path.join(dev.ROOT, "build-debug")
 RELEASE = os.path.join(dev.ROOT, "build-release")
+PROFILE = os.path.join(dev.ROOT, "build-profile")
 ASAN = os.path.join(dev.ROOT, "build-asan")
 TSAN = os.path.join(dev.ROOT, "build-tsan")
-WASM = os.path.join(dev.ROOT, "build-wasm")
-WASM_DEBUG = os.path.join(dev.ROOT, "build-wasm-debug")
+WEB = os.path.join(dev.ROOT, "build-web")
+WEB_DEBUG = os.path.join(dev.ROOT, "build-web-debug")
 # What runs the simulator builds' programs, as their tests run them (pr_write_tests).
 SIMULATOR_RUNNER = os.path.join(dev.ROOT, "tools", "build", "simulator.py")
 # The base of an A/B comparison: its sources, its builds, and its harnesses by commit (ab.py).
@@ -72,19 +73,19 @@ UIKIT_PLATFORMS = {
 
 class Mode:
     """A build: its directory, its CMake build type, its compiler and linker flags, how many times longer its
-    harnesses take than the default build's, whether it compiles to WebAssembly or for the UIKit platform that
-    `platform` names, for its devices or for its simulator, whose programs run on a simulator device
+    harnesses take than the default build's, whether it compiles for the web with Emscripten or for the UIKit platform
+    that `platform` names, for its devices or for its simulator, whose programs run on a simulator device
     (tools/build/simulator.py), the cache entries that it sets beyond the development build's, by name, and whether it
     compiles through a compiler cache where one is installed."""
 
-    def __init__(self, name, directory, build_type, flags="", slowdown=1, wasm=False, platform=None, simulator=False,
+    def __init__(self, name, directory, build_type, flags="", slowdown=1, web=False, platform=None, simulator=False,
                  cache=None, compiler_cache=False):
         self.name = name
         self.directory = directory
         self.build_type = build_type
         self.flags = flags
         self.slowdown = slowdown
-        self.wasm = wasm
+        self.web = web
         self.platform = platform
         self.uikit = platform is not None
         self.simulator = simulator
@@ -94,7 +95,7 @@ class Mode:
     def lean(self):
         """Returns the lean form of the build, in the build's directory with -lean after it."""
         return Mode(self.name + " lean", self.directory + "-lean", self.build_type, self.flags, self.slowdown,
-                    self.wasm, self.platform, self.simulator, dict(self.cache, PR_LEAN="ON"), True)
+                    self.web, self.platform, self.simulator, dict(self.cache, PR_LEAN="ON"), True)
 
     def cache_entries(self):
         """The cache entries that the build sets beyond the development build's: its own, and ccache as the compilers'
@@ -119,10 +120,12 @@ MODES = {
     "default": Mode("default", DEFAULT, "RelWithDebInfo", cache=CHECKED),
     "debug": Mode("debug", DEBUG, "Debug"),
     "release": Mode("release", RELEASE, "Release"),
+    # The release build's code with what a profiler reads (PR_PROFILE). What ships, the release build, keeps none.
+    "profile": Mode("profile", PROFILE, "Release", cache={"PR_PROFILE": "ON"}),
     "asan": Mode("asan", ASAN, "Debug", SANITIZE, ASAN_SLOWDOWN),
     "tsan": Mode("tsan", TSAN, "Debug", THREAD_SANITIZE, TSAN_SLOWDOWN),
-    "wasm": Mode("wasm", WASM, "RelWithDebInfo", wasm=True, cache=CHECKED),
-    "wasm-debug": Mode("wasm-debug", WASM_DEBUG, "Debug", wasm=True),
+    "web": Mode("web", WEB, "RelWithDebInfo", web=True, cache=CHECKED),
+    "web-debug": Mode("web-debug", WEB_DEBUG, "Debug", web=True),
 }
 
 
@@ -144,10 +147,13 @@ MODES.update(uikit_modes())
 
 # The configurations of a build, as the commands name them, and the platforms that it compiles for. The host's platform
 # is the default's. The others cross-compile, in the default and debug configurations.
-CONFIGURATIONS = ("default", "debug", "release", "asan", "tsan")
-# A UIKit platform's devices are named for the platform, as ios, and its simulator after it, as ios-sim.
+CONFIGURATIONS = ("default", "debug", "release", "profile", "asan", "tsan")
+# A UIKit platform's devices are named for the platform, as ios, and its simulator after it, as ios-sim. The web's
+# build serves two platforms: Node.js, which runs the unit tests, and the web, whose pages run the page tests and the
+# examples.
 SIMULATOR_PLATFORMS = tuple(name + "-sim" for name in UIKIT_PLATFORMS)
-CROSS_PLATFORMS = ("wasm", *UIKIT_PLATFORMS, *SIMULATOR_PLATFORMS)
+WEB_PLATFORMS = ("node_js", "web")
+CROSS_PLATFORMS = (*WEB_PLATFORMS, *UIKIT_PLATFORMS, *SIMULATOR_PLATFORMS)
 PLATFORMS = ("macos", "windows", "linux", *CROSS_PLATFORMS)
 
 
@@ -162,6 +168,8 @@ def mode_name(configuration=None, platform=None):
     configuration = configuration or "default"
     if platform is None or platform == host_platform():
         return configuration
+    if platform in WEB_PLATFORMS:
+        platform = "web"
     if platform in CROSS_PLATFORMS and configuration in ("default", "debug"):
         return platform + ("-debug" if configuration == "debug" else "")
     return None
@@ -169,13 +177,13 @@ def mode_name(configuration=None, platform=None):
 
 def take_mode(argv, configurations=CONFIGURATIONS, platforms=PLATFORMS):
     """Removes a configuration of `configurations` from the front of `argv`, then a platform of `platforms`, and returns
-    the name in MODES of their build. Fails if there is none."""
+    the name in MODES of their build and the platform, or None for the host's. Fails if there is no such build."""
     configuration = argv.pop(0) if argv[:1] and argv[0] in configurations else None
     platform = argv.pop(0) if argv[:1] and argv[0] in platforms else None
     name = mode_name(configuration, platform)
     if name is None:
         dev.fail("there is no %s build for %s on %s" % (configuration or "default", platform, host_platform()))
-    return name
+    return name, platform
 
 
 def mode(name, lean=False):
@@ -308,14 +316,14 @@ def simulator_runner(platform):
     return "%s;%s;--platform;%s" % (sys.executable, SIMULATOR_RUNNER, platform)
 
 
-def configure(source, directory, build_type, flags="", out=None, wasm=False, platform=None, simulator=False,
+def configure(source, directory, build_type, flags="", out=None, web=False, platform=None, simulator=False,
               entries=None):
     """Configures the build of the sources in `source` into `directory`, of `build_type`, with the compiler and linker
-    flags `flags`, with Ninja, for the host or, with `wasm`, for WebAssembly, or with `platform`, for a UIKit platform's
-    devices, or with `simulator` too, for its simulator, and with the cache `entries` beyond the development build's, by
-    name. CMake writes to `out`, or to the standard output."""
+    flags `flags`, with Ninja, for the host or, with `web`, for the web with Emscripten, or with `platform`, for a UIKit
+    platform's devices, or with `simulator` too, for its simulator, and with the cache `entries` beyond the development
+    build's, by name. CMake writes to `out`, or to the standard output."""
     entries = entries or {}
-    if wasm:
+    if web:
         emsdk.fetch()
         emsdk.environment(directory)
     elif platform:
@@ -325,9 +333,9 @@ def configure(source, directory, build_type, flags="", out=None, wasm=False, pla
     if not dev.has("ninja"):
         dev.fail("ninja is required (brew install ninja, or winget install Ninja-build.Ninja)")
     # lib/tls's OpenSSL backend builds where CMake finds OpenSSL: the system's, or Homebrew's on macOS.
-    openssl = None if wasm or platform else openssl_root()
+    openssl = None if web or platform else openssl_root()
     # The WebAssembly build allocates through the C library, until mimalloc is tried there.
-    mimalloc = "OFF" if wasm else "ON"
+    mimalloc = "OFF" if web else "ON"
 
     # CMake fetches what the build needs (cmake/dependencies.cmake) and keeps the archives in third_party/downloads,
     # which every build directory and worktree shares. A development build has the tests, the tools, the examples and
@@ -342,7 +350,7 @@ def configure(source, directory, build_type, flags="", out=None, wasm=False, pla
             found.append("-DOPENSSL_ROOT_DIR=" + openssl)
         # The WebAssembly build's programs run under emsdk's Node.js, as the tests and their discovery run them.
         # Emscripten's toolchain finds Node.js only on the path. A simulator build's run on a simulator device.
-        if wasm:
+        if web:
             found.append("-DCMAKE_CROSSCOMPILING_EMULATOR=" + emsdk.node(directory))
         if simulator:
             found.append("-DCMAKE_CROSSCOMPILING_EMULATOR=" + simulator_runner(platform))
@@ -360,7 +368,7 @@ def configure(source, directory, build_type, flags="", out=None, wasm=False, pla
                               or not same_path(cached_home(lines), source)):
         shutil.rmtree(directory)
         lines = None
-    if lines is None and wasm:
+    if lines is None and web:
         dev.run(["cmake", "-S", source, "-B", directory, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=" + build_type,
                  "-DCMAKE_TOOLCHAIN_FILE=" + emsdk.toolchain(), *options()], stdout=out, stderr=out)
     elif lines is None and platform:
@@ -384,7 +392,7 @@ def configure(source, directory, build_type, flags="", out=None, wasm=False, pla
           or "PR_DEVELOP:BOOL=ON" not in lines or "PR_APPS:BOOL=ON" not in lines
           or "PR_PLATFORM_MIMALLOC:BOOL=" + mimalloc not in lines
           or "CMAKE_BUILD_TYPE:STRING=" + build_type not in lines
-          or (wasm and not cached("CMAKE_CROSSCOMPILING_EMULATOR", emsdk.node(directory)))
+          or (web and not cached("CMAKE_CROSSCOMPILING_EMULATOR", emsdk.node(directory)))
           or (simulator and not cached("CMAKE_CROSSCOMPILING_EMULATOR", simulator_runner(platform)))
           or (openssl and not cached("OPENSSL_ROOT_DIR", openssl))
           or not all(cached(name, value) for name, value in entries.items())):
@@ -405,11 +413,11 @@ def build(name="default", targets=(), keep_going=False, lean=False, configure_on
     need, and returns it. With `keep_going`, Ninja builds everything that does not depend on a failure, so one build
     reports every error. With `configure_only`, it is configured and nothing is built."""
     chosen = mode(name, lean)
-    if chosen.wasm and chosen.cache.get("PR_LEAN") != "ON":
+    if chosen.web and chosen.cache.get("PR_LEAN") != "ON":
         for example, names in EXAMPLE_CHECKOUTS.items():
             if not targets or example in targets:
                 checkouts.fetch(*names)
-    configure(dev.ROOT, chosen.directory, chosen.build_type, chosen.flags, wasm=chosen.wasm, platform=chosen.platform,
+    configure(dev.ROOT, chosen.directory, chosen.build_type, chosen.flags, web=chosen.web, platform=chosen.platform,
               simulator=chosen.simulator, entries=chosen.cache_entries())
     if configure_only:
         return chosen

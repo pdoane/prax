@@ -7,6 +7,7 @@
 #include "pr/ascii.h"
 #include "pr/assert.h"
 #include "pr/charset.h"
+#include "pr/count_of.h"
 #include "pr/float.h"
 #include "pr/string_array.h"
 #include "pr/string_ops.h"
@@ -14,6 +15,7 @@
 #include "pr/url.h"
 #include "pr/xml.h"
 
+#include "dom/src/dom_abort.h"
 #include "dom/src/dom_attribute.h"
 #include "dom/src/dom_collection.h"
 #include "dom/src/dom_custom.h"
@@ -962,8 +964,42 @@ void prDomEventTargetRelease(PrDomEventTarget* PR_NULLABLE target) {
     domEventTargetRelease(target);
 }
 
+bool prDomEventTargetHeld(const PrDomEventTarget* target) {
+    if ((target->type & DomTargetTypeFlag_Part) != 0)
+        return prDomEventTargetHeld(static_cast<const DomPartTarget*>(target)->owner);
+    return target->holds != 0;
+}
+
+void prDomEventTargetHold(PrDomEventTarget* target) {
+    domEventTargetHold(target);
+}
+
+void prDomEventTargetUnhold(PrDomEventTarget* PR_NULLABLE target) {
+    domEventTargetUnhold(target);
+}
+
+PrDomEventTarget* PR_NULLABLE prDomEventTargetPartOwner(const PrDomEventTarget* target) {
+    if ((target->type & DomTargetTypeFlag_Part) == 0)
+        return nullptr;
+    return static_cast<const DomPartTarget*>(target)->owner;
+}
+
+PrDomDocument* PR_NULLABLE prDomEventTargetLifetimeDocument(const PrDomEventTarget* target) {
+    if (target->type != DomTargetType_FontFaceSet)
+        return nullptr;
+    return static_cast<const DomDocumentTarget*>(target)->document;
+}
+
 void* PR_NULLABLE* PR_NONNULL prDomEventTargetBinding(PrDomEventTarget* target) {
     return &target->binding;
+}
+
+bool prDomEventTargetDropped(const PrDomEventTarget* target) {
+    return target->dropped;
+}
+
+void prDomEventTargetSetDropped(PrDomEventTarget* target, bool dropped) {
+    target->dropped = dropped;
 }
 
 void prDomEventTargetAddEventListener(PrDomEventTarget* target, PrStringView type,
@@ -1003,6 +1039,21 @@ void prDomEventTargetSetEventHandler(PrDomEventTarget* eventTarget, PrDomEventHa
         domSetEventHandler(target, handler, callback);
 }
 
+void prDomEventTargetVisitCallbacks(PrDomEventTarget* target,
+        void (*PR_NULLABLE visitListener)(void* PR_NULLABLE context, const PrDomEventListener* listener),
+        void (*PR_NULLABLE visitHandler)(void* PR_NULLABLE context, const PrDomEventHandlerCallback* handler),
+        void* PR_NULLABLE context) {
+    const DomListeners* listeners = target->listeners;
+    if (listeners == nullptr)
+        return;
+    for (uint32_t i = 0; i < listeners->entries.count && visitListener != nullptr; ++i)
+        visitListener(context, &listeners->entries.data[i].callback);
+    for (uint32_t i = 0; i < listeners->handlers.count && visitHandler != nullptr; ++i) {
+        if (listeners->handlers.data[i].value.invoke != nullptr)
+            visitHandler(context, &listeners->handlers.data[i].value);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Node
 
@@ -1020,6 +1071,17 @@ void prDomNodeRelease(PrDomNode* PR_NULLABLE node) {
 
 PrDomNode* prDomNodeTreeRoot(PrDomNode* node) {
     return domTreeRoot(node);
+}
+
+bool prDomNodeTreeHeld(PrDomNode* root) {
+    if (root->type == PrDomNodeType_Document && static_cast<PrDomDocument*>(root)->host != nullptr)
+        return true;
+    const RawArray<PrDomNode* PR_NONNULL>& holds = root->document->holds;
+    for (uint32_t i = 0; i < holds.count; ++i) {
+        if (domTreeRoot(holds.data[i]) == root)
+            return true;
+    }
+    return false;
 }
 
 PrDomNode* PR_NULLABLE prDomNodeTreeParent(PrDomNode* node) {
@@ -1043,6 +1105,10 @@ bool prDomNodeIsConnected(const PrDomNode* node) {
 
 PrDomDocument* PR_NULLABLE prDomNodeOwnerDocument(PrDomNode* node) {
     return node->type != PrDomNodeType_Document ? node->document : nullptr;
+}
+
+PrDomDocument* prDomNodeCreationDocument(PrDomNode* node) {
+    return domNodeCreationDocument(node);
 }
 
 void prDomNodeVisitSubtree(PrDomNode* root, void (*visit)(void* PR_NULLABLE context, PrDomNode* node),
@@ -1649,6 +1715,10 @@ PrDomImplementation* prDomDocumentImplementation(PrDomDocument* document) {
     return static_cast<PrDomImplementation*>(document);
 }
 
+PrDomDocument* PR_NULLABLE prDomDocumentTemplateDocument(const PrDomDocument* document) {
+    return document->templateDocument;
+}
+
 PrStatus prDomDocumentTypeCreate(PrDomImplementation* implementation, PrStringView name,
         PrStringView publicId, PrStringView systemId, PrDomDocumentType* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
@@ -1747,6 +1817,10 @@ PrStringView prDomElementNamespaceUri(const PrDomElement* element) {
 PrDomNamespace prDomElementNamespace(const PrDomElement* element) {
     DomNamespaceId space = element->space;
     return space < PrDomNamespace_Other ? PrDomNamespace(space) : PrDomNamespace_Other;
+}
+
+bool prDomElementIsHtmlInHtmlDocument(const PrDomElement* element) {
+    return domIsHtmlInHtmlDocument(element);
 }
 
 PrStringView prDomElementPrefix(const PrDomElement* element) {
@@ -1959,6 +2033,17 @@ PrStatus prDomElementRemoveNamedAttributeNs(PrDomElement* element, PrStringView 
     return removeNamed(element, attributeNs(element, namespaceUrl, localName), out);
 }
 
+PrStatus prDomInsertPositionParse(PrStringView where, PrDomInsertPosition* out) {
+    constexpr PrStringView kPositions[] = {"beforebegin", "afterbegin", "beforeend", "afterend"};
+    for (uint32_t i = 0; i < countOf(kPositions); ++i) {
+        if (prAsciiEqualsFold(where, kPositions[i])) {
+            *out = PrDomInsertPosition(i);
+            return PrStatus_Ok;
+        }
+    }
+    return PrStatus_Syntax;
+}
+
 PrStatus prDomElementInsertAdjacentElement(PrDomElement* target, PrDomInsertPosition where, PrDomElement* element,
         PrDomElement* PR_NULLABLE* PR_NULLABLE out) {
     bool inserted = false;
@@ -2144,6 +2229,10 @@ PrDomHtmlCollection* prDomHtmlCollectionCreateByTagName(PrDomNode* root, PrStrin
     return domHtmlCollectionCreate(root, DomCollectionFilter_QualifiedName, qualifiedName);
 }
 
+PrDomHtmlCollection* prDomHtmlCollectionCreateByTagNameNs(PrDomNode* root, PrStringView space, PrStringView localName) {
+    return domHtmlCollectionCreate(root, DomCollectionFilter_LocalName, localName, space);
+}
+
 PrDomNode* prDomHtmlCollectionRoot(PrDomHtmlCollection* collection) {
     return collection->root;
 }
@@ -2279,6 +2368,22 @@ void prDomMutationObserverRelease(PrDomMutationObserver* PR_NULLABLE observer) {
 PrStatus prDomMutationObserverObserve(PrDomMutationObserver* observer, PrDomNode* target,
         const PrDomMutationObserverInit* options, const PrStringView* PR_NULLABLE filter, uint32_t filterCount) {
     return domMutationObserverObserve(observer, target, options, filter, filterCount);
+}
+
+void* PR_NULLABLE prDomMutationObserverContext(const PrDomMutationObserver* observer) {
+    return observer->callback.context;
+}
+
+bool prDomMutationObserverPending(const PrDomMutationObserver* observer) {
+    return observer->pending;
+}
+
+uint32_t prDomMutationObserverRegistrationCount(const PrDomMutationObserver* observer) {
+    return observer->registrations.count;
+}
+
+PrDomNode* prDomMutationObserverRegistrationNode(const PrDomMutationObserver* observer, uint32_t index) {
+    return observer->registrations.data[index].node;
 }
 
 void prDomMutationObserverDisconnect(PrDomMutationObserver* observer) {
@@ -2776,6 +2881,27 @@ void prDomElementClearCustomStates(PrDomElement* element) {
         return;
     stringsClear(&element->state->custom->states);
     domNotifyStatesChanged(element);
+}
+
+uint32_t prDomElementCustomStateCount(const PrDomElement* element) {
+    return element->state != nullptr && element->state->custom != nullptr ? element->state->custom->states.count : 0;
+}
+
+PrStringView prDomElementCustomState(const PrDomElement* element, uint32_t index) {
+    PR_ASSERT(index < prDomElementCustomStateCount(element));
+    return prRawStringView(&element->state->custom->states.data[index]);
+}
+
+bool prDomElementHasCustomState(const PrDomElement* element, PrStringView state) {
+    return domCustomHasState(element, state);
+}
+
+bool prDomElementAttachInternals(PrDomElement* element) {
+    DomCustomElement* custom = domCustomElementFromElement(element);
+    if (custom->internalsAttached)
+        return false;
+    custom->internalsAttached = true;
+    return true;
 }
 
 PrDomAgentOptions prDomAgentOptionsDefault(void) {

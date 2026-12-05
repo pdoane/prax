@@ -308,8 +308,10 @@ class Data:
 
 
 def writes_scoreboard(args):
-    """Returns true if the run is a plain run of the default build, which writes the suite's scoreboard."""
-    return args.match is None and not text_backends(args) and BUILD == DEFAULT
+    """Returns true if the run is a plain run of the default build, which writes the suite's scoreboard. A diagnostic
+    run, which a runner marks with `diagnostic`, as test262's --gc-stress is, does not."""
+    return (args.match is None and not text_backends(args) and BUILD == DEFAULT and
+            not getattr(args, "diagnostic", False))
 
 
 def outcome_arguments(ap):
@@ -318,6 +320,8 @@ def outcome_arguments(ap):
     ap.add_argument("--json", metavar="FILE", help="write each case's outcome, for another run's --against")
     ap.add_argument("--against", metavar="FILE",
                     help="list each case that passes more or fewer tests than in another run's --json")
+    ap.add_argument("--ignore-timeouts", action="store_true",
+                    help="with --against, leave out each case that timed out in this run, as a slower run's do")
 
 
 def arguments(binary, tests):
@@ -410,7 +414,8 @@ def answers(command, framed, count):
     if done.returncode != 0:
         sys.exit("%s exited %d" % (" ".join(command), done.returncode))
 
-    lines = done.stdout.decode("utf-8", "replace").splitlines()
+    # A line ends at a line feed alone: JSON may hold U+2028 or U+2029, which splitlines() also breaks at.
+    lines = done.stdout.decode("utf-8", "replace").removesuffix("\n").split("\n")
     if len(lines) != count:
         sys.exit("%s answered %d of %d cases" % (" ".join(command), len(lines), count))
     return [json.loads(line) for line in lines]
@@ -425,6 +430,10 @@ def outcomes(args, passed, statuses=None):
     gained and lost, then each case whose status changed, which a case can do without its passes changing. The two runs
     are taken to have selected the same cases."""
     statuses = statuses or {}
+    if args.against and getattr(args, "ignore_timeouts", False):
+        timed_out = {key for key, status in statuses.items() if status == "TIMEOUT"}
+        passed = {key: count for key, count in passed.items() if key not in timed_out}
+        statuses = {key: status for key, status in statuses.items() if key not in timed_out}
     if args.json:
         written = {key: {"passed": count, "status": statuses[key]} if key in statuses else count
                    for key, count in passed.items()}
@@ -438,7 +447,10 @@ def outcomes(args, passed, statuses=None):
     base_passed = {key: value["passed"] if isinstance(value, dict) else value for key, value in base.items()}
     base_statuses = {key: value["status"] for key, value in base.items() if isinstance(value, dict)}
     changed = []
-    for key in sorted(set(base_passed) | set(passed)):
+    keys = set(base_passed) | set(passed)
+    if getattr(args, "ignore_timeouts", False):
+        keys = {key for key in keys if key in passed or key not in timed_out}
+    for key in sorted(keys):
         was, now = base_passed.get(key), passed.get(key)
         if was != now:
             changed.append((key, was, now))

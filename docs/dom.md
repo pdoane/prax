@@ -111,35 +111,34 @@ found before the threads start, so that the lookups made for states write nothin
 
 ## JavaScript bindings
 
-Script runs the web's own tests and pages: WPT, the tools and the browser example. The bindings are written for
-QuickJS, and a second engine is not planned.
+Script runs the web's own tests and pages: WPT, the tools and the browser example. lib/js is the engine, and the
+bindings are written for it. QuickJS's layers remain only for comparison, behind `pr_shell --engine quickjs`.
 
-- Script reaches the engine only through the C API. Bindings are written by hand in each module's QuickJS layer,
-  `lib/<module>/quickjs`, against public headers. A layer's own API is C as well. There are no `.js` sources.
+- Script reaches the engine only through the C API (`pr/js.h`). Bindings are written by hand in each module's script
+  layer, `lib/<module>/js`, against public headers. A layer's own API is C as well. There are no `.js` sources.
 - The binding converts arguments and results as Web IDL specifies, and calls C. Algorithms over engine state belong in
   the module. Only state that exists for script stays in the binding: identity, [SameObject] objects, and object graphs
   that script builds.
-- Anything that names a script-reachable object holds a reference, and every script-reachable object is reference
-  counted.
-- Core's QuickJS toolkit (`pr/quickjs_binding.h`) makes handles into objects: their classes, identity, lifetimes and
-  the call's scope. Web IDL's (`pr/webidl_quickjs.h`) defines interfaces on it as Web IDL specifies: interface objects,
-  legacy platform objects, iterables, setlike and maplike, and the conversions of arguments. An object's class is the
-  most specific class that describes its handle. A module adds a classifier to the classes that it derives from (HTML
-  adds one on `Element`).
-- If C names an object without counting, script objects keep it alive: a node's object keeps its parent's object
-  alive (`jsGroupJoin`). A parent's object holds only the child objects that have state, or that hold such objects. A
-  tree with no such state is freed by reference counting alone. The engine reports moves through the tree callback,
-  and holds pin objects (`jsPin`).
-- A handle with a slot stores its object there (`JsClass::slot`, `prDomEventTargetBinding`). Other objects
-  are found in a table.
-- Setlike and maplike interfaces (`JsCollection`) keep a backing `Set` or `Map`, refilled from the C object, which owns
-  the entries.
+- A wrapper stands for a handle of a host class (`PrJsHostClass`) and holds a counted reference to it. The engine finds
+  a handle's wrapper in the handle's slot (`wrapperSlotFn`) or in a table, so a handle has one wrapper in a heap.
+- Liveness is decided during a collection, from the DOM's state at that time. A wrapper lives by its handle's opaque
+  root (`rootFn`), which for a node is its tree's root: a tree lives while script reaches any of its wrappers, or while
+  something holds it for script (`prDomNodeTreeHeld`). A DOM object's reference to a node is an edge that the collector
+  follows. Nothing mirrors the DOM's ownership in script references, so moves need no notice.
+- lib/dom holds every node that pending work will give to script again. A wrapper that a collection frees while it
+  holds state reports it (`freedFn`), so a missed hold shows up in a debug build rather than as lost state.
+- Core's toolkit (`pr/js_binding.h`) builds member tables and the call's conversions. Web IDL's
+  (`pr/webidl_js_binding.h`) defines interfaces as Web IDL specifies: interface objects, legacy platform objects,
+  iterables, setlike and maplike, and the conversions of arguments. An object's class is the most specific class that
+  describes its handle. A module adds a classifier to the classes that it derives from (HTML adds one on `Element`).
+- An operation or attribute whose type is a promise type returns a promise rejected with what it throws, its argument
+  check included (`PrJsMemberFlag_ReturnsPromise`).
 - Failures throw what the spec names for that member: a `DOMException` mapped from `PrStatus`, or a `TypeError` or
   `RangeError`. The mapping is per member. For example, `NotAllowed` becomes a HierarchyRequestError from `insertRule`
   and a NotAllowedError from `replaceSync`. `DOMException` lives in `lib/webidl`.
-- HTML's layer runs a browsing context's scripts (`pr/html_quickjs.h`). An engine wraps the host that an application
-  gives a browsing context, makes a realm for it and for each of its iframes, and defines in each realm the DOM's and
-  HTML's bindings and those that the application lists, such as SVG's (`prJsSvgBind`). Which bindings a program has is
-  which layers it links.
+- HTML's layer runs a browsing context's scripts (`pr/html_js.h`). An engine wraps the host that an application gives a
+  browsing context, makes a realm for it and for each of its iframes, and defines in each realm the bindings of the
+  web platform's modules: the DOM's, HTML's, CSS's, SVG's, MathML's and the rest. An application adds its own through
+  `realmOpened`.
 
 The mutation benchmark guards the ownership rules: `kept KB` must stay flat as `--runs` grows.

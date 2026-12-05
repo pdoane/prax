@@ -107,8 +107,8 @@ PrHtmlPerformanceEntryType prHtmlPerformanceEntryType(const PrHtmlPerformanceEnt
 double prHtmlPerformanceEntryStartTime(const PrHtmlPerformanceEntry* entry);
 double prHtmlPerformanceEntryDuration(const PrHtmlPerformanceEntry* entry);
 
-// The serialized detail of a mark or a measure, as prHtmlPerformanceEntryCreateMark received it, or the null view for
-// none. The view is valid while the entry lives.
+// The serialized detail of a mark or a measure, as prHtmlPerformanceEntrySetDetail gave it, or the null view for none.
+// The view is valid while the entry lives.
 PrStringView prHtmlPerformanceEntryDetail(const PrHtmlPerformanceEntry* entry);
 
 // A moment of a navigation or a resource, in milliseconds from the time origin, or 0 if it has not happened or the
@@ -173,14 +173,17 @@ uint32_t prHtmlPerformanceEntries(const PrHtmlPerformance* performance, PrHtmlPe
     PrHtmlPerformanceEntry* PR_NONNULL* PR_NULLABLE out, uint32_t capacity);
 
 // Creates a mark that is not on the timeline, as PerformanceMark's constructor does, with a reference that the caller
-// holds. A null `startTime` means the current time. `detail` is an opaque serialized value, or the null view for none.
-// On an error, `*out` is null (user-timing/#the-performancemark-constructor).
+// holds. A null `startTime` means the current time. On an error, `*out` is null
+// (user-timing/#the-performancemark-constructor). Its detail, which the constructor serializes last, follows
+// (prHtmlPerformanceEntrySetDetail).
 PrHtmlPerformanceError prHtmlPerformanceEntryCreateMark(PrHtmlPerformance* performance, PrStringView name,
-    const double* PR_NULLABLE startTime, PrStringView detail, PrHtmlPerformanceEntry* PR_NULLABLE* PR_NONNULL out);
+    const double* PR_NULLABLE startTime, PrHtmlPerformanceEntry* PR_NULLABLE* PR_NONNULL out);
 
-// Adds a mark that prHtmlPerformanceEntryCreateMark created to the timeline, and passes it to the observers of its
-// type.
-void prHtmlPerformanceMarkQueue(PrHtmlPerformance* performance, PrHtmlPerformanceEntry* mark);
+// Gives a mark or a measure that is not on the timeline yet its detail, an opaque serialized value.
+void prHtmlPerformanceEntrySetDetail(PrHtmlPerformanceEntry* entry, PrStringView detail);
+
+// Adds a mark or a measure that was created to the timeline, and passes it to the observers of its type.
+void prHtmlPerformanceEntryQueue(PrHtmlPerformance* performance, PrHtmlPerformanceEntry* entry);
 
 // The kinds of value that can name a moment for a measure.
 enum {
@@ -209,13 +212,13 @@ typedef struct PrHtmlPerformanceMeasureDesc {
     bool hasOptions;
 
     PrStringView endMark;   // the third argument, or the null view if it was not given
-    PrStringView detail;    // an opaque serialized value, or the null view for none
 } PrHtmlPerformanceMeasureDesc;
 
-// Adds a measure to the timeline, and writes it to `*out` with a reference that the caller holds. On an error, the
-// timeline does not change and `*out` is null.
-PrHtmlPerformanceError prHtmlPerformanceMeasure(PrHtmlPerformance* performance, const PrHtmlPerformanceMeasureDesc* desc,
-    PrHtmlPerformanceEntry* PR_NULLABLE* PR_NONNULL out);
+// Creates a measure that is not on the timeline yet, as measure() does before its detail, which it serializes last
+// (prHtmlPerformanceEntrySetDetail), and writes it to `*out` with a reference that the caller holds, which
+// prHtmlPerformanceEntryQueue then adds. On an error, `*out` is null.
+PrHtmlPerformanceError prHtmlPerformanceEntryCreateMeasure(PrHtmlPerformance* performance,
+    const PrHtmlPerformanceMeasureDesc* desc, PrHtmlPerformanceEntry* PR_NULLABLE* PR_NONNULL out);
 
 // Removes the entries of `type`, which is Mark or Measure, that are named `name`, or all of them for the null view.
 void prHtmlPerformanceClear(PrHtmlPerformance* performance, PrHtmlPerformanceEntryType type, PrStringView name);
@@ -289,6 +292,10 @@ bool prHtmlPerformanceObserverObserve(PrHtmlPerformanceObserver* observer, const
 
 // Stops observing, and discards the entries that wait.
 void prHtmlPerformanceObserverDisconnect(PrHtmlPerformanceObserver* observer);
+
+// Returns true while the observer observes a timeline, which then holds it, from an observe() of a type that the
+// timeline supports until it disconnects or its window's timeline goes.
+bool prHtmlPerformanceObserverRegistered(const PrHtmlPerformanceObserver* observer);
 
 // Removes the entries that wait, and returns them as a list with a reference that the caller holds.
 PrHtmlPerformanceEntryList* prHtmlPerformanceObserverTakeRecords(PrHtmlPerformanceObserver* observer);

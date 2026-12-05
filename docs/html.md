@@ -109,9 +109,8 @@ generator takes them from WHATWG's `entities.json`.
   the script engine finds every module that a graph imports already compiled when it links the graph. The window's
   module map (html/#module-map) fetches and parses each module once, and fetches the modules that a module imports
   together. A module whose fetch fails, or whose response is not JavaScript, fires `error` at its script. A script's
-  `import()` fetches its graph the same way (`prHtmlPageImportModule`). QuickJS gains what this asks of it
-  in `patches/quickjs`: compiling a module without loading its imports, reading the specifiers that it imports, and
-  a hook for `import()`.
+  `import()` fetches its graph the same way (`prHtmlPageImportModule`). lib/js compiles a module without loading its
+  imports (`prJsModuleParse`), reads the specifiers that it imports, and asks its host to load what `import()` names.
 - A failed `execute` or `settle` aborts the load. An exception in an author script is reported to the Window, and
   parsing continues.
 - `pr_shell` is the test host. It fetches a page and streams it into its browsing context, as a browser loads one,

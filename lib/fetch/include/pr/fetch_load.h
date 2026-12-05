@@ -30,7 +30,7 @@ typedef struct PrFetchLoad PrFetchLoad;
 typedef struct PrFetchLoadDesc {
     PrFetchPostFn post;
     void* PR_NULLABLE queue;                    // passed to `post`
-    PrFetchResponseFn done;
+    PrFetchResultFn done;
     void* PR_NULLABLE context;                  // passed to `done`
 
     // The largest body that the load reads, in bytes, or zero for no limit. A larger body ends the load with Limit.

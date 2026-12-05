@@ -152,7 +152,7 @@ Tab* newTab(Browser& b, PrStringView url) {
 void openPage(Browser& b, Tab& tab, const PrAppFrame& window, bool shown, const PrHtmlWindowOpening* PR_NULLABLE opening) {
     tab.history = prHtmlSessionHistoryCreate();
     PrHtmlHost host = pageHost(tab);
-    PrHtmlHost scripted = prJsHtmlEngineHost(b.engine, &host, PrJsHtmlScripting_Enabled);
+    PrHtmlHost scripted = prHtmlJsEngineHost(b.engine, &host, true);
     tab.page = opening != nullptr ? prHtmlPageOpen(&scripted, opening) : prHtmlPageCreate(&scripted);
     prHtmlPageSetViewport(tab.page, window.extent);
     prHtmlPageSetDisplay(tab.page, &window.display);
@@ -323,7 +323,7 @@ void runTask(void* PR_NULLABLE context) {
             // The engine goes before the pages, since its objects' finalizers reach the pages' windows.
             for (Tab* tab : b.open)
                 prHtmlViewDestroy(tab->view.exchange(nullptr));
-            prJsHtmlEngineDestroy(b.engine);
+            prHtmlJsEngineDestroy(b.engine);
             b.engine = nullptr;
             for (Tab* tab : b.open) {
                 closePage(*tab);
@@ -607,7 +607,6 @@ void tabsForget(Browser& b, PrStringView url) {
 }
 
 void tabsRun(Browser& b) {
-    prJsHtmlEngineAttachThread(b.engine);
     while (prDomAgentWait(b.agent, -1)) {
         prDomAgentRun(b.agent, kTaskBudget);
         publish(b);
@@ -620,7 +619,7 @@ void tabsShutdown(Browser& b) {
         prThreadJoin(&b.thread);
         b.started = false;
     } else {
-        prJsHtmlEngineDestroy(b.engine);
+        prHtmlJsEngineDestroy(b.engine);
         b.engine = nullptr;
         for (Tab* tab : b.tabs)
             freeTab(tab);

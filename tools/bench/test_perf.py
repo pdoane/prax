@@ -78,6 +78,12 @@ class ChangeTest(unittest.TestCase):
         self.assertTrue(change.changed(1.0))
         self.assertFalse(perf.Change("m", [counts(0, cycles=100)], [counts(0, cycles=100.5)]).changed(1.0))
 
+    def test_a_time_alone_is_compared_within_its_runs_spread(self):
+        change = perf.Change("m", [{"time": 10.0}, {"time": 14.0}], [{"time": 12.0}, {"time": 13.0}])
+        self.assertEqual(change.key, "time")
+        self.assertFalse(change.changed(1.0))
+        self.assertTrue(perf.Change("m", [{"time": 10.0}, {"time": 10.5}], [{"time": 5.0}, {"time": 5.2}]).changed(1.0))
+
     def test_the_share_on_performance_cores(self):
         self.assertEqual(perf.share(counts(200, performance=50)), 25.0)
 
@@ -99,10 +105,15 @@ class ReportTest(unittest.TestCase):
         self.assertIn("+50.0%", text)
         self.assertNotIn("\nb ", text)
 
-    def test_a_base_without_counts_compares_nothing(self):
+    def test_a_measure_counted_on_one_side_and_timed_on_the_other_compares_nothing(self):
         changed, text = self.report([{"name": "a", "time": 1}], [{"name": "a", "counts": {"time": counts(1)}}])
         self.assertFalse(changed)
-        self.assertIn("no counts", text)
+        self.assertIn("nothing measured on both sides alike", text)
+
+    def test_rows_timed_alone_are_compared_on_their_times(self):
+        changed, text = self.report([{"name": "worst step", "time": 10.0}], [{"name": "worst step", "time": 4.0}])
+        self.assertTrue(changed)
+        self.assertRegex(text, r"worst step\s+10ms\s+4ms\s+-60\.0%")
 
 
 class FormatTest(unittest.TestCase):

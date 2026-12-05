@@ -80,6 +80,9 @@ void prCssResizeObserverObserve(PrCssResizeObserver* observer, PrDomElement* tar
 void prCssResizeObserverUnobserve(PrCssResizeObserver* observer, PrDomElement* target);
 void prCssResizeObserverDisconnect(PrCssResizeObserver* observer);
 
+// Returns true if the observer observes an element, which keeps it alive (resize-observer-1/#lifetime).
+bool prCssResizeObserverIsObserving(const PrCssResizeObserver* observer);
+
 // Returns true if the next rendering update has observations to deliver that no change to the presentation asks for: an
 // observation that began since the last update, or one that the last update skipped. The observations of a box whose
 // size changes are gathered by the rendering update that the change to the presentation asks for.

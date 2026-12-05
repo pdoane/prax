@@ -31,7 +31,7 @@ void postToCache(void* PR_NULLABLE cache, PrFetchTaskFn fn, void* PR_NULLABLE co
 }
 
 // Decodes the icon that arrived, and finishes its load with the image, or with none.
-void iconFetched(void* PR_NULLABLE context, const PrFetchResponse* response) {
+void iconFetched(void* PR_NULLABLE context, const PrFetchResult* response) {
     IconLoad* icon = static_cast<IconLoad*>(context);
     const PrTextureSource* image = nullptr;
     if (response->status == PrStatus_Ok && prFetchIsOkStatus(response->responseStatus))

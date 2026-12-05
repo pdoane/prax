@@ -38,6 +38,11 @@ void prMemoryTrim(void);
 // Returns the number of allocations made and not yet freed, or zero in a build that does not count them.
 size_t prMemoryLiveCount(void);
 
+// Returns the bytes that the calling thread has allocated: the size of each allocation, and the new size of each
+// reallocation. The count only grows, modulo SIZE_MAX, so that the difference of two readings is what the thread
+// allocated between them, as a collector reads the memory that its objects take outside its own storage.
+size_t prMemoryThreadAllocated(void);
+
 #if defined(__cplusplus)
 }
 #endif

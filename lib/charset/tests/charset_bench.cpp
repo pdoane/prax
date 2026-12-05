@@ -43,7 +43,7 @@ void decodeView(PrStringView bytes) {
 void measure(PrStringView name, PrStringView bytes) {
     PrCharsetDecoder sizing = prCharsetDecoderMake(PrCharset_Utf8, 0);
     PrTextBuffer out = {};
-    prTextBufferResize(&out, uint32_t(prCharsetDecodeMaxSize(&sizing, bytes.size)));
+    prTextBufferResize(&out, prCharsetDecodeMaxSize(&sizing, bytes.size));
     HarnessCounters utf8 = harnessMeasure([&] { decodeInto(PrCharset_Utf8, bytes, out.data); });
     HarnessCounters view = harnessMeasure([&] { decodeView(bytes); });
     HarnessCounters windows1252 = harnessMeasure([&] { decodeInto(PrCharset_Windows1252, bytes, out.data); });

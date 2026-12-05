@@ -2,8 +2,8 @@
 
 #pragma once
 
+#include "pr/assert.h"
 #include "pr/base.h"
-#include "pr/mem.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -11,7 +11,7 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// MSVC's bit scans, and its 128-bit product, which x64 alone has.
+// MSVC's bit scans, and its 128-bit product and quotient, which x64 alone has.
 #if defined(_MSC_VER) && !defined(__clang__)
 unsigned char _BitScanForward64(unsigned long* index, unsigned __int64 mask);
 unsigned char _BitScanReverse64(unsigned long* index, unsigned __int64 mask);
@@ -21,6 +21,9 @@ unsigned char _BitScanReverse64(unsigned long* index, unsigned __int64 mask);
 #if defined(_MSC_VER) && !defined(__clang__) && defined(_M_X64)
 unsigned __int64 _umul128(unsigned __int64 a, unsigned __int64 b, unsigned __int64* high);
 #pragma intrinsic(_umul128)
+unsigned __int64 _udiv128(unsigned __int64 high, unsigned __int64 low, unsigned __int64 divisor,
+    unsigned __int64* remainder);
+#pragma intrinsic(_udiv128)
 #endif
 
 // The bounds of the digits of a uint64_t.
@@ -58,7 +61,9 @@ static PR_FORCE_INLINE size_t prU64FormatDecimal(uint64_t value, char* out) {
         out[0] = PR_VALUE_CAST(char, '0' + value);
         return 1;
     }
-    prMemCopy(out, prU64DigitPair(PR_VALUE_CAST(uint32_t, value)), 2);
+    const char* pair = prU64DigitPair(PR_VALUE_CAST(uint32_t, value));
+    out[0] = pair[0];
+    out[1] = pair[1];
     return 2;
 }
 
@@ -81,6 +86,16 @@ bool prU64Parse(const char* data, size_t size, uint64_t* out, uint32_t radix);
 // Parses the digits at the start of the `size` bytes at `data` by the rules of prU64Parse, and returns the number of
 // digits. Returns zero, and leaves `*out` unchanged, if `data` does not start with a digit.
 size_t prU64ParsePrefix(const char* data, size_t size, uint64_t* out, uint32_t radix);
+
+// Parses the `size` bytes at `data` as an optional sign, + or -, then digits by the rules of prU64Parse, and writes the
+// value to `*out`. Returns false if there are no digits or a byte after the sign is not a digit. A value outside the
+// range of int64_t saturates to INT64_MIN or INT64_MAX.
+bool prI64Parse(const char* data, size_t size, int64_t* out, uint32_t radix);
+
+// Parses a sign and the digits at the start of the `size` bytes at `data` by the rules of prI64Parse, and returns the
+// number of bytes that they take. Returns zero, and leaves `*out` unchanged, if `data` does not start with digits after
+// any sign.
+size_t prI64ParsePrefix(const char* data, size_t size, int64_t* out, uint32_t radix);
 
 // Returns true if `word` is a power of two: exactly one of its bits is set.
 static inline bool prU64IsPowerOfTwo(uint64_t word) {
@@ -128,6 +143,52 @@ static inline uint64_t prU64Mul128(uint64_t a, uint64_t b, uint64_t* high) {
     uint64_t middle2 = aLow * bHigh + (middle & 0xffffffffu);
     *high = aHigh * bHigh + (middle >> 32) + (middle2 >> 32);
     return (middle2 << 32) | (low & 0xffffffffu);
+#endif
+}
+
+// Returns the quotient of the 128-bit integer `high`:`low` divided by `divisor`, and writes the remainder to
+// `*remainder`. `high` must be below `divisor`, so that the quotient fits in 64 bits.
+static inline uint64_t prU64Div128(uint64_t high, uint64_t low, uint64_t divisor, uint64_t* remainder) {
+    PR_ASSERT(high < divisor);
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_X64)
+    return _udiv128(high, low, divisor, remainder);
+#elif defined(__x86_64__)
+    uint64_t quotient = 0;
+    uint64_t rest = 0;
+    __asm__("divq %4" : "=a"(quotient), "=d"(rest) : "a"(low), "d"(high), "r"(divisor));
+    *remainder = rest;
+    return quotient;
+#else
+    // Hacker's Delight, divlu: the divisor is normalized so that its top bit is set, and each 32-bit half of the
+    // quotient is estimated from the divisor's top half by a 64-bit division and corrected by at most two.
+    const uint64_t base = 1ull << 32;
+    uint32_t shift = 63 - prU64HighestBit(divisor);
+    divisor <<= shift;
+    uint64_t divisorHigh = divisor >> 32;
+    uint64_t divisorLow = divisor & 0xffffffffu;
+    uint64_t top = shift != 0 ? high << shift | low >> (64 - shift) : high;
+    uint64_t bottom = low << shift;
+    uint64_t bottomHigh = bottom >> 32;
+    uint64_t bottomLow = bottom & 0xffffffffu;
+    uint64_t q1 = top / divisorHigh;
+    uint64_t rhat = top - q1 * divisorHigh;
+    while (q1 >= base || q1 * divisorLow > (rhat << 32 | bottomHigh)) {
+        --q1;
+        rhat += divisorHigh;
+        if (rhat >= base)
+            break;
+    }
+    uint64_t middle = (top << 32 | bottomHigh) - q1 * divisor;
+    uint64_t q0 = middle / divisorHigh;
+    rhat = middle - q0 * divisorHigh;
+    while (q0 >= base || q0 * divisorLow > (rhat << 32 | bottomLow)) {
+        --q0;
+        rhat += divisorHigh;
+        if (rhat >= base)
+            break;
+    }
+    *remainder = ((middle << 32 | bottomLow) - q0 * divisor) >> shift;
+    return q1 << 32 | q0;
 #endif
 }
 

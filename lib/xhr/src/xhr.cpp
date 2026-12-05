@@ -59,18 +59,20 @@ void releaseRequest(Xhr* request) {
         destroyRequest(request);
 }
 
-// Starts or stops the request's pending activity, during which it holds a reference to itself. The reference is
-// released last, since it may be the last one.
+// Starts or stops the request's pending activity (xhr/#garbage-collection), during which it holds itself, so that its
+// listeners last until its events reach them (prDomEventTargetHeld). The hold is released last, since its reference may
+// be the last one.
 void setActive(Xhr* request, bool active) {
     if (request->active == active)
         return;
     request->active = active;
+    PrDomEventTarget* target = prXhrAsEventTarget(static_cast<PrXhr*>(request));
     if (active)
-        retainRequest(request);
+        domEventTargetHold(target);
     if (request->activity != nullptr)
         request->activity(request->activityContext, static_cast<PrXhr*>(request), active);
     if (!active)
-        releaseRequest(request);
+        domEventTargetUnhold(target);
 }
 
 // Fires a trusted ProgressEvent of `type` at `target` (xhr/#concept-event-fire-progress).
@@ -137,7 +139,7 @@ void requestError(Xhr* request, PrStringView type) {
 // Reads the response into the request, and fires the events of its arrival and of its end
 // (xhr/#dom-xmlhttprequest-send, processResponse and processResponseEndOfBody). The client passes the whole response at
 // once.
-void receive(Xhr* request, const PrFetchResponse* response) {
+void receive(Xhr* request, const PrFetchResult* response) {
     uint32_t generation = request->generation;
     request->status = response->responseStatus;
     request->responseUrl = prRawStringCopy(response->url);
@@ -185,7 +187,7 @@ void receive(Xhr* request, const PrFetchResponse* response) {
 
 // Called with the response that the client fetched for the request. A response for a client that is gone ends the
 // request without its events.
-void fetched(void* PR_NULLABLE context, const PrFetchResponse* response) {
+void fetched(void* PR_NULLABLE context, const PrFetchResult* response) {
     Xhr* request = static_cast<Xhr*>(context);
     request->fetching = false;
     clearTimer(request);
@@ -338,7 +340,8 @@ PrXhrState prXhrReadyState(const PrXhr* xhr) {
     return xhr->state;
 }
 
-PrStatus prXhrOpen(PrXhr* xhr, PrStringView method, PrStringView url, bool async) {
+PrStatus prXhrOpen(PrXhr* xhr, PrStringView method, PrStringView url, bool async, PrStringView username,
+        PrStringView password) {
     if (!prFetchIsMethod(method))
         return PrStatus_Syntax;
     if (prFetchIsForbiddenMethod(method))
@@ -356,6 +359,12 @@ PrStatus prXhrOpen(PrXhr* xhr, PrStringView method, PrStringView url, bool async
     if (!async) {
         prUrlDestroy(parsed);
         return PrStatus_NotSupported;
+    }
+    if (prUrlHost(parsed).data != nullptr) {
+        if (username.data != nullptr)
+            prUrlSetComponent(parsed, PrUrlComponent_Username, username);
+        if (password.data != nullptr)
+            prUrlSetComponent(parsed, PrUrlComponent_Password, password);
     }
     ++xhr->generation;
     stopFetch(xhr);
@@ -448,6 +457,7 @@ PrStatus prXhrSend(PrXhr* xhr, PrByteView body, PrStringView contentType) {
         .credentials = PrFetchCredentials_SameOrigin,
         .redirect = PrFetchRedirect_Follow,
         .initiator = PrFetchInitiator_XmlHttpRequest,
+        .useUrlCredentials = true,
     };
     if (xhr->withCredentials)
         request.credentials = PrFetchCredentials_Include;

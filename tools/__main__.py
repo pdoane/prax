@@ -18,6 +18,7 @@ COMMANDS = {
     "suite": "tools.suite.commands",
     "bench": "tools.bench.commands",
     "profile": "tools.bench.commands",
+    "disasm": "tools.bench.commands",
     "probe": "tools.browsers.commands",
     "prax": "tools.suite.prax.commands",
     "markdown": "tools.suite.markdown.commands",
@@ -49,7 +50,7 @@ BATCH = {"build", "test", "ci", "suite", "prax", "markdown", "pages", "gen", "li
 EVERYDAY = (
     ("test", "lint, build, and run the unit tests and the tools' tests on the host: the fast loop"),
     ("ci [asan]", "lint, build and test every target that this machine builds, and report each"),
-    ("build [mode]", "configure and build: debug, release, asan, tsan, wasm or ios"),
+    ("build [mode]", "configure and build: debug, release, asan, tsan, web or ios"),
     ("suite [name]", "run a conformance suite, or every suite that is checked out"),
     ("app <name>", "build and run an app under apps"),
     ("example <name>", "build and run an example under examples"),

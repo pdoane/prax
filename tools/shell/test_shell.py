@@ -248,7 +248,7 @@ class HtmlHostTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, "continued\n")
             self.assertIn("SyntaxError", result.stderr)
-            self.assertIn(url(Path(directory) / "pages" / "test.html") + ":3:", result.stderr)
+            self.assertIn(url(Path(directory) / "pages" / "test.html") + ":3", result.stderr)
 
     def test_an_error_listener_that_throws_is_reported_and_not_dispatched_again(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -714,6 +714,20 @@ class HtmlHostTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(), ["timer", "idle false true"])
 
+    def test_atomics_wait_async_settles_by_a_notify_or_by_its_timeout_as_a_timer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_page(Path(directory),
+                                   "<!doctype html><script>\n"
+                                   "const shared = new Int32Array(new SharedArrayBuffer(8));\n"
+                                   "const notified = Atomics.waitAsync(shared, 0, 0);\n"
+                                   "const timed = Atomics.waitAsync(shared, 1, 0, 20);\n"
+                                   "notified.value.then(v => print('notified', v));\n"
+                                   "timed.value.then(v => print('timed', v, performance.now() >= 20));\n"
+                                   "print('woken', Atomics.notify(shared, 0));\n"
+                                   "</script>", "--virtual-time")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ["woken 1", "notified ok", "timed timed-out true"])
+
     def test_the_virtual_clock_gives_every_run_the_same_times_and_order(self):
         # The frames and the timer read times that are whole multiples of the frame interval and the delay. A clock
         # that started at the system's time would round them by the system's uptime instead.
@@ -803,7 +817,7 @@ class HtmlHostTests(unittest.TestCase):
 
     def test_module_errors_report_and_do_not_skip_later_modules(self):
         # Neither a resource that does not load nor an author error fails the run.
-        cases = [("import 'bare-name';", "Failed to resolve module specifier 'bare-name'", 0),
+        cases = [("import 'bare-name';", "'bare-name'", 0),
                  ("export const broken = ;", "SyntaxError", 0),
                  ("await Promise.reject(new Error('rejected module'));", "rejected module", 0)]
         for script, diagnostic, returncode in cases:

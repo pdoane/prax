@@ -23,7 +23,7 @@ struct TestClient {
         Array<String> headers;   // each as "name: value"
         String body;
         PrFetchCredentials credentials;
-        PrFetchResponseFn done;
+        PrFetchResultFn done;
         void* PR_NULLABLE context;
         bool cancelled;
     };
@@ -41,26 +41,25 @@ struct TestClient {
         return PrXhrClient{
             .context = this,
             .baseUrl = [](void*) { return prRawStringCopy("https://example.com/dir/page.html"); },
-            .fetch =
-                [](void* context, const PrFetchClientRequest* request, PrFetchResponseFn done, void* doneContext) -> PrStatus {
-                    TestClient* client = static_cast<TestClient*>(context);
-                    if (client->refuses)
-                        return PrStatus_NotSupported;
-                    Request fetch{
-                        .url = String(request->url),
-                        .method = "GET",
-                        .body = String(prStringFromBytes(request->body)),
-                        .credentials = request->credentials,
-                        .done = done,
-                        .context = doneContext,
-                    };
-                    if (request->method.data != nullptr)
-                        fetch.method = String(request->method);
-                    for (uint32_t i = 0; i < request->headerCount; ++i)
-                        fetch.headers.push(format("{}: {}", request->headers[i].name, request->headers[i].value));
-                    client->fetches.push(fetch);
-                    return PrStatus_Ok;
-                },
+            .fetch = [](void* context, const PrFetchClientRequest* request, PrFetchResultFn done, void* doneContext) -> PrStatus {
+                TestClient* client = static_cast<TestClient*>(context);
+                if (client->refuses)
+                    return PrStatus_NotSupported;
+                Request fetch{
+                    .url = String(request->url),
+                    .method = "GET",
+                    .body = String(prStringFromBytes(request->body)),
+                    .credentials = request->credentials,
+                    .done = done,
+                    .context = doneContext,
+                };
+                if (request->method.data != nullptr)
+                    fetch.method = String(request->method);
+                for (uint32_t i = 0; i < request->headerCount; ++i)
+                    fetch.headers.push(format("{}: {}", request->headers[i].name, request->headers[i].value));
+                client->fetches.push(fetch);
+                return PrStatus_Ok;
+            },
             .cancelFetch = [](void* context, void* doneContext) {
                 for (Request& fetch : static_cast<TestClient*>(context)->fetches) {
                     if (fetch.context == doneContext)
@@ -101,7 +100,7 @@ struct TestClient {
     // Answers the last fetch with `body`, `status` and `headers`.
     void respond(PrStringView body, uint16_t status, Span<const PrFetchHeader> headers) {
         Request fetch = fetches.last();
-        PrFetchResponse response{
+        PrFetchResult response{
             .status = PrStatus_Ok,
             .responseStatus = status,
             .url = "https://example.com/final",
@@ -115,7 +114,7 @@ struct TestClient {
     // Fails the last fetch with `status`, a network error or Lost.
     void fail(PrStatus status) {
         Request fetch = fetches.last();
-        PrFetchResponse response{.status = status};
+        PrFetchResult response{.status = status};
         fetch.done(fetch.context, &response);
     }
 };
@@ -199,14 +198,14 @@ TEST_CASE("open checks its method and URL, and only the first open of a request 
     CHECK(prXhrUploadQuery(prXhrUploadAsEventTarget(prXhrUpload(request))) == prXhrUpload(request));
     CHECK(prXhrReadyState(request) == PrXhrState_Unsent);
 
-    CHECK(prXhrOpen(request, "GE T", "a", true) == PrStatus_Syntax);
-    CHECK(prXhrOpen(request, "TRACE", "a", true) == PrStatus_NotAllowed);
-    CHECK(prXhrOpen(request, "GET", "https://exa mple.com/", true) == PrStatus_Syntax);
-    CHECK(prXhrOpen(request, "GET", "a", false) == PrStatus_NotSupported);
+    CHECK(prXhrOpen(request, "GE T", "a", true, PrStringView{}, PrStringView{}) == PrStatus_Syntax);
+    CHECK(prXhrOpen(request, "TRACE", "a", true, PrStringView{}, PrStringView{}) == PrStatus_NotAllowed);
+    CHECK(prXhrOpen(request, "GET", "https://exa mple.com/", true, PrStringView{}, PrStringView{}) == PrStatus_Syntax);
+    CHECK(prXhrOpen(request, "GET", "a", false, PrStringView{}, PrStringView{}) == PrStatus_NotSupported);
     CHECK(recorded.events.isEmpty());
 
-    CHECK(prXhrOpen(request, "get", "a", true) == PrStatus_Ok);
-    CHECK(prXhrOpen(request, "POST", "a", true) == PrStatus_Ok);
+    CHECK(prXhrOpen(request, "get", "a", true, PrStringView{}, PrStringView{}) == PrStatus_Ok);
+    CHECK(prXhrOpen(request, "POST", "a", true, PrStringView{}, PrStringView{}) == PrStatus_Ok);
     CHECK(recorded.events == Array<String>({"readystatechange:1"}));
     prXhrRelease(request);
 }
@@ -214,7 +213,7 @@ TEST_CASE("open checks its method and URL, and only the first open of a request 
 TEST_CASE("a request sends its method, its URL resolved against the client's base URL, its headers and its body") {
     TestClient client;
     PrXhr* request = createRequest(&client);
-    REQUIRE(prXhrOpen(request, "post", "data.json#fragment", true) == PrStatus_Ok);
+    REQUIRE(prXhrOpen(request, "post", "data.json#fragment", true, PrStringView{}, PrStringView{}) == PrStatus_Ok);
     CHECK(prXhrSetRequestHeader(request, "X Test", "1") == PrStatus_Syntax);
     CHECK(prXhrSetRequestHeader(request, "X-Test", "a\nb") == PrStatus_Syntax);
     CHECK(prXhrSetRequestHeader(request, "X-Test", " 1 ") == PrStatus_Ok);
@@ -243,7 +242,7 @@ TEST_CASE("a response fires its events in order, and is read as its headers, its
     Recorded recorded{request, {}};
     const char* const types[] = {"readystatechange", "loadstart", "progress", "load", "loadend", "error"};
     listen(&recorded, prXhrAsEventTarget(request), types);
-    REQUIRE(prXhrOpen(request, "GET", "a", true) == PrStatus_Ok);
+    REQUIRE(prXhrOpen(request, "GET", "a", true, PrStringView{}, PrStringView{}) == PrStatus_Ok);
     REQUIRE(prXhrSend(request, PrByteView{nullptr, 0}, PrStringView{nullptr, 0}) == PrStatus_Ok);
     CHECK(activity.changes == Array<bool>({true}));
     CHECK(prXhrSend(request, PrByteView{nullptr, 0}, PrStringView{nullptr, 0}) == PrStatus_InvalidState);
@@ -274,7 +273,7 @@ TEST_CASE("a response fires its events in order, and is read as its headers, its
 TEST_CASE("an overridden MIME type decides the charset of the response's text") {
     TestClient client;
     PrXhr* request = createRequest(&client);
-    REQUIRE(prXhrOpen(request, "GET", "a", true) == PrStatus_Ok);
+    REQUIRE(prXhrOpen(request, "GET", "a", true, PrStringView{}, PrStringView{}) == PrStatus_Ok);
     REQUIRE(prXhrOverrideMimeType(request, "text/plain;charset=windows-1252") == PrStatus_Ok);
     REQUIRE(prXhrSend(request, PrByteView{nullptr, 0}, PrStringView{nullptr, 0}) == PrStatus_Ok);
     const PrFetchHeader headers[] = {{"Content-Type", "text/plain;charset=utf-8"}};
@@ -295,7 +294,7 @@ TEST_CASE("a network error, and a client that cannot fetch, fire error and loade
         const char* const types[] = {"readystatechange", "loadstart", "error", "load", "loadend"};
         for (PrDomEventTarget* target : targets)
             listen(&recorded, target, types);
-        REQUIRE(prXhrOpen(request, "POST", "a", true) == PrStatus_Ok);
+        REQUIRE(prXhrOpen(request, "POST", "a", true, PrStringView{}, PrStringView{}) == PrStatus_Ok);
         const uint8_t body[] = {'a', 'b'};
         REQUIRE(prXhrSend(request, PrByteView{body, 2}, "text/plain") == PrStatus_Ok);
         CHECK(recorded.events == Array<String>({"readystatechange:1", "loadstart:1", "loadstart:1"}));
@@ -318,7 +317,7 @@ TEST_CASE("a request times out once its timeout passes, and a client that goes a
     Recorded recorded{request, {}};
     const char* const types[] = {"timeout", "loadend", "error"};
     listen(&recorded, prXhrAsEventTarget(request), types);
-    REQUIRE(prXhrOpen(request, "GET", "a", true) == PrStatus_Ok);
+    REQUIRE(prXhrOpen(request, "GET", "a", true, PrStringView{}, PrStringView{}) == PrStatus_Ok);
     prXhrSetTimeout(request, 50);
     REQUIRE(prXhrSend(request, PrByteView{nullptr, 0}, PrStringView{nullptr, 0}) == PrStatus_Ok);
     REQUIRE(client.timers.count() == 1);
@@ -329,7 +328,7 @@ TEST_CASE("a request times out once its timeout passes, and a client that goes a
     CHECK(activity.changes == Array<bool>({true, false}));
 
     recorded.events.clear();
-    REQUIRE(prXhrOpen(request, "GET", "a", true) == PrStatus_Ok);
+    REQUIRE(prXhrOpen(request, "GET", "a", true, PrStringView{}, PrStringView{}) == PrStatus_Ok);
     REQUIRE(prXhrSend(request, PrByteView{nullptr, 0}, PrStringView{nullptr, 0}) == PrStatus_Ok);
     client.fail(PrStatus_Lost);
     CHECK(recorded.events.isEmpty());
@@ -345,7 +344,7 @@ TEST_CASE("an active request keeps itself alive until it fires loadend") {
     Recorded recorded{request, {}};
     const char* const types[] = {"load", "loadend"};
     listen(&recorded, prXhrAsEventTarget(request), types);
-    REQUIRE(prXhrOpen(request, "GET", "a", true) == PrStatus_Ok);
+    REQUIRE(prXhrOpen(request, "GET", "a", true, PrStringView{}, PrStringView{}) == PrStatus_Ok);
     REQUIRE(prXhrSend(request, PrByteView{nullptr, 0}, PrStringView{nullptr, 0}) == PrStatus_Ok);
     prXhrRelease(request);
     client.respond("body", 200, {});
@@ -359,7 +358,7 @@ TEST_CASE("abort ends a request in flight with abort and loadend, and leaves it 
     Recorded recorded{request, {}};
     const char* const types[] = {"readystatechange", "abort", "loadend", "error"};
     listen(&recorded, prXhrAsEventTarget(request), types);
-    REQUIRE(prXhrOpen(request, "GET", "a", true) == PrStatus_Ok);
+    REQUIRE(prXhrOpen(request, "GET", "a", true, PrStringView{}, PrStringView{}) == PrStatus_Ok);
     REQUIRE(prXhrSend(request, PrByteView{nullptr, 0}, PrStringView{nullptr, 0}) == PrStatus_Ok);
     recorded.events.clear();
     prXhrAbort(request);

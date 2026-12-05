@@ -18,7 +18,7 @@
 namespace pr_impl {
 
 // An owned header list: copies of the names and values, and views of them in the same order.
-struct FetchHeaders {
+struct FetchHeaderList {
     RawArray<PrRawString> names;
     RawArray<PrRawString> values;
     RawArray<PrFetchHeader> views;
@@ -223,7 +223,7 @@ bool passesMimeTypeChecks(const PrFetchResponseCheck& check) {
 
 using namespace pr_impl;
 
-struct PrFetchHeaders : FetchHeaders {};
+struct PrFetchHeaderList : FetchHeaderList {};
 
 PrStringView prFetchInitiatorName(PrFetchInitiator initiator) {
     constexpr PrStringView kNames[] = {
@@ -411,6 +411,10 @@ bool prFetchIsOkStatus(uint16_t status) {
     return status >= 200 && status <= 299;
 }
 
+bool prFetchIsRedirectStatus(uint16_t status) {
+    return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Methods and headers
 
@@ -508,21 +512,21 @@ bool prFetchIsNoCorsSafelistedRequestHeaderName(PrStringView name) {
         prAsciiEqualsFold(name, "content-language") || prAsciiEqualsFold(name, "content-type");
 }
 
-PrFetchHeaders* prFetchHeadersCreate(void) {
-    return allocZeroed<PrFetchHeaders>();
+PrFetchHeaderList* prFetchHeaderListCreate(void) {
+    return allocZeroed<PrFetchHeaderList>();
 }
 
-void prFetchHeadersDestroy(PrFetchHeaders* PR_NULLABLE headers) {
+void prFetchHeaderListDestroy(PrFetchHeaderList* PR_NULLABLE headers) {
     if (headers == nullptr)
         return;
-    prFetchHeadersClear(headers);
+    prFetchHeaderListClear(headers);
     headers->names.reset();
     headers->values.reset();
     headers->views.reset();
     prMemoryFree(headers);
 }
 
-void prFetchHeadersAdd(PrFetchHeaders* headers, PrStringView name, PrStringView value) {
+void prFetchHeaderListAdd(PrFetchHeaderList* headers, PrStringView name, PrStringView value) {
     const PrRawString* names = headers->names.data;
     const PrRawString* values = headers->values.data;
     headers->names.push(prRawStringCopy(name));
@@ -542,12 +546,35 @@ void prFetchHeadersAdd(PrFetchHeaders* headers, PrStringView name, PrStringView 
     });
 }
 
-void prFetchHeadersAppend(PrFetchHeaders* headers, const PrFetchHeader* PR_NULLABLE items, uint32_t count) {
+void prFetchHeaderListAppend(PrFetchHeaderList* headers, const PrFetchHeader* PR_NULLABLE items, uint32_t count) {
     for (uint32_t i = 0; i < count; ++i)
-        prFetchHeadersAdd(headers, items[i].name, items[i].value);
+        prFetchHeaderListAdd(headers, items[i].name, items[i].value);
 }
 
-void prFetchHeadersClear(PrFetchHeaders* headers) {
+void prFetchHeaderListRemove(PrFetchHeaderList* headers, PrStringView name) {
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < headers->names.count; ++i) {
+        if (prAsciiEqualsFold(prRawStringView(&headers->names.data[i]), name)) {
+            prRawStringReset(&headers->names.data[i]);
+            prRawStringReset(&headers->values.data[i]);
+            continue;
+        }
+        headers->names.data[kept] = headers->names.data[i];
+        headers->values.data[kept] = headers->values.data[i];
+        ++kept;
+    }
+    headers->names.count = kept;
+    headers->values.count = kept;
+    // A short string is stored inline in its PrRawString, so the views follow the strings to their new places.
+    headers->views.clear();
+    for (uint32_t i = 0; i < kept; ++i)
+        headers->views.push(PrFetchHeader{
+            prRawStringView(&headers->names.data[i]),
+            prRawStringView(&headers->values.data[i]),
+        });
+}
+
+void prFetchHeaderListClear(PrFetchHeaderList* headers) {
     for (uint32_t i = 0; i < headers->names.count; ++i) {
         prRawStringReset(&headers->names.data[i]);
         prRawStringReset(&headers->values.data[i]);
@@ -557,15 +584,15 @@ void prFetchHeadersClear(PrFetchHeaders* headers) {
     headers->views.clear();
 }
 
-uint32_t prFetchHeadersCount(const PrFetchHeaders* headers) {
+uint32_t prFetchHeaderListCount(const PrFetchHeaderList* headers) {
     return headers->views.count;
 }
 
-const PrFetchHeader* PR_NULLABLE prFetchHeadersItems(const PrFetchHeaders* headers) {
+const PrFetchHeader* PR_NULLABLE prFetchHeaderListItems(const PrFetchHeaderList* headers) {
     return headers->views.data;
 }
 
-PrStringView prFetchHeadersFind(const PrFetchHeaders* headers, PrStringView name) {
+PrStringView prFetchHeaderListFind(const PrFetchHeaderList* headers, PrStringView name) {
     for (const PrFetchHeader& header : headers->views) {
         if (prAsciiEqualsFold(header.name, name))
             return header.value;

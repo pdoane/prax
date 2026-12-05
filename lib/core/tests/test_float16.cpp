@@ -74,3 +74,34 @@ TEST_CASE("16-bit floats at the edges of their range") {
     CHECK(bitsOf(prFloat16FromFloat(1e-10f)) == 0x0000);
     CHECK(isNan(prFloat16ToFloat(prFloat16FromFloat(kPrF32Nan))));
 }
+
+TEST_CASE("a double narrows as its float does when the float holds it exactly") {
+    uint32_t wrong = 0;
+    for (uint32_t bits = 0; bits <= 0xffff; ++bits) {
+        float wide = prFloat16ToFloat(fromBits(bits));
+        if (isNan(wide))
+            continue;
+        // The 16-bit float itself, and the points halfway to its neighbors, which a float holds exactly.
+        float next = prFloat16ToFloat(fromBits(bits + 1));
+        double values[] = {double(wide), (double(wide) + double(next)) / 2};
+        for (double value : values) {
+            if (isNan(float(value)))
+                continue;
+            wrong += bitsOf(prFloat16FromDouble(value)) == bitsOf(prFloat16FromFloat(float(value))) ? 0 : 1;
+        }
+    }
+    CHECK(wrong == 0);
+}
+
+TEST_CASE("a double narrows in one rounding") {
+    // Just past the tie between 1 and the next 16-bit float, which a float rounds to the tie, and then to 1.
+    double past = 1.0 + 0x1p-11 + 0x1p-40;
+    CHECK(bitsOf(prFloat16FromDouble(past)) == 0x3C01u);
+    CHECK(bitsOf(prFloat16FromDouble(-past)) == 0xBC01u);
+    // The same past the tie between the two smallest subnormals, and past the largest finite value's half ulp.
+    CHECK(bitsOf(prFloat16FromDouble(0x1p-24 * 1.5 + 0x1p-60)) == 0x0002u);
+    CHECK(bitsOf(prFloat16FromDouble(65520.0 - 0x1p-30)) == 0x7BFFu);
+    CHECK(bitsOf(prFloat16FromDouble(65520.0)) == 0x7C00u);
+    CHECK(bitsOf(prFloat16FromDouble(0x1p-25)) == 0x0000u);
+    CHECK(bitsOf(prFloat16FromDouble(0x1p-25 + 0x1p-60)) == 0x0001u);
+}

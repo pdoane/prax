@@ -64,7 +64,7 @@ pinned releases and checks each against its hash (`cmake/dependencies.cmake`). T
 `FETCHCONTENT_SOURCE_DIR_<NAME>` to its source directory.
 
 - Each library is a CMake target named for its module (`prax::draw`, `prax::layout`), or for its module and language
-  binding (`prax::html_quickjs`).
+  binding (`prax::html_js`).
 - A target links the libraries it depends on, so a program names only the ones it calls.
 - An interface module's library contains only the interface, so a program that provides its own implementation
   includes none of Prax's. Each backend that the build enables (the `PR_<MODULE>_<BACKEND>` options below) is a
@@ -104,7 +104,6 @@ recursion limits assume that much, as macOS and Linux give a main thread. The op
 
 | option | default | what it does |
 | --- | --- | --- |
-| `PR_JS` | `ON` | builds the QuickJS bindings and Lottie expressions |
 | `PR_CHARSET_LEGACY` | `ON` | decodes and encodes the Encoding Standard's legacy single-byte and multi-byte charsets; if it is off, a program has only UTF-8, UTF-16, replacement and x-user-defined |
 | `PR_<MODULE>_<BACKEND>` | see below | builds a backend of a module's interface as the library `prax::<module>_<backend>` |
 | `PR_INSTALL` | `ON` when Prax is the top-level project | generates the install rules and the CMake package |

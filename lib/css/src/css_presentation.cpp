@@ -5391,6 +5391,7 @@ void applyGenerated(PrCssPresentation* r, CssPresentationEntry& entry) {
 CssPresentationPseudo* createPseudo(PrDomNode* parent, CssPseudo which) {
     CssPresentationPseudo* pseudo = allocZeroed<CssPresentationPseudo>();
     pseudo->type = DomTargetType_PseudoElement;
+    pseudo->flags = DomNodeFlag_OwnedOutside;
     pseudo->document = parent->document;
     pseudo->parent = parent;
     pseudo->pseudo = which;

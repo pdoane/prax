@@ -133,8 +133,11 @@ struct CssAnimation : DomCountedTarget {
     bool hasPendingRate;
     double pendingRate;
     double previousCurrentTime;                     // web-animations-1/#previous-current-time
-    bool finishScheduled;                           // the finish notification steps wait for a microtask
-    bool listed;                                    // in the document's list, which holds a reference
+
+    // A finish notification that waits for a microtask, and membership in the document's list, each hold the animation
+    // (domEventTargetHold).
+    bool finishScheduled;
+    bool listed;
 
     // The current ready and finished promises (web-animations-1/#current-ready-promise).
     uint32_t readyGeneration;

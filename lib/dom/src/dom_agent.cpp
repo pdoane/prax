@@ -267,7 +267,7 @@ void domAgentDestroy(PrDomAgent* PR_NULLABLE agent) {
     while (runPosted(agent)) {
     }
     // Reactions that no microtask ran are dropped.
-    PR_ASSERT(agent->queues.count == 0);
+    PR_ASSERT(agent->reactionDepth == 0 && agent->queues.count == 0);
     for (uint32_t i = 0; i < agent->backup.count; ++i)
         domNodeUnhold(agent->backup.data[i]);
     PR_ASSERT(agent->constructed.count == 0);
@@ -283,7 +283,11 @@ void domAgentDestroy(PrDomAgent* PR_NULLABLE agent) {
     prConditionReset(&agent->woken);
     prMutexReset(&agent->postMutex);
     prLayoutWorkerDestroy(agent->worker);
-    prMemoryFree(agent);
+    // A microtask that waits to process the backup element queue frees the agent as it runs or is dropped.
+    if (agent->processingBackup)
+        agent->destroyed = true;
+    else
+        prMemoryFree(agent);
 }
 
 } // namespace pr_impl

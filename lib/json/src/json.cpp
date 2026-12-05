@@ -20,6 +20,7 @@ struct JsonValue {
     PrJsonKind kind;
     uint32_t count;             // the number of elements of an Array, members of an Object or bytes of a String
     uint32_t span;              // for an Array or Object, the number of values inside it at any depth
+    PrJsonSpan source;          // where it was in the text
     union {
         double number;          // Number
         uint32_t text;          // for a String, the offset of its bytes in the document's `text`
@@ -38,6 +39,8 @@ struct Reader {
     size_t size;
     size_t at;
     Json* document;
+    bool wtf8;                  // the text is WTF-8, and an escaped lone surrogate stays one
+    uint32_t maxDepth;          // how deep arrays and objects may nest
 };
 
 bool isSpace(char c) {
@@ -55,8 +58,14 @@ uint32_t emit(Reader& r, PrJsonKind kind) {
     value.kind = kind;
     value.count = 0;
     value.span = 0;
+    value.source = {};
     value.number = 0;
     return index;
+}
+
+// Ends the source span of the value at `index`, which began at `start`, where the reader is.
+void endSource(Reader& r, uint32_t index, size_t start) {
+    r.document->values.data[index].source = {uint32_t(start), uint32_t(r.at - start)};
 }
 
 bool literal(Reader& r, const char* word, PrJsonKind kind) {
@@ -118,9 +127,9 @@ int32_t hexUnit(Reader& r) {
     return unit;
 }
 
-void appendCodePoint(RawArray<char>& text, uint32_t codePoint) {
+void appendCodePoint(RawArray<char>& text, uint32_t codePoint, bool wtf8) {
     char bytes[kPrUtf8MaxBytes];
-    text.append(bytes, prUtf8Encode(codePoint, bytes));
+    text.append(bytes, wtf8 ? prWtf8Encode(codePoint, bytes) : prUtf8Encode(codePoint, bytes));
 }
 
 // Reads a string at the reader's quote into the document's text.
@@ -130,7 +139,7 @@ bool string(Reader& r) {
     uint32_t offset = uint32_t(text.count);
     while (true) {
         size_t run = r.at;
-        // The text is UTF-8 (prJsonParse checks it), so its bytes copy as they are.
+        // The text is UTF-8 or WTF-8, which the parse checks, so its bytes copy as they are.
         while (r.at < r.size && r.text[r.at] != '"' && r.text[r.at] != '\\' && uint8_t(r.text[r.at]) >= 0x20)
             ++r.at;
         text.append(r.text + run, uint32_t(r.at - run));
@@ -181,7 +190,7 @@ bool string(Reader& r) {
                     else
                         r.at = back;
                 }
-                appendCodePoint(text, codePoint);
+                appendCodePoint(text, codePoint, r.wtf8);
                 break;
             }
             default:
@@ -195,22 +204,43 @@ bool string(Reader& r) {
     return true;
 }
 
+// Reads an object's member's key, at the reader's position.
+bool key(Reader& r) {
+    size_t start = r.at;
+    uint32_t index = r.document->values.count;
+    if (r.at >= r.size || r.text[r.at] != '"' || !string(r))
+        return false;
+    endSource(r, index, start);
+    return true;
+}
+
 // Reads a value that is not an array or object, at the reader's position.
 bool scalar(Reader& r) {
     if (r.at >= r.size)
         return false;
+    size_t start = r.at;
+    uint32_t index = r.document->values.count;
+    bool ok = false;
     switch (r.text[r.at]) {
         case '"':
-            return string(r);
+            ok = string(r);
+            break;
         case 't':
-            return literal(r, "true", PrJsonKind_True);
+            ok = literal(r, "true", PrJsonKind_True);
+            break;
         case 'f':
-            return literal(r, "false", PrJsonKind_False);
+            ok = literal(r, "false", PrJsonKind_False);
+            break;
         case 'n':
-            return literal(r, "null", PrJsonKind_Null);
+            ok = literal(r, "null", PrJsonKind_Null);
+            break;
         default:
-            return number(r);
+            ok = number(r);
+            break;
     }
+    if (ok)
+        endSource(r, index, start);
+    return ok;
 }
 
 bool read(Reader& r) {
@@ -224,22 +254,24 @@ bool read(Reader& r) {
             if (r.at < r.size && (r.text[r.at] == '[' || r.text[r.at] == '{')) {
                 bool isObject = r.text[r.at] == '{';
                 ++r.at;
-                if (open.count == kPrJsonMaxDepth) {
+                if (open.count == r.maxDepth) {
                     ok = false;
                     break;
                 }
                 open.push(emit(r, isObject ? PrJsonKind_Object : PrJsonKind_Array));
+                r.document->values.data[open.last()].source.offset = uint32_t(r.at - 1);
                 skipSpace(r);
                 if (r.at < r.size && r.text[r.at] == (isObject ? '}' : ']')) {
                     ++r.at;
                     uint32_t index = open.data[--open.count];
                     r.document->values.data[index].span = r.document->values.count - index - 1;
+                    endSource(r, index, r.document->values.data[index].source.offset);
                     closed = true;
                     continue;
                 }
                 if (isObject) {
                     ++r.document->values.data[open.last()].count;
-                    if (r.at >= r.size || r.text[r.at] != '"' || !string(r)) {
+                    if (!key(r)) {
                         ok = false;
                         break;
                     }
@@ -275,7 +307,7 @@ bool read(Reader& r) {
             ++r.document->values.data[container].count;
             if (isObject) {
                 skipSpace(r);
-                if (r.at >= r.size || r.text[r.at] != '"' || !string(r)) {
+                if (!key(r)) {
                     ok = false;
                     break;
                 }
@@ -295,6 +327,7 @@ bool read(Reader& r) {
         }
         open.pop();
         r.document->values.data[container].span = r.document->values.count - container - 1;
+        endSource(r, container, r.document->values.data[container].source.offset);
         closed = true;
     }
     open.reset();
@@ -311,11 +344,22 @@ struct JsonWriterOpen {
 // JSON text under construction, and the containers that are open in it.
 struct JsonWriter {
     PrTextBuffer text = {};
+    PrRawString indent = {};       // each level's indent, which is empty for compact text
     RawArray<JsonWriterOpen> open; // innermost last
     bool hasRoot;
 };
 
-// Writes the separator that comes before a value, and records that the value is written.
+// Writes the separator that comes before a value, and records that the value is written. Begins a line at the depth of
+// the open containers, if the writer indents.
+void newLine(JsonWriter* w, uint32_t depth) {
+    PrStringView indent = prRawStringView(&w->indent);
+    if (indent.size == 0)
+        return;
+    prTextBufferAppendChar(&w->text, '\n');
+    for (uint32_t i = 0; i < depth; ++i)
+        prTextBufferAppend(&w->text, indent);
+}
+
 void beforeValue(JsonWriter* w) {
     if (w->open.count == 0) {
         PR_ASSERT(!w->hasRoot);
@@ -331,6 +375,7 @@ void beforeValue(JsonWriter* w) {
     if (open.hasValue)
         prTextBufferAppendChar(&w->text, ',');
     open.hasValue = true;
+    newLine(w, w->open.count);
 }
 
 void begin(JsonWriter* w, PrJsonKind kind) {
@@ -341,7 +386,10 @@ void begin(JsonWriter* w, PrJsonKind kind) {
 
 void end(JsonWriter* w, PrJsonKind kind) {
     PR_ASSERT(w->open.count != 0 && w->open.last().kind == kind && !w->open.last().awaitsValue);
+    bool hasValue = w->open.last().hasValue;
     w->open.pop();
+    if (hasValue)
+        newLine(w, w->open.count);
     prTextBufferAppendChar(&w->text, kind == PrJsonKind_Object ? '}' : ']');
 }
 
@@ -406,6 +454,30 @@ void quote(JsonWriter* w, PrStringView value) {
     prTextBufferAppendChar(out, '"');
 }
 
+// Reads a document from UTF-8 text with an optional byte order mark, or from WTF-8 text without one.
+bool parse(Json* document, PrStringView text, bool wtf8, uint32_t maxDepth, size_t* PR_NULLABLE errorAt) {
+    document->values.clear();
+    document->text.clear();
+    // JSON text is UTF-8 (RFC 8259, 8.1). The read sees only the well-formed prefix, and fails at its end if it gets
+    // that far.
+    size_t valid = wtf8 ? prWtf8Validate(text) : prUtf8Validate(text);
+    Reader r{text.data, valid, 0, document, wtf8, maxDepth};
+    if (!wtf8 && prStringStartsWith(text, "\xEF\xBB\xBF"))
+        r.at = 3;
+    bool ok = text.size > 0 && read(r);
+    if (ok && valid < text.size) {
+        ok = false;
+        r.at = valid;
+    }
+    if (!ok) {
+        document->values.clear();
+        document->text.clear();
+        if (errorAt != nullptr)
+            *errorAt = r.at;
+    }
+    return ok;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -429,26 +501,15 @@ void prJsonDestroy(PrJson* PR_NULLABLE document) {
 }
 
 bool prJsonParse(PrJson* document, PrStringView text, size_t* PR_NULLABLE errorAt) {
-    document->values.clear();
-    document->text.clear();
-    // JSON text is UTF-8 (RFC 8259, 8.1). The read sees only the well-formed prefix, and fails at its end if it gets
-    // that far.
-    size_t valid = prUtf8Validate(text);
-    Reader r{text.data, valid, 0, document};
-    if (prStringStartsWith(text, "\xEF\xBB\xBF"))
-        r.at = 3;
-    bool ok = text.size > 0 && read(r);
-    if (ok && valid < text.size) {
-        ok = false;
-        r.at = valid;
-    }
-    if (!ok) {
-        document->values.clear();
-        document->text.clear();
-        if (errorAt != nullptr)
-            *errorAt = r.at;
-    }
-    return ok;
+    return parse(document, text, false, kPrJsonMaxDepth, errorAt);
+}
+
+bool prJsonParseWtf8(PrJson* document, PrStringView text, uint32_t maxDepth, size_t* PR_NULLABLE errorAt) {
+    return parse(document, text, true, maxDepth, errorAt);
+}
+
+PrJsonSpan prJsonSource(const PrJson* document, PrJsonValueIndex index) {
+    return index < document->values.count ? document->values.data[index].source : PrJsonSpan{};
 }
 
 uint32_t prJsonValueCount(const PrJson* document) {
@@ -530,6 +591,7 @@ void prJsonWriterDestroy(PrJsonWriter* PR_NULLABLE writer) {
     if (writer == nullptr)
         return;
     prTextBufferReset(&writer->text);
+    prRawStringReset(&writer->indent);
     writer->open.reset();
     prMemoryFree(writer);
 }
@@ -538,6 +600,10 @@ void prJsonWriterClear(PrJsonWriter* writer) {
     prTextBufferClear(&writer->text);
     writer->open.clear();
     writer->hasRoot = false;
+}
+
+void prJsonWriterSetIndent(PrJsonWriter* writer, PrStringView indent) {
+    prRawStringReplace(&writer->indent, indent);
 }
 
 void prJsonWriterBeginArray(PrJsonWriter* writer) {
@@ -564,8 +630,9 @@ void prJsonWriterKey(PrJsonWriter* writer, PrStringView key) {
         prTextBufferAppendChar(&writer->text, ',');
     open.hasValue = true;
     open.awaitsValue = true;
+    newLine(writer, writer->open.count);
     quote(writer, key);
-    prTextBufferAppendChar(&writer->text, ':');
+    prTextBufferAppend(&writer->text, prRawStringIsEmpty(&writer->indent) ? ":" : ": ");
 }
 
 void prJsonWriterString(PrJsonWriter* writer, PrStringView value) {
@@ -591,6 +658,11 @@ void prJsonWriterBool(PrJsonWriter* writer, bool value) {
 void prJsonWriterNull(PrJsonWriter* writer) {
     beforeValue(writer);
     prTextBufferAppend(&writer->text, "null");
+}
+
+void prJsonWriterRaw(PrJsonWriter* writer, PrStringView text) {
+    beforeValue(writer);
+    prTextBufferAppend(&writer->text, text);
 }
 
 void prJsonWriterValue(PrJsonWriter* writer, const PrJson* document, PrJsonValueIndex index) {

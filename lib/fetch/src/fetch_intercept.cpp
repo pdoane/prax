@@ -53,14 +53,15 @@ struct InterceptFetch : PrFetch, PrFetchInterceptRequest {
     PrRawString method;
     PrRawString origin;
     PrRawString referrer;
-    PrFetchHeaders* requestHeaders;
+    PrRawString authorization;
+    PrFetchHeaderList* requestHeaders;
     RawArray<uint8_t> requestBody;
 
     // The host's response, and its body from `contentStart`, or the next fetcher's fetch that answers instead.
     PrRawString responseUrl;       // the null string for the request's URL
     uint16_t status;
     PrFetchResponseType type;
-    PrFetchHeaders* response;
+    PrFetchHeaderList* response;
     RawArray<uint8_t> content;
     uint32_t contentStart;
     PrNetError error;
@@ -82,9 +83,10 @@ void freeFetch(InterceptFetch* fetch) {
     prRawStringReset(&fetch->method);
     prRawStringReset(&fetch->origin);
     prRawStringReset(&fetch->referrer);
-    prFetchHeadersDestroy(fetch->requestHeaders);
+    prRawStringReset(&fetch->authorization);
+    prFetchHeaderListDestroy(fetch->requestHeaders);
     fetch->requestBody.reset();
-    prFetchHeadersDestroy(fetch->response);
+    prFetchHeaderListDestroy(fetch->response);
     fetch->content.reset();
     prMemoryFree(fetch);
 }
@@ -211,14 +213,14 @@ uint32_t fetchHeaderCount(const PrFetch* handle) {
     const InterceptFetch* fetch = static_cast<const InterceptFetch*>(handle);
     if (fetch->passed != nullptr)
         return prFetchHeaderCount(fetch->passed);
-    return hasResponse(fetch) ? prFetchHeadersCount(fetch->response) : 0;
+    return hasResponse(fetch) ? prFetchHeaderListCount(fetch->response) : 0;
 }
 
 PrFetchHeader fetchHeader(const PrFetch* handle, uint32_t index) {
     const InterceptFetch* fetch = static_cast<const InterceptFetch*>(handle);
     if (fetch->passed != nullptr)
         return prFetchHeader(fetch->passed, index);
-    return prFetchHeadersItems(fetch->response)[index];
+    return prFetchHeaderListItems(fetch->response)[index];
 }
 
 size_t fetchRead(PrFetch* handle, uint8_t* output, size_t capacity) {
@@ -280,9 +282,10 @@ PrStatus createFetch(PrFetchNetwork* base, const PrFetchRequestDesc* desc, PrFet
     fetch->method = copyOrNull(desc->method);
     fetch->origin = copyOrNull(desc->origin);
     fetch->referrer = copyOrNull(desc->referrer);
-    fetch->requestHeaders = prFetchHeadersCreate();
-    fetch->response = prFetchHeadersCreate();
-    prFetchHeadersAppend(fetch->requestHeaders, desc->headers, desc->headerCount);
+    fetch->authorization = copyOrNull(desc->authorization);
+    fetch->requestHeaders = prFetchHeaderListCreate();
+    fetch->response = prFetchHeaderListCreate();
+    prFetchHeaderListAppend(fetch->requestHeaders, desc->headers, desc->headerCount);
     if (desc->body.size != 0)
         fetch->requestBody.append(desc->body.data, uint32_t(desc->body.size));
     fetch->desc = *desc;
@@ -290,7 +293,8 @@ PrStatus createFetch(PrFetchNetwork* base, const PrFetchRequestDesc* desc, PrFet
     fetch->desc.method = prRawStringView(&fetch->method);
     fetch->desc.origin = prRawStringView(&fetch->origin);
     fetch->desc.referrer = prRawStringView(&fetch->referrer);
-    fetch->desc.headers = prFetchHeadersItems(fetch->requestHeaders);
+    fetch->desc.authorization = prRawStringView(&fetch->authorization);
+    fetch->desc.headers = prFetchHeaderListItems(fetch->requestHeaders);
     fetch->desc.body = PrByteView{fetch->requestBody.data, fetch->requestBody.count};
     fetch->timing.startTime = fetcherNow(fetch->fetcher);
     fetch->timing.postRedirectStart = fetch->timing.startTime;
@@ -344,14 +348,14 @@ void prFetchInterceptRequestRespond(PrFetchInterceptRequest* request, const PrFe
     fetch->type = response->type;
     if (response->url.data != nullptr)
         fetch->responseUrl = prRawStringCopy(response->url);
-    prFetchHeadersAppend(fetch->response, response->headers, response->headerCount);
+    prFetchHeaderListAppend(fetch->response, response->headers, response->headerCount);
     fetch->timing.requestStart = fetcherNow(fetch->fetcher);
     // The host answers as the network does, and main fetch checks its response as it checks any other.
     PrStringView origin = fetch->desc.origin.data != nullptr ? fetch->desc.origin : PrStringView{"null"};
     PrFetchResponseCheck check{
         .url = fetchUrl(fetch),
-        .headers = prFetchHeadersItems(fetch->response),
-        .headerCount = prFetchHeadersCount(fetch->response),
+        .headers = prFetchHeaderListItems(fetch->response),
+        .headerCount = prFetchHeaderListCount(fetch->response),
         .origin = origin,
         .corsOrigin = origin,
         .destination = fetch->desc.destination,
@@ -362,7 +366,7 @@ void prFetchInterceptRequestRespond(PrFetchInterceptRequest* request, const PrFe
             fetch->desc.embedderPolicy, response->type),
     };
     if (!prFetchAdmitsResponse(&check)) {
-        prFetchHeadersClear(fetch->response);
+        prFetchHeaderListClear(fetch->response);
         fetch->state = InterceptState_Failed;
         fetch->error = PrNetError_Blocked;
         fetch->timing.endTime = fetcherNow(fetch->fetcher);

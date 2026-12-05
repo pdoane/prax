@@ -31,6 +31,7 @@ What tests a runner against a corpus is a suite. Then run the suites for the are
 | MathML | `mathml-wpt` |
 | Markdown | `commonmark`, `gfm`, `markdown-dom` |
 | URL | `url-parsing`, `url-wpt` |
+| JavaScript (`lib/js`) | `test262` |
 | terminals (`lib/vterm`) | `esctest` |
 | Unicode's algorithms (`lib/unicode`): bidi, normalization, segmentation, IDNA | `unicode` |
 | shell, runner, anything every page uses | every `*-wpt` suite, `wpt-runner` |
@@ -244,7 +245,7 @@ source tree as FetchContent adds it, and runs each.
 
 The environment chooses the backends of an example or an app, never its arguments: `PR_BACKEND_RENDERER=triangles`
 chooses lib/draw's renderer, as each selector reads `PR_BACKEND_<NAME>` (`pr/backend.h`). On the web, the page's query
-sets the variables, and `./dev.sh example wasm` passes the ones that are set where it runs.
+sets the variables, and `./dev.sh example web` passes the ones that are set where it runs.
 
 The apps:
 

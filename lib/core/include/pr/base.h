@@ -72,6 +72,28 @@
 #define PR_FORCE_INLINE_LAMBDA __attribute__((always_inline))
 #endif
 
+// Requires the call of the `return` statement that it is written before to be compiled as a tail call, which reuses the
+// caller's frame: `PR_MUSTTAIL return next(arguments);`. The caller and the callee have the same signature and calling
+// convention. It is defined only where the compiler guarantees tail calls in every build, so code that depends on them
+// tests `#if defined(PR_MUSTTAIL)`. WebAssembly has tail calls only with its tail-call feature.
+#if defined(__has_attribute) && (!defined(__wasm__) || defined(__wasm_tail_call__))
+#if __has_attribute(musttail)
+#define PR_MUSTTAIL __attribute__((musttail))
+#endif
+#endif
+
+// Gives a function a calling convention that preserves no registers across calls, so that a chain of tail calls keeps
+// more of its state in registers. A function's pointer type carries it too: `T (PR_PRESERVE_NONE* fn)(...)`. Where the
+// target has no such convention it is empty.
+#if defined(__has_attribute) && (defined(__x86_64__) || defined(__aarch64__))
+#if __has_attribute(preserve_none)
+#define PR_PRESERVE_NONE __attribute__((preserve_none))
+#endif
+#endif
+#if !defined(PR_PRESERVE_NONE)
+#define PR_PRESERVE_NONE
+#endif
+
 // Declares a function of the C runtime that MSVC's runtime exports from its DLL, in a build that links the runtime
 // dynamically, as the runtime's own headers declare it.
 #if defined(_MSC_VER) && defined(_DLL)

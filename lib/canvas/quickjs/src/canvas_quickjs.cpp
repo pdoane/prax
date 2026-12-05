@@ -611,41 +611,15 @@ JSValue newPattern(JSContext* ctx, PrCanvasPattern* pattern) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Image sources (html/#canvasimagesource)
 
-// The outcome of checking the usability of an image argument (html/#check-the-usability-of-the-image-argument).
-enum {
-    Usability_Good,         // the source draws
-    Usability_Bad,          // the source draws nothing, and the call does nothing
-    Usability_Broken,       // the call throws an InvalidStateError
-    Usability_Exception,    // the conversion threw
-};
-typedef uint8_t Usability;
-
-// Reads a CanvasImageSource argument (html/#canvasimagesource) and checks its usability. A good source is written to
-// `out` with one reference to its image for the caller. A value that is not a source throws a TypeError.
-Usability imageSourceOf(JSContext* ctx, JSValueConst value, PrCanvasImageSource* out) {
-    *out = PrCanvasImageSource{};
+// Reads a CanvasImageSource argument (html/#canvasimagesource) and checks its usability (prHtmlCanvasImageSourceCheck).
+// A value that is not a source throws a TypeError, and returns NotSource.
+PrHtmlImageUsability imageSourceOf(JSContext* ctx, JSValueConst value, PrCanvasImageSource* out) {
     PrDomElement* element = jsHandleAs<PrDomElement>(ctx, value, prJsDomElementClass);
     PrDomEventTarget* target = element != nullptr ? prDomElementAsEventTarget(element) : nullptr;
-    if (element != nullptr && prHtmlOrSvgImageElementIs(element)) {
-        PrDomImageState state = prHtmlOrSvgImageElementState(element);
-        if (state == PrDomImageState_Broken)
-            return Usability_Broken;
-        if (state != PrDomImageState_CompletelyAvailable || !prHtmlOrSvgImageElementImageSource(element, out))
-            return Usability_Bad;
-        if (out->extent.x == 0 || out->extent.y == 0) {
-            prTextureSourceRelease(out->image);
-            *out = PrCanvasImageSource{};
-            return Usability_Bad;
-        }
-        return Usability_Good;
-    }
-    if (PrHtmlCanvasElement* canvas = prHtmlCanvasElementQuery(target))
-        return prHtmlCanvasElementImageSource(canvas, out) ? Usability_Good : Usability_Broken;
-    if (element != nullptr && prDomElementNamespace(element) == PrDomNamespace_Html &&
-            (prDomElementTag(element) == PrDomTag_Video))
-        return Usability_Bad;
-    JS_ThrowTypeError(ctx, "Expected a CanvasImageSource");
-    return Usability_Exception;
+    PrHtmlImageUsability usability = prHtmlCanvasImageSourceCheck(target, out);
+    if (usability == PrHtmlImageUsability_NotSource)
+        JS_ThrowTypeError(ctx, "Expected a CanvasImageSource");
+    return usability;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1045,8 +1019,8 @@ JSValue createPattern(JSContext* ctx, JSValueConst canvasContext, int argc, JSVa
     if (canvas == nullptr || !jsArgCount(ctx, argc, 2))
         return JS_EXCEPTION;
     PrCanvasImageSource source{};
-    Usability usability = imageSourceOf(ctx, argv[0], &source);
-    if (usability == Usability_Exception)
+    PrHtmlImageUsability usability = imageSourceOf(ctx, argv[0], &source);
+    if (usability == PrHtmlImageUsability_NotSource)
         return JS_EXCEPTION;
     // [LegacyNullToEmptyString] repetition, where the empty string is repeat.
     StringArgument repetition = {ctx};
@@ -1054,9 +1028,9 @@ JSValue createPattern(JSContext* ctx, JSValueConst canvasContext, int argc, JSVa
         prTextureSourceRelease(source.image);
         return JS_EXCEPTION;
     }
-    if (usability == Usability_Broken)
+    if (usability == PrHtmlImageUsability_Broken)
         return jsDomExceptionThrow(ctx, "InvalidStateError");
-    if (usability == Usability_Bad)
+    if (usability == PrHtmlImageUsability_Bad)
         return JS_NULL;
     PrCanvasRepetition mode = PrCanvasRepetition_Repeat;
     bool known = repetition.value().size == 0;
@@ -1218,17 +1192,17 @@ JSValue drawImage(JSContext* ctx, JSValueConst canvasContext, int argc, JSValueC
     if (count != 3 && count != 5 && count != 9)
         return JS_ThrowTypeError(ctx, "drawImage takes 3, 5 or 9 arguments");
     PrCanvasImageSource source{};
-    Usability usability = imageSourceOf(ctx, argv[0], &source);
-    if (usability == Usability_Exception)
+    PrHtmlImageUsability usability = imageSourceOf(ctx, argv[0], &source);
+    if (usability == PrHtmlImageUsability_NotSource)
         return JS_EXCEPTION;
     double n[8];
     if (!readNumbers(ctx, argc, argv, 1, count - 1, n)) {
         prTextureSourceRelease(source.image);
         return JS_EXCEPTION;
     }
-    if (usability == Usability_Broken)
+    if (usability == PrHtmlImageUsability_Broken)
         return jsDomExceptionThrow(ctx, "InvalidStateError");
-    if (usability == Usability_Bad)
+    if (usability == PrHtmlImageUsability_Bad)
         return JS_UNDEFINED;
     double sx = 0;
     double sy = 0;

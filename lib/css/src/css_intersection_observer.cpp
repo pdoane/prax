@@ -247,10 +247,30 @@ int32_t thresholdIndexOf(const RawArray<double>& thresholds, double ratio) {
     return int32_t(index);
 }
 
+// The position of the observation of `target`, or kHashMissing.
+uint32_t findObservation(const PrCssIntersectionObserver* observer, const PrDomElement* target) {
+    return observer->targets.find(uint64_t(uintptr_t(target)),
+        [&](uint32_t at) { return uint64_t(uintptr_t(observer->observations.data[at].target)); });
+}
+
+// Ends the observation at `index`, whose place stays empty. The observations close up once most places are empty.
 void removeObservation(PrCssIntersectionObserver* observer, uint32_t index) {
-    domNodeRelease(observer->observations.data[index].target);
-    observer->observations.erase(index);
-    if (observer->observations.count == 0 && observer->callback.observing != nullptr)
+    CssIntersectionObservation& observation = observer->observations.data[index];
+    observer->targets.index.erase(KeyIndex::hashOf(uint64_t(uintptr_t(observation.target))), index);
+    domNodeRelease(observation.target);
+    observation.target = nullptr;
+    --observer->observing;
+    RawArray<CssIntersectionObservation>& observations = observer->observations;
+    if (observer->observing * 2 < observations.count) {
+        uint32_t kept = 0;
+        for (uint32_t i = 0; i < observations.count; ++i) {
+            if (observations.data[i].target != nullptr)
+                observations.data[kept++] = observations.data[i];
+        }
+        observations.count = kept;
+        observer->targets.rebuild(kept, [&](uint32_t at) { return uint64_t(uintptr_t(observations.data[at].target)); });
+    }
+    if (observer->observing == 0 && observer->callback.observing != nullptr)
         observer->callback.observing(observer->callback.context, observer, false);
 }
 
@@ -261,7 +281,8 @@ bool update(PrCssIntersectionObserver* observer, PrCssPresentation* presentation
     bool queued = false;
     for (uint32_t i = 0; i < observer->observations.count; ++i) {
         CssIntersectionObservation& observation = observer->observations.data[i];
-        if (observation.updated && time - observation.lastUpdateTime < double(observer->delay))
+        if (observation.target == nullptr ||
+                (observation.updated && time - observation.lastUpdateTime < double(observer->delay)))
             continue;
         observation.updated = true;
         observation.lastUpdateTime = time;
@@ -365,7 +386,8 @@ void prCssIntersectionObserverRelease(PrCssIntersectionObserver* PR_NULLABLE obs
     for (uint32_t i = 0; i < observer->observations.count; ++i)
         domNodeRelease(observer->observations.data[i].target);
     observer->observations.reset();
-    for (uint32_t i = 0; i < observer->queued.count; ++i)
+    observer->targets.reset();
+    for (uint32_t i = observer->queuedHead; i < observer->queued.count; ++i)
         domNodeRelease(observer->queued.data[i].target);
     observer->queued.reset();
     observer->thresholds.reset();
@@ -402,37 +424,43 @@ const double* prCssIntersectionObserverThresholds(const PrCssIntersectionObserve
 }
 
 void prCssIntersectionObserverObserve(PrCssIntersectionObserver* observer, PrDomElement* target) {
-    for (uint32_t i = 0; i < observer->observations.count; ++i) {
-        if (observer->observations.data[i].target == target)
-            return;
-    }
+    if (findObservation(observer, target) != kHashMissing)
+        return;
     domNodeRetain(target);
+    observer->targets.insert(uint64_t(uintptr_t(target)), observer->observations.count);
     observer->observations.push(CssIntersectionObservation{.target = target, .previousThresholdIndex = -1});
-    if (observer->observations.count == 1 && observer->callback.observing != nullptr)
+    if (++observer->observing == 1 && observer->callback.observing != nullptr)
         observer->callback.observing(observer->callback.context, observer, true);
 }
 
 void prCssIntersectionObserverUnobserve(PrCssIntersectionObserver* observer, PrDomElement* target) {
-    for (uint32_t i = 0; i < observer->observations.count; ++i) {
-        if (observer->observations.data[i].target == target) {
-            removeObservation(observer, i);
-            return;
-        }
-    }
+    uint32_t at = findObservation(observer, target);
+    if (at != kHashMissing)
+        removeObservation(observer, at);
 }
 
 void prCssIntersectionObserverDisconnect(PrCssIntersectionObserver* observer) {
-    while (observer->observations.count != 0)
-        removeObservation(observer, observer->observations.count - 1);
+    for (uint32_t i = observer->observations.count; i-- != 0 && observer->observing != 0;) {
+        if (i < observer->observations.count && observer->observations.data[i].target != nullptr)
+            removeObservation(observer, i);
+    }
+}
+
+bool prCssIntersectionObserverIsObserving(const PrCssIntersectionObserver* observer) {
+    return observer->observing != 0;
 }
 
 uint32_t prCssIntersectionObserverTakeRecords(PrCssIntersectionObserver* observer,
         PrCssIntersectionObserverEntry* out, uint32_t capacity) {
-    uint32_t taken = capacity < observer->queued.count ? capacity : observer->queued.count;
+    uint32_t waiting = observer->queued.count - observer->queuedHead;
+    uint32_t taken = capacity < waiting ? capacity : waiting;
     for (uint32_t i = 0; i < taken; ++i)
-        out[i] = observer->queued.data[i];
-    for (uint32_t i = 0; i < taken; ++i)
-        observer->queued.erase(0);
+        out[i] = observer->queued.data[observer->queuedHead + i];
+    observer->queuedHead += taken;
+    if (observer->queuedHead == observer->queued.count) {
+        observer->queued.count = 0;
+        observer->queuedHead = 0;
+    }
     return taken;
 }
 
@@ -441,7 +469,8 @@ bool prCssDocumentIntersectionObservationsPending(const PrDomDocument* document)
     for (uint32_t i = 0; root != nullptr && i < root->intersectionObservers.count; ++i) {
         const PrCssIntersectionObserver* observer = root->intersectionObservers.data[i];
         for (uint32_t j = 0; j < observer->observations.count; ++j) {
-            if (!observer->observations.data[j].updated)
+            const CssIntersectionObservation& observation = observer->observations.data[j];
+            if (observation.target != nullptr && !observation.updated)
                 return true;
         }
     }
@@ -452,7 +481,7 @@ bool prCssDocumentUpdateIntersectionObservations(PrDomDocument* document, double
     CssRoot* root = cssDocumentRoot(document);
     bool observing = false;
     for (uint32_t i = 0; i < root->intersectionObservers.count && !observing; ++i)
-        observing = root->intersectionObservers.data[i]->observations.count != 0;
+        observing = root->intersectionObservers.data[i]->observing != 0;
     PrCssPresentation* presentation = cssPresentationOf(document);
     if (!observing || presentation == nullptr)
         return false;
@@ -477,7 +506,7 @@ void prCssDocumentNotifyIntersectionObservers(PrDomDocument* document) {
     }
     for (uint32_t i = 0; i < observers.count; ++i) {
         PrCssIntersectionObserver* observer = observers.data[i];
-        if (observer->queued.count != 0)
+        if (observer->queued.count != observer->queuedHead)
             observer->callback.invoke(observer->callback.context, observer);
     }
     for (uint32_t i = 0; i < observers.count; ++i)

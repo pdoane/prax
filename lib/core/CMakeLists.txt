@@ -179,39 +179,37 @@ target_link_libraries(pr_core_cpp PUBLIC prax::core)
 
 # QuickJS, built from its sources as its own build builds them: what the QuickJS layers run JavaScript with. It is C11
 # with GNU extensions, and other compilers than MSVC read a plain char as unsigned.
-if (PR_JS)
-    pr_dependency_available(quickjs)
-    add_library(pr_quickjs STATIC
-        ${quickjs_SOURCE_DIR}/dtoa.c
-        ${quickjs_SOURCE_DIR}/libregexp.c
-        ${quickjs_SOURCE_DIR}/libunicode.c
-        ${quickjs_SOURCE_DIR}/quickjs.c
-    )
-    add_library(prax::quickjs ALIAS pr_quickjs)
-    # Its header is a system's, so that the warnings of every compiler stay on the engine's own code.
-    set_target_properties(pr_quickjs PROPERTIES EXPORT_NAME quickjs C_STANDARD 11 C_EXTENSIONS ON
-                                                C_VISIBILITY_PRESET hidden SYSTEM ON)
-    target_sources(pr_quickjs PUBLIC FILE_SET HEADERS BASE_DIRS ${quickjs_SOURCE_DIR}
-                                     FILES ${quickjs_SOURCE_DIR}/quickjs.h ${quickjs_SOURCE_DIR}/quickjs-atom.h)
-    target_compile_definitions(pr_quickjs PRIVATE _GNU_SOURCE $<$<PLATFORM_ID:Windows>:WIN32_LEAN_AND_MEAN>)
-    target_compile_options(pr_quickjs PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/experimental:c11atomics,-funsigned-char>)
-    find_package(Threads REQUIRED)
-    target_link_libraries(pr_quickjs PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
-    find_library(PR_LIBM m)
-    if (PR_LIBM)
-        target_link_libraries(pr_quickjs PRIVATE m)
-    endif()
-    pr_third_party(pr_quickjs)
-    set_property(GLOBAL APPEND PROPERTY PR_LIBRARIES pr_quickjs)
-
-    # Core's QuickJS C++ layer, which makes native handles into JS objects: the toolkit that the QuickJS layers are
-    # written with.
-    pr_library(core_quickjs_cpp INCLUDE quickjs_cpp/include
-        quickjs_cpp/src/quickjs_binding.cpp
-        quickjs_cpp/src/quickjs_callback.cpp
-    )
-    target_link_libraries(pr_core_quickjs_cpp PUBLIC prax::core prax::core_cpp prax::quickjs)
+pr_dependency_available(quickjs)
+add_library(pr_quickjs STATIC
+    ${quickjs_SOURCE_DIR}/dtoa.c
+    ${quickjs_SOURCE_DIR}/libregexp.c
+    ${quickjs_SOURCE_DIR}/libunicode.c
+    ${quickjs_SOURCE_DIR}/quickjs.c
+)
+add_library(prax::quickjs ALIAS pr_quickjs)
+# Its header is a system's, so that the warnings of every compiler stay on the engine's own code.
+set_target_properties(pr_quickjs PROPERTIES EXPORT_NAME quickjs C_STANDARD 11 C_EXTENSIONS ON
+                                            C_VISIBILITY_PRESET hidden SYSTEM ON)
+target_sources(pr_quickjs PUBLIC FILE_SET HEADERS BASE_DIRS ${quickjs_SOURCE_DIR}
+                                 FILES ${quickjs_SOURCE_DIR}/quickjs.h ${quickjs_SOURCE_DIR}/quickjs-atom.h)
+target_compile_definitions(pr_quickjs PRIVATE _GNU_SOURCE $<$<PLATFORM_ID:Windows>:WIN32_LEAN_AND_MEAN>)
+target_compile_options(pr_quickjs PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/experimental:c11atomics,-funsigned-char>)
+find_package(Threads REQUIRED)
+target_link_libraries(pr_quickjs PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+find_library(PR_LIBM m)
+if (PR_LIBM)
+    target_link_libraries(pr_quickjs PRIVATE m)
 endif()
+pr_third_party(pr_quickjs)
+set_property(GLOBAL APPEND PROPERTY PR_LIBRARIES pr_quickjs)
+
+# Core's QuickJS C++ layer, which makes native handles into JS objects: the toolkit that the QuickJS layers are
+# written with.
+pr_library(core_quickjs_cpp INCLUDE quickjs_cpp/include
+    quickjs_cpp/src/quickjs_binding.cpp
+    quickjs_cpp/src/quickjs_callback.cpp
+)
+target_link_libraries(pr_core_quickjs_cpp PUBLIC prax::core prax::core_cpp prax::quickjs)
 
 if (PR_DEVELOP)
     pr_module_tests(core
@@ -225,6 +223,7 @@ if (PR_DEVELOP)
         tests/test_float16.cpp
         tests/test_hash.cpp
         tests/test_integer.cpp
+        tests/test_mem.cpp
         tests/test_notifier.cpp
         tests/test_pixels.cpp
         tests/test_platform.cpp
@@ -302,10 +301,8 @@ if (PR_DEVELOP)
     target_include_directories(core_config_tests PRIVATE cpp/include)
     pr_add_tests(core_config_tests)
 
-    if (PR_JS)
-        pr_module_tests(core_quickjs_cpp
-            quickjs_cpp/tests/test_quickjs_callback.cpp
-            quickjs_cpp/tests/test_quickjs_gc.cpp
-        )
-    endif()
+    pr_module_tests(core_quickjs_cpp
+        quickjs_cpp/tests/test_quickjs_callback.cpp
+        quickjs_cpp/tests/test_quickjs_gc.cpp
+    )
 endif()

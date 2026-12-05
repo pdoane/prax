@@ -139,6 +139,14 @@ pr_dependency(cmark_gfm
     SOURCE_SUBDIR none
 )
 
+# wasm3 v0.5.0, the WebAssembly interpreter that the wasm-engines benchmark measures lib/wasm's against.
+pr_dependency(wasm3
+    URL https://github.com/wasm3/wasm3/archive/refs/tags/v0.5.0.tar.gz
+    URL_HASH SHA256=b778dd72ee2251f4fe9e2666ee3fe1c26f06f517c3ffce572416db067546536c
+    DOWNLOAD_NAME wasm3-0.5.0.tar.gz
+    SOURCE_SUBDIR none
+)
+
 # libvterm 0.3.3, the terminal emulator that the vterm benchmark measures lib/vterm against. The release archive
 # includes the tables that its Makefile generates, so the sources compile without running the Makefile.
 pr_dependency(libvterm

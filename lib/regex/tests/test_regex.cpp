@@ -18,8 +18,8 @@ namespace {
 struct Compiled {
     PrRegex* regex = nullptr;
 
-    explicit Compiled(PrStringView pattern) { REQUIRE(prRegexCreate(pattern, &regex) == PrStatus_Ok); }
-    ~Compiled() { prRegexDestroy(regex); }
+    explicit Compiled(PrStringView pattern) { REQUIRE(prRegexCreate(pattern, nullptr, &regex) == PrStatus_Ok); }
+    ~Compiled() { prRegexRelease(regex); }
 
     bool search(PrStringView text) const { return prRegexSearch(regex, text, nullptr, 0); }
     bool match(PrStringView text) const { return prRegexMatch(regex, text, nullptr, 0); }
@@ -40,9 +40,9 @@ struct Compiled {
 
 PrStatus statusOf(PrStringView pattern) {
     PrRegex* regex = nullptr;
-    PrStatus status = prRegexCreate(pattern, &regex);
+    PrStatus status = prRegexCreate(pattern, nullptr, &regex);
     CHECK((status == PrStatus_Ok) == (regex != nullptr));
-    prRegexDestroy(regex);
+    prRegexRelease(regex);
     return status;
 }
 

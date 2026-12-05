@@ -11,7 +11,8 @@ namespace pr_impl {
 
 namespace {
 
-// These report no tree links for an attribute, whose links hold its element and its neighbors in the attribute list.
+// These report no tree links for an attribute, whose links hold its element and its neighbors in the attribute list,
+// and no siblings for a root, whose links hold its neighbors in its document's detached trees.
 PrDomNode* PR_NULLABLE firstChild(PrDomNode* node) {
     return node->type == PrDomNodeType_Attribute ? nullptr : node->first;
 }
@@ -21,11 +22,11 @@ PrDomNode* PR_NULLABLE lastChild(PrDomNode* node) {
 }
 
 PrDomNode* PR_NULLABLE nextSibling(PrDomNode* node) {
-    return node->type == PrDomNodeType_Attribute ? nullptr : node->next;
+    return domNodeParent(node) != nullptr ? node->next : nullptr;
 }
 
 PrDomNode* PR_NULLABLE previousSibling(PrDomNode* node) {
-    return node->type == PrDomNodeType_Attribute ? nullptr : node->previous;
+    return domNodeParent(node) != nullptr ? node->previous : nullptr;
 }
 
 // Returns the first node after `node` in tree order that is not its descendant and is in `root`, or null. A filter can
@@ -118,9 +119,13 @@ PrStatus candidateEnded(DomNodeIterator* iterator, PrStatus status) {
     return status;
 }
 
-// dom/#concept-nodeiterator-traverse
+// dom/#concept-nodeiterator-traverse. A traversal that a filter starts, while the iterator's filter runs, finds that it
+// is active once it filters a node, and leaves the candidate alone, which is the outer traversal's.
 PrStatus iteratorTraverse(DomNodeIterator* iterator, bool forward, PrDomNode* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
+    bool nested = iterator->active;
+    bool tracks = iterator->hasFilter && !nested;
+    auto ended = [&](PrStatus status) { return tracks ? candidateEnded(iterator, status) : status; };
     PrDomNode* node = iterator->reference;
     bool before = iterator->pointerBeforeReference;
     for (;;) {
@@ -137,17 +142,17 @@ PrStatus iteratorTraverse(DomNodeIterator* iterator, bool forward, PrDomNode* PR
             node = domNodeParent(node);
         }
         if (node == nullptr)
-            return candidateEnded(iterator, PrStatus_Ok);
+            return ended(PrStatus_Ok);
         PrDomNode* filtered = node;
-        if (iterator->hasFilter) {
+        if (tracks) {
             setHeld(&iterator->candidate, node);
             iterator->candidateBefore = before;
         }
         PrDomNodeFilterResult result = 0;
         PrStatus status = filterNode(iterator, node, &result);
         if (status != PrStatus_Ok)
-            return candidateEnded(iterator, status);
-        if (iterator->hasFilter) {
+            return ended(status);
+        if (tracks) {
             node = iterator->candidate;
             before = iterator->candidateBefore;
         }
@@ -155,7 +160,7 @@ PrStatus iteratorTraverse(DomNodeIterator* iterator, bool forward, PrDomNode* PR
             setHeld(&iterator->reference, node);
             iterator->pointerBeforeReference = before;
             *out = filtered;
-            return candidateEnded(iterator, PrStatus_Ok);
+            return ended(PrStatus_Ok);
         }
     }
 }

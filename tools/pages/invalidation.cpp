@@ -288,7 +288,8 @@ int main(int argc, char** argv) {
         PrDomElement* element = all[size_t(i) * all.size() / chosen];
         if (marked != nullptr) {
             prDomElementSetAttribute(element, "data-invalidation-target", "");
-            PrRawString markup = prHtmlOuterHtml(prDomDocumentElement(document));
+            PrRawString markup = prRawStringNull();
+            prHtmlOuterHtml(prDomDocumentElement(document), &markup);
             PrStringView text = prRawStringView(&markup);
             FILE* out = fopen(marked, "wb");
             bool written = out != nullptr && fputs("<!DOCTYPE html>\n", out) >= 0 &&

@@ -212,7 +212,7 @@ bool controlsNames(JSContext* ctx, void* handle, RawArray<JSAtom>* out) {
 constexpr JsIndexed kControlsIndexed = {controlsLength, controlsItem, nullptr};
 
 // [LegacyUnenumerableNamedProperties], as HTMLCollection's.
-constexpr JsNamed kControlsNamed = {controlsNames, controlsNamed, nullptr, nullptr, JsNamedFlag_Unenumerable};
+constexpr JsNamed kControlsNamed = {controlsNames, controlsNamed, nullptr, nullptr, JsNamedPropertyFlag_Unenumerable};
 
 // namedItem, which returns null where the named getter returns undefined.
 JSValue controlsNamedItem(JSContext* ctx, JSValueConst collectionObject, int argc, JSValueConst* argv) {
@@ -308,7 +308,7 @@ constexpr JsIndexed kFormIndexed = {formLength, formItem, nullptr};
 // [LegacyOverrideBuiltIns] and [LegacyUnenumerableNamedProperties].
 constexpr JsNamed kFormNamed = {
     formNames, formNamed, nullptr, nullptr,
-    JsNamedFlag_OverrideBuiltIns | JsNamedFlag_Unenumerable,
+    JsNamedPropertyFlag_OverrideBuiltIns | JsNamedPropertyFlag_Unenumerable,
 };
 
 // relList, the same DOMTokenList of the rel attribute at each read.

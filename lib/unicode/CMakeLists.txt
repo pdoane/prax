@@ -11,6 +11,7 @@ pr_library(unicode INCLUDE include
     src/unicode_line_break_data.cpp
     src/unicode_normalization.cpp
     src/unicode_normalization_data.cpp
+    src/unicode_property_data.cpp
 )
 target_link_libraries(pr_unicode PUBLIC prax::core prax::locale PRIVATE prax::core_cpp)
 
@@ -23,6 +24,7 @@ if (PR_DEVELOP)
         tests/test_unicode_idna.cpp
         tests/test_unicode_line_break.cpp
         tests/test_unicode_normalization.cpp
+        tests/test_unicode_property.cpp
     )
     target_link_libraries(unicode_tests PRIVATE prax::locale)
     # The conformance files of the Unicode Character Database and UTS #46, which tools/suite/unicode.py drives.

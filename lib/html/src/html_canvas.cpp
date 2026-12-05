@@ -180,7 +180,7 @@ PrStatus htmlCanvasToDataUrl(PrDomElement* element, PrStringView type, PrRawStri
     prTextBufferAppend(&url, prTextBufferView(&mime));
     prTextBufferAppend(&url, ";base64,");
     uint32_t start = url.size;
-    prTextBufferResize(&url, start + uint32_t(prBase64EncodedSize(size)));
+    prTextBufferResize(&url, start + prBase64EncodedSize(size));
     prBase64Encode(bytes, url.data + start, url.size - start);
     *out = prTextBufferTake(&url);
     prTextBufferReset(&mime);

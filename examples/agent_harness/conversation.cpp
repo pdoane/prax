@@ -3,7 +3,6 @@
 #include "pr/app_shell.h"
 #include "pr/ascii.h"
 #include "pr/callback.h"
-#include "pr/charset_quickjs.h"
 #include "pr/count_of.h"
 #include "pr/css.h"
 #include "pr/css_view.h"
@@ -20,18 +19,14 @@
 #include "pr/kit_theme.h"
 #include "pr/layout_frame.h"
 #include "pr/markdown.h"
-#include "pr/mathml_quickjs.h"
 #include "pr/mem.h"
 #include "pr/net_select.h"
 #include "pr/print.h"
 #include "pr/storage_memory.h"
 #include "pr/string_ops.h"
-#include "pr/svg_quickjs.h"
 #include "pr/time.h"
 #include "pr/tls_select.h"
 #include "pr/ui.h"
-#include "pr/url_quickjs.h"
-#include "pr/xhr_quickjs.h"
 
 namespace harness {
 
@@ -317,11 +312,13 @@ constexpr const char* kWidgetScript =
     "<script>window.sendPrompt = text => parent.postMessage({type: 'prompt', text: String(text)}, '*');</script>";
 
 // Prints what a visual's script logs, and the errors that it throws, to the standard error.
-constexpr PrJsHtmlConsolePrinter kConsole = {
-    [](JSContext*, PrJsHtmlConsoleLevel, uint32_t depth, PrStringView text) {
-        printError("agent_harness: visual: {:{}}{}\n", "", depth * 2, text);
-    },
-};
+void printConsole(void* PR_NULLABLE, PrJsRealm*, PrHtmlJsConsoleLevel, uint32_t depth, PrStringView text) {
+    printError("agent_harness: visual: {:{}}{}\n", "", depth * 2, text);
+}
+
+void printReport(void* PR_NULLABLE, PrJsRealm*, PrStringView text) {
+    printError("agent_harness: visual: {}\n", text);
+}
 
 double now(void* PR_NULLABLE) {
     return prTimeMonotonicMilliseconds();
@@ -412,9 +409,8 @@ void Conversation::setHost(ConversationWakeFn wakeFn, ConversationReplyFn replyF
 
 void Conversation::makePage() {
     // The visuals see what a browser's pages see. They reach the conversation by postMessage alone.
-    PrJsHtmlBind* const binds[] = {prJsSvgBind, prJsMathMlBind, prJsUrlBind, prJsCharsetBind, prJsXhrBind};
-    PrJsHtmlEngineDesc engineDesc{.binds = binds, .bindCount = uint32_t(countOf(binds)), .console = &kConsole};
-    engine = prJsHtmlEngineCreate(&engineDesc);
+    PrHtmlJsEngineDesc engineDesc{.report = printReport, .console = printConsole};
+    engine = prHtmlJsEngineCreate(&engineDesc);
     PrHtmlHost host = prHtmlHostDefault();
     host.context = this;
     host.agent = agent;
@@ -485,7 +481,7 @@ void Conversation::makePage() {
 // An iframe of the page runs its scripts in the engine, as far as its sandbox allows.
 void Conversation::frameHost(void* PR_NULLABLE context, PrHtmlPage* parent, PrHtmlHost* child) {
     nestedFrameHost(context, parent, child);
-    *child = prJsHtmlEngineHost(static_cast<Conversation*>(context)->engine, child, PrJsHtmlScripting_Enabled);
+    *child = prHtmlJsEngineHost(static_cast<Conversation*>(context)->engine, child, true);
 }
 
 // Every iframe, at any depth, fetches through the conversation's network. A nested iframe needs no engine host from
@@ -499,7 +495,7 @@ void Conversation::nestedFrameHost(void* PR_NULLABLE context, PrHtmlPage*, PrHtm
 // The engine goes before the page, since its scripts hold the visuals' documents, and with them the textures of their
 // canvases on the renderer's device.
 void Conversation::destroyPage() {
-    prJsHtmlEngineDestroy(engine);
+    prHtmlJsEngineDestroy(engine);
     engine = nullptr;
     for (const Item& item : items.values())
         prDomNodeRelease(nodeOf(item.element));
@@ -589,7 +585,7 @@ void Conversation::runTasks() {
         ran = true;
     // The agent's tasks run while there is no page, and so no engine.
     if (engine != nullptr)
-        prJsHtmlEngineCheckpoint(engine);
+        prHtmlJsEngineCheckpoint(engine);
     if (!ran)
         return;
     // A task may have changed the page, or a visual, which may have changed its size.
@@ -682,7 +678,7 @@ void Conversation::clicked(PrDomEvent* event) {
 void Conversation::messaged(PrDomEvent* event) {
     PrHtmlMessageEvent* message = prHtmlMessageEventQuery(event);
     PrRawString text{};
-    if (message == nullptr || !prJsHtmlEngineMessageJson(engine, prHtmlMessageEventSerializedData(message), &text))
+    if (message == nullptr || !prHtmlJsEngineMessageJson(engine, prHtmlMessageEventSerializedData(message), &text))
         return;
     if (prJsonParse(json, prRawStringView(&text), nullptr) && stringIn(json, 0, "type") == "prompt" && reply != nullptr)
         reply(hostContext, stringIn(json, 0, "text"));

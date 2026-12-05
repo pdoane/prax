@@ -33,7 +33,7 @@ PrStatus prUrlProcessData(PrStringView url, PrRawString* body, PrRawString* mime
     PrStringView mime = base64 ? prStringTrim(PrStringView{type.data, semicolon}) : type;
     // Both decodings shrink the bytes, so each runs in place in one buffer.
     PrTextBuffer decoded = {};
-    prTextBufferReserve(&decoded, uint32_t(encoded.size));
+    prTextBufferReserve(&decoded, encoded.size);
     size_t size = prUrlPercentDecode(encoded, decoded.data, encoded.size);
     if (base64 && !prBase64Decode(PrStringView{decoded.data, size}, decoded.data, size, &size)) {
         prTextBufferReset(&decoded);

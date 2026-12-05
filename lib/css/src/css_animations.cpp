@@ -86,6 +86,18 @@ double effectEnd(const PrCssAnimation* animation) {
     return animation->effect != nullptr ? cssEffectEndTime(animation->effect) : 0;
 }
 
+// Records whether the animation's finish notification steps wait for a microtask. Those steps settle the animation's
+// finished promise and queue its finish event, so a scheduled notification holds the animation (domEventTargetHold).
+void setFinishScheduled(PrCssAnimation* animation, bool scheduled) {
+    if (animation->finishScheduled == scheduled)
+        return;
+    animation->finishScheduled = scheduled;
+    if (scheduled)
+        domEventTargetHold(animation);
+    else
+        domEventTargetUnhold(animation);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The document's list
 
@@ -93,7 +105,7 @@ void list(PrCssAnimation* animation) {
     if (animation->listed || !cssAnimations(animation->document).active)
         return;
     animation->listed = true;
-    prCssAnimationRetain(animation);
+    domEventTargetHold(animation);
     CssAnimations& animations = cssAnimations(animation->document);
     animations.list.push(animation);
     if (animations.callback.listed != nullptr)
@@ -287,6 +299,23 @@ void retarget(PrCssKeyframeEffect* effect, Change change) {
     cssAnimationEffectChanged(effect);
 }
 
+// Makes an animation another document's: the document that ran it no longer does, and the other runs it from now on, if
+// it runs at all.
+void moveToDocument(PrCssAnimation* animation, PrDomDocument* document) {
+    CssAnimations& from = cssAnimations(animation->document);
+    if (animation->listed) {
+        from.list.removeFirst(animation);
+        animation->listed = false;
+        if (from.callback.listed != nullptr)
+            from.callback.listed(from.callback.context, animation, false);
+        domEventTargetUnhold(animation);
+    }
+    domNodeRetain(document);
+    domNodeRelease(animation->document);
+    animation->document = document;
+    animation->sequence = cssAnimations(document).sequence++;
+    cssAnimationRelist(animation);
+}
 } // namespace
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -312,6 +341,9 @@ void cssAnimationDriverRemove(PrDomDocument* document, void* PR_NULLABLE context
 
 void cssAnimationsReset(CssAnimations* animations) {
     PR_ASSERT(animations->list.count == 0);
+    if (animations->callback.releaseFn != nullptr)
+        animations->callback.releaseFn(animations->callback.context);
+    animations->callback = {};
     animations->list.reset();
     for (uint32_t i = 0; i < animations->events.count; ++i)
         cssAnimateEventReset(&animations->events.data[i]);
@@ -418,7 +450,7 @@ void cssAnimationUnlistIdle(CssAnimations& animations) {
         a->listed = false;
         if (animations.callback.listed != nullptr)
             animations.callback.listed(animations.callback.context, a, false);
-        prCssAnimationRelease(a);
+        domEventTargetUnhold(a);
     }
 }
 
@@ -493,15 +525,15 @@ void cssAnimationUpdateFinishedState(PrCssAnimation* animation, bool didSeek, bo
     bool finished = prCssAnimationPlayState(animation) == PrCssPlayState_Finished;
     if (finished && animation->finished == PrCssPromiseState_Pending) {
         if (sync) {
-            animation->finishScheduled = false;
+            setFinishScheduled(animation, false);
             cssAnimationFinishNotification(animation);
         } else if (!animation->finishScheduled) {
-            animation->finishScheduled = true;
+            setFinishScheduled(animation, true);
             const PrCssAnimationCallback& callback = cssAnimations(animation->document).callback;
             if (callback.scheduleFinish != nullptr) {
                 callback.scheduleFinish(callback.context, animation);
             } else {
-                animation->finishScheduled = false;
+                setFinishScheduled(animation, false);
                 cssAnimationFinishNotification(animation);
             }
         }
@@ -509,7 +541,7 @@ void cssAnimationUpdateFinishedState(PrCssAnimation* animation, bool didSeek, bo
         renew(animation, PrCssAnimationPromise_Finished);
     }
     if (!finished)
-        animation->finishScheduled = false;
+        setFinishScheduled(animation, false);
     cssAnimationRelist(animation);
 }
 
@@ -611,7 +643,7 @@ void cssAnimationCancel(PrCssAnimation* animation) {
     }
     animation->playback.holdTime = kPrF64Nan;
     animation->playback.startTime = kPrF64Nan;
-    animation->finishScheduled = false;
+    setFinishScheduled(animation, false);
 }
 
 // web-animations-1/#animation-silently-set-the-current-time
@@ -670,8 +702,8 @@ void cssAnimationQueuePlaybackEvent(PrCssAnimation* animation, PrStringView type
     CssAnimations& animations = cssAnimations(animation->document);
     if (!animations.recordsEvents)
         return;
-    // The event holds the animation twice, as its target and as what orders it.
-    prCssAnimationRetain(animation);
+    // A queued playback event holds its target, and keeps a second reference to the animation as its sort key.
+    domEventTargetHold(animation);
     prCssAnimationRetain(animation);
     animations.events.push(CssAnimateEvent{
         .target = animation,
@@ -742,6 +774,10 @@ void prCssTimelineRelease(PrCssTimeline* PR_NULLABLE timeline) {
     PrDomDocument* document = timeline->own ? nullptr : timeline->document;
     prMemoryFree(timeline);
     domNodeRelease(document);
+}
+
+PrDomDocument* PR_NULLABLE prCssTimelineDocument(const PrCssTimeline* timeline) {
+    return timeline->document;
 }
 
 double prCssTimelineCurrentTime(const PrCssTimeline* timeline) {
@@ -1136,6 +1172,11 @@ void prCssAnimationSetTimeline(PrCssAnimation* animation, PrCssTimeline* PR_NULL
         prCssTimelineRetain(timeline);
     prCssTimelineRelease(animation->timeline);
     animation->timeline = timeline;
+    // An animation is its timeline's document's (web-animations-1/#animation-document-for-timing), which runs it as
+    // that document's time moves.
+    PrDomDocument* document = timeline != nullptr ? prCssTimelineDocument(timeline) : nullptr;
+    if (document != nullptr && document != animation->document)
+        moveToDocument(animation, document);
     if (!prF64IsNan(animation->playback.startTime))
         animation->playback.holdTime = kPrF64Nan;
     cssAnimationUpdateFinishedState(animation, false, false);
@@ -1372,13 +1413,17 @@ bool prCssAnimationRunning(const PrCssAnimation* animation) {
 }
 
 void prCssDocumentSetAnimationCallback(PrDomDocument* document, const PrCssAnimationCallback* PR_NULLABLE callback) {
-    cssAnimations(document).callback = callback != nullptr ? *callback : PrCssAnimationCallback{};
+    CssAnimations& animations = cssAnimations(document);
+    const PrCssAnimationCallback replaced = animations.callback;
+    animations.callback = callback != nullptr ? *callback : PrCssAnimationCallback{};
+    if (replaced.releaseFn != nullptr)
+        replaced.releaseFn(replaced.context);
 }
 
 void prCssAnimationNotifyFinished(PrCssAnimation* animation) {
     if (!animation->finishScheduled)
         return;
-    animation->finishScheduled = false;
+    setFinishScheduled(animation, false);
     cssAnimationFinishNotification(animation);
     cssAnimationRelist(animation);
 }

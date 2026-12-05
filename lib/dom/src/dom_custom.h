@@ -42,6 +42,7 @@ struct DomCustomElement {
     PrRawString is;                                         // dom/#concept-element-is-value, or the null string
     RawArray<DomCustomReactionEntry> reactions;             // html/#custom-element-reaction-queue
     RawArray<PrRawString> states;                           // html/#customstateset, in the order added
+    bool internalsAttached;                                 // html/#attached-internals
 };
 
 // Creates an HTML element of `tag` and `name` whose is value is `is` (dom/#concept-create-element). If the document's
@@ -90,6 +91,9 @@ void domCustomConstructed(PrDomAgent* agent, PrDomElement* element);
 // (html/#invoke-custom-element-reactions).
 void domCustomReactionsPush(PrDomAgent* agent);
 void domCustomReactionsPop(PrDomAgent* agent);
+
+// Returns true if the element queue on top of the agent's reactions stack holds reactions, which popping it runs.
+bool domCustomReactionsQueued(const PrDomAgent* agent);
 
 } // namespace pr_impl
 

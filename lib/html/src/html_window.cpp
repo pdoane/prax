@@ -25,6 +25,7 @@
 #include "dom/src/dom_event.h"
 #include "html/src/html_browsing_context.h"
 #include "html/src/html_canvas.h"
+#include "html/src/html_custom_elements.h"
 #include "html/src/html_document.h"
 #include "html/src/html_focus.h"
 #include "html/src/html_interface.h"
@@ -115,11 +116,13 @@ bool changedSinceFrame(const PrHtmlWindow* window, const PrCssPresentation* pres
 }
 
 // Returns true if a rendering update has steps to run for the window's document that a script observes: a top-level
-// document's autofocus candidates to flush, or resize or intersection observations to compute for the first time.
+// document's autofocus candidates to flush, or resize or intersection observations to compute for the first time. The
+// observations are computed from a presentation, so a window without one awaits none.
 bool awaitsRenderingSteps(const PrHtmlWindow* window) {
     PrDomDocument* document = window->document;
     return document != nullptr && ((window->parent == nullptr && htmlFocusHasAutofocus(document)) ||
-        prCssDocumentResizeObservationsPending(document) || prCssDocumentIntersectionObservationsPending(document));
+        (presentationOf(window) != nullptr && (prCssDocumentResizeObservationsPending(document) ||
+            prCssDocumentIntersectionObservationsPending(document))));
 }
 
 // Returns true if a frame that runs every animation frame (PrHtmlAnimationFrames_All) would show nothing new: no
@@ -507,6 +510,8 @@ void freeWindow(DomCountedTarget* target) {
     if (window->document != nullptr && htmlDocumentFormerWindow(window->document) == window)
         htmlDocumentSetFormerWindow(window->document, nullptr);
     domNodeRelease(window->document);
+    // A window that ran script cleared its work as it closed, and took none after (htmlWindowClearTasks).
+    PR_ASSERT(window->timers.count == 0 && window->frameRequests.count == 0 && window->idleRequests.count == 0);
     window->timers.reset();
     window->tasks.reset();
     window->frameRequests.reset();
@@ -515,6 +520,7 @@ void freeWindow(DomCountedTarget* target) {
     window->mediaElements.reset();
     window->frames.reset();
     htmlRenderBlockingReset(window);
+    htmlCustomElementRegistryDestroy(window->customElementRegistry);
     domEventTargetRelease(window->parent);
     prMemoryFree(window);
 }
@@ -598,12 +604,15 @@ int32_t htmlWindowSetTimeout(PrHtmlWindow* window, const PrHtmlTimerHandler* han
         window->nextTimerId = id;
     } while (timerIndex(window, id) != window->timers.count || id == window->runningTimer);
 
-    // html/#timer-initialisation-steps: a timer set by a timer's handler is nested one deeper.
-    uint32_t nesting = window->runningTimer != 0 ? window->runningNesting + 1 : 0;
+    // html/#timer-initialisation-steps: a timer set by a timer's handler is nested one deeper, and one set by a
+    // microtask is in no timer's task.
+    uint32_t nesting = window->runningTimer != 0 && !window->performingMicrotasks ? window->runningNesting + 1 : 0;
     timeout = timeout > 0 ? timeout : 0;
     if (nesting > 5 && timeout < 4)
         timeout = 4;
     HtmlTimer timer{*handler, htmlWindowClock(window) + double(timeout), id, repeats ? timeout : -1, nesting, endless};
+    if (window->workDropped)
+        return id;
     if (timer.handler.retain != nullptr)
         timer.handler.retain(timer.handler.context);
     window->timers.push(timer);
@@ -623,6 +632,8 @@ void htmlWindowClearTimeout(PrHtmlWindow* window, int32_t id) {
 }
 
 void htmlWindowRunAfterTimeout(PrHtmlWindow* window, const PrHtmlTimerHandler* handler, double milliseconds) {
+    if (window->workDropped)
+        return;
     HtmlTimer timer{
         .handler = *handler,
         .deadline = htmlWindowClock(window) + (milliseconds > 0 ? milliseconds : 0),
@@ -715,6 +726,11 @@ void htmlWindowRunFrame(PrHtmlWindow* window, double now) {
 
 void htmlWindowQueueTask(PrHtmlWindow* window, void (*run)(void* data), void* data,
         void (*PR_NULLABLE drop)(void* data), bool delaysLoad) {
+    if (window->workDropped) {
+        if (drop != nullptr)
+            drop(data);
+        return;
+    }
     // Tasks that have run are released once they make up at least half of the queue, so that a pop has constant cost.
     if (window->taskHead != 0 && window->taskHead * 2 >= window->tasks.count) {
         window->tasks.erase(0, window->taskHead);
@@ -843,6 +859,8 @@ void htmlWindowConsumeActivation(PrHtmlWindow* window) {
 
 uint32_t htmlWindowRequestIdleCallback(PrHtmlWindow* window, const PrHtmlIdleRequestCallback* callback, uint32_t timeout) {
     uint32_t handle = ++window->nextIdleHandle;
+    if (window->workDropped)
+        return handle;
     if (callback->retain != nullptr)
         callback->retain(callback->context);
     uint32_t depth = window->runningIdle ? window->runningIdleDepth + 1 : 0;
@@ -894,6 +912,8 @@ double htmlWindowIdleTimeRemaining(const PrHtmlWindow* window, double deadline) 
 
 uint32_t htmlWindowRequestAnimationFrame(PrHtmlWindow* window, const PrHtmlFrameRequestCallback* callback) {
     uint32_t handle = ++window->nextFrameHandle;
+    if (window->workDropped)
+        return handle;
     if (callback->retain != nullptr)
         callback->retain(callback->context);
     window->frameRequests.push(HtmlFrameRequest{*callback, handle});
@@ -920,6 +940,7 @@ void htmlWindowCancelAnimationFrame(PrHtmlWindow* window, uint32_t handle) {
 }
 
 void htmlWindowClearTasks(PrHtmlWindow* window) {
+    window->workDropped = true;
     for (uint32_t i = window->taskHead; i < window->tasks.count; ++i) {
         if (window->tasks.data[i].drop != nullptr)
             window->tasks.data[i].drop(window->tasks.data[i].data);
@@ -1107,7 +1128,7 @@ PrDomElement* PR_NULLABLE htmlIndicatedElement(PrDomDocument* document, PrString
     *top = fragment.size == 0;
     if (indicated == nullptr && !*top) {
         PrTextBuffer decoded{};
-        prTextBufferReserve(&decoded, uint32_t(fragment.size));
+        prTextBufferReserve(&decoded, fragment.size);
         decoded.size = uint32_t(prUrlPercentDecode(fragment, decoded.data, fragment.size));
         indicated = potentialIndicated(document, prTextBufferView(&decoded));
         *top = indicated == nullptr && prAsciiEqualsFold(prTextBufferView(&decoded), "top");
@@ -1139,6 +1160,11 @@ void htmlWindowScrollToFragment(PrHtmlWindow* window) {
 
 PrStatus htmlWindowNavigate(PrHtmlWindow* window, PrHtmlWindow* source, PrUrl* url, PrHtmlHistoryHandling handling,
         PrFetchReferrerPolicy referrerPolicy) {
+    // html/#navigate: a source that sandboxing does not allow to navigate the window navigates nowhere.
+    if (!htmlWindowAllowedToNavigate(source, window)) {
+        prUrlDestroy(url);
+        return PrStatus_NotAllowed;
+    }
     PrDomDocument* document = window->document;
     PrRawString before = prUrlSerialize(document->url, PrUrlSerialization_ExcludeFragment);
     PrRawString after = prUrlSerialize(url, PrUrlSerialization_ExcludeFragment);

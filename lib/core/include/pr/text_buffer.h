@@ -26,8 +26,9 @@ typedef struct PrTextBuffer {
 } PrTextBuffer;
 
 // Reserves room for `size` more bytes, so that appending them does not grow the buffer. Growth at least doubles the
-// capacity, so building text one append at a time copies each byte once, amortized.
-void prTextBufferReserve(PrTextBuffer* buffer, uint32_t size);
+// capacity, so building text one append at a time copies each byte once, amortized. A buffer holds at most UINT32_MAX
+// bytes: growing past that ends the process, as running out of memory does.
+void prTextBufferReserve(PrTextBuffer* buffer, size_t size);
 
 // Appends `text`, bytes read as UTF-8, and replaces each maximal subpart of an ill-formed sequence, as prUtf8Decode
 // consumes it, with kPrUtf8Replacement, so that what it appends is UTF-8. A surrogate's three bytes are ill formed
@@ -60,7 +61,7 @@ static inline void prTextBufferAppend(PrTextBuffer* buffer, PrStringView text) {
     if (text.size == 0)
         return;
     if (text.size > buffer->capacity - buffer->size)
-        prTextBufferReserve(buffer, PR_VALUE_CAST(uint32_t, text.size));
+        prTextBufferReserve(buffer, text.size);
     prMemCopy(buffer->data + buffer->size, text.data, text.size);
     buffer->size += PR_VALUE_CAST(uint32_t, text.size);
 }
@@ -70,7 +71,7 @@ static inline void prTextBufferInsert(PrTextBuffer* buffer, uint32_t at, PrStrin
     if (text.size == 0)
         return;
     if (text.size > buffer->capacity - buffer->size)
-        prTextBufferReserve(buffer, PR_VALUE_CAST(uint32_t, text.size));
+        prTextBufferReserve(buffer, text.size);
     prMemMove(buffer->data + at + text.size, buffer->data + at, buffer->size - at);
     prMemCopy(buffer->data + at, text.data, text.size);
     buffer->size += PR_VALUE_CAST(uint32_t, text.size);
@@ -125,11 +126,12 @@ static inline void prTextBufferAsciiUpper(PrTextBuffer* buffer) {
 }
 
 // Sets the size of the text to `size`, growing the storage if it is larger than the capacity, so that a writer can fill
-// the bytes in place. Bytes past the old size are uninitialized.
-static inline void prTextBufferResize(PrTextBuffer* buffer, uint32_t size) {
+// the bytes in place. Bytes past the old size are uninitialized. A size past UINT32_MAX ends the process
+// (prTextBufferReserve).
+static inline void prTextBufferResize(PrTextBuffer* buffer, size_t size) {
     if (size > buffer->capacity)
         prTextBufferReserve(buffer, size - buffer->size);
-    buffer->size = size;
+    buffer->size = PR_VALUE_CAST(uint32_t, size);
 }
 
 // Empties the text and keeps its storage.
