@@ -18,3 +18,6 @@ function run() {
         total += v + key.length;
     return total + set.size;
 }
+
+// What run() returns, which js_bench checks before it measures.
+var checksum = 3503190;

@@ -1,55 +1,28 @@
-// The page host's engine on lib/js (script_engine.h), with the bindings that lib/html/js runs pages with. Each realm's
-// functions have a Binding of their realm as their context.
+// The page host's engine (script_engine.h). Each realm's functions have a ScriptBinding of their realm as their
+// context.
 
-#include "tools/shell/script_engine_js.h"
+#include "tools/shell/script_engine.h"
 
 #include "pr/count_of.h"
-#include "pr/html_js.h"
 #include "pr/raw_string.h"
 #include "pr/text_buffer.h"
 
 #include "tools/harness/harness.h"
-
-#include <deque>
-#include <map>
-#include <string>
-#include <vector>
 
 using namespace harness;
 using namespace pr;
 
 namespace page_host {
 
-namespace {
-
-class JsEngine;
-
-// What a realm's functions are called with: the engine, and the page whose window the realm has, if any.
-struct Binding {
-    JsEngine* engine;
+struct ScriptBinding {
+    ScriptEngine* engine;
     Page* PR_NULLABLE page;
 };
 
-class JsEngine final : public ScriptEngine {
-public:
-    explicit JsEngine(ScriptShell* shell);
-    ~JsEngine() override;
+namespace {
 
-    PrHtmlHost host(const PrHtmlHost& host, bool scripting) override;
-    bool checkpoint() override;
-    bool run(ScriptRealm PR_NULLABLE realm, PrStringView source, PrStringView name) override;
-    void resolveInput(Page* page) override;
-    void dropInput(Page* page) override;
-    void collectAlways() override;
-
-    ScriptShell* shell;
-    PrHtmlJsEngine* engine = nullptr;
-    std::vector<std::unique_ptr<Binding>> bindings;
-    std::map<Page*, std::deque<PrJsRoot*>> inputs;  // the promises of each page's pending sendInputs, oldest first
-};
-
-Binding* bindingOf(void* PR_NULLABLE context) {
-    return static_cast<Binding*>(context);
+ScriptBinding* bindingOf(void* PR_NULLABLE context) {
+    return static_cast<ScriptBinding*>(context);
 }
 
 // Reads argument `index` as text, as prJsValueToString does.
@@ -120,7 +93,7 @@ bool counters(void* PR_NULLABLE, PrJsCall* call) {
 
 // stopRun(): marks the page as done.
 bool stopRun(void* PR_NULLABLE context, PrJsCall*) {
-    Binding* binding = bindingOf(context);
+    ScriptBinding* binding = bindingOf(context);
     if (binding->page != nullptr)
         binding->engine->shell->stopPage(binding->page);
     return true;
@@ -129,7 +102,7 @@ bool stopRun(void* PR_NULLABLE context, PrJsCall*) {
 // sendInput(events): passes the events to the shell as JSON, and returns a promise that it resolves once the shell has
 // dispatched them.
 bool sendInput(void* PR_NULLABLE context, PrJsCall* call) {
-    Binding* binding = bindingOf(context);
+    ScriptBinding* binding = bindingOf(context);
     PrJsRealm* realm = prJsCallRealm(call);
     if (prJsCallArgCount(call) < 1 || binding->page == nullptr)
         return prJsThrowError(realm, PrJsErrorKind_TypeError, "sendInput takes a list of events in a page");
@@ -175,16 +148,16 @@ constexpr PrJsMember kShellFunctions[] = {
 };
 
 bool waitForModule(void* PR_NULLABLE context, double delay) {
-    return static_cast<JsEngine*>(context)->shell->waitForModule(delay);
+    return static_cast<ScriptEngine*>(context)->shell->waitForModule(delay);
 }
 
 // Gives a realm the shell's functions, and tells the shell.
 void realmOpened(void* PR_NULLABLE context, PrJsRealm* realm, PrHtmlPage* PR_NULLABLE htmlPage,
         void* PR_NULLABLE hostContext) {
-    JsEngine* engine = static_cast<JsEngine*>(context);
+    ScriptEngine* engine = static_cast<ScriptEngine*>(context);
     Page* page = static_cast<Page*>(hostContext);
-    engine->bindings.push_back(std::make_unique<Binding>(Binding{.engine = engine, .page = page}));
-    Binding* binding = engine->bindings.back().get();
+    engine->bindings.push_back(std::make_unique<ScriptBinding>(ScriptBinding{.engine = engine, .page = page}));
+    ScriptBinding* binding = engine->bindings.back().get();
     PrJsHeap* heap = prJsRealmHeap(realm);
     uint32_t scope = prJsScopeBegin(heap);
     prJsObjectDefineMembers(realm, prJsRealmGlobal(realm), kShellFunctions, uint32_t(countOf(kShellFunctions)), binding);
@@ -207,10 +180,12 @@ void printConsole(void* PR_NULLABLE, PrJsRealm*, PrHtmlJsConsoleLevel, uint32_t 
 }
 
 bool interrupt(void* PR_NULLABLE context) {
-    return static_cast<JsEngine*>(context)->shell->pastDeadline();
+    return static_cast<ScriptEngine*>(context)->shell->pastDeadline();
 }
 
-JsEngine::JsEngine(ScriptShell* shell) : shell(shell) {
+} // namespace
+
+ScriptEngine::ScriptEngine(ScriptShell* shell) : shell(shell) {
     PrHtmlJsEngineDesc desc = {
         .context = this,
         .realmOpened = realmOpened,
@@ -222,7 +197,7 @@ JsEngine::JsEngine(ScriptShell* shell) : shell(shell) {
     prJsHeapSetInterrupt(prHtmlJsEngineHeap(engine), interrupt, this);
 }
 
-JsEngine::~JsEngine() {
+ScriptEngine::~ScriptEngine() {
     for (auto& [page, promises] : inputs) {
         for (PrJsRoot* promise : promises)
             prJsRootDestroy(promise);
@@ -231,20 +206,20 @@ JsEngine::~JsEngine() {
     prHtmlJsEngineDestroy(engine);
 }
 
-PrHtmlHost JsEngine::host(const PrHtmlHost& host, bool scripting) {
+PrHtmlHost ScriptEngine::host(const PrHtmlHost& host, bool scripting) {
     return prHtmlJsEngineHost(engine, &host, scripting);
 }
 
-bool JsEngine::checkpoint() {
+bool ScriptEngine::checkpoint() {
     return prHtmlJsEngineCheckpoint(engine);
 }
 
-bool JsEngine::run(ScriptRealm PR_NULLABLE realm, PrStringView source, PrStringView name) {
-    PrJsRealm* target = realm != nullptr ? static_cast<PrJsRealm*>(realm) : prHtmlJsEngineRealm(engine);
+bool ScriptEngine::run(PrJsRealm* PR_NULLABLE realm, PrStringView source, PrStringView name) {
+    PrJsRealm* target = realm != nullptr ? realm : prHtmlJsEngineRealm(engine);
     return prHtmlJsEngineRun(engine, target, source, name);
 }
 
-void JsEngine::resolveInput(Page* page) {
+void ScriptEngine::resolveInput(Page* page) {
     std::map<Page*, std::deque<PrJsRoot*>>::iterator found = inputs.find(page);
     if (found == inputs.end() || found->second.empty())
         return;
@@ -258,7 +233,7 @@ void JsEngine::resolveInput(Page* page) {
     prJsScopeEnd(heap, scope);
 }
 
-void JsEngine::dropInput(Page* page) {
+void ScriptEngine::dropInput(Page* page) {
     std::map<Page*, std::deque<PrJsRoot*>>::iterator found = inputs.find(page);
     if (found == inputs.end())
         return;
@@ -267,14 +242,8 @@ void JsEngine::dropInput(Page* page) {
     inputs.erase(found);
 }
 
-void JsEngine::collectAlways() {
+void ScriptEngine::collectAlways() {
     prJsHeapSetCollectAlways(prHtmlJsEngineHeap(engine), true);
-}
-
-} // namespace
-
-std::unique_ptr<ScriptEngine> scriptEngineJsCreate(ScriptShell* shell) {
-    return std::make_unique<JsEngine>(shell);
 }
 
 } // namespace page_host

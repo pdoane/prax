@@ -8,9 +8,8 @@ target_link_libraries(image_bench PRIVATE prax::compress_select prax::image_sele
 # ./dev.sh bench numbers runs.
 pr_harness(number_bench prax::core_cpp number_bench.cpp)
 
-# What running JavaScript costs in lib/js, beside QuickJS on the same scripts, which ./dev.sh bench js runs.
+# What running JavaScript costs in lib/js, which ./dev.sh bench js runs.
 pr_harness(js_bench prax::js js_bench.cpp)
-target_link_libraries(js_bench PRIVATE prax::quickjs)
 
 # The reference libraries of Deflate and Brotli, which compress_bench compares lib/compress with, built from their
 # sources for the development build alone: zlib without its gzip file functions, and Brotli's decoder and encoder.

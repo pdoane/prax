@@ -62,7 +62,7 @@ class RulingsTests(unittest.TestCase):
         self.assertEqual(self.check("a build\nb cut\n", features), [])
         self.assertEqual(self.check("a build\n", features), ["b has no ruling"])
         self.assertEqual(self.check("a build\nb maybe\n", features)[0],
-                         "a line is a feature and one of build, cut, open, quickjs")
+                         "a line is a feature and one of build, cut, js, open")
         self.assertEqual(self.check("a build\nb cut\na open\n", features), ["a is ruled twice"])
         self.assertEqual(self.check("a build\nb cut\ngone open\n", features),
                          ["gone is not a feature of web-features 1.0.0"])

@@ -3,8 +3,8 @@
 Prax is licensed under either of the MIT License (`LICENSE-MIT`) or the Apache License, Version 2.0
 (`LICENSE-APACHE`). Its sources also include material copied from or derived from the works below, which stays under
 its own license. Each entry names the work, where its material is in this repository, and the license it is used
-under; the license texts follow. Dependencies that the build fetches into `third_party` (FreeType, HarfBuzz, QuickJS
-and the others) are not part of this repository and carry their own notices.
+under; the license texts follow. Dependencies that the build fetches into `third_party` (FreeType, HarfBuzz and
+the others) are not part of this repository and carry their own notices.
 
 ## Unicode data
 
@@ -112,13 +112,6 @@ Apache License, Version 2.0, and the Boost Software License, Version 1.0.
 `patches/mimalloc` holds changes to mimalloc (https://github.com/microsoft/mimalloc) with lines of its source.
 
 Copyright (c) 2018-2025 Microsoft Corporation, Daan Leijen. Used under the MIT License (below).
-
-## QuickJS
-
-`patches/quickjs` holds changes to QuickJS (https://github.com/quickjs-ng/quickjs) with lines of its source.
-
-Copyright (c) 2017-2026 Fabrice Bellard, Copyright (c) 2017-2024 Charlie Gordon, Copyright (c) 2023-2026 Ben
-Noordhuis. Used under the MIT License (below).
 
 ## Taffy
 
@@ -308,7 +301,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-For webref, fast_float, QuickJS, Taffy and EmojiFonts, each with its copyright notice above.
+For webref, fast_float, Taffy and EmojiFonts, each with its copyright notice above.
 
 ```
 Permission is hereby granted, free of charge, to any person obtaining a copy

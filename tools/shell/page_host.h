@@ -53,13 +53,6 @@ struct Page;
 // The state of a host: its script runtime, event loop, network, fonts and pages.
 struct HostState;
 
-// The engines that a host can run pages on (script_engine.h).
-enum {
-    ScriptEngineKind_QuickJs,
-    ScriptEngineKind_Js,
-};
-typedef uint8_t ScriptEngineKind;
-
 // Whether a page is loaded to be captured, as a reftest or its reference.
 enum {
     Capture_None,
@@ -242,9 +235,6 @@ public:
     // Returns true if the run's deadline (setTimeout) has passed on the system's clock, as a script that it interrupted
     // finds.
     bool pastDeadline() const;
-
-    // Runs the pages on `kind`'s engine, lib/js until this is called. Call it before any page loads.
-    void setScriptEngine(ScriptEngineKind kind);
 
     // Makes the engine collect at every safepoint, from here and in every engine that the host starts after
     // (ScriptEngine::collectAlways).

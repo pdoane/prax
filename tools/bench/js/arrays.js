@@ -17,3 +17,6 @@ function run() {
     total += values.indexOf(sorted[1500]) + values.concat(queue).length;
     return total;
 }
+
+// What run() returns, which js_bench checks before it measures.
+var checksum = 69292;

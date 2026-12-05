@@ -3,7 +3,7 @@
 // ./dev.sh bench selectors runs this and prints its rows beside the rows that pr_shell reports. Each case is the one
 // that tools/bench/scripts/selectors.js names. It runs through C the query that the page runs through the DOM, on the
 // same document, batched and measured the same way. The difference between the two rows is therefore the cost of the
-// binding and QuickJS. The document belongs to a browsing context, as the page's does, with no scripting.
+// binding and lib/js. The document belongs to a browsing context, as the page's does, with no scripting.
 //
 // Usage: selector_bench [case]
 //

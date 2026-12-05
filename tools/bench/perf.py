@@ -464,34 +464,18 @@ def all_benches():
 # ab
 
 
-def runner_args(bench, extra):
-    """Returns the arguments of `extra` that the runner of `bench` takes: --engine only reaches a scripted benchmark,
-    whose runner chooses pr_shell's script engine with it."""
-    if bench.scripted:
-        return list(extra)
-    out = []
-    arguments = iter(extra)
-    for argument in arguments:
-        if argument == "--engine":
-            next(arguments, None)
-        else:
-            out.append(argument)
-    return out
-
-
 def ab(names, base_bin, base_name, current_bin, runs, threshold, everything, extra):
     """Runs each benchmark's runner on the base binaries and the current binaries in turn, `runs` times each, and
     reports what changed."""
     os.makedirs(AB, exist_ok=True)
     assessments = []
     for name in names or all_benches():
-        bench_extra = runner_args(registry.BY_NAME[name], extra)
         sides = {"base": [], "current": []}
         failed = None
         for index in range(runs):
             for side, directory in (("base", base_bin), ("current", current_bin)):
                 out = os.path.join(AB, "%s-%s-%d.json" % (name, side, index))
-                results = run_runner(name, directory, out, bench_extra, "%s %d/%d" % (side, index + 1, runs))
+                results = run_runner(name, directory, out, extra, "%s %d/%d" % (side, index + 1, runs))
                 if results is None:
                     failed = "the %s run failed" % side
                     break
@@ -510,7 +494,7 @@ def scripted_named(names):
     return benches
 
 
-def kept(benches, directory, count, engine=None):
+def kept(benches, directory, count):
     """Prints what `count` runs of each case keep allocated (scripted.kept). The numbers must stay flat as the count
     grows. A number that grows is a leak."""
     for bench in benches:
@@ -521,14 +505,13 @@ def kept(benches, directory, count, engine=None):
             sys.exit(problem)
         print("%s: kept over %d runs" % (bench.name, count))
         print(common.text_table(["case", "kept KB"], [[name, "%.0f" % (size / 1024)]
-                                                       for name, size in scripted.kept(bench, directory, count, engine)]))
+                                                       for name, size in scripted.kept(bench, directory, count)]))
         print()
 
 
-def case_args(name, case, directory, runs=1000000, engine=None):
+def case_args(name, case, directory, runs=1000000):
     """Returns the pr_shell arguments that run case `case` of the scripted benchmark `name` `runs` times without
-    measuring, using a prelude written under `directory`, on the script engine `engine` or the benchmark's
-    (scripted.engine_args). A profile of one case runs these arguments."""
+    measuring, using a prelude written under `directory`. A profile of one case runs these arguments."""
     bench = scripted_named([name])[0]
     if not bench.cases:
         sys.exit("%s: its cases do not run alone" % name)
@@ -537,4 +520,4 @@ def case_args(name, case, directory, runs=1000000, engine=None):
         sys.exit(problem)
     path = scripted.prelude(bench, directory, False, {"name": case, "runs": runs})
     page = os.path.join(common.ROOT, scripted.SHELL_PAGE)
-    return scripted.engine_args(engine) + ["--prelude", path, "--html", page]
+    return ["--prelude", path, "--html", page]

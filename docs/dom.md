@@ -111,8 +111,8 @@ found before the threads start, so that the lookups made for states write nothin
 
 ## JavaScript bindings
 
-Script runs the web's own tests and pages: WPT, the tools and the browser example. lib/js is the engine, and the
-bindings are written for it. QuickJS's layers remain only for comparison, behind `pr_shell --engine quickjs`.
+Script runs the web's own tests and pages: WPT, the tools and the browser example. lib/js is the engine
+([js.md](js.md)), and the bindings are written for it.
 
 - Script reaches the engine only through the C API (`pr/js.h`). Bindings are written by hand in each module's script
   layer, `lib/<module>/js`, against public headers. A layer's own API is C as well. There are no `.js` sources.
@@ -127,7 +127,7 @@ bindings are written for it. QuickJS's layers remain only for comparison, behind
   follows. Nothing mirrors the DOM's ownership in script references, so moves need no notice.
 - lib/dom holds every node that pending work will give to script again. A wrapper that a collection frees while it
   holds state reports it (`freedFn`), so a missed hold shows up in a debug build rather than as lost state.
-- Core's toolkit (`pr/js_binding.h`) builds member tables and the call's conversions. Web IDL's
+- lib/js's toolkit (`pr/js_binding.h`) builds member tables and the call's conversions. Web IDL's
   (`pr/webidl_js_binding.h`) defines interfaces as Web IDL specifies: interface objects, legacy platform objects,
   iterables, setlike and maplike, and the conversions of arguments. An object's class is the most specific class that
   describes its handle. A module adds a classifier to the classes that it derives from (HTML adds one on `Element`).

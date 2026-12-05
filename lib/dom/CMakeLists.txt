@@ -40,13 +40,6 @@ pr_library(dom_js INCLUDE js/include
 target_link_libraries(pr_dom_js PUBLIC prax::dom prax::js prax::webidl_js_cpp PRIVATE prax::webidl_js prax::core_cpp)
 pr_headers(pr_dom_js PUBLIC js_cpp/include)
 
-pr_library(dom_quickjs INCLUDE quickjs/include
-    quickjs/src/dom_geometry_quickjs.cpp
-    quickjs/src/dom_quickjs.cpp
-)
-target_link_libraries(pr_dom_quickjs PUBLIC prax::dom prax::quickjs prax::core_quickjs_cpp
-                                     prax::webidl_quickjs_cpp)
-
 if (PR_DEVELOP)
     pr_module_tests(dom
         tests/test_collection.cpp
@@ -69,10 +62,5 @@ if (PR_DEVELOP)
     )
     target_link_libraries(dom_js_tests PRIVATE prax::html prax::webidl_js)
 
-    pr_module_tests(dom_quickjs
-        quickjs/tests/test_exception_quickjs.cpp
-        quickjs/tests/test_unscopables_quickjs.cpp
-    )
-    target_link_libraries(dom_quickjs_tests PRIVATE prax::css_quickjs prax::core_quickjs_cpp prax::webidl_quickjs_cpp)
     pr_add_test(dom_js_callbacks COMMAND pr_shell --html ${CMAKE_CURRENT_SOURCE_DIR}/tests/callback.html)
 endif()

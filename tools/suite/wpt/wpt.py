@@ -62,9 +62,6 @@ positions fall on halves and quarters of a pixel. A run at another ratio leaves 
 renders on one, instead of the cpu renderer, where a reftest's test and references are drawn by the same renderer. A run
 on it leaves the scoreboard alone.
 
---engine quickjs runs every page's scripts on QuickJS instead of lib/js (pr_shell --engine), to compare the engines on
-the same selection. A run on it leaves the scoreboard alone.
-
 A plain run of the default build's shell writes its suite's table in suites/wpt/scoreboard.md, and a run of modules
 writes those modules' rows of it, whose selection is a plain run's. The table gives each module's files that are
 complete or excused, its tests passed and its pass rate, and the total, which is the sum of the rows. The scoreboard is
@@ -1425,8 +1422,6 @@ def main():
     ap.add_argument("--gc-stress", action="store_true",
                     help="have lib/js collect at every safepoint, which checks each collection's marks in a build "
                          "with assertions; it leaves the scoreboard alone")
-    ap.add_argument("--engine", default="js", choices=("js", "quickjs"),
-                    help="the engine that runs the pages' scripts: js, lib/js, unless given, or quickjs")
     ap.add_argument("--renderer", default="cpu", metavar="NAME",
                     help="the renderer of lib/draw that renders pages, cpu unless given; a run on another renderer "
                          "leaves the scoreboard alone")
@@ -1450,11 +1445,7 @@ def main():
         SETUP.extend(["--pixel-ratio", "%g" % args.pixel_ratio])
     if args.renderer != "cpu":
         SETUP.extend(["--renderer", args.renderer])
-    if args.engine != "js":
-        SETUP.extend(["--engine", args.engine])
     if args.gc_stress:
-        if args.engine != "js":
-            sys.exit("--gc-stress needs lib/js, not --engine quickjs")
         SETUP.append("--gc-stress")
         args.diagnostic = True
     FUZZY_OVERRIDES = corpus.read_fuzzy_overrides(FUZZY_FILE)
@@ -1683,7 +1674,7 @@ def main():
             print("  %s\n      %s" % (page, verify_failures[page]))
     # Only a plain run of the default build, or of some of its modules, writes the scoreboard, because the scoreboard
     # measures that run's selection under that build's deadlines.
-    plain = not (args.match or args.all or args.raw or TEXT or args.renderer != "cpu" or args.engine != "js"
+    plain = not (args.match or args.all or args.raw or TEXT or args.renderer != "cpu"
                  or (args.pixel_ratio is not None and args.pixel_ratio != 1))
     if plain and not results.voided and os.path.abspath(args.binary) == corpus.binary("pr_shell", corpus.DEFAULT):
         table = {module: score(counts) for module, counts in modules.items() if counts["files"]}

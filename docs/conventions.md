@@ -9,8 +9,8 @@ code in the style of the reference at the end of this file.
 ```
 lib/<module>/include/pr/          public C headers, included as "pr/<name>.h"
 lib/<module>/src                  implementation, included as "<module>/src/<name>.h", namespace pr_impl
-lib/<module>/<layer>/             the module's layer for a language: a C layer such as quickjs, or a C++ layer such
-                                  as cpp or quickjs_cpp. A layer is laid out like a module, with public headers in
+lib/<module>/<layer>/             the module's layer for a language: a C layer such as js, or a C++ layer such as
+                                  cpp or js_cpp. A layer is laid out like a module, with public headers in
                                   include/pr/, src and tests
 lib/<module>/tests                one doctest binary per module, plus one C translation unit of the public headers
 lib/<module>/backends/<backend>/  a backend of the module's interface, with public headers only. It builds the
@@ -34,19 +34,19 @@ tools/harness/                    code shared by the harnesses, the tools and th
 
 - The C API is the foundation. Each language sits on top of it in a layer with its own library,
   `lib/<module>/<layer>/`, and its own public headers. A script layer is named for the engine it targets:
-  `lib/dom/quickjs` is the DOM's QuickJS binding. A binding's API is C, implemented in C++. Its names carry the layer's
-  tag, `Js`, followed by the module's tag (`prJsDomBind`).
+  `lib/dom/js` is the DOM's binding to lib/js. A binding's API is C, implemented in C++. Its names carry the module's
+  tag followed by the layer's, `Js` (`prDomJsAbortSignal`).
 - A C++ layer is named for its language with `cpp`, and it is the only kind of layer with C++ public headers.
-  `lib/core/cpp` is the toolkit that every implementation is written with. `lib/core/quickjs_cpp` and
-  `lib/webidl/quickjs_cpp` are the toolkits for writing QuickJS layers. Every other public header is C. C++
+  `lib/core/cpp` is the toolkit that every implementation is written with. `lib/js/js_cpp` and
+  `lib/webidl/js_cpp` are the toolkits for writing lib/js layers. Every other public header is C. C++
   conveniences for a C type that need constructors or friends on the type stay in its C header under `__cplusplus`.
 - The C++ API is in namespace `pr`, and the implementation is in `pr_impl`. `pr/base.h` makes `pr` visible in
   `pr_impl`, so implementation code names the C++ API without a qualifier. So does code with a using-directive for
   `pr_impl`. Applications, under `examples`, `apps` and `tools`, use `pr` and never name `pr_impl` (`lint.py`,
   `application-namespace`). Code shared among tools has its own namespace, such as `harness`.
 - A binding reaches every module, including its own, through public headers. The only implementation headers it
-  includes are its own layer's (`lint.py`, `binding-include`). The QuickJS layers build on two toolkits: core's
-  (`lib/core/quickjs_cpp`), which wraps native handles as JS objects, and Web IDL's (`lib/webidl/quickjs_cpp`), which
+  includes are its own layer's (`lint.py`, `binding-include`). The lib/js layers build on two toolkits: lib/js's
+  (`lib/js/js_cpp`), which builds member tables and a call's conversions, and Web IDL's (`lib/webidl/js_cpp`), which
   binds interfaces as Web IDL specifies.
 - An implementation is C++, except a source that must be C, such as an interpreter whose handlers tail-call each
   other, which MSVC compiles as tail calls only in C. Such a source is `<name>.c`, and its header `<name>.h` beside it
@@ -101,7 +101,7 @@ tools/harness/                    code shared by the harnesses, the tools and th
 | implementation | `pr_impl::`. Every module's implementation shares this namespace, so a function or type declared in an internal header begins with a word that belongs to its module (`layoutBlock`, `CssValue`, not `css::Value`). That word is the module's tag, a backend's name (`cpuShade`), or a format that the module reads (`sfntOpen`, `pngDecode`). `lint.py` checks it (`module-word`). Otherwise it is named like a public function, without `pr` |
 | C++ API | `pr::`, in the public headers of a C++ layer and the sources that implement them. A source of the C++ API is one `pr` block, with its anonymous namespace inside it |
 | file-local | no prefix, in one anonymous namespace per file |
-| binding | `js` prefix inside a binding and in the QuickJS toolkits. A binding's C API is `prJs<Tag>`, as in `PrJsHtmlEngine` |
+| binding | `js` in the names inside a binding and in the lib/js toolkits. A binding's C API is `pr<Tag>Js`, as in `PrHtmlJsEngine` |
 | predicates | `Is` + adjective, `Has` + noun, or a third-person verb (`prIRectContains`). In an immediate-mode UI, a query about an event in the current frame is a past participle (`prUiClicked`) |
 | structures | `Desc` holds what a call cannot proceed without, such as a handle, an extent or a name, and is never null. Every member of `Options` has a default: it has a `Default` function, and null means the defaults. `Info` is reported. A `Desc` whose neutral value is not all zeros has a `Default` function too. A call takes a `Desc` or `Options` by `const` pointer, whatever its size |
 | width and height | `extent`. A `size` is one number |

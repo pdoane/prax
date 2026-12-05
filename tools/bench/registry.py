@@ -186,7 +186,7 @@ BENCHES = [
           "operations, and recursive and indirect calls",
           ["wasm_bench"], run=engine.wasm_engines, options=engine.wasm_engines_options,
           sources=[os.path.join(common.ROOT, "tools", "bench", "wasm_bench.cpp")]),
-    Bench("js", "scripts run in lib/js and in QuickJS: calls, loops, objects, classes, closures, arrays, strings, "
+    Bench("js", "scripts run in lib/js: calls, loops, objects, classes, closures, arrays, strings, "
           "regular expressions, JSON, Map and Set, iteration and allocation",
           ["js_bench"], run=engine.js, options=engine.js_options,
           sources=[os.path.join(common.ROOT, "tools", "bench", "js_bench.cpp")] + engine.js_scripts()),

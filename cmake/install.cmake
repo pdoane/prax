@@ -25,7 +25,7 @@ set(PR_PACKAGE_DEPENDENCIES "")
 if (PR_TLS_OPENSSL)
     string(APPEND PR_PACKAGE_DEPENDENCIES "find_dependency(OpenSSL 3...<4)\n")
 endif()
-if (TARGET pr_quickjs)
+if (UNIX)
     string(APPEND PR_PACKAGE_DEPENDENCIES "find_dependency(Threads)\n")
 endif()
 

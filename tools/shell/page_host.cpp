@@ -49,8 +49,7 @@
 #include "tools/harness/harness.h"
 #include "tools/shell/capture_fetcher.h"
 #include "tools/shell/document_files.h"
-#include "tools/shell/script_engine_js.h"
-#include "tools/shell/script_engine_quickjs.h"
+#include "tools/shell/script_engine.h"
 #include "tools/shell/server_control.h"
 
 #include <algorithm>
@@ -104,7 +103,7 @@ class HostShell final : public ScriptShell {
 public:
     HostState* state = nullptr;
 
-    void realmOpened(Page* PR_NULLABLE page, ScriptRealm realm, PrHtmlPage* PR_NULLABLE htmlPage) override;
+    void realmOpened(Page* PR_NULLABLE page, PrJsRealm* realm, PrHtmlPage* PR_NULLABLE htmlPage) override;
     void stopPage(Page* page) override;
     bool sendInput(Page* page, PrStringView events, std::string* error) override;
     bool pastDeadline() override;
@@ -114,7 +113,6 @@ public:
 struct HostState {
     bool timedOut = false;      // the run passed its timeout, so painting waits for no more of the network
 
-    ScriptEngineKind engineKind = ScriptEngineKind_Js;
     bool collectAlways = false;             // the engine collects at every safepoint (PageHost::collectAlways)
     HostShell shell;
     std::unique_ptr<ScriptEngine> engine;   // runs the pages' scripts, and the host's own outside any page
@@ -253,7 +251,7 @@ struct PendingInput {
 };
 
 struct Page {
-    ScriptRealm PR_NULLABLE realm; // the realm of the page's window, or null while no window is open
+    PrJsRealm* PR_NULLABLE realm;  // the realm of the page's window, or null while no window is open
     std::string name;              // what load was given, or the name of the page whose iframe holds the page
     std::string url;               // the URL that the page loads at
     HostState* host;
@@ -286,7 +284,7 @@ namespace {
 // Runs the script file in `realm`, or in the engine's realm outside any page if it is null. Returns false, saying why
 // on stderr, if the file cannot be read, or if the script throws outside a window, which reports an author's exception
 // to itself.
-bool runFile(HostState& s, ScriptRealm PR_NULLABLE realm, const char* path) {
+bool runFile(HostState& s, PrJsRealm* PR_NULLABLE realm, const char* path) {
     PrTextBuffer text = {};
     bool ok = harnessReadFile(&text, path);
     if (ok)
@@ -958,10 +956,7 @@ bool readInputEvent(const PrJson* json, PrJsonValueIndex value, InputEvent* out)
 // time, as pages expect. The network outlives the run.
 void startRun(HostState& s) {
     s.shell.state = &s;
-    if (s.engineKind == ScriptEngineKind_Js)
-        s.engine = scriptEngineJsCreate(&s.shell);
-    else
-        s.engine = scriptEngineQuickJsCreate(&s.shell);
+    s.engine = std::make_unique<ScriptEngine>(&s.shell);
     if (s.collectAlways)
         s.engine->collectAlways();
     s.deadline = -1;
@@ -1154,7 +1149,7 @@ void HostShell::stopPage(Page* page) {
 }
 
 // A page's realm runs the preludes, once its global is its window.
-void HostShell::realmOpened(Page* PR_NULLABLE page, ScriptRealm realm, PrHtmlPage* PR_NULLABLE htmlPage) {
+void HostShell::realmOpened(Page* PR_NULLABLE page, PrJsRealm* realm, PrHtmlPage* PR_NULLABLE htmlPage) {
     if (page == nullptr)
         return;
     page->realm = realm;
@@ -1376,15 +1371,6 @@ void PageHost::collectAlways() {
     s.collectAlways = true;
     if (s.engine != nullptr)
         s.engine->collectAlways();
-}
-
-void PageHost::setScriptEngine(ScriptEngineKind kind) {
-    HostState& s = *state_;
-    if (s.engineKind == kind)
-        return;
-    stopRun(s);
-    s.engineKind = kind;
-    startRun(s);
 }
 
 Page* PR_NULLABLE PageHost::load(const std::string& location, Capture capture) {

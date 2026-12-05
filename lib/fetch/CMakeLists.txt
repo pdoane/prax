@@ -1,4 +1,4 @@
-# Fetch: the interface, the backends that the build turns on, and its QuickJS layer.
+# Fetch: the interface, the backends that the build turns on, and its lib/js layer.
 pr_library(fetch INCLUDE include
     src/fetch.cpp
     src/fetch_api.cpp
@@ -23,14 +23,6 @@ pr_library(fetch_js INCLUDE js/include
 target_link_libraries(pr_fetch_js PUBLIC prax::fetch prax::js prax::dom_js
                                   PRIVATE prax::core_cpp prax::dom prax::url prax::url_js prax::webidl_js
                                           prax::webidl_js_cpp)
-
-pr_library(fetch_quickjs INCLUDE quickjs/include
-    quickjs/src/fetch_blob_quickjs.cpp
-    quickjs/src/fetch_quickjs.cpp
-)
-target_link_libraries(pr_fetch_quickjs PUBLIC prax::fetch prax::quickjs PRIVATE prax::charset prax::dom
-                                       prax::dom_quickjs prax::url prax::url_quickjs prax::webidl_quickjs_cpp
-                                       prax::core_quickjs_cpp)
 
 if (PR_DEVELOP)
     pr_module_tests(fetch

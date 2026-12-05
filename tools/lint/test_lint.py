@@ -30,7 +30,7 @@ class Discovery(unittest.TestCase):
                            f'lib/{module}/tests/support.h']
                 sources = [f'lib/{module}/src/runtime.cpp',
                            f'lib/{module}/tests/harness.cpp']
-                bindings = [f'lib/{module}/quickjs/src/api.h', f'lib/{module}/quickjs/src/api.cpp']
+                bindings = [f'lib/{module}/js/src/api.h', f'lib/{module}/js/src/api.cpp']
                 files = {path: '// Missing pragma once.\n' for path in headers}
                 files[public] = ('// Missing pragma once.\nPR_ASSUME_NONNULL_BEGIN\n'
                                  f'typedef struct Pr{tag.capitalize()}Api Pr{tag.capitalize()}Api;\n'
@@ -38,7 +38,7 @@ class Discovery(unittest.TestCase):
                 files.update({path: 'namespace pr_impl {\nvoid run() { new Object; }\n}\n'
                               for path in sources + bindings})
                 # A unit test is checked as every other source is.
-                files[f'lib/{module}/quickjs/src/api.h'] = (
+                files[f'lib/{module}/js/src/api.h'] = (
                     '#pragma once\nPR_ASSUME_NONNULL_BEGIN\n'
                     'namespace pr_impl {\n// Allocates.\nvoid jsRun() { new Object; }\n}\n'
                     'PR_ASSUME_NONNULL_END\n')
@@ -67,7 +67,7 @@ class Discovery(unittest.TestCase):
 class BindingConventions(unittest.TestCase):
     def test_multiple_anonymous_namespaces_are_rejected(self):
         report = lint.Report()
-        lint.check_anonymous_namespace(report, os.path.join(lint.ROOT, 'lib/webidl/quickjs_cpp/src/webidl_quickjs.cpp'),
+        lint.check_anonymous_namespace(report, os.path.join(lint.ROOT, 'lib/webidl/js_cpp/src/webidl_js_binding.cpp'),
                                        'namespace {\n}\nnamespace {\n}\n')
         self.assertEqual([rule for _, _, rule, _ in report.problems], ['anonymous-namespace'])
 
@@ -414,8 +414,8 @@ class Namespaces(unittest.TestCase):
 
     def test_a_parameter_is_not_named_self(self):
         for source in ('void a(PrNode* self);\n', 'void a(int x, const PrNode* PR_NULLABLE self, int y) {}\n',
-                       'auto a = [](JSValueConst self) {};\n', 'void a(JSContext* ctx, JSValueConst thisValue);\n',
-'void a(int x,\n    PrNode* self);\n',
+                       'auto a = [](PrJsValue self) {};\n', 'void a(PrJsRealm* realm, PrJsValue thisValue);\n',
+                       'void a(int x,\n    PrNode* self);\n',
                        'void a(void (*visit)(PrNode* self));\n', 'void a(bool self = false);\n'):
             self.assertEqual([rule for _, rule in self.rules(lint.check_self_parameter, 'lib/core/src/a.cpp', source)],
                              ['self-parameter'], source)
@@ -474,10 +474,10 @@ class Namespaces(unittest.TestCase):
     def test_a_source_of_the_cpp_api_is_one_pr_block(self):
         good = ('using namespace pr_impl;\n\nnamespace pr {\n\nnamespace {\n\nvoid local() {}\n\n'
                 '} // namespace\n\nvoid jsRun() {}\n\n} // namespace pr\n')
-        self.assertEqual(self.rules(lint.check_namespace_layout, 'lib/core/quickjs_cpp/src/a.cpp', good, 'pr'), [])
-        self.assertEqual(self.rules(lint.check_namespace, 'lib/core/quickjs_cpp/src/a.cpp', good, False, 'pr'), [])
+        self.assertEqual(self.rules(lint.check_namespace_layout, 'lib/webidl/js_cpp/src/a.cpp', good, 'pr'), [])
+        self.assertEqual(self.rules(lint.check_namespace, 'lib/webidl/js_cpp/src/a.cpp', good, False, 'pr'), [])
         bad = 'namespace pr_impl {\n\nvoid jsRun() {}\n\n} // namespace pr_impl\n'
-        self.assertEqual(self.rules(lint.check_namespace, 'lib/core/quickjs_cpp/src/b.cpp', bad, False, 'pr'),
+        self.assertEqual(self.rules(lint.check_namespace, 'lib/webidl/js_cpp/src/b.cpp', bad, False, 'pr'),
                          [(1, 'namespace'), (1, 'namespace')])
         self.assertEqual(self.rules(lint.check_namespace, 'lib/core/src/c.cpp', good, False, 'pr_impl'),
                          [(1, 'namespace'), (3, 'namespace')])
@@ -559,10 +559,10 @@ class Namespaces(unittest.TestCase):
 class BindingIncludes(unittest.TestCase):
     def test_bindings_reach_modules_through_public_headers(self):
         report = lint.Report()
-        lint.check_binding_includes(report, 'lib/css/quickjs/src/css_quickjs.cpp',
-                                    '#include "pr/css.h"\n#include "pr/quickjs_binding.h"\n'
-                                    '#include "pr/webidl_quickjs.h"\n#include "pr/array.h"\n'
-                                    '#include "css/quickjs/src/cssom_rules.h"\n'
+        lint.check_binding_includes(report, 'lib/css/js/src/css_js.cpp',
+                                    '#include "pr/css.h"\n#include "pr/webidl_js_binding.h"\n'
+                                    '#include "pr/webidl_js.h"\n#include "pr/array.h"\n'
+                                    '#include "css/js/src/cssom_rules.h"\n'
                                     '#include "css/src/css_property.h"\n')
         self.assertEqual([rule for _, _, rule, _ in report.problems], ['binding-include'])
 
@@ -575,8 +575,8 @@ class PrivateIncludes(unittest.TestCase):
 
     def test_a_library_reaches_its_own_implementation(self):
         self.assertEqual(self.problems('lib/path/tests/test_path.cpp', '#include "path/src/flatten.h"\n'), [])
-        self.assertEqual(self.problems('lib/dom/quickjs/src/dom_quickjs.cpp',
-                                       '#include "dom/quickjs/src/dom_events.h"\n'), [])
+        self.assertEqual(self.problems('lib/dom/js/src/dom_js.cpp',
+                                       '#include "dom/js/src/dom_events.h"\n'), [])
 
     def test_a_library_does_not_reach_another_implementation(self):
         self.assertEqual(self.problems('lib/svg/src/svg_parse.cpp', '#include "path/src/flatten.h"\n'),
@@ -585,7 +585,7 @@ class PrivateIncludes(unittest.TestCase):
     def test_only_a_module_reaches_its_tests(self):
         self.assertEqual(self.problems('lib/html/tests/test_html_page.cpp',
                                        '#include "html/tests/support/html_test_fetch.h"\n'), [])
-        self.assertEqual(self.problems('lib/html/quickjs/tests/test_html_quickjs.cpp',
+        self.assertEqual(self.problems('lib/html/js/tests/test_html_js.cpp',
                                        '#include "html/tests/support/html_test_fetch.h"\n'), [])
         self.assertEqual(self.problems('lib/html/tests/test_html_page.cpp', '#include "layout/tests/layout_fixture.h"\n'),
                          ['private-include'])
@@ -1278,10 +1278,10 @@ class IncludeOrder(unittest.TestCase):
     def test_third_party_headers_are_quoted_and_confined(self):
         self.assertEqual(len(self.problems('lib/core/tests/test_x.cpp',
                                            '#include <tools/harness/test.h>\n')), 1)
-        self.assertEqual(len(self.problems('lib/dom/quickjs/src/x.cpp',
-                                           '#include "quickjs.h"\n')), 0)
-        self.assertEqual(len(self.problems('lib/dom/src/x.cpp', '#include "quickjs.h"\n')), 1)
-        self.assertEqual(len(self.problems('lib/core/src/x.cpp', '#include "quickjs.h"\n')), 1)
+        self.assertEqual(len(self.problems('lib/core/backends/mimalloc/src/core_mimalloc.cpp',
+                                           '#include "mimalloc.h"\n')), 0)
+        self.assertEqual(len(self.problems('lib/dom/src/x.cpp', '#include "mimalloc.h"\n')), 1)
+        self.assertEqual(len(self.problems('lib/core/src/x.cpp', '#include "mimalloc.h"\n')), 1)
 
     def test_doctest_is_confined_to_tests_through_the_harness(self):
         self.assertEqual(len(self.problems('lib/draw/backends/cpu/tests/test_x.cpp',
@@ -1626,7 +1626,7 @@ class ModuleWords(unittest.TestCase):
     def test_a_backend_a_format_and_a_binding_own_words(self):
         self.assertEqual(self.problems('lib/draw/backends/cpu/src/cpu_pixels.h', 'struct CpuPixel {};\n'), [])
         self.assertEqual(self.problems('lib/font/src/sfnt.h', 'uint32_t sfntAxisCount(const Sfnt* sfnt);\n'), [])
-        self.assertEqual(self.problems('lib/url/quickjs/src/url_quickjs.h', 'void jsUrlInit(void);\n'), [])
+        self.assertEqual(self.problems('lib/url/js/src/url_js_data.h', 'void urlJsInit(void);\n'), [])
 
 
 class FunctionNames(unittest.TestCase):
@@ -1694,8 +1694,8 @@ class UniqueNames(unittest.TestCase):
                          ["test_text.cpp shares its name with lib/draw/tests/test_text.cpp"])
 
     def test_a_binding_and_a_source_never_share_a_name(self):
-        self.assertEqual(self.problems(['lib/dom/quickjs/src/dom.cpp', 'lib/dom/src/dom.cpp']),
-                         ["dom.cpp shares its name with lib/dom/quickjs/src/dom.cpp"])
+        self.assertEqual(self.problems(['lib/dom/js/src/dom.cpp', 'lib/dom/src/dom.cpp']),
+                         ["dom.cpp shares its name with lib/dom/js/src/dom.cpp"])
 
 
 class Indentation(unittest.TestCase):

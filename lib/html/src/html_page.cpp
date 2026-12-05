@@ -1483,9 +1483,6 @@ void discardDocument(PrHtmlPage* page) {
         return;
     domListenersDestroy(document->listeners);
     document->listeners = nullptr;
-    // The window's scripts no longer hear about the document, whose realm is gone or going.
-    prCssDocumentSetAnimationCallback(document, nullptr);
-    prCssDocumentSetFontCallback(document, nullptr);
     prCssPresentationDestroy(page->presentation);
     page->presentation = nullptr;
     svgPresentationDestroy(page->svg);

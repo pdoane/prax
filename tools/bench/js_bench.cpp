@@ -1,16 +1,15 @@
-// js_bench: what running JavaScript costs in lib/js, beside QuickJS on the same scripts. ./dev.sh bench js runs it.
+// js_bench: what running JavaScript costs in lib/js. ./dev.sh bench js runs it.
 //
-// A case is a script under tools/bench/js that defines run(), which returns a checksum. Each engine evaluates the
-// script once, then a case measures one call of run() through the engine's C API. lib/js's measure spans its
-// collections (harnessMeasure), so that its cost includes the collector's work, as QuickJS's includes the frees of its
-// counted references. Before a case is measured, the two engines' checksums must agree, and a mismatch fails the run. A
-// row is one engine's cost of one call: {"engine", "name", "time", "counts"}, written as a JSON array. lib/js's rows
-// are filed as prax, and QuickJS's as quickjs.
+// A case is a script under tools/bench/js that defines run(), which returns a checksum, and `checksum`, the value that
+// run() must return. The script is evaluated once, then a case measures one call of run() through the C API. The
+// measure spans the heap's collections (harnessMeasure), so that its cost includes the collector's work. Before a case
+// is measured, run() must return the script's checksum, and a mismatch fails the run. A row is the cost of one call:
+// {"engine", "name", "time", "counts"}, filed as prax, written as a JSON array.
 //
-// Usage: js_bench [--repeat NAME [--engine NAME]] SCRIPT...
+// Usage: js_bench [--repeat NAME] SCRIPT...
 //
-// --repeat runs the case of the script named NAME on the named engine, prax by default, over and over for
-// kHarnessRepeatSeconds, so that a profiler can sample it. It prints nothing.
+// --repeat runs the case of the script named NAME over and over for kHarnessRepeatSeconds, so that a profiler can
+// sample it. It prints nothing.
 
 #include "pr/assert.h"
 #include "pr/float.h"
@@ -19,8 +18,6 @@
 #include "pr/text_buffer.h"
 
 #include "tools/harness/harness.h"
-
-#include "quickjs.h"
 
 #include <cstdio>
 #include <cstring>
@@ -37,19 +34,27 @@ struct Prax {
     PrJsHeap* heap = nullptr;
     PrJsRealm* realm = nullptr;
     PrJsRoot* run = nullptr;
+    double checksum = kPrF64Nan;    // what run() must return
 
-    // Evaluates the script, and returns false with a message if it throws or defines no run().
+    // Evaluates the script, and returns false with a message if it throws, or defines no run() or no checksum.
     bool load(PrStringView source, const char* name) {
         heap = prJsHeapCreate();
         realm = prJsRealmCreate(heap, nullptr);
         uint32_t scope = prJsScopeBegin(heap);
         PrJsValue function = prJsUndefined();
-        bool ok = prJsEvaluate(realm, source, name, 1, nullptr) &&
-            prJsValueProperty(realm, prJsObjectValue(prJsRealmGlobal(realm)), "run", &function);
-        if (ok)
+        PrJsValue expected = prJsUndefined();
+        PrJsValue global = prJsObjectValue(prJsRealmGlobal(realm));
+        bool ok = prJsEvaluate(realm, source, name, 1, nullptr) && prJsValueProperty(realm, global, "run", &function) &&
+            prJsValueProperty(realm, global, "checksum", &expected);
+        if (ok && prJsValueIsNumber(expected)) {
             run = prJsRootCreate(heap, function);
-        else
+            checksum = prJsValueNumber(expected);
+        } else if (ok) {
+            fprintf(stderr, "%s: the script defines no checksum\n", name);
+            ok = false;
+        } else {
             report(name);
+        }
         prJsScopeEnd(heap, scope);
         return ok;
     }
@@ -66,13 +71,13 @@ struct Prax {
     double call() {
         uint32_t scope = prJsScopeBegin(heap);
         PrJsValue result = prJsUndefined();
-        double checksum = kPrF64Nan;
+        double returned = kPrF64Nan;
         if (prJsCall(realm, prJsRootValue(run), prJsUndefined(), nullptr, 0, &result) && prJsValueIsNumber(result))
-            checksum = prJsValueNumber(result);
+            returned = prJsValueNumber(result);
         else if (prJsExceptionPending(heap))
             prJsExceptionTake(heap);
         prJsScopeEnd(heap, scope);
-        return checksum;
+        return returned;
     }
 
     ~Prax() {
@@ -86,47 +91,6 @@ HarnessCollections praxCollections(void* PR_NULLABLE context) {
     PrJsHeapStats stats = prJsHeapStats(static_cast<Prax*>(context)->heap);
     return {double(stats.collections), double(stats.collectionNanoseconds) / 1e6};
 }
-
-// A script's run() in QuickJS.
-struct Quick {
-    JSRuntime* runtime = nullptr;
-    JSContext* ctx = nullptr;
-    JSValue run = JS_UNDEFINED;
-
-    bool load(const std::string& source, const char* name) {
-        runtime = JS_NewRuntime();
-        ctx = JS_NewContext(runtime);
-        JSValue result = JS_Eval(ctx, source.c_str(), source.size(), name, JS_EVAL_TYPE_GLOBAL);
-        bool ok = !JS_IsException(result);
-        JS_FreeValue(ctx, result);
-        if (ok) {
-            JSValue global = JS_GetGlobalObject(ctx);
-            run = JS_GetPropertyStr(ctx, global, "run");
-            JS_FreeValue(ctx, global);
-            ok = JS_IsFunction(ctx, run);
-        }
-        if (!ok)
-            fprintf(stderr, "%s: QuickJS threw, or the script defines no run()\n", name);
-        return ok;
-    }
-
-    double call() {
-        JSValue result = JS_Call(ctx, run, JS_UNDEFINED, 0, nullptr);
-        double checksum = kPrF64Nan;
-        if (!JS_IsException(result))
-            JS_ToFloat64(ctx, &checksum, result);
-        JS_FreeValue(ctx, result);
-        return checksum;
-    }
-
-    ~Quick() {
-        JS_FreeValue(ctx, run);
-        if (ctx != nullptr)
-            JS_FreeContext(ctx);
-        if (runtime != nullptr)
-            JS_FreeRuntime(runtime);
-    }
-};
 
 void writeRow(bool first, const char* engine, PrStringView name, const HarnessCounters& cost) {
     PrTextBuffer row{};
@@ -158,16 +122,11 @@ PrStringView caseName(const char* path) {
 int main(int argc, char** argv) {
     prCrashHandler();
     const char* repeated = nullptr;
-    const char* repeatedEngine = "prax";
     bool first = true;
     bool printed = false;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--repeat") == 0 && i + 1 < argc) {
             repeated = argv[++i];
-            continue;
-        }
-        if (strcmp(argv[i], "--engine") == 0 && i + 1 < argc) {
-            repeatedEngine = argv[++i];
             continue;
         }
         const char* path = argv[i];
@@ -179,34 +138,28 @@ int main(int argc, char** argv) {
             fprintf(stderr, "cannot read %s\n", path);
             return 1;
         }
-        std::string source(bytes.data, bytes.size);
-        prTextBufferReset(&bytes);
         std::string label(name.data, name.size);
         Prax prax;
-        Quick quick;
-        if (!prax.load({source.data(), uint32_t(source.size())}, label.c_str()) || !quick.load(source, label.c_str())) {
+        bool loaded = prax.load(prTextBufferView(&bytes), label.c_str());
+        prTextBufferReset(&bytes);
+        if (!loaded) {
             failed = true;
             continue;
         }
-        double ours = prax.call();
-        double theirs = quick.call();
-        if (!(ours == theirs)) {
-            fprintf(stderr, "%s: lib/js returns %.17g and QuickJS %.17g\n", label.c_str(), ours, theirs);
+        double returned = prax.call();
+        if (!(returned == prax.checksum)) {
+            fprintf(stderr, "%s: run() returns %.17g, not %.17g\n", label.c_str(), returned, prax.checksum);
             failed = true;
             continue;
         }
         if (repeated != nullptr) {
-            if (strcmp(repeatedEngine, "quickjs") == 0)
-                harnessRepeat([&] { quick.call(); });
-            else
-                harnessRepeat([&] { prax.call(); });
+            harnessRepeat([&] { prax.call(); });
             return 0;
         }
         if (!printed)
             printf("[");
         printed = true;
         writeRow(first, "prax", name, harnessMeasure([&] { prax.call(); }, praxCollections, &prax));
-        writeRow(false, "quickjs", name, harnessMeasure([&] { quick.call(); }));
         first = false;
     }
     if (repeated != nullptr) {

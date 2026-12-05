@@ -707,7 +707,6 @@ WRAPPERS = {
     "lib/core/platform/apple/src/apple_string.mm": {"Foundation/Foundation.h"},
     "lib/core/platform/apple/tests/test_apple_string.mm": {"Foundation/Foundation.h"},
     "lib/core/platform/windows/src/windows_string.cpp": {"windows.h"},
-    "lib/core/quickjs_cpp/src/quickjs_callback.cpp": {"stdio.h"},
     "lib/core/src/checksum.cpp": {"arm_acle.h", "immintrin.h"},
     "lib/core/src/thread.cpp": {"sanitizer/tsan_interface.h"},
     "lib/draw/comparisons/coregraphics/src/draw_coregraphics.cpp": {"CoreGraphics/CoreGraphics.h",
@@ -2318,9 +2317,6 @@ THIRD_PARTY = {
     "tools/harness/test.h": ("lib/*/tests/*", "examples/*/tests/*", "apps/*/tests/*", "tools/*/tests/*",
                              "tools/harness/kit_fixture.h", "tools/harness/test.cpp"),
     "mimalloc.h": ("lib/core/backends/mimalloc/src/core_mimalloc.cpp",),
-    "quickjs.h": ("lib/*/quickjs/*", "lib/*/quickjs_cpp/*", "lib/lottie/src/lottie_expression.cpp", "tools/shell/script_engine_quickjs.cpp",
-                  "apps/browser/main.cpp", "tools/bench/js_bench.cpp",
-                  "tools/suite/test262/quickjs_test262.cpp"),
     "doctest/doctest.h": DOCTEST_OWNERS,
     "blend2d/blend2d.h": ("lib/draw/comparisons/blend2d/src/draw_blend2d.cpp",),
     "rlottie.h": ("tools/viewer/source_rlottie.cpp", "tools/suite/lottie/rlottie_reference.cpp"),
@@ -2620,9 +2616,9 @@ def check_private_includes(report, path, text):
 
 
 def binding_layer(path):
-    """Returns the QuickJS layer that a file belongs to, as <module>/quickjs/ or <module>/quickjs_cpp/ in include form,
-    or None."""
-    match = re.search(r"(?:^|/)lib/((?:\w+/)+?quickjs(?:_cpp)?/)", posix(path))
+    """Returns the lib/js layer that a file belongs to, as <module>/js/ or <module>/js_cpp/ in include form, or None.
+    lib/js's own C++ layer is one, as js/js_cpp/."""
+    match = re.search(r"(?:^|/)lib/((?:\w+/)+?js(?:_cpp)?/)", posix(path))
     return match.group(1) if match is not None else None
 
 
@@ -2633,8 +2629,7 @@ def check_binding_includes(report, path, text):
     layer = binding_layer(path)
     for match in re.finditer(r'^#include "([^"]+)"', text, re.M):
         header = match.group(1)
-        if not (header.startswith("pr/") or header.startswith(layer) or header == "quickjs.h"
-                or header == "tools/harness/test.h"):
+        if not (header.startswith("pr/") or header.startswith(layer) or header == "tools/harness/test.h"):
             report.add(path, line_of(text, match.start()), "binding-include",
                        "a binding includes %s, which is not public API" % header)
 
@@ -2867,12 +2862,9 @@ def tag_module(path):
 
 
 def module_tags(module):
-    """Returns the tags that `module` owns. A QuickJS layer owns its module's tags after Js, and a lib/js layer and its
-    C++ toolkit own them before Js."""
+    """Returns the tags that `module` owns. A lib/js layer and its C++ toolkit own their module's tags before Js."""
     if module in TAGS:
         return TAGS[module]
-    if module.endswith("/quickjs"):
-        return tuple("Js" + tag for tag in module_tags(os.path.dirname(module)))
     if module == "lib/js/js_cpp":
         return module_tags("lib/js")
     if (module.endswith("/js") or module.endswith("/js_cpp")) and module != "lib/js":
@@ -2981,12 +2973,12 @@ def module_words(path):
     """Returns the words that begin the names an internal header of `path` declares: its module's tags, the format
     words that the module owns, `js` in a binding, and a backend's own name."""
     relative = os.path.relpath(path, ROOT).replace(os.sep, "/")
-    module = re.split(r"/(?:backends|comparisons|src|tests|quickjs|quickjs_cpp|js|js_cpp|cpp)/", relative)[0]
+    module = re.split(r"/(?:backends|comparisons|src|tests|js|js_cpp|cpp)/", relative)[0]
     words = [tag.lower() for tag in module_tags(module)] + list(FORMAT_WORDS.get(module, ()))
     backend = re.search(r"/(?:backends|comparisons)/(\w+)/", relative)
     if backend is not None:
         words.append(backend.group(1).replace("_", ""))
-    if any("/%s/" % layer in relative for layer in ("quickjs", "quickjs_cpp", "js", "js_cpp")):
+    if any("/%s/" % layer in relative for layer in ("js", "js_cpp")):
         words.append("js")
     return words
 
@@ -3016,9 +3008,8 @@ def check_module_words(report, path, text):
 def check_header_names(report, paths, texts):
     """A public header is named for the tag of the names that it declares: pr/<tag>.h for a module's main header, and
     pr/<tag>_<topic>.h for the others. The names of a backend's headers start with its directories,
-    <interface>_<backend>. A QuickJS layer's header is named for its module's tag, as <tag>_quickjs.h or
-    <tag>_<topic>_quickjs.h, and declares names of the layer's tag, Js<tag>. An umbrella header declares nothing: its
-    code is only the includes of the module's other headers."""
+    <interface>_<backend>. An umbrella header declares nothing: its code is only the includes of the module's other
+    headers."""
     for path in paths:
         code = mask_non_code(texts[path])
         if all(re.fullmatch(r"\s*(#pragma once|#include\s.*)?\s*", line) for line in code.splitlines()):
@@ -3032,8 +3023,6 @@ def check_header_names(report, paths, texts):
         if module in VOCABULARY:
             continue
         tag = stem.split("_")[0]
-        if module.endswith("/quickjs"):
-            tag = "Js" + tag
         if not re.search(r"\b[Pp]r%s" % tag, texts[path], re.I):
             report.add(path, 1, "header-name", "%s declares no Pr%s names, the tag its name starts with"
                        % (os.path.basename(path), tag.capitalize()))
@@ -3320,12 +3309,12 @@ def is_on_core(path):
 
 
 # The C++ layers of a library, lib/<module>/<layer>, whose public headers are C++: core's toolkit, and the toolkits that
-# the bindings of QuickJS and of lib/js are written with.
-CPP_LAYERS = ("cpp", "quickjs_cpp", "js_cpp")
+# the bindings of lib/js are written with.
+CPP_LAYERS = ("cpp", "js_cpp")
 
 
 def is_cpp_layer(path):
-    """Returns true for a public header of a library's C++ layer, such as lib/core/cpp's or lib/core/quickjs_cpp's:
+    """Returns true for a public header of a library's C++ layer, such as lib/core/cpp's or lib/webidl/js_cpp's:
     public, and C++, so the C++ rules apply to it as to an implementation's headers."""
     return any("/%s/include/" % layer in posix(path) for layer in CPP_LAYERS)
 

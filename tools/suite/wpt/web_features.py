@@ -20,7 +20,7 @@ DATA_DIR = os.path.join(corpus.ROOT, "third_party", "web-features")
 
 # The rulings that mean the engine builds a feature, and every ruling that the file may give. A page that tests a
 # feature needs it built.
-BUILT = {"build", "quickjs"}
+BUILT = {"build", "js"}
 RULINGS = BUILT | {"cut", "open"}
 
 

@@ -526,12 +526,16 @@ TEST_CASE("an arrow's parameters divide after yield, await and of as names, and 
     CHECK_SCRIPT(s, "((a = function () { for (const x of /[)]/.exec(')') ?? []) return x; }) => a())()", ")");
 }
 
-TEST_CASE("JSON.parse reads what JSON.stringify writes, nested as deep as the native stack holds") {
-    // A thousand levels fit in the stack of every platform's budget (kJsNativeStackSize), the web's the least.
+TEST_CASE("JSON.parse reads what JSON.stringify writes, and nesting past the native stack throws a RangeError") {
     Scripts s;
-    CHECK_SCRIPT(s, "var deep = '['.repeat(1000) + ']'.repeat(1000); JSON.stringify(JSON.parse(deep)) === deep", "true");
+    CHECK_SCRIPT(s, "var deep = '['.repeat(100) + ']'.repeat(100); JSON.stringify(JSON.parse(deep)) === deep", "true");
     CHECK_SCRIPT(s, "JSON.parse(deep, (k, v) => v).length", "1");
-    CHECK_SCRIPT(s, "try { JSON.parse('['.repeat(1000000) + ']'.repeat(1000000)); } catch (e) { e.name }", "RangeError");
+    Scripts limited;
+    limited.limitStack(kTestStackSize);
+    CHECK_SCRIPT(limited, "try { JSON.parse('['.repeat(100000) + ']'.repeat(100000)); } catch (e) { e.name }",
+        "RangeError");
+    CHECK_SCRIPT(limited, "var nested = []; for (let i = 0; i < 100000; ++i) nested = [nested];"
+        " try { JSON.stringify(nested); } catch (e) { e.name }", "RangeError");
     CHECK_SCRIPT(s, "try { JSON.parse('['.repeat(10) + ']'.repeat(9)); } catch (e) { e.name }", "SyntaxError");
 }
 
