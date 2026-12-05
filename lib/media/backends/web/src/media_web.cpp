@@ -10,14 +10,15 @@
 #if defined(PR_MEDIA_HAS_BUILTIN)
 #endif
 
-// The page's side of the codec (media_web.js). A player plays the bytes of a resource of the MIME type `type` in a
-// video element. A frame is the PrGpuCanvas of an entry of the page's images (prGpuCanvasAddImage), which the player
-// keeps until its next frame.
+// The codec's JavaScript half (media_web.js). A player plays a resource's bytes, of MIME type `type`, in a video
+// element, and keeps an image of its latest frame until the next one, which it draws into a device's canvas.
 extern "C" bool prMediaWebAvailable(void);
 extern "C" uint32_t prMediaWebCanPlay(const char* PR_NULLABLE type, size_t typeSize);
 extern "C" uint32_t prMediaWebOpen(const uint8_t* bytes, size_t size, const char* type, size_t typeSize);
 extern "C" void prMediaWebClose(uint32_t player);
-extern "C" uint32_t prMediaWebFrame(uint32_t player, double seconds, double* time, uint32_t* serial);
+extern "C" bool prMediaWebFrame(uint32_t player, double seconds, double* time, uint32_t* serial, uint32_t* width,
+    uint32_t* height);
+extern "C" void prMediaWebDraw(uint32_t player, uint32_t canvas);
 
 namespace pr_impl {
 
@@ -30,6 +31,7 @@ struct WebCodec : PrMediaCodec {
 
 struct WebDecoder : PrMediaDecoder {
     uint32_t player;
+    PrUVec2 extent;         // of the most recently returned frame
 };
 
 void destroy(PrMediaCodec* codec) {
@@ -64,19 +66,53 @@ bool decoderFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out) {
     WebDecoder* d = static_cast<WebDecoder*>(decoder);
     double time = 0;
     uint32_t serial = 0;
-    uint32_t image = prMediaWebFrame(d->player, seconds, &time, &serial);
-    if (image == 0)
+    if (!prMediaWebFrame(d->player, seconds, &time, &serial, &d->extent.x, &d->extent.y))
         return false;
-    *out = PrMediaFrame{
-        .image = PrGpuImport{
-            .kind = PrGpuImportKind_WebImage,
-            .handle = reinterpret_cast<const void*>(uintptr_t(image)),
-        },
-        .time = time,
-        .serial = serial,
-        .current = true,
-    };
+    *out = PrMediaFrame{.image = d, .time = time, .serial = serial, .current = true};
     return true;
+}
+
+// Draws the player's frame into the pass's canvas.
+void drawFrame(void* PR_NULLABLE context, const PrGpuNativeTarget* target) {
+    prMediaWebDraw(static_cast<WebDecoder*>(context)->player, target->canvas);
+}
+
+// A frame is a page image, which a native draw copies into a device texture's canvas. The texture from the previous
+// call is reused if it has the frame's extent.
+PrStatus decoderFrameTexture(PrMediaDecoder* decoder, const PrMediaFrame*, PrGpuDevice* device, PrGpuTexture* texture) {
+    WebDecoder* d = static_cast<WebDecoder*>(decoder);
+    if (!prGpuDeviceHasNativeTarget(device, PrGpuNativeTargetKind_Canvas))
+        return PrStatus_NotSupported;
+    PrGpuTexture target = *texture;
+    if (target.id != 0) {
+        PrGpuExtent held = prGpuTextureDesc(device, target).extent;
+        if (held.width != d->extent.x || held.height != d->extent.y)
+            target = PrGpuTexture{};
+    }
+    if (target.id == 0) {
+        PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Rgba8, d->extent,
+            PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
+        PrStatus status = prGpuTextureCreate(device, &desc, &target);
+        if (status != PrStatus_Ok)
+            return status;
+    }
+    PrGpuCommands* commands = nullptr;
+    if (!prGpuCommandsBegin(device, nullptr, &commands)) {
+        if (target.id != texture->id)
+            prGpuTextureRelease(device, target);
+        return PrStatus_Lost;
+    }
+    PrGpuPassDesc pass = prGpuPassDescColor(target, PrGpuLoad_Clear, PrColor{0, 0, 0, 1});
+    PrGpuPass* drawn = prGpuPassBegin(commands, &pass);
+    prGpuPassNativeDraw(drawn, PrGpuNativeTargetKind_Canvas, drawFrame, d);
+    prGpuPassEnd(drawn);
+    prGpuCommandsSubmit(commands);
+    if (target.id != texture->id) {
+        if (texture->id != 0)
+            prGpuTextureRelease(device, *texture);
+        *texture = target;
+    }
+    return PrStatus_Ok;
 }
 
 PrStatus decoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
@@ -98,6 +134,7 @@ PrStatus decoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecoder* PR_NUL
     WebDecoder* d = allocZeroed<WebDecoder>();
     d->destroyFn = decoderDestroy;
     d->frameFn = decoderFrame;
+    d->frameTextureFn = decoderFrameTexture;
     d->player = player;
     *out = d;
     return PrStatus_Ok;

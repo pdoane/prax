@@ -717,6 +717,21 @@ PrStatus initialize(GpuSharedDevice* device) {
     return PrStatus_Ok;
 }
 
+// The device's own native objects.
+PrGpuNativeDevice deviceNative(const PrGpuDevice* device) {
+    const VulkanDevice* d = vulkanDevice(device);
+    return PrGpuNativeDevice{
+        .kind = PrGpuNativeDeviceKind_Vulkan,
+        .vulkan = {
+            .instance = d->instance,
+            .physicalDevice = d->physical,
+            .device = d->device,
+            .queue = d->queue,
+            .getInstanceProcAddr = reinterpret_cast<void*>(d->vk.GetInstanceProcAddr),
+        },
+    };
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -754,7 +769,11 @@ PrGpuDevice* prGpuVulkanCreate(const PrGpuVulkanOptions* PR_NULLABLE options) {
     vulkanCommandsFunctions(d);
     vulkanSwapChainFunctions(d);
     d->info.backend = "Vulkan";
-    d->nativeKinds = 1u << PrGpuNativeKind_Vulkan;
+    d->nativeFn = deviceNative;
+    d->nativeTargets = 1u << PrGpuNativeTargetKind_Vulkan;
+    d->nativeTextures = 1u << PrGpuNativeTextureKind_Vulkan;
+    d->adoptedTextures = 1u << PrGpuNativeTextureKind_Vulkan;
+    d->nativeBuffers = 1u << PrGpuNativeBufferKind_Vulkan;
     d->info.maxBufferSlots = kVulkanBufferSlots;
     d->info.maxRwBufferSlots = kVulkanRwBufferSlots;
     d->info.maxTextureSlots = kVulkanTextureSlots;
@@ -784,38 +803,6 @@ const void* prGpuVulkanDeviceFeatures(void) {
         return c;
     }();
     return &chain.features;
-}
-
-void* prGpuVulkanInstance(const PrGpuDevice* device) {
-    return vulkanDevice(device)->instance;
-}
-
-void* prGpuVulkanPhysicalDevice(const PrGpuDevice* device) {
-    return vulkanDevice(device)->physical;
-}
-
-void* prGpuVulkanDevice(const PrGpuDevice* device) {
-    return vulkanDevice(device)->device;
-}
-
-void* prGpuVulkanQueue(const PrGpuDevice* device) {
-    return vulkanDevice(device)->queue;
-}
-
-uint64_t prGpuVulkanBuffer(const PrGpuDevice* device, PrGpuBuffer buffer) {
-    return reinterpret_cast<uint64_t>(vulkanResourceAt(vulkanDevice(device), buffer.id).buffer);
-}
-
-void* prGpuVulkanGetInstanceProcAddr(const PrGpuDevice* device) {
-    return reinterpret_cast<void*>(vulkanDevice(device)->vk.GetInstanceProcAddr);
-}
-
-PrStatus prGpuVulkanTextureWrap(PrGpuDevice* device, uint64_t image, const PrGpuTextureDesc* desc, PrGpuTexture* out) {
-    return vulkanTextureWrap(vulkanDevice(device), reinterpret_cast<VkImage>(image), desc, out);
-}
-
-PrStatus prGpuVulkanBufferWrap(PrGpuDevice* device, uint64_t buffer, const PrGpuBufferDesc* desc, PrGpuBuffer* out) {
-    return vulkanBufferWrap(vulkanDevice(device), reinterpret_cast<VkBuffer>(buffer), desc, out);
 }
 
 uint32_t prGpuVulkanLayout(PrGpuAccessFlags access) {

@@ -1,5 +1,5 @@
-// Draw renderers, which render draw lists into a texture on a GPU device (pr/gpu.h). A renderer draws with the device's
-// shaders, or on the CPU on a memory device (PrGpuNativeKind_Pixels).
+// Draw renderers: render draw lists into textures on a GPU device (pr/gpu.h). A renderer draws with the device's
+// shaders, or on the CPU on a memory device (PrGpuNativeTargetKind_Pixels).
 
 #pragma once
 
@@ -251,10 +251,10 @@ PrDrawStats prDrawFrameStats(const PrDrawFrame* frame);
 // pass's viewport and scissor over the whole attachments, and any other state as the renderer set it.
 void prDrawFrameRender(PrDrawFrame* frame, PrGpuPass* pass, PrIVec2 origin);
 
-// Renders the list over the caller's `pixels` in place, on a renderer whose device draws into pixels
-// (PrGpuNativeKind_Pixels), such as a memory device. The pixels hold the render when the call returns. They hold
-// premultiplied, encoded, extended sRGB, in Rgba8, Bgra8 or RgbaF16. Returns NotSupported for a renderer on any other
-// device, and otherwise what preparing returns.
+// Renders the list over the caller's `pixels` in place. The renderer's device must draw into pixels
+// (PrGpuNativeTargetKind_Pixels), as a memory device does. The pixels hold the result when the call returns. They are
+// premultiplied, encoded, extended sRGB, in Rgba8, Bgra8 or RgbaF16. Returns NotSupported if the renderer is on any
+// other kind of device, and otherwise the status of preparing the list.
 PrStatus prDrawRendererRenderPixels(PrDrawRenderer* renderer, const PrDrawList* list, PrPixels pixels, PrPixelFormat format);
 
 // Renders a part of the list over `pixels` as prDrawRendererRenderPixels renders a whole list, and returns what it

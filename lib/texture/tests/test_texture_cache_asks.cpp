@@ -261,11 +261,11 @@ TEST_CASE("data gets pixels of a Srgb form in the plain form, with their bits un
     PrTextureRegion color{};
     CHECK(realized(cache, source, askOf(PrTextureValues_Data), &data).format == PrGpuFormat_Rgba8);
     CHECK(realized(cache, source, askOf(PrTextureValues_Color), &color).format == PrGpuFormat_Rgba8Srgb);
-    PrGpuNativePixels first{};
-    PrGpuNativePixels second{};
-    REQUIRE(prGpuTextureNative(device, data.texture.texture, PrGpuNativeKind_Pixels, &first));
-    REQUIRE(prGpuTextureNative(device, color.texture.texture, PrGpuNativeKind_Pixels, &second));
-    CHECK(prMemEquals(first.pixels.data, second.pixels.data, 64));
+    PrGpuNativeTexture first{};
+    PrGpuNativeTexture second{};
+    REQUIRE(prGpuTextureNative(device, data.texture.texture, PrGpuNativeTextureKind_Pixels, &first));
+    REQUIRE(prGpuTextureNative(device, color.texture.texture, PrGpuNativeTextureKind_Pixels, &second));
+    CHECK(prMemEquals(first.pixels.pixels.data, second.pixels.pixels.data, 64));
     prTextureCacheDestroy(cache);
     prTextureSourceRelease(source);
     prGpuDeviceDestroy(device);

@@ -59,29 +59,12 @@ PrGpuD3d12Options prGpuD3d12OptionsDefault(void);
 // adapter with shader model 6.6, resource binding tier 3 and enhanced barriers.
 PrGpuDevice* prGpuD3d12Create(const PrGpuD3d12Options* PR_NULLABLE options);
 
-// Return the native objects of a ready device, valid while it lives: its ID3D12Device and its direct
-// ID3D12CommandQueue.
-void* prGpuD3d12Device(const PrGpuDevice* device);
-void* prGpuD3d12Queue(const PrGpuDevice* device);
+// The device hands out its own objects and those of its textures and passes as Direct3D 12 objects
+// (PrGpuNativeDeviceKind_D3d12). It adopts Direct3D 12 textures, and accepts an application's Direct3D 12 command list
+// and pass. An adopted texture's resource flags must allow the usage in its description.
 
-// The native objects of PrGpuNativeKind_D3d12. A texture's object is its ID3D12Resource (void*), which is valid while
-// the texture lives, and which a view shares with its texture. A pass's object is the command list that the pass
-// records into, with the pass's render targets set. A native draw (prGpuPassNativeDraw) records its own work into it
-// while the device records the draw, and it is valid only during the draw. A native draw leaves the pass's render
-// targets set.
-typedef struct PrGpuD3d12NativePass {
-    void* commandList;      // ID3D12GraphicsCommandList7
-} PrGpuD3d12NativePass;
-
-// Wraps the application's ID3D12Resource, a texture, as a texture of the device, which holds a reference to it until
-// the texture is destroyed. The application keeps what the texture holds. `usage` says how the device may use it, and
-// the resource's flags must allow it. Returns NotSupported for a resource of a format that the device has no
-// PrGpuFormat for, and Limit if the device has no handle left.
-PrStatus prGpuD3d12TextureWrap(PrGpuDevice* device, void* resource, PrGpuTextureUsageFlags usage, PrGpuTexture* out);
-
-// A command buffer that records into the application's native one passes its ID3D12GraphicsCommandList7, open and not
-// yet closed, as PrGpuCommandsOptions::native. A pass of the application's passes the same command list, with the
-// pass's render targets set, as PrGpuPassDesc::native.
+// An application pass is the command list that the commands record into, with the pass's render targets already set
+// (PrGpuPassDesc::native).
 
 #if defined(__cplusplus)
 }

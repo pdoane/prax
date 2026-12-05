@@ -284,42 +284,61 @@ application's device and queue. A command buffer begins over the application's n
 Whoever begins a pass ends it. The device's work changes the application's pipeline, root data and dynamic state.
 Between the device's work and its own, the application syncs (`prGpuNativeStateSync`), which ends what the device has
 open outside a pass, such as a Metal encoder, and returns what the device changed, which the application sets again or
-marks stale in its own cache. Each backend's header says which native objects these are. On Direct3D 12, the device's
-heaps are bound on every command list that it records into, and a pass of the application's has them bound. On Vulkan,
+marks stale in its own cache. The application passes its objects as lib/gpu's tagged unions of native objects
+(`PrGpuNativeCommands`, `PrGpuNativeTarget`), of the API that the device runs on. On Direct3D 12, the device binds its
+heaps on every command list that it records into, and an application pass must have them bound. On Vulkan,
 the application shares its bindless set, its pipeline layout and its memory with the device, so that nothing is bound
 again between the application's work and the device's.
 
 ## Native objects
 
-Code beneath lib/gpu reaches a device's work through native objects. This is the reverse of embedding. A device names
-the kinds of native object that it hands out (`prGpuDeviceHasNative`), such as Metal's encoders and textures, a
-web page's canvases, or texels in memory. A native draw (`prGpuPassNativeDraw`) gets the pass's object of its kind,
-such as the pass's Metal encoder or its attachment's canvas. `prGpuTextureNative` gets a texture's object.
+Code below lib/gpu, such as a renderer that calls a platform API directly, accesses a device's work through native
+objects. This is the reverse of embedding. lib/gpu defines native objects as tagged unions, one for each role, so that
+such code works with any lib/gpu implementation on the same API without depending on a particular backend:
 
-A native draw is the same handoff as an application's sync, made within a pass. After the draw, the device binds its own
-state again, and the pass's pipeline and dynamic state are unset. A GPU backend calls the draw while it records it. A
-memory or canvas device runs work when it is submitted, so it calls the draw while the draw's work runs, and hands out
-its textures' objects only then. A device that hands out several kinds keeps them in step, so that work through each
-kind sees what the others drew. lib/draw's CPU and Canvas 2D renderers are native draws.
+- **The device's own objects** (`PrGpuNativeDevice`, `prGpuDeviceNative`), such as Metal's device and queue, which code
+  below lib/gpu uses to create its own resources.
+- **Pass targets** (`PrGpuNativeTarget`): what a pass encodes into, such as a Metal encoder, a Vulkan command buffer, a
+  web page's canvas, or texels in memory. A native draw (`prGpuPassNativeDraw`) receives the pass's target, and an
+  application pass is given as one (`PrGpuPassDesc::native`).
+- **Textures as resources** (`PrGpuNativeTexture`, `prGpuTextureNative`), such as an `id<MTLTexture>`, a canvas, or
+  texels in memory.
+- **Application command buffers** (`PrGpuNativeCommands`) that a device records into.
 
-## Imported images
+Encoding commands and being a resource are different roles, so pass targets and textures have separate kinds, even when
+one object, such as a canvas, fills both roles. A device reports which kinds of each it hands out
+(`prGpuDeviceHasNativeTarget`, `prGpuDeviceHasNativeTexture`).
 
-A device makes a texture of an image that was made outside lib/gpu (`prGpuTextureImport`), such as a frame that a video
-decoder made, or one that a camera or another API drew. The caller writes the same code on every device. A device
-reports the kinds of image that it imports in place, without a copy (`prGpuDeviceImportsInPlace`): CVPixelBuffers
-backed by IOSurfaces on Metal, and a web page's images, such as a VideoFrame, on a canvas device. For an image in place,
-the device takes a reference of its own, and drops it once the texture is destroyed and the work that read it is done.
-It then tells the importer, which may recycle the image. A device copies an image of any other kind into a new texture
-if the build can read the image's texels, and tells the importer at once.
+A web page's canvas is identified by its index in the global JavaScript array `prGpuCanvases`, whose entry is the
+canvas (`PrGpuCanvas`). Any device that hands out canvases provides the array. Code that draws into a canvas lists the
+array among its dependencies, so it works with any implementation's device that provides it.
 
-lib/media gives each decoded frame as an image to import (`PrGpuImport`). It is the backend's own image if the backend
-has one, and otherwise the frame's pixels in memory. So a frame reaches the screen without a copy on a device that
-imports the backend's images in place. Code that draws on the CPU reads an image's texels with `prGpuImportLock`,
-which needs no device.
+A native draw is the same handoff as an application's sync, but within a pass. After the draw, the device rebinds its
+own state, and the pass's pipeline and dynamic state are unset. A GPU backend calls the draw while recording. A memory
+or canvas device runs work when it is submitted, so it calls the draw while the draw's work runs, and hands out its
+textures' objects only then. A device that hands out several kinds keeps them in sync, so work through each kind sees
+what was drawn through the others. lib/draw's CPU and Canvas 2D renderers draw this way.
 
-An imported image must hold what it shows when it is imported. A producer whose GPU work may still be writing the image
-will pass a point on its own timeline for the device to wait for, as an event of the native API and a value, once a
-producer needs it.
+## Adopted textures
+
+A device can wrap a native texture created outside it as a device texture (`prGpuTextureAdopt`), such as an
+MTLTexture that a video decoder created over a frame's IOSurface, or pixels in memory on a memory device. A device
+reports which kinds it adopts (`prGpuDeviceAdoptsTexture`), and buffers are adopted the same way (`prGpuBufferAdopt`).
+The caller describes the texture, and the device rejects a native texture that does not match the description.
+Adoption never copies: a producer whose image the device cannot adopt converts the image itself, by copying its texels
+(`prGpuTextureSetPixels`) or by drawing it with a native draw (`prGpuPassNativeDraw`).
+
+The device keeps the native texture until the texture and its views are destroyed and the work that read them is done.
+It then calls the adopter's release callback, which may recycle the underlying resource.
+
+lib/media follows this design. A decoded frame is the decoder's own image, and the decoder turns it into a texture for a
+device (`prMediaFrameTexture`). The decoder knows its native image types and which devices can adopt them, as
+VideoToolbox knows how to make a Metal texture from a CVPixelBuffer, so a frame reaches the screen without a copy
+whenever the device can adopt what the decoder produces. Any lib/gpu implementation that hands out a native device of
+the right kind works.
+
+An adopted texture must already hold its final contents when it is adopted: the device does not wait for a producer's
+GPU work to finish writing it.
 
 ## Render graph
 

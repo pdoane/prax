@@ -268,9 +268,9 @@ bool decodeFrame(HtmlMedia* media) {
     PrMediaFrame frame{};
     if (!prMediaDecoderFrame(media->decoder, currentPosition(media), &frame))
         return frame.current;
-    // The frame becomes a texture on the device that draws the page, which is the device of the window's texture cache.
-    // The device imports the decoder's image in place if it can, and otherwise copies the texels once. The cache itself
-    // holds nothing of the frame. A window without a cache, or whose cache has no device, shows no frame.
+    // Turn the frame into a texture on the device that draws the page, which is the device of the window's texture
+    // cache. The decoder avoids a copy where it can (prMediaFrameTexture). The cache itself stores nothing of the
+    // frame. A window without a cache, or whose cache has no device, shows no frame.
     PrTextureCache* textures = media->window != nullptr ? media->window->textures : nullptr;
     PrGpuDevice* device = textures != nullptr ? prTextureCacheDevice(textures) : nullptr;
     if (device == nullptr)
@@ -278,12 +278,16 @@ bool decodeFrame(HtmlMedia* media) {
     uint64_t generation = prTextureCacheGeneration(textures);
     if (media->frame != nullptr && frame.serial == media->frameSerial && generation == media->frameGeneration)
         return frame.current;
-    // A frame of an earlier device is not imported into: its texture is on that device.
-    if (media->frame != nullptr && prDrawHostTextureDevice(media->frame) != device) {
-        prDrawHostTextureRelease(media->frame);
-        media->frame = nullptr;
-    }
-    if (prDrawHostTextureImport(device, &frame.image, PrTextureAlpha_Premultiplied, &media->frame) != PrStatus_Ok)
+    struct Making {
+        PrMediaDecoder* decoder;
+        const PrMediaFrame* frame;
+    } making{media->decoder, &frame};
+    PrStatus made = prDrawHostTextureUpdate(device, PrTextureAlpha_Premultiplied, [](void* context, PrGpuDevice* on,
+        PrGpuTexture* texture) {
+            Making& m = *static_cast<Making*>(context);
+            return prMediaFrameTexture(m.decoder, m.frame, on, texture);
+        }, &making, &media->frame);
+    if (made != PrStatus_Ok)
         return frame.current;
     media->frameSerial = frame.serial;
     media->frameGeneration = generation;

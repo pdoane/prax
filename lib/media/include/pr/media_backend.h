@@ -12,13 +12,15 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// The functions of a decoder's backend, at the start of its state. Each implements the function of pr/media.h that it
-// is named for. A null `frameFn` means that the decoder decodes no frames, and a null `audioStartFn` that it decodes no
-// audio, and then `audioSeekFn`, `audioReadFn` and `audioWaitFn` are null too. A null `audioWaitFn` means that its
-// audio is read without waiting.
+// The function table of a decoder backend, at the start of the backend's state. Each function implements the pr/media.h
+// function of the same name. A null `frameFn` means that the decoder decodes no video, and `frameTextureFn` is then
+// null too. A null `audioStartFn` means that it decodes no audio, and `audioSeekFn`, `audioReadFn` and `audioWaitFn`
+// are then null too. A null `audioWaitFn` alone means that audio can be read without waiting.
 struct PrMediaDecoder {
     void (*destroyFn)(PrMediaDecoder* decoder);
     bool (*PR_NULLABLE frameFn)(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out);
+    PrStatus (*PR_NULLABLE frameTextureFn)(PrMediaDecoder* decoder, const PrMediaFrame* frame, PrGpuDevice* device,
+        PrGpuTexture* texture);
     bool (*PR_NULLABLE audioStartFn)(PrMediaDecoder* decoder, uint32_t sampleRate, uint32_t channels, double seconds);
     void (*PR_NULLABLE audioSeekFn)(PrMediaDecoder* decoder, double seconds);
     PrMediaAudioChunk (*PR_NULLABLE audioReadFn)(PrMediaDecoder* decoder, float* samples, uint32_t frames);
@@ -47,13 +49,13 @@ struct PrMediaSampleDecoder {
     void (*flushFn)(PrMediaSampleDecoder* decoder);
 };
 
-// The functions of a codec's backend, at the start of its state. Each implements the function of pr/media.h that it is
-// named for. A null `destroyFn` means that there is nothing to free.
+// The function table of a codec backend, at the start of the backend's state. Each function implements the pr/media.h
+// function of the same name. A null `destroyFn` means that there is nothing to free.
 //
 // The sample functions decode the coded frames of media sources. A null `sampleDecoderCreateFn` means that the codec
-// decodes none, and then `imageImportFn` and `imageReleaseFn` are null too. A null `supportsSourceTypeFn` means that
-// the codec's answer for a media source is its answer for a resource. An image is a decoded video frame:
-// `imageImportFn` writes it as an image to import, which stays valid until `imageReleaseFn`.
+// cannot decode them, and `imageTextureFn` and `imageReleaseFn` are then null too. A null `supportsSourceTypeFn` means
+// that the codec supports the same types for media sources as for resources. An image is a decoded video frame, valid
+// until `imageReleaseFn` is called; `imageTextureFn` turns it into a texture, as prMediaFrameTexture does for a frame.
 struct PrMediaCodec {
     void (*PR_NULLABLE destroyFn)(PrMediaCodec* codec);
     PrMediaSupport (*supportsTypeFn)(PrMediaCodec* codec, PrStringView type);
@@ -62,7 +64,7 @@ struct PrMediaCodec {
     PrMediaSupport (*PR_NULLABLE supportsSourceTypeFn)(PrMediaCodec* codec, PrStringView type);
     PrStatus (*PR_NULLABLE sampleDecoderCreateFn)(PrMediaCodec* codec, const PrMediaTrackInfo* track,
         uint32_t sampleRate, uint32_t channels, PrMediaSampleDecoder* PR_NULLABLE* PR_NONNULL out);
-    void (*PR_NULLABLE imageImportFn)(PrMediaCodec* codec, void* image, PrGpuImport* out);
+    PrStatus (*PR_NULLABLE imageTextureFn)(PrMediaCodec* codec, void* image, PrGpuDevice* device, PrGpuTexture* texture);
     void (*PR_NULLABLE imageReleaseFn)(PrMediaCodec* codec, void* image);
 };
 

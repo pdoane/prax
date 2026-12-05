@@ -1771,8 +1771,10 @@ TEST_CASE("a group draws into the host's pixels, which keep each revision's cont
     REQUIRE(renderer != nullptr);
     Target held = target(4, 4);
     PrGpuTexture texture{};
-    REQUIRE(prGpuTextureCreateOverPixels(device, PrGpuFormat_Rgba8, held.pixels,
-        PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget, &texture) == PrStatus_Ok);
+    PrGpuNativeTexture native{.kind = PrGpuNativeTextureKind_Pixels, .pixels = {held.pixels, PrGpuFormat_Rgba8}};
+    PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Rgba8, held.pixels.extent,
+        PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
+    REQUIRE(prGpuTextureAdopt(device, &native, &desc, nullptr, nullptr, &texture) == PrStatus_Ok);
     uint64_t drawn = 0;
     PrDrawGroupLayer layer{.texture = texture, .extent = {4, 4}, .drawn = &drawn, .sampling = PrDrawSampling_Nearest};
     // A list of revisions `first` to `last` of a group whose bounds cover the target. Revision 1 replaces the pixels

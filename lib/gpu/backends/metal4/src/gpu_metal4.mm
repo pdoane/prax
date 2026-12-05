@@ -360,7 +360,8 @@ bool commandsBegin(PrGpuDevice* device, const PrGpuCommandsOptions* options, PrG
         clearSlots(c);
         if (options->native != nullptr) {
             c->native = true;
-            c->buffer = [static_cast<id<MTL4CommandBuffer>>(options->native) retain];
+            PR_ASSERT(options->native->kind == PrGpuNativeCommandsKind_Metal4);
+            c->buffer = [static_cast<id<MTL4CommandBuffer>>(options->native->metal) retain];
         } else {
             if (c->allocator == nil)
                 c->allocator = [d->device newCommandAllocator];
@@ -628,9 +629,18 @@ void commandsCancel(PrGpuCommands* commands) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Passes
 
+// The device's own native objects. A Metal 4 device orders its encoders without a fence shared with the application.
+PrGpuNativeDevice deviceNative(const PrGpuDevice* device) {
+    const GpuMetalDevice* d = gpuMetalDeviceFrom(device);
+    return PrGpuNativeDevice{
+        .kind = PrGpuNativeDeviceKind_Metal4,
+        .metal = {.device = d->device, .queue = d->queue, .residencySet = d->residency},
+    };
+}
+
 // A texture's native object is its id<MTLTexture>.
-bool textureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeKind, void* out) {
-    *static_cast<void**>(out) = gpuMetalTexture(gpuMetalDeviceFrom(device), texture.id);
+bool textureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeTextureKind, PrGpuNativeTexture* out) {
+    out->metal = gpuMetalTexture(gpuMetalDeviceFrom(device), texture.id);
     return true;
 }
 
@@ -695,7 +705,8 @@ PrGpuPass* passBegin(PrGpuCommands* commands, const PrGpuPassDesc* desc) {
             pass->native = true;
             pass->formats = desc->nativeFormats;
             pass->extent = desc->nativeExtent;
-            pass->encoder = [static_cast<id<MTL4RenderCommandEncoder>>(desc->native) retain];
+            PR_ASSERT(desc->native->kind == PrGpuNativeTargetKind_Metal4);
+            pass->encoder = [static_cast<id<MTL4RenderCommandEncoder>>(desc->native->metal.encoder) retain];
             c->changed |= PrGpuNativeStateFlag_Bindings;
         } else {
             MTL4RenderPassDescriptor* rp = [[MTL4RenderPassDescriptor new] autorelease];
@@ -719,12 +730,15 @@ PrGpuPass* passBegin(PrGpuCommands* commands, const PrGpuPassDesc* desc) {
 // Hands the pass's encoder to a native draw, then binds the device's argument table again, and leaves the pass's
 // pipeline and slots unset. An application's pass reports every state as changed, since the native draw may have
 // changed any of it.
-void passNativeDraw(PrGpuPass* handle, PrGpuNativeKind, PrGpuNativeDrawFn draw, void* PR_NULLABLE context) {
+void passNativeDraw(PrGpuPass* handle, PrGpuNativeTargetKind, PrGpuNativeDrawFn draw, void* PR_NULLABLE context) {
     GpuMetalPass* pass = static_cast<GpuMetalPass*>(handle);
     Commands* c = commandsFrom(pass->commands);
     @autoreleasepool {
-        PrGpuMetal4NativePass native{.encoder = pass->encoder, .commandBuffer = c->buffer};
-        draw(context, &native);
+        PrGpuNativeTarget target{
+            .kind = PrGpuNativeTargetKind_Metal4,
+            .metal = {.encoder = pass->encoder, .commandBuffer = c->buffer},
+        };
+        draw(context, &target);
         clearSlots(c);
         passBind(c, pass);
         c->pipeline = 0;
@@ -929,25 +943,12 @@ PrGpuDevice* prGpuMetal4Create(const PrGpuMetal4Options* PR_NULLABLE options) {
     d->commandsBeginFn = commandsBegin;
     d->commandsFunctions = &kCommandsFunctions;
     d->swapChainFunctions = &kSwapChainFunctions;
+    d->nativeFn = deviceNative;
     d->textureNativeFn = textureNative;
     d->info.backend = "Metal 4";
-    d->nativeKinds = 1u << PrGpuNativeKind_Metal4;
+    d->nativeTargets = 1u << PrGpuNativeTargetKind_Metal4;
+    d->nativeTextures = 1u << PrGpuNativeTextureKind_Metal4;
+    d->adoptedTextures = 1u << PrGpuNativeTextureKind_Metal4;
     gpuSharedDeviceStart(d, d->options.pool, d->options.ready, d->options.readyContext);
     return d;
-}
-
-void* prGpuMetal4Device(const PrGpuDevice* device) {
-    return gpuMetalDeviceFrom(device)->device;
-}
-
-void* prGpuMetal4Queue(const PrGpuDevice* device) {
-    return gpuMetalDeviceFrom(device)->queue;
-}
-
-void* prGpuMetal4ResidencySet(const PrGpuDevice* device) {
-    return gpuMetalDeviceFrom(device)->residency;
-}
-
-PrStatus prGpuMetal4TextureWrap(PrGpuDevice* device, void* texture, PrGpuTextureUsageFlags usage, PrGpuTexture* out) {
-    return gpuMetalTextureWrap(gpuMetalDeviceFrom(device), static_cast<id<MTLTexture>>(texture), usage, out);
 }

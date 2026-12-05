@@ -220,12 +220,13 @@ bool borderIsNative(const DrawSharedWalker& w, const PrDrawBorder* border) {
 // rect relative to that image. Returns false if the walker's device does not hold the texture's texels in memory, or if
 // the rect touches no texel.
 bool textureImage(const DrawSharedWalker& w, const PrDrawSource& source, DrawSharedImage* out, PrRect* texels) {
-    PrGpuNativePixels native{};
+    PrGpuNativeTexture held{};
     PrPixelFormat format{};
     if (source.kind != PrDrawSourceKind_Texture || source.texture.id == 0 || w.rasterizer == nullptr ||
-            !prGpuTextureNative(prDrawRendererDevice(w.rasterizer), source.texture, PrGpuNativeKind_Pixels, &native) ||
-            !prGpuFormatToPixelFormat(prGpuFormatPlain(native.format), &format))
+            !prGpuTextureNative(prDrawRendererDevice(w.rasterizer), source.texture, PrGpuNativeTextureKind_Pixels, &held) ||
+            !prGpuFormatToPixelFormat(prGpuFormatPlain(held.pixels.format), &format))
         return false;
+    const PrGpuNativePixels& native = held.pixels;
     PrIRect whole{0, 0, int32_t(native.pixels.extent.x), int32_t(native.pixels.extent.y)};
     const PrRect& r = source.rect;
     PrIRect touched = prIRectIntersect(PrIRect{

@@ -1,5 +1,5 @@
-// The CPU draw backend: renders on a memory device (PrGpuNativeKind_Pixels) by drawing directly into the texels of each
-// frame's passes with native draws (prGpuPassNativeDraw).
+// The CPU draw backend: renders on a memory device (PrGpuNativeTargetKind_Pixels) by drawing directly into the texels
+// of each frame's passes with native draws (prGpuPassNativeDraw).
 
 #pragma once
 
@@ -27,9 +27,9 @@ typedef struct PrDrawCpuOptions {
 // Returns the default options: no glyph decoder, and glyphs drawn at the positions that their runs give.
 PrDrawCpuOptions prDrawCpuOptionsDefault(void);
 
-// Creates a renderer on `device`, which must keep its texels in memory (PrGpuNativeKind_Pixels), as a memory device
-// does. The renderer draws into Rgba8, Bgra8 and Rgba16F attachments, and blends sRGB-encoded values. A group layer
-// (PrDrawGroupLayer) is a texture on the device, in Rgba8 or Rgba16F. The device must outlive the renderer. Null
+// Creates a renderer on `device`, which must keep its texels in memory (PrGpuNativeTargetKind_Pixels), as a memory
+// device does. The renderer draws into Rgba8, Bgra8 and Rgba16F attachments, and blends sRGB-encoded values. A group
+// layer (PrDrawGroupLayer) is a texture on the device, in Rgba8 or Rgba16F. The device must outlive the renderer. Null
 // options mean the defaults. Returns null if the device does not keep its texels in memory.
 PrDrawRenderer* PR_NULLABLE prDrawCpuCreate(PrGpuDevice* device, const PrDrawCpuOptions* PR_NULLABLE options);
 

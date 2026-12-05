@@ -47,16 +47,13 @@ void vulkanUploadsRecord(VulkanDevice* d, VulkanCommands* c, VkCommandBuffer buf
 // Returns the view of a texture's `level` and `layer` as an attachment, made the first time that a pass asks for it.
 VkImageView vulkanAttachmentView(VulkanDevice* d, uint32_t slot, uint8_t level, uint16_t layer, uint8_t layers);
 
-// Puts an image that the device does not own, a swap chain's or the application's, into a new slot as a texture that
-// `desc` describes, with its views. Returns the slot, or zero if no slot is left. Called with the device's mutex held.
+// Registers an image that the device does not own, such as a swap chain image or an adopted image, in a new slot as a
+// texture that `desc` describes, with its views. Returns the slot, or zero if no slots are left. Called with the
+// device's mutex held.
 uint32_t vulkanTextureAdd(VulkanDevice* d, VkImage image, const PrGpuTextureDesc* desc);
 
 // Frees a slot and what it holds at once, for work that is done with it. Called with the device's mutex held.
 void vulkanSlotFree(VulkanDevice* d, uint32_t slot);
-
-// Implement the wrapping of the application's images and buffers (pr/gpu_vulkan.h).
-PrStatus vulkanTextureWrap(VulkanDevice* d, VkImage image, const PrGpuTextureDesc* desc, PrGpuTexture* out);
-PrStatus vulkanBufferWrap(VulkanDevice* d, VkBuffer buffer, const PrGpuBufferDesc* desc, PrGpuBuffer* out);
 
 // Frees every slot, sampler and pipeline that remains, as the device is destroyed.
 void vulkanResourcesReset(VulkanDevice* d);

@@ -2,6 +2,9 @@
 # build enables, and their selector.
 pr_library(surface INCLUDE include src/surface.cpp)
 target_link_libraries(pr_surface PUBLIC prax::core prax::geom PRIVATE prax::core_cpp)
+if (EMSCRIPTEN)
+    pr_js_library(pr_surface src/surface_web.js)
+endif()
 
 # The CompositorServices backend: a SwiftUI CompositorLayer's layer renderer, and ARKit's world tracking, on visionOS.
 pr_backend(surface compositor_services INCLUDE backends/compositor_services/include SOURCES

@@ -15,11 +15,12 @@ pr_backend(media apple INCLUDE backends/apple/include SOURCES backends/apple/src
 if (TARGET pr_media_apple)
     set_source_files_properties(backends/apple/src/media_apple.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
     target_link_libraries(pr_media_apple PUBLIC "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo"
-        "-framework CoreGraphics" "-framework Foundation" "-framework AudioToolbox" "-framework VideoToolbox")
+        "-framework CoreGraphics" "-framework Foundation" "-framework AudioToolbox" "-framework VideoToolbox"
+        "-framework IOSurface" "-framework Metal")
 endif()
 
-# The web backend plays a resource in a page's video element, and hands out its frames as page images, which a Canvas
-# 2D device imports. It reads a resource's metadata with a codec that its caller provides.
+# The web backend plays a resource in a page's video element, and draws its frames into the canvases of a device's
+# textures. It reads a resource's metadata with a codec that its caller provides.
 pr_backend(media web INCLUDE backends/web/include SOURCES backends/web/src/media_web.cpp)
 if (TARGET pr_media_web)
     pr_js_library(pr_media_web backends/web/src/media_web.js)
@@ -38,7 +39,7 @@ if (PR_DEVELOP)
         tests/test_media_segment.cpp
         tests/test_media_source.cpp
     )
-    target_link_libraries(media_tests PRIVATE prax::media_select)
+    target_link_libraries(media_tests PRIVATE prax::media_select prax::gpu_memory prax::gpu_select)
     if (TARGET pr_media_builtin)
         target_link_libraries(media_tests PRIVATE prax::media_builtin)
     endif()

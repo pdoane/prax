@@ -719,6 +719,7 @@ WRAPPERS = {
                                                         "vulkan/vulkan_win32.h", "windows.h"},
     "lib/gpu/backends/webgpu/src/gpu_webgpu.cpp": {"emscripten/emscripten.h"},
     "lib/gpu/src/gpu.cpp": {"stdlib.h"},
+    "lib/gpu/tests/test_gpu_surface_page.cpp": {"emscripten/em_asm.h"},
     "lib/image/backends/imageio/src/image_imageio.cpp": {"CoreFoundation/CoreFoundation.h",
         "CoreGraphics/CoreGraphics.h", "ImageIO/ImageIO.h"},
     "lib/image/backends/imageio/tests/test_image_imageio.cpp": {"CoreFoundation/CoreFoundation.h",
@@ -2931,9 +2932,6 @@ def check_tags(report, paths, texts):
 # The modules whose handles present Web IDL interfaces, and so name their members as Web IDL does, Get included.
 WEB_IDL = ("lib/canvas", "lib/css", "lib/dom", "lib/html", "lib/mathml", "lib/svg", "lib/url", "lib/webidl")
 
-# The functions named for a name of another API: the Vulkan entry point that prGpuVulkanGetInstanceProcAddr returns.
-FOREIGN_NAMES = ("prGpuVulkanGetInstanceProcAddr",)
-
 # The public names that a header of a C++ layer declares outside its namespace, because C++ requires them there: the tag
 # of core's placement form of new (pr/construct.h), which a global operator new takes.
 CPP_GLOBAL_NAMES = ("PrPlacementTag",)
@@ -2948,7 +2946,7 @@ def check_function_names(report, paths, texts):
         text = texts[path]
         for match in SIGNATURE.finditer(mask_non_code(text)):
             name = match.group(1)
-            if not name.startswith("pr") or name in FOREIGN_NAMES:
+            if not name.startswith("pr"):
                 continue
             words = re.findall(r"[A-Z][a-z0-9]*", name)
             if words[-1] in ("Of", "Named"):

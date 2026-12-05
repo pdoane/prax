@@ -42,9 +42,9 @@ void renderNarrowed(DrawMemoryFrame* frame, PrPixels pixels) {
 }
 
 // Renders the frame's list into the pass's attachment, at the origin of the frame's next render.
-void drawFrame(void* PR_NULLABLE context, const void* native) {
+void drawFrame(void* PR_NULLABLE context, const PrGpuNativeTarget* native) {
     DrawMemoryFrame* frame = static_cast<DrawMemoryFrame*>(context);
-    const PrGpuNativePixels& attachment = *static_cast<const PrGpuNativePixels*>(native);
+    const PrGpuNativePixels& attachment = native->pixels;
     PrPixels target = attachment.pixels;
     PrIVec2 origin = frame->origins.data[frame->drawn++];
     PrPixelFormat format{};
@@ -82,18 +82,19 @@ PrStatus prepareFrame(PrDrawFrame* handle, const PrDrawList* list, const PrDrawP
 void renderFrame(PrDrawFrame* handle, PrGpuPass* pass, PrIVec2 origin) {
     DrawMemoryFrame* frame = static_cast<DrawMemoryFrame*>(handle);
     frame->origins.push(origin);
-    prGpuPassNativeDraw(pass, PrGpuNativeKind_Pixels, drawFrame, frame);
+    prGpuPassNativeDraw(pass, PrGpuNativeTargetKind_Pixels, drawFrame, frame);
 }
 
 } // namespace
 
 bool drawMemoryReadSource(PrGpuDevice* device, const PrDrawSource& source, PrPixelFormat format, PrPixels out) {
-    PrGpuNativePixels native{};
+    PrGpuNativeTexture held{};
     PrPixelFormat from{};
     if (source.kind != PrDrawSourceKind_Texture ||
-            !prGpuTextureNative(device, source.texture, PrGpuNativeKind_Pixels, &native) ||
-            !prGpuFormatToPixelFormat(prGpuFormatPlain(native.format), &from))
+            !prGpuTextureNative(device, source.texture, PrGpuNativeTextureKind_Pixels, &held) ||
+            !prGpuFormatToPixelFormat(prGpuFormatPlain(held.pixels.format), &from))
         return false;
+    const PrGpuNativePixels& native = held.pixels;
     int32_t left = int32_t(prF32Floor(source.rect.left));
     int32_t top = int32_t(prF32Floor(source.rect.top));
     uint32_t fromBytes = prPixelFormatSize(from);

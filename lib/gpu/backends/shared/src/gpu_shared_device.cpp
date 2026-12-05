@@ -26,12 +26,20 @@ PrGpuShaderTarget deviceShaderTarget(const PrGpuDevice* device) {
     return sharedOf(device)->shaderTarget;
 }
 
-uint32_t deviceNativeKinds(const PrGpuDevice* device) {
-    return sharedOf(device)->nativeKinds;
+uint32_t deviceNativeTargets(const PrGpuDevice* device) {
+    return sharedOf(device)->nativeTargets;
 }
 
-uint32_t deviceInPlaceImports(const PrGpuDevice* device) {
-    return sharedOf(device)->inPlaceImports;
+uint32_t deviceNativeTextures(const PrGpuDevice* device) {
+    return sharedOf(device)->nativeTextures;
+}
+
+uint32_t deviceNativeBuffers(const PrGpuDevice* device) {
+    return sharedOf(device)->nativeBuffers;
+}
+
+uint32_t deviceAdoptedTextures(const PrGpuDevice* device) {
+    return sharedOf(device)->adoptedTextures;
 }
 
 PrGpuDeviceStage deviceStage(const PrGpuDevice* device) {
@@ -97,67 +105,6 @@ PrStatus samplerIntern(PrGpuDevice* base, const PrGpuSamplerDesc* desc, PrGpuSam
     return status;
 }
 
-// Returns true if an import made `texture` by copying, so that a later import may write into it.
-bool isImportCopy(GpuSharedDevice* device, PrGpuTexture texture) {
-    if (texture.id == 0)
-        return false;
-    prMutexLock(&device->mutex);
-    bool found = false;
-    for (uint32_t id : device->importCopies)
-        found |= id == texture.id;
-    prMutexUnlock(&device->mutex);
-    return found;
-}
-
-// Makes `*texture` a texture that shaders sample, holding a copy of texels in memory. The texture that `*texture`
-// names, if any, is written into if an import made it by copying and it has the texels' extent and format, and is
-// replaced otherwise.
-PrStatus importCopy(GpuSharedDevice* device, const PrGpuImportPixels& pixels, PrGpuTexture* texture) {
-    if (isImportCopy(device, *texture)) {
-        PrGpuTextureDesc held = device->textureDescFn(device, *texture);
-        if (held.format == pixels.format && held.extent.width == pixels.pixels.extent.x &&
-                held.extent.height == pixels.pixels.extent.y) {
-            prGpuTextureWrite(device, *texture, PrIVec2{0, 0}, pixels.pixels);
-            return PrStatus_Ok;
-        }
-    }
-    PrGpuTextureDesc desc = prGpuTextureDesc2d(pixels.format, pixels.pixels.extent, PrGpuTextureUsageFlag_Sampled);
-    PrGpuTexture made{};
-    PrStatus status = device->textureCreateFn(device, &desc, &made);
-    if (status != PrStatus_Ok)
-        return status;
-    prGpuTextureWrite(device, made, PrIVec2{0, 0}, pixels.pixels);
-    prMutexLock(&device->mutex);
-    device->importCopies.push(made.id);
-    prMutexUnlock(&device->mutex);
-    prGpuTextureRelease(device, *texture);
-    *texture = made;
-    return PrStatus_Ok;
-}
-
-// Imports an image in place if the device imports its kind in place, and otherwise copies its texels.
-PrStatus textureImport(PrGpuDevice* base, const PrGpuImport* image, PrGpuReleaseFn PR_NULLABLE release,
-        void* PR_NULLABLE context, PrGpuTexture* texture) {
-    GpuSharedDevice* device = sharedOf(base);
-    if (image->kind < PrGpuImportKind_Count && (device->inPlaceImports & (1u << image->kind)) != 0) {
-        PrGpuTexture made{};
-        PrStatus status = device->textureImportInPlace(device, image, release, context, &made);
-        if (status == PrStatus_Ok) {
-            prGpuTextureRelease(device, *texture);
-            *texture = made;
-        }
-        return status;
-    }
-    PrGpuImportPixels pixels{};
-    if (!prGpuImportLock(image, &pixels))
-        return PrStatus_NotSupported;
-    PrStatus status = importCopy(device, pixels, texture);
-    prGpuImportUnlock(image);
-    if (status == PrStatus_Ok && release != nullptr)
-        release(context);
-    return status;
-}
-
 // Returns the pipeline that draws mip levels of `format`, made on first use, or zero if the device cannot make it.
 PrGpuPipeline mipmapPipeline(GpuSharedDevice* device, PrGpuFormat format) {
     prMutexLock(&device->mutex);
@@ -201,17 +148,40 @@ void captureRead(void* PR_NULLABLE context, PrPixelView texels) {
 
 } // namespace
 
+GpuSharedAdoption* PR_NULLABLE gpuSharedAdoptionCreate(PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context) {
+    if (release == nullptr)
+        return nullptr;
+    GpuSharedAdoption* adoption = allocZeroed<GpuSharedAdoption>();
+    adoption->references.storeRelaxed(1);
+    adoption->release = release;
+    adoption->context = context;
+    return adoption;
+}
+
+void gpuSharedAdoptionRetain(GpuSharedAdoption* PR_NULLABLE adoption) {
+    if (adoption != nullptr)
+        adoption->references.fetchAdd(1);
+}
+
+void gpuSharedAdoptionRelease(GpuSharedAdoption* PR_NULLABLE adoption) {
+    if (adoption == nullptr || adoption->references.fetchSub(1) != 1)
+        return;
+    adoption->release(adoption->context);
+    prMemoryFree(adoption);
+}
+
 void gpuSharedDeviceInit(GpuSharedDevice* device) {
     device->destroyFn = deviceDestroy;
     device->infoFn = deviceInfo;
     device->shaderTargetFn = deviceShaderTarget;
-    device->nativeKindsFn = deviceNativeKinds;
-    device->inPlaceImportsFn = deviceInPlaceImports;
+    device->nativeTargetsFn = deviceNativeTargets;
+    device->nativeTexturesFn = deviceNativeTextures;
+    device->nativeBuffersFn = deviceNativeBuffers;
+    device->adoptedTexturesFn = deviceAdoptedTextures;
     device->stageFn = deviceStage;
     device->lostStatusFn = deviceLostStatus;
     device->validationErrorsFn = gpuSharedDeviceValidationErrors;
     device->samplerInternFn = samplerIntern;
-    device->textureImportFn = textureImport;
     device->stage.store(PrGpuDeviceStage_Creating);
     prMutexInit(&device->mutex);
     prMutexInit(&device->stageMutex);
@@ -225,7 +195,6 @@ void gpuSharedDeviceReset(GpuSharedDevice* device) {
     prGpuShaderLibraryDestroy(device->mipmapLibrary);
     device->mipmapLibrary = nullptr;
     device->samplers.reset();
-    device->importCopies.reset();
     prMutexReset(&device->mutex);
 }
 
@@ -276,12 +245,6 @@ void gpuSharedDeviceFinish(GpuSharedDevice* device, PrStatus status) {
     device->created = true;
     prConditionBroadcast(&device->stageSignal);
     prMutexUnlock(&device->stageMutex);
-}
-
-void gpuSharedTextureForget(GpuSharedDevice* device, PrGpuTexture texture) {
-    prMutexLock(&device->mutex);
-    device->importCopies.removeFirst(texture.id);
-    prMutexUnlock(&device->mutex);
 }
 
 void gpuSharedSwapChainInit(GpuSharedSwapChain* swapChain, PrGpuDevice* device, const PrSurface* surface,

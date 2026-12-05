@@ -1183,7 +1183,6 @@ void textureRetain(PrGpuDevice* device, PrGpuTexture texture) {
 void textureRelease(PrGpuDevice* device, PrGpuTexture texture) {
     if (!d3d11Of(device)->resources.release(texture.id))
         return;
-    gpuSharedTextureForget(d3d11Of(device), texture);
     retire(d3d11Of(device), D3d11RetiredKind_Resource, texture.id);
 }
 

@@ -119,7 +119,7 @@ struct AppMetal {
     id<MTL4CommandBuffer> buffer;
 
     explicit AppMetal(PrGpuDevice* gpu) {
-        device = (__bridge id<MTLDevice>)prGpuMetal4Device(gpu);
+        device = (__bridge id<MTLDevice>)prGpuDeviceNative(gpu).metal.device;
         allocator = [device newCommandAllocator];
         buffer = [device newCommandBuffer];
         [buffer beginCommandBufferWithAllocator:allocator];
@@ -161,7 +161,8 @@ TEST_CASE("metal4 records into the application's command buffer, around the appl
     PrGpuPipeline pipeline{};
     REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "fill", "fill", &pipeline) == PrStatus_Ok);
     PrGpuCommandsOptions options = prGpuCommandsOptionsDefault();
-    options.native = (__bridge void*)app.buffer;
+    PrGpuNativeCommands appCommands{.kind = PrGpuNativeCommandsKind_Metal4, .metal = (__bridge void*)app.buffer};
+    options.native = &appCommands;
     PrGpuCommands* commands = nullptr;
     REQUIRE(prGpuCommandsBegin(f.device, &options, &commands));
     uint32_t seed[4] = {9, 9, 9, 9};
@@ -238,7 +239,8 @@ TEST_CASE("metal4 draws into the application's pass, and says which of the pass'
     PrGpuPipeline pipeline = f.upperHalf();
 
     PrGpuCommandsOptions options = prGpuCommandsOptionsDefault();
-    options.native = (__bridge void*)app.buffer;
+    PrGpuNativeCommands appCommands{.kind = PrGpuNativeCommandsKind_Metal4, .metal = (__bridge void*)app.buffer};
+    options.native = &appCommands;
     PrGpuCommands* commands = nullptr;
     REQUIRE(prGpuCommandsBegin(f.device, &options, &commands));
     prGpuCommandsTextureBarrier(commands, target, PrGpuSubresources{}, PrGpuAccessFlag_Discard,
@@ -248,15 +250,16 @@ TEST_CASE("metal4 draws into the application's pass, and says which of the pass'
     // The application begins its pass, which clears the target to blue, and the device draws the upper half red into
     // it.
     MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
-    void* native = nullptr;
-    REQUIRE(prGpuTextureNative(f.device, target, PrGpuNativeKind_Metal4, &native));
-    rp.colorAttachments[0].texture = (__bridge id<MTLTexture>)native;
+    PrGpuNativeTexture native{};
+    REQUIRE(prGpuTextureNative(f.device, target, PrGpuNativeTextureKind_Metal4, &native));
+    rp.colorAttachments[0].texture = (__bridge id<MTLTexture>)native.metal;
     rp.colorAttachments[0].loadAction = MTLLoadActionClear;
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 1, 1);
     id<MTL4RenderCommandEncoder> encoder = [app.buffer renderCommandEncoderWithDescriptor:rp];
     PrGpuPassDesc passDesc{};
-    passDesc.native = (__bridge void*)encoder;
+    PrGpuNativeTarget appPass{.kind = PrGpuNativeTargetKind_Metal4, .metal = {.encoder = (__bridge void*)encoder}};
+    passDesc.native = &appPass;
     passDesc.nativeFormats.colorCount = 1;
     passDesc.nativeFormats.color[0] = PrGpuFormat_Rgba8;
     passDesc.nativeFormats.samples = 1;
@@ -293,7 +296,7 @@ TEST_CASE("metal4 hands a native draw the pass's encoder, and draws after it wit
     Fixture f;
     if (f.device == nullptr)
         return;
-    REQUIRE(prGpuDeviceHasNative(f.device, PrGpuNativeKind_Metal4));
+    REQUIRE(prGpuDeviceHasNativeTarget(f.device, PrGpuNativeTargetKind_Metal4));
     PrGpuTexture target = f.target();
     PrGpuPipeline pipeline = f.upperHalf();
     PrGpuCommands* commands = nullptr;
@@ -305,8 +308,8 @@ TEST_CASE("metal4 hands a native draw the pass's encoder, and draws after it wit
 
     // The native draw narrows the scissor to the left half, which the device's draw after it does not keep.
     bool drawn = false;
-    prGpuPassNativeDraw(pass, PrGpuNativeKind_Metal4, [](void* context, const void* native) {
-        const PrGpuMetal4NativePass& objects = *static_cast<const PrGpuMetal4NativePass*>(native);
+    prGpuPassNativeDraw(pass, PrGpuNativeTargetKind_Metal4, [](void* context, const PrGpuNativeTarget* native) {
+        const PrGpuNativeMetalTarget& objects = native->metal;
         CHECK(objects.commandBuffer != nullptr);
         id<MTL4RenderCommandEncoder> encoder = (__bridge id<MTL4RenderCommandEncoder>)objects.encoder;
         [encoder setScissorRect:MTLScissorRect{0, 0, 4, 8}];

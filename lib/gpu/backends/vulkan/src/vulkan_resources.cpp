@@ -57,6 +57,8 @@ void releaseImage(VulkanDevice* d, VulkanImage* held) {
         d->vk.DestroyImage(d->device, held->image, nullptr);
         vulkanMemoryFree(d, held->memory);
     }
+    if (held->release != nullptr)
+        held->release(held->releaseContext);
     prMemoryFree(held);
 }
 
@@ -75,6 +77,8 @@ void freeSlot(VulkanDevice* d, uint32_t slot) {
         d->vk.DestroyBuffer(d->device, r.buffer, nullptr);
         vulkanMemoryFree(d, r.memory);
     }
+    if (r.kind == VulkanSlotKind_Buffer && r.release != nullptr)
+        r.release(r.releaseContext);
     if (r.held != nullptr)
         releaseImage(d, r.held);
     releaseSlot(d, slot);
@@ -480,7 +484,6 @@ void textureRelease(PrGpuDevice* device, PrGpuTexture texture) {
     if (!vulkanDevice(device)->resources.release(texture.id))
         return;
     VulkanDevice* d = vulkanDevice(device);
-    gpuSharedTextureForget(d, texture);
     prMutexLock(&d->mutex);
     PR_ASSERT(vulkanResourceAt(d, texture.id).kind == VulkanSlotKind_Texture);
     vulkanRetire(d, VulkanRetired{VulkanRetireKind_Slot, texture.id, 0});
@@ -493,9 +496,56 @@ PrGpuTextureDesc textureDesc(const PrGpuDevice* device, PrGpuTexture texture) {
 }
 
 // Shaders write a texture through its storage image, in a slot of its own. A texture's native object is its VkImage.
-bool textureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeKind, void* out) {
-    *static_cast<uint64_t*>(out) = reinterpret_cast<uint64_t>(vulkanResourceAt(vulkanDevice(device), texture.id).image);
+bool textureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeTextureKind, PrGpuNativeTexture* out) {
+    out->vulkan = reinterpret_cast<uint64_t>(vulkanResourceAt(vulkanDevice(device), texture.id).image);
     return true;
+}
+
+// Adopts an application's VkImage without taking ownership, and creates its own views of it.
+PrStatus textureAdopt(PrGpuDevice* device, const PrGpuNativeTexture* native, const PrGpuTextureDesc* desc,
+        PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuTexture* out) {
+    VulkanDevice* d = vulkanDevice(device);
+    prMutexLock(&d->mutex);
+    uint32_t slot = vulkanTextureAdd(d, reinterpret_cast<VkImage>(native->vulkan), desc);
+    if (slot != 0) {
+        vulkanResourceAt(d, slot).held->release = release;
+        vulkanResourceAt(d, slot).held->releaseContext = context;
+    }
+    prMutexUnlock(&d->mutex);
+    *out = PrGpuTexture{slot};
+    return slot != 0 ? PrStatus_Ok : PrStatus_Limit;
+}
+
+// A buffer's native object is its VkBuffer.
+bool bufferNative(PrGpuDevice* device, PrGpuBuffer buffer, PrGpuNativeBufferKind, PrGpuNativeBuffer* out) {
+    out->vulkan = reinterpret_cast<uint64_t>(vulkanResourceAt(vulkanDevice(device), buffer.id).buffer);
+    return true;
+}
+
+// Adopts an application's VkBuffer without taking ownership.
+PrStatus bufferAdopt(PrGpuDevice* device, const PrGpuNativeBuffer* native, const PrGpuBufferDesc* desc,
+        PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuBuffer* out) {
+    VulkanDevice* d = vulkanDevice(device);
+    VkBuffer buffer = reinterpret_cast<VkBuffer>(native->vulkan);
+    prMutexLock(&d->mutex);
+    uint32_t slot = vulkanSlotTake(d);
+    if (slot == 0) {
+        prMutexUnlock(&d->mutex);
+        *out = PrGpuBuffer{0};
+        return PrStatus_Limit;
+    }
+    VulkanResource& r = vulkanResourceAt(d, slot);
+    r.kind = VulkanSlotKind_Buffer;
+    r.wrapped = true;
+    r.buffer = buffer;
+    r.bufferDesc = *desc;
+    r.bufferDesc.name = PrStringView{};
+    r.release = release;
+    r.releaseContext = context;
+    vulkanSlotWriteBuffer(d, slot, buffer);
+    prMutexUnlock(&d->mutex);
+    *out = PrGpuBuffer{slot};
+    return PrStatus_Ok;
 }
 
 uint32_t textureStorageHandle(const PrGpuDevice* device, PrGpuTexture texture) {
@@ -1101,7 +1151,7 @@ VkImageView vulkanAttachmentView(VulkanDevice* d, uint32_t slot, uint8_t level, 
 
 uint32_t vulkanTextureAdd(VulkanDevice* d, VkImage image, const PrGpuTextureDesc* desc) {
     VulkanImage* held = alloc<VulkanImage>();
-    *held = VulkanImage{image, VulkanMemory{}, 1, false};
+    *held = VulkanImage{.image = image, .references = 1};
     uint32_t slot = vulkanSlotTake(d);
     if (slot == 0) {
         prMemoryFree(held);
@@ -1123,34 +1173,6 @@ uint32_t vulkanTextureAdd(VulkanDevice* d, VkImage image, const PrGpuTextureDesc
 
 void vulkanSlotFree(VulkanDevice* d, uint32_t slot) {
     freeSlot(d, slot);
-}
-
-PrStatus vulkanTextureWrap(VulkanDevice* d, VkImage image, const PrGpuTextureDesc* desc, PrGpuTexture* out) {
-    prMutexLock(&d->mutex);
-    uint32_t slot = vulkanTextureAdd(d, image, desc);
-    prMutexUnlock(&d->mutex);
-    *out = PrGpuTexture{slot};
-    return slot != 0 ? PrStatus_Ok : PrStatus_Limit;
-}
-
-PrStatus vulkanBufferWrap(VulkanDevice* d, VkBuffer buffer, const PrGpuBufferDesc* desc, PrGpuBuffer* out) {
-    prMutexLock(&d->mutex);
-    uint32_t slot = vulkanSlotTake(d);
-    if (slot == 0) {
-        prMutexUnlock(&d->mutex);
-        *out = PrGpuBuffer{0};
-        return PrStatus_Limit;
-    }
-    VulkanResource& r = vulkanResourceAt(d, slot);
-    r.kind = VulkanSlotKind_Buffer;
-    r.wrapped = true;
-    r.buffer = buffer;
-    r.bufferDesc = *desc;
-    r.bufferDesc.name = PrStringView{};
-    vulkanSlotWriteBuffer(d, slot, buffer);
-    prMutexUnlock(&d->mutex);
-    *out = PrGpuBuffer{slot};
-    return PrStatus_Ok;
 }
 
 void vulkanResourcesReset(VulkanDevice* d) {
@@ -1206,6 +1228,9 @@ void vulkanResourceFunctions(VulkanDevice* d) {
     d->textureDescFn = textureDesc;
     d->textureStorageHandleFn = textureStorageHandle;
     d->textureNativeFn = textureNative;
+    d->textureAdoptFn = textureAdopt;
+    d->bufferNativeFn = bufferNative;
+    d->bufferAdoptFn = bufferAdopt;
     d->textureUploadFn = textureUpload;
     d->samplerCreate = samplerCreate;
 }

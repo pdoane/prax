@@ -45,11 +45,10 @@ typedef struct PrMediaInfo {
     bool hasAudio;
 } PrMediaInfo;
 
-// A decoded frame of a resource's video: opaque sRGB in Bgra8. A GPU device makes a texture of its image
-// (prGpuTextureImport), in place if the device imports the image's kind. The image is the backend's own, such as a
-// CVPixelBuffer, or pixels in memory (PrGpuImportKind_Pixels) for a backend that decodes into memory.
+// A decoded video frame: opaque, in sRGB. Its image is in the decoder's own format, such as a CVPixelBuffer, and the
+// decoder turns it into a texture for a device (prMediaFrameTexture).
 typedef struct PrMediaFrame {
-    PrGpuImport image;
+    void* image;
     double time;            // when the frame starts to show, in seconds on the resource's timeline
     uint64_t serial;        // distinct for each frame that a decoder returns
 
@@ -106,6 +105,17 @@ bool prMediaDecoderHasFrames(const PrMediaDecoder* decoder);
 // threads, so that a later call returns the frame that shows there. A time before what the decoder kept, or far past
 // what it reached, seeks.
 bool prMediaDecoderFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out);
+
+// Makes `*texture` a 2D texture of one level on `device` that shows `frame`, the frame that the decoder wrote most
+// recently, and returns Ok. `*texture` is zero, or a texture made by an earlier call on the same device for a frame
+// from this decoder. The call writes the frame into that texture, or releases it and makes a new one. Work submitted
+// before the call sees the texture's previous contents.
+//
+// If the device can adopt the decoder's images (prGpuTextureAdopt), the texture wraps the image without a copy.
+// Otherwise the decoder copies the frame's texels into the texture, or draws the frame into it with a native draw.
+// Returns NotSupported if the device supports none of these, and the device's status if it cannot create the texture.
+// On failure, `*texture` is unchanged.
+PrStatus prMediaFrameTexture(PrMediaDecoder* decoder, const PrMediaFrame* frame, PrGpuDevice* device, PrGpuTexture* texture);
 
 // Starts decoding the resource's first audio track from `seconds` on a thread of the decoder's own, converted to
 // `sampleRate` and `channels`. A decoder starts at most once. Returns false if the codec decodes no audio, or the

@@ -20,6 +20,8 @@
 #import <AVFoundation/AVFoundation.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <CoreVideo/CoreVideo.h>
+#import <IOSurface/IOSurfaceRef.h>
+#import <Metal/Metal.h>
 #import <VideoToolbox/VideoToolbox.h>
 
 // Serves a resource's bytes from memory to an asset, through a URL that no other loader handles.
@@ -83,6 +85,60 @@ struct AppleFrame {
     double time;
     uint64_t serial;
 };
+
+// Releases the CVPixelBuffer behind a texture once the device is done with the texture.
+void releaseBuffer(void* PR_NULLABLE context) {
+    CVPixelBufferRelease(static_cast<CVPixelBufferRef>(context));
+}
+
+// Makes `*texture` show `buffer`, a single-plane BGRA CVPixelBuffer, as prMediaFrameTexture describes. On a Metal
+// device that adopts Metal textures, the texture wraps the buffer's IOSurface without a copy; on a device whose texels
+// are in memory, it holds a copy of the texels. A wrapping texture holds a reference to the buffer until the device is
+// done with it.
+PrStatus appleTexture(CVPixelBufferRef buffer, PrGpuDevice* device, PrGpuTexture* texture) {
+    if (CVPixelBufferGetPixelFormatType(buffer) != kCVPixelFormatType_32BGRA || CVPixelBufferIsPlanar(buffer))
+        return PrStatus_NotSupported;
+    PrUVec2 extent{uint32_t(CVPixelBufferGetWidth(buffer)), uint32_t(CVPixelBufferGetHeight(buffer))};
+    PrGpuNativeDevice native = prGpuDeviceNative(device);
+    PrGpuNativeTextureKind kind = PrGpuNativeTextureKind_Metal;
+    if (native.kind == PrGpuNativeDeviceKind_Metal4)
+        kind = PrGpuNativeTextureKind_Metal4;
+    IOSurfaceRef surface = CVPixelBufferGetIOSurface(buffer);
+    bool metal = native.kind == PrGpuNativeDeviceKind_Metal || native.kind == PrGpuNativeDeviceKind_Metal4;
+    if (metal && surface != nullptr && prGpuDeviceAdoptsTexture(device, kind)) {
+        @autoreleasepool {
+            id<MTLDevice> mtl = (__bridge id<MTLDevice>)native.metal.device;
+            MTLTextureDescriptor* desc =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                    width:extent.x height:extent.y mipmapped:NO];
+            desc.usage = MTLTextureUsageShaderRead;
+            desc.storageMode = MTLStorageModeShared;
+            id<MTLTexture> made = [mtl newTextureWithDescriptor:desc iosurface:surface plane:0];
+            if (made == nil)
+                return PrStatus_NotSupported;
+            PrGpuNativeTexture adopted{.kind = kind, .metal = (__bridge void*)made};
+            PrGpuTextureDesc described = prGpuTextureDesc2d(PrGpuFormat_Bgra8, extent, PrGpuTextureUsageFlag_Sampled);
+            PrGpuTexture adoptedTexture{};
+            PrStatus status = prGpuTextureAdopt(device, &adopted, &described, releaseBuffer, buffer, &adoptedTexture);
+            if (status != PrStatus_Ok)
+                return status;
+            CVPixelBufferRetain(buffer);
+            if (texture->id != 0)
+                prGpuTextureRelease(device, *texture);
+            *texture = adoptedTexture;
+            return PrStatus_Ok;
+        }
+    }
+    if (!prGpuDeviceHasNativeTexture(device, PrGpuNativeTextureKind_Pixels))
+        return PrStatus_NotSupported;
+    CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+    PrPixelView texels{
+        static_cast<const uint8_t*>(CVPixelBufferGetBaseAddress(buffer)), CVPixelBufferGetBytesPerRow(buffer), extent,
+    };
+    PrStatus status = prGpuTextureSetPixels(device, PrGpuFormat_Bgra8, texels, texture);
+    CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+    return status;
+}
 
 struct AppleDecoder : PrMediaDecoder {
     void* source;               // the PrMediaAppleSource, by a retained bridge
@@ -419,13 +475,13 @@ bool decoderFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out) {
     if (d->shown != nullptr)
         CVPixelBufferRelease(d->shown);
     d->shown = frame.buffer;
-    *out = PrMediaFrame{
-        .image = PrGpuImport{.kind = PrGpuImportKind_CoreVideo, .handle = frame.buffer},
-        .time = frame.time,
-        .serial = frame.serial,
-        .current = current,
-    };
+    *out = PrMediaFrame{.image = frame.buffer, .time = frame.time, .serial = frame.serial, .current = current};
     return true;
+}
+
+// A frame's image is a CVPixelBuffer (appleTexture).
+PrStatus decoderFrameTexture(PrMediaDecoder*, const PrMediaFrame* frame, PrGpuDevice* device, PrGpuTexture* texture) {
+    return appleTexture(static_cast<CVPixelBufferRef>(frame->image), device, texture);
 }
 
 bool decoderAudioStart(PrMediaDecoder* decoder, uint32_t sampleRate, uint32_t channels, double seconds) {
@@ -496,6 +552,7 @@ PrStatus decoderCreate(PrMediaCodec*, PrBlob* blob, PrMediaDecoder* PR_NULLABLE*
         AppleDecoder* d = allocZeroed<AppleDecoder>();
         d->destroyFn = decoderDestroy;
         d->frameFn = decoderFrame;
+        d->frameTextureFn = decoderFrameTexture;
         d->audioStartFn = decoderAudioStart;
         d->audioSeekFn = decoderAudioSeek;
         d->audioReadFn = decoderAudioRead;
@@ -884,9 +941,9 @@ PrStatus sampleDecoderCreate(PrMediaCodec*, const PrMediaTrackInfo* track, uint3
     return PrStatus_NotSupported;
 }
 
-// An image is a CVPixelBuffer, which a device imports as it is.
-void imageImport(PrMediaCodec*, void* image, PrGpuImport* out) {
-    *out = PrGpuImport{.kind = PrGpuImportKind_CoreVideo, .handle = image};
+// An image is a CVPixelBuffer (appleTexture).
+PrStatus imageTexture(PrMediaCodec*, void* image, PrGpuDevice* device, PrGpuTexture* texture) {
+    return appleTexture(static_cast<CVPixelBufferRef>(image), device, texture);
 }
 
 void imageRelease(PrMediaCodec*, void* image) {
@@ -898,7 +955,7 @@ constexpr PrMediaCodec kApple = {
     .decoderCreateFn = decoderCreate,
     .supportsSourceTypeFn = supportsSourceType,
     .sampleDecoderCreateFn = sampleDecoderCreate,
-    .imageImportFn = imageImport,
+    .imageTextureFn = imageTexture,
     .imageReleaseFn = imageRelease,
 };
 

@@ -116,7 +116,7 @@ struct AppD3d12 {
     ID3D12DescriptorHeap* targets = nullptr;
 
     explicit AppD3d12(PrGpuDevice* gpu) {
-        ID3D12Device* base = static_cast<ID3D12Device*>(prGpuD3d12Device(gpu));
+        ID3D12Device* base = static_cast<ID3D12Device*>(prGpuDeviceNative(gpu).d3d12.device);
         REQUIRE(SUCCEEDED(base->QueryInterface(IID_PPV_ARGS(&device))));
         REQUIRE(SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))));
         REQUIRE(SUCCEEDED(device->CreateCommandList1(0, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_FLAG_NONE,
@@ -143,9 +143,9 @@ struct AppD3d12 {
 
 // Returns the texture's ID3D12Resource, its native object.
 ID3D12Resource* nativeResource(PrGpuDevice* device, PrGpuTexture texture) {
-    void* resource = nullptr;
-    REQUIRE(prGpuTextureNative(device, texture, PrGpuNativeKind_D3d12, &resource));
-    return static_cast<ID3D12Resource*>(resource);
+    PrGpuNativeTexture resource{};
+    REQUIRE(prGpuTextureNative(device, texture, PrGpuNativeTextureKind_D3d12, &resource));
+    return static_cast<ID3D12Resource*>(resource.d3d12);
 }
 
 } // namespace
@@ -166,7 +166,8 @@ TEST_CASE("d3d12 records into the application's command list, around the applica
     PrGpuPipeline pipeline{};
     REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "fill", "fill", &pipeline) == PrStatus_Ok);
     PrGpuCommandsOptions options = prGpuCommandsOptionsDefault();
-    options.native = app.list;
+    PrGpuNativeCommands appCommands{.kind = PrGpuNativeCommandsKind_D3d12, .d3d12 = app.list};
+    options.native = &appCommands;
     PrGpuCommands* commands = nullptr;
     REQUIRE(prGpuCommandsBegin(f.device, &options, &commands));
     uint32_t seed[4] = {9, 9, 9, 9};
@@ -198,7 +199,8 @@ TEST_CASE("d3d12 draws into the application's pass, and says which of the pass's
     D3D12_CPU_DESCRIPTOR_HANDLE view = app.view(nativeResource(f.device, target));
 
     PrGpuCommandsOptions options = prGpuCommandsOptionsDefault();
-    options.native = app.list;
+    PrGpuNativeCommands appCommands{.kind = PrGpuNativeCommandsKind_D3d12, .d3d12 = app.list};
+    options.native = &appCommands;
     PrGpuCommands* commands = nullptr;
     REQUIRE(prGpuCommandsBegin(f.device, &options, &commands));
     prGpuCommandsTextureBarrier(commands, target, PrGpuSubresources{}, PrGpuAccessFlag_Discard,
@@ -214,7 +216,8 @@ TEST_CASE("d3d12 draws into the application's pass, and says which of the pass's
     app.list->RSSetViewports(1, &viewport);
     app.list->RSSetScissorRects(1, &scissor);
     PrGpuPassDesc passDesc{};
-    passDesc.native = app.list;
+    PrGpuNativeTarget appPass{.kind = PrGpuNativeTargetKind_D3d12, .d3d12 = {.commandList = app.list}};
+    passDesc.native = &appPass;
     passDesc.nativeFormats.colorCount = 1;
     passDesc.nativeFormats.color[0] = PrGpuFormat_Rgba8;
     passDesc.nativeFormats.samples = 1;
@@ -250,7 +253,7 @@ TEST_CASE("d3d12 hands a native draw the pass's command list, and draws after it
     Fixture f;
     if (f.device == nullptr)
         return;
-    REQUIRE(prGpuDeviceHasNative(f.device, PrGpuNativeKind_D3d12));
+    REQUIRE(prGpuDeviceHasNativeTarget(f.device, PrGpuNativeTargetKind_D3d12));
     PrGpuTexture target = f.target();
     PrGpuPipeline pipeline = f.upperHalf();
     PrGpuCommands* commands = nullptr;
@@ -262,8 +265,8 @@ TEST_CASE("d3d12 hands a native draw the pass's command list, and draws after it
 
     // The native draw narrows the scissor to the left half, which the device's draw after it does not keep.
     bool drawn = false;
-    prGpuPassNativeDraw(pass, PrGpuNativeKind_D3d12, [](void* context, const void* native) {
-        const PrGpuD3d12NativePass& objects = *static_cast<const PrGpuD3d12NativePass*>(native);
+    prGpuPassNativeDraw(pass, PrGpuNativeTargetKind_D3d12, [](void* context, const PrGpuNativeTarget* native) {
+        const PrGpuNativeD3d12Target& objects = native->d3d12;
         D3D12_RECT left{0, 0, 4, 8};
         static_cast<ID3D12GraphicsCommandList7*>(objects.commandList)->RSSetScissorRects(1, &left);
         *static_cast<bool*>(context) = true;

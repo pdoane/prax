@@ -1353,7 +1353,7 @@ PrDrawCoreGraphicsOptions prDrawCoreGraphicsOptionsDefault(void) {
 
 PrDrawRenderer* PR_NULLABLE prDrawCoreGraphicsCreate(PrGpuDevice* device, const PrDrawCoreGraphicsOptions* PR_NULLABLE options) {
     PrDrawCoreGraphicsOptions o = options != nullptr ? *options : prDrawCoreGraphicsOptionsDefault();
-    if (!prGpuDeviceHasNative(device, PrGpuNativeKind_Pixels))
+    if (!prGpuDeviceHasNativeTarget(device, PrGpuNativeTargetKind_Pixels))
         return nullptr;
     CgBackend* cg = allocZeroed<CgBackend>();
     cg->device = device;

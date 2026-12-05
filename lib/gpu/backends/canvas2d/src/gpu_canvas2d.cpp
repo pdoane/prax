@@ -14,10 +14,10 @@
 // order, or in BGRA order if `bgra` is set.
 extern "C" bool prGpuCanvas2dAvailable(void);
 extern "C" uint32_t prGpuCanvas2dCreateCanvas(uint32_t width, uint32_t height);
-extern "C" uint32_t prGpuCanvas2dAttach(const char* PR_NULLABLE selector, size_t selectorSize, uint32_t width, uint32_t height,
-    bool alpha);
+extern "C" uint32_t prGpuCanvas2dAttach(const char* id, size_t idSize, bool alpha);
+extern "C" uint32_t prGpuCanvas2dResize(uint32_t canvas, uint32_t width, uint32_t height);
+extern "C" void prGpuCanvas2dDetach(uint32_t canvas);
 extern "C" void prGpuCanvas2dRelease(uint32_t canvas);
-extern "C" uint32_t prGpuCanvas2dImport(uint32_t image, uint32_t* width, uint32_t* height);
 extern "C" void prGpuCanvas2dClear(uint32_t canvas, float r, float g, float b, float a);
 extern "C" void prGpuCanvas2dWrite(uint32_t canvas, const uint8_t* texels, size_t stride, uint32_t width,
     uint32_t height, bool bgra);
@@ -56,7 +56,8 @@ void read(uint32_t canvas, PrPixels texels, PrGpuFormat format) {
 }
 
 constexpr GpuMemoryMirror kCanvases{
-    .kind = PrGpuNativeKind_Canvas2d,
+    .targetKind = PrGpuNativeTargetKind_Canvas,
+    .textureKind = PrGpuNativeTextureKind_Canvas,
     .holds = holds,
     .create = create,
     .destroy = prGpuCanvas2dRelease,
@@ -65,53 +66,40 @@ constexpr GpuMemoryMirror kCanvases{
     .read = read,
 };
 
-// Imports an image of the page as a texture. The texture's copy is a reference of its own to the image.
-PrStatus textureImport(PrGpuDevice* device, const PrGpuImport* image, PrGpuReleaseFn PR_NULLABLE release,
-        void* PR_NULLABLE context, PrGpuTexture* out) {
-    *out = PrGpuTexture{};
-    uint32_t width = 0;
-    uint32_t height = 0;
-    uint32_t canvas = prGpuCanvas2dImport(uint32_t(uintptr_t(image->handle)), &width, &height);
-    if (canvas == 0)
-        return PrStatus_NotSupported;
-    PrStatus status = gpuMemoryImport(device, PrUVec2{width, height}, PrGpuFormat_Rgba8, canvas, release, context, out);
-    if (status != PrStatus_Ok)
-        prGpuCanvas2dRelease(canvas);
-    return status;
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Swap chains
 
 // The functions of the device's swap chains, which their creation installs.
 extern const PrGpuSwapChain kSwapChainFunctions;
 
-// A swap chain: the page's canvas, by its selector, and the texture that the canvas is. The texture is made again when
-// the frame's extent changes. A transparent swap chain's canvas shows the page behind it.
+// A swap chain: the page element's canvas (PrSurfaceKind_HtmlElement), and the texture backed by that canvas. The
+// texture is recreated when the frame's extent changes. A transparent swap chain's canvas lets the page show through.
 struct SwapChain : GpuSharedSwapChain {
-    PrRawString selector;
+    uint32_t canvas;            // the PrGpuCanvas of the element's canvas, owned by the swap chain
     PrGpuTexture texture;
-    bool transparent;
 };
 
 // Brings the canvas up to date with what the frame drew, whether through the canvas or into the texels.
 void present(void* PR_NULLABLE context) {
     SwapChain* s = static_cast<SwapChain*>(context);
-    PrGpuCanvas canvas = 0;
-    prGpuTextureNative(s->device, s->texture, PrGpuNativeKind_Canvas2d, &canvas);
+    PrGpuNativeTexture canvas{};
+    prGpuTextureNative(s->device, s->texture, PrGpuNativeTextureKind_Canvas, &canvas);
 }
 
 PrStatus swapChainCreate(PrGpuDevice* device, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
         PrGpuSwapChain* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
-    if (surface->kind != PrSurfaceKind_HtmlCanvas)
+    if (surface->kind != PrSurfaceKind_HtmlElement)
+        return PrStatus_NotSupported;
+    PrStringView id = static_cast<const char*>(surface->handle);
+    uint32_t canvas = prGpuCanvas2dAttach(id.data, id.size, (desc->flags & PrGpuSwapChainFlag_Transparent) != 0);
+    if (canvas == 0)
         return PrStatus_NotSupported;
     SwapChain* s = allocZeroed<SwapChain>();
     static_cast<PrGpuSwapChain&>(*s) = kSwapChainFunctions;
     gpuSharedSwapChainInit(s, device, surface, desc);
     s->info = PrGpuSwapChainInfo{.format = PrGpuFormat_Rgba8, .space = PrColorSpace_Srgb};
-    s->transparent = (desc->flags & PrGpuSwapChainFlag_Transparent) != 0;
-    s->selector = prRawStringCopy(static_cast<const char*>(surface->handle));
+    s->canvas = canvas;
     *out = s;
     return PrStatus_Ok;
 }
@@ -119,7 +107,7 @@ PrStatus swapChainCreate(PrGpuDevice* device, const PrSurface* surface, const Pr
 void swapChainDestroy(PrGpuSwapChain* swapChain) {
     SwapChain* s = static_cast<SwapChain*>(swapChain);
     prGpuTextureRelease(s->device, s->texture);
-    prRawStringReset(&s->selector);
+    prGpuCanvas2dDetach(s->canvas);
     prMemoryFree(s);
 }
 
@@ -145,14 +133,7 @@ PrStatus swapChainAcquire(PrGpuSwapChain* swapChain, PrUVec2 extent, PrGpuSwapCh
         if (status != PrStatus_Ok)
             return status;
         // Sizing the page's canvas to the extent clears it, as the new texture's texels are clear.
-        PrStringView selector = prRawStringView(&s->selector);
-        uint32_t canvas = prGpuCanvas2dAttach(selector.data, selector.size, extent.x, extent.y, s->transparent);
-        if (canvas == 0) {
-            prGpuTextureRelease(device, s->texture);
-            s->texture = PrGpuTexture{};
-            return PrStatus_Lost;
-        }
-        gpuMemoryAdoptMirror(device, s->texture, canvas);
+        gpuMemoryAdoptMirror(device, s->texture, prGpuCanvas2dResize(s->canvas, extent.x, extent.y));
     }
     out->color = s->texture;
     return PrStatus_Ok;
@@ -190,8 +171,6 @@ using namespace pr_impl;
 PrGpuDevice* prGpuCanvas2dCreate(const PrGpuDeviceOptions* PR_NULLABLE options) {
     PrGpuDeviceOptions o = options != nullptr ? *options : prGpuDeviceOptionsDefault();
     GpuSharedDevice* device = static_cast<GpuSharedDevice*>(gpuMemoryCreate("canvas2d", &kCanvases, o.limits));
-    device->inPlaceImports = 1u << PrGpuImportKind_WebImage;
-    device->textureImportInPlace = textureImport;
     device->swapChainCreateFn = swapChainCreate;
     device->initialize = initialize;
     gpuSharedDeviceStart(device, o.pool, o.ready, o.readyContext);

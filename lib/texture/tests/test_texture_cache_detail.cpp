@@ -156,9 +156,9 @@ PrTextureCacheAsk askOf(uint32_t detail, PrTextureCachePriority priority = PrTex
 
 // Returns the first byte of the first texel of the region, on a memory device.
 uint8_t firstByte(PrGpuDevice* device, const PrTextureRegion& region) {
-    PrGpuNativePixels native{};
-    REQUIRE(prGpuTextureNative(device, region.texture.texture, PrGpuNativeKind_Pixels, &native));
-    return native.pixels.data[size_t(region.rect.top) * native.pixels.stride + size_t(region.rect.left) * 4];
+    PrGpuNativeTexture native{};
+    REQUIRE(prGpuTextureNative(device, region.texture.texture, PrGpuNativeTextureKind_Pixels, &native));
+    return native.pixels.pixels.data[size_t(region.rect.top) * native.pixels.pixels.stride + size_t(region.rect.left) * 4];
 }
 
 // Returns a cache on `device` that never packs, so that each version is a texture with its own extent. The cache
@@ -374,9 +374,9 @@ TEST_CASE("a read into a texture leaves no bits in memory, and after a device lo
     REQUIRE(prTextureReadStatus(read) == PrStatus_Ok);
     CHECK(prTextureReadStorage(read) == nullptr);
     prTextureReadDestroy(read);
-    PrGpuNativePixels native{};
-    REQUIRE(prGpuTextureNative(device, texture, PrGpuNativeKind_Pixels, &native));
-    CHECK(native.pixels.data[0] == 6);
+    PrGpuNativeTexture native{};
+    REQUIRE(prGpuTextureNative(device, texture, PrGpuNativeTextureKind_Pixels, &native));
+    CHECK(native.pixels.pixels.data[0] == 6);
     prGpuTextureRelease(device, texture);
 
     PrTextureCache* cache = cacheOn(device);

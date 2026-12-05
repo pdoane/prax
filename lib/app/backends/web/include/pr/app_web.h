@@ -1,40 +1,41 @@
 // The web application backend: windows that are canvases in a web page, and the page's event loop.
 //
-// The page's host element is the display. Its CSS size is the display's extent and work area, and the page's device
-// pixel ratio is the display's. Each window is a canvas in a frame that the backend adds to the host, and its surface
-// is a PrSurfaceKind_HtmlCanvas, the canvas's selector, which a GPU device presents to (pr/gpu_canvas2d.h). Frames come
-// from the page's animation frames.
+// The page's host element acts as the display. Its CSS size is the display's extent and work area, and the page's
+// device pixel ratio is the display's. Each window is a canvas in a frame that the backend adds to the host. The
+// window's surface is a PrSurfaceKind_HtmlElement naming the canvas's ID, which a GPU device presents to
+// (pr/gpu_canvas2d.h). Frames are driven by the page's animation frames.
 //
-// The window of a Single application fills the host, which the page sizes, without a title bar, as on a phone or a
-// console. Its Fullscreen covers the machine's display, through the page's Fullscreen API.
+// In a Single application, the window fills the host, which the page sizes, and has no title bar, as on a phone or a
+// console. Its Fullscreen state covers the whole screen through the page's Fullscreen API.
 //
-// The windows of a Multiple application float in the host as on a desktop, where the backend is the window manager. It
-// draws the title bar and the resize borders of a System window, and moves a Custom window by the regions of its title
-// bar, whose band is the same height. It orders the windows, keeps a Dialog and a Popup above the window that they
-// belong to, dims a modal dialog's parent, and asks each popup to close on a press elsewhere. Maximized fills the host,
+// In a Multiple application, windows float in the host as on a desktop, with the backend acting as the window manager.
+// It draws the title bar and resize borders of a System window, and moves a Custom window by its title bar regions,
+// whose band has the same height. It keeps the windows in order, keeps a Dialog or Popup above its owner window, dims
+// the parent of a modal dialog, and asks a popup to close when the user presses elsewhere. Maximized fills the host,
 // Fullscreen fills it without a title bar, and Minimized hides the window behind a button on a shelf along the host's
-// bottom edge, which restores it. A Blur backdrop blurs the page behind the window. The host covers the machine's
-// display through prAppWebSetHostFullscreen.
+// bottom edge, which restores it. A Blur backdrop blurs the page behind the window. prAppWebSetHostFullscreen makes the
+// host cover the whole screen.
 //
-// The browser shows anything on the machine's whole display only shortly after the user's input.
+// Browsers allow full-screen display only shortly after user input.
 //
-// prAppRun never returns to its caller. From then on, the page's event loop calls the handler, and the program's state
-// outlives main().
+// prAppRun never returns. After it is called, the page's event loop calls the handler, and the program's state must
+// outlive main().
 //
-// The keys go to the window whose canvas has the page's focus. The page's title follows the title of that window, or of
-// the only window. The window's icon is the page's favicon.
+// Keys go to the window whose canvas has the page's focus. The page's title follows the title of that window, or of the
+// only window. The window's icon is the page's favicon.
 //
-// The clipboard is the page's, through the Async Clipboard API (clipboard-apis/#async-clipboard-api). The browser may
-// ask the user before a read, and a read that the user refuses answers NotAllowed. A page without the API answers
-// NotSupported. The paste shortcut, Control+V or Command+V, is the program's key, so a program reads the clipboard
-// itself. A paste that the user chooses from the browser's menu arrives as a Paste event.
+// The clipboard is the page's, accessed through the Async Clipboard API (clipboard-apis/#async-clipboard-api). The
+// browser may ask the user before a read, and a read that the user refuses returns NotAllowed. Without the API, reads
+// return NotSupported. The paste shortcut, Control+V or Command+V, is delivered to the program as a key, so the program
+// reads the clipboard itself. A paste chosen from the browser's menu arrives as a Paste event.
 //
-// Notifications use the page's Notification API, and the browser shows them only after the user allows the page's
-// notifications. The first post asks for permission. Some browsers ask only while the page handles user input.
+// Notifications use the page's Notification API. The browser shows them only after the user allows the page's
+// notifications, and the first post requests permission. Some browsers request it only while the page is handling user
+// input.
 //
-// A drag over a canvas from another page or application carries text and files, and no image of its own. The page has
-// no paths for the files of a drop or of an Open dialog, which the program reads through their source. A page starts a
-// drag only from an element that the user presses. A window cannot start one, and DragEnd follows at once with None.
+// A drag from another page or application over a canvas carries text and files, but no drag image. The page has no file
+// paths for a drop or an Open dialog, so the program reads such files through their sources. A page can start a drag
+// only from an element that the user presses. A window cannot start a drag; DragEnd follows immediately with None.
 
 #pragma once
 

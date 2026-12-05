@@ -1,5 +1,6 @@
 // Code shared by the CPU renderers: frames that draw directly into the texels of a pass's attachment with a native draw
-// (prGpuPassNativeDraw) while the pass's work runs, on a device whose texels are in memory (PrGpuNativeKind_Pixels).
+// (prGpuPassNativeDraw) while the pass's work runs, on a device whose texels are in memory
+// (PrGpuNativeTargetKind_Pixels).
 
 #pragma once
 

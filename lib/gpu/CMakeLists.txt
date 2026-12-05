@@ -17,13 +17,6 @@ pr_backend_shared(gpu shared SOURCES
     backends/shared/src/gpu_shared_upload.cpp
     LINK PUBLIC prax::gpu
 )
-# On Apple's platforms, any device copies a CVPixelBuffer that it does not import in place.
-if (APPLE)
-    target_sources(pr_gpu PRIVATE src/gpu_corevideo.mm)
-    set_source_files_properties(src/gpu_corevideo.mm PROPERTIES COMPILE_OPTIONS -fno-objc-arc)
-    target_compile_definitions(pr_gpu PRIVATE PR_GPU_HAS_COREVIDEO)
-    target_link_libraries(pr_gpu PUBLIC "-framework CoreVideo")
-endif()
 # The Metal backends keep Objective-C objects in plain structures, with manual reference counting. A swap chain
 # presents to an AppKit view on macOS, to a UIKit view on UIKit platforms, and to an immersive session's compositor on
 # visionOS.
@@ -184,7 +177,7 @@ if (PR_DEVELOP)
     # On the web, the same tests run again in a page, where they reach the page's WebGPU.
     if (TARGET pr_gpu_webgpu)
         pr_page_tests(gpu tests/test_gpu.cpp tests/test_gpu_formats.cpp tests/test_gpu_graph.cpp tests/test_gpu_passes.cpp
-            tests/test_gpu_c.c)
+            tests/test_gpu_c.c tests/test_gpu_surface_page.cpp)
         target_link_libraries(gpu_page_tests PRIVATE prax::gpu_select prax::task prax::task_select)
         # The shaders that gpu_tests compiles, which a target of the same directory shares.
         target_sources(gpu_page_tests PRIVATE ${PROJECT_BINARY_DIR}/slang/gpu/tests/kTestGpuShaders.h

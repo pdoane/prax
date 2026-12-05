@@ -1,20 +1,15 @@
-// The Canvas 2D GPU backend: a memory device (pr/gpu_memory.h) whose textures of Rgba8 and Bgra8 are also canvases of a
-// web page. Native draws draw into a texture through its canvas's 2D context (PrGpuNativeKind_Canvas2d), as lib/draw's
-// Canvas 2D renderer does, or into its texels (PrGpuNativeKind_Pixels), as lib/draw's CPU renderer does. The device
-// keeps the two in step.
+// The Canvas 2D GPU backend: a memory device (pr/gpu_memory.h) whose Rgba8 and Bgra8 textures are also web page
+// canvases. A native draw renders into a texture either through its canvas's 2D context (PrGpuNativeTargetKind_Canvas),
+// as lib/draw's Canvas 2D renderer does, or into its texels (PrGpuNativeTargetKind_Pixels), as lib/draw's CPU renderer
+// does. The device keeps the canvas and the texels in sync.
 //
-// A swap chain presents to a surface of PrSurfaceKind_HtmlCanvas. Its textures are that canvas itself, so what is drawn
-// through the canvas shows without a copy. They hold Rgba8 in sRGB for every intent, and the canvas shows them opaque.
+// A swap chain presents to a surface of kind PrSurfaceKind_HtmlElement. Its textures are the element's canvas, so what
+// is drawn through the canvas appears without a copy. They hold Rgba8 in sRGB for every color intent, and the canvas
+// displays them as opaque.
 //
-// A PrGpuCanvas is an index into `prGpuCanvases`, a table that lib/gpu's page code keeps (gpu_canvas.js). An entry
-// either holds `canvas`, an OffscreenCanvas or a canvas element, and `context`, its 2D context, or it holds an image
-// that a context can draw, such as a VideoFrame, as `canvas` and no context. Page code that uses the table names it as
-// a dependency of its library (`__deps: ["$prGpuCanvases"]`), and links lib/gpu.
-//
-// The device imports PrGpuImportKind_WebImage images. The handle is the PrGpuCanvas of an image's entry, which page
-// code made (prGpuCanvasAddImage). The texture's copy is a reference of its own to the image: a clone of a VideoFrame,
-// which the device closes, or else the image itself. The texture is in Rgba8. A canvas holds premultiplied colors in
-// the sRGB encoding, as the texture's texels do, so a native draw draws the same into either.
+// The device keeps its textures' canvases in lib/gpu's table `prGpuCanvases` (gpu_canvas.js, PrGpuCanvas). A canvas
+// holds premultiplied colors in sRGB encoding, like a texture's texels, so a native draw produces the same result in
+// either.
 
 #pragma once
 

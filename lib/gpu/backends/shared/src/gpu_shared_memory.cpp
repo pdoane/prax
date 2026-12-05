@@ -47,7 +47,7 @@ struct Memory {
     Held held;
     uint32_t mirror;                    // zero for none
     PrColor cleared;                    // the contents while `held` is Held_Cleared
-    PrGpuReleaseFn PR_NULLABLE release; // called once an imported texture's memory is freed
+    PrGpuReleaseFn PR_NULLABLE release; // called once an adopted texture's memory is freed
     void* PR_NULLABLE releaseContext;
     PrGpuTextureDesc desc;
     uint8_t* bytes;
@@ -93,7 +93,7 @@ struct Op {
     PrGpuTextureRegion region;
     PrGpuTextureRegion targetRegion;
     PrColor color;                                       // Clear
-    PrGpuNativeKind nativeKind;                          // NativeDraw
+    PrGpuNativeTargetKind nativeKind;                    // NativeDraw
     PrGpuNativeDrawFn PR_NULLABLE draw;                  // NativeDraw
     void (*PR_NULLABLE call)(void* PR_NULLABLE context); // Call
     PrGpuDoneFn PR_NULLABLE done;                        // Done
@@ -503,9 +503,12 @@ void run(Device* d, const Op& op) {
             break;
         }
         case OpKind_NativeDraw: {
-            if (op.nativeKind == PrGpuNativeKind_Pixels) {
+            if (op.nativeKind == PrGpuNativeTargetKind_Pixels) {
                 MemoryTexture t = writableTexture(d, op.texture);
-                PrGpuNativePixels target{pixelsOf(t, op.region.level, op.region.firstLayer), t.desc.format};
+                PrGpuNativeTarget target{
+                    .kind = PrGpuNativeTargetKind_Pixels,
+                    .pixels = {pixelsOf(t, op.region.level, op.region.firstLayer), t.desc.format},
+                };
                 prMutexUnlock(&d->mutex);
                 op.draw(op.context, &target);
                 prMutexLock(&d->mutex);
@@ -516,7 +519,8 @@ void run(Device* d, const Op& op) {
             PR_ASSERT(mirror != 0 && "a native draw's attachment is a texture that a copy holds");
             m.held = Held_Mirror;
             prMutexUnlock(&d->mutex);
-            op.draw(op.context, &mirror);
+            PrGpuNativeTarget target{.kind = op.nativeKind, .canvas = mirror};
+            op.draw(op.context, &target);
             prMutexLock(&d->mutex);
             break;
         }
@@ -738,20 +742,28 @@ PrStatus textureCreate(PrGpuDevice* device, const PrGpuTextureDesc* desc, PrGpuT
     return PrStatus_Ok;
 }
 
-PrStatus textureCreateOverPixels(PrGpuDevice* device, PrGpuFormat format, PrPixels pixels,
-        PrGpuTextureUsageFlags usage, PrGpuTexture* out) {
+// Adopts texels in memory, which the texture reads and writes in place without taking ownership.
+PrStatus textureAdopt(PrGpuDevice* device, const PrGpuNativeTexture* native, const PrGpuTextureDesc* desc,
+        PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuTexture* out) {
     Device* d = deviceOf(device);
+    const PrGpuNativePixels& pixels = native->pixels;
     PrPixelFormat matched{};
-    if (!prGpuFormatToPixelFormat(format, &matched) || !supportsFormat(device, format, usage))
+    bool described = desc->kind == PrGpuTextureKind_2d && desc->levels == 1 && desc->samples == 1 &&
+        desc->extent.depth == 1 && desc->format == pixels.format && desc->extent.width == pixels.pixels.extent.x &&
+        desc->extent.height == pixels.pixels.extent.y;
+    if (!described || !prGpuFormatToPixelFormat(desc->format, &matched) ||
+            !supportsFormat(device, desc->format, desc->usage))
         return PrStatus_NotSupported;
-    if (pixels.extent.x > kMaxTextureSize || pixels.extent.y > kMaxTextureSize)
+    if (pixels.pixels.extent.x > kMaxTextureSize || pixels.pixels.extent.y > kMaxTextureSize)
         return PrStatus_Limit;
     Memory* memory = allocZeroed<Memory>();
     memory->references = 1;
-    memory->desc = prGpuTextureDesc2d(format, pixels.extent, usage);
-    memory->bytes = pixels.data;
-    memory->rowBytes[0] = pixels.stride;
-    memory->sliceBytes[0] = pixels.stride * pixels.extent.y;
+    memory->desc = *desc;
+    memory->bytes = pixels.pixels.data;
+    memory->rowBytes[0] = pixels.pixels.stride;
+    memory->sliceBytes[0] = pixels.pixels.stride * pixels.pixels.extent.y;
+    memory->release = release;
+    memory->releaseContext = context;
     const uint32_t id = addTexture(d, MemoryTexture{.memory = memory, .desc = memory->desc});
     if (id == 0) {
         prMemoryFree(memory);
@@ -809,7 +821,6 @@ void textureRelease(PrGpuDevice* device, PrGpuTexture texture) {
         return;
     Device* d = deviceOf(device);
     PR_ASSERT(textureOf(d, texture).memory != nullptr);
-    gpuSharedTextureForget(d, texture);
     prMutexLock(&d->mutex);
     retire(d, texture.id, true);
     prMutexUnlock(&d->mutex);
@@ -824,18 +835,18 @@ uint32_t textureStorageHandle(const PrGpuDevice*, PrGpuTexture texture) {
 }
 
 // A texture's native object: its texels, which the caller may write as well as read, or its copy.
-bool textureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeKind kind, void* out) {
+bool textureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeTextureKind kind, PrGpuNativeTexture* out) {
     Device* d = deviceOf(device);
     prMutexLock(&d->mutex);
     bool held = true;
-    if (kind == PrGpuNativeKind_Pixels) {
+    if (kind == PrGpuNativeTextureKind_Pixels) {
         // A texture that only shaders sample is never drawn into, so its texels are only read.
         bool drawn = (textureAt(d, texture).desc.usage & PrGpuTextureUsageFlag_RenderTarget) != 0;
         MemoryTexture t = drawn ? writableTexture(d, texture) : readableTexture(d, texture);
-        *static_cast<PrGpuNativePixels*>(out) = PrGpuNativePixels{pixelsOf(t, 0, 0), t.desc.format};
+        out->pixels = PrGpuNativePixels{pixelsOf(t, 0, 0), t.desc.format};
     } else {
         uint32_t mirror = syncMirror(d, memoryAt(d, texture));
-        *static_cast<uint32_t*>(out) = mirror;
+        out->canvas = mirror;
         held = mirror != 0;
     }
     prMutexUnlock(&d->mutex);
@@ -1123,9 +1134,9 @@ void passEnd(PrGpuPass* pass) {
 }
 
 // A copy holds only a texture's first level and layer, so a native draw through the copy draws only into those.
-void passNativeDraw(PrGpuPass* base, PrGpuNativeKind kind, PrGpuNativeDrawFn draw, void* PR_NULLABLE context) {
+void passNativeDraw(PrGpuPass* base, PrGpuNativeTargetKind kind, PrGpuNativeDrawFn draw, void* PR_NULLABLE context) {
     Pass* pass = static_cast<Pass*>(base);
-    PR_ASSERT(kind == PrGpuNativeKind_Pixels || (pass->level == 0 && pass->layer == 0));
+    PR_ASSERT(kind == PrGpuNativeTargetKind_Pixels || (pass->level == 0 && pass->layer == 0));
     record(pass->commands, Op{
         .kind = OpKind_NativeDraw, .texture = pass->texture,
             .region = PrGpuTextureRegion{.level = pass->level, .firstLayer = pass->layer}, .nativeKind = kind, .draw = draw,
@@ -1252,7 +1263,7 @@ PrGpuDevice* gpuMemoryCreate(PrStringView backend, const GpuMemoryMirror* PR_NUL
     d->textureDescFn = textureDesc;
     d->textureStorageHandleFn = textureStorageHandle;
     d->textureUploadFn = textureUpload;
-    d->textureCreateOverPixelsFn = textureCreateOverPixels;
+    d->textureAdoptFn = textureAdopt;
     d->textureNativeFn = textureNative;
     d->samplerCreate = samplerCreate;
     d->shaderLibraryCreateFn = shaderLibraryCreate;
@@ -1272,7 +1283,9 @@ PrGpuDevice* gpuMemoryCreate(PrStringView backend, const GpuMemoryMirror* PR_NUL
         .limits = limits,
         .storageOffsetAlignment = 16,
     };
-    d->nativeKinds = 1u << PrGpuNativeKind_Pixels | (mirror != nullptr ? 1u << mirror->kind : 0u);
+    d->nativeTargets = 1u << PrGpuNativeTargetKind_Pixels | (mirror != nullptr ? 1u << mirror->targetKind : 0u);
+    d->nativeTextures = 1u << PrGpuNativeTextureKind_Pixels | (mirror != nullptr ? 1u << mirror->textureKind : 0u);
+    d->adoptedTextures = 1u << PrGpuNativeTextureKind_Pixels;
     return d;
 }
 
@@ -1284,23 +1297,6 @@ void gpuMemoryAdoptMirror(PrGpuDevice* device, PrGpuTexture texture, uint32_t mi
     m.mirror = mirror;
     m.held = Held_Both;
     prMutexUnlock(&d->mutex);
-}
-
-PrStatus gpuMemoryImport(PrGpuDevice* device, PrUVec2 extent, PrGpuFormat format, uint32_t mirror,
-        PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuTexture* out) {
-    Device* d = deviceOf(device);
-    PrGpuTextureDesc desc = prGpuTextureDesc2d(format, extent, PrGpuTextureUsageFlag_Sampled);
-    PrStatus status = textureCreate(device, &desc, out);
-    if (status != PrStatus_Ok)
-        return status;
-    prMutexLock(&d->mutex);
-    Memory& m = memoryAt(d, *out);
-    m.mirror = mirror;
-    m.held = Held_Mirror;
-    m.release = release;
-    m.releaseContext = context;
-    prMutexUnlock(&d->mutex);
-    return PrStatus_Ok;
 }
 
 void gpuMemoryRecordCall(PrGpuCommands* commands, void (*call)(void* PR_NULLABLE context), void* PR_NULLABLE context) {

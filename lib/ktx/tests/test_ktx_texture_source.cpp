@@ -285,10 +285,10 @@ TEST_CASE("a KTX source reads the bytes from its provider again for each read, a
         }, &uploaded);
         REQUIRE(uploaded.status == PrStatus_Ok);
         CHECK(bytes.reads == round + 2);
-        PrGpuNativePixels native{};
-        REQUIRE(prGpuTextureNative(device, uploaded.texture.texture, PrGpuNativeKind_Pixels, &native));
+        PrGpuNativeTexture native{};
+        REQUIRE(prGpuTextureNative(device, uploaded.texture.texture, PrGpuNativeTextureKind_Pixels, &native));
         for (uint32_t y = 0; y < 2; ++y)
-            CHECK(prMemEquals(native.pixels.data + y * native.pixels.stride, texels + y * 8, 8));
+            CHECK(prMemEquals(native.pixels.pixels.data + y * native.pixels.pixels.stride, texels + y * 8, 8));
         prGpuTextureRelease(device, uploaded.texture.texture);
         prGpuDeviceDestroy(device);
     }

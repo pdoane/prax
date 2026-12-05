@@ -76,9 +76,9 @@ void countArrival(void* PR_NULLABLE context) {
 
 // Returns the texel at `at` of a texture of a memory device.
 const uint8_t* texelAt(PrGpuDevice* device, PrGpuTexture texture, PrIVec2 at) {
-    PrGpuNativePixels native{};
-    REQUIRE(prGpuTextureNative(device, texture, PrGpuNativeKind_Pixels, &native));
-    return native.pixels.data + size_t(at.y) * native.pixels.stride + size_t(at.x) * 4;
+    PrGpuNativeTexture native{};
+    REQUIRE(prGpuTextureNative(device, texture, PrGpuNativeTextureKind_Pixels, &native));
+    return native.pixels.pixels.data + size_t(at.y) * native.pixels.pixels.stride + size_t(at.x) * 4;
 }
 
 } // namespace
@@ -344,10 +344,10 @@ TEST_CASE("an ask for encoded values gets a texture that a sampler reads without
         PrTextureCacheState_Ready);
     CHECK(prGpuTextureDesc(device, region.texture.texture).format == PrGpuFormat_Rgba16F);
     CHECK(region.texture.alpha == PrTextureAlpha_None);
-    PrGpuNativePixels native{};
-    REQUIRE(prGpuTextureNative(device, region.texture.texture, PrGpuNativeKind_Pixels, &native));
+    PrGpuNativeTexture native{};
+    REQUIRE(prGpuTextureNative(device, region.texture.texture, PrGpuNativeTextureKind_Pixels, &native));
     PrFloat16 stored[4];
-    prMemCopy(stored, native.pixels.data, sizeof(stored));
+    prMemCopy(stored, native.pixels.pixels.data, sizeof(stored));
     CHECK(prFloat16ToFloat(stored[0]) == doctest::Approx(0.5f).epsilon(0.01));
     CHECK(prFloat16ToFloat(stored[1]) == doctest::Approx(-0.5f).epsilon(0.01));
     prTextureSourceRelease(wideSource);

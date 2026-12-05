@@ -89,39 +89,150 @@ enum {
 };
 typedef uint32_t PrGpuFeatureFlags;
 
-// The kinds of native object through which code beneath lib/gpu reaches a device's work. A native draw
-// (prGpuPassNativeDraw) gets a pass's object, such as its encoder or its first color attachment's canvas, and
-// prGpuTextureNative gets a texture's object. The header of each kind defines its objects. A device hands out some of
-// the kinds (prGpuDeviceHasNative).
+// ---------------------------------------------------------------------------------------------------------------------
+// Native objects
 //
-// A memory or canvas device runs no shaders, and runs work when it is submitted.
-enum {
-    PrGpuNativeKind_Pixels,     // texels in memory (PrGpuNativePixels)
-    PrGpuNativeKind_Canvas2d,   // a web page's canvas (pr/gpu_canvas2d.h)
-    PrGpuNativeKind_Metal,      // Metal's encoders and textures (pr/gpu_metal.h)
-    PrGpuNativeKind_Metal4,     // Metal 4's encoders and textures (pr/gpu_metal4.h)
-    PrGpuNativeKind_Vulkan,     // Vulkan's command buffers and images (pr/gpu_vulkan.h)
-    PrGpuNativeKind_D3d12,      // Direct3D 12's command lists and resources (pr/gpu_d3d12.h)
-    PrGpuNativeKind_Count,
-};
-typedef uint8_t PrGpuNativeKind;
+// Code below lib/gpu, such as a renderer that calls a platform's graphics API directly, reaches a device's native
+// objects through tagged unions, one for each role:
+//
+// - PrGpuNativeDevice: the device's own API objects.
+// - PrGpuNativeTarget: what a pass encodes into.
+// - PrGpuNativeTexture: a texture as a resource.
+// - PrGpuNativeCommands: an application's command buffer that a device records into.
+//
+// Each union's kind names the API whose objects it holds. Every implementation of lib/gpu for an API hands out the same
+// objects, so code that uses them works with any implementation.
+//
+// Metal objects are passed as untyped pointers, which the caller bridges to their Objective-C types, such as
+// `id<MTLDevice>`. Vulkan handles are passed as Vulkan defines them: dispatchable handles as pointers, and others as
+// uint64_t. Direct3D objects are passed as untyped pointers to their interfaces.
+//
+// Memory and canvas devices run no shaders, and run work as soon as it is submitted.
 
-// The kinds of image, made outside lib/gpu, that a device imports as a texture (prGpuTextureImport). Examples are a
-// frame that a video decoder made, or one that a camera or another API drew. A device imports some kinds in place
-// (prGpuDeviceImportsInPlace). It copies the texels of other kinds if the build can read them.
+// The graphics APIs that a device can run on.
 enum {
-    PrGpuImportKind_Pixels,       // texels in memory (PrGpuImportPixels)
-    PrGpuImportKind_CoreVideo,    // a CVPixelBufferRef of one plane in BGRA, backed by an IOSurface
-    PrGpuImportKind_WebImage,     // an image of a web page, such as a VideoFrame (pr/gpu_canvas2d.h)
-    PrGpuImportKind_Count,
+    PrGpuNativeDeviceKind_None,     // no graphics API, as with a memory or canvas device
+    PrGpuNativeDeviceKind_Metal,
+    PrGpuNativeDeviceKind_Metal4,
+    PrGpuNativeDeviceKind_Vulkan,
+    PrGpuNativeDeviceKind_D3d12,
 };
-typedef uint8_t PrGpuImportKind;
+typedef uint8_t PrGpuNativeDeviceKind;
 
-// An image made outside lib/gpu. Its kind says what its handle is.
-typedef struct PrGpuImport {
-    PrGpuImportKind kind;
-    const void* PR_NULLABLE handle;
-} PrGpuImport;
+// The Metal objects of a device. On a Metal 4 device the queue is an id<MTL4CommandQueue> and there is no order fence.
+typedef struct PrGpuNativeMetalDevice {
+    void* device;                       // id<MTLDevice>
+    void* queue;                        // id<MTLCommandQueue>, or id<MTL4CommandQueue>
+
+    // The id<MTLResidencySet> that holds the device's resources, or null if the device lacks PrGpuFeatureFlag_Bindless.
+    // An application that submits its own command buffers that use the device's resources must add the set to its
+    // queue.
+    void* PR_NULLABLE residencySet;
+
+    // The id<MTLFence> that orders the device's encoders, or null. An application's encoder on the device's queue that
+    // shares resources with the device must wait on the fence when it starts and update it when it ends. For an
+    // application pass that the device draws in, prGpuPassBegin and prGpuPassEnd do this.
+    void* PR_NULLABLE orderFence;
+} PrGpuNativeMetalDevice;
+
+// The Vulkan objects of a device: its VkInstance, VkPhysicalDevice and VkDevice, the VkQueue that it submits to, and
+// the loader's vkGetInstanceProcAddr (a PFN_vkGetInstanceProcAddr) through which it calls Vulkan.
+typedef struct PrGpuNativeVulkanDevice {
+    void* instance;
+    void* physicalDevice;
+    void* device;
+    void* queue;
+    void* getInstanceProcAddr;
+} PrGpuNativeVulkanDevice;
+
+// The Direct3D 12 objects of a device: its ID3D12Device and its direct ID3D12CommandQueue.
+typedef struct PrGpuNativeD3d12Device {
+    void* device;
+    void* queue;
+} PrGpuNativeD3d12Device;
+
+// A device's own API objects, which code below lib/gpu uses to create its own resources. They remain valid as long as
+// the device.
+typedef struct PrGpuNativeDevice {
+    PrGpuNativeDeviceKind kind;
+    union {
+        PrGpuNativeMetalDevice metal;   // Metal, Metal4
+        PrGpuNativeVulkanDevice vulkan; // Vulkan
+        PrGpuNativeD3d12Device d3d12;   // D3d12
+    };
+} PrGpuNativeDevice;
+
+// Returns the device's own API objects. The kind is None if the device is not ready or runs on no graphics API.
+PrGpuNativeDevice prGpuDeviceNative(const PrGpuDevice* device);
+
+// The kinds of object that a pass encodes into. Each device hands out some of them (prGpuDeviceHasNativeTarget).
+enum {
+    PrGpuNativeTargetKind_Pixels,   // the texels in memory of the pass's first color attachment
+    PrGpuNativeTargetKind_Canvas,   // the canvas of the pass's first color attachment (PrGpuCanvas)
+    PrGpuNativeTargetKind_Metal,
+    PrGpuNativeTargetKind_Metal4,
+    PrGpuNativeTargetKind_Vulkan,
+    PrGpuNativeTargetKind_D3d12,
+    PrGpuNativeTargetKind_Count,
+};
+typedef uint8_t PrGpuNativeTargetKind;
+
+// The kinds of object that represent a texture as a resource. Each device hands out some of them
+// (prGpuDeviceHasNativeTexture).
+enum {
+    PrGpuNativeTextureKind_Pixels,  // texels in memory
+    PrGpuNativeTextureKind_Canvas,  // a canvas (PrGpuCanvas)
+    PrGpuNativeTextureKind_Metal,   // id<MTLTexture>
+    PrGpuNativeTextureKind_Metal4,  // id<MTLTexture>
+    PrGpuNativeTextureKind_Vulkan,  // VkImage
+    PrGpuNativeTextureKind_D3d12,   // ID3D12Resource
+    PrGpuNativeTextureKind_Count,
+};
+typedef uint8_t PrGpuNativeTextureKind;
+
+// The kinds of application command buffer that a device can record into (PrGpuCommandsOptions::native).
+enum {
+    PrGpuNativeCommandsKind_Metal,  // id<MTLCommandBuffer>, not yet committed
+    PrGpuNativeCommandsKind_Metal4, // id<MTL4CommandBuffer>, begun and not yet ended
+    PrGpuNativeCommandsKind_Vulkan, // VkCommandBuffer, begun and not yet ended
+    PrGpuNativeCommandsKind_D3d12,  // ID3D12GraphicsCommandList7, open and not yet closed
+};
+typedef uint8_t PrGpuNativeCommandsKind;
+
+// Returns true if the device hands out pass targets of `kind` to native draws (prGpuPassNativeDraw), and accepts an
+// application's pass of that kind (PrGpuPassDesc::native).
+bool prGpuDeviceHasNativeTarget(const PrGpuDevice* device, PrGpuNativeTargetKind kind);
+
+// Returns true if the device hands out texture objects of `kind` (prGpuTextureNative).
+bool prGpuDeviceHasNativeTexture(const PrGpuDevice* device, PrGpuNativeTextureKind kind);
+
+// Returns true if the device can adopt texture objects of `kind` that were created outside lib/gpu (prGpuTextureAdopt).
+bool prGpuDeviceAdoptsTexture(const PrGpuDevice* device, PrGpuNativeTextureKind kind);
+
+// The kinds of object that represent a buffer as a resource. Each device hands out and adopts some of them
+// (prGpuDeviceHasNativeBuffer).
+enum {
+    PrGpuNativeBufferKind_Metal,    // id<MTLBuffer>
+    PrGpuNativeBufferKind_Metal4,   // id<MTLBuffer>
+    PrGpuNativeBufferKind_Vulkan,   // VkBuffer
+    PrGpuNativeBufferKind_D3d12,    // ID3D12Resource
+    PrGpuNativeBufferKind_Count,
+};
+typedef uint8_t PrGpuNativeBufferKind;
+
+// A buffer as a native resource.
+typedef struct PrGpuNativeBuffer {
+    PrGpuNativeBufferKind kind;
+    union {
+        void* metal;                    // Metal, Metal4
+        uint64_t vulkan;                // Vulkan
+        void* d3d12;                    // D3d12
+    };
+} PrGpuNativeBuffer;
+
+// Returns true if the device hands out buffer objects of `kind` (prGpuBufferNative), and adopts buffer objects of that
+// kind that were created outside lib/gpu (prGpuBufferAdopt).
+bool prGpuDeviceHasNativeBuffer(const PrGpuDevice* device, PrGpuNativeBufferKind kind);
 
 // Called once a device is done with what it was given, with the context that it was given with. It may be called on any
 // thread, and must not call the device.
@@ -224,12 +335,6 @@ PrStatus prGpuDeviceLostStatus(const PrGpuDevice* device);
 
 // Returns what the device is and what it can do. Before the device is ready, only the backend's name is set.
 PrGpuDeviceInfo prGpuDeviceInfo(const PrGpuDevice* device);
-
-// Returns true if the device hands out native objects of `kind`.
-bool prGpuDeviceHasNative(const PrGpuDevice* device, PrGpuNativeKind kind);
-
-// Returns true if the device imports images of `kind` in place, without a copy (prGpuTextureImport).
-bool prGpuDeviceImportsInPlace(const PrGpuDevice* device, PrGpuImportKind kind);
 
 // Returns true if the device is lost. Once true, it stays true.
 bool prGpuDeviceIsLost(const PrGpuDevice* device);
@@ -591,6 +696,16 @@ PrStatus prGpuBufferEnsure(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrG
 // Returns the description that the buffer was created with.
 PrGpuBufferDesc prGpuBufferDesc(const PrGpuDevice* device, PrGpuBuffer buffer);
 
+// Writes the buffer's native object of `kind` to `out` and returns true. The device must hand out that kind. The object
+// remains valid as long as the buffer.
+bool prGpuBufferNative(PrGpuDevice* device, PrGpuBuffer buffer, PrGpuNativeBufferKind kind, PrGpuNativeBuffer* out);
+
+// Creates a buffer over `native`, a buffer object created outside lib/gpu, and writes it to `*out`, as
+// prGpuTextureAdopt does for a texture. The device must support the object's kind. `desc` describes the object as it
+// was created, and says how the device may use it.
+PrStatus prGpuBufferAdopt(PrGpuDevice* device, const PrGpuNativeBuffer* native, const PrGpuBufferDesc* desc,
+    PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuBuffer* out);
+
 // Returns the handle that shaders write the buffer through, which requires PrGpuBufferUsageFlag_Storage and Device
 // memory. It may differ from the buffer's id, which shaders read it through.
 uint32_t prGpuBufferStorageHandle(const PrGpuDevice* device, PrGpuBuffer buffer);
@@ -762,70 +877,98 @@ PrUVec2 prGpuTextureExtent(const PrGpuDevice* device, PrGpuTexture texture);
 // a shader samples it through.
 uint32_t prGpuTextureStorageHandle(const PrGpuDevice* device, PrGpuTexture texture);
 
-// Creates a 2D texture over `pixels` in `format`, with one level, one sample and the extent of the pixels. `format`
-// must match a pixel format (prGpuFormatToPixelFormat). The texture's texels are the pixels, with rows `pixels.stride`
-// bytes apart. The caller keeps the pixels alive while the texture lives. It reads or writes them only while no work
-// that was submitted for the texture is unfinished. Requires PrGpuNativeKind_Pixels. Returns NotSupported for another
-// format or usage.
-PrStatus prGpuTextureCreateOverPixels(PrGpuDevice* device, PrGpuFormat format, PrPixels pixels,
-    PrGpuTextureUsageFlags usage, PrGpuTexture* out);
-
-// The native object of PrGpuNativeKind_Canvas2d, for both a texture and a pass's attachment: a web page's canvas, as
-// its index in the JavaScript table `prGpuCanvases` that lib/gpu keeps (gpu_canvas.js, pr/gpu_canvas2d.h). Zero means
-// no canvas.
+// A web page's canvas, either an OffscreenCanvas or a canvas element, as the native object of a texture and of a pass
+// target (PrGpuNativeTextureKind_Canvas, PrGpuNativeTargetKind_Canvas). The value is an index into the JavaScript table
+// `prGpuCanvases` that lib/gpu keeps (gpu_canvas.js), whose entry is the canvas. A device that hands out canvases adds
+// its textures' canvases to the table. A library that draws into a canvas lists `$prGpuCanvases` in its `__deps`, and
+// draws through the canvas's 2D context (`getContext("2d")`). Zero means no canvas.
 typedef uint32_t PrGpuCanvas;
 
-// The handle of a PrGpuImportKind_Pixels image: texels in memory in `format`, which must match a pixel format
-// (prGpuFormatToPixelFormat).
-typedef struct PrGpuImportPixels {
-    PrPixelView pixels;
-    PrGpuFormat format;
-} PrGpuImportPixels;
-
-// The native object of PrGpuNativeKind_Pixels: texels in memory in `format`, with rows `pixels.stride` bytes apart.
+// Texels in memory in `format`, with rows `pixels.stride` bytes apart: the native object of
+// PrGpuNativeTargetKind_Pixels and PrGpuNativeTextureKind_Pixels.
 typedef struct PrGpuNativePixels {
     PrPixels pixels;
     PrGpuFormat format;
 } PrGpuNativePixels;
 
-// Makes `*texture` a texture of an image made outside lib/gpu. The texture is 2D, with one level and the extent and
-// format of the image, and shaders and native draws sample it.
-//
-// `*texture` is zero, or a texture that an earlier import on the device made, which the import replaces. Work submitted
-// before the call reads what the texture held before it, and work submitted after the call reads the image. A device
-// that copies the image may write it into the same texture, and keep its handle. Any other replaced texture is
-// destroyed.
-//
-// A device that imports the image's kind in place makes the texture over the image, without a copy. It takes a
-// reference of its own to the image, so the caller may drop its reference once this returns. The device drops its
-// reference once the texture is destroyed and the work that read it is done. Any other device copies the image's texels
-// into the texture and keeps nothing of the image.
-//
-// The device calls `release`, if it is not null, once it is done with the image. The image must hold what it shows when
-// the call is made.
-//
-// Returns NotSupported for an image whose texels the build cannot read, and Limit if the device has no handle or memory
-// left. On failure, `*texture` is left as it was, and `release` is never called: the caller keeps the image.
-PrStatus prGpuTextureImport(PrGpuDevice* device, const PrGpuImport* image, PrGpuReleaseFn PR_NULLABLE release,
-    void* PR_NULLABLE context, PrGpuTexture* texture);
+// A texture as a native resource: an id<MTLTexture> on Metal and Metal 4, a VkImage on Vulkan, and an ID3D12Resource on
+// Direct3D 12. A texture view returns the same object as its texture.
+typedef struct PrGpuNativeTexture {
+    PrGpuNativeTextureKind kind;
+    union {
+        PrGpuNativePixels pixels;       // Pixels: the first level and layer, which the caller may draw into
+        PrGpuCanvas canvas;             // Canvas
+        void* metal;                    // Metal, Metal4
+        uint64_t vulkan;                // Vulkan
+        void* d3d12;                    // D3d12
+    };
+} PrGpuNativeTexture;
 
-// Locks the texels of an image made outside lib/gpu for reading on the CPU, and writes them to `out`. They stay valid
-// until prGpuImportUnlock. This is for code that draws on the CPU; a device imports an image without it. Returns false,
-// and locks nothing, for an image whose texels the build cannot read, such as an image of a web page.
-bool prGpuImportLock(const PrGpuImport* image, PrGpuImportPixels* out);
+// What a Metal or Metal 4 pass encodes into: its render command encoder (id<MTLRenderCommandEncoder> or
+// id<MTL4RenderCommandEncoder>) and the command buffer that it records into (id<MTLCommandBuffer> or
+// id<MTL4CommandBuffer>). A native draw must leave the encoder open.
+typedef struct PrGpuNativeMetalTarget {
+    void* encoder;
+    void* commandBuffer;
+} PrGpuNativeMetalTarget;
 
-// Unlocks the texels of an image that prGpuImportLock locked.
-void prGpuImportUnlock(const PrGpuImport* image);
+// What a Vulkan pass encodes into: the VkCommandBuffer that it records into, inside the pass's rendering, and the
+// device's VkPipelineLayout. A native draw must leave the rendering open. It must not bind descriptor sets at the set
+// numbers that the device uses, unless it binds the same sets.
+typedef struct PrGpuNativeVulkanTarget {
+    void* commandBuffer;
+    uint64_t pipelineLayout;
+} PrGpuNativeVulkanTarget;
 
-// Writes the texture's native object of kind `kind` to `out` and returns true. The device must hand out the kind, and
-// the kind's header names the object. Returns false for a texture that the kind does not hold, such as a texture that
-// no canvas holds. The object of PrGpuNativeKind_Pixels is the first level and layer of the texture, which the caller
-// may draw into.
+// What a Direct3D 12 pass encodes into: the ID3D12GraphicsCommandList7 that it records into, with the pass's render
+// targets set. A native draw must leave them set.
+typedef struct PrGpuNativeD3d12Target {
+    void* commandList;
+} PrGpuNativeD3d12Target;
+
+// The object that a pass encodes into.
+typedef struct PrGpuNativeTarget {
+    PrGpuNativeTargetKind kind;
+    union {
+        PrGpuNativePixels pixels;       // Pixels
+        PrGpuCanvas canvas;             // Canvas
+        PrGpuNativeMetalTarget metal;   // Metal, Metal4
+        PrGpuNativeVulkanTarget vulkan; // Vulkan
+        PrGpuNativeD3d12Target d3d12;   // D3d12
+    };
+} PrGpuNativeTarget;
+
+// Makes `*texture` a sampled 2D texture of one level that holds `pixels` in `format`, and returns Ok. `*texture` is
+// zero or a texture from an earlier call. If that texture has the same extent and format, the call uploads the pixels
+// into it (prGpuTextureWrite). Otherwise it releases the texture and creates a new one. On failure, `*texture` is
+// unchanged and the call returns the status of creating the texture.
+PrStatus prGpuTextureSetPixels(PrGpuDevice* device, PrGpuFormat format, PrPixelView pixels, PrGpuTexture* texture);
+
+// Writes the texture's native object of `kind` to `out` and returns true. The device must hand out that kind. Returns
+// false if the texture has no object of that kind, such as a texture without a canvas.
 //
-// A device that runs work when it is submitted hands out the native objects of its textures only while a native draw
-// runs (prGpuPassNativeDraw). A device that hands out several kinds keeps them in step, so that each holds what work
-// through the others drew. On any other device, the objects are valid while the texture lives.
-bool prGpuTextureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeKind kind, void* out);
+// A device that runs work as soon as it is submitted hands out its textures' objects only during a native draw
+// (prGpuPassNativeDraw). A device that hands out several kinds keeps them in sync, so that each shows what was drawn
+// through the others. On other devices, the object remains valid as long as the texture.
+bool prGpuTextureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeTextureKind kind, PrGpuNativeTexture* out);
+
+// Creates a texture over `native`, a texture object created outside lib/gpu, without copying it, and writes it to
+// `*out`. Examples are a video frame that a media engine decoded and a texture that an application drew. The device
+// must adopt the object's kind (prGpuDeviceAdoptsTexture). `desc` describes the object as it was created and says how
+// the device may use it, and the object must allow that use. A Pixels texture must be 2D with one level and one sample,
+// in a format that corresponds to a pixel format (prGpuFormatToPixelFormat).
+//
+// If the object's API counts references, the device takes its own reference, and the caller may drop its reference
+// after the call. Otherwise the device uses the caller's object: the caller keeps it alive until `release` is called,
+// and writes to texels in memory only while no submitted work that uses the texture is unfinished. Once the texture and
+// its views are destroyed and the work that read them is done, the device calls `release`, if it is not null, so that
+// the object's creator can reuse it. The object must already hold its contents when the call is made.
+//
+// Returns NotSupported if `desc` does not describe the object, or if the device does not support the format or usage
+// for this kind, and Limit if the device has run out of handles or memory. On failure, `*out` is zero and `release` is
+// never called.
+PrStatus prGpuTextureAdopt(PrGpuDevice* device, const PrGpuNativeTexture* native, const PrGpuTextureDesc* desc,
+    PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuTexture* out);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Samplers
@@ -1204,11 +1347,20 @@ PrGpuExtent prGpuPipelineGroupSize(const PrGpuDevice* device, PrGpuPipeline pipe
 // buffer of the device's own, or into the application's, between the application's own work.
 typedef struct PrGpuCommands PrGpuCommands;
 
+// An application's command buffer for a device to record into, of the API that the device runs on.
+typedef struct PrGpuNativeCommands {
+    PrGpuNativeCommandsKind kind;
+    union {
+        void* metal;                    // Metal, Metal4
+        void* vulkan;                   // Vulkan
+        void* d3d12;                    // D3d12
+    };
+} PrGpuNativeCommands;
+
 // How a command buffer begins.
 typedef struct PrGpuCommandsOptions {
-    // The application's native command buffer to record into, as the backend's header says, or null for one of the
-    // device's own.
-    void* PR_NULLABLE native;
+    // The application's command buffer to record into, or null to use one of the device's own.
+    const PrGpuNativeCommands* PR_NULLABLE native;
 } PrGpuCommandsOptions;
 
 // Returns the default options: a command buffer of the device's own.
@@ -1496,10 +1648,10 @@ typedef struct PrGpuAttachment {
 // shader tells the views apart with pr/gpu.slang's prGpuView, and the pass's pipelines are compiled for its number of
 // views. Loads, stores and clears act on every view's layer.
 typedef struct PrGpuPassDesc {
-    // A pass that the application began in the native command buffer that the commands record into, as the backend's
-    // header describes it. `nativeFormats` are its attachment formats, and `nativeExtent` is its extent in target
-    // pixels. The device begins nothing, and reads none of the fields below.
-    void* PR_NULLABLE native;
+    // A pass that the application began in the command buffer that the commands record into, of a kind that the device
+    // supports. `nativeFormats` are the pass's attachment formats, and `nativeExtent` is its extent in target pixels.
+    // The device begins no pass of its own, and ignores the fields below.
+    const PrGpuNativeTarget* PR_NULLABLE native;
     PrGpuAttachmentFormats nativeFormats;
     PrUVec2 nativeExtent;
 
@@ -1527,10 +1679,10 @@ PrGpuPass* prGpuPassBegin(PrGpuCommands* commands, const PrGpuPassDesc* desc);
 // open, so that the application can draw more and end it.
 void prGpuPassEnd(PrGpuPass* pass);
 
-// Draws into a pass from beneath lib/gpu. `native` is the pass's object of the native draw's kind, which the kind's
-// header names. On a device that runs work when it is submitted, the object is that of the first color attachment, at
-// the attachment's level and layer, and the draw reaches the textures that it reads through prGpuTextureNative.
-typedef void (*PrGpuNativeDrawFn)(void* PR_NULLABLE context, const void* native);
+// Draws into a pass with native code below lib/gpu. `target` is the pass's target, of the native draw's kind. On a
+// device that runs work as soon as it is submitted, the target is the first color attachment at its level and layer,
+// and the draw reads textures through prGpuTextureNative. The target's objects are valid only during the call.
+typedef void (*PrGpuNativeDrawFn)(void* PR_NULLABLE context, const PrGpuNativeTarget* target);
 
 // Records a native draw of kind `kind` into the pass, in order with the pass's other work. The device must hand out the
 // kind. The device calls `draw` while it records the draw, or, if it runs work when it is submitted, while the draw's
@@ -1539,7 +1691,7 @@ typedef void (*PrGpuNativeDrawFn)(void* PR_NULLABLE context, const void* native)
 // The draw may change any state of the pass that the native object reaches, as an application's own work does
 // (prGpuNativeStateSync). So the pass's pipeline, root data, index buffer, viewport, scissor, blend constant and
 // stencil reference are unset after it, and the pass's next draw sets those that it uses.
-void prGpuPassNativeDraw(PrGpuPass* pass, PrGpuNativeKind kind, PrGpuNativeDrawFn draw, void* PR_NULLABLE context);
+void prGpuPassNativeDraw(PrGpuPass* pass, PrGpuNativeTargetKind kind, PrGpuNativeDrawFn draw, void* PR_NULLABLE context);
 
 // Returns the command buffer that the pass records into, through which its draws set their pipeline and root data.
 PrGpuCommands* prGpuPassCommands(const PrGpuPass* pass);

@@ -402,7 +402,8 @@ bool commandsBegin(PrGpuDevice* device, const PrGpuCommandsOptions* options, PrG
     prMutexUnlock(&d->mutex);
     c->slot = slot;
     c->native = options->native != nullptr;
-    c->buffer = c->native ? static_cast<VkCommandBuffer>(options->native) : slot.buffer;
+    PR_ASSERT(!c->native || options->native->kind == PrGpuNativeCommandsKind_Vulkan);
+    c->buffer = c->native ? static_cast<VkCommandBuffer>(options->native->vulkan) : slot.buffer;
     if (!c->native)
         beginBuffer(d, c->buffer);
     beginWork(d, c);
@@ -919,7 +920,8 @@ PrGpuPass* passBegin(PrGpuCommands* commands, const PrGpuPassDesc* desc) {
     VulkanPass& pass = c->pass;
     pass.localRead = false;
     pass.named = false;
-    if (desc->native) {
+    if (desc->native != nullptr) {
+        PR_ASSERT(desc->native->kind == PrGpuNativeTargetKind_Vulkan);
         // The device sets the viewport and the scissor of the application's pass, so the application sets them again
         // after the device's work.
         pass.formats = desc->nativeFormats;
@@ -1069,15 +1071,15 @@ void passEnd(PrGpuPass* pass) {
 // Hands the pass's command buffer to a native draw, within the pass's rendering, then binds the device's set again if
 // it has one of its own, covers the pass with the viewport and the scissor, and leaves the pass's pipeline and root
 // data unset. An application's pass reports every state as changed, since the native draw may have changed any of it.
-void passNativeDraw(PrGpuPass* pass, PrGpuNativeKind, PrGpuNativeDrawFn draw, void* PR_NULLABLE context) {
+void passNativeDraw(PrGpuPass* pass, PrGpuNativeTargetKind, PrGpuNativeDrawFn draw, void* PR_NULLABLE context) {
     PrGpuDevice* device = static_cast<GpuSharedPass*>(pass)->commands->device;
     VulkanDevice* d = vulkanDevice(device);
     VulkanCommands* c = commandsOfPass(pass);
-    PrGpuVulkanNativePass native{
-        .commandBuffer = reinterpret_cast<uint64_t>(c->buffer),
-        .pipelineLayout = reinterpret_cast<uint64_t>(d->layout),
+    PrGpuNativeTarget target{
+        .kind = PrGpuNativeTargetKind_Vulkan,
+        .vulkan = {.commandBuffer = c->buffer, .pipelineLayout = reinterpret_cast<uint64_t>(d->layout)},
     };
-    draw(context, &native);
+    draw(context, &target);
     if (d->ownsDescriptors)
         d->vk.CmdBindDescriptorSets(c->buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, d->layout, VulkanSet_Bindless, 1, &d->set,
             0, nullptr);

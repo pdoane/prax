@@ -320,9 +320,14 @@ bool decoderFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out) {
     }
     if (image.image != previous && previous != nullptr && previousDropped)
         d->backend->imageReleaseFn(d->backend, previous);
-    *out = PrMediaFrame{.time = image.presentation, .serial = image.serial, .current = current};
-    d->backend->imageImportFn(d->backend, image.image, &out->image);
+    *out = PrMediaFrame{.image = image.image, .time = image.presentation, .serial = image.serial, .current = current};
     return true;
+}
+
+// A frame's image belongs to the codec, which turns it into a texture.
+PrStatus decoderFrameTexture(PrMediaDecoder* decoder, const PrMediaFrame* frame, PrGpuDevice* device, PrGpuTexture* texture) {
+    SourceDecoder* d = static_cast<SourceDecoder*>(decoder);
+    return d->backend->imageTextureFn(d->backend, frame->image, device, texture);
 }
 
 bool decoderAudioStart(PrMediaDecoder* decoder, uint32_t sampleRate, uint32_t channels, double seconds) {
@@ -381,6 +386,7 @@ PrStatus mediaSourceDecoderCreate(PrMediaCodec* codec, PrMediaSourceBuffer* PR_N
     bool samples = codec->sampleDecoderCreateFn != nullptr;
     if (samples) {
         d->frameFn = decoderFrame;
+        d->frameTextureFn = decoderFrameTexture;
         d->audioStartFn = decoderAudioStart;
         d->audioSeekFn = decoderAudioSeek;
         d->audioReadFn = decoderAudioRead;

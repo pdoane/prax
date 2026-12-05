@@ -98,9 +98,9 @@ float halfAt(const uint8_t* texels, uint32_t index) {
 
 // Returns the texels of a texture of a memory device.
 PrGpuNativePixels nativeOf(PrGpuDevice* device, PrGpuTexture texture) {
-    PrGpuNativePixels native{};
-    REQUIRE(prGpuTextureNative(device, texture, PrGpuNativeKind_Pixels, &native));
-    return native;
+    PrGpuNativeTexture native{};
+    REQUIRE(prGpuTextureNative(device, texture, PrGpuNativeTextureKind_Pixels, &native));
+    return native.pixels;
 }
 
 // A format for the media type image/png. It fails every open with `status`, or opens a source of one texel if `status`
