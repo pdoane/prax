@@ -49,13 +49,13 @@ their rows; the diff of a change to it is what the change did.
 | css/WOFF2                        |     298/298 |       298/298 |  100.0% |
 | css/compositing                  |       80/81 |       214/233 |   91.8% |
 | css/css-align                    |     296/296 |     4044/5364 |   75.3% |
-| css/css-anchor-position          |     520/526 |   10379/13918 |   74.5% |
+| css/css-anchor-position          |     520/526 |   10449/13918 |   75.0% |
 | css/css-animations               |     206/207 |     1205/1509 |   79.8% |
 | css/css-backgrounds              |     858/859 |     6381/6946 |   91.8% |
 | css/css-borders                  |     181/181 |     1431/1670 |   85.6% |
 | css/css-box                      |     148/148 |      960/1132 |   84.8% |
 | css/css-break                    |   1250/1250 |     1014/1915 |   52.9% |
-| css/css-cascade                  |     157/157 |      844/1152 |   73.2% |
+| css/css-cascade                  |     157/157 |      845/1152 |   73.3% |
 | css/css-color                    |     376/376 |   11658/12968 |   89.8% |
 | css/css-color-adjust             |       36/36 |       169/191 |   88.4% |
 | css/css-color-hdr                |         4/4 |        66/116 |   56.8% |
@@ -67,8 +67,8 @@ their rows; the diff of a change to it is what the change did.
 | css/css-easing                   |       14/14 |       104/158 |   65.8% |
 | css/css-env                      |       11/11 |         12/53 |   22.6% |
 | css/css-flexbox                  |   1412/1412 |     5368/5794 |   92.6% |
-| css/css-font-loading             |       31/32 |       179/249 |   71.8% |
-| css/css-fonts                    |     558/558 |     8494/9046 |   93.8% |
+| css/css-font-loading             |       31/32 |       184/249 |   73.8% |
+| css/css-fonts                    |     558/558 |     8535/9046 |   94.3% |
 | css/css-forced-color-adjust      |         4/4 |          9/14 |   64.2% |
 | css/css-forms                    |       23/23 |         64/81 |   79.0% |
 | css/css-gaps                     |     549/549 |     3645/4622 |   78.8% |
@@ -105,8 +105,8 @@ their rows; the diff of a change to it is what the change did.
 | css/css-text                     |   1866/1877 |     4656/6185 |   75.2% |
 | css/css-text-decor               |     364/365 |     1404/1693 |   82.9% |
 | css/css-transforms               |     912/922 |     5582/6326 |   88.2% |
-| css/css-transitions              |     141/142 |     3198/3453 |   92.6% |
-| css/css-typed-om                 |     370/372 |    9289/12919 |   71.9% |
+| css/css-transitions              |     141/142 |     3197/3453 |   92.5% |
+| css/css-typed-om                 |     370/372 |    9295/12919 |   71.9% |
 | css/css-ui                       |   1076/1076 |     2743/2899 |   94.6% |
 | css/css-values                   |     512/512 |    5769/10374 |   55.6% |
 | css/css-variables                |     249/249 |       601/774 |   77.6% |
@@ -115,43 +115,43 @@ their rows; the diff of a change to it is what the change did.
 | css/css-will-change              |       53/53 |       221/221 |  100.0% |
 | css/css-writing-modes            |   1234/1234 |     1295/1555 |   83.2% |
 | css/css-zoom                     |         1/1 |           1/1 |  100.0% |
-| css/cssom                        |     283/283 |     3481/4403 |   79.0% |
-| css/cssom-view                   |     236/238 |     1964/2582 |   76.0% |
+| css/cssom                        |     283/283 |     3506/4403 |   79.6% |
+| css/cssom-view                   |     236/238 |     1968/2582 |   76.2% |
 | css/fetching                     |         0/1 |           1/1 |  100.0% |
 | css/fill-stroke                  |       11/11 |       374/410 |   91.2% |
-| css/filter-effects               |     389/392 |     3151/3308 |   95.2% |
-| css/geometry                     |       28/28 |     1172/1203 |   97.4% |
-| css/mediaqueries                 |       94/94 |       444/478 |   92.8% |
+| css/filter-effects               |     392/392 |     3151/3308 |   95.2% |
+| css/geometry                     |       28/28 |     1173/1203 |   97.5% |
+| css/mediaqueries                 |       94/94 |       445/478 |   93.0% |
 | css/motion                       |     148/148 |     4810/5061 |   95.0% |
 | css/printing                     |       31/31 |         22/31 |   70.9% |
 | css/selectors                    |     519/527 |     5782/6069 |   95.2% |
-| resize-observer                  |       37/39 |       121/135 |   89.6% |
-| web-animations                   |         1/1 |       164/218 |   75.2% |
+| resize-observer                  |       37/39 |       122/135 |   90.3% |
+| web-animations                   |         1/1 |       166/218 |   76.1% |
 | web-animations/animation-model   |       34/34 |     2253/2792 |   80.6% |
 | web-animations/animation-trigger |         3/3 |           0/3 |    0.0% |
 | web-animations/crashtests        |       39/39 |         39/39 |  100.0% |
-| web-animations/interfaces        |       46/47 |       702/868 |   80.8% |
+| web-animations/interfaces        |       45/47 |       703/865 |   81.2% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
-| web-animations/timing-model      |       30/34 |       378/404 |   93.5% |
-| **total**                        | 32325/32502 | 177549/214077 |   82.9% |
+| web-animations/timing-model      |       31/34 |       382/406 |   94.0% |
+| **total**                        | 32328/32502 | 177710/214076 |   83.0% |
 
 ## dom
 
 | Module                           |     Files |         Tests | Passing |
 |----------------------------------|----------:|--------------:|--------:|
-| dom                              |     11/12 |     1870/2056 |   90.9% |
+| dom                              |     11/12 |     1895/2056 |   92.1% |
 | dom/abort                        |       9/9 |         40/40 |  100.0% |
-| dom/collections                  |     12/12 |         50/56 |   89.2% |
+| dom/collections                  |     12/12 |         56/56 |  100.0% |
 | dom/crashtests                   |       4/4 |           4/4 |  100.0% |
-| dom/events                       |   196/202 |       617/846 |   72.9% |
+| dom/events                       |   196/202 |       618/846 |   73.0% |
 | dom/lists                        |       5/5 |       187/189 |   98.9% |
-| dom/nodes                        |   396/404 |   14587/15295 |   95.3% |
+| dom/nodes                        |   396/404 |   14745/15295 |   96.4% |
 | dom/ranges                       |     72/72 |   44512/44706 |   99.5% |
-| dom/traversal                    |     18/18 |     1600/1608 |   99.5% |
-| domparsing                       |     46/46 |       259/597 |   43.3% |
+| dom/traversal                    |     18/18 |     1602/1608 |   99.6% |
+| domparsing                       |     46/46 |       320/597 |   53.6% |
 | domparsing/tentative             |     25/36 |       42/1104 |    3.8% |
 | input-events                     |     32/34 |      118/3248 |    3.6% |
-| intersection-observer            |   110/113 |       284/347 |   81.8% |
+| intersection-observer            |   110/113 |       285/347 |   82.1% |
 | pointerevents                    |   175/228 |     1030/1367 |   75.3% |
 | pointerevents/bugs               |       1/2 |           0/2 |    0.0% |
 | pointerevents/compat             |     12/15 |         24/56 |   42.8% |
@@ -167,14 +167,14 @@ their rows; the diff of a change to it is what the change did.
 | selection/crashtests             |     34/35 |         34/35 |   97.1% |
 | selection/shadow-dom             |     23/23 |        81/120 |   67.5% |
 | selection/textcontrols           |       7/9 |         27/75 |   36.0% |
-| shadow-dom                       |    98/100 |       675/788 |   85.6% |
+| shadow-dom                       |    98/100 |       676/788 |   85.7% |
 | shadow-dom/crashtests            |     24/25 |         24/25 |   96.0% |
-| shadow-dom/declarative           |     46/57 |      136/7791 |    1.7% |
+| shadow-dom/declarative           |     47/57 |      141/7791 |    1.8% |
 | shadow-dom/focus                 |     40/40 |       100/112 |   89.2% |
 | shadow-dom/focus-navigation      |     45/45 |         43/89 |   48.3% |
-| shadow-dom/leaktests             |       4/4 |         11/16 |   68.7% |
-| shadow-dom/reference-target      |     14/15 |         1/635 |    0.1% |
-| shadow-dom/untriaged             |     59/59 |       242/256 |   94.5% |
+| shadow-dom/leaktests             |       4/4 |         12/16 |   75.0% |
+| shadow-dom/reference-target      |     14/15 |         1/680 |    0.1% |
+| shadow-dom/untriaged             |     59/59 |       244/256 |   95.3% |
 | uievents                         |       4/4 |       154/174 |   88.5% |
 | uievents/click                   |       4/7 |           4/9 |   44.4% |
 | uievents/constructors            |       2/2 |         21/21 |  100.0% |
@@ -186,63 +186,63 @@ their rows; the diff of a change to it is what the change did.
 | uievents/mouse                   |     22/23 |        96/146 |   65.7% |
 | uievents/order-of-events         |     13/16 |         11/17 |   64.7% |
 | uievents/textInput               |       5/7 |          7/22 |   31.8% |
-| webidl                           |       2/2 |       167/192 |   86.9% |
-| webidl/ecmascript-binding        |     43/43 |       247/314 |   78.6% |
-| **total**                        | 1752/1878 | 101156/116653 |   86.7% |
+| webidl                           |       2/2 |       179/192 |   93.2% |
+| webidl/ecmascript-binding        |     43/43 |       281/314 |   89.4% |
+| **total**                        | 1753/1878 | 101465/116698 |   86.9% |
 
 ## encoding
 
 | Module                      |    Files |         Tests | Passing |
 |-----------------------------|---------:|--------------:|--------:|
-| encoding                    |    50/50 |   11947/12042 |   99.2% |
+| encoding                    |    50/50 |   11949/12042 |   99.2% |
 | encoding/legacy-mb-japanese |  264/482 | 244033/244252 |   99.9% |
 | encoding/legacy-mb-korean   |  227/435 | 213752/213960 |   99.9% |
 | encoding/legacy-mb-schinese |      4/4 |       660/660 |  100.0% |
 | encoding/legacy-mb-tchinese |  126/283 | 119248/119405 |   99.8% |
 | encoding/streams            |    11/14 |         0/113 |    0.0% |
-| **total**                   | 682/1268 | 589640/590432 |   99.8% |
+| **total**                   | 682/1268 | 589642/590432 |   99.8% |
 
 ## html
 
 | Module                                              |     Files |         Tests | Passing |
 |-----------------------------------------------------|----------:|--------------:|--------:|
 | apng                                                |       2/2 |           1/2 |   50.0% |
-| custom-elements                                     |     43/44 |       319/633 |   50.3% |
+| custom-elements                                     |     43/44 |       320/633 |   50.5% |
 | custom-elements/form-associated                     |     20/24 |         9/119 |    7.5% |
 | custom-elements/htmlconstructor                     |       1/1 |          2/10 |   20.0% |
 | custom-elements/parser                              |     10/11 |         21/32 |   65.6% |
-| custom-elements/reactions                           |     29/29 |       206/331 |   62.2% |
+| custom-elements/reactions                           |     29/29 |       208/331 |   62.8% |
 | custom-elements/registries                          |     32/39 |     1941/2312 |   83.9% |
 | custom-elements/state                               |       5/5 |         27/28 |   96.4% |
 | custom-elements/upgrading                           |       4/5 |         20/23 |   86.9% |
-| focus                                               |     32/43 |         18/53 |   33.9% |
+| focus                                               |     40/43 |         25/56 |   44.6% |
 | gif                                                 |       1/1 |           0/1 |    0.0% |
 | html-ruby-extensions                                |     84/84 |          4/84 |    4.7% |
-| html/browsers                                       |   561/770 |     1370/2494 |   54.9% |
-| html/canvas                                         | 2652/2876 |     1769/5247 |   33.7% |
-| html/cross-origin-embedder-policy                   |     64/88 |       206/486 |   42.3% |
-| html/cross-origin-opener-policy                     |   106/160 |       310/494 |   62.7% |
-| html/dom                                            |   343/353 |   61933/66723 |   92.8% |
-| html/editing                                        |   123/254 |       523/846 |   61.8% |
+| html/browsers                                       |   597/770 |     1489/2656 |   56.0% |
+| html/canvas                                         | 2652/2876 |     1776/5247 |   33.8% |
+| html/cross-origin-embedder-policy                   |     64/88 |       209/486 |   43.0% |
+| html/cross-origin-opener-policy                     |   111/160 |       400/554 |   72.2% |
+| html/dom                                            |   347/353 |   62455/66736 |   93.5% |
+| html/editing                                        |   122/254 |       525/845 |   62.1% |
 | html/embedded-content                               |       1/1 |           0/2 |    0.0% |
-| html/infrastructure                                 |   123/148 |      760/1136 |   66.9% |
+| html/infrastructure                                 |   125/148 |      847/1136 |   74.5% |
 | html/interaction                                    |   199/201 |       409/765 |   53.4% |
 | html/links                                          |       6/7 |           4/7 |   57.1% |
 | html/meta                                           |       0/1 |           0/1 |    0.0% |
 | html/obsolete                                       |     20/20 |         48/60 |   80.0% |
-| html/rendering                                      |   488/490 |   10942/11508 |   95.0% |
+| html/rendering                                      |   487/490 |   10942/11508 |   95.0% |
 | html/scripting                                      |       3/3 |           1/4 |   25.0% |
 | html/select                                         |       1/1 |           1/1 |  100.0% |
-| html/semantics                                      | 2548/2913 |   11248/20489 |   54.8% |
-| html/syntax                                         |   249/250 |     6684/6914 |   96.6% |
+| html/semantics                                      | 2561/2913 |   11430/20501 |   55.7% |
+| html/syntax                                         |   249/250 |     6838/6914 |   98.9% |
 | html/the-xhtml-syntax                               |     15/15 |   21368/25609 |   83.4% |
 | html/user-activation                                |     20/21 |         32/46 |   69.5% |
-| html/webappapis                                     |   301/329 |     2342/2892 |   80.9% |
+| html/webappapis                                     |   307/329 |     2388/2895 |   82.4% |
 | inert                                               |     27/29 |        57/112 |   50.8% |
 | png                                                 |       4/4 |           3/4 |   75.0% |
 | png/apng                                            |     29/29 |         10/29 |   34.4% |
 | png/errors                                          |       3/3 |           3/3 |  100.0% |
-| quirks                                              |     35/35 |        47/130 |   36.1% |
+| quirks                                              |     35/35 |        53/130 |   40.7% |
 | quirks/crashtests                                   |       1/1 |           1/1 |  100.0% |
 | quirks/hashless-hex-color                           |       3/3 |     1974/2060 |   95.8% |
 | quirks/historical                                   |       2/2 |           2/2 |  100.0% |
@@ -257,8 +257,8 @@ their rows; the diff of a change to it is what the change did.
 | webmessaging/with-options                           |       9/9 |           9/9 |  100.0% |
 | webmessaging/with-ports                             |     23/24 |         37/39 |   94.8% |
 | webmessaging/without-ports                          |     25/27 |         38/41 |   92.6% |
-| webstorage                                          |     37/54 |     1244/1285 |   96.8% |
-| workers                                             |    87/112 |        23/225 |   10.2% |
+| webstorage                                          |     39/54 |     1246/1285 |   96.9% |
+| workers                                             |    88/112 |        23/225 |   10.2% |
 | workers/baseurl                                     |       3/7 |           0/7 |    0.0% |
 | workers/constructors                                |     31/32 |          1/59 |    1.6% |
 | workers/examples                                    |       0/3 |           0/3 |    0.0% |
@@ -267,7 +267,7 @@ their rows; the diff of a change to it is what the change did.
 | workers/multi-globals                               |       1/1 |           0/1 |    0.0% |
 | workers/same-site-cookies                           |       4/6 |           1/6 |   16.6% |
 | workers/semantics                                   |     23/29 |          0/32 |    0.0% |
-| **total**                                           | 8590/9795 | 130775/158744 |   82.3% |
+| **total**                                           | 8665/9795 | 132005/158996 |   83.0% |
 
 ## infrastructure
 
@@ -294,17 +294,17 @@ their rows; the diff of a change to it is what the change did.
 | mathml                     |     1/1 |     88/89 |   98.8% |
 | mathml/crashtests          | 114/114 |   114/114 |  100.0% |
 | mathml/presentation-markup | 305/305 | 1009/1047 |   96.3% |
-| mathml/relations           | 174/176 | 2194/2456 |   89.3% |
-| **total**                  | 594/596 | 3405/3706 |   91.8% |
+| mathml/relations           | 175/176 | 2455/2715 |   90.4% |
+| **total**                  | 595/596 | 3666/3965 |   92.4% |
 
 ## media-source
 
 | Module                         | Files |   Tests | Passing |
 |--------------------------------|------:|--------:|--------:|
-| media-source                   | 63/72 | 364/465 |   78.2% |
+| media-source                   | 67/72 | 373/470 |   79.3% |
 | media-source/dedicated-worker  |   4/7 |    1/58 |    1.7% |
 | media-source/mse-for-webcodecs |   0/3 |     0/3 |    0.0% |
-| **total**                      | 67/82 | 365/526 |   69.3% |
+| **total**                      | 71/82 | 374/531 |   70.4% |
 
 ## mimesniff
 
@@ -320,17 +320,17 @@ their rows; the diff of a change to it is what the change did.
 | Module                             |     Files |       Tests | Passing |
 |------------------------------------|----------:|------------:|--------:|
 | FileAPI                            |       6/6 |     173/204 |   84.8% |
-| FileAPI/BlobURL                    |       3/5 |        1/10 |   10.0% |
+| FileAPI/BlobURL                    |       2/5 |         1/6 |   16.6% |
 | FileAPI/FileReader                 |       2/2 |         1/2 |   50.0% |
-| FileAPI/blob                       |     16/16 |     298/323 |   92.2% |
+| FileAPI/blob                       |     16/16 |     308/323 |   95.3% |
 | FileAPI/file                       |     15/15 |      97/207 |   46.8% |
 | FileAPI/filelist-section           |       1/1 |         0/7 |    0.0% |
-| FileAPI/reading-data-section       |     14/14 |       46/51 |   90.1% |
-| FileAPI/url                        |     10/13 |       44/58 |   75.8% |
-| beacon                             |       6/6 |       34/64 |   53.1% |
+| FileAPI/reading-data-section       |     14/14 |       49/51 |   96.0% |
+| FileAPI/url                        |     11/13 |       75/97 |   77.3% |
+| beacon                             |       6/6 |       60/64 |   93.7% |
 | beacon/headers                     |     10/10 |       23/24 |   95.8% |
 | cors                               |     26/26 |     260/414 |   62.8% |
-| fetch/api                          |   180/193 |   1933/2588 |   74.6% |
+| fetch/api                          |   180/193 |   1978/2588 |   76.4% |
 | fetch/compression-dictionary       |     26/31 |       8/103 |    7.7% |
 | fetch/connection-pool              |       1/1 |         0/9 |    0.0% |
 | fetch/content-disposition          |       2/2 |         8/8 |  100.0% |
@@ -350,14 +350,14 @@ their rows; the diff of a change to it is what the change did.
 | fetch/range                        |      8/10 |       12/57 |   21.0% |
 | fetch/redirect-navigate            |       1/2 |       0/121 |    0.0% |
 | fetch/redirects                    |       2/2 |         3/7 |   42.8% |
-| fetch/security                     |      8/10 |       41/79 |   51.8% |
-| fetch/stale-while-revalidate       |       4/6 |         0/6 |    0.0% |
+| fetch/security                     |      8/10 |       46/79 |   58.2% |
+| fetch/stale-while-revalidate       |       5/6 |         0/6 |    0.0% |
 | referrer-policy/4K                 |   108/108 |     344/416 |   82.6% |
 | referrer-policy/4K+1               |   108/108 |     344/416 |   82.6% |
 | referrer-policy/4K-1               |   108/108 |     344/416 |   82.6% |
 | referrer-policy/css-integration    |     25/25 |       32/72 |   44.4% |
 | referrer-policy/gen                | 1001/1001 |   5858/7042 |   83.1% |
-| referrer-policy/generic            |     33/42 |       21/53 |   39.6% |
+| referrer-policy/generic            |     35/42 |       26/57 |   45.6% |
 | streams                            |       2/3 |       4/231 |    1.7% |
 | streams/piping                     |     14/16 |       2/194 |    1.0% |
 | streams/readable-byte-streams      |     10/12 |       5/235 |    2.1% |
@@ -377,21 +377,21 @@ their rows; the diff of a change to it is what the change did.
 | websockets/security                |       4/4 |         2/4 |   50.0% |
 | websockets/stream                  |     21/21 |       0/159 |    0.0% |
 | websockets/unload-a-document       |     11/11 |        0/11 |    0.0% |
-| **total**                          | 2341/2581 | 11202/18450 |   60.7% |
+| **total**                          | 2344/2581 | 11327/18489 |   61.2% |
 
 ## performance
 
 | Module                         |   Files |     Tests | Passing |
 |--------------------------------|--------:|----------:|--------:|
 | hr-time                        |   11/13 |     44/52 |   84.6% |
-| navigation-timing              |   55/58 |   413/454 |   90.9% |
+| navigation-timing              |   55/58 |   414/454 |   91.1% |
 | performance-timeline           |   30/38 |   104/117 |   88.8% |
-| resource-timing                |  84/101 |   664/924 |   71.8% |
+| resource-timing                |  84/101 |   665/924 |   71.9% |
 | resource-timing/initiator-type |   14/16 |     31/44 |   70.4% |
 | resource-timing/tentative      |   19/31 |      0/62 |    0.0% |
-| server-timing                  |     8/9 |   421/443 |   95.0% |
-| user-timing                    |   36/36 |   625/629 |   99.3% |
-| **total**                      | 257/302 | 2302/2725 |   84.4% |
+| server-timing                  |     8/9 |   422/443 |   95.2% |
+| user-timing                    |   36/36 |   626/629 |   99.5% |
+| **total**                      | 257/302 | 2306/2725 |   84.6% |
 
 ## svg
 
@@ -431,6 +431,17 @@ their rows; the diff of a change to it is what the change did.
 | url       | 49/49 | 9962/10036 |   99.2% |
 | **total** | 49/49 | 9962/10036 |   99.2% |
 
+## wasm
+
+| Module             |   Files |         Tests | Passing |
+|--------------------|--------:|--------------:|--------:|
+| wasm/core          | 185/185 | 176215/176241 |   99.9% |
+| wasm/jsapi         |   79/84 |     1104/1322 |   83.5% |
+| wasm/proposals     |     1/1 |        18/123 |   14.6% |
+| wasm/serialization |   21/23 |         14/49 |   28.5% |
+| wasm/webapi        |   30/41 |       280/309 |   90.6% |
+| **total**          | 316/334 | 177631/178044 |   99.7% |
+
 ## webaudio
 
 | Module                 |   Files |    Tests | Passing |
@@ -443,6 +454,6 @@ their rows; the diff of a change to it is what the change did.
 
 | Module       |   Files |    Tests | Passing |
 |--------------|--------:|---------:|--------:|
-| xhr          | 301/335 | 800/1432 |   55.8% |
+| xhr          | 301/335 | 820/1432 |   57.2% |
 | xhr/formdata |   18/18 |    63/81 |   77.7% |
-| **total**    | 319/353 | 863/1513 |   57.0% |
+| **total**    | 319/353 | 883/1513 |   58.3% |

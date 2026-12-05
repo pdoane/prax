@@ -287,8 +287,14 @@ void normalizationTest(PrStringView file, Report* report) {
             agrees &= normalize(columns[i], PrUnicodeNormalForm_Nfc) == columns[3];
             agrees &= normalize(columns[i], PrUnicodeNormalForm_Nfd) == columns[4];
         }
+        for (uint32_t i = 0; i < 5; ++i) {
+            agrees &= normalize(columns[i], PrUnicodeNormalForm_Nfkc) == columns[3];
+            agrees &= normalize(columns[i], PrUnicodeNormalForm_Nfkd) == columns[4];
+        }
         agrees &= prUnicodeIsNormalized(columns[1], PrUnicodeNormalForm_Nfc);
         agrees &= prUnicodeIsNormalized(columns[2], PrUnicodeNormalForm_Nfd);
+        agrees &= prUnicodeIsNormalized(columns[3], PrUnicodeNormalForm_Nfkc);
+        agrees &= prUnicodeIsNormalized(columns[4], PrUnicodeNormalForm_Nfkd);
         report->outcome(agrees, data);
     }
     // Every code point that Part 1 does not list is in every form.
@@ -296,8 +302,9 @@ void normalizationTest(PrStringView file, Report* report) {
         if ((codePoint >= 0xd800 && codePoint <= 0xdfff) || listed.contains(codePoint))
             continue;
         String text = utf8(Span<const uint32_t>(&codePoint, 1));
-        report->outcome(normalize(text, PrUnicodeNormalForm_Nfc) == text && normalize(text, PrUnicodeNormalForm_Nfd) == text,
-            format("U+{:04X} is not in every form", codePoint));
+        bool same = normalize(text, PrUnicodeNormalForm_Nfc) == text && normalize(text, PrUnicodeNormalForm_Nfd) == text &&
+            normalize(text, PrUnicodeNormalForm_Nfkc) == text && normalize(text, PrUnicodeNormalForm_Nfkd) == text;
+        report->outcome(same, format("U+{:04X} is not in every form", codePoint));
     }
 }
 

@@ -16,17 +16,16 @@
 // settle, with the jobs that they took and those laid out at a replaced size.
 //
 // main() is the composition root. Each tab is a page (pr/html_page.h), the navigable that loads each document, with its
-// view (pr/html_view.h) and a compositor of its own. One script engine (pr/html_quickjs.h) runs the scripts of every
-// page, on the agent that runs their event loop. The chrome is a layout tree of its own, which lib/ui and Studio Kit
-// build each frame (chrome.cpp). A frame presents the active tab's compositor, and renders the page's list into the
-// page's box and the chrome's list over the window, in one pass.
+// view (pr/html_view.h) and a compositor of its own. One script engine (pr/html_js.h) runs the scripts of every page,
+// on the agent that runs their event loop. The chrome is a layout tree of its own, which lib/ui and Studio Kit build
+// each frame (chrome.cpp). A frame presents the active tab's compositor, and renders the page's list into the page's
+// box and the chrome's list over the window, in one pass.
 
 #include "pr/app.h"
 #include "pr/app_select.h"
 #include "pr/assert.h"
 #include "pr/audio_select.h"
 #include "pr/callback.h"
-#include "pr/charset_quickjs.h"
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
 #include "pr/draw_list.h"
@@ -39,7 +38,6 @@
 #include "pr/image_select.h"
 #include "pr/kit_theme.h"
 #include "pr/layout_tree.h"
-#include "pr/mathml_quickjs.h"
 #include "pr/media_select.h"
 #include "pr/net_select.h"
 #include "pr/print.h"
@@ -47,12 +45,10 @@
 #include "pr/storage_memory.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
-#include "pr/svg_quickjs.h"
 #include "pr/task_select.h"
+#include "pr/text_buffer.h"
 #include "pr/text_select.h"
 #include "pr/tls_select.h"
-#include "pr/url_quickjs.h"
-#include "pr/xhr_quickjs.h"
 
 #include "apps/browser/address.h"
 #include "apps/browser/browser.h"
@@ -67,14 +63,16 @@ namespace {
 // The most that the HTTP cache holds.
 constexpr uint64_t kCacheBytes = uint64_t(256) << 20;
 
-void printConsole(JSContext*, PrJsHtmlConsoleLevel, uint32_t depth, PrStringView text) {
+void printConsole(void*, PrJsRealm*, PrHtmlJsConsoleLevel, uint32_t depth, PrStringView text) {
+    PrTextBuffer line = {};
     for (uint32_t i = 0; i < depth; ++i)
-        fputs("  ", stderr);
-    fwrite(text.data, 1, text.size, stderr);
-    fputc('\n', stderr);
+        prTextBufferAppend(&line, "  ");
+    prTextBufferAppend(&line, text);
+    prTextBufferAppendChar(&line, '\n');
+    PrStringView view = prTextBufferView(&line);
+    prFileStreamWrite(PrFileStream_Error, PrByteView{reinterpret_cast<const uint8_t*>(view.data), view.size});
+    prTextBufferReset(&line);
 }
-
-constexpr PrJsHtmlConsolePrinter kConsolePrinter = {printConsole};
 
 // Returns the directory `name` under `root`, a directory that the platform names, which this releases, or the empty
 // string if the platform names none.
@@ -173,9 +171,8 @@ void openShared(Browser& b) {
     PrDomAgentOptions agentOptions = prDomAgentOptionsDefault();
     agentOptions.restylePool = b.workers;
     b.agent = prDomAgentCreate(&agentOptions);
-    PrJsHtmlBind* const binds[] = {prJsSvgBind, prJsMathMlBind, prJsUrlBind, prJsCharsetBind, prJsXhrBind};
-    PrJsHtmlEngineDesc engine{.binds = binds, .bindCount = uint32_t(countOf(binds)), .console = &kConsolePrinter};
-    b.engine = prJsHtmlEngineCreate(&engine);
+    PrHtmlJsEngineDesc engine{.console = printConsole};
+    b.engine = prHtmlJsEngineCreate(&engine);
 }
 
 // Frees what every page shares, once the pages and the engine are gone. The fetchers and HTTP run on the network's

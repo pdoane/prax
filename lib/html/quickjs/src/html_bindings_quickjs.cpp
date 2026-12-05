@@ -609,7 +609,15 @@ JSValue markup(JSContext* ctx, JSValueConst elementObject, int magic) {
     PrDomElement* element = jsThis<PrDomElement>(ctx, elementObject, prJsDomElementClass);
     if (element == nullptr)
         return JS_EXCEPTION;
-    return jsTakeString(ctx, magic == 0 ? prHtmlInnerHtml(prDomElementAsNode(element)) : prHtmlOuterHtml(element));
+    PrRawString markup = prRawStringNull();
+    PrStatus status = PrStatus_Ok;
+    if (magic == 0)
+        status = prHtmlSerializeFragment(prDomElementAsNode(element), true, &markup);
+    else
+        status = prHtmlOuterHtml(element, &markup);
+    if (status != PrStatus_Ok)
+        return jsDomExceptionThrow(ctx, "InvalidStateError");
+    return jsTakeString(ctx, markup);
 }
 
 // The setters, which treat null as the empty string ([LegacyNullToEmptyString]).
@@ -655,7 +663,7 @@ JSValue insertAdjacentHtml(JSContext* ctx, JSValueConst elementObject, int argc,
             !prJsDomInsertPositionRead(ctx, argv[0], &where) || !markup.read(argv[1]))
         return JS_EXCEPTION;
     PrStatus status = prHtmlInsertAdjacentHtml(element, where, markup.value());
-    if (status == PrStatus_NotAllowed)
+    if (status == PrStatus_ReadOnly)
         return jsDomExceptionThrow(ctx, "NoModificationAllowedError");
     return status == PrStatus_Ok ? JS_UNDEFINED : prJsDomThrow(ctx, status);
 }
@@ -665,7 +673,9 @@ JSValue shadowMarkup(JSContext* ctx, JSValueConst shadowObject) {
     PrDomShadowRoot* shadow = jsThis<PrDomShadowRoot>(ctx, shadowObject, prJsDomShadowRootClass);
     if (shadow == nullptr)
         return JS_EXCEPTION;
-    return jsTakeString(ctx, prHtmlInnerHtml(prDomShadowRootAsNode(shadow)));
+    PrRawString markup = prRawStringNull();
+    prHtmlSerializeFragment(prDomShadowRootAsNode(shadow), true, &markup);
+    return jsTakeString(ctx, markup);
 }
 
 JSValue setShadowMarkup(JSContext* ctx, JSValueConst shadowObject, JSValueConst input) {
@@ -806,7 +816,7 @@ void datasetDeleteItem(void* handle, PrStringView name) {
 // [LegacyOverrideBuiltIns], with a named setter and deleter.
 constexpr JsNamed kDataset = {
     datasetNames, datasetItem, datasetSetItem, datasetDeleteItem,
-    JsNamedFlag_OverrideBuiltIns,
+    JsNamedPropertyFlag_OverrideBuiltIns,
 };
 
 // html/#dom-dataset, of an HTML, SVG or MathML element.

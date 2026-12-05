@@ -51,8 +51,11 @@ typedef struct PrHtmlCommandEvent PrHtmlCommandEvent;
 // form is its parent fieldset's form owner (html/#dom-legend-form).
 PrHtmlFormElement* PR_NULLABLE prHtmlElementForm(PrHtmlElement* element);
 
+// Returns true if the element is labelable (html/#category-label), which a hidden input is not.
+bool prHtmlElementIsLabelable(const PrHtmlElement* element);
+
 // Creates the live list of the labels whose labeled control is the element (html/#dom-lfe-labels), which the caller
-// destroys. Returns null for an element that is not labelable, and for a hidden input.
+// destroys. Returns null for an element that is not labelable (prHtmlElementIsLabelable).
 PrDomNodeList* PR_NULLABLE prHtmlElementLabels(PrHtmlElement* element);
 
 // Returns the URL that a form or a submit button's attribute `name` names, action or formaction, parsed against the
@@ -73,6 +76,11 @@ PrHtmlFormElement* PR_NULLABLE prHtmlFormElementQuery(PrDomEventTarget* PR_NULLA
 
 // Creates the live collection of the form's controls (html/#dom-form-elements), which the caller destroys.
 PrDomHtmlCollection* prHtmlFormElementElements(PrHtmlFormElement* element);
+
+// Return the number of the form's controls, and the control at `index` or null past the end (html/#dom-form-length,
+// html/#dom-form-item). Reading the controls in turn walks the form's tree once.
+uint32_t prHtmlFormElementLength(PrHtmlFormElement* element);
+PrDomElement* PR_NULLABLE prHtmlFormElementItem(PrHtmlFormElement* element, uint32_t index);
 
 // Creates the live list of the form's controls whose name or ID is `name` (html/#radionodelist), or of its img elements
 // of that name or ID if `images` (html/#dom-form-nameditem). The caller destroys the list.
@@ -376,6 +384,10 @@ void prHtmlFormDataSet(PrHtmlFormData* formData, PrStringView name, PrStringView
 uint32_t prHtmlFormDataCount(const PrHtmlFormData* formData);
 bool prHtmlFormDataEntry(const PrHtmlFormData* formData, uint32_t index, PrStringView* name, PrStringView* value);
 
+// Encodes the entries as multipart/form-data (html/#multipart/form-data-encoding-algorithm), with a boundary that this
+// chooses at random, and writes the type that names the boundary to `type`. The caller resets both.
+PrRawString prHtmlFormDataEncodeMultipart(const PrHtmlFormData* formData, PrRawString* type);
+
 // ---------------------------------------------------------------------------------------------------------------------
 // SubmitEvent, FormDataEvent, ToggleEvent and CommandEvent : Event (html)
 
@@ -443,7 +455,7 @@ uint32_t prHtmlSelectElementLength(PrHtmlSelectElement* select);
 // nothing (html/#dom-htmloptionscollection-length).
 void prHtmlSelectElementSetLength(PrHtmlSelectElement* select, uint32_t length);
 
-// Returns the option at `index` of the list, or null past the end.
+// Returns the option at `index` of the list, or null past the end. Reading the options in turn walks the select once.
 PrHtmlOptionElement* PR_NULLABLE prHtmlSelectElementItem(PrHtmlSelectElement* select, uint32_t index);
 
 // Puts `option` at `index` of the list, which replaces the option there, or removes that option for a null `option`. An

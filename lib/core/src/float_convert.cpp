@@ -3,6 +3,7 @@
 #include "pr/ascii.h"
 #include "pr/assert.h"
 #include "pr/bit_cast.h"
+#include "pr/count_of.h"
 #include "pr/integer.h"
 
 #include "core/src/float_convert_tables.h"
@@ -852,13 +853,18 @@ bool scanDecimal(PrStringView input, DecimalScan* out) {
         }
         // An exponent marker with no digits after it is not part of the number.
         if (q != end && prAsciiIsDigit(*q)) {
-            int32_t exponent = 0;
+            // The exponent saturates far past the count of digits that any input has, which it may make up for, and the
+            // sum past where every value of the mantissa is zero or infinite.
+            constexpr int64_t kSaturated = int64_t(1) << 50;
+            constexpr int64_t kClamped = 1000000;
+            int64_t exponent = 0;
             while (q != end && prAsciiIsDigit(*q)) {
-                if (exponent < 100000)
+                if (exponent < kSaturated)
                     exponent = exponent * 10 + (*q - '0');
                 ++q;
             }
-            exponent10 += expNegative ? -exponent : exponent;
+            int64_t total = int64_t(exponent10) + (expNegative ? -exponent : exponent);
+            exponent10 = int32_t(total < -kClamped ? -kClamped : total > kClamped ? kClamped : total);
             p = q;
         }
     }
@@ -972,9 +978,10 @@ int32_t scaleToLeadingDigit(DigitUint* num, DigitUint* den, uint64_t m, int32_t 
     }
 }
 
-// Writes `wanted` digits, then rounds the remainder half to even and carries. A carry out of the leading digit raises
-// the exponent.
-PrF64Digits generateDigits(DigitUint* num, DigitUint* den, int32_t exponent, uint32_t wanted, char* out) {
+// Writes `wanted` digits, then rounds the remainder, breaking a tie by `rounding`, and carries. A carry out of the
+// leading digit raises the exponent.
+PrF64Digits generateDigits(DigitUint* num, DigitUint* den, int32_t exponent, uint32_t wanted, PrF64Rounding rounding,
+        char* out) {
     // Operands that fit in one limb give their digits by 64-bit division. The headroom keeps num * 10 from overflowing.
     constexpr uint64_t kSingleLimbMax = 1ull << 60;
     if (wanted != 0 && den->count == 1 && den->limbs[0] < kSingleLimbMax && num->count <= 1) {
@@ -1018,15 +1025,18 @@ PrF64Digits generateDigits(DigitUint* num, DigitUint* den, int32_t exponent, uin
 
     bool roundUp = false;
     if (wanted == 0) {
-        // No digit was written, so the value rounds up if it passes half of the first place that would have been.
+        // No digit was written, so the value rounds up if it passes half of the first place that would have been, or
+        // reaches it where a tie rounds away. A tie to even rounds to the zero below it.
         mulAdd(num, 2, 0);
         DigitUint tenDen = *den;
         mulAdd(&tenDen, 10, 0);
-        roundUp = compare(num, &tenDen) > 0;
+        int32_t order = compare(num, &tenDen);
+        roundUp = order > 0 || (order == 0 && rounding == PrF64Rounding_TiesAway);
     } else {
         shiftLeft(num, 1);
         int32_t order = compare(num, den);
-        roundUp = order > 0 || (order == 0 && ((out[wanted - 1] - '0') & 1) != 0);
+        bool odd = ((out[wanted - 1] - '0') & 1) != 0;
+        roundUp = order > 0 || (order == 0 && (rounding == PrF64Rounding_TiesAway || odd));
     }
 
     uint32_t count = wanted;
@@ -1120,9 +1130,9 @@ bool splitAt(const U192& v, uint32_t shift, uint64_t* integer, int32_t* half) {
     return true;
 }
 
-// Writes to `*truncated` and `*rounded` the integer part of m * 2^e / 10^s and that count rounded half to even, if one
-// multiplication decides them. Returns false if it does not, or if they do not fit in 64 bits.
-bool roundedUnits(uint64_t m, int32_t e, int32_t s, uint64_t* truncated, uint64_t* rounded) {
+// Writes to `*truncated` and `*rounded` the integer part of m * 2^e / 10^s and that count rounded, with a tie broken by
+// `rounding`, if one multiplication decides them. Returns false if it does not, or if they do not fit in 64 bits.
+bool roundedUnits(uint64_t m, int32_t e, int32_t s, PrF64Rounding rounding, uint64_t* truncated, uint64_t* rounded) {
     int32_t q = -s;
     if (q < kPow5MinExp10 || q > kPow5MaxExp10)
         return false;
@@ -1172,7 +1182,7 @@ bool roundedUnits(uint64_t m, int32_t e, int32_t s, uint64_t* truncated, uint64_
     }
     bool up = false;
     if (pow5Exact(q)) {
-        up = half > 0 || (half == 0 && (integer & 1) != 0);
+        up = half > 0 || (half == 0 && (rounding == PrF64Rounding_TiesAway || (integer & 1) != 0));
     } else {
         // The exact product lies strictly between low and low + m.
         uint64_t upperInteger = 0;
@@ -1201,6 +1211,54 @@ void writeUnits(uint64_t units, uint32_t count, char* out) {
     (void)written;
 }
 
+// The limbs of the integer whose digits are a double's exact digits: 2^53 * 5^1074 needs 2548 bits, and 2^53 * 2^971
+// needs 1024.
+constexpr size_t kExactLimbs = 40;
+
+// Divides `v` by `divisor` and returns the remainder.
+template <size_t N>
+uint64_t divideSmall(BigUint<N>* v, uint64_t divisor) {
+    uint64_t remainder = 0;
+    for (size_t i = v->count; i-- > 0;)
+        v->limbs[i] = prU64Div128(remainder, v->limbs[i], divisor, &remainder);
+    trim(v);
+    return remainder;
+}
+
+// Writes the digits of m * 2^e, m odd, with the trailing zeros removed, and returns how many were written and how many
+// the integer has before the removal. The integer is m * 2^e itself for e >= 0, and m * 5^-e, the value times 10^-e,
+// otherwise. The digits come 19 at a time from the low end, by division by 10^19.
+uint32_t exactIntegerDigits(uint64_t m, int32_t e, char* out, uint32_t* total) {
+    BigUint<kExactLimbs> v;
+    setU64(&v, m);
+    if (e >= 0)
+        shiftLeft(&v, uint32_t(e));
+    else
+        mulPow5(&v, uint32_t(-e));
+    // The groups of 19 digits, the lowest first.
+    constexpr uint64_t kGroup = 10000000000000000000ull;   // 10^19
+    uint64_t groups[kExactLimbs * 64 / 63 + 1];
+    uint32_t groupCount = 0;
+    while (!isZero(&v)) {
+        PR_ASSERT(groupCount < countOf(groups));
+        groups[groupCount++] = divideSmall(&v, kGroup);
+    }
+    PR_ASSERT(groupCount != 0);
+    uint32_t count = uint32_t(prU64Format(groups[groupCount - 1], out, 10));
+    for (uint32_t g = groupCount - 1; g-- > 0;) {
+        uint64_t group = groups[g];
+        for (uint32_t d = 19; d-- > 0;) {
+            out[count + d] = char('0' + group % 10);
+            group /= 10;
+        }
+        count += 19;
+    }
+    *total = count;
+    while (count > 1 && out[count - 1] == '0')
+        --count;
+    return count;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -1219,13 +1277,13 @@ PrF64Decimal prF32ShortestDecimal(float value) {
     return shortestDecimal<Binary32>(bits & 0x7fffffu, (bits >> 23) & 0xffu);
 }
 
-PrF64Digits prF64FixedDigits(double value, uint32_t decimals, char* out, size_t capacity) {
+PrF64Digits prF64FixedDigits(double value, uint32_t decimals, PrF64Rounding rounding, char* out, size_t capacity) {
     uint64_t m = 0;
     int32_t e = 0;
     decompose(value, &m, &e);
     uint64_t truncated = 0;
     uint64_t units = 0;
-    if (decimals <= uint32_t(kPow5MaxExp10) && roundedUnits(m, e, -int32_t(decimals), &truncated, &units)) {
+    if (decimals <= uint32_t(kPow5MaxExp10) && roundedUnits(m, e, -int32_t(decimals), rounding, &truncated, &units)) {
         // Nothing is left at that place: the digits stop above it.
         if (units == 0)
             return PrF64Digits{0, -int32_t(decimals)};
@@ -1245,10 +1303,11 @@ PrF64Digits prF64FixedDigits(double value, uint32_t decimals, char* out, size_t 
     // Past the exact expansion every digit is a zero, which the caller writes.
     uint32_t wanted = span < kPrF64MaxExactDigits ? uint32_t(span) : uint32_t(kPrF64MaxExactDigits);
     PR_ASSERT(wanted < capacity);
-    return generateDigits(&num, &den, exponent, wanted, out);
+    return generateDigits(&num, &den, exponent, wanted, rounding, out);
 }
 
-PrF64Digits prF64SignificantDigits(double value, uint32_t significant, char* out, size_t capacity) {
+PrF64Digits prF64SignificantDigits(double value, uint32_t significant, PrF64Rounding rounding, char* out,
+        size_t capacity) {
     uint64_t m = 0;
     int32_t e = 0;
     decompose(value, &m, &e);
@@ -1260,7 +1319,7 @@ PrF64Digits prF64SignificantDigits(double value, uint32_t significant, char* out
         for (uint32_t attempt = 0; attempt < 2; ++attempt) {
             uint64_t truncated = 0;
             uint64_t units = 0;
-            if (!roundedUnits(m, e, exponent - int32_t(wanted), &truncated, &units))
+            if (!roundedUnits(m, e, exponent - int32_t(wanted), rounding, &truncated, &units))
                 break;
             if (truncated >= prU64Pow10(wanted)) {
                 ++exponent;
@@ -1279,7 +1338,23 @@ PrF64Digits prF64SignificantDigits(double value, uint32_t significant, char* out
     DigitUint num;
     DigitUint den;
     int32_t exponent = scaleToLeadingDigit(&num, &den, m, e);
-    return generateDigits(&num, &den, exponent, wanted, out);
+    return generateDigits(&num, &den, exponent, wanted, rounding, out);
+}
+
+PrF64Digits prF64ExactDigits(double value, char* out, size_t capacity) {
+    uint64_t m = 0;
+    int32_t e = 0;
+    decompose(value, &m, &e);
+    // The expansion of a double ends within kPrF64MaxExactDigits digits, where the remainder is zero.
+    PR_ASSERT(capacity > kPrF64MaxExactDigits);
+    // |value| = m * 2^e is the integer m * 2^e, or m * 5^-e * 10^e, whose digits are those of that integer. The
+    // significand's low zero bits move into the exponent, as 0.5 is 1 * 2^-1.
+    int32_t zeros = int32_t(prU64LowestBit(m));
+    m >>= zeros;
+    e += zeros;
+    uint32_t total = 0;
+    uint32_t count = exactIntegerDigits(m, e, out, &total);
+    return PrF64Digits{count, int32_t(total) + (e < 0 ? e : 0)};
 }
 
 size_t prF64ParsePrefix(PrStringView text, double* out) {

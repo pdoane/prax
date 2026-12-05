@@ -20,8 +20,9 @@ namespace pr_impl {
 namespace {
 
 // html/#queue-a-microtask, in the same queue as the script engine's own jobs.
-void queueMicrotask(void* PR_NULLABLE context, PrHtmlPage*, void (*run)(void* data), void* data) {
+bool queueMicrotask(void* PR_NULLABLE context, PrHtmlPage*, void (*run)(void* data), void (*)(void* data), void* data) {
     jsEnqueueNative(static_cast<JSContext*>(context), run, data);
+    return true;
 }
 
 PrHtmlHost hostOf(JSContext* ctx) {

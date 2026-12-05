@@ -71,6 +71,40 @@ TEST_CASE("a foreign element matches its tag name as written, and a named item i
     domNodeRelease(document);
 }
 
+TEST_CASE("a namespaced tag collection matches the namespace and the local name, either of which * matches any of") {
+    PrDomDocument* document = domDocumentCreate(DomDocumentKind_Html);
+    PrDomNode* root = prDomDocumentAsNode(document);
+    PrDomElement* html = domElementCreate(document, PrDomNamespace_Html, PrDomTag_Div, "");
+    PrDomElement* svg = domElementCreate(document, PrDomNamespace_Svg, PrDomTag_Unknown, "DIV");
+    PrDomElement* none = domElementCreate(document, PrDomNamespace_None, PrDomTag_Unknown, "div");
+    domAttach(document, html, nullptr);
+    domAttach(document, svg, nullptr);
+    domAttach(document, none, nullptr);
+    struct Case {
+        PrStringView space;
+        PrStringView localName;
+        uint32_t length;
+        PrDomElement* first;
+    };
+    const Case cases[] = {
+        {"http://www.w3.org/1999/xhtml", "div", 1, html},
+        {"http://www.w3.org/1999/xhtml", "DIV", 0, nullptr},     // the local name matches as written
+        {"http://www.w3.org/2000/svg", "DIV", 1, svg},
+        {"*", "div", 2, html},
+        {"http://www.w3.org/2000/svg", "*", 1, svg},
+        {"*", "*", 3, html},
+        {{}, "div", 1, none},                                    // the null view names no namespace
+        {"", "div", 1, none},                                    // and so does the empty string
+    };
+    for (const Case& c : cases) {
+        PrDomHtmlCollection* collection = prDomHtmlCollectionCreateByTagNameNs(root, c.space, c.localName);
+        CHECK(prDomHtmlCollectionLength(collection) == c.length);
+        CHECK(prDomHtmlCollectionElementAt(collection, 0) == c.first);
+        prDomHtmlCollectionDestroy(collection);
+    }
+    domNodeRelease(document);
+}
+
 TEST_CASE("a token list reads a value short enough to be held inline, and toggles by it") {
     PrDomDocument* document = domDocumentCreate(DomDocumentKind_Html);
     PrDomElement* element = domElementCreate(document, PrDomNamespace_Html, PrDomTag_Div, "");

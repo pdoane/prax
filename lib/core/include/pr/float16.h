@@ -37,6 +37,7 @@ typedef uint16_t PrFloat16;
 
 // The bits of a float, and of a 16-bit float, read as an integer and back. C reads them through a union.
 #if !PR_FLOAT16_NATIVE && defined(__cplusplus)
+#define PR_FLOAT16_DOUBLE_BITS(value) __builtin_bit_cast(uint64_t, value)
 #define PR_FLOAT16_FLOAT_BITS(value) __builtin_bit_cast(uint32_t, value)
 #define PR_FLOAT16_BITS_FLOAT(bits) __builtin_bit_cast(float, bits)
 #define PR_FLOAT16_OF_BITS(bits) __builtin_bit_cast(PrFloat16, PR_VALUE_CAST(uint16_t, bits))
@@ -46,15 +47,24 @@ typedef union PrFloat16FloatBits {
     float f;
     uint32_t u;
 } PrFloat16FloatBits;
+typedef union PrFloat16DoubleBits {
+    double f;
+    uint64_t u;
+} PrFloat16DoubleBits;
+#define PR_FLOAT16_DOUBLE_BITS(value) ((PrFloat16DoubleBits){.f = (value)}).u
 #define PR_FLOAT16_FLOAT_BITS(value) ((PrFloat16FloatBits){.f = (value)}).u
 #define PR_FLOAT16_BITS_FLOAT(bits) ((PrFloat16FloatBits){.u = (bits)}).f
 #define PR_FLOAT16_OF_BITS(bits) PR_VALUE_CAST(PrFloat16, bits)
 #define PR_FLOAT16_BITS_OF(value) (value)
 #endif
 
-// Converts a float to the nearest 16-bit float, with ties to even, and converts a 16-bit float to a float exactly.
+// Converts a float, or a double, to the nearest 16-bit float, with ties to even, and converts a 16-bit float to a float
+// exactly. A double converts in one rounding, which its conversion to a float and then to a 16-bit float may not give.
 #if PR_FLOAT16_NATIVE
 PR_CONSTEXPR PrFloat16 prFloat16FromFloat(float value) {
+    return PR_VALUE_CAST(PrFloat16, value);
+}
+PR_CONSTEXPR PrFloat16 prFloat16FromDouble(double value) {
     return PR_VALUE_CAST(PrFloat16, value);
 }
 PR_CONSTEXPR float prFloat16ToFloat(PrFloat16 value) {
@@ -80,6 +90,26 @@ PR_CONSTEXPR PrFloat16 prFloat16FromFloat(float value) {
     }
     const uint32_t rounded = mantissa + 0xFFFu + ((mantissa >> 13) & 1u);
     return PR_FLOAT16_OF_BITS(sign | (((exponent - 112) << 10) + (rounded >> 13)));
+}
+PR_CONSTEXPR PrFloat16 prFloat16FromDouble(double value) {
+    const uint64_t bits = PR_FLOAT16_DOUBLE_BITS(value);
+    const uint32_t sign = (uint32_t)(bits >> 48) & 0x8000u;
+    const uint32_t exponent = (uint32_t)(bits >> 52) & 2047u;
+    const uint64_t mantissa = bits & 0xFFFFFFFFFFFFFull;
+    if (exponent == 2047)
+        return PR_FLOAT16_OF_BITS(sign | 0x7C00u | (mantissa != 0 ? 0x200u : 0u));
+    if (exponent >= 1039)
+        return PR_FLOAT16_OF_BITS(sign | 0x7C00u);
+    if (exponent < 998)
+        return PR_FLOAT16_OF_BITS(sign);
+    if (exponent < 1009) {
+        const uint32_t shift = 1051 - exponent;
+        const uint64_t significand = mantissa | 0x10000000000000ull;
+        const uint64_t rounded = significand + ((1ull << (shift - 1)) - 1) + ((significand >> shift) & 1u);
+        return PR_FLOAT16_OF_BITS(sign | (uint32_t)(rounded >> shift));
+    }
+    const uint64_t rounded = mantissa + 0x1FFFFFFFFFFull + ((mantissa >> 42) & 1u);
+    return PR_FLOAT16_OF_BITS(sign | (((exponent - 1008) << 10) + (uint32_t)(rounded >> 42)));
 }
 PR_CONSTEXPR float prFloat16ToFloat(PrFloat16 value) {
     const uint32_t bits = PR_FLOAT16_BITS_OF(value);

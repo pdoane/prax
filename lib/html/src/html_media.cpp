@@ -748,7 +748,7 @@ void resourceSelection(HtmlMedia* media) {
     media->networkState = PrHtmlMediaNetworkState_NoSource;
     MediaTask* task = newTask(media);
     const DomDocumentHost* host = media->element->document->host;
-    if (!host->queueMicrotask(host->context, selectResourceTask, task))
+    if (!host->queueMicrotask(host->context, selectResourceTask, dropTask, task))
         dropTask(task);
 }
 
@@ -1010,7 +1010,7 @@ void htmlMediaChanged(PrDomElement* element, PrStringView attribute) {
     } else {
         MediaTask* task = newTask(media);
         const DomDocumentHost* host = element->document->host;
-        if (!host->queueMicrotask(host->context, removedTask, task))
+        if (!host->queueMicrotask(host->context, removedTask, dropTask, task))
             dropTask(task);
     }
 }

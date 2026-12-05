@@ -12,7 +12,7 @@ namespace {
 
 // The data of an observable array's proxy handler (webidl/#creating-an-observable-array-exotic-object).
 struct Handler {
-    const JsObservableArrayHooks* hooks;
+    const JsObservableArrayAttribute* hooks;
     JSValue owner;
     RawArray<JSValue> list;   // the backing list
 };
@@ -118,7 +118,7 @@ bool setIndexed(JSContext* ctx, Handler* handler, uint32_t index, JSValueConst v
     JSValue item = handler->hooks->convert(ctx, handler->owner, value);
     if (JS_IsException(item))
         return false;
-    const JsObservableArrayHooks* hooks = handler->hooks;
+    const JsObservableArrayAttribute* hooks = handler->hooks;
     bool ok = index == handler->list.count || hooks->remove == nullptr ||
         hooks->remove(ctx, handler->owner, handler->list.data[index], index);
     ok = ok && (hooks->set == nullptr || hooks->set(ctx, handler->owner, item, index));
@@ -309,7 +309,7 @@ void jsObservableArrayBind(JSContext* ctx) {
     JS_FreeValue(ctx, global);
 }
 
-JSValue jsObservableArrayNew(JSContext* ctx, JSValueConst owner, const JsObservableArrayHooks* hooks) {
+JSValue jsObservableArrayNew(JSContext* ctx, JSValueConst owner, const JsObservableArrayAttribute* hooks) {
     JSValue object = JS_NewObjectClass(ctx, handlerClass);
     if (JS_IsException(object))
         return object;

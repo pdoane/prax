@@ -13,6 +13,7 @@
 #include "pr/url.h"
 
 #include "dom/src/dom_class.h"
+#include "dom/src/dom_collection.h"
 #include "dom/src/dom_event.h"
 #include "dom/src/dom_tag.h"
 
@@ -103,6 +104,11 @@ struct DomElementState {
     bool modal;                              // html/#is-modal
     bool clicking;                           // html/#click-in-progress-flag
 
+    // The counted references to what the element owns outside its tree, which reach its count across an edge that no
+    // child list holds: its attributes, its template contents and the pseudo-elements of a presentation. A count made
+    // anew as the element disconnects reads it (DomNode::retained).
+    uint32_t outsideRetained;
+
     // For an element of embedded content, the number of updates to the content that its browsing context loads. The
     // events of an update that a later update superseded are dropped.
     uint32_t generation;
@@ -115,6 +121,11 @@ struct DomElementState {
     DomControl* PR_NULLABLE control;      // state of a form-associated element (dom_control.h)
     DomForm* PR_NULLABLE form;            // state of a form element
 
+    // Where the last read of the element's own collection reached (domOwnCollectionItem), for the filter that selects
+    // it, which the next read of the collection resumes from.
+    DomCollectionCache ownCollection;
+    DomCollectionFilter ownFilter;
+
     // The natural size of the current request, as its orientation displays it and corrected for its pixel density
     // (html/#density-corrected-intrinsic-width-and-height).
     uint32_t naturalWidth;
@@ -122,6 +133,14 @@ struct DomElementState {
 
     double density;                       // html/#current-pixel-density of the current request, or 0 for 1
     bool imageFetching;                   // true while the fetch of the current request has no response
+
+    // The request of a lazily loaded image or iframe, which waits to be fetched until the element nears the viewport,
+    // while its document's lazy load intersection observer observes it (html/#lazy-loading-attributes), or the null
+    // string, and the referrer policy that the request took as it was made. An iframe's srcdoc waits as its source, the
+    // request then being about:srcdoc.
+    PrRawString lazyRequest;
+    PrRawString lazyReferrerPolicy;
+    bool lazySrcdoc;
 
     // The image of the current request, if the host decodes images. The source gives the orientation that displays the
     // image (PrTextureDesc::orientation). The element applies that orientation according to its image-orientation
@@ -179,8 +198,16 @@ enum {
 
     // A slottable that a slot's assigned nodes include (dom/#slotable-assigned-slot), which DomSlots::slotted finds.
     DomNodeFlag_Slotted = 1 << 7,
+
+    // An element on the stack of open elements of the HTML parser that builds its tree, which is on one such stack at
+    // most.
+    DomNodeFlag_ParserOpen = 1 << 8,
+
+    // A node whose parent owns it outside its children, which do not list it: an attribute, or a pseudo-element that a
+    // presentation generates (CssPresentationPseudo). It is never connected, whatever its parent is.
+    DomNodeFlag_OwnedOutside = 1 << 9,
 };
-typedef uint8_t DomNodeFlags;
+typedef uint16_t DomNodeFlags;
 
 // The work that the presentation of a connected node has to redo for the node at its next update.
 enum {
@@ -233,7 +260,8 @@ struct DomNode : PrDomEventTarget {
     PrDomCustomElementState customState;
 
     DomStyleFlags pending;               // work that the document's presentation has to redo for the node
-    uint32_t holds;                      // the engine's holds on the node (domNodeHold), each also a reference
+    bool madeElsewhere;                  // the node was made in another document, which its document records
+                                         // (DomCreations)
     PrDomDocument* document;
     PrDomNode* PR_NULLABLE parent;
     PrDomNode* PR_NULLABLE first;
@@ -249,7 +277,15 @@ struct DomNode : PrDomEventTarget {
 
     // The counted references to what the node owns: itself, its descendants, its attributes and the fragments that it
     // owns. A root's count is the count of its tree. A document's count also includes the trees that refer to it.
+    //
+    // The connected nodes, of a document's own tree and of the shadow trees in it, are counted at the document: a
+    // reference to one adds to the document's count alone, whatever the node's depth, and the node's own count is not
+    // kept. The count of such a node is made anew, from its references, what it owns outside its tree
+    // (DomElementState::outsideRetained) and its children's counts, as its subtree disconnects, and the subtree's count
+    // joins the document's as it connects (setConnected).
     uint32_t retained;
+
+    uint32_t holdIndex;                  // the node's place in its document's holds while the engine holds it
 };
 
 } // namespace pr_impl

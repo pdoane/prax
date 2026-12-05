@@ -92,11 +92,6 @@ option(PR_EXAMPLES "Build the examples" OFF)
 option(PR_APPS "Build the apps" OFF)
 option(PR_INSTALL "Install the libraries, their headers and the CMake package" ${PROJECT_IS_TOP_LEVEL})
 
-# JavaScript, over QuickJS: the JS bindings, pr_shell, and Lottie's expressions. The browser needs it.
-option(PR_JS "Run JavaScript, over QuickJS" ON)
-if (PR_APPS)
-    set(PR_JS ON)
-endif()
 # Optional parts of libraries. A program that does not need a part can leave out its tables. If a part is left out, a
 # request for it reports NotSupported or finds no charset. A development build tests every part, so it needs them all.
 option(PR_CHARSET_LEGACY "Decode and encode the Encoding Standard's legacy single-byte and multi-byte charsets" ON)
@@ -145,6 +140,24 @@ set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
 set(CMAKE_POLICY_DEFAULT_CMP0069 NEW)
+
+# A profile build is optimized as the release build is, with the line tables that a profiler maps its samples to source
+# lines with and frame pointers to walk stacks by. Link-time optimization makes the objects that hold the line tables
+# as it links, which Apple's linker deletes unless told where to keep them: each target's in a directory of its own,
+# where dsymutil finds them.
+option(PR_PROFILE "Keep line tables and frame pointers in an optimized build, for a profiler" OFF)
+if (PR_PROFILE)
+    if (MSVC)
+        add_compile_options(/Z7)
+        add_link_options(/DEBUG)
+    else()
+        add_compile_options(-gline-tables-only -fno-omit-frame-pointer)
+    endif()
+    if (APPLE)
+        add_link_options("LINKER:-object_path_lto,${CMAKE_BINARY_DIR}/lto/$<TARGET_PROPERTY:NAME>")
+        file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/lto")
+    endif()
+endif()
 # The library uses no C++ modules, so no source is scanned for them.
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 # Each library once on a link line, which the linker would otherwise warn about when a library comes again after one
@@ -168,8 +181,9 @@ if (MSVC)
     list(APPEND PR_BUILD_COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
     # A program's main thread gets 8 MB of stack on macOS and Linux, and 1 MB on Windows unless the program reserves
     # more. The build's programs reserve 8 MB. Recursion that the library bounds, such as a CSS value's nesting to
-    # kPrCssValueMaxDepth, then fits in a Debug build's frames as it does elsewhere. QuickJS's own limit, which MSVC's
-    # larger frames raise to 4 MB (quickjs_binding.cpp), also fits inside the stack instead of matching all of it.
+    # kPrCssValueMaxDepth, then fits in a Debug build's frames as it does elsewhere. The script engines' own limits,
+    # which MSVC's larger frames raise to 4 MB (js_heap.h, quickjs_binding.cpp), also fit inside the stack instead of
+    # matching all of it.
     list(APPEND PR_BUILD_LINK_OPTIONS /STACK:8388608)
 endif()
 

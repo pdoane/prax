@@ -86,6 +86,8 @@ void cssRootDestroy(CssRoot* PR_NULLABLE style) {
     if (style == nullptr)
         return;
     cssAnimationsReset(&style->animations);
+    if (style->fontCallback.releaseFn != nullptr)
+        style->fontCallback.releaseFn(style->fontCallback.context);
     // The owner nodes own the sheets, and the document owns those of its processing instructions.
     style->sheets.sheets.reset();
     cssRootResetSheets(style);

@@ -62,6 +62,15 @@ void notify(void* data) {
     domMutationObserverRelease(observer);
 }
 
+// The notification of an observer whose microtask never runs, which leaves its records with it.
+void notifyDropped(void* data) {
+    PrDomMutationObserver* observer = static_cast<PrDomMutationObserver*>(data);
+    observer->pending = false;
+    if (observer->callback.pending != nullptr)
+        observer->callback.pending(observer->callback.context, reinterpret_cast<PrDomMutationObserver*>(observer), false);
+    domMutationObserverRelease(observer);
+}
+
 // An observer that is interested in a record, and whether the record takes the old value
 // (dom/#queue-a-mutation-record).
 struct Interested {
@@ -143,7 +152,9 @@ void queueRecord(PrDomNode* target, PrDomMutationType type, PrStringView name, P
         observer->records.push(record);
         // dom/#queue-a-mutation-observer-compound-microtask
         const DomDocumentHost* host = domDocumentMicrotaskHost(document);
-        if (!observer->pending && host != nullptr && host->queueMicrotask(host->context, notify, observer)) {
+        bool queued = !observer->pending && host != nullptr &&
+            host->queueMicrotask(host->context, notify, notifyDropped, observer);
+        if (queued) {
             observer->pending = true;
             domMutationObserverRetain(observer);
             if (observer->callback.pending != nullptr)

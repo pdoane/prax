@@ -420,8 +420,8 @@ PrCssStyleSheet* PR_NULLABLE prCssStyleSheetParentStyleSheet(PrCssStyleSheet* sh
 // it (cssom-1/#dom-linkstyle-sheet), or null if it has none.
 PrCssStyleSheet* PR_NULLABLE prCssElementSheet(const PrDomElement* element);
 
-// Returns the value of the owner element's title attribute, or the empty string if the element has none. A constructed
-// sheet's title is the null view.
+// Returns the sheet's title (cssom-1/#concept-css-style-sheet-title), its owner element's title attribute, as
+// StyleSheet.title gives it: the null view for a title that is empty, as a constructed sheet's is.
 PrStringView prCssStyleSheetTitle(const PrCssStyleSheet* sheet);
 
 // Returns the sheet's media list, which the sheet owns. An imported sheet's media list is the media list of its @import
@@ -1504,6 +1504,9 @@ typedef struct PrCssFontCallback {
     void (*PR_NULLABLE setStatus)(void* PR_NULLABLE context, PrDomDocument* document, PrCssFontFaceSet* set);
 
     void* PR_NULLABLE context;
+
+    // Called as the document lets the callback go: another replaces it, it is removed, or the document is destroyed.
+    void (*PR_NULLABLE releaseFn)(void* PR_NULLABLE context);
 } PrCssFontCallback;
 
 // Returns an EventTarget as a FontFaceSet, or null if it is not one.
@@ -1595,6 +1598,9 @@ int32_t prCssHighlightPriority(const PrCssHighlight* highlight);
 void prCssHighlightSetPriority(PrCssHighlight* highlight, int32_t priority);
 PrCssHighlightType prCssHighlightType(const PrCssHighlight* highlight);
 void prCssHighlightSetType(PrCssHighlight* highlight, PrCssHighlightType type);
+
+// Returns the document that owns the registry, which lives as long as the document.
+PrDomDocument* prCssHighlightRegistryDocument(const PrCssHighlightRegistry* registry);
 
 // Returns the number of names in the registry.
 uint32_t prCssHighlightRegistrySize(PrCssHighlightRegistry* registry);
@@ -1869,7 +1875,7 @@ PrCssStyleSheetList* prCssDocumentStyleSheets(PrDomDocument* document);
 // registered.
 PrStatus prCssDocumentRegisterProperty(PrDomDocument* document, const PrCssPropertyDefinition* definition);
 
-// Sets the document's font callback, or removes it if `callback` is null.
+// Sets the document's font callback, or removes it if `callback` is null. The callback that it replaces is released.
 void prCssDocumentSetFontCallback(PrDomDocument* document, const PrCssFontCallback* PR_NULLABLE callback);
 
 // Returns the document's set (css-font-loading-3/#document-font-face-set), which the document owns. Its faces are the

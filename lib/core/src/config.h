@@ -119,6 +119,9 @@
 #if defined(PR_PLATFORM_VMEM_RESERVE) != defined(PR_PLATFORM_VMEM_COMMIT)
 #error "PR_PLATFORM_VMEM_RESERVE and PR_PLATFORM_VMEM_COMMIT are defined together or not at all"
 #endif
+#if defined(PR_PLATFORM_VMEM_RESERVE) != defined(PR_PLATFORM_VMEM_DECOMMIT)
+#error "PR_PLATFORM_VMEM_RESERVE and PR_PLATFORM_VMEM_DECOMMIT are defined together or not at all"
+#endif
 #if defined(PR_PLATFORM_VMEM_RESERVE) != defined(PR_PLATFORM_VMEM_FREE)
 #error "PR_PLATFORM_VMEM_RESERVE and PR_PLATFORM_VMEM_FREE are defined together or not at all"
 #endif
@@ -279,11 +282,13 @@
 #include "pr/core_windows_vmem.h"
 #define PR_PLATFORM_VMEM_RESERVE(size) prCoreWindowsVmemReserve(size)
 #define PR_PLATFORM_VMEM_COMMIT(base, size) prCoreWindowsVmemCommit(base, size)
+#define PR_PLATFORM_VMEM_DECOMMIT(base, size) prCoreWindowsVmemDecommit(base, size)
 #define PR_PLATFORM_VMEM_FREE(base, size) prCoreWindowsVmemFree(base, size)
 #elif !defined(PR_PLATFORM_VMEM_RESERVE) && defined(PR_CORE_POSIX_TARGET)
 #include "pr/core_posix_vmem.h"
 #define PR_PLATFORM_VMEM_RESERVE(size) prCorePosixVmemReserve(size)
 #define PR_PLATFORM_VMEM_COMMIT(base, size) prCorePosixVmemCommit(base, size)
+#define PR_PLATFORM_VMEM_DECOMMIT(base, size) prCorePosixVmemDecommit(base, size)
 #define PR_PLATFORM_VMEM_FREE(base, size) prCorePosixVmemFree(base, size)
 #endif
 

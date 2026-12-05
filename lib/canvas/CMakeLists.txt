@@ -9,13 +9,18 @@ target_link_libraries(pr_canvas PUBLIC prax::texture prax::css prax::dom prax::d
                                        prax::text prax::color prax::locale
                                 PRIVATE prax::core_cpp)
 
-if (PR_JS)
-    pr_library(canvas_quickjs INCLUDE quickjs/include
-        quickjs/src/canvas_quickjs.cpp
-    )
-    target_link_libraries(pr_canvas_quickjs PUBLIC prax::canvas prax::quickjs PRIVATE prax::dom_quickjs prax::html
-                                            prax::webidl_quickjs_cpp prax::core_quickjs_cpp)
-endif()
+# The 2D rendering context in lib/js.
+pr_library(canvas_js INCLUDE js/include
+    js/src/canvas_js.cpp
+)
+target_link_libraries(pr_canvas_js PUBLIC prax::canvas prax::js prax::dom_js PRIVATE prax::html prax::webidl_js
+                                   prax::webidl_js_cpp prax::core_cpp)
+
+pr_library(canvas_quickjs INCLUDE quickjs/include
+    quickjs/src/canvas_quickjs.cpp
+)
+target_link_libraries(pr_canvas_quickjs PUBLIC prax::canvas prax::quickjs PRIVATE prax::dom_quickjs prax::html
+                                        prax::webidl_quickjs_cpp prax::core_quickjs_cpp)
 
 if (PR_DEVELOP)
     pr_module_tests(canvas

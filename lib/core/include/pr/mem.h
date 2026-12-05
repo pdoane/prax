@@ -3,6 +3,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/integer.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -40,6 +41,32 @@ static inline void prMemMove(void* destination, const void* source, size_t size)
 // Zeroes the `size` bytes at `destination`.
 static inline void prMemZero(void* destination, size_t size) {
     PR_MEM_BUILTIN(memset)(destination, 0, size);
+}
+
+// AddressSanitizer's marks of memory that no code may touch, which an allocator of its own sets on what it frees and
+// clears on what it hands out, so that a use of freed memory is reported as the system allocator's is.
+#if PR_ADDRESS_SANITIZER
+void __asan_poison_memory_region(void const volatile* address, size_t size);
+void __asan_unpoison_memory_region(void const volatile* address, size_t size);
+#endif
+
+// Marks the `size` bytes at `memory` as memory that no code may touch, or as memory that code may touch again. Does
+// nothing in a build without AddressSanitizer.
+static inline void prMemPoison(const void* memory, size_t size) {
+#if PR_ADDRESS_SANITIZER
+    __asan_poison_memory_region(memory, size);
+#else
+    (void)memory;
+    (void)size;
+#endif
+}
+static inline void prMemUnpoison(const void* memory, size_t size) {
+#if PR_ADDRESS_SANITIZER
+    __asan_unpoison_memory_region(memory, size);
+#else
+    (void)memory;
+    (void)size;
+#endif
 }
 
 // Sets the `size` bytes at `destination` to `value`.
@@ -96,6 +123,23 @@ PR_CONSTEXPR uint32_t prMemReadLeU32(const uint8_t* bytes) {
 }
 PR_CONSTEXPR uint64_t prMemReadLeU64(const uint8_t* bytes) {
     return PR_VALUE_CAST(uint64_t, prMemReadLeU32(bytes)) | (PR_VALUE_CAST(uint64_t, prMemReadLeU32(bytes + 4)) << 32);
+}
+
+// Returns the number of bytes that `left` and `right`, each of `size` bytes, start with alike: the index of the first
+// byte that differs, or `size`. Eight bytes compare at a time: the lowest set bit of their difference, read in
+// little-endian order, is in the first byte that differs.
+static inline size_t prMemMismatch(const void* left, const void* right, size_t size) {
+    const uint8_t* a = PR_POINTER_CAST(const uint8_t*, left);
+    const uint8_t* b = PR_POINTER_CAST(const uint8_t*, right);
+    size_t at = 0;
+    for (; at + 8 <= size; at += 8) {
+        uint64_t difference = prMemReadLeU64(a + at) ^ prMemReadLeU64(b + at);
+        if (difference != 0)
+            return at + prU64LowestBit(difference) / 8;
+    }
+    while (at < size && a[at] == b[at])
+        ++at;
+    return at;
 }
 PR_CONSTEXPR void prMemWriteBeU32(uint8_t* bytes, uint32_t value) {
     bytes[0] = PR_VALUE_CAST(uint8_t, value >> 24);

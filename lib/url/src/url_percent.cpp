@@ -67,7 +67,7 @@ void urlAppendPercentEncodedIn(PrTextBuffer* out, PrStringView text, PrCharset c
     for (size_t at = 0;;) {
         PrStringView rest = prStringFrom(text, at);
         prTextBufferClear(&bytes);
-        prTextBufferResize(&bytes, uint32_t(prCharsetEncodeMaxSize(&encoder, rest.size)));
+        prTextBufferResize(&bytes, prCharsetEncodeMaxSize(&encoder, rest.size));
         size_t size = 0;
         uint32_t unencoded = 0;
         at += prCharsetEncode(&encoder, rest, PrCharsetInput_Final, bytes.data, &size, &unencoded);

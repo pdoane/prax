@@ -71,8 +71,14 @@ void invokeReactions(RawArray<PrDomElement* PR_NONNULL>* queue) {
     }
 }
 
+// The microtask that processes the agent's backup element queue, or that frees the agent, if it was destroyed while the
+// microtask waited.
 void processBackup(void* data) {
     PrDomAgent* agent = static_cast<PrDomAgent*>(data);
+    if (agent->destroyed) {
+        prMemoryFree(agent);
+        return;
+    }
     invokeReactions(&agent->backup);
     agent->backup.clear();
     agent->processingBackup = false;
@@ -82,15 +88,24 @@ void processBackup(void* data) {
 void enqueueElement(PrDomElement* element, const PrDomCustomElementRegistry* registry) {
     PrDomAgent* agent = registry->agent;
     domNodeHold(element);
-    if (agent->queues.count != 0) {
-        agent->queues.last().push(element);
+    if (agent->reactionDepth != 0) {
+        if (agent->queues.count == 0 || agent->queues.last().depth != agent->reactionDepth)
+            agent->queues.push({.depth = agent->reactionDepth, .elements = {}});
+        agent->queues.last().elements.push(element);
         return;
     }
     agent->backup.push(element);
     if (agent->processingBackup)
         return;
     agent->processingBackup = true;
-    registry->queueMicrotask(registry->context, processBackup, agent);
+    // The agent keeps the elements of a backup queue whose microtask never runs, and lets them go as it ends.
+    registry->queueMicrotask(registry->context, processBackup, [](void* data) {
+        PrDomAgent* dropped = static_cast<PrDomAgent*>(data);
+        if (dropped->destroyed)
+            prMemoryFree(dropped);
+        else
+            dropped->processingBackup = false;
+    }, agent);
 }
 
 // html/#enqueue-a-custom-element-callback-reaction, for a custom element whose definition has the callback. For
@@ -339,15 +354,23 @@ void domCustomConstructed(PrDomAgent* agent, PrDomElement* element) {
 }
 
 void domCustomReactionsPush(PrDomAgent* agent) {
-    agent->queues.push(RawArray<PrDomElement* PR_NONNULL>{});
+    ++agent->reactionDepth;
 }
 
+// The queue comes off the stack before its reactions run, as html/#cereactions pops it, so that what they queue goes on
+// the queue below.
 void domCustomReactionsPop(PrDomAgent* agent) {
-    RawArray<PrDomElement* PR_NONNULL> queue = agent->queues.data[--agent->queues.count];
-    if (queue.data == nullptr)
+    PR_ASSERT(agent->reactionDepth != 0);
+    uint32_t depth = agent->reactionDepth--;
+    if (agent->queues.count == 0 || agent->queues.last().depth != depth)
         return;
+    RawArray<PrDomElement* PR_NONNULL> queue = agent->queues.data[--agent->queues.count].elements;
     invokeReactions(&queue);
     queue.reset();
+}
+
+bool domCustomReactionsQueued(const PrDomAgent* agent) {
+    return agent->queues.count != 0 && agent->queues.last().depth == agent->reactionDepth;
 }
 
 } // namespace pr_impl

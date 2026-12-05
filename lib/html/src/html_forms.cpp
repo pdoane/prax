@@ -11,6 +11,7 @@
 #include "pr/css.h"
 #include "pr/float.h"
 #include "pr/memory.h"
+#include "pr/random.h"
 #include "pr/sort.h"
 #include "pr/string_ops.h"
 #include "pr/text_buffer.h"
@@ -409,6 +410,24 @@ void closeIfGroupOpen(PrDomElement* details) {
         prDomElementRemoveAttribute(details, "open");
 }
 
+// Appends `text` with each line break, a CR, an LF or a CR LF, as a CR LF, as the multipart/form-data encoding
+// algorithm normalizes names and string values. A name escapes the CR and LF of each break, and each '"', as %0D, %0A
+// and %22 (html/#multipart-form-data).
+void appendNormalized(PrTextBuffer* out, PrStringView text, bool name) {
+    for (uint32_t i = 0; i < text.size; ++i) {
+        char c = text.data[i];
+        if (c == '\r' || c == '\n') {
+            prTextBufferAppend(out, name ? "%0D%0A" : "\r\n");
+            if (c == '\r' && i + 1 < text.size && text.data[i + 1] == '\n')
+                ++i;
+        } else if (name && c == '"') {
+            prTextBufferAppend(out, "%22");
+        } else {
+            prTextBufferAppendChar(out, c);
+        }
+    }
+}
+
 } // namespace
 
 void htmlColorWellValue(const PrDomElement* input, PrStringView text, PrTextBuffer* out) {
@@ -605,6 +624,10 @@ PrHtmlFormElement* PR_NULLABLE prHtmlElementForm(PrHtmlElement* element) {
     return static_cast<PrHtmlFormElement*>(domFormOwner(element));
 }
 
+bool prHtmlElementIsLabelable(const PrHtmlElement* element) {
+    return domIsLabelable(element);
+}
+
 PrDomNodeList* PR_NULLABLE prHtmlElementLabels(PrHtmlElement* element) {
     if (!domIsLabelable(element))
         return nullptr;
@@ -634,6 +657,14 @@ PrHtmlFormElement* PR_NULLABLE prHtmlFormElementQuery(PrDomEventTarget* PR_NULLA
 
 PrDomHtmlCollection* prHtmlFormElementElements(PrHtmlFormElement* element) {
     return domHtmlCollectionCreate(element, DomCollectionFilter_FormControls, PrStringView{});
+}
+
+uint32_t prHtmlFormElementLength(PrHtmlFormElement* element) {
+    return domOwnCollectionLength(element, DomCollectionFilter_FormControls);
+}
+
+PrDomElement* PR_NULLABLE prHtmlFormElementItem(PrHtmlFormElement* element, uint32_t index) {
+    return domOwnCollectionItem(element, DomCollectionFilter_FormControls, index);
 }
 
 PrDomNodeList* prHtmlFormElementRadioNodeList(PrHtmlFormElement* element, PrStringView name, bool images) {
@@ -1232,6 +1263,36 @@ bool prHtmlFormDataEntry(const PrHtmlFormData* formData, uint32_t index, PrStrin
     return true;
 }
 
+PrRawString prHtmlFormDataEncodeMultipart(const PrHtmlFormData* formData, PrRawString* type) {
+    // A boundary of letters and digits that no part's text is likely to hold.
+    constexpr char kDigits[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    uint8_t random[16];
+    prRandomBytes(random, sizeof random);
+    char boundary[22 + sizeof random] = "----PraxFormBoundary";
+    uint32_t size = 20;
+    for (uint8_t byte : random)
+        boundary[size++] = kDigits[byte % (sizeof kDigits - 1)];
+    PrStringView mark = {boundary, size};
+    PrTextBuffer out = {};
+    for (const DomEntry& entry : formData->entries) {
+        prTextBufferAppend(&out, "--");
+        prTextBufferAppend(&out, mark);
+        prTextBufferAppend(&out, "\r\nContent-Disposition: form-data; name=\"");
+        appendNormalized(&out, prRawStringView(&entry.name), true);
+        prTextBufferAppend(&out, "\"\r\n\r\n");
+        appendNormalized(&out, prRawStringView(&entry.value), false);
+        prTextBufferAppend(&out, "\r\n");
+    }
+    prTextBufferAppend(&out, "--");
+    prTextBufferAppend(&out, mark);
+    prTextBufferAppend(&out, "--\r\n");
+    PrTextBuffer typeText = {};
+    prTextBufferAppend(&typeText, "multipart/form-data; boundary=");
+    prTextBufferAppend(&typeText, mark);
+    *type = prTextBufferTake(&typeText);
+    return prTextBufferTake(&out);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // SubmitEvent, FormDataEvent, ToggleEvent and CommandEvent
 
@@ -1338,11 +1399,7 @@ PrDomHtmlCollection* prHtmlSelectElementSelectedOptions(PrHtmlSelectElement* sel
 }
 
 uint32_t prHtmlSelectElementLength(PrHtmlSelectElement* select) {
-    RawArray<PrDomElement* PR_NONNULL> options;
-    domSelectOptions(select, &options);
-    uint32_t length = options.count;
-    options.reset();
-    return length;
+    return domOwnCollectionLength(select, DomCollectionFilter_SelectOptions);
 }
 
 void prHtmlSelectElementSetLength(PrHtmlSelectElement* select, uint32_t length) {
@@ -1358,11 +1415,7 @@ void prHtmlSelectElementSetLength(PrHtmlSelectElement* select, uint32_t length) 
 }
 
 PrHtmlOptionElement* PR_NULLABLE prHtmlSelectElementItem(PrHtmlSelectElement* select, uint32_t index) {
-    RawArray<PrDomElement* PR_NONNULL> options;
-    domSelectOptions(select, &options);
-    PrDomElement* option = index < options.count ? options.data[index] : nullptr;
-    options.reset();
-    return static_cast<PrHtmlOptionElement*>(option);
+    return static_cast<PrHtmlOptionElement*>(domOwnCollectionItem(select, DomCollectionFilter_SelectOptions, index));
 }
 
 PrStatus prHtmlSelectElementSetItem(PrHtmlSelectElement* select, uint32_t index, PrHtmlOptionElement* PR_NULLABLE option) {

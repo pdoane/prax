@@ -40,6 +40,7 @@ struct CssHighlightEntry {
 struct CssHighlightRegistry {
     RawArray<CssHighlightEntry* PR_NONNULL> entries;
     uint32_t version;              // counts changes to the entries
+    PrDomDocument* document;       // the document that owns the registry
 };
 
 // Creates an empty highlight of type Highlight and priority 0. The caller holds its only reference.

@@ -99,6 +99,10 @@ struct HtmlParser {
     PrDomDocument* document;
     RawArray<HtmlError> errors;
     RawArray<PrDomElement* PR_NONNULL> open;       // html/#the-stack-of-open-elements
+
+    // The count of the HTML elements of each tag on the stack of open elements, so that a search of the stack for a tag
+    // that none has ends at once.
+    uint32_t openTags[PrDomTag_Count];
     RawArray<HtmlFormatting> formatting;           // html/#the-list-of-active-formatting-elements
     RawArray<HtmlInsertionMode> templateModes;     // html/#stack-of-template-insertion-modes
 
@@ -135,6 +139,14 @@ struct HtmlParser {
     // True if a script stopped the parse until the script runs (html/#pending-parsing-blocking-script). Input appended
     // in the meantime waits.
     bool paused;
+
+    // The open elements live by the tree that they are in while the parse runs, since only script could take them from
+    // it: the parser holds a reference to each while script runs within it, as `scripts` count, and while the parse is
+    // paused, and keeps those that script took out of every document, and those that the parse pushed before it put
+    // them in a tree, in `kept` until the parse ends.
+    bool holding;
+    uint32_t scripts;
+    RawArray<PrDomElement* PR_NONNULL> kept;
 
     // The bytes of the input that document.write() inserted last, at the read position. A meta element in them declares
     // no charset, since it is not in the bytes that a charset decodes.

@@ -655,7 +655,7 @@ uint32_t prHtmlPerformanceEntries(const PrHtmlPerformance* performance, PrHtmlPe
 }
 
 PrHtmlPerformanceError prHtmlPerformanceEntryCreateMark(PrHtmlPerformance* performance, PrStringView name,
-        const double* PR_NULLABLE startTime, PrStringView detail, PrHtmlPerformanceEntry* PR_NULLABLE* PR_NONNULL out) {
+        const double* PR_NULLABLE startTime, PrHtmlPerformanceEntry* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
     PrHtmlPerformanceMoment moment = 0;
     if (isLegacyMomentName(name, &moment))
@@ -664,19 +664,24 @@ PrHtmlPerformanceError prHtmlPerformanceEntryCreateMark(PrHtmlPerformance* perfo
         return PrHtmlPerformanceError_Type;
     PrHtmlPerformanceEntry* entry = createEntry(performance, PrHtmlPerformanceEntryType_Mark, name);
     entry->startTime = startTime != nullptr ? *startTime : prHtmlPerformanceNow(performance);
-    if (detail.data != nullptr)
-        entry->detail = prRawStringCopy(detail);
     *out = entry;
     return PrHtmlPerformanceError_None;
 }
 
-void prHtmlPerformanceMarkQueue(PrHtmlPerformance* performance, PrHtmlPerformanceEntry* mark) {
-    passToObservers(performance, mark);
-    addToBuffer(ensureTimeline(performance), mark);
+void prHtmlPerformanceEntrySetDetail(PrHtmlPerformanceEntry* entry, PrStringView detail) {
+    prRawStringReset(&entry->detail);
+    if (detail.data != nullptr)
+        entry->detail = prRawStringCopy(detail);
 }
 
-PrHtmlPerformanceError prHtmlPerformanceMeasure(PrHtmlPerformance* performance, const PrHtmlPerformanceMeasureDesc* desc,
-        PrHtmlPerformanceEntry* PR_NULLABLE* PR_NONNULL out) {
+void prHtmlPerformanceEntryQueue(PrHtmlPerformance* performance, PrHtmlPerformanceEntry* entry) {
+    PR_ASSERT(entry->type == PrHtmlPerformanceEntryType_Mark || entry->type == PrHtmlPerformanceEntryType_Measure);
+    passToObservers(performance, entry);
+    addToBuffer(ensureTimeline(performance), entry);
+}
+
+PrHtmlPerformanceError prHtmlPerformanceEntryCreateMeasure(PrHtmlPerformance* performance,
+        const PrHtmlPerformanceMeasureDesc* desc, PrHtmlPerformanceEntry* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
     bool hasStart = desc->start.kind != PrHtmlPerformanceTimestampKind_None;
     bool hasEnd = desc->end.kind != PrHtmlPerformanceTimestampKind_None;
@@ -712,10 +717,6 @@ PrHtmlPerformanceError prHtmlPerformanceMeasure(PrHtmlPerformance* performance, 
     PrHtmlPerformanceEntry* entry = createEntry(performance, PrHtmlPerformanceEntryType_Measure, desc->name);
     entry->startTime = startTime;
     entry->duration = endTime - startTime;
-    if (desc->detail.data != nullptr)
-        entry->detail = prRawStringCopy(desc->detail);
-    passToObservers(performance, entry);
-    addToBuffer(ensureTimeline(performance), entry);
     *out = entry;
     return PrHtmlPerformanceError_None;
 }
@@ -840,6 +841,10 @@ void prHtmlPerformanceObserverDisconnect(PrHtmlPerformanceObserver* observer) {
     if (observer->callback.registered != nullptr)
         observer->callback.registered(observer->callback.context, observer, false);
     prHtmlPerformanceObserverRelease(observer);
+}
+
+bool prHtmlPerformanceObserverRegistered(const PrHtmlPerformanceObserver* observer) {
+    return observer->types != 0;
 }
 
 PrHtmlPerformanceEntryList* prHtmlPerformanceObserverTakeRecords(PrHtmlPerformanceObserver* observer) {

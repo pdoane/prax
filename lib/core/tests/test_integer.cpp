@@ -50,6 +50,31 @@ TEST_CASE("a prefix parse reads the digits a text starts with, and says how many
     CHECK(value == UINT64_MAX);
 }
 
+TEST_CASE("a signed parse reads a sign before the digits, and saturates to the range of int64_t") {
+    int64_t value = 7;
+    CHECK(prI64Parse("-500", 4, &value, 10));
+    CHECK(value == -500);
+    CHECK(prI64Parse("+12", 3, &value, 10));
+    CHECK(value == 12);
+    CHECK(prI64Parse("-ff", 3, &value, 16));
+    CHECK(value == -255);
+    CHECK(prI64Parse("-9223372036854775808", 20, &value, 10));
+    CHECK(value == INT64_MIN);
+    CHECK(prI64Parse("-99999999999999999999", 21, &value, 10));
+    CHECK(value == INT64_MIN);
+    CHECK(prI64Parse("9999999999999999999", 19, &value, 10));
+    CHECK(value == INT64_MAX);
+    value = 7;
+    CHECK(!prI64Parse("-", 1, &value, 10));
+    CHECK(!prI64Parse("--1", 3, &value, 10));
+    CHECK(!prI64Parse("1-", 2, &value, 10));
+    CHECK(value == 7);
+    CHECK(prI64ParsePrefix("-12px", 5, &value, 10) == 3);
+    CHECK(value == -12);
+    CHECK(prI64ParsePrefix("-px", 3, &value, 10) == 0);
+    CHECK(value == -12);
+}
+
 TEST_CASE("every count of decimal digits writes whole, at each power of ten and below it") {
     uint64_t power = 1;
     for (uint32_t digits = 1; digits <= 20; ++digits) {
@@ -106,4 +131,37 @@ TEST_CASE("a power of two has one bit set, and its lowest bit is the number of z
     CHECK_FALSE(prU64IsPowerOfTwo(6));
     CHECK(prU64LowestBit(1) == 0);
     CHECK(prU64LowestBit(40) == 3);
+}
+
+TEST_CASE("a 128-bit integer divides by a 64-bit divisor above its high half") {
+    uint64_t remainder = 0;
+    CHECK(prU64Div128(0, 7, 2, &remainder) == 3);
+    CHECK(remainder == 1);
+    CHECK(prU64Div128(1, 0, 10000000000000000000ull, &remainder) == 1);
+    CHECK(remainder == 8446744073709551616ull);
+    CHECK(prU64Div128(~0ull - 1, ~0ull, ~0ull, &remainder) == ~0ull);
+    CHECK(remainder == ~0ull - 1);
+#if defined(__SIZEOF_INT128__)
+    // Random operands against the compiler's 128-bit division, across divisor widths, as the estimate's corrections
+    // depend on them.
+    uint64_t state = 0x243f6a8885a308d3ull;
+    auto next = [&] {
+        state += 0x9e3779b97f4a7c15ull;
+        uint64_t z = state;
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+        return z ^ (z >> 31);
+    };
+    for (uint32_t i = 0; i < 100000; ++i) {
+        uint64_t divisor = next() >> (i % 64);
+        if (divisor == 0)
+            divisor = 1;
+        uint64_t high = next() % divisor;
+        uint64_t low = next();
+        unsigned __int128 n = (unsigned __int128)high << 64 | low;
+        uint64_t q = prU64Div128(high, low, divisor, &remainder);
+        REQUIRE(q == uint64_t(n / divisor));
+        REQUIRE(remainder == uint64_t(n % divisor));
+    }
+#endif
 }

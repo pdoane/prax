@@ -137,6 +137,9 @@ PrUrlSearchParams* prUrlSearchParamsCreate(void);
 // Frees the list. The list must not be one that a URL owns.
 void prUrlSearchParamsDestroy(PrUrlSearchParams* PR_NULLABLE params);
 
+// Returns the URL that owns the list, or null for a list that no URL owns.
+PrUrl* PR_NULLABLE prUrlSearchParamsUrl(const PrUrlSearchParams* params);
+
 // Replaces the list with the pairs parsed from `input` (url/#concept-urlencoded-parser), and updates the query of the
 // URL that owns the list.
 void prUrlSearchParamsParse(PrUrlSearchParams* params, PrStringView input);

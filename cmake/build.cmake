@@ -320,7 +320,7 @@ function(pr_module_tests module)
 endfunction()
 
 # A module's tests that need a web page, such as those that draw through a page's canvases or on its WebGPU: on the web,
-# a page, <module>_page_tests.html, that `./dev.sh test wasm` runs in headless Chrome. The page links the module where
+# a page, <module>_page_tests.html, that `./dev.sh test web` runs in headless Chrome. The page links the module where
 # it is a library, as an example's is not. Each PRELOAD packages a file into the
 # page as <host path>@<page path>, since a page reads no files of the host. Elsewhere, nothing is built.
 #

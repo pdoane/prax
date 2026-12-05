@@ -325,7 +325,7 @@ void svgImage(void* PR_NULLABLE context, const DrawSharedImage& image, PrRect so
     RawArray<uint8_t> png;
     png.resize(uint32_t(size));
     prImageCodecSetEncode(s.options.images, "image/png", pixels, png.data, size, &size);
-    prTextBufferResize(&s.encoded, uint32_t(prBase64EncodedSize(size)));
+    prTextBufferResize(&s.encoded, prBase64EncodedSize(size));
     size_t written = prBase64Encode(PrStringView{reinterpret_cast<const char*>(png.data), size}, s.encoded.data,
         s.encoded.size);
     png.reset();

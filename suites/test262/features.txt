@@ -1,0 +1,37 @@
+# The features of test262 that lib/js does not have yet, each with what it waits on, or Cut: with why it never will. A
+# plain run leaves out the cases that need one (tools/suite/test262/test262.py).
+
+$262.agent
+    Waits on agents that run on threads of their own, each with its heap, which the harness does not start.
+
+ShadowRealm
+    Waits on ShadowRealm, a proposal that the standard has not taken yet.
+
+Temporal
+    Waits on Intl, whose time zone database Temporal's zoned times read.
+
+await-dictionary
+    Waits on await dictionaries (Promise.allKeyed), a proposal that the standard has not taken yet.
+
+decorators
+    Waits on decorators, a proposal that the standard has not taken yet.
+
+error-stack-accessor
+    Cut: an error's stack is its own property, which script may set to any value, as browsers keep it and as web code
+    assigns it, where the proposal makes it an accessor of Error.prototype that takes only strings.
+
+import-bytes
+import-text
+    Waits on modules of bytes and of text, which the harness does not load.
+
+import-defer
+    Waits on deferred module evaluation (import defer), a proposal that the standard has not taken yet.
+
+source-phase-imports
+source-phase-imports-module-source
+    Waits on the source phase of imports (import source), a proposal that the standard has not taken yet.
+
+tail-call-optimization
+    Cut: a proper tail call drops its caller's frame, which a stack trace would show, on every call in tail
+    position. Code should opt in to that trade, as WebAssembly's return_call does, and portable JavaScript
+    cannot rely on proper tail calls.

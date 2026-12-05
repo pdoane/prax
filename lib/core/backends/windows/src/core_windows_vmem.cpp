@@ -14,6 +14,10 @@ bool prCoreWindowsVmemCommit(void* base, size_t size) {
     return VirtualAlloc(base, size, MEM_COMMIT, PAGE_READWRITE) != nullptr;
 }
 
+void prCoreWindowsVmemDecommit(void* base, size_t size) {
+    VirtualFree(base, size, MEM_DECOMMIT);
+}
+
 // A release frees the whole reservation, and takes no size.
 void prCoreWindowsVmemFree(void* base, size_t size) {
     (void)size;

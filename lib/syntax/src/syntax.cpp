@@ -42,7 +42,7 @@ void prSyntaxRegistryDestroy(PrSyntaxRegistry* PR_NULLABLE registry) {
         return;
     atomTableReset(&registry->categories);
     for (uint32_t i = 0; i < registry->namePatterns.count; ++i)
-        prRegexDestroy(registry->namePatterns.data[i]);
+        prRegexRelease(registry->namePatterns.data[i]);
     registry->namePatterns.reset();
     registry->languages.reset();
     prMemoryFree(registry);
@@ -53,7 +53,7 @@ void prSyntaxRegistryAdd(PrSyntaxRegistry* registry, const PrSyntaxLanguage* lan
     // A pattern that does not compile matches no name.
     PrRegex* pattern = nullptr;
     if (language->namePattern.size != 0)
-        prRegexCreate(language->namePattern, &pattern);
+        prRegexCreate(language->namePattern, nullptr, &pattern);
     registry->namePatterns.push(pattern);
 }
 

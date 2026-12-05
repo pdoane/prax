@@ -392,7 +392,7 @@ backend's embedding with the same shaders: recording into the application's comm
 It runs under Metal's API validation, which it turns on with `MTL_DEBUG_LAYER` unless the environment sets it, and tests
 a window's swap chain on Vulkan and a view's on Metal. The renderers' tests compare their images with the `cpu`
 backend's ([draw.md](draw.md)), on the backend that `PR_BACKEND_GPU` chooses. On the web, `gpu_page_tests` runs
-the same tests in a page, on its WebGPU (`./dev.sh test wasm`), and any error of WebGPU's validation fails them. A page
+the same tests in a page, on its WebGPU (`./dev.sh test web`), and any error of WebGPU's validation fails them. A page
 test waits for the device as a test does anywhere, because its program suspends while the page works (JSPI,
 `pr_page_tests`). `PR_D3D12_DEBUG=1` and `PR_VULKAN_DEBUG=1` turn on Direct3D 12's debug layer and
 Vulkan's validation layer for a device that is made without asking for validation, and write their errors to the

@@ -72,6 +72,9 @@
 // process started with --virtual-time renders in step with the virtual clock (PageHost::paceAudio), so what it writes
 // depends on nothing but the pages.
 //
+// --engine runs the pages' scripts on the engine that it names: js, lib/js, the default, or quickjs. It must come
+// before any page.
+//
 // --restyle-threads N restyles on N threads, including the event loop's own thread, as
 // PrDomAgentOptions::restyleThreads describes: 0, the default, means one thread per core, and 1 means the event loop's
 // thread alone. It must come before any page.
@@ -103,6 +106,9 @@
 // It checks the layout of each printed document's pages (prLayoutTreeVerify), which includes that no line crosses a
 // page's edge, and writes a failure as "<page>: print verify: ...". A failure does not change the exit status, so a
 // runner reads the pages' own results as it would without --verify.
+//
+// --gc-stress has lib/js collect at every safepoint, which in a build with assertions checks each collection's marks
+// against a full mark from scratch and fails at a missing write barrier. QuickJS ignores it.
 
 #include "pr/assert.h"
 #include "pr/audio_memory.h"
@@ -714,7 +720,8 @@ void parse(PageHost& host, const std::vector<std::string>& args, Run& run, Rende
         bool takesOne = option == "--prelude" || option == "--font" || option == "--screenshot" ||
             option == "--draw-list" || option == "--write" || option == "--reference" || option == "--html" ||
             option == "--viewport" || option == "--pixel-ratio" || option == "--renderer" ||
-            option == "--timeout" || option == "--restyle-threads" || option == "--shaper" || option == "--media" ||
+            option == "--timeout" || option == "--restyle-threads" || option == "--engine" || option == "--shaper" ||
+            option == "--media" ||
             option == "--audio" || option == "--audio-write" || option == "--hinting" || option == "--ca" ||
             option == "--capture-wait" || option == "--cache" || option == "--pdf" || option == "--svg" ||
             option == "--server-control" || option == "--pages" || option == "--page-size" || option == "--page-margin";
@@ -729,6 +736,8 @@ void parse(PageHost& host, const std::vector<std::string>& args, Run& run, Rende
             i += 2;
         } else if (option == "--virtual-time") {
             host.useVirtualTime();
+        } else if (option == "--gc-stress") {
+            host.collectAlways();
         } else if (option == "--no-scripts") {
             host.disableScripts();
         } else if (option == "--dark") {
@@ -760,6 +769,15 @@ void parse(PageHost& host, const std::vector<std::string>& args, Run& run, Rende
             const std::string& value = args[++i];
             if (option == "--prelude") {
                 host.addPrelude(value);
+            } else if (option == "--engine") {
+                if (value == "quickjs") {
+                    host.setScriptEngine(page_host::ScriptEngineKind_QuickJs);
+                } else if (value == "js") {
+                    host.setScriptEngine(page_host::ScriptEngineKind_Js);
+                } else {
+                    fprintf(stderr, "--engine takes js or quickjs\n");
+                    run.ok = false;
+                }
             } else if (option == "--font") {
                 run.ok = host.addFont(value);
             } else if (option == "--cache") {
@@ -915,6 +933,9 @@ constexpr int kTimedOut = 124;
 // Settles the run's pages and answers what is asked of them. Returns the status that the run exits with: 0, or 1 if a
 // page fails or cannot be answered, or kTimedOut.
 int finish(PageHost& host, Run& run, Renderers& renderers) {
+    // A script file that the deadline interrupted ends the run as the deadline does.
+    if (!run.ok && host.pastDeadline())
+        return kTimedOut;
     if (run.ok) {
         // The deadline started with --timeout, so that it covers the pages' load too.
         page_host::RunEnd end = host.run();
@@ -1008,9 +1029,9 @@ int main(int argc, char** argv) {
     harnessStreamsBinary();
     if (argc < 2) {
         fprintf(stderr, "usage: pr_shell [--network] [--resolve <host> <address>]... [--ca <pem>]... [--cache <directory>] "
-            "[--prelude <script>] [--font <file>] [--capture-wait <script>] [--virtual-time] [--server-control <port>] [--verify] [--no-scripts] [--dark] "
+            "[--prelude <script>] [--font <file>] [--capture-wait <script>] [--virtual-time] [--server-control <port>] [--verify] [--gc-stress] [--no-scripts] [--dark] "
             "[--viewport WxH] [--pixel-ratio <target pixels per px>] [--renderer <name>] [--page-size WxH] "
-            "[--page-margin <px>] [--timeout <ms>] [--restyle-threads <n>] [--shaper <name>] [--hinting none|light|full] "
+            "[--page-margin <px>] [--timeout <ms>] [--engine js|quickjs] [--restyle-threads <n>] [--shaper <name>] [--hinting none|light|full] "
             "[--media <name>] [--serve] [--timings] [--draw-stats] [--render-again] [--repaint] <script | [--print] [--wait] [--screenshot <png>] [--draw-list <txt>] [[--pages <ranges>] "
             "--reference <page>]... [--write <stem>] [--pdf <pdf>] [--svg <svg>] [--pages <ranges>] "
             "--html <url | page.html | capture.json>>...\n");

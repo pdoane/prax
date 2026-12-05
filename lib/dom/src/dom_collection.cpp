@@ -91,6 +91,12 @@ bool collectionMatches(const PrDomHtmlCollection* collection, const PrDomElement
             break;
     }
     PrStringView requested = prRawStringView(&collection->text);
+    if (collection->filter == DomCollectionFilter_LocalName) {
+        PrStringView space = prRawStringView(&collection->space);
+        if (space != "*" && domNamespaceUrl(element->document, element->space) != space)
+            return false;
+        return requested == "*" || domElementName(element) == requested;
+    }
     if (requested == "*")
         return true;
     PrStringView name = domElementName(element);
@@ -302,17 +308,8 @@ DomCollectionCache& current(DomCollectionCache& cache, const PrDomNode* root) {
     return cache;
 }
 
-} // namespace
-
-PrDomHtmlCollection* domHtmlCollectionCreate(PrDomNode* root, DomCollectionFilter filter, PrStringView text) {
-    PrDomHtmlCollection* collection = alloc<PrDomHtmlCollection>();
-    *collection = PrDomHtmlCollection{{root, prRawStringCopy(text), filter, {}}};
-    domNodeRetain(root);
-    return collection;
-}
-
-uint32_t domHtmlCollectionLength(const PrDomHtmlCollection* collection) {
-    DomCollectionCache& cache = current(collection->cache, collection->root);
+uint32_t lengthOf(const PrDomHtmlCollection* collection, DomCollectionCache& cached) {
+    DomCollectionCache& cache = current(cached, collection->root);
     if (cache.length != kDomCollectionLengthNone)
         return cache.length;
     uint32_t count = 0;
@@ -323,8 +320,8 @@ uint32_t domHtmlCollectionLength(const PrDomHtmlCollection* collection) {
     return count;
 }
 
-PrDomElement* PR_NULLABLE domHtmlCollectionItem(const PrDomHtmlCollection* collection, uint32_t index) {
-    DomCollectionCache& cache = current(collection->cache, collection->root);
+PrDomElement* PR_NULLABLE itemOf(const PrDomHtmlCollection* collection, DomCollectionCache& cached, uint32_t index) {
+    DomCollectionCache& cache = current(cached, collection->root);
     if (cache.length != kDomCollectionLengthNone && index >= cache.length)
         return nullptr;
     // Start from the last element reached if it is at or before `index`, and from the start otherwise.
@@ -344,6 +341,62 @@ PrDomElement* PR_NULLABLE domHtmlCollectionItem(const PrDomHtmlCollection* colle
     cache.node = element;
     cache.index = index;
     return element;
+}
+
+// The collection of an element's own, whose cache is the one that the element's state keeps for the filter.
+struct OwnCollection {
+    PrDomHtmlCollection collection;
+    DomCollectionCache* cache;
+};
+
+OwnCollection ownCollection(PrDomElement* root, DomCollectionFilter filter) {
+    DomElementState* state = domElementState(root);
+    if (state->ownFilter != filter) {
+        state->ownFilter = filter;
+        state->ownCollection = {};
+    }
+    PrDomHtmlCollection collection = {};
+    collection.root = root;
+    collection.text = prRawStringNull();
+    collection.space = prRawStringNull();
+    collection.filter = filter;
+    return {.collection = collection, .cache = &state->ownCollection};
+}
+
+} // namespace
+
+PrDomHtmlCollection* domHtmlCollectionCreate(PrDomNode* root, DomCollectionFilter filter, PrStringView text,
+        PrStringView space) {
+    PrDomHtmlCollection* collection = alloc<PrDomHtmlCollection>();
+    *collection = PrDomHtmlCollection{
+        {
+            .root = root,
+            .text = prRawStringCopy(text),
+            .space = space.size != 0 ? prRawStringCopy(space) : prRawStringNull(),
+            .filter = filter,
+            .cache = {},
+        },
+    };
+    domNodeRetain(root);
+    return collection;
+}
+
+uint32_t domHtmlCollectionLength(const PrDomHtmlCollection* collection) {
+    return lengthOf(collection, collection->cache);
+}
+
+PrDomElement* PR_NULLABLE domHtmlCollectionItem(const PrDomHtmlCollection* collection, uint32_t index) {
+    return itemOf(collection, collection->cache, index);
+}
+
+uint32_t domOwnCollectionLength(PrDomElement* root, DomCollectionFilter filter) {
+    OwnCollection own = ownCollection(root, filter);
+    return lengthOf(&own.collection, *own.cache);
+}
+
+PrDomElement* PR_NULLABLE domOwnCollectionItem(PrDomElement* root, DomCollectionFilter filter, uint32_t index) {
+    OwnCollection own = ownCollection(root, filter);
+    return itemOf(&own.collection, *own.cache, index);
 }
 
 PrDomElement* PR_NULLABLE domHtmlCollectionNamedItem(const PrDomHtmlCollection* collection, PrStringView name) {
@@ -382,6 +435,7 @@ void domHtmlCollectionDestroy(PrDomHtmlCollection* PR_NULLABLE collection) {
         return;
     domNodeRelease(collection->root);
     prRawStringReset(&collection->text);
+    prRawStringReset(&collection->space);
     prMemoryFree(collection);
 }
 

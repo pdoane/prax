@@ -364,11 +364,20 @@ TEST_CASE("an import fetches its graph and reports in a task, and one that waits
     later.settle(page);
     CHECK(imported.statuses.last() == PrStatus_Ok);
 
+    // A module whose fetch failed is not kept, so a later import fetches it again.
+    prHtmlPageImportModule(page, "https://example.test/missing.js", PrHtmlModuleType_JavaScript, Imported::done,
+        &imported);
+    later.settle(page);
+    later.answerScript("missing.js", "found");
+    later.settle(page);
+    CHECK(imported.statuses.last() == PrStatus_Ok);
+
     prHtmlPageImportModule(page, "https://example.test/later.js", PrHtmlModuleType_JavaScript, Imported::done,
         &imported);
     prHtmlPageDestroy(page);
     CHECK(imported.statuses.last() == PrStatus_Lost);
-    CHECK(later.modules.sources.count() == 2);
+    // a.js, b.js and missing.js once it loads; later.js never answers.
+    CHECK(later.modules.sources.count() == 3);
 }
 
 TEST_CASE("the module map keys a module by its URL and its type, and a JSON module needs a JSON response") {
@@ -1285,7 +1294,7 @@ TEST_CASE("a script's fetch sends what it asks, and receives the response filter
     struct Responses {
         Array<PrStatus> statuses;
         Array<String> received;
-        static void done(void* PR_NULLABLE data, const PrFetchResponse* response) {
+        static void done(void* PR_NULLABLE data, const PrFetchResult* response) {
             Responses* responses = static_cast<Responses*>(data);
             responses->statuses.push(response->status);
             PrStringView url = response->url.data != nullptr ? response->url : PrStringView{""};
@@ -1411,7 +1420,7 @@ TEST_CASE("a script's fetch that is cancelled stops, and is never answered") {
     CHECK(prHtmlPageLoad(page, "<p>", "https://example.test/page", nullptr) == PrStatus_Ok);
     later.settle(page);
     uint32_t waited = 0;
-    PrFetchResponseFn count = [](void* PR_NULLABLE data, const PrFetchResponse*) {
+    PrFetchResultFn count = [](void* PR_NULLABLE data, const PrFetchResult*) {
         ++*static_cast<uint32_t*>(data);
     };
     // One waits for the network, and the answer of the other, a data: URL, waits for its task.
@@ -1835,7 +1844,8 @@ TEST_CASE("a text type loads as a text document, whose pre holds the text withou
         PrHtmlPage* page = prHtmlPageCreate(nullptr);
         PrHtmlResponseHeaders headers{.contentType = type};
         REQUIRE(prHtmlPageLoad(page, "<b>a</b> &amp;\n", "https://example.test/a", &headers) == PrStatus_Ok);
-        PrRawString html = prHtmlOuterHtml(prDomDocumentElement(prHtmlWindowDocument(prHtmlPageWindow(page))));
+        PrRawString html = prRawStringNull();
+        prHtmlOuterHtml(prDomDocumentElement(prHtmlWindowDocument(prHtmlPageWindow(page))), &html);
         CHECK(prRawStringView(&html) ==
             "<html><head></head><body><pre>&lt;b&gt;a&lt;/b&gt; &amp;amp;\n</pre></body></html>");
         prRawStringReset(&html);

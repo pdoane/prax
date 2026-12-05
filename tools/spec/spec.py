@@ -7,7 +7,8 @@ Working Group draft (css-break-4, css2, cssom-view-1), or of a draft that the FX
 now keeps (css-masking-1, filter-effects-1, compositing-2), whose source is the Overview.bs in its directory of
 w3c/csswg-drafts; of a WHATWG standard (html, dom), whose source is in its own repository; or svg2-<chapter> for a
 chapter of SVG 2 (svg2-styling, svg2-painting), whose source is that chapter's file in w3c/svgwg; of an SVG module
-that w3c/svgwg holds beside SVG 2 (svg-animations); or of a W3C
+that w3c/svgwg holds beside SVG 2 (svg-animations); of a Houdini draft (css-typed-om-1, css-properties-values-api-1),
+whose source is the Overview.bs in its directory of w3c/css-houdini-drafts; or of a W3C
 specification in a repository of its own (uievents, uievents-key, pointerevents, mathml-core, mathml4), whose source
 is its Bikeshed file, or the HTML that ReSpec publishes from, with its includes inlined, where the repository keeps no
 Bikeshed source. The source is text as its editors write it, so a match is shown with its section's heading and its
@@ -55,7 +56,16 @@ SVG2 = "svg2-"
 # The SVG modules that w3c/svgwg holds beside SVG 2, each with the path of its source in the repository.
 SVGWG = {"svg-animations": "specs/animations/master/Overview.html"}
 
+# The Houdini drafts, each with its directory in w3c/css-houdini-drafts.
+HOUDINI = {"css-typed-om-1": "css-typed-om", "css-properties-values-api-1": "css-properties-values-api",
+           "css-paint-api-1": "css-paint-api", "css-layout-api-1": "css-layout-api", "worklets-1": "worklets"}
+
 RAW = "https://raw.githubusercontent.com/"
+
+# WebAssembly's JavaScript and Web APIs, each a document of WebAssembly/spec, and the forks of a proposal, each in the
+# proposal's repository, named for the proposal after the API's name.
+WEBASSEMBLY = {"wasm-js-api-2": "js-api", "wasm-web-api-2": "web-api"}
+WEBASSEMBLY_FORK = "-fork-"
 
 
 def urls_of(name):
@@ -66,6 +76,12 @@ def urls_of(name):
         return [RAW + "w3c/%s/%s" % (W3C_REPOSITORIES.get(name, name), W3C[name])]
     if name in SVGWG:
         return [RAW + "w3c/svgwg/main/" + SVGWG[name]]
+    if name in HOUDINI:
+        return [RAW + "w3c/css-houdini-drafts/main/%s/Overview.bs" % HOUDINI[name]]
+    if name.split(WEBASSEMBLY_FORK)[0] in WEBASSEMBLY:
+        api, _, fork = name.partition(WEBASSEMBLY_FORK)
+        return [RAW + "WebAssembly/%s/%s/document/%s/index.bs" % (fork or "spec", branch, WEBASSEMBLY[api])
+                for branch in ("main", "master")]
     if name.startswith(SVG2):
         chapter = name[len(SVG2):]
         return [RAW + "w3c/svgwg/main/master/%s.%s" % (chapter, kind) for kind in ("bs", "html")]

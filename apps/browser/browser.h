@@ -28,8 +28,8 @@
 #include "pr/fetch.h"
 #include "pr/font_set.h"
 #include "pr/gpu.h"
+#include "pr/html_js.h"
 #include "pr/html_page.h"
-#include "pr/html_quickjs.h"
 #include "pr/html_storage.h"
 #include "pr/html_view.h"
 #include "pr/http.h"
@@ -205,7 +205,7 @@ struct Browser {
     PrFetchNetwork* PR_NULLABLE network = nullptr;  // fetches from the network, with the HTTP cache
     PrFetchNetwork* PR_NULLABLE fetcher = nullptr;  // answers the browser's own pages, and passes the rest to `network`
     PrDomAgent* PR_NULLABLE agent = nullptr;
-    PrJsHtmlEngine* PR_NULLABLE engine = nullptr;
+    PrHtmlJsEngine* PR_NULLABLE engine = nullptr;
 
     // The page's thread, and the tabs whose pages are open on it. Only the page's thread reads `open`.
     PrThread thread{};

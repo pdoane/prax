@@ -10,7 +10,9 @@ still varies a little from run to run, such as the CPU work around a device's fr
 A change is reported if it exceeds the threshold and the spread of the runs on each side. Beside it are shown the cycles
 and the time as they were measured, and the share of the instructions retired on performance cores, which explains a
 change in time when the instructions did not change. If a device did work, its time is shown too. Rows without counts,
-such as the latencies of a paced load, have only times. They are listed with --all, because they vary with the machine.
+such as the latencies of a paced load or the worst step of a collector's benchmark, have only times, and are compared on
+them by the same rule. A time moves with the machine's load, so its runs spread wider, and a change in it shows only
+when it is larger than that spread.
 
 A results file names the commit that it measured, whether the tree had changes, the power source, and a hash of the
 workload: the benchmark's script and sources and the inputs that it read. A change of workload is reported, because a
@@ -217,6 +219,15 @@ def timings(results):
     return out
 
 
+def measured(results):
+    """Returns what a run measured by name: the counts of each measure (measures), and {"time": ms} for each row that
+    has only a time (timings)."""
+    out = measures(results)
+    for name, value in timings(results).items():
+        out.setdefault(name, {"time": value})
+    return out
+
+
 def percent(was, now):
     return 100.0 * (now - was) / was if was else 0.0
 
@@ -233,14 +244,21 @@ def share(counts):
 
 
 class Change:
-    """A measure on two sides. Each side is a list of the counts of its runs."""
+    """A measure on two sides. Each side is a list of the counts of its runs, or of {"time": ms} for a row that has
+    only a time."""
 
     def __init__(self, name, before, after):
         self.name = name
         self.before = before
         self.after = after
-        # The count that the measure is compared on: the instructions, unless no run counted any.
-        self.key = "instructions" if any(c.get("instructions") for c in before + after) else "cycles"
+        # The count that the measure is compared on: the instructions, unless no run counted any, and the time of a row
+        # that has nothing else.
+        if any(c.get("instructions") for c in before + after):
+            self.key = "instructions"
+        elif any("cycles" in c for c in before + after):
+            self.key = "cycles"
+        else:
+            self.key = "time"
 
     def median(self, side, key):
         return statistics.median(counts[key] for counts in side)
@@ -274,10 +292,13 @@ class Change:
     def line(self, gpu):
         was = self.median(self.before, self.key)
         now = self.median(self.after, self.key)
-        cycles = percent(self.median(self.before, "cycles"), self.median(self.after, "cycles"))
         time = statistics.median(c["time"] for c in self.after)
-        cells = [self.name, scaled(was), scaled(now), "%+.1f%%" % self.change(), "%+.1f%%" % cycles,
-                 "%.0f%%" % share(self.after[len(self.after) // 2]), duration(time)]
+        if self.key == "time":
+            cells = [self.name, duration(was), duration(now), "%+.1f%%" % self.change(), "-", "-", duration(time)]
+        else:
+            cycles = percent(self.median(self.before, "cycles"), self.median(self.after, "cycles"))
+            cells = [self.name, scaled(was), scaled(now), "%+.1f%%" % self.change(), "%+.1f%%" % cycles,
+                     "%.0f%%" % share(self.after[len(self.after) // 2]), duration(time)]
         if gpu:
             device = self.gpu()
             cells += ["-", "-"] if device is None else [duration(device[0]), "%+.1f%%" % device[1]]
@@ -304,16 +325,17 @@ class Assessment:
         self.unsteady = []
         self.gone = []
         self.new = []
-        self.times = []
         if note is not None:
             return
         if any(r["meta"]["workload"] != after[0]["meta"]["workload"] for r in before):
             self.note = "workload changed"
-        was = [measures(r) for r in before]
-        now = [measures(r) for r in after]
-        names = [n for n in now[0] if all(n in m for m in was + now)]
+        was = [measured(r) for r in before]
+        now = [measured(r) for r in after]
+        # A measure is compared where every run measured it the same way: counted, or timed alone.
+        names = [n for n in now[0] if all(n in m for m in was + now)
+                 and len({"cycles" in m[n] for m in was + now}) == 1]
         if not names:
-            self.note = "the base has no counts" if not any(was) else "no counts"
+            self.note = "nothing measured on both sides alike" if any(was) else "the base has no measures"
             return
         self.changes = [Change(n, [m[n] for m in was], [m[n] for m in now]) for n in names]
         self.moved = sorted((c for c in self.changes if c.changed(threshold)), key=lambda c: -abs(c.change()))
@@ -321,7 +343,6 @@ class Assessment:
         self.unsteady = sorted((c for c in self.changes if c.noise() >= threshold), key=lambda c: -c.noise())
         self.gone = [n for n in was[0] if n not in now[0]]
         self.new = [n for n in now[0] if n not in was[0]]
-        self.times = [(n, timings(before[0]).get(n), t) for n, t in timings(after[0]).items()]
 
     def row(self):
         notes = [self.note] if self.note else []
@@ -353,10 +374,6 @@ def print_report(title, assessments, threshold, runs, everything):
         if everything and a.unsteady:
             print("\n%s: unsteady" % a.name)
             print(common.text_table(["measure", "spread"], [[c.name, "%.1f%%" % c.noise()] for c in a.unsteady]))
-        if everything and a.times:
-            print("\n%s: timed alone, which moves with the machine" % a.name)
-            print(common.text_table(["row", "was", "now"],
-                                   [[n, "-" if t0 is None else duration(t0), duration(t1)] for n, t0, t1 in a.times]))
     if not everything and any(a.unsteady for a in assessments):
         print("\nunsteady: measures whose runs disagree, which hides a change smaller than their spread; "
               "--all lists them")
@@ -381,10 +398,11 @@ def show(name, results):
         print_engines(results)
         return
     lines = [[n, scaled(c["instructions"]), scaled(c["cycles"]), "%.0f%%" % share(c), duration(c["time"]),
+              duration(c["collectionTime"]) if "collectionTime" in c else "-",
               duration(c["gpu"]) if c.get("gpu") else "-"]
              for n, c in measures(results).items()]
     if lines:
-        print(common.text_table(["measure", "instr", "cycles", "p-core", "time", "gpu time"], lines))
+        print(common.text_table(["measure", "instr", "cycles", "p-core", "time", "gc time", "gpu time"], lines))
     times = timings(results)
     if times:
         print(common.text_table(["timed alone", "time"], [[n, duration(t)] for n, t in times.items()]))
@@ -446,18 +464,34 @@ def all_benches():
 # ab
 
 
+def runner_args(bench, extra):
+    """Returns the arguments of `extra` that the runner of `bench` takes: --engine only reaches a scripted benchmark,
+    whose runner chooses pr_shell's script engine with it."""
+    if bench.scripted:
+        return list(extra)
+    out = []
+    arguments = iter(extra)
+    for argument in arguments:
+        if argument == "--engine":
+            next(arguments, None)
+        else:
+            out.append(argument)
+    return out
+
+
 def ab(names, base_bin, base_name, current_bin, runs, threshold, everything, extra):
     """Runs each benchmark's runner on the base binaries and the current binaries in turn, `runs` times each, and
     reports what changed."""
     os.makedirs(AB, exist_ok=True)
     assessments = []
     for name in names or all_benches():
+        bench_extra = runner_args(registry.BY_NAME[name], extra)
         sides = {"base": [], "current": []}
         failed = None
         for index in range(runs):
             for side, directory in (("base", base_bin), ("current", current_bin)):
-                results = run_runner(name, directory, os.path.join(AB, "%s-%s-%d.json" % (name, side, index)), extra,
-                                     "%s %d/%d" % (side, index + 1, runs))
+                out = os.path.join(AB, "%s-%s-%d.json" % (name, side, index))
+                results = run_runner(name, directory, out, bench_extra, "%s %d/%d" % (side, index + 1, runs))
                 if results is None:
                     failed = "the %s run failed" % side
                     break
@@ -476,7 +510,7 @@ def scripted_named(names):
     return benches
 
 
-def kept(benches, directory, count):
+def kept(benches, directory, count, engine=None):
     """Prints what `count` runs of each case keep allocated (scripted.kept). The numbers must stay flat as the count
     grows. A number that grows is a leak."""
     for bench in benches:
@@ -487,13 +521,14 @@ def kept(benches, directory, count):
             sys.exit(problem)
         print("%s: kept over %d runs" % (bench.name, count))
         print(common.text_table(["case", "kept KB"], [[name, "%.0f" % (size / 1024)]
-                                                       for name, size in scripted.kept(bench, directory, count)]))
+                                                       for name, size in scripted.kept(bench, directory, count, engine)]))
         print()
 
 
-def case_args(name, case, directory, runs=1000000):
+def case_args(name, case, directory, runs=1000000, engine=None):
     """Returns the pr_shell arguments that run case `case` of the scripted benchmark `name` `runs` times without
-    measuring, using a prelude written under `directory`. A profile of one case runs these arguments."""
+    measuring, using a prelude written under `directory`, on the script engine `engine` or the benchmark's
+    (scripted.engine_args). A profile of one case runs these arguments."""
     bench = scripted_named([name])[0]
     if not bench.cases:
         sys.exit("%s: its cases do not run alone" % name)
@@ -502,4 +537,4 @@ def case_args(name, case, directory, runs=1000000):
         sys.exit(problem)
     path = scripted.prelude(bench, directory, False, {"name": case, "runs": runs})
     page = os.path.join(common.ROOT, scripted.SHELL_PAGE)
-    return ["--prelude", path, "--html", page]
+    return scripted.engine_args(engine) + ["--prelude", path, "--html", page]

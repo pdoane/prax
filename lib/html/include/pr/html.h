@@ -80,22 +80,29 @@ PrDomDocument* prHtmlDomParserParseFromString(PrDomDocument* PR_NULLABLE creator
 //
 // The members that HTML adds to every Element (html/#dom-parsing-and-serialization).
 
-// Returns the HTML serialization of the children of `node`, which is an element or a shadow root
-// (html/#dom-element-innerhtml and html/#dom-shadowroot-innerhtml).
-PrRawString prHtmlInnerHtml(const PrDomNode* node);
+// Writes to `out` the serialization of the children of `node`, an element, a shadow root, a document or a fragment, as
+// the fragment serializing algorithm does (html/#fragment-serializing-algorithm-steps): HTML's in an HTML document, and
+// otherwise XML's of each child (pr/dom_xml.h), which innerHTML requires to be well-formed
+// (html/#dom-element-innerhtml) and a request's body does not. Returns InvalidState, with the null string, for children
+// that `requireWellFormed` refuses. The caller resets the string.
+PrStatus prHtmlSerializeFragment(const PrDomNode* node, bool requireWellFormed, PrRawString* out);
 
-// Replaces the children of `node` with `markup` parsed as a fragment. `node` is an element, a shadow root or a
-// template's contents. The context of the parse is the element, or the shadow root's host.
-void prHtmlSetInnerHtml(PrDomNode* node, PrStringView markup);
+// Replaces the children of `node` with `markup` parsed as a fragment, as HTML in an HTML document and as XML in any
+// other (DOM-Parsing/#dfn-fragment-parsing-algorithm). `node` is an element, a shadow root or a template's contents.
+// The context of the parse is the element, or the shadow root's host. Returns Syntax, and changes nothing, for XML that
+// is not well-formed.
+PrStatus prHtmlSetInnerHtml(PrDomNode* node, PrStringView markup);
 
-// Returns the HTML serialization of the element itself (html/#dom-element-outerhtml).
-PrRawString prHtmlOuterHtml(const PrDomElement* element);
+// Writes to `out` the serialization of the element itself (html/#dom-element-outerhtml), HTML's in an HTML document and
+// otherwise XML's, which must be well-formed: returns InvalidState, with the null string, for one that is not. The
+// caller resets the string.
+PrStatus prHtmlOuterHtml(const PrDomElement* element, PrRawString* out);
 
-// Replaces the element with `markup` parsed as a fragment in the context of its parent. Returns NotAllowed if the
-// parent is a document, and does nothing if the element has no parent.
+// Replaces the element with `markup` parsed as a fragment in the context of its parent. Returns ReadOnly if the parent
+// is a document, and does nothing if the element has no parent.
 PrStatus prHtmlSetOuterHtml(PrDomElement* element, PrStringView markup);
 
-// Parses `markup` as a fragment and inserts it at `where` (html/#dom-element-insertadjacenthtml). Returns NotAllowed if
+// Parses `markup` as a fragment and inserts it at `where` (html/#dom-element-insertadjacenthtml). Returns ReadOnly if
 // `where` is outside the element and the element's parent is null or a document. Otherwise returns any failure of the
 // mutation algorithms.
 PrStatus prHtmlInsertAdjacentHtml(PrDomElement* element, PrDomInsertPosition where, PrStringView markup);
@@ -586,6 +593,26 @@ PrStatus prHtmlCanvasElementToDataUrl(PrHtmlCanvasElement* element, PrStringView
 // bitmap without pixels.
 bool prHtmlCanvasElementImageSource(PrHtmlCanvasElement* element, PrCanvasImageSource* out);
 
+// What checking the usability of an image argument (html/#check-the-usability-of-the-image-argument) finds: a source
+// that draws, one that draws nothing, so that the call does nothing, one that is broken, for which the call throws an
+// InvalidStateError, or a target that is no CanvasImageSource (html/#canvasimagesource), for which it throws a
+// TypeError.
+enum {
+    PrHtmlImageUsability_Good,
+    PrHtmlImageUsability_Bad,
+    PrHtmlImageUsability_Broken,
+    PrHtmlImageUsability_NotSource,
+};
+typedef uint8_t PrHtmlImageUsability;
+
+// Returns true if `target` is a CanvasImageSource (html/#canvasimagesource), as the conversion of a canvas context's
+// image argument checks before the call's other arguments convert, which may change its usability.
+bool prHtmlIsCanvasImageSource(PrDomEventTarget* PR_NULLABLE target);
+
+// Checks `target` as an image argument of a canvas context's call, and for a good one, writes its source with one
+// reference to its image for the caller. A video element draws nothing yet.
+PrHtmlImageUsability prHtmlCanvasImageSourceCheck(PrDomEventTarget* PR_NULLABLE target, PrCanvasImageSource* out);
+
 // ---------------------------------------------------------------------------------------------------------------------
 // HTMLAnchorElement and HTMLAreaElement : HTMLElement, with HTMLHyperlinkElementUtils (html)
 
@@ -602,6 +629,10 @@ PR_HANDLE_UPCAST(HtmlAreaElement, DomEventTarget, EventTarget)
 // Returns `object` as an HTMLAnchorElement or an HTMLAreaElement, or null if it is not one.
 PrHtmlAnchorElement* PR_NULLABLE prHtmlAnchorElementQuery(PrDomEventTarget* PR_NULLABLE object);
 PrHtmlAreaElement* PR_NULLABLE prHtmlAreaElementQuery(PrDomEventTarget* PR_NULLABLE object);
+
+// Returns true if the element is a hyperlink, whose URL the functions below read and write: an HTML a or area element,
+// or a MathML or SVG a element.
+bool prHtmlElementIsHyperlink(const PrDomElement* element);
 
 // Returns a component of the URL of a hyperlink, which is an HTML a or area element
 // (html/#api-for-a-and-area-elements), or a MathML or SVG a element, which have the same members
@@ -1252,6 +1283,10 @@ PrHtmlScreenOrientation* prHtmlWindowScreenOrientation(PrHtmlWindow* window);
 // browsing context (html/#dom-parent).
 PrHtmlWindow* PR_NULLABLE prHtmlWindowParent(PrHtmlWindow* window);
 
+// Returns true if `targetOrigin` is one that prHtmlWindowPostMessage takes: "*", "/", or a URL, which a caller checks
+// before it serializes the message (html/#window-post-message-steps).
+bool prHtmlTargetOriginIsValid(PrStringView targetOrigin);
+
 // Queues a message event at the window from `source` (html/#window-post-message-steps). The event's data is
 // `serialized`, the bytes that a script serialized the message to, and it carries `ports`, the ports that the message
 // transfers (PrHtmlMessagePort), of which the call takes a reference to each. `targetOrigin` is "*" for any origin, "/"
@@ -1265,6 +1300,11 @@ PrStatus prHtmlWindowPostMessage(PrHtmlWindow* window, PrHtmlWindow* source, PrS
 // origins differ.
 bool prHtmlWindowIsSameOrigin(const PrHtmlWindow* a, const PrHtmlWindow* b);
 bool prHtmlWindowIsSameOriginDomain(const PrHtmlWindow* a, const PrHtmlWindow* b);
+
+// Returns true if scripting is disabled for the window (html/#concept-environment-noscript), as a frame's is that a
+// sandbox without allow-scripts holds: no script of its own runs, not even source text that another window's script
+// gives it, as a timer's.
+bool prHtmlWindowScriptingDisabled(const PrHtmlWindow* window);
 
 // Returns true if the window's browsing context is gone (html/#dom-window-closed): its page was destroyed, or its
 // iframe removed, or the window is no longer the context's, or a script closed the context (prHtmlWindowClose).
@@ -1308,6 +1348,12 @@ PrStatus prHtmlWindowOpen(PrHtmlWindow* window, PrHtmlWindow* source, PrStringVi
 // once (prHtmlWindowIsClosed). The host closes the page later, from a task (PrHtmlHost::closeWindow). Does nothing if
 // the host does not close pages.
 void prHtmlWindowClose(PrHtmlWindow* window, PrHtmlWindow* incumbent);
+
+// Runs the focusing steps for the window's navigable (html/#dom-window-focus): the iframes around its document take the
+// focus in the documents that hold them, outermost first, and its document keeps its own focused area, so that focusing
+// a window never blurs what its user was typing in. A top-level window has the system focus already
+// (prHtmlDocumentHasFocus).
+void prHtmlWindowFocus(PrHtmlWindow* window);
 
 // Returns the opener of the window's browsing context (html/#dom-opener), or null if it has none.
 // prHtmlWindowDisownOpener clears the opener, as setting window.opener to null does.
@@ -1426,6 +1472,11 @@ void prHtmlWindowScrollBy(PrHtmlWindow* window, const PrCssScrollToOptions* opti
 // the timer with that id and releases its handler, and does nothing if there is none. An interval that its handler
 // cancels does not run again.
 int32_t prHtmlWindowSetTimeout(PrHtmlWindow* window, const PrHtmlTimerHandler* handler, int32_t timeout, bool repeats);
+
+// Marks the window's event loop as performing a microtask checkpoint, or no longer, as the host runs microtasks within
+// a task: a microtask is then the currently running task, so a timer that it sets is nested in no timer
+// (html/#timer-initialisation-steps).
+void prHtmlWindowSetPerformingMicrotasks(PrHtmlWindow* window, bool performing);
 void prHtmlWindowClearTimeout(PrHtmlWindow* window, int32_t id);
 
 // Runs `handler` after `milliseconds`, and retains a copy of it until then (html/#run-steps-after-a-timeout). No id
@@ -1456,8 +1507,15 @@ double prHtmlWindowIdleTimeRemaining(const PrHtmlWindow* window, double deadline
 // reported.
 bool prHtmlWindowReportError(PrHtmlWindow* window, PrHtmlErrorEvent* event);
 
-// Dispatches `event` at the window as a trusted event (html/#notify-about-rejected-promises). Returns true if no
-// listener canceled it, which means that the rejection still needs to be reported.
+// Queues `run` with `data` as a task of the window's event loop, after the window's tasks queued before it
+// (html/#queue-a-global-task), as a binding's own steps take one. `drop` frees `data` if the window's tasks are cleared
+// before it runs, as they are as it closes.
+void prHtmlWindowQueueTask(PrHtmlWindow* window, void (*run)(void* data), void* data, void (*PR_NULLABLE drop)(void* data));
+
+// Dispatches a PromiseRejectionEvent at the window as a trusted event: an unhandledrejection
+// (html/#notify-about-rejected-promises), or a rejectionhandled (html/#the-hostpromiserejectiontracker-implementation).
+// Returns true if no listener canceled it, which for an unhandledrejection means that the rejection still needs to be
+// reported.
 bool prHtmlWindowNotifyRejection(PrHtmlWindow* window, PrHtmlPromiseRejectionEvent* event);
 
 // ---------------------------------------------------------------------------------------------------------------------

@@ -397,6 +397,112 @@ inline uint32_t encode(uint32_t codePoint, char* out) {
     return 4;
 }
 
+// Returns the number of bytes of the WTF-8 of `count` UTF-16 code units. A run of ASCII costs a test for each four
+// units.
+uint64_t utf16Size(const uint16_t* PR_NULLABLE units, uint32_t count) {
+    uint64_t size = 0;
+    uint32_t i = 0;
+    while (i < count) {
+        uint64_t four = 0;
+        if (i + 4 <= count) {
+            prMemCopy(&four, units + i, 8);
+            if ((four & 0xff80ff80ff80ff80ull) == 0) {
+                size += 4;
+                i += 4;
+                continue;
+            }
+        }
+        uint32_t unit = units[i++];
+        if (unit < 0x80) {
+            size += 1;
+        } else if (unit < 0x800) {
+            size += 2;
+        } else if (unit >= 0xd800 && unit <= 0xdbff && i < count && units[i] >= 0xdc00 && units[i] <= 0xdfff) {
+            size += 4;
+            ++i;
+        } else {
+            size += 3;
+        }
+    }
+    return size;
+}
+
+// Writes the WTF-8 of `count` UTF-16 code units to `out`, which has room for it, and returns the number of bytes. A
+// surrogate pair becomes the code point that it encodes, and a lone surrogate becomes itself.
+uint32_t fromUtf16(const uint16_t* PR_NULLABLE units, uint32_t count, char* out) {
+    uint32_t written = 0;
+    uint32_t i = 0;
+    while (i < count) {
+        uint64_t four = 0;
+        if (i + 4 <= count) {
+            prMemCopy(&four, units + i, 8);
+            if ((four & 0xff80ff80ff80ff80ull) == 0) {
+                for (uint32_t k = 0; k < 4; ++k)
+                    out[written + k] = char(units[i + k]);
+                written += 4;
+                i += 4;
+                continue;
+            }
+        }
+        uint32_t unit = units[i++];
+        if (unit >= 0xd800 && unit <= 0xdbff && i < count && units[i] >= 0xdc00 && units[i] <= 0xdfff) {
+            unit = 0x10000 + ((unit - 0xd800) << 10) + (units[i] - 0xdc00u);
+            ++i;
+        }
+        written += encode(unit, out + written);
+    }
+    return written;
+}
+
+// Returns the number of UTF-16 code units of `text`, which is well-formed WTF-8: one for each byte that starts a code
+// point, and a second for each that starts a code point past U+FFFF.
+uint32_t wtf8Units(PrStringView text) {
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(text.data);
+    uint32_t count = 0;
+    size_t at = 0;
+    for (; text.size - at >= 16; at += 16) {
+        if (highBits(bytes + at) == 0) {
+            count += 16;
+            continue;
+        }
+        for (uint32_t k = 0; k < 16; ++k)
+            count += uint32_t((bytes[at + k] & 0xc0) != 0x80) + uint32_t(bytes[at + k] >= 0xf0);
+    }
+    for (; at < text.size; ++at)
+        count += uint32_t((bytes[at] & 0xc0) != 0x80) + uint32_t(bytes[at] >= 0xf0);
+    return count;
+}
+
+// Writes the UTF-16 code units of `text`, which is well-formed WTF-8, to `out`, which has room for them, and returns
+// their number. A run of ASCII costs a test for each eight bytes.
+uint32_t toUtf16(PrStringView text, uint16_t* out) {
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(text.data);
+    uint32_t written = 0;
+    size_t at = 0;
+    while (at < text.size) {
+        uint64_t eight = 0;
+        if (text.size - at >= 8) {
+            prMemCopy(&eight, bytes + at, 8);
+            if ((eight & 0x8080808080808080ull) == 0) {
+                for (uint32_t k = 0; k < 8; ++k)
+                    out[written + k] = bytes[at + k];
+                written += 8;
+                at += 8;
+                continue;
+            }
+        }
+        uint32_t codePoint = 0;
+        at += decode<Form_Wtf8>(text, at, &codePoint);
+        if (codePoint > 0xffff) {
+            out[written++] = uint16_t(0xd800 + ((codePoint - 0x10000) >> 10));
+            out[written++] = uint16_t(0xdc00 + ((codePoint - 0x10000) & 0x3ff));
+        } else {
+            out[written++] = uint16_t(codePoint);
+        }
+    }
+    return written;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -435,54 +541,23 @@ uint32_t prWtf8Encode(uint32_t codePoint, char out[PR_NONNULL kPrUtf8MaxBytes]) 
 }
 
 uint32_t prWtf8FromUtf16(const uint16_t* PR_NULLABLE units, uint32_t count, char* PR_NULLABLE out, uint32_t capacity) {
-    // Each unit, or each surrogate pair, as its code point.
-    auto each = [&](auto visit) {
-        for (uint32_t i = 0; i < count; ++i) {
-            uint32_t unit = units[i];
-            if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < count && units[i + 1] >= 0xdc00 && units[i + 1] <= 0xdfff) {
-                visit(0x10000 + ((unit - 0xd800) << 10) + (units[i + 1] - 0xdc00u));
-                ++i;
-            } else {
-                visit(unit);
-            }
-        }
-    };
-    uint64_t size = 0;
-    each([&](uint32_t codePoint) {
-        size += codePoint < 0x80 ? 1 : codePoint < 0x800 ? 2 : codePoint < 0x10000 ? 3 : 4;
-    });
+    if (out != nullptr && uint64_t(count) * 3 <= capacity)
+        return fromUtf16(units, count, out);
+    uint64_t size = utf16Size(units, count);
     if (size >= kPrWtf8Invalid)
         return kPrWtf8Invalid;
-    if (out != nullptr && capacity >= size) {
-        uint32_t written = 0;
-        each([&](uint32_t codePoint) { written += encode(codePoint, out + written); });
-    }
+    if (out != nullptr && capacity >= size)
+        fromUtf16(units, count, out);
     return uint32_t(size);
 }
 
 uint32_t prWtf8ToUtf16(PrStringView text, uint16_t* PR_NULLABLE out, uint32_t capacity) {
-    if (prWtf8Validate(text) != text.size)
+    if (validateWtf8(text) != text.size || text.size >= kPrWtf8Invalid)
         return kPrWtf8Invalid;
-    uint64_t count = 0;
-    for (size_t at = 0; at < text.size;) {
-        uint32_t codePoint = 0;
-        at += prWtf8Decode(text, at, &codePoint);
-        count += codePoint > 0xffff ? 2 : 1;
-    }
-    if (count >= kPrWtf8Invalid)
-        return kPrWtf8Invalid;
-    if (out != nullptr && capacity >= count) {
-        uint32_t written = 0;
-        for (size_t at = 0; at < text.size;) {
-            uint32_t codePoint = 0;
-            at += prWtf8Decode(text, at, &codePoint);
-            if (codePoint > 0xffff) {
-                out[written++] = uint16_t(0xd800 + ((codePoint - 0x10000) >> 10));
-                out[written++] = uint16_t(0xdc00 + ((codePoint - 0x10000) & 0x3ff));
-            } else {
-                out[written++] = uint16_t(codePoint);
-            }
-        }
-    }
-    return uint32_t(count);
+    if (out != nullptr && capacity >= text.size)
+        return toUtf16(text, out);
+    uint32_t count = wtf8Units(text);
+    if (out != nullptr && capacity >= count)
+        toUtf16(text, out);
+    return count;
 }

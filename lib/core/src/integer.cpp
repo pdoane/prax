@@ -198,3 +198,26 @@ size_t prU64ParsePrefix(const char* data, size_t size, uint64_t* out, uint32_t r
         return parseDigits<16>(data, size, out, radix);
     return parseDigits<0>(data, size, out, radix);
 }
+
+bool prI64Parse(const char* data, size_t size, int64_t* out, uint32_t radix) {
+    int64_t value = 0;
+    if (size == 0 || prI64ParsePrefix(data, size, &value, radix) != size)
+        return false;
+    *out = value;
+    return true;
+}
+
+size_t prI64ParsePrefix(const char* data, size_t size, int64_t* out, uint32_t radix) {
+    size_t sign = size > 0 && (data[0] == '-' || data[0] == '+') ? 1 : 0;
+    uint64_t magnitude = 0;
+    size_t digits = prU64ParsePrefix(data + sign, size - sign, &magnitude, radix);
+    if (digits == 0)
+        return 0;
+    // The magnitude of INT64_MIN is one past INT64_MAX's.
+    constexpr uint64_t kMaxMagnitude = uint64_t(INT64_MAX);
+    if (sign == 1 && data[0] == '-')
+        *out = magnitude > kMaxMagnitude ? INT64_MIN : -int64_t(magnitude);
+    else
+        *out = magnitude > kMaxMagnitude ? INT64_MAX : int64_t(magnitude);
+    return sign + digits;
+}

@@ -56,10 +56,17 @@ Array<uint8_t> encodeMovie() {
             return {};
         [writer startSessionAtSourceTime:kCMTimeZero];
         for (int32_t i = 0; i < kFrames; ++i) {
-            while (!input.readyForMoreMediaData)
+            // A writer that fails, as one may when the system's encoders are all in use, is never ready for more.
+            while (!input.readyForMoreMediaData && writer.status == AVAssetWriterStatusWriting)
                 prThreadSleep(1);
+            if (writer.status != AVAssetWriterStatusWriting) {
+                MESSAGE("the movie's writer failed: ", writer.error.description.UTF8String);
+                return {};
+            }
+            // Each frame has a buffer of its own: the adaptor's pool belongs to the writer, which may tear it down from
+            // another thread as it fails.
             CVPixelBufferRef buffer = nullptr;
-            CVPixelBufferPoolCreatePixelBuffer(nullptr, adaptor.pixelBufferPool, &buffer);
+            CVPixelBufferCreate(nullptr, kWidth, kHeight, kCVPixelFormatType_32BGRA, nullptr, &buffer);
             if (buffer == nullptr)
                 return {};
             CVPixelBufferLockBaseAddress(buffer, 0);
@@ -75,8 +82,12 @@ Array<uint8_t> encodeMovie() {
                 }
             }
             CVPixelBufferUnlockBaseAddress(buffer, 0);
-            [adaptor appendPixelBuffer:buffer withPresentationTime:CMTimeMake(i, kFramesPerSecond)];
+            bool appended = [adaptor appendPixelBuffer:buffer withPresentationTime:CMTimeMake(i, kFramesPerSecond)];
             CVPixelBufferRelease(buffer);
+            if (!appended) {
+                MESSAGE("the movie's writer refused a frame: ", writer.error.description.UTF8String);
+                return {};
+            }
         }
         [input markAsFinished];
         dispatch_semaphore_t done = dispatch_semaphore_create(0);

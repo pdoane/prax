@@ -8,9 +8,11 @@
 #include "pr/alloc.h"
 #include "pr/ascii.h"
 #include "pr/assert.h"
+#include "pr/base64.h"
 #include "pr/charset.h"
 #include "pr/css.h"
 #include "pr/css_animations.h"
+#include "pr/css_intersection_observer.h"
 #include "pr/css_presentation.h"
 #include "pr/dom_xml.h"
 #include "pr/float.h"
@@ -70,6 +72,7 @@ struct PreparedScript {
     bool ready;                 // html/#ready-to-be-parser-executed: its source is available, or its fetch failed
     bool fetching;              // true while a fetch of its source refers to it
     bool released;              // true once nothing waits for it to run; its fetch frees it when answered
+    bool moduleFailed;          // a module script's graph failed to fetch, as it stood once the script was ready
     HtmlModuleIndex module;     // a module script's module, the root of its graph
     uint32_t line;
     uint32_t column;
@@ -195,12 +198,14 @@ void unlinkFetch(HtmlFetch* fetch) {
     PrHtmlPage* page = fetch->page;
     if (page == nullptr)
         return;
-    for (HtmlFetch** at = &page->fetches; *at != nullptr; at = &(*at)->next) {
-        if (*at == fetch) {
-            *at = fetch->next;
-            break;
-        }
-    }
+    if (fetch->previous != nullptr)
+        fetch->previous->next = fetch->next;
+    else
+        page->fetches = fetch->next;
+    if (fetch->next != nullptr)
+        fetch->next->previous = fetch->previous;
+    fetch->next = nullptr;
+    fetch->previous = nullptr;
     if (fetch->delaysLoad)
         --page->delayingFetches;
     fetch->page = nullptr;
@@ -223,6 +228,7 @@ void releaseFetch(HtmlFetch* fetch) {
     prRawStringReset(&fetch->referrer);
     prRawStringReset(&fetch->method);
     resetHeaders(&fetch->requestHeaders);
+    prRawStringReset(&fetch->urlAuthorization);
     fetch->requestBody.reset();
     resetHeaders(&fetch->responseHeaders);
     fetch->body.reset();
@@ -240,7 +246,7 @@ void releaseFetch(HtmlFetch* fetch) {
 
 // Passes a script's fetch's response to its callback, filtered as its type says (fetch/#concept-filtered-response).
 void completeScriptFetch(HtmlFetch* fetch) {
-    PrFetchResponse response{.status = fetch->status, .type = fetch->responseType};
+    PrFetchResult response{.status = fetch->status, .type = fetch->responseType};
     RawArray<PrFetchHeader> headers;
     PrTextBuffer exposed = {};
     bool opaque = fetch->responseType == PrFetchResponseType_Opaque ||
@@ -394,7 +400,7 @@ void dropFetch(void* data) {
     if (fetch->drop != nullptr)
         fetch->drop(fetch->data);
     if (fetch->scriptDone != nullptr && !fetch->cancelled) {
-        PrFetchResponse lost{.status = PrStatus_Lost};
+        PrFetchResult lost{.status = PrStatus_Lost};
         fetch->scriptDone(fetch->data, &lost);
     }
     if (fetch->answered) {
@@ -679,6 +685,7 @@ void beginOnLoop(void* PR_NULLABLE data) {
         .referrer = prRawStringView(&fetch->referrer),
         .referrerPolicy = fetch->referrerPolicy,
         .embedderPolicy = fetch->embedderPolicy,
+        .authorization = prRawStringView(&fetch->urlAuthorization),
     };
     PrStatus status = prFetchCreate(fetch->fetcher, &desc, fetchEvent, fetch, &fetch->fetch);
     headers.reset();
@@ -738,6 +745,8 @@ HtmlFetch* createFetch(PrHtmlPage* page, PrStringView url, DomFetchDestination d
     HtmlFetch* fetch = allocZeroed<HtmlFetch>();
     fetch->page = page;
     fetch->next = page->fetches;
+    if (page->fetches != nullptr)
+        page->fetches->previous = fetch;
     page->fetches = fetch;
     ++page->fetchesStarted;
     if (settings.delaysLoad)
@@ -970,10 +979,16 @@ void fetchModule(PrHtmlPage* page, HtmlModuleIndex index) {
 }
 
 // Returns the module of the map at `url` with the module type `type`, which is added if the map lacks it. A module that
-// is added appends its index to `added`, and its fetch is the caller's to start.
+// is added appends its index to `added`, and its fetch is the caller's to start. A module whose fetch failed is not
+// kept (html/#fetch-a-single-module-script), so it is fetched again, as one that is added is.
 HtmlModuleIndex addModule(PrHtmlPage* page, PrStringView url, PrHtmlModuleType type, PrFetchCredentials credentials,
         RawArray<HtmlModuleIndex>* added) {
     HtmlModuleIndex index = findModule(page, url, type);
+    if (index != kArrayMissing && page->modules.data[index].state == HtmlModuleState_Failed) {
+        page->modules.data[index].state = HtmlModuleState_Fetching;
+        page->modules.data[index].credentials = credentials;
+        added->push(index);
+    }
     if (index != kArrayMissing)
         return index;
     index = page->modules.count;
@@ -1030,9 +1045,10 @@ void settleModules(PrHtmlPage* page) {
         }
         page->moduleWaits.erase(i);
         --end;
-        if (wait.script != nullptr)
+        if (wait.script != nullptr) {
             wait.script->ready = true;
-        else
+            wait.script->moduleFailed = state == HtmlModuleState_Failed;
+        } else
             wait.done(wait.context, state == HtmlModuleState_Parsed ? PrStatus_Ok : PrStatus_NotFound);
     }
 }
@@ -1047,7 +1063,9 @@ void settleModulesTask(void* data) {
 // Makes `script` wait for the graph at `root`. The script is ready at once if the graph is fetched.
 void waitForModules(PrHtmlPage* page, PreparedScript* script, HtmlModuleIndex root) {
     script->module = root;
-    script->ready = moduleGraphState(page, root) != HtmlModuleState_Fetching;
+    HtmlModuleState state = moduleGraphState(page, root);
+    script->ready = state != HtmlModuleState_Fetching;
+    script->moduleFailed = state == HtmlModuleState_Failed;
     if (!script->ready)
         page->moduleWaits.push(HtmlModuleWait{.root = root, .script = script});
 }
@@ -1072,9 +1090,9 @@ void dropModules(PrHtmlPage* page) {
 PrStatus executeScript(PrHtmlPage* page, const PreparedScript* prepared) {
     htmlUnblockRendering(prepared->element);
     bool module = prepared->kind == PrHtmlScriptKind_Module;
-    bool failed = prRawStringIsNull(&prepared->source);
-    if (module)
-        failed = moduleGraphState(page, prepared->module) == HtmlModuleState_Failed;
+    // A module script's result is its graph's as it settled (html/#fetch-the-descendants-of-and-link-a-module-script):
+    // a failed module that another graph fetches again since is no module of this one's.
+    bool failed = module ? prepared->moduleFailed : prRawStringIsNull(&prepared->source);
     if (failed) {
         domEventFire(prepared->element, "error");
         return PrStatus_Ok;
@@ -1326,6 +1344,12 @@ PrStatus prepareScriptAt(PrHtmlPage* page, PrDomElement* element, uint32_t line,
     return status;
 }
 
+// The status of a parser's script that ran: Lost if the script's browsing context went meanwhile, as the removal of its
+// iframe makes it go, whose document parses no further (html/#abort-a-parser).
+PrStatus stopIfDiscarded(const PrHtmlPage* page, PrStatus status) {
+    return status == PrStatus_Ok && page->discarded ? PrStatus_Lost : status;
+}
+
 // The HTML parser's scripting hook. The script text starts at the parser's script start.
 PrStatus prepareScript(void* context, PrDomElement* element) {
     PrHtmlPage* page = static_cast<PrHtmlPage*>(context);
@@ -1335,7 +1359,7 @@ PrStatus prepareScript(void* context, PrDomElement* element) {
         domAgentCheckpoint(page->window->agent);
     htmlInputPosition(htmlInputText(&page->parser.tokenizer), &page->locationAt, page->parser.scriptStart, &page->line,
         &page->column);
-    return prepareScriptAt(page, element, page->line, page->column);
+    return stopIfDiscarded(page, prepareScriptAt(page, element, page->line, page->column));
 }
 
 // The document host's preparation of a script that no parser inserted, once it is connected or changes while connected.
@@ -1348,7 +1372,8 @@ void prepareConnectedScript(void* PR_NULLABLE context, PrDomElement* element) {
 
 // The XML parser's scripting hook.
 PrStatus prepareXmlScript(void* context, PrDomElement* element, uint32_t line, uint32_t column) {
-    return prepareScriptAt(static_cast<PrHtmlPage*>(context), element, line, column);
+    PrHtmlPage* page = static_cast<PrHtmlPage*>(context);
+    return stopIfDiscarded(page, prepareScriptAt(page, element, line, column));
 }
 
 void queueTask(void* PR_NULLABLE context, void (*run)(void* data), void* data, void (*PR_NULLABLE drop)(void* data)) {
@@ -1359,12 +1384,9 @@ void queueDelayingTask(void* PR_NULLABLE context, void (*run)(void* data), void*
     htmlWindowQueueTask(static_cast<PrHtmlPage*>(context)->window, run, data, drop, true);
 }
 
-bool queueMicrotask(void* PR_NULLABLE context, void (*run)(void* data), void* data) {
+bool queueMicrotask(void* PR_NULLABLE context, void (*run)(void* data), void (*drop)(void* data), void* data) {
     PrHtmlPage* page = static_cast<PrHtmlPage*>(context);
-    if (page->host.microtask == nullptr)
-        return false;
-    page->host.microtask(page->host.context, page, run, data);
-    return true;
+    return page->host.microtask != nullptr && page->host.microtask(page->host.context, page, run, drop, data);
 }
 
 bool compileHandler(void* PR_NULLABLE context, PrDomEventTarget* target, PrDomElement* element,
@@ -1827,6 +1849,25 @@ void frameBlankTask(void* data) {
     dropEmbedFetch(fetch);
 }
 
+// Navigates an iframe to the srcdoc document whose source the fetch holds in place of a URL. The document replaces the
+// initial about:blank in its window, which is of the same origin, as the first navigation of a browsing context keeps
+// its window (html/#initialise-the-document-object).
+void frameSrcdocTask(void* data) {
+    EmbedFetch* fetch = static_cast<EmbedFetch*>(data);
+    if (isCurrent(fetch) && inWindow(fetch->page, fetch->element)) {
+        PrHtmlWindow* window = htmlFrameWindow(fetch->element);
+        PrHtmlPage* child = window != nullptr ? htmlDocumentPage(window->document) : nullptr;
+        if (child != nullptr && child->initialBlank) {
+            child->awaitingSource = false;
+            PrHtmlResponseHeaders headers{};
+            prHtmlPageLoad(child, prRawStringView(&fetch->url), "about:srcdoc", &headers);
+        } else {
+            commitFrame(fetch, prRawStringView(&fetch->url), "about:srcdoc", PrHtmlResponseHeaders{});
+        }
+    }
+    dropEmbedFetch(fetch);
+}
+
 // Returns true if `url` is, ignoring fragments, the URL of the page's document or of a document around it. A nested
 // document with such a URL would hold another copy of its container, without end (html/#process-the-iframe-attributes).
 bool loadsItself(const PrHtmlPage* page, const PrUrl* url) {
@@ -1853,6 +1894,111 @@ bool isBlank(const PrUrl* url) {
 // Returns true if `url` is about:srcdoc (html/#about:srcdoc).
 bool isSrcdoc(const PrUrl* url) {
     return prUrlScheme(url) == "about" && prUrlPath(url) == "srcdoc" && prUrlQuery(url).data == nullptr;
+}
+
+// The will lazy load element steps (html/#will-lazy-load-element-steps) of an img or an iframe: its loading attribute
+// is in the Lazy state, and scripting is enabled for it.
+bool willLazyLoad(const PrHtmlPage* page, const PrDomElement* element) {
+    return (element->tag == PrDomTag_Img || element->tag == PrDomTag_Iframe) && page->host.execute != nullptr &&
+        prAsciiEqualsFold(domAttributeValue(element, "loading"), "lazy");
+}
+
+// Stops an element's wait to load lazily, if it waits, and returns its request and the request's referrer policy, which
+// the caller resets.
+PrRawString stopLazyLoad(PrHtmlPage* page, PrDomElement* element, PrRawString* PR_NULLABLE referrerPolicy = nullptr) {
+    DomElementState* state = domElementState(element);
+    PrRawString request = state->lazyRequest;
+    state->lazyRequest = prRawStringNull();
+    state->lazySrcdoc = false;
+    if (referrerPolicy != nullptr)
+        *referrerPolicy = state->lazyReferrerPolicy;
+    else
+        prRawStringReset(&state->lazyReferrerPolicy);
+    state->lazyReferrerPolicy = prRawStringNull();
+    if (!prRawStringIsNull(&request) && page->lazyLoadObserver != nullptr)
+        prCssIntersectionObserverUnobserve(page->lazyLoadObserver, element);
+    return request;
+}
+
+void fetchImage(PrHtmlPage* page, PrDomElement* element, PrStringView request, PrStringView referrerPolicy,
+    bool delaysLoad);
+void navigateFrame(PrHtmlPage* page, PrDomElement* element, PrStringView url, PrStringView referrerPolicy);
+
+// Navigates an iframe that holds its initial about:blank to its srcdoc document, in a task of its own, as a navigation
+// is (html/#navigate), so that the script that set srcdoc, or inserted the iframe, runs to its end first. The load of
+// the iframe's document waits for it.
+void navigateSrcdoc(PrHtmlPage* page, PrDomElement* element) {
+    PrHtmlWindow* frame = htmlFrameWindow(element);
+    if (PrHtmlPage* child = frame != nullptr ? htmlDocumentPage(frame->document) : nullptr)
+        child->awaitingSource = true;
+    EmbedFetch* document = newEmbedFetch(page, element, prRawStringCopy(domAttributeValue(element, "srcdoc")));
+    htmlWindowQueueTask(page->window, frameSrcdocTask, document, dropEmbedFetch, true);
+}
+
+// The lazy load resumption steps of an element that waited (html/#lazy-load-resumption-steps): an image's fetch starts,
+// and an iframe's navigation, with the referrer policy that the element had as it began to wait.
+void resumeLazyLoad(PrHtmlPage* page, PrDomElement* element) {
+    PrRawString referrerPolicy = prRawStringNull();
+    bool srcdoc = domElementState(element)->lazySrcdoc;
+    PrRawString request = stopLazyLoad(page, element, &referrerPolicy);
+    if (!prRawStringIsNull(&request) && srcdoc)
+        navigateSrcdoc(page, element);
+    else if (!prRawStringIsNull(&request) && element->tag == PrDomTag_Iframe)
+        navigateFrame(page, element, prRawStringView(&request), prRawStringView(&referrerPolicy));
+    else if (!prRawStringIsNull(&request))
+        fetchImage(page, element, prRawStringView(&request), prRawStringView(&referrerPolicy), false);
+    prRawStringReset(&request);
+    prRawStringReset(&referrerPolicy);
+}
+
+// Delivers the lazy load intersection observer's entries: each image that nears the viewport resumes its load. An entry
+// that the observer queued for an element before another document adopted it (embedAdoptedAway) is not this page's.
+void lazyLoadIntersected(void* PR_NULLABLE context, PrCssIntersectionObserver* observer) {
+    PrHtmlPage* page = static_cast<PrHtmlPage*>(context);
+    PrCssIntersectionObserverEntry entries[16];
+    for (uint32_t count = 0; (count = prCssIntersectionObserverTakeRecords(observer, entries, countOf(entries))) != 0;) {
+        for (uint32_t i = 0; i < count; ++i) {
+            if (entries[i].isIntersecting && entries[i].target->document == page->window->document)
+                resumeLazyLoad(page, entries[i].target);
+            prDomNodeRelease(prDomElementAsNode(entries[i].target));
+        }
+    }
+}
+
+// Makes an image or an iframe wait to load `request` until it nears the viewport
+// (html/#start-intersection-observing-a-lazy-loading-element).
+void startLazyLoad(PrHtmlPage* page, PrDomElement* element, PrStringView request) {
+    if (page->lazyLoadObserver == nullptr) {
+        // The lazy load root margin and scroll margin are the user agent's (html/#lazy-load-root-margin): images load
+        // as they near the viewport, or the viewport of a scroller that they are in, from well before they show.
+        PrCssIntersectionObserverInit init = prCssIntersectionObserverInitDefault();
+        init.rootMargin = "1250px";
+        init.scrollMargin = "1250px";
+        PrCssIntersectionCallback callback = {.invoke = lazyLoadIntersected, .context = page};
+        prCssIntersectionObserverCreate(element->document, &init, &callback, &page->lazyLoadObserver);
+    }
+    DomElementState* state = domElementState(element);
+    state->lazyRequest = prRawStringCopy(request);
+    state->lazyReferrerPolicy = prRawStringCopy(domAttributeValue(element, "referrerpolicy"));
+    prCssIntersectionObserverObserve(page->lazyLoadObserver, element);
+}
+
+// Navigates an iframe that holds its initial about:blank to `url`, an absolute URL, with the referrer policy that
+// `referrerPolicy` names, which its document's load waits for.
+void navigateFrame(PrHtmlPage* page, PrDomElement* element, PrStringView url, PrStringView referrerPolicy) {
+    PrHtmlWindow* frame = htmlFrameWindow(element);
+    if (PrHtmlPage* child = frame != nullptr ? htmlDocumentPage(frame->document) : nullptr)
+        child->awaitingSource = true;
+    PrUrl* resolved = nullptr;
+    if (prUrlCreate(url, nullptr, PrCharset_Utf8, &resolved) != PrStatus_Ok)
+        return;
+    EmbedFetch* fetch = newEmbedFetch(page, element, prRawStringCopy(url));
+    PrRawString request = prUrlSerialize(resolved, PrUrlSerialization_ExcludeFragment);
+    startFetch(page, prRawStringView(&request), DomFetchDestination_Document,
+        element->tag == PrDomTag_Frame ? PrFetchInitiator_Frame : PrFetchInitiator_Iframe, referrerPolicy,
+        fetchSettingsOf(DomFetchDestination_Document, DomCorsSettings_NoCors), frameFetched, fetch, dropEmbedFetch);
+    prRawStringReset(&request);
+    prUrlDestroy(resolved);
 }
 
 // Handles a change to an iframe's frame (html/#the-iframe-element). An iframe connected in the window's document
@@ -1885,13 +2031,23 @@ void frameChanged(PrHtmlPage* page, PrDomElement* element) {
         return;
     }
     ++domElementState(element)->generation;
+    PrRawString waited = stopLazyLoad(page, element);
+    prRawStringReset(&waited);
     dropFrame(page, element);
     if (!inWindow(page, element)) {
         prUrlDestroy(resolved);
         return;
     }
     if (srcdoc.data != nullptr) {
-        attachFrame(page, element, srcdoc, "about:srcdoc", PrHtmlResponseHeaders{});
+        // The srcdoc document replaces the initial about:blank, unless the iframe loads lazily, which shows the initial
+        // about:blank until it nears the viewport (html/#process-the-iframe-attributes).
+        attachFrame(page, element, "", "about:blank", PrHtmlResponseHeaders{}, FrameDocument_InitialBlank);
+        if (willLazyLoad(page, element)) {
+            startLazyLoad(page, element, "about:srcdoc");
+            domElementState(element)->lazySrcdoc = true;
+        } else {
+            navigateSrcdoc(page, element);
+        }
     } else if (initialInsertion && (!parsed || isBlank(resolved))) {
         PrRawString href = parsed ? prUrlSerialize(resolved, PrUrlSerialization_Whole) : prRawStringCopy("about:blank");
         attachFrame(page, element, "", prRawStringView(&href), PrHtmlResponseHeaders{}, FrameDocument_InitialBlank);
@@ -1903,15 +2059,14 @@ void frameChanged(PrHtmlPage* page, PrDomElement* element) {
         EmbedFetch* blank = newEmbedFetch(page, element, prUrlSerialize(resolved, PrUrlSerialization_Whole));
         htmlWindowQueueTask(page->window, frameBlankTask, blank, dropEmbedFetch);
     } else if (parsed && !loadsItself(page, resolved)) {
+        // A lazy iframe shows its initial about:blank until it nears the viewport, and its document's load waits not.
         attachFrame(page, element, "", "about:blank", PrHtmlResponseHeaders{}, FrameDocument_InitialBlank);
-        page->children.data[page->children.count - 1]->awaitingSource = true;
-        EmbedFetch* fetch = newEmbedFetch(page, element, prUrlSerialize(resolved, PrUrlSerialization_Whole));
-        PrRawString request = prUrlSerialize(resolved, PrUrlSerialization_ExcludeFragment);
-        startFetch(page, prRawStringView(&request), DomFetchDestination_Document,
-            element->tag == PrDomTag_Frame ? PrFetchInitiator_Frame : PrFetchInitiator_Iframe,
-            domAttributeValue(element, "referrerpolicy"),
-            fetchSettingsOf(DomFetchDestination_Document, DomCorsSettings_NoCors), frameFetched, fetch, dropEmbedFetch);
-        prRawStringReset(&request);
+        PrRawString url = prUrlSerialize(resolved, PrUrlSerialization_Whole);
+        if (willLazyLoad(page, element))
+            startLazyLoad(page, element, prRawStringView(&url));
+        else
+            navigateFrame(page, element, prRawStringView(&url), domAttributeValue(element, "referrerpolicy"));
+        prRawStringReset(&url);
     } else {
         attachFrame(page, element, "", "about:blank", PrHtmlResponseHeaders{});
     }
@@ -2077,8 +2232,10 @@ bool decodeSettles(PrHtmlWindow* window, HtmlImageDecode& decode) {
             decode.available && state->image == PrDomImageState_CompletelyAvailable && !state->imageFetching &&
             prRawStringView(&state->imageUrl) == prRawStringView(&decode.url))
         decode.generation = state->generation;
-    // The decode keeps waiting while the fetch of its request has not answered.
-    if (state != nullptr && state->generation == decode.generation && state->imageFetching)
+    // The decode keeps waiting while the fetch of its request has not answered, or has not begun because the image
+    // waits to load lazily, whose request is unavailable until it does (html/#dom-img-decode).
+    if (state != nullptr && state->generation == decode.generation &&
+            (state->imageFetching || !prRawStringIsNull(&state->lazyRequest)))
         return false;
     if (state == nullptr || state->generation != decode.generation || state->image == PrDomImageState_Broken) {
         settleDecode(decode, false);
@@ -2139,12 +2296,21 @@ const HtmlAvailableImage* PR_NULLABLE availableImage(const PrHtmlPage* page, PrS
     return nullptr;
 }
 
+void dropImageRequests(PrHtmlPage* page);
+
 void dropAvailableImages(PrHtmlPage* page) {
     for (uint32_t i = 0; i < page->availableImages.count; ++i) {
         prRawStringReset(&page->availableImages.data[i].url);
         prBlobRelease(page->availableImages.data[i].bytes);
     }
     page->availableImages.reset();
+    dropImageRequests(page);
+    // The images that waited to load lazily wait for nothing of a document that has gone.
+    if (page->lazyLoadObserver != nullptr) {
+        prCssIntersectionObserverDisconnect(page->lazyLoadObserver);
+        prCssIntersectionObserverRelease(page->lazyLoadObserver);
+        page->lazyLoadObserver = nullptr;
+    }
 }
 
 void imageFetched(void* PR_NULLABLE data, const DomFetchResult* result) {
@@ -2172,9 +2338,9 @@ void imageFetched(void* PR_NULLABLE data, const DomFetchResult* result) {
             state->image = PrDomImageState_CompletelyAvailable;
             state->imageCrossOrigin = result->opaque;
         }
-        // An image that does not decode is broken (html/#img-error), whether or not its dimensions were read, because
-        // no part of it can show.
-        if (!showImage(fetch->page, fetch->element, loaded ? domFetchText(result) : PrStringView{})) {
+        // An image that does not load, or does not decode, is broken (html/#img-error), whether or not its dimensions
+        // were read, because no part of it can show.
+        if (!showImage(fetch->page, fetch->element, loaded ? domFetchText(result) : PrStringView{}) || !loaded) {
             loaded = false;
             breakImage(fetch->element);
         }
@@ -2186,6 +2352,95 @@ void imageFetched(void* PR_NULLABLE data, const DomFetchResult* result) {
     htmlImagesQueue(window);
 }
 
+// Starts the fetch of an image's current request, `request`, with the referrer policy that `referrerPolicy` names,
+// which the image's load event waits for, and its document's too if `delaysLoad`: a lazily loaded image delays no load
+// (html/#delay-the-load-event).
+void fetchImage(PrHtmlPage* page, PrDomElement* element, PrStringView request, PrStringView referrerPolicy,
+        bool delaysLoad) {
+    DomElementState* state = domElementState(element);
+    EmbedFetch* fetch = newEmbedFetch(page, element, prRawStringCopy(prRawStringView(&state->imageUrl)));
+    state->imageFetching = true;
+    FetchSettings settings = fetchSettingsOf(DomFetchDestination_Image, corsOf(element));
+    settings.delaysLoad = settings.delaysLoad && delaysLoad;
+    startFetch(page, request, DomFetchDestination_Image,
+        element->tag == PrDomTag_Input ? PrFetchInitiator_Input : PrFetchInitiator_Img, referrerPolicy, settings,
+        imageFetched, fetch, dropEmbedFetch);
+}
+
+// Fetches an image's current request, or makes it wait to load lazily: the rest of html/#update-the-image-data after
+// its microtask (HtmlImageRequest).
+void requestImageNow(PrHtmlPage* page, PrDomElement* element, PrStringView request) {
+    // The request, of the URL that the document's base gave as the update began, waits for the image to near the
+    // viewport, and its document's load waits not.
+    if (willLazyLoad(page, element))
+        startLazyLoad(page, element, request);
+    else
+        fetchImage(page, element, request, domAttributeValue(element, "referrerpolicy"), true);
+}
+
+void imageRequestRun(void* data) {
+    HtmlImageRequest* queued = static_cast<HtmlImageRequest*>(data);
+    PrDomElement* element = queued->element;
+    if (PrHtmlPage* page = queued->page) {
+        // The last request takes its place.
+        HtmlImageRequest* last = page->imageRequests.data[--page->imageRequests.count];
+        page->imageRequests.data[queued->at] = last;
+        last->at = queued->at;
+        if (element->state != nullptr && element->state->generation == queued->generation)
+            requestImageNow(page, element, prRawStringView(&queued->request));
+        // The fetch, if the request started one, delays the load in its place.
+        --page->delayingFetches;
+        queueAdvance(page);
+    }
+    prRawStringReset(&queued->request);
+    domNodeUnhold(element);
+    prMemoryFree(queued);
+}
+
+// An image's request whose microtask never runs, as the engine goes first: it fetches nothing, and delays nothing.
+void imageRequestDropped(void* data) {
+    HtmlImageRequest* queued = static_cast<HtmlImageRequest*>(data);
+    if (PrHtmlPage* page = queued->page) {
+        HtmlImageRequest* last = page->imageRequests.data[--page->imageRequests.count];
+        page->imageRequests.data[queued->at] = last;
+        last->at = queued->at;
+        --page->delayingFetches;
+        queueAdvance(page);
+    }
+    prRawStringReset(&queued->request);
+    domNodeUnhold(queued->element);
+    prMemoryFree(queued);
+}
+
+// Queues an image's request for its microtask, and delays its document's load event until then
+// (html/#update-the-image-data), as the fetch that may follow delays it.
+void requestImage(PrHtmlPage* page, PrDomElement* element, PrStringView request) {
+    HtmlImageRequest* queued = allocZeroed<HtmlImageRequest>();
+    domNodeHold(element);
+    *queued = {
+        .page = page,
+        .element = element,
+        .generation = domElementState(element)->generation,
+        .at = page->imageRequests.count,
+        .request = prRawStringCopy(request),
+    };
+    page->imageRequests.push(queued);
+    ++page->delayingFetches;
+    // A page without script has no microtasks, nor lazy loading, and fetches at once.
+    if (!queueMicrotask(page, imageRequestRun, imageRequestDropped, queued))
+        imageRequestRun(queued);
+}
+
+// Lets the image requests that wait for their microtasks go with the page's document: they fetch nothing, and delay
+// nothing.
+void dropImageRequests(PrHtmlPage* page) {
+    for (HtmlImageRequest* queued : page->imageRequests) {
+        queued->page = nullptr;
+        --page->delayingFetches;
+    }
+    page->imageRequests.reset();
+}
+
 // html/#update-the-image-data for an img or an image button whose source is `source`, which is its src attribute, or
 // the null view if it has none. An image that the document has already fetched is shown at once. Any other image is
 // fetched at once. Its load or error event waits for a task. Starts the request of the image `source` with the pixel
@@ -2194,6 +2449,8 @@ void updateImage(PrHtmlPage* page, PrDomElement* element, PrStringView source, d
     DomElementState* state = domElementState(element);
     ++state->generation;
     state->imageFetching = false;
+    PrRawString waited = stopLazyLoad(page, element);
+    prRawStringReset(&waited);
     state->density = density;
     prRawStringReset(&state->imageUrl);
     state->image = PrDomImageState_Broken;
@@ -2209,6 +2466,9 @@ void updateImage(PrHtmlPage* page, PrDomElement* element, PrStringView source, d
     }
     PrUrl* url = nullptr;
     if (domDocumentParseUrl(element->document, source, &url) == PrStatus_Ok) {
+        // The request is unavailable until its image arrives, or while it waits to load lazily, so the image is not
+        // complete (html/#dom-img-complete).
+        state->image = PrDomImageState_Unavailable;
         state->imageUrl = prUrlSerialize(url, PrUrlSerialization_Whole);
         PrRawString request = prUrlSerialize(url, PrUrlSerialization_ExcludeFragment);
         if (const HtmlAvailableImage* available = availableImage(page, prRawStringView(&request), corsOf(element))) {
@@ -2222,12 +2482,7 @@ void updateImage(PrHtmlPage* page, PrDomElement* element, PrStringView source, d
                 breakImage(element);
             queueImageEvent(page, element, !decodes);
         } else {
-            EmbedFetch* fetch = newEmbedFetch(page, element, prUrlSerialize(url, PrUrlSerialization_Whole));
-            state->imageFetching = true;
-            startFetch(page, prRawStringView(&request), DomFetchDestination_Image,
-                element->tag == PrDomTag_Input ? PrFetchInitiator_Input : PrFetchInitiator_Img,
-                domAttributeValue(element, "referrerpolicy"),
-                fetchSettingsOf(DomFetchDestination_Image, corsOf(element)), imageFetched, fetch, dropEmbedFetch);
+            requestImage(page, element, prRawStringView(&request));
         }
         prRawStringReset(&request);
     } else {
@@ -2402,6 +2657,9 @@ void embedChanged(void* PR_NULLABLE context, PrDomElement* element, PrStringView
                 frameChanged(page, element);
             else if (attribute == "name")
                 frameNameChanged(element);
+            // An iframe that leaves the Lazy state loads now (html/#attr-iframe-loading).
+            else if (attribute == "loading" && !willLazyLoad(page, element))
+                resumeLazyLoad(page, element);
             return;
         case PrDomTag_Object:
             if (connection || attribute == "data" || attribute == "type")
@@ -2422,6 +2680,9 @@ void embedChanged(void* PR_NULLABLE context, PrDomElement* element, PrStringView
             bool requested = attribute == "src" || attribute == "srcset" || attribute == "sizes" || attribute == "crossorigin";
             if (connection ? fresh || pictured : requested)
                 updateImageSource(page, element);
+            // An image that leaves the Lazy state loads now (html/#attr-img-loading).
+            else if (attribute == "loading" && !willLazyLoad(page, element))
+                resumeLazyLoad(page, element);
             return;
         }
         case PrDomTag_Source: {
@@ -2463,6 +2724,14 @@ void embedRemoved(void* PR_NULLABLE context, PrDomElement* element, PrDomNode* o
 void embedAdopted(void* PR_NULLABLE context, PrDomElement* element) {
     if (domIsHtml(element, PrDomTag_Img))
         updateImageSource(static_cast<PrHtmlPage*>(context), element);
+}
+
+// Handles the adoption of embedded content by another document. An element that waits to load lazily waits no more on
+// this page's lazy load intersection observer, which would keep it and its new document.
+void embedAdoptedAway(void* PR_NULLABLE context, PrDomElement* element) {
+    PrHtmlPage* page = static_cast<PrHtmlPage*>(context);
+    if (page->lazyLoadObserver != nullptr)
+        prCssIntersectionObserverUnobserve(page->lazyLoadObserver, element);
 }
 
 // Sets the width and height media features to `extent` (mediaqueries-5/#width, mediaqueries-5/#height).
@@ -2581,7 +2850,11 @@ void openParser(PrHtmlPage* page) {
 // Prepares the context's XML parser for the window's document. The parser runs the scripts that it closes if the host
 // runs scripts.
 void startXmlParser(PrHtmlPage* page) {
-    DomXmlScripting scripting = {page, page->host.execute != nullptr ? prepareXmlScript : nullptr};
+    DomXmlScripting scripting = {
+        .context = page,
+        .run = page->host.execute != nullptr ? prepareXmlScript : nullptr,
+        .fragment = false,
+    };
     domXmlBuilderInit(&page->xml, page->window->document, scripting, htmlXhtmlEntities());
 }
 
@@ -2662,7 +2935,7 @@ void continueEnd(PrHtmlPage* page) {
             return;
         }
         page->deferred.erase(0);
-        page->endStatus = executeScript(page, script);
+        page->endStatus = stopIfDiscarded(page, executeScript(page, script));
         releaseScript(script);
     }
     if (!page->contentLoaded) {
@@ -2672,18 +2945,20 @@ void continueEnd(PrHtmlPage* page) {
             domEventFire(document, "DOMContentLoaded", {.bubbles = true});
             htmlPerformanceLoadMoment(page->window, PrHtmlPerformanceMoment_DomContentLoadedEventEnd);
         }
-        if (page->endStatus == PrStatus_Ok && page->settleAtEnd && page->host.settle != nullptr) {
+        // A page discarded before now, or by a listener of DOMContentLoaded, ends without the steps that run its script
+        // and without its load, whose tasks a discarded browsing context never runs.
+        if (page->endStatus == PrStatus_Ok && !page->discarded && page->settleAtEnd && page->host.settle != nullptr) {
             page->settling = true;
             page->endStatus = page->host.settle(page->host.context, page);
             page->settling = false;
         }
     }
-    if (page->endStatus == PrStatus_Ok)
+    if (page->endStatus == PrStatus_Ok && !page->discarded)
         htmlWindowRunLoadDelaying(page->window);
     // The document's content asks for the downloadable fonts that it uses once it is styled and laid out, and a font
     // that it asks for while it loads delays its load event, so that a script that runs at load measures the fonts that
     // the document uses rather than their fallbacks (css-fonts-4/#font-face-loading).
-    if (page->endStatus == PrStatus_Ok && page->presentation != nullptr) {
+    if (page->endStatus == PrStatus_Ok && !page->discarded && page->presentation != nullptr) {
         RawArray<PrCssFontFace* PR_NONNULL> faces;
         cssDocumentFontFaces(document, &faces);
         bool unloaded = false;
@@ -2697,12 +2972,12 @@ void continueEnd(PrHtmlPage* page) {
     // loads of its frames' documents.
     bool delayed =
         page->delayingFetches != 0 || page->soon.count != 0 || page->inOrder.count != 0 || framesLoading(page);
-    if (page->endStatus == PrStatus_Ok && delayed) {
+    if (page->endStatus == PrStatus_Ok && !page->discarded && delayed) {
         page->continuing = false;
         return;
     }
     // It waits for the tasks that delay it too, which cannot run during a task. A task queued after them goes on.
-    if (page->endStatus == PrStatus_Ok && page->window->delayingTasks != 0) {
+    if (page->endStatus == PrStatus_Ok && !page->discarded && page->window->delayingTasks != 0) {
         page->continuing = false;
         queueAdvance(page);
         return;
@@ -2711,7 +2986,7 @@ void continueEnd(PrHtmlPage* page) {
         releaseWaiting(page);
     page->ending = false;
     page->continuing = false;
-    if (page->endStatus == PrStatus_Ok) {
+    if (page->endStatus == PrStatus_Ok && !page->discarded) {
         fireElementEvents(page);
         // The load event is fired at the window with the legacy target override flag, so its target is the document.
         htmlPerformanceLoadMoment(page->window, PrHtmlPerformanceMoment_DomComplete);
@@ -2971,15 +3246,16 @@ PrStatus beginDocument(PrHtmlPage* page, PrStringView url, const PrHtmlResponseH
         htmlParserReset(&page->parser);
         page->scriptCreated = false;
     }
-    if (page->loaded) {
-        dropMarkdown(page);
-        dropFetches(page);
-        domXmlBuilderReset(&page->xml);
-        dropAvailableImages(page);
-        releaseWaiting(page);
-        dropModules(page);
-        dropElementEvents(page);
-    }
+    // What the outgoing document started goes with it, whether or not it loaded, as an initial about:blank that a
+    // script of its opener ran in may have imported a module: its fetches, its module map, whose waiting imports learn
+    // that it is lost before its window closes, and its events.
+    dropMarkdown(page);
+    dropFetches(page);
+    domXmlBuilderReset(&page->xml);
+    dropAvailableImages(page);
+    releaseWaiting(page);
+    dropModules(page);
+    dropElementEvents(page);
     // A top-level document takes the opener policy of its response, which may move it to a new browsing context. A
     // nested document has none (html/#obtain-coop).
     bool topLevel = page->window->parent == nullptr;
@@ -3003,6 +3279,16 @@ PrStatus beginDocument(PrHtmlPage* page, PrStringView url, const PrHtmlResponseH
     PrHtmlWindow* initiator = page->initiator;
     page->initiator = nullptr;
     PrHtmlWindow* creator = isBlank(documentUrl) ? initiator : nullptr;
+    // html/#concept-document-about-base-url: an about:srcdoc document's is its container's base URL, and an about:blank
+    // one's its creator's, or its container's for a frame's initial document, as they are now.
+    PrUrl* aboutBaseUrl = nullptr;
+    PrHtmlWindow* parent = page->window->parent;
+    if (isSrcdoc(documentUrl) && parent != nullptr)
+        aboutBaseUrl = domDocumentBaseUrl(parent->document);
+    else if (isBlank(documentUrl) && creator != nullptr)
+        aboutBaseUrl = domDocumentBaseUrl(creator->document);
+    else if (isBlank(documentUrl) && parent != nullptr && page->initialBlank)
+        aboutBaseUrl = domDocumentBaseUrl(parent->document);
     if (creator == nullptr)
         domEventTargetRelease(initiator);
     bool secure = isSecureDocument(page, documentUrl, creator);
@@ -3040,6 +3326,8 @@ PrStatus beginDocument(PrHtmlPage* page, PrStringView url, const PrHtmlResponseH
     PrDomDocument* document = page->window->document;
     prUrlDestroy(document->url);
     document->url = documentUrl;
+    prUrlDestroy(document->aboutBaseUrl);
+    document->aboutBaseUrl = aboutBaseUrl;
     page->window->openerPolicy = openerPolicy;
     page->window->embedderPolicy = embedderPolicy;
     page->window->errorDocument = page->navigationFailure != PrStatus_Ok;
@@ -3439,11 +3727,12 @@ void advance(PrHtmlPage* page) {
     if (script != nullptr && script->ready && !cssDocumentHasBlockingSheet(page->window->document)) {
         page->blocking = nullptr;
         page->parsing = true;
-        PrStatus status = executeScript(page, script);
+        PrStatus status = stopIfDiscarded(page, executeScript(page, script));
         page->parsing = false;
         releaseScript(script);
-        // A script's failure stops the parse. The XML parser has no status of its own to carry it.
-        if (status != PrStatus_Ok && page->window->document->kind == DomDocumentKind_Xml) {
+        // A script's failure stops the parse, as does the end of the document's browsing context. The XML parser has no
+        // status of its own to carry it.
+        if (status == PrStatus_Lost || (status != PrStatus_Ok && page->window->document->kind == DomDocumentKind_Xml)) {
             endStream(page, status);
         } else {
             if (status != PrStatus_Ok)
@@ -3460,12 +3749,17 @@ void advance(PrHtmlPage* page) {
         page->soon.erase(i);
         executeScript(page, ready);
         releaseScript(ready);
+        // A document whose browsing context a script ended runs no more of its scripts.
+        if (page->discarded)
+            return;
     }
     while (page->inOrder.count != 0 && page->inOrder.data[0]->ready) {
         PreparedScript* ready = page->inOrder.data[0];
         page->inOrder.erase(0);
         executeScript(page, ready);
         releaseScript(ready);
+        if (page->discarded)
+            return;
     }
     continueEnd(page);
 }
@@ -3757,7 +4051,7 @@ void runJavascriptUrl(PrHtmlPage* page, const Navigation* navigation) {
     PrStringView url = prRawStringView(&navigation->url);
     PrStringView encoded = {url.data + kJavascriptScheme.size, url.size - kJavascriptScheme.size};
     PrTextBuffer decoded{};
-    prTextBufferReserve(&decoded, uint32_t(encoded.size));
+    prTextBufferReserve(&decoded, encoded.size);
     decoded.size = uint32_t(prUrlPercentDecode(encoded, decoded.data, encoded.size));
     PrCharsetDecoder decoder = prCharsetDecoderMake(PrCharset_Utf8, 0);
     PrRawString text = {};
@@ -4202,6 +4496,13 @@ void dropDocumentLoad(PrHtmlPage* page) {
 // Cancels the fetch of an iframe's source that its container's document runs, which would otherwise replace the
 // browsing context. The document that replaces the initial about:blank then fires load at the iframe.
 void cancelFrameSource(PrHtmlPage* page) {
+    // A navigation of an iframe that waits to load lazily ends its wait (html/#navigate).
+    PrDomElement* lazy = htmlFrameContainer(page->window->document);
+    PrHtmlPage* lazyHolder = lazy != nullptr ? htmlDocumentPage(lazy->document) : nullptr;
+    if (lazyHolder != nullptr) {
+        PrRawString waited = stopLazyLoad(lazyHolder, lazy);
+        prRawStringReset(&waited);
+    }
     if (!page->awaitingSource)
         return;
     page->awaitingSource = false;
@@ -4390,6 +4691,29 @@ void applyOpening(PrHtmlPage* page, const PrHtmlWindowOpening* opening) {
     page->window->secureContext = source->secureContext;
     page->window->embedderPolicy = source->embedderPolicy;
     page->initiatorEmbedderPolicy = source->embedderPolicy;
+}
+
+// The Authorization that a request's URL credentials give it: Basic, of the URL's username and password. The fetcher
+// sends it where the request includes credentials (PrFetchRequestDesc::authorization).
+PrRawString urlAuthorization(const PrUrl* url) {
+    // The URL keeps its username and password percent-encoded, and the header carries their bytes.
+    PrTextBuffer pair = {};
+    auto appendDecoded = [&](PrStringView encoded) {
+        uint32_t at = pair.size;
+        prTextBufferReserve(&pair, at + uint32_t(encoded.size));
+        pair.size += uint32_t(prUrlPercentDecode(encoded, pair.data + at, encoded.size));
+    };
+    appendDecoded(prUrlUsername(url));
+    prTextBufferAppendChar(&pair, ':');
+    appendDecoded(prUrlPassword(url));
+    PrStringView credentials = prTextBufferView(&pair);
+    size_t size = prBase64EncodedSize(credentials.size);
+    PrTextBuffer value = {};
+    prTextBufferAppend(&value, "Basic ");
+    prTextBufferReserve(&value, value.size + uint32_t(size));
+    value.size += uint32_t(prBase64Encode(credentials, value.data + value.size, size));
+    prTextBufferReset(&pair);
+    return prTextBufferTake(&value);
 }
 
 } // namespace
@@ -4905,6 +5229,7 @@ PrHtmlPage* htmlPageCreate(const PrHtmlHost* PR_NULLABLE host, const HtmlPageOpt
         .embedChanged = embedChanged,
         .embedRemoved = embedRemoved,
         .embedAdopted = embedAdopted,
+        .embedAdoptedAway = embedAdoptedAway,
         .prepareScript = prepareConnectedScript,
         .elementState = elementState,
         .activates = activates,
@@ -5118,8 +5443,7 @@ void prHtmlPageImportModule(PrHtmlPage* page, PrStringView url, PrHtmlModuleType
     queueModules(page);
 }
 
-PrStatus prHtmlPageFetch(PrHtmlPage* page, const PrFetchClientRequest* request, PrFetchResponseFn done,
-        void* PR_NULLABLE context) {
+PrStatus prHtmlPageFetch(PrHtmlPage* page, const PrFetchClientRequest* request, PrFetchResultFn done, void* PR_NULLABLE context) {
     PR_ASSERT(request->mode != PrFetchMode_Navigate);
     PR_ASSERT(request->headers != nullptr || request->headerCount == 0);
     PrUrl* base = domDocumentBaseUrl(page->window->document);
@@ -5128,9 +5452,15 @@ PrStatus prHtmlPageFetch(PrHtmlPage* page, const PrFetchClientRequest* request, 
     prUrlDestroy(base);
     if (status != PrStatus_Ok)
         return PrStatus_InvalidData;
+    PrRawString authorization = prRawStringNull();
     if (prUrlUsername(parsed).size != 0 || prUrlPassword(parsed).size != 0) {
-        prUrlDestroy(parsed);
-        return PrStatus_InvalidData;
+        if (!request->useUrlCredentials) {
+            prUrlDestroy(parsed);
+            return PrStatus_InvalidData;
+        }
+        authorization = urlAuthorization(parsed);
+        prUrlSetComponent(parsed, PrUrlComponent_Username, "");
+        prUrlSetComponent(parsed, PrUrlComponent_Password, "");
     }
     PrRawString url = prUrlSerialize(parsed, PrUrlSerialization_ExcludeFragment);
     prUrlDestroy(parsed);
@@ -5157,6 +5487,7 @@ PrStatus prHtmlPageFetch(PrHtmlPage* page, const PrFetchClientRequest* request, 
             prRawStringCopy(request->headers[i].value),
         });
     }
+    fetch->urlAuthorization = authorization;
     if (request->body.size != 0)
         fetch->requestBody.append(request->body.data, uint32_t(request->body.size));
     // A data: URL is answered whatever the method (fetch/#scheme-fetch), as a document's is, but in a task.

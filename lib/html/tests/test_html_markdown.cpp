@@ -14,6 +14,13 @@ namespace pr_impl {
 
 namespace {
 
+// The serialization of a node's children.
+PrRawString innerHtml(const PrDomNode* node) {
+    PrRawString out = prRawStringNull();
+    prHtmlSerializeFragment(node, false, &out);
+    return out;
+}
+
 // Writes the tree on one line, with each node's boundaries, so that adjacent Text nodes differ from one Text node.
 void writeTree(String* out, const PrDomNode* node) {
     for (const PrDomNode* child = node->first; child != nullptr; child = child->next) {
@@ -275,7 +282,7 @@ TEST_CASE("a text/markdown load parses the variant that its content type names")
         headers.contentType = variant.contentType;
         REQUIRE(prHtmlPageLoad(page, "# Hi\n\n~~x~~\n", "https://example.com/a.md", &headers) == PrStatus_Ok);
         PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
-        PrRawString body = prHtmlInnerHtml(prDomElementAsNode(prDomDocumentBody(document)));
+        PrRawString body = innerHtml(prDomElementAsNode(prDomDocumentBody(document)));
         CHECK(prRawStringView(&body) == variant.body);
         prRawStringReset(&body);
         prHtmlPageDestroy(page);
@@ -289,7 +296,7 @@ TEST_CASE("a browsing context loads text/markdown as a document that runs no scr
     REQUIRE(prHtmlPageLoad(page, "# Hi\n\n<script>x()</script>\n", "https://example.com/a.md", &headers) ==
         PrStatus_Ok);
     PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
-    PrRawString body = prHtmlInnerHtml(prDomElementAsNode(prDomDocumentBody(document)));
+    PrRawString body = innerHtml(prDomElementAsNode(prDomDocumentBody(document)));
     CHECK(prRawStringView(&body) == "<h1 id=\"hi\">Hi</h1>\n<script>x()</script>\n");
     prRawStringReset(&body);
     CHECK(prHtmlDocumentReadyState(document) == PrHtmlDocumentReadyState_Complete);
@@ -300,14 +307,14 @@ TEST_CASE("a browsing context loads text/markdown as a document that runs no scr
     while (prDomAgentRunTask(prHtmlPageAgent(page))) {
     }
     document = prHtmlWindowDocument(prHtmlPageWindow(page));
-    body = prHtmlInnerHtml(prDomElementAsNode(prDomDocumentBody(document)));
+    body = innerHtml(prDomElementAsNode(prDomDocumentBody(document)));
     CHECK(prRawStringView(&body) == "<p><em>one</em></p>\n<p>tw</p>\n");
     prRawStringReset(&body);
     prHtmlPageAppendLoad(page, "o\n");
     prHtmlPageEndLoad(page);
     while (prDomAgentRunTask(prHtmlPageAgent(page))) {
     }
-    body = prHtmlInnerHtml(prDomElementAsNode(prDomDocumentBody(document)));
+    body = innerHtml(prDomElementAsNode(prDomDocumentBody(document)));
     CHECK(prRawStringView(&body) == "<p><em>one</em></p>\n<p>two</p>\n");
     prRawStringReset(&body);
     CHECK(prHtmlDocumentReadyState(document) == PrHtmlDocumentReadyState_Complete);

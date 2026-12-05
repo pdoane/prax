@@ -1284,7 +1284,7 @@ PrStringView prCharsetDecodeView(PrCharsetDecoder* decoder, PrStringView bytes, 
         return same;
     }
     PrTextBuffer text = {};
-    prTextBufferResize(&text, uint32_t(prCharsetDecodeMaxSize(decoder, bytes.size)));
+    prTextBufferResize(&text, prCharsetDecodeMaxSize(decoder, bytes.size));
     size_t size = 0;
     if (!prCharsetDecode(decoder, bytes, input, text.data, &size)) {
         prTextBufferReset(&text);

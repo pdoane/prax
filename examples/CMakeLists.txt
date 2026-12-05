@@ -209,9 +209,7 @@ target_link_libraries(perspective PRIVATE prax::task_select)
 add_library(agent_harness_conversation STATIC agent_harness/conversation.cpp agent_harness/transcript.cpp)
 target_include_directories(agent_harness_conversation PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(agent_harness_conversation PUBLIC prax::studio_kit prax::ui prax::json prax::html
-                                                        prax::html_quickjs prax::svg_quickjs prax::mathml_quickjs
-                                                        prax::url_quickjs prax::charset_quickjs prax::xhr_quickjs
-                                                        prax::quickjs prax::fetch prax::fetch_select prax::net
+                                                        prax::html_js prax::fetch prax::fetch_select prax::net
                                                         prax::http prax::tls
                                                         prax::storage prax::dom prax::css prax::markdown prax::layout
                                                         prax::text prax::draw prax::app prax::core prax::core_cpp

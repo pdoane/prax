@@ -1,0 +1,1584 @@
+// A page's scripts in lib/js: the window as the realm's global, its timers and microtasks, and its document.
+
+#include "pr/dom.h"
+#include "pr/font.h"
+#include "pr/font_set.h"
+#include "pr/html.h"
+#include "pr/html_js.h"
+#include "pr/html_page.h"
+#include "pr/html_storage.h"
+#include "pr/raw_string.h"
+#include "pr/string_ops.h"
+#include "pr/text_font.h"
+#include "pr/text_harfbuzz.h"
+
+#include "tools/harness/test.h"
+
+namespace pr_impl {
+
+using namespace harness;
+
+namespace {
+
+// A host whose scripts report to a log, through log(text), which the engine's realmOpened defines.
+struct Host {
+    PrHtmlJsEngine* engine = nullptr;
+    PrRawString log = prRawStringNull();
+    PrRawString report = prRawStringNull(); // the last report, whole
+    double now = 0;                         // the clock, which moves only when the test steps it
+
+    ~Host() {
+        prRawStringReset(&log);
+        prRawStringReset(&report);
+    }
+};
+
+bool logText(void* PR_NULLABLE context, PrJsCall* call) {
+    Host* host = static_cast<Host*>(context);
+    PrStringView text = {};
+    if (!prJsValueToString(prJsCallRealm(call), prJsCallArg(call, 0), &text))
+        return false;
+    if (prRawStringView(&host->log).size != 0)
+        prRawStringAppend(&host->log, " ");
+    prRawStringAppend(&host->log, text);
+    return true;
+}
+
+void realmOpened(void* PR_NULLABLE context, PrJsRealm* realm, PrHtmlPage* PR_NULLABLE, void* PR_NULLABLE) {
+    PrJsObject* function = prJsObjectCreateFunction(realm, "log", 1, logText, context);
+    prJsObjectDefine(prJsRealmHeap(realm), prJsRealmGlobal(realm), "log", prJsObjectValue(function),
+        PrJsAttribute_Writable | PrJsAttribute_Configurable);
+}
+
+// The fonts of a page that is laid out: Tinos, as the default family and the serif family.
+struct Fonts {
+    PrFontSet* set = prFontSetCreate(nullptr);
+    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextFont* font = nullptr;
+
+    Fonts() {
+        const PrFont* face = nullptr;
+        REQUIRE(prFontCreate(openFile(format("{}/Tinos-Regular.ttf", PR_FONTS_DIR)), 0, nullptr, &face) == PrStatus_Ok);
+        PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();
+        prFontSetAdd(set, &descriptor, face);
+        prFontRelease(face);
+        prFontSetSetGeneric(set, PrFontGeneric_Serif, "Tinos");
+        prFontSetSetDefaultFamily(set, prFontFamilyFromName("Tinos"));
+        PrTextFontDesc desc = {.set = set, .style = prFontStyleDefault()};
+        font = prTextFontCreate(&desc);
+    }
+
+    ~Fonts() {
+        prTextFontRelease(font);
+        prTextShaperDestroy(shaper);
+        prFontSetDestroy(set);
+    }
+
+    Fonts(const Fonts&) = delete;
+    Fonts& operator=(const Fonts&) = delete;
+};
+
+// An engine whose realms log to the host, with a host whose clock moves only when the test steps it, and whose iframes'
+// browsing contexts have the same host.
+struct Engine {
+    Host host;
+    PrHtmlHost base = prHtmlHostDefault();
+
+    // The storage of the pages' documents, kept in memory.
+    PrHtmlStorageProvider* localStorage;
+    PrHtmlStorageProvider* sessionStorage;
+
+    Engine() {
+        PrHtmlJsEngineDesc desc = {
+            .context = &host,
+            .realmOpened = realmOpened,
+            // The log keeps the report's first line, the exception, and the whole report is kept apart.
+            .report = [](void* context, PrJsRealm*, PrStringView text) {
+                Host* host = static_cast<Host*>(context);
+                prRawStringReset(&host->report);
+                host->report = prRawStringCopy(text);
+                size_t end = 0;
+                while (end < text.size && text.data[end] != '\n')
+                    ++end;
+                prRawStringAppend(&host->log, prRawStringView(&host->log).size == 0 ? "uncaught:" : " uncaught:");
+                prRawStringAppend(&host->log, PrStringView{text.data, end});
+            },
+            .console = [](void* context, PrJsRealm*, PrHtmlJsConsoleLevel level, uint32_t depth, PrStringView text) {
+                Host* host = static_cast<Host*>(context);
+                constexpr PrStringView kLevels[] = {"log", "info", "warn", "error", "debug"};
+                if (prRawStringView(&host->log).size != 0)
+                    prRawStringAppend(&host->log, " ");
+                prRawStringAppend(&host->log, kLevels[level]);
+                for (uint32_t i = 0; i < depth; ++i)
+                    prRawStringAppend(&host->log, ">");
+                prRawStringAppend(&host->log, ":");
+                prRawStringAppend(&host->log, text);
+            },
+        };
+        host.engine = prHtmlJsEngineCreate(&desc);
+        base.context = this;
+        base.now = [](void* context) { return static_cast<Engine*>(context)->host.now; };
+        base.frame = [](void* context, PrHtmlPage*, PrHtmlHost* child) { *child = static_cast<Engine*>(context)->base; };
+        PrHtmlStorageProviderDesc memory = {.quotaBytes = 1 << 20};
+        localStorage = prHtmlStorageProviderCreate(&memory);
+        sessionStorage = prHtmlStorageProviderCreate(&memory);
+        base.localStorage = localStorage;
+        base.sessionStorage = sessionStorage;
+    }
+
+    ~Engine() {
+        prHtmlJsEngineDestroy(host.engine);
+        prHtmlStorageProviderDestroy(localStorage);
+        prHtmlStorageProviderDestroy(sessionStorage);
+    }
+
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+};
+
+// Loads `source` from `url` in a page that the engine runs scripts for, and runs its tasks until none is left, stepping
+// the clock to each that waits, and collecting the heap before each, so what a task keeps for the next is what script
+// can still reach. A page with `fonts` is laid out, and its rendering updates run its observers. Returns the log.
+String run(PrStringView source, PrStringView url = "https://example.test/a/b?q=1#h", const Fonts* fonts = nullptr) {
+    Engine engine;
+    Host& host = engine.host;
+    if (fonts != nullptr) {
+        engine.base.font = fonts->font;
+        engine.base.shaper = fonts->shaper;
+    }
+    PrHtmlHost scripted = prHtmlJsEngineHost(host.engine, &engine.base, true);
+    PrHtmlPage* page = prHtmlPageCreate(&scripted);
+    CHECK(prHtmlPageLoad(page, source, url, nullptr) == PrStatus_Ok);
+    prHtmlJsEngineCheckpoint(host.engine);
+    PrDomAgent* agent = prHtmlPageAgent(page);
+    for (double delay = prDomAgentNextTaskDelay(agent); delay >= 0; delay = prDomAgentNextTaskDelay(agent)) {
+        host.now += delay;
+        prJsHeapCollect(prHtmlJsEngineHeap(host.engine));
+        prDomAgentRunTask(agent);
+        prHtmlJsEngineCheckpoint(host.engine);
+    }
+    String log(prRawStringView(&host.log));
+    prHtmlJsEngineDestroy(host.engine);
+    host.engine = nullptr;
+    prHtmlPageDestroy(page);
+    return log;
+}
+
+} // namespace
+
+} // namespace pr_impl
+
+using namespace pr_impl;
+
+// What a realm exposes only in a secure context (html/#secure-contexts), for the window and for a same-origin iframe of
+// it, which takes its top-level window's secureness.
+constexpr PrStringView kSecureExposed = R"(<iframe srcdoc=x></iframe><script>
+    onload = () => log([isSecureContext, typeof PreferenceManager, typeof PreferenceObject, 'preferences' in navigator,
+        'randomUUID' in crypto, frames[0].isSecureContext, crossOriginIsolated].join());
+    </script>)";
+
+TEST_CASE("a window whose top-level document has a potentially trustworthy URL is a secure context, with its iframes") {
+    constexpr PrStringView kUrls[] = {
+        "https://host.test/", "http://localhost:8000/", "http://127.0.0.1/",
+        "file:///page.html",
+    };
+    for (PrStringView url : kUrls) {
+        CAPTURE(String(url));
+        CHECK(run(kSecureExposed, url) == "true,function,function,true,true,true,false");
+    }
+}
+
+TEST_CASE("a window whose top-level document has an untrustworthy or data: URL exposes no [SecureContext] member") {
+    constexpr PrStringView kUrls[] = {"http://host.test/", "data:text/html,x"};
+    for (PrStringView url : kUrls) {
+        CAPTURE(String(url));
+        CHECK(run(kSecureExposed, url) == "false,undefined,undefined,false,false,false,false");
+    }
+}
+
+TEST_CASE("the window is the realm's global, and presents its document and location") {
+    CHECK(run(R"(<title>T</title><script>
+        log(window === self && window === globalThis && self.window === window);
+        log(document.defaultView === window && window.document === document);
+        log(window instanceof Window && window instanceof EventTarget);
+        log(location.pathname + location.search + location.hash + ' ' + location.protocol + location.host);
+        log(document.title + ' ' + document.readyState);
+        log(typeof DOMException + ' ' + new DOMException('m', 'NotFoundError').code);
+        </script>)") == "true true true /a/b?q=1#h https:example.test T loading function 8");
+}
+
+TEST_CASE("microtasks run in order at a checkpoint, before the next task") {
+    CHECK(run(R"(<script>
+        setTimeout(() => log('task'), 0);
+        Promise.resolve().then(() => log('promise'));
+        queueMicrotask(() => log('microtask'));
+        log('script');
+        </script>)") == "script promise microtask task");
+}
+
+TEST_CASE("timers pass their arguments, run in order of their timeouts, and clear") {
+    CHECK(run(R"(<script>
+        setTimeout((a, b) => log(a + b), 20, 'late', '!');
+        setTimeout('log("string")', 10);
+        const cleared = setTimeout(() => log('cleared'), 0);
+        clearTimeout(cleared);
+        let count = 0;
+        const interval = setInterval(() => { log('tick' + ++count); if (count === 2) clearInterval(interval); }, 0);
+        setTimeout(() => Promise.resolve().then(() => log('after timer')), 5);
+        </script>)") == "tick1 tick2 after timer string late!");
+}
+
+TEST_CASE("the window's listeners see its load event, and a script's exception does not stop the next script") {
+    CHECK(run(R"(<script>
+        addEventListener('load', (event) => log(event.type + ' ' + (event.currentTarget === window)));
+        throw new Error('first');
+        </script><script>log('second')</script>)") == "uncaught:Error: first second load true");
+}
+
+TEST_CASE("a promise rejected without a handler fires unhandledrejection, which reports it unless canceled") {
+    CHECK(run(R"(<script>
+        let count = 0;
+        addEventListener('unhandledrejection', (event) => {
+            log(event.constructor.name + ' ' + event.reason.message + ' ' + (event.promise instanceof Promise));
+            if (++count === 1)
+                event.preventDefault();
+        });
+        Promise.reject(new Error('canceled'));
+        const late = Promise.reject(new Error('handled'));
+        late.catch(() => {});
+        setTimeout(() => Promise.reject(new Error('reported')), 0);
+        </script>)") == "PromiseRejectionEvent canceled true PromiseRejectionEvent reported true uncaught:Error: reported");
+}
+
+TEST_CASE("an iframe's window is the global of a realm of its own, whose parent and top are the page's window") {
+    CHECK(run(R"(<title>T</title><script>window.mark = 'outer';</script>
+        <iframe srcdoc="<script>log([window.mark === undefined, parent.mark === 'outer', top === parent,
+            parent.document.title === 'T', window !== parent, parent.parent === parent])</script>"></iframe>)") ==
+        "true,true,true,true,true,true");
+}
+
+TEST_CASE("a report is the exception's stack, which names the script and line where it was made") {
+    Engine engine;
+    PrHtmlHost scripted = prHtmlJsEngineHost(engine.host.engine, &engine.base, true);
+    PrHtmlPage* page = prHtmlPageCreate(&scripted);
+    CHECK(prHtmlPageLoad(page, "<script>\nfunction f() {\n    throw new TypeError('thrown');\n}\nf();</script>"
+        "<script>\n\nlet = ;</script>", "https://example.test/", nullptr) == PrStatus_Ok);
+    CHECK(String(prRawStringView(&engine.host.report)) ==
+        "SyntaxError: unexpected token (line 7)\n    at https://example.test/:7");
+    CHECK(String(prRawStringView(&engine.host.log)) == "uncaught:TypeError: thrown uncaught:SyntaxError: unexpected token (line 7)");
+    prHtmlJsEngineDestroy(engine.host.engine);
+    engine.host.engine = nullptr;
+    prHtmlPageDestroy(page);
+}
+
+TEST_CASE("a microtask that throws is reported, and the microtasks after it run") {
+    Engine engine;
+    PrHtmlHost scripted = prHtmlJsEngineHost(engine.host.engine, &engine.base, true);
+    PrHtmlPage* page = prHtmlPageCreate(&scripted);
+    CHECK(prHtmlPageLoad(page, "<script>queueMicrotask(() => { throw new Error('job'); });"
+        "queueMicrotask(() => log('next'));</script>", "https://example.test/", nullptr) == PrStatus_Ok);
+    CHECK(prHtmlJsEngineCheckpoint(engine.host.engine));
+    CHECK(String(prRawStringView(&engine.host.log)) == "uncaught:Error: job next");
+    prHtmlJsEngineDestroy(engine.host.engine);
+    engine.host.engine = nullptr;
+    prHtmlPageDestroy(page);
+}
+
+TEST_CASE("a script's exception fires an ErrorEvent at its window, which reports it unless a listener cancels it") {
+    CHECK(run(R"(<script>
+        addEventListener('error', e => {
+            log([e instanceof ErrorEvent, e.message, e.error.kept, e.cancelable, e.isTrusted].join());
+            if (e.error.kept === 'cancel')
+                e.preventDefault();
+        });
+        const made = new ErrorEvent('custom', { message: 'm', lineno: -1, error: 5 });
+        log([made.message, made.lineno, made.error, made.filename === '', made instanceof Event].join());
+        </script>
+        <script>const e = new Error('one'); e.kept = 'cancel'; throw e;</script>
+        <script>const f = new Error('two'); f.kept = 'keep'; throw f;</script>)") ==
+        "m,4294967295,5,true,true true,Error: one,cancel,true,true true,Error: two,keep,true,true uncaught:Error: two");
+}
+
+TEST_CASE("event handlers run from their IDL attributes and their content attributes") {
+    CHECK(run(R"html(<body><button id=b onclick="log('content ' + (this === getElementById('b')) + ' ' + event.type + ' ' + id)">x</button>
+        <script>
+        const b = document.getElementById('b');
+        b.click = () => b.dispatchEvent(new Event('click', { cancelable: true }));
+        b.click();
+        log(typeof b.onclick);
+        b.onclick = e => { log('idl ' + e.type); return false; };
+        log(b.dispatchEvent(new Event('click', { cancelable: true })));
+        b.onclick = 5;
+        log(b.onclick);
+        onerror = (message, source, lineno, colno, error) => { log('onerror ' + error.message); return true; };
+        </script>
+        <script>throw new Error('caught');</script>)html") ==
+        "content true click b function idl click false null onerror caught");
+}
+
+TEST_CASE("the window and its elements have CSSOM View's members, and a media query list is an event target") {
+    CHECK(run(R"(<body><div id=d></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const list = matchMedia('(min-width: 1px)');
+        say(list instanceof MediaQueryList, list instanceof EventTarget, list.media, typeof list.matches);
+        const f = () => {};
+        list.addListener(f);
+        list.removeListener(f);
+        list.onchange = f;
+        say(list.onchange === f, scroll(0, 0) instanceof Promise, typeof innerWidth, typeof devicePixelRatio);
+        innerWidth = 5;
+        say(innerWidth, Object.getOwnPropertyDescriptor(window, 'innerWidth').value);
+        const d = document.getElementById('d');
+        say(d.scrollTop, d.clientWidth, d.scrollIntoView() instanceof Promise, document.elementsFromPoint(0, 0).length >= 0);
+        </script>)") ==
+        "true true (min-width: 1px) boolean true true number number 5 5 0 0 true true");
+}
+
+TEST_CASE("the window names its elements and frames through its named properties object") {
+    CHECK(run(R"html(<body><div id=target></div><p id=toString></p><iframe name=f></iframe><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const named = Object.getPrototypeOf(Window.prototype);
+        say(target === document.getElementById('target'), window.target === target, 'target' in window,
+            Object.prototype.toString.call(named), Object.getPrototypeOf(named) === EventTarget.prototype);
+        say(toString === Object.prototype.toString, f === frames[0], typeof nothing);
+        const d = Object.getOwnPropertyDescriptor(named, 'target');
+        say(d.writable, d.enumerable, d.configurable, delete named.target, Reflect.defineProperty(named, 'x', {}));
+        say(Reflect.setPrototypeOf(named, null), Object.isExtensible(named), Reflect.preventExtensions(named));
+        </script>
+        <script>var target = 5; log(target);</script>)html") ==
+        "true true true [object WindowProperties] true true true undefined true false true false false false true false 5");
+}
+
+TEST_CASE("the UI events take their init dictionaries, and a dispatched event keeps its interface") {
+    CHECK(run(R"(<body><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const m = new MouseEvent('click', { clientX: 3, button: 0, shiftKey: true, view: window, detail: 2.9 });
+        say(m instanceof UIEvent, m.x, m.shiftKey, m.getModifierState('Shift'), m.view === window, m.detail);
+        const w = new WheelEvent('wheel', { deltaY: 5, deltaMode: WheelEvent.DOM_DELTA_LINE });
+        say(w instanceof MouseEvent, w.deltaY, w.deltaMode);
+        const k = new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', repeat: 0, location: 1 });
+        say(k.key, k.code, k.repeat, k.location === KeyboardEvent.DOM_KEY_LOCATION_LEFT);
+        const i = new InputEvent('input', { data: null, inputType: 'insertText' });
+        say(i.data, i.inputType, new CompositionEvent('c', { data: 'x' }).data, new FocusEvent('f').relatedTarget);
+        let seen = null;
+        document.body.addEventListener('keyup', e => { seen = e; });
+        document.body.dispatchEvent(new KeyboardEvent('keyup', { key: 'b' }));
+        say(seen instanceof KeyboardEvent, seen.key);
+        </script>)") == "true 3 true true true 2 true 5 1 a KeyA false true null insertText x null true b");
+}
+
+TEST_CASE("a PointerEvent takes its init dictionary, and a MouseEvent reports its movement and page coordinates") {
+    CHECK(run(R"(<body><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const inner = new PointerEvent('pointermove', { pointerId: 3 });
+        const p = new PointerEvent('pointermove', { pointerId: 7, pointerType: 'pen', pressure: 0.1, tiltX: 30,
+            width: 4, isPrimary: true, coalescedEvents: [inner], movementX: 2, clientX: 5 });
+        say(p instanceof MouseEvent, p.pointerId, p.pointerType, p.pressure === Math.fround(0.1), p.tiltX, p.width,
+            p.height, p.isPrimary, p.movementX, p.getCoalescedEvents()[0] === inner, p.getPredictedEvents().length);
+        say(typeof p.altitudeAngle, p.pageX, p.offsetX, p.layerY);
+        try { new PointerEvent('x', { width: NaN }); } catch (e) { say(e.name); }
+        try { new PointerEvent('x', { coalescedEvents: [new MouseEvent('m')] }); } catch (e) { say(e.name); }
+        try { document.body.setPointerCapture(9); } catch (e) { say(e.name); }
+        say(document.body.hasPointerCapture(9));
+        try { Object.getOwnPropertyDescriptor(MouseEvent.prototype, 'pageX').get.call({}); } catch (e) { say(e.name); }
+        </script>)") ==
+        "true 7 pen true 30 4 1 true 2 true 0 number 5 5 0 TypeError TypeError NotFoundError false TypeError");
+}
+
+TEST_CASE("an observer that observes an element lives without script's reference, and delivers its entries") {
+    Fonts fonts;
+    CHECK(run(R"(<body><div id=box style="width:40px;height:10px;padding:5px"></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        new ResizeObserver((entries, observer) => {
+            const entry = entries[0];
+            say('resize', entries.length, entry.target.id, entry.contentRect.width, entry.contentRect.x,
+                entry.borderBoxSize[0].inlineSize, entry.contentBoxSize === entry.contentBoxSize,
+                Object.isFrozen(entry.borderBoxSize), observer instanceof ResizeObserver);
+            observer.disconnect();
+        }).observe(box);
+        new IntersectionObserver((entries, observer) => {
+            say('intersect', entries[0].target.id, entries[0].isIntersecting, entries[0].rootBounds !== null,
+                entries[0].boundingClientRect === entries[0].boundingClientRect);
+            observer.disconnect();
+        }, { threshold: [0, 1] }).observe(box);
+        const observer = new IntersectionObserver(() => {}, { rootMargin: '10px' });
+        say(observer.rootMargin, observer.thresholds.length, observer.thresholds === observer.thresholds,
+            observer.root, observer.takeRecords().length);
+        try { new IntersectionObserver(() => {}, { threshold: 2 }); } catch (e) { say(e.name); }
+        try { new IntersectionObserver(() => {}, { rootMargin: 'x' }); } catch (e) { say(e.name); }
+        try { new ResizeObserver(() => {}).observe(box, { box: 'x' }); } catch (e) { say(e.name); }
+        </script>)", "https://example.test/", &fonts) ==
+        "10px 10px 10px 10px 1 true null 0 RangeError SyntaxError TypeError "
+        "resize 1 box 40 5 50 true true true intersect box true true true");
+}
+
+TEST_CASE("what an observer's callback throws is reported, and the deliveries go on") {
+    Fonts fonts;
+    CHECK(run(R"(<body><div id=box style="width:40px;height:10px"></div><script>
+        onerror = message => log('reported ' + message);
+        new ResizeObserver(() => { throw new Error('resize'); }).observe(box);
+        new IntersectionObserver(() => { throw new Error('intersect'); }).observe(box);
+        </script>)", "https://example.test/", &fonts) == "reported Error: resize uncaught:Error: resize reported Error: intersect uncaught:Error: intersect");
+}
+
+TEST_CASE("a getter of a promise rejects its promise for a wrong this, however often script reads it") {
+    CHECK(run(R"(<script>
+        const impostor = Object.create(FontFace.prototype);
+        const answers = [];
+        for (let i = 0; i < 4; ++i) {
+            try {
+                const loaded = impostor.loaded;
+                answers.push(loaded instanceof Promise);
+                loaded.catch(() => {});
+            } catch (e) {
+                answers.push(e.name);
+            }
+        }
+        log(answers.join());
+        </script>)", "https://example.test/") == "true,true,true,true");
+}
+
+TEST_CASE("an ImageData whose resizable buffer shrank holds no pixels to put") {
+    CHECK(run(R"(<script>
+        const context = document.createElement('canvas').getContext('2d');
+        const buffer = new ArrayBuffer(16, {maxByteLength: 16});
+        const image = new ImageData(new Uint8ClampedArray(buffer), 2, 2);
+        buffer.resize(4);
+        try { context.putImageData(image, 0, 0); log('put'); } catch (e) { log(e.name); }
+        </script>)", "https://example.test/") == "InvalidStateError");
+}
+
+TEST_CASE("a legacy factory function shares its interface's prototype, which names the interface's constructor") {
+    CHECK(run(R"(<script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const pairs = [[Image, HTMLImageElement], [Audio, HTMLAudioElement], [Option, HTMLOptionElement]];
+        for (const [factory, constructor] of pairs) {
+            const prototype = Object.getOwnPropertyDescriptor(factory, 'prototype');
+            say(factory.name, factory.prototype === constructor.prototype,
+                constructor.prototype.constructor === constructor, prototype.writable, prototype.configurable,
+                new factory() instanceof constructor);
+        }
+        say(Object.getOwnPropertyDescriptor(window, 'Image').writable, delete window.Option, typeof Option);
+        </script>)", "https://example.test/") ==
+        "Image true true false false true Audio true true false false true Option true true false false true "
+        "true true undefined");
+}
+
+TEST_CASE("an observer whose callback is a revoked proxy reports the TypeError that calling it throws") {
+    Fonts fonts;
+    CHECK(run(R"(<body><div id=box style="width:40px;height:10px"></div><script>
+        onerror = message => { log('reported ' + message); return true; };
+        const { proxy, revoke } = Proxy.revocable(() => {}, {});
+        new ResizeObserver(proxy).observe(box);
+        revoke();
+        </script>)", "https://example.test/", &fonts) == "reported TypeError: the proxy is revoked");
+}
+
+TEST_CASE("an SVG anchor's relList takes only an SVG anchor as its this") {
+    CHECK(run(R"(<body><table></table><svg><a></a></svg><script>
+        const get = Object.getOwnPropertyDescriptor(SVGAElement.prototype, 'relList').get;
+        const table = document.querySelector('table');
+        try { get.call(table); log('read'); } catch (e) { log(e.name); }
+        log(String(table.rows) + ' ' + (get.call(document.querySelector('a')) instanceof DOMTokenList));
+        </script>)", "https://example.test/") == "TypeError [object HTMLCollection] true");
+}
+
+TEST_CASE("an animation on a frame's timeline is the frame's document's, which runs it to its end") {
+    Fonts fonts;
+    CHECK(run(R"(<iframe srcdoc="<div id=x></div>"></iframe><script>
+        onload = () => {
+            const frame = frames[0];
+            const effect = new KeyframeEffect(frame.document.getElementById('x'), [{opacity: 0}, {opacity: 1}], 40);
+            const animation = new Animation(effect, frame.document.timeline);
+            animation.play();
+            animation.finished.then(() => log('finished ' + animation.playState));
+        };
+        </script>)", "https://example.test/", &fonts) == "finished finished");
+}
+
+TEST_CASE("a timer's source text runs nowhere that scripting is disabled, though another window set it") {
+    CHECK(run(R"html(<iframe sandbox="allow-same-origin" srcdoc="<p>hi</p>"></iframe><script>
+        onload = () => {
+            const frame = frames[0];
+            frame.setTimeout("parent.log('text')", 10);
+            frame.setTimeout(() => log('function'), 10);
+            setTimeout(() => log('done'), 100);
+        };
+        </script>)html", "https://example.test/") == "function done");
+}
+
+TEST_CASE("Typed OM and hyperlink members take only their own interface's objects as this") {
+    CHECK(run(R"(<body><script>
+        const names = [];
+        const tries = [
+            () => Object.getOwnPropertyDescriptor(CSSTranslate.prototype, 'x').set.call(CSS.px(1), CSS.px(3)),
+            () => Object.getOwnPropertyDescriptor(CSSRotate.prototype, 'angle').set.call(new CSSSkewX(CSS.deg(1)), CSS.deg(2)),
+            () => Object.getOwnPropertyDescriptor(CSSKeywordValue.prototype, 'value').get.call(new CSSVariableReferenceValue('--x')),
+            () => Object.getOwnPropertyDescriptor(MathMLAnchorElement.prototype, 'href').get.call(document.body),
+            () => Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype, 'host').set.call(document.body, 'x'),
+        ];
+        for (const f of tries) {
+            try { f(); names.push('none'); } catch (e) { names.push(e.name); }
+        }
+        log(names.join());
+        </script>)", "https://example.test/") == "TypeError,TypeError,TypeError,TypeError,TypeError");
+}
+
+TEST_CASE("import() rejects in a window whose scripting is disabled") {
+    CHECK(run(R"html(<iframe sandbox="allow-same-origin" srcdoc="<p>x</p>"></iframe><script>
+        onload = () => frames[0].eval('import("data:text/javascript,1")').catch(e => log(e.name));
+        </script>)html", "https://example.test/") == "TypeError");
+}
+
+TEST_CASE("timers clear by any id that converts, frames take functions, and rejections are no error events") {
+    CHECK(run(R"(<script>
+        const id = setTimeout(() => log('timer ran'), 10);
+        clearTimeout(String(id));
+        clearTimeout(1e20);
+        try { requestAnimationFrame({}); } catch (e) { log(e.name); }
+        onerror = () => log('onerror');
+        addEventListener('error', () => log('error event'));
+        addEventListener('unhandledrejection', e => log('unhandledrejection ' + e.reason));
+        Promise.reject('R');
+        </script>)", "https://example.test/") == "TypeError unhandledrejection R uncaught:R");
+}
+
+TEST_CASE("unforgeable members are each object's own, which no prototype's change overrides") {
+    CHECK(run(R"(<script>
+        Object.defineProperty(Event.prototype, 'isTrusted', {get: () => true});
+        const event = new MouseEvent('x');
+        const own = Object.getOwnPropertyDescriptor(event, 'isTrusted');
+        const href = Object.getOwnPropertyDescriptor(location, 'href');
+        log([event.isTrusted, own.configurable, href.configurable, Object.hasOwn(location, 'reload'),
+            Object.hasOwn(document, 'location'), Object.getOwnPropertyNames(new Event('y')).join()].join());
+        </script>)", "https://example.test/") == "false,false,false,true,true,isTrusted");
+}
+
+TEST_CASE("records read each key's value in turn, forwarding setters check this, and arguments convert in order") {
+    CHECK(run(R"(<body><div></div><script>
+        const o = {get a() { delete o.b; return '1'; }, b: '2'};
+        const params = String(new URLSearchParams(o));
+        const style = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'style').set;
+        let forwarded = 'none';
+        try { style.call({style: {}}, 'color: red'); } catch (e) { forwarded = e.name; }
+        const div = document.querySelector('div');
+        Object.defineProperty(div.style, 'cssText', {value: 'x', writable: false});
+        let refused = 'none';
+        try { div.style = 'color: red'; } catch (e) { refused = e.name; }
+        let order = 'none';
+        try { new QuotaExceededError({toString() { throw 'message'; }}, 5); } catch (e) { order = String(e); }
+        log([params, forwarded, refused, order].join());
+        </script>)", "https://example.test/") == "a=1,TypeError,none,message");
+}
+
+TEST_CASE("a checkpoint's rejections are notified in a task of their own, once handled ones are left out") {
+    // The tasks T1 and T2 are queued together, so T1's notification waits behind T2, and T4 handles B before B's runs.
+    // A, notified about and still unhandled, fires rejectionhandled once T4 handles it too.
+    CHECK(run(R"(<script>
+        addEventListener('unhandledrejection', e => { e.preventDefault(); log('unhandled:' + e.reason); });
+        addEventListener('rejectionhandled', e => log('rejectionhandled:' + e.reason));
+        let A, B;
+        addEventListener('message', () => { log('T4'); B.catch(() => {}); A.catch(() => {}); });
+        const channel = new MessageChannel();
+        let step = 0;
+        channel.port1.onmessage = () => {
+            if (step++ === 0) {
+                log('T1');
+                A = Promise.reject('A');
+            } else {
+                log('T2');
+                B = Promise.reject('B');
+                postMessage('x', '*');
+            }
+        };
+        channel.port2.postMessage(1);
+        channel.port2.postMessage(2);
+        </script>)") == "T1 T2 unhandled:A T4 rejectionhandled:A");
+}
+
+TEST_CASE("a filter that runs its own iterator again throws, and leaves the iterator's traversal as it was") {
+    CHECK(run(R"(<div id=a><p>1</p><p>2</p></div><script>
+        var it = document.createNodeIterator(document.getElementById('a'), NodeFilter.SHOW_ELEMENT, function (n) {
+            try { it.nextNode(); } catch (e) { log(e.name); }
+            return NodeFilter.FILTER_ACCEPT;
+        });
+        log(it.nextNode().id);
+        log(it.nextNode().textContent);
+        </script>)") == "InvalidStateError a InvalidStateError 1");
+}
+
+TEST_CASE("script that inserts a script checkpoints once the outermost script ends") {
+    CHECK(run(R"(<body><script>
+        queueMicrotask(() => log('microtask'));
+        const inner = document.createElement('script');
+        inner.textContent = 'log("inner")';
+        document.body.appendChild(inner);
+        log('after');
+        </script>)") == "inner after microtask");
+}
+
+TEST_CASE("a Location is an exotic object: own valueOf and @@toPrimitive, an immutable prototype, always extensible") {
+    CHECK(run(R"(<script>
+        const own = name => Object.getOwnPropertyDescriptor(location, name);
+        const v = own('valueOf');
+        const p = Object.getOwnPropertyDescriptor(location, Symbol.toPrimitive);
+        log([v.value === Object.prototype.valueOf, v.writable, v.configurable, p.value === undefined, p.configurable].join(' '));
+        let r = [];
+        try { Object.setPrototypeOf(location, {}); } catch (e) { r.push(e.name); }
+        r.push(Reflect.setPrototypeOf(location, Object.getPrototypeOf(location)));
+        try { Object.preventExtensions(location); } catch (e) { r.push(e.name); }
+        r.push(Object.isExtensible(location));
+        log(r.join());
+        </script>)") == "true false false true false TypeError,true,TypeError,true");
+}
+
+TEST_CASE("an element's labels is the same list while it is labelable, and null while it is not") {
+    CHECK(run(R"(<label for=i>x</label><input id=i><script>
+        const input = document.getElementById('i');
+        const first = input.labels;
+        log([first === input.labels, first.length].join(' '));
+        input.type = 'hidden';
+        log(input.labels);
+        input.type = 'text';
+        log(input.labels === first);
+        </script>)") == "true 1 null true");
+}
+
+TEST_CASE("a dependent signal that script lets go of hears its sources' abort, as long as something listens") {
+    // The test's loop collects before each task, so the dependent's wrapper goes unless its sources hold it.
+    CHECK(run(R"(<script>
+        const controller = new AbortController();
+        (() => {
+            const dependent = AbortSignal.any([controller.signal]);
+            dependent.addEventListener('abort', () => log('listener'));
+            dependent.onabort = () => log('handler');
+        })();
+        setTimeout(() => controller.abort(), 0);
+        </script>)") == "listener handler");
+}
+
+TEST_CASE("postMessage refuses a target origin that is no URL before it transfers anything") {
+    CHECK(run(R"(<script>
+        const buffer = new ArrayBuffer(8);
+        try { postMessage(1, 'no url', [buffer]); } catch (e) { log(e.name); }
+        log(buffer.byteLength);
+        </script>)") == "SyntaxError 8");
+}
+
+TEST_CASE("sequence arguments take any iterable, and dictionaries convert their members in order, each once") {
+    CHECK(run(R"(<script>
+        const controller = new AbortController();
+        const any = AbortSignal.any(new Set([controller.signal]));
+        controller.abort();
+        log(any.aborted);
+        let reads = 0;
+        new PointerEvent('pointerdown', { get pointerId() { ++reads; return 1; } });
+        log(reads);
+        const order = [];
+        const init = name => ({ get() { order.push(name); return name === 'mode' ? 'open' : undefined; } });
+        const options = Object.defineProperties({}, { mode: init('mode'), clonable: init('clonable'),
+            serializable: init('serializable'), delegatesFocus: init('delegatesFocus'),
+            slotAssignment: init('slotAssignment') });
+        document.createElement('div').attachShadow(options);
+        log(order.join());
+        order.length = 0;
+        performance.mark('m', { get startTime() { order.push('startTime'); return 1; },
+            get detail() { order.push('detail'); return { get x() { order.push('serialize'); } }; } });
+        log(order.join());
+        </script>)") == "true 1 clonable,delegatesFocus,mode,serializable,slotAssignment detail,startTime,serialize");
+}
+
+TEST_CASE("a record converts each key before it reads the key's value") {
+    CHECK(run(R"(<script>
+        try {
+            new Headers({ get ['Ā']() { log('read'); return 'x'; } });
+        } catch (e) { log(e.name); }
+        const params = new URLSearchParams({ a: '1', get b() { return '2'; } });
+        log(params.toString());
+        </script>)") == "TypeError a=1&b=2");
+}
+
+TEST_CASE("a form's and a select's indexed reads follow changes to their trees") {
+    CHECK(run(R"(<form id=f><input name=a><input name=b></form><select id=s><option>1<option>2</select><script>
+        const form = document.getElementById('f');
+        const select = document.getElementById('s');
+        log([form[0].name, form[1].name, form.length, select[1].text, select.length].join(' '));
+        const c = document.createElement('input');
+        c.name = 'c';
+        form.prepend(c);
+        select.firstChild.remove();
+        log([form[0].name, form[2].name, form.length, select[0].text, String(select[1]), select.length].join(' '));
+        </script>)") == "a b 2 2 2 c b 3 2 undefined 1");
+}
+
+TEST_CASE("a FormData body is its multipart/form-data encoding, whose type names its boundary") {
+    CHECK(run(R"(<script>
+        const data = new FormData();
+        data.append('a"\nb', 'x\ny');
+        const response = new Response(data);
+        const type = response.headers.get('content-type');
+        const boundary = type.slice(type.indexOf('boundary=') + 9);
+        log(type.startsWith('multipart/form-data; boundary='));
+        response.text().then(text => log(text === '--' + boundary + '\r\nContent-Disposition: form-data; ' +
+            'name="a%22%0D%0Ab"\r\n\r\nx\r\ny\r\n--' + boundary + '--\r\n'));
+        </script>)") == "true true");
+}
+
+TEST_CASE("fetch's dictionaries convert in order, and fill their headers once the whole of them is converted") {
+    CHECK(run(R"(<script>
+        const order = [];
+        Response.json({ toJSON() { order.push('toJSON'); return 1; } },
+            { get status() { order.push('status'); return 200; } });
+        try {
+            new Request('https://example.test/', { headers: [['bad name', 'x']],
+                get method() { order.push('method'); return 'GET'; } });
+        } catch (e) { order.push(e.name); }
+        try {
+            new Headers([['a', 'b', 'c'], { [Symbol.iterator]() { order.push('pair'); return [][Symbol.iterator](); } }]);
+        } catch (e) { order.push(e.name); }
+        try {
+            CSS.registerProperty({ get initialValue() { order.push('initialValue'); }, get name() { order.push('name'); } });
+        } catch (e) { order.push(e.name); }
+        log(order.join());
+        </script>)") == "status,toJSON,method,TypeError,pair,TypeError,TypeError");
+}
+
+TEST_CASE("XMLHttpRequest's methods and header names are ByteStrings") {
+    CHECK(run(R"(<script>
+        const request = new XMLHttpRequest();
+        const names = [];
+        try { request.open('Ā', 'a'); } catch (e) { names.push(e.name); }
+        request.open('GET', 'a', true, null, undefined);
+        try { request.setRequestHeader('a', 'Ā'); } catch (e) { names.push(e.name); }
+        try { request.getResponseHeader('Ā'); } catch (e) { names.push(e.name); }
+        log(names.join());
+        </script>)") == "TypeError,TypeError,TypeError");
+}
+
+TEST_CASE("a union of a number and a sequence takes an object without an iterator as a number") {
+    CHECK(run(R"(<script>
+        const observer = new IntersectionObserver(() => {}, { threshold: { valueOf() { return 0.5; } } });
+        log(observer.thresholds.join());
+        </script>)") == "0.5");
+}
+
+TEST_CASE("FontFaceSet.load waits for its faces without script's Promise.all") {
+    CHECK(run(R"(<script>
+        Promise.all = () => { log('script'); };
+        document.fonts.load('10px nothing').then(faces => log(faces.length));
+        </script>)") == "0");
+}
+
+TEST_CASE("a keyframe's base members convert before its properties are listed") {
+    CHECK(run(R"(<body><script>
+        const order = [];
+        const frame = new Proxy({ opacity: '1' }, {
+            ownKeys(target) { order.push('keys'); return Reflect.ownKeys(target); },
+            get(target, key) { if (typeof key === 'string') order.push(key); return target[key]; },
+        });
+        document.body.animate([frame], 10);
+        log(order.join());
+        </script>)") == "composite,easing,offset,keys,opacity");
+}
+
+TEST_CASE("a collection read through a node's own cache follows the node between documents") {
+    CHECK(run(R"(<script>
+        const other = document.implementation.createHTMLDocument('');
+        const form = document.createElement('form');
+        for (let i = 0; i < 3; i++) form.appendChild(document.createElement('input'));
+        const before = [form.length, form[1].localName].join();
+        other.adoptNode(form);
+        while (form.firstChild) form.firstChild.remove();
+        document.adoptNode(form);
+        log([before, form.length, String(form[1])].join(' '));
+        </script>)") == "3,input 0 undefined");
+}
+
+TEST_CASE("each callback that the user agent runs ends in a microtask checkpoint, and script's own dispatch does not") {
+    CHECK(run(R"(<script>
+        const channel = new MessageChannel();
+        channel.port1.addEventListener('message', () => { log('first'); Promise.resolve().then(() => log('micro')); });
+        channel.port1.addEventListener('message', () => log('second'));
+        channel.port1.start();
+        channel.port2.postMessage(1);
+        const target = new EventTarget();
+        target.addEventListener('x', () => { log('a'); Promise.resolve().then(() => log('a micro')); });
+        target.addEventListener('x', () => log('b'));
+        target.dispatchEvent(new Event('x'));
+        log('dispatched');
+        </script>)") == "a b dispatched a micro first micro second");
+}
+
+TEST_CASE("a script's exception is reported before its microtasks run, and its error listeners run together") {
+    CHECK(run(R"(<script>
+        addEventListener('error', (e) => { log('listener 1'); e.preventDefault();
+            Promise.resolve().then(() => log('micro 1')); });
+        addEventListener('error', () => log('listener 2'));
+        </script><script>
+        Promise.resolve().then(() => log('script micro'));
+        throw new Error('x');
+        </script>)") == "listener 1 listener 2 script micro micro 1");
+}
+
+TEST_CASE("an image that loads lazily waits until it nears the viewport, and its document's load waits not") {
+    Fonts fonts;
+    CHECK(run(R"HTML(<body style="margin:0"><img id=near loading=lazy onload="log('near load')"
+        src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="><div style="height:100000px"></div><img id=far
+        loading=lazy onload="log('far load')" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="><script>
+        log(['parsed', near.complete, far.complete].join(' '));
+        addEventListener('load', () => {
+            log(['load', far.complete].join(' '));
+            requestAnimationFrame(() => setTimeout(() => { log(['shown', far.complete].join(' ')); far.scrollIntoView(); }));
+        });
+        </script>)HTML", "https://example.test/", &fonts) ==
+        "parsed false false load false near load shown false far load");
+}
+
+TEST_CASE("a transferred buffer moves its contents as the serialization leaves them, and one detached meanwhile fails") {
+    CHECK(run(R"(<script>
+        const buffer = new ArrayBuffer(4);
+        const out = structuredClone({ b: buffer, get x() { new Uint8Array(buffer)[0] = 42; return 1; } },
+            { transfer: [buffer] });
+        const resizable = new ArrayBuffer(4, { maxByteLength: 16 });
+        const grown = structuredClone({ b: resizable, get x() { resizable.resize(12); return 1; } },
+            { transfer: [resizable] });
+        const lost = new ArrayBuffer(8);
+        let error = 'none';
+        try {
+            structuredClone({ get x() { structuredClone(0, { transfer: [lost] }); return 1; } }, { transfer: [lost] });
+        } catch (e) { error = e.name; }
+        log([new Uint8Array(out.b)[0], buffer.byteLength, grown.b.byteLength, error, out.b === out.b].join(' '));
+        </script>)") == "42 0 12 DataCloneError true");
+}
+
+TEST_CASE("XMLSerializer declares namespaces where needed, and innerHTML of an XML document must be well-formed") {
+    CHECK(run(R"(<script>
+        const doc = new DOMParser().parseFromString('<r xmlns="u"><a:b xmlns:a="v" a:c="1"/><d/></r>', 'text/xml');
+        const root = doc.documentElement;
+        root.setAttributeNS('w', 'x', 'y');
+        root.appendChild(doc.createComment('bad--comment'));
+        const out = new XMLSerializer().serializeToString(root);
+        let thrown = 'none';
+        try { root.innerHTML; } catch (e) { thrown = e.name; }
+        const html = document.createElement('p');
+        html.setAttribute('title', 'a\tb');
+        log([out, thrown, new XMLSerializer().serializeToString(html)].join(' | '));
+        </script>)") ==
+        "<r xmlns=\"u\" xmlns:ns1=\"w\" ns1:x=\"y\"><a:b xmlns:a=\"v\" a:c=\"1\"/><d/><!--bad--comment--></r> | "
+        "InvalidStateError | <p xmlns=\"http://www.w3.org/1999/xhtml\" title=\"a&#x9;b\"></p>");
+}
+
+TEST_CASE("markup set in an XML document parses as XML, in the namespaces in scope, and a template keeps its contents") {
+    CHECK(run(R"(<script>
+        const doc = new DOMParser().parseFromString('<r xmlns="u" xmlns:p="v"><c/></r>', 'application/xml');
+        const c = doc.documentElement.firstChild;
+        c.innerHTML = '<d/><p:e/>';
+        let thrown = 'none';
+        try { c.innerHTML = '<unclosed>'; } catch (e) { thrown = e.name; }
+        const t = new DOMParser().parseFromString(
+            '<html xmlns="http://www.w3.org/1999/xhtml"><template><i/></template></html>', 'application/xml');
+        const template = t.querySelector('template');
+        log([c.firstChild.namespaceURI, c.lastChild.namespaceURI, c.childNodes.length, thrown,
+            template.childNodes.length, template.content.childNodes.length].join(' '));
+        </script>)") == "u v 2 SyntaxError 0 1");
+}
+
+TEST_CASE("an event handler's body cannot reach past its function, and its scope holds its form owner") {
+    CHECK(run(R"html(<form id=f data-x=1><input id=i onclick="log(typeof elements + ' ' + typeof value)"></form>
+        <div id=d onclick="}, log('escaped'), function() {"></div>
+        <script>
+        document.getElementById('i').click();
+        let reported = 'none';
+        addEventListener('error', (e) => { reported = e.error.name; e.preventDefault(); });
+        const d = document.getElementById('d');
+        log(String(d.onclick) + ' ' + reported);
+        </script>)html") == "object string null SyntaxError");
+}
+
+TEST_CASE("the parser inserts as the DOM does: an observer has its records, and a custom element its connectedCallback") {
+    CHECK(run(R"(<script>
+        customElements.define('x-c', class extends HTMLElement { connectedCallback() { log('connected'); } });
+        const records = [];
+        new MutationObserver((list) => {
+            for (const record of list)
+                for (const node of record.addedNodes)
+                    records.push(node.nodeName);
+        }).observe(document.body || document.documentElement, {childList: true, subtree: true});
+        </script><body><x-c></x-c><p>t</p><script>
+        queueMicrotask(() => log(records.filter((name) => name !== '#text').join(',')));
+        </script>)") == "connected BODY,X-C,P,SCRIPT");
+}
+
+TEST_CASE("a srcdoc document resolves URLs against its container's base, and a window's getter is its own realm's") {
+    CHECK(run(R"(<base href="https://example.test/base/"><iframe srcdoc="<a href=x>x</a>"></iframe><script>
+        const frame = document.querySelector('iframe');
+        frame.onload = () => {
+            const inner = frame.contentWindow;
+            const getter = Object.getOwnPropertyDescriptor(window, 'customElements').get;
+            log([inner.document.querySelector('a').href, getter.call(inner) === inner.customElements,
+                getter.call(inner) !== customElements].join(' '));
+        };
+        </script>)") == "https://example.test/base/x true true");
+}
+
+TEST_CASE("an exception, a measure's options and an animation's duration convert as their unions say") {
+    CHECK(run(R"(<div id=d></div><script>
+        const e = new DOMException('m', 'QuotaExceededError');
+        const quota = new QuotaExceededError('q');
+        performance.mark('a');
+        const measure = performance.measure('m', null);
+        const animation = document.getElementById('d').animate([{opacity: 0}, {opacity: 1}], '250');
+        log([e.constructor.name, e.name, quota.constructor.name, measure.startTime === 0,
+            animation.effect.getTiming().duration].join(' '));
+        </script>)") == "DOMException QuotaExceededError QuotaExceededError true 250");
+}
+
+TEST_CASE("a shared buffer is no BufferSource of a union, which throws rather than converting it to a string") {
+    CHECK(run(R"(<script>
+        const shared = new Uint8Array(new SharedArrayBuffer(4));
+        const names = [];
+        for (const make of [() => new Response(shared), () => new Blob([shared]), () => new FontFace('f', shared)]) {
+            try { make(); names.push('none'); } catch (e) { names.push(e.name); }
+        }
+        log(names.join(' '));
+        </script>)") == "TypeError TypeError TypeError");
+}
+
+TEST_CASE("trees of any depth serialize and adopt, and made-up prefixes keep their names however many there are") {
+    CHECK(run(R"(<script>
+        const doc = document.implementation.createDocument(null, null);
+        let tree = doc.createElement('a');
+        for (let i = 1; i < 100000; i++) { const parent = doc.createElement('a'); parent.appendChild(tree); tree = parent; }
+        const xml = new XMLSerializer().serializeToString(tree);
+        const adopted = document.adoptNode(tree);
+        const holder = document.createElement('div');
+        holder.appendChild(adopted);
+        const html = holder.innerHTML;
+        const c = doc.createElement('c');
+        for (let i = 0; i < 40; i++) c.setAttributeNS('urn:' + i, 'b' + i, 'w');
+        const prefixed = new XMLSerializer().serializeToString(c);
+        log([xml.length, adopted.ownerDocument === document, html.length, prefixed.includes(' ns40:b39="w"')].join(' '));
+        </script>)") == "699997 true 700000 true");
+}
+
+TEST_CASE("markup nested hundreds of thousands deep parses in time in proportion to its length") {
+    CHECK(run(R"(<script>
+        const n = 200000;
+        const xml = new DOMParser().parseFromString('<a>'.repeat(n) + '</a>'.repeat(n), 'application/xml');
+        const html = new DOMParser().parseFromString('<div><p><span><b><i>'.repeat(n / 5), 'text/html');
+        const text = new XMLSerializer().serializeToString(xml);
+        // Script walks down a document's tree in time in proportion to the depth that it reaches, since a reference
+        // to a node that a document counts costs the same at any depth.
+        let depth = 0;
+        for (let node = xml.documentElement; node.firstElementChild; node = node.firstElementChild)
+            ++depth;
+        log([text.length, html.body.innerHTML.split('<div>').length - 1, depth].join(' '));
+        </script>)") == "1399997 40000 199999");
+}
+
+TEST_CASE("Response.redirect, and a response's status checked before its headers") {
+    CHECK(run(R"(<script>
+        const r = Response.redirect('/next', 301);
+        const results = [r.status, r.headers.get('location')];
+        try { Response.redirect('/x', 200); } catch (e) { results.push(e.name); }
+        try { new Response(null, { status: 99, headers: [['bad name', 'v']] }); } catch (e) { results.push(e.name); }
+        const params = new URLSearchParams('b=1&a=2&b=0&a=1');
+        params.sort();
+        const headers = new Headers([['b', '1'], ['a', '2'], ['B', '3'], ['set-cookie', 'x'], ['set-cookie', 'y']]);
+        results.push(params.toString(), [...headers].join(';'));
+        log(results.join(' '));
+        </script>)", "https://example.test/a/b") ==
+        "301 https://example.test/next RangeError RangeError a=2&a=1&b=1&b=0 a,2;b,1, 3;set-cookie,x;set-cookie,y");
+}
+
+TEST_CASE("a face settles its promise, and the document's set keeps its faces and its state") {
+    CHECK(run(R"(<script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const face = new FontFace('Test', new Uint8Array([1, 2, 3]), { weight: 'bold', style: 'italic' });
+        say(face.family, face.weight, face.style, face.status, face.loaded === face.loaded);
+        face.loaded.catch(e => say('rejected', e.name));
+        try { face.weight = 'nonsense'; } catch (e) { say(e.name, face.weight); }
+        const other = new FontFace('Other', 'url(missing.woff)');
+        document.fonts.add(other);
+        document.fonts.expando = 1;
+        say(document.fonts === document.fonts, document.fonts.size, document.fonts.has(other), other.status,
+            [...document.fonts].length, document.fonts instanceof EventTarget);
+        try { document.fonts.add(1); } catch (e) { say(e.name); }
+        try { document.fonts.check('nonsense'); } catch (e) { say(e.name); }
+        const event = new FontFaceSetLoadEvent('loadingdone', { fontfaces: [other] });
+        say(event.fontfaces[0] === other, event.fontfaces === event.fontfaces, Object.isFrozen(event.fontfaces));
+        setTimeout(() => {
+            const again = [...document.fonts][0];
+            say(again.family, document.fonts.expando);
+            document.fonts.ready.then(set => say('ready', set === document.fonts));
+        }, 0);
+        </script>)") ==
+        "Test bold italic error true SyntaxError bold true 1 true unloaded 1 true TypeError SyntaxError "
+        "true true true rejected SyntaxError Other 1 ready true");
+}
+
+TEST_CASE("an element's animation runs on the document's timeline, and settles its promises as it finishes") {
+    Fonts fonts;
+    CHECK(run(R"(<body><div id=box></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const a = box.animate([{ opacity: 0, offset: 0 }, { opacity: 1 }], { duration: 100, id: 'fade' });
+        const frames = a.effect.getKeyframes();
+        say(a instanceof Animation, a.id, frames.length, frames[0].opacity, frames[1].computedOffset,
+            a.effect.getTiming().duration, a.timeline === document.timeline, document.getAnimations().length);
+        const b = new KeyframeEffect(box, { marginLeft: ['0px', '10px', '20px'], easing: 'ease-in' }, 50);
+        say(b.getKeyframes().length, b.getKeyframes()[1].marginLeft, b.getKeyframes()[1].computedOffset,
+            b.getKeyframes()[0].easing);
+        try { box.animate({ opacity: [0, 1] }, { duration: NaN }); } catch (e) { say(e.name); }
+        try { box.animate([{ opacity: 0, offset: 2 }]); } catch (e) { say(e.name); }
+        const t = new TransitionEvent('transitionend', { propertyName: 'opacity', elapsedTime: 1.5 });
+        say(t instanceof Event, t.propertyName, t.elapsedTime, t.pseudoElement === '');
+        a.expando = 'kept';
+        a.onfinish = e => say('onfinish', e instanceof AnimationPlaybackEvent, e.currentTime);
+        a.finished.then(animation => say('finished', animation === a, animation.playState));
+        let running = new Animation(new KeyframeEffect(box, { opacity: [0, 1] }, 1000));
+        running.play();
+        running.expando = 'running';
+        running = null;
+        setTimeout(() => {
+            say(document.getAnimations().find(x => x.effect.getTiming().duration === 1000).expando);
+            a.finish();
+        }, 20);
+        </script>)", "https://example.test/", &fonts) ==
+        "true fade 2 0 1 100 true 1 3 10px 0.5 ease-in TypeError TypeError true opacity 1.5 true "
+        "running finished true finished onfinish true 100");
+}
+
+TEST_CASE("a pseudo-element that its presentation holds across its element's removal counts toward the element") {
+    // The presentation holds a pseudo-element whose box waits on queued operations as its element leaves, and lets it
+    // go after: the hold counts toward the element, which the removal disconnects in between.
+    Fonts fonts;
+    CHECK(run(R"(<style>.on::before { content: 'x' } .on::after { content: 'y' }</style>
+        <body><div id=box><span>a</span></div><script>
+        const box = document.getElementById('box');
+        requestAnimationFrame(() => {
+            box.className = 'on';
+            getComputedStyle(box).color;
+            box.remove();
+            setTimeout(() => {
+                document.body.append(box);
+                requestAnimationFrame(() => { box.remove(); log('done'); });
+            }, 10);
+        });
+        </script>)", "https://example.test/", &fonts) == "done");
+}
+
+TEST_CASE("a move between an inert document's tree and its templates' contents connects and disconnects") {
+    // An inert document holds its templates' contents itself, so such a move stays in one document and one tree.
+    CHECK(run(R"(<script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const inert = document.createElement('template').content.ownerDocument;
+        inert.appendChild(inert.createElement('div'));
+        const host = inert.createElement('div');
+        inert.documentElement.appendChild(host);
+        const shadow = host.attachShadow({mode: 'open'});
+        const p = inert.createElement('p');
+        p.id = 'a';
+        shadow.appendChild(p);
+        p.appendChild(inert.createElement('b'));
+        const template = inert.createElement('template');
+        inert.documentElement.appendChild(template);
+        template.content.appendChild(shadow);
+        say(shadow.getElementById('a'), p.isConnected);
+        inert.documentElement.appendChild(template.content);
+        say(inert.getElementById('a') === p, p.isConnected);
+        p.remove();
+        say(inert.getElementById('a'));
+        setTimeout(() => say(p.firstChild.localName), 10);
+        </script>)") == "null false true true null b");
+}
+
+TEST_CASE("a frame discarded as its DOMContentLoaded listener runs fires no load") {
+    CHECK(run(R"(<iframe srcdoc="<script>
+            addEventListener('DOMContentLoaded', () => { parent.log('loaded'); parent.document.querySelector('iframe').remove(); });
+            addEventListener('load', () => parent.log('load'));
+        </script>"></iframe><script>
+        setTimeout(() => log('done'), 50);
+        </script>)") == "loaded done");
+}
+
+TEST_CASE("markup in an XML document keeps its namespaces, prefixes and undeclarations") {
+    CHECK(run(R"(<script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const doc = new DOMParser().parseFromString(
+            '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:x="urn:x"><body/></html>', 'application/xhtml+xml');
+        doc.documentElement.insertAdjacentHTML('beforeend', '<x:y/>');
+        say(doc.documentElement.lastChild.namespaceURI, doc.documentElement.lastChild.parentNode === doc.documentElement);
+        const body = doc.querySelector('body');
+        body.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:x', '');
+        body.innerHTML = 'text';
+        say(body.textContent);
+        const div = document.createElement('div');
+        const foo = document.createElementNS('urn:a', 'p:foo');
+        foo.setAttributeNS('urn:a', 'p:q', '1');
+        div.appendChild(foo);
+        say(div.innerHTML);
+        </script>)") == "urn:x true text <p:foo p:q=\"1\"></p:foo>");
+}
+
+TEST_CASE("the registry holds the highlights that it names, and a highlight keeps its ranges") {
+    CHECK(run(R"(<body><p id=p>text</p><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const range = new Range();
+        range.selectNodeContents(p);
+        range.expando = 'range';
+        const fixed = new StaticRange({ startContainer: p, startOffset: 0, endContainer: p, endOffset: 1 });
+        const highlight = new Highlight(range, fixed);
+        highlight.priority = 2.7;
+        highlight.type = 'nonsense';
+        say(highlight.size, highlight.has(range), highlight.priority, highlight.type, [...highlight][1] === fixed);
+        try { new Highlight(p); } catch (e) { say(e.name); }
+        CSS.highlights.set('mark', highlight).set('other', new Highlight());
+        highlight.expando = 'highlight';
+        say(CSS.highlights.size, [...CSS.highlights.keys()].join(), CSS.highlights.get('mark') === highlight);
+        CSS.highlights.delete('other');
+        CSS.registerProperty({ name: '--size', syntax: '<length>', inherits: false, initialValue: '1px' });
+        try { CSS.registerProperty({ name: '--size', syntax: '<length>', inherits: false, initialValue: '1px' }); }
+        catch (e) { say(e.name); }
+        try { CSS.registerProperty({ name: '--x' }); } catch (e) { say(e.name); }
+        setTimeout(() => {
+            const kept = CSS.highlights.get('mark');
+            say(CSS.highlights.size, kept.expando, [...kept][0].expando);
+        }, 0);
+        </script>)") ==
+        "2 true 2 highlight true TypeError 2 mark,other true InvalidModificationError TypeError 1 highlight range");
+}
+
+TEST_CASE("the console formats its messages, and groups, counts and asserts") {
+    CHECK(run(R"(<script>
+        console.log('%s is %d%% %f', 'x', '42.5px', '1.5', 'extra', Symbol('s'));
+        console.group('outer');
+        console.warn('inner');
+        console.groupEnd();
+        console.count(); console.count(); console.countReset('none');
+        console.assert(1 === 2, 'nope', 3);
+        console.assert(true, 'quiet');
+        console.error({ toString() { throw new Error(); } });
+        log(Object.prototype.toString.call(console) + ' ' + typeof console.log);
+        </script>)") ==
+        "log:x is 42%% 1.5 extra Symbol(s) log:outer warn>:inner info:default: 1 info:default: 2 "
+        "warn:none: no count to reset error:Assertion failed: nope 3 error:[object] [object console] function");
+}
+
+TEST_CASE("structuredClone copies a value, btoa and atob convert base64, and reportError reports") {
+    CHECK(run(R"(<script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const original = { list: [1, 2], when: new Date(3) };
+        original.list.push(original);
+        const copy = structuredClone(original);
+        say(copy !== original, copy.list[2] === copy, copy.when.getTime());
+        try { structuredClone(() => {}); } catch (e) { say(e.name, e instanceof DOMException); }
+        const buffer = new ArrayBuffer(4);
+        const moved = structuredClone(buffer, { transfer: [buffer] });
+        say(moved.byteLength, buffer.byteLength);
+        say(btoa('hi\xff'), atob(' aGk= '), atob('/w==').charCodeAt(0));
+        try { btoa('Ā'); } catch (e) { say(e.name); }
+        try { atob('a'); } catch (e) { say(e.name); }
+        window.onerror = message => { say('onerror', message); return true; };
+        reportError(new TypeError('reported'));
+        </script>)") ==
+        "true true 3 DataCloneError true 4 0 aGn/ hi 255 InvalidCharacterError InvalidCharacterError "
+        "onerror TypeError: reported");
+}
+
+TEST_CASE("messages pass between ports and windows, with the ports that they transfer, which live by their pairs") {
+    CHECK(run(R"(<script>
+        const say = (...values) => log(values.map(String).join(' '));
+        // A port that script does not reach keeps its listener while script can send to it from its peer, across the
+        // collections before each task.
+        {
+            const channel = new MessageChannel();
+            channel.port1.onmessage = e => {
+                say('port1', e.data.text, e.ports.length, e.data.port === e.ports[0], e.ports === e.ports);
+                e.ports[0].postMessage('back');
+            };
+            window.sender = channel.port2;
+        }
+        setTimeout(() => {
+            const inner = new MessageChannel();
+            inner.port1.onmessage = e => say('inner', e.data);
+            sender.postMessage({text: 'hi', port: inner.port2}, [inner.port2]);
+            try { sender.postMessage(1, [sender]); } catch (e) { say(e.name); }
+        }, 0);
+        window.onmessage = e => say('window', e.data, e.source === window, e.ports.length);
+        postMessage('self', '*');
+        try { postMessage(1, 'not a url'); } catch (e) { say(e.name); }
+        // structuredClone moves a port, which cannot move again.
+        const channel = new MessageChannel();
+        const moved = structuredClone(channel.port1, {transfer: [channel.port1]});
+        say(moved !== channel.port1, moved instanceof MessagePort);
+        try { structuredClone(channel.port1, {transfer: [channel.port1]}); } catch (e) { say(e.name); }
+        const event = new MessageEvent('message', {data: 5, origin: 'o', ports: [moved], source: window});
+        say(event.data, event.origin, event.ports.length, Object.isFrozen(event.ports), event.source === window);
+        </script>)") ==
+        "SyntaxError true true DataCloneError 5 o 1 true true window self true 0 DataCloneError "
+        "port1 hi 1 true true inner back");
+}
+
+TEST_CASE("requests and readers that script lets go of deliver their events, and blobs are what they hold") {
+    CHECK(run(R"(<script>
+        const say = (...values) => log(values.map(String).join(' '));
+        // Neither the request nor the reader is reachable after this script, through the collections before each task.
+        {
+            const request = new XMLHttpRequest();
+            request.onload = () => say('request', request.status, request.responseText, request.readyState);
+            request.open('GET', 'data:text/plain,hello');
+            request.send();
+            const reader = new FileReader();
+            reader.onload = () => say('reader', reader.result);
+            reader.readAsText(new Blob(['a', new Uint8Array([98]), new Blob(['c'])], {type: 'Text/Plain'}));
+        }
+        const blob = new Blob(['xyz'], {type: 'Text/Plain'});
+        const file = new File(['12'], 'n.txt', {lastModified: 5});
+        say(blob.size, blob.type, blob.slice(1, -0.5).size, file.name, file.lastModified, file instanceof Blob);
+        const copy = structuredClone(file);
+        say(copy !== file, copy.name, copy.size, copy instanceof File);
+        try { new XMLHttpRequest().open('GET', 'http://[bad'); } catch (e) { say(e.name); }
+        </script>)") ==
+        "3 text/plain 0 n.txt 5 true true n.txt 2 true SyntaxError request 200 hello 4 reader abc");
+}
+
+TEST_CASE("performance marks and measures, with details that it clones, and the obsolete views") {
+    CHECK(run(R"(<script>
+        const say = (...values) => log(values.map(String).join(' '));
+        say(performance instanceof Performance, performance instanceof EventTarget, typeof performance.now());
+        say(performance.timeOrigin > 0, performance.toJSON().timeOrigin === performance.timeOrigin);
+        const detail = { n: 1 };
+        const mark = performance.mark('a', { startTime: 5, detail });
+        say(mark instanceof PerformanceMark, mark.entryType, mark.startTime, mark.detail.n, mark.detail !== detail,
+            mark.detail === mark.detail);
+        performance.mark('b', { startTime: 15 });
+        const measure = performance.measure('m', 'a', 'b');
+        say(measure instanceof PerformanceMeasure, measure.startTime, measure.duration, measure.detail);
+        say(performance.measure('d', { start: 2, duration: 3 }).duration);
+        say(performance.getEntriesByType('mark').map(e => e.name).join(), performance.getEntriesByName('m').length,
+            performance.getEntriesByType('bogus').length);
+        try { performance.measure('x', 'missing'); } catch (e) { say(e.name); }
+        try { performance.mark('x', { detail: () => {} }); } catch (e) { say(e.name); }
+        performance.clearMarks('a');
+        say(performance.getEntriesByType('mark').length, JSON.stringify(mark.toJSON()));
+        say(new PerformanceMark('c', { startTime: 1 }).startTime, performance.getEntriesByName('c').length);
+        say(performance.timing === performance.timing, performance.timing.navigationStart > 0,
+            performance.navigation.type, PerformanceNavigation.TYPE_RELOAD);
+        say(PerformanceObserver.supportedEntryTypes.join(), Object.isFrozen(PerformanceObserver.supportedEntryTypes),
+            PerformanceObserver.supportedEntryTypes === PerformanceObserver.supportedEntryTypes);
+        performance = 1;
+        say(performance);
+        </script>)") ==
+        "true true number true true true mark 5 1 true true true 5 10 null 3 a,b 1 0 SyntaxError DataCloneError "
+        "1 {\"name\":\"a\",\"entryType\":\"mark\",\"startTime\":5,\"duration\":0} 1 0 true true 0 1 "
+        "mark,measure,navigation,resource true true 1");
+}
+
+TEST_CASE("a performance observer sees the entries of its types after it observes, while script drops it") {
+    CHECK(run(R"(<script>
+        const say = (...values) => log(values.map(String).join(' '));
+        new PerformanceObserver((list, observer) => {
+            say('seen', list.getEntries().map(e => e.name).join(), observer instanceof PerformanceObserver,
+                list instanceof PerformanceObserverEntryList, list.getEntriesByType('mark').length);
+            observer.disconnect();
+        }).observe({ type: 'mark' });
+        const observer = new PerformanceObserver(() => {});
+        try { observer.observe({}); } catch (e) { say(e.name); }
+        observer.observe({ entryTypes: ['measure'] });
+        try { observer.observe({ type: 'mark' }); } catch (e) { say(e.name); }
+        performance.measure('m');
+        say(observer.takeRecords().length, observer.takeRecords().length);
+        performance.mark('a');
+        performance.mark('b');
+        </script>)") ==
+        "TypeError InvalidModificationError 1 0 seen a,b true true 2");
+}
+
+TEST_CASE("location, history, navigator, screen and crypto are views of the window, the same object each time") {
+    CHECK(run(R"(<script>
+        const say = (...values) => log(values.map(String).join(' '));
+        say(location === window.location, location === document.location, location instanceof Location);
+        say(location.href, location.origin, location.protocol, location.host, location.pathname, location.search,
+            location.hash, String(location));
+        // A document that is still loading replaces its entry for a navigation without activation.
+        location.hash = 'next';
+        say(location.hash, location.href);
+        say(history === window.history, history.length, history.state);
+        history.pushState({ n: 1 }, '', '?pushed');
+        say(history.state.n, history.state === history.state, location.search, history.length);
+        try { history.pushState(() => {}, ''); } catch (e) { say(e.name); }
+        say(navigator === window.navigator, navigator.appName, navigator.language, navigator.languages[0],
+            Object.isFrozen(navigator.languages), navigator.languages === navigator.languages,
+            navigator.userActivation === navigator.userActivation, navigator.userActivation.hasBeenActive);
+        say(screen === window.screen, screen.orientation instanceof ScreenOrientation,
+            screen.orientation === screen.orientation, typeof screen.width);
+        const bytes = crypto.getRandomValues(new Uint32Array(4));
+        say(bytes.length, /^[0-9a-f-]{36}$/.test(crypto.randomUUID()), crypto.randomUUID()[14]);
+        try { crypto.getRandomValues(new Float32Array(1)); } catch (e) { say(e.name); }
+        try { crypto.getRandomValues(new Uint8Array(65537)); } catch (e) { say(e.name, e instanceof DOMException); }
+        say(new PopStateEvent('popstate', { state: 5 }).state, new PopStateEvent('popstate').state,
+            new HashChangeEvent('hashchange', { oldURL: 'a', newURL: 'b' }).newURL);
+        innerWidth = 7;
+        say(innerWidth, typeof devicePixelRatio, window.name === '', closed, length, origin);
+        </script>)") ==
+        "true true true https://example.test/a/b?q=1#h https://example.test https: example.test /a/b ?q=1 #h "
+        "https://example.test/a/b?q=1#h #next https://example.test/a/b?q=1#next true 1 null 1 true ?pushed 2 "
+        "DataCloneError true Netscape en-US en-US true true true false true true true number 4 true 4 "
+        "TypeMismatchError QuotaExceededError true 5 null b 7 number true false 0 https://example.test");
+}
+
+TEST_CASE("a storage's items are its named properties, which script reads, writes, deletes and lists") {
+    CHECK(run(R"(<script>
+        const say = (...values) => log(values.map(String).join(' '));
+        localStorage.clear();
+        localStorage.setItem('a', 1);
+        localStorage.b = 'two';
+        localStorage['0'] = 'zero';
+        say(localStorage.length, localStorage.a, localStorage.getItem('b'), localStorage[0], localStorage.missing);
+        say(Object.keys(localStorage).sort().join(), 'a' in localStorage, JSON.stringify(localStorage.getItem('x')));
+        delete localStorage.a;
+        say(localStorage.length, localStorage.a, localStorage.getItem('a'));
+        localStorage.key = 'shadowed';
+        say(typeof localStorage.key, localStorage.getItem('key'));
+        Object.defineProperty(localStorage, 'c', { value: 'defined' });
+        say(localStorage.c, Object.getOwnPropertyDescriptor(localStorage, 'c').writable);
+        say(sessionStorage !== localStorage, sessionStorage.length, localStorage === window.localStorage);
+        const quota = new QuotaExceededError('full', { quota: 1, requested: 2 });
+        say(quota.name, quota.quota, quota.requested, quota instanceof DOMException,
+            new QuotaExceededError().quota);
+        const copy = structuredClone(quota);
+        say(copy.name, copy.message, copy.requested, copy instanceof QuotaExceededError,
+            structuredClone(new DOMException('m', 'SyntaxError')).code);
+        </script>)") ==
+        "3 1 two zero undefined 0,a,b true null 2 undefined null function shadowed defined true true 0 true "
+        "QuotaExceededError 1 2 true null QuotaExceededError full 2 true 12");
+}
+
+TEST_CASE("an idle request runs with a deadline, unless it is canceled") {
+    CHECK(run(R"(<script>
+        const cancelled = requestIdleCallback(() => log('cancelled'));
+        cancelIdleCallback(cancelled);
+        requestIdleCallback(deadline => log([deadline instanceof IdleDeadline, typeof deadline.timeRemaining(),
+            deadline.didTimeout].join(' ')), { timeout: 1000 });
+        </script>)") == "true number false");
+}
+
+TEST_CASE("a document's collections, focus, colors and stream, and an element's dataset and attributes") {
+    CHECK(run(R"(<body text="red"><form name="f"></form><img id="i"><a name="n" href="#">x</a><p id="p" data-foo-bar="1">
+        <input id="t"><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        say(document.forms === document.forms, document.forms.length, document.forms.f.getAttribute('name'),
+            document.images.i.id,
+            document.plugins === document.embeds, document.links.length, document.anchors[0].getAttribute('name'),
+            document.scripts.length, document.currentScript.tagName);
+        say(document.fgColor, document.visibilityState, document.hidden, document.cookie === '', typeof document.hasFocus());
+        document.bgColor = null;
+        const p = document.getElementById('p');
+        say(p.dataset === p.dataset, p.dataset.fooBar, Object.keys(p.dataset).join(), 'fooBar' in p.dataset);
+        p.dataset.baz = 2;
+        delete p.dataset.fooBar;
+        say(p.getAttribute('data-baz'), p.hasAttribute('data-foo-bar'));
+        try { p.dataset['a-b'] = 1; } catch (e) { say(e.name); }
+        p.title = 'T';
+        p.hidden = 'until-found';
+        p.contentEditable = 'true';
+        say(p.getAttribute('title'), p.hidden, p.isContentEditable, p.dir === '', p.tabIndex, p.draggable);
+        try { p.contentEditable = 'maybe'; } catch (e) { say(e.name); }
+        // An element that is not rendered is no focusable area.
+        const t = document.getElementById('t');
+        t.focus();
+        say(document.activeElement === document.body, t.tabIndex);
+        p.innerText = 'a\nb';
+        say(p.innerHTML);
+        // The markup that a script writes is parsed once the script ends.
+        document.write('<b id="w">w</b>');
+        say(document.getElementById('w'));
+        </script><script>log(document.getElementById('w').textContent)</script>)") ==
+        "true 1 f i true 1 n 1 SCRIPT red visible false true boolean true 1 fooBar true 2 false SyntaxError T "
+        "until-found true true -1 false SyntaxError true 0 a<br>b null w");
+}
+
+TEST_CASE("an element's wrapper is of its interface, which reflects its attributes and builds its tables") {
+    CHECK(run(R"(<title>T</title><body text="red"><ol start="3"><li>a</li></ol><a-b></a-b><foo></foo>
+        <table id="t"><tr><td colspan="2">c</td></tr></table><q cite="x"></q><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const ol = document.querySelector('ol');
+        say(document.body instanceof HTMLBodyElement, document.body.text, ol instanceof HTMLOListElement, ol.start,
+            ol.reversed, document.querySelector('title').text);
+        say(document.querySelector('a-b').constructor.name, document.querySelector('foo') instanceof HTMLUnknownElement,
+            document.querySelector('q').cite, Object.prototype.toString.call(ol));
+        ol.start = 7;
+        document.querySelector('title').text = 'U';
+        say(ol.getAttribute('start'), document.title);
+        const table = document.getElementById('t');
+        const cell = table.rows[0].cells[0];
+        say(table.rows === table.rows, table.tBodies.length, cell.colSpan, cell.cellIndex, cell.scope);
+        const caption = table.createCaption();
+        const row = table.insertRow(-1);
+        row.insertCell(0).textContent = 'd';
+        say(table.caption === caption, caption instanceof HTMLTableCaptionElement, table.rows.length, row.rowIndex,
+            row.cells[0].textContent);
+        table.deleteRow(0);
+        try { table.deleteRow(9); } catch (e) { say(e.name); }
+        try { table.caption = document.body; } catch (e) { say(e.name); }
+        try { ol.span = 1; cell.colSpan = 0; } catch (e) { say(e.name); }
+        say(table.rows.length, cell.colSpan);
+        </script>)") ==
+        "true red true 3 false T HTMLElement true https://example.test/a/x [object HTMLOListElement] 7 U "
+        "true 1 2 0  true true 2 1 d IndexSizeError TypeError 1 1");
+}
+
+TEST_CASE("hyperlinks, dialogs, images, links, scripts, styles, slots and templates have their interfaces") {
+    CHECK(run(R"(<a href="/x?y#z" rel="noopener">l</a><dialog></dialog><style>p{}</style>
+        <template><b>t</b></template><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const a = document.querySelector('a');
+        say(a instanceof HTMLAnchorElement, a.href, a.pathname, a.search, a.hash, String(a), a.text,
+            a.relList.contains('noopener'), a.relList === a.relList);
+        a.protocol = 'http';
+        a.search = 'q';
+        say(a.href);
+        const dialog = document.querySelector('dialog');
+        dialog.show();
+        say(dialog.open, dialog.hasAttribute('open'));
+        dialog.close('done');
+        say(dialog.open, dialog.returnValue);
+        const image = new Image(3, 4);
+        // An image that is not rendered is as wide and as high as its natural size.
+        say(image instanceof HTMLImageElement, image.getAttribute('width'), image.height, image.crossOrigin, image.loading,
+            image.complete, Image.prototype === HTMLImageElement.prototype);
+        image.crossOrigin = 'USE-CREDENTIALS';
+        const decoding = image.decode();
+        decoding.catch(() => {});
+        say(image.crossOrigin, typeof decoding.then);
+        const style = document.querySelector('style');
+        say(style.sheet instanceof CSSStyleSheet, document.body.sheet, style.blocking.length);
+        const script = document.currentScript;
+        say(script instanceof HTMLScriptElement, script.async, HTMLScriptElement.supports('module'),
+            HTMLScriptElement.supports('nonsense'));
+        const template = document.querySelector('template');
+        template.setAttribute('shadowrootmode', 'CLOSED');
+        say(template.content instanceof DocumentFragment, template.content.firstChild.tagName,
+            template.shadowRootMode, template.shadowRootSlotAssignment);
+        </script>)") ==
+        "true https://example.test/x?y#z /x ?y #z https://example.test/x?y#z l true true http://example.test/x?q#z "
+        "true true false done true 3 0 null eager true true use-credentials function true undefined 0 "
+        "true false true false true B closed named");
+}
+
+TEST_CASE("forms, their controls, their collections, FormData and the events of forms have their interfaces") {
+    CHECK(run(R"(<form id="f" action="/go"><input name="a" value="1"><input type="radio" name="r" value="x">
+        <input type="radio" name="r" value="y" checked><textarea name="t">hi</textarea>
+        <select name="s"><option>one<option value="2" selected>two</select><button>b</button>
+        <label for="n">L</label><input id="n" type="number" value="5"></form><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const form = document.forms.f;
+        say(form instanceof HTMLFormElement, form.length, form[0] === form.elements[0], form.a.value, form.action,
+            form.method, form.elements === form.elements, form.elements instanceof HTMLFormControlsCollection);
+        const radios = form.elements.namedItem('r');
+        say(radios instanceof RadioNodeList, radios.length, radios.value, form.r === radios);
+        radios.value = 'x';
+        say(radios.value, Object.keys(form).includes('a'), document.getElementsByName('r').length);
+        const area = form.t;
+        area.setSelectionRange(0, 1, 'backward');
+        say(area.selectionStart, area.selectionEnd, area.selectionDirection, area.textLength, area.type);
+        area.setRangeText('yo', 0, 2, 'end');
+        say(area.value, area.selectionStart);
+        const select = form.s;
+        say(select instanceof HTMLSelectElement, select.length, select.value, select.selectedIndex, select[1].text,
+            select.options instanceof HTMLOptionsCollection, select.options === select.options);
+        select.options.add(new Option('three', '3', false, true));
+        say(select.length, select.value, select.options[2].index, select.selectedOptions.length);
+        select[0] = null;
+        say(select.length, select[0].value);
+        const number = document.getElementById('n');
+        number.stepUp(2);
+        say(number.value, number.valueAsNumber, number.labels.length, number.labels[0].control === number);
+        const data = new FormData(form);
+        say(data.get('a'), data.getAll('r').join(), data.has('t'), [...data.keys()].length);
+        data.append('z', 'q');
+        say(data.get('z'), new FormDataEvent('formdata', {formData: data}).formData === data);
+        const submit = new SubmitEvent('submit', {submitter: form.querySelector('button')});
+        say(submit.submitter.tagName, new ToggleEvent('toggle', {newState: 'open'}).newState,
+            new CommandEvent('command', {command: 'show-modal'}).command);
+        </script>)") ==
+        "true 7 true 1 https://example.test/go get true true true 2 y false x false 2 0 1 backward 2 textarea yo 2 "
+        "true 2 2 1 two true true 3 3 2 1 2 2 7 7 1 true 1 x true 4 q true BUTTON open show-modal");
+}
+
+TEST_CASE("the selection keeps the range that it made, and is the same object while script stores on it") {
+    CHECK(run(R"(<body><p>a</p><script>
+        getSelection().collapse(document.body, 1);
+        getSelection().tag = 'kept';
+        log(document.getSelection() === getSelection() && getSelection() instanceof Selection);
+        log(new Document().getSelection());
+        setTimeout(() => {
+            const selection = getSelection();
+            const range = selection.getRangeAt(0);
+            log(selection.tag + ' ' + selection.type + ' ' + selection.rangeCount);
+            log(range.startContainer === document.body && range.startOffset === 1 && range === selection.getRangeAt(0));
+            const text = document.body.firstChild.firstChild;
+            selection.setBaseAndExtent(text, 0, text, 1);
+            log(selection.toString() + ' ' + selection.direction + ' ' + selection.containsNode(text));
+            selection.removeAllRanges();
+            log(selection.rangeCount + ' ' + selection.anchorNode);
+        }, 0);
+        </script>)") == "true null kept Caret 1 true a forward true 0 null");
+}
+
+TEST_CASE("markup parses into and serializes elements, shadow roots and DOMParser's documents") {
+    CHECK(run(R"(<body><div id=d></div><script>
+        const d = document.getElementById('d');
+        d.innerHTML = '<b>x</b>y';
+        log(d.innerHTML + ' ' + d.firstChild.localName);
+        d.insertAdjacentHTML('BeforeEnd', '<i>z</i>');
+        log(d.outerHTML);
+        try { d.insertAdjacentHTML('nowhere', ''); } catch (e) { log(e.name); }
+        try { document.documentElement.outerHTML = ''; } catch (e) { log(e.name); }
+        d.innerHTML = null;
+        log(d.childNodes.length);
+        const shadow = d.attachShadow({ mode: 'open' });
+        shadow.innerHTML = '<p>s</p>';
+        log(shadow.innerHTML + ' ' + (shadow.firstChild instanceof Element));
+        const parser = new DOMParser();
+        const html = parser.parseFromString('<p>h</p>', 'text/html');
+        log(html.body.firstChild.textContent + ' ' + (html !== document));
+        const xml = parser.parseFromString('<r a="1"/>', 'application/xml');
+        log(xml.documentElement.localName + ' ' + xml.documentElement.getAttribute('a'));
+        try { parser.parseFromString('', 'text/plain'); } catch (e) { log(e instanceof TypeError); }
+        </script>)") == "<b>x</b>y b <div id=\"d\"><b>x</b>y<i>z</i></div> SyntaxError NoModificationAllowedError 0 "
+        "<p>s</p> true h true r 1 true");
+}
+
+TEST_CASE("an HTML element is an HTMLElement, with its geometry and its computed style") {
+    // The page has no presentation, so the element has no boxes and its computed style no declarations.
+    CHECK(run(R"(<body><div id=d></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const d = document.getElementById('d');
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        say(d instanceof HTMLElement, Object.getPrototypeOf(HTMLElement.prototype) === Element.prototype,
+            svg instanceof HTMLElement, svg instanceof Element);
+        say(d.offsetWidth, d.offsetHeight, d.offsetParent);
+        const rect = d.getBoundingClientRect();
+        say(rect instanceof DOMRect, rect instanceof DOMRectReadOnly, rect.width, rect.top);
+        const rects = d.getClientRects();
+        say(rects instanceof DOMRectList, rects.length, rects.item(0), rects === d.getClientRects());
+        const r = new DOMRect(1, 2, 3, 4);
+        r.width = 10;
+        say(r.right, r.bottom, JSON.stringify(r), DOMRectReadOnly.fromRect({ y: 5 }).top);
+        try { new DOMRectReadOnly().x = 1; say('set'); } catch (e) { log(e.name); }
+        const style = getComputedStyle(d);
+        say(style instanceof CSSStyleDeclaration, style !== getComputedStyle(d), typeof style.getPropertyValue('color'));
+        try { getComputedStyle(document); } catch (e) { say(e.name); }
+        </script>)") == "true true false true 0 0 null true true 0 0 true 0 null false 11 6 "
+        "{\"x\":1,\"y\":2,\"width\":10,\"height\":4,\"top\":2,\"right\":11,\"bottom\":6,\"left\":1} 5 set "
+        "true true string TypeError");
+}
+
+TEST_CASE("the engine's own realm runs scripts outside any window, with what the host gives every realm") {
+    Engine engine;
+    PrJsRealm* realm = prHtmlJsEngineRealm(engine.host.engine);
+    CHECK(prHtmlJsEngineRun(engine.host.engine, realm, "log(typeof window + ' ' + typeof DOMException)", "own"));
+    CHECK_FALSE(prHtmlJsEngineRun(engine.host.engine, realm, "throw new TypeError('own')", "own"));
+    CHECK(String(prRawStringView(&engine.host.log)) == "undefined function uncaught:TypeError: own");
+}

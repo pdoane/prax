@@ -340,7 +340,7 @@ void readPredicates(TreeSitterQuery& q) {
                     test.kind = TreeSitterTestKind_Match;
                     test.negated = name == "not-match?";
                     test.capture = steps[i + 1].value_id;
-                    prRegexCreate(stringAt(i + 2), &test.regex);
+                    prRegexCreate(stringAt(i + 2), nullptr, &test.regex);
                     kept = true;
                 } else if ((name == "lua-match?" || name == "not-lua-match?") && hasCapture && end == i + 3 &&
                         steps[i + 2].type == TSQueryPredicateStepTypeString) {
@@ -349,7 +349,7 @@ void readPredicates(TreeSitterQuery& q) {
                     test.capture = steps[i + 1].value_id;
                     RawArray<char> regex;
                     if (regexOfLuaPattern(stringAt(i + 2), regex))
-                        prRegexCreate(PrStringView{regex.data, regex.count}, &test.regex);
+                        prRegexCreate(PrStringView{regex.data, regex.count}, nullptr, &test.regex);
                     regex.reset();
                     kept = true;
                 } else if ((name == "any-of?" || name == "not-any-of?") && hasCapture) {
@@ -417,7 +417,7 @@ void resetQuery(TreeSitterQuery& q) {
             for (uint32_t s = 0; s < test.strings.count; ++s)
                 prRawStringReset(&test.strings.data[s]);
             test.strings.reset();
-            prRegexDestroy(test.regex);
+            prRegexRelease(test.regex);
         }
         pattern.tests.reset();
         prRawStringReset(&pattern.injectionLanguage);

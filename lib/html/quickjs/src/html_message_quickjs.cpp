@@ -184,11 +184,11 @@ JSValue jsHtmlMessagePortsAdopt(JSContext* ctx, PrHtmlMessagePort* PR_NONNULL co
     JSValue objects = JS_NewArray(ctx);
     for (uint32_t i = 0; i < count; ++i) {
         PrHtmlMessagePort* port = ports[i];
-        if (!prHtmlMessagePortHasWindow(port))
+        if (prHtmlMessagePortWindow(port) == nullptr)
             prHtmlMessagePortAdopt(port, window, portPending, JS_GetRuntime(ctx));
         JSValue object = jsWrap(ctx, htmlMessagePortClass, JS_UNDEFINED, prHtmlMessagePortAsEventTarget(port), false);
         PrHtmlMessagePort* peer = prHtmlMessagePortPeer(port);
-        if (peer != nullptr && prHtmlMessagePortHasWindow(peer)) {
+        if (peer != nullptr && prHtmlMessagePortWindow(peer) != nullptr) {
             JSValue peerObject = jsWrap(ctx, htmlMessagePortClass, JS_UNDEFINED, prHtmlMessagePortAsEventTarget(peer), false);
             jsSetReference(ctx, object, kPeerSlot, peerObject);
             jsSetReference(ctx, peerObject, kPeerSlot, object);

@@ -90,10 +90,11 @@ typedef uint8_t ReadStep;
 
 void queueStep(PrXhrFileReader* reader, uint8_t step);
 
-// The reader holds its listeners' object while a task waits, through the client's reference to the task.
+// The reader holds itself while a task waits, through the client's reference to the task, so that its listeners last
+// until its events reach them (prDomEventTargetHeld).
 void retainTask(void* PR_NULLABLE context) {
     PrXhrFileReader* reader = static_cast<PrXhrFileReader*>(context);
-    prDomEventTargetRetain(prXhrFileReaderAsEventTarget(reader));
+    domEventTargetHold(prXhrFileReaderAsEventTarget(reader));
     if (reader->tasks++ == 0 && reader->pending != nullptr)
         reader->pending(reader->context, reader, true);
 }
@@ -102,7 +103,7 @@ void releaseTask(void* PR_NULLABLE context) {
     PrXhrFileReader* reader = static_cast<PrXhrFileReader*>(context);
     if (--reader->tasks == 0 && reader->pending != nullptr)
         reader->pending(reader->context, reader, false);
-    prDomEventTargetRelease(prXhrFileReaderAsEventTarget(reader));
+    domEventTargetUnhold(prXhrFileReaderAsEventTarget(reader));
 }
 
 void runStep(void* PR_NULLABLE context) {
@@ -157,6 +158,10 @@ void destroyReader(DomCountedTarget* target) {
 } // namespace pr_impl
 
 using namespace pr_impl;
+
+PrXhrFileReader* PR_NULLABLE prXhrFileReaderQuery(PrDomEventTarget* PR_NULLABLE object) {
+    return object != nullptr && object->type == DomTargetType_FileReader ? static_cast<PrXhrFileReader*>(object) : nullptr;
+}
 
 PrXhrFileReader* prXhrFileReaderCreate(const PrXhrClient* client, PrXhrFileReaderPendingFn PR_NULLABLE pending,
         void* PR_NULLABLE context) {

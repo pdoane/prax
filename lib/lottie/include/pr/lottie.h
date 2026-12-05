@@ -74,7 +74,7 @@ PrLottieOptions prLottieOptionsDefault(void);
 // are used only during the call, and null options mean the defaults. Returns Syntax for text that is not JSON, and
 // InvalidData for JSON that is not an animation. On failure, `*out` is null.
 //
-// In a build with PR_JS, an animation whose properties have expressions is drawn by one thread at a time.
+// An animation whose properties have expressions is drawn by one thread at a time.
 PrStatus prLottieAnimationCreate(PrStringView json, const PrLottieOptions* PR_NULLABLE options,
     PrLottieAnimation* PR_NULLABLE* PR_NONNULL out);
 

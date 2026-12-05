@@ -59,6 +59,8 @@ struct DomEventTarget {
     DomListeners* PR_NULLABLE listeners;   // created when the first listener is added
     void* PR_NULLABLE binding;             // data that the script binding keeps for it (prDomEventTargetBinding)
     DomTargetType type;                    // a node's PrDomNodeType, or a DomTargetType_ value
+    bool dropped;                          // prDomEventTargetDropped
+    uint32_t holds;                        // the engine's holds on it (domEventTargetHold), each also a reference
 };
 
 } // namespace pr_impl

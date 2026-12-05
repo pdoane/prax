@@ -435,7 +435,7 @@ void formatFloat(Writer& writer, double value, const FormatSpec& spec) {
         uint32_t decimals = spec.precision < 0 ? 6 : uint32_t(spec.precision);
         PrF64Digits rounded = {};
         if (!zero)
-            rounded = prF64FixedDigits(value, decimals, digits, sizeof(digits));
+            rounded = prF64FixedDigits(value, decimals, PrF64Rounding_TiesToEven, digits, sizeof(digits));
         writeNumber(writer, sign, "", fixedSize(rounded.exponent, decimals, spec.alternate), spec, [&] {
             writeFixed(writer, digits, rounded.count, rounded.exponent, decimals, spec.alternate);
         });
@@ -448,7 +448,7 @@ void formatFloat(Writer& writer, double value, const FormatSpec& spec) {
         if (zero)
             digits[0] = '0';
         else
-            rounded = prF64SignificantDigits(value, decimals + 1, digits, sizeof(digits));
+            rounded = prF64SignificantDigits(value, decimals + 1, PrF64Rounding_TiesToEven, digits, sizeof(digits));
         int32_t exponent = rounded.exponent - 1;
         writeNumber(writer, sign, "", scientificSize(decimals, exponent, spec.alternate), spec, [&] {
             writeScientific(writer, digits, rounded.count, decimals, exponent, mark, spec.alternate);
@@ -466,7 +466,7 @@ void formatFloat(Writer& writer, double value, const FormatSpec& spec) {
     if (zero)
         digits[0] = '0';
     else
-        rounded = prF64SignificantDigits(value, significant, digits, sizeof(digits));
+        rounded = prF64SignificantDigits(value, significant, PrF64Rounding_TiesToEven, digits, sizeof(digits));
     size_t count = rounded.count;
     if (!spec.alternate) {
         while (count > 1 && digits[count - 1] == '0')

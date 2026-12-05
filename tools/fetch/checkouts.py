@@ -261,6 +261,8 @@ PUBLIC_SUFFIX_COMMIT = "3db7776283b0874634fea8b01168f785360d64f2"
 # MathML Core's repository, whose tables the MathML generator reads.
 MATHML_CORE_COMMIT = "66256baa0e7125171ff16b3831acfba3c43179c7"
 CLDR_COMMIT = "acd6d88ae493633240e19a87a721076a8a75c310"
+# tc39/test262, whose tests of ECMA-262 are the corpus of the test262 suite.
+TEST262_COMMIT = "ebf6ae620a0f292b4845cd4099cb9096735e64ae"
 # CommonMark 0.31.2, and cmark-gfm 0.29.0.gfm.13: the corpora of the Markdown suites, and the implementation that
 # lib/markdown is compared with.
 COMMONMARK_SPEC_COMMIT = "9103e341a973013013bb1a80e13567007c5cef6f"
@@ -613,62 +615,11 @@ CHECKOUTS = {
         ("fontawesome.min.css", NPM + "@fortawesome/fontawesome-free@6.5.2/css/all.min.css"),
         ("animate.min.css", NPM + "animate.css@4.1.1/animate.min.css"),
     ])],
-    # The real pages the benchmarks read, which are whatever is in third_party/pages. Unlike a corpus that a suite
-    # reads, this one is meant to move, but only when asked: `./dev.sh pages roll` (or `./dev.sh fetch pages`) takes
-    # the day's pages from the sources that tools/pages/pages.py names and drops the oldest, so the set rolls forward
-    # and nothing can be tuned to it. Every page taken is also kept in third_party/pages-corpus, which only grows. A
-    # benchmark run takes pages only if there are none, so that it stays quick and needs no network. The pages are a
-    # benchmark's inputs, so a comparison across a roll reports that its workload changed (tools/bench/perf.py).
-    "pages": lambda: [Pages()],
-    # Long documents the document benchmark loads, scrolls and navigates. The Vulkan specification moves with each
-    # release; a benchmark records the hash of the copy it read, so runs compare only on the same one.
-    "docs": lambda: [Files("docs", [("vulkan.html",
-                                     "https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html")])],
-    # The video example's video (examples/video): a ginger cat on a side table, from the Internet Archive under the
-    # Public Domain Mark 1.0 (archive.org/details/the-table-and-the-kitten). H.264 High in MP4, 720 by 1280, BT.709,
-    # 30 seconds, which every platform's media backend and every browser plays.
-    "videos": lambda: [Files("videos", [
-        ("cat.mp4", "https://archive.org/download/the-table-and-the-kitten/The%20Table%20And%20The%20Kitten.mp4"),
-    ])],
     # The Public Suffix List (publicsuffix.org), which gives URL hosts their public suffixes and registrable domains.
     "publicsuffix": lambda: [Files("publicsuffix", [(
         "public_suffix_list.dat",
         "https://raw.githubusercontent.com/publicsuffix/list/%s/public_suffix_list.dat" % PUBLIC_SUFFIX_COMMIT,
     )], ("commit", PUBLIC_SUFFIX_COMMIT))],
-    # The named character references, which html-parsing provides as one JSON file.
-    "entities": lambda: [Files("html", [("entities.json", "https://html.spec.whatwg.org/entities.json")])],
-    # The Encoding Standard's encodings, with their labels, and its indexes, for the charset generator.
-    "encodings": lambda: [Files("encoding", [
-        (name + ".json", "https://raw.githubusercontent.com/whatwg/encoding/%s/%s.json" % (ENCODING_COMMIT, name))
-        for name in ("encodings", "indexes")], ("commit", ENCODING_COMMIT))],
-    # The Unicode Character Database files that the generators read, at one version, UTS #46's mapping table and
-    # conformance tests for that version, and UAX #31's revision for that version, whose Table 5 lists the scripts in
-    # modern use.
-    "unicode": lambda: [Files("unicode", [
-        (path.split("/")[-1], UCD + path) for path in (
-            "extracted/DerivedBidiClass.txt", "extracted/DerivedJoiningType.txt", "BidiBrackets.txt", "BidiMirroring.txt",
-            "BidiTest.txt",
-            "BidiCharacterTest.txt", "LineBreak.txt", "auxiliary/LineBreakTest.txt", "EastAsianWidth.txt",
-            "extracted/DerivedGeneralCategory.txt", "auxiliary/GraphemeBreakProperty.txt",
-            "auxiliary/GraphemeBreakTest.txt",
-            "auxiliary/WordBreakProperty.txt", "auxiliary/WordBreakTest.txt",
-            "emoji/emoji-data.txt", "DerivedCoreProperties.txt", "PropList.txt",
-            "UnicodeData.txt", "SpecialCasing.txt", "CaseFolding.txt", "Scripts.txt", "ScriptExtensions.txt",
-            "VerticalOrientation.txt",
-            "PropertyValueAliases.txt", "CompositionExclusions.txt", "NormalizationTest.txt")] + [
-        ("IdnaMappingTable.txt", "https://www.unicode.org/Public/17.0.0/idna/IdnaMappingTable.txt"),
-        ("IdnaTestV2.txt", "https://www.unicode.org/Public/17.0.0/idna/IdnaTestV2.txt"),
-        ("tr31-45.html", "https://www.unicode.org/reports/tr31/tr31-45.html"),
-    ])],
-    # Unicode CLDR, for the language generator: its supplemental data (likely subtags, populations), each locale's
-    # delimiters, and the copies of the IANA Language Subtag Registry and ISO 639-3's code table it keeps, which neither
-    # authority publishes at a versioned URL.
-    "cldr": lambda: [Git("cldr", "https://github.com/unicode-org/cldr.git", CLDR_COMMIT, "common/supplemental",
-                         "common/main", "tools/cldr-code/src/main/resources/org/unicode/cldr/util/data")],
-    # The web-features data, at the version that tools/suite/wpt/web_features.txt rules on and states.
-    "webfeatures": lambda: [Files("web-features", [
-        (web_features_version() + ".json", NPM + "web-features@%s/data.json" % web_features_version())])],
-    # The RFCs that generators read. A published RFC never changes, so its number pins it.
     # The Silesia corpus, the usual set of files that compressors are compared on: twelve of text, executables,
     # databases and images, 212 MB in all, which the compression benchmark encodes and decodes (./dev.sh bench
     # compress-corpus). The archive has no versions, so its digest pins it.
@@ -712,9 +663,9 @@ CHECKOUTS = {
     "encodings": lambda: [Files("encoding", [
         (name + ".json", "https://raw.githubusercontent.com/whatwg/encoding/%s/%s.json" % (ENCODING_COMMIT, name))
         for name in ("encodings", "indexes")], ("commit", ENCODING_COMMIT))],
-    # The Unicode Character Database files that the generators read, at one version, UTS #46's mapping table and
-    # conformance tests for that version, and UAX #31's revision for that version, whose Table 5 lists the scripts in
-    # modern use.
+    # The Unicode Character Database files that the generators read, at one version, UTS #51's emoji sequences for that
+    # version, UTS #46's mapping table and conformance tests for that version, and UAX #31's revision for that version,
+    # whose Table 5 lists the scripts in modern use.
     "unicode": lambda: [Files("unicode", [
         (path.split("/")[-1], UCD + path) for path in (
             "extracted/DerivedBidiClass.txt", "extracted/DerivedJoiningType.txt", "BidiBrackets.txt", "BidiMirroring.txt",
@@ -726,7 +677,10 @@ CHECKOUTS = {
             "emoji/emoji-data.txt", "DerivedCoreProperties.txt", "PropList.txt",
             "UnicodeData.txt", "SpecialCasing.txt", "CaseFolding.txt", "Scripts.txt", "ScriptExtensions.txt",
             "VerticalOrientation.txt",
-            "PropertyValueAliases.txt", "CompositionExclusions.txt", "NormalizationTest.txt")] + [
+            "PropertyValueAliases.txt", "CompositionExclusions.txt", "NormalizationTest.txt",
+            "DerivedNormalizationProps.txt")] + [
+        ("emoji-sequences.txt", "https://www.unicode.org/Public/17.0.0/emoji/emoji-sequences.txt"),
+        ("emoji-zwj-sequences.txt", "https://www.unicode.org/Public/17.0.0/emoji/emoji-zwj-sequences.txt"),
         ("IdnaMappingTable.txt", "https://www.unicode.org/Public/17.0.0/idna/IdnaMappingTable.txt"),
         ("IdnaTestV2.txt", "https://www.unicode.org/Public/17.0.0/idna/IdnaTestV2.txt"),
         ("tr31-45.html", "https://www.unicode.org/reports/tr31/tr31-45.html"),
@@ -742,6 +696,10 @@ CHECKOUTS = {
     # The RFCs that generators read. A published RFC never changes, so its number pins it.
     "rfcs": lambda: [Files("rfc", [(name, "https://www.rfc-editor.org/rfc/" + name)
                                    for name in ("rfc7932.txt", "rfc6386.txt", "rfc9649.txt")])],
+    # tc39/test262: the tests of ECMA-262 and the harness files that they include, the corpus of the test262 suite
+    # (tools/suite/test262/test262.py).
+    "test262": lambda: [Git("test262-ecma262", "https://github.com/tc39/test262.git", TEST262_COMMIT, "harness",
+                            "test/built-ins", "test/language", "test/annexB", "test/harness")],
     # webmproject/libwebp-test-data: the corpus of the webp suite (tools/suite/webp.py).
     "libwebp_test_data": lambda: [Git("libwebp-test-data", "https://github.com/webmproject/libwebp-test-data.git",
                                       LIBWEBP_TEST_DATA_COMMIT)],

@@ -11,11 +11,11 @@ USAGE = {
 }
 
 GENERATORS = ("brotli", "charset", "css", "dom", "html", "url", "webidl", "unicode", "locale", "mathml", "svg", "float",
-              "webp", "gpu")
+              "webp", "gpu", "wasm")
 
 # The checkouts that the generators read, and the generators that compute their tables and read none.
 SOURCES = ("webref", "entities", "encodings", "unicode", "cldr", "rfcs", "drafts", "mathml", "publicsuffix")
-COMPUTED = ("float", "gpu")
+COMPUTED = ("float", "gpu", "wasm")
 
 
 def gen(argv):

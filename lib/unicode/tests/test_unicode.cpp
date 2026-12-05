@@ -118,3 +118,20 @@ TEST_CASE("mathematical alphanumeric forms of every variant") {
     // No variant maps Greek capital pi.
     CHECK(prUnicodeMathVariant(0x03A0, PrUnicodeMathVariant_DoubleStruck) == 0x03A0);
 }
+
+TEST_CASE("simple mappings take one code point, and a case orbit visits every equal code point") {
+    CHECK(prUnicodeSimpleUppercase('a') == 'A');
+    CHECK(prUnicodeSimpleUppercase(0xdf) == 0xdf);      // the full uppercase of sharp s is SS
+    CHECK(prUnicodeSimpleFold('K') == 'k');
+    CHECK(prUnicodeSimpleFold(0x212a) == 'k');          // KELVIN SIGN
+    CHECK(prUnicodeSimpleFold(0x1e9e) == 0xdf);         // CAPITAL SHARP S folds to sharp s, not to ss
+    uint32_t orbit[4] = {};
+    uint32_t count = 0;
+    for (uint32_t c = 'k'; count == 0 || c != 'k'; c = prUnicodeCaseOrbitNext(c))
+        orbit[count++] = c;
+    CHECK(count == 3);
+    CHECK(orbit[0] == 'k');
+    CHECK(orbit[1] == 0x212a);
+    CHECK(orbit[2] == 'K');
+    CHECK(prUnicodeCaseOrbitNext('1') == '1');
+}

@@ -210,9 +210,11 @@ struct DomDocumentHost {
     void (*PR_NONNULL queueDelayingTask)(void* PR_NULLABLE context, void (*PR_NONNULL run)(void* data), void* data,
         void (*PR_NULLABLE drop)(void* data));
 
-    // Runs `run` with `data` in a microtask (html/#queue-a-microtask). Returns false, and leaves `data` with the
-    // caller, if the host runs no microtasks.
-    bool (*PR_NONNULL queueMicrotask)(void* PR_NULLABLE context, void (*PR_NONNULL run)(void* data), void* data);
+    // Runs `run` with `data` in a microtask (html/#queue-a-microtask), or `drop` with `data` if the microtask never
+    // runs, as its script engine goes first. Returns false, and leaves `data` with the caller, if the host runs no
+    // microtasks.
+    bool (*PR_NONNULL queueMicrotask)(void* PR_NULLABLE context, void (*PR_NONNULL run)(void* data),
+        void (*PR_NONNULL drop)(void* data), void* data);
 
     // Compiles `body` into the callback of the event handler `handler` of `target`
     // (html/#getting-the-current-value-of-the-event-handler). `body` is the text of the event handler content attribute
@@ -234,6 +236,11 @@ struct DomDocumentHost {
     // Called after an element for which domEmbeds is true moves into the host's document (dom/#concept-node-adopt-ext).
     // Null for a host whose content does not depend on adoption.
     void (*PR_NULLABLE embedAdopted)(void* PR_NULLABLE context, PrDomElement* element);
+
+    // Called after an element for which domEmbeds is true moves out of the host's document, which another document
+    // adopted it into, so that the host lets go of what it keeps for the element. Null for a host that keeps nothing
+    // for such elements.
+    void (*PR_NULLABLE embedAdoptedAway)(void* PR_NULLABLE context, PrDomElement* element);
 
     // Prepares a script element that is not parser-inserted (html/#prepare-the-script-element), as its post-connection
     // steps do: once an insertion that connects it ends, when its children change while it is connected, and when its
@@ -282,9 +289,26 @@ constexpr uint32_t kDomDocumentSubscribers = 7;
 // The number of entries of DomDocumentHooks (DomHook_Count).
 constexpr uint32_t kDomDocumentHooks = 24;
 
+// The document that a node was made in, while the node belongs to another. Script finds the node's realm by it
+// (html/#concept-relevant-realm), which adoption does not change.
+struct DomCreation {
+    PrDomNode* node;
+    PrDomDocument* document;            // which the record holds a reference to
+};
+
+// A document's records of the documents that its nodes with DomNode::madeElsewhere were made in.
+struct DomCreations {
+    RawArray<DomCreation> creations;
+    HashIndex index;                    // `creations` by prHashPointer of the node
+};
+
 // A document (dom/#interface-document).
 struct DomDocument : PrDomNode {
     PrUrl* url;                       // dom/#concept-document-url
+
+    // html/#concept-document-about-base-url: the base URL that an about:srcdoc or about:blank document falls back to,
+    // its container's or its creator's as it began, or null.
+    PrUrl* PR_NULLABLE aboutBaseUrl;
 
     // The content type (dom/#concept-document-content-type). It is an external string if the engine names the type, and
     // otherwise a copy of the type that a load or a caller gave.
@@ -333,6 +357,7 @@ struct DomDocument : PrDomNode {
     RawArray<PrDomElement* PR_NONNULL> formAttributed; // listed elements with a form attribute (dom_control.h)
     DomMutationObservers* PR_NULLABLE observers;       // created by the first registration
     DomSlots* PR_NULLABLE slots;                       // created by the first shadow root
+    DomCreations* PR_NULLABLE creations;               // created by the first node adopted from another document
     DomUses* PR_NULLABLE uses;                         // created by the first connected use element (dom_use.h)
 
     // Returns the href that animations give a use element, which it references in place of its own, or the null view
@@ -367,8 +392,9 @@ struct DomDocument : PrDomNode {
     PrDomElement* PR_NULLABLE active;   // connected element being activated (html/#selector-active)
     PrDomElement* PR_NULLABLE target;   // connected element that the URL's fragment indicates (html/#target-element)
 
-    // Incremented by each change to the children of the document's nodes and to the attributes of its elements. Live
-    // collections and lists of its nodes answer from their caches until the version changes.
+    // Changed by each change to the children of the document's nodes, to the attributes of its elements, and to which
+    // nodes it has (domTreeChanged). Live collections and lists of its nodes answer from their caches until the version
+    // changes. Every version is new to the process, so that no document's version is ever one that a cache saw.
     uint64_t treeVersion;
 
     PrDomTreeCallback treeCallback;   // notified when the document's nodes move or are held

@@ -185,6 +185,20 @@ inline constexpr bool isCallableAs = requires(Fn& fn, Arguments&&... arguments) 
     { fn(forward<Arguments>(arguments)...) } -> ConvertsTo<Result>;
 };
 
+// A sequence of integers as template arguments, which a pack expansion reads, as a table of one entry for each value of
+// an enumeration is built.
+template <typename T, T... values>
+struct IntegerSequence {};
+
+// The sequence of the integers from 0 to `count`, excluding `count`.
+#if defined(__clang__) || defined(_MSC_VER)
+template <typename T, T count>
+using MakeIntegerSequence = __make_integer_seq<IntegerSequence, T, count>;
+#else
+template <typename T, T count>
+using MakeIntegerSequence = IntegerSequence<T, __integer_pack(count)...>;
+#endif
+
 } // namespace pr
 
 PR_ASSUME_NONNULL_END

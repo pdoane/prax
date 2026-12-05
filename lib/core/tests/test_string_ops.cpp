@@ -77,6 +77,27 @@ TEST_CASE("string find returns an index relative to the view or its size when ab
     CHECK(prStringFindByte(PrStringView{}, '/') == 0);
 }
 
+TEST_CASE("cutting at a byte splits around its first occurrence") {
+    PrStringView before = {};
+    PrStringView after = {};
+    CHECK(prStringCutByte("key=value=more", '=', &before, &after));
+    CHECK(before == "key");
+    CHECK(after == "value=more");
+    CHECK(prStringCutByte("key=", '=', &before, &after));
+    CHECK(before == "key");
+    CHECK(after == "");
+    PrStringView text = "key";
+    CHECK_FALSE(prStringCutByte(text, '=', &before, &after));
+    CHECK(before == "key");
+    CHECK(after.size == 0);
+    CHECK(after.data == text.data + 3);
+    // The text may be the view that receives the rest.
+    PrStringView rest = "a b";
+    CHECK(prStringCutByte(rest, ' ', &before, &rest));
+    CHECK(before == "a");
+    CHECK(rest == "b");
+}
+
 TEST_CASE("a head, a tail and the rest from an index keep what there is") {
     CHECK(prStringHead("abc", 2) == "ab");
     CHECK(prStringHead("abc", 9) == "abc");

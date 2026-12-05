@@ -15,10 +15,12 @@ namespace pr_impl {
 
 // The steps that the builder runs when it closes an HTML or SVG script element, if the document runs scripts. `line`
 // and `column` give the start of the element's text. A failure stops the parse with its status. The steps may pause the
-// parse (prXmlParserPause).
+// parse (prXmlParserPause). A parse of a fragment marks its scripts already started, so that they never run, wherever
+// they or their copies go (html/#xml-scripting-support-disabled).
 struct DomXmlScripting {
     void* PR_NULLABLE context;
     PrStatus (*PR_NULLABLE run)(void* PR_NULLABLE context, PrDomElement* script, uint32_t line, uint32_t column);
+    bool fragment;
 };
 
 // The source of the entities that a document does not declare, when its doctype names an external subset that the
@@ -28,9 +30,11 @@ struct DomXmlEntities {
     PrStringView (*PR_NONNULL resolve)(void* PR_NULLABLE context, PrStringView publicId, PrStringView name);
 };
 
-// A parse of an XML document's source into a document, as the source arrives. The builder holds a reference to each
-// element whose end it has not seen, while a script could remove it. A builder must not move while its parse runs,
-// since the parser's handler refers to it.
+// A parse of an XML document's source into a document, as the source arrives. The elements whose ends it has not seen
+// live by the tree that they are in while the parse runs, since only a script could take them from it: the builder
+// holds a reference to each while a script runs, and while the parse is paused for one, and keeps holding those that a
+// script took out of every document until the parse ends, as it may still add to them. A builder must not move while
+// its parse runs, since the parser's handler refers to it.
 struct DomXmlBuilder {
     PrDomDocument* document;
     DomXmlScripting scripting;      // a null `run` means that the document runs no scripts
@@ -38,6 +42,8 @@ struct DomXmlBuilder {
     PrXmlHandler handler;
     PrXmlParser* parser;            // the parse, whose input the builder's user appends and runs
     RawArray<PrDomElement*> open;
+    bool holding;                   // the builder holds a reference to each open element
+    RawArray<PrDomElement*> kept;   // the elements that a script took out of their documents, each held once
 };
 
 // Starts a parse into `document`, which must have no children. `entities` must outlive the builder.

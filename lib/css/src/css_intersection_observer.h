@@ -5,6 +5,7 @@
 #pragma once
 
 #include "pr/css_intersection_observer.h"
+#include "pr/hash_index.h"
 #include "pr/raw_array.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -21,7 +22,7 @@ struct CssIntersectionOffset {
 // An element that an observer observes, and what its last update found
 // (intersection-observer/#intersectionobserverregistration).
 struct CssIntersectionObservation {
-    PrDomElement* target;                       // holds a reference
+    PrDomElement* PR_NULLABLE target;           // holds a reference, or null once the observer stops observing it
     int32_t previousThresholdIndex;             // -1 until the first update
     bool previousIsIntersecting;
     bool previousIsVisible;
@@ -31,7 +32,9 @@ struct CssIntersectionObservation {
 
 // An IntersectionObserver (intersection-observer/#intersection-observer-interface): its options, the elements that it
 // observes in the order that it began to observe them, and the entries that wait for delivery, oldest first. Each
-// queued entry holds a reference to its target.
+// queued entry holds a reference to its target. An observation that ends leaves its place empty, so that the others
+// keep their order and their places in the index, until the empty places are most of them. The entries before
+// `queuedHead` were taken.
 struct CssIntersectionObserver {
     uint32_t references;
     PrDomDocument* document;                    // holds a reference
@@ -46,7 +49,10 @@ struct CssIntersectionObserver {
     int32_t delay;
     bool trackVisibility;
     RawArray<CssIntersectionObservation> observations;
+    uint32_t observing;                            // the observations that have targets
+    KeyIndex targets;                              // a target's observation
     RawArray<PrCssIntersectionObserverEntry> queued;
+    uint32_t queuedHead;
 };
 
 } // namespace pr_impl

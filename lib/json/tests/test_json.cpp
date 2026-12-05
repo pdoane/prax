@@ -66,6 +66,36 @@ TEST_CASE("containers span what they hold, and members are a key then a value") 
     prJsonDestroy(d);
 }
 
+TEST_CASE("each value knows the text that it was read from") {
+    PrJson* d = prJsonCreate();
+    const char* text = " { \"k\" : [ 1.50 , \"s\\u0041\" ] } ";
+    REQUIRE(parse(text, d));
+    auto source = [&](PrJsonValueIndex index) {
+        PrJsonSpan span = prJsonSource(d, index);
+        return PrStringView{text + span.offset, span.size};
+    };
+    CHECK(source(0) == "{ \"k\" : [ 1.50 , \"s\\u0041\" ] }");
+    CHECK(source(1) == "\"k\"");
+    CHECK(source(2) == "[ 1.50 , \"s\\u0041\" ]");
+    CHECK(source(3) == "1.50");
+    CHECK(source(4) == "\"s\\u0041\"");
+    CHECK(prJsonSource(d, 5).size == 0);
+    REQUIRE(parse("[]", d));
+    CHECK(prJsonSource(d, 0).offset == 0);
+    CHECK(prJsonSource(d, 0).size == 2);
+    prJsonDestroy(d);
+}
+
+TEST_CASE("a raw value is written as its text") {
+    PrJsonWriter* w = prJsonWriterCreate();
+    prJsonWriterBeginArray(w);
+    prJsonWriterRaw(w, "1e1000");
+    prJsonWriterNull(w);
+    prJsonWriterEndArray(w);
+    CHECK(prJsonWriterText(w) == "[1e1000,null]");
+    prJsonWriterDestroy(w);
+}
+
 TEST_CASE("escapes unescape, and a lone surrogate is a replacement") {
     PrJson* d = prJsonCreate();
     REQUIRE(parse("[\"a\\n\\u00e9\\ud83d\\ude00\\/\", \"\\udc00\", \"\xC3\xA9\"]", d));
@@ -90,6 +120,18 @@ TEST_CASE("a lone surrogate is written as its escape, so the JSON is UTF-8") {
     prJsonWriterString(w, "a\xED\xA0\x80" "b\xF0\x9F\x98\x80");
     CHECK(prJsonWriterText(w) == "\"a\\ud800b\xF0\x9F\x98\x80\"");
     prJsonWriterDestroy(w);
+}
+
+TEST_CASE("WTF-8 text keeps its lone surrogates, written or escaped, and has no byte order mark") {
+    PrJson* d = prJsonCreate();
+    REQUIRE(prJsonParseWtf8(d, "[\"\\ud800\", \"a\xED\xB0\x80\", \"\\ud83d\\ude00\"]", kPrJsonMaxDepth, nullptr));
+    CHECK(prJsonString(d, prJsonElement(d, 0, 0)) == "\xED\xA0\x80");
+    CHECK(prJsonString(d, prJsonElement(d, 0, 1)) == "a\xED\xB0\x80");
+    CHECK(prJsonString(d, prJsonElement(d, 0, 2)) == "\xF0\x9F\x98\x80");
+    size_t at = 0;
+    CHECK_FALSE(prJsonParseWtf8(d, "\xEF\xBB\xBF[]", kPrJsonMaxDepth, &at));
+    CHECK(at == 0);
+    prJsonDestroy(d);
 }
 
 TEST_CASE("what is not JSON fails where it stops") {
@@ -140,6 +182,28 @@ TEST_CASE("a writer separates elements and members, and closes what it opened") 
     CHECK(prJsonWriterText(w) == "");
     prJsonWriterNumber(w, 2);
     CHECK(prJsonWriterText(w) == "2");
+    prJsonWriterDestroy(w);
+}
+
+TEST_CASE("a writer with an indent puts each element and member on a line of its own") {
+    PrJsonWriter* w = prJsonWriterCreate();
+    prJsonWriterSetIndent(w, "  ");
+    prJsonWriterBeginObject(w);
+    prJsonWriterKey(w, "a");
+    prJsonWriterBeginArray(w);
+    prJsonWriterNumber(w, 1);
+    prJsonWriterBeginArray(w);
+    prJsonWriterEndArray(w);
+    prJsonWriterEndArray(w);
+    prJsonWriterKey(w, "b");
+    prJsonWriterBeginObject(w);
+    prJsonWriterEndObject(w);
+    prJsonWriterEndObject(w);
+    CHECK(prJsonWriterText(w) == "{\n  \"a\": [\n    1,\n    []\n  ],\n  \"b\": {}\n}");
+    prJsonWriterClear(w);
+    prJsonWriterBeginArray(w);
+    prJsonWriterEndArray(w);
+    CHECK(prJsonWriterText(w) == "[]");
     prJsonWriterDestroy(w);
 }
 

@@ -64,11 +64,13 @@ enum { kPrWtf8Invalid = 0xffffffff };
 
 // Converts `count` UTF-16 code units to WTF-8: a surrogate pair as the code point that it encodes, and a lone surrogate
 // as itself. Any sequence of units converts, and prWtf8ToUtf16 restores it. Returns the number of bytes, and writes
-// them to `out` if `capacity` holds them all, so that a call with no capacity measures and a second call fills.
+// them to `out` if `capacity` holds them all, so that a call with no capacity measures and a second call fills. A
+// capacity of three bytes for each unit always suffices, and converts in one pass.
 uint32_t prWtf8FromUtf16(const uint16_t* PR_NULLABLE units, uint32_t count, char* PR_NULLABLE out, uint32_t capacity);
 
 // Converts `text`, WTF-8, to UTF-16 code units: a lone surrogate as itself. Returns the number of units, and writes
-// them to `out` if `capacity` holds them all, or kPrWtf8Invalid if `text` is not well-formed WTF-8.
+// them to `out` if `capacity` holds them all, or kPrWtf8Invalid if `text` is not well-formed WTF-8. A capacity of one
+// unit for each byte always suffices, and converts without measuring first.
 uint32_t prWtf8ToUtf16(PrStringView text, uint16_t* PR_NULLABLE out, uint32_t capacity);
 
 // A decoder of UTF-8 that receives one byte at a time, as from a stream whose pieces may end in the middle of a

@@ -420,7 +420,9 @@ PrHtmlPerformanceEntry* PR_NULLABLE createMark(JSContext* ctx, PrHtmlPerformance
     }
     PrHtmlPerformanceEntry* mark = nullptr;
     PrHtmlPerformanceError error = prHtmlPerformanceEntryCreateMark(performance, name.value(), hasStart ? &startTime : nullptr,
-        prRawStringView(&detail.bytes), &mark);
+        &mark);
+    if (mark != nullptr)
+        prHtmlPerformanceEntrySetDetail(mark, prRawStringView(&detail.bytes));
     jsHtmlSerializedReset(&detail);
     if (error != PrHtmlPerformanceError_None)
         throwError(ctx, error);
@@ -441,7 +443,7 @@ JSValue mark(JSContext* ctx, JSValueConst performanceObject, int argc, JSValueCo
     PrHtmlPerformanceEntry* entry = createMark(ctx, performance, argc, argv);
     if (entry == nullptr)
         return JS_EXCEPTION;
-    prHtmlPerformanceMarkQueue(performance, entry);
+    prHtmlPerformanceEntryQueue(performance, entry);
     return takeEntry(ctx, entry);
 }
 
@@ -500,7 +502,6 @@ JSValue measure(JSContext* ctx, JSValueConst performanceObject, int argc, JSValu
         }
         desc.hasOptions = hasDetail || desc.hasDuration || desc.start.kind != PrHtmlPerformanceTimestampKind_None ||
             desc.end.kind != PrHtmlPerformanceTimestampKind_None;
-        desc.detail = prRawStringView(&detail.bytes);
     } else if (!JS_IsUndefined(first)) {
         if (!startText.read(first))
             return JS_EXCEPTION;
@@ -515,7 +516,11 @@ JSValue measure(JSContext* ctx, JSValueConst performanceObject, int argc, JSValu
         desc.endMark = endMark.value();
     }
     PrHtmlPerformanceEntry* entry = nullptr;
-    PrHtmlPerformanceError error = prHtmlPerformanceMeasure(performance, &desc, &entry);
+    PrHtmlPerformanceError error = prHtmlPerformanceEntryCreateMeasure(performance, &desc, &entry);
+    if (entry != nullptr) {
+        prHtmlPerformanceEntrySetDetail(entry, prRawStringView(&detail.bytes));
+        prHtmlPerformanceEntryQueue(performance, entry);
+    }
     jsHtmlSerializedReset(&detail);
     return error == PrHtmlPerformanceError_None ? takeEntry(ctx, entry) : throwError(ctx, error);
 }

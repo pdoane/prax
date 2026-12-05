@@ -59,7 +59,7 @@ bool harnessReadFile(PrTextBuffer* out, const char* path) {
 
     prTextBufferClear(out);
     if (size > 0)
-        prTextBufferReserve(out, uint32_t(size));
+        prTextBufferReserve(out, size_t(size));
     char chunk[kReadChunk];
     size_t got;
     while ((got = fread(chunk, 1, sizeof(chunk), file)) != 0)
@@ -111,7 +111,7 @@ bool harnessReadCase(HarnessCase* test) {
     }
 
     prTextBufferClear(&test->input);
-    prTextBufferReserve(&test->input, uint32_t(size));
+    prTextBufferReserve(&test->input, size_t(size));
     char chunk[kReadChunk];
     for (size_t left = size_t(size); left != 0;) {
         size_t want = left < sizeof(chunk) ? left : sizeof(chunk);
@@ -226,6 +226,7 @@ HarnessCounters harnessSpent(const HarnessCounters& from, const HarnessCounters&
         to.performanceInstructions - from.performanceInstructions,
         to.performanceCycles - from.performanceCycles, to.energy - from.energy,
         to.millis - from.millis, to.gpu - from.gpu, to.cpu - from.cpu,
+        to.collections - from.collections, to.collectionMillis - from.collectionMillis,
     };
 }
 
@@ -234,7 +235,7 @@ HarnessCounters harnessSum(const HarnessCounters& a, const HarnessCounters& b) {
         a.instructions + b.instructions, a.cycles + b.cycles,
         a.performanceInstructions + b.performanceInstructions,
         a.performanceCycles + b.performanceCycles, a.energy + b.energy, a.millis + b.millis,
-        a.gpu + b.gpu, a.cpu + b.cpu,
+        a.gpu + b.gpu, a.cpu + b.cpu, a.collections + b.collections, a.collectionMillis + b.collectionMillis,
     };
 }
 
@@ -242,7 +243,7 @@ HarnessCounters harnessEach(const HarnessCounters& spent, double count) {
     return HarnessCounters{
         spent.instructions / count, spent.cycles / count, spent.performanceInstructions / count,
         spent.performanceCycles / count, spent.energy / count, spent.millis / count,
-        spent.gpu / count, spent.cpu / count,
+        spent.gpu / count, spent.cpu / count, spent.collections / count, spent.collectionMillis / count,
     };
 }
 
@@ -256,6 +257,9 @@ void harnessCountsAdd(HarnessCounts* counts, PrStringView name, const HarnessCou
         cost.instructions, cost.cycles, cost.performanceInstructions, cost.performanceCycles, cost.energy, cost.millis);
     if (cost.gpu > 0)
         harnessAppendFormat(out, ", \"gpu\": %.6f", cost.gpu);
+    if (cost.collections > 0)
+        harnessAppendFormat(out, ", \"collections\": %.9g, \"collectionTime\": %.9g", cost.collections,
+            cost.collectionMillis);
     prTextBufferAppend(out, "}");
 }
 

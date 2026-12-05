@@ -359,7 +359,7 @@ JSValue optionsNamed(JSContext* ctx, JSValueConst object, void* handle, PrString
 }
 
 // [LegacyUnenumerableNamedProperties], as HTMLCollection's.
-constexpr JsNamed kOptionsNamed = {optionsNames, optionsNamed, nullptr, nullptr, JsNamedFlag_Unenumerable};
+constexpr JsNamed kOptionsNamed = {optionsNames, optionsNamed, nullptr, nullptr, JsNamedPropertyFlag_Unenumerable};
 
 JSValue selectOptions(JSContext* ctx, JSValueConst selectObject) {
     PrHtmlSelectElement* select = selectThis(ctx, selectObject);

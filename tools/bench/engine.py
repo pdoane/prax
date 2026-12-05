@@ -343,6 +343,40 @@ def numbers(args):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
+# js
+
+# The scripts that js_bench runs in each engine, one case each.
+JS_SCRIPTS = os.path.join(common.ROOT, "tools", "bench", "js")
+
+
+def js_scripts():
+    """Returns the paths of the scripts, in the order of their names."""
+    return sorted(glob.glob(os.path.join(JS_SCRIPTS, "*.js")))
+
+
+def js_options(parser):
+    parser.add_argument("cases", nargs="*", help="cases by the start of the name, as calls; every case by default")
+
+
+def js(args):
+    """Runs js_bench and groups its rows by engine. Each row is one engine's cost of one call of a script's run():
+    lib/js's rows are filed as prax, beside QuickJS's, filed as quickjs."""
+    scripts = [path for path in js_scripts()
+               if not args.cases or any(os.path.basename(path).startswith(case) for case in args.cases)]
+    return by_engine(args, "js_bench", scripts), scripts
+
+
+def wasm_engines_options(parser):
+    parser.add_argument("cases", nargs="*", help="cases by the start of the name, as integer; every case by default")
+
+
+def wasm_engines(args):
+    """Runs wasm_bench and groups its rows by engine. Each row is one engine's cost of one call of a module's run(n):
+    lib/wasm's rows are filed as prax, beside wasm3's, filed as wasm3."""
+    return by_engine(args, "wasm_bench", args.cases), []
+
+
+# ----------------------------------------------------------------------------------------------------------------------
 # compress
 
 # The inputs that every format compresses: a stylesheet for text, and a font for binary data.

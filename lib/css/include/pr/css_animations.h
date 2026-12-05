@@ -53,6 +53,9 @@ PrCssTimeline* prCssTimelineCreate(PrDomDocument* document, double originTime);
 void prCssTimelineRetain(PrCssTimeline* timeline);
 void prCssTimelineRelease(PrCssTimeline* PR_NULLABLE timeline);
 
+// Returns the document whose timeline it is, or null once that document is destroyed.
+PrDomDocument* PR_NULLABLE prCssTimelineDocument(const PrCssTimeline* timeline);
+
 // Returns the timeline's current time in milliseconds, or NaN while it is inactive. A document's timelines are active
 // while its window updates its rendering.
 double prCssTimelineCurrentTime(const PrCssTimeline* timeline);
@@ -266,7 +269,8 @@ PrDomEventTarget* prCssAnimationAsEventTarget(PrCssAnimation* animation);
 PrCssAnimation* PR_NULLABLE prCssAnimationFromEventTarget(PrDomEventTarget* target);
 
 // Makes an idle animation of the document that plays `effect`, which leaves any animation that played it, on `timeline`
-// (web-animations-1/#dom-animation-animation). Either may be null. The caller holds one reference.
+// (web-animations-1/#dom-animation-animation). Either may be null. An animation on a timeline of another document is
+// that document's. The caller holds one reference.
 PrCssAnimation* prCssAnimationCreate(PrDomDocument* document, PrCssKeyframeEffect* PR_NULLABLE effect,
     PrCssTimeline* PR_NULLABLE timeline);
 
@@ -286,7 +290,9 @@ PrStringView prCssAnimationId(const PrCssAnimation* animation);
 void prCssAnimationSetId(PrCssAnimation* animation, PrStringView id);
 
 // The animation's effect and timeline, or null for none. Setting the effect takes it from any animation that played it
-// (web-animations-1/#setting-the-associated-effect, #setting-the-timeline).
+// (web-animations-1/#setting-the-associated-effect, #setting-the-timeline). Setting a timeline of another document
+// makes the animation that document's, which runs it as its time moves
+// (web-animations-1/#animation-document-for-timing).
 PrCssKeyframeEffect* PR_NULLABLE prCssAnimationEffect(const PrCssAnimation* animation);
 void prCssAnimationSetEffect(PrCssAnimation* animation, PrCssKeyframeEffect* PR_NULLABLE effect);
 PrCssTimeline* PR_NULLABLE prCssAnimationTimeline(const PrCssAnimation* animation);
@@ -349,20 +355,22 @@ PrCssPromiseState prCssAnimationPromiseState(const PrCssAnimation* animation, Pr
 // rejected, so that the binding settles the object that stands for that generation, if it made one. `scheduleFinish`
 // asks for a microtask that calls prCssAnimationNotifyFinished (web-animations-1/#finish-notification-steps). `listed`
 // is called as an animation starts and stops running in the document, so that the binding keeps the animation's object
-// alive while it runs, with its promises and its event handlers.
+// alive while it runs, with its promises and its event handlers. `releaseFn` is called as the document lets the
+// callback go: another replaces it, it is removed, or the document is destroyed.
 typedef struct PrCssAnimationCallback {
     void* PR_NULLABLE context;
     void (*PR_NULLABLE promiseSettled)(void* PR_NULLABLE context, PrCssAnimation* animation,
         PrCssAnimationPromise promise, uint32_t generation, PrCssPromiseState state);
     void (*PR_NULLABLE scheduleFinish)(void* PR_NULLABLE context, PrCssAnimation* animation);
     void (*PR_NULLABLE listed)(void* PR_NULLABLE context, PrCssAnimation* animation, bool listed);
+    void (*PR_NULLABLE releaseFn)(void* PR_NULLABLE context);
 } PrCssAnimationCallback;
 
 // Returns true while the animation runs in its document, which then holds it.
 bool prCssAnimationRunning(const PrCssAnimation* animation);
 
-// Sets what the document's animations tell the script binding, or nothing for null. The window clears it as its realm
-// lets the document go.
+// Sets what the document's animations tell the script binding, or nothing for null. The callback that it replaces is
+// released. The window clears it as its realm lets the document go.
 void prCssDocumentSetAnimationCallback(PrDomDocument* document, const PrCssAnimationCallback* PR_NULLABLE callback);
 
 // Runs the finish notification steps that the callback scheduled, unless they were canceled since.

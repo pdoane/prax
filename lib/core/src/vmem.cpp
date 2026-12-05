@@ -17,9 +17,18 @@ void* prVmemReserve(size_t size) {
     return base;
 }
 
+void* PR_NULLABLE prVmemTryReserve(size_t size) {
+    return PR_PLATFORM_VMEM_RESERVE(size);
+}
+
 void prVmemCommit(void* base, size_t size) {
     if (size != 0 && !PR_PLATFORM_VMEM_COMMIT(base, size))
         PR_FATAL("out of memory");
+}
+
+void prVmemDecommit(void* base, size_t size) {
+    if (size != 0)
+        PR_PLATFORM_VMEM_DECOMMIT(base, size);
 }
 
 void prVmemFree(void* PR_NULLABLE base, size_t size) {

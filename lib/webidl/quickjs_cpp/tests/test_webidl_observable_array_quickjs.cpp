@@ -43,7 +43,7 @@ bool logRemoved(JSContext* ctx, JSValueConst owner, JSValueConst value, uint32_t
     return ok;
 }
 
-constexpr JsObservableArrayHooks kHooks = {positive, logSet, logRemoved};
+constexpr JsObservableArrayAttribute kHooks = {positive, logSet, logRemoved};
 
 bool evaluates(JSContext* ctx, const char* source) {
     JSValue result = JS_Eval(ctx, source, strlen(source), "observable", JS_EVAL_TYPE_GLOBAL);

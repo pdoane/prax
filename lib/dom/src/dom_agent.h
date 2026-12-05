@@ -43,11 +43,20 @@ struct DomAgentTask {
     void* PR_NULLABLE context;
 };
 
+// An element queue of the custom element reactions stack, which the stack has at `depth`.
+struct DomElementQueue {
+    uint32_t depth;
+    RawArray<PrDomElement* PR_NONNULL> elements;
+};
+
 // An agent (html/#similar-origin-window-agent). Each element on a queue of its custom element reactions stack
 // (html/#custom-element-reactions-stack), or on its backup element queue, is held (domNodeHold) until its reactions
 // have run.
 struct DomAgent {
-    RawArray<RawArray<PrDomElement* PR_NONNULL>> queues;
+    // The stack, as its depth and the queues that hold elements, deepest last: a queue without an element is not made,
+    // as most [CEReactions] members queue none.
+    uint32_t reactionDepth;
+    RawArray<DomElementQueue> queues;
     RawArray<PrDomElement* PR_NONNULL> backup;
 
     // The elements that HTML element constructors created during a synchronous construction. Each is held until the
@@ -56,6 +65,10 @@ struct DomAgent {
 
     uint32_t constructing;   // number of synchronous constructions running
     bool processingBackup;   // html/#processing-the-backup-element-queue
+
+    // The agent was destroyed while the microtask that processes its backup element queue waited, which then frees the
+    // agent in place of processing the queue, as the microtask is the last that refers to it.
+    bool destroyed;
 
     RawArray<DomAgentGlobal> globals;       // globals on the event loop, in the order they were added
     uint32_t nextGlobal;                    // global to look for a task in first next time, so that each takes its turn

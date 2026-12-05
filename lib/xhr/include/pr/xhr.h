@@ -107,7 +107,7 @@ typedef struct PrXhrClient {
     // Fetches `request` from the client (PrFetchClientRequest), and calls `done` with `doneContext` once, later than
     // this call. A response with the status Lost says that the client went away. Returns a status other than Ok, and
     // never calls `done`, if the client cannot fetch the request.
-    PrStatus (*fetch)(void* PR_NULLABLE context, const PrFetchClientRequest* request, PrFetchResponseFn done,
+    PrStatus (*fetch)(void* PR_NULLABLE context, const PrFetchClientRequest* request, PrFetchResultFn done,
         void* PR_NULLABLE doneContext);
 
     // Cancels the fetch that `fetch` started with `doneContext`, whose `done` is then never called.
@@ -118,6 +118,11 @@ typedef struct PrXhrClient {
     // tasks of its timers.
     int32_t (*setTimeout)(void* PR_NULLABLE context, const PrXhrTask* task, uint32_t milliseconds);
     void (*clearTimeout)(void* PR_NULLABLE context, int32_t id);
+
+    // Serializes a document that send() takes as its body (xhr/#dom-xmlhttprequest-send), as the fragment serializing
+    // algorithm does (html/#fragment-serializing-algorithm-steps). The caller releases the string with
+    // prRawStringReset. Null for a client that serializes no documents.
+    PrRawString (*PR_NULLABLE serializeDocument)(void* PR_NULLABLE context, PrDomDocument* document);
 } PrXhrClient;
 
 // What a request is created with.
@@ -132,13 +137,14 @@ PrXhr* PR_NULLABLE prXhrQuery(PrDomEventTarget* PR_NULLABLE object);
 // Creates an unsent request (xhr/#dom-xmlhttprequest). The caller holds the one reference.
 PrXhr* prXhrCreate(const PrXhrDesc* desc);
 
-// Adds or releases a reference. The last release frees the request. An active request holds a reference to itself.
+// Adds or releases a reference. The last release frees the request. An active request holds itself (below).
 void prXhrRetain(PrXhr* xhr);
 void prXhrRelease(PrXhr* PR_NULLABLE xhr);
 
 // Called when the request starts or stops having pending activity (xhr/#garbage-collection). A request is active from
-// send() until it fires loadend or is aborted. A script binding keeps the request's object alive while it is active,
-// because the object holds the listeners that its events reach.
+// send() until it fires loadend or is aborted, and holds itself while it is (prDomEventTargetHeld), since its object
+// holds the listeners that its events reach. A binding that cannot ask whether a target is held keeps the object alive
+// by this function instead.
 typedef void (*PrXhrActivityFn)(void* PR_NULLABLE context, PrXhr* request, bool active);
 
 // Sets the function that the request calls with each change of its activity, with `context`, or null for none. If the
@@ -152,9 +158,10 @@ PrXhrUpload* prXhrUpload(PrXhr* xhr);
 PrXhrState prXhrReadyState(const PrXhr* xhr);
 
 // Opens the request with `method` and `url` (xhr/#dom-xmlhttprequest-open), which ends any request in flight. The URL
-// parses against the client's base URL. Returns Syntax for a method that is not a token or a URL that does not parse,
-// NotAllowed for a forbidden method, and NotSupported for a synchronous request.
-PrStatus prXhrOpen(PrXhr* xhr, PrStringView method, PrStringView url, bool async);
+// parses against the client's base URL, and takes `username` and `password` where they are not the null string and the
+// URL has a host. Returns Syntax for a method that is not a token or a URL that does not parse, NotAllowed for a
+// forbidden method, and NotSupported for a synchronous request.
+PrStatus prXhrOpen(PrXhr* xhr, PrStringView method, PrStringView url, bool async, PrStringView username, PrStringView password);
 
 // Appends `value` to the request's header `name` (xhr/#dom-xmlhttprequest-setrequestheader). A forbidden request header
 // is ignored. Returns InvalidState unless the request is opened and not yet sent, and Syntax for a name or a value that

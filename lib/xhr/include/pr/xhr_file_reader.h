@@ -40,9 +40,13 @@ enum {
 };
 typedef uint8_t PrXhrFileReaderFormat;
 
-// Called with true when a read begins and with false once its last task has run, so that a host can keep what the
-// reader's listeners need for that time.
+// Called with true when a read begins and with false once its last task has run. The reader holds itself for that time
+// (prDomEventTargetHeld); a binding that cannot ask whether a target is held keeps the reader's object alive by this
+// function instead.
 typedef void (*PrXhrFileReaderPendingFn)(void* PR_NULLABLE context, PrXhrFileReader* reader, bool pending);
+
+// Returns `object` as a FileReader, or null if it is not one.
+PrXhrFileReader* PR_NULLABLE prXhrFileReaderQuery(PrDomEventTarget* PR_NULLABLE object);
 
 // Creates a reader whose tasks run on the event loop of `client`, with a reference that the caller holds.
 PrXhrFileReader* prXhrFileReaderCreate(const PrXhrClient* client, PrXhrFileReaderPendingFn PR_NULLABLE pending,

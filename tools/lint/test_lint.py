@@ -72,6 +72,13 @@ class BindingConventions(unittest.TestCase):
         self.assertEqual([rule for _, _, rule, _ in report.problems], ['anonymous-namespace'])
 
 
+class Signatures(unittest.TestCase):
+    def test_a_template_head_with_a_function_pointer_parameter_defines_nothing(self):
+        text = ("template <typename T, T* PR_NULLABLE (*Query)(PrDomEvent* PR_NULLABLE), int N>\n"
+                "bool eventText(void* context, PrJsCall* call) {\n    return true;\n}\n")
+        self.assertEqual(lint.definitions(text), ["eventText"])
+
+
 class RedundantCasts(unittest.TestCase):
     ENUMS = "enum {\n    Flag_A = 1,\n    Flag_B = 2,\n};\ntypedef uint8_t Flags;\nenum {\n    Kind_X,\n};\ntypedef uint8_t Kind;\n"
 
@@ -1892,7 +1899,8 @@ class SpecReferences(unittest.TestCase):
            "cssom-1": {"update-style-attribute-for"},
            "selectors-4": {"unknown--webkit--pseudo-elements"},
            "html": {"data-state", "attribute-value-(double-quoted)-state", "document.write()",
-                    "update-a-select's-selectedcontent", "crossoriginset-(-o,-p,-v,-receiver-)"},
+                    "update-a-select's-selectedcontent", "dom-textarea/input-select",
+                    "crossoriginset-(-o,-p,-v,-receiver-)"},
            "fetch": {"should-response-to-request-be-blocked-due-to-nosniff?"}}
 
     def problems(self, text):
@@ -1913,6 +1921,24 @@ class SpecReferences(unittest.TestCase):
         self.assertEqual(self.problems('// cssom/#update-style-attribute-for\n'),
                          ['cssom is not a spec webref extracts'])
 
+    def test_the_passage_of_a_legend(self):
+        self.assertEqual(self.problems('// cssom-1 - https://drafts.csswg.org/cssom-1/#update-style-attribute-for\n'
+                                       '// cssom-1 - https://drafts.csswg.org/cssom-1/#the-style-attribute\n'
+                                       '// cssom-1 - https://drafts.csswg.org/cssom-1/\n'),
+                         ['cssom-1 has no passage #the-style-attribute'])
+
+    def test_a_legacy_id(self):
+        ids = lint.without_legacy_ids({'sec-ordinaryobjectcreate', 'sec-objectcreate', 'prod-Script'},
+                                      {'sec-ordinaryobjectcreate'})
+        self.assertEqual(ids, {'sec-ordinaryobjectcreate', 'prod-Script'})
+
+    def test_a_standard_by_its_own_shortname(self):
+        ids = lint.standard_names({'ecmascript': {'sec-encode'}})
+        report = lint.Report()
+        lint.check_spec_references(report, os.path.join(lint.ROOT, 'lib/js/src/example.cpp'),
+                                   '// (ecma262/#sec-encode), (ecma262/#sec-decode)\n', ids)
+        self.assertEqual([message for _, _, _, message in report.problems], ['ecma262 has no passage #sec-decode'])
+
     def test_an_id_with_parentheses(self):
         self.assertEqual(self.problems('// html/#attribute-value-(double-quoted)-state and '
                                        '(html/#document.write()).\n'), [])
@@ -1926,6 +1952,9 @@ class SpecReferences(unittest.TestCase):
     def test_an_id_with_an_apostrophe(self):
         self.assertEqual(self.problems("// html/#update-a-select's-selectedcontent, and "
                                        "html/#data-state's output\n"), [])
+
+    def test_an_id_with_a_slash(self):
+        self.assertEqual(self.problems('// (html/#dom-textarea/input-select), html/#dom-textarea/input-select/.\n'), [])
 
     def test_an_id_with_a_double_hyphen(self):
         self.assertEqual(self.problems('// (selectors-4/#unknown--webkit--pseudo-elements)\n'), [])

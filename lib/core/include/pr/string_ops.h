@@ -62,6 +62,16 @@ PR_CONSTEXPR size_t prStringFindByte(PrStringView text, char byte) {
     return index;
 }
 
+// Splits `text` at its first `byte`: the bytes before it, and those after it, the empty view at the end of `text` if
+// there is no `byte`. Returns true if there is one.
+static inline bool prStringCutByte(PrStringView text, char byte, PrStringView* before, PrStringView* after) {
+    size_t at = prStringFindByte(text, byte);
+    PrStringView rest = prStringFrom(text, at < text.size ? at + 1 : at);
+    *before = prStringHead(text, at);
+    *after = rest;
+    return at < text.size;
+}
+
 // Returns the index of the last `byte` in `text`, or `text.size` if there is none.
 PR_CONSTEXPR size_t prStringFindLastByte(PrStringView text, char byte) {
     for (size_t index = text.size; index-- > 0;) {

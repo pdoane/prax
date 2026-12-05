@@ -222,7 +222,7 @@ struct Delivery {
     String body;
 };
 
-void delivered(void* PR_NULLABLE context, const PrFetchResponse* response) {
+void delivered(void* PR_NULLABLE context, const PrFetchResult* response) {
     Delivery* delivery = static_cast<Delivery*>(context);
     ++delivery->calls;
     delivery->status = response->status;

@@ -14,8 +14,13 @@ extern "C" {
 // Reserves `size` bytes of address space, or returns null if the host refuses. `size` is not zero.
 void* PR_NULLABLE prCorePosixVmemReserve(size_t size);
 
-// Commits the first `size` bytes of the reservation at `base`, and returns false if the host refuses.
+// Commits `size` bytes at `base`, within a reservation and at a page boundary, and returns false if the host refuses.
+// Memory that was never committed, or was decommitted since, reads as zero.
 bool prCorePosixVmemCommit(void* base, size_t size);
+
+// Gives the memory of `size` bytes at `base`, within a reservation and at a page boundary, back to the host, and leaves
+// the range reserved.
+void prCorePosixVmemDecommit(void* base, size_t size);
 
 // Releases the reservation at `base` of `size` bytes.
 void prCorePosixVmemFree(void* base, size_t size);

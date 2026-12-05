@@ -101,7 +101,34 @@ void fireSlotChange(void* data) {
     domSlotsFire(document);
 }
 
-// dom/#signal-a-slot-change
+// Schedules the microtask that fires the document's slot signals, unless one is already scheduled. Returns false if the
+// document's host runs no microtasks, in which case the document fires no slotchange.
+bool scheduleSlots(PrDomDocument* document) {
+    DomSlots* slots = document->slots;
+    if (slots->token != nullptr)
+        return true;
+    const DomDocumentHost* host = domDocumentMicrotaskHost(document);
+    if (host == nullptr)
+        return false;
+    DomSlotsToken* token = allocZeroed<DomSlotsToken>();
+    token->document = document;
+    // A token whose microtask never runs lets its document schedule another.
+    auto dropped = [](void* data) {
+        DomSlotsToken* token = static_cast<DomSlotsToken*>(data);
+        if (token->document != nullptr && token->document->slots != nullptr)
+            token->document->slots->token = nullptr;
+        prMemoryFree(token);
+    };
+    if (!host->queueMicrotask(host->context, fireSlotChange, dropped, token)) {
+        prMemoryFree(token);
+        return false;
+    }
+    slots->token = token;
+    return true;
+}
+
+// dom/#signal-a-slot-change. A pending signal holds its slot until it fires, so a signal is recorded only if it will
+// fire.
 void signalSlotChange(PrDomElement* slot) {
     PrDomDocument* document = slot->document;
     DomSlots* slots = document->slots;
@@ -109,16 +136,10 @@ void signalSlotChange(PrDomElement* slot) {
         if (slots->signals.data[i] == slot)
             return;
     }
-    slots->signals.push(slot);
-    const DomDocumentHost* host = domDocumentMicrotaskHost(document);
-    if (slots->token != nullptr || host == nullptr)
+    if (!scheduleSlots(document))
         return;
-    DomSlotsToken* token = allocZeroed<DomSlotsToken>();
-    token->document = document;
-    if (host->queueMicrotask(host->context, fireSlotChange, token))
-        slots->token = token;
-    else
-        prMemoryFree(token);
+    slots->signals.push(slot);
+    domNodeHold(slot);
 }
 
 // Returns the position of `node` in the document's list of slotted nodes, or kHashMissing.
@@ -406,12 +427,29 @@ void domSlotsTransfer(PrDomDocument* document, PrDomNode* node) {
     }
     if (!domIsSlot(node))
         return;
-    forgetIn(&from->signals, node);
+    // A slot's signal moves with it once the adoption ends (domSlotsAdopted).
     forgetIn(&from->manual, node);
     const DomSlot* state = slotOf(domElementFromNode(node));
     if (state != nullptr && state->manual.count != 0) {
         domSlotsEnable(document);
         document->slots->manual.push(domElementFromNode(node));
+    }
+}
+
+void domSlotsAdopted(PrDomDocument* from, PrDomDocument* document) {
+    DomSlots* slots = from->slots;
+    if (slots == nullptr || from == document)
+        return;
+    for (uint32_t i = slots->signals.count; i-- > 0;) {
+        PrDomElement* slot = slots->signals.data[i];
+        if (slot->document != document)
+            continue;
+        slots->signals.erase(i);
+        domSlotsEnable(document);
+        if (scheduleSlots(document))
+            document->slots->signals.push(slot);
+        else
+            domNodeUnhold(slot);
     }
 }
 
@@ -436,6 +474,8 @@ void domSlotsFire(PrDomDocument* document) {
     init.bubbles = true;
     for (uint32_t i = 0; i < signals.count; ++i)
         domEventFire(signals.data[i], "slotchange", init);
+    for (uint32_t i = 0; i < signals.count; ++i)
+        domNodeUnhold(signals.data[i]);
     signals.reset();
 }
 

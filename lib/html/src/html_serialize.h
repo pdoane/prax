@@ -11,13 +11,14 @@ PR_ASSUME_NONNULL_BEGIN
 
 namespace pr_impl {
 
-// Appends the serialization of `node` itself to `out`. For an element, this is the serialization that
-// html/#dom-element-outerhtml gives.
-void htmlSerializeNode(PrTextBuffer* out, const PrDomNode* node);
+// Appends the serialization of `node` itself to `text`. For an element, this is the serialization that
+// html/#dom-element-outerhtml gives. Returns PrStatus_Limit for a serialization that would grow past what a buffer
+// holds, which leaves `text` partly written.
+PrStatus htmlSerializeNode(PrTextBuffer* text, const PrDomNode* node);
 
-// Appends the serialization of the children of `node` to `out` (html/#html-fragment-serialisation-algorithm). For a
-// template, those are the children of its contents.
-void htmlSerializeChildren(PrTextBuffer* out, const PrDomNode* node);
+// Appends the serialization of the children of `node` to `text` (html/#html-fragment-serialisation-algorithm). For a
+// template, those are the children of its contents. Returns PrStatus_Limit as htmlSerializeNode does.
+PrStatus htmlSerializeChildren(PrTextBuffer* text, const PrDomNode* node);
 
 } // namespace pr_impl
 

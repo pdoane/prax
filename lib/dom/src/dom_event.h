@@ -28,6 +28,10 @@ struct DomStandaloneTarget : PrDomEventTarget {
 struct DomCountedTarget : PrDomEventTarget {
     void (*destroy)(DomCountedTarget* target);
     uint32_t references;
+
+    // Called when script sets one of the target's event handler IDL attributes, as setting a MessagePort's onmessage
+    // starts it (html/#message-ports). Null for a target that does nothing then.
+    void (*PR_NULLABLE handlerSet)(DomCountedTarget* target, PrDomEventHandler handler);
 };
 
 // A target of an interface that another library defines, which is part of the target `owner`. A reference to the part
@@ -52,6 +56,13 @@ struct DomEventExtra {
 // for any other target, which its owner keeps alive.
 void domEventTargetRetain(PrDomEventTarget* target);
 void domEventTargetRelease(PrDomEventTarget* PR_NULLABLE target);
+
+// Adds or releases a hold on an event target. A hold is a reference that the engine keeps while it has pending work for
+// the target, such as an event to fire. While a target is held, its script state stays alive (prDomEventTargetHeld).
+// Holding a node takes a node hold (domNodeHold), and holding a part holds its owner. The code that schedules the work
+// takes the hold, so a binding never needs to know what work a target has pending.
+void domEventTargetHold(PrDomEventTarget* target);
+void domEventTargetUnhold(PrDomEventTarget* PR_NULLABLE target);
 
 // Points `slot` at `target`, taking a reference to `target`, and releases the reference that `slot` held.
 void domEventTargetAssign(PrDomEventTarget* PR_NULLABLE* PR_NONNULL slot, PrDomEventTarget* PR_NULLABLE target);

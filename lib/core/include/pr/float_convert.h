@@ -34,11 +34,25 @@ typedef struct PrF64Digits {
 // many, and the digits past them are zeros.
 enum { kPrF64MaxExactDigits = 768 };
 
-// Write to `out` the digits of `value`, correctly rounded with ties to even: down to the 10^-`decimals` place, or the
-// first `significant` digits. `out` holds `capacity` bytes, which must be more than the digits written, and
-// kPrF64MaxExactDigits + 1 is always enough. `value` must be finite and not zero.
-PrF64Digits prF64FixedDigits(double value, uint32_t decimals, char* out, size_t capacity);
-PrF64Digits prF64SignificantDigits(double value, uint32_t significant, char* out, size_t capacity);
+// How a value that lies exactly halfway between two results rounds: to the one whose last digit is even, as C's printf
+// rounds, or away from zero, to the one of greater magnitude, as ECMAScript's Number.prototype.toFixed, toExponential
+// and toPrecision round.
+enum {
+    PrF64Rounding_TiesToEven,
+    PrF64Rounding_TiesAway,
+};
+typedef uint8_t PrF64Rounding;
+
+// Write to `out` the digits of `value`, correctly rounded with ties broken by `rounding`: down to the 10^-`decimals`
+// place, or the first `significant` digits. `out` holds `capacity` bytes, which must be more than the digits written,
+// and kPrF64MaxExactDigits + 1 is always enough. `value` must be finite and not zero.
+PrF64Digits prF64FixedDigits(double value, uint32_t decimals, PrF64Rounding rounding, char* out, size_t capacity);
+PrF64Digits prF64SignificantDigits(double value, uint32_t significant, PrF64Rounding rounding, char* out, size_t capacity);
+
+// Write to `out` the digits of the exact decimal expansion of `value`, up to its last digit that is not a zero, which
+// is at most kPrF64MaxExactDigits. `out` holds `capacity` bytes, which must be more than the digits written. `value`
+// must be finite and not zero.
+PrF64Digits prF64ExactDigits(double value, char* out, size_t capacity);
 
 // Parses the decimal number at the start of `text` into `*out`, correctly rounded. The syntax is an optional sign,
 // digits with an optional fractional part, and an optional exponent. Returns the number of bytes that the number takes,

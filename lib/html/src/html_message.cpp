@@ -12,19 +12,11 @@ namespace pr_impl {
 
 namespace {
 
-void portRetain(PrHtmlMessagePort* port) {
-    prDomEventTargetRetain(prHtmlMessagePortAsEventTarget(port));
-}
-
-void portRelease(PrHtmlMessagePort* port) {
-    prDomEventTargetRelease(prHtmlMessagePortAsEventTarget(port));
-}
-
 // Ends a task's hold on its port, and reports the last scheduled delivery.
 void deliveryEnded(PrHtmlMessagePort* port) {
     if (--port->scheduled == 0 && port->pending != nullptr)
         port->pending(port->context, port, false);
-    portRelease(port);
+    domEventTargetUnhold(prHtmlMessagePortAsEventTarget(port));
 }
 
 void dropDelivery(void* data) {
@@ -46,8 +38,10 @@ void deliver(void* data) {
     deliveryEnded(port);
 }
 
+// Queues the delivery of the first message of the port's queue, which holds the port until it runs, so that its
+// listeners last until the message reaches them (prDomEventTargetHeld).
 void scheduleDelivery(PrHtmlMessagePort* port) {
-    portRetain(port);
+    domEventTargetHold(prHtmlMessagePortAsEventTarget(port));
     if (port->scheduled++ == 0 && port->pending != nullptr)
         port->pending(port->context, port, true);
     htmlWindowQueueTask(port->window, deliver, port, dropDelivery);
@@ -57,6 +51,12 @@ void disentangle(PrHtmlMessagePort* port) {
     if (port->peer != nullptr)
         port->peer->peer = nullptr;
     port->peer = nullptr;
+}
+
+// Setting onmessage starts the port (html/#message-ports).
+void portHandlerSet(DomCountedTarget* target, PrDomEventHandler handler) {
+    if (handler == PrDomEventHandler_onmessage)
+        prHtmlMessagePortStart(static_cast<PrHtmlMessagePort*>(target));
 }
 
 void destroyPort(DomCountedTarget* target) {
@@ -76,6 +76,7 @@ PrHtmlMessagePort* createPort(PrHtmlWindow* PR_NULLABLE window, PrHtmlMessagePor
     PrHtmlMessagePort* port = allocZeroed<PrHtmlMessagePort>();
     port->type = DomTargetType_MessagePort;
     port->destroy = destroyPort;
+    port->handlerSet = portHandlerSet;
     port->references = 1;
     port->window = window;
     port->pending = pending;
@@ -137,8 +138,8 @@ bool prHtmlMessagePortIsDetached(const PrHtmlMessagePort* port) {
     return port->detached;
 }
 
-bool prHtmlMessagePortHasWindow(const PrHtmlMessagePort* port) {
-    return port->window != nullptr;
+PrHtmlWindow* PR_NULLABLE prHtmlMessagePortWindow(const PrHtmlMessagePort* port) {
+    return port->window;
 }
 
 void prHtmlMessagePortPostMessage(PrHtmlMessagePort* port, PrStringView serialized,

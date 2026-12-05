@@ -298,6 +298,10 @@ void prCssResizeObserverDisconnect(PrCssResizeObserver* observer) {
         removeObservation(observer, observer->observations.count - 1);
 }
 
+bool prCssResizeObserverIsObserving(const PrCssResizeObserver* observer) {
+    return observer->observations.count != 0;
+}
+
 bool prCssDocumentResizeObservationsPending(const PrDomDocument* document) {
     const CssRoot* root = document->style;
     return root != nullptr && root->resizeObservationsPending;

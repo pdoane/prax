@@ -81,6 +81,11 @@ def layout_kind(name):
     return last if last in ("rebuild", "resize") else "change"
 
 
+def gc_kind(name):
+    """Returns the kind of a gc case: its throughput, or its worst step."""
+    return "worst step" if name.endswith(" worst step") else "throughput"
+
+
 TESTS = os.path.join(common.ROOT, "lib")
 # The directory of the flex benchmark's harness and its Taffy library. The library's lockfile pins the crates that
 # Taffy depends on.
@@ -118,6 +123,12 @@ BENCHES = [
           ["pr_shell", "style_bench"], fetch=["css", "fonts"], script="restyle.js", native="style_bench",
           inputs=roles(large="bootstrap.css"),
           sources=[os.path.join(TESTS, "html", "tests", "style_bench.cpp")]),
+    Bench("gc", "the collector under heaps that pages keep: temporaries, a large object graph, a large document with "
+          "listeners, attached and removed subtrees, and a walk over wrappers; each as throughput and worst step",
+          ["pr_shell"], script="gc.js", kind=gc_kind),
+    Bench("wasm", "WebAssembly through the WebAssembly namespace: integer, float and memory loops, recursive and "
+          "indirect calls, GC structs and arrays, exceptions, SIMD, and calls across the boundary with script",
+          ["pr_shell"], script="wasm.js"),
     Bench("layout", "generated documents laid out from scratch, at another width, and after small changes",
           ["pr_shell"], fetch=["fonts"], script="layout.js", kind=layout_kind,
           fonts=[("Arimo", "normal", os.path.join(FONTS, "Arimo.ttf")),
@@ -171,6 +182,14 @@ BENCHES = [
           "integers, shortest and rounded floats, and parses",
           ["number_bench"], run=engine.numbers, options=engine.numbers_options,
           sources=[os.path.join(common.ROOT, "tools", "bench", "number_bench.cpp")]),
+    Bench("wasm-engines", "WebAssembly run by lib/wasm's interpreter and by wasm3's: loops of i32, f64 and memory "
+          "operations, and recursive and indirect calls",
+          ["wasm_bench"], run=engine.wasm_engines, options=engine.wasm_engines_options,
+          sources=[os.path.join(common.ROOT, "tools", "bench", "wasm_bench.cpp")]),
+    Bench("js", "scripts run in lib/js and in QuickJS: calls, loops, objects, classes, closures, arrays, strings, "
+          "regular expressions, JSON, Map and Set, iteration and allocation",
+          ["js_bench"], run=engine.js, options=engine.js_options,
+          sources=[os.path.join(common.ROOT, "tools", "bench", "js_bench.cpp")] + engine.js_scripts()),
     Bench("format", "format strings in lib/core's pr/format.h and in the standard library's <format>: integers, "
           "floats, padded text and log lines, into a buffer and into a string",
           ["format_bench"], run=engine.format_strings, options=engine.format_options,

@@ -312,3 +312,38 @@ TEST_CASE("UTF-16 converts to WTF-8 and back, lone surrogates and all") {
     CHECK(prWtf8ToUtf16("a\xe2\x82", back, 8) == kPrWtf8Invalid);
     CHECK(prWtf8FromUtf16(nullptr, 0, nullptr, 0) == 0);
 }
+
+TEST_CASE("UTF-16 and WTF-8 convert the same in one pass and after measuring, across runs of ASCII") {
+    // Runs of ASCII longer than a step, broken by each kind of code point at each alignment.
+    const uint16_t breaks[] = {0xe9, 0x20ac, 0xd83d, 0xd800, 0xdc00};
+    for (uint16_t unit : breaks) {
+        for (uint32_t at = 0; at < 20; ++at) {
+            uint16_t units[40];
+            uint32_t count = 0;
+            for (uint32_t i = 0; i < 37; ++i)
+                units[count++] = uint16_t('a' + i % 26);
+            units[at] = unit;
+            if (unit == 0xd83d)
+                units[at + 1] = 0xde00;
+            uint32_t size = prWtf8FromUtf16(units, count, nullptr, 0);
+            char measured[160];
+            char direct[160];
+            CHECK(prWtf8FromUtf16(units, count, measured, size) == size);
+            CHECK(prWtf8FromUtf16(units, count, direct, count * 3) == size);
+            CHECK(prMemEquals(measured, direct, size));
+            PrStringView text = {measured, size};
+            uint16_t back[160];
+            CHECK(prWtf8ToUtf16(text, nullptr, 0) == count);
+            CHECK(prWtf8ToUtf16(text, back, count) == count);
+            CHECK(prMemEquals(back, units, count * sizeof(uint16_t)));
+            CHECK(prWtf8ToUtf16(text, back, uint32_t(size)) == count);
+            CHECK(prMemEquals(back, units, count * sizeof(uint16_t)));
+        }
+    }
+    // A capacity that is too small writes nothing and still measures.
+    const uint16_t units[] = {'a', 'b', 0xe9};
+    char bytes[2] = {'x', 'y'};
+    CHECK(prWtf8FromUtf16(units, 3, bytes, 2) == 4);
+    CHECK(bytes[0] == 'x');
+    CHECK(prWtf8ToUtf16("abcdefghij\xff", nullptr, 0) == kPrWtf8Invalid);
+}

@@ -48,6 +48,21 @@ void prJsonDestroy(PrJson* PR_NULLABLE document);
 // writes to `*errorAt` the byte offset where reading stopped.
 bool prJsonParse(PrJson* document, PrStringView text, size_t* PR_NULLABLE errorAt);
 
+// Reads the JSON in `text` as prJsonParse does, where `text` is WTF-8, as JSON.parse reads a string of code units: a
+// lone surrogate, written or escaped, is a lone surrogate of a string's WTF-8, and a byte order mark is not skipped.
+// Arrays and objects may nest `maxDepth` deep, as a caller that walks the document without recursing allows them to.
+bool prJsonParseWtf8(PrJson* document, PrStringView text, uint32_t maxDepth, size_t* PR_NULLABLE errorAt);
+
+// Where a value was in the text that its document was read from: the offset of its first byte and its size in bytes.
+typedef struct PrJsonSpan {
+    uint32_t offset;
+    uint32_t size;
+} PrJsonSpan;
+
+// Returns the span of the text that the value at `index` was read from, an array's or an object's from its bracket to
+// the one that closes it, or an empty span at offset 0 if `index` is past the end of the document.
+PrJsonSpan prJsonSource(const PrJson* document, PrJsonValueIndex index);
+
 // Returns the number of values in the document, at any depth. An empty document has none.
 uint32_t prJsonValueCount(const PrJson* document);
 
@@ -87,15 +102,20 @@ PrJsonValueIndex prJsonAfter(const PrJson* document, PrJsonValueIndex container,
 
 // JSON text written one value at a time, in document order. A writer places the separators itself: the caller appends
 // each value, and each key before an object's member, and ends each array and object that it begins. The text is
-// compact, with no space between tokens.
+// compact, with no space between tokens, unless the writer has an indent.
 typedef struct PrJsonWriter PrJsonWriter;
 
 // Creates an empty writer, or frees one.
 PrJsonWriter* prJsonWriterCreate(void);
 void prJsonWriterDestroy(PrJsonWriter* PR_NULLABLE writer);
 
-// Empties the writer's text, keeping its storage, so that it writes a new document.
+// Empties the writer's text, keeping its storage and its indent, so that it writes a new document.
 void prJsonWriterClear(PrJsonWriter* writer);
+
+// Sets the text that indents each level of the writer's arrays and objects, as JSON.stringify's gap does. With an
+// indent, each element and member is on a line of its own, after the indent once for each container around it, and a
+// key is followed by a space. A container with nothing in it stays on its line. An empty indent writes compact text.
+void prJsonWriterSetIndent(PrJsonWriter* writer, PrStringView indent);
 
 // Begin or end an array or an object. An end must match the innermost container that is open.
 void prJsonWriterBeginArray(PrJsonWriter* writer);
@@ -115,6 +135,9 @@ void prJsonWriterString(PrJsonWriter* writer, PrStringView value);
 void prJsonWriterNumber(PrJsonWriter* writer, double value);
 void prJsonWriterBool(PrJsonWriter* writer, bool value);
 void prJsonWriterNull(PrJsonWriter* writer);
+
+// Appends a value as `text`, which must be the JSON text of one value, as JSON.rawJSON's is.
+void prJsonWriterRaw(PrJsonWriter* writer, PrStringView text);
 
 // Appends a copy of the value at `index` in `document`, with everything that it contains.
 void prJsonWriterValue(PrJsonWriter* writer, const PrJson* document, PrJsonValueIndex index);

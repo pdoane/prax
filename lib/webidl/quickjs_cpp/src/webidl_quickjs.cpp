@@ -116,7 +116,7 @@ bool readName(JSContext* ctx, JSAtom atom, JsString* out) {
 // Returns 1 if a prototype of the object has the property `atom`, 0 if none does, and -1 for an exception. Such a
 // property hides a named property with that name unless the interface overrides built-ins.
 int shadowed(JSContext* ctx, JSValueConst object, const Platform& platform, JSAtom atom) {
-    if ((platform.named->flags & JsNamedFlag_OverrideBuiltIns) != 0)
+    if ((platform.named->flags & JsNamedPropertyFlag_OverrideBuiltIns) != 0)
         return 0;
     JSValue proto = JS_GetPrototype(ctx, object);
     int has = JS_IsObject(proto) ? JS_HasProperty(ctx, proto, atom) : 0;
@@ -156,7 +156,7 @@ int platformOwnProperty(JSContext* ctx, JSPropertyDescriptor* PR_NULLABLE desc, 
     } else if (kind == PlatformName_Name) {
         value = visibleNamed(ctx, object, platform, atom, &name);
         writable = platform.named->setItem != nullptr;
-        enumerable = (platform.named->flags & JsNamedFlag_Unenumerable) == 0;
+        enumerable = (platform.named->flags & JsNamedPropertyFlag_Unenumerable) == 0;
     }
     jsStringReset(ctx, &name);
     if (kind < 0 || JS_IsException(value))
@@ -194,7 +194,7 @@ int platformOwnPropertyNames(JSContext* ctx, JSPropertyEnum* PR_NULLABLE* PR_NON
     // A named property that a prototype shadows is not the object's own. An index of its indexed properties is not a
     // name.
     uint32_t total = length;
-    bool enumerable = platform.named != nullptr && (platform.named->flags & JsNamedFlag_Unenumerable) == 0;
+    bool enumerable = platform.named != nullptr && (platform.named->flags & JsNamedPropertyFlag_Unenumerable) == 0;
     for (uint32_t i = 0; i < named.count; ++i) {
         uint32_t index = 0;
         int isIndex = platform.indexed != nullptr ? jsIndexOf(ctx, named.data[i], &index) : 0;

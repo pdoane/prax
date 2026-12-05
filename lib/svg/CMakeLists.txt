@@ -7,6 +7,7 @@ pr_library(svg INCLUDE include
     src/svg_attribute.cpp
     src/svg_cascade.cpp
     src/svg_document.cpp
+    src/svg_dom.cpp
     src/svg_element.cpp
     src/svg_draw.cpp
     src/svg_filter.cpp
@@ -23,22 +24,28 @@ pr_library(svg INCLUDE include
     src/svg_types.cpp
 )
 target_link_libraries(pr_svg PUBLIC prax::texture prax::dom prax::css  prax::draw prax::text prax::font prax::layout
-                                    prax::color prax::compress prax::image
-                             PRIVATE prax::core_cpp prax::mathml prax::path prax::url prax::geom prax::unicode prax::locale)
+                                    prax::color prax::compress prax::image prax::path
+                             PRIVATE prax::core_cpp prax::mathml prax::url prax::geom prax::unicode prax::locale)
 
-if (PR_JS)
-    pr_library(svg_quickjs INCLUDE quickjs/include
-        quickjs/src/svg_quickjs.cpp
-        quickjs/src/svg_types_quickjs.cpp
-    )
-    target_link_libraries(pr_svg_quickjs PUBLIC prax::svg prax::quickjs prax::css_quickjs prax::dom_quickjs PRIVATE
-                                         prax::core_quickjs_cpp prax::webidl_quickjs_cpp prax::path)
-endif()
+# SVG in lib/js.
+pr_library(svg_js INCLUDE js/include
+    js/src/svg_js.cpp
+)
+target_link_libraries(pr_svg_js PUBLIC prax::svg prax::js prax::dom_js prax::css_js
+                                PRIVATE prax::core_cpp prax::css prax::webidl_js prax::webidl_js_cpp)
+
+pr_library(svg_quickjs INCLUDE quickjs/include
+    quickjs/src/svg_quickjs.cpp
+    quickjs/src/svg_types_quickjs.cpp
+)
+target_link_libraries(pr_svg_quickjs PUBLIC prax::svg prax::quickjs prax::css_quickjs prax::dom_quickjs PRIVATE
+                                     prax::core_quickjs_cpp prax::webidl_quickjs_cpp prax::path)
 
 if (PR_DEVELOP)
     pr_module_tests(svg
         tests/test_svg.cpp
         tests/test_svg_animation.cpp
+        tests/test_svg_dom.cpp
         tests/test_svg_embedded.cpp
         tests/test_svg_painting.cpp
         tests/test_svg_parse.cpp
@@ -67,8 +74,6 @@ if (PR_DEVELOP)
     if (PR_DRAW_SVG)
         target_sources(svg_tests PRIVATE tests/test_svg_writer.cpp)
     endif()
-    if (PR_JS)
-        pr_add_test(svg_js_dom COMMAND pr_shell --html ${CMAKE_CURRENT_SOURCE_DIR}/tests/svg_dom.html
-                    PASS "svg dom tests passed" TIMEOUT 10)
-    endif()
+    pr_add_test(svg_js_dom COMMAND pr_shell --html ${CMAKE_CURRENT_SOURCE_DIR}/tests/svg_dom.html
+                PASS "svg dom tests passed" TIMEOUT 10)
 endif()

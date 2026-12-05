@@ -32,7 +32,7 @@ uint64_t displaySize(const PrDomElement* select) {
 void setSelected(PrDomElement* option, bool selected) {
     if (domOptionSelected(option) == selected)
         return;
-    ++option->document->treeVersion;
+    domTreeChanged(option->document);
     if (selected)
         option->flags |= DomNodeFlag_OptionSelected;
     else

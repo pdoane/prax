@@ -3009,7 +3009,7 @@ bool adoptedRemove(JSContext* ctx, JSValueConst owner, JSValueConst, uint32_t in
     return ok;
 }
 
-constexpr JsObservableArrayHooks kAdoptedHooks = {adoptedConvert, adoptedSet, adoptedRemove};
+constexpr JsObservableArrayAttribute kAdoptedHooks = {adoptedConvert, adoptedSet, adoptedRemove};
 
 // Returns true if `object` is a document or a shadow root, and otherwise throws a TypeError.
 bool adoptsSheets(JSContext* ctx, JSValueConst object) {

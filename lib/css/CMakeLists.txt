@@ -67,15 +67,26 @@ target_link_libraries(pr_css PUBLIC prax::dom prax::core prax::url prax::layout 
                              PRIVATE prax::core_cpp prax::charset prax::unicode prax::text prax::compress prax::path
                                      prax::locale)
 
-if (PR_JS)
-    pr_library(css_quickjs INCLUDE quickjs/include
-        quickjs/src/css_animations_quickjs.cpp
-        quickjs/src/css_quickjs.cpp
-        quickjs/src/css_typed_om_quickjs.cpp
-    )
-    target_link_libraries(pr_css_quickjs PUBLIC prax::css prax::quickjs prax::dom_quickjs PRIVATE prax::color
-                                         prax::core_quickjs_cpp prax::webidl_quickjs_cpp)
-endif()
+# The CSSOM in lib/js.
+pr_library(css_js INCLUDE js/include
+    js/src/css_js.cpp
+    js/src/css_js_lifetime.cpp
+    js/src/css_animations_js.cpp
+    js/src/css_fonts_js.cpp
+    js/src/css_highlights_js.cpp
+    js/src/css_observers_js.cpp
+    js/src/css_typed_om_js.cpp
+)
+target_link_libraries(pr_css_js PUBLIC prax::css prax::dom_js prax::js PRIVATE prax::color prax::webidl_js prax::webidl_js_cpp
+                                 prax::core_cpp)
+
+pr_library(css_quickjs INCLUDE quickjs/include
+    quickjs/src/css_animations_quickjs.cpp
+    quickjs/src/css_quickjs.cpp
+    quickjs/src/css_typed_om_quickjs.cpp
+)
+target_link_libraries(pr_css_quickjs PUBLIC prax::css prax::quickjs prax::dom_quickjs PRIVATE prax::color
+                                     prax::core_quickjs_cpp prax::webidl_quickjs_cpp)
 
 if (PR_DEVELOP)
     pr_module_tests(css
@@ -106,6 +117,11 @@ if (PR_DEVELOP)
     )
     target_link_libraries(css_tests PRIVATE prax::dom prax::path prax::url prax::color)
 
+    pr_module_tests(css_js
+        js/tests/test_lifetime_css_js.cpp
+    )
+    target_link_libraries(css_js_tests PRIVATE prax::css prax::dom_js prax::html prax::js prax::webidl_js)
+
     # The css-parsing-tests harness, which tools/suite/css_parsing.py drives.
     pr_harness(css_parsing prax::css tests/css_parsing.cpp)
 
@@ -115,10 +131,8 @@ if (PR_DEVELOP)
     # The Typed OM benchmark's cases through the C API, which ./dev.sh bench typed-om runs beside the shell's.
     pr_harness(typed_bench prax::css tests/typed_bench.cpp)
 
-    if (PR_JS)
-        pr_module_tests(css_quickjs
-            quickjs/tests/test_typed_value_quickjs.cpp
-        )
-        target_link_libraries(css_quickjs_tests PRIVATE prax::dom_quickjs prax::core_quickjs_cpp prax::webidl_quickjs_cpp)
-    endif()
+    pr_module_tests(css_quickjs
+        quickjs/tests/test_typed_value_quickjs.cpp
+    )
+    target_link_libraries(css_quickjs_tests PRIVATE prax::dom_quickjs prax::core_quickjs_cpp prax::webidl_quickjs_cpp)
 endif()

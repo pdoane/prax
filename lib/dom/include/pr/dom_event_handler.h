@@ -9,6 +9,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/string_view.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -323,5 +324,26 @@ enum {
     PrDomEventHandler_Count,
 };
 typedef uint16_t PrDomEventHandler;
+
+// The mixins that declare an event handler (html/#globaleventhandlers, html/#windoweventhandlers).
+enum {
+    PrDomEventHandlerMixin_Global = 1 << 0,  // GlobalEventHandlers
+    PrDomEventHandlerMixin_Window = 1 << 1,  // WindowEventHandlers
+};
+typedef uint8_t PrDomEventHandlerMixins;
+
+#if defined(__cplusplus)
+extern "C" {
+#endif
+
+// The name of the handler's IDL attribute.
+PrStringView prDomEventHandlerName(PrDomEventHandler handler);
+
+// The mixins that declare the handler. A handler that only interfaces declare is in none.
+PrDomEventHandlerMixins prDomEventHandlerMixins(PrDomEventHandler handler);
+
+#if defined(__cplusplus)
+}
+#endif
 
 PR_ASSUME_NONNULL_END

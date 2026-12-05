@@ -271,7 +271,7 @@ const PrDomElement* PR_NULLABLE svgImageView(PrStringView fragment, const PrDomE
     if (fragment.size == 0)
         return nullptr;
     PrTextBuffer decoded = {};
-    prTextBufferReserve(&decoded, uint32_t(fragment.size));
+    prTextBufferReserve(&decoded, fragment.size);
     size_t size = prUrlPercentDecode(fragment, decoded.data, fragment.size);
     PrStringView text{decoded.data, size};
     const PrDomElement* target = nullptr;
@@ -309,7 +309,7 @@ SvgImageTimes svgImageTimes(PrStringView fragment) {
     if (fragment.size == 0)
         return times;
     PrTextBuffer decoded = {};
-    prTextBufferReserve(&decoded, uint32_t(fragment.size));
+    prTextBufferReserve(&decoded, fragment.size);
     size_t size = prUrlPercentDecode(fragment, decoded.data, fragment.size);
     mediaFragmentRange(PrStringView{decoded.data, size}, &times);
     prTextBufferReset(&decoded);
