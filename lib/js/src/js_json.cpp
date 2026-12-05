@@ -144,95 +144,129 @@ bool createDataProperty(JsRealm* realm, JsObject* object, JsKey key, PrJsValue v
     return jsDefineOwnProperty(realm, object, key, descriptor, &done);
 }
 
-bool internalize(JsRealm* realm, const Parse& parse, JsObject* holder, JsKey key, PrJsValue reviver,
-    PrJsonValueIndex record, PrJsValue* out);
+// A value that InternalizeJSONProperty (ecma262/#sec-internalizejsonproperty) revives: its holder and key, its record
+// in the parse, or kPrJsonMissing, and the walk's place among its contents, which revive before the reviver is called
+// on it. The values form an explicit stack, so that a tree of any depth revives without native recursion.
+struct ReviveFrame {
+    JsObject* holder;
+    JsKey key;
+    PrJsonValueIndex record;
+    uint32_t mark;                          // the scope's count before the value's own entries
+    PrJsValue value;
+    JsObject* context;                      // the reviver's third argument, with a primitive's source text
+    JsObject* PR_NULLABLE object;           // the value, if it is an object, whose contents revive first
+    PrJsonValueIndex container;             // the object's record, if the object is still the parse's
+    bool isArray;
+    uint64_t count;                         // an array's length before its first element, or the number of keys
+    uint64_t next;                          // the element or key that revives next
+    PrJsonValueIndex nextRecord;            // an array's next element's record, or kPrJsonMissing
+    RawArray<JsKey> keys;                   // an object's own enumerable string keys
+    RawArray<PrJsonValueIndex> records;     // the record of each key in the parse, or kPrJsonMissing
+};
 
-// Revives each element or member of `object` and keeps or deletes what the reviver returns, with the records of its
-// elements or entries in the parse that made `container`, or kPrJsonMissing for an object that the parse did not make.
-// Revives an object's member `key`, which the document holds at `record`, or kPrJsonMissing: replaces it with what the
-// reviver gives, or deletes it for undefined (ecma262/#sec-internalizejsonproperty).
-bool reviveMember(JsRealm* realm, const Parse& parse, JsObject* object, PrJsValue reviver, JsKey key, PrJsonValueIndex record) {
-    PrJsValue element = kJsUndefined;
-    if (!internalize(realm, parse, object, key, reviver, record, &element))
-        return false;
-    bool deleted = false;
-    if (jsIsUndefined(element))
-        return jsDeleteProperty(realm, object, key, false, &deleted);
-    return createDataProperty(realm, object, key, element);
-}
-
-bool reviveContents(JsRealm* realm, const Parse& parse, JsObject* object, PrJsValue reviver, PrJsonValueIndex container) {
+// Starts the value of `frame`: reads it from its holder, makes its context, and, for an object, lists the contents that
+// revive first. A value that is still the one that the parse made at its record has the parse's record, whose context
+// gives a primitive's source text.
+bool startRevive(JsRealm* realm, const Parse& parse, ReviveFrame* frame) {
     JsHeap* heap = realm->heap;
-    bool isArray = false;
-    if (!jsIsArray(realm, jsCellValue(object), &isArray))
+    frame->mark = heap->scope.count;
+    if (!jsGet(realm, jsCellValue(frame->holder), frame->key, &frame->value))
+        return false;
+    jsScopeKeep(heap, frame->value);
+    frame->context = jsObjectCreate(heap, realm->objectPrototype, JsObjectClass_Plain);
+    jsScopeKeep(heap, jsCellValue(frame->context));
+    frame->container = kPrJsonMissing;
+    if (frame->record != kPrJsonMissing) {
+        PrJsonKind kind = prJsonKind(parse.document, frame->record);
+        if (kind == PrJsonKind_Array || kind == PrJsonKind_Object) {
+            if (jsSameValue(parse.made->elements.data[frame->record], frame->value))
+                frame->container = frame->record;
+        } else if (jsSameValue(primitiveOf(heap, parse.document, frame->record), frame->value)) {
+            PrJsonSpan span = prJsonSource(parse.document, frame->record);
+            PrStringView source = {parse.text.data + span.offset, span.size};
+            jsDefineOwn(heap, frame->context, keyOfText(heap, "source"), jsCellValue(jsStringFromText(heap, source)),
+                JsPropertyFlag_Default);
+        }
+    }
+    frame->object = jsObjectOf(frame->value);
+    if (frame->object == nullptr)
+        return true;
+    if (!jsIsArray(realm, frame->value, &frame->isArray))
         return false;
     // An array's elements are revived by index, each in turn, as many as its length said before the first: no list of
     // them is made, however long the array claims to be.
-    if (isArray) {
-        uint64_t length = 0;
-        if (!jsLengthOfArrayLike(realm, object, &length))
+    if (frame->isArray) {
+        if (!jsLengthOfArrayLike(realm, frame->object, &frame->count))
             return false;
-        PrJsonValueIndex record = container != kPrJsonMissing ? prJsonFirst(parse.document, container) : kPrJsonMissing;
-        for (uint64_t i = 0; i < length; ++i) {
-            if (!reviveMember(realm, parse, object, reviver, jsKeyOfIndex(heap, i), record))
-                return false;
-            if (record != kPrJsonMissing)
-                record = prJsonAfter(parse.document, container, record);
-        }
+        frame->nextRecord = kPrJsonMissing;
+        if (frame->container != kPrJsonMissing)
+            frame->nextRecord = prJsonFirst(parse.document, frame->container);
         return true;
     }
-    RawArray<JsKey> keys{};
-    RawArray<PrJsonValueIndex> records{};
-    bool ok = true;
-    {
-        ok = jsOwnKeysFiltered(realm, object, JsKeyFilter_Strings | JsKeyFilter_Enumerable, &keys);
-        RawArray<Entry> entries{};
-        if (container != kPrJsonMissing)
-            entriesOf(heap, parse.document, container, &entries);
-        for (uint32_t i = 0; i < keys.count; ++i)
-            records.push(entries.count != 0 ? entryOf(entries, keys.data[i]) : kPrJsonMissing);
-        entries.reset();
-    }
-    for (uint32_t i = 0; i < keys.count && ok; ++i)
-        ok = reviveMember(realm, parse, object, reviver, keys.data[i], records.data[i]);
-    keys.reset();
-    records.reset();
-    return ok;
+    if (!jsOwnKeysFiltered(realm, frame->object, JsKeyFilter_Strings | JsKeyFilter_Enumerable, &frame->keys))
+        return false;
+    RawArray<Entry> entries{};
+    if (frame->container != kPrJsonMissing)
+        entriesOf(heap, parse.document, frame->container, &entries);
+    for (uint32_t i = 0; i < frame->keys.count; ++i)
+        frame->records.push(entries.count != 0 ? entryOf(entries, frame->keys.data[i]) : kPrJsonMissing);
+    entries.reset();
+    frame->count = frame->keys.count;
+    return true;
 }
 
-// InternalizeJSONProperty (ecma262/#sec-internalizejsonproperty): calls the reviver on each value of the parsed tree,
-// its contents first, with each value's holder as its receiver, and keeps or deletes what it returns. A value that is
-// still the one that the parse made at `record` has the parse's record, whose context gives a primitive's source text.
+// InternalizeJSONProperty (ecma262/#sec-internalizejsonproperty) of the member `key` of `holder`, whose value the parse
+// made at `record`: calls the reviver on each value of the tree, its contents first, with each value's holder as its
+// receiver, and keeps what it returns as the member, or deletes the member for undefined. Writes what the reviver gives
+// for the value itself.
 bool internalize(JsRealm* realm, const Parse& parse, JsObject* holder, JsKey key, PrJsValue reviver,
         PrJsonValueIndex record, PrJsValue* out) {
     JsHeap* heap = realm->heap;
-    return jsStackLevel(realm, [&] {
-        PrJsValue value = kJsUndefined;
-        if (!jsGet(realm, jsCellValue(holder), key, &value))
-            return false;
-        jsScopeKeep(heap, value);
-        JsObject* context = jsObjectCreate(heap, realm->objectPrototype, JsObjectClass_Plain);
-        jsScopeKeep(heap, jsCellValue(context));
-        PrJsonValueIndex container = kPrJsonMissing;
-        if (record != kPrJsonMissing) {
-            PrJsonKind kind = prJsonKind(parse.document, record);
-            if (kind == PrJsonKind_Array || kind == PrJsonKind_Object) {
-                if (jsSameValue(parse.made->elements.data[record], value))
-                    container = record;
-            } else if (jsSameValue(primitiveOf(realm->heap, parse.document, record), value)) {
-                PrJsonSpan span = prJsonSource(parse.document, record);
-                PrStringView source = {parse.text.data + span.offset, span.size};
-                jsDefineOwn(heap, context, keyOfText(heap, "source"), jsCellValue(jsStringFromText(heap, source)),
-                    JsPropertyFlag_Default);
-            }
+    RawArray<ReviveFrame> frames{};
+    frames.push(ReviveFrame{.holder = holder, .key = key, .record = record});
+    bool ok = startRevive(realm, parse, &frames.last());
+    while (ok) {
+        ReviveFrame& frame = frames.last();
+        if (frame.object != nullptr && frame.next < frame.count) {
+            JsKey childKey = frame.isArray ? jsKeyOfIndex(heap, frame.next) : frame.keys.data[frame.next];
+            PrJsonValueIndex childRecord = frame.isArray ? frame.nextRecord : frame.records.data[frame.next];
+            if (frame.isArray && frame.nextRecord != kPrJsonMissing)
+                frame.nextRecord = prJsonAfter(parse.document, frame.container, frame.nextRecord);
+            ++frame.next;
+            JsObject* object = frame.object;
+            frames.push(ReviveFrame{.holder = object, .key = childKey, .record = childRecord});
+            ok = startRevive(realm, parse, &frames.last());
+            continue;
         }
-        if (JsObject* object = jsObjectOf(value)) {
-            if (!reviveContents(realm, parse, object, reviver, container))
-                return false;
+        PrJsValue result = kJsUndefined;
+        PrJsValue args[3] = {jsKeyValue(heap, frame.key), frame.value, jsCellValue(frame.context)};
+        ok = jsCall(realm, reviver, jsCellValue(frame.holder), args, 3, &result);
+        if (!ok)
+            break;
+        // The value is done, and its scope's entries go, but for what the reviver gave.
+        JsKey doneKey = frame.key;
+        jsScopeRestore(heap, frame.mark);
+        jsScopeKeep(heap, result);
+        frame.keys.reset();
+        frame.records.reset();
+        frames.pop();
+        if (frames.count == 0) {
+            *out = result;
+            break;
         }
-        PrJsValue args[3] = {jsKeyValue(heap, key), value, jsCellValue(context)};
-        return jsCall(realm, reviver, jsCellValue(holder), args, 3, out);
-    });
+        JsObject* parent = frames.last().object;
+        bool deleted = false;
+        if (jsIsUndefined(result))
+            ok = jsDeleteProperty(realm, parent, doneKey, false, &deleted);
+        else
+            ok = createDataProperty(realm, parent, doneKey, result);
+    }
+    for (ReviveFrame& frame : frames) {
+        frame.keys.reset();
+        frame.records.reset();
+    }
+    frames.reset();
+    return ok;
 }
 
 // JSON.parse (ecma262/#sec-json.parse).

@@ -133,10 +133,15 @@ static void suspensionUnlink(WasmThread* thread, WasmSuspension* suspension) {
 PR_NOINLINE static void suspend(WasmThread* thread, uint32_t entryFrame, uint64_t* entryFp, WasmFunction* function) {
     uint32_t frameCount = thread->frameCount - entryFrame;
     uint32_t slotCount = (uint32_t)(thread->top - entryFp);
-    size_t size = sizeof(WasmSuspension) + frameCount * sizeof(WasmFrame) + slotCount * sizeof(uint64_t);
-    WasmSuspension* suspension = (WasmSuspension*)prMemoryAlloc(size);
-    WasmFrame* frames = (WasmFrame*)(suspension + 1);
-    uint64_t* slots = (uint64_t*)(frames + frameCount);
+    // One allocation holds the suspension, its frames' records and their slots, each part at an offset aligned for it,
+    // as a record may be less aligned than a slot, where pointers are 32 bits.
+    size_t framesAt = (sizeof(WasmSuspension) + _Alignof(WasmFrame) - 1) / _Alignof(WasmFrame) * _Alignof(WasmFrame);
+    size_t slotsAt = framesAt + frameCount * sizeof(WasmFrame);
+    slotsAt = (slotsAt + _Alignof(uint64_t) - 1) / _Alignof(uint64_t) * _Alignof(uint64_t);
+    char* block = (char*)prMemoryAlloc(slotsAt + slotCount * sizeof(uint64_t));
+    WasmSuspension* suspension = (WasmSuspension*)(void*)block;
+    WasmFrame* frames = (WasmFrame*)(void*)(block + framesAt);
+    uint64_t* slots = (uint64_t*)(void*)(block + slotsAt);
     *suspension = (WasmSuspension){
         .function = function, .slots = slots, .values = slots + (thread->suspendValues - entryFp), .frames = frames,
             .slotCount = slotCount, .frameCount = frameCount, .resultSlots = thread->suspendResults,
@@ -301,7 +306,7 @@ int64_t wasmMemoryGrow(WasmMemory* memory, uint64_t pages) {
     return (int64_t)old;
 }
 
-int64_t wasmTableGrow(WasmTable* table, uint32_t count, uintptr_t initial) {
+int64_t wasmTableGrow(WasmTable* table, uint32_t count, PrWasmRef initial) {
     uint64_t old = table->size;
     uint64_t max = table->type.limits.hasMax ? table->type.limits.max : kPrWasmMaxTableSize;
     if (max > kPrWasmMaxTableElements)
@@ -315,7 +320,7 @@ int64_t wasmTableGrow(WasmTable* table, uint32_t count, uintptr_t initial) {
             capacity = size;
         if (capacity > max)
             capacity = max;
-        table->elements = (uintptr_t*)prMemoryRealloc(table->elements, (size_t)capacity * sizeof(uintptr_t));
+        table->elements = (PrWasmRef*)prMemoryRealloc(table->elements, (size_t)capacity * sizeof(PrWasmRef));
         table->capacity = (uint32_t)capacity;
     }
     for (uint32_t i = (uint32_t)old; i < size; ++i)

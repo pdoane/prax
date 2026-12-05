@@ -11,7 +11,7 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// MSVC's bit scans, and its 128-bit product, which x64 alone has.
+// MSVC's bit scans, and its 128-bit product and quotient, which x64 alone has.
 #if defined(_MSC_VER) && !defined(__clang__)
 unsigned char _BitScanForward64(unsigned long* index, unsigned __int64 mask);
 unsigned char _BitScanReverse64(unsigned long* index, unsigned __int64 mask);
@@ -21,6 +21,9 @@ unsigned char _BitScanReverse64(unsigned long* index, unsigned __int64 mask);
 #if defined(_MSC_VER) && !defined(__clang__) && defined(_M_X64)
 unsigned __int64 _umul128(unsigned __int64 a, unsigned __int64 b, unsigned __int64* high);
 #pragma intrinsic(_umul128)
+unsigned __int64 _udiv128(unsigned __int64 high, unsigned __int64 low, unsigned __int64 divisor,
+    unsigned __int64* remainder);
+#pragma intrinsic(_udiv128)
 #endif
 
 // The bounds of the digits of a uint64_t.

@@ -221,11 +221,11 @@ typedef struct WasmMemory {
     void* PR_NULLABLE slot;         // the embedder's word (prWasmMemorySlot)
 } WasmMemory;
 
-// A table. A funcref element is a WasmFunction pointer, and any other element a reference (wasmRefIsObject). Zero is
-// null.
+// A table. A funcref element is a WasmFunction pointer, and any other element a reference (wasmRefIsObject), which
+// keeps its 64 bits where pointers are narrower, as a host value's does. Zero is null.
 typedef struct WasmTable {
     WasmEntity entity;
-    uintptr_t* PR_NULLABLE elements;
+    PrWasmRef* PR_NULLABLE elements;
     uint32_t size;
     uint32_t capacity;
     PrWasmTableType type;
@@ -253,7 +253,7 @@ typedef struct WasmData {
 
 // An element segment's references, which are empty once it is dropped.
 typedef struct WasmElem {
-    uintptr_t* PR_NULLABLE refs;
+    PrWasmRef* PR_NULLABLE refs;
     uint32_t count;
 } WasmElem;
 
@@ -516,7 +516,7 @@ void wasmSuspensionFree(WasmThread* thread, WasmSuspension* suspension);
 int64_t wasmMemoryGrow(WasmMemory* memory, uint64_t pages);
 
 // Grows `table` by `count` elements of `initial`, and returns its earlier size, or -1 if it would pass its maximum.
-int64_t wasmTableGrow(WasmTable* table, uint32_t count, uintptr_t initial);
+int64_t wasmTableGrow(WasmTable* table, uint32_t count, PrWasmRef initial);
 
 // The slots of a field's value: two for a v128's, and one for any other.
 static inline uint32_t wasmFieldSlots(uint32_t size) {

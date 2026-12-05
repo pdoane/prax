@@ -31,7 +31,7 @@ struct WasmStore {
 struct WasmInstance : WasmInstanceData {
     const PrWasmModule* module;
     WasmFunction* PR_NULLABLE defined;      // the module's own functions
-    uintptr_t* PR_NULLABLE elemRefs;        // the references of every element segment, which `elems` view
+    PrWasmRef* PR_NULLABLE elemRefs;        // the references of every element segment, which `elems` view
 };
 
 } // namespace pr_impl

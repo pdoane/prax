@@ -252,7 +252,12 @@ TEST_CASE("a string that would pass the longest throws a RangeError where script
     CHECK_SCRIPT(s, "try { `${rope}${rope}`; 'made' } catch (e) { e instanceof RangeError }", "true");
     CHECK_SCRIPT(s, "try { 'abcd'.repeat(1 << 28); 'made' } catch (e) { e instanceof RangeError }", "true");
     CHECK_SCRIPT(s, "try { 'a'.padStart(2 ** 30); 'made' } catch (e) { e instanceof RangeError }", "true");
-    CHECK_SCRIPT(s, "rope.length", "545259520");
+    // The rope doubled for as long as it fit in the longest length, which the platform's address size sets.
+    uint64_t length = 65;
+    while (length * 2 <= kPrJsMaxStringLength)
+        length *= 2;
+    char digits[kPrU64TextMaxBytes];
+    CHECK_SCRIPT(s, "rope.length", (PrStringView{digits, prU64FormatDecimal(length, digits)}));
 }
 
 TEST_CASE("strings of surrogate halves search, join and fill templates in time in proportion to their length") {
@@ -499,8 +504,9 @@ TEST_CASE("an arrow's parameters divide after yield, await and of as names, and 
 }
 
 TEST_CASE("JSON.parse reads what JSON.stringify writes, nested as deep as the native stack holds") {
+    // A thousand levels fit in the stack of every platform's budget (kJsNativeStackSize), the web's the least.
     Scripts s;
-    CHECK_SCRIPT(s, "var deep = '['.repeat(3000) + ']'.repeat(3000); JSON.stringify(JSON.parse(deep)) === deep", "true");
+    CHECK_SCRIPT(s, "var deep = '['.repeat(1000) + ']'.repeat(1000); JSON.stringify(JSON.parse(deep)) === deep", "true");
     CHECK_SCRIPT(s, "JSON.parse(deep, (k, v) => v).length", "1");
     CHECK_SCRIPT(s, "try { JSON.parse('['.repeat(1000000) + ']'.repeat(1000000)); } catch (e) { e.name }", "RangeError");
     CHECK_SCRIPT(s, "try { JSON.parse('['.repeat(10) + ']'.repeat(9)); } catch (e) { e.name }", "SyntaxError");

@@ -70,7 +70,7 @@ void memoryFree(WasmMemory* memory) {
 }
 
 // A table of the store, or null if its initial size is past the engine's limit.
-WasmTable* PR_NULLABLE tableCreate(PrWasmStore* store, PrWasmTableType type, uintptr_t initial) {
+WasmTable* PR_NULLABLE tableCreate(PrWasmStore* store, PrWasmTableType type, PrWasmRef initial) {
     if (type.limits.min > kPrWasmMaxTableElements)
         return nullptr;
     PrWasmTable* table = allocZeroed<PrWasmTable>();
@@ -999,7 +999,7 @@ void prWasmMemorySetSlot(PrWasmMemory* memory, void* PR_NULLABLE slot) {
 PrWasmTable* prWasmTableCreate(PrWasmStore* store, PrWasmTableType type, PrWasmValue initial) {
     PR_ASSERT(prWasmValueTypeIsReference(type.element) && type.limits.min <= kPrWasmMaxTableSize &&
         (!type.limits.hasMax || (type.limits.max <= kPrWasmMaxTableSize && type.limits.min <= type.limits.max)));
-    return static_cast<PrWasmTable*>(tableCreate(store, type, uintptr_t(initial.bits)));
+    return static_cast<PrWasmTable*>(tableCreate(store, type, initial.bits));
 }
 
 PrWasmTableType prWasmTableType(const PrWasmTable* table) {
@@ -1021,12 +1021,12 @@ PrWasmValue prWasmTableElement(const PrWasmTable* table, uint32_t index) {
 
 void prWasmTableSetElement(PrWasmStore* store, PrWasmTable* table, uint32_t index, PrWasmValue value) {
     PR_ASSERT(index < table->size);
-    table->elements[index] = uintptr_t(value.bits);
+    table->elements[index] = value.bits;
     wasmEntityWritten(&store->thread, &table->entity);
 }
 
 bool prWasmTableGrow(PrWasmStore* store, PrWasmTable* table, uint32_t count, PrWasmValue initial, uint32_t* PR_NULLABLE oldSize) {
-    int64_t old = wasmTableGrow(table, count, uintptr_t(initial.bits));
+    int64_t old = wasmTableGrow(table, count, initial.bits);
     if (old < 0)
         return false;
     wasmEntityWritten(&store->thread, &table->entity);
@@ -1166,7 +1166,7 @@ PrStatus prWasmInstanceCreate(PrWasmStore* store, const PrWasmModule* module, co
         uint64_t initial = 0;
         if (record.init.count != 0 && !evaluated(record.init, &initial))
             break;
-        created->tables[i] = tableCreate(store, record.type, uintptr_t(initial));
+        created->tables[i] = tableCreate(store, record.type, initial);
         if (created->tables[i] == nullptr)
             return PrStatus_Limit;
         written();
@@ -1203,8 +1203,8 @@ PrStatus prWasmInstanceCreate(PrWasmStore* store, const PrWasmModule* module, co
     }
 
     created->elems = static_cast<WasmElem*>(prMemoryAllocZeroed(size_t(module->elems.count + 1) * sizeof(WasmElem)));
-    uintptr_t* refs = static_cast<uintptr_t*>(
-        prMemoryAllocZeroed(size_t(module->elemItems.count + 1) * sizeof(uintptr_t)));
+    PrWasmRef* refs = static_cast<PrWasmRef*>(
+        prMemoryAllocZeroed(size_t(module->elemItems.count + 1) * sizeof(PrWasmRef)));
     created->elemRefs = refs;
     for (uint32_t i = 0; i < module->elems.count; ++i) {
         const WasmElemRecord& record = module->elems.data[i];
@@ -1214,7 +1214,7 @@ PrStatus prWasmInstanceCreate(PrWasmStore* store, const PrWasmModule* module, co
         for (uint32_t item = 0; item < record.count && trap == PrWasmTrap_None; ++item) {
             uint64_t ref = 0;
             if (evaluated(module->elemItems.data[record.first + item], &ref))
-                refs[record.first + item] = uintptr_t(ref);
+                refs[record.first + item] = ref;
             written();
         }
     }
@@ -1237,7 +1237,7 @@ PrStatus prWasmInstanceCreate(PrWasmStore* store, const PrWasmModule* module, co
             break;
         }
         if (record.count != 0)
-            prMemCopy(table->elements + offset, refs + record.first, record.count * sizeof(uintptr_t));
+            prMemCopy(table->elements + offset, refs + record.first, record.count * sizeof(PrWasmRef));
         wasmEntityWritten(&store->thread, &table->entity);
         created->elems[i].count = 0;
     }
@@ -1355,7 +1355,7 @@ uint64_t prWasmEntityBytes(const PrWasmEntity* entity) {
     if (entity->kind == PrWasmEntityKind_Memory)
         return reinterpret_cast<const WasmMemory*>(entity)->size;
     if (entity->kind == PrWasmEntityKind_Table)
-        return uint64_t(reinterpret_cast<const WasmTable*>(entity)->capacity) * sizeof(uintptr_t);
+        return uint64_t(reinterpret_cast<const WasmTable*>(entity)->capacity) * sizeof(PrWasmRef);
     return 0;
 }
 

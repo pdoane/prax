@@ -289,8 +289,9 @@ bool resultWritten(JsCallInfo* call, JsInternalObject* array, Decoded* decoded) 
     return result(call, jsCellValue(object));
 }
 
-// The most bytes that a decode into a new array gives (2^53 - 1).
-constexpr size_t kNoLimit = size_t(9007199254740991.0);
+// The most bytes that a decode into a new array gives: 2^53 - 1, or as many as a size_t counts, if that is fewer.
+constexpr uint64_t kMaxSafeLength = 9007199254740991;
+constexpr size_t kNoLimit = kMaxSafeLength < SIZE_MAX ? size_t(kMaxSafeLength) : SIZE_MAX;
 
 // Uint8Array.fromBase64 (ecma262/#sec-uint8array.frombase64).
 bool uint8ArrayFromBase64(JsCallInfo* call) {

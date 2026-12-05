@@ -77,8 +77,13 @@ typedef struct PrJsHeap PrJsHeap;
 typedef struct PrJsRealm PrJsRealm;
 
 // The most units that a string that script makes holds, past which making one throws a RangeError. A string that the
-// host makes of text may be longer, up to UINT32_MAX bytes, past which making it ends the process.
+// host makes of text may be longer, up to UINT32_MAX bytes, past which making it ends the process. A platform of 32-bit
+// addresses, whose memory holds a fraction of that, has a quarter of the limit, as V8 does there.
+#if UINTPTR_MAX > 0xffffffffu
 PR_CONSTANT uint32_t kPrJsMaxStringLength = (1u << 30) - 1;
+#else
+PR_CONSTANT uint32_t kPrJsMaxStringLength = (1u << 28) - 16;
+#endif
 
 // Creates a string of text, which is WTF-8, in the current scope. The null view is the empty string.
 PrJsValue prJsString(PrJsHeap* heap, PrStringView text);

@@ -99,6 +99,11 @@ bool restoreCleanPoint(HtmlMarkdownBuilder* b, uint32_t index) {
         if (last != nullptr && last->parent != b->targets[t])
             return false;
     }
+    // The parse returns first, as its stack of open elements does not hold the elements above the point, which the
+    // DOM's return then frees.
+    HtmlParserRest rest = b->base;
+    rest.framesetOk = point.framesetOk;
+    htmlParserRestore(&b->parser, rest);
     for (uint32_t t = 0; t < b->targetCount; ++t) {
         PrDomNode* target = b->targets[t];
         while (target->last != point.lastChildren[t])
@@ -108,9 +113,6 @@ bool restoreCleanPoint(HtmlMarkdownBuilder* b, uint32_t index) {
             domReplaceData(static_cast<PrDomCharacterData*>(point.lastChildren[t]), point.lastTextLengths[t],
                 length - point.lastTextLengths[t], "");
     }
-    HtmlParserRest rest = b->base;
-    rest.framesetOk = point.framesetOk;
-    htmlParserRestore(&b->parser, rest);
     return true;
 }
 

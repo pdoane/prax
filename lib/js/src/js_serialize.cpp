@@ -455,8 +455,9 @@ JsInternalObject* PR_NULLABLE readArrayBuffer(JsSerialReader* r) {
     JsHeap* heap = r->realm->heap;
     JsObject* proto = r->realm->arrayBufferPrototype;
     JsInternalObject* arrayBuffer = nullptr;
+    // The maximum length is at most kJsMaxByteLength, which the check above made sure of, so it fits a size_t.
     if (resizable != 0)
-        arrayBuffer = jsArrayBufferCreateResizable(heap, proto, bytes.size, maxByteLength);
+        arrayBuffer = jsArrayBufferCreateResizable(heap, proto, bytes.size, size_t(maxByteLength));
     else
         arrayBuffer = jsArrayBufferCreate(heap, proto, bytes.size);
     if (bytes.size != 0)

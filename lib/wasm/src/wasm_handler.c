@@ -350,7 +350,7 @@ HANDLER(ReturnCallRef) {
         uint32_t index_ = U32((op)->c);                                                          \
         if (index_ >= table_->size)                                                              \
             TRAP(TableOutOfBounds);                                                              \
-        callee = (WasmFunction*)table_->elements[index_];                                        \
+        callee = (WasmFunction*)(uintptr_t)table_->elements[index_];                                        \
         if (callee == NULL)                                                                      \
             TRAP(NullFunction);                                                                  \
         const WasmTypeDef* expected_ = instance_->types[(op)->a];                                \
@@ -574,7 +574,7 @@ HANDLER(TableSet) {
     uint32_t index = U32(ip->a);
     if (index >= table->size)
         TRAP(TableOutOfBounds);
-    table->elements[index] = (uintptr_t)fp[ip->b];
+    table->elements[index] = fp[ip->b];
     wasmEntityWritten(thread, &table->entity);
     NEXT();
 }
@@ -588,7 +588,7 @@ HANDLER(TableSize) {
 // a: the initial value, and the result; b: the count; c: the table
 HANDLER(TableGrow) {
     WasmTable* table = wasmInstanceOf(thread)->tables[ip->c];
-    int64_t old = wasmTableGrow(table, U32(ip->b), (uintptr_t)fp[ip->a]);
+    int64_t old = wasmTableGrow(table, U32(ip->b), fp[ip->a]);
     wasmEntityWritten(thread, &table->entity);
     fp[ip->a] = (uint32_t)old;
     NEXT();
@@ -601,7 +601,7 @@ HANDLER(TableFill) {
     uint64_t count = U32(ip->c);
     if (index + count > table->size)
         TRAP(TableOutOfBounds);
-    uintptr_t value = (uintptr_t)fp[ip->b];
+    PrWasmRef value = fp[ip->b];
     for (uint64_t i = 0; i < count; ++i)
         table->elements[index + i] = value;
     wasmEntityWritten(thread, &table->entity);
@@ -620,7 +620,7 @@ HANDLER(TableCopy) {
         TRAP(TableOutOfBounds);
     if (count != 0)
         prMemMove(destinationTable->elements + destination, sourceTable->elements + source,
-            (size_t)count * sizeof(uintptr_t));
+            (size_t)count * sizeof(PrWasmRef));
     wasmEntityWritten(thread, &destinationTable->entity);
     NEXT();
 }
@@ -636,7 +636,7 @@ HANDLER(TableInit) {
     if (source + count > elem->count || destination + count > table->size)
         TRAP(TableOutOfBounds);
     if (count != 0)
-        prMemCopy(table->elements + destination, elem->refs + source, (size_t)count * sizeof(uintptr_t));
+        prMemCopy(table->elements + destination, elem->refs + source, (size_t)count * sizeof(PrWasmRef));
     wasmEntityWritten(thread, &table->entity);
     NEXT();
 }

@@ -945,10 +945,11 @@ TEST_CASE("a shared buffer is no BufferSource of a union, which throws rather th
 }
 
 TEST_CASE("trees of any depth serialize and adopt, and made-up prefixes keep their names however many there are") {
+    // The tree is parsed, as script that builds it a level at a time makes a wrapper of each level, whose release walks
+    // the detached tree to its root.
     CHECK(run(R"(<script>
-        const doc = document.implementation.createDocument(null, null);
-        let tree = doc.createElement('a');
-        for (let i = 1; i < 100000; i++) { const parent = doc.createElement('a'); parent.appendChild(tree); tree = parent; }
+        const doc = new DOMParser().parseFromString('<a>'.repeat(100000) + '</a>'.repeat(100000), 'application/xml');
+        const tree = doc.documentElement;
         const xml = new XMLSerializer().serializeToString(tree);
         const adopted = document.adoptNode(tree);
         const holder = document.createElement('div');

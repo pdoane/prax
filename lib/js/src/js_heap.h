@@ -1317,7 +1317,13 @@ void jsValueStackTrim(JsValueStack* stack);
 // AddressSanitizer, which grows every frame, and under MSVC, which gives the interpreter's loop a frame of several KB,
 // as it does not share stack between the locals of its instructions, the same budget reaches less deep. It fits in the
 // 8 MB of stack of every thread that runs script (CMakeLists.txt, pr/thread.h), with room for native code past it.
-#if defined(_MSC_VER) && !defined(__clang__)
+// Under Emscripten the budget measures the stack that WebAssembly keeps in its memory, for the locals whose addresses
+// are taken, while the frames themselves are on the stack of the JavaScript engine that runs the module, which Node.js
+// and browsers keep at about 1 MB and do not let a page raise. Those frames take a few times what the budget measures,
+// so the budget is a fraction of the stack that they have.
+#if defined(__EMSCRIPTEN__)
+constexpr uintptr_t kJsNativeStackSize = 256 * 1024;
+#elif defined(_MSC_VER) && !defined(__clang__)
 constexpr uintptr_t kJsNativeStackSize = 4 * 1024 * 1024;
 #else
 constexpr uintptr_t kJsNativeStackSize = (PR_ADDRESS_SANITIZER ? 4 : 3) * 1024 * 1024;
