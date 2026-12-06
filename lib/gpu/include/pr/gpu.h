@@ -989,7 +989,14 @@ bool prGpuTextureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeTe
 // in a format that corresponds to a pixel format (prGpuFormatToPixelFormat). A texture of a planar format is 2D with
 // one level and one sample, and is only sampled, through the textures of its planes. An IOSurface's format is that of
 // its pixel format: Bgra8 for BGRA, Gbr8Biplanar420 for biplanar 4:2:0 of 8 bits, Gbr10Biplanar420 for biplanar 4:2:0
-// of 10 bits, and Gbr8Triplanar420 for triplanar 4:2:0 of 8 bits, at either range.
+// of 10 bits, and Gbr8Triplanar420 for triplanar 4:2:0 of 8 bits, at either range. A Direct3D 12 resource of a planar
+// format is NV12, P010 or P016. A Vulkan image of a planar format is of the multi-planar format that corresponds, and
+// was created with VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT and VK_IMAGE_CREATE_EXTENDED_USAGE_BIT, so that its planes are
+// read in their own formats.
+//
+// The object is in the layout in which the device's shaders read it, which is the layout of every texture that no work
+// uses: VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL for a Vulkan image, which the device's queue may use, and
+// D3D12_BARRIER_LAYOUT_SHADER_RESOURCE for a Direct3D 12 resource.
 //
 // If the object's API counts references, the device takes its own reference, and the caller may drop its reference
 // after the call. Otherwise the device uses the caller's object: the caller keeps it alive until `release` is called,

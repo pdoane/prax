@@ -309,6 +309,10 @@ struct VulkanResource {
     bool presentable;           // an image of a swap chain, which alone takes the layout of a present
     RawArray<VulkanAttachmentView> attachments;
 
+    // The textures of a planar texture's planes, which go with it. A planar texture has no views of its own, and each
+    // plane's texture views its plane of the same image (`aspect`).
+    uint32_t planes[3];
+
     // An adopted buffer's release callback, called once it is freed.
     PrGpuReleaseFn PR_NULLABLE release;
     void* PR_NULLABLE releaseContext;
