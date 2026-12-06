@@ -73,10 +73,6 @@ void traversalReset(DomTraversal* traversal) {
     domNodeRelease(traversal->root);
 }
 
-const PrDomNodeFilter* PR_NULLABLE traversalFilter(const DomTraversal* traversal) {
-    return traversal->hasFilter ? &traversal->filter : nullptr;
-}
-
 // Moves a node pointer out of `removed`, which is about to be removed (dom/#nodeiterator-pre-removing-steps).
 void retarget(PrDomNode* root, PrDomNode* removed, PrDomNode** position, bool* pointerBefore) {
     if (!domIsInclusiveAncestor(removed, *position))
@@ -390,10 +386,6 @@ uint32_t prDomNodeIteratorWhatToShow(const PrDomNodeIterator* iterator) {
     return iterator->whatToShow;
 }
 
-const PrDomNodeFilter* PR_NULLABLE prDomNodeIteratorFilter(const PrDomNodeIterator* iterator) {
-    return traversalFilter(iterator);
-}
-
 PrStatus prDomNodeIteratorNextNode(PrDomNodeIterator* iterator, PrDomNode* PR_NULLABLE* PR_NONNULL out) {
     return iteratorTraverse(iterator, true, out);
 }
@@ -424,10 +416,6 @@ PrDomNode* prDomTreeWalkerRoot(PrDomTreeWalker* walker) {
 
 uint32_t prDomTreeWalkerWhatToShow(const PrDomTreeWalker* walker) {
     return walker->whatToShow;
-}
-
-const PrDomNodeFilter* PR_NULLABLE prDomTreeWalkerFilter(const PrDomTreeWalker* walker) {
-    return traversalFilter(walker);
 }
 
 PrDomNode* prDomTreeWalkerCurrentNode(PrDomTreeWalker* walker) {

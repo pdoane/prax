@@ -226,8 +226,6 @@ typedef struct WasmMemory {
     // What the store's options tell of the memory's growth (PrWasmStoreOptions).
     PrWasmEntityGrownFn PR_NULLABLE grownFn;
     void* PR_NULLABLE grownContext;
-
-    void* PR_NULLABLE slot;         // the embedder's word (prWasmMemorySlot)
 } WasmMemory;
 
 // A table. A funcref element is a WasmFunction pointer, and any other element a reference (wasmRefIsObject), which

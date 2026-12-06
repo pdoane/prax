@@ -506,16 +506,6 @@ void setConnected(PrDomNode* root, bool connected, RawArray<PrDomElement* PR_NON
     document->retained -= count;
 }
 
-// Adds `count` references to the tree whose root is `root`. A tree other than the document's own tree holds a reference
-// to the document while the tree has any references.
-void treeAdd(PrDomNode* root, uint32_t count) {
-    if (count == 0)
-        return;
-    if (root->type != PrDomNodeType_Document && root->retained == 0)
-        domDocumentRetain(root->document);
-    root->retained += count;
-}
-
 // Removes `count` references from the tree whose root is `root`. Returns true if the tree is left with none.
 bool treeTake(PrDomNode* root, uint32_t count) {
     PR_ASSERT(root->retained >= count);
@@ -783,23 +773,6 @@ void countEach(PrDomNode* const PR_NONNULL* PR_NULLABLE nodes, uint32_t count, b
         flushPending(&line, up);
     line.reset();
     above.reset();
-}
-
-// Tells the document's tree callback that `node` has a new owner or a new document, if the node's binding has an object
-// for it. The node's tree is held while the callback runs, so a release during the callback does not free it.
-void treeMoved(PrDomNode* node) {
-    const PrDomTreeCallback& callback = node->document->treeCallback;
-    if (callback.moved == nullptr || node->binding == nullptr)
-        return;
-    PrDomNode* root = domTreeRoot(node);
-    treeAdd(root, 1);
-    callback.moved(callback.context, node);
-    if (treeTake(root, 1)) {
-        if (root->type == PrDomNodeType_Document)
-            destroyDocument(static_cast<PrDomDocument*>(root));
-        else
-            domDocumentRelease(root->document);
-    }
 }
 
 // Moves the document's sequential focus navigation starting point out of `child`, which is about to leave its parent,
@@ -1707,12 +1680,6 @@ PrDomAttr* cloneAttribute(const PrDomAttr* attribute, PrDomDocument* document) {
         domAttributePrefix(attribute), prRawStringView(&attribute->name), prRawStringView(&attribute->value));
 }
 
-void tellHeld(PrDomNode* node, bool held) {
-    const PrDomTreeCallback& callback = node->document->treeCallback;
-    if (callback.held != nullptr)
-        callback.held(callback.context, node, held);
-}
-
 // html/#fallback-base-url: an about:srcdoc or about:blank document's about base URL, if it has one, and otherwise its
 // URL.
 const PrUrl* fallbackBaseUrl(const PrDomDocument* document) {
@@ -1839,7 +1806,6 @@ void domNodeHold(PrDomNode* node) {
         return;
     node->holdIndex = node->document->holds.count;
     node->document->holds.push(node);
-    tellHeld(node, true);
 }
 
 void domNodeUnhold(PrDomNode* PR_NULLABLE node) {
@@ -1853,15 +1819,8 @@ void domNodeUnhold(PrDomNode* PR_NULLABLE node) {
         PrDomNode* last = holds.data[--holds.count];
         holds.data[node->holdIndex] = last;
         last->holdIndex = node->holdIndex;
-        tellHeld(node, false);
     }
     domNodeRelease(node);
-}
-
-void domDocumentSetTreeCallback(PrDomDocument* document, const PrDomTreeCallback& callback) {
-    document->treeCallback = callback;
-    for (uint32_t i = 0; i < document->holds.count; ++i)
-        tellHeld(document->holds.data[i], true);
 }
 
 bool domIsHostIncludingInclusiveAncestor(const PrDomNode* ancestor, const PrDomNode* node) {
@@ -2511,7 +2470,6 @@ void domAttach(PrDomNode* parent, PrDomNode* child, PrDomNode* PR_NULLABLE befor
                     ++(*ids)->moves;
                 domUsesMoved(child);
             }
-            treeMoved(child);
             return;
         }
         domDetach(child);
@@ -2520,7 +2478,6 @@ void domAttach(PrDomNode* parent, PrDomNode* child, PrDomNode* PR_NULLABLE befor
     domAdopt(parent->document, child);
     removeDetached(child);
     link(parent, child, before, stepped);
-    treeMoved(child);
 }
 
 void domDetach(PrDomNode* child, RawArray<PrDomElement* PR_NONNULL>* PR_NULLABLE stepped) {
@@ -2534,7 +2491,6 @@ void domDetach(PrDomNode* child, RawArray<PrDomElement* PR_NONNULL>* PR_NULLABLE
         domControlsDisconnected(child);
     }
     addDetached(child);
-    treeMoved(child);
 }
 
 void domAdopt(PrDomDocument* document, PrDomNode* node) {
@@ -2557,7 +2513,6 @@ void domAdopt(PrDomDocument* document, PrDomNode* node) {
     if (node->retained != 0)
         ++moved;
     document->retained += moved;
-    treeMoved(node);
     const DomDocumentHost* to = document->host;
     const DomDocumentHost* away = from->host;
     to = to != nullptr && to->embedAdopted != nullptr ? to : nullptr;
@@ -2918,7 +2873,6 @@ void domAppendAttribute(PrDomElement* element, PrDomAttr* attribute) {
         element->firstAttribute = attribute;
     element->lastAttribute = attribute;
     joinOwner(attribute);
-    treeMoved(attribute);
     attributeChanged(element, attribute->space, prRawStringView(&attribute->name), {}, &attribute->value);
 }
 
@@ -2943,8 +2897,6 @@ void domReplaceAttribute(PrDomElement* element, PrDomAttr* old, PrDomAttr* attri
     joinOwner(attribute);
     addDetached(old);
     leaveOwner(old, element);
-    treeMoved(attribute);
-    treeMoved(old);
     attributeChanged(element, old->space, prRawStringView(&old->name), prRawStringView(&old->value), &attribute->value);
     if (old->retained == 0)
         domFreeTree(old);
@@ -3009,7 +2961,6 @@ void domRemoveAttributeNode(PrDomElement* element, PrDomAttr* attribute) {
     attribute->parent = nullptr;
     addDetached(attribute);
     leaveOwner(attribute, element);
-    treeMoved(attribute);
     attributeChanged(element, space, prRawStringView(&attribute->name), prRawStringView(&attribute->value), nullptr);
     if (attribute->retained == 0)
         domFreeTree(attribute);

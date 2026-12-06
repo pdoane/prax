@@ -1013,14 +1013,6 @@ bool prWasmMemoryGrow(PrWasmMemory* memory, uint64_t pages, uint64_t* PR_NULLABL
     return true;
 }
 
-void* PR_NULLABLE prWasmMemorySlot(const PrWasmMemory* memory) {
-    return memory->slot;
-}
-
-void prWasmMemorySetSlot(PrWasmMemory* memory, void* PR_NULLABLE slot) {
-    memory->slot = slot;
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Tables
 

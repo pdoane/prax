@@ -699,8 +699,7 @@ PrDomEventTarget* PR_NULLABLE prDomEventTargetPartOwner(const PrDomEventTarget* 
 PrDomDocument* PR_NULLABLE prDomEventTargetLifetimeDocument(const PrDomEventTarget* target);
 
 // Returns the slot in which the script binding of the target's agent stores the target's script object. The slot is
-// null while the target has no object. The engine reads the slot only to decide whether to report a node's moves
-// (PrDomTreeCallback).
+// null while the target has no object.
 void* PR_NULLABLE* PR_NONNULL prDomEventTargetBinding(PrDomEventTarget* target);
 
 // Return and set whether the script binding freed the target's script object while the object held state, such as
@@ -819,8 +818,8 @@ PrDomNode* prDomNodeTreeRoot(PrDomNode* node);
 
 // Returns true if something besides script keeps the tree whose root is `root` for script: a host that presents it, as
 // a window presents its document, or pending work of the engine that gives one of its nodes to script again
-// (PrDomTreeCallback's `held`). Script may meet such a tree's nodes again though it reaches none of them now, so a
-// binding keeps what script stored on them.
+// (prDomEventTargetHeld). Script may meet such a tree's nodes again though it reaches none of them now, so a binding
+// keeps what script stored on them.
 bool prDomNodeTreeHeld(PrDomNode* root);
 
 // Returns the node that holds the node in its tree: its parent, an attribute's element, or the host of template
@@ -1021,25 +1020,6 @@ enum {
     PrDomHostState_Autofill = 1 << 1,   // an input the user agent has autofilled (html/#selector-autofill)
 };
 typedef uint8_t PrDomHostState;
-
-// Notifications about the nodes of a document.
-//
-// `moved` is called once a node with a script object (prDomEventTargetBinding) has moved. The node has a new tree
-// parent (prDomNodeTreeParent), or none, or, as a root, a new document. The call is for the node that moved and not for
-// its descendants, whose tree parents are unchanged. The callback is the one that belongs to the document that owns the
-// node after the move. A document that the node left is not destroyed before the call.
-//
-// `held` is called with true when the engine takes its first hold on a node, and with false when it releases its last
-// hold. The engine holds a node while it has pending work that will give the node to script again.
-typedef struct PrDomTreeCallback {
-    void (*PR_NULLABLE moved)(void* PR_NULLABLE context, PrDomNode* node);
-    void (*PR_NULLABLE held)(void* PR_NULLABLE context, PrDomNode* node, bool held);
-    void* PR_NULLABLE context;
-} PrDomTreeCallback;
-
-// Sets the document's tree callback, or clears it if `callback` is null. `held` of the new callback is called at once
-// for each node that the engine holds. The callback that it replaces is not called again.
-void prDomDocumentSetTreeCallback(PrDomDocument* document, const PrDomTreeCallback* PR_NULLABLE callback);
 
 // Returns the document's URL, serialized (dom/#dom-document-url). It is also dom/#dom-document-documenturi.
 PrRawString prDomDocumentUrl(const PrDomDocument* document);

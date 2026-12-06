@@ -390,10 +390,6 @@ PrStatus prHtmlPageFetch(PrHtmlPage* page, const PrFetchClientRequest* request, 
 // The fetch stops if it still runs, and its `done` is never called. Does nothing if no such fetch waits.
 void prHtmlPageCancelFetch(PrHtmlPage* page, void* PR_NULLABLE context);
 
-// Drops the tasks that the page's window has queued and its performance observers. A script engine calls this for each
-// of its pages before it frees its runtime, because they refer to the runtime's objects.
-void prHtmlPageDropScriptWork(PrHtmlPage* page);
-
 // Returns true while the page's navigation (prHtmlPageNavigate) waits for its response, which the current document
 // stays in place for.
 bool prHtmlPageIsNavigating(const PrHtmlPage* page);
