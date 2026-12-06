@@ -12,6 +12,7 @@
 #include "pr/byte_view.h"
 #include "pr/color_ycbcr.h"
 #include "pr/geom.h"
+#include "pr/gpu_video.h"
 #include "pr/status.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -63,140 +64,30 @@ uint32_t prMediaH264ConfigParameterSets(PrByteView record, PrByteView* PR_NULLAB
 // ---------------------------------------------------------------------------------------------------------------------
 // Parameter sets (itu-t-h264 7.3.2.1, 7.3.2.2)
 
-// The parameter sets that a bitstream holds at once, by id, and the most reference frames of a sequence.
+// The parameter sets that a bitstream holds at once, by id. Their structures are the device's (pr/gpu_video.h).
 enum {
     kPrMediaH264MaxSps = 32,
     kPrMediaH264MaxPps = 256,
-    kPrMediaH264MaxReferences = 16,     // max_num_ref_frames
 };
-
-// The scaling lists of a parameter set: six 4x4 lists and six 8x8 lists, of which a 4:2:0 or 4:2:2 picture reads the
-// first two, in the order of the syntax: Intra Y, Intra Cb, Intra Cr, Inter Y, Inter Cb and Inter Cr for 4x4, and Intra
-// Y, Inter Y, Intra Cb, Inter Cb, Intra Cr and Inter Cr for 8x8. Each list's values are in the zig-zag order of the
-// syntax. prMediaH264ScalingLists resolves the lists that a picture decodes with.
-typedef struct PrMediaH264ScalingLists {
-    uint8_t list4x4[6][16];
-    uint8_t list8x8[6][64];
-} PrMediaH264ScalingLists;
-
-// The video usability information of a sequence parameter set (itu-t-h264 E.1.1) that a decoder reads: the picture's
-// shape, color and timing, and how many pictures the decoding holds back.
-typedef struct PrMediaH264Vui {
-    bool aspectRatioInfoPresent;
-    uint8_t aspectRatioIdc;
-    uint16_t sarWidth;
-    uint16_t sarHeight;
-    bool overscanInfoPresent;
-    bool overscanAppropriate;
-    bool videoSignalTypePresent;
-    uint8_t videoFormat;
-    bool videoFullRange;
-    bool colourDescriptionPresent;
-    uint8_t colourPrimaries;
-    uint8_t transferCharacteristics;
-    uint8_t matrixCoefficients;
-    bool chromaLocInfoPresent;
-    uint8_t chromaSampleLocTypeTopField;
-    uint8_t chromaSampleLocTypeBottomField;
-    bool timingInfoPresent;
-    uint32_t numUnitsInTick;
-    uint32_t timeScale;
-    bool fixedFrameRate;
-    bool nalHrdParametersPresent;
-    bool vclHrdParametersPresent;
-    bool picStructPresent;
-    bool bitstreamRestriction;
-    uint8_t maxNumReorderFrames;        // when `bitstreamRestriction`
-    uint8_t maxDecFrameBuffering;       // when `bitstreamRestriction`
-} PrMediaH264Vui;
-
-// A sequence parameter set (seq_parameter_set_data).
-typedef struct PrMediaH264Sps {
-    uint8_t profileIdc;
-    uint8_t constraintFlags;            // constraint_set0_flag in the high bit through constraint_set5_flag
-    uint8_t levelIdc;
-    uint8_t id;                         // seq_parameter_set_id
-    uint8_t chromaFormatIdc;            // 0 for monochrome, 1 for 4:2:0, 2 for 4:2:2 and 3 for 4:4:4
-    bool separateColourPlane;
-    uint8_t bitDepthLuma;
-    uint8_t bitDepthChroma;
-    bool qpprimeYZeroTransformBypass;
-    bool scalingMatrixPresent;
-    uint16_t scalingListPresent;          // seq_scaling_list_present_flag of list i in bit i
-    uint16_t scalingListDefault;          // the lists that their syntax gives the default values
-                                          // (UseDefaultScalingMatrix)
-    PrMediaH264ScalingLists scalingLists; // the lists as coded, which are those present and not default
-    uint8_t log2MaxFrameNum;
-    uint8_t picOrderCntType;
-    uint8_t log2MaxPicOrderCntLsb;      // when picOrderCntType is 0
-    bool deltaPicOrderAlwaysZero;       // when picOrderCntType is 1, as are the offsets
-    int32_t offsetForNonRefPic;
-    int32_t offsetForTopToBottomField;
-    uint8_t numRefFramesInPicOrderCntCycle;
-    int32_t offsetForRefFrame[255];
-    uint8_t maxNumRefFrames;
-    bool gapsInFrameNumAllowed;
-    uint16_t picWidthInMbs;
-    uint16_t picHeightInMapUnits;
-    bool frameMbsOnly;
-    bool mbAdaptiveFrameField;
-    bool direct8x8Inference;
-    bool frameCropping;
-    uint32_t frameCropLeftOffset;       // in the units that the syntax counts in (itu-t-h264 7.4.2.1.1)
-    uint32_t frameCropRightOffset;
-    uint32_t frameCropTopOffset;
-    uint32_t frameCropBottomOffset;
-    bool vuiParametersPresent;
-    PrMediaH264Vui vui;
-} PrMediaH264Sps;
-
-// A picture parameter set (pic_parameter_set_rbsp).
-typedef struct PrMediaH264Pps {
-    uint8_t id;                         // pic_parameter_set_id
-    uint8_t spsId;
-    bool entropyCodingMode;             // CABAC
-    bool bottomFieldPicOrderInFramePresent;
-    uint8_t numRefIdxL0DefaultActive;
-    uint8_t numRefIdxL1DefaultActive;
-    bool weightedPred;
-    uint8_t weightedBipredIdc;
-    int8_t picInitQpMinus26;
-    int8_t picInitQsMinus26;
-    int8_t chromaQpIndexOffset;
-    bool deblockingFilterControlPresent;
-    bool constrainedIntraPred;
-    bool redundantPicCntPresent;
-    bool transform8x8Mode;
-    bool scalingMatrixPresent;
-    uint16_t scalingListPresent;        // as PrMediaH264Sps::scalingListPresent
-    uint16_t scalingListDefault;
-    PrMediaH264ScalingLists scalingLists;
-    int8_t secondChromaQpIndexOffset;   // chroma_qp_index_offset where the syntax has none
-} PrMediaH264Pps;
 
 // Writes the sequence parameter set of a NAL unit to `out`, and returns InvalidData if it is malformed. Usability
 // information that is cut short is left out (`vuiParametersPresent` is false), as streams in the wild have it.
-PrStatus prMediaH264SpsParse(PrByteView nal, PrMediaH264Sps* out);
+PrStatus prMediaH264SpsParse(PrByteView nal, PrGpuH264Sps* out);
 
 // Writes the picture parameter set of a NAL unit to `out`, which reads the sequence parameter set that it names from
 // `sps`, the table of them by id, whose missing entries are null. Returns InvalidData if it is malformed or names no
 // sequence parameter set of the table, and NotSupported if it has slice groups.
-PrStatus prMediaH264PpsParse(PrByteView nal, const PrMediaH264Sps* PR_NULLABLE const* PR_NONNULL sps, PrMediaH264Pps* out);
+PrStatus prMediaH264PpsParse(PrByteView nal, const PrGpuH264Sps* PR_NULLABLE const* PR_NONNULL sps, PrGpuH264Pps* out);
 
 // Returns the extent of a sequence's pictures as they decode: whole macroblocks, of frames.
-PrUVec2 prMediaH264CodedExtent(const PrMediaH264Sps* sps);
+PrUVec2 prMediaH264CodedExtent(const PrGpuH264Sps* sps);
 
 // Returns the extent that a sequence's pictures display at: their macroblocks less the cropping (itu-t-h264 7.4.2.1.1).
-PrUVec2 prMediaH264DisplayExtent(const PrMediaH264Sps* sps);
+PrUVec2 prMediaH264DisplayExtent(const PrGpuH264Sps* sps);
 
 // Returns how a sequence's samples convert to R'G'B', from its usability information. Unspecified coefficients are
 // those of the picture's era: BT.601 for standard definition, and BT.709 above it.
-PrColorYcbcr prMediaH264Ycbcr(const PrMediaH264Sps* sps);
-
-// Writes to `out` the scaling lists that a picture of `sps` and `pps` decodes with, by the fall-back rules (itu-t-h264
-// 7.4.2.1.1, 7.4.2.2): flat without matrices, and each list that a set leaves out from the list before it, the default
-// list, or the sequence's.
-void prMediaH264ScalingLists(const PrMediaH264Sps* sps, const PrMediaH264Pps* pps, PrMediaH264ScalingLists* out);
+PrColorYcbcr prMediaH264Ycbcr(const PrGpuH264Sps* sps);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Slice headers (itu-t-h264 7.3.3)
@@ -248,8 +139,8 @@ typedef struct PrMediaH264SliceHeader {
 // Writes the header of the slice in a NAL unit to `out`, which reads its parameter sets from `sps` and `pps`, the
 // tables of them by id, whose missing entries are null. Returns InvalidData if it is malformed or names a parameter set
 // that the tables lack, and NotSupported if it is a slice of a field.
-PrStatus prMediaH264SliceHeaderParse(PrByteView nal, const PrMediaH264Sps* PR_NULLABLE const* PR_NONNULL sps,
-    const PrMediaH264Pps* PR_NULLABLE const* PR_NONNULL pps, PrMediaH264SliceHeader* out);
+PrStatus prMediaH264SliceHeaderParse(PrByteView nal, const PrGpuH264Sps* PR_NULLABLE const* PR_NONNULL sps,
+    const PrGpuH264Pps* PR_NULLABLE const* PR_NONNULL pps, PrMediaH264SliceHeader* out);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Decoding (itu-t-h264 8.2.1, 8.2.5)
@@ -263,39 +154,13 @@ PrStatus prMediaH264SliceHeaderParse(PrByteView nal, const PrMediaH264Sps* PR_NU
 // A decoder of a bitstream's pictures.
 typedef struct PrMediaH264Decoder PrMediaH264Decoder;
 
-// The slot of a reference picture that a gap in frame_num left out, which holds no picture (itu-t-h264 8.2.5.2).
-enum { kPrMediaH264NoSlot = 0xff };
-
-// A reference picture of the decoded picture buffer.
-typedef struct PrMediaH264Reference {
-    uint8_t slot;                       // kPrMediaH264NoSlot for a picture that does not exist
-    bool longTerm;
-    bool nonExisting;
-    uint32_t frameNum;                  // FrameNum of a short-term picture, and LongTermFrameIdx of a long-term one
-    int32_t topFieldOrderCnt;
-    int32_t bottomFieldOrderCnt;
-} PrMediaH264Reference;
-
-// A picture to decode. The views and the pointers are valid until the decoder's next call.
+// A picture to decode: what the device decodes, with the first slice's header, and the order that it presents in. The
+// views and the pointers are valid until the decoder's next call.
 typedef struct PrMediaH264Picture {
-    const PrMediaH264Sps* sps;
-    const PrMediaH264Pps* pps;
+    PrGpuH264Picture decode;
     PrMediaH264SliceHeader header;      // of the first slice
-    bool idr;
-    bool reference;                     // nal_ref_idc is nonzero: the picture stays in its slot after its decoding
-    uint8_t slot;                       // that the picture decodes into, which no reference picture holds
     uint8_t slots;                      // in the decoded picture buffer: max_num_ref_frames, and one for the picture
-    int32_t topFieldOrderCnt;
-    int32_t bottomFieldOrderCnt;
-    int32_t picOrderCnt;                // the lesser of the two
-    uint32_t referenceCount;
-    PrMediaH264Reference references[kPrMediaH264MaxReferences];
-
-    // The picture's slices: their NAL units, each after a start code of three bytes, and the offsets of the start
-    // codes.
-    PrByteView bitstream;
-    const uint32_t* sliceOffsets;
-    uint32_t sliceCount;
+    int32_t picOrderCnt;                // the lesser of the top and bottom field order counts
 } PrMediaH264Picture;
 
 // Creates a decoder, which waits for its parameter sets and an IDR picture, and frees one.

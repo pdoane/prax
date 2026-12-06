@@ -1,27 +1,19 @@
-// H.264 decoding with Vulkan Video, on the decode queue of a lib/gpu device (PrGpuNativeVulkanDevice::decodeQueue).
+// The Vulkan backend's video decoding: Vulkan Video's decoding of H.264, on the device's queue of video decoding.
 //
-// The decoder holds the decoded picture buffer in the layers of one image, which every implementation takes, and
-// decodes each picture into an output image of its own, which it adopts into lib/gpu as the picture's texture. An image
-// of the buffer is then never a picture that the media layer holds while it plays, so the buffer has one slot a
-// reference frame. The implementation must write outputs apart from the buffer
-// (VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR). Each decode waits for its work, as a sample decoder's
-// decode gives its picture during the call.
+// A decoder holds the decoded picture buffer in the layers of one image, which every implementation takes, and decodes
+// each picture into an output image of its own, which it adopts as the picture's texture. An image of the buffer is
+// then never a picture that the caller holds while it plays, so the buffer has one slot a reference frame. The
+// implementation must write outputs apart from the buffer (VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR).
+// Each decode waits for its work.
 
-#include "media/src/media_vulkan_video.h"
+#include "gpu/backends/vulkan/src/vulkan_video.h"
 
 #include "pr/align.h"
 #include "pr/alloc.h"
-#include "pr/media_h264.h"
 #include "pr/mem.h"
 #include "pr/memory.h"
 #include "pr/mutex.h"
 #include "pr/raw_array.h"
-#include "pr/string_ops.h"
-
-#include "media/src/media_gpu_picture.h"
-
-#define VK_NO_PROTOTYPES
-#include <vulkan/vulkan_core.h>
 
 namespace pr_impl {
 
@@ -97,19 +89,16 @@ void outputRelease(void* PR_NULLABLE context) {
     prMemoryFree(output);
 }
 
-struct VulkanVideo : PrMediaSampleDecoder {
-    PrGpuDevice* gpu;
+struct VulkanVideo : PrGpuVideoDecoder {
     VulkanVideoFunctions vk;
     VkPhysicalDevice physical;
-    VkDevice device;
+    VkDevice vkDevice;
     VkQueue queue;
     uint32_t family;                    // of `queue`
     uint32_t graphicsFamily;            // of the device's own queue, which samples the pictures
     PrMutex* lock;                      // held while the decoder submits to the queue
     VkPhysicalDeviceMemoryProperties memoryProperties;
 
-    PrMediaH264Decoder* h264;
-    uint32_t lengthSize;
     PrUVec2 coded;                      // of the session's pictures
     uint32_t slots;
     uint32_t references;                // the most active reference pictures
@@ -127,8 +116,8 @@ struct VulkanVideo : PrMediaSampleDecoder {
 
     // The session's parameters, made for the parameter sets of the picture that last decoded.
     VkVideoSessionParametersKHR parameters;
-    PrMediaH264Sps parametersSps;
-    PrMediaH264Pps parametersPps;
+    PrGpuH264Sps parametersSps;
+    PrGpuH264Pps parametersPps;
 
     // The decoded picture buffer, a layer a slot, and whether it has left its initial layout.
     VkImage dpb;
@@ -169,7 +158,7 @@ bool allocate(VulkanVideo& v, const VkMemoryRequirements& requirements, VkMemory
         .allocationSize = requirements.size,
         .memoryTypeIndex = type,
     };
-    return v.vk.AllocateMemory(v.device, &info, nullptr, out) == VK_SUCCESS;
+    return v.vk.AllocateMemory(v.vkDevice, &info, nullptr, out) == VK_SUCCESS;
 }
 
 // Returns the StdVideoH264LevelIdc of a level_idc, or the highest for one past the table.
@@ -194,7 +183,7 @@ struct StdParameterSets {
     StdVideoH264PictureParameterSet pps;
 };
 
-void stdScalingLists(uint16_t present, uint16_t useDefault, const PrMediaH264ScalingLists& lists,
+void stdScalingLists(uint16_t present, uint16_t useDefault, const PrGpuH264ScalingLists& lists,
         StdVideoH264ScalingLists* out) {
     out->scaling_list_present_mask = present;
     out->use_default_scaling_matrix_mask = useDefault;
@@ -202,9 +191,9 @@ void stdScalingLists(uint16_t present, uint16_t useDefault, const PrMediaH264Sca
     prMemCopy(out->ScalingList8x8, lists.list8x8, sizeof(lists.list8x8));
 }
 
-void stdParameterSets(const PrMediaH264Sps& s, const PrMediaH264Pps& p, StdParameterSets* out) {
+void stdParameterSets(const PrGpuH264Sps& s, const PrGpuH264Pps& p, StdParameterSets* out) {
     *out = StdParameterSets{};
-    const PrMediaH264Vui& u = s.vui;
+    const PrGpuH264Vui& u = s.vui;
     // The decoder reads no hypothetical reference decoder, so the sets leave its parameters out.
     out->vui.flags = StdVideoH264SpsVuiFlags{
         .aspect_ratio_info_present_flag = u.aspectRatioInfoPresent,
@@ -296,9 +285,9 @@ void stdParameterSets(const PrMediaH264Sps& s, const PrMediaH264Pps& p, StdParam
 }
 
 // Makes the session's parameters for the parameter sets of `picture`, unless they are those of the last.
-bool updateParameters(VulkanVideo& v, const PrMediaH264Picture& picture) {
-    if (v.parameters != VK_NULL_HANDLE && prMemEquals(&v.parametersSps, picture.sps, sizeof(PrMediaH264Sps)) &&
-            prMemEquals(&v.parametersPps, picture.pps, sizeof(PrMediaH264Pps)))
+bool updateParameters(VulkanVideo& v, const PrGpuH264Picture& picture) {
+    if (v.parameters != VK_NULL_HANDLE && prMemEquals(&v.parametersSps, picture.sps, sizeof(PrGpuH264Sps)) &&
+            prMemEquals(&v.parametersPps, picture.pps, sizeof(PrGpuH264Pps)))
         return true;
     StdParameterSets sets;
     stdParameterSets(*picture.sps, *picture.pps, &sets);
@@ -321,11 +310,11 @@ bool updateParameters(VulkanVideo& v, const PrMediaH264Picture& picture) {
         .videoSession = v.session,
     };
     VkVideoSessionParametersKHR made = VK_NULL_HANDLE;
-    if (v.vk.CreateVideoSessionParametersKHR(v.device, &info, nullptr, &made) != VK_SUCCESS)
+    if (v.vk.CreateVideoSessionParametersKHR(v.vkDevice, &info, nullptr, &made) != VK_SUCCESS)
         return false;
     // The last decode is done, so its parameters go.
     if (v.parameters != VK_NULL_HANDLE)
-        v.vk.DestroyVideoSessionParametersKHR(v.device, v.parameters, nullptr);
+        v.vk.DestroyVideoSessionParametersKHR(v.vkDevice, v.parameters, nullptr);
     v.parameters = made;
     v.parametersSps = *picture.sps;
     v.parametersPps = *picture.pps;
@@ -337,8 +326,8 @@ bool reserveBitstream(VulkanVideo& v, VkDeviceSize size) {
     if (v.bitstreamSize >= size)
         return true;
     if (v.bitstream != VK_NULL_HANDLE) {
-        v.vk.DestroyBuffer(v.device, v.bitstream, nullptr);
-        v.vk.FreeMemory(v.device, v.bitstreamMemory, nullptr);
+        v.vk.DestroyBuffer(v.vkDevice, v.bitstream, nullptr);
+        v.vk.FreeMemory(v.vkDevice, v.bitstreamMemory, nullptr);
         v.bitstream = VK_NULL_HANDLE;
         v.bitstreamMemory = VK_NULL_HANDLE;
         v.mapped = nullptr;
@@ -353,15 +342,15 @@ bool reserveBitstream(VulkanVideo& v, VkDeviceSize size) {
         .usage = VK_BUFFER_USAGE_VIDEO_DECODE_SRC_BIT_KHR,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
     };
-    if (v.vk.CreateBuffer(v.device, &info, nullptr, &v.bitstream) != VK_SUCCESS)
+    if (v.vk.CreateBuffer(v.vkDevice, &info, nullptr, &v.bitstream) != VK_SUCCESS)
         return false;
     VkMemoryRequirements requirements{};
-    v.vk.GetBufferMemoryRequirements(v.device, v.bitstream, &requirements);
+    v.vk.GetBufferMemoryRequirements(v.vkDevice, v.bitstream, &requirements);
     VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     void* mapped = nullptr;
     if (!allocate(v, requirements, host, 0, &v.bitstreamMemory) ||
-            v.vk.BindBufferMemory(v.device, v.bitstream, v.bitstreamMemory, 0) != VK_SUCCESS ||
-            v.vk.MapMemory(v.device, v.bitstreamMemory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS)
+            v.vk.BindBufferMemory(v.vkDevice, v.bitstream, v.bitstreamMemory, 0) != VK_SUCCESS ||
+            v.vk.MapMemory(v.vkDevice, v.bitstreamMemory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS)
         return false;
     v.mapped = static_cast<uint8_t*>(mapped);
     v.bitstreamSize = reserved;
@@ -391,17 +380,17 @@ bool createImage(VulkanVideo& v, VkImageUsageFlags usage, uint32_t layers, bool 
         .pQueueFamilyIndices = shared ? families : nullptr,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
-    if (v.vk.CreateImage(v.device, &info, nullptr, image) != VK_SUCCESS)
+    if (v.vk.CreateImage(v.vkDevice, &info, nullptr, image) != VK_SUCCESS)
         return false;
     VkMemoryRequirements requirements{};
-    v.vk.GetImageMemoryRequirements(v.device, *image, &requirements);
+    v.vk.GetImageMemoryRequirements(v.vkDevice, *image, &requirements);
     if (!allocate(v, requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, memory)) {
-        v.vk.DestroyImage(v.device, *image, nullptr);
+        v.vk.DestroyImage(v.vkDevice, *image, nullptr);
         return false;
     }
-    if (v.vk.BindImageMemory(v.device, *image, *memory, 0) != VK_SUCCESS) {
-        v.vk.DestroyImage(v.device, *image, nullptr);
-        v.vk.FreeMemory(v.device, *memory, nullptr);
+    if (v.vk.BindImageMemory(v.vkDevice, *image, *memory, 0) != VK_SUCCESS) {
+        v.vk.DestroyImage(v.vkDevice, *image, nullptr);
+        v.vk.FreeMemory(v.vkDevice, *memory, nullptr);
         return false;
     }
     return true;
@@ -419,7 +408,7 @@ bool createView(VulkanVideo& v, VkImage image, VkImageUsageFlags usage, uint32_t
         .format = kPictureFormat,
         .subresourceRange = VkImageSubresourceRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers},
     };
-    return v.vk.CreateImageView(v.device, &info, nullptr, out) == VK_SUCCESS;
+    return v.vk.CreateImageView(v.vkDevice, &info, nullptr, out) == VK_SUCCESS;
 }
 
 // Returns the barrier of an image's layers from one layout to another.
@@ -477,19 +466,8 @@ void describeSlot(const VulkanVideo& v, uint8_t slot, const StdVideoDecodeH264Re
     };
 }
 
-// Returns true if the picture's own marking makes it a long-term reference picture (itu-t-h264 8.2.5.1).
-bool marksLongTerm(const PrMediaH264Picture& picture) {
-    if (picture.idr)
-        return picture.header.longTermReference;
-    for (uint32_t i = 0; i < picture.header.mmcoCount; ++i) {
-        if (picture.header.mmcos[i].operation == 6)
-            return true;
-    }
-    return false;
-}
-
 // Records, submits and waits for the decode of `picture` into a new output image, which it writes to `out`.
-bool decodePicture(VulkanVideo& v, const PrMediaH264Picture& picture, VulkanOutput* out) {
+bool decodePicture(VulkanVideo& v, const PrGpuH264Picture& picture, VulkanOutput* out) {
     if (!updateParameters(v, picture))
         return false;
     VkDeviceSize size = alignUp(VkDeviceSize(picture.bitstream.size), v.bitstreamSizeAlignment);
@@ -509,10 +487,10 @@ bool decodePicture(VulkanVideo& v, const PrMediaH264Picture& picture, VulkanOutp
     }
 
     // The reference pictures that exist, each in its slot, and the slot of the picture if it is a reference picture.
-    VulkanSlot references[kPrMediaH264MaxReferences + 1];
+    VulkanSlot references[kPrGpuH264MaxReferences + 1];
     uint32_t referenceCount = 0;
     for (uint32_t i = 0; i < picture.referenceCount; ++i) {
-        const PrMediaH264Reference& r = picture.references[i];
+        const PrGpuH264Reference& r = picture.references[i];
         if (r.nonExisting)
             continue;
         StdVideoDecodeH264ReferenceInfo std{};
@@ -523,14 +501,14 @@ bool decodePicture(VulkanVideo& v, const PrMediaH264Picture& picture, VulkanOutp
         describeSlot(v, r.slot, std, &references[referenceCount++]);
     }
     StdVideoDecodeH264ReferenceInfo currentStd{};
-    currentStd.flags.used_for_long_term_reference = marksLongTerm(picture);
-    currentStd.FrameNum = uint16_t(picture.header.frameNum);
+    currentStd.flags.used_for_long_term_reference = picture.longTerm;
+    currentStd.FrameNum = uint16_t(picture.frameNum);
     currentStd.PicOrderCnt[0] = picture.topFieldOrderCnt;
     currentStd.PicOrderCnt[1] = picture.bottomFieldOrderCnt;
     VulkanSlot setup{};
     describeSlot(v, picture.slot, currentStd, &setup);
     // The coding activates the slot of a picture that becomes a reference, as a slot of index -1.
-    VkVideoReferenceSlotInfoKHR coding[kPrMediaH264MaxReferences + 1];
+    VkVideoReferenceSlotInfoKHR coding[kPrGpuH264MaxReferences + 1];
     for (uint32_t i = 0; i < referenceCount; ++i)
         coding[i] = references[i].slot;
     uint32_t codingCount = referenceCount;
@@ -574,15 +552,14 @@ bool decodePicture(VulkanVideo& v, const PrMediaH264Picture& picture, VulkanOutp
         v.vk.CmdControlVideoCodingKHR(v.commands, &reset);
         v.sessionReset = true;
     }
-    const PrMediaH264SliceHeader& h = picture.header;
     StdVideoDecodeH264PictureInfo std{};
-    std.flags.is_intra = h.sliceType == 2 || h.sliceType == 4;
+    std.flags.is_intra = picture.intra;
     std.flags.IdrPicFlag = picture.idr;
     std.flags.is_reference = picture.reference;
     std.seq_parameter_set_id = picture.pps->spsId;
     std.pic_parameter_set_id = picture.pps->id;
-    std.frame_num = uint16_t(h.frameNum);
-    std.idr_pic_id = uint16_t(h.idrPicId);
+    std.frame_num = uint16_t(picture.frameNum);
+    std.idr_pic_id = uint16_t(picture.idrPicId);
     std.PicOrderCnt[0] = picture.topFieldOrderCnt;
     std.PicOrderCnt[1] = picture.bottomFieldOrderCnt;
     VkVideoDecodeH264PictureInfoKHR h264{
@@ -626,89 +603,76 @@ bool decodePicture(VulkanVideo& v, const PrMediaH264Picture& picture, VulkanOutp
         .commandBufferInfoCount = 1,
         .pCommandBufferInfos = &submitCommands,
     };
-    v.vk.ResetFences(v.device, 1, &v.fence);
+    v.vk.ResetFences(v.vkDevice, 1, &v.fence);
     prMutexLock(v.lock);
     VkResult submitted = v.vk.QueueSubmit2(v.queue, 1, &submit, v.fence);
     prMutexUnlock(v.lock);
-    bool done = submitted == VK_SUCCESS && v.vk.WaitForFences(v.device, 1, &v.fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
-    v.vk.DestroyImageView(v.device, outputView, nullptr);
+    bool done =
+        submitted == VK_SUCCESS && v.vk.WaitForFences(v.vkDevice, 1, &v.fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
+    v.vk.DestroyImageView(v.vkDevice, outputView, nullptr);
     if (!done)
         outputRelease(out);
     return done;
 }
 
-void videoDestroy(PrMediaSampleDecoder* decoder) {
+void videoDestroy(PrGpuVideoDecoder* decoder) {
     VulkanVideo* v = static_cast<VulkanVideo*>(decoder);
     if (v->fence != VK_NULL_HANDLE)
-        v->vk.DestroyFence(v->device, v->fence, nullptr);
+        v->vk.DestroyFence(v->vkDevice, v->fence, nullptr);
     if (v->pool != VK_NULL_HANDLE)
-        v->vk.DestroyCommandPool(v->device, v->pool, nullptr);
+        v->vk.DestroyCommandPool(v->vkDevice, v->pool, nullptr);
     if (v->bitstream != VK_NULL_HANDLE)
-        v->vk.DestroyBuffer(v->device, v->bitstream, nullptr);
+        v->vk.DestroyBuffer(v->vkDevice, v->bitstream, nullptr);
     if (v->bitstreamMemory != VK_NULL_HANDLE)
-        v->vk.FreeMemory(v->device, v->bitstreamMemory, nullptr);
+        v->vk.FreeMemory(v->vkDevice, v->bitstreamMemory, nullptr);
     if (v->dpbView != VK_NULL_HANDLE)
-        v->vk.DestroyImageView(v->device, v->dpbView, nullptr);
+        v->vk.DestroyImageView(v->vkDevice, v->dpbView, nullptr);
     if (v->dpb != VK_NULL_HANDLE)
-        v->vk.DestroyImage(v->device, v->dpb, nullptr);
+        v->vk.DestroyImage(v->vkDevice, v->dpb, nullptr);
     if (v->dpbMemory != VK_NULL_HANDLE)
-        v->vk.FreeMemory(v->device, v->dpbMemory, nullptr);
+        v->vk.FreeMemory(v->vkDevice, v->dpbMemory, nullptr);
     if (v->parameters != VK_NULL_HANDLE)
-        v->vk.DestroyVideoSessionParametersKHR(v->device, v->parameters, nullptr);
+        v->vk.DestroyVideoSessionParametersKHR(v->vkDevice, v->parameters, nullptr);
     if (v->session != VK_NULL_HANDLE)
-        v->vk.DestroyVideoSessionKHR(v->device, v->session, nullptr);
+        v->vk.DestroyVideoSessionKHR(v->vkDevice, v->session, nullptr);
     for (VkDeviceMemory memory : v->sessionMemory)
-        v->vk.FreeMemory(v->device, memory, nullptr);
+        v->vk.FreeMemory(v->vkDevice, memory, nullptr);
     v->sessionMemory.reset();
-    prMediaH264DecoderDestroy(v->h264);
     prMemoryFree(v);
 }
 
-bool videoDecode(PrMediaSampleDecoder* decoder, const PrMediaBufferedFrame* frame, const PrMediaSampleSink* sink) {
+// Returns the extent of a sequence's pictures as they decode: whole macroblocks, of frames.
+PrUVec2 codedExtentOf(const PrGpuH264Sps& sps) {
+    return PrUVec2{uint32_t(sps.picWidthInMbs) * 16, uint32_t(sps.picHeightInMapUnits) * 16};
+}
+
+PrStatus decodeH264(PrGpuVideoDecoder* decoder, const PrGpuH264Picture* picture, PrGpuTexture* out) {
     VulkanVideo& v = *static_cast<VulkanVideo*>(decoder);
-    PrMediaH264Picture picture{};
-    if (prMediaH264DecoderDecode(v.h264, frame->bytes, v.lengthSize, &picture) != PrStatus_Ok)
-        return false;
-    if (picture.sliceCount == 0)
-        return true;
-    // A sequence of another extent needs a session of its own, which the decoder of its track makes.
-    PrUVec2 coded = prMediaH264CodedExtent(picture.sps);
-    if (coded.x != v.coded.x || coded.y != v.coded.y || picture.slots > v.slots)
-        return false;
+    // A sequence of another extent, or of fields, needs a decoder of its own.
+    PrUVec2 coded = codedExtentOf(*picture->sps);
+    if (coded.x != v.coded.x || coded.y != v.coded.y || !picture->sps->frameMbsOnly || picture->slot >= v.slots)
+        return PrStatus_NotSupported;
     VulkanOutput* output = allocZeroed<VulkanOutput>();
-    *output = VulkanOutput{.device = v.device, .destroyImage = v.vk.DestroyImage, .freeMemory = v.vk.FreeMemory};
-    if (!decodePicture(v, picture, output)) {
+    *output = VulkanOutput{.device = v.vkDevice, .destroyImage = v.vk.DestroyImage, .freeMemory = v.vk.FreeMemory};
+    if (!decodePicture(v, *picture, output)) {
         prMemoryFree(output);
-        return false;
+        return PrStatus_InvalidData;
     }
     PrGpuNativeTexture native{
         .kind = PrGpuNativeTextureKind_Vulkan,
         .vulkan = reinterpret_cast<uint64_t>(output->image),
     };
     PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Gbr8Biplanar420, coded, PrGpuTextureUsageFlag_Sampled);
-    PrGpuTexture texture{};
-    if (prGpuTextureAdopt(v.gpu, &native, &desc, outputRelease, output, &texture) != PrStatus_Ok) {
+    PrStatus status = prGpuTextureAdopt(v.device, &native, &desc, outputRelease, output, out);
+    if (status != PrStatus_Ok)
         outputRelease(output);
-        return false;
-    }
-    const PrTextureSource* shown =
-        mediaGpuPictureCreate(v.gpu, texture, prMediaH264DisplayExtent(picture.sps), prMediaH264Ycbcr(picture.sps));
-    if (sink->picture != nullptr)
-        sink->picture(sink->context, shown, frame->presentation);
-    else
-        prTextureSourceRelease(shown);
-    return true;
-}
-
-// The pictures decode as they are given, so a jump on the timeline only starts the decoding again.
-void videoFlush(PrMediaSampleDecoder* decoder) {
-    prMediaH264DecoderReset(static_cast<VulkanVideo*>(decoder)->h264);
+    return status;
 }
 
 // Loads the functions, and fails if one is missing.
-bool loadFunctions(VulkanVideo& v, const PrGpuNativeVulkanDevice& native) {
-    PFN_vkGetInstanceProcAddr getInstance = reinterpret_cast<PFN_vkGetInstanceProcAddr>(native.getInstanceProcAddr);
-    VkInstance instance = static_cast<VkInstance>(native.instance);
+bool loadFunctions(VulkanVideo& v, const VulkanDevice& d) {
+    PFN_vkGetInstanceProcAddr getInstance = d.vk.GetInstanceProcAddr;
+    VkInstance instance = d.instance;
     bool loaded = true;
 #define PR_VULKAN_VIDEO_LOAD_INSTANCE(name) \
     v.vk.name = reinterpret_cast<PFN_vk##name>(getInstance(instance, "vk" #name)); \
@@ -718,7 +682,7 @@ bool loadFunctions(VulkanVideo& v, const PrGpuNativeVulkanDevice& native) {
     if (!loaded)
         return false;
 #define PR_VULKAN_VIDEO_LOAD_DEVICE(name) \
-    v.vk.name = reinterpret_cast<PFN_vk##name>(v.vk.GetDeviceProcAddr(v.device, "vk" #name)); \
+    v.vk.name = reinterpret_cast<PFN_vk##name>(v.vk.GetDeviceProcAddr(v.vkDevice, "vk" #name)); \
     loaded = loaded && v.vk.name != nullptr;
     PR_VULKAN_VIDEO_DEVICE_FUNCTIONS(PR_VULKAN_VIDEO_LOAD_DEVICE)
 #undef PR_VULKAN_VIDEO_LOAD_DEVICE
@@ -750,12 +714,13 @@ bool supportsFormat(VulkanVideo& v, VkImageUsageFlags usage, VkImageCreateFlags 
 }
 
 // Creates the session for the sequence of `sps`, its decoded picture buffer, and what each decode records with.
-PrStatus createSession(VulkanVideo& v, const PrMediaH264Sps& sps) {
-    if (sps.chromaFormatIdc != 1 || sps.bitDepthLuma != 8 || sps.bitDepthChroma != 8 || !sps.frameMbsOnly)
+PrStatus createSession(VulkanVideo& v, const PrGpuVideoDecoderDesc& desc) {
+    const PrGpuVideoProfile& profile = desc.profile;
+    if (profile.codec != PrGpuVideoCodec_H264 || profile.chromaFormatIdc != 1 || profile.bitDepth != 8)
         return PrStatus_NotSupported;
     v.h264Profile = VkVideoDecodeH264ProfileInfoKHR{
         .sType = VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR,
-        .stdProfileIdc = StdVideoH264ProfileIdc(sps.profileIdc),
+        .stdProfileIdc = StdVideoH264ProfileIdc(profile.profileIdc),
         .pictureLayout = VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_PROGRESSIVE_KHR,
     };
     v.profile = VkVideoProfileInfoKHR{
@@ -782,13 +747,13 @@ PrStatus createSession(VulkanVideo& v, const PrMediaH264Sps& sps) {
     };
     if (v.vk.GetPhysicalDeviceVideoCapabilitiesKHR(v.physical, &v.profile, &capabilities) != VK_SUCCESS)
         return PrStatus_NotSupported;
-    v.coded = prMediaH264CodedExtent(&sps);
-    v.references = sps.maxNumRefFrames > 0 ? sps.maxNumRefFrames : 1;
-    v.slots = v.references + 1;
+    v.coded = desc.extent;
+    v.references = desc.references;
+    v.slots = desc.slots;
     bool fits = v.coded.x >= capabilities.minCodedExtent.width && v.coded.y >= capabilities.minCodedExtent.height &&
         v.coded.x <= capabilities.maxCodedExtent.width && v.coded.y <= capabilities.maxCodedExtent.height &&
         v.slots <= capabilities.maxDpbSlots && v.references <= capabilities.maxActiveReferencePictures &&
-        levelOf(sps.levelIdc) <= h264Capabilities.maxLevelIdc;
+        levelOf(profile.levelIdc) <= h264Capabilities.maxLevelIdc;
     bool distinct = (decodeCapabilities.flags & VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_DISTINCT_BIT_KHR) != 0;
     if (!fits || !distinct)
         return PrStatus_NotSupported;
@@ -814,17 +779,17 @@ PrStatus createSession(VulkanVideo& v, const PrMediaH264Sps& sps) {
         .maxActiveReferencePictures = v.references,
         .pStdHeaderVersion = &capabilities.stdHeaderVersion,
     };
-    if (v.vk.CreateVideoSessionKHR(v.device, &info, nullptr, &v.session) != VK_SUCCESS)
+    if (v.vk.CreateVideoSessionKHR(v.vkDevice, &info, nullptr, &v.session) != VK_SUCCESS)
         return PrStatus_NotSupported;
     uint32_t count = 0;
-    v.vk.GetVideoSessionMemoryRequirementsKHR(v.device, v.session, &count, nullptr);
+    v.vk.GetVideoSessionMemoryRequirementsKHR(v.vkDevice, v.session, &count, nullptr);
     RawArray<VkVideoSessionMemoryRequirementsKHR> requirements;
     requirements.resize(count);
     for (uint32_t i = 0; i < count; ++i)
         requirements.data[i] = VkVideoSessionMemoryRequirementsKHR{
             .sType = VK_STRUCTURE_TYPE_VIDEO_SESSION_MEMORY_REQUIREMENTS_KHR,
         };
-    v.vk.GetVideoSessionMemoryRequirementsKHR(v.device, v.session, &count, requirements.data);
+    v.vk.GetVideoSessionMemoryRequirementsKHR(v.vkDevice, v.session, &count, requirements.data);
     RawArray<VkBindVideoSessionMemoryInfoKHR> binds;
     bool bound = true;
     for (uint32_t i = 0; i < count && bound; ++i) {
@@ -840,7 +805,7 @@ PrStatus createSession(VulkanVideo& v, const PrMediaH264Sps& sps) {
             .memorySize = requirements.data[i].memoryRequirements.size,
         });
     }
-    if (bound && v.vk.BindVideoSessionMemoryKHR(v.device, v.session, binds.count, binds.data) != VK_SUCCESS)
+    if (bound && v.vk.BindVideoSessionMemoryKHR(v.vkDevice, v.session, binds.count, binds.data) != VK_SUCCESS)
         bound = false;
     requirements.reset();
     binds.reset();
@@ -855,7 +820,7 @@ PrStatus createSession(VulkanVideo& v, const PrMediaH264Sps& sps) {
         .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
         .queueFamilyIndex = v.family,
     };
-    if (v.vk.CreateCommandPool(v.device, &poolInfo, nullptr, &v.pool) != VK_SUCCESS)
+    if (v.vk.CreateCommandPool(v.vkDevice, &poolInfo, nullptr, &v.pool) != VK_SUCCESS)
         return PrStatus_Limit;
     VkCommandBufferAllocateInfo bufferInfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
@@ -864,59 +829,46 @@ PrStatus createSession(VulkanVideo& v, const PrMediaH264Sps& sps) {
         .commandBufferCount = 1,
     };
     VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    if (v.vk.AllocateCommandBuffers(v.device, &bufferInfo, &v.commands) != VK_SUCCESS ||
-            v.vk.CreateFence(v.device, &fenceInfo, nullptr, &v.fence) != VK_SUCCESS)
+    if (v.vk.AllocateCommandBuffers(v.vkDevice, &bufferInfo, &v.commands) != VK_SUCCESS ||
+            v.vk.CreateFence(v.vkDevice, &fenceInfo, nullptr, &v.fence) != VK_SUCCESS)
         return PrStatus_Limit;
     return PrStatus_Ok;
 }
 
-} // namespace
-
-PrStatus mediaVulkanVideoDecoderCreate(const PrMediaTrackInfo* track, PrGpuDevice* device,
-        PrMediaSampleDecoder* PR_NULLABLE* PR_NONNULL out) {
+PrStatus videoDecoderCreate(PrGpuDevice* device, const PrGpuVideoDecoderDesc* desc,
+        PrGpuVideoDecoder* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
-    PrGpuNativeDevice native = prGpuDeviceNative(device);
-    const PrGpuNativeVulkanDevice& vulkan = native.vulkan;
-    bool h264 = prStringStartsWith(track->codec, "avc1") || prStringStartsWith(track->codec, "avc3");
-    if (native.kind != PrGpuNativeDeviceKind_Vulkan || vulkan.decodeQueue == nullptr || !h264 ||
-            (vulkan.decodeOperations & VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR) == 0)
+    VulkanDevice* d = vulkanDevice(device);
+    if (d->decodeQueue == VK_NULL_HANDLE || desc->profile.codec != PrGpuVideoCodec_H264 ||
+            (d->decodeOperations & VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR) == 0)
         return PrStatus_NotSupported;
-    PrMediaH264Config config{};
-    if (!prMediaH264ConfigParse(track->config, &config))
-        return PrStatus_InvalidData;
-    // The session is made for the sequence of the record's first sequence parameter set.
-    PrByteView sets[1];
-    PrMediaH264Sps sps{};
-    if (prMediaH264ConfigParameterSets(track->config, sets, 1) == 0 ||
-            prMediaH264SpsParse(sets[0], &sps) != PrStatus_Ok)
-        return PrStatus_NotSupported;
-
     VulkanVideo* v = allocZeroed<VulkanVideo>();
+    v->device = device;
     v->destroyFn = videoDestroy;
-    v->decodeFn = videoDecode;
-    v->flushFn = videoFlush;
-    v->gpu = device;
-    v->physical = static_cast<VkPhysicalDevice>(vulkan.physicalDevice);
-    v->device = static_cast<VkDevice>(vulkan.device);
-    v->queue = static_cast<VkQueue>(vulkan.decodeQueue);
-    v->family = vulkan.decodeQueueFamily;
-    v->graphicsFamily = vulkan.queueFamily;
-    v->lock = vulkan.decodeLock;
-    v->lengthSize = config.lengthSize;
-    v->h264 = prMediaH264DecoderCreate();
-    PrStatus status = loadFunctions(*v, vulkan) ? PrStatus_Ok : PrStatus_NotSupported;
+    v->decodeH264Fn = decodeH264;
+    v->physical = d->physical;
+    v->vkDevice = d->device;
+    v->queue = d->decodeQueue;
+    v->family = d->decodeQueueFamily;
+    v->graphicsFamily = d->queueFamily;
+    v->lock = &d->decodeLock;
+    PrStatus status = loadFunctions(*v, *d) ? PrStatus_Ok : PrStatus_NotSupported;
     if (status == PrStatus_Ok) {
         v->vk.GetPhysicalDeviceMemoryProperties(v->physical, &v->memoryProperties);
-        status = prMediaH264DecoderConfigure(v->h264, track->config);
+        status = createSession(*v, *desc);
     }
-    if (status == PrStatus_Ok)
-        status = createSession(*v, sps);
     if (status != PrStatus_Ok) {
         videoDestroy(v);
         return status;
     }
     *out = v;
     return PrStatus_Ok;
+}
+
+} // namespace
+
+void vulkanVideoFunctions(VulkanDevice* d) {
+    d->videoDecoderCreateFn = videoDecoderCreate;
 }
 
 } // namespace pr_impl

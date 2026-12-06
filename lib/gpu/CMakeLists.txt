@@ -1,6 +1,7 @@
 # GPUs: the interface, and the backends that the build enables, each a separate library.
 pr_library(gpu INCLUDE include
     src/gpu.cpp
+    src/gpu_video.cpp
     src/gpu_backend.cpp
     src/gpu_graph.cpp
 )
@@ -55,6 +56,7 @@ pr_backend(gpu vulkan SHARED shared INCLUDE backends/vulkan/include SOURCES
     backends/vulkan/src/vulkan_platform.cpp
     backends/vulkan/src/vulkan_resources.cpp
     backends/vulkan/src/vulkan_swap_chain.cpp
+    backends/vulkan/src/vulkan_video.cpp
 )
 if (TARGET pr_gpu_vulkan)
     if (APPLE)
@@ -72,7 +74,8 @@ if (TARGET pr_gpu_vulkan)
     target_link_libraries(pr_gpu_vulkan PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
-pr_backend(gpu d3d12 SHARED shared INCLUDE backends/d3d12/include SOURCES backends/d3d12/src/gpu_d3d12.cpp)
+pr_backend(gpu d3d12 SHARED shared INCLUDE backends/d3d12/include SOURCES backends/d3d12/src/gpu_d3d12.cpp
+    backends/d3d12/src/gpu_d3d12_video.cpp)
 if (TARGET pr_gpu_d3d12)
     target_link_libraries(pr_gpu_d3d12 PUBLIC d3d12 dcomp dxgi)
 endif()
@@ -113,6 +116,7 @@ if (PR_DEVELOP)
         tests/test_gpu_graph.cpp
         tests/test_gpu_passes.cpp
         tests/test_gpu_stress.cpp
+        tests/test_gpu_video.cpp
         tests/test_gpu_c.c
     )
     target_link_libraries(gpu_tests PRIVATE prax::gpu_select prax::surface prax::task)

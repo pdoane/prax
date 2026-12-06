@@ -14,18 +14,6 @@ pr_library(media INCLUDE include
 target_link_libraries(pr_media PUBLIC prax::color prax::core prax::geom prax::gpu prax::texture
     PRIVATE prax::core_cpp prax::mime)
 
-# The decoders of the GPUs' own video APIs, on the devices of the lib/gpu backends that the build has.
-if (PR_GPU_VULKAN)
-    target_sources(pr_media PRIVATE src/media_vulkan_video.cpp)
-    target_include_directories(pr_media SYSTEM PRIVATE ${PR_VULKAN_HEADERS})
-    target_compile_definitions(pr_media PRIVATE PR_MEDIA_VULKAN_VIDEO=1)
-endif()
-if (PR_GPU_D3D12)
-    target_sources(pr_media PRIVATE src/media_d3d12_video.cpp)
-    target_link_libraries(pr_media PRIVATE d3d12)
-    target_compile_definitions(pr_media PRIVATE PR_MEDIA_D3D12_VIDEO=1)
-endif()
-
 pr_backend(media builtin INCLUDE backends/builtin/include SOURCES backends/builtin/src/media_builtin.cpp
     LINK prax::mime)
 

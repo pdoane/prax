@@ -74,25 +74,25 @@ Array<Decoded> decodeAll(const Stream& stream) {
     for (PrByteView unit : stream.accessUnits) {
         PrMediaH264Picture picture{};
         REQUIRE(prMediaH264DecoderDecode(decoder, unit, 0, &picture) == PrStatus_Ok);
-        REQUIRE(picture.sliceCount != 0);
-        CHECK(picture.slot < picture.slots);
-        CHECK(picture.slots == picture.sps->maxNumRefFrames + 1);
+        REQUIRE(picture.decode.sliceCount != 0);
+        CHECK(picture.decode.slot < picture.slots);
+        CHECK(picture.slots == picture.decode.sps->maxNumRefFrames + 1);
         Decoded d{
-            .frameNum = picture.header.frameNum,
+            .frameNum = picture.decode.frameNum,
             .picOrderCnt = picture.picOrderCnt,
-            .reference = picture.reference,
+            .reference = picture.decode.reference,
         };
-        for (uint32_t i = 0; i < picture.referenceCount; ++i) {
-            const PrMediaH264Reference& r = picture.references[i];
-            CHECK(r.slot != picture.slot);
+        for (uint32_t i = 0; i < picture.decode.referenceCount; ++i) {
+            const PrGpuH264Reference& r = picture.decode.references[i];
+            CHECK(r.slot != picture.decode.slot);
             CHECK(r.slot < picture.slots);
             for (uint32_t j = 0; j < i; ++j)
-                CHECK(picture.references[j].slot != r.slot);
+                CHECK(picture.decode.references[j].slot != r.slot);
             d.referenceFrameNums.push(r.frameNum);
         }
         sortItems(d.referenceFrameNums.span(), [](uint32_t a, uint32_t b) { return a < b; });
-        for (uint32_t i = 0; i < picture.sliceCount; ++i) {
-            const uint8_t* at = picture.bitstream.data + picture.sliceOffsets[i];
+        for (uint32_t i = 0; i < picture.decode.sliceCount; ++i) {
+            const uint8_t* at = picture.decode.bitstream.data + picture.decode.sliceOffsets[i];
             CHECK((at[0] == 0 && at[1] == 0 && at[2] == 1));
             uint8_t type = prMediaH264NalType(PrByteView{at + 3, 1});
             CHECK((type == PrMediaH264Nal_Slice || type == PrMediaH264Nal_Idr));
@@ -146,7 +146,7 @@ TEST_CASE("a sequence parameter set holds its syntax, with its usability informa
     size_t offset = 0;
     PrByteView nal{};
     REQUIRE(prMediaNalNext(PrByteView{stream.bytes.data(), stream.bytes.count()}, 0, &offset, &nal));
-    PrMediaH264Sps sps{};
+    PrGpuH264Sps sps{};
     REQUIRE(prMediaH264SpsParse(nal, &sps) == PrStatus_Ok);
     CHECK(sps.profileIdc == 100);
     CHECK(sps.levelIdc == 10);
@@ -173,8 +173,8 @@ TEST_CASE("a sequence parameter set holds its syntax, with its usability informa
 
     // The picture parameter set names it, and has the syntax of the High profile after its base.
     REQUIRE(prMediaNalNext(PrByteView{stream.bytes.data(), stream.bytes.count()}, 0, &offset, &nal));
-    const PrMediaH264Sps* table[kPrMediaH264MaxSps] = {&sps};
-    PrMediaH264Pps pps{};
+    const PrGpuH264Sps* table[kPrMediaH264MaxSps] = {&sps};
+    PrGpuH264Pps pps{};
     REQUIRE(prMediaH264PpsParse(nal, table, &pps) == PrStatus_Ok);
     CHECK(pps.entropyCodingMode);
     CHECK(pps.numRefIdxL0DefaultActive == 3);
@@ -188,7 +188,7 @@ TEST_CASE("a sequence parameter set holds its syntax, with its usability informa
     CHECK(pps.secondChromaQpIndexOffset == -2);
 
     // A picture parameter set of a sequence that the table lacks is malformed.
-    const PrMediaH264Sps* none[kPrMediaH264MaxSps] = {};
+    const PrGpuH264Sps* none[kPrMediaH264MaxSps] = {};
     CHECK(prMediaH264PpsParse(nal, none, &pps) == PrStatus_InvalidData);
 }
 
@@ -250,43 +250,13 @@ TEST_CASE("a stream decodes from its first IDR picture, and again from the next 
     PrMediaH264Picture picture{};
     // The parameter sets come before the first picture, in its access unit.
     REQUIRE(prMediaH264DecoderDecode(decoder, stream.accessUnits[0], 0, &picture) == PrStatus_Ok);
-    CHECK(picture.idr);
+    CHECK(picture.decode.idr);
     prMediaH264DecoderReset(decoder);
     // A picture before the next IDR picture gives nothing to decode.
     REQUIRE(prMediaH264DecoderDecode(decoder, stream.accessUnits[1], 0, &picture) == PrStatus_Ok);
-    CHECK(picture.sliceCount == 0);
+    CHECK(picture.decode.sliceCount == 0);
     REQUIRE(prMediaH264DecoderDecode(decoder, stream.accessUnits[8], 0, &picture) == PrStatus_Ok);
-    CHECK(picture.idr);
-    CHECK(picture.referenceCount == 0);
+    CHECK(picture.decode.idr);
+    CHECK(picture.decode.referenceCount == 0);
     prMediaH264DecoderDestroy(decoder);
-}
-
-TEST_CASE("scaling lists fall back to the defaults, to the list before them, and to the sequence's") {
-    PrMediaH264Sps sps{};
-    PrMediaH264Pps pps{};
-    PrMediaH264ScalingLists lists{};
-    // Without matrices, every list is flat.
-    prMediaH264ScalingLists(&sps, &pps, &lists);
-    CHECK(lists.list4x4[5][15] == 16);
-    CHECK(lists.list8x8[1][63] == 16);
-    // A sequence that codes its first 4x4 list: the next two copy it, the inter lists take their default, and the first
-    // two 8x8 lists theirs.
-    sps.scalingMatrixPresent = true;
-    sps.scalingListPresent = 1;
-    for (uint32_t j = 0; j < 16; ++j)
-        sps.scalingLists.list4x4[0][j] = uint8_t(j + 1);
-    prMediaH264ScalingLists(&sps, &pps, &lists);
-    CHECK(lists.list4x4[2][15] == 16);
-    CHECK(lists.list4x4[3][0] == 10);
-    CHECK(lists.list4x4[5][15] == 34);
-    CHECK(lists.list8x8[0][0] == 6);
-    CHECK(lists.list8x8[1][63] == 35);
-    // A picture's set that codes none of its lists takes the sequence's by fall-back rule B, and a list that asks for
-    // the default takes it.
-    pps.scalingMatrixPresent = true;
-    pps.scalingListPresent = 1u << 3;
-    pps.scalingListDefault = 1u << 3;
-    prMediaH264ScalingLists(&sps, &pps, &lists);
-    CHECK(lists.list4x4[1][15] == 16);
-    CHECK(lists.list4x4[3][15] == 34);
 }

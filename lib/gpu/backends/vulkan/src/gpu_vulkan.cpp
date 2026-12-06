@@ -15,6 +15,7 @@
 #include "gpu/backends/vulkan/src/vulkan_platform.h"
 #include "gpu/backends/vulkan/src/vulkan_resources.h"
 #include "gpu/backends/vulkan/src/vulkan_swap_chain.h"
+#include "gpu/backends/vulkan/src/vulkan_video.h"
 
 namespace pr_impl {
 
@@ -822,10 +823,6 @@ PrGpuNativeDevice deviceNative(const PrGpuDevice* device) {
             .queue = d->queue,
             .queueFamily = d->queueFamily,
             .getInstanceProcAddr = reinterpret_cast<void*>(d->vk.GetInstanceProcAddr),
-            .decodeQueue = d->decodeQueue,
-            .decodeQueueFamily = d->decodeQueueFamily,
-            .decodeOperations = d->decodeOperations,
-            .decodeLock = d->decodeQueue != VK_NULL_HANDLE ? const_cast<PrMutex*>(&d->decodeLock) : nullptr,
         },
     };
 }
@@ -867,6 +864,7 @@ PrGpuDevice* prGpuVulkanCreate(const PrGpuVulkanOptions* PR_NULLABLE options) {
     vulkanPipelineFunctions(d);
     vulkanCommandsFunctions(d);
     vulkanSwapChainFunctions(d);
+    vulkanVideoFunctions(d);
     d->info.backend = "Vulkan";
     d->nativeFn = deviceNative;
     d->nativeTargets = 1u << PrGpuNativeTargetKind_Vulkan;

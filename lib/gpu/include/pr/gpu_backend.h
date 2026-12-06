@@ -6,6 +6,7 @@
 
 #include "pr/base.h"
 #include "pr/gpu.h"
+#include "pr/gpu_video.h"
 #include "pr/string_view.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -142,6 +143,15 @@ struct PrGpuSwapChain {
     PrGpuSwapChainDesc desc;
 };
 
+// The functions of a video decoder's backend, at the start of its state. Each implements the function of pr/gpu_video.h
+// that it is named for, after pr/gpu_video.h checked that the device is not lost. A decoder of another codec has a null
+// function of the codec.
+struct PrGpuVideoDecoder {
+    PrGpuDevice* device;
+    void (*destroyFn)(PrGpuVideoDecoder* decoder);
+    PrStatus (*PR_NULLABLE decodeH264Fn)(PrGpuVideoDecoder* decoder, const PrGpuH264Picture* picture, PrGpuTexture* out);
+};
+
 // lib/gpu's own state of a device's device work (prGpuCommandsBeginDeviceWork).
 typedef struct PrGpuDeviceWork PrGpuDeviceWork;
 
@@ -166,7 +176,8 @@ typedef struct PrGpuDeviceWork PrGpuDeviceWork;
 // A null `nativeFn` means that the device has no graphics API of its own. A null `textureNativeFn` or `bufferNativeFn`
 // means that it hands out no texture or buffer objects. A null `textureAdoptFn` or `bufferAdoptFn` means that it adopts
 // none. Each of these is called only with a kind that the device hands out or adopts. A null `texturePlaneFn` means
-// that the device holds no textures of planar formats.
+// that the device holds no textures of planar formats. A null `videoDecoderCreateFn` means that the device decodes no
+// video.
 //
 // The backend's constructor fills in the whole table before returning. `stageFn` and `lostStatusFn` may be called from
 // then on. pr/gpu.h calls the other functions only once `stageFn` returns Ready, except `destroyFn`, which waits for
@@ -241,6 +252,8 @@ struct PrGpuDevice {
         PrGpuCommands* PR_NULLABLE* PR_NONNULL out);
     PrStatus (*swapChainCreateFn)(PrGpuDevice* device, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
         PrGpuSwapChain* PR_NULLABLE* PR_NONNULL out);
+    PrStatus (*PR_NULLABLE videoDecoderCreateFn)(PrGpuDevice* device, const PrGpuVideoDecoderDesc* desc,
+        PrGpuVideoDecoder* PR_NULLABLE* PR_NONNULL out);
 
     PrGpuDeviceWork* PR_NULLABLE work;
 };
