@@ -29,6 +29,7 @@
 #include "pr/color.h"
 #include "pr/geom.h"
 #include "pr/gpu_format.h"
+#include "pr/mutex.h"
 #include "pr/pixels.h"
 #include "pr/raw_string.h"
 #include "pr/status.h"
@@ -136,14 +137,24 @@ typedef struct PrGpuNativeMetalDevice {
     void* PR_NULLABLE orderFence;
 } PrGpuNativeMetalDevice;
 
-// The Vulkan objects of a device: its VkInstance, VkPhysicalDevice and VkDevice, the VkQueue that it submits to, and
-// the loader's vkGetInstanceProcAddr (a PFN_vkGetInstanceProcAddr) through which it calls Vulkan.
+// The Vulkan objects of a device: its VkInstance, VkPhysicalDevice and VkDevice, the VkQueue that it submits to and its
+// family, and the loader's vkGetInstanceProcAddr (a PFN_vkGetInstanceProcAddr) through which it calls Vulkan.
 typedef struct PrGpuNativeVulkanDevice {
     void* instance;
     void* physicalDevice;
     void* device;
     void* queue;
+    uint32_t queueFamily;
     void* getInstanceProcAddr;
+
+    // The VkQueue that decodes video, of a family with VK_QUEUE_VIDEO_DECODE_BIT_KHR, and the codec operations
+    // (VkVideoCodecOperationFlagsKHR) that it decodes and whose extensions the device enabled, or null and zero if the
+    // device decodes no video. The device never submits to the queue. Code below lib/gpu that decodes submits to it
+    // holding `decodeLock`, as Vulkan's external synchronization of a queue asks.
+    void* PR_NULLABLE decodeQueue;
+    uint32_t decodeQueueFamily;
+    uint32_t decodeOperations;
+    PrMutex* PR_NULLABLE decodeLock;
 } PrGpuNativeVulkanDevice;
 
 // The Direct3D 12 objects of a device: its ID3D12Device and its direct ID3D12CommandQueue.
