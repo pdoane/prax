@@ -171,15 +171,6 @@ bool jsTerminate(JsRealm* realm);
 // ---------------------------------------------------------------------------------------------------------------------
 // Conversions
 
-// The type that ToPrimitive (ecma262/#sec-toprimitive) prefers: none, which a Date takes as a string and any other
-// object as a number, a number, or a string.
-enum {
-    JsHint_Default,
-    JsHint_Number,
-    JsHint_String,
-};
-typedef uint8_t JsHint;
-
 // ToBoolean (ecma262/#sec-toboolean), ToNumber (ecma262/#sec-tonumber), ToString (ecma262/#sec-tostring), ToObject
 // (ecma262/#sec-toobject) and ToPrimitive (ecma262/#sec-toprimitive). The abstract operations of the same names, which
 // convert as the language does.
@@ -187,7 +178,7 @@ bool jsToBoolean(PrJsValue value);
 bool jsToNumber(JsRealm* realm, PrJsValue value, double* out);
 bool jsToString(JsRealm* realm, PrJsValue value, JsString* PR_NULLABLE* PR_NONNULL out);
 bool jsToObject(JsRealm* realm, PrJsValue value, JsObject* PR_NULLABLE* PR_NONNULL out);
-bool jsToPrimitive(JsRealm* realm, PrJsValue value, JsHint hint, PrJsValue* out);
+bool jsToPrimitive(JsRealm* realm, PrJsValue value, PrJsPreferredType hint, PrJsValue* out);
 
 // ToNumeric (ecma262/#sec-tonumeric): a number, or a BigInt.
 bool jsToNumeric(JsRealm* realm, PrJsValue value, PrJsValue* out);

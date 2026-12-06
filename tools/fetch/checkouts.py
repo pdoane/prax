@@ -260,11 +260,13 @@ LOTTIE_SPEC_COMMIT = "4b55957472f8718e34e9c1298f0e8f021b6c597f"
 ENCODING_COMMIT = "be17ac5c49881336538acfc7b40dba3c8009144b"
 # The Public Suffix List's repository, whose list the URL generator reads.
 PUBLIC_SUFFIX_COMMIT = "3db7776283b0874634fea8b01168f785360d64f2"
-# release-48
 # MathML Core's repository, whose tables the MathML generator reads.
 MATHML_CORE_COMMIT = "66256baa0e7125171ff16b3831acfba3c43179c7"
+# Unicode CLDR, release 48, whose data the locale and Intl generators read.
 CLDR_COMMIT = "acd6d88ae493633240e19a87a721076a8a75c310"
-# tc39/test262, whose tests of ECMA-262 are the corpus of the test262 suite.
+# The IANA Time Zone Database, release 2026f, whose zones the time zone generator reads.
+TZDB_COMMIT = "a6cb1a1cebcc96269a02b25323c1a9424e3349a8"
+# tc39/test262, whose tests of ECMA-262 and ECMA-402 are the corpus of the test262 suite.
 TEST262_COMMIT = "ebf6ae620a0f292b4845cd4099cb9096735e64ae"
 # CommonMark 0.31.2, and cmark-gfm 0.29.0.gfm.13: the corpora of the Markdown suites, and the implementation that
 # lib/markdown is compared with.
@@ -664,8 +666,8 @@ CHECKOUTS = {
         (name + ".json", "https://raw.githubusercontent.com/whatwg/encoding/%s/%s.json" % (ENCODING_COMMIT, name))
         for name in ("encodings", "indexes")], ("commit", ENCODING_COMMIT))],
     # The Unicode Character Database files that the generators read, at one version, UTS #51's emoji sequences for that
-    # version, UTS #46's mapping table and conformance tests for that version, and UAX #31's revision for that version,
-    # whose Table 5 lists the scripts in modern use.
+    # version, UTS #46's mapping table and conformance tests for that version, and the Unihan database's radical-stroke
+    # counts (UAX #38, kRSUnicode), which the collations' radical-stroke order follows.
     "unicode": lambda: [Files("unicode", [
         (path.split("/")[-1], UCD + path) for path in (
             "extracted/DerivedBidiClass.txt", "extracted/DerivedJoiningType.txt", "BidiBrackets.txt", "BidiMirroring.txt",
@@ -674,6 +676,7 @@ CHECKOUTS = {
             "extracted/DerivedGeneralCategory.txt", "auxiliary/GraphemeBreakProperty.txt",
             "auxiliary/GraphemeBreakTest.txt",
             "auxiliary/WordBreakProperty.txt", "auxiliary/WordBreakTest.txt",
+            "auxiliary/SentenceBreakProperty.txt", "auxiliary/SentenceBreakTest.txt",
             "emoji/emoji-data.txt", "DerivedCoreProperties.txt", "PropList.txt",
             "UnicodeData.txt", "SpecialCasing.txt", "CaseFolding.txt", "Scripts.txt", "ScriptExtensions.txt",
             "VerticalOrientation.txt",
@@ -683,23 +686,28 @@ CHECKOUTS = {
         ("emoji-zwj-sequences.txt", "https://www.unicode.org/Public/17.0.0/emoji/emoji-zwj-sequences.txt"),
         ("IdnaMappingTable.txt", "https://www.unicode.org/Public/17.0.0/idna/IdnaMappingTable.txt"),
         ("IdnaTestV2.txt", "https://www.unicode.org/Public/17.0.0/idna/IdnaTestV2.txt"),
-        ("tr31-45.html", "https://www.unicode.org/reports/tr31/tr31-45.html"),
-    ])],
-    # Unicode CLDR, for the language generator: its supplemental data (likely subtags, populations), each locale's
-    # delimiters, and the copies of the IANA Language Subtag Registry and ISO 639-3's code table it keeps, which neither
-    # authority publishes at a versioned URL.
-    "cldr": lambda: [Git("cldr", "https://github.com/unicode-org/cldr.git", CLDR_COMMIT, "common/supplemental",
-                         "common/main", "tools/cldr-code/src/main/resources/org/unicode/cldr/util/data")],
+    ]), Zip("unicode", UCD + "Unihan.zip", "f7a48b2b545acfaa77b2d607ae28747404ce02baefee16396c5d2d7a8ef34b5e",
+            ("Unihan_IRGSources.txt",))],
+    # Unicode CLDR, for the language and internationalization generators: its supplemental data (likely subtags,
+    # populations, plural rules, regions' conventions), each locale's data, the keys and types of the BCP 47 extensions
+    # (common/bcp47), the collations of each language (common/collation), the scripts' metadata (common/properties),
+    # and the copies of the IANA Language Subtag Registry and ISO 639-3's code table it keeps, which neither authority
+    # publishes at a versioned URL.
+    "cldr": lambda: [Git("cldr", "https://github.com/unicode-org/cldr.git", CLDR_COMMIT, "common/bcp47",
+                         "common/collation", "common/properties", "common/supplemental", "common/main", "common/uca",
+                         "tools/cldr-code/src/main/resources/org/unicode/cldr/util/data")],
     # The web-features data, at the version that tools/suite/wpt/web_features.txt rules on and states.
     "webfeatures": lambda: [Files("web-features", [
         (web_features_version() + ".json", NPM + "web-features@%s/data.json" % web_features_version())])],
     # The RFCs that generators read. A published RFC never changes, so its number pins it.
     "rfcs": lambda: [Files("rfc", [(name, "https://www.rfc-editor.org/rfc/" + name)
                                    for name in ("rfc7932.txt", "rfc6386.txt", "rfc9649.txt")])],
-    # tc39/test262: the tests of ECMA-262 and the harness files that they include, the corpus of the test262 suite
-    # (tools/suite/test262/test262.py).
+    # The IANA Time Zone Database: its zones, rules and links, in the source form that zic reads.
+    "tzdb": lambda: [Git("tzdb", "https://github.com/eggert/tz.git", TZDB_COMMIT)],
+    # tc39/test262: the tests of ECMA-262 and ECMA-402 and the harness files that they include, the corpus of the
+    # test262 suite (tools/suite/test262/test262.py).
     "test262": lambda: [Git("test262-ecma262", "https://github.com/tc39/test262.git", TEST262_COMMIT, "harness",
-                            "test/built-ins", "test/language", "test/annexB", "test/harness")],
+                            "test/built-ins", "test/language", "test/annexB", "test/harness", "test/intl402")],
     # jsummers/bmpsuite: the corpus of the bmpsuite suite (tools/suite/bmpsuite.py).
     "bmpsuite": lambda: [Zip("bmpsuite", "https://entropymine.com/jason/bmpsuite/releases/bmpsuite-2.8.zip",
                              BMPSUITE_DIGEST)],

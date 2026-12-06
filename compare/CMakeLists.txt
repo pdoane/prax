@@ -13,7 +13,8 @@ set(CMAKE_LINK_LIBRARIES_STRATEGY REORDER_FREELY)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
 find_package(prax 0.1 REQUIRED COMPONENTS core core_cpp compress compress_select zstd layout font text text_select
-                                          vterm wasm exr image image_select markdown)
+                                          vterm wasm exr image image_select markdown intl date_time
+                                          locale unicode)
 
 # Prax's source tree, for the measuring code that the comparisons share with Prax's own benchmarks (tools/harness).
 get_filename_component(PRAX_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/.. ABSOLUTE)
@@ -66,5 +67,6 @@ add_subdirectory(exr)
 add_subdirectory(lottie)
 add_subdirectory(markdown)
 if (APPLE)
+    add_subdirectory(intl)
     add_subdirectory(terminals)
 endif()

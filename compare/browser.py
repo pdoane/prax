@@ -10,13 +10,18 @@ comparison is read when it is made, and what the engine's changes did is counted
 Each measure also reports how many cores its engine kept busy: the time that the engine's processes ran on cores,
 divided by the elapsed time. A browser's processes are its descendants and, for WebKit, the web content process that the
 host names, which WebKit launches as a service.
+
+Node.js, where it is on the path, runs beside the browsers as an engine named node: it runs the script the way pr_shell
+does, after a prelude, with no page, and counts its own process's time on cores.
 """
 
 
 import argparse
+import json
 import math
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -65,6 +70,41 @@ def run_browser(server, name, bench, timeout, directory):
         if process is not None:
             stop(process)
         shutil.rmtree(profile, ignore_errors=True)
+
+
+NODE = "node"
+
+# What Node.js runs: the globals that pr_shell supplies to a prelude, then the prelude, measure.js and the script, each
+# as a script of the one global scope that they share.
+NODE_DRIVER = """
+const fs = require("fs");
+const vm = require("vm");
+globalThis.readFile = (path) => fs.readFileSync(path, "utf8");
+globalThis.print = (text) => process.stdout.write(text + "\\n");
+globalThis.__CPU__ = () => {
+    const usage = process.cpuUsage();
+    return (usage.user + usage.system) / 1000;
+};
+for (const path of [%(prelude)s, %(measure)s])
+    vm.runInThisContext(fs.readFileSync(path, "utf8"), {filename: path});
+vm.runInThisContext(globalThis.__SCRIPT__, {filename: %(script)s});
+"""
+
+
+def node_version():
+    return subprocess.run([NODE, "--version"], capture_output=True, text=True).stdout.strip().lstrip("v")
+
+
+def run_node(bench, directory):
+    """Returns what Node.js reported for `bench`, timed as a browser times it. The driver is written in `directory`,
+    with the harnesses."""
+    driver = os.path.join(directory, "%s-node.js" % bench.name)
+    with open(driver, "w", encoding="utf-8", newline="\n") as f:
+        f.write(NODE_DRIVER % {"prelude": json.dumps(scripted.prelude(bench, directory, True, None)),
+                               "measure": json.dumps(os.path.join(common.HERE, "measure.js")),
+                               "script": json.dumps(bench.script)})
+    done = subprocess.run([NODE, driver], capture_output=True)
+    return json.loads(common.reported(done, NODE).splitlines()[-1])
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -192,8 +232,14 @@ def main(benches, names, directory, timeout, serving):
         if len(benches) != 1:
             sys.exit("--serve serves one benchmark; name it")
         return serve(benches[0], directory)
-    names = chosen(names, directory)
-    print("%s; %s" % (", ".join("%s %s" % (name, BROWSERS[name].version()) for name in names), common.power()))
+    # Node.js runs where it is named, or where no engine is named and it is on the path.
+    node = NODE in names or (not names and shutil.which(NODE) is not None)
+    if node and shutil.which(NODE) is None:
+        sys.exit("Node.js is not on the path")
+    names = chosen([name for name in names if name != NODE], directory) if names != [NODE] else []
+    versions = ["%s %s" % (name, BROWSERS[name].version()) for name in names] + (
+        ["node %s" % node_version()] if node else [])
+    print("%s; %s" % (", ".join(versions), common.power()))
     print(LEGEND)
     server = Server()
     summary = []
@@ -207,21 +253,25 @@ def main(benches, names, directory, timeout, serving):
                 status = 1
             else:
                 reports[name] = report
+        if node:
+            print("  %s: node" % bench.name, file=sys.stderr, flush=True)
+            reports[NODE] = run_node(bench, directory)
         print()
         overall = print_bench(bench, reports)
-        summary.append([bench.name] + [ratio(overall[name][0]) if name in overall else "-" for name in names])
+        engines = names + ([NODE] if node else [])
+        summary.append([bench.name] + [ratio(overall[name][0]) if name in overall else "-" for name in engines])
         summary.append([bench.name + ", time on cores"]
-                       + [ratio(overall[name][1]) if name in overall else "-" for name in names])
+                       + [ratio(overall[name][1]) if name in overall else "-" for name in engines])
     if len(benches) > 1:
         print()
-        print(common.text_table(["geometric mean"] + names, summary))
+        print(common.text_table(["geometric mean"] + names + ([NODE] if node else []), summary))
     return 1 if status or common.failed else 0
 
 
 def run(argv, measure):
     parser = argparse.ArgumentParser(prog="./dev.sh compare browser")
     parser.add_argument("names", nargs="*", help="the scripted benchmarks to run, or every one")
-    parser.add_argument("--browser", action="append", default=[], help="a browser to run, or every one installed")
+    parser.add_argument("--browser", action="append", default=[], help="a browser to run, or node for Node.js; every one installed by default")
     parser.add_argument("--timeout", type=int, default=300, help="the seconds that a browser has for a benchmark")
     parser.add_argument("--serve", action="store_true", help="serve one benchmark's page to open by hand")
     args = parser.parse_args(argv)

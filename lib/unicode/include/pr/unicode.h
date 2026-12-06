@@ -7,6 +7,7 @@
 #include "pr/base.h"
 #include "pr/locale.h"
 #include "pr/string_view.h"
+#include "pr/text_buffer.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -57,6 +58,26 @@ enum {
 };
 typedef uint8_t PrUnicodeWordBreak;
 
+// Sentence_Break, of UAX #29.
+enum {
+    PrUnicodeSentenceBreak_Other,
+    PrUnicodeSentenceBreak_CR,
+    PrUnicodeSentenceBreak_LF,
+    PrUnicodeSentenceBreak_Extend,
+    PrUnicodeSentenceBreak_Sep,
+    PrUnicodeSentenceBreak_Format,
+    PrUnicodeSentenceBreak_Sp,
+    PrUnicodeSentenceBreak_Lower,
+    PrUnicodeSentenceBreak_Upper,
+    PrUnicodeSentenceBreak_OLetter,
+    PrUnicodeSentenceBreak_Numeric,
+    PrUnicodeSentenceBreak_ATerm,
+    PrUnicodeSentenceBreak_STerm,
+    PrUnicodeSentenceBreak_Close,
+    PrUnicodeSentenceBreak_SContinue,
+};
+typedef uint8_t PrUnicodeSentenceBreak;
+
 // Indic_Conjunct_Break.
 enum {
     PrUnicodeIndicConjunctBreak_None,
@@ -90,6 +111,7 @@ enum {
     PrUnicodeFlag_EastAsianWide = 1u << 14,
     PrUnicodeFlag_IdStart = 1u << 15,
     PrUnicodeFlag_IdContinue = 1u << 16,
+    PrUnicodeFlag_CanonicalDecomposition = 1u << 17,    // NFD changes it (NFD_Quick_Check=No)
 };
 typedef uint32_t PrUnicodeFlags;
 
@@ -149,9 +171,11 @@ enum {
 };
 typedef uint8_t PrUnicodeGeneralCategory;
 
-// Return the Grapheme_Cluster_Break, Indic_Conjunct_Break and binary properties of `codePoint`.
+// Return the Grapheme_Cluster_Break, Word_Break, Sentence_Break, Indic_Conjunct_Break and binary properties of
+// `codePoint`.
 PrUnicodeGraphemeBreak prUnicodeGraphemeBreak(uint32_t codePoint);
 PrUnicodeWordBreak prUnicodeWordBreak(uint32_t codePoint);
+PrUnicodeSentenceBreak prUnicodeSentenceBreak(uint32_t codePoint);
 PrUnicodeIndicConjunctBreak prUnicodeIndicConjunctBreak(uint32_t codePoint);
 PrUnicodeFlags prUnicodeFlags(uint32_t codePoint);
 
@@ -208,6 +232,10 @@ enum { kPrUnicodeCaseMaxCodePoints = 3 };
 // the code point itself; the caller decides which code point starts a word.
 uint32_t prUnicodeMapCase(PrStringView text, size_t at, PrUnicodeCase target, PrLanguage language,
     uint32_t out[PR_NONNULL kPrUnicodeCaseMaxCodePoints]);
+
+// Appends `text` to `out` with each of its code points mapped as prUnicodeMapCase maps it, the whole text its context.
+// A lone surrogate maps to itself.
+void prUnicodeAppendCase(PrStringView text, PrUnicodeCase target, PrLanguage language, PrTextBuffer* out);
 
 // Writes the full case folding of `codePoint` to `out`, and returns its length in code points. The folding is the
 // mappings of CaseFolding.txt with status C or F, without the Turkic mappings. A code point with no folding folds to

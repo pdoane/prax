@@ -166,6 +166,26 @@ if (TARGET pr_app_web)
     target_link_libraries(app_features PRIVATE prax::app_web)
 endif()
 
+# The internationalization features: each service of lib/locale, lib/intl and lib/date_time for a locale that the user
+# names, built with lib/ui's elements.
+pr_example(intl_features
+    intl_features/main.cpp
+    intl_features/features.cpp
+    intl_features/pages_dates.cpp
+    intl_features/pages_locale.cpp
+    intl_features/pages_numbers.cpp
+    intl_features/pages_region.cpp
+    intl_features/pages_text.cpp
+    FONT_BUNDLES Complete
+)
+target_link_libraries(intl_features PRIVATE prax::app prax::app_select prax::date_time
+                                            prax::draw prax::draw_select prax::gpu
+                                            prax::gpu_select prax::font prax::font_bundle prax::layout
+                                            prax::studio_kit prax::text prax::ui prax::ui_cpp prax::intl prax::locale
+                                            prax::date_time prax::core_cpp prax::task)
+target_link_libraries(intl_features PRIVATE prax::text_select)
+target_link_libraries(intl_features PRIVATE prax::task_select)
+
 # The Studio Kit gallery: every widget of the kit, live, over a model of its own.
 pr_example(studio_gallery
     studio_gallery/main.cpp
@@ -208,13 +228,13 @@ target_link_libraries(perspective PRIVATE prax::task_select)
 # its transcripts are a library of their own, which the harness and its tests link.
 add_library(agent_harness_conversation STATIC agent_harness/conversation.cpp agent_harness/transcript.cpp)
 target_include_directories(agent_harness_conversation PUBLIC ${PROJECT_SOURCE_DIR})
-target_link_libraries(agent_harness_conversation PUBLIC prax::studio_kit prax::ui prax::json prax::html
+target_link_libraries(agent_harness_conversation PUBLIC prax::date_time prax::studio_kit prax::ui prax::json prax::html
                                                         prax::html_js prax::fetch prax::fetch_select prax::net
                                                         prax::http prax::tls
                                                         prax::storage prax::dom prax::css prax::markdown prax::layout
                                                         prax::text prax::draw prax::app prax::core prax::core_cpp
                                                  PRIVATE pr_warnings)
-target_link_libraries(agent_harness_conversation PRIVATE prax::tls_select)
+target_link_libraries(agent_harness_conversation PRIVATE prax::date_time prax::tls_select)
 target_link_libraries(agent_harness_conversation PRIVATE prax::net_select)
 target_link_libraries(agent_harness_conversation PRIVATE prax::http_select)
 pr_example(agent_harness
@@ -225,7 +245,7 @@ target_link_libraries(agent_harness PRIVATE agent_harness_conversation prax::app
                                       prax::draw_select prax::gpu prax::gpu_select prax::layout prax::studio_kit
                                       prax::text prax::ui prax::font_bundle prax::image_select
                                       prax::compress_select prax::image prax::compress prax::task)
-target_link_libraries(agent_harness PRIVATE prax::text_select)
+target_link_libraries(agent_harness PRIVATE prax::date_time prax::text_select)
 target_link_libraries(agent_harness PRIVATE prax::task_select)
 if (PR_DEVELOP)
     pr_module_tests(agent_harness_conversation agent_harness/tests/test_conversation.cpp)

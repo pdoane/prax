@@ -66,6 +66,13 @@ static inline void prTextBufferAppend(PrTextBuffer* buffer, PrStringView text) {
     buffer->size += PR_VALUE_CAST(uint32_t, text.size);
 }
 
+// Appends the bytes of `text` as an item of a list: after `separator` if the buffer holds text already.
+static inline void prTextBufferAppendSeparated(PrTextBuffer* buffer, PrStringView separator, PrStringView text) {
+    if (buffer->size != 0)
+        prTextBufferAppend(buffer, separator);
+    prTextBufferAppend(buffer, text);
+}
+
 // Inserts the bytes of `text` at the offset `at`, and moves the bytes from `at` onward up.
 static inline void prTextBufferInsert(PrTextBuffer* buffer, uint32_t at, PrStringView text) {
     if (text.size == 0)

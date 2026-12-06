@@ -11,8 +11,9 @@ that w3c/svgwg holds beside SVG 2 (svg-animations); of a Houdini draft (css-type
 whose source is the Overview.bs in its directory of w3c/css-houdini-drafts; or of a W3C
 specification in a repository of its own (uievents, uievents-key, pointerevents, mathml-core, mathml4), whose source
 is its Bikeshed file, or the HTML that ReSpec publishes from, with its includes inlined, where the repository keeps no
-Bikeshed source. The source is text as its editors write it, so a match is shown with its section's heading and its
-markup.
+Bikeshed source; or of an Ecma standard that TC39 keeps (ecma262, ecma402), whose source is its ecmarkup, with the
+files that it imports inlined. The source is text as its editors write it, so a match is shown with its section's
+heading and its markup.
 
 Usage: python3 -m tools.spec.spec <name> [pattern] [--context N] [--refresh]
   With a pattern, a case-insensitive regular expression, prints each match with N lines around it, by line number in
@@ -62,6 +63,9 @@ HOUDINI = {"css-typed-om-1": "css-typed-om", "css-properties-values-api-1": "css
 
 RAW = "https://raw.githubusercontent.com/"
 
+# The Ecma standards that TC39 keeps, each with the path of its ecmarkup source in its repository, tc39/<name>.
+TC39 = {"ecma262": "main/spec.html", "ecma402": "main/spec/index.html"}
+
 # WebAssembly's JavaScript and Web APIs, each a document of WebAssembly/spec, and the forks of a proposal, each in the
 # proposal's repository, named for the proposal after the API's name.
 WEBASSEMBLY = {"wasm-js-api-2": "js-api", "wasm-web-api-2": "web-api"}
@@ -70,6 +74,8 @@ WEBASSEMBLY_FORK = "-fork-"
 
 def urls_of(name):
     """Returns the URLs that the source of `name` may be at, in the order to try them."""
+    if name in TC39:
+        return [RAW + "tc39/%s/%s" % (name, TC39[name])]
     if name in WHATWG:
         return [RAW + "whatwg/%s/main/%s" % (name, WHATWG[name] or name + ".bs")]
     if name in W3C:
@@ -93,7 +99,7 @@ def fetch(name, refresh):
     if not re.fullmatch(r"[a-z0-9-]+", name):
         sys.exit("%s is not a draft's short name" % name)
     os.makedirs(SPECS, exist_ok=True)
-    html = name == "html" or W3C.get(name, "").endswith(".html") or SVGWG.get(name, "").endswith(".html")
+    html = name == "html" or name in TC39 or W3C.get(name, "").endswith(".html") or SVGWG.get(name, "").endswith(".html")
     path = os.path.join(SPECS, name + (".html" if html else ".bs"))
     if refresh or not os.path.exists(path):
         errors = []
@@ -108,7 +114,13 @@ def fetch(name, refresh):
         if body is None:
             sys.exit("no source for %s at %s" % (name, "; ".join(errors)))
         with open(path, "wb") as f:
-            f.write(inline_respec_includes(body, url) if html else inline_includes(body, url))
+            if name in TC39:
+                body = inline_emu_imports(body, url)
+            elif html:
+                body = inline_respec_includes(body, url)
+            else:
+                body = inline_includes(body, url)
+            f.write(body)
     return path
 
 
@@ -161,6 +173,26 @@ def inline_respec_includes(body, url):
         return match.group(1) + cache[path]
 
     return RESPEC_INCLUDE.sub(included, body)
+
+
+# An ecmarkup import: an element that stands for the file at its path, relative to the source.
+EMU_IMPORT = re.compile(rb'<emu-import\s+href="([^"]+)"\s*>\s*</emu-import>')
+
+
+def inline_emu_imports(body, url):
+    """Returns the ecmarkup source `body`, fetched from `url`, with each import replaced by the file that it names, so
+    that a standard split into files reads as one. An import that is not found stays as it is."""
+    base = url.rsplit("/", 1)[0] + "/"
+
+    def imported(match):
+        target = base + match.group(1).decode()
+        try:
+            with urllib.request.urlopen(target, timeout=60) as response:
+                return inline_emu_imports(response.read(), target)
+        except OSError:
+            return match.group(0)
+
+    return EMU_IMPORT.sub(imported, body)
 
 
 def main():

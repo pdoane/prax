@@ -61,8 +61,8 @@ PrDateTime prDateTimeFromDays(int64_t days);
 // are not read.
 int64_t prDateTimeToDays(PrDateTime dateTime);
 
-// Returns the date and time of `time` on a clock `offset` seconds ahead of UTC, such as the local time zone's
-// (prTimeLocalOffsetSeconds).
+// Returns the date and time of `time` on a clock `offset` seconds ahead of UTC, such as a time zone's
+// (prTimeZoneOffsetSeconds).
 PrDateTime prDateTimeFromSystem(PrTimeSystem time, int32_t offset);
 
 // Returns the system time of `dateTime`, whose fields must be in range. A time before the epoch of the system time is

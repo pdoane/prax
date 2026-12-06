@@ -69,6 +69,25 @@ the diff of a change to it is what the change did.
 | built-ins/parseInt                       |       55/55 |  100.0% |
 | built-ins/undefined                      |         8/8 |  100.0% |
 | harness                                  |     117/117 |  100.0% |
+| intl402                                  |       22/22 |  100.0% |
+| intl402/Array                            |         2/2 |  100.0% |
+| intl402/BigInt                           |       11/11 |  100.0% |
+| intl402/Collator                         |       65/65 |  100.0% |
+| intl402/Date                             |       12/12 |  100.0% |
+| intl402/DateTimeFormat                   |     170/170 |  100.0% |
+| intl402/DisplayNames                     |       57/57 |  100.0% |
+| intl402/DurationFormat                   |     104/104 |  100.0% |
+| intl402/FallbackSymbol                   |         2/2 |  100.0% |
+| intl402/Intl                             |       65/65 |  100.0% |
+| intl402/ListFormat                       |       81/81 |  100.0% |
+| intl402/Locale                           |     190/190 |  100.0% |
+| intl402/Number                           |         7/7 |  100.0% |
+| intl402/NumberFormat                     |     251/251 |  100.0% |
+| intl402/PluralRules                      |       53/53 |  100.0% |
+| intl402/RelativeTimeFormat               |       80/80 |  100.0% |
+| intl402/Segmenter                        |       79/79 |  100.0% |
+| intl402/String                           |       19/19 |  100.0% |
+| intl402/TypedArray                       |         1/1 |  100.0% |
 | language/arguments-object                |     263/263 |  100.0% |
 | language/asi                             |     102/102 |  100.0% |
 | language/block-scope                     |     145/145 |  100.0% |
@@ -97,11 +116,12 @@ the diff of a change to it is what the change did.
 | language/statements                      |   9367/9367 |  100.0% |
 | language/types                           |     113/113 |  100.0% |
 | language/white-space                     |       67/67 |  100.0% |
-| **total**                                | 43423/43423 |  100.0% |
+| **total**                                | 44694/44694 |  100.0% |
 
 112 cases left out for $262.agent: Waits on agents that run on threads of their own, each with its heap, which the harness does not start.
+28 cases left out for Intl.Era-monthcode: Waits on Temporal. Intl.Era-monthcode is the eras and month codes of Temporal's calendars.
 64 cases left out for ShadowRealm: Waits on ShadowRealm, a proposal that the standard has not taken yet.
-4624 cases left out for Temporal: Waits on Intl, whose time zone database Temporal's zoned times read.
+6713 cases left out for Temporal: Waits on Temporal. Intl.Era-monthcode is the eras and month codes of Temporal's calendars.
 89 cases left out for await-dictionary: Waits on await dictionaries (Promise.allKeyed), a proposal that the standard has not taken yet.
 24 cases left out for decorators: Waits on decorators, a proposal that the standard has not taken yet.
 35 cases left out for error-stack-accessor: Cut: an error's stack is its own property, which script may set to any value, as browsers keep it and as web code assigns it, where the proposal makes it an accessor of Error.prototype that takes only strings.

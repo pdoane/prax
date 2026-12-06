@@ -10,8 +10,7 @@
 
 #include "pr/alloc.h"
 #include "pr/ascii.h"
-#include "pr/locale_common.h"
-#include "pr/locale_full.h"
+#include "pr/locale.h"
 #include "pr/mem.h"
 #include "pr/raw_array.h"
 #include "pr/unicode.h"

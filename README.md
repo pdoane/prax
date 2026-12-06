@@ -63,8 +63,9 @@ tables (Unicode's and CLDR's data, the web's specifications) as it builds. A mac
 runs on macOS 26 or newer on Apple Silicon, on iOS, tvOS and visionOS 26 or newer, and on Windows 10 version 1809 or
 newer; configuring a build for anything older fails. The build fetches its dependencies at pinned releases and checks
 each against its hash (`cmake/dependencies.cmake`), and the sources of its generated data at pinned commits
-(`tools/fetch/checkouts.py`). To use your own copy of a dependency, set `FETCHCONTENT_SOURCE_DIR_<NAME>` to its source
-directory.
+(`tools/fetch/checkouts.py`). `PR_INTL_LANGUAGES` lists the languages whose locale data `lib/intl` keeps, as `en;ja`; it
+keeps every language's by default. To use your own copy of a dependency, set `FETCHCONTENT_SOURCE_DIR_<NAME>` to its
+source directory.
 
 - Each library is a CMake target named for its module (`prax::draw`, `prax::layout`), or for its module and language
   binding (`prax::html_js`).

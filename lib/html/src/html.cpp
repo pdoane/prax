@@ -2292,6 +2292,11 @@ PrStringView prHtmlNavigatorVendor(const PrHtmlWindow* window) {
     }
 }
 
+PrStringView prHtmlNavigatorLanguages(const PrHtmlWindow* window) {
+    PrStringView languages = prRawStringView(&window->languages);
+    return languages.size > 0 ? languages : "en-US";
+}
+
 const PrCssUserAgentSheet* prHtmlUserAgentSheets(uint32_t* count) {
     *count = countOf(kUserAgentSheets);
     return kUserAgentSheets;

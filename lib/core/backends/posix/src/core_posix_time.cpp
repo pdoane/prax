@@ -52,13 +52,3 @@ PrTimeSystem prCorePosixTimeSystemNow(void) {
     timespec now = readClock(CLOCK_REALTIME, "system time is unavailable");
     return prTimeSystemFromUnix(int64_t(now.tv_sec), uint32_t(now.tv_nsec));
 }
-
-int32_t prCorePosixTimeLocalOffsetSeconds(PrTimeSystem time) {
-    // A time that the C library cannot convert, such as one past its range, is taken to be in UTC.
-    time_t seconds = time_t(int64_t(time.ticks / kPrTimeSystemTicksPerSecond) -
-        int64_t(kPrTimeSystemUnixEpoch / kPrTimeSystemTicksPerSecond));
-    tm local{};
-    if (localtime_r(&seconds, &local) == nullptr)
-        return 0;
-    return int32_t(local.tm_gmtoff);
-}

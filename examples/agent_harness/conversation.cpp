@@ -411,6 +411,7 @@ void Conversation::makePage() {
     // The visuals see what a browser's pages see. They reach the conversation by postMessage alone.
     PrHtmlJsEngineDesc engineDesc{.report = printReport, .console = printConsole};
     engine = prHtmlJsEngineCreate(&engineDesc);
+    prHtmlJsEngineSetTimeZone(engine, timeZone);
     PrHtmlHost host = prHtmlHostDefault();
     host.context = this;
     host.agent = agent;
@@ -550,6 +551,12 @@ void Conversation::setDisplay(const PrAppDisplay& to, const PrAppUserPreferences
         prHtmlViewSetUserPreferences(view, &preferences);
     }
     ++revision;
+}
+
+void Conversation::setTimeZone(PrTimeZone zone) {
+    timeZone = zone;
+    if (engine != nullptr)
+        prHtmlJsEngineSetTimeZone(engine, zone);
 }
 
 PrLayoutNode Conversation::place(PrKit* kit, PrLayoutNode parent, PrUiKey key) {

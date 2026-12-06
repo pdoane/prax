@@ -984,7 +984,7 @@ bool bigIntConstruct(JsCallInfo* call) {
     if (call->construct)
         return jsThrow(realm, PrJsErrorKind_TypeError, "BigInt is not a constructor");
     PrJsValue primitive = kJsUndefined;
-    if (!jsToPrimitive(realm, jsArg(call, 0), JsHint_Number, &primitive))
+    if (!jsToPrimitive(realm, jsArg(call, 0), PrJsPreferredType_Number, &primitive))
         return false;
     PrJsValue value = kJsUndefined;
     if (jsIsNumber(primitive)) {
@@ -1294,7 +1294,7 @@ bool jsStringToBigInt(JsHeap* heap, const JsString* string, PrJsValue* out) {
 
 bool jsToBigInt(JsRealm* realm, PrJsValue value, PrJsValue* out) {
     PrJsValue primitive = kJsUndefined;
-    if (!jsToPrimitive(realm, value, JsHint_Number, &primitive))
+    if (!jsToPrimitive(realm, value, PrJsPreferredType_Number, &primitive))
         return false;
     if (jsIsBigInt(primitive)) {
         *out = primitive;

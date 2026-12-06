@@ -3,7 +3,7 @@
 #include "pr/font_bundle.h"
 
 #include "pr/count_of.h"
-#include "pr/locale_common.h"
+#include "pr/locale.h"
 #include "pr/mutex.h"
 #include "pr/raw_array.h"
 #include "pr/resource.h"

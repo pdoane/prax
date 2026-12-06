@@ -6,6 +6,7 @@
 #include "pr/unicode_normalization.h"
 #include "unicode/src/unicode_normalization.h"
 
+#include "pr/mem.h"
 #include "pr/sort.h"
 #include "pr/text_buffer.h"
 #include "pr/unicode.h"
@@ -133,6 +134,31 @@ void compose(RawArray<uint32_t>* text) {
     text->count = kept;
 }
 
+// Writes the full canonical decomposition of `codePoint` to `out`, which holds four code points, and returns its
+// length.
+uint32_t decompose(uint32_t codePoint, uint32_t out[4]) {
+    if ((prUnicodeFlags(codePoint) & PrUnicodeFlag_CanonicalDecomposition) == 0) {
+        out[0] = codePoint;
+        return 1;
+    }
+    if (codePoint - kSyllableFirst < kSyllableCount) {
+        uint32_t index = codePoint - kSyllableFirst;
+        out[0] = kLeadFirst + index / kSyllablesPerLead;
+        out[1] = kVowelFirst + index % kSyllablesPerLead / kTrailCount;
+        out[2] = kTrailBase + index % kTrailCount;
+        return index % kTrailCount != 0 ? 3 : 2;
+    }
+    const uint32_t* parts = nullptr;
+    uint32_t count = unicodeDecomposition(codePoint, &parts);
+    if (count == 0) {
+        out[0] = codePoint;
+        return 1;
+    }
+    PR_ASSERT(count <= 4);
+    prMemCopy(out, parts, count * sizeof(uint32_t));
+    return count;
+}
+
 void appendDecoded(RawArray<uint32_t>* out, PrStringView text) {
     for (size_t at = 0; at < text.size;) {
         uint32_t codePoint;
@@ -207,4 +233,64 @@ bool prUnicodeIsNormalized(PrStringView text, PrUnicodeNormalForm form) {
     bool normalized = unicodeIsNormalized(codePoints.data, codePoints.count, form);
     codePoints.reset();
     return normalized;
+}
+
+void prUnicodeNfdReaderStart(PrUnicodeNfdReader* reader, PrStringView text) {
+    reader->text = text;
+    reader->at = 0;
+    reader->count = 0;
+    reader->next = 0;
+}
+
+bool prUnicodeNfdReaderNext(PrUnicodeNfdReader* reader, uint32_t* codePoint) {
+    if (reader->next < reader->count) {
+        *codePoint = reader->segment[reader->next++];
+        return true;
+    }
+    PrStringView text = reader->text;
+    size_t at = reader->at;
+    if (at >= text.size)
+        return false;
+    // An ASCII character that another starts the next segment after is a segment by itself.
+    if (uint8_t(text.data[at]) < 0x80 && (at + 1 == text.size || uint8_t(text.data[at + 1]) < 0x80)) {
+        *codePoint = uint8_t(text.data[at]);
+        reader->at = at + 1;
+        reader->count = 0;
+        reader->next = 0;
+        return true;
+    }
+    // The next code point and each one after it whose decomposition starts with a non-starter.
+    uint32_t count = 0;
+    uint32_t decoded = 0;
+    at += prWtf8Decode(text, at, &decoded);
+    count = decompose(decoded, reader->segment);
+    while (at < text.size) {
+        uint32_t parts[4];
+        size_t length = prWtf8Decode(text, at, &decoded);
+        uint32_t partCount = decompose(decoded, parts);
+        if (prUnicodeCombiningClass(parts[0]) == 0 || count + partCount > kPrUnicodeNfdSegmentMax)
+            break;
+        prMemCopy(reader->segment + count, parts, partCount * sizeof(uint32_t));
+        count += partCount;
+        at += length;
+    }
+    // Each run of non-starters in order of combining class, those of a class in their order.
+    uint32_t* segment = reader->segment;
+    for (uint32_t i = 1; i < count; ++i) {
+        uint32_t c = segment[i];
+        uint8_t combining = prUnicodeCombiningClass(c);
+        if (combining == 0)
+            continue;
+        uint32_t j = i;
+        while (j != 0 && prUnicodeCombiningClass(segment[j - 1]) > combining) {
+            segment[j] = segment[j - 1];
+            --j;
+        }
+        segment[j] = c;
+    }
+    reader->at = at;
+    reader->count = count;
+    reader->next = 1;
+    *codePoint = segment[0];
+    return true;
 }

@@ -36,6 +36,27 @@ bool prUnicodeNormalizeWithin(PrStringView text, PrUnicodeNormalForm form, uint3
 // Returns true if `text` is well-formed and in `form`.
 bool prUnicodeIsNormalized(PrStringView text, PrUnicodeNormalForm form);
 
+// The most code points that a segment of a PrUnicodeNfdReader holds.
+enum { kPrUnicodeNfdSegmentMax = 32 };
+
+// Reads text in NFD a code point at a time, with no allocation: the text decomposed a segment at a time, each a code
+// point and the non-starters that follow it, in canonical order. A segment ends before kPrUnicodeNfdSegmentMax code
+// points, as the Stream-Safe Text Format (UAX #15, section 13) bounds a run of non-starters. `text` is WTF-8, and a
+// lone surrogate reads as itself.
+typedef struct PrUnicodeNfdReader {
+    PrStringView text;
+    size_t at;                                      // the byte after the code points that the segment holds
+    uint32_t segment[kPrUnicodeNfdSegmentMax];      // the segment's code points in NFD
+    uint32_t count;                                 // the code points of the segment
+    uint32_t next;                                  // the segment's next code point to read
+} PrUnicodeNfdReader;
+
+// Starts reading `text`.
+void prUnicodeNfdReaderStart(PrUnicodeNfdReader* reader, PrStringView text);
+
+// Writes the next code point of the text in NFD to `*codePoint` and returns true, or returns false at its end.
+bool prUnicodeNfdReaderNext(PrUnicodeNfdReader* reader, uint32_t* codePoint);
+
 #if defined(__cplusplus)
 }
 #endif

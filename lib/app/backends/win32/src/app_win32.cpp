@@ -4,11 +4,16 @@
 #include "pr/app_win32.h"
 #include "app/backends/win32/src/app_win32.h"
 
+#include "pr/count_of.h"
+#include "pr/search.h"
+#include "pr/string_ops.h"
+
 #include "app/backends/win32/src/app_win32_data.h"
 #include "app/backends/win32/src/app_win32_display.h"
 #include "app/backends/win32/src/app_win32_input.h"
 #include "app/backends/win32/src/app_win32_menu.h"
 #include "app/backends/win32/src/app_win32_shell.h"
+#include "app/backends/win32/src/app_win32_time_zones.h"
 #include "app/backends/win32/src/app_win32_window.h"
 
 namespace pr_impl {
@@ -387,6 +392,10 @@ bool serviceMessage(Win32App* app, UINT message, WPARAM wParam, LPARAM lParam, L
             if (lParam != 0 && wcscmp(reinterpret_cast<const wchar_t*>(lParam), L"intl") == 0)
                 win32DeliverKind(app, PrAppEventKind_LocaleChanged);
             return false;
+        // Windows sends it for a change of the system's time zone, and of its clock.
+        case WM_TIMECHANGE:
+            win32DeliverKind(app, PrAppEventKind_TimeZoneChanged);
+            return false;
         case WM_QUERYENDSESSION:
             *result = queryEndSession(app);
             return true;
@@ -434,6 +443,82 @@ void setPresence(PrApp* base, PrAppPresence presence) {
 
 PrAppWindowModel windowModel(const PrApp* base) {
     return static_cast<const Win32App*>(base)->windowModel;
+}
+
+// The user's preferred languages, as Windows names its display languages in order: a list of names that each end with a
+// null, after the last of which another null ends the list.
+void languages(const PrApp*, PrTextBuffer* out) {
+    ULONG count = 0;
+    ULONG size = 0;
+    if (!GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, nullptr, &size) || size == 0)
+        return;
+    RawArray<wchar_t> names = {};
+    names.resize(uint32_t(size));
+    RawArray<char> name = {};
+    if (GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, names.data, &size)) {
+        for (uint32_t at = 0; at < names.count && names.data[at] != 0;) {
+            uint32_t end = at;
+            while (end < names.count && names.data[end] != 0)
+                ++end;
+            prTextBufferAppendSeparated(out, ",", windowsNarrow(names.data + at, end - at, name));
+            at = end + 1;
+        }
+    }
+    name.reset();
+    names.reset();
+}
+
+// The system's active time zone, which Windows names by its key name in the registry, as CLDR maps that key name in the
+// user's country, or else in any country (001). A key name that the map does not have, as of a zone that Windows added
+// after the map's release, names none. Where the user has turned off the adjustment for daylight saving time, the
+// system's clock keeps the zone's standard offset all year, and so does the offset time zone that names it.
+void timeZone(const PrApp*, PrTextBuffer* out) {
+    DYNAMIC_TIME_ZONE_INFORMATION information{};
+    if (GetDynamicTimeZoneInformation(&information) == TIME_ZONE_ID_INVALID)
+        return;
+    if (information.DynamicDaylightTimeDisabled) {
+        // The biases are minutes behind UTC.
+        long minutes = -(information.Bias + information.StandardBias);
+        long magnitude = minutes < 0 ? -minutes : minutes;
+        long hours = magnitude / 60 % 100;
+        long rest = magnitude % 60;
+        char offset[] = {
+            minutes < 0 ? '-' : '+', char('0' + hours / 10), char('0' + hours % 10), ':',
+            char('0' + rest / 10), char('0' + rest % 10),
+        };
+        prTextBufferAppend(out, PrStringView{offset, sizeof offset});
+        return;
+    }
+    // A key name is ASCII, as the map writes it.
+    char key[countOf(information.TimeZoneKeyName)] = {};
+    size_t size = 0;
+    for (; size < countOf(information.TimeZoneKeyName) && information.TimeZoneKeyName[size] != 0; ++size) {
+        if (information.TimeZoneKeyName[size] > 0x7f)
+            return;
+        key[size] = char(information.TimeZoneKeyName[size]);
+    }
+    char territory[3] = {};
+    WCHAR country[3] = {};
+    if (GetGeoInfoW(GetUserGeoID(GEOCLASS_NATION), GEO_ISO2, country, 3, 0) == 3 && country[0] < 0x80 && country[1] < 0x80) {
+        territory[0] = char(country[0]);
+        territory[1] = char(country[1]);
+    }
+    PrStringView keyView{key, size};
+    uint32_t at = partitionPoint(0, kWin32TimeZoneCount, [&](uint32_t i) {
+        return prStringCompare(kWin32TimeZones[i].key, keyView) < 0;
+    });
+    const char* found = nullptr;
+    for (; at < kWin32TimeZoneCount && keyView == kWin32TimeZones[at].key; ++at) {
+        PrStringView of = kWin32TimeZones[at].territory;
+        if (of == PrStringView(territory)) {
+            found = kWin32TimeZones[at].zone;
+            break;
+        }
+        if (of == "001")
+            found = kWin32TimeZones[at].zone;
+    }
+    if (found != nullptr)
+        prTextBufferAppend(out, PrStringView(found));
 }
 
 PrAppLifecycle lifecycle(const PrApp* base) {
@@ -729,6 +814,8 @@ PrApp* prAppWin32Create(const PrAppOptions* options) {
     app->setPresenceFn = setPresence;
     app->windowModelFn = windowModel;
     app->lifecycleFn = lifecycle;
+    app->languagesFn = languages;
+    app->timeZoneFn = timeZone;
     app->timerSetFn = timerSet;
     app->timerCancelFn = timerCancel;
     app->keyCodeLabelFn = win32KeyCodeLabel;

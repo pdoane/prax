@@ -79,12 +79,21 @@ GENERATORS = {
     "gpu": Generator((), files("gpu/include/pr", "gpu_format.h") + files("gpu/src", "gpu_formats.h")),
     "html": Generator(("webref", "entities"), pairs("html/src", "html_adjust")
                       + files("html_entity/src", "html_entity.cpp")),
-    "locale": Generator(("cldr", "unicode"), files("locale/include/pr", "locale.h", "locale_common.h", "locale_full.h")
-                        + pairs("locale/src", "locale_data")),
+    "intl": Generator(("cldr", "unicode", "tzdb"), pairs(
+        "intl/src", "intl_calendar_data", "intl_collation_data", "intl_collation_root_data", "intl_currency_data",
+        "intl_date_data", "intl_display_data", "intl_list_data", "intl_locale_data", "intl_number_data",
+        "intl_plural_data", "intl_region_data", "intl_relative_data", "intl_time_zone_data", "intl_unit_data",
+        "intl_zone_data")),
+    "locale": Generator(("cldr",), files("locale/include/pr", "locale.h", "locale_preferences.h")
+                        + pairs("locale/src", "locale_data", "locale_id_data")),
     "mathml": Generator(("mathml",), pairs("font/src", "font_math_unicode") + pairs("mathml/src", "mathml_dictionary")
                         + pairs("tex/src", "tex_dictionary")),
     "svg": Generator(("webref",), files("svg/include/pr", "svg_attribute.h")
                      + pairs("svg/src", "svg_animate_names", "svg_attribute")),
+    "time_zone": Generator(("tzdb", "cldr"), files("date_time/include/pr", "time_zones.h")
+                           + files("date_time/src", "time_zone_data.h", "time_zone_data.cpp",
+                                   "time_zone_tzif_data.cpp")
+                           + pairs("app/backends/win32/src", "app_win32_time_zones")),
     "unicode": Generator(("unicode", "cldr"), files("unicode/src", "unicode_bidi_data.cpp", "unicode_data.cpp",
                                                     "unicode_idna_data.cpp", "unicode_line_break_data.cpp",
                                                     "unicode_normalization_data.cpp", "unicode_property_data.cpp",

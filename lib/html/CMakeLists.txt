@@ -60,7 +60,8 @@ pr_library(html_js INCLUDE js/include
 )
 target_link_libraries(pr_html_js PUBLIC prax::html prax::js
                                  PRIVATE prax::canvas_js prax::charset_js prax::css_js prax::dom_js prax::fetch_js
-                                         prax::mathml_js prax::svg_js prax::url_js prax::wasm_js prax::xhr_js
+                                         prax::intl_js prax::mathml_js prax::svg_js prax::url_js prax::wasm_js
+                                         prax::xhr_js
                                          prax::webidl_js prax::webidl_js_cpp
                                          prax::dom prax::url prax::core_cpp)
 if (PR_DEVELOP)

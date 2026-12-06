@@ -792,9 +792,7 @@ void request(BuiltinFetch* fetch, const PrUrl* current) {
         for (const FetchCoding& coding : kCodings) {
             if (!prCompressCodecSetDecodes(fetcher->compress, coding.format))
                 continue;
-            if (codings.size != 0)
-                prTextBufferAppend(&codings, ", ");
-            prTextBufferAppend(&codings, coding.name);
+            prTextBufferAppendSeparated(&codings, ", ", coding.name);
         }
         if (codings.size != 0)
             prFetchHeaderListAdd(fetch->sent, "Accept-Encoding", prTextBufferView(&codings));

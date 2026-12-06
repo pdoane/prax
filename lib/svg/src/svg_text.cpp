@@ -15,7 +15,7 @@
 #include "pr/ascii.h"
 #include "pr/draw_glyph.h"
 #include "pr/float.h"
-#include "pr/locale_common.h"
+#include "pr/locale.h"
 #include "pr/mem.h"
 #include "pr/number_list.h"
 #include "pr/path_data.h"

@@ -84,3 +84,11 @@ pr_dependency(cmark_gfm
     URL_HASH SHA256=9214b42f13a471fc2984e9806c37bf0f42a13027854ab19103bd6d8085eb3416
     SOURCE_SUBDIR none
 )
+
+# ICU 78.1's sources, for the headers of its C API, which the intl comparison compiles against the platform's ICU of
+# that release: Apple's libicucore.
+pr_dependency(icu
+    URL https://github.com/unicode-org/icu/releases/download/release-78.1/icu4c-78.1-sources.tgz
+    URL_HASH SHA256=6217f58ca39b23127605cfc6c7e0d3475fe4b0d63157011383d716cb41617886
+    SOURCE_SUBDIR none
+)

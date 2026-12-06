@@ -271,6 +271,32 @@ TEST_CASE("a report is the exception's stack, which names the script and line wh
     prHtmlPageDestroy(page);
 }
 
+TEST_CASE("navigator's languages are the page's, a frozen array that stays the same until they change, as Intl's are") {
+    Engine engine;
+    PrHtmlHost scripted = prHtmlJsEngineHost(engine.host.engine, &engine.base, true);
+    PrHtmlPage* page = prHtmlPageCreate(&scripted);
+    CHECK(prHtmlPageLoad(page, R"(<script>
+        const say = (...values) => log(values.map(String).join(' '));
+        say(navigator.language, navigator.languages.join(), new Intl.NumberFormat().resolvedOptions().locale);
+        const before = navigator.languages;
+        setTimeout(() => say(navigator.language, navigator.languages.join(), navigator.languages !== before,
+            navigator.languages === navigator.languages, Object.isFrozen(navigator.languages),
+            new Intl.NumberFormat().resolvedOptions().locale), 1);
+        </script>)", "https://example.test/", nullptr) == PrStatus_Ok);
+    prHtmlPageSetLanguages(page, "fr-CA,en");
+    prHtmlJsEngineSetLanguages(engine.host.engine, "en-GB,en");
+    PrDomAgent* agent = prHtmlPageAgent(page);
+    for (double delay = prDomAgentNextTaskDelay(agent); delay >= 0; delay = prDomAgentNextTaskDelay(agent)) {
+        engine.host.now += delay;
+        prDomAgentRunTask(agent);
+        prHtmlJsEngineCheckpoint(engine.host.engine);
+    }
+    CHECK(String(prRawStringView(&engine.host.log)) == "en-US en-US en-US fr-CA fr-CA,en true true true en-GB");
+    prHtmlJsEngineDestroy(engine.host.engine);
+    engine.host.engine = nullptr;
+    prHtmlPageDestroy(page);
+}
+
 TEST_CASE("a microtask that throws is reported, and the microtasks after it run") {
     Engine engine;
     PrHtmlHost scripted = prHtmlJsEngineHost(engine.host.engine, &engine.base, true);

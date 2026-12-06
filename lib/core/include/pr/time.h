@@ -1,4 +1,5 @@
-// Clocks, through the platform: the performance counter, the monotonic clock, the system time, and the local time zone.
+// Clocks, through the platform: the performance counter, the monotonic clock, and the system time. Dates, and the time
+// zones that a clock shows, are lib/date_time's.
 //
 // The clocks serve different needs, and their readings do not mix:
 // - The performance counter measures how long work takes. It is the cheapest reading of the platform, and it converts
@@ -58,6 +59,9 @@ PR_CONSTANT uint64_t kPrTimeSystemWindowsFileTimeEpoch = 264384000000000;
 // below it. A time before the epoch of the system time is its epoch.
 PrTimeSystem prTimeSystemFromUnix(int64_t seconds, uint32_t nanoseconds);
 
+// Returns `time` in whole seconds since the Unix epoch, rounded down.
+int64_t prTimeSystemToUnixSeconds(PrTimeSystem time);
+
 // Returns the system time of a Windows FILETIME, whose two halves `fileTime` holds as one number.
 PrTimeSystem prTimeSystemFromWindowsFileTime(uint64_t fileTime);
 
@@ -74,10 +78,6 @@ double prTimeSystemToUnixMilliseconds(PrTimeSystem time);
 // Returns the time from `start` to `end`, two system times, in milliseconds, which is negative if `end` is before
 // `start`.
 double prTimeSystemMilliseconds(PrTimeSystem start, PrTimeSystem end);
-
-// Returns the offset of the local time zone from UTC at `time`, in seconds, which the local time is ahead of UTC. The
-// offset includes daylight saving time if it is in effect at that time.
-int32_t prTimeLocalOffsetSeconds(PrTimeSystem time);
 
 #if defined(__cplusplus)
 }

@@ -21,6 +21,7 @@
 #include "pr/string_ops.h"
 #include "pr/text_buffer.h"
 #include "pr/time.h"
+#include "pr/time_zones.h"
 #include "pr/unicode.h"
 #include "pr/utf8.h"
 #include "pr/vmem.h"
@@ -2068,6 +2069,7 @@ void jsHeapInit(JsHeap* heap) {
     heap->nativeStackSize = kJsNativeStackSize;
     heap->maxStringLength = kJsMaxStringLength;
     heap->maxRegexBacktrackBytes = kPrRegexMaxBacktrackBytes;
+    heap->localZone = PrTimeZone_UTC;
     heap->collectionThreshold = kCollectionInterval;
     heap->bytesAtCollection = prMemoryThreadAllocated();
     heap->bytesAtFull = heap->bytesAtCollection;

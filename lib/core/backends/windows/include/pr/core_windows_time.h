@@ -19,9 +19,8 @@ uint64_t prCoreWindowsTimePerfNanoseconds(uint64_t ticks);
 double prCoreWindowsTimePerfMilliseconds(uint64_t ticks);
 double prCoreWindowsTimeMonotonicMilliseconds(void);
 
-// Implement prTimeSystemNow and prTimeLocalOffsetSeconds. The local time zone is the system's active time zone.
+// Implements prTimeSystemNow, by the system time that GetSystemTimePreciseAsFileTime reads.
 PrTimeSystem prCoreWindowsTimeSystemNow(void);
-int32_t prCoreWindowsTimeLocalOffsetSeconds(PrTimeSystem time);
 
 #if defined(__cplusplus)
 }

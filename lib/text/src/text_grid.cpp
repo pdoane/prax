@@ -6,7 +6,7 @@
 #include "pr/alloc.h"
 #include "pr/assert.h"
 #include "pr/float.h"
-#include "pr/locale_common.h"
+#include "pr/locale.h"
 #include "pr/memory.h"
 #include "pr/raw_array.h"
 #include "pr/text_shaping.h"

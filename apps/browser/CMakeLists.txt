@@ -4,12 +4,14 @@
 add_library(browser_model STATIC address.cpp favorites.cpp frame_state.cpp history.cpp profile.cpp statistics.cpp
                                    tab_info.cpp)
 target_include_directories(browser_model PUBLIC ${PROJECT_SOURCE_DIR})
-target_link_libraries(browser_model PUBLIC prax::app prax::draw prax::json prax::layout prax::studio_kit prax::core_cpp
+target_link_libraries(browser_model PUBLIC prax::app prax::date_time prax::draw prax::json prax::layout
+                                           prax::studio_kit prax::core_cpp
                                     PRIVATE prax::url pr_warnings)
 
 pr_app(browser main.cpp browser.cpp chrome.cpp commands.cpp icons.cpp tab.cpp)
 target_link_libraries(browser PRIVATE prax::compress_select prax::image_select prax::gpu_select prax::draw_select
-                                      prax::app_select prax::texture browser_model
+                                      prax::app_select prax::texture prax::date_time browser_model
+                                      prax::locale
                                       prax::app
                                       prax::html_js prax::svg
                                       prax::studio_kit prax::studio_command prax::ui

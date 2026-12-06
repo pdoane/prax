@@ -25,14 +25,15 @@ if (APPLE OR WIN32)
                                                   prax::draw_select draw_compare draw_renderers
                                                   suite_render prax::text
                                                   prax::app prax::lottie prax::font
-                                           PRIVATE capture_fetcher prax::core_cpp prax::gpu prax::json prax::html
+                                           PRIVATE capture_fetcher prax::core_cpp
+                                                   prax::gpu prax::json prax::html
                                                    prax::css
                                                    prax::dom prax::layout prax::html_js
                                                    prax::fetch prax::fetch_select prax::net prax::http prax::tls
                                                    prax::storage prax::font_bundle prax::compress prax::image
                                                    pr_warnings)
     target_link_libraries(viewer_documents PRIVATE prax::font_select)
-    target_link_libraries(viewer_documents PUBLIC prax::text_select)
+    target_link_libraries(viewer_documents PUBLIC prax::text_select PRIVATE prax::date_time)
     target_link_libraries(viewer_documents PRIVATE prax::tls_select)
     target_link_libraries(viewer_documents PRIVATE prax::net_select)
     target_link_libraries(viewer_documents PRIVATE prax::http_select)

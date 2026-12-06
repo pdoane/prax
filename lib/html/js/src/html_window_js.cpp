@@ -16,6 +16,7 @@
 #include "pr/js_serialize.h"
 #include "pr/random.h"
 #include "pr/raw_string.h"
+#include "pr/string_ops.h"
 #include "pr/thread.h"
 #include "pr/webidl_js.h"
 #include "pr/webidl_js_binding.h"
@@ -35,16 +36,15 @@ namespace {
 constexpr uint32_t kInternalHistoryState = 0;
 constexpr uint32_t kInternalHistoryGeneration = 1;
 
-// The internal values of a Navigator's wrapper: its [SameObject] members.
+// The internal values of a Navigator's wrapper: its [SameObject] members, and its languages, with the text of the
+// user's languages that they hold (prHtmlNavigatorLanguages).
 constexpr uint32_t kInternalUserActivation = 0;
 constexpr uint32_t kInternalPreferences = 1;
 constexpr uint32_t kInternalLanguages = 2;
+constexpr uint32_t kInternalLanguagesText = 3;
 
 // The internal value of a PopStateEvent's wrapper: its state.
 constexpr uint32_t kInternalPopState = kPrDomJsInternalCount;
-
-// The language of the user (html/#dom-navigator-language), which is also the whole of navigator.languages.
-constexpr JsName kNavigatorLanguage = "en-US";
 
 HtmlJsRealm* realmOf(void* PR_NULLABLE context) {
     return static_cast<HtmlJsRealm*>(context);
@@ -471,18 +471,54 @@ bool navigatorAppVersion(void* PR_NULLABLE context, PrJsCall* call) {
     return window != nullptr && prJsCallReturn(call, takeText(prJsCallRealm(call), prHtmlNavigatorAppVersion(window)));
 }
 
-// languages (html/#dom-navigator-languages): the same frozen array each time.
+// Calls `each` with each of the user's languages, which the window joins by commas, most preferred first.
+template <typename Each>
+void forEachLanguage(PrStringView languages, Each each) {
+    size_t start = 0;
+    while (start < languages.size) {
+        size_t end = start;
+        while (end < languages.size && languages.data[end] != ',')
+            ++end;
+        if (end > start)
+            each(prStringSlice(languages, start, end - start));
+        start = end + 1;
+    }
+}
+
+// language (html/#dom-navigator-language): the user's most preferred language.
+bool navigatorLanguage(void* PR_NULLABLE context, PrJsCall* call) {
+    (void)context;
+    PrHtmlWindow* window = thisViewWindow(call, &kNavigatorClass);
+    if (window == nullptr)
+        return false;
+    PrStringView first = {};
+    forEachLanguage(prHtmlNavigatorLanguages(window), [&](PrStringView language) {
+        if (first.data == nullptr)
+            first = language;
+    });
+    return prJsCallReturn(call, text(prJsCallRealm(call), first.data != nullptr ? first : PrStringView("en-US")));
+}
+
+// languages (html/#dom-navigator-languages): a frozen array of the user's languages, the same one until they change.
 bool navigatorLanguages(void* PR_NULLABLE context, PrJsCall* call) {
     (void)context;
-    if (thisViewWindow(call, &kNavigatorClass) == nullptr)
+    PrHtmlWindow* window = thisViewWindow(call, &kNavigatorClass);
+    if (window == nullptr)
         return false;
+    PrStringView languages = prHtmlNavigatorLanguages(window);
     PrJsObject* wrapper = prJsCallThisWrapper(call);
-    PrJsValue value = jsSameObject(wrapper, kInternalLanguages, [&](PrJsRealm* home) {
+    PrJsValue held = prJsWrapperInternal(wrapper, kInternalLanguagesText);
+    PrJsValue value = prJsWrapperInternal(wrapper, kInternalLanguages);
+    if (prJsValueIsUndefined(value) || prJsStringView(held) != languages) {
+        PrJsRealm* home = prJsWrapperRealm(wrapper);
+        PR_ASSERT(home != nullptr);
         PrJsObject* array = prJsObjectCreateArray(home);
-        prJsArrayPush(array, text(home, kNavigatorLanguage.view()));
+        forEachLanguage(languages, [&](PrStringView language) { prJsArrayPush(array, text(home, language)); });
         prJsObjectFreeze(home, array);
-        return prJsObjectValue(array);
-    });
+        value = prJsObjectValue(array);
+        prJsWrapperSetInternal(wrapper, kInternalLanguages, value);
+        prJsWrapperSetInternal(wrapper, kInternalLanguagesText, text(home, languages));
+    }
     return prJsCallReturn(call, value);
 }
 
@@ -992,7 +1028,7 @@ constexpr PrJsMember kNavigatorMembers[] = {
     jsAttribute("userAgent", navigatorString<prHtmlNavigatorUserAgent>),
     jsAttribute("vendor", navigatorString<prHtmlNavigatorVendor>),
     jsAttribute("vendorSub", navigatorFixed<"">),
-    jsAttribute("language", navigatorFixed<kNavigatorLanguage>),
+    jsAttribute("language", navigatorLanguage),
     jsAttribute("languages", navigatorLanguages),
     jsAttribute("onLine", navigatorFlag<true>),
     jsAttribute("userActivation", navigatorView<&kUserActivationClass, kInternalUserActivation>),

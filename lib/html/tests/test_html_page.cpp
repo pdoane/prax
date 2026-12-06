@@ -659,6 +659,55 @@ TEST_CASE("a page is visible until its host hides it, and its document then fire
     prHtmlPageDestroy(page);
 }
 
+TEST_CASE("a window reports en-US until its host sets the user's languages, and fires languagechange as they change") {
+    PrHtmlPage* page = prHtmlPageCreate(nullptr);
+    CHECK(prHtmlPageLoad(page, "<p>text</p>", "about:blank", nullptr) == PrStatus_Ok);
+    PrHtmlWindow* window = prHtmlPageWindow(page);
+    CHECK(prHtmlNavigatorLanguages(window) == "en-US");
+    int heard = 0;
+    PrDomEventListener listener{
+        .invoke = [](void* context, PrDomEvent*) { ++*static_cast<int*>(context); },
+        .context = &heard,
+    };
+    prDomEventTargetAddEventListener(prHtmlWindowAsEventTarget(window), "languagechange", &listener, nullptr);
+    // The host's first languages are what the user prefers from the start, and change nothing that a script saw.
+    prHtmlPageSetLanguages(page, "fr-CA,en-US");
+    CHECK(prHtmlNavigatorLanguages(window) == "fr-CA,en-US");
+    runTasks(page);
+    CHECK(heard == 0);
+    prHtmlPageSetLanguages(page, "de");
+    CHECK(prHtmlNavigatorLanguages(window) == "de");
+    CHECK(heard == 0);
+    runTasks(page);
+    CHECK(heard == 1);
+    prHtmlPageSetLanguages(page, "de");
+    runTasks(page);
+    CHECK(heard == 1);
+    prHtmlPageDestroy(page);
+}
+
+TEST_CASE("a frame attached before its host sets the user's languages takes them as its parent does") {
+    PrHtmlPage* page = prHtmlPageCreate(nullptr);
+    CHECK(prHtmlPageLoad(page, "<iframe></iframe>", "about:blank", nullptr) == PrStatus_Ok);
+    PrHtmlWindow* frame = prHtmlWindowFrame(prHtmlPageWindow(page), 0);
+    REQUIRE(frame != nullptr);
+    CHECK(prHtmlNavigatorLanguages(frame) == "en-US");
+    int heard = 0;
+    PrDomEventListener listener{
+        .invoke = [](void* context, PrDomEvent*) { ++*static_cast<int*>(context); },
+        .context = &heard,
+    };
+    prDomEventTargetAddEventListener(prHtmlWindowAsEventTarget(frame), "languagechange", &listener, nullptr);
+    prHtmlPageSetLanguages(page, "fr-CA");
+    CHECK(prHtmlNavigatorLanguages(frame) == "fr-CA");
+    runTasks(page);
+    CHECK(heard == 0);
+    prHtmlPageSetLanguages(page, "de");
+    runTasks(page);
+    CHECK(heard == 1);
+    prHtmlPageDestroy(page);
+}
+
 TEST_CASE("a media element keeps its state and track lists without a window, in their initial state") {
     PrHtmlPage* page = prHtmlPageCreate(nullptr);
     CHECK(prHtmlPageLoad(page, "<video id=v src=a.mp4></video>", "about:blank", nullptr) == PrStatus_Ok);

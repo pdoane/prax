@@ -23,6 +23,7 @@ add_subdirectory(exr)
 add_subdirectory(prax)
 add_subdirectory(test262)
 add_subdirectory(decode_compare)
+add_subdirectory(intl)
 # FreeType is in the build when a font backend or the font tests need it.
 if (TARGET freetype)
     add_subdirectory(font)

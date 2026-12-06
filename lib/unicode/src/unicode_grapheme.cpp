@@ -136,6 +136,29 @@ bool wordKeeps(PrUnicodeWordBreak earlier, PrUnicodeWordBreak before, PrUnicodeW
     return false;                                                   // WB999
 }
 
+bool isParagraphSeparator(PrUnicodeSentenceBreak b) {
+    return b == PrUnicodeSentenceBreak_Sep || b == PrUnicodeSentenceBreak_CR || b == PrUnicodeSentenceBreak_LF;
+}
+
+bool isTerm(PrUnicodeSentenceBreak b) {
+    return b == PrUnicodeSentenceBreak_ATerm || b == PrUnicodeSentenceBreak_STerm;
+}
+
+// Returns whether a lowercase letter follows from byte `at` of `text`, past the code points that are no letter, no
+// paragraph separator and no terminal (SB8).
+bool lowerFollows(PrStringView text, size_t at) {
+    while (at < text.size) {
+        uint32_t codePoint = 0;
+        at += prUtf8Decode(text, at, &codePoint);
+        PrUnicodeSentenceBreak b = prUnicodeSentenceBreak(codePoint);
+        if (b == PrUnicodeSentenceBreak_Lower)
+            return true;
+        if (b == PrUnicodeSentenceBreak_OLetter || b == PrUnicodeSentenceBreak_Upper || isParagraphSeparator(b) || isTerm(b))
+            return false;
+    }
+    return false;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -206,6 +229,75 @@ size_t prUnicodeWordNext(PrStringView text, size_t at) {
             break;
         regional = b == PrUnicodeWordBreak_RegionalIndicator ? regional + 1 : 0;
         earlier = before;
+        before = b;
+        raw = b;
+        at += length;
+    }
+    return at;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Sentences
+
+size_t prUnicodeSentenceNext(PrStringView text, size_t at) {
+    if (at >= text.size)
+        return text.size;
+    uint32_t codePoint = 0;
+    at += prUtf8Decode(text, at, &codePoint);
+    PrUnicodeSentenceBreak raw = prUnicodeSentenceBreak(codePoint);
+    // The last class that is no Extend or Format, the class before the terminal that ends the text so far, the terminal
+    // of the suffix SATerm Close* Sp*, if the text so far ends in one, and whether its spaces have begun.
+    PrUnicodeSentenceBreak before = raw;
+    PrUnicodeSentenceBreak beforeTerm = PrUnicodeSentenceBreak_Other;
+    PrUnicodeSentenceBreak term = isTerm(raw) ? raw : PrUnicodeSentenceBreak_Other;
+    bool spaces = false;
+    while (at < text.size) {
+        uint32_t next = 0;
+        uint32_t length = prUtf8Decode(text, at, &next);
+        PrUnicodeSentenceBreak b = prUnicodeSentenceBreak(next);
+        if (raw == PrUnicodeSentenceBreak_CR && b == PrUnicodeSentenceBreak_LF) {
+            raw = b;                                                // SB3
+            at += length;
+            continue;
+        }
+        if (isParagraphSeparator(raw))
+            break;                                                  // SB4
+        if (b == PrUnicodeSentenceBreak_Extend || b == PrUnicodeSentenceBreak_Format) {
+            raw = b;                                                // SB5
+            at += length;
+            continue;
+        }
+        bool keep = true;
+        if (before == PrUnicodeSentenceBreak_ATerm && b == PrUnicodeSentenceBreak_Numeric) {
+            keep = true;                                            // SB6
+        } else if (before == PrUnicodeSentenceBreak_ATerm && b == PrUnicodeSentenceBreak_Upper &&
+                (beforeTerm == PrUnicodeSentenceBreak_Upper || beforeTerm == PrUnicodeSentenceBreak_Lower)) {
+            keep = true;                                            // SB7
+        } else if (term == PrUnicodeSentenceBreak_ATerm && lowerFollows(text, at)) {
+            keep = true;                                            // SB8
+        } else if (isTerm(term) && (b == PrUnicodeSentenceBreak_SContinue || isTerm(b))) {
+            keep = true;                                            // SB8a
+        } else if (isTerm(term) && !spaces && (b == PrUnicodeSentenceBreak_Close || b == PrUnicodeSentenceBreak_Sp ||
+                isParagraphSeparator(b))) {
+            keep = true;                                            // SB9
+        } else if (isTerm(term) && (b == PrUnicodeSentenceBreak_Sp || isParagraphSeparator(b))) {
+            keep = true;                                            // SB10
+        } else if (isTerm(term)) {
+            keep = false;                                           // SB11
+        }
+        if (!keep)
+            break;
+        if (isTerm(b)) {
+            beforeTerm = before;
+            term = b;
+            spaces = false;
+        } else if (isTerm(term) && b == PrUnicodeSentenceBreak_Close && !spaces) {
+            // The suffix goes on with its closing punctuation.
+        } else if (isTerm(term) && b == PrUnicodeSentenceBreak_Sp) {
+            spaces = true;
+        } else if (!(isTerm(term) && isParagraphSeparator(b))) {
+            term = PrUnicodeSentenceBreak_Other;
+        }
         before = b;
         raw = b;
         at += length;

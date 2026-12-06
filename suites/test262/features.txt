@@ -4,11 +4,12 @@
 $262.agent
     Waits on agents that run on threads of their own, each with its heap, which the harness does not start.
 
+Intl.Era-monthcode
+Temporal
+    Waits on Temporal. Intl.Era-monthcode is the eras and month codes of Temporal's calendars.
+
 ShadowRealm
     Waits on ShadowRealm, a proposal that the standard has not taken yet.
-
-Temporal
-    Waits on Intl, whose time zone database Temporal's zoned times read.
 
 await-dictionary
     Waits on await dictionaries (Promise.allKeyed), a proposal that the standard has not taken yet.

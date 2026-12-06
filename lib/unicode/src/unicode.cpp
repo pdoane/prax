@@ -3,7 +3,9 @@
 
 #include "pr/unicode.h"
 
-#include "pr/locale_full.h"
+#include "pr/ascii.h"
+#include "pr/locale.h"
+#include "pr/text_buffer.h"
 #include "pr/utf8.h"
 
 namespace pr_impl {
@@ -149,5 +151,25 @@ uint32_t prUnicodeMapCase(PrStringView text, size_t at, PrUnicodeCase target, Pr
             return prUnicodeLowercase(codePoint, out);
         case PrUnicodeCase_Upper: return prUnicodeUppercase(codePoint, out);
         default: return prUnicodeTitlecase(codePoint, out);
+    }
+}
+
+void prUnicodeAppendCase(PrStringView text, PrUnicodeCase target, PrLanguage language, PrTextBuffer* out) {
+    // ASCII maps by itself, but for the letters i and j, whose mappings Lithuanian, Turkish and Azerbaijani tailor.
+    bool tailored = language == PrLanguage_Lt || language == PrLanguage_Tr || language == PrLanguage_Az;
+    for (size_t at = 0; at < text.size;) {
+        char c = text.data[at];
+        char letter = prAsciiLower(c);
+        if (uint8_t(c) < 0x80 && (!tailored || (letter != 'i' && letter != 'j'))) {
+            prTextBufferAppendChar(out, target == PrUnicodeCase_Lower ? prAsciiLower(c) : prAsciiUpper(c));
+            ++at;
+            continue;
+        }
+        uint32_t mapped[kPrUnicodeCaseMaxCodePoints];
+        uint32_t count = prUnicodeMapCase(text, at, target, language, mapped);
+        for (uint32_t i = 0; i < count; ++i)
+            prTextBufferAppendWtf8CodePoint(out, mapped[i]);
+        uint32_t codePoint = 0;
+        at += prWtf8Decode(text, at, &codePoint);
     }
 }

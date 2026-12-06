@@ -2,7 +2,8 @@
 """Runs lib/unicode against the conformance files of the Unicode Character Database and of UTS #46.
 
 Each part of the suite is one file of the `unicode` checkout, at the version that lib/unicode's tables are generated
-from: BidiTest, BidiCharacterTest, NormalizationTest, LineBreakTest, GraphemeBreakTest, WordBreakTest and IdnaTestV2.
+from: BidiTest, BidiCharacterTest, NormalizationTest, LineBreakTest, GraphemeBreakTest, WordBreakTest,
+SentenceBreakTest and IdnaTestV2.
 The unicode_conformance harness runs every case of a file and answers with the cases that disagree, so a case's key,
 <file>:<index>, counts the cases in the harness's order. A case is a line of the file, except that a BidiTest line is a
 case in each paragraph direction that it lists, and NormalizationTest goes on past its lines with a case for each code
@@ -18,11 +19,13 @@ import sys
 from tools.suite import corpus
 
 PARTS = ("BidiTest", "BidiCharacterTest", "NormalizationTest", "LineBreakTest", "GraphemeBreakTest", "WordBreakTest",
-         "IdnaTestV2")
+         "SentenceBreakTest", "IdnaTestV2")
 
 
 def run_part(binary, part, path):
-    """Returns the number of cases of a part, and the text of each that disagrees, by its index."""
+    """Returns the number of cases of a part, and the text of each that disagrees, by its index. The harness answers a
+    line of JSON for each case that disagrees, {"case": its index, "text": what it tests}, and then {"cases": the
+    number of cases}."""
     done = subprocess.run([binary, part, path], stdout=subprocess.PIPE)
     if done.returncode != 0:
         sys.exit("%s %s exited %d" % (binary, part, done.returncode))
@@ -50,25 +53,26 @@ def indices(suite, part):
     return named
 
 
-def main():
-    args = corpus.arguments(corpus.binary("unicode_conformance"),
-                            os.path.join(corpus.ROOT, "third_party", "unicode")).parse_args()
-    suite = corpus.Data("unicode")
-    parts = [part for part in PARTS if corpus.holds(part, args.match)]
+def run(name, harness, tests, parts, fetch):
+    """Runs a suite whose parts are files of `tests`, each <part>.txt, whose cases `harness` counts and checks as
+    run_part reads it. `fetch` is the checkout that holds the files."""
+    args = corpus.arguments(corpus.binary(harness), tests).parse_args()
+    suite = corpus.Data(name)
+    parts = [part for part in parts if corpus.holds(part, args.match)]
     if not parts:
-        sys.exit("no part of the Unicode suite is selected")
+        sys.exit("no part of the %s suite is selected" % name)
     if args.list:
         for part in parts:
             print("%s  %s" % (part.ljust(18), os.path.join(args.tests, part + ".txt")))
         print("\nThe harness counts the cases of each part as it runs them.")
         return 0
-    corpus.require(args.binary, "unicode")
+    corpus.require(args.binary, name)
     outcome = corpus.Results(args, suite)
     keys = set()
     for part in parts:
         path = os.path.join(args.tests, part + ".txt")
         if not os.path.isfile(path):
-            sys.exit("%s missing; run ./dev.sh fetch unicode" % path)
+            sys.exit("%s missing; run ./dev.sh fetch %s" % (path, fetch))
         # A plain run leaves out a part that a list names whole.
         keys.add(part)
         if args.match is None and suite.left_out(part) is not None:
@@ -88,6 +92,11 @@ def main():
     # The entries of the parts that the run took name cases among those parts' indices.
     outcome.keys = keys if args.match is None else None
     return outcome.finish()
+
+
+def main():
+    return run("unicode", "unicode_conformance", os.path.join(corpus.ROOT, "third_party", "unicode"), PARTS, "unicode")
+
 
 if __name__ == "__main__":
     sys.exit(main())

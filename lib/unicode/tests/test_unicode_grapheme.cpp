@@ -1,4 +1,4 @@
-#include "pr/locale_common.h"
+#include "pr/locale.h"
 #include "pr/unicode.h"
 #include "pr/unicode_grapheme.h"
 

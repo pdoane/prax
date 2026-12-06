@@ -298,28 +298,30 @@ endfunction()
 
 # Adds the doctest binary `target` as a test (pr_add_test), if the host runs it or the build's emulator does, as the
 # simulator's runner does for the build for a UIKit platform's simulator. A build for a UIKit platform's devices only
-# builds it.
+# builds it. Each ENVIRONMENT variable, as <name>=<value>, is set for its run.
 #
-#   pr_add_tests(<target>)
+#   pr_add_tests(<target> [ENVIRONMENT <name>=<value>...])
 function(pr_add_tests target)
+    cmake_parse_arguments(PARSE_ARGV 1 TESTS "" "" "ENVIRONMENT")
     if (NOT PR_UIKIT OR CMAKE_CROSSCOMPILING_EMULATOR)
-        pr_add_test(${target} KIND doctest COMMAND ${target})
+        pr_add_test(${target} KIND doctest COMMAND ${target} ENVIRONMENT ${TESTS_ENVIRONMENT})
     endif()
 endfunction()
 
 # One test binary per module, named after it, which links the module, the toolkit and the tests' main(). The module is
-# a library of the engine, or a library of test support. It runs as pr_add_tests registers it.
+# a library of the engine, or a library of test support. It runs as pr_add_tests registers it, with its ENVIRONMENT.
 #
-#   pr_module_tests(<module> <source>...)
+#   pr_module_tests(<module> <source>... [ENVIRONMENT <name>=<value>...])
 function(pr_module_tests module)
-    add_executable(${module}_tests ${ARGN})
+    cmake_parse_arguments(PARSE_ARGV 1 MODULE "" "" "ENVIRONMENT")
+    add_executable(${module}_tests ${MODULE_UNPARSED_ARGUMENTS})
     if (TARGET prax::${module})
         set(tested prax::${module})
     else()
         set(tested ${module})
     endif()
     target_link_libraries(${module}_tests PRIVATE ${tested} prax::core_cpp test_main pr_warnings)
-    pr_add_tests(${module}_tests)
+    pr_add_tests(${module}_tests ENVIRONMENT ${MODULE_ENVIRONMENT})
 endfunction()
 
 # A module's tests that need a web page, such as those that draw through a page's canvases or on its WebGPU: on the web,

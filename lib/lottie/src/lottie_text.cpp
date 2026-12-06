@@ -11,7 +11,7 @@
 
 #include "pr/ascii.h"
 #include "pr/float.h"
-#include "pr/locale_common.h"
+#include "pr/locale.h"
 #include "pr/search.h"
 #include "pr/sort.h"
 #include "pr/string_ops.h"

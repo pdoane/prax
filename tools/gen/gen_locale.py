@@ -5,16 +5,17 @@ Reads these sources, each from its authority and at a pinned version (./dev.sh f
 
     the IANA Language Subtag Registry and ISO 639-3's code table, as CLDR keeps them
     CLDR's likely subtags, populations, parent locales and each locale's delimiters
-    UAX #31's Table 5, the scripts in modern use
+    CLDR's BCP 47 data, the keys and types of the -u- extension
+    CLDR's script metadata, the direction of each script
     tools/gen/language/opentype.txt, the OpenType language system and script tag registries as this generator last read
         them (--refresh), because Microsoft does not publish them at a versioned URL
 
 and emits:
 
-    lib/locale/include/pr/locale.h          the types and functions, and every script
-    lib/locale/include/pr/locale_common.h   every region, and the languages most used
-    lib/locale/include/pr/locale_full.h     every language
+    lib/locale/include/pr/locale.h          the types and functions, every script and region, and the named languages
+    lib/locale/include/pr/locale_preferences.h  the values of the -u- keywords that services read
     lib/locale/src/locale_data.h, .cpp      the tables that lib/locale/src/locale.cpp resolves tags with
+    lib/locale/src/locale_id_data.h, .cpp   the aliases that identifiers are canonicalized by, and the keywords' types
 
 --check compares the OpenType languages of each language with HarfBuzz's table, which is not a source, and reports
 where they differ.
@@ -25,6 +26,7 @@ Usage: python3 -m tools.gen.gen_locale [--refresh] [--check]
 import argparse
 import collections
 import datetime
+import functools
 import html
 import os
 import re
@@ -41,24 +43,28 @@ ISO_639_3 = os.path.join(CLDR_DATA, "iso-639-3.tab")
 LIKELY = os.path.join(CLDR, "common", "supplemental", "likelySubtags.xml")
 SUPPLEMENTAL = os.path.join(CLDR, "common", "supplemental", "supplementalData.xml")
 MAIN = os.path.join(CLDR, "common", "main")
-UAX31 = os.path.join(ROOT, "third_party", "unicode", "tr31-45.html")
+BCP47 = os.path.join(CLDR, "common", "bcp47")
 OPENTYPE = os.path.join(ROOT, "tools", "gen", "language", "opentype.txt")
 HARFBUZZ_TAGS = os.path.join(ROOT, "third_party", "harfbuzz", "src", "hb-ot-tag-table.hh")
 
 OPENTYPE_LANGUAGES_URL = "https://learn.microsoft.com/en-us/typography/opentype/spec/languagetags"
 OPENTYPE_SCRIPTS_URL = "https://learn.microsoft.com/en-us/typography/opentype/spec/scripttags"
 
-# The minimum number of people that CLDR must count as using a language for pr/locale_common.h to name it.
-COMMON_POPULATION = 50_000_000
+# The languages that are used most, chosen by hand. As a rough guide: those with tens of millions of people using them,
+# the most used language of each script in modern use, and ISO 639's special codes. Code outside the engine relies on
+# these, such as the font coverage suite (tools/suite/font_coverage.py).
+COMMON_LANGUAGES = (
+    "am", "ar", "arz", "bn", "bo", "de", "dv", "el", "en", "es", "fa", "fil", "fr", "gu", "he", "hi", "hy", "id",
+    "it", "ja", "jv", "ka", "km", "kn", "ko", "lah", "lo", "mis", "ml", "mr", "mul", "my", "or", "pa", "ps", "pt",
+    "ru", "si", "sw", "ta", "te", "th", "tr", "und", "ur", "vi", "wuu", "yue", "zh", "zxx",
+)
 
-# ISO 15924's special codes, numbered 990 to 999: inherited, emoji, mathematical notation, symbols, unwritten,
-# undetermined (Common) and unknown.
-SPECIAL_SCRIPTS = {"Zinh", "Zsye", "Zmth", "Zsym", "Zxxx", "Zyyy", "Zzzz"}
+# The other languages that the engine branches on, such as for their casing.
+ENGINE_LANGUAGES = ("az", "lt")
 
-# Scripts that are written together, mapped to the combined codes that a language's likely script uses for them
-# (ISO 15924's Jpan, Kore, Hans and Hant).
-COMBINED = {"Hani": ("Hans", "Hant", "Jpan", "Kore"), "Hira": ("Jpan",), "Kana": ("Jpan",), "Hang": ("Kore",),
-            "Bopo": ("Hant",)}
+# The languages that pr/locale.h names. They take the lowest values, in the order of their subtags, so that a value
+# changes only when this list does; every other language follows, numbered by the data.
+NAMED_LANGUAGES = tuple(sorted(COMMON_LANGUAGES + ENGINE_LANGUAGES))
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -90,7 +96,7 @@ def registry_date(path=REGISTRY):
 class Registry:
     """The parts of the registry that the engine names: every language, script and region except the private-use
     ranges, each deprecated subtag that has a preferred value, as an alias of that value, extlangs, and the tags
-    registered whole."""
+    registered whole. The languages are in the order of their values: NAMED_LANGUAGES, then the rest by subtag."""
 
     def __init__(self, records):
         self.date = None
@@ -136,7 +142,9 @@ class Registry:
                     self.whole[tag] = preferred
         # Zzzz (Unknown) is first, so that zeroed storage is an unknown script.
         self.scripts.sort(key=lambda code: (code != "Zzzz", code))
-        self.languages.sort()
+        named = set(NAMED_LANGUAGES)
+        assert named <= set(self.languages), sorted(named - set(self.languages))
+        self.languages.sort(key=lambda subtag: (subtag not in named, subtag))
         self.regions.sort()
         self.language_index = {s: i + 1 for i, s in enumerate(self.languages)}
         self.script_index = {s: i for i, s in enumerate(self.scripts)}
@@ -245,18 +253,139 @@ def delimiters():
         out[name[:-4]] = marks
     return out
 
+def bcp47_types(key):
+    """Returns the types of the -u- extension's `key` that CLDR's BCP 47 data defines and does not deprecate, sorted, as
+    (type, description)."""
+    for name in sorted(os.listdir(BCP47)):
+        with open(os.path.join(BCP47, name), encoding="utf-8") as f:
+            text = f.read()
+        found = re.search(r'<key name="%s"[^>]*>(.*?)</key>' % re.escape(key), text, re.S)
+        if not found:
+            continue
+        types = []
+        for attributes in re.findall(r"<type ([^>]*?)/?>", found.group(1)):
+            fields = dict(re.findall(r'(\w+)="([^"]*)"', attributes))
+            if fields.get("deprecated") != "true":
+                types.append((fields["name"], html.unescape(fields.get("description", ""))))
+        return sorted(types)
+    raise SystemExit("CLDR's BCP 47 data has no key %s" % key)
 
-# ----------------------------------------------------------------------------------------------------------------------
-# UAX #31
 
-def recommended_scripts():
-    """Returns the scripts in UAX #31's Table 5, the scripts in modern use, except Common and Inherited."""
-    with open(UAX31, encoding="utf-8") as f:
-        text = f.read()
-    at = text.index('name="Table_Recommended_Scripts"')
-    body = text[at:text.index("</table>", text.index("<table", at))]
-    codes = re.findall(r"\\p\{script=([A-Z][a-z]{3})\}", body)
-    return [c for c in codes if c not in ("Zyyy", "Zinh")]
+# The forms of the subtags of a Unicode BCP 47 locale identifier (UTS #35, "Unicode Language and Locale Identifiers").
+LANGUAGE_SUBTAG = r"[a-z]{2,3}|[a-z]{5,8}"
+SCRIPT_SUBTAG = r"[a-z]{4}"
+REGION_SUBTAG = r"[a-z]{2}|[0-9]{3}"
+VARIANT_SUBTAG = r"[a-z0-9]{5,8}|[0-9][a-z0-9]{3}"
+TYPE_SUBTAG = r"[a-z0-9]{3,8}"
+
+
+def language_id(text):
+    """Returns a CLDR or BCP 47 language identifier, lowercase and joined by hyphens, as (language, script, region,
+    variants), or None if it is not a well-formed unicode_language_id in BCP 47 form."""
+    parts = text.lower().replace("_", "-").split("-")
+    if not re.fullmatch(LANGUAGE_SUBTAG, parts[0]):
+        return None
+    at = 1
+    script = region = None
+    if at < len(parts) and re.fullmatch(SCRIPT_SUBTAG, parts[at]):
+        script = parts[at]
+        at += 1
+    if at < len(parts) and re.fullmatch(REGION_SUBTAG, parts[at]):
+        region = parts[at]
+        at += 1
+    variants = parts[at:]
+    if not all(re.fullmatch(VARIANT_SUBTAG, v) for v in variants) or len(set(variants)) != len(variants):
+        return None
+    return parts[0], script, region, sorted(variants)
+
+
+def join_id(language, script, region, variants):
+    return "-".join([language] + [p for p in (script, region) if p] + list(variants))
+
+
+def cldr_aliases(element):
+    """Returns the (type, replacement) pairs of each alias `element` of CLDR's supplemental metadata."""
+    with open(os.path.join(CLDR, "common", "supplemental", "supplementalMetadata.xml"), encoding="utf-8") as f:
+        text = re.sub(r"<!--.*?-->", "", f.read(), flags=re.S)
+    return re.findall(r'<%s type="([^"]+)" replacement="([^"]*)"' % element, text)
+
+
+def identifier_aliases():
+    """Returns the aliases that UTS #35's canonicalization replaces subtags by, lowercase, each a sorted list of
+    (alias, replacement): the language rules, whose alias and replacement are language identifiers; the regions, whose
+    replacement is a list of regions split by spaces; the scripts and the variants; and the subdivisions, whose
+    replacement is the first that CLDR lists, as a -u-rg or -u-sd value. An alias that cannot occur in a well-formed
+    identifier is left out."""
+    languages = []
+    for alias, replacement in cldr_aliases("languageAlias"):
+        rule, target = language_id(alias), language_id(replacement)
+        if rule is not None and target is not None:
+            languages.append((join_id(*rule), join_id(*target)))
+    regions = []
+    for alias, replacement in cldr_aliases("territoryAlias"):
+        targets = replacement.lower().split()
+        if re.fullmatch(REGION_SUBTAG, alias.lower()) and targets and all(re.fullmatch(REGION_SUBTAG, t)
+                                                                           for t in targets):
+            regions.append((alias.lower(), " ".join(targets)))
+    scripts = [(a.lower(), r.lower()) for a, r in cldr_aliases("scriptAlias")
+               if re.fullmatch(SCRIPT_SUBTAG, a.lower()) and re.fullmatch(SCRIPT_SUBTAG, r.lower())]
+    variants = [(a.lower(), r.lower()) for a, r in cldr_aliases("variantAlias")
+                if re.fullmatch(VARIANT_SUBTAG, a.lower()) and re.fullmatch(VARIANT_SUBTAG, r.lower())]
+    subdivisions = []
+    for alias, replacement in cldr_aliases("subdivisionAlias"):
+        first = replacement.lower().split()[0]
+        # A subdivision that became a region is that region's whole, as -u-rg writes it (UTS #35, "Region Override").
+        if re.fullmatch(r"[a-z]{2}", first):
+            first += "zzzz"
+        if re.fullmatch(TYPE_SUBTAG, alias.lower()) and re.fullmatch(TYPE_SUBTAG, first):
+            subdivisions.append((alias.lower(), first))
+    return [sorted(set(table)) for table in (languages, regions, scripts, variants, subdivisions)]
+
+
+def keyword_aliases():
+    """Returns the aliases of the values of the -u- and -t- keywords that CLDR's BCP 47 data defines, as a sorted list
+    of (key, alias, value): a deprecated type to its preferred type, and each alias of a type that is a well-formed
+    value. The values are lowercase, their subtags joined by hyphens."""
+    out = {}
+    for name in sorted(os.listdir(BCP47)):
+        with open(os.path.join(BCP47, name), encoding="utf-8") as f:
+            text = re.sub(r"<!--.*?-->", "", f.read(), flags=re.S)
+        for key, body in re.findall(r'<key [^>]*?name="([a-z0-9]{2})"[^>]*>(.*?)</key>', text, re.S):
+            for attributes in re.findall(r"<type ([^>]*?)/?>", body):
+                fields = dict(re.findall(r'(\w+)="([^"]*)"', attributes))
+                type_ = fields["name"]
+                if not re.fullmatch(r"(%s)(-(%s))*" % (TYPE_SUBTAG, TYPE_SUBTAG), type_):
+                    continue
+                value = type_
+                if fields.get("deprecated") == "true":
+                    if "preferred" not in fields:
+                        continue
+                    value = fields["preferred"].lower()
+                    out[(key, type_)] = value
+                for alias in fields.get("alias", "").split():
+                    alias = alias.lower()
+                    if alias != value and re.fullmatch(r"(%s)(-(%s))*" % (TYPE_SUBTAG, TYPE_SUBTAG), alias):
+                        if out.get((key, alias), value) != value:
+                            raise SystemExit("-u-%s-%s aliases both %s and %s" % (key, alias, out[(key, alias)],
+                                                                                  value))
+                        out[(key, alias)] = value
+    return sorted((key, alias, value) for (key, alias), value in out.items())
+
+
+@functools.lru_cache(maxsize=None)
+def script_directions():
+    """Returns the direction of each script that CLDR's script metadata knows, as a PrScriptDirection: 1 for left to
+    right and 2 for right to left."""
+    out = {}
+    with open(os.path.join(CLDR, "common", "properties", "scriptMetadata.txt"), encoding="utf-8") as f:
+        for line in f:
+            fields = [field.strip() for field in line.split("#", 1)[0].split(";")]
+            if len(fields) > 6 and fields[6] in ("YES", "NO"):
+                out[fields[0]] = 2 if fields[6] == "YES" else 1
+    return out
+
+
+@functools.lru_cache(maxsize=None)
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -573,24 +702,6 @@ class Model:
                 return (language if language != "und" else match[0], script or match[1], region or match[2])
         return (language, script, region)
 
-    def common_languages(self):
-        """Returns the languages that pr/locale_common.h names: those that CLDR counts at least COMMON_POPULATION
-        people as using, and the most used language of each script that UAX #31 recommends. A script that is written
-        together with others counts as their combination."""
-        used = collections.Counter()
-        for tag, people in self.used.items():
-            language = self.reg.language(tag)
-            if language is not None:
-                used[language] += people
-        common = {language for language, people in used.items() if people >= COMMON_POPULATION}
-        for script in recommended_scripts():
-            scripts = COMBINED.get(script, (script,))
-            speakers = [(people, language) for language, people in used.items()
-                        if self.maximize(language, None, None)[1] in scripts]
-            if speakers:
-                common.add(max(speakers)[1])
-        return sorted(common)
-
     def quotes(self):
         """Returns the quotation marks of CLDR's root, and the marks of each locale whose marks differ from those of
         its fallback, by maximized locale. Marks are (open, close, inner open, inner close). A locale falls back from
@@ -645,7 +756,7 @@ class Model:
 
 LOCALE = os.path.join(ROOT, "lib", "locale")
 SOURCES = ["the IANA Language Subtag Registry and ISO 639-3 as CLDR keeps them", "CLDR",
-           "UAX #31's Table 5", "tools/gen/language/opentype.txt"]
+           "tools/gen/language/opentype.txt"]
 
 
 def generated():
@@ -656,21 +767,13 @@ def ident(text):
     return text[:1].upper() + text[1:]
 
 
-def common_scripts(m):
-    """Returns the scripts that pr/locale_common.h names: those that UAX #31 recommends, the combinations that they
-    are written in, and ISO 15924's special codes (Common, Inherited, mathematical notation, symbols and emoji, and
-    unwritten text), except Zzzz, which pr/locale.h names."""
-    combined = {c for codes in COMBINED.values() for c in codes} | {"Hrkt"}
-    special = SPECIAL_SCRIPTS - {"Zzzz"}
-    return [c for c in m.reg.scripts if c in set(recommended_scripts()) | combined | special]
-
-
 def public_header(m):
     return [generated(), """
-// Languages, scripts and regions, as BCP 47 language tags name them, and the locales that tags resolve to. Each is a value of a closed set: a language or region the IANA Language
-// Subtag Registry lists, or an ISO 15924 script, but none of their private-use ranges. This header declares their
-// types and functions: pr/locale_common.h names every region and the most used languages and scripts, and
-// pr/locale_full.h names the rest. Every function is thread-safe.
+// Languages, scripts and regions, as BCP 47 language tags name them, and the locales that tags resolve to. Each is a
+// value of a closed set: a language or region the IANA Language Subtag Registry lists, or an ISO 15924 script, but none
+// of their private-use ranges. Every script and region has a name here. The languages that have one are the most used
+// and those the engine branches on; any language is reached by its subtag (prLanguageFromSubtag). Every function is
+// thread-safe.
 
 #pragma once
 
@@ -684,16 +787,20 @@ extern "C" {
 
 // A script, by its ISO 15924 code. Zzzz, the code for an unknown script, is zero, and stands for no script in a
 // locale.
-enum { PrScript_Zzzz };
+enum {
+%(scripts)s};
 typedef uint8_t PrScript;
 
 // A language, by its subtag in the IANA Language Subtag Registry: ISO 639-1 where it has a code, else ISO 639-2 or
-// 639-3. A deprecated subtag is the one the registry replaces it with. None is zero.
-enum { PrLanguage_None };
+// 639-3. A deprecated subtag is the one the registry replaces it with. None is zero. The named languages take the
+// values after it, and the value of any other language is the data's.
+enum {
+%(languages)s};
 typedef uint16_t PrLanguage;
 
 // A region, by its subtag in the registry: ISO 3166-1 alpha-2, or UN M.49 numeric. None is zero.
-enum { PrRegion_None };
+enum {
+%(regions)s};
 typedef uint16_t PrRegion;
 
 // A locale: a language, a script and a region, packed. Zero is no locale.
@@ -701,9 +808,9 @@ typedef uint32_t PrLocale;
 
 // The bits of a locale each part takes, from the lowest: the language, the region, then the script.
 enum {
-    kPrLocaleLanguageBits = %d,
-    kPrLocaleRegionBits = %d,
-    kPrLocaleScriptBits = %d,
+    kPrLocaleLanguageBits = %(language_bits)d,
+    kPrLocaleRegionBits = %(region_bits)d,
+    kPrLocaleScriptBits = %(script_bits)d,
 };
 
 // The longest tag prLocaleTag writes: a language of three letters, a script and a region of three digits.
@@ -756,6 +863,18 @@ uint32_t prLocaleTag(PrLocale locale, char out[PR_NONNULL kPrLocaleMaxTag]);
 // that the OpenType registry gives no tag.
 uint32_t prScriptOpenTypeTags(PrScript script, uint32_t out[PR_NONNULL kPrScriptMaxOpenTypeTags]);
 
+// The direction that a script is written in, where CLDR's script metadata knows it.
+enum {
+    PrScriptDirection_Unknown,
+    PrScriptDirection_LeftToRight,
+    PrScriptDirection_RightToLeft,
+};
+typedef uint8_t PrScriptDirection;
+
+// Returns the direction of a script: Unknown for one that the metadata does not list, or lists as unknown, such as
+// Zyyy.
+PrScriptDirection prScriptDirection(PrScript script);
+
 // Writes up to `capacity` of the OpenType language system tags for a locale's text to `out`, the most specific first,
 // and returns their total: a system for its script and region before one for its script, then one for its language,
 // then its macrolanguage's.
@@ -770,46 +889,224 @@ PrStringView prLocaleQuote(PrLocale locale, uint32_t depth, bool open);
 #endif
 
 PR_ASSUME_NONNULL_END
-""" % (LANGUAGE_BITS, REGION_BITS, SCRIPT_BITS)]
+""" % dict(language_bits=LANGUAGE_BITS, region_bits=REGION_BITS, script_bits=SCRIPT_BITS, scripts=members(
+        [("PrScript_%s" % c, m.reg.script_name[c][0]) for c in m.reg.scripts]),
+        languages=members([("PrLanguage_None", "")] + [("PrLanguage_%s" % ident(l), m.reg.description[l])
+                                                       for l in NAMED_LANGUAGES]),
+        regions=members([("PrRegion_None", "")] + [("PrRegion_%s" % r, "") for r in m.reg.regions]))]
 
 
-def names_header(m, which):
-    if which == "common":
-        title = "every region, and the most used languages and scripts"
-        languages = m.common_languages()
-        regions = m.reg.regions
-        scripts = common_scripts(m)
-        note = ("the languages CLDR counts at least %d million people using, the most used language of each script "
-                "that UAX #31 recommends for modern use, those scripts and the combinations they are written in, "
-                "and ISO 15924's special codes" % (COMMON_POPULATION // 1000000))
-        includes = ['#include "pr/locale.h"\n']
-    else:
-        title = "the languages and scripts locale_common.h does not name"
-        common = set(m.common_languages())
-        languages = [l for l in m.reg.languages if l not in common]
-        regions = []
-        scripts = [c for c in m.reg.scripts if c not in set(common_scripts(m)) and c != "Zzzz"]
-        note = ("each other language subtag the IANA Language Subtag Registry lists, and each other ISO 15924 script, "
-                "but their private-use ranges")
-        includes = ['#include "pr/locale.h"\n', '#include "pr/locale_common.h"\n']
-    out = [generated(),
-           "\n// The names of %s: %s. C's enums are unscoped, so the names of one set are split across headers without "
-           "loss.\n\n#pragma once\n\n" % (title, note)] + includes
-    out.append("\nPR_ASSUME_NONNULL_BEGIN\n")
-    out.append("\n// The languages, by their subtags.\nenum {\n")
-    out += gen_common.enum_members([("PrLanguage_%s = %d" % (ident(l), m.reg.language_index[l]),
-                                     m.reg.description[l]) for l in languages])
-    out.append("};\n")
-    out.append("\n// The scripts, by their ISO 15924 codes.\nenum {\n")
-    out += gen_common.enum_members([("PrScript_%s = %d" % (c, m.reg.script_index[c]), m.reg.script_name[c][0])
-                                    for c in scripts])
-    out.append("};\n")
-    if regions:
-        out.append("\n// The regions, by their subtags.\nenum {\n")
-        out += gen_common.enum_members([("PrRegion_%s = %d" % (r, m.reg.region_index[r]), "") for r in regions])
-        out.append("};\n")
-    out.append("\nPR_ASSUME_NONNULL_END\n")
+def members(entries):
+    """Returns the lines of an enum's members, each with its comment."""
+    return "".join(gen_common.enum_members(entries))
+
+
+def type_ident(type_):
+    """Returns the enumerator name of a BCP 47 type, as IslamicUmalqura for islamic-umalqura."""
+    return "".join(ident(part) for part in type_.split("-"))
+
+
+def type_enum(name, key, what):
+    """Returns the lines of the enum of a key's types, with None first and the number of values last, and its
+    typedef."""
+    out = ["\n// %s (-u-%s), by its type in CLDR's BCP 47 data. None is zero.\nenum {\n" % (what, key)]
+    out += gen_common.enum_members([("Pr%s_None" % name, "")] +
+                                   [("Pr%s_%s" % (name, type_ident(t)), d) for t, d in bcp47_types(key)] +
+                                   [("Pr%s_Count" % name, "")])
+    out.append("};\ntypedef uint8_t Pr%s;\n" % name)
     return out
+
+
+def preferences_header():
+    out = [generated(), """
+// Locale preferences: what the -u- keywords of a locale identifier (pr/locale_id.h) ask of the services that read them
+// (UTS #35, "Unicode Locale Extension Keys and Types"). Each is a closed set of values from CLDR's BCP 47 data, and zero
+// in every field is no preference, which takes the locale's own defaults.
+//
+// Preferences are an input to a service's resolution, not its result: ECMA-402's options override them, as an hourCycle
+// option overrides -u-hc, and a service resolves the two with its locale data into the options it formats with.
+//
+// uts35 - https://www.unicode.org/reports/tr35/#Key_Type_Definitions
+
+#pragma once
+
+#include "pr/base.h"
+#include "pr/date_time.h"
+#include "pr/locale.h"
+#include "pr/string_view.h"
+
+PR_ASSUME_NONNULL_BEGIN
+
+#if defined(__cplusplus)
+extern "C" {
+#endif
+"""]
+    out += type_enum("Calendar", "ca", "A calendar")
+    out += type_enum("NumberingSystem", "nu", "A numbering system")
+    out += type_enum("Collation", "co", "A collation")
+    out.append("""
+// An hour cycle (-u-hc): the hours of a day numbered 0-11, 1-12, 0-23 or 1-24.
+enum {
+    PrHourCycle_None,
+    PrHourCycle_H11,
+    PrHourCycle_H12,
+    PrHourCycle_H23,
+    PrHourCycle_H24,
+};
+typedef uint8_t PrHourCycle;
+
+// Whether uppercase or lowercase sorts first (-u-kf).
+enum {
+    PrCaseFirst_None,
+    PrCaseFirst_Upper,
+    PrCaseFirst_Lower,
+    PrCaseFirst_Off,
+};
+typedef uint8_t PrCaseFirst;
+
+// Whether digits sort by their numeric value (-u-kn).
+enum {
+    PrCollationNumeric_None,
+    PrCollationNumeric_On,
+    PrCollationNumeric_Off,
+};
+typedef uint8_t PrCollationNumeric;
+
+// A system of measurement (-u-ms).
+enum {
+    PrMeasurementSystem_None,
+    PrMeasurementSystem_Metric,
+    PrMeasurementSystem_UsSystem,
+    PrMeasurementSystem_UkSystem,
+};
+typedef uint8_t PrMeasurementSystem;
+
+// What a locale's keywords ask for. A keyword that is absent, or whose value CLDR does not define for its key, is no
+// preference.
+PR_NO_PADDING_BEGIN
+typedef struct PrLocalePreferences {
+    PrRegion region;                    // -u-rg: whose regional conventions to use in place of the locale's region
+    PrRegion subdivision;               // -u-sd: the region of the subdivision that the locale is of
+    PrCalendar calendar;                // -u-ca
+    PrNumberingSystem numbering;        // -u-nu
+    PrCollation collation;              // -u-co
+    PrHourCycle hourCycle;              // -u-hc
+    PrCaseFirst caseFirst;              // -u-kf
+    PrCollationNumeric numeric;         // -u-kn
+    uint8_t firstDay;                   // -u-fw: a PrDateTimeWeekday plus one, or zero for none
+    PrMeasurementSystem measurement;    // -u-ms
+} PrLocalePreferences;
+PR_NO_PADDING_END
+
+// Returns the preferences of the canonical identifier `id`.
+PrLocalePreferences prLocalePreferencesFromId(PrStringView id);
+
+// Returns the region whose conventions the canonical identifier `id`, of `preferences`, follows: the -u-rg region where
+// there is one, else its region subtag, else the -u-sd region, else the region that its likely subtags add, else the
+// world (001) (UTS #35, "Region Override"; ECMA-402 #sec-regionpreference).
+PrRegion prLocalePreferencesRegion(PrStringView id, const PrLocalePreferences* preferences);
+
+// Returns a value by the type that BCP 47 writes it as, matched ASCII case-insensitively, a deprecated type as the one
+// that replaces it, or None for any other text; and the type of a value, or the empty view for None.
+PrCalendar prCalendarFromType(PrStringView type);
+PrNumberingSystem prNumberingSystemFromType(PrStringView type);
+PrCollation prCollationFromType(PrStringView type);
+PrStringView prCalendarType(PrCalendar calendar);
+PrStringView prNumberingSystemType(PrNumberingSystem numbering);
+PrStringView prCollationType(PrCollation collation);
+
+#if defined(__cplusplus)
+}
+#endif
+
+PR_ASSUME_NONNULL_END
+""")
+    return out
+
+
+ID_DATA_HEADER = """
+// The tables that lib/locale/src/locale_id.cpp canonicalizes identifiers with, and lib/locale/src/locale_preferences.cpp
+// reads keywords with. Every subtag is lowercase, and the subtags of an identifier or a value are joined by hyphens.
+
+#pragma once
+
+#include "pr/base.h"
+
+PR_ASSUME_NONNULL_BEGIN
+
+namespace pr_impl {
+
+// An alias and what replaces it.
+struct LocaleAlias {
+    const char* alias;
+    const char* replacement;
+};
+
+// An alias of a keyword's value, and the value that replaces it.
+struct LocaleKeywordAlias {
+    const char* key;
+    const char* alias;
+    const char* value;
+};
+
+// UTS #35's alias rules, each table sorted by alias: the language identifiers that replace a language identifier,
+// whose subtags the rule matches; the regions that replace a region, split by spaces, the first the default; the
+// scripts and the variants that replace them; and the subdivisions that replace a subdivision, as -u-rg and -u-sd
+// write them.
+constexpr uint32_t kLanguageAliasCount = %(languages)d;
+extern const LocaleAlias kLanguageAliases[kLanguageAliasCount];
+constexpr uint32_t kRegionAliasCount = %(regions)d;
+extern const LocaleAlias kRegionAliases[kRegionAliasCount];
+constexpr uint32_t kScriptAliasCount = %(scripts)d;
+extern const LocaleAlias kScriptAliases[kScriptAliasCount];
+constexpr uint32_t kVariantAliasCount = %(variants)d;
+extern const LocaleAlias kVariantAliases[kVariantAliasCount];
+constexpr uint32_t kSubdivisionAliasCount = %(subdivisions)d;
+extern const LocaleAlias kSubdivisionAliases[kSubdivisionAliasCount];
+
+// The aliases of the -u- and -t- keywords' values, sorted by key, then by alias.
+constexpr uint32_t kKeywordAliasCount = %(keywords)d;
+extern const LocaleKeywordAlias kKeywordAliases[kKeywordAliasCount];
+
+// The types of the calendars, numbering systems and collations, by their enumerators (pr/locale_preferences.h), which
+// are in the order of their types: the empty string for None, then each type.
+constexpr uint32_t kCalendarTypeCount = %(calendars)d;
+extern const char* PR_NONNULL const kCalendarTypes[kCalendarTypeCount];
+constexpr uint32_t kNumberingSystemTypeCount = %(numbering)d;
+extern const char* PR_NONNULL const kNumberingSystemTypes[kNumberingSystemTypeCount];
+constexpr uint32_t kCollationTypeCount = %(collations)d;
+extern const char* PR_NONNULL const kCollationTypes[kCollationTypeCount];
+
+} // namespace pr_impl
+
+PR_ASSUME_NONNULL_END
+"""
+
+
+def id_data():
+    """Returns the chunks of locale_id_data.h and locale_id_data.cpp."""
+    languages, regions, scripts, variants, subdivisions = identifier_aliases()
+    keywords = keyword_aliases()
+    types = {key: [""] + [t for t, _ in bcp47_types(key)] for key in ("ca", "nu", "co")}
+    header = [generated(), ID_DATA_HEADER % {
+        "languages": len(languages), "regions": len(regions), "scripts": len(scripts), "variants": len(variants),
+        "subdivisions": len(subdivisions), "keywords": len(keywords), "calendars": len(types["ca"]),
+        "numbering": len(types["nu"]), "collations": len(types["co"])}]
+    source = [generated(), '\n#include "locale/src/locale_id_data.h"\n\nnamespace pr_impl {\n']
+    for name, table in (("kLanguageAliases", languages), ("kRegionAliases", regions), ("kScriptAliases", scripts),
+                        ("kVariantAliases", variants), ("kSubdivisionAliases", subdivisions)):
+        source.append("\nconst LocaleAlias %s[] = {\n" % name)
+        source += ["    {%s, %s},\n" % (gen_common.c_string(a), gen_common.c_string(r)) for a, r in table]
+        source.append("};\n")
+    source.append("\nconst LocaleKeywordAlias kKeywordAliases[] = {\n")
+    source += ["    {%s, %s, %s},\n" % tuple(gen_common.c_string(part) for part in row) for row in keywords]
+    source.append("};\n")
+    for name, key in (("kCalendarTypes", "ca"), ("kNumberingSystemTypes", "nu"), ("kCollationTypes", "co")):
+        source.append("\nconst char* PR_NONNULL const %s[] = {\n" % name)
+        source += ["    %s,\n" % gen_common.c_string(t) for t in types[key]]
+        source.append("};\n")
+    source.append("\n} // namespace pr_impl\n")
+    return header, source
 
 
 DATA_HEADER = """
@@ -857,6 +1154,9 @@ PrStringView regionSubtag(PrRegion region);
 
 // Each script's OpenType tags, the newest first, and zero past the last.
 extern const uint32_t kScriptOpenType[kScriptCount][kPrScriptMaxOpenTypeTags];
+
+// The direction of each script.
+extern const PrScriptDirection kScriptDirection[kScriptCount];
 
 // Writes the range of a language's OpenType language systems in kSystemTag and kSystemQualifier to `*first` and
 // `*end`, which is empty for a language with none.
@@ -964,6 +1264,8 @@ def data_source(m):
         open_type.append("{%s}" % ", ".join(["0x%08xu" % tag_value(x) for x in t] + ["0"] * (2 - len(t))))
     out += [gen_common.table("extern const uint32_t kScriptOpenType[kScriptCount][kPrScriptMaxOpenTypeTags]",
                              open_type, 4),
+            gen_common.table("extern const PrScriptDirection kScriptDirection[kScriptCount]",
+                             [str(script_directions().get(code, 0)) for code in reg.scripts], 24),
             gen_common.table("extern const uint32_t kSystemTag[]", tags, 6),
             gen_common.table("extern const PrLocale kSystemQualifier[]", qualifiers, 8)]
 
@@ -1024,20 +1326,21 @@ def main():
     if args.refresh:
         refresh_opentype()
     m = Model()
-    print("registry %s: %d languages, %d scripts, %d regions; %d common languages; %d scripts with OpenType tags, "
-          "%d tags for no script %s" % (m.reg.date, len(m.reg.languages), len(m.reg.scripts), len(m.reg.regions),
-                                        len(m.common_languages()), len(m.script_tags), len(m.unmatched_scripts),
-                                        m.unmatched_scripts))
+    print("registry %s: %d languages, %d scripts, %d regions; %d scripts with OpenType tags, %d tags for no script "
+          "%s" % (m.reg.date, len(m.reg.languages), len(m.reg.scripts), len(m.reg.regions), len(m.script_tags),
+                  len(m.unmatched_scripts), m.unmatched_scripts))
     if args.check:
         check(m.reg, m.systems, m.aliases)
         return
     include = os.path.join(LOCALE, "include", "pr")
     gen_common.write(os.path.join(include, "locale.h"), public_header(m))
-    gen_common.write(os.path.join(include, "locale_common.h"), names_header(m, "common"))
-    gen_common.write(os.path.join(include, "locale_full.h"), names_header(m, "full"))
+    gen_common.write(os.path.join(include, "locale_preferences.h"), preferences_header())
     gen_common.write(os.path.join(LOCALE, "src", "locale_data.h"),
                      [generated(), DATA_HEADER.replace("%d", str(len(m.reg.scripts)), 1)])
     gen_common.write(os.path.join(LOCALE, "src", "locale_data.cpp"), data_source(m))
+    id_header, id_source = id_data()
+    gen_common.write(os.path.join(LOCALE, "src", "locale_id_data.h"), id_header)
+    gen_common.write(os.path.join(LOCALE, "src", "locale_id_data.cpp"), id_source)
 
 
 if __name__ == "__main__":

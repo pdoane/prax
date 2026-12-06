@@ -55,6 +55,15 @@ SUITES = [
     # The WPT runner's own tests against the checkout and its server, and the rulings of web_features.txt.
     Suite("wpt-runner", ("wpt", "webfeatures"), ("wpt/.git",), ("tools.suite.wpt.runner_tests",),
           ("pr_shell", "reftest")),
+    # lib/intl's calendars against ICU's dates, which the intl comparison records (compare/intl.py).
+    Suite("intl-calendars", (), ("intl-references/calendars",), ("tools.suite.intl.calendars",), ("intl_calendars",)),
+    # CLDR's conformance files of its root collation, against lib/intl's collator.
+    Suite("intl-collation", ("cldr",), ("cldr/common/uca/allkeys_CLDR.txt",), ("tools.suite.intl.collation",),
+          ("intl_collation",)),
+    # lib/intl's collator against ICU's order of the words of every collation of CLDR's, which the intl comparison
+    # records (compare/intl.py).
+    Suite("intl-tailorings", (), ("intl-references/tailorings",), ("tools.suite.intl.tailorings",),
+          ("intl_tailoring",)),
     # The font bundles' coverage of each common language's exemplar characters, as CLDR gives them.
     Suite("font-coverage", ("cldr",), ("cldr/common/main",), ("tools.suite.font_coverage",), ()),
     reftest("resvg", ("resvg_tests", "fonts"), ("resvg/crates/resvg/tests/tests",)),
@@ -73,8 +82,8 @@ SUITES = [
     Suite("exr", ("openexr_images",), ("openexr-images/.git",), ("tools.suite.exr",), ("exr_check",)),
     # lib/font's readers beside FreeType, over the build's test fonts.
     Suite("font-freetype", (), (), ("tools.suite.font_freetype",), ("font_compare",)),
-    # test262's tests of ECMA-262, in lib/js.
-    Suite("test262", ("test262",), ("test262-ecma262/test/language",), ("tools.suite.test262.test262", "test262"),
+    # test262's tests of ECMA-262 and ECMA-402, in lib/js with lib/intl.
+    Suite("test262", ("test262",), ("test262-ecma262/test/intl402",), ("tools.suite.test262.test262", "test262"),
           ("js_test262",)),
     # Our damaged inputs: decoders given each byte changed and each prefix (suites/prax-decoders).
     Suite("prax-decoders", (), (), ("tools.suite.prax.decoders",), ("decoder_check",)),

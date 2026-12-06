@@ -64,6 +64,15 @@ void prHtmlJsEngineDestroy(PrHtmlJsEngine* PR_NULLABLE engine);
 // The engine's heap, whose interrupt the host may set (prJsHeapSetInterrupt).
 PrJsHeap* prHtmlJsEngineHeap(PrHtmlJsEngine* engine);
 
+// Sets the user's preferred languages, which give the default locale of Intl in every realm of the engine
+// (prIntlJsSetLanguages), as the host's languages change: canonical locale identifiers, most preferred first, joined by
+// commas, as prLocaleIdListCanonicalize gives them. A window's navigator reads its page's own (prHtmlPageSetLanguages).
+void prHtmlJsEngineSetLanguages(PrHtmlJsEngine* engine, PrStringView languages);
+
+// Sets the local time zone of the engine's dates, and Intl's default time zone (prJsHeapSetLocalTimeZone), as the
+// system's zone changes: UTC until the host sets one.
+void prHtmlJsEngineSetTimeZone(PrHtmlJsEngine* engine, PrTimeZone zone);
+
 // The engine's realm outside any window, which runs the application's own scripts.
 PrJsRealm* prHtmlJsEngineRealm(PrHtmlJsEngine* engine);
 

@@ -487,6 +487,8 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
 bool start(void* context, PrApp* app) {
     Browser& b = *static_cast<Browser*>(context);
     b.app = app;
+    tabsSetLanguages(b, app);
+    tabsSetTimeZone(b, app);
     PrAppWindowDesc desc{
         .title = "Prax",
         .extent = {1280, 860},
@@ -504,9 +506,13 @@ bool start(void* context, PrApp* app) {
 }
 
 // A wake from a tab's thread or from the texture cache asks for a frame, if one asked for it since the last, and
-// records what asked.
-void appEvent(void* context, PrApp*, const PrAppEvent* e) {
+// records what asked. A change of the user's languages or of the system's time zone goes to the pages.
+void appEvent(void* context, PrApp* app, const PrAppEvent* e) {
     Browser& b = *static_cast<Browser*>(context);
+    if (e->kind == PrAppEventKind_LocaleChanged)
+        tabsSetLanguages(b, app);
+    if (e->kind == PrAppEventKind_TimeZoneChanged)
+        tabsSetTimeZone(b, app);
     if (e->kind != PrAppEventKind_Wake || b.window == nullptr)
         return;
     FrameCauses causes = b.wanted.exchange(0);

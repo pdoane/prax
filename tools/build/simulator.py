@@ -23,8 +23,9 @@ import subprocess
 import sys
 import time
 
-# The variables of the host's environment that the program reads.
-PASSED = ("PR_", "MTL_")
+# The variables of the host's environment that the program reads, by the start of their names: the engine's, Metal's,
+# and the time zone's, TZ and TZDIR.
+PASSED = ("PR_", "MTL_", "TZ")
 
 # Each platform's simulator runtimes, by the start of their identifiers, and the name of its downloads in Xcode.
 RUNTIMES = {

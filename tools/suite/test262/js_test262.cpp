@@ -13,8 +13,11 @@
 //
 // test262 - https://github.com/tc39/test262/blob/main/INTERPRETING.md
 
+#include "pr/app.h"
+#include "pr/app_select.h"
 #include "pr/assert.h"
 #include "pr/float.h"
+#include "pr/intl_js.h"
 #include "pr/js.h"
 #include "pr/js_module.h"
 #include "pr/raw_array.h"
@@ -22,6 +25,8 @@
 #include "pr/text_buffer.h"
 #include "pr/thread.h"
 #include "pr/time.h"
+#include "pr/time_zone.h"
+#include "pr/time_zones.h"
 
 #include "tools/harness/harness.h"
 
@@ -361,9 +366,10 @@ bool defineHtmlDda(PrJsRealm* realm, PrJsValue host) {
     return prJsValueSetProperty(realm, host, "IsHTMLDDA", prJsObjectValue(function), true);
 }
 
-// Defines print and $262 on the realm's global object, and writes the $262.
+// Defines Intl, print and $262 on the realm's global object, and writes the $262.
 bool define262(PrJsRealm* realm, Host* host262, PrJsValue* out) {
     PrJsHeap* heap = prJsRealmHeap(realm);
+    prIntlJsBind(realm);
     PrJsValue global = prJsObjectValue(prJsRealmGlobal(realm));
     PrJsValue host = prJsUndefined();
     if (!prJsEvaluate(realm, "({})", "$262", 1, &host))
@@ -460,11 +466,28 @@ bool runScript(PrJsRealm* realm, Host* host, PrStringView source, PrStringView n
     return false;
 }
 
-// Runs one case. Returns true if it did what it expects; otherwise `detail` says what it did.
-bool runCase(Includes* includes, double seconds, bool stress, PrStringView source, PrStringView mode,
+// The system's time zone, which a headless application asks the platform for: the zone that the platform names, or UTC
+// where it names none of the database's, or the build has no platform application.
+PrTimeZone systemTimeZone() {
+    PrAppOptions options{.headless = true};
+    PrApp* app = prAppCreate(PrAppBackend_Default, &options);
+    if (app == nullptr)
+        return PrTimeZone_UTC;
+    PrTextBuffer name = {};
+    prAppTimeZone(app, &name);
+    prAppDestroy(app);
+    PrTimeZone zone = prTimeZoneFromName(prTextBufferView(&name), nullptr);
+    prTextBufferReset(&name);
+    return zone != kPrTimeZoneMissing ? zone : PrTimeZone(PrTimeZone_UTC);
+}
+
+// Runs one case in a heap whose local time zone is `zone`. Returns true if it did what it expects; otherwise `detail`
+// says what it did.
+bool runCase(PrTimeZone zone, Includes* includes, double seconds, bool stress, PrStringView source, PrStringView mode,
         PrStringView names, PrStringView negative, bool asynchronous, PrStringView path, bool canBlock, PrRawString* detail) {
     Host host = {.deadline = prTimeMonotonicMilliseconds() + seconds * 1000, .testPath = path};
     PrJsHeap* heap = prJsHeapCreate();
+    prJsHeapSetLocalTimeZone(heap, zone);
     prJsHeapSetCanBlock(heap, canBlock);
     prJsHeapSetCollectAlways(heap, stress);
     prJsHeapSetInterrupt(heap, pastDeadline, &host);
@@ -547,6 +570,7 @@ int main(int argc, char** argv) {
     double seconds = prF64Parse(limit.data, limit.size);
     if (!(seconds > 0))
         return 1;
+    PrTimeZone zone = systemTimeZone();
     HarnessCase test = {};
     PrTextBuffer out = {};
     PrRawString detail = prRawStringNull();
@@ -554,8 +578,8 @@ int main(int argc, char** argv) {
         if (test.fieldCount != 6)
             return 1;
         prRawStringReplace(&detail, "");
-        bool ok = runCase(&includes, seconds, stress, prTextBufferView(&test.input), test.fields[0], test.fields[1],
-            test.fields[2], test.fields[3] == "async", test.fields[4], test.fields[5] == "block", &detail);
+        bool ok = runCase(zone, &includes, seconds, stress, prTextBufferView(&test.input), test.fields[0],
+            test.fields[1], test.fields[2], test.fields[3] == "async", test.fields[4], test.fields[5] == "block", &detail);
         prTextBufferClear(&out);
         prTextBufferAppend(&out, ok ? "{\"ok\": true" : "{\"ok\": false, \"detail\": ");
         if (!ok)

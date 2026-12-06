@@ -421,6 +421,8 @@ struct HtmlPage {
 
     PrHtmlVisibility visibility;    // whether the page is shown to the user (html/#system-visibility-state)
 
+    PrRawString languages;          // the user's languages (prHtmlPageSetLanguages), null until a host sets them
+
     // The viewport in CSS pixels (prHtmlPageSetViewport), which the window's media features describe and its document
     // is laid out in on the screen. A frame's is its iframe's content box once the parent lays the iframe out.
     PrVec2 viewport;

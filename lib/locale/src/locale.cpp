@@ -10,6 +10,7 @@
 #include "pr/assert.h"
 
 #include "locale/src/locale_data.h"
+#include "locale/src/locale_likely.h"
 
 namespace pr_impl {
 namespace {
@@ -66,31 +67,6 @@ bool privateRegion(PrStringView subtag) {
     return (first == 'q' && second >= 'm') || first == 'x';
 }
 
-// Returns the locale with its likely script and region filled in if it lacks them (UTS #35, "Likely Subtags"). The keys
-// tried, in order, are: language, script and region; language and region; language and script; language; and und with
-// the script, if the locale has a script. The first key that the likely subtags give a match for supplies the missing
-// subtags. The locale's own subtags take precedence over those of the match.
-PrLocale maximize(PrLanguage language, PrScript script, PrRegion region) {
-    static const PrLanguage undetermined = languageFromSubtag("und");
-    const PrLocale keys[] = {
-        prLocaleMake(language, script, region), prLocaleMake(language, PrScript_Zzzz, region),
-        prLocaleMake(language, script, PrRegion_None),
-        prLocaleMake(language, PrScript_Zzzz, PrRegion_None),
-        script != PrScript_Zzzz ? prLocaleMake(undetermined, script, PrRegion_None) : 0,
-    };
-    for (PrLocale key : keys) {
-        if (key == 0)
-            continue;
-        PrLocale match = localeLikelySubtags(key);
-        if (match == 0)
-            continue;
-        return prLocaleMake(language != undetermined ? language : prLocaleLanguage(match),
-            script != PrScript_Zzzz ? script : prLocaleScript(match),
-            region != PrRegion_None ? region : prLocaleRegion(match));
-    }
-    return prLocaleMake(language, script, region);
-}
-
 // Appends `text` to `out` at `*at`.
 void append(char* out, uint32_t* at, PrStringView text) {
     for (size_t i = 0; i < text.size; ++i)
@@ -98,6 +74,7 @@ void append(char* out, uint32_t* at, PrStringView text) {
 }
 
 } // namespace
+
 } // namespace pr_impl
 
 using namespace pr_impl;
@@ -171,7 +148,7 @@ PrLocale prLocaleFromTag(PrStringView tag) {
         script = script != PrScript_Zzzz ? script : prLocaleScript(alias);
         region = region != PrRegion_None ? region : prLocaleRegion(alias);
     }
-    return maximize(language, script, region);
+    return localeMaximize(language, script, region);
 }
 
 uint32_t prLocaleTag(PrLocale locale, char out[PR_NONNULL kPrLocaleMaxTag]) {
@@ -198,6 +175,11 @@ uint32_t prScriptOpenTypeTags(PrScript script, uint32_t out[PR_NONNULL kPrScript
             out[count++] = tag;
     }
     return count;
+}
+
+PrScriptDirection prScriptDirection(PrScript script) {
+    PR_ASSERT(script < kScriptCount);
+    return kScriptDirection[script];
 }
 
 uint32_t prLocaleOpenTypeLanguages(PrLocale locale, uint32_t* PR_NULLABLE out, uint32_t capacity) {

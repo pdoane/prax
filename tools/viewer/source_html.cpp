@@ -31,6 +31,8 @@
 #include "pr/storage.h"
 #include "pr/storage_memory.h"
 #include "pr/time.h"
+#include "pr/time_zone.h"
+#include "pr/time_zones.h"
 #include "pr/tls.h"
 #include "pr/tls_select.h"
 
@@ -72,6 +74,7 @@ struct HtmlSource {
     PrHtmlStorageProvider* localStorage = nullptr;
     PrHtmlStorageProvider* sessionStorage = nullptr;
     PrDomAgent* agent = nullptr;
+
     PrHtmlJsEngine* engine = nullptr;
     PrHtmlSessionHistory* history = nullptr;
     PrHtmlPage* PR_NULLABLE page = nullptr;
@@ -177,6 +180,17 @@ PrHtmlHost pageHost(HtmlSource& html) {
 void setMedia(HtmlSource& html) {
     PrLayoutPageBox paper = prLayoutPageBoxDefault();
     prHtmlViewSetPaged(html.view, html.media == Media_Print ? &paper : nullptr, kPageGap);
+}
+
+// The system's time zone, as the woken app's platform names it, or UTC where it names none of the database's or there
+// is no app.
+PrTimeZone systemTimeZone() {
+    PrTextBuffer name = {};
+    if (wokenApp != nullptr)
+        prAppTimeZone(wokenApp, &name);
+    PrTimeZone zone = prTimeZoneFromName(prTextBufferView(&name), nullptr);
+    prTextBufferReset(&name);
+    return zone != kPrTimeZoneMissing ? zone : PrTimeZone(PrTimeZone_UTC);
 }
 
 } // namespace
@@ -301,6 +315,7 @@ std::shared_ptr<HtmlSource> loadHtml(const fs::path& path, const std::string& qu
     // The viewer calls a source from its own thread and from its panes' threads, one at a time, as a heap allows.
     PrHtmlJsEngineDesc engine{.report = printReport, .console = printConsole};
     h.engine = prHtmlJsEngineCreate(&engine);
+    prHtmlJsEngineSetTimeZone(h.engine, systemTimeZone());
     h.history = prHtmlSessionHistoryCreate();
 
     PrHtmlHost host = pageHost(h);

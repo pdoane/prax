@@ -6,7 +6,7 @@
 #include "pr/float.h"
 #include "pr/font_math.h"
 #include "pr/hash.h"
-#include "pr/locale_common.h"
+#include "pr/locale.h"
 #include "pr/unicode_bidi.h"
 #include "pr/utf8.h"
 

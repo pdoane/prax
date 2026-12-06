@@ -16,12 +16,14 @@ from tools.lint import commands as lint
 
 USAGE = {
     "build": """\
-./dev.sh build [debug|release|asan|tsan] [web|node_js|PLATFORM|PLATFORM-sim] [--lean] [--configure | --keep-going]
+./dev.sh build [debug|release|asan|tsan|languages] [web|node_js|PLATFORM|PLATFORM-sim] [--lean]
+               [--configure | --keep-going]
                [--target NAME]...
     configure and build a configuration for a platform, the host's by default. The default configuration is optimized,
     with debug symbols and assertions (pr/assert.h), and without link-time optimization. `debug` builds without the
     optimizer. `release` adds link-time optimization and checks no assertions, and is what benchmarks measure. `asan` is Debug with the address and undefined behavior sanitizers, and
-    `tsan` is Debug with the thread sanitizer. `web` compiles to WebAssembly with Emscripten, which it fetches into
+    `tsan` is Debug with the thread sanitizer. `languages` is the default configuration with the locale data of
+    English and Spanish alone (PR_INTL_LANGUAGES). `web` compiles to WebAssembly with Emscripten, which it fetches into
     third_party/emsdk, for pages and for Node.js, so `node_js` builds the same. A PLATFORM of UIKit's, ios, tvos or
     visionos, compiles for that platform's devices with Xcode's SDK, on macOS, and PLATFORM-sim, as ios-sim, for its
     simulator. Each of these is in the default configuration or `debug`, as in ./dev.sh build debug web. --lean builds the lean form, for a machine that only tests: no tools
@@ -29,7 +31,7 @@ USAGE = {
     tests read. --keep-going builds past a failure and reports every error. --target builds only the targets named, and
     what they need""",
     "test": """\
-./dev.sh test [debug|asan|tsan] [node_js|web|PLATFORM-sim] [module] [args...]
+./dev.sh test [debug|asan|tsan|languages] [node_js|web|PLATFORM-sim] [module] [args...]
     the unit tests and the tools' tests against that build's harnesses, with lint beside them, or one module's doctest
     binary with args, as in ./dev.sh test dom -ts="*keyword*" --success, from that build, which builds only that binary.
     With doctest's options and no module, as in ./dev.sh test -tc="*flood*", every binary runs the cases that the
@@ -133,7 +135,7 @@ def unit_tests(mode=None, lean=False, keep_going=False, platform=None, args=()):
 
 def test(argv):
     dev.usage(argv, USAGE["test"])
-    mode, platform = builds.take_mode(argv, ("debug", "asan", "tsan"),
+    mode, platform = builds.take_mode(argv, ("debug", "asan", "tsan", "languages"),
                                       (*builds.WEB_PLATFORMS, *builds.SIMULATOR_PLATFORMS))
     if not argv:
         # The whole run lints beside the build.
@@ -157,20 +159,23 @@ def test(argv):
         run_page_tests(binary, args)
         return
     # A simulator build's binary runs on a simulator device, through its runner, and a network module's binary runs with
-    # its peer's servers, which a simulator device reaches on the host.
+    # its peer's servers, which a simulator device reaches on the host. The binary runs with the environment that the
+    # build gives its test (tests.json), as a run of every module's tests does.
     command = ([sys.executable, builds.SIMULATOR_RUNNER, "--platform", chosen.platform, binary] if chosen.simulator
                else [binary])
+    tests = unit_runner.load(os.path.join(chosen.directory, "tests.json"), [])
+    environment = next((test["environment"] for test in tests if test["name"] == module + "_tests"), {})
     if chosen.web:
-        dev.run([emsdk.node(chosen.directory), binary, *args])
+        dev.run([emsdk.node(chosen.directory), binary, *args], env=environment)
     elif module in NETWORK_MODULES:
-        dev.python("tools.harness.net_peer", *command, *args)
+        dev.python("tools.harness.net_peer", *command, *args, env=environment)
     else:
-        dev.run([*command, *args])
+        dev.run([*command, *args], env=environment)
 
 
 # The configurations that ./dev.sh ci checks, and those it checks when none is named. The debug build checks the
 # assertions, which the default build compiles out.
-CI_CONFIGURATIONS = ("default", "debug", "asan")
+CI_CONFIGURATIONS = ("default", "debug", "asan", "languages")
 CI_DEFAULT_CONFIGURATIONS = ("default", "debug")
 
 # The names of the platforms in the run's steps.

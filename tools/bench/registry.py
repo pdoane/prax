@@ -109,6 +109,8 @@ BENCHES = [
           ["pr_shell", "charset_bench"], fetch=["pages"], script="text-decode.js", native="charset_bench",
           compare="utf8", cases=False, inputs=corpus_pages,
           sources=[os.path.join(common.ROOT, "lib", "charset", "tests", "charset_bench.cpp")]),
+    Bench("intl", "ECMA-402's services: constructing each, and its calls, with the Collator's comparisons and sorts",
+          ["pr_shell"], script="intl.js"),
     Bench("selectors", "querySelectorAll and matches over a long list and a deep tree",
           ["pr_shell", "selector_bench"], script="selectors.js", native="selector_bench",
           sources=[os.path.join(TESTS, "html", "tests", "selector_bench.cpp")]),

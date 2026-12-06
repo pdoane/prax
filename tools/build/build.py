@@ -37,6 +37,7 @@ ASAN = os.path.join(dev.ROOT, "build-asan")
 TSAN = os.path.join(dev.ROOT, "build-tsan")
 WEB = os.path.join(dev.ROOT, "build-web")
 WEB_DEBUG = os.path.join(dev.ROOT, "build-web-debug")
+LANGUAGES = os.path.join(dev.ROOT, "build-languages")
 # What runs the simulator builds' programs, as their tests run them (pr_write_tests).
 SIMULATOR_RUNNER = os.path.join(dev.ROOT, "tools", "build", "simulator.py")
 # The base of an A/B comparison: its sources, its builds, and its harnesses by commit (ab.py).
@@ -115,9 +116,13 @@ class Mode:
 
 # The cache entries of the default configuration, which is optimized and checks assertions (pr/assert.h).
 CHECKED = {"PR_ASSERTIONS": "ON"}
+# The languages that the languages configuration keeps the locale data of (PR_INTL_LANGUAGES), whose tests run the
+# cases of the languages that it keeps and skip the rest.
+INTL_LANGUAGES = "en;es"
 
 MODES = {
     "default": Mode("default", DEFAULT, "RelWithDebInfo", cache=CHECKED),
+    "languages": Mode("languages", LANGUAGES, "RelWithDebInfo", cache=dict(CHECKED, PR_INTL_LANGUAGES=INTL_LANGUAGES)),
     "debug": Mode("debug", DEBUG, "Debug"),
     "release": Mode("release", RELEASE, "Release"),
     # The release build's code with what a profiler reads (PR_PROFILE). What ships, the release build, keeps none.
@@ -147,7 +152,7 @@ MODES.update(uikit_modes())
 
 # The configurations of a build, as the commands name them, and the platforms that it compiles for. The host's platform
 # is the default's. The others cross-compile, in the default and debug configurations.
-CONFIGURATIONS = ("default", "debug", "release", "profile", "asan", "tsan")
+CONFIGURATIONS = ("default", "debug", "release", "profile", "asan", "tsan", "languages")
 # A UIKit platform's devices are named for the platform, as ios, and its simulator after it, as ios-sim. The web's
 # build serves two platforms: Node.js, which runs the unit tests, and the web, whose pages run the page tests and the
 # examples.
