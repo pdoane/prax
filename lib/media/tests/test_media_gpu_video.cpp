@@ -4,6 +4,7 @@
 
 #include "pr/array.h"
 #include "pr/blob.h"
+#include "pr/count_of.h"
 #include "pr/gpu_select.h"
 #include "pr/media_backend.h"
 #include "pr/media_gpu_video.h"
@@ -198,7 +199,72 @@ Array<uint64_t> decode(PrGpuDevice* device, const Track& track) {
     return hashes;
 }
 
-// Runs `test` with a device of each backend that has a video API.
+// A picture that a decoder gave and that was released as it came: its hash, when it presents, and the native object of
+// its texture.
+struct Released {
+    uint64_t hash;
+    double presentation;
+    uint64_t native;
+};
+
+// Returns the native object of the texture that a picture provides on its own device.
+uint64_t nativeOf(PrGpuDevice* device, const PrTextureSource* picture) {
+    PrTextureReadDesc read = prTextureReadDescAll(prTextureSourceDesc(picture));
+    read.device = device;
+    PrTextureRead* reading = prTextureReadCreate(picture, &read);
+    REQUIRE(prTextureReadStatus(reading) == PrStatus_Ok);
+    PrGpuTexture texture = prTextureReadTakeTexture(reading);
+    prTextureReadDestroy(reading);
+    PrGpuNativeTextureKind kind = PrGpuNativeTextureKind_D3d12;
+    if (prGpuDeviceAdoptsTexture(device, PrGpuNativeTextureKind_Vulkan))
+        kind = PrGpuNativeTextureKind_Vulkan;
+    PrGpuNativeTexture native{};
+    REQUIRE(prGpuTextureNative(device, texture, kind, &native));
+    prGpuTextureRelease(device, texture);
+    return kind == PrGpuNativeTextureKind_Vulkan ? native.vulkan : uint64_t(uintptr_t(native.d3d12));
+}
+
+// Decodes the track on `device`, releasing each picture as it comes once it has read it, and returns what it read of
+// each in presentation order, or nothing if the device does not decode the track.
+Array<Released> decodeReleasing(PrGpuDevice* device, const Track& track) {
+    PrMediaTrackInfo info = track.info();
+    PrMediaSampleDecoder* decoder = nullptr;
+    PrStatus status = prMediaGpuVideoDecoderCreate(&info, device, &decoder);
+    if (status == PrStatus_NotSupported)
+        return {};
+    REQUIRE(status == PrStatus_Ok);
+    struct Context {
+        PrGpuDevice* device;
+        Array<Released> released;
+    } context{device, {}};
+    PrMediaSampleSink sink{
+        .picture = [](void* PR_NULLABLE c, const PrTextureSource* picture, double presentation) {
+            Context* context = static_cast<Context*>(c);
+            uint64_t native = nativeOf(context->device, picture);
+            context->released.push(Released{hashOf(context->device, picture), presentation, native});
+            prTextureSourceRelease(picture);
+        },
+        .context = &context,
+    };
+    for (uint32_t i = 0; i < track.samples.count(); ++i) {
+        const Array<uint8_t>& s = track.samples[i];
+        PrMediaBufferedFrame frame{
+            .presentation = track.presentations[i],
+            .decode = double(i),
+            .key = i == 0,
+            .bytes = PrByteView{s.data(), s.count()},
+        };
+        CAPTURE(i);
+        REQUIRE(decoder->decodeFn(decoder, &frame, &sink));
+    }
+    decoder->destroyFn(decoder);
+    sortItems(context.released.span(),
+        [](const Released& a, const Released& b) { return a.presentation < b.presentation; });
+    return static_cast<Array<Released>&&>(context.released);
+}
+
+// Runs `test` with a device of each backend that has a video API, which validates the calls of the decoding and reports
+// no error.
 template <typename Test>
 void onEachVideoDevice(Test test) {
     const PrGpuBackend backends[] = {PrGpuBackend_Vulkan, PrGpuBackend_D3d12};
@@ -206,11 +272,14 @@ void onEachVideoDevice(Test test) {
     for (PrGpuBackend backend : backends) {
         if (!gpuTests())
             break;
+        PrGpuDeviceOptions options = prGpuDeviceOptionsDefault();
+        options.validation = true;
         PrGpuDevice* device = nullptr;
-        if (gpuDeviceCreate(backend, nullptr, &device) != PrStatus_Ok)
+        if (gpuDeviceCreate(backend, &options, &device) != PrStatus_Ok)
             continue;
-        CAPTURE(int(backend));
+        CAPTURE(prBackendName(prGpuSelectInterface(), backend));
         any = test(device) || any;
+        CHECK(prGpuDeviceValidationErrors(device) == 0);
         prGpuDeviceDestroy(device);
     }
     if (!any)
@@ -252,6 +321,26 @@ TEST_CASE("a GPU's video API decodes a stream whose frame numbers and picture or
         if (hashes.isEmpty())
             return false;
         CHECK(hashes == Array<uint64_t>(kLongHashes));
+        return true;
+    });
+}
+
+TEST_CASE("a GPU's video API decodes into the textures of pictures that were released, rather than new ones") {
+    Track track("h264/long.h264");
+    onEachVideoDevice([&](PrGpuDevice* device) {
+        Array<Released> released = decodeReleasing(device, track);
+        if (released.isEmpty())
+            return false;
+        REQUIRE(released.count() == countOf(kLongHashes));
+        Array<uint64_t> natives;
+        for (uint32_t i = 0; i < released.count(); ++i) {
+            CAPTURE(i);
+            CHECK(released[i].hash == kLongHashes[i]);
+            if (!natives.contains(released[i].native))
+                natives.push(released[i].native);
+        }
+        // The decoder holds back a picture or two for their order, and a texture returns once lib/gpu is done with it.
+        CHECK(natives.count() < released.count() / 4);
         return true;
     });
 }

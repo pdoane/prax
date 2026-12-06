@@ -496,11 +496,19 @@ struct VulkanDevice : GpuSharedDevice {
     uint32_t queueFamily;
 
     // The queue that decodes video (pr/gpu_video.h), its family, and the codec operations that it decodes, or none.
-    // Submissions to it hold `decodeLock`, as its decoders submit from the threads that they are used on.
+    // Submissions to it hold `decodeLock`, as its decoders submit from the threads that they are used on, and each
+    // signals `decodeTimeline` with the next `decodeIssued`, so that the values rise in the order of the submissions.
     VkQueue decodeQueue;
     uint32_t decodeQueueFamily;
     VkVideoCodecOperationFlagsKHR decodeOperations;
     PrMutex decodeLock;
+    VkSemaphore decodeTimeline;
+    uint64_t decodeIssued;
+
+    // The value of `decodeTimeline` that the next submission to `queue` waits for, where a decoded picture is handed
+    // over (vulkanWaitForDecode), and the value that a submission waited for last. Guarded by `mutex`.
+    uint64_t decodeAwaited;
+    uint64_t decodeWaited;
     VkDebugUtilsMessengerEXT messenger;
     Atomic<bool> lost;
     char adapter[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];

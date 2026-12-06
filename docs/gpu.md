@@ -331,11 +331,11 @@ Adoption never copies: a producer whose image the device cannot adopt converts t
 The device keeps the native texture until the texture and its views are destroyed and the work that read them is done.
 It then calls the adopter's release callback, which may recycle the underlying resource.
 
-lib/media follows this design. A decoded frame is the decoder's own image, and the decoder turns it into a texture for a
-device (`prMediaFrameTexture`). The decoder knows its native image types and which devices can adopt them, as
-VideoToolbox knows how to make a Metal texture from a CVPixelBuffer, so a frame reaches the screen without a copy
-whenever the device can adopt what the decoder produces. Any lib/gpu implementation that hands out a native device of
-the right kind works.
+lib/media follows this design. A decoded frame is the decoder's own image, and the frame's picture, a texture source,
+provides it as a texture to a device (`PrMediaFrame::picture`). The decoder knows its native image types and which
+devices can adopt them, as VideoToolbox knows how to make a Metal texture from a CVPixelBuffer, so a frame reaches the
+screen without a copy whenever the device can adopt what the decoder produces. Any lib/gpu implementation that hands
+out a native device of the right kind works.
 
 An adopted texture must already hold its final contents when it is adopted: the device does not wait for a producer's
 GPU work to finish writing it.

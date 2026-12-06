@@ -17,7 +17,6 @@ TEST_CASE("a device without a video API decodes no video, and one with it refuse
             .profile = PrGpuVideoProfile{
                 .codec = PrGpuVideoCodec_H264,
                 .profileIdc = 244,
-                .levelIdc = 62,
                 .chromaFormatIdc = 3,
                 .bitDepth = 14,
             },

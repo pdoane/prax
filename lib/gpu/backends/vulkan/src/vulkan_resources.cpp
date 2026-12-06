@@ -172,11 +172,15 @@ VkComponentMapping componentsOf(PrGpuFormat format) {
 }
 
 // Creates a view of `format` of the aspects `aspect` of an image: the color of most images, the depth of an image with
-// depth, and a plane of a planar image.
+// depth, and a plane of a planar image. The view is used for `usage` alone, rather than for every usage of the image,
+// some of which its format may not support, as a plane's format does not support an adopted picture's video decoding.
 VkResult createView(VulkanDevice* d, VkImage image, PrGpuFormat format, VkImageAspectFlags aspect,
-        VkImageViewType type, uint32_t firstLevel, uint32_t levels, uint32_t firstLayer, uint32_t layers, VkImageView* out) {
+        VkImageViewType type, uint32_t firstLevel, uint32_t levels, uint32_t firstLayer, uint32_t layers,
+        VkImageUsageFlags usage, VkImageView* out) {
+    VkImageViewUsageCreateInfo viewUsage{.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, .usage = usage};
     VkImageViewCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    info.pNext = &viewUsage;
     info.image = image;
     info.viewType = type;
     info.format = vulkanFormat(format);
@@ -216,7 +220,8 @@ PrStatus describePlanes(VulkanDevice* d, uint32_t slot) {
         r.image = parent.image;
         r.aspect = VkImageAspectFlags(VK_IMAGE_ASPECT_PLANE_0_BIT << plane);
         r.textureDesc = prGpuTextureDesc2d(prGpuFormatPlane(desc.format, plane), extent, PrGpuTextureUsageFlag_Sampled);
-        if (!vulkanCheck(d, createView(d, r.image, r.textureDesc.format, r.aspect, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 0, 1, &r.view)))
+        if (!vulkanCheck(d, createView(d, r.image, r.textureDesc.format, r.aspect, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 0, 1,
+                VK_IMAGE_USAGE_SAMPLED_BIT, &r.view)))
             return PrStatus_Limit;
         writeImage(d, view, r.view, false);
     }
@@ -234,7 +239,7 @@ PrStatus describeTexture(VulkanDevice* d, uint32_t slot) {
     uint32_t layers = desc.kind == PrGpuTextureKind_3d ? 1 : desc.extent.depth;
     if ((desc.usage & PrGpuTextureUsageFlag_Sampled) != 0) {
         if (!vulkanCheck(d, createView(d, r.image, desc.format, r.aspect, viewTypeOf(desc.kind), r.firstLevel,
-                desc.levels, r.firstLayer, layers, &r.view)))
+                desc.levels, r.firstLayer, layers, VK_IMAGE_USAGE_SAMPLED_BIT, &r.view)))
             return PrStatus_Limit;
         writeImage(d, slot, r.view, false);
     }
@@ -250,7 +255,8 @@ PrStatus describeTexture(VulkanDevice* d, uint32_t slot) {
             type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
         else
             type = viewTypeOf(desc.kind);
-        VkResult result = createView(d, r.image, desc.format, r.aspect, type, r.firstLevel, 1, r.firstLayer, layers, &s.view);
+        VkResult result = createView(d, r.image, desc.format, r.aspect, type, r.firstLevel, 1, r.firstLayer, layers,
+            VK_IMAGE_USAGE_STORAGE_BIT, &s.view);
         if (!vulkanCheck(d, result)) {
             releaseSlot(d, storage);
             return PrStatus_Limit;

@@ -1,6 +1,5 @@
 #include "pr/array.h"
 #include "pr/blob_ref.h"
-#include "pr/gpu_memory.h"
 #include "pr/media_windows.h"
 #include "pr/mem.h"
 #include "pr/thread.h"
@@ -18,10 +17,19 @@ namespace pr_impl {
 
 namespace {
 
+// A frame that releases its picture.
+struct HeldFrame : PrMediaFrame {
+    HeldFrame() : PrMediaFrame{} {}
+    HeldFrame(const HeldFrame&) = delete;
+    ~HeldFrame() { prTextureSourceRelease(picture); }
+};
+
 // Asks for the frame at `seconds` until the decoder answers the frame that shows there, for up to five seconds. A
-// decoder answers the last frame that it decoded until it catches up.
-bool waitForFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out) {
+// decoder answers the last frame that it decoded until it catches up. Each answer replaces the frame in `*out`.
+bool waitForFrame(PrMediaDecoder* decoder, double seconds, HeldFrame* out) {
     for (int i = 0; i < 5000; ++i) {
+        prTextureSourceRelease(out->picture);
+        *static_cast<PrMediaFrame*>(out) = PrMediaFrame{};
         if (prMediaDecoderFrame(decoder, seconds, out) && out->current)
             return true;
         prThreadSleep(1);
@@ -29,35 +37,46 @@ bool waitForFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out) {
     return false;
 }
 
-// The Bgra8 texels of a decoder's most recent frame, as the texture it makes on a memory device.
-struct FrameTexels {
-    PrGpuDevice* memory = prGpuMemoryCreate(nullptr);
-    PrGpuTexture texture{};
-    PrPixels view{};
+bool samplesNothing(void* PR_NULLABLE, PrGpuFormat, PrUVec2) {
+    return false;
+}
 
-    FrameTexels(PrMediaDecoder* decoder, const PrMediaFrame& frame) {
-        REQUIRE(prMediaFrameTexture(decoder, &frame, memory, &texture) == PrStatus_Ok);
-        PrGpuNativeTexture native{};
-        REQUIRE(prGpuTextureNative(memory, texture, PrGpuNativeTextureKind_Pixels, &native));
-        REQUIRE(native.pixels.format == PrGpuFormat_Bgra8);
-        view = native.pixels.pixels;
-    }
-    ~FrameTexels() {
-        prGpuTextureRelease(memory, texture);
-        prGpuDeviceDestroy(memory);
+// The BGRA texels of a frame's picture in memory, as a consumer that does not sample Y'CbCr reads it.
+struct FrameTexels {
+    Array<uint8_t> texels;
+    PrUVec2 extent{};
+
+    explicit FrameTexels(const PrMediaFrame& frame) {
+        PrTextureNeed need{
+            .samples = samplesNothing,
+            .values = PrTextureValues_Encoded,
+            .alpha = PrTextureAlpha_Straight,
+        };
+        const PrTextureSource* answer = nullptr;
+        REQUIRE(prTextureSourceAnswer(frame.picture, &need, &answer) == PrStatus_Ok);
+        const PrTextureDesc& desc = *prTextureSourceDesc(answer);
+        REQUIRE(desc.format == PrGpuFormat_Bgra8);
+        PrTextureReadDesc readDesc = prTextureReadDescAll(&desc);
+        PrTextureRead* read = prTextureReadCreate(answer, &readDesc);
+        REQUIRE(prTextureReadIsDone(read));
+        REQUIRE(prTextureReadStatus(read) == PrStatus_Ok);
+        texels.append(PrByteView{prTextureReadStorage(read), prTextureLevelSize(&desc, 0)});
+        extent = desc.extent;
+        prTextureReadDestroy(read);
+        prTextureSourceRelease(answer);
     }
 };
 
-// Returns byte `channel` of the center pixel of the decoder's most recent frame.
-uint8_t centerChannel(PrMediaDecoder* decoder, const PrMediaFrame& frame, uint32_t channel) {
-    FrameTexels texels(decoder, frame);
-    PrPixels view = texels.view;
-    return view.data[(view.extent.y / 2) * view.stride + (view.extent.x / 2) * 4 + channel];
+// Returns byte `channel` of the center pixel of a frame's picture.
+uint8_t centerChannel(const PrMediaFrame& frame, uint32_t channel) {
+    FrameTexels texels(frame);
+    PrUVec2 extent = texels.extent;
+    return texels.texels[((extent.y / 2) * extent.x + extent.x / 2) * 4 + channel];
 }
 
-// Returns the extent of the decoder's most recent frame.
-PrUVec2 extentOf(PrMediaDecoder* decoder, const PrMediaFrame& frame) {
-    return FrameTexels(decoder, frame).view.extent;
+// Returns the extent of a frame's picture.
+PrUVec2 extentOf(const PrMediaFrame& frame) {
+    return prTextureSourceDesc(frame.picture)->extent;
 }
 
 } // namespace
@@ -82,21 +101,23 @@ TEST_CASE("the Media Foundation codec reads a movie from memory and decodes the 
     CHECK(info.duration == doctest::Approx(1.0).epsilon(0.05));
     CHECK(prMediaDecoderHasFrames(decoder));
 
-    PrMediaFrame frame{};
+    HeldFrame frame;
     REQUIRE(waitForFrame(decoder, 0, &frame));
     CHECK(frame.time == 0);
-    CHECK(extentOf(decoder, frame) == PrUVec2{kWidth, kHeight});
-    CHECK(centerChannel(decoder, frame, 2) <= redOf(0) + 16);
-    CHECK(centerChannel(decoder, frame, 3) == 255);
+    CHECK(extentOf(frame) == PrUVec2{kWidth, kHeight});
+    CHECK(centerChannel(frame, 2) <= redOf(0) + 16);
+    CHECK(centerChannel(frame, 3) == 255);
     uint64_t first = frame.serial;
-    // The same time answers the same frame.
-    REQUIRE(prMediaDecoderFrame(decoder, 0.01, &frame));
-    CHECK(frame.serial == first);
+    // The same time answers the same frame, and its same picture.
+    HeldFrame again;
+    REQUIRE(prMediaDecoderFrame(decoder, 0.01, &again));
+    CHECK(again.serial == first);
+    CHECK(again.picture == frame.picture);
 
     // Playing forward reaches each frame in turn, and a time between frames answers the earlier one.
     REQUIRE(waitForFrame(decoder, 10.5 / kFramesPerSecond, &frame));
     CHECK(frame.time == doctest::Approx(10.0 / kFramesPerSecond));
-    CHECK(int(centerChannel(decoder, frame, 2)) == doctest::Approx(redOf(10)).epsilon(0.15));
+    CHECK(int(centerChannel(frame, 2)) == doctest::Approx(redOf(10)).epsilon(0.15));
 
     // A time before what the decoder kept seeks back.
     REQUIRE(waitForFrame(decoder, 2.5 / kFramesPerSecond, &frame));
@@ -106,7 +127,7 @@ TEST_CASE("the Media Foundation codec reads a movie from memory and decodes the 
     // A time far past what the decoder reached seeks ahead, and the frames from the key frame up to it are dropped.
     REQUIRE(waitForFrame(decoder, 27.5 / kFramesPerSecond, &frame));
     CHECK(frame.time == doctest::Approx(27.0 / kFramesPerSecond));
-    CHECK(int(centerChannel(decoder, frame, 2)) == doctest::Approx(redOf(27)).epsilon(0.15));
+    CHECK(int(centerChannel(frame, 2)) == doctest::Approx(redOf(27)).epsilon(0.15));
 
     // The last frame shows from its time on.
     REQUIRE(waitForFrame(decoder, 0.99, &frame));
@@ -138,7 +159,7 @@ TEST_CASE("the Media Foundation codec decodes for a thread in a single-threaded 
         PrMediaInfo info{};
         if (prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), PrMediaDecodeFlag_All, nullptr, &decoder, &info) ==
                 PrStatus_Ok) {
-            PrMediaFrame frame{};
+            HeldFrame frame;
             *static_cast<bool*>(context) = waitForFrame(decoder, 5.5 / kFramesPerSecond, &frame);
             prMediaDecoderDestroy(decoder);
         }

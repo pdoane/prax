@@ -16,6 +16,14 @@ void vulkanPend(VulkanDevice* d, VulkanCommands* c);
 // device's mutex held.
 void vulkanUploadsSubmit(VulkanDevice* d);
 
+// Makes the device's next submission wait, on the GPU, until the decode timeline reaches `value`, so that its work,
+// beginning with the device work that a decoder records, reads what the decode wrote. Called without the device's
+// mutex.
+void vulkanWaitForDecode(VulkanDevice* d, uint64_t value);
+
+// Returns the Vulkan command buffer that a command buffer records into, such as a block of device work.
+VkCommandBuffer vulkanCommandBuffer(PrGpuCommands* commands);
+
 // Runs the completion thread, which waits for each command buffer's fence in turn, retires it, and raises the fence
 // that the device has reached.
 void vulkanCompletionRun(void* PR_NULLABLE context);

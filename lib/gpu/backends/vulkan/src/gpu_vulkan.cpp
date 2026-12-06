@@ -643,6 +643,9 @@ PrStatus createTimelines(VulkanDevice* d) {
     info.pNext = &type;
     if (!vulkanCheck(d, d->vk.CreateSemaphore(d->device, &info, nullptr, &d->timeline)))
         return PrStatus_NotSupported;
+    if (d->decodeQueue != VK_NULL_HANDLE &&
+            !vulkanCheck(d, d->vk.CreateSemaphore(d->device, &info, nullptr, &d->decodeTimeline)))
+        return PrStatus_NotSupported;
     return PrStatus_Ok;
 }
 
@@ -685,6 +688,8 @@ void destroy(GpuSharedDevice* device) {
         prMutexUnlock(&d->mutex);
         vulkanMemoryReset(d);
         d->vk.DestroySemaphore(d->device, d->timeline, nullptr);
+        if (d->decodeTimeline != VK_NULL_HANDLE)
+            d->vk.DestroySemaphore(d->device, d->decodeTimeline, nullptr);
         if (d->ownsDescriptors) {
             d->vk.DestroyPipelineLayout(d->device, d->layout, nullptr);
             d->vk.DestroyDescriptorPool(d->device, d->descriptorPool, nullptr);

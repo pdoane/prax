@@ -40,98 +40,108 @@ typedef struct PrGpuH264ScalingLists {
 } PrGpuH264ScalingLists;
 
 // The video usability information of a sequence parameter set (itu-t-h264 E.1.1) that a decoder reads: the picture's
-// shape, color and timing, and how many pictures the decoding holds back.
+// shape, color and timing, and how many pictures the decoding holds back. Its fields are ordered by size, so that it
+// has no padding: decoders compare parameter sets as bytes.
+PR_NO_PADDING_BEGIN
 typedef struct PrGpuH264Vui {
-    bool aspectRatioInfoPresent;
-    uint8_t aspectRatioIdc;
+    uint32_t numUnitsInTick;
+    uint32_t timeScale;
     uint16_t sarWidth;
     uint16_t sarHeight;
-    bool overscanInfoPresent;
-    bool overscanAppropriate;
-    bool videoSignalTypePresent;
+    uint8_t aspectRatioIdc;
     uint8_t videoFormat;
-    bool videoFullRange;
-    bool colourDescriptionPresent;
     uint8_t colourPrimaries;
     uint8_t transferCharacteristics;
     uint8_t matrixCoefficients;
-    bool chromaLocInfoPresent;
     uint8_t chromaSampleLocTypeTopField;
     uint8_t chromaSampleLocTypeBottomField;
+    uint8_t maxNumReorderFrames;        // when `bitstreamRestriction`
+    uint8_t maxDecFrameBuffering;       // when `bitstreamRestriction`
+    bool aspectRatioInfoPresent;
+    bool overscanInfoPresent;
+    bool overscanAppropriate;
+    bool videoSignalTypePresent;
+    bool videoFullRange;
+    bool colourDescriptionPresent;
+    bool chromaLocInfoPresent;
     bool timingInfoPresent;
-    uint32_t numUnitsInTick;
-    uint32_t timeScale;
     bool fixedFrameRate;
     bool nalHrdParametersPresent;
     bool vclHrdParametersPresent;
     bool picStructPresent;
     bool bitstreamRestriction;
-    uint8_t maxNumReorderFrames;        // when `bitstreamRestriction`
-    uint8_t maxDecFrameBuffering;       // when `bitstreamRestriction`
+    PR_PAD(2, 2)
 } PrGpuH264Vui;
+PR_NO_PADDING_END
 
-// A sequence parameter set (seq_parameter_set_data).
+// A sequence parameter set (seq_parameter_set_data). Its fields are ordered by size, so that it has no padding.
+PR_NO_PADDING_BEGIN
 typedef struct PrGpuH264Sps {
+    PrGpuH264Vui vui;
+    int32_t offsetForNonRefPic;         // when picOrderCntType is 1, as are the other offsets
+    int32_t offsetForTopToBottomField;
+    int32_t offsetForRefFrame[255];
+    uint32_t frameCropLeftOffset;       // in the units that the syntax counts in (itu-t-h264 7.4.2.1.1)
+    uint32_t frameCropRightOffset;
+    uint32_t frameCropTopOffset;
+    uint32_t frameCropBottomOffset;
+    uint16_t picWidthInMbs;
+    uint16_t picHeightInMapUnits;
+    uint16_t scalingListPresent;        // seq_scaling_list_present_flag of list i in bit i
+    uint16_t scalingListDefault;        // the lists whose syntax gives the defaults (UseDefaultScalingMatrix)
+    PrGpuH264ScalingLists scalingLists; // the lists as coded, which are those present and not default
     uint8_t profileIdc;
     uint8_t constraintFlags;            // constraint_set0_flag in the high bit through constraint_set5_flag
     uint8_t levelIdc;
     uint8_t id;                         // seq_parameter_set_id
     uint8_t chromaFormatIdc;            // 0 for monochrome, 1 for 4:2:0, 2 for 4:2:2 and 3 for 4:4:4
-    bool separateColourPlane;
     uint8_t bitDepthLuma;
     uint8_t bitDepthChroma;
-    bool qpprimeYZeroTransformBypass;
-    bool scalingMatrixPresent;
-    uint16_t scalingListPresent;        // seq_scaling_list_present_flag of list i in bit i
-    uint16_t scalingListDefault;        // the lists whose syntax gives the defaults (UseDefaultScalingMatrix)
-    PrGpuH264ScalingLists scalingLists; // the lists as coded, which are those present and not default
     uint8_t log2MaxFrameNum;
     uint8_t picOrderCntType;
     uint8_t log2MaxPicOrderCntLsb;      // when picOrderCntType is 0
-    bool deltaPicOrderAlwaysZero;       // when picOrderCntType is 1, as are the offsets
-    int32_t offsetForNonRefPic;
-    int32_t offsetForTopToBottomField;
     uint8_t numRefFramesInPicOrderCntCycle;
-    int32_t offsetForRefFrame[255];
     uint8_t maxNumRefFrames;
+    bool separateColourPlane;
+    bool qpprimeYZeroTransformBypass;
+    bool scalingMatrixPresent;
+    bool deltaPicOrderAlwaysZero;       // when picOrderCntType is 1
     bool gapsInFrameNumAllowed;
-    uint16_t picWidthInMbs;
-    uint16_t picHeightInMapUnits;
     bool frameMbsOnly;
     bool mbAdaptiveFrameField;
     bool direct8x8Inference;
     bool frameCropping;
-    uint32_t frameCropLeftOffset;       // in the units that the syntax counts in (itu-t-h264 7.4.2.1.1)
-    uint32_t frameCropRightOffset;
-    uint32_t frameCropTopOffset;
-    uint32_t frameCropBottomOffset;
     bool vuiParametersPresent;
-    PrGpuH264Vui vui;
+    PR_PAD(2, 2)
 } PrGpuH264Sps;
+PR_NO_PADDING_END
 
-// A picture parameter set (pic_parameter_set_rbsp).
+// A picture parameter set (pic_parameter_set_rbsp). Its fields are ordered by size, so that it has no padding.
+PR_NO_PADDING_BEGIN
 typedef struct PrGpuH264Pps {
+    uint16_t scalingListPresent;        // as PrGpuH264Sps::scalingListPresent
+    uint16_t scalingListDefault;
+    PrGpuH264ScalingLists scalingLists;
     uint8_t id;                         // pic_parameter_set_id
     uint8_t spsId;
-    bool entropyCodingMode;             // CABAC
-    bool bottomFieldPicOrderInFramePresent;
     uint8_t numRefIdxL0DefaultActive;
     uint8_t numRefIdxL1DefaultActive;
-    bool weightedPred;
     uint8_t weightedBipredIdc;
     int8_t picInitQpMinus26;
     int8_t picInitQsMinus26;
     int8_t chromaQpIndexOffset;
+    int8_t secondChromaQpIndexOffset;   // chroma_qp_index_offset where the syntax has none
+    bool entropyCodingMode;             // CABAC
+    bool bottomFieldPicOrderInFramePresent;
+    bool weightedPred;
     bool deblockingFilterControlPresent;
     bool constrainedIntraPred;
     bool redundantPicCntPresent;
     bool transform8x8Mode;
     bool scalingMatrixPresent;
-    uint16_t scalingListPresent;        // as PrGpuH264Sps::scalingListPresent
-    uint16_t scalingListDefault;
-    PrGpuH264ScalingLists scalingLists;
-    int8_t secondChromaQpIndexOffset;   // chroma_qp_index_offset where the syntax has none
+    PR_PAD(1, 1)
 } PrGpuH264Pps;
+PR_NO_PADDING_END
 
 // Writes to `out` the scaling lists that a picture of `sps` and `pps` decodes with, by the fall-back rules (itu-t-h264
 // 7.4.2.1.1, 7.4.2.2): flat without matrices, and each list that a set leaves out from the list before it, the default
@@ -183,12 +193,12 @@ enum {
 };
 typedef uint8_t PrGpuVideoCodec;
 
-// What a decoder decodes: a codec's profile and level, as its syntax numbers them, and the chroma format and bit depth
-// of its pictures.
+// What a decoder decodes: a codec's profile, as its syntax numbers it, and the chroma format and bit depth of its
+// pictures. A device decides whether it decodes a sequence by the profile and the decoder's extent, slots and
+// references, rather than by the level that the sequence claims, which not every API reports a limit of.
 typedef struct PrGpuVideoProfile {
     PrGpuVideoCodec codec;
     uint8_t profileIdc;
-    uint8_t levelIdc;
     uint8_t chromaFormatIdc;            // 1 for 4:2:0
     uint8_t bitDepth;
 } PrGpuVideoProfile;
@@ -215,9 +225,10 @@ void prGpuVideoDecoderDestroy(PrGpuVideoDecoder* PR_NULLABLE decoder);
 
 // Decodes `picture`, of a decoder of H.264, into its slot and into a new 2D texture of a planar format of the decoder's
 // bit depth (PrGpuFormat_Gbr8Biplanar420 for 8 bits), sampled, of the decoder's extent, which it writes to `*out` with
-// one reference for the caller. The call returns once the picture is decoded, and the texture rests in the accesses of
-// PrGpuAccessFlag_ShaderRead. Returns InvalidData if the device fails to decode it, NotSupported if the picture's
-// sequence needs another decoder, and Lost if the device is lost. On failure, `*out` is zero.
+// one reference for the caller. The call does not wait for the decode: the device's work submitted after the call waits
+// for it on the GPU, and finds the texture in the accesses of PrGpuAccessFlag_ShaderRead. Returns InvalidData if the
+// device refuses the picture, Limit if it has run out of memory, NotSupported if the picture's sequence needs another
+// decoder, and Lost if the device is lost. On failure, `*out` is zero.
 PrStatus prGpuVideoDecodeH264(PrGpuVideoDecoder* decoder, const PrGpuH264Picture* picture, PrGpuTexture* out);
 
 #if defined(__cplusplus)

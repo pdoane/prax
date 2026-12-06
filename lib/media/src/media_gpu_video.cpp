@@ -87,7 +87,6 @@ PrStatus prMediaGpuVideoDecoderCreate(const PrMediaTrackInfo* track, PrGpuDevice
         .profile = PrGpuVideoProfile{
             .codec = PrGpuVideoCodec_H264,
             .profileIdc = sps.profileIdc,
-            .levelIdc = sps.levelIdc,
             .chromaFormatIdc = sps.chromaFormatIdc,
             .bitDepth = sps.bitDepthLuma,
         },

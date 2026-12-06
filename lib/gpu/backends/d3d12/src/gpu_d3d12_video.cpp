@@ -1,12 +1,17 @@
 // The Direct3D 12 backend's video decoding: Direct3D 12 Video's decoding of H.264, through the DXVA structures of H.264
 // (dxva-h264).
 //
-// The decoder decodes on a video decode queue of its own into the decoded picture buffer, an array texture with a slice
-// a slot. Each picture then reaches lib/gpu as a texture of its own, which the decoder adopts: a copy of its slice that
-// the device's direct queue makes, or, on hardware that keeps its reference pictures apart from the pictures that it
-// outputs (D3D12_VIDEO_DECODE_CONFIGURATION_FLAG_REFERENCE_ONLY_ALLOCATIONS_REQUIRED), the output that the decode
-// writes. Each decode waits for its work, as a sample decoder's decode gives its picture during the call. Every barrier
-// is an enhanced barrier, as lib/gpu's are.
+// The decoder decodes into the decoded picture buffer, an array texture with a slice a slot. Each picture then reaches
+// lib/gpu as an output texture of its own, which the decoder adopts: on hardware that keeps its reference pictures
+// apart from the pictures that it outputs (D3D12_VIDEO_DECODE_CONFIGURATION_FLAG_REFERENCE_ONLY_ALLOCATIONS_REQUIRED),
+// the output that the decode writes, and on other hardware, a copy of the picture's slice that the device's video copy
+// queue makes. Every barrier is an enhanced barrier, as lib/gpu's are.
+//
+// No decode waits for its work. The decoders of a device share its video queues (d3d12VideoQueues), the device's next
+// submission waits for the queue that wrote the output (d3d12WaitForVideo), and a block of device work moves the output
+// into the layout of shader reads, ahead of any work that reads the picture. An output returns to its pool once lib/gpu
+// is done with the picture's texture and the device work that moved it is done. A decoder reuses its command lists and
+// bitstreams in turn, and waits only for those of a picture kFrames pictures back.
 
 #include "gpu/backends/d3d12/src/gpu_d3d12_video.h"
 
@@ -14,7 +19,10 @@
 #include "pr/alloc.h"
 #include "pr/mem.h"
 #include "pr/memory.h"
+#include "pr/mutex.h"
 #include "pr/raw_array.h"
+
+#include "gpu/backends/d3d12/src/gpu_d3d12.h"
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -34,20 +42,121 @@ void release(T* PR_NULLABLE& object) {
     object = nullptr;
 }
 
+struct D3d12OutputPool;
+
+// An output texture, which the texture of a picture holds.
+struct D3d12Output {
+    D3d12OutputPool* pool;
+    ID3D12Resource* resource;           // held
+
+    // What holds the texture, under the pool's mutex: the picture's texture, and the device work that moves it into the
+    // layout of shader reads. The texture returns to its pool once neither does.
+    uint32_t holds;
+};
+
+// The output textures of a decoder. A picture decodes into an idle texture, or a new one where none is idle, so the
+// pool holds as many textures as the pictures that are held at once. The pool outlives its decoder while textures hold
+// its outputs, and releases each output that returns after the decoder is gone.
+struct D3d12OutputPool {
+    PrMutex mutex;
+    RawArray<D3d12Output*> idle;
+    uint32_t held;                      // the outputs that are out of the pool
+    bool closed;                        // the decoder is gone
+};
+
+void outputDestroy(D3d12Output* output) {
+    output->resource->Release();
+    prMemoryFree(output);
+}
+
+void poolFree(D3d12OutputPool* pool) {
+    pool->idle.reset();
+    prMutexReset(&pool->mutex);
+    prMemoryFree(pool);
+}
+
+// Drops a hold on an output, which returns to its pool once nothing holds it, or with a null resource, gives back an
+// output that the pool counted out and that was never made.
+void outputDrop(D3d12OutputPool* pool, D3d12Output* PR_NULLABLE output) {
+    prMutexLock(&pool->mutex);
+    if (output != nullptr && --output->holds != 0) {
+        prMutexUnlock(&pool->mutex);
+        return;
+    }
+    --pool->held;
+    bool closed = pool->closed;
+    bool last = closed && pool->held == 0;
+    if (!closed && output != nullptr)
+        pool->idle.push(output);
+    prMutexUnlock(&pool->mutex);
+    if (closed && output != nullptr)
+        outputDestroy(output);
+    if (last)
+        poolFree(pool);
+}
+
+// Drops the texture's hold, as lib/gpu does once it is done with the picture's texture.
+void outputReleased(void* PR_NULLABLE context) {
+    D3d12Output* output = static_cast<D3d12Output*>(context);
+    outputDrop(output->pool, output);
+}
+
+// Drops the hold of the device work that moved the output, once it is done or cancelled.
+void outputMoved(void* PR_NULLABLE context, PrGpuOutcome, double) {
+    D3d12Output* output = static_cast<D3d12Output*>(context);
+    outputDrop(output->pool, output);
+}
+
+// Releases the pool's idle outputs as its decoder goes, and frees the pool once no output is out.
+void poolClose(D3d12OutputPool* pool) {
+    prMutexLock(&pool->mutex);
+    pool->closed = true;
+    // The pool gives up its idle outputs, which a raw array does by copying its bytes.
+    RawArray<D3d12Output*> idle = pool->idle;
+    pool->idle = RawArray<D3d12Output*>{};
+    bool last = pool->held == 0;
+    prMutexUnlock(&pool->mutex);
+    for (D3d12Output* output : idle)
+        outputDestroy(output);
+    idle.reset();
+    if (last)
+        poolFree(pool);
+}
+
+// Returns the status of a failed call: Lost where the device was removed, Limit where memory ran out, and InvalidData
+// for a call that the driver refused for what the picture holds.
+PrStatus statusOf(HRESULT result) {
+    switch (result) {
+        case DXGI_ERROR_DEVICE_REMOVED:
+        case DXGI_ERROR_DEVICE_RESET:
+        case DXGI_ERROR_DEVICE_HUNG: return PrStatus_Lost;
+        case E_OUTOFMEMORY: return PrStatus_Limit;
+        default: return PrStatus_InvalidData;
+    }
+}
+
+// The pictures in flight whose command lists and bitstreams a decoder keeps apart.
+constexpr uint32_t kFrames = 8;
+
+// A picture's command lists and bitstream, which the decoder reuses once the video queues' fences reach `decoded` and
+// `copied`.
+struct D3d12Frame {
+    ID3D12CommandAllocator* decodeAllocator;           // held
+    ID3D12VideoDecodeCommandList3* decodeList;         // held
+    ID3D12CommandAllocator* PR_NULLABLE copyAllocator; // held, where the decoder copies pictures out of their slots
+    ID3D12GraphicsCommandList7* PR_NULLABLE copyList;  // held
+    ID3D12Resource* PR_NULLABLE bitstream;             // in upload memory, held
+    UINT64 bitstreamSize;
+    uint64_t decoded;
+    uint64_t copied;
+};
+
 struct D3d12Video : PrGpuVideoDecoder {
     ID3D12Device10* d3d12;
-    ID3D12CommandQueue* direct;         // the device's own, which copies and moves the pictures for lib/gpu
     ID3D12VideoDevice* video;
     ID3D12VideoDecoder* decoder;
     ID3D12VideoDecoderHeap* heap;
-
-    ID3D12CommandQueue* queue;          // of video decoding
-    ID3D12CommandAllocator* decodeAllocator;
-    ID3D12VideoDecodeCommandList3* decodeList;
-    ID3D12CommandAllocator* directAllocator;
-    ID3D12GraphicsCommandList7* directList;
-    ID3D12Fence* fence;
-    UINT64 fenceValue;
+    D3d12VideoQueues* queues;           // the video queues of the device, which its decoders share
 
     PrUVec2 coded;                      // of the sequence's pictures
     PrUVec2 allocated;                  // of the textures that hold them, as the hardware aligns them
@@ -56,8 +165,11 @@ struct D3d12Video : PrGpuVideoDecoder {
     UINT feedback;                      // StatusReportFeedbackNumber of the last picture
 
     ID3D12Resource* references;         // the decoded picture buffer, a slice a slot
-    ID3D12Resource* bitstream;          // in upload memory
-    UINT64 bitstreamSize;
+    D3d12OutputPool* outputs;
+    D3d12Frame frames[kFrames];
+    uint32_t nextFrame;
+    uint64_t decoded;                   // the values of the video queues' fences at the end of the decoder's last work
+    uint64_t copied;
 };
 
 // Returns the barrier of `resource`'s slices from `first` on, of both planes, from one layout and use to another.
@@ -121,12 +233,12 @@ ID3D12Resource* PR_NULLABLE createTexture(D3d12Video& v, UINT16 slices, D3D12_RE
     return texture;
 }
 
-// Makes the bitstream buffer hold at least `size` bytes.
-bool reserveBitstream(D3d12Video& v, UINT64 size) {
-    if (v.bitstreamSize >= size)
+// Makes a frame's bitstream buffer hold at least `size` bytes.
+bool reserveBitstream(D3d12Video& v, D3d12Frame& f, UINT64 size) {
+    if (f.bitstreamSize >= size)
         return true;
-    release(v.bitstream);
-    v.bitstreamSize = 0;
+    release(f.bitstream);
+    f.bitstreamSize = 0;
     UINT64 reserved = size < 65536 ? 65536 : size * 2;
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -139,20 +251,34 @@ bool reserveBitstream(D3d12Video& v, UINT64 size) {
     desc.SampleDesc.Count = 1;
     desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     if (FAILED(v.d3d12->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ,
-            nullptr, IID_PPV_ARGS(&v.bitstream))))
+            nullptr, IID_PPV_ARGS(&f.bitstream))))
         return false;
-    v.bitstreamSize = reserved;
+    f.bitstreamSize = reserved;
     return true;
 }
 
-// Runs a closed command list on `queue`, and waits for it.
-bool runAndWait(D3d12Video& v, ID3D12CommandQueue* queue, ID3D12CommandList* list) {
-    queue->ExecuteCommandLists(1, &list);
-    ++v.fenceValue;
-    if (FAILED(queue->Signal(v.fence, v.fenceValue)))
-        return false;
+// Waits until `fence` reaches `value`.
+PrStatus waitFence(D3d12Video& v, ID3D12Fence* fence, uint64_t value) {
+    if (value == 0 || fence->GetCompletedValue() >= value)
+        return PrStatus_Ok;
     // A null event waits until the fence reaches the value.
-    return SUCCEEDED(v.fence->SetEventOnCompletion(v.fenceValue, nullptr));
+    HRESULT result = fence->SetEventOnCompletion(value, nullptr);
+    if (SUCCEEDED(result))
+        result = v.d3d12->GetDeviceRemovedReason();
+    return SUCCEEDED(result) ? PrStatus_Ok : statusOf(result);
+}
+
+// Takes the next frame, once the work of the picture that last used it is done.
+PrStatus frameTake(D3d12Video& v, D3d12Frame** out) {
+    D3d12Frame& f = v.frames[v.nextFrame];
+    PrStatus status = waitFence(v, v.queues->decoded, f.decoded);
+    if (status == PrStatus_Ok)
+        status = waitFence(v, v.queues->copied, f.copied);
+    if (status != PrStatus_Ok)
+        return status;
+    v.nextFrame = (v.nextFrame + 1) % kFrames;
+    *out = &f;
+    return PrStatus_Ok;
 }
 
 // Fills the picture parameters of DXVA (dxva-h264 4.0).
@@ -219,20 +345,47 @@ void pictureParameters(D3d12Video& v, const PrGpuH264Picture& picture, DXVA_PicP
     pp.redundant_pic_cnt_present_flag = p.redundantPicCntPresent;
 }
 
-// Decodes `picture` into a texture of its own, which it writes to `out`, in the layout of shader reads.
-bool decodePicture(D3d12Video& v, const PrGpuH264Picture& picture, ID3D12Resource* PR_NULLABLE* PR_NONNULL out) {
-    *out = nullptr;
+// Records the copy of the picture in slot `slot` of the decoded picture buffer into `output`, which it leaves in the
+// common layout. The output holds a picture that lib/gpu is done with, or nothing, so the copy discards it.
+HRESULT recordCopy(D3d12Video& v, D3d12Frame& f, uint32_t slot, ID3D12Resource* output) {
+    f.copyAllocator->Reset();
+    f.copyList->Reset(f.copyAllocator, nullptr);
+    D3D12_TEXTURE_BARRIER toCopy = textureBarrier(output, 0, 1, D3D12_BARRIER_LAYOUT_UNDEFINED,
+        D3D12_BARRIER_LAYOUT_COMMON, D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_NO_ACCESS,
+        D3D12_BARRIER_ACCESS_COPY_DEST);
+    D3D12_BARRIER_GROUP group = textureGroup(&toCopy, 1);
+    f.copyList->Barrier(1, &group);
+    for (UINT plane = 0; plane < 2; ++plane) {
+        D3D12_TEXTURE_COPY_LOCATION to{};
+        to.pResource = output;
+        to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        to.SubresourceIndex = plane;
+        D3D12_TEXTURE_COPY_LOCATION from{};
+        from.pResource = v.references;
+        from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        from.SubresourceIndex = slot + plane * v.slots;
+        f.copyList->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    }
+    return f.copyList->Close();
+}
+
+// Records and submits the decode of `picture` into its slot and the output texture `output`, with frame `f`, and the
+// copy into the output where the decode writes the slot alone. The output then rests in the common layout, once the
+// fence that it writes to `*fence` reaches `*value`.
+PrStatus decodePicture(D3d12Video& v, const PrGpuH264Picture& picture, ID3D12Resource* output, D3d12Frame& f,
+        ID3D12Fence** fence, uint64_t* value) {
     // DXVA takes a bitstream of whole blocks of 128 bytes, padded with zeros.
     UINT64 size = alignUp(UINT64(picture.bitstream.size), UINT64(128));
-    if (!reserveBitstream(v, size))
-        return false;
+    if (!reserveBitstream(v, f, size))
+        return PrStatus_Limit;
     void* mapped = nullptr;
     D3D12_RANGE none{0, 0};
-    if (FAILED(v.bitstream->Map(0, &none, &mapped)))
-        return false;
+    HRESULT mappedResult = f.bitstream->Map(0, &none, &mapped);
+    if (FAILED(mappedResult))
+        return statusOf(mappedResult);
     prMemCopy(mapped, picture.bitstream.data, picture.bitstream.size);
     prMemZero(static_cast<uint8_t*>(mapped) + picture.bitstream.size, size_t(size - picture.bitstream.size));
-    v.bitstream->Unmap(0, nullptr);
+    f.bitstream->Unmap(0, nullptr);
 
     DXVA_PicParams_H264 parameters;
     pictureParameters(v, picture, &parameters);
@@ -265,19 +418,11 @@ bool decodePicture(D3d12Video& v, const PrGpuH264Picture& picture, ID3D12Resourc
         UINT(sizeof(DXVA_Slice_H264_Short) * slices.count), slices.data,
     };
     input.ReferenceFrames = D3D12_VIDEO_DECODE_REFERENCE_FRAMES{v.slots, textures, subresources, nullptr};
-    input.CompressedBitstream = D3D12_VIDEO_DECODE_COMPRESSED_BITSTREAM{v.bitstream, 0, size};
+    input.CompressedBitstream = D3D12_VIDEO_DECODE_COMPRESSED_BITSTREAM{f.bitstream, 0, size};
     input.pHeap = v.heap;
 
-    // Hardware that outputs apart from its references writes the picture's texture too; other hardware writes the
-    // picture into its slot, which the direct queue copies out.
-    ID3D12Resource* output = nullptr;
-    if (v.referenceOnly) {
-        output = createTexture(v, 1, D3D12_RESOURCE_FLAG_NONE, D3D12_BARRIER_LAYOUT_COMMON);
-        if (output == nullptr) {
-            slices.reset();
-            return false;
-        }
-    }
+    // Hardware that outputs apart from its references writes the output too; other hardware writes the picture into its
+    // slot, which the copy queue copies out.
     D3D12_VIDEO_DECODE_OUTPUT_STREAM_ARGUMENTS outputArgs{};
     if (v.referenceOnly) {
         outputArgs.pOutputTexture2D = output;
@@ -304,83 +449,115 @@ bool decodePicture(D3d12Video& v, const PrGpuH264Picture& picture, ID3D12Resourc
     }
     into[count] = intoDecode(v.references, picture.slot, true);
     back[count++] = outOfDecode(v.references, picture.slot, true);
-    if (output != nullptr) {
+    if (v.referenceOnly) {
+        // The output holds a picture that lib/gpu is done with, or nothing, so the decode discards it.
         into[count] = intoDecode(output, 0, true);
+        into[count].LayoutBefore = D3D12_BARRIER_LAYOUT_UNDEFINED;
         back[count++] = outOfDecode(output, 0, true);
     }
     D3D12_BARRIER_GROUP intoGroup = textureGroup(into, count);
     D3D12_BARRIER_GROUP backGroup = textureGroup(back, count);
-    v.decodeAllocator->Reset();
-    v.decodeList->Reset(v.decodeAllocator);
-    v.decodeList->Barrier(1, &intoGroup);
-    v.decodeList->DecodeFrame(v.decoder, &outputArgs, &input);
-    v.decodeList->Barrier(1, &backGroup);
-    bool decoded = SUCCEEDED(v.decodeList->Close()) && runAndWait(v, v.queue, v.decodeList);
+    f.decodeAllocator->Reset();
+    f.decodeList->Reset(f.decodeAllocator);
+    f.decodeList->Barrier(1, &intoGroup);
+    f.decodeList->DecodeFrame(v.decoder, &outputArgs, &input);
+    f.decodeList->Barrier(1, &backGroup);
+    // A driver that refuses what the commands decode fails their recording.
+    HRESULT closed = f.decodeList->Close();
     slices.reset();
-    if (!decoded) {
-        release(output);
-        return false;
+    if (FAILED(closed))
+        return statusOf(closed);
+    if (!v.referenceOnly) {
+        closed = recordCopy(v, f, picture.slot, output);
+        if (FAILED(closed))
+            return statusOf(closed);
     }
 
-    // The direct queue moves the picture into the layout of shader reads, copying it out of its slot first if it
-    // decoded there.
-    v.directAllocator->Reset();
-    v.directList->Reset(v.directAllocator, nullptr);
+    // The submissions of the device's decoders signal the queues' fences in the order that they take their values. A
+    // decode waits for the copies before it, as it may write the slot of a picture that a copy reads.
+    D3d12VideoQueues& q = *v.queues;
+    prMutexLock(&q.lock);
+    if (!v.referenceOnly && q.copyIssued != 0)
+        q.decode->Wait(q.copied, q.copyIssued);
+    ID3D12CommandList* decodeLists[1] = {f.decodeList};
+    q.decode->ExecuteCommandLists(1, decodeLists);
+    HRESULT result = q.decode->Signal(q.decoded, q.decodeIssued + 1);
+    if (SUCCEEDED(result))
+        f.decoded = ++q.decodeIssued;
+    if (SUCCEEDED(result) && !v.referenceOnly) {
+        q.copy->Wait(q.decoded, f.decoded);
+        ID3D12CommandList* copyLists[1] = {f.copyList};
+        q.copy->ExecuteCommandLists(1, copyLists);
+        result = q.copy->Signal(q.copied, q.copyIssued + 1);
+        if (SUCCEEDED(result))
+            f.copied = ++q.copyIssued;
+    }
+    prMutexUnlock(&q.lock);
+    if (FAILED(result))
+        return statusOf(result);
+    v.decoded = f.decoded;
+    v.copied = f.copied != 0 ? f.copied : v.copied;
+    *fence = v.referenceOnly ? q.decoded : q.copied;
+    *value = v.referenceOnly ? f.decoded : f.copied;
+    return PrStatus_Ok;
+}
+
+// Records into a block of device work the move of an output from the common layout, which the video queues leave it in,
+// into the layout of shader reads. The submission that runs it waits for the queue that wrote the output.
+void moveOutput(PrGpuCommands* commands, ID3D12Resource* output) {
+    D3D12_TEXTURE_BARRIER shown = textureBarrier(output, 0, 1, D3D12_BARRIER_LAYOUT_COMMON,
+        D3D12_BARRIER_LAYOUT_SHADER_RESOURCE, D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_SYNC_ALL,
+        D3D12_BARRIER_ACCESS_NO_ACCESS, D3D12_BARRIER_ACCESS_SHADER_RESOURCE);
+    D3D12_BARRIER_GROUP group = textureGroup(&shown, 1);
+    d3d12CommandList(commands)->Barrier(1, &group);
+}
+
+// Takes an idle output of the decoder's pool, or makes one if none is idle.
+PrStatus outputTake(D3d12Video& v, D3d12Output** out) {
+    D3d12OutputPool* pool = v.outputs;
+    D3d12Output* output = nullptr;
+    prMutexLock(&pool->mutex);
+    if (pool->idle.count != 0) {
+        output = pool->idle.last();
+        pool->idle.pop();
+    }
+    ++pool->held;
+    prMutexUnlock(&pool->mutex);
     if (output == nullptr) {
-        output = createTexture(v, 1, D3D12_RESOURCE_FLAG_NONE, D3D12_BARRIER_LAYOUT_COPY_DEST);
-        if (output == nullptr)
-            return false;
-        D3D12_TEXTURE_BARRIER toCopy = textureBarrier(v.references, picture.slot, 1, D3D12_BARRIER_LAYOUT_COMMON,
-            D3D12_BARRIER_LAYOUT_COPY_SOURCE, D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_SYNC_COPY,
-            D3D12_BARRIER_ACCESS_NO_ACCESS, D3D12_BARRIER_ACCESS_COPY_SOURCE);
-        D3D12_BARRIER_GROUP copyGroup = textureGroup(&toCopy, 1);
-        v.directList->Barrier(1, &copyGroup);
-        for (UINT plane = 0; plane < 2; ++plane) {
-            D3D12_TEXTURE_COPY_LOCATION to{};
-            to.pResource = output;
-            to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-            to.SubresourceIndex = plane;
-            D3D12_TEXTURE_COPY_LOCATION from{};
-            from.pResource = v.references;
-            from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-            from.SubresourceIndex = picture.slot + plane * v.slots;
-            v.directList->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        ID3D12Resource* resource = createTexture(v, 1, D3D12_RESOURCE_FLAG_NONE, D3D12_BARRIER_LAYOUT_COMMON);
+        if (resource == nullptr) {
+            outputDrop(pool, nullptr);
+            return PrStatus_Limit;
         }
-        D3D12_TEXTURE_BARRIER rest[2] = {
-            textureBarrier(v.references, picture.slot, 1, D3D12_BARRIER_LAYOUT_COPY_SOURCE, D3D12_BARRIER_LAYOUT_COMMON,
-                D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_ACCESS_COPY_SOURCE,
-                D3D12_BARRIER_ACCESS_NO_ACCESS),
-            textureBarrier(output, 0, 1, D3D12_BARRIER_LAYOUT_COPY_DEST, D3D12_BARRIER_LAYOUT_SHADER_RESOURCE,
-                D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_ACCESS_COPY_DEST,
-                D3D12_BARRIER_ACCESS_NO_ACCESS),
-        };
-        D3D12_BARRIER_GROUP restGroup = textureGroup(rest, 2);
-        v.directList->Barrier(1, &restGroup);
-    } else {
-        D3D12_TEXTURE_BARRIER shown = textureBarrier(output, 0, 1, D3D12_BARRIER_LAYOUT_COMMON,
-            D3D12_BARRIER_LAYOUT_SHADER_RESOURCE, D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_SYNC_NONE,
-            D3D12_BARRIER_ACCESS_NO_ACCESS, D3D12_BARRIER_ACCESS_NO_ACCESS);
-        D3D12_BARRIER_GROUP shownGroup = textureGroup(&shown, 1);
-        v.directList->Barrier(1, &shownGroup);
+        output = allocZeroed<D3d12Output>();
+        *output = D3d12Output{.pool = pool, .resource = resource};
     }
-    if (FAILED(v.directList->Close()) || !runAndWait(v, v.direct, v.directList)) {
-        release(output);
-        return false;
-    }
+    // The decoder holds the output until it hands it to the texture and the device work.
+    output->holds = 1;
     *out = output;
-    return true;
+    return PrStatus_Ok;
+}
+
+void releaseFrame(D3d12Frame& f) {
+    release(f.decodeList);
+    release(f.decodeAllocator);
+    release(f.copyList);
+    release(f.copyAllocator);
+    release(f.bitstream);
 }
 
 void videoDestroy(PrGpuVideoDecoder* decoder) {
     D3d12Video* v = static_cast<D3d12Video*>(decoder);
-    release(v->bitstream);
+    // The decoder's work goes once it is done. The outputs that pictures hold stay with their pool.
+    if (v->queues != nullptr) {
+        waitFence(*v, v->queues->decoded, v->decoded);
+        waitFence(*v, v->queues->copied, v->copied);
+    }
+    if (v->outputs != nullptr)
+        poolClose(v->outputs);
+    for (D3d12Frame& f : v->frames)
+        releaseFrame(f);
     release(v->references);
-    release(v->fence);
-    release(v->directList);
-    release(v->directAllocator);
-    release(v->decodeList);
-    release(v->decodeAllocator);
-    release(v->queue);
     release(v->heap);
     release(v->decoder);
     release(v->video);
@@ -395,15 +572,57 @@ PrStatus decodeH264(PrGpuVideoDecoder* decoder, const PrGpuH264Picture* picture,
     PrUVec2 coded{uint32_t(sps.picWidthInMbs) * 16, uint32_t(sps.picHeightInMapUnits) * 16};
     if (coded.x != v.coded.x || coded.y != v.coded.y || !sps.frameMbsOnly || picture->slot >= v.slots)
         return PrStatus_NotSupported;
-    ID3D12Resource* output = nullptr;
-    if (!decodePicture(v, *picture, &output))
-        return PrStatus_InvalidData;
-    // The device takes its own reference to the texture.
-    PrGpuNativeTexture native{.kind = PrGpuNativeTextureKind_D3d12, .d3d12 = output};
+    D3d12Frame* frame = nullptr;
+    PrStatus status = frameTake(v, &frame);
+    if (status != PrStatus_Ok)
+        return status;
+    D3d12Output* output = nullptr;
+    status = outputTake(v, &output);
+    if (status != PrStatus_Ok)
+        return status;
+    ID3D12Fence* fence = nullptr;
+    uint64_t value = 0;
+    status = decodePicture(v, *picture, output->resource, *frame, &fence, &value);
+    if (status != PrStatus_Ok) {
+        outputDrop(v.outputs, output);
+        return status;
+    }
+
+    // The device's next submission waits for the queue that wrote the output, and runs the device work that moves it
+    // ahead of any work that reads the picture. The texture and the device work each hold the output.
+    d3d12WaitForVideo(v.device, fence, value);
+    output->holds = 2;
+    PrGpuCommands* commands = prGpuCommandsBeginDeviceWork(v.device);
+    if (commands != nullptr) {
+        moveOutput(commands, output->resource);
+        prGpuCommandsOnDone(commands, outputMoved, output);
+        prGpuCommandsEndDeviceWork(commands);
+    } else {
+        outputDrop(v.outputs, output);
+    }
+    // The device takes its own reference to the texture, and the pool keeps its own.
+    PrGpuNativeTexture native{.kind = PrGpuNativeTextureKind_D3d12, .d3d12 = output->resource};
     PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Gbr8Biplanar420, v.allocated, PrGpuTextureUsageFlag_Sampled);
-    PrStatus status = prGpuTextureAdopt(v.device, &native, &desc, nullptr, nullptr, out);
-    output->Release();
+    status = prGpuTextureAdopt(v.device, &native, &desc, outputReleased, output, out);
+    if (status != PrStatus_Ok)
+        outputDrop(v.outputs, output);
     return status;
+}
+
+// Creates a frame's command lists: the decode's, and where the decoder copies pictures out of their slots, the copy's.
+bool createFrame(D3d12Video& v, D3d12Frame& f) {
+    ID3D12VideoDecodeCommandList* decodeList = nullptr;
+    bool made = SUCCEEDED(v.d3d12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_VIDEO_DECODE,
+        IID_PPV_ARGS(&f.decodeAllocator))) &&
+        SUCCEEDED(v.d3d12->CreateCommandList1(0, D3D12_COMMAND_LIST_TYPE_VIDEO_DECODE, D3D12_COMMAND_LIST_FLAG_NONE,
+            IID_PPV_ARGS(&decodeList))) && SUCCEEDED(decodeList->QueryInterface(IID_PPV_ARGS(&f.decodeList)));
+    release(decodeList);
+    if (made && !v.referenceOnly) {
+        made = SUCCEEDED(v.d3d12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY, IID_PPV_ARGS(&f.copyAllocator))) &&
+            SUCCEEDED(v.d3d12->CreateCommandList1(0, D3D12_COMMAND_LIST_TYPE_COPY, D3D12_COMMAND_LIST_FLAG_NONE,
+                IID_PPV_ARGS(&f.copyList)));
+    }
+    return made;
 }
 
 // Creates the decoder, its heap and what each decode records with, for the sequence of `sps`.
@@ -451,20 +670,11 @@ PrStatus createDecoder(D3d12Video& v, const PrGpuVideoDecoderDesc& desc) {
     if (v.references == nullptr)
         return PrStatus_Limit;
 
-    D3D12_COMMAND_QUEUE_DESC queueDesc{};
-    queueDesc.Type = D3D12_COMMAND_LIST_TYPE_VIDEO_DECODE;
-    ID3D12VideoDecodeCommandList* decodeList = nullptr;
-    bool made = SUCCEEDED(v.d3d12->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&v.queue))) &&
-        SUCCEEDED(v.d3d12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_VIDEO_DECODE,
-            IID_PPV_ARGS(&v.decodeAllocator))) &&
-        SUCCEEDED(v.d3d12->CreateCommandList1(0, D3D12_COMMAND_LIST_TYPE_VIDEO_DECODE, D3D12_COMMAND_LIST_FLAG_NONE,
-            IID_PPV_ARGS(&decodeList))) && SUCCEEDED(decodeList->QueryInterface(IID_PPV_ARGS(&v.decodeList))) &&
-        SUCCEEDED(v.d3d12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&v.directAllocator))) &&
-        SUCCEEDED(v.d3d12->CreateCommandList1(0, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_FLAG_NONE,
-            IID_PPV_ARGS(&v.directList))) &&
-        SUCCEEDED(v.d3d12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&v.fence)));
-    release(decodeList);
-    return made ? PrStatus_Ok : PrStatus_NotSupported;
+    for (D3d12Frame& f : v.frames) {
+        if (!createFrame(v, f))
+            return PrStatus_Limit;
+    }
+    return PrStatus_Ok;
 }
 
 } // namespace
@@ -479,10 +689,12 @@ PrStatus d3d12VideoDecoderCreate(PrGpuDevice* device, const PrGpuVideoDecoderDes
     v->device = device;
     v->destroyFn = videoDestroy;
     v->decodeH264Fn = decodeH264;
-    v->direct = static_cast<ID3D12CommandQueue*>(native.d3d12.queue);
+    v->queues = d3d12VideoQueues(device);
+    v->outputs = allocZeroed<D3d12OutputPool>();
+    prMutexInit(&v->outputs->mutex);
     ID3D12Device* base = static_cast<ID3D12Device*>(native.d3d12.device);
     PrStatus status = PrStatus_NotSupported;
-    if (SUCCEEDED(base->QueryInterface(IID_PPV_ARGS(&v->d3d12))) &&
+    if (v->queues != nullptr && SUCCEEDED(base->QueryInterface(IID_PPV_ARGS(&v->d3d12))) &&
             SUCCEEDED(base->QueryInterface(IID_PPV_ARGS(&v->video))))
         status = createDecoder(*v, *desc);
     if (status != PrStatus_Ok) {

@@ -34,6 +34,10 @@ typedef struct PrGpuD3d12Options {
     void* PR_NULLABLE device;   // the application's ID3D12Device; null for one on the system's high-performance adapter
     void* PR_NULLABLE queue;    // the application's direct ID3D12CommandQueue on the device; null to create one
 
+    // Picks an adapter for a device that the backend creates, by its index in the system's order of performance. -1
+    // picks the first that has what the backend needs.
+    int32_t adapter;
+
     // Turns on the debug layer for a device that the backend creates, and writes the layer's errors and warnings to the
     // standard error. The layer must be installed, as Windows' Graphics Tools install it. Without it the device is
     // created as if the option were off.
@@ -51,7 +55,8 @@ typedef struct PrGpuD3d12Options {
 
 // Returns the default options: a device on the system's high-performance adapter, with a queue of the device's own,
 // without the debug layer. The environment variable PR_D3D12_DEBUG overrides that: 1 turns the layer on, and 0 turns it
-// off. prGpuDeviceCreate turns the layer on where its options ask for validation.
+// off. prGpuDeviceCreate turns the layer on where its options ask for validation. PR_D3D12_ADAPTER picks an adapter by
+// its index.
 PrGpuD3d12Options prGpuD3d12OptionsDefault(void);
 
 // Creates a device over D3D12, as prGpuDeviceCreate does. Once ready, the device holds a reference to the application's

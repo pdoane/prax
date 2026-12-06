@@ -411,6 +411,19 @@ bool commandsBegin(PrGpuDevice* device, const PrGpuCommandsOptions* options, PrG
     return true;
 }
 
+// Adds to `waits` the wait for the decode timeline that the next submission owes, if any. Called with the mutex held.
+void takeDecodeWait(VulkanDevice* d, RawArray<VkSemaphoreSubmitInfo>& waits) {
+    if (d->decodeAwaited <= d->decodeWaited)
+        return;
+    VkSemaphoreSubmitInfo decoded{};
+    decoded.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+    decoded.semaphore = d->decodeTimeline;
+    decoded.value = d->decodeAwaited;
+    decoded.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    waits.push(decoded);
+    d->decodeWaited = d->decodeAwaited;
+}
+
 PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
     VulkanDevice* d = vulkanDevice(device);
@@ -448,6 +461,7 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
         gpuSharedStagingSubmitted(&d->staging, c->fence);
     RawArray<VkSemaphoreSubmitInfo> waits;
     RawArray<VkSemaphoreSubmitInfo> signals;
+    takeDecodeWait(d, waits);
     VkSemaphoreSubmitInfo timeline{};
     timeline.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
     timeline.semaphore = d->timeline;
@@ -509,12 +523,17 @@ void commandsCancel(PrGpuCommands* commands) {
     timeline.semaphore = d->timeline;
     timeline.value = c->fence;
     timeline.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    RawArray<VkSemaphoreSubmitInfo> waits;
+    takeDecodeWait(d, waits);
     VkSubmitInfo2 submit{};
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+    submit.waitSemaphoreInfoCount = waits.count;
+    submit.pWaitSemaphoreInfos = waits.data;
     submit.signalSemaphoreInfoCount = 1;
     submit.pSignalSemaphoreInfos = &timeline;
     if (!d->lost.load())
         vulkanCheck(d, d->vk.QueueSubmit2(d->queue, 1, &submit, VK_NULL_HANDLE));
+    waits.reset();
     vulkanPend(d, c);
     prMutexUnlock(&d->mutex);
 }
@@ -1346,15 +1365,31 @@ void vulkanUploadsSubmit(VulkanDevice* d) {
     timeline.semaphore = d->timeline;
     timeline.value = c->fence;
     timeline.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    RawArray<VkSemaphoreSubmitInfo> waits;
+    takeDecodeWait(d, waits);
     VkSubmitInfo2 submit{};
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+    submit.waitSemaphoreInfoCount = waits.count;
+    submit.pWaitSemaphoreInfos = waits.data;
     submit.commandBufferInfoCount = 1;
     submit.pCommandBufferInfos = &buffer;
     submit.signalSemaphoreInfoCount = 1;
     submit.pSignalSemaphoreInfos = &timeline;
     if (!d->lost.load())
         vulkanCheck(d, d->vk.QueueSubmit2(d->queue, 1, &submit, VK_NULL_HANDLE));
+    waits.reset();
     vulkanPend(d, c);
+}
+
+void vulkanWaitForDecode(VulkanDevice* d, uint64_t value) {
+    prMutexLock(&d->mutex);
+    if (value > d->decodeAwaited)
+        d->decodeAwaited = value;
+    prMutexUnlock(&d->mutex);
+}
+
+VkCommandBuffer vulkanCommandBuffer(PrGpuCommands* commands) {
+    return vulkanCommands(commands)->buffer;
 }
 
 void vulkanCompletionRun(void* PR_NULLABLE context) {
