@@ -255,20 +255,17 @@ const PrTextureSource* streamed(const Formats& formats, const Array<uint8_t>& fi
 }
 
 // Returns the first byte of the region's texels on the memory device.
-uint8_t firstByte(PrGpuDevice* device, const PrTextureRegion& region) {
+uint8_t firstByte(PrGpuDevice* device, const PrTextureView& region) {
     PrGpuNativeTexture native{};
-    REQUIRE(prGpuTextureNative(device, region.texture.texture, PrGpuNativeTextureKind_Pixels, &native));
+    REQUIRE(prGpuTextureNative(device, region.texture, PrGpuNativeTextureKind_Pixels, &native));
     return native.pixels.pixels.data[size_t(region.rect.top) * native.pixels.pixels.stride + size_t(region.rect.left) * 4];
 }
 
-// Asks the cache to play `source`, and lets go of the picture.
-PrTextureCacheState playOf(PrTextureCache* cache, const PrTextureSource* source, PrTextureRegion* region) {
-    const PrTextureSource* picture = nullptr;
+// Asks the cache to play `source`, and writes what the answer's texture holds.
+PrTextureCacheState playOf(PrTextureCache* cache, const PrTextureSource* source, PrTextureView* region) {
     PrTextureCacheAsk ask = prTextureCacheAskEncoded(0);
     ask.alpha = PrTextureAlpha_Straight;
-    PrTextureCacheState state = prTextureCachePlay(cache, source, ask, nullptr, region, &picture);
-    prTextureSourceRelease(picture);
-    return state;
+    return textureCachePlayView(cache, source, ask, nullptr, region);
 }
 
 // Returns a JPEG of `image` whose Exif data embeds `thumbnail`, in an APP1 segment after the image's SOI marker.
@@ -368,7 +365,7 @@ TEST_CASE("a source of arriving bytes plays in the cache as Partial revisions, t
     feedTo(feed, file, &at, file.count() / 2, 64);
     REQUIRE(opened.done);
     REQUIRE(opened.status == PrStatus_Ok);
-    PrTextureRegion region{};
+    PrTextureView region{};
     CHECK(playOf(cache, opened.source, &region) == PrTextureCacheState_Partial);
     CHECK(prTextureCacheNextFrame(cache) == 0);
     // More bytes notify, which is an arrival.
@@ -451,7 +448,7 @@ TEST_CASE("a stream that fails midway keeps its last picture and reports the fai
     feedTo(feed, file, &at, file.count() / 2, 128);
     REQUIRE(opened.done);
     REQUIRE(opened.status == PrStatus_Ok);
-    PrTextureRegion region{};
+    PrTextureView region{};
     CHECK(playOf(cache, opened.source, &region) == PrTextureCacheState_Partial);
     prBlobFeedFail(feed, PrStatus_Io);
     PrTextureShow show{};
@@ -517,7 +514,7 @@ TEST_CASE("a stream that arrives across a device loss ends as its picture on the
     uint32_t at = 0;
     feedTo(feed, file, &at, file.count() / 2, 64);
     REQUIRE(opened.done);
-    PrTextureRegion region{};
+    PrTextureView region{};
     CHECK(playOf(cache, opened.source, &region) == PrTextureCacheState_Partial);
     // The device is lost while the bytes arrive, and the cache has no device for a while.
     prTextureCacheSetDevice(cache, nullptr);
@@ -629,13 +626,12 @@ TEST_CASE("an ask that does not play shows an image whose bytes are arriving as 
     REQUIRE(opened.done);
     PrTextureCacheAsk ask = prTextureCacheAskEncoded(0);
     ask.alpha = PrTextureAlpha_Straight;
-    PrTextureRegion region{};
-    CHECK(prTextureCacheRealize(cache, opened.source, ask, &region) == PrTextureCacheState_Partial);
-    CHECK(!region.playing);
+    PrTextureView region{};
+    CHECK(textureCacheView(cache, opened.source, ask, &region) == PrTextureCacheState_Partial);
     CHECK(prTextureCacheInfo(cache).inFlight == 0);
     feedTo(feed, file, &at, file.count(), 64);
     prBlobFeedEnd(feed);
-    CHECK(prTextureCacheRealize(cache, opened.source, ask, &region) == PrTextureCacheState_Ready);
+    CHECK(textureCacheView(cache, opened.source, ask, &region) == PrTextureCacheState_Ready);
     CHECK(firstByte(device, region) == wholeTexels(formats, file)[0]);
     prBlobFeedDestroy(feed);
     prTextureCacheDestroy(cache);
@@ -851,20 +847,18 @@ TEST_CASE("an arriving JPEG shows its embedded thumbnail once the thumbnail's by
     // An ask for 8 texels reads the thumbnail at once, whole. No realization waits for the image data.
     PrTextureCacheAsk small = prTextureCacheAskEncoded(0);
     small.detail = 8;
-    PrTextureRegion region{};
-    CHECK(prTextureCacheRealize(cache, opened.source, small, &region) == PrTextureCacheState_Ready);
+    PrTextureView region{};
+    CHECK(textureCacheView(cache, opened.source, small, &region) == PrTextureCacheState_Ready);
     CHECK(region.extent == PrUVec2{8, 8});
     CHECK(prTextureCacheInfo(cache).inFlight == 0);
     Array<uint8_t> texels;
     REQUIRE(readAll(prTextureSourcePreview(opened.source, 0), &texels) == PrStatus_Ok);
     // An ask for the whole image shows what has arrived of it meanwhile.
-    CHECK(prTextureCacheRealize(cache, opened.source, prTextureCacheAskEncoded(0), &region) ==
-        PrTextureCacheState_Partial);
+    CHECK(textureCacheView(cache, opened.source, prTextureCacheAskEncoded(0), &region) == PrTextureCacheState_Partial);
     CHECK(region.extent == PrUVec2{17, 16});
     feedTo(feed, file, &at, file.count(), 7);
     prBlobFeedEnd(feed);
-    CHECK(prTextureCacheRealize(cache, opened.source, prTextureCacheAskEncoded(0), &region) ==
-        PrTextureCacheState_Ready);
+    CHECK(textureCacheView(cache, opened.source, prTextureCacheAskEncoded(0), &region) == PrTextureCacheState_Ready);
     prBlobFeedDestroy(feed);
     prTextureCacheDestroy(cache);
     prGpuDeviceDestroy(device);
@@ -891,13 +885,13 @@ TEST_CASE("a JPEG that arrived in pieces offers the previews of the whole file o
     // While the bytes arrive, a small ask shows what has arrived of the whole image.
     PrTextureCacheAsk small = prTextureCacheAskEncoded(0);
     small.detail = 25;
-    PrTextureRegion region{};
-    CHECK(prTextureCacheRealize(cache, opened.source, small, &region) == PrTextureCacheState_Partial);
+    PrTextureView region{};
+    CHECK(textureCacheView(cache, opened.source, small, &region) == PrTextureCacheState_Partial);
     CHECK(region.extent == extent);
     feedTo(feed, file, &at, file.count(), 256);
     prBlobFeedEnd(feed);
     // Once they are complete, the small ask reads the decode at an eighth, as it does of the file opened whole.
-    CHECK(prTextureCacheRealize(cache, opened.source, small, &region) == PrTextureCacheState_Ready);
+    CHECK(textureCacheView(cache, opened.source, small, &region) == PrTextureCacheState_Ready);
     CHECK(region.extent == PrUVec2{25, 19});
     const PrTextureSource* whole = nullptr;
     REQUIRE(textureOpenAwait(formats.set, prBlobFeedSource(feed), "x.jpg", nullptr, &whole) == PrStatus_Ok);
@@ -953,13 +947,12 @@ TEST_CASE("an arriving PSD shows its thumbnail once the image resources have arr
     REQUIRE(prTextureSourcePreviewCount(opened.source) == 1);
     PrTextureCacheAsk small = prTextureCacheAskEncoded(0);
     small.detail = 8;
-    PrTextureRegion region{};
-    CHECK(prTextureCacheRealize(cache, opened.source, small, &region) == PrTextureCacheState_Ready);
+    PrTextureView region{};
+    CHECK(textureCacheView(cache, opened.source, small, &region) == PrTextureCacheState_Ready);
     CHECK(region.extent == PrUVec2{8, 8});
     feedTo(feed, file, &at, file.count(), 512);
     prBlobFeedEnd(feed);
-    CHECK(prTextureCacheRealize(cache, opened.source, prTextureCacheAskEncoded(0), &region) ==
-        PrTextureCacheState_Ready);
+    CHECK(textureCacheView(cache, opened.source, prTextureCacheAskEncoded(0), &region) == PrTextureCacheState_Ready);
     CHECK(region.extent == PrUVec2{side, side});
     prBlobFeedDestroy(feed);
     prTextureCacheDestroy(cache);

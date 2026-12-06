@@ -199,10 +199,13 @@ void paintPicture(void* context, PrVec2 size, PrDrawList* list) {
         return;
     // The painter's drawing is kept, so a drawing without the picture's texture must not be kept: the next round
     // requests another drawing.
-    PrTextureRegion region{};
-    if (p.textures == nullptr ||
-            prTextureCacheRealize(p.textures, p.picture, prTextureCacheAskEncoded(PrTextureCacheFlag_Levels), &region) !=
-            PrTextureCacheState_Ready) {
+    const PrTexture* texture = nullptr;
+    PrTextureCacheState state = PrTextureCacheState_Pending;
+    if (p.textures != nullptr)
+        state = prTextureCacheRealize(p.textures, p.picture, prTextureCacheAskEncoded(PrTextureCacheFlag_Levels), &texture);
+    // The cache holds the texture until the list does.
+    prTextureRelease(texture);
+    if (state != PrTextureCacheState_Ready) {
         p.pictureMissed = true;
         return;
     }
@@ -210,7 +213,7 @@ void paintPicture(void* context, PrVec2 size, PrDrawList* list) {
     float fit = prF32Max(size.x / float(natural.x), size.y / float(natural.y));
     PrVec2 drawn{float(natural.x) * fit, float(natural.y) * fit};
     PrRect at{(size.x - drawn.x) / 2, (size.y - drawn.y) / 2, (size.x + drawn.x) / 2, (size.y + drawn.y) / 2};
-    PrDrawSource source = prDrawSourceRegion(&region, PrRect{0, 0, float(natural.x), float(natural.y)}, 0);
+    PrDrawSource source = prDrawSourceTexture(texture, PrRect{0, 0, float(natural.x), float(natural.y)}, 0);
     PrDrawBrush brush = prDrawBrushImage(source, at, PrDrawSampling_Mipmap);
     prDrawListCornerRect(list, prCornerRectRound(PrRect{0, 0, size.x, size.y}, 6), {.brush = &brush});
 }

@@ -78,7 +78,7 @@ struct CacheEntry {
     uint64_t lastAsked;                 // the value of `trims` at the last ask for the entry
     const PrTextureSource* source;      // the entry holds a reference to the source
     uint64_t bytes;                     // size in bytes of its texture or of its slot
-    PrTextureRegion region;
+    PrTextureView region;
     PrGpuTexture plain;                 // the region's texture through its plain form, or zero; its page's for a slot
     uint32_t page;                      // index of its page plus one, or zero for a texture of its own
     uint32_t at;                        // position of the entry in the cache's `entries`
@@ -151,6 +151,34 @@ struct CacheShow {
 
 struct TextureCache;
 
+// A texture that answers an ask (PrTexture), which the cache keeps current: it answers the ask again whenever the
+// answer may have changed, and makes the texture hold the answer. The cache holds a reference to the texture, to the
+// source asked for, and to `holding`, the source whose realization the texture holds, so that the cache keeps that
+// realization while anything holds the texture.
+struct CacheHandle {
+    PrTexture* texture;
+    const PrTextureSource* source;
+    PrTextureCacheAsk ask;
+    uint64_t key;                       // of the realization that the ask needs (keyOf)
+    uint32_t hash;                      // of the key, the kind and the timeline, in the cache's `handleIndex`
+    uint8_t kind;                       // CacheAskKind
+    uint64_t timelineId;                // the id of the timeline that it plays on, or zero for the cache's own
+    PrTextureTimeline timeline;         // that timeline, as the last ask gave it
+    PrTextureCacheState state;          // of the last answer
+    PrTextureView view;                 // what the texture holds
+    const PrTextureSource* PR_NULLABLE holding;
+    uint64_t lastAsked;                 // the value of `trims` at the last ask
+    uint32_t at;                        // its position in the cache's `handles`
+};
+
+// A view that a texture is to hold, once the cache's lock is released. The update holds a reference to the texture and
+// to the view's GPU texture.
+struct CacheUpdate {
+    PrTexture* texture;
+    PrGpuDevice* PR_NULLABLE device;
+    PrTextureView view;
+};
+
 // A realization in flight: the chain that it reads, and the destination of its texels.
 struct CacheJob {
     TextureCache* cache;
@@ -202,6 +230,10 @@ struct TextureCache {
     CachePlayer* PR_NULLABLE timedPlayers;
     double time;
     bool timed;
+
+    // The textures that the cache answered asks with, indexed by their key, kind and timeline.
+    RawArray<CacheHandle*> handles;
+    HashIndex handleIndex;
 };
 
 namespace {
@@ -212,6 +244,11 @@ bool holdsFloats(PrGpuFormat format);
 // Returns the one channel that `channels` names, 0 to 3, or 4 if it names none or several.
 uint8_t singleChannel(PrTextureChannelFlags channels);
 
+// Answers again each texture whose answer may change without an ask, and makes the textures hold their new views once
+// the lock is released (Textures that the cache keeps current).
+void reanswerAll(TextureCache& c, RawArray<CacheUpdate>* updates);
+void applyUpdates(RawArray<CacheUpdate>* updates);
+
 // The bits of the key of a realization below the id of the source. The low kAskBits bits say whether the realization
 // has every level, and give its values, its alpha and the one channel that it holds. The kVersionBits bits above them
 // give the version of the source that it realizes.
@@ -220,17 +257,52 @@ constexpr uint32_t kVersionBits = 5;
 constexpr uint32_t kKeyBits = kAskBits + kVersionBits;
 static_assert(kPrTextureSourceMaxPreviews < 1u << kVersionBits);
 
+// Returns true if `source` makes its own textures (PrTextureSourceFlag_ProvidesTextures). The cache has none of its
+// bits in memory to convert, place in a page or make levels from, so it samples the texture as the source made it, for
+// the asks whose values its format holds as stored (servesAsStored).
+bool provides(const PrTextureSource* source) {
+    return (source->desc.flags & PrTextureSourceFlag_ProvidesTextures) != 0;
+}
+
+// Returns true if `source` is of a planar format of Y'CbCr. A shader converts its planes to encoded R'G'B' as it
+// samples them, so it serves asks of Encoded values only, and it has one level and no place in a page.
+bool planar(const PrTextureSource* source) {
+    return prGpuFormatFamily(source->desc.texture.format) == PrGpuFormatFamily_Planar;
+}
+
+// Returns true if a texture of `format` holds values as an ask of `values` samples them, without a conversion: Color in
+// a Srgb form or in floats, which a sampler reads in linear light, and Encoded color and Data as stored in any other.
+bool servesAsStored(PrGpuFormat format, PrTextureValues values) {
+    if (values == PrTextureValues_Color)
+        return prGpuFormatIsSrgb(format) || holdsFloats(format);
+    return !prGpuFormatIsSrgb(format) && (values == PrTextureValues_Data || !holdsFloats(format));
+}
+
+// Returns true if the texture of `source` serves asks of `values` as the source made it: a texture of Y'CbCr serves
+// encoded color, and a texture that the source provides serves the values that its format holds as stored.
+bool servesAsMade(const PrTextureSource* source, PrTextureValues values) {
+    if (planar(source))
+        return values == PrTextureValues_Encoded;
+    return provides(source) && servesAsStored(source->desc.texture.format, values);
+}
+
 // Returns the key of the realization that serves `ask` of `source`. Asks that need the same texture have the same key.
 // Encoded values of 8 bits are color read through the plain form if the device views textures through their other sRGB
 // form, and are stored as data otherwise. The alpha of an opaque source does not matter. Only data is kept in fewer
-// channels.
+// channels. A texture that serves an ask as its source made it (servesAsMade) serves every such ask, whatever its alpha
+// and channels, so they share one key.
 uint64_t keyOf(const TextureCache& c, const PrTextureSource* source, const PrTextureCacheAsk& ask, uint32_t version) {
     const PrTextureDesc& desc = *prTextureSourceDesc(source);
     PrTextureValues values = ask.values;
-    if (values == PrTextureValues_Encoded && !holdsFloats(desc.format))
+    bool asMade = servesAsMade(source, values);
+    if (asMade)
+        values = PrTextureValues_Encoded;
+    else if (values == PrTextureValues_Encoded && !holdsFloats(desc.format))
         values = c.srgbViews ? PrTextureValues_Color : PrTextureValues_Data;
     uint32_t single = values == PrTextureValues_Data ? singleChannel(ask.channels) : 4;
     uint32_t premultiplied = desc.alpha != PrTextureAlpha_None && ask.alpha == PrTextureAlpha_Premultiplied ? 1 : 0;
+    if (asMade)
+        premultiplied = 0;
     uint32_t code = ((ask.flags & PrTextureCacheFlag_Levels) != 0 ? 1 : 0) | uint32_t(values) << 1 |
         premultiplied << 3 | (single < 4 ? single + 1 : 0) << 4;
     return prTextureSourceId(source) << kKeyBits | uint64_t(version) << kAskBits | code;
@@ -530,7 +602,16 @@ CacheChain chainOf(const TextureCache& c, const PrTextureSource* source, const P
         return CacheChain{.status = status};
     const PrTextureDesc& answered = *prTextureSourceDesc(answer);
     CacheChain chain{};
-    if (prGpuFormatIsCompressed(answered.format)) {
+    bool sampled = need.samples(need.context, answered.format, answered.extent);
+    if (planar(answer) || provides(answer)) {
+        // Neither is converted, so it serves only the asks that it serves as its source made it.
+        if (sampled && servesAsMade(answer, ask.values)) {
+            prTextureSourceRetain(answer);
+            chain.source = answer;
+        } else {
+            chain.status = PrStatus_NotSupported;
+        }
+    } else if (prGpuFormatIsCompressed(answered.format)) {
         if (prTextureNeedTakesBlocks(&need, answered.format, answered.alpha, answered.extent))
             chain = relabel(answer, prTextureNeedSampledFormat(&need, answered.format));
         else
@@ -564,7 +645,7 @@ bool packsByDefault(const TextureCache& c) {
 
 // Returns true if a page can hold the pixels of `chain` for an ask with `flags`.
 bool packs(const TextureCache& c, const PrTextureSource* chain, PrTextureCacheFlags flags) {
-    if (chain->desc.usage != 0)
+    if (chain->desc.usage != 0 || provides(chain))
         return false;
     if (c.desc.pack == PrTextureCachePack_Never || (flags & PrTextureCacheFlag_Levels) != 0)
         return false;
@@ -676,8 +757,8 @@ void freeEntry(TextureCache& c, CacheEntry& entry) {
             c.pages.data[entry.page - 1] = nullptr;
         }
         --c.slots;
-    } else if (entry.region.texture.texture.id != 0) {
-        prGpuTextureRelease(c.desc.device, entry.region.texture.texture);
+    } else if (entry.region.texture.id != 0) {
+        prGpuTextureRelease(c.desc.device, entry.region.texture);
         if (entry.plain.id != 0)
             prGpuTextureRelease(c.desc.device, entry.plain);
         c.bytes -= entry.bytes;
@@ -685,7 +766,7 @@ void freeEntry(TextureCache& c, CacheEntry& entry) {
     }
     entry.page = 0;
     entry.bytes = 0;
-    entry.region = PrTextureRegion{};
+    entry.region = PrTextureView{};
     entry.plain = PrGpuTexture{};
 }
 
@@ -855,6 +936,9 @@ PrTextureCacheAsk askFor(const PrTextureSource* source, PrTextureCacheAsk ask, u
     bool written = source->desc.usage != 0 && !holdsFloats(source->desc.texture.format);
     if (written && ask.values == PrTextureValues_Encoded)
         ask.values = PrTextureValues_Data;
+    // A texture that its source provides has the levels that the source made, and one of Y'CbCr has one level.
+    if (provides(source) || planar(source))
+        ask.flags &= PrTextureCacheFlags(~PrTextureCacheFlag_Levels);
     if ((ask.flags & PrTextureCacheFlag_Levels) != 0 && ask.detail != 0) {
         PrUVec2 extent = prTextureSourceDesc(versionOf(source, version))->extent;
         if ((extent.x > extent.y ? extent.x : extent.y) <= ask.detail)
@@ -937,10 +1021,12 @@ CacheEntry* waitingEntry(TextureCache& c, const PrTextureSource* source, const P
 
 // Returns the region of an entry for `ask`. An ask of encoded values reads the texture through its plain form, if the
 // entry has that view.
-PrTextureRegion regionFor(const CacheEntry& entry, const PrTextureCacheAsk& ask) {
-    PrTextureRegion region = entry.region;
-    if (ask.values == PrTextureValues_Encoded && entry.plain.id != 0)
-        region.texture.texture = entry.plain;
+PrTextureView regionFor(const CacheEntry& entry, const PrTextureCacheAsk& ask) {
+    PrTextureView region = entry.region;
+    if (ask.values == PrTextureValues_Encoded && entry.plain.id != 0) {
+        region.texture = entry.plain;
+        region.format = prGpuFormatPlain(region.format);
+    }
     return region;
 }
 
@@ -974,8 +1060,10 @@ CacheJob* PR_NULLABLE prepare(TextureCache& c, CacheEntry* entry) {
             job->page = page.texture;
             job->origin = origin;
             entry->plain = page.plain;
-            entry->region = PrTextureRegion{
-                .texture = PrTexture{.texture = page.texture, .alpha = page.alpha},
+            entry->region = PrTextureView{
+                .texture = page.texture,
+                .format = page.format,
+                .alpha = page.alpha,
                 .extent = PrUVec2{page.size, page.size},
                 .levelCount = 1,
                 .rect = PrRect{
@@ -998,17 +1086,21 @@ CacheJob* PR_NULLABLE prepare(TextureCache& c, CacheEntry* entry) {
 
 // Starts as many waiting realizations as the limit on realizations in flight allows, best first. Appends their jobs to
 // `jobs`. The caller launches the jobs after it releases the lock. A realization of High priority starts even past the
-// limit. Called with the lock held.
-void pump(TextureCache& c, RawArray<CacheJob*>* jobs) {
+// limit. Returns true if a realization failed to start, because the device samples nothing that its source produces.
+// Called with the lock held.
+bool pump(TextureCache& c, RawArray<CacheJob*>* jobs) {
+    bool failed = false;
     while (c.queue.count != 0) {
         CacheEntry* best = c.queue.data[0];
         bool full = c.limit != 0 && c.inFlight >= c.limit;
         if (full && best->priority != PrTextureCachePriority_High)
-            return;
+            break;
         CacheJob* job = prepare(c, best);
         if (job != nullptr)
             jobs->push(job);
+        failed = failed || job == nullptr;
     }
+    return failed;
 }
 
 void run(void* PR_NULLABLE context);
@@ -1028,16 +1120,15 @@ void launch(TextureCache& c, RawArray<CacheJob*>* jobs) {
 // Completes a realization. The entry takes the texture or slot that the realization made. The host is told that the
 // entry arrived. The realizations that waited for a place in flight start. A texture that the device can view through
 // its other sRGB form gets a view through its plain form here, for asks of encoded values.
-void finish(CacheJob* job, PrStatus status, PrTexture texture) {
+void finish(CacheJob* job, PrStatus status, const PrTextureView* made) {
+    PrGpuTexture texture = made->texture;
     TextureCache& c = *job->cache;
     PrGpuTexture plain{};
-    uint32_t levels = 1;
     if (status == PrStatus_Ok && !job->packed) {
-        PrGpuTextureDesc made = prGpuTextureDesc(c.desc.device, texture.texture);
-        levels = made.levels;
-        PrGpuTextureViewDesc view{.kind = made.kind, .format = prGpuFormatPlain(made.format)};
-        if ((made.usage & PrGpuTextureUsageFlag_SrgbViews) != 0 && prGpuFormatIsSrgb(made.format))
-            status = prGpuTextureCreateView(c.desc.device, texture.texture, &view, &plain);
+        PrGpuTextureDesc desc = prGpuTextureDesc(c.desc.device, texture);
+        PrGpuTextureViewDesc view{.kind = desc.kind, .format = prGpuFormatPlain(desc.format)};
+        if ((desc.usage & PrGpuTextureUsageFlag_SrgbViews) != 0 && prGpuFormatIsSrgb(desc.format))
+            status = prGpuTextureCreateView(c.desc.device, texture, &view, &plain);
     }
     prMutexLock(&c.lock);
     // The entry is in flight, so nothing removed it.
@@ -1047,15 +1138,10 @@ void finish(CacheJob* job, PrStatus status, PrTexture texture) {
     if (status == PrStatus_Ok) {
         entry->state = PrTextureCacheState_Ready;
         if (!job->packed) {
-            PrUVec2 extent = prGpuTextureExtent(c.desc.device, texture.texture);
             const PrTextureDesc& desc = *prTextureSourceDesc(job->chain);
-            entry->region = PrTextureRegion{
-                .texture = texture,
-                .extent = extent,
-                .levelCount = levels,
-                .rect = PrRect{0, 0, float(desc.extent.x), float(desc.extent.y)},
-                .source = prTextureSourceDesc(entry->source)->extent,
-            };
+            entry->region = *made;
+            entry->region.rect = PrRect{0, 0, float(desc.extent.x), float(desc.extent.y)};
+            entry->region.source = prTextureSourceDesc(entry->source)->extent;
             entry->plain = plain;
             entry->bytes = prTextureUploadSize(c.desc.device, &desc, job->uploadFlags);
             c.bytes += entry->bytes;
@@ -1064,8 +1150,8 @@ void finish(CacheJob* job, PrStatus status, PrTexture texture) {
         enlist(c, entry, entry->passing ? CacheList_Passing : CacheList_Recent, true);
         c.arrivals.fetchAdd(1);
     } else {
-        if (texture.texture.id != 0)
-            prGpuTextureRelease(c.desc.device, texture.texture);
+        if (texture.id != 0)
+            prGpuTextureRelease(c.desc.device, texture);
         freeEntry(c, *entry);
         entry->state = PrTextureCacheState_Failed;
         entry->status = status;
@@ -1083,10 +1169,16 @@ void finish(CacheJob* job, PrStatus status, PrTexture texture) {
     }
     --c.inFlight;
     RawArray<CacheJob*> next;
-    if (!c.stopping)
+    RawArray<CacheUpdate> updates;
+    if (!c.stopping) {
+        // The textures that waited for a version hold it now.
+        if (status == PrStatus_Ok)
+            reanswerAll(c, &updates);
         pump(c, &next);
+    }
     prConditionBroadcast(&c.settled);
     prMutexUnlock(&c.lock);
+    applyUpdates(&updates);
     launch(c, &next);
 }
 
@@ -1122,7 +1214,8 @@ void run(void* PR_NULLABLE context) {
             .done = [](void* PR_NULLABLE held, PrTextureRead* read) {
                 PrStatus status = prTextureReadStatus(read);
                 prTextureReadDestroy(read);
-                finish(static_cast<CacheJob*>(held), status, PrTexture{});
+                PrTextureView none{};
+                finish(static_cast<CacheJob*>(held), status, &none);
             },
             .context = job,
         };
@@ -1130,7 +1223,7 @@ void run(void* PR_NULLABLE context) {
         return;
     }
     prTextureUpload(job->cache->desc.device, job->chain, job->uploadFlags, "texture cache",
-        [](void* PR_NULLABLE held, PrStatus status, PrTexture texture) {
+        [](void* PR_NULLABLE held, PrStatus status, const PrTextureView* texture) {
             finish(static_cast<CacheJob*>(held), status, texture);
         }, job);
 }
@@ -1251,13 +1344,13 @@ void freeAll(TextureCache& c, bool players) {
 }
 
 // Settles `entry`, a waiting realization of every level of a version, from `plain`, the same version without levels in
-// a texture of its own, and returns true. The device copies the first level and makes the others from it, in commands
-// of their own that the call submits. An ask comes from the recording of a draw list, which the device runs later, so
-// the levels are made before any draw samples them, and nothing waits for the entry. Returns false, leaving the entry
+// a texture of its own, and returns true. The device copies the first level and makes the others from it, as device
+// work (prGpuCommandsBeginDeviceWork). An ask comes from the recording of a draw list, which is submitted later, so the
+// levels are made before any draw samples them, and nothing waits for the entry. Returns false, leaving the entry
 // waiting, if the device cannot make the levels. Called with the lock held.
 bool levelsFrom(TextureCache& c, CacheEntry* entry, const CacheEntry& plain) {
     PrGpuDevice* device = c.desc.device;
-    PrGpuTexture from = plain.region.texture.texture;
+    PrGpuTexture from = plain.region.texture;
     PrGpuTextureDesc desc = prGpuTextureDesc(device, from);
     desc.levels = prGpuMipLevels(PrUVec2{desc.extent.width, desc.extent.height});
     desc.usage |= PrGpuTextureUsageFlag_RenderTarget;
@@ -1272,8 +1365,8 @@ bool levelsFrom(TextureCache& c, CacheEntry* entry, const CacheEntry& plain) {
         prGpuTextureRelease(device, texture);
         return false;
     }
-    PrGpuCommands* commands = nullptr;
-    if (!prGpuCommandsBegin(device, nullptr, &commands)) {
+    PrGpuCommands* commands = prGpuCommandsBeginDeviceWork(device);
+    if (commands == nullptr) {
         prGpuTextureRelease(device, view);
         prGpuTextureRelease(device, texture);
         return false;
@@ -1287,11 +1380,11 @@ bool levelsFrom(TextureCache& c, CacheEntry* entry, const CacheEntry& plain) {
     prGpuCommandsCopyTexture(commands, from, &whole, texture, &whole);
     prGpuCommandsTextureBarrier(commands, from, all, PrGpuAccessFlag_CopyRead, PrGpuAccessFlag_ShaderRead);
     prGpuCommandsGenerateMipmaps(commands, texture, PrGpuAccessFlag_CopyWrite);
-    prGpuCommandsSubmit(commands);
+    prGpuCommandsEndDeviceWork(commands);
     queueRemove(c, entry);
     entry->state = PrTextureCacheState_Ready;
     entry->region = plain.region;
-    entry->region.texture.texture = texture;
+    entry->region.texture = texture;
     entry->region.levelCount = desc.levels;
     entry->plain = view;
     entry->bytes = prTextureUploadSize(device, prTextureSourceDesc(versionOf(entry->source, entry->version)),
@@ -1307,7 +1400,7 @@ bool levelsFrom(TextureCache& c, CacheEntry* entry, const CacheEntry& plain) {
 // that the cache holds without them makes them from that texture at once (levelsFrom). `passing` says that the source
 // is a picture of a source that changes over time. Called with the lock held.
 PrTextureCacheState answer(TextureCache& c, const PrTextureSource* source, PrTextureCacheAsk ask, bool passing,
-        PrTextureRegion* out) {
+        PrTextureView* out) {
     // A picture that is due starts at once. A realization that has started is not cancelled by the trim of a frame in
     // which its consumer, which may record on another thread, has not asked yet.
     if (passing)
@@ -1450,7 +1543,7 @@ void refresh(CachePlayer& player, double time) {
 // source of the answer's region to `*picture`, with a reference for the caller, or null if the answer has no region.
 // Called with the lock held.
 PrTextureCacheState play(TextureCache& c, const PrTextureSource* source, const PrTextureCacheAsk& ask,
-        const PrTextureTimeline* PR_NULLABLE timeline, PrTextureRegion* out,
+        const PrTextureTimeline* PR_NULLABLE timeline, PrTextureView* out,
         const PrTextureSource* PR_NULLABLE* PR_NONNULL picture) {
     CacheShow* show = showOf(c, source);
     CachePlayer* player = playerOf(c, *show, timeline != nullptr ? timeline->id : 0);
@@ -1478,7 +1571,7 @@ PrTextureCacheState play(TextureCache& c, const PrTextureSource* source, const P
         player->shownComplete = complete;
     } else if (player->shown != nullptr && player->shown != current) {
         const PrTextureSource* last = player->shown;
-        PrTextureRegion earlier{};
+        PrTextureView earlier{};
         PrTextureCacheState had = answer(c, last, ask, last != source, &earlier);
         bool better = had == PrTextureCacheState_Partial && state != PrTextureCacheState_Partial;
         if (had == PrTextureCacheState_Ready || better) {
@@ -1493,8 +1586,202 @@ PrTextureCacheState play(TextureCache& c, const PrTextureSource* source, const P
     if (state == PrTextureCacheState_Ready || state == PrTextureCacheState_Partial) {
         prTextureSourceRetain(answered);
         *picture = answered;
+        // A consumer addresses each picture in the texels of the source that plays, as it addresses a preview.
+        out->source = prTextureSourceDesc(source)->extent;
     }
-    out->playing = true;
+    return state;
+}
+// ---------------------------------------------------------------------------------------------------------------------
+// Textures that the cache keeps current
+
+// How an ask that a texture answers reads its source: as prTextureCacheRealize does, or playing it on a timeline.
+enum : uint8_t {
+    CacheAskKind_Realize,
+    CacheAskKind_Play,
+};
+typedef uint8_t CacheAskKind;
+
+// Returns the timeline id that a texture of `kind` keeps, for `timeline` as the ask gave it.
+uint64_t timelineIdOf(CacheAskKind kind, const PrTextureTimeline* PR_NULLABLE timeline) {
+    return kind == CacheAskKind_Play && timeline != nullptr ? timeline->id : 0;
+}
+
+// Returns the texture that answers the ask, which is created if the cache has none. Called with the lock held.
+CacheHandle* handleOf(TextureCache& c, const PrTextureSource* source, const PrTextureCacheAsk& ask, CacheAskKind kind,
+        const PrTextureTimeline* PR_NULLABLE timeline) {
+    uint32_t need = versionFor(source, ask.detail);
+    uint64_t key = keyOf(c, source, askFor(source, ask, need), need);
+    uint64_t timelineId = timelineIdOf(kind, timeline);
+    uint32_t hash = KeyIndex::hashOf(key ^ timelineId * 0x9e3779b97f4a7c15ull ^ uint64_t(kind) << 1);
+    uint32_t at = c.handleIndex.find(hash, [&](uint32_t i) {
+        const CacheHandle& h = *c.handles.data[i];
+        return h.key == key && h.kind == kind && h.timelineId == timelineId;
+    });
+    if (at != kHashMissing)
+        return c.handles.data[at];
+    CacheHandle* handle = allocZeroed<CacheHandle>();
+    PrTextureView empty{};
+    *handle = CacheHandle{
+        .texture = prTextureCreate(nullptr, &empty),
+        .source = source,
+        .ask = ask,
+        .key = key,
+        .hash = hash,
+        .kind = kind,
+        .timelineId = timelineId,
+        .state = PrTextureCacheState_Pending,
+        .at = c.handles.count,
+    };
+    prTextureSourceRetain(source);
+    c.handleIndex.insert(hash, c.handles.count);
+    c.handles.push(handle);
+    return handle;
+}
+
+// Returns true if two views show the same texels in the same place.
+bool sameView(const PrTextureView& a, const PrTextureView& b) {
+    return a.texture.id == b.texture.id && a.format == b.format && a.alpha == b.alpha && a.layer == b.layer &&
+        a.levelCount == b.levelCount && a.extent == b.extent && a.source == b.source && a.rect.left == b.rect.left &&
+        a.rect.top == b.rect.top && a.rect.right == b.rect.right && a.rect.bottom == b.rect.bottom;
+}
+
+// Makes the texture hold `view` of `holding`'s realization, once the caller has released the lock (applyUpdates). The
+// texture holds a reference to `holding`, so that the cache keeps the realization while anything holds the texture.
+void holdView(TextureCache& c, CacheHandle& h, const PrTextureView& view, const PrTextureSource* PR_NULLABLE holding,
+        RawArray<CacheUpdate>* updates) {
+    if (holding != h.holding) {
+        if (holding != nullptr)
+            prTextureSourceRetain(holding);
+        prTextureSourceRelease(h.holding);
+        h.holding = holding;
+    }
+    if (sameView(view, h.view))
+        return;
+    h.view = view;
+    prTextureRetain(h.texture);
+    if (view.texture.id != 0)
+        prGpuTextureRetain(c.desc.device, view.texture);
+    updates->push(CacheUpdate{.texture = h.texture, .device = c.desc.device, .view = view});
+}
+
+// Answers the texture's ask again, and makes the texture hold the answer. Called with the lock held.
+PrTextureCacheState reanswer(TextureCache& c, CacheHandle& h, RawArray<CacheUpdate>* updates) {
+    if (c.desc.device == nullptr)
+        return PrTextureCacheState_Pending;
+    const PrTextureSource* source = h.source;
+    PrTextureView view{};
+    const PrTextureSource* holding = nullptr;
+    PrTextureCacheState state = PrTextureCacheState_Pending;
+    bool notified = prTextureSourceNotifier(source) != nullptr;
+    if (h.kind == CacheAskKind_Realize && prTextureSourceChanges(source) && notified && !previewServes(source, h.ask)) {
+        // A source whose picture changes as it is told, such as an image whose bytes are arriving, has an own picture
+        // that may not be readable yet. The ask shows what it shows at the start of a timeline that stays there. A
+        // preview that has the detail, such as a thumbnail that arrived before the image, is read as a still source's.
+        const PrTextureTimeline still{.id = kStillTimeline};
+        state = play(c, source, h.ask, &still, &view, &holding);
+    } else if (h.kind == CacheAskKind_Play && prTextureSourceChanges(source) && !(notified && previewServes(source, h.ask))) {
+        const PrTextureTimeline* timeline = h.timelineId != 0 ? &h.timeline : nullptr;
+        state = play(c, source, h.ask, timeline, &view, &holding);
+    } else {
+        state = answer(c, source, h.ask, false, &view);
+        if (state == PrTextureCacheState_Ready || state == PrTextureCacheState_Partial) {
+            prTextureSourceRetain(source);
+            holding = source;
+        }
+    }
+    h.state = state;
+    if (state == PrTextureCacheState_Pending || state == PrTextureCacheState_Failed) {
+        // A pending texture keeps what it held, as after a device moved, and a failed one holds nothing.
+        if (state == PrTextureCacheState_Failed)
+            holdView(c, h, PrTextureView{}, nullptr, updates);
+    } else {
+        holdView(c, h, view, holding, updates);
+    }
+    prTextureSourceRelease(holding);
+    return state;
+}
+
+// Answers again each texture that something besides the cache holds, and whose answer may change without an ask: a
+// texture of a source that plays, or one that does not hold the version that its ask needs yet. A failed ask is
+// answered again only when it is asked again. Called with the lock held.
+void reanswerAll(TextureCache& c, RawArray<CacheUpdate>* updates) {
+    for (CacheHandle* h : c.handles) {
+        bool plays = h->kind == CacheAskKind_Play || prTextureSourceChanges(h->source);
+        bool changes = plays || h->state == PrTextureCacheState_Pending || h->state == PrTextureCacheState_Partial;
+        if (changes && prTextureReferences(h->texture) > 1)
+            reanswer(c, *h, updates);
+    }
+}
+
+// Makes each texture hold its new view, after the lock is released, so that the observers of the textures' notifiers
+// may call the cache.
+void applyUpdates(RawArray<CacheUpdate>* updates) {
+    for (const CacheUpdate& update : *updates) {
+        prTextureSet(update.texture, update.device, &update.view);
+        if (update.view.texture.id != 0)
+            prGpuTextureRelease(update.device, update.view.texture);
+        prTextureRelease(update.texture);
+    }
+    updates->reset();
+}
+
+// Forgets the texture, which only the cache holds.
+void removeHandle(TextureCache& c, CacheHandle* h) {
+    uint32_t last = c.handles.count - 1;
+    c.handleIndex.erase(h->hash, h->at);
+    if (h->at != last) {
+        CacheHandle* moved = c.handles.data[last];
+        c.handleIndex.relocate(moved->hash, last, h->at);
+        c.handles.data[h->at] = moved;
+        moved->at = h->at;
+    }
+    c.handles.count = last;
+    prTextureRelease(h->texture);
+    prTextureSourceRelease(h->holding);
+    prTextureSourceRelease(h->source);
+    prMemoryFree(h);
+}
+
+// Makes every texture hold nothing, as when the cache leaves its device, so that none keeps a GPU texture of it. Each
+// holds its realization again once the cache answers it again. Called with the lock held.
+void emptyHandles(TextureCache& c, RawArray<CacheUpdate>* updates) {
+    for (CacheHandle* h : c.handles) {
+        holdView(c, *h, PrTextureView{}, nullptr, updates);
+        h->state = PrTextureCacheState_Pending;
+    }
+}
+
+// Answers an ask of `kind` with its texture, and keeps answering it (prTextureCacheRealize, prTextureCachePlay). The
+// lock is not held.
+PrTextureCacheState askTexture(TextureCache& c, const PrTextureSource* source, PrTextureCacheAsk ask,
+        CacheAskKind kind, const PrTextureTimeline* PR_NULLABLE timeline, const PrTexture* PR_NULLABLE* PR_NONNULL out) {
+    PR_ASSERT(ask.alpha == PrTextureAlpha_Straight || ask.alpha == PrTextureAlpha_Premultiplied);
+    *out = nullptr;
+    RawArray<CacheUpdate> updates;
+    prMutexLock(&c.lock);
+    CacheHandle* h = handleOf(c, source, ask, kind, timeline);
+    h->lastAsked = c.trims.loadRelaxed();
+    h->ask.priority = ask.priority;
+    if (timeline != nullptr)
+        h->timeline = *timeline;
+    PrTextureCacheState state = reanswer(c, *h, &updates);
+    RawArray<CacheJob*> jobs;
+    bool failed = pump(c, &jobs);
+    bool ran = failed || (jobs.count != 0 && c.desc.tasks == nullptr);
+    const PrTexture* texture = h->texture;
+    prTextureRetain(texture);
+    prMutexUnlock(&c.lock);
+    applyUpdates(&updates);
+    launch(c, &jobs);
+    // A realization that failed to start, or without a pool, one that ran in the call, changed the ask's answer.
+    if (ran) {
+        prTextureRelease(texture);
+        return askTexture(c, source, ask, kind, timeline, out);
+    }
+    if (state == PrTextureCacheState_Failed)
+        prTextureRelease(texture);
+    else
+        *out = texture;
     return state;
 }
 
@@ -1530,8 +1817,16 @@ void prTextureCacheDestroy(PrTextureCache* PR_NULLABLE cache) {
     if (cache == nullptr)
         return;
     stopAll(*cache);
+    // A texture that something else holds outlives the cache, holding nothing.
+    RawArray<CacheUpdate> updates;
+    emptyHandles(*cache, &updates);
+    while (cache->handles.count != 0)
+        removeHandle(*cache, cache->handles.data[cache->handles.count - 1]);
     freeAll(*cache, true);
     prMutexUnlock(&cache->lock);
+    applyUpdates(&updates);
+    cache->handles.reset();
+    cache->handleIndex.reset();
     cache->entries.reset();
     cache->index.reset();
     cache->holders.reset();
@@ -1551,13 +1846,17 @@ PrGpuDevice* prTextureCacheDevice(const PrTextureCache* cache) {
 
 void prTextureCacheSetDevice(PrTextureCache* cache, PrGpuDevice* PR_NULLABLE device) {
     stopAll(*cache);
-    // The players hold sources, not textures, so they keep what they learned of the sources that they play.
+    // The textures let go of the old device's. The players hold sources, not textures, so they keep what they learned
+    // of the sources that they play.
+    RawArray<CacheUpdate> updates;
+    emptyHandles(*cache, &updates);
     freeAll(*cache, false);
     cache->stopping = false;
     cache->desc.device = device;
     cache->srgbViews = device != nullptr && viewsSrgb(device);
     ++cache->generation;
     prMutexUnlock(&cache->lock);
+    applyUpdates(&updates);
 }
 
 uint64_t prTextureCacheGeneration(const PrTextureCache* cache) {
@@ -1569,14 +1868,31 @@ void prTextureCacheSetTime(PrTextureCache* cache, double time) {
     prMutexLock(&c.lock);
     c.time = time;
     c.timed = true;
-    // A source whose next picture is due is asked what it shows when a consumer next asks for it. The arrival makes the
-    // consumers that keep drawings ask. Only players whose pictures change at a time are walked.
-    bool due = false;
+    // The textures that may change without an ask follow the time, and the notifications since the last frame.
+    RawArray<CacheUpdate> updates;
+    if (c.desc.device != nullptr)
+        reanswerAll(c, &updates);
+    // A texture that changed is an arrival, for the hosts that count them, and so is a picture that is due, which the
+    // consumers that ask in each frame show when they next ask. Only players whose pictures change at a time are
+    // walked.
+    bool due = updates.count != 0;
     for (const CachePlayer* player = c.timedPlayers; player != nullptr && !due; player = player->nextTimed)
         due = time >= player->deadline;
     if (due)
         c.arrivals.fetchAdd(1);
+    RawArray<CacheJob*> jobs;
+    pump(c, &jobs);
     prMutexUnlock(&c.lock);
+    applyUpdates(&updates);
+    launch(c, &jobs);
+}
+
+double prTextureCacheTime(const PrTextureCache* cache) {
+    PrMutex* lock = const_cast<PrMutex*>(&cache->lock);
+    prMutexLock(lock);
+    double time = cache->time;
+    prMutexUnlock(lock);
+    return time;
 }
 
 double prTextureCacheNextFrame(const PrTextureCache* cache) {
@@ -1600,73 +1916,17 @@ uint64_t prTextureCacheTrims(const PrTextureCache* cache) {
 }
 
 PrTextureCacheState prTextureCacheRealize(PrTextureCache* cache, const PrTextureSource* source,
-        PrTextureCacheAsk ask, PrTextureRegion* out) {
-    PR_ASSERT(ask.alpha == PrTextureAlpha_Straight || ask.alpha == PrTextureAlpha_Premultiplied);
-    TextureCache& c = *cache;
-    *out = PrTextureRegion{};
-    // Only the host changes the device, and no thread asks during that call, so the read needs no lock.
-    if (c.desc.device == nullptr)
-        return PrTextureCacheState_Pending;
-    prMutexLock(&c.lock);
-    PrTextureCacheState state = PrTextureCacheState_Pending;
-    if (prTextureSourceChanges(source) && prTextureSourceNotifier(source) != nullptr && !previewServes(source, ask)) {
-        // A source whose picture changes as it is told, such as an image whose bytes are arriving, has an own picture
-        // that may not be readable yet. The ask shows what it shows at the start of a timeline that stays there. A
-        // preview that has the detail, such as a thumbnail that arrived before the image, is read as a still source's.
-        const PrTextureTimeline still{.id = kStillTimeline};
-        const PrTextureSource* picture = nullptr;
-        state = play(c, source, ask, &still, out, &picture);
-        prTextureSourceRelease(picture);
-        out->playing = false;
-    } else {
-        state = answer(c, source, ask, false, out);
-    }
-    RawArray<CacheJob*> jobs;
-    pump(c, &jobs);
-    bool ran = jobs.count != 0 && c.desc.tasks == nullptr;
-    prMutexUnlock(&c.lock);
-    launch(c, &jobs);
-    // Without a pool, the realizations ran in the call, so the ask's answer has changed.
-    if (ran)
-        return prTextureCacheRealize(cache, source, ask, out);
-    return state;
+        PrTextureCacheAsk ask, const PrTexture* PR_NULLABLE* PR_NONNULL out) {
+    return askTexture(*cache, source, ask, CacheAskKind_Realize, nullptr, out);
 }
 
 PrTextureCacheState prTextureCachePlay(PrTextureCache* cache, const PrTextureSource* source, PrTextureCacheAsk ask,
-        const PrTextureTimeline* PR_NULLABLE timeline, PrTextureRegion* out,
-        const PrTextureSource* PR_NULLABLE* PR_NONNULL picture) {
-    PR_ASSERT(ask.alpha == PrTextureAlpha_Straight || ask.alpha == PrTextureAlpha_Premultiplied);
-    TextureCache& c = *cache;
-    *out = PrTextureRegion{};
-    *picture = nullptr;
-    if (c.desc.device == nullptr)
-        return PrTextureCacheState_Pending;
-    prMutexLock(&c.lock);
-    PrTextureCacheState state;
-    if (prTextureSourceChanges(source) && !(prTextureSourceNotifier(source) != nullptr && previewServes(source, ask))) {
-        state = play(c, source, ask, timeline, out, picture);
-    } else {
-        state = answer(c, source, ask, false, out);
-        if (state == PrTextureCacheState_Ready || state == PrTextureCacheState_Partial) {
-            prTextureSourceRetain(source);
-            *picture = source;
-        }
-    }
-    RawArray<CacheJob*> jobs;
-    pump(c, &jobs);
-    bool ran = jobs.count != 0 && c.desc.tasks == nullptr;
-    prMutexUnlock(&c.lock);
-    launch(c, &jobs);
-    // Without a pool, the realizations ran in the call, so the ask's answer has changed.
-    if (ran) {
-        prTextureSourceRelease(*picture);
-        return prTextureCachePlay(cache, source, ask, timeline, out, picture);
-    }
-    return state;
+        const PrTextureTimeline* PR_NULLABLE timeline, const PrTexture* PR_NULLABLE* PR_NONNULL out) {
+    return askTexture(*cache, source, ask, CacheAskKind_Play, timeline, out);
 }
 
 PrTextureCacheState prTextureCacheWait(PrTextureCache* cache, const PrTextureSource* source, PrTextureCacheAsk ask,
-        PrTextureRegion* out) {
+        const PrTexture* PR_NULLABLE* PR_NONNULL out) {
     PR_ASSERT(cache->desc.device != nullptr);
     ask.priority = PrTextureCachePriority_High;
     if (prTextureSourceNotifier(source) != nullptr)
@@ -1677,6 +1937,8 @@ PrTextureCacheState prTextureCacheWait(PrTextureCache* cache, const PrTextureSou
         PrTextureCacheState state = prTextureCacheRealize(cache, source, ask, out);
         if (state == PrTextureCacheState_Ready || state == PrTextureCacheState_Failed)
             return state;
+        prTextureRelease(*out);
+        *out = nullptr;
         prMutexLock(&cache->lock);
         for (;;) {
             const CacheEntry* entry = entryOf(*cache, key);
@@ -1710,6 +1972,13 @@ bool prTextureCacheTrim(PrTextureCache* cache) {
     prMutexLock(&c.lock);
     uint64_t current = c.trims.loadRelaxed();
     uint64_t cancelled = c.cancelled;
+    // Forgets each texture that only the cache holds and that no ask of this frame wanted, so that the realization that
+    // it held may go.
+    for (uint32_t at = c.handles.count; at-- > 0;) {
+        CacheHandle* h = c.handles.data[at];
+        if (h->lastAsked != current && prTextureReferences(h->texture) == 1)
+            removeHandle(c, h);
+    }
     // Cancels each realization that waits to start and that no ask of this frame wants. The queue holds only what the
     // last frames asked for, so the walk is short.
     for (uint32_t at = c.queue.count; at-- > 0;) {

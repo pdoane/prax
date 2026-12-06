@@ -7,6 +7,7 @@
 #include "pr/float.h"
 #include "pr/media_audio.h"
 #include "pr/media_backend.h"
+#include "pr/mem.h"
 #include "pr/memory.h"
 #include "pr/mime.h"
 #include "pr/mutex.h"
@@ -59,8 +60,37 @@ struct WindowsFrame {
     uint64_t serial;
 };
 
+// Reads a frame's picture: the buffer's tightly packed rows of BGRA.
+void pictureRead(void* PR_NULLABLE context, PrTextureRead* read) {
+    IMFMediaBuffer* buffer = static_cast<IMFMediaBuffer*>(context);
+    const PrTextureDesc& desc = *prTextureSourceDesc(prTextureReadSource(read));
+    BYTE* pixels = nullptr;
+    if (FAILED(buffer->Lock(&pixels, nullptr, nullptr))) {
+        prTextureReadComplete(read, PrStatus_InvalidData);
+        return;
+    }
+    prMemCopy(prTextureReadStorage(read), pixels, prTextureLevelSize(&desc, 0));
+    buffer->Unlock();
+    prTextureReadComplete(read, PrStatus_Ok);
+}
+
+void pictureRelease(void* PR_NULLABLE context) {
+    static_cast<IMFMediaBuffer*>(context)->Release();
+}
+
+// Returns the picture of a frame (PrMediaFrame::picture), which holds a reference to its buffer.
+const PrTextureSource* pictureOf(const WindowsFrame& frame) {
+    frame.buffer->AddRef();
+    PrTextureSourceDesc desc{
+        .texture = prTextureDesc2d(PrGpuFormat_Bgra8, frame.extent, PrTextureAlpha_None),
+        .read = pictureRead,
+        .release = pictureRelease,
+        .context = frame.buffer,
+    };
+    return prTextureSourceCreate(&desc);
+}
+
 struct WindowsDecoder : PrMediaDecoder {
-    PrPixelView pixels;             // the Bgra8 texels of the most recently returned frame, which its image points to
     IMFSourceReader* reader;
     DWORD videoStream;
     bool hasVideo;
@@ -82,10 +112,12 @@ struct WindowsDecoder : PrMediaDecoder {
     bool dropped;                  // frames decoded since `start` were dropped from the front
     bool ended;                    // every frame since `start` is decoded
     bool stopping;
+    bool waiting;                  // the last frame returned was not current or had no known end, or none was
     uint64_t serials;
 
-    // The user's alone: the buffer of the frame last returned, retained and locked.
-    IMFMediaBuffer* shown;
+    // The user's alone: the picture of the frame last returned, which a return of the same frame returns again.
+    const PrTextureSource* PR_NULLABLE shown;
+    uint64_t shownSerial;
 
     // The audio, which a reader of its own decodes, so that seeking it does not disturb the frames.
     IMFSourceReader* PR_NULLABLE audioReader;
@@ -331,20 +363,25 @@ void decodeFrames(WindowsDecoder* d) {
         }
         if (finished) {
             d->ended = true;
-            continue;
+        } else if (copied) {
+            frame.time = double(ticks) / kTicksPerSecond;
+            frame.serial = ++d->serials;
+            d->frames.push(frame);
+            d->through = frame.time;
+            // Only the last frame at or before the time last asked for can show until the time moves. Dropping the
+            // others bounds what a long run from a key frame to a seek's time holds.
+            while (d->frames.count >= 2 && d->frames.data[1].time <= d->wanted) {
+                d->frames.data[0].buffer->Release();
+                d->frames.erase(0, 1);
+                d->dropped = true;
+            }
         }
-        if (!copied)
-            continue;
-        frame.time = double(ticks) / kTicksPerSecond;
-        frame.serial = ++d->serials;
-        d->frames.push(frame);
-        d->through = frame.time;
-        // Only the last frame at or before the time last asked for can show until the time moves. Dropping the others
-        // bounds what a long run from a key frame to a seek's time holds.
-        while (d->frames.count >= 2 && d->frames.data[1].time <= d->wanted) {
-            d->frames.data[0].buffer->Release();
-            d->frames.erase(0, 1);
-            d->dropped = true;
+        // A user that waits for a frame asks again once one is decoded, or once none will be.
+        if (d->waiting && (finished || copied)) {
+            d->waiting = false;
+            prMutexUnlock(&d->mutex);
+            prNotifierNotify(d->notifier);
+            prMutexLock(&d->mutex);
         }
     }
     prMutexUnlock(&d->mutex);
@@ -572,10 +609,8 @@ void decoderDestroy(PrMediaDecoder* decoder) {
         prMutexUnlock(&d->mutex);
         prThreadJoin(&d->thread);
     }
-    if (d->shown != nullptr) {
-        d->shown->Unlock();
-        d->shown->Release();
-    }
+    prTextureSourceRelease(d->shown);
+    prNotifierRelease(d->notifier);
     releaseFrames(&d->frames);
     d->frames.reset();
     prConditionReset(&d->wake);
@@ -603,10 +638,15 @@ bool decoderFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out) {
     }
     WindowsFrame frame{};
     bool current = false;
+    double end = kPrF64Nan;
     if (at != UINT32_MAX) {
         // The frame shows at the time if the frame after it is decoded, or none follows, or it is the first frame and
-        // shows before its own time.
+        // shows before its own time. The frame after it ends it.
         current = at + 1 < d->frames.count || d->ended || d->frames.data[at].time > seconds;
+        if (at + 1 < d->frames.count)
+            end = d->frames.data[at + 1].time;
+        else if (d->ended)
+            end = kPrF64Infinity;
         for (uint32_t i = 0; i < at; ++i)
             d->frames.data[i].buffer->Release();
         d->frames.erase(0, at);
@@ -616,31 +656,28 @@ bool decoderFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out) {
     }
     // Without a frame, none will come once decoding has ended with nothing kept.
     bool done = frame.buffer == nullptr && prF64IsNan(d->seekTo) && d->ended && d->frames.count == 0;
+    d->waiting = !done && (!current || prF64IsNan(end));
     prConditionSignal(&d->wake);
     prMutexUnlock(&d->mutex);
     if (frame.buffer == nullptr) {
         out->current = done;
         return false;
     }
-    if (d->shown != nullptr) {
-        d->shown->Unlock();
-        d->shown->Release();
+    if (frame.serial != d->shownSerial) {
+        prTextureSourceRelease(d->shown);
+        d->shown = pictureOf(frame);
+        d->shownSerial = frame.serial;
     }
-    d->shown = frame.buffer;
-    BYTE* pixels = nullptr;
-    if (FAILED(frame.buffer->Lock(&pixels, nullptr, nullptr))) {
-        frame.buffer->Release();
-        d->shown = nullptr;
-        return false;
-    }
-    d->pixels = PrPixelView{pixels, size_t(frame.extent.x) * 4, frame.extent};
-    *out = PrMediaFrame{.image = &d->pixels, .time = frame.time, .serial = frame.serial, .current = current};
+    frame.buffer->Release();
+    prTextureSourceRetain(d->shown);
+    *out = PrMediaFrame{
+        .picture = d->shown,
+        .time = frame.time,
+        .serial = frame.serial,
+        .end = end,
+        .current = current,
+    };
     return true;
-}
-
-// A frame's image is its texels in memory, which the device copies into the texture.
-PrStatus decoderFrameTexture(PrMediaDecoder*, const PrMediaFrame* frame, PrGpuDevice* device, PrGpuTexture* texture) {
-    return prGpuTextureSetPixels(device, PrGpuFormat_Bgra8, *static_cast<const PrPixelView*>(frame->image), texture);
 }
 
 bool decoderAudioStart(PrMediaDecoder* decoder, uint32_t sampleRate, uint32_t channels, double seconds) {
@@ -665,7 +702,8 @@ void decoderAudioWait(PrMediaDecoder* decoder, uint32_t frames) {
     prMediaAudioQueueWait(static_cast<WindowsDecoder*>(decoder)->queue, frames);
 }
 
-PrStatus decoderCreate(PrMediaCodec*, PrBlob* blob, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
+PrStatus decoderCreate(PrMediaCodec*, PrBlob* blob, PrMediaDecodeFlags decodes,
+        PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
     // The source reader reads a stream of its own, which holds a copy of the bytes.
     PrByteView bytes = prBlobBytes(blob);
     const wchar_t* container = containerType(bytes);
@@ -702,26 +740,33 @@ PrStatus decoderCreate(PrMediaCodec*, PrBlob* blob, PrMediaDecoder* PR_NULLABLE*
         PropVariantClear(&duration);
     }
     WindowsDecoder* d = allocZeroed<WindowsDecoder>();
+    // A decoder that decodes no frames starts no thread to decode them, and one that decodes no audio opens no reader
+    // of it.
+    bool frames = info->hasVideo && (decodes & PrMediaDecodeFlag_Frames) != 0;
+    bool audio = info->hasAudio && (decodes & PrMediaDecodeFlag_Audio) != 0;
     d->destroyFn = decoderDestroy;
-    d->frameFn = decoderFrame;
-    d->frameTextureFn = decoderFrameTexture;
-    d->audioStartFn = decoderAudioStart;
-    d->audioSeekFn = decoderAudioSeek;
-    d->audioReadFn = decoderAudioRead;
-    d->audioWaitFn = decoderAudioWait;
-    if (info->hasAudio && FAILED(readerCreate(bytes, container, &d->audioReader)))
+    if (frames)
+        d->frameFn = decoderFrame;
+    if (audio) {
+        d->audioStartFn = decoderAudioStart;
+        d->audioSeekFn = decoderAudioSeek;
+        d->audioReadFn = decoderAudioRead;
+        d->audioWaitFn = decoderAudioWait;
+    }
+    if (audio && FAILED(readerCreate(bytes, container, &d->audioReader)))
         d->audioReader = nullptr;
     d->audioStream = audioStream;
     d->reader = reader;
     d->videoStream = videoStream;
-    d->hasVideo = info->hasVideo;
+    d->hasVideo = frames;
     d->layout = layout;
     d->seekTo = kPrF64Nan;
     d->through = -kPrF64Infinity;
-    d->ended = !info->hasVideo;
+    d->ended = !frames;
+    d->notifier = prNotifierCreate();
     prMutexInit(&d->mutex);
     prConditionInit(&d->wake);
-    if (info->hasVideo) {
+    if (frames) {
         d->seekTo = 0;
         prThreadStart(&d->thread, [](void* context) { decodeFrames(static_cast<WindowsDecoder*>(context)); }, d);
     }

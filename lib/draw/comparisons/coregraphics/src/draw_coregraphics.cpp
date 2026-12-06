@@ -243,33 +243,32 @@ void releaseImageData(void* PR_NULLABLE, const void* data, size_t) {
     prMemoryFree(const_cast<void*>(data));
 }
 
-// Returns the key of the image of a Texture source's texture. Texels read with another alpha are another image.
-uint64_t imageKey(const PrDrawSource& source) {
-    return uint64_t(source.texture.id) | uint64_t(source.alpha) << 32;
+// Returns the key of the image of a texture's view. Texels read with another alpha are another image.
+uint64_t imageKey(const PrTextureView& view) {
+    return uint64_t(view.texture.id) | uint64_t(view.alpha) << 32;
 }
 
 // Returns a Quartz image of the pixels read from the texture of a Texture source, premultiplied. The image owns the
 // pixels. Returns null for a texture that the device does not hold in memory. Each render reads the texels once, when
 // it first draws the texture, because a host may change a texture between renders.
-CGImageRef PR_NULLABLE imageOf(CgBackend* cg, const PrDrawSource& source) {
-    uint64_t key = imageKey(source);
+CGImageRef PR_NULLABLE imageOf(CgBackend* cg, const PrTextureView& view) {
+    uint64_t key = imageKey(view);
     uint32_t found = cg->imageIndex.find(key, [&](uint32_t i) { return cg->images.data[i].key; });
     if (found != kHashMissing)
         return cg->images.data[found].image;
-    PrUVec2 extent = source.extent;
+    PrUVec2 extent = view.extent;
     uint32_t width = extent.x;
     uint32_t height = extent.y;
-    PrGpuFormat stored = prGpuTextureDesc(cg->device, source.texture).format;
+    PrGpuFormat stored = prGpuTextureDesc(cg->device, view.texture).format;
     bool wide = prGpuFormatPlain(stored) == PrGpuFormat_Rgba16F;
     PrPixelFormat format = wide ? PrPixelFormat_RgbaF16 : PrPixelFormat_Rgba8;
     size_t stride = size_t(width) * prPixelFormatSize(format);
     uint8_t* pixels = static_cast<uint8_t*>(prMemoryAlloc(stride * height));
     CGImageRef made = nullptr;
-    PrDrawSource whole = source;
-    whole.rect = PrRect{0, 0, float(width), float(height)};
-    if (drawMemoryReadSource(cg->device, whole, format, PrPixels{pixels, stride, extent})) {
+    PrRect whole{0, 0, float(width), float(height)};
+    if (drawMemoryReadView(cg->device, view, whole, format, PrPixels{pixels, stride, extent})) {
         CGDataProviderRef provider = CGDataProviderCreateWithData(nullptr, pixels, stride * height, releaseImageData);
-        bool opaque = source.alpha == PrTextureAlpha_None;
+        bool opaque = view.alpha == PrTextureAlpha_None;
         CGImageAlphaInfo info = opaque ? kCGImageAlphaNoneSkipLast : kCGImageAlphaPremultipliedLast;
         if (wide)
             made = CGImageCreate(width, height, 16, 64, stride, cg->extended,
@@ -531,10 +530,13 @@ void paintBrush(Renderer& r, const PrDrawBrush* brush, PrColor color, PrRect bou
     switch (brush->kind) {
         case PrDrawBrushKind_Image: {
             const PrDrawSource& source = brush->image.source;
-            CGImageRef image = source.kind == PrDrawSourceKind_Texture ? imageOf(r.cg, source) : nullptr;
+            PrDrawSampled sampled{};
+            CGImageRef image = nullptr;
+            if (source.kind == PrDrawSourceKind_Texture && prDrawSourceSampled(source, &sampled))
+                image = imageOf(r.cg, sampled.view);
             if (image != nullptr) {
                 CGContextSetAlpha(r.context, CGFloat(prF32Clamp(color.a, 0, 1)));
-                drawTiles(r, image, source.rect, brush->image.tiles, brush->image.sampling);
+                drawTiles(r, image, sampled.rect, brush->image.tiles, brush->image.sampling);
             }
             break;
         }
@@ -766,9 +768,10 @@ void drawDecoration(Renderer& r, const PrDrawCommand& c) {
 // draws nothing.
 void drawImageRects(Renderer& r, const PrDrawCommand& c, const PrDrawImageRect* rects, uint32_t count) {
     const PrDrawSource& source = c.nineSlice.source;
-    if (source.kind != PrDrawSourceKind_Texture)
+    PrDrawSampled sampled{};
+    if (source.kind != PrDrawSourceKind_Texture || !prDrawSourceSampled(source, &sampled))
         return;
-    CGImageRef image = imageOf(r.cg, source);
+    CGImageRef image = imageOf(r.cg, sampled.view);
     if (image == nullptr)
         return;
     beginPaint(r, c);
@@ -776,10 +779,10 @@ void drawImageRects(Renderer& r, const PrDrawCommand& c, const PrDrawImageRect* 
     CGContextSetInterpolationQuality(r.context, qualityOf(c.sampling));
     for (uint32_t i = 0; i < count; ++i) {
         const PrRect& s = rects[i].source;
-        PrRect texels{
+        PrRect texels = prTextureViewRect(&sampled.view, PrRect{
             source.rect.left + s.left, source.rect.top + s.top, source.rect.left + s.right,
             source.rect.top + s.bottom,
-        };
+        }, source.orientation);
         drawImageMapped(r.context, image, texels, rects[i].destination, false, false);
     }
     endPaint(r, c);

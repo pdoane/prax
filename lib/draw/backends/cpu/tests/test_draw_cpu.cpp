@@ -517,8 +517,7 @@ TEST_CASE("an image maps its texels onto the destination") {
     PrDrawList* list = prDrawListCreate();
     PrDrawSource source = harnessMemoryImage(image, PrRect{0, 0, 2, 1});
     drawImageRect(list, source, PrRect{0, 0, 4, 2}, PrDrawSampling_Nearest);
-    // The list keeps the image's region in the cache after the test lets go of the image.
-    prDrawListHoldSource(list, image);
+    // The list's texture keeps the image's realization in the cache after the test lets go of the image.
     prTextureSourceRelease(image);
     render(t, list);
     CHECK(pixel(t, 1, 1) == "255 0 0 255");
@@ -902,7 +901,6 @@ TEST_CASE("written pixels ignore transforms, clips and compositing") {
     prDrawListWritePixels(list, harnessMemoryImage(image, PrRect{0, 0, 1, 1}), PrIVec2{1, 0});
     prDrawListPopClip(list);
     prDrawListPopTransform(list);
-    prDrawListHoldSource(list, image);
     prTextureSourceRelease(image);
     render(t, list);
     CHECK(pixel(t, 1, 0) == "10 20 30 40");
@@ -913,12 +911,12 @@ TEST_CASE("written pixels ignore transforms, clips and compositing") {
 TEST_CASE("a write of pixels takes only the whole texels of its rect that lie inside the texture") {
     const uint8_t texels[8] = {10, 20, 30, 40, 50, 60, 70, 80};
     PrGpuTexture texture = memoryTexture(PrPixelView{texels, 8, {2, 1}});
+    PrTexture* drawn = harnessTexture(harnessMemoryDevice(), texture, PrTextureAlpha_Premultiplied);
     auto write = [&](PrRect rect) {
         Target t = target(4, 1);
         PrDrawList* list = prDrawListCreate();
         prDrawListClearRect(list, PrRect{0, 0, 4, 1}, kWhite);
-        PrTexture drawn{.texture = texture, .alpha = PrTextureAlpha_Premultiplied};
-        prDrawListWritePixels(list, prDrawSourceTexture(drawn, PrUVec2{2, 1}, rect), PrIVec2{0, 0});
+        prDrawListWritePixels(list, prDrawSourceTexture(drawn, rect, 0), PrIVec2{0, 0});
         render(t, list);
         prDrawListRelease(list);
         return t;
@@ -937,6 +935,7 @@ TEST_CASE("a write of pixels takes only the whole texels of its rect that lie in
     // A rect that misses the texture writes nothing.
     Target missed = write(PrRect{2, 0, 4, 1});
     CHECK(pixel(missed, 0, 0) == "255 255 255 255");
+    prTextureRelease(drawn);
     prGpuTextureRelease(harnessMemoryDevice(), texture);
 }
 
@@ -944,8 +943,8 @@ TEST_CASE("a texture without alpha draws opaque, whatever its alpha channel stor
     // Red with a stored alpha of zero, and blue with a stored alpha of a half.
     const uint8_t texels[8] = {255, 0, 0, 0, 0, 0, 255, 128};
     PrGpuTexture texture = memoryTexture(PrPixelView{texels, 8, {2, 1}});
-    PrTexture drawn{.texture = texture, .alpha = PrTextureAlpha_None};
-    PrDrawSource source = prDrawSourceTexture(drawn, PrUVec2{2, 1}, PrRect{0, 0, 2, 1});
+    PrTexture* drawn = harnessTexture(harnessMemoryDevice(), texture, PrTextureAlpha_None);
+    PrDrawSource source = prDrawSourceTexture(drawn, PrRect{0, 0, 2, 1}, 0);
     Target t = target(4, 2);
     PrDrawList* list = prDrawListCreate();
     drawImageRect(list, source, PrRect{0, 0, 4, 1}, PrDrawSampling_Nearest);
@@ -956,6 +955,7 @@ TEST_CASE("a texture without alpha draws opaque, whatever its alpha channel stor
     CHECK(pixel(t, 0, 1) == "255 0 0 255");
     CHECK(pixel(t, 1, 1) == "0 0 255 255");
     prDrawListRelease(list);
+    prTextureRelease(drawn);
     prGpuTextureRelease(harnessMemoryDevice(), texture);
 }
 
@@ -1840,8 +1840,8 @@ TEST_CASE("a texture of the device draws as a source, read in place, and again a
     prGpuTextureWrite(device, texture, PrIVec2{0, 0}, PrPixelView{bgra, 8, PrUVec2{2, 1}});
 
     PrDrawList* list = prDrawListCreate();
-    PrDrawSource source =
-        prDrawSourceTexture(PrTexture{.texture = texture, .alpha = PrTextureAlpha_None}, PrUVec2{2, 1}, PrRect{0, 0, 2, 1});
+    PrTexture* drawn = harnessTexture(device, texture, PrTextureAlpha_None);
+    PrDrawSource source = prDrawSourceTexture(drawn, PrRect{0, 0, 2, 1}, 0);
     PrDrawBrush brush = prDrawBrushImage(source, PrRect{0, 0, 4, 2}, PrDrawSampling_Nearest);
     prDrawListRect(list, PrRect{0, 0, 4, 2}, {.brush = &brush});
     Target t = target(4, 2);
@@ -1852,10 +1852,12 @@ TEST_CASE("a texture of the device draws as a source, read in place, and again a
     // What the texture holds now draws in the next render.
     const uint8_t green[8] = {0, 255, 0, 255, 0, 255, 0, 255};
     prGpuTextureWrite(device, texture, PrIVec2{0, 0}, PrPixelView{green, 8, PrUVec2{2, 1}});
+    prTextureChanged(drawn);
     REQUIRE(prDrawRendererRenderPixels(renderer, list, t.pixels, t.format) == PrStatus_Ok);
     CHECK(pixel(t, 0, 0) == "0 255 0 255");
 
     prDrawListRelease(list);
+    prTextureRelease(drawn);
     prGpuTextureRelease(device, texture);
     prDrawRendererDestroy(renderer);
     prGpuDeviceDestroy(device);

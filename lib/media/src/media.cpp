@@ -24,19 +24,19 @@ PrMediaSupport prMediaCodecSupportsSourceType(PrMediaCodec* codec, PrStringView 
     return codec->supportsTypeFn(codec, type);
 }
 
-PrStatus prMediaDecoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out,
-        PrMediaInfo* info) {
+PrStatus prMediaDecoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecodeFlags decodes,
+        PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
     *out = nullptr;
     *info = PrMediaInfo{};
-    PrStatus status = codec->decoderCreateFn(codec, blob, out, info);
+    PrStatus status = codec->decoderCreateFn(codec, blob, decodes, out, info);
     PR_ASSERT((status == PrStatus_Ok) == (*out != nullptr));
     return status;
 }
 
 PrStatus prMediaDecoderCreateFromSource(PrMediaCodec* codec, PrMediaSourceBuffer* PR_NONNULL const* PR_NONNULL buffers,
-        uint32_t count, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
+        uint32_t count, PrMediaDecodeFlags decodes, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
     *info = PrMediaInfo{};
-    return mediaSourceDecoderCreate(codec, buffers, count, out, info);
+    return mediaSourceDecoderCreate(codec, buffers, count, decodes, out, info);
 }
 
 void prMediaDecoderSetSourceEnded(PrMediaDecoder* decoder, bool ended) {
@@ -60,13 +60,8 @@ bool prMediaDecoderFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* 
     }
     if (!decoder->frameFn(decoder, seconds, out))
         return false;
-    PR_ASSERT(out->image != nullptr);
+    PR_ASSERT(out->picture != nullptr && out->serial != 0);
     return true;
-}
-
-PrStatus prMediaFrameTexture(PrMediaDecoder* decoder, const PrMediaFrame* frame, PrGpuDevice* device, PrGpuTexture* texture) {
-    PR_ASSERT(decoder->frameTextureFn != nullptr && frame->image != nullptr);
-    return decoder->frameTextureFn(decoder, frame, device, texture);
 }
 
 bool prMediaDecoderAudioStart(PrMediaDecoder* decoder, uint32_t sampleRate, uint32_t channels, double seconds) {

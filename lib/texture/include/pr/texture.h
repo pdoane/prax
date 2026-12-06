@@ -11,8 +11,9 @@
 // source.
 //
 // A read goes into memory or into a texture on a device (PrTextureReadDesc). A source that reaches the device by a path
-// of its own, such as the device's file I/O, fills the texture itself. For every other source, the library reads the
-// bits into memory, uploads them and frees them.
+// of its own, such as the device's file I/O, fills the texture itself. A source whose bits are on the device already,
+// such as a video decoder's frame, provides the texture: it hands over a texture of its own instead of filling the
+// consumer's. For every other source, the library reads the bits into memory, uploads them and frees them.
 //
 // A source may have previews, which are smaller versions of its picture that read faster (prTextureSourcePreview).
 //
@@ -32,6 +33,7 @@
 #include "pr/blob.h"
 #include "pr/byte_view.h"
 #include "pr/color.h"
+#include "pr/color_ycbcr.h"
 #include "pr/float.h"
 #include "pr/gpu.h"
 #include "pr/notifier.h"
@@ -85,6 +87,10 @@ typedef uint8_t PrTextureOrientationFlags;
 // cubes has six for each element. Each layer has `levelCount` mip levels. Each level is half the size of the one
 // before, rounded down, and at least one texel (prTextureLevelExtent).
 //
+// The extent of a source's description is the size at which its picture displays, and the space in which consumers
+// address it. A version of the picture may hold it in other texels: a preview in fewer, and the picture of a source
+// whose picture changes in those that it arrived in. A view maps between them (prTextureViewRect).
+//
 // `format` is a GPU format: plain texels, compressed blocks, or a swizzled form of either (PrGpuSwizzle). The format is
 // all that a texture says about color. A format's Srgb form holds values encoded with sRGB's transfer function, which a
 // sampler decodes. A plain form holds values that a sampler reads as stored. A texture carries no primaries.
@@ -92,6 +98,10 @@ typedef uint8_t PrTextureOrientationFlags;
 // A source uses the format that its bits are in. A source that cannot tell whether its values are color uses the plain
 // form. A PNG is an example, because it may hold a normal map. A consumer that samples such values as color relabels
 // them to the Srgb form (prTextureSourceCreateConvert).
+//
+// A planar format holds a picture of Y'CbCr, which `ycbcr` describes. Its texture is 2D, with one layer and one level,
+// and opaque, and its R'G'B' is sRGB encoded. A source of a planar format reads only into textures, which it fills or
+// provides (PrTextureSourceFlags).
 typedef struct PrTextureDesc {
     PrGpuTextureKind kind;
     PrUVec2 extent;                     // of the first level
@@ -101,6 +111,7 @@ typedef struct PrTextureDesc {
     PrGpuFormat format;
     PrTextureAlpha alpha;
     PrTextureOrientationFlags orientation;
+    PrColorYcbcr ycbcr;                 // of a planar format, how its planes convert to R'G'B'; zero for any other
 } PrTextureDesc;
 
 // Returns the description of a 2D texture with one layer, one level and no orientation.
@@ -235,7 +246,9 @@ typedef struct PrTextureRead PrTextureRead;
 // A provider that reads encoded bytes reads them again from their byte provider (pr/blob.h) for each read.
 //
 // A provider that fills textures (PrTextureSourceFlag_FillsTextures) also receives reads into a texture. Such a read
-// has no storage. The provider writes the levels and layers to the read's texture instead.
+// has no storage. The provider writes the levels and layers to the read's texture instead. A provider that provides
+// textures (PrTextureSourceFlag_ProvidesTextures) receives reads into a texture that has none yet, and completes them
+// with a texture of its own (prTextureReadCompleteTexture).
 typedef void (*PrTextureSourceReadFn)(void* PR_NULLABLE context, PrTextureRead* read);
 
 // Creates a source of the same texture in `format`, another format than the source's own. It is called with the
@@ -258,9 +271,12 @@ enum { kPrTextureSourceMaxPreviews = 16 };
 // What a source whose picture changes shows at one time on a timeline, and when that changes: an animation's frame, a
 // revision of an image whose bytes are arriving, or a video's frame.
 //
-// `picture` is a still source with the description of the source that it is a picture of, or null for the source
-// itself. The caller holds a reference to it. `serial` names the picture among the source's pictures: two answers with
-// the same serial show the same picture, whatever the time or the timeline that they were asked at.
+// `picture` is a still source, or null for the source itself. As a preview does, it has the source's kind, layers,
+// alpha and orientation, and texels of its own: its format and extent may differ from the source's, as a video's frames
+// come in the form that its decoder produced, at the size of the rendition that it decoded. A consumer addresses it in
+// the texels of the source (prTextureViewRect). The caller holds a reference to it. `serial` names the picture among
+// the source's pictures: two answers with the same serial show the same picture, whatever the time or the timeline that
+// they were asked at.
 //
 // The source shows another picture at `next`, a time on the same timeline, unless it is kPrF64Infinity, and when it
 // notifies its notifier, if `notifies` is set. Both may hold at once, as for a video whose frame at a time is not
@@ -296,6 +312,11 @@ enum {
     // render passes. Without the flag, the library serves a read into a texture: it reads the bits into memory, uploads
     // them and frees them.
     PrTextureSourceFlag_FillsTextures = 1u << 0,
+
+    // The provider makes the texture of a read into a texture: a texture of its own on the read's device, such as one
+    // that adopts a decoder's frame (prGpuTextureAdopt), with the source's description. A consumer creates no texture
+    // for it. The provider serves a read of every level and layer, and the read names no texture to fill.
+    PrTextureSourceFlag_ProvidesTextures = 1u << 1,
 };
 typedef uint8_t PrTextureSourceFlags;
 
@@ -326,9 +347,9 @@ typedef struct PrTextureSourceDesc {
     uint32_t previewCount;
 
     // The function that says what the source shows at a time, for a source whose picture changes: an animated image, an
-    // image whose bytes are arriving, or a video. It is null for a still source. The source's own description is that
-    // of every picture. Its own reads are those of the picture that a consumer that does not play it shows: an
-    // animation's first frame, or the image of all of the bytes.
+    // image whose bytes are arriving, or a video. It is null for a still source. The source's description is the
+    // picture as it displays, in which consumers address every picture. Its own reads are those of the picture that a
+    // consumer that does not play it shows: an animation's first frame, or the image of all of the bytes.
     PrTextureSourceShowFn PR_NULLABLE show;
 
     // The notifier that the provider notifies when the source shows another picture than its last answer said, or null
@@ -400,7 +421,8 @@ PrStatus prTextureSourceReformat(const PrTextureSource* source, PrGpuFormat form
 // - blocks that the need takes (prTextureNeedTakesBlocks): the source's own blocks, or blocks that it transcodes to,
 //   unless the need asks for pixels and the blocks decode;
 // - pixels of a format that this library converts: R8, Rg8, Rgba8, Bgra8, their Srgb forms, or floats. A source may
-//   answer a need that reads one channel of data in R8.
+//   answer a need that reads one channel of data in R8;
+// - a planar format of Y'CbCr that the need samples, for a need of Encoded values.
 //
 // The answer is the source itself, with a new reference, if its own form serves. A source without an answer function
 // answers with itself. The consumer relabels and converts the answer as it samples (pr/texture_cache.h). Returns
@@ -424,7 +446,8 @@ typedef void (*PrTextureReadDoneFn)(void* PR_NULLABLE context, PrTextureRead* re
 // A read into a texture names a `device` and a `texture` on it, and has a null `storage`. The texture has the source's
 // format, or a format with the same bits, such as its other sRGB form. Level `firstLevel + i` of the source goes to
 // level `i` of the texture. Its first texel goes to `origin`, halved `i` times. Layer `firstLayer + j` goes to layer
-// `j`.
+// `j`. A read of a source that provides textures names no texture: it reads every level and layer, and the provider's
+// texture is the read's once it completes (prTextureReadTakeTexture).
 //
 // A consumer that samples on a device reads into a texture. A source that fills textures then uses its own path to the
 // device (PrTextureSourceFlag_FillsTextures). For any other source, the library uploads the bits and frees them before
@@ -464,7 +487,12 @@ PrStatus prTextureReadStatus(const PrTextureRead* read);
 // is destroyed. A completed read into a texture has no storage, and returns null.
 uint8_t* PR_NULLABLE prTextureReadStorage(const PrTextureRead* read);
 
-// Frees a completed read, and its storage if the read allocated it.
+// Returns the texture that the provider of a completed read made (PrTextureSourceFlag_ProvidesTextures), and the
+// reference to it, which the caller then holds. Returns zero for any other read, for a read that failed, and once the
+// texture was taken.
+PrGpuTexture prTextureReadTakeTexture(PrTextureRead* read);
+
+// Frees a completed read, its storage if the read allocated it, and the provider's texture if no one took it.
 void prTextureReadDestroy(PrTextureRead* PR_NULLABLE read);
 
 // For a provider. Return the source that the read reads, and what the read asks for.
@@ -474,6 +502,10 @@ const PrTextureReadDesc* prTextureReadInfo(const PrTextureRead* read);
 // For a provider. Completes the read with `status`. Pass Ok once the storage or the texture holds the bits. The read's
 // `done` callback runs during the call. A read must be completed exactly once.
 void prTextureReadComplete(PrTextureRead* read, PrStatus status);
+
+// For a provider of textures. Completes a read into a texture with `texture`, a texture on the read's device that holds
+// the source's levels and layers, and passes the read the reference to it. The work that wrote it is submitted.
+void prTextureReadCompleteTexture(PrTextureRead* read, PrGpuTexture texture);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Sources that wrap a source
@@ -604,41 +636,76 @@ void prTextureFormatSetOpen(const PrTextureFormatSet* set, const PrBlobSource* b
 // ---------------------------------------------------------------------------------------------------------------------
 // Textures
 
-// A texture as a shader samples it: a GPU texture and its alpha. The GPU texture's format says how a sampler reads the
-// values. An Srgb form is decoded.
-typedef struct PrTexture {
-    PrGpuTexture texture;
-    PrTextureAlpha alpha;
-} PrTexture;
-
-// The part of a texture that holds one source's picture. A consumer samples only `rect`. The rect may be the whole
-// texture, or a part of a texture that other sources share.
+// A texture as a shader samples it, and the part of it that holds one picture: the view that a consumer samples.
 //
-// The rect holds the whole picture. Its texels are those of the version that was realized, which is the source or one
-// of its previews (prTextureSourcePreview). A consumer that addresses the picture in the texels of the source converts
-// with prTextureRegionRect.
-typedef struct PrTextureRegion {
-    PrTexture texture;
+// `texture` is a GPU texture, or a view of one, in `format`, which says how a sampler reads the values: an Srgb form is
+// decoded. A texture of a planar format is opaque, and a shader samples its planes (prGpuTexturePlane) and converts
+// them by `ycbcr` to R'G'B', which it reads as sRGB encoded. `ycbcr` is zero for any other format.
+//
+// A consumer samples only `rect`, which holds the whole picture. It may be the whole texture, or a part of a texture
+// that other pictures share, such as a slot of a texture cache's page. Its texels are those of the version of the
+// picture that the texture holds: a source, one of its previews (prTextureSourcePreview), or the picture that a source
+// that plays shows. A consumer that addresses the picture in the texels of the source converts with prTextureViewRect.
+typedef struct PrTextureView {
+    PrGpuTexture texture;
+    PrGpuFormat format;
+    PrTextureAlpha alpha;
+    PrColorYcbcr ycbcr;
     PrUVec2 extent;             // of the texture's first level
     uint32_t layer;
     uint32_t levelCount;        // the mip levels of the texture. A consumer minifies from them if there are several.
     PrRect rect;                // in texels of the texture
-    PrUVec2 source;             // the extent of the source's first level, or zero if the rect is in the source's texels
+    PrUVec2 source;             // the extent of the source that the picture is of, or zero if `rect` is in its texels
+} PrTextureView;
 
-    // True if the region is of a picture of a source whose picture changes, which the cache plays (prTextureCachePlay).
-    // A later ask may answer with another picture, so a consumer that keeps a drawing of the region asks again when the
-    // cache reports an arrival.
-    bool playing;
-} PrTextureRegion;
+// Returns a view of the whole of `texture`, of its own format and levels, with `alpha`: a texture that a host made,
+// whose texels are those of the picture.
+PrTextureView prTextureViewWhole(const PrGpuDevice* device, PrGpuTexture texture, PrTextureAlpha alpha);
 
-// Converts `rect` from the texels of the source to the texels of the region's version, and returns it relative to the
-// region's texture.
+// Converts `rect` from the texels of the source to the texels of the view's version, and returns it relative to the
+// view's texture.
 //
 // `rect` is in the picture as `orientation` displays it. Pass zero for a rect in stored texels. With an orientation
 // that transposes, the rect's horizontal axis is the stored vertical axis, and each axis is scaled by the version's
-// extent along the stored axis that it shows. The result is in displayed texels of the version, offset by the region's
-// origin. A consumer that draws the picture upright samples that rect.
-PrRect prTextureRegionRect(const PrTextureRegion* region, PrRect rect, PrTextureOrientationFlags orientation);
+// extent along the stored axis that it shows. The result is in displayed texels of the version, offset by the view's
+// origin in the texture. A consumer that draws the picture upright samples that rect.
+PrRect prTextureViewRect(const PrTextureView* view, PrRect rect, PrTextureOrientationFlags orientation);
+
+// A texture that a consumer samples, which its owner keeps current: what it holds may change, as a picture that plays
+// does, and a consumer that keeps it, as a draw list does, samples what it holds when it draws. Its owner is a texture
+// cache, for the textures that it realizes (pr/texture_cache.h), or the host, for a texture that it renders itself.
+// Reference counted, and any thread may read it.
+//
+// Its notifier counts the changes to what it holds: to its view, or to the texels within it. A consumer that keeps work
+// made from the texture, as a renderer keeps a layer, records the count, and makes the work again once it differs.
+typedef struct PrTexture PrTexture;
+
+// Creates a texture that holds `view`, which a host owns. `device` is the device of the view's GPU texture, which the
+// texture holds a reference to, or null for a texture that holds nothing yet. The caller holds the one reference.
+PrTexture* prTextureCreate(PrGpuDevice* PR_NULLABLE device, const PrTextureView* view);
+
+// Add and release a reference. The last release releases the GPU texture that the texture holds.
+void prTextureRetain(const PrTexture* texture);
+void prTextureRelease(const PrTexture* PR_NULLABLE texture);
+
+// Returns the number of references to the texture. Its owner uses it to tell whether anything else holds the texture.
+// Another thread may change the count at any time.
+uint32_t prTextureReferences(const PrTexture* texture);
+
+// For the texture's owner. Makes the texture hold `view` instead, a GPU texture on `device`, and notifies its notifier.
+// Work that read the view before keeps the GPU texture that it read.
+void prTextureSet(PrTexture* texture, PrGpuDevice* PR_NULLABLE device, const PrTextureView* view);
+
+// For the texture's owner. Notifies the texture's notifier after the texels within its view changed, as a host's canvas
+// does after it renders again.
+void prTextureChanged(PrTexture* texture);
+
+// Writes what the texture holds now to `*out`. A texture that holds nothing yet, as one whose realization is pending,
+// has a view of no GPU texture.
+void prTextureView(const PrTexture* texture, PrTextureView* out);
+
+// Returns the notifier of the texture's changes. It is valid while the texture is.
+PrNotifier* prTextureNotifier(const PrTexture* texture);
 
 // Options of an upload.
 enum {
@@ -652,12 +719,13 @@ enum {
 };
 typedef uint8_t PrTextureUploadFlags;
 
-// Receives the result of an upload. On success, the callee owns the reference to `texture`. On failure, `texture` is
-// zero. It runs on the thread that completed the read of the source.
-typedef void (*PrTextureUploadFn)(void* PR_NULLABLE context, PrStatus status, PrTexture texture);
+// Receives the result of an upload: a view of the whole texture, whose GPU texture the callee owns the reference to. On
+// failure, the view has no GPU texture. It runs on the thread that completed the read of the source.
+typedef void (*PrTextureUploadFn)(void* PR_NULLABLE context, PrStatus status, const PrTextureView* view);
 
 // Creates a sampled GPU texture for `source` on `device`, reads every level and layer of the source into it, and passes
-// the texture to `done`. The read may complete later. `name` labels the GPU texture for tools.
+// the texture to `done`, or passes on the texture that a source that provides textures makes. The read may complete
+// later. `name` labels the GPU texture for tools.
 //
 // The upload keeps none of the bits. Uploading the source again, as after a lost device, reads them again.
 //

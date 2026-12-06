@@ -180,12 +180,13 @@ typedef uint8_t PrGpuNativeTargetKind;
 // The kinds of object that represent a texture as a resource. Each device hands out some of them
 // (prGpuDeviceHasNativeTexture).
 enum {
-    PrGpuNativeTextureKind_Pixels,  // texels in memory
-    PrGpuNativeTextureKind_Canvas,  // a canvas (PrGpuCanvas)
-    PrGpuNativeTextureKind_Metal,   // id<MTLTexture>
-    PrGpuNativeTextureKind_Metal4,  // id<MTLTexture>
-    PrGpuNativeTextureKind_Vulkan,  // VkImage
-    PrGpuNativeTextureKind_D3d12,   // ID3D12Resource
+    PrGpuNativeTextureKind_Pixels,    // texels in memory
+    PrGpuNativeTextureKind_Canvas,    // a canvas (PrGpuCanvas)
+    PrGpuNativeTextureKind_Metal,     // id<MTLTexture>
+    PrGpuNativeTextureKind_Metal4,    // id<MTLTexture>
+    PrGpuNativeTextureKind_Vulkan,    // VkImage
+    PrGpuNativeTextureKind_D3d12,     // ID3D12Resource
+    PrGpuNativeTextureKind_IoSurface, // IOSurfaceRef, which a Metal device adopts, of BGRA or biplanar Y'CbCr
     PrGpuNativeTextureKind_Count,
 };
 typedef uint8_t PrGpuNativeTextureKind;
@@ -546,6 +547,17 @@ enum {
     PrGpuFormat_Astc12x12Srgb,
     PrGpuFormat_Astc12x12Hdr,
 
+    // Planar formats of Y'CbCr, named as their channels sample: G is luma, and B and R are Cb and Cr. A 4:2:0 texture
+    // has a plane of luma, and planes of chroma at half its width and height, rounded up: one of Cb and Cr interleaved
+    // (biplanar), or one of Cb and one of Cr (triplanar). Shaders read the texture only through the textures of its
+    // planes (prGpuTexturePlane), each in the format of its plane (prGpuFormatPlane), and uploads write a plane
+    // (PrGpuTextureRegion::plane). A block is two by two texels, whose luma and chroma samples are its bytes. A texture
+    // of a planar format is 2D, of one level and one sample, and only sampled.
+    PrGpuFormat_Gbr8Biplanar420,    // planes of R8 and Rg8
+    PrGpuFormat_Gbr10Biplanar420,   // planes of R16 and Rg16, each 10-bit value in the high bits of 16
+    PrGpuFormat_Gbr16Biplanar420,   // planes of R16 and Rg16
+    PrGpuFormat_Gbr8Triplanar420,   // planes of R8, R8 and R8
+
     PrGpuFormat_Count,
 };
 typedef uint8_t PrGpuFormat;
@@ -575,6 +587,7 @@ enum {
     PrGpuFormatFamily_Etc2,
     PrGpuFormatFamily_Astc,
     PrGpuFormatFamily_AstcHdr,
+    PrGpuFormatFamily_Planar,   // planes of Y'CbCr, which shaders read through the textures of the planes
     PrGpuFormatFamily_Count,
 };
 typedef uint8_t PrGpuFormatFamily;
@@ -590,11 +603,20 @@ typedef struct PrGpuFormatBlock {
 // Returns the block of `format`, which is not None.
 PrGpuFormatBlock prGpuFormatBlock(PrGpuFormat format);
 
-// Returns the family of `format`, and whether it is block-compressed: of any family but Plain.
+// Returns the family of `format`, and whether it is block-compressed: of any family but Plain and Planar.
 PrGpuFormatFamily prGpuFormatFamily(PrGpuFormat format);
 bool prGpuFormatIsCompressed(PrGpuFormat format);
 
-// Returns the feature that a device with the formats of `family` reports, or zero for Plain.
+// Returns the planes of `format`: 2 for a biplanar format, 3 for a triplanar one, and 1 for any other.
+uint32_t prGpuFormatPlaneCount(PrGpuFormat format);
+
+// Returns the format of plane `plane` of `format`, which the plane's texture reads its texels through, and the shifts
+// that give the plane's extent from the texture's along each axis, rounding up. A format that is not planar is its own
+// single plane, unshifted.
+PrGpuFormat prGpuFormatPlane(PrGpuFormat format, uint32_t plane);
+PrUVec2 prGpuFormatPlaneShift(PrGpuFormat format, uint32_t plane);
+
+// Returns the feature that a device with the formats of `family` reports, or zero for Plain and Planar.
 PrGpuFeatureFlags prGpuFormatFamilyFeature(PrGpuFormatFamily family);
 
 // Return the format that reads `format`'s texels as sRGB encoded, and the one that reads them as they are stored, or
@@ -827,9 +849,9 @@ typedef struct PrGpuSubresources {
     uint16_t layers;
 } PrGpuSubresources;
 
-// Returns true if `device` can create textures of `format` with every use in `usage`. With
-// PrGpuTextureUsageFlag_SrgbViews, the format has a Srgb form and a plain form, and the device creates textures of
-// either that a view reads through the other.
+// Returns true if `device` can create textures of `format` with every use in `usage`. A device creates textures of a
+// planar format only if it holds them, and only sampled. With PrGpuTextureUsageFlag_SrgbViews, the format has a Srgb
+// form and a plain form, and the device creates textures of either that a view reads through the other.
 bool prGpuDeviceSupportsFormat(const PrGpuDevice* device, PrGpuFormat format, PrGpuTextureUsageFlags usage);
 
 // Creates a texture as `desc` describes, with undefined contents, in the accesses of PrGpuAccessFlag_ShaderRead for the
@@ -837,14 +859,15 @@ bool prGpuDeviceSupportsFormat(const PrGpuDevice* device, PrGpuFormat format, Pr
 // is a multiple of the block's, which some devices require, and the levels after it are as small as those of any
 // texture. Returns Limit if the device has no memory or handle left for it, or the extent is larger than the device
 // allows, NotSupported for a first level that is not whole blocks or for PrGpuTextureUsageFlag_SrgbViews on a format
-// that the device does not view so (prGpuDeviceSupportsFormat), and Lost if the device is lost. On failure, `*out` is
-// zero.
+// that the device does not view so (prGpuDeviceSupportsFormat) or for a planar format that it does not hold, and Lost
+// if the device is lost. On failure, `*out` is zero.
 PrStatus prGpuTextureCreate(PrGpuDevice* device, const PrGpuTextureDesc* desc, PrGpuTexture* out);
 
 // A view of a texture: its shape, the format that shaders read its texels through, and the levels and layers that it
 // covers. A format of None means the texture's own format. A texture created with PrGpuTextureUsageFlag_SrgbViews may
 // also be viewed through the other sRGB form of its format (prGpuFormatSrgb, prGpuFormatPlain), which has the same
-// bits. No other format is valid.
+// bits. No other format is valid. A texture of a planar format has no views: shaders read its planes
+// (prGpuTexturePlane).
 typedef struct PrGpuTextureViewDesc {
     PrGpuTextureKind kind;
     PrGpuFormat format;
@@ -872,6 +895,11 @@ PrGpuTextureDesc prGpuTextureDesc(const PrGpuDevice* device, PrGpuTexture textur
 // Returns the extent of the texture's first level in two dimensions.
 PrUVec2 prGpuTextureExtent(const PrGpuDevice* device, PrGpuTexture texture);
 
+// Returns the texture of plane `plane` of a texture of a planar format: a sampled 2D texture in the plane's format
+// (prGpuFormatPlane), of the plane's extent, which shaders read the plane through. The planar texture owns it, and it
+// lives as long as the planar texture does; the caller neither retains nor releases it.
+PrGpuTexture prGpuTexturePlane(const PrGpuDevice* device, PrGpuTexture texture, uint32_t plane);
+
 // Returns the handle that a shader reads and writes the texture through without a sampler, which requires
 // PrGpuTextureUsageFlag_Storage and covers the first level of the texture or view. The texture's id is the handle that
 // a shader samples it through.
@@ -892,7 +920,8 @@ typedef struct PrGpuNativePixels {
 } PrGpuNativePixels;
 
 // A texture as a native resource: an id<MTLTexture> on Metal and Metal 4, a VkImage on Vulkan, and an ID3D12Resource on
-// Direct3D 12. A texture view returns the same object as its texture.
+// Direct3D 12. A texture view returns the same object as its texture. An IOSurface is a texture that a Metal device
+// adopts, but never hands out: the Metal device makes its own textures over the surface's planes.
 typedef struct PrGpuNativeTexture {
     PrGpuNativeTextureKind kind;
     union {
@@ -901,6 +930,7 @@ typedef struct PrGpuNativeTexture {
         void* metal;                    // Metal, Metal4
         uint64_t vulkan;                // Vulkan
         void* d3d12;                    // D3d12
+        void* ioSurface;                // IoSurface
     };
 } PrGpuNativeTexture;
 
@@ -956,7 +986,10 @@ bool prGpuTextureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeTe
 // `*out`. Examples are a video frame that a media engine decoded and a texture that an application drew. The device
 // must adopt the object's kind (prGpuDeviceAdoptsTexture). `desc` describes the object as it was created and says how
 // the device may use it, and the object must allow that use. A Pixels texture must be 2D with one level and one sample,
-// in a format that corresponds to a pixel format (prGpuFormatToPixelFormat).
+// in a format that corresponds to a pixel format (prGpuFormatToPixelFormat). A texture of a planar format is 2D with
+// one level and one sample, and is only sampled, through the textures of its planes. An IOSurface's format is that of
+// its pixel format: Bgra8 for BGRA, Gbr8Biplanar420 for biplanar 4:2:0 of 8 bits, Gbr10Biplanar420 for biplanar 4:2:0
+// of 10 bits, and Gbr8Triplanar420 for triplanar 4:2:0 of 8 bits, at either range.
 //
 // If the object's API counts references, the device takes its own reference, and the caller may drop its reference
 // after the call. Otherwise the device uses the caller's object: the caller keeps it alive until `release` is called,
@@ -1043,6 +1076,7 @@ void prGpuBufferUpload(PrGpuDevice* device, PrGpuBuffer buffer, uint64_t offset,
 // number of layers.
 typedef struct PrGpuTextureRegion {
     uint8_t level;
+    uint8_t plane;              // of a texture of a planar format, whose texels the region is in; zero for any other
     uint16_t firstLayer;
     uint32_t x;
     uint32_t y;
@@ -1401,9 +1435,10 @@ typedef uint16_t PrGpuNativeStateFlags;
 PrGpuNativeStateFlags prGpuNativeStateSync(PrGpuCommands* commands);
 
 // Submits the command buffer to the device's queue, and returns the fence that its work completes at. Fences increase
-// in the order of submission. Uploads made before the call are visible to its work. A command buffer that records into
-// the application's is submitted once the application has ended its native command buffer, which the application does
-// not submit itself. The command buffer is released.
+// in the order of submission. Uploads made before the call are visible to its work, and device work recorded before the
+// call runs ahead of it (prGpuCommandsBeginDeviceWork). A command buffer that records into the application's is
+// submitted once the application has ended its native command buffer, which the application does not submit itself. The
+// command buffer is released.
 PrGpuFence prGpuCommandsSubmit(PrGpuCommands* commands);
 
 // Cancels the command buffer instead of submitting it: the device runs none of the work recorded in it, and the command
@@ -1550,6 +1585,50 @@ void prGpuCommandsReadTexture(PrGpuCommands* commands, PrGpuTexture texture, uin
 // Opens or closes a named group of commands for debuggers and captures. Groups nest.
 void prGpuCommandsPushGroup(PrGpuCommands* commands, PrStringView name);
 void prGpuCommandsPopGroup(PrGpuCommands* commands);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Device work
+//
+// Work that code records for a device without a command buffer of its own, such as generating a texture's mipmaps or
+// drawing into a texture that later work samples. Like an upload, it is the device's work: a command buffer submitted
+// (prGpuCommandsSubmit) after a block of device work ends runs after it, and sees what it wrote. Code that produces
+// resources records device work, and only the code that consumes them, such as a presenter, submits.
+//
+// A block of device work is what one prGpuCommandsBeginDeviceWork records until its prGpuCommandsEndDeviceWork, on one
+// thread. Blocks are ordered as the program orders them: a block whose end happens before another's begin runs first,
+// as on one thread, or on threads that order the two through a lock that each holds from its block's begin to its end.
+// That is the order that code relies on when one block writes a resource and another reads it, which needs the same
+// synchronization to agree on the resource's state. Blocks that nothing orders run in either order, and record without
+// waiting for each other. A block begun within another on the same thread, as when drawing realizes a texture whose
+// mipmaps it generates, records in place, ahead of the rest of the outer block.
+//
+// A submission may wait briefly for a block that another thread is recording to end, when the device recorded it after
+// work that the submission runs. So a thread that submits holds no lock that code recording device work may take.
+//
+// Many pieces of code share the device work, so a block follows these rules:
+//
+// - No pass is open when a block begins or ends.
+// - Groups (prGpuCommandsPushGroup) that a block opens, it closes.
+// - The pipeline, root data and bindings are not known when a block begins, as after an application's own work
+//   (prGpuNativeStateSync). A block sets what it uses.
+// - A block leaves each resource that other code can reach in the accesses that it found it in, as an upload leaves a
+//   texture in those of PrGpuAccessFlag_ShaderRead.
+// - A block's command buffer is never submitted or cancelled, and presents no swap chain. A thread submits no command
+//   buffer while it records a block, and waits for no submission or device work to complete.
+//
+// The submission that runs a block also completes it: its stream allocations stay valid until that submission's work is
+// done, and the functions registered on it (prGpuCommandsOnDone, prGpuCommandsReadTexture) are called then. Nothing
+// says when the next submission is, so code that needs a block's results soon is the code that submits. A device that
+// runs work as soon as it is submitted runs a block as soon as its outermost block ends, which is the same order. A
+// device that is destroyed with device work that no submission ran cancels it.
+
+// Begins a block of device work, and returns the command buffer to record it into. Returns null if the device is lost
+// or not ready.
+PrGpuCommands* PR_NULLABLE prGpuCommandsBeginDeviceWork(PrGpuDevice* device);
+
+// Ends a block of device work that prGpuCommandsBeginDeviceWork began on this thread. Its work stays queued for the
+// device's next submission.
+void prGpuCommandsEndDeviceWork(PrGpuCommands* commands);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Barriers

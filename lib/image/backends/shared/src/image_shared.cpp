@@ -1,6 +1,7 @@
 #include "image/backends/shared/src/image_shared.h"
 
 #include "pr/alloc.h"
+#include "pr/color_space.h"
 #include "pr/mem.h"
 
 namespace pr_impl {
@@ -36,27 +37,7 @@ PrStatus imageReadSource(const PrImageSource* source, const PrImageLimits& limit
 PrColorSpace imageCicpSpace(uint8_t primaries, uint8_t transfer, uint8_t matrix, uint8_t fullRange) {
     if (matrix != 0 || fullRange != 1)
         return PrColorSpace_Count;
-    // Primaries: 1 is BT.709 and sRGB, 9 is BT.2020 and BT.2100, 12 is Display P3. Transfer: 13 is sRGB's, 8 is linear,
-    // 16 is PQ, 18 is HLG, and 1, 6, 14 and 15 are BT.709's and BT.2020's.
-    bool rec709Curve = transfer == 1 || transfer == 6 || transfer == 14 || transfer == 15;
-    switch (primaries) {
-        case 1:
-            return transfer == 13 ? PrColorSpace_Srgb : transfer == 8 ? PrColorSpace_SrgbLinear : PrColorSpace_Count;
-        case 12:
-            if (transfer == 13)
-                return PrColorSpace_DisplayP3;
-            return transfer == 8 ? PrColorSpace_DisplayP3Linear : PrColorSpace_Count;
-        case 9:
-            if (transfer == 16)
-                return PrColorSpace_Rec2100Pq;
-            if (transfer == 18)
-                return PrColorSpace_Rec2100Hlg;
-            if (transfer == 8)
-                return PrColorSpace_Rec2100Linear;
-            return rec709Curve ? PrColorSpace_Rec2020 : PrColorSpace_Count;
-        default:
-            return PrColorSpace_Count;
-    }
+    return prColorSpaceFromCicp(primaries, transfer);
 }
 
 PrColorSpace imageProfileCicpSpace(PrByteView profile) {

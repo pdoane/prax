@@ -286,20 +286,23 @@ void drawBorderPiece(void* PR_NULLABLE context, const PrDrawBorderPiece* piece,
 // Draws the source's texels over each rectangle, under the current transform. Dear ImGui tints them: it draws the
 // vertex color times the texels' straight color. A list source is left out.
 void drawImageRects(Walk& w, const PrDrawSource& source, PrColor color, const PrDrawImageRect* rects, uint32_t count) {
-    PrUVec2 extent = source.extent;
-    if (source.kind == PrDrawSourceKind_List || source.texture.id == 0 || extent.x == 0 || extent.y == 0)
+    PrDrawSampled sampled{};
+    if (source.kind == PrDrawSourceKind_List || !prDrawSourceSampled(source, &sampled))
         return;
-    ImTextureRef ref(imguiHostTexture(source.texture, source.alpha));
+    PrUVec2 extent = sampled.view.extent;
+    if (extent.x == 0 || extent.y == 0)
+        return;
+    ImTextureRef ref(imguiHostTexture(sampled.view.texture, sampled.view.alpha));
     float width = float(extent.x);
     float height = float(extent.y);
     PrAffine2 t = w.transforms.last().affine;
     ImU32 packed = colorOf(color);
     for (uint32_t i = 0; i < count; ++i) {
         PrRect s = rects[i].source;
-        s = PrRect{
+        s = prTextureViewRect(&sampled.view, PrRect{
             source.rect.left + s.left, source.rect.top + s.top, source.rect.left + s.right,
             source.rect.top + s.bottom,
-        };
+        }, source.orientation);
         const PrRect& d = rects[i].destination;
         ImVec2 uv0(s.left / width, s.top / height);
         ImVec2 uv1(s.right / width, s.bottom / height);

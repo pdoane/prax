@@ -76,17 +76,21 @@ PrLayoutNode prKitImage(PrKit* kit, PrLayoutNode parent, PrKitImage image, PrKit
 
 PrLayoutNode prKitTexture(PrKit* kit, PrLayoutNode parent, PrKitTexture texture, PrKitImageStyle style) {
     PrLayoutTree* tree = kit->tree;
-    PrLayoutNode node = imageNode(kit, parent, texture.key, texture.extent, style);
+    PrTextureView view{};
+    prTextureView(texture.texture, &view);
+    PrUVec2 extent = view.source.x != 0 ? view.source : view.extent;
+    PrLayoutNode node = imageNode(kit, parent, texture.key, extent, style);
     // The list draws the texture over the content's natural space, and painting maps that space onto the box. A node
     // that persists from the previous frame may have shown another texture. The content's revision therefore combines
-    // the texture, the extent and the application's revision, and the list is rebuilt when any of them changes.
-    uint64_t revision = prHashMixKeys(prHashMixKeys(texture.texture.texture.id, texture.revision),
-        (uint64_t(texture.extent.x) << 32) | texture.extent.y);
+    // the texture and the extent, and the list is rebuilt when either changes. The list samples what the texture holds
+    // when it renders, so the texels that the application renders show without a new list.
+    uint64_t revision = prHashMixKeys(uint64_t(reinterpret_cast<uintptr_t>(texture.texture)),
+        (uint64_t(extent.x) << 32) | extent.y);
     PrLayoutContent current = prLayoutNodeContent(tree, node);
     if (current.kind != PrLayoutContentKind_DrawList || current.revision != revision) {
         PrDrawList* list = prDrawListCreate();
-        PrRect texels{0, 0, float(texture.extent.x), float(texture.extent.y)};
-        PrDrawSource source = prDrawSourceTexture(texture.texture, texture.extent, texels);
+        PrRect texels{0, 0, float(extent.x), float(extent.y)};
+        PrDrawSource source = prDrawSourceTexture(texture.texture, texels, 0);
         PrDrawBrush brush = prDrawBrushImage(source, texels, PrDrawSampling_Linear);
         prDrawListRect(list, texels, {.brush = &brush});
         PrLayoutContent content{};

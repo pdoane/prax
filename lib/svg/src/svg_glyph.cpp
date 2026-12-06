@@ -264,25 +264,29 @@ PrDrawGlyphDecoded decodeImage(SvgDecoder& d, const PrFont* font, uint16_t glyph
     if (source == nullptr)
         return PrDrawGlyphDecoded_None;
     // A glyph is drawn at many sizes, so its texture has every mip level.
-    PrTextureRegion region{};
+    const PrTexture* texture = nullptr;
     PrTextureCacheState state =
-        prTextureCacheRealize(d.textures, source, prTextureCacheAskEncoded(PrTextureCacheFlag_Levels), &region);
+        prTextureCacheRealize(d.textures, source, prTextureCacheAskEncoded(PrTextureCacheFlag_Levels), &texture);
     if (state == PrTextureCacheState_Failed)
         return PrDrawGlyphDecoded_None;
-    if (state == PrTextureCacheState_Pending)
+    if (state == PrTextureCacheState_Pending) {
+        prTextureRelease(texture);
         return PrDrawGlyphDecoded_Use;
+    }
     const PrTextureDesc& desc = *prTextureSourceDesc(source);
     PrUVec2 extent = prTextureDescDisplayedExtent(&desc);
-    PrDrawSource drawn = prDrawSourceRegion(&region, PrRect{0, 0, float(extent.x), float(extent.y)}, desc.orientation);
+    PrRect displayed{0, 0, float(extent.x), float(extent.y)};
+    PrDrawSource drawn = prDrawSourceTexture(texture, displayed, desc.orientation);
     PrDrawBrush brush = prDrawBrushImage(drawn, image.bounds, PrDrawSampling_Mipmap);
-    prDrawBrushImageUpright(&brush, desc.orientation, region.rect);
+    prDrawBrushImageUpright(&brush, desc.orientation, PrRect{0, 0, float(desc.extent.x), float(desc.extent.y)});
     // A mirrored image reflects about the vertical line through the middle of its bounds.
     if (image.mirrored)
         prDrawListPushTransformAffine2(list, PrAffine2{-1, 0, 0, 1, image.bounds.left + image.bounds.right, 0});
     prDrawListRect(list, image.bounds, {.brush = &brush});
     if (image.mirrored)
         prDrawListPopTransform(list);
-    prDrawListHoldSource(list, source);
+    // The list holds the texture now.
+    prTextureRelease(texture);
     return state == PrTextureCacheState_Ready ? PrDrawGlyphDecoded_Kept : PrDrawGlyphDecoded_Use;
 }
 

@@ -363,9 +363,10 @@ struct CountedPainter {
             ++c->calls;
             PrColor color = c->revision % 2 == 0 ? PrColor{0, 1, 0, 1} : PrColor{0, 0, 1, 1};
             prDrawListRect(list, PrRect{0, 0, extent.x, extent.y}, {.color = color});
-            PrTextureRegion region{};
+            const PrTexture* texture = nullptr;
             if (c->image != nullptr)
-                prDrawListRealize(list, c->cache, c->image, prTextureCacheAskEncoded(0), &region);
+                prDrawListRealize(list, c->cache, c->image, prTextureCacheAskEncoded(0), &texture);
+            prTextureRelease(texture);
         };
         if (shares) {
             p.retain = [](void* PR_NULLABLE context) { ++static_cast<CountedPainter*>(context)->references; };
@@ -2144,12 +2145,14 @@ TEST_CASE("a painter whose drawing awaits a texture is painted again once the te
     content.painter.paint = [](void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
         Painter& p = *static_cast<Painter*>(context);
         ++p.calls;
-        PrTextureRegion region{};
-        PrTextureCacheState state = prDrawListRealize(list, p.cache, p.image, prTextureCacheAskEncoded(0), &region);
+        const PrTexture* texture = nullptr;
+        PrTextureCacheState state = prDrawListRealize(list, p.cache, p.image, prTextureCacheAskEncoded(0), &texture);
+        // The cache holds the texture until the list does.
+        prTextureRelease(texture);
         if (state != PrTextureCacheState_Ready && state != PrTextureCacheState_Partial)
             return;
         PrRect rect{0, 0, extent.x, extent.y};
-        PrDrawBrush brush = prDrawBrushImage(prDrawSourceRegion(&region, PrRect{0, 0, 4, 4}, 0), rect,
+        PrDrawBrush brush = prDrawBrushImage(prDrawSourceTexture(texture, PrRect{0, 0, 4, 4}, 0), rect,
             PrDrawSampling_Nearest);
         prDrawListRect(list, rect, {.brush = &brush});
     };
@@ -2260,12 +2263,13 @@ TEST_CASE("a paint holds the source of each image that it draws, and so keeps th
     CHECK(pixel(pixels, 8, 1, 1) == "255 0 0 255");
     CHECK(pixel(pixels, 8, 1, 5) == "0 0 255 255");
 
-    // Freeing the kept paint lets go of both images. Only the cache then holds the content's image.
+    // Freeing the kept paint lets go of both images' textures, which the cache forgets at its next trim. Only the cache
+    // then holds the content's image.
     uint32_t held = prTextureSourceReferences(backdrop);
     prDrawListRelease(kept);
+    prTextureCacheTrim(cache);
+    prTextureCacheTrim(cache);
     CHECK(prTextureSourceReferences(backdrop) < held);
-    prTextureCacheTrim(cache);
-    prTextureCacheTrim(cache);
     CHECK(prTextureCacheInfo(cache).textures == 1);
     prTextureSourceRelease(backdrop);
     prLayoutTreeSetTextures(f.tree, nullptr);

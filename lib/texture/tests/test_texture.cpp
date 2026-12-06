@@ -416,13 +416,13 @@ TEST_CASE("an upload reads a chain's bits once, makes the levels on the device, 
     struct Uploaded {
         uint32_t calls = 0;
         PrStatus status = PrStatus_InvalidData;
-        PrTexture texture{};
+        PrTextureView texture{};
     };
-    auto done = [](void* PR_NULLABLE context, PrStatus status, PrTexture texture) {
+    auto done = [](void* PR_NULLABLE context, PrStatus status, const PrTextureView* texture) {
         Uploaded* uploaded = static_cast<Uploaded*>(context);
         ++uploaded->calls;
         uploaded->status = status;
-        uploaded->texture = texture;
+        uploaded->texture = *texture;
     };
     for (uint32_t round = 0; round < 2; ++round) {
         PrGpuDevice* device = prGpuMemoryCreate(nullptr);
@@ -435,6 +435,7 @@ TEST_CASE("an upload reads a chain's bits once, makes the levels on the device, 
         REQUIRE(uploaded.calls == 1);
         REQUIRE(uploaded.status == PrStatus_Ok);
         CHECK(uploaded.texture.alpha == PrTextureAlpha_Premultiplied);
+        CHECK(uploaded.texture.levelCount == 2);
         CHECK(bits.reads == round + 1);
         PrGpuTextureDesc gpu = prGpuTextureDesc(device, uploaded.texture.texture);
         CHECK(gpu.levels == 2);

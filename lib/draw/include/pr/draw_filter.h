@@ -297,6 +297,10 @@ bool prDrawFilterReadsBackdrop(const PrDrawFilter* PR_NULLABLE filter);
 // that is (prDrawListIsSettled).
 bool prDrawFilterIsSettled(const PrDrawFilter* filter);
 
+// Returns a count of the changes to the textures that a node of the graph draws, directly or through a list
+// (prDrawListRevision). It changes whenever any of them does.
+uint64_t prDrawFilterRevision(const PrDrawFilter* filter);
+
 // Returns how far the graph may move the content that it reads, in the group's space. A group's layer extends this far
 // beyond the region that the graph produces.
 PrRect prDrawFilterOutset(const PrDrawFilter* filter);

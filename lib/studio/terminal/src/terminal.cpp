@@ -2030,13 +2030,15 @@ bool drawImages(Terminal* terminal, PrDrawList* list, int64_t low, int64_t high)
         const PrTextureSource* image = drawImageOf(terminal, placement.image);
         // The image holds its pixels in memory, so its texture is an upload. A drawing made before the upload arrives
         // lacks the image and is not kept.
-        PrTextureRegion region{};
         PrTextureCache* textures = terminal->kit != nullptr ? terminal->kit->textures : nullptr;
         if (image == nullptr)
             continue;
+        const PrTexture* texture = nullptr;
         PrTextureCacheState state = PrTextureCacheState_Pending;
         if (textures != nullptr)
-            state = prDrawListRealize(list, textures, image, prTextureCacheAskEncoded(0), &region);
+            state = prDrawListRealize(list, textures, image, prTextureCacheAskEncoded(0), &texture);
+        // The cache holds the texture until the list does.
+        prTextureRelease(texture);
         complete = complete && state == PrTextureCacheState_Ready;
         if (state != PrTextureCacheState_Ready && state != PrTextureCacheState_Partial)
             continue;
@@ -2053,7 +2055,7 @@ bool drawImages(Terminal* terminal, PrDrawList* list, int64_t low, int64_t high)
         // Edges snap to target pixels, so that placements which tile an image, as programs that place it a cell at a
         // time do, meet without seams where they share a pixel that each would cover in part.
         PrDrawBrush brush =
-            prDrawBrushImage(prDrawSourceRegion(&region, source, 0), destination, PrDrawSampling_Linear);
+            prDrawBrushImage(prDrawSourceTexture(texture, source, 0), destination, PrDrawSampling_Linear);
         prDrawListPushClipRect(list, clip, PrDrawEdges_Snapped);
         prDrawListRect(list, destination, PrDrawPaint{.brush = &brush, .edges = PrDrawEdges_Snapped});
         prDrawListPopClip(list);

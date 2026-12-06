@@ -147,6 +147,10 @@ struct DomElementState {
     // property.
     const PrTextureSource* PR_NULLABLE picture;
 
+    // The timeline that `picture` plays on if it changes, as a video's frames do (PrLayoutContent::timeline), or a zero
+    // id for the texture cache's own.
+    PrTextureTimeline timeline;
+
     // What draws a canvas's bitmap at the size shown, in place of `picture`, and the revision of what it draws
     // (PrLayoutContent::revision).
     PrLayoutPainter vector;

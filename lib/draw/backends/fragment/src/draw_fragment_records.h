@@ -223,7 +223,16 @@ struct FragmentPaint {
     // Layer: where a matrix of straight color begins in the frame's `filterData`, plus one, or zero for none. The
     // layer's pixel is unpremultiplied, transformed by the matrix's four rows of five weights, and clamped and
     // premultiplied again before the color multiplies it, as a filter's ColorMatrix step computes it.
+    //
+    // Image: where the conversion of a texture of Y'CbCr begins in the frame's `filterData`, plus one, or zero for an
+    // image of RGB. The conversion is the affine map's three rows of four weights (prTextureYcbcrMatrix), then the
+    // chroma texels of a luma texel along each axis, then the shift of a chroma position in chroma texels
+    // (prColorYcbcrChromaShift). `texture` is then the luma plane.
     uint32_t matrix;
+
+    uint32_t chroma;                // Image of Y'CbCr: the plane of Cb and Cr, or of Cb, as a texture entry plus one
+    uint32_t chromaR;               // Image of Y'CbCr: the plane of Cr, as a texture entry plus one, or zero
+    uint32_t _pad[2];
 };
 PR_NO_PADDING_END
 

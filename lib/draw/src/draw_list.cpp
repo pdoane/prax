@@ -36,8 +36,8 @@ void clearRecording(DrawRecording& r) {
         drawListRelease(r.lists.data[i]);
     for (uint32_t i = 0; i < r.filters.count; ++i)
         prDrawFilterRelease(r.filters.data[i]);
-    for (uint32_t i = 0; i < r.sources.count; ++i)
-        prTextureSourceRelease(r.sources.data[i]);
+    for (uint32_t i = 0; i < r.textures.count; ++i)
+        prTextureRelease(r.textures.data[i]);
     for (uint32_t i = 0; i < r.held.count; ++i)
         r.held.data[i].release(r.held.data[i].context);
     for (uint32_t i = 0; i < r.awaited.count; ++i)
@@ -48,7 +48,7 @@ void clearRecording(DrawRecording& r) {
     r.fonts.clear();
     r.lists.clear();
     r.filters.clear();
-    r.sources.clear();
+    r.textures.clear();
     r.held.clear();
     r.awaited.clear();
     r.unsettled = false;
@@ -62,7 +62,7 @@ void resetRecording(DrawRecording& r) {
     r.fonts.reset();
     r.lists.reset();
     r.filters.reset();
-    r.sources.reset();
+    r.textures.reset();
     r.held.reset();
     r.awaited.reset();
 }
@@ -100,13 +100,14 @@ void holdFilter(DrawRecording& r, const PrDrawFilter* filter) {
     r.unsettled = r.unsettled || !prDrawFilterIsSettled(filter);
 }
 
-// Takes a reference to the list of a List source, and notes whether the source is settled. A Texture source needs no
-// reference, because the host owns the texture and keeps it.
+// Takes a reference to the list of a List source, or to the texture of a Texture source.
 void holdSource(DrawRecording& r, const PrDrawSource& source) {
-    if (source.kind == PrDrawSourceKind_List && source.list != nullptr)
+    if (source.kind == PrDrawSourceKind_List && source.list != nullptr) {
         holdList(r, source.list);
-    else if (source.kind == PrDrawSourceKind_Texture)
-        r.unsettled = r.unsettled || !source.settled;
+    } else if (source.kind == PrDrawSourceKind_Texture && source.texture != nullptr) {
+        prTextureRetain(source.texture);
+        r.textures.push(source.texture);
+    }
 }
 
 // Copies the brush's stops into side storage and takes a reference to its image or list.
@@ -899,12 +900,6 @@ void prDrawListHold(PrDrawList* list, void (*release)(void* PR_NULLABLE context)
     list->recording.held.push(DrawHeld{release, context});
 }
 
-void prDrawListHoldSource(PrDrawList* list, const PrTextureSource* source) {
-    PR_ASSERT(!list->frozen);
-    prTextureSourceRetain(source);
-    list->recording.sources.push(source);
-}
-
 void prDrawListAwait(PrDrawList* list, const PrTextureSource* source, PrTextureCacheAsk ask) {
     PR_ASSERT(!list->frozen);
     prTextureSourceRetain(source);
@@ -921,10 +916,8 @@ PrDrawAwaited prDrawListAwaited(const PrDrawList* list, uint32_t index) {
 }
 
 PrTextureCacheState prDrawListRealize(PrDrawList* list, PrTextureCache* cache, const PrTextureSource* source,
-        PrTextureCacheAsk ask, PrTextureRegion* out) {
+        PrTextureCacheAsk ask, const PrTexture* PR_NULLABLE* PR_NONNULL out) {
     PrTextureCacheState state = prTextureCacheRealize(cache, source, ask, out);
-    if (state == PrTextureCacheState_Ready || state == PrTextureCacheState_Partial)
-        prDrawListHoldSource(list, source);
     if (state == PrTextureCacheState_Pending || state == PrTextureCacheState_Partial)
         prDrawListAwait(list, source, ask);
     return state;
@@ -1099,7 +1092,7 @@ void prDrawListNineSlice(PrDrawList* list, PrDrawSource source, const PrDrawNine
 void prDrawListWritePixels(PrDrawList* list, PrDrawSource source, PrIVec2 origin) {
     if (!prDrawSourceIsValid(source))
         return;
-    PR_ASSERT(source.kind == PrDrawSourceKind_Texture);
+    PR_ASSERT(source.kind != PrDrawSourceKind_List);
     PrDrawCommand* c = add(list, PrDrawCommandKind_WritePixels, PrDrawEdges_Antialiased);
     holdSource(list->recording, source);
     c->writePixels.source = source;
@@ -1404,6 +1397,18 @@ bool prDrawListWritesPixels(const PrDrawList* list) {
 
 bool prDrawListIsSettled(const PrDrawList* list) {
     return list->frozen && list->settled;
+}
+
+uint64_t prDrawListRevision(const PrDrawList* list) {
+    const DrawRecording& r = list->recording;
+    uint64_t revision = 0;
+    for (const PrTexture* texture : r.textures)
+        revision += prNotifierCount(prTextureNotifier(texture));
+    for (const PrDrawList* held : r.lists)
+        revision += prDrawListRevision(held);
+    for (const PrDrawFilter* filter : r.filters)
+        revision += prDrawFilterRevision(filter);
+    return revision;
 }
 
 uint64_t prDrawListId(const PrDrawList* list) {

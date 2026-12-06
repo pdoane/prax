@@ -7,8 +7,14 @@
 // on the cache's device with the form that serves it (prTextureSourceAnswer), the cache samples that form as the ask
 // reads it, creates the texture and reads the bits into it (prTextureUpload). The cache relabels blocks to their
 // sampled form, keeps one channel of data in R8 or its swizzled forms, converts pixels to the ask's format and alpha,
-// and has the device make the levels that an ask needs. The first ask queues the realization. Later asks return the
-// region of the texture once it has arrived.
+// and has the device make the levels that an ask needs. The first ask queues the realization. Each ask answers with a
+// texture (PrTexture), the same for the same source and ask, which holds the realization once it has arrived.
+//
+// Keeping current. The cache keeps each texture that it answered with current: as realizations arrive, as a source that
+// plays moves to another picture, and when the host's frame time reaches a picture (prTextureCacheSetTime), it makes
+// the texture hold the new view and notifies the texture's notifier. A consumer that keeps the texture, as a draw list
+// does, draws what it holds when it draws. Changes that a source notifies take effect at the host's next frame time or
+// ask, so that no lock of the cache is taken on the notifying thread.
 //
 // Detail. An ask states how many texels the consumer shows (PrTextureCacheAsk::detail). A source may have previews,
 // which are smaller versions of its picture (prTextureSourcePreview). The cache realizes the smallest version that has
@@ -33,17 +39,26 @@
 // a realization runs inside the ask that starts it, on the asking thread. The cache calls the host's `arrived` function
 // when a realization that an ask was waiting for arrives or fails, so that the host draws again.
 //
-// Lifetime. The cache keeps a region while anything else holds its source, because a drawing that keeps the source may
-// still draw the region. If only the cache holds the source, a trim may evict the region once the cache's textures
-// exceed its budget.
+// Lifetime. The cache keeps a realization while anything else holds a texture that holds it, or its source. Otherwise a
+// trim may evict it once the cache's textures exceed its budget. A texture holds a reference to its GPU texture, so one
+// that a consumer keeps stays valid after the cache lets go.
 //
-// Placement. A region is a whole texture, or a slot in a page that small sources share. The cache decides. A consumer
-// samples only the region's rect.
+// Placement. A texture's view is of a whole GPU texture, or of a slot in a page that small sources share. The cache
+// decides. A consumer samples only the view's rect.
 //
-// Device loss. The host moves the cache to a new device (prTextureCacheSetDevice). Each source is realized again there
-// when a consumer next asks for it. The bits come from the source, so the texture of a file comes from the file. The
-// cache keeps no copy of a texture in memory. What the cache learned of the sources that it plays stays, so a source
-// shows the same picture on the new device.
+// Provided textures. A source that makes its own textures (PrTextureSourceFlag_ProvidesTextures), such as a decoder
+// whose frames are on the GPU already, gives the cache no bits to convert, so the cache samples its texture as the
+// source made it, of any format: with the levels that it has, in a texture of its own, for the asks whose values the
+// format holds as stored.
+//
+// Y'CbCr. A texture of a planar format, whichever way it is made, serves asks of Encoded values: a shader converts its
+// planes to encoded R'G'B' as it samples them. It has one level, a texture of its own, and its view carries its Y'CbCr
+// (PrTextureView::ycbcr).
+//
+// Device loss. The host moves the cache to a new device (prTextureCacheSetDevice). Each texture that the cache answered
+// with then holds nothing until its source is realized again there, when a consumer next asks for it. The bits come
+// from the source, so the texture of a file comes from the file. The cache keeps no copy of a texture in memory. What
+// the cache learned of the sources that it plays stays, so a source shows the same picture on the new device.
 
 #pragma once
 
@@ -66,9 +81,9 @@ typedef struct PrTextureCache PrTextureCache;
 enum {
     // The consumer samples mip levels where it minifies. The cache decides whether the texture needs them. It makes
     // every level, down to one texel, if the version that it realizes has more texels than the ask's detail, or if the
-    // detail is zero. Otherwise the texture has the levels of its source. PrTextureRegion::levelCount tells the
-    // consumer what it got. A texture with made levels is a texture of its own, not a slot in a page, and it also
-    // serves asks without the flag.
+    // detail is zero. Otherwise the texture has the levels of its source. PrTextureView::levelCount tells the consumer
+    // what it got. A texture with made levels is a texture of its own, not a slot in a page, and it also serves asks
+    // without the flag.
     //
     // The source is read once for both. If the cache holds the version without levels when an ask needs them, the ask
     // submits the work that makes them from that texture on the device, and is Ready. The consumer records the draws
@@ -110,10 +125,10 @@ PrTextureCacheAsk prTextureCacheAskEncoded(PrTextureCacheFlags flags);
 
 // The answer to an ask.
 enum {
-    PrTextureCacheState_Ready,      // the region holds a version with the detail that the ask needs
+    PrTextureCacheState_Ready,      // the texture holds a version with the detail that the ask needs
 
-    // The region holds an approximation, and the cache reports an arrival when a better one comes: the needed version
-    // has not arrived and the region holds a smaller one, or the source shows a picture that is not complete.
+    // The texture holds an approximation, which the cache replaces when a better one comes: the needed version has not
+    // arrived and the texture holds a smaller one, or the source shows a picture that is not complete.
     PrTextureCacheState_Partial,
 
     PrTextureCacheState_Pending,    // no version of the source has arrived
@@ -161,17 +176,17 @@ void prTextureCacheDestroy(PrTextureCache* PR_NULLABLE cache);
 PrGpuDevice* PR_NULLABLE prTextureCacheDevice(const PrTextureCache* cache);
 
 // Moves the cache to `device`, as after the old device is lost. Cancels the realizations that have not started, as a
-// destroy does, waits for those that are running, and frees every texture on the old device. Each source is realized
-// again on `device` when it is next asked for. Failures are forgotten too. Every region that the cache returned becomes
-// invalid, and the cache's generation advances. No other thread may ask during the call.
+// destroy does, waits for those that are running, and frees every texture on the old device. Each texture that the
+// cache answered with lets go of its GPU texture on the old device and holds nothing, until the cache realizes its
+// source again on `device`, at the host's next frame time or ask. Failures are forgotten too, and the cache's
+// generation advances. No other thread may ask during the call.
 //
 // A null `device` leaves the cache without a device, for the time between the loss of one device and the creation of
 // the next. The host may then free the old device. A cache without a device answers every ask with Pending and starts
 // nothing.
 void prTextureCacheSetDevice(PrTextureCache* cache, PrGpuDevice* PR_NULLABLE device);
 
-// Returns the number of times that the cache has moved to another device. A host that keeps drawings of regions records
-// the generation when it draws them. If the generation has changed, the regions are invalid, and the host draws again.
+// Returns the number of times that the cache has moved to another device.
 uint64_t prTextureCacheGeneration(const PrTextureCache* cache);
 
 // Sets the time of the frame that the host draws, in seconds on the host's clock, which the timelines of the sources
@@ -179,6 +194,10 @@ uint64_t prTextureCacheGeneration(const PrTextureCache* cache);
 // which a source that it plays shows another picture, so that the host draws again. A cache whose time was never set is
 // at time zero.
 void prTextureCacheSetTime(PrTextureCache* cache, double time);
+
+// Returns the time of the frame that the host draws (prTextureCacheSetTime), on which a consumer anchors a timeline
+// (PrTextureTimeline::hostTime).
+double prTextureCacheTime(const PrTextureCache* cache);
 
 // Returns the earliest time on the host's clock at which a source that the cache plays shows another picture, or zero
 // if there is none. The host draws a frame at that time. A source that changes only when it notifies adds no time.
@@ -194,49 +213,44 @@ uint64_t prTextureCacheArrivals(const PrTextureCache* cache);
 // compares it with the count it recorded. Any thread may call it, without the cache's lock.
 uint64_t prTextureCacheTrims(const PrTextureCache* cache);
 
-// Returns the state of `source` for `ask`, and queues its realization if the cache does not have it. For Ready and
-// Partial, writes the region to `*out`. Otherwise zeroes `*out`.
+// Returns the state of `source` for `ask`, queues its realization if the cache does not have it, and writes to `*out`
+// the texture that answers the ask (pr/texture.h), with a reference for the caller. The same source and ask give the
+// same texture, which the cache keeps current: it holds nothing while the ask is Pending, a smaller version while it is
+// Partial, and the needed version once that arrives. A consumer that keeps it, as a draw list does, draws what it holds
+// then, and need not ask again for it to change. `*out` is null if the ask Failed.
 //
-// The cache holds a reference to the source. The region stays valid, with its texels unchanged, while anything else
-// holds the source. A drawing that keeps the source may therefore keep the region. If only the cache holds the source,
-// a trim may evict the region once a frame passes without an ask for it.
-//
-// A consumer that draws a Partial region asks again after the cache reports an arrival.
+// The cache keeps the realization that the texture holds while anything holds the texture, or the source. Otherwise a
+// trim may evict it once a frame passes without an ask for it.
 //
 // A source whose picture changes when it notifies, such as an image whose bytes are arriving, may not have its own
 // picture yet. The ask answers with what the source shows at the start of a timeline (prTextureCachePlay), Partial
 // until that is complete, and no realization waits for bytes.
 PrTextureCacheState prTextureCacheRealize(PrTextureCache* cache, const PrTextureSource* source,
-    PrTextureCacheAsk ask, PrTextureRegion* out);
+    PrTextureCacheAsk ask, const PrTexture* PR_NULLABLE* PR_NONNULL out);
 
-// Asks as prTextureCacheRealize does, and plays a source whose picture changes: the answer is the region of the picture
-// that the source shows at the time of `timeline` at the cache's time, marked as playing. While that picture is being
-// realized, the answer is the last picture that this timeline was answered with whole. A still source is answered as
-// prTextureCacheRealize answers it.
+// Asks as prTextureCacheRealize does, and plays a source whose picture changes: the texture holds the picture that the
+// source shows at the time of `timeline` at the cache's time, and follows the timeline from then on, as the cache's
+// time reaches the next picture or the source notifies. While a picture is being realized, it holds the last picture
+// that it held whole. A still source is answered as prTextureCacheRealize answers it.
 //
 // A null `timeline` is the cache's own timeline for the source, which starts at the cache's time of the first ask that
-// plays the source on it and plays at rate one. Consumers that keep no timeline of their own share it. The cache reads
-// `*timeline` during the call. A consumer that pauses or seeks its timeline asks again with the timeline as it is now.
+// plays the source on it and plays at rate one. Consumers that keep no timeline of their own share it. The same source,
+// ask and timeline give the same texture. The cache reads `*timeline` during the call. A consumer that pauses or seeks
+// its timeline asks again with the timeline as it is now.
 //
-// `*picture` is the source whose texture the region is: the picture that shows, or `source` itself. The caller holds a
-// reference to it. A consumer that keeps a drawing of the region keeps the picture for as long, as a draw list does
-// (prDrawListHoldSource), so that the cache keeps the texture, and then releases its own reference. `*picture` is null
-// if the answer has no region.
-//
-// A source plays on a timeline while consumers ask for it there, and for a second of the cache's time after the last
-// ask. prTextureCacheRealize does not play: it answers with the source's own picture, which is what a row of thumbnails
-// shows.
+// A source plays on a timeline while anything holds its texture, or consumers ask for it there, and for a second of the
+// cache's time after the last ask. prTextureCacheRealize does not play: it answers with the source's own picture, which
+// is what a row of thumbnails shows.
 PrTextureCacheState prTextureCachePlay(PrTextureCache* cache, const PrTextureSource* source, PrTextureCacheAsk ask,
-    const PrTextureTimeline* PR_NULLABLE timeline, PrTextureRegion* out, const PrTextureSource* PR_NULLABLE* PR_NONNULL picture);
+    const PrTextureTimeline* PR_NULLABLE timeline, const PrTexture* PR_NULLABLE* PR_NONNULL out);
 
 // Asks as prTextureCacheRealize does, at High priority, and blocks the calling thread until the version that the ask
 // needs arrives or fails. Returns Ready or Failed. It serves lib/canvas alone, whose drawImage a script reads back in
 // the same turn; a rolling draw list of the canvas's bitmap, replayed by the CPU renderer, is to replace the wait.
-// Every other consumer asks, draws what there is, and draws again when the cache reports an arrival. A source whose
-// picture changes when it notifies is answered at once, as prTextureCacheRealize answers it, since its bytes may never
-// complete.
+// Every other consumer asks and draws what the texture holds. A source whose picture changes when it notifies is
+// answered at once, as prTextureCacheRealize answers it, since its bytes may never complete.
 PrTextureCacheState prTextureCacheWait(PrTextureCache* cache, const PrTextureSource* source, PrTextureCacheAsk ask,
-    PrTextureRegion* out);
+    const PrTexture* PR_NULLABLE* PR_NONNULL out);
 
 // Returns why `source` failed for `ask`: the status of the read or the upload, or NotSupported if the device samples no
 // format that the source produces. For a source that the cache plays, it is also the failure that stopped its picture

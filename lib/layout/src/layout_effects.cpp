@@ -682,7 +682,7 @@ bool drawBorder(LayoutTextures* textures, const LayoutCompounds* compounds, cons
     out->list = prDrawListCreate();
     // The nine slices scale each piece on its own, so they sample linearly whatever the whole would.
     PrDrawSampling whole = PrDrawSampling_Linear;
-    PrDrawSource source = layoutImageSource(textures, compounds, b.image, natural, out->list, &drawn, &whole);
+    PrDrawSource source = layoutImageSource(textures, compounds, b.image, natural, &drawn, &whole);
     if (!prDrawSourceIsValid(source)) {
         // A border whose image has nothing to draw masks nothing, as a border without an image does.
         prDrawListRelease(drawn);

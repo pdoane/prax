@@ -371,16 +371,16 @@ void endPaint(Renderer& r, const PrDrawCommand&) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Images
 
-// Returns the key of the image of a Texture source's texture. Texels read with another alpha are another image.
-uint64_t imageKey(const PrDrawSource& source) {
-    return uint64_t(source.texture.id) | uint64_t(source.alpha) << 32;
+// Returns the key of the image of a texture's view. Texels read with another alpha are another image.
+uint64_t imageKey(const PrTextureView& view) {
+    return uint64_t(view.texture.id) | uint64_t(view.alpha) << 32;
 }
 
 // Returns a Blend2D image of the texels of a Texture source's texture, premultiplied BGRA, or null if the texels cannot
 // be read. Each render reads the texels once, when it first draws the texture, because a host may change a texture
 // between renders.
-const BLImageCore* PR_NULLABLE imageOf(Blend2dBackend* b2, const PrDrawSource& source) {
-    uint64_t key = imageKey(source);
+const BLImageCore* PR_NULLABLE imageOf(Blend2dBackend* b2, const PrTextureView& view) {
+    uint64_t key = imageKey(view);
     uint32_t found = b2->imageIndex.find(key, [&](uint32_t i) { return b2->images.data[i].key; });
     if (found == kHashMissing) {
         found = b2->images.count;
@@ -393,22 +393,24 @@ const BLImageCore* PR_NULLABLE imageOf(Blend2dBackend* b2, const PrDrawSource& s
     if (cached.read != b2->render) {
         cached.read = b2->render;
         cached.held = false;
-        PrUVec2 extent = source.extent;
+        PrUVec2 extent = view.extent;
         BLImageData data{};
         if (bl_image_create(&cached.image, int(extent.x), int(extent.y), BL_FORMAT_PRGB32) == BL_SUCCESS &&
                 bl_image_make_mutable(&cached.image, &data) == BL_SUCCESS) {
             PrPixels pixels{static_cast<uint8_t*>(data.pixel_data), size_t(data.stride), extent};
-            PrDrawSource whole = source;
-            whole.rect = PrRect{0, 0, float(extent.x), float(extent.y)};
-            cached.held = drawMemoryReadSource(b2->device, whole, PrPixelFormat_Bgra8, pixels);
+            PrRect whole{0, 0, float(extent.x), float(extent.y)};
+            cached.held = drawMemoryReadView(b2->device, view, whole, PrPixelFormat_Bgra8, pixels);
         }
     }
     return cached.held ? &cached.image : nullptr;
 }
 
-// Returns the image of an image source, or null for a list source.
-const BLImageCore* PR_NULLABLE sourceImage(Renderer& r, const PrDrawSource& source) {
-    return source.kind == PrDrawSourceKind_Texture ? imageOf(r.b2, source) : nullptr;
+// Returns the image of an image source as its texture holds it now, and writes what it samples to `*sampled`, or
+// returns null for a list source and a texture that holds nothing.
+const BLImageCore* PR_NULLABLE sourceImage(Renderer& r, const PrDrawSource& source, PrDrawSampled* sampled) {
+    if (source.kind != PrDrawSourceKind_Texture || !prDrawSourceSampled(source, sampled))
+        return nullptr;
+    return imageOf(r.b2, sampled->view);
 }
 
 // Returns Blend2D's extend mode for a tile mode on each axis. None extends in the same way as Pad.
@@ -518,8 +520,9 @@ bool setStyle(Renderer& r, BLContextStyleSlot slot, const PrDrawBrush* PR_NULLAB
         // A list source paints nothing.
         const PrDrawSource& source = brush->image.source;
         const PrDrawTiles& tiles = brush->image.tiles;
-        const BLImageCore* image = sourceImage(r, source);
-        PrRect texels = source.rect;
+        PrDrawSampled sampled{};
+        const BLImageCore* image = sourceImage(r, source, &sampled);
+        PrRect texels = sampled.rect;
         if (image == nullptr || prRectIsEmpty(tiles.tile) || prRectIsEmpty(texels))
             return false;
         BLPatternCore pattern{};
@@ -765,7 +768,8 @@ void drawDecoration(Renderer& r, const PrDrawCommand& c) {
 // onto its destination, with the color's alpha. A list source draws nothing.
 void drawImageRects(Renderer& r, const PrDrawCommand& c, const PrDrawImageRect* rects, uint32_t count) {
     const PrDrawSource& source = c.nineSlice.source;
-    const BLImageCore* image = sourceImage(r, source);
+    PrDrawSampled sampled{};
+    const BLImageCore* image = sourceImage(r, source, &sampled);
     if (image == nullptr)
         return;
     const PrRect& texels = source.rect;
@@ -776,7 +780,9 @@ void drawImageRects(Renderer& r, const PrDrawCommand& c, const PrDrawImageRect* 
         nearest ? BL_PATTERN_QUALITY_NEAREST : BL_PATTERN_QUALITY_BILINEAR);
     for (uint32_t i = 0; i < count; ++i) {
         const PrRect& s = rects[i].source;
-        PrRect from{texels.left + s.left, texels.top + s.top, texels.left + s.right, texels.top + s.bottom};
+        PrRect from = prTextureViewRect(&sampled.view,
+            PrRect{texels.left + s.left, texels.top + s.top, texels.left + s.right, texels.top + s.bottom},
+            source.orientation);
         const PrRect& to = rects[i].destination;
         if (prRectIsEmpty(from) || prRectIsEmpty(to))
             continue;

@@ -276,11 +276,13 @@ void drawContent(LottieRender& r, const LottieLayer& layer, double frame) {
             if (layer.comp == kLottieNone)
                 break;
             const LottieImage& image = a.images.data[layer.comp];
-            PrTextureRegion region{};
             // A texture that has not arrived draws nothing, or a smaller version, and the list awaits it.
             if (image.image == nullptr || a.textures == nullptr)
                 break;
-            PrTextureCacheState state = prDrawListRealize(r.list, a.textures, image.image, prTextureCacheAskEncoded(0), &region);
+            const PrTexture* texture = nullptr;
+            PrTextureCacheState state = prDrawListRealize(r.list, a.textures, image.image, prTextureCacheAskEncoded(0), &texture);
+            // The cache holds the texture until the list does.
+            prTextureRelease(texture);
             if (state != PrTextureCacheState_Ready && state != PrTextureCacheState_Partial)
                 break;
             // An image whose size differs from its asset's size covers the asset's size, centered and clipped to it.
@@ -291,10 +293,10 @@ void drawContent(LottieRender& r, const LottieLayer& layer, double frame) {
             float scale = prF32Max(image.width / w, image.height / h);
             float dx = (image.width - w * scale) / 2;
             float dy = (image.height - h * scale) / 2;
-            PrDrawSource source = prDrawSourceRegion(&region, PrRect{0, 0, w, h}, desc.orientation);
+            PrDrawSource source = prDrawSourceTexture(texture, PrRect{0, 0, w, h}, desc.orientation);
             PrRect placed{dx, dy, dx + w * scale, dy + h * scale};
             PrDrawBrush brush = prDrawBrushImage(source, placed, PrDrawSampling_Linear);
-            prDrawBrushImageUpright(&brush, desc.orientation, region.rect);
+            prDrawBrushImageUpright(&brush, desc.orientation, PrRect{0, 0, float(desc.extent.x), float(desc.extent.y)});
             prDrawListPushClipRect(r.list, PrRect{0, 0, image.width, image.height}, PrDrawEdges_Antialiased);
             prDrawListRect(r.list, placed, {.brush = &brush});
             prDrawListPopClip(r.list);

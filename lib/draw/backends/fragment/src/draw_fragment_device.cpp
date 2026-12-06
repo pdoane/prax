@@ -36,6 +36,7 @@
 #include "pr/mem.h"
 #include "pr/raw_array.h"
 #include "pr/sort.h"
+#include "pr/texture_ycbcr.h"
 
 #include "draw/backends/fragment/src/kDrawFragmentShaders.h"
 #include "draw/backends/fragment/src/kDrawFragmentSlotShaders.h"
@@ -209,6 +210,10 @@ struct FragmentFrameState {
     RawArray<PrGpuTexture> heldLayers;
 
     KeyIndex layerIds;                 // the frame's layers, by their textures
+
+    // The textures that the host's textures of Y'CbCr were resolved into for the frame's last prepare, which the work
+    // that read them keeps alive.
+    RawArray<PrGpuTexture> resolved;
 };
 
 struct FragmentDevice {
@@ -226,6 +231,7 @@ struct FragmentDevice {
     RawArray<FragmentFrameState> frames;
     RawArray<FragmentPooledLayer> pool;
     uint64_t prepares;
+    PrTextureYcbcrResolver* PR_NULLABLE resolver;   // made on the first texture of Y'CbCr that a frame resolves
 
     // Scratch for takeLayers: the frame's layers and atlases from the pool, by their first pass and by their last, and
     // the pool's index of each atlas's texture.
@@ -296,6 +302,46 @@ void returnLayers(FragmentDevice* d, FragmentFrameState& f) {
             d->pool.data[f.layers.data[i]].taken = false;
     }
     f.layers.clear();
+}
+
+// Releases the textures that the frame's textures of Y'CbCr were resolved into. The work that read them keeps them
+// until it is done.
+void releaseResolved(FragmentDevice* d, FragmentFrameState& f) {
+    for (const PrGpuTexture& texture : f.resolved)
+        prGpuTextureRelease(d->device, texture);
+    f.resolved.clear();
+}
+
+// Makes the frame's table read the textures of the planes that its paints sample, in place of the textures that they
+// are planes of. Resolves each of the host's textures of Y'CbCr that its paints cannot sample into an RGB texture of
+// its own, as device work that runs ahead of the frame's, and makes the frame's table read that. A texture that the
+// device cannot resolve leaves its entry empty, and the frame draws nothing of it.
+void resolvePictures(FragmentDevice* d, const FragmentFrame* frame, FragmentFrameState& f) {
+    for (uint32_t i = 0; i < frame->planeCount; ++i) {
+        const FragmentPlane& plane = frame->planes[i];
+        if (plane.entry < f.textures.count)
+            f.textures.data[plane.entry] = prGpuTexturePlane(d->device, plane.texture, plane.plane);
+    }
+    releaseResolved(d, f);
+    if (frame->ycbcrCount != 0 && d->resolver == nullptr)
+        d->resolver = prTextureYcbcrResolverCreate(d->device);
+    for (uint32_t i = 0; i < frame->ycbcrCount; ++i) {
+        const FragmentYcbcr& picture = frame->ycbcrs[i];
+        if (picture.entry >= f.textures.count)
+            continue;
+        PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Rgba8, picture.extent,
+            PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
+        desc.name = "fragment picture";
+        PrGpuTexture texture{};
+        if (prGpuTextureCreate(d->device, &desc, &texture) != PrStatus_Ok)
+            continue;
+        if (prTextureYcbcrResolve(d->resolver, &picture.texture, texture) != PrStatus_Ok) {
+            prGpuTextureRelease(d->device, texture);
+            continue;
+        }
+        f.resolved.push(texture);
+        f.textures.data[picture.entry] = texture;
+    }
 }
 
 // Takes a texture for the layer, from the pool or newly created, and returns its index in the pool. The texture is of
@@ -1106,6 +1152,7 @@ void fragmentDevicePrepare(FragmentDevice* d, const FragmentFrame* frame, PrGpuC
             texture = d->textures.data[at].texture;
         state->textures.push(texture);
     }
+    resolvePictures(d, frame, *state);
     for (uint32_t i = 0; i < kFragmentSamplers; ++i)
         state->uniforms.samplers[i] = d->samplers[i];
     writeData(d, frame, beneath, hostBeneath, beneathId, commands, state);
@@ -1204,6 +1251,8 @@ void fragmentDeviceReleaseFrame(FragmentDevice* d, const FragmentFrame* frame) {
     if (state == nullptr)
         return;
     returnLayers(d, *state);
+    releaseResolved(d, *state);
+    state->resolved.reset();
     state->layers.reset();
     state->heldLayers.reset();
     state->layerIds.reset();
@@ -1215,12 +1264,16 @@ void fragmentDeviceReleaseFrame(FragmentDevice* d, const FragmentFrame* frame) {
 void fragmentDeviceDropResources(FragmentDevice* d) {
     for (uint32_t i = 0; i < d->frames.count; ++i) {
         FragmentFrameState& f = d->frames.data[i];
+        releaseResolved(d, f);
+        f.resolved.reset();
         f.layers.reset();
         f.heldLayers.reset();
         f.layerIds.reset();
         f.textures.reset();
     }
     d->frames.reset();
+    prTextureYcbcrResolverDestroy(d->resolver);
+    d->resolver = nullptr;
     for (uint32_t i = 0; i < d->pool.count; ++i)
         prGpuTextureRelease(d->device, d->pool.data[i].texture);
     d->pool.reset();

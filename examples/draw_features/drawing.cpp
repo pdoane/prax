@@ -182,12 +182,15 @@ PrDrawSource imageSource(const PrTextureSource* image, PrRect rect, PrDrawSampli
     PrTextureCacheFlags flags = PrTextureCacheFlags(
         (sampling & PrDrawSamplingFlag_Kind) == PrDrawSampling_Mipmap ? PrTextureCacheFlag_Levels : 0);
     // The window's cache has no pool, so an image of pixels in memory realizes in the ask.
-    PrTextureRegion realized{};
-    if (currentTextures == nullptr ||
-            prTextureCacheRealize(currentTextures, image, prTextureCacheAskEncoded(flags), &realized) !=
-            PrTextureCacheState_Ready)
+    if (currentTextures == nullptr)
         return PrDrawSource{};
-    return prDrawSourceRegion(&realized, rect, 0);
+    // The cache holds the texture until the list that records the source does.
+    const PrTexture* texture = nullptr;
+    PrTextureCacheState state = prTextureCacheRealize(currentTextures, image, prTextureCacheAskEncoded(flags), &texture);
+    prTextureRelease(texture);
+    if (state != PrTextureCacheState_Ready)
+        return PrDrawSource{};
+    return prDrawSourceTexture(texture, rect, 0);
 }
 
 void caption(PrRect band, PrStringView text) {

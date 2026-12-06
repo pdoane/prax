@@ -6,6 +6,7 @@
 #include "pr/apple_string.h"
 #include "pr/ascii.h"
 #include "pr/assert.h"
+#include "pr/color_ycbcr.h"
 #include "pr/count_of.h"
 #include "pr/float.h"
 #include "pr/media_audio.h"
@@ -91,53 +92,237 @@ void releaseBuffer(void* PR_NULLABLE context) {
     CVPixelBufferRelease(static_cast<CVPixelBufferRef>(context));
 }
 
-// Makes `*texture` show `buffer`, a single-plane BGRA CVPixelBuffer, as prMediaFrameTexture describes. On a Metal
-// device that adopts Metal textures, the texture wraps the buffer's IOSurface without a copy; on a device whose texels
-// are in memory, it holds a copy of the texels. A wrapping texture holds a reference to the buffer until the device is
-// done with it.
-PrStatus appleTexture(CVPixelBufferRef buffer, PrGpuDevice* device, PrGpuTexture* texture) {
-    if (CVPixelBufferGetPixelFormatType(buffer) != kCVPixelFormatType_32BGRA || CVPixelBufferIsPlanar(buffer))
-        return PrStatus_NotSupported;
-    PrUVec2 extent{uint32_t(CVPixelBufferGetWidth(buffer)), uint32_t(CVPixelBufferGetHeight(buffer))};
-    PrGpuNativeDevice native = prGpuDeviceNative(device);
-    PrGpuNativeTextureKind kind = PrGpuNativeTextureKind_Metal;
-    if (native.kind == PrGpuNativeDeviceKind_Metal4)
-        kind = PrGpuNativeTextureKind_Metal4;
-    IOSurfaceRef surface = CVPixelBufferGetIOSurface(buffer);
-    bool metal = native.kind == PrGpuNativeDeviceKind_Metal || native.kind == PrGpuNativeDeviceKind_Metal4;
-    if (metal && surface != nullptr && prGpuDeviceAdoptsTexture(device, kind)) {
-        @autoreleasepool {
-            id<MTLDevice> mtl = (__bridge id<MTLDevice>)native.metal.device;
-            MTLTextureDescriptor* desc =
-                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                    width:extent.x height:extent.y mipmapped:NO];
-            desc.usage = MTLTextureUsageShaderRead;
-            desc.storageMode = MTLStorageModeShared;
-            id<MTLTexture> made = [mtl newTextureWithDescriptor:desc iosurface:surface plane:0];
-            if (made == nil)
-                return PrStatus_NotSupported;
-            PrGpuNativeTexture adopted{.kind = kind, .metal = (__bridge void*)made};
-            PrGpuTextureDesc described = prGpuTextureDesc2d(PrGpuFormat_Bgra8, extent, PrGpuTextureUsageFlag_Sampled);
-            PrGpuTexture adoptedTexture{};
-            PrStatus status = prGpuTextureAdopt(device, &adopted, &described, releaseBuffer, buffer, &adoptedTexture);
-            if (status != PrStatus_Ok)
-                return status;
-            CVPixelBufferRetain(buffer);
-            if (texture->id != 0)
-                prGpuTextureRelease(device, *texture);
-            *texture = adoptedTexture;
-            return PrStatus_Ok;
+// Returns the pixel format that the decoders give the frames of a video of `format`: biplanar 4:2:0 at the video's
+// range, of 8 bits or of 10 for deeper video. A format that does not say its depth or range is taken as 8 bits of
+// studio range.
+OSType pixelFormatOf(CMFormatDescriptionRef PR_NULLABLE format) {
+    bool deep = false;
+    bool full = false;
+    if (format != nullptr) {
+        CFTypeRef bits = CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_BitsPerComponent);
+        int value = 0;
+        if (bits != nullptr && CFGetTypeID(bits) == CFNumberGetTypeID() &&
+                CFNumberGetValue(static_cast<CFNumberRef>(bits), kCFNumberIntType, &value))
+            deep = value > 8;
+        CFTypeRef range = CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_FullRangeVideo);
+        full = range != nullptr && CFGetTypeID(range) == CFBooleanGetTypeID() &&
+            CFBooleanGetValue(static_cast<CFBooleanRef>(range));
+    }
+    if (deep && full)
+        return kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
+    if (deep)
+        return kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+    return full ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+}
+
+// Returns the attributes of the pixel buffers that the decoders give a video of `format`: its biplanar pixel format,
+// backed by IOSurfaces, which a Metal device adopts without copying them.
+NSDictionary* bufferAttributesOf(CMFormatDescriptionRef PR_NULLABLE format) {
+    return @{
+        (id)kCVPixelBufferPixelFormatTypeKey: @(pixelFormatOf(format)),
+        (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+        (id)kCVPixelBufferMetalCompatibilityKey: @YES,
+    };
+}
+
+// Returns the H.273 code point of an attachment of `buffer` whose string `codePoint` maps, or 2, unspecified.
+int codePointOf(CVPixelBufferRef buffer, CFStringRef key, int (*codePoint)(CFStringRef PR_NULLABLE)) {
+    CFTypeRef value = CVBufferCopyAttachment(buffer, key, nullptr);
+    int point = 2;
+    if (value != nullptr) {
+        if (CFGetTypeID(value) == CFStringGetTypeID())
+            point = codePoint(static_cast<CFStringRef>(value));
+        CFRelease(value);
+    }
+    return point != 0 ? point : 2;
+}
+
+// Returns the siting of chroma that `buffer`'s attachments give, or Left, the siting of MPEG's 4:2:0, if they give
+// none.
+PrColorChromaSiting sitingOf(CVPixelBufferRef buffer) {
+    CFTypeRef value = CVBufferCopyAttachment(buffer, kCVImageBufferChromaLocationTopFieldKey, nullptr);
+    PrColorChromaSiting siting = PrColorChromaSiting_Left;
+    if (value != nullptr && CFGetTypeID(value) == CFStringGetTypeID()) {
+        CFStringRef location = static_cast<CFStringRef>(value);
+        const CFStringRef names[] = {
+            kCVImageBufferChromaLocation_Left,
+            kCVImageBufferChromaLocation_Center,
+            kCVImageBufferChromaLocation_TopLeft,
+            kCVImageBufferChromaLocation_Top,
+            kCVImageBufferChromaLocation_BottomLeft,
+            kCVImageBufferChromaLocation_Bottom,
+        };
+        // The names are in the order of the sitings, which is that of H.273's chroma sample location types.
+        for (uint32_t i = 0; i < PrColorChromaSiting_Count; ++i) {
+            if (CFStringCompare(location, names[i], 0) == kCFCompareEqualTo)
+                siting = PrColorChromaSiting(i);
         }
     }
-    if (!prGpuDeviceHasNativeTexture(device, PrGpuNativeTextureKind_Pixels))
-        return PrStatus_NotSupported;
-    CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
-    PrPixelView texels{
-        static_cast<const uint8_t*>(CVPixelBufferGetBaseAddress(buffer)), CVPixelBufferGetBytesPerRow(buffer), extent,
+    if (value != nullptr)
+        CFRelease(value);
+    return siting;
+}
+
+// Describes the Y'CbCr of `buffer`, a biplanar 4:2:0 pixel buffer, from its pixel format and its attachments. Video
+// that does not say its matrix takes BT.709's if it is of high definition and BT.601's otherwise, as players do. Its
+// R'G'B' shows as sRGB encoded, as browsers show BT.709's, without BT.1886's display function.
+PrColorYcbcr ycbcrOf(CVPixelBufferRef buffer) {
+    OSType format = CVPixelBufferGetPixelFormatType(buffer);
+    bool full = format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+        format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
+    bool deep = format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+        format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
+    int matrix = codePointOf(buffer, kCVImageBufferYCbCrMatrixKey, CVYCbCrMatrixGetIntegerCodePointForString);
+    int primaries = codePointOf(buffer, kCVImageBufferColorPrimariesKey, CVColorPrimariesGetIntegerCodePointForString);
+    PrColorYcbcr ycbcr{
+        .bitDepth = uint8_t(deep ? 10 : 8),
+        .siting = sitingOf(buffer),
+        .subsamplingX = 1,
+        .subsamplingY = 1,
     };
-    PrStatus status = prGpuTextureSetPixels(device, PrGpuFormat_Bgra8, texels, texture);
-    CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
-    return status;
+    if (matrix == 2)
+        matrix = CVPixelBufferGetHeight(buffer) > 576 ? 1 : 6;
+    if (!prColorYcbcrFromCicp(uint8_t(matrix), uint8_t(primaries), full, &ycbcr))
+        prColorYcbcrFromCicp(1, 1, full, &ycbcr);
+    return ycbcr;
+}
+
+// Returns how frames that a track's transform turns or mirrors display: transposed if the transform swaps the axes,
+// then mirrored along each axis that it flips. A quarter turn clockwise, as a phone's portrait video has, is a
+// transpose mirrored left to right, as EXIF's orientation 6 is.
+PrTextureOrientationFlags orientationOf(CGAffineTransform t) {
+    PrTextureOrientationFlags flags = 0;
+    if (fabs(t.b) > fabs(t.a)) {
+        flags |= PrTextureOrientationFlag_Transpose;
+        if (t.c < 0)
+            flags |= PrTextureOrientationFlag_FlipX;
+        if (t.b < 0)
+            flags |= PrTextureOrientationFlag_FlipY;
+    } else {
+        if (t.a < 0)
+            flags |= PrTextureOrientationFlag_FlipX;
+        if (t.d < 0)
+            flags |= PrTextureOrientationFlag_FlipY;
+    }
+    return flags;
+}
+
+// Returns the planar format that a Metal device adopts the IOSurface of `buffer` as, or None for a buffer of BGRA or of
+// a format that no planar format holds.
+PrGpuFormat planarFormatOf(CVPixelBufferRef buffer) {
+    switch (CVPixelBufferGetPixelFormatType(buffer)) {
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
+        case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange: return PrGpuFormat_Gbr8Biplanar420;
+        case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:
+        case kCVPixelFormatType_420YpCbCr10BiPlanarFullRange: return PrGpuFormat_Gbr10Biplanar420;
+        default: return PrGpuFormat_None;
+    }
+}
+
+// Reads a frame converted to BGRA into a read's storage, as rows without padding.
+void bgraRead(void* PR_NULLABLE context, PrTextureRead* read) {
+    CVPixelBufferRef buffer = static_cast<CVPixelBufferRef>(context);
+    PrUVec2 extent{uint32_t(CVPixelBufferGetWidth(buffer)), uint32_t(CVPixelBufferGetHeight(buffer))};
+    CVPixelBufferRef bgra = buffer;
+    if (CVPixelBufferGetPixelFormatType(buffer) != kCVPixelFormatType_32BGRA) {
+        bgra = nullptr;
+        VTPixelTransferSessionRef transfer = nullptr;
+        if (VTPixelTransferSessionCreate(kCFAllocatorDefault, &transfer) != noErr) {
+            prTextureReadComplete(read, PrStatus_NotSupported);
+            return;
+        }
+        OSStatus made = CVPixelBufferCreate(kCFAllocatorDefault, extent.x, extent.y, kCVPixelFormatType_32BGRA, nullptr, &bgra);
+        if (made == kCVReturnSuccess && VTPixelTransferSessionTransferImage(transfer, buffer, bgra) != noErr)
+            made = kCVReturnError;
+        VTPixelTransferSessionInvalidate(transfer);
+        CFRelease(transfer);
+        if (made != kCVReturnSuccess) {
+            CVPixelBufferRelease(bgra);
+            prTextureReadComplete(read, PrStatus_NotSupported);
+            return;
+        }
+    }
+    CVPixelBufferLockBaseAddress(bgra, kCVPixelBufferLock_ReadOnly);
+    const uint8_t* from = static_cast<const uint8_t*>(CVPixelBufferGetBaseAddress(bgra));
+    size_t stride = CVPixelBufferGetBytesPerRow(bgra);
+    uint8_t* to = prTextureReadStorage(read);
+    for (uint32_t y = 0; y < extent.y; ++y)
+        prMemCopy(to + size_t(y) * extent.x * 4, from + y * stride, size_t(extent.x) * 4);
+    CVPixelBufferUnlockBaseAddress(bgra, kCVPixelBufferLock_ReadOnly);
+    if (bgra != buffer)
+        CVPixelBufferRelease(bgra);
+    prTextureReadComplete(read, PrStatus_Ok);
+}
+
+// Releases the reference of a picture to its frame's buffer.
+void pictureRelease(void* PR_NULLABLE context) {
+    CVPixelBufferRelease(static_cast<CVPixelBufferRef>(context));
+}
+
+// Returns a source of the frame in `buffer` converted to BGRA, which retains the buffer.
+const PrTextureSource* bgraPicture(CVPixelBufferRef buffer) {
+    PrUVec2 extent{uint32_t(CVPixelBufferGetWidth(buffer)), uint32_t(CVPixelBufferGetHeight(buffer))};
+    CVPixelBufferRetain(buffer);
+    PrTextureSourceDesc desc{
+        .texture = prTextureDesc2d(PrGpuFormat_Bgra8, extent, PrTextureAlpha_None),
+        .read = bgraRead,
+        .release = pictureRelease,
+        .context = buffer,
+    };
+    return prTextureSourceCreate(&desc);
+}
+
+// Provides the texture of a read: the frame's IOSurface, adopted without a copy. The texture holds a reference to the
+// buffer until the device is done with it.
+void surfaceRead(void* PR_NULLABLE context, PrTextureRead* read) {
+    CVPixelBufferRef buffer = static_cast<CVPixelBufferRef>(context);
+    PrGpuDevice* device = prTextureReadInfo(read)->device;
+    const PrTextureDesc& picture = *prTextureSourceDesc(prTextureReadSource(read));
+    PrGpuNativeTexture native{.kind = PrGpuNativeTextureKind_IoSurface, .ioSurface = CVPixelBufferGetIOSurface(buffer)};
+    PrGpuTextureDesc desc = prGpuTextureDesc2d(picture.format, picture.extent, PrGpuTextureUsageFlag_Sampled);
+    PrGpuTexture texture{};
+    PrStatus status = PrStatus_NotSupported;
+    if (prGpuDeviceAdoptsTexture(device, PrGpuNativeTextureKind_IoSurface))
+        status = prGpuTextureAdopt(device, &native, &desc, releaseBuffer, buffer, &texture);
+    if (status != PrStatus_Ok) {
+        prTextureReadComplete(read, status);
+        return;
+    }
+    CVPixelBufferRetain(buffer);
+    prTextureReadCompleteTexture(read, texture);
+}
+
+// Serves a need that samples the planar format as encoded color with the IOSurface, and any other with BGRA.
+PrStatus surfaceAnswer(void* PR_NULLABLE context, const PrTextureSource* source, const PrTextureNeed* need,
+        const PrTextureSource* PR_NULLABLE* PR_NONNULL out) {
+    const PrTextureDesc& desc = *prTextureSourceDesc(source);
+    if (need->values == PrTextureValues_Encoded && need->samples(need->context, desc.format, desc.extent)) {
+        prTextureSourceRetain(source);
+        *out = source;
+    } else {
+        *out = bgraPicture(static_cast<CVPixelBufferRef>(context));
+    }
+    return PrStatus_Ok;
+}
+
+// Returns the picture of a frame (PrMediaFrame::picture), which retains its buffer: the buffer's IOSurface as a texture
+// of Y'CbCr where a device adopts it, and BGRA otherwise.
+const PrTextureSource* pictureOf(CVPixelBufferRef buffer) {
+    PrGpuFormat planar = planarFormatOf(buffer);
+    if (planar == PrGpuFormat_None || CVPixelBufferGetIOSurface(buffer) == nullptr)
+        return bgraPicture(buffer);
+    PrUVec2 extent{uint32_t(CVPixelBufferGetWidth(buffer)), uint32_t(CVPixelBufferGetHeight(buffer))};
+    CVPixelBufferRetain(buffer);
+    PrTextureSourceDesc desc{
+        .texture = prTextureDesc2d(planar, extent, PrTextureAlpha_None),
+        .flags = PrTextureSourceFlag_ProvidesTextures,
+        .read = surfaceRead,
+        .answer = surfaceAnswer,
+        .release = pictureRelease,
+        .context = buffer,
+    };
+    desc.texture.ycbcr = ycbcrOf(buffer);
+    return prTextureSourceCreate(&desc);
 }
 
 struct AppleDecoder : PrMediaDecoder {
@@ -157,10 +342,12 @@ struct AppleDecoder : PrMediaDecoder {
     bool dropped;                // frames decoded since `start` were dropped from the front
     bool ended;                  // every frame since `start` is decoded
     bool stopping;
+    bool waiting;                // the last frame returned was not current or had no known end, or none was
     uint64_t serials;
 
-    // The user's alone: the buffer of the frame last returned, retained and with its base address locked.
-    CVPixelBufferRef shown;
+    // The user's alone: the picture of the frame last returned, which a return of the same frame returns again.
+    const PrTextureSource* PR_NULLABLE shown;
+    uint64_t shownSerial;
 
     // The audio, from when it starts.
     PrMediaAudioQueue* PR_NULLABLE queue;
@@ -208,7 +395,8 @@ void releaseFrames(RawArray<AppleFrame>* frames) {
     frames->clear();
 }
 
-// Returns a reader of the video track's frames as Bgra8 from `seconds` on, started, or nil if it cannot read them.
+// Returns a reader of the video track's frames as planes of Y'CbCr from `seconds` on, started, or nil if it cannot read
+// them.
 AVAssetReaderTrackOutput* PR_NULLABLE startReading(PrMediaAppleSource* source, double seconds,
         AVAssetReader* PR_NULLABLE __strong* out) {
     NSError* error = nil;
@@ -216,12 +404,8 @@ AVAssetReaderTrackOutput* PR_NULLABLE startReading(PrMediaAppleSource* source, d
     if (reader == nil)
         return nil;
     reader.timeRange = CMTimeRangeMake(CMTimeMakeWithSeconds(seconds, 90000), kCMTimePositiveInfinity);
-    // Frames backed by IOSurfaces, which a Metal device imports without copying them.
-    NSDictionary* settings = @{
-        (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
-        (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
-        (id)kCVPixelBufferMetalCompatibilityKey: @YES,
-    };
+    id format = source.video.formatDescriptions.firstObject;
+    NSDictionary* settings = bufferAttributesOf((__bridge CMFormatDescriptionRef)format);
     AVAssetReaderTrackOutput* output = [[AVAssetReaderTrackOutput alloc] initWithTrack:source.video
         outputSettings:settings];
     output.alwaysCopiesSampleData = NO;
@@ -285,12 +469,17 @@ void decodeFrames(AppleDecoder* d) {
             }
             if (sample == nullptr) {
                 d->ended = true;
-                continue;
+            } else if (buffer != nullptr && !prF64IsNan(time)) {
+                d->frames.push(AppleFrame{buffer, time, ++d->serials});
+                d->through = time;
             }
-            if (buffer == nullptr || prF64IsNan(time))
-                continue;
-            d->frames.push(AppleFrame{buffer, time, ++d->serials});
-            d->through = time;
+            // A user that waits for a frame asks again once one is decoded, or once none will be.
+            if (d->waiting) {
+                d->waiting = false;
+                prMutexUnlock(&d->mutex);
+                prNotifierNotify(d->notifier);
+                prMutexLock(&d->mutex);
+            }
         }
         prMutexUnlock(&d->mutex);
         [reader cancelReading];
@@ -421,8 +610,8 @@ void decoderDestroy(PrMediaDecoder* decoder) {
         prMutexUnlock(&d->mutex);
         prThreadJoin(&d->thread);
     }
-    if (d->shown != nullptr)
-        CVPixelBufferRelease(d->shown);
+    prTextureSourceRelease(d->shown);
+    prNotifierRelease(d->notifier);
     releaseFrames(&d->frames);
     d->frames.reset();
     prConditionReset(&d->wake);
@@ -453,10 +642,15 @@ bool decoderFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out) {
     }
     AppleFrame frame{};
     bool current = false;
+    double end = kPrF64Nan;
     if (at != UINT32_MAX) {
         // The frame shows at the time if the frame after it is decoded, or none follows, or it is the first frame and
-        // shows before its own time.
+        // shows before its own time. The frame after it ends it.
         current = at + 1 < d->frames.count || d->ended || d->frames.data[at].time > seconds;
+        if (at + 1 < d->frames.count)
+            end = d->frames.data[at + 1].time;
+        else if (d->ended)
+            end = kPrF64Infinity;
         for (uint32_t i = 0; i < at; ++i)
             CVPixelBufferRelease(d->frames.data[i].buffer);
         d->frames.erase(0, at);
@@ -466,22 +660,28 @@ bool decoderFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out) {
     }
     // Without a frame, none will come once decoding has ended with nothing kept.
     bool done = frame.buffer == nullptr && prF64IsNan(d->seekTo) && d->ended && d->frames.count == 0;
+    d->waiting = !done && (!current || prF64IsNan(end));
     prConditionSignal(&d->wake);
     prMutexUnlock(&d->mutex);
     if (frame.buffer == nullptr) {
         out->current = done;
         return false;
     }
-    if (d->shown != nullptr)
-        CVPixelBufferRelease(d->shown);
-    d->shown = frame.buffer;
-    *out = PrMediaFrame{.image = frame.buffer, .time = frame.time, .serial = frame.serial, .current = current};
+    if (frame.serial != d->shownSerial) {
+        prTextureSourceRelease(d->shown);
+        d->shown = pictureOf(frame.buffer);
+        d->shownSerial = frame.serial;
+    }
+    CVPixelBufferRelease(frame.buffer);
+    prTextureSourceRetain(d->shown);
+    *out = PrMediaFrame{
+        .picture = d->shown,
+        .time = frame.time,
+        .serial = frame.serial,
+        .end = end,
+        .current = current,
+    };
     return true;
-}
-
-// A frame's image is a CVPixelBuffer (appleTexture).
-PrStatus decoderFrameTexture(PrMediaDecoder*, const PrMediaFrame* frame, PrGpuDevice* device, PrGpuTexture* texture) {
-    return appleTexture(static_cast<CVPixelBufferRef>(frame->image), device, texture);
 }
 
 bool decoderAudioStart(PrMediaDecoder* decoder, uint32_t sampleRate, uint32_t channels, double seconds) {
@@ -507,7 +707,8 @@ void decoderAudioWait(PrMediaDecoder* decoder, uint32_t frames) {
     prMediaAudioQueueWait(static_cast<AppleDecoder*>(decoder)->queue, frames);
 }
 
-PrStatus decoderCreate(PrMediaCodec*, PrBlob* blob, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
+PrStatus decoderCreate(PrMediaCodec*, PrBlob* blob, PrMediaDecodeFlags decodes,
+        PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
     @autoreleasepool {
         PrByteView bytes = prBlobBytes(blob);
         NSString* type = containerType(bytes);
@@ -548,19 +749,26 @@ PrStatus decoderCreate(PrMediaCodec*, PrBlob* blob, PrMediaDecoder* PR_NULLABLE*
                 uint32_t(lround(fabs(shown.size.width))),
                 uint32_t(lround(fabs(shown.size.height))),
             };
+            info->videoOrientation = orientationOf(track.preferredTransform);
         }
+        // A decoder that decodes no frames forgets the video track, so that no thread decodes it.
+        if ((decodes & PrMediaDecodeFlag_Frames) == 0)
+            source.video = nil;
         AppleDecoder* d = allocZeroed<AppleDecoder>();
         d->destroyFn = decoderDestroy;
-        d->frameFn = decoderFrame;
-        d->frameTextureFn = decoderFrameTexture;
-        d->audioStartFn = decoderAudioStart;
-        d->audioSeekFn = decoderAudioSeek;
-        d->audioReadFn = decoderAudioRead;
-        d->audioWaitFn = decoderAudioWait;
+        if (source.video != nil)
+            d->frameFn = decoderFrame;
+        if ((decodes & PrMediaDecodeFlag_Audio) != 0) {
+            d->audioStartFn = decoderAudioStart;
+            d->audioSeekFn = decoderAudioSeek;
+            d->audioReadFn = decoderAudioRead;
+            d->audioWaitFn = decoderAudioWait;
+        }
         d->source = (__bridge_retained void*)source;
         d->seekTo = kPrF64Nan;
         d->through = -kPrF64Infinity;
         d->ended = source.video == nil;
+        d->notifier = prNotifierCreate();
         prMutexInit(&d->mutex);
         prConditionInit(&d->wake);
         if (source.video != nil) {
@@ -644,10 +852,9 @@ bool decodesAudio(PrStringView codec) {
 void videoOutput(void* PR_NULLABLE refcon, void* PR_NULLABLE, OSStatus status, VTDecodeInfoFlags,
         CVImageBufferRef PR_NULLABLE image, CMTime presentation, CMTime) {
     AppleSampleVideo* d = static_cast<AppleSampleVideo*>(refcon);
-    if (status != noErr || image == nullptr || d->sink == nullptr || d->sink->image == nullptr)
+    if (status != noErr || image == nullptr || d->sink == nullptr || d->sink->picture == nullptr)
         return;
-    CVPixelBufferRetain(image);
-    d->sink->image(d->sink->context, image, secondsOf(presentation));
+    d->sink->picture(d->sink->context, pictureOf(image), secondsOf(presentation));
 }
 
 PrStatus videoDecoderCreate(const PrMediaTrackInfo* track, PrMediaSampleDecoder* PR_NULLABLE* PR_NONNULL out) {
@@ -665,7 +872,7 @@ PrStatus videoDecoderCreate(const PrMediaTrackInfo* track, PrMediaSampleDecoder*
             return PrStatus_InvalidData;
         AppleSampleVideo* d = allocZeroed<AppleSampleVideo>();
         d->format = format;
-        NSDictionary* attributes = @{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA)};
+        NSDictionary* attributes = bufferAttributesOf(format);
         VTDecompressionOutputCallbackRecord callback{videoOutput, d};
         if (VTDecompressionSessionCreate(kCFAllocatorDefault, format, nullptr, (__bridge CFDictionaryRef)attributes,
                 &callback, &d->session) != noErr) {
@@ -941,22 +1148,11 @@ PrStatus sampleDecoderCreate(PrMediaCodec*, const PrMediaTrackInfo* track, uint3
     return PrStatus_NotSupported;
 }
 
-// An image is a CVPixelBuffer (appleTexture).
-PrStatus imageTexture(PrMediaCodec*, void* image, PrGpuDevice* device, PrGpuTexture* texture) {
-    return appleTexture(static_cast<CVPixelBufferRef>(image), device, texture);
-}
-
-void imageRelease(PrMediaCodec*, void* image) {
-    CVPixelBufferRelease(static_cast<CVPixelBufferRef>(image));
-}
-
 constexpr PrMediaCodec kApple = {
     .supportsTypeFn = supportsType,
     .decoderCreateFn = decoderCreate,
     .supportsSourceTypeFn = supportsSourceType,
     .sampleDecoderCreateFn = sampleDecoderCreate,
-    .imageTextureFn = imageTexture,
-    .imageReleaseFn = imageRelease,
 };
 
 } // namespace

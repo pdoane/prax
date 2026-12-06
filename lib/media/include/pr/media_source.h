@@ -109,8 +109,9 @@ PrMediaTrackInfo prMediaSourceBufferTrack(const PrMediaSourceBuffer* buffer, uin
 
 // Writes to `out` the frame of the track at `index` that a decoder takes next after the frame at `decode`, in decode
 // order: the first frame whose decode timestamp is later. With a `decode` of NaN, the random access point at or before
-// `presentation` that starts decoding there. Returns false if no such frame is buffered, and then zeroes `out`. The
-// caller releases a frame that it receives. Any thread may call this.
+// `presentation` that starts decoding there, or the first after it if none is at or before it, as for a time before a
+// track's first frame. Returns false if no such frame is buffered, and then zeroes `out`. The caller releases a frame
+// that it receives. Any thread may call this.
 bool prMediaSourceBufferNextFrame(PrMediaSourceBuffer* buffer, uint32_t index, double decode, double presentation,
     PrMediaBufferedFrame* out);
 

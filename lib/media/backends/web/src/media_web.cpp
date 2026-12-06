@@ -29,9 +29,16 @@ struct WebCodec : PrMediaCodec {
     PrMediaCodec* PR_NULLABLE metadata;
 };
 
+// How long after the time asked for a frame ends, as the decoder reports it: the page's player gives no signal of a new
+// frame, so the frame is asked for again at about the next display frame.
+constexpr double kAskAgain = 1.0 / 120;
+
 struct WebDecoder : PrMediaDecoder {
     uint32_t player;
-    PrUVec2 extent;         // of the most recently returned frame
+
+    // The picture of the frame last returned, which a return of the same frame returns again.
+    const PrTextureSource* PR_NULLABLE shown;
+    uint64_t shownSerial;
 };
 
 void destroy(PrMediaCodec* codec) {
@@ -57,65 +64,78 @@ PrStringView typeOf(PrByteView bytes) {
 
 void decoderDestroy(PrMediaDecoder* decoder) {
     WebDecoder* d = static_cast<WebDecoder*>(decoder);
-    prMediaWebClose(d->player);
+    prTextureSourceRelease(d->shown);
+    if (d->player != 0)
+        prMediaWebClose(d->player);
     prMemoryFree(d);
 }
 
-// The frame that the video shows, once it has one: an image of the page, with no pixels.
+// Draws the player's frame into the pass's canvas. A closed player draws nothing.
+void drawFrame(void* PR_NULLABLE context, const PrGpuNativeTarget* target) {
+    prMediaWebDraw(uint32_t(reinterpret_cast<uintptr_t>(context)), target->canvas);
+}
+
+// Fills the texture of a read with the player's frame, by a native draw into the texture's canvas, as device work. The
+// page keeps only the player's latest frame, so a picture read after the player moves on shows the frame it moved to.
+void pictureRead(void* PR_NULLABLE context, PrTextureRead* read) {
+    const PrTextureReadDesc* info = prTextureReadInfo(read);
+    if (info->device == nullptr || !prGpuDeviceHasNativeTarget(info->device, PrGpuNativeTargetKind_Canvas)) {
+        prTextureReadComplete(read, PrStatus_NotSupported);
+        return;
+    }
+    PrGpuCommands* commands = prGpuCommandsBeginDeviceWork(info->device);
+    if (commands == nullptr) {
+        prTextureReadComplete(read, PrStatus_Lost);
+        return;
+    }
+    PrGpuSubresources all{};
+    prGpuCommandsTextureBarrier(commands, info->texture, all, PrGpuAccessFlag_ShaderRead,
+        PrGpuAccessFlag_ColorAttachment);
+    PrGpuPassDesc pass = prGpuPassDescColor(info->texture, PrGpuLoad_Clear, PrColor{0, 0, 0, 1});
+    PrGpuPass* drawn = prGpuPassBegin(commands, &pass);
+    prGpuPassNativeDraw(drawn, PrGpuNativeTargetKind_Canvas, drawFrame, context);
+    prGpuPassEnd(drawn);
+    prGpuCommandsTextureBarrier(commands, info->texture, all, PrGpuAccessFlag_ColorAttachment,
+        PrGpuAccessFlag_ShaderRead);
+    prGpuCommandsEndDeviceWork(commands);
+    prTextureReadComplete(read, PrStatus_Ok);
+}
+
+// The frame that the video shows, once it has one: its picture fills a texture with the page's image of it.
 bool decoderFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out) {
     WebDecoder* d = static_cast<WebDecoder*>(decoder);
     double time = 0;
     uint32_t serial = 0;
-    if (!prMediaWebFrame(d->player, seconds, &time, &serial, &d->extent.x, &d->extent.y))
+    PrUVec2 extent{};
+    if (!prMediaWebFrame(d->player, seconds, &time, &serial, &extent.x, &extent.y))
         return false;
-    *out = PrMediaFrame{.image = d, .time = time, .serial = serial, .current = true};
+    // The page counts frames from zero, which names no frame (PrMediaFrame::serial).
+    uint64_t frame = uint64_t(serial) + 1;
+    if (frame != d->shownSerial) {
+        prTextureSourceRelease(d->shown);
+        PrTextureSourceDesc desc{
+            .texture = prTextureDesc2d(PrGpuFormat_Rgba8, extent, PrTextureAlpha_None),
+            .flags = PrTextureSourceFlag_FillsTextures,
+            .usage = PrGpuTextureUsageFlag_RenderTarget,
+            .read = pictureRead,
+            .context = reinterpret_cast<void*>(uintptr_t(d->player)),
+        };
+        d->shown = prTextureSourceCreate(&desc);
+        d->shownSerial = frame;
+    }
+    prTextureSourceRetain(d->shown);
+    *out = PrMediaFrame{
+        .picture = d->shown,
+        .time = time,
+        .serial = frame,
+        .end = seconds + kAskAgain,
+        .current = true,
+    };
     return true;
 }
 
-// Draws the player's frame into the pass's canvas.
-void drawFrame(void* PR_NULLABLE context, const PrGpuNativeTarget* target) {
-    prMediaWebDraw(static_cast<WebDecoder*>(context)->player, target->canvas);
-}
-
-// A frame is a page image, which a native draw copies into a device texture's canvas. The texture from the previous
-// call is reused if it has the frame's extent.
-PrStatus decoderFrameTexture(PrMediaDecoder* decoder, const PrMediaFrame*, PrGpuDevice* device, PrGpuTexture* texture) {
-    WebDecoder* d = static_cast<WebDecoder*>(decoder);
-    if (!prGpuDeviceHasNativeTarget(device, PrGpuNativeTargetKind_Canvas))
-        return PrStatus_NotSupported;
-    PrGpuTexture target = *texture;
-    if (target.id != 0) {
-        PrGpuExtent held = prGpuTextureDesc(device, target).extent;
-        if (held.width != d->extent.x || held.height != d->extent.y)
-            target = PrGpuTexture{};
-    }
-    if (target.id == 0) {
-        PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Rgba8, d->extent,
-            PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
-        PrStatus status = prGpuTextureCreate(device, &desc, &target);
-        if (status != PrStatus_Ok)
-            return status;
-    }
-    PrGpuCommands* commands = nullptr;
-    if (!prGpuCommandsBegin(device, nullptr, &commands)) {
-        if (target.id != texture->id)
-            prGpuTextureRelease(device, target);
-        return PrStatus_Lost;
-    }
-    PrGpuPassDesc pass = prGpuPassDescColor(target, PrGpuLoad_Clear, PrColor{0, 0, 0, 1});
-    PrGpuPass* drawn = prGpuPassBegin(commands, &pass);
-    prGpuPassNativeDraw(drawn, PrGpuNativeTargetKind_Canvas, drawFrame, d);
-    prGpuPassEnd(drawn);
-    prGpuCommandsSubmit(commands);
-    if (target.id != texture->id) {
-        if (texture->id != 0)
-            prGpuTextureRelease(device, *texture);
-        *texture = target;
-    }
-    return PrStatus_Ok;
-}
-
-PrStatus decoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
+PrStatus decoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecodeFlags decodes,
+        PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
     WebCodec* c = static_cast<WebCodec*>(codec);
     *out = nullptr;
     // The page's player reads a copy of the bytes, which it takes into a blob of the page's own.
@@ -126,15 +146,19 @@ PrStatus decoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecoder* PR_NUL
     // The metadata codec reads the resource's metadata now; the page provides the video's metadata only later.
     *info = PrMediaInfo{.duration = kPrF64Nan, .hasVideo = true};
     PrMediaDecoder* metadata = nullptr;
-    if (c->metadata != nullptr && prMediaDecoderCreate(c->metadata, blob, &metadata, info) == PrStatus_Ok)
+    if (c->metadata != nullptr && prMediaDecoderCreate(c->metadata, blob, 0, &metadata, info) == PrStatus_Ok)
         prMediaDecoderDestroy(metadata);
-    uint32_t player = prMediaWebOpen(bytes.data, bytes.size, type.data, type.size);
-    if (player == 0)
-        return PrStatus_NotSupported;
+    // The page's player plays the frames, and the codec decodes no audio. A decoder of no frames opens no player.
+    uint32_t player = 0;
+    if ((decodes & PrMediaDecodeFlag_Frames) != 0) {
+        player = prMediaWebOpen(bytes.data, bytes.size, type.data, type.size);
+        if (player == 0)
+            return PrStatus_NotSupported;
+    }
     WebDecoder* d = allocZeroed<WebDecoder>();
     d->destroyFn = decoderDestroy;
-    d->frameFn = decoderFrame;
-    d->frameTextureFn = decoderFrameTexture;
+    if (player != 0)
+        d->frameFn = decoderFrame;
     d->player = player;
     *out = d;
     return PrStatus_Ok;

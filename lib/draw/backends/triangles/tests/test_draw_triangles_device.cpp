@@ -260,8 +260,8 @@ TEST_CASE("the triangles renderer draws the host's texture of straight texels as
         prDrawListRect(list, PrRect{0, 0, 32, 16}, {.brush = &brush});
         return list;
     };
-    PrDrawList* fromTexture = draw(prDrawSourceTexture(PrTexture{.texture = texture, .alpha = PrTextureAlpha_Straight},
-        prGpuTextureExtent(device.gpuDevice, texture), PrRect{0, 0, 4, 4}));
+    PrTexture* straight = harnessTexture(device.gpuDevice, texture, PrTextureAlpha_Straight);
+    PrDrawList* fromTexture = draw(prDrawSourceTexture(straight, PrRect{0, 0, 4, 4}, 0));
     PrDrawList* fromImage = draw(harnessMemoryImage(image, PrRect{0, 0, 4, 4}));
     Array<uint8_t> drawn = device.render(fromTexture);
     Array<uint8_t> expected = cpuRender(fromImage, 32, 16);
@@ -278,6 +278,7 @@ TEST_CASE("the triangles renderer draws the host's texture of straight texels as
     prTextureSourceRelease(image);
     prDrawFrameDestroy(device.frame);
     device.frame = nullptr;
+    prTextureRelease(straight);
     prGpuTextureRelease(device.gpuDevice, texture);
 }
 
@@ -290,8 +291,8 @@ TEST_CASE("the triangles renderer draws a host texture without alpha as opaque, 
     REQUIRE(prGpuTextureCreate(device.gpuDevice, &desc, &texture) == PrStatus_Ok);
     prGpuTextureWrite(device.gpuDevice, texture, PrIVec2{0, 0}, PrPixelView{texels, 8, {2, 2}});
     PrDrawList* list = prDrawListCreate();
-    PrTexture opaque{.texture = texture, .alpha = PrTextureAlpha_None};
-    PrDrawSource source = prDrawSourceTexture(opaque, PrUVec2{2, 2}, PrRect{0, 0, 2, 2});
+    PrTexture* opaque = harnessTexture(device.gpuDevice, texture, PrTextureAlpha_None);
+    PrDrawSource source = prDrawSourceTexture(opaque, PrRect{0, 0, 2, 2}, 0);
     PrDrawBrush brush = prDrawBrushImage(source, PrRect{0, 0, 8, 8}, PrDrawSampling_Nearest);
     prDrawListRect(list, PrRect{0, 0, 8, 8}, {.brush = &brush});
     Array<uint8_t> drawn = device.render(list);
@@ -301,6 +302,7 @@ TEST_CASE("the triangles renderer draws a host texture without alpha as opaque, 
     prDrawListRelease(list);
     prDrawFrameDestroy(device.frame);
     device.frame = nullptr;
+    prTextureRelease(opaque);
     prGpuTextureRelease(device.gpuDevice, texture);
 }
 

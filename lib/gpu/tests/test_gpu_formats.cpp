@@ -589,7 +589,7 @@ TEST_CASE("a format's family, block and forms are those of its name") {
 
 TEST_CASE("a texture's record holds its description in 64 bits, and gives the bytes of its levels") {
     // The enumeration of formats is stored in 8 bits, with room to spare.
-    CHECK(PrGpuFormat_Count == 151);
+    CHECK(PrGpuFormat_Count == 155);
     CHECK(sizeof(PrGpuTextureRecord) == 8);
     PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_EacRg11, PrUVec2{16384, 12}, PrGpuTextureUsageFlag_Sampled);
     desc.kind = PrGpuTextureKind_Cube;
@@ -637,7 +637,9 @@ TEST_CASE("a device samples the blocks of each compressed format that it has, as
         PrGpuFeatureFlags features = prGpuDeviceInfo(f.device).features;
         for (PrGpuFormat format = PrGpuFormat_Bc1; format < PrGpuFormat_Count; ++format) {
             CAPTURE(uint32_t(format));
-            // A format is only sampled, and a device has it only with its family.
+            // A format is only sampled, and a device has it only with its family. Planar formats follow them.
+            if (!prGpuFormatIsCompressed(format))
+                continue;
             PrGpuTextureUsageFlags drawn = PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget;
             CHECK_FALSE(prGpuDeviceSupportsFormat(f.device, format, drawn));
             if (!prGpuDeviceSupportsFormat(f.device, format, PrGpuTextureUsageFlag_Sampled))
@@ -860,4 +862,7 @@ TEST_CASE("a format's value never changes, since records of textures store it") 
     CHECK(PrGpuFormat_EacRg11LuminanceAlpha == 108);
     CHECK(PrGpuFormat_Astc4x4 == 109);
     CHECK(PrGpuFormat_Astc12x12Hdr == 150);
+    CHECK(PrGpuFormat_Gbr8Biplanar420 == 151);
+    CHECK(PrGpuFormat_Gbr16Biplanar420 == 153);
+    CHECK(PrGpuFormat_Gbr8Triplanar420 == 154);
 }

@@ -43,16 +43,14 @@ typedef struct PrKitImageStyle {
 // Creates an image widget under `parent`.
 PrLayoutNode prKitImage(PrKit* kit, PrLayoutNode parent, PrKitImage image, PrKitImageStyle style);
 
-// The content of a texture widget: a texture of `extent` texels on the device that renders the window's list.
+// The content of a texture widget: a texture (PrTexture) on the device that renders the window's list, which the widget
+// holds while it shows it.
 //
-// The widget draws the texture's texels as they are when the list renders. A texture that the application renders into
-// every frame therefore shows each frame's texels. `revision` is a number that the application changes when the texels
-// change and nothing else does, so that the window draws another frame.
+// The widget draws what the texture holds when the list renders. A texture that the application renders into every
+// frame therefore shows each frame's texels, once the application notifies that they changed (prTextureChanged).
 typedef struct PrKitTexture {
     PrUiKey key;
-    PrTexture texture;
-    PrUVec2 extent;
-    uint64_t revision;
+    const PrTexture* texture;
 } PrKitTexture;
 
 // Creates a texture widget under `parent`. It is styled as an image widget is. The texture is fitted into its box and

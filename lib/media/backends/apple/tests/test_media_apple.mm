@@ -5,9 +5,11 @@
 #include "pr/gpu_select.h"
 #include "pr/media_apple.h"
 #include "pr/media_backend.h"
+#include "pr/media_video.h"
 #include "pr/mem.h"
 #include "pr/sort.h"
 #include "pr/string.h"
+#include "pr/texture_cache.h"
 #include "pr/thread.h"
 
 #include "tools/harness/test.h"
@@ -105,10 +107,19 @@ Array<uint8_t> encodeMovie() {
     }
 }
 
+// A frame that releases its picture.
+struct HeldFrame : PrMediaFrame {
+    HeldFrame() : PrMediaFrame{} {}
+    HeldFrame(const HeldFrame&) = delete;
+    ~HeldFrame() { prTextureSourceRelease(picture); }
+};
+
 // Asks for the frame at `seconds` until the decoder answers the frame that shows there, for up to five seconds. A
-// decoder answers the last frame that it decoded until it catches up.
-bool waitForFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out) {
+// decoder answers the last frame that it decoded until it catches up. Each answer replaces the frame in `*out`.
+bool waitForFrame(PrMediaDecoder* decoder, double seconds, HeldFrame* out) {
     for (int i = 0; i < 5000; ++i) {
+        prTextureSourceRelease(out->picture);
+        *static_cast<PrMediaFrame*>(out) = PrMediaFrame{};
         if (prMediaDecoderFrame(decoder, seconds, out) && out->current)
             return true;
         prThreadSleep(1);
@@ -334,17 +345,39 @@ struct DecodedImage {
     uint8_t red;
 };
 
-// Returns the red value at the center of a memory device's Bgra8 texture.
-uint8_t centerRedOf(PrGpuDevice* memory, PrGpuTexture texture) {
-    PrGpuNativeTexture native{};
-    REQUIRE(prGpuTextureNative(memory, texture, PrGpuNativeTextureKind_Pixels, &native));
-    REQUIRE(native.pixels.format == PrGpuFormat_Bgra8);
-    PrPixels view = native.pixels.pixels;
-    return view.data[(view.extent.y / 2) * view.stride + (view.extent.x / 2) * 4 + 2];
+// Samples nothing, as a consumer on a memory device of BGRA does not sample Y'CbCr.
+bool samplesNothing(void* PR_NULLABLE, PrGpuFormat, PrUVec2) {
+    return false;
+}
+
+// Returns a frame's picture as BGRA texels in memory, as a consumer that does not sample Y'CbCr reads it, and writes
+// its extent to `*extent`.
+Array<uint8_t> bgraOf(const PrTextureSource* picture, PrUVec2* extent) {
+    PrTextureNeed need{.samples = samplesNothing, .values = PrTextureValues_Encoded, .alpha = PrTextureAlpha_Straight};
+    const PrTextureSource* answer = nullptr;
+    REQUIRE(prTextureSourceAnswer(picture, &need, &answer) == PrStatus_Ok);
+    const PrTextureDesc& desc = *prTextureSourceDesc(answer);
+    REQUIRE(desc.format == PrGpuFormat_Bgra8);
+    PrTextureReadDesc readDesc = prTextureReadDescAll(&desc);
+    PrTextureRead* read = prTextureReadCreate(answer, &readDesc);
+    REQUIRE(prTextureReadIsDone(read));
+    REQUIRE(prTextureReadStatus(read) == PrStatus_Ok);
+    Array<uint8_t> texels;
+    texels.append(PrByteView{prTextureReadStorage(read), prTextureLevelSize(&desc, 0)});
+    *extent = desc.extent;
+    prTextureReadDestroy(read);
+    prTextureSourceRelease(answer);
+    return texels;
+}
+
+// Returns the red value at the center of a frame's picture.
+uint8_t centerRedOf(const PrTextureSource* picture) {
+    PrUVec2 extent{};
+    Array<uint8_t> texels = bgraOf(picture, &extent);
+    return texels[((extent.y / 2) * extent.x + extent.x / 2) * 4 + 2];
 }
 
 struct Decoded {
-    PrMediaCodec* codec = nullptr;
     Array<DecodedImage> images;
     Array<float> samples;
 };
@@ -352,16 +385,10 @@ struct Decoded {
 PrMediaSampleSink sinkOf(Decoded* decoded) {
     PrMediaSampleSink sink{};
     sink.context = decoded;
-    sink.image = [](void* context, void* image, double presentation) {
+    sink.picture = [](void* context, const PrTextureSource* picture, double presentation) {
         Decoded* d = static_cast<Decoded*>(context);
-        // The image's texels, which a memory device copies.
-        PrGpuDevice* memory = prGpuMemoryCreate(nullptr);
-        PrGpuTexture texture{};
-        REQUIRE(d->codec->imageTextureFn(d->codec, image, memory, &texture) == PrStatus_Ok);
-        uint8_t red = centerRedOf(memory, texture);
-        prGpuTextureRelease(memory, texture);
-        prGpuDeviceDestroy(memory);
-        d->codec->imageReleaseFn(d->codec, image);
+        uint8_t red = centerRedOf(picture);
+        prTextureSourceRelease(picture);
         d->images.push(DecodedImage{.presentation = presentation, .red = red});
     };
     sink.samples = [](void* context, const float* samples, uint32_t frames, double) {
@@ -371,26 +398,14 @@ PrMediaSampleSink sinkOf(Decoded* decoded) {
     return sink;
 }
 
-// Returns the extent of the decoder's most recent frame, as the texture it makes on a memory device.
-PrUVec2 extentOf(PrMediaDecoder* decoder, const PrMediaFrame& frame) {
-    PrGpuDevice* memory = prGpuMemoryCreate(nullptr);
-    PrGpuTexture texture{};
-    REQUIRE(prMediaFrameTexture(decoder, &frame, memory, &texture) == PrStatus_Ok);
-    PrUVec2 extent = prGpuTextureExtent(memory, texture);
-    prGpuTextureRelease(memory, texture);
-    prGpuDeviceDestroy(memory);
-    return extent;
+// Returns the extent of the decoder's most recent frame, as its picture has it.
+PrUVec2 extentOf(PrMediaDecoder*, const PrMediaFrame& frame) {
+    return prTextureSourceDesc(frame.picture)->extent;
 }
 
-// Returns the red value at the center of the decoder's most recent frame, as the texture it makes on a memory device.
-uint8_t centerRed(PrMediaDecoder* decoder, const PrMediaFrame& frame) {
-    PrGpuDevice* memory = prGpuMemoryCreate(nullptr);
-    PrGpuTexture texture{};
-    REQUIRE(prMediaFrameTexture(decoder, &frame, memory, &texture) == PrStatus_Ok);
-    uint8_t red = centerRedOf(memory, texture);
-    prGpuTextureRelease(memory, texture);
-    prGpuDeviceDestroy(memory);
-    return red;
+// Returns the red value at the center of the decoder's most recent frame.
+uint8_t centerRed(PrMediaDecoder*, const PrMediaFrame& frame) {
+    return centerRedOf(frame.picture);
 }
 
 } // namespace
@@ -408,7 +423,6 @@ TEST_CASE("the AVFoundation codec decodes a video track's frames one at a time, 
     PrMediaSampleDecoder* decoder = nullptr;
     REQUIRE(codec->sampleDecoderCreateFn(codec, &video.track, 0, 0, &decoder) == PrStatus_Ok);
     Decoded decoded;
-    decoded.codec = codec;
     PrMediaSampleSink sink = sinkOf(&decoded);
     for (const PrMediaBufferedFrame& frame : video.frames)
         CHECK(decoder->decodeFn(decoder, &frame, &sink));
@@ -439,7 +453,6 @@ TEST_CASE("the AVFoundation codec decodes an AAC track's frames one at a time, a
     PrMediaSampleDecoder* decoder = nullptr;
     REQUIRE(codec->sampleDecoderCreateFn(codec, &audio.track, 48000, 1, &decoder) == PrStatus_Ok);
     Decoded decoded;
-    decoded.codec = codec;
     PrMediaSampleSink sink = sinkOf(&decoded);
     for (const PrMediaBufferedFrame& frame : audio.frames)
         CHECK(decoder->decodeFn(decoder, &frame, &sink));
@@ -457,7 +470,8 @@ TEST_CASE("the AVFoundation codec decodes AAC at the rate asked for, and seeks i
     PrMediaCodec* codec = prMediaAppleCreate();
     PrMediaDecoder* decoder = nullptr;
     PrMediaInfo info{};
-    REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), &decoder, &info) == PrStatus_Ok);
+    REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), PrMediaDecodeFlag_All, &decoder, &info) ==
+        PrStatus_Ok);
     CHECK(info.hasAudio);
     CHECK(!info.hasVideo);
     REQUIRE(prMediaDecoderAudioStart(decoder, 48000, 1, 0));
@@ -482,7 +496,7 @@ TEST_CASE("the AVFoundation codec decodes AAC at the rate asked for, and seeks i
     prMediaCodecDestroy(codec);
 }
 
-TEST_CASE("the AVFoundation codec makes a frame a texture over its pixel buffer on a Metal device, without a copy") {
+TEST_CASE("the AVFoundation codec makes a frame planes of Y'CbCr over its pixel buffer on a Metal device, without a copy") {
     // Without a pool, the device is created during the call.
     PrGpuDevice* device = prGpuDeviceCreate(PrGpuBackend_Default, nullptr);
     if (device == nullptr || !prGpuDeviceIsReady(device)) {
@@ -499,24 +513,40 @@ TEST_CASE("the AVFoundation codec makes a frame a texture over its pixel buffer 
     PrMediaCodec* codec = prMediaAppleCreate();
     PrMediaDecoder* decoder = nullptr;
     PrMediaInfo info{};
-    REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), &decoder, &info) == PrStatus_Ok);
-    PrMediaFrame frame{};
+    REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), PrMediaDecodeFlag_All, &decoder, &info) ==
+        PrStatus_Ok);
+    HeldFrame frame;
     REQUIRE(waitForFrame(decoder, 0, &frame));
-    PrGpuTexture texture{};
-    REQUIRE(prMediaFrameTexture(decoder, &frame, device, &texture) == PrStatus_Ok);
-    PrGpuTextureDesc desc = prGpuTextureDesc(device, texture);
-    CHECK(desc.format == PrGpuFormat_Bgra8);
-    CHECK(desc.extent.width == uint32_t(kWidth));
-    CHECK(desc.extent.height == uint32_t(kHeight));
-    // The texture wraps the IOSurface of the decoder's frame buffer.
+    // The frame's picture is the IOSurface's Y'CbCr, which a device that samples it takes as it is.
+    const PrTextureDesc& pictureDesc = *prTextureSourceDesc(frame.picture);
+    CHECK(pictureDesc.format == PrGpuFormat_Gbr8Biplanar420);
+    PrTextureView picture{};
+    prTextureUpload(device, frame.picture, 0, "frame", [](void* context, PrStatus status, const PrTextureView* texture) {
+        CHECK(status == PrStatus_Ok);
+        *static_cast<PrTextureView*>(context) = *texture;
+    }, &picture);
+    REQUIRE(picture.texture.id != 0);
+    REQUIRE(prGpuTextureDesc(device, picture.texture).format == PrGpuFormat_Gbr8Biplanar420);
+    CHECK(prGpuTextureExtent(device, picture.texture) == PrUVec2{uint32_t(kWidth), uint32_t(kHeight)});
+    CHECK(picture.format == PrGpuFormat_Gbr8Biplanar420);
+    CHECK(picture.ycbcr.bitDepth == 8);
+    CHECK(picture.ycbcr.subsamplingX == 1);
+    CHECK(picture.ycbcr.kind == PrColorYcbcrKind_Ycbcr);
+    PrGpuTextureDesc luma = prGpuTextureDesc(device, prGpuTexturePlane(device, picture.texture, 0));
+    PrGpuTextureDesc chroma = prGpuTextureDesc(device, prGpuTexturePlane(device, picture.texture, 1));
+    CHECK(luma.format == PrGpuFormat_R8);
+    CHECK(luma.extent.width == uint32_t(kWidth));
+    CHECK(chroma.format == PrGpuFormat_Rg8);
+    CHECK(chroma.extent.width == uint32_t(kWidth) / 2);
+    // Each plane is a texture over the IOSurface of the decoder's frame buffer.
     PrGpuNativeTexture native{};
     PrGpuNativeTextureKind textureKind = PrGpuNativeTextureKind_Metal;
     if (kind == PrGpuNativeDeviceKind_Metal4)
         textureKind = PrGpuNativeTextureKind_Metal4;
-    REQUIRE(prGpuTextureNative(device, texture, textureKind, &native));
+    REQUIRE(prGpuTextureNative(device, prGpuTexturePlane(device, picture.texture, 0), textureKind, &native));
     id<MTLTexture> made = (__bridge id<MTLTexture>)native.metal;
     CHECK(made.iosurface != nullptr);
-    prGpuTextureRelease(device, texture);
+    prGpuTextureRelease(device, picture.texture);
     prGpuDeviceWaitIdle(device);
     prMediaDecoderDestroy(decoder);
     prMediaCodecDestroy(codec);
@@ -532,7 +562,8 @@ TEST_CASE("the AVFoundation codec reads a movie from memory and decodes the fram
     CHECK(prMediaCodecSupportsType(codec, "text/plain") == PrMediaSupport_No);
     PrMediaDecoder* decoder = nullptr;
     PrMediaInfo info{};
-    REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), &decoder, &info) == PrStatus_Ok);
+    REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), PrMediaDecodeFlag_All, &decoder, &info) ==
+        PrStatus_Ok);
     CHECK(info.hasVideo);
     CHECK(!info.hasAudio);
     CHECK(info.videoExtent.x == kWidth);
@@ -540,21 +571,22 @@ TEST_CASE("the AVFoundation codec reads a movie from memory and decodes the fram
     CHECK(info.duration == doctest::Approx(1.0).epsilon(0.05));
     CHECK(prMediaDecoderHasFrames(decoder));
 
-    PrMediaFrame frame{};
+    HeldFrame frame;
     REQUIRE(waitForFrame(decoder, 0, &frame));
     CHECK(frame.time == 0);
     CHECK(extentOf(decoder, frame) == PrUVec2{uint32_t(kWidth), uint32_t(kHeight)});
     CHECK(centerRed(decoder, frame) <= redOf(0) + 16);
     uint64_t first = frame.serial;
-    // The same time answers the same frame.
-    REQUIRE(prMediaDecoderFrame(decoder, 0.01, &frame));
-    CHECK(frame.serial == first);
+    // The same time answers the same frame, and its same picture.
+    HeldFrame again;
+    REQUIRE(prMediaDecoderFrame(decoder, 0.01, &again));
+    CHECK(again.serial == first);
+    CHECK(again.picture == frame.picture);
 
     // Playing forward reaches each frame in turn, and a time between frames answers the earlier one.
     REQUIRE(waitForFrame(decoder, 10.5 / kFramesPerSecond, &frame));
     CHECK(frame.time == doctest::Approx(10.0 / kFramesPerSecond));
     CHECK(int(centerRed(decoder, frame)) == doctest::Approx(redOf(10)).epsilon(0.15));
-
     // A time before what the decoder kept seeks back.
     REQUIRE(waitForFrame(decoder, 2.0 / kFramesPerSecond, &frame));
     CHECK(frame.time == doctest::Approx(2.0 / kFramesPerSecond));
@@ -564,7 +596,106 @@ TEST_CASE("the AVFoundation codec reads a movie from memory and decodes the fram
     // Bytes that are no container that AVFoundation reads are not supported.
     Array<uint8_t> noise(256);
     prMemFill(noise.data(), 0x5a, noise.count());
-    CHECK(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(noise)), &decoder, &info) == PrStatus_NotSupported);
+    CHECK(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(noise)), PrMediaDecodeFlag_All, &decoder, &info) ==
+        PrStatus_NotSupported);
     CHECK(decoder == nullptr);
     prMediaCodecDestroy(codec);
 }
+TEST_CASE("a video plays on several timelines at once, each on a decoder of its own") {
+    Array<uint8_t> bytes = encodeMovie();
+    REQUIRE(!bytes.isEmpty());
+    PrMediaCodec* codec = prMediaAppleCreate();
+    PrMediaDecoder* decoder = nullptr;
+    PrMediaInfo info{};
+    BlobRef blob = BlobRef::adopt(prBlobCopy(bytes));
+    REQUIRE(prMediaDecoderCreate(codec, blob, PrMediaDecodeFlag_All, &decoder, &info) == PrStatus_Ok);
+    prMediaDecoderDestroy(decoder);
+    PrMediaVideo* video = prMediaVideoCreate(codec, blob, &info);
+    REQUIRE(video != nullptr);
+    const PrTextureSource* source = prMediaVideoSource(video);
+    CHECK(prTextureSourceChanges(source));
+    CHECK(prTextureSourceNotifier(source) != nullptr);
+    CHECK(prTextureSourceDesc(source)->extent == PrUVec2{uint32_t(kWidth), uint32_t(kHeight)});
+    CHECK(prTextureSourceDesc(source)->orientation == 0);
+
+    // Asks what each of two timelines shows, one near the start and one late in the video, in turn, until both show the
+    // frame of their time.
+    double early = 8.5 / kFramesPerSecond;
+    double late = 24.5 / kFramesPerSecond;
+    PrTextureShow atEarly{};
+    PrTextureShow atLate{};
+    for (int i = 0; i < 5000 && !(atEarly.complete && atLate.complete); ++i) {
+        prTextureSourceRelease(atEarly.picture);
+        prTextureSourceRelease(atLate.picture);
+        atEarly = PrTextureShow{};
+        atLate = PrTextureShow{};
+        prTextureSourceShow(source, early, &atEarly);
+        prTextureSourceShow(source, late, &atLate);
+        prThreadSleep(1);
+    }
+    REQUIRE(atEarly.complete);
+    REQUIRE(atLate.complete);
+    CHECK(atEarly.serial != atLate.serial);
+    CHECK(int(centerRedOf(atEarly.picture)) == doctest::Approx(redOf(8)).epsilon(0.15));
+    CHECK(int(centerRedOf(atLate.picture)) == doctest::Approx(redOf(24)).epsilon(0.15));
+    // Each timeline moves on from where it is, without moving the other: the next frame of each shows at once.
+    prTextureSourceRelease(atEarly.picture);
+    prTextureSourceRelease(atLate.picture);
+    atEarly = PrTextureShow{};
+    atLate = PrTextureShow{};
+    prTextureSourceShow(source, early + 1.0 / kFramesPerSecond, &atEarly);
+    prTextureSourceShow(source, late + 1.0 / kFramesPerSecond, &atLate);
+    CHECK(atEarly.complete);
+    CHECK(atLate.complete);
+    prTextureSourceRelease(atEarly.picture);
+    prTextureSourceRelease(atLate.picture);
+
+    // The source's own picture is the first frame, in BGRA.
+    PrTextureReadDesc readDesc = prTextureReadDescAll(prTextureSourceDesc(source));
+    PrTextureRead* read = prTextureReadCreate(source, &readDesc);
+    for (int i = 0; i < 5000 && !prTextureReadIsDone(read); ++i)
+        prThreadSleep(1);
+    REQUIRE(prTextureReadIsDone(read));
+    REQUIRE(prTextureReadStatus(read) == PrStatus_Ok);
+    const uint8_t* texels = prTextureReadStorage(read);
+    uint8_t red = texels[((kHeight / 2) * kWidth + kWidth / 2) * 4 + 2];
+    CHECK(int(red) <= redOf(0) + 16);
+    prTextureReadDestroy(read);
+
+    // A texture cache plays the video, as a page does: the texture that answers the ask holds a frame, without the
+    // cache's lock waiting on the video's or the reverse. The cache realizes in the ask, as a page's does on a pool.
+    {
+        PrGpuDevice* memory = prGpuMemoryCreate(nullptr);
+        PrTextureCacheDesc cacheDesc = prTextureCacheDescDefault(memory);
+        PrTextureCache* cache = prTextureCacheCreate(&cacheDesc);
+        PrTextureTimeline timeline = prTextureTimelineCreate(0);
+        PrTextureCacheState state = PrTextureCacheState_Pending;
+        const PrTexture* texture = nullptr;
+        for (int i = 0; i < 5000 && state != PrTextureCacheState_Ready; ++i) {
+            prTextureCacheSetTime(cache, 0);
+            prTextureRelease(texture);
+            state = prTextureCachePlay(cache, source, prTextureCacheAskEncoded(0), &timeline, &texture);
+            prThreadSleep(1);
+        }
+        REQUIRE(state == PrTextureCacheState_Ready);
+        PrTextureView view{};
+        prTextureView(texture, &view);
+        CHECK(view.texture.id != 0);
+        prTextureRelease(texture);
+        prTextureCacheDestroy(cache);
+        prGpuDeviceDestroy(memory);
+    }
+
+    // Once the video is destroyed, its source shows the last frame of each timeline.
+    prTextureSourceRetain(source);
+    prMediaVideoDestroy(video);
+    PrTextureShow last{};
+    prTextureSourceShow(source, late, &last);
+    CHECK(last.picture != nullptr);
+    CHECK(last.next == kPrF64Infinity);
+    CHECK(!last.notifies);
+    prTextureSourceRelease(last.picture);
+    prTextureSourceRelease(source);
+    prMediaCodecDestroy(codec);
+}
+

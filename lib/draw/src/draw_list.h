@@ -33,12 +33,12 @@ struct DrawRecording {
     RawArray<const PrFont*> fonts;
     RawArray<const PrDrawList*> lists;
     RawArray<const PrDrawFilter*> filters;
-    RawArray<const PrTextureSource*> sources;
+    RawArray<const PrTexture*> textures;     // of the Texture sources that commands draw, each holding a reference
     RawArray<DrawHeld> held;
     RawArray<PrDrawAwaited> awaited;         // each holds a reference to its source
 
     // True if the commands hold what keeps the list from being settled (prDrawListIsSettled), other than an awaited
-    // ask: a source, a list or a filter that is not settled, or a group that draws into the host's texture.
+    // ask: a list or a filter that is not settled, or a group that draws into the host's texture.
     bool unsettled;
 };
 

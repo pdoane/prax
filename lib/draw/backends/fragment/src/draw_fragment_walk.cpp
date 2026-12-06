@@ -14,6 +14,7 @@
 
 #include "draw/backends/fragment/src/draw_fragment_walk.h"
 
+#include "pr/color_ycbcr.h"
 #include "pr/draw_commands.h"
 #include "pr/draw_glyph.h"
 #include "pr/draw_lower.h"
@@ -26,6 +27,7 @@
 #include "pr/path_sparse.h"
 #include "pr/path_tessellator.h"
 #include "pr/raw_array.h"
+#include "pr/texture_ycbcr.h"
 #include "pr/vec.h"
 
 #include "draw/backends/fragment/src/draw_fragment_group.h"
@@ -200,9 +202,34 @@ FragmentImageRead imageRead(PrDrawSampling sampling, FragmentAlpha alpha, const 
     return FragmentImageRead_Sampler;
 }
 
+// Returns plane `plane` of the host's texture of Y'CbCr as the frame's records name it: an entry of the host's texture,
+// which the device reads the plane's texture at (FragmentPlane). A plane that the build reads more than once takes one
+// entry.
+uint32_t planeEntry(FragmentWalk& w, PrGpuTexture texture, uint32_t plane) {
+    for (const FragmentPlane& known : w.b->planes) {
+        if (known.texture.id == texture.id && known.plane == plane)
+            return known.entry + 1;
+    }
+    w.b->hostTextures.push(texture);
+    FragmentTexture entry{};
+    entry.hostTexture = w.b->hostTextures.count;
+    w.b->planes.push(FragmentPlane{.texture = texture, .plane = plane, .entry = w.b->textures.count});
+    w.b->textures.push(entry);
+    return w.b->textures.count;
+}
+
 // Returns the source's texture as the frame's instances and records name it. A host texture takes an entry of its own,
-// which every source in that texture shares, so that a draw through slots binds the texture once for all of them.
+// which every source in that texture shares, so that a draw through slots binds the texture once for all of them. So
+// does a host's texture of Y'CbCr, whose entry the driver fills with the texture that it resolves it into.
 uint32_t tableOfSource(FragmentWalk& w, const FragmentSourceTexture& source) {
+    if (source.ycbcr != 0) {
+        FragmentYcbcr& picture = w.b->ycbcrs.data[source.ycbcr - 1];
+        if (picture.entry == kArrayMissing) {
+            picture.entry = w.b->textures.count;
+            w.b->textures.push(FragmentTexture{});
+        }
+        return picture.entry + 1;
+    }
     if (source.hostTexture.id == 0)
         return fragmentTableOf(w, source.texture);
     // The entries of host textures share the table's index with the others, under a hash of their own.
@@ -1662,6 +1689,27 @@ bool fragmentMakePaint(FragmentWalk& w, const PrDrawBrush* PR_NULLABLE brush, Pr
             r.tile = tiles.tile;
             r.spacing = PrVec2{prF32Max(tiles.spacing.x, 0), prF32Max(tiles.spacing.y, 0)};
             r.texels = texture.texels;
+            // On a device with bindless, the paint samples a picture's planes and converts them itself (the General
+            // class's ycbcrPaint), and nothing resolves the picture. A device of slots has one texture slot for a
+            // paint, so its paints read the picture resolved into a texture.
+            if (texture.ycbcr != 0 && !w.f->slots && (w.f->reference & PrDrawFragmentReferenceFlag_ResolvePictures) == 0) {
+                const PrTextureView& picture = w.b->ycbcrs.data[texture.ycbcr - 1].texture;
+                const PrColorYcbcr& ycbcr = picture.ycbcr;
+                r.texture = planeEntry(w, picture.texture, 0);
+                r.chroma = planeEntry(w, picture.texture, 1);
+                if (prGpuFormatPlaneCount(picture.format) == 3)
+                    r.chromaR = planeEntry(w, picture.texture, 2);
+                float conversion[16];
+                prTextureYcbcrMatrix(&ycbcr, conversion);
+                PrVec2 shift = prColorYcbcrChromaShift(&ycbcr);
+                conversion[12] = 1.0f / float(1u << ycbcr.subsamplingX);
+                conversion[13] = 1.0f / float(1u << ycbcr.subsamplingY);
+                conversion[14] = shift.x;
+                conversion[15] = shift.y;
+                r.matrix = w.b->filterData.count + 1;
+                w.b->filterData.append(conversion, 16);
+                return a > 0;
+            }
             r.texture = tableOfSource(w, texture);
             return a > 0;
         }

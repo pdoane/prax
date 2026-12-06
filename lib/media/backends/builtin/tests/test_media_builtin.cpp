@@ -84,7 +84,7 @@ Array<uint8_t> element(uint32_t id, uint32_t idLength, const Array<uint8_t>& pay
 // Reads `bytes` with `codec`, into `info`. Returns the status.
 PrStatus readInfo(PrMediaCodec* codec, const Array<uint8_t>& bytes, PrMediaInfo* info) {
     PrMediaDecoder* decoder = nullptr;
-    PrStatus status = prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), &decoder, info);
+    PrStatus status = prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), 0, &decoder, info);
     prMediaDecoderDestroy(decoder);
     return status;
 }
@@ -101,7 +101,8 @@ TEST_CASE("the built-in codec reads a movie's duration and its first video track
     Array<uint8_t> bytes = movie(2500, join(tracks));
     PrMediaDecoder* decoder = nullptr;
     PrMediaInfo info{};
-    REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), &decoder, &info) == PrStatus_Ok);
+    REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), PrMediaDecodeFlag_All, &decoder, &info) ==
+        PrStatus_Ok);
     CHECK(info.duration == 2.5);
     CHECK(info.hasVideo);
     CHECK(info.hasAudio);
@@ -113,18 +114,21 @@ TEST_CASE("the built-in codec reads a movie's duration and its first video track
     prMediaDecoderDestroy(decoder);
 
     Array<uint8_t> audio = movie(1000, track("soun", 0, 0));
-    REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(audio)), &decoder, &info) == PrStatus_Ok);
+    REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(audio)), PrMediaDecodeFlag_All, &decoder, &info) ==
+        PrStatus_Ok);
     CHECK(!info.hasVideo);
     CHECK(info.videoExtent.x == 0);
     prMediaDecoderDestroy(decoder);
 
     // A resource without a movie header, or without a file type box, is not a movie.
     Array<uint8_t> untimed = box("ftyp", Array<uint8_t>(8));
-    CHECK(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(untimed)), &decoder, &info) == PrStatus_NotSupported);
+    CHECK(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(untimed)), PrMediaDecodeFlag_All, &decoder, &info) ==
+        PrStatus_NotSupported);
     CHECK(decoder == nullptr);
     Array<uint8_t> noise(64);
     prMemFill(noise.data(), 0x5a, noise.count());
-    CHECK(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(noise)), &decoder, &info) == PrStatus_NotSupported);
+    CHECK(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(noise)), PrMediaDecodeFlag_All, &decoder, &info) ==
+        PrStatus_NotSupported);
     prMediaCodecDestroy(codec);
 }
 

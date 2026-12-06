@@ -3458,6 +3458,7 @@ void applyContent(PrCssPresentation* r, const PrDomElement* element, PrLayoutNod
     } else if (picture != nullptr && size.width.raw > 0 && size.height.raw > 0) {
         content.kind = PrLayoutContentKind_Image;
         content.image = picture;
+        content.timeline = element->state->timeline;
         content.upright = drawing.oriented;
         content.limit = drawing.limit;
         content.rendering = drawing.rendering;
@@ -6917,7 +6918,8 @@ bool verifyElement(PrCssPresentation* r, PrDomElement* element, const CssCompute
                     (content.kind == PrLayoutContentKind_Embed && content.embed != embedOf(element)) ||
                     (content.kind == PrLayoutContentKind_Image) != (sized && picture != nullptr) ||
                     (content.kind == PrLayoutContentKind_Image &&
-                        (content.image != picture || content.upright != drawing.oriented)) ||
+                        (content.image != picture || content.upright != drawing.oriented ||
+                            !prTextureTimelineEqual(&content.timeline, &element->state->timeline))) ||
                     content.kind == PrLayoutContentKind_DrawList || (content.kind == PrLayoutContentKind_Painter) != painted ||
                     (content.kind == PrLayoutContentKind_Painter && !domIsOuterSvg(element) &&
                         (content.painter.context != vector.context ||

@@ -111,6 +111,14 @@ std::vector<RendererConfig> createConfigs(PrGpuDevice* PR_NULLABLE device, PrTex
             configs.push_back(RendererConfig{"fragment-own", ownRenderer, "fragment", family, deviceTextures});
             anyFragment = true;
         }
+        // Fragment that resolves pictures in planes of Y'CbCr into textures, which measures what sampling the planes in
+        // the paint saves.
+        PrDrawRenderer* resolveRenderer = nullptr;
+        if (prDrawFragmentCreate(device, &own, &resolveRenderer) == PrStatus_Ok) {
+            prDrawFragmentSetReference(resolveRenderer, PrDrawFragmentReferenceFlag_ResolvePictures);
+            configs.push_back(RendererConfig{"fragment-resolve", resolveRenderer, "fragment", family, deviceTextures});
+            anyFragment = true;
+        }
         if (anyFragment)
             ++family;
     }
