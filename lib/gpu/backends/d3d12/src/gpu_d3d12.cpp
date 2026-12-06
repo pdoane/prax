@@ -37,6 +37,7 @@
 #include "pr/thread.h"
 #include "pr/windows_string.h"
 
+#include "gpu/backends/d3d12/src/gpu_d3d12_video.h"
 #include "gpu/backends/shared/src/gpu_shared_device.h"
 #include "gpu/backends/shared/src/gpu_shared_upload.h"
 
@@ -3764,6 +3765,7 @@ PrGpuDevice* prGpuD3d12Create(const PrGpuD3d12Options* PR_NULLABLE options) {
     d->textureNativeFn = textureNative;
     d->textureAdoptFn = textureAdopt;
     d->texturePlaneFn = texturePlane;
+    d->videoDecoderCreateFn = d3d12VideoDecoderCreate;
     d->swapChainCreateFn = swapChainCreate;
     d->shaderTarget = PrGpuShaderTarget_Dxil;
     d->info.backend = "Direct3D 12";

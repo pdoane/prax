@@ -24,8 +24,8 @@ struct DpbFrame {
 
 // The state of a decoder (PrMediaH264Decoder).
 struct H264Decoder {
-    PrMediaH264Sps* PR_NULLABLE sps[kPrMediaH264MaxSps];
-    PrMediaH264Pps* PR_NULLABLE pps[kPrMediaH264MaxPps];
+    PrGpuH264Sps* PR_NULLABLE sps[kPrMediaH264MaxSps];
+    PrGpuH264Pps* PR_NULLABLE pps[kPrMediaH264MaxPps];
     bool started;                       // an IDR picture began the decoding, and nothing failed since
 
     // The reference pictures, in the order in which they were marked.
@@ -42,8 +42,8 @@ struct H264Decoder {
     // The last picture's slices, which its PrMediaH264Picture points into.
     RawArray<uint8_t> bitstream;
     RawArray<uint32_t> sliceOffsets;
-    PrMediaH264Sps activeSps;
-    PrMediaH264Pps activePps;
+    PrGpuH264Sps activeSps;
+    PrGpuH264Pps activePps;
 };
 
 namespace {
@@ -150,31 +150,11 @@ struct Bits {
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Scaling lists (itu-t-h264 7.3.2.1.1.1, Tables 7-3 and 7-4), in zig-zag order
-
-constexpr uint8_t kDefault4x4Intra[16] = {6, 13, 13, 20, 20, 20, 28, 28, 28, 28, 32, 32, 32, 37, 37, 42};
-constexpr uint8_t kDefault4x4Inter[16] = {10, 14, 14, 20, 20, 20, 24, 24, 24, 24, 27, 27, 27, 30, 30, 34};
-constexpr uint8_t kDefault8x8Intra[64] = {
-    6, 10, 10, 13, 11, 13, 16, 16, 16, 16, 18, 18, 18, 18, 18, 23, 23, 23, 23, 23, 23, 25, 25, 25, 25, 25, 25, 25, 27,
-    27, 27, 27, 27, 27, 27, 27, 29, 29, 29, 29, 29, 29, 29, 31, 31, 31, 31, 31, 31, 33, 33, 33, 33, 33, 36, 36, 36, 36,
-    38, 38, 38, 40, 40, 42,
-};
-constexpr uint8_t kDefault8x8Inter[64] = {
-    9, 13, 13, 15, 13, 15, 17, 17, 17, 17, 19, 19, 19, 19, 19, 21, 21, 21, 21, 21, 21, 22, 22, 22, 22, 22, 22, 22, 24,
-    24, 24, 24, 24, 24, 24, 24, 25, 25, 25, 25, 25, 25, 25, 27, 27, 27, 27, 27, 27, 28, 28, 28, 28, 28, 30, 30, 30, 30,
-    32, 32, 32, 33, 33, 35,
-};
+// Scaling lists (itu-t-h264 7.3.2.1.1.1)
 
 // Returns the values of list `i` of a set's twelve, of which the first six are 4x4 and the others 8x8.
-uint8_t* listOf(PrMediaH264ScalingLists& lists, uint32_t i) {
+uint8_t* listOf(PrGpuH264ScalingLists& lists, uint32_t i) {
     return i < 6 ? lists.list4x4[i] : lists.list8x8[i - 6];
-}
-
-// Returns the default values of list `i`: intra for Y, Cb and Cr of 4x4 and the even lists of 8x8.
-const uint8_t* defaultOf(uint32_t i) {
-    if (i < 6)
-        return i < 3 ? kDefault4x4Intra : kDefault4x4Inter;
-    return (i - 6) % 2 == 0 ? kDefault8x8Intra : kDefault8x8Inter;
 }
 
 // Reads scaling_list() into `list`. Returns true if its syntax asks for the default list.
@@ -195,48 +175,13 @@ bool readScalingList(Bits& bits, uint8_t* list, uint32_t size) {
 }
 
 // Reads the `count` scaling lists of a parameter set.
-void readScalingLists(Bits& bits, uint32_t count, uint16_t* present, uint16_t* useDefault, PrMediaH264ScalingLists* lists) {
+void readScalingLists(Bits& bits, uint32_t count, uint16_t* present, uint16_t* useDefault, PrGpuH264ScalingLists* lists) {
     for (uint32_t i = 0; i < count; ++i) {
         if (!bits.flag())
             continue;
         *present = uint16_t(*present | (1u << i));
         if (readScalingList(bits, listOf(*lists, i), i < 6 ? 16 : 64))
             *useDefault = uint16_t(*useDefault | (1u << i));
-    }
-}
-
-// Resolves the lists of a set: those present and not default as coded, and the others by fall-back rule A, or rule B
-// where `fallback` gives the sequence's lists (itu-t-h264 Table 7-2).
-void resolveLists(uint16_t present, uint16_t useDefault, const PrMediaH264ScalingLists& coded,
-        const PrMediaH264ScalingLists* PR_NULLABLE fallback, PrMediaH264ScalingLists* out) {
-    for (uint32_t i = 0; i < 12; ++i) {
-        uint32_t size = i < 6 ? 16 : 64;
-        uint8_t* to = listOf(*out, i);
-        if ((present & (1u << i)) != 0) {
-            const uint8_t* from = listOf(const_cast<PrMediaH264ScalingLists&>(coded), i);
-            if ((useDefault & (1u << i)) != 0)
-                from = defaultOf(i);
-            prMemCopy(to, from, size);
-            continue;
-        }
-        // The first of each kind falls back to the default or the sequence's; the others to the list of their kind
-        // before them: the 4x4 list before, and the 8x8 list of the same intra or inter two before.
-        bool first = i == 0 || i == 3 || i == 6 || i == 7;
-        if (first && fallback != nullptr)
-            prMemCopy(to, listOf(const_cast<PrMediaH264ScalingLists&>(*fallback), i), size);
-        else if (first)
-            prMemCopy(to, defaultOf(i), size);
-        else
-            prMemCopy(to, listOf(*out, i < 6 ? i - 1 : i - 2), size);
-    }
-}
-
-// Makes every list of a set flat: 16 throughout.
-void flatten(PrMediaH264ScalingLists* lists) {
-    for (uint32_t i = 0; i < 12; ++i) {
-        uint8_t* list = listOf(*lists, i);
-        for (uint32_t j = 0; j < (i < 6 ? 16u : 64u); ++j)
-            list[j] = 16;
     }
 }
 
@@ -258,7 +203,7 @@ void readHrd(Bits& bits) {
     bits.u(5);      // time_offset_length
 }
 
-void readVui(Bits& bits, PrMediaH264Vui* vui) {
+void readVui(Bits& bits, PrGpuH264Vui* vui) {
     vui->aspectRatioInfoPresent = bits.flag();
     if (vui->aspectRatioInfoPresent) {
         vui->aspectRatioIdc = uint8_t(bits.u(8));
@@ -325,7 +270,7 @@ bool hasChromaFormat(uint8_t profile) {
 }
 
 // Returns the ChromaArrayType of a sequence: its chroma format, or 0 if its colour planes are coded apart.
-uint8_t chromaArrayType(const PrMediaH264Sps& sps) {
+uint8_t chromaArrayType(const PrGpuH264Sps& sps) {
     return sps.separateColourPlane ? 0 : sps.chromaFormatIdc;
 }
 
@@ -333,12 +278,12 @@ uint8_t chromaArrayType(const PrMediaH264Sps& sps) {
 // Decoding
 
 // Returns the table of a decoder's sequence parameter sets, as the parsers take it.
-const PrMediaH264Sps* PR_NULLABLE const* spsTable(const H264Decoder* d) {
-    return const_cast<const PrMediaH264Sps* PR_NULLABLE const*>(d->sps);
+const PrGpuH264Sps* PR_NULLABLE const* spsTable(const H264Decoder* d) {
+    return const_cast<const PrGpuH264Sps* PR_NULLABLE const*>(d->sps);
 }
 
-const PrMediaH264Pps* PR_NULLABLE const* ppsTable(const H264Decoder* d) {
-    return const_cast<const PrMediaH264Pps* PR_NULLABLE const*>(d->pps);
+const PrGpuH264Pps* PR_NULLABLE const* ppsTable(const H264Decoder* d) {
+    return const_cast<const PrGpuH264Pps* PR_NULLABLE const*>(d->pps);
 }
 
 // Forgets the reference pictures and the counts' state, so that the decoding starts from the next IDR picture.
@@ -357,21 +302,21 @@ void restart(H264Decoder* d) {
 PrStatus takeParameterSet(H264Decoder* d, PrByteView nal) {
     uint8_t type = prMediaH264NalType(nal);
     if (type == PrMediaH264Nal_Sps) {
-        PrMediaH264Sps parsed{};
+        PrGpuH264Sps parsed{};
         PrStatus status = prMediaH264SpsParse(nal, &parsed);
         if (status != PrStatus_Ok)
             return status;
         if (d->sps[parsed.id] == nullptr)
-            d->sps[parsed.id] = allocZeroed<PrMediaH264Sps>();
+            d->sps[parsed.id] = allocZeroed<PrGpuH264Sps>();
         *d->sps[parsed.id] = parsed;
         return PrStatus_Ok;
     }
-    PrMediaH264Pps parsed{};
+    PrGpuH264Pps parsed{};
     PrStatus status = prMediaH264PpsParse(nal, spsTable(d), &parsed);
     if (status != PrStatus_Ok)
         return status;
     if (d->pps[parsed.id] == nullptr)
-        d->pps[parsed.id] = allocZeroed<PrMediaH264Pps>();
+        d->pps[parsed.id] = allocZeroed<PrGpuH264Pps>();
     *d->pps[parsed.id] = parsed;
     return PrStatus_Ok;
 }
@@ -496,7 +441,7 @@ struct PicOrderCnt {
     uint32_t frameNumOffset;            // FrameNumOffset, of types 1 and 2
 };
 
-PicOrderCnt picOrderCntOf(const H264Decoder* d, const PrMediaH264Sps& sps, const PrMediaH264SliceHeader& h, bool idr) {
+PicOrderCnt picOrderCntOf(const H264Decoder* d, const PrGpuH264Sps& sps, const PrMediaH264SliceHeader& h, bool idr) {
     PicOrderCnt out{};
     uint32_t maxFrameNum = 1u << sps.log2MaxFrameNum;
     if (sps.picOrderCntType == 0) {
@@ -550,12 +495,12 @@ PicOrderCnt picOrderCntOf(const H264Decoder* d, const PrMediaH264Sps& sps, const
 }
 
 // Fills the frames that a gap in frame_num leaves out, as non-existing short-term frames (itu-t-h264 8.2.5.2).
-void fillFrameNumGap(H264Decoder* d, const PrMediaH264Sps& sps, uint32_t frameNum, uint32_t capacity) {
+void fillFrameNumGap(H264Decoder* d, const PrGpuH264Sps& sps, uint32_t frameNum, uint32_t capacity) {
     uint32_t maxFrameNum = 1u << sps.log2MaxFrameNum;
     uint32_t unused = (d->prevRefFrameNum + 1) % maxFrameNum;
     for (uint32_t n = 0; unused != frameNum && n < maxFrameNum; ++n) {
         slidingWindow(d, capacity, unused, maxFrameNum);
-        d->frames.push(DpbFrame{.slot = kPrMediaH264NoSlot, .nonExisting = true, .frameNum = unused});
+        d->frames.push(DpbFrame{.slot = kPrGpuH264NoSlot, .nonExisting = true, .frameNum = unused});
         // The frame counts as decoded for the derivation of the next picture's FrameNumOffset.
         if (d->prevFrameNum > unused)
             d->prevFrameNumOffset += maxFrameNum;
@@ -565,7 +510,7 @@ void fillFrameNumGap(H264Decoder* d, const PrMediaH264Sps& sps, uint32_t frameNu
     }
 }
 
-// Returns a slot that no reference frame holds, or kPrMediaH264NoSlot if all `slots` are held.
+// Returns a slot that no reference frame holds, or kPrGpuH264NoSlot if all `slots` are held.
 uint8_t freeSlot(const H264Decoder* d, uint32_t slots) {
     for (uint32_t slot = 0; slot < slots; ++slot) {
         bool held = false;
@@ -574,7 +519,7 @@ uint8_t freeSlot(const H264Decoder* d, uint32_t slots) {
         if (!held)
             return uint8_t(slot);
     }
-    return kPrMediaH264NoSlot;
+    return kPrGpuH264NoSlot;
 }
 
 // Gathers the access unit's slices into the decoder's bitstream, and writes the first slice's header. Returns Ok with
@@ -616,8 +561,8 @@ PrStatus gatherSlices(H264Decoder* d, PrByteView accessUnit, uint32_t lengthSize
 
 // Decodes the access unit's picture. Called with the slices gathered.
 PrStatus decodePicture(H264Decoder* d, const PrMediaH264SliceHeader& h, PrMediaH264Picture* out) {
-    const PrMediaH264Pps& pps = *d->pps[h.ppsId];
-    const PrMediaH264Sps& sps = *d->sps[pps.spsId];
+    const PrGpuH264Pps& pps = *d->pps[h.ppsId];
+    const PrGpuH264Sps& sps = *d->sps[pps.spsId];
     bool idr = h.nalUnitType == PrMediaH264Nal_Idr;
     if (!d->started && !idr)
         return PrStatus_Ok;
@@ -633,30 +578,40 @@ PrStatus decodePicture(H264Decoder* d, const PrMediaH264SliceHeader& h, PrMediaH
     }
     PicOrderCnt poc = picOrderCntOf(d, sps, h, idr);
     uint8_t slot = freeSlot(d, slots);
-    if (slot == kPrMediaH264NoSlot)
+    if (slot == kPrGpuH264NoSlot)
         return PrStatus_InvalidData;
 
     // The picture predicts from the reference frames as they are before its own marking.
     d->activeSps = sps;
     d->activePps = pps;
+    bool longTerm = idr && h.longTermReference;
+    for (uint32_t i = 0; i < h.mmcoCount; ++i)
+        longTerm = longTerm || h.mmcos[i].operation == 6;
     *out = PrMediaH264Picture{
-        .sps = &d->activeSps,
-        .pps = &d->activePps,
+        .decode = PrGpuH264Picture{
+            .sps = &d->activeSps,
+            .pps = &d->activePps,
+            .idr = idr,
+            .intra = h.sliceType == 2 || h.sliceType == 4,
+            .reference = h.nalRefIdc != 0,
+            .longTerm = h.nalRefIdc != 0 && longTerm,
+            .frameNum = h.frameNum,
+            .idrPicId = h.idrPicId,
+            .topFieldOrderCnt = poc.top,
+            .bottomFieldOrderCnt = poc.bottom,
+            .slot = slot,
+            .bitstream = PrByteView{d->bitstream.data, d->bitstream.count},
+            .sliceOffsets = d->sliceOffsets.data,
+            .sliceCount = d->sliceOffsets.count,
+        },
         .header = h,
-        .idr = idr,
-        .reference = h.nalRefIdc != 0,
-        .slot = slot,
         .slots = uint8_t(slots),
-        .topFieldOrderCnt = poc.top,
-        .bottomFieldOrderCnt = poc.bottom,
         .picOrderCnt = poc.top < poc.bottom ? poc.top : poc.bottom,
-        .bitstream = PrByteView{d->bitstream.data, d->bitstream.count},
-        .sliceOffsets = d->sliceOffsets.data,
-        .sliceCount = d->sliceOffsets.count,
     };
-    for (uint32_t i = 0; i < d->frames.count && i < kPrMediaH264MaxReferences; ++i) {
+    PrGpuH264Picture& decode = out->decode;
+    for (uint32_t i = 0; i < d->frames.count && i < kPrGpuH264MaxReferences; ++i) {
         const DpbFrame& f = d->frames.data[i];
-        out->references[out->referenceCount++] = PrMediaH264Reference{
+        decode.references[decode.referenceCount++] = PrGpuH264Reference{
             .slot = f.slot,
             .longTerm = f.longTerm,
             .nonExisting = f.nonExisting,
@@ -770,12 +725,12 @@ uint32_t prMediaH264ConfigParameterSets(PrByteView record, PrByteView* PR_NULLAB
 // ---------------------------------------------------------------------------------------------------------------------
 // Parameter sets
 
-PrStatus prMediaH264SpsParse(PrByteView nal, PrMediaH264Sps* out) {
-    *out = PrMediaH264Sps{};
+PrStatus prMediaH264SpsParse(PrByteView nal, PrGpuH264Sps* out) {
+    *out = PrGpuH264Sps{};
     if (prMediaH264NalType(nal) != PrMediaH264Nal_Sps)
         return PrStatus_InvalidData;
     Bits bits(nal, 1);
-    PrMediaH264Sps& s = *out;
+    PrGpuH264Sps& s = *out;
     s.profileIdc = uint8_t(bits.u(8));
     s.constraintFlags = uint8_t(bits.u(8) & 0xfc);
     s.levelIdc = uint8_t(bits.u(8));
@@ -807,7 +762,7 @@ PrStatus prMediaH264SpsParse(PrByteView nal, PrMediaH264Sps* out) {
         for (uint32_t i = 0; i < s.numRefFramesInPicOrderCntCycle; ++i)
             s.offsetForRefFrame[i] = bits.se();
     }
-    s.maxNumRefFrames = uint8_t(bits.ue(kPrMediaH264MaxReferences));
+    s.maxNumRefFrames = uint8_t(bits.ue(kPrGpuH264MaxReferences));
     s.gapsInFrameNumAllowed = bits.flag();
     s.picWidthInMbs = uint16_t(bits.ue(1023) + 1);
     s.picHeightInMapUnits = uint16_t(bits.ue(1023) + 1);
@@ -831,23 +786,23 @@ PrStatus prMediaH264SpsParse(PrByteView nal, PrMediaH264Sps* out) {
         readVui(vui, &s.vui);
         if (vui.failed) {
             s.vuiParametersPresent = false;
-            s.vui = PrMediaH264Vui{};
+            s.vui = PrGpuH264Vui{};
         }
     }
     return PrStatus_Ok;
 }
 
-PrStatus prMediaH264PpsParse(PrByteView nal, const PrMediaH264Sps* PR_NULLABLE const* PR_NONNULL sps, PrMediaH264Pps* out) {
-    *out = PrMediaH264Pps{};
+PrStatus prMediaH264PpsParse(PrByteView nal, const PrGpuH264Sps* PR_NULLABLE const* PR_NONNULL sps, PrGpuH264Pps* out) {
+    *out = PrGpuH264Pps{};
     if (prMediaH264NalType(nal) != PrMediaH264Nal_Pps)
         return PrStatus_InvalidData;
     Bits bits(nal, 1);
-    PrMediaH264Pps& p = *out;
+    PrGpuH264Pps& p = *out;
     p.id = uint8_t(bits.ue(kPrMediaH264MaxPps - 1));
     p.spsId = uint8_t(bits.ue(kPrMediaH264MaxSps - 1));
     if (bits.failed || sps[p.spsId] == nullptr)
         return PrStatus_InvalidData;
-    const PrMediaH264Sps& s = *sps[p.spsId];
+    const PrGpuH264Sps& s = *sps[p.spsId];
     p.entropyCodingMode = bits.flag();
     p.bottomFieldPicOrderInFramePresent = bits.flag();
     // Slice groups are of the baseline profile's flexible macroblock order, which video APIs do not decode.
@@ -877,12 +832,12 @@ PrStatus prMediaH264PpsParse(PrByteView nal, const PrMediaH264Sps* PR_NULLABLE c
     return bits.failed ? PrStatus_InvalidData : PrStatus_Ok;
 }
 
-PrUVec2 prMediaH264CodedExtent(const PrMediaH264Sps* sps) {
+PrUVec2 prMediaH264CodedExtent(const PrGpuH264Sps* sps) {
     uint32_t fieldRows = sps->frameMbsOnly ? 1 : 2;
     return PrUVec2{uint32_t(sps->picWidthInMbs) * 16, fieldRows * sps->picHeightInMapUnits * 16};
 }
 
-PrUVec2 prMediaH264DisplayExtent(const PrMediaH264Sps* sps) {
+PrUVec2 prMediaH264DisplayExtent(const PrGpuH264Sps* sps) {
     PrUVec2 coded = prMediaH264CodedExtent(sps);
     if (!sps->frameCropping)
         return coded;
@@ -901,13 +856,13 @@ PrUVec2 prMediaH264DisplayExtent(const PrMediaH264Sps* sps) {
     return PrUVec2{coded.x - uint32_t(cropX), coded.y - uint32_t(cropY)};
 }
 
-PrColorYcbcr prMediaH264Ycbcr(const PrMediaH264Sps* sps) {
+PrColorYcbcr prMediaH264Ycbcr(const PrGpuH264Sps* sps) {
     PrColorYcbcr ycbcr{
         .bitDepth = sps->bitDepthLuma,
         .subsamplingX = uint8_t(sps->chromaFormatIdc == 3 ? 0 : 1),
         .subsamplingY = uint8_t(sps->chromaFormatIdc == 1 ? 1 : 0),
     };
-    const PrMediaH264Vui& vui = sps->vui;
+    const PrGpuH264Vui& vui = sps->vui;
     bool described = sps->vuiParametersPresent && vui.videoSignalTypePresent && vui.colourDescriptionPresent;
     uint8_t matrix = described ? vui.matrixCoefficients : 2;
     uint8_t primaries = described ? vui.colourPrimaries : 1;
@@ -921,26 +876,11 @@ PrColorYcbcr prMediaH264Ycbcr(const PrMediaH264Sps* sps) {
     return ycbcr;
 }
 
-void prMediaH264ScalingLists(const PrMediaH264Sps* sps, const PrMediaH264Pps* pps, PrMediaH264ScalingLists* out) {
-    PrMediaH264ScalingLists sequence;
-    if (sps->scalingMatrixPresent)
-        resolveLists(sps->scalingListPresent, sps->scalingListDefault, sps->scalingLists, nullptr, &sequence);
-    else
-        flatten(&sequence);
-    if (!pps->scalingMatrixPresent) {
-        *out = sequence;
-        return;
-    }
-    // Rule B falls back to the sequence's lists where the sequence has a matrix, and rule A to the defaults.
-    resolveLists(pps->scalingListPresent, pps->scalingListDefault, pps->scalingLists,
-        sps->scalingMatrixPresent ? &sequence : nullptr, out);
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Slice headers
 
-PrStatus prMediaH264SliceHeaderParse(PrByteView nal, const PrMediaH264Sps* PR_NULLABLE const* PR_NONNULL sps,
-        const PrMediaH264Pps* PR_NULLABLE const* PR_NONNULL pps, PrMediaH264SliceHeader* out) {
+PrStatus prMediaH264SliceHeaderParse(PrByteView nal, const PrGpuH264Sps* PR_NULLABLE const* PR_NONNULL sps,
+        const PrGpuH264Pps* PR_NULLABLE const* PR_NONNULL pps, PrMediaH264SliceHeader* out) {
     *out = PrMediaH264SliceHeader{};
     uint8_t type = prMediaH264NalType(nal);
     if (type != PrMediaH264Nal_Slice && type != PrMediaH264Nal_Idr)
@@ -954,8 +894,8 @@ PrStatus prMediaH264SliceHeaderParse(PrByteView nal, const PrMediaH264Sps* PR_NU
     h.ppsId = uint8_t(bits.ue(kPrMediaH264MaxPps - 1));
     if (bits.failed || pps[h.ppsId] == nullptr || sps[pps[h.ppsId]->spsId] == nullptr)
         return PrStatus_InvalidData;
-    const PrMediaH264Pps& p = *pps[h.ppsId];
-    const PrMediaH264Sps& s = *sps[p.spsId];
+    const PrGpuH264Pps& p = *pps[h.ppsId];
+    const PrGpuH264Sps& s = *sps[p.spsId];
     bool idr = type == PrMediaH264Nal_Idr;
     bool b = h.sliceType == 1;
     bool p_ = h.sliceType == 0 || h.sliceType == 3;
@@ -1073,9 +1013,9 @@ PrMediaH264Decoder* prMediaH264DecoderCreate(void) {
 void prMediaH264DecoderDestroy(PrMediaH264Decoder* PR_NULLABLE decoder) {
     if (decoder == nullptr)
         return;
-    for (PrMediaH264Sps* s : decoder->sps)
+    for (PrGpuH264Sps* s : decoder->sps)
         prMemoryFree(s);
-    for (PrMediaH264Pps* p : decoder->pps)
+    for (PrGpuH264Pps* p : decoder->pps)
         prMemoryFree(p);
     decoder->frames.reset();
     decoder->bitstream.reset();

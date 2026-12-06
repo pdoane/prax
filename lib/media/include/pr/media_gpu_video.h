@@ -1,5 +1,5 @@
-// The decoders of a GPU's own video API: Vulkan Video, and Direct3D 12 Video. A codec backend creates one for a track
-// where the device decodes it, ahead of a decoder of its platform's.
+// The sample decoders of a device's video API (pr/gpu_video.h): Vulkan Video, and Direct3D 12 Video. A codec backend
+// creates one for a track where the device decodes it, ahead of a decoder of its platform's.
 
 #pragma once
 

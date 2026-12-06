@@ -495,8 +495,8 @@ struct VulkanDevice : GpuSharedDevice {
     VkQueue queue;
     uint32_t queueFamily;
 
-    // The queue that decodes video, which the device never submits to, its family, and the codec operations that it
-    // decodes, or none (PrGpuNativeVulkanDevice::decodeQueue). Submissions to it hold `decodeLock`.
+    // The queue that decodes video (pr/gpu_video.h), its family, and the codec operations that it decodes, or none.
+    // Submissions to it hold `decodeLock`, as its decoders submit from the threads that they are used on.
     VkQueue decodeQueue;
     uint32_t decodeQueueFamily;
     VkVideoCodecOperationFlagsKHR decodeOperations;

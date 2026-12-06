@@ -112,7 +112,7 @@ struct Track {
         for (const Array<uint8_t>& s : samples) {
             PrMediaH264Picture picture{};
             REQUIRE(prMediaH264DecoderDecode(decoder, PrByteView{s.data(), s.count()}, 4, &picture) == PrStatus_Ok);
-            if (picture.idr)
+            if (picture.decode.idr)
                 period += 1;
             presentations.push(period * 1e6 + picture.picOrderCnt);
         }
