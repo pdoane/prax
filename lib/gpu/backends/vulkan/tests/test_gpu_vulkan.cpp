@@ -226,6 +226,142 @@ TEST_CASE("vulkan records into the application's command buffer, around the appl
     prGpuBufferRelease(f.device, output);
 }
 
+TEST_CASE("vulkan adopts an application's planar image, and shaders read each of its planes") {
+    Fixture f;
+    if (f.device == nullptr)
+        return;
+    const PrGpuFormat format = PrGpuFormat_Gbr8Biplanar420;
+    if (!prGpuDeviceSupportsFormat(f.device, format, PrGpuTextureUsageFlag_Sampled))
+        return;
+    AppVulkan app(f.device);
+    PrGpuNativeDevice native = prGpuDeviceNative(f.device);
+    PFN_vkGetInstanceProcAddr getInstanceProcAddr =
+        reinterpret_cast<PFN_vkGetInstanceProcAddr>(native.vulkan.getInstanceProcAddr);
+    VkInstance instance = static_cast<VkInstance>(native.vulkan.instance);
+    VkPhysicalDevice physical = static_cast<VkPhysicalDevice>(native.vulkan.physicalDevice);
+    PFN_vkGetDeviceProcAddr get =
+        reinterpret_cast<PFN_vkGetDeviceProcAddr>(getInstanceProcAddr(instance, "vkGetDeviceProcAddr"));
+    PFN_vkGetPhysicalDeviceMemoryProperties memoryProperties =
+        reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
+            getInstanceProcAddr(instance, "vkGetPhysicalDeviceMemoryProperties"));
+    PFN_vkCreateImage createImage = reinterpret_cast<PFN_vkCreateImage>(get(app.device, "vkCreateImage"));
+    PFN_vkDestroyImage destroyImage = reinterpret_cast<PFN_vkDestroyImage>(get(app.device, "vkDestroyImage"));
+    PFN_vkGetImageMemoryRequirements requirements = reinterpret_cast<PFN_vkGetImageMemoryRequirements>(get(app.device, "vkGetImageMemoryRequirements"));
+    PFN_vkAllocateMemory allocateMemory = reinterpret_cast<PFN_vkAllocateMemory>(get(app.device, "vkAllocateMemory"));
+    PFN_vkFreeMemory freeMemory = reinterpret_cast<PFN_vkFreeMemory>(get(app.device, "vkFreeMemory"));
+    PFN_vkBindImageMemory bindMemory = reinterpret_cast<PFN_vkBindImageMemory>(get(app.device, "vkBindImageMemory"));
+    PFN_vkCmdPipelineBarrier2 barrier = reinterpret_cast<PFN_vkCmdPipelineBarrier2>(get(app.device, "vkCmdPipelineBarrier2"));
+    PFN_vkCmdCopyBufferToImage copy = reinterpret_cast<PFN_vkCmdCopyBufferToImage>(get(app.device, "vkCmdCopyBufferToImage"));
+
+    // A 4 x 2 picture: luma 10 x + y, and one Cb and Cr pair of 100 and 101, then 102 and 103.
+    VkImageCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    info.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+    info.imageType = VK_IMAGE_TYPE_2D;
+    info.format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+    info.extent = VkExtent3D{4, 2, 1};
+    info.mipLevels = 1;
+    info.arrayLayers = 1;
+    info.samples = VK_SAMPLE_COUNT_1_BIT;
+    info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImage image = VK_NULL_HANDLE;
+    REQUIRE(createImage(app.device, &info, nullptr, &image) == VK_SUCCESS);
+    VkMemoryRequirements needs{};
+    requirements(app.device, image, &needs);
+    VkPhysicalDeviceMemoryProperties memory{};
+    memoryProperties(physical, &memory);
+    uint32_t type = 0;
+    while (type < memory.memoryTypeCount && (needs.memoryTypeBits & (1u << type)) == 0)
+        ++type;
+    REQUIRE(type < memory.memoryTypeCount);
+    VkMemoryAllocateInfo allocate{};
+    allocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    allocate.allocationSize = needs.size;
+    allocate.memoryTypeIndex = type;
+    VkDeviceMemory held = VK_NULL_HANDLE;
+    REQUIRE(allocateMemory(app.device, &allocate, nullptr, &held) == VK_SUCCESS);
+    REQUIRE(bindMemory(app.device, image, held, 0) == VK_SUCCESS);
+
+    // The application fills each plane from a buffer of the device's, and leaves the image in the layout of shader
+    // reads.
+    uint8_t texels[12] = {0, 10, 20, 30, 1, 11, 21, 31, 100, 101, 102, 103};
+    PrGpuBuffer staging = f.buffer(sizeof(texels), 0, PrGpuMemory_Upload);
+    prMemCopy(prGpuBufferMap(f.device, staging), texels, sizeof(texels));
+    PrGpuNativeBuffer stagingNative{};
+    REQUIRE(prGpuBufferNative(f.device, staging, PrGpuNativeBufferKind_Vulkan, &stagingNative));
+    VkCommandBuffer commandBuffer = app.begin();
+    VkImageMemoryBarrier2 toCopy{};
+    toCopy.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+    toCopy.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    toCopy.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    toCopy.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    toCopy.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toCopy.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toCopy.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toCopy.image = image;
+    toCopy.subresourceRange = VkImageSubresourceRange{
+        VK_IMAGE_ASPECT_PLANE_0_BIT | VK_IMAGE_ASPECT_PLANE_1_BIT, 0, 1, 0, 1,
+    };
+    VkDependencyInfo dependency{};
+    dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dependency.imageMemoryBarrierCount = 1;
+    dependency.pImageMemoryBarriers = &toCopy;
+    barrier(commandBuffer, &dependency);
+    VkBufferImageCopy planes[2]{};
+    planes[0].imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_PLANE_0_BIT, 0, 0, 1};
+    planes[0].imageExtent = VkExtent3D{4, 2, 1};
+    planes[1].bufferOffset = 8;
+    planes[1].imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_PLANE_1_BIT, 0, 0, 1};
+    planes[1].imageExtent = VkExtent3D{2, 1, 1};
+    copy(commandBuffer, reinterpret_cast<VkBuffer>(stagingNative.vulkan), image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        2, planes);
+    VkImageMemoryBarrier2 toRead = toCopy;
+    toRead.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    toRead.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    toRead.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    toRead.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT;
+    toRead.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    toRead.newLayout = VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
+    dependency.pImageMemoryBarriers = &toRead;
+    barrier(commandBuffer, &dependency);
+    PrGpuCommandsOptions options = prGpuCommandsOptionsDefault();
+    PrGpuNativeCommands appCommands{.kind = PrGpuNativeCommandsKind_Vulkan, .vulkan = commandBuffer};
+    options.native = &appCommands;
+    PrGpuCommands* commands = nullptr;
+    REQUIRE(prGpuCommandsBegin(f.device, &options, &commands));
+    app.endBuffer(commandBuffer);
+    prGpuDeviceWait(f.device, prGpuCommandsSubmit(commands));
+    prGpuBufferRelease(f.device, staging);
+
+    // The texture reads each plane through a texture of its own, in the plane's format and extent.
+    PrGpuNativeTexture adopted{.kind = PrGpuNativeTextureKind_Vulkan, .vulkan = reinterpret_cast<uint64_t>(image)};
+    PrGpuTextureDesc desc = prGpuTextureDesc2d(format, PrUVec2{4, 2}, PrGpuTextureUsageFlag_Sampled);
+    bool released = false;
+    PrGpuTexture texture{};
+    REQUIRE(prGpuTextureAdopt(f.device, &adopted, &desc, [](void* context) { *static_cast<bool*>(context) = true; },
+        &released, &texture) == PrStatus_Ok);
+    PrGpuTexture luma = prGpuTexturePlane(f.device, texture, 0);
+    PrGpuTexture chroma = prGpuTexturePlane(f.device, texture, 1);
+    CHECK(prGpuTextureDesc(f.device, luma).format == PrGpuFormat_R8);
+    CHECK(prGpuTextureExtent(f.device, chroma) == PrUVec2{2, 1});
+    uint8_t read[8]{};
+    gpuTextureRead(f.device, luma, PrGpuAccessFlag_ShaderRead, PrIVec2{0, 0}, PrPixels{read, 4, PrUVec2{4, 2}});
+    CHECK(read[3] == 30);
+    CHECK(read[4 + 2] == 21);
+    gpuTextureRead(f.device, chroma, PrGpuAccessFlag_ShaderRead, PrIVec2{0, 0}, PrPixels{read, 4, PrUVec2{2, 1}});
+    CHECK(read[0] == 100);
+    CHECK(read[3] == 103);
+
+    // The application's image goes back to it once the texture and the work that read it are done.
+    prGpuTextureRelease(f.device, texture);
+    prGpuDeviceWaitIdle(f.device);
+    CHECK(released);
+    destroyImage(app.device, image, nullptr);
+    freeMemory(app.device, held, nullptr);
+}
+
 TEST_CASE("vulkan's device of slots only refuses an entry point that reaches a resource by handle, and runs the others") {
     Fixture f(true);
     if (f.device == nullptr)

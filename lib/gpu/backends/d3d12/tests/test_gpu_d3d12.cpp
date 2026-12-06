@@ -189,6 +189,106 @@ TEST_CASE("d3d12 records into the application's command list, around the applica
     prGpuBufferRelease(f.device, output);
 }
 
+TEST_CASE("d3d12 adopts an application's planar resource, and shaders read each of its planes") {
+    Fixture f;
+    if (f.device == nullptr)
+        return;
+    const PrGpuFormat format = PrGpuFormat_Gbr8Biplanar420;
+    if (!prGpuDeviceSupportsFormat(f.device, format, PrGpuTextureUsageFlag_Sampled))
+        return;
+    AppD3d12 app(f.device);
+    ID3D12Device10* device = nullptr;
+    REQUIRE(SUCCEEDED(app.device->QueryInterface(IID_PPV_ARGS(&device))));
+
+    // A 4 x 2 picture: luma 10 x + y, and one Cb and Cr pair of 100 and 101, then 102 and 103.
+    D3D12_HEAP_PROPERTIES heap{.Type = D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_RESOURCE_DESC1 rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    rd.Width = 4;
+    rd.Height = 2;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.Format = DXGI_FORMAT_NV12;
+    rd.SampleDesc.Count = 1;
+    ID3D12Resource* picture = nullptr;
+    REQUIRE(SUCCEEDED(device->CreateCommittedResource3(&heap, D3D12_HEAP_FLAG_NONE, &rd,
+        D3D12_BARRIER_LAYOUT_COPY_DEST, nullptr, nullptr, 0, nullptr, IID_PPV_ARGS(&picture))));
+
+    // The application fills each plane from a buffer of the device's, at the planes' footprints, and leaves the
+    // resource in the layout of shader reads.
+    D3D12_RESOURCE_DESC described = picture->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprints[2]{};
+    UINT rows[2]{};
+    UINT64 rowBytes[2]{};
+    UINT64 total = 0;
+    device->GetCopyableFootprints(&described, 0, 2, 0, footprints, rows, rowBytes, &total);
+    PrGpuBuffer staging = f.buffer(total, 0, PrGpuMemory_Upload);
+    uint8_t* mapped = static_cast<uint8_t*>(prGpuBufferMap(f.device, staging));
+    const uint8_t luma[2][4] = {{0, 10, 20, 30}, {1, 11, 21, 31}};
+    for (uint32_t y = 0; y < 2; ++y)
+        prMemCopy(mapped + footprints[0].Offset + y * footprints[0].Footprint.RowPitch, luma[y], 4);
+    const uint8_t chroma[4] = {100, 101, 102, 103};
+    prMemCopy(mapped + footprints[1].Offset, chroma, 4);
+    PrGpuNativeBuffer stagingNative{};
+    REQUIRE(prGpuBufferNative(f.device, staging, PrGpuNativeBufferKind_D3d12, &stagingNative));
+    for (UINT plane = 0; plane < 2; ++plane) {
+        D3D12_TEXTURE_COPY_LOCATION from{};
+        from.pResource = static_cast<ID3D12Resource*>(stagingNative.d3d12);
+        from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        from.PlacedFootprint = footprints[plane];
+        D3D12_TEXTURE_COPY_LOCATION to{};
+        to.pResource = picture;
+        to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        to.SubresourceIndex = plane;
+        app.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    }
+    D3D12_TEXTURE_BARRIER toRead{};
+    toRead.SyncBefore = D3D12_BARRIER_SYNC_COPY;
+    toRead.SyncAfter = D3D12_BARRIER_SYNC_NONE;
+    toRead.AccessBefore = D3D12_BARRIER_ACCESS_COPY_DEST;
+    toRead.AccessAfter = D3D12_BARRIER_ACCESS_NO_ACCESS;
+    toRead.LayoutBefore = D3D12_BARRIER_LAYOUT_COPY_DEST;
+    toRead.LayoutAfter = D3D12_BARRIER_LAYOUT_SHADER_RESOURCE;
+    toRead.pResource = picture;
+    toRead.Subresources.IndexOrFirstMipLevel = 0xffffffff;
+    D3D12_BARRIER_GROUP group{.Type = D3D12_BARRIER_TYPE_TEXTURE, .NumBarriers = 1, .pTextureBarriers = &toRead};
+    app.list->Barrier(1, &group);
+    PrGpuCommandsOptions options = prGpuCommandsOptionsDefault();
+    PrGpuNativeCommands appCommands{.kind = PrGpuNativeCommandsKind_D3d12, .d3d12 = app.list};
+    options.native = &appCommands;
+    PrGpuCommands* commands = nullptr;
+    REQUIRE(prGpuCommandsBegin(f.device, &options, &commands));
+    REQUIRE(SUCCEEDED(app.list->Close()));
+    prGpuDeviceWait(f.device, prGpuCommandsSubmit(commands));
+    prGpuBufferRelease(f.device, staging);
+
+    // The texture reads each plane through a texture of its own, in the plane's format and extent.
+    PrGpuNativeTexture adopted{.kind = PrGpuNativeTextureKind_D3d12, .d3d12 = picture};
+    PrGpuTextureDesc desc = prGpuTextureDesc2d(format, PrUVec2{4, 2}, PrGpuTextureUsageFlag_Sampled);
+    bool released = false;
+    PrGpuTexture texture{};
+    REQUIRE(prGpuTextureAdopt(f.device, &adopted, &desc, [](void* context) { *static_cast<bool*>(context) = true; },
+        &released, &texture) == PrStatus_Ok);
+    // The device holds a reference of its own.
+    picture->Release();
+    PrGpuTexture lumaPlane = prGpuTexturePlane(f.device, texture, 0);
+    PrGpuTexture chromaPlane = prGpuTexturePlane(f.device, texture, 1);
+    CHECK(prGpuTextureDesc(f.device, lumaPlane).format == PrGpuFormat_R8);
+    CHECK(prGpuTextureExtent(f.device, chromaPlane) == PrUVec2{2, 1});
+    uint8_t read[8]{};
+    gpuTextureRead(f.device, lumaPlane, PrGpuAccessFlag_ShaderRead, PrIVec2{0, 0}, PrPixels{read, 4, PrUVec2{4, 2}});
+    CHECK(read[3] == 30);
+    CHECK(read[4 + 2] == 21);
+    gpuTextureRead(f.device, chromaPlane, PrGpuAccessFlag_ShaderRead, PrIVec2{0, 0}, PrPixels{read, 4, PrUVec2{2, 1}});
+    CHECK(read[0] == 100);
+    CHECK(read[3] == 103);
+
+    prGpuTextureRelease(f.device, texture);
+    prGpuDeviceWaitIdle(f.device);
+    CHECK(released);
+    device->Release();
+}
+
 TEST_CASE("d3d12 draws into the application's pass, and says which of the pass's state its draws changed") {
     Fixture f;
     if (f.device == nullptr)

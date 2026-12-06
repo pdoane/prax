@@ -161,6 +161,11 @@ struct D3d12Resource {
     uint8_t firstLevel;
     uint16_t firstLayer;
 
+    // A texture of a planar format has no views of its own. Shaders read its planes through the textures in `planes`,
+    // which go with it, and each of which views the plane `plane` of the same resource.
+    uint8_t plane;
+    uint32_t planes[3];
+
     // An adopted texture's release callback, called once the texture and its views are freed. Each holds a reference.
     GpuSharedAdoption* PR_NULLABLE adoption;
 };
@@ -529,6 +534,10 @@ DXGI_FORMAT formatOf(PrGpuFormat format) {
         case PrGpuFormat_Bc6HSfloat: return DXGI_FORMAT_BC6H_SF16;
         case PrGpuFormat_Bc7: return DXGI_FORMAT_BC7_UNORM;
         case PrGpuFormat_Bc7Srgb: return DXGI_FORMAT_BC7_UNORM_SRGB;
+        // DXGI has no triplanar format.
+        case PrGpuFormat_Gbr8Biplanar420: return DXGI_FORMAT_NV12;
+        case PrGpuFormat_Gbr10Biplanar420: return DXGI_FORMAT_P010;
+        case PrGpuFormat_Gbr16Biplanar420: return DXGI_FORMAT_P016;
         default: return DXGI_FORMAT_UNKNOWN;
     }
 }
@@ -793,6 +802,12 @@ uint32_t takeSlotLocked(D3d12Device* d) {
 // Frees a resource slot, its storage slot and what they hold. The caller holds the mutex.
 void freeResource(D3d12Device* d, uint32_t slot) {
     D3d12Resource& r = d->resources[slot];
+    // A planar texture's planes go with it.
+    uint32_t planes[3] = {r.planes[0], r.planes[1], r.planes[2]};
+    for (uint32_t plane : planes) {
+        if (plane != 0)
+            freeResource(d, plane);
+    }
     if (r.storage != 0) {
         d->resources[r.storage] = D3d12Resource{};
         d->resources.free(r.storage);
@@ -1103,6 +1118,13 @@ bool supportsFormat(const PrGpuDevice* device, PrGpuFormat format, PrGpuTextureU
     const D3d12Device* d = d3d12Of(device);
     if (formatOf(format) == DXGI_FORMAT_UNKNOWN)
         return false;
+    // A planar texture is a 2D texture that is only sampled, through views of its planes.
+    if (prGpuFormatFamily(format) == PrGpuFormatFamily_Planar) {
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT planar{formatOf(format)};
+        return (usage & ~PrGpuTextureUsageFlag_Sampled) == 0 &&
+            SUCCEEDED(d->device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &planar, sizeof(planar))) &&
+            (planar.Support1 & D3D12_FORMAT_SUPPORT1_TEXTURE2D) != 0;
+    }
     bool compressed = prGpuFormatIsCompressed(format);
     if (compressed && (usage & ~PrGpuTextureUsageFlag_Sampled))
         return false;
@@ -1262,8 +1284,12 @@ D3D12_BARRIER_SUBRESOURCE_RANGE rangeOf(const D3d12Resource& r, PrGpuSubresource
     range.NumMipLevels = levels;
     range.FirstArraySlice = is3d ? 0 : r.firstLayer + s.firstLayer;
     range.NumArraySlices = layers;
-    range.FirstPlane = 0;
-    range.NumPlanes = r.texture.format == PrGpuFormat_D32FS8 ? 2 : 1;
+    // A planar texture's barriers cover each of its planes, and a plane's its own.
+    range.FirstPlane = r.plane;
+    if (prGpuFormatFamily(r.texture.format) == PrGpuFormatFamily_Planar)
+        range.NumPlanes = prGpuFormatPlaneCount(r.texture.format);
+    else
+        range.NumPlanes = r.texture.format == PrGpuFormat_D32FS8 ? 2 : 1;
     return range;
 }
 
@@ -1355,17 +1381,24 @@ void bufferUpload(PrGpuDevice* device, PrGpuBuffer buffer, uint64_t offset, cons
     prMutexUnlock(&d->mutex);
 }
 
-// Returns the index of a subresource of a texture or view.
+// Returns the index of a subresource of a texture or view, in its plane.
 UINT subresourceOf(const D3d12Resource& r, uint32_t level, uint32_t layer) {
     uint32_t mip = r.firstLevel + level;
     uint32_t slice = r.texture.kind == PrGpuTextureKind_3d ? 0 : r.firstLayer + layer;
-    return UINT(mip + slice * r.resourceLevels);
+    return UINT(mip + slice * r.resourceLevels + uint32_t(r.plane) * r.resourceLevels * r.resourceLayers);
 }
 
 void textureUpload(PrGpuDevice* device, PrGpuTexture texture, const PrGpuTextureRegion* region, const void* data,
         uint32_t rowBytes, uint32_t layerBytes) {
     D3d12Device* d = d3d12Of(device);
     const D3d12Resource& r = textureOf(d, texture.id);
+    // A region of a planar texture is in the texture over its plane.
+    if (prGpuFormatFamily(r.texture.format) == PrGpuFormatFamily_Planar) {
+        PrGpuTextureRegion inPlane = *region;
+        inPlane.plane = 0;
+        textureUpload(device, PrGpuTexture{r.planes[region->plane]}, &inPlane, data, rowBytes, layerBytes);
+        return;
+    }
     PrGpuFormatBlock b = prGpuFormatBlock(r.texture.format);
     uint32_t rows = (region->extent.height + b.height - 1) / b.height;
     uint32_t row = (region->extent.width + b.width - 1) / b.width * b.bytes;
@@ -1563,6 +1596,7 @@ D3D12_SHADER_RESOURCE_VIEW_DESC textureViewOf(const D3d12Resource& r) {
                 s.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
                 s.Texture2D.MostDetailedMip = r.firstLevel;
                 s.Texture2D.MipLevels = t.levels;
+                s.Texture2D.PlaneSlice = r.plane;
             }
             break;
     }
@@ -1603,10 +1637,11 @@ void writeTextureViews(D3d12Device* d, uint32_t slot) {
     d->device->CreateUnorderedAccessView(r.resource, nullptr, &u, resourceDescriptor(d, r.storage));
 }
 
-// Puts a texture's resource into new slots, as `desc` describes it, and writes its views. Returns zero, and releases
+// Puts a texture's resource into new slots, as `desc` describes it, and writes its views: of plane `plane` of the
+// resource, for the texture of a planar texture's plane, and none for a planar texture. Returns zero, and releases
 // nothing, if no slot is left.
 uint32_t addTexture(D3d12Device* d, ID3D12Resource* resource, const PrGpuTextureDesc& desc, DXGI_FORMAT format,
-        uint8_t resourceLevels, uint16_t resourceLayers, uint8_t firstLevel, uint16_t firstLayer) {
+        uint8_t resourceLevels, uint16_t resourceLayers, uint8_t firstLevel, uint16_t firstLayer, uint8_t plane) {
     bool storage = (desc.usage & PrGpuTextureUsageFlag_Storage) != 0;
     prMutexLock(&d->mutex);
     uint32_t slot = takeSlotLocked(d);
@@ -1629,10 +1664,45 @@ uint32_t addTexture(D3d12Device* d, ID3D12Resource* resource, const PrGpuTexture
     r.resourceLayers = resourceLayers;
     r.firstLevel = firstLevel;
     r.firstLayer = firstLayer;
+    r.plane = plane;
     if (storageSlot != 0)
         d->resources[storageSlot].kind = D3d12Slot_Storage;
-    writeTextureViews(d, slot);
+    if (prGpuFormatFamily(desc.format) != PrGpuFormatFamily_Planar)
+        writeTextureViews(d, slot);
     return slot;
+}
+
+// Makes the textures of the planes of the planar texture at `slot`, each a view of its plane of the texture's resource
+// that holds a reference to it. Returns false if no slot is left, and then the planes made so far go with the texture.
+bool addPlanes(D3d12Device* d, uint32_t slot) {
+    const D3d12Resource& r = d->resources[slot];
+    PrGpuFormat format = r.texture.format;
+    for (uint32_t plane = 0; plane < prGpuFormatPlaneCount(format); ++plane) {
+        PrUVec2 shift = prGpuFormatPlaneShift(format, plane);
+        PrUVec2 extent{
+            (r.texture.extent.width + (1u << shift.x) - 1) >> shift.x,
+            (r.texture.extent.height + (1u << shift.y) - 1) >> shift.y,
+        };
+        PrGpuTextureDesc desc = prGpuTextureDesc2d(prGpuFormatPlane(format, plane), extent,
+            PrGpuTextureUsageFlag_Sampled);
+        r.resource->AddRef();
+        uint32_t view = addTexture(d, r.resource, desc, r.format, 1, 1, 0, 0, uint8_t(plane));
+        if (view == 0) {
+            r.resource->Release();
+            return false;
+        }
+        prMutexLock(&d->mutex);
+        d->resources[slot].planes[plane] = view;
+        prMutexUnlock(&d->mutex);
+    }
+    return true;
+}
+
+// Frees a texture that its creation could not finish.
+void freeUnfinished(D3d12Device* d, uint32_t slot) {
+    prMutexLock(&d->mutex);
+    freeResource(d, slot);
+    prMutexUnlock(&d->mutex);
 }
 
 PrStatus textureCreate(PrGpuDevice* device, const PrGpuTextureDesc* desc, PrGpuTexture* out) {
@@ -1667,9 +1737,13 @@ PrStatus textureCreate(PrGpuDevice* device, const PrGpuTextureDesc* desc, PrGpuT
         return PrStatus_Limit;
     nameObject(resource, desc->name);
     uint16_t layers = desc->kind == PrGpuTextureKind_3d ? 1 : uint16_t(desc->extent.depth);
-    uint32_t slot = addTexture(d, resource, *desc, format, desc->levels, layers, 0, 0);
+    uint32_t slot = addTexture(d, resource, *desc, format, desc->levels, layers, 0, 0, 0);
     if (slot == 0) {
         resource->Release();
+        return PrStatus_Limit;
+    }
+    if (prGpuFormatFamily(desc->format) == PrGpuFormatFamily_Planar && !addPlanes(d, slot)) {
+        freeUnfinished(d, slot);
         return PrStatus_Limit;
     }
     out->id = slot;
@@ -1697,7 +1771,7 @@ PrStatus textureCreateView(PrGpuDevice* device, PrGpuTexture texture, const PrGp
     t.resource->AddRef();
     GpuSharedAdoption* adoption = t.adoption;
     uint32_t slot = addTexture(d, t.resource, v, t.format, t.resourceLevels, t.resourceLayers,
-        uint8_t(t.firstLevel + subresources.firstLevel), uint16_t(t.firstLayer + subresources.firstLayer));
+        uint8_t(t.firstLevel + subresources.firstLevel), uint16_t(t.firstLayer + subresources.firstLayer), 0);
     if (slot == 0) {
         t.resource->Release();
         return PrStatus_Limit;
@@ -2852,20 +2926,42 @@ PrStatus textureAdopt(PrGpuDevice* device, const PrGpuNativeTexture* native, con
         desc->extent.height == rd.Height && desc->extent.depth == rd.DepthOrArraySize;
     if (!described)
         return PrStatus_NotSupported;
+    // A planar texture is 2D, of one level and one sample, and only sampled.
+    bool planar = prGpuFormatFamily(format) == PrGpuFormatFamily_Planar;
+    if (planar && (kind != PrGpuTextureKind_2d || rd.MipLevels != 1 || rd.SampleDesc.Count != 1 ||
+            (desc->usage & ~PrGpuTextureUsageFlag_Sampled) != 0))
+        return PrStatus_NotSupported;
     PrGpuTextureDesc held = *desc;
     held.name = PrStringView{};
     r->AddRef();
     uint32_t slot = addTexture(d, r, held, rd.Format, uint8_t(rd.MipLevels),
-        is3d ? uint16_t(1) : uint16_t(rd.DepthOrArraySize), 0, 0);
+        is3d ? uint16_t(1) : uint16_t(rd.DepthOrArraySize), 0, 0, 0);
     if (slot == 0) {
         r->Release();
         return PrStatus_Limit;
     }
+    if (planar && !addPlanes(d, slot)) {
+        freeUnfinished(d, slot);
+        return PrStatus_Limit;
+    }
+    // The texture and each of its planes hold a reference to the release callback.
     prMutexLock(&d->mutex);
-    d->resources[slot].adoption = gpuSharedAdoptionCreate(release, context);
+    GpuSharedAdoption* adoption = gpuSharedAdoptionCreate(release, context);
+    d->resources[slot].adoption = adoption;
+    for (uint32_t plane : d->resources[slot].planes) {
+        if (plane != 0) {
+            gpuSharedAdoptionRetain(adoption);
+            d->resources[plane].adoption = adoption;
+        }
+    }
     prMutexUnlock(&d->mutex);
     out->id = slot;
     return PrStatus_Ok;
+}
+
+// A planar texture's plane is the slot of the texture over it.
+PrGpuTexture texturePlane(const PrGpuDevice* device, PrGpuTexture texture, uint32_t plane) {
+    return PrGpuTexture{d3d12Of(device)->resources[texture.id].planes[plane]};
 }
 
 // The device's own native objects.
@@ -3022,7 +3118,7 @@ bool takeBuffers(D3d12Device* d, D3d12SwapChain* sc) {
         }
         PrGpuTextureDesc desc = prGpuTextureDesc2d(sc->info.format, sc->capacity,
             PrGpuTextureUsageFlag_RenderTarget | PrGpuTextureUsageFlag_Sampled);
-        sc->buffers[i] = addTexture(d, buffer, desc, sc->format, 1, 1, 0, 0);
+        sc->buffers[i] = addTexture(d, buffer, desc, sc->format, 1, 1, 0, 0, 0);
         if (sc->buffers[i] == 0) {
             buffer->Release();
             taken = false;
@@ -3667,6 +3763,7 @@ PrGpuDevice* prGpuD3d12Create(const PrGpuD3d12Options* PR_NULLABLE options) {
     d->nativeFn = deviceNative;
     d->textureNativeFn = textureNative;
     d->textureAdoptFn = textureAdopt;
+    d->texturePlaneFn = texturePlane;
     d->swapChainCreateFn = swapChainCreate;
     d->shaderTarget = PrGpuShaderTarget_Dxil;
     d->info.backend = "Direct3D 12";
