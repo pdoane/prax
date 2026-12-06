@@ -27,8 +27,9 @@ typedef uint16_t PrIntlLocale;
 // The available locale that a lookup does not find.
 enum { kPrIntlLocaleMissing = 0xffff };
 
-// The index of a requested locale that no match came from.
-enum { kPrIntlRequestedNone = 0xffffffffu };
+// The index of a requested locale that no match came from. A list of requested locales is shorter, as an enum constant
+// is an int.
+enum { kPrIntlRequestedNone = 0x7fffffff };
 
 // Returns the number of available locales.
 uint32_t prIntlLocaleCount(void);

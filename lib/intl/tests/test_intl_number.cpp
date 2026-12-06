@@ -1,4 +1,5 @@
 #include "pr/array.h"
+#include "pr/float.h"
 #include "pr/intl.h"
 #include "pr/intl_currency.h"
 #include "pr/intl_number.h"
@@ -194,7 +195,7 @@ TEST_CASE("a number is grouped and written with the symbols and digits of its lo
     CHECK(formatted("ar-EG", -123) == "؜-١٢٣");
     CHECK(formatted("en", 0.0) == "0");
     CHECK(formatted("en", -0.0) == "-0");
-    CHECK(formatted("en", 1.0 / 0.0) == "∞");
+    CHECK(formatted("en", kPrF64Infinity) == "∞");
     CHECK(formatted("en", prIntlNumberFormatOptionsDefault(), prIntlNumberFromString("not a number")) == "NaN");
     PrIntlNumberFormatOptions options = prIntlNumberFormatOptionsDefault();
     options.numbering = PrNumberingSystem_Arab;
