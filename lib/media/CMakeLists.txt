@@ -1,7 +1,9 @@
 # Media: the interface, the backends that the build enables, and their selector.
 pr_library(media INCLUDE include
     src/media.cpp
+    src/media_nal.cpp
     src/media_audio.cpp
+    src/media_h264.cpp
     src/media_segment.cpp
     src/media_source.cpp
     src/media_source_decoder.cpp
@@ -38,11 +40,18 @@ if (PR_DEVELOP)
     pr_module_tests(media
         tests/test_media.cpp
         tests/test_media_c.c
+        tests/test_media_h264.cpp
         tests/test_media_segment.cpp
         tests/test_media_source.cpp
     )
     target_link_libraries(media_tests PRIVATE prax::media_select prax::gpu_memory prax::gpu_select prax::texture)
-    pr_resources(media_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/movie.mp4@media/movie.mp4)
+    # The movie that the codecs' tests decode (tests/media_test_movie.h), and H.264 byte streams that x264 encoded
+    # (tests/test_media_h264.cpp).
+    pr_resources(media_tests
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/movie.mp4@media/movie.mp4
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/h264/b.h264@h264/b.h264
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/h264/p.h264@h264/p.h264
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/h264/long.h264@h264/long.h264)
     if (TARGET pr_media_builtin)
         target_link_libraries(media_tests PRIVATE prax::media_builtin)
     endif()
