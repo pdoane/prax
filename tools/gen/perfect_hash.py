@@ -1,9 +1,10 @@
-"""Perfect hash tables over a fixed set of names.
+"""Perfect hash tables over a fixed set of names or integer keys.
 
-A generator passes its names to `NameTable`, in the order that its enum numbers them, and gets back the tables and the
-lines of the lookup. The runtime side is lib/pr/name_table.h.
+A generator passes its names to `PerfectHash`, in the order that its enum numbers them, and gets back the tables and the
+lines of the lookup, whose runtime side is pr/perfect_hash.h. `displace_keys` gives the tables over a set of integer
+keys, each of which hashes as perfectHashMix(seed ^ key).
 
-The hash is a 64-bit mix over the name, read eight bytes at a time. Its high half picks a bucket and its low half a
+The hash of a name is a 64-bit mix over it, read eight bytes at a time. Its high half picks a bucket and its low half a
 slot. Every name in a bucket moves by the displacement that the bucket holds. No two names end on the same slot, so a
 lookup reads one displacement, one slot and one name.
 
@@ -31,7 +32,7 @@ def mix(hash):
 
 
 def fold(word):
-    """nameFold: returns a word with every ASCII uppercase byte folded to lowercase."""
+    """perfectHashFold: returns a word with every ASCII uppercase byte folded to lowercase."""
     out = 0
     for i in range(8):
         byte = (word >> (8 * i)) & 0xFF
@@ -40,7 +41,7 @@ def fold(word):
 
 
 def hash_of(name, lower, seed, salt=None):
-    """nameHash and nameHashLower, which the tables must agree with byte for byte.
+    """perfectHash and perfectHashLower, which the tables must agree with byte for byte.
 
     A salt is mixed in after the name. That lets one table hold a set keyed by more than a name, such as descriptors,
     each of which is an at-rule and a name."""
@@ -98,17 +99,29 @@ def _place(hashes, buckets, slots):
 
 
 def displace(names, lower, salts):
-    """Returns a seed, a displacement table and the slots, using the fewest buckets that can hold the names.
-
-    The bucket count starts at four names per bucket and doubles until the displacements succeed.
-    """
+    """Returns a seed, a displacement table and the slots, using the fewest buckets that can hold the names."""
     count = len(names)
+    return _displace(count, lambda seed: [hash_of(name, lower, seed, salt)
+                                          for name, salt in zip(names, salts or [None] * count)], "names")
+
+
+def displace_keys(keys):
+    """Returns a seed, a displacement table and the slots of a perfect hash over integer keys, each of which hashes as
+    perfectHashMix(seed ^ key)."""
+    return _displace(len(keys), lambda seed: [mix(seed ^ key) for key in keys], "keys")
+
+
+def _displace(count, hashes_of, what):
+    """Returns a seed, a displacement table and the slots, for the `count` hashes that `hashes_of` gives a seed, using
+    the fewest buckets that can hold them.
+
+    The bucket count starts at four per bucket and doubles until the displacements succeed.
+    """
     slots = 1 << (count - 1).bit_length()
 
     for trial in range(256):
         seed = mix(SEED + trial * 0x9E3779B97F4A7C15)
-        hashes = [hash_of(name, lower, seed, salt)
-                  for name, salt in zip(names, salts or [None] * count)]
+        hashes = hashes_of(seed)
         if len(set(hashes)) != count:
             continue
         buckets = 1 << max(1, (count // 4).bit_length())
@@ -118,7 +131,7 @@ def displace(names, lower, salts):
                 return (seed, buckets) + placed
             buckets *= 2
 
-    sys.exit("name_table: no perfect hash over %d names" % count)
+    sys.exit("perfect_hash: no perfect hash over %d %s" % (count, what))
 
 
 def width(values):
@@ -163,10 +176,10 @@ class Blob:
 
     def view(self, index):
         """Returns the expression for the text at `index`."""
-        return "nameAt(%(p)sBlob, %(p)sAt, %(i)s)" % {"p": self.prefix, "i": index}
+        return "perfectHashText(%(p)sBlob, %(p)sAt, %(i)s)" % {"p": self.prefix, "i": index}
 
 
-class NameTable:
+class PerfectHash:
     """The tables for one set of names, and the expressions that a lookup is written with.
 
     `names` is indexed the way the caller's enum is.
@@ -203,16 +216,14 @@ class NameTable:
         to the caller. `index` is 0 if no name matches."""
         out = ("    uint64_t word;\n"
                "    uint64_t hash = %(h)s(%(t)s.data, %(t)s.size, 0x%(s)016xull, &word);\n"
-               % {"h": "nameHashLower" if self.lower else "nameHash",
+               % {"h": "perfectHashLower" if self.lower else "perfectHash",
                   "t": text, "s": self.seed})
         if salt is not None:
-            out += "    hash = nameMix(hash ^ %s);\n" % salt
-        return out + ("    uint32_t %(i)s = %(p)sSlot[(uint32_t(hash)\n"
-                      "        + %(p)sDisplace[(hash >> 32) & %(b)du] * (uint32_t(hash >> 32) | "
-                      "1))\n        & %(m)du];\n" % {"i": index, "p": self.prefix,
-                         "b": self.buckets - 1, "m": self.slots - 1})
+            out += "    hash = perfectHashMix(hash ^ %s);\n" % salt
+        return out + ("    uint32_t %(i)s = %(p)sSlot[perfectHashSlot(hash, %(p)sDisplace, %(b)du, %(m)du)];\n" % {
+            "i": index, "p": self.prefix, "b": self.buckets - 1, "m": self.slots - 1})
 
     def confirm(self, text, name):
         """Returns the expression that compares `name`, the name that the lookup reached, with `text`."""
-        equals = "nameEqualsLower" if self.lower else "nameEquals"
+        equals = "perfectHashEqualsLower" if self.lower else "perfectHashEquals"
         return "%s(%s, %s, word)" % (equals, name, text)

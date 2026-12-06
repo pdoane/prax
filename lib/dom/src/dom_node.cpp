@@ -9,7 +9,7 @@
 #include "pr/assert.h"
 #include "pr/atomic.h"
 #include "pr/hash.h"
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 #include "pr/string_array.h"
 #include "pr/string_ops.h"
 #include "pr/text_buffer.h"

@@ -4,7 +4,7 @@
 #include "css/src/css_counter_style.h"
 
 #include "pr/count_of.h"
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -384,11 +384,9 @@ constexpr CssCounterStyle kStyles[] = {
 
 const CssCounterStyle* PR_NULLABLE cssCounterStylePredefined(PrStringView name) {
     uint64_t word;
-    uint64_t hash = nameHashLower(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t index = kCounterStyleSlot[(uint32_t(hash)
-        + kCounterStyleDisplace[(hash >> 32) & 15u] * (uint32_t(hash >> 32) | 1))
-        & 63u];
-    if (!nameEqualsLower(nameAt(kCounterStyleBlob, kCounterStyleAt, index), name, word))
+    uint64_t hash = perfectHashLower(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t index = kCounterStyleSlot[perfectHashSlot(hash, kCounterStyleDisplace, 15u, 63u)];
+    if (!perfectHashEqualsLower(perfectHashText(kCounterStyleBlob, kCounterStyleAt, index), name, word))
         return nullptr;
     return &kStyles[index];
 }

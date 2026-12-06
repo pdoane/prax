@@ -3,7 +3,7 @@
 
 #include "css/src/css_at_rule.h"
 
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -47,16 +47,14 @@ constexpr uint8_t kCssAtRuleNameSlot[] = {
 } // namespace
 
 PrStringView cssAtRuleName(CssAtRule rule) {
-    return rule == CssAtRule_None ? PrStringView{} : nameAt(kCssAtRuleNameBlob, kCssAtRuleNameAt, rule - 1);
+    return rule == CssAtRule_None ? PrStringView{} : perfectHashText(kCssAtRuleNameBlob, kCssAtRuleNameAt, rule - 1);
 }
 
 CssAtRule cssAtRuleFromText(PrStringView text) {
     uint64_t word;
-    uint64_t hash = nameHashLower(text.data, text.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t index = kCssAtRuleNameSlot[(uint32_t(hash)
-        + kCssAtRuleNameDisplace[(hash >> 32) & 15u] * (uint32_t(hash >> 32) | 1))
-        & 63u];
-    return nameEqualsLower(nameAt(kCssAtRuleNameBlob, kCssAtRuleNameAt, index), text, word)
+    uint64_t hash = perfectHashLower(text.data, text.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t index = kCssAtRuleNameSlot[perfectHashSlot(hash, kCssAtRuleNameDisplace, 15u, 63u)];
+    return perfectHashEqualsLower(perfectHashText(kCssAtRuleNameBlob, kCssAtRuleNameAt, index), text, word)
         ? CssAtRule(index + 1) : CssAtRule_None;
 }
 
@@ -831,7 +829,7 @@ constexpr CssAtRule kCssDescriptorRule[] = {
 } // namespace
 
 PrStringView cssDescriptorName(PrCssDescriptor descriptor) {
-    return nameAt(kCssDescriptorBlob, kCssDescriptorAt, descriptor);
+    return perfectHashText(kCssDescriptorBlob, kCssDescriptorAt, descriptor);
 }
 
 extern const PrCssDescriptor kCssDescriptorAlias[PrCssDescriptor_Count] = {
@@ -1177,13 +1175,11 @@ extern const CssValueDef kCssDescriptorFeature[PrCssDescriptor_Count] = {
 
 PrCssDescriptor cssDescriptorFromText(CssAtRule rule, PrStringView text) {
     uint64_t word;
-    uint64_t hash = nameHashLower(text.data, text.size, 0x70296a7173d6f280ull, &word);
-    hash = nameMix(hash ^ rule);
-    uint32_t descriptor = kCssDescriptorSlot[(uint32_t(hash)
-        + kCssDescriptorDisplace[(hash >> 32) & 31u] * (uint32_t(hash >> 32) | 1))
-        & 127u];
+    uint64_t hash = perfectHashLower(text.data, text.size, 0x70296a7173d6f280ull, &word);
+    hash = perfectHashMix(hash ^ rule);
+    uint32_t descriptor = kCssDescriptorSlot[perfectHashSlot(hash, kCssDescriptorDisplace, 31u, 127u)];
     if (kCssDescriptorRule[descriptor] != rule
-        || !nameEqualsLower(cssDescriptorName(PrCssDescriptor(descriptor)), text, word)) {
+        || !perfectHashEqualsLower(cssDescriptorName(PrCssDescriptor(descriptor)), text, word)) {
         return PrCssDescriptor_None;
     }
     return PrCssDescriptor(descriptor);

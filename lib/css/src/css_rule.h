@@ -45,8 +45,8 @@ struct CssDeclaration {
     uint32_t name;                // offset of an author's name in the declaration's text
     uint32_t nameSize;
 
-    // The property, the descriptor offset past PrCssProperty_Count, or the nameHash of an author's name under
-    // kNameSeed.
+    // The property, the descriptor offset past PrCssProperty_Count, or the perfectHash of an author's name under
+    // kPerfectHashSeed.
     uint32_t hash;
 
     // A longhand, or the shorthand of a shared declaration. PrCssProperty_Count for a descriptor or an author's name.

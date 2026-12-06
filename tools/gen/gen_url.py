@@ -4,7 +4,7 @@
 import os
 
 from tools.gen.gen_common import ROOT, banner, table, write
-from tools.gen.name_table import NameTable
+from tools.gen.perfect_hash import PerfectHash
 
 # url/#special-scheme. These names and ports come from the spec's prose, not from Web IDL data.
 SCHEMES = {"file": -1, "ftp": 21, "http": 80, "https": 443, "ws": 80, "wss": 443}
@@ -91,7 +91,7 @@ def write_public_suffixes(source):
 
 def main():
     names = [""] + list(SCHEMES)
-    lookup = NameTable("kUrlSchemeName", names, lower=False)
+    lookup = PerfectHash("kUrlSchemeName", names, lower=False)
     source = os.path.join(ROOT, "lib/url/src")
     generated = banner(__file__, "URL Standard special schemes",
                        "https://url.spec.whatwg.org/#special-scheme")
@@ -108,7 +108,7 @@ def main():
                '\n} // namespace pr_impl\n\nPR_ASSUME_NONNULL_END\n']
     write(os.path.join(source, "url_scheme.h"), header)
     body = [generated, '\n#include "url/src/url_scheme.h"\n',
-            '\n#include "pr/name_table.h"\n\nnamespace pr_impl {\nnamespace {\n',
+            '\n#include "pr/perfect_hash.h"\n\nnamespace pr_impl {\nnamespace {\n',
             lookup.tables(), '\n} // namespace\n',
             table('extern const int32_t kUrlSchemePort[UrlScheme_Count]',
                   ['-1'] + [str(port) for port in SCHEMES.values()]),

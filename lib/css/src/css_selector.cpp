@@ -4,7 +4,7 @@
 #include "pr/integer.h"
 #include "pr/mem.h"
 #include "pr/memory.h"
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 #include "pr/string_ops.h"
 
 #include "css/src/css_keyword.h"

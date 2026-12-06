@@ -28,7 +28,7 @@ import sys
 import textwrap
 
 from tools.gen import gen_common
-from tools.gen import name_table
+from tools.gen import perfect_hash
 from tools.gen.gen_common import Prose, bitset, c_string, enum_members, namespaced, table, write
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -3273,7 +3273,7 @@ def custom_ident_exclusions(props, g):
 
 
 def emit_property_source(path, props, g, shorthands, values):
-    head = [BANNER, '\n#include "css/src/css_property.h"\n\n#include "pr/name_table.h"\n']
+    head = [BANNER, '\n#include "css/src/css_property.h"\n\n#include "pr/perfect_hash.h"\n']
 
     # The longhands every shorthand sets, then the shorthands that set every longhand.
     runs = []
@@ -3317,9 +3317,9 @@ def emit_property_source(path, props, g, shorthands, values):
     stale = sorted(set(INITIAL_VALUES) - set(initial))
     if stale:
         sys.exit("INITIAL_VALUES: %s is no longhand" % ", ".join(stale))
-    initials = name_table.Blob("kCssPropertyInitial", [initial.get(name, "") for name in props])
+    initials = perfect_hash.Blob("kCssPropertyInitial", [initial.get(name, "") for name in props])
 
-    names = name_table.NameTable("kCssProperty", list(props), lower=True)
+    names = perfect_hash.PerfectHash("kCssProperty", list(props), lower=True)
     body = ["namespace {\n", names.tables(), initials.tables(), "\n} // namespace\n"]
 
     body.append(table("extern const PrCssProperty kCssPropertyAlias[PrCssProperty_Count]",
@@ -3627,7 +3627,7 @@ def feature_productions(webref_dir, descs):
 
 
 def emit_at_rule_source(path, at_rules, descs, g, features):
-    head = [BANNER, '\n#include "css/src/css_at_rule.h"\n\n#include "pr/name_table.h"\n']
+    head = [BANNER, '\n#include "css/src/css_at_rule.h"\n\n#include "pr/perfect_hash.h"\n']
     rules = at_rules.rules
     by_name = {rule.name: rule for rule in rules}
     idents = ["CssAtRule_None"] + [at_rule_ident(rule.name) for rule in rules]
@@ -3646,7 +3646,7 @@ def emit_at_rule_source(path, at_rules, descs, g, features):
     def root(key):
         return "%d" % g.roots.get(key, 0)
 
-    rule_names = name_table.NameTable("kCssAtRuleName", [rule.name[1:] for rule in rules],
+    rule_names = perfect_hash.PerfectHash("kCssAtRuleName", [rule.name[1:] for rule in rules],
                                       lower=True)
     body = ["namespace {\n", rule_names.tables(), "\n} // namespace\n"]
     body.append("\nPrStringView cssAtRuleName(CssAtRule rule) {\n"
@@ -3694,7 +3694,7 @@ def emit_at_rule_source(path, at_rules, descs, g, features):
                       lambda rule: at_rules.nests(rule)))
 
     salts = [idents.index(at_rule_ident(key[0])) for key in descs]
-    names = name_table.NameTable("kCssDescriptor", [key[1] for key in descs], lower=True,
+    names = perfect_hash.PerfectHash("kCssDescriptor", [key[1] for key in descs], lower=True,
                                  salts=salts)
     body += ["\nnamespace {\n",
              names.tables(), table("constexpr CssAtRule kCssDescriptorRule[]",
@@ -5036,9 +5036,9 @@ def emit_keyword_source(path, g):
 
     head = [BANNER,
             '\n#include "css/src/css_keyword.h"\n\n#include "pr/bitset.h"\n#include '
-            '"pr/name_table.h"\n']
-    names = name_table.NameTable("kCssKeyword", sorted(g.keywords, key=g.keywords.get), lower=True)
-    formats = name_table.NameTable("kCssFontFormatString", [row[0] for row in FONT_FORMAT_STRINGS],
+            '"pr/perfect_hash.h"\n']
+    names = perfect_hash.PerfectHash("kCssKeyword", sorted(g.keywords, key=g.keywords.get), lower=True)
+    formats = perfect_hash.PerfectHash("kCssFontFormatString", [row[0] for row in FONT_FORMAT_STRINGS],
                                    lower=False)
     body = ["namespace {\n", names.tables(), formats.tables(),
             table("constexpr PrCssKeyword kCssFontFormatStringKeyword[]",
@@ -5170,7 +5170,7 @@ def follower_tables(pseudos):
 
 
 def emit_pseudo_source(path, pseudos, g):
-    head = [BANNER, '\n#include "css/src/css_pseudo.h"\n\n#include "pr/name_table.h"\n']
+    head = [BANNER, '\n#include "css/src/css_pseudo.h"\n\n#include "pr/perfect_hash.h"\n']
     body = []
     for kind, prefix, none, offset in (("pseudo-class", "CssPseudoClass", "CssPseudoClass_None", 0),
                                        ("pseudo-element", "CssPseudoElement",
@@ -5189,7 +5189,7 @@ def emit_pseudo_source(path, pseudos, g):
             if not found:
                 sys.exit("PSEUDO_CLASS_ALIASES names :%s, which webref does not list" % target)
             targets.append(rows[found[0]].ident())
-        names = name_table.NameTable("k%sLookup" % prefix, [p.name for p in rows] + list(aliases),
+        names = perfect_hash.PerfectHash("k%sLookup" % prefix, [p.name for p in rows] + list(aliases),
                                      lower=True, salts=[2 if p.function else 1 for p in rows]
                                      + [1] * len(aliases))
         body += ["\nnamespace {\n", names.tables()]
@@ -5224,9 +5224,9 @@ def emit_unit_source(path):
     names = [name for name, _, _ in CSS_UNITS]
     head = [BANNER,
             '\n#include "css/src/css_unit.h"\n\n#include "pr/count_of.h"\n#include "pr/float.h"\n#include '
-            '"pr/name_table.h"\n']
+            '"pr/perfect_hash.h"\n']
 
-    units = name_table.NameTable("kCssUnit", [name.lower() for name in names], lower=True)
+    units = perfect_hash.PerfectHash("kCssUnit", [name.lower() for name in names], lower=True)
     body = ["namespace {\n",
             units.tables(), table("constexpr CssUnitCategory kCssUnitCategory[]",
                   ["CssUnitCategory_" + category for _, category, _ in CSS_UNITS],
@@ -5533,9 +5533,9 @@ def emit_counter_style_source(path, styles):
     """Writes the table of predefined counter styles that css_counter_style.h declares."""
     head = [gen_common.banner(__file__, "css-counter-styles-3's predefined counter styles", COUNTER_STYLES_URL),
             '\n#include "css/src/css_counter_style.h"\n\n#include "pr/count_of.h"\n#include '
-            '"pr/name_table.h"\n']
+            '"pr/perfect_hash.h"\n']
     names = [style["name"] for style in styles]
-    lookup = name_table.NameTable("kCounterStyle", names, lower=True)
+    lookup = perfect_hash.PerfectHash("kCounterStyle", names, lower=True)
     symbols = []
     additive = []
     ranges = []

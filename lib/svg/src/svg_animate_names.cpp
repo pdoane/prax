@@ -3,7 +3,7 @@
 
 #include "svg/src/svg_animate_names.h"
 
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 
 namespace pr_impl {
 namespace {
@@ -134,11 +134,9 @@ constexpr bool kSvgAnimateInitialStated[] = {
 // Returns the entry of the attribute `name`, or 0 if the index has none.
 uint32_t attributeOf(PrStringView name) {
     uint64_t word;
-    uint64_t hash = nameHash(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t index = kSvgAnimateAttributeSlot[(uint32_t(hash)
-        + kSvgAnimateAttributeDisplace[(hash >> 32) & 31u] * (uint32_t(hash >> 32) | 1))
-        & 127u];
-    return nameEquals(nameAt(kSvgAnimateAttributeBlob, kSvgAnimateAttributeAt, index), name, word) ? index : 0;
+    uint64_t hash = perfectHash(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t index = kSvgAnimateAttributeSlot[perfectHashSlot(hash, kSvgAnimateAttributeDisplace, 31u, 127u)];
+    return perfectHashEquals(perfectHashText(kSvgAnimateAttributeBlob, kSvgAnimateAttributeAt, index), name, word) ? index : 0;
 }
 
 } // namespace
@@ -153,7 +151,7 @@ SvgAxis svgAnimateAxisOf(PrStringView name) {
 
 PrStringView svgAnimateInitialOf(PrStringView name) {
     uint32_t index = attributeOf(name);
-    return kSvgAnimateInitialStated[index] ? nameAt(kSvgAnimateInitialBlob, kSvgAnimateInitialAt, index) : PrStringView{nullptr, 0};
+    return kSvgAnimateInitialStated[index] ? perfectHashText(kSvgAnimateInitialBlob, kSvgAnimateInitialAt, index) : PrStringView{nullptr, 0};
 }
 
 } // namespace pr_impl

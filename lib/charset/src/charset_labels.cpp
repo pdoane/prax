@@ -4,7 +4,7 @@
 
 #include "charset/src/charset_labels.h"
 
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 
 namespace pr_impl {
 namespace {
@@ -188,15 +188,13 @@ constexpr uint16_t kCharsetNameAt[] = {
 
 PrCharset charsetOfLabel(PrStringView label) {
     uint64_t word;
-    uint64_t hash = nameHashLower(label.data, label.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t index = kCharsetLabelSlot[(uint32_t(hash)
-        + kCharsetLabelDisplace[(hash >> 32) & 127u] * (uint32_t(hash >> 32) | 1))
-        & 255u];
-    return nameEqualsLower(nameAt(kCharsetLabelBlob, kCharsetLabelAt, index), label, word) ? kCharsetOfLabel[index] : PrCharset_None;
+    uint64_t hash = perfectHashLower(label.data, label.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t index = kCharsetLabelSlot[perfectHashSlot(hash, kCharsetLabelDisplace, 127u, 255u)];
+    return perfectHashEqualsLower(perfectHashText(kCharsetLabelBlob, kCharsetLabelAt, index), label, word) ? kCharsetOfLabel[index] : PrCharset_None;
 }
 
 PrStringView charsetName(PrCharset charset) {
-    return nameAt(kCharsetNameBlob, kCharsetNameAt, charset);
+    return perfectHashText(kCharsetNameBlob, kCharsetNameAt, charset);
 }
 
 } // namespace pr_impl

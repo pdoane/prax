@@ -14,7 +14,7 @@ import re
 import sys
 
 from tools.gen.gen_common import ROOT, banner, enum_members, table, write
-from tools.gen.name_table import Blob, NameTable
+from tools.gen.perfect_hash import Blob, PerfectHash
 
 # The attributes of SVG2/attindex.html whose values interpolate, with their animation types
 # (svg-animations/#Animatable). An attribute that is not here animates discretely. None is no initial value.
@@ -384,7 +384,7 @@ def emit_attributes(source, include, generated):
     words = [""] + [keyword_of(entry)[0] for _, entry in spelled]
     word_salts = [0] + [keywords.index(name) + 1 for name, _ in spelled]
     word_values = [0] + [ENUMERATIONS[name][1].index(entry) + 1 for name, entry in spelled]
-    word_table = NameTable("kSvgKeywordWord", words, lower=False, salts=word_salts)
+    word_table = PerfectHash("kSvgKeywordWord", words, lower=False, salts=word_salts)
     word_blob = Blob("kSvgKeywordName", [""] + [keyword_of(entry)[0] for name in keywords
                                                 for entry in ENUMERATIONS[name][1]])
     starts = [0]
@@ -393,7 +393,7 @@ def emit_attributes(source, include, generated):
         starts.append(at)
         at += len(ENUMERATIONS[name][1])
     starts.append(at)
-    attribute_table = NameTable("kSvgAttributeName", [""] + names, lower=False)
+    attribute_table = PerfectHash("kSvgAttributeName", [""] + names, lower=False)
     initials = Blob("kSvgTypedInitial", [row[3] or "" for row in rows])
     common = [("PrSvgAttribute_" + attribute_ident(name), "PrSvgValueType_" + kind) for name, kind in COMMON]
 
@@ -423,7 +423,7 @@ def emit_attributes(source, include, generated):
               "\n} // namespace pr_impl\n\nPR_ASSUME_NONNULL_END\n"]
     write(os.path.join(source, "svg_attribute.h"), header)
     count = "countOf(kSvgTypedKey)"
-    body = [generated, '\n#include "svg/src/svg_attribute.h"\n', '\n#include "pr/count_of.h"\n#include "pr/name_table.h"\n',
+    body = [generated, '\n#include "svg/src/svg_attribute.h"\n', '\n#include "pr/count_of.h"\n#include "pr/perfect_hash.h"\n',
             "\nnamespace pr_impl {\nnamespace {\n", attribute_table.tables(), initials.tables(),
             "\n// The typed attributes, by element and attribute: the tag's value times 65536, plus the attribute's.\n",
             table("constexpr uint32_t kSvgTypedKey[]", keys, 8),
@@ -484,7 +484,7 @@ def main():
     generated = banner(__file__, "SVG2's attribute index", "https://svgwg.org/svg2-draft/attindex.html")
 
     # Entry 0 of the attributes is none, which animates discretely and has no initial value.
-    attributes = NameTable("kSvgAnimateAttribute", [""] + [name for name, _, _, _ in ATTRIBUTES], lower=False)
+    attributes = PerfectHash("kSvgAnimateAttribute", [""] + [name for name, _, _, _ in ATTRIBUTES], lower=False)
     initials = Blob("kSvgAnimateInitial", [""] + [value or "" for _, _, _, value in ATTRIBUTES])
     stated = ["false"] + ["true" if value is not None else "false" for _, _, _, value in ATTRIBUTES]
 
@@ -498,7 +498,7 @@ def main():
               "\n} // namespace pr_impl\n\nPR_ASSUME_NONNULL_END\n"]
     write(os.path.join(source, "svg_animate_names.h"), header)
 
-    body = [generated, '\n#include "svg/src/svg_animate_names.h"\n', '\n#include "pr/name_table.h"\n',
+    body = [generated, '\n#include "svg/src/svg_animate_names.h"\n', '\n#include "pr/perfect_hash.h"\n',
             "\nnamespace pr_impl {\nnamespace {\n",
             attributes.tables(),
             table("constexpr PrSvgValueType kSvgAnimateTypes[]",

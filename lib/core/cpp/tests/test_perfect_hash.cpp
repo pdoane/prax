@@ -1,5 +1,5 @@
 #include "pr/ascii.h"
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 
 #include "tools/harness/test.h"
 
@@ -12,8 +12,8 @@ constexpr uint64_t kSeed = 0x9e3779b97f4a7c15ull;
 static_assert(bitCast<uint32_t>(1.0f) == 0x3f800000u);
 static_assert(bitCast<float>(0x3f800000u) == 1.0f);
 static_assert(loadUnaligned<uint64_t>(&"!abcdefgh"[1]) == 0x6867666564636261ull);
-static_assert(nameWordPart("abcdefg", 7) == 0x67666564636261ull);
-static_assert(nameHashLower("STYLE", 5, kSeed) == nameHash("style", 5, kSeed));
+static_assert(perfectHashWordPart("abcdefg", 7) == 0x67666564636261ull);
+static_assert(perfectHashLower("STYLE", 5, kSeed) == perfectHash("style", 5, kSeed));
 
 // Returns the bytes as a word, low byte first.
 uint64_t wordOf(const char* bytes, size_t size) {
@@ -32,18 +32,18 @@ using namespace pr_impl;
 TEST_CASE("constant and runtime name hashes agree across word boundaries") {
     constexpr char kText[] = "!CounterClockwiseContourIntegral;";
     constexpr uint64_t kHashes[] = {
-        nameHash(kText + 1, 0, kSeed), nameHash(kText + 1, 4, kSeed),
-        nameHash(kText + 1, 7, kSeed), nameHash(kText + 1, 8, kSeed),
-        nameHash(kText + 1, 9, kSeed), nameHash(kText + 1, 32, kSeed),
+        perfectHash(kText + 1, 0, kSeed), perfectHash(kText + 1, 4, kSeed),
+        perfectHash(kText + 1, 7, kSeed), perfectHash(kText + 1, 8, kSeed),
+        perfectHash(kText + 1, 9, kSeed), perfectHash(kText + 1, 32, kSeed),
     };
     constexpr size_t kSizes[] = {0, 4, 7, 8, 9, 32};
     char runtime[sizeof(kText)];
     for (size_t i = 0; i < sizeof(kText); ++i)
         runtime[i] = kText[i];
     for (size_t i = 0; i < 6; ++i)
-        CHECK(nameHash(runtime + 1, kSizes[i], kSeed) == kHashes[i]);
-    constexpr uint64_t kFolded = nameHashLower(kText + 1, 32, kSeed);
-    CHECK(nameHashLower(runtime + 1, 32, kSeed) == kFolded);
+        CHECK(perfectHash(runtime + 1, kSizes[i], kSeed) == kHashes[i]);
+    constexpr uint64_t kFolded = perfectHashLower(kText + 1, 32, kSeed);
+    CHECK(perfectHashLower(runtime + 1, 32, kSeed) == kFolded);
 }
 
 TEST_CASE("a folded word is every ASCII uppercase byte lowered, and nothing else") {
@@ -53,7 +53,7 @@ TEST_CASE("a folded word is every ASCII uppercase byte lowered, and nothing else
         for (uint32_t i = 0; i < 8; ++i)
             lowered[i] = prAsciiLower(text[i]);
         INFO("byte ", byte);
-        CHECK(nameFold(wordOf(text, 8)) == wordOf(lowered, 8));
+        CHECK(perfectHashFold(wordOf(text, 8)) == wordOf(lowered, 8));
     }
 }
 
@@ -61,7 +61,7 @@ TEST_CASE("a part word holds the bytes below eight and nothing above them") {
     const char* text = "abcdefg";
     for (size_t size = 0; size < 8; ++size) {
         INFO("size ", size);
-        CHECK(nameWordPart(text, size) == wordOf(text, size));
+        CHECK(perfectHashWordPart(text, size) == wordOf(text, size));
     }
 }
 
@@ -72,15 +72,15 @@ TEST_CASE("a part word reads no byte past the size it was given") {
         char* name = buffer + sizeof(buffer) - size;
         for (size_t i = 0; i < size; ++i)
             name[i] = char('a' + i);
-        CHECK(nameWordPart(name, size) == wordOf(name, size));
+        CHECK(perfectHashWordPart(name, size) == wordOf(name, size));
     }
 }
 
 TEST_CASE("a mask covers the low bytes of a size and no others") {
-    CHECK(nameWordMask(0) == 0);
-    CHECK(nameWordMask(1) == 0xffull);
-    CHECK(nameWordMask(7) == 0x00ffffffffffffffull);
-    CHECK(nameWordMask(8) == ~uint64_t(0));
+    CHECK(perfectHashWordMask(0) == 0);
+    CHECK(perfectHashWordMask(1) == 0xffull);
+    CHECK(perfectHashWordMask(7) == 0x00ffffffffffffffull);
+    CHECK(perfectHashWordMask(8) == ~uint64_t(0));
 }
 
 TEST_CASE("a hash is the same however the name is read") {
@@ -92,18 +92,18 @@ TEST_CASE("a hash is the same however the name is read") {
     for (const char* name : names) {
         size_t size = PrStringView(name).size;
         uint64_t word;
-        uint64_t hash = nameHash(name, size, kSeed, &word);
+        uint64_t hash = perfectHash(name, size, kSeed, &word);
         INFO(name);
-        CHECK(hash == nameHash(name, size, kSeed));
+        CHECK(hash == perfectHash(name, size, kSeed));
         CHECK(word == wordOf(name, size < 8 ? size : 8));
     }
 }
 
 TEST_CASE("a folded hash is the same whatever case the name was written in") {
     uint64_t word;
-    CHECK(nameHashLower("DIV", 3, kSeed, &word) == nameHashLower("div", 3, kSeed, &word));
-    CHECK(nameHashLower("Border-Top-Left-Radius", 22, kSeed, &word) ==
-        nameHashLower("border-top-left-radius", 22, kSeed, &word));
+    CHECK(perfectHashLower("DIV", 3, kSeed, &word) == perfectHashLower("div", 3, kSeed, &word));
+    CHECK(perfectHashLower("Border-Top-Left-Radius", 22, kSeed, &word) ==
+        perfectHashLower("border-top-left-radius", 22, kSeed, &word));
 }
 
 TEST_CASE("a name the hash reached is compared against the text") {
@@ -115,17 +115,17 @@ TEST_CASE("a name the hash reached is compared against the text") {
     PrStringView annotation = {blob + 12, 14};
 
     uint64_t word;
-    nameHash("div", 3, kSeed, &word);
-    CHECK(nameEquals(div, "div", word));
-    CHECK(!nameEquals(a, "div", word));
-    CHECK(!nameEquals(path, "div", word));
+    perfectHash("div", 3, kSeed, &word);
+    CHECK(perfectHashEquals(div, "div", word));
+    CHECK(!perfectHashEquals(a, "div", word));
+    CHECK(!perfectHashEquals(path, "div", word));
 
-    nameHash("textPath", 8, kSeed, &word);
-    CHECK(nameEquals(path, "textPath", word));
+    perfectHash("textPath", 8, kSeed, &word);
+    CHECK(perfectHashEquals(path, "textPath", word));
 
-    nameHash("annotation-xml", 14, kSeed, &word);
-    CHECK(nameEquals(annotation, "annotation-xml", word));
-    CHECK(!nameEquals(annotation, "annotation-xmm", word));
+    perfectHash("annotation-xml", 14, kSeed, &word);
+    CHECK(perfectHashEquals(annotation, "annotation-xml", word));
+    CHECK(!perfectHashEquals(annotation, "annotation-xmm", word));
 }
 
 TEST_CASE("a folded comparison answers what asciiEqualsFold answers") {
@@ -136,36 +136,36 @@ TEST_CASE("a folded comparison answers what asciiEqualsFold answers") {
     PrStringView h1 = {blob + 9, 2};
 
     uint64_t word;
-    nameHashLower("FONT-FACE", 9, kSeed, &word);
-    CHECK(nameEqualsLower(face, "FONT-FACE", word));
+    perfectHashLower("FONT-FACE", 9, kSeed, &word);
+    CHECK(perfectHashEqualsLower(face, "FONT-FACE", word));
 
-    nameHashLower("font\rface", 9, kSeed, &word);
-    CHECK(!nameEqualsLower(face, "font\rface", word));
+    perfectHashLower("font\rface", 9, kSeed, &word);
+    CHECK(!perfectHashEqualsLower(face, "font\rface", word));
     CHECK(!prAsciiEqualsFold("font\rface", face));
 
-    nameHashLower("h\x11", 2, kSeed, &word);
-    CHECK(!nameEqualsLower(h1, "h\x11", word));
+    perfectHashLower("h\x11", 2, kSeed, &word);
+    CHECK(!perfectHashEqualsLower(h1, "h\x11", word));
     CHECK(!prAsciiEqualsFold("h\x11", h1));
 
-    nameHashLower("H1", 2, kSeed, &word);
-    CHECK(nameEqualsLower(h1, "H1", word));
+    perfectHashLower("H1", 2, kSeed, &word);
+    CHECK(perfectHashEqualsLower(h1, "H1", word));
 }
 
 TEST_CASE("a text of another length is not the name") {
     const char blob[] = "div" "\0\0\0\0\0\0\0\0";
     PrStringView div = {blob, 3};
     uint64_t word;
-    nameHash("di", 2, kSeed, &word);
-    CHECK(!nameEquals(div, "di", word));
-    nameHash("divs", 4, kSeed, &word);
-    CHECK(!nameEquals(div, "divs", word));
+    perfectHash("di", 2, kSeed, &word);
+    CHECK(!perfectHashEquals(div, "di", word));
+    perfectHash("divs", 4, kSeed, &word);
+    CHECK(!perfectHashEquals(div, "divs", word));
 }
 
 TEST_CASE("a blob hands back the text an index names") {
     const char blob[] = "a" "div" "span" "\0\0\0\0\0\0\0\0";
     const uint8_t at[] = {0, 1, 4, 8};
-    CHECK(nameAt(blob, at, 0).size == 1);
-    CHECK(nameAt(blob, at, 1).data == blob + 1);
-    CHECK(nameAt(blob, at, 1).size == 3);
-    CHECK(nameAt(blob, at, 2).size == 4);
+    CHECK(perfectHashText(blob, at, 0).size == 1);
+    CHECK(perfectHashText(blob, at, 1).data == blob + 1);
+    CHECK(perfectHashText(blob, at, 1).size == 3);
+    CHECK(perfectHashText(blob, at, 2).size == 4);
 }

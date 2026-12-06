@@ -7,7 +7,7 @@
 #include "pr/dom.h"
 #include "pr/hash_index.h"
 #include "pr/layout_tree.h"
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 #include "pr/raw_array.h"
 #include "pr/texture.h"
 #include "pr/url.h"

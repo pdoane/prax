@@ -8,7 +8,7 @@ import os
 import sys
 
 from tools.gen import gen_common
-from tools.gen import name_table
+from tools.gen import perfect_hash
 from tools.gen.gen_common import namespaced, table, write
 
 # The legacy code of each error name, spelled as the constant in webidl.h. The table gives the other names no code.
@@ -69,9 +69,9 @@ def main():
             "%s webidlErrorCode(PrStringView name);\n" % typedef]
     write(os.path.join(source, "webidl_error.h"), namespaced(head, body))
 
-    lookup = name_table.NameTable("kWebidlErrorName", [""] + names, lower=False)
+    lookup = perfect_hash.PerfectHash("kWebidlErrorName", [""] + names, lower=False)
     head = [banner, '\n#include "webidl/src/webidl_error.h"\n',
-            '\n#include "pr/name_table.h"\n']
+            '\n#include "pr/perfect_hash.h"\n']
     body = ["namespace {\n", lookup.tables(),
             table("constexpr %s kWebidlErrorCode[]" % typedef, codes, 1,
                   ["the empty name"] + names),

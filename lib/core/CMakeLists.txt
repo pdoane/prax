@@ -245,7 +245,7 @@ if (PR_DEVELOP)
         cpp/tests/test_hash_index.cpp
         cpp/tests/test_map.cpp
         cpp/tests/test_min_max.cpp
-        cpp/tests/test_name_table.cpp
+        cpp/tests/test_perfect_hash.cpp
         cpp/tests/test_number_list.cpp
         cpp/tests/test_print.cpp
         cpp/tests/test_search.cpp

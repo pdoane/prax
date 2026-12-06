@@ -3,7 +3,7 @@
 
 #include "css/src/css_property.h"
 
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -5996,16 +5996,14 @@ extern const CssKeywordFormRun kCssPropertyKeywordForms[PrCssProperty_Count] = {
 };
 
 PrStringView cssPropertyName(PrCssProperty property) {
-    return nameAt(kCssPropertyBlob, kCssPropertyAt, property);
+    return perfectHashText(kCssPropertyBlob, kCssPropertyAt, property);
 }
 
 PrCssProperty cssPropertyFromText(PrStringView text) {
     uint64_t word;
-    uint64_t hash = nameHashLower(text.data, text.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t property = kCssPropertySlot[(uint32_t(hash)
-        + kCssPropertyDisplace[(hash >> 32) & 255u] * (uint32_t(hash >> 32) | 1))
-        & 1023u];
-    return nameEqualsLower(cssPropertyName(PrCssProperty(property)), text, word)
+    uint64_t hash = perfectHashLower(text.data, text.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t property = kCssPropertySlot[perfectHashSlot(hash, kCssPropertyDisplace, 255u, 1023u)];
+    return perfectHashEqualsLower(cssPropertyName(PrCssProperty(property)), text, word)
         ? PrCssProperty(property) : PrCssProperty_Count;
 }
 
@@ -9023,7 +9021,7 @@ extern const PrCssProperty kCssPropertyRuns[] = {
 };
 
 PrStringView cssPropertyInitial(PrCssProperty property) {
-    PrStringView text = nameAt(kCssPropertyInitialBlob, kCssPropertyInitialAt, property);
+    PrStringView text = perfectHashText(kCssPropertyInitialBlob, kCssPropertyInitialAt, property);
     return text.size != 0 ? text : PrStringView{};
 }
 

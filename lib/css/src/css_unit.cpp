@@ -5,7 +5,7 @@
 
 #include "pr/count_of.h"
 #include "pr/float.h"
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -247,11 +247,9 @@ static_assert(5 <= kCssUnitMaxLength);
 
 PrCssUnit cssUnitFromText(PrStringView text) {
     uint64_t word;
-    uint64_t hash = nameHashLower(text.data, text.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t unit = kCssUnitSlot[(uint32_t(hash)
-        + kCssUnitDisplace[(hash >> 32) & 63u] * (uint32_t(hash >> 32) | 1))
-        & 63u];
-    return nameEqualsLower(nameAt(kCssUnitBlob, kCssUnitAt, unit), text, word)
+    uint64_t hash = perfectHashLower(text.data, text.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t unit = kCssUnitSlot[perfectHashSlot(hash, kCssUnitDisplace, 63u, 63u)];
+    return perfectHashEqualsLower(perfectHashText(kCssUnitBlob, kCssUnitAt, unit), text, word)
         ? PrCssUnit(PrCssUnit_Em + unit) : PrCssUnit_Unknown;
 }
 

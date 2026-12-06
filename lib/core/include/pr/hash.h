@@ -3,7 +3,7 @@
 // wyhash - https://github.com/wangyi-fudan/wyhash
 //
 // The hash is for keys of an open set, such as the interned strings or cache keys that a hash index looks up. A fixed
-// set of names uses a perfect hash instead (name_table.h).
+// set of names uses a perfect hash instead (perfect_hash.h).
 
 #pragma once
 

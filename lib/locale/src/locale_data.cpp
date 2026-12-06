@@ -4,7 +4,7 @@
 #include "locale/src/locale_data.h"
 
 #include "pr/count_of.h"
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 #include "pr/search.h"
 
 namespace pr_impl {
@@ -6243,7 +6243,7 @@ const PrStringView* quoteSets() {
         static PrStringView views[countOf(kQuoteSet)][4];
         for (uint32_t set = 0; set < countOf(kQuoteSet); ++set) {
             for (uint32_t mark = 0; mark < 4; ++mark)
-                views[set][mark] = nameAt(kQuoteMarkBlob, kQuoteMarkAt, kQuoteSet[set][mark]);
+                views[set][mark] = perfectHashText(kQuoteMarkBlob, kQuoteMarkAt, kQuoteSet[set][mark]);
         }
         return &views[0][0];
     }();
@@ -6751,20 +6751,16 @@ extern const PrLocale kSystemQualifier[] = {
 
 PrLanguage languageFromSubtag(PrStringView subtag) {
     uint64_t word;
-    uint64_t hash = nameHashLower(subtag.data, subtag.size, 0x326b6ac778cbb843ull, &word);
-    uint32_t index = kLanguageNameSlot[(uint32_t(hash)
-        + kLanguageNameDisplace[(hash >> 32) & 4095u] * (uint32_t(hash >> 32) | 1))
-        & 16383u];
-    return nameEqualsLower(nameAt(kLanguageNameBlob, kLanguageNameAt, index), subtag, word) ? PrLanguage(kLanguageValue[index]) : PrLanguage_None;
+    uint64_t hash = perfectHashLower(subtag.data, subtag.size, 0x326b6ac778cbb843ull, &word);
+    uint32_t index = kLanguageNameSlot[perfectHashSlot(hash, kLanguageNameDisplace, 4095u, 16383u)];
+    return perfectHashEqualsLower(perfectHashText(kLanguageNameBlob, kLanguageNameAt, index), subtag, word) ? PrLanguage(kLanguageValue[index]) : PrLanguage_None;
 }
 
 bool languageFromExtlang(PrStringView subtag, PrLanguage* prefix) {
     uint64_t word;
-    uint64_t hash = nameHashLower(subtag.data, subtag.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t index = kExtlangNameSlot[(uint32_t(hash)
-        + kExtlangNameDisplace[(hash >> 32) & 127u] * (uint32_t(hash >> 32) | 1))
-        & 511u];
-    if (index == 0 || !nameEqualsLower(nameAt(kExtlangNameBlob, kExtlangNameAt, index), subtag, word))
+    uint64_t hash = perfectHashLower(subtag.data, subtag.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t index = kExtlangNameSlot[perfectHashSlot(hash, kExtlangNameDisplace, 127u, 511u)];
+    if (index == 0 || !perfectHashEqualsLower(perfectHashText(kExtlangNameBlob, kExtlangNameAt, index), subtag, word))
         return false;
     *prefix = kExtlangPrefix[index];
     return true;
@@ -6772,11 +6768,9 @@ bool languageFromExtlang(PrStringView subtag, PrLanguage* prefix) {
 
 bool scriptFromCode(PrStringView code, PrScript* script) {
     uint64_t word;
-    uint64_t hash = nameHashLower(code.data, code.size, 0x326b6ac778cbb843ull, &word);
-    uint32_t index = kScriptNameSlot[(uint32_t(hash)
-        + kScriptNameDisplace[(hash >> 32) & 63u] * (uint32_t(hash >> 32) | 1))
-        & 255u];
-    if (!nameEqualsLower(nameAt(kScriptNameBlob, kScriptNameAt, index), code, word))
+    uint64_t hash = perfectHashLower(code.data, code.size, 0x326b6ac778cbb843ull, &word);
+    uint32_t index = kScriptNameSlot[perfectHashSlot(hash, kScriptNameDisplace, 63u, 255u)];
+    if (!perfectHashEqualsLower(perfectHashText(kScriptNameBlob, kScriptNameAt, index), code, word))
         return false;
     *script = PrScript(index);
     return true;
@@ -6784,22 +6778,18 @@ bool scriptFromCode(PrStringView code, PrScript* script) {
 
 PrRegion regionFromSubtag(PrStringView subtag) {
     uint64_t word;
-    uint64_t hash = nameHashLower(subtag.data, subtag.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t index = kRegionNameSlot[(uint32_t(hash)
-        + kRegionNameDisplace[(hash >> 32) & 127u] * (uint32_t(hash >> 32) | 1))
-        & 511u];
-    return nameEqualsLower(nameAt(kRegionNameBlob, kRegionNameAt, index), subtag, word) ? PrRegion(kRegionValue[index]) : PrRegion_None;
+    uint64_t hash = perfectHashLower(subtag.data, subtag.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t index = kRegionNameSlot[perfectHashSlot(hash, kRegionNameDisplace, 127u, 511u)];
+    return perfectHashEqualsLower(perfectHashText(kRegionNameBlob, kRegionNameAt, index), subtag, word) ? PrRegion(kRegionValue[index]) : PrRegion_None;
 }
 
 bool localeWholeTagReplacement(PrStringView tag, PrStringView* replacement) {
     uint64_t word;
-    uint64_t hash = nameHashLower(tag.data, tag.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t index = kWholeTagNameSlot[(uint32_t(hash)
-        + kWholeTagNameDisplace[(hash >> 32) & 15u] * (uint32_t(hash >> 32) | 1))
-        & 63u];
-    if (index == 0 || !nameEqualsLower(nameAt(kWholeTagNameBlob, kWholeTagNameAt, index), tag, word))
+    uint64_t hash = perfectHashLower(tag.data, tag.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t index = kWholeTagNameSlot[perfectHashSlot(hash, kWholeTagNameDisplace, 15u, 63u)];
+    if (index == 0 || !perfectHashEqualsLower(perfectHashText(kWholeTagNameBlob, kWholeTagNameAt, index), tag, word))
         return false;
-    *replacement = nameAt(kWholeTagReplacementBlob, kWholeTagReplacementAt, index);
+    *replacement = perfectHashText(kWholeTagReplacementBlob, kWholeTagReplacementAt, index);
     return true;
 }
 
@@ -6814,15 +6804,15 @@ PrLocale localeLikelySubtags(PrLocale key) {
 }
 
 PrStringView languageSubtag(PrLanguage language) {
-    return nameAt(kLanguageNameBlob, kLanguageNameAt, language);
+    return perfectHashText(kLanguageNameBlob, kLanguageNameAt, language);
 }
 
 PrStringView scriptCode(PrScript script) {
-    return nameAt(kScriptCodeBlob, kScriptCodeAt, script);
+    return perfectHashText(kScriptCodeBlob, kScriptCodeAt, script);
 }
 
 PrStringView regionSubtag(PrRegion region) {
-    return nameAt(kRegionCodeBlob, kRegionCodeAt, region);
+    return perfectHashText(kRegionCodeBlob, kRegionCodeAt, region);
 }
 
 void languageSystems(PrLanguage language, uint32_t* first, uint32_t* end) {

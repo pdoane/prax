@@ -4,7 +4,7 @@
 #include "svg/src/svg_attribute.h"
 
 #include "pr/count_of.h"
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 
 namespace pr_impl {
 namespace {
@@ -558,7 +558,7 @@ bool svgTypedAttribute(PrDomTag tag, PrSvgAttribute attribute, SvgTypedAttribute
             high = middle;
     }
     if (low < countOf(kSvgTypedKey) && kSvgTypedKey[low] == key) {
-        out->initial = kSvgTypedStated[low] ? nameAt(kSvgTypedInitialBlob, kSvgTypedInitialAt, low) : PrStringView{nullptr, 0};
+        out->initial = kSvgTypedStated[low] ? perfectHashText(kSvgTypedInitialBlob, kSvgTypedInitialAt, low) : PrStringView{nullptr, 0};
         out->type = kSvgTypedType[low];
         out->axis = kSvgTypedAxis[low];
         out->keywords = kSvgTypedKeywords[low];
@@ -576,16 +576,14 @@ bool svgTypedAttribute(PrDomTag tag, PrSvgAttribute attribute, SvgTypedAttribute
 
 uint8_t svgKeywordValue(SvgKeywords keywords, PrStringView text) {
     uint64_t word;
-    uint64_t hash = nameHash(text.data, text.size, 0xc5a49d04a6bab236ull, &word);
-    hash = nameMix(hash ^ uint64_t(keywords));
-    uint32_t index = kSvgKeywordWordSlot[(uint32_t(hash)
-        + kSvgKeywordWordDisplace[(hash >> 32) & 31u] * (uint32_t(hash >> 32) | 1))
-        & 127u];
-    if (index == 0 || !nameEquals(nameAt(kSvgKeywordWordBlob, kSvgKeywordWordAt, index), text, word))
+    uint64_t hash = perfectHash(text.data, text.size, 0xc5a49d04a6bab236ull, &word);
+    hash = perfectHashMix(hash ^ uint64_t(keywords));
+    uint32_t index = kSvgKeywordWordSlot[perfectHashSlot(hash, kSvgKeywordWordDisplace, 31u, 127u)];
+    if (index == 0 || !perfectHashEquals(perfectHashText(kSvgKeywordWordBlob, kSvgKeywordWordAt, index), text, word))
         return 0;
     // Two enumerations can share a keyword, so the entry must be of this one.
     uint8_t value = kSvgKeywordWordValue[index];
-    PrStringView found = nameAt(kSvgKeywordNameBlob, kSvgKeywordNameAt, kSvgKeywordStart[keywords] + value - 1);
+    PrStringView found = perfectHashText(kSvgKeywordNameBlob, kSvgKeywordNameAt, kSvgKeywordStart[keywords] + value - 1);
     return found == text ? value : 0;
 }
 
@@ -593,7 +591,7 @@ PrStringView svgKeywordName(SvgKeywords keywords, uint8_t value) {
     uint32_t at = kSvgKeywordStart[keywords] + value - 1;
     if (value == 0 || at >= kSvgKeywordStart[keywords + 1])
         return PrStringView{};
-    return nameAt(kSvgKeywordNameBlob, kSvgKeywordNameAt, at);
+    return perfectHashText(kSvgKeywordNameBlob, kSvgKeywordNameAt, at);
 }
 
 uint8_t svgKeywordCount(SvgKeywords keywords) {
@@ -609,14 +607,12 @@ using namespace pr_impl;
 PrStringView prSvgAttributeName(PrSvgAttribute attribute) {
     if (attribute == PrSvgAttribute_Unknown || attribute >= PrSvgAttribute_Count)
         return PrStringView{nullptr, 0};
-    return nameAt(kSvgAttributeNameBlob, kSvgAttributeNameAt, attribute);
+    return perfectHashText(kSvgAttributeNameBlob, kSvgAttributeNameAt, attribute);
 }
 
 PrSvgAttribute prSvgAttributeFromName(PrStringView name) {
     uint64_t word;
-    uint64_t hash = nameHash(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t index = kSvgAttributeNameSlot[(uint32_t(hash)
-        + kSvgAttributeNameDisplace[(hash >> 32) & 63u] * (uint32_t(hash >> 32) | 1))
-        & 127u];
-    return index != 0 && nameEquals(nameAt(kSvgAttributeNameBlob, kSvgAttributeNameAt, index), name, word) ? PrSvgAttribute(index) : PrSvgAttribute(PrSvgAttribute_Unknown);
+    uint64_t hash = perfectHash(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t index = kSvgAttributeNameSlot[perfectHashSlot(hash, kSvgAttributeNameDisplace, 63u, 127u)];
+    return index != 0 && perfectHashEquals(perfectHashText(kSvgAttributeNameBlob, kSvgAttributeNameAt, index), name, word) ? PrSvgAttribute(index) : PrSvgAttribute(PrSvgAttribute_Unknown);
 }

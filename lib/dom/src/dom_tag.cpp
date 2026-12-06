@@ -3,7 +3,7 @@
 
 #include "dom/src/dom_tag.h"
 
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -183,20 +183,18 @@ constexpr uint16_t kDomTagUpperAt[] = {
 } // namespace
 
 PrStringView domTagName(PrDomTag tag) {
-    return nameAt(kDomTagBlob, kDomTagAt, tag);
+    return perfectHashText(kDomTagBlob, kDomTagAt, tag);
 }
 
 PrStringView domTagUpperName(PrDomTag tag) {
-    return nameAt(kDomTagUpperBlob, kDomTagUpperAt, tag);
+    return perfectHashText(kDomTagUpperBlob, kDomTagUpperAt, tag);
 }
 
 PrDomTag domTagFromText(PrStringView text) {
     uint64_t word;
-    uint64_t hash = nameHash(text.data, text.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t tag = kDomTagSlot[(uint32_t(hash)
-        + kDomTagDisplace[(hash >> 32) & 127u] * (uint32_t(hash >> 32) | 1))
-        & 511u];
-    return nameEquals(domTagName(PrDomTag(tag)), text, word) ? PrDomTag(tag) : PrDomTag_Unknown;
+    uint64_t hash = perfectHash(text.data, text.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t tag = kDomTagSlot[perfectHashSlot(hash, kDomTagDisplace, 127u, 511u)];
+    return perfectHashEquals(domTagName(PrDomTag(tag)), text, word) ? PrDomTag(tag) : PrDomTag_Unknown;
 }
 
 const uint64_t kDomTagsHtmlBoxes[kDomTagWords] = {

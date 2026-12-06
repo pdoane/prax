@@ -3,7 +3,7 @@
 #include "pr/ascii.h"
 #include "pr/charset.h"
 #include "pr/memory.h"
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 #include "pr/string_ops.h"
 #include "pr/url.h"
 
@@ -412,7 +412,7 @@ void cssStyleBlockUpdate(PrDomElement* element, DomInsertedBy by) {
     CssRoot* cache = cssDocumentRoot(document);
     PrRawString text = domChildTextContent(element);
     PrStringView view = prRawStringView(&text);
-    uint64_t hash = nameHash(view.data, view.size, kSheetCacheSeed);
+    uint64_t hash = perfectHash(view.data, view.size, kSheetCacheSeed);
     CssSheetData* data = cachedSheet(cache, view, hash);
     PrCssStyleSheet* sheet = cssStyleSheetCreate(data != nullptr ? data : cssSheetDataCreate());
     if (data == nullptr) {

@@ -15,7 +15,7 @@ import os
 import sys
 
 from tools.gen import gen_common
-from tools.gen import name_table
+from tools.gen import perfect_hash
 from tools.gen.gen_common import namespaced, table, write
 
 
@@ -170,10 +170,10 @@ def emit_source(path, names):
     """Writes the table of references and the lookup that pr/html_entity.h declares. The header states the lengths of
     the longest names by hand, and the source asserts that they are the lengths of the names it holds."""
     legacy = [name for name in names if not name.endswith(";")]
-    head = [ENTITIES_BANNER, '\n#include "pr/html_entity.h"\n', '\n#include "pr/name_table.h"\n']
+    head = [ENTITIES_BANNER, '\n#include "pr/html_entity.h"\n', '\n#include "pr/perfect_hash.h"\n']
 
-    entity = name_table.NameTable("kEntity", list(names), lower=False)
-    values = name_table.Blob("kValue", [names[name] for name in names])
+    entity = perfect_hash.PerfectHash("kEntity", list(names), lower=False)
+    values = perfect_hash.Blob("kValue", [names[name] for name in names])
     body = ["\nstatic_assert(kPrHtmlEntityMaxLength == %d);\n" % max(len(n) for n in names),
             "static_assert(kPrHtmlEntityMaxLegacyLength == %d);\n" % max(len(n) for n in legacy),
             "\nnamespace {\n", entity.tables(), values.tables(), "\n} // namespace\n"]
@@ -206,19 +206,19 @@ def emit_adjust_header(path):
 
 def emit_adjust_source(path, tags):
     head = [PARSING_BANNER, '\n#include "html/src/html_adjust.h"\n',
-            '\n#include "pr/name_table.h"\n']
+            '\n#include "pr/perfect_hash.h"\n']
 
     respelled = [(lowered, cased, "PrDomNamespace_Svg") for lowered, cased in ADJUST_SVG.items()]
     respelled += [(lowered, cased, "PrDomNamespace_MathMl") for lowered,
                   cased in ADJUST_MATHML.items()]
 
-    attribute = name_table.NameTable("kAttribute", [lowered for lowered, _, _ in respelled],
+    attribute = perfect_hash.PerfectHash("kAttribute", [lowered for lowered, _, _ in respelled],
                                      lower=False)
-    spelling = name_table.Blob("kSpelling", [cased for _, cased, _ in respelled])
-    tag = name_table.NameTable("kTag", list(tags), lower=False)
-    tag_spelling = name_table.Blob("kTagSpelling", list(tags.values()))
-    prefixed = name_table.NameTable("kPrefixed", list(FOREIGN), lower=False)
-    local = name_table.Blob("kLocal", [local for _, local in FOREIGN.values()])
+    spelling = perfect_hash.Blob("kSpelling", [cased for _, cased, _ in respelled])
+    tag = perfect_hash.PerfectHash("kTag", list(tags), lower=False)
+    tag_spelling = perfect_hash.Blob("kTagSpelling", list(tags.values()))
+    prefixed = perfect_hash.PerfectHash("kPrefixed", list(FOREIGN), lower=False)
+    local = perfect_hash.Blob("kLocal", [local for _, local in FOREIGN.values()])
 
     body = ["namespace {\n",
             attribute.tables(), spelling.tables(),

@@ -5,9 +5,9 @@
 #include "pr/alloc.h"
 #include "pr/ascii.h"
 #include "pr/float.h"
-#include "pr/name_table.h"
 #include "pr/number_list.h"
 #include "pr/path_data.h"
+#include "pr/perfect_hash.h"
 #include "pr/string_ops.h"
 #include "pr/utf8.h"
 
@@ -485,7 +485,7 @@ const SvgFont* svgDocumentFontsLoad(SvgDocumentFonts* fonts, const PrDomElement*
 }
 
 uint32_t svgFontFamilyHash(PrStringView family) {
-    return uint32_t(nameHashLower(family.data, family.size, kNameSeed));
+    return uint32_t(perfectHashLower(family.data, family.size, kPerfectHashSeed));
 }
 
 bool svgParseUnicodeRange(PrStringView text, RawArray<PrFontCodePointRange>* out) {

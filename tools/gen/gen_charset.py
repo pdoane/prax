@@ -12,7 +12,7 @@ import os
 import re
 
 from tools.gen.gen_common import ROOT, banner, bitset, enum_members, table, write
-from tools.gen.name_table import Blob, NameTable
+from tools.gen.perfect_hash import Blob, PerfectHash
 
 SOURCE = os.path.join(ROOT, "third_party", "encoding")
 SPEC = "https://encoding.spec.whatwg.org/"
@@ -86,7 +86,7 @@ def main():
         for label in encoding["labels"]:
             labels.append(label)
             charsets.append(number)
-    lookup = NameTable("kCharsetLabel", [""] + labels, lower=True)
+    lookup = PerfectHash("kCharsetLabel", [""] + labels, lower=True)
     blob = Blob("kCharsetName", [""] + names)
 
     jis0208 = reverse(indexes["jis0208"])
@@ -162,7 +162,7 @@ def main():
               "\n} // namespace pr_impl\n\nPR_ASSUME_NONNULL_END\n"]
     write(os.path.join(source, "charset_labels.h"), labels)
 
-    body = [generated, '\n#include "charset/src/charset_labels.h"\n', '\n#include "pr/name_table.h"\n',
+    body = [generated, '\n#include "charset/src/charset_labels.h"\n', '\n#include "pr/perfect_hash.h"\n',
             "\nnamespace pr_impl {\nnamespace {\n", lookup.tables(),
             table("constexpr PrCharset kCharsetOfLabel[]", ["PrCharset_None"]
                   + ["PrCharset_" + ident(names[number - 1]) for number in charsets], 4),

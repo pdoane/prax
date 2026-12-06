@@ -4,7 +4,7 @@
 #include "css/src/css_keyword.h"
 
 #include "pr/bitset.h"
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -552,26 +552,22 @@ constexpr uint64_t kCssFontFormatStringVariations[bitsetWords(9)] = {
 } // namespace
 
 PrStringView cssKeywordName(PrCssKeyword keyword) {
-    return nameAt(kCssKeywordBlob, kCssKeywordAt, keyword);
+    return perfectHashText(kCssKeywordBlob, kCssKeywordAt, keyword);
 }
 
 PrCssKeyword cssKeywordFromText(PrStringView text) {
     uint64_t word;
-    uint64_t hash = nameHashLower(text.data, text.size, 0x326b6ac778cbb843ull, &word);
-    uint32_t keyword = kCssKeywordSlot[(uint32_t(hash)
-        + kCssKeywordDisplace[(hash >> 32) & 511u] * (uint32_t(hash >> 32) | 1))
-        & 2047u];
-    return nameEqualsLower(cssKeywordName(PrCssKeyword(keyword)), text, word)
+    uint64_t hash = perfectHashLower(text.data, text.size, 0x326b6ac778cbb843ull, &word);
+    uint32_t keyword = kCssKeywordSlot[perfectHashSlot(hash, kCssKeywordDisplace, 511u, 2047u)];
+    return perfectHashEqualsLower(cssKeywordName(PrCssKeyword(keyword)), text, word)
         ? PrCssKeyword(keyword) : PrCssKeyword_Unknown;
 }
 
 bool cssFontFormatFromString(PrStringView text, PrCssKeyword* format, bool* variations) {
     uint64_t word;
-    uint64_t hash = nameHash(text.data, text.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t index = kCssFontFormatStringSlot[(uint32_t(hash)
-        + kCssFontFormatStringDisplace[(hash >> 32) & 3u] * (uint32_t(hash >> 32) | 1))
-        & 15u];
-    if (!nameEquals(nameAt(kCssFontFormatStringBlob, kCssFontFormatStringAt, index), text, word))
+    uint64_t hash = perfectHash(text.data, text.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t index = kCssFontFormatStringSlot[perfectHashSlot(hash, kCssFontFormatStringDisplace, 3u, 15u)];
+    if (!perfectHashEquals(perfectHashText(kCssFontFormatStringBlob, kCssFontFormatStringAt, index), text, word))
         return false;
     *format = kCssFontFormatStringKeyword[index];
     *variations = bitsetTest(kCssFontFormatStringVariations, index);

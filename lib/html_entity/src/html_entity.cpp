@@ -3,7 +3,7 @@
 
 #include "pr/html_entity.h"
 
-#include "pr/name_table.h"
+#include "pr/perfect_hash.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -1489,13 +1489,11 @@ using namespace pr_impl;
 
 PrStringView prHtmlEntityMatch(PrStringView name) {
     uint64_t word;
-    uint64_t hash = nameHash(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
-    uint32_t index = kEntitySlot[(uint32_t(hash)
-        + kEntityDisplace[(hash >> 32) & 1023u] * (uint32_t(hash >> 32) | 1))
-        & 4095u];
-    if (!nameEquals(nameAt(kEntityBlob, kEntityAt, index), name, word))
+    uint64_t hash = perfectHash(name.data, name.size, 0xc5a49d04a6bab236ull, &word);
+    uint32_t index = kEntitySlot[perfectHashSlot(hash, kEntityDisplace, 1023u, 4095u)];
+    if (!perfectHashEquals(perfectHashText(kEntityBlob, kEntityAt, index), name, word))
         return PrStringView{};
-    return nameAt(kValueBlob, kValueAt, index);
+    return perfectHashText(kValueBlob, kValueAt, index);
 }
 
 PR_ASSUME_NONNULL_END
