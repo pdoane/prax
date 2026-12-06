@@ -1699,9 +1699,11 @@ void prTextureUpload(PrGpuDevice* device, const PrTextureSource* source, PrTextu
         }
         PrTextureView made{};
         if (status == PrStatus_Ok) {
+            // A provided texture larger than the source holds the picture in its top left.
             made = prTextureViewWhole(upload->device, upload->texture, upload->desc.alpha);
             made.format = upload->desc.format;
             made.ycbcr = upload->desc.ycbcr;
+            made.rect = PrRect{0, 0, float(upload->desc.extent.x), float(upload->desc.extent.y)};
         } else if (upload->texture.id != 0) {
             prGpuTextureRelease(upload->device, upload->texture);
         }

@@ -504,7 +504,9 @@ const PrTextureReadDesc* prTextureReadInfo(const PrTextureRead* read);
 void prTextureReadComplete(PrTextureRead* read, PrStatus status);
 
 // For a provider of textures. Completes a read into a texture with `texture`, a texture on the read's device that holds
-// the source's levels and layers, and passes the read the reference to it. The work that wrote it is submitted.
+// the source's levels and layers, and passes the read the reference to it. The work that wrote it is submitted. The
+// texture may be larger than the source's extent, as a video decoder's is, of whole macroblocks, and then holds the
+// picture in its top left.
 void prTextureReadCompleteTexture(PrTextureRead* read, PrGpuTexture texture);
 
 // ---------------------------------------------------------------------------------------------------------------------
