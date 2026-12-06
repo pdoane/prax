@@ -10,6 +10,8 @@
 
 #include "pr/base.h"
 #include "pr/byte_view.h"
+#include "pr/color_ycbcr.h"
+#include "pr/geom.h"
 #include "pr/status.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -180,6 +182,16 @@ PrStatus prMediaH264SpsParse(PrByteView nal, PrMediaH264Sps* out);
 // `sps`, the table of them by id, whose missing entries are null. Returns InvalidData if it is malformed or names no
 // sequence parameter set of the table, and NotSupported if it has slice groups.
 PrStatus prMediaH264PpsParse(PrByteView nal, const PrMediaH264Sps* PR_NULLABLE const* PR_NONNULL sps, PrMediaH264Pps* out);
+
+// Returns the extent of a sequence's pictures as they decode: whole macroblocks, of frames.
+PrUVec2 prMediaH264CodedExtent(const PrMediaH264Sps* sps);
+
+// Returns the extent that a sequence's pictures display at: their macroblocks less the cropping (itu-t-h264 7.4.2.1.1).
+PrUVec2 prMediaH264DisplayExtent(const PrMediaH264Sps* sps);
+
+// Returns how a sequence's samples convert to R'G'B', from its usability information. Unspecified coefficients are
+// those of the picture's era: BT.601 for standard definition, and BT.709 above it.
+PrColorYcbcr prMediaH264Ycbcr(const PrMediaH264Sps* sps);
 
 // Writes to `out` the scaling lists that a picture of `sps` and `pps` decodes with, by the fall-back rules (itu-t-h264
 // 7.4.2.1.1, 7.4.2.2): flat without matrices, and each list that a set leaves out from the list before it, the default

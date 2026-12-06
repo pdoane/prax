@@ -877,6 +877,50 @@ PrStatus prMediaH264PpsParse(PrByteView nal, const PrMediaH264Sps* PR_NULLABLE c
     return bits.failed ? PrStatus_InvalidData : PrStatus_Ok;
 }
 
+PrUVec2 prMediaH264CodedExtent(const PrMediaH264Sps* sps) {
+    uint32_t fieldRows = sps->frameMbsOnly ? 1 : 2;
+    return PrUVec2{uint32_t(sps->picWidthInMbs) * 16, fieldRows * sps->picHeightInMapUnits * 16};
+}
+
+PrUVec2 prMediaH264DisplayExtent(const PrMediaH264Sps* sps) {
+    PrUVec2 coded = prMediaH264CodedExtent(sps);
+    if (!sps->frameCropping)
+        return coded;
+    // The cropping counts in chroma samples, and in pairs of rows for a sequence of fields.
+    uint32_t fieldRows = sps->frameMbsOnly ? 1 : 2;
+    uint32_t unitX = 1;
+    uint32_t unitY = fieldRows;
+    if (!sps->separateColourPlane && sps->chromaFormatIdc != 0) {
+        unitX = sps->chromaFormatIdc == 3 ? 1 : 2;
+        unitY = (sps->chromaFormatIdc == 1 ? 2 : 1) * fieldRows;
+    }
+    uint64_t cropX = uint64_t(unitX) * (uint64_t(sps->frameCropLeftOffset) + sps->frameCropRightOffset);
+    uint64_t cropY = uint64_t(unitY) * (uint64_t(sps->frameCropTopOffset) + sps->frameCropBottomOffset);
+    if (cropX >= coded.x || cropY >= coded.y)
+        return coded;
+    return PrUVec2{coded.x - uint32_t(cropX), coded.y - uint32_t(cropY)};
+}
+
+PrColorYcbcr prMediaH264Ycbcr(const PrMediaH264Sps* sps) {
+    PrColorYcbcr ycbcr{
+        .bitDepth = sps->bitDepthLuma,
+        .subsamplingX = uint8_t(sps->chromaFormatIdc == 3 ? 0 : 1),
+        .subsamplingY = uint8_t(sps->chromaFormatIdc == 1 ? 1 : 0),
+    };
+    const PrMediaH264Vui& vui = sps->vui;
+    bool described = sps->vuiParametersPresent && vui.videoSignalTypePresent && vui.colourDescriptionPresent;
+    uint8_t matrix = described ? vui.matrixCoefficients : 2;
+    uint8_t primaries = described ? vui.colourPrimaries : 1;
+    bool full = sps->vuiParametersPresent && vui.videoSignalTypePresent && vui.videoFullRange;
+    if (matrix == 2)
+        matrix = prMediaH264DisplayExtent(sps).y > 576 ? 1 : 6;
+    if (!prColorYcbcrFromCicp(matrix, primaries, full, &ycbcr))
+        prColorYcbcrFromCicp(1, 1, full, &ycbcr);
+    uint8_t location = sps->vuiParametersPresent && vui.chromaLocInfoPresent ? vui.chromaSampleLocTypeTopField : 0;
+    ycbcr.siting = prColorChromaSitingFromCicp(location);
+    return ycbcr;
+}
+
 void prMediaH264ScalingLists(const PrMediaH264Sps* sps, const PrMediaH264Pps* pps, PrMediaH264ScalingLists* out) {
     PrMediaH264ScalingLists sequence;
     if (sps->scalingMatrixPresent)
