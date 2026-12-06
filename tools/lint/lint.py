@@ -720,6 +720,8 @@ WRAPPERS = {
         "CoreGraphics/CoreGraphics.h", "ImageIO/ImageIO.h"},
     "lib/media/backends/windows/src/media_windows.cpp": {"mfapi.h", "mferror.h", "mfidl.h", "mfreadwrite.h",
                                                          "objbase.h", "shlwapi.h", "windows.h"},
+    "lib/media/src/media_d3d12_video.cpp": {"d3d12.h", "d3d12video.h", "dxva.h", "windows.h"},
+    "lib/media/src/media_vulkan_video.cpp": {"vulkan/vulkan_core.h"},
     "lib/net/backends/sockets/src/net_sockets_platform_posix.cpp": {"errno.h", "fcntl.h", "netdb.h", "netinet/in.h",
                                                                     "netinet/tcp.h", "poll.h", "sys/socket.h",
                                                                     "unistd.h"},

@@ -251,7 +251,10 @@ TEST_CASE("d3d12 adopts an application's planar resource, and shaders read each 
     toRead.LayoutAfter = D3D12_BARRIER_LAYOUT_SHADER_RESOURCE;
     toRead.pResource = picture;
     toRead.Subresources.IndexOrFirstMipLevel = 0xffffffff;
-    D3D12_BARRIER_GROUP group{.Type = D3D12_BARRIER_TYPE_TEXTURE, .NumBarriers = 1, .pTextureBarriers = &toRead};
+    D3D12_BARRIER_GROUP group{};
+    group.Type = D3D12_BARRIER_TYPE_TEXTURE;
+    group.NumBarriers = 1;
+    group.pTextureBarriers = &toRead;
     app.list->Barrier(1, &group);
     PrGpuCommandsOptions options = prGpuCommandsOptionsDefault();
     PrGpuNativeCommands appCommands{.kind = PrGpuNativeCommandsKind_D3d12, .d3d12 = app.list};
