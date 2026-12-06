@@ -175,7 +175,7 @@ TEST_CASE("the Media Foundation codec reads a movie from memory and decodes the 
     REQUIRE(!bytes.isEmpty());
     PrMediaDecoder* decoder = nullptr;
     PrMediaInfo info{};
-    REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), PrMediaDecodeFlag_All, &decoder, &info) ==
+    REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), PrMediaDecodeFlag_All, nullptr, &decoder, &info) ==
         PrStatus_Ok);
     CHECK(info.hasVideo);
     CHECK(!info.hasAudio);
@@ -218,12 +218,12 @@ TEST_CASE("the Media Foundation codec reads a movie from memory and decodes the 
     // Bytes that are no container that Media Foundation reads are not supported, and a container's start is corrupt.
     Array<uint8_t> noise(256);
     prMemFill(noise.data(), 0x5a, noise.count());
-    CHECK(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(noise)), PrMediaDecodeFlag_All, &decoder, &info) ==
+    CHECK(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(noise)), PrMediaDecodeFlag_All, nullptr, &decoder, &info) ==
         PrStatus_NotSupported);
     CHECK(decoder == nullptr);
     Array<uint8_t> truncated;
     truncated.append(bytes.data(), 16);
-    CHECK(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(truncated)), PrMediaDecodeFlag_All, &decoder, &info) !=
+    CHECK(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(truncated)), PrMediaDecodeFlag_All, nullptr, &decoder, &info) !=
         PrStatus_Ok);
     CHECK(decoder == nullptr);
     prMediaCodecDestroy(codec);
@@ -238,7 +238,7 @@ TEST_CASE("the Media Foundation codec decodes for a thread in a single-threaded 
         const Array<uint8_t>& bytes = movie();
         PrMediaDecoder* decoder = nullptr;
         PrMediaInfo info{};
-        if (prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), PrMediaDecodeFlag_All, &decoder, &info) ==
+        if (prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), PrMediaDecodeFlag_All, nullptr, &decoder, &info) ==
                 PrStatus_Ok) {
             PrMediaFrame frame{};
             *static_cast<bool*>(context) = waitForFrame(decoder, 5.5 / kFramesPerSecond, &frame);

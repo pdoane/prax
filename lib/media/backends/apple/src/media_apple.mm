@@ -707,7 +707,9 @@ void decoderAudioWait(PrMediaDecoder* decoder, uint32_t frames) {
     prMediaAudioQueueWait(static_cast<AppleDecoder*>(decoder)->queue, frames);
 }
 
-PrStatus decoderCreate(PrMediaCodec*, PrBlob* blob, PrMediaDecodeFlags decodes,
+// VideoToolbox decodes into IOSurfaces whatever device draws the frames: a picture adopts its surface on the device
+// that reads it (pictureOf), so the decoder needs no device.
+PrStatus decoderCreate(PrMediaCodec*, PrBlob* blob, PrMediaDecodeFlags decodes, PrGpuDevice* PR_NULLABLE,
         PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
     @autoreleasepool {
         PrByteView bytes = prBlobBytes(blob);
@@ -1125,7 +1127,7 @@ void audioSampleFlush(PrMediaSampleDecoder* decoder) {
 }
 
 PrStatus sampleDecoderCreate(PrMediaCodec*, const PrMediaTrackInfo* track, uint32_t sampleRate, uint32_t channels,
-        PrMediaSampleDecoder* PR_NULLABLE* PR_NONNULL out) {
+        PrGpuDevice* PR_NULLABLE, PrMediaSampleDecoder* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
     if (track->kind == PrMediaTrackKind_Video) {
         PrStatus status = videoDecoderCreate(track, out);

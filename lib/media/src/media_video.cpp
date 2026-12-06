@@ -39,6 +39,7 @@ struct MediaVideo {
     PrMutex mutex;
     PrNotifier* notifier;               // of the source, which it notifies when a decoder decodes
     PrMediaCodec* codec;
+    PrGpuDevice* PR_NULLABLE device;    // that the decoders decode on (prMediaDecoderCreate)
     PrBlob* PR_NULLABLE blob;           // the resource, or null for a media source
     RawArray<PrMediaSourceBuffer*> buffers;
     PrUVec2 extent;                     // stored
@@ -60,9 +61,9 @@ bool openPosition(MediaVideo& v, MediaVideoPosition& p) {
     PrMediaDecoder* decoder = nullptr;
     PrStatus status = PrStatus_NotSupported;
     if (v.blob != nullptr)
-        status = prMediaDecoderCreate(v.codec, v.blob, PrMediaDecodeFlag_Frames, &decoder, &info);
+        status = prMediaDecoderCreate(v.codec, v.blob, PrMediaDecodeFlag_Frames, v.device, &decoder, &info);
     else
-        status = prMediaDecoderCreateFromSource(v.codec, v.buffers.data, v.buffers.count, PrMediaDecodeFlag_Frames,
+        status = prMediaDecoderCreateFromSource(v.codec, v.buffers.data, v.buffers.count, PrMediaDecodeFlag_Frames, v.device,
             &decoder, &info);
     if (status != PrStatus_Ok || !prMediaDecoderHasFrames(decoder)) {
         prMediaDecoderDestroy(decoder);
@@ -324,22 +325,26 @@ using namespace pr_impl;
 // The video is the state that it shares with its source.
 struct PrMediaVideo : MediaVideo {};
 
-PrMediaVideo* PR_NULLABLE prMediaVideoCreate(PrMediaCodec* codec, PrBlob* blob, const PrMediaInfo* info) {
+PrMediaVideo* PR_NULLABLE prMediaVideoCreate(PrMediaCodec* codec, PrBlob* blob, const PrMediaInfo* info,
+        PrGpuDevice* PR_NULLABLE device) {
     if (!info->hasVideo || info->videoExtent.x == 0 || info->videoExtent.y == 0)
         return nullptr;
     PrMediaVideo* v = allocZeroed<PrMediaVideo>();
     v->codec = codec;
+    v->device = device;
     prBlobRetain(blob);
     v->blob = blob;
     return videoCreate(v, info) ? v : nullptr;
 }
 
 PrMediaVideo* PR_NULLABLE prMediaVideoCreateFromSource(PrMediaCodec* codec,
-        PrMediaSourceBuffer* PR_NONNULL const* PR_NONNULL buffers, uint32_t count, const PrMediaInfo* info) {
+        PrMediaSourceBuffer* PR_NONNULL const* PR_NONNULL buffers, uint32_t count, const PrMediaInfo* info,
+        PrGpuDevice* PR_NULLABLE device) {
     if (!info->hasVideo || info->videoExtent.x == 0 || info->videoExtent.y == 0)
         return nullptr;
     PrMediaVideo* v = allocZeroed<PrMediaVideo>();
     v->codec = codec;
+    v->device = device;
     v->buffers.append(buffers, count);
     return videoCreate(v, info) ? v : nullptr;
 }

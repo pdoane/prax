@@ -421,7 +421,7 @@ TEST_CASE("the AVFoundation codec decodes a video track's frames one at a time, 
     CHECK(prMediaCodecSupportsSourceType(codec, "video/mp4; codecs=\"avc1.42E01E\"") == PrMediaSupport_Probably);
     CHECK(prMediaCodecSupportsSourceType(codec, "video/mp4; codecs=\"xyz1\"") == PrMediaSupport_No);
     PrMediaSampleDecoder* decoder = nullptr;
-    REQUIRE(codec->sampleDecoderCreateFn(codec, &video.track, 0, 0, &decoder) == PrStatus_Ok);
+    REQUIRE(codec->sampleDecoderCreateFn(codec, &video.track, 0, 0, nullptr, &decoder) == PrStatus_Ok);
     Decoded decoded;
     PrMediaSampleSink sink = sinkOf(&decoded);
     for (const PrMediaBufferedFrame& frame : video.frames)
@@ -451,7 +451,7 @@ TEST_CASE("the AVFoundation codec decodes an AAC track's frames one at a time, a
     REQUIRE(!audio.config.isEmpty());
     PrMediaCodec* codec = prMediaAppleCreate();
     PrMediaSampleDecoder* decoder = nullptr;
-    REQUIRE(codec->sampleDecoderCreateFn(codec, &audio.track, 48000, 1, &decoder) == PrStatus_Ok);
+    REQUIRE(codec->sampleDecoderCreateFn(codec, &audio.track, 48000, 1, nullptr, &decoder) == PrStatus_Ok);
     Decoded decoded;
     PrMediaSampleSink sink = sinkOf(&decoded);
     for (const PrMediaBufferedFrame& frame : audio.frames)
@@ -470,7 +470,7 @@ TEST_CASE("the AVFoundation codec decodes AAC at the rate asked for, and seeks i
     PrMediaCodec* codec = prMediaAppleCreate();
     PrMediaDecoder* decoder = nullptr;
     PrMediaInfo info{};
-    REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), PrMediaDecodeFlag_All, &decoder, &info) ==
+    REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), PrMediaDecodeFlag_All, nullptr, &decoder, &info) ==
         PrStatus_Ok);
     CHECK(info.hasAudio);
     CHECK(!info.hasVideo);
@@ -513,7 +513,7 @@ TEST_CASE("the AVFoundation codec makes a frame planes of Y'CbCr over its pixel 
     PrMediaCodec* codec = prMediaAppleCreate();
     PrMediaDecoder* decoder = nullptr;
     PrMediaInfo info{};
-    REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), PrMediaDecodeFlag_All, &decoder, &info) ==
+    REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), PrMediaDecodeFlag_All, nullptr, &decoder, &info) ==
         PrStatus_Ok);
     HeldFrame frame;
     REQUIRE(waitForFrame(decoder, 0, &frame));
@@ -562,7 +562,7 @@ TEST_CASE("the AVFoundation codec reads a movie from memory and decodes the fram
     CHECK(prMediaCodecSupportsType(codec, "text/plain") == PrMediaSupport_No);
     PrMediaDecoder* decoder = nullptr;
     PrMediaInfo info{};
-    REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), PrMediaDecodeFlag_All, &decoder, &info) ==
+    REQUIRE(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(bytes)), PrMediaDecodeFlag_All, nullptr, &decoder, &info) ==
         PrStatus_Ok);
     CHECK(info.hasVideo);
     CHECK(!info.hasAudio);
@@ -596,7 +596,7 @@ TEST_CASE("the AVFoundation codec reads a movie from memory and decodes the fram
     // Bytes that are no container that AVFoundation reads are not supported.
     Array<uint8_t> noise(256);
     prMemFill(noise.data(), 0x5a, noise.count());
-    CHECK(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(noise)), PrMediaDecodeFlag_All, &decoder, &info) ==
+    CHECK(prMediaDecoderCreate(codec, BlobRef::adopt(prBlobCopy(noise)), PrMediaDecodeFlag_All, nullptr, &decoder, &info) ==
         PrStatus_NotSupported);
     CHECK(decoder == nullptr);
     prMediaCodecDestroy(codec);
@@ -608,9 +608,9 @@ TEST_CASE("a video plays on several timelines at once, each on a decoder of its 
     PrMediaDecoder* decoder = nullptr;
     PrMediaInfo info{};
     BlobRef blob = BlobRef::adopt(prBlobCopy(bytes));
-    REQUIRE(prMediaDecoderCreate(codec, blob, PrMediaDecodeFlag_All, &decoder, &info) == PrStatus_Ok);
+    REQUIRE(prMediaDecoderCreate(codec, blob, PrMediaDecodeFlag_All, nullptr, &decoder, &info) == PrStatus_Ok);
     prMediaDecoderDestroy(decoder);
-    PrMediaVideo* video = prMediaVideoCreate(codec, blob, &info);
+    PrMediaVideo* video = prMediaVideoCreate(codec, blob, &info, nullptr);
     REQUIRE(video != nullptr);
     const PrTextureSource* source = prMediaVideoSource(video);
     CHECK(prTextureSourceChanges(source));

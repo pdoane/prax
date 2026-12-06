@@ -134,7 +134,8 @@ bool decoderFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out) {
     return true;
 }
 
-PrStatus decoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecodeFlags decodes,
+// The page's player decodes, and a native draw copies its frames to the device that reads them.
+PrStatus decoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecodeFlags decodes, PrGpuDevice* PR_NULLABLE,
         PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
     WebCodec* c = static_cast<WebCodec*>(codec);
     *out = nullptr;
@@ -146,7 +147,7 @@ PrStatus decoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecodeFlags dec
     // The metadata codec reads the resource's metadata now; the page provides the video's metadata only later.
     *info = PrMediaInfo{.duration = kPrF64Nan, .hasVideo = true};
     PrMediaDecoder* metadata = nullptr;
-    if (c->metadata != nullptr && prMediaDecoderCreate(c->metadata, blob, 0, &metadata, info) == PrStatus_Ok)
+    if (c->metadata != nullptr && prMediaDecoderCreate(c->metadata, blob, 0, nullptr, &metadata, info) == PrStatus_Ok)
         prMediaDecoderDestroy(metadata);
     // The page's player plays the frames, and the codec decodes no audio. A decoder of no frames opens no player.
     uint32_t player = 0;
