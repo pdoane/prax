@@ -41,8 +41,9 @@ UNUSED_DAYS = 30
 
 
 class Generator:
-    """A generator: the checkouts that it reads, and the files that it writes, as paths under the repository. Those
-    under an include directory are public headers, which the repository holds; the build compiles the rest."""
+    """A generator: the checkouts that it reads, and the files that it writes, as paths under the repository, spelled
+    with forward slashes on every platform, as CMake and the cache name them. Those under an include directory are
+    public headers, which the repository holds; the build compiles the rest."""
 
     def __init__(self, checkouts, outputs):
         self.checkouts = checkouts
@@ -56,11 +57,11 @@ class Generator:
 
 
 def files(directory, *names):
-    return tuple(os.path.join("lib", directory, name) for name in names)
+    return tuple("lib/%s/%s" % (directory, name) for name in names)
 
 
 def pairs(directory, *stems):
-    return tuple(os.path.join("lib", directory, stem + ext) for stem in stems for ext in (".h", ".cpp"))
+    return tuple("lib/%s/%s%s" % (directory, stem, ext) for stem in stems for ext in (".h", ".cpp"))
 
 
 GENERATORS = {
@@ -130,12 +131,13 @@ def imported(path):
 
 def code(name):
     """Returns the files that a generator's run depends on in the repository, sorted: its module and every module of
-    tools that it imports, directly or not, and the data files beside the generators (.txt)."""
+    tools that it imports, directly or not, and the data files beside the generators (.txt). This driver is not one of
+    them, though lint, which a generator imports, imports it."""
     seen = set()
     todo = [module_file("tools.gen.gen_" + name)]
     while todo:
         path = todo.pop()
-        if path in seen:
+        if path in seen or os.path.samefile(path, __file__):
             continue
         seen.add(path)
         todo += imported(path) - seen
@@ -155,11 +157,12 @@ def pins(name):
 
 def key(name, args):
     """Returns the key of a generator's run with `args`: a digest of its code, its checkouts' pins and the
-    arguments."""
+    arguments. Its files are named and ordered by their paths under the repository with forward slashes, so that every
+    platform computes the same key."""
     digest = hashlib.sha256()
     digest.update(repr((name, list(args), pins(name))).encode("utf-8"))
-    for path in code(name):
-        digest.update(os.path.relpath(path, ROOT).replace(os.sep, "/").encode("utf-8") + b"\0")
+    for relative, path in sorted((os.path.relpath(path, ROOT).replace(os.sep, "/"), path) for path in code(name)):
+        digest.update(relative.encode("utf-8") + b"\0")
         with open(path, "rb") as f:
             digest.update(f.read())
         digest.update(b"\0")
