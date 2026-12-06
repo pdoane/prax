@@ -2067,6 +2067,7 @@ void jsHeapInit(JsHeap* heap) {
     heap->cacheEpoch = 1;
     heap->nativeStackSize = kJsNativeStackSize;
     heap->maxStringLength = kJsMaxStringLength;
+    heap->maxRegexBacktrackBytes = kPrRegexMaxBacktrackBytes;
     heap->collectionThreshold = kCollectionInterval;
     heap->bytesAtCollection = prMemoryThreadAllocated();
     heap->bytesAtFull = heap->bytesAtCollection;

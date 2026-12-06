@@ -709,8 +709,6 @@ WRAPPERS = {
     "lib/core/platform/windows/src/windows_string.cpp": {"windows.h"},
     "lib/core/src/checksum.cpp": {"arm_acle.h", "immintrin.h"},
     "lib/core/src/thread.cpp": {"sanitizer/tsan_interface.h"},
-    "lib/draw/comparisons/coregraphics/src/draw_coregraphics.cpp": {"CoreGraphics/CoreGraphics.h",
-                                                                    "CoreText/CoreText.h"},
     "lib/font/backends/coretext/src/font_coretext.cpp": {"CoreText/CoreText.h"},
     "lib/font/backends/directwrite/src/font_directwrite.cpp": {"dwrite_3.h", "windows.h"},
     "lib/gpu/backends/d3d11/src/gpu_d3d11.cpp": {"d3d11_4.h", "dcomp.h", "dxgi1_6.h", "stdio.h", "windows.h"},
@@ -763,7 +761,7 @@ WRAPPERS = {
 
 
 # The files that reach the compiler's builtins: core's headers that wrap them for the rest of the library, the public C
-# headers of layout that C reaches them from, and the CoreGraphics comparison's check of the system's version.
+# headers of layout that C reaches them from.
 BUILTINS = {
     "lib/core/include/pr/base.h",
     "lib/core/include/pr/byte_view.h",
@@ -777,7 +775,6 @@ BUILTINS = {
     "lib/core/cpp/include/pr/bit_cast.h",
     "lib/layout/include/pr/layout_unit.h",
     "lib/layout/include/pr/layout_value.h",
-    "lib/draw/comparisons/coregraphics/src/draw_coregraphics.cpp",
 }
 
 # The one header that names the compiler's type intrinsics, which are its <type_traits>.
@@ -2202,7 +2199,7 @@ IMPLEMENTATIONS = re.compile(r"\b(?:(?:as|like) (?:the |all three |other |major 
                              r"|(?:web|other) players)\b", re.IGNORECASE)
 
 # The backends that are the library's own implementations rather than wrappers of another. Their comments cite
-# specifications, as the rest of the library's do. Comparisons wrap other implementations, so none is listed.
+# specifications, as the rest of the library's do.
 OWN_BACKENDS = ("builtin", "cpu", "fragment", "pdf", "svg", "triangles")
 
 
@@ -2318,33 +2315,22 @@ THIRD_PARTY = {
                              "tools/harness/kit_fixture.h", "tools/harness/test.cpp"),
     "mimalloc.h": ("lib/core/backends/mimalloc/src/core_mimalloc.cpp",),
     "doctest/doctest.h": DOCTEST_OWNERS,
-    "blend2d/blend2d.h": ("lib/draw/comparisons/blend2d/src/draw_blend2d.cpp",),
-    "rlottie.h": ("tools/viewer/source_rlottie.cpp", "tools/suite/lottie/rlottie_reference.cpp"),
-    "wasm3.h": ("tools/bench/wasm_bench.cpp",),
-    "imgui.h": ("lib/draw/comparisons/imgui/src/draw_imgui*", "lib/draw/comparisons/imgui/config/*"),
-    "backends/imgui_impl_metal.h": ("lib/draw/comparisons/imgui/src/draw_imgui_metal.mm",),
-    "backends/imgui_impl_dx12.h": ("lib/draw/comparisons/imgui/src/draw_imgui_d3d12.cpp",),
-    "imgui_internal.h": ("lib/draw/comparisons/imgui/src/draw_imgui.cpp",),
-    "misc/freetype/imgui_freetype.cpp": ("lib/draw/comparisons/imgui/src/draw_imgui.cpp",),
+    "rlottie.h": ("compare/lottie/rlottie_reference.cpp",),
+    "wasm3.h": ("compare/wasm/wasm_compare.cpp",),
     "kb_text_shape.h": ("lib/text/backends/kb/src/text_kb.cpp",),
-    "vterm.h": ("tools/bench/vterm_bench/libvterm_engine.cpp",),
-    "cmark-gfm.h": ("tools/suite/markdown/cmark_gfm_reference.cpp",),
-    "cmark-gfm-core-extensions.h": ("tools/suite/markdown/cmark_gfm_reference.cpp",),
-    "zstd.h": ("tools/suite/zstd/zstd_compare.cpp", "tools/bench/compress_bench.cpp"),
-    "zlib.h": ("tools/bench/compress_bench.cpp",),
-    "brotli/decode.h": ("tools/bench/compress_bench.cpp",),
-    "brotli/encode.h": ("tools/bench/compress_bench.cpp",),
-    "common/xxhash.h": ("tools/bench/compress_bench.cpp",),
-    "basisu_transcoder.h": ("tools/suite/basis/tests/*.cpp",),
-    "basisu_comp.h": ("tools/suite/basis/tests/*.cpp",),
-    "basisu_gpu_texture.h": ("tools/suite/basis/tests/*.cpp", "tools/suite/bc/tests/*.cpp", "tools/suite/etc2/tests/*.cpp"),
+    "vterm.h": ("compare/vterm/libvterm_engine.cpp",),
+    "cmark-gfm.h": ("compare/markdown/cmark_gfm_reference.cpp",),
+    "cmark-gfm-core-extensions.h": ("compare/markdown/cmark_gfm_reference.cpp",),
+    "zstd.h": ("compare/compress/*.cpp",),
+    "zlib.h": ("compare/compress/compress_compare.cpp",),
+    "brotli/decode.h": ("compare/compress/compress_compare.cpp",),
+    "brotli/encode.h": ("compare/compress/compress_compare.cpp",),
+    "common/xxhash.h": ("compare/compress/compress_compare.cpp",),
     "hb.h": ("lib/text/backends/harfbuzz/src/text_harfbuzz.cpp",),
     "tree_sitter/api.h": ("lib/syntax/backends/treesitter/src/syntax_treesitter.cpp",),
-    "freetype/freetype.h": ("lib/font/backends/freetype/src/font_freetype.cpp", "tools/suite/font/font_compare.cpp",
-                            "lib/draw/comparisons/imgui/src/draw_imgui.cpp"),
+    "freetype/freetype.h": ("lib/font/backends/freetype/src/font_freetype.cpp", "tools/suite/font/font_compare.cpp"),
     "freetype/ftadvanc.h": ("tools/suite/font/font_compare.cpp",),
-    "freetype/ftmm.h": ("lib/font/backends/freetype/src/font_freetype.cpp", "tools/suite/font/font_compare.cpp",
-                         "lib/draw/comparisons/imgui/src/draw_imgui.cpp"),
+    "freetype/ftmm.h": ("lib/font/backends/freetype/src/font_freetype.cpp", "tools/suite/font/font_compare.cpp"),
     "freetype/ftmodapi.h": ("lib/font/backends/freetype/src/font_freetype.cpp",),
     "freetype/ftoutln.h": ("lib/font/backends/freetype/src/font_freetype.cpp", "tools/suite/font/font_compare.cpp"),
     "freetype/ftsizes.h": ("lib/font/backends/freetype/src/font_freetype.cpp",),
@@ -2545,7 +2531,7 @@ def public_handles(paths, texts):
 def check_backend_names(report, paths, texts):
     """An interface's record is named for what callers hold, never `Backend`. A backend's own header declares the
     function that makes the record, pr<Interface><Backend>Create, named for the backend's directory,
-    lib/<interface>/backends/<backend> or lib/<interface>/comparisons/<backend>. Only the record is the backend: any
+    lib/<interface>/backends/<backend>. Only the record is the backend: any
     other handle of its interface that a backend makes, as a family of core's makes a PrBlob, is named for what it
     does."""
     handles = public_handles(paths, texts)
@@ -2593,7 +2579,7 @@ def check_private_includes(report, path, text):
         if relative.startswith(module):
             continue
         shared = re.match(r"lib/(\w+)/backends/shared/$", module)
-        if shared is not None and re.match(r"lib/%s/(?:backends|comparisons)/" % shared.group(1), relative):
+        if shared is not None and re.match(r"lib/%s/backends/" % shared.group(1), relative):
             continue
         if relative.startswith(SHARED_IMPLEMENTATION) and module.startswith(SHARED_IMPLEMENTATION):
             continue
@@ -2635,10 +2621,9 @@ def check_binding_includes(report, path, text):
 
 
 def backend_of(path):
-    """Returns the backend that a file belongs to, as lib/<interface>/backends/<backend>, or the comparison, as
-    lib/<interface>/comparisons/<name>, or None. A comparison follows a backend's rules."""
+    """Returns the backend that a file belongs to, as lib/<interface>/backends/<backend>, or None."""
     parts = os.path.relpath(path, ROOT).replace(os.sep, "/").split("/")
-    if len(parts) > 4 and parts[0] == "lib" and parts[2] in ("backends", "comparisons"):
+    if len(parts) > 4 and parts[0] == "lib" and parts[2] == "backends":
         return "/".join(parts[:4])
     return None
 
@@ -2708,12 +2693,12 @@ def check_creators(report, paths, texts):
 
 
 def check_shared_includes(report, path, text):
-    """What an interface's backends share, lib/<interface>/backends/shared, is theirs alone: only the backends and
-    comparisons of that interface include its headers (pr/<interface>_shared_*.h). Clients see the interface."""
+    """What an interface's backends share, lib/<interface>/backends/shared, is theirs alone: only the backends of that
+    interface include its headers (pr/<interface>_shared_*.h). Clients see the interface."""
     relative = os.path.relpath(path, ROOT).replace(os.sep, "/")
     for match in re.finditer(r'^#include "pr/((\w+?)_shared(?:_\w+)?)\.h"', text, re.M):
         interface = match.group(2)
-        if not re.match(r"lib/%s/(?:backends|comparisons)/" % re.escape(interface), relative):
+        if not re.match(r"lib/%s/backends/" % re.escape(interface), relative):
             report.add(path, line_of(text, match.start()), "shared-include",
                        "pr/%s.h is shared by the backends of lib/%s, and only they include it"
                        % (match.group(1), interface))
@@ -2858,7 +2843,7 @@ def tag_module(path):
     """Returns the module that owns the names in a public header. The names of a backend or a selector belong to the
     module of its interface."""
     module = os.path.relpath(public_module(path), ROOT).replace(os.sep, "/")
-    return re.split(r"/(?:backends|comparisons)/", module)[0].removesuffix("/select")
+    return re.split(r"/backends/", module)[0].removesuffix("/select")
 
 
 def module_tags(module):
@@ -2973,9 +2958,9 @@ def module_words(path):
     """Returns the words that begin the names an internal header of `path` declares: its module's tags, the format
     words that the module owns, `js` in a binding, and a backend's own name."""
     relative = os.path.relpath(path, ROOT).replace(os.sep, "/")
-    module = re.split(r"/(?:backends|comparisons|src|tests|js|js_cpp|cpp)/", relative)[0]
+    module = re.split(r"/(?:backends|src|tests|js|js_cpp|cpp)/", relative)[0]
     words = [tag.lower() for tag in module_tags(module)] + list(FORMAT_WORDS.get(module, ()))
-    backend = re.search(r"/(?:backends|comparisons)/(\w+)/", relative)
+    backend = re.search(r"/backends/(\w+)/", relative)
     if backend is not None:
         words.append(backend.group(1).replace("_", ""))
     if any("/%s/" % layer in relative for layer in ("js", "js_cpp")):
@@ -3319,16 +3304,10 @@ def is_cpp_layer(path):
     return any("/%s/include/" % layer in posix(path) for layer in CPP_LAYERS)
 
 
-# The headers of the C++ API outside a language layer: Dear ImGui's configuration and its renderer on lib/gpu, which
-# the draw comparison and the viewer share.
-CPP_API_DIRECTORIES = ("lib/draw/comparisons/imgui/config/",)
-
-
 def is_cpp_api(path):
     """Returns true for a header of the C++ API, namespace pr, which applications use: a language layer's public
-    header, or a header of a directory in CPP_API_DIRECTORIES."""
-    relative = os.path.relpath(path, ROOT).replace(os.sep, "/")
-    return path.endswith(".h") and (is_cpp_layer(path) or relative.startswith(CPP_API_DIRECTORIES))
+    header."""
+    return path.endswith(".h") and is_cpp_layer(path)
 
 
 def is_public(path):
@@ -3633,13 +3612,15 @@ def main():
     # Every hand-written C and C++ file, including the harnesses of tools.
     every_source = code_files("lib/**/*.[ch]", "lib/**/*.cpp", "lib/**/*.mm", "examples/**/*.[ch]",
                               "examples/**/*.cpp", "examples/**/*.mm", "apps/**/*.[ch]", "apps/**/*.cpp",
-                              "apps/**/*.mm", "tools/**/*.[ch]", "tools/**/*.cpp", "tools/**/*.mm")
+                              "apps/**/*.mm", "tools/**/*.[ch]", "tools/**/*.cpp", "tools/**/*.mm",
+                              "compare/**/*.[ch]", "compare/**/*.cpp", "compare/**/*.mm")
     # Shaders define names too, such as the macros of pr/gpu.slang that the C headers cite, and so do the JavaScript
     # libraries that the web's backends link, whose names the C++ and the headers cite.
     defined = defined_names(every_source + code_files("lib/**/*.slang", "lib/**/*.js"))
     shared.defined = defined
     check_each(report, check_any_source, every_source)
-    for path in sorted(glob.glob(os.path.join(ROOT, "tools", "**", "*.py"), recursive=True)):
+    for path in sorted(glob.glob(os.path.join(ROOT, "tools", "**", "*.py"), recursive=True)
+                       + glob.glob(os.path.join(ROOT, "compare", "**", "*.py"), recursive=True)):
         with open(path, encoding="utf-8") as f:
             text = f.read()
         check_line_length(report, path, text, python_literals(text))
@@ -3664,6 +3645,9 @@ def main():
              + glob.glob(os.path.join(ROOT, "lib", "**", "*.cmake"), recursive=True)
              + glob.glob(os.path.join(ROOT, "tools", "**", "CMakeLists.txt"), recursive=True)
              + glob.glob(os.path.join(ROOT, "tools", "**", "*.sh"), recursive=True)
+             + glob.glob(os.path.join(ROOT, "compare", "**", "CMakeLists.txt"), recursive=True)
+             + glob.glob(os.path.join(ROOT, "compare", "**", "*.cmake"), recursive=True)
+             + glob.glob(os.path.join(ROOT, "compare", "*.md"))
              + glob.glob(os.path.join(ROOT, "examples", "CMakeLists.txt"))
              + glob.glob(os.path.join(ROOT, "apps", "**", "CMakeLists.txt"), recursive=True))
     for path in sorted(prose):
@@ -3706,7 +3690,7 @@ def main():
     ids = spec_ids()
     # The working tree's files, staged or not: tracked files that still exist, and new files that are not ignored.
     files = subprocess.run(["git", "-C", ROOT, "ls-files", "--cached", "--others",
-                            "--exclude-standard", "lib", "tools", "docs"],
+                            "--exclude-standard", "lib", "tools", "compare", "docs"],
                            capture_output=True, text=True, check=True).stdout.split()
     # test_lint.py holds wrong references on purpose, as fixtures.
     referring = [os.path.join(ROOT, p) for p in sorted(set(files))

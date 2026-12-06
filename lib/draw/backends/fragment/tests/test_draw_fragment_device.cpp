@@ -792,26 +792,44 @@ Floats gaussianOf(const Floats& in, PrVec2 sigma, PrImageEdgeMode edge, PrIRect 
         int32_t radius = int32_t(prF32Ceil(s * 4));
         int32_t lo = axis == 0 ? edges.left : edges.top;
         int32_t hi = axis == 0 ? edges.right : edges.bottom;
+        // The kernel's weights, from -radius to radius, and their sum, which normalizes every pixel's, whatever the
+        // edge mode leaves out of it.
+        Array<double> weights;
+        double total = 0;
+        for (int32_t k = -radius; k <= radius; ++k) {
+            double weight = s > 0 ? prF64Exp(-double(k * k) / (2.0 * double(s) * double(s))) : (k == 0);
+            weights.push(weight);
+            total += weight;
+        }
+        // The pixel that each position along the axis reads, from -radius to the extent and radius past it, or -1 for
+        // none.
+        uint32_t extent = axis == 0 ? in.width : in.height;
+        Array<int32_t> reads;
+        for (int32_t at = -radius; at < int32_t(extent) + radius; ++at) {
+            int32_t read = edgeRead(at, lo, hi, edge);
+            reads.push(read >= 0 && read < int32_t(extent) ? read : -1);
+        }
+        // A pixel's neighbor along the axis is this many floats on.
+        size_t step = axis == 0 ? 4 : size_t(in.width) * 4;
+        const double* kernel = weights.data();
+        const int32_t* read = reads.data();
+        const float* source = from->rgba.data();
+        float* target = out.rgba.data();
         for (uint32_t y = 0; y < in.height; ++y) {
             for (uint32_t x = 0; x < in.width; ++x) {
+                uint32_t position = axis == 0 ? x : y;
+                const float* line = source + (axis == 0 ? size_t(y) * in.width * 4 : size_t(x) * 4);
                 double sum[4] = {};
-                double total = 0;
-                for (int32_t k = -radius; k <= radius; ++k) {
-                    double weight = s > 0 ? prF64Exp(-double(k * k) / (2.0 * double(s) * double(s))) : (k == 0);
-                    total += weight;
-                    int32_t at = edgeRead((axis == 0 ? int32_t(x) : int32_t(y)) + k, lo, hi, edge);
+                for (int32_t k = 0; k <= 2 * radius; ++k) {
+                    int32_t at = read[position + uint32_t(k)];
                     if (at < 0)
                         continue;
-                    uint32_t px = axis == 0 ? uint32_t(at) : x;
-                    uint32_t py = axis == 0 ? y : uint32_t(at);
-                    if (px >= in.width || py >= in.height)
-                        continue;
-                    const float* p = &from->rgba[(py * in.width + px) * 4];
+                    const float* p = line + size_t(at) * step;
                     for (uint32_t c = 0; c < 4; ++c)
-                        sum[c] += double(p[c]) * weight;
+                        sum[c] += double(p[c]) * kernel[k];
                 }
                 for (uint32_t c = 0; c < 4; ++c)
-                    out.rgba[(y * in.width + x) * 4 + c] = float(sum[c] / total);
+                    target[(size_t(y) * in.width + x) * 4 + c] = float(sum[c] / total);
             }
         }
         along = static_cast<Floats&&>(out);
@@ -856,37 +874,17 @@ struct BlurCase {
     PrColorSpace space;
 };
 
-// Renders each blur of a drawing of rectangles, one of which touches the layer's left edge, and checks that it lies
-// within `levels` of the exact Gaussian.
-void checkBlurs(PrGpuDevice* gpuDevice, Span<const BlurCase> cases, double levels) {
+// Renders each blur of a drawing of rectangles, one of which touches the layer's left edge, on each binding tier
+// (onEachTier), and checks that it lies within `levels` of the exact Gaussian, which is computed once for every tier.
+void checkBlurs(Span<const BlurCase> cases, double levels) {
     const PrIRect bounds{0, 0, 256, 192};
     const PrIRect region{37, 29, 213, 163};
     const PrColor red{0.9f, 0.2f, 0.1f, 1};
     const PrColor blue{0.1f, 0.3f, 0.9f, 1};
     const PrColor green{0.2f, 0.8f, 0.3f, 0.7f};
     const PrColor purple{0.6f, 0.2f, 0.7f, 1};
-    Device device(gpuDevice, 256, 192);
+    Array<Floats> expectations;
     for (const BlurCase& c : cases) {
-        CAPTURE(int(c.edge));
-        CAPTURE(c.sigma.x);
-        CAPTURE(c.sigma.y);
-        CAPTURE(c.region);
-        CAPTURE(int(c.space));
-        PrDrawList* list = prDrawListCreate();
-        PrDrawFilterNode part = nodeOf(PrDrawFilterKind_Offset);
-        part.region = prRectFromIRect(region);
-        PrDrawFilterNode blur = nodeOf(PrDrawFilterKind_Blur, c.space);
-        blur.inputs[0] = c.region ? 0 : PrDrawFilterInput_Source;
-        blur.blur.sigma = c.sigma;
-        blur.blur.edge = c.edge;
-        const PrDrawFilterNode nodes[] = {part, blur};
-        const PrDrawFilter* filter = c.region ? filterOf(nodes) : filterOf(blur);
-        pushFiltered(list, prRectFromIRect(bounds), filter, false);
-        prDrawListRect(list, PrRect{37, 29, 125, 163}, {.color = red});
-        prDrawListRect(list, PrRect{125, 29, 213, 100}, {.color = blue});
-        prDrawListRect(list, PrRect{150, 100, 190, 150}, {.color = green});
-        prDrawListRect(list, PrRect{0, 60, 20, 130}, {.color = purple});
-        prDrawListPopGroup(list);
         Floats input = floatsOf(256, 192);
         fillFloats(input, PrIRect{37, 29, 125, 163}, red);
         fillFloats(input, PrIRect{125, 29, 213, 100}, blue);
@@ -899,10 +897,37 @@ void checkBlurs(PrGpuDevice* gpuDevice, Span<const BlurCase> cases, double level
         Floats expected = gaussianOf(input, c.sigma, c.edge, c.region ? region : bounds);
         if (linear)
             convertFloats(expected, false);
-        Array<uint8_t> drawn = device.render(list);
-        CHECK(largestDifference(drawn, expected, bounds) <= levels);
-        prDrawListRelease(list);
+        expectations.push(static_cast<Floats&&>(expected));
     }
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        Device device(gpuDevice, 256, 192);
+        for (uint32_t i = 0; i < cases.count(); ++i) {
+            const BlurCase& c = cases[i];
+            CAPTURE(int(c.edge));
+            CAPTURE(c.sigma.x);
+            CAPTURE(c.sigma.y);
+            CAPTURE(c.region);
+            CAPTURE(int(c.space));
+            PrDrawList* list = prDrawListCreate();
+            PrDrawFilterNode part = nodeOf(PrDrawFilterKind_Offset);
+            part.region = prRectFromIRect(region);
+            PrDrawFilterNode blur = nodeOf(PrDrawFilterKind_Blur, c.space);
+            blur.inputs[0] = c.region ? 0 : PrDrawFilterInput_Source;
+            blur.blur.sigma = c.sigma;
+            blur.blur.edge = c.edge;
+            const PrDrawFilterNode nodes[] = {part, blur};
+            const PrDrawFilter* filter = c.region ? filterOf(nodes) : filterOf(blur);
+            pushFiltered(list, prRectFromIRect(bounds), filter, false);
+            prDrawListRect(list, PrRect{37, 29, 125, 163}, {.color = red});
+            prDrawListRect(list, PrRect{125, 29, 213, 100}, {.color = blue});
+            prDrawListRect(list, PrRect{150, 100, 190, 150}, {.color = green});
+            prDrawListRect(list, PrRect{0, 60, 20, 130}, {.color = purple});
+            prDrawListPopGroup(list);
+            Array<uint8_t> drawn = device.render(list);
+            CHECK(largestDifference(drawn, expectations[i], bounds) <= levels);
+            prDrawListRelease(list);
+        }
+    });
 }
 
 // Records `count` groups in a grid of cells of `cell` pixels, `gap` apart, from (8, 8) across a target `width` wide,
@@ -1165,65 +1190,81 @@ TEST_CASE("every renderer draws a blur, a shadow and a glow within the bounds th
     const PrColor fill{0.9f, 0.7f, 0.1f, 1};
     const PrColor tint{0.2f, 0.1f, 0.6f, 1};
     const PrAffine2 placed = prAffine2Concat(prAffine2Translate(PrVec2{0.37f, 0.61f}), prAffine2Scale(PrVec2{1.25f, 1.25f}));
+    // The drawing of `kind` at `sigma`: a shadow, then a group under a blur, a drop shadow, an outer glow and a
+    // feather.
+    auto drawing = [&](float sigma, uint32_t kind) {
+        PrDrawList* list = prDrawListCreate();
+        prDrawListPushTransformAffine2(list, placed);
+        if (kind == 0) {
+            PrDrawShadow shadow{
+                .shape = prCornerRectRound(content, 6),
+                .offset = PrVec2{5.5f, -3.25f},
+                .sigma = sigma,
+                .spread = 2,
+            };
+            prDrawListDropShadow(list, &shadow, {.color = tint});
+        } else {
+            PrDrawFilterNode node{};
+            switch (kind) {
+                case 1:
+                    node = nodeOf(PrDrawFilterKind_Blur);
+                    node.blur.sigma = PrVec2{sigma, sigma * 0.5f};
+                    break;
+                case 2:
+                    node = nodeOf(PrDrawFilterKind_DropShadow);
+                    node.shadow = PrDrawFilterShadow{
+                        .offset = PrVec2{-7.25f, 4.5f},
+                        .sigma = PrVec2{sigma, sigma},
+                        .color = prColor16FromColor(tint),
+                    };
+                    break;
+                case 3:
+                    node = nodeOf(PrDrawFilterKind_OuterGlow);
+                    node.glow.sigma = sigma;
+                    node.glow.spread = 3;
+                    node.glow.color = prColor16FromColor(tint);
+                    break;
+                default:
+                    node = nodeOf(PrDrawFilterKind_Feather);
+                    node.feather = sigma;
+                    break;
+            }
+            PrDrawGroup group = prDrawGroupDefault();
+            group.filter = filterOf(node);
+            prDrawListPushGroup(list, &group);
+            prDrawListRect(list, content, {.color = fill});
+            prDrawListPopGroup(list);
+            prDrawFilterRelease(group.filter);
+        }
+        prDrawListPopTransform(list);
+        prDrawListFreeze(list);
+        return list;
+    };
+    // Nothing lies past the bounds, and what lies at their edges is too faint to show: on the cpu renderer once, and on
+    // the device of each tier.
+    for (float sigma : sigmas) {
+        for (uint32_t kind = 0; kind < 5; ++kind) {
+            CAPTURE(sigma);
+            CAPTURE(kind);
+            PrDrawList* list = drawing(sigma, kind);
+            PrRect bounds = prDrawListBounds(list);
+            Array<uint8_t> expected = cpuRender(list, 512, 512);
+            CHECK(drawnOutside(expected, 512, bounds) == 0);
+            CHECK(edgeLevel(expected, 512, bounds) == 0);
+            prDrawListRelease(list);
+        }
+    }
     onEachTier([&](PrGpuDevice* gpuDevice) {
         Device device(gpuDevice, 512, 512);
         for (float sigma : sigmas) {
             for (uint32_t kind = 0; kind < 5; ++kind) {
                 CAPTURE(sigma);
                 CAPTURE(kind);
-                PrDrawList* list = prDrawListCreate();
-                prDrawListPushTransformAffine2(list, placed);
-                if (kind == 0) {
-                    PrDrawShadow shadow{
-                        .shape = prCornerRectRound(content, 6),
-                        .offset = PrVec2{5.5f, -3.25f},
-                        .sigma = sigma,
-                        .spread = 2,
-                    };
-                    prDrawListDropShadow(list, &shadow, {.color = tint});
-                } else {
-                    PrDrawFilterNode node{};
-                    switch (kind) {
-                        case 1:
-                            node = nodeOf(PrDrawFilterKind_Blur);
-                            node.blur.sigma = PrVec2{sigma, sigma * 0.5f};
-                            break;
-                        case 2:
-                            node = nodeOf(PrDrawFilterKind_DropShadow);
-                            node.shadow = PrDrawFilterShadow{
-                                .offset = PrVec2{-7.25f, 4.5f},
-                                .sigma = PrVec2{sigma, sigma},
-                                .color = prColor16FromColor(tint),
-                            };
-                            break;
-                        case 3:
-                            node = nodeOf(PrDrawFilterKind_OuterGlow);
-                            node.glow.sigma = sigma;
-                            node.glow.spread = 3;
-                            node.glow.color = prColor16FromColor(tint);
-                            break;
-                        default:
-                            node = nodeOf(PrDrawFilterKind_Feather);
-                            node.feather = sigma;
-                            break;
-                    }
-                    PrDrawGroup group = prDrawGroupDefault();
-                    group.filter = filterOf(node);
-                    prDrawListPushGroup(list, &group);
-                    prDrawListRect(list, content, {.color = fill});
-                    prDrawListPopGroup(list);
-                    prDrawFilterRelease(group.filter);
-                }
-                prDrawListPopTransform(list);
-                prDrawListFreeze(list);
-                // Nothing lies past the bounds, and what lies at their edges is too faint to show.
+                PrDrawList* list = drawing(sigma, kind);
                 PrRect bounds = prDrawListBounds(list);
                 Array<uint8_t> drawn = device.render(list);
-                Array<uint8_t> expected = cpuRender(list, 512, 512);
                 CHECK(drawnOutside(drawn, 512, bounds) == 0);
-                CHECK(drawnOutside(expected, 512, bounds) == 0);
                 CHECK(edgeLevel(drawn, 512, bounds) == 0);
-                CHECK(edgeLevel(expected, 512, bounds) == 0);
                 prDrawListRelease(list);
             }
         }
@@ -1411,7 +1452,7 @@ TEST_CASE("the fragment renderer blurs a wide sigma at a reduced resolution, wit
         {PrImageEdgeMode_Mirror, PrVec2{2, 16}, true, PrColorSpace_Srgb},
         {PrImageEdgeMode_None, PrVec2{24, 24}, false, PrColorSpace_SrgbLinear},
     };
-    onEachTier([&](PrGpuDevice* gpuDevice) { checkBlurs(gpuDevice, cases, kWideBlurLevels); });
+    checkBlurs(cases, kWideBlurLevels);
 }
 
 TEST_CASE("the fragment renderer blurs a narrow sigma by pairs of taps, within a bound of the Gaussian") {
@@ -1427,7 +1468,7 @@ TEST_CASE("the fragment renderer blurs a narrow sigma by pairs of taps, within a
         {PrImageEdgeMode_Mirror, PrVec2{3, 3}, true, PrColorSpace_Srgb},
         {PrImageEdgeMode_None, PrVec2{3, 3}, false, PrColorSpace_SrgbLinear},
     };
-    onEachTier([&](PrGpuDevice* gpuDevice) { checkBlurs(gpuDevice, cases, kNarrowBlurLevels); });
+    checkBlurs(cases, kNarrowBlurLevels);
 }
 
 TEST_CASE("the fragment renderer draws a drop shadow as the source over its blurred and tinted alpha, offset") {

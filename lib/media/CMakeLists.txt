@@ -40,6 +40,7 @@ if (PR_DEVELOP)
         tests/test_media_source.cpp
     )
     target_link_libraries(media_tests PRIVATE prax::media_select prax::gpu_memory prax::gpu_select)
+    pr_resources(media_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/movie.mp4@media/movie.mp4)
     if (TARGET pr_media_builtin)
         target_link_libraries(media_tests PRIVATE prax::media_builtin)
     endif()

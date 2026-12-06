@@ -383,6 +383,12 @@ void prWasmStoreDestroy(PrWasmStore* PR_NULLABLE store);
 // The store's engine.
 PrWasmEngine* prWasmStoreEngine(const PrWasmStore* store);
 
+// Bounds the address space that the store's memories reserve together, which a memory reserves for its largest size
+// where the process has the room. A memory that would pass the bound is made as one past the process's address space
+// is: the store asks the embedder to reclaim (PrWasmReclaimFn) and tries once more. 0, the default, bounds them by the
+// process alone.
+void prWasmStoreSetMaxReserved(PrWasmStore* store, uint64_t bytes);
+
 // Receives what a store, an object or an entity reaches: a reference of the any, the extern or the exn hierarchy, an
 // object or a host value, never null or an i31, and an entity, which a function reference reaches as its instance, or
 // as itself for a function of the host. A store that keeps its own entities reports none.

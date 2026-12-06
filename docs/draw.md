@@ -9,8 +9,7 @@ backends must agree on.
 
 `lib/geom` (points, rects, transforms, shaped corners) → `lib/path` (paths and renderer algorithms, each in its own
 public `pr/path_*` header) → `lib/draw` (the list, resources, lowering utilities, the renderer and writer interfaces,
-the structure tree) → `lib/draw/backends/*`, with the comparison backends in `lib/draw/comparisons/*`. `lib/font` and
-`lib/text` sit beside these libraries ([text.md](text.md)).
+the structure tree) → `lib/draw/backends/*`. `lib/font` and `lib/text` sit beside these libraries ([text.md](text.md)).
 
 The device backends are written once, against `lib/gpu` ([gpu.md](gpu.md)), which runs them on Metal, Direct3D 12 and
 Vulkan.
@@ -173,7 +172,7 @@ lowers both kinds to lists. Hinting applies only under a plain scale, and shapin
   that placement for every backend, and the tangent through which a backend that cannot sample a layer projectively
   draws the plane. A projected group is not a backdrop root unless it has another effect: a backdrop on it, or inside
   it, reads what lies beneath the plane on the target, mapped back through the projection and filtered in the plane.
-  The comparison backends draw no backdrops. A projected group inside another flattens into the outer plane.
+  A projected group inside another flattens into the outer plane.
 - A group renders into a transparent layer and composites with its operator and blend mode across its bounds. A group
   with no effect is not a group. A group's bounds hold its contents, and the area of its result follows from them and
   its effects (`prDrawGroupResultArea`), which a renderer sizes the layer to. Where the layer would change no pixel, a
@@ -238,7 +237,6 @@ lowers both kinds to lists. Hinting applies only under a plain scale, and shapin
 | `cpu` | memory for pixels | complete |
 | `canvas` | a web page's canvases | the browser's Canvas 2D |
 | `fragment` | a `lib/gpu` device | complete |
-| `coregraphics`, `blend2d`, `imgui` | a platform renderer to compare with | the platform's |
 
 - `triangles` tessellates with a one-pixel fringe, evaluates paint at vertices on meshes cut where gradients turn,
   draws glyphs from an atlas, and draws shadows as bands. Anything per-pixel belongs to `fragment`.
@@ -253,91 +251,6 @@ lowers both kinds to lists. Hinting applies only under a plain scale, and shapin
   take one render pass, and keeps what it can from frame to frame ([The fragment renderer](#the-fragment-renderer)).
 
 Shared CPU preparation lives in the libraries, so a device backend's choices are configuration.
-
-**Comparison backends** (`coregraphics`, `blend2d`, `imgui`, in `lib/draw/comparisons/`) are not product backends.
-They exist to compare the engine with platform renderers, in speed and in fidelity: each translates the list into a
-platform's drawing API, so it shows what that platform does with it. A feature that the rules give no way to draw is
-dropped rather than built for one platform. Four rules decide what they support, with no per-feature judgment:
-
-1. A command goes to the platform's call for its kind, with the parameters that call takes, converted to its terms.
-   Parameters it does not take are ignored, and the platform's behavior stands where it differs from `cpu`.
-2. A command the platform has no call for is lowered by a shared utility into geometry or commands, which then follow
-   rule 1. A command with no such lowering draws nothing.
-3. Transforms, clips and groups are the platform's state stack. A scope the stack cannot express draws its contents
-   into a layer of the platform's own images, which the platform composites at the pop. A layer lasts exactly as long
-   as its scope.
-4. The backend computes no pixels, colors or vertices of its own, and keeps nothing across commands but platform
-   objects that wrap the list's resources one to one.
-
-The departures listed below are what the rules produce. A comparison backend is also a performance reference, so work
-done for one platform alone is a cost in its numbers, not only in its code.
-
-| feature | `cpu`, `fragment` | `triangles` |
-| --- | --- | --- |
-| shapes, fill and stroke | yes | tessellated, with fringe coverage |
-| brushes | exact | at vertices, on meshes cut where gradients turn |
-| opacity of images and lists | yes | yes, as the vertex color |
-| borders, shadows, decorations | yes | lowered; shadows as bands |
-| images, nine-slices | yes | yes |
-| the host's textures | `fragment` | yes |
-| glyphs, color glyphs | yes (`fragment` from an atlas) | from an atlas |
-| clips: rectangles, target rectangles | yes | scissor |
-| clips: corners, paths | yes | convex ones cut what they clip, aliased; others clip to their bounds |
-| groups: opacity | yes | multiplied into the contents, exact where nothing inside overlaps |
-| groups: blending, filters, masks, backdrops | yes | no |
-| projected groups | a layer, sampled through the projection | no |
-| width profiles, stroke brush mapping | yes | yes |
-| half-float targets | `cpu`, `fragment` | no |
-
-`triangles` departures:
-
-- Operators draw as source-over if they only add, and otherwise draw nothing. Blend modes draw as normal. Filters,
-  backdrops, masks and knockout are absent.
-- A list source plays clipped in place, at its opacity. A list brush on a stroke draws nothing.
-- Shadow bands fall off linearly, drop shadows are not cut by the caster, and the opening edges of inner shadows are
-  aliased.
-- Image brushes tile by the sampler of the horizontal mode, without spacing, and filter across the copies' edges
-  whatever their flags. Textures are sampled as straight alpha. The texels of a premultiplied texture are divided by
-  their alpha after filtering. A texture of floats is sampled as its linear values, which are not encoded.
-- Sub-pixel strokes are a pixel wide, faded by their width.
-- Unrotated, unskewed glyphs at moderate sizes come from the atlas at quarter-pixel phase, and other glyphs are filled
-  as paths.
-- A projected group and its contents draw nothing, because a projected group needs a layer.
-
-`coregraphics` uses a Quartz bitmap context and transform stack. CoreText draws filled glyphs from the font bytes, and
-COLR is lowered. Its departures:
-
-- A projected group's layer holds the plane through the projection's tangent at the center of the plane's visible
-  part, and is clipped to where the plane lands.
-- Strokes are Quartz's: centered, of constant width, with the start cap at every end. Miter-clip and arcs joins are
-  drawn as miters, and stroke brush mappings are absent.
-- Filters other than a lone drop shadow, backdrops, knockout, brushes on images and hard mix are absent.
-- A list source, as an image or a brush, draws nothing. A luminance mask is read as alpha.
-- Diamond gradients are drawn as the ellipse through the corners. Clamped image
-  tiles draw once.
-
-`blend2d` uses its own transform stack, and layers of its images for scopes other than pixel-rect clips and plain
-groups. Its departures:
-
-- A projected group's layer holds the plane through the projection's tangent at the center of the plane's visible
-  part, and composites through the coverage of where the plane lands.
-- Strokes are Blend2D's: solid, centered and of constant width. Arcs joins are drawn as miter-clip, and stroke brush
-  mappings are absent.
-- Shadows, filters, backdrops, knockout, brushes on images, image tile spacing and aliased drawing are absent.
-- Blend2D runs without its JIT. Its portable pipelines draw every blend mode, and every operator except source-over,
-  copy, clear and destination-out, as source-over.
-- A list source, as an image or a brush, draws nothing. A luminance mask is read as alpha.
-- Diamond gradients are drawn as the ellipse through the corners, non-nesting two-point radial gradients use
-  Blend2D's focal gradient, and extend None is drawn as Pad, for gradients and images. Cubic and mipmap sampling are
-  bilinear. A layer clip applies once to the layer's contents.
-
-`imgui` goes through `ImDrawList`'s calls, and draws Dear ImGui's draw data as its renderers do, on a `lib/gpu` device
-in the host's pass. Its source documents the mapping. Glyphs load through Dear ImGui's FreeType loader, with a code
-point lookup that reads glyph ids and with variable instances as separate fonts. They are hinted at whole-pixel sizes,
-with single-strength synthetic bold, and in color only as FreeType draws them (COLRv1 and SVG glyphs as outlines, and
-bitmap-only fonts absent). Stroked runs are absent. A group's contents draw in place without its effects. A projected
-group's contents draw through the projection's tangent at the center of the plane's visible part, within the scissor of
-where the plane lands.
 
 **Atlases are general.** They are keyed on resource identity, part, transform scale and skew, and subpixel phase.
 Packing is code that the GPU renderers share (`lib/draw/backends/shared`), not part of the drawing API. `PrDrawAtlas`

@@ -8,7 +8,7 @@ bc5s.dds
 bc6h.dds
 bc6h_sf.dds
     Pillow converts BC6H's floats to 8 bits by truncation, and the read of the floats rounds to the nearest, so the two
-    differ by one; lib/bc's halves equal the reference unpacker's (tools/suite/bc).
+    differ by one; lib/bc's halves equal the reference unpacker's (lib/bc/tests).
 
 bgr15.dds
     Pillow widens a 5-bit channel by scaling it by 255 over 31 and dropping the fraction. lib/dds converts it as a

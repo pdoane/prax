@@ -17,11 +17,9 @@ lib/<module>/backends/<backend>/  a backend of the module's interface, with publ
                                   library prax::<module>_<backend> when the backend's option is on
 lib/<module>/backends/shared/     code shared by some of the module's backends, laid out like a backend but with
                                   internal headers in src. Each unit is a library, prax::<module>_<unit>. Only the
-                                  module's backends and comparisons include it
+                                  module's backends include it
 lib/<module>/select/              the module's selector, the library prax::<module>_select, which creates an object of
                                   a chosen backend. Programs link it
-lib/<module>/comparisons/<name>/  a backend that wraps another implementation for comparison with the module. It is
-                                  not a product backend, but it follows a backend's rules
 lib/<module>/CMakeLists.txt       the module's library and backends, its layers' libraries, and its tests
 cmake/                            the build's functions (build.cmake), its fetched dependencies (dependencies.cmake),
                                   and the installed package
@@ -30,6 +28,8 @@ tools/<concept>/                  one part of the development workflow, named fo
                                   (commands.py) that tools/__main__.py dispatches to. All scripts form one Python
                                   package and run as `python3 -m tools.<concept>.<module>` from the root
 tools/harness/                    code shared by the harnesses, the tools and the libraries' tests
+compare/                          competitive analysis: Prax beside other implementations, a project of its own that
+                                  consumes the installed package (compare/README.md)
 ```
 
 - The C API is the foundation. Each language sits on top of it in a layer with its own library,

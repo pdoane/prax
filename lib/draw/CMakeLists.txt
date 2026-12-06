@@ -24,7 +24,7 @@ pr_slang(pr_draw src/draw_display.slang VARIABLE kDrawDisplayShaders)
 
 # Code that backends share. The GPU renderers keep glyphs and paths in an atlas. The writers share a draw list walk that
 # writes what the format supports, lowers some commands, and rasterizes the rest with the renderer that the caller
-# provides. The CPU renderers, and the comparisons, draw into memory frames.
+# provides. The CPU renderers draw into memory frames.
 pr_backend_shared(draw atlas INCLUDE backends/shared/include SOURCES backends/shared/src/draw_shared_atlas.cpp
     LINK prax::font PUBLIC prax::draw prax::geom prax::path)
 pr_backend_shared(draw writer SOURCES backends/shared/src/draw_shared_writer.cpp LINK prax::draw prax::path)
@@ -75,11 +75,6 @@ endif()
 pr_select(draw INCLUDE select/include SOURCES select/src/draw_select.cpp LINK prax::gpu)
 
 if (PR_DEVELOP)
-    # The tools compare lib/draw with the comparisons, so a build without the tools has no comparisons.
-    if (PR_TOOLS)
-        add_subdirectory(comparisons)
-    endif()
-
     pr_module_tests(draw
         tests/test_compare.cpp
         tests/test_draw_c.c

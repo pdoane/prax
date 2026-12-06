@@ -97,13 +97,19 @@ bool prRegexSearch(const PrRegex* regex, PrStringView text, PrRegexGroup* PR_NUL
 // Returns true if the regex matches the whole of `text`, and writes its groups as prRegexSearch does.
 bool prRegexMatch(const PrRegex* regex, PrStringView text, PrRegexGroup* PR_NULLABLE out, uint32_t capacity);
 
+// The most bytes that a search's places to go back to may take by default, past which it ends Exhausted rather than
+// take what the process has: a repetition keeps one for each of its iterations, as many as the text's elements.
+PR_CONSTANT size_t kPrRegexMaxBacktrackBytes = (size_t)64 << 20;
+
 // How prRegexSearchFrom runs: the offset where it starts, whether a match must start there, as a sticky RegExp's does,
-// and what it asks at intervals whether to stop, which may be null.
+// what it asks at intervals whether to stop, which may be null, and the most bytes that its places to go back to may
+// take, or 0 for kPrRegexMaxBacktrackBytes.
 typedef struct PrRegexSearchOptions {
     uint32_t start;
     bool anchored;
     bool (*PR_NULLABLE interruptFn)(void* PR_NULLABLE context);
     void* PR_NULLABLE context;
+    size_t maxBacktrackBytes;
 } PrRegexSearchOptions;
 
 // What a search found.

@@ -1,5 +1,4 @@
-// The renderers of lib/draw and its comparisons, in the configurations worth comparing, which the viewer and draw_bench
-// render with.
+// The renderers of lib/draw, in the configurations worth comparing, which the viewer and draw_bench render with.
 
 #pragma once
 

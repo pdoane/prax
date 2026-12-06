@@ -11,7 +11,6 @@
 #include "tools/viewer/source_html.h"
 #include "tools/viewer/source_lottie.h"
 #include "tools/viewer/source_pdf.h"
-#include "tools/viewer/source_rlottie.h"
 #include "tools/viewer/suite_lottie.h"
 #include "tools/viewer/suite_markdown.h"
 #include "tools/viewer/suite_mathml.h"
@@ -72,7 +71,6 @@ struct Loaded {
     // What the source's type loaded: the member for its type, which is null if the source did not load.
     std::shared_ptr<HtmlSource> html;
     std::shared_ptr<LottieSource> lottie;
-    std::shared_ptr<RlottieSource> rlottie;
     std::shared_ptr<PdfSource> pdf;
 };
 
@@ -168,7 +166,6 @@ Reference browserReference(const Source& source) {
             return Reference{"Browser", {}, htmlBrowserUrl(source.path, source.query), {}, source.path.extension() != ".svg"};
         case SourceType_Lottie:
             return Reference{"lottie-web", {}, lottiePlayerUrl("player.html", source.path)};
-        case SourceType_Rlottie:
         case SourceType_Pdf:
             break;
     }
@@ -235,9 +232,6 @@ std::shared_ptr<Loaded> load(const Source& source, TextBackends text, Media medi
         case SourceType_Lottie:
             loaded->lottie = loadLottie(source.path, source.settings, textShaper, text.hinting, hinterOf(text.hinting), textures);
             break;
-        case SourceType_Rlottie:
-            loaded->rlottie = loadRlottie(source.path);
-            break;
         case SourceType_Pdf:
             loaded->pdf = loadPdf(source.path, textures);
             break;
@@ -251,24 +245,9 @@ double update(Loaded& loaded, double time) {
     loaded.frame = -1;
     if (loaded.lottie != nullptr)
         loaded.frame = lottieFrameAt(*loaded.lottie, time);
-    else if (loaded.rlottie != nullptr)
-        loaded.frame = rlottieFrameAt(*loaded.rlottie, time);
     else if (loaded.html != nullptr)
         htmlRun(*loaded.html);
     return loaded.frame;
-}
-
-bool pixels(Loaded& loaded, PrVec2 viewport, uint32_t width, uint32_t height, float pixelRatio, std::vector<uint8_t>& bgra) {
-    std::lock_guard<std::mutex> lock(loaded.mutex);
-    if (loaded.rlottie == nullptr)
-        return false;
-    loaded.viewport = viewport;
-    rlottiePixels(*loaded.rlottie, viewport, width, height, pixelRatio, loaded.frame, bgra);
-    return true;
-}
-
-bool pixelsOnly(const Loaded& loaded) {
-    return loaded.source.type == SourceType_Rlottie;
 }
 
 void draw(Loaded& loaded, PrDrawList* list, float width, float height, const PrAppDisplay& display,

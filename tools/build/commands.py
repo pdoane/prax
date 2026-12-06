@@ -23,8 +23,8 @@ USAGE = {
     `tsan` is Debug with the thread sanitizer. `web` compiles to WebAssembly with Emscripten, which it fetches into
     third_party/emsdk, for pages and for Node.js, so `node_js` builds the same. A PLATFORM of UIKit's, ios, tvos or
     visionos, compiles for that platform's devices with Xcode's SDK, on macOS, and PLATFORM-sim, as ios-sim, for its
-    simulator. Each of these is in the default configuration or `debug`, as in ./dev.sh build debug web. --lean builds the lean form, for a machine that only tests: no tools,
-    comparisons or examples, one font bundle, and ccache where it is installed (tools/build/build.py). --configure configures and builds nothing, which fetches everything that the build and its
+    simulator. Each of these is in the default configuration or `debug`, as in ./dev.sh build debug web. --lean builds the lean form, for a machine that only tests: no tools
+    or examples, one font bundle, and ccache where it is installed (tools/build/build.py). --configure configures and builds nothing, which fetches everything that the build and its
     tests read. --keep-going builds past a failure and reports every error. --target builds only the targets named, and
     what they need""",
     "test": """\

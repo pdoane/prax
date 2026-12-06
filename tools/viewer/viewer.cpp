@@ -2,9 +2,9 @@
 // shows Prax, the engine, in a configuration of its renderers: a renderer, a text shaper and a font hinting. Prax
 // renders a page for a media: on the screen, or printed, as the pages that a printed document holds. Each collection
 // chooses the media that its pages open in. Otherwise a pane shows one of the document's references, by the document's
-// type: the system's browser, another player such as lottie-web, Skottie or rlottie, an image such as a suite's
-// reference, or a printed document. A printed document is a PDF that another engine printed, a PDF or SVG that Prax
-// prints of the page when the document opens, or a PDF that the browser prints of the page for print media. The
+// type: the system's browser, another player such as lottie-web, Skottie or rlottie's captures, an image such as a
+// suite's reference, or a printed document. A printed document is a PDF that another engine printed, a PDF or SVG that
+// Prax prints of the page when the document opens, or a PDF that the browser prints of the page for print media. The
 // platform rasterizes a PDF where it can, and the system's browser shows it elsewhere. The engine shows an SVG as the
 // document of a page (documents.h). The panes are alike, so two of Prax's configurations, or two players, compare as
 // Prax and a reference do. A document's first reference is the one that its suite compares the engine with, which the

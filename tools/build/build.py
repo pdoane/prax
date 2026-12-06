@@ -295,6 +295,14 @@ def same_path(cached, path):
     return cached is not None and os.path.normcase(os.path.realpath(cached)) == os.path.normcase(os.path.realpath(path))
 
 
+def compiler_launcher():
+    """The cache entries that compile through ccache where it is installed, for a build that is not a development
+    build's, as the package's and the comparisons' are."""
+    if not dev.has("ccache"):
+        return []
+    return ["-DCMAKE_C_COMPILER_LAUNCHER=ccache", "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache"]
+
+
 def strict_warnings():
     """The options that make CMake's warnings for project authors and its deprecation warnings errors. CMake 4.4 renamed
     -Werror=dev to -Werror=author, and warns of the old name, which the CMake before it alone knows."""

@@ -14,7 +14,6 @@ if (APPLE OR WIN32)
         panes.cpp
         source_html.cpp
         source_pdf.cpp
-        source_rlottie.cpp
     )
     target_include_directories(viewer_documents PUBLIC ${PROJECT_SOURCE_DIR})
     target_compile_definitions(viewer_documents PRIVATE
@@ -31,7 +30,7 @@ if (APPLE OR WIN32)
                                                    prax::dom prax::layout prax::html_js
                                                    prax::fetch prax::fetch_select prax::net prax::http prax::tls
                                                    prax::storage prax::font_bundle prax::compress prax::image
-                                                   rlottie::rlottie pr_warnings)
+                                                   pr_warnings)
     target_link_libraries(viewer_documents PRIVATE prax::font_select)
     target_link_libraries(viewer_documents PUBLIC prax::text_select)
     target_link_libraries(viewer_documents PRIVATE prax::tls_select)

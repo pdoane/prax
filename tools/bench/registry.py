@@ -157,12 +157,11 @@ BENCHES = [
           "scroll, each through layout",
           ["text_view_bench"], fetch=["fonts"], run=engine.text_view,
           sources=[os.path.join(common.ROOT, "tools", "bench", "text_view_bench.cpp")]),
-    Bench("flex", "trees of flex boxes in lib/layout, Yoga and Taffy: built, laid out, resized, changed and unchanged",
+    Bench("flex", "trees of flex boxes in lib/layout: built, laid out, resized, changed and unchanged",
           ["flex_bench"], run=engine.flex, options=engine.flex_options,
-          sources=sorted(glob.glob(os.path.join(FLEX, "*.*")) + glob.glob(os.path.join(FLEX, "taffy", "*.*"))
-                         + glob.glob(os.path.join(FLEX, "taffy", "src", "*.rs")))),
-    Bench("vterm", "programs' output written to a terminal in lib/vterm and libvterm: captures, floods, SGR, Unicode, a "
-          "TUI, long lines and a resize",
+          sources=sorted(glob.glob(os.path.join(FLEX, "*.*")))),
+    Bench("vterm", "programs' output written to a terminal in lib/vterm: captures, floods, SGR, Unicode, a TUI, long "
+          "lines and a resize",
           ["vterm_bench"], run=engine.vterm, options=engine.vterm_options,
           sources=sorted(glob.glob(os.path.join(VTERM, "*.*")))
           + sorted(glob.glob(os.path.join(common.ROOT, "lib", "vterm", "tests", "captures", "*.tty")))),
@@ -178,47 +177,29 @@ BENCHES = [
           sources=[os.path.join(common.ROOT, "tools", "bench", "limits_bench.cpp")]),
     Bench("draw", "recording and rendering draw_features' drawings on a renderer of lib/draw",
           ["draw_bench"], fetch=["fonts"], run=engine.draw, options=engine.draw_options),
-    Bench("numbers", "numbers converted to text and back in lib/core and in the standard library's <charconv>: "
-          "integers, shortest and rounded floats, and parses",
-          ["number_bench"], run=engine.numbers, options=engine.numbers_options,
-          sources=[os.path.join(common.ROOT, "tools", "bench", "number_bench.cpp")]),
-    Bench("wasm-engines", "WebAssembly run by lib/wasm's interpreter and by wasm3's: loops of i32, f64 and memory "
-          "operations, and recursive and indirect calls",
-          ["wasm_bench"], run=engine.wasm_engines, options=engine.wasm_engines_options,
-          sources=[os.path.join(common.ROOT, "tools", "bench", "wasm_bench.cpp")]),
     Bench("js", "scripts run in lib/js: calls, loops, objects, classes, closures, arrays, strings, "
           "regular expressions, JSON, Map and Set, iteration and allocation",
           ["js_bench"], run=engine.js, options=engine.js_options,
           sources=[os.path.join(common.ROOT, "tools", "bench", "js_bench.cpp")] + engine.js_scripts()),
-    Bench("format", "format strings in lib/core's pr/format.h and in the standard library's <format>: integers, "
-          "floats, padded text and log lines, into a buffer and into a string",
-          ["format_bench"], run=engine.format_strings, options=engine.format_options,
-          sources=[os.path.join(common.ROOT, "tools", "bench", "format_bench.cpp")]),
-    Bench("compress", "streams decoded by lib/compress's built-in codec, by each format's reference library and by "
-          "Apple's libcompression: Deflate, gzip, Brotli, LZFSE and Zstandard, of text, a font and a small input",
+    Bench("compress", "streams decoded by lib/compress's built-in codec: Deflate, gzip, Brotli, LZFSE and Zstandard, "
+          "of text, a font and a small input, as the reference encoders wrote them (./dev.sh compare compress)",
           ["compress_bench"], fetch=["css", "fonts"], run=engine.compress, options=engine.compress_options,
           sources=[os.path.join(common.ROOT, "tools", "bench", "compress_bench.cpp")]),
-    Bench("compress-corpus", "the Silesia corpus encoded and decoded by lib/compress's built-in codec and by the "
-          "reference zlib, Brotli and Zstandard: each level's speed and size, and each decoder's speed",
+    Bench("compress-corpus", "the Silesia corpus encoded and decoded by lib/compress's built-in codec: each level's "
+          "speed and size, and each decoder's speed",
           ["compress_bench"], fetch=["silesia"], run=engine.compress_corpus, options=engine.compress_options,
           sources=[os.path.join(common.ROOT, "tools", "bench", "compress_bench.cpp")]),
-    Bench("exr", "decoding OpenEXR's test images of scan lines in each of the file format's compressions with lib/exr "
-          "and with OpenEXR's core library", ["exr_compare"], fetch=["openexr_images"], run=engine.exr,
-          options=engine.exr_options,
+    Bench("exr", "decoding OpenEXR's test images of scan lines in each of the file format's compressions with lib/exr, "
+          "as OpenEXR's encoder wrote them (./dev.sh compare exr)", ["exr_check"], fetch=["openexr_images"],
+          run=engine.exr, options=engine.exr_options,
           sources=[os.path.join(common.ROOT, "tools", "suite", "exr", name)
-                   for name in ("exr_compare.cpp", "exr_reference.cpp")]),
+                   for name in ("exr_check.cpp", "exr_image.cpp")]),
     Bench("image-decode", "decoding the PNG and JPEG images of WPT's images directory",
           ["image_bench"], fetch=["wpt"], run=engine.image_decode, options=engine.image_decode_options,
           sources=[os.path.join(common.ROOT, "tools", "bench", "image_bench.cpp")]),
 ]
 
 BY_NAME = {bench.name: bench for bench in BENCHES}
-
-# What `./dev.sh bench terminals` measures (tools/bench/terminals.py). It is not in BENCHES, because it opens the
-# windows of other applications, and no other command should run it.
-TERMINALS = ("floods of text, Unicode, long lines and a paced TUI in the Prax terminal app, Ghostty, kitty, WezTerm, "
-             "Alacritty, iTerm2 and Terminal.app: throughput, CPU, energy, GPU, memory")
-
 
 def named(names):
     """Returns the benchmarks in `names`, or every benchmark if `names` is empty, in the table's order."""
@@ -232,13 +213,10 @@ def table():
     """Returns a description of what each benchmark measures, grouped by kind."""
     width = max(len(b.name) for b in BENCHES)
     out = []
-    for title, scripted in (("scripted: the same script in pr_shell and in browsers (./dev.sh bench browser)", True),
+    for title, scripted in (("scripted: the same script in pr_shell and in browsers (./dev.sh compare browser)", True),
                             ("engine: what only the engine exposes", False)):
         out.append(title)
         out += ["  %s  %s" % (b.name.ljust(width), b.summary) for b in BENCHES if b.scripted == scripted]
         out.append("")
-    out.append("end to end: whole terminal applications, on macOS, run only by ./dev.sh bench terminals")
-    out.append("  %s  %s" % ("terminals".ljust(width), TERMINALS))
-    out.append("")
-    out.append("Every benchmark in the first two groups is counted in instructions by ./dev.sh bench and ./dev.sh bench ab.")
+    out.append("Every benchmark is counted in instructions by ./dev.sh bench and ./dev.sh bench ab.")
     return "\n".join(out)

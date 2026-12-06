@@ -131,6 +131,7 @@ bool search(JsRealm* realm, JsInternalObject* regexp, const JsString* string, ui
         .anchored = sticky,
         .interruptFn = interrupted,
         .context = realm->heap,
+        .maxBacktrackBytes = realm->heap->maxRegexBacktrackBytes,
     };
     PrRegexOutcome outcome = prRegexSearchFrom(regex, jsStringView(string), &options, match->groups.data,
         match->groups.count);

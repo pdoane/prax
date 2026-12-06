@@ -84,13 +84,14 @@ def beside(work):
 
 
 def tools_tests(env):
-    """The tools' tests as programs of the unit tests' run (tools/build/unit_tests.py), one for each module of tests so
-    that they run beside each other, with `env` added to their environment. They drive the harnesses and catch what only
-    a page can reach, and read what the build fetches and the specifications that lint fetches (sources). What checks
-    the runners against a corpus is a suite's (tools/suite/registry.py)."""
+    """The tools' tests, and the comparisons', as programs of the unit tests' run (tools/build/unit_tests.py), one for
+    each module of tests so that they run beside each other, with `env` added to their environment. They drive the
+    harnesses and catch what only a page can reach, and read what the build fetches and the specifications that lint
+    fetches (sources). What checks the runners against a corpus is a suite's (tools/suite/registry.py)."""
     environment = {name: str(value) for name, value in env.items()}
     tests = []
-    for directory, _, files in sorted(os.walk(os.path.join(dev.ROOT, "tools"))):
+    walked = [entry for root in ("tools", "compare") for entry in os.walk(os.path.join(dev.ROOT, root))]
+    for directory, _, files in sorted(walked):
         for name in sorted(files):
             if not (name.startswith("test_") and name.endswith(".py")):
                 continue

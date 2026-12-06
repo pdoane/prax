@@ -8,11 +8,11 @@ A suite here is a corpus of documents, each beside the image that it should rend
   test should.
 - lottie-web, skottie and rlottie: the animations of a Lottie player's own tests (third_party/lottie), each against the
   player that the corpus was written for: lottie-web's SVG renderer and Skottie, each in a page of tools/suite/lottie in
-  the system's browser (lottie_reference), and rlottie (rlottie_reference). Each animation is compared at four whole
-  frames, at each quarter of its length. rlottie's corpus leaves out the repros of its fuzzing bugs, malformed files
-  that hang or crash it, which draw nothing to compare. The references are captured once per player version into
-  third_party/lottie-references/<suite>/<version>. A player that reads no dotLottie archive plays the archive's first
-  animation from its files extracted there.
+  the system's browser (lottie_reference), and rlottie, which the lottie comparison runs (./dev.sh compare lottie). Each
+  animation is compared at four whole frames, at each quarter of its length. rlottie's corpus leaves out the repros of
+  its fuzzing bugs, malformed files that hang or crash it, which draw nothing to compare. The references are captured
+  once per player version into third_party/lottie-references/<suite>/<version>. A player that reads no dotLottie archive
+  plays the archive's first animation from its files extracted there.
 - lottie-ios: lottie-ios's samples, each against the snapshots that lottie-ios's own tests took of its main thread
   engine, at the frames that the snapshots show.
 
@@ -229,15 +229,14 @@ def player_cases(suite, player):
     return cases
 
 
-def capture_missing(suite, cases, jobs, binary_name, frame_of):
-    """Captures the reference of each case that has none yet with the harness `binary_name`, whose case is the lines
-    that `frame_of(case)` returns. The frames of one animation go to one harness."""
+def capture_missing(suite, cases, jobs, binary, frame_of):
+    """Captures the reference of each case that has none yet with the harness `binary`, whose case is the lines that
+    `frame_of(case)` returns. The frames of one animation go to one harness."""
     missing = [c for c in cases if not os.path.exists(c.reference)]
     if not missing:
         return
-    binary = corpus.binary(binary_name)
     corpus.require(binary, suite)
-    print("capturing %d references with %s" % (len(missing), binary_name), file=sys.stderr)
+    print("capturing %d references with %s" % (len(missing), os.path.basename(binary)), file=sys.stderr)
     for case in missing:
         os.makedirs(os.path.dirname(case.reference), exist_ok=True)
         if case.played != case.source and not os.path.exists(case.played):
@@ -267,13 +266,21 @@ def browser_capture(suite, page):
     """Returns the capture of a player that a page of tools/suite/lottie plays in the system's browser. At most four
     browsers run at once."""
     def capture(cases, jobs):
-        capture_missing(suite, cases, max(1, min(jobs, 4)), "lottie_reference",
+        capture_missing(suite, cases, max(1, min(jobs, 4)), corpus.binary("lottie_reference"),
                         lambda c: (page_url(page, c.played), c.size, c.time, c.reference))
     return capture
 
 
+def rlottie_frame(case):
+    """The lines of rlottie's harness that capture the reference of `case` (compare/lottie)."""
+    return (case.played, case.size, case.time, case.reference)
+
+
 def rlottie_capture(cases, jobs):
-    capture_missing("rlottie", cases, jobs, "rlottie_reference", lambda c: (c.played, c.size, c.time, c.reference))
+    """rlottie's references are captured by the lottie comparison, which builds rlottie (./dev.sh compare lottie)."""
+    missing = [c for c in cases if not os.path.exists(c.reference)]
+    if missing:
+        sys.exit("%d of rlottie's references are missing; ./dev.sh compare lottie captures them" % len(missing))
 
 
 def version_file(path):

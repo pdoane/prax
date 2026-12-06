@@ -403,23 +403,9 @@ void Pane::render(const PaneSource& source, double time, Slot& slot) {
     PrDrawList* list = nullptr;
     const PaneOutput& output = source.output;
     const uint32_t bytes = prPixelFormatSize(output.format);
-    // A document may come as its source's own pixels, which are BGRA, if it has pixels of the texture's size.
-    PrVec2 viewport{source.docWidth, source.docHeight};
-    bool inMemory = source.loaded != nullptr &&
-        pixels(*source.loaded, viewport, source.width, source.height, source.pixelRatio, bgra);
-    if (inMemory && output.format == PrPixelFormat_RgbaF16) {
-        std::vector<uint8_t> wide(size_t(source.width) * source.height * 8);
-        for (size_t i = 0; i < size_t(source.width) * source.height; ++i) {
-            const uint8_t* p = bgra.data() + i * 4;
-            PrFloat16 texel[4] = {
-                prFloat16FromFloat(float(p[2]) / 255), prFloat16FromFloat(float(p[1]) / 255),
-                prFloat16FromFloat(float(p[0]) / 255), prFloat16FromFloat(float(p[3]) / 255),
-            };
-            std::memcpy(wide.data() + i * 8, texel, 8);
-        }
-        bgra = std::move(wide);
-    }
-    if (!inMemory && source.loaded != nullptr) {
+    // A renderer in memory renders into `bgra`, which the slot's texture then takes.
+    bool inMemory = false;
+    if (source.loaded != nullptr) {
         std::chrono::steady_clock::time_point recording = std::chrono::steady_clock::now();
         list = prDrawListCreate();
         prDrawListPushTransformAffine2(list, prAffine2Scale(PrVec2{source.pixelRatio, source.pixelRatio}));
@@ -441,7 +427,7 @@ void Pane::render(const PaneSource& source, double time, Slot& slot) {
             list = nullptr;
             inMemory = true;
         }
-    } else if (!inMemory) {
+    } else {
         r.status = PrStatus_NotSupported;
     }
     if (inMemory) {

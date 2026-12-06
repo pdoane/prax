@@ -16,6 +16,7 @@ namespace pr_impl {
 // (PrWasmStoreOptions::entityCreatedFn), which the store then keeps no list of.
 struct WasmStore {
     WasmEngine* engine;                     // which the store holds a reference to
+    WasmReservations* reservations;
     WasmThread thread;
     PrWasmStoreOptions options;
     RawArray<WasmFunction*> hostFunctions;

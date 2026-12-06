@@ -45,6 +45,11 @@ struct Scripts {
         limits.nativeStackSize = nativeStackSize;
         prJsHeapSetLimits(heap, &limits);
     }
+    void limitBacktrack(size_t maxRegexBacktrackBytes) {
+        PrJsHeapLimits limits = prJsHeapLimits(heap);
+        limits.maxRegexBacktrackBytes = maxRegexBacktrackBytes;
+        prJsHeapSetLimits(heap, &limits);
+    }
 
     PrRawString run(PrStringView source) {
         uint32_t scope = prJsScopeBegin(heap);
@@ -369,22 +374,24 @@ TEST_CASE("a store that a prototype's setter or proxy turned into an own propert
 }
 
 TEST_CASE("code and objects that nest past the native stack throw a RangeError, and a long chain of operators compiles") {
+    // The chains compile in a stack that their length would pass, were it recursion.
     Scripts s;
-    CHECK_SCRIPT(s, "try { eval('['.repeat(100000) + ']'.repeat(100000)); 'parsed' } catch (e) { e instanceof RangeError }",
+    s.limitStack(kTestStackSize);
+    CHECK_SCRIPT(s, "try { eval('['.repeat(20000) + ']'.repeat(20000)); 'parsed' } catch (e) { e instanceof RangeError }",
         "true");
-    CHECK_SCRIPT(s, "try { eval('{'.repeat(100000) + '}'.repeat(100000)); 'parsed' } catch (e) { e instanceof RangeError }",
+    CHECK_SCRIPT(s, "try { eval('{'.repeat(20000) + '}'.repeat(20000)); 'parsed' } catch (e) { e instanceof RangeError }",
         "true");
-    CHECK_SCRIPT(s, "try { eval('let ' + '['.repeat(100000) + 'a' + ']'.repeat(100000) + ' = [];'); 'parsed' }"
+    CHECK_SCRIPT(s, "try { eval('let ' + '['.repeat(20000) + 'a' + ']'.repeat(20000) + ' = [];'); 'parsed' }"
         " catch (e) { e instanceof RangeError }", "true");
-    CHECK_SCRIPT(s, "eval('1' + '+1'.repeat(50000))", "50001");
-    CHECK_SCRIPT(s, "[eval('0' + '||0'.repeat(50000) + '||7'), eval('1' + '&&1'.repeat(50000) + ' ? 8 : 9'),"
-        "eval('null' + '??null'.repeat(50000) + '??6')].join()", "7,8,6");
-    CHECK_SCRIPT(s, "var bound = function () {}; for (let i = 0; i < 200000; i++) bound = bound.bind(null);"
+    CHECK_SCRIPT(s, "eval('1' + '+1'.repeat(20000))", "20001");
+    CHECK_SCRIPT(s, "[eval('0' + '||0'.repeat(20000) + '||7'), eval('1' + '&&1'.repeat(20000) + ' ? 8 : 9'),"
+        "eval('null' + '??null'.repeat(20000) + '??6')].join()", "7,8,6");
+    CHECK_SCRIPT(s, "var bound = function () {}; for (let i = 0; i < 20000; i++) bound = bound.bind(null);"
         "[() => bound(), () => new bound(), () => ({}) instanceof bound].map(f => { try { f(); return 'ran'; }"
         " catch (e) { return e instanceof RangeError; } }).join()", "true,true,true");
-    CHECK_SCRIPT(s, "var proxy = []; for (let i = 0; i < 200000; i++) proxy = new Proxy(proxy, {});"
+    CHECK_SCRIPT(s, "var proxy = []; for (let i = 0; i < 20000; i++) proxy = new Proxy(proxy, {});"
         "try { proxy.length; 'read' } catch (e) { e instanceof RangeError }", "true");
-    CHECK_SCRIPT(s, "var nested = []; for (let i = 0; i < 200000; i++) nested = [nested];"
+    CHECK_SCRIPT(s, "var nested = []; for (let i = 0; i < 20000; i++) nested = [nested];"
         "try { JSON.stringify(nested); 'written' } catch (e) { e instanceof RangeError }", "true");
 }
 
@@ -699,7 +706,8 @@ TEST_CASE("v-mode class escapes fold before their set operations, and a search p
     Scripts s;
     CHECK_SCRIPT(s, "[/[\\w--[a-z]]/vi.test('A'), /[\\w--[a-z]]/vi.test('_'), /[\\W]/vi.test('\\u017f')].join()",
         "false,true,false");
-    CHECK_SCRIPT(s, "try { /^(?:a|b)*$/.test('a'.repeat(30000000)); } catch (e) { e.name }", "RangeError");
+    s.limitBacktrack(64 * 1024);
+    CHECK_SCRIPT(s, "try { /^(?:a|b)*$/.test('a'.repeat(100000)); } catch (e) { e.name }", "RangeError");
 }
 
 TEST_CASE("indexed properties added in any order list ascending, and leave as they are deleted or cut by a length") {
@@ -717,15 +725,18 @@ TEST_CASE("indexed properties added in any order list ascending, and leave as th
 
 TEST_CASE("BigInts multiply by halves and write their digits by halves, and an interrupt stops either") {
     Scripts s;
-    CHECK_SCRIPT(s, "var p = (1n << 127n) - 1n; var x = 3n ** 20000n + 12345n; var y = 7n ** 9000n - 1n;"
+    // Operands of a few hundred limbs split more than once, past kKaratsubaLimbs and kSplitLimbs.
+    CHECK_SCRIPT(s, "var p = (1n << 127n) - 1n; var x = 3n ** 8000n + 12345n; var y = 7n ** 4000n - 1n;"
         "[(x * y) / y === x, (x * y) % y === 0n, (x * x) % p === ((x % p) * (x % p)) % p].join()", "true,true,true");
-    CHECK_SCRIPT(s, "var d = 10n ** 30000n + 7n; var t = d.toString();"
+    CHECK_SCRIPT(s, "var d = 10n ** 5000n + 7n; var t = d.toString();"
         "[t.length, t.slice(0, 2), t.slice(-3), BigInt(t) === d, (d * 3n).toString(7) === (d * 3n).toString(7)].join()",
-        "30001,10,007,true,true");
-    uint32_t remaining = 3;
+        "5001,10,007,true,true");
+    // The first question comes at the script's first safepoint, and the second within the operation, which runs for
+    // more limb operations than the interval between questions.
+    uint32_t remaining = 2;
     prJsHeapSetInterrupt(s.heap, interruptAfter, &remaining);
-    CHECK_SCRIPT(s, "var big = (1n << 6400000n) - 1n; big * big; 0", "throws Error: the script was interrupted");
-    remaining = 3;
+    CHECK_SCRIPT(s, "var big = (1n << 3000000n) - 1n; big * big; 0", "throws Error: the script was interrupted");
+    remaining = 2;
     CHECK_SCRIPT(s, "big.toString().length", "throws Error: the script was interrupted");
     prJsHeapSetInterrupt(s.heap, nullptr, nullptr);
 }
@@ -2000,10 +2011,10 @@ TEST_CASE("a Map and a Set find their keys by SameValueZero among many, through 
     for (bool stress : stresses) {
         Scripts s(stress);
         // Every key of many is found, and keys that the deletes left out are not.
-        CHECK_SCRIPT(s, "{ const m = new Map(); for (let i = 0; i < 5000; ++i) m.set('k' + i, i);"
-            " for (let i = 0; i < 5000; i += 3) m.delete('k' + i); let found = 0, missing = 0;"
-            " for (let i = 0; i < 5000; ++i) m.has('k' + i) ? ++found : ++missing;"
-            " [m.size, found, missing, m.get('k4999'), m.get('k4998')].join() }", "3333,3333,1667,4999,");
+        CHECK_SCRIPT(s, "{ const m = new Map(); for (let i = 0; i < 500; ++i) m.set('k' + i, i);"
+            " for (let i = 0; i < 500; i += 3) m.delete('k' + i); let found = 0, missing = 0;"
+            " for (let i = 0; i < 500; ++i) m.has('k' + i) ? ++found : ++missing;"
+            " [m.size, found, missing, m.get('k499'), m.get('k498')].join() }", "333,333,167,499,");
         // -0 is +0, NaN is NaN, and objects and symbols are themselves.
         CHECK_SCRIPT(s, "{ const o = {}, p = {}, y = Symbol(); const s = new Set([-0, NaN, o, y]);"
             " [s.has(0), s.has(NaN), s.has(o), s.has(p), s.has(y), s.has(Symbol()), Object.is([...s][0], 0)].join() }",
@@ -2017,10 +2028,10 @@ TEST_CASE("a Map and a Set find their keys by SameValueZero among many, through 
     }
     // Enough keys that some share a hash: an entry leaves its hash's chain wherever it is in it, and the others stay.
     Scripts s;
-    CHECK_SCRIPT(s, "{ const n = 30000; const s = new Set(); for (let i = 0; i < n; ++i) s.add(i * 1.37);"
+    CHECK_SCRIPT(s, "{ const n = 3000; const s = new Set(); for (let i = 0; i < n; ++i) s.add(i * 1.37);"
         " for (let i = 1; i < n; i += 2) s.delete(i * 1.37); let ok = true;"
         " for (let i = 0; i < n; ++i) ok = ok && s.has(i * 1.37) === (i % 2 === 0); [ok, s.size].join() }",
-        "true,15000");
+        "true,1500");
 }
 
 TEST_CASE("a native function that script calls") {

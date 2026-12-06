@@ -68,6 +68,11 @@ if (PR_SYNTAX_TREESITTER)
         PRIVATE ${tree_sitter_SOURCE_DIR}/lib/src)
     # The POSIX functions that it calls, such as fdopen, as its own build declares them.
     target_compile_definitions(pr_tree_sitter PRIVATE _POSIX_C_SOURCE=200112L _DEFAULT_SOURCE)
+    # A Debug build optimizes the runtime, whose analysis of a highlight query takes seconds unoptimized. MSVC refuses
+    # to optimize a Debug build's runtime checks, so the runtime stays unoptimized there.
+    if (CMAKE_BUILD_TYPE STREQUAL "Debug" AND NOT MSVC)
+        target_compile_options(pr_tree_sitter PRIVATE -O2)
+    endif()
     pr_third_party(pr_tree_sitter)
     set_property(GLOBAL APPEND PROPERTY PR_LIBRARIES pr_tree_sitter)
 

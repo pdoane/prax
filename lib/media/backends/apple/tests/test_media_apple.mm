@@ -10,6 +10,8 @@
 #include "pr/string.h"
 #include "pr/thread.h"
 
+#include "media/tests/media_test_movie.h"
+
 #include "tools/harness/test.h"
 
 #import <AVFoundation/AVFoundation.h>
@@ -18,92 +20,6 @@
 namespace pr_impl {
 
 namespace {
-
-constexpr int32_t kFramesPerSecond = 30;
-constexpr int32_t kFrames = 30;
-constexpr size_t kWidth = 64;
-constexpr size_t kHeight = 48;
-
-// The red level of frame `index`, which tells the frames apart after lossy compression.
-uint8_t redOf(int32_t index) {
-    return uint8_t(index * 8);
-}
-
-// Returns an H.264 MPEG-4 movie of kFrames frames of kWidth by kHeight, each a solid color whose red tells it apart, or
-// nothing if the system cannot encode one.
-Array<uint8_t> encodeMovie() {
-    @autoreleasepool {
-        NSString* path = [NSTemporaryDirectory()
-            stringByAppendingPathComponent:[NSString stringWithFormat:@"prax-media-%@.mp4", NSUUID.UUID.UUIDString]];
-        NSURL* url = [NSURL fileURLWithPath:path];
-        NSError* error = nil;
-        AVAssetWriter* writer = [AVAssetWriter assetWriterWithURL:url fileType:AVFileTypeMPEG4 error:&error];
-        if (writer == nil)
-            return {};
-        NSDictionary* settings = @{
-            AVVideoCodecKey: AVVideoCodecTypeH264,
-            AVVideoWidthKey: @(kWidth),
-            AVVideoHeightKey: @(kHeight),
-        };
-        AVAssetWriterInput* input = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo
-            outputSettings:settings];
-        NSDictionary* attributes = @{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA)};
-        AVAssetWriterInputPixelBufferAdaptor* adaptor =
-            [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:input
-                sourcePixelBufferAttributes:attributes];
-        [writer addInput:input];
-        if (![writer startWriting])
-            return {};
-        [writer startSessionAtSourceTime:kCMTimeZero];
-        for (int32_t i = 0; i < kFrames; ++i) {
-            // A writer that fails, as one may when the system's encoders are all in use, is never ready for more.
-            while (!input.readyForMoreMediaData && writer.status == AVAssetWriterStatusWriting)
-                prThreadSleep(1);
-            if (writer.status != AVAssetWriterStatusWriting) {
-                MESSAGE("the movie's writer failed: ", writer.error.description.UTF8String);
-                return {};
-            }
-            // Each frame has a buffer of its own: the adaptor's pool belongs to the writer, which may tear it down from
-            // another thread as it fails.
-            CVPixelBufferRef buffer = nullptr;
-            CVPixelBufferCreate(nullptr, kWidth, kHeight, kCVPixelFormatType_32BGRA, nullptr, &buffer);
-            if (buffer == nullptr)
-                return {};
-            CVPixelBufferLockBaseAddress(buffer, 0);
-            uint8_t* pixels = static_cast<uint8_t*>(CVPixelBufferGetBaseAddress(buffer));
-            size_t stride = CVPixelBufferGetBytesPerRow(buffer);
-            for (size_t y = 0; y < kHeight; ++y) {
-                for (size_t x = 0; x < kWidth; ++x) {
-                    uint8_t* p = pixels + y * stride + x * 4;
-                    p[0] = 0;
-                    p[1] = 128;
-                    p[2] = redOf(i);
-                    p[3] = 255;
-                }
-            }
-            CVPixelBufferUnlockBaseAddress(buffer, 0);
-            bool appended = [adaptor appendPixelBuffer:buffer withPresentationTime:CMTimeMake(i, kFramesPerSecond)];
-            CVPixelBufferRelease(buffer);
-            if (!appended) {
-                MESSAGE("the movie's writer refused a frame: ", writer.error.description.UTF8String);
-                return {};
-            }
-        }
-        [input markAsFinished];
-        dispatch_semaphore_t done = dispatch_semaphore_create(0);
-        [writer finishWritingWithCompletionHandler:^{
-            dispatch_semaphore_signal(done);
-        }];
-        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-        NSData* data = [NSData dataWithContentsOfURL:url];
-        [NSFileManager.defaultManager removeItemAtURL:url error:nil];
-        if (writer.status != AVAssetWriterStatusCompleted || data == nil)
-            return {};
-        Array<uint8_t> bytes;
-        bytes.append(static_cast<const uint8_t*>(data.bytes), uint32_t(data.length));
-        return bytes;
-    }
-}
 
 // Asks for the frame at `seconds` until the decoder answers the frame that shows there, for up to five seconds. A
 // decoder answers the last frame that it decoded until it catches up.
@@ -400,7 +316,7 @@ uint8_t centerRed(PrMediaDecoder* decoder, const PrMediaFrame& frame) {
 using namespace pr_impl;
 
 TEST_CASE("the AVFoundation codec decodes a video track's frames one at a time, as a media source gives them") {
-    Compressed video = compressedOf(encodeMovie(), AVMediaTypeVideo);
+    Compressed video = compressedOf(movie(), AVMediaTypeVideo);
     REQUIRE(video.frames.count() == uint32_t(kFrames));
     PrMediaCodec* codec = prMediaAppleCreate();
     CHECK(prMediaCodecSupportsSourceType(codec, "video/mp4; codecs=\"avc1.42E01E\"") == PrMediaSupport_Probably);
@@ -494,7 +410,7 @@ TEST_CASE("the AVFoundation codec makes a frame a texture over its pixel buffer 
         prGpuDeviceDestroy(device);
         return;
     }
-    Array<uint8_t> bytes = encodeMovie();
+    const Array<uint8_t>& bytes = movie();
     REQUIRE(!bytes.isEmpty());
     PrMediaCodec* codec = prMediaAppleCreate();
     PrMediaDecoder* decoder = nullptr;
@@ -506,8 +422,8 @@ TEST_CASE("the AVFoundation codec makes a frame a texture over its pixel buffer 
     REQUIRE(prMediaFrameTexture(decoder, &frame, device, &texture) == PrStatus_Ok);
     PrGpuTextureDesc desc = prGpuTextureDesc(device, texture);
     CHECK(desc.format == PrGpuFormat_Bgra8);
-    CHECK(desc.extent.width == uint32_t(kWidth));
-    CHECK(desc.extent.height == uint32_t(kHeight));
+    CHECK(desc.extent.width == kWidth);
+    CHECK(desc.extent.height == kHeight);
     // The texture wraps the IOSurface of the decoder's frame buffer.
     PrGpuNativeTexture native{};
     PrGpuNativeTextureKind textureKind = PrGpuNativeTextureKind_Metal;
@@ -524,7 +440,7 @@ TEST_CASE("the AVFoundation codec makes a frame a texture over its pixel buffer 
 }
 
 TEST_CASE("the AVFoundation codec reads a movie from memory and decodes the frame that shows at each time") {
-    Array<uint8_t> bytes = encodeMovie();
+    const Array<uint8_t>& bytes = movie();
     REQUIRE(!bytes.isEmpty());
     PrMediaCodec* codec = prMediaAppleCreate();
     CHECK(prMediaCodecSupportsType(codec, "video/mp4") != PrMediaSupport_No);
@@ -543,7 +459,7 @@ TEST_CASE("the AVFoundation codec reads a movie from memory and decodes the fram
     PrMediaFrame frame{};
     REQUIRE(waitForFrame(decoder, 0, &frame));
     CHECK(frame.time == 0);
-    CHECK(extentOf(decoder, frame) == PrUVec2{uint32_t(kWidth), uint32_t(kHeight)});
+    CHECK(extentOf(decoder, frame) == PrUVec2{kWidth, kHeight});
     CHECK(centerRed(decoder, frame) <= redOf(0) + 16);
     uint64_t first = frame.serial;
     // The same time answers the same frame.

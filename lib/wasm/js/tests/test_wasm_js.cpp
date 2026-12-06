@@ -235,6 +235,10 @@ TEST_CASE("an interrupt stops a WebAssembly loop, past every handler of script's
 
 TEST_CASE("what the engine cannot give fails as an error, not as the end of the process") {
     Realm realm(false);
+    // The memories below reserve address space for four of them together.
+    prWasmStoreSetMaxReserved(prWasmJsStore(realm.heap), 4 * uint64_t(kPrWasmPageSize));
+    // A memory reserves address space in a process of 64-bit addresses.
+    realm.evaluate(UINTPTR_MAX > UINT32_MAX ? "var reserves = true;" : "var reserves = false;");
     realm.evaluate(R"JS(
         // (table 20000000 funcref) is past the JS API's limit of a table, which does not compile.
         const table = bytes('0061736d01000000040701700080dac409');
@@ -263,8 +267,17 @@ TEST_CASE("what the engine cannot give fails as an error, not as the end of the 
         const g = new WebAssembly.Instance(new WebAssembly.Module(fixed(300))).exports.g;
         check(g instanceof WebAssembly.Global, 'fixed');
         // Memories that nothing reaches give their address space back to the memories that need it.
-        for (let i = 0; i < 70000; ++i)
-            new WebAssembly.Memory({initial: 0});
+        for (let i = 0; i < 64; ++i)
+            new WebAssembly.Memory({initial: 0, maximum: 1});
+        // Memories that script keeps hold theirs, so one past the address space is refused where memories reserve it.
+        const kept = [];
+        try {
+            for (let i = 0; i < 5; ++i)
+                kept.push(new WebAssembly.Memory({initial: 0, maximum: 1}));
+        } catch (e) {
+            check(e instanceof RangeError, 'kept: ' + e);
+        }
+        check(kept.length === (reserves ? 4 : 5), 'kept');
         // A chain of subtypes 64 deep is past the limit, and one 63 deep is not.
         function chain(count) {
             const body = [0x01, 0x4e, count];

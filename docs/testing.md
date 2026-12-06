@@ -37,7 +37,7 @@ What tests a runner against a corpus is a suite. Then run the suites for the are
 | shell, runner, anything every page uses | every `*-wpt` suite, `wpt-runner` |
 | font bundles | `font-coverage` |
 | font files: character maps, variation sequences, advances, outlines | `font-freetype` |
-| Zstandard (`lib/zstd`), each way against the reference library | `zstd` |
+| image decoders | `bmpsuite`, `pillow`, `qoi`, `exr` |
 | decoders of compressed streams, images and fonts, given damaged input | `prax-decoders`, and under `asan` |
 | paths: tessellation, sparse rasterization, combination | `prax-paths` |
 | SVG, Lottie rendering | `resvg`, `lottie-web`, `skottie`, `rlottie`, `lottie-ios` |
@@ -257,4 +257,6 @@ The apps:
 - `alchemy` generates images with a ComfyUI server.
 
 The tools that measure and compare the engine are under `tools/`: the viewer (`./dev.sh viewer`, whose header
-comment in tools/viewer/viewer.cpp describes it), and the benchmarks that `./dev.sh bench` runs.
+comment in tools/viewer/viewer.cpp describes it), and the benchmarks that `./dev.sh bench` runs. Prax beside other
+implementations, such as `lib/zstd` each way against the reference library, is `./dev.sh compare` (`compare/README.md`),
+which fails on a difference; what it records for Prax's suites, such as the exr suite's digests, they check without it.

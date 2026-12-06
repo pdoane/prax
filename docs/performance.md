@@ -65,16 +65,25 @@ cost of its compression.
 A benchmark whose run grows past a few seconds stops being run on every change. Add cases that each reach a different
 path, instead of more of the same, and keep a slow benchmark's case count small if its pages are slow.
 
-## Comparing with other layout engines
+## Comparisons
 
-`flex` lays out the same trees in `lib/layout`, Yoga and Taffy, linked into one harness (`tools/bench/flex_bench`) from the
-releases that the build fetches (`cmake/dependencies.cmake`), and counts each engine as it counts the engine. The first
-trees have the shapes of Taffy's own flexbox benchmarks. The others each reach a part of flex layout that Taffy's do
-not: columns, rows and columns alternating by depth, wrapping lines, absolutely positioned leaves, leaves sized through
-an aspect ratio, percentage heights against stretched and flexed sizes, columns at their automatic minimum with scroll
-containers among them, and lines whose items each exceed their maximums in a round of their own, which is the most
-rounds that resolving flexible lengths takes. A tree that uses features that Yoga and Taffy do not lay out (`order`, and
-leaves of inline content) runs in the engine alone, with no "agrees" count.
+Prax beside other implementations is a tier of its own, `./dev.sh compare` (`compare/README.md`), which builds against
+the installed package. Nothing in it is recorded, and nothing in Prax's benchmarks runs another engine. Each domain
+prints every engine's cost under Prax's and as a multiple of it: above 1, Prax is faster. The multiple is of cycles,
+the cost of a call on a machine that runs nothing else, or with `--instructions` of instructions, which a busy machine
+barely moves. A domain that checks agreement fails on a difference that its errata do not record.
+
+### Layout engines
+
+`./dev.sh compare flex` lays out the trees of the `flex` benchmark in `lib/layout`, Yoga and Taffy, linked into one
+harness (`flex_compare`, the benchmark's harness with the other engines) from the releases that `compare/` fetches, and
+counts each engine as the benchmark counts Prax. The first trees have the shapes of Taffy's own flexbox benchmarks. The
+others each reach a part of flex layout that Taffy's do not: columns, rows and columns alternating by depth, wrapping
+lines, absolutely positioned leaves, leaves sized through an aspect ratio, percentage heights against stretched and
+flexed sizes, columns at their automatic minimum with scroll containers among them, and lines whose items each exceed
+their maximums in a round of their own, which is the most rounds that resolving flexible lengths takes. A tree that
+uses features that Yoga and Taffy do not lay out (`order`, and leaves of inline content) runs in Prax alone, with no
+"agrees" count.
 
 In `deep auto`, the boxes' margins add up to more than the viewport, so each box is as wide as its content, and a
 resize changes no box's size. It measures caching of resolved sizes. The other deep trees fill the viewport, so that a
@@ -82,56 +91,49 @@ resize reaches every box. Every engine sets every property that the trees use, s
 anything. Each tree is measured built, laid out cold, resized, after one leaf changes, and unchanged. By default, Yoga
 and Taffy round their results to whole pixels after a layout. The engine does not, so neither of them rounds here.
 
-- `./dev.sh bench flex` prints the engine's instructions beside each other engine's, and each other engine's as a
-  multiple of the engine's, as `bench browser` does (above 1, the engine is faster). It also prints the work that each
-  engine did: the boxes laid out, reused and measured, as each engine counts them, and, on a cold row, the number of
-  boxes that each engine placed where Taffy places them. An engine that places boxes differently is doing different
-  work, which is read beside its count, not left out of it.
-- Taffy, not the specification, is the reference that "agrees" counts against. If the engine places a box
-  differently, `flex_bench --differences TREE` names the first boxes at which each difference starts, and
-  `flex_bench --html NODE TREE` prints the subtree at one of them as a probe page, which `./dev.sh probe` lays out in
-  the browsers.
-- The other engines' rows are recorded with the engine's, so a comparison of runs shows whether their rows held still,
-  which shows whether the machine and the harness did.
+- Each row prints the work that each engine did: the boxes laid out, reused and measured, as each engine counts them,
+  and, on a cold row, the number of boxes that each engine placed where Taffy places them. An engine that places boxes
+  differently is doing different work, which is read beside its count, not left out of it.
+- Taffy, not the specification, is the reference that "agrees" counts against. `flex_compare --html NODE TREE` prints
+  the subtree at a box that differs as a probe page, which `./dev.sh probe` lays out in the browsers.
 
-## Comparing with other compressors
+### Compressors
 
-`compress` and `compress-corpus` run lib/compress's built-in codec, and the format libraries that it adapts (`lib/zstd`,
-`lib/lz4`), beside each format's reference library, which the
-build fetches as a release and links into the harness alone (`tools/bench/compress_bench.cpp`): zlib, Brotli and
-Zstandard, and Apple's libcompression on Apple's platforms. `compress` decodes a stylesheet, a font and a small input,
-and runs on every change. `compress-corpus` runs over the Silesia corpus (`./dev.sh fetch silesia`), and encodes as
-well: each of lib/compress's levels beside the reference's level of the same name, zlib's 1, 6 and 9 and Zstandard's 1,
-3 and 9, with the bytes that each wrote. It also computes CRC-32, Adler-32 and XXH64 beside zlib's and Zstandard's.
+`./dev.sh compare compress` runs lib/compress's built-in codec, and the format libraries that it adapts (`lib/zstd`,
+`lib/lz4`), beside each format's reference library: zlib, Brotli and Zstandard, and Apple's libcompression on Apple's
+platforms. It decodes a stylesheet, a font and a small input, and with `--corpus` the Silesia corpus
+(`./dev.sh fetch silesia`), where it encodes as well: each of lib/compress's levels beside the reference's level of the
+same name, zlib's 1, 6 and 9 and Zstandard's 1, 3 and 9, with the bytes that each wrote. It also computes CRC-32,
+Adler-32 and XXH64 beside zlib's and Zstandard's.
 
 - Every engine decodes the same streams, which the reference encoders write. A stream that an encoder writes is
   decoded by the other side before it is measured, so a row is only measured once both agree.
-- The streams of the slowest reference encoders, Brotli's quality 11 above all, take minutes over the corpus, so they
-  are kept under the build (`compress_streams`) and written once.
-- The rows named `all <case>` are each engine's totals over the corpus. Engines compare on cycles, as other engines do
-  (above), and a row's `bytes` gives its throughput. An encode row's `size` is what it wrote.
+- The reference encoders' streams are kept in the stream cache (`perf/compress-streams`) and written once, as the
+  slowest, Brotli's quality 11 above all, take minutes over the corpus. Prax's `compress` benchmark decodes the same
+  cached streams.
+- The rows named `all <case>` are each engine's totals over the corpus, and a row's `bytes` gives its throughput. An
+  encode row's `size` is what it wrote.
 
-## Comparing with other terminals
+### Terminals
 
-The `vterm` benchmark compares `lib/vterm` with libvterm, which the build fetches as a release. Both engines are
-linked into one harness (`tools/bench/vterm_bench`) and receive the same program output. Each engine has an adapter
-through which the harness writes output, resizes the screen, and reads text and cells. The workloads are the captures
-in `lib/vterm/tests/captures` and generated output: floods of plain text, of SGR colors, and of wide, combining and
-emoji characters; a TUI's redraws; long lines; a resize that rewraps a full scrollback; and a read of the cells of
-every line in a full scrollback, as a view scrolled back would draw them.
+`./dev.sh compare vterm` compares `lib/vterm` with libvterm. Both engines are linked into one harness (`vterm_compare`,
+the `vterm` benchmark's harness with libvterm) and receive the same program output. Each engine has an adapter through
+which the harness writes output, resizes the screen, and reads text and cells. The workloads are the `vterm`
+benchmark's: the captures in `lib/vterm/tests/captures` and generated output: floods of plain text, of SGR colors, and
+of wide, combining and emoji characters; a TUI's redraws; long lines; a resize that rewraps a full scrollback; and a
+read of the cells of every line in a full scrollback, as a view scrolled back would draw them.
 
 - `B/line` is the memory that an engine's lines hold after a workload, divided by the number of lines in its screen
   and scrollback. For lib/vterm the memory is `prVtermLinesMemorySize`. For libvterm it is what libvterm allocated,
   plus the scrollback that its adapter holds. After the floods, which fill the scrollback, it is the cost of one line
   of scrollback.
-- `./dev.sh bench vterm` prints each engine's throughput. For libvterm, it also prints how many of the screen's rows
-  show the same text as lib/vterm's after the workload. If the screens differ, the engines did different work, and
-  their times do not compare.
-- `vterm_libvterm_check`, which the unit tests run, checks that both adapters hold the same text after the same input.
-  It covers what the screen's rows do not: the scrollback and its limit, the alternate screen, and resizes.
+- For libvterm, each row also prints how many of the screen's rows show the same text as lib/vterm's after the
+  workload. If the screens differ, the engines did different work, and their times do not compare.
+- `vterm_libvterm_check` checks that both adapters hold the same text after the same input. It covers what the
+  screen's rows do not: the scrollback and its limit, the alternate screen, and resizes.
 
-`./dev.sh bench terminals` compares whole terminal applications end to end on macOS. It runs the Prax terminal app and
-whichever of Ghostty, kitty, WezTerm, Alacritty, iTerm2 and Terminal.app are installed. No other command runs it,
+`./dev.sh compare terminals` compares whole terminal applications end to end on macOS. It runs the Prax terminal app
+and whichever of Ghostty, kitty, WezTerm, Alacritty, iTerm2 and Terminal.app are installed. It runs only when named,
 because it opens their windows. Each terminal is launched once, at 120x40 cells with 100,000 lines of scrollback. Its
 configuration is given on its command line or in a temporary file, never the user's. The terminal runs
 `terminal_feed`, which runs one workload at a time when the runner asks over a FIFO. The terminal's startup is
@@ -169,9 +171,9 @@ a window that another window covers may skip drawing.
   scrollback of its default profile. Ghostty limits its scrollback in bytes, which the run sets to about 100,000
   lines.
 
-## Comparing with browsers
+### Browsers
 
-- `./dev.sh bench browser [name...]` runs the scripted benchmarks in pr_shell and in every installed browser
+- `./dev.sh compare browser [name...]` runs the scripted benchmarks in pr_shell and in every installed browser
   (`--browser` names one). It prints each case's time in each, each browser's time as a multiple of the engine's, and
   their geometric means by kind of case. Above 1x, the engine is faster. Nothing is recorded: browsers change with
   their releases, and the engine's own changes are what `bench ab` counts.
@@ -189,8 +191,9 @@ a window that another window covers may skip drawing.
   their input answers a repeated input from its cache, so a case that means to measure the work gives each call an
   input that no earlier call has seen. For example, `css-parse` gives each parse a sheet with a comment that no other
   sheet has.
-- `--serve` serves one benchmark's page and compares whichever browser opens it with the engine. This is for a browser
-  that cannot be launched, or for a profiler in a browser's developer tools.
+- The domain runs only when named, as it launches the browsers. `--serve` serves one benchmark's page and compares
+  whichever browser opens it with the engine. This is for a browser that cannot be launched, or for a profiler in a
+  browser's developer tools.
 
 ## Reading the numbers
 

@@ -126,20 +126,45 @@ bool nearEdge(const Array<uint8_t>& pixels, uint32_t x, uint32_t y) {
     return false;
 }
 
-// Probes the center of every pixel of the document's rendering. A pixel that `t` paints pure red must hit `t`, and a
-// pixel without red must not. Near an antialiased edge, either may answer: the pixels of the edge are partly covered,
-// and painting snaps a box's edges to whole pixels, which moves its corners by up to half a pixel. Returns the number
-// of pixels where the two disagree, and reports the first few.
+// The pixels within this distance of an edge of what `t` paints are probed. Farther from the edges, painting and hit
+// testing answer from the same box, so a disagreement shows at the edges first.
+constexpr uint32_t kProbedBand = 4;
+
+// Returns a mask of the pixels within kProbedBand of an edge of what `t` paints: a pixel whose red differs from a
+// neighbor's.
+Array<bool> edgeBand(const Array<uint8_t>& pixels) {
+    Array<bool> band(kExtent * kExtent);
+    for (uint32_t y = 0; y < kExtent; ++y) {
+        for (uint32_t x = 0; x < kExtent; ++x) {
+            bool red = redAt(pixels, x, y);
+            bool edge = (x + 1 < kExtent && redAt(pixels, x + 1, y) != red) ||
+                (y + 1 < kExtent && redAt(pixels, x, y + 1) != red);
+            if (!edge)
+                continue;
+            for (uint32_t v = y > kProbedBand ? y - kProbedBand : 0; v <= y + kProbedBand && v < kExtent; ++v) {
+                for (uint32_t u = x > kProbedBand ? x - kProbedBand : 0; u <= x + kProbedBand && u < kExtent; ++u)
+                    band[v * kExtent + u] = true;
+            }
+        }
+    }
+    return band;
+}
+
+// Probes the center of each pixel near an edge of the document's rendering (edgeBand). A pixel that `t` paints pure red
+// must hit `t`, and a pixel without red must not. Near an antialiased edge, either may answer: the pixels of the edge
+// are partly covered, and painting snaps a box's edges to whole pixels, which moves its corners by up to half a pixel.
+// Returns the number of pixels where the two disagree, and reports the first few.
 uint32_t disagreements(PrStringView body) {
     Probed probed(body);
     PrLayoutNode target = probed.node("t");
+    Array<bool> band = edgeBand(probed.pixels);
     uint32_t wrong = 0;
     uint32_t painted = 0;
     for (uint32_t y = 0; y < kExtent; ++y) {
         for (uint32_t x = 0; x < kExtent; ++x) {
             bool red = redAt(probed.pixels, x, y);
             painted += red ? 1 : 0;
-            if (nearEdge(probed.pixels, x, y))
+            if (!band[y * kExtent + x] || nearEdge(probed.pixels, x, y))
                 continue;
             bool hit = probed.hits(target, PrVec2{float(x) + 0.5f, float(y) + 0.5f});
             if (hit != red) {

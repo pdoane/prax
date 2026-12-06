@@ -1,7 +1,7 @@
 // Measures the cost of one call of a function in a benchmark's script, and defines what the script's loader provides.
 //
 // A script under tools/bench/scripts runs the same way in every engine. Its loader (tools/bench/shell.html in
-// pr_shell, tools/bench/browser.html in a browser) runs this file first, then the script, and supplies these globals:
+// pr_shell, compare/browser.html in a browser) runs this file first, then the script, and supplies these globals:
 //
 //   __INPUT__   the inputs that the script reads, by name: the text of each file that the benchmark names
 //               (tools/bench/registry.py)

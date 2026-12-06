@@ -205,6 +205,14 @@ static inline bool wasmRefMatchesHeap(uint64_t ref, PrWasmHeapType heap, const W
     return wasmTypeIsSubtype(type, &concrete->function.head);
 }
 
+// The address space that a store's memories reserve together, and the most that they may. The store and each memory
+// with a reservation hold the account, since an embedder's collector may free a memory after its store.
+typedef struct WasmReservations {
+    uint32_t references;
+    uint64_t reserved;              // in bytes
+    uint64_t limit;                 // in bytes, or 0 for what the process has (prWasmStoreSetMaxReserved)
+} WasmReservations;
+
 // A linear memory. `size` is a whole number of pages, and the bytes past it up to `reserved` are address space that a
 // growth commits, where the platform reserves it. Without a reservation, growth reallocates `data`.
 typedef struct WasmMemory {
@@ -213,6 +221,7 @@ typedef struct WasmMemory {
     uint64_t size;                  // in bytes
     uint64_t reserved;              // in bytes, or 0 without a reservation
     PrWasmLimits limits;
+    WasmReservations* PR_NULLABLE reservations;  // the store's account of the reservation, which the memory holds
 
     // What the store's options tell of the memory's growth (PrWasmStoreOptions).
     PrWasmEntityGrownFn PR_NULLABLE grownFn;
