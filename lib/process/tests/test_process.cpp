@@ -829,8 +829,9 @@ TEST_CASE("process: input reaches a program on a terminal") {
 
 TEST_CASE("process: a program on a terminal goes on running once its input is closed") {
     Launcher l;
-    // The program reads its input, which closing it ends, and then goes on.
-    const PrStringView arguments[] = {"/c", "set /p line=& echo alive& exit 5"};
+    // The program waits a second without reading its input, so that it is running when the input closes. A program on a
+    // terminal reads the pseudoconsole's input, which closing the pipe does not end, so a read would wait forever.
+    const PrStringView arguments[] = {"/c", "ping -n 2 127.0.0.1 >nul& echo alive& exit 5"};
     PrProcess* process = startOnTerminal(l, "cmd", arguments);
     prProcessCloseInput(process);
     prProcessWrite(process, PrByteView{reinterpret_cast<const uint8_t*>("dropped\r"), 8});
