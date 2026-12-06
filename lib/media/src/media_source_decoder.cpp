@@ -32,9 +32,9 @@ constexpr double kJumpAhead = 1;
 // How long a thread that has nothing to decode waits before it looks for new frames again, in milliseconds.
 constexpr double kPollMilliseconds = 10;
 
-// A decoded frame of video, which holds the codec's image.
+// A decoded frame of video: the picture that the codec made of it, which the decoder holds a reference to.
 struct SourceImage {
-    void* image;
+    const PrTextureSource* picture;
     double presentation;
     uint64_t serial;
 };
@@ -57,12 +57,8 @@ struct SourceDecoder : PrMediaDecoder {
     double lastDecode;              // the decode timestamp of the last frame decoded, or NaN before the first
     double through;                 // the latest presentation decoded since the last jump, or -infinity
     bool stopping;
+    bool waiting;                   // the last frame returned was not current or had no known end, or none was
     uint64_t serials;
-
-    // The image last returned. The list does not release the image that shows: it sets `shownDropped` instead, and the
-    // user releases the image once another replaces it. Guarded by `mutex`.
-    void* PR_NULLABLE shown;
-    bool shownDropped;
 
     // The audio track, and its thread once the audio starts.
     PrMediaSourceBuffer* PR_NULLABLE audioBuffer;
@@ -74,19 +70,9 @@ struct SourceDecoder : PrMediaDecoder {
     Atomic<bool> sourceEnded;
 };
 
-// Releases an image that the list or a sink held, unless it shows, which the user releases later. The caller holds the
-// mutex.
-void releaseImage(SourceDecoder* d, void* image) {
-    if (image == d->shown) {
-        d->shownDropped = true;
-        return;
-    }
-    d->backend->imageReleaseFn(d->backend, image);
-}
-
 void releaseImages(SourceDecoder* d) {
     for (uint32_t i = 0; i < d->images.count; ++i)
-        releaseImage(d, d->images.data[i].image);
+        prTextureSourceRelease(d->images.data[i].picture);
     d->images.clear();
 }
 
@@ -95,9 +81,9 @@ struct ImageSink {
     RawArray<SourceImage> images;
 };
 
-void receiveImage(void* PR_NULLABLE context, void* image, double presentation) {
+void receivePicture(void* PR_NULLABLE context, const PrTextureSource* picture, double presentation) {
     ImageSink* sink = static_cast<ImageSink*>(context);
-    sink->images.push(SourceImage{image, presentation, 0});
+    sink->images.push(SourceImage{picture, presentation, 0});
 }
 
 // Inserts the image in presentation order, replacing one of the same time.
@@ -106,7 +92,7 @@ void keepImage(SourceDecoder* d, SourceImage image) {
     while (at != 0 && d->images.data[at - 1].presentation > image.presentation)
         --at;
     if (at != 0 && d->images.data[at - 1].presentation == image.presentation) {
-        releaseImage(d, d->images.data[at - 1].image);
+        prTextureSourceRelease(d->images.data[at - 1].picture);
         d->images.data[at - 1] = image;
         return;
     }
@@ -115,7 +101,7 @@ void keepImage(SourceDecoder* d, SourceImage image) {
 
 void decodeVideo(SourceDecoder* d) {
     ImageSink sink{};
-    PrMediaSampleSink handlers{.image = receiveImage, .context = &sink};
+    PrMediaSampleSink handlers{.picture = receivePicture, .context = &sink};
     prMutexLock(&d->mutex);
     while (!d->stopping) {
         double start = d->wanted;
@@ -151,11 +137,13 @@ void decodeVideo(SourceDecoder* d) {
         }
         prMutexLock(&d->mutex);
         bool jumped = !prF64IsNan(d->jumpTo);
+        bool kept = false;
         for (uint32_t i = 0; i < sink.images.count; ++i) {
             if (jumped) {
-                releaseImage(d, sink.images.data[i].image);
+                prTextureSourceRelease(sink.images.data[i].picture);
                 continue;
             }
+            kept = true;
             SourceImage image = sink.images.data[i];
             image.serial = ++d->serials;
             d->through = image.presentation > d->through ? image.presentation : d->through;
@@ -169,8 +157,15 @@ void decodeVideo(SourceDecoder* d) {
         prMediaBufferedFrameReset(&frame);
         // Only the last image at or before the time asked for can show until the time moves.
         while (d->images.count >= 2 && d->images.data[1].presentation <= d->wanted) {
-            releaseImage(d, d->images.data[0].image);
+            prTextureSourceRelease(d->images.data[0].picture);
             d->images.erase(0, 1);
+        }
+        // A user that waits for a frame asks again once one is decoded.
+        if (kept && d->waiting) {
+            d->waiting = false;
+            prMutexUnlock(&d->mutex);
+            prNotifierNotify(d->notifier);
+            prMutexLock(&d->mutex);
         }
     }
     prMutexUnlock(&d->mutex);
@@ -267,8 +262,7 @@ void decoderDestroy(PrMediaDecoder* decoder) {
     }
     releaseImages(d);
     d->images.reset();
-    if (d->shown != nullptr)
-        d->backend->imageReleaseFn(d->backend, d->shown);
+    prNotifierRelease(d->notifier);
     if (d->video != nullptr)
         d->video->destroyFn(d->video);
     if (d->audio != nullptr)
@@ -297,37 +291,34 @@ bool decoderFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out) {
     }
     SourceImage image{};
     bool current = false;
+    double end = kPrF64Nan;
     if (at != UINT32_MAX) {
         // The image shows at the time if a later image is decoded, so that none between them is missing, or if it shows
-        // before its own time.
+        // before its own time. The later image's time ends it.
         current = at + 1 < d->images.count || d->images.data[at].presentation > seconds;
+        if (at + 1 < d->images.count)
+            end = d->images.data[at + 1].presentation;
         for (uint32_t i = 0; i < at; ++i)
-            releaseImage(d, d->images.data[i].image);
+            prTextureSourceRelease(d->images.data[i].picture);
         d->images.erase(0, at);
         image = d->images.data[0];
+        prTextureSourceRetain(image.picture);
     }
-    void* previous = d->shown;
-    bool previousDropped = d->shownDropped;
-    if (image.image != nullptr && image.image != previous) {
-        d->shown = image.image;
-        d->shownDropped = false;
-    }
+    d->waiting = !current || prF64IsNan(end);
     prConditionSignal(&d->wake);
     prMutexUnlock(&d->mutex);
-    if (image.image == nullptr) {
+    if (image.picture == nullptr) {
         out->current = false;
         return false;
     }
-    if (image.image != previous && previous != nullptr && previousDropped)
-        d->backend->imageReleaseFn(d->backend, previous);
-    *out = PrMediaFrame{.image = image.image, .time = image.presentation, .serial = image.serial, .current = current};
+    *out = PrMediaFrame{
+        .picture = image.picture,
+        .time = image.presentation,
+        .serial = image.serial,
+        .end = end,
+        .current = current,
+    };
     return true;
-}
-
-// A frame's image belongs to the codec, which turns it into a texture.
-PrStatus decoderFrameTexture(PrMediaDecoder* decoder, const PrMediaFrame* frame, PrGpuDevice* device, PrGpuTexture* texture) {
-    SourceDecoder* d = static_cast<SourceDecoder*>(decoder);
-    return d->backend->imageTextureFn(d->backend, frame->image, device, texture);
 }
 
 bool decoderAudioStart(PrMediaDecoder* decoder, uint32_t sampleRate, uint32_t channels, double seconds) {
@@ -356,7 +347,7 @@ PrMediaAudioChunk decoderAudioRead(PrMediaDecoder* decoder, float* samples, uint
 } // namespace
 
 PrStatus mediaSourceDecoderCreate(PrMediaCodec* codec, PrMediaSourceBuffer* PR_NONNULL const* PR_NONNULL buffers,
-        uint32_t count, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
+        uint32_t count, PrMediaDecodeFlags decodes, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
     *out = nullptr;
     SourceDecoder* d = allocZeroed<SourceDecoder>();
     d->backend = codec;
@@ -364,6 +355,7 @@ PrStatus mediaSourceDecoderCreate(PrMediaCodec* codec, PrMediaSourceBuffer* PR_N
     d->lastDecode = kPrF64Nan;
     d->through = -kPrF64Infinity;
     info->duration = kPrF64Nan;
+    d->notifier = prNotifierCreate();
     prMutexInit(&d->mutex);
     prConditionInit(&d->wake);
     for (uint32_t b = 0; b < count; ++b) {
@@ -384,14 +376,15 @@ PrStatus mediaSourceDecoderCreate(PrMediaCodec* codec, PrMediaSourceBuffer* PR_N
     d->destroyFn = decoderDestroy;
     // A codec that decodes no samples gives a decoder that decodes no frames and no audio.
     bool samples = codec->sampleDecoderCreateFn != nullptr;
-    if (samples) {
+    bool frames = samples && (decodes & PrMediaDecodeFlag_Frames) != 0;
+    if (frames)
         d->frameFn = decoderFrame;
-        d->frameTextureFn = decoderFrameTexture;
+    if (samples && (decodes & PrMediaDecodeFlag_Audio) != 0) {
         d->audioStartFn = decoderAudioStart;
         d->audioSeekFn = decoderAudioSeek;
         d->audioReadFn = decoderAudioRead;
     }
-    if (samples && d->videoBuffer != nullptr) {
+    if (frames && d->videoBuffer != nullptr) {
         PrMediaTrackInfo track = prMediaSourceBufferTrack(d->videoBuffer, d->videoTrack);
         PrMediaSampleDecoder* video = nullptr;
         if (codec->sampleDecoderCreateFn(codec, &track, 0, 0, &video) == PrStatus_Ok) {

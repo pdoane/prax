@@ -36,14 +36,26 @@ inline PrTextureCache* harnessMemoryTextures() {
 }
 
 // Returns a Texture source of `rect` of the image's texels, realized in `textures`. The source has every mip level if
-// `flags` has PrTextureCacheFlag_Levels. Returns a source that draws nothing if the image does not realize. The image
-// must outlive the lists that draw the source.
+// `flags` has PrTextureCacheFlag_Levels. Returns a source that draws nothing if the image does not realize. The cache
+// holds the source's texture until its next trim, and a list that records the source holds it from then on.
 inline PrDrawSource harnessImageSource(PrTextureCache* textures, const PrTextureSource* image, PrRect rect,
         PrTextureCacheFlags flags = 0) {
-    PrTextureRegion region{};
-    if (textureCacheAwait(textures, image, prTextureCacheAskEncoded(flags), &region) != PrTextureCacheState_Ready)
+    PrTextureView view{};
+    PrTextureCacheAsk ask = prTextureCacheAskEncoded(flags);
+    if (textureCacheAwait(textures, image, ask, &view) != PrTextureCacheState_Ready)
         return PrDrawSource{};
-    return prDrawSourceRegion(&region, rect, 0);
+    const PrTexture* texture = nullptr;
+    prTextureCacheRealize(textures, image, ask, &texture);
+    PrDrawSource source = prDrawSourceTexture(texture, rect, 0);
+    prTextureRelease(texture);
+    return source;
+}
+
+// Returns a texture (PrTexture) that holds the whole of `texture`, a texture of `device` that a test made, with
+// `alpha`, and a reference for the caller. The texture holds a reference to the GPU texture.
+inline PrTexture* harnessTexture(PrGpuDevice* device, PrGpuTexture texture, PrTextureAlpha alpha) {
+    PrTextureView view = prTextureViewWhole(device, texture, alpha);
+    return prTextureCreate(device, &view);
 }
 
 // Returns a cpu renderer on the shared memory device, without a glyph decoder. The caller destroys the renderer.

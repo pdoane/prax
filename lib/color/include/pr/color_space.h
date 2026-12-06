@@ -59,6 +59,15 @@ PrColorChromaticities prColorPrimariesChromaticities(PrColorPrimaries primaries)
 // have Rec2020's.
 PrColorPrimaries prColorSpacePrimaries(PrColorSpace space);
 
+// Writes the chromaticities of colour primaries `primaries` (Rec. ITU-T H.273, table 2) to `out` and returns true, or
+// returns false, writing nothing, for reserved and unspecified primaries.
+bool prColorChromaticitiesFromCicp(uint8_t primaries, PrColorChromaticities* out);
+
+// Returns the RGB space of colour primaries `primaries` and transfer characteristics `transfer` (Rec. ITU-T H.273,
+// tables 2 and 3), or PrColorSpace_Count if no space has both. BT.709's and BT.2020's transfer characteristics, which
+// are the same function, name Rec2020 with BT.2020's primaries and nothing with any others.
+PrColorSpace prColorSpaceFromCicp(uint8_t primaries, uint8_t transfer);
+
 // Returns the primaries whose chromaticities each lie within `tolerance` of those of `chromaticities` in x and in y, or
 // PrColorPrimaries_Count if none do.
 PrColorPrimaries prColorPrimariesFromChromaticities(const PrColorChromaticities* chromaticities, float tolerance);

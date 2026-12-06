@@ -1,4 +1,5 @@
 #include "pr/array.h"
+#include "pr/atomic.h"
 #include "pr/float16.h"
 #include "pr/gpu.h"
 #include "pr/gpu_select.h"
@@ -6,6 +7,7 @@
 #include "pr/task.h"
 #include "pr/task_backend.h"
 #include "pr/task_select.h"
+#include "pr/thread.h"
 #include "pr/utf8.h"
 
 #include "gpu/tests/gpu_fixture.h"
@@ -118,6 +120,20 @@ Array<uint8_t> sampleCube(Fixture& f, PrGpuTexture cube, const float* direction,
     prGpuPipelineRelease(f.device, pipeline);
     prGpuTextureRelease(f.device, target);
     return out;
+}
+
+// Records a draw of `push` over the whole target into `commands`, in a pass that loads as `load` says, and leaves the
+// target to be sampled.
+void drawInto(PrGpuCommands* commands, PrGpuTexture target, PrGpuPipeline pipeline, Push push, PrGpuLoad load) {
+    PrGpuSubresources all{};
+    prGpuCommandsTextureBarrier(commands, target, all, PrGpuAccessFlag_ShaderRead, PrGpuAccessFlag_ColorAttachment);
+    PrGpuPassDesc desc = prGpuPassDescColor(target, load, PrColor{0, 0, 0, 0});
+    PrGpuPass* pass = prGpuPassBegin(commands, &desc);
+    prGpuCommandsSetPipeline(commands, pipeline);
+    prGpuCommandsSetPush(commands, &push, sizeof(push));
+    prGpuPassDraw(pass, 4, 1, 0, 0);
+    prGpuPassEnd(pass);
+    prGpuCommandsTextureBarrier(commands, target, all, PrGpuAccessFlag_ColorAttachment, PrGpuAccessFlag_ShaderRead);
 }
 
 } // namespace
@@ -1394,6 +1410,340 @@ TEST_CASE("a cancelled command buffer runs none of its work, and its functions l
     });
 }
 
+TEST_CASE("device work runs ahead of the next submission, in the order that it is recorded") {
+    onEachBackend([](Fixture& f) {
+        PrGpuTexture target = f.target(PrUVec2{2, 2});
+        PrGpuPipeline solid = f.pipeline("quadVertex", "solid");
+        struct Ended {
+            int calls = 0;
+            PrGpuOutcome outcome = PrGpuOutcome_Cancelled;
+        } ended;
+        PrGpuCommands* red = prGpuCommandsBeginDeviceWork(f.device);
+        REQUIRE(red != nullptr);
+        drawInto(red, target, solid, fill(1, 0, 0, 1), PrGpuLoad_Clear);
+        prGpuCommandsOnDone(red, [](void* context, PrGpuOutcome outcome, double) {
+            Ended* e = static_cast<Ended*>(context);
+            ++e->calls;
+            e->outcome = outcome;
+        }, &ended);
+        prGpuCommandsEndDeviceWork(red);
+        // A later block appends to the same work, after the first.
+        PrGpuCommands* green = prGpuCommandsBeginDeviceWork(f.device);
+        REQUIRE(green != nullptr);
+        drawInto(green, target, solid, fill(0, 1, 0, 1), PrGpuLoad_Keep);
+        prGpuCommandsEndDeviceWork(green);
+        CHECK(ended.calls == 0);
+        // The read is a submission, which runs the device work first.
+        CHECK(near(texel(f.read(target), 2, 1, 1), 0, 255, 0, 255));
+        for (int i = 0; i < 1000 && ended.calls == 0; ++i)
+            prGpuDeviceWaitIdle(f.device);
+        CHECK(ended.calls == 1);
+        CHECK(ended.outcome == PrGpuOutcome_Done);
+        prGpuPipelineRelease(f.device, solid);
+        prGpuTextureRelease(f.device, target);
+    });
+}
+
+TEST_CASE("a block of device work begun within another records in place, ahead of the rest of the outer block") {
+    onEachBackend([](Fixture& f) {
+        PrGpuTexture target = f.target(PrUVec2{2, 2});
+        PrGpuTexture inner = f.target(PrUVec2{2, 2});
+        PrGpuPipeline solid = f.pipeline("quadVertex", "solid");
+        PrGpuCommands* outer = prGpuCommandsBeginDeviceWork(f.device);
+        REQUIRE(outer != nullptr);
+        drawInto(outer, target, solid, fill(1, 0, 0, 1), PrGpuLoad_Clear);
+        PrGpuCommands* nested = prGpuCommandsBeginDeviceWork(f.device);
+        CHECK(nested == outer);
+        drawInto(nested, inner, solid, fill(0, 1, 0, 1), PrGpuLoad_Clear);
+        prGpuCommandsEndDeviceWork(nested);
+        // The outer block goes on after the inner one, and the device work is still held.
+        PrGpuSubresources all{};
+        prGpuCommandsTextureBarrier(outer, inner, all, PrGpuAccessFlag_ShaderRead, PrGpuAccessFlag_CopyRead);
+        prGpuCommandsTextureBarrier(outer, target, all, PrGpuAccessFlag_ShaderRead, PrGpuAccessFlag_CopyWrite);
+        PrGpuTextureRegion whole{.extent = {2, 2, 1}};
+        prGpuCommandsCopyTexture(outer, inner, &whole, target, &whole);
+        prGpuCommandsTextureBarrier(outer, target, all, PrGpuAccessFlag_CopyWrite, PrGpuAccessFlag_ShaderRead);
+        prGpuCommandsTextureBarrier(outer, inner, all, PrGpuAccessFlag_CopyRead, PrGpuAccessFlag_ShaderRead);
+        prGpuCommandsEndDeviceWork(outer);
+        CHECK(near(texel(f.read(target), 2, 0, 0), 0, 255, 0, 255));
+        prGpuPipelineRelease(f.device, solid);
+        prGpuTextureRelease(f.device, inner);
+        prGpuTextureRelease(f.device, target);
+    });
+}
+
+TEST_CASE("a copy reads what a copy in the command buffer committed just before wrote, through shader reads") {
+    onEachBackend([](Fixture& f) {
+        // Each round's texture rests in shader reads between the command buffers, which nothing runs, and the second
+        // command buffer is committed while the first may still run.
+        PrGpuPipeline solid = f.pipeline("quadVertex", "solid");
+        for (int round = 0; round < 10; ++round) {
+            PrGpuTexture target = f.target(PrUVec2{2, 2});
+            PrGpuTexture inner = f.target(PrUVec2{2, 2});
+            PrGpuCommands* outer = nullptr;
+            REQUIRE(prGpuCommandsBegin(f.device, nullptr, &outer));
+            drawInto(outer, target, solid, fill(1, 0, 0, 1), PrGpuLoad_Clear);
+            drawInto(outer, inner, solid, fill(0, 1, 0, 1), PrGpuLoad_Clear);
+            PrGpuSubresources all{};
+            prGpuCommandsTextureBarrier(outer, inner, all, PrGpuAccessFlag_ShaderRead, PrGpuAccessFlag_CopyRead);
+            prGpuCommandsTextureBarrier(outer, target, all, PrGpuAccessFlag_ShaderRead, PrGpuAccessFlag_CopyWrite);
+            PrGpuTextureRegion whole{.extent = {2, 2, 1}};
+            prGpuCommandsCopyTexture(outer, inner, &whole, target, &whole);
+            prGpuCommandsTextureBarrier(outer, target, all, PrGpuAccessFlag_CopyWrite, PrGpuAccessFlag_ShaderRead);
+            prGpuCommandsTextureBarrier(outer, inner, all, PrGpuAccessFlag_CopyRead, PrGpuAccessFlag_ShaderRead);
+            PrGpuCommands* reading = nullptr;
+            REQUIRE(prGpuCommandsBegin(f.device, nullptr, &reading));
+            Array<uint8_t> texels;
+            prGpuCommandsReadTexture(reading, target, PrGpuAccessFlag_ShaderRead, [](void* context, PrPixelView read) {
+                Array<uint8_t>& into = *static_cast<Array<uint8_t>*>(context);
+                for (uint32_t y = 0; y < read.extent.y; ++y)
+                    into.append(read.data + y * read.stride, read.extent.x * 4);
+            }, &texels);
+            prGpuCommandsSubmit(outer);
+            prGpuDeviceWait(f.device, prGpuCommandsSubmit(reading));
+            prGpuDeviceWaitIdle(f.device);
+            REQUIRE(texels.count() == 16);
+            CHECK(near(texel(texels, 2, 0, 0), 0, 255, 0, 255));
+            prGpuTextureRelease(f.device, inner);
+            prGpuTextureRelease(f.device, target);
+        }
+        prGpuPipelineRelease(f.device, solid);
+    });
+}
+
+TEST_CASE("a thread records device work while another records a block of its own, without waiting for it") {
+    if (!prThreadSupported())
+        return;
+    onEachBackend([](Fixture& f) {
+        PrGpuTexture mine = f.target(PrUVec2{2, 2});
+        PrGpuTexture theirs = f.target(PrUVec2{2, 2});
+        PrGpuPipeline solid = f.pipeline("quadVertex", "solid");
+        struct Other {
+            Fixture* f;
+            PrGpuTexture target;
+            PrGpuPipeline solid;
+            PrGpuCommands* commands;
+            Atomic<bool> ended;
+        } other{&f, theirs, solid, nullptr, {}};
+        PrGpuCommands* held = prGpuCommandsBeginDeviceWork(f.device);
+        REQUIRE(held != nullptr);
+        drawInto(held, mine, solid, fill(1, 0, 0, 1), PrGpuLoad_Clear);
+        PrThread thread{};
+        prThreadStart(&thread, [](void* context) {
+            Other* o = static_cast<Other*>(context);
+            o->commands = prGpuCommandsBeginDeviceWork(o->f->device);
+            if (o->commands != nullptr) {
+                drawInto(o->commands, o->target, o->solid, fill(0, 1, 0, 1), PrGpuLoad_Clear);
+                prGpuCommandsEndDeviceWork(o->commands);
+            }
+            o->ended.store(true);
+        }, &other);
+        // The other thread's block ends while this one's is still open.
+        for (int i = 0; i < 2000 && !other.ended.load(); ++i)
+            prThreadSleep(1);
+        CHECK(other.ended.load());
+        prGpuCommandsEndDeviceWork(held);
+        prThreadJoin(&thread);
+        CHECK(other.commands != nullptr);
+        CHECK(other.commands != held);
+        CHECK(near(texel(f.read(mine), 2, 1, 0), 255, 0, 0, 255));
+        CHECK(near(texel(f.read(theirs), 2, 1, 0), 0, 255, 0, 255));
+        prGpuPipelineRelease(f.device, solid);
+        prGpuTextureRelease(f.device, theirs);
+        prGpuTextureRelease(f.device, mine);
+    });
+}
+
+TEST_CASE("a submission leaves a block that another thread has not ended to a later submission, without waiting") {
+    if (!prThreadSupported())
+        return;
+    onEachBackend([](Fixture& f) {
+        PrGpuTexture target = f.target(PrUVec2{2, 2});
+        PrGpuPipeline solid = f.pipeline("quadVertex", "solid");
+        f.draw(target, solid, fill(0, 0, 1, 1));
+        struct Other {
+            Fixture* f;
+            PrGpuTexture target;
+            PrGpuPipeline solid;
+            Atomic<bool> began;
+            Atomic<bool> go;
+        } other{&f, target, solid, {}, {}};
+        PrThread thread{};
+        prThreadStart(&thread, [](void* context) {
+            Other* o = static_cast<Other*>(context);
+            PrGpuCommands* commands = prGpuCommandsBeginDeviceWork(o->f->device);
+            o->began.store(true);
+            if (commands == nullptr)
+                return;
+            for (int i = 0; i < 2000 && !o->go.load(); ++i)
+                prThreadSleep(1);
+            drawInto(commands, o->target, o->solid, fill(0, 1, 0, 1), PrGpuLoad_Clear);
+            prGpuCommandsEndDeviceWork(commands);
+        }, &other);
+        for (int i = 0; i < 2000 && !other.began.load(); ++i)
+            prThreadSleep(1);
+        REQUIRE(other.began.load());
+        // The block began before the read's submission and has not ended, so the read sees what was there before it.
+        CHECK(near(texel(f.read(target), 2, 1, 0), 0, 0, 255, 255));
+        other.go.store(true);
+        prThreadJoin(&thread);
+        CHECK(near(texel(f.read(target), 2, 1, 0), 0, 255, 0, 255));
+        prGpuPipelineRelease(f.device, solid);
+        prGpuTextureRelease(f.device, target);
+    });
+}
+
+TEST_CASE("a submission waits for a thread that records after a block that ended, and runs both") {
+    if (!prThreadSupported())
+        return;
+    onEachBackend([](Fixture& f) {
+        PrGpuTexture mine = f.target(PrUVec2{2, 2});
+        PrGpuTexture theirs = f.target(PrUVec2{2, 2});
+        PrGpuPipeline solid = f.pipeline("quadVertex", "solid");
+        PrGpuCommands* commands = prGpuCommandsBeginDeviceWork(f.device);
+        REQUIRE(commands != nullptr);
+        drawInto(commands, mine, solid, fill(1, 0, 0, 1), PrGpuLoad_Clear);
+        prGpuCommandsEndDeviceWork(commands);
+        struct Other {
+            Fixture* f;
+            PrGpuTexture target;
+            PrGpuPipeline solid;
+            Atomic<bool> began;
+            Atomic<bool> ended;
+        } other{&f, theirs, solid, {}, {}};
+        PrThread thread{};
+        prThreadStart(&thread, [](void* context) {
+            Other* o = static_cast<Other*>(context);
+            PrGpuCommands* commands = prGpuCommandsBeginDeviceWork(o->f->device);
+            o->began.store(true);
+            if (commands == nullptr)
+                return;
+            prThreadSleep(20);
+            drawInto(commands, o->target, o->solid, fill(0, 1, 0, 1), PrGpuLoad_Clear);
+            o->ended.store(true);
+            prGpuCommandsEndDeviceWork(commands);
+        }, &other);
+        for (int i = 0; i < 2000 && !other.began.load(); ++i)
+            prThreadSleep(1);
+        REQUIRE(other.began.load());
+        // The other thread records after the ended block, in the same command buffer on a device that batches them, so
+        // the read's submission runs both once the other block ends. A device that runs each block as it ends has run
+        // the first already.
+        CHECK(near(texel(f.read(mine), 2, 1, 0), 255, 0, 0, 255));
+        prThreadJoin(&thread);
+        CHECK(near(texel(f.read(theirs), 2, 1, 0), 0, 255, 0, 255));
+        prGpuPipelineRelease(f.device, solid);
+        prGpuTextureRelease(f.device, theirs);
+        prGpuTextureRelease(f.device, mine);
+    });
+}
+
+TEST_CASE("a device destroyed with device work that no submission ran cancels it, unless it ran as its block ended") {
+    for (PrGpuBackend backend = PrGpuBackend_Default + 1; backend < PrGpuBackend_Count; ++backend) {
+        if (!gpuTests() && backend != PrGpuBackend_Memory)
+            continue;
+        PrGpuDevice* device = nullptr;
+        if (gpuDeviceCreate(backend, nullptr, &device) != PrStatus_Ok)
+            continue;
+        CAPTURE(prBackendName(prGpuSelectInterface(), backend));
+        struct Ended {
+            int calls = 0;
+            PrGpuOutcome outcome = PrGpuOutcome_Done;
+        } ended;
+        PrGpuCommands* commands = prGpuCommandsBeginDeviceWork(device);
+        REQUIRE(commands != nullptr);
+        prGpuCommandsOnDone(commands, [](void* context, PrGpuOutcome outcome, double) {
+            Ended* e = static_cast<Ended*>(context);
+            ++e->calls;
+            e->outcome = outcome;
+        }, &ended);
+        prGpuCommandsEndDeviceWork(commands);
+        // Memory and canvas devices run work as it is submitted, so they run the block as the block ends.
+        bool runsOnSubmit = backend == PrGpuBackend_Memory || backend == PrGpuBackend_Canvas2d;
+        CHECK(ended.calls == (runsOnSubmit ? 1 : 0));
+        prGpuDeviceDestroy(device);
+        CHECK(ended.calls == 1);
+        CHECK(ended.outcome == (runsOnSubmit ? PrGpuOutcome_Done : PrGpuOutcome_Cancelled));
+    }
+}
+
+TEST_CASE("a planar format has a plane of luma and planes of chroma at half its extent") {
+    CHECK(prGpuFormatPlaneCount(PrGpuFormat_Rgba8) == 1);
+    CHECK(prGpuFormatPlane(PrGpuFormat_Rgba8, 0) == PrGpuFormat_Rgba8);
+    CHECK(prGpuFormatPlaneCount(PrGpuFormat_Gbr8Biplanar420) == 2);
+    CHECK(prGpuFormatPlane(PrGpuFormat_Gbr8Biplanar420, 0) == PrGpuFormat_R8);
+    CHECK(prGpuFormatPlane(PrGpuFormat_Gbr8Biplanar420, 1) == PrGpuFormat_Rg8);
+    CHECK(prGpuFormatPlane(PrGpuFormat_Gbr10Biplanar420, 1) == PrGpuFormat_Rg16);
+    CHECK(prGpuFormatPlaneCount(PrGpuFormat_Gbr8Triplanar420) == 3);
+    CHECK(prGpuFormatPlane(PrGpuFormat_Gbr8Triplanar420, 2) == PrGpuFormat_R8);
+    CHECK(prGpuFormatPlaneShift(PrGpuFormat_Gbr16Biplanar420, 0) == PrUVec2{0, 0});
+    CHECK(prGpuFormatPlaneShift(PrGpuFormat_Gbr16Biplanar420, 1) == PrUVec2{1, 1});
+    CHECK(prGpuFormatFamily(PrGpuFormat_Gbr8Biplanar420) == PrGpuFormatFamily_Planar);
+    CHECK_FALSE(prGpuFormatIsCompressed(PrGpuFormat_Gbr8Biplanar420));
+}
+
+TEST_CASE("a device that holds planar textures creates them, uploads each plane, and reads it through a view") {
+    onEachBackend([](Fixture& f) {
+        const PrGpuTextureUsageFlags sampled = PrGpuTextureUsageFlag_Sampled;
+        PrGpuTexture refused{};
+        // A planar texture is only sampled.
+        PrGpuTextureDesc rendered = prGpuTextureDesc2d(PrGpuFormat_Gbr8Biplanar420, {4, 2},
+            sampled | PrGpuTextureUsageFlag_RenderTarget);
+        CHECK(prGpuTextureCreate(f.device, &rendered, &refused) == PrStatus_NotSupported);
+        const PrGpuFormat formats[] = {PrGpuFormat_Gbr8Biplanar420, PrGpuFormat_Gbr8Triplanar420};
+        for (PrGpuFormat format : formats) {
+            CAPTURE(int(format));
+            PrGpuTextureDesc desc = prGpuTextureDesc2d(format, {4, 2}, sampled);
+            PrGpuTexture texture{};
+            if (!prGpuDeviceSupportsFormat(f.device, format, sampled)) {
+                CHECK(prGpuTextureCreate(f.device, &desc, &texture) == PrStatus_NotSupported);
+                continue;
+            }
+            REQUIRE(prGpuTextureCreate(f.device, &desc, &texture) == PrStatus_Ok);
+            // Luma 10 x + y, and each chroma plane's bytes counting up from 100 times its plane.
+            uint8_t luma[2][4];
+            for (uint32_t y = 0; y < 2; ++y) {
+                for (uint32_t x = 0; x < 4; ++x)
+                    luma[y][x] = uint8_t(10 * x + y);
+            }
+            PrGpuTextureRegion lumaRegion = prGpuTextureRegion2d({0, 0}, {4, 2});
+            prGpuTextureUpload(f.device, texture, &lumaRegion, luma, 4, 0);
+            uint32_t planes = prGpuFormatPlaneCount(format);
+            for (uint8_t plane = 1; plane < planes; ++plane) {
+                PrGpuFormat planeFormat = prGpuFormatPlane(format, plane);
+                uint32_t bytes = prGpuFormatBlock(planeFormat).bytes;
+                uint8_t chroma[4];
+                for (uint32_t i = 0; i < 2 * bytes; ++i)
+                    chroma[i] = uint8_t(100 * plane + i);
+                PrGpuTextureRegion region = prGpuTextureRegion2d({0, 0}, {2, 1});
+                region.plane = plane;
+                prGpuTextureUpload(f.device, texture, &region, chroma, 2 * bytes, 0);
+            }
+            for (uint8_t plane = 0; plane < planes; ++plane) {
+                CAPTURE(plane);
+                PrGpuTexture view = prGpuTexturePlane(f.device, texture, plane);
+                REQUIRE(view.id != 0);
+                PrGpuTextureDesc held = prGpuTextureDesc(f.device, view);
+                CHECK(held.format == prGpuFormatPlane(format, plane));
+                PrUVec2 extent{held.extent.width, held.extent.height};
+                CHECK(extent == (plane == 0 ? PrUVec2{4, 2} : PrUVec2{2, 1}));
+                uint32_t bytes = prGpuFormatBlock(held.format).bytes;
+                uint8_t read[8]{};
+                gpuTextureRead(f.device, view, PrGpuAccessFlag_ShaderRead, PrIVec2{0, 0},
+                    PrPixels{read, extent.x * bytes, extent});
+                if (plane == 0) {
+                    CHECK(read[3] == 30);
+                    CHECK(read[4 + 2] == 21);
+                } else {
+                    for (uint32_t i = 0; i < 2 * bytes; ++i)
+                        CHECK(read[i] == uint8_t(100 * plane + i));
+                }
+            }
+            prGpuTextureRelease(f.device, texture);
+        }
+    });
+}
+
 TEST_CASE("a lost device refuses new work, and stays safe to call") {
     onEachBackend([](Fixture& f) {
         PrGpuTexture texture = f.target(PrUVec2{2, 2});
@@ -1410,6 +1760,7 @@ TEST_CASE("a lost device refuses new work, and stays safe to call") {
         CHECK(ensured.id == 0);
         PrGpuCommands* commands = nullptr;
         CHECK_FALSE(prGpuCommandsBegin(f.device, nullptr, &commands));
+        CHECK(prGpuCommandsBeginDeviceWork(f.device) == nullptr);
         CHECK(prGpuDeviceIsComplete(f.device, 1000));
         prGpuTextureRelease(f.device, texture);
     });

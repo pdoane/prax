@@ -151,6 +151,19 @@ TEST_CASE("a reader takes frames in decode order from the random access point be
     CHECK(frame.data == nullptr);
 }
 
+TEST_CASE("a reader at a time before the first random access point starts at the first") {
+    // The first frame presents after zero, as a codec's delay or an edit list has it, and a reader at zero starts there
+    // rather than waiting for a frame at or before zero that never comes.
+    Fixture f;
+    REQUIRE(f.append(initSegment()) == PrStatus_Ok);
+    REQUIRE(f.appendSecond(0) == PrStatus_Ok);
+    PrMediaBufferedFrame frame{};
+    REQUIRE(prMediaSourceBufferNextFrame(f.buffer, 0, kPrF64Nan, 0, &frame));
+    CHECK(frame.key);
+    CHECK(frame.presentation > 0);
+    prMediaBufferedFrameReset(&frame);
+}
+
 TEST_CASE("eviction removes what plays before the current position") {
     Fixture f;
     REQUIRE(f.append(initSegment()) == PrStatus_Ok);

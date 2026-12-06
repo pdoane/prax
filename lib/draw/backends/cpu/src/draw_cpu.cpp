@@ -706,37 +706,40 @@ CpuTexture* PR_NULLABLE sourceTexture(Renderer& r, const PrDrawSource& source, P
     if (!prDrawSourceIsValid(source))
         return nullptr;
     if (source.kind == PrDrawSourceKind_Texture) {
+        PrDrawSampled sampled{};
+        if (!prDrawSourceSampled(source, &sampled))
+            return nullptr;
         // The source is a texture that the caller owns on the device. Its pixels are read in place while the render
         // runs. If the backend samples the pixels as they are stored, the texture's mip levels are read too, each
         // through a view of that level. The texture's key never equals the id of a list.
         PrGpuNativeTexture native{};
         PrPixelFormat format{};
-        if (!prGpuTextureNative(r.cpu->device, source.texture, PrGpuNativeTextureKind_Pixels, &native) ||
+        if (!prGpuTextureNative(r.cpu->device, sampled.view.texture, PrGpuNativeTextureKind_Pixels, &native) ||
                 !prGpuFormatToPixelFormat(prGpuFormatPlain(native.pixels.format), &format))
             return nullptr;
         PrPixelView levels[16] = {prPixelsView(native.pixels.pixels)};
         uint32_t levelCount = 1;
-        PrGpuTextureDesc desc = prGpuTextureDesc(r.cpu->device, source.texture);
-        if (desc.levels > 1 && cpuSamplesInPlace(levels[0], format, source.alpha)) {
+        PrGpuTextureDesc desc = prGpuTextureDesc(r.cpu->device, sampled.view.texture);
+        if (desc.levels > 1 && cpuSamplesInPlace(levels[0], format, sampled.view.alpha)) {
             for (uint8_t i = 1; i < desc.levels && i < 16; ++i) {
                 PrGpuTexture view{};
                 PrGpuTextureViewDesc levelView{
                     .kind = PrGpuTextureKind_2d,
                     .subresources = PrGpuSubresources{.firstLevel = i, .levels = 1, .layers = 1},
                 };
-                if (prGpuTextureCreateView(r.cpu->device, source.texture, &levelView, &view) != PrStatus_Ok)
+                if (prGpuTextureCreateView(r.cpu->device, sampled.view.texture, &levelView, &view) != PrStatus_Ok)
                     break;
                 PrGpuNativeTexture level{};
                 bool read = prGpuTextureNative(r.cpu->device, view, PrGpuNativeTextureKind_Pixels, &level);
                 prGpuTextureRelease(r.cpu->device, view);
-                if (!read || !cpuSamplesInPlace(prPixelsView(level.pixels.pixels), format, source.alpha))
+                if (!read || !cpuSamplesInPlace(prPixelsView(level.pixels.pixels), format, sampled.view.alpha))
                     break;
                 levels[levelCount++] = prPixelsView(level.pixels.pixels);
             }
         }
-        *texels = source.rect;
-        return cpuTextureFromPixels(r.cpu->textures, source.texture.id | (uint64_t(1) << 63), levels, levelCount,
-            format, source.alpha);
+        *texels = sampled.rect;
+        return cpuTextureFromPixels(r.cpu->textures, sampled.view.texture.id | (uint64_t(1) << 63), levels, levelCount,
+            format, sampled.view.alpha);
     }
     if (source.kind != PrDrawSourceKind_List)
         return nullptr;

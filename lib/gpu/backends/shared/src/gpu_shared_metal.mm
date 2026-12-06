@@ -18,6 +18,9 @@
 
 #include "gpu/backends/shared/src/gpu_shared_metal_display.h"
 
+#import <CoreVideo/CVPixelBuffer.h>
+#import <IOSurface/IOSurfaceRef.h>
+
 namespace pr_impl {
 
 namespace {
@@ -68,10 +71,19 @@ void freeResource(GpuMetalDevice* d, uint32_t slot) {
         d->residencyDirty = true;
         [r.object release];
     }
+    [r.surface release];
+    for (id plane : r.planes)
+        [plane release];
+    // A planar texture's planes go with it.
+    uint32_t planeIds[3] = {r.planeIds[0], r.planeIds[1], r.planeIds[2]};
     gpuSharedAdoptionRelease(r.adoption);
     r = GpuMetalResource{};
     setHeapEntry(d->resourceHeap, slot, 0);
     d->resources.free(slot);
+    for (uint32_t plane : planeIds) {
+        if (plane != 0)
+            freeResource(d, plane);
+    }
 }
 
 void freePipeline(GpuMetalDevice* d, uint32_t id) {
@@ -187,9 +199,11 @@ void textureUpload(PrGpuDevice* device, PrGpuTexture texture, const PrGpuTexture
         uint32_t rowBytes, uint32_t layerBytes) {
     GpuMetalDevice* d = gpuMetalDeviceFrom(device);
     @autoreleasepool {
-        id<MTLTexture> t = gpuMetalTexture(d, texture.id);
-        const PrGpuTextureDesc& desc = d->resources[texture.id].texture;
-        PrGpuFormatBlock b = prGpuFormatBlock(desc.format);
+        // A region of a planar texture is in the texture over its plane.
+        const GpuMetalResource& r = d->resources[texture.id];
+        const PrGpuTextureDesc& desc = r.texture;
+        id<MTLTexture> t = r.planes[0] != nil ? r.planes[region->plane] : gpuMetalTexture(d, texture.id);
+        PrGpuFormatBlock b = prGpuFormatBlock(prGpuFormatPlane(desc.format, region->plane));
         uint32_t rows = (region->extent.height + b.height - 1) / b.height;
         uint32_t row = (region->extent.width + b.width - 1) / b.width * b.bytes;
         uint32_t slices = region->extent.depth;
@@ -238,8 +252,12 @@ bool isComplete(const PrGpuDevice* device, PrGpuFence fence) {
     return d->lost.load() || d->done.load() >= fence;
 }
 
+// Returns true if the device creates textures of `format` with `usage`. It creates planar textures over IOSurfaces of
+// the formats that it adopts, which pr/gpu.h has checked are only sampled.
 bool supportsFormat(const PrGpuDevice* device, PrGpuFormat format, PrGpuTextureUsageFlags usage) {
     const GpuMetalDevice* d = gpuMetalDeviceFrom(device);
+    if (prGpuFormatFamily(format) == PrGpuFormatFamily_Planar)
+        return true;
     if (gpuMetalPixelFormat(format) == MTLPixelFormatInvalid)
         return false;
     bool compressed = prGpuFormatIsCompressed(format);
@@ -332,8 +350,156 @@ MTLTextureUsage textureUsage(PrGpuTextureUsageFlags usage) {
     return u;
 }
 
+// Returns the format of textures over IOSurfaces of `pixelFormat`, or None for a pixel format that the device does not
+// adopt.
+PrGpuFormat surfaceFormat(OSType pixelFormat) {
+    switch (pixelFormat) {
+        case kCVPixelFormatType_32BGRA: return PrGpuFormat_Bgra8;
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
+        case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange: return PrGpuFormat_Gbr8Biplanar420;
+        case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:
+        case kCVPixelFormatType_420YpCbCr10BiPlanarFullRange: return PrGpuFormat_Gbr10Biplanar420;
+        case kCVPixelFormatType_420YpCbCr8Planar:
+        case kCVPixelFormatType_420YpCbCr8PlanarFullRange: return PrGpuFormat_Gbr8Triplanar420;
+        default: return PrGpuFormat_None;
+    }
+}
+
+// Returns the pixel format of the IOSurfaces that the device creates textures of the planar `format` over. The range
+// that a pixel format names is the description's, which the bits do not depend on, and 16 bits are stored as 10 bits in
+// the high bits of 16 are.
+OSType planarPixelFormat(PrGpuFormat format) {
+    switch (format) {
+        case PrGpuFormat_Gbr8Biplanar420: return kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+        case PrGpuFormat_Gbr10Biplanar420:
+        case PrGpuFormat_Gbr16Biplanar420: return kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
+        case PrGpuFormat_Gbr8Triplanar420: return kCVPixelFormatType_420YpCbCr8PlanarFullRange;
+        default: return 0;
+    }
+}
+
+// Makes a planar texture of `desc` over `surface`: a texture of its own over each of the surface's planes, which
+// uploads write and views share, and the surface, which they keep. `adoption` passes to the texture.
+PrStatus holdSurface(GpuMetalDevice* d, IOSurfaceRef surface, const PrGpuTextureDesc* desc,
+        GpuSharedAdoption* PR_NULLABLE adoption, PrGpuTexture* out) {
+    uint32_t count = prGpuFormatPlaneCount(desc->format);
+    id<MTLTexture> planes[3] = {};
+    for (uint32_t plane = 0; plane < count; ++plane) {
+        MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
+            gpuMetalPixelFormat(prGpuFormatPlane(desc->format, plane)) width:IOSurfaceGetWidthOfPlane(surface, plane)
+            height:IOSurfaceGetHeightOfPlane(surface, plane) mipmapped:NO];
+        td.usage = MTLTextureUsageShaderRead;
+        td.storageMode = MTLStorageModeShared;
+        td.hazardTrackingMode = MTLHazardTrackingModeUntracked;
+        planes[plane] = [d->device newTextureWithDescriptor:td iosurface:surface plane:plane];
+        if (planes[plane] == nil) {
+            for (uint32_t i = 0; i < plane; ++i)
+                [planes[i] release];
+            gpuSharedAdoptionRelease(adoption);
+            return PrStatus_NotSupported;
+        }
+    }
+    // The planar texture's slot, and a slot for each plane's texture, which shaders sample and which go with it.
+    prMutexLock(&d->mutex);
+    uint32_t slot = d->resources.take();
+    uint32_t planeIds[3] = {};
+    bool taken = slot != 0;
+    for (uint32_t plane = 0; plane < count && taken; ++plane) {
+        planeIds[plane] = gpuMetalResourceAddLocked(d, GpuMetalSlot_Texture, planes[plane],
+            static_cast<id<MTLTexture>>(planes[plane]).gpuResourceID._impl);
+        taken = planeIds[plane] != 0;
+    }
+    if (taken) {
+        GpuMetalResource& r = d->resources[slot];
+        r.kind = GpuMetalSlot_Texture;
+        r.texture = *desc;
+        r.texture.name = PrStringView{};
+        r.surface = [(__bridge id)surface retain];
+        r.adoption = adoption;
+        for (uint32_t plane = 0; plane < count; ++plane) {
+            r.planes[plane] = planes[plane];
+            r.planeIds[plane] = planeIds[plane];
+            PrUVec2 extent{uint32_t(planes[plane].width), uint32_t(planes[plane].height)};
+            d->resources[planeIds[plane]].texture = prGpuTextureDesc2d(prGpuFormatPlane(desc->format, plane), extent,
+                PrGpuTextureUsageFlag_Sampled);
+        }
+    } else {
+        for (uint32_t plane = 0; plane < count; ++plane) {
+            if (planeIds[plane] != 0)
+                freeResource(d, planeIds[plane]);
+            [planes[plane] release];
+        }
+        if (slot != 0)
+            d->resources.free(slot);
+    }
+    prMutexUnlock(&d->mutex);
+    if (!taken) {
+        gpuSharedAdoptionRelease(adoption);
+        return PrStatus_Limit;
+    }
+    out->id = slot;
+    return PrStatus_Ok;
+}
+
+// A planar texture's plane is the slot of the texture over it.
+PrGpuTexture texturePlane(const PrGpuDevice* device, PrGpuTexture texture, uint32_t plane) {
+    return PrGpuTexture{gpuMetalDeviceFrom(device)->resources[texture.id].planeIds[plane]};
+}
+
+// Creates a planar texture of `desc` over an IOSurface of its own.
+PrStatus createPlanar(GpuMetalDevice* d, const PrGpuTextureDesc* desc, PrGpuTexture* out) {
+    @autoreleasepool {
+        NSDictionary* attributes = @{
+            (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+            (id)kCVPixelBufferMetalCompatibilityKey: @YES,
+        };
+        CVPixelBufferRef buffer = nullptr;
+        if (CVPixelBufferCreate(kCFAllocatorDefault, desc->extent.width, desc->extent.height,
+                planarPixelFormat(desc->format), (__bridge CFDictionaryRef)attributes, &buffer) != kCVReturnSuccess)
+            return PrStatus_Limit;
+        PrStatus status = holdSurface(d, CVPixelBufferGetIOSurface(buffer), desc, nullptr, out);
+        CVPixelBufferRelease(buffer);
+        return status;
+    }
+}
+
+// Adopts an IOSurface: a texture over its single plane, or a planar texture over its planes.
+PrStatus adoptSurface(GpuMetalDevice* d, IOSurfaceRef surface, const PrGpuTextureDesc* desc,
+        PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuTexture* out) {
+    PrGpuFormat format = surfaceFormat(IOSurfaceGetPixelFormat(surface));
+    bool planar = format != PrGpuFormat_None && prGpuFormatFamily(format) == PrGpuFormatFamily_Planar;
+    bool described = format != PrGpuFormat_None && desc->kind == PrGpuTextureKind_2d && desc->format == format &&
+        desc->levels == 1 && desc->samples == 1 && desc->extent.width == IOSurfaceGetWidth(surface) &&
+        desc->extent.height == IOSurfaceGetHeight(surface) && desc->extent.depth == 1 &&
+        (!planar || desc->usage == PrGpuTextureUsageFlag_Sampled);
+    if (!described)
+        return PrStatus_NotSupported;
+    @autoreleasepool {
+        if (planar)
+            return holdSurface(d, surface, desc, gpuSharedAdoptionCreate(release, context), out);
+        MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:gpuMetalPixelFormat(format)
+            width:desc->extent.width height:desc->extent.height mipmapped:NO];
+        td.usage = textureUsage(desc->usage);
+        td.storageMode = MTLStorageModeShared;
+        td.hazardTrackingMode = MTLHazardTrackingModeUntracked;
+        id<MTLTexture> t = [d->device newTextureWithDescriptor:td iosurface:surface plane:0];
+        if (t == nil)
+            return PrStatus_NotSupported;
+        PrStatus status = gpuMetalTextureWrap(d, t, desc->usage, out);
+        [t release];
+        if (status != PrStatus_Ok)
+            return status;
+        prMutexLock(&d->mutex);
+        d->resources[out->id].adoption = gpuSharedAdoptionCreate(release, context);
+        prMutexUnlock(&d->mutex);
+        return PrStatus_Ok;
+    }
+}
+
 PrStatus textureCreate(PrGpuDevice* device, const PrGpuTextureDesc* desc, PrGpuTexture* out) {
     GpuMetalDevice* d = gpuMetalDeviceFrom(device);
+    if (prGpuFormatFamily(desc->format) == PrGpuFormatFamily_Planar)
+        return createPlanar(d, desc, out);
     @autoreleasepool {
         MTLPixelFormat format = gpuMetalPixelFormat(desc->format);
         if (format == MTLPixelFormatInvalid)
@@ -1495,6 +1661,7 @@ void gpuMetalDeviceInstall(GpuMetalDevice* d, PrGpuDeviceLimits limits) {
     d->bufferUploadFn = bufferUpload;
     d->textureCreateFn = textureCreate;
     d->textureCreateViewFn = textureCreateView;
+    d->texturePlaneFn = texturePlane;
     d->srgbViews = true;
     d->textureRetainFn = textureRetain;
     d->textureReleaseFn = textureRelease;
@@ -1640,8 +1807,10 @@ PrStatus gpuMetalTextureWrap(GpuMetalDevice* d, id<MTLTexture> texture, PrGpuTex
 PrStatus gpuMetalTextureAdopt(PrGpuDevice* device, const PrGpuNativeTexture* native, const PrGpuTextureDesc* desc,
         PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuTexture* out) {
     GpuMetalDevice* d = gpuMetalDeviceFrom(device);
-    id<MTLTexture> t = static_cast<id<MTLTexture>>(native->metal);
     *out = PrGpuTexture{};
+    if (native->kind == PrGpuNativeTextureKind_IoSurface)
+        return adoptSurface(d, static_cast<IOSurfaceRef>(native->ioSurface), desc, release, context, out);
+    id<MTLTexture> t = static_cast<id<MTLTexture>>(native->metal);
     // The description must match the texture as it was created.
     bool array = t.textureType == MTLTextureType2DArray;
     bool described = (t.textureType == MTLTextureType2D || array) &&

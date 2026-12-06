@@ -92,10 +92,12 @@ TEST_CASE("a texture on the device draws fitted to its box and clipped by the pa
     PrGpuNativeTexture native{.kind = PrGpuNativeTextureKind_Pixels, .pixels = {held, PrGpuFormat_Rgba8}};
     PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Rgba8, held.extent, PrGpuTextureUsageFlag_Sampled);
     REQUIRE(prGpuTextureAdopt(device, &native, &desc, nullptr, nullptr, &texture) == PrStatus_Ok);
+    PrTextureView view = prTextureViewWhole(device, texture, PrTextureAlpha_None);
+    PrTexture* shown = prTextureCreate(device, &view);
+    prGpuTextureRelease(device, texture);
 
     // A texture stretched over 200 by 100 px, in a box that clips it to 120 px.
     KitFixture f;
-    uint64_t revision = 1;
     PrLayoutNode node = kPrLayoutNodeNone;
     f.build = [&](PrLayoutNode root) {
         PrKitBoxStyle clip{
@@ -103,11 +105,7 @@ TEST_CASE("a texture on the device draws fitted to its box and clipped by the pa
             .place = {.width = prKitPx(120), .height = prKitPx(100), .flex = PrKitFlex_Fixed},
         };
         PrLayoutNode box = prKitBox(f.kit, root, {}, clip);
-        PrKitTexture content{
-            .texture = PrTexture{.texture = texture, .alpha = PrTextureAlpha_None},
-            .extent = {4, 4},
-            .revision = revision,
-        };
+        PrKitTexture content{.texture = shown};
         PrKitImageStyle fill{
             .fit = PrKitImageFit_Fill,
             .place = {.width = prKitPx(200), .height = prKitPx(100), .flex = PrKitFlex_Fixed},
@@ -146,13 +144,16 @@ TEST_CASE("a texture on the device draws fitted to its box and clipped by the pa
         texels[i * 4] = 255;
         texels[i * 4 + 1] = 0;
     }
-    revision = 2;
+    prTextureChanged(shown);
     f.frame();
     PrColor red = render(uint32_t(box.left + 60), uint32_t(box.top + 50));
     CHECK(red.r == doctest::Approx(1.0));
     CHECK(red.g == doctest::Approx(0.0));
     CHECK(kitVerified(f.tree));
     prDrawRendererDestroy(renderer);
-    prGpuTextureRelease(device, texture);
+    // The tree's list holds the texture past the device, so the texture lets go of the device's first.
+    PrTextureView none{};
+    prTextureSet(shown, nullptr, &none);
+    prTextureRelease(shown);
     prGpuDeviceDestroy(device);
 }

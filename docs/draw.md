@@ -72,34 +72,34 @@ with no private fast path. A `const` list may be rendered by several backends at
 
 ## Images
 
-A drawn image is a Texture source (`prDrawSourceTexture`): a GPU texture and the rect of the texture's texels that the
-image occupies. The texture is either the realization of a texture source (`PrTextureSource`, [texture.md](texture.md))
-in the host's texture cache, or a texture that the host owns, such as the color texture of a 3D view.
+A drawn image is a Texture source (`prDrawSourceTexture`): a texture (`PrTexture`, [texture.md](texture.md)) and the
+rect of the picture that it holds, in the texels of the picture's source. The texture is either the answer of the
+host's texture cache for a texture source (`PrTextureSource`), which the cache keeps current, or a texture that the host
+wraps around a GPU texture of its own, such as the color texture of a 3D view (`prTextureCreate`).
 
 - **A producer asks the cache as it records.** A layout tree, an SVG drawing, a Lottie frame and a canvas each ask the
-  cache to realize an image's source when they record a command that draws the image (`prTextureCacheRealize`). Each
-  makes the command's source from the region that the cache returns (`prDrawSourceRegion`). lib/draw never opens,
-  decodes or schedules an image, and it implements no cache.
-- **A region may hold a preview.** The cache returns a smaller version of an image if the producer shows the image no
-  larger than that version, or while the full image has not arrived. `prDrawSourceRegion` takes a rect in the texels of
-  the image's source and scales the rect to the version that the region holds. The drawing is therefore the same for
-  every version.
-- **An image that has not arrived draws nothing.** The producer leaves the command out, or draws a smaller version,
-  and the list awaits the image (`prDrawListRealize`, `prDrawListAwaited`). The cache calls the host's `arrived`
-  function when the image arrives, and the host records and draws again. A holder that keeps a list asks again for
-  what it awaits in each frame. The libraries never wait for an image. A render that must be complete, such as a
-  capture or a test, drives the cache until its images arrive (tools/harness/texture_await.h). The one consumer that
-  waits is a canvas, whose drawImage a script reads back in the same turn (`prTextureCacheWait`), until a rolling draw
-  list of its bitmap replaces the wait.
-- **A list holds the sources of its images** (`prDrawListHoldSource`). The cache keeps a region while anything holds the
-  region's source, so a list that the host keeps can be drawn again.
-- **The host keeps a texture that it owns alive and unchanged** until the frames that draw the texture are done
-  (`prDrawListHold`).
-- **A list of still pictures is settled.** A region's texels do not change while a list holds its source, so a source
-  made from a region is settled, unless the region is of a picture that plays, whose next picture brings a new list. A
-  texture that the host owns is not settled. A frozen list that draws only settled sources and settled lists, awaits
-  no ask and draws into no texture of the host's renders the same in every frame (`prDrawListIsSettled`), so a
-  renderer may keep its rendering from one frame to the next.
+  cache to realize an image's source when they record a command that draws the image (`prTextureCacheRealize`), and
+  make the command's source from the texture that the cache returns. lib/draw never opens, decodes or schedules an
+  image, and it implements no cache.
+- **A backend draws what the texture holds when it draws** (`prDrawSourceSampled`). The texture may hold a preview, a
+  smaller version of the image, while the full image has not arrived or where the producer shows the image no larger.
+  The source's rect is mapped to the texels of the version that the texture holds, so the drawing is the same for
+  every version, and a list that the host keeps draws a picture that changes, as a video's does, without being
+  recorded again.
+- **An image that has not arrived draws nothing.** Its texture holds nothing until the image arrives. A producer may
+  leave the command out instead, and the list awaits the image (`prDrawListRealize`, `prDrawListAwaited`). The cache
+  calls the host's `arrived` function when the image arrives, and the host draws again. The libraries never wait for
+  an image. A render that must be complete, such as a capture or a test, drives the cache until its images arrive
+  (tools/harness/texture_await.h). The one consumer that waits is a canvas, whose drawImage a script reads back in the
+  same turn (`prTextureCacheWait`), until a rolling draw list of its bitmap replaces the wait.
+- **A list holds the textures of its images.** The cache keeps a realization while anything holds a texture that holds
+  it, so a list that the host keeps can be drawn again.
+- **A texture's changes are a list's revision.** A texture's notifier counts the changes to what it holds: the cache
+  notifies when it moves a texture to another version or picture, and a host when it renders its own texture again
+  (`prTextureChanged`). A frozen list that awaits no ask and draws into no texture of the host's is settled
+  (`prDrawListIsSettled`), and renders the same while its revision holds (`prDrawListRevision`), the sum of the counts
+  of the textures that it samples, however deeply. A renderer may keep its rendering from one frame to the next while
+  the revision holds.
 - **Atlases belong to the cache.** A renderer packs no images and copies no texture. The cache decides which images
   share a page. lib/draw samples only the rect of a region, whether the rect spans the whole texture or is a slot of a
   page.
@@ -341,11 +341,12 @@ reference path. A host never takes a reference path.
   hands the renderer the same frozen list again. A list recorded anew is a new list, however equal its commands.
 - **The atlas** keeps glyphs and paths by their resources' identity, scale and phase. A page that the last build of any
   frame read keeps its texels until that frame is prepared again.
-- **An embedded list's records** are kept once two builds have embedded it in the same state: the transform, the clip,
-  the opacity, how it composites and the surface that it draws into. A later build that embeds it in that state, or
-  moved by whole target pixels within the clip, copies them instead of walking the list.
+- **An embedded list's records** are kept once two builds have embedded it in the same state, at the same revision: the
+  transform, the clip, the opacity, how it composites and the surface that it draws into. A later build that embeds it
+  in that state, or moved by whole target pixels within the clip, copies them instead of walking the list.
 - **Kept layers.** The layer of an area of a settled list (`prDrawListIsSettled`) that a paint, a mask or a filter
-  samples is kept, keyed on the list's id, the area, the layer's extent and precision, and whether it has mip levels.
+  samples is kept, keyed on the list's id and revision, the area, the layer's extent and precision, and whether it has
+  mip levels.
   A kept layer belongs to the frame object that drew it: its later builds read it, and no other frame object finds it.
   A frame object is prepared again only once the command buffer of its last build was submitted or cancelled, and it
   learns of a cancel through the command buffer's done functions, so a build reads only kept layers whose work ran or

@@ -35,11 +35,15 @@ PrTextureCache* textureCache = nullptr;
 // Returns a source of `rect` of the image's texels. The texels come from the image's texture in the scenes' cache,
 // which has no pool, so an image of pixels in memory realizes in the ask. Without a texture, the source draws nothing.
 PrDrawSource imageSource(const PrTextureSource* image, PrRect rect) {
-    PrTextureRegion region{};
-    if (textureCache == nullptr || prTextureCacheRealize(textureCache, image, prTextureCacheAskEncoded(0), &region) !=
-            PrTextureCacheState_Ready)
+    if (textureCache == nullptr)
         return PrDrawSource{};
-    return prDrawSourceRegion(&region, rect, 0);
+    // The cache holds the texture until the list that records the source does.
+    const PrTexture* texture = nullptr;
+    PrTextureCacheState state = prTextureCacheRealize(textureCache, image, prTextureCacheAskEncoded(0), &texture);
+    prTextureRelease(texture);
+    if (state != PrTextureCacheState_Ready)
+        return PrDrawSource{};
+    return prDrawSourceTexture(texture, rect, 0);
 }
 PrTextGlyphBuffer* glyphBuffer = nullptr;
 

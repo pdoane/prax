@@ -8,6 +8,7 @@
 
 #include "pr/base.h"
 #include "pr/color.h"
+#include "pr/color_ycbcr.h"
 #include "pr/font.h"
 #include "pr/geom.h"
 #include "pr/path_stroke.h"
@@ -168,45 +169,43 @@ typedef uint8_t PrDrawSourceKind;
 //
 // - List: an area of what a list draws, in the list's own space. A backend renders the area once into a layer at the
 //   target scale, and samples the layer as an image.
-// - Texture: the texels of a texture (PrTexture) within `rect`, in their stored orientation. `alpha` is the texture's
-//   alpha, and `extent` is its size in texels. The texture is on the device of the backend that renders the list, in a
-//   format that the backend samples. A backend samples only the rect. The rect may span the texture, or be a part of a
-//   texture that others share, such as a texture cache's region (pr/texture_cache.h). The values are sRGB encoded, as a
-//   sampler reads them. The texture has the mip levels that it was created with. The host keeps it alive and unchanged
-//   until the frames that draw it are done.
-//
-// A Texture source is settled if the host also keeps the texels within `rect` unchanged for as long as any list holds
-// the source, and the picture they show is not about to be replaced. A texture cache keeps a region's texels while a
-// list holds the region's source (prDrawListHoldSource), so a region of a still picture is settled. A renderer may keep
-// what it renders from a list of settled sources from one frame to the next (prDrawListIsSettled). A List source does
-// not use `settled`: its list says whether it is settled.
+// - Texture: `rect` of the picture that a texture holds (PrTexture), in the texels of the picture's source
+//   (PrTextureView::source, or the view's own texels where that is zero), as `orientation` displays them. A backend
+//   samples what the texture holds when it draws (prDrawSourceSampled), so a list that a host keeps draws a picture
+//   that changes, as a video's does, without being recorded again. The texture is on the device of the backend that
+//   renders the list, in a format that the backend samples. The values are sRGB encoded, as a sampler reads them. A
+//   texture of a planar format is a picture of Y'CbCr (PrTextureView::ycbcr): it is opaque, and its R'G'B' is read as
+//   sRGB encoded. Only a device that holds planar textures has one (pr/texture_ycbcr.h), so the backends that draw on
+//   memory or canvas devices never see one. A texture that holds nothing draws nothing.
 PR_NO_PADDING_BEGIN
 typedef struct PrDrawSource {
     PrDrawSourceKind kind;
-    PrTextureAlpha alpha;                       // Texture
-    bool settled;                               // Texture
-    uint8_t _pad[5];
-    PrRect rect;                                // texels, or for List an area of what the list draws
-    PrUVec2 extent;                             // Texture
+    PrTextureOrientationFlags orientation;      // Texture
+    uint8_t _pad[6];
+    PrRect rect;                                // Texture: in the picture's texels; List: an area of what it draws
     union {
         const PrDrawList* list;                 // List: frozen
-        PrGpuTexture texture;                   // Texture
+        const PrTexture* texture;               // Texture
         uint64_t _size;                         // keeps the union of 8 bytes where a pointer has 4
     };
 } PrDrawSource;
 PR_NO_PADDING_END
 
-// Returns a source of each kind. A list source freezes the list. A Texture source of a texture that the host owns is
-// not settled, since the host keeps the texture unchanged only until the frames that draw it are done.
+// Returns a source of each kind. A list source freezes the list. A list that records a source holds a reference to its
+// list or its texture. For a Texture source, pass zero for a rect in stored texels, and the source's orientation for a
+// brush that prDrawBrushImageUpright then turns upright.
 PrDrawSource prDrawSourceList(PrDrawList* list, PrRect rect);
-PrDrawSource prDrawSourceTexture(PrTexture texture, PrUVec2 extent, PrRect rect);
+PrDrawSource prDrawSourceTexture(const PrTexture* texture, PrRect rect, PrTextureOrientationFlags orientation);
 
-// Returns a Texture source of `rect` of the picture that `region` holds. `rect` is in the texels of the picture's
-// source, as `orientation` displays them. Pass zero for a rect in stored texels, and the source's orientation for a
-// brush that prDrawBrushImageUpright then turns upright. A region may hold a preview, which is the same picture in
-// fewer texels. The rect is scaled to the texels that the region holds (prTextureRegionRect). The source is settled
-// unless the region is of a picture that plays (PrTextureRegion::playing), whose next picture brings a new list.
-PrDrawSource prDrawSourceRegion(const PrTextureRegion* region, PrRect rect, PrTextureOrientationFlags orientation);
+// What a Texture source samples when a backend draws it: what its texture holds, and the source's rect in the texels of
+// the view's texture (prTextureViewRect).
+typedef struct PrDrawSampled {
+    PrTextureView view;
+    PrRect rect;
+} PrDrawSampled;
+
+// For a backend. Writes what a Texture source samples now to `*out`, and returns false if its texture holds nothing.
+bool prDrawSourceSampled(PrDrawSource source, PrDrawSampled* out);
 
 // Returns true if the source names an object of its kind and its rect has nonzero area.
 bool prDrawSourceIsValid(PrDrawSource source);
@@ -324,11 +323,12 @@ PrDrawBrush prDrawBrushDefault(PrDrawBrushKind kind);
 PrDrawBrush prDrawBrushImage(PrDrawSource source, PrRect destination, PrDrawSampling sampling);
 
 // Makes an image brush show its source upright. `orientation` says how the stored texels are displayed
-// (PrTextureOrientationFlags). `region` is the rect of the texture's texels that hold the picture, which the source's
-// rect lies within.
+// (PrTextureOrientationFlags). `region` is the rect of the picture's stored texels, which the source's rect lies
+// within: for a Texture source, the extent of the picture's source from the origin.
 //
-// Before the call, the source's rect is in displayed texels, within the region. After the call, it is in stored texels.
-// The call also changes the brush's transform and tiles, so that the displayed texels span the tile.
+// Before the call, the source's rect is in displayed texels, within the region. After the call, it is in stored texels,
+// and a Texture source maps it to the texture's texels without the orientation. The call also changes the brush's
+// transform and tiles, so that the displayed texels span the tile.
 //
 // A brush of another kind is left unchanged, and so is any brush if `orientation` is zero.
 void prDrawBrushImageUpright(PrDrawBrush* brush, PrTextureOrientationFlags orientation, PrRect region);

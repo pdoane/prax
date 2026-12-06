@@ -662,10 +662,10 @@ PrGpuNativeDevice deviceNative(const PrGpuDevice* device) {
     };
 }
 
-// A texture's native object is its id<MTLTexture>.
+// A texture's native object is its id<MTLTexture>. A planar texture has none, only the views of its planes.
 bool textureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeTextureKind, PrGpuNativeTexture* out) {
     out->metal = gpuMetalTexture(gpuMetalDeviceFrom(device), texture.id);
-    return true;
+    return out->metal != nullptr;
 }
 
 // Binds the view base of the draws after the call (GpuMetalView).
@@ -968,7 +968,7 @@ PrGpuDevice* prGpuMetalCreate(const PrGpuMetalOptions* PR_NULLABLE options) {
     d->compositorPresents = true;
     d->nativeTargets = 1u << PrGpuNativeTargetKind_Metal;
     d->nativeTextures = 1u << PrGpuNativeTextureKind_Metal;
-    d->adoptedTextures = 1u << PrGpuNativeTextureKind_Metal;
+    d->adoptedTextures = 1u << PrGpuNativeTextureKind_Metal | 1u << PrGpuNativeTextureKind_IoSurface;
     gpuSharedDeviceStart(d, d->options.pool, d->options.ready, d->options.readyContext);
     return d;
 }

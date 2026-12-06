@@ -639,8 +639,10 @@ void uiPrepare(Ui* ui, PrGpuCommands* commands, PrUVec2 extent, PrPixelFormat fo
     for (const ShownImage& image : ui->images) {
         PrUVec2 size = prGpuTextureExtent(ui->device, image.texture);
         PrRect all{0, 0, float(size.x), float(size.y)};
-        PrDrawSource source =
-            prDrawSourceTexture(PrTexture{.texture = image.texture, .alpha = PrTextureAlpha_Premultiplied}, size, all);
+        // The list holds the texture that wraps the render.
+        PrTextureView view = prTextureViewWhole(ui->device, image.texture, PrTextureAlpha_Premultiplied);
+        PrTexture* texture = prTextureCreate(ui->device, &view);
+        PrDrawSource source = prDrawSourceTexture(texture, all, 0);
         PrDrawSampling sampling = image.nearest ? PrDrawSampling_Nearest : PrDrawSampling_Linear;
         prDrawListPushClipRect(list, image.clip, PrDrawEdges_Aliased);
         PrDrawBrush brush = prDrawBrushImage(source, image.destination, sampling);
@@ -648,6 +650,7 @@ void uiPrepare(Ui* ui, PrGpuCommands* commands, PrUVec2 extent, PrPixelFormat fo
         paint.brush = &brush;
         prDrawListRect(list, image.destination, paint);
         prDrawListPopClip(list);
+        prTextureRelease(texture);
     }
     prDrawListPopTransform(list);
     // Records the controls' scene, which the frame committed, over the renders at the display's pixel ratio.

@@ -41,8 +41,9 @@ struct Graph {
     RawArray<PrDrawFilterInput*> inputs;     // merge inputs
     RawArray<PrDrawColorStop*> stops;        // progressive blur brushes' stops
     RawArray<const PrDrawList*> lists;
+    RawArray<const PrTexture*> textures;    // of the Texture sources that nodes draw, each holding a reference
     PrRect region;
-    bool unsettled;                          // an image that a node draws is not settled (prDrawFilterIsSettled)
+    bool unsettled;                          // a list that a node draws is not settled (prDrawFilterIsSettled)
 };
 
 struct DrawFilterBuilder {
@@ -66,6 +67,9 @@ void releaseGraph(Graph& g) {
         prMemoryFree(g.stops.data[i]);
     for (uint32_t i = 0; i < g.lists.count; ++i)
         drawListRelease(g.lists.data[i]);
+    for (uint32_t i = 0; i < g.textures.count; ++i)
+        prTextureRelease(g.textures.data[i]);
+    g.textures.reset();
     g.nodes.reset();
     g.floats.reset();
     g.inputs.reset();
@@ -99,15 +103,15 @@ uint32_t inputCount(PrDrawFilterKind kind) {
     }
 }
 
-// Takes a reference to the list of a List source, which the graph holds, and notes whether the source is settled. A
-// Texture source needs no reference, because the host owns the texture and keeps it.
+// Takes a reference to the list or the texture of a source, which the graph holds, and notes whether a list is settled.
 void holdSource(Graph& g, const PrDrawSource& source) {
     if (source.kind == PrDrawSourceKind_List && source.list != nullptr) {
         drawListRetain(source.list);
         g.lists.push(source.list);
         g.unsettled = g.unsettled || !prDrawListIsSettled(source.list);
-    } else if (source.kind == PrDrawSourceKind_Texture) {
-        g.unsettled = g.unsettled || !source.settled;
+    } else if (source.kind == PrDrawSourceKind_Texture && source.texture != nullptr) {
+        prTextureRetain(source.texture);
+        g.textures.push(source.texture);
     }
 }
 
@@ -680,6 +684,15 @@ bool prDrawFilterReadsBackdrop(const PrDrawFilter* PR_NULLABLE filter) {
 
 bool prDrawFilterIsSettled(const PrDrawFilter* filter) {
     return !filter->graph.unsettled;
+}
+
+uint64_t prDrawFilterRevision(const PrDrawFilter* filter) {
+    uint64_t revision = 0;
+    for (const PrTexture* texture : filter->graph.textures)
+        revision += prNotifierCount(prTextureNotifier(texture));
+    for (const PrDrawList* list : filter->graph.lists)
+        revision += prDrawListRevision(list);
+    return revision;
 }
 
 PrRect prDrawFilterOutset(const PrDrawFilter* filter) {

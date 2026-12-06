@@ -87,16 +87,16 @@ void renderFrame(PrDrawFrame* handle, PrGpuPass* pass, PrIVec2 origin) {
 
 } // namespace
 
-bool drawMemoryReadSource(PrGpuDevice* device, const PrDrawSource& source, PrPixelFormat format, PrPixels out) {
+bool drawMemoryReadView(PrGpuDevice* device, const PrTextureView& view, PrRect texels, PrPixelFormat format, PrPixels out) {
     PrGpuNativeTexture held{};
     PrPixelFormat from{};
-    if (source.kind != PrDrawSourceKind_Texture ||
-            !prGpuTextureNative(device, source.texture, PrGpuNativeTextureKind_Pixels, &held) ||
+    PrDrawSampled sampled{.view = view, .rect = texels};
+    if (!prGpuTextureNative(device, view.texture, PrGpuNativeTextureKind_Pixels, &held) ||
             !prGpuFormatToPixelFormat(prGpuFormatPlain(held.pixels.format), &from))
         return false;
     const PrGpuNativePixels& native = held.pixels;
-    int32_t left = int32_t(prF32Floor(source.rect.left));
-    int32_t top = int32_t(prF32Floor(source.rect.top));
+    int32_t left = int32_t(prF32Floor(sampled.rect.left));
+    int32_t top = int32_t(prF32Floor(sampled.rect.top));
     uint32_t fromBytes = prPixelFormatSize(from);
     uint32_t toBytes = prPixelFormatSize(format);
     for (uint32_t y = 0; y < out.extent.y; ++y) {
@@ -118,10 +118,10 @@ bool drawMemoryReadSource(PrGpuDevice* device, const PrDrawSource& source, PrPix
                     c[2] = float(p[bgra ? 0 : 2]) / 255;
                     c[3] = float(p[3]) / 255;
                 }
-                if (source.alpha == PrTextureAlpha_None)
+                if (sampled.view.alpha == PrTextureAlpha_None)
                     c[3] = 1;
                 c[3] = prF32Clamp(c[3], 0, 1);
-                if (source.alpha == PrTextureAlpha_Straight) {
+                if (sampled.view.alpha == PrTextureAlpha_Straight) {
                     for (uint32_t k = 0; k < 3; ++k)
                         c[k] *= c[3];
                 }
@@ -141,6 +141,12 @@ bool drawMemoryReadSource(PrGpuDevice* device, const PrDrawSource& source, PrPix
         }
     }
     return true;
+}
+
+bool drawMemoryReadSource(PrGpuDevice* device, const PrDrawSource& source, PrPixelFormat format, PrPixels out) {
+    PrDrawSampled sampled{};
+    return source.kind == PrDrawSourceKind_Texture && prDrawSourceSampled(source, &sampled) &&
+        drawMemoryReadView(device, sampled.view, sampled.rect, format, out);
 }
 
 void drawMemoryWriteSource(PrGpuDevice* device, const PrDrawSource& source, PrPixels target, PrPixelFormat format,

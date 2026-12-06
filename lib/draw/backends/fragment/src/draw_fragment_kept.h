@@ -52,16 +52,22 @@ constexpr uint32_t kFragmentListTextureMaxSize = 8192;
 struct FragmentSourceTexture {
     uint32_t texture;
     PrGpuTexture hostTexture;                  // the host's texture, instead of `texture`, or zero
+
+    // The host's texture of Y'CbCr, instead of `texture`, as its index in the build's pictures (FragmentYcbcr) plus
+    // one, or zero. The driver resolves it into a texture as it prepares the frame.
+    uint32_t ycbcr;
+
     float width;
     float height;
     PrRect texels;
     FragmentAlpha alpha;
 };
 
-// Gets the source as a texture: the host's texture, or a list's area rendered into a layer the size of `tile` at
-// `scale` pixels per unit along each axis. A list sampled by Mipmap gets every mip level. A host texture has the levels
-// that the host gave it. The layer of a settled list is kept, and a later build that renders the same area into a layer
-// of the same extent and precision reads the kept layer instead. Returns false if the source has no texture.
+// Gets the source as a texture: the host's texture, the host's texture of Y'CbCr resolved into one, or a list's area
+// rendered into a layer the size of `tile` at `scale` pixels per unit along each axis. A list sampled by Mipmap gets
+// every mip level. A host texture has the levels that the host gave it. The layer of a settled list is kept, and a
+// later build that renders the same area into a layer of the same extent and precision reads the kept layer instead.
+// Returns false if the source has no texture.
 bool fragmentSourceTexture(FragmentWalk& w, const PrDrawSource& source, PrRect tile, PrVec2 scale, PrDrawSampling sampling,
     FragmentSourceTexture* out);
 

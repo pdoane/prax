@@ -2128,8 +2128,9 @@ PrTextureCacheState decodeState(PrTextureCache* PR_NULLABLE textures, const PrTe
     // that the read starts at once. A trim of the cache does not cancel a read that has started.
     PrTextureCacheAsk ask = prTextureCacheAskEncoded(0);
     ask.priority = PrTextureCachePriority_High;
-    PrTextureRegion region{};
-    PrTextureCacheState state = prTextureCacheRealize(textures, picture, ask, &region);
+    const PrTexture* texture = nullptr;
+    PrTextureCacheState state = prTextureCacheRealize(textures, picture, ask, &texture);
+    prTextureRelease(texture);
     return state == PrTextureCacheState_Partial ? PrTextureCacheState_Pending : state;
 }
 

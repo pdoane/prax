@@ -14,10 +14,10 @@
 
 #include "pr/audio_mixer.h"
 #include "pr/dom.h"
-#include "pr/draw_host_texture.h"
 #include "pr/html.h"
 #include "pr/html_media_source.h"
 #include "pr/media.h"
+#include "pr/media_video.h"
 #include "pr/raw_array.h"
 #include "pr/string_view.h"
 #include "pr/texture.h"
@@ -71,12 +71,12 @@ struct HtmlMedia {
     bool loadedData;                     // true once loadeddata has fired, until the next load
     bool awaitingSource;                 // the resource selection waits for another source child, until the next load
 
-    // What a video element shows. `frame` is the decoded frame as a host texture on the device of the window's texture
-    // cache, and `frameSerial` is its serial (PrMediaFrame::serial). `frameGeneration` is the generation of the cache
-    // when the texture was made: a later generation means that the cache moved to another device, and the frame is
-    // imported again. `poster` is the poster frame (html/#poster-frame), an image that the cache realizes. `posters`
-    // counts the fetches of the poster, so that the result of an earlier fetch is dropped.
+    // What a video element shows. `video`'s source (prMediaVideoSource) shows the frames, played on `timeline`, which
+    // runs from the playback position on the clock of the window's texture cache. `poster` is the poster frame
+    // (html/#poster-frame), an image that the cache realizes. `posters` counts the fetches of the poster, so that the
+    // result of an earlier fetch is dropped.
     PrMediaDecoder* PR_NULLABLE decoder;     // the resource of the current load, or null
+    PrMediaVideo* PR_NULLABLE video;         // the video of `decoder`'s resource, or null if it has none
     PrAudioSource* PR_NULLABLE source;       // plays the audio of `decoder`, or null if nothing does
 
     // The media source that the element plays, which it holds, or null for a fetched resource. Playback stops at
@@ -84,10 +84,8 @@ struct HtmlMedia {
     PrHtmlMediaSource* PR_NULLABLE mediaSource;
     double playableEnd;
     bool seekWaits;                          // a seek waits for the media source to buffer its position
-    PrDrawHostTexture* PR_NULLABLE frame;
+    PrTextureTimeline timeline;
     const PrTextureSource* PR_NULLABLE poster;
-    uint64_t frameSerial;
-    uint64_t frameGeneration;
     uint32_t posters;
     bool showPoster;                     // html/#show-poster-flag
 

@@ -36,6 +36,10 @@ enum {
     // Renders in every frame the layers that the renderer keeps from frame to frame: the areas of settled lists
     // (prDrawListIsSettled) that a paint, a mask or a filter samples.
     PrDrawFragmentReferenceFlag_RedrawLayers = 1u << 4,
+
+    // Resolves every texture of Y'CbCr that a frame reads into an RGB texture of its own, which its image paints
+    // sample, in place of sampling and converting the planes in the paint where the device has bindless.
+    PrDrawFragmentReferenceFlag_ResolvePictures = 1u << 5,
 };
 typedef uint8_t PrDrawFragmentReferenceFlags;
 

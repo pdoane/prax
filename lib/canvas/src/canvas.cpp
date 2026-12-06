@@ -601,7 +601,8 @@ void paintShown(void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
 }
 
 // Draws the segments that the bitmap may not hold into it with the context's own renderer, so that the bitmap holds
-// everything that the context drew. The call submits the commands that draw it, and work submitted after them sees it.
+// everything that the context drew. The drawing is device work (prGpuCommandsBeginDeviceWork), which the next
+// submission runs first.
 void flush(CanvasContext* c) {
     commit(c);
     dropDrawn(c);
@@ -624,8 +625,8 @@ void flush(CanvasContext* c) {
         desc.name = "canvas scratch";
         prGpuTextureCreate(c->device, &desc, &c->scratch);
     }
-    PrGpuCommands* commands = nullptr;
-    if (c->scratch.id != 0 && prGpuCommandsBegin(c->device, nullptr, &commands)) {
+    PrGpuCommands* commands = c->scratch.id != 0 ? prGpuCommandsBeginDeviceWork(c->device) : nullptr;
+    if (commands != nullptr) {
         PrDrawTarget target{.extent = PrUVec2{1, 1}, .format = PrPixelFormat_RgbaF16, .commands = commands};
         if (prDrawFramePrepare(c->frame, list, &target) == PrStatus_Ok) {
             PrGpuSubresources all{};
@@ -638,7 +639,7 @@ void flush(CanvasContext* c) {
             prGpuCommandsTextureBarrier(commands, c->scratch, all, PrGpuAccessFlag_ColorAttachment,
                 PrGpuAccessFlag_ShaderRead);
         }
-        prGpuCommandsSubmit(commands);
+        prGpuCommandsEndDeviceWork(commands);
     }
     prDrawListRelease(c->drawnList);
     c->drawnList = list;
@@ -866,17 +867,18 @@ bool gradientBrush(const CanvasGradient& g, PrDAffine2 transform, PrDrawBrush* o
     return true;
 }
 
-// Writes the region of the image's texture. The context waits for the texture, because its bitmap keeps what it draws
-// and a script reads the bitmap back in the same turn; a rolling draw list of the bitmap, replayed by the CPU renderer,
-// is to replace the wait. An image whose bytes are still arriving is not fully decodable, so it draws nothing
-// (html/canvas.html#check-the-usability-of-the-image-argument). The pending list holds the image, so that the texture
-// cache keeps the region while the list may draw it. Returns false if the image has no texture.
-bool regionOf(const CanvasContext* c, const PrTextureSource* image, PrTextureRegion* out) {
-    if (c->textures == nullptr ||
-            prTextureCacheWait(c->textures, image, prTextureCacheAskEncoded(0), out) != PrTextureCacheState_Ready)
-        return false;
-    prDrawListHoldSource(c->pending, image);
-    return true;
+// Returns the image's texture, which the cache holds until the pending list that records it holds it. The context waits
+// for the texture, because its bitmap keeps what it draws and a script reads the bitmap back in the same turn; a
+// rolling draw list of the bitmap, replayed by the CPU renderer, is to replace the wait. An image whose bytes are still
+// arriving is not fully decodable, so it draws nothing (html/canvas.html#check-the-usability-of-the-image-argument).
+// Returns null if the image has no texture.
+const PrTexture* PR_NULLABLE textureOf(const CanvasContext* c, const PrTextureSource* image) {
+    const PrTexture* texture = nullptr;
+    if (c->textures == nullptr)
+        return nullptr;
+    PrTextureCacheState state = prTextureCacheWait(c->textures, image, prTextureCacheAskEncoded(0), &texture);
+    prTextureRelease(texture);
+    return state == PrTextureCacheState_Ready ? texture : nullptr;
 }
 
 // Writes the brush of a pattern, from the pattern's space through its own transform and then `transform`. Returns false
@@ -885,12 +887,13 @@ bool regionOf(const CanvasContext* c, const PrTextureSource* image, PrTextureReg
 bool patternBrush(const CanvasContext* c, const CanvasPattern& p, PrDAffine2 transform, PrDrawSampling sampling,
         PrDrawBrush* out) {
     PrDAffine2 mapped = prDAffine2Concat(p.transform, transform);
-    PrTextureRegion region{};
-    if (!invertible(mapped) || !regionOf(c, p.image, &region))
+    const PrTexture* texture = invertible(mapped) ? textureOf(c, p.image) : nullptr;
+    if (texture == nullptr)
         return false;
     const PrTextureDesc& desc = *prTextureSourceDesc(p.image);
     PrUVec2 pixels = prTextureDescDisplayedExtent(&desc);
-    PrDrawSource source = prDrawSourceRegion(&region, PrRect{0, 0, float(pixels.x), float(pixels.y)}, desc.orientation);
+    PrRect displayed{0, 0, float(pixels.x), float(pixels.y)};
+    PrDrawSource source = prDrawSourceTexture(texture, displayed, desc.orientation);
     *out = prDrawBrushImage(source, PrRect{0, 0, p.extent.x, p.extent.y}, sampling);
     bool repeatX = p.repetition == PrCanvasRepetition_Repeat || p.repetition == PrCanvasRepetition_RepeatX;
     bool repeatY = p.repetition == PrCanvasRepetition_Repeat || p.repetition == PrCanvasRepetition_RepeatY;
@@ -899,7 +902,7 @@ bool patternBrush(const CanvasContext* c, const CanvasPattern& p, PrDAffine2 tra
     out->transform = affineOf(mapped);
     // The orientation applies to the finished brush. It swaps the axes that repeat, and it is concatenated with the
     // brush's transform.
-    prDrawBrushImageUpright(out, desc.orientation, region.rect);
+    prDrawBrushImageUpright(out, desc.orientation, PrRect{0, 0, float(desc.extent.x), float(desc.extent.y)});
     return true;
 }
 
@@ -1871,8 +1874,8 @@ void prCanvasDrawImage(PrCanvas* canvas, const PrCanvasImageSource* source,
     double destRight = dx + (right - sx) * scaleX;
     double destBottom = dy + (bottom - sy) * scaleY;
     // The source's CSS pixels map onto the pixels of its image as the image's orientation displays them.
-    PrTextureRegion region{};
-    if (!regionOf(canvas, source->image, &region))
+    const PrTexture* texture = textureOf(canvas, source->image);
+    if (texture == nullptr)
         return;
     const PrTextureDesc& desc = *prTextureSourceDesc(source->image);
     PrUVec2 pixels = prTextureDescDisplayedExtent(&desc);
@@ -1881,8 +1884,8 @@ void prCanvasDrawImage(PrCanvas* canvas, const PrCanvasImageSource* source,
     PrRect texels{float(left) * texelsX, float(top) * texelsY, float(right) * texelsX, float(bottom) * texelsY};
     PrRect destination{float(destLeft), float(destTop), float(destRight), float(destBottom)};
     PrDrawSampling sampling = PrDrawSampling(samplingOf(canvas->state) | PrDrawSamplingFlag_Gutter);
-    PrDrawBrush brush = prDrawBrushImage(prDrawSourceRegion(&region, texels, desc.orientation), destination, sampling);
-    prDrawBrushImageUpright(&brush, desc.orientation, region.rect);
+    PrDrawBrush brush = prDrawBrushImage(prDrawSourceTexture(texture, texels, desc.orientation), destination, sampling);
+    prDrawBrushImageUpright(&brush, desc.orientation, PrRect{0, 0, float(desc.extent.x), float(desc.extent.y)});
     brush.opacity = float(canvas->state.globalAlpha);
     PrDrawPaint paint{.color = PrColor{1, 1, 1, float(canvas->state.globalAlpha)}, .brush = &brush};
     drawPainted(canvas, paint, canvas->state.transform,

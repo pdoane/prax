@@ -605,12 +605,22 @@ bool prMediaSourceBufferNextFrame(PrMediaSourceBuffer* buffer, uint32_t index, d
                 ++low;
             at = low < track->frames.count ? low : UINT32_MAX;
         } else {
-            // The last random access point in decode order that presents at or before the time.
+            // The last random access point in decode order that presents at or before the time. A time before every
+            // random access point, as before a track's first frame, which an edit list or a codec's delay presents
+            // after zero, starts at the first that presents after it.
+            uint32_t after = UINT32_MAX;
             for (uint32_t i = 0; i < track->frames.count; ++i) {
                 const BufferFrame& frame = track->frames.data[i];
-                if (frame.key && frame.presentation <= presentation + 1e-6)
+                if (!frame.key)
+                    continue;
+                bool earlier = after == UINT32_MAX || frame.presentation < track->frames.data[after].presentation;
+                if (frame.presentation <= presentation + 1e-6)
                     at = i;
+                else if (earlier)
+                    after = i;
             }
+            if (at == UINT32_MAX)
+                at = after;
         }
         if (at != UINT32_MAX) {
             const BufferFrame& frame = track->frames.data[at];

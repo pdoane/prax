@@ -1258,6 +1258,7 @@ PrGpuDevice* gpuMemoryCreate(PrStringView backend, const GpuMemoryMirror* PR_NUL
     d->textureCreateFn = textureCreate;
     d->textureCreateViewFn = textureCreateView;
     d->srgbViews = true;
+    d->runsOnSubmit = true;
     d->textureRetainFn = textureRetain;
     d->textureReleaseFn = textureRelease;
     d->textureDescFn = textureDesc;

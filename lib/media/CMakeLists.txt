@@ -5,13 +5,15 @@ pr_library(media INCLUDE include
     src/media_segment.cpp
     src/media_source.cpp
     src/media_source_decoder.cpp
+    src/media_video.cpp
 )
-target_link_libraries(pr_media PUBLIC prax::core prax::gpu PRIVATE prax::core_cpp prax::mime)
+target_link_libraries(pr_media PUBLIC prax::core prax::texture PRIVATE prax::core_cpp prax::mime)
 
 pr_backend(media builtin INCLUDE backends/builtin/include SOURCES backends/builtin/src/media_builtin.cpp
     LINK prax::mime)
 
-pr_backend(media apple INCLUDE backends/apple/include SOURCES backends/apple/src/media_apple.mm LINK prax::mime)
+pr_backend(media apple INCLUDE backends/apple/include SOURCES backends/apple/src/media_apple.mm
+    LINK prax::color prax::mime)
 if (TARGET pr_media_apple)
     set_source_files_properties(backends/apple/src/media_apple.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
     target_link_libraries(pr_media_apple PUBLIC "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo"
@@ -39,7 +41,7 @@ if (PR_DEVELOP)
         tests/test_media_segment.cpp
         tests/test_media_source.cpp
     )
-    target_link_libraries(media_tests PRIVATE prax::media_select prax::gpu_memory prax::gpu_select)
+    target_link_libraries(media_tests PRIVATE prax::media_select prax::gpu_memory prax::gpu_select prax::texture)
     pr_resources(media_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/movie.mp4@media/movie.mp4)
     if (TARGET pr_media_builtin)
         target_link_libraries(media_tests PRIVATE prax::media_builtin)

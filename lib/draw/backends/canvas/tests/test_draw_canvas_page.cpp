@@ -303,10 +303,10 @@ TEST_CASE("the canvas renderer draws images, textures and lists as sources") {
         texels[i * 4 + 3] = red ? 255 : 128;
     }
     prGpuTextureWrite(r.device, texture, PrIVec2{0, 0}, PrPixelView{texels.data(), 16, {4, 4}});
+    PrTexture* hosted = harnessTexture(r.device, texture, PrTextureAlpha_Premultiplied);
     const PrDrawSource sources[3] = {
         harnessImageSource(textures, image, PrRect{0, 0, 4, 4}),
-        prDrawSourceTexture(PrTexture{.texture = texture, .alpha = PrTextureAlpha_Premultiplied}, PrUVec2{4, 4},
-            PrRect{0, 0, 4, 4}),
+        prDrawSourceTexture(hosted, PrRect{0, 0, 4, 4}, 0),
         prDrawSourceList(inner, PrRect{0, 0, 16, 16}),
     };
     const PrDrawSampling samplings[] = {PrDrawSampling_Nearest, PrDrawSampling_Linear};
@@ -327,6 +327,7 @@ TEST_CASE("the canvas renderer draws images, textures and lists as sources") {
         }
     }
     prDrawListRelease(inner);
+    prTextureRelease(hosted);
     prGpuTextureRelease(r.device, texture);
     prTextureCacheDestroy(textures);
     prTextureSourceRelease(image);
@@ -340,8 +341,8 @@ TEST_CASE("the canvas renderer writes pixels at their target point, and ignores 
     PrGpuTexture texture{};
     REQUIRE(prGpuTextureCreate(r.device, &desc, &texture) == PrStatus_Ok);
     prGpuTextureWrite(r.device, texture, PrIVec2{0, 0}, PrPixelView{texels, 8, {2, 1}});
-    PrDrawSource source = prDrawSourceTexture(PrTexture{.texture = texture, .alpha = PrTextureAlpha_Premultiplied},
-        PrUVec2{2, 1}, PrRect{0, 0, 2, 1});
+    PrTexture* hosted = harnessTexture(r.device, texture, PrTextureAlpha_Premultiplied);
+    PrDrawSource source = prDrawSourceTexture(hosted, PrRect{0, 0, 2, 1}, 0);
     PrDrawList* list = prDrawListCreate();
     prDrawListClearRect(list, PrRect{0, 0, 32, 16}, PrColor{1, 1, 1, 1});
     // The transform and the clip in force would move the pixels and cut them away, if they applied.
@@ -361,6 +362,7 @@ TEST_CASE("the canvas renderer writes pixels at their target point, and ignores 
     CHECK(pixel(22, 10) == "255 255 255 255");
     CHECK(pixel(20, 11) == "255 255 255 255");
     prDrawListRelease(list);
+    prTextureRelease(hosted);
     prGpuTextureRelease(r.device, texture);
 }
 

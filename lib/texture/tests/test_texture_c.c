@@ -1,4 +1,5 @@
 #include "pr/texture.h"
+#include "pr/texture_ycbcr.h"
 
 int prTestTextureCApi(void);
 

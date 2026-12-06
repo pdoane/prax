@@ -195,8 +195,12 @@ TEST_CASE("a projected group is copied, dumped and bounded by its projected plan
     prDrawListPushGroup(list, &group);
     // Contents far outside the plane's bounds, and pixels written into the layer, do not reach the list's bounds.
     prDrawListRect(list, PrRect{-1000, -1000, 1000, 1000}, {.color = PrColor{1, 0, 0, 1}});
-    PrDrawSource image = prDrawSourceTexture(PrTexture{.texture = PrGpuTexture{7}}, PrUVec2{1, 1}, PrRect{0, 0, 1, 1});
+    // A texture that no device holds, which the list only records.
+    PrTextureView texels{.texture = PrGpuTexture{7}, .format = PrGpuFormat_Rgba8, .extent = {1, 1}, .levelCount = 1};
+    PrTexture* texture = prTextureCreate(nullptr, &texels);
+    PrDrawSource image = prDrawSourceTexture(texture, PrRect{0, 0, 1, 1}, 0);
     prDrawListWritePixels(list, image, PrIVec2{500, 500});
+    prTextureRelease(texture);
     prDrawListPopGroup(list);
     seen.m[0][0] = 0;
     prDrawListFreeze(list);

@@ -104,9 +104,72 @@ const Array<Drawing>& galleryDrawings() {
     return drawings;
 }
 
+// A frame of 4K video as a decoder gives it: a texture of 8-bit Y'CbCr 4:2:0 of BT.709 at studio range, on the bench's
+// device, which main makes. The planes hold gradients, so that filtering them reads changing texels.
+PrTexture* PR_NULLABLE gVideoFrame = nullptr;
+constexpr PrUVec2 kVideoExtent{3840, 2160};
+
+// Makes gVideoFrame on `device`. Leaves the frame without a texture on a device that holds no planar textures.
+void makeVideoFrame(PrGpuDevice* PR_NULLABLE device) {
+    const PrGpuTextureUsageFlags sampled = PrGpuTextureUsageFlag_Sampled;
+    if (device == nullptr || !prGpuDeviceSupportsFormat(device, PrGpuFormat_Gbr8Biplanar420, sampled))
+        return;
+    PrUVec2 chromaExtent{kVideoExtent.x / 2, kVideoExtent.y / 2};
+    Array<uint8_t> luma(size_t(kVideoExtent.x) * kVideoExtent.y);
+    for (uint32_t y = 0; y < kVideoExtent.y; ++y) {
+        for (uint32_t x = 0; x < kVideoExtent.x; ++x)
+            luma[y * kVideoExtent.x + x] = uint8_t(16 + (x * 219) / kVideoExtent.x);
+    }
+    Array<uint8_t> chroma(size_t(chromaExtent.x) * chromaExtent.y * 2);
+    for (uint32_t y = 0; y < chromaExtent.y; ++y) {
+        for (uint32_t x = 0; x < chromaExtent.x; ++x) {
+            uint8_t* c = chroma.data() + (y * chromaExtent.x + x) * 2;
+            c[0] = uint8_t(16 + (x * 224) / chromaExtent.x);
+            c[1] = uint8_t(16 + (y * 224) / chromaExtent.y);
+        }
+    }
+    PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Gbr8Biplanar420, kVideoExtent, sampled);
+    PrGpuTexture planes{};
+    if (prGpuTextureCreate(device, &desc, &planes) != PrStatus_Ok)
+        return;
+    PrGpuTextureRegion lumaRegion = prGpuTextureRegion2d({0, 0}, kVideoExtent);
+    prGpuTextureUpload(device, planes, &lumaRegion, luma.data(), kVideoExtent.x, 0);
+    PrGpuTextureRegion chromaRegion = prGpuTextureRegion2d({0, 0}, chromaExtent);
+    chromaRegion.plane = 1;
+    prGpuTextureUpload(device, planes, &chromaRegion, chroma.data(), chromaExtent.x * 2, 0);
+    PrTextureView frame = prTextureViewWhole(device, planes, PrTextureAlpha_None);
+    frame.ycbcr = PrColorYcbcr{.bitDepth = 8, .siting = PrColorChromaSiting_Left, .subsamplingX = 1, .subsamplingY = 1};
+    prColorYcbcrFromCicp(1, 1, false, &frame.ycbcr);
+    gVideoFrame = prTextureCreate(device, &frame);
+    prGpuTextureRelease(device, planes);
+}
+
+// Draws the video frame as examples/video draws it: fitted to the target, filtered, with rounded corners.
+void drawVideoFrame(PrDrawList* list, float width, float height, double) {
+    if (gVideoFrame == nullptr)
+        return;
+    float scale = prF32Min(width / float(kVideoExtent.x), height / float(kVideoExtent.y));
+    float w = float(kVideoExtent.x) * scale;
+    float h = float(kVideoExtent.y) * scale;
+    PrRect placed{(width - w) / 2, (height - h) / 2, (width + w) / 2, (height + h) / 2};
+    PrDrawSource source = prDrawSourceTexture(gVideoFrame, PrRect{0, 0, float(kVideoExtent.x), float(kVideoExtent.y)}, 0);
+    PrDrawBrush brush = prDrawBrushImage(source, placed, PrDrawSampling_Linear);
+    prDrawListCornerRect(list, prCornerRectRound(placed, 12), {.brush = &brush});
+}
+
+// A video frame, which measures what drawing a picture in planes of Y'CbCr costs (fragment against fragment-resolve).
+const Array<Drawing>& videoDrawings() {
+    static const Array<Drawing> drawings = [] {
+        Array<Drawing> out;
+        out.push(Drawing{"Video frame", "a 4K frame of Y'CbCr 4:2:0 fitted to the target", drawVideoFrame, kInk});
+        return out;
+    }();
+    return drawings;
+}
+
 constexpr Collection kCollections[] = {
     {"Features", allFeatures}, {"Workloads", workloadDrawings}, {"Limits", limitDrawings},
-    {"Gallery", galleryDrawings},
+    {"Gallery", galleryDrawings}, {"Video", videoDrawings},
 };
 constexpr float kWidth = 1100;
 constexpr float kHeight = 800;
@@ -454,6 +517,7 @@ int main(int argc, char** argv) {
         collectionNames.push_back("features");
     PrGpuDevice* device = nullptr;
     gpuDeviceCreate(PrGpuBackend_Default, &deviceOptions, &device);
+    makeVideoFrame(device);
     std::vector<RendererConfig> configs = createConfigs(device, pack);
     if (configNames.empty() && !configs.empty())
         configNames.push_back(configs[defaultConfig(configs)].name);
@@ -629,6 +693,7 @@ int main(int argc, char** argv) {
     prImageCodecSetDestroy(imageCodec);
     prCompressCodecSetDestroy(compressCodec);
     destroyConfigs(configs);
+    prTextureRelease(gVideoFrame);
     prGpuDeviceDestroy(device);
     releaseDrawings();
     return status;

@@ -9,9 +9,12 @@
 #include "pr/gpu_backend.h"
 #include "pr/integer.h"
 #include "pr/mem.h"
+#include "pr/memory.h"
 #include "pr/mutex.h"
 #include "pr/raw_array.h"
+#include "pr/thread.h"
 
+#include "gpu/src/gpu_device_work.h"
 #include "gpu/src/gpu_formats.h"
 
 namespace pr_impl {
@@ -138,6 +141,57 @@ bool bindsToSlot(PrGpuCommands* commands, PrGpuBuffer buffer, uint64_t offset) {
         (desc.usage & PrGpuBufferUsageFlag_Storage) != 0;
 }
 
+// The address that stands for the calling thread, as the holder of a buffer of device work.
+thread_local const char tThread = 0;
+
+// Returns the buffer that the calling thread holds, or null. The caller holds the mutex.
+GpuWorkBuffer* PR_NULLABLE heldBuffer(PrGpuDeviceWork* w) {
+    for (uint32_t i = 0; i < w->buffers.count; ++i) {
+        if (w->buffers.data[i].holder == &tThread)
+            return &w->buffers.data[i];
+    }
+    return nullptr;
+}
+
+// Returns true if `commands` is a buffer of its device's device work, which only another submission submits.
+bool isDeviceWork(PrGpuCommands* commands) {
+    PrGpuDeviceWork* w = prGpuCommandsDevice(commands)->work;
+    prMutexLock(&w->mutex);
+    bool is = false;
+    for (uint32_t i = 0; i < w->buffers.count && !is; ++i)
+        is = w->buffers.data[i].commands == commands;
+    prMutexUnlock(&w->mutex);
+    return is;
+}
+
+// Submits the device work recorded so far, ahead of a submission, once no thread records into it. The mutex stays held
+// while it submits, so that a submission on another thread cannot run ahead of the device work.
+void submitDeviceWork(PrGpuDevice* device) {
+    PrGpuDeviceWork* w = device->work;
+    prMutexLock(&w->mutex);
+    PR_ASSERT(heldBuffer(w) == nullptr);
+    for (;;) {
+        bool waits = false;
+        for (uint32_t i = 0; i < w->buffers.count && !waits; ++i)
+            waits = w->buffers.data[i].holder != nullptr && w->buffers.data[i].ended;
+        if (!waits)
+            break;
+        prConditionWait(&w->released, &w->mutex);
+    }
+    // A buffer that holds only a block still being recorded waits for a later submission: that block began before this
+    // submission, so nothing orders it ahead.
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < w->buffers.count; ++i) {
+        GpuWorkBuffer buffer = w->buffers.data[i];
+        if (buffer.holder != nullptr)
+            w->buffers.data[kept++] = buffer;
+        else
+            buffer.commands->submitFn(buffer.commands);
+    }
+    w->buffers.count = kept;
+    prMutexUnlock(&w->mutex);
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -180,6 +234,12 @@ PrGpuDeviceOptions prGpuDeviceOptionsDefault(void) {
 void prGpuDeviceDestroy(PrGpuDevice* PR_NULLABLE device) {
     if (device == nullptr)
         return;
+    PrGpuDeviceWork* w = device->work;
+    for (uint32_t i = 0; i < w->buffers.count; ++i) {
+        PR_ASSERT(w->buffers.data[i].holder == nullptr);
+        w->buffers.data[i].commands->cancelFn(w->buffers.data[i].commands);
+    }
+    w->buffers.count = 0;
     if (created(device))
         device->waitIdleFn(device);
     device->destroyFn(device);
@@ -238,13 +298,33 @@ PrGpuFormatFamily prGpuFormatFamily(PrGpuFormat format) {
 }
 
 bool prGpuFormatIsCompressed(PrGpuFormat format) {
-    return prGpuFormatFamily(format) != PrGpuFormatFamily_Plain;
+    PrGpuFormatFamily family = prGpuFormatFamily(format);
+    return family != PrGpuFormatFamily_Plain && family != PrGpuFormatFamily_Planar;
+}
+
+uint32_t prGpuFormatPlaneCount(PrGpuFormat format) {
+    PR_ASSERT(format < PrGpuFormat_Count);
+    const PrGpuFormat* planes = kGpuFormats[format].planes;
+    if (planes[0] == PrGpuFormat_None)
+        return 1;
+    return planes[2] != PrGpuFormat_None ? 3 : 2;
+}
+
+PrGpuFormat prGpuFormatPlane(PrGpuFormat format, uint32_t plane) {
+    PR_ASSERT(plane < prGpuFormatPlaneCount(format));
+    return kGpuFormats[format].planes[0] != PrGpuFormat_None ? kGpuFormats[format].planes[plane] : format;
+}
+
+PrUVec2 prGpuFormatPlaneShift(PrGpuFormat format, uint32_t plane) {
+    PR_ASSERT(plane < prGpuFormatPlaneCount(format));
+    // Every planar format is 4:2:0, whose chroma plane is half its luma plane on each axis.
+    return plane == 0 ? PrUVec2{0, 0} : PrUVec2{1, 1};
 }
 
 PrGpuFeatureFlags prGpuFormatFamilyFeature(PrGpuFormatFamily family) {
     constexpr PrGpuFeatureFlags kFeatures[PrGpuFormatFamily_Count] = {
         0, PrGpuFeatureFlag_TextureCompressionBc, PrGpuFeatureFlag_TextureCompressionEtc2,
-        PrGpuFeatureFlag_TextureCompressionAstc, PrGpuFeatureFlag_TextureCompressionAstcHdr,
+        PrGpuFeatureFlag_TextureCompressionAstc, PrGpuFeatureFlag_TextureCompressionAstcHdr, 0,
     };
     return kFeatures[family];
 }
@@ -534,6 +614,9 @@ uint64_t prGpuTextureRecordBytes(PrGpuTextureRecord record) {
 bool prGpuDeviceSupportsFormat(const PrGpuDevice* device, PrGpuFormat format, PrGpuTextureUsageFlags usage) {
     if (format == PrGpuFormat_None || format >= PrGpuFormat_Count || !created(device))
         return false;
+    // A planar texture is only sampled.
+    if (prGpuFormatFamily(format) == PrGpuFormatFamily_Planar && usage != PrGpuTextureUsageFlag_Sampled)
+        return false;
     // A swizzled format is its stored format, sampled, on a device that places the channels.
     if (prGpuFormatSwizzle(format) != PrGpuSwizzle_None) {
         if ((device->infoFn(device).features & PrGpuFeatureFlag_TextureSwizzle) == 0 ||
@@ -558,6 +641,11 @@ PrStatus prGpuTextureCreate(PrGpuDevice* device, const PrGpuTextureDesc* desc, P
     PrStatus refused = refusal(device);
     if (refused != PrStatus_Ok)
         return refused;
+    // A texture of a planar format is a 2D picture, sampled through views of its planes, on a device that holds them.
+    if (prGpuFormatFamily(desc->format) == PrGpuFormatFamily_Planar &&
+            (desc->kind != PrGpuTextureKind_2d || desc->levels != 1 || desc->samples != 1 ||
+                !prGpuDeviceSupportsFormat(device, desc->format, desc->usage)))
+        return PrStatus_NotSupported;
     if (desc->kind != PrGpuTextureKind_3d && (desc->extent.width > device->infoFn(device).maxTextureSize ||
             desc->extent.height > device->infoFn(device).maxTextureSize))
         return PrStatus_Limit;
@@ -583,6 +671,7 @@ PrStatus prGpuTextureCreateView(PrGpuDevice* device, PrGpuTexture texture, const
         return refused;
     PrGpuTextureViewDesc view = *desc;
     PrGpuTextureDesc of = device->textureDescFn(device, texture);
+    PR_ASSERT(prGpuFormatFamily(of.format) != PrGpuFormatFamily_Planar);
     if (view.format == PrGpuFormat_None)
         view.format = of.format;
     PR_ASSERT(view.format == of.format || ((of.usage & PrGpuTextureUsageFlag_SrgbViews) != 0 &&
@@ -608,6 +697,12 @@ PrGpuTextureDesc prGpuTextureDesc(const PrGpuDevice* device, PrGpuTexture textur
 PrUVec2 prGpuTextureExtent(const PrGpuDevice* device, PrGpuTexture texture) {
     PrGpuTextureDesc desc = prGpuTextureDesc(device, texture);
     return PrUVec2{desc.extent.width, desc.extent.height};
+}
+
+PrGpuTexture prGpuTexturePlane(const PrGpuDevice* device, PrGpuTexture texture, uint32_t plane) {
+    PR_ASSERT(texture.id != 0 && device->texturePlaneFn != nullptr);
+    PR_ASSERT(plane < prGpuFormatPlaneCount(prGpuTextureDesc(device, texture).format));
+    return device->texturePlaneFn(device, texture, plane);
 }
 
 uint32_t prGpuTextureStorageHandle(const PrGpuDevice* device, PrGpuTexture texture) {
@@ -701,7 +796,10 @@ void prGpuTextureUpload(PrGpuDevice* device, PrGpuTexture texture, const PrGpuTe
         return;
     if (!takesWork(device))
         return;
-    PrGpuFormatBlock block = kGpuFormats[prGpuTextureDesc(device, texture).format].block;
+    // A region of a planar texture is in its plane's texels, in the plane's format.
+    PrGpuFormat format = prGpuTextureDesc(device, texture).format;
+    PR_ASSERT(region->plane < prGpuFormatPlaneCount(format));
+    PrGpuFormatBlock block = kGpuFormats[prGpuFormatPlane(format, region->plane)].block;
     uint32_t rows = (region->extent.height + block.height - 1) / block.height;
     PR_ASSERT(rowBytes >= (region->extent.width + block.width - 1) / block.width * block.bytes);
     PR_ASSERT(layerBytes % rowBytes == 0);
@@ -933,10 +1031,13 @@ PrGpuNativeStateFlags prGpuNativeStateSync(PrGpuCommands* commands) {
 }
 
 PrGpuFence prGpuCommandsSubmit(PrGpuCommands* commands) {
+    PR_ASSERT(!isDeviceWork(commands));
+    submitDeviceWork(prGpuCommandsDevice(commands));
     return commands->submitFn(commands);
 }
 
 void prGpuCommandsCancel(PrGpuCommands* commands) {
+    PR_ASSERT(!isDeviceWork(commands));
     commands->cancelFn(commands);
 }
 
@@ -1085,6 +1186,54 @@ void prGpuCommandsPushGroup(PrGpuCommands* commands, PrStringView name) {
 
 void prGpuCommandsPopGroup(PrGpuCommands* commands) {
     commands->popGroupFn(commands);
+}
+
+PrGpuCommands* PR_NULLABLE prGpuCommandsBeginDeviceWork(PrGpuDevice* device) {
+    if (!takesWork(device))
+        return nullptr;
+    PrGpuDeviceWork* w = device->work;
+    prMutexLock(&w->mutex);
+    GpuWorkBuffer* buffer = heldBuffer(w);
+    if (buffer != nullptr) {
+        ++buffer->depth;
+    } else if (w->buffers.count != 0 && w->buffers.last().holder == nullptr) {
+        buffer = &w->buffers.last();
+        buffer->holder = &tThread;
+        buffer->depth = 1;
+    } else {
+        PrGpuCommandsOptions options = prGpuCommandsOptionsDefault();
+        PrGpuCommands* made = nullptr;
+        if (!device->commandsBeginFn(device, &options, &made)) {
+            prMutexUnlock(&w->mutex);
+            return nullptr;
+        }
+        w->buffers.push(GpuWorkBuffer{.commands = made, .holder = &tThread, .depth = 1});
+        buffer = &w->buffers.last();
+    }
+    PrGpuCommands* commands = buffer->commands;
+    prMutexUnlock(&w->mutex);
+    return commands;
+}
+
+void prGpuCommandsEndDeviceWork(PrGpuCommands* commands) {
+    PrGpuDeviceWork* w = prGpuCommandsDevice(commands)->work;
+    prMutexLock(&w->mutex);
+    GpuWorkBuffer* buffer = heldBuffer(w);
+    PR_ASSERT(buffer != nullptr && buffer->commands == commands && buffer->depth != 0);
+    if (--buffer->depth != 0) {
+        prMutexUnlock(&w->mutex);
+        return;
+    }
+    buffer->holder = nullptr;
+    buffer->ended = true;
+    // A device that runs work as it is submitted runs the block now, outside the mutex, as running it may record more.
+    bool now = prGpuCommandsDevice(commands)->runsOnSubmit;
+    if (now)
+        w->buffers.erase(uint32_t(buffer - w->buffers.data));
+    prConditionBroadcast(&w->released);
+    prMutexUnlock(&w->mutex);
+    if (now)
+        commands->submitFn(commands);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1273,6 +1422,7 @@ PrStatus prGpuSwapChainAcquire(PrGpuSwapChain* swapChain, PrUVec2 extent, PrGpuS
 
 void prGpuSwapChainPresent(PrGpuSwapChain* swapChain, PrGpuCommands* commands) {
     PR_ASSERT(prGpuCommandsDevice(commands) == swapChain->deviceFn(swapChain));
+    PR_ASSERT(!isDeviceWork(commands));
     swapChain->presentFn(swapChain, commands);
 }
 

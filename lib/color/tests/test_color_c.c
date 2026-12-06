@@ -1,5 +1,6 @@
 #include "pr/color_profile.h"
 #include "pr/color_space.h"
+#include "pr/color_ycbcr.h"
 
 int prTestColorCApi(void);
 

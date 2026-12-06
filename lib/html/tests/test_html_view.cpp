@@ -2243,8 +2243,8 @@ TEST_CASE("decode() of an img stays pending while the cache has only a preview o
         element->state->picture = picture.source;
         PrTextureCacheAsk few = prTextureCacheAskEncoded(0);
         few.detail = 1;
-        PrTextureRegion region{};
-        REQUIRE(prTextureCacheRealize(textures, picture.source, few, &region) == PrTextureCacheState_Ready);
+        PrTextureView region{};
+        REQUIRE(textureCacheView(textures, picture.source, few, &region) == PrTextureCacheState_Ready);
         struct Settled {
             bool settled = false;
             bool rejected = false;
@@ -2265,7 +2265,7 @@ TEST_CASE("decode() of an img stays pending while the cache has only a preview o
         // The picture's read is under way, and an ask for the picture gets the preview. Neither a task nor a rendering
         // update settles the decode as done or failed.
         REQUIRE(picture.waiting != nullptr);
-        CHECK(prTextureCacheRealize(textures, picture.source, prTextureCacheAskEncoded(0), &region) ==
+        CHECK(textureCacheView(textures, picture.source, prTextureCacheAskEncoded(0), &region) ==
             PrTextureCacheState_Partial);
         PrHtmlWindow* window = prHtmlPageWindow(page.page);
         htmlImagesShow(window);
@@ -2277,7 +2277,7 @@ TEST_CASE("decode() of an img stays pending while the cache has only a preview o
         }
         CHECK(settled.settled);
         CHECK(!settled.rejected);
-        CHECK(prTextureCacheRealize(textures, picture.source, prTextureCacheAskEncoded(0), &region) ==
+        CHECK(textureCacheView(textures, picture.source, prTextureCacheAskEncoded(0), &region) ==
             PrTextureCacheState_Ready);
     }
     prTextureCacheDestroy(textures);
