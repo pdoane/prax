@@ -57,6 +57,22 @@ struct FeatureChain {
     VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR localRead;
 };
 
+// The extensions of video decoding: the queue's, and each codec's with the operation that it decodes. A device decodes
+// video where it has the queue's extensions, a queue family that decodes, and a codec's extension.
+const char* const kVideoQueueExtensions[] = {
+    VK_KHR_VIDEO_QUEUE_EXTENSION_NAME,
+    VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME,
+};
+struct VideoCodecExtension {
+    const char* name;
+    VkVideoCodecOperationFlagBitsKHR operation;
+};
+constexpr VideoCodecExtension kVideoCodecExtensions[] = {
+    {VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR},
+    {VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR},
+    {VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR},
+};
+
 // Links a chain's structures in order, with local reads if `localRead`.
 void link(FeatureChain& chain, bool localRead) {
     chain.features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -361,8 +377,60 @@ PrStatus pickAdapter(VulkanDevice* d, int32_t index) {
     return PrStatus_Ok;
 }
 
+// Where a device decodes video: the queue family, the index of its queue, and the codec operations that it decodes
+// whose extensions the adapter has. No operations means that the device decodes no video.
+struct VideoDecodeQueue {
+    uint32_t family;
+    uint32_t index;
+    VkVideoCodecOperationFlagsKHR operations;
+};
+
+// Picks the queue family that decodes video on the adapter, whose extensions are `available`: the first that decodes a
+// codec whose extension the adapter has. A family that also draws gives its second queue, and decodes no video if it
+// has one queue, which the device's own work takes.
+VideoDecodeQueue videoDecodeQueueOf(VulkanDevice* d, const RawArray<VkExtensionProperties>& available) {
+    VideoDecodeQueue none{};
+    for (const char* name : kVideoQueueExtensions) {
+        if (!hasExtension(available, name))
+            return none;
+    }
+    VkVideoCodecOperationFlagsKHR codecs = 0;
+    for (const VideoCodecExtension& codec : kVideoCodecExtensions) {
+        if (hasExtension(available, codec.name))
+            codecs |= codec.operation;
+    }
+    if (codecs == 0)
+        return none;
+    uint32_t count = 0;
+    d->vk.GetPhysicalDeviceQueueFamilyProperties2(d->physical, &count, nullptr);
+    RawArray<VkQueueFamilyProperties2> families;
+    RawArray<VkQueueFamilyVideoPropertiesKHR> videos;
+    families.resize(count);
+    videos.resize(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        videos.data[i] = VkQueueFamilyVideoPropertiesKHR{.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR};
+        families.data[i] = VkQueueFamilyProperties2{
+            .sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2,
+            .pNext = &videos.data[i],
+        };
+    }
+    d->vk.GetPhysicalDeviceQueueFamilyProperties2(d->physical, &count, families.data);
+    VideoDecodeQueue found = none;
+    for (uint32_t i = 0; i < count && found.operations == 0; ++i) {
+        const VkQueueFamilyProperties& family = families.data[i].queueFamilyProperties;
+        VkVideoCodecOperationFlagsKHR operations = videos.data[i].videoCodecOperations & codecs;
+        bool shared = i == d->queueFamily;
+        if ((family.queueFlags & VK_QUEUE_VIDEO_DECODE_BIT_KHR) == 0 || operations == 0 || (shared && family.queueCount < 2))
+            continue;
+        found = VideoDecodeQueue{.family = i, .index = shared ? 1u : 0u, .operations = operations};
+    }
+    families.reset();
+    videos.reset();
+    return found;
+}
+
 // Creates the backend's own device on the adapter that it picked, with the features that it needs and those of its
-// optional extensions that the adapter has.
+// optional extensions that the adapter has, and a queue that decodes video where the adapter has one.
 PrStatus createDevice(VulkanDevice* d) {
     d->queueFamily = queueFamilyOf(d, d->physical);
     RawArray<VkExtensionProperties> available;
@@ -375,6 +443,15 @@ PrStatus createDevice(VulkanDevice* d) {
             extensions.push(name);
     }
     bool localRead = hasExtension(available, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
+    VideoDecodeQueue video = videoDecodeQueueOf(d, available);
+    if (video.operations != 0) {
+        for (const char* name : kVideoQueueExtensions)
+            extensions.push(name);
+        for (const VideoCodecExtension& codec : kVideoCodecExtensions) {
+            if ((video.operations & codec.operation) != 0)
+                extensions.push(codec.name);
+        }
+    }
     available.reset();
 
     FeatureChain supported{};
@@ -398,17 +475,27 @@ PrStatus createDevice(VulkanDevice* d) {
     enabled.vulkan12.vulkanMemoryModelDeviceScope = supported.vulkan12.vulkanMemoryModelDeviceScope;
     enabled.vulkan13.textureCompressionASTC_HDR = supported.vulkan13.textureCompressionASTC_HDR;
 
-    float priority = 1;
-    VkDeviceQueueCreateInfo queue{};
-    queue.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-    queue.queueFamilyIndex = d->queueFamily;
-    queue.queueCount = 1;
-    queue.pQueuePriorities = &priority;
+    // The device's queue, and the queue that decodes video: the second of the same family, or the first of its own.
+    float priorities[2] = {1, 1};
+    VkDeviceQueueCreateInfo queues[2]{};
+    queues[0].sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+    queues[0].queueFamilyIndex = d->queueFamily;
+    queues[0].queueCount = 1;
+    queues[0].pQueuePriorities = priorities;
+    uint32_t queueCount = 1;
+    if (video.operations != 0 && video.family == d->queueFamily) {
+        queues[0].queueCount = 2;
+    } else if (video.operations != 0) {
+        queues[1] = queues[0];
+        queues[1].queueFamilyIndex = video.family;
+        queues[1].queueCount = 1;
+        queueCount = 2;
+    }
     VkDeviceCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     info.pNext = &enabled.features;
-    info.queueCreateInfoCount = 1;
-    info.pQueueCreateInfos = &queue;
+    info.queueCreateInfoCount = queueCount;
+    info.pQueueCreateInfos = queues;
     info.enabledExtensionCount = extensions.count;
     info.ppEnabledExtensionNames = extensions.data;
     VkResult result = d->vk.CreateDevice(d->physical, &info, nullptr, &d->device);
@@ -418,6 +505,11 @@ PrStatus createDevice(VulkanDevice* d) {
     d->ownsDevice = true;
     loadDevice(d);
     d->vk.GetDeviceQueue(d->device, d->queueFamily, 0, &d->queue);
+    if (video.operations != 0) {
+        d->vk.GetDeviceQueue(d->device, video.family, video.index, &d->decodeQueue);
+        d->decodeQueueFamily = video.family;
+        d->decodeOperations = video.operations;
+    }
 
     // Every view places the channels that it is sampled with.
     PrGpuFeatureFlags& features = d->info.features;
@@ -616,6 +708,7 @@ void destroy(GpuSharedDevice* device) {
     prConditionReset(&d->reachedSignal);
     prMutexReset(&d->doneMutex);
     prMutexReset(&d->memoryMutex);
+    prMutexReset(&d->decodeLock);
     prMutexReset(&d->mutex);
     prMemoryFree(d);
 }
@@ -727,7 +820,12 @@ PrGpuNativeDevice deviceNative(const PrGpuDevice* device) {
             .physicalDevice = d->physical,
             .device = d->device,
             .queue = d->queue,
+            .queueFamily = d->queueFamily,
             .getInstanceProcAddr = reinterpret_cast<void*>(d->vk.GetInstanceProcAddr),
+            .decodeQueue = d->decodeQueue,
+            .decodeQueueFamily = d->decodeQueueFamily,
+            .decodeOperations = d->decodeOperations,
+            .decodeLock = d->decodeQueue != VK_NULL_HANDLE ? const_cast<PrMutex*>(&d->decodeLock) : nullptr,
         },
     };
 }
@@ -756,6 +854,7 @@ PrGpuDevice* prGpuVulkanCreate(const PrGpuVulkanOptions* PR_NULLABLE options) {
         d->options.descriptors = &d->descriptors;
     }
     prMutexInit(&d->mutex);
+    prMutexInit(&d->decodeLock);
     prMutexInit(&d->memoryMutex);
     prMutexInit(&d->doneMutex);
     prConditionInit(&d->pendingSignal);

@@ -55,6 +55,7 @@ namespace pr_impl {
     X(GetPhysicalDeviceMemoryProperties) \
     X(GetPhysicalDeviceProperties) \
     X(GetPhysicalDeviceQueueFamilyProperties) \
+    X(GetPhysicalDeviceQueueFamilyProperties2) \
     X(GetPhysicalDeviceSurfaceCapabilitiesKHR) \
     X(GetPhysicalDeviceSurfaceFormatsKHR) \
     X(GetPhysicalDeviceSurfacePresentModesKHR) \
@@ -493,6 +494,13 @@ struct VulkanDevice : GpuSharedDevice {
     VkDevice device;
     VkQueue queue;
     uint32_t queueFamily;
+
+    // The queue that decodes video, which the device never submits to, its family, and the codec operations that it
+    // decodes, or none (PrGpuNativeVulkanDevice::decodeQueue). Submissions to it hold `decodeLock`.
+    VkQueue decodeQueue;
+    uint32_t decodeQueueFamily;
+    VkVideoCodecOperationFlagsKHR decodeOperations;
+    PrMutex decodeLock;
     VkDebugUtilsMessengerEXT messenger;
     Atomic<bool> lost;
     char adapter[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
