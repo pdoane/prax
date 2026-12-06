@@ -222,18 +222,29 @@ TEST_CASE("d3d12 adopts an application's planar resource, and shaders read each 
     UINT64 rowBytes[2]{};
     UINT64 total = 0;
     device->GetCopyableFootprints(&described, 0, 2, 0, footprints, rows, rowBytes, &total);
-    PrGpuBuffer staging = f.buffer(total, 0, PrGpuMemory_Upload);
-    uint8_t* mapped = static_cast<uint8_t*>(prGpuBufferMap(f.device, staging));
+    D3D12_HEAP_PROPERTIES upload{.Type = D3D12_HEAP_TYPE_UPLOAD};
+    D3D12_RESOURCE_DESC bufferDesc{};
+    bufferDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    bufferDesc.Width = total;
+    bufferDesc.Height = 1;
+    bufferDesc.DepthOrArraySize = 1;
+    bufferDesc.MipLevels = 1;
+    bufferDesc.SampleDesc.Count = 1;
+    bufferDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ID3D12Resource* staging = nullptr;
+    REQUIRE(SUCCEEDED(device->CreateCommittedResource(&upload, D3D12_HEAP_FLAG_NONE, &bufferDesc,
+        D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&staging))));
+    uint8_t* mapped = nullptr;
+    REQUIRE(SUCCEEDED(staging->Map(0, nullptr, reinterpret_cast<void**>(&mapped))));
     const uint8_t luma[2][4] = {{0, 10, 20, 30}, {1, 11, 21, 31}};
     for (uint32_t y = 0; y < 2; ++y)
         prMemCopy(mapped + footprints[0].Offset + y * footprints[0].Footprint.RowPitch, luma[y], 4);
     const uint8_t chroma[4] = {100, 101, 102, 103};
     prMemCopy(mapped + footprints[1].Offset, chroma, 4);
-    PrGpuNativeBuffer stagingNative{};
-    REQUIRE(prGpuBufferNative(f.device, staging, PrGpuNativeBufferKind_D3d12, &stagingNative));
+    staging->Unmap(0, nullptr);
     for (UINT plane = 0; plane < 2; ++plane) {
         D3D12_TEXTURE_COPY_LOCATION from{};
-        from.pResource = static_cast<ID3D12Resource*>(stagingNative.d3d12);
+        from.pResource = staging;
         from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         from.PlacedFootprint = footprints[plane];
         D3D12_TEXTURE_COPY_LOCATION to{};
@@ -263,7 +274,7 @@ TEST_CASE("d3d12 adopts an application's planar resource, and shaders read each 
     REQUIRE(prGpuCommandsBegin(f.device, &options, &commands));
     REQUIRE(SUCCEEDED(app.list->Close()));
     prGpuDeviceWait(f.device, prGpuCommandsSubmit(commands));
-    prGpuBufferRelease(f.device, staging);
+    staging->Release();
 
     // The texture reads each plane through a texture of its own, in the plane's format and extent.
     PrGpuNativeTexture adopted{.kind = PrGpuNativeTextureKind_D3d12, .d3d12 = picture};
