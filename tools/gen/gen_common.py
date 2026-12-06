@@ -10,6 +10,10 @@ from tools.lint import rewrap
 
 ROOT = tools.ROOT
 
+# The tree that write puts a generator's files in, at the paths that the generator names under ROOT: ROOT itself, or a
+# tree that mirrors it (tools/gen/generate.py).
+OUT = ROOT
+
 WEBREF = os.path.join(ROOT, "third_party", "webref")
 
 # The longest line that lint accepts.
@@ -68,17 +72,18 @@ def with_view_includes(text):
 
 
 def write(path, chunks):
-    """Writes the file, with its comment paragraphs refilled to the line limit that lint requires. A header includes the
-    headers of the view types that it names."""
+    """Writes the file at `path`, a path under ROOT, into OUT, with its comment paragraphs refilled to the line limit
+    that lint requires. A header includes the headers of the view types that it names."""
     text = "".join(chunks)
     if path.endswith(".h"):
         text = with_view_includes(text)
     if path.endswith((".h", ".cpp")):
         text = includes.ordered_text(path, rewrap.rewrap(text))
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
+    target = os.path.join(OUT, os.path.relpath(path, ROOT))
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
-    print("wrote %s (%d bytes)" % (path, len(text.encode("utf-8"))))
+    print("wrote %s (%d bytes)" % (os.path.relpath(path, ROOT), len(text.encode("utf-8"))))
 
 
 def c_string(text):

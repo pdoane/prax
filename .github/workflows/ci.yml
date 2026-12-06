@@ -4,8 +4,11 @@
 # that the build serves, Node.js and the web (`checks`). The UIKit platforms' devices run no tests, so each is checked
 # in its default build alone.
 #
-# ./dev.sh ci --configure fetches everything the run reads, and the caches of what it fetched are saved then, before
-# anything builds. The compiler cache is saved after the run, passing or not. Each cache is saved even when the run
+# What the build's generators write is the same on every platform, so the generate job runs them once, before the other
+# jobs start, into a cache that every job, whatever its runner's system, restores (./dev.sh ci --generate). A pull
+# request's run finds the nightly run's cache of main, unless it changes a generator. Each job's
+# ./dev.sh ci --configure fetches the rest of what its run reads, and the caches of what it fetched are saved then,
+# before anything builds. The compiler cache is saved after the run, passing or not. Each cache is saved even when the run
 # fails, because a run that fails is what the next push repeats. A run restores the newest compiler cache of its branch,
 # then of main's.
 
@@ -29,8 +32,48 @@ permissions:
   contents: read
 
 jobs:
+  # The generators' runs, once for every job, unless its cache already holds them: the cache of their runs that the
+  # builds copy their tables from (tools/gen/generate.py). Its key is the other jobs' to restore it by.
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+
+      - name: Key the generators' runs
+        id: key
+        run: echo "key=generated-$(./dev.sh ci --generated-key)" >> "$GITHUB_OUTPUT"
+
+      - name: Look for the generators' runs
+        id: cached
+        uses: actions/cache/restore@v4
+        with:
+          path: third_party/generated
+          key: ${{ steps.key.outputs.key }}
+          enableCrossOsArchive: true
+          lookup-only: true
+
+      - name: Run the generators
+        if: steps.cached.outputs.cache-hit != 'true'
+        run: ./dev.sh ci --generate
+
+      - name: Save the generators' runs
+        if: steps.cached.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: third_party/generated
+          key: ${{ steps.key.outputs.key }}
+          enableCrossOsArchive: true
+
   ci:
     name: ci (${{ matrix.platform }}, ${{ matrix.configuration }})
+    needs: generate
     strategy:
       fail-fast: false
       matrix:
@@ -91,17 +134,28 @@ jobs:
           ninja --version
           ccache --version
 
-      # The key of what decides what the run fetches. Only its cache is restored: a cache of another would bring files
-      # that the run no longer reads, and third_party holds what the run fetched and nothing else.
+      - name: Restore the generators' runs
+        uses: actions/cache/restore@v4
+        with:
+          path: third_party/generated
+          key: ${{ needs.generate.outputs.key }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+
+      # The key of what decides what the run fetches, and the paths of its cache: third_party without the generators'
+      # runs. Only its cache is restored: a cache of another would bring files that the run no longer reads, and
+      # third_party holds what the run fetched and nothing else.
       - name: Key third_party
         id: key
-        run: echo "key=third_party-${{ runner.os }}-$(./dev.sh ci --key "$CONFIGURATION" $CHECKS)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "key=third_party-${{ runner.os }}-$(./dev.sh ci --key "$CONFIGURATION" $CHECKS)" >> "$GITHUB_OUTPUT"
+          { echo "paths<<END"; echo third_party; echo '!third_party/generated'; echo "END"; } >> "$GITHUB_OUTPUT"
 
       - name: Restore third_party
         id: fetched
         uses: actions/cache/restore@v4
         with:
-          path: third_party
+          path: ${{ steps.key.outputs.paths }}
           key: ${{ steps.key.outputs.key }}
 
       - name: Restore the compiler cache
@@ -121,7 +175,7 @@ jobs:
         if: always() && steps.configure.outcome == 'success' && steps.fetched.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: third_party
+          path: ${{ steps.key.outputs.paths }}
           key: ${{ steps.fetched.outputs.cache-primary-key }}
 
       - name: ./dev.sh ci
@@ -147,6 +201,7 @@ jobs:
   # build against the installed package, so that they keep building as Prax changes. It runs on Windows, beside the
   # other jobs and outside the account's limit of macOS jobs, and compiles through a compiler cache of its own.
   package:
+    needs: generate
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -177,6 +232,14 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check "cmake==3.28.*" ninja
           choco install ccache --no-progress -y
+
+      - name: Restore the generators' runs
+        uses: actions/cache/restore@v4
+        with:
+          path: third_party/generated
+          key: ${{ needs.generate.outputs.key }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
 
       - name: Restore the compiler cache
         uses: actions/cache/restore@v4

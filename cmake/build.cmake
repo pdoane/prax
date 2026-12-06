@@ -63,14 +63,14 @@ endfunction()
 
 # Adds a library of the engine, `name`: the target pr_<name>, which other targets and consumers name as prax::<name>.
 # INCLUDE names the directory whose pr/ holds the library's public headers, which are installed with it and included as
-# "pr/<header>". A library without sources is an INTERFACE library. Every library of the engine is installed and
-# exported.
+# "pr/<header>". GENERATED names a generator and the sources of the library that it writes (pr_generated). A library
+# without sources is an INTERFACE library. Every library of the engine is installed and exported.
 #
-#   pr_library(<name> [INCLUDE <directory>] <source>...)
+#   pr_library(<name> [INCLUDE <directory>] <source>... [GENERATED <generator> <source>...])
 function(pr_library name)
-    cmake_parse_arguments(PARSE_ARGV 1 LIBRARY "" "INCLUDE" "")
+    cmake_parse_arguments(PARSE_ARGV 1 LIBRARY "" "INCLUDE" "GENERATED")
     set(target pr_${name})
-    if (LIBRARY_UNPARSED_ARGUMENTS)
+    if (LIBRARY_UNPARSED_ARGUMENTS OR LIBRARY_GENERATED)
         add_library(${target} STATIC ${LIBRARY_UNPARSED_ARGUMENTS})
         target_link_libraries(${target} PRIVATE $<BUILD_LOCAL_INTERFACE:pr_warnings>)
         set(scope PUBLIC)
@@ -82,6 +82,9 @@ function(pr_library name)
     set_target_properties(${target} PROPERTIES EXPORT_NAME ${name})
     if (LIBRARY_INCLUDE)
         pr_headers(${target} ${scope} ${LIBRARY_INCLUDE})
+    endif()
+    if (LIBRARY_GENERATED)
+        pr_generated(${target} ${LIBRARY_GENERATED})
     endif()
     set_property(GLOBAL APPEND PROPERTY PR_LIBRARIES ${target})
 endfunction()

@@ -1,10 +1,11 @@
 # TeX math: formulas in the TeX language of LaTeX, amsmath, MathJax, KaTeX and Temml, written as MathML Core.
 pr_library(tex INCLUDE include
     src/tex.cpp
-    src/tex_dictionary.cpp
     src/tex_parse.cpp
     src/tex_spacing.cpp
     src/tex_symbols.cpp
+    GENERATED mathml
+    src/tex_dictionary.cpp
 )
 target_link_libraries(pr_tex PUBLIC prax::core PRIVATE prax::core_cpp)
 

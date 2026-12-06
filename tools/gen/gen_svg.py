@@ -10,9 +10,9 @@
 """
 
 import os
-import re
 import sys
 
+from tools.gen import gen_dom
 from tools.gen.gen_common import ROOT, banner, enum_members, table, write
 from tools.gen.perfect_hash import Blob, PerfectHash
 
@@ -316,17 +316,8 @@ def attribute_names():
 
 
 def tag_numbers():
-    """Returns the value of each tag of pr/dom_tag.h, by its element name."""
-    numbers = {}
-    with open(os.path.join(ROOT, "lib/dom/include/pr/dom_tag.h"), encoding="utf-8") as f:
-        index = 0
-        for line in f:
-            match = re.match(r"\s+PrDomTag_(\w+),\s*(?://\s*(\S+))?", line)
-            if not match:
-                continue
-            numbers[match.group(2) or match.group(1).lower()] = (index, "PrDomTag_" + match.group(1))
-            index += 1
-    return numbers
+    """Returns the value of each tag of PrDomTag and its identifier, by its element name."""
+    return {name: (index + 1, gen_dom.tag_ident(name)) for index, name in enumerate(gen_dom.tag_names())}
 
 
 def emit_attributes(source, include, generated):

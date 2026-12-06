@@ -2,6 +2,7 @@
 # defines (tools/gen/gen_brotli.py generates their tables).
 pr_library(brotli INCLUDE include
     src/brotli.cpp
+    GENERATED brotli
     src/brotli_tables.cpp
 )
 target_link_libraries(pr_brotli PUBLIC prax::core PRIVATE prax::core_cpp)

@@ -11,6 +11,7 @@ from tools.build import build as builds
 from tools.build import emsdk
 from tools.build import unit_tests as unit_runner
 from tools.fetch import checkouts
+from tools.gen import generate
 from tools.lint import commands as lint
 
 USAGE = {
@@ -45,13 +46,17 @@ USAGE = {
     configuration named, they are the default and debug, and with no platform named, every platform that the machine
     checks: its own, and on macOS Node.js, the web and the devices of iOS, tvOS and visionOS too, and a simulator only
     when it is named. Each runs the build's unit tests, with the tools' tests on the host's platform, except the web,
-    which runs the page tests, and the builds for devices, whose tests are built and not run. `asan` is the host's alone. Each
-    build is its lean form, which fetches only what its tests read (./dev.sh build --lean), and builds past a compile
-    error, so that it reports every error (./dev.sh build --keep-going). --configure configures each build and fetches
-    what lint reads, and builds and runs nothing: everything that the run fetches, which CI caches before it runs
-    (.github/workflows/ci.yml). In CI, where third_party then holds what the run fetched and nothing else, it fails past
-    a budget (FETCH_BUDGET). --key prints a hash of what decides what the run fetches, which changes when that does, as
-    CI's cache of third_party is keyed""",
+    which runs the page tests, and the builds for devices, whose tests are built and not run. `asan` is the host's
+    alone. Each build is its lean form, which fetches only what its tests read (./dev.sh build --lean), and builds past
+    a compile error, so that it reports every error (./dev.sh build --keep-going). --configure configures each build and
+    fetches what lint reads, and builds and runs nothing: everything that the run fetches, which CI caches before it
+    runs (.github/workflows/ci.yml). In CI, where third_party then holds what the run fetched and nothing else, it fails
+    past a budget (FETCH_BUDGET). --key prints a hash of what decides what the run fetches, which changes when that
+    does, as CI's cache of third_party is keyed
+./dev.sh ci --generate | --generated-key
+    run each generator, with its default arguments, into the cache of their runs (tools/gen/generate.py), which every
+    configuration of every platform copies its tables from alike, so that CI runs them once for all of its jobs; or
+    print a hash of those runs' keys, which changes when one of them does, as CI's cache of them is keyed""",
     "example": """./dev.sh example [debug|release|asan|tsan] [web|ios|PLATFORM-sim] <name> [args...]
 ./dev.sh example [debug] web|ios|PLATFORM-sim <name> --screenshot <png> [--seconds S] [--viewport WxH[@SCALE]]
                  [args...]
@@ -183,6 +188,13 @@ CI_DEFAULT_CROSS_PLATFORMS = (*builds.WEB_PLATFORMS, *builds.UIKIT_PLATFORMS)
 
 def ci(argv):
     dev.usage(argv, USAGE["ci"])
+    if argv == ["--generate"]:
+        for name in sorted(generate.GENERATORS):
+            generate.entry(name, ())
+        return
+    if argv == ["--generated-key"]:
+        print(generated_key())
+        return
     configure_only = argv[:1] == ["--configure"]
     key = argv[:1] == ["--key"]
     if configure_only or key:
@@ -250,6 +262,10 @@ def ci(argv):
 FETCH_BUDGET = 400
 TOOLCHAINS = ("emsdk",)
 
+# The cache of the generators' runs, which third_party holds and CI restores beside what the run fetched: it is the
+# generators' output, and not what the budget bounds.
+GENERATED = os.path.relpath(generate.CACHE, checkouts.THIRD_PARTY)
+
 # The number of the largest entries of third_party that a run past the budget lists.
 LISTED_ENTRIES = 10
 
@@ -273,6 +289,17 @@ def fetch_key(web):
             digest.update(repr(sorted(vars(part).items())).encode() + b"\0")
     if web:
         digest.update(emsdk.VERSION.encode())
+    return digest.hexdigest()[:24]
+
+
+def generated_key():
+    """Returns a hash of the keys of the generators' runs with their default arguments, which ./dev.sh ci --generate
+    runs."""
+    import hashlib
+
+    digest = hashlib.sha256()
+    for name in sorted(generate.GENERATORS):
+        digest.update(("%s %s\0" % (name, generate.key(name, ()))).encode())
     return digest.hexdigest()[:24]
 
 
@@ -304,7 +331,7 @@ def check_budget():
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return
     megabytes = lambda size: size / 1e6
-    held = {name: size for name, size in sizes().items() if name not in TOOLCHAINS}
+    held = {name: size for name, size in sizes().items() if name not in TOOLCHAINS and name != GENERATED}
     budgeted = sum(held.values())
     if megabytes(budgeted) <= FETCH_BUDGET:
         return

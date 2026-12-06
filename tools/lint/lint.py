@@ -3663,7 +3663,12 @@ def main():
     for path in c_sources:
         with open(path, encoding="utf-8") as f:
             texts[path] = f.read()
-    check_defined(report, headers, sources + c_sources, texts)
+    # The generators' tables, which the build writes and the repository does not hold, define what their headers
+    # declare.
+    from tools.gen import generate
+    generated = {os.path.join(ROOT, path).replace(os.sep, "/"): text for path, text in generate.tables().items()
+                 if path.endswith((".c", ".cpp"))}
+    check_defined(report, headers, sources + c_sources + sorted(generated), {**texts, **generated})
     check_homes(report, headers, sources + c_sources, texts)
     check_lifetime(report, headers, texts)
     check_backend_names(report, public_headers, texts)

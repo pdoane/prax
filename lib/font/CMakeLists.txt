@@ -6,7 +6,6 @@ pr_library(font INCLUDE include
     src/font.cpp
     src/font_hinter.cpp
     src/font_math.cpp
-    src/font_math_unicode.cpp
     src/font_set.cpp
     src/font_subset.cpp
     src/glyf.cpp
@@ -15,6 +14,8 @@ pr_library(font INCLUDE include
     src/outline.cpp
     src/sfnt.cpp
     src/woff.cpp
+    GENERATED mathml
+    src/font_math_unicode.cpp
 )
 target_link_libraries(pr_font PUBLIC prax::path prax::compress prax::geom prax::locale prax::color PRIVATE
                                      prax::core_cpp)

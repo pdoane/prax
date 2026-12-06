@@ -29,7 +29,9 @@ pr_library(core INCLUDE include
     src/xxh64.cpp
 )
 # Every implementation includes internal headers by their path under lib, as "<module>/src/<name>.h".
-target_include_directories(pr_core PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/lib>)
+target_include_directories(pr_core PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/lib>
+                                           $<BUILD_INTERFACE:${PR_GENERATED}/lib>)
+pr_generated(pr_core float)
 # Core's sources use the header-only parts of its C++ layer, which links core in turn.
 target_include_directories(pr_core PRIVATE cpp/include)
 # Allocations are counted in every build except the one the benchmarks measure. The tests of code that frees memory read

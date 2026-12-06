@@ -3,9 +3,10 @@ pr_library(url INCLUDE include
     src/url_data.cpp
     src/url_file.cpp
     src/url_percent.cpp
-    src/url_public_suffix.cpp
     src/url.cpp
     src/url_record.cpp
+    GENERATED url
+    src/url_public_suffix.cpp
     src/url_scheme.cpp
 )
 target_link_libraries(pr_url PUBLIC prax::core prax::charset PRIVATE prax::core_cpp prax::unicode)

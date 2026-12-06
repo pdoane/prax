@@ -57,11 +57,14 @@ Coming soon:
 
 ## Usage
 
-Prax builds with CMake 3.28 or newer, a C17 and C++20 compiler (MSVC on Windows), and Git. It targets arm64, and x86-64
-with x86-64-v3 (AVX2). It runs on macOS 26 or newer on Apple Silicon, on iOS, tvOS and visionOS 26 or newer, and on
-Windows 10 version 1809 or newer; configuring a build for anything older fails. The build fetches its dependencies at
-pinned releases and checks each against its hash (`cmake/dependencies.cmake`). To use your own copy of a dependency, set
-`FETCHCONTENT_SOURCE_DIR_<NAME>` to its source directory.
+Prax builds with CMake 3.28 or newer, a C17 and C++20 compiler (MSVC on Windows), Git, and Python 3, which generates its
+tables (Unicode's and CLDR's data, the web's specifications) as it builds. A machine keeps what the generators write in
+`third_party/generated`, which every build of the machine reuses. It targets arm64, and x86-64 with x86-64-v3 (AVX2). It
+runs on macOS 26 or newer on Apple Silicon, on iOS, tvOS and visionOS 26 or newer, and on Windows 10 version 1809 or
+newer; configuring a build for anything older fails. The build fetches its dependencies at pinned releases and checks
+each against its hash (`cmake/dependencies.cmake`), and the sources of its generated data at pinned commits
+(`tools/fetch/checkouts.py`). To use your own copy of a dependency, set `FETCHCONTENT_SOURCE_DIR_<NAME>` to its source
+directory.
 
 - Each library is a CMake target named for its module (`prax::draw`, `prax::layout`), or for its module and language
   binding (`prax::html_js`).
@@ -178,11 +181,12 @@ after `find_package(prax)` or when the source tree is added to the project.
 ## Development
 
 `./dev.sh` runs the development workflow: building, testing, running the conformance suites, benchmarking, regenerating
-generated sources, linting, and checking the package the way a consumer uses it. `./dev.sh help` lists its commands. It
-and its tools are written in Python 3, which development also needs. Its builds use Ninja and enable `PR_EXAMPLES`,
-`PR_APPS` and `PR_DEVELOP`, which builds the tests with warnings as errors, and with `PR_TOOLS`, on by default, the
-tools. Prax beside other implementations is a separate project, `./dev.sh compare` (`compare/README.md`). They cache
-downloads in `third_party/downloads`. The suites' test corpora are fetched into `third_party` at pinned revisions.
+the generated public headers, linting, and checking the package the way a consumer uses it. `./dev.sh help` lists its
+commands. It and its tools are written in Python 3, which development also needs. Its builds use Ninja and enable
+`PR_EXAMPLES`, `PR_APPS` and `PR_DEVELOP`, which builds the tests with warnings as errors, and with `PR_TOOLS`, on by
+default, the tools. Prax beside other implementations is a separate project, `./dev.sh compare` (`compare/README.md`).
+They cache downloads in `third_party/downloads`. The suites' test corpora are fetched into `third_party` at pinned
+revisions.
 
 ### CMake version
 

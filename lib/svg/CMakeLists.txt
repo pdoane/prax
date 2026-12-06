@@ -2,9 +2,7 @@
 pr_library(svg INCLUDE include
     src/svg.cpp
     src/svg_animate.cpp
-    src/svg_animate_names.cpp
     src/svg_animate_value.cpp
-    src/svg_attribute.cpp
     src/svg_cascade.cpp
     src/svg_document.cpp
     src/svg_dom.cpp
@@ -22,6 +20,9 @@ pr_library(svg INCLUDE include
     src/svg_text.cpp
     src/svg_tree.cpp
     src/svg_types.cpp
+    GENERATED svg
+    src/svg_animate_names.cpp
+    src/svg_attribute.cpp
 )
 target_link_libraries(pr_svg PUBLIC prax::texture prax::dom prax::css  prax::draw prax::text prax::font prax::layout
                                     prax::color prax::compress prax::image prax::path
