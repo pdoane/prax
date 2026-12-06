@@ -6,8 +6,9 @@ pr_library(wasm INCLUDE include
     src/wasm_decode.cpp
     src/wasm_exec.c
     src/wasm_handler.c
-    src/wasm_simd.c
     src/wasm_types.cpp
+    GENERATED wasm
+    src/wasm_simd.c
 )
 target_link_libraries(pr_wasm PUBLIC prax::core PRIVATE prax::core_cpp)
 

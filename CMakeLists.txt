@@ -367,6 +367,9 @@ if (PR_DEVELOP)
     target_include_directories(doctest SYSTEM INTERFACE ${doctest_SOURCE_DIR})
 endif()
 
+# The tables that the generators write, which the libraries compile.
+include(cmake/generate.cmake)
+
 add_subdirectory(lib)
 if (PR_DEVELOP)
     add_subdirectory(tools)

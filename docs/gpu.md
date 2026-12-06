@@ -89,8 +89,8 @@ a 3D renderer needs it.
 (`PrGpuTextureRecord`): a format joins the set at its end. Its formats that are not compressed are grouped by the bits
 of a channel, each with its normalized, signed, integer, float and sRGB forms where the APIs have them, and each
 swizzled format beside the format that stores it. Packed formats, depth and stencil follow, and then the families of
-block-compressed formats. `tools/gen/gen_gpu.py` generates each format's properties (`lib/gpu/src/gpu_formats.h`)
-from a list in the enumeration's order, which it checks against pr/gpu.h.
+block-compressed formats. `tools/gen/gen_gpu.py` generates the enumeration (`pr/gpu_format.h`) and each format's
+properties (`lib/gpu/src/gpu_formats.h`) from one list.
 
 A device has the formats that its API gives it. A backend maps the formats that it has to its API's and refuses the
 rest, and `prGpuDeviceSupportsFormat` answers for a format and its uses, so a format of the set that no backend has yet

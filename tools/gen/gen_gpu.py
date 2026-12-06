@@ -1,25 +1,33 @@
 #!/usr/bin/env python3
-"""Generates the table of lib/gpu's formats (lib/gpu/src/gpu_formats.h): each format's block, family, sRGB and plain
-forms, the format that a swizzled format stores its texels in, and what it holds, from the list below. The list is in
-the order of PrGpuFormat, which pr/gpu.h writes out with its documentation, and the generator refuses to write a table
-for an enumeration of another order."""
+"""Generates lib/gpu's formats from the list below: their enumeration, PrGpuFormat (pr/gpu_format.h), and the table of
+each format's block, family, sRGB and plain forms, the format that a swizzled format stores its texels in, and what it
+holds (lib/gpu/src/gpu_formats.h). The list's order is the enumeration's, whose values never change: a format joins the
+list at its end."""
 
 import os
-import re
+import textwrap
 
-from tools.gen.gen_common import ROOT, banner, namespaced, write
+from tools.gen.gen_common import LINE_LIMIT, ROOT, banner, namespaced, write
 
 OUT = os.path.join(ROOT, "lib", "gpu", "src", "gpu_formats.h")
-HEADER = os.path.join(ROOT, "lib", "gpu", "include", "pr", "gpu.h")
+ENUM_OUT = os.path.join(ROOT, "lib", "gpu", "include", "pr", "gpu_format.h")
 
 # The formats, each with its block's width, height and bytes and its family. `plain` names the format whose Srgb form a
-# format is, `stored` the format that a swizzled format samples, under `swizzle`.
+# format is, `stored` the format that a swizzled format samples, under `swizzle`. `note` is the comment beside it in the
+# enumeration, and `groups` the comments, a list of paragraphs, that open a group before it.
 FORMATS = []
+GROUP = []
 
 
-def fmt(name, size, family="Plain", width=1, height=1, plain=None, stored=None, swizzle="None", depth=False):
+def group(*paragraphs):
+    """Opens a group of the enumeration before the next format, under `paragraphs`."""
+    GROUP.extend(paragraphs)
+
+
+def fmt(name, size, family="Plain", width=1, height=1, plain=None, stored=None, swizzle="None", depth=False, note=None):
     FORMATS.append(dict(name=name, width=width, height=height, bytes=size, family=family, plain=plain, stored=stored,
-                        swizzle=swizzle, depth=depth, srgb=None))
+                        swizzle=swizzle, depth=depth, srgb=None, note=note, groups=list(GROUP)))
+    GROUP.clear()
 
 
 def swizzled(base, size, family="Plain", width=1, height=1):
@@ -30,7 +38,7 @@ def swizzled(base, size, family="Plain", width=1, height=1):
 
 fmt("None", 0, width=0, height=0)
 
-# 8 bits a channel
+group("8 bits a channel")
 fmt("R8", 1)
 fmt("R8Snorm", 1)
 fmt("R8Uint", 1)
@@ -51,7 +59,7 @@ fmt("Rgba8Srgb", 4, plain="Rgba8")
 fmt("Bgra8", 4)
 fmt("Bgra8Srgb", 4, plain="Bgra8")
 
-# 16 bits a channel
+group("16 bits a channel")
 fmt("R16", 2)
 fmt("R16Snorm", 2)
 fmt("R16Uint", 2)
@@ -72,7 +80,7 @@ fmt("Rgba16Uint", 8)
 fmt("Rgba16Sint", 8)
 fmt("Rgba16F", 8)
 
-# 32 bits a channel
+group("32 bits a channel")
 fmt("R32Uint", 4)
 fmt("R32Sint", 4)
 fmt("R32F", 4)
@@ -85,7 +93,7 @@ fmt("Rgba32Uint", 16)
 fmt("Rgba32Sint", 16)
 fmt("Rgba32F", 16)
 
-# Packed into 16 or 32 bits
+group("Packed into 16 or 32 bits")
 fmt("B5G6R5", 2)
 fmt("Bgr5A1", 2)
 fmt("Bgra4", 2)
@@ -93,42 +101,51 @@ fmt("Rgb10A2", 4)
 fmt("Rgb10A2Uint", 4)
 fmt("Bgr10A2", 4)
 fmt("Rg11B10F", 4)
-fmt("Rgb9E5F", 4)
+fmt("Rgb9E5F", 4, note="RGB of 9 bits each that share an exponent of 5")
 
-# Depth and stencil
+group("Depth and stencil")
 fmt("D16", 2, depth=True)
 fmt("D24S8", 4, depth=True)
 fmt("D32F", 4, depth=True)
 fmt("D32FS8", 8, depth=True)
 fmt("S8", 1, depth=True)
 
-# BC
-for name, size in (("Bc1", 8), ("Bc2", 16), ("Bc3", 16)):
-    fmt(name, size, "Bc", 4, 4)
+group("Block-compressed formats, which a device samples and does nothing else with. Their texels are stored as rows of "
+      "blocks from the first row of texels, and a level whose extent is not a multiple of the block's has whole blocks "
+      "that reach past it.",
+      "BC, with PrGpuFeatureFlag_TextureCompressionBc: blocks of 4 by 4 texels.")
+for name, size, note in (("Bc1", 8, "RGB with one bit of alpha, in 8 bytes"),
+                         ("Bc2", 16, "RGB as Bc1, and four bits of alpha a texel"),
+                         ("Bc3", 16, "RGB as Bc1, and alpha as Bc4")):
+    fmt(name, size, "Bc", 4, 4, note=note)
     fmt(name + "Srgb", size, "Bc", 4, 4, plain=name)
-fmt("Bc4", 8, "Bc", 4, 4)
+fmt("Bc4", 8, "Bc", 4, 4, note="one channel, in 8 bytes")
 fmt("Bc4Snorm", 8, "Bc", 4, 4)
 swizzled("Bc4", 8, "Bc", 4, 4)
-fmt("Bc5", 16, "Bc", 4, 4)
+fmt("Bc5", 16, "Bc", 4, 4, note="two channels, each as Bc4")
 fmt("Bc5Snorm", 16, "Bc", 4, 4)
 fmt("Bc5LuminanceAlpha", 16, "Bc", 4, 4, stored="Bc5", swizzle="LuminanceAlpha")
-fmt("Bc6HUfloat", 16, "Bc", 4, 4)
-fmt("Bc6HSfloat", 16, "Bc", 4, 4)
-fmt("Bc7", 16, "Bc", 4, 4)
+fmt("Bc6HUfloat", 16, "Bc", 4, 4, note="RGB of half floats, without a sign")
+fmt("Bc6HSfloat", 16, "Bc", 4, 4, note="and with one")
+fmt("Bc7", 16, "Bc", 4, 4, note="RGBA")
 fmt("Bc7Srgb", 16, "Bc", 4, 4, plain="Bc7")
 
-# ETC2 and EAC
-for name, size in (("Etc2Rgb8", 8), ("Etc2Rgb8A1", 8), ("Etc2Rgba8", 16)):
-    fmt(name, size, "Etc2", 4, 4)
+group("ETC2 and EAC, with PrGpuFeatureFlag_TextureCompressionEtc2: blocks of 4 by 4 texels.")
+for name, size, note in (("Etc2Rgb8", 8, "RGB, in 8 bytes. ETC1's blocks are blocks of it"),
+                         ("Etc2Rgb8A1", 8, "RGB with one bit of alpha, in 8 bytes"),
+                         ("Etc2Rgba8", 16, "RGB as Etc2Rgb8 after alpha as EAC, of 8 bits")):
+    fmt(name, size, "Etc2", 4, 4, note=note)
     fmt(name + "Srgb", size, "Etc2", 4, 4, plain=name)
-fmt("EacR11", 8, "Etc2", 4, 4)
+fmt("EacR11", 8, "Etc2", 4, 4, note="one channel of 11 bits, in 8 bytes")
 fmt("EacR11Snorm", 8, "Etc2", 4, 4)
 swizzled("EacR11", 8, "Etc2", 4, 4)
-fmt("EacRg11", 16, "Etc2", 4, 4)
+fmt("EacRg11", 16, "Etc2", 4, 4, note="two channels, each as EacR11")
 fmt("EacRg11Snorm", 16, "Etc2", 4, 4)
 fmt("EacRg11LuminanceAlpha", 16, "Etc2", 4, 4, stored="EacRg11", swizzle="LuminanceAlpha")
 
-# ASTC: Unorm, Srgb and Hdr of each block size
+group("ASTC, in 16 bytes a block, by the texels of a block: three formats of each, in the order Unorm, Srgb and Hdr. "
+      "Unorm and Srgb read blocks of the LDR profile, with PrGpuFeatureFlag_TextureCompressionAstc. Hdr reads blocks of "
+      "either profile as floats, with PrGpuFeatureFlag_TextureCompressionAstcHdr.")
 for width, height in ((4, 4), (5, 4), (5, 5), (6, 5), (6, 6), (8, 5), (8, 6), (8, 8), (10, 5), (10, 6), (10, 8),
                       (10, 10), (12, 10), (12, 12)):
     name = "Astc%dx%d" % (width, height)
@@ -143,7 +160,7 @@ FILTERS = {"R8", "R8Snorm", "R8Srgb", "Rg8", "Rg8Snorm", "Rg8Srgb", "Rgba8", "Rg
 
 
 def check():
-    """Fills in each format's Srgb form, and checks the list against itself and against pr/gpu.h's enumeration."""
+    """Fills in each format's Srgb form, and checks the list against itself."""
     names = [f["name"] for f in FORMATS]
     assert len(names) == len(set(names)) and len(names) <= 256
     by_name = {f["name"]: f for f in FORMATS}
@@ -152,16 +169,6 @@ def check():
             by_name[f["plain"]]["srgb"] = f["name"]
         assert f["stored"] is None or f["stored"] in by_name, f["name"]
     assert FILTERS <= set(names)
-    with open(HEADER, encoding="utf-8") as h:
-        text = h.read()
-    start = text.index("enum {\n    PrGpuFormat_None,")
-    end = text.index("PrGpuFormat_Count,", start)
-    declared = re.findall(r"^\s*PrGpuFormat_(\w+),", text[start:end], re.M)
-    if declared != names:
-        first = next(i for i, (a, b) in enumerate(zip(declared + [""], names + [""])) if a != b)
-        raise SystemExit("gen_gpu: pr/gpu.h's PrGpuFormat differs from the list at %d: %s and %s" % (
-            first, declared[first] if first < len(declared) else "its end",
-            names[first] if first < len(names) else "the list's end"))
 
 
 def record(f):
@@ -173,8 +180,43 @@ def record(f):
         other(f["stored"]), f["swizzle"], " | ".join(flags) or "0")
 
 
+# The enumeration's documentation.
+ENUM_DOC = """\
+// The formats of texels. A format's components are named from the lowest address or the lowest bits, as Metal and
+// Direct3D name them. An unsuffixed format holds unsigned normalized values, Snorm signed normalized ones, Uint and
+// Sint integers, and F floats. A Srgb format converts from sRGB's encoding to linear values where a shader reads it,
+// and back where a pass writes or blends it. Every other color format holds what a shader writes unchanged, so blending
+// acts on the values as written.
+//
+// A swizzled format, named for its PrGpuSwizzle after the format that it stores its texels in, is that format sampled
+// with its channels placed otherwise. It is only sampled, and only on a device with PrGpuFeatureFlag_TextureSwizzle.
+//
+// The values are fixed, since records of textures store them (PrGpuTextureRecord): a format is added at the end of the
+// enumeration, never between two. A device that has no format of the set refuses it (prGpuDeviceSupportsFormat).
+"""
+
+
+def enumerator(f):
+    """Returns the lines of `f` in the enumeration: the comments of the groups that it opens, then its own."""
+    lines = []
+    for paragraph in f["groups"]:
+        lines += ["\n"] + ["    // %s\n" % line for line in textwrap.wrap(paragraph, LINE_LIMIT - len("    // "))]
+    entry = "PrGpuFormat_%s," % f["name"]
+    if f["note"]:
+        entry = "%-27s // %s" % (entry, f["note"])
+    return lines + ["    %s\n" % entry]
+
+
+def enum_header():
+    entries = "".join(line for f in FORMATS for line in enumerator(f))
+    return [banner(__file__), "\n// The formats of lib/gpu (pr/gpu.h).\n\n#pragma once\n\n#include \"pr/base.h\"\n\n",
+            "PR_ASSUME_NONNULL_BEGIN\n\n", ENUM_DOC, "enum {\n", entries,
+            "\n    PrGpuFormat_Count,\n};\ntypedef uint8_t PrGpuFormat;\n\nPR_ASSUME_NONNULL_END\n"]
+
+
 def main():
     check()
+    write(ENUM_OUT, enum_header())
     body = ["""
 // What a format is, apart from what a device does with it.
 constexpr uint8_t kGpuFormatDepthStencil = 1u << 0;    // holds depth, stencil or both

@@ -11,6 +11,7 @@ reads one directory of each. A checkout fetches only what it lacks, and a file w
 commit names it, is fetched again.
 """
 
+import contextlib
 import hashlib
 import os
 import shutil
@@ -21,6 +22,8 @@ import zipfile
 from tools import dev
 
 THIRD_PARTY = os.path.join(dev.ROOT, "third_party")
+# The locks of the checkouts, which every worktree shares through third_party (locked).
+LOCKS = os.path.join(THIRD_PARTY, ".locks")
 
 
 class Git:
@@ -761,3 +764,36 @@ def fetch(*names, pages_args=()):
                 part.fetch(*pages_args)
             else:
                 part.fetch()
+
+
+@contextlib.contextmanager
+def locked(*names):
+    """Holds the lock of each checkout named, for the machine, while the caller fetches and reads them: the worktrees
+    share third_party, and one pinned otherwise would change a checkout under another's reader. The locks are taken in
+    one order, so that two holders never wait on each other."""
+    os.makedirs(LOCKS, exist_ok=True)
+    with contextlib.ExitStack() as stack:
+        for name in sorted(set(names)):
+            f = stack.enter_context(open(os.path.join(LOCKS, name), "a+b"))
+            if dev.WINDOWS:
+                import msvcrt
+
+                while True:
+                    try:
+                        f.seek(0)
+                        msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+                        break
+                    except OSError:
+                        # LK_LOCK gives up after ten seconds.
+                        continue
+
+                def unlock(f=f):
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+
+                stack.callback(unlock)
+            else:
+                import fcntl
+
+                fcntl.flock(f, fcntl.LOCK_EX)
+        yield

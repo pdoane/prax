@@ -3,6 +3,7 @@ pr_library(gpu INCLUDE include
     src/gpu.cpp
     src/gpu_graph.cpp
 )
+pr_generated(pr_gpu gpu)
 target_link_libraries(pr_gpu PUBLIC prax::core prax::geom prax::color prax::surface prax::task PRIVATE prax::core_cpp)
 # The table of a web page's canvases that PrGpuCanvas indexes, which the backends of several modules share.
 if (EMSCRIPTEN)

@@ -1,6 +1,7 @@
 # Web IDL's error names, and its lib/js layers, which bind interfaces as Web IDL specifies.
 pr_library(webidl INCLUDE include
     src/webidl.cpp
+    GENERATED webidl
     src/webidl_error.cpp
 )
 target_link_libraries(pr_webidl PUBLIC prax::core PRIVATE prax::core_cpp)

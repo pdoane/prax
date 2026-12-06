@@ -4,14 +4,12 @@ pr_library(dom INCLUDE include
     src/dom_geometry.cpp
     src/dom_class.cpp
     src/dom_agent.cpp
-    src/dom_attribute.cpp
     src/dom_collection.cpp
     src/dom_control.cpp
     src/dom_custom.cpp
     src/dom_element_state.cpp
     src/dom_abort.cpp
     src/dom_event.cpp
-    src/dom_event_handler.cpp
     src/dom_flat.cpp
     src/dom_hooks.cpp
     src/dom_microsyntax.cpp
@@ -21,12 +19,15 @@ pr_library(dom INCLUDE include
     src/dom_select.cpp
     src/dom_selection.cpp
     src/dom_slot.cpp
-    src/dom_tag.cpp
     src/dom_traversal.cpp
     src/dom_use.cpp
     src/dom_resource.cpp
     src/dom_xml.cpp
     src/dom_xml_serialize.cpp
+    GENERATED dom
+    src/dom_attribute.cpp
+    src/dom_event_handler.cpp
+    src/dom_tag.cpp
 )
 target_link_libraries(pr_dom PUBLIC prax::core prax::url prax::xml prax::layout prax::texture prax::mime
                                     prax::task prax::color prax::text_edit

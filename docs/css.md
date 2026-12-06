@@ -18,9 +18,9 @@ from their owners, `css_inline_style.h` holds an element's inline style, and the
 ## Grammars
 
 `tools/gen/gen_css.py` generates every grammar from webref into one flat node array (`css_grammar.h`). Anything that
-webref cannot express is a table in the generator, with its reason. To change what CSS accepts, change the tables or
-the webref pin and run `./dev.sh gen`. Rules in prose that no table can express go in a terminal parser
-(`css_parse_terminal.cpp`) or a match check (`css_match.cpp`).
+webref cannot express is a table in the generator, with its reason. To change what CSS accepts, change the tables or the
+webref pin, and run `./dev.sh gen` to rewrite the public headers. Rules in prose that no table can express go in a
+terminal parser (`css_parse_terminal.cpp`) or a match check (`css_match.cpp`).
 
 ## Values (`css_value.h`)
 

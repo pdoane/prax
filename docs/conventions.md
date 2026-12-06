@@ -85,8 +85,9 @@ compare/                          competitive analysis: Prax beside other implem
   `lint.py` lists every module's tags.
 - A public C header is named for its tag: `pr/<tag>.h` or `pr/<tag>_<topic>.h`. A backend's tag is
   `<interface>_<backend>`.
-- Generated files carry a "do not edit" banner. To change one, change the generator or its pinned input and run
-  `./dev.sh gen`.
+- Generated files carry a "do not edit" banner. To change one, change the generator or its pinned input. The build
+  writes the generated sources into its own tree. The repository holds only the generated public headers, which
+  `./dev.sh gen` rewrites, and the build fails while one differs from what its generator writes.
 - A comment describes only its own declaration. Do not copy a set defined elsewhere, such as enum members or a list of
   commands, into a comment. Name the category instead. Code never links to `docs/`.
 

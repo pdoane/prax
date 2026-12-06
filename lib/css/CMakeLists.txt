@@ -5,25 +5,20 @@ pr_library(css INCLUDE include
     src/css_animation.cpp
     src/css_animations.cpp
     src/css_keyframes.cpp
-    src/css_at_rule.cpp
     src/css_boxes.cpp
     src/css_cascade.cpp
-    src/css_color.cpp
     src/css_color_value.cpp
     src/css_computed.cpp
     src/css_counter.cpp
     src/css_counter_pass.cpp
-    src/css_counter_style.cpp
     src/css_filter.cpp
     src/css_font_face.cpp
     src/css_gradient.cpp
-    src/css_grammar.cpp
     src/css_grid.cpp
     src/css_highlight.cpp
     src/css_hints.cpp
     src/css_inline_style.cpp
     src/css_intersection_observer.cpp
-    src/css_keyword.cpp
     src/css_match.cpp
     src/css_math.cpp
     src/css_media.cpp
@@ -38,8 +33,6 @@ pr_library(css INCLUDE include
     src/css_presentation_hooks.cpp
     src/css_presentation_page.cpp
     src/css_presentation_svg.cpp
-    src/css_property.cpp
-    src/css_pseudo.cpp
     src/css_resize_observer.cpp
     src/css_root.cpp
     src/css_rule.cpp
@@ -49,18 +42,26 @@ pr_library(css INCLUDE include
     src/css_shape.cpp
     src/css_shorthand.cpp
     src/css_style.cpp
-    src/css_style_group.cpp
     src/css_supports.cpp
     src/css_syntax.cpp
     src/css_syntax_definition.cpp
     src/css_syntax_rule.cpp
-    src/css_terminal.cpp
     src/css_transform.cpp
-    src/css_unit.cpp
     src/css_value.cpp
-    src/css_value_def.cpp
     src/css_view.cpp
     src/css_will_change.cpp
+    GENERATED css
+    src/css_at_rule.cpp
+    src/css_color.cpp
+    src/css_counter_style.cpp
+    src/css_grammar.cpp
+    src/css_keyword.cpp
+    src/css_property.cpp
+    src/css_pseudo.cpp
+    src/css_style_group.cpp
+    src/css_terminal.cpp
+    src/css_unit.cpp
+    src/css_value_def.cpp
 )
 target_link_libraries(pr_css PUBLIC prax::dom prax::core prax::url prax::layout prax::draw prax::font prax::geom prax::task
                                     prax::app prax::color

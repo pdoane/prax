@@ -3,10 +3,11 @@ pr_library(mathml INCLUDE include
     src/mathml.cpp
     src/mathml_attribute.cpp
     src/mathml_boxes.cpp
-    src/mathml_dictionary.cpp
     src/mathml_element.cpp
     src/mathml_hints.cpp
     src/mathml_operator.cpp
+    GENERATED mathml
+    src/mathml_dictionary.cpp
 )
 target_link_libraries(pr_mathml PUBLIC prax::dom PRIVATE prax::core_cpp prax::css prax::layout prax::text prax::unicode)
 

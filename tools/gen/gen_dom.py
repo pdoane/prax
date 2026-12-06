@@ -223,6 +223,18 @@ def check(spaces):
             sys.exit("%s is %s" % (ident, " and ".join(sorted(names))))
 
 
+def tag_names(webref=gen_common.WEBREF):
+    """Returns the element names of PrDomTag, in the enumeration's order, after PrDomTag_Unknown."""
+    spaces = read(webref)
+    check(spaces)
+    return ordered(spaces)
+
+
+def ordered(spaces):
+    """Returns the element names of `spaces` in PrDomTag's order."""
+    return sorted(spaces, key=lambda n: (n.lower(), n))
+
+
 def emit_tag_enum(path, names):
     members = [("PrDomTag_Unknown", "")]
     members += [(tag_ident(name), name if tag_ident(name)[len("PrDomTag_"):].lower() != name
@@ -521,7 +533,7 @@ def main():
 
     spaces = read(args.webref)
     check(spaces)
-    names = sorted(spaces, key=lambda n: (n.lower(), n))
+    names = ordered(spaces)
 
     emit_tag_enum(os.path.join(gen_common.ROOT, "lib", "dom", "include", "pr", "dom_tag.h"), names)
     emit_header(os.path.join(args.out, "dom_tag.h"), names)

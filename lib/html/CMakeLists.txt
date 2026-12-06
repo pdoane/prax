@@ -6,7 +6,6 @@ pr_library(html INCLUDE include
     src/html.cpp
     src/html_boxes.cpp
     src/html_canvas.cpp
-    src/html_adjust.cpp
     src/html_charset.cpp
     src/html_custom_elements.cpp
     src/html_document.cpp
@@ -34,6 +33,8 @@ pr_library(html INCLUDE include
     src/html_view.cpp
     src/html_window.cpp
     src/html_xml.cpp
+    GENERATED html
+    src/html_adjust.cpp
 )
 target_link_libraries(pr_html PUBLIC prax::texture prax::text_edit prax::unicode prax::audio
                                       prax::app prax::color prax::canvas prax::gpu prax::charset prax::css prax::dom
