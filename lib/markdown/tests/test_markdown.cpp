@@ -130,6 +130,14 @@ TEST_CASE("blocks and inlines write the HTML of the specification") {
     CHECK(html("[x]\n\n[x]: /u \"t\"\n") == "<p><a href=\"/u\" title=\"t\">x</a></p>\n");
 }
 
+TEST_CASE("a table that ends an item leaves its list tight") {
+    CHECK(html("- a\n- b\n  | x |\n  | - |\n  | 1 |\n- c\n") ==
+        "<ul>\n<li>a</li>\n<li>b\n<table>\n<thead>\n<tr>\n<th>x</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>1</td>\n"
+        "</tr>\n</tbody>\n</table>\n</li>\n<li>c</li>\n</ul>\n");
+    CHECK(html("- | x |\n  | - |\n- c\n") ==
+        "<ul>\n<li>\n<table>\n<thead>\n<tr>\n<th>x</th>\n</tr>\n</thead>\n</table>\n</li>\n<li>c</li>\n</ul>\n");
+}
+
 TEST_CASE("blocks before the first open block are final, and later lines do not change them") {
     PrMarkdown* document = prMarkdownCreate(gfm());
     prMarkdownAppend(document, "# One\n\npara");

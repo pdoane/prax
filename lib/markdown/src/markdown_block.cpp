@@ -1084,13 +1084,16 @@ void chopClosingSequence(MarkdownBlockParser* p) {
 
 void addTextToContainer(MarkdownBlockParser* p, MarkdownBlockIndex container, MarkdownBlockIndex lastMatched) {
     findFirstNonspace(p);
-    if (p->blank && blockOf(p, container).last != kMarkdownBlockNone)
-        blockOf(p, blockOf(p, container).last).lastLineBlank = true;
+    // A table's lines are its rows, which take the whole line and leave only its ending, so a table never has a blank
+    // line: a blank line ends a table before it reaches here.
+    const MarkdownParseBlock& block = blockOf(p, container);
+    bool blank = p->blank && block.kind != PrMarkdownNodeKind_Table;
+    if (blank && block.last != kMarkdownBlockNone)
+        blockOf(p, block.last).lastLineBlank = true;
 
     // A block quote's lines are never blank, since they start with '>'. Blank lines in fenced code and the blank first
     // line of an empty item do not decide whether a list is tight.
-    const MarkdownParseBlock& block = blockOf(p, container);
-    bool lastLineBlank = p->blank && block.kind != PrMarkdownNodeKind_BlockQuote &&
+    bool lastLineBlank = blank && block.kind != PrMarkdownNodeKind_BlockQuote &&
         block.kind != PrMarkdownNodeKind_Heading && block.kind != PrMarkdownNodeKind_ThematicBreak &&
         !(block.kind == PrMarkdownNodeKind_CodeBlock && block.fenced) &&
         !(block.kind == PrMarkdownNodeKind_Item && block.first == kMarkdownBlockNone &&
