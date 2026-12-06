@@ -25,18 +25,19 @@ PrMediaSupport prMediaCodecSupportsSourceType(PrMediaCodec* codec, PrStringView 
 }
 
 PrStatus prMediaDecoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecodeFlags decodes,
-        PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
+        PrGpuDevice* PR_NULLABLE device, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
     *out = nullptr;
     *info = PrMediaInfo{};
-    PrStatus status = codec->decoderCreateFn(codec, blob, decodes, out, info);
+    PrStatus status = codec->decoderCreateFn(codec, blob, decodes, device, out, info);
     PR_ASSERT((status == PrStatus_Ok) == (*out != nullptr));
     return status;
 }
 
 PrStatus prMediaDecoderCreateFromSource(PrMediaCodec* codec, PrMediaSourceBuffer* PR_NONNULL const* PR_NONNULL buffers,
-        uint32_t count, PrMediaDecodeFlags decodes, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
+        uint32_t count, PrMediaDecodeFlags decodes, PrGpuDevice* PR_NULLABLE device,
+        PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
     *info = PrMediaInfo{};
-    return mediaSourceDecoderCreate(codec, buffers, count, decodes, out, info);
+    return mediaSourceDecoderCreate(codec, buffers, count, decodes, device, out, info);
 }
 
 void prMediaDecoderSetSourceEnded(PrMediaDecoder* decoder, bool ended) {

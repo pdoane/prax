@@ -62,8 +62,9 @@ struct Window {
     bool failed = false;            // true if the run stopped on a failure
 
     PrMediaCodec* codec = nullptr;
-    PrMediaVideo* video = nullptr;
+    PrBlob* resource = nullptr;     // that the video plays
     PrMediaInfo info{};
+    PrMediaVideo* video = nullptr;  // on `device` while it exists
 
     // The timeline that the video plays on, from the first frame's time, and whether it is paused. The picture in
     // picture plays on a timeline of its own, `kBehind` seconds behind, while `inset` is set.
@@ -91,6 +92,8 @@ void closeDevice(Window& w) {
         prDrawListClear(w.list);
     if (w.textures != nullptr)
         prTextureCacheSetDevice(w.textures, nullptr);
+    prMediaVideoDestroy(w.video);
+    w.video = nullptr;
     prDrawPresenterDestroy(w.presenter);
     prDrawDisplayDestroy(w.display);
     prDrawRendererDestroy(w.renderer);
@@ -160,6 +163,13 @@ bool openDevice(Window& w) {
         return false;
     }
     prTextureCacheSetDevice(w.textures, w.device);
+    // The video decodes on the device that draws it.
+    w.video = prMediaVideoCreate(w.codec, w.resource, &w.info, w.device);
+    if (w.video == nullptr) {
+        closeDevice(w);
+        fail(w, "the codec decodes no frames of the video");
+        return false;
+    }
     print("video: rendering with {} on {}\n", prDrawRendererName(w.renderer), prGpuDeviceInfo(w.device).backend);
     return true;
 }
@@ -183,6 +193,8 @@ PrDrawBrush uprightBrush(const Window& w, PrDrawSource source, PrRect area) {
 // Writes to `*out` the source of the video's picture at the time of `timeline`, as it displays, and returns true, or
 // returns false while the cache has none.
 bool showFrame(Window& w, const PrTextureTimeline& timeline, PrDrawSource* out) {
+    if (w.video == nullptr)
+        return false;
     const PrTextureSource* video = prMediaVideoSource(w.video);
     // The texture follows the timeline's picture. The cache holds it until the list that records the source does.
     const PrTexture* texture = nullptr;
@@ -402,7 +414,7 @@ void shutdown(void* context, PrApp*) {
     Window& w = *static_cast<Window*>(context);
     closeDevice(w);
     prDrawListRelease(w.list);
-    prMediaVideoDestroy(w.video);
+    prBlobRelease(w.resource);
     prMediaCodecDestroy(w.codec);
     prTextureCacheDestroy(w.textures);
     prTextGlyphBufferDestroy(w.glyphs);
@@ -439,13 +451,15 @@ int main(int argc, char** argv) {
         return 1;
     }
     w.codec = prMediaCodecCreate(PrMediaCodecBackend_Default);
-    // A decoder reads what the resource holds, and the video decodes its frames on decoders of its own.
+    // A decoder reads what the resource holds, and the video, made with each device, decodes its frames on decoders of
+    // its own.
     PrMediaDecoder* probe = nullptr;
-    if (w.codec != nullptr && prMediaDecoderCreate(w.codec, video, 0, &probe, &w.info) == PrStatus_Ok)
-        w.video = prMediaVideoCreate(w.codec, video, &w.info);
+    bool plays = w.codec != nullptr &&
+        prMediaDecoderCreate(w.codec, video, PrMediaDecodeFlag_Frames, nullptr, &probe, &w.info) == PrStatus_Ok &&
+        w.info.hasVideo && prMediaDecoderHasFrames(probe);
     prMediaDecoderDestroy(probe);
-    prBlobRelease(video);
-    if (w.video == nullptr) {
+    w.resource = video;
+    if (!plays) {
         printError("video: no codec plays {}\n", path);
         closeDevice(w);
         prTaskPoolDestroy(w.pool);

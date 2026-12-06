@@ -11,7 +11,8 @@ namespace pr_impl {
 
 // prMediaDecoderCreateFromSource, after `info` is zeroed.
 PrStatus mediaSourceDecoderCreate(PrMediaCodec* codec, PrMediaSourceBuffer* PR_NONNULL const* PR_NONNULL buffers,
-    uint32_t count, PrMediaDecodeFlags decodes, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info);
+    uint32_t count, PrMediaDecodeFlags decodes, PrGpuDevice* PR_NULLABLE device,
+    PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info);
 
 // prMediaDecoderSetSourceEnded.
 void mediaSourceDecoderSetEnded(PrMediaDecoder* decoder, bool ended);

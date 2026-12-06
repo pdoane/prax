@@ -17,16 +17,19 @@ extern "C" {
 // The video of a resource's first video track, which shows its frames as a texture source (prMediaVideoSource).
 typedef struct PrMediaVideo PrMediaVideo;
 
-// Creates the video of the resource in `blob`. `info` is what prMediaDecoderCreate wrote for the resource. The video
-// retains the blob, and its codec must outlive it. Returns null if the resource has no video, if `info` does not give
-// its extent, or if the codec decodes no frames of it.
-PrMediaVideo* PR_NULLABLE prMediaVideoCreate(PrMediaCodec* codec, PrBlob* blob, const PrMediaInfo* info);
+// Creates the video of the resource in `blob`. `info` is what prMediaDecoderCreate wrote for the resource. `device` is
+// the device that draws the video, which its decoders decode on where the codec decodes on a GPU, or null for frames in
+// memory (prMediaDecoderCreate). The video retains the blob, and its codec and its device must outlive it. Returns null
+// if the resource has no video, if `info` does not give its extent, or if the codec decodes no frames of it.
+PrMediaVideo* PR_NULLABLE prMediaVideoCreate(PrMediaCodec* codec, PrBlob* blob, const PrMediaInfo* info,
+    PrGpuDevice* PR_NULLABLE device);
 
 // Creates the video of the first video track of the media source whose track buffers are `buffers`, as
 // prMediaVideoCreate does for a resource, which decodes the buffers' coded frames (prMediaDecoderCreateFromSource). The
 // buffers must outlive the video.
 PrMediaVideo* PR_NULLABLE prMediaVideoCreateFromSource(PrMediaCodec* codec,
-    PrMediaSourceBuffer* PR_NONNULL const* PR_NONNULL buffers, uint32_t count, const PrMediaInfo* info);
+    PrMediaSourceBuffer* PR_NONNULL const* PR_NONNULL buffers, uint32_t count, const PrMediaInfo* info,
+    PrGpuDevice* PR_NULLABLE device);
 
 // Frees the video's decoders. Its source, which a consumer such as a texture cache may still hold, shows the last
 // picture of each timeline from then on.

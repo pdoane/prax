@@ -327,7 +327,7 @@ bool decoderAudioStart(PrMediaDecoder* decoder, uint32_t sampleRate, uint32_t ch
         return false;
     PrMediaTrackInfo track = prMediaSourceBufferTrack(d->audioBuffer, d->audioTrack);
     PrMediaSampleDecoder* audio = nullptr;
-    if (d->backend->sampleDecoderCreateFn(d->backend, &track, sampleRate, channels, &audio) != PrStatus_Ok)
+    if (d->backend->sampleDecoderCreateFn(d->backend, &track, sampleRate, channels, nullptr, &audio) != PrStatus_Ok)
         return false;
     d->audio = audio;
     d->queue = prMediaAudioQueueCreate(sampleRate, channels, seconds);
@@ -347,7 +347,8 @@ PrMediaAudioChunk decoderAudioRead(PrMediaDecoder* decoder, float* samples, uint
 } // namespace
 
 PrStatus mediaSourceDecoderCreate(PrMediaCodec* codec, PrMediaSourceBuffer* PR_NONNULL const* PR_NONNULL buffers,
-        uint32_t count, PrMediaDecodeFlags decodes, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
+        uint32_t count, PrMediaDecodeFlags decodes, PrGpuDevice* PR_NULLABLE device,
+        PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
     *out = nullptr;
     SourceDecoder* d = allocZeroed<SourceDecoder>();
     d->backend = codec;
@@ -387,7 +388,7 @@ PrStatus mediaSourceDecoderCreate(PrMediaCodec* codec, PrMediaSourceBuffer* PR_N
     if (frames && d->videoBuffer != nullptr) {
         PrMediaTrackInfo track = prMediaSourceBufferTrack(d->videoBuffer, d->videoTrack);
         PrMediaSampleDecoder* video = nullptr;
-        if (codec->sampleDecoderCreateFn(codec, &track, 0, 0, &video) == PrStatus_Ok) {
+        if (codec->sampleDecoderCreateFn(codec, &track, 0, 0, device, &video) == PrStatus_Ok) {
             d->video = video;
             prThreadStart(&d->videoThread, [](void* context) { decodeVideo(static_cast<SourceDecoder*>(context)); }, d);
         }

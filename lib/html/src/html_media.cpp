@@ -532,6 +532,12 @@ void startAudio(HtmlMedia* media, const PrMediaInfo& info) {
     media->source = prAudioSourceCreate(mixer, read, media->decoder);
 }
 
+// Returns the device that draws the window's page, the device of its texture cache, which a video decodes on, or null.
+PrGpuDevice* PR_NULLABLE drawingDevice(const HtmlMedia* media) {
+    PrTextureCache* textures = media->window != nullptr ? media->window->textures : nullptr;
+    return textures != nullptr ? prTextureCacheDevice(textures) : nullptr;
+}
+
 // Makes the decoder of the element's media source from its active buffers, if it has none, and starts its audio.
 void openSourceDecoder(HtmlMedia* media) {
     PrMediaCodec* codec = media->window != nullptr ? media->window->mediaCodec : nullptr;
@@ -544,11 +550,11 @@ void openSourceDecoder(HtmlMedia* media) {
     PrMediaInfo info{};
     uint32_t used = count < 8 ? count : 8;
     // The element's decoder plays the audio, and its video decodes the frames.
-    if (prMediaDecoderCreateFromSource(codec, buffers, used, PrMediaDecodeFlag_Audio, &media->decoder, &info) !=
+    if (prMediaDecoderCreateFromSource(codec, buffers, used, PrMediaDecodeFlag_Audio, nullptr, &media->decoder, &info) !=
             PrStatus_Ok)
         return;
     if (media->element->tag == PrDomTag_Video)
-        media->video = prMediaVideoCreateFromSource(codec, buffers, used, &info);
+        media->video = prMediaVideoCreateFromSource(codec, buffers, used, &info, drawingDevice(media));
     startAudio(media, info);
     pictureChanged(media);
 }
@@ -558,10 +564,10 @@ bool resourceArrived(HtmlMedia* media, PrBlob* body) {
     PrMediaInfo info{};
     // The element's decoder plays the audio, and its video decodes the frames.
     if (codec == nullptr ||
-            prMediaDecoderCreate(codec, body, PrMediaDecodeFlag_Audio, &media->decoder, &info) != PrStatus_Ok)
+            prMediaDecoderCreate(codec, body, PrMediaDecodeFlag_Audio, nullptr, &media->decoder, &info) != PrStatus_Ok)
         return false;
     if (media->element->tag == PrDomTag_Video)
-        media->video = prMediaVideoCreate(codec, body, &info);
+        media->video = prMediaVideoCreate(codec, body, &info, drawingDevice(media));
     startAudio(media, info);
     media->duration = info.duration;
     queueEvent(media, "durationchange");

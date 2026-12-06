@@ -56,17 +56,19 @@ struct PrMediaSampleDecoder {
 // The function table of a codec backend, at the start of the backend's state. Each function implements the pr/media.h
 // function of the same name. A null `destroyFn` means that there is nothing to free.
 //
-// The sample functions decode the coded frames of media sources. A null `sampleDecoderCreateFn` means that the codec
-// cannot decode them. A null `supportsSourceTypeFn` means that the codec supports the same types for media sources as
-// for resources.
+// The sample functions decode the coded frames of media sources. A video track's sample decoder decodes on `device`
+// where it decodes on a GPU, as a resource's decoder does (prMediaDecoderCreate), and an audio track's is given none. A
+// null `sampleDecoderCreateFn` means that the codec cannot decode them. A null `supportsSourceTypeFn` means that the
+// codec supports the same types for media sources as for resources.
 struct PrMediaCodec {
     void (*PR_NULLABLE destroyFn)(PrMediaCodec* codec);
     PrMediaSupport (*supportsTypeFn)(PrMediaCodec* codec, PrStringView type);
     PrStatus (*decoderCreateFn)(PrMediaCodec* codec, PrBlob* blob, PrMediaDecodeFlags decodes,
-        PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info);
+        PrGpuDevice* PR_NULLABLE device, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info);
     PrMediaSupport (*PR_NULLABLE supportsSourceTypeFn)(PrMediaCodec* codec, PrStringView type);
     PrStatus (*PR_NULLABLE sampleDecoderCreateFn)(PrMediaCodec* codec, const PrMediaTrackInfo* track,
-        uint32_t sampleRate, uint32_t channels, PrMediaSampleDecoder* PR_NULLABLE* PR_NONNULL out);
+        uint32_t sampleRate, uint32_t channels, PrGpuDevice* PR_NULLABLE device,
+        PrMediaSampleDecoder* PR_NULLABLE* PR_NONNULL out);
 };
 
 #if defined(__cplusplus)

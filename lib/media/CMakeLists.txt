@@ -7,7 +7,7 @@ pr_library(media INCLUDE include
     src/media_source_decoder.cpp
     src/media_video.cpp
 )
-target_link_libraries(pr_media PUBLIC prax::core prax::texture PRIVATE prax::core_cpp prax::mime)
+target_link_libraries(pr_media PUBLIC prax::core prax::gpu prax::texture PRIVATE prax::core_cpp prax::mime)
 
 pr_backend(media builtin INCLUDE backends/builtin/include SOURCES backends/builtin/src/media_builtin.cpp
     LINK prax::mime)

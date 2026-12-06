@@ -702,7 +702,8 @@ void decoderAudioWait(PrMediaDecoder* decoder, uint32_t frames) {
     prMediaAudioQueueWait(static_cast<WindowsDecoder*>(decoder)->queue, frames);
 }
 
-PrStatus decoderCreate(PrMediaCodec*, PrBlob* blob, PrMediaDecodeFlags decodes,
+// Media Foundation's source reader decodes into memory, whatever device draws the frames.
+PrStatus decoderCreate(PrMediaCodec*, PrBlob* blob, PrMediaDecodeFlags decodes, PrGpuDevice* PR_NULLABLE,
         PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
     // The source reader reads a stream of its own, which holds a copy of the bytes.
     PrByteView bytes = prBlobBytes(blob);

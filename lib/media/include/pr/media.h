@@ -9,6 +9,7 @@
 #include "pr/base.h"
 #include "pr/blob.h"
 #include "pr/byte_view.h"
+#include "pr/gpu.h"
 #include "pr/media_segment.h"
 #include "pr/media_source.h"
 #include "pr/status.h"
@@ -97,12 +98,14 @@ enum {
 };
 typedef uint8_t PrMediaDecodeFlags;
 
-// Opens the resource in `blob`, and writes what it holds to `info`. The decoder decodes what `decodes` names of it. The
-// decoder retains the blob for as long as it reads it, or copies what it reads where its platform takes only bytes of
-// its own. Returns NotSupported if the codec does not read the resource, and InvalidData if the resource is corrupt. On
-// failure, `*out` is null.
+// Opens the resource in `blob`, and writes what it holds to `info`. The decoder decodes what `decodes` names of it.
+// `device` is the device that draws the frames, which a codec that decodes on a GPU decodes on, so that a frame's
+// picture provides a texture of it without a copy (PrMediaFrame::picture), or null for frames in memory. The decoder
+// retains the blob for as long as it reads it, or copies what it reads where its platform takes only bytes of its own.
+// Returns NotSupported if the codec does not read the resource, and InvalidData if the resource is corrupt. On failure,
+// `*out` is null.
 PrStatus prMediaDecoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecodeFlags decodes,
-    PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info);
+    PrGpuDevice* PR_NULLABLE device, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info);
 
 // Creates a decoder of the media source whose track buffers are `buffers`: the first video track among them, and the
 // first audio track. The decoder reads their frames as script appends them, on threads of its own, and decodes them
@@ -110,7 +113,8 @@ PrStatus prMediaDecoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecodeFl
 // decodes no frames and no audio. The buffers must outlive the decoder. Writes what the tracks hold to `info`, with a
 // duration of NaN.
 PrStatus prMediaDecoderCreateFromSource(PrMediaCodec* codec, PrMediaSourceBuffer* PR_NONNULL const* PR_NONNULL buffers,
-    uint32_t count, PrMediaDecodeFlags decodes, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info);
+    uint32_t count, PrMediaDecodeFlags decodes, PrGpuDevice* PR_NULLABLE device, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out,
+    PrMediaInfo* info);
 
 // Tells a decoder of a media source whether the source has ended (media-source-2/#end-of-stream-algorithm). Once it
 // has, the decoder's audio ends where the buffered audio does. Does nothing for any other decoder.
