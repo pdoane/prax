@@ -299,13 +299,18 @@ PrJsHeap* prJsHeapCreate(void) {
 }
 
 PrJsHeapLimits prJsHeapLimits(const PrJsHeap* heap) {
-    return PrJsHeapLimits{.maxStringLength = heap->maxStringLength, .nativeStackSize = heap->nativeStackSize};
+    return PrJsHeapLimits{
+        .maxStringLength = heap->maxStringLength,
+        .nativeStackSize = heap->nativeStackSize,
+        .maxRegexBacktrackBytes = heap->maxRegexBacktrackBytes,
+    };
 }
 
 void prJsHeapSetLimits(PrJsHeap* heap, const PrJsHeapLimits* limits) {
     PR_ASSERT(limits->maxStringLength <= kPrJsMaxStringLength);
     heap->maxStringLength = limits->maxStringLength;
     heap->nativeStackSize = limits->nativeStackSize;
+    heap->maxRegexBacktrackBytes = limits->maxRegexBacktrackBytes;
 }
 
 void prJsHeapDestroy(PrJsHeap* PR_NULLABLE heap) {

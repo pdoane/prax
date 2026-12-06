@@ -1,6 +1,6 @@
-// The vterm benchmark, which ./dev.sh bench vterm runs. It writes the same program output, the workloads of
-// vterm_workloads.h, to a terminal of each engine (vterm_engine.h): lib/vterm and libvterm. Both terminals have the
-// same extent and scrollback.
+// The vterm benchmark, which ./dev.sh bench vterm runs. It writes program output, the workloads of vterm_workloads.h,
+// to a terminal of lib/vterm, and, as the vterm comparison builds it (./dev.sh compare vterm), the same output to a
+// terminal of each other engine that it links (vterm_others.h). Every terminal has the same extent and scrollback.
 //
 // A measure writes a workload's bytes in chunks of 64 KiB, as the Studio terminal reads a program's output. The first
 // measured call warms up the terminal. The terminal's answers to the program are dropped. The resize workload measures
@@ -20,8 +20,8 @@
 #include "pr/assert.h"
 #include "pr/raw_string.h"
 
-#include "tools/bench/vterm_bench/libvterm_engine.h"
 #include "tools/bench/vterm_bench/prax_engine.h"
+#include "tools/bench/vterm_bench/vterm_others.h"
 #include "tools/bench/vterm_bench/vterm_workloads.h"
 #include "tools/harness/harness.h"
 
@@ -173,7 +173,8 @@ int main(int argc, char** argv) {
     // The first engine is lib/vterm, whose screens the other engines' screens are compared with.
     std::vector<std::unique_ptr<Engine>> engines;
     engines.push_back(makePrax());
-    engines.push_back(makeLibvterm());
+    for (std::unique_ptr<Engine>& other : otherEngines())
+        engines.push_back(std::move(other));
     Engine& prax = *engines[0];
 
     std::vector<const char*> names;

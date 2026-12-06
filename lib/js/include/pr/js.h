@@ -128,12 +128,14 @@ PrJsValue prJsBigIntFromUint64(PrJsHeap* heap, uint64_t value);
 PrJsHeap* prJsHeapCreate(void);
 
 // What script may take of a heap's host, past which what would take more throws a RangeError: the most units that a
-// string that script makes holds, at most kPrJsMaxStringLength, and the bytes of native stack that the calls of script
-// may use together, which the stack of each thread that runs the heap's script must hold, with room for native code
-// past them. A host lowers them where memory or stack is scarce, and a test does to reach them at once.
+// string that script makes holds, at most kPrJsMaxStringLength, the bytes of native stack that the calls of script may
+// use together, which the stack of each thread that runs the heap's script must hold, with room for native code past
+// them, and the bytes that a regular expression's search may keep to go back to. A host lowers them where memory or
+// stack is scarce, and a test does to reach them at once.
 typedef struct PrJsHeapLimits {
     uint32_t maxStringLength;
     size_t nativeStackSize;
+    size_t maxRegexBacktrackBytes;
 } PrJsHeapLimits;
 
 // The heap's limits, which are the platform's until the host sets them.

@@ -87,6 +87,12 @@ struct TreeSitterLanguage : PrSyntaxLanguage {
     PrRawString ownNamePattern;
     OwnedNames ownMediaTypes;
     const TSLanguage* grammar;
+
+    // The queries, and their sources, which compile when a tree first parses the language, itself or as an injection
+    // (prepared): compiling them takes long, and a registry holds many languages that a program may never parse.
+    PrRawString highlightsSource;
+    PrRawString injectionsSource;
+    bool compiled;
     TreeSitterQuery highlights;
     TreeSitterQuery injections;
 };
@@ -560,6 +566,9 @@ void addCaptures(TreeSitterTree* h, const TreeSitterLanguage* language, TSNode r
 
 bool isTreeSitter(const PrSyntaxLanguage* language);
 
+// Returns the tree-sitter language, with its queries compiled.
+const TreeSitterLanguage* prepared(const PrSyntaxLanguage* language);
+
 // The deepest that injections nest, as a script in an HTML block in Markdown's inline text in a Markdown block.
 constexpr uint8_t kMaxInjectionDepth = 4;
 
@@ -719,7 +728,7 @@ const TreeSitterLanguage* PR_NULLABLE injectedLanguageOf(TreeSitterTree* h, cons
     prRawStringReset(&fromText);
     if (language == nullptr || !isTreeSitter(language))
         return nullptr;
-    return static_cast<const TreeSitterLanguage*>(language);
+    return prepared(language);
 }
 
 // Parses afresh each document that the injections of `host` in `root` hand to another tree-sitter language of the
@@ -954,7 +963,7 @@ PrSyntaxTree* treeCreate(const PrSyntaxLanguage* language, PrSyntaxRegistry* reg
     h->updateFn = treeUpdate;
     h->spansFn = treeSpans;
     h->pendingFn = treePending;
-    h->language = static_cast<const TreeSitterLanguage*>(language);
+    h->language = prepared(language);
     h->registry = registry;
     h->buffer = buffer;
     h->stream = prTextEditStreamCreate(buffer);
@@ -962,6 +971,16 @@ PrSyntaxTree* treeCreate(const PrSyntaxLanguage* language, PrSyntaxRegistry* reg
     ts_parser_set_language(h->parser, h->language->grammar);
     h->cursor = ts_query_cursor_new();
     return h;
+}
+
+const TreeSitterLanguage* prepared(const PrSyntaxLanguage* language) {
+    TreeSitterLanguage* l = const_cast<TreeSitterLanguage*>(static_cast<const TreeSitterLanguage*>(language));
+    if (!l->compiled) {
+        compileQuery(l->highlights, l->grammar, prRawStringView(&l->highlightsSource));
+        compileQuery(l->injections, l->grammar, prRawStringView(&l->injectionsSource));
+        l->compiled = true;
+    }
+    return l;
 }
 
 bool isTreeSitter(const PrSyntaxLanguage* language) {
@@ -986,8 +1005,8 @@ const PrSyntaxLanguage* prSyntaxTreeSitterLanguageCreate(const PrSyntaxTreeSitte
     l->mediaTypeCount = l->ownMediaTypes.views.count;
     l->create = treeCreate;
     l->grammar = static_cast<const TSLanguage*>(desc->grammar);
-    compileQuery(l->highlights, l->grammar, desc->highlights);
-    compileQuery(l->injections, l->grammar, desc->injections);
+    l->highlightsSource = prRawStringCopy(desc->highlights);
+    l->injectionsSource = prRawStringCopy(desc->injections);
     return l;
 }
 
@@ -997,6 +1016,8 @@ void prSyntaxTreeSitterLanguageDestroy(const PrSyntaxLanguage* PR_NULLABLE langu
     TreeSitterLanguage* l = const_cast<TreeSitterLanguage*>(static_cast<const TreeSitterLanguage*>(language));
     resetQuery(l->highlights);
     resetQuery(l->injections);
+    prRawStringReset(&l->highlightsSource);
+    prRawStringReset(&l->injectionsSource);
     prRawStringReset(&l->ownName);
     prRawStringReset(&l->ownNamePattern);
     l->ownMediaTypes.reset();

@@ -1,6 +1,7 @@
 // The built-in codec's WebP images: what lib/webp's adapter reports of them, and how they read through a decoder.
 
 #include "pr/array.h"
+#include "pr/checksum.h"
 #include "pr/mem.h"
 
 #include "tools/harness/image_test.h"
@@ -90,7 +91,7 @@ TEST_CASE("an animated webp reads its frames through a decoder, in any order") {
         CAPTURE(frame);
         prMemFill(pixels.data(), 0xCD, pixels.count());
         REQUIRE(animationFrame(animation, frame, pixels.data(), pixels.count()));
-        CHECK(pixels.span() == vector.frames[frame]);
+        CHECK(prCrc32Update(0, PrByteView{pixels.data(), pixels.count()}) == vector.frames[frame]);
     }
     CHECK(!animationFrame(animation, 3, pixels.data(), pixels.count()));
     animationClose(animation);

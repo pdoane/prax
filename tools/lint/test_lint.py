@@ -791,17 +791,6 @@ class BackendIncludes(unittest.TestCase):
         self.assertIsNone(lint.backend_of(os.path.join(lint.ROOT, 'lib/draw/src/draw_list.cpp')))
         self.assertIsNone(lint.backend_of(os.path.join(lint.ROOT, 'lib/dom/src/dom.cpp')))
 
-    def test_comparisons_follow_the_rules_of_backends(self):
-        path = os.path.join(lint.ROOT, 'lib/draw/comparisons/blend2d/src/draw_blend2d.cpp')
-        self.assertEqual(lint.backend_of(path), 'lib/draw/comparisons/blend2d')
-        self.assertEqual(lint.backend_file_prefix(lint.backend_of(path)), 'draw_blend2d')
-        report = lint.Report()
-        lint.check_backend_includes(report, path, '#include "pr/draw.h"\n'
-                                                  '#include "draw/comparisons/blend2d/src/x.h"\n'
-                                                  '#include "draw/src/list_data.h"\n')
-        self.assertEqual([rule for _, _, rule, _ in report.problems], ['backend-include'])
-        self.assertNotIn(lint.backend_of(path).split('/')[-1], lint.OWN_BACKENDS)
-
 
 class SpecFree(unittest.TestCase):
     def test_spec_free_libraries_name_no_spec(self):
@@ -1511,7 +1500,6 @@ class SharedIncludes(unittest.TestCase):
     def test_only_an_interfaces_backends_include_what_they_share(self):
         include = '#include "pr/draw_shared_atlas.h"\n'
         self.assertEqual(self.problems('lib/draw/backends/fragment/src/draw_fragment.cpp', include), [])
-        self.assertEqual(self.problems('lib/draw/comparisons/blend2d/src/draw_blend2d.cpp', include), [])
         self.assertEqual(self.problems('lib/layout/src/layout_paint.cpp', include),
                          ["pr/draw_shared_atlas.h is shared by the backends of lib/draw, and only they include it"])
 

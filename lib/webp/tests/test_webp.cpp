@@ -2,6 +2,7 @@
 // libwebp decodes them to; and files that break the format or the limits, which are refused.
 
 #include "pr/array.h"
+#include "pr/checksum.h"
 #include "pr/mem.h"
 #include "pr/span.h"
 #include "pr/string_ops.h"
@@ -82,10 +83,12 @@ PrStatus readAll(Span<const uint8_t> bytes, Array<uint8_t>* out) {
     return status == PrStatus_Ok ? opened : status;
 }
 
-Array<uint8_t> expected(const Vector& vector) {
-    Array<uint8_t> out;
-    for (uint32_t frame = 0; frame < vector.durations.count(); ++frame)
-        out.append(vector.frames[frame]);
+// Returns the CRC-32 of each frame of `pixels`, which holds a vector's frames one after another.
+Array<uint32_t> frameChecksums(const Vector& vector, Span<const uint8_t> pixels) {
+    Array<uint32_t> out;
+    const size_t frame = size_t(vector.width) * vector.height * 4;
+    for (size_t at = 0; at + frame <= pixels.count(); at += frame)
+        out.push(prCrc32Update(0, PrByteView{pixels.data() + at, frame}));
     return out;
 }
 
@@ -100,7 +103,8 @@ TEST_CASE("webp files decode to libwebp's pixels") {
         CAPTURE(vector.name);
         Array<uint8_t> pixels;
         REQUIRE(readAll(vector.bytes, &pixels) == PrStatus_Ok);
-        CHECK(pixels == expected(vector));
+        CHECK(pixels.count() == size_t(vector.width) * vector.height * 4 * vector.frames.count());
+        CHECK(frameChecksums(vector, pixels.span()).span() == vector.frames);
     }
 }
 
@@ -115,7 +119,7 @@ TEST_CASE("a webp's size, alpha, metadata and frames are its chunks'") {
         CHECK(info.extent.y == vector.height);
         CHECK(info.alpha == vector.alpha);
         CHECK(info.frameCount == vector.durations.count());
-        CHECK(info.animated == (PrStringView(vector.name) == "animation"));
+        CHECK(info.animated == prStringStartsWith(vector.name, "animation"));
         if (PrStringView(vector.name) != "extended metadata") {
             CHECK(info.profile.size == 0);
             CHECK(info.exif.size == 0);
@@ -154,7 +158,7 @@ TEST_CASE("an animated webp composes its frames in order, and again from the sta
         prMemFill(pixels.data(), 0xCD, pixels.count());
         REQUIRE(prWebpDecoderRead(decoder, frame, PrPixels{pixels.data(), vector.width * 4, info.extent}) ==
             PrStatus_Ok);
-        CHECK(pixels.span() == vector.frames[frame]);
+        CHECK(prCrc32Update(0, PrByteView{pixels.data(), pixels.count()}) == vector.frames[frame]);
     }
     prWebpDecoderDestroy(decoder);
 }

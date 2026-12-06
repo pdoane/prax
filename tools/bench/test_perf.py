@@ -36,27 +36,6 @@ class MeasuresTest(unittest.TestCase):
         run = results([{"name": "case", "time": 1, "counts": {"time": counts(30)}}], engine="prax (C)")
         self.assertEqual(list(perf.measures(run)), ["case (C)"])
 
-    def test_another_engines_measures_are_named_by_it(self):
-        row = {"name": "tree cold", "time": 1, "boxes": 4, "counts": {"time": counts(30)}}
-        run = results([dict(row, shape={"laidOut": 4, "reused": 0, "measured": 0})])
-        run["engines"]["yoga"] = [dict(row, counts={"time": counts(60)}, shape={"laidOut": 4})]
-        self.assertEqual(set(perf.measures(run)), {"tree cold", "tree cold (yoga)"})
-        output = io.StringIO()
-        with redirect_stdout(output):
-            perf.print_engines(run)
-        self.assertRegex(output.getvalue(), r"tree cold\s+30\s+60\s+2\.00\s+2\.00\s+1ms\s+1ms\s+4/0/0\s+4/-/-")
-
-    def test_rows_of_bytes_show_their_throughput_and_screens_their_agreement(self):
-        row = {"name": "flood", "bytes": 1 << 20, "time": 10, "counts": {"time": dict(counts(100), time=10)}}
-        run = results([row])
-        run["engines"]["libvterm"] = [dict(row, time=100, counts={"time": dict(counts(700), time=100)}, rows=40,
-                                           sameRows=38)]
-        output = io.StringIO()
-        with redirect_stdout(output):
-            perf.print_engines(run)
-        self.assertRegex(output.getvalue(), r"flood\s+100\s+700\s+7\.00\s+\S+\s+10ms\s+100ms\s+100\s+10\s+38/40")
-        self.assertNotIn("work", output.getvalue())
-
 
 class ChangeTest(unittest.TestCase):
     def test_a_change_past_the_threshold_is_one(self):

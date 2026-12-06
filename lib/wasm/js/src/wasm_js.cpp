@@ -320,8 +320,7 @@ bool askInterrupt(void* PR_NULLABLE context) {
     return prJsHeapAskInterrupt(static_cast<WasmAgent*>(context)->heap);
 }
 
-WasmAgent* agentOf(PrJsRealm* realm) {
-    PrJsHeap* heap = prJsRealmHeap(realm);
+WasmAgent* agentOf(PrJsHeap* heap) {
     WasmAgent* agent = static_cast<WasmAgent*>(prJsHeapData(heap, &kAgentKey));
     if (agent != nullptr)
         return agent;
@@ -346,6 +345,10 @@ WasmAgent* agentOf(PrJsRealm* realm) {
     prWasmEngineRelease(engine);
     prJsHeapSetData(heap, &kAgentKey, agent, destroyAgent, traceAgent);
     return agent;
+}
+
+WasmAgent* agentOf(PrJsRealm* realm) {
+    return agentOf(prJsRealmHeap(realm));
 }
 
 PrWasmStore* storeOf(PrJsRealm* realm) {
@@ -2903,4 +2906,8 @@ void prWasmJsBind(PrJsRealm* realm) {
 
     prJsObjectDefine(heap, prJsRealmGlobal(realm), "WebAssembly", prJsObjectValue(ns), PrJsAttribute_Hidden);
     prJsScopeEnd(heap, scope);
+}
+
+PrWasmStore* prWasmJsStore(PrJsHeap* heap) {
+    return agentOf(heap)->store;
 }

@@ -18,6 +18,9 @@ extern "C" {
 // long as the heap.
 void prWasmJsBind(PrJsRealm* realm);
 
+// The store of the heap's agent, which its realms' modules are instantiated in, so that the host can set its limits.
+PrWasmStore* prWasmJsStore(PrJsHeap* heap);
+
 #if defined(__cplusplus)
 }
 #endif

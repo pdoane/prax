@@ -1,5 +1,5 @@
-// The flex benchmark, which ./dev.sh bench flex runs. It lays out the same trees in lib/layout, Yoga and, where the
-// build has Cargo, Taffy.
+// The flex benchmark, which ./dev.sh bench flex runs. It lays out trees in lib/layout, and, as the flex comparison
+// builds it (./dev.sh compare flex), the same trees in the other engines that it links (otherEngines).
 //
 // The trees are those of Taffy's own flexbox benchmarks (benches/benches/flexbox.rs in Taffy), generated here from this
 // harness's own seed, so they have the shapes and styles of Taffy's trees but not their exact sizes. Every engine lays
@@ -29,9 +29,8 @@
 #include "pr/random.h"
 
 #include "tools/bench/flex_bench/flex_engine.h"
+#include "tools/bench/flex_bench/flex_others.h"
 #include "tools/bench/flex_bench/prax_engine.h"
-#include "tools/bench/flex_bench/taffy_engine.h"
-#include "tools/bench/flex_bench/yoga_engine.h"
 #include "tools/harness/harness.h"
 
 #include <cmath>
@@ -793,10 +792,8 @@ int main(int argc, char** argv) {
     }
     std::vector<std::unique_ptr<Engine>> engines;
     engines.push_back(makePrax());
-    engines.push_back(makeYoga());
-#if PR_FLEX_BENCH_TAFFY
-    engines.push_back(makeTaffy());
-#endif
+    for (std::unique_ptr<Engine>& other : otherEngines())
+        engines.push_back(std::move(other));
 
     if (html < 0)
         printf("[");

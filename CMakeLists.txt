@@ -1,4 +1,4 @@
-# The consumer minimum (README.md, CMake versions). shader_library.cmake and tools/package state it too.
+# The minimum (README.md, CMake version). shader_library.cmake, tools/package and compare state it too.
 cmake_minimum_required(VERSION 3.28)
 # Where Prax is built on its own, Apple builds target Apple Silicon and the oldest macOS or iOS that Prax runs on, which
 # share a version. A build that includes Prax chooses its own, and Prax checks them below. These precede project(), which
@@ -75,18 +75,13 @@ endif()
 
 # What the build makes. By default it makes the libraries, and installs them where Prax is built on its own. A
 # development build (./dev.sh) adds their tests and what the tests drive, with warnings as errors, and by default the
-# tools that check and measure them with the comparisons (PR_TOOLS).
-option(PR_DEVELOP "Build the tests, and by default the tools and the comparisons, with warnings as errors" OFF)
-# The development minimum (README.md, CMake versions).
-if (PR_DEVELOP AND CMAKE_VERSION VERSION_LESS 4.0)
-    message(FATAL_ERROR "A development build needs CMake 4.0 or newer, and this is CMake ${CMAKE_VERSION}")
-endif()
+# tools that check and measure them (PR_TOOLS). Prax beside other implementations is a project of its own (compare/).
+option(PR_DEVELOP "Build the tests, and by default the tools, with warnings as errors" OFF)
 # The tools of a development build that run beside the tests: the suites' harnesses, the viewer, the benchmarks, the
-# browsers' hosts and the pages' checks, with the implementations that they compare the engine with. Without them a
-# development build has the tests and what the tests drive, as the builds for the web and for UIKit's platforms do,
-# and fetches none of the comparisons.
+# browsers' hosts and the pages' checks. Without them a development build has the tests and what the tests drive, as
+# the builds for the web and for UIKit's platforms do.
 include(CMakeDependentOption)
-cmake_dependent_option(PR_TOOLS "Build the development tools and the comparisons" ON
+cmake_dependent_option(PR_TOOLS "Build the development tools" ON
     "PR_DEVELOP;NOT EMSCRIPTEN;NOT PR_UIKIT" OFF)
 option(PR_EXAMPLES "Build the examples" OFF)
 option(PR_APPS "Build the apps" OFF)
@@ -365,12 +360,11 @@ if (PR_DEVELOP)
     include(cmake/test_data.cmake)
     # The runners, the tests' servers and the tools' tests are Python.
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    # Its build predates CMake's current policies.
-    block(SCOPE_FOR VARIABLES)
-        set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
-        pr_dependency_available(doctest)
-    endblock()
-    pr_third_party_directory(${doctest_SOURCE_DIR})
+    # The test framework, whose header every test includes by its path under the checkout (doctest/doctest.h).
+    pr_dependency_available(doctest)
+    add_library(doctest INTERFACE)
+    add_library(doctest::doctest ALIAS doctest)
+    target_include_directories(doctest SYSTEM INTERFACE ${doctest_SOURCE_DIR})
 endif()
 
 add_subdirectory(lib)

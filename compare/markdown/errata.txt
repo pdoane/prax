@@ -1,0 +1,12 @@
+# Files in which lib/markdown is right and cmark-gfm is wrong. An entry lists its files, a path from the checkout's root
+# per line, followed by the indented reason (compare/errata.py).
+
+third_party/downloads/cmark_gfm-src/bench/samples/inline-em-nested.md
+third_party/downloads/slang-src/share/doc/slang/generated/tests/design/target-pipelines/hlsl/_prompt.md
+third_party/wpt/docs/writing-tests/python-handlers/index.md
+    Strong emphasis nested in strong emphasis, as in `**a **b** c**` or `**Note on __init__ files**`. Both parse the
+    nesting, but cmark-gfm's HTML renderer leaves out the tags of strong emphasis whose parent is strong emphasis
+    (src/html.c). CommonMark writes both elements (commonmark/#emphasis-and-strong-emphasis).
+third_party/downloads/cmark_gfm-src/bench/samples/inline-entity.md
+    `&#98765432;` has eight digits, and a decimal numeric character reference has at most seven
+    (commonmark/#entity-and-numeric-character-references), so it is text. cmark-gfm decodes it as U+FFFD.

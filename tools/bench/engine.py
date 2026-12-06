@@ -103,8 +103,7 @@ def flex_options(parser):
 
 
 def flex(args):
-    """Each row is one engine's measure of a tree, filed under the engine that measured it. lib/layout's rows are filed
-    as prax, beside the rows of Yoga and Taffy."""
+    """Each row is lib/layout's measure of a tree, filed as prax."""
     return by_engine(args, "flex_bench", args.trees), []
 
 
@@ -116,8 +115,7 @@ def vterm_options(parser):
 
 
 def vterm(args):
-    """Runs vterm_bench and groups its rows by engine. Each row is one engine's measure of a workload. The rows of
-    lib/vterm are filed as prax, beside those of libvterm."""
+    """Runs vterm_bench. Each row is lib/vterm's measure of a workload, filed as prax."""
     return by_engine(args, "vterm_bench", args.workloads), []
 
 
@@ -296,11 +294,26 @@ def image_decode(args):
 # ----------------------------------------------------------------------------------------------------------------------
 # exr
 
-# The images of OpenEXR's test images that the exr benchmark writes again in each compression, and the compressions,
-# by the names that the harness reads.
+# The images of OpenEXR's test images that the exr benchmark decodes, written again in scan lines in each compression
+# by OpenEXR's encoder, which ./dev.sh compare exr keeps in the stream cache, and the compressions, by the names that
+# the harnesses read.
 EXR_IMAGES = os.path.join(common.ROOT, "third_party", "openexr-images")
 EXR_SOURCES = ("ScanLines/Desk.exr", "ScanLines/StillLife.exr", "ScanLines/Tree.exr", "ScanLines/Cannon.exr")
 EXR_COMPRESSIONS = ("none", "rle", "zips", "zip", "piz", "pxr24", "b44", "b44a", "dwaa", "dwab")
+EXR_STREAMS = os.path.join(common.ROOT, "perf", "exr-streams")
+
+
+def exr_files(cases=()):
+    """Returns the paths of the benchmark's files, those of `cases` if any are named: each source in each compression,
+    in the stream cache, whether it is there or not."""
+    paths = []
+    for source in EXR_SOURCES:
+        stem = os.path.splitext(os.path.basename(source))[0]
+        for compression in EXR_COMPRESSIONS:
+            path = os.path.join(EXR_STREAMS, "%s.%s.scanlines.exr" % (stem, compression))
+            if not cases or any(word in os.path.basename(path) for word in cases):
+                paths.append(path)
+    return paths
 
 
 def exr_options(parser):
@@ -308,38 +321,13 @@ def exr_options(parser):
 
 
 def exr(args):
-    """Runs exr_compare over each image in each compression and groups its rows by engine: lib/exr's filed as prax,
-    beside OpenEXR's core library's, filed as openexr. Each row is one engine's cost of decoding one file. The files are
-    written by OpenEXR's encoder under the build, once, from OpenEXR's test images."""
-    harness = common.binary(args.bin, "exr_compare")
-    cache = os.path.join(args.bin, "exr_streams")
-    os.makedirs(cache, exist_ok=True)
-    sources = [os.path.join(EXR_IMAGES, source) for source in EXR_SOURCES]
-    if not all(os.path.exists(source) for source in sources):
-        sys.exit("OpenEXR's test images are missing; run ./dev.sh fetch openexr_images")
-    paths = []
-    for source in sources:
-        stem = os.path.splitext(os.path.basename(source))[0]
-        for compression in EXR_COMPRESSIONS:
-            path = os.path.join(cache, "%s.%s.scanlines.exr" % (stem, compression))
-            if not os.path.exists(path):
-                subprocess.run([harness, "--encode", compression, "scanlines", source, path], check=True)
-            if not args.cases or any(word in os.path.basename(path) for word in args.cases):
-                paths.append(path)
-    return by_engine(args, "exr_compare", ["--bench"] + paths), sources
-
-
-# ----------------------------------------------------------------------------------------------------------------------
-# numbers
-
-def numbers_options(parser):
-    parser.add_argument("cases", nargs="*", help="cases by the start of the name, as format f64; every case by default")
-
-
-def numbers(args):
-    """Runs number_bench and groups its rows by engine. Each row is one engine's cost of one conversion in a case:
-    lib/core's rows are filed as prax, beside those of the standard library's <charconv>, filed as std."""
-    return by_engine(args, "number_bench", args.cases), []
+    """Runs exr_check over each image in each compression that the stream cache holds. Each row is lib/exr's cost of
+    decoding one file, filed as prax."""
+    paths = [path for path in exr_files(args.cases) if os.path.exists(path)]
+    missing = len(exr_files(args.cases)) - len(paths)
+    if missing:
+        print("%d files are not in the stream cache; ./dev.sh compare exr writes them" % missing, file=sys.stderr)
+    return by_engine(args, "exr_check", ["--bench"] + paths), paths
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -366,16 +354,6 @@ def js(args):
     return by_engine(args, "js_bench", scripts), scripts
 
 
-def wasm_engines_options(parser):
-    parser.add_argument("cases", nargs="*", help="cases by the start of the name, as integer; every case by default")
-
-
-def wasm_engines(args):
-    """Runs wasm_bench and groups its rows by engine. Each row is one engine's cost of one call of a module's run(n):
-    lib/wasm's rows are filed as prax, beside wasm3's, filed as wasm3."""
-    return by_engine(args, "wasm_bench", args.cases), []
-
-
 # ----------------------------------------------------------------------------------------------------------------------
 # compress
 
@@ -392,38 +370,28 @@ def compress_options(parser):
                         "default")
 
 
+# The streams that the reference encoders write of the inputs, which ./dev.sh compare compress keeps for the
+# benchmark's decode cases: the format's reference encoders write streams that lib/compress does not, and a stream
+# written once decodes the same in every run.
+COMPRESS_STREAMS = os.path.join(common.ROOT, "perf", "compress-streams")
+
+
 def compress(args):
-    """Runs compress_bench and groups its rows by engine. Each row is one engine's cost of decoding one stream:
-    lib/compress's rows are filed as prax, beside those of each format's reference library, filed as zlib, brotli and
-    zstd, and of Apple's libcompression, filed as apple, on Apple's platforms."""
+    """Runs compress_bench over the inputs and the reference encoders' streams of them (COMPRESS_STREAMS). Each row is
+    lib/compress's cost of decoding one stream, filed as prax."""
     inputs = [arg for path in COMPRESS_INPUTS for arg in ("--input", path)]
-    return by_engine(args, "compress_bench", inputs + ["--small", str(COMPRESS_SMALL)] + args.cases), []
+    return by_engine(args, "compress_bench", inputs + ["--small", str(COMPRESS_SMALL), "--streams", COMPRESS_STREAMS]
+                     + args.cases), []
 
 
-# The Silesia corpus, which the corpus benchmark encodes and decodes, and where it keeps the reference encoders' streams
-# between runs: under the build, since they are what that build's references wrote.
+# The Silesia corpus, which the corpus benchmark encodes and decodes.
 SILESIA = os.path.join(common.ROOT, "third_party", "silesia")
 
 
 def compress_corpus(args):
-    """Runs compress_bench over the Silesia corpus, encoding as well as decoding, and groups its rows by engine as
-    compress does. The rows named "all <case>" are each engine's totals over the corpus."""
+    """Runs compress_bench over the Silesia corpus, encoding as well as decoding, as compress does. The rows named
+    "all <case>" are the totals over the corpus."""
     from tools.fetch import checkouts
     paths = [os.path.join(SILESIA, name) for name in checkouts.SILESIA_FILES]
-    cache = os.path.join(args.bin, "compress_streams")
-    os.makedirs(cache, exist_ok=True)
     inputs = [arg for path in paths for arg in ("--input", path)]
-    return by_engine(args, "compress_bench", inputs + ["--encode", "--cache", cache] + args.cases), paths
-
-
-# ----------------------------------------------------------------------------------------------------------------------
-# format
-
-def format_options(parser):
-    parser.add_argument("cases", nargs="*", help="cases by the start of the name, as buffer float; every case by default")
-
-
-def format_strings(args):
-    """Each row is one engine's cost of one call in a case: pr/format.h's rows are filed as prax, beside those of the
-    standard library's <format>, filed as std."""
-    return by_engine(args, "format_bench", args.cases), []
+    return by_engine(args, "compress_bench", inputs + ["--encode", "--streams", COMPRESS_STREAMS] + args.cases), paths

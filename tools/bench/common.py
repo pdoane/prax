@@ -128,11 +128,11 @@ def captures(directory):
 # Formatting
 
 
-def text_table(header, lines):
-    """Returns rows of cells laid out in columns, each as wide as its widest cell. The first column is left-aligned, and
-    the others are right-aligned."""
+def text_table(header, lines, left=1):
+    """Returns rows of cells laid out in columns, each as wide as its widest cell. The first `left` columns are
+    left-aligned, and the others are right-aligned."""
     widths = [max(len(line[i]) for line in [header] + lines) for i in range(len(header))]
-    return "\n".join("  ".join(cell.ljust(widths[i]) if i == 0 else cell.rjust(widths[i])
+    return "\n".join("  ".join(cell.ljust(widths[i]) if i < left else cell.rjust(widths[i])
                                for i, cell in enumerate(line)).rstrip()
                      for line in [header] + lines)
 

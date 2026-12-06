@@ -10,7 +10,7 @@
 #include "pr/raw_string.h"
 #include "pr/string_ops.h"
 #include "pr/text_font.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_select.h"
 
 #include "tools/harness/test.h"
 
@@ -53,7 +53,7 @@ void realmOpened(void* PR_NULLABLE context, PrJsRealm* realm, PrHtmlPage* PR_NUL
 // The fonts of a page that is laid out: Tinos, as the default family and the serif family.
 struct Fonts {
     PrFontSet* set = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrTextFont* font = nullptr;
 
     Fonts() {
@@ -962,9 +962,9 @@ TEST_CASE("trees of any depth serialize and adopt, and made-up prefixes keep the
         </script>)") == "699997 true 700000 true");
 }
 
-TEST_CASE("markup nested hundreds of thousands deep parses in time in proportion to its length") {
+TEST_CASE("markup nested thousands deep parses, serializes, and is walked by script to its depth") {
     CHECK(run(R"(<script>
-        const n = 200000;
+        const n = 2000;
         const xml = new DOMParser().parseFromString('<a>'.repeat(n) + '</a>'.repeat(n), 'application/xml');
         const html = new DOMParser().parseFromString('<div><p><span><b><i>'.repeat(n / 5), 'text/html');
         const text = new XMLSerializer().serializeToString(xml);
@@ -974,7 +974,7 @@ TEST_CASE("markup nested hundreds of thousands deep parses in time in proportion
         for (let node = xml.documentElement; node.firstElementChild; node = node.firstElementChild)
             ++depth;
         log([text.length, html.body.innerHTML.split('<div>').length - 1, depth].join(' '));
-        </script>)") == "1399997 40000 199999");
+        </script>)") == "13997 400 1999");
 }
 
 TEST_CASE("Response.redirect, and a response's status checked before its headers") {

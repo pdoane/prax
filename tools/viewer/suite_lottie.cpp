@@ -1,11 +1,12 @@
 // The Lottie corpora that dev.sh fetches, as one collection each (suite_lottie.h). Each holds every animation in its
 // corpus, drawn as its suite renders it (suites/<suite>/render.txt), beside the players: first the reference that its
 // suite compares the engine with (tools/suite/reftest.py), then the other players. lottie-web, Skottie and dotLottie's
-// player play in the browser (tools/suite/lottie), rlottie in process, and lottie-ios's renders are the snapshots of
-// its tests.
+// player play in the browser (tools/suite/lottie), and rlottie's renders and lottie-ios's are stills: the references
+// that ./dev.sh compare lottie captures with rlottie, and the snapshots of lottie-ios's tests.
 
 #include "tools/viewer/suite_lottie.h"
 
+#include "pr/count_of.h"
 #include "pr/json.h"
 
 #include "tools/viewer/source_lottie.h"
@@ -14,6 +15,8 @@
 #include <map>
 
 namespace viewer {
+
+using namespace pr;
 
 namespace {
 
@@ -114,6 +117,38 @@ std::vector<Reference> lottieIosReferences(const fs::path& path, const fs::path&
     return references;
 }
 
+// The frames of an animation that the Lottie suites compare, as fractions of its length (tools/suite/reftest.py).
+constexpr double kSuiteFractions[] = {0, 0.25, 0.5, 0.75};
+
+// Returns rlottie's renders of the animation at `path` under `root`, as the references of the rlottie suite that
+// ./dev.sh compare lottie captured, at each frame that the suite compares, or none if they were not captured.
+std::vector<Reference> rlottieReferences(const fs::path& path, const fs::path& root) {
+    fs::path captures = fs::path(kThirdParty) / "lottie-references" / "rlottie";
+    std::error_code error;
+    fs::path newest;
+    fs::file_time_type newestTime{};
+    for (fs::directory_iterator it(captures, error), end; !error && it != end; it.increment(error)) {
+        if (it->is_directory() && (newest.empty() || it->last_write_time() > newestTime)) {
+            newest = it->path();
+            newestTime = it->last_write_time();
+        }
+    }
+    Timing timing = timingOf(path);
+    if (newest.empty() || !(timing.rate > 0))
+        return {};
+    double length = std::max(timing.length, 0.0) / timing.rate;
+    std::string relative = fs::relative(path, root).string();
+    std::vector<std::pair<double, fs::path>> shots;
+    for (size_t i = 0; i < countOf(kSuiteFractions); ++i) {
+        fs::path shot = newest / (relative + "@" + std::to_string(i) + ".png");
+        if (fs::exists(shot))
+            shots.emplace_back(std::round(kSuiteFractions[i] * std::max(timing.length, 0.0)) / timing.rate, shot);
+    }
+    if (shots.empty())
+        return {};
+    return {Reference{"rlottie", Source{.path = snapshotPage(shots, length)}}};
+}
+
 // Returns the player's references of the animation, or none if the player is not fetched.
 std::vector<Reference> referencesOf(Player player, const fs::path& path, const fs::path& root) {
     fs::path thirdParty = kThirdParty;
@@ -131,7 +166,7 @@ std::vector<Reference> referencesOf(Player player, const fs::path& path, const f
                 return {Reference{"dotLottie", {}, lottiePlayerUrl("dotlottie.html", path)}};
             break;
         case Player_Rlottie:
-            return {Reference{"rlottie", Source{.type = SourceType_Rlottie, .path = path}}};
+            return rlottieReferences(path, root);
         case Player_LottieIos:
             return lottieIosReferences(path, root);
     }

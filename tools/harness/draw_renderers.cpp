@@ -1,21 +1,15 @@
-// The renderers of lib/draw and its comparisons, in their configurations (draw_renderers.h).
+// The renderers of lib/draw, in their configurations (draw_renderers.h).
 
 #include "tools/harness/draw_renderers.h"
 
 #include "pr/compress_select.h"
-#include "pr/draw_blend2d.h"
 #include "pr/draw_cpu.h"
 #include "pr/draw_fragment.h"
 #include "pr/draw_fragment_reference.h"
-#include "pr/draw_imgui.h"
 #include "pr/draw_triangles.h"
 #include "pr/gpu_memory.h"
 #include "pr/image_select.h"
 #include "pr/svg_glyph.h"
-
-#if defined(__APPLE__)
-#include "pr/draw_coregraphics.h"
-#endif
 
 #include <cstring>
 #include <vector>
@@ -60,8 +54,6 @@ std::vector<RendererConfig> createConfigs(PrGpuDevice* PR_NULLABLE device, PrTex
     deviceTextures = device != nullptr ? cacheOn(device, pack) : nullptr;
     PrDrawCpuOptions cpu = prDrawCpuOptionsDefault();
     cpu.glyphDecoder = glyphDecoder(memoryTextures);
-    PrDrawBlend2dOptions blend2d = prDrawBlend2dOptionsDefault();
-    blend2d.glyphDecoder = glyphDecoder(memoryTextures);
     // Families in the order that the viewer's number keys choose them.
     std::vector<RendererConfig> configs{
         RendererConfig{"cpu", prDrawCpuCreate(memoryDevice, &cpu), "cpu", 0, memoryTextures},
@@ -114,19 +106,6 @@ std::vector<RendererConfig> createConfigs(PrGpuDevice* PR_NULLABLE device, PrTex
         if (anyFragment)
             ++family;
     }
-    PrDrawRenderer* blend2dRenderer = prDrawBlend2dCreate(memoryDevice, &blend2d);
-    configs.push_back(RendererConfig{"blend2d", blend2dRenderer, "blend2d", family++, memoryTextures});
-#if defined(__APPLE__)
-    PrDrawCoreGraphicsOptions coreGraphics = prDrawCoreGraphicsOptionsDefault();
-    coreGraphics.glyphDecoder = glyphDecoder(memoryTextures);
-    configs.push_back(RendererConfig{
-        "coregraphics", prDrawCoreGraphicsCreate(memoryDevice, &coreGraphics), "coregraphics",
-        family++, memoryTextures,
-    });
-#endif
-    PrDrawRenderer* imgui = nullptr;
-    if (device != nullptr && prDrawImGuiCreate(device, &imgui))
-        configs.push_back(RendererConfig{"imgui", imgui, "imgui", family++, deviceTextures});
     return configs;
 }
 

@@ -1515,6 +1515,7 @@ struct JsHeap {
     uint32_t activationCount;
     uintptr_t stackBase;                    // where the native stack was at the outermost of them
     uintptr_t nativeStackSize;              // the stack that the calls may use (PrJsHeapLimits)
+    size_t maxRegexBacktrackBytes;          // what a search may keep to go back to (PrJsHeapLimits)
     uint32_t maxStringLength;               // the most units of a string that script makes (PrJsHeapLimits)
 
     // The collection that marks, or the last one, by which a collection traces each realm that it reaches once

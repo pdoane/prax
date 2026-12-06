@@ -51,19 +51,14 @@ endif()
 target_include_directories(draw_compare PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(draw_compare PUBLIC prax::core PRIVATE prax::core_cpp pr_warnings)
 
-# The renderers of lib/draw and its comparisons, in the configurations that the viewer and draw_bench render with. A
-# build without the tools has no comparisons, and neither of those tools.
+# The renderers of lib/draw, in the configurations that the viewer and draw_bench render with.
 if (PR_TOOLS)
     add_library(draw_renderers STATIC draw_renderers.cpp)
     target_include_directories(draw_renderers PUBLIC ${PROJECT_SOURCE_DIR})
     target_link_libraries(draw_renderers PUBLIC prax::compress_select prax::image_select prax::texture prax::draw
                                                 prax::gpu
-                                         PRIVATE draw_blend2d draw_imgui prax::svg
-                                                 prax::core_cpp pr_warnings)
+                                         PRIVATE prax::svg prax::core_cpp pr_warnings)
     target_link_libraries(draw_renderers PRIVATE prax::draw_cpu prax::draw_fragment prax::draw_triangles prax::gpu_memory)
-    if (APPLE)
-        target_link_libraries(draw_renderers PRIVATE draw_coregraphics)
-    endif()
 endif()
 
 # The textures that tests draw images with, and the memory device and CPU renderer shared by tests that render in

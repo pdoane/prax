@@ -50,10 +50,12 @@ TEST_CASE("the history keeps a URL's most recent visit, the most recent last, an
 
 TEST_CASE("the history forgets its oldest visit past its limit") {
     Array<Visit> history;
-    for (uint32_t i = 0; i <= kHistoryMaxVisits; ++i)
-        historyRecord(&history, format("https://example.com/{}", i), "", at(double(i)));
+    for (uint32_t i = 0; i < kHistoryMaxVisits; ++i)
+        history.push(Visit{.url = format("https://example.com/{}", i), .time = at(double(i))});
+    historyRecord(&history, "https://example.com/new", "", at(double(kHistoryMaxVisits)));
     REQUIRE(history.count() == kHistoryMaxVisits);
     CHECK(history[0].url == "https://example.com/1");
+    CHECK(history[kHistoryMaxVisits - 1].url == "https://example.com/new");
 }
 
 TEST_CASE("a search finds visits by URL or title, ignoring case, the most recent first") {

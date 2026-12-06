@@ -7,10 +7,8 @@ import subprocess
 import sys
 
 from tools import dev
-from tools.bench import browser
 from tools.bench import perf
 from tools.bench import registry
-from tools.bench import terminals as terminal_apps
 from tools.build import ab
 from tools.build import build as builds
 from tools.fetch import checkouts
@@ -29,18 +27,8 @@ USAGE = {
     the benchmarks named, or every one, run once on the working tree's harnesses, and their measures, the other
     engines' beside the engine's where a benchmark runs them. Nothing is recorded. Other arguments go to the
     benchmarks' runs, as in --renderer cpu for draw
-./dev.sh bench browser [name...] [--browser NAME]... [--timeout S] [--serve]
-    the benchmarks that browsers run, or those named, timed in pr_shell and in every browser installed, or those
-    named, side by side, and each browser's time as a multiple of the engine's. Nothing is recorded. --serve serves one
-    benchmark's page to open by hand
 ./dev.sh bench kept [name...] [--count N]
-    what N runs of each case of those benchmarks keep, which must stay flat as N grows
-./dev.sh bench terminals [workload...] [--terminal NAME]... [--runs N]
-    macOS: the terminals benchmark's workloads, or those whose names start with a workload named, in the Prax terminal
-    app and in every terminal application installed, or those named, end to end, one terminal at a time in one
-    session each: the throughput of each workload or the cost of a second of a paced one, and the CPU time, energy,
-    GPU time and peak memory of the terminal's processes, as medians of N runs (2) after a warm-up, and each
-    terminal's memory at idle and after its scrollback fills. Only this command runs it. Nothing is recorded""",
+    what N runs of each case of those benchmarks keep, which must stay flat as N grows""",
     "profile": """\
 ./dev.sh profile [--optimized] [--base REF] [--seconds N] [--under NAME] [--rows N] <harness> [args...]
 ./dev.sh profile [--optimized] [--base REF] [--seconds N] [--under NAME] [--rows N] bench <name> <case>
@@ -157,57 +145,22 @@ def compare(args):
     perf.ab(compared, base_bin, base.label, builds.RELEASE, runs, threshold, everything, rest)
 
 
-def scripted(command, args):
-    """The scripted benchmarks in pr_shell and in browsers (browser), or what their cases keep (kept), on the release
-    build."""
+def kept(args):
+    """What the cases of the scripted benchmarks keep, on the release build."""
     names, rest = split(args)
     benches = perf.scripted_named(names)
     names = [bench.name for bench in benches]
-    # The system's WebKit runs in a window of the build's own.
-    build(harnesses(names) + (["webkit_host"] if command == "browser" and dev.darwin() else []))
+    build(harnesses(names))
     power()
     fetch(names)
-    options = {"--browser": [], "--timeout": 300, "--serve": False, "--count": 100}
+    count = 100
     arguments = iter(rest)
     for argument in arguments:
-        if argument == "--serve":
-            options[argument] = True
-        elif argument == "--browser":
-            options[argument].append(next(arguments, None) or dev.fail("--browser names a browser"))
-        elif argument in ("--timeout", "--count"):
-            options[argument] = int(next(arguments, None) or dev.fail(argument + " takes a number"))
+        if argument == "--count":
+            count = int(next(arguments, None) or dev.fail(argument + " takes a number"))
         else:
             dev.usage([], USAGE["bench"], 1)
-    if command == "browser":
-        sys.exit(browser.main(benches, options["--browser"], builds.RELEASE, options["--timeout"],
-                               options["--serve"]))
-    perf.kept(benches, builds.RELEASE, options["--count"])
-
-
-def terminals(args):
-    """The terminal applications end to end, on the release build's terminal app."""
-    if not dev.darwin():
-        print("terminals: the terminals benchmark runs on macOS only; skipped")
-        return
-    names = []
-    workloads = []
-    runs = terminal_apps.RUNS
-    arguments = iter(args)
-    for argument in arguments:
-        if argument in ("--terminal", "--runs"):
-            value = next(arguments, None) or dev.fail(argument + " takes a value")
-            if argument == "--terminal":
-                names.append(value)
-            else:
-                runs = max(1, int(value))
-        elif argument.startswith("--"):
-            dev.usage([], USAGE["bench"], 1)
-        else:
-            workloads.append(argument)
-    build(["terminal", "terminal_feed"])
-    power()
-    sys.exit(terminal_apps.main(names, workloads, runs, builds.RELEASE,
-                                dev.executable(builds.RELEASE, "terminal_feed")))
+    perf.kept(benches, builds.RELEASE, count)
 
 
 def bench(argv):
@@ -216,10 +169,8 @@ def bench(argv):
         print(registry.table())
     elif argv[:1] == ["ab"]:
         compare(argv[1:])
-    elif argv[:1] == ["terminals"]:
-        terminals(argv[1:])
-    elif argv[:1] in (["browser"], ["kept"]):
-        scripted(argv[0], argv[1:])
+    elif argv[:1] == ["kept"]:
+        kept(argv[1:])
     else:
         run(argv)
 

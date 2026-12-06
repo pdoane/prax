@@ -829,7 +829,8 @@ TEST_CASE("process: input reaches a program on a terminal") {
 
 TEST_CASE("process: a program on a terminal goes on running once its input is closed") {
     Launcher l;
-    const PrStringView arguments[] = {"/c", "ping -n 2 127.0.0.1 >nul& echo alive& exit 5"};
+    // The program reads its input, which closing it ends, and then goes on.
+    const PrStringView arguments[] = {"/c", "set /p line=& echo alive& exit 5"};
     PrProcess* process = startOnTerminal(l, "cmd", arguments);
     prProcessCloseInput(process);
     prProcessWrite(process, PrByteView{reinterpret_cast<const uint8_t*>("dropped\r"), 8});

@@ -28,7 +28,21 @@ void adopt(PrWasmStore* store, Entity* entity, PrWasmEntityKind kind, RawArray<E
         list->push(entity);
 }
 
-// A memory of the store, or null if the process has no address space for it.
+void reservationsRelease(WasmReservations* reservations) {
+    PR_ASSERT(reservations->references > 0);
+    if (--reservations->references == 0)
+        prMemoryFree(reservations);
+}
+
+// Reserves `size` bytes of address space for a memory of the store, within the store's limit, or returns null.
+void* PR_NULLABLE reserve(PrWasmStore* store, uint64_t size) {
+    const WasmReservations* account = store->reservations;
+    if (account->limit != 0 && account->reserved + size > account->limit)
+        return nullptr;
+    return prVmemTryReserve(size_t(size));
+}
+
+// A memory of the store, or null if the process, or the store's limit, has no address space for it.
 WasmMemory* PR_NULLABLE memoryCreate(PrWasmStore* store, PrWasmLimits limits) {
     PrWasmMemory* memory = allocZeroed<PrWasmMemory>();
     memory->limits = limits;
@@ -41,16 +55,19 @@ WasmMemory* PR_NULLABLE memoryCreate(PrWasmStore* store, PrWasmLimits limits) {
     memory->reserved = maxPages * kPrWasmPageSize;
 #endif
     if (memory->reserved != 0) {
-        memory->data = static_cast<uint8_t*>(prVmemTryReserve(size_t(memory->reserved)));
+        memory->data = static_cast<uint8_t*>(reserve(store, memory->reserved));
         // The memories that nothing reaches may hold the address space, which the embedder can free.
         if (memory->data == nullptr && store->options.reclaimFn != nullptr) {
             store->options.reclaimFn(store->options.context);
-            memory->data = static_cast<uint8_t*>(prVmemTryReserve(size_t(memory->reserved)));
+            memory->data = static_cast<uint8_t*>(reserve(store, memory->reserved));
         }
         if (memory->data == nullptr) {
             prMemoryFree(memory);
             return nullptr;
         }
+        memory->reservations = store->reservations;
+        memory->reservations->reserved += memory->reserved;
+        ++memory->reservations->references;
         if (size != 0)
             prVmemCommit(memory->data, size_t(size));
     } else if (size != 0) {
@@ -62,7 +79,11 @@ WasmMemory* PR_NULLABLE memoryCreate(PrWasmStore* store, PrWasmLimits limits) {
 }
 
 void memoryFree(WasmMemory* memory) {
-    if (memory->reserved != 0)
+    if (memory->reservations != nullptr) {
+        prVmemFree(memory->data, size_t(memory->reserved));
+        memory->reservations->reserved -= memory->reserved;
+        reservationsRelease(memory->reservations);
+    } else if (memory->reserved != 0)
         prVmemFree(memory->data, size_t(memory->reserved));
     else
         prMemoryFree(memory->data);
@@ -656,6 +677,8 @@ PrWasmStore* prWasmStoreCreate(PrWasmEngine* engine, const PrWasmStoreOptions* P
     prWasmEngineRetain(engine);
     store->engine = engine;
     store->options = chosen;
+    store->reservations = allocZeroed<WasmReservations>();
+    store->reservations->references = 1;
     WasmThread& thread = store->thread;
     thread.stack = static_cast<uint64_t*>(prMemoryAlloc(size_t(chosen.stackSlots) * sizeof(uint64_t)));
     thread.stackEnd = thread.stack + chosen.stackSlots;
@@ -702,6 +725,7 @@ void prWasmStoreDestroy(PrWasmStore* PR_NULLABLE store) {
     wasmThreadFreeObjects(&store->thread);
     prMemoryFree(store->thread.stack);
     prMemoryFree(store->thread.frames);
+    reservationsRelease(store->reservations);
     PrWasmEngine* engine = static_cast<PrWasmEngine*>(store->engine);
     prMemoryFree(store);
     prWasmEngineRelease(engine);
@@ -709,6 +733,10 @@ void prWasmStoreDestroy(PrWasmStore* PR_NULLABLE store) {
 
 PrWasmEngine* prWasmStoreEngine(const PrWasmStore* store) {
     return static_cast<PrWasmEngine*>(store->engine);
+}
+
+void prWasmStoreSetMaxReserved(PrWasmStore* store, uint64_t bytes) {
+    store->reservations->limit = bytes;
 }
 
 void prWasmStoreTrace(const PrWasmStore* store, const PrWasmVisitor* visitor) {

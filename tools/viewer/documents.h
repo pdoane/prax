@@ -6,8 +6,8 @@
 // viewport is fitted to the viewport and centered (fittedIn). A source is a page wherever the engine can host one: an
 // HTML, XHTML or Markdown page, an SVG document, and an image or a series of images, which a page made for it shows
 // (imagePage, snapshotPage). Only what no page hosts has a type of its own: a Lottie animation, which lib/lottie draws
-// and no page element plays; rlottie, a player other than the engine; and a PDF, which the platform rasterizes. A
-// reference that the engine draws is also a source, opened in the same way as the document.
+// and no page element plays, and a PDF, which the platform rasterizes. A reference that the engine draws is also a
+// source, opened in the same way as the document.
 
 #pragma once
 
@@ -50,7 +50,6 @@ struct TextBackends {
 enum {
     SourceType_Page,          // a page that the engine loads and runs (source_html.h)
     SourceType_Lottie,        // a Lottie animation, drawn by lib/lottie
-    SourceType_Rlottie,       // a Lottie animation, played by rlottie
     SourceType_Pdf,           // a PDF, whose pages the platform rasterizes
 };
 typedef uint8_t SourceType;
@@ -190,13 +189,6 @@ std::shared_ptr<Loaded> load(const Source& source, TextBackends text, Media medi
 // negative value for a source whose format has no frames. A still source ignores the time, and a page runs its event
 // loop on the system's clock.
 double update(Loaded& loaded, double time);
-
-// For a source that renders its own pixels rather than drawing through a draw list, writes those pixels as its viewport
-// of `viewport` CSS pixels shows it, at the time that the source was brought to, as premultiplied BGRA over white:
-// `width` by `height` from the viewport's top left, at `pixelRatio` target pixels per CSS pixel. Returns false for any
-// other source. A source that renders only its own pixels (pixelsOnly) is a player other than the engine.
-bool pixels(Loaded& loaded, PrVec2 viewport, uint32_t width, uint32_t height, float pixelRatio, std::vector<uint8_t>& bgra);
-bool pixelsOnly(const Loaded& loaded);
 
 // Draws the source into the list as its viewport of `width` by `height` CSS pixels shows it, at the time it was brought
 // to, for `display` and the user's `preferences`. The list's transform applies the display's pixel ratio. A source that

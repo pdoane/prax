@@ -178,22 +178,19 @@ after `find_package(prax)` or when the source tree is added to the project.
 ## Development
 
 `./dev.sh` runs the development workflow: building, testing, running the conformance suites, benchmarking, regenerating
-generated sources, linting, and checking the package the way a consumer uses it. `./dev.sh help` lists its commands.
-It and its tools are written in Python 3, which development also needs. Its builds use Ninja and enable `PR_EXAMPLES`,
+generated sources, linting, and checking the package the way a consumer uses it. `./dev.sh help` lists its commands. It
+and its tools are written in Python 3, which development also needs. Its builds use Ninja and enable `PR_EXAMPLES`,
 `PR_APPS` and `PR_DEVELOP`, which builds the tests with warnings as errors, and with `PR_TOOLS`, on by default, the
-tools and the comparisons. They cache downloads in `third_party/downloads`. The suites' test corpora are fetched into
-`third_party` at pinned revisions.
+tools. Prax beside other implementations is a separate project, `./dev.sh compare` (`compare/README.md`). They cache
+downloads in `third_party/downloads`. The suites' test corpora are fetched into `third_party` at pinned revisions.
 
-### CMake versions
+### CMake version
 
-| build | minimum | reason |
-| --- | --- | --- |
-| consumer | 3.28 | `FetchContent_Declare` needs 3.28 for `EXCLUDE_FROM_ALL`. Older versions build and install third-party libraries with Prax. Ubuntu 24.04 LTS ships 3.28. |
-| development | 4.0 | Comparisons that predate CMake's current policies need `CMAKE_POLICY_VERSION_MINIMUM`, because deprecation warnings are errors. |
-
-Raise the consumer minimum only for a feature that Prax needs. `CMakeLists.txt`, `cmake/shader_library.cmake` and
-`tools/package/CMakeLists.txt` each state it. Test a change on the minimum version, because a newer CMake accepts what
-an older one rejects. The `PR_DEVELOP` check in `CMakeLists.txt` states the development minimum.
+Prax needs CMake 3.28 or newer, to build it on its own or as a dependency: `FetchContent_Declare` needs 3.28 for
+`EXCLUDE_FROM_ALL`, without which older versions build and install third-party libraries with Prax. Ubuntu 24.04 LTS
+ships 3.28. Raise the minimum only for a feature that Prax needs. `CMakeLists.txt`, `cmake/shader_library.cmake`,
+`tools/package/CMakeLists.txt` and `compare/CMakeLists.txt` each state it. Test a change on the minimum version,
+because a newer CMake accepts what an older one rejects.
 
 ## License
 

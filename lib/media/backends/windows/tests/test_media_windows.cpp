@@ -5,120 +5,18 @@
 #include "pr/mem.h"
 #include "pr/thread.h"
 
+#include "media/tests/media_test_movie.h"
+
 #include "tools/harness/test.h"
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <mfapi.h>
-#include <mfidl.h>
-#include <mfreadwrite.h>
 #include <objbase.h>
-#include <shlwapi.h>
 
 namespace pr_impl {
 
 namespace {
-
-constexpr int32_t kFramesPerSecond = 30;
-constexpr int32_t kFrames = 30;
-constexpr uint32_t kWidth = 64;
-
-// A height that H.264 codes in more rows than display, so that a frame must crop to the area that displays.
-constexpr uint32_t kHeight = 50;
-
-// The red level of frame `index`, which tells the frames apart after lossy compression.
-uint8_t redOf(int32_t index) {
-    return uint8_t(index * 8);
-}
-
-// Appends frame `index` to the writer's stream, a solid color whose red tells it apart. Returns false if it cannot.
-bool writeFrame(IMFSinkWriter* writer, DWORD stream, int32_t index) {
-    DWORD size = kWidth * kHeight * 4;
-    IMFMediaBuffer* buffer = nullptr;
-    if (FAILED(MFCreateMemoryBuffer(size, &buffer)))
-        return false;
-    BYTE* pixels = nullptr;
-    buffer->Lock(&pixels, nullptr, nullptr);
-    for (DWORD i = 0; i < size; i += 4) {
-        pixels[i] = 0;
-        pixels[i + 1] = 128;
-        pixels[i + 2] = redOf(index);
-        pixels[i + 3] = 255;
-    }
-    buffer->Unlock();
-    buffer->SetCurrentLength(size);
-    IMFSample* sample = nullptr;
-    bool ok = SUCCEEDED(MFCreateSample(&sample));
-    if (ok) {
-        sample->AddBuffer(buffer);
-        sample->SetSampleTime(LONGLONG(index) * 10000000 / kFramesPerSecond);
-        sample->SetSampleDuration(10000000 / kFramesPerSecond);
-        ok = SUCCEEDED(writer->WriteSample(stream, sample));
-        sample->Release();
-    }
-    buffer->Release();
-    return ok;
-}
-
-// Returns a video media type of the movie's extent and rate, which the caller's fields complete.
-IMFMediaType* videoType(const GUID& subtype) {
-    IMFMediaType* type = nullptr;
-    MFCreateMediaType(&type);
-    type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-    type->SetGUID(MF_MT_SUBTYPE, subtype);
-    type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-    MFSetAttributeSize(type, MF_MT_FRAME_SIZE, kWidth, kHeight);
-    MFSetAttributeRatio(type, MF_MT_FRAME_RATE, kFramesPerSecond, 1);
-    MFSetAttributeRatio(type, MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-    return type;
-}
-
-// Returns an H.264 MPEG-4 movie of kFrames frames of kWidth by kHeight, or nothing if the system cannot encode one.
-Array<uint8_t> encodeMovie() {
-    Array<uint8_t> bytes;
-    IStream* memory = SHCreateMemStream(nullptr, 0);
-    IMFByteStream* stream = nullptr;
-    IMFAttributes* attributes = nullptr;
-    IMFSinkWriter* writer = nullptr;
-    if (memory == nullptr || FAILED(MFCreateMFByteStreamOnStream(memory, &stream)))
-        return bytes;
-    MFCreateAttributes(&attributes, 1);
-    attributes->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
-    bool ok = SUCCEEDED(MFCreateSinkWriterFromURL(nullptr, stream, attributes, &writer));
-    attributes->Release();
-    if (ok) {
-        IMFMediaType* output = videoType(MFVideoFormat_H264);
-        output->SetUINT32(MF_MT_AVG_BITRATE, 2000000);
-        IMFMediaType* input = videoType(MFVideoFormat_RGB32);
-        DWORD index = 0;
-        ok = SUCCEEDED(writer->AddStream(output, &index)) &&
-            SUCCEEDED(writer->SetInputMediaType(index, input, nullptr)) && SUCCEEDED(writer->BeginWriting());
-        for (int32_t i = 0; i < kFrames && ok; ++i)
-            ok = writeFrame(writer, index, i);
-        ok = ok && SUCCEEDED(writer->Finalize());
-        input->Release();
-        output->Release();
-        writer->Release();
-    }
-    STATSTG stat{};
-    if (ok && SUCCEEDED(memory->Stat(&stat, STATFLAG_NONAME))) {
-        bytes.resize(uint32_t(stat.cbSize.QuadPart));
-        ULONG read = 0;
-        memory->Seek(LARGE_INTEGER{}, STREAM_SEEK_SET, nullptr);
-        memory->Read(bytes.data(), ULONG(bytes.count()), &read);
-        bytes.resize(read);
-    }
-    stream->Release();
-    memory->Release();
-    return bytes;
-}
-
-// The movie, encoded once for the binary: the system's encoder takes long to start.
-const Array<uint8_t>& movie() {
-    static const Array<uint8_t> bytes = encodeMovie();
-    return bytes;
-}
 
 // Asks for the frame at `seconds` until the decoder answers the frame that shows there, for up to five seconds. A
 // decoder answers the last frame that it decoded until it catches up.

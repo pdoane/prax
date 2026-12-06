@@ -1,31 +1,24 @@
-// compress_bench: what decoding and encoding cost in lib/compress's built-in codec, beside the reference libraries of
-// each format (zlib, Brotli and Zstandard) and Apple's libcompression where the platform has it. ./dev.sh bench
-// compress runs it over a stylesheet and a font, and ./dev.sh bench compress-corpus over the Silesia corpus with its
-// encoders.
+// compress_bench: what decoding, encoding and checksums cost in lib/compress's built-in codec. ./dev.sh bench compress
+// runs it over a stylesheet and a font, and ./dev.sh bench compress-corpus over the Silesia corpus with its encoders.
 //
-// Each input is compressed once in each format before anything is measured, by the format's reference encoder, and by
-// libcompression for LZFSE, so that every engine decodes the same bytes. A decode case decodes one input's stream in
-// one format whole, into a buffer that holds it. An encode case, with --encode, encodes one input whole at one of
-// lib/compress's levels, and each reference library at its level of that name: zlib's 1, 6 and 9 for Deflate framed as
-// zlib, and Zstandard's 1, 3 and 9. A checksum case, with --encode too, computes one input's CRC-32 or Adler-32, beside
-// zlib's, or its XXH64, beside zstd's. A row is one engine's cost of one case: {"engine", "name", "time", "counts",
-// "bytes"}, where "bytes" is the input's size, and an encode row has "size", the bytes it wrote. The rows are a JSON
-// array, and the name is "<input> <case>". With more than one input, the rows named "all <case>" hold each engine's
-// total over the inputs.
+// A decode case decodes one input's stream in one format whole, into a buffer that holds it. The streams are the ones
+// that the reference encoders write, which ./dev.sh compare compress keeps in the stream cache (--streams) as
+// "<input>-<size>.<kind>.<encoder>", where the encoder names the library and its version. A case whose stream is not
+// cached is left out, and said so. An encode case, with --encode, encodes one input whole at one of lib/compress's
+// levels. A checksum case, with --encode too, computes one input's CRC-32, Adler-32 or XXH64. A row is the cost of one
+// case: {"engine": "prax", "name", "time", "counts", "bytes"}, where "bytes" is the input's size, and an encode row has
+// "size", the bytes it wrote. The rows are a JSON array, and the name is "<input> <case>". With more than one input,
+// the rows named "all <case>" hold the total over the inputs.
 //
-// Before a case is measured, each engine's output is checked: what a decoder writes against the input, and what an
-// encoder writes by decoding it with the other side. A mismatch is reported, and fails the run.
+// Before a case is measured, its output is checked: what the decoder writes against the input, and what the encoder
+// writes by decoding it again. A mismatch is reported, and fails the run.
 //
-// Usage: compress_bench [--input PATH]... [--small BYTES] [--encode] [--cache DIR] [--repeat CASE [--engine NAME]]
-//                       [CASE]...
+// Usage: compress_bench [--input PATH]... [--small BYTES] [--encode] [--streams DIR] [--repeat CASE] [CASE]...
 //
 // Each --input is a file, whose name names its cases. --small adds an input of the first BYTES bytes of the first file,
-// named "<file>@<BYTES>". --cache keeps the reference encoders' streams in DIR between runs, since the slowest of them
-// take minutes over a large corpus. Measures the cases whose names start with one of the CASE arguments, or every case.
-// --repeat runs one case on the named engine, prax by default, over and over for kHarnessRepeatSeconds, so that a
-// profiler can sample it. It prints nothing.
+// named "<file>@<BYTES>". Measures the cases whose names start with one of the CASE arguments, or every case. --repeat
+// runs one case over and over for kHarnessRepeatSeconds, so that a profiler can sample it. It prints nothing.
 
-#include "pr/assert.h"
 #include "pr/checksum.h"
 #include "pr/compress.h"
 #include "pr/compress_select.h"
@@ -35,19 +28,10 @@
 
 #include "tools/harness/harness.h"
 
-#include "brotli/decode.h"
-#include "brotli/encode.h"
-#include "common/xxhash.h"
-#include "zlib.h"
-#include "zstd.h"
-
-#if defined(__APPLE__)
-#include <compression.h>
-#endif
-
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -61,21 +45,7 @@ struct Input {
     std::vector<uint8_t> bytes;
 };
 
-// The engines, which each case runs on those of them that read or write its format.
-enum {
-    Engine_Prax,
-    Engine_Apple,
-    Engine_Zlib,
-    Engine_Brotli,
-    Engine_Zstd,
-    Engine_Count,
-};
-typedef uint8_t Engine;
-
-constexpr const char* kEngineNames[Engine_Count] = {"prax", "apple", "zlib", "brotli", "zstd"};
-
-// What a case does: decode a stream that a reference encoder wrote at `level`, encode at lib/compress's `level`, or
-// compute a checksum.
+// What a case does: decode a cached stream, encode at lib/compress's `level`, or compute a checksum.
 enum {
     Work_Decode,
     Work_Encode,
@@ -90,38 +60,29 @@ struct Kind {
     PrCompressFormat format;
     Work work;
     PrCompressLevel level;      // of an encode case
-    Engine writer;              // the engine whose encoder writes a decode case's stream
-    int writerLevel;            // its level
-    Engine reference;           // the reference engine that runs the case beside prax
-    bool apple;                 // whether libcompression decodes the case too
 };
 
+// The kinds of case, whose decode cases are named as ./dev.sh compare compress names the streams it caches.
 constexpr Kind kKinds[] = {
-    {"deflate", PrCompressFormat_Deflate, Work_Decode, 0, Engine_Zlib, 6, Engine_Zlib, true},
-    {"gzip", PrCompressFormat_Gzip, Work_Decode, 0, Engine_Zlib, 6, Engine_Zlib, false},
-    {"brotli-5", PrCompressFormat_Brotli, Work_Decode, 0, Engine_Brotli, 5, Engine_Brotli, true},
-    {"brotli-11", PrCompressFormat_Brotli, Work_Decode, 0, Engine_Brotli, 11, Engine_Brotli, true},
-#if defined(__APPLE__)
-    {"lzfse", PrCompressFormat_Lzfse, Work_Decode, 0, Engine_Apple, 0, Engine_Apple, false},
-#endif
-    {"zstd-3", PrCompressFormat_Zstd, Work_Decode, 0, Engine_Zstd, 3, Engine_Zstd, false},
-    {"zstd-19", PrCompressFormat_Zstd, Work_Decode, 0, Engine_Zstd, 19, Engine_Zstd, false},
-    {"deflate-encode fast", PrCompressFormat_Zlib, Work_Encode, PrCompressLevel_Fast, 0, 0, Engine_Zlib, false},
-    {"deflate-encode default", PrCompressFormat_Zlib, Work_Encode, PrCompressLevel_Default, 0, 0, Engine_Zlib, false},
-    {"deflate-encode small", PrCompressFormat_Zlib, Work_Encode, PrCompressLevel_Small, 0, 0, Engine_Zlib, false},
-    {"zstd-encode fast", PrCompressFormat_Zstd, Work_Encode, PrCompressLevel_Fast, 0, 0, Engine_Zstd, false},
-    {"zstd-encode default", PrCompressFormat_Zstd, Work_Encode, PrCompressLevel_Default, 0, 0, Engine_Zstd, false},
-    {"zstd-encode small", PrCompressFormat_Zstd, Work_Encode, PrCompressLevel_Small, 0, 0, Engine_Zstd, false},
-    {"crc32", PrCompressFormat_Gzip, Work_Crc32, 0, 0, 0, Engine_Zlib, false},
-    {"adler32", PrCompressFormat_Zlib, Work_Adler32, 0, 0, 0, Engine_Zlib, false},
-    {"xxh64", PrCompressFormat_Zstd, Work_Xxh64, 0, 0, 0, Engine_Zstd, false},
+    {"deflate", PrCompressFormat_Deflate, Work_Decode, 0},
+    {"gzip", PrCompressFormat_Gzip, Work_Decode, 0},
+    {"brotli-5", PrCompressFormat_Brotli, Work_Decode, 0},
+    {"brotli-11", PrCompressFormat_Brotli, Work_Decode, 0},
+    {"lzfse", PrCompressFormat_Lzfse, Work_Decode, 0},
+    {"zstd-3", PrCompressFormat_Zstd, Work_Decode, 0},
+    {"zstd-19", PrCompressFormat_Zstd, Work_Decode, 0},
+    {"deflate-encode fast", PrCompressFormat_Zlib, Work_Encode, PrCompressLevel_Fast},
+    {"deflate-encode default", PrCompressFormat_Zlib, Work_Encode, PrCompressLevel_Default},
+    {"deflate-encode small", PrCompressFormat_Zlib, Work_Encode, PrCompressLevel_Small},
+    {"zstd-encode fast", PrCompressFormat_Zstd, Work_Encode, PrCompressLevel_Fast},
+    {"zstd-encode default", PrCompressFormat_Zstd, Work_Encode, PrCompressLevel_Default},
+    {"zstd-encode small", PrCompressFormat_Zstd, Work_Encode, PrCompressLevel_Small},
+    {"crc32", PrCompressFormat_Gzip, Work_Crc32, 0},
+    {"adler32", PrCompressFormat_Zlib, Work_Adler32, 0},
+    {"xxh64", PrCompressFormat_Zstd, Work_Xxh64, 0},
 };
 
-// The reference encoders' level for each of lib/compress's levels, by format.
-constexpr int kZlibLevels[] = {1, 6, 9};
-constexpr int kZstdLevels[] = {1, 3, 9};
-
-// A case: one input in one kind, and for a decode case, the stream that every engine decodes.
+// A case: one input in one kind, and for a decode case, its stream.
 struct Case {
     std::string name;
     const Input* input;
@@ -129,193 +90,61 @@ struct Case {
     std::vector<uint8_t> stream;
 };
 
-// What each run writes into: room for the largest input or its largest stream, and libcompression's scratch space,
-// which is made once, as a client that decodes many streams keeps it.
-struct Buffers {
-    std::vector<uint8_t> output;
-    std::vector<uint8_t> scratch;
-};
-
-#if defined(__APPLE__)
-compression_algorithm appleAlgorithm(PrCompressFormat format) {
-    if (format == PrCompressFormat_Deflate)
-        return COMPRESSION_ZLIB;
-    return format == PrCompressFormat_Brotli ? COMPRESSION_BROTLI : COMPRESSION_LZFSE;
-}
-#endif
-
-// zlib's stream interface over whole buffers, in the framing that `windowBits` chooses: negative for bare Deflate, 15
-// for zlib, and 16 more for gzip. Each returns the bytes written, or zero if it failed or the output did not fit.
-size_t zlibEncode(int level, int windowBits, const std::vector<uint8_t>& input, uint8_t* out, size_t capacity) {
-    z_stream z{};
-    if (deflateInit2(&z, level, Z_DEFLATED, windowBits, 8, Z_DEFAULT_STRATEGY) != Z_OK)
-        return 0;
-    z.next_in = input.data();
-    z.avail_in = uInt(input.size());
-    z.next_out = out;
-    z.avail_out = uInt(capacity);
-    int status = deflate(&z, Z_FINISH);
-    size_t size = z.total_out;
-    deflateEnd(&z);
-    return status == Z_STREAM_END ? size : 0;
-}
-
-size_t zlibDecode(int windowBits, const std::vector<uint8_t>& stream, uint8_t* out, size_t capacity) {
-    z_stream z{};
-    if (inflateInit2(&z, windowBits) != Z_OK)
-        return 0;
-    z.next_in = stream.data();
-    z.avail_in = uInt(stream.size());
-    z.next_out = out;
-    z.avail_out = uInt(capacity);
-    int status = inflate(&z, Z_FINISH);
-    size_t size = z.total_out;
-    inflateEnd(&z);
-    return status == Z_STREAM_END ? size : 0;
-}
-
-int zlibWindowBits(PrCompressFormat format) {
-    return format == PrCompressFormat_Deflate ? -15 : format == PrCompressFormat_Gzip ? 16 + 15 : 15;
-}
-
-// Writes a decode case's stream with its kind's writer.
-std::vector<uint8_t> writeStream(const Kind& kind, const Input& input) {
-    std::vector<uint8_t> stream(input.bytes.size() + input.bytes.size() / 8 + 4096);
-    size_t size = 0;
-    if (kind.writer == Engine_Zlib) {
-        size = zlibEncode(kind.writerLevel, zlibWindowBits(kind.format), input.bytes, stream.data(), stream.size());
-    } else if (kind.writer == Engine_Brotli) {
-        stream.resize(BrotliEncoderMaxCompressedSize(input.bytes.size()));
-        size = stream.size();
-        if (!BrotliEncoderCompress(kind.writerLevel, BROTLI_DEFAULT_WINDOW, BROTLI_MODE_GENERIC, input.bytes.size(),
-                input.bytes.data(), &size, stream.data()))
-            size = 0;
-    } else if (kind.writer == Engine_Zstd) {
-        stream.resize(ZSTD_compressBound(input.bytes.size()));
-        size = ZSTD_compress(stream.data(), stream.size(), input.bytes.data(), input.bytes.size(), kind.writerLevel);
-        if (ZSTD_isError(size))
-            size = 0;
-    } else {
-#if defined(__APPLE__)
-        size = compression_encode_buffer(stream.data(), stream.size(), input.bytes.data(), input.bytes.size(), nullptr,
-            appleAlgorithm(kind.format));
-#endif
-    }
-    stream.resize(size);
-    return stream;
-}
-
-// Returns the stream of a decode case, from the cache in `cache` if it is there, and otherwise written and kept there.
-std::vector<uint8_t> stream(const Kind& kind, const Input& input, const char* PR_NULLABLE cache) {
-    std::string path;
-    if (cache != nullptr) {
-        path = std::string(cache) + "/" + input.name + "-" + std::to_string(input.bytes.size()) + "." + kind.name;
-        PrTextBuffer file{};
-        if (harnessReadFile(&file, path.c_str())) {
-            const uint8_t* data = reinterpret_cast<const uint8_t*>(file.data);
-            std::vector<uint8_t> kept(data, data + file.size);
-            prTextBufferReset(&file);
-            return kept;
+// Returns the stream that the cache in `directory` holds for `kind` of `input`, or nothing. A stream that more than one
+// encoder version wrote is read from the newest.
+std::vector<uint8_t> cachedStream(const char* PR_NULLABLE directory, const Kind& kind, const Input& input) {
+    if (directory == nullptr)
+        return {};
+    std::string prefix = input.name + "-" + std::to_string(input.bytes.size()) + "." + kind.name + ".";
+    std::error_code error;
+    std::filesystem::path newest;
+    std::filesystem::file_time_type newestTime{};
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(directory, error)) {
+        std::string file = entry.path().filename().string();
+        if (file.compare(0, prefix.size(), prefix) != 0)
+            continue;
+        std::filesystem::file_time_type time = entry.last_write_time(error);
+        if (newest.empty() || time > newestTime) {
+            newest = entry.path();
+            newestTime = time;
         }
     }
-    std::vector<uint8_t> written = writeStream(kind, input);
-    if (cache != nullptr && !written.empty()) {
-        FILE* out = fopen(path.c_str(), "wb");
-        if (out != nullptr) {
-            fwrite(written.data(), 1, written.size(), out);
-            fclose(out);
-        }
-    }
-    return written;
+    if (newest.empty())
+        return {};
+    PrTextBuffer file{};
+    if (!harnessReadFile(&file, newest.string().c_str()))
+        return {};
+    const uint8_t* data = reinterpret_cast<const uint8_t*>(file.data);
+    std::vector<uint8_t> bytes(data, data + file.size);
+    prTextBufferReset(&file);
+    return bytes;
 }
 
-// Decodes a case's stream with `engine` into the buffers' output. Returns false if the engine fails or writes other
-// than the input's size.
-bool decode(const PrCompressCodecSet* codec, Engine engine, const Case& test, Buffers* buffers) {
-    const std::vector<uint8_t>& s = test.stream;
-    uint8_t* out = buffers->output.data();
-    size_t capacity = buffers->output.size();
+// Decodes `stream` in `format` into `out`. Returns false if the decoder fails or writes other than `expected` bytes.
+bool decode(const PrCompressCodecSet* codec, PrCompressFormat format, const std::vector<uint8_t>& stream,
+        std::vector<uint8_t>* out, size_t expected) {
+    PrCompressRead read{};
+    PrStatus status = prCompressCodecSetDecode(codec, format, PrByteView(stream), out->data(), out->size(), &read);
+    return status == PrStatus_Ok && read.progress == PrCompressProgress_Done && read.written == expected;
+}
+
+// Encodes a case's input into `out`. Returns the bytes written, or zero if it failed.
+size_t encode(const PrCompressCodecSet* codec, const Case& test, std::vector<uint8_t>* out) {
+    const std::vector<uint8_t>& in = test.input->bytes;
+    if (prCompressCodecSetEncodeBound(codec, test.kind->format, in.size()) > out->size())
+        return 0;
     size_t written = 0;
-    switch (engine) {
-        case Engine_Prax: {
-            PrCompressRead read{};
-            PrStatus status = prCompressCodecSetDecode(codec, test.kind->format, PrByteView(s), out, capacity, &read);
-            written = status == PrStatus_Ok && read.progress == PrCompressProgress_Done ? read.written : 0;
-            break;
-        }
-        case Engine_Zlib:
-            written = zlibDecode(zlibWindowBits(test.kind->format), s, out, capacity);
-            break;
-        case Engine_Brotli:
-            written = capacity;
-            if (BrotliDecoderDecompress(s.size(), s.data(), &written, out) != BROTLI_DECODER_RESULT_SUCCESS)
-                written = 0;
-            break;
-        case Engine_Zstd:
-            written = ZSTD_decompress(out, capacity, s.data(), s.size());
-            if (ZSTD_isError(written))
-                written = 0;
-            break;
-        default:
-#if defined(__APPLE__)
-            written = compression_decode_buffer(out, capacity, s.data(), s.size(), buffers->scratch.data(),
-                appleAlgorithm(test.kind->format));
-#endif
-            break;
-    }
-    return written == test.input->bytes.size();
+    PrStatus status = prCompressCodecSetEncode(codec, test.kind->format, test.kind->level, PrByteView(in), out->data(), &written);
+    return status == PrStatus_Ok ? written : 0;
 }
 
-// Encodes a case's input with `engine` into the buffers' output. Returns the bytes written, or zero if it failed.
-size_t encode(const PrCompressCodecSet* codec, Engine engine, const Case& test, Buffers* buffers) {
-    const std::vector<uint8_t>& in = test.input->bytes;
-    uint8_t* out = buffers->output.data();
-    size_t capacity = buffers->output.size();
-    const Kind& kind = *test.kind;
-    if (engine == Engine_Prax) {
-        size_t written = 0;
-        if (prCompressCodecSetEncodeBound(codec, kind.format, in.size()) > capacity)
-            return 0;
-        PrStatus status = prCompressCodecSetEncode(codec, kind.format, kind.level, PrByteView(in), out, &written);
-        return status == PrStatus_Ok ? written : 0;
-    }
-    if (engine == Engine_Zlib)
-        return zlibEncode(kZlibLevels[kind.level], zlibWindowBits(kind.format), in, out, capacity);
-    size_t size = ZSTD_compress(out, capacity, in.data(), in.size(), kZstdLevels[kind.level]);
-    return ZSTD_isError(size) ? 0 : size;
-}
-
-// Computes a checksum case's checksum of its input with `engine`.
-uint64_t checksum(Engine engine, const Case& test) {
-    const std::vector<uint8_t>& in = test.input->bytes;
+uint64_t checksum(const Case& test) {
+    PrByteView in(test.input->bytes);
     if (test.kind->work == Work_Crc32)
-        return engine == Engine_Prax ? prCrc32Update(0, PrByteView(in)) : crc32_z(0, in.data(), in.size());
+        return prCrc32Update(0, in);
     if (test.kind->work == Work_Xxh64)
-        return engine == Engine_Prax ? prXxh64(PrByteView(in), 0) : XXH64(in.data(), in.size(), 0);
-    return engine == Engine_Prax ? prAdler32Update(1, PrByteView(in)) : adler32_z(1, in.data(), in.size());
-}
-
-// Returns true if what an encoder wrote at the start of the buffers' output decodes to the input, by the other side:
-// the reference decoder for prax's stream, and prax for the reference's.
-bool encodedRight(const PrCompressCodecSet* codec, Engine engine, const Case& test, Buffers* buffers, size_t size) {
-    Case check{
-        test.name, test.input, test.kind, std::vector<uint8_t>(buffers->output.begin(),
-            buffers->output.begin() + ptrdiff_t(size)),
-    };
-    Buffers decoded{std::vector<uint8_t>(test.input->bytes.size() + 1), {}};
-    Engine decoder = engine == Engine_Prax ? test.kind->reference : Engine_Prax;
-    return decode(codec, decoder, check, &decoded) &&
-        memcmp(decoded.output.data(), test.input->bytes.data(), test.input->bytes.size()) == 0;
-}
-
-// The engines that run a case.
-std::vector<Engine> engines(const Case& test) {
-    std::vector<Engine> out{Engine_Prax, test.kind->reference};
-#if defined(__APPLE__)
-    if (test.kind->apple)
-        out.push_back(Engine_Apple);
-#endif
-    return out;
+        return prXxh64(in, 0);
+    return prAdler32Update(1, in);
 }
 
 bool selected(const std::string& name, const std::vector<const char*>& prefixes) {
@@ -328,11 +157,9 @@ bool selected(const std::string& name, const std::vector<const char*>& prefixes)
     return false;
 }
 
-void writeRow(bool first, const char* engine, const std::string& name, const HarnessCounters& cost, size_t bytes, size_t size) {
+void writeRow(bool first, const std::string& name, const HarnessCounters& cost, size_t bytes, size_t size) {
     PrTextBuffer row{};
-    prTextBufferAppend(&row, first ? "\n  {\"engine\": " : ",\n  {\"engine\": ");
-    harnessWriteString(&row, engine);
-    prTextBufferAppend(&row, ", \"name\": ");
+    prTextBufferAppend(&row, first ? "\n  {\"engine\": \"prax\", \"name\": " : ",\n  {\"engine\": \"prax\", \"name\": ");
     harnessWriteString(&row, name);
     harnessAppendFormat(&row, ", \"time\": %.9g, \"bytes\": %zu", cost.millis, bytes);
     if (size != 0)
@@ -345,7 +172,7 @@ void writeRow(bool first, const char* engine, const std::string& name, const Har
     prTextBufferReset(&row);
 }
 
-// An engine's total over the inputs of one kind of case.
+// The total over the inputs of one kind of case.
 struct Total {
     HarnessCounters cost;
     size_t bytes;
@@ -358,8 +185,7 @@ struct Total {
 int main(int argc, char** argv) {
     prCrashHandler();
     const char* repeated = nullptr;
-    const char* repeatedEngine = "prax";
-    const char* cache = nullptr;
+    const char* streams = nullptr;
     bool encoding = false;
     size_t small = 0;
     std::vector<const char*> paths;
@@ -369,14 +195,12 @@ int main(int argc, char** argv) {
             paths.push_back(argv[++i]);
         else if (strcmp(argv[i], "--small") == 0 && i + 1 < argc)
             small = size_t(strtoull(argv[++i], nullptr, 10));
-        else if (strcmp(argv[i], "--cache") == 0 && i + 1 < argc)
-            cache = argv[++i];
+        else if (strcmp(argv[i], "--streams") == 0 && i + 1 < argc)
+            streams = argv[++i];
         else if (strcmp(argv[i], "--encode") == 0)
             encoding = true;
         else if (strcmp(argv[i], "--repeat") == 0 && i + 1 < argc)
             repeated = argv[++i];
-        else if (strcmp(argv[i], "--engine") == 0 && i + 1 < argc)
-            repeatedEngine = argv[++i];
         else
             prefixes.push_back(argv[i]);
     }
@@ -405,12 +229,13 @@ int main(int argc, char** argv) {
     if (codec == nullptr)
         return 1;
     std::vector<Case> cases;
-    Buffers buffers;
+    // Room for the input, or for the stream of an input that does not compress.
+    std::vector<uint8_t> output;
+    uint32_t uncached = 0;
     for (const Input& input : inputs) {
-        // Room for the input, or for the stream of an input that does not compress.
         size_t room = input.bytes.size() + input.bytes.size() / 8 + 4096;
-        if (room > buffers.output.size())
-            buffers.output.resize(room);
+        if (room > output.size())
+            output.resize(room);
         for (const Kind& kind : kKinds) {
             Case test{input.name + " " + kind.name, &input, &kind, {}};
             if (kind.work != Work_Decode) {
@@ -421,104 +246,86 @@ int main(int argc, char** argv) {
             if (!selected(test.name, prefixes) && !selected("all " + std::string(kind.name), prefixes) &&
                     (repeated == nullptr || test.name != repeated))
                 continue;
-            test.stream = stream(kind, input, cache);
+            test.stream = cachedStream(streams, kind, input);
             if (test.stream.empty())
-                fprintf(stderr, "%s: no encoder here writes the stream\n", test.name.c_str());
+                ++uncached;
             else
                 cases.push_back(std::move(test));
         }
     }
-#if defined(__APPLE__)
-    for (const Kind& kind : kKinds) {
-        if (kind.apple || kind.writer == Engine_Apple) {
-            size_t size = compression_decode_scratch_buffer_size(appleAlgorithm(kind.format));
-            if (size > buffers.scratch.size())
-                buffers.scratch.resize(size);
-        }
-    }
-#endif
+    if (uncached != 0)
+        fprintf(stderr, "%u decode cases have no cached stream; ./dev.sh compare compress writes them\n", uncached);
 
     // What the checksums come to, so that computing them is not optimized away.
     uint64_t sums = 0;
-    auto run = [&](Engine engine, const Case& test) {
+    auto run = [&](const Case& test) {
         if (test.kind->work == Work_Encode)
-            encode(codec, engine, test, &buffers);
+            encode(codec, test, &output);
         else if (test.kind->work == Work_Decode)
-            decode(codec, engine, test, &buffers);
+            decode(codec, test.kind->format, test.stream, &output, test.input->bytes.size());
         else
-            sums += checksum(engine, test);
+            sums += checksum(test);
     };
 
     if (repeated != nullptr) {
         for (const Case& test : cases) {
-            for (Engine engine : engines(test)) {
-                if (test.name == repeated && strcmp(kEngineNames[engine], repeatedEngine) == 0) {
-                    harnessRepeat([&] { run(engine, test); });
-                    return 0;
-                }
+            if (test.name == repeated) {
+                harnessRepeat([&] { run(test); });
+                return 0;
             }
         }
-        fprintf(stderr, "no case named %s on engine %s\n", repeated, repeatedEngine);
+        fprintf(stderr, "no case named %s\n", repeated);
         return 1;
     }
 
     bool failed = false;
     bool first = true;
-    // The totals of each engine by kind.
-    std::vector<Total> totals(countOf(kKinds) * Engine_Count, Total{});
+    std::vector<Total> totals(countOf(kKinds), Total{});
     printf("[");
     for (const Case& test : cases) {
         bool all = selected("all " + std::string(test.kind->name), prefixes);
         if (!selected(test.name, prefixes) && !all)
             continue;
-        for (Engine engine : engines(test)) {
-            size_t size = 0;
-            if (test.kind->work >= Work_Crc32) {
-                if (checksum(engine, test) != checksum(test.kind->reference, test)) {
-                    fprintf(stderr, "%s: %s computes the checksum wrongly\n", test.name.c_str(), kEngineNames[engine]);
-                    failed = true;
-                    continue;
-                }
-            } else if (test.kind->work == Work_Encode) {
-                size = encode(codec, engine, test, &buffers);
-                if (size == 0 && engine == Engine_Prax)
-                    continue;   // a format that lib/compress does not encode
-                if (size == 0 || !encodedRight(codec, engine, test, &buffers, size)) {
-                    fprintf(stderr, "%s: %s encodes the input wrongly\n", test.name.c_str(), kEngineNames[engine]);
-                    failed = true;
-                    continue;
-                }
-            } else {
-                memset(buffers.output.data(), 0, buffers.output.size());
-                if (!decode(codec, engine, test, &buffers) ||
-                        memcmp(buffers.output.data(), test.input->bytes.data(), test.input->bytes.size()) != 0) {
-                    fprintf(stderr, "%s: %s decodes the stream wrongly\n", test.name.c_str(), kEngineNames[engine]);
-                    failed = true;
-                    continue;
-                }
+        size_t size = 0;
+        if (test.kind->work == Work_Encode) {
+            size = encode(codec, test, &output);
+            if (size == 0)
+                continue;   // a format that lib/compress does not encode
+            std::vector<uint8_t> encoded(output.begin(), output.begin() + ptrdiff_t(size));
+            std::vector<uint8_t> decoded(test.input->bytes.size() + 1);
+            if (!decode(codec, test.kind->format, encoded, &decoded, test.input->bytes.size()) ||
+                    memcmp(decoded.data(), test.input->bytes.data(), test.input->bytes.size()) != 0) {
+                fprintf(stderr, "%s: the encoder's stream does not decode to the input\n", test.name.c_str());
+                failed = true;
+                continue;
             }
-            HarnessCounters cost = harnessMeasure([&] { run(engine, test); });
-            if (selected(test.name, prefixes)) {
-                writeRow(first, kEngineNames[engine], test.name, cost, test.input->bytes.size(), size);
-                first = false;
+        } else if (test.kind->work == Work_Decode) {
+            memset(output.data(), 0, output.size());
+            if (!decode(codec, test.kind->format, test.stream, &output, test.input->bytes.size()) ||
+                    memcmp(output.data(), test.input->bytes.data(), test.input->bytes.size()) != 0) {
+                fprintf(stderr, "%s: the stream decodes wrongly\n", test.name.c_str());
+                failed = true;
+                continue;
             }
-            Total& total = totals[size_t(test.kind - kKinds) * Engine_Count + engine];
-            total.cost = harnessSum(total.cost, cost);
-            total.bytes += test.input->bytes.size();
-            total.size += size;
-            total.cases += 1;
         }
+        HarnessCounters cost = harnessMeasure([&] { run(test); });
+        if (selected(test.name, prefixes)) {
+            writeRow(first, test.name, cost, test.input->bytes.size(), size);
+            first = false;
+        }
+        Total& total = totals[size_t(test.kind - kKinds)];
+        total.cost = harnessSum(total.cost, cost);
+        total.bytes += test.input->bytes.size();
+        total.size += size;
+        total.cases += 1;
     }
     if (inputs.size() > 1) {
         for (size_t k = 0; k < countOf(kKinds); ++k) {
-            for (Engine engine = 0; engine < Engine_Count; ++engine) {
-                const Total& total = totals[k * Engine_Count + engine];
-                if (total.cases < 2)
-                    continue;
-                writeRow(first, kEngineNames[engine], "all " + std::string(kKinds[k].name), total.cost, total.bytes,
-                    total.size);
-                first = false;
-            }
+            const Total& total = totals[k];
+            if (total.cases < 2)
+                continue;
+            writeRow(first, "all " + std::string(kKinds[k].name), total.cost, total.bytes, total.size);
+            first = false;
         }
     }
     printf("\n]\n");

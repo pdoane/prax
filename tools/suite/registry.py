@@ -61,7 +61,7 @@ SUITES = [
     reftest("lottie-web", ("lottie_corpora", "lottie_web"), ("lottie-web/version",), ("reftest", "lottie_reference")),
     reftest("skottie", ("lottie_corpora", "canvaskit", "resvg_tests"), ("canvaskit/version",),
             ("reftest", "lottie_reference")),
-    reftest("rlottie", ("lottie_corpora",), ("lottie/rlottie",), ("reftest", "rlottie_reference")),
+    reftest("rlottie", ("lottie_corpora",), ("lottie/rlottie",), ("reftest",)),
     reftest("lottie-ios", ("lottie_corpora",), ("lottie/lottie-ios/Tests/__Snapshots__",)),
     Suite("commonmark", ("commonmark",), ("commonmark-spec/spec.txt",),
           ("tools.suite.markdown.markdown_spec", "commonmark"), ("markdown_spec",)),
@@ -69,13 +69,8 @@ SUITES = [
           ("markdown_spec",)),
     Suite("markdown-dom", ("commonmark", "cmark_gfm"), ("commonmark-spec/spec.txt", "cmark-gfm/test/spec.txt"),
           ("tools.suite.markdown.markdown_dom",), ("markdown_dom",)),
-    # lib/zstd beside Zstandard's reference library, each decoding what the other encodes.
-    Suite("zstd", (), (), ("tools.suite.zstd",), ("zstd_compare",)),
-    # libwebp's test data, decoded by lib/webp beside libwebp.
-    Suite("webp", ("libwebp_test_data",), ("libwebp-test-data/.git",), ("tools.suite.webp",), ("webp_compare",)),
-    # OpenEXR's test images, and images that OpenEXR's encoder writes in every compression, decoded by lib/exr beside
-    # OpenEXR's core library.
-    Suite("exr", ("openexr_images",), ("openexr-images/.git",), ("tools.suite.exr",), ("exr_compare",)),
+    # OpenEXR's test images, decoded by lib/exr against what the exr comparison recorded (compare/exr.py).
+    Suite("exr", ("openexr_images",), ("openexr-images/.git",), ("tools.suite.exr",), ("exr_check",)),
     # lib/font's readers beside FreeType, over the build's test fonts.
     Suite("font-freetype", (), (), ("tools.suite.font_freetype",), ("font_compare",)),
     # test262's tests of ECMA-262, in lib/js.

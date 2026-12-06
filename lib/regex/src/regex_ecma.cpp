@@ -29,10 +29,6 @@ constexpr uint32_t kMaxDepth = 256;
 constexpr uint32_t kMaxSteps = 1u << 20;
 constexpr uint32_t kInterruptInterval = 1u << 12;
 
-// The most bytes that a search's choices and undo trail may take, past which it ends Exhausted rather than take what
-// the process has: a repetition keeps a choice for each of its iterations, as many as the text's elements.
-constexpr size_t kMaxBacktrackBytes = size_t(64) << 20;
-
 // What a step does. A step that reads the text takes the element after its position, or before it if it is backward.
 enum {
     Op_Char,                // takes the element `a`
@@ -1857,6 +1853,7 @@ struct Matcher {
     const Text* text;
     bool whole;
     const PrRegexSearchOptions* PR_NULLABLE options;
+    size_t backtrackLimit;          // the most bytes that the choices and the trail may take
     uint32_t work;
     RawArray<uint32_t> state;
     RawArray<Undo> trail;
@@ -1973,7 +1970,7 @@ struct Matcher {
             if (++work % kInterruptInterval == 0) {
                 if (options != nullptr && options->interruptFn != nullptr && options->interruptFn(options->context))
                     return RunResult_Interrupted;
-                if (size_t(choices.count) * sizeof(Choice) + size_t(trail.count) * sizeof(Undo) > kMaxBacktrackBytes)
+                if (size_t(choices.count) * sizeof(Choice) + size_t(trail.count) * sizeof(Undo) > backtrackLimit)
                     return RunResult_Exhausted;
             }
             const RegexEcmaStep& s = steps[step];
@@ -2170,7 +2167,16 @@ struct Matcher {
 template <typename Text>
 PrRegexOutcome searchText(const RegexEcmaProgram* program, const Text& text, uint32_t start, bool anchored, bool whole,
         const PrRegexSearchOptions* PR_NULLABLE options, PrRegexGroup* PR_NULLABLE out, uint32_t capacity) {
-    Matcher<Text> m = {.program = program, .text = &text, .whole = whole, .options = options};
+    size_t backtrackLimit = kPrRegexMaxBacktrackBytes;
+    if (options != nullptr && options->maxBacktrackBytes != 0)
+        backtrackLimit = options->maxBacktrackBytes;
+    Matcher<Text> m = {
+        .program = program,
+        .text = &text,
+        .whole = whole,
+        .options = options,
+        .backtrackLimit = backtrackLimit,
+    };
     PrRegexOutcome outcome = m.search(start, anchored, out, capacity);
     m.reset();
     return outcome;

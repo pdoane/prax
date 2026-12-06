@@ -1,5 +1,9 @@
 """`./dev.sh package`: the libraries built with the build's defaults and installed, then tools/package built and run
-against the installed package, and against the source tree as FetchContent adds it."""
+against the installed package, and configured against the source tree as FetchContent adds it.
+
+Prax compiles once. The installed package is what the consumer builds and links against, which checks what the
+package exports. The source tree is configured as a consumer's subproject and not built again: what that way of taking
+Prax adds is its configuration, as the build of the installed package compiles the same libraries."""
 
 import os
 import shutil
@@ -10,8 +14,8 @@ from tools.build import build as builds
 USAGE = {
     "package": """\
 ./dev.sh package
-    the libraries as a consumer takes them: built with the build's defaults and installed, and tools/package built
-    against the installed package and against the source tree, and run""",
+    the libraries as a consumer takes them: built with the build's defaults and installed, tools/package built against
+    the installed package and run, and configured against the source tree as FetchContent adds it""",
 }
 
 
@@ -23,15 +27,16 @@ def package(argv):
         builds.msvc_environment(builds.PACKAGE)
     library = os.path.join(builds.PACKAGE, "library")
     prefix = os.path.join(builds.PACKAGE, "prefix")
+    launcher = builds.compiler_launcher()
     dev.run(["cmake", "-S", ".", "-B", library, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-             "-DCMAKE_INSTALL_PREFIX=" + prefix, *strict, downloads])
+             "-DCMAKE_INSTALL_PREFIX=" + prefix, *strict, *launcher, downloads])
     dev.run(["cmake", "--build", library])
     shutil.rmtree(prefix, ignore_errors=True)
     dev.run(["cmake", "--install", library])
-    for name, options in (("installed", ["-DCMAKE_PREFIX_PATH=" + prefix]),
-                          ("source", ["-DPRAX_SOURCE_DIR=" + dev.ROOT, downloads])):
-        directory = os.path.join(builds.PACKAGE, name)
-        dev.run(["cmake", "-S", "tools/package", "-B", directory, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-                 *options, *strict])
-        dev.run(["cmake", "--build", directory])
-        dev.run([dev.executable(directory, "consumer")])
+    installed = os.path.join(builds.PACKAGE, "installed")
+    dev.run(["cmake", "-S", "tools/package", "-B", installed, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+             "-DCMAKE_PREFIX_PATH=" + prefix, *strict, *launcher])
+    dev.run(["cmake", "--build", installed])
+    dev.run([dev.executable(installed, "consumer")])
+    dev.run(["cmake", "-S", "tools/package", "-B", os.path.join(builds.PACKAGE, "source"), "-G", "Ninja",
+             "-DCMAKE_BUILD_TYPE=Release", "-DPRAX_SOURCE_DIR=" + dev.ROOT, downloads, *strict])

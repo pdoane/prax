@@ -62,15 +62,15 @@ target_link_libraries(pr_html_js PUBLIC prax::html prax::js
                                          prax::mathml_js prax::svg_js prax::url_js prax::wasm_js prax::xhr_js
                                          prax::webidl_js prax::webidl_js_cpp
                                          prax::dom prax::url prax::core_cpp)
-pr_module_tests(html_js
-    js/tests/test_html_js.cpp
-    js/tests/test_windows_js.cpp
-)
-target_link_libraries(html_js_tests PRIVATE prax::dom prax::font prax::html prax::js prax::text)
-target_link_libraries(html_js_tests PRIVATE prax::text_harfbuzz)
-target_compile_definitions(html_js_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
-
 if (PR_DEVELOP)
+    pr_module_tests(html_js
+        js/tests/test_html_js.cpp
+        js/tests/test_windows_js.cpp
+    )
+    target_link_libraries(html_js_tests PRIVATE prax::dom prax::font prax::html prax::js prax::text)
+    target_link_libraries(html_js_tests PRIVATE prax::text_select)
+    target_compile_definitions(html_js_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
+
     # What the tests of lib/html host without a script engine: a fetcher that they answer, and modules that they parse.
     add_library(html_test_fetch STATIC tests/support/html_test_fetch.cpp)
     target_link_libraries(html_test_fetch PUBLIC prax::dom prax::html

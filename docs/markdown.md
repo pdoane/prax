@@ -86,6 +86,6 @@ the reference implementations' algorithms, because content relies on their resul
 | `markdown-dom` | both suites' examples, as the DOM that the bridge builds compared with the HTML parser's tree of lib/markdown's HTML |
 
 Every example is also parsed a byte at a time, and must give the same HTML both at its end and as the blocks that its
-changes report. `./dev.sh markdown compare` sets the engine's HTML beside cmark-gfm's on any Markdown, which finds what
-the examples miss. A difference is a lead rather than a failure, since CommonMark 0.31.2 changed some of what GFM 0.29
-says.
+changes report. `./dev.sh compare markdown` sets the engine's HTML beside cmark-gfm's on any Markdown, which finds what
+the examples miss. A file that differs fails the run unless its errata (`compare/markdown/errata.txt`) say why
+cmark-gfm is wrong, as where CommonMark 0.31.2 changed some of what GFM 0.29 says.

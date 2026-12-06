@@ -12,8 +12,9 @@ if (PRAX_SOURCE_DIR)
     FetchContent_Declare(prax SOURCE_DIR ${PRAX_SOURCE_DIR})
     FetchContent_MakeAvailable(prax)
 else()
-    find_package(prax 0.1 REQUIRED COMPONENTS draw text font html_js)
+    find_package(prax 0.1 REQUIRED COMPONENTS draw text text_select font font_select html_js)
 endif()
 
 add_executable(consumer consumer.cpp)
-target_link_libraries(consumer PRIVATE prax::draw prax::text prax::font prax::html_js)
+target_link_libraries(consumer PRIVATE prax::draw prax::text prax::text_select prax::font prax::font_select
+                                       prax::html_js)

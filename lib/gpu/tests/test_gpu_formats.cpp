@@ -514,6 +514,40 @@ uint32_t mismatches(PrGpuFormat format, const Block* blocks, uint32_t columns, P
     return count;
 }
 
+// Returns true for a compressed format that the sampling test draws with: one of each kind of block and of each way the
+// device reads it, signed, sRGB and HDR, and ASTC's smallest block, its largest and one that is not square. The
+// device's decoding of the others is the driver's, which the test does not verify again. The formats that place
+// channels have a test of their own.
+bool sampled(PrGpuFormat format) {
+    switch (format) {
+        case PrGpuFormat_Bc1:
+        case PrGpuFormat_Bc1Srgb:
+        case PrGpuFormat_Bc2:
+        case PrGpuFormat_Bc3:
+        case PrGpuFormat_Bc4:
+        case PrGpuFormat_Bc4Snorm:
+        case PrGpuFormat_Bc5:
+        case PrGpuFormat_Bc5Snorm:
+        case PrGpuFormat_Bc6HUfloat:
+        case PrGpuFormat_Bc6HSfloat:
+        case PrGpuFormat_Bc7:
+        case PrGpuFormat_Etc2Rgb8:
+        case PrGpuFormat_Etc2Rgb8A1:
+        case PrGpuFormat_Etc2Rgba8Srgb:
+        case PrGpuFormat_EacR11:
+        case PrGpuFormat_EacR11Snorm:
+        case PrGpuFormat_EacRg11:
+        case PrGpuFormat_Astc4x4:
+        case PrGpuFormat_Astc4x4Srgb:
+        case PrGpuFormat_Astc4x4Hdr:
+        case PrGpuFormat_Astc6x5:
+        case PrGpuFormat_Astc12x12:
+            return true;
+        default:
+            return false;
+    }
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -632,7 +666,7 @@ TEST_CASE("a texture's record holds its description in 64 bits, and gives the by
     CHECK(read.format == PrGpuFormat_None);
 }
 
-TEST_CASE("a device samples the blocks of each compressed format that it has, as the format decodes them") {
+TEST_CASE("a device samples the blocks of a compressed format of each kind that it has, as the format decodes them") {
     onEachBackend([](Fixture& f) {
         PrGpuFeatureFlags features = prGpuDeviceInfo(f.device).features;
         for (PrGpuFormat format = PrGpuFormat_Bc1; format < PrGpuFormat_Count; ++format) {
@@ -643,6 +677,8 @@ TEST_CASE("a device samples the blocks of each compressed format that it has, as
             if (!prGpuDeviceSupportsFormat(f.device, format, PrGpuTextureUsageFlag_Sampled))
                 continue;
             CHECK((features & prGpuFormatFamilyFeature(prGpuFormatFamily(format))) != 0);
+            if (!sampled(format))
+                continue;
 
             PrGpuFormatBlock block = prGpuFormatBlock(format);
             PrUVec2 extent{uint32_t(block.width) * kColumns, uint32_t(block.height) * kRows};

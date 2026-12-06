@@ -294,9 +294,6 @@ PRINCE_SAMPLES = {
 ESCTEST2_COMMIT = "2798f12149a19c3295e9b4853ab2da4b2eff1b2b"
 # Fred Wang's MathFonts, which holds math fonts as web fonts and Mozilla's MathML torture test, whose formulas stand
 # beside images of TeX's setting of them. The commit is of the site's branch (gh-pages), which holds the built fonts.
-# libwebp's test data: the conformance vectors of VP8, and images of the container's and the lossless format's features
-# and of their invalid forms, which the webp suite decodes with lib/image and with libwebp.
-LIBWEBP_TEST_DATA_COMMIT = "06ddd96e276c2c638a72d39d3c0f340afd61978c"
 # The OpenEXR project's test images: every layout, channel type and compression of the file format, and invalid and
 # truncated files, which the exr suite decodes with lib/image and with OpenEXR.
 OPENEXR_IMAGES_COMMIT = "e38ffb0790f62f05a6f083a6fa4cac150b3b7452"
@@ -500,8 +497,8 @@ def fonts():
 
 
 def rlottie():
-    """rlottie, Samsung's Lottie player: the corpus of the rlottie suite is its examples. The build compiles the player,
-    the suite's reference (rlottie_reference), at the same commit (cmake/dependencies.cmake)."""
+    """rlottie, Samsung's Lottie player: the corpus of the rlottie suite is its examples. The lottie comparison compiles
+    the player, which captures the suite's references, at the same commit (compare/cmake/dependencies.cmake)."""
     return [Git("lottie/rlottie", "https://github.com/Samsung/rlottie.git", RLOTTIE_COMMIT, "example")]
 
 
@@ -700,9 +697,6 @@ CHECKOUTS = {
     # (tools/suite/test262/test262.py).
     "test262": lambda: [Git("test262-ecma262", "https://github.com/tc39/test262.git", TEST262_COMMIT, "harness",
                             "test/built-ins", "test/language", "test/annexB", "test/harness")],
-    # webmproject/libwebp-test-data: the corpus of the webp suite (tools/suite/webp.py).
-    "libwebp_test_data": lambda: [Git("libwebp-test-data", "https://github.com/webmproject/libwebp-test-data.git",
-                                      LIBWEBP_TEST_DATA_COMMIT)],
     # jsummers/bmpsuite: the corpus of the bmpsuite suite (tools/suite/bmpsuite.py).
     "bmpsuite": lambda: [Zip("bmpsuite", "https://entropymine.com/jason/bmpsuite/releases/bmpsuite-2.8.zip",
                              BMPSUITE_DIGEST)],
@@ -733,8 +727,8 @@ CHECKOUTS = {
     # commonmark/commonmark-spec: the specification, whose examples are the suite.
     "commonmark": lambda: [Git("commonmark-spec", "https://github.com/commonmark/commonmark-spec.git",
                                COMMONMARK_SPEC_COMMIT, "test")],
-    # github/cmark-gfm: GFM's specification and its tests of the extensions. The build compiles cmark-gfm itself at
-    # the same commit (cmake/dependencies.cmake).
+    # github/cmark-gfm: GFM's specification and its tests of the extensions. The markdown comparison compiles
+    # cmark-gfm itself at the same commit (compare/cmake/dependencies.cmake).
     "cmark_gfm": lambda: [Git("cmark-gfm", "https://github.com/github/cmark-gfm.git", CMARK_GFM_COMMIT, "test")],
     # ThomasDickey/esctest2: the corpus of the esctest suite, which lib/vterm runs (tools/suite/esctest.py).
     "esctest": lambda: [Git("esctest2", "https://github.com/ThomasDickey/esctest2.git", ESCTEST2_COMMIT, "esctest")],

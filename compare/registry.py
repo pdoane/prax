@@ -1,0 +1,59 @@
+"""The domains of the comparisons: what each compares Prax with, the programs that it builds, what it reads, and its
+runner. A domain's summary is one line of `./dev.sh compare list`; its runner's module says the rest.
+
+A domain's runner compares in two ways. Speed: the domain's programs measure each engine on the same workloads, and the
+rows, filed by engine, print side by side (speed.py). Agreement: a program checks Prax against another implementation
+case by case (agreement.py), and the run fails on a case that differs unless the domain's errata record it (errata.py).
+"""
+
+from compare import browser, compress, exr, flex, lottie, markdown, standalone, terminals, vterm
+from tools import dev
+from tools.bench import perf
+
+
+class Domain:
+    """A domain. `targets` are the programs that it builds, `fetch` the checkouts that it reads
+    (tools/fetch/checkouts.py), and `run(args, measure)` its runner, given the arguments after its name and the measure
+    that engines compare on (speed.py), which returns false if the comparison failed. `prax` are the programs of Prax's
+    release build that it runs whole, such as an app. A domain that is `named` runs only when it is named, as one that
+    opens the windows of other applications does."""
+
+    def __init__(self, name, summary, targets, fetch, run, prax=(), named=False):
+        self.name = name
+        self.summary = summary
+        self.targets = targets
+        self.fetch = fetch
+        self.run = run
+        self.prax = list(prax)
+        self.named = named
+
+
+DOMAINS = [
+    Domain("compress", "lib/compress beside zlib, Brotli, Zstandard and libcompression; lib/zstd's agreement",
+           ["compress_compare", "zstd_agreement"], ["css", "fonts"], compress.run),
+    Domain("flex", "lib/layout's flex boxes beside Yoga and Taffy; Prax's text in Yoga",
+           ["flex_compare", "text_yoga_check"], ["fonts"], flex.run),
+    Domain("vterm", "lib/vterm beside libvterm; the adapters' text",
+           ["vterm_compare", "vterm_libvterm_check"], [], vterm.run),
+    Domain("numbers", "lib/core's number conversions beside <charconv>",
+           ["number_compare"], [], standalone.runner("number_compare", "numbers")),
+    Domain("format", "lib/core's format strings beside <format>",
+           ["format_compare"], [], standalone.runner("format_compare", "format")),
+    Domain("wasm", "lib/wasm's interpreter beside wasm3",
+           ["wasm_compare"], [], standalone.runner("wasm_compare", "wasm")),
+    Domain("exr", "lib/exr beside OpenEXR; --record writes the exr suite's digests",
+           ["exr_compare"], ["openexr_images"], exr.run),
+    Domain("lottie", "rlottie's renders, captured as the rlottie suite's references",
+           ["rlottie_reference"], ["lottie_corpora"], lottie.run),
+    Domain("markdown", "lib/markdown's HTML beside cmark-gfm's",
+           ["markdown_spec", "cmark_gfm_reference"], ["cmark_gfm"], markdown.run),
+    Domain("browser", "the scripted benchmarks in pr_shell and in the browsers installed",
+           [], [], browser.run,
+           prax=sorted({target for bench in perf.scripted_named([]) for target in bench.harnesses}
+                       | ({"webkit_host"} if dev.darwin() else set())), named=True),
+    Domain("terminals", "the Prax terminal app beside the terminal applications installed, on macOS",
+           ["terminal_feed"] if dev.darwin() else [], [], terminals.run,
+           prax=["terminal"] if dev.darwin() else [], named=True),
+]
+
+BY_NAME = {domain.name: domain for domain in DOMAINS}
