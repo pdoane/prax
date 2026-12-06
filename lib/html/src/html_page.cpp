@@ -5523,11 +5523,6 @@ void prHtmlPageCancelFetch(PrHtmlPage* page, void* PR_NULLABLE context) {
     }
 }
 
-void prHtmlPageDropScriptWork(PrHtmlPage* page) {
-    htmlPerformanceReset(&page->window->performance);
-    htmlWindowClearTasks(page->window);
-}
-
 bool prHtmlPageIsNavigating(const PrHtmlPage* page) {
     return page->documentLoad != nullptr && !page->documentLoad->responded;
 }

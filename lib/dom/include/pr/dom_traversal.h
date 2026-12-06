@@ -49,12 +49,10 @@ PR_CONSTANT PrDomNodeShowFlags kPrDomNodeShowAll = 0xFFFFFFFFu;
 // Returns the filter's answer for `node`, which is a node of a type that whatToShow includes.
 typedef PrDomNodeFilterResult (*PrDomNodeFilterFn)(void* PR_NULLABLE context, PrDomNode* node);
 
-// A node filter. A traversal calls `retain` when it takes the filter and `release` when it is destroyed. A traversal
-// does not read `identity`, which identifies the filter to its creator.
+// A node filter. A traversal calls `retain` when it takes the filter and `release` when it is destroyed.
 typedef struct PrDomNodeFilter {
     PrDomNodeFilterFn invoke;
     void* PR_NULLABLE context;
-    uint64_t identity;
     void (*PR_NULLABLE retain)(void* PR_NULLABLE context);
     void (*PR_NULLABLE release)(void* PR_NULLABLE context);
 } PrDomNodeFilter;
@@ -78,7 +76,6 @@ PrDomNode* prDomNodeIteratorRoot(PrDomNodeIterator* iterator);
 PrDomNode* prDomNodeIteratorReferenceNode(PrDomNodeIterator* iterator);
 bool prDomNodeIteratorPointerBeforeReferenceNode(const PrDomNodeIterator* iterator);
 uint32_t prDomNodeIteratorWhatToShow(const PrDomNodeIterator* iterator);
-const PrDomNodeFilter* PR_NULLABLE prDomNodeIteratorFilter(const PrDomNodeIterator* iterator);
 
 // Moves to the next or previous node that the filter accepts, and sets `*out` to that node, or to null if there is
 // none. The iterator keeps a reference to the node. Returns InvalidState if the iterator's filter is running, and
@@ -102,7 +99,6 @@ void prDomTreeWalkerDestroy(PrDomTreeWalker* PR_NULLABLE walker);
 // The walker's fixed attributes.
 PrDomNode* prDomTreeWalkerRoot(PrDomTreeWalker* walker);
 uint32_t prDomTreeWalkerWhatToShow(const PrDomTreeWalker* walker);
-const PrDomNodeFilter* PR_NULLABLE prDomTreeWalkerFilter(const PrDomTreeWalker* walker);
 
 // The current node, which is the node that the last move reached or the node last set. It may be outside the root.
 PrDomNode* prDomTreeWalkerCurrentNode(PrDomTreeWalker* walker);

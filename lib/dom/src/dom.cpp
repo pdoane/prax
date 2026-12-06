@@ -1489,10 +1489,6 @@ void prDomDocumentRelease(PrDomDocument* PR_NULLABLE document) {
     domNodeRelease(document);
 }
 
-void prDomDocumentSetTreeCallback(PrDomDocument* document, const PrDomTreeCallback* PR_NULLABLE callback) {
-    domDocumentSetTreeCallback(document, callback != nullptr ? *callback : PrDomTreeCallback{});
-}
-
 PrRawString prDomDocumentUrl(const PrDomDocument* document) {
     return prUrlSerialize(document->url, PrUrlSerialization_Whole);
 }

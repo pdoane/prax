@@ -579,11 +579,6 @@ uint64_t prWasmMemorySize(const PrWasmMemory* memory);
 // changes nothing, if the memory would pass its maximum.
 bool prWasmMemoryGrow(PrWasmMemory* memory, uint64_t pages, uint64_t* PR_NULLABLE oldPages);
 
-// A word that the embedder keeps for the memory, such as the buffer that a script sees. It is null when the memory is
-// created.
-void* PR_NULLABLE prWasmMemorySlot(const PrWasmMemory* memory);
-void prWasmMemorySetSlot(PrWasmMemory* memory, void* PR_NULLABLE slot);
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Tables
 

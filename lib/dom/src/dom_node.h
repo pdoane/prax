@@ -32,7 +32,7 @@ PR_SIZE_AUDIT(DomText, 128);
 PR_SIZE_AUDIT(DomComment, 128);
 PR_SIZE_AUDIT(DomProcessingInstruction, 160);
 PR_SIZE_AUDIT(DomDocumentType, 192);
-PR_SIZE_AUDIT(DomDocument, 680);
+PR_SIZE_AUDIT(DomDocument, 656);
 
 // Returns the fragment that a template element holds (html/#the-template-element), or null for any other element.
 inline PrDomNode* PR_NULLABLE domElementContents(const PrDomElement* element) {
@@ -89,10 +89,6 @@ void domNodeReleaseEach(PrDomNode* const PR_NONNULL* PR_NULLABLE nodes, uint32_t
 // such as a task or a playback. The document's tree callback is notified of the first hold and of the last release.
 void domNodeHold(PrDomNode* node);
 void domNodeUnhold(PrDomNode* PR_NULLABLE node);
-
-// Sets the document's tree callback. `held` of the new callback is called at once for each node that the engine holds.
-// The callback that it replaces is not called again.
-void domDocumentSetTreeCallback(PrDomDocument* document, const PrDomTreeCallback& callback);
 
 // Returns the node that owns the node in its tree: its parent, an attribute's element, or a fragment's host. Returns
 // null for a root.

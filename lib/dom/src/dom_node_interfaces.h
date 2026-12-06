@@ -397,7 +397,6 @@ struct DomDocument : PrDomNode {
     // changes. Every version is new to the process, so that no document's version is ever one that a cache saw.
     uint64_t treeVersion;
 
-    PrDomTreeCallback treeCallback;   // notified when the document's nodes move or are held
     DomDocumentKind kind;
     DomReadiness readiness;
     PrCharset charset;                      // dom/#concept-document-encoding
