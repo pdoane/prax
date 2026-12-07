@@ -10,7 +10,8 @@ loads and becomes ready, as wptrunner waits for it (its root without the class t
 
 A page runs on a virtual clock (pr_shell --virtual-time) under the shell's own deadline, and a shell that takes more
 memory than SHELL_MEMORY_LIMIT is killed (MemoryGuard), so that a page fails on its own rather than slow or starve the
-run's other pages.
+run's other pages. The pages run in lanes (Lanes), --jobs of them at once, each a shell and a WPT server of its own
+(tools/suite/wpt/wpt_serve.py), so that what a page meets in the server does not depend on how many lanes the run has.
 
 A reftest is one case. It is rendered if the test and each of its references can be rendered at WPT's 800 by 600: an
 HTML, XHTML or SVG document loads in the shell, as a browser loads it, with its scripts, style sheets and fonts. Where
@@ -160,41 +161,33 @@ TEST_WAIT = os.path.join(WPT, "tools", "wptrunner", "wptrunner", "executors", "t
 # The URL path at which the server serves the run's scratch directory, where the runner's own tests write pages.
 SCRATCH_PATH = "/_pr/"
 
-# WPT's server for the run (tools/suite/wpt/wpt_serve.py), the scratch directory that it serves, and the directory of
-# the files that the shell reads (capture_wait), once a shell needs them.
-SERVER = None
+# The scratch directory that each lane's server serves, and the directory of the files that the shell reads
+# (capture_wait), which the run makes once a lane needs them and removes when it exits.
 SCRATCH_DIRECTORY = None
 SHELL_DIRECTORY = None
-server_lock = threading.Lock()
+directories_lock = threading.Lock()
 
 
-def server():
-    """Returns WPT's server for the run, which starts the first time it is asked for and stops when the run exits. It
-    serves the checkout, and the scratch directory at SCRATCH_PATH."""
-    global SERVER, SCRATCH_DIRECTORY, SHELL_DIRECTORY
-    with server_lock:
-        if SERVER is None:
+def make_directories():
+    global SCRATCH_DIRECTORY, SHELL_DIRECTORY
+    with directories_lock:
+        if SCRATCH_DIRECTORY is None:
             SCRATCH_DIRECTORY = tempfile.mkdtemp(prefix="wpt-scratch-")
             SHELL_DIRECTORY = tempfile.mkdtemp(prefix="wpt-shell-")
-            SERVER = wpt_serve.Server(WPT, {SCRATCH_PATH: SCRATCH_DIRECTORY}, clocked=True)
-            SERVER.watch()
-            atexit.register(stop_server)
-        return SERVER
+            atexit.register(remove_directories)
 
 
-def stop_server():
-    if SERVER is not None:
-        SERVER.stop()
-        shutil.rmtree(SCRATCH_DIRECTORY, ignore_errors=True)
-        shutil.rmtree(SHELL_DIRECTORY, ignore_errors=True)
+def remove_directories():
+    shutil.rmtree(SCRATCH_DIRECTORY, ignore_errors=True)
+    shutil.rmtree(SHELL_DIRECTORY, ignore_errors=True)
 
 
 def capture_wait(classname="reftest-wait"):
     """Returns the script that the shell runs in a page that it waits for (pr_shell --capture-wait): wptrunner's wait,
     with its class name filled in, reftest-wait for a reftest's screenshot and test-wait for a crashtest."""
-    server()
+    make_directories()
     path = os.path.join(SHELL_DIRECTORY, classname + ".js")
-    with server_lock:
+    with directories_lock:
         if not os.path.exists(path):
             with open(TEST_WAIT, encoding="utf-8") as f:
                 source = f.read().replace("%(classname)s", classname)
@@ -213,8 +206,8 @@ def network_options():
 
 
 def scratch_directory():
-    """Returns the directory that the server serves at SCRATCH_PATH, for pages that the runner writes."""
-    server()
+    """Returns the directory that each lane's server serves at SCRATCH_PATH, for pages that the runner writes."""
+    make_directories()
     return SCRATCH_DIRECTORY
 
 
@@ -244,11 +237,11 @@ def script_suffix(path):
 
 
 def url_of(path, variant=""):
-    """Returns the URL at which the server serves the page at `path`, in the checkout or the scratch directory, with the
-    variant that it runs as. A .any.js or .window.js test runs in the page that the server makes for it (script_suffix).
-    A page whose name has `.https.` is served over HTTPS. A page that the server does not serve loads at its file:
-    URL."""
-    ports = server().ports
+    """Returns the URL at which the thread's lane's server serves the page at `path`, in the checkout or the scratch
+    directory, with the variant that it runs as. A .any.js or .window.js test runs in the page that the server makes for
+    it (script_suffix). A page whose name has `.https.` is served over HTTPS. A page that the server does not serve
+    loads at its file: URL."""
+    ports = LANES.lane().server.ports
     scratch = os.path.relpath(path, SCRATCH_DIRECTORY)
     checkout = os.path.relpath(path, WPT)
     if not scratch.startswith(".."):
@@ -278,7 +271,7 @@ BACKSTOP = 5 * corpus.SLOWDOWN  # seconds past TIMEOUT
 # What a run that the runner stopped at its backstop says of the system's time deciding it (corpus.TIMING).
 BACKSTOPPED = "the runner stopped the shell at its backstop"
 
-# The status of a run whose shell the runner killed for its memory (MemoryGuard), and Shells.ask's answers for a served
+# The status of a run whose shell the runner killed for its memory (MemoryGuard), and Lanes.ask's answers for a served
 # run that passed the backstop or its memory limit.
 OVER_MEMORY = 137
 TIMED_OUT_ANSWER = "timed out"
@@ -374,20 +367,54 @@ class MemoryGuard:
 MEMORY = MemoryGuard()
 
 
-class Shells:
-    """The shells that run pages, one for each thread of the pool. Each shell serves one run of pages after another in
+class Lane:
+    """A thread's own WPT server, and the shells that load pages from it, one for each binary that the thread runs. The
+    server serves the lane's shell alone, so that what the server holds, and how long it takes, do not depend on how
+    many lanes the run has."""
+
+    def __init__(self):
+        self.server = None
+        self.shells = {}            # by binary
+
+
+class Lanes:
+    """The pool's lanes (Lane), one for each of its threads. A lane's shell serves one run of pages after another in
     one process (pr_shell --serve), which saves a process start on every page. A shell that predates serving runs each
     page in its own process. A served run that crashes is run again in its own process, as without serving, and its
     shell is replaced, so that the run's result is the same as in its own process. A served run that passes the
     runner's deadline times out, and one whose shell passes its memory limit (MemoryGuard) fails, each without a run
-    again, which would only take as long again or as much memory again."""
+    again, which would only take as long again or as much memory again. A lane whose server ends gets a new server and
+    new shells, and the run counts the lapse, since what the lane ran while its server ended measures that and not the
+    engine."""
 
     def __init__(self):
         self.local = threading.local()
         self.lock = threading.Lock()
         self.serving = {}           # by binary: true if the shell supports serving
-        self.started = []
+        self.lanes = []
+        self.lapses = 0
         self.stuck = False
+
+    def lane(self):
+        """Returns the thread's lane, which starts the first time that the thread asks for it, with a server that
+        runs."""
+        lane = getattr(self.local, "lane", None)
+        if lane is None:
+            lane = self.local.lane = Lane()
+            with self.lock:
+                if not self.lanes:
+                    atexit.register(self.close)
+                self.lanes.append(lane)
+        if lane.server is not None and not lane.server.alive():
+            with self.lock:
+                self.lapses += 1
+            for shell in list(lane.shells.values()):
+                self.end(lane, shell)
+            lane.server.stop()
+            lane.server = None
+        if lane.server is None:
+            lane.server = wpt_serve.Server(WPT, {SCRATCH_PATH: scratch_directory()}, clocked=True)
+        return lane
 
     def serves(self, binary):
         with self.lock:
@@ -399,10 +426,11 @@ class Shells:
     def setup(self, binary):
         """Returns the options for every run of the shell: WPT's server reached over the network (network_options), the
         fonts that WPT requires a browser to have installed, wptrunner's wait for a screenshot, a virtual clock that the
-        server's sleeps move (wpt_serve.Control), and the deadline if the shell accepts one, which a shell that serves
-        does."""
+        lane's server's sleeps move (wpt_serve.Control), and the deadline if the shell accepts one, which a shell that
+        serves does."""
+        control = self.lane().server.control
         return (network_options() + ["--font", os.path.join(WPT, "fonts", "Ahem.ttf"), "--capture-wait", capture_wait(),
-                                     "--virtual-time", "--server-control", str(server().control)] + SETUP
+                                     "--virtual-time", "--server-control", str(control)] + SETUP
                 + (["--timeout", "%d" % (TIMEOUT * 1000)] if self.serves(binary) else []))
 
     def run(self, binary, args, timeout):
@@ -425,7 +453,7 @@ class Shells:
 
     @staticmethod
     def own_process(command, timeout):
-        """Returns the result of running `command` in a process of its own, as Shells.run returns it."""
+        """Returns the result of running `command` in a process of its own, as Lanes.run returns it."""
         # The shell writes UTF-8, whatever the platform's default encoding is.
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
                                    errors="replace")
@@ -445,19 +473,20 @@ class Shells:
         """Returns the status, stdout and stderr of a served run, or TIMED_OUT_ANSWER if it passed the deadline,
         OVER_MEMORY_ANSWER if its shell passed its memory limit, or None if its shell crashed. In each of those cases
         the shell is replaced."""
-        shells = self.local.__dict__.setdefault("shells", {})
-        shell = shells.get(binary)
+        lane = self.lane()
+        shell = lane.shells.get(binary)
         if shell is None or shell.poll() is not None:
+            if shell is not None:
+                self.end(lane, shell)
             shell = subprocess.Popen([binary] + self.setup(binary) + ["--serve"], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            shell.binary = binary
             shell.chunks = queue.SimpleQueue()
             shell.pending = bytearray()
             shell.pump = threading.Thread(target=self.pump, args=(shell,), daemon=True)
             shell.pump.start()
-            shells[binary] = shell
+            lane.shells[binary] = shell
             MEMORY.watch(shell)
-            with self.lock:
-                self.started.append(shell)
         data = "\n".join(args).encode()
         deadline = time.monotonic() + timeout
         try:
@@ -468,24 +497,27 @@ class Shells:
             out = self.read(shell, written, deadline)
             err = self.read(shell, failed, deadline)
         except (OSError, ValueError, TimeoutError) as error:
-            shell.kill()
-            shell.wait()
-            shell.pump.join()
-            # The case that the shell did not take may still be buffered, and its flush fails on the closed pipe. The
-            # pipe is closed whether or not the flush fails.
-            try:
-                shell.stdin.close()
-            except BrokenPipeError:
-                pass
-            shell.stdout.close()
-            shells.pop(binary, None)
-            with self.lock:
-                self.started.remove(shell)
-            if MEMORY.forget(shell):
+            if self.end(lane, shell):
                 return OVER_MEMORY_ANSWER
             return TIMED_OUT_ANSWER if isinstance(error, TimeoutError) else None
         return (status, out.decode("utf-8", errors="replace"),
                 err.decode("utf-8", errors="replace"))
+
+    @staticmethod
+    def end(lane, shell):
+        """Kills the lane's shell, and returns true if the memory guard killed it first."""
+        shell.kill()
+        shell.wait()
+        shell.pump.join()
+        # The case that the shell did not take may still be buffered, and its flush fails on the closed pipe. The pipe
+        # is closed whether or not the flush fails.
+        try:
+            shell.stdin.close()
+        except BrokenPipeError:
+            pass
+        shell.stdout.close()
+        lane.shells.pop(shell.binary, None)
+        return MEMORY.forget(shell)
 
     @staticmethod
     def pump(shell):
@@ -524,21 +556,31 @@ class Shells:
         return bytes(line)
 
     def close(self):
-        for shell in self.started:
-            MEMORY.forget(shell)
-            if shell.poll() is None:
-                shell.stdin.close()
-                try:
-                    shell.wait(timeout=SHELL_EXIT_TIMEOUT)
-                except subprocess.TimeoutExpired:
-                    print("pr_shell %d did not exit in %d seconds, and was killed" % (shell.pid, SHELL_EXIT_TIMEOUT),
-                          file=sys.stderr)
-                    self.stuck = True
-                    shell.kill()
-                    shell.wait()
+        """Ends each lane's shells, which are given SHELL_EXIT_TIMEOUT to exit, and then its server."""
+        with self.lock:
+            lanes = list(self.lanes)
+        for lane in lanes:
+            for shell in list(lane.shells.values()):
+                MEMORY.forget(shell)
+                if shell.poll() is None:
+                    shell.stdin.close()
+                    try:
+                        shell.wait(timeout=SHELL_EXIT_TIMEOUT)
+                    except subprocess.TimeoutExpired:
+                        print("pr_shell %d did not exit in %d seconds, and was killed"
+                              % (shell.pid, SHELL_EXIT_TIMEOUT), file=sys.stderr)
+                        self.stuck = True
+                        shell.kill()
+                        shell.wait()
+                shell.pump.join()
+                shell.stdout.close()
+                lane.shells.pop(shell.binary, None)
+            if lane.server is not None:
+                lane.server.stop()
+                lane.server = None
 
 
-SHELLS = Shells()
+LANES = Lanes()
 
 # How long each test took when it last ran, in seconds, by name. The file is kept beside the harness, and is read so
 # that a run starts its slowest tests first and does not end waiting on a slow test that started last.
@@ -913,7 +955,7 @@ def capture(shell, path, png, timing):
     """Captures the page at `path` in the shell, as a PNG at `png`. Returns the failure, or the empty string, and adds
     to `timing` what says that timing decided the capture (corpus.timing_of)."""
     try:
-        process = SHELLS.run(shell, ["--screenshot", png, "--html", url_of(path)], TIMEOUT)
+        process = LANES.run(shell, ["--screenshot", png, "--html", url_of(path)], TIMEOUT)
     except subprocess.TimeoutExpired:
         timing.append(BACKSTOPPED)
         return "TIMEOUT"
@@ -946,7 +988,7 @@ def compare_reftest(shell, path):
     pairs = comparisons(path)
     if is_print(path):
         return compare_pages(shell, pairs, page_ranges(path))
-    if SHELLS.serves(shell):
+    if LANES.serves(shell):
         return compare_pages(shell, pairs)
     return compare_captures(shell, pairs)
 
@@ -969,7 +1011,7 @@ def compare_pages(shell, pairs, printed=None):
             args += ["--write", stem]
         args += (["--print"] if printed is not None else []) + pages(left) + ["--html", url_of(left)]
     try:
-        process = SHELLS.run(shell, args, TIMEOUT)
+        process = LANES.run(shell, args, TIMEOUT)
     except subprocess.TimeoutExpired:
         return [{"status": "TIMEOUT", "timing": [BACKSTOPPED]} for _ in pairs]
     note_verify(process.stderr)
@@ -1198,7 +1240,7 @@ def run_page(shell, test, url):
     returncode = None
     reported = False
     try:
-        process = SHELLS.run(shell, deadline_options(test) + ["--html", url], test.timeout)
+        process = LANES.run(shell, deadline_options(test) + ["--html", url], test.timeout)
         output, error = process.stdout, process.stderr
         returncode = process.returncode
         note_verify(error)
@@ -1258,7 +1300,7 @@ def crash(shell, test):
     try:
         # A crashtest may load testharness.js, which reports through the vendor reporter as a testharness page does,
         # instead of waiting out its own timeout.
-        process = SHELLS.run(shell, deadline_options(test) + ["--capture-wait", capture_wait("test-wait"), "--wait",
+        process = LANES.run(shell, deadline_options(test) + ["--capture-wait", capture_wait("test-wait"), "--wait",
                                                               "--html", url_of(test.path)], test.timeout)
         note_verify(process.stderr)
         test.timing = corpus.timing_of(process.stderr)
@@ -1614,14 +1656,11 @@ def main():
                      tries=[test_try(narrow(tried, name, args.match), name in ERRATA and not args.raw)
                             for tried in tries[name]])
 
-    SHELLS.close()
-    if SHELLS.stuck:
+    LANES.close()
+    if LANES.stuck:
         results.void("a shell did not exit")
-    if SERVER is not None and SERVER.lapses:
-        port, error = SERVER.lapses[0]
-        results.void("WPT's server did not take a connection %d time(s), first on port %d: %s; a server process "
-                     "ended, or the machine ran out of ports, as runs that share it can make it do"
-                     % (len(SERVER.lapses), port, error))
+    if LANES.lapses:
+        results.void("a lane's WPT server ended %d time(s) while the run used it" % LANES.lapses)
     durations.update(took)
     write_durations(durations)
     progress.clear()

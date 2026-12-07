@@ -9,9 +9,7 @@ Usage: python3 -m tools.suite.wpt.runner_tests [unittest's arguments]
 import io
 import os
 import re
-import socket
 import subprocess
-import threading
 import tempfile
 import time
 import unittest
@@ -38,19 +36,22 @@ def tearDownModule():
     SCRATCH.cleanup()
 
 
+def run_page(script):
+    """Runs a testharness page of `script` from the scratch directory, and returns its test."""
+    with tempfile.TemporaryDirectory(dir=wpt.scratch_directory()) as directory:
+        path = os.path.join(directory, "test.html")
+        with open(path, "w", encoding="utf-8", newline="\n") as page:
+            page.write('<script src="/resources/testharness.js"></script>\n'
+                       '<script src="/resources/testharnessreport.js"></script>\n'
+                       '<script>' + script + '</script>\n')
+        return wpt.run(wpt.SHELL, wpt.Test(path))
+
+
 class RunnerTests(unittest.TestCase):
-    def run_page(self, script):
-        with tempfile.TemporaryDirectory(dir=wpt.scratch_directory()) as directory:
-            path = os.path.join(directory, "test.html")
-            with open(path, "w", encoding="utf-8", newline="\n") as page:
-                page.write('<script src="/resources/testharness.js"></script>\n'
-                           '<script src="/resources/testharnessreport.js"></script>\n'
-                           '<script>' + script + '</script>\n')
-            return wpt.run(wpt.SHELL, wpt.Test(path))
 
     def test_completion_does_not_wait_for_harness_watchdog(self):
         start = time.monotonic()
-        result = self.run_page('''
+        result = run_page('''
             test(() => {}, "synchronous");
             async_test(t => { setTimeout(() => t.done(), 20); }, "timer");
         ''')
@@ -64,7 +65,7 @@ class RunnerTests(unittest.TestCase):
         # The server waits a second before the script's body. The page's clock moves by that second, and a timer due
         # within it runs first, however long the server takes, and the run does not wait out the second.
         start = time.monotonic()
-        result = self.run_page('''
+        result = run_page('''
             async_test(t => {
                 const began = performance.now();
                 const order = [];
@@ -89,14 +90,14 @@ class RunnerTests(unittest.TestCase):
         wpt.MEMORY.start()
         start = time.monotonic()
         with patch.object(wpt, "SHELL_MEMORY_LIMIT", 512):
-            result = self.run_page('const kept = []; for (;;) kept.push(new Array(1 << 20).fill(1));')
+            result = run_page('const kept = []; for (;;) kept.push(new Array(1 << 20).fill(1));')
         self.assertEqual(result.harness, "ERROR: pr_shell passed its memory limit of 512 MB and was killed")
         # The page fails once it passes the limit, not at the deadline, and is not run again.
         self.assertLess(time.monotonic() - start, wpt.TIMEOUT)
 
     def test_runner_times_out_a_stalled_script(self):
         with patch.object(wpt, "TIMEOUT", 0.1):
-            result = self.run_page('while (true) {}')
+            result = run_page('while (true) {}')
         self.assertEqual(result.harness, "TIMEOUT")
 
     def test_a_test_that_marks_itself_long_takes_the_long_deadline(self):
@@ -135,7 +136,7 @@ class RunnerTests(unittest.TestCase):
                                       "pages-print.html": False})
 
     def test_subtest_exception_keeps_other_results(self):
-        result = self.run_page('''
+        result = run_page('''
             test(() => {}, "first");
             test(() => { throw new Error("subtest failure"); }, "second");
             test(() => {}, "third");
@@ -152,7 +153,7 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(wpt.summary(result, "page.html"), "")
 
     def test_uncaught_exception_preserves_completed_results(self):
-        result = self.run_page('''
+        result = run_page('''
             test(() => {}, "completed");
             throw new Error("top-level failure");
         ''')
@@ -169,13 +170,13 @@ class RunnerTests(unittest.TestCase):
     def test_a_crashtest_passes_a_document_that_is_not_well_formed_and_fails_any_other_failure(self):
         def outcome(stderr):
             process = subprocess.CompletedProcess([], 1, "", stderr)
-            with patch.object(wpt.SHELLS, "run", return_value=process):
+            with patch.object(wpt.LANES, "run", return_value=process):
                 return wpt.crash("shell", wpt.Test("page.xhtml")).harness
         self.assertIsNone(outcome("page.xhtml: XML Parsing Error: an element is not closed\n"))
         self.assertEqual(outcome("page.xhtml: HTML load failed: Io\n"), "CRASH: page.xhtml: HTML load failed: Io")
 
     def test_a_case_that_reaches_for_what_the_engine_lacks_fails(self):
-        result = self.run_page('''
+        result = run_page('''
             test(() => {}, "inside");
             test(() => { document.createRange().getBoundingClientRect(); }, "lacking");
             test(() => { assert_true(false); }, "failing");
@@ -192,7 +193,7 @@ class RunnerTests(unittest.TestCase):
         self.assertRegex(output.getvalue(), r"css-a\s+1/1\s+1/3\s+33.3%")
 
     def test_a_file_whose_harness_reaches_for_what_the_engine_lacks_is_incomplete(self):
-        result = self.run_page('''
+        result = run_page('''
             test(() => {}, "before");
             document.createRange().getBoundingClientRect();
         ''')
@@ -209,13 +210,13 @@ class RunnerTests(unittest.TestCase):
 
     def test_timeout_preserves_completed_results(self):
         with patch.object(wpt, "TIMEOUT", 0.15):
-            result = self.run_page('test(() => {}, "completed"); while (true) {}')
+            result = run_page('test(() => {}, "completed"); while (true) {}')
         self.assertEqual(result.harness, "TIMEOUT")
         self.assertFalse(result.complete)
         self.assertEqual(result.results, [("PASS", "completed", "")])
 
     def test_completion_order_does_not_change_registration_indices(self):
-        result = self.run_page('''
+        result = run_page('''
             async_test(t => { setTimeout(() => t.done(), 20); }, "first");
             test(() => {}, "second");
         ''')
@@ -224,7 +225,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual([name for _, name, _ in result.results], ["first", "second"])
 
     def test_syntax_error_reports_error_event_and_parsing_continues(self):
-        result = self.run_page('''
+        result = run_page('''
             setup({allow_uncaught_exception: true});
             let seen = 0;
             addEventListener("error", event => {
@@ -245,7 +246,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual([status for status, _, _ in result.results], ["PASS", "PASS"])
 
     def test_error_event_constructor_and_dispatch(self):
-        result = self.run_page('''
+        result = run_page('''
             let called = false;
             addEventListener("sample", event => {
                 test(() => {
@@ -268,9 +269,9 @@ class RunnerTests(unittest.TestCase):
 
     def test_missing_completion_is_failure_even_with_results(self):
         output = 'RESULT {"index": 2, "status": "PASS", "name": "done", "message": ""}\n'
-        with patch.object(wpt.SHELLS, "run", return_value=
+        with patch.object(wpt.LANES, "run", return_value=
                           subprocess.CompletedProcess([], 0, stdout=output, stderr="")):
-            result = self.run_page('')
+            result = run_page('')
         self.assertEqual(result.results, [("PASS", "done", "")])
         self.assertEqual(result.result_indices, [2])
         self.assertEqual(result.harness, "INCOMPLETE: harness did not complete")
@@ -278,10 +279,10 @@ class RunnerTests(unittest.TestCase):
     def test_process_failure_after_results_is_not_success(self):
         output = ('RESULT {"index": 0, "status": "PASS", "name": "done", "message": ""}\n'
                   'HARNESS {"status": "OK", "message": ""}\n')
-        with patch.object(wpt.SHELLS, "run", return_value=
+        with patch.object(wpt.LANES, "run", return_value=
                           subprocess.CompletedProcess([], -6, stdout=output,
                                                       stderr="fatal: stopped\n")):
-            result = self.run_page('')
+            result = run_page('')
         self.assertEqual(result.results, [("PASS", "done", "")])
         self.assertEqual(result.harness, "ERROR: fatal: stopped")
         self.assertFalse(result.complete)
@@ -289,9 +290,9 @@ class RunnerTests(unittest.TestCase):
     def test_timeout_can_truncate_a_report_without_losing_previous_results(self):
         output = (b'RESULT {"index": 0, "status": "PASS", "name": "done", "message": ""}\n'
                   b'RESULT {"index": 1, "status":')
-        with patch.object(wpt.SHELLS, "run", side_effect=
+        with patch.object(wpt.LANES, "run", side_effect=
                           subprocess.TimeoutExpired([], 1, output=output)):
-            result = self.run_page('')
+            result = run_page('')
         self.assertEqual(result.results, [("PASS", "done", "")])
         self.assertEqual(result.harness, "TIMEOUT")
 
@@ -705,32 +706,32 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(), ["web-platform.test", "value web-platform.test"])
 
-    def watched(self, port):
-        """Returns a server of `port` alone that its watch looks at, without starting WPT's server."""
-        server = wpt_serve.Server.__new__(wpt_serve.Server)
-        server.ports = {"http": [port], "https": []}
-        server.lapses = []
-        server.stopped = threading.Event()
-        server.watch()
-        self.addCleanup(server.stopped.set)
-        return server
+    def test_the_stash_keeps_what_a_request_puts_for_a_request_on_another_port(self):
+        # A page puts a value over HTTP and takes it over HTTPS, through WPT's dispatcher, whose stash the lane's server
+        # keeps in its own memory.
+        ports = wpt.LANES.lane().server.ports
+        result = run_page('''
+            promise_test(async () => {
+                const key = "8f3b2c1e-1111-4a4a-9b9b-0123456789ab";
+                const path = "/common/dispatcher/dispatcher.py?uuid=" + key;
+                await fetch("http://web-platform.test:%d" + path, {method: "POST", body: "kept"});
+                const response = await fetch("https://web-platform.test:%d" + path);
+                assert_equals(await response.text(), "kept");
+            }, "stash");
+        ''' % (ports["http"][0], ports["https"][0]))
+        self.assertEqual([(status, message) for status, _, message in result.results], [("PASS", "")])
 
-    def test_the_watch_finds_no_lapse_in_a_server_that_takes_its_connections(self):
-        with socket.create_server(("127.0.0.1", 0)) as listener:
-            server = self.watched(listener.getsockname()[1])
-            time.sleep(3 * wpt_serve.WATCH_INTERVAL)
-            self.assertEqual(server.lapses, [])
-
-    def test_the_watch_finds_the_lapse_of_a_server_that_stops_taking_connections(self):
-        listener = socket.create_server(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
-        server = self.watched(port)
-        listener.close()
-        deadline = time.monotonic() + 10 * wpt_serve.WATCH_INTERVAL
-        while not server.lapses and time.monotonic() < deadline:
-            time.sleep(wpt_serve.WATCH_INTERVAL)
-        self.assertEqual(server.lapses[0][0], port)
-        self.assertIsInstance(server.lapses[0][1], ConnectionRefusedError)
+    def test_a_lane_whose_server_ends_has_a_new_server_and_counts_the_lapse(self):
+        lane = wpt.LANES.lane()
+        ended = lane.server
+        ended.process.kill()
+        ended.process.wait()
+        lapses = wpt.LANES.lapses
+        result = run_page('test(() => {}, "after");')
+        self.assertIsNot(wpt.LANES.lane().server, ended)
+        self.assertEqual(wpt.LANES.lapses, lapses + 1)
+        wpt.LANES.lapses = lapses
+        self.assertEqual([(status, name) for status, name, _ in result.results], [("PASS", "after")])
 
 
 class RulingsTests(unittest.TestCase):
