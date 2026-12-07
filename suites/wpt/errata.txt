@@ -202,6 +202,12 @@ dom/events/Event-dispatch-click.tentative.html:4-5
     morphed radio checked over its group, as the engine does. Only Firefox restores them, as the
     tentative test expects.
 
+dom/nodes/MutationObserver-characterData.html:12
+    html/#tag-open-state sends a U+003F QUESTION MARK to the processing instruction open state, so
+    `<?processing data?>` is a processing instruction whose data is `data`. The case predates
+    processing instructions in HTML and expects the bogus comment `?processing data?`, the old value
+    of its first change. WPT's html/syntax/parsing corpus expects the instruction.
+
 html/browsers/history/the-location-interface/scripted_click_location_assign_during_load.html:0
     html/#location-object-navigate replaces the entry of a document that has yet to completely
     load unless the incumbent global has transient activation, which a scripted click() does not

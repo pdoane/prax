@@ -2382,11 +2382,13 @@ bool prDomMutationObserverPending(const PrDomMutationObserver* observer) {
 }
 
 uint32_t prDomMutationObserverRegistrationCount(const PrDomMutationObserver* observer) {
-    return observer->registrations.count;
+    return observer->registrations.count + observer->transients.count;
 }
 
 PrDomNode* prDomMutationObserverRegistrationNode(const PrDomMutationObserver* observer, uint32_t index) {
-    return observer->registrations.data[index].node;
+    if (index < observer->registrations.count)
+        return observer->registrations.data[index].node;
+    return observer->transients.data[index - observer->registrations.count].node;
 }
 
 void prDomMutationObserverDisconnect(PrDomMutationObserver* observer) {
