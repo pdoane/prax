@@ -148,7 +148,7 @@ TEST_CASE("a reader takes frames in decode order from the random access point be
     CHECK(frame.bytes.data[0] == 1);
     prMediaBufferedFrameReset(&frame);
     CHECK_FALSE(prMediaSourceBufferNextFrame(f.buffer, 0, decode, 0, &frame));
-    CHECK(frame.data == nullptr);
+    CHECK(frame.blob == nullptr);
 }
 
 TEST_CASE("a reader at a time before the first random access point starts at the first") {

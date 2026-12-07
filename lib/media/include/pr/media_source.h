@@ -10,6 +10,7 @@
 
 #include "pr/base.h"
 #include "pr/byte_view.h"
+#include "pr/media_frames.h"
 #include "pr/media_segment.h"
 #include "pr/status.h"
 
@@ -31,20 +32,6 @@ typedef struct PrMediaTimeRange {
     double start;
     double end;
 } PrMediaTimeRange;
-
-// A frame of a track buffer, as a reader receives it. The reader holds a reference to its bytes, which stay valid until
-// it resets the frame with prMediaBufferedFrameReset, whatever happens to the buffer in the meantime.
-typedef struct PrMediaBufferedFrame {
-    double presentation;
-    double decode;
-    double duration;
-    bool key;
-    PrByteView bytes;
-    const void* PR_NULLABLE data;   // the reference to the bytes
-} PrMediaBufferedFrame;
-
-// Frees the frame's reference to its bytes, and zeroes the frame. Any thread may call this.
-void prMediaBufferedFrameReset(PrMediaBufferedFrame* frame);
 
 // The track buffers of one SourceBuffer.
 typedef struct PrMediaSourceBuffer PrMediaSourceBuffer;
@@ -114,6 +101,10 @@ PrMediaTrackInfo prMediaSourceBufferTrack(const PrMediaSourceBuffer* buffer, uin
 // that it receives. Any thread may call this.
 bool prMediaSourceBufferNextFrame(PrMediaSourceBuffer* buffer, uint32_t index, double decode, double presentation,
     PrMediaBufferedFrame* out);
+
+// Returns the buffer as the tracks of frames that a decoder reads, which read the buffer's tracks and its frames as the
+// functions above do. The buffer must outlive it.
+PrMediaFrameSource prMediaSourceBufferFrames(PrMediaSourceBuffer* buffer);
 
 #if defined(__cplusplus)
 }

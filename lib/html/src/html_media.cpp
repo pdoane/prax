@@ -549,12 +549,15 @@ void openSourceDecoder(HtmlMedia* media) {
         return;
     PrMediaInfo info{};
     uint32_t used = count < 8 ? count : 8;
+    PrMediaFrameSource sources[8];
+    for (uint32_t i = 0; i < used; ++i)
+        sources[i] = prMediaSourceBufferFrames(buffers[i]);
     // The element's decoder plays the audio, and its video decodes the frames.
-    if (prMediaDecoderCreateFromSource(codec, buffers, used, PrMediaDecodeFlag_Audio, nullptr, &media->decoder, &info) !=
+    if (prMediaDecoderCreateFromFrames(codec, sources, used, PrMediaDecodeFlag_Audio, nullptr, &media->decoder, &info) !=
             PrStatus_Ok)
         return;
     if (media->element->tag == PrDomTag_Video)
-        media->video = prMediaVideoCreateFromSource(codec, buffers, used, &info, drawingDevice(media));
+        media->video = prMediaVideoCreateFromFrames(codec, sources, used, &info, drawingDevice(media));
     startAudio(media, info);
     pictureChanged(media);
 }

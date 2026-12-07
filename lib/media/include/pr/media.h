@@ -10,6 +10,7 @@
 #include "pr/blob.h"
 #include "pr/byte_view.h"
 #include "pr/gpu.h"
+#include "pr/media_frames.h"
 #include "pr/media_segment.h"
 #include "pr/media_source.h"
 #include "pr/status.h"
@@ -107,17 +108,18 @@ typedef uint8_t PrMediaDecodeFlags;
 PrStatus prMediaDecoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecodeFlags decodes,
     PrGpuDevice* PR_NULLABLE device, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info);
 
-// Creates a decoder of the media source whose track buffers are `buffers`: the first video track among them, and the
-// first audio track. The decoder reads their frames as script appends them, on threads of its own, and decodes them
-// with the codec's sample decoders, what `decodes` names of them. A codec that decodes no samples gives a decoder that
-// decodes no frames and no audio. The buffers must outlive the decoder. Writes what the tracks hold to `info`, with a
-// duration of NaN.
-PrStatus prMediaDecoderCreateFromSource(PrMediaCodec* codec, PrMediaSourceBuffer* PR_NONNULL const* PR_NONNULL buffers,
-    uint32_t count, PrMediaDecodeFlags decodes, PrGpuDevice* PR_NULLABLE device, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out,
+// Creates a decoder of the tracks of coded frames of `sources`, such as a media source's buffers or a movie: the first
+// video track among them, and the first audio track. The decoder reads their frames as they come, on threads of its
+// own, and decodes them with the codec's sample decoders, what `decodes` names of them. A codec that decodes no samples
+// gives a decoder that decodes no frames and no audio. The sources must outlive the decoder. Writes what the tracks
+// hold to `info`, with a duration of NaN.
+PrStatus prMediaDecoderCreateFromFrames(PrMediaCodec* codec, const PrMediaFrameSource* sources, uint32_t count,
+    PrMediaDecodeFlags decodes, PrGpuDevice* PR_NULLABLE device, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out,
     PrMediaInfo* info);
 
-// Tells a decoder of a media source whether the source has ended (media-source-2/#end-of-stream-algorithm). Once it
-// has, the decoder's audio ends where the buffered audio does. Does nothing for any other decoder.
+// Tells a decoder of frames whether its sources have ended, as a media source does once script ends its stream
+// (media-source-2/#end-of-stream-algorithm) and a movie has from its start. Once they have, the decoder's audio ends
+// where the sources' audio does. Does nothing for any other decoder.
 void prMediaDecoderSetSourceEnded(PrMediaDecoder* decoder, bool ended);
 
 // Frees the decoder.

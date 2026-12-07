@@ -24,12 +24,11 @@ typedef struct PrMediaVideo PrMediaVideo;
 PrMediaVideo* PR_NULLABLE prMediaVideoCreate(PrMediaCodec* codec, PrBlob* blob, const PrMediaInfo* info,
     PrGpuDevice* PR_NULLABLE device);
 
-// Creates the video of the first video track of the media source whose track buffers are `buffers`, as
-// prMediaVideoCreate does for a resource, which decodes the buffers' coded frames (prMediaDecoderCreateFromSource). The
-// buffers must outlive the video.
-PrMediaVideo* PR_NULLABLE prMediaVideoCreateFromSource(PrMediaCodec* codec,
-    PrMediaSourceBuffer* PR_NONNULL const* PR_NONNULL buffers, uint32_t count, const PrMediaInfo* info,
-    PrGpuDevice* PR_NULLABLE device);
+// Creates the video of the first video track of the tracks of coded frames of `sources`, such as a media source's
+// buffers or a movie, as prMediaVideoCreate does for a resource, which decodes their frames
+// (prMediaDecoderCreateFromFrames). The sources must outlive the video.
+PrMediaVideo* PR_NULLABLE prMediaVideoCreateFromFrames(PrMediaCodec* codec, const PrMediaFrameSource* sources,
+    uint32_t count, const PrMediaInfo* info, PrGpuDevice* PR_NULLABLE device);
 
 // Frees the video's decoders. Its source, which a consumer such as a texture cache may still hold, shows the last
 // picture of each timeline from then on.

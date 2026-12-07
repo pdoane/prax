@@ -17,38 +17,13 @@ namespace pr_impl {
 
 namespace {
 
-// The bytes of a coded frame, which the buffer and its readers share.
-struct FrameData {
-    Atomic<uint32_t> references;
-    uint32_t size;                  // of the bytes, which follow the structure
-};
-
-const uint8_t* bytesOf(const FrameData* data) {
-    return reinterpret_cast<const uint8_t*>(data + 1);
-}
-
-FrameData* frameDataCreate(PrByteView bytes) {
-    FrameData* data = static_cast<FrameData*>(prMemoryAlloc(sizeof(FrameData) + bytes.size));
-    data->references.storeRelaxed(1);
-    data->size = uint32_t(bytes.size);
-    if (bytes.size != 0)
-        prMemCopy(data + 1, bytes.data, bytes.size);
-    return data;
-}
-
-void frameDataRelease(const FrameData* data) {
-    FrameData* mutableData = const_cast<FrameData*>(data);
-    if (mutableData->references.fetchSub(1) == 1)
-        prMemoryFree(mutableData);
-}
-
-// A coded frame in a track buffer.
+// A coded frame in a track buffer, whose bytes the buffer and its readers share.
 struct BufferFrame {
     double presentation;
     double decode;
     double duration;
     bool key;
-    FrameData* data;
+    PrBlob* blob;
 };
 
 // A track buffer (media-source-2/#track-buffers): its frames in decode order, and the state of coded frame processing.
@@ -102,8 +77,8 @@ struct MediaSourceBuffer {
 
 void releaseFrames(MediaSourceBuffer* b, TrackBuffer* track, uint32_t from, uint32_t count) {
     for (uint32_t i = from; i < from + count; ++i) {
-        b->bytes -= track->frames.data[i].data->size;
-        frameDataRelease(track->frames.data[i].data);
+        b->bytes -= prBlobBytes(track->frames.data[i].blob).size;
+        prBlobRelease(track->frames.data[i].blob);
     }
     track->frames.erase(from, count);
 }
@@ -259,7 +234,7 @@ void insertFrame(MediaSourceBuffer* b, TrackBuffer* track, const BufferFrame& fr
     if (at != 0 && track->frames.data[at - 1].decode > frame.decode)
         at = lowerDecode(track, frame.decode);
     track->frames.insert(at, frame);
-    b->bytes += frame.data->size;
+    b->bytes += prBlobBytes(frame.blob).size;
     double reorder = frame.presentation - frame.decode;
     reorder = reorder < 0 ? -reorder : reorder;
     track->maxReorder = reorder > track->maxReorder ? reorder : track->maxReorder;
@@ -324,7 +299,7 @@ void processFrame(MediaSourceBuffer* b, const PrMediaCodedFrame& coded) {
         double from = prF64IsNan(track->highestEnd) ? presentation : track->highestEnd;
         if (from < end)
             removePresenting(b, track, from > presentation ? from : presentation, end);
-        insertFrame(b, track, BufferFrame{presentation, decode, duration, coded.key, frameDataCreate(coded.bytes)});
+        insertFrame(b, track, BufferFrame{presentation, decode, duration, coded.key, prBlobCopy(coded.bytes)});
         track->lastDecode = decode;
         track->lastDuration = duration;
         track->highestEnd = prF64IsNan(track->highestEnd) || end > track->highestEnd ? end : track->highestEnd;
@@ -391,12 +366,6 @@ using namespace pr_impl;
 
 // C opaque types
 struct PrMediaSourceBuffer : MediaSourceBuffer {};
-
-void prMediaBufferedFrameReset(PrMediaBufferedFrame* frame) {
-    if (frame->data != nullptr)
-        frameDataRelease(static_cast<const FrameData*>(frame->data));
-    *frame = PrMediaBufferedFrame{};
-}
 
 PrMediaSourceBuffer* prMediaSourceBufferCreate(PrMediaByteStream format, size_t quota) {
     PrMediaSourceBuffer* b = allocZeroed<PrMediaSourceBuffer>();
@@ -624,18 +593,33 @@ bool prMediaSourceBufferNextFrame(PrMediaSourceBuffer* buffer, uint32_t index, d
         }
         if (at != UINT32_MAX) {
             const BufferFrame& frame = track->frames.data[at];
-            frame.data->references.fetchAdd(1);
+            prBlobRetain(frame.blob);
             *out = PrMediaBufferedFrame{
                 .presentation = frame.presentation,
                 .decode = frame.decode,
                 .duration = frame.duration,
                 .key = frame.key,
-                .bytes = PrByteView{bytesOf(frame.data), frame.data->size},
-                .data = frame.data,
+                .bytes = prBlobBytes(frame.blob),
+                .blob = frame.blob,
             };
             found = true;
         }
     }
     prMutexUnlock(&buffer->lock);
     return found;
+}
+
+PrMediaFrameSource prMediaSourceBufferFrames(PrMediaSourceBuffer* buffer) {
+    return PrMediaFrameSource{
+        .trackCountFn = [](const void* object) {
+            return prMediaSourceBufferTrackCount(static_cast<const PrMediaSourceBuffer*>(object));
+        },
+        .trackFn = [](const void* object, uint32_t index) {
+            return prMediaSourceBufferTrack(static_cast<const PrMediaSourceBuffer*>(object), index);
+        },
+        .nextFrameFn = [](void* object, uint32_t index, double decode, double presentation, PrMediaBufferedFrame* out) {
+            return prMediaSourceBufferNextFrame(static_cast<PrMediaSourceBuffer*>(object), index, decode, presentation, out);
+        },
+        .object = buffer,
+    };
 }

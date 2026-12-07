@@ -5,7 +5,7 @@
 #include "pr/assert.h"
 #include "pr/media_backend.h"
 
-#include "media/src/media_source_decoder.h"
+#include "media/src/media_frames_decoder.h"
 
 using namespace pr_impl;
 
@@ -33,15 +33,15 @@ PrStatus prMediaDecoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecodeFl
     return status;
 }
 
-PrStatus prMediaDecoderCreateFromSource(PrMediaCodec* codec, PrMediaSourceBuffer* PR_NONNULL const* PR_NONNULL buffers,
+PrStatus prMediaDecoderCreateFromFrames(PrMediaCodec* codec, const PrMediaFrameSource* sources,
         uint32_t count, PrMediaDecodeFlags decodes, PrGpuDevice* PR_NULLABLE device,
         PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
     *info = PrMediaInfo{};
-    return mediaSourceDecoderCreate(codec, buffers, count, decodes, device, out, info);
+    return mediaFramesDecoderCreate(codec, sources, count, decodes, device, out, info);
 }
 
 void prMediaDecoderSetSourceEnded(PrMediaDecoder* decoder, bool ended) {
-    mediaSourceDecoderSetEnded(decoder, ended);
+    mediaFramesDecoderSetEnded(decoder, ended);
 }
 
 void prMediaDecoderDestroy(PrMediaDecoder* PR_NULLABLE decoder) {

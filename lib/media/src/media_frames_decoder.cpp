@@ -6,7 +6,7 @@
 // reads. Neither thread waits for data that is not buffered yet: each looks again a little later, so that frames that
 // script appends meanwhile are decoded.
 
-#include "media/src/media_source_decoder.h"
+#include "media/src/media_frames_decoder.h"
 
 #include "pr/alloc.h"
 #include "pr/atomic.h"
@@ -43,7 +43,8 @@ struct SourceDecoder : PrMediaDecoder {
     PrMediaCodec* backend;
 
     // The video track and its decoding thread, which `mutex` and `wake` coordinate with the decoder's user.
-    PrMediaSourceBuffer* PR_NULLABLE videoBuffer;
+    PrMediaFrameSource videoSource;
+    bool hasVideo;
     uint32_t videoTrack;
     PrMediaSampleDecoder* PR_NULLABLE video;
     PrThread videoThread;
@@ -56,12 +57,14 @@ struct SourceDecoder : PrMediaDecoder {
     double jumpTo;                  // a time to restart decoding at, or NaN
     double lastDecode;              // the decode timestamp of the last frame decoded, or NaN before the first
     double through;                 // the latest presentation decoded since the last jump, or -infinity
+    bool drained;                   // the sources have ended, and every frame of the track is decoded
     bool stopping;
     bool waiting;                   // the last frame returned was not current or had no known end, or none was
     uint64_t serials;
 
     // The audio track, and its thread once the audio starts.
-    PrMediaSourceBuffer* PR_NULLABLE audioBuffer;
+    PrMediaFrameSource audioSource;
+    bool hasAudio;
     uint32_t audioTrack;
     PrMediaSampleDecoder* PR_NULLABLE audio;
     PrMediaAudioQueue* PR_NULLABLE queue;
@@ -111,6 +114,7 @@ void decodeVideo(SourceDecoder* d) {
             releaseImages(d);
             d->lastDecode = kPrF64Nan;
             d->through = -kPrF64Infinity;
+            d->drained = false;
             prMutexUnlock(&d->mutex);
             d->video->flushFn(d->video);
             prMutexLock(&d->mutex);
@@ -125,7 +129,7 @@ void decodeVideo(SourceDecoder* d) {
         double lastDecode = d->lastDecode;
         prMutexUnlock(&d->mutex);
         PrMediaBufferedFrame frame{};
-        bool found = prMediaSourceBufferNextFrame(d->videoBuffer, d->videoTrack, lastDecode, start, &frame);
+        bool found = d->videoSource.nextFrameFn(d->videoSource.object, d->videoTrack, lastDecode, start, &frame);
         bool decoded = false;
         if (found) {
             // A frame after a gap in decode order starts again at a random access point.
@@ -154,6 +158,12 @@ void decodeVideo(SourceDecoder* d) {
         if (found && !jumped)
             d->lastDecode = frame.decode;
         (void)decoded;
+        // Once the sources end without another frame, every image's end is known.
+        bool drained = !found && !jumped && d->sourceEnded.load();
+        if (drained != d->drained) {
+            d->drained = drained;
+            kept = kept || drained;
+        }
         prMediaBufferedFrameReset(&frame);
         // Only the last image at or before the time asked for can show until the time moves.
         while (d->images.count >= 2 && d->images.data[1].presentation <= d->wanted) {
@@ -206,7 +216,7 @@ void decodeAudio(SourceDecoder* d) {
         bool finished = false;
         while (!prMediaAudioQueueIsInterrupted(queue, seek)) {
             PrMediaBufferedFrame frame{};
-            if (!prMediaSourceBufferNextFrame(d->audioBuffer, d->audioTrack, lastDecode, seconds, &frame)) {
+            if (!d->audioSource.nextFrameFn(d->audioSource.object, d->audioTrack, lastDecode, seconds, &frame)) {
                 // The audio ends where the buffered audio does once the source has ended. Until then, more may come.
                 if (d->sourceEnded.load()) {
                     finished = true;
@@ -293,11 +303,15 @@ bool decoderFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out) {
     bool current = false;
     double end = kPrF64Nan;
     if (at != UINT32_MAX) {
-        // The image shows at the time if a later image is decoded, so that none between them is missing, or if it shows
-        // before its own time. The later image's time ends it.
-        current = at + 1 < d->images.count || d->images.data[at].presentation > seconds;
-        if (at + 1 < d->images.count)
-            end = d->images.data[at + 1].presentation;
+        // The image shows until the next image kept, once no frame still to decode can present between them. Frames
+        // decode in an order of their own, but none presents before it decodes, so every frame still to decode presents
+        // after the last one decoded. An image before its own time shows there too.
+        bool last = at + 1 == d->images.count;
+        double next = last ? kPrF64Infinity : d->images.data[at + 1].presentation;
+        bool settled = d->drained || (!last && next <= d->lastDecode + 1e-6);
+        current = settled || d->images.data[at].presentation > seconds;
+        if (settled)
+            end = next;
         for (uint32_t i = 0; i < at; ++i)
             prTextureSourceRelease(d->images.data[i].picture);
         d->images.erase(0, at);
@@ -323,9 +337,9 @@ bool decoderFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out) {
 
 bool decoderAudioStart(PrMediaDecoder* decoder, uint32_t sampleRate, uint32_t channels, double seconds) {
     SourceDecoder* d = static_cast<SourceDecoder*>(decoder);
-    if (d->audioBuffer == nullptr || d->audioStarted)
+    if (!d->hasAudio || d->audioStarted)
         return false;
-    PrMediaTrackInfo track = prMediaSourceBufferTrack(d->audioBuffer, d->audioTrack);
+    PrMediaTrackInfo track = d->audioSource.trackFn(d->audioSource.object, d->audioTrack);
     PrMediaSampleDecoder* audio = nullptr;
     if (d->backend->sampleDecoderCreateFn(d->backend, &track, sampleRate, channels, nullptr, &audio) != PrStatus_Ok)
         return false;
@@ -346,7 +360,7 @@ PrMediaAudioChunk decoderAudioRead(PrMediaDecoder* decoder, float* samples, uint
 
 } // namespace
 
-PrStatus mediaSourceDecoderCreate(PrMediaCodec* codec, PrMediaSourceBuffer* PR_NONNULL const* PR_NONNULL buffers,
+PrStatus mediaFramesDecoderCreate(PrMediaCodec* codec, const PrMediaFrameSource* sources,
         uint32_t count, PrMediaDecodeFlags decodes, PrGpuDevice* PR_NULLABLE device,
         PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
     *out = nullptr;
@@ -359,16 +373,19 @@ PrStatus mediaSourceDecoderCreate(PrMediaCodec* codec, PrMediaSourceBuffer* PR_N
     d->notifier = prNotifierCreate();
     prMutexInit(&d->mutex);
     prConditionInit(&d->wake);
-    for (uint32_t b = 0; b < count; ++b) {
-        for (uint32_t t = 0; t < prMediaSourceBufferTrackCount(buffers[b]); ++t) {
-            PrMediaTrackInfo track = prMediaSourceBufferTrack(buffers[b], t);
-            if (track.kind == PrMediaTrackKind_Video && d->videoBuffer == nullptr) {
-                d->videoBuffer = buffers[b];
+    for (uint32_t s = 0; s < count; ++s) {
+        const PrMediaFrameSource& source = sources[s];
+        for (uint32_t t = 0; t < source.trackCountFn(source.object); ++t) {
+            PrMediaTrackInfo track = source.trackFn(source.object, t);
+            if (track.kind == PrMediaTrackKind_Video && !d->hasVideo) {
+                d->videoSource = source;
+                d->hasVideo = true;
                 d->videoTrack = t;
                 info->hasVideo = true;
                 info->videoExtent = track.extent;
-            } else if (track.kind == PrMediaTrackKind_Audio && d->audioBuffer == nullptr) {
-                d->audioBuffer = buffers[b];
+            } else if (track.kind == PrMediaTrackKind_Audio && !d->hasAudio) {
+                d->audioSource = source;
+                d->hasAudio = true;
                 d->audioTrack = t;
                 info->hasAudio = true;
             }
@@ -385,8 +402,8 @@ PrStatus mediaSourceDecoderCreate(PrMediaCodec* codec, PrMediaSourceBuffer* PR_N
         d->audioSeekFn = decoderAudioSeek;
         d->audioReadFn = decoderAudioRead;
     }
-    if (frames && d->videoBuffer != nullptr) {
-        PrMediaTrackInfo track = prMediaSourceBufferTrack(d->videoBuffer, d->videoTrack);
+    if (frames && d->hasVideo) {
+        PrMediaTrackInfo track = d->videoSource.trackFn(d->videoSource.object, d->videoTrack);
         PrMediaSampleDecoder* video = nullptr;
         if (codec->sampleDecoderCreateFn(codec, &track, 0, 0, device, &video) == PrStatus_Ok) {
             d->video = video;
@@ -397,7 +414,7 @@ PrStatus mediaSourceDecoderCreate(PrMediaCodec* codec, PrMediaSourceBuffer* PR_N
     return PrStatus_Ok;
 }
 
-void mediaSourceDecoderSetEnded(PrMediaDecoder* decoder, bool ended) {
+void mediaFramesDecoderSetEnded(PrMediaDecoder* decoder, bool ended) {
     if (decoder->destroyFn != decoderDestroy)
         return;
     static_cast<SourceDecoder*>(decoder)->sourceEnded.store(ended);

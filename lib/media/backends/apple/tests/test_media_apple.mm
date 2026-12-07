@@ -5,8 +5,10 @@
 #include "pr/gpu_select.h"
 #include "pr/media_apple.h"
 #include "pr/media_backend.h"
+#include "pr/media_movie.h"
 #include "pr/media_video.h"
 #include "pr/mem.h"
+#include "pr/resource.h"
 #include "pr/sort.h"
 #include "pr/string.h"
 #include "pr/texture_cache.h"
@@ -616,3 +618,40 @@ TEST_CASE("a video plays on several timelines at once, each on a decoder of its 
     prMediaCodecDestroy(codec);
 }
 
+TEST_CASE("a movie read whole decodes through the codec's sample decoders, its video and its audio") {
+    PrMediaCodec* codec = prMediaAppleCreate();
+    BlobRef file = BlobRef::adopt(prResourceOpen("mp4/progressive.mp4"));
+    REQUIRE(file != nullptr);
+    PrMediaMovie* movie = nullptr;
+    REQUIRE(prMediaMovieCreate(file, &movie) == PrStatus_Ok);
+    PrMediaFrameSource frames = prMediaMovieFrames(movie);
+    PrMediaDecoder* decoder = nullptr;
+    PrMediaInfo info{};
+    REQUIRE(prMediaDecoderCreateFromFrames(codec, &frames, 1, PrMediaDecodeFlag_All, nullptr, &decoder, &info) ==
+        PrStatus_Ok);
+    // A movie's frames are all there from the start.
+    prMediaDecoderSetSourceEnded(decoder, true);
+    CHECK(info.hasVideo);
+    CHECK(info.hasAudio);
+    CHECK(info.videoExtent == PrUVec2{64, 48});
+
+    // The frame that shows halfway through, past B frames that present before the pictures they predict from.
+    HeldFrame frame;
+    REQUIRE(waitForFrame(decoder, 0.55, &frame));
+    REQUIRE(frame.picture != nullptr);
+    CHECK(prTextureSourceDesc(frame.picture)->extent == PrUVec2{64, 48});
+    CHECK(frame.time == doctest::Approx(0.5));
+
+    // The audio is the tone, from zero.
+    REQUIRE(prMediaDecoderAudioStart(decoder, 48000, 1, 0));
+    double time = 0;
+    Array<float> audio = readAudio(decoder, 24000, &time);
+    CHECK(audio.count() == 24000);
+    CHECK(time == doctest::Approx(0).epsilon(0.03));
+    float peak = 0;
+    for (float sample : audio)
+        peak = sample > peak ? sample : peak;
+    CHECK(peak > 0.1f);
+    prMediaDecoderDestroy(decoder);
+    prMediaMovieDestroy(movie);
+}
