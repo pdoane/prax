@@ -40,6 +40,7 @@ struct MediaVideo {
     PrNotifier* notifier;               // of the source, which it notifies when a decoder decodes
     PrMediaCodec* codec;
     PrGpuDevice* PR_NULLABLE device;    // that the decoders decode on (prMediaDecoderCreate)
+    PrStringView decoderName;           // what decodes the frames, as the last decoder opened says
     PrBlob* PR_NULLABLE blob;           // the resource, or null for a media source
     RawArray<PrMediaFrameSource> sources;
     PrUVec2 extent;                     // stored
@@ -70,6 +71,7 @@ bool openPosition(MediaVideo& v, MediaVideoPosition& p) {
         return false;
     }
     p.decoder = decoder;
+    v.decoderName = info.videoDecoder;
     if (decoder->notifier != nullptr)
         p.observer = prNotifierObserve(decoder->notifier, decoded, &v);
     return true;
@@ -354,6 +356,13 @@ void prMediaVideoDestroy(PrMediaVideo* PR_NULLABLE video) {
     stopVideo(*video);
     // The source's release frees the video, once no consumer holds the source either.
     prTextureSourceRelease(video->source);
+}
+
+PrStringView prMediaVideoDecoder(PrMediaVideo* video) {
+    prMutexLock(&video->mutex);
+    PrStringView name = video->decoderName;
+    prMutexUnlock(&video->mutex);
+    return name;
 }
 
 const PrTextureSource* prMediaVideoSource(const PrMediaVideo* video) {

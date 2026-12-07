@@ -170,7 +170,8 @@ bool openDevice(Window& w) {
         fail(w, "the codec decodes no frames of the video");
         return false;
     }
-    print("video: rendering with {} on {}\n", prDrawRendererName(w.renderer), prGpuDeviceInfo(w.device).backend);
+    print("video: rendering with {} on {}, decoding with {}\n", prDrawRendererName(w.renderer),
+        prGpuDeviceInfo(w.device).backend, prMediaVideoDecoder(w.video));
     return true;
 }
 

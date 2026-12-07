@@ -34,6 +34,10 @@ PrMediaVideo* PR_NULLABLE prMediaVideoCreateFromFrames(PrMediaCodec* codec, cons
 // picture of each timeline from then on.
 void prMediaVideoDestroy(PrMediaVideo* PR_NULLABLE video);
 
+// Returns what decodes the video's frames, for messages, such as VideoToolbox or Direct3D 12 Video
+// (PrMediaInfo::videoDecoder).
+PrStringView prMediaVideoDecoder(PrMediaVideo* video);
+
 // Returns the video as a texture source whose picture changes (prTextureSourceShow): at a time on a timeline, it shows
 // the frame of the track at that time of the resource, as an approximation while that frame is not decoded, and it
 // shows the next frame when that frame ends or once it has decoded toward the time, which it notifies. Two times that
