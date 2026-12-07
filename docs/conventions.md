@@ -28,6 +28,8 @@ tools/<concept>/                  one part of the development workflow, named fo
                                   (commands.py) that tools/__main__.py dispatches to. All scripts form one Python
                                   package and run as `python3 -m tools.<concept>.<module>` from the root
 tools/harness/                    code shared by the harnesses, the tools and the libraries' tests
+tools/style/                      the form of C, C++ and Objective-C source, which lint checks, its fixers apply and
+                                  the generators write. It imports nothing else of tools
 compare/                          competitive analysis: Prax beside other implementations, a project of its own that
                                   consumes the installed package (compare/README.md)
 ```
@@ -87,7 +89,8 @@ compare/                          competitive analysis: Prax beside other implem
   `<interface>_<backend>`.
 - Generated files carry a "do not edit" banner. To change one, change the generator or its pinned input. The build
   writes the generated sources into its own tree. The repository holds only the generated public headers, which
-  `./dev.sh gen` rewrites, and the build fails while one differs from what its generator writes.
+  `./dev.sh gen` rewrites, and the build fails while one differs from what its generator writes. A generator imports
+  nothing of tools but tools.gen and tools.style, because its runs are cached by its code (`lint.py`, `tool-imports`).
 - A comment describes only its own declaration. Do not copy a set defined elsewhere, such as enum members or a list of
   commands, into a comment. Name the category instead. Code never links to `docs/`.
 

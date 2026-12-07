@@ -23,7 +23,8 @@ import subprocess
 import sys
 import tokenize
 
-from tools.lint import lint
+import tools
+from tools.style import source
 
 C_FAMILY = (".c", ".h", ".cpp", ".mm", ".js")
 
@@ -68,7 +69,7 @@ def code_of(path, text):
 
 
 def git(*args):
-    return subprocess.run(["git", *args], cwd=lint.ROOT, capture_output=True, text=True)
+    return subprocess.run(["git", *args], cwd=tools.ROOT, capture_output=True, text=True)
 
 
 def changed_files(base, staged):
@@ -97,13 +98,13 @@ def main():
     args = parser.parse_args()
     base = "" if args.staged else args.base  # git spells the index as an empty revision
 
-    paths = [os.path.relpath(os.path.abspath(p), lint.ROOT) for p in args.paths]
+    paths = [os.path.relpath(os.path.abspath(p), tools.ROOT) for p in args.paths]
     paths = paths or changed_files(args.base, args.staged)
     files = []
     for path in paths:
-        full = os.path.join(lint.ROOT, path)
+        full = os.path.join(tools.ROOT, path)
         if os.path.isdir(full):
-            files += sorted(os.path.relpath(os.path.join(d, f), lint.ROOT)
+            files += sorted(os.path.relpath(os.path.join(d, f), tools.ROOT)
                             for d, _, names in os.walk(full) for f in names)
         elif os.path.isfile(full):
             files.append(path)
@@ -111,14 +112,14 @@ def main():
     problems = 0
     sources = []
     for path in files:
-        with open(os.path.join(lint.ROOT, path), encoding="utf-8", errors="replace") as f:
+        with open(os.path.join(tools.ROOT, path), encoding="utf-8", errors="replace") as f:
             text = f.read()
-        if lint.GENERATED in text[:400]:
+        if source.is_generated(text):
             continue
         new = code_of(path, text)
         if new is None:
             continue
-        sources.append(os.path.join(lint.ROOT, path))
+        sources.append(os.path.join(tools.ROOT, path))
         shown = git("show", f"{base}:{path}")
         if shown.returncode != 0:
             continue
@@ -133,13 +134,13 @@ def main():
 
     c_sources = [p for p in sources if p.endswith((".c", ".h", ".cpp", ".mm"))]
     if c_sources:
-        subprocess.run([sys.executable, "-m", "tools.lint.rewrap", *c_sources], cwd=lint.ROOT,
+        subprocess.run([sys.executable, "-m", "tools.lint.rewrap", *c_sources], cwd=tools.ROOT,
                        capture_output=True)
 
     # Lint reads the whole tree, so report only what it finds in these files.
-    report = subprocess.run([sys.executable, "-m", "tools.lint.lint"], cwd=lint.ROOT,
+    report = subprocess.run([sys.executable, "-m", "tools.lint.lint"], cwd=tools.ROOT,
                             capture_output=True, text=True)
-    named = {os.path.relpath(p, lint.ROOT) for p in sources} | {p for p in files if p.endswith(".md")}
+    named = {os.path.relpath(p, tools.ROOT) for p in sources} | {p for p in files if p.endswith(".md")}
     for line in (report.stdout + report.stderr).splitlines():
         if line.split(":", 1)[0] in named:
             print(line)

@@ -13,9 +13,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tools.lint import layout
 from tools.lint import lint
-from tools.lint import rewrap
+from tools.style import layout
+from tools.style import rewrap
+from tools.style import source
 
 
 class Discovery(unittest.TestCase):
@@ -54,6 +55,7 @@ class Discovery(unittest.TestCase):
                      patch.object(lint.Report, 'print', autospec=True,
                                   side_effect=lambda report: printed.append(report) or 1), \
                      patch.object(lint, 'spec_ids', return_value={}), \
+                     patch.object(lint.generate, 'tables', return_value={}), \
                      patch.object(lint.subprocess, 'run',
                                   return_value=SimpleNamespace(stdout='')), \
                      patch('sys.argv', ['lint.py']):
@@ -803,17 +805,41 @@ class SpecFree(unittest.TestCase):
         self.assertEqual(sorted(line for _, line, _, _ in report.problems), [1, 2])
 
 
-class LineLength(unittest.TestCase):
-    def problems(self, source):
+class ToolImports(unittest.TestCase):
+    def problems(self, path, text):
         report = lint.Report()
-        lint.check_line_length(report, os.path.join(lint.ROOT, 'lib/core/src/example.cpp'), source,
-                               lint.c_literals(source))
+        lint.check_tool_imports(report, os.path.join(lint.ROOT, path), text)
         return [line for _, line, _, _ in report.problems]
 
-    def python_problems(self, source):
+    def test_style_stands_alone(self):
+        self.assertEqual(self.problems('tools/style/rewrap.py', 'import re\n\nfrom tools.style.source import LINE_LIMIT\n'),
+                         [])
+        self.assertEqual(self.problems('tools/style/rewrap.py', 'import tools\nfrom tools import dev\n'), [1, 2])
+
+    def test_a_generator_stands_alone(self):
+        self.assertEqual(self.problems('tools/gen/gen_x.py', 'import tools\nfrom tools.gen import gen_common\n'
+                                       'from tools.gen.gen_common import write\nfrom tools.style import rewrap\n'), [])
+        self.assertEqual(self.problems('tools/gen/gen_x.py', 'from tools.lint import includes\n'
+                                       'from tools.fetch import checkouts\n'), [1, 2])
+        # An import inside a function counts.
+        self.assertEqual(self.problems('tools/gen/gen_x.py', 'def f():\n    from tools import dev\n'), [2])
+
+    def test_the_generators_drivers_import_what_they_run(self):
+        self.assertEqual(self.problems('tools/gen/generate.py', 'from tools import dev\n'
+                                       'from tools.fetch import checkouts\n'), [])
+
+
+class LineLength(unittest.TestCase):
+    def problems(self, text):
         report = lint.Report()
-        lint.check_line_length(report, os.path.join(lint.ROOT, 'tools/example.py'), source,
-                               lint.python_literals(source))
+        lint.check_line_length(report, os.path.join(lint.ROOT, 'lib/core/src/example.cpp'), text,
+                               source.c_literals(text))
+        return [line for _, line, _, _ in report.problems]
+
+    def python_problems(self, text):
+        report = lint.Report()
+        lint.check_line_length(report, os.path.join(lint.ROOT, 'tools/example.py'), text,
+                               lint.python_literals(text))
         return [line for _, line, _, _ in report.problems]
 
     def test_code_and_prose_end_by_the_limit(self):
@@ -1763,7 +1789,7 @@ class Ternaries(unittest.TestCase):
 
 class LineBreaks(unittest.TestCase):
     def problems(self, text):
-        return [(number, check) for number, check, _, _ in lint.layout_problems(text)]
+        return [(number, check) for number, check, _, _ in layout.layout_problems(text)]
 
     def laid_out(self, text):
         return layout.laid_out_text(text)
@@ -1986,7 +2012,7 @@ class Align(unittest.TestCase):
         words = ' '.join(['word'] * 22)
         text = rewrap.align('    int a;    // ' + words + '\n    int long_name_here; // two\n')
         lines = text.split('\n')
-        self.assertTrue(all(len(line) <= lint.LINE_LIMIT for line in lines))
+        self.assertTrue(all(len(line) <= source.LINE_LIMIT for line in lines))
         self.assertEqual(lines[1], ' ' * 24 + '// word word word word')
         self.assertEqual(lines[2], '    int long_name_here; // two')
 
