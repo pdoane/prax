@@ -354,6 +354,79 @@ TEST_CASE("a released realm lives while another realm reaches its function, or a
     prJsHeapDestroy(heap);
 }
 
+// A host's queue of jobs (PrJsEnqueueJobFn), which holds them until the test runs or drops them.
+struct HostJobs {
+    Array<PrJsJob*> jobs;
+
+    static void enqueue(void* PR_NULLABLE context, PrJsJob* job) {
+        static_cast<HostJobs*>(context)->jobs.push(job);
+    }
+};
+
+TEST_CASE("a host's queue holds the heap's jobs, of their kinds, and runs or drops them in its own order") {
+    PrJsHeap* heap = prJsHeapCreate(manualClock());
+    HostJobs host;
+    prJsHeapSetEnqueueJobFn(heap, HostJobs::enqueue, &host);
+    PrJsRealm* realm = prJsRealmCreate(heap, nullptr);
+    CHECK(run(realm, "globalThis.log = []; Promise.resolve().then(() => log.push('a'));"
+        " Promise.resolve().then(() => log.push('b')); 0") == "0");
+    REQUIRE(host.jobs.count() == 2);
+    CHECK(prJsHeapJobsQueued(heap));
+    // The host runs the second first, and the heap keeps what the first reads until it runs.
+    prJsHeapCollect(heap);
+    uint32_t scope = prJsScopeBegin(heap);
+    CHECK(prJsJobKind(host.jobs[1]) == PrJsJobKind_Promise);
+    CHECK(prJsJobRealm(host.jobs[1]) == realm);
+    prJsJobRun(host.jobs[1]);
+    prJsJobRun(host.jobs[0]);
+    prJsScopeEnd(heap, scope);
+    host.jobs.clear();
+    CHECK(!prJsHeapJobsQueued(heap));
+    CHECK(run(realm, "log.join()") == "b,a");
+
+    // A registry's cleanup is a job of its own kind, and a job that the host drops never runs.
+    CHECK(run(realm, "globalThis.registry = new FinalizationRegistry(held => log.push(held));"
+        " registry.register({}, 'gone'); 0") == "0");
+    prJsHeapCollect(heap);
+    REQUIRE(host.jobs.count() == 1);
+    CHECK(prJsJobKind(host.jobs[0]) == PrJsJobKind_FinalizationRegistryCleanup);
+    prJsJobDrop(host.jobs[0]);
+    host.jobs.clear();
+    CHECK(run(realm, "log.join()") == "b,a");
+
+    // A job that the host still holds as the heap goes has no realm, and only frees.
+    CHECK(run(realm, "Promise.resolve().then(() => log.push('c')); 0") == "0");
+    REQUIRE(host.jobs.count() == 1);
+    prJsHeapDestroy(heap);
+    CHECK(prJsJobRealm(host.jobs[0]) == nullptr);
+    prJsJobRun(host.jobs[0]);
+}
+
+TEST_CASE("a job that a dropped job queues as its heap goes is dropped at once, and no queue holds it") {
+    PrJsHeap* heap = prJsHeapCreate(manualClock());
+    HostJobs host;
+    prJsHeapSetEnqueueJobFn(heap, HostJobs::enqueue, &host);
+    static struct {
+        PrJsRealm* realm;
+        String log;
+    } state;
+    state.realm = prJsRealmCreate(heap, nullptr);
+    state.log.clear();
+    PrJsJobFn ran = [](void* PR_NULLABLE) { state.log.append('r'); };
+    PrJsJobFn firstDropped = [](void* PR_NULLABLE) {
+        state.log.append('1');
+        // The drop of the job that it queues is called at once, as the heap goes.
+        prJsRealmEnqueueJob(state.realm, [](void* PR_NULLABLE) { state.log.append('r'); },
+            [](void* PR_NULLABLE) { state.log.append('2'); }, nullptr);
+    };
+    prJsRealmEnqueueJob(state.realm, ran, firstDropped, nullptr);
+    REQUIRE(host.jobs.count() == 1);
+    prJsHeapDestroy(heap);
+    CHECK(state.log == "12");
+    CHECK(host.jobs.count() == 1);
+    prJsJobDrop(host.jobs[0]);
+}
+
 TEST_CASE("a released realm that only old objects reach keeps what its fields hold through minor collections") {
     PrJsHeap* heap = prJsHeapCreate(manualClock());
     PrJsRealm* main = prJsRealmCreate(heap, nullptr);

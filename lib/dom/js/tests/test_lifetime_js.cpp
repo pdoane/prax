@@ -20,7 +20,7 @@ namespace pr_impl {
 
 namespace {
 
-// A window whose document a realm of lib/js scripts, with its microtasks in the heap's job queue.
+// A window whose document a realm of lib/js scripts, whose jobs the heap orders apart from the agent's microtasks.
 struct Page {
     PrJsHeap* heap;
     PrJsRealm* realm;
@@ -30,12 +30,6 @@ struct Page {
     explicit Page(PrStringView markup) : heap(prJsHeapCreate(manualClock())), realm(prJsRealmCreate(heap, nullptr)),
             page(nullptr), binding(nullptr) {
         PrHtmlHost host = prHtmlHostDefault(manualClock());
-        host.context = realm;
-        host.microtask = [](void* PR_NULLABLE context, PrHtmlPage*, void (*run)(void* data), void (*drop)(void* data),
-                void* data) {
-            prJsRealmEnqueueJob(static_cast<PrJsRealm*>(context), run, drop, data);
-            return true;
-        };
         page = prHtmlPageCreate(&host);
         REQUIRE(prHtmlPageLoad(page, markup, "about:blank", nullptr) == PrStatus_Ok);
         prWebIdlJsBind(realm);
@@ -75,12 +69,18 @@ struct Page {
 
     // Runs the queued jobs and tasks, and those that they queue.
     void settle() {
+        PrDomAgent* agent = prHtmlPageAgent(page);
         do {
-            while (prJsHeapRunJob(heap, nullptr)) {
-                if (prJsExceptionPending(heap))
-                    report();
+            // The agent's microtasks and the heap's jobs each queue the other's.
+            prDomAgentPerformMicrotaskCheckpoint(agent);
+            while (prJsHeapJobsQueued(heap)) {
+                while (prJsHeapRunJob(heap, nullptr)) {
+                    if (prJsExceptionPending(heap))
+                        report();
+                }
+                prDomAgentPerformMicrotaskCheckpoint(agent);
             }
-        } while (prDomAgentRunTask(prHtmlPageAgent(page)));
+        } while (prDomAgentRunTask(agent));
     }
 
     // Returns the live allocations after `source` has run, the jobs and tasks that it queued have run, and a collection

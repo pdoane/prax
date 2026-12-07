@@ -219,10 +219,6 @@ void hostReport(void* PR_NULLABLE context, PrStringView name, PrStringView messa
     prJsScopeEnd(heap, scope);
 }
 
-void hostQueueMicrotask(void* PR_NULLABLE context, void (*run)(void* data), void (*drop)(void* data), void* data) {
-    prJsRealmEnqueueJob(realmOf(context)->realm, run, drop, data);
-}
-
 // Resolves the promise that whenDefined() made for the definition's name, if it made one.
 void hostDefined(void* PR_NULLABLE context, const PrHtmlCustomElementDefinition* definition) {
     HtmlJsRealm* realm = realmOf(context);
@@ -676,7 +672,6 @@ void htmlJsDefineCustomElements(HtmlJsRealm* realm, PrHtmlWindow* window) {
         .construct = hostConstruct,
         .invoke = hostInvoke,
         .report = hostReport,
-        .queueMicrotask = hostQueueMicrotask,
         .defined = hostDefined,
     };
     prHtmlWindowSetCustomElementHost(window, &host);

@@ -1,6 +1,7 @@
 #include "pr/array.h"
 #include "pr/string_ops.h"
 
+#include "dom/src/dom_agent.h"
 #include "dom/src/dom_mutation.h"
 #include "dom/src/dom_node.h"
 #include "tools/harness/harness_clock.h"
@@ -13,16 +14,12 @@ using namespace harness;
 
 namespace {
 
-// A document whose host runs microtasks when the test says, in the way that a browsing context's host would.
+// A document on an agent whose microtasks run when the test performs a checkpoint, as a browsing context's do.
 struct Microtasks {
-    struct Task {
-        void (*run)(void*);
-        void* data;
-    };
-
-    Array<Task> queued;
+    PrDomAgent* agent = prDomAgentCreate(manualClock(), nullptr);
     DomDocumentHost host = {
         .context = this,
+        .agent = agent,
         .fetch = [](void*, const DomFetchRequest*, DomFetchFn done, void* data, void (*)(void*)) {
             DomFetchResult result{.status = PrStatus_NotFound};
             done(data, &result);
@@ -30,22 +27,18 @@ struct Microtasks {
         .sheetsChanged = [](void*) {},
         .queueTask = [](void*, void (*)(void*), void*, void (*)(void*)) {},
         .queueDelayingTask = [](void*, void (*)(void*), void*, void (*)(void*)) {},
-        .queueMicrotask = [](void* context, void (*run)(void*), void (*)(void*), void* data) {
-            static_cast<Microtasks*>(context)->queued.push(Task{run, data});
-            return true;
-        },
         .compile = [](void*, PrDomEventTarget*, PrDomElement*, PrDomEventHandler, PrStringView,
             PrDomEventHandlerCallback*) { return false; },
         .embedChanged = [](void*, PrDomElement*, PrStringView) {},
     };
 
-    void run() {
-        while (!queued.isEmpty()) {
-            Task next = queued[0];
-            queued.erase(0);
-            next.run(next.data);
-        }
-    }
+    Microtasks() = default;
+    ~Microtasks() { prDomAgentDestroy(agent); }
+    Microtasks(const Microtasks&) = delete;
+    Microtasks& operator=(const Microtasks&) = delete;
+
+    uint32_t queued() const { return agent->microtasks.count - agent->microtasksHead; }
+    void run() { prDomAgentPerformMicrotaskCheckpoint(agent); }
 };
 
 struct Delivered {
@@ -99,7 +92,7 @@ TEST_CASE("a mutation observer is told of the changes it observes in one microta
     REQUIRE(observer->records.count == 2);
     CHECK(prRawStringIsNull(&observer->records.data[0]->oldValue));
     CHECK(prRawStringView(&observer->records.data[1]->oldValue) == "a");
-    CHECK(microtasks.queued.count() == 1);
+    CHECK(microtasks.queued() == 1);
 
     // Replacing every child produces one record of the nodes that it removed and added.
     domInsert(parent, domTextCreate(document, "x"), nullptr);

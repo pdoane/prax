@@ -71,14 +71,9 @@ void invokeReactions(RawArray<PrDomElement* PR_NONNULL>* queue) {
     }
 }
 
-// The microtask that processes the agent's backup element queue, or that frees the agent, if it was destroyed while the
-// microtask waited.
+// The microtask that processes the agent's backup element queue (html/#processing-the-backup-element-queue).
 void processBackup(void* data) {
     PrDomAgent* agent = static_cast<PrDomAgent*>(data);
-    if (agent->destroyed) {
-        prMemoryFree(agent);
-        return;
-    }
     invokeReactions(&agent->backup);
     agent->backup.clear();
     agent->processingBackup = false;
@@ -98,13 +93,9 @@ void enqueueElement(PrDomElement* element, const PrDomCustomElementRegistry* reg
     if (agent->processingBackup)
         return;
     agent->processingBackup = true;
-    // The agent keeps the elements of a backup queue whose microtask never runs, and lets them go as it ends.
-    registry->queueMicrotask(registry->context, processBackup, [](void* data) {
-        PrDomAgent* dropped = static_cast<PrDomAgent*>(data);
-        if (dropped->destroyed)
-            prMemoryFree(dropped);
-        else
-            dropped->processingBackup = false;
+    // The agent lets the elements of a backup queue whose microtask never runs go as it ends.
+    domAgentQueueMicrotask(agent, processBackup, [](void* data) {
+        static_cast<PrDomAgent*>(data)->processingBackup = false;
     }, agent);
 }
 

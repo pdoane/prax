@@ -74,10 +74,11 @@ struct HtmlJsLiveness {
     bool alive;
 };
 
-// An agent that the engine's realms run on, which performs the engine's checkpoint after each task while any does.
+// An agent that the engine's realms run on, whose checkpoints end in the engine's step while any does.
 struct HtmlJsAgent {
     PrDomAgent* agent;
     uint32_t realms;
+    bool rejected;                  // a window's promises about to be notified are not empty
 };
 
 // A realm's clock (PrJsRealmDesc::clock): its window's (prHtmlPageClock), or the engine's once it has no window.
@@ -225,8 +226,10 @@ struct HtmlJsEngine {
     RawArray<HtmlJsAgent> agents;
     RawArray<HtmlJsFetch*> fetches;
     HtmlJsLiveness* liveness;
-    bool checkpointing;             // performing a microtask checkpoint (html/#performing-a-microtask-checkpoint)
-    bool rejected;                  // a window's promises about to be notified are not empty
+    RawArray<PrJsJob*> jobs;        // the jobs of realms on no agent's event loop, oldest first from jobsHead
+    uint32_t jobsHead;
+    bool checkpointing;             // running the jobs of realms on no agent
+    bool stopped;                   // a job stopped script, as an interrupt does, since the host last checkpointed
     uint32_t reporting;             // the exceptions being reported, whose script is still running (htmlJsReport)
 };
 

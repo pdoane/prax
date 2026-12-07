@@ -89,6 +89,25 @@ bool callJob(JsRealm* realm, const JsJob* job) {
     return jsCall(realm, job->values[0], kJsUndefined, nullptr, 0, &ignored);
 }
 
+// Runs a job that left its heap's jobs, in the current scope, and frees it.
+void runJob(JsJob* queued) {
+    JsHeap* heap = queued->heap;
+    JsJob job = *queued;
+    prMemoryFree(queued);
+    // The job's values are in no register while it runs, so a scope keeps them.
+    uint32_t mark = heap->scope.count;
+    for (PrJsValue value : job.values) {
+        if (JsCell* cell = jsCellOf(value))
+            heap->scope.push(cell);
+    }
+    JsRealm* outer = jsEnter(heap, job.realm);
+    job.fn(job.realm, &job);
+    heap->entryRealm = outer;
+    jsScopeRestore(heap, mark);
+    if (heap->depth == 0 && !heap->hostClearsKept)
+        jsClearKeptObjects(heap);
+}
+
 // Runs a job that the host queued.
 bool hostJob(JsRealm*, const JsJob* job) {
     job->hostFn(job->data);
@@ -326,13 +345,17 @@ void prJsHeapSetLimits(PrJsHeap* heap, const PrJsHeapLimits* limits) {
 void prJsHeapDestroy(PrJsHeap* PR_NULLABLE heap) {
     if (heap == nullptr)
         return;
-    // The host's jobs that never ran let go of their data first, while what they reach still lives.
-    for (uint32_t i = heap->jobsHead; i < heap->jobs.count; ++i) {
-        const JsJob& job = heap->jobs.data[i];
-        if (job.hostDrop != nullptr)
-            job.hostDrop(job.data);
+    heap->destroying = true;
+    // The host's jobs that never ran let go of their data first, while what they reach still lives. A queue of the host
+    // that holds jobs frees them as it runs or drops them.
+    while (JsJob* job = heap->jobsFirst) {
+        jsUnlinkJob(job);
+        if (job->hostDrop != nullptr)
+            job->hostDrop(job->data);
+        job->heap = nullptr;
+        if (heap->enqueueJobFn == nullptr)
+            prMemoryFree(job);
     }
-    heap->jobsHead = heap->jobs.count;
     for (uint32_t i = heap->data.count; i-- != 0;)
         heap->data.data[i].destroy(heap->data.data[i].data);
     heap->data.reset();
@@ -1251,38 +1274,52 @@ void prJsRealmEnqueueCall(PrJsRealm* realm, PrJsValue function) {
     jsEnqueueJob(realm->heap, {.realm = realm, .fn = callJob, .values = {function, kJsUndefined, kJsUndefined}});
 }
 
+void prJsHeapSetEnqueueJobFn(PrJsHeap* heap, PrJsEnqueueJobFn PR_NULLABLE fn, void* PR_NULLABLE context) {
+    PR_ASSERT(heap->jobsFirst == nullptr);
+    heap->enqueueJobFn = fn;
+    heap->enqueueJobContext = context;
+}
+
+PrJsRealm* PR_NULLABLE prJsJobRealm(const PrJsJob* job) {
+    return job->heap != nullptr ? static_cast<PrJsRealm*>(job->realm) : nullptr;
+}
+
+PrJsJobKind prJsJobKind(const PrJsJob* job) {
+    return job->kind;
+}
+
+void prJsJobRun(PrJsJob* job) {
+    if (job->heap == nullptr) {
+        prMemoryFree(job);
+        return;
+    }
+    jsUnlinkJob(job);
+    runJob(job);
+}
+
+void prJsJobDrop(PrJsJob* job) {
+    if (job->heap != nullptr) {
+        jsUnlinkJob(job);
+        if (job->hostDrop != nullptr)
+            job->hostDrop(job->data);
+    }
+    prMemoryFree(job);
+}
+
 bool prJsHeapRunJob(PrJsHeap* heap, PrJsRealm** realm) {
-    if (heap->jobsHead == heap->jobs.count)
+    PR_ASSERT(heap->enqueueJobFn == nullptr);
+    JsJob* job = heap->jobsFirst;
+    if (job == nullptr)
         return false;
-    JsJob job = heap->jobs.data[heap->jobsHead++];
     if (realm != nullptr)
-        *realm = static_cast<PrJsRealm*>(job.realm);
-    // The jobs that ran leave the queue once they are half of it, so that jobs that keep queueing others, as two chains
-    // of awaits do, never leave the queue empty and yet hold no more than twice what waits.
-    if (heap->jobsHead == heap->jobs.count) {
-        heap->jobs.clear();
-        heap->jobsHead = 0;
-    } else if (heap->jobsHead >= 1024 && heap->jobsHead * 2 >= heap->jobs.count) {
-        heap->jobs.erase(0, heap->jobsHead);
-        heap->jobsHead = 0;
-    }
-    // The job's values are in no register while it runs, so a scope keeps them.
-    uint32_t mark = heap->scope.count;
-    for (PrJsValue value : job.values) {
-        if (JsCell* cell = jsCellOf(value))
-            heap->scope.push(cell);
-    }
-    JsRealm* outer = jsEnter(heap, job.realm);
-    job.fn(job.realm, &job);
-    heap->entryRealm = outer;
-    jsScopeRestore(heap, mark);
-    if (heap->depth == 0 && !heap->hostClearsKept)
-        jsClearKeptObjects(heap);
+        *realm = static_cast<PrJsRealm*>(job->realm);
+    jsUnlinkJob(job);
+    runJob(job);
     return true;
 }
 
 bool prJsHeapJobsQueued(const PrJsHeap* heap) {
-    return heap->jobsHead < heap->jobs.count;
+    return heap->jobsFirst != nullptr;
 }
 
 void prJsHeapSetTimeoutFn(PrJsHeap* heap, PrJsTimeoutFn PR_NULLABLE fn, void* PR_NULLABLE context) {

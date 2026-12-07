@@ -501,6 +501,93 @@ TEST_CASE("a document's animations and fonts notify its own realm, though a free
     CHECK(b.evaluate("done") == "true,true");
 }
 
+TEST_CASE("a promise's job of a detached frame's realm runs in its turn among the agent's microtasks") {
+    Browser b;
+    REQUIRE(prHtmlPageLoad(b.page, "<iframe srcdoc='<p>x</p>'></iframe>", "https://example.test/", nullptr) ==
+        PrStatus_Ok);
+    b.settle();
+    CHECK(b.evaluate("var w = frames[0]; var log = []; w.log = log;\n"
+        "w.Promise.resolve().then(w.Function('log.push(1)')); 0") == "0");
+    CHECK(b.evaluate("log.join()") == "1");
+    // The frame's reaction is queued, and then its document leaves its browsing context, which runs the reaction all
+    // the same (html/#hostenqueuepromisejob), before the one queued after it.
+    CHECK(b.evaluate("w.Promise.resolve().then(w.Function('log.push(2)'));\n"
+        "Promise.resolve().then(() => log.push(3)); document.querySelector('iframe').remove(); 0") == "0");
+    CHECK(b.evaluate("log.join()") == "1,2,3");
+}
+
+TEST_CASE("a waiter's settlement and a registry's cleanup are tasks of the window, which no checkpoint runs") {
+    Browser b;
+    REQUIRE(prHtmlPageLoad(b.page, "<p>x</p>", "https://example.test/", nullptr) == PrStatus_Ok);
+    b.settle();
+    CHECK(b.evaluate("var log = []; var a = new Int32Array(new SharedArrayBuffer(4));\n"
+        "Atomics.waitAsync(a, 0, 0).value.then(v => log.push(v)); Atomics.notify(a, 0);\n"
+        "Promise.resolve().then(() => log.push('microtask'));\n"
+        "var registry = new FinalizationRegistry(held => log.push(held)); registry.register({}, 'cleanup'); 0") == "0");
+    prJsHeapCollect(prHtmlJsEngineHeap(b.engine));
+    CHECK(b.evaluate("log.join()") == "microtask");
+    b.settle();
+    CHECK(b.evaluate("log.join()") == "microtask,ok,cleanup");
+}
+
+TEST_CASE("the observers of a document that a window's DOMParser or DOMImplementation made hear in its microtasks") {
+    Browser b;
+    REQUIRE(prHtmlPageLoad(b.page, "<p>x</p>", "https://example.test/", nullptr) == PrStatus_Ok);
+    b.settle();
+    CHECK(b.evaluate("var log = [];\n"
+        "for (const made of [new DOMParser().parseFromString('<r/>', 'text/xml'),\n"
+        "        document.implementation.createHTMLDocument('')]) {\n"
+        "    const root = made.documentElement;\n"
+        "    new MutationObserver(records => log.push(records.length + ':' + made.contentType))\n"
+        "        .observe(root, {childList: true});\n"
+        "    root.textContent = 'x';\n"
+        "}\n"
+        "log.join()") == "");
+    CHECK(b.evaluate("log.join()") == "1:text/xml,1:text/html");
+}
+
+TEST_CASE("a script that script writes runs before the microtasks that the writing script queued") {
+    Browser b;
+    REQUIRE(prHtmlPageLoad(b.page, "<body>", "https://example.test/", nullptr) == PrStatus_Ok);
+    b.settle();
+    // The parser performs no checkpoint before the written script, as the execution context stack is not empty.
+    CHECK(b.evaluate("var log = [];\n"
+        "const frame = document.createElement('iframe');\n"
+        "document.body.append(frame);\n"
+        "frame.contentWindow.log = log;\n"
+        "new MutationObserver(() => log.push('observer')).observe(document.body, {attributes: true});\n"
+        "document.body.title = 'x';\n"
+        "Promise.resolve().then(() => log.push('promise'));\n"
+        "const written = frame.contentDocument;\n"
+        "written.open();\n"
+        "written.write('<script>log.push(\"script\")<\\/script>');\n"
+        "log.push('written');\n"
+        "written.close();\n"
+        "log.join()") == "script,written");
+    b.settle();
+    CHECK(b.evaluate("log.join()") == "script,written,observer,promise");
+}
+
+TEST_CASE("a checkpoint notifies about rejected promises as it ends, after the tasks that its microtasks queued") {
+    Browser b;
+    // The parser's checkpoint before the second script runs the observer, whose callback rejects a promise and queues a
+    // microtask that queues the toggle task: the task that notifies about the rejection comes after it.
+    REQUIRE(prHtmlPageLoad(b.page, "<body><script>\n"
+        "var log = [];\n"
+        "addEventListener('unhandledrejection', event => { event.preventDefault(); log.push('unhandled'); });\n"
+        "const details = document.createElement('details');\n"
+        "document.body.append(details);\n"
+        "details.ontoggle = () => log.push('toggle');\n"
+        "new MutationObserver(() => {\n"
+        "    log.push('observer');\n"
+        "    Promise.reject('observed');\n"
+        "    queueMicrotask(() => { log.push('microtask'); details.open = true; });\n"
+        "}).observe(document.body, {childList: true});\n"
+        "</script><p>parsed</p><script>log.push('script')</script>", "https://example.test/", nullptr) == PrStatus_Ok);
+    b.settle();
+    CHECK(b.evaluate("log.join()") == "observer,microtask,script,toggle,unhandled");
+}
+
 TEST_CASE("an element's token list attribute takes only the elements of the interface that defines it") {
     Browser b;
     REQUIRE(prHtmlPageLoad(b.page, "", "https://example.test/", nullptr) == PrStatus_Ok);

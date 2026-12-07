@@ -43,6 +43,13 @@ struct DomAgentTask {
     void* PR_NULLABLE context;
 };
 
+// A microtask on an agent's microtask queue (prDomAgentQueueMicrotask).
+struct DomMicrotask {
+    PrDomMicrotaskFn run;
+    PrDomMicrotaskFn PR_NULLABLE drop;
+    void* PR_NULLABLE data;
+};
+
 // An element queue of the custom element reactions stack, which the stack has at `depth`.
 struct DomElementQueue {
     uint32_t depth;
@@ -66,9 +73,11 @@ struct DomAgent {
     uint32_t constructing;   // number of synchronous constructions running
     bool processingBackup;   // html/#processing-the-backup-element-queue
 
-    // The agent was destroyed while the microtask that processes its backup element queue waited, which then frees the
-    // agent in place of processing the queue, as the microtask is the last that refers to it.
-    bool destroyed;
+    // The microtask queue (html/#microtask-queue), oldest first from `microtasksHead`, and whether a checkpoint is
+    // running (html/#performing-a-microtask-checkpoint).
+    RawArray<DomMicrotask> microtasks;
+    uint32_t microtasksHead;
+    bool performingCheckpoint;
 
     RawArray<DomAgentGlobal> globals;       // globals on the event loop, in the order they were added
     uint32_t nextGlobal;                    // global to look for a task in first next time, so that each takes its turn
@@ -98,8 +107,9 @@ struct DomAgent {
     bool signaled;
     bool stopped;
 
-    // The hooks of prDomAgentRun, in the order they were added. Only the agent's thread reaches them.
-    RawArray<DomAgentTask> checkpoints;
+    // The script engines whose steps end each microtask checkpoint, and the updates of prDomAgentRun, in the order they
+    // were added. Only the agent's thread reaches them.
+    RawArray<PrDomAgentScript> scripts;
     RawArray<DomAgentTask> updates;
 };
 
@@ -126,9 +136,14 @@ void domAgentSetWake(PrDomAgent* agent, PrDomAgentWakeFn PR_NULLABLE wake, void*
 void domAgentAddHook(RawArray<DomAgentTask>* hooks, PrDomAgentHookFn fn, void* PR_NULLABLE context);
 void domAgentRemoveHook(RawArray<DomAgentTask>* hooks, PrDomAgentHookFn fn, void* PR_NULLABLE context);
 
-// Performs a microtask checkpoint (html/#perform-a-microtask-checkpoint): calls the agent's checkpoints, as a run does
-// after each task, and as the HTML parser does before a script that it meets.
+// Queue a microtask and perform a microtask checkpoint. prDomAgentQueueMicrotask and
+// prDomAgentPerformMicrotaskCheckpoint describe their contracts.
+void domAgentQueueMicrotask(PrDomAgent* agent, PrDomMicrotaskFn run, PrDomMicrotaskFn PR_NULLABLE drop,
+    void* PR_NULLABLE data);
 void domAgentCheckpoint(PrDomAgent* agent);
+
+// Returns true while the agent's script runs (prDomAgentScriptRunning).
+bool domAgentScriptRunning(const PrDomAgent* agent);
 
 // Run, wait for, wake and stop the agent's event loop. prDomAgentRun, prDomAgentWait, prDomAgentWake and prDomAgentStop
 // describe their contracts.
@@ -148,9 +163,9 @@ PrTaskPool* PR_NULLABLE domAgentRestylePool(PrDomAgent* agent);
 // Returns the layout worker of the agent's documents, creating it on first use.
 PrLayoutWorker* domAgentLayoutWorker(PrDomAgent* agent);
 
-// Runs the tasks posted to the agent that have not run, then frees the agent and its threads, and drops the reactions
-// on its backup element queue. The agent's reactions stack must be empty, no synchronous construction may be running,
-// no presentation may use its threads, and no global may be on its event loop.
+// Runs the tasks posted to the agent that have not run, then frees the agent and its threads, and drops its queued
+// microtasks and the reactions on its backup element queue. The agent's reactions stack must be empty, no synchronous
+// construction may be running, no presentation may use its threads, and no global may be on its event loop.
 void domAgentDestroy(PrDomAgent* PR_NULLABLE agent);
 
 } // namespace pr_impl

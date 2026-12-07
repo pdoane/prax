@@ -126,15 +126,6 @@ void invoke(void* PR_NULLABLE context, PrDomElement* element, void* definition, 
         registry->host.invoke(registry->host.context, element, definitionOf(definition), reaction);
 }
 
-// Without a host, the reactions run at once, and do nothing.
-void queueMicrotask(void* PR_NULLABLE context, void (*run)(void* data), void (*drop)(void* data), void* data) {
-    PrHtmlCustomElementRegistry* registry = registryOf(context);
-    if (registry->hasHost)
-        registry->host.queueMicrotask(registry->host.context, run, drop, data);
-    else
-        run(data);
-}
-
 void definitionDestroy(PrHtmlCustomElementDefinition* definition) {
     prRawStringReset(&definition->name);
     stringsReset(&definition->observed);
@@ -172,7 +163,6 @@ void prHtmlWindowSetCustomElementHost(PrHtmlWindow* window, const PrHtmlCustomEl
             .construct = construct,
             .report = report,
             .invoke = invoke,
-            .queueMicrotask = queueMicrotask,
         };
         registry->window = window;
         window->customElementRegistry = registry;

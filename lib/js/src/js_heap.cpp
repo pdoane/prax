@@ -962,6 +962,7 @@ void queueCleanup(JsHeap* heap, JsWeak* registry) {
         .realm = registry->realm,
         .fn = heap->registryCleanup,
         .values = {jsCellValue(registry), kJsUndefined},
+        .kind = PrJsJobKind_FinalizationRegistryCleanup,
     });
 }
 
@@ -1415,9 +1416,9 @@ void markRoots(JsHeap* heap, uint32_t scopeFrom) {
         jsMarkCell(heap, heap->asyncWaiters.data[i].promise);
         jsMarkRealm(heap, heap->asyncWaiters.data[i].realm);
     }
-    for (uint32_t i = heap->jobsHead; i < heap->jobs.count; ++i) {
-        jsMarkRealm(heap, heap->jobs.data[i].realm);
-        for (PrJsValue value : heap->jobs.data[i].values)
+    for (const JsJob* job = heap->jobsFirst; job != nullptr; job = job->next) {
+        jsMarkRealm(heap, job->realm);
+        for (PrJsValue value : job->values)
             jsMarkValue(heap, value);
     }
 }
@@ -2212,7 +2213,29 @@ JsObject* PR_NULLABLE jsHostPrototype(const JsRealm* realm, const PrJsHostClass*
 }
 
 void jsEnqueueJob(JsHeap* heap, const JsJob& job) {
-    heap->jobs.push(job);
+    // What lets go of the heap's jobs or data as it goes may queue a job, which would never run.
+    if (heap->destroying) {
+        if (job.hostDrop != nullptr)
+            job.hostDrop(job.data);
+        return;
+    }
+    JsJob* queued = alloc<JsJob>();
+    *queued = job;
+    queued->heap = heap;
+    queued->previous = heap->jobsLast;
+    queued->next = nullptr;
+    *(heap->jobsLast != nullptr ? &heap->jobsLast->next : &heap->jobsFirst) = queued;
+    heap->jobsLast = queued;
+    if (heap->enqueueJobFn != nullptr)
+        heap->enqueueJobFn(heap->enqueueJobContext, static_cast<PrJsJob*>(queued));
+}
+
+void jsUnlinkJob(JsJob* job) {
+    JsHeap* heap = job->heap;
+    *(job->previous != nullptr ? &job->previous->next : &heap->jobsFirst) = job->next;
+    *(job->next != nullptr ? &job->next->previous : &heap->jobsLast) = job->previous;
+    job->previous = nullptr;
+    job->next = nullptr;
 }
 
 void jsKeepDuringJob(JsHeap* heap, JsCell* cell) {
@@ -2322,7 +2345,6 @@ void jsHeapReset(JsHeap* heap) {
     heap->ephemeronValues.reset();
     heap->transitionParents.reset();
     heap->kept.reset();
-    heap->jobs.reset();
     heap->asyncWaiters.reset();
 }
 

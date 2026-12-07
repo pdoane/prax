@@ -20,6 +20,7 @@
 #include "css/src/css_presentation_hooks.h"
 #include "css/src/css_root.h"
 #include "css/src/css_view.h"
+#include "dom/src/dom_agent.h"
 #include "dom/src/dom_collection.h"
 #include "dom/src/dom_element_state.h"
 #include "dom/src/dom_event.h"
@@ -592,8 +593,9 @@ int32_t htmlWindowSetTimeout(PrHtmlWindow* window, const PrHtmlTimerHandler* han
     } while (timerIndex(window, id) != window->timers.count || id == window->runningTimer);
 
     // html/#timer-initialisation-steps: a timer set by a timer's handler is nested one deeper, and one set by a
-    // microtask is in no timer's task.
-    uint32_t nesting = window->runningTimer != 0 && !window->performingMicrotasks ? window->runningNesting + 1 : 0;
+    // microtask, which a checkpoint runs, is in no timer's task.
+    bool inTimer = window->runningTimer != 0 && !window->agent->performingCheckpoint;
+    uint32_t nesting = inTimer ? window->runningNesting + 1 : 0;
     timeout = timeout > 0 ? timeout : 0;
     if (nesting > 5 && timeout < 4)
         timeout = 4;

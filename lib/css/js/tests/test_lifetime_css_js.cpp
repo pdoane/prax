@@ -44,12 +44,6 @@ struct Page {
     explicit Page(PrStringView markup) : heap(prJsHeapCreate(manualClock())), realm(prJsRealmCreate(heap, nullptr)),
             page(nullptr), dom(nullptr), css(nullptr) {
         PrHtmlHost host = prHtmlHostDefault(manualClock());
-        host.context = realm;
-        host.microtask = [](void* PR_NULLABLE context, PrHtmlPage*, void (*run)(void* data), void (*drop)(void* data),
-                void* data) {
-            prJsRealmEnqueueJob(static_cast<PrJsRealm*>(context), run, drop, data);
-            return true;
-        };
         page = prHtmlPageCreate(&host);
         REQUIRE(prHtmlPageLoad(page, markup, "about:blank", nullptr) == PrStatus_Ok);
         prWebIdlJsBind(realm);
@@ -94,12 +88,18 @@ struct Page {
     }
 
     void settle() {
+        PrDomAgent* agent = prHtmlPageAgent(page);
         do {
-            while (prJsHeapRunJob(heap, nullptr)) {
-                if (prJsExceptionPending(heap))
-                    prJsExceptionTake(heap);
+            // The agent's microtasks and the heap's jobs each queue the other's.
+            prDomAgentPerformMicrotaskCheckpoint(agent);
+            while (prJsHeapJobsQueued(heap)) {
+                while (prJsHeapRunJob(heap, nullptr)) {
+                    if (prJsExceptionPending(heap))
+                        prJsExceptionTake(heap);
+                }
+                prDomAgentPerformMicrotaskCheckpoint(agent);
             }
-        } while (prDomAgentRunTask(prHtmlPageAgent(page)));
+        } while (prDomAgentRunTask(agent));
     }
 
     size_t liveAfter(PrStringView source) {

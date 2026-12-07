@@ -4,6 +4,7 @@
 #include "pr/string_array.h"
 #include "pr/string_ops.h"
 
+#include "dom/src/dom_agent.h"
 #include "dom/src/dom_node.h"
 #include "dom/src/dom_slot.h"
 
@@ -69,6 +70,19 @@ void notifyDropped(void* data) {
     if (observer->callback.pending != nullptr)
         observer->callback.pending(observer->callback.context, reinterpret_cast<PrDomMutationObserver*>(observer), false);
     domMutationObserverRelease(observer);
+}
+
+// dom/#queue-a-mutation-observer-compound-microtask, for the observer: queues its notification in the agent of
+// `document`, unless one is queued already.
+void schedule(PrDomMutationObserver* observer, PrDomDocument* document) {
+    PrDomAgent* agent = domDocumentAgent(document);
+    if (observer->pending || agent == nullptr)
+        return;
+    domAgentQueueMicrotask(agent, notify, notifyDropped, observer);
+    observer->pending = true;
+    domMutationObserverRetain(observer);
+    if (observer->callback.pending != nullptr)
+        observer->callback.pending(observer->callback.context, reinterpret_cast<PrDomMutationObserver*>(observer), true);
 }
 
 // An observer that is interested in a record, and whether the record takes the old value
@@ -150,17 +164,7 @@ void queueRecord(PrDomNode* target, PrDomMutationType type, PrStringView name, P
         record->attributeNamespace = space.size != 0 ? prRawStringCopy(space) : prRawStringNull();
         record->oldValue = interested.data[i].oldValue ? prRawStringCopy(oldValue) : prRawStringNull();
         observer->records.push(record);
-        // dom/#queue-a-mutation-observer-compound-microtask
-        const DomDocumentHost* host = domDocumentMicrotaskHost(document);
-        bool queued = !observer->pending && host != nullptr &&
-            host->queueMicrotask(host->context, notify, notifyDropped, observer);
-        if (queued) {
-            observer->pending = true;
-            domMutationObserverRetain(observer);
-            if (observer->callback.pending != nullptr)
-                observer->callback.pending(observer->callback.context,
-                    reinterpret_cast<PrDomMutationObserver*>(observer), true);
-        }
+        schedule(observer, document);
     }
     interested.reset();
 }
