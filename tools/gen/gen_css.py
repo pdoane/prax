@@ -30,6 +30,7 @@ import textwrap
 from tools.gen import gen_common
 from tools.gen import perfect_hash
 from tools.gen.gen_common import Prose, bitset, c_string, enum_members, namespaced, table, write
+from tools.style.source import LINE_LIMIT
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Spec ranking
@@ -5577,14 +5578,14 @@ def emit_counter_style_source(path, styles):
         fields.append(".fallback = %s" % view(style["fallback"]))
         lines = ["    {"]
         for field in fields:
-            if len(lines[-1]) + len(field) + 2 > gen_common.LINE_LIMIT - 4:
+            if len(lines[-1]) + len(field) + 2 > LINE_LIMIT - 4:
                 lines.append("     ")
             lines[-1] += field + ", " if field != fields[-1] else field
         entries.append("\n".join(line.rstrip() for line in lines) + "},\n")
     def packed(declaration, values):
         lines = ["    "]
         for value in values:
-            if len(lines[-1]) + len(value) + 2 > gen_common.LINE_LIMIT:
+            if len(lines[-1]) + len(value) + 2 > LINE_LIMIT:
                 lines.append("    ")
             lines[-1] += value + ", "
         return "\n%s = {\n%s\n};\n" % (declaration, "\n".join(line.rstrip() for line in lines))

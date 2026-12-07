@@ -4,7 +4,8 @@ and keeps their public headers, which the repository holds, as they write them.
 A generator's run is kept in a cache that every worktree shares through third_party (CACHE), by the key of its inputs:
 its code (every module under tools that it imports, and the data files beside the generators), the pins of the
 checkouts that it reads, and its arguments. So a run happens once for its inputs, on any build of any worktree, and
-the rest copy it.
+the rest copy it. A generator imports only tools.gen and tools.style, which lint checks, so that a change to the rest
+of tools leaves its key as it is.
 
     python3 -m tools.gen.generate build NAME --stamp FILE --out DIR [ARG...]
         the build's step: copies the generator's tables into DIR, from the cache or a run, fails if a public header that
@@ -21,9 +22,9 @@ import ast
 import contextlib
 import filecmp
 import hashlib
+import importlib
 import io
 import os
-import runpy
 import shutil
 import sys
 import time
@@ -140,13 +141,12 @@ def imported(path):
 
 def code(name):
     """Returns the files that a generator's run depends on in the repository, sorted: its module and every module of
-    tools that it imports, directly or not, and the data files beside the generators (.txt). This driver is not one of
-    them, though lint, which a generator imports, imports it."""
+    tools that it imports, directly or not, and the data files beside the generators (.txt)."""
     seen = set()
     todo = [module_file("tools.gen.gen_" + name)]
     while todo:
         path = todo.pop()
-        if path in seen or os.path.samefile(path, __file__):
+        if path in seen:
             continue
         seen.add(path)
         todo += imported(path) - seen
@@ -182,15 +182,16 @@ def key(name, args):
 # Runs and the cache
 
 def run(name, args, out):
-    """Runs a generator with `args`, writing its files into `out`, and fails unless they are the ones that GENERATORS
-    lists. Its output is printed only if it fails."""
+    """Runs a generator's main with `args`, writing its files into `out`, and fails unless they are the ones that
+    GENERATORS lists. Its output is printed only if it fails. A generator may import another, so the module is imported
+    once and its main called, rather than run again as __main__."""
     gen_common.OUT = out
     argv = sys.argv
     sys.argv = ["gen_" + name] + list(args)
     printed = io.StringIO()
     try:
         with contextlib.redirect_stdout(printed):
-            runpy.run_module("tools.gen.gen_" + name, run_name="__main__")
+            importlib.import_module("tools.gen.gen_" + name).main()
     except BaseException:
         sys.stdout.write(printed.getvalue())
         raise

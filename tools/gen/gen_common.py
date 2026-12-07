@@ -5,8 +5,9 @@ import re
 import textwrap
 
 import tools
-from tools.lint import includes
-from tools.lint import rewrap
+from tools.style import includes
+from tools.style import rewrap
+from tools.style.source import LINE_LIMIT
 
 ROOT = tools.ROOT
 
@@ -15,9 +16,6 @@ ROOT = tools.ROOT
 OUT = ROOT
 
 WEBREF = os.path.join(ROOT, "third_party", "webref")
-
-# The longest line that lint accepts.
-LINE_LIMIT = rewrap.lint.LINE_LIMIT
 
 WEBREF_SOURCE = "the W3C webref editor's draft extracts"
 
@@ -78,7 +76,9 @@ def write(path, chunks):
     if path.endswith(".h"):
         text = with_view_includes(text)
     if path.endswith((".h", ".cpp")):
-        text = includes.ordered_text(path, rewrap.rewrap(text))
+        # Generated code includes no third-party header.
+        relative = os.path.relpath(path, ROOT).replace(os.sep, "/")
+        text = includes.ordered_text(relative, rewrap.rewrap(text), third_party=())
     target = os.path.join(OUT, os.path.relpath(path, ROOT))
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(target, "w", encoding="utf-8", newline="\n") as f:

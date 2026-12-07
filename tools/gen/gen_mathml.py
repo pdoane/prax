@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generates MathML's operator dictionary and the tables that stretch operators from MathML Core's tables, at the commit
-that tools/fetch/checkouts.py pins (MATHML_CORE_COMMIT):
+that tools/fetch/checkouts.py pins (MATHML_CORE_COMMIT), which the tables' checkout records in its `commit` file:
 
   lib/mathml/src/mathml_dictionary.h, lib/mathml/src/mathml_dictionary.cpp
   lib/tex/src/tex_dictionary.h, lib/tex/src/tex_dictionary.cpp
@@ -23,13 +23,17 @@ import html
 import os
 import re
 
-from tools.fetch import checkouts
 from tools.gen import gen_common
 from tools.gen.gen_common import namespaced, table, write
 
 SOURCE = "MathML Core's tables"
-URL = "https://github.com/w3c/mathml-core/tree/%s/tables" % checkouts.MATHML_CORE_COMMIT
-BANNER = gen_common.banner(__file__, SOURCE, URL)
+
+
+def banner_of(tables):
+    """Returns the banner of the generated files, which links the tables at the commit that `tables` was fetched at."""
+    with open(os.path.join(tables, "commit"), encoding="utf-8") as f:
+        commit = f.read().strip()
+    return gen_common.banner(__file__, SOURCE, "https://github.com/w3c/mathml-core/tree/%s/tables" % commit)
 
 # The forms of an operator, in the order of the spec's encoding of a category: the two least significant bits of the
 # encoding are the form (mathml-core/#operator-dictionary-categories-values).
@@ -212,9 +216,9 @@ def category_ident(n, name):
     return n("@TOperatorCategory_") + name
 
 
-def emit_header(path, values, n, title):
+def emit_header(banner, path, values, n, title):
     categories = ["Default", "ForceDefault"] + sorted(name for name in values if name not in ("Default", "ForceDefault"))
-    head = [BANNER, "\n// %s\n//\n// mathml-core - https://w3c.github.io/mathml-core/\n" % title, "\n#pragma once\n",
+    head = [banner, "\n// %s\n//\n// mathml-core - https://w3c.github.io/mathml-core/\n" % title, "\n#pragma once\n",
             '\n#include "pr/base.h"\n']
     body = [n("\n// The form of an operator: its position among its operands (mathml-core/#dfn-form).\nenum {\n"
               "    @TForm_Infix,\n    @TForm_Prefix,\n    @TForm_Postfix,\n};\n"
@@ -266,9 +270,9 @@ def emit_header(path, values, n, title):
     return categories
 
 
-def emit_source(path, n, categories, ascii_pairs, fences, separators, values, entries, inline_axis, combining,
-                accents):
-    head = [BANNER, '\n#include "%s"\n' % include_path(path, ".h"), '\n#include "pr/count_of.h"\n'
+def emit_source(banner, path, n, categories, ascii_pairs, fences, separators, values, entries, inline_axis,
+                combining, accents):
+    head = [banner, '\n#include "%s"\n' % include_path(path, ".h"), '\n#include "pr/count_of.h"\n'
             '#include "pr/search.h"\n']
     body = ["\nnamespace {\n"]
     body.append("\n// The strings of two ASCII characters that the dictionary lists, in its order.\n")
@@ -344,10 +348,10 @@ def emit_source(path, n, categories, ascii_pairs, fences, separators, values, en
     write(path, namespaced(head, body))
 
 
-def emit_assemblies(base, assemblies):
+def emit_assemblies(banner, base, assemblies):
     """Writes the glyph assemblies that Unicode's characters build to lib/font, which stretches by them."""
     # lib/font names no spec, so the table is described in its own terms.
-    head = [BANNER, "\n// The glyph assemblies that Unicode's characters build, as MathML Core lists them\n",
+    head = [banner, "\n// The glyph assemblies that Unicode's characters build, as MathML Core lists them\n",
             "\n#pragma once\n", '\n#include "pr/base.h"\n']
     body = ["\n// An assembly of the Unicode characters for the parts of stretched operators, which stretches an "
             "operator in a\n// font without a MATH table. A missing part is 0.\n"
@@ -358,7 +362,7 @@ def emit_assemblies(base, assemblies):
             "\n// Returns the assembly of `codePoint`, or null if Unicode's characters build none.\n"
             "const FontMathUnicodeAssembly* PR_NULLABLE fontMathUnicodeAssembly(uint32_t codePoint);\n"]
     write(base + ".h", namespaced(head, body))
-    head = [BANNER, '\n#include "%s"\n' % include_path(base + ".cpp", ".h"), '\n#include "pr/count_of.h"\n'
+    head = [banner, '\n#include "%s"\n' % include_path(base + ".cpp", ".h"), '\n#include "pr/count_of.h"\n'
             '#include "pr/search.h"\n']
     rows = ["{0x%04x, 0x%04x, 0x%04x, 0x%04x, 0x%04x, %s}" % (first, extender, start, middle, end,
                                                              "true" if horizontal else "false")
@@ -385,6 +389,7 @@ def main():
     ap.add_argument("--tables", default=os.path.join(gen_common.ROOT, "third_party", "mathml"))
     ap.add_argument("--out", default=os.path.join(gen_common.ROOT, "lib"))
     args = ap.parse_args()
+    banner = banner_of(args.tables)
 
     ascii_pairs, fences, separators, values, entries = read_dictionary(
         os.path.join(args.tables, "operator-dictionary-compact.html"))
@@ -398,10 +403,10 @@ def main():
                 "compared"))
     for names, stem, title in outputs:
         base = os.path.join(args.out, *stem.split("/"))
-        categories = emit_header(base + ".h", values, names, title)
-        emit_source(base + ".cpp", names, categories, ascii_pairs, fences, separators, values, entries, inline_axis,
-                    combining, accents)
-    emit_assemblies(os.path.join(args.out, "font", "src", "font_math_unicode"), assemblies)
+        categories = emit_header(banner, base + ".h", values, names, title)
+        emit_source(banner, base + ".cpp", names, categories, ascii_pairs, fences, separators, values, entries,
+                    inline_axis, combining, accents)
+    emit_assemblies(banner, os.path.join(args.out, "font", "src", "font_math_unicode"), assemblies)
     print("%d entries, %d fences, %d separators, %d inline-axis, %d combining accents, %d accents, %d assemblies"
           % (len(entries), len(fences), len(separators), len(inline_axis), len(combining), len(accents),
              len(assemblies)))

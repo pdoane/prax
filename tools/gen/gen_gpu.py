@@ -7,7 +7,8 @@ list at its end."""
 import os
 import textwrap
 
-from tools.gen.gen_common import LINE_LIMIT, ROOT, banner, namespaced, write
+from tools.gen.gen_common import ROOT, banner, namespaced, write
+from tools.style.source import LINE_LIMIT
 
 OUT = os.path.join(ROOT, "lib", "gpu", "src", "gpu_formats.h")
 ENUM_OUT = os.path.join(ROOT, "lib", "gpu", "include", "pr", "gpu_format.h")
