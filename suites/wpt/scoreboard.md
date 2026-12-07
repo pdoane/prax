@@ -145,7 +145,7 @@ their rows; the diff of a change to it is what the change did.
 | dom/crashtests                   |       4/4 |           4/4 |  100.0% |
 | dom/events                       |   196/202 |       618/846 |   73.0% |
 | dom/lists                        |       5/5 |       187/189 |   98.9% |
-| dom/nodes                        |   396/404 |   14745/15295 |   96.4% |
+| dom/nodes                        |   396/404 |   14742/15295 |   96.3% |
 | dom/ranges                       |     72/72 |   44512/44706 |   99.5% |
 | dom/traversal                    |     18/18 |     1602/1608 |   99.6% |
 | domparsing                       |     46/46 |       320/597 |   53.6% |
@@ -188,7 +188,7 @@ their rows; the diff of a change to it is what the change did.
 | uievents/textInput               |       5/7 |          7/22 |   31.8% |
 | webidl                           |       2/2 |       179/192 |   93.2% |
 | webidl/ecmascript-binding        |     43/43 |       281/314 |   89.4% |
-| **total**                        | 1753/1878 | 101465/116698 |   86.9% |
+| **total**                        | 1753/1878 | 101462/116698 |   86.9% |
 
 ## encoding
 
