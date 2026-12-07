@@ -324,6 +324,26 @@ TEST_CASE("a mip chain adds levels after the source's own, each the average of 2
     prTextureSourceRelease(source);
 }
 
+TEST_CASE("a mip chain of 16-bit values averages them in 16 bits") {
+    Bits bits;
+    // A 2 by 1 texture of one 16-bit channel, whose average no 8-bit value holds.
+    const uint16_t texels[2] = {1000, 1003};
+    bits.texels.append(PrByteView{reinterpret_cast<const uint8_t*>(texels), sizeof(texels)});
+    const PrTextureSource* source = bits.source(PrGpuFormat_R16, PrUVec2{2, 1}, 1, PrTextureAlpha_None);
+    const PrTextureSource* mips = prTextureSourceCreateMips(source, 0);
+    REQUIRE(prTextureSourceDesc(mips)->levelCount == 2);
+    Array<uint8_t> read;
+    REQUIRE(readAll(mips, &read) == PrStatus_Ok);
+    REQUIRE(read.count() == 6);
+    uint16_t levels[3] = {};
+    prMemCopy(levels, read.begin(), 6);
+    CHECK(levels[0] == 1000);
+    CHECK(levels[1] == 1003);
+    CHECK(levels[2] == 1002);
+    prTextureSourceRelease(mips);
+    prTextureSourceRelease(source);
+}
+
 TEST_CASE("a grid of tiles puts each tile in its cell, resampled to the largest tile's extent") {
     // Tile 1001 is 4 by 4 texels of red. Tile 1002, to its right, is 2 by 2 texels of green. Each tile is one flat
     // color, so its cell holds that color however the tile is resampled.
@@ -534,4 +554,26 @@ TEST_CASE("stored pixels unpack to four channels, with gray in red, green and bl
         PrPixels{halves, 8, {1, 1}});
     CHECK(halfAt(halves, 0) == doctest::Approx(10.0 / 255).epsilon(1e-3));
     CHECK(halfAt(halves, 3) == 1);
+}
+
+TEST_CASE("16-bit samples unpack to 16-bit formats exactly, and 8-bit samples widen exactly") {
+    const uint16_t grayAlpha[2] = {0x1234, 0xfedc};
+    uint16_t red = 0;
+    prTexturePixelsUnpack(PrPixelView{reinterpret_cast<const uint8_t*>(grayAlpha), 4, {1, 1}},
+        PrTextureChannels_GrayAlpha, PrTextureSample_U16, PrGpuFormat_R16, PrPixels{reinterpret_cast<uint8_t*>(&red), 2, {1, 1}});
+    CHECK(red == 0x1234);
+    uint16_t rgba[4] = {};
+    prTexturePixelsUnpack(PrPixelView{reinterpret_cast<const uint8_t*>(grayAlpha), 4, {1, 1}},
+        PrTextureChannels_GrayAlpha, PrTextureSample_U16, PrGpuFormat_Rgba16,
+        PrPixels{reinterpret_cast<uint8_t*>(rgba), 8, {1, 1}});
+    CHECK(rgba[0] == 0x1234);
+    CHECK(rgba[2] == 0x1234);
+    CHECK(rgba[3] == 0xfedc);
+    const uint8_t rg[2] = {10, 255};
+    prTexturePixelsUnpack(PrPixelView{rg, 2, {1, 1}}, PrTextureChannels_Rg, PrTextureSample_U8, PrGpuFormat_Rgba16,
+        PrPixels{reinterpret_cast<uint8_t*>(rgba), 8, {1, 1}});
+    CHECK(rgba[0] == 10 * 257);
+    CHECK(rgba[1] == 65535);
+    CHECK(rgba[2] == 0);
+    CHECK(rgba[3] == 65535);
 }

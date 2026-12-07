@@ -207,6 +207,21 @@ uint8_t sampleU8(PrTextureSample sample, const uint8_t* bytes) {
     return uint8_t(clamped * 255 + 0.5f);
 }
 
+// Returns the sample of type `sample` at `bytes` as a 16-bit value, rounded to the nearest of 65535 steps. A 16-bit
+// sample is kept exactly, and an 8-bit one widened exactly.
+uint16_t sampleU16(PrTextureSample sample, const uint8_t* bytes) {
+    if (sample == PrTextureSample_U8)
+        return uint16_t(bytes[0] * 257u);
+    if (sample == PrTextureSample_U16) {
+        uint16_t wide = 0;
+        prMemCopy(&wide, bytes, 2);
+        return wide;
+    }
+    float value = sampleValue(sample, bytes);
+    float clamped = value > 0 ? (value < 1 ? value : 1) : 0;
+    return uint16_t(clamped * 65535 + 0.5f);
+}
+
 // Expands a row of `width` RGB pixels at `from` to opaque RGBA at `to`. The loop is a separate function because the
 // compiler vectorizes it there. The compiler does not vectorize the same loop inlined among the other forms of an
 // unpack.
@@ -247,8 +262,9 @@ ChannelLayout layoutOf(PrTextureChannels channels) {
 // and blue are swapped.
 struct PlainLayout {
     uint8_t channels;           // 0 for a format that is not plain
-    uint8_t bytes;              // 1 for unsigned 8 bits, 2 for half floats, 4 for floats
+    uint8_t bytes;              // 1 for unsigned 8 bits, 2 for half floats or unsigned 16 bits, 4 for floats
     bool bgra;
+    bool unorm16;               // 2 bytes are unsigned 16 bits, not a half float
 };
 
 // Returns the texel layout of `format`, which is the stored form of a format.
@@ -262,6 +278,12 @@ PlainLayout plainLayout(PrGpuFormat format) {
             return PlainLayout{4, 1, false};
         case PrGpuFormat_Bgra8:
             return PlainLayout{4, 1, true};
+        case PrGpuFormat_R16:
+            return PlainLayout{1, 2, false, true};
+        case PrGpuFormat_Rg16:
+            return PlainLayout{2, 2, false, true};
+        case PrGpuFormat_Rgba16:
+            return PlainLayout{4, 2, false, true};
         case PrGpuFormat_R16F:
             return PlainLayout{1, 2, false};
         case PrGpuFormat_Rg16F:
@@ -292,6 +314,10 @@ void loadStored(PlainLayout layout, const uint8_t* bytes, float* values) {
         uint32_t at = layout.bgra && c < 3 ? 2 - c : c;
         if (layout.bytes == 1) {
             values[c] = float(bytes[at]) / 255;
+        } else if (layout.unorm16) {
+            uint16_t value = 0;
+            prMemCopy(&value, bytes + at * 2, 2);
+            values[c] = float(value) / 65535;
         } else if (layout.bytes == 2) {
             PrFloat16 half{};
             prMemCopy(&half, bytes + at * 2, 2);
@@ -308,12 +334,21 @@ uint8_t unorm8(float value) {
     return uint8_t(clamped * 255 + 0.5f);
 }
 
+// Returns `value`, which is in [0, 1], rounded to the nearest of 65535 steps.
+uint16_t unorm16(float value) {
+    float clamped = value > 0 ? (value < 1 ? value : 1) : 0;
+    return uint16_t(clamped * 65535 + 0.5f);
+}
+
 // Writes the first stored channels of `values` as the texel at `bytes`.
 void storeStored(PlainLayout layout, const float* values, uint8_t* bytes) {
     for (uint32_t c = 0; c < layout.channels; ++c) {
         uint32_t at = layout.bgra && c < 3 ? 2 - c : c;
         if (layout.bytes == 1) {
             bytes[at] = unorm8(values[c]);
+        } else if (layout.unorm16) {
+            uint16_t value = unorm16(values[c]);
+            prMemCopy(bytes + at * 2, &value, 2);
         } else if (layout.bytes == 2) {
             PrFloat16 half = prFloat16FromFloat(values[c]);
             prMemCopy(bytes + at * 2, &half, 2);
@@ -1095,7 +1130,9 @@ const PrTextureSource* prTextureSourceCreatePixels(const PrTextureDesc* desc, Pr
     PlainLayout layout = plainLayout(desc->format);
     if (desc->alpha == PrTextureAlpha_None && layout.channels == 4) {
         uint8_t one[4] = {255};
-        if (layout.bytes == 2) {
+        if (layout.unorm16) {
+            one[1] = 255;
+        } else if (layout.bytes == 2) {
             PrFloat16 half = prFloat16FromFloat(1);
             prMemCopy(one, &half, 2);
         } else if (layout.bytes == 4) {
@@ -1612,8 +1649,8 @@ uint32_t prTexturePixelSize(PrTextureChannels channels, PrTextureSample sample) 
 
 void prTexturePixelsUnpack(PrPixelView stored, PrTextureChannels channels, PrTextureSample sample, PrGpuFormat format,
         PrPixels out) {
-    PR_ASSERT(format == PrGpuFormat_R8 || format == PrGpuFormat_Rgba8 || format == PrGpuFormat_Rgba16F ||
-        format == PrGpuFormat_Rgba32F);
+    PR_ASSERT(format == PrGpuFormat_R8 || format == PrGpuFormat_Rgba8 || format == PrGpuFormat_R16 ||
+        format == PrGpuFormat_Rgba16 || format == PrGpuFormat_Rgba16F || format == PrGpuFormat_Rgba32F);
     ChannelLayout layout = layoutOf(channels);
     uint32_t bytes = sampleSize(sample);
     uint32_t pixelBytes = layout.count * bytes;
@@ -1625,6 +1662,18 @@ void prTexturePixelsUnpack(PrPixelView stored, PrTextureChannels channels, PrTex
             uint8_t* to = out.data + y * out.stride;
             for (uint32_t x = 0; x < stored.extent.x; ++x)
                 to[x] = sampleU8(sample, row + size_t(x) * pixelBytes);
+        }
+        return;
+    }
+    if (format == PrGpuFormat_R16) {
+        // The first channel alone, as 16 bits.
+        for (uint32_t y = 0; y < stored.extent.y; ++y) {
+            const uint8_t* row = stored.data + y * stored.stride;
+            uint8_t* to = out.data + y * out.stride;
+            for (uint32_t x = 0; x < stored.extent.x; ++x) {
+                uint16_t value = sampleU16(sample, row + size_t(x) * pixelBytes);
+                prMemCopy(to + size_t(x) * 2, &value, 2);
+            }
         }
         return;
     }
@@ -1659,6 +1708,13 @@ void prTexturePixelsUnpack(PrPixelView stored, PrTextureChannels channels, PrTex
                     if (sampleBytes != nullptr)
                         value = sampleU8(sample, sampleBytes);
                     to[size_t(x) * 4 + c] = value;
+                    continue;
+                }
+                if (format == PrGpuFormat_Rgba16) {
+                    uint16_t value = c == 3 ? 65535 : 0;
+                    if (sampleBytes != nullptr)
+                        value = sampleU16(sample, sampleBytes);
+                    prMemCopy(to + size_t(x) * 8 + c * 2, &value, 2);
                     continue;
                 }
                 float value = c == 3 ? 1.0f : 0.0f;

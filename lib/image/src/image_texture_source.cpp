@@ -172,7 +172,10 @@ constexpr PrTextureSample kSamples[] = {
 };
 
 // The formats that an image decodes to.
-constexpr PrGpuFormat kDecoded[] = {PrGpuFormat_R8, PrGpuFormat_Rgba8, PrGpuFormat_Rgba16F, PrGpuFormat_Rgba32F};
+constexpr PrGpuFormat kDecoded[] = {
+    PrGpuFormat_R8, PrGpuFormat_Rgba8, PrGpuFormat_R16, PrGpuFormat_Rgba16,
+    PrGpuFormat_Rgba16F, PrGpuFormat_Rgba32F,
+};
 
 // Returns the larger of `a` and `b`.
 uint64_t larger(uint64_t a, uint64_t b) {

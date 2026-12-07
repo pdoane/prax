@@ -41,10 +41,11 @@ typedef uint8_t PrImageTextureColor;
 // before, as a texture's levels are. Otherwise it has the first level only, as for a rip map.
 //
 // With Stored color, the format is Rgba8 for 8-bit and 16-bit samples, and Rgba32F for floats and 32-bit integers. The
-// source can also decode to the others of Rgba8, Rgba16F and Rgba32F, and to R8 with the gray or red channel
-// (prTextureSourceReformat). The values are not converted. An image whose channels are not gray or RGB, such as CMYK,
-// decodes only to Rgba8Srgb, which the codec converts to. The source answers a need (prTextureSourceAnswer) with its
-// own pixels, or with R8 for a need of the red channel of data alone.
+// source can also decode to the others of Rgba8, Rgba16, Rgba16F and Rgba32F, and to R8 or R16 with the gray or red
+// channel (prTextureSourceReformat): Rgba16 and R16 keep 16-bit samples exactly, as for a height map. The values are
+// not converted. An image whose channels are not gray or RGB, such as CMYK, decodes only to Rgba8Srgb, which the codec
+// converts to. The source answers a need (prTextureSourceAnswer) with its own pixels, or with R8 for a need of the red
+// channel of data alone.
 //
 // A 2D image with one level has the previews that its codec reads (prTextureSourcePreview, prImageDecoderReadPreview).
 // For a JPEG, these are the thumbnail that the file embeds and the decodes at a quarter and an eighth of its extent. A

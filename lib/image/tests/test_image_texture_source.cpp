@@ -55,6 +55,53 @@ struct Codecs {
     }
 };
 
+// Returns a PNG of `extent` texels of one 16-bit gray sample each, which the PNG encoder does not write: its image data
+// is one zlib block that it stores without compression.
+Array<uint8_t> gray16Png(PrUVec2 extent, const uint16_t* samples) {
+    Array<uint8_t> png;
+    auto appendBigEndian = [](Array<uint8_t>& out, uint32_t value) {
+        const uint8_t bytes[4] = {uint8_t(value >> 24), uint8_t(value >> 16), uint8_t(value >> 8), uint8_t(value)};
+        out.append(PrByteView{bytes, 4});
+    };
+    auto chunk = [&](const char* type, const Array<uint8_t>& data) {
+        appendBigEndian(png, data.count());
+        uint32_t start = png.count();
+        png.append(PrByteView{reinterpret_cast<const uint8_t*>(type), 4});
+        png.append(PrByteView{data.begin(), data.count()});
+        appendBigEndian(png, prCrc32Update(0, PrByteView{png.begin() + start, png.count() - start}));
+    };
+    const uint8_t signature[8] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
+    png.append(PrByteView{signature, 8});
+    Array<uint8_t> header;
+    appendBigEndian(header, extent.x);
+    appendBigEndian(header, extent.y);
+    const uint8_t form[5] = {16, 0, 0, 0, 0};   // 16 bits, gray, deflate, adaptive filters, not interlaced
+    header.append(PrByteView{form, 5});
+    chunk("IHDR", header);
+    // Each row is a filter of none and its samples, most significant byte first.
+    Array<uint8_t> rows;
+    for (uint32_t y = 0; y < extent.y; ++y) {
+        rows.push(0);
+        for (uint32_t x = 0; x < extent.x; ++x) {
+            uint16_t sample = samples[y * extent.x + x];
+            rows.push(uint8_t(sample >> 8));
+            rows.push(uint8_t(sample));
+        }
+    }
+    Array<uint8_t> data;
+    const uint16_t length = uint16_t(rows.count());
+    const uint8_t block[7] = {
+        0x78, 0x01, 1, uint8_t(length), uint8_t(length >> 8), uint8_t(~length),
+        uint8_t(~length >> 8),
+    };
+    data.append(PrByteView{block, 7});
+    data.append(PrByteView{rows.begin(), rows.count()});
+    appendBigEndian(data, prAdler32Update(1, PrByteView{rows.begin(), rows.count()}));
+    chunk("IDAT", data);
+    chunk("IEND", Array<uint8_t>{});
+    return png;
+}
+
 // A blob source over a file in memory. It counts the number of times its bytes are read.
 struct CountedBytes {
     Array<uint8_t> file;
@@ -288,6 +335,36 @@ TEST_CASE("a float image decodes to floats with its stored values, whatever chro
     CHECK(halfAt(read, 4) == 4.0f);
     CHECK(halfAt(read, 3) == 1.0f);
     prTextureSourceRelease(halves);
+    prTextureSourceRelease(source);
+}
+
+TEST_CASE("an image of 16-bit samples decodes to R16 and Rgba16 with its samples exactly") {
+    Codecs codecs;
+    // Heights that 8 bits would round together.
+    const uint16_t samples[2] = {0x1234, 0x1235};
+    CountedBytes file(gray16Png({2, 1}, samples));
+    const PrTextureSource* source = nullptr;
+    REQUIRE(sourceOf(codecs, file.source, &source) == PrStatus_Ok);
+    CHECK(prTextureSourceDesc(source)->format == PrGpuFormat_Rgba8);
+    const PrTextureSource* red = nullptr;
+    REQUIRE(prTextureSourceReformat(source, PrGpuFormat_R16, &red) == PrStatus_Ok);
+    Array<uint8_t> read;
+    REQUIRE(readAll(red, &read) == PrStatus_Ok);
+    REQUIRE(read.count() == 4);
+    uint16_t values[4] = {};
+    prMemCopy(values, read.begin(), 4);
+    CHECK(values[0] == 0x1234);
+    CHECK(values[1] == 0x1235);
+    prTextureSourceRelease(red);
+    const PrTextureSource* rgba = nullptr;
+    REQUIRE(prTextureSourceReformat(source, PrGpuFormat_Rgba16, &rgba) == PrStatus_Ok);
+    REQUIRE(readAll(rgba, &read) == PrStatus_Ok);
+    REQUIRE(read.count() == 16);
+    prMemCopy(values, read.begin() + 8, 8);
+    CHECK(values[0] == 0x1235);
+    CHECK(values[2] == 0x1235);
+    CHECK(values[3] == 65535);
+    prTextureSourceRelease(rgba);
     prTextureSourceRelease(source);
 }
 
