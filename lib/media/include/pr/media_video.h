@@ -34,6 +34,10 @@ PrMediaVideo* PR_NULLABLE prMediaVideoCreateFromFrames(PrMediaCodec* codec, cons
 // picture of each timeline from then on.
 void prMediaVideoDestroy(PrMediaVideo* PR_NULLABLE video);
 
+// Tells the video whether the sources of its frames have ended, as a movie has once its bytes have all arrived, so that
+// its decoders show the last frame to its end (prMediaDecoderSetSourceEnded). Does nothing for the video of a resource.
+void prMediaVideoSetSourceEnded(PrMediaVideo* video, bool ended);
+
 // Returns what decodes the video's frames, for messages, such as VideoToolbox or Direct3D 12 Video
 // (PrMediaInfo::videoDecoder).
 PrStringView prMediaVideoDecoder(PrMediaVideo* video);

@@ -41,6 +41,7 @@ struct MediaVideo {
     PrMediaCodec* codec;
     PrGpuDevice* PR_NULLABLE device;    // that the decoders decode on (prMediaDecoderCreate)
     PrStringView decoderName;           // what decodes the frames, as the last decoder opened says
+    bool sourceEnded;                   // the sources of the frames have ended (prMediaVideoSetSourceEnded)
     PrBlob* PR_NULLABLE blob;           // the resource, or null for a media source
     RawArray<PrMediaFrameSource> sources;
     PrUVec2 extent;                     // stored
@@ -72,6 +73,8 @@ bool openPosition(MediaVideo& v, MediaVideoPosition& p) {
     }
     p.decoder = decoder;
     v.decoderName = info.videoDecoder;
+    if (v.blob == nullptr)
+        prMediaDecoderSetSourceEnded(decoder, v.sourceEnded);
     if (decoder->notifier != nullptr)
         p.observer = prNotifierObserve(decoder->notifier, decoded, &v);
     return true;
@@ -356,6 +359,18 @@ void prMediaVideoDestroy(PrMediaVideo* PR_NULLABLE video) {
     stopVideo(*video);
     // The source's release frees the video, once no consumer holds the source either.
     prTextureSourceRelease(video->source);
+}
+
+void prMediaVideoSetSourceEnded(PrMediaVideo* video, bool ended) {
+    prMutexLock(&video->mutex);
+    video->sourceEnded = ended;
+    if (video->blob == nullptr) {
+        for (MediaVideoPosition& p : video->positions) {
+            if (p.decoder != nullptr)
+                prMediaDecoderSetSourceEnded(p.decoder, ended);
+        }
+    }
+    prMutexUnlock(&video->mutex);
 }
 
 PrStringView prMediaVideoDecoder(PrMediaVideo* video) {

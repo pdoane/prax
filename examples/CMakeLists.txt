@@ -262,13 +262,16 @@ target_link_libraries(incremental PRIVATE prax::compress_select prax::image_sele
                                           prax::svg prax::ui
                                           prax::studio_kit prax::draw prax::layout
                                           prax::text prax::html prax::dom prax::css prax::markdown prax::core_cpp
-                                          prax::image prax::png prax::texture)
+                                          prax::image prax::png prax::texture prax::media)
+target_link_libraries(incremental PRIVATE prax::media_select)
 target_link_libraries(incremental PRIVATE prax::text_select)
 target_link_libraries(incremental PRIVATE prax::task_select)
-# The pictures that the example streams, which ./dev.sh fetch incremental fetches into third_party/incremental, and the
-# small ones of the repository that stand in for them until then.
+# The pictures that the example streams, which ./dev.sh fetch incremental fetches into third_party/incremental, the
+# movie, which ./dev.sh fetch videos fetches, and the small ones of the repository that stand in for them until then.
 pr_resources(incremental
     ${PROJECT_SOURCE_DIR}/third_party/incremental/baseline.jpg@incremental/baseline.jpg
+    ${PROJECT_SOURCE_DIR}/third_party/videos/cat.mp4@incremental/movie.mp4
+    ${PROJECT_SOURCE_DIR}/lib/media/tests/data/mp4/progressive.mp4@incremental/small/movie.mp4
     ${PROJECT_SOURCE_DIR}/third_party/incremental/progressive.jpg@incremental/progressive.jpg
     ${PROJECT_SOURCE_DIR}/third_party/incremental/wave.gif@incremental/wave.gif
     ${PROJECT_SOURCE_DIR}/suites/prax/workloads/support/landscape.jpg@incremental/small/progressive.jpg
