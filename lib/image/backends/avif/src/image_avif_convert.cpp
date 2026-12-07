@@ -1,5 +1,6 @@
 #include "image/backends/avif/src/image_avif_convert.h"
 
+#include "pr/alloc.h"
 #include "pr/assert.h"
 #include "pr/color_space.h"
 #include "pr/mem.h"
@@ -323,7 +324,7 @@ void avifConvertColor(const AvifPlanes& planes, const AvifYcbcr& ycbcr, PrUVec2 
     const float gFromCb = ycbcr.kind == AvifMatrixKind_Ycbcr ? 2 * kb * (1 - kb) / kg : 0.0f;
 
     const size_t rowFloats = size_t(width) + 4;
-    float* storage = static_cast<float*>(prMemoryAlloc(rowFloats * 8 * sizeof(float)));
+    float* storage = allocArray<float>(rowFloats * 8);
     Rows rows = {
         .luma = storage,
         .chroma = {storage + rowFloats, storage + 2 * rowFloats},
@@ -399,7 +400,7 @@ void avifConvertLuma(const AvifPlanes& planes, bool fullRange, PrUVec2 origin, u
     if (width == 0)
         return;
     const Expansion luma = lumaExpansion(planes.bitDepth, fullRange);
-    float* values = static_cast<float*>(prMemoryAlloc(width * sizeof(float)));
+    float* values = allocArray<float>(width);
     const float scale = scaleOf(output);
     for (uint32_t y = 0; y < output.pixels.extent.y; ++y) {
         uint8_t* pixels = output.pixels.data + size_t(y) * output.pixels.stride;

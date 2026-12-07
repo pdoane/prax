@@ -57,7 +57,7 @@ size_t pixelCount(const Evaluation& e) {
 }
 
 Image newImage(const Evaluation& e) {
-    return Image{static_cast<float*>(prMemoryAllocZeroed(pixelCount(e) * 4 * sizeof(float))), true};
+    return Image{allocZeroedArray<float>(pixelCount(e) * 4), true};
 }
 
 Image copyImage(const Evaluation& e, const Image& from) {

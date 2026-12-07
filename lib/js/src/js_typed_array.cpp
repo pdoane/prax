@@ -6,6 +6,7 @@
 
 #include "js/src/js_typed_array.h"
 
+#include "pr/alloc.h"
 #include "pr/count_of.h"
 #include "pr/float.h"
 #include "pr/float16.h"
@@ -1955,7 +1956,7 @@ bool jsTypedArraySet(JsRealm* realm, JsInternalObject* array, double index, PrJs
 
 JsInternalObject* jsArrayBufferCreate(JsHeap* heap, JsObject* proto, size_t byteLength) {
     JsInternalObject* buffer = jsObjectCreateAs<JsInternalObject>(heap, proto, JsObjectClass_ArrayBuffer);
-    buffer->arrayBuffer = static_cast<JsArrayBuffer*>(prMemoryAllocZeroed(sizeof(JsArrayBuffer)));
+    buffer->arrayBuffer = allocZeroed<JsArrayBuffer>();
     buffer->arrayBuffer->data = static_cast<uint8_t*>(prMemoryAllocZeroed(byteLength != 0 ? byteLength : 1));
     buffer->arrayBuffer->byteLength = byteLength;
     jsArrayBufferAccount(heap, buffer->arrayBuffer);
@@ -1988,7 +1989,7 @@ void jsArrayBufferAccount(JsHeap* heap, JsArrayBuffer* bytes) {
 JsInternalObject* jsArrayBufferCreateOver(JsHeap* heap, JsObject* proto, uint8_t* PR_NULLABLE data, size_t byteLength,
         const void* detachKey) {
     JsInternalObject* buffer = jsObjectCreateAs<JsInternalObject>(heap, proto, JsObjectClass_ArrayBuffer);
-    buffer->arrayBuffer = static_cast<JsArrayBuffer*>(prMemoryAllocZeroed(sizeof(JsArrayBuffer)));
+    buffer->arrayBuffer = allocZeroed<JsArrayBuffer>();
     buffer->arrayBuffer->data = data;
     buffer->arrayBuffer->byteLength = byteLength;
     buffer->arrayBuffer->detachKey = detachKey;
@@ -1999,7 +2000,7 @@ JsInternalObject* jsViewCreate(JsHeap* heap, JsObject* proto, JsObjectClass obje
         JsInternalObject* PR_NULLABLE buffer, JsBufferView view) {
     JsInternalObject* object = jsObjectCreateAs<JsInternalObject>(heap, proto, objectClass);
     object->target = buffer;
-    object->view = static_cast<JsBufferView*>(prMemoryAlloc(sizeof(JsBufferView)));
+    object->view = alloc<JsBufferView>();
     *object->view = view;
     return object;
 }

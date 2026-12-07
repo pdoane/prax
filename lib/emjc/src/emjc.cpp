@@ -123,7 +123,7 @@ bool decodeImage(const PrCompressCodecSet* compress, const EmjcImage& image, uin
     advance(offsets, 0);
 
     // The (base, p, q) of the row above and of this row.
-    int32_t* rows = static_cast<int32_t*>(prMemoryAlloc(sizeof(int32_t) * 6 * width));
+    int32_t* rows = allocArray<int32_t>(6 * width);
     int32_t* above = rows;
     int32_t* row = rows + 3 * width;
     bool valid = true;

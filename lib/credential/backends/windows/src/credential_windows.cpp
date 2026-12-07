@@ -136,7 +136,7 @@ PrCredentialStore* prCredentialWindowsCreate(PrStringView service) {
     store->readFn = readWindows;
     store->writeFn = writeWindows;
     store->removeFn = removeWindows;
-    store->prefix = static_cast<wchar_t*>(prMemoryAlloc((size_t(count) + 2) * sizeof(wchar_t)));
+    store->prefix = allocArray<wchar_t>(size_t(count) + 2);
     prMemCopy(store->prefix, name, count * sizeof(wchar_t));
     store->prefix[count] = L'/';
     store->prefix[count + 1] = 0;

@@ -4,6 +4,7 @@
 
 #include "js/src/js_interp.h"
 
+#include "pr/alloc.h"
 #include "pr/count_of.h"
 #include "pr/float.h"
 #include "pr/float_convert.h"
@@ -1761,7 +1762,7 @@ JsExecution* PR_NULLABLE enterCall(JsRealm* realm, JsExecution* caller, PrJsValu
             !sloppyThis(calleeRealm, receiver, &thisArgument))
         return nullptr;
     if (heap->activations == nullptr)
-        heap->activations = static_cast<JsActivation*>(prMemoryAlloc(kJsMaxActivations * sizeof(JsActivation)));
+        heap->activations = allocArray<JsActivation>(kJsMaxActivations);
     JsActivation* activation = &heap->activations[heap->activationCount++];
     uint32_t base = heap->stack.count;
     heap->stack.count += code->registerCount;

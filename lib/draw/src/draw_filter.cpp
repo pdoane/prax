@@ -80,7 +80,7 @@ void releaseGraph(Graph& g) {
 
 template <typename T>
 T* copyOf(const T* items, uint32_t count) {
-    T* copy = static_cast<T*>(prMemoryAlloc(sizeof(T) * (count != 0 ? count : 1)));
+    T* copy = allocArray<T>(count != 0 ? count : 1);
     prMemCopy(copy, items, sizeof(T) * count);
     return copy;
 }

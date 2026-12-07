@@ -2,6 +2,7 @@
 
 #include "pr/file_windows.h"
 
+#include "pr/alloc.h"
 #include "pr/file_backend.h"
 #include "pr/mem.h"
 #include "pr/memory.h"
@@ -473,7 +474,7 @@ PrStatus handleOpen(PrFileSystem*, PrStringView path, PrFileAccess access, PrFil
         CloseHandle(handle);
         return PrStatus_WrongType;
     }
-    Handle* file = static_cast<Handle*>(prMemoryAllocZeroed(sizeof(Handle)));
+    Handle* file = allocZeroed<Handle>();
     file->closeFn = handleClose;
     file->sizeFn = handleSize;
     file->readFn = handleRead;
@@ -627,7 +628,7 @@ PrFileWatch* PR_NULLABLE watchCreate(PrFileSystem*, PrStringView path, PrFileWat
         FindCloseChangeNotification(change);
         return nullptr;
     }
-    Watch* watch = static_cast<Watch*>(prMemoryAllocZeroed(sizeof(Watch)));
+    Watch* watch = allocZeroed<Watch>();
     watch->destroyFn = watchDestroy;
     watch->change = change;
     watch->stop = stop;
@@ -682,7 +683,7 @@ PrRawString workingDirectory(PrFileSystem*) {
 using namespace pr_impl;
 
 PrFileSystem* prFileWindowsCreate(void) {
-    PrFileSystem* fs = static_cast<PrFileSystem*>(prMemoryAllocZeroed(sizeof(PrFileSystem)));
+    PrFileSystem* fs = allocZeroed<PrFileSystem>();
     fs->destroyFn = destroy;
     fs->openFn = openFile;
     fs->infoFn = info;

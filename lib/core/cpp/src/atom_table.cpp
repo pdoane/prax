@@ -2,6 +2,7 @@
 
 #include "pr/atom_table.h"
 
+#include "pr/alloc.h"
 #include "pr/hash.h"
 #include "pr/mem.h"
 #include "pr/memory.h"
@@ -38,7 +39,7 @@ void clearSlots(AtomSlot* slots, uint32_t count) {
 void grow(AtomTable* table) {
     uint32_t size = table->slots == nullptr ? 64 : (table->mask + 1) * 2;
     prMemoryFree(table->slots);
-    table->slots = static_cast<AtomSlot*>(prMemoryAlloc(sizeof(AtomSlot) * size));
+    table->slots = allocArray<AtomSlot>(size);
     table->mask = size - 1;
     clearSlots(table->slots, size);
     for (Atom atom = 0; atom < table->atoms.count; ++atom) {

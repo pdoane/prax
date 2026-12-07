@@ -2,6 +2,7 @@
 
 #include "resource/backends/shared/src/resource_shared_directory.h"
 
+#include "pr/alloc.h"
 #include "pr/file_path.h"
 #include "pr/memory.h"
 #include "pr/resource_backend.h"
@@ -47,7 +48,7 @@ PrRawString resourceDirectoryBeside(PrStringView executable) {
 }
 
 PrResources* resourceDirectoryCreate(PrRawString directory, ResourceFileOpenFn open) {
-    DirectoryResources* resources = static_cast<DirectoryResources*>(prMemoryAllocZeroed(sizeof(DirectoryResources)));
+    DirectoryResources* resources = allocZeroed<DirectoryResources>();
     resources->destroyFn = destroy;
     resources->openFn = openResource;
     resources->directory = directory;

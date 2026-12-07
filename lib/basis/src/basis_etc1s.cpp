@@ -137,7 +137,7 @@ bool buildHuffman(const uint8_t* lengths, uint32_t count, BasisHuffman* huffman)
     if (space > uint64_t(1) << kMaxCodeLength)
         return false;
     huffman->symbols = index;
-    huffman->sorted = static_cast<uint16_t*>(prMemoryAlloc(sizeof(uint16_t) * (index != 0 ? index : 1)));
+    huffman->sorted = allocArray<uint16_t>(index != 0 ? index : 1);
     for (uint32_t s = 0; s < count; ++s) {
         uint32_t length = lengths[s];
         if (length == 0)
@@ -555,8 +555,8 @@ PrStatus prBasisEtc1sCreate(PrByteView global, uint32_t imageCount, PrBasisEtc1s
     etc1s->selectorCount = selectorCount;
     etc1s->imageCount = imageCount;
     etc1s->images = at + kHeader;
-    etc1s->endpoints = static_cast<BasisEndpoint*>(prMemoryAlloc(sizeof(BasisEndpoint) * endpointCount));
-    etc1s->selectors = static_cast<BasisSelector*>(prMemoryAlloc(sizeof(BasisSelector) * selectorCount));
+    etc1s->endpoints = allocArray<BasisEndpoint>(endpointCount);
+    etc1s->selectors = allocArray<BasisSelector>(selectorCount);
     uint8_t* lengths = static_cast<uint8_t*>(prMemoryAlloc(kMaxSymbols));
     const uint8_t* tables = at + data + endpointsSize + selectorsSize;
     Bits bits = {tables, size_t(tablesSize)};

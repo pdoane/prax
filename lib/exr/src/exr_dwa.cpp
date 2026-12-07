@@ -14,6 +14,7 @@
 
 #include "exr/src/exr_dwa.h"
 
+#include "pr/alloc.h"
 #include "pr/count_of.h"
 #include "pr/float.h"
 #include "pr/float16.h"
@@ -615,7 +616,7 @@ PrStatus exrDwaDecompress(ExrCodec& codec, const ExrBlock& block, PrByteView pac
     }
 
     if (codec.dwaToLinear == nullptr) {
-        codec.dwaToLinear = static_cast<uint16_t*>(prMemoryAlloc(65536 * sizeof(uint16_t)));
+        codec.dwaToLinear = allocArray<uint16_t>(65536);
         for (uint32_t i = 0; i < 65536; ++i)
             codec.dwaToLinear[i] = dwaToLinear(uint16_t(i));
     }

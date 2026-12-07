@@ -694,7 +694,7 @@ PrStatus readPage(StorageDatabase* database, PagePointer pointer, uint8_t kindA,
     }
     prMutexUnlock(&database->caching);
     if (*out == nullptr) {
-        CachedPage* page = static_cast<CachedPage*>(prMemoryAlloc(sizeof(CachedPage)));
+        CachedPage* page = alloc<CachedPage>();
         PrStatus status = readExact(database->data, pointer.page * kPageBytes, page->bytes, kPageBytes);
         if (status == PrStatus_Ok) {
             bool matches = storageChecksum(PrByteView{page->bytes, kPageBytes}) == pointer.checksum &&
@@ -2253,7 +2253,7 @@ void cacheWritten(Commit& commit) {
     for (const PageWrite& write : commit.writes) {
         if (!write.node)
             continue;
-        CachedPage* page = static_cast<CachedPage*>(prMemoryAlloc(sizeof(CachedPage)));
+        CachedPage* page = alloc<CachedPage>();
         prMemCopy(page->bytes, write.bytes.data, kPageBytes);
         page->older = page->newer = nullptr;
         page->page = write.page;

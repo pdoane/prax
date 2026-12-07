@@ -686,7 +686,7 @@ struct CallValues {
         data = local;
         uint32_t width = exported->params > exported->results ? exported->params : exported->results;
         if (width > countOf(local))
-            data = static_cast<PrWasmValue*>(prMemoryAlloc(size_t(width) * sizeof(PrWasmValue)));
+            data = allocArray<PrWasmValue>(size_t(width));
     }
     void reset() {
         if (data != local)
@@ -2453,7 +2453,7 @@ bool resumeCall(PrJsCall* call, bool fulfilled) {
 
     // The host function's results, or the exception that it throws, of the value or the reason.
     uint32_t width = prWasmFuncTypeWidth(host->type);
-    PrWasmValue* results = static_cast<PrWasmValue*>(prMemoryAlloc((width + 1) * sizeof(PrWasmValue)));
+    PrWasmValue* results = allocArray<PrWasmValue>(width + 1);
     PrWasmObject* exception = nullptr;
     PrJsValue settled = prJsCallArg(call, 0);
     bool converted = fulfilled && hostResults(realm, host->type, settled, results);

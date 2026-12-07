@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "pr/alloc.h"
 #include "pr/assert.h"
 #include "pr/base.h"
 #include "pr/mem.h"
@@ -123,7 +124,7 @@ struct RawArray {
     void resizeZeroed(uint32_t newCount) {
         static_assert(isTriviallyCopyable<T>, "a RawArray copies its elements as bytes");
         PR_ASSERT(data == nullptr);
-        data = static_cast<T*>(prMemoryAllocZeroed(size_t(newCount) * sizeof(T)));
+        data = allocZeroedArray<T>(size_t(newCount));
         count = newCount;
         capacity = newCount;
     }

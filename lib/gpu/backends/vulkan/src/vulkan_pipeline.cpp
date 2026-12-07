@@ -258,8 +258,7 @@ PrStatus shaderLibraryCreate(PrGpuDevice* device, PrGpuShaderEntry* entries, uin
     library->device = device;
     library->entryCount = entryCount;
     library->entries = entries;
-    library->modules = static_cast<VulkanModule*>(prMemoryAlloc(entryCount * sizeof(VulkanModule)));
-    prMemFill(library->modules, 0, entryCount * sizeof(VulkanModule));
+    library->modules = allocZeroedArray<VulkanModule>(entryCount);
     PrStatus status = PrStatus_Ok;
     for (uint32_t i = 0; i < entryCount && status == PrStatus_Ok; ++i) {
         // SPIR-V is read as words, so the module is made from an aligned copy of the code.

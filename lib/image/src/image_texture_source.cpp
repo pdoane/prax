@@ -457,7 +457,7 @@ void sourceRead(void* PR_NULLABLE context, PrTextureRead* read) {
         prTextureReadComplete(read, decodeArrivedPreview(*image, read));
         return;
     }
-    ImageRead* held = static_cast<ImageRead*>(prMemoryAlloc(sizeof(ImageRead)));
+    ImageRead* held = alloc<ImageRead>();
     *held = ImageRead{image, read};
     // A source of an image whose bytes are arriving reads every byte, which waits for them: a consumer shows its
     // revisions meanwhile (prTextureSourceShow).
@@ -604,7 +604,7 @@ void streamAppend(ImageStream& s) {
             prMutexInit(&frames->mutex);
             frames->count = s.frameCount;
             frames->playCount = s.playCount;
-            frames->ends = static_cast<uint64_t*>(prMemoryAlloc(s.frameCount * sizeof(uint64_t)));
+            frames->ends = allocArray<uint64_t>(s.frameCount);
             prMemCopy(frames->ends, s.ends.data, s.frameCount * sizeof(uint64_t));
             s.frames = frames;
         }
@@ -962,7 +962,7 @@ PrStatus sourceCreate(const PrBlobSource* bytes, const PrBlob* blob, const PrIma
         prMutexInit(&frames->mutex);
         frames->count = info.frameCount;
         frames->playCount = info.playCount;
-        frames->ends = static_cast<uint64_t*>(prMemoryAlloc(info.frameCount * sizeof(uint64_t)));
+        frames->ends = allocArray<uint64_t>(info.frameCount);
         uint64_t end = 0;
         for (uint32_t frame = 0; frame < info.frameCount; ++frame) {
             PrImageFrameInfo timing{};

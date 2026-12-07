@@ -847,7 +847,7 @@ PrStatus prGpuShaderLibraryCreate(PrGpuDevice* device, const void* bytes, uint64
     PrStatus refused = refusal(device);
     if (refused != PrStatus_Ok)
         return refused;
-    PrGpuShaderEntry* entries = static_cast<PrGpuShaderEntry*>(prMemoryAlloc(sizeof(PrGpuShaderEntry) * entryCount));
+    PrGpuShaderEntry* entries = allocArray<PrGpuShaderEntry>(entryCount);
     for (uint32_t i = 0; i < entryCount; ++i) {
         uint64_t at = kLibraryHeaderBytes + uint64_t(i) * 24;
         uint64_t nameAt = readWord(b, at);

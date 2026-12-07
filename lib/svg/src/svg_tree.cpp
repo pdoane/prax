@@ -3,6 +3,7 @@
 
 #include "svg/src/svg_tree.h"
 
+#include "pr/alloc.h"
 #include "pr/ascii.h"
 #include "pr/float.h"
 #include "pr/hash.h"
@@ -559,7 +560,7 @@ void readGradient(SvgBuilder& b, const CssComputedStyle* style, CssValueRun imag
     cssGradientFromValue(image, 0, colors, 0, CssLayoutLengths{treelessLength, treelessPosition, nullptr}, stops,
         &layer->gradient);
     if (stops.count != 0) {
-        layer->stops = static_cast<PrLayoutColorStop*>(prMemoryAlloc(stops.count * sizeof(PrLayoutColorStop)));
+        layer->stops = allocArray<PrLayoutColorStop>(stops.count);
         prMemCopy(layer->stops, stops.data, stops.count * sizeof(PrLayoutColorStop));
     }
     layer->gradient.stops = layer->stops;
@@ -892,7 +893,7 @@ void buildGradient(SvgBuilder& b, SvgResourceIndex index, const PrDomElement* el
     RawArray<PrDrawColorStop> stops;
     addStops(b, chain, count, own, &stops);
     if (stops.count != 0) {
-        g.stops = static_cast<PrDrawColorStop*>(prMemoryAlloc(stops.count * sizeof(PrDrawColorStop)));
+        g.stops = allocArray<PrDrawColorStop>(stops.count);
         prMemCopy(g.stops, stops.data, stops.count * sizeof(PrDrawColorStop));
         g.stopCount = stops.count;
     }

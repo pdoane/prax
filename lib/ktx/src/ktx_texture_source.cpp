@@ -133,7 +133,7 @@ PrStatus readTexture(const KtxSource& source, PrByteView bytes, PrTextureRead* r
 
 void sourceRead(void* PR_NULLABLE context, PrTextureRead* read) {
     const KtxSource* source = static_cast<const KtxSource*>(context);
-    KtxRead* held = static_cast<KtxRead*>(prMemoryAlloc(sizeof(KtxRead)));
+    KtxRead* held = alloc<KtxRead>();
     *held = KtxRead{source, read};
     PrBlobReadDesc bytes = prBlobReadDescDefault();
     bytes.done = [](void* PR_NULLABLE context, PrBlobRead* blob) {

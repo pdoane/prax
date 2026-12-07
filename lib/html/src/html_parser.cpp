@@ -4,6 +4,7 @@
 
 #include "html/src/html_parser.h"
 
+#include "pr/alloc.h"
 #include "pr/ascii.h"
 #include "pr/assert.h"
 #include "pr/memory.h"
@@ -622,7 +623,7 @@ void pushFormatting(Tree* t, PrDomElement* element) {
     const RawArray<HtmlAttribute>& given = t->p->tokenizer.attributes;
     HtmlFormatting entry = {element, nullptr, given.count};
     if (given.count != 0) {
-        entry.attributes = static_cast<HtmlTokenAttribute*>(prMemoryAlloc(sizeof(HtmlTokenAttribute) * given.count));
+        entry.attributes = allocArray<HtmlTokenAttribute>(given.count);
         for (uint32_t i = 0; i < given.count; ++i)
             entry.attributes[i] = HtmlTokenAttribute{
                 prRawStringCopy(text(t, given.data[i].name)),

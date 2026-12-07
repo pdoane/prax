@@ -6,6 +6,7 @@
 
 #include "layout/src/layout_background.h"
 
+#include "pr/alloc.h"
 #include "pr/draw_filter.h"
 #include "pr/draw_list.h"
 #include "pr/float.h"
@@ -962,13 +963,11 @@ PrLayoutBackgroundIndex layoutBackgroundsIntern(LayoutBackgrounds* backgrounds, 
         filterCount += layers[i].filterCount;
     }
     LayoutBackground& entry = backgrounds->entries.data[at];
-    entry.layers = static_cast<PrLayoutBackgroundLayer*>(prMemoryAlloc(sizeof(PrLayoutBackgroundLayer) * count));
+    entry.layers = allocArray<PrLayoutBackgroundLayer>(count);
     prMemCopy(entry.layers, layers, sizeof(PrLayoutBackgroundLayer) * count);
     entry.count = count;
-    entry.stops =
-        stopCount != 0 ? static_cast<PrLayoutColorStop*>(prMemoryAlloc(sizeof(PrLayoutColorStop) * stopCount)) : nullptr;
-    entry.filters =
-        filterCount != 0 ? static_cast<PrLayoutFilter*>(prMemoryAlloc(sizeof(PrLayoutFilter) * filterCount)) : nullptr;
+    entry.stops = stopCount != 0 ? allocArray<PrLayoutColorStop>(stopCount) : nullptr;
+    entry.filters = filterCount != 0 ? allocArray<PrLayoutFilter>(filterCount) : nullptr;
     uint32_t nextStop = 0;
     uint32_t nextFilter = 0;
     for (uint32_t i = 0; i < count; ++i) {

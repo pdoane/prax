@@ -2,6 +2,7 @@
 
 #include "exr/src/exr_compress.h"
 
+#include "pr/alloc.h"
 #include "pr/float.h"
 #include "pr/float16.h"
 #include "pr/mem.h"
@@ -180,7 +181,7 @@ PrStatus b44Decompress(ExrCodec& codec, const ExrBlock& block, PrByteView packed
             continue;
         }
         if (channel.linear && codec.b44Log == nullptr) {
-            codec.b44Log = static_cast<uint16_t*>(prMemoryAlloc(65536 * sizeof(uint16_t)));
+            codec.b44Log = allocArray<uint16_t>(65536);
             for (uint32_t i = 0; i < 65536; ++i)
                 codec.b44Log[i] = b44Log(uint16_t(i));
         }

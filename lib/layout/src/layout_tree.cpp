@@ -2078,7 +2078,7 @@ void prLayoutNodeSetContent(PrLayoutTree* tree, PrLayoutNode replaced, const PrL
         uint32_t count = content->path.partCount;
         PrLayoutPathPart* parts = nullptr;
         if (count != 0)
-            parts = static_cast<PrLayoutPathPart*>(prMemoryAlloc(sizeof(PrLayoutPathPart) * count));
+            parts = allocArray<PrLayoutPathPart>(count);
         for (uint32_t i = 0; i < count; ++i) {
             parts[i] = content->path.parts[i];
             parts[i].path = prPathClone(content->path.parts[i].path);

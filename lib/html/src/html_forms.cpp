@@ -560,7 +560,7 @@ void htmlDetailsAttributeChanged(PrDomElement* details, PrStringView name, bool 
         oldOpen = queued->oldOpen;
         queued->canceled = true;
     }
-    DetailsToggle* toggle = static_cast<DetailsToggle*>(prMemoryAlloc(sizeof(DetailsToggle)));
+    DetailsToggle* toggle = alloc<DetailsToggle>();
     *toggle = DetailsToggle{.element = details, .oldOpen = oldOpen, .newOpen = has};
     state->detailsToggle = toggle;
     domNodeHold(details);

@@ -161,7 +161,7 @@ PrTaskPool* prTaskBuiltinCreate(uint32_t threads) {
         threads = 0;
     pool->threadCount = threads;
     if (threads != 0)
-        pool->threads = static_cast<PrThread*>(prMemoryAllocZeroed(sizeof(PrThread) * threads));
+        pool->threads = allocZeroedArray<PrThread>(threads);
     for (uint32_t i = 0; i < threads; ++i)
         prThreadStart(&pool->threads[i], serve, pool);
     return pool;

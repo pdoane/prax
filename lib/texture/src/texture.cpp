@@ -590,7 +590,7 @@ void convertDone(void* PR_NULLABLE context, PrTextureRead* inner) {
 
 void convertRead(void* PR_NULLABLE context, PrTextureRead* read) {
     const ConvertSource* source = static_cast<const ConvertSource*>(context);
-    ConvertRead* held = static_cast<ConvertRead*>(prMemoryAlloc(sizeof(ConvertRead)));
+    ConvertRead* held = alloc<ConvertRead>();
     *held = ConvertRead{source, read};
     PrTextureReadDesc inner = *prTextureReadInfo(read);
     // A relabel reads its source into the storage of the outer read. So does a conversion that keeps its bytes in
@@ -760,7 +760,7 @@ void mipsRead(void* PR_NULLABLE context, PrTextureRead* read) {
         prTextureReadCreate(source->inner, &inner);
         return;
     }
-    MipsRead* held = static_cast<MipsRead*>(prMemoryAlloc(sizeof(MipsRead)));
+    MipsRead* held = alloc<MipsRead>();
     uint32_t firstInner = asked.firstLevel < innerLast ? asked.firstLevel : innerLast;
     *held = MipsRead{source, read, firstInner};
     inner.firstLevel = firstInner;

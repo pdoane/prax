@@ -56,7 +56,7 @@ PrMediaAudioQueue* prMediaAudioQueueCreate(uint32_t sampleRate, uint32_t channel
     queue->capacity = uint32_t(sampleRate * kAheadSeconds);
     queue->channels = channels;
     queue->sampleRate = sampleRate;
-    queue->samples = static_cast<float*>(prMemoryAlloc(size_t(queue->capacity) * channels * sizeof(float)));
+    queue->samples = allocArray<float>(size_t(queue->capacity) * channels);
     queue->seekSeconds.store(seconds);
     // The first request is pending until the writer begins.
     queue->seekWanted.store(1);

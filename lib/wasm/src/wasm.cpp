@@ -159,9 +159,9 @@ bool evaluate(const WasmModule* module, const WasmInstanceData* instance, WasmTh
     uint64_t inlineHighs[kInline];
     WasmTrace inlineTraced[kInline];
     bool large = expr.height > kInline;
-    uint64_t* stack = large ? static_cast<uint64_t*>(prMemoryAlloc(sizeof(uint64_t) * expr.height)) : inlineStack;
-    uint64_t* highs = large ? static_cast<uint64_t*>(prMemoryAllocZeroed(sizeof(uint64_t) * expr.height)) : inlineHighs;
-    WasmTrace* traced = large ? static_cast<WasmTrace*>(prMemoryAlloc(sizeof(WasmTrace) * expr.height)) : inlineTraced;
+    uint64_t* stack = large ? allocArray<uint64_t>(expr.height) : inlineStack;
+    uint64_t* highs = large ? allocZeroedArray<uint64_t>(expr.height) : inlineHighs;
+    WasmTrace* traced = large ? allocArray<WasmTrace>(expr.height) : inlineTraced;
     if (!large)
         prMemZero(inlineHighs, sizeof(inlineHighs));
     auto release = [&] {
@@ -680,10 +680,10 @@ PrWasmStore* prWasmStoreCreate(PrWasmEngine* engine, const PrWasmStoreOptions* P
     store->reservations = allocZeroed<WasmReservations>();
     store->reservations->references = 1;
     WasmThread& thread = store->thread;
-    thread.stack = static_cast<uint64_t*>(prMemoryAlloc(size_t(chosen.stackSlots) * sizeof(uint64_t)));
+    thread.stack = allocArray<uint64_t>(size_t(chosen.stackSlots));
     thread.stackEnd = thread.stack + chosen.stackSlots;
     thread.top = thread.stack;
-    thread.frames = static_cast<WasmFrame*>(prMemoryAlloc(size_t(chosen.maxFrames) * sizeof(WasmFrame)));
+    thread.frames = allocArray<WasmFrame>(size_t(chosen.maxFrames));
     thread.frameMax = chosen.maxFrames;
     PR_ASSERT((chosen.allocateFn == nullptr) == (chosen.writtenFn == nullptr));
     PR_ASSERT((chosen.allocateFn == nullptr) == (chosen.entityCreatedFn == nullptr));
@@ -1158,7 +1158,7 @@ PrStatus prWasmInstanceCreate(PrWasmStore* store, const PrWasmModule* module, co
     }
 
     uint32_t definedCount = module->functions.count - module->importedFunctions;
-    created->defined = static_cast<WasmFunction*>(prMemoryAllocZeroed(size_t(definedCount + 1) * sizeof(WasmFunction)));
+    created->defined = allocZeroedArray<WasmFunction>(size_t(definedCount + 1));
     for (uint32_t i = 0; i < definedCount; ++i) {
         const WasmCodeRecord& code = module->codes.data[i];
         WasmFunction* function = &created->defined[i];
@@ -1222,9 +1222,8 @@ PrStatus prWasmInstanceCreate(PrWasmStore* store, const PrWasmModule* module, co
         written();
     }
 
-    created->elems = static_cast<WasmElem*>(prMemoryAllocZeroed(size_t(module->elems.count + 1) * sizeof(WasmElem)));
-    PrWasmRef* refs = static_cast<PrWasmRef*>(
-        prMemoryAllocZeroed(size_t(module->elemItems.count + 1) * sizeof(PrWasmRef)));
+    created->elems = allocZeroedArray<WasmElem>(size_t(module->elems.count + 1));
+    PrWasmRef* refs = allocZeroedArray<PrWasmRef>(size_t(module->elemItems.count + 1));
     created->elemRefs = refs;
     for (uint32_t i = 0; i < module->elems.count; ++i) {
         const WasmElemRecord& record = module->elems.data[i];
@@ -1238,7 +1237,7 @@ PrStatus prWasmInstanceCreate(PrWasmStore* store, const PrWasmModule* module, co
             written();
         }
     }
-    created->datas = static_cast<WasmData*>(prMemoryAllocZeroed(size_t(module->datas.count + 1) * sizeof(WasmData)));
+    created->datas = allocZeroedArray<WasmData>(size_t(module->datas.count + 1));
     for (uint32_t i = 0; i < module->datas.count; ++i) {
         const WasmDataRecord& record = module->datas.data[i];
         created->datas[i] = {.bytes = module->bytes + record.start, .size = record.size};

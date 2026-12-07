@@ -7,6 +7,7 @@
 
 #include "pr/draw_lower.h"
 
+#include "pr/alloc.h"
 #include "pr/assert.h"
 #include "pr/color_space.h"
 #include "pr/draw_commands.h"
@@ -1629,7 +1630,7 @@ void prDrawShadowCoverage(PrPathRasterizer* rasterizer, const PrPathPolyline* sh
     } else {
         prPathRasterizerFill(rasterizer, shape, PrPathFillRule_NonZero, coverage, PrIVec2{small.left, small.top}, mask);
     }
-    float* values = static_cast<float*>(prMemoryAlloc(count * sizeof(float)));
+    float* values = allocArray<float>(count);
     for (size_t i = 0; i < count; ++i)
         values[i] = kind == PrDrawShadowKind_Inner ? 255 - float(covered[i]) : float(covered[i]);
     prMemoryFree(covered);

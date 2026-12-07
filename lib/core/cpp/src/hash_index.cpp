@@ -1,5 +1,6 @@
 #include "pr/hash_index.h"
 
+#include "pr/alloc.h"
 #include "pr/mem.h"
 #include "pr/memory.h"
 
@@ -10,7 +11,7 @@ namespace {
 void resize(HashIndex* index, uint32_t size) {
     HashSlot* old = index->slots;
     uint32_t oldSize = old == nullptr ? 0 : index->mask + 1;
-    index->slots = static_cast<HashSlot*>(prMemoryAlloc(size_t(size) * sizeof(HashSlot)));
+    index->slots = allocArray<HashSlot>(size_t(size));
     index->mask = size - 1;
     index->clear();
     for (uint32_t i = 0; i < oldSize; ++i) {
@@ -104,7 +105,7 @@ void HashIndex::assign(const HashIndex& other) {
     }
     if (slots == nullptr || mask != other.mask) {
         prMemoryFree(slots);
-        slots = static_cast<HashSlot*>(prMemoryAlloc(size_t(other.mask + 1) * sizeof(HashSlot)));
+        slots = allocArray<HashSlot>(size_t(other.mask + 1));
         mask = other.mask;
     }
     prMemCopy(slots, other.slots, size_t(mask + 1) * sizeof(HashSlot));

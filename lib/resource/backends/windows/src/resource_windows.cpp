@@ -2,6 +2,7 @@
 
 #include "pr/resource_windows.h"
 
+#include "pr/alloc.h"
 #include "pr/memory.h"
 #include "pr/raw_string.h"
 #include "pr/windows_string.h"
@@ -58,7 +59,7 @@ PrRawString executablePath() {
     if (size != 0 && size < MAX_PATH)
         return prWindowsNarrowToRawString(buffer, size);
     constexpr DWORD kLongest = 32768;
-    wchar_t* large = static_cast<wchar_t*>(prMemoryAlloc(kLongest * sizeof(wchar_t)));
+    wchar_t* large = allocArray<wchar_t>(kLongest);
     size = GetModuleFileNameW(nullptr, large, kLongest);
     PrRawString path = size != 0 && size < kLongest ? prWindowsNarrowToRawString(large, size) : prRawStringNull();
     prMemoryFree(large);

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "pr/alloc.h"
 #include "pr/assert.h"
 #include "pr/base.h"
 #include "pr/byte_view.h"
@@ -301,7 +302,7 @@ struct Array {
         if constexpr (isTriviallyCopyable<T>) {
             elements = static_cast<T*>(prMemoryRealloc(elements, size_t(grown) * sizeof(T)));
         } else {
-            T* moved = static_cast<T*>(prMemoryAlloc(size_t(grown) * sizeof(T)));
+            T* moved = allocArray<T>(size_t(grown));
             for (uint32_t i = 0; i < used; ++i) {
                 construct<T>(moved + i, move(elements[i]));
                 destruct(elements + i);

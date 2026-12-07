@@ -2776,14 +2776,14 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     uint32_t doneCount = c->dones.count;
     D3d12Done* dones = nullptr;
     if (doneCount != 0) {
-        dones = static_cast<D3d12Done*>(prMemoryAlloc(sizeof(D3d12Done) * doneCount));
+        dones = allocArray<D3d12Done>(doneCount);
         prMemCopy(dones, c->dones.data, sizeof(D3d12Done) * doneCount);
     }
     // The functions to call with the times of the spans.
     uint32_t spansCallCount = c->spansCalls.count;
     D3d12SpansCall* spansCalls = nullptr;
     if (spansCallCount != 0) {
-        spansCalls = static_cast<D3d12SpansCall*>(prMemoryAlloc(sizeof(D3d12SpansCall) * spansCallCount));
+        spansCalls = allocArray<D3d12SpansCall>(spansCallCount);
         prMemCopy(spansCalls, c->spansCalls.data, sizeof(D3d12SpansCall) * spansCallCount);
     }
     prMutexLock(&d->mutex);

@@ -372,8 +372,8 @@ PrStatus prCcittDecoderCreate(PrByteView bytes, const PrCcittOptions* options, P
     // A line has at most a changing element for each column, and two for a horizontal mode's runs that end at the
     // line's end.
     const size_t capacity = size_t(given.columns) + 2 + kSentinels;
-    decoder->coding = static_cast<int32_t*>(prMemoryAlloc(capacity * sizeof(int32_t)));
-    decoder->reference = static_cast<int32_t*>(prMemoryAlloc(capacity * sizeof(int32_t)));
+    decoder->coding = allocArray<int32_t>(capacity);
+    decoder->reference = allocArray<int32_t>(capacity);
     clearReference(*decoder);
     *out = decoder;
     return PrStatus_Ok;

@@ -1,6 +1,7 @@
 #include "pr/color_profile.h"
 
 #include "pr/align.h"
+#include "pr/alloc.h"
 #include "pr/color_space.h"
 #include "pr/float.h"
 #include "pr/integer.h"
@@ -510,7 +511,7 @@ PrStatus prColorProfileCreate(PrByteView bytes, PrColorProfile* PR_NULLABLE* PR_
             return PrStatus_InvalidData;
         channels = count;
     }
-    PrColorProfile* profile = static_cast<PrColorProfile*>(prMemoryAlloc(sizeof(PrColorProfile)));
+    PrColorProfile* profile = alloc<PrColorProfile>();
     *profile = PrColorProfile{};
     profile->bytes = static_cast<uint8_t*>(prMemoryAlloc(size));
     for (uint32_t i = 0; i < size; ++i)
