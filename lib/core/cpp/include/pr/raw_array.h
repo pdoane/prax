@@ -165,6 +165,9 @@ struct RawArray {
     // Empties the array and keeps its storage.
     void clear() { count = 0; }
 
+    // Returns the bytes of the array's storage, which its capacity holds, for an owner that counts what it holds.
+    uint64_t capacityBytes() const { return uint64_t(capacity) * sizeof(T); }
+
     // Frees the storage and leaves an empty array behind.
     void reset() {
         if (data != nullptr)

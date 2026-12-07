@@ -32,9 +32,13 @@ def box(kind, payload):
 def mp4(seconds, width, height):
     """Returns a movie of `seconds` whose only track is a video of `width` by `height`, as its boxes declare."""
     header = bytes(4) + bytes(8) + struct.pack(">II", 1000, int(seconds * 1000)) + bytes(80)
-    track = bytes(4) + bytes(72) + struct.pack(">II", width << 16, height << 16)
+    track = bytes(4) + bytes(8) + struct.pack(">I", 1) + bytes(60) + struct.pack(">II", width << 16, height << 16)
+    media = bytes(4) + bytes(8) + struct.pack(">II", 1000, 0) + bytes(4)
     handler = bytes(8) + b"vide" + bytes(12)
-    trak = box(b"trak", box(b"tkhd", track) + box(b"mdia", box(b"hdlr", handler)))
+    entries = bytes(4) + struct.pack(">I", 1) + box(b"mp4v", bytes(78))
+    stbl = box(b"minf", box(b"stbl", box(b"stsd", entries)))
+    mdia = box(b"mdia", box(b"mdhd", media) + box(b"hdlr", handler) + stbl)
+    trak = box(b"trak", box(b"tkhd", track) + mdia)
     return box(b"ftyp", b"isom" + bytes(4)) + box(b"moov", box(b"mvhd", header) + trak)
 
 

@@ -12,10 +12,10 @@ pr_library(media INCLUDE include
     src/media_video.cpp
 )
 target_link_libraries(pr_media PUBLIC prax::color prax::core prax::geom prax::gpu prax::texture
-    PRIVATE prax::core_cpp prax::mime)
+    PRIVATE prax::core_cpp prax::isobmff prax::mime)
 
 pr_backend(media builtin INCLUDE backends/builtin/include SOURCES backends/builtin/src/media_builtin.cpp
-    LINK prax::mime)
+    LINK prax::isobmff prax::mime)
 
 pr_backend(media apple INCLUDE backends/apple/include SOURCES backends/apple/src/media_apple.mm
     LINK prax::color prax::mime)
