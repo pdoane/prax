@@ -4,6 +4,7 @@
 
 #include "layout/src/layout_block.h"
 #include "layout/src/layout_cache.h"
+#include "layout/src/layout_clamp.h"
 #include "layout/src/layout_float.h"
 #include "layout/src/layout_inline.h"
 #include "layout/src/layout_line_align.h"
@@ -356,7 +357,9 @@ bool breakFloat(LayoutState& state, Container& c, uint32_t child, const PrLayout
     LayoutMode mode = c.content->mode;
     bool atTop = c.frag->fragmentainer.atTop && !c.frag->placedAny;
     PrLayoutUnit borderTop = placed->top + f.margin[LayoutSide_BlockStart];
-    if (borderTop >= c.frag->fragmentainer.end || layoutIsMonolithic(state.tree, child, mode))
+    // A float in a line-clamp container stays whole (css-overflow-4/#line-clamp-containers).
+    if (borderTop >= c.frag->fragmentainer.end || layoutIsMonolithic(state.tree, child, mode) ||
+            c.frag->fragmentainer.kind == LayoutFragmentainerKind_Clamp)
         return false;
     bool avoids = layoutAvoidsBreakInside(state.tree, child, c.frag->fragmentainer.kind);
     if (avoids && !atTop)
@@ -520,6 +523,26 @@ PrLayoutUnit placedEnd(const Flow& flow) {
     return flow.contentTop + flow.cursor;
 }
 
+// Returns true if content that overflows a child of `c` breaks where it crosses the end of the fragmentainer, as a
+// parallel flow. A clamp ends only the lines of the clamped box, which go on in overflow (css-overflow-4/#line-clamp).
+bool breaksOverflow(const Container& c) {
+    return c.frag->fragmentainer.kind != LayoutFragmentainerKind_Clamp;
+}
+
+// Returns true if `child`, a child of `c` in flow, holds the clamp point of the clamp that the context of `c` reads, so
+// that its content breaks where it crosses the end of the clamp's fragmentainer, though the child ends before it
+// (LayoutClamp::holders).
+bool holdsClampPoint(const Container& c, LayoutNodeIndex child) {
+    const LayoutClamp* PR_NULLABLE clamp = c.containing.exclusions->clamp;
+    if (clamp == nullptr || c.frag->fragmentainer.kind != LayoutFragmentainerKind_Clamp)
+        return false;
+    for (uint32_t i = 0; i < clamp->holderCount; ++i) {
+        if (clamp->holders[i] == child)
+            return true;
+    }
+    return false;
+}
+
 // Records `token`, the token of a child that ended in this fragmentainer but whose content goes on past it, among the
 // parallel flows of the container `c`, which takes the token.
 void addParallel(Container& c, LayoutBreakToken* token) {
@@ -619,7 +642,13 @@ PR_NOINLINE bool fragmentedChild(LayoutState& state, Container& c, Flow& flow, u
     bool breakable = !layoutIsMonolithic(state.tree, child, c.content->mode) &&
         (atTop || !layoutAvoidsBreakInside(state.tree, child, kind));
     LayoutSpace fragmented = c.inFlow;
-    LayoutFragmentation fragmentation{.fragmentainer = &childFrag, .resume = c.frag->childResume, .resumesParallel = true};
+    // A child that holds the clamp point ends at its own size if only its content crosses the point, as one that
+    // overflows does where parallel flows go on.
+    LayoutFragmentation fragmentation{
+        .fragmentainer = &childFrag,
+        .resume = c.frag->childResume,
+        .resumesParallel = breaksOverflow(c) || holdsClampPoint(c, child),
+    };
     fragmented.fragmentation = &fragmentation;
     LayoutResult result{};
     bool laidFragmented = c.frag->childResume != nullptr || (breakable && layoutHasForcedBreakInside(state.tree, child, kind));
@@ -716,9 +745,11 @@ PR_NOINLINE bool fragmentedChild(LayoutState& state, Container& c, Flow& flow, u
         bool floatsPast = floatsEnd > fragmentainerEnd;
         bool ends = end == kLayoutOffsetNone || end <= fragmentainerEnd;
         // So may content in flow in the child that overflows it, such as content past a fixed block size. It breaks
-        // there only in a layout of the child in the fragmentainer, which gives it a parallel flow.
+        // there only in a layout of the child in the fragmentainer, which gives it a parallel flow. A clamp breaks only
+        // the content of a child that holds its clamp point: other content that overflows comes before the point.
         PrLayoutUnit contentEnd = kLayoutOffsetNone;
-        if (!laidFragmented && breakable && ends && end != kLayoutOffsetNone && result.fragment != nullptr) {
+        if (!laidFragmented && breakable && ends && end != kLayoutOffsetNone && result.fragment != nullptr &&
+                (breaksOverflow(c) || holdsClampPoint(c, child))) {
             PrLayoutUnit top = end - layoutLogicalSize(c.content->mode, result.fragment->extent).blockSize;
             contentEnd = top + layoutPassedBlockReach(state.tree, result.fragment, c.content->mode);
         }
@@ -864,11 +895,19 @@ PR_NOINLINE bool avoiderChild(LayoutState& state, Container& c, Flow& flow, uint
     // The child, or content in flow in it that overflows it, crosses the end of the fragmentainer.
     bool overflows = false;
     if (c.frag != nullptr) {
-        PrLayoutUnit reach = layoutUnitMax(size.blockSize, layoutPassedBlockReach(state.tree, result.fragment, mode));
+        PrLayoutUnit reach = size.blockSize;
+        if (breaksOverflow(c))
+            reach = layoutUnitMax(reach, layoutPassedBlockReach(state.tree, result.fragment, mode));
         overflows = placed.top + reach > c.frag->fragmentainer.end;
     }
     bool atTop = c.frag != nullptr && c.frag->fragmentainer.atTop && !c.frag->placedAny;
-    bool breakable = c.frag != nullptr && runLast == kPrLayoutNodeNone && !layoutIsMonolithic(state.tree, child, mode) &&
+    // A clamp never falls inside an independent formatting context (css-overflow-4/#line-clamp-containers).
+    bool clamp = c.frag != nullptr && c.frag->fragmentainer.kind == LayoutFragmentainerKind_Clamp;
+    PrLayoutStyleIndex childStyle = layoutTreeNode(state.tree, child).style;
+    bool independent =
+        clamp && layoutEstablishesContext(state.tree, child, layoutBoxStyle(state.styles, childStyle), c.children);
+    bool breakable = c.frag != nullptr && runLast == kPrLayoutNodeNone && !independent &&
+        !layoutIsMonolithic(state.tree, child, mode) &&
         (atTop || !layoutAvoidsBreakInside(state.tree, child, c.frag->fragmentainer.kind));
     // A forced break inside the child is looked for, through its subtree, only if nothing else breaks it.
     bool forced = breakable && !overflows && c.frag->childResume == nullptr &&
@@ -881,7 +920,11 @@ PR_NOINLINE bool avoiderChild(LayoutState& state, Container& c, Flow& flow, uint
         LayoutFragmentainer childFrag = layoutFragmentainerMoved(c.frag->fragmentainer, placed.top, atTop,
             atTop || (c.frag->fragmentainer.flowAtTop && !c.frag->placedFlow && placed.top == flow.contentTop));
         LayoutSpace fragmented = *content;
-        LayoutFragmentation fragmentation{.fragmentainer = &childFrag, .resume = c.frag->childResume, .resumesParallel = true};
+        LayoutFragmentation fragmentation{
+            .fragmentainer = &childFrag,
+            .resume = c.frag->childResume,
+            .resumesParallel = breaksOverflow(c),
+        };
         fragmented.fragmentation = &fragmentation;
         broken = runLast == kPrLayoutNodeNone ? layoutBlockFragmented(state, child, fragmented) : LayoutResult{};
         if (broken.fragment != nullptr) {
@@ -899,7 +942,11 @@ PR_NOINLINE bool avoiderChild(LayoutState& state, Container& c, Flow& flow, uint
         // to the next fragmentainer as before.
         LayoutFragmentainer childFrag = layoutFragmentainerMoved(c.frag->fragmentainer, placed.top, true, true);
         LayoutSpace fragmented = *content;
-        LayoutFragmentation fragmentation{.fragmentainer = &childFrag, .resume = c.frag->childResume, .resumesParallel = true};
+        LayoutFragmentation fragmentation{
+            .fragmentainer = &childFrag,
+            .resume = c.frag->childResume,
+            .resumesParallel = breaksOverflow(c),
+        };
         fragmented.fragmentation = &fragmentation;
         layoutFragmentRelease(placed.result.fragment);
         layoutBreakTokenRelease(placed.result.token);
@@ -982,9 +1029,11 @@ PR_NOINLINE void inlineSegment(LayoutState& state, Container& c, Flow& flow, Lay
         bfc.fragmentainer = &c.frag->fragmentainer;
         bfc.atTop = c.frag->fragmentainer.atTop && !c.frag->placedAny;
         bfc.flowAtTop = c.frag->fragmentainer.flowAtTop && !c.frag->placedFlow;
+        // A clamp keeps no lines together (css-overflow-4/#max-lines).
         const PrLayoutFontStyle& font = layoutFontStyle(state.styles, layoutTreeNode(state.tree, c.node).style);
-        bfc.orphans = font.orphans;
-        bfc.widows = font.widows;
+        bool clamp = c.frag->fragmentainer.kind == LayoutFragmentainerKind_Clamp;
+        bfc.orphans = clamp ? uint8_t(1) : font.orphans;
+        bfc.widows = clamp ? uint8_t(1) : font.widows;
     }
     if (flow.edge == Edge_Open) {
         // Its first line would resolve the margins of the container, either there or at the floor it clears.
@@ -1492,7 +1541,7 @@ Ending endFlow(const LayoutState& state, const LayoutFlowInput& in, const Contai
     const LayoutBlockAxis& axis = in.axis;
     Ending ending{};
     ending.contentBlock = flow.cursor;
-    if (flow.content && ended(c)) {
+    if (flow.content && ended(c) && layoutBreakTruncatesMargins(c.frag->fragmentainer.kind)) {
         // The margins pending adjoin the break that ends the content here, and are truncated
         // (css-break-4/#break-margins).
         flow.pending = LayoutStrut{};
@@ -1506,9 +1555,11 @@ Ending endFlow(const LayoutState& state, const LayoutFlowInput& in, const Contai
         ending.contentBlock += layoutStrutSize(flow.pending);
     }
     bool fixed = layoutIsDefinite(axis.size);
-    // The root of a context grows to hold its floats.
+    // The root of a context grows to hold its floats, except a line-clamp container up to its clamp point, whose floats
+    // are clipped to it (css-overflow-4/#line-clamp-containers).
     PrLayoutUnit lowest = lowestHere(c);
-    if (!c.inContext && (!fixed || axis.growsToContent) && lowest != kLayoutOffsetNone)
+    bool clamped = c.frag != nullptr && c.frag->fragmentainer.kind == LayoutFragmentainerKind_Clamp;
+    if (!c.inContext && !clamped && (!fixed || axis.growsToContent) && lowest != kLayoutOffsetNone)
         ending.contentBlock = layoutUnitMax(ending.contentBlock, lowest);
     // A size from the box's aspect ratio grows to its content, which then ends before the margins that would collapse
     // through its block-end edge if its block size were auto.
@@ -1699,6 +1750,7 @@ LayoutFlowOutcome layoutFlowContent(LayoutState& state, const LayoutFlowInput& i
         c.endCollapses = c.contentEndCollapses && (!layoutIsDefinite(input.axis.size) || input.axis.containedSize);
     } else {
         c.containing = LayoutContainingBlock{&exclusions, &ownReads, kLayoutUnitZero, contentInline};
+        exclusions.clamp = input.clamp;
     }
     c.child.containing = c.containing;
     c.inFlow = *c.content;
@@ -1860,6 +1912,13 @@ LayoutFlowOutcome layoutFlowContent(LayoutState& state, const LayoutFlowInput& i
         if (c.frag->tokenOut != nullptr && c.frag->resume == nullptr && !c.frag->placedAny)
             c.frag->tokenOut->atStart = true;
         outcome.token = c.frag->tokenOut;
+    }
+    // A box that a clamp cuts has no fragment past it, so it holds, after its content, the boxes out of flow whose
+    // placeholders its content past the clamp point would have held.
+    if (outcome.token != nullptr && c.frag->fragmentainer.kind == LayoutFragmentainerKind_Clamp &&
+            input.runFirst == kPrLayoutNodeNone) {
+        LayoutLogicalOffset end{c.origin.inlineOffset, c.origin.blockOffset + ending.contentBlock + outcome.shift};
+        layoutPlaceClampedOutOfFlow(state, input.node, mark, end, input.children.mode, false);
     }
     return outcome;
 }

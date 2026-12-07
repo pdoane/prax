@@ -11,6 +11,7 @@
 #include "pr/unicode_grapheme.h"
 
 #include "layout/src/layout_cache.h"
+#include "layout/src/layout_clamp.h"
 #include "layout/src/layout_effects.h"
 #include "layout/src/layout_shaping.h"
 #include "layout/src/layout_sticky.h"
@@ -542,6 +543,12 @@ struct HitTester : LayoutWalkVisitor {
         outside.push(excluded() || !inside);
     }
     void popClip() { outside.pop(); }
+
+    // The floats of a line-clamp container are not hit past its block-end content edge.
+    void pushFloats(LayoutContainerAt, PrLayoutRect rect) {
+        outside.push(excluded() || !layoutRectContains(rect, point()));
+    }
+    void popFloats() { outside.pop(); }
 
     // A clip path clips where a box is hit (css-masking-1/#clipping-paths).
     void pushClipPath(LayoutNodeIndex node, const LayoutWalkPlace& place) {
@@ -1747,6 +1754,26 @@ bool sameSplits(Span<const LayoutSplit> a, Span<const LayoutSplit> b) {
     return true;
 }
 
+// Returns true if the box of `node`, to which the placements `placed` give no fragment, is past the clamp point of a
+// line-clamp container (layout_clamp.h): the nearest box around it that has a fragment is the container, or a box that
+// the clamp cut, by a break or whole (LayoutFragmentFlag_ClampCut), as is every box between that one and the container.
+bool pastClamp(const LayoutTree* tree, const LayoutCache& placed, LayoutNodeIndex node) {
+    LayoutNodeIndex at = layoutTreeNode(tree, node).parent;
+    while (at != kPrLayoutNodeNone && layoutCachePlacement(placed, at).fragment == nullptr)
+        at = layoutTreeNode(tree, at).parent;
+    for (; at != kPrLayoutNodeNone; at = layoutTreeNode(tree, at).parent) {
+        const LayoutTreeNode& n = layoutTreeNode(tree, at);
+        if (!layoutKindIsElement(n.kind))
+            return false;
+        if (layoutClamps(layoutBoxStyle(tree->styles, n.style)))
+            return true;
+        const LayoutFragment* fragment = layoutCachePlacement(placed, at).fragment;
+        if (fragment != nullptr && fragment->broken == 0 && (fragment->flags & LayoutFragmentFlag_ClampCut) == 0)
+            return false;
+    }
+    return false;
+}
+
 // Returns the scrolling area of the box `node`, which is not a scroll container, styled by `box` in its used writing
 // mode `mode`, whose first fragment is `first` (layoutScrollingArea). A box that fragmentation breaks has the area of
 // its pieces stitched together in order along its block axis, as if no break crossed it: each piece starts where the
@@ -1852,11 +1879,12 @@ bool layoutQueriesVerify(LayoutTree* tree, uint32_t* node) {
             // A text that the last layout gave no fragment is placed by no fragment, and keeps an older layout's
             // placement.
             bool unplaced = layoutTreeNode(tree, at).kind == PrLayoutNodeKind_Text && found.parent == kPrLayoutNodeNone;
-            // A box in the final tree is placed with the fragment the tree holds of it.
+            // A box in the final tree is placed with the fragment the tree holds of it, unless the box is past a clamp
+            // point.
             bool box = layoutTreeNode(tree, at).kind != PrLayoutNodeKind_Text && !layoutIsInlineBox(tree, at);
             same = unplaced || (kept.parent == found.parent && kept.piece == found.piece &&
                 prMemEquals(&kept.offset, &found.offset, sizeof(PrLayoutVec)) && kept.fragment == found.fragment &&
-                (!box || found.fragment != nullptr) &&
+                (!box || found.fragment != nullptr || pastClamp(tree, fresh, at)) &&
                 sameSplits(layoutCacheSplits(tree->cache, at), layoutCacheSplits(fresh, at)));
         }
         if (!same)
@@ -1929,6 +1957,31 @@ PrLayoutRect prLayoutNodeShownBounds(PrLayoutTree* tree, PrLayoutNode node) {
             if (empty(shown))
                 return PrLayoutRect{};
         }
+    }
+    // A float of a line-clamp container's context, and what it holds, are cut at the container's block-end content edge
+    // (kLayoutContainerFloats). Under a transform that does more than move it, the edge is left out.
+    if (tree->styles->clampGroups != 0) {
+        RawArray<LayoutContainerAt> chain;
+        LayoutPositioned positioned = layoutNodePositioned(tree, uint32_t(node));
+        layoutContainerChain(tree, LayoutContainerAt{positioned.container, positioned.containerPiece}, chain);
+        for (uint32_t i = 0; i < chain.count; ++i) {
+            if (!layoutContainerIsFloats(chain.data[i].container))
+                continue;
+            // The clip is placed from the piece of the container's box that holds what it clips.
+            LayoutNodeIndex box = layoutContainerBox(chain.data[i].container);
+            PrLayoutVec offset = kLayoutVecZero;
+            const LayoutFragment* piece = layoutCacheSplit(tree->cache, box, chain.data[i].piece, &offset);
+            Mapping m{.transform = prDAffine2Identity(), .painted = true, .sticky = true};
+            fromPiece(tree, box, piece, offset, m);
+            const PrDAffine2& t = m.transform;
+            if (m.projected || t.a != 1 || t.b != 0 || t.c != 0 || t.d != 1)
+                continue;
+            PrLayoutVec at{prLayoutUnitFromPxDouble(t.e), prLayoutUnitFromPxDouble(t.f)};
+            shown = layoutRectIntersect(shown, layoutFloatsClip(tree, chain.data[i], at));
+        }
+        chain.reset();
+        if (empty(shown))
+            return PrLayoutRect{};
     }
     PrLayoutRect viewport = layoutRectAt(kLayoutVecZero, tree->viewport);
     if (tree->fragment != nullptr)

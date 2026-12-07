@@ -109,6 +109,20 @@ css/css-multicol/parsing/column-pseudo-valid.html:2-3
     compounded to another pseudo-element selector." css-multicol-2/#column-pseudo defines
     ::column::scroll-marker, and no spec ::before::column.
 
+css/css-overflow/line-clamp/block-ellipsis-016.html
+    csswg-drafts#14448 resolved on 2026-11-16, and css-overflow-4/#block-ellipsis now says that the block
+    overflow ellipsis displaces content back to the last soft wrap opportunity at which it fits, and if none
+    does, as if there were a soft wrap opportunity around every typographic character unit. Content that leaves
+    the ellipsis no room is displaced, all of it if need be, and a line left with none holds a strut.
+    The reference predates the resolution and displaces `uncharacteristically` whole, where the engine
+    draws `uncharacteristicall…`.
+
+css/css-overflow/line-clamp/discard/discard-multicol-002.html
+    css-overflow-4/#block-ellipsis gives block-ellipsis the values no-ellipsis, ellipsis and a
+    string. The test sets auto, the value that ellipsis replaced, which is invalid, so the box
+    keeps no-ellipsis and its last line shows no ellipsis, where the reference draws one. With
+    ellipsis in its place, the engine matches the reference. No browser ships continue: discard.
+
 css/css-overflow/margin-block-end-scroll-area-001.html
     css-overflow-3/#scrollable: a box's scrollable overflow holds the margin areas of grid and
     flex items, and a UA "may additionally include the margin areas of other boxes", under

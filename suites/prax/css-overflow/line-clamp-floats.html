@@ -27,8 +27,24 @@
   block-end content edge of the line-clamp container. They do not introduce any clearance that would make the
   line-clamp container increase its height, and do not contribute to the scrollable overflow area.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-overflow-4/#line-clamp-containers">CSS Overflow 4 §5.3.1</a></span></p>
   <figure class=pr-erratum>
-    <div class=pr-stage style="height: 90px"><div class="pr-frame pr-measure c" style="max-lines: 2; margin: 10px 40px"><div class="pr-b pr-fit" style="float: right; width: 30px; height: 60px"></div>one<br>two<br>three</div></div>
-    <figcaption><code>max-lines: 2</code> beside an orange float 60px tall: "two…" last, the box 40px tall, the float cut at its bottom. <span class=pr-flag>Chrome</span> <span class=pr-flag>Safari</span> <span class=pr-flag>Firefox</span> suppress nothing.</figcaption>
+    <div class=pr-stage style="height: 60px"><div class="pr-frame pr-measure c" style="max-lines: 2; margin: 10px 40px"><div class="pr-b pr-fit" style="float: right; width: 30px; height: 60px"></div>one<br>two<br>three</div></div>
+    <figcaption><code>max-lines: 2</code> beside an orange float 60px tall: the box is 40px tall, and the float is cut at its bottom. <span class=pr-flag>Chrome</span> <span class=pr-flag>Safari</span> <span class=pr-flag>Firefox</span> suppress nothing.</figcaption>
+  </figure>
+  <figure class=pr-erratum>
+    <div class=pr-stage style="height: 70px"><div class="pr-frame pr-measure c" style="max-lines: 2; margin: 10px 40px 0; padding-bottom: 20px"><div class="pr-b pr-fit" style="float: left; width: 30px; height: 60px; margin-left: -30px"></div>one<br>two<br>three</div></div>
+    <figcaption>The float hangs 30px out to the left, which shows, and is cut at the bottom of the content, above the box's 20px of padding. <span class=pr-flag>Chrome</span> <span class=pr-flag>Safari</span> <span class=pr-flag>Firefox</span> suppress nothing.</figcaption>
+  </figure>
+  <figure class=pr-erratum>
+    <div class=pr-stage style="height: 60px"><div class="pr-frame pr-measure c" style="max-lines: 2; margin: 10px 40px"><div><div class="pr-b pr-fit" style="float: right; width: 30px; height: 60px"></div>one<br>two<br>three</div></div></div>
+    <figcaption>The float in a block inside the box: cut as above.</figcaption>
+  </figure>
+  <figure class=pr-erratum>
+    <div class=pr-stage style="height: 70px"><div class=pr-frame style="overflow: auto; height: 50px; margin: 10px 40px; width: 100px"><div class="pr-measure c" style="max-lines: 2"><div class="pr-b pr-fit" style="float: right; width: 30px; height: 60px"></div>one<br>two<br>three</div></div></div>
+    <figcaption>A scroller 50px tall around the box: the cut float adds nothing to what it scrolls.</figcaption>
+  </figure>
+  <figure class=pr-erratum>
+    <div class=pr-stage style="height: 90px"><div class="pr-frame pr-measure c" style="max-lines: 2; margin: 10px 40px; writing-mode: vertical-rl; width: auto; height: 70px"><div class="pr-b pr-fit" style="float: right; width: 60px; height: 20px"></div>one<br>two<br>three</div></div>
+    <figcaption><code>writing-mode: vertical-rl</code>: the block end is the left side, where the float, 60px wide, is cut.</figcaption>
   </figure>
 </section>
 

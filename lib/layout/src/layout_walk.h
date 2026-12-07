@@ -268,6 +268,11 @@ struct LayoutWalkVisitor {
     PrLayoutVec pushSticky(LayoutContainerAt) { return kLayoutVecZero; }
     void popSticky() {}
 
+    // Called for the container of a line-clamp container's floats, `container` (kLayoutContainerFloats), which clips
+    // them to `clip` (layoutFloatsClip).
+    void pushFloats(LayoutContainerAt, PrLayoutRect) {}
+    void popFloats() {}
+
     // Called for the viewport's content, scrolled by `scroll`. Returns how far it moves. The walk leaves it for a fixed
     // box that the viewport holds, and enters it again afterward.
     PrLayoutVec scrollViewport(PrLayoutVec) { return kLayoutVecZero; }
@@ -366,6 +371,7 @@ struct LayoutWalk {
     RawArray<LayoutWalkContainer> containers; // entered, outermost first
     RawArray<LayoutContainerAt> chain;        // scratch: the containers a box of a list paints in
     LayoutWalkPlace place;                    // where the walk is among a container's lines
+    uint32_t clamps = 0;                      // the line-clamp containers whose content the walk is in
 
     // Frees the walk's storage.
     void release() {
@@ -427,6 +433,12 @@ struct LayoutWalk {
         return scroll;
     }
 
+    // Enters `container`, the container of a line-clamp container's floats, whose box is at `offset`.
+    void pushFloats(LayoutContainerAt at, PrLayoutVec offset) {
+        visitor.pushFloats(at, layoutFloatsClip(tree, at, offset));
+        containers.push(LayoutWalkContainer{at, kLayoutVecZero});
+    }
+
     // Enters the container `fragment` at `offset`, a box that clips its content: a scroll container, or a box that only
     // clips, whose clip is its overflow clip edge extended without limit in an axis that it does not clip, cut by its
     // clip rectangle if it has one. Returns how far its content moves.
@@ -464,6 +476,8 @@ struct LayoutWalk {
             visitor.leaveViewport();
         else if (layoutContainerIsSticky(last.at.container))
             visitor.popSticky();
+        else if (layoutContainerIsFloats(last.at.container))
+            visitor.popFloats();
         else if (layoutFragmentScrolls(tree, layoutCachePlaced(tree->cache, last.at.container)))
             visitor.popScroll();
         else
@@ -525,6 +539,10 @@ struct LayoutWalk {
             PrLayoutVec offset = kLayoutVecZero;
             const LayoutFragment* fragment = layoutCacheSplit(tree->cache, box, at.piece, &offset);
             PR_ASSERT(fragment != nullptr);
+            if (layoutContainerIsFloats(at.container)) {
+                pushFloats(at, origin + moved + layoutNodePosition(tree, box) + offset - reference);
+                continue;
+            }
             moved = moved - push(fragment, origin + moved + layoutNodePosition(tree, box) + offset - reference);
         }
         return moved;
@@ -594,7 +612,7 @@ struct LayoutWalk {
             if (c->kind == LayoutFragmentKind_Text) {
                 if (ellipsis)
                     visitor.text(c, at, visible, c->text.drawn);
-                else if ((c->flags & LayoutFragmentFlag_Ellipsing) == 0)
+                else if ((c->flags & LayoutFragmentFlag_Ellipsing) == 0 || (c->flags & LayoutFragmentFlag_BlockEllipsis) != 0)
                     visitor.text(c, at, visible, c->text.glyphCount);
                 continue;
             }
@@ -650,11 +668,37 @@ struct LayoutWalk {
             bool paintsWhole = layoutFragmentPaintsWhole(tree, floated.fragment);
             if ((paintsWhole && !Visitor::kFlow) || !visitor.enters(floated.fragment, floated.offset))
                 continue;
-            if (paintsWhole)
-                whole(floated.fragment, floated.offset, false);
-            else
-                atomic(floated.fragment, floated.offset);
+            floatBox(floated.fragment, floated.offset, paintsWhole);
         }
+    }
+
+    // Visits the float `fragment` at `at` in its stacking context's floats phase: whole if `paintsWhole`, which only a
+    // flow visitor visits there, and otherwise as if it made a stacking context. A float of a line-clamp container's
+    // context paints in the container of its floats (kLayoutContainerFloats), which the walk enters here, inside the
+    // containers of the boxes around it. Only a float that the walk reaches through the line-clamp container's content
+    // is one (floatsContainer). A float in another float inherits the container that the walk is already in.
+    void floatBox(const LayoutFragment* fragment, PrLayoutVec at, bool paintsWhole) {
+        LayoutContainerAt container{kLayoutContainerOutside, 0};
+        LayoutNodeIndex node = fragment->node;
+        if (clamps != 0 && node != kPrLayoutNodeNone)
+            container = layoutBoxContainerAt(tree, node, layoutCacheSplitOf(tree->cache, node, fragment));
+        bool floats = layoutContainerIsFloats(container.container) &&
+            (containers.count == 0 || !(containers.last().at == container));
+        if (floats) {
+            // The piece of the float is at `at`, and the piece of the container's box that holds it is placed from it.
+            LayoutNodeIndex box = layoutContainerBox(container.container);
+            PrLayoutVec own = kLayoutVecZero;
+            layoutCacheSplit(tree->cache, node, layoutCacheSplitOf(tree->cache, node, fragment), &own);
+            PrLayoutVec named = kLayoutVecZero;
+            layoutCacheSplit(tree->cache, box, container.piece, &named);
+            pushFloats(container, at - (layoutNodePosition(tree, node) + own) + layoutNodePosition(tree, box) + named);
+        }
+        if (paintsWhole)
+            whole(fragment, at, false);
+        else
+            atomic(fragment, at);
+        if (floats)
+            pop();
     }
 
     // Visits an inline-block at `at` that does not paint whole, as if it made a stacking context
@@ -1002,12 +1046,24 @@ struct LayoutWalk {
         return false;
     }
 
+    // Returns true if `fragment` is a line-clamp container's that holds floats, which may be in the container's
+    // context.
+    bool clampsContent(const LayoutFragment* fragment) const {
+        if (styles->clampGroups == 0 || !layoutFragmentHoldsFloats(fragment) || fragment->node == kPrLayoutNodeNone ||
+                fragment->kind != LayoutFragmentKind_Box)
+            return false;
+        return layoutBoxStyle(styles, layoutTreeNode(tree, fragment->node).style).continueMode !=
+            PrLayoutContinue_Normal;
+    }
+
     // Visits the content of a box at `offset` for one phase.
     void content(const LayoutFragment* fragment, PrLayoutVec offset, LayoutPhase phase) {
         if (phase == LayoutPhase_Floats && !layoutFragmentHoldsFloats(fragment))
             return;
         LayoutWalkEntered entered = enterContent(fragment, offset);
         PrLayoutVec base = entered.base;
+        bool clamp = phase == LayoutPhase_Floats && clampsContent(fragment);
+        clamps += clamp;
         // In a block container, each child's index is the walk's position among its lines (`place.at.child`). In an
         // anonymous block, it is the line within the enclosing container (`place.at.line`), and in an anonymous block
         // inside another, the index of the inner one moves to `place.at.box` (LayoutPieceAt). Each child's index is
@@ -1061,6 +1117,7 @@ struct LayoutWalk {
         if (phase == LayoutPhase_Inlines && (fragment->flags & LayoutFragmentFlag_Math) != 0 &&
                 isVisible(fragment->node))
             visitor.math(fragment, base);
+        clamps -= clamp;
         leaveContent(entered);
     }
 
@@ -1082,7 +1139,9 @@ struct LayoutWalk {
         if (layoutFragmentPaintsWhole(tree, c)) {
             bool floated = (c->flags & LayoutFragmentFlag_Float) != 0;
             if constexpr (Visitor::kFlow) {
-                if (phase == (floated ? LayoutPhase_Floats : LayoutPhase_Blocks))
+                if (floated && phase == LayoutPhase_Floats)
+                    floatBox(c, base + child.offset, true);
+                else if (!floated && phase == LayoutPhase_Blocks)
                     whole(c, base + child.offset, false);
             }
             return;
@@ -1115,7 +1174,7 @@ struct LayoutWalk {
         if ((c->flags & LayoutFragmentFlag_Float) != 0) {
             // A float paints in its stacking context's floats phase (CSS2/#floats).
             if (phase == LayoutPhase_Floats)
-                atomic(c, at);
+                floatBox(c, at, false);
             return;
         }
         // A block-level replaced box paints its decoration with the blocks and its content with the inlines

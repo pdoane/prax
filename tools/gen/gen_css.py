@@ -358,6 +358,17 @@ PRIVATE_KEYWORDS = ["-pr-math-" + variant for variant in MATH_VARIANTS]
 # grammar with the amendment. Where a grammar takes a <number> beside a length, the <number> comes first, since a 0
 # that could be either parses as a <number> (css-values-4/#lengths).
 PROPERTY_AMENDMENTS = {
+    # css-overflow-4's editor's draft gives line-clamp and its longhands the grammars that the corpus tests
+    # (css/css-overflow/parsing), and webref's snapshot of the draft is older: max-lines takes auto beside an integer,
+    # block-ellipsis spells its default ellipsis, and continue is normal by default and has no fragments values.
+    "max-lines": ("none | <integer [1,∞]>", "<integer [1,∞]> || auto"),
+    "block-ellipsis": ("no-ellipsis | auto | <string>", "no-ellipsis | ellipsis | <string>"),
+    "continue": ("auto | discard | collapse | -webkit-legacy | overflow | paginate | fragments",
+                 "normal | discard | collapse | -webkit-legacy"),
+    # line-clamp's auto stands beside its integer, as max-lines writes them, so that `3 ellipsis auto` is invalid
+    # (css/css-overflow/parsing/line-clamp-invalid.html).
+    "line-clamp": ("none | [<integer [1,∞]> || <'block-ellipsis'>] -webkit-legacy?",
+                   "none | [ [ <integer [1,∞]> || auto ] || <'block-ellipsis'> ] -webkit-legacy?"),
     # SVG 2 makes a negative radius or stroke width an error (svg2-draft/geometry.html#R, svg2-draft/geometry.html#RX,
     # svg2-draft/painting.html#StrokeWidthProperty), which the corpus tests as invalid (svg/geometry/parsing,
     # svg/painting/parsing).
@@ -913,7 +924,7 @@ STYLE_GROUPS = [
             "overscroll-behavior-y", "scrollbar-width", "scrollbar-gutter", "contain",
             "content-visibility", "container-type", "baseline-source", "alignment-baseline", "baseline-shift",
             "unicode-bidi", "table-layout", "input-security", "shape-outside", "shape-margin", "shape-image-threshold",
-            "white-space-trim",
+            "white-space-trim", "max-lines", "continue",
         ]),
     StyleGroup(
         "Flex", False, "read by layout: flex layout and box alignment",
@@ -1025,7 +1036,7 @@ STYLE_GROUPS = [
             "font-variant-emoji", "font-size-adjust", "font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps",
             "font-synthesis-position", "font-palette", "font-language-override", "word-break", "overflow-wrap", "orphans",
             "widows", "hyphens", "hyphenate-character", "hyphenate-limit-chars", "hyphenate-limit-lines",
-            "hyphenate-limit-last", "hyphenate-limit-zone",
+            "hyphenate-limit-last", "hyphenate-limit-zone", "block-ellipsis",
         ]),
     StyleGroup(
         "Grid", False, "read by layout: a container's templates and an item's placement",
@@ -1064,53 +1075,51 @@ STYLE_GROUPS = [
 # property that webref adds is placed on purpose.
 NOT_COMPUTED = {
     "-webkit-box-align", "-webkit-box-flex", "-webkit-box-ordinal-group", "-webkit-box-orient", "-webkit-box-pack",
-    "-webkit-line-clamp", "-webkit-text-fill-color", "-webkit-text-stroke-color", "-webkit-text-stroke-width",
-    "-webkit-user-select", "anchor-name", "anchor-scope", "animation-delay-end", "animation-delay-start",
-    "animation-range", "animation-range-center", "animation-range-end", "animation-range-start", "animation-timeline",
-    "animation-trigger", "background-position-x", "background-position-y", "background-repeat-x", "background-repeat-y",
-    "block-ellipsis", "block-step-align", "block-step-insert", "block-step-round", "block-step-size", "bookmark-label",
-    "bookmark-level", "bookmark-state", "border-bottom-clip", "border-boundary", "border-image-outset",
-    "border-image-repeat", "border-image-slice", "border-image-source", "border-image-width", "border-left-clip",
-    "border-limit", "border-right-clip", "border-shape", "border-top-clip", "box-snap", "caret-animation",
-    "caret-shape", "column-height", "column-rule-break", "column-rule-inset-cap-end", "column-rule-inset-cap-start",
-    "column-rule-inset-junction-end", "column-rule-inset-junction-start", "column-rule-visibility-items", "column-wrap",
-    "container-name", "continue", "copy-into", "corner", "corner-block-end", "corner-block-start", "corner-bottom",
-    "corner-bottom-left", "corner-bottom-right", "corner-end-end", "corner-end-start", "corner-inline-end",
-    "corner-inline-start", "corner-left", "corner-right", "corner-start-end", "corner-start-start", "corner-top",
-    "corner-top-left", "corner-top-right", "cue-after", "cue-before", "event-trigger", "event-trigger-name",
-    "event-trigger-source", "fill-break", "fill-color", "fill-image", "fill-origin", "fill-position", "fill-repeat",
-    "fill-size", "flex-line-count", "float-defer", "float-offset", "float-reference", "flow-from", "flow-into",
-    "flow-tolerance", "footnote-display", "footnote-policy", "forced-color-adjust", "frame-sizing",
-    "hanging-punctuation", "image-animation", "image-resolution", "initial-letter",
-    "initial-letter-align", "initial-letter-wrap", "inline-sizing", "interest-delay-end", "interest-delay-start",
-    "interpolate-size", "line-break", "line-clamp", "line-fit-edge", "line-grid", "line-height-step", "line-padding",
-    "line-snap", "link-parameters", "margin-break", "margin-trim", "marker-side", "max-lines", "min-intrinsic-sizing",
-    "nav-down", "nav-left", "nav-right", "nav-up", "object-view-box", "offset-anchor", "offset-distance", "offset-path",
-    "offset-position", "offset-rotate", "overlay", "pause-after", "pause-before",
+    "-webkit-text-fill-color", "-webkit-text-stroke-color", "-webkit-text-stroke-width", "-webkit-user-select",
+    "anchor-name", "anchor-scope", "animation-delay-end", "animation-delay-start", "animation-range",
+    "animation-range-center", "animation-range-end", "animation-range-start", "animation-timeline", "animation-trigger",
+    "background-position-x", "background-position-y", "background-repeat-x", "background-repeat-y", "block-step-align",
+    "block-step-insert", "block-step-round", "block-step-size", "bookmark-label", "bookmark-level", "bookmark-state",
+    "border-bottom-clip", "border-boundary", "border-image-outset", "border-image-repeat", "border-image-slice",
+    "border-image-source", "border-image-width", "border-left-clip", "border-limit", "border-right-clip",
+    "border-shape", "border-top-clip", "box-snap", "caret-animation", "caret-shape", "column-height",
+    "column-rule-break", "column-rule-inset-cap-end", "column-rule-inset-cap-start", "column-rule-inset-junction-end",
+    "column-rule-inset-junction-start", "column-rule-visibility-items", "column-wrap", "container-name", "copy-into",
+    "corner", "corner-block-end", "corner-block-start", "corner-bottom", "corner-bottom-left", "corner-bottom-right",
+    "corner-end-end", "corner-end-start", "corner-inline-end", "corner-inline-start", "corner-left", "corner-right",
+    "corner-start-end", "corner-start-start", "corner-top", "corner-top-left", "corner-top-right", "cue-after",
+    "cue-before", "event-trigger", "event-trigger-name", "event-trigger-source", "fill-break", "fill-color",
+    "fill-image", "fill-origin", "fill-position", "fill-repeat", "fill-size", "flex-line-count", "float-defer",
+    "float-offset", "float-reference", "flow-from", "flow-into", "flow-tolerance", "footnote-display",
+    "footnote-policy", "forced-color-adjust", "frame-sizing", "hanging-punctuation", "image-animation",
+    "image-resolution", "initial-letter", "initial-letter-align", "initial-letter-wrap", "inline-sizing",
+    "interest-delay-end", "interest-delay-start", "interpolate-size", "line-break", "line-fit-edge", "line-grid",
+    "line-height-step", "line-padding", "line-snap", "link-parameters", "margin-break", "margin-trim", "marker-side",
+    "min-intrinsic-sizing", "nav-down", "nav-left", "nav-right", "nav-up", "object-view-box", "offset-anchor",
+    "offset-distance", "offset-path", "offset-position", "offset-rotate", "overlay", "pause-after", "pause-before",
     "pointer-timeline-axis", "pointer-timeline-name", "position-anchor", "position-area", "position-try-fallbacks",
     "position-try-order", "position-visibility", "print-color-adjust", "reading-flow", "reading-order",
     "region-fragment", "resize", "rest-after", "rest-before", "row-rule-break", "row-rule-color",
     "row-rule-inset-cap-end", "row-rule-inset-cap-start", "row-rule-inset-junction-end",
     "row-rule-inset-junction-start", "row-rule-style", "row-rule-visibility-items", "row-rule-width", "ruby-align",
     "ruby-merge", "ruby-overhang", "ruby-position", "rule-overlap", "scroll-axis-lock", "scroll-initial-target",
-    "scroll-marker-group",
-    "scroll-snap-align", "scroll-snap-stop", "scroll-snap-type", "scroll-target-group", "scroll-timeline-axis",
-    "scroll-timeline-name", "shape-inside", "shape-padding",
-    "slider-orientation", "spatial-navigation-action", "spatial-navigation-contain", "spatial-navigation-function",
-    "speak", "speak-as", "stroke-align", "stroke-alignment", "stroke-break", "stroke-color", "stroke-dash-corner",
-    "stroke-dash-justify", "stroke-dashadjust", "stroke-dashcorner", "stroke-image", "stroke-origin", "stroke-position",
-    "stroke-repeat", "stroke-size", "tab-size", "text-autospace", "text-box-edge", "text-box-trim",
-    "text-combine-upright", "text-decoration-skip", "text-decoration-skip-box", "text-decoration-skip-ink",
-    "text-decoration-skip-self", "text-decoration-skip-spaces", "text-emphasis-color", "text-emphasis-position",
-    "text-emphasis-skip", "text-emphasis-style", "text-fit", "text-group-align", "text-shadow", "text-size-adjust",
-    "text-spacing", "text-spacing-trim", "timeline-scope", "timeline-trigger", "timeline-trigger-activation-range",
+    "scroll-marker-group", "scroll-snap-align", "scroll-snap-stop", "scroll-snap-type", "scroll-target-group",
+    "scroll-timeline-axis", "scroll-timeline-name", "shape-inside", "shape-padding", "slider-orientation",
+    "spatial-navigation-action", "spatial-navigation-contain", "spatial-navigation-function", "speak", "speak-as",
+    "stroke-align", "stroke-alignment", "stroke-break", "stroke-color", "stroke-dash-corner", "stroke-dash-justify",
+    "stroke-dashadjust", "stroke-dashcorner", "stroke-image", "stroke-origin", "stroke-position", "stroke-repeat",
+    "stroke-size", "tab-size", "text-autospace", "text-box-edge", "text-box-trim", "text-combine-upright",
+    "text-decoration-skip", "text-decoration-skip-box", "text-decoration-skip-ink", "text-decoration-skip-self",
+    "text-decoration-skip-spaces", "text-emphasis-color", "text-emphasis-position", "text-emphasis-skip",
+    "text-emphasis-style", "text-fit", "text-group-align", "text-shadow", "text-size-adjust", "text-spacing",
+    "text-spacing-trim", "timeline-scope", "timeline-trigger", "timeline-trigger-activation-range",
     "timeline-trigger-activation-range-end", "timeline-trigger-activation-range-start", "timeline-trigger-active-range",
     "timeline-trigger-active-range-end", "timeline-trigger-active-range-start", "timeline-trigger-name",
     "timeline-trigger-source", "touch-action", "transform-style", "trigger-scope", "view-timeline-axis",
     "view-timeline-inset", "view-timeline-name", "view-transition-class", "view-transition-group",
-    "view-transition-scope", "voice-balance", "voice-duration", "voice-family", "voice-pitch",
-    "voice-range", "voice-rate", "voice-stress", "voice-volume", "window-drag", "word-space-transform", "wrap-after",
-    "wrap-before", "wrap-flow", "wrap-inside", "wrap-through", "zoom",
+    "view-transition-scope", "voice-balance", "voice-duration", "voice-family", "voice-pitch", "voice-range",
+    "voice-rate", "voice-stress", "voice-volume", "window-drag", "word-space-transform", "wrap-after", "wrap-before",
+    "wrap-flow", "wrap-inside", "wrap-through", "zoom",
 }
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -1456,6 +1465,8 @@ SHORTHAND_FORMS = [
     ("TextBox", "css-inline-3/#propdef-text-box"),
     ("WhiteSpace", "css-text-4/#propdef-white-space"),
     ("TextAlign", "css-text-3/#propdef-text-align"),
+    ("LineClamp", "css-overflow-4/#propdef-line-clamp"),
+    ("WebkitLineClamp", "css-overflow-4/#propdef--webkit-line-clamp"),
     ("GlyphOrientationVertical", "css-writing-modes-4/#glyph-orientation"),
     ("Same", "one value, which every longhand takes (css-gaps-1/#propdef-column-rule-inset-start)"),
     ("RuleInset", "css-gaps-1/#propdef-column-rule-inset"),
@@ -1608,6 +1619,9 @@ SHORTHANDS = {
     "position-try": ("Components", ["position-try-order", "position-try-fallbacks"]),
     # css-text-4/#propdef-text-wrap
     "text-wrap": ("Components", ["text-wrap-mode", "text-wrap-style"]),
+    # css-overflow-4/#propdef-line-clamp, css-overflow-4/#propdef--webkit-line-clamp
+    "line-clamp": ("LineClamp", ["max-lines", "block-ellipsis", "continue"]),
+    "-webkit-line-clamp": ("WebkitLineClamp", ["max-lines", "block-ellipsis", "continue"]),
     # css-ui-4/#propdef-caret
     "caret": ("Components", ["caret-color", "caret-animation", "caret-shape"]),
     "offset": ("Components", ["offset-position", "offset-path", "offset-distance", "offset-rotate",
@@ -1823,6 +1837,8 @@ INITIAL_VALUES = {
     # SVG 2's stop properties, whose property tables webref does not read (PROPERTY_GRAMMARS).
     "stop-color": "black",
     "stop-opacity": "1",
+    "max-lines": "auto",                 # css-overflow-4/#propdef-max-lines (PROPERTY_AMENDMENTS)
+    "continue": "normal",                # css-overflow-4/#propdef-continue (PROPERTY_AMENDMENTS)
 }
 
 # css-values-4/#lengths: webref writes a zero length as the unitless 0, and it serializes in px.

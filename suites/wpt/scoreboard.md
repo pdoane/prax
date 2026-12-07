@@ -70,7 +70,7 @@
 | css/css-borders                  |     181/181 |     1431/1670 |   85.6% |
 | css/css-box                      |     148/148 |      960/1132 |   84.8% |
 | css/css-break                    |   1250/1250 |     1108/1915 |   57.8% |
-| css/css-cascade                  |     158/158 |     1159/1466 |   79.0% |
+| css/css-cascade                  |     158/158 |     1162/1469 |   79.1% |
 | css/css-color                    |     376/376 |   11660/12968 |   89.9% |
 | css/css-color-adjust             |       36/36 |       169/191 |   88.4% |
 | css/css-color-hdr                |         4/4 |        66/116 |   56.8% |
@@ -99,7 +99,7 @@
 | css/css-motion-path              |         1/1 |           1/1 |  100.0% |
 | css/css-multicol                 |     717/717 |     1915/2228 |   85.9% |
 | css/css-nesting                  |       47/47 |       105/149 |   70.4% |
-| css/css-overflow                 |     684/686 |      920/1486 |   61.9% |
+| css/css-overflow                 |     684/686 |     1116/1486 |   75.1% |
 | css/css-overscroll-behavior      |       12/12 |         96/97 |   98.9% |
 | css/css-page                     |     258/258 |       240/385 |   62.3% |
 | css/css-parser-api               |         1/1 |          5/71 |    7.0% |
@@ -123,14 +123,14 @@
 | css/css-transitions              |     141/142 |     3197/3453 |   92.5% |
 | css/css-typed-om                 |     370/372 |    9295/12919 |   71.9% |
 | css/css-ui                       |   1076/1076 |     2745/2899 |   94.6% |
-| css/css-values                   |     512/512 |    5785/10390 |   55.6% |
+| css/css-values                   |     512/512 |    5793/10398 |   55.7% |
 | css/css-variables                |     249/249 |       601/774 |   77.6% |
 | css/css-view-transitions         |     429/494 |     1205/1753 |   68.7% |
 | css/css-viewport                 |     135/137 |       573/740 |   77.4% |
 | css/css-will-change              |       53/53 |       221/221 |  100.0% |
 | css/css-writing-modes            |   1234/1234 |     1297/1555 |   83.4% |
 | css/css-zoom                     |         1/1 |           1/1 |  100.0% |
-| css/cssom                        |     283/283 |     3521/4403 |   79.9% |
+| css/cssom                        |     283/283 |     3522/4403 |   79.9% |
 | css/cssom-view                   |     238/239 |     2036/2615 |   77.8% |
 | css/fetching                     |         0/1 |           1/1 |  100.0% |
 | css/fill-stroke                  |       11/11 |       374/410 |   91.2% |
@@ -148,7 +148,7 @@
 | web-animations/interfaces        |       45/47 |       703/865 |   81.2% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       31/34 |       382/406 |   94.0% |
-| **total**                        | 32348/32504 | 179042/215482 |   83.0% |
+| **total**                        | 32348/32504 | 179250/215493 |   83.1% |
 
 ## dom
 

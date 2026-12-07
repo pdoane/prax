@@ -135,6 +135,17 @@ enum {
     // Text: the fragment is the ellipsis that ends its line. It takes the style of the line's block container. Its node
     // is the text that the ellipsis replaces, so a hit on the ellipsis reaches that text.
     LayoutFragmentFlag_Ellipsing = LayoutFragmentFlag_Page,
+
+    // Text, with Ellipsing: the ellipsis is the block overflow ellipsis that ends its line before the clamp point of a
+    // line-clamp container (css-overflow-4/#block-ellipsis), rather than one that text-overflow sets. It replaces no
+    // content of the line, so it paints whether or not a text-overflow ellipsis shows on the line. Its node is the last
+    // text that the line shows, or if it shows none, its last atomic inline, inline box or forced break, or if the
+    // ellipsis displaced all of the line's content, the first of them that it displaced.
+    LayoutFragmentFlag_BlockEllipsis = LayoutFragmentFlag_Column,
+
+    // Box: the clamp point of a line-clamp container whose content past it collapses cut the box's content, and ended
+    // the box whole there (LayoutBreakToken::cut). It holds none of its content past the clamp point.
+    LayoutFragmentFlag_ClampCut = LayoutFragmentFlag_Reversed,
 };
 typedef uint16_t LayoutFragmentFlags;
 
@@ -279,7 +290,8 @@ struct LayoutCaretStop {
 // The caret stops are in the order the glyphs are placed, one at the start of each cluster, so their offsets fall in
 // the order of the text, or against it in a reversed fragment. The fragment holds the bytes of its node's text from its
 // first stop's offset in the order of the text up to `end`. A cluster reaches along the line to the next stop, and the
-// last to the fragment's advance.
+// last to the fragment's advance. An ellipsis (LayoutFragmentFlag_Ellipsing) is shaped from none of its node's text and
+// holds an empty range of it. A block overflow ellipsis's node is an element if its line shows no text.
 //
 // On a line that text-overflow ends with an ellipsis (css-overflow-4/#text-overflow), the glyphs past the ellipsis keep
 // their places and do not paint. Only the first `drawn` glyphs paint, in the order they are placed. Any other fragment
@@ -412,7 +424,39 @@ inline bool layoutFragmentIsPoint(const LayoutFragment* fragment) {
 // Returns true if the fragment adds to its parent's scrollable overflow: it is neither a point nor white space that
 // hangs.
 inline bool layoutFragmentReachesOverflow(const LayoutFragment* fragment) {
-    return !layoutFragmentIsPoint(fragment) && (fragment->flags & LayoutFragmentFlag_Hangs) == 0;
+    return !layoutFragmentIsPoint(fragment) &&
+        (fragment->kind != LayoutFragmentKind_Text || (fragment->flags & LayoutFragmentFlag_Hangs) == 0);
+}
+
+// The span along a fragment's block axis, from its block-start edge, that it and what it holds reach, clipped or not.
+// It holds at least the fragment's own box.
+struct LayoutBlockSpan {
+    PrLayoutUnit start;     // zero or negative
+    PrLayoutUnit end;       // at least the fragment's block size
+};
+
+// Returns the span along its block axis that `fragment`, in the writing mode `mode`, and what it holds reach. For a
+// scroll container, whose overflow is its scrollable overflow, it is the span that its content reaches as it scrolls.
+inline LayoutBlockSpan layoutFragmentBlockSpan(const LayoutFragment* fragment, LayoutMode mode) {
+    const PrLayoutRect& overflow = fragment->overflow;
+    LayoutBlockSpan span;
+    switch (layoutPhysicalSide(mode, LayoutSide_BlockEnd)) {
+        case PrRectSide_Bottom:
+            span = LayoutBlockSpan{overflow.top, overflow.bottom};
+            break;
+        case PrRectSide_Right:
+            span = LayoutBlockSpan{overflow.left, overflow.right};
+            break;
+        case PrRectSide_Left:
+            span = LayoutBlockSpan{fragment->extent.x - overflow.right, fragment->extent.x - overflow.left};
+            break;
+        default:
+            span = LayoutBlockSpan{fragment->extent.y - overflow.bottom, fragment->extent.y - overflow.top};
+            break;
+    }
+    span.start = layoutUnitMin(span.start, kLayoutUnitZero);
+    span.end = layoutUnitMax(span.end, layoutLogicalSize(mode, fragment->extent).blockSize);
+    return span;
 }
 
 // Returns the number of bytes that a text fragment of `fontCount` fonts, `rangeCount` font ranges, `glyphCount` glyphs

@@ -222,6 +222,17 @@ PR_NOINLINE Placement placeInContext(const LayoutTree* tree, const LayoutCacheEn
             return Placement_Stops;
         }
     }
+    // A result that holds the line that a clamp ends with the block overflow ellipsis, in its box or in what overflows
+    // it, would show that line without it. Only a result of the box whose lines hold it, or of a box around that one,
+    // holds it.
+    if (const LayoutClamp* clamp = bfc.containing.exclusions->clamp; clamp != nullptr) {
+        LayoutBlockSpan span = layoutFragmentBlockSpan(entry.fragment, entry.mode);
+        LayoutNodeIndex node = entry.fragment->node;
+        bool holds = node == kPrLayoutNodeNone || layoutNodeWithin(tree, clamp->ellipsisContainer, node);
+        if (holds && clamp->ellipsisAt != kLayoutOffsetNone && clamp->ellipsisAt >= resolution.top + span.start &&
+                clamp->ellipsisAt < resolution.top + span.end)
+            return Placement_Differs;
+    }
     if (!readsSame(entry, cached, bfc, resolution.top))
         return Placement_Differs;
     replay(entry, cached, bfc, resolution.top);
@@ -492,6 +503,9 @@ void placeLine(LayoutCache& cache, LayoutNodeIndex parent, const LayoutFragment*
         const LayoutFragment* c = child.fragment;
         switch (c->kind) {
             case LayoutFragmentKind_Text:
+                // An ellipsis is no content of its node, which its own fragments place.
+                if ((c->flags & LayoutFragmentFlag_Ellipsing) != 0)
+                    break;
                 if (nested)
                     placeNone(cache, c->node);
                 else
@@ -678,7 +692,8 @@ PR_FORCE_INLINE bool find(LayoutState& state, LayoutNodeIndex node, const Layout
         // same values wherever it is.
         const LayoutMarginChain& chain = bfc->chain;
         bool nothing = (entry->flags & LayoutCacheFlag_Plain) != 0 && chain.floor == kLayoutOffsetNone &&
-            chain.adjoining == 0 && bfc->containing.exclusions->floats.count == 0;
+            chain.adjoining == 0 && bfc->containing.exclusions->floats.count == 0 &&
+            bfc->containing.exclusions->clamp == nullptr;
         Placement placement = Placement_Placed;
         if (nothing) {
             out->readLo = entry->readLo;

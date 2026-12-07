@@ -150,8 +150,9 @@ uint32_t resolve(const LayoutTree* tree, const LayoutScene* scene, uint32_t laye
         case PaintRefKind_Container:
         case PaintRefKind_Space: {
             PrLayoutNode node = layoutNodeName(tree, layoutContainerBox(ref.value));
-            // A box may name its sticky container and the container of its content.
+            // A box may name its sticky container, the container of its content and that of the floats it clips.
             bool sticky = ref.kind == PaintRefKind_Container && layoutContainerIsSticky(ref.value);
+            bool floats = ref.kind == PaintRefKind_Container && layoutContainerIsFloats(ref.value);
             for (uint32_t at = scene->layers.data[layer].parent; at != kPaintScrollNone;
                     at = scene->layers.data[at].parent) {
                 const LayoutSceneLayer& l = scene->layers.data[at];
@@ -162,7 +163,8 @@ uint32_t resolve(const LayoutTree* tree, const LayoutScene* scene, uint32_t laye
                 }
                 for (uint32_t i = l.scrollStart; i < l.scrollStart + l.scrollCount; ++i) {
                     const LayoutSceneContainer& c = scene->scrolls.data[i];
-                    if (c.node == node && c.piece == ref.piece && (c.kind == LayoutContainerKind_Sticky) == sticky)
+                    if (c.node == node && c.piece == ref.piece && (c.kind == LayoutContainerKind_Sticky) == sticky &&
+                            (c.kind == LayoutContainerKind_Floats) == floats)
                         return i;
                 }
             }

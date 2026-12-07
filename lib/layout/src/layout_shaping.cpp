@@ -108,9 +108,15 @@ void collectText(LayoutInlineShaping& t, PrStringView text, const PrLayoutFontSt
             } else if (!space) {
                 pushByte(t, ' ', PrTextSpaceFlag_Collapsible | wrapping, source);
                 space = true;
-            } else if (t.spaces.count > segmentStart(t)) {
-                // A space collapsed into the space before it shares that space's opportunity.
-                t.spaces.last() = PrTextSpaceFlags(t.spaces.last() | wrapping);
+            } else {
+                // A space collapsed into the space before it shares that space's opportunity. One that starts a line,
+                // after no space, leaves its opportunity there.
+                bool after = t.spaces.count > segmentStart(t);
+                if (after)
+                    t.spaces.last() = PrTextSpaceFlags(t.spaces.last() | wrapping);
+                bool starts = !after || (t.spaces.last() & PrTextSpaceFlag_Collapsible) == 0;
+                if (starts && wraps && (t.lineSpaces.count == 0 || t.lineSpaces.last() != t.text.count))
+                    t.lineSpaces.push(t.text.count);
             }
         } else if (other != 0 && uint8_t(c) >= 0xC0) {
             uint32_t codePoint = 0;
@@ -467,6 +473,8 @@ void transformText(const LayoutState& state, LayoutInlineShaping& t) {
         t.segments.data[s].byteStart = moved.data[t.segments.data[s].byteStart];
         t.segments.data[s].byteEnd = moved.data[t.segments.data[s].byteEnd];
     }
+    for (uint32_t i = 0; i < t.lineSpaces.count; ++i)
+        t.lineSpaces.data[i] = moved.data[t.lineSpaces.data[i]];
     text.reset();
     spaces.reset();
     sources.reset();
@@ -483,6 +491,7 @@ void collectItems(LayoutState& state, LayoutInlineShaping& t, uint32_t first, ui
     t.nodes.clear();
     t.text.clear();
     t.spaces.clear();
+    t.lineSpaces.clear();
     t.sources.clear();
     t.tabs = false;
     t.items.clear();
@@ -816,6 +825,7 @@ void layoutShapingReset(LayoutInlineShaping& shaping) {
     shaping.nodes.reset();
     shaping.text.reset();
     shaping.spaces.reset();
+    shaping.lineSpaces.reset();
     shaping.sources.reset();
     shaping.items.reset();
     shaping.segments.reset();

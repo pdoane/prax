@@ -6,7 +6,8 @@
 // content is a run of column sets and spanners. A column set holds the children between two spanners, laid out at the
 // used column width as an anonymous block that establishes a block formatting context, one column at a time: each
 // column is a fragmentainer, and its content resumes from the break token of the column before
-// (layout_fragmentation.h).
+// (layout_fragmentation.h). A container whose continue is discard renders nothing past the set whose content overflows
+// its columns, which is where its content is cut (css-overflow-4/#valdef-continue-discard, layout_clamp.h).
 
 #pragma once
 

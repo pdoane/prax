@@ -70,11 +70,34 @@ struct LayoutBrokenFloat {
     const LayoutBreakToken* token;
 };
 
-// The floats of one block formatting context, in placement order, and those of them that break.
+// The clamp that the lines of a line-clamp container's context read in the layout of its content up to its clamp point
+// (layout_clamp.h).
+struct LayoutClamp {
+    // The block offset in the context of the line that ends with the block overflow ellipsis, after which the content
+    // ends, or kLayoutOffsetNone for none, and the block container whose inline formatting context holds it: a line of
+    // another container at the same offset does not end with the ellipsis. A result in the context that spans it holds
+    // only for this clamp.
+    PrLayoutUnit ellipsisAt;
+    LayoutNodeIndex ellipsisContainer;
+
+    // Set by the layout if a line of `ellipsisContainer` at `ellipsisAt` ended with the ellipsis.
+    bool ellipsized;
+
+    // The boxes in flow in the context that hold the clamp point, the outermost first. Content in one of them breaks
+    // where it crosses the end of the clamp's fragmentainer, though the box itself ends before it, as content that
+    // overflows a box elsewhere does not: that content comes before the clamp point.
+    const LayoutNodeIndex* PR_NULLABLE holders;
+    uint32_t holderCount;
+};
+
+// The floats of one block formatting context, in placement order, and those of them that break. Also the clamp of the
+// context if its root is a line-clamp container that a layout clamps, which every line of the context reads
+// (layout_clamp.h).
 struct LayoutExclusions {
     RawArray<LayoutExclusion> floats;
     LayoutExclusionMark mark;
     RawArray<LayoutBrokenFloat> broken;
+    LayoutClamp* PR_NULLABLE clamp;
 };
 
 // Initializes exclusions to empty, and frees them, leaving them empty.

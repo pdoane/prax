@@ -141,6 +141,7 @@ enum {
     LayoutContainerKind_Scroll,     // a scroll container, which clips its content and moves it by its scroll offset
     LayoutContainerKind_Clip,       // a box that only clips its content
     LayoutContainerKind_Sticky,     // a sticky box, which moves itself and its content by its sticky offset
+    LayoutContainerKind_Floats,     // a line-clamp container's floats, which it clips (kLayoutContainerFloats)
 };
 typedef uint8_t LayoutContainerKind;
 

@@ -266,6 +266,8 @@ void layoutContainerChain(const LayoutTree* tree, LayoutContainerAt at, RawArray
     LayoutNodeIndex box = layoutContainerBox(at.container);
     if (layoutContainerIsSticky(at.container))
         layoutContainerChain(tree, layoutStickyOuterContainer(tree, box, at.piece), out);
+    else if (layoutContainerIsFloats(at.container) && layoutNodeClips(tree, box))
+        layoutContainerChain(tree, LayoutContainerAt{box, at.piece}, out);
     else
         layoutContainerChain(tree, layoutBoxContainerAt(tree, box, at.piece), out);
     out.push(at);

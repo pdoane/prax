@@ -743,6 +743,39 @@ PrLayoutString hyphenateCharacterOf(PrCssPresentation* r, CssValueRun run) {
     return prLayoutStringIntern(r->tree, cssValueText(run, run.values));
 }
 
+// Sets the box's continue and max-lines from the computed style (css-overflow-4/#continue, css-overflow-4/#max-lines).
+// -webkit-legacy collapses only the lines of a legacy box (css-overflow-4/#webkit-line-clamp), which the engine does
+// not lay out, and is normal on any other box. A max-lines past the most that the box holds is that most.
+void setContinue(PrLayoutBoxStyle& box, const CssComputedStyle* style) {
+    switch (cssComputedFirstKeyword(style, PrCssProperty_Continue)) {
+        case PrCssKeyword_Collapse: box.continueMode = PrLayoutContinue_Collapse; break;
+        case PrCssKeyword_Discard: box.continueMode = PrLayoutContinue_Discard; break;
+        default: box.continueMode = PrLayoutContinue_Normal; break;
+    }
+    if (box.continueMode == PrLayoutContinue_Normal)
+        return;
+    CssValueRun lines = cssComputedValue(style, PrCssProperty_MaxLines);
+    for (uint32_t i = 0; i < lines.count; i += lines.values[i].next) {
+        const CssValueNode& value = lines.values[i];
+        if (value.kind == PrCssValueKind_Keyword)
+            box.maxLinesAuto = 1;
+        else if (cssValueIsNumeric(value.kind) && value.number >= 1)
+            box.maxLines = value.number < 65535 ? uint16_t(value.number) : uint16_t(65535);
+    }
+}
+
+// Returns the block overflow ellipsis of a computed block-ellipsis (css-overflow-4/#block-ellipsis), interned: U+2026
+// for ellipsis, or the string, or kPrLayoutStringNone for no-ellipsis.
+PrLayoutString blockEllipsisOf(PrCssPresentation* r, CssValueRun run) {
+    if (run.count != 1)
+        return kPrLayoutStringNone;
+    if (cssValueIsKeyword(run.values, PrCssKeyword_Ellipsis))
+        return prLayoutStringIntern(r->tree, "\u2026");
+    if (run.values[0].kind != PrCssValueKind_String)
+        return kPrLayoutStringNone;
+    return prLayoutStringIntern(r->tree, cssValueText(run, run.values));
+}
+
 // Returns the break that a break-before or break-after value asks for (css-break-4/#break-between). A legacy
 // page-break-before or page-break-after value, `legacy`, applies if the value is auto: `always` is a page break, and
 // the other values are their own (css-break-4/#page-break-properties).
@@ -757,6 +790,7 @@ PrLayoutBreak breakOf(CssValueRun run, CssValueRun legacy) {
         case PrCssKeyword_Avoid: return PrLayoutBreak_Avoid;
         case PrCssKeyword_AvoidPage: return PrLayoutBreak_AvoidPage;
         case PrCssKeyword_AvoidColumn: return PrLayoutBreak_AvoidColumn;
+        case PrCssKeyword_AvoidRegion: return PrLayoutBreak_AvoidRegion;
         case PrCssKeyword_Always: return PrLayoutBreak_Always;
         case PrCssKeyword_All: return PrLayoutBreak_All;
         case PrCssKeyword_Page: return PrLayoutBreak_Page;
@@ -765,6 +799,7 @@ PrLayoutBreak breakOf(CssValueRun run, CssValueRun legacy) {
         case PrCssKeyword_Recto: return PrLayoutBreak_Recto;
         case PrCssKeyword_Verso: return PrLayoutBreak_Verso;
         case PrCssKeyword_Column: return PrLayoutBreak_Column;
+        case PrCssKeyword_Region: return PrLayoutBreak_Region;
         default: return PrLayoutBreak_Auto;
     }
 }
@@ -783,6 +818,7 @@ PrLayoutFragmentationStyle fragmentationOf(PrCssPresentation* r, const CssComput
         case PrCssKeyword_Avoid: fragmentation.breakInside = PrLayoutBreakInside_Avoid; break;
         case PrCssKeyword_AvoidPage: fragmentation.breakInside = PrLayoutBreakInside_AvoidPage; break;
         case PrCssKeyword_AvoidColumn: fragmentation.breakInside = PrLayoutBreakInside_AvoidColumn; break;
+        case PrCssKeyword_AvoidRegion: fragmentation.breakInside = PrLayoutBreakInside_AvoidRegion; break;
         default: break;
     }
     bool clone = cssComputedFirstKeyword(style, PrCssProperty_BoxDecorationBreak) == PrCssKeyword_Clone;
@@ -2792,6 +2828,7 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
         font.hyphenateLimitZone =
             fixedLengthOf(r, cssComputedValue(style, PrCssProperty_HyphenateLimitZone), prLayoutLengthPx(0));
         font.hyphenateCharacter = hyphenateCharacterOf(r, cssComputedValue(style, PrCssProperty_HyphenateCharacter));
+        font.blockEllipsis = blockEllipsisOf(r, cssComputedValue(style, PrCssProperty_BlockEllipsis));
     }
     record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(r->tree, &font);
 
@@ -2833,6 +2870,7 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
     box.boxSizing = borderBox ? PrLayoutBoxSizing_BorderBox : PrLayoutBoxSizing_ContentBox;
     box.position = positionOf(cssComputedValue(style, PrCssProperty_Position));
     box.staticInline = (style->flags & CssStyleFlag_StaticInline) != 0;
+    setContinue(box, style);
     box.floating = floatOf(cssComputedValue(style, PrCssProperty_Float));
     box.clear = clearOf(cssComputedValue(style, PrCssProperty_Clear));
     box.baselineShift = baselineShiftOf(r, cssComputedValue(style, PrCssProperty_BaselineShift));

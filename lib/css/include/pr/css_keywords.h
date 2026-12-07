@@ -397,7 +397,6 @@ enum {
     PrCssKeyword_Format,                       // format
     PrCssKeyword_Forward,                      // forward
     PrCssKeyword_Forwards,                     // forwards
-    PrCssKeyword_Fragments,                    // fragments
     PrCssKeyword_From,                         // from
     PrCssKeyword_FromFont,                     // from-font
     PrCssKeyword_FromImage,                    // from-image
@@ -762,7 +761,6 @@ enum {
     PrCssKeyword_Outside,                      // outside
     PrCssKeyword_OutsideShape,                 // outside-shape
     PrCssKeyword_Over,                         // over
-    PrCssKeyword_Overflow,                     // overflow
     PrCssKeyword_OverlapJoin,                  // overlap-join
     PrCssKeyword_Overlay,                      // overlay
     PrCssKeyword_Overline,                     // overline
@@ -770,7 +768,6 @@ enum {
     PrCssKeyword_PaddingBox,                   // padding-box
     PrCssKeyword_Page,                         // page
     PrCssKeyword_Paged,                        // paged
-    PrCssKeyword_Paginate,                     // paginate
     PrCssKeyword_Paint,                        // paint
     PrCssKeyword_Painted,                      // painted
     PrCssKeyword_Pair,                         // pair

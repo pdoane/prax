@@ -149,7 +149,9 @@ inline PrLayoutUnit layoutPassedBlockReach(const LayoutTree* tree, const LayoutF
 }
 
 // Sets the overflow of `fragment`, whose children are already placed, to its own box and what each child adds at its
-// position.
+// position. The floats of a line-clamp container's block formatting context add nothing past its block-end content edge
+// (css-overflow-4/#line-clamp), to its overflow or to its scrollable overflow if it is a scroll container
+// (layoutScrollerSetOverflow).
 void layoutFragmentSetOverflow(const LayoutTree* tree, LayoutFragment* fragment);
 
 // Sets the overflow of the scroll container `fragment`, styled by `box` in its used writing mode `mode`, to its
@@ -548,9 +550,10 @@ inline bool layoutForcesIndependentContextAs(const LayoutTree* tree, LayoutNodeI
 
 // Returns true if a box styled by `box` establishes a block formatting context for its content whatever its node and
 // its containing block: a float, a box out of flow, a scroll container, flow-root, inline-block, an outside marker, a
-// flex or grid container, a table, a table cell, a caption, a size query container (PrLayoutBoxStyle::sizeQueries), and
-// a multi-column container (css-multicol-1/#the-multi-column-model), which `multiColumn` says it is
-// (LayoutStyleTraits::multiColumn). A record's traits hold the answer (LayoutStyleTraits::establishesContext).
+// flex or grid container, a table, a table cell, a caption, a size query container (PrLayoutBoxStyle::sizeQueries), a
+// box whose continue is not normal (css-overflow-4/#continue), and a multi-column container
+// (css-multicol-1/#the-multi-column-model), which `multiColumn` says it is (LayoutStyleTraits::multiColumn). A record's
+// traits hold the answer (LayoutStyleTraits::establishesContext).
 inline bool layoutStyleEstablishesContext(const PrLayoutBoxStyle& box, bool multiColumn) {
     // The displays whose boxes establish a context, by PrLayoutDisplay.
     constexpr uint32_t kDisplays = 1u << PrLayoutDisplay_FlowRoot | 1u << PrLayoutDisplay_InlineBlock |
@@ -560,7 +563,8 @@ inline bool layoutStyleEstablishesContext(const PrLayoutBoxStyle& box, bool mult
         1u << PrLayoutDisplay_PageMargin | 1u << PrLayoutDisplay_BlockMath | 1u << PrLayoutDisplay_InlineMath;
     static_assert(PrLayoutDisplay_InlineMath < 32, "every display has a bit");
     return (kDisplays >> box.display & 1u) != 0 || box.floating != PrLayoutFloat_None ||
-        layoutPositionIsOutOfFlow(box.position) || layoutIsScrollContainer(box) || box.sizeQueries || multiColumn;
+        layoutPositionIsOutOfFlow(box.position) || layoutIsScrollContainer(box) || box.sizeQueries || multiColumn ||
+        box.continueMode != PrLayoutContinue_Normal;
 }
 
 // Returns true if the box of `node`, whose box group is `box`, establishes a block formatting context for its content
@@ -999,17 +1003,28 @@ constexpr LayoutNodeIndex kLayoutContainerOutside = 0xfffffffeu;
 
 // The bit that names the container of a sticky box (layoutNodeSticks) by the box's node. That container moves the box
 // and what paints in it by the box's sticky offset, and clips nothing. A sticky box that clips its content is also the
-// container of its content, named by its node alone, inside its sticky container. Node indices stay below the bit.
+// container of its content, named by its node alone, inside its sticky container. Node indices stay below both bits.
 constexpr LayoutNodeIndex kLayoutContainerSticky = 0x80000000u;
+
+// The bit that names the container in which the floats of a line-clamp container's block formatting context paint
+// (layoutNodeContainer). It clips them to the line-clamp container's unshaped block-end content edge, and nothing else
+// (css-overflow-4/#line-clamp). It is named by the innermost box around the floats that clips its content, up to the
+// line-clamp container, or else by the line-clamp container, and is inside the container of that box's content.
+constexpr LayoutNodeIndex kLayoutContainerFloats = 0x40000000u;
 
 // Returns true if `container` is the container of a sticky box.
 inline bool layoutContainerIsSticky(LayoutNodeIndex container) {
     return container != kLayoutContainerOutside && (container & kLayoutContainerSticky) != 0;
 }
 
+// Returns true if `container` is the container of the floats of a line-clamp container.
+inline bool layoutContainerIsFloats(LayoutNodeIndex container) {
+    return container != kLayoutContainerOutside && (container & kLayoutContainerFloats) != 0;
+}
+
 // Returns the box of `container`, a container other than the viewport's content or none.
 inline LayoutNodeIndex layoutContainerBox(LayoutNodeIndex container) {
-    return container & ~kLayoutContainerSticky;
+    return container & ~(kLayoutContainerSticky | kLayoutContainerFloats);
 }
 
 // Returns true if the box of `node` clips its content in an axis (layoutClips). Only the block box of an element can
@@ -1034,11 +1049,27 @@ LayoutNodeIndex layoutStickyInlineAround(const LayoutTree* tree, LayoutNodeIndex
 // placements from the box to the viewport (LayoutPlacement), before any transform or scroll.
 PrLayoutVec layoutNodePosition(const LayoutTree* tree, LayoutNodeIndex node);
 
+// Returns the line-clamp container whose floats `container` clips (kLayoutContainerFloats).
+LayoutNodeIndex layoutFloatsClamp(const LayoutTree* tree, LayoutNodeIndex container);
+
+// Returns the clip of the piece `at.piece` of `at.container`, the container of a line-clamp container's floats
+// (kLayoutContainerFloats), whose box's piece is at `offset`: the line-clamp container's block-end content edge, with
+// no bound on any other side, in the line-clamp container's last piece, where its content ends. In its other pieces,
+// which a fragmentation break ends, the clip is unbounded.
+PrLayoutRect layoutFloatsClip(const LayoutTree* tree, LayoutContainerAt at, PrLayoutVec offset);
+
+// Returns true if restyling the box of `node` from the record `was` to `style` may change the container of a float in
+// its subtree, which a line-clamp container clips (kLayoutContainerFloats). Its memo then needs finding again.
+bool layoutStyleChangesFloatsContainer(const LayoutTree* tree, LayoutNodeIndex node, PrLayoutStyleIndex was,
+    PrLayoutStyleIndex style);
+
 // Returns the container that `node` paints in, which clips or moves it. This is the sticky container of a sticky box
-// itself, then that of a sticky inline box around it (layoutStickyInlineAround), and otherwise the nearest box along
-// the placements from the box whose fragment holds `node` that clips its content or sticks. If there is none, it is the
-// content of the viewport, or kLayoutContainerOutside for a fixed box that the viewport holds. A box out of flow
-// therefore escapes the boxes between its holder and its placeholder.
+// itself, then that of a sticky inline box around it (layoutStickyInlineAround), then for a float of a line-clamp
+// container's block formatting context, the container of its floats (kLayoutContainerFloats), unless a box between them
+// sticks or has a layer of its own, and otherwise the nearest box along the placements from the box whose fragment
+// holds `node` that clips its content or sticks. If there is none, it is the content of the viewport, or
+// kLayoutContainerOutside for a fixed box that the viewport holds. A box out of flow therefore escapes the boxes
+// between its holder and its placeholder.
 LayoutNodeIndex layoutNodeContainer(const LayoutTree* tree, LayoutNodeIndex node);
 
 // layoutNodePositioned returns layoutNodePosition and layoutNodeContainer of `node` together, with the piece of the

@@ -1919,6 +1919,36 @@ TEST_CASE("text-align: match-parent takes each parent's direction, among element
     CHECK(page.font("d").textAlign == PrLayoutTextAlign_Right);
 }
 
+TEST_CASE("line-clamp sets continue, max-lines and block-ellipsis, which reach layout") {
+    Page page("<div id=a style='line-clamp: 3'></div><div id=b style='line-clamp: 2 auto \"--\"'></div>"
+        "<div id=c style='line-clamp: none'></div><div id=d style='continue: discard; max-lines: 4'></div>"
+        "<div id=e style='-webkit-line-clamp: 2'></div><div id=f></div>");
+    PrLayoutTree* tree = prCssPresentationTree(page.presentation);
+    PrLayoutBoxStyle a = page.box("a");
+    CHECK(a.continueMode == PrLayoutContinue_Collapse);
+    CHECK(a.maxLines == 3);
+    CHECK(a.maxLinesAuto == 0);
+    CHECK(prLayoutStringText(tree, page.font("a").blockEllipsis) == "\u2026");
+    PrLayoutBoxStyle b = page.box("b");
+    CHECK(b.maxLines == 2);
+    CHECK(b.maxLinesAuto == 1);
+    CHECK(prLayoutStringText(tree, page.font("b").blockEllipsis) == "--");
+    CHECK(page.box("c").continueMode == PrLayoutContinue_Normal);
+    CHECK(page.font("c").blockEllipsis == kPrLayoutStringNone);
+    CHECK(page.box("d").continueMode == PrLayoutContinue_Discard);
+    CHECK(page.box("d").maxLines == 4);
+    // -webkit-legacy clamps only a legacy box.
+    CHECK(page.box("e").continueMode == PrLayoutContinue_Normal);
+    CHECK(page.box("f").continueMode == PrLayoutContinue_Normal);
+}
+
+TEST_CASE("line-clamp shows the lines before the clamp point, which size the box") {
+    Page page("<div id=a style='width: 50px; font: 10px/10px Ahem; line-clamp: 2'>aa bb cc dd ee ff</div>"
+        "<div id=b style='width: 50px; font: 10px/10px Ahem'>aa bb cc dd ee ff</div>");
+    CHECK(prRectHeight(page.bounds("a")) == 20);
+    CHECK(prRectHeight(page.bounds("b")) == 30);
+}
+
 TEST_CASE("the hyphenation properties reach layout, inherited, with their limits clamped") {
     Page page("<div id=a style='hyphens: auto; hyphenate-limit-chars: 6 2 3; hyphenate-limit-lines: 2; "
         "hyphenate-limit-last: always; hyphenate-limit-zone: 8px; hyphenate-character: \"=\"'><span id=in></span></div>"

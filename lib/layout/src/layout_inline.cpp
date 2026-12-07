@@ -9,12 +9,14 @@
 #include "pr/mem.h"
 #include "pr/search.h"
 #include "pr/sort.h"
+#include "pr/text_layout.h"
 #include "pr/unicode_grapheme.h"
 #include "pr/utf8.h"
 
 #include "layout/src/layout_bidi.h"
 #include "layout/src/layout_block.h"
 #include "layout/src/layout_box.h"
+#include "layout/src/layout_clamp.h"
 #include "layout/src/layout_float.h"
 #include "layout/src/layout_intrinsic.h"
 #include "layout/src/layout_justify.h"
@@ -227,6 +229,8 @@ struct LayoutInlineFrame {
     RawArray<bool> clearing;               // by byte: true if a float that clears comes before it
 
     PrTextWordBreaks* PR_NULLABLE words; // the opportunities inside a word that fits no line (breakLine)
+
+    PrTextLayout* PR_NULLABLE ellipsis;  // the block overflow ellipsis of the line being laid out (blockEllipsisOf)
 };
 
 // The frames of inline layout, one for each depth of nesting. Each frame is made the first time a layout reaches its
@@ -309,6 +313,8 @@ void destroyFrame(LayoutInlineFrame* f) {
     f->leafRanges.reset();
     f->maxAdvances.reset();
     f->clearing.reset();
+    prTextLayoutDestroy(f->ellipsis);
+    f->ellipsis = nullptr;
     prTextWordBreaksDestroy(f->words);
     prMemoryFree(f);
 }
@@ -566,8 +572,10 @@ uint32_t breakLine(LayoutState& state, const LayoutInlineShaping& t, LayoutInlin
 
 // Returns true if `last`, a block container's hyphenate-limit-last, keeps the line before a break into the next
 // fragmentainer of `kind` from ending in a hyphen. Pages are not laid out as spreads, so every page break is taken as a
-// spread break.
+// spread break. A clamp point is no such break: the line before it ends with the block overflow ellipsis.
 bool hyphenStopsBefore(PrLayoutHyphenateLast last, LayoutFragmentainerKind kind) {
+    if (kind == LayoutFragmentainerKind_Clamp)
+        return false;
     if (kind == LayoutFragmentainerKind_Column)
         return last >= PrLayoutHyphenateLast_Column;
     return last >= PrLayoutHyphenateLast_Spread;
@@ -1170,6 +1178,11 @@ struct LinePlace {
     PrLayoutUnit indent;
     PrLayoutTextAlign align;
     uint32_t container;     // the block container of the line
+
+    // How far the block overflow ellipsis that ends the line advances, in px, which its frame's `ellipsis` holds, or
+    // zero for none (blockEllipsisOf).
+    float ellipsis = 0;
+    bool noHyphen = false;  // it ends at a hyphenation opportunity with no hyphen, cut there for the ellipsis
 };
 
 // Resolves the levels of the bytes [start, end) of the line, in a paragraph at level `paragraph`, into `lineLevels` of
@@ -1521,6 +1534,193 @@ PR_NOINLINE bool ellipsize(LayoutState& state, const LayoutInlineFrame& f, const
     return e.shown && placeEllipsis(state, f, t, e, place.container, mark, mode);
 }
 
+// Sets the block overflow ellipsis of the block container styled by `style` in the frame's `ellipsis`
+// (css-overflow-4/#block-ellipsis): its string, in the container's font, as one paragraph of the container's direction.
+// Returns how far it advances in px, or zero if the container shows none.
+PR_NOINLINE float blockEllipsisOf(LayoutState& state, LayoutInlineFrame& f, PrLayoutStyleIndex style) {
+    const PrLayoutFontStyle& font = layoutFontStyle(state.styles, style);
+    PrLayoutString string = font.blockEllipsis;
+    PrTextFont* PR_NULLABLE textFont = layoutFontFaces(state.styles, style).font;
+    if (string == kPrLayoutStringNone || textFont == nullptr || state.styles->shaper == nullptr)
+        return 0;
+    if (f.ellipsis == nullptr)
+        f.ellipsis = prTextLayoutCreate();
+    PrTextLayoutDesc desc{
+        .text = layoutStylesString(state.styles, string),
+        .font = textFont,
+        .shaper = state.styles->shaper,
+        .direction = layoutUsedMode(font).direction,
+    };
+    prTextLayoutSet(f.ellipsis, &desc);
+    if (prTextLayoutLineCount(f.ellipsis) == 0)
+        return 0;
+    return prTextLayoutLine(f.ellipsis, 0).width;
+}
+
+// Where the line that ends with the block overflow ellipsis ends (ellipsisEnd).
+struct EllipsisEnd {
+    uint32_t end;
+    bool hyphen;    // true if it ends at a hyphenation opportunity, with its hyphen
+};
+
+// Returns where the line from `start` to `end` ends to leave `room` px for the block overflow ellipsis after it: at the
+// last soft wrap opportunity at which its content fits beside the ellipsis (css-overflow-4/#block-ellipsis), less the
+// white space that collapses or hangs at the end. A hyphenation opportunity is one, unless the hyphenation of the frame
+// allows no hyphen, and the line then ends with its hyphen. The line's start is one if white space that starts the line
+// leaves its opportunity there (LayoutInlineShaping::lineSpaces), but not if the line starts after a soft wrap, at an
+// opportunity of the line before. If none fits, every typographic character unit is an opportunity, whatever prohibits
+// a break there, and the line ends after the last that fits, with no hyphen, or at `start` if none does: the ellipsis
+// then displaces all of the line's content. The soft wrap opportunities are searched by halves, as the content grows
+// with each, but for the hyphen that one may add, and the character units in order up to the first that does not fit.
+PR_NOINLINE EllipsisEnd ellipsisEnd(const LayoutInlineShaping& t, const LayoutInlineFrame& f, uint32_t start,
+        uint32_t end, float room) {
+    bool hyphens = !f.hyphenation.noHyphen;
+    auto opportunity = [&](uint32_t at) {
+        return at == end || t.info.breaks[at] != PrUnicodeLineBreak_Prohibited || (hyphens && endsHyphenated(t, at));
+    };
+    // The last opportunity at or before `at`, or `start` if none comes after it. The line's end is one.
+    auto opportunityAt = [&](uint32_t at) {
+        while (at > start && !opportunity(at))
+            --at;
+        return at;
+    };
+    auto fits = [&](uint32_t at, bool hyphen) {
+        while (at > start && (t.spaces.data[at - 1] & (PrTextSpaceFlag_Collapsible | PrTextSpaceFlag_Hangs)) != 0)
+            --at;
+        PrTextShapingLine line{.start = start, .end = at, .positions = f.position.data, .noHyphen = !hyphen};
+        return prTextShapingLineWidth(t.shaped, &line) <= room + kPrTextLineFitTolerance;
+    };
+    uint32_t found = start;
+    uint32_t lo = start + 1;
+    uint32_t hi = end;
+    while (lo <= hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        uint32_t at = opportunityAt(mid);
+        if (at == start) {
+            lo = mid + 1;
+        } else if (fits(at, hyphens)) {
+            found = at;
+            lo = mid + 1;
+        } else {
+            hi = at - 1;
+        }
+    }
+    if (found != start)
+        return EllipsisEnd{found, hyphens && endsHyphenated(t, found)};
+    const RawArray<uint32_t>& spaces = t.lineSpaces;
+    uint32_t space = partitionPoint(0, spaces.count, [&](uint32_t i) { return spaces.data[i] < start; });
+    if (space < spaces.count && spaces.data[space] == start)
+        return EllipsisEnd{start, false};
+    PrStringView text{t.text.data, t.text.count};
+    for (uint32_t at = start; at < end;) {
+        uint32_t next = uint32_t(prUnicodeGraphemeNext(text, at));
+        next = next < end ? next : end;
+        if (!fits(next, false))
+            break;
+        found = next;
+        at = next;
+    }
+    return EllipsisEnd{found, false};
+}
+
+// Makes the text fragment of the block overflow ellipsis set in the frame's `ellipsis`, which ends the line of the
+// frame, at `x` along the line from its baseline, on the root baseline of the block container styled by `style`. The
+// fragment's node is the last text that the line shows, so a hit on the ellipsis reaches that text, or if it shows
+// none, the last atomic inline, inline box or forced break that the line holds. If it holds none of them, the ellipsis
+// displaced all of its content, and the node is the first text, atomic inline, inline box or forced break that it
+// displaced.
+PR_NOINLINE void placeBlockEllipsis(LayoutState& state, LayoutInlineFrame& f, const LayoutInlineShaping& t,
+        PrLayoutStyleIndex style, PrLayoutUnit x, LayoutMode mode) {
+    auto shows = [&](LayoutInlineItemKind kind) {
+        return kind == LayoutInlineItemKind_Open || kind == LayoutInlineItemKind_Close ||
+            kind == LayoutInlineItemKind_Atomic || kind == LayoutInlineItemKind_Break;
+    };
+    // The item, and for text where the text that the line shows ends.
+    LayoutItemIndex target = kNoItem;
+    uint32_t to = 0;
+    LayoutItemIndex other = kNoItem;
+    for (uint32_t i = 0; i < f.line.items.count; ++i) {
+        const LayoutLineItem& on = f.line.items.data[i];
+        LayoutInlineItemKind kind = t.items.data[on.item].kind;
+        if (kind == LayoutInlineItemKind_Text && on.to > on.from) {
+            target = on.item;
+            to = on.to;
+        } else if (shows(kind)) {
+            other = on.item;
+        }
+    }
+    target = target != kNoItem ? target : other;
+    for (uint32_t i = f.line.next.item; target == kNoItem && i < t.items.count; ++i) {
+        const LayoutInlineItem& displaced = t.items.data[i];
+        if (displaced.kind == LayoutInlineItemKind_Text && displaced.end > displaced.start &&
+                displaced.end > f.line.next.byte) {
+            target = i;
+            to = displaced.start > f.line.next.byte ? displaced.start : f.line.next.byte;
+        } else if (shows(displaced.kind)) {
+            target = i;
+        }
+    }
+    if (target == kNoItem || f.ellipsis == nullptr)
+        return;
+    const PrTextLayout* layout = f.ellipsis;
+    const LayoutFontFaces& faces = layoutFontFaces(state.styles, style);
+    PrLayoutAlignmentBaseline dominant = layoutDominantBaseline(layoutFontStyle(state.styles, style));
+    PrLayoutUnit offset = layoutFaceBaseline(faces.first, dominant);
+    PrLayoutUnit lo = -faces.first.ascent - offset;
+    PrLayoutUnit hi = faces.first.descent - offset;
+    float across = prLayoutUnitToPx(-offset - lo);
+    PrTextLayoutLine line = prTextLayoutLine(layout, 0);
+    // The fonts of the runs, each once, and the ranges of the glyphs in each.
+    RawArray<const PrFont*>& fonts = f.leafFonts;
+    RawArray<LayoutFragmentFontRange>& ranges = f.leafRanges;
+    fonts.clear();
+    ranges.clear();
+    uint32_t glyphCount = 0;
+    float size = prLayoutUnitToPx(faces.size);
+    for (uint32_t r = 0; r < prTextLayoutRunCount(layout); ++r) {
+        PrFontGlyphRun run = prTextLayoutRun(layout, r);
+        if (run.glyphCount == 0)
+            continue;
+        size = run.size;
+        uint32_t font = fonts.find(run.font);
+        if (font == kArrayMissing) {
+            font = fonts.count;
+            fonts.push(run.font);
+        }
+        glyphCount += run.glyphCount;
+        if (ranges.count != 0 && ranges.last().font == font)
+            ranges.last().glyphEnd = glyphCount;
+        else
+            ranges.push(LayoutFragmentFontRange{font, glyphCount, 1});
+    }
+    if (glyphCount == 0)
+        return;
+    const LayoutInlineItem& item = t.items.data[target];
+    LayoutFragment* text = layoutFragmentCreateText(item.node, size, fonts.data, uint16_t(fonts.count), ranges.data,
+        uint16_t(ranges.count), glyphCount, 1);
+    ++state.stats->textFragmentsMade;
+    state.stats->textFragmentBytes += layoutFragmentTextBytes(fonts.count, ranges.count, glyphCount, 1);
+    text->turn = turnOf(mode, false);
+    text->flags |= LayoutFragmentFlag_Ellipsing | LayoutFragmentFlag_BlockEllipsis;
+    uint32_t k = 0;
+    for (uint32_t r = 0; r < prTextLayoutRunCount(layout); ++r) {
+        PrFontGlyphRun run = prTextLayoutRun(layout, r);
+        for (uint32_t g = 0; g < run.glyphCount; ++g) {
+            PrVec2 at = run.glyphs[g].position;
+            text->text.glyphs[k++] =
+                PrFontGlyph{run.glyphs[g].id, PrVec2{at.x - line.left, across + at.y - line.baseline}};
+        }
+    }
+    // It covers none of its node's text: the range ends where the text shown ends, or is empty for an element.
+    uint32_t source = item.kind == LayoutInlineItemKind_Text ? sourceEnd(state, t, item, to) : 0;
+    text->text.end = source;
+    layoutFragmentTextStops(text)[0] = LayoutCaretStop{source, 0};
+    text->text.stopCount = 1;
+    PrLayoutUnit advance = prLayoutUnitFromPxCeil(line.width);
+    text->extent = layoutPhysicalSize(mode, LayoutLogicalSize{advance, hi - lo});
+    state.scratch->children.push(LayoutLogicalChild{text, LayoutLogicalOffset{x, lo}});
+}
+
 // Appends the line from `at` to `end` to the children being built, and advances `at` past it. The children of the line
 // are the parts of its inline boxes, its text fragments and its atomic inlines, each at its aligned baseline. They are
 // placed from the line-left edge of the line in visual order (css-writing-modes-4/#bidi-algo, UAX9 L1 and L2), and then
@@ -1541,11 +1741,16 @@ LineBuilt buildLine(LayoutState& state, LayoutInlineFrame& f, const LayoutInline
         uint32_t end, LayoutLineExtent strut, const LinePlace& place, const LayoutSpace& space, bool phantom) {
     LayoutLineAligner& aligner = f.aligner;
     bool byShift = !phantom && layoutAlignsByShift(aligner);
+    // A line whose content the block overflow ellipsis displaced entirely is as tall as the strut of the root inline
+    // box, whatever boxes stay open around it (css-overflow-4/#block-ellipsis).
+    bool displaced = place.ellipsis > 0 && end == at.byte;
     LayoutLineExtent extent = byShift || phantom ? strut : alignLine(state, f, t, at, end, strut);
+    if (displaced)
+        extent = strut;
     LayoutLineStart next = collectLine(t, f, at, end);
     const LayoutLineContent& line = f.line;
     auto take = [&](LayoutItemIndex item, LayoutLineExtent own) {
-        if (!byShift)
+        if (!byShift || displaced)
             return;
         PrLayoutUnit shift = aligner.align.data[item].shift;
         layoutLineExtend(extent, LayoutLineExtent{own.above - shift, own.below + shift});
@@ -1574,7 +1779,7 @@ LineBuilt buildLine(LayoutState& state, LayoutInlineFrame& f, const LayoutInline
     uint32_t split = startAligned ? UINT32_MAX : hang;
     // A line that ends at a hyphenation opportunity sets its hyphen (PrTextShapedHyphen) in a leaf of its own, after
     // the leaves of its last text item, empty of bytes at the opportunity.
-    const PrTextShapedHyphen* hyphen = end > line.from.byte ? prTextShapingHyphenAt(&t.info, end) : nullptr;
+    const PrTextShapedHyphen* hyphen = end > line.from.byte && !place.noHyphen ? prTextShapingHyphenAt(&t.info, end) : nullptr;
 
     // Builds the leaves and boxes in the order of the text. The boxes still open from the previous line continue on
     // this one.
@@ -1833,6 +2038,12 @@ LineBuilt buildLine(LayoutState& state, LayoutInlineFrame& f, const LayoutInline
         bool soft = !isFinal(t, f.segment, line.from.byte, end) && !endsForced(t, end);
         used = soft ? before : layoutUnitMax(before, layoutUnitMin(width - always, room));
     }
+    // The block overflow ellipsis follows the content, past the white space that would hang.
+    PrLayoutUnit ellipsisAdvance = kLayoutUnitZero;
+    if (place.ellipsis > 0) {
+        ellipsisAdvance = prLayoutUnitFromPxCeil(place.ellipsis);
+        used = width - hanging + ellipsisAdvance;
+    }
     PrLayoutUnit free = layoutUnitMax(kLayoutUnitZero, room - used);
     LineShares shares{};
     if (align == PrLayoutTextAlign_Justify) {
@@ -1984,15 +2195,18 @@ LineBuilt buildLine(LayoutState& state, LayoutInlineFrame& f, const LayoutInline
     }
 
     // If a line overflows a box whose text-overflow is ellipsis, the line keeps its content. The ellipsis shows in
-    // place of the content that does not fit before it.
-    bool ellipsed = used > room && !phantom && ellipsize(state, f, t, line.from.byte, end, place, mark, space.mode);
+    // place of the content that does not fit before it. A line that ends with the block overflow ellipsis has no other.
+    bool ellipsed = used > room && !phantom && place.ellipsis == 0 &&
+        ellipsize(state, f, t, line.from.byte, end, place, mark, space.mode);
 
     // The content goes where the alignment puts it from its start edge, past the indent. The white space that hangs
     // goes past its end, which is on the right in an ltr paragraph and on the left in an rtl paragraph, where L1 put
     // it.
     PrLayoutUnit start = alignOffset(align, direction, free);
     PrLayoutUnit offset = direction == PrTextDirection_Ltr ? place.indent + start : place.size - place.indent - start - x;
-    built.phantom = !content;
+    // A line that ends with the block overflow ellipsis holds the ellipsis, and a strut if the ellipsis displaced all
+    // of its content (css-overflow-4/#block-ellipsis).
+    built.phantom = !content && place.ellipsis == 0;
     if (built.phantom)
         extent = LayoutLineExtent{};
     // The children were placed relative to the baseline, which is now known, and from the start of the line.
@@ -2027,6 +2241,15 @@ LineBuilt buildLine(LayoutState& state, LayoutInlineFrame& f, const LayoutInline
     // Without bidi, the children are already in tree order.
     if (t.bidi)
         treeOrder(state.styles, f, mark, children);
+    // The block overflow ellipsis comes last, at the end of the content: on the right of an ltr paragraph and on the
+    // left of an rtl one, where the white space that hangs is.
+    if (place.ellipsis > 0) {
+        PrLayoutUnit after = direction == PrTextDirection_Ltr ? x - hanging : hanging - ellipsisAdvance;
+        uint32_t before = children.count;
+        placeBlockEllipsis(state, f, t, layoutTreeNode(state.tree, place.container).style, after + offset, space.mode);
+        if (children.count != before)
+            children.last().offset.blockOffset += extent.above;
+    }
     LayoutLogicalSize size{place.size, blockSize};
     state.stats->lineChildrenMade += children.count - mark;
     LayoutFragment* fragment = layoutFragmentBuild(children, mark, LayoutFragmentKind_Line, kPrLayoutNodeNone, frame, size);
@@ -2064,8 +2287,9 @@ LayoutExclusion placeFloat(LayoutState& state, const LayoutInlineFrame& f, Layou
     PrLayoutUnit end = fragmentainer->end;
     LayoutBreakSide side = LayoutBreakSide_Any;
     bool forced = placed.top < end && layoutFloatForcesBreak(state.tree, node, fragmentainer->kind, &side);
-    bool whole = placed.top < end && placed.bottom > end && (layoutIsMonolithic(state.tree, node, space.mode) ||
-        layoutAvoidsBreakInside(state.tree, node, fragmentainer->kind));
+    bool whole = placed.top < end && placed.bottom > end && fragmentainer->kind != LayoutFragmentainerKind_Clamp &&
+        (layoutIsMonolithic(state.tree, node, space.mode) ||
+            layoutAvoidsBreakInside(state.tree, node, fragmentainer->kind));
     if (!forced && !whole)
         return placed;
     if (whole)
@@ -2103,6 +2327,9 @@ bool breakFloat(LayoutState& state, LayoutAtomic& atomic, const LayoutExclusion&
         exclusions.broken.push(LayoutBrokenFloat{exclusionIndex(bfc, placed), token});
         return true;
     }
+    // A float in a line-clamp container stays whole (css-overflow-4/#line-clamp-containers).
+    if (fragmentainer->kind == LayoutFragmentainerKind_Clamp)
+        return false;
     bool atTop = bfc.atTop && placed.top == bfc.top;
     if (borderTop >= fragmentainer->end || layoutIsMonolithic(state.tree, node, space.mode))
         return false;
@@ -2200,20 +2427,34 @@ struct LineFit {
     PrLayoutUnit y;
     LayoutSpan span;
     uint32_t end;
+
+    // True if the line ends with the block overflow ellipsis, which kept it where it is (ClampEllipsis).
+    bool ellipsis;
+};
+
+// The line that a clamp ends with the block overflow ellipsis: the block offset in the context of the line, and the
+// style of the container whose ellipsis it is. If a line that starts at that offset, or that moves down below floats to
+// it, is too wide for the space beside the floats where it starts, but the ellipsis alone is not, it is that line, and
+// it stays where it starts: the ellipsis displaces as much of its content as it must (css-overflow-4/#block-ellipsis).
+struct ClampEllipsis {
+    PrLayoutUnit at;
+    PrLayoutStyleIndex style;
 };
 
 // Finds where the line from `at`, whose content starts `indent` along it, goes at or below `y`. The line breaks in the
 // space beside the floats at its block offset, at first over the height of the strut. A float placed on the line
 // narrows that space. A line that turns out taller, or that fits nowhere, breaks again. The floats of the frame record
-// the floats that the line places beside it and after it.
+// the floats that the line places beside it and after it. A line that moves down keeps the floats it placed above. A
+// line that `ellipsis` names stays where the block overflow ellipsis fits beside the floats.
 LineFit fitLine(LayoutState& state, LayoutInlineFrame& f, const LayoutInlineShaping& t, LayoutLineStart at,
-        PrLayoutUnit indent, PrLayoutUnit y, LayoutLineExtent strut, const LayoutSpace& space, const LayoutInlineBfc& bfc) {
+        PrLayoutUnit indent, PrLayoutUnit y, LayoutLineExtent strut, const LayoutSpace& space, const LayoutInlineBfc& bfc,
+        const ClampEllipsis* PR_NULLABLE ellipsis) {
     LayoutExclusions& exclusions = *bfc.containing.exclusions;
     LayoutExclusionMark mark = exclusions.mark;
     LayoutInlineFloats& floats = f.floats;
     floats.forced.clear();
     PrLayoutUnit h = strut.above + strut.below;
-    LineFit fit{y, LayoutSpan{}, at.byte};
+    LineFit fit{y, LayoutSpan{}, at.byte, false};
     // Every retry makes progress: the line moves down, turns out taller, or defers more of the floats it placed. None
     // of these is ever undone, and the floats that the line meets bound each of them.
     PrLayoutUnit triedY = fit.y;
@@ -2247,12 +2488,18 @@ LineFit fitLine(LayoutState& state, LayoutInlineFrame& f, const LayoutInlineShap
         float width = prLayoutUnitToPx(fit.span.right - fit.span.left) - indentPx;
         float piece = fit.span.free ? 0 : widthOf(t, f, at.byte, fit.end, originOf(fit.span, space, bfc) + indentPx);
         if (!fit.span.free && piece > width + kPrTextLineFitTolerance) {
+            float needed = prF32Max(0, piece + indentPx - kPrTextLineFitTolerance);
+            PrLayoutUnit below = layoutExclusionsFirstFit(bfc.containing, fit.y, h, prLayoutUnitFromPxCeil(needed)).y;
+            if (ellipsis != nullptr && (fit.y == ellipsis->at || below == ellipsis->at) &&
+                    blockEllipsisOf(state, f, ellipsis->style) <= width + kPrTextLineFitTolerance) {
+                fit.ellipsis = true;
+                return fit;
+            }
             for (uint32_t i = 0; i < floats.onLine.count; ++i)
                 pushFloat(state, f, floats.onLine.data[i].item, floats.onLine.data[i].box, space, bfc);
             floats.onLine.clear();
             mark = exclusions.mark;
-            float needed = prF32Max(0, piece + indentPx - kPrTextLineFitTolerance);
-            fit.y = layoutExclusionsFirstFit(bfc.containing, fit.y, h, prLayoutUnitFromPxCeil(needed)).y;
+            fit.y = below;
             continue;
         }
         // A line taller than the space it was broken in breaks again in the space over its full height, if that space
@@ -2431,6 +2678,16 @@ LayoutInlineResult layoutLines(LayoutState& state, LayoutInlineFrame& f, const L
     f.lineCollected = false;
     if (f.words != nullptr)
         prTextWordBreaksClear(f.words);
+    // In the layout of a line-clamp container's content up to its clamp point, the line just before the clamp point
+    // ends with the block overflow ellipsis, after which the content ends (layout_clamp.h).
+    LayoutClamp* PR_NULLABLE clamp = bfc.containing.exclusions->clamp;
+    bool ellipsized = false;
+    // Only the lines of the container that holds the line before the clamp point end with the ellipsis.
+    bool holdsEllipsis = clamp != nullptr && clamp->ellipsisContainer == container;
+    PrLayoutUnit ellipsisAt = holdsEllipsis ? clamp->ellipsisAt : kLayoutOffsetNone;
+    ClampEllipsis clampEllipsis{.at = ellipsisAt, .style = containerStyle};
+    const ClampEllipsis* PR_NULLABLE ellipsisLine = clampEllipsis.at != kLayoutOffsetNone ? &clampEllipsis : nullptr;
+
     // Lays out the line from `at` with the frame `lf` and the shaping `lt`, beside the strut `ls`.
     auto layLine = [&](LayoutInlineFrame& lf, const LayoutInlineShaping& lt, const LineStrut& ls) {
         LayoutLineStart lineFrom = at;
@@ -2444,14 +2701,38 @@ LayoutInlineResult layoutLines(LayoutState& state, LayoutInlineFrame& f, const L
         PrLayoutUnit strutHeight = lineStrut.above + lineStrut.below;
         bool lastHere = hyphenBeforeBreak && y + strutHeight + strutHeight > bfc.limit;
         h.noHyphen = lastHere || (h.limit != 255 && hyphenated >= h.limit);
-        LineFit fit = fitLine(state, lf, lt, at, lineIndent, y, lineStrut, space, bfc);
+        const ClampEllipsis* PR_NULLABLE lineEllipsis = ellipsized ? nullptr : ellipsisLine;
+        LineFit fit = fitLine(state, lf, lt, at, lineIndent, y, lineStrut, space, bfc, lineEllipsis);
         hyphenated = endsHyphenated(lt, fit.end) ? (hyphenated < 255 ? hyphenated + 1 : 255) : 0;
         PrLayoutUnit lineSize = fit.span.right - fit.span.left;
         LayoutLogicalOffset lineAt{
             layoutInlineStartFromLeft(bfc.containing, space.mode.direction, fit.span.left, lineSize), fit.y - bfc.top,
         };
+        float ellipsis = 0;
+        bool noHyphen = false;
+        // Only one line ends with the ellipsis, even if the ellipsis displaced all of its content and the next line
+        // starts where it does.
+        if (ellipsisAt != kLayoutOffsetNone && (fit.ellipsis || fit.y == ellipsisAt) && !ellipsized) {
+            ellipsis = blockEllipsisOf(state, lf, containerStyle);
+            if (ellipsis > 0) {
+                EllipsisEnd cut = ellipsisEnd(lt, lf, at.byte, fit.end, prLayoutUnitToPx(lineSize - lineIndent) - ellipsis);
+                fit.end = cut.end;
+                noHyphen = !cut.hyphen;
+            }
+            ellipsized = true;
+            clamp->ellipsized = true;
+            state.readsClamp = true;
+        }
         bool lastLike = isFinal(lt, segment, at.byte, fit.end) || endsForced(lt, fit.end);
-        LinePlace place{lineAt, lineSize, lineIndent, lastLike ? lastAlignOf(font) : font.textAlign, container};
+        LinePlace place{
+            .at = lineAt,
+            .size = lineSize,
+            .indent = lineIndent,
+            .align = lastLike ? lastAlignOf(font) : font.textAlign,
+            .container = container,
+            .ellipsis = ellipsis,
+            .noHyphen = noHyphen,
+        };
         LineBuilt built = buildLine(state, lf, lt, at, fit.end, lineStrut, place, space, !content);
         PrLayoutUnit blockSize = built.extent.above + built.extent.below;
         if (!built.phantom) {
@@ -2481,8 +2762,9 @@ LayoutInlineResult layoutLines(LayoutState& state, LayoutInlineFrame& f, const L
         }
         afterForced = endsForced(lt, fit.end);
         ++lines;
-        // Each line takes at least one byte or item, and the last line takes every remaining item.
-        PR_ASSERT(at.byte > lineFrom.byte || at.item > lineFrom.item);
+        // Each line takes at least one byte or item, and the last line takes every remaining item. The line that ends
+        // with the block overflow ellipsis takes none if the ellipsis displaced all of its content.
+        PR_ASSERT(at.byte > lineFrom.byte || at.item > lineFrom.item || ellipsized);
     };
     // The first formatted line of the container is laid out in the records of that line
     // (prLayoutNodeSetFirstLineStyle), from the context's shaping in them, with a frame of its own. Its fonts may break
@@ -2519,15 +2801,24 @@ LayoutInlineResult layoutLines(LayoutState& state, LayoutInlineFrame& f, const L
         releaseAtomics(lf);
         leaveFrame(state.scratch);
     }
+    // The content ends after the line that ends with the block overflow ellipsis.
+    auto clampEnds = [&]() {
+        if (!ellipsized)
+            return false;
+        result.broken = true;
+        result.breakAt = at;
+        return true;
+    };
     // Lines continue while items remain. The items after a forced break at the end of the text go on a line of their
     // own. In a fragmentation context, a line that ends past the fragmentainer goes to the next one, unless nothing
     // comes before it there. A break leaves at least `orphans` lines before it, and at least `widows` after it if that
     // leaves the orphans: the lines after the one that ends past the fragmentainer are laid out, as far as the widows
-    // need, to count them.
+    // need, to count them. Only a clamp, which is a fragmentation context, ends a line with the block overflow
+    // ellipsis.
     if (bfc.limit == kLayoutOffsetNone) {
         while (lines == 0 || at.byte < segment.byteEnd || at.item < segment.itemEnd)
             layLine(f, t, strut);
-    } else {
+    } else if (!clampEnds()) {
         RawArray<LayoutLogicalChild>& placedLines = state.scratch->children;
         uint32_t firstMark = placedLines.count;
         LayoutExclusions& exclusions = *bfc.containing.exclusions;
@@ -2548,6 +2839,8 @@ LayoutInlineResult layoutLines(LayoutState& state, LayoutInlineFrame& f, const L
             LineState line{placedLines.count, f.floats.anchors.count, exclusions.mark, at, y, result};
             history.push(line);
             layLine(f, t, strut);
+            if (clampEnds())
+                break;
             if (y <= bfc.limit || (here == 0 && bfc.atTop)) {
                 ++here;
                 continue;
@@ -2895,9 +3188,9 @@ LayoutInlineResult layoutInlineSegment(LayoutState& state, LayoutInlineRun& run,
     const LayoutInlineShaping& t = *run.shaping;
     LayoutInlineFrame& f = *run.frame;
     RawArray<LayoutLogicalChild>& children = state.scratch->children;
-    // Lines in the records of the first formatted line are laid out every time.
+    // Lines in the records of the first formatted line are laid out every time, and so are lines up to a clamp point.
     bool reuses = bfc.reuses && state.reuse && t.collected != 0 && t.firstLine == nullptr &&
-        bfc.limit == kLayoutOffsetNone && bfc.resume == nullptr;
+        bfc.limit == kLayoutOffsetNone && bfc.resume == nullptr && bfc.containing.exclusions->clamp == nullptr;
     PR_ASSERT(!bfc.reuses || (bfc.topFinal && bfc.mayResolve));
     LayoutNodeIndex first = t.nodes.data[0];
     if (const LayoutLineRecord* kept = reuses ? layoutCacheFindLines(state.tree->cache, first) : nullptr;

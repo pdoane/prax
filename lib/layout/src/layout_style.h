@@ -180,6 +180,10 @@ struct LayoutStyles {
     uint32_t stickyGroups;
     uint32_t wholeTableParts;
 
+    // The number of live box groups whose continue is not normal. A tree with none pays nothing to find the floats that
+    // a line-clamp container clips (kLayoutContainerFloats).
+    uint32_t clampGroups;
+
     // The number of live box groups whose display is a page-margin box. A tree with none pays nothing to tell a change
     // in a margin box from a change in its parent's content.
     uint32_t pageMarginGroups;

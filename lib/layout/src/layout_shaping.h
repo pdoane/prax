@@ -163,6 +163,11 @@ struct LayoutInlineShaping {
     RawArray<LayoutInlineSegment> segments; // at least one, in order
     RawArray<PrTextSpaceFlags> spaces;      // by byte
 
+    // In order: the offsets in the collapsed text at which collapsible white space that may wrap starts a line, at the
+    // start of a segment or after a forced break. Phase 1 drops that white space, rather than the start of the line
+    // removing it in phase 2 (css-text-4/#white-space-phase-2), but the soft wrap opportunity after it is on the line.
+    RawArray<uint32_t> lineSpaces;
+
     // By byte: the offset in its node's text of the character that the byte was collected from, which queries and
     // painting map positions in the text through. A space that white space collapsing kept stands for the first space
     // of its run, and each byte that a text-transform made stands for the character it replaced. A byte that no text
