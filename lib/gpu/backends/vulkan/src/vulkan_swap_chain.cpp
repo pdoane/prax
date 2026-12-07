@@ -149,9 +149,11 @@ void chooseFormat(VulkanDevice* d, VulkanSwapChain* s, PrGpuSwapChainIntent inte
         VkColorSpaceKHR space;
         PrColorSpace reported;
     };
+    // HDR and wide gamut present HDR10, which a display in HDR mode shows without conversion, or linear scRGB where the
+    // surface takes no HDR10, as the Direct3D 12 backend chooses, so that the two show a frame alike.
     const Choice hdr[] = {
-        {VK_FORMAT_R16G16B16A16_SFLOAT, VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT, PrColorSpace_SrgbLinear},
         {VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT, PrColorSpace_Rec2100Pq},
+        {VK_FORMAT_R16G16B16A16_SFLOAT, VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT, PrColorSpace_SrgbLinear},
     };
     const Choice sdr[] = {
         {VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, PrColorSpace_Srgb},
