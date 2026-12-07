@@ -16,5 +16,9 @@ else()
 endif()
 
 add_executable(consumer consumer.cpp)
-target_link_libraries(consumer PRIVATE prax::draw prax::text prax::text_select prax::font prax::font_select
+target_link_libraries(consumer PRIVATE prax::core prax::draw prax::text prax::text_select prax::font prax::font_select
                                        prax::html_js)
+
+# A resource of the consumer's own, staged as Prax's programs' are, which the program reads back.
+pr_resources(consumer ${CMAKE_CURRENT_SOURCE_DIR}/resource.txt@package/resource.txt)
+pr_stage_resources()
