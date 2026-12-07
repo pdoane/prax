@@ -346,7 +346,7 @@ struct CssMatchedStyle {
     CssViewport viewport;           // the viewport, whose extent is compared if the style read it
     bool readsViewport;
     bool root;
-    bool parentItems;                 // true if the parent's children are items (CssComputedStyle::childrenAreItems)
+    CssStyleFlags parentItems;        // the parent's flags of CssStyleFlag_Items
     CssLegacyItems parentLegacyItems; // the parent's CssComputedStyle::legacyItems
     CssPseudo pseudo;                 // what the style is of, which decides some computed values, such as content's
 
@@ -387,12 +387,11 @@ struct CssCachedGroup {
     const CssCustomProperties* PR_NULLABLE custom;
 
     // What computing the group read beyond its key, and what it left in the cascade's state, which a hit replays.
-    const CssStyleValues* PR_NULLABLE parentValues; // the parent's group of the same kind, read if `inheritsReset`
+    const CssStyleValues* PR_NULLABLE parentValues; // the parent's group of the same kind, read if InheritsReset
     CssViewport viewport;                           // the viewport, whose extent is compared if `readsViewport`
     CssFontBases font;                              // the bases of font-relative lengths once the group is computed
     CssFontBases root;                              // the bases of root-relative lengths once the group is computed
-    bool inheritsReset;                             // a property that does not inherit took the parent's value
-    bool staticInline;                              // CssCascadeScratch::staticInline once the group is computed
+    CssStyleFlags flags;                            // CssCascadeScratch::flags that computing the group set
     bool readsViewport;                             // a value resolved a length relative to the viewport's extent
     bool readsFont;                                 // a value resolved a length relative to the element's font
     bool readsMetrics;                              // a value read a font's metrics, so the group is not reused
@@ -459,9 +458,8 @@ struct CssCascadeScratch {
     // The element being styled, or the originating element of the pseudo-element being styled, whose attributes attr()
     // reads.
     const PrDomElement* PR_NULLABLE element;
-    bool inheritsReset;             // true if the style uses the parent's value of a property that does not inherit
     uint16_t passThrough;           // the inherited groups that the style takes from its parent with no declaration
-    bool staticInline;              // true if the element is out of flow and was blockified from an inline-level box
+    CssStyleFlags flags;            // the style's flags that its groups decide (CssStyleFlag_Groups)
 
     // True if a style computed since the scratch last forgot the tree resolved a length relative to the viewport.
     bool readsViewport;
