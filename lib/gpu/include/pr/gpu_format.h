@@ -194,6 +194,17 @@ enum {
     PrGpuFormat_Astc12x12Srgb,
     PrGpuFormat_Astc12x12Hdr,
 
+    // Planar formats of Y'CbCr, named as their channels sample: G is luma, and B and R are Cb and Cr. A 4:2:0 texture
+    // has a plane of luma, and planes of chroma at half its width and height, rounded up: one of Cb and Cr interleaved
+    // (biplanar), or one of Cb and one of Cr (triplanar). Shaders read the texture only through the textures of its
+    // planes (prGpuTexturePlane), each in the format of its plane (prGpuFormatPlane), and uploads write a plane
+    // (PrGpuTextureRegion::plane). A block is two by two texels, whose luma and chroma samples are its bytes. A texture
+    // of a planar format is 2D, of one level and one sample, and only sampled.
+    PrGpuFormat_Gbr8Biplanar420, // planes of R8 and Rg8
+    PrGpuFormat_Gbr10Biplanar420, // planes of R16 and Rg16, each 10-bit value in the high bits of 16
+    PrGpuFormat_Gbr16Biplanar420, // planes of R16 and Rg16
+    PrGpuFormat_Gbr8Triplanar420, // planes of R8, R8 and R8
+
     PrGpuFormat_Count,
 };
 typedef uint8_t PrGpuFormat;
