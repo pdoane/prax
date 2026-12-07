@@ -131,6 +131,41 @@ double timeOffsetOf(const PrIsobmffTrack& track, uint32_t movieTimescale) {
     return double(empty) / movieTimescale;
 }
 
+// Returns how a track's frames display by its matrix (iso-14496-12 6.2.2): transposed if the matrix swaps the axes,
+// then mirrored along each axis that it flips. A quarter turn clockwise, as a phone's portrait video has, is a
+// transpose mirrored left to right, as EXIF's orientation 6 is.
+PrTextureOrientationFlags orientationOf(const int32_t (&matrix)[9]) {
+    int64_t a = matrix[0];
+    int64_t b = matrix[1];
+    int64_t c = matrix[3];
+    int64_t d = matrix[4];
+    PrTextureOrientationFlags flags = 0;
+    if ((b < 0 ? -b : b) > (a < 0 ? -a : a)) {
+        flags |= PrTextureOrientationFlag_Transpose;
+        if (c < 0)
+            flags |= PrTextureOrientationFlag_FlipX;
+        if (b < 0)
+            flags |= PrTextureOrientationFlag_FlipY;
+    } else {
+        if (a < 0)
+            flags |= PrTextureOrientationFlag_FlipX;
+        if (d < 0)
+            flags |= PrTextureOrientationFlag_FlipY;
+    }
+    return flags;
+}
+
+// Returns the extent that a video track displays at: the presentation size of its header, which has the aspect of its
+// pixels, or else the extent of its frames, with the axes swapped by an orientation that transposes.
+PrUVec2 displayExtentOf(const PrIsobmffTrack& track, const PrIsobmffSampleEntry& entry) {
+    PrUVec2 extent{uint32_t(track.extent.x + 0.5f), uint32_t(track.extent.y + 0.5f)};
+    if (extent.x == 0 || extent.y == 0)
+        extent = entry.extent;
+    if ((orientationOf(track.matrix) & PrTextureOrientationFlag_Transpose) != 0)
+        extent = PrUVec2{extent.y, extent.x};
+    return extent;
+}
+
 } // namespace
 
 void mediaTracksDescribe(MediaTracks* tracks, const PrIsobmffMovie* movie) {
@@ -165,6 +200,8 @@ void mediaTracksDescribe(MediaTracks* tracks, const PrIsobmffMovie* movie) {
             .language = undetermined ? PrStringView{} : language,
             .config = d.config,
             .extent = kind == PrMediaTrackKind_Video ? entry.extent : PrUVec2{},
+            .orientation = kind == PrMediaTrackKind_Video ? orientationOf(track->matrix) : PrTextureOrientationFlags(0),
+            .displayExtent = kind == PrMediaTrackKind_Video ? displayExtentOf(*track, entry) : PrUVec2{},
             .sampleRate = kind == PrMediaTrackKind_Audio ? uint32_t(entry.sampleRate) : 0,
             .channels = kind == PrMediaTrackKind_Audio ? entry.channels : 0,
         });

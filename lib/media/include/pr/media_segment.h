@@ -10,6 +10,7 @@
 #include "pr/byte_view.h"
 #include "pr/status.h"
 #include "pr/string_view.h"
+#include "pr/texture.h"
 #include "pr/vec.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -42,12 +43,14 @@ typedef uint8_t PrMediaTrackKind;
 typedef struct PrMediaTrackInfo {
     uint32_t id;                    // the byte stream's track ID
     PrMediaTrackKind kind;
-    PrStringView codec;             // the codec as a codecs parameter names it (rfc6381), such as avc1.4D401E
-    PrStringView language;          // a BCP 47 tag, or empty if the track has none
-    PrByteView config;              // the codec's configuration record, such as avcC's or an AudioSpecificConfig
-    PrUVec2 extent;                 // the extent of a video track's frames, or zero
-    uint32_t sampleRate;            // the sample rate of an audio track, or zero
-    uint32_t channels;              // the channels of an audio track, or zero
+    PrStringView codec;                    // the codec as a codecs parameter names it (rfc6381), such as avc1.4D401E
+    PrStringView language;                 // a BCP 47 tag, or empty if the track has none
+    PrByteView config;                     // the codec's configuration record, such as avcC's or an AudioSpecificConfig
+    PrUVec2 extent;                        // the extent of a video track's frames as they are stored, or zero
+    PrTextureOrientationFlags orientation; // how a video track's frames display (PrMediaInfo::videoOrientation)
+    PrUVec2 displayExtent;                 // the extent that a video track displays at, as its header gives it, or zero
+    uint32_t sampleRate;                   // the sample rate of an audio track, or zero
+    uint32_t channels;                     // the channels of an audio track, or zero
 } PrMediaTrackInfo;
 
 // An initialization segment (media-source-2/#dfn-initialization-segment).

@@ -4,8 +4,48 @@
 
 #include "pr/assert.h"
 #include "pr/media_backend.h"
+#include "pr/media_movie.h"
 
 #include "media/src/media_frames_decoder.h"
+
+namespace pr_impl {
+
+namespace {
+
+// Decodes a resource of the ISO base media file format as a movie of frames (pr/media_movie.h), with a decoder of each
+// track's samples: the device's video API's for its video where the device has one, and the codec's. Returns false, and
+// makes no decoder, for a resource that is no movie, or whose tracks that `decodes` names have no decoder, which the
+// codec's own decoder of resources then decodes.
+bool decodeMovie(PrMediaCodec* codec, PrBlob* blob, PrMediaDecodeFlags decodes, PrGpuDevice* PR_NULLABLE device,
+        PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
+    PrBlobSource* source = prBlobSourceCreateBlob(blob);
+    PrMediaMovie* movie = prMediaMovieCreate(source);
+    prBlobSourceRelease(source);
+    PrMediaDecoder* decoder = nullptr;
+    PrMediaFrameSource frames = prMediaMovieFrames(movie);
+    if (prMediaMovieStatus(movie) != PrStatus_Ok ||
+            mediaFramesDecoderCreate(codec, &frames, 1, decodes, device, &decoder, info) != PrStatus_Ok) {
+        prMediaMovieDestroy(movie);
+        return false;
+    }
+    bool video = !info->hasVideo || (decodes & PrMediaDecodeFlag_Frames) == 0 || decoder->frameFn != nullptr;
+    bool audio = !info->hasAudio || (decodes & PrMediaDecodeFlag_Audio) == 0 || decoder->audioStartFn != nullptr;
+    if (!video || !audio) {
+        decoder->destroyFn(decoder);
+        prMediaMovieDestroy(movie);
+        return false;
+    }
+    // A movie's frames are all there from the start.
+    mediaFramesDecoderOwn(decoder, movie);
+    mediaFramesDecoderSetEnded(decoder, true);
+    info->duration = prMediaMovieDuration(movie);
+    *out = decoder;
+    return true;
+}
+
+} // namespace
+
+} // namespace pr_impl
 
 using namespace pr_impl;
 
@@ -27,6 +67,9 @@ PrMediaSupport prMediaCodecSupportsSourceType(PrMediaCodec* codec, PrStringView 
 PrStatus prMediaDecoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecodeFlags decodes,
         PrGpuDevice* PR_NULLABLE device, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
     *out = nullptr;
+    *info = PrMediaInfo{};
+    if (decodeMovie(codec, blob, decodes, device, out, info))
+        return PrStatus_Ok;
     *info = PrMediaInfo{};
     PrStatus status = codec->decoderCreateFn(codec, blob, decodes, device, out, info);
     PR_ASSERT((status == PrStatus_Ok) == (*out != nullptr));

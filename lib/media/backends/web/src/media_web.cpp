@@ -149,6 +149,7 @@ PrStatus decoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecodeFlags dec
     PrMediaDecoder* metadata = nullptr;
     if (c->metadata != nullptr && prMediaDecoderCreate(c->metadata, blob, 0, nullptr, &metadata, info) == PrStatus_Ok)
         prMediaDecoderDestroy(metadata);
+    info->videoDecoder = "the page's video element";
     // The page's player plays the frames, and the codec decodes no audio. A decoder of no frames opens no player.
     uint32_t player = 0;
     if ((decodes & PrMediaDecodeFlag_Frames) != 0) {

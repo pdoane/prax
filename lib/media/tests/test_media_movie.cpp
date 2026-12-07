@@ -65,6 +65,19 @@ PrBlob* resource(const char* name) {
     return blob;
 }
 
+// Opens the movie of bytes that are all there.
+PrMediaMovie* openMovie(PrBlob* bytes) {
+    PrBlobSource* source = prBlobSourceCreateBlob(bytes);
+    PrMediaMovie* movie = prMediaMovieCreate(source);
+    prBlobSourceRelease(source);
+    return movie;
+}
+
+// Returns the number of frames of track `index` whose bytes have arrived.
+size_t arrivedFrames(PrMediaMovie* movie, uint32_t index) {
+    return framesOf(prMediaMovieFrames(movie), index).count();
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -73,8 +86,9 @@ using namespace pr_impl;
 
 TEST_CASE("a progressive movie describes its tracks as an initialization segment does") {
     BlobRef file = BlobRef::adopt(resource("mp4/progressive.mp4"));
-    PrMediaMovie* movie = nullptr;
-    REQUIRE(prMediaMovieCreate(file, &movie) == PrStatus_Ok);
+    PrMediaMovie* movie = openMovie(file);
+    REQUIRE(prMediaMovieStatus(movie) == PrStatus_Ok);
+    CHECK(prMediaMovieIsComplete(movie));
     CHECK(prMediaMovieDuration(movie) == doctest::Approx(1.2));
     REQUIRE(prMediaMovieTrackCount(movie) == 2);
     PrMediaTrackInfo video = prMediaMovieTrack(movie, 0);
@@ -94,8 +108,9 @@ TEST_CASE("a progressive movie describes its tracks as an initialization segment
 
 TEST_CASE("a progressive movie's frames decode in order and present where its edit list puts them") {
     BlobRef file = BlobRef::adopt(resource("mp4/progressive.mp4"));
-    PrMediaMovie* movie = nullptr;
-    REQUIRE(prMediaMovieCreate(file, &movie) == PrStatus_Ok);
+    PrMediaMovie* movie = openMovie(file);
+    REQUIRE(prMediaMovieStatus(movie) == PrStatus_Ok);
+    CHECK(prMediaMovieIsComplete(movie));
     PrMediaFrameSource source = prMediaMovieFrames(movie);
     Array<Frame> frames = framesOf(source, 0);
     REQUIRE(frames.count() == 12);
@@ -135,8 +150,9 @@ TEST_CASE("a progressive movie's frames decode in order and present where its ed
 
 TEST_CASE("a movie's frames stay valid after the movie goes") {
     BlobRef file = BlobRef::adopt(resource("mp4/progressive.mp4"));
-    PrMediaMovie* movie = nullptr;
-    REQUIRE(prMediaMovieCreate(file, &movie) == PrStatus_Ok);
+    PrMediaMovie* movie = openMovie(file);
+    REQUIRE(prMediaMovieStatus(movie) == PrStatus_Ok);
+    CHECK(prMediaMovieIsComplete(movie));
     PrMediaBufferedFrame frame{};
     REQUIRE(prMediaMovieNextFrame(movie, 0, kPrF64Nan, 0, &frame));
     Array<uint8_t> copy;
@@ -148,8 +164,9 @@ TEST_CASE("a movie's frames stay valid after the movie goes") {
 
 TEST_CASE("a fragmented file is a movie of its fragments' samples, as a media source holds them") {
     BlobRef file = BlobRef::adopt(resource("mp4/fragmented.mp4"));
-    PrMediaMovie* movie = nullptr;
-    REQUIRE(prMediaMovieCreate(file, &movie) == PrStatus_Ok);
+    PrMediaMovie* movie = openMovie(file);
+    REQUIRE(prMediaMovieStatus(movie) == PrStatus_Ok);
+    CHECK(prMediaMovieIsComplete(movie));
     REQUIRE(prMediaMovieTrackCount(movie) == 2);
     Array<Frame> frames = framesOf(prMediaMovieFrames(movie), 0);
     REQUIRE(frames.count() == 12);
@@ -182,8 +199,9 @@ TEST_CASE("a movie cut short has the frames before its end, and bytes of another
     BlobRef file = BlobRef::adopt(resource("mp4/progressive.mp4"));
     PrByteView bytes = prBlobBytes(file);
     BlobRef cut = BlobRef::adopt(prBlobSlice(file, 0, bytes.size * 3 / 4));
-    PrMediaMovie* movie = nullptr;
-    REQUIRE(prMediaMovieCreate(cut, &movie) == PrStatus_Ok);
+    PrMediaMovie* movie = openMovie(cut);
+    REQUIRE(prMediaMovieStatus(movie) == PrStatus_Ok);
+    CHECK(prMediaMovieIsComplete(movie));
     size_t video = framesOf(prMediaMovieFrames(movie), 0).count();
     size_t audio = framesOf(prMediaMovieFrames(movie), 1).count();
     CHECK((video + audio > 0 && video + audio < 12 + 53));
@@ -191,6 +209,44 @@ TEST_CASE("a movie cut short has the frames before its end, and bytes of another
 
     const uint8_t wave[] = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E'};
     BlobRef other = BlobRef::adopt(prBlobCopy(PrByteView{wave, sizeof(wave)}));
-    CHECK(prMediaMovieCreate(other, &movie) == PrStatus_NotSupported);
-    CHECK(movie == nullptr);
+    movie = openMovie(other);
+    CHECK(prMediaMovieStatus(movie) == PrStatus_NotSupported);
+    CHECK(prMediaMovieTrackCount(movie) == 0);
+    prMediaMovieDestroy(movie);
+}
+
+TEST_CASE("a movie whose bytes arrive has its tracks once its movie box arrives, and each frame once its bytes do") {
+    const char* names[] = {"mp4/progressive.mp4", "mp4/fragmented.mp4"};
+    for (const char* name : names) {
+        CAPTURE(name);
+        BlobRef file = BlobRef::adopt(resource(name));
+        PrByteView bytes = prBlobBytes(file);
+        PrBlobFeed* feed = prBlobFeedCreate(bytes.size);
+        PrMediaMovie* movie = prMediaMovieCreate(prBlobFeedSource(feed));
+        // The file type box alone is not yet a movie.
+        prBlobFeedAppend(feed, PrByteView{bytes.data, 16});
+        CHECK(prMediaMovieStatus(movie) == PrStatus_Truncated);
+        CHECK(prMediaMovieTrackCount(movie) == 0);
+        // Pieces of 500 bytes: the tracks come with the movie box, and the frames grow as their bytes come.
+        size_t frames = 0;
+        bool grew = false;
+        for (size_t at = 16; at < bytes.size; at += 500) {
+            size_t size = bytes.size - at < 500 ? bytes.size - at : 500;
+            prBlobFeedAppend(feed, PrByteView{bytes.data + at, size});
+            if (prMediaMovieStatus(movie) != PrStatus_Ok)
+                continue;
+            size_t now = arrivedFrames(movie, 0) + arrivedFrames(movie, 1);
+            CHECK(now >= frames);
+            grew = grew || (now > frames && frames != 0);
+            frames = now;
+            CHECK_FALSE(prMediaMovieIsComplete(movie));
+        }
+        CHECK(grew);
+        prBlobFeedEnd(feed);
+        CHECK(prMediaMovieIsComplete(movie));
+        CHECK(arrivedFrames(movie, 0) == 12);
+        CHECK(arrivedFrames(movie, 1) == 53);
+        prMediaMovieDestroy(movie);
+        prBlobFeedDestroy(feed);
+    }
 }

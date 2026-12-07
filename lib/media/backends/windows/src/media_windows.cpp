@@ -746,8 +746,10 @@ PrStatus decoderCreate(PrMediaCodec*, PrBlob* blob, PrMediaDecodeFlags decodes, 
     bool frames = info->hasVideo && (decodes & PrMediaDecodeFlag_Frames) != 0;
     bool audio = info->hasAudio && (decodes & PrMediaDecodeFlag_Audio) != 0;
     d->destroyFn = decoderDestroy;
-    if (frames)
+    if (frames) {
         d->frameFn = decoderFrame;
+        info->videoDecoder = "Media Foundation";
+    }
     if (audio) {
         d->audioStartFn = decoderAudioStart;
         d->audioSeekFn = decoderAudioSeek;

@@ -1,4 +1,4 @@
-// The pictures of the decoders of a GPU's own video API (prMediaGpuVideoDecoderCreate).
+// The pictures of the decoders of a GPU's own video API (prMediaSampleDecoderCreateGpu).
 
 #pragma once
 

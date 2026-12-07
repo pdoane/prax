@@ -16,7 +16,7 @@ extern "C" {
 // Creates a decoder of a video track's coded frames that decodes on `device` with the device's own video API. Its
 // pictures are textures of `device` of a planar format, which it provides to reads on `device` without a copy. Returns
 // NotSupported if the device has no video API, or does not decode the track's codec, profile or extent.
-PrStatus prMediaGpuVideoDecoderCreate(const PrMediaTrackInfo* track, PrGpuDevice* device,
+PrStatus prMediaSampleDecoderCreateGpu(const PrMediaTrackInfo* track, PrGpuDevice* device,
     PrMediaSampleDecoder* PR_NULLABLE* PR_NONNULL out);
 
 #if defined(__cplusplus)

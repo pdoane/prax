@@ -4,6 +4,7 @@
 #pragma once
 
 #include "pr/media.h"
+#include "pr/media_movie.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -16,6 +17,9 @@ PrStatus mediaFramesDecoderCreate(PrMediaCodec* codec, const PrMediaFrameSource*
 
 // prMediaDecoderSetSourceEnded.
 void mediaFramesDecoderSetEnded(PrMediaDecoder* decoder, bool ended);
+
+// Makes a decoder of frames free `movie`, the source of its frames, after its threads stop.
+void mediaFramesDecoderOwn(PrMediaDecoder* decoder, PrMediaMovie* movie);
 
 } // namespace pr_impl
 

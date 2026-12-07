@@ -46,8 +46,10 @@ typedef struct PrMediaSampleSink {
 } PrMediaSampleSink;
 
 // The functions of a sample decoder's backend, at the start of its state. `decodeFn` returns false if the frame does
-// not decode, and `flushFn` drops what the decoder holds of the frames before, for a jump on the timeline.
+// not decode, and `flushFn` drops what the decoder holds of the frames before, for a jump on the timeline. `name` names
+// what decodes, for messages (PrMediaInfo::videoDecoder).
 struct PrMediaSampleDecoder {
+    PrStringView name;
     void (*destroyFn)(PrMediaSampleDecoder* decoder);
     bool (*decodeFn)(PrMediaSampleDecoder* decoder, const PrMediaBufferedFrame* frame, const PrMediaSampleSink* sink);
     void (*flushFn)(PrMediaSampleDecoder* decoder);

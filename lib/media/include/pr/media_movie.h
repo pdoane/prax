@@ -1,10 +1,11 @@
-// Movies of the ISO base media file format that a resource holds whole, such as MP4 files: their tracks, which they
-// describe as an initialization segment does, and the tracks' coded frames, which decoders read as they read a media
-// source's (prMediaMovieFrames). The samples of a movie's sample tables and of its movie fragments are its frames
-// alike.
+// Movies of the ISO base media file format, such as MP4 files: their tracks, which they describe as an initialization
+// segment does, and the tracks' coded frames, which decoders read as they read a media source's (prMediaMovieFrames).
+// The samples of a movie's sample tables and of its movie fragments are its frames alike.
 //
-// A movie retains its resource, and its frames' bytes are slices of it. Once created, it changes no more, so any thread
-// may read it.
+// A movie reads its resource as the bytes arrive, as a progressive download plays: it has its tracks once the movie box
+// has arrived, and each frame once the frame's bytes have. A file whose movie box comes after its media plays only once
+// it has arrived whole. Each call reads what arrived since the last, so a reader that asks again finds what arrived.
+// Its frames' bytes are slices of the resource. Any thread may call a movie.
 
 #pragma once
 
@@ -20,26 +21,36 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// A movie read whole from a resource.
+// A movie of a resource, whose bytes may still be arriving.
 typedef struct PrMediaMovie PrMediaMovie;
 
-// Reads the movie that `resource` holds. Returns NotSupported if the resource is not of the ISO base media file format,
-// and InvalidData if it breaks the format or has no movie box. A resource that ends before some of its samples, as one
-// cut short does, has the samples before its end. `*out` is the movie if the status is Ok, and null otherwise.
-PrStatus prMediaMovieCreate(PrBlob* resource, PrMediaMovie* PR_NULLABLE* PR_NONNULL out);
+// Opens the movie of the resource that `source` gives, which the movie retains.
+PrMediaMovie* prMediaMovieCreate(const PrBlobSource* source);
 
 // Frees the movie, whose frames that readers hold stay valid.
 void prMediaMovieDestroy(PrMediaMovie* PR_NULLABLE movie);
 
-// Returns the movie's duration in seconds, as its header gives it or else as its frames end, or NaN if neither does.
-double prMediaMovieDuration(const PrMediaMovie* movie);
+// Returns Ok once the movie has its tracks, and Truncated while its movie box has not arrived. Returns NotSupported if
+// the resource is not of the ISO base media file format, InvalidData if it breaks the format or ends without a movie
+// box, and the status of bytes that failed before the movie box arrived.
+PrStatus prMediaMovieStatus(PrMediaMovie* movie);
 
-// The movie's tracks, in the order of its trak boxes. Their views are valid while the movie lives.
-uint32_t prMediaMovieTrackCount(const PrMediaMovie* movie);
-PrMediaTrackInfo prMediaMovieTrack(const PrMediaMovie* movie, uint32_t index);
+// Returns true once the resource's bytes have all arrived, or failed, and the movie has read them, so that no more of
+// its frames arrive.
+bool prMediaMovieIsComplete(PrMediaMovie* movie);
 
-// Writes to `out` the frame of track `index` that a decoder takes next, as PrMediaFrameSource::nextFrameFn does.
-bool prMediaMovieNextFrame(const PrMediaMovie* movie, uint32_t index, double decode, double presentation,
+// Returns the movie's duration in seconds, as its header gives it or else as its frames end once they have arrived, or
+// NaN if neither does yet.
+double prMediaMovieDuration(PrMediaMovie* movie);
+
+// The movie's tracks, in the order of its trak boxes: none until its status is Ok. Their views are valid while the
+// movie lives.
+uint32_t prMediaMovieTrackCount(PrMediaMovie* movie);
+PrMediaTrackInfo prMediaMovieTrack(PrMediaMovie* movie, uint32_t index);
+
+// Writes to `out` the frame of track `index` that a decoder takes next, as PrMediaFrameSource::nextFrameFn does, among
+// the frames whose bytes have arrived.
+bool prMediaMovieNextFrame(PrMediaMovie* movie, uint32_t index, double decode, double presentation,
     PrMediaBufferedFrame* out);
 
 // Returns the movie as the tracks of frames that a decoder reads. The movie must outlive it.

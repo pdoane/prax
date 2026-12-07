@@ -1,4 +1,4 @@
-// The tests of the decoders of the GPUs' own video APIs (prMediaGpuVideoDecoderCreate), on each GPU backend that the
+// The tests of the decoders of the GPUs' own video APIs (prMediaSampleDecoderCreateGpu), on each GPU backend that the
 // build has: each decodes the H.264 test streams (test_media_h264.cpp), and its pictures hold, bit for bit, what
 // FFmpeg's decoder makes of them. A device without a video API, or without the codec, skips.
 
@@ -167,7 +167,7 @@ uint64_t hashOf(PrGpuDevice* device, const PrTextureSource* picture) {
 Array<uint64_t> decode(PrGpuDevice* device, const Track& track) {
     PrMediaTrackInfo info = track.info();
     PrMediaSampleDecoder* decoder = nullptr;
-    PrStatus status = prMediaGpuVideoDecoderCreate(&info, device, &decoder);
+    PrStatus status = prMediaSampleDecoderCreateGpu(&info, device, &decoder);
     if (status == PrStatus_NotSupported)
         return {};
     REQUIRE(status == PrStatus_Ok);
@@ -229,7 +229,7 @@ uint64_t nativeOf(PrGpuDevice* device, const PrTextureSource* picture) {
 Array<Released> decodeReleasing(PrGpuDevice* device, const Track& track) {
     PrMediaTrackInfo info = track.info();
     PrMediaSampleDecoder* decoder = nullptr;
-    PrStatus status = prMediaGpuVideoDecoderCreate(&info, device, &decoder);
+    PrStatus status = prMediaSampleDecoderCreateGpu(&info, device, &decoder);
     if (status == PrStatus_NotSupported)
         return {};
     REQUIRE(status == PrStatus_Ok);

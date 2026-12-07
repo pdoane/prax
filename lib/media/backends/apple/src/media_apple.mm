@@ -756,6 +756,8 @@ PrStatus decoderCreate(PrMediaCodec*, PrBlob* blob, PrMediaDecodeFlags decodes, 
         // A decoder that decodes no frames forgets the video track, so that no thread decodes it.
         if ((decodes & PrMediaDecodeFlag_Frames) == 0)
             source.video = nil;
+        if (source.video != nil)
+            info->videoDecoder = "AVFoundation";
         AppleDecoder* d = allocZeroed<AppleDecoder>();
         d->destroyFn = decoderDestroy;
         if (source.video != nil)
@@ -1132,6 +1134,7 @@ PrStatus sampleDecoderCreate(PrMediaCodec*, const PrMediaTrackInfo* track, uint3
     if (track->kind == PrMediaTrackKind_Video) {
         PrStatus status = videoDecoderCreate(track, out);
         if (status == PrStatus_Ok) {
+            (*out)->name = "VideoToolbox";
             (*out)->destroyFn = videoSampleDestroy;
             (*out)->decodeFn = videoSampleDecode;
             (*out)->flushFn = videoSampleFlush;
@@ -1141,6 +1144,7 @@ PrStatus sampleDecoderCreate(PrMediaCodec*, const PrMediaTrackInfo* track, uint3
     if (track->kind == PrMediaTrackKind_Audio) {
         PrStatus status = audioDecoderCreate(track, sampleRate, channels, out);
         if (status == PrStatus_Ok) {
+            (*out)->name = "AudioToolbox";
             (*out)->destroyFn = audioSampleDestroy;
             (*out)->decodeFn = audioSampleDecode;
             (*out)->flushFn = audioSampleFlush;

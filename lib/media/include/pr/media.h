@@ -49,6 +49,10 @@ typedef struct PrMediaInfo {
     PrTextureOrientationFlags videoOrientation;
     bool hasVideo;
     bool hasAudio;
+
+    // What decodes the video, for messages, such as VideoToolbox, Direct3D 12 Video or Media Foundation, or empty if
+    // the decoder decodes none.
+    PrStringView videoDecoder;
 } PrMediaInfo;
 
 // A decoded video frame.

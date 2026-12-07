@@ -65,7 +65,7 @@ void videoFlush(PrMediaSampleDecoder* decoder) {
 
 using namespace pr_impl;
 
-PrStatus prMediaGpuVideoDecoderCreate(const PrMediaTrackInfo* track, PrGpuDevice* device,
+PrStatus prMediaSampleDecoderCreateGpu(const PrMediaTrackInfo* track, PrGpuDevice* device,
         PrMediaSampleDecoder* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
     bool h264 = prStringStartsWith(track->codec, "avc1") || prStringStartsWith(track->codec, "avc3");
@@ -99,6 +99,7 @@ PrStatus prMediaGpuVideoDecoderCreate(const PrMediaTrackInfo* track, PrGpuDevice
     if (status != PrStatus_Ok)
         return status;
     GpuVideo* v = allocZeroed<GpuVideo>();
+    v->name = prGpuDeviceNative(device).kind == PrGpuNativeDeviceKind_D3d12 ? "Direct3D 12 Video" : "Vulkan Video";
     v->destroyFn = videoDestroy;
     v->decodeFn = videoDecode;
     v->flushFn = videoFlush;

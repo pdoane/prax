@@ -622,8 +622,10 @@ TEST_CASE("a movie read whole decodes through the codec's sample decoders, its v
     PrMediaCodec* codec = prMediaAppleCreate();
     BlobRef file = BlobRef::adopt(prResourceOpen("mp4/progressive.mp4"));
     REQUIRE(file != nullptr);
-    PrMediaMovie* movie = nullptr;
-    REQUIRE(prMediaMovieCreate(file, &movie) == PrStatus_Ok);
+    PrBlobSource* source = prBlobSourceCreateBlob(file);
+    PrMediaMovie* movie = prMediaMovieCreate(source);
+    prBlobSourceRelease(source);
+    REQUIRE(prMediaMovieStatus(movie) == PrStatus_Ok);
     PrMediaFrameSource frames = prMediaMovieFrames(movie);
     PrMediaDecoder* decoder = nullptr;
     PrMediaInfo info{};
