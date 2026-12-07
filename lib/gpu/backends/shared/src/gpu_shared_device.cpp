@@ -279,6 +279,15 @@ PrGpuSwapChainInfo gpuSharedSwapChainInfo(const PrGpuSwapChain* swapChain) {
     PrGpuSwapChainInfo info = sc->info;
     info.intent = sc->desc.intent;
     info.sync = sc->sync;
+    // What a linear 1 is (PrGpuSwapChainInfo's unitNits): scRGB's 80 cd/m², PQ's 10000, and on Apple's platforms
+    // extended sRGB's SDR white, which EDR keeps colors relative to.
+    info.unitNits = 0.0f;
+    if (info.space == PrColorSpace_Rec2100Pq)
+        info.unitNits = 10000.0f;
+#if !defined(__APPLE__)
+    else if (info.space == PrColorSpace_SrgbLinear)
+        info.unitNits = 80.0f;
+#endif
     return info;
 }
 

@@ -13,7 +13,10 @@ int prTestAppCApi(void) {
     PrAppTextRange selection = {1, 3};
     PrAppEvent update =
         {.kind = PrAppEventKind_CompositionUpdate, .input = {.text = PR_SV("abc"), .selection = selection}};
-    PrAppFrame frame = {.extent = {10, 20}, .display = {.pixelRatio = 2, .headroom = 1, .potentialHeadroom = 1}};
+    PrAppFrame frame = {
+        .extent = {10, 20},
+        .display = {.pixelRatio = 2, .color = {.headroom = 1, .potentialHeadroom = 1}},
+    };
     prAppDestroy(NULL);
     return key.keyboard.key != PrAppKey_Escape || update.input.selection.end != 3 ||
         prAppKeyCodeName(key.keyboard.code).size != 6 || prAppEventText(&update).size != 3 ||

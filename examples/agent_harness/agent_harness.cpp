@@ -492,8 +492,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
         .list = h.list,
         .extent = prAppFrameTargetExtent(f),
         .clear = canvas,
-        .headroom = f->display.headroom,
-        .gamut = f->display.gamut,
+        .display = f->display.color,
     };
     prDrawPresenterPresent(h.gpu.presenter, &present);
     return prUiOutput(h.ui);

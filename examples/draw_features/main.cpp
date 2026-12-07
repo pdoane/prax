@@ -157,8 +157,7 @@ void render(Window& w, PrUVec2 extent, const PrAppDisplay& display) {
         .list = w.list,
         .extent = extent,
         .clear = drawingCanvas(w.drawings[w.drawing]),
-        .headroom = display.headroom,
-        .gamut = display.gamut,
+        .display = display.color,
     };
     prDrawPresenterPresent(w.presenter, &present);
     prTextureCacheTrim(w.textures);

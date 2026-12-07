@@ -43,7 +43,12 @@ struct PickerScene {
         f.edit = Edits::record;
         f.editContext = &edits;
         f.build = [this](PrLayoutNode root) {
-            PrKitColorPicker content{.color = &color, .mode = mode, .gamut = prUiDisplay(f.ui).gamut, .opaque = opaque};
+            PrKitColorPicker content{
+                .color = &color,
+                .mode = mode,
+                .gamut = prUiDisplay(f.ui).color.gamut,
+                .opaque = opaque,
+            };
             picker = prKitColorPicker(f.kit, root, content);
         };
     }
@@ -220,7 +225,7 @@ TEST_CASE("the OKLCH plane keeps its drawing until the texture cache moves to an
 
 TEST_CASE("on a P3 display, the OKLCH plane picks a color past sRGB that P3 holds") {
     KitFixture f;
-    f.display.gamut = PrColorSpace_DisplayP3;
+    f.display.color.gamut = PrColorSpace_DisplayP3;
     PickerScene scene(f);
     scene.color = PrColor{0.2f, 0.4f, 0.8f, 1};
     f.frame();

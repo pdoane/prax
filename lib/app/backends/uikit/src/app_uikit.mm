@@ -94,8 +94,8 @@ void takeHeadroom(PrAppDisplay& display, UIScreen* screen) {
     (void)display;
     (void)screen;
 #else
-    display.headroom = MAX(float(screen.currentEDRHeadroom), 1.0f);
-    display.potentialHeadroom = MAX(float(screen.potentialEDRHeadroom), display.headroom);
+    display.color.headroom = MAX(float(screen.currentEDRHeadroom), 1.0f);
+    display.color.potentialHeadroom = MAX(float(screen.potentialEDRHeadroom), display.color.headroom);
 #endif
 }
 
@@ -115,7 +115,7 @@ PrAppDisplay displayOf(PrUiKitHost* host, UIView* view) {
     if (traits.displayScale > 0)
         display.pixelRatio = float(traits.displayScale);
     if (traits.displayGamut == UIDisplayGamutP3)
-        display.gamut = PrColorSpace_DisplayP3;
+        display.color.gamut = PrColorSpace_DisplayP3;
 #if !TARGET_OS_VISION
     if (screen != nil)
         takeHeadroom(display, screen);

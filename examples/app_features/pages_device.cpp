@@ -150,8 +150,9 @@ void pageDisplays(Features& f, Window& window, PrLayoutNode parent) {
         line(kit, s, format("  {:.0f} x {:.0f} at {}x, {:.0f} Hz, {}, work ({:.0f}, {:.0f})-({:.0f}, {:.0f})",
             d.extent.x, d.extent.y, d.display.pixelRatio, d.refreshRate, prAppOrientationName(d.orientation),
             d.workArea.left, d.workArea.top, d.workArea.right, d.workArea.bottom));
-        line(kit, s, format("  headroom {:.1f} of {:.1f}, gamut {}", d.display.headroom, d.display.potentialHeadroom,
-            prColorSpaceName(d.display.gamut)));
+        const PrColorDisplay& color = d.display.color;
+        line(kit, s, format("  headroom {:.1f} of {:.1f}, gamut {}", color.headroom, color.potentialHeadroom,
+            prColorSpaceName(color.gamut)));
     }
     note(kit, s, "Connect a display, or change a display's arrangement or scale: DisplaysChanged arrives. The web sees "
         "only the display that the window is on, and its zoom changes the pixel ratio.");
@@ -159,7 +160,7 @@ void pageDisplays(Features& f, Window& window, PrLayoutNode parent) {
     PrLayoutNode w = section(kit, parent, "THIS WINDOW'S FRAME");
     const PrAppFrame& frame = window.frame;
     line(kit, w, format("extent {:.0f} x {:.0f} at {}x, headroom {:.1f}", frame.extent.x, frame.extent.y,
-        frame.display.pixelRatio, frame.display.headroom));
+        frame.display.pixelRatio, frame.display.color.headroom));
     line(kit, w,
         format("title bar {:.0f} high, insets {:.0f} and {:.0f}", frame.titleBar.height, frame.titleBar.leading,
             frame.titleBar.trailing));

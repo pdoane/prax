@@ -2931,8 +2931,7 @@ PrAppOutput portalWindowFrame(void* context, PrAppWindow* window, const PrAppFra
             .list = p->list,
             .extent = prAppFrameTargetExtent(frame),
             .clear = canvas,
-            .headroom = frame->display.headroom,
-            .gamut = frame->display.gamut,
+            .display = frame->display.color,
         };
         p->presented = prDrawPresenterPresent(p->presenter, &present) == PrStatus_Ok;
     }

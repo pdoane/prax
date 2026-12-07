@@ -45,7 +45,13 @@ void mapped(const Texels& frame, PrColorSpace space, Texels* out) {
         PrGpuAccessFlag_ColorAttachment);
     PrGpuPassDesc passDesc = prGpuPassDescColor(target, PrGpuLoad_Clear, PrColor{0, 0, 0, 0});
     PrGpuPass* pass = prGpuPassBegin(commands, &passDesc);
-    PrDrawDisplayDesc desc{.target = space, .headroom = 1, .gamut = PrColorSpace_Srgb};
+    PrGpuSwapChainInfo info{.space = space, .unitNits = space == PrColorSpace_Rec2100Pq ? 10000.0f : 80.0f};
+    PrDrawDisplayDesc desc{
+        .target = space,
+        .headroom = 1,
+        .gamut = PrColorSpace_Srgb,
+        .sdrWhite = prGpuSdrWhite(info, 0),
+    };
     prDrawDisplayDraw(display, pass, source, &desc);
     prGpuPassEnd(pass);
     prGpuCommandsTextureBarrier(commands, target, PrGpuSubresources{}, PrGpuAccessFlag_ColorAttachment,
@@ -91,6 +97,18 @@ const Texels kFrame{
 } // namespace pr_impl
 
 using namespace pr_impl;
+
+TEST_CASE("SDR white is the display's over what a swap chain's linear 1 is, or 1 where its values are relative") {
+    PrGpuSwapChainInfo relative{.format = PrGpuFormat_Rgba16F, .space = PrColorSpace_Srgb};
+    CHECK(prGpuSdrWhite(relative, 240) == 1);
+    CHECK(prGpuSdrWhite(relative, 0) == 1);
+    PrGpuSwapChainInfo scrgb{.format = PrGpuFormat_Rgba16F, .space = PrColorSpace_SrgbLinear, .unitNits = 80};
+    CHECK(prGpuSdrWhite(scrgb, 240) == doctest::Approx(3));
+    CHECK(prGpuSdrWhite(scrgb, 0) == doctest::Approx(1));
+    PrGpuSwapChainInfo pq{.format = PrGpuFormat_Rgb10A2, .space = PrColorSpace_Rec2100Pq, .unitNits = 10000};
+    CHECK(prGpuSdrWhite(pq, 240) == doctest::Approx(0.024));
+    CHECK(prGpuSdrWhite(pq, 0) == doctest::Approx(0.0203));
+}
 
 // The tests that draw on the platform's GPU, which a run without one skips (harness::gpuTests).
 TEST_SUITE_BEGIN("gpu" * doctest::skip(!gpuTests()));
@@ -140,6 +158,8 @@ TEST_CASE("a frame renders directly into an 8-bit sRGB texture, and maps into an
     PrGpuTexture mapped{};
     PrUVec2 extent{kTexels, 1};
     PrColor16 clear = PR_COLOR16(0.5f, 0.25f, 1, 1);
+    float sdrWhite = 0;     // the luminance of the display's SDR white, in cd/m²
+
     // Renders a frame that clears to `clear` into a swap chain's texture of `format` that `info` describes, and returns
     // the texture's first texel.
     auto frame = [&](PrGpuFormat format, PrGpuSwapChainInfo info) {
@@ -149,7 +169,11 @@ TEST_CASE("a frame renders directly into an 8-bit sRGB texture, and maps into an
         REQUIRE(prGpuTextureCreate(device, &desc, &color) == PrStatus_Ok);
         PrGpuCommands* commands = nullptr;
         REQUIRE(prGpuCommandsBegin(device, nullptr, &commands));
-        PrDrawPresentDesc present{.extent = extent, .clear = clear, .headroom = 1, .gamut = PrColorSpace_Srgb};
+        PrDrawPresentDesc present{
+            .extent = extent,
+            .clear = clear,
+            .display = {.headroom = 1, .potentialHeadroom = 1, .sdrWhite = sdrWhite, .gamut = PrColorSpace_Srgb},
+        };
         REQUIRE(prDrawDisplayRender(display, drawFrame, &mapped, commands, color, info, &present) == PrStatus_Ok);
         gpuSubmitAndWait(commands);
         Texels out{};
@@ -187,6 +211,13 @@ TEST_CASE("a frame renders directly into an 8-bit sRGB texture, and maps into an
     };
     PrColor mappedColor = frame(PrGpuFormat_Rgba32F, linear);
     checkColor(mappedColor, PrColor{linearOf(0.5f), linearOf(0.25f), linearOf(1), 1});
+    // SDR white is written as the display's level in the swap chain's values, here 200 cd/m² in scRGB's 80.
+    PrGpuSwapChainInfo scrgb = linear;
+    scrgb.unitNits = 80;
+    sdrWhite = 200;
+    PrColor scaled = frame(PrGpuFormat_Rgba32F, scrgb);
+    sdrWhite = 0;
+    checkColor(scaled, PrColor{2.5f * linearOf(0.5f), 2.5f * linearOf(0.25f), 2.5f * linearOf(1), 1});
     // The next frame that maps renders into the same texture, and a frame that does not releases it.
     PrGpuTexture held = mapped;
     frame(PrGpuFormat_Rgba32F, linear);
@@ -222,8 +253,7 @@ TEST_CASE("a frame renders a list over its clear color, mapped where the swap ch
             .list = drawn,
             .extent = extent,
             .clear = PR_COLOR16(0, 0, 0, 1),
-            .headroom = 1,
-            .gamut = PrColorSpace_Srgb,
+            .display = {.headroom = 1, .potentialHeadroom = 1, .gamut = PrColorSpace_Srgb},
         };
         REQUIRE(prDrawDisplayRender(display, drawFrame, &mapped, commands, color, info, &present) == PrStatus_Ok);
         gpuSubmitAndWait(commands);

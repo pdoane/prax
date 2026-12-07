@@ -561,8 +561,9 @@ void gamutMapping(PrDrawList* list, float width, float height, double) {
     };
     // The display that the drawing is drawn for, as the application maps its frames for it.
     const PrAppDisplay& display = drawingDisplay();
-    float headroom = display.headroom > 1 ? display.headroom : 1;
-    String mappedName = format("mapped for this display: {}, {:g}x", prColorSpaceName(display.gamut), double(headroom));
+    float headroom = display.color.headroom > 1 ? display.color.headroom : 1;
+    String mappedName =
+        format("mapped for this display: {}, {:g}x", prColorSpaceName(display.color.gamut), double(headroom));
     const PrStringView columns[] = {"drawn", mappedName, "mapped to sRGB", "clipped to sRGB"};
     constexpr uint32_t kRows = 6;
     constexpr uint32_t kColumns = 4;
@@ -577,7 +578,7 @@ void gamutMapping(PrDrawList* list, float width, float height, double) {
         prColorConvert(samples[r].space, PrColorSpace_Srgb, samples[r].channels, srgb);
         PrColor color{float(srgb[0]), float(srgb[1]), float(srgb[2]), 1};
         auto clip = [](float v) { return v < 0 ? 0.0f : v > 1 ? 1.0f : v; };
-        PrColor mapped = prColorGamutMap(prColorToneMap(color, headroom), display.gamut, headroom);
+        PrColor mapped = prColorGamutMap(prColorToneMap(color, headroom), display.color.gamut, headroom);
         const PrColor cells[kColumns] = {
             color, mapped, prColorGamutMap(color, PrColorSpace_Srgb, 1),
             PrColor{clip(color.r), clip(color.g), clip(color.b), 1},

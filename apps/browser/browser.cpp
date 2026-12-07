@@ -108,13 +108,7 @@ void gpuDone(void* PR_NULLABLE context, PrGpuOutcome, double seconds) {
 // canvas fill. Adds the frame's time on the GPU to the statistics while the window collects them.
 void render(Browser& b, const PrDrawList* PR_NULLABLE list, PrColor16 canvas) {
     PrTimePerf began = prTimePerfNow();
-    PrDrawPresentDesc present{
-        .list = list,
-        .extent = b.extent,
-        .clear = canvas,
-        .headroom = b.shownOn.headroom,
-        .gamut = b.shownOn.gamut,
-    };
+    PrDrawPresentDesc present{.list = list, .extent = b.extent, .clear = canvas, .display = b.shownOn.color};
     if (browserCollectsStats(b)) {
         present.done = gpuDone;
         present.doneContext = &b;

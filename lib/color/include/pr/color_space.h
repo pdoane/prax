@@ -73,6 +73,27 @@ bool prColorChromaticitiesToXyz(const PrColorChromaticities* chromaticities, PrD
 // prColorChromaticitiesToXyz describes.
 bool prColorChromaticitiesMatrix(const PrColorChromaticities* from, const PrColorChromaticities* to, PrDMatrix3* out);
 
+// What a display can show of color, which mapping colors to it depends on: its headroom, its gamut, and the luminance
+// it shows SDR white at. A platform's display reports one (PrAppDisplay's color), and a renderer maps to it.
+PR_NO_PADDING_BEGIN
+typedef struct PrColorDisplay {
+    // The brightest color that the display can show, as a multiple of SDR white in linear light. `headroom` is the
+    // current value, and `potentialHeadroom` is the maximum as the display's brightness changes. An SDR display has a
+    // headroom of 1.
+    float headroom;
+    float potentialHeadroom;
+
+    // The luminance in cd/m² that the display shows SDR white at, where the platform says: on Windows the user's
+    // setting for a display in HDR mode ("SDR content brightness"). 0 where it does not, as on Apple's platforms, whose
+    // EDR keeps colors relative to SDR white. prGpuSdrWhite converts it to a swap chain's values.
+    float sdrWhite;
+
+    PrColorSpace gamut;         // the RGB space closest to the display's primaries: Srgb, DisplayP3 or Rec2020
+    uint8_t _pad[3];
+    PR_EQUALITY(PrColorDisplay)
+} PrColorDisplay;
+PR_NO_PADDING_END
+
 // Returns the color for a display of `headroom` stops: the first color at or below the first color's headroom, the
 // second at or above the second's, and between them the two colors' weighted geometric mean in absolute XYZ, with SDR
 // white at 203 cd/m² (Rec. ITU-R BT.2408). Alpha mixes by the same weights. Equal headrooms give the first color. An
