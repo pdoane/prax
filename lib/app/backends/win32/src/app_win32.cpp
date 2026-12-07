@@ -589,6 +589,8 @@ void run(PrApp* base, PrAppHandler handler) {
         if (!PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
             if (app->frameDue && win32AnyFrameRequested(app))
                 win32RunRequestedFrames(app);
+            else if (win32AnyFrameRequested(app, true))
+                win32RunRequestedFrames(app, true);
             else
                 WaitMessage();
             continue;

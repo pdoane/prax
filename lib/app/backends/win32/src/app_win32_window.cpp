@@ -224,6 +224,7 @@ void runFrame(Win32Window* window) {
         return;
     }
     window->frameRequested = false;
+    window->frameUnpaced = false;
     uint64_t serial = window->serial;
     double now = win32SecondsNow();
     PrAppFrame frame = frameAt(window, now);
@@ -939,13 +940,14 @@ bool win32IsOpen(const Win32App* app, const Win32Window* window, uint64_t serial
     return false;
 }
 
-void win32RunRequestedFrames(Win32App* app) {
-    app->frameDue = false;
+void win32RunRequestedFrames(Win32App* app, bool unpaced) {
+    if (!unpaced)
+        app->frameDue = false;
     RawArray<Win32Window*> due;
     RawArray<uint64_t> serials;
     for (uint32_t i = 0; i < app->windows.count; ++i) {
         Win32Window* window = app->windows.data[i];
-        if (window->frameRequested && !window->inSizeMove) {
+        if (window->frameRequested && !window->inSizeMove && (!unpaced || window->frameUnpaced)) {
             due.push(window);
             serials.push(window->serial);
         }
@@ -958,9 +960,10 @@ void win32RunRequestedFrames(Win32App* app) {
     serials.reset();
 }
 
-bool win32AnyFrameRequested(const Win32App* app) {
+bool win32AnyFrameRequested(const Win32App* app, bool unpaced) {
     for (uint32_t i = 0; i < app->windows.count; ++i) {
-        if (app->windows.data[i]->frameRequested)
+        const Win32Window* window = app->windows.data[i];
+        if (window->frameRequested && (!unpaced || window->frameUnpaced))
             return true;
     }
     return false;
@@ -1363,6 +1366,20 @@ void win32RequestFrame(PrAppWindow* base) {
     scheduleFrame(window);
 }
 
+void win32RequestUnpacedFrame(PrAppWindow* base) {
+    Win32Window* window = static_cast<Win32Window*>(base);
+    if (!appOf(window)->running)
+        return;
+    // A window that is hidden or minimized is not composed, and the system's modal loop for a move or a resize runs no
+    // idle frames, so those take the frame that the pacer or the frame timer delivers.
+    if (!IsWindowVisible(window->window) || IsIconic(window->window) || window->inSizeMove) {
+        win32RequestFrame(window);
+        return;
+    }
+    window->frameRequested = true;
+    window->frameUnpaced = true;
+}
+
 PrAppWindowState win32State(const PrAppWindow* base) {
     const Win32Window* window = static_cast<const Win32Window*>(base);
     if (appOf(window)->headless)
@@ -1452,6 +1469,7 @@ PrStatus win32WindowCreate(PrApp* base, const PrAppWindowDesc* desc, PrAppWindow
     window->destroyFn = win32WindowDestroy;
     window->appFn = windowApp;
     window->requestFrameFn = win32RequestFrame;
+    window->requestUnpacedFrameFn = win32RequestUnpacedFrame;
     window->setTitleFn = setTitle;
     window->titleFn = title;
     window->setExtentFn = setExtent;

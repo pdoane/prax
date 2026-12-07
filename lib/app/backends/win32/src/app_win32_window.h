@@ -20,12 +20,12 @@ void win32Pace(void* PR_NULLABLE context);
 // took its memory after it was freed.
 bool win32IsOpen(const Win32App* app, const Win32Window* window, uint64_t serial);
 
-// Runs the frame of each window that requested one when the refresh came. A frame may close another of the windows,
-// whose frame then does not run.
-void win32RunRequestedFrames(Win32App* app);
+// Runs the frame of each window that requested one when the refresh came, or with `unpaced`, of each window that
+// requested an unpaced frame. A frame may close another of the windows, whose frame then does not run.
+void win32RunRequestedFrames(Win32App* app, bool unpaced = false);
 
-// Returns true if a window of the application requested a frame.
-bool win32AnyFrameRequested(const Win32App* app);
+// Returns true if a window of the application requested a frame, or with `unpaced`, an unpaced frame.
+bool win32AnyFrameRequested(const Win32App* app, bool unpaced = false);
 
 // Brings a window forward, as after a click on the application's icon in the notification area, which allows the
 // process to take the foreground.
@@ -42,6 +42,9 @@ PrAppFrame win32FrameState(PrAppWindow* base);
 
 // Requests a frame of the window at the display's next refresh.
 void win32RequestFrame(PrAppWindow* base);
+
+// Requests a frame of the window as soon as the run loop finds no message waiting (PrAppWindow::requestUnpacedFrameFn).
+void win32RequestUnpacedFrame(PrAppWindow* base);
 
 // Returns the window's state, or sets it.
 PrAppWindowState win32State(const PrAppWindow* base);
