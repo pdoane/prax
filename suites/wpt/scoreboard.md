@@ -99,7 +99,7 @@
 | css/css-motion-path              |         1/1 |           1/1 |  100.0% |
 | css/css-multicol                 |     717/717 |     1915/2228 |   85.9% |
 | css/css-nesting                  |       47/47 |       105/149 |   70.4% |
-| css/css-overflow                 |     684/686 |     1177/1486 |   79.2% |
+| css/css-overflow                 |     684/686 |     1184/1486 |   79.6% |
 | css/css-overscroll-behavior      |       12/12 |         96/97 |   98.9% |
 | css/css-page                     |     258/258 |       240/385 |   62.3% |
 | css/css-parser-api               |         1/1 |          5/71 |    7.0% |
@@ -117,7 +117,7 @@
 | css/css-style-attr               |       16/16 |         14/16 |   87.5% |
 | css/css-syntax                   |       50/50 |       376/446 |   84.3% |
 | css/css-tables                   |     340/340 |      949/1113 |   85.2% |
-| css/css-text                     |   1877/1877 |     4914/7222 |   68.0% |
+| css/css-text                     |   1877/1877 |     4931/7222 |   68.2% |
 | css/css-text-decor               |     364/365 |     1404/1693 |   82.9% |
 | css/css-transforms               |     912/922 |     5578/6326 |   88.1% |
 | css/css-transitions              |     141/142 |     3197/3453 |   92.5% |
@@ -148,7 +148,7 @@
 | web-animations/interfaces        |       45/47 |       703/865 |   81.2% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       31/34 |       382/406 |   94.0% |
-| **total**                        | 32348/32504 | 179398/215499 |   83.2% |
+| **total**                        | 32348/32504 | 179422/215499 |   83.2% |
 
 ## dom
 

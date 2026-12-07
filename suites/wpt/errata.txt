@@ -220,6 +220,24 @@ css/css-text/parsing/word-space-transform-valid.html:5-6
     keyword before `auto-phrase`. The file expects the order written, as
     image-resolution-valid.html:1.
 
+css/css-text/white-space/text-wrap-balance-float-005.html
+    css-text-4/#valdef-text-wrap-style-balance leaves the method of balancing to the user agent. The engine narrows
+    every line by the same amount, the most that keeps the number of lines, as Chrome and Firefox do, and breaks
+    `abcde fghi jklm`, `nop` beside the floats, and `qrst uvw xyz!`. The reference breaks `abcde fghi`, `jklm nop` and
+    `qrst uvw xyz!`, which leaves the same spaces, 54, 114 and 78 px, on other lines, so no measure of how even the
+    spaces are tells them apart. It follows from laying the paragraph out again at each narrowing, placing the floats
+    anew, and narrowing a line no further once a float lands on it, which is a property of one implementation's
+    method. Chromium fails the test.
+
+css/css-text/white-space/text-wrap-balance-line-clamp-003.html
+css/css-text/white-space/text-wrap-balance-line-clamp-004.html
+    csswg-drafts#14448 resolved on 2026-11-16, and css-overflow-4/#block-ellipsis now says that the block
+    overflow ellipsis displaces content back to the last soft wrap opportunity at which it fits, and if none
+    does, as if there were a soft wrap opportunity around every typographic character unit. Content that leaves
+    the ellipsis no room is displaced, all of it if need be, and a line left with none holds a strut.
+    The references predate the resolution and displace the unbreakable word whole, `unbreakable` and
+    `123456789012`. The engine draws `unbreaka…` and `12345678…`, as Chrome, Firefox and Safari do.
+
 css/css-typed-om/stylevalue-serialization/cssKeywordValue.tentative.html:1
     css-typed-om-1/#keywordvalue-serialization returns the value string unchanged; the test
     expects identifier escaping.

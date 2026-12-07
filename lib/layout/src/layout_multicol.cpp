@@ -299,7 +299,8 @@ LayoutFlowOutcome layoutMulticolContent(LayoutState& state, const LayoutFlowInpu
     // A container whose continue is discard is a fragmentation container that captures region breaks, and renders
     // nothing past the first: past the columns of the set whose content overflows them, not into an outer fragmentainer
     // (css-overflow-4/#valdef-continue-discard). Its max-lines has no effect, since its lines are those of its columns'
-    // independent formatting contexts.
+    // independent formatting contexts, and for the same reason its balanced lines are balanced before the cut, as in
+    // any fragmentation container, not found as stable breaks them (css-overflow-4/#continue).
     bool discard = in.box->continueMode == PrLayoutContinue_Discard;
     bool discarded = false;
     auto set = [&](bool last) {

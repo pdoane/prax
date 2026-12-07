@@ -22,8 +22,15 @@
 // that ends at the clamp point, at which nothing else breaks it. It reuses what the clamp leaves as it was, and keeps
 // no result of a box whose lines the clamp changed (LayoutState::readsClamp). The line just before the clamp point, if
 // nothing in flow comes between them, ends with the block overflow ellipsis of its block container
-// (css-overflow-4/#block-ellipsis). If that makes the content outgrow the block size that its style allows, the clamp
-// point is found again in that layout.
+// (css-overflow-4/#block-ellipsis), and a text-wrap-style that rebreaks lines rebreaks those that remain
+// (css-overflow-4/#continue). If that makes the content outgrow the block size that its style allows, the clamp point
+// is found again in that layout.
+//
+// The clamp point is found with the lines that text-wrap-style: balance would break broken as stable breaks them, and
+// only the lines up to it are balanced (css-overflow-4/#continue). If the first layout holds balanced lines
+// (LayoutFragmentFlag_Balanced), the clamp point is found in a layout that breaks them as stable instead
+// (LayoutClamp::stable), which reuses no result laid out in the context, since those may hold balanced lines. A
+// container with no balanced lines pays nothing for this.
 
 #pragma once
 

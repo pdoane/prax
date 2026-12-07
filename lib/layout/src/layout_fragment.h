@@ -143,6 +143,11 @@ enum {
     // ellipsis displaced all of the line's content, the first of them that it displaced.
     LayoutFragmentFlag_BlockEllipsis = LayoutFragmentFlag_Column,
 
+    // Line: its breaks are those that text-wrap-style: balance chose in place of the greedy ones. A line-clamp
+    // container whose content holds such a line finds its clamp point in a layout that breaks them as stable
+    // (layout_clamp.h).
+    LayoutFragmentFlag_Balanced = LayoutFragmentFlag_Hangs,
+
     // Box: the clamp point of a line-clamp container whose content past it collapses cut the box's content, and ended
     // the box whole there (LayoutBreakToken::cut). It holds none of its content past the clamp point.
     LayoutFragmentFlag_ClampCut = LayoutFragmentFlag_Reversed,

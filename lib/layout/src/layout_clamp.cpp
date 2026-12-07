@@ -74,6 +74,7 @@ struct Walk {
     RawArray<Enclosing> enclosing;              // the boxes around the item walked, the outermost first
     RawArray<LayoutNodeIndex> chains;           // the boxes that hold each opportunity (Opportunity::chain)
     uint32_t lines = 0;
+    bool balanced = false;                      // true if a line walked is LayoutFragmentFlag_Balanced
 
     // The block offset in the context of the line that the content walked so far ends with, through the ends of the
     // block boxes around it, or kLayoutOffsetNone if it ends with anything else, and its block size. A box that a break
@@ -272,6 +273,7 @@ struct Walk {
     // `size` long.
     void item(const LayoutFragment* fragment, const LayoutSpace& containing, PrLayoutUnit start, PrLayoutUnit size) {
         if (fragment->kind == LayoutFragmentKind_Line) {
+            balanced = balanced || (fragment->flags & LayoutFragmentFlag_Balanced) != 0;
             // A line counts if it has a block size, or ends with the block overflow ellipsis, which may have displaced
             // all of its content and left a strut with none.
             if (size > kLayoutUnitZero || endsWithBlockEllipsis(fragment)) {
@@ -480,6 +482,7 @@ LayoutFlowOutcome layoutClampedFlowContent(LayoutState& state, const LayoutFlowI
         walk.opportunities.clear();
         walk.chains.clear();
         walk.lines = 0;
+        walk.balanced = false;
         walk.lastLine = kLayoutOffsetNone;
         walk.lastLineContainer = kPrLayoutNodeNone;
         walk.lastLineChain.clear();
@@ -526,6 +529,12 @@ LayoutFlowOutcome layoutClampedFlowContent(LayoutState& state, const LayoutFlowI
     LayoutFlowOutcome outcome = layoutFlowContent(state, input);
     walkLayout(outcome);
     const Opportunity* found = clampPoint(outcome);
+    // Balanced lines break as text-wrap-style: stable breaks them for the clamp point, and are balanced only in the
+    // layouts up to it (css-overflow-4/#continue). If the first layout balanced lines, the clamp point is found in a
+    // layout that breaks them as stable, unless that has none and the balanced layout has one, which balancing then
+    // grew the content to. Balance keeps the number of lines, so only a limit on the block size can tell the two apart
+    // where the first has no clamp point.
+    //
     // `bound` is where a fragmentation break ended the layout that the clamp point comes from, or kLayoutOffsetNone if
     // none did. The clamp point moves no further than it.
     PrLayoutUnit bound = reachOf(outcome);
@@ -535,6 +544,36 @@ LayoutFlowOutcome layoutClampedFlowContent(LayoutState& state, const LayoutFlowI
         for (uint32_t i = 0; i < at.chainCount; ++i)
             out.push(walk.chains.data[at.chain + i]);
     };
+    Opportunity balancedPoint{};
+    RawArray<LayoutNodeIndex> balancedChain;
+    PrLayoutUnit balancedBound = bound;
+    if (walk.balanced && (found != nullptr || layoutIsDefinite(limit))) {
+        bool balancedClamps = found != nullptr;
+        if (balancedClamps) {
+            balancedPoint = *found;
+            chainOf(balancedPoint, balancedChain);
+        }
+        layoutBreakTokenRelease(outcome.token);
+        layoutFragmentDiscard(children, mark);
+        LayoutClamp stable{.ellipsisAt = kLayoutOffsetNone, .ellipsized = false, .stable = true};
+        LayoutFlowInput unbalanced = input;
+        unbalanced.clamp = &stable;
+        outcome = layoutFlowContent(state, unbalanced);
+        walkLayout(outcome);
+        found = clampPoint(outcome);
+        bound = reachOf(outcome);
+        if (found == nullptr && balancedClamps) {
+            found = &balancedPoint;
+            bound = balancedBound;
+        } else if (found == nullptr) {
+            layoutBreakTokenRelease(outcome.token);
+            layoutFragmentDiscard(children, mark);
+            outcome = layoutFlowContent(state, input);
+            // A fragmentation break may end the balanced lines at a different line than the stable ones.
+            if (outcome.token != nullptr)
+                walkLayout(outcome);
+        }
+    }
     if (found == nullptr) {
         // The content goes on past a fragmentation break, where the next fragment counts on from its lines.
         if (outcome.token != nullptr)
@@ -543,12 +582,17 @@ LayoutFlowOutcome layoutClampedFlowContent(LayoutState& state, const LayoutFlowI
         walk.enclosing.reset();
         walk.lastLineChain.reset();
         walk.chains.reset();
+        balancedChain.reset();
         state.readsClamp = readsClamp;
         return outcome;
     }
     Opportunity point = *found;
     RawArray<LayoutNodeIndex> chain;
-    chainOf(point, chain);
+    if (found == &balancedPoint)
+        chain.append(balancedChain.data, balancedChain.count);
+    else
+        chainOf(point, chain);
+    balancedChain.reset();
     // The layouts that clamp the content lay it out in their own fragmentainer in place of the one around the
     // container, so the clamp point moves no further than where that one ends either.
     if (input.space->fragmentation != nullptr) {
@@ -584,6 +628,7 @@ LayoutFlowOutcome layoutClampedFlowContent(LayoutState& state, const LayoutFlowI
             .ellipsisAt = point.lineBefore,
             .ellipsisContainer = point.lineContainer,
             .ellipsized = false,
+            .stable = false,
             .holders = chain.data,
             .holderCount = chain.count,
         };

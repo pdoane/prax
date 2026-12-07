@@ -22,3 +22,10 @@ css/css-masking/clip-path/clip-path-inline-007.html maxDifference=0-64;totalPixe
     after in-flow content (w3c/csswg-drafts#14513). Where the clip path's curved edge crosses the outline, the
     outline's red blends with the glyph's green, while the reference shows only green. The engine's coverage of the
     curve differs in 364 pixels by up to 64, past the test's own allowance of 332 pixels by up to 62.
+css/css-text/white-space/text-wrap-balance-line-clamp-005.html maxDifference=0-79;totalPixels=0-2
+    The test clips its content to its padding box, and the reference, the same lines, does not clip. The padding box
+    starts at 20.59 px, and its clip rounds to 21, as every edge rounds to the nearest pixel, while glyphs stay where
+    layout placed them along the line (docs/layout.md). The first glyph of the third line inks the pixel column from 20
+    to 21 inside the padding box, over the border's inner pixel: the reference paints it there, and the test's clip
+    cuts it, so two pixels of that column differ by up to 79. A clip that rounds outward, or glyphs placed on whole
+    pixels, would draw them alike.

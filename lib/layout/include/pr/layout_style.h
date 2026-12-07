@@ -194,6 +194,16 @@ enum {
 };
 typedef uint8_t PrLayoutTextWrapMode;
 
+// How a block container chooses among the soft wrap opportunities of its lines (css-text-4/#text-wrap-style). Auto
+// breaks each line at the last opportunity that fits. Balance evens out the space that the lines of each paragraph
+// leave, and pretty avoids a short last line. Both keep the number of lines that auto makes.
+enum {
+    PrLayoutTextWrapStyle_Auto,
+    PrLayoutTextWrapStyle_Balance,
+    PrLayoutTextWrapStyle_Pretty,
+};
+typedef uint8_t PrLayoutTextWrapStyle;
+
 // Where a line's content goes in its line box (css-text-3/#text-align-property): against its start or end edge, its
 // line-left or line-right edge, centered, or justified to fill it.
 enum {
@@ -272,8 +282,9 @@ typedef struct PrLayoutFontStyle {
     PrTextDirection direction;
     PrLayoutWhiteSpaceCollapse whiteSpaceCollapse;
     PrLayoutTextWrapMode textWrapMode;
-    PrLayoutTextAlign textAlign;        // the alignment of every line except the last (text-align-all)
-    PrLayoutTextAlign textAlignLast;    // the alignment of the last line, and of each line before a forced break
+    PrLayoutTextWrapStyle textWrapStyle; // a block container's applies to its lines
+    PrLayoutTextAlign textAlign;         // the alignment of every line except the last (text-align-all)
+    PrLayoutTextAlign textAlignLast;     // the alignment of the last line, and of each line before a forced break
     PrLayoutTextJustify textJustify;
     PrLayoutTextIndentFlags textIndentFlags;
     PrLayoutTextOrientation textOrientation;
@@ -307,7 +318,6 @@ typedef struct PrLayoutFontStyle {
     // (css-text-4/#hyphenate-size-limits).
     uint8_t hyphenateLimitLines;
     PrLayoutHyphenateLast hyphenateLimitLast;
-    uint8_t _pad[1];
     PrLayoutLength hyphenateLimitZone;
 
     // What ends a line of its text that breaks at a hyphenation opportunity (css-text-4/#hyphenate-character), or
@@ -317,7 +327,7 @@ typedef struct PrLayoutFontStyle {
     // What a block container's line just before the clamp point of its line-clamp container shows at its end
     // (css-overflow-4/#block-ellipsis), or kPrLayoutStringNone for nothing.
     PrLayoutString blockEllipsis;
-    uint8_t _pad2[4];
+    uint8_t _pad[4];
 } PrLayoutFontStyle;
 PR_NO_PADDING_END
 

@@ -83,6 +83,10 @@ struct LayoutClamp {
     // Set by the layout if a line of `ellipsisContainer` at `ellipsisAt` ended with the ellipsis.
     bool ellipsized;
 
+    // True for a layout that breaks the lines that text-wrap-style: balance would break as stable breaks them, to find
+    // the clamp point (css-overflow-4/#continue), with no `ellipsisAt`. A result with lines broken so reads the clamp.
+    bool stable;
+
     // The boxes in flow in the context that hold the clamp point, the outermost first. Content in one of them breaks
     // where it crosses the end of the clamp's fragmentainer, though the box itself ends before it, as content that
     // overflows a box elsewhere does not: that content comes before the clamp point.
