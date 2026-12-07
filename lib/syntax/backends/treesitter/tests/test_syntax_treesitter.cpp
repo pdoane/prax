@@ -508,13 +508,15 @@ TEST_CASE("JavaScript's regular expressions inject their grammar, and JSON with 
 
 TEST_CASE("Neovim's predicates test a capture's text with Lua's patterns, and its node's parent and ancestors") {
     const char kHighlights[] = "(identifier) @variable\n"
+        "((identifier) @short (#lua-match? @short \"^[%S]$\"))\n"
         "((identifier) @constant (#lua-match? @constant \"^[A-Z][A-Z_%d]*$\"))\n"
         "((identifier) @parameter (#has-parent? @parameter parameter_declaration))\n"
         "((identifier) @returned (#has-ancestor? @returned return_statement) (#not-lua-match? @returned \"^%u\"))\n";
     PrSyntaxTreeSitterDesc desc{.name = "c", .grammar = tree_sitter_c(), .highlights = kHighlights};
     const PrSyntaxLanguage* language = prSyntaxTreeSitterLanguageCreate(&desc);
     Parsed h(language, "int f(int count) { return LIMIT_2 + count; }\n");
-    CHECK(h.at("f(") == "variable");
+    // A complemented class may be in a set.
+    CHECK(h.at("f(") == "short");
     CHECK(h.at("count)") == "parameter");
     CHECK(h.at("LIMIT_2") == "constant");
     CHECK(h.at("count;") == "returned");

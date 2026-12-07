@@ -2676,7 +2676,7 @@ def spec_ids():
         spec = file[:-len(".json")]
         ids[spec] = without_legacy_ids({urllib.parse.unquote(url[url.index("#") + 1:]) for url in urls if "#" in url},
                                        spec_current_ids(spec))
-    ids.update(markdown_spec_ids())
+    ids.update(text_spec_ids())
     return standard_names(ids)
 
 
@@ -2698,30 +2698,42 @@ def without_legacy_ids(ids, current):
     return {i for i in ids if not i.startswith("sec-") or i in current}
 
 
-# The specifications of Markdown that webref does not extract, by shortname, with the checkouts that dev.sh fetches
-# them in.
-MARKDOWN_SPECS = {
-    "commonmark": ("commonmark", os.path.join(ROOT, "third_party", "commonmark-spec", "spec.txt")),
-    "gfm": ("cmark_gfm", os.path.join(ROOT, "third_party", "cmark-gfm", "test", "spec.txt")),
+def passage_id(text):
+    """Returns the id of a passage that a text spec names by `text`, as a Markdown heading's is made: its text in
+    lowercase with each run of spaces made a hyphen and any other character than a letter, a digit or a hyphen
+    dropped."""
+    return re.sub(r"[^a-z0-9-]", "", re.sub(r"\s+", "-", text.strip().lower()))
+
+
+def markdown_passages(text):
+    """Returns the names of the passages of a Markdown specification: its headings, and its definitions, each written
+    `[term](@)`."""
+    return re.findall(r"\[([^\]\n]+)\]\(@\)", text) + re.findall(r"^#{1,6} +(.+)$", text, re.M)
+
+
+def re2_passages(text):
+    """Returns the names of the sections of RE2's syntax reference: each is a line that ends in a colon and holds no
+    tab, which a table of the section's syntax follows, as "Empty strings:"."""
+    return [line[:-1] for line in text.split("\n") if line.endswith(":") and "\t" not in line]
+
+
+# The specifications that webref does not extract, by shortname: the checkout that dev.sh fetches each in, its file,
+# and what names its passages.
+TEXT_SPECS = {
+    "commonmark": ("commonmark", os.path.join(ROOT, "third_party", "commonmark-spec", "spec.txt"), markdown_passages),
+    "gfm": ("cmark_gfm", os.path.join(ROOT, "third_party", "cmark-gfm", "test", "spec.txt"), markdown_passages),
+    "re2": ("re2", os.path.join(ROOT, "third_party", "re2", "doc", "syntax.txt"), re2_passages),
 }
 
 
-def markdown_spec_ids():
-    """Returns the ids of the definitions and headings of each Markdown specification, by shortname. A definition is
-    written `[term](@)`, and its id, like a heading's, is its text in lowercase with each run of spaces made a hyphen
-    and any other character than a letter, a digit or a hyphen dropped."""
-    def identifier(text):
-        return re.sub(r"[^a-z0-9-]", "", re.sub(r"\s+", "-", text.strip().lower()))
-
+def text_spec_ids():
+    """Returns the ids of the passages of each specification of TEXT_SPECS, by shortname (passage_id)."""
     ids = {}
-    for spec, (checkout, path) in MARKDOWN_SPECS.items():
+    for spec, (checkout, path, passages) in TEXT_SPECS.items():
         if not os.path.isfile(path):
             sys.exit("no %s specification at %s; run ./dev.sh fetch %s" % (spec, path, checkout))
         with open(path, encoding="utf-8") as f:
-            text = f.read()
-        terms = re.findall(r"\[([^\]\n]+)\]\(@\)", text)
-        headings = re.findall(r"^#{1,6} +(.+)$", text, re.M)
-        ids[spec] = {identifier(term) for term in terms + headings}
+            ids[spec] = {passage_id(name) for name in passages(f.read())}
     return ids
 
 
@@ -2730,7 +2742,7 @@ def check_spec_references(report, path, text, ids):
         spec, anchor = match.group(1), match.group(2)
         if spec not in ids:
             report.add(path, line_of(text, match.start()), "spec-reference",
-                       "%s is not a spec webref extracts" % spec)
+                       "%s is not a spec that lint knows" % spec)
         elif anchor not in ids[spec]:
             report.add(path, line_of(text, match.start()), "spec-reference",
                        "%s has no passage #%s" % (spec, anchor))

@@ -52,8 +52,9 @@ void prSyntaxRegistryAdd(PrSyntaxRegistry* registry, const PrSyntaxLanguage* lan
     registry->languages.push(language);
     // A pattern that does not compile matches no name.
     PrRegex* pattern = nullptr;
+    PrRegexOptions options = {.syntax = PrRegexSyntax_Re2, .flags = PrRegexFlag_IgnoreCase};
     if (language->namePattern.size != 0)
-        prRegexCreate(language->namePattern, nullptr, &pattern);
+        prRegexCreate(language->namePattern, &options, &pattern);
     registry->namePatterns.push(pattern);
 }
 
@@ -62,16 +63,9 @@ const PrSyntaxLanguage* PR_NULLABLE prSyntaxRegistryFind(const PrSyntaxRegistry*
         if (prAsciiEqualsFold(registry->languages.data[i]->name, name))
             return registry->languages.data[i];
     }
-    // The names that an injection gives are short, so a name too long for the buffer matches no pattern.
-    char lowered[64];
-    if (name.size > sizeof(lowered))
-        return nullptr;
-    for (size_t i = 0; i < name.size; ++i)
-        lowered[i] = prAsciiLower(name.data[i]);
-    PrStringView folded{lowered, name.size};
     for (uint32_t i = registry->languages.count; i-- > 0;) {
         const PrRegex* pattern = registry->namePatterns.data[i];
-        if (pattern != nullptr && prRegexSearch(pattern, folded, nullptr, 0))
+        if (pattern != nullptr && prRegexSearch(pattern, name, nullptr, 0))
             return registry->languages.data[i];
     }
     return nullptr;

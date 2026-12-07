@@ -33,6 +33,10 @@ typedef uint16_t PrUnicodePropertySet;
 // names.
 bool prUnicodePropertyFind(PrStringView name, PrStringView value, PrUnicodePropertySet* out);
 
+// Finds the set of the Script value that Scripts.txt lists whose long name in PropertyValueAliases.txt is `name`,
+// matched exactly, as "Greek" is and "Grek" is not.
+bool prUnicodeScriptFind(PrStringView name, PrUnicodePropertySet* out);
+
 // Writes the set's code points to `out` as ranges, in order, none overlapping or adjacent, up to `capacity`, and
 // returns how many there are.
 uint32_t prUnicodePropertyRanges(PrUnicodePropertySet set, PrUnicodeRange* PR_NULLABLE out, uint32_t capacity);

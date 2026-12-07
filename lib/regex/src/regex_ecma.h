@@ -9,6 +9,7 @@
 #include "pr/raw_string.h"
 #include "pr/regex.h"
 
+#include "regex/src/regex_range.h"
 #include "regex/src/regex_text.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -28,12 +29,6 @@ struct RegexEcmaStep {
     uint32_t d;
 };
 
-// A range of code points or code units, both ends included.
-struct RegexEcmaRange {
-    uint32_t low;
-    uint32_t high;
-};
-
 // A class: a range of the program's ranges, and the white space of \s or of \S, which the class may also hold.
 struct RegexEcmaClass {
     uint32_t first;
@@ -47,7 +42,7 @@ struct RegexEcmaClass {
 // count in.
 struct RegexEcmaProgram {
     RawArray<RegexEcmaStep> steps;
-    RawArray<RegexEcmaRange> ranges;
+    RawArray<RegexRange> ranges;
     RawArray<RegexEcmaClass> classes;
     RawArray<PrRawString> names;    // each group's name, or the null string
     RawArray<uint32_t> sameName;    // for each group, the next group of its name, in a ring, which a named
@@ -61,7 +56,7 @@ struct RegexEcmaProgram {
     // is: the ASCII ones by bit, and any other in `firstRanges`, in order and apart.
     bool hasFirst;
     uint64_t firstAscii[2];
-    RawArray<RegexEcmaRange> firstRanges;
+    RawArray<RegexRange> firstRanges;
 };
 
 // Compiles a pattern into `program`, which is zeroed. On failure, the program holds nothing that needs freeing.

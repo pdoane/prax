@@ -58,7 +58,7 @@ struct PrSyntaxLanguage {
     PrStringView name;                          // as an injection or a host names it, such as "javascript"
 
     // A pattern (pr/regex.h) that the other names of the language match, as a fence of Markdown names its language,
-    // such as `^(js|javascript)$`, or empty for none. The names are lowercased before they are matched.
+    // such as `^(js|javascript)$`, or empty for none. The names match it without regard to case.
     PrStringView namePattern;
 
     // The media types of the texts that the language reads, each an essence, such as "application/json", or a

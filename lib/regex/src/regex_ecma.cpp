@@ -216,70 +216,6 @@ struct GroupNames {
     }
 };
 
-// Puts ranges in order and joins those that overlap or touch, and returns how many remain.
-uint32_t mergeRanges(RegexEcmaRange* ranges, uint32_t count) {
-    sortItems(Span(ranges, count), [](const RegexEcmaRange& a, const RegexEcmaRange& b) { return a.low < b.low; });
-    uint32_t out = 0;
-    for (uint32_t j = 0; j < count; ++j) {
-        RegexEcmaRange* last = out != 0 ? &ranges[out - 1] : nullptr;
-        if (last != nullptr && (last->high == kPrUtf8MaxCodePoint || ranges[j].low <= last->high + 1)) {
-            if (ranges[j].high > last->high)
-                last->high = ranges[j].high;
-            continue;
-        }
-        ranges[out++] = ranges[j];
-    }
-    return out;
-}
-
-void mergeRanges(RawArray<RegexEcmaRange>* ranges) {
-    ranges->resize(mergeRanges(ranges->data, ranges->count));
-}
-
-// Whether ranges in order hold a code point.
-bool rangesHold(const RawArray<RegexEcmaRange>& ranges, uint32_t c) {
-    uint32_t after = partitionPoint(0, ranges.count, [&](uint32_t i) { return ranges.data[i].low <= c; });
-    return after != 0 && c <= ranges.data[after - 1].high;
-}
-
-// Writes what two sets of ranges in order both hold, in order.
-void intersectRanges(const RawArray<RegexEcmaRange>& a, const RawArray<RegexEcmaRange>& b, RawArray<RegexEcmaRange>* out) {
-    uint32_t i = 0;
-    uint32_t j = 0;
-    while (i < a.count && j < b.count) {
-        uint32_t low = a.data[i].low > b.data[j].low ? a.data[i].low : b.data[j].low;
-        uint32_t high = a.data[i].high < b.data[j].high ? a.data[i].high : b.data[j].high;
-        if (low <= high)
-            out->push({low, high});
-        if (a.data[i].high < b.data[j].high)
-            ++i;
-        else
-            ++j;
-    }
-}
-
-// Writes what ranges in order `a` hold and `b` do not, in order.
-void subtractRanges(const RawArray<RegexEcmaRange>& a, const RawArray<RegexEcmaRange>& b, RawArray<RegexEcmaRange>* out) {
-    uint32_t j = 0;
-    for (uint32_t i = 0; i < a.count; ++i) {
-        uint32_t low = a.data[i].low;
-        uint32_t high = a.data[i].high;
-        while (j < b.count && b.data[j].high < low)
-            ++j;
-        bool open = true;
-        for (uint32_t k = j; open && k < b.count && b.data[k].low <= high; ++k) {
-            if (b.data[k].low > low)
-                out->push({low, b.data[k].low - 1});
-            if (b.data[k].high >= high)
-                open = false;
-            else
-                low = b.data[k].high + 1;
-        }
-        if (open)
-            out->push({low, high});
-    }
-}
-
 // A string of a set: its code points in the set's pool.
 struct SetString {
     uint32_t start;
@@ -289,7 +225,7 @@ struct SetString {
 // A class of the v flag (ecma262/#sec-compiletocharset): its code points, and its strings of other lengths than one,
 // which the class matches before its code points, longest first.
 struct ClassSet {
-    RawArray<RegexEcmaRange> ranges;    // in order and apart
+    RawArray<RegexRange> ranges;    // in order and apart
     RawArray<uint32_t> pool;
     RawArray<SetString> strings;        // in order (stringBefore) and distinct
     bool mayContainStrings;             // MayContainStrings (ecma262/#sec-static-semantics-maycontainstrings)
@@ -342,17 +278,17 @@ struct ClassSet {
 
     // Puts the ranges and the strings in order, after gather.
     void normalize() {
-        mergeRanges(&ranges);
+        regexRangesMerge(&ranges);
         sortStrings();
     }
 
     // Keeps what `other` holds too, or keeps what it does not, and frees it.
     void combine(ClassSet* other, bool intersect) {
-        RawArray<RegexEcmaRange> kept{};
+        RawArray<RegexRange> kept{};
         if (intersect)
-            intersectRanges(ranges, other->ranges, &kept);
+            regexRangesIntersect(ranges, other->ranges, &kept);
         else
-            subtractRanges(ranges, other->ranges, &kept);
+            regexRangesSubtract(ranges, other->ranges, &kept);
         ranges.reset();
         ranges = kept;
         uint32_t out = 0;
@@ -411,7 +347,7 @@ struct Parser {
     // index of its alternative. A group's path is a copy, which tells which groups may take part in one match.
     RawArray<uint64_t> alternatives;
     uint32_t disjunctions;
-    RawArray<RegexEcmaRange> universe;  // what a v flag class's complement takes from, once one needs it
+    RawArray<RegexRange> universe;  // what a v flag class's complement takes from, once one needs it
     RawArray<uint64_t> paths;
     RawArray<uint32_t> pathStarts;      // for each group, where its path starts in `paths`, with the end of the last
 
@@ -1033,11 +969,11 @@ struct Parser {
             (letter == 's' ? c.space : c.notSpace) = true;
             return;
         }
-        RegexEcmaRange digits[] = {{'0', '9'}};
-        RegexEcmaRange words[] = {{'0', '9'}, {'A', 'Z'}, {'_', '_'}, {'a', 'z'}, {0x17f, 0x17f}, {0x212a, 0x212a}};
+        RegexRange digits[] = {{'0', '9'}};
+        RegexRange words[] = {{'0', '9'}, {'A', 'Z'}, {'_', '_'}, {'a', 'z'}, {0x17f, 0x17f}, {0x212a, 0x212a}};
         bool folded = (flags & (PrRegexFlag_Unicode | PrRegexFlag_IgnoreCase)) ==
             (PrRegexFlag_Unicode | PrRegexFlag_IgnoreCase);
-        const RegexEcmaRange* ranges = lower == 'd' ? digits : words;
+        const RegexRange* ranges = lower == 'd' ? digits : words;
         uint32_t count = lower == 'd' ? 1 : folded ? 6 : 4;
         if (letter == lower) {
             program->ranges.append(ranges, count);
@@ -1085,24 +1021,15 @@ struct Parser {
     // Adds the code points of a property's set, or of its complement, to the class at `index`.
     void addPropertyEscape(uint32_t index, PrUnicodePropertySet set, bool negated) {
         uint32_t count = prUnicodePropertyRanges(set, nullptr, 0);
-        uint32_t first = program->ranges.count;
-        program->ranges.resize(first + count);
+        RawArray<RegexRange> ranges{};
+        ranges.resize(count);
         // A range of the property's is a range of the class's: the layouts agree.
-        static_assert(sizeof(PrUnicodeRange) == sizeof(RegexEcmaRange));
-        prUnicodePropertyRanges(set, reinterpret_cast<PrUnicodeRange*>(program->ranges.data + first), count);
-        if (negated) {
-            uint32_t next = 0;
-            uint32_t out = first;
-            for (uint32_t i = first; i < first + count; ++i) {
-                RegexEcmaRange r = program->ranges.data[i];
-                if (r.low > next)
-                    program->ranges.data[out++] = {next, r.low - 1};
-                next = r.high + 1;
-            }
-            program->ranges.resize(out);
-            if (next <= kPrUtf8MaxCodePoint)
-                program->ranges.push({next, kPrUtf8MaxCodePoint});
-        }
+        static_assert(sizeof(PrUnicodeRange) == sizeof(RegexRange));
+        prUnicodePropertyRanges(set, reinterpret_cast<PrUnicodeRange*>(ranges.data), count);
+        if (negated)
+            regexRangesComplement(&ranges);
+        program->ranges.append(ranges.data, ranges.count);
+        ranges.reset();
         RegexEcmaClass& c = program->classes.data[index];
         c.count = program->ranges.count - c.first;
     }
@@ -1268,18 +1195,18 @@ struct Parser {
 
     // AllCharacters (ecma262/#sec-allcharacters): what a complement takes from, every code point, or without regard to
     // case, those that fold to themselves.
-    const RawArray<RegexEcmaRange>& allCharacters() {
+    const RawArray<RegexRange>& allCharacters() {
         if (universe.count != 0)
             return universe;
-        RawArray<RegexEcmaRange> all{};
+        RawArray<RegexRange> all{};
         all.push({0, kPrUtf8MaxCodePoint});
-        RawArray<RegexEcmaRange> sources{};
+        RawArray<RegexRange> sources{};
         uint32_t count = 0;
         const uint32_t* folded = prUnicodeSimpleFoldSources(&count);
         for (uint32_t i = 0; i < count; ++i)
             sources.push({folded[i], folded[i]});
-        mergeRanges(&sources);
-        subtractRanges(all, sources, &universe);
+        regexRangesMerge(&sources);
+        regexRangesSubtract(all, sources, &universe);
         all.reset();
         sources.reset();
         return universe;
@@ -1287,15 +1214,12 @@ struct Parser {
 
     // CharacterComplement (ecma262/#sec-charactercomplement), of a set without strings.
     void complement(ClassSet* set) {
-        RawArray<RegexEcmaRange> out{};
-        if (ignoreCase()) {
-            subtractRanges(allCharacters(), set->ranges, &out);
-        } else {
-            RawArray<RegexEcmaRange> all{};
-            all.push({0, kPrUtf8MaxCodePoint});
-            subtractRanges(all, set->ranges, &out);
-            all.reset();
+        if (!ignoreCase()) {
+            regexRangesComplement(&set->ranges);
+            return;
         }
+        RawArray<RegexRange> out{};
+        regexRangesSubtract(allCharacters(), set->ranges, &out);
         set->ranges.reset();
         set->ranges = out;
     }
@@ -1307,8 +1231,8 @@ struct Parser {
             return;
         uint32_t count = 0;
         const uint32_t* sources = prUnicodeSimpleFoldSources(&count);
-        RawArray<RegexEcmaRange> removed{};
-        RawArray<RegexEcmaRange> added{};
+        RawArray<RegexRange> removed{};
+        RawArray<RegexRange> added{};
         // A set of fewer code points than fold looks at each of its own, and a larger one each that folds.
         uint64_t size = 0;
         for (uint32_t i = 0; i < set->ranges.count && size <= count; ++i)
@@ -1325,18 +1249,18 @@ struct Parser {
                 for (uint32_t c = set->ranges.data[i].low; c <= set->ranges.data[i].high; ++c)
                     foldOne(c);
             }
-            mergeRanges(&removed);
+            regexRangesMerge(&removed);
         } else {
             for (uint32_t i = 0; i < count; ++i) {
-                if (rangesHold(set->ranges, sources[i]))
+                if (regexRangesHold(set->ranges, sources[i]))
                     foldOne(sources[i]);
             }
         }
         if (removed.count != 0) {
-            RawArray<RegexEcmaRange> kept{};
-            subtractRanges(set->ranges, removed, &kept);
+            RawArray<RegexRange> kept{};
+            regexRangesSubtract(set->ranges, removed, &kept);
             kept.append(added.data, added.count);
-            mergeRanges(&kept);
+            regexRangesMerge(&kept);
             set->ranges.reset();
             set->ranges = kept;
         }
@@ -1405,7 +1329,7 @@ struct Parser {
             }
             uint32_t count = prUnicodePropertyRanges(property, nullptr, 0);
             out->ranges.resize(count);
-            static_assert(sizeof(PrUnicodeRange) == sizeof(RegexEcmaRange));
+            static_assert(sizeof(PrUnicodeRange) == sizeof(RegexRange));
             prUnicodePropertyRanges(property, reinterpret_cast<PrUnicodeRange*>(out->ranges.data), count);
             if (strings) {
                 RawArray<uint32_t> values{};
@@ -1430,12 +1354,12 @@ struct Parser {
             uint32_t count = prUnicodePropertyRanges(spaces, nullptr, 0);
             out->ranges.resize(count);
             prUnicodePropertyRanges(spaces, reinterpret_cast<PrUnicodeRange*>(out->ranges.data), count);
-            const RegexEcmaRange others[] = {{'\t', '\r'}, {0x2028, 0x2029}, {0xfeff, 0xfeff}};
+            const RegexRange others[] = {{'\t', '\r'}, {0x2028, 0x2029}, {0xfeff, 0xfeff}};
             out->ranges.append(others, 3);
-            mergeRanges(&out->ranges);
+            regexRangesMerge(&out->ranges);
         } else {
             // WordCharacters (ecma262/#sec-wordcharacters), with the long s and the Kelvin sign without regard to case.
-            const RegexEcmaRange words[] = {{'0', '9'}, {'A', 'Z'}, {'_', '_'}, {'a', 'z'}, {0x17f, 0x17f}, {0x212a, 0x212a}};
+            const RegexRange words[] = {{'0', '9'}, {'A', 'Z'}, {'_', '_'}, {'a', 'z'}, {0x17f, 0x17f}, {0x212a, 0x212a}};
             out->ranges.append(words, ignoreCase() ? 6 : 4);
         }
         // Without regard to case, the set is of simple foldings before it is complemented, as an operand of the set
@@ -1481,7 +1405,7 @@ struct Parser {
                 break;
         }
         codePoints.reset();
-        mergeRanges(&out->ranges);
+        regexRangesMerge(&out->ranges);
         out->sortStrings();
         fold(out);
         return true;
@@ -1895,7 +1819,7 @@ struct Matcher {
     bool classTakesRaw(const RegexEcmaClass& c, uint32_t element) const {
         // The class's ranges are in order and apart (sortClassRanges), so the one that may hold the element is the last
         // that starts at or before it.
-        const RegexEcmaRange* ranges = program->ranges.data + c.first;
+        const RegexRange* ranges = program->ranges.data + c.first;
         uint32_t after = partitionPoint(0, c.count, [&](uint32_t i) { return ranges[i].low <= element; });
         if (after != 0 && element <= ranges[after - 1].high)
             return true;
@@ -2109,7 +2033,7 @@ struct Matcher {
     bool startsMatch(uint32_t element) const {
         if (element < 128)
             return (program->firstAscii[element >> 6] >> (element & 63) & 1) != 0;
-        const RawArray<RegexEcmaRange>& ranges = program->firstRanges;
+        const RawArray<RegexRange>& ranges = program->firstRanges;
         uint32_t after = partitionPoint(0, ranges.count, [&](uint32_t i) { return ranges.data[i].low <= element; });
         return after != 0 && element <= ranges.data[after - 1].high;
     }
@@ -2185,7 +2109,7 @@ PrRegexOutcome searchText(const RegexEcmaProgram* program, const Text& text, uin
 // The elements that a node's matches can start with, for the search's prefilter: `ranges`, unless `any` says that the
 // node may start with any element, and whether it can match nothing, which lets what follows it start the match.
 struct FirstSet {
-    RawArray<RegexEcmaRange> ranges;
+    RawArray<RegexRange> ranges;
     bool any;
     bool empty;
 };
@@ -2260,10 +2184,10 @@ void computeFirst(const Parser& parser, uint32_t root, RegexEcmaProgram* program
     FirstSet first = {};
     firstOf(parser, program, root, &first);
     if (!first.any && !first.empty) {
-        first.ranges.resize(mergeRanges(first.ranges.data, first.ranges.count));
+        first.ranges.resize(regexRangesMerge(first.ranges.data, first.ranges.count));
         program->hasFirst = true;
         for (uint32_t i = 0; i < first.ranges.count; ++i) {
-            RegexEcmaRange r = first.ranges.data[i];
+            RegexRange r = first.ranges.data[i];
             for (uint32_t c = r.low; c <= r.high && c < 128; ++c)
                 program->firstAscii[c >> 6] |= uint64_t(1) << (c & 63);
             if (r.high >= 128)
@@ -2296,7 +2220,7 @@ void linkSameNames(RegexEcmaProgram* program, const GroupNames& names) {
 void sortClassRanges(RegexEcmaProgram* program) {
     for (uint32_t i = 0; i < program->classes.count; ++i) {
         RegexEcmaClass& c = program->classes.data[i];
-        c.count = mergeRanges(program->ranges.data + c.first, c.count);
+        c.count = regexRangesMerge(program->ranges.data + c.first, c.count);
     }
 }
 

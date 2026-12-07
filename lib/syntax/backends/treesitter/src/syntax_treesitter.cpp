@@ -174,24 +174,32 @@ void useAllocator() {
     }
 }
 
-// Appends to `out` the class of a Lua pattern's `%` class letter, such as `a-zA-Z` for `a`, and returns false for a
-// letter that names none that a regex's class can hold.
+void appendText(RawArray<char>& out, const char* text) {
+    for (const char* c = text; *c != 0; ++c)
+        out.push(*c);
+}
+
+// Appends to `out` the element of a class (re2/#ascii-character-classes) that a Lua pattern's `%` class letter names,
+// as C's character classes define them: `[:alpha:]` for `a`, and its complement `[:^alpha:]` for `A`. Returns false for
+// a letter that names no class.
 bool appendLuaClass(RawArray<char>& out, char letter) {
-    const char* members = nullptr;
+    const char* name = nullptr;
     switch (letter | 0x20) {
-        case 'a': members = "a-zA-Z"; break;
-        case 'd': members = "0-9"; break;
-        case 'g': members = "!-~"; break;
-        case 'l': members = "a-z"; break;
-        case 'p': members = "!-/:-@\\[-`{-~"; break;
-        case 's': members = " \\t\\n\\v\\f\\r"; break;
-        case 'u': members = "A-Z"; break;
-        case 'w': members = "a-zA-Z0-9"; break;
-        case 'x': members = "0-9a-fA-F"; break;
+        case 'a': name = "alpha"; break;
+        case 'c': name = "cntrl"; break;
+        case 'd': name = "digit"; break;
+        case 'g': name = "graph"; break;
+        case 'l': name = "lower"; break;
+        case 'p': name = "punct"; break;
+        case 's': name = "space"; break;
+        case 'u': name = "upper"; break;
+        case 'w': name = "alnum"; break;
+        case 'x': name = "xdigit"; break;
         default: return false;
     }
-    for (const char* c = members; *c != 0; ++c)
-        out.push(*c);
+    appendText(out, letter >= 'a' ? "[:" : "[:^");
+    appendText(out, name);
+    appendText(out, ":]");
     return true;
 }
 
@@ -230,8 +238,6 @@ bool regexOfLuaPattern(PrStringView pattern, RawArray<char>& out) {
             i += 2;
             if (isLetter(e)) {
                 out.push('[');
-                if (e >= 'A' && e <= 'Z')
-                    out.push('^');
                 if (!appendLuaClass(out, e))
                     return false;
                 out.push(']');
@@ -255,8 +261,7 @@ bool regexOfLuaPattern(PrStringView pattern, RawArray<char>& out) {
                     if (i + 1 >= n)
                         return false;
                     char e = p[i + 1];
-                    // A complemented class, such as %S, has no form inside a regex's class.
-                    if (isLetter(e) && (e < 'a' || !appendLuaClass(out, e)))
+                    if (isLetter(e) && !appendLuaClass(out, e))
                         return false;
                     if (!isLetter(e))
                         appendLiteral(out, e);
@@ -288,9 +293,7 @@ bool regexOfLuaPattern(PrStringView pattern, RawArray<char>& out) {
             ++i;
         } else if (c == '.') {
             // Lua's `.` matches a line feed too.
-            const char any[] = "(?:.|\\n)";
-            for (const char* a = any; *a != 0; ++a)
-                out.push(*a);
+            appendText(out, "(?s:.)");
             ++i;
             atom = true;
         } else if (c == '(' || c == ')') {
