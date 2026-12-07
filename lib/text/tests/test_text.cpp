@@ -1177,6 +1177,42 @@ TEST_CASE("a text layout breaks lines where text may break, the spaces a line en
     prFontSetDestroy(set);
 }
 
+TEST_CASE("a text layout ends a line that breaks at a hyphenation opportunity with a hyphen") {
+    const SetFace faces[] = {{"NotoSans[wdth,wght].ttf"}};
+    PrFontSet* set = setOf(faces);
+    const char* const names[] = {"Noto Sans"};
+    PrTextFont* font = fontOf(set, names);
+    PrTextShaper* hb = prTextHarfBuzzCreate();
+    PrTextLayout* layout = prTextLayoutCreate();
+    // `hy` U+00AD `phen`, in a width that holds `hy` and its hyphen but not the word.
+    PrTextLayoutDesc desc{.text = "hy\xc2\xadphen", .font = font, .shaper = hb};
+    prTextLayoutSet(layout, &desc);
+    float whole = prTextLayoutLine(layout, 0).width;
+    desc.width = whole - 1;
+    prTextLayoutSet(layout, &desc);
+    REQUIRE(prTextLayoutLineCount(layout) == 2);
+    PrTextLayoutLine first = prTextLayoutLine(layout, 0);
+    CHECK(first.end == 4);
+    // The hyphen is a run of its own, after the text's.
+    REQUIRE(first.runCount == 2);
+    PrFontGlyphRun text = prTextLayoutRun(layout, first.runStart);
+    PrFontGlyphRun run = prTextLayoutRun(layout, first.runStart + 1);
+    REQUIRE(text.glyphCount >= 2);
+    REQUIRE(run.glyphCount == 1);
+    const PrFontGlyph& hyphen = run.glyphs[0];
+    CHECK(hyphen.id == prFontCodePointGlyph(run.font, 0x2010));
+    CHECK(hyphen.position.x > text.glyphs[1].position.x);
+    CHECK(first.width > hyphen.position.x);
+    // With hyphens none, the soft hyphen is no opportunity, and the word overflows its line.
+    desc.hyphens = PrTextHyphens_None;
+    prTextLayoutSet(layout, &desc);
+    CHECK(prTextLayoutLineCount(layout) == 1);
+    prTextLayoutDestroy(layout);
+    prTextShaperDestroy(hb);
+    prTextFontRelease(font);
+    prFontSetDestroy(set);
+}
+
 TEST_CASE("a text layout aligns each line in the width the lines take, its start and end by its direction") {
     const SetFace faces[] = {{"NotoSans[wdth,wght].ttf"}};
     PrFontSet* set = setOf(faces);

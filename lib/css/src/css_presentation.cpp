@@ -688,6 +688,60 @@ uint8_t linesOf(CssValueRun run) {
     return uint8_t(prF64Min(prF64Max(run.values[0].number, 1), 255));
 }
 
+// Returns where words hyphenate for a computed hyphens (css-text-4/#hyphens-property).
+PrTextHyphens hyphensOf(CssValueRun run) {
+    switch (cssValueRunFirstKeyword(run)) {
+        case PrCssKeyword_None: return PrTextHyphens_None;
+        case PrCssKeyword_Auto: return PrTextHyphens_Auto;
+        default: return PrTextHyphens_Manual;
+    }
+}
+
+// Returns the limits of a computed hyphenate-limit-chars (css-text-4/#propdef-hyphenate-limit-chars): the fewest
+// characters of a word, and before and after a hyphen, each auto or an integer. A missing second value is auto, and a
+// missing third is the second. Auto is zero. A count is at least one, which zero is the same as, since a word breaks
+// only between characters, and a count over 255 is 255.
+PrTextHyphenLimits hyphenLimitsOf(CssValueRun run) {
+    uint8_t limits[3] = {};
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < run.count && count < 3; i += run.values[i].next, ++count) {
+        const CssValueNode& value = run.values[i];
+        if (value.kind == PrCssValueKind_Integer)
+            limits[count] = uint8_t(prF64Min(prF64Max(value.number, 1), 255));
+    }
+    if (count == 2)
+        limits[2] = limits[1];
+    return PrTextHyphenLimits{.word = limits[0], .before = limits[1], .after = limits[2]};
+}
+
+// Returns the most lines in a row that a computed hyphenate-limit-lines lets end in a hyphen
+// (css-text-4/#hyphenate-line-limits): 255 for no-limit, and for a count over 255.
+uint8_t hyphenateLinesOf(CssValueRun run) {
+    if (run.count != 1 || run.values[0].kind != PrCssValueKind_Integer)
+        return 255;
+    return uint8_t(prF64Min(prF64Max(run.values[0].number, 0), 255));
+}
+
+// Returns which lines a computed hyphenate-limit-last keeps from ending in a hyphen
+// (css-text-4/#propdef-hyphenate-limit-last).
+PrLayoutHyphenateLast hyphenateLastOf(CssValueRun run) {
+    switch (cssValueRunFirstKeyword(run)) {
+        case PrCssKeyword_Always: return PrLayoutHyphenateLast_Always;
+        case PrCssKeyword_Column: return PrLayoutHyphenateLast_Column;
+        case PrCssKeyword_Page: return PrLayoutHyphenateLast_Page;
+        case PrCssKeyword_Spread: return PrLayoutHyphenateLast_Spread;
+        default: return PrLayoutHyphenateLast_None;
+    }
+}
+
+// Returns the string of a computed hyphenate-character (css-text-4/#hyphenate-character), interned, or
+// kPrLayoutStringNone for auto.
+PrLayoutString hyphenateCharacterOf(PrCssPresentation* r, CssValueRun run) {
+    if (run.count != 1 || run.values[0].kind != PrCssValueKind_String)
+        return kPrLayoutStringNone;
+    return prLayoutStringIntern(r->tree, cssValueText(run, run.values));
+}
+
 // Returns the break that a break-before or break-after value asks for (css-break-4/#break-between). A legacy
 // page-break-before or page-break-after value, `legacy`, applies if the value is auto: `always` is a page break, and
 // the other values are their own (css-break-4/#page-break-properties).
@@ -2704,6 +2758,13 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
         font.overflowWrap = breaks.overflowWrap;
         font.orphans = linesOf(cssComputedValue(style, PrCssProperty_Orphans));
         font.widows = linesOf(cssComputedValue(style, PrCssProperty_Widows));
+        font.hyphens = hyphensOf(cssComputedValue(style, PrCssProperty_Hyphens));
+        font.hyphenLimits = hyphenLimitsOf(cssComputedValue(style, PrCssProperty_HyphenateLimitChars));
+        font.hyphenateLimitLines = hyphenateLinesOf(cssComputedValue(style, PrCssProperty_HyphenateLimitLines));
+        font.hyphenateLimitLast = hyphenateLastOf(cssComputedValue(style, PrCssProperty_HyphenateLimitLast));
+        font.hyphenateLimitZone =
+            fixedLengthOf(r, cssComputedValue(style, PrCssProperty_HyphenateLimitZone), prLayoutLengthPx(0));
+        font.hyphenateCharacter = hyphenateCharacterOf(r, cssComputedValue(style, PrCssProperty_HyphenateCharacter));
     }
     record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(r->tree, &font);
 

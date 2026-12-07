@@ -82,6 +82,8 @@ GENERATORS = {
     "gpu": Generator((), files("gpu/include/pr", "gpu_format.h") + files("gpu/src", "gpu_formats.h")),
     "html": Generator(("webref", "entities"), pairs("html/src", "html_adjust")
                       + files("html_entity/src", "html_entity.cpp")),
+    "hyphen": Generator(("hyphenation", "encodings", "libhyphen"), pairs("text/src", "text_hyphen_data")
+                        + pairs("text/tests", "text_hyphen_fixtures")),
     "intl": Generator(("cldr", "unicode", "tzdb"), pairs(
         "intl/src", "intl_calendar_data", "intl_collation_data", "intl_collation_root_data", "intl_currency_data",
         "intl_date_data", "intl_display_data", "intl_list_data", "intl_locale_data", "intl_number_data",

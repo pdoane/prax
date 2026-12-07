@@ -13,7 +13,9 @@
 #include "pr/raw_string.h"
 #include "pr/string_view.h"
 #include "pr/text.h"
+#include "pr/text_break.h"
 #include "pr/text_font.h"
+#include "pr/text_hyphen.h"
 #include "pr/vec.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -50,6 +52,9 @@ typedef struct PrTextLayoutDesc {
     float width;
 
     float lineHeight;                           // from the top of one line to the next, in px; zero for the font height
+
+    // Where words hyphenate at the end of a line (pr/text_break.h).
+    PrTextHyphens hyphens;
 
     // The settings that every run is shaped with (PrTextRun).
     const PrTextFeature* PR_NULLABLE features;

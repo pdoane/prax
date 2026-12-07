@@ -56,12 +56,15 @@ function(pr_generated target name)
     add_dependencies(${target} pr_generate_${name})
 endfunction()
 
-# The generators' runs, each with its arguments: lib/intl's data for the languages that the build keeps, or every
-# language's by default.
+# The generators' runs, each with its arguments: lib/intl's data and lib/text's hyphenation rules for the languages
+# that the build keeps, or every language's by default.
 list(JOIN PR_INTL_LANGUAGES "," pr_intl_languages)
+list(JOIN PR_TEXT_HYPHEN_LANGUAGES "," pr_text_hyphen_languages)
 foreach (name IN LISTS PR_GENERATORS)
     if (name STREQUAL "intl" AND pr_intl_languages)
         pr_generator(intl "--languages=${pr_intl_languages}")
+    elseif (name STREQUAL "hyphen" AND pr_text_hyphen_languages)
+        pr_generator(hyphen "--languages=${pr_text_hyphen_languages}")
     else()
         pr_generator(${name})
     endif()

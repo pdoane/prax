@@ -1,0 +1,7 @@
+# Cases in which the engine is right and libhyphen's expected output is wrong. An entry lists its cases, a test's name
+# per line, followed by the indented reason: what libhyphen's format says and why its output loses.
+
+conv
+    A dictionary's first line names its charset (README.hyphen), and conv.pat starts with a pattern, `s2sz`. libhyphen
+    takes that line for an unknown charset, which loses the pattern, and reads the rest as bytes. The engine reads a
+    dictionary only in a charset that it knows, and NotSupported says which part is missing.

@@ -23,17 +23,19 @@ PrTextOrientation orientationOf(const PrLayoutFontStyle& container, const PrLayo
 }
 
 // Returns how the text of `item` breaks within words: as its font group says, but without the opportunities that
-// overflow-wrap and word-break's break-word add if the text does not wrap. Anything else is not text.
+// overflow-wrap and word-break's break-word add if the text does not wrap. Text that does not wrap still hyphenates,
+// since a hyphenation opportunity is a soft wrap opportunity only where lines wrap. Anything else is not text.
 PrTextBreakStyle breakStyleOf(const LayoutStyles* styles, const LayoutInlineItem& item) {
     if (item.kind != LayoutInlineItemKind_Text)
         return PrTextBreakStyle{};
     const PrLayoutFontStyle& font = layoutTableAt(styles->font, item.font);
-    if (font.textWrapMode == PrLayoutTextWrapMode_Nowrap)
-        return PrTextBreakStyle{
-            font.wordBreak == PrTextWordBreak_BreakWord ? PrTextWordBreak(PrTextWordBreak_Normal) : font.wordBreak,
-            PrTextOverflowWrap_Normal,
-        };
-    return PrTextBreakStyle{font.wordBreak, font.overflowWrap};
+    PrTextBreakStyle style{.wordBreak = font.wordBreak, .overflowWrap = font.overflowWrap, .hyphens = font.hyphens};
+    if (font.textWrapMode == PrLayoutTextWrapMode_Nowrap) {
+        if (style.wordBreak == PrTextWordBreak_BreakWord)
+            style.wordBreak = PrTextWordBreak_Normal;
+        style.overflowWrap = PrTextOverflowWrap_Normal;
+    }
+    return style;
 }
 
 // Returns the advance of an upright glyph in `face` of the font group of `piece`. A face with no vertical metrics
@@ -98,6 +100,8 @@ bool layoutItemize(LayoutStyles* styles, PrTextShaper* PR_NULLABLE shaper, Layou
                 piece.math = layoutTableAt(styles->font, style).mathDepth != 0 ||
                     (layoutTableAt(styles->font, style).mathFlags & PrLayoutMathFlag_Dotless) != 0;
                 piece.breakStyle = breakStyleOf(styles, item);
+                piece.hyphen = layoutStylesString(styles, layoutTableAt(styles->font, item.font).hyphenateCharacter);
+                piece.hyphenLimits = layoutTableAt(styles->font, item.font).hyphenLimits;
                 piece.noWrap = layoutTableAt(styles->font, item.font).textWrapMode == PrLayoutTextWrapMode_Nowrap;
                 piece.breakSpaces = layoutTableAt(styles->font, item.font).whiteSpaceCollapse ==
                     PrLayoutWhiteSpaceCollapse_BreakSpaces;

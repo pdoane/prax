@@ -98,6 +98,10 @@ endif()
 # languages that it keeps and skips the rest (./dev.sh build languages).
 set(PR_INTL_LANGUAGES "" CACHE STRING
     "The languages whose locale data lib/intl keeps, as en;ja, or every language's where empty")
+# The languages whose hyphenation rules lib/text builds in, by their language subtags (pr/text_hyphen.h). A program
+# adds the rules of any other language to a registry itself.
+set(PR_TEXT_HYPHEN_LANGUAGES "" CACHE STRING
+    "The languages whose hyphenation rules lib/text builds in, as en;de, or every language's where empty")
 
 # The platform's build configuration (docs/platform.md).
 set(PR_USER_CONFIG "" CACHE FILEPATH "A header that binds platform facilities at compile time")

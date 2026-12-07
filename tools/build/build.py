@@ -122,13 +122,15 @@ PERF = {"PR_PERF": "ON"}
 # The cache entries of the default configuration, which is optimized, checks assertions (pr/assert.h) and records
 # profiling's scopes.
 CHECKED = dict(PERF, PR_ASSERTIONS="ON")
-# The languages that the languages configuration keeps the locale data of (PR_INTL_LANGUAGES), whose tests run the
-# cases of the languages that it keeps and skip the rest.
-INTL_LANGUAGES = "en;es"
+# The languages that the languages configuration keeps the locale data and the hyphenation rules of
+# (PR_INTL_LANGUAGES, PR_TEXT_HYPHEN_LANGUAGES), whose tests run the cases of the languages that it keeps and skip the
+# rest.
+KEPT_LANGUAGES = "en;es"
 
 MODES = {
     "default": Mode("default", DEFAULT, "RelWithDebInfo", cache=CHECKED),
-    "languages": Mode("languages", LANGUAGES, "RelWithDebInfo", cache=dict(CHECKED, PR_INTL_LANGUAGES=INTL_LANGUAGES)),
+    "languages": Mode("languages", LANGUAGES, "RelWithDebInfo", cache=dict(
+        CHECKED, PR_INTL_LANGUAGES=KEPT_LANGUAGES, PR_TEXT_HYPHEN_LANGUAGES=KEPT_LANGUAGES)),
     "debug": Mode("debug", DEBUG, "Debug", cache=PERF),
     "release": Mode("release", RELEASE, "Release"),
     # The release build's code with what a sampling profiler reads (PR_PROFILE), and profiling's scopes. What ships, the

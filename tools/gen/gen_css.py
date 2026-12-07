@@ -1006,17 +1006,18 @@ STYLE_GROUPS = [
             "border-collapse", "border-spacing", "caption-side", "empty-cells",
         ]),
     StyleGroup(
-        "Typography", True, "read by text and breaks: font features, word breaks, orphans and widows",
+        "Typography", True, "read by text and breaks: font features, word breaks, hyphenation, orphans and widows",
         ("The inherited properties that choose a font's features, let a word break (css-fonts-4/#font-rend-props, "
-         "css-text-4/#word-break-property, css-text-4/#overflow-wrap-property), and keep lines together at a "
-         "fragmentation break (css-break-4/#widows-orphans). Few elements declare them, so most styles share their "
-         "parent's group."),
+         "css-text-4/#word-break-property, css-text-4/#overflow-wrap-property), hyphenate it (css-text-4/#hyphenation), "
+         "and keep lines together at a fragmentation break (css-break-4/#widows-orphans). Few elements declare them, so "
+         "most styles share their parent's group."),
         [
             "font-feature-settings", "font-kerning", "font-variant-ligatures", "font-variant-caps",
             "font-variant-alternates", "font-variant-numeric", "font-variant-east-asian", "font-variant-position",
             "font-variant-emoji", "font-size-adjust", "font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps",
             "font-synthesis-position", "font-palette", "font-language-override", "word-break", "overflow-wrap", "orphans",
-            "widows",
+            "widows", "hyphens", "hyphenate-character", "hyphenate-limit-chars", "hyphenate-limit-lines",
+            "hyphenate-limit-last", "hyphenate-limit-zone",
         ]),
     StyleGroup(
         "Grid", False, "read by layout: a container's templates and an item's placement",
@@ -1072,8 +1073,7 @@ NOT_COMPUTED = {
     "event-trigger-source", "fill-break", "fill-color", "fill-image", "fill-origin", "fill-position", "fill-repeat",
     "fill-size", "flex-line-count", "float-defer", "float-offset", "float-reference", "flow-from", "flow-into",
     "flow-tolerance", "footnote-display", "footnote-policy", "forced-color-adjust", "frame-sizing",
-    "hanging-punctuation", "hyphenate-character", "hyphenate-limit-chars", "hyphenate-limit-last",
-    "hyphenate-limit-lines", "hyphenate-limit-zone", "hyphens", "image-animation", "image-resolution", "initial-letter",
+    "hanging-punctuation", "image-animation", "image-resolution", "initial-letter",
     "initial-letter-align", "initial-letter-wrap", "inline-sizing", "interest-delay-end", "interest-delay-start",
     "interpolate-size", "line-break", "line-clamp", "line-fit-edge", "line-grid", "line-height-step", "line-padding",
     "line-snap", "link-parameters", "margin-break", "margin-trim", "marker-side", "max-lines", "min-intrinsic-sizing",

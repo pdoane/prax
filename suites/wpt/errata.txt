@@ -156,6 +156,20 @@ css/css-syntax/urange-parsing.html:0,30,47,66,76,87
     cannot appear inside one: a tokenizer reading code points cannot skip it. The suite tests
     the <urange> production css-syntax-3 removed, which was a pattern over existing tokens.
 
+css/css-text/animations/hyphen-limit-chars-interpolation.html:0,8,16,24,32,40,48,56,64,72,80,88
+    hyphenate-limit-chars takes integers in [0,∞] (css-text-4/#propdef-hyphenate-limit-chars), and a value that
+    interpolation takes below the range is clamped to it (css-values-4/#combining-range), so the cases at -0.5 give 0
+    where they expect -1. The harness computes each expectation from a style that it sets, and a -1 is invalid there,
+    so the expectation is the initial auto, which no interpolation of these values gives. No engine that keeps the
+    range passes these cases.
+
+css/css-text/hyphens/hyphens-auto-004.html
+    css-text-3/#white-space-phase-2 hangs the white space and other space separators that end a line,
+    U+3000 IDEOGRAPHIC SPACE among them, for white-space normal. The references set the six
+    ideographic spaces after `lation` on a line of their own, which they leave blank; hanging, they
+    end the line of `lation`. Firefox draws the six lines the engine does, and passes
+    hyphens-auto-003, which needs the same spaces to hang.
+
 css/css-text/parsing/hanging-punctuation-valid.html:7,9-10,12-16
     The canonical order of css-text-4/#propdef-hanging-punctuation is "per grammar": `first`,
     then `force-end` or `allow-end`, then `last`. The file expects the order written, as

@@ -122,6 +122,19 @@ enum { kPrLayoutNameNone = 0 };
 PrLayoutName prLayoutNameIntern(PrLayoutTree* tree, PrStringView name);
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Strings
+
+// A string that a group holds, such as the hyphenate character of its text, as its tree interns it. Equal strings are
+// equal numbers. A string is valid for the tree's life.
+typedef uint32_t PrLayoutString;
+
+// No string, which differs from the empty string.
+enum { kPrLayoutStringNone = 0 };
+
+// Interns `text` and returns its number.
+PrLayoutString prLayoutStringIntern(PrLayoutTree* tree, PrStringView text);
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Font group
 
 // The direction in which blocks stack, the orientation of lines, and how glyphs sit on them
@@ -222,6 +235,18 @@ enum {
 };
 typedef uint8_t PrLayoutMathFlags;
 
+// The lines of a block container that do not end in a hyphen at its end and at fragmentation breaks
+// (css-text-4/#propdef-hyphenate-limit-last): none, the last full line before a spread break, also before a page break,
+// also before a column break, or also the last full line of the block container.
+enum {
+    PrLayoutHyphenateLast_None,
+    PrLayoutHyphenateLast_Spread,
+    PrLayoutHyphenateLast_Page,
+    PrLayoutHyphenateLast_Column,
+    PrLayoutHyphenateLast_Always,
+};
+typedef uint8_t PrLayoutHyphenateLast;
+
 PR_NO_PADDING_BEGIN
 // How text is set: its font, what it asks of shaping, the height of its lines, how its white space collapses and its
 // lines wrap, how it is transformed, how a line's content sits in its line box, the writing mode and direction of the
@@ -270,13 +295,31 @@ typedef struct PrLayoutFontStyle {
     uint8_t mathDepth;
 
     PrLayoutMathFlags mathFlags;
-    uint8_t _pad[7];
+
+    // Where its words hyphenate (css-text-4/#hyphens-property), in the language of its font, and how long a word that
+    // hyphenates automatically must be (css-text-4/#propdef-hyphenate-limit-chars).
+    PrTextHyphens hyphens;
+    PrTextHyphenLimits hyphenLimits;
+
+    // How a block container's lines end in hyphens: at most this many in a row, or any number for 255
+    // (css-text-4/#hyphenate-line-limits); which lines do not end in one; and the width that a line may leave unfilled
+    // at its last opportunity before a hyphenation opportunity is taken, a percentage of the line's
+    // (css-text-4/#hyphenate-size-limits).
+    uint8_t hyphenateLimitLines;
+    PrLayoutHyphenateLast hyphenateLimitLast;
+    uint8_t _pad[1];
+    PrLayoutLength hyphenateLimitZone;
+
+    // What ends a line of its text that breaks at a hyphenation opportunity (css-text-4/#hyphenate-character), or
+    // kPrLayoutStringNone for the hyphen of its font.
+    PrLayoutString hyphenateCharacter;
 } PrLayoutFontStyle;
 PR_NO_PADDING_END
 
 // Returns the default font group: the tree's default font, a normal line height, collapsing white space and wrapping
 // lines, lines aligned to their start edge, the last line aligned like the others, no indent, horizontal-tb and ltr
-// with mixed orientation and the auto dominant baseline, and two lines kept on each side of a break.
+// with mixed orientation and the auto dominant baseline, two lines kept on each side of a break, and words that
+// hyphenate only at soft hyphens, with the font's hyphen and no limits.
 PrLayoutFontStyle prLayoutFontStyleDefault(void);
 
 // Interns or creates a font group and returns its index, or returns the font group at `index`.

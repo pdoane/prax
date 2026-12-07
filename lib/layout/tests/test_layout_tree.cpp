@@ -5023,11 +5023,7 @@ TEST_CASE("text's baseline lands on a whole target pixel, and its glyphs keep th
     PrLayoutNode line = f.element(root, indented);
     f.text(line, "Ab");
     f.layout(px(100, 40));
-    PrDrawList* list = prDrawListCreate();
-    prLayoutTreePaint(f.tree, list);
-    Array<DrawnGlyph> drawn;
-    appendGlyphs(list, prDrawTransformFromDAffine2(PrDAffine2{1, 0, 0, 1, 0, 0}), drawn);
-    prDrawListRelease(list);
+    Array<DrawnGlyph> drawn = drawnGlyphs(f.tree);
     REQUIRE(drawn.count() == 2);
     CHECK(drawn[0].x == doctest::Approx(0.25));
     for (const DrawnGlyph& glyph : drawn)

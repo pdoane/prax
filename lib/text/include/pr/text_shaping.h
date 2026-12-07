@@ -19,6 +19,7 @@
 #include "pr/text.h"
 #include "pr/text_break.h"
 #include "pr/text_font.h"
+#include "pr/text_hyphen.h"
 #include "pr/text_itemize.h"
 #include "pr/unicode_line_break.h"
 #include "pr/vec.h"
@@ -121,6 +122,26 @@ typedef struct PrTextShapedGlyph {
     float scale;                        // the em of the glyph relative to the em of the run; one unless synthesized
 } PrTextShapedGlyph;
 
+// A face that sets the glyphs of a hyphen, up to `glyphEnd`, from where the face before it ends or the hyphen starts.
+typedef struct PrTextShapedHyphenFace {
+    uint32_t face;                      // an index among the faces of the text font of the hyphen's run
+    uint32_t glyphEnd;                  // in PrTextShapingInfo::hyphenGlyphs
+} PrTextShapedHyphenFace;
+
+// A hyphenation opportunity's hyphen: the glyphs from `glyphStart` to `glyphEnd` of the hyphenate character of the text
+// before the opportunity, which end a line that breaks there. Each grapheme cluster of the character is set in the face
+// of the text before the opportunity if that face has its characters, as text is, or else in the face that the text
+// font matches to the cluster. The glyphs are in the order of their text, as a run's are, and their clusters are
+// offsets in that text. Opportunities may share one hyphen.
+typedef struct PrTextShapedHyphen {
+    uint32_t run;                       // the run of the text before the opportunity: its style, level and orientation
+    uint32_t faceStart;                 // in PrTextShapingInfo::hyphenFaces, one for each run of glyphs of one face
+    uint32_t faceEnd;
+    uint32_t glyphStart;                // in PrTextShapingInfo::hyphenGlyphs
+    uint32_t glyphEnd;
+    float advance;                      // along the line, in px
+} PrTextShapedHyphen;
+
 // A range of the text that is broken and measured separately, as its bytes and its pieces. A Break piece with no bytes
 // ends a segment. A mandatory break follows the last byte of a segment.
 typedef struct PrTextShapingSegment {
@@ -159,6 +180,14 @@ typedef struct PrTextShapingInfo {
     // only those of overflow-wrap: break-word, which prTextShapingBreakLine finds when a word fits on no line.
     const PrTextEmergency* PR_NULLABLE emergency;
 
+    // By byte and one past the last: one more than the index in `hyphens` of the hyphen of the hyphenation opportunity
+    // at that offset, or zero for none. An opportunity whose break is not Allowed has no hyphen. Null if the text has
+    // no hyphenation opportunity.
+    const uint32_t* PR_NULLABLE hyphenAt;
+    const PrTextShapedHyphen* PR_NULLABLE hyphens;
+    const PrTextShapedHyphenFace* PR_NULLABLE hyphenFaces;
+    const PrTextShapedGlyph* PR_NULLABLE hyphenGlyphs;
+
     // By byte: the bidi level as UAX9 resolves it before the rules of a line. Null if every level is even.
     const uint8_t* PR_NULLABLE levels;
 
@@ -169,6 +198,13 @@ typedef struct PrTextShapingInfo {
 
 // Returns what the shaping holds.
 PrTextShapingInfo prTextShapingInfo(const PrTextShaping* shaping);
+
+// Returns the hyphen of the hyphenation opportunity at `offset`, or null if there is none.
+static inline const PrTextShapedHyphen* PR_NULLABLE prTextShapingHyphenAt(const PrTextShapingInfo* info, uint32_t offset) {
+    if (info->hyphenAt == NULL || info->hyphenAt[offset] == 0)
+        return NULL;
+    return &info->hyphens[info->hyphenAt[offset] - 1];
+}
 
 // Returns the level of the bidi paragraph that holds byte `byte`.
 uint8_t prTextShapingParagraphLevel(const PrTextShaping* shaping, uint32_t byte);
@@ -201,18 +237,26 @@ typedef struct PrTextShapingLine {
 
     // The positions of the segment that holds the line (prTextShapingPositions), or null if no piece has an advance.
     const float* PR_NULLABLE positions;
+
+    // How a break may end the line at a hyphenation opportunity: not at all if `noHyphen` is set, as when the lines
+    // before it end in as many hyphens as the host allows in a row, and only if the line would leave more than
+    // `hyphenZone` px of its width unfilled at the last other opportunity that fits, as CSS's hyphenate-limit-zone has
+    // it.
+    bool noHyphen;
+    float hyphenZone;
 } PrTextShapingLine;
 
-// Returns the width of the line. The width includes each tab up to its stop, and leaves out the hanging white space at
-// the end of the line.
+// Returns the width of the line. The width includes each tab up to its stop, and the hyphen of a hyphenation
+// opportunity that the line ends at unless `noHyphen` is set, and leaves out the hanging white space at the end of the
+// line.
 float prTextShapingLineWidth(const PrTextShaping* shaping, const PrTextShapingLine* line);
 
 // Returns the advance of a preserved tab at `x`, the distance along the line from the origin of the tab stops. A tab
 // advances to the next tab stop, or to the one after that if the next is nearer than the least advance of a tab.
 float prTextShapingTabAdvance(const PrTextShaping* shaping, float x);
 
-// The intrinsic widths of a text. The min-content width breaks at every opportunity, and the max-content width breaks
-// only at mandatory breaks.
+// The intrinsic widths of a text. The min-content width breaks at every opportunity, hyphenation opportunities with
+// their hyphens among them, and the max-content width breaks only at mandatory breaks.
 typedef struct PrTextIntrinsic {
     float minContent;
     float maxContent;
@@ -239,8 +283,10 @@ void prTextWordBreaksDestroy(PrTextWordBreaks* PR_NULLABLE words);
 void prTextWordBreaksClear(PrTextWordBreaks* words);
 
 // Returns where a greedy break in `width` ends the line that starts at `line->start` and may reach `line->end`. The end
-// is the first mandatory break that fits, or else the last opportunity that fits. If no opportunity fits, the end is
-// the last emergency opportunity that fits, or else the first emergency opportunity, or else the first opportunity.
+// is the first mandatory break that fits, or else the last opportunity that fits. A hyphenation opportunity fits with
+// its hyphen, and counts only as the line allows (PrTextShapingLine::noHyphen, hyphenZone). If no opportunity fits, the
+// end is the last emergency opportunity that fits, or else the first emergency opportunity, or else the first
+// opportunity.
 //
 // `text` is the text of the shaping. `words` keeps the opportunities inside a long word. If it is null, each line finds
 // them again. A host beside floats passes each line its own width.

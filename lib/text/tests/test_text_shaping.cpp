@@ -23,6 +23,7 @@ struct Shaped {
     PrFontSet* fonts = prFontSetCreate(nullptr);
     PrTextShaper* shaper = prTextHarfBuzzCreate();
     PrTextFont* font = nullptr;
+    PrTextFont* english = nullptr;      // the same font, for text in English, which hyphenates by its rules
     PrTextShaping* shaping = prTextShapingCreate();
     PrTextShapingScratch* scratch = prTextShapingScratchCreate();
     String text;
@@ -43,12 +44,15 @@ struct Shaped {
         PrFontFamily families[] = {prFontFamilyFromName("Noto Sans"), prFontFamilyFromName("Noto Sans Arabic")};
         PrTextFontDesc desc{.set = fonts, .families = families, .familyCount = 2, .style = prFontStyleDefault()};
         font = prTextFontCreate(&desc);
+        desc.locale = prLocaleFromTag("en-US");
+        english = prTextFontCreate(&desc);
     }
 
     ~Shaped() {
         prTextShapingDestroy(shaping);
         prTextShapingScratchDestroy(scratch);
         prTextFontRelease(font);
+        prTextFontRelease(english);
         prTextShaperDestroy(shaper);
         prFontSetDestroy(fonts);
     }
@@ -56,6 +60,43 @@ struct Shaped {
     // Returns a piece of the text from `start` to `end` in the font.
     PrTextPiece piece(uint32_t start, uint32_t end, PrTextBreakStyle style = {}) {
         return PrTextPiece{.kind = PrTextPieceKind_Text, .start = start, .end = end, .font = font, .breakStyle = style};
+    }
+
+    // Sets text in English, whose hyphens are `hyphens`, in one piece that `edit` may change.
+    template <typename Edit>
+    void setEnglish(PrStringView value, PrTextHyphens hyphens, Edit edit) {
+        PrTextPiece pieces[] = {piece(0, uint32_t(value.size), PrTextBreakStyle{.hyphens = hyphens})};
+        pieces[0].font = english;
+        edit(pieces[0]);
+        set(value, pieces);
+    }
+    void setEnglish(PrStringView value, PrTextHyphens hyphens) {
+        setEnglish(value, hyphens, [](PrTextPiece&) {});
+    }
+
+    // Returns the offsets of the text's hyphenation opportunities.
+    Array<uint32_t> hyphens() {
+        PrTextShapingInfo info = prTextShapingInfo(shaping);
+        Array<uint32_t> found;
+        for (uint32_t at = 0; at <= text.count(); ++at) {
+            if (prTextShapingHyphenAt(&info, at) != nullptr)
+                found.push(at);
+        }
+        return found;
+    }
+
+    // Returns the advance of the hyphen of the opportunity at `offset`.
+    float hyphenAdvance(uint32_t offset) {
+        PrTextShapingInfo info = prTextShapingInfo(shaping);
+        const PrTextShapedHyphen* hyphen = prTextShapingHyphenAt(&info, offset);
+        REQUIRE(hyphen != nullptr);
+        return hyphen->advance;
+    }
+
+    // Returns where a line from `start` in `width` breaks, with `noHyphen` and `hyphenZone` as given.
+    uint32_t breakLine(uint32_t start, float width, bool noHyphen = false, float hyphenZone = 0) {
+        PrTextShapingLine line{.start = start, .end = text.count(), .noHyphen = noHyphen, .hyphenZone = hyphenZone};
+        return prTextShapingBreakLine(shaping, text, &line, width, nullptr);
     }
 
     void set(PrStringView value, Span<const PrTextPiece> pieces, PrTextDirection direction = PrTextDirection_Ltr,
@@ -80,8 +121,8 @@ struct Shaped {
         set(value, pieces);
     }
 
-    float width(uint32_t start, uint32_t end, const float* positions = nullptr) {
-        PrTextShapingLine line{.start = start, .end = end, .positions = positions};
+    float width(uint32_t start, uint32_t end, const float* positions = nullptr, bool noHyphen = false) {
+        PrTextShapingLine line{.start = start, .end = end, .positions = positions, .noHyphen = noHyphen};
         return prTextShapingLineWidth(shaping, &line);
     }
 
@@ -352,4 +393,144 @@ TEST_CASE("a piece's letter and word spacing widen its advances by their px, and
     const PrTextPiece rtlPieces[] = {rtl};
     s.set(arabic, rtlPieces, PrTextDirection_Rtl);
     CHECK(s.width(0, 4) == doctest::Approx(joined));
+}
+
+TEST_CASE("a soft hyphen is a hyphenation opportunity, whose line ends with a hyphen") {
+    Shaped s;
+    // `hy` U+00AD `phen`.
+    PrStringView text = "hy\xc2\xadphen";
+    s.set(text, PrTextBreakStyle{.hyphens = PrTextHyphens_Manual});
+    CHECK(s.hyphens() == Ends({4}));
+    float hyphen = s.hyphenAdvance(4);
+    CHECK(hyphen > 0);
+    // The soft hyphen has no width, and a line that ends at it ends with the hyphen.
+    CHECK(s.width(0, 4) == doctest::Approx(s.width(0, 2) + hyphen));
+    CHECK(s.width(0, 8) == doctest::Approx(s.width(0, 2) + s.width(4, 8)));
+    CHECK(s.ends(s.width(0, 4) + 0.5f) == Ends({4, 8}));
+    // The line fits only with its hyphen. A line that may not end with a hyphen measures none there.
+    CHECK(s.breakLine(0, s.width(0, 2) + 0.5f) == 4);
+    CHECK(s.width(0, 4, nullptr, true) == doctest::Approx(s.width(0, 2)));
+    // With hyphens none, a soft hyphen is no opportunity.
+    s.set(text, PrTextBreakStyle{.hyphens = PrTextHyphens_None});
+    CHECK(s.hyphens().count() == 0);
+    CHECK(s.ends(s.width(0, 4) + 0.5f) == Ends({8}));
+}
+
+TEST_CASE("the opportunities of one piece share its hyphen, and each piece has its own") {
+    // `hyphenation hyphenation`, hy-phen-ation twice, the second word in a piece whose hyphenate character is `=`.
+    Shaped s;
+    PrStringView text = "hyphenation hyphenation";
+    PrTextPiece pieces[] = {
+        s.piece(0, 12, PrTextBreakStyle{.hyphens = PrTextHyphens_Auto}),
+        s.piece(12, 23, PrTextBreakStyle{.hyphens = PrTextHyphens_Auto}),
+    };
+    pieces[0].font = s.english;
+    pieces[1].font = s.english;
+    pieces[1].hyphen = "=";
+    s.set(text, pieces);
+    REQUIRE(s.hyphens() == Ends({2, 6, 14, 18}));
+    PrTextShapingInfo info = prTextShapingInfo(s.shaping);
+    CHECK(prTextShapingHyphenAt(&info, 2) == prTextShapingHyphenAt(&info, 6));
+    CHECK(prTextShapingHyphenAt(&info, 14) == prTextShapingHyphenAt(&info, 18));
+    CHECK(prTextShapingHyphenAt(&info, 6) != prTextShapingHyphenAt(&info, 14));
+}
+
+TEST_CASE("text whose hyphens are auto hyphenates by the rules of its font's locale") {
+    Shaped s;
+    s.setEnglish("hyphenation", PrTextHyphens_Manual);
+    float plain = s.width(0, 6);
+    s.setEnglish("hyphenation", PrTextHyphens_Auto);
+    CHECK(s.hyphens() == Ends({2, 6}));
+    // The line that ends at an opportunity is its text and the hyphen.
+    CHECK(s.width(0, 6) == doctest::Approx(plain + s.hyphenAdvance(6)));
+    CHECK(s.ends(s.width(0, 6) + 0.5f) == Ends({6, 11}));
+    // Manual hyphens and text with no language hyphenate only at soft hyphens.
+    s.setEnglish("hyphenation", PrTextHyphens_Manual);
+    CHECK(s.hyphens().count() == 0);
+    s.set("hyphenation", PrTextBreakStyle{.hyphens = PrTextHyphens_Auto});
+    CHECK(s.hyphens().count() == 0);
+    // A word with a soft hyphen hyphenates there alone.
+    s.setEnglish("hyphen\xc2\xad" "ation", PrTextHyphens_Auto);
+    CHECK(s.hyphens() == Ends({8}));
+}
+
+TEST_CASE("a piece's hyphen limits keep short words and the ends of words whole") {
+    Shaped s;
+    s.setEnglish("hyphenation", PrTextHyphens_Auto, [](PrTextPiece& piece) { piece.hyphenLimits.word = 12; });
+    CHECK(s.hyphens().count() == 0);
+    s.setEnglish("hyphenation", PrTextHyphens_Auto, [](PrTextPiece& piece) { piece.hyphenLimits.before = 3; });
+    CHECK(s.hyphens() == Ends({6}));
+    s.setEnglish("hyphenation", PrTextHyphens_Auto, [](PrTextPiece& piece) { piece.hyphenLimits.after = 6; });
+    CHECK(s.hyphens() == Ends({2}));
+}
+
+TEST_CASE("a piece's hyphen is the text that ends a line at its hyphenation opportunities") {
+    Shaped s;
+    s.setEnglish("hyphenation", PrTextHyphens_Auto);
+    float own = s.hyphenAdvance(6);
+    s.setEnglish("hyphenation", PrTextHyphens_Auto, [](PrTextPiece& piece) { piece.hyphen = "=="; });
+    float doubled = s.hyphenAdvance(6);
+    CHECK(doubled > own);
+    s.setEnglish("hyphenation", PrTextHyphens_Manual);
+    float plain = s.width(0, 6);
+    s.setEnglish("hyphenation", PrTextHyphens_Auto, [](PrTextPiece& piece) { piece.hyphen = "=="; });
+    CHECK(s.width(0, 6) == doctest::Approx(plain + doubled));
+    s.setEnglish("hyphenation", PrTextHyphens_Auto, [](PrTextPiece& piece) { piece.hyphen = ""; });
+    CHECK(s.hyphenAdvance(6) == 0);
+}
+
+TEST_CASE("each grapheme cluster of a hyphen is set in the text's face if it has the cluster, or else in its own") {
+    // Noto Sans has `x` and no U+0640 ARABIC TATWEEL, and Noto Sans Arabic has U+0640 and no `x`.
+    Shaped s;
+    auto check = [&](PrStringView hyphen, uint32_t faces) {
+        CAPTURE(hyphen);
+        s.setEnglish("hyphenation", PrTextHyphens_Auto, [&](PrTextPiece& piece) { piece.hyphen = hyphen; });
+        PrTextShapingInfo info = prTextShapingInfo(s.shaping);
+        const PrTextShapedHyphen* found = prTextShapingHyphenAt(&info, 6);
+        REQUIRE(found != nullptr);
+        CHECK(found->faceEnd - found->faceStart == faces);
+        uint32_t own = info.runs[found->run].item.face;
+        CHECK(info.hyphenFaces[found->faceStart].face == own);
+        for (uint32_t j = found->faceStart + 1; j < found->faceEnd; ++j)
+            CHECK(info.hyphenFaces[j].face != info.hyphenFaces[j - 1].face);
+        CHECK(info.hyphenFaces[found->faceEnd - 1].glyphEnd == found->glyphEnd);
+        float advance = 0;
+        for (uint32_t g = found->glyphStart; g < found->glyphEnd; ++g) {
+            CHECK(info.hyphenGlyphs[g].id != 0);
+            advance += info.hyphenGlyphs[g].advance;
+        }
+        CHECK(found->advance == doctest::Approx(advance));
+    };
+    check("xx", 1);
+    check("x\u0640", 2);
+    check("x\u0640x", 3);
+    check("x\u0640\u0640x", 3);
+}
+
+TEST_CASE("a line breaks at a hyphenation opportunity only as the host allows") {
+    Shaped s;
+    // `a hyphenation`: a space after `a`, and hyphens after `hy` and `phen`.
+    s.setEnglish("a hyphenation", PrTextHyphens_Auto);
+    float width = s.width(0, 8) + 0.5f;
+    CHECK(s.breakLine(0, width) == 8);
+    // Lines that already end in hyphens, or a line that would leave less than its zone unfilled, break at the space.
+    CHECK(s.breakLine(0, width, true) == 2);
+    CHECK(s.breakLine(0, width, false, width) == 2);
+    CHECK(s.breakLine(0, width, false, 0.5f) == 8);
+    // A word that may not hyphenate and fits on no line overflows it whole.
+    CHECK(s.breakLine(2, s.width(2, 4) + 0.5f, true) == 13);
+    CHECK(s.breakLine(2, s.width(2, 4) + 0.5f) == 4);
+}
+
+TEST_CASE("the min-content width breaks at each hyphenation opportunity, with its hyphen") {
+    Shaped s;
+    s.setEnglish("hyphenation", PrTextHyphens_Auto);
+    PrTextIntrinsic sizes = prTextShapingIntrinsic(s.shaping, 0, 11, nullptr, nullptr);
+    float widest = s.width(0, 2);
+    if (s.width(2, 6) > widest)
+        widest = s.width(2, 6);
+    if (s.width(6, 11) > widest)
+        widest = s.width(6, 11);
+    CHECK(sizes.minContent == doctest::Approx(widest));
+    CHECK(sizes.maxContent == doctest::Approx(s.width(0, 11)));
 }

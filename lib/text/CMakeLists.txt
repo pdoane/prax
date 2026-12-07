@@ -6,6 +6,7 @@ pr_library(text INCLUDE include
     src/text_font.cpp
     src/text_geometry.cpp
     src/text_grid.cpp
+    src/text_hyphen.cpp
     src/text_layout.cpp
     src/text_motion.cpp
     src/text_selection.cpp
@@ -13,6 +14,10 @@ pr_library(text INCLUDE include
     src/text_transform.cpp
     src/text_itemize.cpp
     src/text_unit.cpp
+    # The built-in hyphenation rules, which tools/gen/gen_hyphen.py generates from hyph-utf8 for the languages that the
+    # build keeps (PR_TEXT_HYPHEN_LANGUAGES).
+    GENERATED hyphen
+    src/text_hyphen_data.cpp
 )
 target_link_libraries(pr_text PUBLIC prax::font prax::geom prax::unicode prax::locale PRIVATE prax::core_cpp)
 
@@ -59,6 +64,7 @@ if (PR_DEVELOP)
         tests/test_text_estimate.cpp
         tests/test_text_geometry.cpp
         tests/test_text_grid.cpp
+        tests/test_text_hyphen.cpp
         tests/test_text_shaping.cpp
         tests/test_text_transform.cpp
         tests/test_text_unit.cpp
@@ -73,4 +79,10 @@ if (PR_DEVELOP)
     endif()
     target_compile_definitions(text_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
     target_link_libraries(text_tests PRIVATE harness_files test_files)
+    # The compiled rules that the hyphenation tests read, which tools/gen/gen_hyphen.py generates.
+    pr_generated(text_tests hyphen tests/text_hyphen_fixtures.cpp)
+    # The harness of the hyphen suite, which tools/suite/hyphen.py drives.
+    pr_harness(text_hyphen_suite prax::text tests/text_hyphen_suite.cpp)
+    pr_generated(text_hyphen_suite hyphen tests/text_hyphen_fixtures.cpp)
+    target_link_libraries(text_hyphen_suite PRIVATE prax::core_cpp)
 endif()

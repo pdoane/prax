@@ -121,6 +121,10 @@ bool prLayoutNodeGridIsSubgridded(const PrLayoutTree* tree, PrLayoutNode node, P
 // Returns the text that the tree interned for `name` (prLayoutNameIntern), valid for the tree's life.
 PrStringView prLayoutNameText(const PrLayoutTree* tree, PrLayoutName name);
 
+// Returns the text that the tree interned for `string` (prLayoutStringIntern), valid for the tree's life, or the null
+// view for kPrLayoutStringNone. The empty string is a view of no bytes that is not null.
+PrStringView prLayoutStringText(const PrLayoutTree* tree, PrLayoutString string);
+
 // Returns the used width of the border at `side` of a box styled as `node` is: its style's width snapped as a line
 // width at the tree's target pixel ratio (css-values-4/#snap-as-a-line-width). Returns zero for text or an erased node.
 PrLayoutUnit prLayoutNodeBorderWidth(const PrLayoutTree* tree, PrLayoutNode node, PrRectSide side);

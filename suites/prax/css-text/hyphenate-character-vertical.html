@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Where the hyphen goes in vertical text</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { background: #f9cc9d; }
+  figure { margin-right: 10px; }
+  .v { writing-mode: vertical-rl; height: 70px; }
+  .up { text-orientation: upright; height: 160px; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Text 4 · 6.3.2 Hyphens: the hyphenate-character property</div>
+  <h1>Where the hyphen goes in vertical text</h1>
+  <p class=pr-lede><q>the UA must insert the string according to the typographic conventions of the content
+  language, defaulting to immediately before the hyphenation break.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-text-4/#hyphenate-character">CSS Text 4 §6.3.2</a></span>
+  Latin letters are 10px wide; each word has a soft hyphen.</p>
+</header>
+
+<section>
+  <h2>Vertical</h2>
+  <p>Down a vertical line, the end of the line is its bottom.</p>
+  <figure>
+    <div class="pr-stage pr-measure v" lang=en><span class=t>hyphen&shy;ation</span></div>
+    <figcaption>Sideways: "hyphen-" down the right column, 70px, the hyphen turned with the letters at the bottom;
+    "ation" to its left.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-measure v up" lang=en><span class=t>hyphen&shy;ation</span></div>
+    <figcaption><code>text-orientation: upright</code>, 160px tall: "h y p h e n" down the right column and the
+    hyphen upright below "n"; "a t i o n" to the left.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

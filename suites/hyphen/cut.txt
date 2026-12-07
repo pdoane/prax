@@ -1,0 +1,29 @@
+# The tests that check what lib/text has decided not to build, each with the reason (tools/suite/corpus.py).
+
+alt
+alt2
+alt3
+alt4
+alt5
+alt6
+alt7
+basealt
+basealt2
+compound2
+compound3
+compound7
+compound8
+compound9
+lig
+matchindex
+recursion
+replindex
+rhmin2
+settings4
+unicode
+utf8cut
+widechange
+winner
+    Spelling changes at a break (README.nonstandard). A word breaks without changing its spelling, and a dictionary
+    with a pattern that changes it does not compile: the built-in rules are TeX's patterns, which have none, and the
+    dictionaries that need them, Hungarian's and Catalan's, are under licenses that the build does not take.
