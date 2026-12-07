@@ -380,7 +380,18 @@ struct VulkanDoneCall {
     void* PR_NULLABLE context;
 };
 
-// A command pool and its command buffer, with a query pool that times its work, reused once the work is done.
+// A function that a command buffer calls with the times of its spans once it is done.
+struct VulkanSpansCall {
+    PrGpuSpansFn spans;
+    void* PR_NULLABLE context;
+};
+
+// The timestamps of a command buffer's query pool: its start and end, then the start and end of each span.
+constexpr uint32_t kVulkanSpanQueryFirst = 2;
+constexpr uint32_t kVulkanQueryCount = kVulkanSpanQueryFirst + 2 * kPrGpuMaxSpans;
+
+// A command pool and its command buffer, with a query pool that times its work and its spans, reused once the work is
+// done.
 struct VulkanCommandSlot {
     VkCommandPool pool;
     VkCommandBuffer buffer;
@@ -436,6 +447,9 @@ struct VulkanCommands : GpuSharedCommands {
     uint64_t streamUsed;
 
     RawArray<VulkanDoneCall> done;
+    RawArray<VulkanSpansCall> spansDone;
+    uint32_t spanCount;                // the spans begun, each timed up to kPrGpuMaxSpans
+    bool inSpan;
     RawArray<VulkanPresent> presents;
     VulkanCommandSlot upload;          // the command buffer that copies the uploads ahead of this one, if any
     RawArray<uint8_t> scratch;         // the stream's bytes once the device is lost, which the GPU never reads

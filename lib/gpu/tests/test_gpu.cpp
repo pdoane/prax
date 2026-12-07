@@ -120,6 +120,21 @@ Array<uint8_t> sampleCube(Fixture& f, PrGpuTexture cube, const float* direction,
     return out;
 }
 
+// The times of a command buffer's spans, as its PrGpuSpansFn reported them.
+struct SpanReport {
+    int calls = 0;
+    bool empty = false;         // the times were null
+    Array<PrGpuSpanTime> times;
+};
+
+void takeSpans(void* PR_NULLABLE context, const PrGpuSpanTime* PR_NULLABLE spans, uint32_t count) {
+    SpanReport* report = static_cast<SpanReport*>(context);
+    ++report->calls;
+    report->empty = spans == nullptr;
+    for (uint32_t i = 0; i < count && spans != nullptr; ++i)
+        report->times.push(spans[i]);
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -1319,6 +1334,104 @@ TEST_CASE("a command buffer reports its time and the texels that it read when it
         CHECK(near(texel(read.texels, 3, 2, 1), 0, 0, 255, 255));
         prGpuPipelineRelease(f.device, solid);
         prGpuTextureRelease(f.device, target);
+    });
+}
+
+TEST_CASE("a command buffer's spans report their GPU times in the order that they began, for frames in flight") {
+    onEachBackend([](Fixture& f) {
+        if ((prGpuDeviceInfo(f.device).features & PrGpuFeatureFlag_SpanTimestamps) == 0)
+            return;
+        // Frames in flight at once, each with as many spans as a renderer's passes, each span a pass of a few draws.
+        constexpr uint32_t kFrames = 4;
+        constexpr uint32_t kSpans = 48;
+        constexpr uint32_t kDraws = 8;
+        PrGpuTexture target = f.target(PrUVec2{256, 256});
+        PrGpuPipeline solid = f.pipeline("quadVertex", "solid");
+        SpanReport reports[kFrames];
+        PrGpuFence fences[kFrames] = {};
+        PrGpuSubresources all{};
+        for (uint32_t frame = 0; frame < kFrames; ++frame) {
+            PrGpuCommands* commands = nullptr;
+            REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));
+            prGpuCommandsOnSpans(commands, takeSpans, &reports[frame]);
+            for (uint32_t span = 0; span < kSpans; ++span) {
+                prGpuCommandsBeginSpan(commands);
+                prGpuCommandsTextureBarrier(commands, target, all, PrGpuAccessFlag_ShaderRead,
+                    PrGpuAccessFlag_ColorAttachment);
+                PrGpuPassDesc desc = prGpuPassDescColor(target, PrGpuLoad_Clear, PrColor{0, 0, 0, 0});
+                PrGpuPass* pass = prGpuPassBegin(commands, &desc);
+                Push push = fill(1, 0, 0, 1);
+                prGpuCommandsSetPipeline(commands, solid);
+                prGpuCommandsSetPush(commands, &push, sizeof(push));
+                for (uint32_t draw = 0; draw < kDraws; ++draw)
+                    prGpuPassDraw(pass, 4, 1, 0, 0);
+                prGpuPassEnd(pass);
+                prGpuCommandsTextureBarrier(commands, target, all, PrGpuAccessFlag_ColorAttachment,
+                    PrGpuAccessFlag_ShaderRead);
+                prGpuCommandsEndSpan(commands);
+            }
+            fences[frame] = prGpuCommandsSubmit(commands);
+        }
+        prGpuDeviceWait(f.device, fences[kFrames - 1]);
+        // The functions run on the device's thread, after the fence, so the test waits for them.
+        for (int i = 0; i < 1000 && reports[kFrames - 1].calls == 0; ++i)
+            prGpuDeviceWaitIdle(f.device);
+        for (uint32_t frame = 0; frame < kFrames; ++frame) {
+            CAPTURE(frame);
+            const SpanReport& report = reports[frame];
+            CHECK(report.calls == 1);
+            CHECK(!report.empty);
+            REQUIRE(report.times.count() == kSpans);
+            CHECK(report.times[0].begin == 0);
+            for (uint32_t i = 0; i < kSpans; ++i) {
+                CAPTURE(i);
+                const PrGpuSpanTime& time = report.times[i];
+                CHECK(time.end > time.begin);
+                CHECK(time.busy > 0);
+                CHECK(time.busy <= time.end - time.begin + 1e-9);
+                // Each span's work is a pass of a few draws over a small target, well under a frame.
+                CHECK(time.busy < 0.1);
+                if (i != 0)
+                    CHECK(time.begin >= report.times[i - 1].begin);
+            }
+        }
+        prGpuPipelineRelease(f.device, solid);
+        prGpuTextureRelease(f.device, target);
+    });
+}
+
+TEST_CASE("spans past the most that a command buffer times are not timed, and a cancel reports no times") {
+    onEachBackend([](Fixture& f) {
+        if ((prGpuDeviceInfo(f.device).features & PrGpuFeatureFlag_SpanTimestamps) == 0)
+            return;
+        SpanReport report;
+        PrGpuCommands* commands = nullptr;
+        REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));
+        prGpuCommandsOnSpans(commands, takeSpans, &report);
+        for (uint32_t span = 0; span < kPrGpuMaxSpans + 3; ++span) {
+            prGpuCommandsBeginSpan(commands);
+            prGpuCommandsGlobalBarrier(commands, PrGpuAccessFlag_CopyWrite, PrGpuAccessFlag_CopyRead);
+            prGpuCommandsEndSpan(commands);
+        }
+        prGpuDeviceWait(f.device, prGpuCommandsSubmit(commands));
+        for (int i = 0; i < 1000 && report.calls == 0; ++i)
+            prGpuDeviceWaitIdle(f.device);
+        CHECK(report.calls == 1);
+        CHECK(!report.empty);
+        CHECK(report.times.count() == kPrGpuMaxSpans);
+        for (uint32_t i = 1; i < report.times.count(); ++i)
+            CHECK(report.times[i].begin >= report.times[i - 1].begin);
+
+        // The functions of a cancelled command buffer run during the cancel, with no times.
+        SpanReport cancelled;
+        REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));
+        prGpuCommandsOnSpans(commands, takeSpans, &cancelled);
+        prGpuCommandsBeginSpan(commands);
+        prGpuCommandsEndSpan(commands);
+        prGpuCommandsCancel(commands);
+        CHECK(cancelled.calls == 1);
+        CHECK(cancelled.empty);
+        CHECK(cancelled.times.count() == 0);
     });
 }
 

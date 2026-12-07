@@ -87,6 +87,10 @@ enum {
     // A sampler addresses past a texture's edge as transparent black (PrGpuAddress_Border). Without it, a renderer
     // keeps its reads within a texture, or reads texels in a shader where a read can cross the edge.
     PrGpuFeatureFlag_BorderAddress = 1u << 10,
+
+    // Command buffers measure the GPU time of their spans (prGpuCommandsBeginSpan). Only a device with
+    // PrGpuFeatureFlag_Timestamps has it.
+    PrGpuFeatureFlag_SpanTimestamps = 1u << 12,
 };
 typedef uint32_t PrGpuFeatureFlags;
 
@@ -1349,6 +1353,40 @@ typedef void (*PrGpuDoneFn)(void* PR_NULLABLE context, PrGpuOutcome outcome, dou
 
 // Calls `done` once, when the command buffer's work is done or the command buffer is cancelled.
 void prGpuCommandsOnDone(PrGpuCommands* commands, PrGpuDoneFn done, void* PR_NULLABLE context);
+
+// The most spans of a command buffer that a device times.
+enum { kPrGpuMaxSpans = 512 };
+
+// Open and close a span of the command buffer's work, outside any pass, whose GPU time the device measures where it has
+// PrGpuFeatureFlag_SpanTimestamps. The span holds the work recorded between the two calls, passes included. Spans do
+// not nest, and each is closed before the command buffer is submitted. Spans past kPrGpuMaxSpans are not timed.
+//
+// A span costs some concurrency: on Metal the work before it and the work after it never share an encoder with it.
+// Without the feature, the calls do nothing.
+void prGpuCommandsBeginSpan(PrGpuCommands* commands);
+void prGpuCommandsEndSpan(PrGpuCommands* commands);
+
+// When a span ran on the GPU, in seconds after the earliest start of the command buffer's spans, and for how long its
+// work ran. A span whose work the device did not time, or that held no work, begins and ends at zero.
+//
+// The device measures from the start of the span's first work to the end of its last. On a GPU that defers its fragment
+// work by tiles, a pass's vertex work may start while the fragment work of the pass before it still runs, and its
+// fragment work then waits for that work. So the spans of consecutive passes can overlap, and their durations add up to
+// more than the command buffer's time. `busy` leaves out such waits where the device samples each stage, as Apple's
+// GPUs do: it is the time during which at least one stage of the span's work ran. Elsewhere it is the span's duration.
+typedef struct PrGpuSpanTime {
+    double begin;
+    double end;
+    double busy;    // in seconds
+} PrGpuSpanTime;
+
+// Called once a command buffer has ended, with the times of its spans in the order that they began, on the thread and
+// at the time that a PrGpuDoneFn of the command buffer is called. The times are valid only during the call. They are
+// empty if the device was lost first or the command buffer was cancelled.
+typedef void (*PrGpuSpansFn)(void* PR_NULLABLE context, const PrGpuSpanTime* PR_NULLABLE spans, uint32_t count);
+
+// Calls `spans` once the command buffer's work is done. Requires PrGpuFeatureFlag_SpanTimestamps.
+void prGpuCommandsOnSpans(PrGpuCommands* commands, PrGpuSpansFn spans, void* PR_NULLABLE context);
 
 // Called once a command buffer has ended, with the texels that a read recorded, in the texture's format, on the thread
 // and at the time that a PrGpuDoneFn of the command buffer is called. The texels are valid only during the call. They

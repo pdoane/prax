@@ -22,6 +22,7 @@
 #include "pr/assert.h"
 #include "pr/integer.h"
 #include "pr/mem.h"
+#include "pr/min_max.h"
 
 #include "gpu/backends/vulkan/src/vulkan_memory.h"
 #include "gpu/backends/vulkan/src/vulkan_platform.h"
@@ -75,7 +76,7 @@ bool slotTake(VulkanDevice* d, VulkanCommandSlot* out) {
     VkQueryPoolCreateInfo queryInfo{};
     queryInfo.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
     queryInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
-    queryInfo.queryCount = 2;
+    queryInfo.queryCount = kVulkanQueryCount;
     if (!vulkanCheck(d, d->vk.AllocateCommandBuffers(d->device, &bufferInfo, &slot.buffer)) ||
             !vulkanCheck(d, d->vk.CreateQueryPool(d->device, &queryInfo, nullptr, &slot.queries))) {
         d->vk.DestroyCommandPool(d->device, slot.pool, nullptr);
@@ -105,6 +106,8 @@ VulkanCommands* commandsTake(VulkanDevice* d) {
     d->openSerials.push(c->serial);
     c->fence = 0;
     c->pipeline = 0;
+    c->spanCount = 0;
+    c->inSpan = false;
     c->uniformBuffer = VK_NULL_HANDLE;
     c->slots = VulkanSlots{};
     c->pushDirty[0] = c->pushDirty[1] = false;
@@ -130,7 +133,7 @@ void beginBuffer(VulkanDevice* d, VkCommandBuffer buffer) {
 void beginWork(VulkanDevice* d, VulkanCommands* c) {
     c->timed = (d->info.features & PrGpuFeatureFlag_Timestamps) != 0;
     if (c->timed) {
-        d->vk.CmdResetQueryPool(c->buffer, c->slot.queries, 0, 2);
+        d->vk.CmdResetQueryPool(c->buffer, c->slot.queries, 0, kVulkanQueryCount);
         d->vk.CmdWriteTimestamp2(c->buffer, VK_PIPELINE_STAGE_2_NONE, c->slot.queries, 0);
     }
     if (d->ownsDescriptors) {
@@ -486,6 +489,8 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     return fence;
 }
 
+void reportSpans(VulkanDevice* d, VulkanCommands* c, bool lost);
+
 // Submits no command buffer in place of the recorded work, only the signal of the timeline at the command buffer's
 // fence, so that what the recording holds is retired as after a submission. The uploads wait for the next submission,
 // and the functions that wait for the command buffer are called during the cancel.
@@ -502,6 +507,9 @@ void commandsCancel(PrGpuCommands* commands) {
     for (uint32_t i = 0; i < c->done.count; ++i)
         c->done.data[i].done(c->done.data[i].context, PrGpuOutcome_Cancelled, 0);
     c->done.clear();
+    if (c->spansDone.count != 0)
+        reportSpans(d, c, true);
+    c->spansDone.clear();
     prMutexLock(&d->mutex);
     c->fence = ++d->issued;
     VkSemaphoreSubmitInfo timeline{};
@@ -729,6 +737,41 @@ void commandsCopyTextureToBuffer(PrGpuCommands* commands, PrGpuTexture source,
 
 void commandsOnDone(PrGpuCommands* commands, PrGpuDoneFn done, void* PR_NULLABLE context) {
     vulkanCommands(commands)->done.push(VulkanDoneCall{done, context});
+}
+
+// A span is timed by a timestamp before its first command and one after its last has finished.
+void commandsBeginSpan(PrGpuCommands* commands) {
+    gpuSharedCheckOutsidePass(commands);
+    PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
+    VulkanDevice* d = vulkanDevice(device);
+    VulkanCommands* c = vulkanCommands(commands);
+    PR_ASSERT(!c->inSpan);
+    if (!c->timed)
+        return;
+    c->inSpan = true;
+    if (c->spanCount < kPrGpuMaxSpans) {
+        d->vk.CmdWriteTimestamp2(c->buffer, VK_PIPELINE_STAGE_2_NONE, c->slot.queries,
+            kVulkanSpanQueryFirst + 2 * c->spanCount);
+    }
+}
+
+void commandsEndSpan(PrGpuCommands* commands) {
+    gpuSharedCheckOutsidePass(commands);
+    PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
+    VulkanDevice* d = vulkanDevice(device);
+    VulkanCommands* c = vulkanCommands(commands);
+    if (!c->inSpan)
+        return;
+    c->inSpan = false;
+    if (c->spanCount < kPrGpuMaxSpans) {
+        d->vk.CmdWriteTimestamp2(c->buffer, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, c->slot.queries,
+            kVulkanSpanQueryFirst + 2 * c->spanCount + 1);
+    }
+    ++c->spanCount;
+}
+
+void commandsOnSpans(PrGpuCommands* commands, PrGpuSpansFn spans, void* PR_NULLABLE context) {
+    vulkanCommands(commands)->spansDone.push(VulkanSpansCall{spans, context});
 }
 
 void commandsPushGroup(PrGpuCommands* commands, PrStringView name) {
@@ -1193,6 +1236,36 @@ void passDrawIndexedIndirect(PrGpuPass* pass, PrGpuBuffer buffer, uint64_t offse
     d->vk.CmdDrawIndexedIndirect(c->buffer, vulkanResourceAt(d, buffer.id).buffer, offset, count, stride);
 }
 
+// Calls the functions that take the times of a command buffer's spans. A lost device or a cancelled command buffer
+// reports none.
+void reportSpans(VulkanDevice* d, VulkanCommands* c, bool lost) {
+    uint32_t count = min(c->spanCount, uint32_t(kPrGpuMaxSpans));
+    PrGpuSpanTime* times = static_cast<PrGpuSpanTime*>(prMemoryAlloc(sizeof(PrGpuSpanTime) * (count + 1)));
+    uint64_t* ticks = static_cast<uint64_t*>(prMemoryAlloc(sizeof(uint64_t) * (2 * size_t(count) + 1)));
+    prMemZero(times, sizeof(PrGpuSpanTime) * (count + 1));
+    bool read = !lost && count != 0 && d->vk.GetQueryPoolResults(d->device, c->slot.queries, kVulkanSpanQueryFirst, 2 * count,
+        sizeof(uint64_t) * 2 * count, ticks, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
+    if (read) {
+        uint64_t origin = UINT64_MAX;
+        for (uint32_t i = 0; i < count; ++i)
+            origin = min(origin, ticks[2 * i]);
+        double period = double(d->limits.timestampPeriod) * 1e-9;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (ticks[2 * i + 1] < ticks[2 * i])
+                continue;
+            times[i] = PrGpuSpanTime{
+                .begin = double(ticks[2 * i] - origin) * period,
+                .end = double(ticks[2 * i + 1] - origin) * period,
+                .busy = double(ticks[2 * i + 1] - ticks[2 * i]) * period,
+            };
+        }
+    }
+    for (const VulkanSpansCall& call : c->spansDone.span())
+        call.spans(call.context, lost ? nullptr : times, lost ? 0 : count);
+    prMemoryFree(ticks);
+    prMemoryFree(times);
+}
+
 // Retires a command buffer that its timeline has reached: reports its time, then recycles what it held.
 void retire(VulkanDevice* d, VulkanCommands* c, bool lost) {
     double seconds = 0;
@@ -1205,6 +1278,8 @@ void retire(VulkanDevice* d, VulkanCommands* c, bool lost) {
     }
     for (uint32_t i = 0; i < c->done.count; ++i)
         c->done.data[i].done(c->done.data[i].context, PrGpuOutcome_Done, seconds);
+    if (c->spansDone.count != 0)
+        reportSpans(d, c, lost);
 
     prMutexLock(&d->mutex);
     d->vk.ResetCommandPool(d->device, c->slot.pool, 0);
@@ -1224,6 +1299,7 @@ void retire(VulkanDevice* d, VulkanCommands* c, bool lost) {
     d->openSerials.removeFirst(c->serial);
     c->chunks.count = 0;
     c->done.count = 0;
+    c->spansDone.count = 0;
     c->presents.count = 0;
     d->freeCommands.push(c);
     vulkanRetireDone(d);
@@ -1258,6 +1334,9 @@ constexpr PrGpuCommands kCommandsFunctions = {
     .globalBarrierFn = commandsGlobalBarrier,
     .nativeStateSyncFn = nativeStateSync,
     .passBeginFn = passBegin,
+    .beginSpanFn = commandsBeginSpan,
+    .endSpanFn = commandsEndSpan,
+    .onSpansFn = commandsOnSpans,
 };
 
 constexpr PrGpuPass kPassFunctions = {
@@ -1384,6 +1463,7 @@ void vulkanCommandsReset(VulkanDevice* d) {
         VulkanCommands* c = d->freeCommands.data[i];
         c->chunks.reset();
         c->done.reset();
+        c->spansDone.reset();
         c->presents.reset();
         c->scratch.reset();
         prMemoryFree(c);

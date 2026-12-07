@@ -6,7 +6,9 @@
 #include "pr/alloc.h"
 #include "pr/arena.h"
 #include "pr/assert.h"
+#include "pr/atomic.h"
 #include "pr/mem.h"
+#include "pr/mutex.h"
 #include "pr/raw_array.h"
 
 namespace pr_impl {
@@ -115,6 +117,28 @@ struct Written {
     WrittenIndex next;
 };
 
+struct TimingSink;
+
+// The pass times of one frame, in one allocation: the times, then their names' bytes.
+struct FrameTimes {
+    TimingSink* sink;
+    uint32_t count;             // the passes recorded with spans
+    uint32_t capacity;
+    uint32_t nameBytes;         // the bytes of names written
+    PrGpuGraphPassTime* times;  // by span
+    char* names;
+};
+
+// Where the device's thread leaves the times of each frame whose work is done, for the graph's next prGpuGraphBegin.
+// The graph and each frame in flight hold a reference, so a frame that completes after the graph's destruction is
+// dropped safely.
+struct TimingSink {
+    Atomic<uint32_t> references;
+    PrMutex mutex;
+    FrameTimes* PR_NULLABLE pending;    // under the mutex
+    uint64_t doneFrames;                // under the mutex
+};
+
 // A graph: the frame that is being built, and what outlives a frame.
 struct GpuGraph {
     PrGpuDevice* device;
@@ -133,6 +157,13 @@ struct GpuGraph {
 
     // The frame's memory. The graph keeps its pages from frame to frame.
     Arena frame;
+
+    // The timing of passes: what the frames time, the sink of their times, made when timing is first turned on, and the
+    // latest times taken from it.
+    PrGpuGraphTiming timing;
+    TimingSink* PR_NULLABLE sink;
+    FrameTimes* PR_NULLABLE latest;
+    uint64_t timedFrames;
 };
 
 // What a walk has done to a resource so far.
@@ -154,8 +185,9 @@ struct Walk {
     PrGpuCommands* commands;
     const PassIndex* order;     // the recorded passes. The walk reads the passes after the one that it is at, too.
     uint32_t count;
-    ResourceState* states;      // by resource
-    PrGpuGraphStats stats;      // what the walk recorded
+    ResourceState* states;         // by resource
+    PrGpuGraphStats stats;         // what the walk recorded
+    FrameTimes* PR_NULLABLE times; // the names of the passes that the walk times, or null
 };
 
 // Returns the bytes of the first level of a texture of `desc`.
@@ -470,6 +502,61 @@ void returnTexture(Walk* w, ResourceIndex index) {
     state.lent = kNone;
 }
 
+// Makes the times of a frame of at most `capacity` passes, whose names take `nameBytes`.
+FrameTimes* timesCreate(TimingSink* sink, uint32_t capacity, uint32_t nameBytes) {
+    size_t timesBytes = sizeof(PrGpuGraphPassTime) * capacity;
+    uint8_t* block = static_cast<uint8_t*>(prMemoryAlloc(sizeof(FrameTimes) + timesBytes + nameBytes));
+    FrameTimes* times = reinterpret_cast<FrameTimes*>(block);
+    *times = FrameTimes{
+        .sink = sink,
+        .capacity = capacity,
+        .times = reinterpret_cast<PrGpuGraphPassTime*>(block + sizeof(FrameTimes)),
+        .names = reinterpret_cast<char*>(block + sizeof(FrameTimes) + timesBytes),
+    };
+    return times;
+}
+
+// Adds a pass to the times of a frame, with its name.
+void timesAdd(FrameTimes* times, PrStringView name) {
+    PR_ASSERT(times->count < times->capacity);
+    char* bytes = times->names + times->nameBytes;
+    prMemCopy(bytes, name.data, name.size);
+    times->nameBytes += uint32_t(name.size);
+    times->times[times->count++] = PrGpuGraphPassTime{.name = PrStringView{bytes, name.size}};
+}
+
+void sinkRelease(TimingSink* sink) {
+    if (sink->references.fetchSub(1) != 1)
+        return;
+    prMemoryFree(sink->pending);
+    prMutexReset(&sink->mutex);
+    prMemoryFree(sink);
+}
+
+// Takes the times of a frame's spans, on the device's thread, and leaves them in the sink.
+void timesDone(void* PR_NULLABLE context, const PrGpuSpanTime* PR_NULLABLE spans, uint32_t count) {
+    FrameTimes* times = static_cast<FrameTimes*>(context);
+    TimingSink* sink = times->sink;
+    if (spans == nullptr) {
+        prMemoryFree(times);
+        sinkRelease(sink);
+        return;
+    }
+    for (uint32_t i = 0; i < times->count; ++i) {
+        PrGpuSpanTime span = i < count ? spans[i] : PrGpuSpanTime{};
+        times->times[i].milliseconds = span.busy * 1e3;
+        times->times[i].spanMilliseconds = (span.end - span.begin) * 1e3;
+        times->times[i].startMilliseconds = span.begin * 1e3;
+    }
+    prMutexLock(&sink->mutex);
+    FrameTimes* replaced = sink->pending;
+    sink->pending = times;
+    ++sink->doneFrames;
+    prMutexUnlock(&sink->mutex);
+    prMemoryFree(replaced);
+    sinkRelease(sink);
+}
+
 // Returns true if a use needs a barrier on a resource in `state`.
 bool useNeedsBarrier(const GpuGraph* g, const ResourceState& state, const Use& use) {
     // A read needs no barrier if an earlier barrier went to its accesses.
@@ -597,6 +684,11 @@ void walkPass(Walk* w, uint32_t position) {
             walkUse(w, position, g->uses.data[i]);
         ++w->stats.passes;
     }
+    bool timed = isPresent && w->times != nullptr;
+    if (timed) {
+        timesAdd(w->times, pass.name);
+        prGpuCommandsBeginSpan(w->commands);
+    }
     if (isPresent && pass.draws) {
         PrGpuPass* encoder = prGpuPassBegin(w->commands, &desc);
         pass.draw(pass.context, encoder);
@@ -606,6 +698,8 @@ void walkPass(Walk* w, uint32_t position) {
         pass.record(pass.context, w->commands);
         prGpuCommandsPopGroup(w->commands);
     }
+    if (timed)
+        prGpuCommandsEndSpan(w->commands);
     for (UseIndex i = pass.firstUse; i != kNone; i = g->uses.data[i].nextOfPass) {
         ResourceIndex index = g->uses.data[i].resource;
         if (--w->states[index].remaining == 0 && g->resources.data[index].isFrame)
@@ -712,11 +806,26 @@ void prGpuGraphDestroy(PrGpuGraph* PR_NULLABLE graph) {
     graph->written.reset();
     graph->lent.reset();
     graph->frame.reset();
+    prMemoryFree(graph->latest);
+    if (graph->sink != nullptr)
+        sinkRelease(graph->sink);
     prMemoryFree(graph);
 }
 
 void prGpuGraphBegin(PrGpuGraph* graph) {
     ++graph->generation;
+    if (graph->sink != nullptr) {
+        TimingSink* sink = graph->sink;
+        prMutexLock(&sink->mutex);
+        FrameTimes* pending = sink->pending;
+        sink->pending = nullptr;
+        graph->timedFrames = sink->doneFrames;
+        prMutexUnlock(&sink->mutex);
+        if (pending != nullptr) {
+            prMemoryFree(graph->latest);
+            graph->latest = pending;
+        }
+    }
     if (!graph->isRecorded)
         releaseImports(graph);
     graph->isRecorded = false;
@@ -900,12 +1009,43 @@ PrGpuGraphStats prGpuGraphRecord(PrGpuGraph* graph, PrGpuCommands* commands) {
         .count = count,
         .states = graph->frame.alloc<ResourceState>(graph->resources.count),
     };
+    PrGpuDeviceInfo info = prGpuDeviceInfo(graph->device);
+    if (graph->timing == PrGpuGraphTiming_Passes && (info.features & PrGpuFeatureFlag_SpanTimestamps) != 0 && count != 0) {
+        if (graph->sink == nullptr) {
+            graph->sink = allocZeroed<TimingSink>();
+            graph->sink->references.store(1);
+            prMutexInit(&graph->sink->mutex);
+        }
+        uint32_t nameBytes = 0;
+        for (uint32_t i = 0; i < count; ++i)
+            nameBytes += uint32_t(graph->passes.data[order[i]].name.size);
+        walk.times = timesCreate(graph->sink, count, nameBytes);
+        graph->sink->references.fetchAdd(1);
+        prGpuCommandsOnSpans(commands, timesDone, walk.times);
+    }
     walkBegin(&walk);
     for (uint32_t position = 0; position < count; ++position)
         walkPass(&walk, position);
     walkEnd(&walk);
     releaseImports(graph);
     return walk.stats;
+}
+
+void prGpuGraphSetTiming(PrGpuGraph* graph, PrGpuGraphTiming timing) {
+    graph->timing = timing;
+}
+
+uint64_t prGpuGraphTimedFrames(const PrGpuGraph* graph) {
+    return graph->timedFrames;
+}
+
+uint32_t prGpuGraphPassTimes(const PrGpuGraph* graph, PrGpuGraphPassTime* PR_NULLABLE out, uint32_t capacity) {
+    if (graph->latest == nullptr)
+        return 0;
+    const FrameTimes& times = *graph->latest;
+    for (uint32_t i = 0; i < times.count && i < capacity; ++i)
+        out[i] = times.times[i];
+    return times.count;
 }
 
 uint32_t prGpuGraphErrorCount(const PrGpuGraph* graph) {

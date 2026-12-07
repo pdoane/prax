@@ -96,6 +96,11 @@ struct PrGpuCommands {
     void (*globalBarrierFn)(PrGpuCommands* commands, PrGpuAccessFlags before, PrGpuAccessFlags after);
     PrGpuNativeStateFlags (*nativeStateSyncFn)(PrGpuCommands* commands);
     PrGpuPass* PR_NONNULL (*PR_NONNULL passBeginFn)(PrGpuCommands* commands, const PrGpuPassDesc* desc);
+
+    // Null on a device without PrGpuFeatureFlag_SpanTimestamps.
+    void (*PR_NULLABLE beginSpanFn)(PrGpuCommands* commands);
+    void (*PR_NULLABLE endSpanFn)(PrGpuCommands* commands);
+    void (*PR_NULLABLE onSpansFn)(PrGpuCommands* commands, PrGpuSpansFn spans, void* PR_NULLABLE context);
 };
 
 // The functions of a pass's backend, at the start of its state. Each implements the function of pr/gpu.h that it is

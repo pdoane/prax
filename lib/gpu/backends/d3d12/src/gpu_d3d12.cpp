@@ -115,6 +115,11 @@ constexpr uint32_t kPitchAlignment = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
 // The command buffers in flight that time their work. A command buffer beyond them reports zero seconds.
 constexpr uint32_t kTimestampPairs = 1024;
 
+// The command buffers in flight that time their spans, each with a block of a start and an end for each of
+// kPrGpuMaxSpans. The spans of a command buffer beyond them begin and end at zero.
+constexpr uint32_t kSpanBlocks = 16;
+constexpr uint32_t kSpanBlockQueries = 2 * kPrGpuMaxSpans;
+
 // The buffers of a swap chain. Three let a frame record while one shows and one waits to.
 constexpr uint32_t kSwapChainBuffers = 3;
 
@@ -236,6 +241,7 @@ enum {
     D3d12HeldKind_Timestamp,
     D3d12HeldKind_TableBlock,
     D3d12HeldKind_TableSamplerBlock,
+    D3d12HeldKind_SpanBlock,
 };
 typedef uint8_t D3d12HeldKind;
 
@@ -244,7 +250,7 @@ struct D3d12Held {
     D3d12HeldKind kind;
     D3d12Block block;
     D3d12List list;
-    uint32_t timestamp;
+    uint32_t timestamp;                     // the slot of the timestamps, or the block of the span timestamps
     uint32_t tableBlock;                    // the first descriptor of a block of the slots' tables
 };
 
@@ -267,14 +273,25 @@ struct D3d12Done {
     void* PR_NULLABLE context;
 };
 
-// A submission that the completion thread waits for: its fence, the functions to call, and the timestamps that time it,
-// or kTimestampPairs.
+// A function that a command buffer calls with the times of its spans once it is done.
+struct D3d12SpansCall {
+    PrGpuSpansFn spans;
+    void* PR_NULLABLE context;
+};
+
+// A submission that the completion thread waits for: its fence, the functions to call, the timestamps that time it, or
+// kTimestampPairs, and its spans: the functions that take their times, the block of their timestamps, or kSpanBlocks,
+// and how many began.
 struct D3d12Submission {
     PrGpuFence fence;
     D3d12Done* PR_NULLABLE dones;
     uint32_t doneCount;
     uint32_t timestamp;
     PrGpuOutcome outcome;
+    D3d12SpansCall* PR_NULLABLE spansCalls;
+    uint32_t spansCallCount;
+    uint32_t spanBlock;
+    uint32_t spanCount;
 };
 
 struct D3d12Library : GpuSharedLibrary {};
@@ -293,6 +310,13 @@ struct D3d12Commands : GpuSharedCommands {
     RawArray<D3d12Done> dones;
     RawArray<void*> scratch;                // what the stream gave out once the device had no memory left
     uint32_t timestamp;                     // the slot of the timestamps, or kTimestampPairs
+
+    // The spans: the block of their timestamps, taken at the first span, or kSpanBlocks, the spans begun, each timed up
+    // to kPrGpuMaxSpans, and the functions that take their times.
+    uint32_t spanBlock;
+    uint32_t spanCount;
+    bool inSpan;
+    RawArray<D3d12SpansCall> spansCalls;
 
     // The root data, as set, and the bind points that have yet to take it.
     uint8_t push[kPrGpuMaxPushBytes];
@@ -396,6 +420,10 @@ struct D3d12Device : GpuSharedDevice {
     ID3D12QueryHeap* PR_NULLABLE timestamps;        // held
     ID3D12Resource* PR_NULLABLE timestampReadback;  // held
     const uint64_t* PR_NULLABLE timestampTicks;
+    ID3D12QueryHeap* PR_NULLABLE spanTimestamps;    // held; kSpanBlocks blocks of kSpanBlockQueries
+    ID3D12Resource* PR_NULLABLE spanReadback;       // held
+    const uint64_t* PR_NULLABLE spanTicks;
+    RawArray<PrGpuSpanTime> spanTimes;              // the times of spans that the completion thread reports
     double ticksPerSecond;
     ID3D12Fence* fence;                     // held
     Atomic<bool> lost;
@@ -418,6 +446,7 @@ struct D3d12Device : GpuSharedDevice {
     GpuSharedTable<D3D12_SAMPLER_DESC> samplers;    // by slot, which the slots' tables write again
     GpuSharedTable<D3d12Pipeline> pipelines;
     RawArray<uint32_t> freeTimestamps;
+    RawArray<uint32_t> freeSpanBlocks;
 
     PrGpuFence submitted;                   // the last fence that a submission returned
     uint64_t serial;                        // the serial of the next command buffer
@@ -868,6 +897,9 @@ void collect(D3d12Device* d) {
             case D3d12HeldKind_TableSamplerBlock:
                 d->freeTableSamplerBlocks.push(h.tableBlock);
                 break;
+            case D3d12HeldKind_SpanBlock:
+                d->freeSpanBlocks.push(h.timestamp);
+                break;
             default:
                 d->freeTimestamps.push(h.timestamp);
                 break;
@@ -1063,8 +1095,36 @@ void simulateLoss(PrGpuDevice* device) {
     d->lost.store(true);
 }
 
+// Calls the functions that take the times of a submission's spans, on the completion thread once its fence is reached.
+// A lost device or a cancelled command buffer reports no times.
+void reportSpans(D3d12Device* d, const D3d12Submission& s) {
+    bool reported = !isLostNow(d) && s.outcome == PrGpuOutcome_Done;
+    uint32_t count = min(s.spanCount, uint32_t(kPrGpuMaxSpans));
+    d->spanTimes.resize(count + 1);
+    prMemZero(d->spanTimes.data, sizeof(PrGpuSpanTime) * (count + 1));
+    if (reported && s.spanBlock != kSpanBlocks && d->ticksPerSecond > 0) {
+        const uint64_t* ticks = d->spanTicks + size_t(s.spanBlock) * kSpanBlockQueries;
+        uint64_t origin = UINT64_MAX;
+        for (uint32_t i = 0; i < count; ++i)
+            origin = min(origin, ticks[2 * i]);
+        for (uint32_t i = 0; i < count; ++i) {
+            if (ticks[2 * i + 1] < ticks[2 * i])
+                continue;
+            d->spanTimes.data[i] = PrGpuSpanTime{
+                .begin = double(ticks[2 * i] - origin) / d->ticksPerSecond,
+                .end = double(ticks[2 * i + 1] - origin) / d->ticksPerSecond,
+                .busy = double(ticks[2 * i + 1] - ticks[2 * i]) / d->ticksPerSecond,
+            };
+        }
+    }
+    for (uint32_t i = 0; i < s.spansCallCount; ++i) {
+        const D3d12SpansCall& call = s.spansCalls[i];
+        call.spans(call.context, reported ? d->spanTimes.data : nullptr, reported ? count : 0);
+    }
+}
+
 // Waits for each submission's fence in order, then calls its functions with the seconds that its timestamps measured,
-// and raises the count of fences done.
+// and the times of its spans, and raises the count of fences done.
 void serveCompletions(void* PR_NULLABLE context) {
     D3d12Device* d = static_cast<D3d12Device*>(context);
     HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -1090,6 +1150,9 @@ void serveCompletions(void* PR_NULLABLE context) {
         for (uint32_t i = 0; i < s.doneCount; ++i)
             s.dones[i].done(s.dones[i].context, s.outcome, seconds);
         prMemoryFree(s.dones);
+        if (s.spansCallCount != 0)
+            reportSpans(d, s);
+        prMemoryFree(s.spansCalls);
         prMutexLock(&d->doneMutex);
         if (d->done.load() < s.fence)
             d->done.store(s.fence);
@@ -1171,6 +1234,8 @@ void destroyDevice(GpuSharedDevice* device) {
     d->samplers.reset();
     d->pipelines.reset();
     d->freeTimestamps.reset();
+    d->freeSpanBlocks.reset();
+    d->spanTimes.reset();
     d->inFlight.reset();
     d->retired.reset();
     d->held.reset();
@@ -1188,6 +1253,8 @@ void destroyDevice(GpuSharedDevice* device) {
     release(d->zeros);
     release(d->timestamps);
     release(d->timestampReadback);
+    release(d->spanTimestamps);
+    release(d->spanReadback);
     release(d->resourceHeap);
     release(d->samplerHeap);
     release(d->rootSignature);
@@ -2016,6 +2083,7 @@ bool commandsBegin(PrGpuDevice* device, const PrGpuCommandsOptions* options, PrG
     c->attachments = heaps;
     c->serial = d->serial++;
     d->inFlight.push(D3d12InFlight{c->serial, 0});
+    c->spanBlock = kSpanBlocks;
     c->timestamp = kTimestampPairs;
     if (!c->native && d->freeTimestamps.count != 0) {
         c->timestamp = d->freeTimestamps.last();
@@ -2429,6 +2497,47 @@ void commandsOnDone(PrGpuCommands* commands, PrGpuDoneFn done, void* PR_NULLABLE
     commandsOf(commands)->dones.push(D3d12Done{done, context});
 }
 
+// A span is timed by a timestamp before its first command and one after its last has finished, in the block of span
+// timestamps that the command buffer takes at its first span. An application's command list times no spans, since the
+// timestamps resolve into the device's memory once the list is submitted.
+void commandsBeginSpan(PrGpuCommands* commands) {
+    gpuSharedCheckOutsidePass(commands);
+    D3d12Device* d = d3d12Of(static_cast<GpuSharedCommands*>(commands)->device);
+    D3d12Commands* c = commandsOf(commands);
+    PR_ASSERT(!c->inSpan);
+    c->inSpan = true;
+    if (c->spanCount == 0 && !c->native && d->spanTicks != nullptr) {
+        prMutexLock(&d->mutex);
+        if (d->freeSpanBlocks.count != 0) {
+            c->spanBlock = d->freeSpanBlocks.last();
+            d->freeSpanBlocks.pop();
+        }
+        prMutexUnlock(&d->mutex);
+    }
+    if (c->spanBlock != kSpanBlocks && c->spanCount < kPrGpuMaxSpans) {
+        c->list.list->EndQuery(d->spanTimestamps, D3D12_QUERY_TYPE_TIMESTAMP,
+            c->spanBlock * kSpanBlockQueries + 2 * c->spanCount);
+    }
+}
+
+void commandsEndSpan(PrGpuCommands* commands) {
+    gpuSharedCheckOutsidePass(commands);
+    D3d12Device* d = d3d12Of(static_cast<GpuSharedCommands*>(commands)->device);
+    D3d12Commands* c = commandsOf(commands);
+    if (!c->inSpan)
+        return;
+    c->inSpan = false;
+    if (c->spanBlock != kSpanBlocks && c->spanCount < kPrGpuMaxSpans) {
+        c->list.list->EndQuery(d->spanTimestamps, D3D12_QUERY_TYPE_TIMESTAMP,
+            c->spanBlock * kSpanBlockQueries + 2 * c->spanCount + 1);
+    }
+    ++c->spanCount;
+}
+
+void commandsOnSpans(PrGpuCommands* commands, PrGpuSpansFn spans, void* PR_NULLABLE context) {
+    commandsOf(commands)->spansCalls.push(D3d12SpansCall{spans, context});
+}
+
 // PIX reads an event's name as a string of 8-bit characters where its metadata is 1.
 void commandsPushGroup(PrGpuCommands* commands, PrStringView name) {
     char text[256];
@@ -2488,6 +2597,13 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     D3d12Commands* c = commandsOf(commands);
     gpuSharedSubmitted(c);
     ID3D12GraphicsCommandList7* list = c->list.list;
+    PR_ASSERT(!c->inSpan && "a span is closed before its command buffer is submitted");
+    uint32_t spanQueries = 2 * min(c->spanCount, uint32_t(kPrGpuMaxSpans));
+    if (c->spanBlock != kSpanBlocks && spanQueries != 0) {
+        uint32_t first = c->spanBlock * kSpanBlockQueries;
+        list->ResolveQueryData(d->spanTimestamps, D3D12_QUERY_TYPE_TIMESTAMP, first, spanQueries, d->spanReadback,
+            uint64_t(first) * sizeof(uint64_t));
+    }
     if (c->timestamp != kTimestampPairs) {
         list->EndQuery(d->timestamps, D3D12_QUERY_TYPE_TIMESTAMP, c->timestamp * 2 + 1);
         list->ResolveQueryData(d->timestamps, D3D12_QUERY_TYPE_TIMESTAMP, c->timestamp * 2, 2, d->timestampReadback,
@@ -2502,10 +2618,27 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
         dones = static_cast<D3d12Done*>(prMemoryAlloc(sizeof(D3d12Done) * doneCount));
         prMemCopy(dones, c->dones.data, sizeof(D3d12Done) * doneCount);
     }
+    // The functions to call with the times of the spans.
+    uint32_t spansCallCount = c->spansCalls.count;
+    D3d12SpansCall* spansCalls = nullptr;
+    if (spansCallCount != 0) {
+        spansCalls = static_cast<D3d12SpansCall*>(prMemoryAlloc(sizeof(D3d12SpansCall) * spansCallCount));
+        prMemCopy(spansCalls, c->spansCalls.data, sizeof(D3d12SpansCall) * spansCallCount);
+    }
     prMutexLock(&d->mutex);
     submitUploads(d);
     PrGpuFence fence = execute(d, list);
-    addSubmission(d, D3d12Submission{fence, dones, doneCount, c->timestamp});
+    addSubmission(d, D3d12Submission{
+        .fence = fence,
+        .dones = dones,
+        .doneCount = doneCount,
+        .timestamp = c->timestamp,
+        .outcome = PrGpuOutcome_Done,
+        .spansCalls = spansCalls,
+        .spansCallCount = spansCallCount,
+        .spanBlock = c->spanBlock,
+        .spanCount = c->spanCount,
+    });
     for (uint32_t i = 0; i < d->inFlight.count; ++i) {
         if (d->inFlight.data[i].serial == c->serial)
             d->inFlight.data[i].fence = fence;
@@ -2518,6 +2651,8 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
         d->held.push(D3d12Held{fence, D3d12HeldKind_List, {}, c->list, 0});
     if (c->timestamp != kTimestampPairs)
         d->held.push(D3d12Held{fence, D3d12HeldKind_Timestamp, {}, {}, c->timestamp});
+    if (c->spanBlock != kSpanBlocks)
+        d->held.push(D3d12Held{fence, D3d12HeldKind_SpanBlock, {}, {}, c->spanBlock});
     for (uint32_t i = 0; i < c->tableBlocks.held.count; ++i)
         d->held.push(D3d12Held{fence, D3d12HeldKind_TableBlock, {}, {}, 0, c->tableBlocks.held.data[i]});
     for (uint32_t i = 0; i < c->tableSamplerBlocks.held.count; ++i)
@@ -2541,6 +2676,7 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     c->blocks.reset();
     c->presents.reset();
     c->dones.reset();
+    c->spansCalls.reset();
     c->tableBlocks.held.reset();
     c->tableSamplerBlocks.held.reset();
     prMemoryFree(c);
@@ -2561,6 +2697,8 @@ void commandsCancel(PrGpuCommands* commands) {
     // The functions learn of the cancel during it.
     for (uint32_t i = 0; i < c->dones.count; ++i)
         c->dones.data[i].done(c->dones.data[i].context, PrGpuOutcome_Cancelled, 0);
+    for (uint32_t i = 0; i < c->spansCalls.count; ++i)
+        c->spansCalls.data[i].spans(c->spansCalls.data[i].context, nullptr, 0);
     prMutexLock(&d->mutex);
     PrGpuFence fence = ++d->submitted;
     d->queue->Signal(d->fence, fence);
@@ -2577,6 +2715,8 @@ void commandsCancel(PrGpuCommands* commands) {
         d->held.push(D3d12Held{fence, D3d12HeldKind_List, {}, c->list, 0});
     if (c->timestamp != kTimestampPairs)
         d->held.push(D3d12Held{fence, D3d12HeldKind_Timestamp, {}, {}, c->timestamp});
+    if (c->spanBlock != kSpanBlocks)
+        d->held.push(D3d12Held{fence, D3d12HeldKind_SpanBlock, {}, {}, c->spanBlock});
     for (uint32_t i = 0; i < c->tableBlocks.held.count; ++i)
         d->held.push(D3d12Held{fence, D3d12HeldKind_TableBlock, {}, {}, 0, c->tableBlocks.held.data[i]});
     for (uint32_t i = 0; i < c->tableSamplerBlocks.held.count; ++i)
@@ -2589,6 +2729,7 @@ void commandsCancel(PrGpuCommands* commands) {
     c->blocks.reset();
     c->presents.reset();
     c->dones.reset();
+    c->spansCalls.reset();
     c->tableBlocks.held.reset();
     c->tableSamplerBlocks.held.reset();
     prMemoryFree(c);
@@ -3457,6 +3598,18 @@ bool createObjects(D3d12Device* d) {
                 d->freeTimestamps.push(i);
         }
     }
+    // The timestamps of spans, a block for each command buffer that times them, and the memory that they resolve into.
+    D3D12_QUERY_HEAP_DESC spans{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kSpanBlocks * kSpanBlockQueries, 0};
+    if (d->timestampTicks != nullptr && SUCCEEDED(device->CreateQueryHeap(&spans, IID_PPV_ARGS(&d->spanTimestamps)))) {
+        d->spanReadback = createBuffer(d, uint64_t(kSpanBlocks) * kSpanBlockQueries * sizeof(uint64_t),
+            D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE);
+        void* mapped = nullptr;
+        if (d->spanReadback != nullptr && SUCCEEDED(d->spanReadback->Map(0, nullptr, &mapped))) {
+            d->spanTicks = static_cast<const uint64_t*>(mapped);
+            for (uint32_t i = kSpanBlocks; i-- > 0;)
+                d->freeSpanBlocks.push(i);
+        }
+    }
     return true;
 }
 
@@ -3505,6 +3658,9 @@ constexpr PrGpuCommands kCommandsFunctions = {
     .globalBarrierFn = commandsGlobalBarrier,
     .nativeStateSyncFn = nativeStateSync,
     .passBeginFn = passBegin,
+    .beginSpanFn = commandsBeginSpan,
+    .endSpanFn = commandsEndSpan,
+    .onSpansFn = commandsOnSpans,
 };
 
 constexpr PrGpuPass kPassFunctions = {
@@ -3589,6 +3745,8 @@ PrStatus initializeDevice(GpuSharedDevice* device) {
     d->info.adapter = PrStringView{d->adapter, strlen(d->adapter)};
     if (d->timestampTicks != nullptr)
         d->info.features |= PrGpuFeatureFlag_Timestamps;
+    if (d->spanTicks != nullptr)
+        d->info.features |= PrGpuFeatureFlag_SpanTimestamps;
     // A resource lists the formats that its views may cast it to if the device relaxes format casting.
     D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12{};
     d->srgbViews = SUCCEEDED(d->device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, &options12,
