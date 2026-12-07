@@ -89,6 +89,10 @@ typedef uint8_t PrTextureOrientationFlags;
 // all that a texture says about color. A format's Srgb form holds values encoded with sRGB's transfer function, which a
 // sampler decodes. A plain form holds values that a sampler reads as stored. A texture carries no primaries.
 //
+// The plain formats, which this library converts and makes mip levels of, are R8, Rg8, Rgba8 and Bgra8, R16, Rg16 and
+// Rgba16 (16-bit unsigned values, which keep a 16-bit image's samples exactly), and the half and full floats of one,
+// two and four channels.
+//
 // A source uses the format that its bits are in. A source that cannot tell whether its values are color uses the plain
 // form. A PNG is an example, because it may hold a normal map. A consumer that samples such values as color relabels
 // them to the Srgb form (prTextureSourceCreateConvert).
@@ -699,11 +703,11 @@ typedef uint8_t PrTextureChannels;
 uint32_t prTexturePixelSize(PrTextureChannels channels, PrTextureSample sample);
 
 // Unpacks the stored pixels at `stored`, which have `channels` and `sample`, into `out`. `out` has the same extent and
-// has `format`: R8, Rgba8, Rgba16F or Rgba32F.
+// has `format`: R8, Rgba8, R16, Rgba16, Rgba16F or Rgba32F.
 //
-// The values are not converted. Gray goes to red, green and blue. Alpha is one if the pixels store none. R8 takes the
-// first channel only, which is gray or red. An 8-bit format clamps each value to [0, 1] and rounds it to the nearest of
-// 255 steps.
+// The values are not converted. Gray goes to red, green and blue. Alpha is one if the pixels store none. R8 and R16
+// take the first channel only, which is gray or red. An 8-bit format clamps each value to [0, 1] and rounds it to the
+// nearest of 255 steps, and a 16-bit format to the nearest of 65535, so that it keeps 16-bit samples exactly.
 void prTexturePixelsUnpack(PrPixelView stored, PrTextureChannels channels, PrTextureSample sample, PrGpuFormat format,
     PrPixels out);
 
