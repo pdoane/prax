@@ -177,6 +177,17 @@ void scheduleFrame(Win32Window* window) {
         SetEvent(appOf(window)->pacerRequest);
 }
 
+// The window that a no-activate application's window goes behind: the foreground window, if another application owns it
+// and it does not stay on top, and HWND_TOP otherwise.
+HWND behindOf() {
+    HWND foreground = GetForegroundWindow();
+    if (foreground == nullptr || (GetWindowLongPtrW(foreground, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0)
+        return HWND_TOP;
+    DWORD process = 0;
+    GetWindowThreadProcessId(foreground, &process);
+    return process == GetCurrentProcessId() ? HWND_TOP : foreground;
+}
+
 // The height of the system's title bar at the window's scale, in physical pixels: the caption and the resize border
 // above it.
 int captionHeight(const Win32Window* window) {
@@ -603,8 +614,10 @@ void setFullscreen(Win32Window* window, bool fullscreen) {
         window->fullscreen = true;
         SetWindowLongPtrW(window->window, GWL_STYLE, LONG_PTR(windowStyle(window)));
         RECT area = monitor.rcMonitor;
-        SetWindowPos(window->window, HWND_TOP, area.left, area.top, area.right - area.left, area.bottom - area.top,
-            SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+        bool noActivate = appOf(window)->noActivate;
+        SetWindowPos(window->window, noActivate ? behindOf() : HWND_TOP, area.left, area.top,
+            area.right - area.left, area.bottom - area.top,
+            SWP_FRAMECHANGED | SWP_NOOWNERZORDER | (noActivate ? SWP_NOACTIVATE : 0));
     } else {
         window->fullscreen = false;
         SetWindowLongPtrW(window->window, GWL_STYLE, LONG_PTR(windowStyle(window) | WS_VISIBLE));
@@ -629,6 +642,13 @@ void focus(PrAppWindow* base) {
         return;
     if (app->hidden)
         win32SetHidden(app, false);
+    // A no-activate application's window comes in front of the application's own, and not of the front application's.
+    if (app->noActivate) {
+        if (IsIconic(window->window))
+            ShowWindow(window->window, SW_SHOWNOACTIVATE);
+        win32ShowBehind(window);
+        return;
+    }
     if (!IsWindowVisible(window->window))
         ShowWindow(window->window, SW_SHOW);
     win32BringForward(window);
@@ -975,6 +995,10 @@ void win32BringForward(Win32Window* window) {
     SetForegroundWindow(window->window);
 }
 
+void win32ShowBehind(Win32Window* window) {
+    SetWindowPos(window->window, behindOf(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
 LRESULT CALLBACK win32WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     if (message == WM_NCCREATE) {
         const CREATESTRUCTW* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
@@ -1170,7 +1194,12 @@ LRESULT CALLBACK win32WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
             if (win32IsOpen(app, window, serial) && window->showing) {
                 window->showing = false;
                 bool passive = window->overlay || window->role == PrAppWindowRole_Popup;
-                ShowWindow(hwnd, passive ? SW_SHOWNOACTIVATE : SW_SHOW);
+                if (passive)
+                    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                else if (app->noActivate)
+                    win32ShowBehind(window);
+                else
+                    ShowWindow(hwnd, SW_SHOW);
                 setBlocking(window, true);
             }
             return 0;
@@ -1397,10 +1426,12 @@ void win32SetState(PrAppWindow* base, PrAppWindowState wanted) {
         return;
     if (window->fullscreen)
         setFullscreen(window, false);
+    // A no-activate application's window restores without taking the foreground.
+    int restore = appOf(window)->noActivate ? SW_SHOWNOACTIVATE : SW_RESTORE;
     switch (wanted) {
         case PrAppWindowState_Normal:
             if (IsIconic(window->window) || IsZoomed(window->window))
-                ShowWindow(window->window, SW_RESTORE);
+                ShowWindow(window->window, restore);
             break;
         case PrAppWindowState_Minimized:
             ShowWindow(window->window, SW_MINIMIZE);
@@ -1411,7 +1442,7 @@ void win32SetState(PrAppWindow* base, PrAppWindowState wanted) {
             break;
         case PrAppWindowState_Fullscreen:
             if (IsIconic(window->window) || IsZoomed(window->window))
-                ShowWindow(window->window, SW_RESTORE);
+                ShowWindow(window->window, restore);
             setFullscreen(window, true);
             break;
         default:
@@ -1598,9 +1629,12 @@ PrStatus win32WindowCreate(PrApp* base, const PrAppWindowDesc* desc, PrAppWindow
     if (desc->pointerPassthrough)
         setPointerPassthrough(window, true);
     win32ShowMenuBar(window);
-    // An overlay and a popup show without taking the foreground.
+    // An overlay and a popup show without taking the foreground, and so does any window of a no-activate application.
     if (!app->headless && window->shown && (window->overlay || popup)) {
         ShowWindow(window->window, SW_SHOWNOACTIVATE);
+    } else if (!app->headless && window->shown && app->noActivate) {
+        win32ShowBehind(window);
+        setBlocking(window, true);
     } else if (!app->headless && window->shown) {
         ShowWindow(window->window, SW_SHOW);
         SetForegroundWindow(window->window);

@@ -1,6 +1,7 @@
 #include "pr/app.h"
 #include "pr/app_backend.h"
 #include "pr/array.h"
+#include "pr/environment.h"
 #include "pr/string.h"
 #include "pr/vec.h"
 
@@ -149,6 +150,23 @@ TEST_CASE("a run passes the handler to the backend, and a window created during 
     });
     CHECK(run.seen == Array<String>({"start", "wake", "shutdown"}));
     CHECK(run.window == &fake.window);
+}
+
+TEST_CASE("the default options make a no-activate application when PR_APP_NO_ACTIVATE is 1") {
+    PrRawString saved = prEnvironmentVariable("PR_APP_NO_ACTIVATE");
+    String before(prRawStringView(&saved));
+    prRawStringReset(&saved);
+    REQUIRE(prEnvironmentSetVariable("PR_APP_NO_ACTIVATE", "1"));
+    CHECK(prAppOptionsDefault().noActivate);
+    REQUIRE(prEnvironmentSetVariable("PR_APP_NO_ACTIVATE", "0"));
+    CHECK_FALSE(prAppOptionsDefault().noActivate);
+    REQUIRE(prEnvironmentRemoveVariable("PR_APP_NO_ACTIVATE"));
+    PrAppOptions options = prAppOptionsDefault();
+    CHECK_FALSE(options.noActivate);
+    CHECK_FALSE(options.headless);
+    CHECK(options.presence == PrAppPresence_Regular);
+    if (before.count() != 0)
+        REQUIRE(prEnvironmentSetVariable("PR_APP_NO_ACTIVATE", before));
 }
 
 TEST_CASE("a frame's extent in target pixels is its extent at its display's pixel ratio, rounded") {

@@ -31,6 +31,10 @@ bool win32AnyFrameRequested(const Win32App* app, bool unpaced = false);
 // process to take the foreground.
 void win32BringForward(Win32Window* window);
 
+// Shows a no-activate application's window without activating it, behind the foreground window if another application
+// owns that window and it does not stay on top, and in front of the application's own windows otherwise.
+void win32ShowBehind(Win32Window* window);
+
 // The procedure of the application's windows.
 LRESULT CALLBACK win32WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 

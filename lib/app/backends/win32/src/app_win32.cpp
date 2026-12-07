@@ -225,7 +225,8 @@ void openCommandLine(Win32App* app, const wchar_t* line) {
         appStringsAdd(strings, windowsNarrow(arguments[i], uint32_t(wcslen(arguments[i])), app->utf8));
     }
     LocalFree(arguments);
-    if (app->lastActive != nullptr)
+    // A second launch brings the application forward unless it is a no-activate application.
+    if (app->lastActive != nullptr && !app->noActivate)
         win32BringForward(app->lastActive);
     PrAppEvent event{};
     event.kind = PrAppEventKind_Open;
@@ -776,7 +777,12 @@ void win32SetHidden(PrApp* base, bool hidden) {
             ShowWindow(window->window, SW_HIDE);
         } else if (!hidden && window->hiddenByApp) {
             window->hiddenByApp = false;
-            ShowWindow(window->window, window->overlay ? SW_SHOWNOACTIVATE : SW_SHOW);
+            if (window->overlay)
+                ShowWindow(window->window, SW_SHOWNOACTIVATE);
+            else if (app->noActivate)
+                win32ShowBehind(window);
+            else
+                ShowWindow(window->window, SW_SHOW);
             win32RequestFrame(window);
         }
     }
@@ -832,6 +838,17 @@ PrApp* prAppWin32Create(const PrAppOptions* options) {
     appDataSourcesInit(app->sources);
     appDataRequestsInit(app->requests, app->sources);
     app->headless = options->headless;
+    app->noActivate = options->noActivate;
+    if (app->noActivate && !app->headless) {
+        // Windows slows the timers and the execution of a process whose windows the user does not look at, and a
+        // no-activate application's windows render while they are behind another's.
+        PROCESS_POWER_THROTTLING_STATE throttling{
+            .Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            .ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+            .StateMask = 0,
+        };
+        SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &throttling, sizeof(throttling));
+    }
     app->presence = options->presence;
     app->windowModel = options->windowModel;
     if (options->singleInstance.size != 0)
