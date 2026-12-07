@@ -425,8 +425,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
         .list = m.list,
         .extent = prAppFrameTargetExtent(f),
         .clear = canvas,
-        .headroom = f->display.headroom,
-        .gamut = f->display.gamut,
+        .display = f->display.color,
     };
     prDrawPresenterPresent(m.gpu.presenter, &present);
     // Ends the cache's frame. The trim may evict a texture that no frame drew since the previous trim and that nothing

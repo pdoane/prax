@@ -584,13 +584,13 @@ bool cssMediaEnvironmentPrefersDark(const CssMediaEnvironment* PR_NULLABLE envir
 }
 
 bool cssMediaEnvironmentSetDisplay(CssMediaEnvironment* environment, const PrAppDisplay& display) {
-    float stops = display.headroom > 1 ? prF32Log2(display.headroom) : 0;
+    float stops = display.color.headroom > 1 ? prF32Log2(display.color.headroom) : 0;
     PrCssKeyword range = stops > 0 ? PrCssKeyword_High : PrCssKeyword_Standard;
     PrCssKeyword colors = PrCssKeyword_Srgb;
-    if (display.gamut == PrColorSpace_DisplayP3 || display.gamut == PrColorSpace_DisplayP3Linear)
+    if (display.color.gamut == PrColorSpace_DisplayP3 || display.color.gamut == PrColorSpace_DisplayP3Linear)
         colors = PrCssKeyword_P3;
-    else if (display.gamut == PrColorSpace_Rec2020 || display.gamut == PrColorSpace_Rec2100Linear ||
-            display.gamut == PrColorSpace_Rec2100Pq || display.gamut == PrColorSpace_Rec2100Hlg)
+    else if (display.color.gamut == PrColorSpace_Rec2020 || display.color.gamut == PrColorSpace_Rec2100Linear ||
+            display.color.gamut == PrColorSpace_Rec2100Pq || display.color.gamut == PrColorSpace_Rec2100Hlg)
         colors = PrCssKeyword_Rec2020;
     float ratio = display.pixelRatio > 0 ? display.pixelRatio : 1;
     CssMediaValue* resolution = valueOf(environment, PrCssDescriptor_MediaResolution);

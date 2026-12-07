@@ -209,7 +209,7 @@ void sectionColor(PrKit* kit, PrLayoutNode parent, GalleryState& state) {
         PrLayoutNode panel = demoPanel(kit, section, "COLOR PICKER", "HSV . OKLCH . RAMP", false);
         PrKitBoxStyle line{.direction = PrKitDirection_Row, .align = PrKitAlign_Start, .gap = kPrKitSpace8};
         PrLayoutNode row = prKitBox(kit, panel, {}, line);
-        PrKitColorPicker picker{.color = &state.color, .gamut = prUiDisplay(kit->ui).gamut};
+        PrKitColorPicker picker{.color = &state.color, .gamut = prUiDisplay(kit->ui).color.gamut};
         prKitColorPicker(kit, row, picker);
         PrLayoutNode fields = prKitBox(kit, row, {}, {.gap = kPrKitSpace3});
         PrKitPlace fixed{.width = prKitPx(220), .flex = PrKitFlex_Fixed};

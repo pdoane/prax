@@ -481,7 +481,7 @@ std::string paneStem(const Viewer& v, const PaneChoice& pane, const Opened& docu
         uint32_t(pane.text.shaper), uint32_t(pane.text.hinting), uint32_t(pane.media), source.width, source.height,
         double(source.docWidth), double(source.docHeight), double(source.pixelRatio), double(source.scroll.x),
         double(source.scroll.y),
-        uint32_t(output.format), double(output.display.headroom), uint32_t(output.display.gamut),
+        uint32_t(output.format), double(output.display.color.headroom), uint32_t(output.display.color.gamut),
         uint32_t(output.preferences.colorScheme));
     return stem;
 }
@@ -1115,10 +1115,10 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* frame) {
     // The headroom is kept in quarters, so that the panes render again only when it changes visibly.
     v.display = frame->display;
     if (v.choices.hdr) {
-        v.display.headroom = std::max(1.0f, std::round(frame->display.headroom * 4) / 4);
+        v.display.color.headroom = std::max(1.0f, std::round(frame->display.color.headroom * 4) / 4);
     } else {
-        v.display.headroom = 1;
-        v.display.gamut = PrColorSpace_Srgb;
+        v.display.color.headroom = 1;
+        v.display.color.gamut = PrColorSpace_Srgb;
     }
     v.preferences = frame->preferences;
     PrPixelFormat format = v.swapChainHdr ? PrPixelFormat_RgbaF16 : PrPixelFormat_Bgra8;
@@ -1238,7 +1238,12 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* frame) {
         // A format that encodes sRGB takes linear values.
         bool encodes = info.space == PrColorSpace_Srgb && prGpuFormatIsSrgb(info.format);
         PrColorSpace target = encodes ? PrColorSpace(PrColorSpace_SrgbLinear) : info.space;
-        PrDrawDisplayDesc mapping{.target = target, .headroom = v.display.headroom, .gamut = v.display.gamut};
+        PrDrawDisplayDesc mapping{
+            .target = target,
+            .headroom = v.display.color.headroom,
+            .gamut = v.display.color.gamut,
+            .sdrWhite = prGpuSdrWhite(info, v.display.color.sdrWhite),
+        };
         prDrawDisplayDraw(v.displayShader, mapPass, v.frame, &mapping);
         prGpuPassEnd(mapPass);
         prGpuCommandsTextureBarrier(commands, drawable, all, PrGpuAccessFlag_ColorAttachment, PrGpuAccessFlag_Present);

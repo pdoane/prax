@@ -6,6 +6,7 @@
 #include "pr/app_application.h"
 #include "pr/base.h"
 #include "pr/color.h"
+#include "pr/color_space.h"
 #include "pr/geom.h"
 #include "pr/string_view.h"
 #include "pr/vec.h"
@@ -22,14 +23,7 @@ PR_NO_PADDING_BEGIN
 typedef struct PrAppDisplay {
     float pixelRatio;           // device pixels per logical pixel
 
-    // The brightest color that the display can show, as a multiple of SDR white in linear light. `headroom` is the
-    // current value, and `potentialHeadroom` is the maximum as the display's brightness changes. An SDR display has a
-    // headroom of 1.
-    float headroom;
-    float potentialHeadroom;
-
-    PrColorSpace gamut;         // the RGB space closest to the display's primaries: Srgb, DisplayP3 or Rec2020
-    uint8_t _pad[3];
+    PrColorDisplay color;       // its headroom, gamut and SDR white
     PR_EQUALITY(PrAppDisplay)
 } PrAppDisplay;
 PR_NO_PADDING_END

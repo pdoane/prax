@@ -23,7 +23,7 @@ static_assert(countOf(kOrientations) == PrAppOrientation_PortraitFlipped + 1, "a
 using namespace pr_impl;
 
 PrAppDisplay prAppDisplayDefault(void) {
-    return PrAppDisplay{.pixelRatio = 1, .headroom = 1, .potentialHeadroom = 1, .gamut = PrColorSpace_Srgb};
+    return PrAppDisplay{.pixelRatio = 1, .color = {.headroom = 1, .potentialHeadroom = 1, .gamut = PrColorSpace_Srgb}};
 }
 
 PrStringView prAppOrientationName(PrAppOrientation orientation) {

@@ -1005,7 +1005,7 @@ PrLayoutNode prKitColorField(PrKit* kit, PrLayoutNode parent, PrKitColorField fi
     PrLayoutNode popover = prKitPopover(kit, node, {}, {.offset = {0, kPrKitSpace2}});
     if (popover != kPrLayoutNodeNone) {
         // The field's picker works in the gamut of the display that it is shown on.
-        PrKitColorPicker picker{.color = color, .gamut = prUiDisplay(ui).gamut};
+        PrKitColorPicker picker{.color = color, .gamut = prUiDisplay(ui).color.gamut};
         colorPicker(kit, popover, picker);
     }
     prKitSwatch(kit, node, {.color = *color}, {.size = kitControlHeight(style.size) - kPrKitSpace2});

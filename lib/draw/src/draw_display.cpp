@@ -56,9 +56,6 @@ constexpr PrColorSpace kGamuts[3] = {PrColorSpace_Srgb, PrColorSpace_DisplayP3, 
 constexpr uint32_t kTableHues = 256;
 constexpr uint32_t kTableLightnesses = 64;
 
-// SDR white in PQ's luminance, where 1 is 10,000 cd/m² (Rec. ITU-R BT.2408).
-constexpr float kPqWhite = 203.0f / 10000.0f;
-
 // How the shader encodes the colors that it writes, numbered as the shader numbers them.
 enum {
     DisplayOutput_Encoded,      // scRGB
@@ -75,7 +72,7 @@ struct DisplayArguments {
     float toOutput[3][4];       // Pq: from linear sRGB to the linear channels of Rec. 2020
     float limit;                // the display's headroom, at least 1
     DisplayOutput output;
-    float pqWhite;              // Pq: SDR white as a fraction of PQ's 10,000 cd/m²
+    float white;                // SDR white in the output's linear values (PrDrawDisplayDesc::sdrWhite)
     uint32_t _pad;
 };
 
@@ -265,7 +262,8 @@ void prDrawDisplayDraw(PrDrawDisplay* display, PrGpuPass* pass, PrGpuTexture sou
         arguments.output = DisplayOutput_Linear;
     else
         arguments.output = DisplayOutput_Encoded;
-    arguments.pqWhite = kPqWhite;
+    PR_ASSERT(desc->sdrWhite > 0);
+    arguments.white = desc->sdrWhite;
     PrGpuCommands* commands = prGpuPassCommands(pass);
     prGpuCommandsSetPipeline(commands, pipeline);
     prGpuCommandsSetTexture(commands, 0, source, PrGpuSampler{});
@@ -320,8 +318,9 @@ PrStatus prDrawDisplayRender(PrDrawDisplay* display, PrDrawFrame* frame, PrGpuTe
         bool hdr = info.intent == PrGpuSwapChainIntent_Hdr;
         PrDrawDisplayDesc mappedTo{
             .target = writtenSpace(info),
-            .headroom = hdr ? desc->headroom : 1,
-            .gamut = desc->gamut,
+            .headroom = hdr ? desc->display.headroom : 1,
+            .gamut = desc->display.gamut,
+            .sdrWhite = prGpuSdrWhite(info, desc->display.sdrWhite),
         };
         prDrawDisplayDraw(display, mapping, target, &mappedTo);
         prGpuPassEnd(mapping);

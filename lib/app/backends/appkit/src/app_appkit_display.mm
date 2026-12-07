@@ -75,10 +75,10 @@ PrAppDisplay appKitDisplayOf(NSScreen* PR_NULLABLE screen, CGFloat pixelRatio) {
     PrAppDisplay display = prAppDisplayDefault();
     display.pixelRatio = float(pixelRatio);
     if (screen != nil) {
-        display.headroom = float(screen.maximumExtendedDynamicRangeColorComponentValue);
-        display.potentialHeadroom = float(screen.maximumPotentialExtendedDynamicRangeColorComponentValue);
+        display.color.headroom = float(screen.maximumExtendedDynamicRangeColorComponentValue);
+        display.color.potentialHeadroom = float(screen.maximumPotentialExtendedDynamicRangeColorComponentValue);
         if ([screen canRepresentDisplayGamut:NSDisplayGamutP3])
-            display.gamut = PrColorSpace_DisplayP3;
+            display.color.gamut = PrColorSpace_DisplayP3;
     }
     return display;
 }

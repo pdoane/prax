@@ -50,10 +50,10 @@ TEST_CASE("a frame renders if the window's extent, display or preferences change
     CHECK_FALSE(frameShowsSame(&shown, next, 0));
     // The display's headroom and gamut decide how the frame maps to the display.
     next = pageState();
-    next.display.headroom = 2;
+    next.display.color.headroom = 2;
     CHECK_FALSE(frameShowsSame(&shown, next, 0));
     next = pageState();
-    next.display.gamut = PrColorSpace_DisplayP3;
+    next.display.color.gamut = PrColorSpace_DisplayP3;
     CHECK_FALSE(frameShowsSame(&shown, next, 0));
     next = pageState();
     next.preferences.colorScheme = PrAppColorScheme_Dark;

@@ -43,12 +43,15 @@ typedef struct PrDrawDisplay PrDrawDisplay;
 // How the shader maps a frame onto its target.
 typedef struct PrDrawDisplayDesc {
     // The color space of the values that the shader writes: Srgb (scRGB), SrgbLinear (linear scRGB), or Rec2100Pq
-    // (HDR10's PQ in Rec. 2020's primaries, with SDR white at 203 cd/m²). A target whose format encodes sRGB takes
-    // SrgbLinear.
+    // (HDR10's PQ in Rec. 2020's primaries). A target whose format encodes sRGB takes SrgbLinear.
     PrColorSpace target;
 
     float headroom;             // the display's headroom, as a multiple of SDR white; 1 or less for SDR
     PrColorSpace gamut;         // the display's primaries (PrAppDisplay::gamut)
+
+    // SDR white in the linear values of `target`, which the shader writes SDR white as: greater than 0, from
+    // prGpuSdrWhite.
+    float sdrWhite;
 } PrDrawDisplayDesc;
 
 // Creates the display shader on `device`.
@@ -63,15 +66,15 @@ void prDrawDisplayDestroy(PrDrawDisplay* PR_NULLABLE display);
 void prDrawDisplayDraw(PrDrawDisplay* display, PrGpuPass* pass, PrGpuTexture source, const PrDrawDisplayDesc* desc);
 
 // A frame that prDrawDisplayRender or a presenter renders a list into. `extent` is in target pixels. `clear` is the
-// color that the target is cleared to, such as a scene's canvas color. `headroom` and `gamut` describe the display that
-// shows the frame (PrDrawDisplayDesc). `done`, if not null, is called with `doneContext` once the commands that render
-// the frame are done (prGpuCommandsOnDone).
+// color that the target is cleared to, such as a scene's canvas color. `display` is the display that shows the frame
+// (PrAppDisplay's color), which the frame is mapped to (PrDrawDisplayDesc), with SDR white in the swap chain's values
+// from prGpuSdrWhite. `done`, if not null, is called with `doneContext` once the commands that render the frame are
+// done (prGpuCommandsOnDone).
 typedef struct PrDrawPresentDesc {
     const PrDrawList* PR_NULLABLE list;
     PrUVec2 extent;
     PrColor16 clear;            // straight alpha
-    float headroom;
-    PrColorSpace gamut;
+    PrColorDisplay display;
     PrGpuDoneFn PR_NULLABLE done;
     void* PR_NULLABLE doneContext;
 } PrDrawPresentDesc;

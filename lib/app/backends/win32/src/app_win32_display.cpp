@@ -202,10 +202,11 @@ PrAppDisplay win32DisplayOfOutput(IDXGIOutput6* PR_NULLABLE output, HMONITOR mon
     DXGI_OUTPUT_DESC1 desc;
     if (output != nullptr && SUCCEEDED(output->GetDesc1(&desc)) &&
             desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) {
-        float headroom = desc.MaxLuminance / sdrWhiteNits(monitor);
-        display.headroom = headroom > 1 ? headroom : 1;
-        display.potentialHeadroom = display.headroom;
-        display.gamut = gamutOf(desc);
+        display.color.sdrWhite = sdrWhiteNits(monitor);
+        float headroom = desc.MaxLuminance / display.color.sdrWhite;
+        display.color.headroom = headroom > 1 ? headroom : 1;
+        display.color.potentialHeadroom = display.color.headroom;
+        display.color.gamut = gamutOf(desc);
     }
     return display;
 }

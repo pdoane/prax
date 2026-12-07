@@ -1640,6 +1640,13 @@ typedef struct PrGpuSwapChainInfo {
     // When the frames reach the display: as the description asked, or Vsync where the platform lacks that, as each
     // backend documents.
     PrGpuSwapChainSync sync;
+
+    // The luminance in cd/m² of a linear 1 in the textures' color space, before its encoding, or 0 where the space's
+    // values are relative to SDR white: 80 in linear scRGB (SrgbLinear on Windows and Linux), 10000 in HDR10
+    // (Rec2100Pq), and 0 in sRGB and in extended sRGB on Apple's platforms (EDR), where SDR white is 1 whatever the
+    // display shows it as. It says what the textures' values mean, and nothing about the display: the display's SDR
+    // white comes from the application's display (PrColorDisplay's sdrWhite), and prGpuSdrWhite combines the two.
+    float unitNits;
 } PrGpuSwapChainInfo;
 
 // Creates a swap chain that presents to `surface`, which must outlive it. Without PrGpuSwapChainFlag_Threaded, a frame
@@ -1664,6 +1671,12 @@ void prGpuSwapChainDestroy(PrGpuSwapChain* PR_NULLABLE swapChain);
 // for the swap chain's intent, and change when a texture is acquired after the window moves to another display or the
 // display's mode changes, so an application reads them for each texture that it acquires.
 PrGpuSwapChainInfo prGpuSwapChainInfo(const PrGpuSwapChain* swapChain);
+
+// Returns SDR white as a linear value in the color space of a swap chain that `info` describes, for a display that
+// shows SDR white at `sdrWhiteNits` cd/m², or 0 if that is not known: 1 where the space is relative to SDR white
+// (PrGpuSwapChainInfo's unitNits is 0), and otherwise the display's SDR white over unitNits. Where the display's is not
+// known it takes 80 cd/m² in scRGB, Windows' own, and 203 cd/m² in HDR10, ITU-R BT.2408's reference white.
+float prGpuSdrWhite(PrGpuSwapChainInfo info, float sdrWhiteNits);
 
 // Waits until the swap chain can take another frame: until the display has taken enough of the frames presented before.
 // An application that calls it before it reads input and builds a frame builds the frame from the latest input. If the

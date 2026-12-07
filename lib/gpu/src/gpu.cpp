@@ -1238,6 +1238,14 @@ PrGpuSwapChainInfo prGpuSwapChainInfo(const PrGpuSwapChain* swapChain) {
     return swapChain->infoFn(swapChain);
 }
 
+float prGpuSdrWhite(PrGpuSwapChainInfo info, float sdrWhiteNits) {
+    if (info.unitNits <= 0)
+        return 1;
+    if (sdrWhiteNits > 0)
+        return sdrWhiteNits / info.unitNits;
+    return (info.space == PrColorSpace_Rec2100Pq ? 203.0f : 80.0f) / info.unitNits;
+}
+
 void prGpuSwapChainWait(PrGpuSwapChain* swapChain) {
     swapChain->waitFn(swapChain);
 }

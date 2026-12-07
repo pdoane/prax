@@ -37,7 +37,7 @@ namespace {
 // Sets the headroom of the display that the context shows its document on, in sRGB's gamut.
 void setHeadroom(PrHtmlPage* page, float headroom) {
     PrAppDisplay display = prAppDisplayDefault();
-    display.headroom = headroom;
+    display.color.headroom = headroom;
     prHtmlPageSetDisplay(page, &display);
 }
 
@@ -2291,8 +2291,8 @@ TEST_CASE("the color-gamut and dynamic-range media features describe the display
     };
     auto show = [&](float headroom, PrColorSpace gamut) {
         PrAppDisplay display = prAppDisplayDefault();
-        display.headroom = headroom;
-        display.gamut = gamut;
+        display.color.headroom = headroom;
+        display.color.gamut = gamut;
         prHtmlPageSetDisplay(htmlPage, &display);
         prHtmlPresentationUpdate(presentation, prLayoutVecFromPx(PrVec2{800, 600}));
     };
@@ -2428,7 +2428,10 @@ TEST_CASE("a frame's document sees its parent's display and user preferences, be
     CHECK(matches("early", "(resolution: 1dppx)"));
     CHECK(matches("early", "(dynamic-range: standard) and (not (dynamic-range: high))"));
 
-    PrAppDisplay display{.pixelRatio = 2, .headroom = 4, .potentialHeadroom = 8, .gamut = PrColorSpace_DisplayP3};
+    PrAppDisplay display{
+        .pixelRatio = 2,
+        .color = {.headroom = 4, .potentialHeadroom = 8, .gamut = PrColorSpace_DisplayP3},
+    };
     prHtmlPageSetDisplay(htmlPage, &display);
     PrAppUserPreferences preferences{
         .colorScheme = PrAppColorScheme_Dark,

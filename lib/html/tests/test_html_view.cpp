@@ -45,7 +45,7 @@ namespace {
 // Sets the headroom of the display that the view is shown on, in sRGB's gamut.
 void setHeadroom(PrHtmlView* view, float headroom) {
     PrAppDisplay display = prAppDisplayDefault();
-    display.headroom = headroom;
+    display.color.headroom = headroom;
     prHtmlViewSetDisplay(view, &display);
 }
 

@@ -24,7 +24,10 @@ RecordingWindow& recordOf(void* context) {
 
 // A frame of 100 logical px at a pixel ratio of 2, which a window that opens on an event finds.
 PrAppFrame frameState(PrAppWindow*) {
-    return PrAppFrame{.extent = {100, 50}, .display = {.pixelRatio = 2, .headroom = 1, .potentialHeadroom = 1}};
+    return PrAppFrame{
+        .extent = {100, 50},
+        .display = {.pixelRatio = 2, .color = {.headroom = 1, .potentialHeadroom = 1}},
+    };
 }
 
 // The handle that the deliveries pass to the handler. The tests never dereference it.

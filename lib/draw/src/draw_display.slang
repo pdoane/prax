@@ -10,7 +10,7 @@ struct Arguments {
     float4 toOutput[3];
     float limit;
     uint output;
-    float pqWhite;
+    float white;
 };
 PR_GPU_UNIFORMS(Arguments, arguments);
 
@@ -151,11 +151,11 @@ float4 convertPixel(float4 position : SV_Position) : SV_Target {
         if (arguments.output == kOutputEncoded)
             return float4(color * alpha, alpha);
         if (arguments.output == kOutputLinear)
-            return float4(linearOf(color) * alpha, alpha);
+            return float4(linearOf(color) * (arguments.white * alpha), alpha);
     }
     float3 light = gamutMapped(toneMapped(linearOf(color)));
     float3 c = arguments.output == kOutputEncoded  ? encodedOf(light)
-               : arguments.output == kOutputLinear ? light
-                                                   : pqOf(times(arguments.toOutput, light) * arguments.pqWhite);
+               : arguments.output == kOutputLinear ? light * arguments.white
+                                                   : pqOf(times(arguments.toOutput, light) * arguments.white);
     return float4(c * alpha, alpha);
 }
