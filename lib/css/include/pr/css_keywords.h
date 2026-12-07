@@ -15,6 +15,10 @@ PR_ASSUME_NONNULL_BEGIN
 // Keywords match ASCII case-insensitively (css-values-4/#keywords).
 enum {
     PrCssKeyword_MinusInfinity,                // -infinity
+    PrCssKeyword_WebkitBox,                    // -webkit-box
+    PrCssKeyword_WebkitFlex,                   // -webkit-flex
+    PrCssKeyword_WebkitInlineBox,              // -webkit-inline-box
+    PrCssKeyword_WebkitInlineFlex,             // -webkit-inline-flex
     PrCssKeyword_WebkitLegacy,                 // -webkit-legacy
     PrCssKeyword_A,                            // a
     PrCssKeyword_A3,                           // a3
@@ -116,6 +120,7 @@ enum {
     PrCssKeyword_Blank,                        // blank
     PrCssKeyword_Blink,                        // blink
     PrCssKeyword_Block,                        // block
+    PrCssKeyword_BlockAxis,                    // block-axis
     PrCssKeyword_BlockEnd,                     // block-end
     PrCssKeyword_BlockStart,                   // block-start
     PrCssKeyword_Blue,                         // blue
@@ -489,6 +494,7 @@ enum {
     PrCssKeyword_Initial,                      // initial
     PrCssKeyword_InitialOnly,                  // initial-only
     PrCssKeyword_Inline,                       // inline
+    PrCssKeyword_InlineAxis,                   // inline-axis
     PrCssKeyword_InlineBlock,                  // inline-block
     PrCssKeyword_InlineEnd,                    // inline-end
     PrCssKeyword_InlineFlex,                   // inline-flex

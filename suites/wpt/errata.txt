@@ -55,6 +55,20 @@ css/css-display/run-in/run-in-listitem-between-001.xht
     with no content lays out a line for its marker: an empty item is one line tall in Chrome, Firefox
     and Safari, and each draws both markers. The file predates markers that browsers draw this way.
 
+css/css-flexbox/alignment/flex-align-baseline-line-clamp-001.tentative.html:2,14,18,22,24
+css/css-flexbox/alignment/flex-align-baseline-line-clamp-002.tentative.html:0,2-4,6,8,10,12,14-16,18-20,22-23
+css/css-grid/alignment/grid-align-baseline-line-clamp-001.tentative.html:2,14,18,22,24
+css/css-grid/alignment/grid-align-baseline-line-clamp-002.tentative.html:0,2-4,6,8,10,12,14-16,18-20,22-23
+    csswg-drafts#14448 resolved on 2026-11-16, and css-overflow-4/#block-ellipsis now says that the block
+    overflow ellipsis displaces content back to the last soft wrap opportunity at which it fits, and if none
+    does, as if there were a soft wrap opportunity around every typographic character unit. Content that leaves
+    the ellipsis no room is displaced, all of it if need be, and a line left with none holds a strut.
+    The tentative cases predate the resolution: the line before the clamp point holds an inline-block 1em
+    wide in a container as wide, which leaves the ellipsis no room, and they keep the inline-block there,
+    with its baseline. The engine displaces it, so the line holds a strut of line-height 0, and the
+    container's baselines and size follow from that, as do those of a box around the line that the clamp
+    cuts, which ends with it.
+
 css/css-fonts/animations/font-palette-interpolation.html:112-113
     These cases expect a computed palette-mix() to keep the default interpolation method, as in
     "palette-mix(in oklab, normal, light)". css-fonts-4 gives palette-mix() no serialization of its own, and the
@@ -87,6 +101,18 @@ css/css-images/parsing/image-resolution-valid.html:1-2,8-11
     without changing the meaning of the value" are written "in the value's canonical order",
     which css-images-4/#propdef-image-resolution gives as "per grammar": `from-image` before the
     <resolution>, and `snap` last. The file expects the order written.
+
+css/css-inline/baseline-source/baseline-source-first-002.html:8
+css/css-inline/baseline-source/baseline-source-last-001.html:8
+css/css-inline/baseline-source/baseline-source-last-002.html:8
+css/css-inline/baseline-source/baseline-source-last-003.html:8
+    csswg-drafts#14448 resolved on 2026-11-16, and css-overflow-4/#block-ellipsis now says that the block
+    overflow ellipsis displaces content back to the last soft wrap opportunity at which it fits, and if none
+    does, as if there were a soft wrap opportunity around every typographic character unit. Content that leaves
+    the ellipsis no room is displaced, all of it if need be, and a line left with none holds a strut.
+    The case predates the resolution: a -webkit-line-clamp: 3 inline box shrinks to the 1em inline-blocks of
+    its lines, which leaves the ellipsis no room on the third, and it keeps the inline-block there. The engine
+    displaces it, so the line holds a strut of line-height 0, and the box's baselines and size follow from that.
 
 css/css-lists/counter-001.html
 css/css-lists/counter-002.html

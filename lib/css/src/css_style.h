@@ -267,29 +267,42 @@ enum : uint8_t {
     // Absolutely positioned, with a display blockified from an inline-level one.
     CssStyleFlag_StaticInline = 1u << 1,
 
+    // The display computed to flow-root or inline-block from a legacy box, -webkit-box or -webkit-inline-box, whose
+    // lines clamp (css-overflow-4/#webkit-line-clamp). A continue of -webkit-legacy collapses its lines, and is normal
+    // on any other box.
+    CssStyleFlag_LegacyClamp = 1u << 2,
+
     // The boxes of the element's children are a flex or grid container's items, which blockifies their display
     // (css-display-4/#transformations). This holds if the element's display is flex, inline-flex, grid or inline-grid.
     // It also holds for contents, if the parent's children's boxes are items, because contents puts the element's
     // children among its parent's children (css-display-4/#box-generation).
-    CssStyleFlag_ChildrenAreItems = 1u << 2,
+    CssStyleFlag_ChildrenAreItems = 1u << 3,
+
+    // The boxes of the element's children are the items of a legacy box, which lays them out as -webkit-box-flex and
+    // -webkit-box-ordinal-group say (compat/#css-property-mappings). This holds if the element's display is -webkit-box
+    // or -webkit-inline-box, unless the element lays a legacy box out as flow (cssBoxFlowsLegacyBox), and for contents
+    // if it holds for the parent. LegacyItem holds if it holds for the parent.
+    CssStyleFlag_ChildrenAreLegacyItems = 1u << 4,
+    CssStyleFlag_LegacyItem = 1u << 5,
 
     // A value read a metric of the element's or its parent's font, or of the root's (CssFontMetrics). A change of the
     // fonts that the style's font may come from restyles such an element.
-    CssStyleFlag_ReadsFontMetrics = 1u << 3,
-    CssStyleFlag_ReadsRootMetrics = 1u << 4,
+    CssStyleFlag_ReadsFontMetrics = 1u << 6,
+    CssStyleFlag_ReadsRootMetrics = 1u << 7,
 
     // The flags that decide the boxes of the element and of its children, besides its values.
-    CssStyleFlag_Boxes = CssStyleFlag_StaticInline | CssStyleFlag_ChildrenAreItems,
+    CssStyleFlag_Boxes = CssStyleFlag_StaticInline | CssStyleFlag_LegacyClamp | CssStyleFlag_ChildrenAreItems |
+        CssStyleFlag_ChildrenAreLegacyItems | CssStyleFlag_LegacyItem,
 
     // The flags that say which metrics the element's values read. A copy of its style for another element leaves them
     // out.
     CssStyleFlag_Metrics = CssStyleFlag_ReadsFontMetrics | CssStyleFlag_ReadsRootMetrics,
 
     // The flags that the groups of a style decide as they are computed (CssCascadeScratch::flags).
-    CssStyleFlag_Groups = CssStyleFlag_InheritsReset | CssStyleFlag_StaticInline,
+    CssStyleFlag_Groups = CssStyleFlag_InheritsReset | CssStyleFlag_StaticInline | CssStyleFlag_LegacyClamp,
 
-    // Whether the children's boxes are items.
-    CssStyleFlag_Items = CssStyleFlag_ChildrenAreItems,
+    // Whether the children's boxes are items, and of a legacy box.
+    CssStyleFlag_Items = CssStyleFlag_ChildrenAreItems | CssStyleFlag_ChildrenAreLegacyItems,
 };
 typedef uint8_t CssStyleFlags;
 

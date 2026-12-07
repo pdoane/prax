@@ -23,7 +23,7 @@
 
 | Part                             |       Files |         Tests | Passing |
 |----------------------------------|------------:|--------------:|--------:|
-| compat                           |       38/38 |       104/163 |   63.8% |
+| compat                           |       38/38 |       139/163 |   85.2% |
 | css/CSS2                         |       14/14 |          8/14 |   57.1% |
 | css/CSS2/abspos                  |       32/32 |         28/33 |   84.8% |
 | css/CSS2/backgrounds             |     336/336 |       335/336 |   99.7% |
@@ -70,7 +70,7 @@
 | css/css-borders                  |     181/181 |     1431/1670 |   85.6% |
 | css/css-box                      |     148/148 |      960/1132 |   84.8% |
 | css/css-break                    |   1250/1250 |     1108/1915 |   57.8% |
-| css/css-cascade                  |     158/158 |     1162/1469 |   79.1% |
+| css/css-cascade                  |     158/158 |     1168/1475 |   79.1% |
 | css/css-color                    |     376/376 |   11660/12968 |   89.9% |
 | css/css-color-adjust             |       36/36 |       169/191 |   88.4% |
 | css/css-color-hdr                |         4/4 |        66/116 |   56.8% |
@@ -81,17 +81,17 @@
 | css/css-display                  |     249/249 |       658/776 |   84.7% |
 | css/css-easing                   |       14/14 |       104/158 |   65.8% |
 | css/css-env                      |       11/11 |         12/53 |   22.6% |
-| css/css-flexbox                  |   1412/1412 |     5373/5794 |   92.7% |
+| css/css-flexbox                  |   1412/1412 |     5391/5794 |   93.0% |
 | css/css-font-loading             |       31/32 |       184/249 |   73.8% |
 | css/css-fonts                    |     558/558 |     8535/9046 |   94.3% |
 | css/css-forced-color-adjust      |         4/4 |          9/14 |   64.2% |
 | css/css-forms                    |       23/23 |         64/81 |   79.0% |
 | css/css-gaps                     |     549/549 |     3645/4622 |   78.8% |
-| css/css-grid                     |   1354/1354 |   11986/12793 |   93.6% |
+| css/css-grid                     |   1354/1354 |   12003/12793 |   93.8% |
 | css/css-highlight-api            |     134/134 |       175/290 |   60.3% |
 | css/css-image-animation          |       23/23 |         13/27 |   48.1% |
 | css/css-images                   |     507/508 |     2688/4061 |   66.1% |
-| css/css-inline                   |     251/251 |      726/1047 |   69.3% |
+| css/css-inline                   |     251/251 |      736/1047 |   70.2% |
 | css/css-lists                    |     224/224 |     1056/1159 |   91.1% |
 | css/css-logical                  |       91/92 |     1194/1371 |   87.0% |
 | css/css-masking                  |     559/559 |     6386/6855 |   93.1% |
@@ -99,7 +99,7 @@
 | css/css-motion-path              |         1/1 |           1/1 |  100.0% |
 | css/css-multicol                 |     717/717 |     1915/2228 |   85.9% |
 | css/css-nesting                  |       47/47 |       105/149 |   70.4% |
-| css/css-overflow                 |     684/686 |     1116/1486 |   75.1% |
+| css/css-overflow                 |     684/686 |     1177/1486 |   79.2% |
 | css/css-overscroll-behavior      |       12/12 |         96/97 |   98.9% |
 | css/css-page                     |     258/258 |       240/385 |   62.3% |
 | css/css-parser-api               |         1/1 |          5/71 |    7.0% |
@@ -117,7 +117,7 @@
 | css/css-style-attr               |       16/16 |         14/16 |   87.5% |
 | css/css-syntax                   |       50/50 |       376/446 |   84.3% |
 | css/css-tables                   |     340/340 |      949/1113 |   85.2% |
-| css/css-text                     |   1877/1877 |     4913/7222 |   68.0% |
+| css/css-text                     |   1877/1877 |     4914/7222 |   68.0% |
 | css/css-text-decor               |     364/365 |     1404/1693 |   82.9% |
 | css/css-transforms               |     912/922 |     5578/6326 |   88.1% |
 | css/css-transitions              |     141/142 |     3197/3453 |   92.5% |
@@ -148,7 +148,7 @@
 | web-animations/interfaces        |       45/47 |       703/865 |   81.2% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       31/34 |       382/406 |   94.0% |
-| **total**                        | 32348/32504 | 179250/215493 |   83.1% |
+| **total**                        | 32348/32504 | 179398/215499 |   83.2% |
 
 ## dom
 

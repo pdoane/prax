@@ -229,6 +229,9 @@ PrLayoutDisplay displayOf(CssValueRun run) {
     switch (cssValueRunFirstKeyword(run)) {
         case PrCssKeyword_InlineFlex: return PrLayoutDisplay_InlineFlex;
         case PrCssKeyword_Flex: return PrLayoutDisplay_Flex;
+        // A legacy box lays out as a flex container (compat/#css-keyword-mappings, flexOf).
+        case PrCssKeyword_WebkitInlineBox: return PrLayoutDisplay_InlineFlex;
+        case PrCssKeyword_WebkitBox: return PrLayoutDisplay_Flex;
         case PrCssKeyword_InlineGrid: return PrLayoutDisplay_InlineGrid;
         case PrCssKeyword_Grid: return PrLayoutDisplay_Grid;
         case PrCssKeyword_Table: return PrLayoutDisplay_Table;
@@ -646,36 +649,88 @@ PrLayoutGridStyle gridOf(PrCssPresentation* r, const CssComputedStyle* style) {
     return grid;
 }
 
-// Returns the flex group that a computed style projects onto (css-flexbox-2, css-align-3, css-gaps-1).
+// Sets the container properties of the flex group of a legacy box from its -webkit-box properties
+// (compat/#css-property-mappings): it lays its items out on one line, along the axis that -webkit-box-orient names, in
+// the order that -webkit-box-direction gives, packed as -webkit-box-pack says and aligned as -webkit-box-align says.
+// Its flex and gap properties do not apply.
+void setLegacyBox(PrLayoutFlexStyle& flex, const CssComputedStyle* style) {
+    PrCssKeyword orient = cssComputedFirstKeyword(style, PrCssProperty_WebkitBoxOrient);
+    bool column = orient == PrCssKeyword_Vertical || orient == PrCssKeyword_BlockAxis;
+    bool reverse = cssComputedFirstKeyword(style, PrCssProperty_WebkitBoxDirection) == PrCssKeyword_Reverse;
+    if (column)
+        flex.direction = reverse ? PrLayoutFlexDirection_ColumnReverse : PrLayoutFlexDirection_Column;
+    else
+        flex.direction = reverse ? PrLayoutFlexDirection_RowReverse : PrLayoutFlexDirection_Row;
+    switch (cssComputedFirstKeyword(style, PrCssProperty_WebkitBoxPack)) {
+        case PrCssKeyword_End: flex.justifyContent = PrLayoutAlignment_FlexEnd; break;
+        case PrCssKeyword_Center: flex.justifyContent = PrLayoutAlignment_Center; break;
+        case PrCssKeyword_Justify: flex.justifyContent = PrLayoutAlignment_SpaceBetween; break;
+        default: flex.justifyContent = PrLayoutAlignment_FlexStart; break;
+    }
+    switch (cssComputedFirstKeyword(style, PrCssProperty_WebkitBoxAlign)) {
+        case PrCssKeyword_Start: flex.alignItems = PrLayoutAlignment_FlexStart; break;
+        case PrCssKeyword_End: flex.alignItems = PrLayoutAlignment_FlexEnd; break;
+        case PrCssKeyword_Center: flex.alignItems = PrLayoutAlignment_Center; break;
+        case PrCssKeyword_Baseline: flex.alignItems = PrLayoutAlignment_Baseline; break;
+        default: flex.alignItems = PrLayoutAlignment_Stretch; break;
+    }
+}
+
+// Sets the item properties of the flex group of an item of a legacy box (compat/#css-property-mappings): it grows and
+// shrinks by its -webkit-box-flex from its automatic basis, in the order of its -webkit-box-ordinal-group. Its flex
+// properties do not apply.
+void setLegacyItem(PrLayoutFlexStyle& flex, const CssComputedStyle* style) {
+    float factor = factorOf(cssComputedValue(style, PrCssProperty_WebkitBoxFlex), 0);
+    flex.grow = factor;
+    flex.shrink = factor;
+    flex.basis = prLayoutLengthAuto();
+    CssValueRun group = cssComputedValue(style, PrCssProperty_WebkitBoxOrdinalGroup);
+    if (group.count == 1 && group.values[0].kind == PrCssValueKind_Integer)
+        flex.order = int32_t(prF64Min(group.values[0].number, double(INT32_MAX)));
+}
+
+// Returns the flex group that a computed style projects onto (css-flexbox-2, css-align-3, css-gaps-1). A legacy box and
+// its items take theirs from the legacy box model instead (setLegacyBox, setLegacyItem).
 PrLayoutFlexStyle flexOf(PrCssPresentation* r, const CssComputedStyle* style) {
     PrLayoutFlexStyle flex = prLayoutFlexStyleDefault();
-    switch (cssComputedFirstKeyword(style, PrCssProperty_FlexDirection)) {
-        case PrCssKeyword_RowReverse: flex.direction = PrLayoutFlexDirection_RowReverse; break;
-        case PrCssKeyword_Column: flex.direction = PrLayoutFlexDirection_Column; break;
-        case PrCssKeyword_ColumnReverse: flex.direction = PrLayoutFlexDirection_ColumnReverse; break;
-        default: flex.direction = PrLayoutFlexDirection_Row; break;
+    PrCssKeyword display = cssComputedFirstKeyword(style, PrCssProperty_Display);
+    if (display == PrCssKeyword_WebkitBox || display == PrCssKeyword_WebkitInlineBox) {
+        setLegacyBox(flex, style);
+    } else {
+        switch (cssComputedFirstKeyword(style, PrCssProperty_FlexDirection)) {
+            case PrCssKeyword_RowReverse: flex.direction = PrLayoutFlexDirection_RowReverse; break;
+            case PrCssKeyword_Column: flex.direction = PrLayoutFlexDirection_Column; break;
+            case PrCssKeyword_ColumnReverse: flex.direction = PrLayoutFlexDirection_ColumnReverse; break;
+            default: flex.direction = PrLayoutFlexDirection_Row; break;
+        }
+        switch (cssComputedFirstKeyword(style, PrCssProperty_FlexWrap)) {
+            case PrCssKeyword_Wrap: flex.wrap = PrLayoutFlexWrap_Wrap; break;
+            case PrCssKeyword_WrapReverse: flex.wrap = PrLayoutFlexWrap_WrapReverse; break;
+            default: flex.wrap = PrLayoutFlexWrap_NoWrap; break;
+        }
+        // A gap is normal or a length. A gap of normal is zero in a flex container (css-gaps-1/#valdef-row-gap-normal).
+        flex.rowGap = fixedLengthOf(r, cssComputedValue(style, PrCssProperty_RowGap), prLayoutLengthNormal());
+        flex.columnGap = fixedLengthOf(r, cssComputedValue(style, PrCssProperty_ColumnGap), prLayoutLengthNormal());
+        flex.justifyContent =
+            alignmentOf(cssComputedValue(style, PrCssProperty_JustifyContent), PrLayoutAlignment_Normal);
+        flex.alignItems = alignmentOf(cssComputedValue(style, PrCssProperty_AlignItems), PrLayoutAlignment_Normal);
+        flex.alignContent = alignmentOf(cssComputedValue(style, PrCssProperty_AlignContent), PrLayoutAlignment_Normal);
     }
-    switch (cssComputedFirstKeyword(style, PrCssProperty_FlexWrap)) {
-        case PrCssKeyword_Wrap: flex.wrap = PrLayoutFlexWrap_Wrap; break;
-        case PrCssKeyword_WrapReverse: flex.wrap = PrLayoutFlexWrap_WrapReverse; break;
-        default: flex.wrap = PrLayoutFlexWrap_NoWrap; break;
+    if ((style->flags & CssStyleFlag_LegacyItem) != 0) {
+        setLegacyItem(flex, style);
+    } else {
+        flex.grow = factorOf(cssComputedValue(style, PrCssProperty_FlexGrow), 0);
+        flex.shrink = factorOf(cssComputedValue(style, PrCssProperty_FlexShrink), 1);
+        // Flex layout sizes a basis of content, auto, a content-based size or a length. A stretch basis sizes as
+        // content.
+        CssValueRun basis = cssComputedValue(style, PrCssProperty_FlexBasis);
+        PrCssKeyword basisKeyword = cssValueRunFirstKeyword(basis);
+        bool content = basisKeyword == PrCssKeyword_Content || basisKeyword == PrCssKeyword_Stretch;
+        flex.basis = content ? prLayoutLengthContent() : lengthOf(r, basis, prLayoutLengthAuto());
+        CssValueRun order = cssComputedValue(style, PrCssProperty_Order);
+        if (order.count == 1 && order.values[0].kind == PrCssValueKind_Integer)
+            flex.order = int32_t(order.values[0].number);
     }
-    flex.grow = factorOf(cssComputedValue(style, PrCssProperty_FlexGrow), 0);
-    flex.shrink = factorOf(cssComputedValue(style, PrCssProperty_FlexShrink), 1);
-    // Flex layout sizes a basis of content, auto, a content-based size or a length. A stretch basis sizes as content.
-    CssValueRun basis = cssComputedValue(style, PrCssProperty_FlexBasis);
-    PrCssKeyword basisKeyword = cssValueRunFirstKeyword(basis);
-    bool content = basisKeyword == PrCssKeyword_Content || basisKeyword == PrCssKeyword_Stretch;
-    flex.basis = content ? prLayoutLengthContent() : lengthOf(r, basis, prLayoutLengthAuto());
-    CssValueRun order = cssComputedValue(style, PrCssProperty_Order);
-    if (order.count == 1 && order.values[0].kind == PrCssValueKind_Integer)
-        flex.order = int32_t(order.values[0].number);
-    // A gap is normal or a length. A gap of normal is zero in a flex container (css-gaps-1/#valdef-row-gap-normal).
-    flex.rowGap = fixedLengthOf(r, cssComputedValue(style, PrCssProperty_RowGap), prLayoutLengthNormal());
-    flex.columnGap = fixedLengthOf(r, cssComputedValue(style, PrCssProperty_ColumnGap), prLayoutLengthNormal());
-    flex.justifyContent = alignmentOf(cssComputedValue(style, PrCssProperty_JustifyContent), PrLayoutAlignment_Normal);
-    flex.alignItems = alignmentOf(cssComputedValue(style, PrCssProperty_AlignItems), PrLayoutAlignment_Normal);
-    flex.alignContent = alignmentOf(cssComputedValue(style, PrCssProperty_AlignContent), PrLayoutAlignment_Normal);
     flex.alignSelf = alignmentOf(cssComputedValue(style, PrCssProperty_AlignSelf), PrLayoutAlignment_Auto);
     flex.justifyItems = alignmentOf(cssComputedValue(style, PrCssProperty_JustifyItems), PrLayoutAlignment_Normal);
     flex.justifySelf = alignmentOf(cssComputedValue(style, PrCssProperty_JustifySelf), PrLayoutAlignment_Auto);
@@ -744,12 +799,16 @@ PrLayoutString hyphenateCharacterOf(PrCssPresentation* r, CssValueRun run) {
 }
 
 // Sets the box's continue and max-lines from the computed style (css-overflow-4/#continue, css-overflow-4/#max-lines).
-// -webkit-legacy collapses only the lines of a legacy box (css-overflow-4/#webkit-line-clamp), which the engine does
-// not lay out, and is normal on any other box. A max-lines past the most that the box holds is that most.
+// -webkit-legacy collapses only the lines of a legacy box (CssStyleFlag_LegacyClamp), and is normal on any other. A
+// max-lines past the most that the box holds is that most.
 void setContinue(PrLayoutBoxStyle& box, const CssComputedStyle* style) {
+    PrLayoutContinue legacy = PrLayoutContinue_Normal;
+    if ((style->flags & CssStyleFlag_LegacyClamp) != 0)
+        legacy = PrLayoutContinue_Collapse;
     switch (cssComputedFirstKeyword(style, PrCssProperty_Continue)) {
         case PrCssKeyword_Collapse: box.continueMode = PrLayoutContinue_Collapse; break;
         case PrCssKeyword_Discard: box.continueMode = PrLayoutContinue_Discard; break;
+        case PrCssKeyword_WebkitLegacy: box.continueMode = legacy; break;
         default: box.continueMode = PrLayoutContinue_Normal; break;
     }
     if (box.continueMode == PrLayoutContinue_Normal)
@@ -2866,6 +2925,13 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
 
     PrLayoutBoxStyle box = prLayoutBoxStyleDefault();
     box.display = displayOf(cssComputedValue(style, PrCssProperty_Display));
+    // A legacy box whose children are not its items lays out as flow (cssBoxFlowsLegacyBox).
+    if (box.display == PrLayoutDisplay_Flex || box.display == PrLayoutDisplay_InlineFlex) {
+        PrCssKeyword display = cssComputedFirstKeyword(style, PrCssProperty_Display);
+        bool legacy = display == PrCssKeyword_WebkitBox || display == PrCssKeyword_WebkitInlineBox;
+        if (legacy && (style->flags & CssStyleFlag_ChildrenAreLegacyItems) == 0)
+            box.display = display == PrCssKeyword_WebkitBox ? PrLayoutDisplay_Block : PrLayoutDisplay_InlineBlock;
+    }
     bool borderBox = cssComputedFirstKeyword(style, PrCssProperty_BoxSizing) == PrCssKeyword_BorderBox;
     box.boxSizing = borderBox ? PrLayoutBoxSizing_BorderBox : PrLayoutBoxSizing_ContentBox;
     box.position = positionOf(cssComputedValue(style, PrCssProperty_Position));
@@ -2888,6 +2954,12 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
         box.height = prLayoutLengthPercent(100);
     box.minWidth = lengthOf(r, cssComputedValue(style, PrCssProperty_MinWidth), prLayoutLengthAuto());
     box.minHeight = lengthOf(r, cssComputedValue(style, PrCssProperty_MinHeight), prLayoutLengthAuto());
+    // An item of a legacy box has no automatic minimum size (compat/#css-property-mappings): its used minimum is zero,
+    // though it computes to auto.
+    if ((style->flags & CssStyleFlag_LegacyItem) != 0 && box.minWidth.bits == prLayoutLengthAuto().bits)
+        box.minWidth = prLayoutLengthPx(0);
+    if ((style->flags & CssStyleFlag_LegacyItem) != 0 && box.minHeight.bits == prLayoutLengthAuto().bits)
+        box.minHeight = prLayoutLengthPx(0);
     box.maxWidth = lengthOf(r, cssComputedValue(style, PrCssProperty_MaxWidth), prLayoutLengthNone());
     box.maxHeight = lengthOf(r, cssComputedValue(style, PrCssProperty_MaxHeight), prLayoutLengthNone());
 
@@ -4473,8 +4545,8 @@ typedef uint8_t ParentChange;
 // Returns how a parent's style changed from `old` to `style`. `sameCustom` says whether the styles have the same custom
 // properties.
 ParentChange changeOf(const CssComputedStyle* PR_NULLABLE old, const CssComputedStyle* style, bool sameCustom) {
-    // Whether the children are items decides their display when their own styles compute it, and a legacy justify-items
-    // decides the justify-items of those whose own is plain legacy.
+    // Whether the children are items, and of a legacy box, decides their display and flex layout when their own styles
+    // compute them, and a legacy justify-items decides the justify-items of those whose own is plain legacy.
     if (old == nullptr || !sameCustom || old->locale != style->locale ||
             ((old->flags ^ style->flags) & CssStyleFlag_Items) != 0 || old->legacyItems != style->legacyItems)
         return ParentChange_Inherited;
@@ -6901,7 +6973,8 @@ const CssComputedStyle* targetStyle(PrCssPresentation* r, uint32_t at, CssPseudo
     return cascadePseudo(style, pseudo);
 }
 
-// The properties that a computed style lists, in the order of their names.
+// The properties that a computed style lists: the standard ones in the order of their names, then the vendor-prefixed
+// ones in the order of theirs (cssom-1/#dom-window-getcomputedstyle).
 struct ComputedOrder {
     PrCssProperty properties[PrCssProperty_Count];
     uint32_t count;
@@ -6915,7 +6988,13 @@ ComputedOrder buildComputedOrder() {
             order.properties[order.count++] = group.properties[i];
     }
     sortItems(Span(order.properties, order.count), [](PrCssProperty a, PrCssProperty b) {
-        return prStringCompare(cssPropertyName(a), cssPropertyName(b)) < 0;
+        PrStringView aName = cssPropertyName(a);
+        PrStringView bName = cssPropertyName(b);
+        bool aPrefixed = aName.size != 0 && aName.data[0] == '-';
+        bool bPrefixed = bName.size != 0 && bName.data[0] == '-';
+        if (aPrefixed != bPrefixed)
+            return bPrefixed;
+        return prStringCompare(aName, bName) < 0;
     });
     return order;
 }
@@ -6983,8 +7062,8 @@ bool differs(Difference* out, const PrDomNode* node, const char* what) {
 
 // The names of the style groups, for reports.
 constexpr const char* kGroupNames[] = {
-    "font", "text", "color", "box", "flex", "decoration", "background", "effect", "compositing", "animation", "generated",
-    "list", "svg", "svg geometry", "table", "typography", "grid", "fragmentation", "scroll",
+    "font", "text", "color", "box", "flex", "legacy box", "decoration", "background", "effect", "compositing", "animation",
+    "generated", "list", "svg", "svg geometry", "table", "typography", "grid", "fragmentation", "scroll",
 };
 static_assert(countOf(kGroupNames) == CssStyleGroup_Count);
 
@@ -7162,6 +7241,12 @@ bool verifyElement(PrCssPresentation* r, PrDomElement* element, const CssCompute
         same = differs(out, domNode, "whether its children are flex or grid items");
     if (same && fresh->legacyItems != base->legacyItems)
         same = differs(out, domNode, "its legacy justify-items, which its children may take");
+    if (same && ((fresh->flags ^ base->flags) & CssStyleFlag_LegacyClamp) != 0)
+        same = differs(out, domNode, "whether its display is a legacy box whose lines clamp");
+    if (same && ((fresh->flags ^ base->flags) & CssStyleFlag_ChildrenAreLegacyItems) != 0)
+        same = differs(out, domNode, "whether its children are the items of a legacy box");
+    if (same && ((fresh->flags ^ base->flags) & CssStyleFlag_LegacyItem) != 0)
+        same = differs(out, domNode, "whether it is an item of a legacy box");
     for (uint32_t g = 0; same && g < CssStyleGroup_Count; ++g) {
         if (fresh->groups[g] != base->groups[g]) {
             same = differs(out, domNode, "the computed values of the style group ");

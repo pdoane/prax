@@ -1949,6 +1949,71 @@ TEST_CASE("line-clamp shows the lines before the clamp point, which size the box
     CHECK(prRectHeight(page.bounds("b")) == 30);
 }
 
+TEST_CASE("a vertical legacy box with -webkit-line-clamp is a flow root that clamps its lines") {
+    Page page("<div id=a style='display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; "
+        "width: 50px; font: 10px/10px Ahem'>aa bb cc dd ee ff</div>"
+        "<span id=b style='display: -webkit-inline-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1'></span>"
+        "<div id=c style='display: -webkit-box; -webkit-line-clamp: 2'></div>"
+        "<div id=d style='display: -webkit-box; -webkit-box-orient: block-axis; -webkit-line-clamp: 2'></div>");
+    CHECK(page.box("a").display == PrLayoutDisplay_FlowRoot);
+    CHECK(page.box("a").continueMode == PrLayoutContinue_Collapse);
+    CHECK(prRectHeight(page.bounds("a")) == 20);
+    CHECK(page.box("b").display == PrLayoutDisplay_InlineBlock);
+    // A horizontal legacy box does not clamp.
+    CHECK(page.box("c").display == PrLayoutDisplay_Flex);
+    CHECK(page.box("c").continueMode == PrLayoutContinue_Normal);
+    // The block axis is vertical in a horizontal writing mode.
+    CHECK(page.box("d").display == PrLayoutDisplay_FlowRoot);
+}
+
+TEST_CASE("a parent that becomes or stops being a legacy box restyles its children as its items") {
+    Page page("<div id=box style='display: flex'><div id=item style='-webkit-box-flex: 3'>x</div></div>");
+    CHECK(page.flex("item").grow == 0);
+    prDomElementSetAttribute(byId(page, "box"), "style", "display: -webkit-box");
+    prHtmlPresentationUpdate(page.presentation, prLayoutVecFromPx(PrVec2{800, 600}));
+    CHECK(verified(page.presentation));
+    CHECK(page.flex("item").grow == 3);
+    CHECK(page.box("item").minWidth.bits == prLayoutLengthPx(0).bits);
+    prDomElementSetAttribute(byId(page, "box"), "style", "display: flex");
+    prHtmlPresentationUpdate(page.presentation, prLayoutVecFromPx(PrVec2{800, 600}));
+    CHECK(verified(page.presentation));
+    CHECK(page.flex("item").grow == 0);
+    CHECK(page.box("item").minWidth.bits == prLayoutLengthAuto().bits);
+}
+
+TEST_CASE("a legacy box lays out as a flex container that its -webkit-box properties describe") {
+    Page page("<div id=box style='display: -webkit-box; -webkit-box-orient: vertical; -webkit-box-direction: reverse; "
+        "-webkit-box-pack: justify; -webkit-box-align: center; flex-direction: row; flex-wrap: wrap; gap: 5px'>"
+        "<div id=item style='-webkit-box-flex: 2; -webkit-box-ordinal-group: 3; flex: 1 1 10px; order: 7'></div>"
+        "</div><span id=inline style='display: -webkit-inline-box'></span><div id=plain style='flex: 1 1 10px'></div>");
+    PrLayoutFlexStyle box = page.flex("box");
+    CHECK(page.box("box").display == PrLayoutDisplay_Flex);
+    CHECK(box.direction == PrLayoutFlexDirection_ColumnReverse);
+    CHECK(box.wrap == PrLayoutFlexWrap_NoWrap);
+    CHECK(box.justifyContent == PrLayoutAlignment_SpaceBetween);
+    CHECK(box.alignItems == PrLayoutAlignment_Center);
+    CHECK(box.rowGap.bits == prLayoutLengthNormal().bits);
+    PrLayoutFlexStyle item = page.flex("item");
+    CHECK(item.grow == 2);
+    CHECK(item.shrink == 2);
+    CHECK(item.basis.bits == prLayoutLengthAuto().bits);
+    CHECK(item.order == 3);
+    // An item has no automatic minimum size.
+    CHECK(page.box("item").minWidth.bits == prLayoutLengthPx(0).bits);
+    CHECK(page.box("item").minHeight.bits == prLayoutLengthPx(0).bits);
+    CHECK(page.box("inline").display == PrLayoutDisplay_InlineFlex);
+    CHECK(page.flex("plain").grow == 1);
+    // A fieldset lays a legacy box out as flow, whose children are not its items: they keep their own display and flex
+    // properties.
+    Page fieldset("<fieldset id=f style='display: -webkit-box'><div id=c style='height: 10px'></div>"
+        "<span id=s style='-webkit-box-flex: 2'>x</span></fieldset>");
+    CHECK(fieldset.box("f").display == PrLayoutDisplay_Block);
+    CHECK(prRectWidth(fieldset.bounds("c")) > 700);
+    CHECK(fieldset.box("s").display == PrLayoutDisplay_Inline);
+    CHECK(fieldset.flex("s").grow == 0);
+    CHECK(page.box("plain").minWidth.bits == prLayoutLengthAuto().bits);
+}
+
 TEST_CASE("the hyphenation properties reach layout, inherited, with their limits clamped") {
     Page page("<div id=a style='hyphens: auto; hyphenate-limit-chars: 6 2 3; hyphenate-limit-lines: 2; "
         "hyphenate-limit-last: always; hyphenate-limit-zone: 8px; hyphenate-character: \"=\"'><span id=in></span></div>"

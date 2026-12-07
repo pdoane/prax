@@ -142,6 +142,11 @@ struct CssBoxProvider {
     // (html/#rendered-text-collection-steps), a set that gen_dom.py builds. Null for a namespace with none.
     const uint64_t* PR_NULLABLE paragraphs;
 
+    // The tags of the elements that lay out a legacy box display (-webkit-box, -webkit-inline-box) as flow, block or
+    // inline-block, rather than as flex layout, and whose children are then not its items, a set that gen_dom.py
+    // builds. Null for a namespace with none.
+    const uint64_t* PR_NULLABLE legacyBoxFlows;
+
     // Returns the color schemes that the document's page supports, as the namespace's elements give them, such as
     // HTML's meta elements (css-color-adjust-1/#color-scheme-page). Null for a namespace whose elements give none.
     CssColorSchemeFlags (*PR_NULLABLE pageSchemes)(PrDomDocument* document);
@@ -191,6 +196,13 @@ inline CssBoxTraits cssBoxTraits(const PrDomElement* element) {
     if (const CssBoxProvider* provider = cssBoxProviderOf(element))
         provider->traits(element, &traits);
     return traits;
+}
+
+// Returns true if the element lays out a legacy box display as flow, as its namespace's provider says.
+inline bool cssBoxFlowsLegacyBox(const PrDomElement* element) {
+    const CssBoxProvider* provider = cssBoxProviderOfNamespace(element);
+    return provider != nullptr && provider->legacyBoxFlows != nullptr && element->tag < PrDomTag_Count &&
+        bitsetTest(provider->legacyBoxFlows, element->tag);
 }
 
 // Returns true if the element is a paragraph, as its namespace's provider says.

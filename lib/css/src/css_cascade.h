@@ -346,7 +346,7 @@ struct CssMatchedStyle {
     CssViewport viewport;           // the viewport, whose extent is compared if the style read it
     bool readsViewport;
     bool root;
-    CssStyleFlags parentItems;        // the parent's flags of CssStyleFlag_Items
+    CssStyleFlags parentItems;        // the parent's ChildrenAreItems and ChildrenAreLegacyItems flags
     CssLegacyItems parentLegacyItems; // the parent's CssComputedStyle::legacyItems
     CssPseudo pseudo;                 // what the style is of, which decides some computed values, such as content's
 

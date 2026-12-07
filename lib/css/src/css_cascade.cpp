@@ -22,6 +22,7 @@
 #include "pr/url.h"
 
 #include "css/src/css_at_rule.h"
+#include "css/src/css_boxes.h"
 #include "css/src/css_hints.h"
 #include "css/src/css_inline_style.h"
 #include "css/src/css_math.h"
@@ -1870,6 +1871,7 @@ bool blockified(CssValueRun run, bool math, BlockDisplay* out) {
         case PrCssKeyword_InlineTable: *out = blockDisplay(PrCssKeyword_Table); return true;
         case PrCssKeyword_InlineFlex: *out = blockDisplay(PrCssKeyword_Flex); return true;
         case PrCssKeyword_InlineGrid: *out = blockDisplay(PrCssKeyword_Grid); return true;
+        case PrCssKeyword_WebkitInlineBox: *out = blockDisplay(PrCssKeyword_WebkitBox); return true;
         case PrCssKeyword_TableRowGroup:
         case PrCssKeyword_TableHeaderGroup:
         case PrCssKeyword_TableFooterGroup:
@@ -2353,41 +2355,65 @@ bool specifiesLegacy(CssCascadeScratch& s, const CssCascaded& cascaded, const Cs
     return cssValueRunKeyword(run) == PrCssKeyword_Legacy;
 }
 
-// Returns true if the element floats: its computed float is not none (CSS2/#float-position).
-bool floats(CssCascadeScratch& s, const CssCascadeInput& input, const CssCustomProperties* PR_NULLABLE custom) {
-    const CssCascaded& cascaded = s.winners.data[PrCssProperty_Float];
+// Returns the keyword that `property` computes to on the element if its value is one keyword: the declared keyword, or
+// the parent's if it inherits. Returns PrCssKeyword_Count for its initial value and for any other value.
+PrCssKeyword cascadedKeyword(CssCascadeScratch& s, const CssCascadeInput& input,
+        const CssCustomProperties* PR_NULLABLE custom, PrCssProperty property) {
+    const CssCascaded& cascaded = s.winners.data[property];
     if (cascaded.declaration == nullptr)
-        return false;
+        return PrCssKeyword_Count;
     CssValueRun run = declaredValue(s, cascaded, custom);
     PrCssKeyword keyword = run.count == 0 ? PrCssKeyword_Unset : wideKeyword(run);
     if (keyword == PrCssKeyword_Inherit) {
         if (input.parent == nullptr)
-            return false;
-        run = cssComputedValue(input.parent, PrCssProperty_Float);
+            return PrCssKeyword_Count;
+        run = cssComputedValue(input.parent, property);
     } else if (keyword != PrCssKeyword_Count) {
-        return false;
+        return PrCssKeyword_Count;
     }
-    return run.count == 1 && run.values[0].kind == PrCssValueKind_Keyword &&
-        cssValueKeyword(run.values) != PrCssKeyword_None;
+    if (run.count != 1 || run.values[0].kind != PrCssValueKind_Keyword)
+        return PrCssKeyword_Count;
+    return cssValueKeyword(run.values);
+}
+
+// Returns true if the element floats: its computed float is not none (CSS2/#float-position).
+bool floats(CssCascadeScratch& s, const CssCascadeInput& input, const CssCustomProperties* PR_NULLABLE custom) {
+    PrCssKeyword keyword = cascadedKeyword(s, input, custom, PrCssProperty_Float);
+    return keyword != PrCssKeyword_Count && keyword != PrCssKeyword_None;
 }
 
 // Returns true if the element is absolutely positioned: its position cascades to absolute or fixed. Absolute
 // positioning blockifies the display and makes the float none (css-display-4/#transformations, CSS2/#dis-pos-flo).
 bool outOfFlow(CssCascadeScratch& s, const CssCascadeInput& input, const CssCustomProperties* PR_NULLABLE custom) {
-    const CssCascaded& cascaded = s.winners.data[PrCssProperty_Position];
-    if (cascaded.declaration == nullptr)
-        return false;
-    CssValueRun run = declaredValue(s, cascaded, custom);
-    PrCssKeyword keyword = run.count == 0 ? PrCssKeyword_Unset : wideKeyword(run);
-    if (keyword == PrCssKeyword_Inherit) {
-        if (input.parent == nullptr)
-            return false;
-        run = cssComputedValue(input.parent, PrCssProperty_Position);
-    } else if (keyword != PrCssKeyword_Count) {
-        return false;
+    PrCssKeyword keyword = cascadedKeyword(s, input, custom, PrCssProperty_Position);
+    return keyword == PrCssKeyword_Absolute || keyword == PrCssKeyword_Fixed;
+}
+
+// Returns the display that a legacy display `display` computes to on the element, or PrCssKeyword_Count if `display` is
+// not legacy, and sets or clears LegacyClamp in `s.flags`. The prefixed flex displays are flex and inline-flex
+// (compat/#css-keyword-mappings). A legacy box, -webkit-box or -webkit-inline-box, is flow-root or inline-block if its
+// lines clamp, which they do if its continue is not normal and its -webkit-box-orient is vertical, and is itself
+// otherwise (css-overflow-4/#webkit-line-clamp).
+PrCssKeyword legacyDisplay(CssCascadeScratch& s, const CssCascadeInput& input,
+        const CssCustomProperties* PR_NULLABLE custom, CssValueRun display) {
+    if (display.count != 1 || display.values[0].kind != PrCssValueKind_Keyword)
+        return PrCssKeyword_Count;
+    PrCssKeyword keyword = cssValueKeyword(display.values);
+    switch (keyword) {
+        case PrCssKeyword_WebkitFlex: return PrCssKeyword_Flex;
+        case PrCssKeyword_WebkitInlineFlex: return PrCssKeyword_InlineFlex;
+        case PrCssKeyword_WebkitBox:
+        case PrCssKeyword_WebkitInlineBox: break;
+        default: return PrCssKeyword_Count;
     }
-    return run.count == 1 && (cssValueIsKeyword(run.values, PrCssKeyword_Absolute) ||
-        cssValueIsKeyword(run.values, PrCssKeyword_Fixed));
+    PrCssKeyword overflow = cascadedKeyword(s, input, custom, PrCssProperty_Continue);
+    PrCssKeyword orient = cascadedKeyword(s, input, custom, PrCssProperty_WebkitBoxOrient);
+    bool clamps = overflow != PrCssKeyword_Count && overflow != PrCssKeyword_Normal &&
+        (orient == PrCssKeyword_Vertical || orient == PrCssKeyword_BlockAxis);
+    cssStyleFlagsSet(s.flags, CssStyleFlag_LegacyClamp, clamps);
+    if (!clamps)
+        return keyword;
+    return keyword == PrCssKeyword_WebkitBox ? PrCssKeyword_FlowRoot : PrCssKeyword_InlineBlock;
 }
 
 // Returns the overflow keyword that an axis cascades to before its pair is normalized: the declared keyword, the
@@ -2802,6 +2828,15 @@ const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s,
             cssStyleAddValue(builder, CssValueRun{&block, 1, nullptr});
             return;
         }
+        // A legacy display computes to the display it stands for.
+        CssValueNode legacy{};
+        if (property == PrCssProperty_Display) {
+            PrCssKeyword display = legacyDisplay(s, input, custom, run);
+            if (display != PrCssKeyword_Count) {
+                legacy = cssKeywordValue(display);
+                run = CssValueRun{&legacy, 1, nullptr};
+            }
+        }
         BlockDisplay block{};
         if (blockify && property == PrCssProperty_Display && blockified(run, keepsMath, &block)) {
             cssStyleFlagsSet(s.flags, CssStyleFlag_StaticInline, positioned);
@@ -3156,6 +3191,8 @@ void computeGroups(CssStyleBuilder* builder, CssCascadeScratch& s, const CssCasc
         computeGroup(builder, s, CssStyleGroup_Animation, input, context, style->custom);
     style->groups[CssStyleGroup_Box] = computeGroup(builder, s, CssStyleGroup_Box, input, context, style->custom);
     style->groups[CssStyleGroup_Flex] = computeGroup(builder, s, CssStyleGroup_Flex, input, context, style->custom);
+    style->groups[CssStyleGroup_LegacyBox] =
+        computeGroup(builder, s, CssStyleGroup_LegacyBox, input, context, style->custom);
     style->groups[CssStyleGroup_Generated] =
         computeGroup(builder, s, CssStyleGroup_Generated, input, context, style->custom);
     style->groups[CssStyleGroup_List] = computeGroup(builder, s, CssStyleGroup_List, input, context, style->custom);
@@ -3167,15 +3204,22 @@ void computeGroups(CssStyleBuilder* builder, CssCascadeScratch& s, const CssCasc
     style->groups[CssStyleGroup_Fragmentation] =
         computeGroup(builder, s, CssStyleGroup_Fragmentation, input, context, style->custom);
     style->groups[CssStyleGroup_Scroll] = computeGroup(builder, s, CssStyleGroup_Scroll, input, context, style->custom);
-    static_assert(CssStyleGroup_Count == 19, "compute every group of a style");
+    static_assert(CssStyleGroup_Count == 20, "compute every group of a style");
     CssValueRun display = cssComputedValue(style, PrCssProperty_Display);
     bool single = display.count == 1 && display.values[0].kind == PrCssValueKind_Keyword;
     PrCssKeyword keyword = single ? cssValueKeyword(display.values) : PrCssKeyword_Count;
+    bool contents = keyword == PrCssKeyword_Contents && input.parent != nullptr;
+    // An element that lays out a legacy box as flow has no items (cssBoxFlowsLegacyBox).
+    bool legacyBox = (keyword == PrCssKeyword_WebkitBox || keyword == PrCssKeyword_WebkitInlineBox) &&
+        (input.pseudo != CssPseudo_None || !cssBoxFlowsLegacyBox(input.element));
+    CssStyleFlags parentFlags = input.parent != nullptr ? input.parent->flags : CssStyleFlags(0);
+    bool legacyItems = legacyBox || (contents && (parentFlags & CssStyleFlag_ChildrenAreLegacyItems) != 0);
     bool items = keyword == PrCssKeyword_Flex || keyword == PrCssKeyword_InlineFlex || keyword == PrCssKeyword_Grid ||
-        keyword == PrCssKeyword_InlineGrid || (keyword == PrCssKeyword_Contents && input.parent != nullptr &&
-            (input.parent->flags & CssStyleFlag_ChildrenAreItems) != 0);
+        keyword == PrCssKeyword_InlineGrid || legacyItems || (contents && (parentFlags & CssStyleFlag_ChildrenAreItems) != 0);
     CssStyleFlags flags = CssStyleFlags(s.flags & CssStyleFlag_Groups);
     cssStyleFlagsSet(flags, CssStyleFlag_ChildrenAreItems, items);
+    cssStyleFlagsSet(flags, CssStyleFlag_ChildrenAreLegacyItems, legacyItems);
+    cssStyleFlagsSet(flags, CssStyleFlag_LegacyItem, (parentFlags & CssStyleFlag_ChildrenAreLegacyItems) != 0);
     cssStyleFlagsSet(flags, CssStyleFlag_ReadsFontMetrics, metrics.readsFont);
     cssStyleFlagsSet(flags, CssStyleFlag_ReadsRootMetrics, metrics.readsRoot);
     style->flags = flags;
@@ -3470,8 +3514,10 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
         return memo->style;
     }
     if (cacheable) {
+        // Whether the element lays out a legacy box as flow decides whether its children are items.
+        bool flows = input.pseudo == CssPseudo_None && cssBoxFlowsLegacyBox(input.element);
         uint64_t salt = input.pseudo + (uint64_t(widget) << 8) + (uint64_t(parentAppearance) << 16) +
-            sharedId * 0x9e3779b97f4a7c15ull;
+            (uint64_t(flows) << 24) + sharedId * 0x9e3779b97f4a7c15ull;
         hash = uint32_t(prHashBytes(s.candidates.data, sizeof(uint32_t) * s.candidates.count, kMatchedSeed + salt)) | 1;
         CssMatchedStyle* candidates = matchedSet(s, hash);
         ++s.matchedLookups;
