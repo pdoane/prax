@@ -1773,6 +1773,18 @@ TEST_CASE("font-variant and white-space serialize from their longhands in a comp
     CHECK(resolved(page, "pre", PrCssProperty_WhiteSpace) == "pre");
 }
 
+TEST_CASE("the text properties measure font-relative lengths in the element's own font, not its parent's") {
+    // Ahem's advances, x-height and cap height are 1em, 0.8em and 0.8em. The parent's font is Tinos, whose are
+    // narrower.
+    Page page("<div style='font: 20px Tinos'><div id=a style='font: 10px Ahem; text-indent: 5ch; letter-spacing: 1ch; "
+        "word-spacing: 1ex; line-height: 2cap'>x</div></div>");
+    PrLayoutFontStyle a = page.font("a");
+    CHECK(a.textIndent.bits == prLayoutLengthPx(50).bits);
+    CHECK(a.letterSpacing == 10);
+    CHECK(a.wordSpacing == 8);
+    CHECK(resolved(page, "a", PrCssProperty_LineHeight) == "16px");
+}
+
 TEST_CASE("lh and rlh are of the computed line height, the parent's in font-size and line-height, and zero is one") {
     Page page("<style>html { font: 16px/25px Arimo } body { font: 20px/40px Arimo }</style>"
         "<div style='line-height: 30px'><div id=px style='height: 2lh'></div>"
@@ -1895,6 +1907,16 @@ TEST_CASE("writing-mode, text-orientation, dominant-baseline and unicode-bidi re
     CHECK(page.font("u").textOrientation == PrLayoutTextOrientation_Upright);
     CHECK(page.font("u").dominantBaseline == PrLayoutDominantBaseline_Central);
     CHECK(page.box("o").unicodeBidi == PrTextBidi_BidiOverride);
+}
+
+TEST_CASE("text-align: match-parent takes each parent's direction, among elements that match the same rules") {
+    // Both lists have the same text group, and differ only in direction, in the font group.
+    Page page("<style>.rtl { direction: rtl }</style><ol><li id=a>x</li><li id=b>x</li></ol>"
+        "<ul class=rtl><li id=c>x</li><li id=d>x</li></ul>");
+    CHECK(page.font("a").textAlign == PrLayoutTextAlign_Left);
+    CHECK(page.font("b").textAlign == PrLayoutTextAlign_Left);
+    CHECK(page.font("c").textAlign == PrLayoutTextAlign_Right);
+    CHECK(page.font("d").textAlign == PrLayoutTextAlign_Right);
 }
 
 TEST_CASE("the hyphenation properties reach layout, inherited, with their limits clamped") {

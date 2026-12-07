@@ -872,15 +872,23 @@ StyleGroup = collections.namedtuple("StyleGroup", "name inherited reader note pr
 STYLE_GROUPS = [
     StyleGroup(
         "Font", True, "read by layout",
-        "",
+        ("The properties that choose the element's font and how its glyphs are set: its face, size and math state, its "
+         "writing mode and direction, and its text orientation. The font-relative lengths of the other groups are "
+         "measured in the font that this group chooses, so it is computed first, and its own lengths in its parent's "
+         "font (css-values-4/#font-relative-lengths)."),
         [
             "font-family", "math-style", "math-depth", "math-shift", "font-size", "font-style", "font-weight",
-            "font-width", "font-variation-settings", "font-optical-sizing", "line-height", "dominant-baseline",
-            "writing-mode", "direction",
-            "text-orientation",
-            "white-space-collapse", "text-wrap-mode", "text-wrap-style",
-            "text-align-all", "text-align-last", "text-justify", "text-indent", "letter-spacing", "word-spacing",
-            "text-transform",
+            "font-width", "font-variation-settings", "font-optical-sizing", "dominant-baseline", "writing-mode",
+            "direction", "text-orientation",
+        ]),
+    StyleGroup(
+        "Text", True, "read by layout",
+        ("The inherited properties that lay out the element's text in lines: its line height, white space, wrapping, "
+         "alignment, indent, spacing and transform. Their font-relative lengths are measured in the element's own font, "
+         "which the font group chooses before them."),
+        [
+            "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style", "text-align-all",
+            "text-align-last", "text-justify", "text-indent", "letter-spacing", "word-spacing", "text-transform",
         ]),
     StyleGroup(
         "Color", True, "read by painting, and by hit testing",

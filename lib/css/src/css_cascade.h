@@ -361,7 +361,8 @@ struct CssMatchedStyle {
     // The inherited groups that the style took from its parent unchanged, one bit each by CssStyleGroup. Another
     // element whose parent has other such groups takes the style with its own parent's groups in their place. The
     // style's other groups do not depend on them, unless `readsFont` is set: the style resolved a length relative to
-    // its font, or mapped a flow-relative property by its writing mode, which the font group holds.
+    // its font, mapped a flow-relative property by its writing mode, or computed a value with its parent's direction,
+    // which the font group holds.
     uint16_t passThrough;
     bool readsFont;
 };
@@ -393,7 +394,7 @@ struct CssCachedGroup {
     CssFontBases root;                              // the bases of root-relative lengths once the group is computed
     CssStyleFlags flags;                            // CssCascadeScratch::flags that computing the group set
     bool readsViewport;                             // a value resolved a length relative to the viewport's extent
-    bool readsFont;                                 // a value resolved a length relative to the element's font
+    bool readsFont;                                 // a value depends on the font group (CssStyleContext::readsFont)
     bool readsMetrics;                              // a value read a font's metrics, so the group is not reused
     uint32_t used;                                  // CssCascadeScratch::groupLookups when last stored or taken
 };
