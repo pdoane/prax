@@ -127,8 +127,8 @@ if (WIN32)
         backends/windows/src/core_windows_vmem.cpp
     )
     pr_headers(pr_core PUBLIC backends/windows/include)
-    # BCryptGenRandom, which the random bytes read.
-    target_link_libraries(pr_core PRIVATE bcrypt)
+    # BCryptGenRandom, which the random bytes read, and DbgHelp, which names the functions of a failure's stack.
+    target_link_libraries(pr_core PRIVATE bcrypt dbghelp)
 elseif (UNIX)
     target_sources(pr_core PRIVATE
         backends/posix/src/core_posix_environment.cpp

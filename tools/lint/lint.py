@@ -692,7 +692,7 @@ WRAPPERS = {
     "lib/core/backends/posix/src/core_posix_vmem.cpp": {"sys/mman.h"},
     "lib/core/backends/web/src/core_web_resource.cpp": {"stdlib.h", "string.h"},
     "lib/core/backends/windows/src/core_windows_environment.cpp": {"stdlib.h", "windows.h"},
-    "lib/core/backends/windows/src/core_windows_fail.cpp": {"stdio.h", "windows.h"},
+    "lib/core/backends/windows/src/core_windows_fail.cpp": {"dbghelp.h", "stdio.h", "windows.h"},
     "lib/core/backends/windows/src/core_windows_file.cpp": {"stdio.h", "stdlib.h", "windows.h"},
     "lib/core/backends/windows/src/core_windows_random.cpp": {"bcrypt.h", "windows.h"},
     "lib/core/backends/windows/src/core_windows_resource.cpp": {"windows.h"},
