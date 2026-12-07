@@ -365,6 +365,7 @@ struct Win32Window : PrAppWindow {
     PrRect textInput;
     PrRect textInputRect;
     bool frameRequested;
+    bool frameUnpaced;          // the requested frame runs once no message waits, without waiting for the refresh
     bool framed;                // a frame ran
     bool inSizeMove;            // the user moves or resizes the window, in the system's modal loop
     bool composing;             // an input method composes text
