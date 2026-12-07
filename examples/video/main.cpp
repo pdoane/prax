@@ -413,11 +413,14 @@ void appEvent(void* context, PrApp*, const PrAppEvent* e) {
 
 void shutdown(void* context, PrApp*) {
     Window& w = *static_cast<Window*>(context);
-    closeDevice(w);
+    // The list and the cache hold the video's pictures, which are on the device, so they go before it.
     prDrawListRelease(w.list);
+    w.list = nullptr;
+    prTextureCacheDestroy(w.textures);
+    w.textures = nullptr;
+    closeDevice(w);
     prBlobRelease(w.resource);
     prMediaCodecDestroy(w.codec);
-    prTextureCacheDestroy(w.textures);
     prTextGlyphBufferDestroy(w.glyphs);
     prTextShaperDestroy(w.shaper);
     prFontRelease(w.font);

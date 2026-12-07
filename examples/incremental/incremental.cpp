@@ -1169,9 +1169,11 @@ void fail(Example& e, PrStringView message) {
     prAppStop(e.app);
 }
 
-// Detaches the texture cache from the device, then destroys the device and every object created on it.
+// Detaches the texture cache, if there is one, from the device, then destroys the device and every object created on
+// it.
 void closeGpu(Example& e) {
-    prTextureCacheSetDevice(e.textures, nullptr);
+    if (e.textures != nullptr)
+        prTextureCacheSetDevice(e.textures, nullptr);
     prDrawPresenterDestroy(e.gpu.presenter);
     prDrawDisplayDestroy(e.gpu.display);
     prDrawRendererDestroy(e.gpu.renderer);
@@ -1413,17 +1415,15 @@ void wake(void* context, PrApp*, const PrAppEvent* ev) {
         prAppWindowRequestFrame(e.window);
 }
 
-// Destroys what start and the frames created, in reverse order of creation. The device goes first, because nothing else
-// holds its objects.
+// Destroys what start and the frames created, in reverse order of creation. The device goes after everything that may
+// hold a movie's pictures, which are on it, and before the window that its swap chain presents to.
 void shutdown(void* context, PrApp*) {
     Example& e = exampleOf(context);
-    closeGpu(e);
     closeStream(e.stream);
     prMediaCodecDestroy(e.stream.codec);
     prTextFontRelease(e.stream.font);
     prKitDestroy(e.kit);
     prUiDestroy(e.ui);
-    prAppWindowDestroy(e.window);
     prDrawListRelease(e.list);
     prLayoutCompositorDestroy(e.compositor);
     prLayoutTreeDestroy(e.tree);
@@ -1431,6 +1431,9 @@ void shutdown(void* context, PrApp*) {
     prFontSetDestroy(e.fonts);
     prDrawGlyphDecoderDestroy(e.glyphs);
     prTextureCacheDestroy(e.textures);
+    e.textures = nullptr;
+    closeGpu(e);
+    prAppWindowDestroy(e.window);
     prTextureFormatSetDestroy(e.formats);
     prImageCodecSetDestroy(e.images);
     prCompressCodecSetDestroy(e.compress);
