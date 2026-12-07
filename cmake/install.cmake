@@ -37,6 +37,8 @@ install(FILES
     ${PROJECT_BINARY_DIR}/prax-config.cmake
     ${PROJECT_BINARY_DIR}/prax-config-version.cmake
     ${PROJECT_SOURCE_DIR}/cmake/pr_dependency.cmake
+    ${PROJECT_SOURCE_DIR}/cmake/resources.cmake
+    ${PROJECT_SOURCE_DIR}/cmake/stage_resources.cmake
     ${PROJECT_SOURCE_DIR}/lib/font_bundle/font_bundle.cmake
     DESTINATION ${PR_PACKAGE_DIR})
 

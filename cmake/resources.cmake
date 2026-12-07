@@ -1,6 +1,14 @@
 # A program's resources (pr/resource.h): the files that it is packaged with, which it reads by name. A target declares
 # them, a library's reach each program that links it, and each program's are staged where its platform keeps them when
 # the program is built.
+#
+# A project that consumes Prax, from its source tree or its installed package, declares and stages its own programs'
+# resources the same way.
+
+# The directory of this file and of stage_resources.cmake, which staging runs, wherever the list that stages is: a global
+# property, which a consumer's list sees when Prax's source tree is its subproject, as a variable of Prax's directory it
+# would not.
+set_property(GLOBAL PROPERTY PR_RESOURCES_DIR ${CMAKE_CURRENT_LIST_DIR})
 
 # Declares the resources of `target`, each <source>@<name>: the file at <source> is the resource <name>, and each file
 # under a directory at <source> is a resource under <name>, by its path in the directory. A library's resources are the
@@ -81,7 +89,9 @@ function(_pr_executables directory out)
     set(${out} ${found} PARENT_SCOPE)
 endfunction()
 
-# Stages the resources of each program of the build, which the top-level list calls once every target is declared.
+# Stages the resources of each program of the calling project, which its top-level list calls once every target is
+# declared: Prax's list for its programs, and a consumer's for its own. A program is staged once, so a consumer that
+# adds Prax's source tree as a subproject does not stage Prax's programs again.
 #
 # A web page packages its resources into its file system, under /resources. Any other program's are staged before it is
 # linked: an application bundle's in its resources directory, the bundle itself on iOS and Contents/Resources on macOS,
@@ -90,8 +100,17 @@ endfunction()
 # a copy elsewhere. The resources are staged again when a source changes, and the program is then linked again, so that
 # what its build does after the link, such as signing a bundle (pr_sign_bundle), sees them.
 function(pr_stage_resources)
+    get_property(resourcesDir GLOBAL PROPERTY PR_RESOURCES_DIR)
+    if (NOT EXISTS "${resourcesDir}/stage_resources.cmake")
+        message(FATAL_ERROR "pr_stage_resources: no stage_resources.cmake in '${resourcesDir}'")
+    endif()
     _pr_executables(${PROJECT_SOURCE_DIR} programs)
     foreach (program IN LISTS programs)
+        get_target_property(staged ${program} PR_RESOURCES_STAGED)
+        if (staged)
+            continue()
+        endif()
+        set_property(TARGET ${program} PROPERTY PR_RESOURCES_STAGED TRUE)
         get_target_property(resources ${program} PR_RESOURCES)
         if (NOT resources)
             set(resources)
@@ -157,7 +176,8 @@ function(pr_stage_resources)
         endif()
 
         get_target_property(bundle ${program} MACOSX_BUNDLE)
-        if (bundle AND PR_UIKIT)
+        # UIKit's platforms, as Prax's list names them; a consumer of the installed package has only the system's name
+        if (bundle AND (PR_UIKIT OR CMAKE_SYSTEM_NAME MATCHES "^(iOS|tvOS|visionOS)$"))
             set(destination $<TARGET_BUNDLE_DIR:${program}>)
         elseif (bundle)
             set(destination $<TARGET_BUNDLE_CONTENT_DIR:${program}>/Resources)
@@ -169,8 +189,8 @@ function(pr_stage_resources)
         configure_file(${staging}/manifest.txt.in ${staging}/manifest.txt COPYONLY)
         add_custom_command(OUTPUT ${staging}/staged.txt
             COMMAND ${CMAKE_COMMAND} -DMANIFEST=${staging}/manifest.txt -DDESTINATION=${destination}
-                -DSTAGED=${staging}/staged.txt -P ${PROJECT_SOURCE_DIR}/cmake/stage_resources.cmake
-            DEPENDS ${staging}/manifest.txt ${sources} ${PROJECT_SOURCE_DIR}/cmake/stage_resources.cmake
+                -DSTAGED=${staging}/staged.txt -P ${resourcesDir}/stage_resources.cmake
+            DEPENDS ${staging}/manifest.txt ${sources} ${resourcesDir}/stage_resources.cmake
             COMMENT "Staging the resources of ${program}"
             VERBATIM)
         add_custom_target(${program}_resources DEPENDS ${staging}/staged.txt)
