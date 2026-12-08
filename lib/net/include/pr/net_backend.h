@@ -19,6 +19,16 @@ struct PrNet {
     void (*postFn)(PrNet* net, PrNetTaskFn fn, void* PR_NULLABLE context);
     void (*PR_NULLABLE postBlockingFn)(PrNet* net, PrNetTaskFn fn, void* PR_NULLABLE context);
     PrStatus (*connectFn)(PrNet* net, const PrNetConnectDesc* desc, PrNetStream* PR_NULLABLE* PR_NONNULL out);
+
+    // Null for a network that has no listeners, which prNetListen reports as NotSupported.
+    PrStatus (*PR_NULLABLE listenFn)(PrNet* net, const PrNetListenDesc* desc, PrNetListener* PR_NULLABLE* PR_NONNULL out);
+};
+
+// The functions of a listener's backend, at the start of its state. Each implements the function of pr/net.h that it is
+// named for.
+struct PrNetListener {
+    void (*destroyFn)(PrNetListener* listener);
+    uint16_t (*portFn)(const PrNetListener* listener);
 };
 
 // The functions of a stream's backend, at the start of its state. Each implements the function of pr/net.h that it is

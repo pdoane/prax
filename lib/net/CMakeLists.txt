@@ -1,4 +1,5 @@
-# Networks: the interface, the backends that the build enables, and their selector.
+# Networks: the interface, the backends that the build enables, and their selector. A network makes connections, and
+# listens for them where its backend can.
 pr_library(net INCLUDE include
     src/net.cpp
 )

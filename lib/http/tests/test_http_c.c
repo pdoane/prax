@@ -1,4 +1,5 @@
 #include "pr/http_builtin.h"
+#include "pr/http_server.h"
 
 int prTestHttpCApi(void);
 
@@ -6,5 +7,6 @@ int prTestHttpCApi(void);
 int prTestHttpCApi(void) {
     prHttpDestroy(NULL);
     prHttpExchangeDestroy(NULL);
+    prHttpServerDestroy(NULL);
     return 0;
 }

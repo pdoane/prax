@@ -65,6 +65,29 @@ bool wouldBlock(int code) {
     return code == EAGAIN || code == EWOULDBLOCK || code == EINTR;
 }
 
+// Writes `port` in decimal to `out`, NUL-terminated, as getaddrinfo takes a service.
+void portText(uint16_t port, char (&out)[8]) {
+    uint32_t digits = 0;
+    char reversed[8];
+    uint32_t value = port;
+    do {
+        reversed[digits++] = char('0' + value % 10);
+        value /= 10;
+    } while (value != 0);
+    for (uint32_t i = 0; i < digits; ++i)
+        out[i] = reversed[digits - 1 - i];
+    out[digits] = 0;
+}
+
+// Sets the options of a connected socket: no delay for small writes, and no signal when the peer is gone.
+void setConnectedOptions(int descriptor) {
+    int on = 1;
+    setsockopt(descriptor, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+#if defined(SO_NOSIGPIPE)
+    setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#endif
+}
+
 } // namespace
 
 // A pipe whose read end wakes the poll, and the poll's entries in the system's form, the pipe first.
@@ -138,11 +161,7 @@ SocketsHandle socketsConnect(const SocketsAddress& address, PrNetError* error) {
         return kSocketsHandleNone;
     }
     setNonBlocking(descriptor);
-    int on = 1;
-    setsockopt(descriptor, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
-#if defined(SO_NOSIGPIPE)
-    setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
-#endif
+    setConnectedOptions(descriptor);
     if (::connect(descriptor, reinterpret_cast<const sockaddr*>(storage), socklen_t(address.length)) == 0 ||
             errno == EINPROGRESS)
         return descriptor;
@@ -185,18 +204,60 @@ void socketsShutdownSend(SocketsHandle socket) {
     shutdown(int(socket), SHUT_WR);
 }
 
+SocketsHandle socketsListen(const char* host, uint16_t port, uint16_t* bound, PrStatus* status) {
+    char service[8];
+    portText(port, service);
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV | AI_PASSIVE;
+    addrinfo* found = nullptr;
+    if (getaddrinfo(host, service, &hints, &found) != 0 || found == nullptr) {
+        *status = PrStatus_InvalidData;
+        return kSocketsHandleNone;
+    }
+    int descriptor = ::socket(found->ai_family, SOCK_STREAM, IPPROTO_TCP);
+    if (descriptor < 0) {
+        freeaddrinfo(found);
+        *status = PrStatus_Io;
+        return kSocketsHandleNone;
+    }
+    setNonBlocking(descriptor);
+    // A port that a listener just closed can be bound again at once, while its connections linger in TIME_WAIT.
+    int on = 1;
+    setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    bool listening = bind(descriptor, found->ai_addr, found->ai_addrlen) == 0 && listen(descriptor, SOMAXCONN) == 0;
+    int code = errno;
+    freeaddrinfo(found);
+    sockaddr_storage local{};
+    socklen_t length = sizeof(local);
+    if (listening)
+        listening = getsockname(descriptor, reinterpret_cast<sockaddr*>(&local), &length) == 0;
+    if (!listening) {
+        close(descriptor);
+        *status = code == EADDRINUSE || code == EACCES || code == EADDRNOTAVAIL ? PrStatus_NotAllowed : PrStatus_Io;
+        return kSocketsHandleNone;
+    }
+    if (local.ss_family == AF_INET)
+        *bound = ntohs(reinterpret_cast<const sockaddr_in*>(&local)->sin_port);
+    else
+        *bound = ntohs(reinterpret_cast<const sockaddr_in6*>(&local)->sin6_port);
+    return descriptor;
+}
+
+SocketsHandle socketsAccept(SocketsHandle listener) {
+    int descriptor = accept(int(listener), nullptr, nullptr);
+    if (descriptor < 0)
+        return kSocketsHandleNone;
+    setNonBlocking(descriptor);
+    setConnectedOptions(descriptor);
+    return descriptor;
+}
+
 PrNetError socketsResolve(const char* host, uint16_t port, RawArray<SocketsAddress>* out) {
     char service[8];
-    uint32_t digits = 0;
-    char reversed[8];
-    uint32_t value = port;
-    do {
-        reversed[digits++] = char('0' + value % 10);
-        value /= 10;
-    } while (value != 0);
-    for (uint32_t i = 0; i < digits; ++i)
-        service[i] = reversed[digits - 1 - i];
-    service[digits] = 0;
+    portText(port, service);
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;

@@ -80,6 +80,16 @@ int64_t socketsSend(SocketsHandle socket, const uint8_t* data, uint32_t size, Pr
 // Shuts down the sending side of the socket.
 void socketsShutdownSend(SocketsHandle socket);
 
+// Opens a socket for TCP, which neither blocks nor passes to child processes, bound to the NUL-terminated numeric
+// address `host` at `port`, and listening. Writes the port that it is bound to, which the system chooses if `port` is
+// zero, to `bound`. Returns the socket, or kSocketsHandleNone and writes why to `status`: InvalidData for a host that
+// is no numeric address, NotAllowed for an address that is in use or that the process may not bind, and Io otherwise.
+SocketsHandle socketsListen(const char* host, uint16_t port, uint16_t* bound, PrStatus* status);
+
+// Accepts a connection that waits on the listening socket `listener`, as a socket for TCP that neither blocks nor
+// passes to child processes. Returns kSocketsHandleNone if none waits, or if accepting it failed.
+SocketsHandle socketsAccept(SocketsHandle listener);
+
 // Resolves the NUL-terminated `host` with the system's resolver, and appends its addresses for TCP to `out`, in the
 // order that the system prefers. Returns PrNetError_None, or why it resolved to no address.
 PrNetError socketsResolve(const char* host, uint16_t port, RawArray<SocketsAddress>* out);

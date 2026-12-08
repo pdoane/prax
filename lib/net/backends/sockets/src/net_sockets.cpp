@@ -73,6 +73,16 @@ struct Stream : PrNetStream {
     bool dead;                      // true once destroyed; the loop frees it after the callbacks that are running
 };
 
+// A socket that listens. Each connection that a poll finds waiting becomes an open stream, which `accept` takes.
+struct Listener : PrNetListener {
+    Network* network;
+    SocketsHandle socket;
+    uint16_t port;
+    PrNetAcceptFn accept;
+    void* PR_NULLABLE context;
+    bool dead;                      // true once destroyed; the loop frees it after the callbacks that are running
+};
+
 struct Task {
     PrNetTaskFn fn;
     void* PR_NULLABLE context;
@@ -84,8 +94,10 @@ struct Network : PrNet {
     PrThread resolver;
     SocketsSystem* system;
     RawArray<Stream*> streams;
+    RawArray<Listener*> listeners;
     RawArray<SocketsPollEntry> polls;
-    RawArray<Stream*> polled;          // the stream of each entry of `polls`
+    RawArray<Stream*> polled;            // the stream of each of the first entries of `polls`
+    RawArray<Listener*> polledListeners; // the listener of each entry of `polls` after the streams
     RawArray<Task> running;
     bool stopSeen;                  // true once the loop saw `stopping`, after which it no longer waits
     PrMutex mutex;
@@ -261,6 +273,33 @@ void serve(Stream* stream, SocketsEventFlags ready) {
         fail(stream, socketsError(stream->socket));
 }
 
+void setEventStream(PrNetStream* base, PrNetStreamFn PR_NULLABLE event, void* PR_NULLABLE context);
+void destroyStream(PrNetStream* base);
+size_t readStream(PrNetStream* base, uint8_t* output, size_t capacity);
+void writeStream(PrNetStream* base, PrByteView bytes);
+PrStatus finishStream(PrNetStream* base);
+size_t queuedStream(const PrNetStream* base);
+PrNetError errorStream(const PrNetStream* base);
+
+// Returns a stream of `network` that has no socket yet, whose events go to `event` with `context`.
+Stream* newStream(Network* network, PrNetStreamFn PR_NULLABLE event, void* PR_NULLABLE context) {
+    Stream* stream = allocZeroed<Stream>();
+    stream->net = network;
+    stream->event = event;
+    stream->context = context;
+    stream->destroyFn = destroyStream;
+    stream->setEventFn = setEventStream;
+    stream->readFn = readStream;
+    stream->writeFn = writeStream;
+    stream->finishFn = finishStream;
+    stream->queuedFn = queuedStream;
+    stream->errorFn = errorStream;
+    stream->socket = kSocketsHandleNone;
+    return stream;
+}
+
+void acceptWaiting(Listener* listener);
+
 void freeStream(Stream* stream) {
     stream->addresses.reset();
     stream->received.reset();
@@ -268,8 +307,17 @@ void freeStream(Stream* stream) {
     prMemoryFree(stream);
 }
 
-// Frees the streams destroyed since the last sweep.
+// Frees the streams and listeners destroyed since the last sweep.
 void sweep(Network* network) {
+    for (uint32_t i = 0; i < network->listeners.count;) {
+        Listener* listener = network->listeners.data[i];
+        if (listener->dead) {
+            prMemoryFree(listener);
+            network->listeners.erase(i);
+        } else {
+            ++i;
+        }
+    }
     for (uint32_t i = 0; i < network->streams.count;) {
         Stream* stream = network->streams.data[i];
         if (stream->dead) {
@@ -303,6 +351,7 @@ void serveLoop(void* PR_NULLABLE argument) {
         sweep(network);
         network->polls.clear();
         network->polled.clear();
+        network->polledListeners.clear();
         for (uint32_t i = 0; i < network->streams.count; ++i) {
             Stream* stream = network->streams.data[i];
             if (stream->socket == kSocketsHandleNone)
@@ -323,6 +372,14 @@ void serveLoop(void* PR_NULLABLE argument) {
             network->polls.push(SocketsPollEntry{.handle = stream->socket, .events = events});
             network->polled.push(stream);
         }
+        // The listeners' entries follow the streams'.
+        for (uint32_t i = 0; i < network->listeners.count; ++i) {
+            Listener* listener = network->listeners.data[i];
+            if (listener->dead)
+                continue;
+            network->polls.push(SocketsPollEntry{.handle = listener->socket, .events = SocketsEventFlag_Read});
+            network->polledListeners.push(listener);
+        }
         if (!socketsSystemPoll(network->system, network->polls.data, network->polls.count, !network->stopSeen))
             continue;
         for (uint32_t i = 0; i < network->polled.count; ++i) {
@@ -330,9 +387,31 @@ void serveLoop(void* PR_NULLABLE argument) {
             if (ready != 0)
                 serve(network->polled.data[i], ready);
         }
+        // A listener that a callback destroyed since the poll accepts nothing more.
+        for (uint32_t i = 0; i < network->polledListeners.count; ++i) {
+            Listener* listener = network->polledListeners.data[i];
+            SocketsEventFlags ready = network->polls.data[network->polled.count + i].ready;
+            if (ready != 0 && !listener->dead)
+                acceptWaiting(listener);
+        }
         sweep(network);
     }
     sweep(network);
+}
+
+// Opens a stream for each connection that waits on the listener, and hands each to its accept function, until none
+// waits or the function destroys the listener.
+void acceptWaiting(Listener* listener) {
+    while (!listener->dead) {
+        SocketsHandle socket = socketsAccept(listener->socket);
+        if (socket == kSocketsHandleNone)
+            return;
+        Stream* stream = newStream(listener->network, nullptr, nullptr);
+        stream->socket = socket;
+        stream->state = StreamState_Open;
+        listener->network->streams.push(stream);
+        listener->accept(listener->context, listener, stream);
+    }
 }
 
 // Stream functions
@@ -404,10 +483,12 @@ void destroyNetwork(PrNet* base) {
     prMutexUnlock(&network->mutex);
     socketsSystemWake(network->system);
     prThreadJoin(&network->loop);
-    PR_ASSERT(network->streams.count == 0);
+    PR_ASSERT(network->streams.count == 0 && network->listeners.count == 0);
     network->streams.reset();
+    network->listeners.reset();
     network->polls.reset();
     network->polled.reset();
+    network->polledListeners.reset();
     network->running.reset();
     network->tasks.reset();
     network->jobs.reset();
@@ -432,18 +513,7 @@ PrStatus connectNetwork(PrNet* base, const PrNetConnectDesc* desc, PrNetStream* 
     Network* network = static_cast<Network*>(base);
     if (!isValidHost(desc->host))
         return PrStatus_InvalidData;
-    Stream* stream = allocZeroed<Stream>();
-    stream->net = network;
-    stream->event = desc->event;
-    stream->context = desc->context;
-    stream->destroyFn = destroyStream;
-    stream->setEventFn = setEventStream;
-    stream->readFn = readStream;
-    stream->writeFn = writeStream;
-    stream->finishFn = finishStream;
-    stream->queuedFn = queuedStream;
-    stream->errorFn = errorStream;
-    stream->socket = kSocketsHandleNone;
+    Stream* stream = newStream(network, desc->event, desc->context);
     stream->state = StreamState_Resolving;
     stream->lastAttempt = PrNetError_Unreachable;
     ResolveJob* job = allocZeroed<ResolveJob>();
@@ -461,6 +531,45 @@ PrStatus connectNetwork(PrNet* base, const PrNetConnectDesc* desc, PrNetStream* 
     return PrStatus_Ok;
 }
 
+// Listener functions
+
+void destroyListener(PrNetListener* base) {
+    Listener* listener = static_cast<Listener*>(base);
+    PR_ASSERT(!listener->dead);
+    socketsClose(listener->socket);
+    listener->socket = kSocketsHandleNone;
+    listener->dead = true;
+}
+
+uint16_t portListener(const PrNetListener* base) {
+    return static_cast<const Listener*>(base)->port;
+}
+
+PrStatus listenNetwork(PrNet* base, const PrNetListenDesc* desc, PrNetListener* PR_NULLABLE* PR_NONNULL out) {
+    Network* network = static_cast<Network*>(base);
+    if (!isValidHost(desc->host))
+        return PrStatus_InvalidData;
+    char host[kHostMaxBytes + 1];
+    prMemCopy(host, desc->host.data, desc->host.size);
+    host[desc->host.size] = 0;
+    PrStatus status = PrStatus_Ok;
+    uint16_t port = 0;
+    SocketsHandle socket = socketsListen(host, desc->port, &port, &status);
+    if (socket == kSocketsHandleNone)
+        return status;
+    Listener* listener = allocZeroed<Listener>();
+    listener->destroyFn = destroyListener;
+    listener->portFn = portListener;
+    listener->network = network;
+    listener->socket = socket;
+    listener->port = port;
+    listener->accept = desc->accept;
+    listener->context = desc->context;
+    network->listeners.push(listener);
+    *out = listener;
+    return PrStatus_Ok;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -472,6 +581,7 @@ PrNet* prNetSocketsCreate(void) {
     network->destroyFn = destroyNetwork;
     network->postFn = post;
     network->connectFn = connectNetwork;
+    network->listenFn = listenNetwork;
     network->system = socketsSystemCreate();
     prMutexInit(&network->mutex);
     prConditionInit(&network->jobsChanged);

@@ -8,5 +8,6 @@ int prTestNetCApi(void) {
     prNetDestroy(net);
     prNetDestroy(NULL);
     prNetStreamDestroy(NULL);
+    prNetListenerDestroy(NULL);
     return 0;
 }
