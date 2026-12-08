@@ -1,10 +1,11 @@
 # Immediate-mode interaction over layout trees.
 pr_library(ui INCLUDE include
     src/ui.cpp
+    src/ui_command.cpp
     src/ui_text_edit.cpp
     src/ui_text_view.cpp
 )
-target_link_libraries(pr_ui PUBLIC prax::app prax::color prax::draw prax::layout prax::text_edit prax::text_view
+target_link_libraries(pr_ui PUBLIC prax::app prax::color prax::command prax::draw prax::layout prax::text_edit prax::text_view
     PRIVATE prax::core_cpp)
 
 # lib/ui's C++ layer: group recipes as types, for the component libraries written in C++, and elements styled by

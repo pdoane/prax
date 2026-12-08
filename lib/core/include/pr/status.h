@@ -28,6 +28,7 @@ enum {
     PrStatus_Truncated,         // the input ended early; what the call wrote from it is usable
     PrStatus_Io,                // reading or writing outside the process failed
     PrStatus_Lost,              // what the object depends on is gone for good, such as a GPU device that was removed
+    PrStatus_Cancelled,         // the caller withdrew the request before it finished
     PrStatus_Count,
 };
 typedef uint8_t PrStatus;

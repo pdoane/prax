@@ -1,4 +1,5 @@
 #include "pr/app.h"
+#include "pr/app_keymap.h"
 #include "pr/app_user_preferences.h"
 #include "pr/surface.h"
 
@@ -17,8 +18,12 @@ int prTestAppCApi(void) {
         .extent = {10, 20},
         .display = {.pixelRatio = 2, .color = {.headroom = 1, .potentialHeadroom = 1}},
     };
+    PrAppChord chord = {0};
+    int chordBad = !prAppChordParse(PR_SV("Shift F2"), &chord) || chord.key != PrAppKey_F2 ||
+        chord.modifiers != PrAppModifierFlag_Shift;
+    prAppKeymapDestroy(NULL);
     prAppDestroy(NULL);
-    return key.keyboard.key != PrAppKey_Escape || update.input.selection.end != 3 ||
+    return chordBad || key.keyboard.key != PrAppKey_Escape || update.input.selection.end != 3 ||
         prAppKeyCodeName(key.keyboard.code).size != 6 || prAppEventText(&update).size != 3 ||
         frame.display.pixelRatio != 2 || (key.modifiers & 8) == 0;
 }

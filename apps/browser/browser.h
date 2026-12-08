@@ -14,13 +14,13 @@
 #pragma once
 
 #include "pr/app.h"
+#include "pr/app_keymap.h"
 #include "pr/array.h"
 #include "pr/atomic.h"
 #include "pr/audio_mixer.h"
 #include "pr/base.h"
 #include "pr/cache.h"
 #include "pr/command.h"
-#include "pr/command_keymap.h"
 #include "pr/compress.h"
 #include "pr/draw.h"
 #include "pr/draw_display.h"
@@ -262,7 +262,7 @@ struct Browser {
     // The browser's commands and the chords bound to them (commands.h), and the context of each command, by its index
     // in the registry.
     PrCommandRegistry* PR_NULLABLE commands = nullptr;
-    PrCommandKeymap* PR_NULLABLE keymap = nullptr;
+    PrAppKeymap* PR_NULLABLE keymap = nullptr;
     Array<CommandContext> commandContexts;
 
     // What presents the window: the chrome's scene, committed by its frames, and the pages of the tabs, each committed

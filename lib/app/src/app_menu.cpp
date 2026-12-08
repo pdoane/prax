@@ -3,6 +3,7 @@
 #include "pr/app_menu.h"
 
 #include "pr/app_backend.h"
+#include "pr/app_event.h"
 #include "pr/assert.h"
 
 namespace pr_impl {
@@ -42,6 +43,35 @@ void prAppWindowShowMenu(PrAppWindow* window, const PrAppMenu* menu, PrVec2 posi
     checkMenu(*menu);
     if (window->showMenuFn != nullptr)
         window->showMenuFn(window, menu, position);
+}
+
+PrAppMenuItem prAppMenuItemForCommand(const PrCommandRegistry* registry, const PrAppKeymap* PR_NULLABLE keymap,
+        PrStringView commandId) {
+    PrAppMenuItem item{.tag = prCommandTag(commandId), .title = commandId, .flags = PrAppMenuItemFlag_Disabled};
+    PrCommandIndex index = prCommandRegistryFind(registry, commandId);
+    if (index == kPrCommandMissing)
+        return item;
+    item.title = prCommandRegistryCommand(registry, index).title;
+    PrCommandStateFlags state = prCommandRegistryState(registry, index);
+    bool runs = (state & PrCommandStateFlag_Disabled) == 0 && prCommandRegistryIsDirect(registry, index);
+    item.flags = PrAppMenuItemFlags((runs ? 0 : PrAppMenuItemFlag_Disabled) |
+        ((state & PrCommandStateFlag_Checked) != 0 ? PrAppMenuItemFlag_Checked : 0));
+    PrAppChord chord{};
+    if (keymap != nullptr && prAppKeymapChord(keymap, commandId, &chord)) {
+        item.key = chord.key;
+        item.modifiers = chord.modifiers;
+    }
+    return item;
+}
+
+bool prAppMenuRunCommand(PrCommandRegistry* registry, const PrAppEvent* event) {
+    if (event->kind != PrAppEventKind_MenuItem)
+        return false;
+    PrCommandIndex index = prCommandRegistryFindTag(registry, event->tag);
+    if (index == kPrCommandMissing)
+        return false;
+    prCommandRegistryRunDirect(registry, prCommandRegistryCommand(registry, index).id);
+    return true;
 }
 
 PrStatus prAppStatusItemCreate(PrApp* app, const PrAppStatusItemDesc* desc, PrAppStatusItem* PR_NULLABLE* PR_NONNULL out) {

@@ -6,13 +6,14 @@ pr_library(app INCLUDE include
     src/app_display.cpp
     src/app_event.cpp
     src/app_input.cpp
+    src/app_keymap.cpp
     src/app_menu.cpp
     src/app_popup.cpp
     src/app_shell.cpp
     src/app_user_preferences.cpp
     src/app_window.cpp
 )
-target_link_libraries(pr_app PUBLIC prax::core prax::color prax::geom prax::surface PRIVATE prax::core_cpp)
+target_link_libraries(pr_app PUBLIC prax::core prax::color prax::command prax::geom prax::surface PRIVATE prax::core_cpp)
 
 # What the backends share: the delivery of a window's callbacks, the events and answers that wait for a callback, the
 # displays that they have reported, the reads of the clipboard and of drops that wait for their answer, the content of
@@ -98,9 +99,11 @@ if (PR_DEVELOP)
     pr_module_tests(app
         tests/test_app.cpp
         tests/test_app_c.c
+        tests/test_app_keymap.cpp
+        tests/test_app_menu.cpp
         tests/test_app_popup.cpp
     )
-    target_link_libraries(app_tests PRIVATE prax::surface)
+    target_link_libraries(app_tests PRIVATE prax::command prax::surface)
     if (TARGET pr_app_shared)
         target_link_libraries(app_tests PRIVATE prax::app_shared)
         target_sources(app_tests PRIVATE

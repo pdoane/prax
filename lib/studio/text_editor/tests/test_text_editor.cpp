@@ -1,10 +1,9 @@
 // The editor through its frames, as an application drives it: its documents, gutter and commands, and a language
 // server's diagnostics, hover and definitions, from a server that the tests run.
 
+#include "pr/app_keymap.h"
 #include "pr/array.h"
 #include "pr/command.h"
-#include "pr/command_keymap.h"
-#include "pr/command_ui.h"
 #include "pr/file.h"
 #include "pr/kit_box.h"
 #include "pr/layout_query.h"
@@ -19,6 +18,7 @@
 #include "pr/thread.h"
 #include "pr/time.h"
 #include "pr/ui.h"
+#include "pr/ui_command.h"
 #if defined(TEXT_EDITOR_TESTS_HAVE_TREESITTER)
 #include "pr/syntax_treesitter_c.h"
 #include "pr/syntax_treesitter_json.h"
@@ -45,7 +45,7 @@ struct Editor {
     KitFixture f;
     float top = 0;
     PrCommandRegistry* commands = prCommandRegistryCreate();
-    PrCommandKeymap* keymap = prCommandKeymapCreate();
+    PrAppKeymap* keymap = prAppKeymapCreate();
     PrSyntaxRegistry* languages = prSyntaxRegistryCreate();
     PrProcessLauncher* launcher = prProcessLauncherCreate(PrProcessBackend_Default);
     PrTextFont* font = nullptr;
@@ -70,7 +70,7 @@ struct Editor {
         };
         editor = prTextEditorCreate(&desc);
         f.build = [this](PrLayoutNode root) {
-            prCommandScope(f.ui, root, commands, keymap, "");
+            prUiCommandScope(f.ui, root, commands, keymap, "");
             if (top > 0)
                 prKitStack(f.kit, root, {}, PrKitBoxStyle{.place = {.width = prKitPx(800), .height = prKitPx(top)}});
             prTextEditorFrame(editor, root, PrVec2{800, 600 - top});
@@ -82,7 +82,7 @@ struct Editor {
         prProcessLauncherDestroy(launcher);
         prTextFontRelease(font);
         prSyntaxRegistryDestroy(languages);
-        prCommandKeymapDestroy(keymap);
+        prAppKeymapDestroy(keymap);
         prCommandRegistryDestroy(commands);
     }
 
@@ -105,7 +105,7 @@ struct Editor {
     }
 
     void run(const char* id) {
-        REQUIRE(prCommandRegistryRun(commands, id, nullptr, nullptr) == PrStatus_Ok);
+        REQUIRE(prCommandRegistryRunDirect(commands, id) == PrStatus_Ok);
         settle();
     }
 

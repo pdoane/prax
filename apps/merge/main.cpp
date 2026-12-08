@@ -26,11 +26,10 @@
 // result, so that the left side is theirs.
 
 #include "pr/app.h"
+#include "pr/app_keymap.h"
 #include "pr/app_select.h"
 #include "pr/assert.h"
 #include "pr/command.h"
-#include "pr/command_keymap.h"
-#include "pr/command_ui.h"
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
 #include "pr/draw_display.h"
@@ -67,6 +66,7 @@
 #include "pr/texture_cache.h"
 #include "pr/time.h"
 #include "pr/ui.h"
+#include "pr/ui_command.h"
 
 #include "apps/merge/merge.h"
 
@@ -127,7 +127,7 @@ struct MergeApp {
     PrTextFont* PR_NULLABLE font = nullptr;
     PrSyntaxRegistry* languages = nullptr;
     PrCommandRegistry* commands = nullptr;
-    PrCommandKeymap* keymap = nullptr;
+    PrAppKeymap* keymap = nullptr;
     PrTextEditor* PR_NULLABLE editor = nullptr;
     PrTextEditorDocument* result = nullptr;     // the result document of a merge, or null for a comparison
 
@@ -152,9 +152,9 @@ void addCommand(MergeApp& m, const char* id, const char* title, const char* chor
         PrCommandStateFn state = nullptr) {
     PrCommandDesc desc{.id = id, .title = title, .category = "Merge", .run = run, .state = state, .context = &m};
     prCommandRegistryAdd(m.commands, &desc);
-    PrCommandChord parsed{};
-    if (chord != nullptr && prCommandChordParse(chord, &parsed))
-        prCommandKeymapBind(m.keymap, parsed, id, "", PrCommandBindingKind_Normal);
+    PrAppChord parsed{};
+    if (chord != nullptr && prAppChordParse(chord, &parsed))
+        prAppKeymapBind(m.keymap, parsed, id, "", PrAppKeyBindingKind_Normal);
 }
 
 // Returns true if the merge's result marks no conflicts, as of the last frame.
@@ -166,7 +166,7 @@ bool resolved(const MergeApp& m) {
 // Makes the editor with the languages and the commands of the merge, and the menus.
 void openEditor(MergeApp& m) {
     m.commands = prCommandRegistryCreate();
-    m.keymap = prCommandKeymapCreate();
+    m.keymap = prAppKeymapCreate();
     m.languages = prSyntaxRegistryCreateDefault();
     PrTextEditorDesc desc{
         .kit = m.kit,
@@ -177,8 +177,8 @@ void openEditor(MergeApp& m) {
         .keymap = m.keymap,
     };
     m.editor = prTextEditorCreate(&desc);
-    addCommand(m, "app.quit", "Quit", "Cmd Q", [](void* c, const PrCommandArgs*) { prAppStop(appOf(c).app); });
-    addCommand(m, "merge.finish", "Save and Finish", "Cmd Enter", [](void* c, const PrCommandArgs*) {
+    addCommand(m, "app.quit", "Quit", "Cmd Q", [](void* c, PrCommandCall*) { prAppStop(appOf(c).app); });
+    addCommand(m, "merge.finish", "Save and Finish", "Cmd Enter", [](void* c, PrCommandCall*) {
         MergeApp& app = appOf(c);
         if (resolved(app) && prTextEditorDocumentSave(app.result) == PrStatus_Ok)
             prAppStop(app.app);
@@ -201,7 +201,7 @@ void openEditor(MergeApp& m) {
 void closeEditor(MergeApp& m) {
     prTextEditorDestroy(m.editor);
     prSyntaxRegistryDestroy(m.languages);
-    prCommandKeymapDestroy(m.keymap);
+    prAppKeymapDestroy(m.keymap);
     prCommandRegistryDestroy(m.commands);
     m.editor = nullptr;
 }
@@ -276,7 +276,7 @@ void build(void* context, PrUi*, const PrUiRound*) {
     MergeApp& m = appOf(context);
     PrLayoutNode root = prKitWindow(m.kit, &m.chrome).content;
     PrVec2 extent = m.extent;
-    prCommandScope(m.ui, root, m.commands, m.keymap, "");
+    prUiCommandScope(m.ui, root, m.commands, m.keymap, "");
     m.menuBar = prKitMenuBar(m.kit, root, {});
     bool menuOpen = false;
     for (const Menu& menu : m.menus) {

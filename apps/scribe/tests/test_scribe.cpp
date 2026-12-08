@@ -81,7 +81,7 @@ struct Editor {
 
     // Runs the command `id`, as the menu bar, the palette and the keys do.
     void run(PrStringView id) {
-        REQUIRE(prCommandRegistryRun(s.commands, id, nullptr, nullptr) == PrStatus_Ok);
+        REQUIRE(prCommandRegistryRunDirect(s.commands, id) == PrStatus_Ok);
         settle();
     }
 
@@ -131,7 +131,7 @@ String document(uint32_t count) {
     return text;
 }
 
-constexpr PrAppModifierFlags kCommand = kPrCommandPrimaryModifier;
+constexpr PrAppModifierFlags kCommand = kPrAppPrimaryModifier;
 
 } // namespace
 

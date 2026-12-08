@@ -32,7 +32,7 @@ pr_library(studio_kit INCLUDE kit/include
     kit/src/kit_title_bar.cpp
     kit/src/kit_window.cpp
 )
-target_link_libraries(pr_studio_kit PUBLIC prax::studio_command prax::studio_icons prax::texture prax::app prax::ui
+target_link_libraries(pr_studio_kit PUBLIC prax::command prax::studio_icons prax::texture prax::app prax::ui
                                            prax::layout prax::path
                                            prax::draw
                                            prax::text prax::text_edit
@@ -57,31 +57,13 @@ if (PR_DEVELOP)
         kit/tests/test_kit_menu.cpp
         kit/tests/test_kit_title_bar.cpp
     )
-    target_link_libraries(studio_kit_tests PRIVATE prax::studio_command prax::gpu_select prax::texture kit_fixture
+    target_link_libraries(studio_kit_tests PRIVATE prax::command prax::gpu_select prax::texture kit_fixture
                                                    prax::path prax::app
                                                    prax::text_edit
                                                    prax::text
                                                    prax::draw
                                                    prax::layout prax::ui prax::ui_cpp prax::color prax::gpu)
     target_link_libraries(studio_kit_tests PRIVATE prax::draw_cpu)
-endif()
-
-# Studio's commands: an application's verbs, their key bindings, and the scopes, menu items and command palette that
-# run them.
-pr_library(studio_command INCLUDE command/include
-    command/src/command.cpp
-    command/src/command_keymap.cpp
-    command/src/command_ui.cpp
-)
-target_link_libraries(pr_studio_command PUBLIC prax::json prax::app prax::ui
-                                        PRIVATE prax::core_cpp)
-
-if (PR_DEVELOP)
-    pr_module_tests(studio_command
-        command/tests/test_command.cpp
-        command/tests/test_command_c.c
-    )
-    target_link_libraries(studio_command_tests PRIVATE prax::json)
 endif()
 
 # Studio's text editor: documents of files in windowed views, colored by their syntax, with the commands of a code
@@ -93,7 +75,7 @@ pr_library(studio_text_editor INCLUDE text_editor/include
     text_editor/src/text_editor_server.cpp
     text_editor/src/text_editor_style.cpp
 )
-target_link_libraries(pr_studio_text_editor PUBLIC prax::app prax::layout prax::process prax::studio_command
+target_link_libraries(pr_studio_text_editor PUBLIC prax::app prax::layout prax::process prax::command
                                                    prax::studio_kit prax::syntax prax::text prax::text_diff
                                                    prax::text_edit prax::text_view
                                             PRIVATE prax::core_cpp prax::color prax::dap prax::lsp prax::mime prax::ui)
@@ -103,8 +85,8 @@ if (PR_DEVELOP)
         text_editor/tests/test_text_editor.cpp
         text_editor/tests/test_text_editor_c.c
     )
-    target_link_libraries(studio_text_editor_tests PRIVATE kit_fixture prax::layout prax::text prax::ui
-                                                           prax::studio_command prax::studio_kit prax::syntax prax::process)
+    target_link_libraries(studio_text_editor_tests PRIVATE kit_fixture prax::app prax::layout prax::text prax::ui
+                                                           prax::command prax::studio_kit prax::syntax prax::process)
     target_link_libraries(studio_text_editor_tests PRIVATE prax::process_select)
     target_compile_definitions(studio_text_editor_tests PRIVATE
         TEXT_EDITOR_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/text_editor/tests"

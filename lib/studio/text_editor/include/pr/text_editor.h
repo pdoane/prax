@@ -12,9 +12,9 @@
 #pragma once
 
 #include "pr/app.h"
+#include "pr/app_keymap.h"
 #include "pr/base.h"
 #include "pr/command.h"
-#include "pr/command_keymap.h"
 #include "pr/kit.h"
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
@@ -59,7 +59,7 @@ typedef struct PrTextEditorDesc {
 
     // Where the editor adds its commands, in the category "Editor", and binds their default chords.
     PrCommandRegistry* commands;
-    PrCommandKeymap* keymap;
+    PrAppKeymap* keymap;
 } PrTextEditorDesc;
 
 // Creates an editor with no documents, or frees one and its documents. Freeing an editor asks its language servers to

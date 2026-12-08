@@ -4,9 +4,9 @@
 #pragma once
 
 #include "pr/app.h"
+#include "pr/app_keymap.h"
 #include "pr/array.h"
 #include "pr/command.h"
-#include "pr/command_keymap.h"
 #include "pr/kit.h"
 #include "pr/process.h"
 #include "pr/string.h"
@@ -38,7 +38,7 @@ struct Scribe {
 
     PrSyntaxRegistry* PR_NULLABLE languages = nullptr;
     PrCommandRegistry* PR_NULLABLE commands = nullptr;
-    PrCommandKeymap* PR_NULLABLE keymap = nullptr;
+    PrAppKeymap* PR_NULLABLE keymap = nullptr;
     PrProcessLauncher* PR_NULLABLE launcher = nullptr;     // of language servers and debug adapters
     PrTextEditor* PR_NULLABLE editor = nullptr;
 
