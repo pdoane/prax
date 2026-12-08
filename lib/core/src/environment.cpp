@@ -7,8 +7,8 @@
 #include "core/src/config.h"
 
 #if !defined(PR_PLATFORM_ENVIRONMENT_VARIABLE) || !defined(PR_PLATFORM_ENVIRONMENT_SET_VARIABLE) || \
-    !defined(PR_PLATFORM_ENVIRONMENT_HOST_NAME)
-#error "a target without a default for the group binds PR_PLATFORM_ENVIRONMENT_VARIABLE, _SET_VARIABLE and _HOST_NAME"
+    !defined(PR_PLATFORM_ENVIRONMENT_HOST_NAME) || !defined(PR_PLATFORM_ENVIRONMENT_PROCESS_ID)
+#error "a target without a default for the group binds PR_PLATFORM_ENVIRONMENT_VARIABLE, _SET_VARIABLE, _HOST_NAME and _PROCESS_ID"
 #endif
 
 namespace pr_impl {
@@ -47,4 +47,8 @@ bool prEnvironmentRemoveVariable(PrStringView name) {
 
 PrRawString prEnvironmentHostName(void) {
     return PR_PLATFORM_ENVIRONMENT_HOST_NAME();
+}
+
+uint32_t prEnvironmentProcessId(void) {
+    return PR_PLATFORM_ENVIRONMENT_PROCESS_ID();
 }

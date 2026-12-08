@@ -235,11 +235,13 @@ TEST_CASE("a frame's description from a window's frame takes its time, extent, d
         .display = {.pixelRatio = 2},
         .preferences = {.scrollbarsTakeSpace = true},
     };
-    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(&frame, 4);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(&frame);
     CHECK(desc.time == 2);
     CHECK(desc.delta == 0.5);
     CHECK(desc.extent.x == 300);
-    CHECK(desc.maxRounds == 4);
+    CHECK(!desc.drain);
+    frame.drain = true;
+    CHECK(prUiFrameDescFromAppFrame(&frame).drain);
     CHECK(desc.display.pixelRatio == 2);
     CHECK(desc.preferences.scrollbarsTakeSpace);
 }
@@ -301,6 +303,76 @@ TEST_CASE("a round that reads a node's extent runs again if its layout changes t
     // A frame stops at its limit, whatever the extent.
     width = 180;
     CHECK(f.frame(1.0 / 60, 1) == 1);
+}
+
+TEST_CASE("a frame that drains resolves all of its queued input, past the round limit") {
+    UiFixture f;
+    uint32_t clicks = 0;
+    f.build = [&] {
+        PrLayoutNode button = f.box(f.root, 10, 10, 200, 40, PrUiFlag_Pressable);
+        if (prUiClicked(f.ui, button, 0))
+            ++clicks;
+    };
+    f.frame();
+    // A frame of the user's input stops at its limit, and leaves the rest of a burst queued for the next frame.
+    for (uint32_t i = 0; i < 5; ++i)
+        f.press(20, 20);
+    f.frame();
+    CHECK(clicks < 5);
+    CHECK(prUiOutput(f.ui).wantsFrame);
+    CHECK(prUiOutput(f.ui).settling);
+    // A frame that drains resolves the rest.
+    f.drain = true;
+    f.frame();
+    CHECK(clicks == 5);
+    CHECK_FALSE(prUiOutput(f.ui).wantsFrame);
+    CHECK_FALSE(prUiOutput(f.ui).settling);
+}
+
+TEST_CASE("a round asked for this frame runs in it, and one asked for the next frame waits for it unless the frame drains") {
+    UiFixture f;
+    PrUiRoundTiming timing = PrUiRoundTiming_ThisFrame;
+    bool ask = false;
+    f.build = [&] {
+        if (ask)
+            prUiRequestRound(f.ui, timing);
+        ask = false;
+    };
+    f.frame();
+    ask = true;
+    CHECK(f.frame() == 2);
+    CHECK_FALSE(prUiOutput(f.ui).wantsFrame);
+    // The next frame runs a round that can lag.
+    timing = PrUiRoundTiming_NextFrame;
+    ask = true;
+    CHECK(f.frame() == 1);
+    CHECK(prUiOutput(f.ui).wantsFrame);
+    CHECK(prUiOutput(f.ui).settling);
+    CHECK(f.frame() == 1);
+    CHECK_FALSE(prUiOutput(f.ui).wantsFrame);
+    // A frame that drains runs it at once.
+    f.drain = true;
+    ask = true;
+    CHECK(f.frame() == 2);
+    CHECK_FALSE(prUiOutput(f.ui).wantsFrame);
+}
+
+TEST_CASE("a build's activation resolves in the frame's next round") {
+    UiFixture f;
+    bool activate = false;
+    bool activated = false;
+    f.build = [&] {
+        PrLayoutNode button = f.box(f.root, 10, 10, 200, 40, PrUiFlag_Pressable);
+        activated = activated || prUiActivated(f.ui, button);
+        if (activate)
+            prUiActivate(f.ui, button);
+        activate = false;
+    };
+    f.frame();
+    activate = true;
+    CHECK(f.frame() == 2);
+    CHECK(activated);
+    CHECK_FALSE(prUiOutput(f.ui).wantsFrame);
 }
 
 TEST_CASE("a node with no interest passes the press to the pressable node around it") {
@@ -2113,6 +2185,12 @@ TEST_CASE("a Desktop context opens a window for each portal against its parent's
     CHECK(menu->extent.x == 100);
     CHECK(menu->extent.y == 40);
     CHECK(menu->frameRequests != 0);
+    // The portal's window is captured through its presenter, and answers with no pixels before it has one.
+    bool answered = false;
+    CHECK(prAppWindowRequestCapture(menu, [](void* PR_NULLABLE context, PrPixelView rgba) {
+        *static_cast<bool*>(context) = rgba.data == nullptr;
+    }, &answered));
+    CHECK(answered);
 
     // The portal's window shows the context's cursor. Without a renderer it presents nothing, so it draws again at the
     // context's next frame, though nothing changed.

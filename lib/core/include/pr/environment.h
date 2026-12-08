@@ -31,6 +31,9 @@ bool prEnvironmentRemoveVariable(PrStringView name);
 // be called from any thread.
 PrRawString prEnvironmentHostName(void);
 
+// Returns the id that the system numbers the process by. May be called from any thread.
+uint32_t prEnvironmentProcessId(void);
+
 #if defined(__cplusplus)
 }
 #endif

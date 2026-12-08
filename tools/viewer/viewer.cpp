@@ -55,8 +55,10 @@
 // tour measures what moving between documents costs.
 
 #include "pr/app.h"
+#include "pr/app_host.h"
 #include "pr/app_select.h"
 #include "pr/assert.h"
+#include "pr/command.h"
 #include "pr/compress_select.h"
 #include "pr/draw.h"
 #include "pr/draw_display.h"
@@ -66,6 +68,7 @@
 #include "pr/gpu_select.h"
 #include "pr/image_select.h"
 #include "pr/layout_page.h"
+#include "pr/net_select.h"
 #include "pr/text_select.h"
 #include "pr/vec.h"
 #include "pr/webview.h"
@@ -392,7 +395,13 @@ struct Viewer {
     PaneBrowser browsers[2];            // the browser of each pane
     PrGpuTexture difference{};
     PrApp* PR_NULLABLE app = nullptr;
+    PrCommandRegistry* commands = nullptr;
+    PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
+    PrCompressCodecSet* compress = nullptr;
+    PrAppHost* host = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
+    PrAppCapturedFn PR_NULLABLE captured = nullptr;     // what the swap chain's capture hands its frame to
+    void* PR_NULLABLE capturedContext = nullptr;
     std::unique_ptr<Comparer> comparer;
     Comparer::Result result;
     Choices choices;
@@ -1476,33 +1485,57 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* event) {
         keyDown(v, v.app, event->keyboard.key, event->modifiers);
 }
 
-// Opens the viewer's window and its device. The window's close stops the application.
+// Captures the window's next frame through its swap chain, or answers with no pixels before it has one. A second
+// request before that frame replaces the first.
+void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
+    Viewer& v = *static_cast<Viewer*>(context);
+    if (v.swapChain == nullptr) {
+        captured(capturedContext, PrPixelView{});
+        return;
+    }
+    v.captured = captured;
+    v.capturedContext = capturedContext;
+    prGpuSwapChainRequestCapture(v.swapChain, [](void* PR_NULLABLE context, PrPixelView texels, PrGpuSwapChainInfo info) {
+        Viewer& v = *static_cast<Viewer*>(context);
+        prDrawCaptureConvert(texels, info, v.captured, v.capturedContext);
+    }, &v);
+}
+
+// Opens the host, the viewer's window and its device. The window's close stops the application.
 bool start(void* context, PrApp* app) {
     htmlWake(app);
     Viewer& v = *static_cast<Viewer*>(context);
     v.app = app;
+    v.commands = prCommandRegistryCreate();
+    v.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    v.compress = prCompressCodecSetCreateDefault();
+    PrAppHostDesc host{.app = app, .name = "viewer", .commands = v.commands, .net = v.net, .compress = v.compress};
+    v.host = prAppHostCreate(&host);
     PrAppWindowDesc desc{
         .title = "Prax draw viewer",
         .extent = {uint32_t(kWindowWidth), uint32_t(kWindowHeight)},
         .handler = {.context = &v, .open = open, .frame = frame, .event = event},
     };
-    return prAppWindowCreate(app, &desc, &v.window) == PrStatus_Ok && openViewer(v);
+    if (prAppWindowCreate(app, &desc, &v.window) != PrStatus_Ok)
+        return false;
+    prAppWindowSetCapture(v.window, capture, &v);
+    return openViewer(v);
 }
 
 // A wake asks for a frame, which takes what woke the app: a page's task that another thread posted, as the network's
 // responses are, or a comparison's result.
 void appEvent(void* context, PrApp*, const PrAppEvent* event) {
     Viewer& v = *static_cast<Viewer*>(context);
+    if (prAppHostEvent(v.host, event))
+        return;
     if (event->kind == PrAppEventKind_Wake && v.window != nullptr && v.snapshot != nullptr)
         prAppWindowRequestUnpacedFrame(v.window);
     else if (event->kind == PrAppEventKind_Wake && v.window != nullptr)
         prAppWindowRequestFrame(v.window);
 }
 
-void shutdown(void* context, PrApp*) {
-    Viewer& v = *static_cast<Viewer*>(context);
-    if (v.device == nullptr)
-        return;
+// Stops the panes, then frees the device with everything made on it.
+void closeDevice(Viewer& v) {
     // The panes stop first, then the device finishes its work. Browser captures still in flight return nothing more.
     for (std::unique_ptr<Pane>& pane : v.panes)
         pane->stop();
@@ -1523,6 +1556,17 @@ void shutdown(void* context, PrApp*) {
     destroyConfigs(v.configs);
     prGpuSwapChainDestroy(v.swapChain);
     prGpuDeviceDestroy(v.device);
+}
+
+// Frees what start and the frames made: the device and everything on it, if it opened, then the host.
+void shutdown(void* context, PrApp*) {
+    Viewer& v = *static_cast<Viewer*>(context);
+    if (v.device != nullptr)
+        closeDevice(v);
+    prAppHostDestroy(v.host);
+    prCompressCodecSetDestroy(v.compress);
+    prNetDestroy(v.net);
+    prCommandRegistryDestroy(v.commands);
 }
 
 } // namespace
@@ -1633,7 +1677,5 @@ int main(int argc, char** argv) {
     viewer.timedCollection = viewer.choices.collection;
     viewer.timedDocument = viewer.choices.document;
     PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
-    prAppRun(app, {.context = &viewer, .start = start, .event = appEvent, .shutdown = shutdown});
-    prAppDestroy(app);
-    return 0;
+    return prAppRun(app, {.context = &viewer, .start = start, .event = appEvent, .shutdown = shutdown});
 }

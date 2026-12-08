@@ -30,7 +30,7 @@ bool prCorePosixFileSame(PrStringView a, PrStringView b);
 bool prCorePosixFileEachEntry(PrStringView path, PrFileEntryFn fn, void* PR_NULLABLE context);
 
 // Write, remove and create as prFileWrite, prFileRemove and prFileCreateDirectory do.
-bool prCorePosixFileWrite(PrStringView path, PrByteView bytes);
+bool prCorePosixFileWrite(PrStringView path, PrByteView bytes, bool owned);
 bool prCorePosixFileRemove(PrStringView path);
 bool prCorePosixFileCreateDirectory(PrStringView path);
 

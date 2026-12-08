@@ -145,7 +145,7 @@ PrLayoutNode sectionAnchor(PrKit* kit, PrLayoutNode content, GalleryState& state
             prUiReveal(kit->ui, section, PrUiScrollBehavior_Smooth);
             state.reveal = Section_Count;
         } else {
-            prUiRequestFrame(kit->ui);
+            prUiRequestRound(kit->ui, PrUiRoundTiming_NextFrame);
         }
     }
     return section;

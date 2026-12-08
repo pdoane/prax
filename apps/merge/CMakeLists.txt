@@ -15,6 +15,7 @@ target_link_libraries(merge PRIVATE prax::font_select)
 target_link_libraries(merge PRIVATE prax::text_select)
 target_link_libraries(merge PRIVATE prax::task_select)
 target_link_libraries(merge PRIVATE prax::syntax_select)
+target_link_libraries(merge PRIVATE prax::app_host prax::command prax::net_select)
 
 if (PR_DEVELOP)
     pr_module_tests(merge_model tests/test_merge.cpp)

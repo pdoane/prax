@@ -310,9 +310,16 @@ checklist: a comment that satisfies them, or satisfies `lint.py`, but makes the 
   that names no WebP codec carries no WebP decoder. A codec of the platform, such as ImageIO's, is another backend of
   the same formats. A program puts it in a set in place of Prax's own, or beside it. What the format libraries'
   coders share, such as the copy of an LZ77 match, lives in `lib/entropy`.
-- **Choosing a backend.** A program's `main` is its composition root: it decides how the pieces fit together, and so
-  which backends they use. A library never creates a backend, and a backend never creates or links another backend:
-  it receives objects from its caller and uses them through their interfaces, as a PDF writer rasterizes with the
+- **Composing a program.** A program is its own composition root: it decides how the pieces fit together, and owns
+  each one. Its `main` reads the arguments and returns its application's run, `return prAppRun(app, handler);`, and
+  does nothing after it, because on some platforms the run never returns (`lint.py`, `application-run`). The handler's
+  `start` creates what the application uses, the application host (`pr/app_host.h`) among it, and its `shutdown` frees
+  the same, in reverse, whether or not `start` finished. A failure stops the run with a status (`prAppExit`). Whatever
+  presents into a window sets how its frames are captured (`prAppWindowSetCapture`), and a window with commands of its
+  own names their registry (`prAppWindowSetCommands`), so that automation reaches every window.
+- **Choosing a backend.** The composition root decides which backends the pieces use. A library never creates a
+  backend, and a backend never creates or links another backend: it receives objects from its caller and uses them
+  through their interfaces, as a PDF writer rasterizes with the
   renderer that its caller provides. Only a backend's own files, its module's selector, tests and programs include a
   backend's header (`lint.py`, `backend-header`). Core is the exception: it binds its platform's backends at compile
   time (`lib/core/src/config.h`, `PR_USER_CONFIG`), because an indirect call would cost too much for an operation as

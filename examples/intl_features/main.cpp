@@ -7,7 +7,10 @@
 // pages are in the pages_*.cpp files.
 
 #include "pr/app.h"
+#include "pr/app_host.h"
 #include "pr/app_select.h"
+#include "pr/command.h"
+#include "pr/compress_select.h"
 #include "pr/construct.h"
 #include "pr/count_of.h"
 #include "pr/draw_display.h"
@@ -23,6 +26,7 @@
 #include "pr/kit_window.h"
 #include "pr/layout_compositor.h"
 #include "pr/layout_tree.h"
+#include "pr/net_select.h"
 #include "pr/print.h"
 #include "pr/task.h"
 #include "pr/task_select.h"
@@ -59,6 +63,10 @@ struct Gpu {
 struct IntlFeatures {
     Features features;
     PrApp* app = nullptr;
+    PrCommandRegistry* commands = nullptr;
+    PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
+    PrCompressCodecSet* compress = nullptr;
+    PrAppHost* host = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrFontSet* PR_NULLABLE fonts = nullptr;
@@ -72,7 +80,6 @@ struct IntlFeatures {
     UiBuilder* PR_NULLABLE builder = nullptr;
     Gpu gpu;
     PrKitWindow chrome{};
-    bool failed = false;            // true if the run stopped on a failure
 };
 
 IntlFeatures& intlOf(void* context) {
@@ -180,8 +187,7 @@ void buildWindow(Features& f, UiBuilder& ui, PrLayoutNode root) {
 // Prints `message` and stops the application with a failure.
 void fail(IntlFeatures& i, PrStringView message) {
     printError("intl_features: {}\n", message);
-    i.failed = true;
-    prAppStop(i.app);
+    prAppExit(i.app, 1);
 }
 
 // Destroys the device and every object created on it.
@@ -251,12 +257,13 @@ void build(void* context, PrUi*, const PrUiRound*) {
 // cleared to the scene's canvas color.
 PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     IntlFeatures& i = intlOf(context);
+    // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(i))
-        return PrAppOutput{};
+        return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     prDrawPresenterWait(i.gpu.presenter);
     i.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
-    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f, 4);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(i.ui, &desc, build, &i);
     float ratio = f->display.pixelRatio;
     prDrawListClear(i.list);
@@ -287,11 +294,32 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
     prAppWindowRequestFrame(window);
 }
 
+// Captures the window's next frame through its presenter, or answers with no pixels before it has one.
+void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
+    PrDrawPresenter* presenter = static_cast<IntlFeatures*>(context)->gpu.presenter;
+    if (presenter != nullptr)
+        prDrawPresenterRequestCapture(presenter, captured, capturedContext);
+    else
+        captured(capturedContext, PrPixelView{});
+}
+
 // Reads the user's languages and the local time zone, and creates the pool, the fonts, the layout tree, the compositor,
 // the UI context, the kit and the builder that the view builds with, and the window, whose first frame creates the GPU
 // device.
 bool start(void* context, PrApp* app) {
     IntlFeatures& i = intlOf(context);
+    i.app = app;
+    i.commands = prCommandRegistryCreate();
+    i.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    i.compress = prCompressCodecSetCreateDefault();
+    PrAppHostDesc hostDesc{
+        .app = app,
+        .name = "intl_features",
+        .commands = i.commands,
+        .net = i.net,
+        .compress = i.compress,
+    };
+    i.host = prAppHostCreate(&hostDesc);
     i.features.app = app;
     refreshLanguages(i.features);
     refreshTimeZone(i.features);
@@ -300,7 +328,7 @@ bool start(void* context, PrApp* app) {
     const PrFontBundle bundles[] = {PrFontBundle_Complete};
     if (prFontBundleInstall(i.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
         printError("intl_features: the font bundles among its resources could not be installed\n");
-        i.failed = true;
+        prAppExit(i.app, 1);
         return false;
     }
     i.resources = create<UiResources>(i.fonts);
@@ -322,11 +350,12 @@ bool start(void* context, PrApp* app) {
         .minExtent = {900, 560},
         .handler = {.context = &i, .open = open, .frame = frame, .event = event},
     };
-    if (prAppWindowCreate(i.app, &desc, &i.window) != PrStatus_Ok) {
+    if (prAppWindowCreate(app, &desc, &i.window) != PrStatus_Ok) {
         printError("intl_features: the window could not be created\n");
-        i.failed = true;
+        prAppExit(i.app, 1);
         return false;
     }
+    prAppWindowSetCapture(i.window, capture, &i);
     prUiSetWindow(i.ui, i.window);
     return true;
 }
@@ -335,6 +364,8 @@ bool start(void* context, PrApp* app) {
 // read again when they change, which changes the default locale, and so is the local time zone.
 void appEvent(void* context, PrApp*, const PrAppEvent* e) {
     IntlFeatures& i = intlOf(context);
+    if (prAppHostEvent(i.host, e))
+        return;
     if (e->kind == PrAppEventKind_LocaleChanged)
         refreshLanguages(i.features);
     if (e->kind == PrAppEventKind_TimeZoneChanged)
@@ -362,6 +393,10 @@ void shutdown(void* context, PrApp*) {
     prFontSetDestroy(i.fonts);
     prTaskPoolDestroy(i.pool);
     i.features.app = nullptr;
+    prAppHostDestroy(i.host);
+    prCompressCodecSetDestroy(i.compress);
+    prNetDestroy(i.net);
+    prCommandRegistryDestroy(i.commands);
 }
 
 } // namespace
@@ -381,12 +416,10 @@ int main(int argc, char** argv) {
                 intl.features.page = entry.page;
         }
     }
-    intl.app = prAppCreate(PrAppBackend_Default, nullptr);
-    if (intl.app == nullptr) {
+    PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
+    if (app == nullptr) {
         printError("intl_features: the build has no platform application\n");
         return 1;
     }
-    prAppRun(intl.app, PrAppHandler{.context = &intl, .start = start, .event = appEvent, .shutdown = shutdown});
-    prAppDestroy(intl.app);
-    return intl.failed ? 1 : 0;
+    return prAppRun(app, PrAppHandler{.context = &intl, .start = start, .event = appEvent, .shutdown = shutdown});
 }

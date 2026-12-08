@@ -73,6 +73,14 @@ struct PrCommandField {
     uint32_t fieldCount;
 };
 
+// Writes the JSON Schema (draft 2020-12) of the values that `field` takes to `writer`, as one value: its type, its
+// description, an enum's values, an array's items, and an object's properties, which are all that it takes when it has
+// any.
+void prCommandFieldWriteSchema(const PrCommandField* field, PrJsonWriter* writer);
+
+// Writes the JSON Schema of an object whose members are `fields`, as a command's arguments are, to `writer`.
+void prCommandFieldsWriteSchema(const PrCommandField* PR_NULLABLE fields, uint32_t count, PrJsonWriter* writer);
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Commands
 

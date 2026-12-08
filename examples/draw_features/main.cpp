@@ -1,17 +1,20 @@
 // draw_features: the drawings of lib/draw's features and workloads, in a window.
 //
-// main() is the composition root. Each frame records the drawing into a draw list at the window's size and renders the
-// list with lib/draw's fragment renderer through a presenter whose swap chain asks for HDR (pr/draw_display.h). If the
-// swap chain holds more than 8-bit sRGB, as it does for a display that shows more, the list renders into a texture of
-// half floats, which the display shader then maps to the display. Otherwise it renders into the swap chain itself. Left
-// and Right turn through the drawings, Space pauses the clock, and a caption under the drawing names it. The renderer
-// draws SVG and bitmap glyphs with a decoder of its own.
+// main() reads the arguments and runs the application. The application's start composes everything that the window
+// uses, and its shutdown frees it, in reverse. Each frame records the drawing into a draw list at the window's size and
+// renders the list with lib/draw's fragment renderer through a presenter whose swap chain asks for HDR
+// (pr/draw_display.h). If the swap chain holds more than 8-bit sRGB, as it does for a display that shows more, the list
+// renders into a texture of half floats, which the display shader then maps to the display. Otherwise it renders into
+// the swap chain itself. Left and Right turn through the drawings, Space pauses the clock, and a caption under the
+// drawing names it. The renderer draws SVG and bitmap glyphs with a decoder of its own.
 //
 // `draw_features [word]` opens on the first drawing whose name contains the word.
 
 #include "pr/app.h"
+#include "pr/app_host.h"
 #include "pr/app_select.h"
 #include "pr/assert.h"
+#include "pr/command.h"
 #include "pr/compress_select.h"
 #include "pr/draw_display.h"
 #include "pr/draw_list.h"
@@ -20,6 +23,7 @@
 #include "pr/gpu.h"
 #include "pr/gpu_select.h"
 #include "pr/image_select.h"
+#include "pr/net_select.h"
 #include "pr/print.h"
 #include "pr/status.h"
 #include "pr/string.h"
@@ -46,6 +50,7 @@ constexpr float kCaptionHeight = 28;
 
 // The drawings in a window, and the device that they render on.
 struct Window {
+    const char* PR_NULLABLE word = nullptr;     // a word of the name of the drawing to open on
     Array<Drawing> drawings;
     uint32_t drawing = 0;
     double clock = 0;           // the drawing's time, in seconds, which stands while paused
@@ -54,11 +59,13 @@ struct Window {
     PrTextShaper* shaper = nullptr;
 
     PrApp* app = nullptr;
+    PrCommandRegistry* commands = nullptr;
+    PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
+    PrAppHost* host = nullptr;
     PrAppWindow* window = nullptr;
     PrGpuDevice* device = nullptr;
     PrDrawRenderer* renderer = nullptr;
     PrDrawPresenter* presenter = nullptr;
-    bool failed = false;        // true if the run stopped on a failure
 
     // The codecs and the decoder of SVG and bitmap glyphs, which outlive every renderer created on a device.
     PrCompressCodecSet* compressCodec = nullptr;
@@ -115,8 +122,7 @@ bool openDevice(Window& w) {
         if (w.presenter == nullptr) {
             printError("draw_features: no GPU device to render with ({})\n",
                 prStatusName(prGpuDeviceLostStatus(w.device)));
-            w.failed = true;
-            prAppStop(w.app);
+            prAppExit(w.app, 1);
             return false;
         }
         closeDevice(w);
@@ -146,8 +152,7 @@ bool openDevice(Window& w) {
     }
     printError("draw_features: the device cannot render to the window\n");
     closeDevice(w);
-    w.failed = true;
-    prAppStop(w.app);
+    prAppExit(w.app, 1);
     return false;
 }
 
@@ -213,45 +218,40 @@ void event(void* context, PrAppWindow*, const PrAppEvent* e) {
     }
 }
 
-// Opens the window. The window renders once the device is ready, and its close stops the application.
+// Captures the window's next frame through its presenter, or answers with no pixels before it has one.
+void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
+    Window& w = *static_cast<Window*>(context);
+    if (w.presenter != nullptr)
+        prDrawPresenterRequestCapture(w.presenter, captured, capturedContext);
+    else
+        captured(capturedContext, PrPixelView{});
+}
+
+// Composes the window: the host, the pool, the codecs, the drawings, the shaper and the list. The device is created on
+// the pool while the drawings load and the window opens. The window renders once the device is ready, and its close
+// stops the application.
 bool start(void* context, PrApp* app) {
     Window& w = *static_cast<Window*>(context);
     w.app = app;
-    PrAppWindowDesc desc{
-        .title = "Prax Draw Features",
-        .extent = {1100, 828},
-        .handler = {.context = &w, .open = open, .frame = frame, .event = event},
-    };
-    if (prAppWindowCreate(app, &desc, &w.window) != PrStatus_Ok) {
-        printError("draw_features: the window could not be created\n");
-        w.failed = true;
-        return false;
-    }
-    announce(w);
-    return true;
-}
-
-void appEvent(void*, PrApp*, const PrAppEvent*) {}
-
-void shutdown(void* context, PrApp*) {
-    closeDevice(*static_cast<Window*>(context));
-}
-
-} // namespace
-
-int main(int argc, char** argv) {
-    prCrashHandler();
-    static Window w;
-    // The device is created on the pool while the drawings load and the window opens.
-    w.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     w.compressCodec = prCompressCodecSetCreateDefault();
+    w.commands = prCommandRegistryCreate();
+    w.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    PrAppHostDesc host{
+        .app = app,
+        .name = "draw_features",
+        .commands = w.commands,
+        .net = w.net,
+        .compress = w.compressCodec,
+    };
+    w.host = prAppHostCreate(&host);
+    w.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     w.imageCodec = prImageCodecSetCreateDefault(w.compressCodec);
     requestDevice(w);
     w.drawings.append(allFeatures().span());
     w.drawings.append(workloadDrawings().span());
     w.drawings.append(limitDrawings().span());
-    for (uint32_t i = 0; argc > 1 && i < w.drawings.count(); ++i) {
-        if (prStringContains(w.drawings[i].name, argv[1])) {
+    for (uint32_t i = 0; w.word != nullptr && i < w.drawings.count(); ++i) {
+        if (prStringContains(w.drawings[i].name, w.word)) {
             w.drawing = i;
             break;
         }
@@ -259,16 +259,47 @@ int main(int argc, char** argv) {
     w.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     w.list = prDrawListCreate();
 
-    PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
-    prAppRun(app, {.context = &w, .start = start, .event = appEvent, .shutdown = shutdown});
-    prAppDestroy(app);
+    PrAppWindowDesc desc{
+        .title = "Prax Draw Features",
+        .extent = {1100, 828},
+        .handler = {.context = &w, .open = open, .frame = frame, .event = event},
+    };
+    if (prAppWindowCreate(app, &desc, &w.window) != PrStatus_Ok) {
+        printError("draw_features: the window could not be created\n");
+        prAppExit(app, 1);
+        return false;
+    }
+    prAppWindowSetCapture(w.window, capture, &w);
+    announce(w);
+    return true;
+}
 
-    prTaskPoolDestroy(w.pool);
-    prDrawGlyphDecoderDestroy(w.glyphDecoder);
-    prImageCodecSetDestroy(w.imageCodec);
-    prCompressCodecSetDestroy(w.compressCodec);
+void appEvent(void* context, PrApp*, const PrAppEvent* e) {
+    prAppHostEvent(static_cast<Window*>(context)->host, e);
+}
+
+// Frees what start composed, in reverse, whether or not it finished.
+void shutdown(void* context, PrApp*) {
+    Window& w = *static_cast<Window*>(context);
+    closeDevice(w);
+    prAppWindowDestroy(w.window);
     prDrawListRelease(w.list);
-    releaseDrawings();
     prTextShaperDestroy(w.shaper);
-    return w.failed ? 1 : 0;
+    releaseDrawings();
+    prImageCodecSetDestroy(w.imageCodec);
+    prTaskPoolDestroy(w.pool);
+    prAppHostDestroy(w.host);
+    prNetDestroy(w.net);
+    prCommandRegistryDestroy(w.commands);
+    prCompressCodecSetDestroy(w.compressCodec);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    prCrashHandler();
+    static Window w;
+    w.word = argc > 1 ? argv[1] : nullptr;
+    PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
+    return prAppRun(app, {.context = &w, .start = start, .event = appEvent, .shutdown = shutdown});
 }

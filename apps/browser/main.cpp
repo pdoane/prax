@@ -15,17 +15,20 @@
 // window asks for and the page sees, each layout job as it starts and ends, and how long the viewport's changes took to
 // settle, with the jobs that they took and those laid out at a replaced size.
 //
-// main() is the composition root. Each tab is a page (pr/html_page.h), the navigable that loads each document, with its
-// view (pr/html_view.h) and a compositor of its own. One script engine (pr/html_js.h) runs the scripts of every page,
-// on the agent that runs their event loop. The chrome is a layout tree of its own, which lib/ui and Studio Kit build
-// each frame (chrome.cpp). A frame presents the active tab's compositor, and renders the page's list into the page's
-// box and the chrome's list over the window, in one pass.
+// main() reads the arguments and runs the application, whose start composes the browser and whose shutdown frees it.
+// Each tab is a page (pr/html_page.h), the navigable that loads each document, with its view (pr/html_view.h) and a
+// compositor of its own. One script engine (pr/html_js.h) runs the scripts of every page, on the agent that runs their
+// event loop. The chrome is a layout tree of its own, which lib/ui and Studio Kit build each frame (chrome.cpp). A
+// frame presents the active tab's compositor, and renders the page's list into the page's box and the chrome's list
+// over the window, in one pass.
 
 #include "pr/app.h"
+#include "pr/app_host.h"
 #include "pr/app_select.h"
 #include "pr/assert.h"
 #include "pr/audio_select.h"
 #include "pr/callback.h"
+#include "pr/command.h"
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
 #include "pr/draw_list.h"
@@ -244,6 +247,49 @@ void closeChrome(Browser& b) {
     prTextShaperDestroy(b.chromeShaper);
 }
 
+// Composes the browser: the pool, on which the device is created while the browser opens what its pages share, the
+// registry of commands and the host that serves them over the browser's network, the chrome, and the window.
+bool start(void* context, PrApp* app) {
+    Browser& b = *static_cast<Browser*>(context);
+    b.app = app;
+    b.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
+    PrGpuDeviceOptions device = prGpuDeviceOptionsDefault();
+    device.pool = b.pool;
+    // The window draws nothing until the device is ready, and asks for no frame. The end of the creation asks for one.
+    device.ready = [](void* PR_NULLABLE context, PrGpuDevice*) {
+        browserWantFrame(*static_cast<Browser*>(context), frameCauseBit(FrameCause_Window));
+    };
+    device.readyContext = &b;
+    b.device = prGpuDeviceCreate(PrGpuBackend_Default, &device);
+    openShared(b);
+    b.commands = prCommandRegistryCreate();
+    PrAppHostDesc host{.app = app, .name = "browser", .commands = b.commands, .net = b.net, .compress = b.compress};
+    b.host = prAppHostCreate(&host);
+    openChrome(b);
+    return browserOpen(b, app);
+}
+
+void appEvent(void* context, PrApp* app, const PrAppEvent* e) {
+    Browser& b = *static_cast<Browser*>(context);
+    if (!prAppHostEvent(b.host, e))
+        browserEvent(b, app, e);
+}
+
+// Frees what start composed, in reverse. The device outlives what draws on it: the compositor's last frame and the
+// pages' lists hold its host textures.
+void shutdown(void* context, PrApp*) {
+    Browser& b = *static_cast<Browser*>(context);
+    browserClose(b);
+    closeChrome(b);
+    prAppHostDestroy(b.host);
+    prCommandRegistryDestroy(b.commands);
+    closeShared(b);
+    prGpuDeviceDestroy(b.device);
+    prTaskPoolDestroy(b.pool);
+    prFontSetDestroy(b.fonts);
+    prFontSystemDestroy(b.system);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -266,30 +312,9 @@ int main(int argc, char** argv) {
                 b.addresses.push(url);
         }
     }
-    // The device is created on the pool while the browser opens what its pages share.
-    b.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
-    PrGpuDeviceOptions device = prGpuDeviceOptionsDefault();
-    device.pool = b.pool;
-    // The window draws nothing until the device is ready, and asks for no frame. The end of the creation asks for one.
-    device.ready = [](void* PR_NULLABLE context, PrGpuDevice*) {
-        browserWantFrame(*static_cast<Browser*>(context), frameCauseBit(FrameCause_Window));
-    };
-    device.readyContext = &b;
-    b.device = prGpuDeviceCreate(PrGpuBackend_Default, &device);
-    openShared(b);
-    openChrome(b);
     // The chrome's menus and popups show in windows of their own, as a Desktop application's do.
     PrAppOptions options = prAppOptionsDefault();
     options.windowModel = PrAppWindowModel_Desktop;
     PrApp* app = prAppCreate(PrAppBackend_Default, &options);
-    prAppRun(app, browserHandler(b));
-    prAppDestroy(app);
-    // The device outlives what draws on it: the compositor's last frame and the pages' lists hold its host textures.
-    closeChrome(b);
-    closeShared(b);
-    prGpuDeviceDestroy(b.device);
-    prTaskPoolDestroy(b.pool);
-    prFontSetDestroy(b.fonts);
-    prFontSystemDestroy(b.system);
-    return b.failed ? 1 : 0;
+    return prAppRun(app, PrAppHandler{.context = &b, .start = start, .event = appEvent, .shutdown = shutdown});
 }

@@ -771,6 +771,7 @@ PrApp* prAppWin32Create(const PrAppOptions* options) {
     app->notificationPostFn = win32NotificationPost;
     app->openUrlFn = win32OpenUrl;
     app->cancelFn = win32DataCancel;
+    app->nowFn = [](const PrApp*) { return win32SecondsNow(); };
     app->dataRetainFn = win32DataRetain;
     app->dataReleaseFn = win32DataRelease;
     app->dataReadFn = win32DataRead;

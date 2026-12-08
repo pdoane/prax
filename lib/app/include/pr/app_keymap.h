@@ -70,9 +70,11 @@ typedef struct PrAppKeymap PrAppKeymap;
 PrAppKeymap* prAppKeymapCreate(void);
 void prAppKeymapDestroy(PrAppKeymap* PR_NULLABLE keymap);
 
-// Binds `chord` to the command `commandId` in `context`. A later binding of the same chord in the same context replaces
-// the earlier one, so that a user's bindings, made after the application's, win. The keymap copies the views.
-void prAppKeymapBind(PrAppKeymap* keymap, PrAppChord chord, PrStringView commandId, PrStringView context,
+// Binds the chord that `chord` spells (prAppChordParse) to the command `commandId` in `context`. A later binding of the
+// same chord in the same context replaces the earlier one, so that a user's bindings, made after the application's,
+// win. The keymap copies the views. Returns false, and binds nothing, if `chord` spells no chord, which bindings read
+// from data report.
+bool prAppKeymapBind(PrAppKeymap* keymap, PrStringView chord, PrStringView commandId, PrStringView context,
     PrAppKeyBindingKind kind);
 
 // Return the number of bindings, and the binding at `index`, in the order that they were made.

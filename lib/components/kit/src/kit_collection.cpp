@@ -560,7 +560,7 @@ PrLayoutNode listView(PrKit& kit, PrLayoutNode parent, PrUiKey key, uint32_t cou
             port = shape.place.height.value;
         else
             port = rowHeight * kUnmeasuredRows;
-        prUiRequestFrame(ui);
+        prUiRequestRound(ui, PrUiRoundTiming_ThisFrame);
     }
     // A grid's tiles fill rows of as many as fit at their width, and the view's rows are rows of tiles.
     uint32_t tiles = 1;

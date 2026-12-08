@@ -8,7 +8,10 @@
 // glyphs such as emoji, and the windows that the pages open (WindowHost). Each window has its own layout tree,
 // compositor, UI context, kit and presenter, and shows its menus and popups in separate platform windows.
 
+#include "pr/app.h"
+#include "pr/app_host.h"
 #include "pr/app_select.h"
+#include "pr/command.h"
 #include "pr/compress_select.h"
 #include "pr/construct.h"
 #include "pr/count_of.h"
@@ -33,6 +36,7 @@
 #include "pr/kit_window.h"
 #include "pr/layout_compositor.h"
 #include "pr/layout_tree.h"
+#include "pr/net_select.h"
 #include "pr/print.h"
 #include "pr/svg_glyph.h"
 #include "pr/task_select.h"
@@ -255,6 +259,9 @@ struct Composed final : Window {
 struct Example {
     Features features;
     PrApp* app = nullptr;
+    PrCommandRegistry* commands = nullptr;
+    PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
+    PrAppHost* host = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrCompressCodecSet* PR_NULLABLE compress = nullptr;
     PrImageCodecSet* PR_NULLABLE images = nullptr;
@@ -265,7 +272,6 @@ struct Example {
     PrDrawGlyphDecoder* glyphs = nullptr;
     Array<Composed*> windows;
     Gpu gpu;
-    bool failed = false;            // true if the run stopped on a failure
     bool stopping = false;
 };
 
@@ -280,8 +286,7 @@ Composed& composedOf(void* context) {
 // Prints `message` and stops the application with a failure.
 void fail(Example& x, PrStringView message) {
     printError("app_features: {}\n", message);
-    x.failed = true;
-    prAppStop(x.app);
+    prAppExit(x.app, 1);
 }
 
 // Detaches the texture cache from the device, destroys every window's presenter and the presenters of its portals'
@@ -432,15 +437,16 @@ void build(void* context, PrUi*, const PrUiRound*) {
 PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     Composed& w = composedOf(context);
     Example& x = *w.example;
+    // Until its device is ready, the window shows nothing of the application.
     if (w.closing || !openPresenter(x, w))
-        return PrAppOutput{};
+        return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     prDrawPresenterWait(w.presenter);
     beginWindowFrame(x, w, f->time);
     w.frame = *f;
     prKitSetStudioPalette(w.kit, f->preferences.colorScheme);
     w.chrome = prKitWindowFromAppFrame(f, window, w.decoration);
-    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f, 4);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(w.ui, &desc, build, &w);
     float ratio = f->display.pixelRatio;
     prDrawListClear(w.list);
@@ -483,9 +489,18 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
     reapWindows(x);
 }
 
-// Opens a window as `desc` describes (WindowHost::open), with its own layout tree, compositor, UI context and kit. The
-// context shows its portals in separate windows. A window with a backdrop is made transparent, so that the backdrop
-// shows through.
+// Captures a window's next frame through its presenter, or answers with no pixels before it has one.
+void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
+    Composed& w = composedOf(context);
+    if (w.presenter != nullptr)
+        prDrawPresenterRequestCapture(w.presenter, captured, capturedContext);
+    else
+        captured(capturedContext, PrPixelView{});
+}
+
+// Opens a window as `desc` describes (WindowHost::open), with its own layout tree, compositor, UI context and kit, and
+// captured through its presenter. The context shows its portals in separate windows. A window with a backdrop is made
+// transparent, so that the backdrop shows through.
 PrStatus openComposed(void* PR_NULLABLE context, const WindowDesc& desc, Window* PR_NULLABLE* PR_NONNULL out) {
     Example& x = exampleOf(context);
     *out = nullptr;
@@ -521,6 +536,7 @@ PrStatus openComposed(void* PR_NULLABLE context, const WindowDesc& desc, Window*
         destroy(w);
         return status;
     }
+    prAppWindowSetCapture(w->window, capture, w);
     prUiSetWindow(w->ui, w->window);
     x.windows.push(w);
     *out = w;
@@ -563,10 +579,22 @@ bool openControl(Example& x) {
     return true;
 }
 
-// Creates the pool, the texture cache, the codecs and the decoder of SVG and bitmap glyphs, the fonts, the shaper, and
-// the control window, whose first frame creates the GPU device.
-bool start(void* context, PrApp*) {
+// Creates the host, the pool, the texture cache, the codecs and the decoder of SVG and bitmap glyphs, the fonts, the
+// shaper, and the control window, whose first frame creates the GPU device.
+bool start(void* context, PrApp* app) {
     Example& x = exampleOf(context);
+    x.app = app;
+    x.compress = prCompressCodecSetCreateDefault();
+    x.commands = prCommandRegistryCreate();
+    x.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    PrAppHostDesc hostDesc{
+        .app = app,
+        .name = "app_features",
+        .commands = x.commands,
+        .net = x.net,
+        .compress = x.compress,
+    };
+    x.host = prAppHostCreate(&hostDesc);
     x.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     // If an image arrives after a frame was drawn without it, the cache wakes the application, and the Wake event
     // requests a frame of every window.
@@ -574,7 +602,6 @@ bool start(void* context, PrApp*) {
     texturesDesc.arrived = [](void* PR_NULLABLE context) { prAppWake(static_cast<PrApp*>(context)); };
     texturesDesc.arrivedContext = x.app;
     x.textures = prTextureCacheCreate(&texturesDesc);
-    x.compress = prCompressCodecSetCreateDefault();
     x.images = x.compress != nullptr ? prImageCodecSetCreateDefault(x.compress) : nullptr;
     x.glyphs = prSvgGlyphDecoderCreate(x.images, x.compress, x.textures);
     // The system's fonts, or the Standard14 bundle if the platform has no font system, as on the web.
@@ -585,7 +612,7 @@ bool start(void* context, PrApp*) {
         prFontSetSetSystem(x.fonts, x.system);
     } else if (prFontBundleInstall(x.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
         printError("app_features: the font bundles among its resources could not be installed\n");
-        x.failed = true;
+        prAppExit(x.app, 1);
         return false;
     }
     x.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
@@ -593,7 +620,7 @@ bool start(void* context, PrApp*) {
     x.features.host = WindowHost{.open = openComposed, .close = closeComposed, .context = &x};
     if (!openControl(x)) {
         printError("app_features: the control window could not be created\n");
-        x.failed = true;
+        prAppExit(x.app, 1);
         return false;
     }
     return true;
@@ -603,6 +630,8 @@ bool start(void* context, PrApp*) {
 // texture cache sends, requests a frame of every window. Then destroys the windows that the areas closed.
 void appEvent(void* context, PrApp*, const PrAppEvent* e) {
     Example& x = exampleOf(context);
+    if (prAppHostEvent(x.host, e))
+        return;
     Features& f = x.features;
     if (e->kind == PrAppEventKind_Wake) {
         for (Composed* w : x.windows) {
@@ -637,8 +666,11 @@ void shutdown(void* context, PrApp*) {
     prDrawGlyphDecoderDestroy(x.glyphs);
     prTextureCacheDestroy(x.textures);
     prImageCodecSetDestroy(x.images);
-    prCompressCodecSetDestroy(x.compress);
     prTaskPoolDestroy(x.pool);
+    prAppHostDestroy(x.host);
+    prCompressCodecSetDestroy(x.compress);
+    prNetDestroy(x.net);
+    prCommandRegistryDestroy(x.commands);
 }
 
 } // namespace
@@ -661,12 +693,10 @@ int main(int argc, char** argv) {
         if (argument == "--single-window")
             options.windowModel = PrAppWindowModel_Single;
     }
-    x.app = prAppCreate(PrAppBackend_Default, &options);
-    if (x.app == nullptr) {
+    PrApp* app = prAppCreate(PrAppBackend_Default, &options);
+    if (app == nullptr) {
         printError("app_features: the build has no platform application\n");
         return 1;
     }
-    prAppRun(x.app, PrAppHandler{.context = &x, .start = start, .event = appEvent, .shutdown = shutdown});
-    prAppDestroy(x.app);
-    return x.failed ? 1 : 0;
+    return prAppRun(app, PrAppHandler{.context = &x, .start = start, .event = appEvent, .shutdown = shutdown});
 }

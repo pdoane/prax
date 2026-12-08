@@ -51,10 +51,18 @@ typedef struct PrUiDesc {
     // in milliseconds, as the frames' times are in seconds. Its frames show the scrollbars as the context's input and
     // scrolls make them active.
     PrLayoutCompositor* compositor;
+
+    // The rounds that a frame runs at most to resolve the user's input, or 4 for 0 (prUiSetRoundLimit).
+    uint32_t roundLimit;
 } PrUiDesc;
 
 // Creates a context. The tree and the compositor must outlive the context.
 PrUi* prUiCreate(const PrUiDesc* desc);
+
+// Sets the rounds that a frame runs at most to resolve the user's input, or 4 for 0. A limit keeps the application
+// responsive under a burst of input: what is left waits for the next frame, a frame later. A frame that drains
+// (PrUiFrameDesc::drain) runs past it.
+void prUiSetRoundLimit(PrUi* ui, uint32_t limit);
 
 // Destroys the context and any input still queued, and closes the portals' windows. The context's window, its
 // application, and the renderer and display that the portals' windows present with (prUiSetRenderer) must still be
@@ -117,7 +125,11 @@ typedef struct PrUiFrameDesc {
     double time;                    // seconds, from the host's monotonic clock
     double delta;                   // seconds since the previous frame
     PrVec2 extent;                  // main viewport size in px, used for each round's layout
-    uint32_t maxRounds;             // upper limit on rounds in the frame; 0 means 1
+
+    // Whether the frame resolves everything that came before it, as a driver of the application that waits for its
+    // input to take effect needs (PrAppFrame::drain): it runs rounds past the round limit until no input is queued and
+    // no round is asked for, those that a later frame would run included.
+    bool drain;
 
     // The display that the frame is shown on, whose pixel ratio the tree lays out for, and the user's preferences. A
     // build reads them through prUiDisplay and prUiUserPreferences.
@@ -125,16 +137,19 @@ typedef struct PrUiFrameDesc {
     PrAppUserPreferences preferences;
 } PrUiFrameDesc;
 
-// Returns the parameters of a frame of a window's frame `frame`, in up to `maxRounds` rounds.
-PrUiFrameDesc prUiFrameDescFromAppFrame(const PrAppFrame* frame, uint32_t maxRounds);
+// Returns the parameters of a frame of a window's frame `frame`.
+PrUiFrameDesc prUiFrameDescFromAppFrame(const PrAppFrame* frame);
 
-// Runs a frame of up to `desc->maxRounds` rounds. Each round routes input, calls `build`, and lays out the tree.
+// Runs a frame of rounds, up to the round limit (prUiSetRoundLimit), or until it resolves everything if it drains. Each
+// round routes input, calls `build`, and lays out the tree.
 //
 // A round routes queued events in order and stops before an event that would make a query ambiguous: a second press or
 // release of the same button, or a second key press. After a round that routes a press, a release or a key press, the
 // next round routes nothing. This ensures the final tree of the frame reflects the state that the input produced. The
-// first round of a new context routes nothing, because there is no layout to hit test yet. Input left over when the
-// round limit is reached stays queued for the next frame.
+// first round of a new context routes nothing, because there is no layout to hit test yet. Rounds go on while input is
+// queued, while an activation or a round for this frame is asked for (prUiActivate, prUiRequestRound), and, if the
+// frame drains, while a round for the next frame is asked for. Input left over when the round limit is reached stays
+// queued for the next frame, and so do the rounds for the next frame.
 //
 // The frame ends by committing the tree's scene and scroll offsets to the context's compositor, whose frames the host
 // presents. If the portals show in windows of their own, the frame then updates the portals' windows. Returns the
@@ -158,8 +173,25 @@ void prUiDefer(PrUi* ui, PrUiDeferFn fn, void* PR_NULLABLE context);
 PrAppDisplay prUiDisplay(const PrUi* ui);
 PrAppUserPreferences prUiUserPreferences(const PrUi* ui);
 
-// Requests another frame, which prUiOutput reports until the next frame begins.
+// Requests another frame, which prUiOutput reports until the next frame begins: for what changes with time, or for a
+// change that the application made apart from a build. A build that changed what it shows asks for a round instead
+// (prUiRequestRound).
 void prUiRequestFrame(PrUi* ui);
+
+// When a round that a build asks for runs.
+enum {
+    // In this frame, within the round limit: for what shows this frame, as a result of the layout that the round asks
+    // for.
+    PrUiRoundTiming_ThisFrame,
+    // In the next frame, as what can lag a frame does: a menu that takes focus once it is laid out. A frame that drains
+    // runs it at once.
+    PrUiRoundTiming_NextFrame,
+};
+typedef uint8_t PrUiRoundTiming;
+
+// Asks for another round, so that a build sees what the layout of its round made of what it declared, at `timing`.
+// Outside a build, the request is for the next frame's rounds.
+void prUiRequestRound(PrUi* ui, PrUiRoundTiming timing);
 
 // Requests another frame for an animation on `node` that runs without input, such as a spinner's, if the node was shown
 // at the last layout (prLayoutNodeShownBounds) or has not been laid out yet. A node that is scrolled or clipped out of
@@ -407,11 +439,12 @@ void prUiTitleBarRegion(PrUi* ui, PrLayoutNode node, PrAppTitleBarRegionKind kin
 
 // Returns what the context reports to the window, which a frame handler returns or merges with its other views: the
 // cursor resolved in the last round, or the arrow if no node requested one, whether it wants another frame because a
-// tween is moving, a press is repeating, an activation is pending, input is still queued, or a frame was requested, the
-// caret of the text being edited, the title bar regions at the end of the last frame, and the answer to a drag of the
-// system. The output is the context's window's (prUiSetWindow). A caret in a portal's viewport names its window
-// (PrAppOutput::textInputWindow). The window of a portal shows the same cursor and answers drags the same way. The
-// regions are valid until the next frame. Call between frames.
+// tween or a smooth scroll is moving, a press is repeating, an activation is pending, input is still queued, a frame
+// was requested, or the last frame's rounds ran out before its layout settled, whether it is settling because of any of
+// the last four, which a later frame shows, the caret of the text being edited, the title bar regions at the end of the
+// last frame, and the answer to a drag of the system. The output is the context's window's (prUiSetWindow). A caret in
+// a portal's viewport names its window (PrAppOutput::textInputWindow). The window of a portal shows the same cursor and
+// answers drags the same way. The regions are valid until the next frame. Call between frames.
 PrAppOutput prUiOutput(const PrUi* ui);
 
 // Returns true if the node has captured the pointer with a press of `button`. Button 0 is the primary button.
@@ -447,7 +480,8 @@ uint32_t prUiPressRepeats(PrUi* ui, PrLayoutNode node, uint8_t button, double de
 // Space while it has focus, or by prUiActivate. A disabled node is never activated.
 bool prUiActivated(const PrUi* ui, PrLayoutNode node);
 
-// Marks a node to be activated in the next round, and requests a frame.
+// Marks a node to be activated in the next round: in this frame, for a build's activation, or else in the next frame,
+// which it requests.
 void prUiActivate(PrUi* ui, PrLayoutNode node);
 
 // The state of a pointer drag by a node that captured the pointer.

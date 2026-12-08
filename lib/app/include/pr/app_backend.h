@@ -51,6 +51,7 @@ struct PrApp {
     void (*stopFn)(PrApp* app);
     void (*wakeFn)(PrApp* app);
     void (*cancelFn)(PrApp* app, void* PR_NULLABLE context);
+    double (*nowFn)(const PrApp* app);
     void (*PR_NULLABLE setPresenceFn)(PrApp* app, PrAppPresence presence);
     PrAppWindowModel (*PR_NULLABLE windowModelFn)(const PrApp* app);
     void (*PR_NULLABLE setHiddenFn)(PrApp* app, bool hidden);
@@ -105,6 +106,12 @@ struct PrApp {
     void (*PR_NULLABLE hapticPlayFn)(PrApp* app, PrAppHaptic haptic);
 
     PrStatus (*windowCreateFn)(PrApp* app, const PrAppWindowDesc* desc, PrAppWindow* PR_NULLABLE* PR_NONNULL out);
+
+    // State of the public layer, which a backend allocates zeroed: the status that prAppRun returns, which prAppExit
+    // sets, and the observer of the application's windows (prAppSetWindowObserver).
+    int exitStatus;
+    bool observed;
+    PrAppWindowObserver observer;
 };
 
 // The function table of a window backend, placed at the start of the window's state. Each function implements the
@@ -158,6 +165,12 @@ struct PrAppWindow {
     void (*dragStartFn)(PrAppWindow* window, const PrAppDragDesc* desc);
     void (*PR_NULLABLE dragPromiseEndFn)(PrAppWindow* window, uint32_t index, PrStatus status);
     PrSurface (*surfaceFn)(const PrAppWindow* window);
+
+    // State of the public layer, which a backend allocates zeroed: the commands that act on the window
+    // (prAppWindowSetCommands), and how its frames are captured (prAppWindowSetCapture).
+    PrCommandRegistry* PR_NULLABLE commands;
+    PrAppWindowCaptureFn PR_NULLABLE captureFn;
+    void* PR_NULLABLE captureContext;
 };
 
 // The function table of a status item backend, placed at the start of the item's state.

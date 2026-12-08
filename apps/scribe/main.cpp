@@ -11,7 +11,9 @@
 // gap between frames, and how long input waited for the frame that took it, all in milliseconds.
 
 #include "pr/app.h"
+#include "pr/app_host.h"
 #include "pr/app_select.h"
+#include "pr/command.h"
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
 #include "pr/draw_display.h"
@@ -29,6 +31,7 @@
 #include "pr/kit_window.h"
 #include "pr/layout_compositor.h"
 #include "pr/layout_tree.h"
+#include "pr/net_select.h"
 #include "pr/print.h"
 #include "pr/string_view.h"
 #include "pr/svg_glyph.h"
@@ -75,6 +78,9 @@ struct ScribeApp {
     bool tracing = false;
 
     PrApp* app = nullptr;
+    PrCommandRegistry* commands = nullptr;
+    PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
+    PrAppHost* host = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrCompressCodecSet* PR_NULLABLE compress = nullptr;
@@ -94,7 +100,6 @@ struct ScribeApp {
     PrVec2 extent{};                // the viewport extent of the last frame, in px
     PrTimePerf lastFrame{};
     PrTimePerf firstEvent{};
-    bool failed = false;            // true if the run stopped on a failure
 };
 
 ScribeApp& appOf(void* context) {
@@ -104,8 +109,7 @@ ScribeApp& appOf(void* context) {
 // Prints `message` and stops the application with a failure.
 void fail(ScribeApp& r, PrStringView message) {
     printError("scribe: {}\n", message);
-    r.failed = true;
-    prAppStop(r.app);
+    prAppExit(r.app, 1);
 }
 
 // Detaches the texture cache from the device, then destroys the device and every object created on it.
@@ -195,8 +199,9 @@ void trace(const ScribeApp& r, PrTimePerf started, PrTimePerf waited, uint32_t r
 PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     ScribeApp& r = appOf(context);
     PrTimePerf started = prTimePerfNow();
+    // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(r))
-        return PrAppOutput{};
+        return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     prDrawPresenterWait(r.gpu.presenter);
     PrTimePerf waited = prTimePerfNow();
@@ -204,7 +209,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     prKitSetStudioPalette(r.kit, f->preferences.colorScheme);
     r.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
     r.extent = f->extent;
-    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f, 4);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     uint32_t rounds = prUiFrame(r.ui, &desc, build, &r);
     if (afterLayout(r.scribe))
         prUiRequestFrame(r.ui);
@@ -253,11 +258,26 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
     prAppWindowRequestFrame(window);
 }
 
-// Creates the pool, the texture cache, the codecs, the fonts and the glyph decoder, the layout tree, the compositor,
-// the UI context, the kit, and the editor in the monospace font. Opens the command line's documents and creates the
-// window, whose first frame creates the GPU device. Returns false if a document cannot be read.
-bool start(void* context, PrApp*) {
+// Captures the window's next frame through its presenter, or answers with no pixels before it has one.
+void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
+    PrDrawPresenter* presenter = static_cast<ScribeApp*>(context)->gpu.presenter;
+    if (presenter != nullptr)
+        prDrawPresenterRequestCapture(presenter, captured, capturedContext);
+    else
+        captured(capturedContext, PrPixelView{});
+}
+
+// Creates the host, the pool, the texture cache, the codecs, the fonts and the glyph decoder, the layout tree, the
+// compositor, the UI context, the kit, and the editor in the monospace font. Opens the command line's documents and
+// creates the window, whose first frame creates the GPU device. Returns false if a document cannot be read.
+bool start(void* context, PrApp* app) {
     ScribeApp& r = appOf(context);
+    r.app = app;
+    r.compress = prCompressCodecSetCreateDefault();
+    r.commands = prCommandRegistryCreate();
+    r.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    PrAppHostDesc hostDesc{.app = app, .name = "scribe", .commands = r.commands, .net = r.net, .compress = r.compress};
+    r.host = prAppHostCreate(&hostDesc);
     r.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     // If an image arrives after a frame was drawn without it, the cache wakes the application, and the Wake event
     // requests a frame.
@@ -266,7 +286,6 @@ bool start(void* context, PrApp*) {
     texturesDesc.arrivedContext = r.app;
     r.textures = prTextureCacheCreate(&texturesDesc);
     // The program decodes every format that Prax has.
-    r.compress = prCompressCodecSetCreateDefault();
     r.images = r.compress != nullptr ? prImageCodecSetCreateDefault(r.compress) : nullptr;
     // The text is set in Noto Sans Mono, and the terminal adds icons from Nerd Fonts. Everything else uses the system's
     // fonts.
@@ -274,7 +293,7 @@ bool start(void* context, PrApp*) {
     const PrFontBundle bundles[] = {PrFontBundle_NotoMono, PrFontBundle_NerdFontSymbols};
     if (prFontBundleInstall(r.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
         printError("scribe: the font bundles among its resources could not be installed\n");
-        r.failed = true;
+        prAppExit(r.app, 1);
         return false;
     }
     r.system = prFontSystemCreate(PrFontSystemBackend_Default);
@@ -303,6 +322,7 @@ bool start(void* context, PrApp*) {
     s.kit = r.kit;
     s.ui = r.ui;
     s.app = r.app;
+    s.commands = r.commands;
     openEditor(s);
     if (!r.debuggee.isEmpty())
         setDebuggee(s, r.debuggee);
@@ -312,7 +332,7 @@ bool start(void* context, PrApp*) {
     else if (!opened)
         printError("scribe: cannot read {}\n", r.path);
     if (!opened) {
-        r.failed = true;
+        prAppExit(r.app, 1);
         return false;
     }
     PrAppWindowDesc desc{
@@ -320,11 +340,12 @@ bool start(void* context, PrApp*) {
         .extent = {1200, 900},
         .handler = {.context = &r, .open = open, .frame = frame, .event = event},
     };
-    if (prAppWindowCreate(r.app, &desc, &r.window) != PrStatus_Ok) {
+    if (prAppWindowCreate(app, &desc, &r.window) != PrStatus_Ok) {
         printError("scribe: the window could not be created\n");
-        r.failed = true;
+        prAppExit(r.app, 1);
         return false;
     }
+    prAppWindowSetCapture(r.window, capture, &r);
     prUiSetWindow(r.ui, r.window);
     return true;
 }
@@ -333,6 +354,8 @@ bool start(void* context, PrApp*) {
 // requests a frame.
 void appEvent(void* context, PrApp*, const PrAppEvent* e) {
     ScribeApp& r = appOf(context);
+    if (prAppHostEvent(r.host, e))
+        return;
     handleEvent(r.scribe, *e);
     if (e->kind == PrAppEventKind_Wake && r.window != nullptr)
         prAppWindowRequestFrame(r.window);
@@ -359,8 +382,11 @@ void shutdown(void* context, PrApp*) {
     prFontSystemDestroy(r.system);
     prTextureCacheDestroy(r.textures);
     prImageCodecSetDestroy(r.images);
-    prCompressCodecSetDestroy(r.compress);
     prTaskPoolDestroy(r.pool);
+    prAppHostDestroy(r.host);
+    prCompressCodecSetDestroy(r.compress);
+    prNetDestroy(r.net);
+    prCommandRegistryDestroy(r.commands);
 }
 
 } // namespace
@@ -385,12 +411,10 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    r.app = prAppCreate(PrAppBackend_Default, nullptr);
-    if (r.app == nullptr) {
+    PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
+    if (app == nullptr) {
         printError("scribe: the build has no platform application\n");
         return 1;
     }
-    prAppRun(r.app, PrAppHandler{.context = &r, .start = start, .event = appEvent, .shutdown = shutdown});
-    prAppDestroy(r.app);
-    return r.failed ? 1 : 0;
+    return prAppRun(app, PrAppHandler{.context = &r, .start = start, .event = appEvent, .shutdown = shutdown});
 }

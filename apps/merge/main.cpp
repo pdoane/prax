@@ -26,6 +26,7 @@
 // result, so that the left side is theirs.
 
 #include "pr/app.h"
+#include "pr/app_host.h"
 #include "pr/app_keymap.h"
 #include "pr/app_select.h"
 #include "pr/assert.h"
@@ -52,6 +53,7 @@
 #include "pr/layout_compositor.h"
 #include "pr/layout_query.h"
 #include "pr/layout_tree.h"
+#include "pr/net_select.h"
 #include "pr/print.h"
 #include "pr/string.h"
 #include "pr/string_view.h"
@@ -103,6 +105,9 @@ struct MergeApp {
     Invocation invocation;
 
     PrApp* app = nullptr;
+    PrCommandRegistry* commands = nullptr;
+    PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
+    PrAppHost* host = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrCompressCodecSet* PR_NULLABLE compress = nullptr;
@@ -122,11 +127,9 @@ struct MergeApp {
     PrVec2 extent{};                            // the viewport extent of the last frame, in px
     PrTimePerf lastFrame{};
     PrTimePerf firstEvent{};
-    bool failed = false;                        // true if the run stopped on a failure
 
     PrTextFont* PR_NULLABLE font = nullptr;
     PrSyntaxRegistry* languages = nullptr;
-    PrCommandRegistry* commands = nullptr;
     PrAppKeymap* keymap = nullptr;
     PrTextEditor* PR_NULLABLE editor = nullptr;
     PrTextEditorDocument* result = nullptr;     // the result document of a merge, or null for a comparison
@@ -147,14 +150,19 @@ Menu menuOf(PrStringView title, const PrStringView (&items)[N]) {
     return Menu{title, Array<PrStringView>(items)};
 }
 
-// Adds one of the merge's own commands, bound to `chord` unless it is null.
-void addCommand(MergeApp& m, const char* id, const char* title, const char* chord, PrCommandRunFn run,
-        PrCommandStateFn state = nullptr) {
+// A default binding of a chord to a command, the merge's own or the application's.
+struct DefaultBinding {
+    const char* chord;
+    const char* command;
+};
+
+// The merge's default bindings, beside the editor's.
+constexpr DefaultBinding kBindings[] = {{"Cmd Enter", "merge.finish"}, {"Cmd Q", "app.quit"}};
+
+// Adds one of the merge's own commands.
+void addCommand(MergeApp& m, const char* id, const char* title, PrCommandRunFn run, PrCommandStateFn state = nullptr) {
     PrCommandDesc desc{.id = id, .title = title, .category = "Merge", .run = run, .state = state, .context = &m};
     prCommandRegistryAdd(m.commands, &desc);
-    PrAppChord parsed{};
-    if (chord != nullptr && prAppChordParse(chord, &parsed))
-        prAppKeymapBind(m.keymap, parsed, id, "", PrAppKeyBindingKind_Normal);
 }
 
 // Returns true if the merge's result marks no conflicts, as of the last frame.
@@ -165,7 +173,7 @@ bool resolved(const MergeApp& m) {
 
 // Makes the editor with the languages and the commands of the merge, and the menus.
 void openEditor(MergeApp& m) {
-    m.commands = prCommandRegistryCreate();
+    m.compress = prCompressCodecSetCreateDefault();
     m.keymap = prAppKeymapCreate();
     m.languages = prSyntaxRegistryCreateDefault();
     PrTextEditorDesc desc{
@@ -177,12 +185,13 @@ void openEditor(MergeApp& m) {
         .keymap = m.keymap,
     };
     m.editor = prTextEditorCreate(&desc);
-    addCommand(m, "app.quit", "Quit", "Cmd Q", [](void* c, PrCommandCall*) { prAppStop(appOf(c).app); });
-    addCommand(m, "merge.finish", "Save and Finish", "Cmd Enter", [](void* c, PrCommandCall*) {
+    addCommand(m, "merge.finish", "Save and Finish", [](void* c, PrCommandCall*) {
         MergeApp& app = appOf(c);
         if (resolved(app) && prTextEditorDocumentSave(app.result) == PrStatus_Ok)
             prAppStop(app.app);
     }, [](void* c) -> PrCommandStateFlags { return resolved(appOf(c)) ? 0 : PrCommandStateFlag_Disabled; });
+    for (const DefaultBinding& binding : kBindings)
+        prAppKeymapBind(m.keymap, binding.chord, binding.command, "", PrAppKeyBindingKind_Normal);
     m.menus.push(menuOf("File", {"file.save", "merge.finish", "", "app.quit"}));
     m.menus.push(menuOf("Edit", {
         "edit.undo", "edit.redo", "", "edit.cut", "edit.copy", "edit.paste", "", "edit.selectAll",
@@ -202,7 +211,6 @@ void closeEditor(MergeApp& m) {
     prTextEditorDestroy(m.editor);
     prSyntaxRegistryDestroy(m.languages);
     prAppKeymapDestroy(m.keymap);
-    prCommandRegistryDestroy(m.commands);
     m.editor = nullptr;
 }
 
@@ -319,8 +327,7 @@ bool afterLayout(MergeApp& m) {
 // Prints `message` and stops the application with a failure.
 void fail(MergeApp& m, PrStringView message) {
     printError("merge: {}\n", message);
-    m.failed = true;
-    prAppStop(m.app);
+    prAppExit(m.app, 1);
 }
 
 // Detaches the texture cache from the device, then destroys the device and every object created on it.
@@ -404,8 +411,9 @@ void trace(const MergeApp& m, PrTimePerf started, PrTimePerf waited, uint32_t ro
 PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     MergeApp& m = appOf(context);
     PrTimePerf started = prTimePerfNow();
+    // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(m))
-        return PrAppOutput{};
+        return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     prDrawPresenterWait(m.gpu.presenter);
     PrTimePerf waited = prTimePerfNow();
@@ -413,7 +421,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     prKitSetStudioPalette(m.kit, f->preferences.colorScheme);
     m.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
     m.extent = f->extent;
-    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f, 4);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     uint32_t rounds = prUiFrame(m.ui, &desc, build, &m);
     if (afterLayout(m))
         prUiRequestFrame(m.ui);
@@ -462,12 +470,26 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
     prAppWindowRequestFrame(window);
 }
 
-// Creates the pool, the texture cache, the codecs and the glyph decoder, the fonts, the layout tree, the compositor,
-// the UI context, the kit, and the editor in the monospace font. Opens the documents of the invocation and creates the
-// window, whose first frame creates the GPU device. Returns false if a file cannot be read or the result cannot be
-// written.
-bool start(void* context, PrApp*) {
+// Captures the window's next frame through its presenter, or answers with no pixels before it has one.
+void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
+    PrDrawPresenter* presenter = static_cast<MergeApp*>(context)->gpu.presenter;
+    if (presenter != nullptr)
+        prDrawPresenterRequestCapture(presenter, captured, capturedContext);
+    else
+        captured(capturedContext, PrPixelView{});
+}
+
+// Creates the host, the pool, the texture cache, the codecs and the glyph decoder, the fonts, the layout tree, the
+// compositor, the UI context, the kit, and the editor in the monospace font. Opens the documents of the invocation and
+// creates the window, whose first frame creates the GPU device. Returns false if a file cannot be read or the result
+// cannot be written.
+bool start(void* context, PrApp* app) {
     MergeApp& m = appOf(context);
+    m.app = app;
+    m.commands = prCommandRegistryCreate();
+    m.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    PrAppHostDesc hostDesc{.app = app, .name = "merge", .commands = m.commands, .net = m.net, .compress = m.compress};
+    m.host = prAppHostCreate(&hostDesc);
     m.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     // If an image arrives after a frame was drawn without it, the cache wakes the application, and the Wake event
     // requests a frame.
@@ -476,7 +498,6 @@ bool start(void* context, PrApp*) {
     texturesDesc.arrivedContext = m.app;
     m.textures = prTextureCacheCreate(&texturesDesc);
     // The program decodes every format that Prax has.
-    m.compress = prCompressCodecSetCreateDefault();
     m.images = m.compress != nullptr ? prImageCodecSetCreateDefault(m.compress) : nullptr;
     m.glyphs = prSvgGlyphDecoderCreate(m.images, m.compress, m.textures);
     // The text is set in Noto Sans Mono. Everything else uses the system's fonts.
@@ -484,7 +505,7 @@ bool start(void* context, PrApp*) {
     const PrFontBundle bundles[] = {PrFontBundle_NotoMono};
     if (prFontBundleInstall(m.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
         printError("merge: the font bundles among its resources could not be installed\n");
-        m.failed = true;
+        prAppExit(m.app, 1);
         return false;
     }
     m.system = prFontSystemCreate(PrFontSystemBackend_Default);
@@ -508,7 +529,7 @@ bool start(void* context, PrApp*) {
     m.font = prTextFontCreate(&font);
     openEditor(m);
     if (!openTask(m)) {
-        m.failed = true;
+        prAppExit(m.app, 1);
         return false;
     }
     PrStringView title = "Prax Merge: Compare";
@@ -519,11 +540,12 @@ bool start(void* context, PrApp*) {
         .extent = {1400, 900},
         .handler = {.context = &m, .open = open, .frame = frame, .event = event},
     };
-    if (prAppWindowCreate(m.app, &desc, &m.window) != PrStatus_Ok) {
+    if (prAppWindowCreate(app, &desc, &m.window) != PrStatus_Ok) {
         printError("merge: the window could not be created\n");
-        m.failed = true;
+        prAppExit(m.app, 1);
         return false;
     }
+    prAppWindowSetCapture(m.window, capture, &m);
     prUiSetWindow(m.ui, m.window);
     return true;
 }
@@ -532,14 +554,19 @@ bool start(void* context, PrApp*) {
 // callback send.
 void wake(void* context, PrApp*, const PrAppEvent* e) {
     MergeApp& m = appOf(context);
+    if (prAppHostEvent(m.host, e))
+        return;
     if (e->kind == PrAppEventKind_Wake && m.window != nullptr)
         prAppWindowRequestFrame(m.window);
 }
 
 // Destroys what start and the frames created, in reverse order of creation. The device goes first, because nothing else
-// holds its objects.
+// holds its objects. A merge whose result's file still marks conflicts, whatever the window held when it closed, ends
+// with a failure.
 void shutdown(void* context, PrApp*) {
     MergeApp& m = appOf(context);
+    if (m.invocation.task == Task_Merge && fileConflicts(m.invocation.result) != 0)
+        prAppExit(m.app, 1);
     closeGpu(m);
     if (m.editor != nullptr)
         closeEditor(m);
@@ -557,8 +584,11 @@ void shutdown(void* context, PrApp*) {
     prDrawGlyphDecoderDestroy(m.glyphs);
     prTextureCacheDestroy(m.textures);
     prImageCodecSetDestroy(m.images);
-    prCompressCodecSetDestroy(m.compress);
     prTaskPoolDestroy(m.pool);
+    prAppHostDestroy(m.host);
+    prCompressCodecSetDestroy(m.compress);
+    prNetDestroy(m.net);
+    prCommandRegistryDestroy(m.commands);
 }
 
 } // namespace
@@ -573,16 +603,10 @@ int main(int argc, char** argv) {
         printError("{}", kUsage);
         return 2;
     }
-    m.app = prAppCreate(PrAppBackend_Default, nullptr);
-    if (m.app == nullptr) {
+    PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
+    if (app == nullptr) {
         printError("merge: the build has no platform application\n");
         return 1;
     }
-    prAppRun(m.app, PrAppHandler{.context = &m, .start = start, .event = wake, .shutdown = shutdown});
-    prAppDestroy(m.app);
-    if (m.failed)
-        return 1;
-    // The result's file says how the merge ended, whatever the window held when it closed.
-    bool merging = m.invocation.task == Task_Merge;
-    return !merging || fileConflicts(m.invocation.result) == 0 ? 0 : 1;
+    return prAppRun(app, PrAppHandler{.context = &m, .start = start, .event = wake, .shutdown = shutdown});
 }

@@ -64,8 +64,9 @@ struct Scribe {
     String paletteQuery;
 };
 
-// Makes the editor with Scribe's languages, its language servers and its commands, over the kit, the ui and the font,
-// which the caller sets first.
+// Makes the editor with Scribe's languages, its language servers and its commands, over the kit, the ui, the font and
+// the registry that the commands go in, which the caller sets first. Quit is the application's app.quit, which Scribe
+// binds a key to and its menu shows.
 void openEditor(Scribe& s);
 
 // Opens the file at `path` as a document, which streams in over the frames that follow, or an empty document of no file
@@ -87,7 +88,8 @@ void openText(Scribe& s, PrStringView text, PrStringView name);
 // document that shows (prTextEditorDocumentWorkspace).
 void openTerminal(Scribe& s);
 
-// Frees the editor, its documents, the terminals and the commands. The font belongs to the caller, which created it.
+// Frees the editor, its documents and the terminals. The font and the registry belong to the caller, which created
+// them.
 void closeEditor(Scribe& s);
 
 // Declares a round of Scribe under `root`.

@@ -130,7 +130,7 @@ const Closer* PR_NULLABLE closerOf(PrKit& kit, PrLayoutNode node) {
     return kitContext<Closer>(kit, node, KitContext_Closer);
 }
 
-// Closes the floating widget that `closer` names, if any, and requests the frame that removes it.
+// Closes the floating widget that `closer` names, if any, and asks for the round that removes it.
 void close(PrKit& kit, const Closer* PR_NULLABLE closer) {
     if (closer == nullptr || closer->node == kPrLayoutNodeNone)
         return;
@@ -138,7 +138,7 @@ void close(PrKit& kit, const Closer* PR_NULLABLE closer) {
         contextOf(kit, closer->node).open = false;
     else
         openOf(kit, closer->node).open = false;
-    prUiRequestFrame(kit.ui);
+    prUiRequestRound(kit.ui, PrUiRoundTiming_NextFrame);
 }
 
 // An item that itemNode created, and whether it is disabled.
@@ -411,7 +411,7 @@ void holdKeyboard(PrKit& kit, PrLayoutNode menu) {
         if (laidOut(kit, menu))
             prUiFocusMove(kit.ui, menu, false);
         else
-            prUiRequestFrame(kit.ui);
+            prUiRequestRound(kit.ui, PrUiRoundTiming_NextFrame);
     } else if (down || up) {
         prUiFocusMove(kit.ui, menu, up);
     }
@@ -745,7 +745,7 @@ void prKitOpenContextMenu(PrKit* kit, PrLayoutNode host, PrVec2 at) {
     state.open = true;
     state.viewport = prUiNodeViewport(kit->ui, host);
     state.point = at;
-    prUiRequestFrame(kit->ui);
+    prUiRequestRound(kit->ui, PrUiRoundTiming_NextFrame);
 }
 
 void prKitCloseContextMenu(PrKit* kit, PrLayoutNode host) {
@@ -853,7 +853,7 @@ PrLayoutNode prKitModal(PrKit* kit, PrLayoutNode trigger, PrKitModal modal, PrKi
         if (laidOut(*kit, content))
             prUiFocusMove(ui, content, false);
         else
-            prUiRequestFrame(ui);
+            prUiRequestRound(ui, PrUiRoundTiming_NextFrame);
     }
     return content;
 }

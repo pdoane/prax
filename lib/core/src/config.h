@@ -244,7 +244,7 @@
 #define PR_PLATFORM_FILE_INFO(path, out) prCoreWindowsFileInfo(path, out)
 #define PR_PLATFORM_FILE_SAME(a, b) prCoreWindowsFileSame(a, b)
 #define PR_PLATFORM_FILE_EACH_ENTRY(path, fn, context) prCoreWindowsFileEachEntry(path, fn, context)
-#define PR_PLATFORM_FILE_WRITE(path, bytes) prCoreWindowsFileWrite(path, bytes)
+#define PR_PLATFORM_FILE_WRITE(path, bytes, owned) prCoreWindowsFileWrite(path, bytes, owned)
 #define PR_PLATFORM_FILE_REMOVE(path) prCoreWindowsFileRemove(path)
 #define PR_PLATFORM_FILE_CREATE_DIRECTORY(path) prCoreWindowsFileCreateDirectory(path)
 #define PR_PLATFORM_FILE_MOVE(from, to) prCoreWindowsFileMove(from, to)
@@ -261,7 +261,7 @@
 #define PR_PLATFORM_FILE_INFO(path, out) prCorePosixFileInfo(path, out)
 #define PR_PLATFORM_FILE_SAME(a, b) prCorePosixFileSame(a, b)
 #define PR_PLATFORM_FILE_EACH_ENTRY(path, fn, context) prCorePosixFileEachEntry(path, fn, context)
-#define PR_PLATFORM_FILE_WRITE(path, bytes) prCorePosixFileWrite(path, bytes)
+#define PR_PLATFORM_FILE_WRITE(path, bytes, owned) prCorePosixFileWrite(path, bytes, owned)
 #define PR_PLATFORM_FILE_REMOVE(path) prCorePosixFileRemove(path)
 #define PR_PLATFORM_FILE_CREATE_DIRECTORY(path) prCorePosixFileCreateDirectory(path)
 #define PR_PLATFORM_FILE_MOVE(from, to) prCorePosixFileMove(from, to)
@@ -325,11 +325,13 @@
 #define PR_PLATFORM_ENVIRONMENT_VARIABLE(name) prCoreWindowsEnvironmentVariable(name)
 #define PR_PLATFORM_ENVIRONMENT_SET_VARIABLE(name, value) prCoreWindowsEnvironmentSetVariable(name, value)
 #define PR_PLATFORM_ENVIRONMENT_HOST_NAME() prCoreWindowsEnvironmentHostName()
+#define PR_PLATFORM_ENVIRONMENT_PROCESS_ID() prCoreWindowsEnvironmentProcessId()
 #elif !defined(PR_PLATFORM_ENVIRONMENT_VARIABLE) && defined(PR_CORE_POSIX_TARGET)
 #include "pr/core_posix_environment.h"
 #define PR_PLATFORM_ENVIRONMENT_VARIABLE(name) prCorePosixEnvironmentVariable(name)
 #define PR_PLATFORM_ENVIRONMENT_SET_VARIABLE(name, value) prCorePosixEnvironmentSetVariable(name, value)
 #define PR_PLATFORM_ENVIRONMENT_HOST_NAME() prCorePosixEnvironmentHostName()
+#define PR_PLATFORM_ENVIRONMENT_PROCESS_ID() prCorePosixEnvironmentProcessId()
 #endif
 
 // The default resources, if the build binds none: the Apple family's on Apple's targets, the web's on the web, and

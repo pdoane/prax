@@ -294,6 +294,75 @@ using namespace pr_impl;
 struct PrCommandRegistry : CommandRegistry {};
 struct PrCommandCall : CommandCall {};
 
+void prCommandFieldWriteSchema(const PrCommandField* field, PrJsonWriter* writer) {
+    prJsonWriterBeginObject(writer);
+    prJsonWriterKey(writer, "type");
+    switch (field->kind) {
+        case PrCommandValueKind_Bool: prJsonWriterString(writer, "boolean"); break;
+        case PrCommandValueKind_Integer: prJsonWriterString(writer, "integer"); break;
+        case PrCommandValueKind_Number: prJsonWriterString(writer, "number"); break;
+        case PrCommandValueKind_String: prJsonWriterString(writer, "string"); break;
+        case PrCommandValueKind_Enum: prJsonWriterString(writer, "string"); break;
+        case PrCommandValueKind_Array: prJsonWriterString(writer, "array"); break;
+        default: prJsonWriterString(writer, "object"); break;
+    }
+    if (field->description.size != 0) {
+        prJsonWriterKey(writer, "description");
+        prJsonWriterString(writer, field->description);
+    }
+    if (field->kind == PrCommandValueKind_Enum) {
+        prJsonWriterKey(writer, "enum");
+        prJsonWriterBeginArray(writer);
+        for (uint32_t i = 0; i < field->valueCount; ++i)
+            prJsonWriterString(writer, field->values[i]);
+        prJsonWriterEndArray(writer);
+    }
+    if (field->kind == PrCommandValueKind_Array) {
+        prJsonWriterKey(writer, "items");
+        prCommandFieldWriteSchema(&field->fields[0], writer);
+    }
+    if (field->kind == PrCommandValueKind_Object && field->fieldCount != 0) {
+        prJsonWriterKey(writer, "properties");
+        prJsonWriterBeginObject(writer);
+        for (uint32_t i = 0; i < field->fieldCount; ++i) {
+            prJsonWriterKey(writer, field->fields[i].name);
+            prCommandFieldWriteSchema(&field->fields[i], writer);
+        }
+        prJsonWriterEndObject(writer);
+        bool anyRequired = false;
+        for (uint32_t i = 0; i < field->fieldCount; ++i)
+            anyRequired = anyRequired || field->fields[i].required;
+        if (anyRequired) {
+            prJsonWriterKey(writer, "required");
+            prJsonWriterBeginArray(writer);
+            for (uint32_t i = 0; i < field->fieldCount; ++i) {
+                if (field->fields[i].required)
+                    prJsonWriterString(writer, field->fields[i].name);
+            }
+            prJsonWriterEndArray(writer);
+        }
+        prJsonWriterKey(writer, "additionalProperties");
+        prJsonWriterBool(writer, false);
+    }
+    prJsonWriterEndObject(writer);
+}
+
+void prCommandFieldsWriteSchema(const PrCommandField* PR_NULLABLE fields, uint32_t count, PrJsonWriter* writer) {
+    PR_ASSERT(fields != nullptr || count == 0);
+    if (count == 0) {
+        // An object that takes no members, as a command with no parameters takes.
+        prJsonWriterBeginObject(writer);
+        prJsonWriterKey(writer, "type");
+        prJsonWriterString(writer, "object");
+        prJsonWriterKey(writer, "additionalProperties");
+        prJsonWriterBool(writer, false);
+        prJsonWriterEndObject(writer);
+        return;
+    }
+    PrCommandField object{.kind = PrCommandValueKind_Object, .fields = fields, .fieldCount = count};
+    prCommandFieldWriteSchema(&object, writer);
+}
+
 PrCommandRegistry* prCommandRegistryCreate(void) {
     return allocZeroed<PrCommandRegistry>();
 }

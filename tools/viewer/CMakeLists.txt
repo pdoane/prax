@@ -54,6 +54,7 @@ if (APPLE OR WIN32)
     target_link_libraries(viewer PRIVATE prax::text_select)
     target_link_libraries(viewer PRIVATE prax::webview_select)
     target_link_libraries(viewer PRIVATE prax::draw_fragment)
+    target_link_libraries(viewer PRIVATE prax::app_host prax::command prax::net_select)
 
     # The tests of the viewer's own logic.
     add_executable(viewer_tests tests/test_source_html.cpp tests/test_zoom.cpp)

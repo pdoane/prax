@@ -84,14 +84,8 @@ void hostEvent(Host& host, const PrAppEvent& event) {
 void hostFrame(Host& host, double time, double delta, PrVec2 extent, const PrAppDisplay& display,
         const PrAppUserPreferences& preferences, uint32_t rounds) {
     host.display = display;
-    PrUiFrameDesc desc{
-        .time = time,
-        .delta = delta,
-        .extent = extent,
-        .maxRounds = rounds,
-        .display = display,
-        .preferences = preferences,
-    };
+    PrUiFrameDesc desc{.time = time, .delta = delta, .extent = extent, .display = display, .preferences = preferences};
+    prUiSetRoundLimit(host.ui, rounds);
     if (!host.attached && host.attach != nullptr)
         host.attach(host.context, host);
     host.attached = true;

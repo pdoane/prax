@@ -28,16 +28,13 @@ struct CommandContext {
 typedef void (*RunFn)(Shell& shell, PrCommandCall* call);
 typedef PrCommandStateFlags (*StateFn)(Shell& shell);
 
-// A command of the table, and the chord that binds it, if any, in its context.
+// A command of the table.
 struct CommandSpec {
     const char* id;
     const char* title;
     const char* category;
     RunFn run;
     StateFn PR_NULLABLE state = nullptr;
-    const char* chord = nullptr;
-    PrStringView context = "";
-    PrAppKeyBindingKind kind = PrAppKeyBindingKind_Normal;
     const PrCommandField* PR_NULLABLE params = nullptr;
     uint32_t paramCount = 0;
     const PrCommandField* PR_NULLABLE result = nullptr;
@@ -313,7 +310,6 @@ constexpr CommandSpec kSpecs[] = {
         .category = "Run",
         .run = [](Shell& s, PrCommandCall*) { generate(*s.state); },
         .state = whenConnected,
-        .chord = "Cmd Enter",
     },
     {
         .id = "alchemy.interrupt",
@@ -321,14 +317,12 @@ constexpr CommandSpec kSpecs[] = {
         .category = "Run",
         .run = [](Shell& s, PrCommandCall*) { interruptRun(*s.state); },
         .state = [](Shell& s) { return disabledUnless(runsInFlight(*s.state) != 0); },
-        .chord = "Cmd .",
     },
     {
         .id = "alchemy.connect",
         .title = "Connect to the Server",
         .category = "Server",
         .run = [](Shell& s, PrCommandCall*) { connectServer(*s.state); },
-        .chord = "Cmd Shift C",
     },
     {
         .id = "alchemy.disconnect",
@@ -343,7 +337,6 @@ constexpr CommandSpec kSpecs[] = {
         .category = "Mode",
         .run = [](Shell& s, PrCommandCall*) { setMode(s, OperationMode_Generate); },
         .state = [](Shell& s) { return checkedIf(s.state->mode == OperationMode_Generate); },
-        .chord = "Cmd 1",
     },
     {
         .id = "alchemy.mode.upscale",
@@ -351,7 +344,6 @@ constexpr CommandSpec kSpecs[] = {
         .category = "Mode",
         .run = [](Shell& s, PrCommandCall*) { setMode(s, OperationMode_Upscale); },
         .state = [](Shell& s) { return checkedIf(s.state->mode == OperationMode_Upscale); },
-        .chord = "Cmd 2",
     },
     {
         .id = "alchemy.mode.outpaint",
@@ -359,7 +351,6 @@ constexpr CommandSpec kSpecs[] = {
         .category = "Mode",
         .run = [](Shell& s, PrCommandCall*) { setMode(s, OperationMode_Outpaint); },
         .state = [](Shell& s) { return checkedIf(s.state->mode == OperationMode_Outpaint); },
-        .chord = "Cmd 3",
     },
     {
         .id = "alchemy.mode.detail",
@@ -367,7 +358,6 @@ constexpr CommandSpec kSpecs[] = {
         .category = "Mode",
         .run = [](Shell& s, PrCommandCall*) { setMode(s, OperationMode_Detail); },
         .state = [](Shell& s) { return checkedIf(s.state->mode == OperationMode_Detail); },
-        .chord = "Cmd 4",
     },
 
     // Parameters.
@@ -405,8 +395,6 @@ constexpr CommandSpec kSpecs[] = {
         .title = "Increase Attention",
         .category = "Prompt",
         .run = [](Shell& s, PrCommandCall*) { adjustWeight(s, 1); },
-        .chord = "Cmd Alt Up",
-        .context = kContextParameters,
         .flags = PrCommandFlag_Hidden,
     },
     {
@@ -414,8 +402,6 @@ constexpr CommandSpec kSpecs[] = {
         .title = "Decrease Attention",
         .category = "Prompt",
         .run = [](Shell& s, PrCommandCall*) { adjustWeight(s, -1); },
-        .chord = "Cmd Alt Down",
-        .context = kContextParameters,
         .flags = PrCommandFlag_Hidden,
     },
     {
@@ -460,7 +446,6 @@ constexpr CommandSpec kSpecs[] = {
         .category = "Image",
         .run = [](Shell& s, PrCommandCall*) { historyBack(*s.state); },
         .state = [](Shell& s) { return disabledUnless(canGoBack(*s.state)); },
-        .chord = "Cmd [",
     },
     {
         .id = "alchemy.forward",
@@ -468,23 +453,18 @@ constexpr CommandSpec kSpecs[] = {
         .category = "Image",
         .run = [](Shell& s, PrCommandCall*) { historyForward(*s.state); },
         .state = [](Shell& s) { return disabledUnless(canGoForward(*s.state)); },
-        .chord = "Cmd ]",
     },
     {
         .id = "alchemy.previousImage",
         .title = "Previous Image",
         .category = "Image",
         .run = [](Shell& s, PrCommandCall*) { galleryStep(s.state->gallery, -1); },
-        .chord = "Left",
-        .context = kContextGallery,
     },
     {
         .id = "alchemy.nextImage",
         .title = "Next Image",
         .category = "Image",
         .run = [](Shell& s, PrCommandCall*) { galleryStep(s.state->gallery, 1); },
-        .chord = "Right",
-        .context = kContextGallery,
     },
     {
         .id = "alchemy.useAsSource",
@@ -538,8 +518,6 @@ constexpr CommandSpec kSpecs[] = {
         .category = "Image",
         .run = [](Shell& s, PrCommandCall*) { copyImage(s); },
         .state = whenSelected,
-        .chord = "Cmd C",
-        .context = kContextGallery,
     },
     {
         .id = "alchemy.importImage",
@@ -552,8 +530,6 @@ constexpr CommandSpec kSpecs[] = {
         .title = "Paste Image...",
         .category = "Image",
         .run = [](Shell& s, PrCommandCall*) { pasteImage(s); },
-        .chord = "Cmd V",
-        .context = kContextGallery,
     },
     {
         .id = "alchemy.revealSource",
@@ -573,8 +549,6 @@ constexpr CommandSpec kSpecs[] = {
         .category = "Image",
         .run = [](Shell& s, PrCommandCall*) { requestDelete(*s.state); },
         .state = whenSelected,
-        .chord = "Cmd Backspace",
-        .kind = PrAppKeyBindingKind_Override,
     },
     {
         .id = "alchemy.rescan",
@@ -599,7 +573,6 @@ constexpr CommandSpec kSpecs[] = {
         .category = "View",
         .run = [](Shell& s, PrCommandCall*) { s.state->showInfo = !s.state->showInfo; },
         .state = [](Shell& s) { return checkedIf(s.state->showInfo); },
-        .chord = "I",
     },
     {
         .id = "alchemy.togglePreview",
@@ -607,7 +580,6 @@ constexpr CommandSpec kSpecs[] = {
         .category = "View",
         .run = [](Shell& s, PrCommandCall*) { s.state->showPreview = !s.state->showPreview; },
         .state = [](Shell& s) { return checkedIf(s.state->showPreview); },
-        .chord = "P",
     },
     {
         .id = "view.fullscreen",
@@ -617,29 +589,52 @@ constexpr CommandSpec kSpecs[] = {
         .state = [](Shell& s) {
             return checkedIf(s.window != nullptr && prAppWindowState(s.window) == PrAppWindowState_Fullscreen);
         },
-        .chord = kFullscreenChord,
     },
     {
         .id = "view.palette",
         .title = "Command Palette...",
         .category = "View",
         .run = [](Shell& s, PrCommandCall*) { s.paletteRequested = true; },
-        .chord = "Cmd Shift P",
         .flags = PrCommandFlag_Hidden,
-    },
-    {
-        .id = "app.quit",
-        .title = "Quit",
-        .category = "App",
-        .run = [](Shell& s, PrCommandCall*) {
-            if (s.app != nullptr)
-                prAppStop(s.app);
-        },
-        .chord = "Cmd Q",
     },
 };
 
 constexpr size_t kSpecCount = countOf(kSpecs);
+
+// A default binding of a chord to a command, the shell's own or the application's, in a context.
+struct DefaultBinding {
+    const char* chord;
+    const char* command;
+    PrStringView context;
+    PrAppKeyBindingKind kind = PrAppKeyBindingKind_Normal;
+};
+
+// The shell's default bindings.
+constexpr DefaultBinding kBindings[] = {
+    {"Cmd Enter", "alchemy.generate", ""},
+    {"Cmd .", "alchemy.interrupt", ""},
+    {"Cmd Shift C", "alchemy.connect", ""},
+    {"Cmd 1", "alchemy.mode.generate", ""},
+    {"Cmd 2", "alchemy.mode.upscale", ""},
+    {"Cmd 3", "alchemy.mode.outpaint", ""},
+    {"Cmd 4", "alchemy.mode.detail", ""},
+    {"Cmd Alt Up", "alchemy.increaseWeight", kContextParameters},
+    {"Cmd Alt Down", "alchemy.decreaseWeight", kContextParameters},
+    {"Cmd [", "alchemy.back", ""},
+    {"Cmd ]", "alchemy.forward", ""},
+    {"Left", "alchemy.previousImage", kContextGallery},
+    {"Right", "alchemy.nextImage", kContextGallery},
+    {"Cmd C", "alchemy.copyImage", kContextGallery},
+    {"Cmd V", "alchemy.pasteImage", kContextGallery},
+    {"Cmd Backspace", "alchemy.deleteImage", "", PrAppKeyBindingKind_Override},
+    {"I", "alchemy.toggleInfo", ""},
+    {"P", "alchemy.togglePreview", ""},
+    {kFullscreenChord, "view.fullscreen", ""},
+    {"Cmd Shift P", "view.palette", ""},
+    // The dialog of an import takes the same paste as the gallery.
+    {"Cmd V", "alchemy.pasteImage", kContextImport},
+    {"Cmd Q", "app.quit", ""},
+};
 
 void runBinding(void* PR_NULLABLE context, PrCommandCall* call) {
     const CommandContext* binding = static_cast<const CommandContext*>(context);
@@ -653,9 +648,9 @@ PrCommandStateFlags stateBinding(void* PR_NULLABLE context) {
 
 } // namespace
 
-Commands* commandsCreate(Shell* shell) {
+Commands* commandsCreate(Shell* shell, PrCommandRegistry* registry) {
     CommandContext* contexts = new CommandContext[kSpecCount];
-    Commands* commands = new Commands{prCommandRegistryCreate(), prAppKeymapCreate(), shell, contexts};
+    Commands* commands = new Commands{registry, prAppKeymapCreate(), shell, contexts};
     for (size_t i = 0; i < kSpecCount; ++i) {
         const CommandSpec& spec = kSpecs[i];
         contexts[i] = CommandContext{shell, &spec};
@@ -673,14 +668,9 @@ Commands* commandsCreate(Shell* shell) {
             .context = &contexts[i],
         };
         prCommandRegistryAdd(commands->registry, &desc);
-        PrAppChord chord{};
-        if (spec.chord != nullptr && prAppChordParse(spec.chord, &chord))
-            prAppKeymapBind(commands->keymap, chord, spec.id, spec.context, spec.kind);
     }
-    // The dialog of an import takes the same paste as the gallery.
-    PrAppChord paste{};
-    if (prAppChordParse("Cmd V", &paste))
-        prAppKeymapBind(commands->keymap, paste, "alchemy.pasteImage", kContextImport, PrAppKeyBindingKind_Normal);
+    for (const DefaultBinding& binding : kBindings)
+        prAppKeymapBind(commands->keymap, binding.chord, binding.command, binding.context, binding.kind);
     return commands;
 }
 
@@ -688,7 +678,8 @@ void commandsDestroy(Commands* PR_NULLABLE commands) {
     if (commands == nullptr)
         return;
     prAppKeymapDestroy(commands->keymap);
-    prCommandRegistryDestroy(commands->registry);
+    for (size_t i = 0; i < kSpecCount; ++i)
+        prCommandRegistryRemove(commands->registry, kSpecs[i].id);
     delete[] commands->contexts;
     delete commands;
 }

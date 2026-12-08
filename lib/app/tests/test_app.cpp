@@ -18,6 +18,7 @@ struct FakeWindow : PrAppWindow {
     Array<String>* calls;
     PrApp* app;
     bool active;
+    PrAppWindowHandler handler;     // the handler that the window was created with
 };
 
 // An application whose run calls the handler's start, event and shutdown once each, and which records the calls made to
@@ -80,15 +81,17 @@ void createFake(FakeApp& fake) {
         }
     };
     fake.cancelFn = [](PrApp* app, void* PR_NULLABLE) { fakeOf(app).calls.push("cancel"); };
+    fake.nowFn = [](const PrApp*) { return 0.0; };
     fake.dataWriteFn = [](PrApp* app, PrAppDataSource, const PrAppDataContent* content) -> PrStatus {
         fakeOf(app).calls.push(format("write {}", content->text));
         return PrStatus_Ok;
     };
-    fake.windowCreateFn = [](PrApp* app, const PrAppWindowDesc*, PrAppWindow** out) -> PrStatus {
+    fake.windowCreateFn = [](PrApp* app, const PrAppWindowDesc* desc, PrAppWindow** out) -> PrStatus {
         FakeApp& fake = fakeOf(app);
         *out = nullptr;
         if (!fake.running)
             return PrStatus_InvalidState;
+        fake.window.handler = desc->handler;
         *out = &fake.window;
         return PrStatus_Ok;
     };
@@ -132,7 +135,7 @@ TEST_CASE("a run passes the handler to the backend, and a window created during 
         Array<String> seen;
         PrAppWindow* window = nullptr;
     } run;
-    prAppRun(&fake, {
+    int status = prAppRun(&fake, {
         .context = &run,
         .start = [](void* context, PrApp* app) {
             Run& r = *static_cast<Run*>(context);
@@ -150,6 +153,107 @@ TEST_CASE("a run passes the handler to the backend, and a window created during 
     });
     CHECK(run.seen == Array<String>({"start", "wake", "shutdown"}));
     CHECK(run.window == &fake.window);
+    // The run frees the application once it stops, and returns 0 when nothing set another status.
+    CHECK(status == 0);
+    CHECK(fake.calls.last() == "destroy");
+}
+
+TEST_CASE("an observer stands between each window and its handler, and sees the window created and destroyed") {
+    FakeApp fake{};
+    createFake(fake);
+    struct Run {
+        Array<String> seen;
+        PrAppWindowHandler inner;
+        PrAppWindow* window = nullptr;
+    } run;
+    prAppRun(&fake, {
+        .context = &run,
+        .start = [](void* PR_NULLABLE context, PrApp* app) {
+            Run& r = *static_cast<Run*>(context);
+            PrAppWindowObserver observer{
+                .context = &r,
+                .wrap = [](void* PR_NULLABLE context, PrAppWindowHandler handler) {
+                    Run& r = *static_cast<Run*>(context);
+                    r.seen.push("wrap");
+                    r.inner = handler;
+                    return PrAppWindowHandler{
+                        .context = &r,
+                        .open = [](void* PR_NULLABLE context, PrAppWindow* window, const PrAppFrame* frame) {
+                            Run& r = *static_cast<Run*>(context);
+                            r.seen.push("observed open");
+                            return r.inner.open(r.inner.context, window, frame);
+                        },
+                        .frame = [](void* PR_NULLABLE, PrAppWindow*, const PrAppFrame*) { return PrAppOutput{}; },
+                        .event = [](void* PR_NULLABLE, PrAppWindow*, const PrAppEvent*) {},
+                    };
+                },
+                .created = [](void* PR_NULLABLE context, PrAppWindowHandler wrapped, PrAppWindow* PR_NULLABLE window) {
+                    Run& r = *static_cast<Run*>(context);
+                    r.seen.push(window != nullptr && wrapped.context == &r ? "created" : "failed");
+                },
+                .destroyed = [](void* PR_NULLABLE context, PrAppWindow*) {
+                    static_cast<Run*>(context)->seen.push("destroyed");
+                },
+            };
+            prAppSetWindowObserver(app, &observer);
+            PrAppWindowDesc desc{
+                .title = "Window",
+                .handler = {
+                    .context = &r,
+                    .open = [](void* PR_NULLABLE context, PrAppWindow*, const PrAppFrame*) {
+                        static_cast<Run*>(context)->seen.push("open");
+                        return true;
+                    },
+                    .frame = [](void* PR_NULLABLE, PrAppWindow*, const PrAppFrame*) { return PrAppOutput{}; },
+                    .event = [](void* PR_NULLABLE, PrAppWindow*, const PrAppEvent*) {},
+                },
+            };
+            REQUIRE(prAppWindowCreate(app, &desc, &r.window) == PrStatus_Ok);
+            // The backend calls the handler that the observer returned, which calls the window's own.
+            FakeWindow& window = windowOf(r.window);
+            PrAppFrame frame{};
+            CHECK(window.handler.open(window.handler.context, r.window, &frame));
+            prAppWindowDestroy(r.window);
+            prAppSetWindowObserver(app, nullptr);
+            return false;
+        },
+        .event = [](void* PR_NULLABLE, PrApp*, const PrAppEvent*) {},
+        .shutdown = [](void* PR_NULLABLE, PrApp*) {},
+    });
+    CHECK(run.seen == Array<String>({"wrap", "created", "observed open", "open", "destroyed"}));
+}
+
+TEST_CASE("a window's frames are captured through what presents into it, once that is set") {
+    FakeApp fake{};
+    createFake(fake);
+    createFakeWindow(fake);
+    PrAppWindow* window = &fake.window;
+    auto captured = [](void* PR_NULLABLE context, PrPixelView rgba) { *static_cast<PrUVec2*>(context) = rgba.extent; };
+    PrUVec2 extent{};
+    CHECK_FALSE(prAppWindowRequestCapture(window, captured, &extent));
+    uint8_t pixel[4] = {1, 2, 3, 4};
+    prAppWindowSetCapture(window, [](void* PR_NULLABLE context, PrAppCapturedFn done, void* PR_NULLABLE doneContext) {
+        done(doneContext, PrPixelView{static_cast<const uint8_t*>(context), 4, {1, 1}});
+    }, pixel);
+    CHECK(prAppWindowRequestCapture(window, captured, &extent));
+    CHECK(extent == PrUVec2{1, 1});
+    prAppWindowSetCapture(window, nullptr, nullptr);
+    CHECK_FALSE(prAppWindowRequestCapture(window, captured, &extent));
+}
+
+TEST_CASE("an application that exits with a status stops, and its run returns the status") {
+    FakeApp fake{};
+    createFake(fake);
+    int status = prAppRun(&fake, {
+        .start = [](void* PR_NULLABLE, PrApp* app) {
+            prAppExit(app, 3);
+            return false;
+        },
+        .event = [](void* PR_NULLABLE, PrApp*, const PrAppEvent*) {},
+        .shutdown = [](void* PR_NULLABLE, PrApp*) {},
+    });
+    CHECK(status == 3);
+    CHECK(fake.calls == Array<String>({"run", "stop", "destroy"}));
 }
 
 TEST_CASE("the default options make a no-activate application when PR_APP_NO_ACTIVATE is 1") {

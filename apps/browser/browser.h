@@ -14,6 +14,7 @@
 #pragma once
 
 #include "pr/app.h"
+#include "pr/app_host.h"
 #include "pr/app_keymap.h"
 #include "pr/array.h"
 #include "pr/atomic.h"
@@ -274,12 +275,11 @@ struct Browser {
     PrVec2 pointer{};
     uint32_t pageButtons = 0;
 
-    bool failed = false;                    // true if the run stopped on a failure
-
     // What the window's thread presents with. The main window renders the compositor's list through `presenter`, and
     // each portal window of the chrome renders through a presenter of its own, which the UI context creates
     // (prUiSetRenderer).
     PrApp* PR_NULLABLE app = nullptr;
+    PrAppHost* PR_NULLABLE host = nullptr;          // serves the commands to automation
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrGpuDevice* PR_NULLABLE device = nullptr;
@@ -380,8 +380,17 @@ void browserPresent(Browser& b, const PrDrawList* list, PrColor16 canvas);
 // window's frame shows on (PrLayoutTargetFn).
 PrAffine2 browserTarget(const Browser& b);
 
-// Returns the handler that runs the browser's window (prAppRun), with `b` as its context.
-PrAppHandler browserHandler(Browser& b);
+// Opens the browser's window once what it shares is open, as the application's start does. The window renders once the
+// device is ready, and its close stops the application. Returns false, having stopped the application with a failure,
+// if the window cannot be created.
+bool browserOpen(Browser& b, PrApp* app);
+
+// Handles an event of the application, as the application's handler does.
+void browserEvent(Browser& b, PrApp* app, const PrAppEvent* e);
+
+// Closes the tabs, the window's portals and what the window renders with, as the application's shutdown does before it
+// frees what the browser shares.
+void browserClose(Browser& b);
 
 } // namespace browser
 

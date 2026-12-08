@@ -334,7 +334,7 @@ bool prCorePosixFileEachEntry(PrStringView path, PrFileEntryFn fn, void* PR_NULL
     return true;
 }
 
-bool prCorePosixFileWrite(PrStringView path, PrByteView bytes) {
+bool prCorePosixFileWrite(PrStringView path, PrByteView bytes, bool owned) {
     // The bytes go to a file in the same directory, which takes the path's name once it is complete.
     size_t capacity = path.size + 64;
     char* temporary = static_cast<char*>(malloc(capacity));
@@ -349,7 +349,7 @@ bool prCorePosixFileWrite(PrStringView path, PrByteView bytes) {
     bool written = false;
     int fd = mkstemp(temporary);
     if (fd >= 0) {
-        fchmod(fd, 0644);
+        fchmod(fd, owned ? 0600 : 0644);
         written = true;
         size_t done = 0;
         while (done < bytes.size) {

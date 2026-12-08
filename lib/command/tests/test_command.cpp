@@ -363,3 +363,20 @@ TEST_CASE("a palette's query matches each of its words in a title or a category"
     CHECK(prCommandMatches("view zoom", "Zoom In", "View"));
     CHECK_FALSE(prCommandMatches("open save", "Open File", ""));
 }
+
+TEST_CASE("a command's parameters are written as JSON Schema") {
+    PrJsonWriter* writer = prJsonWriterCreate();
+    prCommandFieldsWriteSchema(kParams, countOf(kParams), writer);
+    CHECK(prJsonWriterText(writer) ==
+        R"({"type":"object","properties":{)"
+        R"("name":{"type":"string","description":"who to greet"},)"
+        R"("count":{"type":"integer"},)"
+        R"("loud":{"type":"boolean"},)"
+        R"("options":{"type":"object","properties":{"mode":{"type":"string","enum":["fast","slow"]},)"
+        R"("tags":{"type":"array","items":{"type":"string"}}},"required":["mode"],"additionalProperties":false},)"
+        R"("extra":{"type":"object"}},"required":["name"],"additionalProperties":false})");
+    prJsonWriterClear(writer);
+    prCommandFieldsWriteSchema(nullptr, 0, writer);
+    CHECK(prJsonWriterText(writer) == R"({"type":"object","additionalProperties":false})");
+    prJsonWriterDestroy(writer);
+}

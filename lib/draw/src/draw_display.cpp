@@ -186,33 +186,11 @@ PrColorSpace writtenSpace(PrGpuSwapChainInfo info) {
     return info.space;
 }
 
-// Converts the texels of a captured frame to straight 8-bit sRGB and passes them to the presenter's capture.
+// Passes the texels of a captured frame to the presenter's capture.
 void captured(void* PR_NULLABLE context, PrPixelView texels, PrGpuSwapChainInfo info) {
     DrawPresenter* presenter = static_cast<DrawPresenter*>(context);
-    PrDrawCaptureFn capture = presenter->capture;
-    if (capture == nullptr)
-        return;
-    PrPixelFormat held{};
-    if (texels.data == nullptr || !prGpuFormatToPixelFormat(info.format, &held)) {
-        capture(presenter->captureContext, PrPixelView{});
-        return;
-    }
-    PrImageColor color{.encoding = PrImageColorEncoding_Named, .space = info.space};
-    PrImageFormat from = prImageFormatFromPixelFormat(held, PrImageAlpha_Premultiplied, color);
-    PrImageFormat to{
-        .model = PrColorModel_Rgb,
-        .sample = PrImageSample_U8,
-        .alpha = PrImageAlpha_Straight,
-        .color = {.encoding = PrImageColorEncoding_Named, .space = PrColorSpace_Srgb},
-    };
-    RawArray<uint8_t> pixels;
-    pixels.resize(texels.extent.x * texels.extent.y * 4);
-    PrPixels rgba{pixels.data, size_t(texels.extent.x) * 4, texels.extent};
-    if (prImageConvert(texels, &from, rgba, &to, 0) == PrStatus_Ok)
-        capture(presenter->captureContext, prPixelsView(rgba));
-    else
-        capture(presenter->captureContext, PrPixelView{});
-    pixels.reset();
+    if (presenter->capture != nullptr)
+        prDrawCaptureConvert(texels, info, presenter->capture, presenter->captureContext);
 }
 
 } // namespace
@@ -383,6 +361,30 @@ PrStatus prDrawPresenterPresent(PrDrawPresenter* presenter, const PrDrawPresentD
 
 PrDrawStats prDrawPresenterStats(const PrDrawPresenter* presenter) {
     return prDrawFrameStats(presenter->frame);
+}
+
+void prDrawCaptureConvert(PrPixelView texels, PrGpuSwapChainInfo info, PrDrawCaptureFn capture, void* PR_NULLABLE context) {
+    PrPixelFormat held{};
+    if (texels.data == nullptr || !prGpuFormatToPixelFormat(info.format, &held)) {
+        capture(context, PrPixelView{});
+        return;
+    }
+    PrImageColor color{.encoding = PrImageColorEncoding_Named, .space = info.space};
+    PrImageFormat from = prImageFormatFromPixelFormat(held, PrImageAlpha_Premultiplied, color);
+    PrImageFormat to{
+        .model = PrColorModel_Rgb,
+        .sample = PrImageSample_U8,
+        .alpha = PrImageAlpha_Straight,
+        .color = {.encoding = PrImageColorEncoding_Named, .space = PrColorSpace_Srgb},
+    };
+    RawArray<uint8_t> pixels;
+    pixels.resize(texels.extent.x * texels.extent.y * 4);
+    PrPixels rgba{pixels.data, size_t(texels.extent.x) * 4, texels.extent};
+    if (prImageConvert(texels, &from, rgba, &to, 0) == PrStatus_Ok)
+        capture(context, prPixelsView(rgba));
+    else
+        capture(context, PrPixelView{});
+    pixels.reset();
 }
 
 void prDrawPresenterRequestCapture(PrDrawPresenter* presenter, PrDrawCaptureFn capture, void* PR_NULLABLE context) {

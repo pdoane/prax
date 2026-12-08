@@ -66,7 +66,6 @@ struct Host {
     PrUVec2 size{1024, 768};
     float pixelRatio = 0;
     PrAppUserPreferences preferences = prAppUserPreferencesDefault();
-    int status = 0;
 
     // The process last printed for each role, and the thread that wakes the application to look again. WebKit may move
     // the page to another content process as its navigation commits, so the host looks until the page has loaded.
@@ -76,8 +75,7 @@ struct Host {
 };
 
 void stop(Host& h, int status) {
-    h.status = status;
-    prAppStop(h.app);
+    prAppExit(h.app, status);
 }
 
 // Prints each process that WebKit runs the page in and that has not been printed for its role.
@@ -190,14 +188,14 @@ int main(int argc, char** argv) {
     h.url = argv[argc - 1];
     PrAppOptions options{.headless = true};
     h.app = prAppCreate(PrAppBackend_Default, &options);
-    prAppRun(h.app, {
+    return prAppRun(h.app, {
         .context = &h,
         .start = [](void* context, PrApp* app) {
             Host& h = *static_cast<Host*>(context);
             PrWebViewDesc desc{.viewport = h.size, .pixelRatio = h.pixelRatio, .preferences = &h.preferences};
             if (prWebViewCreate(PrWebViewBackend_WebKit, &desc, &h.browser) != PrStatus_Ok) {
                 std::fprintf(stderr, "webkit_host: no browser\n");
-                h.status = 1;
+                prAppExit(app, 1);
                 return false;
             }
             // The processes start once the page begins to load, so the host looks for them until it has them all.
@@ -224,6 +222,4 @@ int main(int argc, char** argv) {
             h.browser = nullptr;
         },
     });
-    prAppDestroy(h.app);
-    return h.status;
 }

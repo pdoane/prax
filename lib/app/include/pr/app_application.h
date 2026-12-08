@@ -99,14 +99,20 @@ typedef struct PrAppHandler {
 // ---------------------------------------------------------------------------------------------------------------------
 // Running
 
-// Frees the application. It must not be running.
+// Frees an application that never ran. An application that runs is freed by its run.
 void prAppDestroy(PrApp* PR_NULLABLE app);
 
-// Runs the application with `handler` until it stops. On some backends, such as the web, this call never returns.
-void prAppRun(PrApp* app, PrAppHandler handler);
+// Runs the application with `handler` until it stops, then frees it, and returns the status that prAppExit gave, or 0.
+// On some backends, such as the web's and UIKit's, this call never returns, so a program's `main` does nothing after
+// it, `return prAppRun(app, handler);`, and the handler's `shutdown` frees what its `start` made.
+int prAppRun(PrApp* app, PrAppHandler handler);
 
 // Stops the run. The application then calls the handler's `shutdown`.
 void prAppStop(PrApp* app);
+
+// Stops the run as prAppStop does, and makes `status` the status that prAppRun returns, as a program's exit status. The
+// handler's `shutdown` may call it too, which then only sets the status.
+void prAppExit(PrApp* app, int status);
 
 // Changes whether the application appears in the system's lists (PrAppOptions::presence).
 void prAppSetPresence(PrApp* app, PrAppPresence presence);
@@ -123,6 +129,11 @@ bool prAppIsHidden(const PrApp* app);
 
 // Delivers a Wake event soon. Several calls before the next delivery produce one event. Any thread may call it.
 void prAppWake(PrApp* app);
+
+// Returns the time now on the clock that the application's events and frames carry (PrAppEvent::time,
+// PrAppFrame::time), in seconds. The clock is monotonic, and it is the platform's own, which may stand still while the
+// system sleeps, so a time from another clock is not comparable with it. Any thread may call it.
+double prAppNow(const PrApp* app);
 
 // Cancels the pending requests that were started with `context`: reads (pr/app_data.h), file dialogs and shares. Their
 // callbacks are never called, and an open dialog closes. If a callback with `context` is running on another thread,

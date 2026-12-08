@@ -74,3 +74,7 @@ PrRawString prCoreWindowsEnvironmentHostName(void) {
     free(wide);
     return value;
 }
+
+uint32_t prCoreWindowsEnvironmentProcessId(void) {
+    return uint32_t(GetCurrentProcessId());
+}

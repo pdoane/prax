@@ -49,3 +49,7 @@ PrRawString prCorePosixEnvironmentHostName(void) {
         return prRawStringEmpty();
     return prRawStringCopy(text);
 }
+
+uint32_t prCorePosixEnvironmentProcessId(void) {
+    return uint32_t(getpid());
+}

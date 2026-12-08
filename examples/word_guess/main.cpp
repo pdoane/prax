@@ -5,9 +5,12 @@
 // or the font that it packages if the platform has none, as on the web.
 
 #include "pr/app.h"
+#include "pr/app_host.h"
 #include "pr/app_select.h"
 #include "pr/array.h"
 #include "pr/blob.h"
+#include "pr/command.h"
+#include "pr/compress_select.h"
 #include "pr/construct.h"
 #include "pr/draw_display.h"
 #include "pr/draw_list.h"
@@ -22,6 +25,7 @@
 #include "pr/kit_window.h"
 #include "pr/layout_compositor.h"
 #include "pr/layout_tree.h"
+#include "pr/net_select.h"
 #include "pr/print.h"
 #include "pr/resource.h"
 #include "pr/task.h"
@@ -57,6 +61,10 @@ struct Gpu {
 struct WordGuess {
     WordGuessState state{};
     PrApp* app = nullptr;
+    PrCommandRegistry* commands = nullptr;
+    PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
+    PrCompressCodecSet* compress = nullptr;
+    PrAppHost* host = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrFontSet* fonts = nullptr;
@@ -71,7 +79,6 @@ struct WordGuess {
     UiBuilder* builder = nullptr;
     Gpu gpu;
     PrKitWindow chrome{};
-    bool failed = false;            // true if the run stopped on a failure
 };
 
 WordGuess& wordGuessOf(void* context) {
@@ -81,8 +88,7 @@ WordGuess& wordGuessOf(void* context) {
 // Prints `message` and stops the application with a failure.
 void fail(WordGuess& w, PrStringView message) {
     printError("word_guess: {}\n", message);
-    w.failed = true;
-    prAppStop(w.app);
+    prAppExit(w.app, 1);
 }
 
 // Gives `fonts` the system's fonts and returns the font system. If the platform has no font system, as on the web, adds
@@ -172,13 +178,14 @@ void build(void* context, PrUi*, const PrUiRound*) {
 // cleared to the scene's canvas color.
 PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     WordGuess& w = wordGuessOf(context);
+    // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(w))
-        return PrAppOutput{};
+        return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     prDrawPresenterWait(w.gpu.presenter);
     prKitSetStudioPalette(w.kit, f->preferences.colorScheme);
     w.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
-    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f, 4);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(w.ui, &desc, build, &w);
     float ratio = f->display.pixelRatio;
     prDrawListClear(w.list);
@@ -209,10 +216,31 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
     prAppWindowRequestFrame(window);
 }
 
-// Creates the pool, the fonts, the layout tree, the compositor, the UI context and the kit that the view builds in, and
-// the window, whose first frame creates the GPU device.
-bool start(void* context, PrApp*) {
+// Captures the window's next frame through its presenter, or answers with no pixels before it has one.
+void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
+    PrDrawPresenter* presenter = static_cast<WordGuess*>(context)->gpu.presenter;
+    if (presenter != nullptr)
+        prDrawPresenterRequestCapture(presenter, captured, capturedContext);
+    else
+        captured(capturedContext, PrPixelView{});
+}
+
+// Creates the host, the pool, the fonts, the layout tree, the compositor, the UI context and the kit that the view
+// builds in, and the window, whose first frame creates the GPU device.
+bool start(void* context, PrApp* app) {
     WordGuess& w = wordGuessOf(context);
+    w.app = app;
+    w.commands = prCommandRegistryCreate();
+    w.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    w.compress = prCompressCodecSetCreateDefault();
+    PrAppHostDesc hostDesc{
+        .app = app,
+        .name = "word_guess",
+        .commands = w.commands,
+        .net = w.net,
+        .compress = w.compress,
+    };
+    w.host = prAppHostCreate(&hostDesc);
     w.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     w.fonts = prFontSetCreate(nullptr);
     w.system = useFonts(w.fonts);
@@ -236,11 +264,12 @@ bool start(void* context, PrApp*) {
         .minExtent = {480, 780},
         .handler = {.context = &w, .open = open, .frame = frame, .event = event},
     };
-    if (prAppWindowCreate(w.app, &desc, &w.window) != PrStatus_Ok) {
+    if (prAppWindowCreate(app, &desc, &w.window) != PrStatus_Ok) {
         printError("word_guess: the window could not be created\n");
-        w.failed = true;
+        prAppExit(w.app, 1);
         return false;
     }
+    prAppWindowSetCapture(w.window, capture, &w);
     prUiSetWindow(w.ui, w.window);
     return true;
 }
@@ -248,6 +277,8 @@ bool start(void* context, PrApp*) {
 // Requests a frame of the window on a Wake event, which the device's ready callback sends.
 void wake(void* context, PrApp*, const PrAppEvent* e) {
     WordGuess& w = wordGuessOf(context);
+    if (prAppHostEvent(w.host, e))
+        return;
     if (e->kind == PrAppEventKind_Wake && w.window != nullptr)
         prAppWindowRequestFrame(w.window);
 }
@@ -269,6 +300,10 @@ void shutdown(void* context, PrApp*) {
     prFontSetDestroy(w.fonts);
     prFontSystemDestroy(w.system);
     prTaskPoolDestroy(w.pool);
+    prAppHostDestroy(w.host);
+    prCompressCodecSetDestroy(w.compress);
+    prNetDestroy(w.net);
+    prCommandRegistryDestroy(w.commands);
 }
 
 } // namespace
@@ -288,12 +323,10 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    w.app = prAppCreate(PrAppBackend_Default, nullptr);
-    if (w.app == nullptr) {
+    PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
+    if (app == nullptr) {
         printError("word_guess: the build has no platform application\n");
         return 1;
     }
-    prAppRun(w.app, PrAppHandler{.context = &w, .start = start, .event = wake, .shutdown = shutdown});
-    prAppDestroy(w.app);
-    return w.failed ? 1 : 0;
+    return prAppRun(app, PrAppHandler{.context = &w, .start = start, .event = wake, .shutdown = shutdown});
 }

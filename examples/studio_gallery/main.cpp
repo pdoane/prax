@@ -6,7 +6,10 @@
 // the user's color scheme. The swap chain asks for HDR, so that the color pickers can show colors outside sRGB.
 
 #include "pr/app.h"
+#include "pr/app_host.h"
 #include "pr/app_select.h"
+#include "pr/command.h"
+#include "pr/compress_select.h"
 #include "pr/count_of.h"
 #include "pr/draw_display.h"
 #include "pr/draw_list.h"
@@ -21,6 +24,7 @@
 #include "pr/kit_window.h"
 #include "pr/layout_compositor.h"
 #include "pr/layout_tree.h"
+#include "pr/net_select.h"
 #include "pr/print.h"
 #include "pr/task.h"
 #include "pr/task_select.h"
@@ -52,6 +56,10 @@ struct Gpu {
 struct Gallery {
     GalleryState state;
     PrApp* app = nullptr;
+    PrCommandRegistry* commands = nullptr;
+    PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
+    PrCompressCodecSet* compress = nullptr;
+    PrAppHost* host = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrFontSet* PR_NULLABLE fonts = nullptr;
@@ -64,7 +72,6 @@ struct Gallery {
     PrTextureCache* PR_NULLABLE textures = nullptr;
     Gpu gpu;
     PrKitWindow chrome{};
-    bool failed = false;            // true if the run stopped on a failure
 };
 
 Gallery& galleryOf(void* context) {
@@ -74,8 +81,7 @@ Gallery& galleryOf(void* context) {
 // Prints `message` and stops the application with a failure.
 void fail(Gallery& g, PrStringView message) {
     printError("studio_gallery: {}\n", message);
-    g.failed = true;
-    prAppStop(g.app);
+    prAppExit(g.app, 1);
 }
 
 // Detaches the texture cache from the device, then destroys the device and every object created on it.
@@ -157,14 +163,15 @@ void setPalette(Gallery& g, PrAppColorScheme scheme) {
 // requests a frame for its next picture.
 PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     Gallery& g = galleryOf(context);
+    // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(g))
-        return PrAppOutput{};
+        return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     prDrawPresenterWait(g.gpu.presenter);
     prTextureCacheSetTime(g.textures, f->time);
     setPalette(g, f->preferences.colorScheme);
     g.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
-    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f, 4);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(g.ui, &desc, build, &g);
     float ratio = f->display.pixelRatio;
     prDrawListClear(g.list);
@@ -202,10 +209,31 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
     prAppWindowRequestFrame(window);
 }
 
-// Creates the pool, the texture cache, the fonts, the layout tree, the compositor, the UI context and the kit that the
-// gallery builds in, and the window, whose first frame creates the GPU device.
-bool start(void* context, PrApp*) {
+// Captures the window's next frame through its presenter, or answers with no pixels before it has one.
+void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
+    PrDrawPresenter* presenter = static_cast<Gallery*>(context)->gpu.presenter;
+    if (presenter != nullptr)
+        prDrawPresenterRequestCapture(presenter, captured, capturedContext);
+    else
+        captured(capturedContext, PrPixelView{});
+}
+
+// Creates the host, the pool, the texture cache, the fonts, the layout tree, the compositor, the UI context and the kit
+// that the gallery builds in, and the window, whose first frame creates the GPU device.
+bool start(void* context, PrApp* app) {
     Gallery& g = galleryOf(context);
+    g.app = app;
+    g.commands = prCommandRegistryCreate();
+    g.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    g.compress = prCompressCodecSetCreateDefault();
+    PrAppHostDesc hostDesc{
+        .app = app,
+        .name = "studio_gallery",
+        .commands = g.commands,
+        .net = g.net,
+        .compress = g.compress,
+    };
+    g.host = prAppHostCreate(&hostDesc);
     g.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     // If an image arrives after a frame was drawn without it, the cache wakes the application, and the Wake event
     // requests a frame.
@@ -217,7 +245,7 @@ bool start(void* context, PrApp*) {
     const PrFontBundle bundles[] = {PrFontBundle_Complete};
     if (prFontBundleInstall(g.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
         printError("studio_gallery: the font bundles among its resources could not be installed\n");
-        g.failed = true;
+        prAppExit(g.app, 1);
         return false;
     }
     g.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
@@ -237,11 +265,12 @@ bool start(void* context, PrApp*) {
         .extent = {1440, 900},
         .handler = {.context = &g, .open = open, .frame = frame, .event = event},
     };
-    if (prAppWindowCreate(g.app, &desc, &g.window) != PrStatus_Ok) {
+    if (prAppWindowCreate(app, &desc, &g.window) != PrStatus_Ok) {
         printError("studio_gallery: the window could not be created\n");
-        g.failed = true;
+        prAppExit(g.app, 1);
         return false;
     }
+    prAppWindowSetCapture(g.window, capture, &g);
     prUiSetWindow(g.ui, g.window);
     return true;
 }
@@ -250,6 +279,8 @@ bool start(void* context, PrApp*) {
 // callback send.
 void wake(void* context, PrApp*, const PrAppEvent* e) {
     Gallery& g = galleryOf(context);
+    if (prAppHostEvent(g.host, e))
+        return;
     if (e->kind == PrAppEventKind_Wake && g.window != nullptr)
         prAppWindowRequestFrame(g.window);
 }
@@ -269,6 +300,10 @@ void shutdown(void* context, PrApp*) {
     prFontSetDestroy(g.fonts);
     prTextureCacheDestroy(g.textures);
     prTaskPoolDestroy(g.pool);
+    prAppHostDestroy(g.host);
+    prCompressCodecSetDestroy(g.compress);
+    prNetDestroy(g.net);
+    prCommandRegistryDestroy(g.commands);
 }
 
 } // namespace
@@ -276,12 +311,10 @@ void shutdown(void* context, PrApp*) {
 int main() {
     prCrashHandler();
     static Gallery g;
-    g.app = prAppCreate(PrAppBackend_Default, nullptr);
-    if (g.app == nullptr) {
+    PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
+    if (app == nullptr) {
         printError("studio_gallery: the build has no platform application\n");
         return 1;
     }
-    prAppRun(g.app, PrAppHandler{.context = &g, .start = start, .event = wake, .shutdown = shutdown});
-    prAppDestroy(g.app);
-    return g.failed ? 1 : 0;
+    return prAppRun(app, PrAppHandler{.context = &g, .start = start, .event = wake, .shutdown = shutdown});
 }

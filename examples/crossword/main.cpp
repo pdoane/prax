@@ -5,9 +5,12 @@
 // or the font that it packages if the platform has none, as on the web.
 
 #include "pr/app.h"
+#include "pr/app_host.h"
 #include "pr/app_select.h"
 #include "pr/array.h"
 #include "pr/blob.h"
+#include "pr/command.h"
+#include "pr/compress_select.h"
 #include "pr/construct.h"
 #include "pr/draw_display.h"
 #include "pr/draw_list.h"
@@ -23,6 +26,7 @@
 #include "pr/kit_window.h"
 #include "pr/layout_compositor.h"
 #include "pr/layout_tree.h"
+#include "pr/net_select.h"
 #include "pr/print.h"
 #include "pr/resource.h"
 #include "pr/task.h"
@@ -59,6 +63,10 @@ struct Gpu {
 struct Crossword {
     CrosswordState state{.coins = 172, .streak = 1};
     PrApp* app = nullptr;
+    PrCommandRegistry* commands = nullptr;
+    PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
+    PrCompressCodecSet* compress = nullptr;
+    PrAppHost* host = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrFontSet* fonts = nullptr;
@@ -74,7 +82,6 @@ struct Crossword {
     Gpu gpu;
     PrKitWindow chrome{};
     PrVec2 extent{};                // the viewport extent of the last frame, in px
-    bool failed = false;            // true if the run stopped on a failure
 };
 
 Crossword& crosswordOf(void* context) {
@@ -84,8 +91,7 @@ Crossword& crosswordOf(void* context) {
 // Prints `message` and stops the application with a failure.
 void fail(Crossword& c, PrStringView message) {
     printError("crossword: {}\n", message);
-    c.failed = true;
-    prAppStop(c.app);
+    prAppExit(c.app, 1);
 }
 
 // Gives `fonts` the system's fonts and returns the font system. If the platform has no font system, as on the web, adds
@@ -175,14 +181,15 @@ void build(void* context, PrUi*, const PrUiRound*) {
 // cleared to the scene's canvas color.
 PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     Crossword& c = crosswordOf(context);
+    // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(c))
-        return PrAppOutput{};
+        return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     prDrawPresenterWait(c.gpu.presenter);
     prKitSetStudioPalette(c.kit, f->preferences.colorScheme);
     c.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
     c.extent = f->extent;
-    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f, 4);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(c.ui, &desc, build, &c);
     float ratio = f->display.pixelRatio;
     prDrawListClear(c.list);
@@ -213,10 +220,31 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
     prAppWindowRequestFrame(window);
 }
 
-// Creates the pool, the fonts, the layout tree, the compositor, the UI context and the kit that the view builds in, and
-// the window, whose first frame creates the GPU device.
-bool start(void* context, PrApp*) {
+// Captures the window's next frame through its presenter, or answers with no pixels before it has one.
+void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
+    PrDrawPresenter* presenter = static_cast<Crossword*>(context)->gpu.presenter;
+    if (presenter != nullptr)
+        prDrawPresenterRequestCapture(presenter, captured, capturedContext);
+    else
+        captured(capturedContext, PrPixelView{});
+}
+
+// Creates the host, the pool, the fonts, the layout tree, the compositor, the UI context and the kit that the view
+// builds in, and the window, whose first frame creates the GPU device.
+bool start(void* context, PrApp* app) {
     Crossword& c = crosswordOf(context);
+    c.app = app;
+    c.commands = prCommandRegistryCreate();
+    c.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    c.compress = prCompressCodecSetCreateDefault();
+    PrAppHostDesc hostDesc{
+        .app = app,
+        .name = "crossword",
+        .commands = c.commands,
+        .net = c.net,
+        .compress = c.compress,
+    };
+    c.host = prAppHostCreate(&hostDesc);
     c.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     c.fonts = prFontSetCreate(nullptr);
     c.system = useFonts(c.fonts);
@@ -240,11 +268,12 @@ bool start(void* context, PrApp*) {
         .minExtent = {1040, 700},
         .handler = {.context = &c, .open = open, .frame = frame, .event = event},
     };
-    if (prAppWindowCreate(c.app, &desc, &c.window) != PrStatus_Ok) {
+    if (prAppWindowCreate(app, &desc, &c.window) != PrStatus_Ok) {
         printError("crossword: the window could not be created\n");
-        c.failed = true;
+        prAppExit(c.app, 1);
         return false;
     }
+    prAppWindowSetCapture(c.window, capture, &c);
     prUiSetWindow(c.ui, c.window);
     return true;
 }
@@ -252,6 +281,8 @@ bool start(void* context, PrApp*) {
 // Requests a frame of the window on a Wake event, which the device's ready callback sends.
 void wake(void* context, PrApp*, const PrAppEvent* e) {
     Crossword& c = crosswordOf(context);
+    if (prAppHostEvent(c.host, e))
+        return;
     if (e->kind == PrAppEventKind_Wake && c.window != nullptr)
         prAppWindowRequestFrame(c.window);
 }
@@ -273,6 +304,10 @@ void shutdown(void* context, PrApp*) {
     prFontSetDestroy(c.fonts);
     prFontSystemDestroy(c.system);
     prTaskPoolDestroy(c.pool);
+    prAppHostDestroy(c.host);
+    prCompressCodecSetDestroy(c.compress);
+    prNetDestroy(c.net);
+    prCommandRegistryDestroy(c.commands);
 }
 
 } // namespace
@@ -295,12 +330,10 @@ int main(int argc, char** argv) {
             progress = PrStringView(argv[2]) == "solved" ? Progress_Solved : Progress_Part;
         startGameAt(c.state.game, puzzleAt(c.state.puzzle), progress);
     }
-    c.app = prAppCreate(PrAppBackend_Default, nullptr);
-    if (c.app == nullptr) {
+    PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
+    if (app == nullptr) {
         printError("crossword: the build has no platform application\n");
         return 1;
     }
-    prAppRun(c.app, PrAppHandler{.context = &c, .start = start, .event = wake, .shutdown = shutdown});
-    prAppDestroy(c.app);
-    return c.failed ? 1 : 0;
+    return prAppRun(app, PrAppHandler{.context = &c, .start = start, .event = wake, .shutdown = shutdown});
 }

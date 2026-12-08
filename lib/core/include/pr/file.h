@@ -70,6 +70,10 @@ bool prFileEachEntry(PrStringView path, PrFileEntryFn fn, void* PR_NULLABLE cont
 // refuses its removal, as a Windows reader can. Returns false if the file cannot be written.
 bool prFileWrite(PrStringView path, PrByteView bytes);
 
+// Writes the file as prFileWrite does, readable and writable by its owner alone, as a file that holds a secret must be.
+// On Windows, the file takes the access of its directory, so a secret goes in a directory of the user's.
+bool prFileWritePrivate(PrStringView path, PrByteView bytes);
+
 // Removes the file or the empty directory at the UTF-8 `path`. A blob of the file stays valid. Returns false if there
 // is no such file, or it cannot be removed, as a directory that holds files cannot.
 bool prFileRemove(PrStringView path);

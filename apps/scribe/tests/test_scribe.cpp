@@ -40,6 +40,7 @@ struct Editor {
         s.shaper = f.shaper;
         s.kit = f.kit;
         s.ui = f.ui;
+        s.commands = prCommandRegistryCreate();
         openEditor(s);
         if (!text.isEmpty() || !name.isEmpty())
             openText(s, text, name);
@@ -51,6 +52,7 @@ struct Editor {
 
     ~Editor() {
         closeEditor(s);
+        prCommandRegistryDestroy(s.commands);
         prTextFontRelease(s.font);
     }
 

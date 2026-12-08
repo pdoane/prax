@@ -54,12 +54,29 @@ PrStatus prAppWindowCreate(PrApp* app, const PrAppWindowDesc* desc, PrAppWindow*
     // Only a Desktop application has windows for its popups, dialogs and overlays.
     if (desc->role != PrAppWindowRole_Normal && prAppWindowModel(app) != PrAppWindowModel_Desktop)
         return PrStatus_NotSupported;
-    return app->windowCreateFn(app, desc, out);
+    if (!app->observed)
+        return app->windowCreateFn(app, desc, out);
+    PrAppWindowObserver observer = app->observer;
+    PrAppWindowDesc wrapped = *desc;
+    wrapped.handler = observer.wrap(observer.context, desc->handler);
+    PrStatus status = app->windowCreateFn(app, &wrapped, out);
+    observer.created(observer.context, wrapped.handler, *out);
+    return status;
 }
 
 void prAppWindowDestroy(PrAppWindow* PR_NULLABLE window) {
-    if (window != nullptr)
-        window->destroyFn(window);
+    if (window == nullptr)
+        return;
+    PrApp* app = window->appFn(window);
+    if (app->observed)
+        app->observer.destroyed(app->observer.context, window);
+    window->destroyFn(window);
+}
+
+void prAppSetWindowObserver(PrApp* app, const PrAppWindowObserver* PR_NULLABLE observer) {
+    PR_ASSERT(observer == nullptr || !app->observed);
+    app->observed = observer != nullptr;
+    app->observer = observer != nullptr ? *observer : PrAppWindowObserver{};
 }
 
 PrApp* prAppWindowApp(const PrAppWindow* window) {
@@ -225,6 +242,26 @@ PrSurface prAppWindowSurface(const PrAppWindow* window) {
     return window->surfaceFn(window);
 }
 
+void prAppWindowSetCommands(PrAppWindow* window, PrCommandRegistry* PR_NULLABLE commands) {
+    window->commands = commands;
+}
+
+PrCommandRegistry* PR_NULLABLE prAppWindowCommands(const PrAppWindow* window) {
+    return window->commands;
+}
+
+void prAppWindowSetCapture(PrAppWindow* window, PrAppWindowCaptureFn PR_NULLABLE capture, void* PR_NULLABLE context) {
+    window->captureFn = capture;
+    window->captureContext = capture != nullptr ? context : nullptr;
+}
+
+bool prAppWindowRequestCapture(PrAppWindow* window, PrAppCapturedFn captured, void* PR_NULLABLE context) {
+    if (window->captureFn == nullptr)
+        return false;
+    window->captureFn(window->captureContext, captured, context);
+    return true;
+}
+
 void prAppWindowDragStart(PrAppWindow* window, const PrAppDragDesc* desc) {
     PR_ASSERT((desc->content.forms & PrAppDataFormFlag_Text) == 0 ||
         prWtf8Validate(desc->content.text) == desc->content.text.size);
@@ -263,6 +300,7 @@ PrAppOutput prAppOutputMerge(PrAppOutput first, PrAppOutput second, bool pointer
     return PrAppOutput{
         .cursor = pointerInSecond ? second.cursor : first.cursor,
         .wantsFrame = first.wantsFrame || second.wantsFrame,
+        .settling = first.settling || second.settling,
         .hasTextInput = input.hasTextInput,
         .textInputKind = input.textInputKind,
         .textInput = input.textInput,
