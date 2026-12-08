@@ -1232,7 +1232,7 @@ def is_cpp_api_layer(path):
 # applications, so a library uses one only where its approval here says why.
 CPP_LAYER_USERS = {
     # Studio Kit declares its group recipes as types (component_library.md, Records).
-    "lib/studio/kit/src/kit.h": {"pr/ui_records.h"},
+    "lib/components/kit/src/kit.h": {"pr/ui_records.h"},
 }
 
 
@@ -2193,7 +2193,7 @@ TAGS = {
     "lib/websocket": ("WebSocket",),
     "lib/webview": ("WebView",),
     "lib/mathml": ("MathMl",),
-    "lib/studio/icons": ("StudioIcon",),
+    "lib/icons": ("Icon",),
 }
 
 # The vocabulary modules, whose headers declare names of several tags rather than of their own.

@@ -40,7 +40,7 @@ bool menuItem(UiBuilder& ui, PrLayoutNode card, PrStringView text, PrStringView 
         .hoverBg(kHover).textColor(danger ? kDanger : kText);
     UiElement mark = ui.div(row).w(12);
     if (checked)
-        icon(ui, mark, PrStudioIconKind_Check, 12, kAccent);
+        icon(ui, mark, PrIconKind_Check, 12, kAccent);
     body(ui.span(row).flex1()).whitespaceNowrap().text(text);
     if (shortcut.size != 0)
         caption(ui.span(row)).textColor(kMuted).text(shortcut);
@@ -52,12 +52,9 @@ bool menuItem(UiBuilder& ui, PrLayoutNode card, PrStringView text, PrStringView 
 // ---------------------------------------------------------------------------------------------------------------------
 // Look
 
-UiElement icon(UiBuilder& ui, PrLayoutNode parent, PrStudioIconKind which, float size, PrColor color) {
-    UiPathPart part{
-        .data = prStudioIconPathData(which),
-        .strokeWidth = prStudioIconIsFilled(which) ? 0 : kPrStudioIconStrokeWidth,
-    };
-    UiPath path{.parts = Span(&part, 1), .viewBox = PrVec2{kPrStudioIconGrid, kPrStudioIconGrid}, .color = color};
+UiElement icon(UiBuilder& ui, PrLayoutNode parent, PrIconKind which, float size, PrColor color) {
+    UiPathPart part{.data = prIconPathData(which), .strokeWidth = prIconIsFilled(which) ? 0 : kPrIconStrokeWidth};
+    UiPath path{.parts = Span(&part, 1), .viewBox = PrVec2{kPrIconGrid, kPrIconGrid}, .color = color};
     return ui.path(parent, path).size(size).shrink0();
 }
 
@@ -128,7 +125,7 @@ UiResult<Clicked> button(UiBuilder& ui, PrLayoutNode parent, const Button& input
             root.flexRow().itemsCenter().gap(5).h(22).px(text.size != 0 ? 8 : 4).rounded(4).shrink0().cursorPointer()
                 .transition(0.12f).bg(selected && look != ButtonLook_Primary ? kSelect : fill).hoverBg(hover)
                 .textColor(ink);
-            if (which != PrStudioIconKind_None)
+            if (which != PrIconKind_None)
                 icon(ui, root, which, 13, ink);
             if (text.size != 0)
                 body(ui.span(root).medium().whitespaceNowrap()).text(text);
@@ -189,7 +186,7 @@ UiResult<Clicked> checkbox(UiBuilder& ui, PrLayoutNode parent, const Checkbox& i
             UiElement box = ui.div(root).size(14).rounded(3).flexRow().itemsCenter().justifyCenter().border(1)
                 .borderColor(checked ? kAccent : kLine).bg(checked ? kAccent : kField);
             if (checked)
-                icon(ui, box, PrStudioIconKind_Check, 10, kOnAccent);
+                icon(ui, box, PrIconKind_Check, 10, kOnAccent);
             if (text.size != 0)
                 label(ui, root, text, kSecondary);
             return Clicked{root.clicked()};
@@ -388,8 +385,7 @@ UiResult<RowEvents> treeRow(UiBuilder& ui, PrLayoutNode parent, const TreeRow& i
             RowEvents out;
             UiElement chevron = ui.div(root).size(14).flexRow().itemsCenter().justifyCenter().shrink0();
             if (hasChildren) {
-                icon(ui, chevron, PrStudioIconKind(open ? PrStudioIconKind_ChevronDown : PrStudioIconKind_ChevronRight),
-                    10, kMuted);
+                icon(ui, chevron, PrIconKind(open ? PrIconKind_ChevronDown : PrIconKind_ChevronRight), 10, kMuted);
                 out.folded = chevron.clicked();
             }
             icon(ui, root, which, 12, hidden ? kFaint : selected ? kAccent : kSecondary);
@@ -399,7 +395,7 @@ UiResult<RowEvents> treeRow(UiBuilder& ui, PrLayoutNode parent, const TreeRow& i
                 caption(ui.span(root)).textColor(kFaint).whitespaceNowrap().text(type);
             UiElement eye = ui.div(root).size(16).flexRow().itemsCenter().justifyCenter().rounded(3).shrink0();
             if (hovered || hidden) {
-                PrStudioIconKind seen = PrStudioIconKind(hidden ? PrStudioIconKind_EyeOff : PrStudioIconKind_Eye);
+                PrIconKind seen = PrIconKind(hidden ? PrIconKind_EyeOff : PrIconKind_Eye);
                 icon(ui, eye, seen, 11, hidden ? kFaint : kSecondary);
                 out.hid = eye.clicked();
             }
@@ -474,7 +470,7 @@ UiResult<Clicked> groupHeader(UiBuilder& ui, PrLayoutNode parent, const GroupHea
         Clicked build(UiBuilder& ui, UiElement root) const {
             root.flexRow().itemsCenter().h(kRow + 4).shrink0().px(8).gap(6).bg(kHeader).borderB(1).borderColor(kLine)
                 .cursorPointer().hoverBg(kHover);
-            icon(ui, root, PrStudioIconKind(open ? PrStudioIconKind_ChevronDown : PrStudioIconKind_ChevronRight), 10, kMuted);
+            icon(ui, root, PrIconKind(open ? PrIconKind_ChevronDown : PrIconKind_ChevronRight), 10, kMuted);
             body(ui.span(root).flex1()).semibold().textColor(kText).text(name);
             if (badge.size != 0)
                 widgets::badge(ui, root, badge, badgeColor);
@@ -574,7 +570,7 @@ UiResult<FieldEdited> propertyRow(UiBuilder& ui, PrLayoutNode parent, const Prop
                 case FieldKind_Asset: {
                     UiElement field = ui.div(content).flexRow().itemsCenter().gap(6).h(kControl).flex1().minW(0).px(6)
                         .rounded(3).bg(kField).border(1).borderColor(kLine);
-                    icon(ui, field, PrStudioIconKind_Cube, 12, kSecondary);
+                    icon(ui, field, PrIconKind_Cube, 12, kSecondary);
                     caption(ui.span(field).flex1().whitespaceNowrap()).text(value.text);
                     break;
                 }

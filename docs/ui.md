@@ -3,7 +3,7 @@
 `lib/ui` provides the interaction that an immediate-mode UI needs beside layout: input routing, focus, capture,
 scrolling and retained state, and what the component libraries over it share. It works over a layout tree that the
 application declares whole every round (layout.md, Frames). Component libraries are written over `lib/ui` and
-`lib/layout`, and Studio Kit (`lib/studio/kit`) is one of them.
+`lib/layout`, and Studio Kit (`lib/components/kit`) is one of them.
 
 ## One tree
 
@@ -159,7 +159,7 @@ element's chained calls write its style in the vocabulary of Tailwind CSS's util
   which an application keeps for as long as its font set: the fonts that it sets text in, and the paths that path data
   describes, each parsed once. So a builder made again for a new context draws with fonts whose glyphs are cached
   already, and paths whose rasters are.
-- **Paths.** A path element (`ui.path`) draws a path, such as an icon of Studio's set (`pr/studio_icon.h`) that the
+- **Paths.** A path element (`ui.path`) draws a path, such as an icon of Studio's set (`pr/icon.h`) that the
   resources parsed, as layout's path content: scaled from its view box to the size that its style gives it, in a
   color, filled or stroked.
 

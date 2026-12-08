@@ -5,7 +5,7 @@ add_library(browser_model STATIC address.cpp favorites.cpp frame_state.cpp histo
                                    tab_info.cpp)
 target_include_directories(browser_model PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(browser_model PUBLIC prax::app prax::date_time prax::draw prax::json prax::layout
-                                           prax::studio_kit prax::core_cpp
+                                           prax::components_kit prax::core_cpp
                                     PRIVATE prax::url pr_warnings)
 
 pr_app(browser main.cpp browser.cpp chrome.cpp commands.cpp icons.cpp tab.cpp)
@@ -14,7 +14,7 @@ target_link_libraries(browser PRIVATE prax::compress_select prax::image_select p
                                       prax::locale
                                       prax::app
                                       prax::html_js prax::svg
-                                      prax::studio_kit prax::command prax::ui
+                                      prax::components_kit prax::command prax::ui
                                       prax::text prax::font
                                       prax::audio prax::draw prax::gpu prax::image prax::media
                                       prax::compress prax::fetch prax::fetch_select prax::html prax::css prax::dom prax::layout
@@ -33,7 +33,7 @@ target_link_libraries(browser PRIVATE prax::fetch)
 if (PR_DEVELOP)
     pr_module_tests(browser_model tests/test_address.cpp tests/test_favorites.cpp tests/test_frame_state.cpp
                                   tests/test_history.cpp tests/test_statistics.cpp tests/test_tab_info.cpp)
-    target_link_libraries(browser_model_tests PRIVATE kit_fixture prax::studio_kit)
+    target_link_libraries(browser_model_tests PRIVATE kit_fixture prax::components_kit)
     # The tests' own directory, as an absolute path: __FILE__ is relative under a compiler cache with a base directory,
     # as CI's is. The tests write their pictures, for a person to look at, to the build's directory.
     target_compile_definitions(browser_model_tests PRIVATE BROWSER_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests"

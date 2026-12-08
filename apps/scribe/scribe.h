@@ -49,6 +49,11 @@ struct Scribe {
     float terminalHeight = 280;     // preferred height of the panel, in px
     uint64_t nextTerminalTag = 1;   // unique notification tag for the next terminal
 
+    // The terminal whose waiting paste the dialog confirms, and the node that the dialog's open state is kept on. The
+    // dialog opens again for another terminal or on another node.
+    PrTerminal* PR_NULLABLE pasteTerminal = nullptr;
+    PrLayoutNode pasteNode = kPrLayoutNodeNone;
+
     // The menus of the menu bar, which openEditor sets to Scribe's, and an application may change.
     Array<Menu> menus;
     float menuHeight = 0;           // of the menu bar, at the last layout

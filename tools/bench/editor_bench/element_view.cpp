@@ -144,7 +144,7 @@ void buildMenuBar(ElementEditor& editor, PrLayoutNode parent) {
                     out = ran;
             }
             spacer(ui, root);
-            UiResult<Clicked> search = button(ui, root, {.text = "Search", .which = PrStudioIconKind_Search});
+            UiResult<Clicked> search = button(ui, root, {.text = "Search", .which = PrIconKind_Search});
             if (search.clicked)
                 out = Ran{.ran = true, .command = MenuCmd_Palette};
             tooltip(ui, search.root, "Command Palette", "Cmd K");
@@ -166,18 +166,18 @@ struct CommandDef {
     PrStringView text;
     PrStringView category;
     PrStringView shortcut;
-    PrStudioIconKind which;
+    PrIconKind which;
 };
 
 constexpr CommandDef kCommands[] = {
-    {"New Scene", "File", "Cmd N", PrStudioIconKind_Folder},
-    {"Open Scene...", "File", "Cmd O", PrStudioIconKind_Folder},
-    {"Save", "File", "Cmd S", PrStudioIconKind_Folder},
-    {"Undo", "Edit", "Cmd Z", PrStudioIconKind_Undo},
-    {"Toggle Grid", "View", "Cmd '", PrStudioIconKind_Grid},
-    {"Focus Selected", "View", "F", PrStudioIconKind_Target},
-    {"Create Empty", "Entity", "Shift Cmd N", PrStudioIconKind_Cube},
-    {"Build and Run", "Build", "Cmd B", PrStudioIconKind_Play},
+    {"New Scene", "File", "Cmd N", PrIconKind_Folder},
+    {"Open Scene...", "File", "Cmd O", PrIconKind_Folder},
+    {"Save", "File", "Cmd S", PrIconKind_Folder},
+    {"Undo", "Edit", "Cmd Z", PrIconKind_Undo},
+    {"Toggle Grid", "View", "Cmd '", PrIconKind_Grid},
+    {"Focus Selected", "View", "F", PrIconKind_Target},
+    {"Create Empty", "Entity", "Shift Cmd N", PrIconKind_Cube},
+    {"Build and Run", "Build", "Cmd B", PrIconKind_Play},
 };
 
 // Declares the command palette over the screen while it is open, and logs the command that it ran.
@@ -191,7 +191,7 @@ void buildPalette(ElementEditor& editor) {
     UiElement card = ui.div(scrim).w(520).flexCol().rounded(8).bg(kHeader).border(1).borderColor(kLine).shadowXl()
         .textColor(kText).overflowHidden();
     UiElement prompt = ui.div(card).flexRow().itemsCenter().gap(8).h(40).px(12).borderB(1).borderColor(kLine);
-    icon(ui, prompt, PrStudioIconKind_Search, 14, kMuted);
+    icon(ui, prompt, PrIconKind_Search, 14, kMuted);
     body(ui.span(prompt)).textColor(kMuted).text("Search commands");
     int32_t ran = -1;
     UiElement list = ui.div(card).flexCol().p(4);
@@ -243,8 +243,7 @@ void buildToolbar(ElementEditor& editor, PrLayoutNode parent) {
             root.flexRow().itemsCenter().h(kToolbar).shrink0().px(8).gap(2).bg(kPanel).borderB(1).borderColor(kLine)
                 .textColor(kText);
             Changed out;
-            constexpr PrStudioIconKind kTools[] =
-                {PrStudioIconKind_Cursor, PrStudioIconKind_Move, PrStudioIconKind_Rotate, PrStudioIconKind_Scale};
+            constexpr PrIconKind kTools[] = {PrIconKind_Cursor, PrIconKind_Move, PrIconKind_Rotate, PrIconKind_Scale};
             for (uint32_t i = 0; i < countOf(kTools); ++i) {
                 if (iconButton(ui, root, {.which = kTools[i], .selected = tool == i}).clicked)
                     out.tool = int32_t(i);
@@ -253,25 +252,25 @@ void buildToolbar(ElementEditor& editor, PrLayoutNode parent) {
             static constexpr PrStringView kSpaces[] = {"Local", "World"};
             out.space = segmented(ui, root, {.items = kSpaces, .count = 2, .selected = space}).index;
             divider(ui, root);
-            out.snap = iconButton(ui, root, {.which = PrStudioIconKind_Magnet, .selected = snap}).clicked;
-            out.grid = iconButton(ui, root, {.which = PrStudioIconKind_Grid, .selected = grid}).clicked;
+            out.snap = iconButton(ui, root, {.which = PrIconKind_Magnet, .selected = snap}).clicked;
+            out.grid = iconButton(ui, root, {.which = PrIconKind_Grid, .selected = grid}).clicked;
             label(ui, root, "0.25m", kMuted);
             spacer(ui, root);
             Button play{
                 .text = playing ? "Pause" : "Play",
-                .which = PrStudioIconKind(playing ? PrStudioIconKind_Pause : PrStudioIconKind_Play),
+                .which = PrIconKind(playing ? PrIconKind_Pause : PrIconKind_Play),
                 .look = ButtonLook_Primary,
                 .selected = playing,
             };
             out.play = button(ui, root, play).clicked;
-            button(ui, root, {.which = PrStudioIconKind_Step, .look = ButtonLook_Solid});
-            out.stop = button(ui, root, {.which = PrStudioIconKind_Stop, .look = ButtonLook_Solid}).clicked;
+            button(ui, root, {.which = PrIconKind_Step, .look = ButtonLook_Solid});
+            out.stop = button(ui, root, {.which = PrIconKind_Stop, .look = ButtonLook_Solid}).clicked;
             divider(ui, root);
             Dropdown mode{
                 .items = kRenderModes,
                 .count = countOf(kRenderModes),
                 .selected = renderMode,
-                .which = PrStudioIconKind_Cube,
+                .which = PrIconKind_Cube,
             };
             out.renderMode = dropdown(ui, root, mode).index;
             return out;
@@ -334,9 +333,9 @@ void buildScenePanel(ElementEditor& editor, PrLayoutNode parent) {
             UiElement header = panelHeader(ui, root, "SCENE");
             char text[32];
             badge(ui, header, widgets::count(text, count), kAccent);
-            bool add = iconButton(ui, header, {.which = PrStudioIconKind_Plus, .size = 18}).clicked;
-            iconButton(ui, header, {.which = PrStudioIconKind_Filter, .size = 18});
-            iconButton(ui, header, {.which = PrStudioIconKind_DotsV, .size = 18});
+            bool add = iconButton(ui, header, {.which = PrIconKind_Plus, .size = 18}).clicked;
+            iconButton(ui, header, {.which = PrIconKind_Filter, .size = 18});
+            iconButton(ui, header, {.which = PrIconKind_DotsV, .size = 18});
             return Clicked{add};
         }
     };
@@ -385,18 +384,18 @@ void buildScenePanel(ElementEditor& editor, PrLayoutNode parent) {
 
 struct AssetDef {
     PrStringView name;
-    PrStudioIconKind which;
+    PrIconKind which;
 };
 
 constexpr AssetDef kAssets[] = {
-    {"player_base", PrStudioIconKind_Cube},  {"player_idle", PrStudioIconKind_Script},
-    {"enemy_grunt", PrStudioIconKind_Cube},
-    {"env_diffuse", PrStudioIconKind_Image}, {"env_normal", PrStudioIconKind_Image},
-    {"water_pbr", PrStudioIconKind_Sphere},
-    {"footsteps", PrStudioIconKind_Audio},   {"ambient_wind", PrStudioIconKind_Audio},
-    {"controller", PrStudioIconKind_Script},
-    {"enemy_ai", PrStudioIconKind_Script},   {"level_01", PrStudioIconKind_Folder},
-    {"light_probes", PrStudioIconKind_Light},
+    {"player_base", PrIconKind_Cube},  {"player_idle", PrIconKind_Script},
+    {"enemy_grunt", PrIconKind_Cube},
+    {"env_diffuse", PrIconKind_Image}, {"env_normal", PrIconKind_Image},
+    {"water_pbr", PrIconKind_Sphere},
+    {"footsteps", PrIconKind_Audio},   {"ambient_wind", PrIconKind_Audio},
+    {"controller", PrIconKind_Script},
+    {"enemy_ai", PrIconKind_Script},   {"level_01", PrIconKind_Folder},
+    {"light_probes", PrIconKind_Light},
 };
 
 // Declares a grid of the first `count` assets, and selects the asset that a click chose.
@@ -423,8 +422,8 @@ void buildProjectPanel(ElementEditor& editor, PrLayoutNode parent) {
         void build(UiBuilder& ui, UiElement root) const {
             root.flexCol().shrink0();
             UiElement header = panelHeader(ui, root, "PROJECT");
-            iconButton(ui, header, {.which = PrStudioIconKind_Plus, .size = 18});
-            iconButton(ui, header, {.which = PrStudioIconKind_Filter, .size = 18});
+            iconButton(ui, header, {.which = PrIconKind_Plus, .size = 18});
+            iconButton(ui, header, {.which = PrIconKind_Filter, .size = 18});
             UiElement crumbs = bar(ui, root, kPanel, kRow, 4).borderB(1).borderColor(kLine).mono();
             constexpr PrStringView kSegments[] = {"Assets", "Models", "Textures"};
             for (uint32_t i = 0; i < 3; ++i) {
@@ -480,7 +479,7 @@ void buildViewport(ElementEditor& editor, PrLayoutNode parent) {
             Changed out;
             static constexpr PrStringView kTabs[] = {"Scene", "Game", "Animator"};
             out.tab = segmented(ui, header, {.items = kTabs, .count = 3, .selected = tab}).index;
-            out.grid = iconButton(ui, header, {.which = PrStudioIconKind_Grid, .selected = grid, .size = 18}).clicked;
+            out.grid = iconButton(ui, header, {.which = PrIconKind_Grid, .selected = grid, .size = 18}).clicked;
 
             UiElement view = ui.div(root).flex1().minH(0).relative().overflowHidden().flexCol();
             UiElement canvas = ui.replaced(view).flex1().minH(0);
@@ -499,7 +498,7 @@ void buildViewport(ElementEditor& editor, PrLayoutNode parent) {
                 .items = kRenderModes,
                 .count = countOf(kRenderModes),
                 .selected = renderMode,
-                .which = PrStudioIconKind_Cube,
+                .which = PrIconKind_Cube,
             };
             out.renderMode = dropdown(ui, modes, mode).index;
             UiElement stats = hudPanel(ui, view, false, true, true);
@@ -637,16 +636,16 @@ void buildInspector(ElementEditor& editor, PrLayoutNode parent) {
             Events out;
             UiElement header = panelHeader(ui, root, "INSPECTOR");
             IconButton lock{
-                .which = PrStudioIconKind(locked ? PrStudioIconKind_Lock : PrStudioIconKind_Unlock),
+                .which = PrIconKind(locked ? PrIconKind_Lock : PrIconKind_Unlock),
                 .selected = locked,
                 .size = 18,
             };
             out.lock = iconButton(ui, header, lock).clicked;
-            iconButton(ui, header, {.which = PrStudioIconKind_DotsV, .size = 18});
+            iconButton(ui, header, {.which = PrIconKind_DotsV, .size = 18});
             UiElement identity = bar(ui, root, kPanel, kToolbar, 6).borderB(1).borderColor(kLine);
             if (any)
                 out.enable = checkbox(ui, identity, {.checked = enabled}).clicked;
-            icon(ui, identity, PrStudioIconKind_Cube, 14, any ? kSecondary : kFaint);
+            icon(ui, identity, PrIconKind_Cube, 14, any ? kSecondary : kFaint);
             body(ui.span(identity).flex1().minW(0).whitespaceNowrap()).text(any ? name.view() : "No selection");
             badge(ui, identity, "ENTITY", kAccent);
             return out;
@@ -729,7 +728,7 @@ void buildStatusBar(ElementEditor& editor, PrLayoutNode parent) {
 
         void build(UiBuilder& ui, UiElement root) const {
             root.flexRow().itemsCenter().h(kRow).shrink0().px(8).gap(8).bg(kHeader).borderT(1).borderColor(kLine);
-            icon(ui, root, PrStudioIconKind_Check, 10, kSuccess);
+            icon(ui, root, PrIconKind_Check, 10, kSuccess);
             label(ui, root, "BUILD OK", kSuccess);
             char entityText[24];
             int entitySize = snprintf(entityText, sizeof entityText, "ENT %u", entities);

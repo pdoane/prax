@@ -2,8 +2,8 @@
 # Its interface is a library of its own, which the application and the tests of its interface share.
 add_library(scribe_editor STATIC scribe.cpp)
 target_include_directories(scribe_editor PUBLIC ${PROJECT_SOURCE_DIR})
-target_link_libraries(scribe_editor PUBLIC prax::app prax::process prax::syntax prax::command prax::studio_kit
-                                           prax::studio_terminal prax::studio_text_editor prax::layout prax::ui
+target_link_libraries(scribe_editor PUBLIC prax::app prax::process prax::syntax prax::command prax::components_kit
+                                           prax::terminal prax::text_editor prax::layout prax::ui
                                            prax::core_cpp
                                     PRIVATE pr_warnings prax::color)
 target_link_libraries(scribe_editor PRIVATE prax::process_select)
@@ -16,7 +16,7 @@ endif()
 pr_app(scribe main.cpp FONT_BUNDLES NotoMono NerdFontSymbols)
 target_link_libraries(scribe PRIVATE prax::compress_select prax::image_select scribe_editor prax::app prax::app_select
                                      prax::draw prax::draw_select prax::gpu prax::gpu_select prax::layout prax::task
-                                     prax::studio_kit prax::svg prax::texture prax::font_bundle prax::text prax::ui)
+                                     prax::components_kit prax::svg prax::texture prax::font_bundle prax::text prax::ui)
 target_link_libraries(scribe PRIVATE prax::font_select)
 target_link_libraries(scribe PRIVATE prax::text_select)
 target_link_libraries(scribe PRIVATE prax::task_select)

@@ -52,7 +52,7 @@ PrLayoutNode bar(PrKit* kit, PrLayoutNode parent, PrKitBackground background, Pr
 }
 
 // Creates a small square button in a panel's header, and returns true if it was activated.
-bool headerButton(PrKit* kit, PrLayoutNode header, PrStudioIconKind icon, bool selected) {
+bool headerButton(PrKit* kit, PrLayoutNode header, PrIconKind icon, bool selected) {
     return prKitActivated(kit, prKitButton(kit, header, {.icon = icon, .selected = selected},
         {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Xs}));
 }
@@ -213,7 +213,7 @@ void buildMenubar(PrKit* kit, PrLayoutNode parent, EditorState& editor) {
         prKitDivider(kit, menubar, {});
     }
     PrKitButtonStyle ghost{.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Sm};
-    PrKitButton search{.text = "Search", .icon = PrStudioIconKind_Search};
+    PrKitButton search{.text = "Search", .icon = PrIconKind_Search};
     PrLayoutNode searchButton = prKitButton(kit, menubar, search, ghost);
     if (prKitActivated(kit, searchButton))
         editor.paletteOpen = true;
@@ -229,18 +229,18 @@ struct CommandDef {
     const char* text;
     const char* category;
     const char* shortcut;
-    PrStudioIconKind icon;
+    PrIconKind icon;
 };
 
 constexpr CommandDef kCommands[] = {
-    {"New Scene", "File", "Cmd N", PrStudioIconKind_Folder},
-    {"Open Scene...", "File", "Cmd O", PrStudioIconKind_Folder},
-    {"Save", "File", "Cmd S", PrStudioIconKind_Folder},
-    {"Undo", "Edit", "Cmd Z", PrStudioIconKind_Undo},
-    {"Toggle Grid", "View", "Cmd '", PrStudioIconKind_Grid},
-    {"Focus Selected", "View", "F", PrStudioIconKind_Target},
-    {"Create Empty", "Entity", "Shift Cmd N", PrStudioIconKind_Cube},
-    {"Build and Run", "Build", "Cmd B", PrStudioIconKind_Play},
+    {"New Scene", "File", "Cmd N", PrIconKind_Folder},
+    {"Open Scene...", "File", "Cmd O", PrIconKind_Folder},
+    {"Save", "File", "Cmd S", PrIconKind_Folder},
+    {"Undo", "Edit", "Cmd Z", PrIconKind_Undo},
+    {"Toggle Grid", "View", "Cmd '", PrIconKind_Grid},
+    {"Focus Selected", "View", "F", PrIconKind_Target},
+    {"Create Empty", "Entity", "Shift Cmd N", PrIconKind_Cube},
+    {"Build and Run", "Build", "Cmd B", PrIconKind_Play},
 };
 
 // Declares the command palette over the screen while it is open. The palette's trigger is the root, which claims Cmd K
@@ -273,7 +273,7 @@ void buildPalette(PrKit* kit, PrLayoutNode root, EditorState& editor) {
 
 // Creates a button that shows the render mode, and the menu of modes that it opens.
 PrLayoutNode renderModeButton(PrKit* kit, PrLayoutNode parent, EditorState& editor, PrKitControlSize size) {
-    PrKitButton mode{.text = kRenderModes[editor.renderMode], .icon = PrStudioIconKind_Cube};
+    PrKitButton mode{.text = kRenderModes[editor.renderMode], .icon = PrIconKind_Cube};
     PrLayoutNode button = prKitButton(kit, parent, mode, {.variant = PrKitButtonVariant_Ghost, .size = size});
     if (prKitActivated(kit, button))
         prKitToggleOpen(kit, button);
@@ -293,13 +293,13 @@ void buildToolbar(PrKit* kit, PrLayoutNode parent, EditorState& editor) {
     PrLayoutNode toolbar = bar(kit, parent, PrKitBackground_Panel, PrKitRuleFlag_Bottom, kPrKitHeightLg, kPrKitSpace1);
     struct ToolDef {
         Tool tool;
-        PrStudioIconKind icon;
+        PrIconKind icon;
     };
     const ToolDef tools[] = {
-        {Tool_Select, PrStudioIconKind_Cursor},
-        {Tool_Move, PrStudioIconKind_Move},
-        {Tool_Rotate, PrStudioIconKind_Rotate},
-        {Tool_Scale, PrStudioIconKind_Scale},
+        {Tool_Select, PrIconKind_Cursor},
+        {Tool_Move, PrIconKind_Move},
+        {Tool_Rotate, PrIconKind_Rotate},
+        {Tool_Scale, PrIconKind_Scale},
     };
     for (const ToolDef& tool : tools) {
         if (prKitActivated(kit, prKitButton(kit, toolbar, {.icon = tool.icon, .selected = editor.tool == tool.tool},
@@ -310,26 +310,26 @@ void buildToolbar(PrKit* kit, PrLayoutNode parent, EditorState& editor) {
     const char* spaces[] = {"Local", "World"};
     segmented(kit, toolbar, spaces, 2, &editor.space, PrKitControlSize_Sm);
     prKitDivider(kit, toolbar, {});
-    if (prKitActivated(kit, prKitButton(kit, toolbar, {.icon = PrStudioIconKind_Magnet, .selected = editor.snap},
+    if (prKitActivated(kit, prKitButton(kit, toolbar, {.icon = PrIconKind_Magnet, .selected = editor.snap},
             {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Md})))
         editor.snap = !editor.snap;
-    if (prKitActivated(kit, prKitButton(kit, toolbar, {.icon = PrStudioIconKind_Grid, .selected = editor.grid},
+    if (prKitActivated(kit, prKitButton(kit, toolbar, {.icon = PrIconKind_Grid, .selected = editor.grid},
             {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Md})))
         editor.grid = !editor.grid;
     prKitLabel(kit, toolbar, {.text = "0.25m"}, kCaption);
     prKitSpacer(kit, toolbar, {});
     PrKitButton play{
         .text = (editor.playing ? "Pause" : "Play"),
-        .icon = PrStudioIconKind(editor.playing ? PrStudioIconKind_Pause : PrStudioIconKind_Play),
+        .icon = PrIconKind(editor.playing ? PrIconKind_Pause : PrIconKind_Play),
         .selected = editor.playing,
     };
     PrKitButtonStyle primary{.variant = PrKitButtonVariant_Primary, .size = PrKitControlSize_Sm};
     if (prKitActivated(kit, prKitButton(kit, toolbar, play, primary)))
         editor.playing = !editor.playing;
     PrKitButtonStyle small{.size = PrKitControlSize_Sm};
-    PrKitButton step{.icon = PrStudioIconKind_Step};
+    PrKitButton step{.icon = PrIconKind_Step};
     prKitButton(kit, toolbar, step, small);
-    PrKitButton stop{.icon = PrStudioIconKind_Stop};
+    PrKitButton stop{.icon = PrIconKind_Stop};
     if (prKitActivated(kit, prKitButton(kit, toolbar, stop, small)))
         editor.playing = false;
     prKitDivider(kit, toolbar, {});
@@ -369,10 +369,10 @@ void buildScenePanel(PrKit* kit, PrLayoutNode parent, EditorState& editor) {
     snprintf(count, sizeof count, "%zu", editor.nodes.size());
     PrLayoutNode header = prKitPanelHeader(kit, parent, {.title = "SCENE"});
     prKitBadge(kit, header, {.text = count}, {.variant = PrKitBadgeVariant_Accent});
-    if (headerButton(kit, header, PrStudioIconKind_Plus, false))
+    if (headerButton(kit, header, PrIconKind_Plus, false))
         editor.addEntity();
-    headerButton(kit, header, PrStudioIconKind_Filter, false);
-    headerButton(kit, header, PrStudioIconKind_DotsV, false);
+    headerButton(kit, header, PrIconKind_Filter, false);
+    headerButton(kit, header, PrIconKind_DotsV, false);
 
     sceneOrder(editor);
     PrKitTreeView content{
@@ -418,16 +418,16 @@ void buildScenePanel(PrKit* kit, PrLayoutNode parent, EditorState& editor) {
 
 struct AssetDef {
     const char* name;
-    PrStudioIconKind icon;
+    PrIconKind icon;
 };
 
 constexpr AssetDef kAssets[] = {
-    {"player_base", PrStudioIconKind_Cube},   {"player_idle", PrStudioIconKind_Script},
-    {"enemy_grunt", PrStudioIconKind_Cube},   {"env_diffuse", PrStudioIconKind_Image},
-    {"env_normal", PrStudioIconKind_Image},   {"water_pbr", PrStudioIconKind_Sphere},
-    {"footsteps", PrStudioIconKind_Audio},    {"ambient_wind", PrStudioIconKind_Audio},
-    {"controller", PrStudioIconKind_Script},  {"enemy_ai", PrStudioIconKind_Script},
-    {"level_01", PrStudioIconKind_Folder},    {"light_probes", PrStudioIconKind_Light},
+    {"player_base", PrIconKind_Cube},   {"player_idle", PrIconKind_Script},
+    {"enemy_grunt", PrIconKind_Cube},   {"env_diffuse", PrIconKind_Image},
+    {"env_normal", PrIconKind_Image},   {"water_pbr", PrIconKind_Sphere},
+    {"footsteps", PrIconKind_Audio},    {"ambient_wind", PrIconKind_Audio},
+    {"controller", PrIconKind_Script},  {"enemy_ai", PrIconKind_Script},
+    {"level_01", PrIconKind_Folder},    {"light_probes", PrIconKind_Light},
 };
 
 void buildAssetGrid(PrKit* kit, PrLayoutNode parent, EditorState& editor, uint32_t count) {
@@ -465,8 +465,8 @@ void buildAssetGrid(PrKit* kit, PrLayoutNode parent, EditorState& editor, uint32
 
 void buildProjectPanel(PrKit* kit, PrLayoutNode parent, EditorState& editor) {
     PrLayoutNode header = prKitPanelHeader(kit, parent, {.title = "PROJECT"});
-    headerButton(kit, header, PrStudioIconKind_Plus, false);
-    headerButton(kit, header, PrStudioIconKind_Filter, false);
+    headerButton(kit, header, PrIconKind_Plus, false);
+    headerButton(kit, header, PrIconKind_Filter, false);
     PrLayoutNode crumbs = bar(kit, parent, PrKitBackground_Panel, PrKitRuleFlag_Bottom, kPrKitHeightSm, kPrKitSpace2);
     const char* segments[] = {"Assets", "Models", "Textures"};
     for (uint32_t i = 0; i < 3; ++i) {
@@ -501,7 +501,7 @@ void buildViewport(PrKit* kit, PrLayoutNode parent, EditorState& editor) {
     PrLayoutNode header = prKitPanelHeader(kit, parent, {.title = "VIEWPORT"});
     const char* tabs[] = {"Scene", "Game", "Animator"};
     segmented(kit, header, tabs, 3, &editor.viewportTab, PrKitControlSize_Xs);
-    if (headerButton(kit, header, PrStudioIconKind_Grid, editor.grid))
+    if (headerButton(kit, header, PrIconKind_Grid, editor.grid))
         editor.grid = !editor.grid;
 
     // The grid fills the viewport, and a layer of chips sits over it in its corners.
@@ -583,18 +583,17 @@ void buildConsole(PrKit* kit, PrLayoutNode parent, EditorState& editor) {
 void buildInspector(PrKit* kit, PrLayoutNode parent, EditorState& editor) {
     SceneEntity* sel = editor.inspectorLocked ? editor.find(editor.lockedEntity) : selectedEntity(editor);
     PrLayoutNode header = prKitPanelHeader(kit, parent, {.title = "INSPECTOR"});
-    if (headerButton(kit, header,
-            PrStudioIconKind(editor.inspectorLocked ? PrStudioIconKind_Lock : PrStudioIconKind_Unlock),
+    if (headerButton(kit, header, PrIconKind(editor.inspectorLocked ? PrIconKind_Lock : PrIconKind_Unlock),
             editor.inspectorLocked)) {
         editor.inspectorLocked = !editor.inspectorLocked;
         editor.lockedEntity = editor.inspectorLocked && sel != nullptr ? sel->id : 0;
     }
-    headerButton(kit, header, PrStudioIconKind_DotsV, false);
+    headerButton(kit, header, PrIconKind_DotsV, false);
     PrLayoutNode identity = bar(kit, parent, PrKitBackground_None, PrKitRuleFlag_Bottom, kPrKitHeightLg, kPrKitSpace3);
     if (sel != nullptr) {
         prKitCheckbox(kit, identity, {.value = &sel->enabled}, {});
     }
-    prKitIcon(kit, identity, {.icon = PrStudioIconKind_Cube},
+    prKitIcon(kit, identity, {.icon = PrIconKind_Cube},
         {.size = 14, .tone = PrKitTone(sel != nullptr ? PrKitTone_Secondary : PrKitTone_Faint)});
     prKitLabel(kit, identity, {.text = sel != nullptr ? sel->name : "No selection"}, kBody);
     prKitSpacer(kit, identity, {});
@@ -628,7 +627,7 @@ void buildInspector(PrKit* kit, PrLayoutNode parent, EditorState& editor) {
     PrKitInspectorGroup meshGroup{.name = "Mesh Renderer", .open = &editor.openMesh};
     PrLayoutNode mesh = prKitInspectorGroup(kit, body, meshGroup);
     if (mesh != kPrLayoutNodeNone) {
-        PrKitAssetField meshField{.name = sel->meshAsset, .icon = PrStudioIconKind_Cube, .kind = kDragAsset};
+        PrKitAssetField meshField{.name = sel->meshAsset, .icon = PrIconKind_Cube, .kind = kDragAsset};
         PrLayoutNode meshRow = prKitInspectorRow(kit, mesh, {.label = "Mesh"}, {});
         PrLayoutNode field = prKitAssetField(kit, meshRow, meshField);
         uint64_t dropped = 0;
@@ -679,7 +678,7 @@ void buildInspector(PrKit* kit, PrLayoutNode parent, EditorState& editor) {
 
 void buildStatusBar(PrKit* kit, PrLayoutNode parent, EditorState& editor) {
     PrLayoutNode status = bar(kit, parent, PrKitBackground_Header, PrKitRuleFlag_Top, kPrKitHeightSm, kPrKitSpace4);
-    prKitIcon(kit, status, {.icon = PrStudioIconKind_Check}, {.size = 10, .tone = PrKitTone_Success});
+    prKitIcon(kit, status, {.icon = PrIconKind_Check}, {.size = 10, .tone = PrKitTone_Success});
     PrKitTextStyle success{.role = PrKitTextRole_Caption, .tone = PrKitTone_Success};
     prKitLabel(kit, status, {.text = "BUILD OK"}, success);
     char entities[24];

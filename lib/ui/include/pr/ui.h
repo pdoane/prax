@@ -663,6 +663,28 @@ void prUiSetEditSink(PrUi* ui, PrLayoutNode node, PrUiEditFn PR_NULLABLE fn, voi
 void prUiEdit(PrUi* ui, PrLayoutNode control, PrUiEditPhase phase);
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Palettes
+//
+// A palette is the colors of a component library's look by what each is for, which a library that draws its own view
+// beside the component library's widgets, such as an editor or a terminal, takes so that it matches them. A component
+// library gives its palette, and the application hands it on.
+
+// The colors of a palette, by what each is for.
+typedef struct PrUiPalette {
+    PrColor text;                   // text and marks on any of the backgrounds
+    PrColor textMuted;              // text that matters less, such as a caption or a line number
+    PrColor canvas;                 // the lowest background, behind the content, as a gutter's
+    PrColor background;             // the background of content
+    PrColor raised;                 // a panel or a popover above the content
+    PrColor border;                 // the edge of a raised panel
+    PrColor selection;              // the background of selected text, which the text stays readable over
+    PrColor accent;                 // what has focus, or what is current
+    PrColor success;
+    PrColor warning;
+    PrColor danger;
+} PrUiPalette;
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Records
 //
 // A component library makes its nodes' records from group recipes of its own. A recipe is a small struct of plain data

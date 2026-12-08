@@ -6,6 +6,9 @@
 #include "pr/float.h"
 #include "pr/hash.h"
 #include "pr/kit_button.h"
+#include "pr/kit_menu.h"
+#include "pr/kit_text.h"
+#include "pr/kit_theme.h"
 #include "pr/layout_query.h"
 #include "pr/layout_tree.h"
 #include "pr/print.h"
@@ -156,6 +159,50 @@ void applyMove(TerminalWindow& w, const PrKitTabMove& move) {
     bool placed = move.position.display != kPrAppDisplayNone;
     if (TerminalWindow* torn = newWindow(app, placed ? &move.position : nullptr))
         moveTab(app, terminal, *torn, 0);
+}
+
+// Declares the dialog that confirms the shown terminal's waiting paste, if one waits. The dialog shows the first lines
+// of the paste and its line count. The Paste button has focus, so Enter presses it, and it sends the paste to the
+// program. Cancel, or dismissing the dialog with Escape or otherwise, drops the paste.
+void confirmPaste(TerminalWindow& w, TerminalTab& tab) {
+    PrTerminalPendingPaste pending{};
+    if (!prTerminalPendingPaste(tab.terminal, &pending))
+        return;
+    PrKit* kit = w.kit;
+    PrLayoutNode node = prTerminalNode(tab.terminal);
+    // The dialog's open state goes with the node that it was kept on. On the node that kept it, a closed dialog was
+    // dismissed. On another, the dialog opens.
+    if (tab.pasteNode != node) {
+        prKitSetOpen(kit, node, true);
+        tab.pasteNode = node;
+    }
+    String title = format("Paste {} {}?", pending.lineCount, pending.lineCount == 1 ? "line" : "lines");
+    PrLayoutNode body = prKitDialog(kit, node, {.title = title}, {});
+    if (body == kPrLayoutNodeNone) {
+        prTerminalAnswerPaste(tab.terminal, false);
+        tab.pasteNode = kPrLayoutNodeNone;
+        return;
+    }
+    PrKitTextStyle note{.role = PrKitTextRole_Body, .tone = PrKitTone_Secondary, .wrap = PrKitWrap_Wrap};
+    prKitLabel(kit, body, {.text = "Each line runs as a command as it arrives."}, note);
+    PrKitTextStyle mono{.role = PrKitTextRole_Mono, .wrap = PrKitWrap_Clip, .preserve = true};
+    prKitLabel(kit, body, {.text = pending.preview}, mono);
+    if (pending.lineCount > pending.previewLineCount) {
+        uint32_t more = pending.lineCount - pending.previewLineCount;
+        String text = format("and {} {}", more, more == 1 ? "more line" : "more lines");
+        PrKitTextStyle small{.role = PrKitTextRole_BodySmall, .tone = PrKitTone_Muted};
+        prKitLabel(kit, body, {.text = text}, small);
+    }
+    PrLayoutNode footer = prKitDialogFooter(kit, body);
+    PrLayoutNode cancel = prKitButton(kit, footer, {.text = "Cancel"}, {});
+    PrLayoutNode paste = prKitButton(kit, footer, {.text = "Paste"}, {.variant = PrKitButtonVariant_Primary});
+    prKitModalAutofocus(kit, paste);
+    bool pasted = prKitActivated(kit, paste);
+    if (!pasted && !prKitActivated(kit, cancel))
+        return;
+    prKitSetOpen(kit, node, false);
+    prTerminalAnswerPaste(tab.terminal, pasted);
+    tab.pasteNode = kPrLayoutNodeNone;
 }
 
 } // namespace
@@ -359,7 +406,15 @@ void buildWindow(TerminalWindow& w, PrLayoutNode root, PrVec2 extent) {
     if (shown == nullptr)
         return;
     // The terminal fills what the tab strip leaves of the window.
-    prTerminalFrame(shown, w.kit, root, PrTerminalBackground_Parent);
+    PrUiPalette palette = prKitUiPalette(&w.kit->theme.palette);
+    prTerminalFrame(shown, w.ui, &palette, root, PrTerminalBackground_Parent);
+    // A tab that does not show forgets the node of its paste's dialog, so that the dialog opens again when it shows.
+    for (TerminalTab& tab : app.tabs) {
+        if (tab.terminal == shown)
+            confirmPaste(w, tab);
+        else if (tab.window == &w)
+            tab.pasteNode = kPrLayoutNodeNone;
+    }
     PrVec2 cell = prTerminalCellExtent(shown);
     PrVec2 view{};
     bool measured = prUiExtent(w.ui, prTerminalNode(shown), PrUiAxisFlag_Both, &view);

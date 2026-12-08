@@ -36,7 +36,7 @@ The libraries, by area. The first comment of each library's `CMakeLists.txt` say
 | Graphics | `path`, `texture`, `draw`, `canvas`, `lottie` |
 | Documents | `css`, `dom`, `layout`, `html`, `svg`, `mathml`, `tex`, `markdown` |
 | Developer tools | `lsp`, `dap`, `vterm` |
-| Interface | `ui`, `studio/kit`, `studio/text_editor`, `studio/terminal` |
+| Interface | `ui`, `icons`, `components/kit`, `text_editor`, `terminal` |
 
 **Verified.** WPT, the test suites of CommonMark, GFM, resvg and the Lottie players, and Prax's own suites check
 conformance. Benchmarks measure immediate-mode frames and dynamic retained documents.
@@ -53,7 +53,7 @@ Coming soon:
 - **Audio and video.** Audio devices and the Web Audio API, synthesis, recording an application to video, reading
   video and audio files.
 - **Accessibility.** The semantics of a UI and of a document (roles, names, states, focus and actions).
-- **Studio.** The editors, documents, commands and undo that tools share.
+- **Applications.** Undo, and automation of every application over MCP for agents, scripts and tests.
 
 ## Usage
 

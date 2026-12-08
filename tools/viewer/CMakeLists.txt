@@ -50,7 +50,7 @@ if (APPLE OR WIN32)
                                          prax::app_select
                                          prax::font
                                          prax::font_bundle prax::geom prax::gpu prax::layout
-                                         prax::studio_kit prax::text prax::ui prax::core_cpp pr_warnings)
+                                         prax::components_kit prax::text prax::ui prax::core_cpp pr_warnings)
     target_link_libraries(viewer PRIVATE prax::text_select)
     target_link_libraries(viewer PRIVATE prax::webview_select)
     target_link_libraries(viewer PRIVATE prax::draw_fragment)

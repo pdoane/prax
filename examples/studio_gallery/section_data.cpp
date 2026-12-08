@@ -108,8 +108,7 @@ PrLayoutNode buildTree(PrKit* kit, PrLayoutNode parent, CollectionsState& collec
             prKitRowLabel(kit, row, {.text = asset.name}, PrKitTone_Primary);
             prKitRowMeta(kit, row, {.text = asset.type});
         } else {
-            PrStudioIconKind folder =
-                collections.treeRows[i].open ? PrStudioIconKind_FolderOpen : PrStudioIconKind_Folder;
+            PrIconKind folder = collections.treeRows[i].open ? PrIconKind_FolderOpen : PrIconKind_Folder;
             prKitRowIcon(kit, row, {.icon = folder});
             prKitRowLabel(kit, row, {.text = formatToBuffer(Span(label), "Group {}", collectionGroupOf(key))},
                 PrKitTone_Primary);
@@ -207,7 +206,7 @@ void sectionCollections(PrKit* kit, PrLayoutNode parent, GalleryState& state) {
     region.box.place.height = prKitPx(140);
     region.box.place.flex = PrKitFlex_Fixed;
     prKitEmptyState(kit, prKitPanel(kit, empty, {}, region), {
-        .icon = PrStudioIconKind_Search,
+        .icon = PrIconKind_Search,
         .title = "No assets match the filter",
         .hint = "Clear the filter to see every asset again",
     });
@@ -258,7 +257,7 @@ void sectionTimeline(PrKit* kit, PrLayoutNode parent, GalleryState& state) {
     for (const PrKitCheck& snap : snaps)
         prKitCheckbox(kit, bar, snap, {});
     prKitSpacer(kit, bar, {});
-    PrKitButton undo{.text = "Undo", .icon = PrStudioIconKind_Undo, .disabled = !timeline.hasUndo};
+    PrKitButton undo{.text = "Undo", .icon = PrIconKind_Undo, .disabled = !timeline.hasUndo};
     bool undone = prUiActivated(ui, prKitButton(kit, bar, undo, small));
     if (undone) {
         timeline.blocks = timeline.undo;

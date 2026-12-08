@@ -169,7 +169,7 @@ void openEditor(MergeApp& m) {
     m.keymap = prAppKeymapCreate();
     m.languages = prSyntaxRegistryCreateDefault();
     PrTextEditorDesc desc{
-        .kit = m.kit,
+        .ui = m.ui,
         .font = m.font,
         .app = m.app,
         .languages = m.languages,
@@ -294,7 +294,8 @@ void build(void* context, PrUi*, const PrUiRound*) {
         }
     }
     float height = extent.y - kStatusHeight - m.menuHeight;
-    prTextEditorFrame(m.editor, root, PrVec2{extent.x, height > 0 ? height : 0});
+    PrUiPalette palette = prKitUiPalette(&m.kit->theme.palette);
+    prTextEditorFrame(m.editor, root, PrVec2{extent.x, height > 0 ? height : 0}, &palette);
     // A command runs on the text, so typing goes on there once a menu closes.
     PrLayoutNode text = prTextEditorTextNode(m.editor);
     if (text != kPrLayoutNodeNone && m.menuOpen && !menuOpen)

@@ -66,7 +66,7 @@ add_executable(editor_bench
     editor_bench/hud.cpp
 )
 target_include_directories(editor_bench PRIVATE ${PROJECT_SOURCE_DIR})
-target_link_libraries(editor_bench PRIVATE prax::gpu_select prax::studio_kit prax::studio_icons prax::app harness
+target_link_libraries(editor_bench PRIVATE prax::gpu_select prax::components_kit prax::icons prax::app harness
                                            harness_png prax::text
                                            prax::font_bundle
                                            prax::draw prax::gpu prax::layout prax::ui

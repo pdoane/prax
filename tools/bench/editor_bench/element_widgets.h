@@ -1,6 +1,6 @@
 // The widgets that the editor of elements is built with (element_view.h): its look, and functions over lib/ui's
 // elements (pr/ui_element.h), as Studio Kit's widgets are what editor_view.h is built with. They know nothing of the
-// editor's model, and draw Studio's icons (pr/studio_icon.h) with the builder's resources.
+// editor's model, and draw Studio's icons (pr/icon.h) with the builder's resources.
 //
 // A widget takes its inputs as a struct of what it shows, by value, and memoizes itself on them (pr/ui_element.h,
 // Memos), so a round builds only the widgets whose inputs changed or that input reached. Text that a widget shows is
@@ -8,9 +8,9 @@
 
 #pragma once
 
+#include "pr/icon.h"
 #include "pr/kit_data.h"
 #include "pr/string.h"
-#include "pr/studio_icon.h"
 #include "pr/ui_element.h"
 
 #include <stdint.h>
@@ -59,7 +59,7 @@ inline constexpr float kRow = 22;
 inline constexpr float kControl = 20;
 
 // An icon of Studio's set, `size` px square, in `color`, whose path the builder's resources parse once.
-UiElement icon(UiBuilder& ui, PrLayoutNode parent, PrStudioIconKind which, float size, PrColor color);
+UiElement icon(UiBuilder& ui, PrLayoutNode parent, PrIconKind which, float size, PrColor color);
 
 // Text in the sizes of body text and captions.
 UiElement body(UiElement e);
@@ -112,7 +112,7 @@ struct VectorEdited {
 
 // A square button that shows an icon, tinted when selected.
 struct IconButton {
-    PrStudioIconKind which;
+    PrIconKind which;
     bool selected = false;
     float size = 26;
     bool operator==(const IconButton&) const = default;
@@ -130,7 +130,7 @@ typedef uint8_t ButtonLook;
 // A button that shows an icon, text, or both.
 struct Button {
     PrStringView text;
-    PrStudioIconKind which = PrStudioIconKind_None;
+    PrIconKind which = PrIconKind_None;
     ButtonLook look = ButtonLook_Ghost;
     bool selected = false;
     bool operator==(const Button&) const = default;
@@ -236,7 +236,7 @@ struct Dropdown {
     const PrStringView* items;
     uint32_t count;
     uint32_t selected;
-    PrStudioIconKind which = PrStudioIconKind_None;
+    PrIconKind which = PrIconKind_None;
     bool operator==(const Dropdown&) const = default;
 };
 UiResult<Chosen> dropdown(UiBuilder& ui, PrLayoutNode parent, const Dropdown& inputs, PrUiKey key = 0);
@@ -261,7 +261,7 @@ struct RowEvents {
 struct TreeRow {
     String name;
     String type;
-    PrStudioIconKind which;
+    PrIconKind which;
     uint32_t depth;
     bool hasChildren;
     bool open;
@@ -284,7 +284,7 @@ void listRest(UiBuilder& ui, PrLayoutNode root, ListWindow window, uint32_t coun
 
 // A tile of a grid: an icon over its name.
 struct Tile {
-    PrStudioIconKind which;
+    PrIconKind which;
     PrStringView name;
     bool selected;
     bool operator==(const Tile&) const = default;

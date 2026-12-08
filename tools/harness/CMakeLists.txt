@@ -74,7 +74,7 @@ target_link_libraries(harness_textures INTERFACE prax::draw prax::draw_cpu prax:
 add_library(kit_fixture INTERFACE kit_fixture.h)
 target_include_directories(kit_fixture INTERFACE ${PROJECT_SOURCE_DIR})
 pr_font_bundle_resources(kit_fixture FROM ${PR_TEST_FONTS_DIR} Complete NotoMono NerdFontSymbols)
-target_link_libraries(kit_fixture INTERFACE prax::compress_select prax::image_select prax::studio_kit prax::font_bundle
+target_link_libraries(kit_fixture INTERFACE prax::compress_select prax::image_select prax::components_kit prax::font_bundle
                                             prax::font prax::draw prax::draw_cpu
                                             prax::layout prax::ui prax::compress prax::image prax::svg prax::texture
                                             harness_png doctest::doctest)

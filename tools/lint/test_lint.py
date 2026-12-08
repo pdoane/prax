@@ -1570,7 +1570,7 @@ class BackendHeaders(unittest.TestCase):
         report = lint.Report()
         selectors = {"text_select.h": "lib/text/"}
         include = '#include "pr/text_select.h"\n'
-        lint.check_backend_headers(report, os.path.join(lint.ROOT, 'lib/studio/terminal/src/terminal.cpp'), include, {},
+        lint.check_backend_headers(report, os.path.join(lint.ROOT, 'lib/terminal/src/terminal.cpp'), include, {},
                                    selectors)
         lint.check_backend_headers(report, os.path.join(lint.ROOT, 'lib/text/select/src/text_select.cpp'), include, {},
                                    selectors)
