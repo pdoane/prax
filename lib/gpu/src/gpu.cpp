@@ -1063,6 +1063,21 @@ void prGpuCommandsOnDone(PrGpuCommands* commands, PrGpuDoneFn done, void* PR_NUL
     commands->onDoneFn(commands, done, context);
 }
 
+void prGpuCommandsBeginSpan(PrGpuCommands* commands) {
+    if (commands->beginSpanFn != nullptr)
+        commands->beginSpanFn(commands);
+}
+
+void prGpuCommandsEndSpan(PrGpuCommands* commands) {
+    if (commands->endSpanFn != nullptr)
+        commands->endSpanFn(commands);
+}
+
+void prGpuCommandsOnSpans(PrGpuCommands* commands, PrGpuSpansFn spans, void* PR_NULLABLE context) {
+    PR_ASSERT(commands->onSpansFn != nullptr);
+    commands->onSpansFn(commands, spans, context);
+}
+
 void prGpuCommandsReadTexture(PrGpuCommands* commands, PrGpuTexture texture, uint32_t access, PrGpuReadFn read,
         void* PR_NULLABLE context) {
     PrGpuDevice* device = prGpuCommandsDevice(commands);

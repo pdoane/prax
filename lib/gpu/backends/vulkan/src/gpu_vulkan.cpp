@@ -690,7 +690,7 @@ PrStatus initialize(GpuSharedDevice* device) {
     while (d->adapter[d->info.adapter.size] != '\0')
         ++d->info.adapter.size;
     if (d->limits.timestampComputeAndGraphics)
-        d->info.features |= PrGpuFeatureFlag_Timestamps;
+        d->info.features |= PrGpuFeatureFlag_Timestamps | PrGpuFeatureFlag_SpanTimestamps;
     d->bindless = !o.slotsOnly;
     d->info.features |=
         (d->bindless ? PrGpuFeatureFlag_Bindless : 0) | PrGpuFeatureFlag_Indirect | PrGpuFeatureFlag_BorderAddress |

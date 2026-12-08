@@ -233,6 +233,40 @@ typedef struct PrGpuGraphStats {
 PrGpuGraphStats prGpuGraphRecord(PrGpuGraph* graph, PrGpuCommands* commands);
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Timing
+
+// What a graph times on the GPU.
+enum {
+    PrGpuGraphTiming_Off,
+
+    // Each recorded pass and work is a span of the command buffer (prGpuCommandsBeginSpan), on a device with
+    // PrGpuFeatureFlag_SpanTimestamps. A span costs some concurrency between passes, so timing is off by default.
+    PrGpuGraphTiming_Passes,
+};
+typedef uint8_t PrGpuGraphTiming;
+
+// Sets what the frames recorded after the call time.
+void prGpuGraphSetTiming(PrGpuGraph* graph, PrGpuGraphTiming timing);
+
+// The GPU time of a recorded pass or work, as its span measures it (PrGpuSpanTime): the time that its work ran, the
+// time from the start of its first work to the end of its last, and its start after the start of the frame's first
+// pass. Passes overlap on a GPU that defers its fragment work by tiles.
+typedef struct PrGpuGraphPassTime {
+    PrStringView name;          // the pass's name, valid until the next prGpuGraphBegin
+    double milliseconds;
+    double spanMilliseconds;
+    double startMilliseconds;
+} PrGpuGraphPassTime;
+
+// Returns the number of timed frames whose work is done, as of the last prGpuGraphBegin. A caller that sees the number
+// change reads a new frame's times.
+uint64_t prGpuGraphTimedFrames(const PrGpuGraph* graph);
+
+// Writes the times of the passes of the latest timed frame whose work was done at the last prGpuGraphBegin, in the
+// order that they were recorded, up to `capacity` of them, and returns how many it has.
+uint32_t prGpuGraphPassTimes(const PrGpuGraph* graph, PrGpuGraphPassTime* PR_NULLABLE out, uint32_t capacity);
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Errors
 
 // The misuse that a graph reports.

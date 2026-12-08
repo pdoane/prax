@@ -59,6 +59,9 @@ PrGpuTextureDesc frameDesc(PrGpuTextureUsageFlags usage = 0) {
         PrGpuTextureUsageFlag_RenderTarget | PrGpuTextureUsageFlag_Sampled | usage);
 }
 
+// The size of the buffers that the tests create and add to frames.
+constexpr uint64_t kBufferBytes = 64;
+
 // The names of the passes that a recording called, in order.
 typedef Array<PrStringView> Calls;
 
@@ -715,6 +718,63 @@ TEST_CASE("a graph on a lost device records no pass that needs a texture that it
         }
         // A graph is destroyed with a frame that was never recorded.
         prGpuGraphDestroy(graph);
+        prGpuTextureRelease(f.device, target);
+    });
+}
+
+TEST_CASE("a graph that times its passes reports each recorded pass's time once the frame's work is done") {
+    onEachBackend([](Fixture& f) {
+        PrGpuTexture target = f.target(kExtent);
+        PrGpuPipeline solid = f.pipeline("quadVertex", "solid");
+        PrGpuBuffer buffer = createBuffer(f, kBufferBytes);
+        PrGpuGraph* graph = prGpuGraphCreate(f.device, nullptr);
+        prGpuGraphSetTiming(graph, PrGpuGraphTiming_Passes);
+        for (uint32_t frame = 0; frame < 2; ++frame) {
+            prGpuGraphBegin(graph);
+            PrGpuGraphTexture out = prGpuGraphImportTexture(graph, target, PrGpuAccessFlag_ShaderRead);
+            prGpuGraphLeaveTexture(graph, out, PrGpuAccessFlag_ShaderRead);
+            PrGpuGraphBuffer kept = prGpuGraphImportBuffer(graph, buffer, PrGpuAccessFlag_ComputeRead);
+            prGpuGraphLeaveBuffer(graph, kept, PrGpuAccessFlag_ComputeRead);
+            addPass(graph, clearing("draw", out), [solid](PrGpuPass* pass) {
+                PrGpuCommands* commands = prGpuPassCommands(pass);
+                Push push = fill(0, 1, 0, 1);
+                prGpuCommandsSetPipeline(commands, solid);
+                prGpuCommandsSetPush(commands, &push, sizeof(push));
+                prGpuPassDraw(pass, 4, 1, 0, 0);
+            });
+            PrGpuTextureDesc unusedDesc = frameDesc();
+            addPass(graph, clearing("unused", prGpuGraphAddTexture(graph, &unusedDesc)), [](PrGpuPass*) {});
+            PrGpuGraphPass copies = addWork(graph, "copy", [graph, kept](PrGpuCommands* commands) {
+                PrGpuBuffer device = prGpuGraphBuffer(graph, kept);
+                prGpuCommandsCopyBuffer(commands, device, 0, device, kBufferBytes / 2, kBufferBytes / 2);
+            });
+            prGpuGraphUseBuffer(graph, copies, kept, PrGpuAccessFlag_CopyWrite);
+            record(f, graph);
+            prGpuDeviceWaitIdle(f.device);
+        }
+        // The frames' times arrive on the device's thread after their fences, and the next frame takes them.
+        for (int i = 0; i < 1000 && prGpuGraphTimedFrames(graph) < 2; ++i) {
+            prGpuDeviceWaitIdle(f.device);
+            prGpuGraphBegin(graph);
+        }
+        PrGpuGraphPassTime times[4] = {};
+        uint32_t count = prGpuGraphPassTimes(graph, times, 4);
+        if ((prGpuDeviceInfo(f.device).features & PrGpuFeatureFlag_SpanTimestamps) == 0) {
+            CHECK(prGpuGraphTimedFrames(graph) == 0);
+            CHECK(count == 0);
+        } else {
+            CHECK(prGpuGraphTimedFrames(graph) == 2);
+            REQUIRE(count == 2);
+            CHECK(times[0].name == "draw");
+            CHECK(times[1].name == "copy");
+            CHECK(times[0].milliseconds > 0);
+            CHECK(times[0].startMilliseconds == 0);
+            CHECK(times[1].milliseconds >= 0);
+            CHECK(times[1].startMilliseconds >= 0);
+        }
+        prGpuGraphDestroy(graph);
+        prGpuBufferRelease(f.device, buffer);
+        prGpuPipelineRelease(f.device, solid);
         prGpuTextureRelease(f.device, target);
     });
 }
