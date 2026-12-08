@@ -72,13 +72,17 @@ if (TARGET pr_gpu_vulkan)
     target_link_libraries(pr_gpu_vulkan PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
-pr_backend(gpu d3d12 SHARED shared INCLUDE backends/d3d12/include SOURCES backends/d3d12/src/gpu_d3d12.cpp)
+# The Direct3D backends share DXGI's formats, adapters and swap chains, which show a transparent swap chain with
+# DirectComposition.
+pr_backend_shared(gpu dxgi_shared SOURCES backends/shared/src/gpu_shared_dxgi.cpp
+    LINK prax::gpu prax::gpu_shared dcomp dxgi)
+pr_backend(gpu d3d12 SHARED shared dxgi_shared INCLUDE backends/d3d12/include SOURCES backends/d3d12/src/gpu_d3d12.cpp)
 if (TARGET pr_gpu_d3d12)
-    target_link_libraries(pr_gpu_d3d12 PUBLIC d3d12 dcomp dxgi)
+    target_link_libraries(pr_gpu_d3d12 PUBLIC d3d12 dxgi)
 endif()
-pr_backend(gpu d3d11 SHARED shared INCLUDE backends/d3d11/include SOURCES backends/d3d11/src/gpu_d3d11.cpp)
+pr_backend(gpu d3d11 SHARED shared dxgi_shared INCLUDE backends/d3d11/include SOURCES backends/d3d11/src/gpu_d3d11.cpp)
 if (TARGET pr_gpu_d3d11)
-    target_link_libraries(pr_gpu_d3d11 PUBLIC d3d11 dcomp dxgi dxguid)
+    target_link_libraries(pr_gpu_d3d11 PUBLIC d3d11 dxgi dxguid)
 endif()
 
 # The memory devices: the memory backend, which presents nothing, and the Canvas 2D backend, whose textures are also a

@@ -11,8 +11,10 @@
 // Direct3D 11 copies between a buffer and a texture on the CPU's side. A copy into a texture reads a buffer in Upload
 // memory or the command buffer's stream, and a copy out of a texture writes a buffer in Readback memory.
 //
-// A swap chain for SDR holds Bgra8 in sRGB. One for HDR holds HDR10, Rgb10A2 in Rec2100Pq, where the window's display
-// is in HDR mode and takes it, and linear scRGB, Rgba16F in SrgbLinear, elsewhere.
+// A swap chain for SDR holds Bgra8 in sRGB. One for HDR or wide gamut holds HDR10, Rgb10A2 in Rec2100Pq, where the
+// window's display is in HDR mode, and otherwise what SDR holds, since Windows composes in sRGB. It is made in that
+// format, so that Windows never takes an HDR application for an SDR game. A swap chain follows its window's display:
+// each acquire checks it again.
 
 #pragma once
 
