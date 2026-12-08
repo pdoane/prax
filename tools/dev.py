@@ -25,6 +25,14 @@ def fail(message):
     sys.exit(1)
 
 
+def no_activate_applications():
+    """Has the applications that this process starts open their windows behind the one in front, without taking the
+    keyboard, when no one runs it from a terminal, as an agent or a script does: PR_APP_NO_ACTIVATE
+    (prAppOptionsDefault, pr/app_application.h), unless the environment sets it already."""
+    if not sys.stdin.isatty():
+        os.environ.setdefault("PR_APP_NO_ACTIVATE", "1")
+
+
 def lower_priority():
     """Runs this process, and the programs it starts, below normal priority, so that a build or a suite that takes
     every core leaves the machine responsive to what the user is doing. The programs started inherit it: on Windows the

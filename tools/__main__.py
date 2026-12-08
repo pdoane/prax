@@ -101,6 +101,8 @@ def help(code=0):
             print(usage, file=out)
     print("\nPR_BUILD_DIR names the default build's directory in place of build, for a second checkout's work beside "
           "the\nfirst's, or work that must not share a build with another running at the same time.", file=out)
+    print("\nRun other than from a terminal, as by an agent, the applications that a command starts open behind the "
+          "one in\nfront (PR_APP_NO_ACTIVATE=1), unless the environment sets PR_APP_NO_ACTIVATE already.", file=out)
     sys.exit(code)
 
 
@@ -114,9 +116,10 @@ def main(argv):
     if command not in COMMANDS:
         print("dev.sh: error: no command named %s" % command, file=sys.stderr)
         help(1)
-    if command in BATCH:
-        from tools import dev
+    from tools import dev
 
+    dev.no_activate_applications()
+    if command in BATCH:
         dev.lower_priority()
     getattr(importlib.import_module(COMMANDS[command]), command)(args)
 

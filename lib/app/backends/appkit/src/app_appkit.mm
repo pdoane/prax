@@ -14,6 +14,9 @@ namespace pr_impl {
 
 namespace {
 
+// The nanoseconds after a no-activate application starts in which an activation is its launch's (launcher).
+constexpr int64_t kAppKitLaunchActivationWindow = 2 * int64_t(NSEC_PER_SEC);
+
 NSApplicationActivationPolicy activationPolicyOf(PrAppPresence presence) {
     if (presence == PrAppPresence_Accessory)
         return NSApplicationActivationPolicyAccessory;
@@ -67,6 +70,18 @@ void run(PrApp* app, PrAppHandler handler) {
             application.mainMenu = host.menuBar.root;
         }
         application.delegate = host;
+        if (host.noActivate && !host.headless) {
+            // The application in front, which a no-activate application gives back the activation of its launch to. An
+            // activation after the launch is the user's, which it keeps.
+            NSRunningApplication* front = NSWorkspace.sharedWorkspace.frontmostApplication;
+            if (front != nil && ![front isEqual:NSRunningApplication.currentApplication]) {
+                host.launcher = front;
+                dispatch_time_t passed = dispatch_time(DISPATCH_TIME_NOW, kAppKitLaunchActivationWindow);
+                dispatch_after(passed, dispatch_get_main_queue(), ^{
+                    host.launcher = nil;
+                });
+            }
+        }
         host.running = YES;
         [host beginCallback];
         if (!handler.start(handler.context, app))
@@ -447,6 +462,14 @@ using namespace pr_impl;
 }
 - (void)applicationDidBecomeActive:(NSNotification*)note {
     (void)note;
+    // The system activates a program that the application in front launched as it starts, unless the system launched it
+    // in the background, and a no-activate application gives the activation back.
+    NSRunningApplication* launcher = self.launcher;
+    if (launcher != nil) {
+        self.launcher = nil;
+        [NSApp yieldActivationToApplication:launcher];
+        [launcher activateFromApplication:NSRunningApplication.currentApplication options:0];
+    }
     for (PrAppKitWindow* window in self.windows)
         [window requestFrame];
     [self lifecycleMayChange];
@@ -659,7 +682,8 @@ using namespace pr_impl;
     [center postNotificationName:name object:nil userInfo:@{@"arguments": rest} deliverImmediately:YES];
     return NO;
 }
-// Delivers the request of a second launch, with its arguments, and brings the application forward.
+// Delivers the request of a second launch, with its arguments, and brings the application forward unless it is a
+// no-activate application.
 - (void)openArguments:(id)arguments {
     if (!self.running || ![arguments isKindOfClass:NSArray.class])
         return;
@@ -671,7 +695,7 @@ using namespace pr_impl;
     RawArray<PrStringView> views;
     for (uint32_t i = 0; i < texts.count; ++i)
         views.push(prRawStringView(&texts.data[i]));
-    if (!self.headless)
+    if (!self.headless && !self.noActivate)
         [NSApp activate];
     PrAppEvent event{};
     event.kind = PrAppEventKind_Open;
@@ -825,6 +849,7 @@ PrApp* prAppAppKitCreate(const PrAppOptions* options) {
     PrAppKitHost* host = [[PrAppKitHost alloc] init];
     host.app = app;
     host.headless = options->headless;
+    host.noActivate = options->noActivate;
     host.presence = options->presence;
     app->windowModel = options->windowModel;
     if (options->singleInstance.size != 0)

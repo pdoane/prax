@@ -222,6 +222,7 @@ struct Win32App : PrApp {
     AppDataRequests requests;
 
     bool headless;
+    bool noActivate;            // shows its windows behind the front application's, never taking the foreground
     bool running;
     bool inCallback;            // a callback is running, and no other may start
     bool frameDue;              // the pacer's refresh came, and the requested frames run once no other message waits
