@@ -257,6 +257,21 @@ void seedGraph(GraphState& graph) {
     });
 }
 
+// The step of one gesture: the values that it opened on and the values that it left.
+struct GestureAction {
+    UndoState* undo;
+    UndoSnapshot before;
+    UndoSnapshot after;
+};
+
+constexpr PrUndoActionType kGestureAction = {
+    .apply = [](void* state, PrUndoDirection direction, void* PR_NULLABLE) {
+        GestureAction& action = *static_cast<GestureAction*>(state);
+        action.undo->values = direction == PrUndoDirection_Undo ? action.before : action.after;
+    },
+    .free = [](void* state) { destroy(static_cast<GestureAction*>(state)); },
+};
+
 } // namespace
 
 GalleryState::GalleryState() {
@@ -268,7 +283,9 @@ GalleryState::GalleryState() {
         "return baseColor * max(d, 0.0);";
     inputs.styled = prTextEditBufferCreate("Select some text and give it a style. Each style is a run of its own, and the "
         "caret, the selection and undo count through them all.");
-    inputs.styledHistory = prTextEditHistoryCreate(inputs.styled);
+    inputs.undo.history = prUndoHistoryCreate();
+    inputs.styledHistory = prUndoHistoryCreate();
+    prTextEditBufferSetHistory(inputs.styled, inputs.styledHistory);
     const char* commands[] = {"build --release", "suite render css/flex-basis", "bench vg"};
     for (const char* command : commands)
         inputs.commands.push(command);
@@ -297,7 +314,8 @@ GalleryState::GalleryState() {
 }
 
 GalleryState::~GalleryState() {
-    prTextEditHistoryDestroy(inputs.styledHistory);
+    prUndoHistoryDestroy(inputs.styledHistory);
+    prUndoHistoryDestroy(inputs.undo.history);
     prTextEditBufferDestroy(inputs.styled);
     prTextureSourceRelease(picture);
 }
@@ -463,36 +481,26 @@ bool commandMatches(const CommandItem& item, PrStringView query) {
 void undoBegin(UndoState& undo) {
     undo.opened = undo.values;
     undo.wrote = false;
-    if (undo.history.isEmpty()) {
-        undo.history.push(undo.opened);
-        undo.cursor = 0;
-        return;
-    }
-    undo.history[undo.cursor] = undo.opened;
 }
 
 void undoCommit(UndoState& undo) {
     if (!undo.wrote)
         return;
-    undo.history.resize(undo.cursor + 1);
-    undo.history.push(undo.values);
-    undo.cursor = undo.history.count() - 1;
+    GestureAction* action = create<GestureAction>(GestureAction{&undo, undo.opened, undo.values});
+    prUndoHistoryRecord(undo.history, &kGestureAction, action);
+    ++undo.steps;
 }
 
 bool undoAvailable(const UndoState& undo) {
-    return undo.cursor > 0;
+    return prUndoHistoryCanUndo(undo.history);
 }
 
 bool redoAvailable(const UndoState& undo) {
-    return size_t(undo.cursor) + 1 < undo.history.count();
+    return prUndoHistoryCanRedo(undo.history);
 }
 
 bool undoStep(UndoState& undo, bool forward) {
-    if (!(forward ? redoAvailable(undo) : undoAvailable(undo)))
-        return false;
-    undo.cursor = forward ? undo.cursor + 1 : undo.cursor - 1;
-    undo.values = undo.history[undo.cursor];
-    return true;
+    return forward ? prUndoHistoryRedo(undo.history, nullptr) : prUndoHistoryUndo(undo.history, nullptr);
 }
 
 TreeNode* findTreeNode(TreeState& tree, uint32_t key) {

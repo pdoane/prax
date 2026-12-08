@@ -11,6 +11,7 @@
 
 #include "pr/base.h"
 #include "pr/string_view.h"
+#include "pr/undo.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -304,28 +305,13 @@ void prTextEditViewSetStyle(PrTextEditView* view, PrTextEditStyle style);
 // ---------------------------------------------------------------------------------------------------------------------
 // History
 
-// The steps of a buffer's local transactions, which can be undone and redone. The owner of the model that the buffer
-// edits owns the history. A buffer has at most one history.
-typedef struct PrTextEditHistory PrTextEditHistory;
-
-// Creates a history of `buffer`, which has none, or frees one.
-PrTextEditHistory* prTextEditHistoryCreate(PrTextEditBuffer* buffer);
-void prTextEditHistoryDestroy(PrTextEditHistory* PR_NULLABLE history);
-
-// Returns true if there is a step to undo or to redo.
-bool prTextEditHistoryCanUndo(const PrTextEditHistory* history);
-bool prTextEditHistoryCanRedo(const PrTextEditHistory* history);
-
-// Reverts or repeats the last step, and gives `view` the selections from before or after that step. Returns false if
-// there is no such step.
-bool prTextEditHistoryUndo(PrTextEditHistory* history, PrTextEditView* PR_NULLABLE view);
-bool prTextEditHistoryRedo(PrTextEditHistory* history, PrTextEditView* PR_NULLABLE view);
-
-// Ends the last step, so that the next transaction starts a step of its own.
-void prTextEditHistoryBreak(PrTextEditHistory* history);
-
-// Removes every step.
-void prTextEditHistoryClear(PrTextEditHistory* history);
+// Sets the history that the buffer records the steps of its local transactions in (pr/undo.h), or none. The history may
+// hold the steps of the rest of the document too. Typing and deletion merge into the step before them as each
+// transaction's PrTextEditMerge allows. A step restores the selections that it changed to the target of the undo or the
+// redo, a PrTextEditView of the buffer, or to none if the target is null. A remote or a program's transaction clears
+// the history, whose steps no longer fit the text. The buffer and the history may be freed in either order: the steps
+// of a buffer that was destroyed change nothing.
+void prTextEditBufferSetHistory(PrTextEditBuffer* buffer, PrUndoHistory* PR_NULLABLE history);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Caret

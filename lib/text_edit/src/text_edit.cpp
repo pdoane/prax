@@ -21,7 +21,6 @@ namespace {
 
 struct TextEditView;
 struct TextEditStream;
-struct TextEditHistory;
 
 // An anchor's storage. Its value is its slot plus one.
 struct AnchorSlot {
@@ -30,6 +29,8 @@ struct AnchorSlot {
     bool live;
     bool used;
 };
+
+struct TextAction;
 
 struct TextEditBuffer {
     char* PR_NULLABLE text;
@@ -48,7 +49,8 @@ struct TextEditBuffer {
     RawArray<uint32_t> freeAnchors;
     RawArray<TextEditView*> views;
     RawArray<TextEditStream*> streams;
-    TextEditHistory* PR_NULLABLE history;
+    PrUndoHistory* PR_NULLABLE history;
+    RawArray<TextAction*> actions;  // the actions of the buffer that its history holds
 
     // The style runs, none if all the text is of style zero, and scratch memory for rebuilding them.
     RawArray<PrTextEditStyleRun> runs;
@@ -100,8 +102,9 @@ struct StepStyle {
     PrTextEditStyle style;
 };
 
-// One step of a history: how to replace the text that the step left with the text that it found, the styles to give
-// that text, and the selections on each side of it. A step with no changes changes only styles.
+// The text of an action of a history: how to replace the text that the action left with the text that it found, the
+// styles to give that text, and the selections on each side of it. A step with no changes changes only styles. Once
+// applied, it holds how to take the text back the other way.
 struct HistoryStep {
     RawArray<StepChange> changes;
     RawArray<char> bytes;
@@ -112,11 +115,12 @@ struct HistoryStep {
     bool sealed;                    // nothing may join the step
 };
 
-struct TextEditHistory {
+// An action that a buffer records in its history: its step, the buffer that it edits, or null once the buffer is
+// destroyed, when it changes nothing, and its place in the buffer's actions.
+struct TextAction {
     TextEditBuffer* PR_NULLABLE buffer;
-    RawArray<HistoryStep> undo;
-    RawArray<HistoryStep> redo;
-    bool applying;                  // the history is applying a step, and records nothing
+    HistoryStep step;
+    uint32_t slot;
 };
 
 uint32_t sizeOf(const TextEditBuffer* b) {
@@ -451,12 +455,6 @@ void resetStep(HistoryStep& step) {
     step.after.reset();
 }
 
-void clearSteps(RawArray<HistoryStep>& steps) {
-    for (uint32_t i = 0; i < steps.count; ++i)
-        resetStep(steps.data[i]);
-    steps.clear();
-}
-
 // Fills `step` with the changes that revert `changes`, which have not applied yet. `b->shifts` describes `changes`.
 void captureInverse(const TextEditBuffer* b, const PrTextEditChange* changes, uint32_t count, HistoryStep& step) {
     for (uint32_t i = 0; i < count; ++i) {
@@ -542,6 +540,8 @@ void trimRecords(TextEditBuffer* b) {
     b->recordBase = oldest;
 }
 
+void record(TextEditBuffer* b, HistoryStep& step);
+
 // Applies a transaction through the view that makes it, if any.
 bool applyTransaction(TextEditBuffer* b, TextEditView* PR_NULLABLE view, const PrTextEditChange* PR_NULLABLE changes,
         uint32_t count, PrTextEditOrigin origin, PrTextEditMerge merge) {
@@ -571,9 +571,9 @@ bool applyTransaction(TextEditBuffer* b, TextEditView* PR_NULLABLE view, const P
     if (int64_t(sizeOf(b)) + b->shifts.data[kept] > kPrTextEditBufferMaxBytes)
         return false;
 
-    TextEditHistory* history = b->history;
+    PrUndoHistory* history = b->history;
     HistoryStep step{};
-    bool recording = history != nullptr && !history->applying && origin == PrTextEditOrigin_Local;
+    bool recording = history != nullptr && !prUndoHistoryApplying(history) && origin == PrTextEditOrigin_Local;
     if (recording) {
         captureInverse(b, list, kept, step);
         if (view != nullptr)
@@ -624,33 +624,22 @@ bool applyTransaction(TextEditBuffer* b, TextEditView* PR_NULLABLE view, const P
     if (recording) {
         if (view != nullptr)
             step.after.append(view->selections.span());
-        clearSteps(history->redo);
-        if (history->undo.count != 0 && mergeStep(history->undo.last(), step, merge)) {
-            HistoryStep& last = history->undo.last();
-            last.after.clear();
-            last.after.append(step.after.span());
-            resetStep(step);
-        } else {
-            history->undo.push(step);
-        }
-    } else if (history != nullptr && !history->applying &&
+        record(b, step);
+    } else if (history != nullptr && !prUndoHistoryApplying(history) &&
             (origin == PrTextEditOrigin_Remote || origin == PrTextEditOrigin_Program)) {
-        clearSteps(history->undo);
-        clearSteps(history->redo);
+        prUndoHistoryClear(history);
     }
     return true;
 }
 
-// Applies the last step of `from` and pushes the step that reverts it onto `to`. Gives the view the selections that the
-// step restores.
-bool applyStep(TextEditHistory* history, TextEditView* PR_NULLABLE view, RawArray<HistoryStep>& from,
-        RawArray<HistoryStep>& to) {
-    TextEditBuffer* b = history->buffer;
-    if (b == nullptr || from.count == 0)
-        return false;
-    HistoryStep step = from.last();
-    from.pop();
-
+// Applies the action's step, either way, and keeps the step that takes the text back. Gives the target, a view of the
+// buffer, the selections that the step restores.
+void applyAction(void* state, PrUndoDirection, void* PR_NULLABLE target) {
+    TextAction* action = static_cast<TextAction*>(state);
+    TextEditBuffer* b = action->buffer;
+    if (b == nullptr)
+        return;
+    HistoryStep& step = action->step;
     RawArray<PrTextEditChange> changes;
     for (uint32_t i = 0; i < step.changes.count; ++i) {
         const StepChange& c = step.changes.data[i];
@@ -672,22 +661,57 @@ bool applyStep(TextEditHistory* history, TextEditView* PR_NULLABLE view, RawArra
             captureStyles(b, step.styles.data[i].start, step.styles.data[i].end, inverse.styles);
     }
 
-    history->applying = true;
     applyTransaction(b, nullptr, changes.data, changes.count, PrTextEditOrigin_Undo, PrTextEditMerge_None);
-    history->applying = false;
     changes.reset();
     for (uint32_t i = 0; i < step.styles.count; ++i) {
         const StepStyle& style = step.styles.data[i];
         spliceRuns(b, style.start, style.end, style.end - style.start, style.style);
     }
 
+    TextEditView* view = static_cast<TextEditView*>(target);
     if (view != nullptr && view->buffer == b && step.before.count != 0) {
         view->selections.clear();
         view->selections.append(step.before.span());
     }
-    to.push(inverse);
     resetStep(step);
+    step = inverse;
+}
+
+// Joins the step of a later action of the same buffer, as typing continues a word.
+bool mergeAction(void* state, void* next) {
+    TextAction* action = static_cast<TextAction*>(state);
+    TextAction* later = static_cast<TextAction*>(next);
+    if (action->buffer == nullptr || action->buffer != later->buffer ||
+            !mergeStep(action->step, later->step, later->step.merge))
+        return false;
+    action->step.after.clear();
+    action->step.after.append(later->step.after.span());
     return true;
+}
+
+void freeAction(void* state) {
+    TextAction* action = static_cast<TextAction*>(state);
+    if (TextEditBuffer* b = action->buffer) {
+        TextAction* moved = b->actions.last();
+        b->actions.data[action->slot] = moved;
+        moved->slot = action->slot;
+        b->actions.pop();
+    }
+    resetStep(action->step);
+    prMemoryFree(action);
+}
+
+constexpr PrUndoActionType kTextAction = {.apply = applyAction, .merge = mergeAction, .free = freeAction};
+
+// Records a step of the buffer in its history, which owns the step from then on.
+void record(TextEditBuffer* b, HistoryStep& step) {
+    TextAction* action = allocZeroed<TextAction>();
+    action->buffer = b;
+    action->step = step;
+    action->slot = b->actions.count;
+    b->actions.push(action);
+    step = HistoryStep{};
+    prUndoHistoryRecord(b->history, &kTextAction, action);
 }
 
 } // namespace
@@ -700,7 +724,6 @@ using namespace pr_impl;
 struct PrTextEditBuffer : TextEditBuffer {};
 struct PrTextEditStream : TextEditStream {};
 struct PrTextEditView : TextEditView {};
-struct PrTextEditHistory : TextEditHistory {};
 
 PrTextEditBuffer* prTextEditBufferCreate(PrStringView text) {
     PR_ASSERT(text.size <= kPrTextEditBufferMaxBytes);
@@ -719,8 +742,10 @@ void prTextEditBufferDestroy(PrTextEditBuffer* PR_NULLABLE buffer) {
         buffer->views.data[i]->buffer = nullptr;
     for (uint32_t i = 0; i < buffer->streams.count; ++i)
         buffer->streams.data[i]->buffer = nullptr;
-    if (buffer->history != nullptr)
-        buffer->history->buffer = nullptr;
+    // The steps that the history still holds change nothing once their buffer is gone.
+    for (TextAction* action : buffer->actions)
+        action->buffer = nullptr;
+    buffer->actions.reset();
     prMemoryFree(buffer->text);
     prMemoryFree(buffer->lines);
     buffer->anchors.reset();
@@ -1004,7 +1029,7 @@ void prTextEditViewSetStyle(PrTextEditView* view, PrTextEditStyle style) {
         view->hasTyping = true;
         return;
     }
-    TextEditHistory* history = b->history;
+    PrUndoHistory* history = b->history;
     HistoryStep step{};
     for (uint32_t i = 0; i < view->selections.count; ++i) {
         const PrTextEditSelection& s = view->selections.data[i];
@@ -1021,54 +1046,11 @@ void prTextEditViewSetStyle(PrTextEditView* view, PrTextEditStyle style) {
     step.before.append(view->selections.span());
     step.after.append(view->selections.span());
     step.sealed = true;
-    clearSteps(history->redo);
-    history->undo.push(step);
+    record(b, step);
 }
 
-PrTextEditHistory* prTextEditHistoryCreate(PrTextEditBuffer* buffer) {
-    PR_ASSERT(buffer->history == nullptr);
-    PrTextEditHistory* history = allocZeroed<PrTextEditHistory>();
-    history->buffer = buffer;
+void prTextEditBufferSetHistory(PrTextEditBuffer* buffer, PrUndoHistory* PR_NULLABLE history) {
     buffer->history = history;
-    return history;
-}
-
-void prTextEditHistoryDestroy(PrTextEditHistory* PR_NULLABLE history) {
-    if (history == nullptr)
-        return;
-    if (history->buffer != nullptr)
-        history->buffer->history = nullptr;
-    clearSteps(history->undo);
-    clearSteps(history->redo);
-    history->undo.reset();
-    history->redo.reset();
-    prMemoryFree(history);
-}
-
-bool prTextEditHistoryCanUndo(const PrTextEditHistory* history) {
-    return history->undo.count != 0;
-}
-
-bool prTextEditHistoryCanRedo(const PrTextEditHistory* history) {
-    return history->redo.count != 0;
-}
-
-bool prTextEditHistoryUndo(PrTextEditHistory* history, PrTextEditView* PR_NULLABLE view) {
-    return applyStep(history, view, history->undo, history->redo);
-}
-
-bool prTextEditHistoryRedo(PrTextEditHistory* history, PrTextEditView* PR_NULLABLE view) {
-    return applyStep(history, view, history->redo, history->undo);
-}
-
-void prTextEditHistoryBreak(PrTextEditHistory* history) {
-    if (history->undo.count != 0)
-        history->undo.last().sealed = true;
-}
-
-void prTextEditHistoryClear(PrTextEditHistory* history) {
-    clearSteps(history->undo);
-    clearSteps(history->redo);
 }
 
 PrTextEditCaretBlink prTextEditCaretBlinkAt(double activity, double time) {

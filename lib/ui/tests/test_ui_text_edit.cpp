@@ -28,7 +28,7 @@ struct Styled {
     PrLayoutCompositor* compositor = nullptr;
     PrUi* ui = nullptr;
     PrTextEditBuffer* buffer = nullptr;
-    PrTextEditHistory* history = nullptr;
+    PrUndoHistory* history = nullptr;
     static constexpr PrTextEditStyle bold = 1;
     PrLayoutNode control = kPrLayoutNodeNone;
     PrLayoutNode first = kPrLayoutNodeNone;
@@ -57,13 +57,14 @@ struct Styled {
         PrUiDesc uiDesc{.tree = tree, .compositor = compositor};
         ui = prUiCreate(&uiDesc);
         buffer = prTextEditBufferCreate(text);
-        history = prTextEditHistoryCreate(buffer);
+        history = prUndoHistoryCreate();
+        prTextEditBufferSetHistory(buffer, history);
     }
 
     ~Styled() {
         prUiDestroy(ui);
         prLayoutCompositorDestroy(compositor);
-        prTextEditHistoryDestroy(history);
+        prUndoHistoryDestroy(history);
         prTextEditBufferDestroy(buffer);
         prLayoutTreeDestroy(tree);
         prTextFontRelease(font);
@@ -235,7 +236,7 @@ TEST_CASE("a style set through the view shows, undoes, and waits at a caret for 
     prTextEditViewSetStyle(prUiTextEditView(s.ui, s.control), s.bold);
     s.settle();
     CHECK(s.shownRuns() == Strings({"ab", "cd", "ef"}));
-    CHECK(prTextEditHistoryUndo(s.history, prUiTextEditView(s.ui, s.control)));
+    CHECK(prUndoHistoryUndo(s.history, prUiTextEditView(s.ui, s.control)));
     s.settle();
     CHECK(prTextEditBufferStyleRunCount(s.buffer) == 0);
 

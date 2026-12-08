@@ -167,7 +167,7 @@ void prTextEditorShowAt(PrTextEditor* editor, PrTextEditorDocument* document, ui
 // The parts of a document. Its view's selections are the document's own, and its history is its local edits'.
 PrTextEditBuffer* prTextEditorDocumentBuffer(const PrTextEditorDocument* document);
 PrTextView* prTextEditorDocumentView(const PrTextEditorDocument* document);
-PrTextEditHistory* prTextEditorDocumentHistory(const PrTextEditorDocument* document);
+PrUndoHistory* prTextEditorDocumentHistory(const PrTextEditorDocument* document);
 
 // The document's file, or empty for a text of no file.
 PrStringView prTextEditorDocumentPath(const PrTextEditorDocument* document);

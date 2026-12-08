@@ -417,91 +417,142 @@ TEST_CASE("a proposal can reject a transaction or change its text") {
     prTextEditBufferDestroy(b);
 }
 
+TEST_CASE("one history holds a document's text and its other changes, which a transaction undoes together") {
+    PrTextEditBuffer* first = prTextEditBufferCreate("one");
+    PrTextEditBuffer* second = prTextEditBufferCreate("two");
+    PrUndoHistory* h = prUndoHistoryCreate();
+    prTextEditBufferSetHistory(first, h);
+    prTextEditBufferSetHistory(second, h);
+    PrTextEditView* a = prTextEditViewCreate(first);
+    PrTextEditView* b = prTextEditViewCreate(second);
+    // A change of the document beside its texts: a title.
+    struct Title {
+        String text = String("old");
+    } title;
+    static const PrUndoActionType kTitle = {
+        .apply = [](void* state, PrUndoDirection direction, void* PR_NULLABLE) {
+            static_cast<Title*>(state)->text = String(direction == PrUndoDirection_Undo ? "old" : "new");
+        },
+    };
+    prUndoHistoryBegin(h, "document.rename");
+    select(a, 3, 3);
+    REQUIRE(prTextEditViewInsert(a, "!", PrTextEditOrigin_Local, PrTextEditMerge_Typing));
+    select(b, 0, 0);
+    REQUIRE(prTextEditViewInsert(b, ">", PrTextEditOrigin_Local, PrTextEditMerge_Typing));
+    title.text = String("new");
+    prUndoHistoryRecord(h, &kTitle, &title);
+    prUndoHistoryEnd(h);
+    // Typing in one text does not join the step of the transaction before it.
+    REQUIRE(prTextEditViewInsert(a, "?", PrTextEditOrigin_Local, PrTextEditMerge_Typing));
+    CHECK(textOf(first) == "one!?");
+
+    REQUIRE(prUndoHistoryUndo(h, a));
+    CHECK(textOf(first) == "one!");
+    REQUIRE(prUndoHistoryUndo(h, nullptr));
+    CHECK(textOf(first) == "one");
+    CHECK(textOf(second) == "two");
+    CHECK(title.text == "old");
+    REQUIRE(prUndoHistoryRedo(h, nullptr));
+    CHECK(textOf(first) == "one!");
+    CHECK(textOf(second) == ">two");
+    CHECK(title.text == "new");
+
+    prTextEditViewDestroy(a);
+    prTextEditViewDestroy(b);
+    prTextEditBufferDestroy(first);
+    prTextEditBufferDestroy(second);
+    prUndoHistoryDestroy(h);
+}
+
 TEST_CASE("undo and redo restore the text and the selections") {
     PrTextEditBuffer* b = prTextEditBufferCreate("aa bb");
-    PrTextEditHistory* h = prTextEditHistoryCreate(b);
+    PrUndoHistory* h = prUndoHistoryCreate();
+    prTextEditBufferSetHistory(b, h);
     PrTextEditView* v = prTextEditViewCreate(b);
 
-    CHECK_FALSE(prTextEditHistoryCanUndo(h));
+    CHECK_FALSE(prUndoHistoryCanUndo(h));
     select(v, 3, 5);
     REQUIRE(prTextEditViewInsert(v, "XYZ", PrTextEditOrigin_Local, PrTextEditMerge_None));
     CHECK(textOf(b) == "aa XYZ");
-    CHECK(prTextEditHistoryCanUndo(h));
+    CHECK(prUndoHistoryCanUndo(h));
 
-    REQUIRE(prTextEditHistoryUndo(h, v));
+    REQUIRE(prUndoHistoryUndo(h, v));
     CHECK(textOf(b) == "aa bb");
     CHECK(prTextEditViewPrimary(v).anchor == 3);
     CHECK(prTextEditViewPrimary(v).caret == 5);
-    CHECK(prTextEditHistoryCanRedo(h));
-    CHECK_FALSE(prTextEditHistoryCanUndo(h));
+    CHECK(prUndoHistoryCanRedo(h));
+    CHECK_FALSE(prUndoHistoryCanUndo(h));
 
-    REQUIRE(prTextEditHistoryRedo(h, v));
+    REQUIRE(prUndoHistoryRedo(h, v));
     CHECK(textOf(b) == "aa XYZ");
     CHECK(prTextEditViewPrimary(v).caret == 6);
-    CHECK_FALSE(prTextEditHistoryRedo(h, v));
+    CHECK_FALSE(prUndoHistoryRedo(h, v));
 
     // A new edit drops what could be redone.
-    REQUIRE(prTextEditHistoryUndo(h, v));
+    REQUIRE(prUndoHistoryUndo(h, v));
     select(v, 0, 0);
     REQUIRE(prTextEditViewInsert(v, "n", PrTextEditOrigin_Local, PrTextEditMerge_None));
-    CHECK_FALSE(prTextEditHistoryCanRedo(h));
+    CHECK_FALSE(prUndoHistoryCanRedo(h));
 
     prTextEditViewDestroy(v);
-    prTextEditHistoryDestroy(h);
+    prUndoHistoryDestroy(h);
     prTextEditBufferDestroy(b);
 }
 
 TEST_CASE("undo reverts every change of a transaction") {
     PrTextEditBuffer* b = prTextEditBufferCreate("aa bb cc");
-    PrTextEditHistory* h = prTextEditHistoryCreate(b);
+    PrUndoHistory* h = prUndoHistoryCreate();
+    prTextEditBufferSetHistory(b, h);
     PrTextEditView* v = prTextEditViewCreate(b);
     PrTextEditSelection selections[] = {{.anchor = 0, .caret = 2}, {.anchor = 6, .caret = 8}};
     prTextEditViewSetSelections(v, selections, 2);
     REQUIRE(prTextEditViewInsert(v, "longer", PrTextEditOrigin_Local, PrTextEditMerge_None));
     CHECK(textOf(b) == "longer bb longer");
-    REQUIRE(prTextEditHistoryUndo(h, v));
+    REQUIRE(prUndoHistoryUndo(h, v));
     CHECK(textOf(b) == "aa bb cc");
     CHECK(prTextEditViewSelectionCount(v) == 2);
-    REQUIRE(prTextEditHistoryRedo(h, v));
+    REQUIRE(prUndoHistoryRedo(h, v));
     CHECK(textOf(b) == "longer bb longer");
     prTextEditViewDestroy(v);
-    prTextEditHistoryDestroy(h);
+    prUndoHistoryDestroy(h);
     prTextEditBufferDestroy(b);
 }
 
 TEST_CASE("a run of typing is one step until it is broken or the caret moves") {
     PrTextEditBuffer* b = prTextEditBufferCreate("");
-    PrTextEditHistory* h = prTextEditHistoryCreate(b);
+    PrUndoHistory* h = prUndoHistoryCreate();
+    prTextEditBufferSetHistory(b, h);
     PrTextEditView* v = prTextEditViewCreate(b);
 
     const char* const letters[] = {"a", "b", "c"};
     for (const char* letter : letters)
         REQUIRE(prTextEditViewInsert(v, letter, PrTextEditOrigin_Local, PrTextEditMerge_Typing));
-    prTextEditHistoryBreak(h);
+    prUndoHistoryBreak(h);
     REQUIRE(prTextEditViewInsert(v, "d", PrTextEditOrigin_Local, PrTextEditMerge_Typing));
     select(v, 0, 0);
     REQUIRE(prTextEditViewInsert(v, "e", PrTextEditOrigin_Local, PrTextEditMerge_Typing));
     CHECK(textOf(b) == "eabcd");
 
-    REQUIRE(prTextEditHistoryUndo(h, v));
+    REQUIRE(prUndoHistoryUndo(h, v));
     CHECK(textOf(b) == "abcd");
-    REQUIRE(prTextEditHistoryUndo(h, v));
+    REQUIRE(prUndoHistoryUndo(h, v));
     CHECK(textOf(b) == "abc");
-    REQUIRE(prTextEditHistoryUndo(h, v));
+    REQUIRE(prUndoHistoryUndo(h, v));
     CHECK(textOf(b) == "");
-    CHECK_FALSE(prTextEditHistoryCanUndo(h));
+    CHECK_FALSE(prUndoHistoryCanUndo(h));
 
-    REQUIRE(prTextEditHistoryRedo(h, v));
+    REQUIRE(prUndoHistoryRedo(h, v));
     CHECK(textOf(b) == "abc");
 
     prTextEditViewDestroy(v);
-    prTextEditHistoryDestroy(h);
+    prUndoHistoryDestroy(h);
     prTextEditBufferDestroy(b);
 }
 
 TEST_CASE("runs of deletion in either direction are one step") {
     PrTextEditBuffer* b = prTextEditBufferCreate("abcdef");
-    PrTextEditHistory* h = prTextEditHistoryCreate(b);
+    PrUndoHistory* h = prUndoHistoryCreate();
+    prTextEditBufferSetHistory(b, h);
     PrTextEditView* v = prTextEditViewCreate(b);
 
     SUBCASE("backward") {
@@ -516,25 +567,26 @@ TEST_CASE("runs of deletion in either direction are one step") {
         erase(v, 1, 2, PrTextEditMerge_Deleting);
         CHECK(textOf(b) == "adef");
     }
-    REQUIRE(prTextEditHistoryUndo(h, v));
+    REQUIRE(prUndoHistoryUndo(h, v));
     CHECK(textOf(b) == "abcdef");
-    CHECK_FALSE(prTextEditHistoryCanUndo(h));
+    CHECK_FALSE(prUndoHistoryCanUndo(h));
 
     prTextEditViewDestroy(v);
-    prTextEditHistoryDestroy(h);
+    prUndoHistoryDestroy(h);
     prTextEditBufferDestroy(b);
 }
 
 TEST_CASE("only local transactions enter the history, and remote and program ones empty it") {
     PrTextEditBuffer* b = prTextEditBufferCreate("abc");
-    PrTextEditHistory* h = prTextEditHistoryCreate(b);
+    PrUndoHistory* h = prUndoHistoryCreate();
+    prTextEditBufferSetHistory(b, h);
     PrTextEditView* v = prTextEditViewCreate(b);
 
     REQUIRE(prTextEditViewInsert(v, "x", PrTextEditOrigin_Composition, PrTextEditMerge_None));
-    CHECK_FALSE(prTextEditHistoryCanUndo(h));
+    CHECK_FALSE(prUndoHistoryCanUndo(h));
 
     REQUIRE(prTextEditViewInsert(v, "y", PrTextEditOrigin_Local, PrTextEditMerge_None));
-    CHECK(prTextEditHistoryCanUndo(h));
+    CHECK(prUndoHistoryCanUndo(h));
 
     SUBCASE("remote") {
         PrTextEditChange c = change(0, 0, "r");
@@ -543,10 +595,10 @@ TEST_CASE("only local transactions enter the history, and remote and program one
     SUBCASE("program") {
         prTextEditBufferSetText(b, "set");
     }
-    CHECK_FALSE(prTextEditHistoryCanUndo(h));
+    CHECK_FALSE(prUndoHistoryCanUndo(h));
 
     prTextEditViewDestroy(v);
-    prTextEditHistoryDestroy(h);
+    prUndoHistoryDestroy(h);
     prTextEditBufferDestroy(b);
 }
 
@@ -580,20 +632,21 @@ TEST_CASE("a selection's ends are in the order of the text, and the last selecti
 
 TEST_CASE("text that loads at the end stays out of the history, and keeps its steps") {
     PrTextEditBuffer* b = prTextEditBufferCreate("abc");
-    PrTextEditHistory* h = prTextEditHistoryCreate(b);
+    PrUndoHistory* h = prUndoHistoryCreate();
+    prTextEditBufferSetHistory(b, h);
     PrTextEditView* v = prTextEditViewCreate(b);
     REQUIRE(prTextEditViewInsert(v, "x", PrTextEditOrigin_Local, PrTextEditMerge_None));
     PrTextEditChange load = change(4, 4, "\ndef");
     REQUIRE(prTextEditBufferApply(b, &load, 1, PrTextEditOrigin_Load));
     CHECK(textOf(b) == "xabc\ndef");
-    REQUIRE(prTextEditHistoryUndo(h, v));
+    REQUIRE(prUndoHistoryUndo(h, v));
     CHECK(textOf(b) == "abc\ndef");
-    CHECK_FALSE(prTextEditHistoryCanUndo(h));
-    REQUIRE(prTextEditHistoryRedo(h, v));
+    CHECK_FALSE(prUndoHistoryCanUndo(h));
+    REQUIRE(prUndoHistoryRedo(h, v));
     CHECK(textOf(b) == "xabc\ndef");
 
     prTextEditViewDestroy(v);
-    prTextEditHistoryDestroy(h);
+    prUndoHistoryDestroy(h);
     prTextEditBufferDestroy(b);
 }
 
@@ -601,7 +654,8 @@ TEST_CASE("what is attached to a buffer stays safe after the buffer is destroyed
     PrTextEditBuffer* b = prTextEditBufferCreate("abc");
     PrTextEditView* v = prTextEditViewCreate(b);
     PrTextEditStream* s = prTextEditStreamCreate(b);
-    PrTextEditHistory* h = prTextEditHistoryCreate(b);
+    PrUndoHistory* h = prUndoHistoryCreate();
+    prTextEditBufferSetHistory(b, h);
     REQUIRE(prTextEditViewInsert(v, "x", PrTextEditOrigin_Local, PrTextEditMerge_None));
     prTextEditBufferDestroy(b);
 
@@ -609,9 +663,12 @@ TEST_CASE("what is attached to a buffer stays safe after the buffer is destroyed
     CHECK_FALSE(prTextEditViewInsert(v, "y", PrTextEditOrigin_Local, PrTextEditMerge_None));
     PrTextEditRecord record;
     CHECK(prTextEditStreamTake(s, &record, 1) == 0);
-    CHECK_FALSE(prTextEditHistoryUndo(h, v));
+    // The step of the destroyed buffer changes nothing.
+    PrTextEditSelection selection = prTextEditViewSelections(v)[0];
+    CHECK(prUndoHistoryUndo(h, v));
+    CHECK(prTextEditViewSelections(v)[0].caret == selection.caret);
 
-    prTextEditHistoryDestroy(h);
+    prUndoHistoryDestroy(h);
     prTextEditStreamDestroy(s);
     prTextEditViewDestroy(v);
 }
@@ -651,7 +708,8 @@ TEST_CASE("random transactions agree across the text, lines, anchors, views, str
         PrTextEditView* editing = prTextEditViewCreate(b);
         PrTextEditView* other = prTextEditViewCreate(b);
         PrTextEditStream* stream = prTextEditStreamCreate(b);
-        PrTextEditHistory* history = prTextEditHistoryCreate(b);
+        PrUndoHistory* history = prUndoHistoryCreate();
+        prTextEditBufferSetHistory(b, history);
         String replica = model;
 
         Array<ModelAnchor> anchors;
@@ -711,19 +769,19 @@ TEST_CASE("random transactions agree across the text, lines, anchors, views, str
         // Undoing every step passes through every earlier text, and redoing returns to the last.
         String last = model;
         for (uint32_t i = before.count(); i-- > 0;) {
-            REQUIRE(prTextEditHistoryUndo(history, editing));
+            REQUIRE(prUndoHistoryUndo(history, editing));
             REQUIRE(textOf(b) == before[i]);
             applyRecords(stream, replica);
             REQUIRE(replica == before[i]);
         }
-        CHECK_FALSE(prTextEditHistoryCanUndo(history));
-        while (prTextEditHistoryCanRedo(history))
-            REQUIRE(prTextEditHistoryRedo(history, editing));
+        CHECK_FALSE(prUndoHistoryCanUndo(history));
+        while (prUndoHistoryCanRedo(history))
+            REQUIRE(prUndoHistoryRedo(history, editing));
         CHECK(textOf(b) == last);
         applyRecords(stream, replica);
         CHECK(replica == last);
 
-        prTextEditHistoryDestroy(history);
+        prUndoHistoryDestroy(history);
         prTextEditStreamDestroy(stream);
         prTextEditViewDestroy(other);
         prTextEditViewDestroy(editing);
@@ -741,7 +799,8 @@ TEST_CASE("random runs of typing and deleting merge into steps that undo through
         };
         String model = "the quick brown fox";
         PrTextEditBuffer* b = prTextEditBufferCreate(model);
-        PrTextEditHistory* h = prTextEditHistoryCreate(b);
+        PrUndoHistory* h = prUndoHistoryCreate();
+        prTextEditBufferSetHistory(b, h);
         PrTextEditView* v = prTextEditViewCreate(b);
         Array<String> texts;
         texts.push(model);
@@ -754,7 +813,7 @@ TEST_CASE("random runs of typing and deleting merge into steps that undo through
                     select(v, next(model.count() + 1), next(model.count() + 1));
                     break;
                 case 1:
-                    prTextEditHistoryBreak(h);
+                    prUndoHistoryBreak(h);
                     break;
                 case 2:
                 case 3:
@@ -782,8 +841,8 @@ TEST_CASE("random runs of typing and deleting merge into steps that undo through
         // the text as it was, by replacing a selection with the same letter.
         uint32_t at = texts.count() - 1;
         uint32_t steps = 0;
-        while (prTextEditHistoryCanUndo(h)) {
-            REQUIRE(prTextEditHistoryUndo(h, v));
+        while (prUndoHistoryCanUndo(h)) {
+            REQUIRE(prUndoHistoryUndo(h, v));
             ++steps;
             String text = textOf(b);
             while (at > 0 && texts[at] != text)
@@ -793,12 +852,12 @@ TEST_CASE("random runs of typing and deleting merge into steps that undo through
         }
         CHECK(at == 0);
         CHECK(steps < texts.count() - 1);
-        while (prTextEditHistoryCanRedo(h))
-            REQUIRE(prTextEditHistoryRedo(h, v));
+        while (prUndoHistoryCanRedo(h))
+            REQUIRE(prUndoHistoryRedo(h, v));
         CHECK(textOf(b) == texts.last());
 
         prTextEditViewDestroy(v);
-        prTextEditHistoryDestroy(h);
+        prUndoHistoryDestroy(h);
         prTextEditBufferDestroy(b);
     }
 }
@@ -951,21 +1010,22 @@ TEST_CASE("a transaction's changes each move the runs") {
 
 TEST_CASE("undo restores the styles of deleted text, and redo removes them again") {
     PrTextEditBuffer* b = prTextEditBufferCreate("abcdef");
-    PrTextEditHistory* history = prTextEditHistoryCreate(b);
+    PrUndoHistory* history = prUndoHistoryCreate();
+    prTextEditBufferSetHistory(b, history);
     PrTextEditView* view = prTextEditViewCreate(b);
     prTextEditBufferSetStyle(b, 2, 4, 7);
     Array<uint32_t> start = runsOf(b);
     PrTextEditChange change{.start = 1, .end = 5};
     prTextEditViewApply(view, &change, 1, PrTextEditOrigin_Local, PrTextEditMerge_None);
     CHECK(runsOf(b).isEmpty());
-    prTextEditHistoryUndo(history, view);
+    prUndoHistoryUndo(history, view);
     CHECK(runsOf(b) == start);
-    prTextEditHistoryRedo(history, view);
+    prUndoHistoryRedo(history, view);
     CHECK(runsOf(b).isEmpty());
-    prTextEditHistoryUndo(history, view);
+    prUndoHistoryUndo(history, view);
     CHECK(runsOf(b) == start);
     prTextEditViewDestroy(view);
-    prTextEditHistoryDestroy(history);
+    prUndoHistoryDestroy(history);
     prTextEditBufferDestroy(b);
 }
 
@@ -974,7 +1034,8 @@ TEST_CASE("undo of a run of deletions restores each deleted byte's style") {
     for (bool forward : directions) {
         INFO(forward);
         PrTextEditBuffer* b = prTextEditBufferCreate("abcdef");
-        PrTextEditHistory* history = prTextEditHistoryCreate(b);
+        PrUndoHistory* history = prUndoHistoryCreate();
+        prTextEditBufferSetHistory(b, history);
         PrTextEditView* view = prTextEditViewCreate(b);
         prTextEditBufferSetStyle(b, 2, 3, 7);
         Array<uint32_t> start = runsOf(b);
@@ -985,18 +1046,19 @@ TEST_CASE("undo of a run of deletions restores each deleted byte's style") {
             PrTextEditChange change{.start = at, .end = at + 1};
             prTextEditViewApply(view, &change, 1, PrTextEditOrigin_Local, PrTextEditMerge_Deleting);
         }
-        prTextEditHistoryUndo(history, view);
-        CHECK(!prTextEditHistoryCanUndo(history));
+        prUndoHistoryUndo(history, view);
+        CHECK(!prUndoHistoryCanUndo(history));
         CHECK(runsOf(b) == start);
         prTextEditViewDestroy(view);
-        prTextEditHistoryDestroy(history);
+        prUndoHistoryDestroy(history);
         prTextEditBufferDestroy(b);
     }
 }
 
 TEST_CASE("a view's style change is a step of the history of each selection") {
     PrTextEditBuffer* b = prTextEditBufferCreate("abcdef");
-    PrTextEditHistory* history = prTextEditHistoryCreate(b);
+    PrUndoHistory* history = prUndoHistoryCreate();
+    prTextEditBufferSetHistory(b, history);
     PrTextEditView* view = prTextEditViewCreate(b);
     PrTextEditSelection selections[] = {{.anchor = 0, .caret = 1}, {.anchor = 3, .caret = 4}};
     prTextEditViewSetSelections(view, selections, 2);
@@ -1005,12 +1067,12 @@ TEST_CASE("a view's style change is a step of the history of each selection") {
     const uint32_t styled[] = {0, 7, 1, 0, 3, 7, 4, 0};
     CHECK(runsAre(b, styled));
     CHECK(prTextEditBufferVersion(b) == version);
-    prTextEditHistoryUndo(history, view);
+    prUndoHistoryUndo(history, view);
     CHECK(runsOf(b).isEmpty());
-    prTextEditHistoryRedo(history, view);
+    prUndoHistoryRedo(history, view);
     CHECK(runsAre(b, styled));
     prTextEditViewDestroy(view);
-    prTextEditHistoryDestroy(history);
+    prUndoHistoryDestroy(history);
     prTextEditBufferDestroy(b);
 }
 
