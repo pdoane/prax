@@ -4,9 +4,9 @@
 // `ID3D12Device*`.
 //
 // A swap chain for SDR holds Bgra8 in sRGB. One for HDR or wide gamut holds HDR10, Rgb10A2 in Rec2100Pq, where the
-// window's display is in HDR mode and takes it, linear scRGB, Rgba16F in SrgbLinear, where the display is in HDR mode
-// and does not, and otherwise what SDR holds, since Windows composes in sRGB. A swap chain follows its window's
-// display: each acquire checks it again.
+// window's display is in HDR mode, and otherwise what SDR holds, since Windows composes in sRGB. It is made in that
+// format, so that Windows never takes an HDR application for an SDR game. A swap chain follows its window's display:
+// each acquire checks it again.
 //
 // Shaders reach every resource through the device's two shader-visible descriptor heaps, which the device binds on
 // every command list that it records into, its own and the application's, as it begins. An application that draws with
