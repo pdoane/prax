@@ -1,7 +1,7 @@
 # Conventions
 
 `./dev.sh lint` checks the conventions that a tool can check (`tools/lint/lint.py`). When a tool can fix a problem,
-lint names the command: `./dev.sh rewrap` for comments, and `./dev.sh prax fix` for the suite's numbering. Write new
+lint names the command: `./dev.sh rewrap` for comments, and `./dev.sh author fix` for the suite's numbering. Write new
 code in the style of the reference at the end of this file.
 
 ## Layout

@@ -116,6 +116,10 @@ typedef struct PrProcessInfo {
     PrRawString* PR_NULLABLE arguments; // the arguments that the process started with, its name first
     PrRawString executable;             // the path of the program's file
     PrRawString directory;              // the working directory
+
+    // When the process started, in seconds since the Unix epoch, or zero if it was not read. The system's id and this
+    // time together name one process, as the system reuses an id once its process ends.
+    double started;
 } PrProcessInfo;
 
 // The parts of PrProcessInfo that a call reads, beyond the id, which it always reads. A part that is not read is the
@@ -124,7 +128,9 @@ enum {
     PrProcessInfoFlag_Executable = 1 << 0,
     PrProcessInfoFlag_Arguments = 1 << 1,
     PrProcessInfoFlag_Directory = 1 << 2,
-    PrProcessInfoFlag_All = PrProcessInfoFlag_Executable | PrProcessInfoFlag_Arguments | PrProcessInfoFlag_Directory,
+    PrProcessInfoFlag_Started = 1 << 3,
+    PrProcessInfoFlag_All = PrProcessInfoFlag_Executable | PrProcessInfoFlag_Arguments | PrProcessInfoFlag_Directory |
+        PrProcessInfoFlag_Started,
 };
 typedef uint8_t PrProcessInfoFlags;
 
@@ -136,6 +142,15 @@ void prProcessLauncherDestroy(PrProcessLauncher* PR_NULLABLE launcher);
 // or does not convert to the system's, and NotSupported if the launcher cannot start programs, or cannot start them on
 // a terminal. On failure, `*out` is null.
 PrStatus prProcessLaunch(PrProcessLauncher* launcher, const PrProcessDesc* desc, PrProcess* PR_NULLABLE* PR_NONNULL out);
+
+// Starts the program that `desc` names detached, so that it runs on after this program ends: apart from this program's
+// session and terminal, with its standard input on the null device, and its standard output and error appended to the
+// file at `outputPath`, which is made if it does not exist, for the user alone. Nothing of it stays with this program,
+// which neither waits for it nor ends it. The program, arguments, directory and environment of `desc` apply. Its
+// streams, errors, terminal extents and functions do not. Writes the system's id of the process to `*id`. Returns the
+// errors that prProcessLaunch does, and Io if the file cannot be opened. On failure, `*id` is zero.
+PrStatus prProcessLaunchDetached(PrProcessLauncher* launcher, const PrProcessDesc* desc, PrStringView outputPath,
+    uint32_t* id);
 
 // Ends the process if it is still running, as prProcessKill does, waits for it to exit, and frees it. The wake function
 // is not called after this returns.
@@ -178,6 +193,16 @@ void prProcessTerminalResize(PrProcess* process, PrUVec2 extent, PrUVec2 pixelEx
 // it, and NotFound if the leader has exited. On failure, `*out` is zeroed. The caller releases it with
 // prProcessInfoReset either way.
 PrStatus prProcessTerminalForegroundInfo(const PrProcess* process, PrProcessInfoFlags flags, PrProcessInfo* out);
+
+// Writes to `*out` the parts that `flags` names of what the system reports of the process whose system id is `id`,
+// which this launcher need not have started. Returns NotFound if no process has that id, and NotSupported if the
+// launcher cannot tell. On failure, `*out` is zeroed. The caller releases it with prProcessInfoReset either way.
+PrStatus prProcessLauncherInfo(PrProcessLauncher* launcher, uint32_t id, PrProcessInfoFlags flags, PrProcessInfo* out);
+
+// Ends the process whose system id is `id` at once, as prProcessKill does, which this launcher need not have started.
+// Returns NotFound if no process has that id, NotAllowed if the user may not end it, and NotSupported if the launcher
+// cannot end it.
+PrStatus prProcessLauncherEnd(PrProcessLauncher* launcher, uint32_t id);
 
 // Frees the strings of `info` and zeroes it.
 void prProcessInfoReset(PrProcessInfo* info);

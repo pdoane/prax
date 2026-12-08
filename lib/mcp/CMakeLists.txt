@@ -1,9 +1,11 @@
-# The Model Context Protocol: a server of tools for agents, and its Streamable HTTP transport over lib/http's server.
+# The Model Context Protocol: a server of tools for agents, its Streamable HTTP transport over lib/http's server, and a
+# client of that transport over lib/http's exchanges.
 pr_library(mcp INCLUDE include
     src/mcp.cpp
+    src/mcp_client.cpp
     src/mcp_http.cpp
 )
-target_link_libraries(pr_mcp PUBLIC prax::json prax::net PRIVATE prax::core_cpp prax::http)
+target_link_libraries(pr_mcp PUBLIC prax::http prax::json prax::net PRIVATE prax::core_cpp)
 
 # Its tests run over the platform's sockets (lib/net).
 if (PR_DEVELOP AND PR_NET_SOCKETS)

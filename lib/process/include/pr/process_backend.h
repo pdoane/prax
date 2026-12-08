@@ -17,6 +17,10 @@ extern "C" {
 struct PrProcessLauncher {
     void (*destroyFn)(PrProcessLauncher* launcher);
     PrStatus (*launchFn)(PrProcessLauncher* launcher, const PrProcessDesc* desc, PrProcess* PR_NULLABLE* PR_NONNULL out);
+    PrStatus (*PR_NULLABLE launchDetachedFn)(PrProcessLauncher* launcher, const PrProcessDesc* desc,
+        PrStringView outputPath, uint32_t* id);
+    PrStatus (*PR_NULLABLE infoFn)(PrProcessLauncher* launcher, uint32_t id, PrProcessInfoFlags flags, PrProcessInfo* out);
+    PrStatus (*PR_NULLABLE endFn)(PrProcessLauncher* launcher, uint32_t id);
 };
 
 // The functions of a process's backend, at the start of its state. Each implements the function of pr/process.h that it

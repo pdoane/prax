@@ -3,6 +3,7 @@ apps."""
 
 import os
 import shutil
+import subprocess
 import sys
 import time
 
@@ -62,8 +63,8 @@ USAGE = {
     "example": """./dev.sh example [debug|release|asan|tsan] [web|ios|PLATFORM-sim] <name> [args...]
 ./dev.sh example [debug] web|ios|PLATFORM-sim <name> --screenshot <png> [--seconds S] [--viewport WxH[@SCALE]]
                  [args...]
-    build an example under examples, and only what it needs, and run it with the arguments. A configuration builds it in
-    that configuration's build instead of the default build. web, ios and PLATFORM-sim accept debug and no other
+    build an example under examples, and only what it needs, and run it with the arguments as ./dev.sh run does. A
+    configuration builds it in that configuration's build instead of the default build. web, ios and PLATFORM-sim accept debug and no other
     configuration. `web` builds it for the web, serves the checkout, and opens its page in the system's browser, with
     the arguments and the PR_ environment variables in the page's query, until interrupted. --screenshot instead
     captures the page in headless Chrome after it has run for S seconds (4 by default), and prints what the page logged.
@@ -74,11 +75,17 @@ USAGE = {
     or iPad, the one that PR_IOS_DEVICE names or else the first, after signing the bundle with a provisioning profile of
     the developer's team that lists the device. --screenshot instead captures the device's screen after S seconds and
     terminates the example""",
+    "run": """./dev.sh run [debug|release|asan|tsan] [--detach] [--replace] <name> [args...]
+    build an example or an app, and the prax CLI, in the configuration named, and run the application under prax run
+    (tools/prax), which keeps its log and its exit, and turns on its automation, whose commands prax tools and prax call
+    then reach by the application's name. Without --detach, it prints the application's output until the application
+    ends, and an interrupt ends the application too. With --detach, it returns once the application listens. --replace
+    stops the workspace's running session of the application first""",
     "app": """./dev.sh app [debug|release|asan|tsan] [ios|PLATFORM-sim] <name> [args...]
 ./dev.sh app [debug] ios|PLATFORM-sim <name> --screenshot <png> [--seconds S] [args...]
     build an app under apps, and only what it needs, in the configuration named, as ./dev.sh example does, and run it
-    with the arguments, or with `ios` or PLATFORM-sim launch it on a device or a simulator device as ./dev.sh example
-    does""",
+    with the arguments as ./dev.sh run does, or with `ios` or PLATFORM-sim launch it on a device or a simulator device
+    as ./dev.sh example does""",
     "clean": """\
 ./dev.sh clean
     delete the build directories""",
@@ -398,8 +405,7 @@ def run_application(folder, usage, argv, modes):
     if name in builds.EXAMPLE_CHECKOUTS:
         checkouts.fetch(*builds.EXAMPLE_CHECKOUTS[name])
     if platform is None:
-        chosen = builds.build(mode, targets=[name])
-        dev.run([dev.executable(chosen.directory, name), *args])
+        run_supervised(mode, name, args)
         return None
     if platform == "ios" or platform in builds.SIMULATOR_PLATFORMS:
         from tools.build import device, simulator
@@ -415,6 +421,36 @@ def run_application(folder, usage, argv, modes):
             sys.exit(status)
         return None
     return mode, name, args
+
+
+def run_supervised(mode, name, args, options=()):
+    """Builds the application `name` and the prax CLI in the build of `mode`, and runs the application under prax run
+    with `options` (tools/prax/prax.cpp), exiting with its status if it fails."""
+    chosen = builds.build(mode, targets=[name, "prax"])
+    prax = dev.executable(chosen.directory, "prax")
+    status = subprocess.call([prax, "run", *options, dev.executable(chosen.directory, name), *args])
+    if status != 0:
+        sys.exit(status)
+
+
+def run(argv):
+    usage = USAGE["run"]
+    dev.usage(argv, usage, None if argv else 1)
+    configuration = argv.pop(0) if argv[0] in builds.CONFIGURATIONS else None
+    options = []
+    while argv[:1] and argv[0] in ("--detach", "--replace"):
+        options.append(argv.pop(0))
+    dev.usage(argv, usage, None if argv else 1)
+    mode = builds.mode_name(configuration, None)
+    if mode is None:
+        dev.fail("there is no %s build on %s" % (configuration, builds.host_platform()))
+    names = application_names("examples") + application_names("apps")
+    if argv[0] not in names:
+        dev.fail("no example or app named %s; one of: %s" % (argv[0], " ".join(sorted(names))))
+    name, args = argv[0], argv[1:]
+    if name in builds.EXAMPLE_CHECKOUTS:
+        checkouts.fetch(*builds.EXAMPLE_CHECKOUTS[name])
+    run_supervised(mode, name, args, options)
 
 
 def app(argv):

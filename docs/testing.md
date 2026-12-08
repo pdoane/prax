@@ -198,7 +198,7 @@ else. The pages cover what is drawn, not parsing or serialization, which WPT cov
 content, not the engine's choices, which its unit tests record.
 [suites/prax/README.md](../suites/prax/README.md) holds the suite's rules and decisions, and the modules that
 it covers. `./dev.sh lint` checks the pages' indexes, eyebrows and citations against webref
-(`tools/suite/prax/suite.py`), `./dev.sh prax stills` captures them in the browsers beside the engine, and `./dev.sh
+(`tools/suite/prax/suite.py`), `./dev.sh author stills` captures them in the browsers beside the engine, and `./dev.sh
 prax fit` lists the pages that do not fit their 600 by 800 viewport.
 
 ## Examples and apps

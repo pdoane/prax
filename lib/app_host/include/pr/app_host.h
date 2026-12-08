@@ -10,7 +10,8 @@
 //
 // - app.quit stops the application.
 // - app.windows lists the windows that the host created.
-// - app.screenshot answers with a PNG of a window's next frame.
+// - app.screenshot answers with a PNG of a window once it is ready to draw: of its first frame from now on that is not
+//   settling (PrAppOutput::settling), whose content shows everything that came before it.
 // - app.clock.pause, app.clock.resume, app.clock.step and app.clock.advance put the clock of the frames under control:
 //   paused, time stands still at the latest frame, and a step or an advance moves it by whole frames of 1/60 s. A
 //   paused clock runs no frame for time, so that the application changes only as its driver steps it: a window's

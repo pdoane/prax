@@ -4,6 +4,7 @@
 #include "pr/http_select.h"
 #include "pr/json.h"
 #include "pr/mcp.h"
+#include "pr/mcp_client.h"
 #include "pr/mcp_http.h"
 #include "pr/net_sockets.h"
 #include "pr/string.h"
@@ -219,6 +220,67 @@ Post legacy(PrStringView body) {
     return post;
 }
 
+// A message that a client of pr/mcp_client.h sent, and what came back: the messages before its response, in order, and
+// its outcome.
+struct Exchange {
+    PrMcpClientSend* PR_NULLABLE send = nullptr;
+    Array<String> received;
+    bool done = false;
+    PrStatus status = PrStatus_Ok;
+    String text;
+};
+
+// Creates a client of the fixture's endpoint, on the loop.
+PrMcpClient* clientOf(Fixture& f, PrStringView token = "") {
+    PrMcpClient* client = nullptr;
+    onLoop(f, [&] {
+        String url = format("http://127.0.0.1:{}/mcp", f.port);
+        PrMcpClientDesc desc{.http = f.client, .url = url, .token = token};
+        client = prMcpClientCreate(&desc);
+    });
+    return client;
+}
+
+// Starts sending `message` with `client`.
+void begin(Fixture& f, PrMcpClient* client, PrStringView message, Exchange& exchange) {
+    onLoop(f, [&] {
+        PrMcpClientSendDesc desc{
+            .message = message,
+            .received = [](void* PR_NULLABLE context, PrStringView text) {
+                static_cast<Exchange*>(context)->received.push(String(text));
+            },
+            .done = [](void* PR_NULLABLE context, PrStatus status, PrStringView text) {
+                Exchange* e = static_cast<Exchange*>(context);
+                e->done = true;
+                e->status = status;
+                e->text = text;
+                e->send = nullptr;
+            },
+            .context = &exchange,
+        };
+        REQUIRE(prMcpClientSend(client, &desc, &exchange.send) == PrStatus_Ok);
+    });
+}
+
+// Sends `message` with `client` and waits for its outcome.
+void exchangeOf(Fixture& f, PrMcpClient* client, PrStringView message, Exchange& exchange) {
+    begin(f, client, message, exchange);
+    until(f, [&] { return exchange.done; });
+}
+
+// Returns a request of the stateless revision.
+String requestOf(uint64_t id, PrStringView method, PrStringView params = "") {
+    PrJsonWriter* writer = prJsonWriterCreate();
+    prMcpClientWriteRequest(writer, id, method, params);
+    String text(prJsonWriterText(writer));
+    prJsonWriterDestroy(writer);
+    return text;
+}
+
+bool has(const String& text, PrStringView part) {
+    return prStringFind(text, part) < text.count();
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -405,5 +467,92 @@ TEST_CASE("mcp: a deferred call completes later, and closing its request cancels
     });
     until(f, [&] { return f.tools.cancelled == 1; });
     CHECK(f.tools.waiting == nullptr);
+    reset(f);
+}
+
+TEST_CASE("mcp: a client lists and calls tools, with the header fields that its messages need") {
+    Fixture f;
+    open(f, "secret");
+    PrMcpClient* client = clientOf(f, "secret");
+    String list = requestOf(1, "tools/list");
+    CHECK(has(list, R"("_meta":{"io.modelcontextprotocol/protocolVersion":")" PR_MCP_PROTOCOL_VERSION));
+    Exchange listed;
+    exchangeOf(f, client, list, listed);
+    CHECK(listed.status == PrStatus_Ok);
+    CHECK(has(listed.text, R"("id":1,"result":{)"));
+    CHECK(has(listed.text, R"("tools":[{"name":"echo")"));
+
+    // A name that is not plain text goes in its header field encoded.
+    Exchange echoed;
+    exchangeOf(f, client, requestOf(2, "tools/call", R"({"name":"echo","arguments":{"text":"hi"}})"), echoed);
+    CHECK(echoed.status == PrStatus_Ok);
+    CHECK(has(echoed.text, R"("structuredContent":{"echoed":"hi"})"));
+    Exchange rejected;
+    exchangeOf(f, client, requestOf(3, "tools/call", R"({"name":"ëcho"})"), rejected);
+    CHECK(rejected.status == PrStatus_Ok);
+    CHECK(has(rejected.text, "no such tool"));
+
+    Exchange refused;
+    PrMcpClient* stranger = clientOf(f, "wrong");
+    exchangeOf(f, stranger, list, refused);
+    CHECK(refused.status == PrStatus_NotAllowed);
+    Exchange malformed;
+    onLoop(f, [&] {
+        PrMcpClientSendDesc desc{.message = "[1]", .done = [](void* PR_NULLABLE, PrStatus, PrStringView) {}};
+        CHECK(prMcpClientSend(client, &desc, &malformed.send) == PrStatus_InvalidData);
+        CHECK(malformed.send == nullptr);
+        prMcpClientDestroy(stranger);
+        prMcpClientDestroy(client);
+    });
+    reset(f);
+}
+
+TEST_CASE("mcp: a client takes the messages of a stream before its response, and a notification's empty answer") {
+    Fixture f;
+    open(f);
+    PrMcpClient* client = clientOf(f);
+    Exchange progress;
+    exchangeOf(f, client, requestOf(1, "tools/call", R"({"name":"progress","_meta":{"progressToken":"p"}})"), progress);
+    CHECK(progress.status == PrStatus_Ok);
+    REQUIRE(progress.received.count() == 1);
+    CHECK(has(progress.received[0], "notifications/progress"));
+    CHECK(has(progress.text, R"("text":"done")"));
+    Exchange notified;
+    exchangeOf(f, client, R"({"jsonrpc":"2.0","method":"notifications/initialized"})", notified);
+    CHECK(notified.status == PrStatus_Ok);
+    CHECK(notified.text.isEmpty());
+    onLoop(f, [&] { prMcpClientDestroy(client); });
+    reset(f);
+}
+
+TEST_CASE("mcp: a client forwards a legacy client's messages with the version that its initialize agreed on") {
+    Fixture f;
+    open(f);
+    PrMcpClient* client = clientOf(f);
+    Exchange initialized;
+    exchangeOf(f, client, R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18",)"
+        R"("capabilities":{},"clientInfo":{"name":"c","version":"1"}}})", initialized);
+    CHECK(has(initialized.text, R"("protocolVersion":"2025-06-18")"));
+    // The call carries no version of its own, so only the header tells the server that it is legacy.
+    Exchange called;
+    exchangeOf(f, client, R"({"jsonrpc":"2.0","id":"two","method":"tools/call","params":{"name":"echo",)"
+        R"("arguments":{"text":"yo"}}})", called);
+    CHECK(has(called.text, R"({"jsonrpc":"2.0","id":"two","result":{"content":)"));
+    CHECK(!has(called.text, "resultType"));
+    onLoop(f, [&] { prMcpClientDestroy(client); });
+    reset(f);
+}
+
+TEST_CASE("mcp: a client that abandons a call cancels it, and calls nothing more") {
+    Fixture f;
+    open(f);
+    PrMcpClient* client = clientOf(f);
+    Exchange waiting;
+    begin(f, client, requestOf(1, "tools/call", R"({"name":"wait"})"), waiting);
+    until(f, [&] { return f.tools.waiting != nullptr; });
+    onLoop(f, [&] { prMcpClientCancel(waiting.send); });
+    until(f, [&] { return f.tools.cancelled == 1; });
+    CHECK(!waiting.done);
+    onLoop(f, [&] { prMcpClientDestroy(client); });
     reset(f);
 }

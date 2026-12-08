@@ -44,15 +44,16 @@
 // pages for `--media screen` or `--media print`, or for the collection's media. With `--reference <name>`, which names
 // a renderer or one of the document's own references for the second pane, by its name or its file name (`prax-svg` for
 // "Prax SVG"), the window opens in comparison, at `--zoom <percent>` of the natural size rather than fitted, shown as
-// `--look side`, `flip` or `difference`. `--snapshot <path>` writes the window's first frame whose figures are settled
-// as a PNG, including the controls, and quits. `--tour <passes>` turns through every document that many times, one per
-// frame, and quits. `--rendering back-to-back` opens rendering back to back, as B does, and `--rendering paced` paced
-// by the display. `--present hdr` opens presenting in half floats, as H does, and `--present sdr` in 8 bits.
-// `--wpt-server <http port> <https port>` loads WPT's reftests over HTTP from WPT's server
-// (tools/suite/wpt/wpt_serve.py), which `./dev.sh viewer` starts, and the WPT collection is listed only with it.
-// `--third-party-server <http port>` loads the other pages of third_party from an HTTP server that serves the directory
-// at its root, which `./dev.sh viewer` starts too. With PR_VIEWER_PROFILE set, which prints each frame's phases, the
-// tour measures what moving between documents costs.
+// `--look side`, `flip` or `difference`. While the figures are not settled, the viewer's frames are settling
+// (PrAppOutput::settling), so that automation's commands answer once they are, and app.screenshot then takes the
+// settled frame, the controls included. The figures settle only while the clock stands, as `--time` or app.clock.pause
+// stands it. `--tour <passes>` turns through every document that many times, one per frame, and quits. `--rendering
+// back-to-back` opens rendering back to back, as B does, and `--rendering paced` paced by the display. `--present hdr`
+// opens presenting in half floats, as H does, and `--present sdr` in 8 bits. `--wpt-server <http port> <https port>`
+// loads WPT's reftests over HTTP from WPT's server (tools/suite/wpt/wpt_serve.py), which `./dev.sh viewer` starts, and
+// the WPT collection is listed only with it. `--third-party-server <http port>` loads the other pages of third_party
+// from an HTTP server that serves the directory at its root, which `./dev.sh viewer` starts too. With PR_VIEWER_PROFILE
+// set, which prints each frame's phases, the tour measures what moving between documents costs.
 
 #include "pr/app.h"
 #include "pr/app_host.h"
@@ -124,31 +125,6 @@ PrGpuSwapChainDesc swapChainDesc(bool hdr) {
         .intent = PrGpuSwapChainIntent(hdr ? PrGpuSwapChainIntent_Hdr : PrGpuSwapChainIntent_Sdr),
         .flags = PrGpuSwapChainFlag_Threaded,
     };
-}
-
-// Writes straight RGBA pixels as a PNG.
-bool writeRgbaPng(const std::string& path, const std::vector<uint8_t>& rgba, uint32_t width, uint32_t height) {
-    const PrPixelView pixels{rgba.data(), size_t(width) * 4, {width, height}};
-    PrCompressCodecSet* compressCodec = prCompressCodecSetCreateDefault();
-    PrImageCodecSet* imageCodec = prImageCodecSetCreateDefault(compressCodec);
-    size_t size = 0;
-    prImageCodecSetEncode(imageCodec, "image/png", pixels, nullptr, 0, &size);
-    std::vector<uint8_t> png(size);
-    prImageCodecSetEncode(imageCodec, "image/png", pixels, png.data(), png.size(), &size);
-    prImageCodecSetDestroy(imageCodec);
-    prCompressCodecSetDestroy(compressCodec);
-    FILE* file = std::fopen(path.c_str(), "wb");
-    if (file == nullptr)
-        return false;
-    bool written = std::fwrite(png.data(), 1, png.size(), file) == png.size();
-    return std::fclose(file) == 0 && written;
-}
-
-// Writes premultiplied BGRA pixels as a PNG of straight RGBA.
-bool writePng(const std::string& path, const std::vector<uint8_t>& pixels, uint32_t width, uint32_t height) {
-    std::vector<uint8_t> rgba = pixels;
-    straightenBgra(rgba.data(), width, height, size_t(width) * 4);
-    return writeRgbaPng(path, rgba, width, height);
 }
 
 int indexOf(const std::vector<RendererConfig>& configs, const char* name) {
@@ -422,7 +398,6 @@ struct Viewer {
     // The command line's names, resolved to renderers or references once they exist.
     const char* configName = nullptr;
     const char* referenceName = nullptr;
-    const char* snapshot = nullptr;
     const char* collectionName = nullptr;
 
     // The pane whose document the wheel or a zoom last scrolled, and when, which the other pane follows.
@@ -1094,8 +1069,9 @@ PrAppOutput pageOutput(Viewer& v, const PrAppOutput& controls, double time) {
 PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* frame) {
     Viewer& v = *static_cast<Viewer*>(context);
     PrApp* app = v.app;
+    // Until its swap chain is made, the window shows nothing of the viewer.
     if (v.swapChain == nullptr || !(frame->extent.x > 0 && frame->extent.y > 0))
-        return {};
+        return PrAppOutput{.settling = true};
     // The panes render on their own threads and share the configurations' texture caches, so a frame of the caches is a
     // frame of the viewer. A document holds its images while it is open, so a trim takes only what closed documents
     // leave behind.
@@ -1275,18 +1251,6 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* frame) {
     }
     bool settled = !running && !printing && !loading && v.panes[0]->settled() &&
         (!compare || v.panes[1]->settled()) && !v.browsers[0].busy && !v.browsers[1].busy;
-    if (settled && !v.figures.comparing && v.snapshot != nullptr) {
-        gpuSubmitAndWait(commands);
-        std::vector<uint8_t> pixels(size_t(width) * height * prPixelFormatSize(format));
-        PrPixels texels{pixels.data(), size_t(width) * prPixelFormatSize(format), {width, height}};
-        gpuTextureRead(v.device, v.frame, PrGpuAccessFlag_ShaderRead, PrIVec2{0, 0}, texels);
-        if (format == PrPixelFormat_RgbaF16)
-            pixels = narrowed(prPixelsView(texels));
-        if (!writePng(v.snapshot, pixels, width, height))
-            std::fprintf(stderr, "viewer: cannot write %s\n", v.snapshot);
-        prAppStop(app);
-        return {};
-    }
     prGpuCommandsSubmit(commands);
     if (v.profile)
         std::fprintf(stderr, "frame %llu: layout %.2f ms, whole %.2f ms; first %.1f FPS %s, %.2f ms, GPU %.3f ms, at %.3f s, "
@@ -1309,13 +1273,13 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* frame) {
         uint32_t count = uint32_t(allCollections()[v.choices.collection].documents().size());
         v.choices.document = (v.choices.document + 1) % count;
     }
-    // Every refresh shows the panes' latest renders and takes them, which paces the panes' continuous rendering. A
-    // snapshot renders until it is written whether or not the display refreshes, as while it sleeps.
+    // Every refresh shows the panes' latest renders and takes them, which paces the panes' continuous rendering. The
+    // frame is settling until the figures settle.
     PrAppOutput panel = uiOutput(v.ui);
     panel.wantsFrame = true;
-    if (v.snapshot != nullptr)
-        prAppWindowRequestUnpacedFrame(window);
-    return pageOutput(v, panel, frame->time);
+    PrAppOutput output = pageOutput(v, panel, frame->time);
+    output.settling = output.settling || !settled || v.figures.comparing;
+    return output;
 }
 
 void keyDown(Viewer& v, PrApp* app, PrAppKey key, PrAppModifierFlags modifiers) {
@@ -1528,9 +1492,7 @@ void appEvent(void* context, PrApp*, const PrAppEvent* event) {
     Viewer& v = *static_cast<Viewer*>(context);
     if (prAppHostEvent(v.host, event))
         return;
-    if (event->kind == PrAppEventKind_Wake && v.window != nullptr && v.snapshot != nullptr)
-        prAppWindowRequestUnpacedFrame(v.window);
-    else if (event->kind == PrAppEventKind_Wake && v.window != nullptr)
+    if (event->kind == PrAppEventKind_Wake && v.window != nullptr)
         prAppWindowRequestFrame(v.window);
 }
 
@@ -1579,7 +1541,7 @@ int main(int argc, char** argv) {
     auto usage = [](FILE* to) {
         std::fprintf(to, "usage: viewer [--document <which>]"
             " [--renderer <name>] [--shaper <name>] [--hinting <name>] [--media screen|print] [--reference <name>]"
-            " [--look side|flip|difference] [--snapshot <path>] [--tour <passes>] [--collection <word>] [--zoom <percent>]"
+            " [--look side|flip|difference] [--tour <passes>] [--collection <word>] [--zoom <percent>]"
             " [--time <seconds>] [--rendering paced|back-to-back] [--present sdr|hdr] [--wpt-server <http port> <https port>]"
             " [--third-party-server <http port>]\n");
     };
@@ -1626,9 +1588,6 @@ int main(int argc, char** argv) {
             viewer.choices.look = Look_Flip;
         } else if (std::strcmp(argv[i], "--look") == 0 && std::strcmp(value, "difference") == 0) {
             viewer.choices.look = Look_Difference;
-        } else if (std::strcmp(argv[i], "--snapshot") == 0) {
-            viewer.snapshot = value;
-            viewer.choices.playing = false;
         } else if (std::strcmp(argv[i], "--zoom") == 0 && std::strtof(value, nullptr) > 0) {
             viewer.choices.zoom = std::strtof(value, nullptr) / 100;
             viewer.zoomed = viewer.choices.zoom;
