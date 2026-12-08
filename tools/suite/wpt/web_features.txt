@@ -27,12 +27,14 @@ alerts                                           build
 align-content-block                              build
 alignment-baseline                               build
 all                                              build
+alt-text-generated-content                       build
 alternative-style-sheets                         open
 anchor-positioning                               build
 animation-composition                            build
 animations-css                                   build
 appearance                                       build
 aria-attribute-reflection                        build
+arianotify                                       open
 aspect-ratio                                     build
 async-iterable-streams                           build
 attr                                             build

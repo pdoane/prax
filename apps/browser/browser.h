@@ -77,6 +77,9 @@ struct Browser;
 // A command of the browser's table (commands.cpp).
 struct CommandSpec;
 
+// A request for the window's semantic tree or an action on it, which the page's thread answers (semantics.h).
+struct SemanticsRequest;
+
 // The context that the registry passes to one of the browser's commands: the browser and the command.
 struct CommandContext {
     Browser* browser;
@@ -280,6 +283,11 @@ struct Browser {
     // (prUiSetRenderer).
     PrApp* PR_NULLABLE app = nullptr;
     PrAppHost* PR_NULLABLE host = nullptr;          // serves the commands to automation
+
+    // The requests of automation that the page's thread answers (semantics.h), until the window's thread takes their
+    // answers. The page's thread marks each answered under the mutex.
+    PrMutex semanticsMutex{};
+    Array<SemanticsRequest*> semanticsRequests;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrGpuDevice* PR_NULLABLE device = nullptr;
@@ -339,6 +347,7 @@ struct Browser {
     // window shows.
     FrameCauses frameCauses = 0;
     bool frameSkipped = false;
+    bool captureWanted = false;        // a capture of the window waits for a frame that renders (prAppWindowSetCapture)
 
     // What asks for the next frame, on the window's thread: the causes recorded since the last frame, the times that
     // the last frame's outputs asked for a frame at, each zero for none, and which of its outputs asked for another

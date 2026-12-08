@@ -674,6 +674,10 @@ void chromeBuild(Browser& b) {
         prKitPlace(b.kit, chrome.slot, {.flex = PrKitFlex_Fill});
         PrLayoutContent content{.kind = PrLayoutContentKind_Embed, .embed = tabId(shown)};
         prLayoutTreeFrameSetContent(b.tree, chrome.slot, &content);
+        // The box is the page's document, whose content the window's tree embeds below it (semantics.h).
+        PrSemanticNodeDesc document = prSemanticNodeDescDefault(PrSemanticRole_Document);
+        document.name = shown.info.title;
+        prUiSetSemantics(b.ui, chrome.slot, &document);
         if (chrome.statistics) {
             PrKitBoxStyle over{.align = PrKitAlign_End, .padding = prKitEdgesAll(8)};
             buildStatistics(b, prKitLayer(b.kit, area, {}, over));

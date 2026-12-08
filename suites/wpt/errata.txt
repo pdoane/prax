@@ -195,6 +195,13 @@ css/selectors/parsing/parse-has-slotted.tentative.html:0-17
     css-shadow-1/#selectordef-has-slotted defines :has-slotted with no argument; no spec has the
     functional form the corpus tests.
 
+dom/events/Event-dispatch-click.tentative.html:4-5
+    html/#the-input-element's legacy-canceled-activation behavior restores a checkbox or a radio by
+    the type that the input has when the click is canceled, so an input whose listener changed its
+    type to date restores nothing. Chrome and WebKit leave the morphed checkbox checked and the
+    morphed radio checked over its group, as the engine does. Only Firefox restores them, as the
+    tentative test expects.
+
 html/browsers/history/the-location-interface/scripted_click_location_assign_during_load.html:0
     html/#location-object-navigate replaces the entry of a document that has yet to completely
     load unless the incumbent global has transient activation, which a scripted click() does not

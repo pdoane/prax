@@ -1,10 +1,10 @@
 #include "pr/dom.h"
 #include "pr/draw_commands.h"
 #include "pr/draw_list.h"
-#include "pr/draw_structure.h"
 #include "pr/html_page.h"
-#include "pr/html_structure.h"
+#include "pr/html_semantics.h"
 #include "pr/html_view.h"
+#include "pr/semantic.h"
 #include "pr/set.h"
 #include "pr/string.h"
 #include "pr/text_harfbuzz.h"
@@ -26,7 +26,7 @@ struct Structured {
     PrHtmlView* view = nullptr;
     PrLayoutCompositor* compositor = nullptr;
     PrDrawList* list = prDrawListCreate();
-    PrDrawStructure* structure = prDrawStructureCreate(nullptr);
+    PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
 
     explicit Structured(const char* html) {
         const PrFont* font = nullptr;
@@ -50,11 +50,11 @@ struct Structured {
         prHtmlViewSetMarking(view, PrLayoutMarking_Content);
         prHtmlViewFlush(view);
         prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), list);
-        prHtmlStructureAppend(page, structure);
+        prHtmlSemanticsAppend(page, structure, kPrSemanticRoot, 0);
     }
 
     ~Structured() {
-        prDrawStructureDestroy(structure);
+        prSemanticTreeDestroy(structure);
         prDrawListRelease(list);
         prHtmlViewDestroy(view);
         prLayoutCompositorDestroy(compositor);
@@ -65,17 +65,17 @@ struct Structured {
     }
 
     // Returns the structure as text, each key as the text of the node that it is, quoted.
-    String dump() const { return dumpNode(kPrDrawStructureRoot, 0); }
+    String dump() const { return dumpNode(kPrSemanticRoot, 0); }
 
-    String dumpNode(PrDrawStructureNode node, uint32_t depth) const {
+    String dumpNode(PrSemanticNode node, uint32_t depth) const {
         String out = format("{:{}}", "", depth * 2);
-        PrDrawStructureNodeDesc desc = prDrawStructureNodeDesc(structure, node);
-        out.append(prDrawStructureTypeName(desc.type));
+        PrSemanticNodeDesc desc = prSemanticTreeNodeDesc(structure, node);
+        out.append(prSemanticStructureName(prSemanticNodeStructure(&desc)));
         auto attribute = [&](const char* label, PrStringView value) {
             if (value.size != 0)
                 formatTo(out, " {}=\"{}\"", label, value);
         };
-        attribute("alt", desc.alt);
+        attribute("name", desc.name);
         attribute("lang", desc.language);
         attribute("title", desc.title);
         attribute("uri", desc.uri);
@@ -83,12 +83,12 @@ struct Structured {
         if (desc.destination != 0)
             formatTo(out, " destination={}", textOf(desc.destination));
         out.append("\n");
-        const PrDrawStructureItem* items = prDrawStructureItems(structure, node);
-        for (uint32_t i = 0; i < prDrawStructureItemCount(structure, node); ++i) {
-            if (items[i].node != kPrDrawStructureNodeNone)
-                out.append(dumpNode(items[i].node, depth + 1));
+        for (uint32_t i = 0; i < prSemanticTreeItemCount(structure, node); ++i) {
+            PrSemanticItem item = prSemanticTreeItem(structure, node, i);
+            if (item.node != kPrSemanticNodeNone)
+                out.append(dumpNode(item.node, depth + 1));
             else
-                formatTo(out, "{:{}}{}\n", "", (depth + 1) * 2, textOf(items[i].key));
+                formatTo(out, "{:{}}{}\n", "", (depth + 1) * 2, textOf(item.key));
         }
         return out;
     }
@@ -114,13 +114,13 @@ struct Structured {
     }
 
     // Returns the keys that the structure names.
-    void structureKeys(PrDrawStructureNode node, Set<uint64_t>& out) const {
-        const PrDrawStructureItem* items = prDrawStructureItems(structure, node);
-        for (uint32_t i = 0; i < prDrawStructureItemCount(structure, node); ++i) {
-            if (items[i].node != kPrDrawStructureNodeNone)
-                structureKeys(items[i].node, out);
+    void structureKeys(PrSemanticNode node, Set<uint64_t>& out) const {
+        for (uint32_t i = 0; i < prSemanticTreeItemCount(structure, node); ++i) {
+            PrSemanticItem item = prSemanticTreeItem(structure, node, i);
+            if (item.node != kPrSemanticNodeNone)
+                structureKeys(item.node, out);
             else
-                out.add(items[i].key);
+                out.add(item.key);
         }
     }
 };
@@ -138,11 +138,11 @@ TEST_CASE("a document's structure follows its roles in reading order, and leaves
         "<div>loose <span>text</span><p>block</p>after</div><p><abbr title='HyperText Markup Language'>HTML</abbr></p>"
         "</body></html>");
     CHECK(s.dump() == "Document lang=\"en\"\n"
-        "  H1 title=\"Title\"\n"
+        "  H1 name=\"Title\" title=\"Title\"\n"
         "    \"Title\"\n"
         "  P\n"
         "    \"Hello \"\n"
-        "    Link uri=\"https://example.com/\"\n"
+        "    Link name=\"link\" uri=\"https://example.com/\"\n"
         "      \"link\"\n"
         "    \" \"\n"
         "    Em\n"
@@ -162,13 +162,13 @@ TEST_CASE("a document's structure follows its roles in reading order, and leaves
         "  P\n"
         "    \"after\"\n"
         "  P\n"
-        "    Span expansion=\"HyperText Markup Language\"\n"
+        "    Span name=\"HyperText Markup Language\" expansion=\"HyperText Markup Language\"\n"
         "      \"HTML\"\n");
     // Every key that the structure names was painted with a mark.
     Set<uint64_t> painted;
     Structured::markKeys(s.list, painted);
     Set<uint64_t> named;
-    s.structureKeys(kPrDrawStructureRoot, named);
+    s.structureKeys(kPrSemanticRoot, named);
     for (uint64_t key : named)
         CHECK(painted.contains(key));
 }
@@ -178,7 +178,7 @@ TEST_CASE("a link to a fragment leads to the first text of its target, and aria-
         "<p id=end>the <b>end</b></p><div role=listitem id=moved>moved</div><img alt='' src=x></body>");
     CHECK(s.dump() == "Document\n"
         "  P\n"
-        "    Link destination=\"the \"\n"
+        "    Link name=\"jump\" destination=\"the \"\n"
         "      \"jump\"\n"
         "  L\n"
         "    LI\n"
@@ -187,4 +187,24 @@ TEST_CASE("a link to a fragment leads to the first text of its target, and aria-
         "  P\n"
         "    \"the \"\n"
         "    \"end\"\n");
+}
+
+TEST_CASE("each node has the role that its element states, or that HTML-AAM maps its element to, with its name") {
+    Structured s("<!DOCTYPE html><body><nav aria-label=Site><ul><li>Home</li></ul></nav><h3>Part</h3>"
+        "<div role=heading aria-level=5>Minor</div><img alt='A chart' src=x><section>Body</section></body>");
+    // The roles of the nodes in the order that the tree holds them.
+    Array<String> roles;
+    for (PrSemanticNode node = 1; node < prSemanticTreeNodeCount(s.structure); ++node) {
+        PrSemanticNodeDesc desc = prSemanticTreeNodeDesc(s.structure, node);
+        String role(prSemanticRoleName(desc.role));
+        if (desc.level != 0)
+            formatTo(role, " {}", desc.level);
+        if (desc.name.size != 0)
+            formatTo(role, " \"{}\"", desc.name);
+        roles.push(move(role));
+    }
+    CHECK(roles == Array<String>({
+        "navigation \"Site\"", "list", "listitem", "generic", "heading 3 \"Part\"", "heading 5 \"Minor\"",
+        "paragraph", "image \"A chart\"", "region", "paragraph",
+    }));
 }

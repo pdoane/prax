@@ -329,6 +329,7 @@ bool start(void* context, PrApp* app) {
     }
     prAppWindowSetCapture(a.window, capture, &a);
     prUiSetWindow(a.ui, a.window);
+    prAppWindowSetSemantics(a.window, prUiWindowSemantics, prUiWindowAct, a.ui);
     a.waking.store(a.app);
     a.shell.app = a.app;
     a.shell.window = a.window;

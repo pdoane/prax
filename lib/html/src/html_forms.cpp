@@ -611,6 +611,54 @@ void htmlSummaryActivate(PrDomElement* summary, PrDomEvent* click) {
         prDomElementSetAttribute(details, "open", "");
 }
 
+bool htmlInputActivates(const PrDomElement* element) {
+    return domIsHtml(element, PrDomTag_Input);
+}
+
+void htmlInputPreActivate(PrDomElement* input, DomActivationSaved* saved) {
+    saved->checked = domInputChecked(input);
+    saved->indeterminate = domInputIndeterminate(input);
+    PrDomInputType type = domElementInputType(input);
+    if (type == PrDomInputType_Checkbox) {
+        domInputSetChecked(input, !saved->checked, true);
+        domInputSetIndeterminate(input, false);
+        return;
+    }
+    if (type != PrDomInputType_Radio)
+        return;
+    saved->previous = domRadioGroupChecked(input);
+    if (saved->previous != nullptr)
+        domNodeRetain(saved->previous);
+    domInputSetChecked(input, true, true);
+}
+
+void htmlInputCancelActivation(PrDomElement* input, const DomActivationSaved* saved) {
+    PrDomInputType type = domElementInputType(input);
+    if (type == PrDomInputType_Checkbox) {
+        domInputSetChecked(input, saved->checked, true);
+        domInputSetIndeterminate(input, saved->indeterminate);
+        return;
+    }
+    if (type != PrDomInputType_Radio)
+        return;
+    // The radio that was checked is checked again if it is still in what is now this radio's group, which unchecks the
+    // others, and otherwise this radio is unchecked.
+    PrDomElement* previous = saved->previous;
+    if (previous != nullptr && domRadioInGroup(input, previous))
+        domInputSetChecked(previous, true, true);
+    else
+        domInputSetChecked(input, false, true);
+}
+
+void htmlInputActivate(PrDomElement* input) {
+    PrDomInputType type = domElementInputType(input);
+    if ((type != PrDomInputType_Checkbox && type != PrDomInputType_Radio) || !domIsConnected(input))
+        return;
+    PrDomEventTarget* target = prDomNodeAsEventTarget(input);
+    domEventFire(target, "input", PrDomEventInit{.bubbles = true, .composed = true});
+    domEventFire(target, "change", PrDomEventInit{.bubbles = true});
+}
+
 } // namespace pr_impl
 
 using namespace pr_impl;

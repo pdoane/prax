@@ -160,7 +160,7 @@ void prDrawListPopGroup(PrDrawList* list);
 
 // Pushes a mark, which labels the commands until its pop with the producer's `key`, such as the node of a document that
 // the commands present, or pops it. A mark changes nothing that a list draws. It carries the meaning of the content to
-// a writer, which joins its marks to a structure (pr/draw_structure.h). A key may label many marks, and is not zero.
+// a writer, which joins its marks to a semantic tree (pr/semantic.h). A key may label many marks, and is not zero.
 void prDrawListPushMark(PrDrawList* list, uint64_t key);
 void prDrawListPopMark(PrDrawList* list);
 

@@ -12,6 +12,7 @@
 #include "pr/command.h"
 #include "pr/geom.h"
 #include "pr/pixels.h"
+#include "pr/semantic.h"
 #include "pr/string_view.h"
 #include "pr/surface.h"
 #include "pr/vec.h"
@@ -500,6 +501,42 @@ void prAppWindowSetCapture(PrAppWindow* window, PrAppWindowCaptureFn PR_NULLABLE
 // Asks for the pixels of the window's next frame, which arrive through `captured`, from any thread. Returns false, and
 // calls nothing, if nothing captures the window's frames.
 bool prAppWindowRequestCapture(PrAppWindow* window, PrAppCapturedFn captured, void* PR_NULLABLE context);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Semantics
+
+// Receives what a window shows, as a semantic tree (pr/semantic.h) whose bounds are in the window's logical pixels, or
+// none if it cannot be read. The tree is valid only during the call.
+typedef void (*PrAppSemanticsFn)(void* PR_NULLABLE context, const PrSemanticTree* PR_NULLABLE tree);
+
+// Makes the semantic tree of what a window shows, and calls `done` once with it, on the application's thread, during
+// the call or after it, as content that lives on another thread answers once it can.
+typedef void (*PrAppWindowSemanticsFn)(void* PR_NULLABLE context, PrAppSemanticsFn done, void* PR_NULLABLE doneContext);
+
+// Receives whether the node that an action was asked of did it.
+typedef void (*PrAppActedFn)(void* PR_NULLABLE context, bool acted);
+
+// Asks the node of the window's tree at `address` to do `action`, with `value` for an action that sets one, as a user
+// would (prUiSemanticAct), and calls `done` once with whether it did: false if no node is at the address, or it cannot
+// do the action. `done` is called on the application's thread, during the call or after it, as content on another
+// thread answers. The address and the value are valid only during the call.
+typedef void (*PrAppWindowActFn)(void* PR_NULLABLE context, const PrSemanticAddress* address,
+    PrSemanticActionFlags action, PrStringView value, PrAppActedFn done, void* PR_NULLABLE doneContext);
+
+// Sets how the window's semantic tree is made and acted on, or removes it if `semantics` is null. Whoever composes what
+// the window shows sets it, for as long as `context` lives: a window of one user interface takes its context's
+// (prUiWindowSemantics), and a window that composes several producers makes one tree of theirs.
+void prAppWindowSetSemantics(PrAppWindow* window, PrAppWindowSemanticsFn PR_NULLABLE semantics,
+    PrAppWindowActFn PR_NULLABLE act, void* PR_NULLABLE context);
+
+// Asks for the semantic tree of what the window shows, which arrives through `done`. Returns false, and calls nothing,
+// if nothing makes the window's tree.
+bool prAppWindowRequestSemantics(PrAppWindow* window, PrAppSemanticsFn done, void* PR_NULLABLE context);
+
+// Asks the node of the window's tree at `address` to do `action`, which answers through `done`. Returns false, and
+// calls nothing, if nothing acts on the window's tree.
+bool prAppWindowAct(PrAppWindow* window, const PrSemanticAddress* address, PrSemanticActionFlags action,
+    PrStringView value, PrAppActedFn done, void* PR_NULLABLE doneContext);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Drags

@@ -94,7 +94,7 @@ enum {
 typedef uint8_t PrLayoutMarking;
 
 // Sets or returns what the tree's paints mark, which is nothing until it is set. A tree marks its content for a writer
-// of documents, which joins the marks to a structure of the nodes' keys (pr/draw_structure.h). A node without a key
+// of documents, which joins the marks to a semantic tree of the nodes' keys (pr/semantic.h). A node without a key
 // paints unmarked. A paint that marks also gives each glyph run its text. Setting a new value records every box again
 // at the next paint.
 void prLayoutTreeSetMarking(PrLayoutTree* tree, PrLayoutMarking marking);

@@ -8,7 +8,7 @@
 #include "pr/draw_list.h"
 #include "pr/html.h"
 #include "pr/html_forms.h"
-#include "pr/html_structure.h"
+#include "pr/html_semantics.h"
 #include "pr/layout_query.h"
 #include "pr/layout_scene.h"
 #include "pr/layout_scroller.h"
@@ -2805,16 +2805,16 @@ bool prHtmlViewWriteDocument(PrHtmlView* view, PrDrawWriter* writer, PrDrawWrite
         pages.push(PrDrawPage{.list = list, .extent = view->extent});
     }
     PrTimePerf painted = prTimePerfNow();
-    PrDrawStructure* structure = prDrawStructureCreate(nullptr);
-    prHtmlStructureAppend(view->page, structure);
+    PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
+    prHtmlSemanticsAppend(view->page, structure, kPrSemanticRoot, 0);
     prHtmlViewSetMarking(view, marking);
     PrRawString title = prDomDocumentTitle(documentOf(view));
     PrDrawDocumentDesc desc{
         .write = write,
         .context = context,
-        .structure = structure,
+        .semantics = structure,
         .title = prRawStringView(&title),
-        .language = prDrawStructureNodeDesc(structure, kPrDrawStructureRoot).language,
+        .language = prSemanticTreeNodeDesc(structure, kPrSemanticRoot).language,
     };
     PrTimePerf structured = prTimePerfNow();
     prDrawWriterWrite(writer, &desc, pages.data, pages.count);
@@ -2822,7 +2822,7 @@ bool prHtmlViewWriteDocument(PrHtmlView* view, PrDrawWriter* writer, PrDrawWrite
     if (timings != nullptr) {
         *timings = PrHtmlViewDocumentTimings{
             .paint = prTimePerfMilliseconds(started, painted),
-            .structure = prTimePerfMilliseconds(painted, structured),
+            .semantics = prTimePerfMilliseconds(painted, structured),
             .write = prTimePerfMilliseconds(structured, written),
             .pages = pages.count,
         };
@@ -2831,7 +2831,7 @@ bool prHtmlViewWriteDocument(PrHtmlView* view, PrDrawWriter* writer, PrDrawWrite
         prDrawListRelease(const_cast<PrDrawList*>(pages.data[i].list));
     pages.reset();
     prRawStringReset(&title);
-    prDrawStructureDestroy(structure);
+    prSemanticTreeDestroy(structure);
     return true;
 }
 

@@ -9,6 +9,7 @@
 #include "pr/http_select.h"
 #include "pr/json.h"
 #include "pr/net_sockets.h"
+#include "pr/semantic.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
 #include "pr/thread.h"
@@ -176,10 +177,11 @@ struct Seen {
     Array<double> deltas;
     uint32_t counted = 0;
     uint32_t pinged = 0;
+    Array<String> acts;             // each action that the window's tree was asked for, as its address and action
 };
 
-// The application under test: a window that records what it sees, captures a picture of 4 by 2 red pixels and has a
-// command of its own that pings, and a command of the application that counts.
+// The application under test: a window that records what it sees, captures a picture of 4 by 2 red pixels, describes a
+// button of key 3 that presses, and has a command of its own that pings, and a command of the application that counts.
 struct Test {
     FakeApp fake{};
     PrCommandRegistry* commands = prCommandRegistryCreate();
@@ -324,6 +326,9 @@ void runClient(void* PR_NULLABLE context) {
     test->replies.push(callTool(client, "app.windows"));
     test->replies.push(callTool(client, "nothing.here"));
     test->replies.push(callTool(client, "window.ping", R"({"window":0})"));
+    test->replies.push(callTool(client, "app.inspect"));
+    test->replies.push(callTool(client, "app.act", R"({"address":"3","action":"press"})"));
+    test->replies.push(callTool(client, "app.act", R"({"address":"4","action":"press"})"));
     // By now the tools hold the window's commands too, which arrived after the client began.
     test->replies.push(post(client, "tools/list", ""));
     test->replies.push(callTool(client, "app.quit"));
@@ -367,6 +372,25 @@ bool start(void* PR_NULLABLE context, PrApp* app) {
         };
         captured(context, PrPixelView{red, 16, {4, 2}});
     }, nullptr);
+    auto semantics = [](void* PR_NULLABLE, PrAppSemanticsFn done, void* PR_NULLABLE doneContext) {
+        PrSemanticNodeDesc root = prSemanticNodeDescDefault(PrSemanticRole_Application);
+        PrSemanticTree* tree = prSemanticTreeCreate(&root);
+        PrSemanticNodeDesc button = prSemanticNodeDescDefault(PrSemanticRole_Button);
+        button.name = "Go";
+        button.actions = PrSemanticActionFlag_Press;
+        button.key = 3;
+        prSemanticTreeAppendNode(tree, kPrSemanticRoot, &button);
+        done(doneContext, tree);
+        prSemanticTreeDestroy(tree);
+    };
+    auto act = [](void* PR_NULLABLE context, const PrSemanticAddress* address, PrSemanticActionFlags action,
+            PrStringView, PrAppActedFn done, void* PR_NULLABLE doneContext) {
+        bool found = address->scopeCount == 0 && address->key == 3 && action == PrSemanticActionFlag_Press;
+        if (found)
+            static_cast<Test*>(context)->seen.acts.push(format("{} {}", address->key, prSemanticActionName(action)));
+        done(doneContext, found);
+    };
+    prAppWindowSetSemantics(test->window, semantics, act, test);
     prThreadStart(&test->client, runClient, test);
     return true;
 }
@@ -435,7 +459,7 @@ TEST_CASE("app host: an agent lists the commands as tools, calls them, injects i
     prEnvironmentRemoveVariable("PR_AUTOMATION_DIRECTORY");
 
     const Array<String>& r = test.replies;
-    REQUIRE(r.count() == 13);
+    REQUIRE(r.count() == 16);
     auto has = [](const String& text, PrStringView part) { return prStringFind(text, part) < text.count(); };
     CHECK(r[0] == "host test");
     CHECK(has(r[1], R"("name":"app.screenshot")"));
@@ -479,7 +503,12 @@ TEST_CASE("app host: an agent lists the commands as tools, calls them, injects i
     // A window's command is a tool too, which takes the window to run on, and runs there.
     CHECK(has(r[10], R"("isError":false)"));
     CHECK(test.seen.pinged == 1);
-    CHECK(has(r[11], R"("name":"window.ping")"));
-    CHECK(has(r[11], R"("window":{"type":"integer")"));
+    // The window's tree, and an action of one of its nodes by its address.
+    CHECK(has(r[11], R"("text":"application\n  button \"Go\" [press] @3\n")"));
     CHECK(has(r[12], R"("isError":false)"));
+    CHECK(test.seen.acts == Array<String>({"3 press"}));
+    CHECK(has(r[13], R"("isError":true)"));
+    CHECK(has(r[14], R"("name":"window.ping")"));
+    CHECK(has(r[14], R"("window":{"type":"integer")"));
+    CHECK(has(r[15], R"("isError":false)"));
 }

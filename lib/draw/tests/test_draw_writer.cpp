@@ -1,8 +1,8 @@
 #include "pr/draw_commands.h"
 #include "pr/draw_list.h"
 #include "pr/draw_select.h"
-#include "pr/draw_structure.h"
 #include "pr/draw_writer.h"
+#include "pr/semantic.h"
 #include "pr/string.h"
 
 #include "tools/harness/test.h"
@@ -10,6 +10,13 @@
 namespace pr_impl {
 
 namespace {
+
+// Returns a node of no particular role whose structure type is `type`.
+PrSemanticNodeDesc structureDesc(PrSemanticStructure type) {
+    PrSemanticNodeDesc desc = prSemanticNodeDescDefault(PrSemanticRole_Generic);
+    desc.structure = type;
+    return desc;
+}
 
 using namespace pr;
 
@@ -87,41 +94,41 @@ TEST_CASE("commands of any list are bounded as a list of them is") {
 }
 
 TEST_CASE("a structure holds its nodes and keys in reading order") {
-    PrDrawStructureNodeDesc root = prDrawStructureNodeDescDefault(PrDrawStructureType_Document);
+    PrSemanticNodeDesc root = structureDesc(PrSemanticStructure_Document);
     root.language = "en";
-    PrDrawStructure* structure = prDrawStructureCreate(&root);
-    PrDrawStructureNodeDesc heading = prDrawStructureNodeDescDefault(PrDrawStructureType_H1);
+    PrSemanticTree* structure = prSemanticTreeCreate(&root);
+    PrSemanticNodeDesc heading = structureDesc(PrSemanticStructure_H1);
     heading.title = "Intro";
-    PrDrawStructureNode h1 = prDrawStructureAppendNode(structure, kPrDrawStructureRoot, &heading);
-    prDrawStructureAppendKey(structure, h1, 10);
-    PrDrawStructureNodeDesc paragraph = prDrawStructureNodeDescDefault(PrDrawStructureType_P);
-    PrDrawStructureNode p = prDrawStructureAppendNode(structure, kPrDrawStructureRoot, &paragraph);
-    prDrawStructureAppendKey(structure, p, 11);
-    PrDrawStructureNodeDesc link = prDrawStructureNodeDescDefault(PrDrawStructureType_Link);
+    PrSemanticNode h1 = prSemanticTreeAppendNode(structure, kPrSemanticRoot, &heading);
+    prSemanticTreeAppendKey(structure, h1, 10, {}, PrRect{});
+    PrSemanticNodeDesc paragraph = structureDesc(PrSemanticStructure_P);
+    PrSemanticNode p = prSemanticTreeAppendNode(structure, kPrSemanticRoot, &paragraph);
+    prSemanticTreeAppendKey(structure, p, 11, {}, PrRect{});
+    PrSemanticNodeDesc link = structureDesc(PrSemanticStructure_Link);
     link.uri = "https://example.com/";
-    PrDrawStructureNode a = prDrawStructureAppendNode(structure, p, &link);
-    prDrawStructureAppendKey(structure, a, 12);
-    prDrawStructureAppendKey(structure, p, 13);
-    PrDrawStructureNodeDesc figure = prDrawStructureNodeDescDefault(PrDrawStructureType_Figure);
-    figure.alt = "A chart";
-    prDrawStructureAppendNode(structure, p, &figure);
-    CHECK(prDrawStructureNodeCount(structure) == 5);
-    CHECK(prDrawStructureNodeParent(structure, a) == p);
-    CHECK(prDrawStructureNodeParent(structure, kPrDrawStructureRoot) == kPrDrawStructureNodeNone);
-    CHECK(prDrawStructureItemCount(structure, p) == 4);
-    CHECK(prDrawStructureNodeDesc(structure, a).uri == "https://example.com/");
-    CHECK(prDrawStructureTypeHeadingLevel(PrDrawStructureType_H3) == 3);
-    CHECK(prDrawStructureTypeHeadingLevel(PrDrawStructureType_P) == 0);
-    CHECK(prDrawStructureTypeIsLegacy(PrDrawStructureType_Code));
-    CHECK(!prDrawStructureTypeIsLegacy(PrDrawStructureType_Aside));
-    CHECK(text(prDrawStructureDump(structure)) == "Document lang=\"en\"\n"
-        "  H1 title=\"Intro\"\n"
+    PrSemanticNode a = prSemanticTreeAppendNode(structure, p, &link);
+    prSemanticTreeAppendKey(structure, a, 12, {}, PrRect{});
+    prSemanticTreeAppendKey(structure, p, 13, {}, PrRect{});
+    PrSemanticNodeDesc figure = structureDesc(PrSemanticStructure_Figure);
+    figure.name = "A chart";
+    prSemanticTreeAppendNode(structure, p, &figure);
+    CHECK(prSemanticTreeNodeCount(structure) == 5);
+    CHECK(prSemanticTreeNodeParent(structure, a) == p);
+    CHECK(prSemanticTreeNodeParent(structure, kPrSemanticRoot) == kPrSemanticNodeNone);
+    CHECK(prSemanticTreeItemCount(structure, p) == 4);
+    CHECK(prSemanticTreeNodeDesc(structure, a).uri == "https://example.com/");
+    CHECK(prSemanticStructureHeadingLevel(PrSemanticStructure_H3) == 3);
+    CHECK(prSemanticStructureHeadingLevel(PrSemanticStructure_P) == 0);
+    CHECK(prSemanticStructureIsLegacy(PrSemanticStructure_Code));
+    CHECK(!prSemanticStructureIsLegacy(PrSemanticStructure_Aside));
+    CHECK(text(prSemanticTreeDump(structure)) == "generic/Document lang=\"en\"\n"
+        "  generic/H1 title=\"Intro\"\n"
         "    key 10\n"
-        "  P\n"
+        "  generic/P\n"
         "    key 11\n"
-        "    Link uri=\"https://example.com/\"\n"
+        "    generic/Link uri=\"https://example.com/\"\n"
         "      key 12\n"
         "    key 13\n"
-        "    Figure alt=\"A chart\"\n");
-    prDrawStructureDestroy(structure);
+        "    generic/Figure name=\"A chart\"\n");
+    prSemanticTreeDestroy(structure);
 }

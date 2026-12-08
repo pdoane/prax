@@ -104,6 +104,7 @@ CSS = os.path.join(WPT, "css")
 # The suites, each with the directories of the checkout that it runs. A directory belongs to the suite of the standard
 # that it tests, so a suite is a family of specs, not a directory of WPT's.
 SUITES = {
+    "accessibility": ("accname", "html-aam", "wai-aria", "core-aam"),
     "css": ("css", "web-animations", "compat", "resize-observer"),
     "dom": ("dom", "domparsing", "selection", "shadow-dom", "uievents", "pointerevents", "input-events", "webidl",
             "intersection-observer"),

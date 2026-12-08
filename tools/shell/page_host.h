@@ -24,11 +24,11 @@
 #include "pr/audio_mixer.h"
 #include "pr/draw_list.h"
 #include "pr/draw_select.h"
-#include "pr/draw_structure.h"
 #include "pr/draw_writer.h"
 #include "pr/font.h"
 #include "pr/layout_page.h"
 #include "pr/media.h"
+#include "pr/semantic.h"
 #include "pr/task.h"
 #include "pr/texture_cache.h"
 #include "pr/vec.h"
@@ -325,7 +325,7 @@ public:
         size_t bytes;
         double layout;          // style and layout, into pages for print, with the fetches that they start
         double paint;           // the paint of every page
-        double structure;       // the document's structure
+        double semantics;       // the document's semantic tree
         double write;           // the writer
         double file;            // the file's write
     };
@@ -333,7 +333,7 @@ public:
     // Writes the page as a document of the writer `backend` (pr/draw_writer.h) to `path`, in `media`. A printed page's
     // box is `pageBox`, as a printer's paper and margins give it, until the document's @page rules change it. The
     // screen is laid out in a viewport of `viewport` CSS pixels. Either renders on the default display for the host's
-    // user preferences. The document is tagged with the document's structure (pr/html_structure.h) if its format tags
+    // user preferences. The document is tagged with the document's structure (pr/html_semantics.h) if its format tags
     // content, its streams are compressed, and the writer shares the host's workers. A format without pages writes a
     // file for each page, named as documentFiles names them (tools/shell/document_files.h), and removes the files of an
     // earlier write that this one does not replace. Returns false, saying why on stderr, if the page has no rendering

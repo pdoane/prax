@@ -5,7 +5,8 @@ pr_library(ui INCLUDE include
     src/ui_text_edit.cpp
     src/ui_text_view.cpp
 )
-target_link_libraries(pr_ui PUBLIC prax::app prax::color prax::command prax::draw prax::layout prax::text_edit prax::text_view
+target_link_libraries(pr_ui PUBLIC prax::app prax::color prax::command prax::draw prax::layout prax::semantic
+                             prax::text_edit prax::text_view
     PRIVATE prax::core_cpp)
 
 # lib/ui's C++ layer: group recipes as types, for the component libraries written in C++, and elements styled by
@@ -23,8 +24,9 @@ if (PR_DEVELOP)
         tests/test_ui_c.c
         tests/test_ui_text_edit.cpp
         tests/test_ui_element.cpp
+        tests/test_ui_semantic.cpp
     )
-    target_link_libraries(ui_tests PRIVATE prax::draw prax::font prax::layout prax::text_edit prax::ui_cpp)
+    target_link_libraries(ui_tests PRIVATE prax::draw prax::font prax::layout prax::semantic prax::text_edit prax::ui_cpp)
     target_link_libraries(ui_tests PRIVATE prax::text_harfbuzz)
     target_compile_definitions(ui_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
 endif()

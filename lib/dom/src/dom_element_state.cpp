@@ -391,7 +391,9 @@ DomCheckedFlags domElementCheckedness(const PrDomElement* element) {
         case PrDomInputType_Radio:
             if (domInputChecked(element))
                 return DomCheckedFlag_Checked;
-            return DomCheckedFlag_Unchecked | (domRadioGroupChecked(element) ? 0 : DomCheckedFlag_Indeterminate);
+            if (domRadioGroupChecked(element) != nullptr)
+                return DomCheckedFlag_Unchecked;
+            return DomCheckedFlag_Unchecked | DomCheckedFlag_Indeterminate;
         default:
             return 0;
     }

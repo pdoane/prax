@@ -183,7 +183,8 @@ after `find_package(prax)` or when the source tree is added to the project.
 
 An application that composes an application host (`prax::app_host`) serves its commands over MCP while the environment
 variable `PR_AUTOMATION` is 1, so that an agent, a script or a test drives it through the same commands as its menus and
-keys, and through the host's own: screenshots, input, the clock, and waiting until it is idle (`pr/app_host.h`). The
+keys, and through the host's own: screenshots, input, the clock, waiting until it is idle, and the semantic tree of what
+a window shows, whose nodes it acts on as a user would (`pr/app_host.h`, `pr/semantic.h`). The
 package installs `prax`, the command line that does this: `prax run` launches an application under a supervisor that
 keeps its log and its exit, and `prax tools`, `prax call`, `prax logs`, `prax ps` and `prax stop` reach it by its name.
 `prax mcp` bridges a client that speaks MCP over its standard streams (`tools/prax/prax.cpp`).

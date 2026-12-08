@@ -180,12 +180,13 @@ bool prCommandMatches(PrStringView query, PrStringView title, PrStringView categ
 // How a call ended. `status` is Ok if the command ran and succeeded. Otherwise `message` says why in a sentence: the
 // command does not exist (NotFound), is disabled (InvalidState), was given arguments that its parameters do not take
 // (InvalidData), was cancelled (Cancelled), or failed with the status that it gave (prCommandCallFail). `result` is the
-// JSON text of the result, and `image` the PNG of an image result, each empty if the call gave none or the caller asked
-// for none. The views are valid during the done function.
+// JSON text of the result, `text` a text result, and `image` the PNG of an image result, each empty if the call gave
+// none or the caller asked for none. The views are valid during the done function.
 typedef struct PrCommandOutcome {
     PrStatus status;
     PrStringView message;
     PrStringView result;
+    PrStringView text;
     PrByteView image;
 } PrCommandOutcome;
 
@@ -240,6 +241,10 @@ PrStringView prCommandCallString(const PrCommandCall* call, PrStringView name, P
 // Returns the writer of the call's result, which the command writes one JSON value to, or null if the caller wants no
 // result.
 PrJsonWriter* PR_NULLABLE prCommandCallResult(PrCommandCall* call);
+
+// Gives the call a text result, which a reader reads as it is, in place of a JSON result: text written for people and
+// agents, as an outline. The call copies it. Nothing is kept if the caller wants no result.
+void prCommandCallText(PrCommandCall* call, PrStringView text);
 
 // Gives the call an image result, the PNG `png`, which the call copies. A command that gives one also writes a JSON
 // result that says what the image shows, if the caller wants a result. Nothing is kept if the caller wants none.

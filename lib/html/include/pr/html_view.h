@@ -124,7 +124,7 @@ void prHtmlViewSetCaretHidden(PrHtmlView* view, bool hidden);
 
 // Sets what the view's recordings mark in the trees of its documents (prLayoutTreeSetMarking), which is nothing by
 // default. A host that writes the document for a reader marks its content, and joins the marks to the document's
-// structure (pr/html_structure.h).
+// structure (pr/html_semantics.h).
 void prHtmlViewSetMarking(PrHtmlView* view, PrLayoutMarking marking);
 
 // Sets the time that a text control's caret blinks by, in seconds of the clock that events carry. A posted frame sets
@@ -172,14 +172,14 @@ void prHtmlViewPaintPage(PrHtmlView* view, uint32_t index, PrDrawList* list);
 // How long each part of writing a document took, in milliseconds, and how many pages it wrote.
 typedef struct PrHtmlViewDocumentTimings {
     double paint;           // the paint of every page
-    double structure;       // the document's structure
+    double semantics;       // the document's semantic tree
     double write;           // the writer
     uint32_t pages;
 } PrHtmlViewDocumentTimings;
 
 // Writes the view's document by `writer` (pr/draw_writer.h), whose outputs go to `write` with `context`: a paged view's
 // pages as its last layout laid them out, each on its sheet, or else one page of the viewport as the compositor's next
-// frame shows it. The pages mark their content, and the document's structure (pr/html_structure.h), title and language
+// frame shows it. The pages mark their content, and the document's structure (pr/html_semantics.h), title and language
 // tag it. A host prints the document as a browser does, in the document it shows: it makes the view paged for the paper
 // (prHtmlViewSetPaged), runs what the print's styles fetch until its page count settles (prHtmlViewPageCount), writes,
 // and makes the view continuous again. Writes `timings` if it is not null. Returns false, writing nothing, while the

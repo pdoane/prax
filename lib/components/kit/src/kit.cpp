@@ -318,6 +318,20 @@ KitControl kitControlFromNode(PrKit& kit, PrLayoutNode node, PrUiFlags flags, bo
     return c;
 }
 
+void kitDeclare(PrKit& kit, PrLayoutNode node, PrSemanticRole role, PrStringView name, PrSemanticStateFlags states,
+        PrSemanticActionFlags actions) {
+    PrSemanticNodeDesc desc = prSemanticNodeDescDefault(role);
+    desc.name = name.size == 0 && !prSemanticRoleNamedFromContent(role) ? kitRowLabel(kit, node) : name;
+    desc.states = states;
+    desc.actions = actions;
+    prUiSetSemantics(kit.ui, node, &desc);
+}
+
+PrStringView kitRowLabel(const PrKit& kit, PrLayoutNode node) {
+    const KitRowLabel* label = kitContext<KitRowLabel>(kit, node, KitContext_RowLabel);
+    return label != nullptr ? label->text : PrStringView{};
+}
+
 void KitFill::make(const PrKit& kit, PrLayoutDecorationStyle& decoration) const {
     const PrKitLook& l = kit.looks[look];
     PrColor fill = l.fill[state];

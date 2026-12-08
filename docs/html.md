@@ -303,15 +303,16 @@ them over through `clipboardData`. The clipboard is the application's, through t
 (`prHtmlViewSetWindow`). A paste reads it, and the view posts the text that the read returns to its agent as a Paste
 event. A paste that the user chooses from a system menu reaches the view as a Paste event from the host.
 
-## Structure
+## Semantics
 
-A document's structure (`pr/html_structure.h`) is a pass over the DOM, apart from painting, that builds the structure
-tree of [draw.md](draw.md#the-structure-tree). A writer, or a platform's accessibility tree, joins the structure to the
+A document's semantics (`pr/html_semantics.h`) is a pass over the DOM, apart from painting, that builds the semantic
+tree of [draw.md](draw.md#the-semantic-tree). A writer, or a platform's accessibility tree, joins the structure to the
 marks that layout painted. A view records marks when its host asks (`prHtmlViewSetMarking`). The pass reads the DOM,
 and reads style and layout only to learn what is hidden.
 
 - **Roles.** Each element's role is its `role` attribute's first token that names a WAI-ARIA role, or else its implicit
-  role, as HTML-AAM's element role mappings give it. The role decides the node's structure type: headings by their level
+  role, as HTML-AAM's element role mappings give it. The node takes the role, and the structure type that the element
+  maps to, which says more than the role for ruby, quotations and description lists: headings by their level
   (`aria-level`, or the element's rank), paragraphs, lists and their items, tables, rows, header and data cells, figures
   and images, links, block quotes, code. An element whose role is generic, none or presentation adds no node, and its
   children join its parent's. So does a role that has no structure type of its own.

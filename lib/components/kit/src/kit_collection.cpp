@@ -683,6 +683,16 @@ PrLayoutNode rowOf(PrKit* kit, View& v, const PrKitRow& row, PrLayoutNode* PR_NU
         }
         *disclosure = caret;
     }
+    PrSemanticRole role = place != nullptr ? PrSemanticRole_TreeItem : PrSemanticRole_Option;
+    PrSemanticNodeDesc desc = prSemanticNodeDescDefault(role);
+    desc.states = PrSemanticStateFlag_Selectable | (row.selected ? PrSemanticStateFlag_Selected : 0);
+    desc.actions = PrSemanticActionFlag_Select;
+    if (place != nullptr) {
+        desc.level = uint8_t(place->depth < 254 ? place->depth + 1 : 255);
+        if (place->hasChildren)
+            desc.states |= PrSemanticStateFlag_Expandable | (place->open ? PrSemanticStateFlag_Expanded : 0);
+    }
+    prUiSetSemantics(kit->ui, node, &desc);
     return node;
 }
 
@@ -709,6 +719,7 @@ PrLayoutNode prKitListView(PrKit* kit, PrLayoutNode parent, PrKitListView list, 
     View v{.selection = list.selection};
     PrLayoutNode view = listView(k, parent, list.key, list.count, style, ViewShape{.place = style.place}, v);
     kitProvide<View>(k, view, KitContext_View) = v;
+    kitDeclare(k, view, PrSemanticRole_Listbox);
     return view;
 }
 
@@ -835,6 +846,7 @@ PrLayoutNode prKitTreeView(PrKit* kit, PrLayoutNode parent, PrKitTreeView tree, 
     View v{.selection = tree.selection, .items = tree.items, .dragKind = tree.dragKind};
     PrLayoutNode view = listView(k, parent, tree.key, tree.count, style, ViewShape{.place = style.place}, v);
     kitProvide<View>(k, view, KitContext_View) = v;
+    kitDeclare(k, view, PrSemanticRole_Tree);
     return view;
 }
 
@@ -921,6 +933,7 @@ PrLayoutNode prKitTable(PrKit* kit, PrLayoutNode parent, PrKitTable table, PrKit
         PrKitTone tone = sorted ? PrKitTone_Primary : PrKitTone_Muted;
         PrKitTextStyle labelStyle{.role = PrKitTextRole_Caption, .tone = tone};
         prKitLabel(kit, heading, {.text = c.label}, labelStyle);
+        kitDeclare(k, heading, PrSemanticRole_ColumnHeader, c.label);
         if (sorted) {
             PrIconKind chevron = sort->descending ? PrIconKind_ChevronDown : PrIconKind_ChevronUp;
             prKitIcon(kit, heading, {.icon = chevron}, {.size = kChevronSize, .tone = PrKitTone_Muted});
@@ -947,6 +960,7 @@ PrLayoutNode prKitTable(PrKit* kit, PrLayoutNode parent, PrKitTable table, PrKit
             kitStyle(k, HeaderPortBox{.gutter = viewExtent.x - portExtent.x}, KitFixed{}));
     prLayoutNodeSetScroll(tree, header, PrLayoutVec{prLayoutNodeScroll(tree, view).x, prLayoutUnitFromPx(0)});
     kitProvide<View>(k, frame, KitContext_View) = v;
+    kitDeclare(k, frame, PrSemanticRole_Table);
     return frame;
 }
 
@@ -958,7 +972,10 @@ bool prKitSorted(const PrKit* kit, PrLayoutNode table) {
 PrLayoutNode prKitTableRow(PrKit* kit, PrLayoutNode table, PrKitTableRow row) {
     View& v = viewOf(*kit, table);
     PR_ASSERT(v.columns != nullptr && row.index < v.first + v.count);
-    return rowElement(*kit, v, row.index, row.item, row.selected, kRowInset);
+    PrLayoutNode node = rowElement(*kit, v, row.index, row.item, row.selected, kRowInset);
+    PrSemanticStateFlags selected = PrSemanticStateFlag_Selectable | (row.selected ? PrSemanticStateFlag_Selected : 0);
+    kitDeclare(*kit, node, PrSemanticRole_Row, {}, selected, PrSemanticActionFlag_Select);
+    return node;
 }
 
 PrLayoutNode prKitTableCell(PrKit* kit, PrLayoutNode row, PrKitTableCell cell) {
@@ -971,5 +988,6 @@ PrLayoutNode prKitTableCell(PrKit* kit, PrLayoutNode row, PrKitTableCell cell) {
         PrKitTextStyle textStyle{.role = cell.role, .tone = cell.tone, .wrap = PrKitWrap_Nowrap};
         prKitLabel(kit, node, {.text = cell.text}, textStyle);
     }
+    kitDeclare(*kit, node, PrSemanticRole_Cell, cell.text);
     return node;
 }

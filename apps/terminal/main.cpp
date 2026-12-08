@@ -353,6 +353,7 @@ TerminalWindow* PR_NULLABLE openTerminalWindow(void* PR_NULLABLE context,
     }
     prAppWindowSetCapture(w->window, capture, w);
     prUiSetWindow(w->ui, w->window);
+    prAppWindowSetSemantics(w->window, prUiWindowSemantics, prUiWindowAct, w->ui);
     t.windows.push(w);
     w->model.kit = w->kit;
     w->model.ui = w->ui;

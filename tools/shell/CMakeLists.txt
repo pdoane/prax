@@ -23,7 +23,8 @@ target_link_libraries(page_host PRIVATE prax::tls_select)
 target_link_libraries(page_host PRIVATE prax::net_null prax::net_select)
 target_link_libraries(page_host PRIVATE prax::http_select)
 target_link_libraries(page_host PRIVATE prax::task_select)
-target_link_libraries(page_host PRIVATE prax::http prax::storage prax::net prax::task)
+target_link_libraries(page_host PUBLIC prax::semantic PRIVATE prax::http prax::storage prax::net prax::task
+                                                               prax::dom prax::dom_js)
 
 add_executable(pr_shell shell.cpp)
 target_link_libraries(pr_shell PRIVATE prax::gpu_select harness_png harness_streams page_host prax::draw_select
@@ -33,6 +34,7 @@ target_link_libraries(pr_shell PRIVATE prax::gpu_select harness_png harness_stre
                                         prax::compress_select prax::image prax::image_select prax::svg
                                        draw_compare harness pr_warnings)
 target_link_libraries(pr_shell PRIVATE prax::font_select)
+target_link_libraries(pr_shell PRIVATE prax::semantic)
 target_link_libraries(pr_shell PRIVATE prax::media_select)
 target_link_libraries(pr_shell PRIVATE prax::audio_memory prax::audio_select)
 target_link_libraries(pr_shell PRIVATE prax::text_select)

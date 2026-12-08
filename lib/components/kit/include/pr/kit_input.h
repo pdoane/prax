@@ -164,7 +164,7 @@ typedef struct PrKitTextField {
     PrUiKey key;
     PrStringView text;
     PrTextEditBuffer* PR_NULLABLE buffer; // holds the text instead of `text`, for a caller that owns a buffer
-    PrStringView placeholder;             // shown faint while the text is empty
+    PrStringView placeholder;             // shown faint while the text is empty; names the field if nothing else does
     PrIconKind icon;                      // before the text, or none
 
     // Earlier lines, oldest first, that Up and Down recall into the field, as a console's history.
@@ -284,7 +284,8 @@ typedef struct PrKitInspectorRowStyle {
 } PrKitInspectorRowStyle;
 
 // Creates a row with its label in a column of fixed width. Returns the node that the row's controls go under, which
-// fills the rest of the row. Any control may go under it.
+// fills the rest of the row. Any control may go under it, and the label names each control that names itself by nothing
+// else, as a label names the control that it holds. The label must stay valid while the row's controls are made.
 PrLayoutNode prKitInspectorRow(PrKit* kit, PrLayoutNode parent, PrKitInspectorRow row, PrKitInspectorRowStyle style);
 
 // A field that refers to an asset: the asset's name beside a thumbnail. The thumbnail is the icon, or a square of

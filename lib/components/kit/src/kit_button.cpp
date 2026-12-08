@@ -236,6 +236,11 @@ PrLayoutNode prKitButton(PrKit* kit, PrLayoutNode parent, PrKitButton button, Pr
         kitIcon(k, c.node, 0, button.icon, kIconSizes[style.size], k.looks[look].icon);
     if (button.text.size != 0)
         prLayoutTreeFrameText(k.tree, c.node, 0, button.text);
+    // A button that shows only an icon is named by its icon. A selected button is a toggle that is pressed.
+    bool iconOnly = button.text.size == 0 && button.icon != PrIconKind_None;
+    PrStringView name = iconOnly ? prIconName(button.icon) : PrStringView{};
+    PrSemanticStateFlags states = button.selected ? PrSemanticStateFlag_Pressable | PrSemanticStateFlag_Pressed : 0;
+    kitDeclare(k, c.node, PrSemanticRole_Button, name, states, PrSemanticActionFlag_Press);
     return c.node;
 }
 

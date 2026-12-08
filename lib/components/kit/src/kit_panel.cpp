@@ -124,6 +124,9 @@ PrLayoutNode prKitSelectable(PrKit* kit, PrLayoutNode parent, PrKitSelectable se
     PrLayoutStyleIndex record = kitStyle(k, KitScrollbars{}, KitContainerBox{.style = style}, kitContainerFlex(style),
         kitDress(k, c, look).fill);
     prLayoutTreeFrameSetStyle(k.tree, node, record);
+    // A selectable box is a toggle button that is pressed while it is selected.
+    PrSemanticStateFlags pressed = PrSemanticStateFlag_Pressable | (selectable.selected ? PrSemanticStateFlag_Pressed : 0);
+    kitDeclare(k, node, PrSemanticRole_Button, {}, pressed, PrSemanticActionFlag_Press);
     return node;
 }
 

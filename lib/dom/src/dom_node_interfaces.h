@@ -158,6 +158,15 @@ struct DomDecodedImage {
     PrLayoutNaturalSize natural;                // as the image's orientation displays it
 };
 
+// What an element's legacy-pre-activation behavior changed (dom/#eventtarget-legacy-pre-activation-behavior), which its
+// legacy-canceled-activation behavior restores: a checkbox's checkedness and indeterminacy, and the radio of a radio's
+// group that was checked, which the dispatch holds a reference to.
+struct DomActivationSaved {
+    bool checked;
+    bool indeterminate;
+    PrDomElement* PR_NULLABLE previous;
+};
+
 // The services that a document's browsing context provides for it (html/#fetching-resources, html/#queue-a-task). A
 // document with no browsing context has no host, and fetches nothing.
 struct DomDocumentHost {
@@ -259,6 +268,12 @@ struct DomDocumentHost {
     // Runs the element's activation behavior for `event`, which is a click that was dispatched at the element or at a
     // descendant and that nothing canceled.
     void (*PR_NULLABLE activate)(void* PR_NULLABLE context, PrDomElement* element, PrDomEvent* event);
+
+    // Run the legacy-pre-activation behavior of an element that a click is about to activate, before the click's
+    // listeners, writing what it changed to `saved`, and the legacy-canceled-activation behavior, which restores
+    // `saved` if a listener canceled the click (dom/#concept-event-dispatch). Null if no element has them.
+    void (*PR_NULLABLE preActivate)(void* PR_NULLABLE context, PrDomElement* element, DomActivationSaved* saved);
+    void (*PR_NULLABLE cancelActivation)(void* PR_NULLABLE context, PrDomElement* element, const DomActivationSaved* saved);
 };
 
 // The type of a document (dom/#concept-document-type).

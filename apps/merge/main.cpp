@@ -547,6 +547,7 @@ bool start(void* context, PrApp* app) {
     }
     prAppWindowSetCapture(m.window, capture, &m);
     prUiSetWindow(m.ui, m.window);
+    prAppWindowSetSemantics(m.window, prUiWindowSemantics, prUiWindowAct, m.ui);
     return true;
 }
 

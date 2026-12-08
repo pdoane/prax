@@ -6,12 +6,11 @@
 #include "pr/draw_cpu.h"
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
-#include "pr/draw_structure.h"
 #include "pr/html.h"
 #include "pr/html_forms.h"
 #include "pr/html_page.h"
 #include "pr/html_pointer.h"
-#include "pr/html_structure.h"
+#include "pr/html_semantics.h"
 #include "pr/html_view.h"
 #include "pr/image_select.h"
 #include "pr/layout_compositor.h"
@@ -19,6 +18,7 @@
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
 #include "pr/mem.h"
+#include "pr/semantic.h"
 #include "pr/string_ops.h"
 #include "pr/svg_element.h"
 #include "pr/task_select.h"
@@ -4667,9 +4667,9 @@ TEST_CASE("a running element leaves the flow, and a copy of it shows in the marg
     // The running element takes no room in the flow.
     CHECK(prCssElementGetBoundingClientRect(v.byId("a")).y == 40.0);
     // The structure makes a link of each copy of the link, and leaves the rest of the margin boxes as artifacts.
-    PrDrawStructure* structure = prDrawStructureCreate(nullptr);
-    prHtmlStructureAppend(v.page, structure);
-    PrRawString dump = prDrawStructureDump(structure);
+    PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
+    prHtmlSemanticsAppend(v.page, structure, kPrSemanticRoot, 0);
+    PrRawString dump = prSemanticTreeDump(structure);
     String text(prRawStringView(&dump));
     size_t links = 0;
     for (PrStringView rest = text; prStringContains(rest, "Link");) {
@@ -4680,7 +4680,7 @@ TEST_CASE("a running element leaves the flow, and a copy of it shows in the marg
     CHECK(links == 2);
     CHECK(!prStringContains(text, "First"));
     prRawStringReset(&dump);
-    prDrawStructureDestroy(structure);
+    prSemanticTreeDestroy(structure);
     prHtmlViewSetPaged(v.view, nullptr, 0);
 }
 
@@ -4738,4 +4738,108 @@ TEST_CASE("a paged view lays out as pages each document that its page loads afte
         "https://example.org/next.html", nullptr) == PrStatus_Ok);
     page.settle();
     CHECK(prHtmlViewPageCount(page.view) == 2);
+}
+
+TEST_CASE("a click toggles a checkbox and checks a radio before its listeners, and a canceled click restores them") {
+    Viewed v(R"(<style>body { margin: 0 } input { display: block; margin: 0; width: 20px; height: 20px }</style>
+        <input id=box type=checkbox><input id=a type=radio name=r checked><input id=b type=radio name=r>)");
+    prHtmlViewSetViewport(v.view, PrVec2{400, 300});
+    v.settle();
+    // The events heard, each as its type, its target's id and the target's checkedness. A click is canceled while
+    // `cancelClicks` is set.
+    struct HeardChecks {
+        Array<String> events;
+        bool cancelClicks = false;
+    } heard;
+    PrDomEventListener listener{
+        [](void* context, PrDomEvent* event) {
+            HeardChecks* checks = static_cast<HeardChecks*>(context);
+            PrDomEventTarget* target = prDomEventTarget(event);
+            PrHtmlInputElement* input = prHtmlInputElementQuery(target);
+            PrStringView id = prDomElementGetAttribute(prDomElementQuery(target), "id");
+            checks->events.push(format("{} {} {}", prDomEventType(event), id,
+                input != nullptr && prHtmlInputElementChecked(input) ? "checked" : "unchecked"));
+            if (checks->cancelClicks && prDomEventType(event) == "click")
+                prDomEventPreventDefault(event);
+        },
+        &heard,
+        0,
+        nullptr,
+        nullptr,
+    };
+    PrDomEventTarget* body = prDomNodeAsEventTarget(prDomElementAsNode(prDomDocumentBody(v.document())));
+    const char* const types[] = {"click", "input", "change"};
+    for (const char* type : types)
+        prDomEventTargetAddEventListener(body, type, &listener, nullptr);
+    auto checked = [&](const char* id) {
+        return prHtmlInputElementChecked(prHtmlInputElementQuery(prDomElementAsEventTarget(v.byId(id))));
+    };
+    // The click's listeners see the new checkedness, and input and change follow.
+    clickAt(v, PrVec2{10, 10});
+    CHECK(heard.events == Array<String>({"click box checked", "input box checked", "change box checked"}));
+    CHECK(checked("box"));
+    heard.events.clear();
+    clickAt(v, PrVec2{10, 50});
+    CHECK(heard.events == Array<String>({"click b checked", "input b checked", "change b checked"}));
+    CHECK(checked("b"));
+    CHECK_FALSE(checked("a"));
+
+    // A canceled click puts back what it changed, and fires neither input nor change.
+    heard.events.clear();
+    heard.cancelClicks = true;
+    clickAt(v, PrVec2{10, 10});
+    CHECK(heard.events == Array<String>({"click box unchecked"}));
+    CHECK(checked("box"));
+    clickAt(v, PrVec2{10, 30});
+    CHECK(checked("b"));
+    CHECK_FALSE(checked("a"));
+}
+
+TEST_CASE("a view's semantic tree has its controls' states, values, actions and bounds, which act as a user's input") {
+    Viewed v(R"(<style>html, body { margin: 0 } input, button { display: block; margin: 0; height: 20px }</style>
+        <input id=name value=Ada style="width: 100px"><input id=box type=checkbox><button id=go disabled>Go</button>)");
+    prHtmlViewSetViewport(v.view, PrVec2{400, 300});
+    v.settle();
+    PrDomElement* name = v.byId("name");
+    PrDomElement* box = v.byId("box");
+    PrDomElement* go = v.byId("go");
+    auto keyOf = [](PrDomElement* element) { return uint64_t(uintptr_t(prDomElementAsNode(element))); };
+    auto nodeOf = [](PrSemanticTree* tree, uint64_t key) {
+        for (PrSemanticNode node = 0; node < prSemanticTreeNodeCount(tree); ++node) {
+            if (prSemanticTreeNodeDesc(tree, node).key == key)
+                return prSemanticTreeNodeDesc(tree, node);
+        }
+        FAIL("no node has the key");
+        return PrSemanticNodeDesc{};
+    };
+    PrSemanticTree* tree = prSemanticTreeCreate(nullptr);
+    prHtmlSemanticsAppend(v.page, tree, kPrSemanticRoot, PrHtmlSemanticsFlag_Bounds);
+    PrSemanticNodeDesc field = nodeOf(tree, keyOf(name));
+    CHECK(field.role == PrSemanticRole_Textbox);
+    CHECK(field.value == "Ada");
+    CHECK(field.states == PrSemanticStateFlag_Focusable);
+    CHECK(field.actions == (PrSemanticActionFlag_SetValue | PrSemanticActionFlag_Focus));
+    CHECK(field.bounds.top == 0);
+    CHECK(field.bounds.bottom == 20);
+    PrSemanticNodeDesc check = nodeOf(tree, keyOf(box));
+    CHECK(check.role == PrSemanticRole_Checkbox);
+    CHECK(check.states == (PrSemanticStateFlag_Focusable | PrSemanticStateFlag_Checkable));
+    CHECK((check.actions & PrSemanticActionFlag_Press) != 0);
+    PrSemanticNodeDesc button = nodeOf(tree, keyOf(go));
+    CHECK((button.states & PrSemanticStateFlag_Disabled) != 0);
+    CHECK(button.actions == 0);
+    prSemanticTreeDestroy(tree);
+
+    // The actions go through the view as the user's input does.
+    PrHtmlInputElement* checkbox = prHtmlInputElementQuery(prDomElementAsEventTarget(box));
+    REQUIRE(prHtmlSemanticsAct(v.page, v.view, keyOf(box), PrSemanticActionFlag_Press, "", 0));
+    v.settle();
+    CHECK(prHtmlInputElementChecked(checkbox));
+    REQUIRE(prHtmlSemanticsAct(v.page, v.view, keyOf(name), PrSemanticActionFlag_SetValue, "Grace", 0));
+    v.settle();
+    PrRawString value = prHtmlInputElementValue(prHtmlInputElementQuery(prDomElementAsEventTarget(name)));
+    CHECK(String(prRawStringView(&value)) == "Grace");
+    prRawStringReset(&value);
+    CHECK_FALSE(prHtmlSemanticsAct(v.page, v.view, keyOf(go), PrSemanticActionFlag_Press, "", 0));
+    CHECK_FALSE(prHtmlSemanticsAct(v.page, v.view, 12345, PrSemanticActionFlag_Press, "", 0));
 }

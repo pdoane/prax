@@ -498,6 +498,9 @@ PrLayoutNode checkRow(PrKit* kit, PrLayoutNode parent, const PrKitCheck& check, 
         prLayoutTreeFrameText(k.tree, row.node, 0, check.label);
     if (prUiActivated(k.ui, row.node))
         kitEditOnce(k, row.node, [&] { *check.value = !*check.value; });
+    PrSemanticStateFlags checked = PrSemanticStateFlag_Checkable | (*check.value ? PrSemanticStateFlag_Checked : 0);
+    PrSemanticRole role = rail ? PrSemanticRole_Switch : PrSemanticRole_Checkbox;
+    kitDeclare(k, row.node, role, {}, checked, PrSemanticActionFlag_Press);
     return row.node;
 }
 
@@ -540,6 +543,7 @@ PrLayoutNode prKitSegmented(PrKit* kit, PrLayoutNode parent, PrKitChoices choice
     PrLayoutNode track = kitBoxNode(k, parent, PrKitBox{.key = choices.key, .disabled = choices.disabled},
         PrKitOverflow_Visible, record);
     provideStrip(k, track, StripKind_Segmented, style);
+    kitDeclare(k, track, PrSemanticRole_RadioGroup);
     return track;
 }
 
@@ -563,6 +567,10 @@ PrLayoutNode prKitSegment(PrKit* kit, PrLayoutNode segmented, PrKitChoice choice
     if (choice.label.size != 0)
         prLayoutTreeFrameText(k.tree, cell.node, 0, choice.label);
     stripItem(k, strip, cell);
+    bool iconOnly = choice.label.size == 0 && choice.icon != PrIconKind_None;
+    PrStringView name = iconOnly ? prIconName(choice.icon) : PrStringView{};
+    PrSemanticStateFlags checked = PrSemanticStateFlag_Checkable | (on ? PrSemanticStateFlag_Checked : 0);
+    kitDeclare(k, cell.node, PrSemanticRole_Radio, name, checked, PrSemanticActionFlag_Press);
     return cell.node;
 }
 
@@ -571,6 +579,7 @@ PrLayoutNode prKitRadioGroup(PrKit* kit, PrLayoutNode parent, PrKitChoices choic
     PrLayoutNode group = kitBoxNode(k, parent, PrKitBox{.key = choices.key, .disabled = choices.disabled},
         PrKitOverflow_Visible, kitStyle(k, FlexBox{}, GroupFlex{.direction = style.direction}));
     provideStrip(k, group, StripKind_Radios, style);
+    kitDeclare(k, group, PrSemanticRole_RadioGroup);
     return group;
 }
 
@@ -600,6 +609,8 @@ PrLayoutNode prKitRadio(PrKit* kit, PrLayoutNode group, PrKitChoice choice) {
     if (choice.label.size != 0)
         prLayoutTreeFrameText(k.tree, option.node, 0, choice.label);
     stripItem(k, strip, option);
+    PrSemanticStateFlags checked = PrSemanticStateFlag_Checkable | (on ? PrSemanticStateFlag_Checked : 0);
+    kitDeclare(k, option.node, PrSemanticRole_Radio, {}, checked, PrSemanticActionFlag_Press);
     return option.node;
 }
 
@@ -698,6 +709,7 @@ PrLayoutNode prKitTabStrip(PrKit* kit, PrLayoutNode parent, PrKitTabStrip strip,
     TabStripState& state = kitState<TabStripState>(k, node, ChoiceStateKey_TabStrip);
     context.tabs = &tabs;
     context.reorders = strip.reorderable && !disabledUnder(k, node);
+    kitDeclare(k, node, PrSemanticRole_TabList);
     context.group = strip.group;
     context.payload = strip.group != 0 ? strip.group : tabPayloadOf(node);
     const PrUiPayload* carried = context.reorders ? dragging : nullptr;
@@ -823,6 +835,8 @@ PrLayoutNode prKitTab(PrKit* kit, PrLayoutNode strip, PrKitTab tab) {
     }
     s.previous = cell.node;
     ++s.count;
+    PrSemanticStateFlags selected = PrSemanticStateFlag_Selectable | (on ? PrSemanticStateFlag_Selected : 0);
+    kitDeclare(k, cell.node, PrSemanticRole_Tab, {}, selected, PrSemanticActionFlag_Press);
     return cell.node;
 }
 
@@ -862,6 +876,10 @@ PrLayoutNode prKitProgress(PrKit* kit, PrLayoutNode parent, PrKitProgress progre
         // The run is scaled to the fraction, which composites without a layout.
         RunEffects run{.scale = unitClamp(progress.value)};
         prLayoutTreeFrameElement(k.tree, bar, 0, kitStyle(k, RunBox{.percent = 100}, KitFixed{}, fill, run));
+        PrSemanticNodeDesc desc = prSemanticNodeDescDefault(PrSemanticRole_ProgressBar);
+        desc.states = PrSemanticStateFlag_Ranged;
+        desc.range = PrSemanticRange{.now = double(unitClamp(progress.value)), .min = 0, .max = 1};
+        prUiSetSemantics(k.ui, bar, &desc);
         return bar;
     }
     // The band is moved across the track by its transform, from before the track's start to past its end, using the
@@ -871,6 +889,7 @@ PrLayoutNode prKitProgress(PrKit* kit, PrLayoutNode parent, PrKitProgress progre
     float lead = phaseOf(prUiCurrentRound(k.ui)->time, kSweepSeconds) * (1 + kSweepShare) - kSweepShare;
     RunEffects band{.scale = 1, .offset = lead * (track.right - track.left)};
     prLayoutTreeFrameElement(k.tree, bar, 0, kitStyle(k, RunBox{.percent = kSweepShare * 100}, KitFixed{}, fill, band));
+    kitDeclare(k, bar, PrSemanticRole_ProgressBar, {}, PrSemanticStateFlag_Busy);
     return bar;
 }
 
@@ -890,6 +909,10 @@ PrLayoutNode prKitMeter(PrKit* kit, PrLayoutNode parent, PrKitMeter meter, PrKit
         KitColors cell{.background = i < lit ? on : p.bg4};
         prLayoutTreeFrameElement(k.tree, bar, 0, kitStyle(k, CellBox{}, KitGrow{}, cell));
     }
+    PrSemanticNodeDesc desc = prSemanticNodeDescDefault(PrSemanticRole_Meter);
+    desc.states = PrSemanticStateFlag_Ranged;
+    desc.range = PrSemanticRange{.now = double(meter.value), .min = double(meter.low), .max = double(high)};
+    prUiSetSemantics(k.ui, bar, &desc);
     return bar;
 }
 

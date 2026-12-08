@@ -515,6 +515,16 @@ bool domEventDispatch(PrDomEventTarget* target, PrDomEvent* event, PrDomEventTar
         }
     }
 
+    // The element that the click activates runs its legacy-pre-activation behavior before any listener sees the click.
+    PrDomElement* activated = activationTarget != nullptr ? domElementFromNode(domNodeFromTarget(activationTarget)) : nullptr;
+    const DomDocumentHost* activatedHost = activated != nullptr ? activated->document->host : nullptr;
+    DomActivationSaved saved{};
+    if (activated != nullptr) {
+        domNodeRetain(activated);
+        if (activatedHost != nullptr && activatedHost->preActivate != nullptr)
+            activatedHost->preActivate(activatedHost->context, activated, &saved);
+    }
+
     // The capture listeners run from the outermost target inward, and then the other listeners run from the target
     // outward. The non-capture listeners of the target's parents run only for an event that bubbles. Each listener sees
     // the target retargeted to its own tree. The first entry of the path is at the target. So is a host if the target
@@ -555,13 +565,14 @@ bool domEventDispatch(PrDomEventTarget* target, PrDomEvent* event, PrDomEventTar
     event->dispatching = false;
     event->stopPropagation = false;
     event->stopImmediatePropagation = false;
-    if (activationTarget != nullptr && !event->canceled) {
-        PrDomElement* element = domElementFromNode(domNodeFromTarget(activationTarget));
-        const DomDocumentHost* host = element->document->host;
-        domNodeRetain(element);
-        if (host != nullptr && host->activate != nullptr)
-            host->activate(host->context, element, event);
-        domNodeRelease(element);
+    if (activated != nullptr) {
+        if (!event->canceled && activatedHost != nullptr && activatedHost->activate != nullptr)
+            activatedHost->activate(activatedHost->context, activated, event);
+        else if (event->canceled && activatedHost != nullptr && activatedHost->cancelActivation != nullptr)
+            activatedHost->cancelActivation(activatedHost->context, activated, &saved);
+        if (saved.previous != nullptr)
+            domNodeRelease(saved.previous);
+        domNodeRelease(activated);
     }
     return !event->canceled;
 }

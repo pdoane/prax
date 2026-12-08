@@ -538,6 +538,7 @@ PrStatus openComposed(void* PR_NULLABLE context, const WindowDesc& desc, Window*
     }
     prAppWindowSetCapture(w->window, capture, w);
     prUiSetWindow(w->ui, w->window);
+    prAppWindowSetSemantics(w->window, prUiWindowSemantics, prUiWindowAct, w->ui);
     x.windows.push(w);
     *out = w;
     return PrStatus_Ok;
