@@ -34,8 +34,8 @@ typedef struct PrHttpServerExchange PrHttpServerExchange;
 // Called with each request, which the function answers now or later (prHttpServerRespond, prHttpServerBegin).
 typedef void (*PrHttpServerRequestFn)(void* PR_NULLABLE context, PrHttpServerExchange* exchange);
 
-// Called if the connection of an exchange closes before its response ends, as when the peer goes away. The exchange is
-// freed after the function returns, and the application forgets it.
+// Called if the connection of an exchange closes before its response ends, as when the peer goes away or ends its side
+// of the connection. The exchange is freed after the function returns, and the application forgets it.
 typedef void (*PrHttpServerClosedFn)(void* PR_NULLABLE context, PrHttpServerExchange* exchange);
 
 // Where a server listens, and what it hands requests to. `host` and `port` are a listener's (PrNetListenDesc).
