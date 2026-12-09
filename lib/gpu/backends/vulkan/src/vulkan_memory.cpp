@@ -66,11 +66,11 @@ bool deviceAllocate(VulkanDevice* d, uint32_t type, uint64_t size, const Request
         dedicated.image = request->image;
         info.pNext = &dedicated;
     }
-    // On a device with ray queries, builds read buffers by their addresses.
+    // Builds of acceleration structures read buffers by their addresses.
     VkMemoryAllocateFlagsInfo addressed{};
     addressed.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
     addressed.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
-    if (d->rayQuery) {
+    if (d->enabled.vulkan12.bufferDeviceAddress) {
         addressed.pNext = info.pNext;
         info.pNext = &addressed;
     }

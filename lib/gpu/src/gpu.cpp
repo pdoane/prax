@@ -49,7 +49,7 @@ uint32_t readWord(const uint8_t* bytes, uint64_t at) {
 // Returns true if `size` bytes begin with the header of a shader library of the version that this file reads.
 bool libraryHeaderIsValid(const uint8_t* bytes, uint64_t size) {
     constexpr uint32_t kMagic = 0x4C535250;
-    constexpr uint32_t kVersion = 3;
+    constexpr uint32_t kVersion = 4;
     return size >= kLibraryHeaderBytes && readWord(bytes, 0) == kMagic && readWord(bytes, 4) == kVersion;
 }
 

@@ -255,12 +255,8 @@ PrStatus bufferCreate(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrGpuBuf
         info.usage |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
     if ((desc->usage & PrGpuBufferUsageFlag_Indirect) != 0)
         info.usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
-    // On a device with ray queries, a buffer has an address, so that builds read it and use it as scratch.
+    info.usage |= vulkanAddressUsage(d);
     bool structure = (desc->usage & PrGpuBufferUsageFlag_AccelerationStructure) != 0;
-    if (d->rayQuery) {
-        info.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
-    }
     if (structure)
         info.usage = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     VkBuffer buffer = VK_NULL_HANDLE;

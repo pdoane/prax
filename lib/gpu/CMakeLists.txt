@@ -50,6 +50,7 @@ endforeach()
 pr_backend(gpu vulkan SHARED shared INCLUDE backends/vulkan/include SOURCES
     backends/vulkan/src/gpu_vulkan.cpp
     backends/vulkan/src/vulkan_commands.cpp
+    backends/vulkan/src/vulkan_features.cpp
     backends/vulkan/src/vulkan_memory.cpp
     backends/vulkan/src/vulkan_pipeline.cpp
     backends/vulkan/src/vulkan_platform.cpp

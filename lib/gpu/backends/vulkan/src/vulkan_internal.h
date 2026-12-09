@@ -23,10 +23,7 @@
 #include "gpu/backends/shared/src/gpu_shared_device.h"
 #include "gpu/backends/shared/src/gpu_shared_ranges.h"
 #include "gpu/backends/shared/src/gpu_shared_upload.h"
-
-// The backend calls Vulkan through the functions that it loads for each device, never through the loader's exports.
-#define VK_NO_PROTOTYPES
-#include <vulkan/vulkan_core.h>
+#include "gpu/backends/vulkan/src/vulkan_features.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -54,6 +51,7 @@ namespace pr_impl {
     X(GetPhysicalDeviceFormatProperties) \
     X(GetPhysicalDeviceMemoryProperties) \
     X(GetPhysicalDeviceProperties) \
+    X(GetPhysicalDeviceProperties2) \
     X(GetPhysicalDeviceQueueFamilyProperties) \
     X(GetPhysicalDeviceSurfaceCapabilitiesKHR) \
     X(GetPhysicalDeviceSurfaceFormatsKHR) \
@@ -63,7 +61,6 @@ namespace pr_impl {
 
 // The functions that the device gives.
 #define PR_VULKAN_DEVICE_FUNCTIONS(X) \
-    X(AcquireNextImageKHR) \
     X(AllocateCommandBuffers) \
     X(AllocateDescriptorSets) \
     X(AllocateMemory) \
@@ -75,7 +72,6 @@ namespace pr_impl {
     X(CmdBindDescriptorSets) \
     X(CmdBindIndexBuffer) \
     X(CmdBindVertexBuffers) \
-    X(CmdBuildAccelerationStructuresKHR) \
     X(CmdBindPipeline) \
     X(CmdCopyBuffer) \
     X(CmdCopyBufferToImage) \
@@ -92,14 +88,12 @@ namespace pr_impl {
     X(CmdFillBuffer) \
     X(CmdPipelineBarrier2) \
     X(CmdPushConstants) \
-    X(CmdPushDescriptorSetKHR) \
     X(CmdResetQueryPool) \
     X(CmdSetBlendConstants) \
     X(CmdSetScissor) \
     X(CmdSetStencilReference) \
     X(CmdSetViewport) \
     X(CmdWriteTimestamp2) \
-    X(CreateAccelerationStructureKHR) \
     X(CreateBuffer) \
     X(CreateCommandPool) \
     X(CreateComputePipelines) \
@@ -113,8 +107,6 @@ namespace pr_impl {
     X(CreateSampler) \
     X(CreateSemaphore) \
     X(CreateShaderModule) \
-    X(CreateSwapchainKHR) \
-    X(DestroyAccelerationStructureKHR) \
     X(DestroyBuffer) \
     X(DestroyCommandPool) \
     X(DestroyDescriptorPool) \
@@ -128,29 +120,40 @@ namespace pr_impl {
     X(DestroySampler) \
     X(DestroySemaphore) \
     X(DestroyShaderModule) \
-    X(DestroySwapchainKHR) \
     X(DeviceWaitIdle) \
     X(EndCommandBuffer) \
     X(FreeMemory) \
-    X(GetAccelerationStructureBuildSizesKHR) \
-    X(GetAccelerationStructureDeviceAddressKHR) \
     X(GetBufferDeviceAddress) \
     X(GetBufferMemoryRequirements2) \
     X(GetDeviceQueue) \
     X(GetImageMemoryRequirements2) \
     X(GetQueryPoolResults) \
     X(GetSemaphoreCounterValue) \
-    X(GetSwapchainImagesKHR) \
     X(MapMemory) \
-    X(QueuePresentKHR) \
     X(QueueSubmit2) \
     X(QueueWaitIdle) \
     X(ResetCommandPool) \
     X(UpdateDescriptorSets) \
     X(WaitSemaphores)
 
+// The functions that the device's extensions give, with their extensions. A device loads those of the extensions that
+// it enables.
+#define PR_VULKAN_DEVICE_EXTENSION_FUNCTIONS(X) \
+    X(KHR_acceleration_structure, CmdBuildAccelerationStructuresKHR) \
+    X(KHR_acceleration_structure, CreateAccelerationStructureKHR) \
+    X(KHR_acceleration_structure, DestroyAccelerationStructureKHR) \
+    X(KHR_acceleration_structure, GetAccelerationStructureBuildSizesKHR) \
+    X(KHR_acceleration_structure, GetAccelerationStructureDeviceAddressKHR) \
+    X(KHR_push_descriptor, CmdPushDescriptorSetKHR) \
+    X(KHR_swapchain, AcquireNextImageKHR) \
+    X(KHR_swapchain, CreateSwapchainKHR) \
+    X(KHR_swapchain, DestroySwapchainKHR) \
+    X(KHR_swapchain, GetSwapchainImagesKHR) \
+    X(KHR_swapchain, QueuePresentKHR)
+
 // Declares a member of VulkanFunctions.
 #define PR_VULKAN_MEMBER(name) PFN_vk##name name;
+#define PR_VULKAN_EXTENSION_MEMBER(extension, name) PFN_vk##name name;
 
 // The Vulkan functions of one device. A function of an extension that the device lacks is null.
 struct VulkanFunctions {
@@ -158,10 +161,12 @@ struct VulkanFunctions {
     PR_VULKAN_GLOBAL_FUNCTIONS(PR_VULKAN_MEMBER)
     PR_VULKAN_INSTANCE_FUNCTIONS(PR_VULKAN_MEMBER)
     PR_VULKAN_DEVICE_FUNCTIONS(PR_VULKAN_MEMBER)
+    PR_VULKAN_DEVICE_EXTENSION_FUNCTIONS(PR_VULKAN_EXTENSION_MEMBER)
 };
 
 // The member declarations end with VulkanFunctions.
 #undef PR_VULKAN_MEMBER
+#undef PR_VULKAN_EXTENSION_MEMBER
 
 // The sets of the pipeline layout, as pr/gpu.slang and cmake/shader_library.cmake place them. Set 0 is empty, because
 // Slang keeps it for registers that no binding names.
@@ -465,10 +470,14 @@ struct VulkanCommands : GpuSharedCommands {
 
 };
 
-// A shader library: one SPIR-V module that holds every entry point.
-struct VulkanLibrary : GpuSharedLibrary {
+// A shader library, and the module of each of its entry points. A module is null where the device lacks a feature that
+// its code needs. `readsHandles` says whether the entry point reaches a variable of the bindless set.
+struct VulkanModule {
     VkShaderModule module;
-    bool* readsHandles;             // by entry point: it reaches a variable of the bindless set
+    bool readsHandles;
+};
+struct VulkanLibrary : GpuSharedLibrary {
+    VulkanModule* modules;          // by entry point
 };
 
 // An image of a swap chain, the texture that wraps it, and the semaphore that its present waits for.
@@ -516,9 +525,14 @@ struct VulkanDevice : GpuSharedDevice {
     char adapter[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
     VkPhysicalDeviceLimits limits;
     VkPhysicalDeviceMemoryProperties memoryProperties;
+
+    // The extensions and features that the device was created with, by the backend or the application. Memory and
+    // buffers have device addresses where it has bufferDeviceAddress.
+    VulkanExtensionFlags extensions;
+    VulkanFeatures enabled;
     bool localRead;                 // true if a draw reads its target as an input attachment
     bool bindless;                  // has PrGpuFeatureFlag_Bindless
-    bool rayQuery;                  // has PrGpuFeatureFlag_RayQuery: memory and buffers have device addresses
+    uint32_t scratchAlignment;      // of an acceleration structure build's scratch, with PrGpuFeatureFlag_RayQuery
 
     // The application's functions for device memory, or null if the device allocates all of its memory.
     PrGpuVulkanAllocateFn PR_NULLABLE allocate;
@@ -582,6 +596,17 @@ inline VulkanResource& vulkanResourceAt(VulkanDevice* d, uint32_t slot) {
 }
 inline const VulkanResource& vulkanResourceAt(const VulkanDevice* d, uint32_t slot) {
     return d->resources[slot];
+}
+
+// Returns the usage that every buffer of the device has for builds of acceleration structures, which read buffers by
+// their addresses and use them as scratch.
+inline VkBufferUsageFlags vulkanAddressUsage(const VulkanDevice* d) {
+    VkBufferUsageFlags usage = 0;
+    if (d->enabled.vulkan12.bufferDeviceAddress)
+        usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    if (d->enabled.accelerationStructure.accelerationStructure)
+        usage |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+    return usage;
 }
 
 // Return the backend's state behind the interface's objects.

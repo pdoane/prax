@@ -328,10 +328,7 @@ uint8_t* PR_NULLABLE streamTake(VulkanDevice* d, VulkanCommands* c, uint64_t siz
         info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
             VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        if (d->rayQuery) {
-            info.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-                VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
-        }
+        info.usage |= vulkanAddressUsage(d);
         VkBuffer buffer = VK_NULL_HANDLE;
         VulkanMemory memory{};
         uint32_t taken = 0;
@@ -945,7 +942,10 @@ PrGpuAccelerationSizes sizesOf(VulkanDevice* d, const VkAccelerationStructureBui
     d->vk.GetAccelerationStructureBuildSizesKHR(d->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info, counts,
         &sizes);
     // A scratch address is aligned to the device's minimum, which the build's scratch takes on top of its size.
-    return PrGpuAccelerationSizes{.size = sizes.accelerationStructureSize, .scratchSize = sizes.buildScratchSize + 256};
+    return PrGpuAccelerationSizes{
+        .size = sizes.accelerationStructureSize,
+        .scratchSize = sizes.buildScratchSize + d->scratchAlignment - 1,
+    };
 }
 
 PrGpuAccelerationSizes bottomLevelSizes(PrGpuDevice* device, const PrGpuTriangles* geometries, uint32_t count) {
@@ -1008,7 +1008,7 @@ void buildBarrier(VulkanDevice* d, VulkanCommands* c, bool before) {
 void build(VulkanDevice* d, VulkanCommands* c, PrGpuBuffer target, PrGpuBuffer scratch,
         VkAccelerationStructureBuildGeometryInfoKHR info, const VkAccelerationStructureBuildRangeInfoKHR* ranges) {
     info.dstAccelerationStructure = vulkanResourceAt(d, target.id).structure;
-    info.scratchData.deviceAddress = alignUp(bufferAddress(d, scratch.id), uint64_t(256));
+    info.scratchData.deviceAddress = alignUp(bufferAddress(d, scratch.id), uint64_t(d->scratchAlignment));
     buildBarrier(d, c, true);
     d->vk.CmdBuildAccelerationStructuresKHR(c->buffer, 1, &info, &ranges);
     buildBarrier(d, c, false);

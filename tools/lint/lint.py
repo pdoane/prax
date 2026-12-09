@@ -709,7 +709,7 @@ WRAPPERS = {
     "lib/gpu/backends/d3d11/src/gpu_d3d11.cpp": {"d3d11_4.h", "stdio.h"},
     "lib/gpu/backends/d3d12/src/gpu_d3d12.cpp": {"d3d12.h", "stdio.h"},
     "lib/gpu/backends/shared/src/gpu_shared_dxgi.h": {"dcomp.h", "dxgi1_6.h", "windows.h"},
-    "lib/gpu/backends/vulkan/src/vulkan_internal.h": {"vulkan/vulkan_core.h"},
+    "lib/gpu/backends/vulkan/src/vulkan_features.h": {"vulkan/vulkan_core.h"},
     "lib/gpu/backends/vulkan/src/vulkan_platform.cpp": {"dlfcn.h", "stdio.h", "stdlib.h", "vulkan/vulkan_metal.h",
                                                         "vulkan/vulkan_win32.h", "windows.h"},
     "lib/gpu/backends/webgpu/src/gpu_webgpu.cpp": {"emscripten/emscripten.h"},

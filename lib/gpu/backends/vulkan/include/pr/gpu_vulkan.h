@@ -68,9 +68,10 @@ extern "C" {
 // Allocates and frees device memory for the backend's buffers and textures: `size` bytes aligned to `alignment`, of a
 // device-local memory type in `memoryTypeBits`, as a VkMemoryRequirements gives them. The allocation returns its
 // VkDeviceMemory and the offset of the bytes within it, and false if no memory is left. The functions are called from
-// any thread. On a device with PrGpuFeatureFlag_RayQuery the memory is allocated with
-// VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, since acceleration structure builds read buffers by their addresses. The
-// memory that the application's processor maps, for uploads, the stream and readback, the backend allocates itself.
+// any thread. On a device with the bufferDeviceAddress feature, which PrGpuFeatureFlag_RayQuery needs, the memory is
+// allocated with VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, since acceleration structure builds read buffers by their
+// addresses. The memory that the application's processor maps, for uploads, the stream and readback, the backend
+// allocates itself.
 typedef bool (*PrGpuVulkanAllocateFn)(void* PR_NULLABLE context, uint64_t size, uint64_t alignment,
     uint32_t memoryTypeBits, uint64_t* memory, uint64_t* offset);
 typedef void (*PrGpuVulkanFreeFn)(void* PR_NULLABLE context, uint64_t memory, uint64_t offset);
@@ -92,13 +93,18 @@ typedef struct PrGpuVulkanDescriptors {
 typedef struct PrGpuVulkanOptions {
     void* PR_NULLABLE instance;             // the application's VkInstance
     void* PR_NULLABLE physicalDevice;       // the application's VkPhysicalDevice
-    void* PR_NULLABLE device;               // the application's VkDevice, created with prGpuVulkanDeviceFeatures
+    void* PR_NULLABLE device;               // the application's VkDevice
     void* PR_NULLABLE queue;                // a VkQueue that the backend submits its own command buffers to
     uint32_t queueFamily;
 
-    // True if the application's device enabled VK_KHR_dynamic_rendering_local_read and its dynamicRenderingLocalRead
-    // feature. An application enables them if the adapter has them.
-    bool localRead;
+    // The extensions and the chain of feature structures, starting with a VkPhysicalDeviceFeatures2, that the
+    // application's device was created with, as its VkDeviceCreateInfo gave them. They hold at least those of
+    // prGpuVulkanDeviceExtensions and prGpuVulkanDeviceFeatures. The backend uses the optional features among them,
+    // such as dynamic rendering local read (PrGpuFeatureFlag_TargetReads) and ray queries (PrGpuFeatureFlag_RayQuery),
+    // and reads them before prGpuVulkanCreate returns.
+    const char* PR_NONNULL const* PR_NULLABLE extensions;
+    uint32_t extensionCount;
+    const void* PR_NULLABLE features;
 
     // The application's descriptors, required with the application's device. Null `allocate` makes the backend allocate
     // memory itself.
@@ -152,8 +158,8 @@ PrGpuVulkanMemoryInfo prGpuVulkanMemoryInfo(const PrGpuDevice* device);
 
 // Returns the device extensions that an application enables on a device that it creates for the backend, and a chain of
 // Vulkan feature structures, starting with a VkPhysicalDeviceFeatures2, to pass to vkCreateDevice. The strings and the
-// chain live as long as the process. An application that enables more features adds its own structures to a copy of the
-// chain. Local read is one of those features (PrGpuVulkanOptions::localRead).
+// chain live as long as the process. An application that enables more extensions and features, such as those of the
+// backend's optional features, adds them to copies (PrGpuVulkanOptions::extensions).
 uint32_t prGpuVulkanDeviceExtensions(const char* PR_NONNULL const* PR_NULLABLE* PR_NONNULL out);
 const void* prGpuVulkanDeviceFeatures(void);
 

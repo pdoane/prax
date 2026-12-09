@@ -4,14 +4,14 @@
 # A library holds every entry point of the source, each named by its function, with its stage and, for a compute shader,
 # its group size, and every slot that the source declares (pr/gpu.slang's PR_GPU_BUFFER and the others), named by its
 # variable, with its kind and its number, which the reflection of the compiled code gives. It holds code for each
-# target named, for the backend that runs it: a metallib for Metal, a SPIR-V module for Vulkan, DXIL for Direct3D 12,
-# DXBC for Direct3D 11, and WGSL for WebGPU. The source is compiled once per target with PR_GPU_METAL, PR_GPU_VULKAN,
+# target named, for the backend that runs it: a metallib for Metal, SPIR-V for Vulkan, DXIL for Direct3D 12, DXBC for
+# Direct3D 11, and WGSL for WebGPU. The source is compiled once per target with PR_GPU_METAL, PR_GPU_VULKAN,
 # PR_GPU_D3D12, PR_GPU_D3D11 or PR_GPU_WEBGPU defined to 1.
 #
 # Vulkan has two targets. `spirv` is the baseline, which does not read a pipeline's target. `spirv_local_read` is for
 # devices with dynamic rendering local read, and reads the target as an input attachment. It is compiled with
-# PR_GPU_LOCAL_READ also defined. A build names either target or both. If it names both, a module that does not read
-# the target serves both, and the library holds it once.
+# PR_GPU_LOCAL_READ also defined. A build names either target or both. If it names both, an entry point's module that
+# does not read the target serves both, and the library holds it once.
 #
 # The layout is the one that lib/gpu's prGpuShaderLibraryCreate reads. Every number is a little-endian 32-bit word.
 #
@@ -21,8 +21,9 @@
 #     targets     for each target: its PrGpuShaderTarget, then for each entry point the offset and size of its code
 #     names, then the code, each blob aligned to 16 bytes
 #
-# A target whose code holds every entry point, as a metallib and a SPIR-V module do, gives every entry point the same
-# blob.
+# A target whose code holds every entry point, as a metallib does, gives every entry point the same blob. The other
+# targets compile each entry point on its own, so that the code of one declares only what that entry point needs, and a
+# device that lacks what one needs still runs the others.
 #
 #   cmake -DSLANGC=<path> -DTARGETS=<target>[|<target>...] -DVARIABLE=<name> [-DINCLUDES=<directory>[|...]]
 #         [-DDEFINES=<macro>[|...]] [-DMETAL_SDK=<sdk>] [-DPRECISE=ON] -DSOURCE=<path> -DHEADER=<path>
@@ -40,7 +41,7 @@
 cmake_minimum_required(VERSION 3.28)
 
 set(MAGIC 0x4C535250)
-set(VERSION 3)
+set(VERSION 4)
 
 # pr/gpu_backend.h's PrGpuShaderTarget, and the macro that each target defines for the source.
 set(TARGET_metal 1)
@@ -61,6 +62,20 @@ set(DEFINE_dxbc PR_GPU_D3D11)
 set(STAGE_vertex 0)
 set(STAGE_fragment 1)
 set(STAGE_compute 2)
+
+# Sets ENTRY_NAME to the name of an entry point's record (entry_records), and ENTRY_STAGE to its stage as slangc's
+# -stage option names it.
+function(entry_of record)
+    string(REPLACE "|" ";" fields "${record}")
+    list(GET fields 0 name)
+    list(GET fields 1 stage)
+    foreach (stage_name vertex fragment compute)
+        if (STAGE_${stage_name} EQUAL stage)
+            set(ENTRY_STAGE ${stage_name} PARENT_SCOPE)
+        endif()
+    endforeach()
+    set(ENTRY_NAME "${name}" PARENT_SCOPE)
+endfunction()
 
 include(${CMAKE_CURRENT_LIST_DIR}/shader_reflect.cmake)
 
@@ -321,17 +336,41 @@ function(compile_metal directory)
     set(INPUTS ${INPUTS} PARENT_SCOPE)
 endfunction()
 
-# Compiles a Vulkan target: one SPIR-V module that holds every entry point. It is Vulkan 1.3's SPIR-V, with fine
-# derivatives, which every device that lib/gpu runs on has. Handles index the bindless set at set 2 (pr/gpu.slang),
-# whatever sets the source declares.
+# Compiles a Vulkan target: a SPIR-V module for each entry point. It is Vulkan 1.3's SPIR-V, with fine derivatives,
+# which every device that lib/gpu runs on has. Handles index the bindless set at set 2 (pr/gpu.slang), whatever sets the
+# source declares. The whole module is reflected without generating its code.
+#
+# The local-read target compiles first where both are named. An entry point whose local-read module does not read the
+# target, which it would declare with OpCapability InputAttachment, has the same code in the baseline, so the baseline
+# takes that module (SHARED_<name>) instead of compiling its own.
 function(compile_spirv target directory)
-    slang(${target} "${directory}" "${directory}/library.spv" spirv -target spirv
-          -profile spirv_1_6+spvDerivativeControl -fvk-use-entrypoint-name -bindless-space-index 2)
+    set(options -target spirv -profile spirv_1_6+spvDerivativeControl -fvk-use-entrypoint-name -bindless-space-index 2)
+    slang(${target} "${directory}" "" spirv ${options} -no-codegen)
     entry_records("${REFLECTED}")
     slot_records(${target} "${REFLECTED}")
+    set(codes "")
+    foreach (record IN LISTS RECORDS)
+        entry_of("${record}")
+        if (target STREQUAL "spirv" AND DEFINED SHARED_${ENTRY_NAME})
+            list(APPEND codes "${SHARED_${ENTRY_NAME}}")
+            continue()
+        endif()
+        set(module "${directory}/${ENTRY_NAME}.spv")
+        slang(${target} "${directory}" "${module}" "${ENTRY_NAME}" ${options} -entry "${ENTRY_NAME}"
+              -stage ${ENTRY_STAGE})
+        list(APPEND codes "${module}")
+        if (target STREQUAL "spirv_local_read")
+            # OpCapability InputAttachment's little-endian words, which follow the module's header.
+            file(READ "${module}" words HEX)
+            string(FIND "${words}" "1100020028000000" reads_target)
+            if (reads_target EQUAL -1)
+                set(SHARED_${ENTRY_NAME} "${module}" PARENT_SCOPE)
+            endif()
+        endif()
+    endforeach()
     set(RECORDS ${RECORDS} PARENT_SCOPE)
     set(SLOTS ${SLOTS} PARENT_SCOPE)
-    set(CODES "${directory}/library.spv" PARENT_SCOPE)
+    set(CODES ${codes} PARENT_SCOPE)
     set(INPUTS ${INPUTS} PARENT_SCOPE)
 endfunction()
 
@@ -427,14 +466,9 @@ function(compile_dxil directory)
     set(SLOTS ${SLOTS} PARENT_SCOPE)
     set(codes "")
     foreach (record IN LISTS RECORDS)
-        string(REPLACE "|" ";" fields "${record}")
-        list(GET fields 0 name)
-        list(GET fields 1 stage)
-        foreach (stage_name vertex fragment compute)
-            if (STAGE_${stage_name} EQUAL stage)
-                set(option ${stage_name})
-            endif()
-        endforeach()
+        entry_of("${record}")
+        set(name "${ENTRY_NAME}")
+        set(option ${ENTRY_STAGE})
         slang(dxil "${directory}" "${directory}/${name}.dxil" "${name}" -target dxil -profile sm_6_6 -entry "${name}"
               -stage ${option})
         list(APPEND codes "${directory}/${name}.dxil")
@@ -455,14 +489,9 @@ function(compile_dxbc directory)
     set(SLOTS ${SLOTS} PARENT_SCOPE)
     set(codes "")
     foreach (record IN LISTS RECORDS)
-        string(REPLACE "|" ";" fields "${record}")
-        list(GET fields 0 name)
-        list(GET fields 1 stage)
-        foreach (stage_name vertex fragment compute)
-            if (STAGE_${stage_name} EQUAL stage)
-                set(option ${stage_name})
-            endif()
-        endforeach()
+        entry_of("${record}")
+        set(name "${ENTRY_NAME}")
+        set(option ${ENTRY_STAGE})
         slang(dxbc "${directory}" "${directory}/${name}.hlsl" "${name}" -target hlsl -entry "${name}" -stage ${option})
         file(READ "${directory}/${name}.hlsl" hlsl)
         if (hlsl MATCHES "DescriptorHeap")
@@ -489,14 +518,9 @@ function(compile_wgsl directory)
     set(SLOTS ${SLOTS} PARENT_SCOPE)
     set(codes "")
     foreach (record IN LISTS RECORDS)
-        string(REPLACE "|" ";" fields "${record}")
-        list(GET fields 0 name)
-        list(GET fields 1 stage)
-        foreach (stage_name vertex fragment compute)
-            if (STAGE_${stage_name} EQUAL stage)
-                set(option ${stage_name})
-            endif()
-        endforeach()
+        entry_of("${record}")
+        set(name "${ENTRY_NAME}")
+        set(option ${ENTRY_STAGE})
         slang(wgsl "${directory}" "${directory}/${name}.wgsl" "${name}" -target wgsl -entry "${name}" -stage ${option}
               -bindless-space-index 2)
         file(READ "${directory}/${name}.wgsl" code)
@@ -535,7 +559,7 @@ function(align variable)
     set(${variable} "${${variable}}${zeros}" PARENT_SCOPE)
 endfunction()
 
-# If both Vulkan targets are named, the local-read module compiles first, because it shows whether the source reads the
+# If both Vulkan targets are named, the local-read modules compile first, because they show which entry points read the
 # target.
 if ("spirv" IN_LIST TARGETS AND "spirv_local_read" IN_LIST TARGETS)
     list(REMOVE_ITEM TARGETS spirv)
@@ -551,17 +575,8 @@ foreach (target IN LISTS TARGETS)
     file(MAKE_DIRECTORY "${scratch}")
     if (target STREQUAL "metal")
         compile_metal("${scratch}")
-    elseif (target STREQUAL "spirv_local_read")
-        compile_spirv(spirv_local_read "${scratch}")
-        # A module that reads the target declares OpCapability InputAttachment, whose little-endian words follow the
-        # module's header.
-        file(READ "${scratch}/library.spv" module HEX)
-        string(FIND "${module}" "1100020028000000" READS_TARGET)
-    elseif (target STREQUAL "spirv" AND DEFINED READS_TARGET AND READS_TARGET EQUAL -1)
-        set(CODES ${CODES_spirv_local_read})
-        set(SLOTS ${SLOTS_spirv_local_read})
-    elseif (target STREQUAL "spirv")
-        compile_spirv(spirv "${scratch}")
+    elseif (target MATCHES "^spirv(_local_read)?$")
+        compile_spirv(${target} "${scratch}")
     elseif (target STREQUAL "dxil")
         compile_dxil("${scratch}")
     elseif (target STREQUAL "wgsl")
