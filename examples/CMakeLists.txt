@@ -128,21 +128,40 @@ target_link_libraries(draw_features PRIVATE prax::text_select)
 target_link_libraries(draw_features PRIVATE prax::task_select)
 target_link_libraries(draw_features PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 
-# The editor example: Studio Kit's widgets and a HUD library of its own over an editor's model, composed in one tree.
-pr_example(editor
-    editor/main.cpp
-    editor/editor_state.cpp
-    editor/editor_view.cpp
-    editor/hud.cpp
+# The page editor: an HTML page edited through commands, each a step of the page's undo history. Its document and its
+# commands are a library of their own, which the editor and its tests link.
+add_library(page_editor_model STATIC page_editor/document.cpp page_editor/editor.cpp)
+target_include_directories(page_editor_model PUBLIC ${PROJECT_SOURCE_DIR})
+target_link_libraries(page_editor_model PUBLIC prax::html prax::dom prax::css prax::undo prax::command prax::app
+                                               prax::json prax::core prax::core_cpp
+                                        PRIVATE pr_warnings)
+if (PR_DEVELOP)
+    pr_module_tests(page_editor_model page_editor/tests/test_page_editor.cpp)
+    target_link_libraries(page_editor_model_tests PRIVATE prax::command prax::dom prax::html)
+endif()
+# The editor's window, over its model, which the application and the tests of what a person does in it build.
+add_library(page_editor_view STATIC page_editor/view.cpp)
+target_include_directories(page_editor_view PUBLIC ${PROJECT_SOURCE_DIR})
+target_link_libraries(page_editor_view PUBLIC page_editor_model prax::components_kit prax::ui prax::ui_cpp prax::layout
+                                              prax::geom
+                                       PRIVATE prax::css prax::json pr_warnings)
+if (PR_DEVELOP)
+    pr_module_tests(page_editor_view page_editor/tests/test_page_editor_view.cpp)
+    target_link_libraries(page_editor_view_tests PRIVATE kit_fixture prax::command prax::dom prax::html prax::semantic
+                                                         prax::ui)
+endif()
+pr_example(page_editor
+    page_editor/main.cpp
     FONT_BUNDLES Complete
 )
-target_link_libraries(editor PRIVATE prax::app prax::app_select prax::draw prax::draw_select prax::gpu prax::gpu_select
-                                     prax::font_bundle prax::components_kit
-                                     prax::layout prax::ui
-                                     prax::ui_cpp prax::text prax::font prax::color prax::core_cpp prax::task)
-target_link_libraries(editor PRIVATE prax::text_select)
-target_link_libraries(editor PRIVATE prax::task_select)
-target_link_libraries(editor PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
+target_link_libraries(page_editor PRIVATE page_editor_view page_editor_model prax::html prax::dom)
+target_link_libraries(page_editor PRIVATE prax::app prax::app_select prax::draw prax::draw_select
+                                          prax::gpu prax::gpu_select prax::font_bundle prax::components_kit
+                                          prax::layout prax::ui prax::semantic prax::text prax::font
+                                          prax::core_cpp prax::task)
+target_link_libraries(page_editor PRIVATE prax::text_select)
+target_link_libraries(page_editor PRIVATE prax::task_select)
+target_link_libraries(page_editor PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 
 # The application features: each feature of lib/app in windows of the platform, with a log of their events, to try by
 # hand. Its bundle on macOS opens documents and a URL scheme.

@@ -122,9 +122,9 @@ application could make.
   (`prUiSetEditSink`), and the gestures of every library's controls under that node reach it, so that one undo
   history covers them all.
 
-The editor example composes Studio Kit with a HUD library of its own (`examples/editor/hud.h`). Its HUD panels hold
-kit widgets, a kit menu opens from a HUD panel, kit tooltips anchor to HUD switches, and one edit sink counts the
-gestures of both libraries.
+The editor benchmark composes Studio Kit with a HUD library of its own (`tools/bench/editor_bench/hud.h`). Its HUD
+panels hold kit widgets, a kit menu opens from a HUD panel, kit tooltips anchor to HUD switches, and one edit sink counts
+the gestures of both libraries.
 
 ## Looks are data
 
