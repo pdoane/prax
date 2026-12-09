@@ -86,10 +86,11 @@ if (NOT EXISTS "${SLANGC}")
     message(FATAL_ERROR "shader_library: no slangc at ${SLANGC}")
 endif()
 
-# Runs slangc on the source for `target`, writing `output`, its reflection and its dependencies. An empty `output`
-# writes no code, for a target that compiles each entry point on its own. Sets REFLECTED to the reflection, and appends
-# the files that the source read to INPUTS.
+# Queues a run of slangc on the source for `target` (queue_job), which writes `output`, and beside it the reflection
+# <name>.json and the dependencies <name>.d. An empty `output` writes no code, for a target that compiles each entry
+# point on its own. The rest are slangc's options, but for FAILURE <path>, which lets the run fail (queue_job).
 function(slang target directory output name)
+    cmake_parse_arguments(PARSE_ARGV 4 SLANG "" "FAILURE" "")
     set(reflection "${directory}/${name}.json")
     set(depfile "${directory}/${name}.d")
     set(command "${SLANGC}" "${SOURCE}")
@@ -97,7 +98,7 @@ function(slang target directory output name)
         list(APPEND command -D ${define}=1)
     endforeach()
     list(APPEND command -warnings-as-errors all -O2 -matrix-layout-row-major -reflection-json "${reflection}"
-        -depfile "${depfile}" ${ARGN})
+        -depfile "${depfile}" ${SLANG_UNPARSED_ARGUMENTS})
     if (PRECISE)
         list(APPEND command -fp-mode precise)
     endif()
@@ -107,11 +108,17 @@ function(slang target directory output name)
     foreach (include IN LISTS INCLUDES)
         list(APPEND command -I "${include}")
     endforeach()
-    run(${command})
-    file(READ "${reflection}" reflected)
+    if (SLANG_FAILURE)
+        queue_job(FAILURE "${SLANG_FAILURE}" ${command})
+    else()
+        queue_job(${command})
+    endif()
+endfunction()
+
+# Sets REFLECTED to the reflection that the run of slangc named `name` in `directory` wrote.
+function(reflection directory name)
+    file(READ "${directory}/${name}.json" reflected)
     set(REFLECTED "${reflected}" PARENT_SCOPE)
-    read_depfile("${depfile}")
-    set(INPUTS ${INPUTS} PARENT_SCOPE)
 endfunction()
 
 # Sets RECORDS to (name, stage, group size) for each entry point of a reflection, each "<name>|<stage>|<x>|<y>|<z>".
@@ -255,10 +262,15 @@ function(slot_records target reflected)
     set(SLOTS ${records} PARENT_SCOPE)
 endfunction()
 
-# Compiles the Metal target: one metallib that holds every entry point.
-function(compile_metal directory)
+# The Metal target: one metallib that holds every entry point. Its first wave compiles the source to Metal, and its
+# second compiles that into the metallib.
+function(metal_reflect target directory)
+    slang(metal "${directory}" "${directory}/library.metal" metal -target metal)
+endfunction()
+
+function(metal_compile target directory)
     set(source "${directory}/library.metal")
-    slang(metal "${directory}" "${source}" metal -target metal)
+    reflection("${directory}" metal)
     # Slang declares every buffer writable. The heaps and the Buffer slots, at buffer indices 4 to 11 (pr/gpu.slang),
     # are only read, and a vertex function that writes nothing may not take writable buffers without a warning.
     file(READ "${source}" text)
@@ -333,45 +345,63 @@ function(compile_metal directory)
     set(RECORDS ${RECORDS} PARENT_SCOPE)
     set(SLOTS ${SLOTS} PARENT_SCOPE)
     set(CODES "${directory}/library.metallib" PARENT_SCOPE)
-    set(INPUTS ${INPUTS} PARENT_SCOPE)
 endfunction()
 
-# Compiles a Vulkan target: a SPIR-V module for each entry point. It is Vulkan 1.3's SPIR-V, with fine derivatives,
-# which every device that lib/gpu runs on has. Handles index the bindless set at set 2 (pr/gpu.slang), whatever sets the
-# source declares. The whole module is reflected without generating its code.
+function(metal_finish target directory)
+endfunction()
+
+# A Vulkan target: a SPIR-V module for each entry point. It is Vulkan 1.3's SPIR-V, with fine derivatives, which every
+# device that lib/gpu runs on has. Handles index the bindless set at set 2 (pr/gpu.slang), whatever sets the source
+# declares. The whole module is reflected without generating its code.
 #
-# The local-read target compiles first where both are named. An entry point whose local-read module does not read the
-# target, which it would declare with OpCapability InputAttachment, has the same code in the baseline, so the baseline
-# takes that module (SHARED_<name>) instead of compiling its own.
-function(compile_spirv target directory)
-    set(options -target spirv -profile spirv_1_6+spvDerivativeControl -fvk-use-entrypoint-name -bindless-space-index 2)
-    slang(${target} "${directory}" "" spirv ${options} -no-codegen)
+# Where both targets are named, an entry point whose local-read module does not read the target, which it would declare
+# with OpCapability InputAttachment, has the same code in the baseline, so the baseline takes that module instead of
+# compiling its own.
+set(SPIRV_OPTIONS -target spirv -profile spirv_1_6+spvDerivativeControl -fvk-use-entrypoint-name
+    -bindless-space-index 2)
+
+function(spirv_reflect target directory)
+    slang(${target} "${directory}" "" spirv ${SPIRV_OPTIONS} -no-codegen)
+endfunction()
+
+# Queues the module of each entry point, but the baseline's, which waits for the local-read modules where both are
+# named.
+function(spirv_compile target directory)
+    reflection("${directory}" spirv)
     entry_records("${REFLECTED}")
     slot_records(${target} "${REFLECTED}")
+    if (NOT (target STREQUAL "spirv" AND "spirv_local_read" IN_LIST TARGETS))
+        foreach (record IN LISTS RECORDS)
+            entry_of("${record}")
+            slang(${target} "${directory}" "${directory}/${ENTRY_NAME}.spv" "${ENTRY_NAME}" ${SPIRV_OPTIONS}
+                  -entry "${ENTRY_NAME}" -stage ${ENTRY_STAGE})
+        endforeach()
+    endif()
+    set(RECORDS ${RECORDS} PARENT_SCOPE)
+    set(SLOTS ${SLOTS} PARENT_SCOPE)
+endfunction()
+
+# The baseline takes each local-read module that does not read the target, and queues the others.
+function(spirv_finish target directory)
     set(codes "")
     foreach (record IN LISTS RECORDS)
         entry_of("${record}")
-        if (target STREQUAL "spirv" AND DEFINED SHARED_${ENTRY_NAME})
-            list(APPEND codes "${SHARED_${ENTRY_NAME}}")
-            continue()
-        endif()
         set(module "${directory}/${ENTRY_NAME}.spv")
-        slang(${target} "${directory}" "${module}" "${ENTRY_NAME}" ${options} -entry "${ENTRY_NAME}"
-              -stage ${ENTRY_STAGE})
-        list(APPEND codes "${module}")
-        if (target STREQUAL "spirv_local_read")
+        if (target STREQUAL "spirv" AND "spirv_local_read" IN_LIST TARGETS)
+            set(local_read "${SCRATCH}/spirv_local_read/${ENTRY_NAME}.spv")
             # OpCapability InputAttachment's little-endian words, which follow the module's header.
-            file(READ "${module}" words HEX)
+            file(READ "${local_read}" words HEX)
             string(FIND "${words}" "1100020028000000" reads_target)
             if (reads_target EQUAL -1)
-                set(SHARED_${ENTRY_NAME} "${module}" PARENT_SCOPE)
+                set(module "${local_read}")
+            else()
+                slang(${target} "${directory}" "${module}" "${ENTRY_NAME}" ${SPIRV_OPTIONS} -entry "${ENTRY_NAME}"
+                      -stage ${ENTRY_STAGE})
             endif()
         endif()
+        list(APPEND codes "${module}")
     endforeach()
-    set(RECORDS ${RECORDS} PARENT_SCOPE)
-    set(SLOTS ${SLOTS} PARENT_SCOPE)
     set(CODES ${codes} PARENT_SCOPE)
-    set(INPUTS ${INPUTS} PARENT_SCOPE)
 endfunction()
 
 # Appends to PROBLEMS each field of a reflected structure, and each array, whose offset or stride in a constant buffer
@@ -456,83 +486,108 @@ function(check_root_layout reflected)
     endif()
 endfunction()
 
-# Compiles the Direct3D 12 target: the DXIL of each entry point, compiled on its own. The whole module is reflected as
-# HLSL without generating its code, which slangc writes only for entry points named with their outputs.
-function(compile_dxil directory)
+# The Direct3D 12 target: the DXIL of each entry point, compiled on its own. The whole module is reflected as HLSL
+# without generating its code, which slangc writes only for entry points named with their outputs.
+function(dxil_reflect target directory)
     slang(dxil "${directory}" "" dxil -target hlsl -no-codegen)
+endfunction()
+
+function(dxil_compile target directory)
+    reflection("${directory}" dxil)
     check_root_layout("${REFLECTED}")
     entry_records("${REFLECTED}")
     slot_records(dxil "${REFLECTED}")
-    set(SLOTS ${SLOTS} PARENT_SCOPE)
     set(codes "")
     foreach (record IN LISTS RECORDS)
         entry_of("${record}")
-        set(name "${ENTRY_NAME}")
-        set(option ${ENTRY_STAGE})
-        slang(dxil "${directory}" "${directory}/${name}.dxil" "${name}" -target dxil -profile sm_6_6 -entry "${name}"
-              -stage ${option})
-        list(APPEND codes "${directory}/${name}.dxil")
+        set(code "${directory}/${ENTRY_NAME}.dxil")
+        slang(dxil "${directory}" "${code}" "${ENTRY_NAME}" -target dxil -profile sm_6_6 -entry "${ENTRY_NAME}"
+              -stage ${ENTRY_STAGE})
+        list(APPEND codes "${code}")
     endforeach()
     set(RECORDS ${RECORDS} PARENT_SCOPE)
+    set(SLOTS ${SLOTS} PARENT_SCOPE)
     set(CODES ${codes} PARENT_SCOPE)
-    set(INPUTS ${INPUTS} PARENT_SCOPE)
 endfunction()
 
-# Compiles the Direct3D 11 target: the DXBC of each entry point, compiled on its own for shader model 5.0. Shader model
-# 5.0 has no descriptor heaps, so an entry point that reaches a resource by handle, which its HLSL reads from a heap,
-# has no code, and the device refuses a pipeline of it.
-function(compile_dxbc directory)
+function(dxil_finish target directory)
+endfunction()
+
+# The Direct3D 11 target: the DXBC of each entry point, compiled on its own for shader model 5.0. Shader model 5.0 has
+# no descriptor heaps, so an entry point that reaches a resource by handle, which its HLSL reads from a heap, has no
+# code, and the device refuses a pipeline of it. Each entry point's HLSL, which tells which those are, compiles beside
+# its DXBC, whose compile may fail for one of those.
+function(dxbc_reflect target directory)
     slang(dxbc "${directory}" "" dxbc -target hlsl -no-codegen)
+endfunction()
+
+function(dxbc_compile target directory)
+    reflection("${directory}" dxbc)
     check_root_layout("${REFLECTED}")
     entry_records("${REFLECTED}")
     slot_records(dxbc "${REFLECTED}")
-    set(SLOTS ${SLOTS} PARENT_SCOPE)
-    set(codes "")
     foreach (record IN LISTS RECORDS)
         entry_of("${record}")
-        set(name "${ENTRY_NAME}")
-        set(option ${ENTRY_STAGE})
-        slang(dxbc "${directory}" "${directory}/${name}.hlsl" "${name}" -target hlsl -entry "${name}" -stage ${option})
-        file(READ "${directory}/${name}.hlsl" hlsl)
-        if (hlsl MATCHES "DescriptorHeap")
-            file(WRITE "${directory}/${name}.dxbc" "")
-        else()
-            slang(dxbc "${directory}" "${directory}/${name}.dxbc" "${name}" -target dxbc -profile sm_5_0 -entry "${name}"
-                  -stage ${option})
-        endif()
-        list(APPEND codes "${directory}/${name}.dxbc")
+        slang(dxbc "${directory}" "${directory}/${ENTRY_NAME}.hlsl" "${ENTRY_NAME}" -target hlsl -entry "${ENTRY_NAME}"
+              -stage ${ENTRY_STAGE})
+        slang(dxbc "${directory}" "${directory}/${ENTRY_NAME}.dxbc" "${ENTRY_NAME}.dxbc" -target dxbc -profile sm_5_0
+              -entry "${ENTRY_NAME}" -stage ${ENTRY_STAGE} FAILURE "${directory}/${ENTRY_NAME}.failure")
     endforeach()
     set(RECORDS ${RECORDS} PARENT_SCOPE)
-    set(CODES ${codes} PARENT_SCOPE)
-    set(INPUTS ${INPUTS} PARENT_SCOPE)
+    set(SLOTS ${SLOTS} PARENT_SCOPE)
 endfunction()
 
-# Compiles the WebGPU target: WGSL for each entry point on its own, so that an entry point that reaches resources by
-# handle, which WebGPU cannot run, leaves the module of every other entry point valid. Handles index binding arrays at
-# group 2, which the device refuses. Each module turns off WGSL's check that derivatives are taken in uniform control
-# flow, which the other targets do not make, so that derivatives follow their rules (pr/gpu.slang's prGpuDdxFine).
-function(compile_wgsl directory)
-    slang(wgsl "${directory}" "" wgsl -target wgsl -no-codegen)
-    entry_records("${REFLECTED}")
-    slot_records(wgsl "${REFLECTED}")
-    set(SLOTS ${SLOTS} PARENT_SCOPE)
+function(dxbc_finish target directory)
     set(codes "")
     foreach (record IN LISTS RECORDS)
         entry_of("${record}")
-        set(name "${ENTRY_NAME}")
-        set(option ${ENTRY_STAGE})
-        slang(wgsl "${directory}" "${directory}/${name}.wgsl" "${name}" -target wgsl -entry "${name}" -stage ${option}
-              -bindless-space-index 2)
-        file(READ "${directory}/${name}.wgsl" code)
-        # Slang copies a varying's interpolation onto the field of a structure that a function takes, which has no
-        # location, and WGSL allows the attribute only beside one.
-        string(REGEX REPLACE "@interpolate\\([a-z, ]*\\) +([A-Za-z_])" "\\1" code "${code}")
-        file(WRITE "${directory}/${name}.wgsl" "diagnostic(off, derivative_uniformity);\n${code}")
-        list(APPEND codes "${directory}/${name}.wgsl")
+        set(code "${directory}/${ENTRY_NAME}.dxbc")
+        file(READ "${directory}/${ENTRY_NAME}.hlsl" hlsl)
+        if (hlsl MATCHES "DescriptorHeap")
+            file(WRITE "${code}" "")
+        elseif (EXISTS "${directory}/${ENTRY_NAME}.failure")
+            file(READ "${directory}/${ENTRY_NAME}.failure" output)
+            message(FATAL_ERROR "${SOURCE}: the DXBC of ${ENTRY_NAME} failed to compile\n${output}")
+        endif()
+        list(APPEND codes "${code}")
+    endforeach()
+    set(CODES ${codes} PARENT_SCOPE)
+endfunction()
+
+# The WebGPU target: WGSL for each entry point on its own, so that an entry point that reaches resources by handle,
+# which WebGPU cannot run, leaves the module of every other entry point valid. Handles index binding arrays at group 2,
+# which the device refuses. Each module turns off WGSL's check that derivatives are taken in uniform control flow,
+# which the other targets do not make, so that derivatives follow their rules (pr/gpu.slang's prGpuDdxFine).
+function(wgsl_reflect target directory)
+    slang(wgsl "${directory}" "" wgsl -target wgsl -no-codegen)
+endfunction()
+
+function(wgsl_compile target directory)
+    reflection("${directory}" wgsl)
+    entry_records("${REFLECTED}")
+    slot_records(wgsl "${REFLECTED}")
+    foreach (record IN LISTS RECORDS)
+        entry_of("${record}")
+        slang(wgsl "${directory}" "${directory}/${ENTRY_NAME}.wgsl" "${ENTRY_NAME}" -target wgsl -entry "${ENTRY_NAME}"
+              -stage ${ENTRY_STAGE} -bindless-space-index 2)
     endforeach()
     set(RECORDS ${RECORDS} PARENT_SCOPE)
+    set(SLOTS ${SLOTS} PARENT_SCOPE)
+endfunction()
+
+function(wgsl_finish target directory)
+    set(codes "")
+    foreach (record IN LISTS RECORDS)
+        entry_of("${record}")
+        set(code "${directory}/${ENTRY_NAME}.wgsl")
+        file(READ "${code}" text)
+        # Slang copies a varying's interpolation onto the field of a structure that a function takes, which has no
+        # location, and WGSL allows the attribute only beside one.
+        string(REGEX REPLACE "@interpolate\\([a-z, ]*\\) +([A-Za-z_])" "\\1" text "${text}")
+        file(WRITE "${code}" "diagnostic(off, derivative_uniformity);\n${text}")
+        list(APPEND codes "${code}")
+    endforeach()
     set(CODES ${codes} PARENT_SCOPE)
-    set(INPUTS ${INPUTS} PARENT_SCOPE)
 endfunction()
 
 # Sets `out` to the hex of a little-endian 32-bit word.
@@ -559,44 +614,59 @@ function(align variable)
     set(${variable} "${${variable}}${zeros}" PARENT_SCOPE)
 endfunction()
 
-# If both Vulkan targets are named, the local-read modules compile first, because they show which entry points read the
-# target.
+# If both Vulkan targets are named, the local-read target comes first in the library, as its modules show which entry
+# points the baseline shares.
 if ("spirv" IN_LIST TARGETS AND "spirv_local_read" IN_LIST TARGETS)
     list(REMOVE_ITEM TARGETS spirv)
     list(APPEND TARGETS spirv)
 endif()
 
+# Every target compiles in three waves, and each wave's runs of slangc run at once (run_jobs): reflect queues what
+# shows the entry points, compile reads them and queues the code of each, and finish queues what depends on that code.
+# Each sets CODES once the code it names is queued, and compile sets RECORDS and SLOTS.
+set(JOBS_DIRECTORY "${SCRATCH}/jobs")
+foreach (target IN LISTS TARGETS)
+    if (NOT DEFINED TARGET_${target})
+        message(FATAL_ERROR "shader_library: no target named ${target}")
+    endif()
+    string(REGEX REPLACE "_local_read$" "" FAMILY_${target} ${target})
+    file(REMOVE_RECURSE "${SCRATCH}/${target}")
+    file(MAKE_DIRECTORY "${SCRATCH}/${target}")
+endforeach()
+foreach (wave reflect compile finish)
+    foreach (target IN LISTS TARGETS)
+        set(RECORDS ${RECORDS_${target}})
+        set(SLOTS ${SLOTS_${target}})
+        set(CODES ${CODES_${target}})
+        cmake_language(CALL ${FAMILY_${target}}_${wave} ${target} "${SCRATCH}/${target}")
+        set(RECORDS_${target} ${RECORDS})
+        set(SLOTS_${target} ${SLOTS})
+        set(CODES_${target} ${CODES})
+    endforeach()
+    run_jobs()
+endforeach()
+
+# The inputs are every file that a run of slangc read.
 set(INPUTS "${SOURCE}")
+foreach (target IN LISTS TARGETS)
+    file(GLOB depfiles "${SCRATCH}/${target}/*.d")
+    foreach (depfile IN LISTS depfiles)
+        read_depfile("${depfile}")
+    endforeach()
+endforeach()
+
 set(ENTRIES "")
 set(ENTRIES_SET FALSE)
 foreach (target IN LISTS TARGETS)
-    set(scratch "${SCRATCH}/${target}")
-    file(REMOVE_RECURSE "${scratch}")
-    file(MAKE_DIRECTORY "${scratch}")
-    if (target STREQUAL "metal")
-        compile_metal("${scratch}")
-    elseif (target MATCHES "^spirv(_local_read)?$")
-        compile_spirv(${target} "${scratch}")
-    elseif (target STREQUAL "dxil")
-        compile_dxil("${scratch}")
-    elseif (target STREQUAL "wgsl")
-        compile_wgsl("${scratch}")
-    elseif (target STREQUAL "dxbc")
-        compile_dxbc("${scratch}")
-    else()
-        message(FATAL_ERROR "shader_library: no target named ${target}")
-    endif()
     if (NOT ENTRIES_SET)
-        set(ENTRIES ${RECORDS})
-        set(SLOT_RECORDS ${SLOTS})
+        set(ENTRIES ${RECORDS_${target}})
+        set(SLOT_RECORDS ${SLOTS_${target}})
         set(ENTRIES_SET TRUE)
-    elseif (NOT "${RECORDS}" STREQUAL "${ENTRIES}")
+    elseif (NOT "${RECORDS_${target}}" STREQUAL "${ENTRIES}")
         message(FATAL_ERROR "${SOURCE}: the entry points differ between targets")
-    elseif (NOT "${SLOTS}" STREQUAL "${SLOT_RECORDS}")
-        message(FATAL_ERROR "${SOURCE}: the slots differ between targets: ${SLOTS} against ${SLOT_RECORDS}")
+    elseif (NOT "${SLOTS_${target}}" STREQUAL "${SLOT_RECORDS}")
+        message(FATAL_ERROR "${SOURCE}: the slots differ between targets: ${SLOTS_${target}} against ${SLOT_RECORDS}")
     endif()
-    set(CODES_${target} ${CODES})
-    set(SLOTS_${target} ${SLOTS})
 endforeach()
 list(LENGTH ENTRIES entry_count)
 list(LENGTH TARGETS target_count)
