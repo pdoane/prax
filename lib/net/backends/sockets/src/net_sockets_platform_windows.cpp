@@ -231,6 +231,69 @@ void socketsShutdownSend(SocketsHandle socket) {
     shutdown(SOCKET(socket), SD_SEND);
 }
 
+SocketsHandle socketsListen(const char* host, uint16_t port, uint16_t* bound, PrStatus* status) {
+    char service[8];
+    uint32_t digits = 0;
+    char reversed[8];
+    uint32_t value = port;
+    do {
+        reversed[digits++] = char('0' + value % 10);
+        value /= 10;
+    } while (value != 0);
+    for (uint32_t i = 0; i < digits; ++i)
+        service[i] = reversed[digits - 1 - i];
+    service[digits] = 0;
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV | AI_PASSIVE;
+    addrinfo* found = nullptr;
+    if (getaddrinfo(host, service, &hints, &found) != 0 || found == nullptr) {
+        *status = PrStatus_InvalidData;
+        return kSocketsHandleNone;
+    }
+    SOCKET socket = openSocket(found->ai_family, SOCK_STREAM, IPPROTO_TCP);
+    if (socket == INVALID_SOCKET) {
+        freeaddrinfo(found);
+        *status = PrStatus_Io;
+        return kSocketsHandleNone;
+    }
+    setNonBlocking(socket);
+    // No other socket may bind the address while this one listens, as Windows otherwise lets one take it over.
+    BOOL on = TRUE;
+    setsockopt(socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&on), sizeof(on));
+    bool listening = bind(socket, found->ai_addr, int(found->ai_addrlen)) == 0 && listen(socket, SOMAXCONN) == 0;
+    int code = WSAGetLastError();
+    freeaddrinfo(found);
+    sockaddr_storage local{};
+    int length = sizeof(local);
+    if (listening)
+        listening = getsockname(socket, reinterpret_cast<sockaddr*>(&local), &length) == 0;
+    if (!listening) {
+        closesocket(socket);
+        bool refused = code == WSAEADDRINUSE || code == WSAEACCES || code == WSAEADDRNOTAVAIL;
+        *status = refused ? PrStatus_NotAllowed : PrStatus_Io;
+        return kSocketsHandleNone;
+    }
+    if (local.ss_family == AF_INET)
+        *bound = ntohs(reinterpret_cast<const sockaddr_in*>(&local)->sin_port);
+    else
+        *bound = ntohs(reinterpret_cast<const sockaddr_in6*>(&local)->sin6_port);
+    return SocketsHandle(socket);
+}
+
+SocketsHandle socketsAccept(SocketsHandle listener) {
+    SOCKET socket = accept(SOCKET(listener), nullptr, nullptr);
+    if (socket == INVALID_SOCKET)
+        return kSocketsHandleNone;
+    SetHandleInformation(reinterpret_cast<HANDLE>(socket), HANDLE_FLAG_INHERIT, 0);
+    setNonBlocking(socket);
+    BOOL on = TRUE;
+    setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&on), sizeof(on));
+    return SocketsHandle(socket);
+}
+
 PrNetError socketsResolve(const char* host, uint16_t port, RawArray<SocketsAddress>* out) {
     wchar_t wide[kHostMaxBytes + 1];
     uint32_t count = prWindowsWiden(PrStringView(host), wide, kHostMaxBytes);

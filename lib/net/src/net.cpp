@@ -55,6 +55,25 @@ PrStatus prNetConnect(PrNet* net, const PrNetConnectDesc* desc, PrNetStream* PR_
     return status;
 }
 
+PrStatus prNetListen(PrNet* net, const PrNetListenDesc* desc, PrNetListener* PR_NULLABLE* PR_NONNULL out) {
+    PR_ASSERT(desc->accept != nullptr);
+    *out = nullptr;
+    if (net->listenFn == nullptr)
+        return PrStatus_NotSupported;
+    PrStatus status = net->listenFn(net, desc, out);
+    PR_ASSERT(status != PrStatus_Ok || *out != nullptr);
+    return status;
+}
+
+void prNetListenerDestroy(PrNetListener* PR_NULLABLE listener) {
+    if (listener != nullptr)
+        listener->destroyFn(listener);
+}
+
+uint16_t prNetListenerPort(const PrNetListener* listener) {
+    return listener->portFn(listener);
+}
+
 void prNetStreamDestroy(PrNetStream* PR_NULLABLE stream) {
     if (stream != nullptr)
         stream->destroyFn(stream);

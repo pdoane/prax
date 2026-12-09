@@ -1,4 +1,5 @@
 #include "pr/net_sockets.h"
+#include "pr/raw_array.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
 
@@ -45,6 +46,68 @@ bool open(Fixture* fixture) {
 void reset(Fixture* fixture) {
     prNetDestroy(fixture->net);
     netPeerReset(&fixture->peer);
+}
+
+// An echo server on a listener of the test's network, run on the loop: each connection that it accepts writes back what
+// it reads, and finishes once its peer ends.
+struct EchoServer {
+    PrNet* net;
+    PrNetListener* PR_NULLABLE listener = nullptr;
+    PrStatus status = PrStatus_Ok;
+    uint16_t port = 0;
+    uint32_t accepted = 0;
+    RawArray<PrNetStream*> streams;
+};
+
+void echoAll(PrNetStream* stream) {
+    uint8_t bytes[4096];
+    for (size_t got; (got = prNetStreamRead(stream, bytes, sizeof(bytes))) != 0;)
+        prNetStreamWrite(stream, PrByteView{bytes, got});
+}
+
+void echoEvent(void* PR_NULLABLE, PrNetStream* stream, PrNetStreamEvent event) {
+    if (event == PrNetStreamEvent_Readable)
+        echoAll(stream);
+    if (event == PrNetStreamEvent_End) {
+        echoAll(stream);
+        prNetStreamFinish(stream);
+    }
+}
+
+void echoAccept(void* PR_NULLABLE context, PrNetListener*, PrNetStream* stream) {
+    EchoServer* server = static_cast<EchoServer*>(context);
+    ++server->accepted;
+    server->streams.push(stream);
+    prNetStreamSetEvent(stream, echoEvent, server);
+    echoAll(stream);
+}
+
+// Starts the server listening on the loopback at `port`, or a port that the system chooses for zero, on the loop.
+void echoListen(EchoServer* server, uint16_t port) {
+    server->port = port;
+    prNetPostBlocking(server->net, [](void* PR_NULLABLE context) {
+        EchoServer* task = static_cast<EchoServer*>(context);
+        PrNetListenDesc desc{.host = "127.0.0.1", .port = task->port, .accept = echoAccept, .context = task};
+        task->status = prNetListen(task->net, &desc, &task->listener);
+        if (task->listener != nullptr)
+            task->port = prNetListenerPort(task->listener);
+    }, server);
+}
+
+// Stops the server and closes its connections, on the loop.
+void echoStop(EchoServer* server) {
+    prNetPostBlocking(server->net, [](void* PR_NULLABLE context) {
+        EchoServer* task = static_cast<EchoServer*>(context);
+        prNetListenerDestroy(task->listener);
+        task->listener = nullptr;
+        for (PrNetStream* stream : task->streams)
+            prNetStreamDestroy(stream);
+        task->streams.reset();
+    }, server);
+}
+
+void dropAccepted(void* PR_NULLABLE, PrNetListener*, PrNetStream* stream) {
+    prNetStreamDestroy(stream);
 }
 
 } // namespace
@@ -159,4 +222,57 @@ TEST_CASE("net: a host that is neither a name nor an address is rejected") {
     CHECK(probe.status == PrStatus_InvalidData);
     netProbeReset(&probe);
     reset(&fixture);
+}
+
+TEST_CASE("net: a listener accepts connections on a port that the system chooses, and they carry bytes both ways") {
+    PrNet* net = prNetSocketsCreate();
+    EchoServer server{.net = net};
+    echoListen(&server, 0);
+    REQUIRE(server.status == PrStatus_Ok);
+    CHECK(server.port != 0);
+
+    Target target{"127.0.0.1", server.port};
+    String payload;
+    for (uint32_t i = 0; payload.count() < 1024 * 1024; ++i)
+        formatTo(payload, "line {}\n", i);
+    for (uint32_t i = 0; i < 2; ++i) {
+        NetProbe probe{};
+        NetProbeScript script{.open = openTcp, .context = &target, .payload = prStringBytes(payload), .finish = true};
+        netProbeRun(&probe, net, &script);
+        CHECK(probe.status == PrStatus_Ok);
+        CHECK(netProbeReceived(&probe, payload));
+        CHECK(netProbeEventCount(&probe, PrNetStreamEvent_End) == 1);
+        CHECK(probe.error == PrNetError_None);
+        netProbeReset(&probe);
+    }
+    CHECK(server.accepted == 2);
+    echoStop(&server);
+    prNetDestroy(net);
+}
+
+TEST_CASE("net: a listener refuses a host that is no numeric address, and a port that another listener holds") {
+    PrNet* net = prNetSocketsCreate();
+    EchoServer first{.net = net};
+    echoListen(&first, 0);
+    REQUIRE(first.status == PrStatus_Ok);
+    struct Attempt {
+        PrNet* net;
+        uint16_t port;
+        PrStatus named;
+        PrStatus taken;
+    };
+    Attempt attempt{net, first.port, PrStatus_Ok, PrStatus_Ok};
+    prNetPostBlocking(net, [](void* PR_NULLABLE context) {
+        Attempt* task = static_cast<Attempt*>(context);
+        PrNetListener* listener = nullptr;
+        PrNetListenDesc named{.host = "localhost", .accept = dropAccepted};
+        task->named = prNetListen(task->net, &named, &listener);
+        PrNetListenDesc taken{.host = "127.0.0.1", .port = task->port, .accept = dropAccepted};
+        task->taken = prNetListen(task->net, &taken, &listener);
+        prNetListenerDestroy(listener);
+    }, &attempt);
+    CHECK(attempt.named == PrStatus_InvalidData);
+    CHECK(attempt.taken == PrStatus_NotAllowed);
+    echoStop(&first);
+    prNetDestroy(net);
 }

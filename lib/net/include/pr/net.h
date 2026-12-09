@@ -80,6 +80,35 @@ void prNetPostBlocking(PrNet* net, PrNetTaskFn fn, void* PR_NULLABLE context);
 // that is neither a domain name nor an address. On failure, `*out` is null.
 PrStatus prNetConnect(PrNet* net, const PrNetConnectDesc* desc, PrNetStream* PR_NULLABLE* PR_NONNULL out);
 
+// A source of the connections that peers make to a local address.
+typedef struct PrNetListener PrNetListener;
+
+// Called on the network's loop with each connection that arrives at `listener`, as a stream that is open, which the
+// function owns and gives a callback (prNetStreamSetEvent). The stream delivers no Open, and its first Readable comes
+// after the function returns.
+typedef void (*PrNetAcceptFn)(void* PR_NULLABLE context, PrNetListener* listener, PrNetStream* stream);
+
+// Where a listener listens, and what it hands its connections to. `host` is a numeric address, such as 127.0.0.1 for
+// the loopback, ::1 for IPv6's, or 0.0.0.0 for every interface. A `port` of zero takes one that the system chooses.
+typedef struct PrNetListenDesc {
+    PrStringView host;
+    uint16_t port;
+    PrNetAcceptFn accept;
+    void* PR_NULLABLE context;
+} PrNetListenDesc;
+
+// Starts listening at `desc`'s address, and writes the listener to `*out`. Returns InvalidData for a host that is no
+// numeric address, NotAllowed for an address that is in use or that the process may not take, and NotSupported if the
+// network has no listeners. On failure, `*out` is null.
+PrStatus prNetListen(PrNet* net, const PrNetListenDesc* desc, PrNetListener* PR_NULLABLE* PR_NONNULL out);
+
+// Stops listening and frees the listener. The connections that it accepted stay open. A listener may be destroyed
+// during its own accept function.
+void prNetListenerDestroy(PrNetListener* PR_NULLABLE listener);
+
+// Returns the port that the listener listens on, the system's choice if the listener asked for none.
+uint16_t prNetListenerPort(const PrNetListener* listener);
+
 // Closes the stream at once, without waiting for queued bytes, and frees it. Its callback is not called again. A stream
 // may be destroyed during its own callback.
 void prNetStreamDestroy(PrNetStream* PR_NULLABLE stream);
