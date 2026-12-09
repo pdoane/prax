@@ -29,7 +29,7 @@ The libraries, by area. The first comment of each library's `CMakeLists.txt` say
 | --- | --- |
 | Foundation | `core`, `task`, `cache`, `storage`, `webidl`, `command` |
 | System | `app`, `gpu`, `audio`, `media`, `process` |
-| Networking | `net`, `tls`, `http`, `websocket`, `fetch`, `xhr`, `url`, `mime` |
+| Networking | `net`, `tls`, `http`, `websocket`, `fetch`, `xhr`, `url`, `mime`, `mcp` |
 | Data | `json`, `xml`, `compress`, `image`, `color`, `geom`, `charset`, `locale`, `unicode`, `html_entity` |
 | Formats | `png`, `jpeg`, `gif`, `webp`, `bmp`, `ico`, `tiff`, `hdr`, `qoi`, `tga`, `psd`, `exr`, `ktx`, `dds`, `basis`, `bc`, `etc2`, `emjc`, `deflate`, `brotli`, `lzfse`, `lz4`, `zstd`, `zip`, and `entropy`, which their coders share |
 | Text | `font`, `font_bundle`, `text`, `text_edit`, `text_view`, `syntax`, `regex`, `text_diff` |

@@ -552,6 +552,9 @@ void onStream(void* PR_NULLABLE context, PrNetStream*, PrNetStreamEvent event) {
             readAll(connection);
             connection->peerEnded = true;
             pump(connection);
+            // A peer that ends while a response is owed is gone, as clients of HTTP/1.1 do not end their side alone.
+            if (!connection->dead && connection->exchange != nullptr)
+                abandon(connection);
             break;
         case PrNetStreamEvent_Writable:
             if (connection->closing)
