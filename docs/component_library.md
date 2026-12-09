@@ -1,7 +1,7 @@
 # Writing a component library
 
 A component library turns `lib/layout` and `lib/ui` into widgets: buttons, lists, menus, the parts of a design
-system. Studio Kit (`lib/studio/kit`) is one, and this page uses it as the example. The rules here make a library
+system. Studio Kit (`lib/components/kit`) is one, and this page uses it as the example. The rules here make a library
 cheap to run every frame, easy to call, and able to build one tree together with other libraries. Each rule is
 something that the substrate supports directly.
 

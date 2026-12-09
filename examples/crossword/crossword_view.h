@@ -1,5 +1,5 @@
 // The crossword's view: the board, its clues, the clock and the solved summary, built with lib/ui's elements
-// (pr/ui_element.h), with Studio's icons (pr/studio_icon.h).
+// (pr/ui_element.h), with Studio's icons (pr/icon.h).
 
 #pragma once
 

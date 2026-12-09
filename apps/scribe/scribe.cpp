@@ -7,6 +7,7 @@
 #include "pr/count_of.h"
 #include "pr/float.h"
 #include "pr/hash.h"
+#include "pr/kit_button.h"
 #include "pr/kit_command.h"
 #include "pr/kit_menu.h"
 #include "pr/kit_text.h"
@@ -179,6 +180,53 @@ PrLayoutStyleIndex blockStyle(PrLayoutTree* tree, PrVec2 extent) {
     return prLayoutStyleIntern(tree, &style);
 }
 
+// Declares the dialog that confirms the terminal's waiting paste, if one waits. The dialog shows the first lines of the
+// paste and its line count. The Paste button has focus, so Enter presses it, and it sends the paste to the program.
+// Cancel, or dismissing the dialog with Escape or otherwise, drops the paste.
+void confirmPaste(Scribe& s, PrTerminal* terminal) {
+    PrTerminalPendingPaste pending{};
+    if (!prTerminalPendingPaste(terminal, &pending))
+        return;
+    PrKit* kit = s.kit;
+    PrLayoutNode node = prTerminalNode(terminal);
+    // The dialog's open state goes with the node that it was kept on. On the node that kept it for this terminal, a
+    // closed dialog was dismissed. For another terminal or on another node, the dialog opens.
+    if (s.pasteNode != node || s.pasteTerminal != terminal) {
+        prKitSetOpen(kit, node, true);
+        s.pasteNode = node;
+        s.pasteTerminal = terminal;
+    }
+    String title = format("Paste {} {}?", pending.lineCount, pending.lineCount == 1 ? "line" : "lines");
+    PrLayoutNode body = prKitDialog(kit, node, {.title = title}, {});
+    if (body == kPrLayoutNodeNone) {
+        prTerminalAnswerPaste(terminal, false);
+        s.pasteNode = kPrLayoutNodeNone;
+        s.pasteTerminal = nullptr;
+        return;
+    }
+    PrKitTextStyle note{.role = PrKitTextRole_Body, .tone = PrKitTone_Secondary, .wrap = PrKitWrap_Wrap};
+    prKitLabel(kit, body, {.text = "Each line runs as a command as it arrives."}, note);
+    PrKitTextStyle mono{.role = PrKitTextRole_Mono, .wrap = PrKitWrap_Clip, .preserve = true};
+    prKitLabel(kit, body, {.text = pending.preview}, mono);
+    if (pending.lineCount > pending.previewLineCount) {
+        uint32_t more = pending.lineCount - pending.previewLineCount;
+        String text = format("and {} {}", more, more == 1 ? "more line" : "more lines");
+        PrKitTextStyle small{.role = PrKitTextRole_BodySmall, .tone = PrKitTone_Muted};
+        prKitLabel(kit, body, {.text = text}, small);
+    }
+    PrLayoutNode footer = prKitDialogFooter(kit, body);
+    PrLayoutNode cancel = prKitButton(kit, footer, {.text = "Cancel"}, {});
+    PrLayoutNode paste = prKitButton(kit, footer, {.text = "Paste"}, {.variant = PrKitButtonVariant_Primary});
+    prKitModalAutofocus(kit, paste);
+    bool pasted = prKitActivated(kit, paste);
+    if (!pasted && !prKitActivated(kit, cancel))
+        return;
+    prKitSetOpen(kit, node, false);
+    prTerminalAnswerPaste(terminal, pasted);
+    s.pasteNode = kPrLayoutNodeNone;
+    s.pasteTerminal = nullptr;
+}
+
 // Declares the terminal panel: a header line and the terminal that shows below it. The header names the terminal and
 // counts the other terminals that need attention.
 void buildTerminalPanel(Scribe& s, PrLayoutNode root, PrVec2 extent) {
@@ -202,7 +250,9 @@ void buildTerminalPanel(Scribe& s, PrLayoutNode root, PrVec2 extent) {
     // The terminal's view paints its own background, below the header.
     PrLayoutTree* tree = prUiTree(s.ui);
     PrLayoutNode box = prUiElement(s.ui, root, prHashString("terminal", 0), blockStyle(tree, screen), 0);
-    prTerminalFrame(terminal, s.kit, box, PrTerminalBackground_View);
+    PrUiPalette palette = prKitUiPalette(&s.kit->theme.palette);
+    prTerminalFrame(terminal, s.ui, &palette, box, PrTerminalBackground_View);
+    confirmPaste(s, terminal);
 }
 
 // A menu of `items`.
@@ -310,7 +360,7 @@ void openEditor(Scribe& s) {
     s.menus = scribeMenus();
     s.launcher = prProcessLauncherCreate(PrProcessBackend_Default);
     PrTextEditorDesc desc{
-        .kit = s.kit,
+        .ui = s.kit->ui,
         .font = s.font,
         .app = s.app,
         .launcher = s.launcher,
@@ -446,7 +496,8 @@ void buildScribe(Scribe& s, PrLayoutNode root, PrVec2 extent) {
         panel = panel > 0 ? panel : 0;
     }
     float text = height - panel;
-    prTextEditorFrame(s.editor, root, PrVec2{extent.x, text > 0 ? text : 0});
+    PrUiPalette palette = prKitUiPalette(&s.kit->theme.palette);
+    prTextEditorFrame(s.editor, root, PrVec2{extent.x, text > 0 ? text : 0}, &palette);
     buildTerminalPanel(s, root, PrVec2{extent.x, panel});
 
     if (s.paletteRequested) {

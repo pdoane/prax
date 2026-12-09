@@ -65,6 +65,10 @@ float prLayoutTreeTargetPixelRatio(const PrLayoutTree* tree);
 // between asks for the texture again, so a trim of the cache does not cancel its realization.
 void prLayoutTreeSetTextures(PrLayoutTree* tree, PrTextureCache* PR_NULLABLE textures);
 
+// Returns the texture cache that the tree's paints draw images from, or null for none. A view in the tree that draws
+// images of its own draws them from the same cache, so that the view and the tree share one texture for an image.
+PrTextureCache* PR_NULLABLE prLayoutTreeTextures(const PrLayoutTree* tree);
+
 // Returns true if the tree's next paint records again because of its textures: the cache moved to another device, or
 // reported an arrival while a recording waits for one. An arrival is a texture that was on its way, or the next picture
 // of an image that plays. A host that paints only when something changed paints when this returns true.

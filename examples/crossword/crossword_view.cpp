@@ -5,8 +5,8 @@
 #include "pr/app.h"
 #include "pr/count_of.h"
 #include "pr/format.h"
+#include "pr/icon.h"
 #include "pr/string.h"
-#include "pr/studio_icon.h"
 
 namespace crossword {
 
@@ -36,9 +36,9 @@ constexpr PrColor kInk = prColorFromHex(0x17122b);
 constexpr PrColor kWrong = prColorFromHex(0xe0384f);
 
 // The sections of the sidebar, each an icon.
-constexpr PrStudioIconKind kSections[] = {
-    PrStudioIconKind_Play, PrStudioIconKind_Calendar, PrStudioIconKind_Grid, PrStudioIconKind_Chart,
-    PrStudioIconKind_Palette,
+constexpr PrIconKind kSections[] = {
+    PrIconKind_Play, PrIconKind_Calendar, PrIconKind_Grid, PrIconKind_Chart,
+    PrIconKind_Palette,
 };
 
 // The state and the builder that one round of the view uses.
@@ -48,12 +48,9 @@ struct View {
 };
 
 // An icon of Studio's set in a color of the view's.
-void icon(const View& view, PrLayoutNode parent, PrStudioIconKind which, float size, PrColor color) {
-    UiPathPart part{
-        .data = prStudioIconPathData(which),
-        .strokeWidth = prStudioIconIsFilled(which) ? 0 : kPrStudioIconStrokeWidth,
-    };
-    UiPath path{.parts = Span(&part, 1), .viewBox = PrVec2{kPrStudioIconGrid, kPrStudioIconGrid}, .color = color};
+void icon(const View& view, PrLayoutNode parent, PrIconKind which, float size, PrColor color) {
+    UiPathPart part{.data = prIconPathData(which), .strokeWidth = prIconIsFilled(which) ? 0 : kPrIconStrokeWidth};
+    UiPath path{.parts = Span(&part, 1), .viewBox = PrVec2{kPrIconGrid, kPrIconGrid}, .color = color};
     view.ui.path(parent, path).size(size).shrink0();
 }
 
@@ -76,7 +73,7 @@ void coin(UiBuilder& ui, PrLayoutNode parent, float size) {
 }
 
 // A square button that shows an icon. Returns true if it was clicked.
-bool iconButton(const View& view, UiBuilder& ui, PrLayoutNode parent, PrStudioIconKind which, float size, bool chosen) {
+bool iconButton(const View& view, UiBuilder& ui, PrLayoutNode parent, PrIconKind which, float size, bool chosen) {
     UiElement b = ui.div(parent).size(size).rounded(12).flexRow().itemsCenter().justifyCenter().cursorPointer()
         .transition();
     if (chosen)
@@ -100,7 +97,7 @@ void header(const View& view, UiBuilder& ui, PrLayoutNode page) {
     ui.span(title).text("Night").textColor(kAccentLight);
     ui.div(bar).flex1();
     PrLayoutNode streak = pill(ui, bar);
-    icon(view, streak, PrStudioIconKind_Flame, 18, kFlame);
+    icon(view, streak, PrIconKind_Flame, 18, kFlame);
     ui.span(streak).text(format("{} day streak", view.state.streak));
     PrLayoutNode coins = pill(ui, bar);
     coin(ui, coins, 18);
@@ -108,14 +105,14 @@ void header(const View& view, UiBuilder& ui, PrLayoutNode page) {
     UiElement settings = ui.div(bar).size(40).roundedFull().bg(kPanelRaised).border(1).borderColor(kLine).flexRow()
         .itemsCenter().justifyCenter().cursorPointer();
     PrLayoutNode settingsNode = settings;
-    icon(view, settingsNode, PrStudioIconKind_Settings, 18, kMuted);
+    icon(view, settingsNode, PrIconKind_Settings, 18, kMuted);
 }
 
 void sidebar(const View& view, UiBuilder& ui, PrLayoutNode body) {
     PrLayoutNode column = ui.div(body).flexCol().itemsCenter().gap(16).w(76);
     PrLayoutNode sections = ui.div(column).flexCol().itemsCenter().gap(10).p(10).rounded(18).bg(kPanel).border(1)
         .borderColor(kLine).backdropBlur(12);
-    iconButton(view, ui, sections, PrStudioIconKind_ChevronRight, 44, false);
+    iconButton(view, ui, sections, PrIconKind_ChevronRight, 44, false);
     for (uint32_t i = 0; i < countOf(kSections); ++i) {
         if (iconButton(view, ui, sections, kSections[i], 44, view.state.section == i))
             view.state.section = i;
@@ -132,7 +129,7 @@ void sidebar(const View& view, UiBuilder& ui, PrLayoutNode body) {
     PrLayoutNode pauseNode = pause;
     if (pause.clicked() && !game.solved)
         game.paused = !game.paused;
-    icon(view, pauseNode, game.paused ? PrStudioIconKind_Play : PrStudioIconKind_Pause, 14, kText);
+    icon(view, pauseNode, game.paused ? PrIconKind_Play : PrIconKind_Pause, 14, kText);
 }
 
 // The clue of the cursor's slot, over the board.
@@ -225,7 +222,7 @@ void clueList(UiBuilder& ui, PrLayoutNode panel, Game& game, Direction direction
 }
 
 // A button of the panel: a label beside an icon, filled with the accent if it is the main action.
-bool button(const View& view, UiBuilder& ui, PrLayoutNode parent, PrStringView label, PrStudioIconKind which, bool primary) {
+bool button(const View& view, UiBuilder& ui, PrLayoutNode parent, PrStringView label, PrIconKind which, bool primary) {
     UiElement b = ui.div(parent).flex1().h(52).rounded(14).flexRow().itemsCenter().justifyCenter().gap(10)
         .textBase().semibold().cursorPointer().transition();
     if (primary) {
@@ -267,10 +264,10 @@ uint32_t rewards(const Game& game, Reward* out) {
 void solvedPanel(const View& view, UiBuilder& ui, PrLayoutNode panel) {
     Game& game = view.state.game;
     PrLayoutNode title = ui.div(panel).flexRow().itemsCenter().gap(12);
-    icon(view, title, PrStudioIconKind_Sparkles, 28, kGold);
+    icon(view, title, PrIconKind_Sparkles, 28, kGold);
     ui.span(title).text("Solved!").text3xl().bold();
     PrLayoutNode stats = ui.div(panel).flexRow().itemsCenter().gap(8).textColor(kMuted);
-    icon(view, stats, PrStudioIconKind_Timer, 18, kMuted);
+    icon(view, stats, PrIconKind_Timer, 18, kMuted);
     ui.span(stats).text(clockText(game.elapsed)).textLg().bold().textColor(kText);
     ui.span(stats).text(format("· {}×{} · {} hint{}", game.size, game.size, game.hints, game.hints == 1 ? "" : "s"));
 
@@ -290,7 +287,7 @@ void solvedPanel(const View& view, UiBuilder& ui, PrLayoutNode panel) {
     coin(ui, sum, 16);
     ui.span(sum).text(format("+{}", total)).ml(6).textLg().bold().textColor(kGold);
     PrLayoutNode streak = ui.div(panel).flexRow().itemsCenter().gap(8).semibold();
-    icon(view, streak, PrStudioIconKind_Flame, 18, kFlame);
+    icon(view, streak, PrIconKind_Flame, 18, kFlame);
     ui.span(streak).text(format("{} day streak", view.state.streak));
 
     PrLayoutNode share = ui.div(panel).flexRow().itemsCenter().gap(12).p(16).rounded(14).border(1).borderColor(kLine);
@@ -311,18 +308,18 @@ void solvedPanel(const View& view, UiBuilder& ui, PrLayoutNode panel) {
         view.state.copied = true;
     }
     bool copied = view.state.copied;
-    icon(view, copyNode, copied ? PrStudioIconKind_Check : PrStudioIconKind_Copy, 16, copied ? kGood : kText);
+    icon(view, copyNode, copied ? PrIconKind_Check : PrIconKind_Copy, 16, copied ? kGood : kText);
     ui.span(copyNode).text(view.state.copied ? "Copied" : "Copy");
 
     ui.div(panel).flex1();
     PrLayoutNode actions = ui.div(panel).flexRow().gap(12);
-    if (button(view, ui, actions, "Next puzzle", PrStudioIconKind_ArrowRight, true)) {
+    if (button(view, ui, actions, "Next puzzle", PrIconKind_ArrowRight, true)) {
         view.state.puzzle = (view.state.puzzle + 1) % puzzleCount();
         startGame(game, puzzleAt(view.state.puzzle));
         view.state.rewarded = false;
         view.state.copied = false;
     }
-    if (button(view, ui, actions, "Change size", PrStudioIconKind_Grid, false)) {
+    if (button(view, ui, actions, "Change size", PrIconKind_Grid, false)) {
         view.state.puzzle = (view.state.puzzle + 1) % puzzleCount();
         startGame(game, puzzleAt(view.state.puzzle));
         view.state.rewarded = false;
@@ -339,9 +336,9 @@ void playingPanel(const View& view, UiBuilder& ui, PrLayoutNode panel) {
     clueList(ui, lists, game, Direction_Across);
     clueList(ui, lists, game, Direction_Down);
     PrLayoutNode actions = ui.div(panel).flexRow().gap(12);
-    if (button(view, ui, actions, "Check", PrStudioIconKind_Check, false))
+    if (button(view, ui, actions, "Check", PrIconKind_Check, false))
         checkGrid(game);
-    if (button(view, ui, actions, "Hint", PrStudioIconKind_Lightbulb, false))
+    if (button(view, ui, actions, "Hint", PrIconKind_Lightbulb, false))
         revealCell(game);
 }
 

@@ -1668,6 +1668,10 @@ void prLayoutTreeSetTextures(PrLayoutTree* tree, PrTextureCache* PR_NULLABLE tex
     layoutTreeForgetTextures(tree);
 }
 
+PrTextureCache* PR_NULLABLE prLayoutTreeTextures(const PrLayoutTree* tree) {
+    return tree->textures->cache;
+}
+
 bool prLayoutTreeTexturesStale(const PrLayoutTree* tree) {
     const LayoutTextures& textures = *tree->textures;
     if (textures.cache == nullptr)

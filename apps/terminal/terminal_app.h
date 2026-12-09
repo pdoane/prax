@@ -36,10 +36,13 @@ struct TerminalWindow;
 // The group of the windows' tab strips, which exchange tabs, and the kind of a dragged tab's payload.
 constexpr uint64_t kTabGroup = 0x7465726d696e616cull;
 
-// A tab: its terminal, and the window that shows the tab.
+// A tab: its terminal, and the window that shows the tab. `pasteNode` is the node that the open state of the dialog
+// that confirms the terminal's waiting paste is kept on: the dialog opens again on another node once the terminal shows
+// again, in another tab or another window.
 struct TerminalTab {
     PrTerminal* terminal;
     TerminalWindow* window;
+    PrLayoutNode pasteNode = kPrLayoutNodeNone;
 };
 
 // The callbacks that open and close the app's windows. `open` opens a window at `position`, or where the platform

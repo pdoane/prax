@@ -1,9 +1,9 @@
-# Terminal: the terminals of lib/studio/terminal in tabs, in windows of the platform. The app's interface is a separate
+# Terminal: the terminals of lib/terminal in tabs, in windows of the platform. The app's interface is a separate
 # library, which the application and its tests share.
 add_library(terminal_app STATIC terminal_app.cpp)
 target_include_directories(terminal_app PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(terminal_app PUBLIC prax::app prax::color prax::compress prax::font prax::image prax::process
-                                          prax::command prax::studio_kit prax::studio_terminal prax::ui
+                                          prax::command prax::components_kit prax::terminal prax::ui
                                           prax::core_cpp
                                    PRIVATE prax::layout pr_warnings)
 target_link_libraries(terminal_app PRIVATE prax::process_select)
@@ -11,7 +11,7 @@ target_link_libraries(terminal_app PRIVATE prax::process_select)
 pr_app(terminal main.cpp FONT_BUNDLES NotoMono NerdFontSymbols)
 target_link_libraries(terminal PRIVATE prax::compress prax::image terminal_app prax::app prax::app_select prax::draw
                                        prax::draw_select prax::gpu prax::gpu_select prax::layout prax::svg prax::task
-                                       prax::studio_kit prax::texture prax::text prax::ui prax::font_bundle prax::vterm)
+                                       prax::components_kit prax::texture prax::text prax::ui prax::font_bundle prax::vterm)
 target_link_libraries(terminal PRIVATE prax::font_select)
 target_link_libraries(terminal PRIVATE prax::text_select)
 target_link_libraries(terminal PRIVATE prax::task_select)

@@ -134,7 +134,7 @@ pr_example(editor
     FONT_BUNDLES Complete
 )
 target_link_libraries(editor PRIVATE prax::app prax::app_select prax::draw prax::draw_select prax::gpu prax::gpu_select
-                                     prax::font_bundle prax::studio_kit
+                                     prax::font_bundle prax::components_kit
                                      prax::layout prax::ui
                                      prax::ui_cpp prax::text prax::font prax::color prax::core_cpp prax::task)
 target_link_libraries(editor PRIVATE prax::text_select)
@@ -157,7 +157,7 @@ pr_example(app_features
 )
 target_link_libraries(app_features PRIVATE prax::compress_select prax::image_select prax::font_bundle prax::font
                                            prax::app_select prax::draw prax::draw_select prax::gpu prax::gpu_select
-                                           prax::studio_kit prax::layout prax::svg prax::text prax::texture
+                                           prax::components_kit prax::layout prax::svg prax::text prax::texture
                                            prax::ui prax::app prax::color prax::core_cpp)
 target_link_libraries(app_features PRIVATE prax::font_select)
 target_link_libraries(app_features PRIVATE prax::text_select)
@@ -181,7 +181,7 @@ pr_example(intl_features
 target_link_libraries(intl_features PRIVATE prax::app prax::app_select prax::date_time
                                             prax::draw prax::draw_select prax::gpu
                                             prax::gpu_select prax::font prax::font_bundle prax::layout
-                                            prax::studio_kit prax::text prax::ui prax::ui_cpp prax::intl prax::locale
+                                            prax::components_kit prax::text prax::ui prax::ui_cpp prax::intl prax::locale
                                             prax::date_time prax::core_cpp prax::task)
 target_link_libraries(intl_features PRIVATE prax::text_select)
 target_link_libraries(intl_features PRIVATE prax::task_select)
@@ -201,7 +201,7 @@ pr_example(studio_gallery
 )
 target_link_libraries(studio_gallery PRIVATE prax::app prax::app_select prax::draw prax::draw_select prax::gpu
                                              prax::gpu_select prax::font prax::font_bundle prax::text prax::text_edit
-                                             prax::studio_kit prax::texture
+                                             prax::components_kit prax::texture
                                              prax::layout prax::ui prax::color prax::core_cpp prax::task)
 target_link_libraries(studio_gallery PRIVATE prax::text_select)
 target_link_libraries(studio_gallery PRIVATE prax::task_select)
@@ -216,7 +216,7 @@ pr_example(perspective
 )
 pr_slang(perspective perspective/perspective_gpu.slang VARIABLE kPerspectiveShaders)
 target_link_libraries(perspective PRIVATE prax::compress_select prax::image_select prax::gpu_select prax::texture
-                                          prax::app prax::studio_kit prax::draw
+                                          prax::app prax::components_kit prax::draw
                                           prax::draw_select
                                           prax::app_select
                                           prax::gpu prax::layout prax::task prax::text prax::font_bundle
@@ -228,7 +228,7 @@ target_link_libraries(perspective PRIVATE prax::task_select)
 # its transcripts are a library of their own, which the harness and its tests link.
 add_library(agent_harness_conversation STATIC agent_harness/conversation.cpp agent_harness/transcript.cpp)
 target_include_directories(agent_harness_conversation PUBLIC ${PROJECT_SOURCE_DIR})
-target_link_libraries(agent_harness_conversation PUBLIC prax::date_time prax::studio_kit prax::ui prax::json prax::html
+target_link_libraries(agent_harness_conversation PUBLIC prax::date_time prax::components_kit prax::ui prax::json prax::html
                                                         prax::html_js prax::fetch prax::fetch_select prax::net
                                                         prax::http prax::tls
                                                         prax::storage prax::dom prax::css prax::markdown prax::layout
@@ -242,7 +242,7 @@ pr_example(agent_harness
     FONT_BUNDLES Complete
 )
 target_link_libraries(agent_harness PRIVATE agent_harness_conversation prax::app prax::app_select prax::draw
-                                      prax::draw_select prax::gpu prax::gpu_select prax::layout prax::studio_kit
+                                      prax::draw_select prax::gpu prax::gpu_select prax::layout prax::components_kit
                                       prax::text prax::ui prax::font_bundle prax::image_select
                                       prax::compress_select prax::image prax::compress prax::task)
 target_link_libraries(agent_harness PRIVATE prax::date_time prax::text_select)
@@ -260,7 +260,7 @@ pr_example(incremental
 target_link_libraries(incremental PRIVATE prax::compress_select prax::image_select prax::font_bundle
                                           prax::app prax::app_select prax::gpu prax::gpu_select prax::draw_select
                                           prax::svg prax::ui
-                                          prax::studio_kit prax::draw prax::layout
+                                          prax::components_kit prax::draw prax::layout
                                           prax::text prax::html prax::dom prax::css prax::markdown prax::core_cpp
                                           prax::image prax::png prax::texture)
 target_link_libraries(incremental PRIVATE prax::text_select)
@@ -287,7 +287,7 @@ pr_example(word_guess
     FONT_FILES "NotoSans[wdth,wght].ttf"
 )
 target_link_libraries(word_guess PRIVATE word_guess_game prax::app prax::app_select prax::draw prax::draw_select
-                                         prax::gpu prax::gpu_select prax::layout prax::studio_kit prax::text prax::ui
+                                         prax::gpu prax::gpu_select prax::layout prax::components_kit prax::text prax::ui
                                          prax::font prax::ui_cpp prax::core_cpp prax::task)
 target_link_libraries(word_guess PRIVATE prax::font_select)
 target_link_libraries(word_guess PRIVATE prax::text_select)
@@ -308,7 +308,7 @@ pr_example(crossword
     FONT_FILES "NotoSans[wdth,wght].ttf"
 )
 target_link_libraries(crossword PRIVATE crossword_game prax::app prax::app_select prax::draw prax::draw_select prax::gpu
-                                        prax::gpu_select prax::layout prax::studio_kit prax::studio_icons prax::text
+                                        prax::gpu_select prax::layout prax::components_kit prax::icons prax::text
                                         prax::ui prax::font prax::ui_cpp prax::core_cpp prax::task)
 target_link_libraries(crossword PRIVATE prax::font_select)
 target_link_libraries(crossword PRIVATE prax::text_select)

@@ -69,13 +69,13 @@ constexpr PrKitButtonStyle kToolStyle{.variant = PrKitButtonVariant_Ghost, .size
 // Creates a button that runs the command `id` (prKitRegistryButton). The button is keyed by `id` and shows `text`,
 // `icon` or both.
 PrLayoutNode commandButton(PrKit* kit, PrLayoutNode parent, Commands& commands, PrStringView id, PrStringView text,
-        PrStudioIconKind icon, PrKitButtonStyle style = kToolStyle) {
+        PrIconKind icon, PrKitButtonStyle style = kToolStyle) {
     PrKitButton button{.key = prHashString(id, 0), .text = text, .icon = icon};
     return prKitRegistryButton(kit, parent, commands.registry, commands.keymap, id, button, style);
 }
 
 // A small button of an icon alone, with a tooltip.
-PrLayoutNode iconButton(PrKit* kit, PrLayoutNode parent, PrStudioIconKind icon, PrStringView tooltip, bool selected = false) {
+PrLayoutNode iconButton(PrKit* kit, PrLayoutNode parent, PrIconKind icon, PrStringView tooltip, bool selected = false) {
     PrLayoutNode node = prKitButton(kit, parent, {.icon = icon, .selected = selected},
         {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Sm});
     prKitTooltip(kit, node, {.text = tooltip});
@@ -171,14 +171,14 @@ void buildSource(PrKit* kit, PrLayoutNode parent, AppState& state, Commands& com
         };
         prKitImage(kit, thumbnail, {.image = image}, contain);
     } else {
-        prKitIcon(kit, thumbnail, {.icon = PrStudioIconKind_Image}, {.size = 20, .tone = PrKitTone_Faint});
+        prKitIcon(kit, thumbnail, {.icon = PrIconKind_Image}, {.size = 20, .tone = PrKitTone_Faint});
     }
     PrKitBoxStyle details{.gap = kPrKitSpace2, .place = {.flex = PrKitFlex_Fill}};
     PrLayoutNode column = prKitBox(kit, line, {}, details);
     prKitLabel(kit, column, {.text = prFilePathName(p.sourcePath)},
         textStyle(PrKitTextRole_BodySmall, PrKitTone_Secondary));
     PrLayoutNode actions = row(kit, column);
-    commandButton(kit, actions, commands, "alchemy.clearSource", "Clear", PrStudioIconKind_None,
+    commandButton(kit, actions, commands, "alchemy.clearSource", "Clear", PrIconKind_None,
         {.size = PrKitControlSize_Xs});
     PrLayoutNode menu = prKitContextMenu(kit, thumbnail, {}, {.minWidth = kMenuWidth});
     if (menu != kPrLayoutNodeNone) {
@@ -192,7 +192,7 @@ void buildPromptHeader(PrKit* kit, PrLayoutNode parent, AppState& state, Shell& 
     PrLayoutNode header = row(kit, parent);
     prKitLabel(kit, header, {.text = label}, textStyle(PrKitTextRole_Caption, PrKitTone_Muted));
     prKitSpacer(kit, header, {});
-    PrLayoutNode add = iconButton(kit, header, PrStudioIconKind_Plus, "Insert an embedding");
+    PrLayoutNode add = iconButton(kit, header, PrIconKind_Plus, "Insert an embedding");
     if (prKitActivated(kit, add))
         prKitToggleOpen(kit, add);
     PrLayoutNode popover = prKitPopover(kit, add, {}, {});
@@ -245,7 +245,7 @@ void buildLoras(PrKit* kit, PrLayoutNode parent, AppState& state) {
         };
         PrLayoutNode number = prKitNumberField(kit, line, weight, {.size = PrKitControlSize_Sm});
         prKitPlace(kit, number, {.width = prKitPx(64), .flex = PrKitFlex_Fixed});
-        PrLayoutNode remove = prKitButton(kit, line, {.icon = PrStudioIconKind_Close},
+        PrLayoutNode remove = prKitButton(kit, line, {.icon = PrIconKind_Close},
             {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Sm});
         if (prKitActivated(kit, remove)) {
             loras.erase(i);
@@ -278,10 +278,10 @@ void buildDimensions(PrKit* kit, PrLayoutNode parent, AppState& state) {
         textStyle(PrKitTextRole_Caption, PrKitTone_Muted));
     prKitSpacer(kit, header, {});
     prKitLabel(kit, header, {.text = dimensionLabel(dims.size)}, textStyle(PrKitTextRole_Mono));
-    if (prKitActivated(kit, iconButton(kit, header, PrStudioIconKind_Swap, "Swap width and height")))
+    if (prKitActivated(kit, iconButton(kit, header, PrIconKind_Swap, "Swap width and height")))
         swapDimensions(dims);
     // The override suspends the ladder for two numbers, which keep the size that the ladder stood on.
-    if (prKitActivated(kit, iconButton(kit, header, PrStudioIconKind_Scale, "Override the size", dims.customSize)))
+    if (prKitActivated(kit, iconButton(kit, header, PrIconKind_Scale, "Override the size", dims.customSize)))
         setCustomSize(dims, !dims.customSize);
 
     if (dims.customSize) {
@@ -342,7 +342,7 @@ void buildSampling(PrKit* kit, PrLayoutNode parent, AppState& state) {
     captionedNumber(kit, numbers, "Guidance", prKitScalarF64(&p.cfg), 1, 30, 1);
     PrLayoutNode seed = field(kit, parent, "Seed");
     numberField(kit, seed, prKitScalarU64(&p.seed), 0, 9007199254740991.0);
-    PrStudioIconKind lockIcon = p.seedLocked ? PrStudioIconKind_Lock : PrStudioIconKind_Unlock;
+    PrIconKind lockIcon = p.seedLocked ? PrIconKind_Lock : PrIconKind_Unlock;
     if (prKitActivated(kit, iconButton(kit, seed, lockIcon, "Keep the seed for the next run", p.seedLocked)))
         p.seedLocked = !p.seedLocked;
 }
@@ -430,7 +430,7 @@ struct RecordBlock {
             PrLayoutNode line = row(kit, parent, kPrKitSpace2);
             PrKitBoxStyle fill{.place = {.flex = PrKitFlex_Fill}};
             prKitLabel(kit, prKitBox(kit, line, {}, fill), {.text = lines[i]}, wrapped());
-            if (prKitActivated(kit, iconButton(kit, line, PrStudioIconKind_Plus, "Append this line to the prompt")))
+            if (prKitActivated(kit, iconButton(kit, line, PrIconKind_Plus, "Append this line to the prompt")))
                 useRecorded(state, operation, lineWhat, i);
         }
     }
@@ -500,7 +500,7 @@ void buildOperation(PrKit* kit, PrLayoutNode card, AppState& state, const Proven
     PrKitBoxStyle lineStyle{.direction = PrKitDirection_Row, .align = PrKitAlign_Center, .gap = kPrKitSpace2};
     PrLayoutNode line = prKitBox(kit, card, {.key = prHashMixKeys(operation, 1)}, lineStyle);
     bool open = state.recordOpen[operation];
-    PrStudioIconKind fold = open ? PrStudioIconKind_ChevronDown : PrStudioIconKind_ChevronRight;
+    PrIconKind fold = open ? PrIconKind_ChevronDown : PrIconKind_ChevronRight;
     if (prKitActivated(kit, iconButton(kit, line, fold, open ? "Hide this run" : "Show this run")))
         state.recordOpen[operation] = !open;
     PrStringView mode = op.mode.isEmpty() ? PrStringView("?") : op.mode.view();
@@ -562,7 +562,7 @@ void buildRecord(PrKit* kit, PrLayoutNode stack, AppState& state, Commands& comm
     if (record != nullptr)
         prKitBadge(kit, header, {.text = format("{}", record->operations.count())}, {});
     prKitSpacer(kit, header, {});
-    if (prKitActivated(kit, iconButton(kit, header, PrStudioIconKind_Close, "Close")))
+    if (prKitActivated(kit, iconButton(kit, header, PrIconKind_Close, "Close")))
         runCommand(commands, "alchemy.toggleInfo");
     if (record == nullptr) {
         prKitLabel(kit, card, {.text = "This image has no record."},
@@ -609,18 +609,18 @@ void buildViewport(PrKit* kit, PrLayoutNode content, AppState& state, Commands& 
         .background = PrKitBackground_Header,
     };
     PrLayoutNode toolbar = prKitPanel(kit, content, {}, bar);
-    commandButton(kit, toolbar, commands, "alchemy.back", "", PrStudioIconKind_ArrowLeft);
-    commandButton(kit, toolbar, commands, "alchemy.forward", "", PrStudioIconKind_ArrowRight);
+    commandButton(kit, toolbar, commands, "alchemy.back", "", PrIconKind_ArrowLeft);
+    commandButton(kit, toolbar, commands, "alchemy.forward", "", PrIconKind_ArrowRight);
     prKitDivider(kit, toolbar, {});
-    commandButton(kit, toolbar, commands, "alchemy.useAsSource", "", PrStudioIconKind_Image);
-    commandButton(kit, toolbar, commands, "alchemy.usePrompt", "", PrStudioIconKind_Quote);
-    commandButton(kit, toolbar, commands, "alchemy.useSeed", "", PrStudioIconKind_Hash);
-    commandButton(kit, toolbar, commands, "alchemy.useAspect", "", PrStudioIconKind_Ratio);
-    commandButton(kit, toolbar, commands, "alchemy.useAll", "", PrStudioIconKind_Asterisk);
+    commandButton(kit, toolbar, commands, "alchemy.useAsSource", "", PrIconKind_Image);
+    commandButton(kit, toolbar, commands, "alchemy.usePrompt", "", PrIconKind_Quote);
+    commandButton(kit, toolbar, commands, "alchemy.useSeed", "", PrIconKind_Hash);
+    commandButton(kit, toolbar, commands, "alchemy.useAspect", "", PrIconKind_Ratio);
+    commandButton(kit, toolbar, commands, "alchemy.useAll", "", PrIconKind_Asterisk);
     prKitDivider(kit, toolbar, {});
-    commandButton(kit, toolbar, commands, "alchemy.togglePreview", "", PrStudioIconKind_Eye);
-    commandButton(kit, toolbar, commands, "alchemy.toggleInfo", "", PrStudioIconKind_Info);
-    commandButton(kit, toolbar, commands, "alchemy.deleteImage", "", PrStudioIconKind_Trash);
+    commandButton(kit, toolbar, commands, "alchemy.togglePreview", "", PrIconKind_Eye);
+    commandButton(kit, toolbar, commands, "alchemy.toggleInfo", "", PrIconKind_Info);
+    commandButton(kit, toolbar, commands, "alchemy.deleteImage", "", PrIconKind_Trash);
     prKitSpacer(kit, toolbar, {});
 
     const GalleryEntry* entry = gallerySelected(state.gallery);
@@ -662,12 +662,12 @@ void buildViewport(PrKit* kit, PrLayoutNode content, AppState& state, Commands& 
         prKitImage(kit, stack, {.image = shown}, fit);
     } else if (entry == nullptr) {
         prKitEmptyState(kit, stack, {
-            .icon = PrStudioIconKind_Image,
+            .icon = PrIconKind_Image,
             .title = "No images yet",
             .hint = "Connect to a ComfyUI server and generate one.",
         });
     } else if (imageCacheFailed(state.images, entry->path)) {
-        prKitEmptyState(kit, stack, {.icon = PrStudioIconKind_Alert, .title = "This image cannot be read"});
+        prKitEmptyState(kit, stack, {.icon = PrIconKind_Alert, .title = "This image cannot be read"});
     }
     if (state.showInfo && entry != nullptr && !previewing)
         buildRecord(kit, stack, state, commands);
@@ -685,7 +685,7 @@ void buildBrowser(PrKit* kit, PrLayoutNode content, AppState& state, Commands& c
     Gallery& gallery = state.gallery;
     if (gallery.entries.isEmpty()) {
         prKitEmptyState(kit, content, {
-            .icon = PrStudioIconKind_Folder,
+            .icon = PrIconKind_Folder,
             .title = "The gallery is empty",
             .hint = gallery.dir,
         });
@@ -706,7 +706,7 @@ void buildBrowser(PrKit* kit, PrLayoutNode content, AppState& state, Commands& c
         if (image != nullptr)
             prKitTileImage(kit, tile, {.image = image}, {.hoverZoom = kTileHoverZoom});
         else
-            prKitTileIcon(kit, tile, {.icon = PrStudioIconKind_Image}, PrColor{0, 0, 0, 0});
+            prKitTileIcon(kit, tile, {.icon = PrIconKind_Image}, PrColor{0, 0, 0, 0});
         prKitTileLabel(kit, tile, {.text = entry.filename});
         // A secondary click acts on what it lands on: a press outside the selection replaces it, and a press inside a
         // selection of several leaves all of them for the menu to act on.
@@ -801,7 +801,7 @@ void buildServerDialog(PrKit* kit, PrLayoutNode trigger, AppState& state, View& 
     // Connecting to a changed address replaces the connection, so Disconnect shows only for the address in use.
     bool holding = state.connection != ConnectionState_Disconnected && state.server == state.connectedServer;
     PrKitButtonVariant variant = holding ? PrKitButtonVariant_Default : PrKitButtonVariant_Primary;
-    PrKitButton button{.text = holding ? "Disconnect" : "Connect", .icon = PrStudioIconKind_Link};
+    PrKitButton button{.text = holding ? "Disconnect" : "Connect", .icon = PrIconKind_Link};
     PrLayoutNode connection = prKitButton(kit, footer, button, {.variant = variant});
     if (prKitActivated(kit, connection)) {
         if (holding)
@@ -844,7 +844,7 @@ void buildImportDialog(PrKit* kit, PrLayoutNode trigger, AppState& state, View& 
         PrRawString chord = prAppChordText(PrAppChord{.key = 'V', .modifiers = PrAppModifierFlag_Super});
         String hint = format("Press {} to read the clipboard.", prRawStringView(&chord));
         prRawStringReset(&chord);
-        prKitEmptyState(kit, preview, {.icon = PrStudioIconKind_Image, .title = "Nothing to import yet", .hint = hint});
+        prKitEmptyState(kit, preview, {.icon = PrIconKind_Image, .title = "Nothing to import yet", .hint = hint});
     }
     String caption = state.import.message;
     if (caption.isEmpty() && image != nullptr) {
@@ -856,7 +856,7 @@ void buildImportDialog(PrKit* kit, PrLayoutNode trigger, AppState& state, View& 
         prKitLabel(kit, body, {.text = caption}, textStyle(PrKitTextRole_BodySmall, tone));
     }
     PrLayoutNode footer = prKitDialogFooter(kit, body);
-    PrLayoutNode paste = commandButton(kit, footer, commands, "alchemy.pasteImage", "Paste", PrStudioIconKind_Image, {});
+    PrLayoutNode paste = commandButton(kit, footer, commands, "alchemy.pasteImage", "Paste", PrIconKind_Image, {});
     // The dialog's chord applies while focus is in its body, which the first focusable of the dialog is not.
     prKitModalAutofocus(kit, paste);
     prKitSpacer(kit, footer, {});
@@ -933,9 +933,9 @@ void buildTitleBarRow(PrKit* kit, PrLayoutNode bar, View& view, Commands& comman
 
     PrLayoutNode run = row(kit, bar);
     prKitPlace(kit, run, {.flex = PrKitFlex_Fixed});
-    commandButton(kit, run, commands, "alchemy.generate", kRuns[state.mode], PrStudioIconKind_Play,
+    commandButton(kit, run, commands, "alchemy.generate", kRuns[state.mode], PrIconKind_Play,
         {.variant = PrKitButtonVariant_Primary, .size = PrKitControlSize_Sm});
-    commandButton(kit, run, commands, "alchemy.interrupt", "", PrStudioIconKind_Stop,
+    commandButton(kit, run, commands, "alchemy.interrupt", "", PrIconKind_Stop,
         {.variant = PrKitButtonVariant_Danger, .size = PrKitControlSize_Sm});
 
     // The activity: the active job's stage and progress, or the last message while nothing runs.
@@ -965,7 +965,7 @@ void buildTitleBarRow(PrKit* kit, PrLayoutNode bar, View& view, Commands& comman
     PrKitTone tones[] = {PrKitTone_Muted, PrKitTone_Warning, PrKitTone_Success};
     PrKitTextStyle connection = textStyle(PrKitTextRole_Caption, tones[state.connection]);
     prKitLabel(kit, end, {.text = kStates[state.connection]}, connection);
-    view.server = prKitButton(kit, end, {.text = state.server, .icon = PrStudioIconKind_Link},
+    view.server = prKitButton(kit, end, {.text = state.server, .icon = PrIconKind_Link},
         {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Xs});
     prKitTooltip(kit, view.server, {.text = "Configure the server"});
     if (prKitActivated(kit, view.server))

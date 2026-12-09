@@ -14,34 +14,34 @@ struct LevelEntity {
     const char* name;
     const char* type;
     uint32_t depth;
-    PrStudioIconKind icon;
+    PrIconKind icon;
     bool open;
 };
 
 constexpr LevelEntity kLevelEntities[] = {
-    {"Level_01", "Scene", 0, PrStudioIconKind_Folder, true},
-    {"Environment", "Group", 1, PrStudioIconKind_Folder, true},
-    {"Terrain", "Mesh", 2, PrStudioIconKind_Terrain, true},
-    {"Water", "Mesh", 2, PrStudioIconKind_Sphere, true},
-    {"Sun", "Light", 2, PrStudioIconKind_Light, true},
-    {"Sky Probe", "Light", 2, PrStudioIconKind_Light, true},
-    {"Player", "Entity", 1, PrStudioIconKind_Cube, true},
-    {"Camera Rig", "Camera", 2, PrStudioIconKind_Camera, true},
-    {"Main Camera", "Camera", 3, PrStudioIconKind_Camera, true},
-    {"Controller", "Script", 2, PrStudioIconKind_Script, true},
-    {"Footsteps", "Audio", 2, PrStudioIconKind_Audio, true},
-    {"Enemies", "Group", 1, PrStudioIconKind_Folder, false},
-    {"Grunt_01", "Entity", 2, PrStudioIconKind_Cube, true},
-    {"Grunt_02", "Entity", 2, PrStudioIconKind_Cube, true},
-    {"Grunt_03", "Entity", 2, PrStudioIconKind_Cube, true},
-    {"Props", "Group", 1, PrStudioIconKind_Folder, true},
-    {"Crate_A", "Mesh", 2, PrStudioIconKind_Cube, true},
-    {"Crate_B", "Mesh", 2, PrStudioIconKind_Cube, true},
-    {"Barrel", "Mesh", 2, PrStudioIconKind_Cube, true},
-    {"Lamp Post", "Mesh", 2, PrStudioIconKind_Light, true},
-    {"UI", "Group", 1, PrStudioIconKind_Folder, true},
-    {"HUD", "Canvas", 2, PrStudioIconKind_Image, true},
-    {"Minimap", "Canvas", 2, PrStudioIconKind_Image, true},
+    {"Level_01", "Scene", 0, PrIconKind_Folder, true},
+    {"Environment", "Group", 1, PrIconKind_Folder, true},
+    {"Terrain", "Mesh", 2, PrIconKind_Terrain, true},
+    {"Water", "Mesh", 2, PrIconKind_Sphere, true},
+    {"Sun", "Light", 2, PrIconKind_Light, true},
+    {"Sky Probe", "Light", 2, PrIconKind_Light, true},
+    {"Player", "Entity", 1, PrIconKind_Cube, true},
+    {"Camera Rig", "Camera", 2, PrIconKind_Camera, true},
+    {"Main Camera", "Camera", 3, PrIconKind_Camera, true},
+    {"Controller", "Script", 2, PrIconKind_Script, true},
+    {"Footsteps", "Audio", 2, PrIconKind_Audio, true},
+    {"Enemies", "Group", 1, PrIconKind_Folder, false},
+    {"Grunt_01", "Entity", 2, PrIconKind_Cube, true},
+    {"Grunt_02", "Entity", 2, PrIconKind_Cube, true},
+    {"Grunt_03", "Entity", 2, PrIconKind_Cube, true},
+    {"Props", "Group", 1, PrIconKind_Folder, true},
+    {"Crate_A", "Mesh", 2, PrIconKind_Cube, true},
+    {"Crate_B", "Mesh", 2, PrIconKind_Cube, true},
+    {"Barrel", "Mesh", 2, PrIconKind_Cube, true},
+    {"Lamp Post", "Mesh", 2, PrIconKind_Light, true},
+    {"UI", "Group", 1, PrIconKind_Folder, true},
+    {"HUD", "Canvas", 2, PrIconKind_Image, true},
+    {"Minimap", "Canvas", 2, PrIconKind_Image, true},
 };
 
 struct LevelLog {
@@ -352,16 +352,16 @@ const ComponentInfo* entityComponents(uint32_t* count) {
 
 const CommandItem* editorCommands(uint32_t* count) {
     static const CommandItem items[] = {
-        {"New Scene", "File", "Cmd N", PrStudioIconKind_Folder},
-        {"Open Scene...", "File", "Cmd O", PrStudioIconKind_Folder},
-        {"Save", "File", "Cmd S", PrStudioIconKind_Folder},
-        {"Undo", "Edit", "Cmd Z", PrStudioIconKind_Undo},
-        {"Duplicate Entity", "Edit", "Cmd D", PrStudioIconKind_Script},
-        {"Toggle Grid", "View", "Cmd '", PrStudioIconKind_Grid},
-        {"Focus Selected", "View", "F", PrStudioIconKind_Target},
-        {"Create Empty", "Entity", "Shift Cmd N", PrStudioIconKind_Cube},
-        {"Add Mesh Renderer", "Entity", nullptr, PrStudioIconKind_Cube},
-        {"Build and Run", "Build", "Cmd B", PrStudioIconKind_Play},
+        {"New Scene", "File", "Cmd N", PrIconKind_Folder},
+        {"Open Scene...", "File", "Cmd O", PrIconKind_Folder},
+        {"Save", "File", "Cmd S", PrIconKind_Folder},
+        {"Undo", "Edit", "Cmd Z", PrIconKind_Undo},
+        {"Duplicate Entity", "Edit", "Cmd D", PrIconKind_Script},
+        {"Toggle Grid", "View", "Cmd '", PrIconKind_Grid},
+        {"Focus Selected", "View", "F", PrIconKind_Target},
+        {"Create Empty", "Entity", "Shift Cmd N", PrIconKind_Cube},
+        {"Add Mesh Renderer", "Entity", nullptr, PrIconKind_Cube},
+        {"Build and Run", "Build", "Cmd B", PrIconKind_Play},
     };
     *count = countOf(items);
     return items;

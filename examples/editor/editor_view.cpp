@@ -74,7 +74,7 @@ PrLayoutNode scrolling(PrKit* kit, PrLayoutNode panel, PrKitEdges padding = {}) 
 }
 
 // Creates a ghost button with `icon` that shows `on` as selected, and returns true if it was activated.
-bool iconButton(PrKit* kit, PrLayoutNode parent, PrStudioIconKind icon, bool on, PrKitButtonStyle style) {
+bool iconButton(PrKit* kit, PrLayoutNode parent, PrIconKind icon, bool on, PrKitButtonStyle style) {
     return prKitActivated(kit, prKitButton(kit, parent, {.icon = icon, .selected = on}, style));
 }
 
@@ -107,7 +107,7 @@ struct CommandDef {
     const char* text;
     const char* shortcut;
     Command command;
-    PrStudioIconKind icon;
+    PrIconKind icon;
 };
 
 void run(EditorState& editor, Command command) {
@@ -130,18 +130,18 @@ struct MenuDef {
     uint32_t count;
 };
 
-constexpr CommandDef kEditMenu[] = {{"Command Palette...", "Cmd K", Command_Palette, PrStudioIconKind_Search}};
+constexpr CommandDef kEditMenu[] = {{"Command Palette...", "Cmd K", Command_Palette, PrIconKind_Search}};
 constexpr CommandDef kViewMenu[] = {
-    {"Grid", "Cmd '", Command_ToggleGrid, PrStudioIconKind_Grid},
-    {"Snap", "Cmd ;", Command_ToggleSnap, PrStudioIconKind_Magnet},
+    {"Grid", "Cmd '", Command_ToggleGrid, PrIconKind_Grid},
+    {"Snap", "Cmd ;", Command_ToggleSnap, PrIconKind_Magnet},
 };
 constexpr CommandDef kEntityMenu[] = {
-    {"Add Entity", "Shift Cmd N", Command_AddEntity, PrStudioIconKind_Cube},
-    {"Delete Selected", "Del", Command_DeleteSelected, PrStudioIconKind_Close},
+    {"Add Entity", "Shift Cmd N", Command_AddEntity, PrIconKind_Cube},
+    {"Delete Selected", "Del", Command_DeleteSelected, PrIconKind_Close},
 };
 constexpr CommandDef kRunMenu[] = {
-    {"Play", "Cmd P", Command_Play, PrStudioIconKind_Play},
-    {"Clear Console", "Cmd L", Command_ClearConsole, PrStudioIconKind_Close},
+    {"Play", "Cmd P", Command_Play, PrIconKind_Play},
+    {"Clear Console", "Cmd L", Command_ClearConsole, PrIconKind_Close},
 };
 
 template <uint32_t N>
@@ -181,7 +181,7 @@ void buildMenuBar(PrKit* kit, PrLayoutNode parent, EditorState& editor) {
         }
     }
     prKitSpacer(kit, menubar, {});
-    PrLayoutNode search = prKitButton(kit, menubar, {.text = "Search", .icon = PrStudioIconKind_Search}, kGhostSm);
+    PrLayoutNode search = prKitButton(kit, menubar, {.text = "Search", .icon = PrIconKind_Search}, kGhostSm);
     if (prKitActivated(kit, search))
         editor.paletteOpen = true;
     prKitTooltip(kit, search, {.text = "Command Palette", .shortcut = "Cmd K"});
@@ -226,14 +226,14 @@ void buildToolbar(PrKit* kit, PrLayoutNode parent, EditorState& editor) {
     PrLayoutNode toolbar = bar(kit, parent, PrKitBackground_Panel, PrKitRuleFlag_Bottom, kPrKitHeightLg, kPrKitSpace1);
     struct ToolDef {
         Tool tool;
-        PrStudioIconKind icon;
+        PrIconKind icon;
         const char* name;
     };
     constexpr ToolDef kTools[] = {
-        {Tool_Select, PrStudioIconKind_Cursor, "Select"},
-        {Tool_Move, PrStudioIconKind_Move, "Move"},
-        {Tool_Rotate, PrStudioIconKind_Rotate, "Rotate"},
-        {Tool_Scale, PrStudioIconKind_Scale, "Scale"},
+        {Tool_Select, PrIconKind_Cursor, "Select"},
+        {Tool_Move, PrIconKind_Move, "Move"},
+        {Tool_Rotate, PrIconKind_Rotate, "Rotate"},
+        {Tool_Scale, PrIconKind_Scale, "Scale"},
     };
     for (const ToolDef& tool : kTools) {
         PrLayoutNode button = prKitButton(kit, toolbar, {.icon = tool.icon, .selected = editor.tool == tool.tool}, kGhostMd);
@@ -245,14 +245,14 @@ void buildToolbar(PrKit* kit, PrLayoutNode parent, EditorState& editor) {
     const char* spaces[] = {"Local", "World"};
     segmented(kit, toolbar, spaces, 2, &editor.space);
     prKitDivider(kit, toolbar, {});
-    if (iconButton(kit, toolbar, PrStudioIconKind_Magnet, editor.snap, kGhostMd))
+    if (iconButton(kit, toolbar, PrIconKind_Magnet, editor.snap, kGhostMd))
         editor.snap = !editor.snap;
-    if (iconButton(kit, toolbar, PrStudioIconKind_Grid, editor.grid, kGhostMd))
+    if (iconButton(kit, toolbar, PrIconKind_Grid, editor.grid, kGhostMd))
         editor.grid = !editor.grid;
     prKitSpacer(kit, toolbar, {});
     PrKitButton play{
         .text = editor.playing ? "Pause" : "Play",
-        .icon = PrStudioIconKind(editor.playing ? PrStudioIconKind_Pause : PrStudioIconKind_Play),
+        .icon = PrIconKind(editor.playing ? PrIconKind_Pause : PrIconKind_Play),
         .selected = editor.playing,
     };
     if (prKitActivated(kit, prKitButton(kit, toolbar, play, {
@@ -260,7 +260,7 @@ void buildToolbar(PrKit* kit, PrLayoutNode parent, EditorState& editor) {
             .size = PrKitControlSize_Sm,
     })))
         editor.playing = !editor.playing;
-    if (prKitActivated(kit, prKitButton(kit, toolbar, {.icon = PrStudioIconKind_Stop}, {.size = PrKitControlSize_Sm})))
+    if (prKitActivated(kit, prKitButton(kit, toolbar, {.icon = PrIconKind_Stop}, {.size = PrKitControlSize_Sm})))
         editor.playing = false;
 }
 
@@ -320,7 +320,7 @@ void buildScenePanel(PrKit* kit, PrLayoutNode panel, EditorState& editor) {
     PrKitTextField filter{
         .text = editor.sceneFilter,
         .placeholder = "Filter",
-        .icon = PrStudioIconKind_Search,
+        .icon = PrIconKind_Search,
         .clearable = true,
     };
     PrLayoutNode field = prKitTextField(kit, actions, filter, {.size = PrKitControlSize_Sm});
@@ -328,7 +328,7 @@ void buildScenePanel(PrKit* kit, PrLayoutNode panel, EditorState& editor) {
     if (prKitTextChanged(kit, field, &changed))
         editor.sceneFilter = changed;
     prKitPlace(kit, field, {.flex = PrKitFlex_Fill});
-    PrLayoutNode add = prKitButton(kit, actions, {.icon = PrStudioIconKind_Plus}, kGhostXs);
+    PrLayoutNode add = prKitButton(kit, actions, {.icon = PrIconKind_Plus}, kGhostXs);
     if (prKitActivated(kit, add))
         editor.addEntity();
     prKitTooltip(kit, add, {.text = "Add Entity", .shortcut = "Shift Cmd N"});
@@ -379,18 +379,18 @@ void buildScenePanel(PrKit* kit, PrLayoutNode panel, EditorState& editor) {
 
 struct AssetDef {
     const char* name;
-    PrStudioIconKind icon;
+    PrIconKind icon;
 };
 
 constexpr AssetDef kAssets[] = {
-    {"player_base", PrStudioIconKind_Cube},   {"enemy_grunt", PrStudioIconKind_Cube},
-    {"crate", PrStudioIconKind_Cube},
-    {"barrel", PrStudioIconKind_Cube},        {"env_diffuse", PrStudioIconKind_Image},
-    {"env_normal", PrStudioIconKind_Image},
-    {"water_pbr", PrStudioIconKind_Sphere},   {"footsteps", PrStudioIconKind_Audio},
-    {"controller", PrStudioIconKind_Script},
-    {"enemy_ai", PrStudioIconKind_Script},    {"light_probes", PrStudioIconKind_Light},
-    {"level_01", PrStudioIconKind_Folder},
+    {"player_base", PrIconKind_Cube},   {"enemy_grunt", PrIconKind_Cube},
+    {"crate", PrIconKind_Cube},
+    {"barrel", PrIconKind_Cube},        {"env_diffuse", PrIconKind_Image},
+    {"env_normal", PrIconKind_Image},
+    {"water_pbr", PrIconKind_Sphere},   {"footsteps", PrIconKind_Audio},
+    {"controller", PrIconKind_Script},
+    {"enemy_ai", PrIconKind_Script},    {"light_probes", PrIconKind_Light},
+    {"level_01", PrIconKind_Folder},
 };
 
 void buildProjectPanel(PrKit* kit, PrLayoutNode panel, EditorState& editor) {
@@ -495,11 +495,11 @@ void paintViewport(void* context, PrVec2 size, PrDrawList* list) {
             prDrawListRect(list, PrRect{0, y, size.x, y + 1}, {.color = kGridLine});
     }
     for (const Entity& entity : editor.entities) {
-        if (!drawn(entity) || entity.icon == PrStudioIconKind_Terrain)
+        if (!drawn(entity) || entity.icon == PrIconKind_Terrain)
             continue;
         PrVec2 at = placeOf(entity, size);
         float r = scale * 0.6f;
-        if (entity.icon == PrStudioIconKind_Sphere) {
+        if (entity.icon == PrIconKind_Sphere) {
             solid(editor.renderMode, kWater,
                 [&](PrDrawPaint paint) { prDrawListEllipse(list, at, PrVec2{3 * scale, 2.2f * scale}, 0, paint); });
         } else if (entity.type == "Light") {
@@ -645,13 +645,13 @@ void buildInspector(PrKit* kit, PrLayoutNode panel, EditorState& editor) {
     PrLayoutNode identity = actionBar(kit, panel);
     if (entity != nullptr)
         prKitCheckbox(kit, identity, {.value = &entity->enabled}, {});
-    prKitIcon(kit, identity, {.icon = PrStudioIconKind(entity != nullptr ? entity->icon : PrStudioIconKind_Cube)},
+    prKitIcon(kit, identity, {.icon = PrIconKind(entity != nullptr ? entity->icon : PrIconKind_Cube)},
         {.size = 14, .tone = PrKitTone(entity != nullptr ? PrKitTone_Secondary : PrKitTone_Faint)});
     prKitLabel(kit, identity, {.text = entity != nullptr ? PrStringView(entity->name) : "No selection"}, kBody);
     prKitSpacer(kit, identity, {});
     if (entity != nullptr)
         prKitBadge(kit, identity, {.text = entity->type}, {.variant = PrKitBadgeVariant_Accent});
-    PrStudioIconKind lock = PrStudioIconKind(editor.inspectorLocked ? PrStudioIconKind_Lock : PrStudioIconKind_Unlock);
+    PrIconKind lock = PrIconKind(editor.inspectorLocked ? PrIconKind_Lock : PrIconKind_Unlock);
     if (iconButton(kit, identity, lock, editor.inspectorLocked, kGhostXs)) {
         editor.inspectorLocked = !editor.inspectorLocked;
         editor.lockedEntity = editor.inspectorLocked && entity != nullptr ? entity->id : 0;
@@ -673,7 +673,7 @@ void buildInspector(PrKit* kit, PrLayoutNode panel, EditorState& editor) {
     }
     PrLayoutNode mesh = prKitInspectorGroup(kit, body, {.name = "Mesh Renderer", .open = &editor.openMesh});
     if (mesh != kPrLayoutNodeNone) {
-        PrKitAssetField field{.name = entity->mesh, .icon = PrStudioIconKind_Cube, .kind = kDragAsset};
+        PrKitAssetField field{.name = entity->mesh, .icon = PrIconKind_Cube, .kind = kDragAsset};
         PrLayoutNode asset = prKitAssetField(kit, prKitInspectorRow(kit, mesh, {.label = "Mesh"}, {}), field);
         uint64_t dropped = 0;
         if (prKitDropped(kit, asset, &dropped) && dropped < countOf(kAssets))

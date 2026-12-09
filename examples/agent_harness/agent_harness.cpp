@@ -245,14 +245,14 @@ void buildComposer(Harness& h, PrKit* kit, PrLayoutNode parent) {
     // Return is the composer's, ahead of the text area, which keeps Shift-Return.
     bool send = prUiKeyCaptured(kit->ui, composer, PrAppKey_Enter, 0);
     PrKitButtonStyle ghost{.variant = PrKitButtonVariant_Ghost};
-    prKitButton(kit, composer, {.icon = PrStudioIconKind_Plus}, ghost);
+    prKitButton(kit, composer, {.icon = PrIconKind_Plus}, ghost);
     PrLayoutNode area = prKitTextArea(kit, composer, {.text = h.draft, .placeholder = "Reply", .rows = 2}, {});
     PrKitPlace grow{.flex = PrKitFlex_Grow};
     prKitPlace(kit, area, grow);
     PrStringView text{};
     if (prKitTextChanged(kit, area, &text))
         h.draft = text;
-    send = prKitActivated(kit, prKitButton(kit, composer, {.icon = PrStudioIconKind_ArrowRight}, ghost)) || send;
+    send = prKitActivated(kit, prKitButton(kit, composer, {.icon = PrIconKind_ArrowRight}, ghost)) || send;
     if (send && !h.draft.isEmpty()) {
         h.unsent.push(move(h.draft));
         h.draft.clear();

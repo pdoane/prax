@@ -395,3 +395,42 @@ TEST_CASE("terminal app: each window has its own tabs, zoom applies to every win
     CHECK(prTerminalHasFocus(b.tabs()[0]));
     CHECK(a.shown() == 0);
 }
+
+TEST_CASE("terminal app: a paste of lines asks in a dialog, where Enter pastes, Escape drops, and it asks again") {
+    Window a("cat", {});
+    PrTerminal* terminal = a.tabs()[0];
+    PrTerminalPendingPaste pending{};
+    auto paste = [&](PrStringView text) {
+        a.f.push(PrAppEvent{.kind = PrAppEventKind_Paste, .input = {.text = text}});
+        a.settle();
+        a.settle();
+        REQUIRE(prTerminalPendingPaste(terminal, &pending));
+        // The dialog takes focus from the screen.
+        CHECK_FALSE(prTerminalHasFocus(terminal));
+    };
+
+    paste("one\ntwo\n");
+    a.f.key(PrAppKey_Enter);
+    a.settle();
+    CHECK_FALSE(prTerminalPendingPaste(terminal, &pending));
+    a.frameUntil([&] { return prTerminalHasFocus(terminal); });
+
+    paste("three\nfour");
+    a.f.key(PrAppKey_Escape);
+    a.settle();
+    CHECK_FALSE(prTerminalPendingPaste(terminal, &pending));
+    a.frameUntil([&] { return prTerminalHasFocus(terminal); });
+
+    // A paste that waits in a tab that does not show asks again once the tab shows.
+    paste("five\nsix");
+    a.run("tab.new");
+    CHECK(a.shown() == 1);
+    CHECK(prTerminalPendingPaste(terminal, &pending));
+    a.run("tab.previous");
+    a.settle();
+    CHECK(a.shown() == 0);
+    CHECK_FALSE(prTerminalHasFocus(terminal));
+    a.f.key(PrAppKey_Enter);
+    a.settle();
+    CHECK_FALSE(prTerminalPendingPaste(terminal, &pending));
+}
