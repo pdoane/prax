@@ -11,21 +11,16 @@ namespace pr_impl {
 // The window's client extent in logical pixels.
 PrVec2 win32ExtentOf(Win32Window* window);
 
-// The pacer: each time a frame is requested, it waits for the display's refresh and posts kMessageFrame to the
-// application's message window. Waiting on a thread of its own keeps the message loop free for input, and the message
-// reaches the application also during a modal loop, which dispatches posted messages as the main loop does.
-void win32Pace(void* PR_NULLABLE context);
-
 // Returns true if `window` is one of the application's open windows, and the window of `serial` rather than one that
 // took its memory after it was freed.
 bool win32IsOpen(const Win32App* app, const Win32Window* window, uint64_t serial);
 
-// Runs the frame of each window that requested one when the refresh came, or with `unpaced`, of each window that
-// requested an unpaced frame. A frame may close another of the windows, whose frame then does not run.
-void win32RunRequestedFrames(Win32App* app, bool unpaced = false);
+// Runs the frame of each window that requested one and can run it. A frame may close another of the windows, whose
+// frame then does not run.
+void win32RunRequestedFrames(Win32App* app);
 
-// Returns true if a window of the application requested a frame, or with `unpaced`, an unpaced frame.
-bool win32AnyFrameRequested(const Win32App* app, bool unpaced = false);
+// Returns true if a window of the application requested a frame that can run.
+bool win32AnyFrameRequested(const Win32App* app);
 
 // Brings a window forward, as after a click on the application's icon in the notification area, which allows the
 // process to take the foreground.
@@ -46,9 +41,6 @@ PrAppFrame win32FrameState(PrAppWindow* base);
 
 // Requests a frame of the window at the display's next refresh.
 void win32RequestFrame(PrAppWindow* base);
-
-// Requests a frame of the window as soon as the run loop finds no message waiting (PrAppWindow::requestUnpacedFrameFn).
-void win32RequestUnpacedFrame(PrAppWindow* base);
 
 // Returns the window's state, or sets it.
 PrAppWindowState win32State(const PrAppWindow* base);

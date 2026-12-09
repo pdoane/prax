@@ -1572,16 +1572,10 @@ using namespace pr_impl;
 - (void)requestFrame {
     if (self.record == nullptr || !self.host.running)
         return;
+    // A headless window has no display to pace it. Its frame comes as soon as the run loop takes it, and a swap chain's
+    // wait paces the frames that present.
     if (self.host.headless) {
-        if (self.timer != nil)
-            return;
-        __weak PrAppKitWindow* weak = self;
-        self.timer = [NSTimer timerWithTimeInterval:1.0 / 60.0 repeats:NO block:^(NSTimer*) {
-            PrAppKitWindow* window = weak;
-            window.timer = nil;
-            [window frame];
-        }];
-        [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];
+        [self requestUnpacedFrame];
         return;
     }
     self.frameRequested = YES;
