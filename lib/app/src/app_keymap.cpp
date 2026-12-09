@@ -1,6 +1,6 @@
 // Key bindings: chords bound to the ids of commands, each in a context.
 
-#include "pr/command_keymap.h"
+#include "pr/app_keymap.h"
 
 #include "pr/alloc.h"
 #include "pr/ascii.h"
@@ -16,13 +16,13 @@ namespace {
 // A binding, with copies of its views. Each binding is allocated alone, so that the views of its strings, which may
 // hold their bytes inline, stay valid as the keymap grows.
 struct Binding {
-    PrCommandChord chord;
+    PrAppChord chord;
     PrRawString commandId;
     PrRawString context;
-    PrCommandBindingKind kind;
+    PrAppKeyBindingKind kind;
 };
 
-struct CommandKeymap {
+struct Keymap {
     RawArray<Binding*> bindings;   // in the order that they were made
 };
 
@@ -33,7 +33,7 @@ struct ModifierWord {
 };
 
 constexpr ModifierWord kModifierWords[] = {
-    {"cmd", kPrCommandPrimaryModifier},  {"ctrl", PrAppModifierFlag_Control}, {"alt", PrAppModifierFlag_Alt},
+    {"cmd", kPrAppPrimaryModifier},  {"ctrl", PrAppModifierFlag_Control}, {"alt", PrAppModifierFlag_Alt},
     {"opt", PrAppModifierFlag_Alt},      {"shift", PrAppModifierFlag_Shift},  {"super", PrAppModifierFlag_Super},
 };
 
@@ -101,10 +101,10 @@ void appendKey(PrTextBuffer* out, PrAppKey key) {
 using namespace pr_impl;
 
 // C opaque types
-struct PrCommandKeymap : CommandKeymap {};
+struct PrAppKeymap : Keymap {};
 
-bool prCommandChordParse(PrStringView text, PrCommandChord* out) {
-    PrCommandChord chord{};
+bool prAppChordParse(PrStringView text, PrAppChord* out) {
+    PrAppChord chord{};
     size_t at = 0;
     bool keyed = false;
     while (at < text.size) {
@@ -140,7 +140,7 @@ bool prCommandChordParse(PrStringView text, PrCommandChord* out) {
     return true;
 }
 
-PrRawString prCommandChordText(PrCommandChord chord) {
+PrRawString prAppChordText(PrAppChord chord) {
     PrTextBuffer text{};
 #if defined(__APPLE__)
     // Apple's menus show the modifiers as symbols, in the order Control, Option, Shift, Command.
@@ -170,11 +170,11 @@ PrRawString prCommandChordText(PrCommandChord chord) {
     return string;
 }
 
-PrCommandKeymap* prCommandKeymapCreate(void) {
-    return allocZeroed<PrCommandKeymap>();
+PrAppKeymap* prAppKeymapCreate(void) {
+    return allocZeroed<PrAppKeymap>();
 }
 
-void prCommandKeymapDestroy(PrCommandKeymap* PR_NULLABLE keymap) {
+void prAppKeymapDestroy(PrAppKeymap* PR_NULLABLE keymap) {
     if (keymap == nullptr)
         return;
     for (uint32_t i = 0; i < keymap->bindings.count; ++i) {
@@ -187,8 +187,8 @@ void prCommandKeymapDestroy(PrCommandKeymap* PR_NULLABLE keymap) {
     prMemoryFree(keymap);
 }
 
-void prCommandKeymapBind(PrCommandKeymap* keymap, PrCommandChord chord, PrStringView commandId, PrStringView context,
-        PrCommandBindingKind kind) {
+void prAppKeymapBind(PrAppKeymap* keymap, PrAppChord chord, PrStringView commandId, PrStringView context,
+        PrAppKeyBindingKind kind) {
     PR_ASSERT(chord.key != PrAppKey_Unknown && commandId.size != 0);
     for (uint32_t i = 0; i < keymap->bindings.count; ++i) {
         Binding* binding = keymap->bindings.data[i];
@@ -207,20 +207,20 @@ void prCommandKeymapBind(PrCommandKeymap* keymap, PrCommandChord chord, PrString
     keymap->bindings.push(binding);
 }
 
-uint32_t prCommandKeymapCount(const PrCommandKeymap* keymap) {
+uint32_t prAppKeymapCount(const PrAppKeymap* keymap) {
     return keymap->bindings.count;
 }
 
-PrCommandBinding prCommandKeymapBinding(const PrCommandKeymap* keymap, uint32_t index) {
+PrAppKeyBinding prAppKeymapBinding(const PrAppKeymap* keymap, uint32_t index) {
     PR_ASSERT(index < keymap->bindings.count);
     const Binding& binding = *keymap->bindings.data[index];
-    return PrCommandBinding{
+    return PrAppKeyBinding{
         binding.chord, prRawStringView(&binding.commandId), prRawStringView(&binding.context),
         binding.kind,
     };
 }
 
-bool prCommandKeymapChord(const PrCommandKeymap* keymap, PrStringView commandId, PrCommandChord* out) {
+bool prAppKeymapChord(const PrAppKeymap* keymap, PrStringView commandId, PrAppChord* out) {
     for (uint32_t i = 0; i < keymap->bindings.count; ++i) {
         const Binding& binding = *keymap->bindings.data[i];
         if (prRawStringView(&binding.commandId) == commandId) {
@@ -231,7 +231,7 @@ bool prCommandKeymapChord(const PrCommandKeymap* keymap, PrStringView commandId,
     return false;
 }
 
-PrStringView prCommandKeymapCommand(const PrCommandKeymap* keymap, PrCommandChord chord, PrStringView context) {
+PrStringView prAppKeymapCommand(const PrAppKeymap* keymap, PrAppChord chord, PrStringView context) {
     for (uint32_t i = 0; i < keymap->bindings.count; ++i) {
         const Binding& binding = *keymap->bindings.data[i];
         if (binding.chord.key == chord.key && binding.chord.modifiers == chord.modifiers &&

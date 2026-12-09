@@ -2,19 +2,12 @@
 
 #include "pr/kit_command.h"
 
-#include "pr/command_ui.h"
 #include "pr/hash.h"
+#include "pr/ui_command.h"
 
 namespace pr_impl {
 
 namespace {
-
-// Runs a command that an entry point reached, if it is enabled.
-void runFromEntryPoint(const PrCommandRegistry* registry, PrCommandIndex index) {
-    if ((prCommandRegistryState(registry, index) & PrCommandStateFlag_Disabled) != 0)
-        return;
-    prCommandRegistryRun(registry, prCommandRegistryCommand(registry, index).id, nullptr, nullptr);
-}
 
 // Returns true if an entry point may offer the command. The command must exist and take no required parameter.
 bool isOffered(const PrCommandRegistry* registry, PrCommandIndex index) {
@@ -22,9 +15,9 @@ bool isOffered(const PrCommandRegistry* registry, PrCommandIndex index) {
 }
 
 // Returns the text that an entry point shows for the chord of `commandId`, or the null string if nothing binds it.
-PrRawString shortcutOf(const PrCommandKeymap* keymap, PrStringView commandId) {
-    PrCommandChord chord{};
-    return prCommandKeymapChord(keymap, commandId, &chord) ? prCommandChordText(chord) : prRawStringNull();
+PrRawString shortcutOf(const PrAppKeymap* keymap, PrStringView commandId) {
+    PrAppChord chord{};
+    return prAppKeymapChord(keymap, commandId, &chord) ? prAppChordText(chord) : prRawStringNull();
 }
 
 // Returns true if the palette lists the command at `index` for `query`.
@@ -40,8 +33,8 @@ bool isListed(const PrCommandRegistry* registry, PrCommandIndex index, PrStringV
 
 using namespace pr_impl;
 
-PrLayoutNode prKitRegistryMenuItem(PrKit* kit, PrLayoutNode menu, const PrCommandRegistry* registry,
-        const PrCommandKeymap* keymap, PrStringView commandId, PrKitMenuItemStyle style) {
+PrLayoutNode prKitRegistryMenuItem(PrKit* kit, PrLayoutNode menu, PrCommandRegistry* registry,
+        const PrAppKeymap* keymap, PrStringView commandId, PrKitMenuItemStyle style) {
     PrCommandIndex index = prCommandRegistryFind(registry, commandId);
     if (index == kPrCommandMissing)
         return kPrLayoutNodeNone;
@@ -57,12 +50,12 @@ PrLayoutNode prKitRegistryMenuItem(PrKit* kit, PrLayoutNode menu, const PrComman
     PrLayoutNode node = prKitMenuItem(kit, menu, item, style);
     prRawStringReset(&shortcut);
     if (prKitActivated(kit, node))
-        runFromEntryPoint(registry, index);
+        prCommandRegistryRunDirect(registry, prCommandRegistryCommand(registry, index).id);
     return node;
 }
 
-PrLayoutNode prKitRegistryButton(PrKit* kit, PrLayoutNode parent, const PrCommandRegistry* registry,
-        const PrCommandKeymap* keymap, PrStringView commandId, PrKitButton button, PrKitButtonStyle style) {
+PrLayoutNode prKitRegistryButton(PrKit* kit, PrLayoutNode parent, PrCommandRegistry* registry,
+        const PrAppKeymap* keymap, PrStringView commandId, PrKitButton button, PrKitButtonStyle style) {
     PrCommandIndex index = prCommandRegistryFind(registry, commandId);
     if (index == kPrCommandMissing)
         return kPrLayoutNodeNone;
@@ -72,12 +65,12 @@ PrLayoutNode prKitRegistryButton(PrKit* kit, PrLayoutNode parent, const PrComman
     PrLayoutNode node = prKitButton(kit, parent, button, style);
     prKitRegistryTooltip(kit, node, registry, keymap, commandId);
     if (prKitActivated(kit, node))
-        runFromEntryPoint(registry, index);
+        prCommandRegistryRunDirect(registry, prCommandRegistryCommand(registry, index).id);
     return node;
 }
 
-PrLayoutNode prKitRegistryTooltip(PrKit* kit, PrLayoutNode anchor, const PrCommandRegistry* registry,
-        const PrCommandKeymap* keymap, PrStringView commandId) {
+PrLayoutNode prKitRegistryTooltip(PrKit* kit, PrLayoutNode anchor, PrCommandRegistry* registry,
+        const PrAppKeymap* keymap, PrStringView commandId) {
     PrCommandIndex index = prCommandRegistryFind(registry, commandId);
     if (index == kPrCommandMissing)
         return kPrLayoutNodeNone;
@@ -91,8 +84,8 @@ PrLayoutNode prKitRegistryTooltip(PrKit* kit, PrLayoutNode anchor, const PrComma
     return node;
 }
 
-PrLayoutNode prKitRegistryPalette(PrKit* kit, PrLayoutNode trigger, const PrCommandRegistry* registry,
-        const PrCommandKeymap* keymap, PrStringView query) {
+PrLayoutNode prKitRegistryPalette(PrKit* kit, PrLayoutNode trigger, PrCommandRegistry* registry,
+        const PrAppKeymap* keymap, PrStringView query) {
     uint32_t count = 0;
     for (PrCommandIndex i = 0; i < prCommandRegistryCount(registry); ++i)
         count += isListed(registry, i, query) ? 1 : 0;
@@ -121,6 +114,6 @@ PrLayoutNode prKitRegistryPalette(PrKit* kit, PrLayoutNode trigger, const PrComm
     }
     prKitCommandPaletteFooter(kit, list);
     if (chosen != kPrCommandMissing)
-        runFromEntryPoint(registry, chosen);
+        prCommandRegistryRunDirect(registry, prCommandRegistryCommand(registry, chosen).id);
     return list;
 }

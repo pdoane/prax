@@ -8,6 +8,7 @@
 #include "pr/app_display.h"
 #include "pr/app_event.h"
 #include "pr/app_input.h"
+#include "pr/app_keymap.h"
 #include "pr/app_menu.h"
 #include "pr/app_shell.h"
 #include "pr/app_user_preferences.h"

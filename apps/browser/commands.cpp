@@ -3,9 +3,9 @@
 
 #include "apps/browser/commands.h"
 
+#include "pr/app_keymap.h"
 #include "pr/assert.h"
 #include "pr/command.h"
-#include "pr/command_keymap.h"
 #include "pr/count_of.h"
 #include "pr/print.h"
 #include "pr/string.h"
@@ -408,7 +408,7 @@ PrCommandIndex indexOf(const Browser& b, PrStringView id) {
 
 void commandsCreate(Browser& b) {
     b.commands = prCommandRegistryCreate();
-    b.keymap = prCommandKeymapCreate();
+    b.keymap = prAppKeymapCreate();
     b.commandContexts.resize(countOf(kSpecs));
     for (uint32_t i = 0; i < countOf(kSpecs); ++i) {
         const CommandSpec& spec = kSpecs[i];
@@ -418,7 +418,7 @@ void commandsCreate(Browser& b) {
             .title = spec.title,
             .category = spec.category,
             .flags = spec.flags,
-            .run = [](void* PR_NULLABLE context, const PrCommandArgs*) {
+            .run = [](void* PR_NULLABLE context, PrCommandCall*) {
                 CommandContext& c = *static_cast<CommandContext*>(context);
                 c.spec->run(*c.browser);
                 browserWantFrame(*c.browser, frameCauseBit(FrameCause_Chrome));
@@ -433,18 +433,18 @@ void commandsCreate(Browser& b) {
         }
         prCommandRegistryAdd(b.commands, &desc);
         for (const char* text : spec.chords) {
-            PrCommandChord chord{};
+            PrAppChord chord{};
             if (text == nullptr)
                 break;
-            if (!prCommandChordParse(text, &chord))
+            if (!prAppChordParse(text, &chord))
                 PR_FATAL("a chord of the browser's commands does not parse");
-            prCommandKeymapBind(b.keymap, chord, spec.id, "", PrCommandBindingKind_Normal);
+            prAppKeymapBind(b.keymap, chord, spec.id, "", PrAppKeyBindingKind_Normal);
         }
     }
 }
 
 void commandsDestroy(Browser& b) {
-    prCommandKeymapDestroy(b.keymap);
+    prAppKeymapDestroy(b.keymap);
     prCommandRegistryDestroy(b.commands);
     b.keymap = nullptr;
     b.commands = nullptr;
@@ -452,7 +452,7 @@ void commandsDestroy(Browser& b) {
 }
 
 void commandRun(Browser& b, PrStringView id) {
-    prCommandRegistryRun(b.commands, id, nullptr, nullptr);
+    prCommandRegistryRunDirect(b.commands, id);
 }
 
 PrStringView commandTitle(const Browser& b, PrStringView id) {
@@ -460,15 +460,15 @@ PrStringView commandTitle(const Browser& b, PrStringView id) {
 }
 
 String commandShortcut(const Browser& b, PrStringView id) {
-    PrCommandChord chord{};
-    if (!prCommandKeymapChord(b.keymap, id, &chord))
+    PrAppChord chord{};
+    if (!prAppKeymapChord(b.keymap, id, &chord))
         return String();
-    return String::adopt(prCommandChordText(chord));
+    return String::adopt(prAppChordText(chord));
 }
 
 bool commandsRunChord(Browser& b, const PrAppEvent& event) {
     PrAppModifierFlags modifiers = PrAppModifierFlags(event.modifiers & ~PrAppModifierFlag_CapsLock);
-    PrStringView id = prCommandKeymapCommand(b.keymap, PrCommandChord{event.keyboard.key, modifiers}, "");
+    PrStringView id = prAppKeymapCommand(b.keymap, PrAppChord{event.keyboard.key, modifiers}, "");
     if (id.data == nullptr)
         return false;
     commandRun(b, id);

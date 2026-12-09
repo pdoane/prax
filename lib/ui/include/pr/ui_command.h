@@ -1,16 +1,15 @@
-// Commands in a lib/ui interface: scopes, which put key bindings on the nodes of a tree, and the query match that a
-// command palette filters commands by.
+// Commands in a lib/ui interface: scopes, which put a keymap's bindings on the nodes of a tree.
 //
 // A scope runs a command by its id, through its registry, so a command behaves the same from every entry point. A scope
 // runs only commands that take no required parameter (prCommandRegistryIsDirect). A disabled command does not run. A
-// command runs during the build of the round whose input asked for it. Studio Kit's menu items, buttons and command
-// palette run commands the same way (pr/kit_command.h).
+// command runs during the build of the round whose input asked for it. A component library's menu items, buttons and
+// command palette run commands the same way.
 
 #pragma once
 
+#include "pr/app_keymap.h"
 #include "pr/base.h"
 #include "pr/command.h"
-#include "pr/command_keymap.h"
 #include "pr/string_view.h"
 #include "pr/ui.h"
 
@@ -32,12 +31,7 @@ extern "C" {
 //
 // A press inside the node that lands on nothing focusable focuses the node (PrUiFlag_PressFocus). The node's bindings
 // then take the keys while the user works in that region.
-void prCommandScope(PrUi* ui, PrLayoutNode node, const PrCommandRegistry* registry, const PrCommandKeymap* keymap,
-    PrStringView context);
-
-// Returns true if `title` and `category` match `query`. They match if each word of the query appears in one of them, in
-// any case. An empty query matches every command.
-bool prCommandMatches(PrStringView query, PrStringView title, PrStringView category);
+void prUiCommandScope(PrUi* ui, PrLayoutNode node, PrCommandRegistry* registry, const PrAppKeymap* keymap, PrStringView context);
 
 #if defined(__cplusplus)
 }

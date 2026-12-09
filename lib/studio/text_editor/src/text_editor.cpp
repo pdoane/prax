@@ -295,7 +295,7 @@ struct TextEditor {
     PrProcessLauncher* PR_NULLABLE launcher;
     PrSyntaxRegistry* PR_NULLABLE languages;
     PrCommandRegistry* commands;
-    PrCommandKeymap* keymap;
+    PrAppKeymap* keymap;
     PrTextEditorOptions options;
 
     RawArray<TextEditorDocument*> documents;
@@ -1288,9 +1288,9 @@ void addCommand(TextEditor* editor, const char* id, const char* title, const cha
         PrCommandRunFn run, void* context, PrCommandStateFn PR_NULLABLE state = nullptr) {
     PrCommandDesc desc{.id = id, .title = title, .category = "Editor", .run = run, .state = state, .context = context};
     prCommandRegistryAdd(editor->commands, &desc);
-    PrCommandChord parsed{};
-    if (chord != nullptr && prCommandChordParse(chord, &parsed))
-        prCommandKeymapBind(editor->keymap, parsed, id, "", PrCommandBindingKind_Normal);
+    PrAppChord parsed{};
+    if (chord != nullptr && prAppChordParse(chord, &parsed))
+        prAppKeymapBind(editor->keymap, parsed, id, "", PrAppKeyBindingKind_Normal);
 }
 
 PrCommandStateFlags needsDocument(void* PR_NULLABLE context) {
@@ -1304,50 +1304,49 @@ PrCommandStateFlags needsServer(void* PR_NULLABLE context) {
 void registerCommands(TextEditor* e) {
     for (uint32_t i = 0; i < countOf(kKeyCommands); ++i) {
         e->keyContexts[i] = ChoiceContext{e, i};
-        addCommand(e, kKeyCommands[i].id, kKeyCommands[i].title, kKeyCommands[i].chord,
-            [](void* c, const PrCommandArgs*) {
-                ChoiceContext& key = *static_cast<ChoiceContext*>(c);
-                if (key.editor->shown != nullptr) {
-                    const KeyCommand& command = kKeyCommands[key.index];
-                    prTextViewRun(key.editor->shown->view, command.command, command.kind);
-                }
-            }, &e->keyContexts[i], needsDocument);
+        addCommand(e, kKeyCommands[i].id, kKeyCommands[i].title, kKeyCommands[i].chord, [](void* c, PrCommandCall*) {
+            ChoiceContext& key = *static_cast<ChoiceContext*>(c);
+            if (key.editor->shown != nullptr) {
+                const KeyCommand& command = kKeyCommands[key.index];
+                prTextViewRun(key.editor->shown->view, command.command, command.kind);
+            }
+        }, &e->keyContexts[i], needsDocument);
     }
-    addCommand(e, "cursor.pageUp", "Page Up", "PageUp", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "cursor.pageUp", "Page Up", "PageUp", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
             prTextViewRunPage(editorOf(c).shown->view, PrTextViewPage_Up, PrTextEditSelectionMove_Collapse);
     }, e, needsDocument);
-    addCommand(e, "cursor.pageDown", "Page Down", "PageDown", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "cursor.pageDown", "Page Down", "PageDown", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
             prTextViewRunPage(editorOf(c).shown->view, PrTextViewPage_Down, PrTextEditSelectionMove_Collapse);
     }, e, needsDocument);
-    addCommand(e, "select.pageUp", "Select Page Up", "Shift PageUp", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "select.pageUp", "Select Page Up", "Shift PageUp", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
             prTextViewRunPage(editorOf(c).shown->view, PrTextViewPage_Up, PrTextEditSelectionMove_Extend);
     }, e, needsDocument);
-    addCommand(e, "select.pageDown", "Select Page Down", "Shift PageDown", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "select.pageDown", "Select Page Down", "Shift PageDown", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
             prTextViewRunPage(editorOf(c).shown->view, PrTextViewPage_Down, PrTextEditSelectionMove_Extend);
     }, e, needsDocument);
-    addCommand(e, "cursor.addBelow", "Add Cursor Below", "Cmd Alt Down", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "cursor.addBelow", "Add Cursor Below", "Cmd Alt Down", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
             prTextViewAddCaretOnLine(editorOf(c).shown->view, PrTextEditLineStep_Next);
     }, e, needsDocument);
-    addCommand(e, "cursor.addAbove", "Add Cursor Above", "Cmd Alt Up", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "cursor.addAbove", "Add Cursor Above", "Cmd Alt Up", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
             prTextViewAddCaretOnLine(editorOf(c).shown->view, PrTextEditLineStep_Previous);
     }, e, needsDocument);
-    addCommand(e, "cursor.single", "Keep Primary Cursor", "Escape", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "cursor.single", "Keep Primary Cursor", "Escape", [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
         editor.hoverDocument = nullptr;
         if (editor.shown != nullptr)
             prTextViewKeepPrimary(editor.shown->view);
     }, e, needsDocument);
-    addCommand(e, "edit.tab", "Insert Tab", "Tab", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "edit.tab", "Insert Tab", "Tab", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
             prTextViewInsert(editorOf(c).shown->view, "\t", PrTextEditMerge_Typing);
     }, e, needsDocument);
-    addCommand(e, "edit.undo", "Undo", "Cmd Z", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "edit.undo", "Undo", "Cmd Z", [](void* c, PrCommandCall*) {
         TextEditorDocument* document = editorOf(c).shown;
         if (document != nullptr && prTextEditHistoryUndo(document->history, prTextViewEdit(document->view)))
             prTextViewReveal(document->view);
@@ -1355,7 +1354,7 @@ void registerCommands(TextEditor* e) {
         TextEditorDocument* document = editorOf(c).shown;
         return document != nullptr && prTextEditHistoryCanUndo(document->history) ? 0 : PrCommandStateFlag_Disabled;
     });
-    addCommand(e, "edit.redo", "Redo", "Cmd Shift Z", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "edit.redo", "Redo", "Cmd Shift Z", [](void* c, PrCommandCall*) {
         TextEditorDocument* document = editorOf(c).shown;
         if (document != nullptr && prTextEditHistoryRedo(document->history, prTextViewEdit(document->view)))
             prTextViewReveal(document->view);
@@ -1363,7 +1362,7 @@ void registerCommands(TextEditor* e) {
         TextEditorDocument* document = editorOf(c).shown;
         return document != nullptr && prTextEditHistoryCanRedo(document->history) ? 0 : PrCommandStateFlag_Disabled;
     });
-    addCommand(e, "edit.copy", "Copy", "Cmd C", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "edit.copy", "Copy", "Cmd C", [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
         if (editor.shown == nullptr)
             return;
@@ -1372,7 +1371,7 @@ void registerCommands(TextEditor* e) {
             prAppDataWriteText(editor.app, kPrAppDataSourceClipboard, prRawStringView(&text));
         prRawStringReset(&text);
     }, e, needsDocument);
-    addCommand(e, "edit.cut", "Cut", "Cmd X", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "edit.cut", "Cut", "Cmd X", [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
         if (editor.shown == nullptr)
             return;
@@ -1382,12 +1381,12 @@ void registerCommands(TextEditor* e) {
         prRawStringReset(&text);
         prTextViewEraseSelection(editor.shown->view);
     }, e, needsDocument);
-    addCommand(e, "edit.paste", "Paste", "Cmd V", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "edit.paste", "Paste", "Cmd V", [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
         if (editor.port != kPrLayoutNodeNone)
             prUiPaste(editor.ui, editor.port);
     }, e, needsDocument);
-    addCommand(e, "file.save", "Save", "Cmd S", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "file.save", "Save", "Cmd S", [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
         if (editor.shown == nullptr)
             return;
@@ -1399,13 +1398,13 @@ void registerCommands(TextEditor* e) {
         bool savable = document != nullptr && !prRawStringIsEmpty(&document->path) && !document->loading;
         return savable ? 0 : PrCommandStateFlag_Disabled;
     });
-    addCommand(e, "view.toggleWrap", "Word Wrap", "Alt Z", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "view.toggleWrap", "Word Wrap", "Alt Z", [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
         editor.options.wrap = !editor.options.wrap;
         if (editor.shown != nullptr)
             prTextViewReveal(editor.shown->view);
     }, e, [](void* c) -> PrCommandStateFlags { return editorOf(c).options.wrap ? PrCommandStateFlag_Checked : 0; });
-    addCommand(e, "view.lineNumbers", "Line Numbers", nullptr, [](void* c, const PrCommandArgs*) {
+    addCommand(e, "view.lineNumbers", "Line Numbers", nullptr, [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
         editor.options.lineNumbers = !editor.options.lineNumbers;
     }, e, [](void* c) -> PrCommandStateFlags {
@@ -1413,7 +1412,7 @@ void registerCommands(TextEditor* e) {
     });
     for (uint32_t i = 0; i < countOf(kDirections); ++i) {
         e->directionContexts[i] = ChoiceContext{e, i};
-        addCommand(e, kDirections[i].id, kDirections[i].title, nullptr, [](void* c, const PrCommandArgs*) {
+        addCommand(e, kDirections[i].id, kDirections[i].title, nullptr, [](void* c, PrCommandCall*) {
             ChoiceContext& choice = *static_cast<ChoiceContext*>(c);
             choice.editor->options.direction = kDirections[choice.index].direction;
             if (choice.editor->shown != nullptr)
@@ -1426,7 +1425,7 @@ void registerCommands(TextEditor* e) {
     }
     for (uint32_t i = 0; i < countOf(kWritingModes); ++i) {
         e->writingModeContexts[i] = ChoiceContext{e, i};
-        addCommand(e, kWritingModes[i].id, kWritingModes[i].title, nullptr, [](void* c, const PrCommandArgs*) {
+        addCommand(e, kWritingModes[i].id, kWritingModes[i].title, nullptr, [](void* c, PrCommandCall*) {
             ChoiceContext& choice = *static_cast<ChoiceContext*>(c);
             choice.editor->options.writingMode = kWritingModes[choice.index].mode;
             if (choice.editor->shown != nullptr)
@@ -1437,7 +1436,7 @@ void registerCommands(TextEditor* e) {
             return chosen ? PrCommandStateFlag_Checked : 0;
         });
     }
-    addCommand(e, "language.hover", "Show Hover", "Cmd I", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "language.hover", "Show Hover", "Cmd I", [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
         TextEditorDocument* document = servedDocument(&editor);
         if (document == nullptr)
@@ -1448,7 +1447,7 @@ void registerCommands(TextEditor* e) {
         prRawStringReplace(&editor.hoverText, "");
         editor.hoverRequest = prLspDocumentHover(document->lsp, editor.hoverOffset, hoverAnswered, &editor);
     }, e, needsServer);
-    addCommand(e, "language.definition", "Go to Definition", "F12", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "language.definition", "Go to Definition", "F12", [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
         TextEditorDocument* document = servedDocument(&editor);
         if (document == nullptr)
@@ -1456,18 +1455,18 @@ void registerCommands(TextEditor* e) {
         editor.definitionDocument = document;
         editor.definitionRequest = prLspDocumentDefinition(document->lsp, caretOf(document), definitionAnswered, &editor);
     }, e, needsServer);
-    addCommand(e, "language.nextProblem", "Next Problem", "F8", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "language.nextProblem", "Next Problem", "F8", [](void* c, PrCommandCall*) {
         stepDiagnostic(&editorOf(c), true);
     }, e, needsDocument);
-    addCommand(e, "language.previousProblem", "Previous Problem", "Shift F8", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "language.previousProblem", "Previous Problem", "Shift F8", [](void* c, PrCommandCall*) {
         stepDiagnostic(&editorOf(c), false);
     }, e, needsDocument);
-    addCommand(e, "debug.toggleBreakpoint", "Toggle Breakpoint", "F9", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "debug.toggleBreakpoint", "Toggle Breakpoint", "F9", [](void* c, PrCommandCall*) {
         TextEditorDocument* document = editorOf(c).shown;
         if (document != nullptr)
             toggleBreakpoint(document, prTextEditBufferPointFromOffset(document->buffer, caretOf(document)).line);
     }, e, needsDocument);
-    addCommand(e, "debug.continue", "Start or Continue Debugging", "F5", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "debug.continue", "Start or Continue Debugging", "F5", [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
         if (editor.debug != nullptr && textEditorDebugState(editor.debug) == PrTextEditorDebugState_Stopped)
             prDapClientStep(editor.debug->client, prDapClientStoppedThread(editor.debug->client), PrDapStep_Continue);
@@ -1489,7 +1488,7 @@ void registerCommands(TextEditor* e) {
     };
     for (uint32_t i = 0; i < countOf(kSteps); ++i) {
         e->stepContexts[i] = ChoiceContext{e, i};
-        addCommand(e, kSteps[i].id, kSteps[i].title, kSteps[i].chord, [](void* c, const PrCommandArgs*) {
+        addCommand(e, kSteps[i].id, kSteps[i].title, kSteps[i].chord, [](void* c, PrCommandCall*) {
             ChoiceContext& choice = *static_cast<ChoiceContext*>(c);
             TextEditorDebugSession* session = choice.editor->debug;
             if (session != nullptr && textEditorDebugState(session) == PrTextEditorDebugState_Stopped)
@@ -1500,12 +1499,12 @@ void registerCommands(TextEditor* e) {
             return stopped ? 0 : PrCommandStateFlag_Disabled;
         });
     }
-    addCommand(e, "debug.stop", "Stop Debugging", "Shift F5", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "debug.stop", "Stop Debugging", "Shift F5", [](void* c, PrCommandCall*) {
         stopDebugging(&editorOf(c));
     }, e, [](void* c) -> PrCommandStateFlags {
         return editorOf(c).debug != nullptr ? 0 : PrCommandStateFlag_Disabled;
     });
-    addCommand(e, "diff.compareSaved", "Compare with Saved", nullptr, [](void* c, const PrCommandArgs*) {
+    addCommand(e, "diff.compareSaved", "Compare with Saved", nullptr, [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
         TextEditorDocument* young = editor.shown;
         if (young == nullptr || prRawStringIsEmpty(&young->path) || young->loading)
@@ -1538,29 +1537,29 @@ void registerCommands(TextEditor* e) {
         bool comparable = document != nullptr && !prRawStringIsEmpty(&document->path) && !document->loading;
         return comparable ? 0 : PrCommandStateFlag_Disabled;
     });
-    addCommand(e, "diff.close", "Close Comparison", nullptr, [](void* c, const PrCommandArgs*) {
+    addCommand(e, "diff.close", "Close Comparison", nullptr, [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
         if (editor.diff != nullptr)
             prTextEditorDiffDestroy(editor.diff->handle);
     }, e, [](void* c) -> PrCommandStateFlags {
         return editorOf(c).diff != nullptr ? 0 : PrCommandStateFlag_Disabled;
     });
-    addCommand(e, "diff.nextChange", "Next Change", "F7", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "diff.nextChange", "Next Change", "F7", [](void* c, PrCommandCall*) {
         stepChange(&editorOf(c), true);
     }, e, [](void* c) -> PrCommandStateFlags {
         return editorOf(c).diff != nullptr ? 0 : PrCommandStateFlag_Disabled;
     });
-    addCommand(e, "diff.previousChange", "Previous Change", "Shift F7", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "diff.previousChange", "Previous Change", "Shift F7", [](void* c, PrCommandCall*) {
         stepChange(&editorOf(c), false);
     }, e, [](void* c) -> PrCommandStateFlags {
         return editorOf(c).diff != nullptr ? 0 : PrCommandStateFlag_Disabled;
     });
-    addCommand(e, "diff.toggleSync", "Sync Lines", nullptr, [](void* c, const PrCommandArgs*) {
+    addCommand(e, "diff.toggleSync", "Sync Lines", nullptr, [](void* c, PrCommandCall*) {
         toggleSync(&editorOf(c));
     }, e, [](void* c) -> PrCommandStateFlags {
         return editorOf(c).diff != nullptr ? 0 : PrCommandStateFlag_Disabled;
     });
-    addCommand(e, "diff.clearSyncs", "Remove Sync Points", nullptr, [](void* c, const PrCommandArgs*) {
+    addCommand(e, "diff.clearSyncs", "Remove Sync Points", nullptr, [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
         if (editor.diff != nullptr)
             clearSyncs(editor.diff);
@@ -1587,7 +1586,7 @@ void registerCommands(TextEditor* e) {
     };
     for (uint32_t i = 0; i < countOf(kResolves); ++i) {
         e->resolveContexts[i] = ChoiceContext{e, i};
-        addCommand(e, kResolves[i].id, kResolves[i].title, kResolves[i].chord, [](void* c, const PrCommandArgs*) {
+        addCommand(e, kResolves[i].id, kResolves[i].title, kResolves[i].chord, [](void* c, PrCommandCall*) {
             ChoiceContext& choice = *static_cast<ChoiceContext*>(c);
             resolveConflict(choice.editor, kResolves[choice.index].choice);
         }, &e->resolveContexts[i], merging);
@@ -1596,13 +1595,13 @@ void registerCommands(TextEditor* e) {
         const TextEditorDiff* diff = editorOf(c).diff;
         return diff != nullptr && diff->model.kind == TextEditorDiffKind_Merge ? 0 : PrCommandStateFlag_Disabled;
     };
-    addCommand(e, "merge.nextConflict", "Next Conflict", "F8", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "merge.nextConflict", "Next Conflict", "F8", [](void* c, PrCommandCall*) {
         stepConflict(&editorOf(c), true);
     }, e, isMerge);
-    addCommand(e, "merge.previousConflict", "Previous Conflict", "Shift F8", [](void* c, const PrCommandArgs*) {
+    addCommand(e, "merge.previousConflict", "Previous Conflict", "Shift F8", [](void* c, PrCommandCall*) {
         stepConflict(&editorOf(c), false);
     }, e, isMerge);
-    addCommand(e, "merge.toggleBase", "Show Base", nullptr, [](void* c, const PrCommandArgs*) {
+    addCommand(e, "merge.toggleBase", "Show Base", nullptr, [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
         if (editor.diff != nullptr)
             prTextEditorDiffSetBaseShown(editor.diff->handle, !editor.diff->baseShown);

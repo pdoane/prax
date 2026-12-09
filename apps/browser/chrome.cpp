@@ -9,9 +9,8 @@
 
 #include "apps/browser/chrome.h"
 
+#include "pr/app_keymap.h"
 #include "pr/array.h"
-#include "pr/command_keymap.h"
-#include "pr/command_ui.h"
 #include "pr/date_time.h"
 #include "pr/float.h"
 #include "pr/hash.h"
@@ -31,6 +30,7 @@
 #include "pr/string_ops.h"
 #include "pr/time.h"
 #include "pr/time_zone.h"
+#include "pr/ui_command.h"
 #include "pr/utf8.h"
 
 #include "apps/browser/address.h"
@@ -48,7 +48,7 @@ namespace {
 // Constants
 
 // The platform's primary modifier, which opens a link of the chrome in a new tab.
-constexpr PrAppModifierFlags kCommand = kPrCommandPrimaryModifier;
+constexpr PrAppModifierFlags kCommand = kPrAppPrimaryModifier;
 
 // The most suggestions that the address bar lists, the most recent pages that the start page lists, and the most visits
 // that the history page lists, past which a search finds the rest.
@@ -653,7 +653,7 @@ void chromeBuild(Browser& b) {
     }
     PrKitWindow window{.safeArea = b.safeArea, .backdrop = b.backdrop};
     PrLayoutNode root = prKitWindow(b.kit, &window).content;
-    prCommandScope(b.ui, root, b.commands, b.keymap, "");
+    prUiCommandScope(b.ui, root, b.commands, b.keymap, "");
     buildTabs(b, root);
     Tab& tab = *browserActiveTab(b);
     buildToolbar(b, root, tab);

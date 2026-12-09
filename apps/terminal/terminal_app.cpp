@@ -2,7 +2,6 @@
 
 #include "apps/terminal/terminal_app.h"
 
-#include "pr/command_ui.h"
 #include "pr/count_of.h"
 #include "pr/float.h"
 #include "pr/hash.h"
@@ -11,6 +10,7 @@
 #include "pr/layout_tree.h"
 #include "pr/print.h"
 #include "pr/process_select.h"
+#include "pr/ui_command.h"
 
 namespace terminal {
 
@@ -48,9 +48,9 @@ const PrFontFamily kMono{.generic = PrFontGeneric_Monospace};
 // Binds `chord` to the command `id` of the window, if `chord` is not empty. The binding is an override, because the
 // terminal binds every chord that it can send to its program.
 void bindChord(TerminalWindow& w, const char* id, const char* chord) {
-    PrCommandChord parsed{};
-    if (chord[0] != 0 && prCommandChordParse(chord, &parsed))
-        prCommandKeymapBind(w.keymap, parsed, id, "", PrCommandBindingKind_Override);
+    PrAppChord parsed{};
+    if (chord[0] != 0 && prAppChordParse(chord, &parsed))
+        prAppKeymapBind(w.keymap, parsed, id, "", PrAppKeyBindingKind_Override);
 }
 
 // Adds a command of the window, bound to `chord` if it is not empty (bindChord).
@@ -181,39 +181,39 @@ void openWindow(TerminalApp& app, TerminalWindow& w) {
     app.windows.push(&w);
     w.tabs = prKitTabsCreate();
     w.commands = prCommandRegistryCreate();
-    w.keymap = prCommandKeymapCreate();
-    addCommand(w, "tab.new", "New Tab", kNewTab, [](void* c, const PrCommandArgs*) { openTab(windowOf(c)); });
-    addCommand(w, "tab.close", "Close Tab", kCloseTab, [](void* c, const PrCommandArgs*) {
+    w.keymap = prAppKeymapCreate();
+    addCommand(w, "tab.new", "New Tab", kNewTab, [](void* c, PrCommandCall*) { openTab(windowOf(c)); });
+    addCommand(w, "tab.close", "Close Tab", kCloseTab, [](void* c, PrCommandCall*) {
         TerminalWindow& w = windowOf(c);
         if (PrTerminal* selected = selectedOf(w))
             closeTab(*w.app, selected);
     });
-    addCommand(w, "tab.next", "Next Tab", "Ctrl Tab", [](void* c, const PrCommandArgs*) { cycle(windowOf(c), 1); });
-    addCommand(w, "tab.previous", "Previous Tab", "Ctrl Shift Tab", [](void* c, const PrCommandArgs*) {
+    addCommand(w, "tab.next", "Next Tab", "Ctrl Tab", [](void* c, PrCommandCall*) { cycle(windowOf(c), 1); });
+    addCommand(w, "tab.previous", "Previous Tab", "Ctrl Shift Tab", [](void* c, PrCommandCall*) {
         cycle(windowOf(c), -1);
     });
-    addCommand(w, "window.new", "New Window", kNewWindow, [](void* c, const PrCommandArgs*) {
+    addCommand(w, "window.new", "New Window", kNewWindow, [](void* c, PrCommandCall*) {
         if (TerminalWindow* opened = newWindow(*windowOf(c).app, nullptr))
             openTab(*opened);
     });
-    addCommand(w, "app.quit", "Quit", kQuit, [](void* c, const PrCommandArgs*) {
+    addCommand(w, "app.quit", "Quit", kQuit, [](void* c, PrCommandCall*) {
         TerminalApp& app = *windowOf(c).app;
         if (app.app != nullptr)
             prAppStop(app.app);
     });
     // The browser's zoom chords, with the primary modifier: Command on a Mac and Control elsewhere. Elsewhere this
     // takes Control with minus away from the program, as the platforms' own terminals do.
-    addCommand(w, "view.zoomIn", "Zoom In", "Cmd =", [](void* c, const PrCommandArgs*) {
+    addCommand(w, "view.zoomIn", "Zoom In", "Cmd =", [](void* c, PrCommandCall*) {
         TerminalApp& app = *windowOf(c).app;
         setZoom(app, zoomStep(app.zoom, 1));
     });
     bindChord(w, "view.zoomIn", "Cmd Shift =");
     bindChord(w, "view.zoomIn", "Cmd Shift +");
-    addCommand(w, "view.zoomOut", "Zoom Out", "Cmd -", [](void* c, const PrCommandArgs*) {
+    addCommand(w, "view.zoomOut", "Zoom Out", "Cmd -", [](void* c, PrCommandCall*) {
         TerminalApp& app = *windowOf(c).app;
         setZoom(app, zoomStep(app.zoom, -1));
     });
-    addCommand(w, "view.zoomReset", "Actual Size", "Cmd 0", [](void* c, const PrCommandArgs*) {
+    addCommand(w, "view.zoomReset", "Actual Size", "Cmd 0", [](void* c, PrCommandCall*) {
         setZoom(*windowOf(c).app, 1);
     });
 }
@@ -227,7 +227,7 @@ void closeWindow(TerminalWindow& w) {
         }
     }
     prKitTabsDestroy(w.tabs);
-    prCommandKeymapDestroy(w.keymap);
+    prAppKeymapDestroy(w.keymap);
     prCommandRegistryDestroy(w.commands);
     w.tabs = nullptr;
     w.keymap = nullptr;
@@ -316,7 +316,7 @@ void serviceTabs(TerminalApp& app) {
 
 void buildWindow(TerminalWindow& w, PrLayoutNode root, PrVec2 extent) {
     TerminalApp& app = *w.app;
-    prCommandScope(w.ui, root, w.commands, w.keymap, "");
+    prUiCommandScope(w.ui, root, w.commands, w.keymap, "");
     // The strip reports a tab moved between windows before its tabs, so that the round shows the tab where it went.
     PrKitTabStrip content{.tabs = w.tabs, .group = kTabGroup, .reorderable = true, .collapsesSingle = true};
     w.strip = prKitTabStrip(w.kit, root, content, {});

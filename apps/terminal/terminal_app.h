@@ -11,10 +11,10 @@
 #pragma once
 
 #include "pr/app.h"
+#include "pr/app_keymap.h"
 #include "pr/array.h"
 #include "pr/color.h"
 #include "pr/command.h"
-#include "pr/command_keymap.h"
 #include "pr/compress.h"
 #include "pr/font_set.h"
 #include "pr/image.h"
@@ -93,7 +93,7 @@ struct TerminalWindow {
     PrAppWindow* PR_NULLABLE appWindow = nullptr;
 
     PrCommandRegistry* PR_NULLABLE commands = nullptr;
-    PrCommandKeymap* PR_NULLABLE keymap = nullptr;
+    PrAppKeymap* PR_NULLABLE keymap = nullptr;
 
     PrKitTabs* PR_NULLABLE tabs = nullptr;    // the window's tabs, by their terminals' notification tags
 

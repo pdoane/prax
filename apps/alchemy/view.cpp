@@ -3,7 +3,6 @@
 #include "apps/alchemy/view.h"
 
 #include "pr/array.h"
-#include "pr/command_ui.h"
 #include "pr/file.h"
 #include "pr/float.h"
 #include "pr/hash.h"
@@ -19,6 +18,7 @@
 #include "pr/kit_text.h"
 #include "pr/min_max.h"
 #include "pr/string.h"
+#include "pr/ui_command.h"
 #include "pr/ui_text_edit.h"
 
 #include "apps/alchemy/prompt_text.h"
@@ -348,7 +348,7 @@ void buildSampling(PrKit* kit, PrLayoutNode parent, AppState& state) {
 }
 
 void buildParameters(PrKit* kit, PrLayoutNode content, AppState& state, Commands& commands) {
-    prCommandScope(kit->ui, content, commands.registry, commands.keymap, kContextParameters);
+    prUiCommandScope(kit->ui, content, commands.registry, commands.keymap, kContextParameters);
     PrKitBoxStyle scroll{
         .direction = PrKitDirection_Column,
         .overflow = PrKitOverflow_ScrollY,
@@ -598,7 +598,7 @@ void buildImageMenu(PrKit* kit, PrLayoutNode host, Commands& commands) {
 }
 
 void buildViewport(PrKit* kit, PrLayoutNode content, AppState& state, Commands& commands) {
-    prCommandScope(kit->ui, content, commands.registry, commands.keymap, kContextGallery);
+    prUiCommandScope(kit->ui, content, commands.registry, commands.keymap, kContextGallery);
     PrKitPanelStyle bar{
         .box = {
             .direction = PrKitDirection_Row,
@@ -681,7 +681,7 @@ void buildViewport(PrKit* kit, PrLayoutNode content, AppState& state, Commands& 
 }
 
 void buildBrowser(PrKit* kit, PrLayoutNode content, AppState& state, Commands& commands) {
-    prCommandScope(kit->ui, content, commands.registry, commands.keymap, kContextGallery);
+    prUiCommandScope(kit->ui, content, commands.registry, commands.keymap, kContextGallery);
     Gallery& gallery = state.gallery;
     if (gallery.entries.isEmpty()) {
         prKitEmptyState(kit, content, {
@@ -822,7 +822,7 @@ void buildImportDialog(PrKit* kit, PrLayoutNode trigger, AppState& state, View& 
         closeImport(state);
         return;
     }
-    prCommandScope(kit->ui, body, commands.registry, commands.keymap, kContextImport);
+    prUiCommandScope(kit->ui, body, commands.registry, commands.keymap, kContextImport);
     PrKitPanelStyle stage{
         .box = {
             .justify = PrKitJustify_Center,
@@ -841,7 +841,7 @@ void buildImportDialog(PrKit* kit, PrLayoutNode trigger, AppState& state, View& 
         };
         prKitImage(kit, preview, {.image = image}, fit);
     } else {
-        PrRawString chord = prCommandChordText(PrCommandChord{.key = 'V', .modifiers = PrAppModifierFlag_Super});
+        PrRawString chord = prAppChordText(PrAppChord{.key = 'V', .modifiers = PrAppModifierFlag_Super});
         String hint = format("Press {} to read the clipboard.", prRawStringView(&chord));
         prRawStringReset(&chord);
         prKitEmptyState(kit, preview, {.icon = PrStudioIconKind_Image, .title = "Nothing to import yet", .hint = hint});
@@ -974,7 +974,7 @@ void buildTitleBarRow(PrKit* kit, PrLayoutNode bar, View& view, Commands& comman
 
 void buildView(PrKit* kit, PrLayoutNode root, View& view, Commands& commands) {
     AppState& state = *commands.shell->state;
-    prCommandScope(kit->ui, root, commands.registry, commands.keymap, "");
+    prUiCommandScope(kit->ui, root, commands.registry, commands.keymap, "");
     view.browserTitle = format("Browser · {}", state.gallery.entries.count());
     PrLayoutNode dock = prKitDockBuild(kit, root, {.dock = view.dock, .describe = describePanel, .context = &view});
     prKitPlace(kit, dock, {.flex = PrKitFlex_Fill});

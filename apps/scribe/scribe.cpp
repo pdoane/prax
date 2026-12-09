@@ -4,7 +4,6 @@
 #include "apps/scribe/scribe.h"
 
 #include "pr/color.h"
-#include "pr/command_ui.h"
 #include "pr/count_of.h"
 #include "pr/float.h"
 #include "pr/hash.h"
@@ -18,6 +17,7 @@
 #include "pr/process_select.h"
 #include "pr/string.h"
 #include "pr/syntax_select.h"
+#include "pr/ui_command.h"
 
 namespace scribe {
 
@@ -37,12 +37,12 @@ Scribe& scribeOf(void* context) {
 // precedence over the view that has focus. A terminal needs that, because it binds every chord that it can send to its
 // program.
 void addCommand(Scribe& s, const char* id, const char* title, const char* chord, PrCommandRunFn run,
-        const char* category = "Scribe", PrCommandBindingKind kind = PrCommandBindingKind_Normal) {
+        const char* category = "Scribe", PrAppKeyBindingKind kind = PrAppKeyBindingKind_Normal) {
     PrCommandDesc desc{.id = id, .title = title, .category = category, .run = run, .context = &s};
     prCommandRegistryAdd(s.commands, &desc);
-    PrCommandChord parsed{};
-    if (chord[0] != 0 && prCommandChordParse(chord, &parsed))
-        prCommandKeymapBind(s.keymap, parsed, id, "", kind);
+    PrAppChord parsed{};
+    if (chord[0] != 0 && prAppChordParse(chord, &parsed))
+        prAppKeymapBind(s.keymap, parsed, id, "", kind);
 }
 
 // The terminal that shows in the panel, or null if the panel has no terminals.
@@ -110,8 +110,8 @@ void openTerminalFile(void* context, const PrTerminalFileLink* link) {
 // Adds the commands of the terminal panel.
 void addTerminalCommands(Scribe& s) {
     const char* category = "Terminal";
-    PrCommandBindingKind override = PrCommandBindingKind_Override;
-    addCommand(s, "terminal.toggle", "Toggle Terminal", "Ctrl `", [](void* c, const PrCommandArgs*) {
+    PrAppKeyBindingKind override = PrAppKeyBindingKind_Override;
+    addCommand(s, "terminal.toggle", "Toggle Terminal", "Ctrl `", [](void* c, PrCommandCall*) {
         Scribe& s = scribeOf(c);
         if (s.terminals.isEmpty()) {
             openTerminal(s);
@@ -123,34 +123,34 @@ void addTerminalCommands(Scribe& s) {
             prTerminalFocus(shownTerminal(s));
         }
     }, category, override);
-    addCommand(s, "terminal.new", "New Terminal", "Ctrl Shift `", [](void* c, const PrCommandArgs*) {
+    addCommand(s, "terminal.new", "New Terminal", "Ctrl Shift `", [](void* c, PrCommandCall*) {
         openTerminal(scribeOf(c));
     }, category, override);
-    addCommand(s, "terminal.close", "Close Terminal", "", [](void* c, const PrCommandArgs*) {
+    addCommand(s, "terminal.close", "Close Terminal", "", [](void* c, PrCommandCall*) {
         closeTerminal(scribeOf(c));
     }, category);
-    addCommand(s, "terminal.next", "Next Terminal", "Ctrl PageDown", [](void* c, const PrCommandArgs*) {
+    addCommand(s, "terminal.next", "Next Terminal", "Ctrl PageDown", [](void* c, PrCommandCall*) {
         cycleTerminal(scribeOf(c), 1);
     }, category, override);
-    addCommand(s, "terminal.previous", "Previous Terminal", "Ctrl PageUp", [](void* c, const PrCommandArgs*) {
+    addCommand(s, "terminal.previous", "Previous Terminal", "Ctrl PageUp", [](void* c, PrCommandCall*) {
         cycleTerminal(scribeOf(c), -1);
     }, category, override);
 
     // Commands of the shell integration, which act on the terminal that shows. While the terminal has focus, its own
     // keys scroll to its prompts.
-    addCommand(s, "terminal.copyCommandOutput", "Copy Last Command Output", "", [](void* c, const PrCommandArgs*) {
+    addCommand(s, "terminal.copyCommandOutput", "Copy Last Command Output", "", [](void* c, PrCommandCall*) {
         if (PrTerminal* terminal = shownTerminal(scribeOf(c)))
             prTerminalCopyCommandOutput(terminal);
     }, category);
-    addCommand(s, "terminal.selectCommandOutput", "Select Command Output", "", [](void* c, const PrCommandArgs*) {
+    addCommand(s, "terminal.selectCommandOutput", "Select Command Output", "", [](void* c, PrCommandCall*) {
         if (PrTerminal* terminal = shownTerminal(scribeOf(c)))
             prTerminalSelectCommandOutput(terminal);
     }, category);
-    addCommand(s, "terminal.previousPrompt", "Scroll to Previous Prompt", "", [](void* c, const PrCommandArgs*) {
+    addCommand(s, "terminal.previousPrompt", "Scroll to Previous Prompt", "", [](void* c, PrCommandCall*) {
         if (PrTerminal* terminal = shownTerminal(scribeOf(c)))
             prTerminalScrollToPrompt(terminal, PrTerminalDirection_Previous);
     }, category);
-    addCommand(s, "terminal.nextPrompt", "Scroll to Next Prompt", "", [](void* c, const PrCommandArgs*) {
+    addCommand(s, "terminal.nextPrompt", "Scroll to Next Prompt", "", [](void* c, PrCommandCall*) {
         if (PrTerminal* terminal = shownTerminal(scribeOf(c)))
             prTerminalScrollToPrompt(terminal, PrTerminalDirection_Next);
     }, category);
@@ -305,7 +305,7 @@ String statusLine(Scribe& s) {
 
 void openEditor(Scribe& s) {
     s.commands = prCommandRegistryCreate();
-    s.keymap = prCommandKeymapCreate();
+    s.keymap = prAppKeymapCreate();
     s.languages = prSyntaxRegistryCreateDefault();
     s.menus = scribeMenus();
     s.launcher = prProcessLauncherCreate(PrProcessBackend_Default);
@@ -323,10 +323,10 @@ void openEditor(Scribe& s) {
     PrStringView clangdLanguages[] = {"c", "cpp"};
     PrTextEditorServerDesc clangd{.languages = clangdLanguages, .languageCount = 2, .program = "clangd"};
     prTextEditorAddServer(s.editor, &clangd);
-    addCommand(s, "view.palette", "Show All Commands", "Cmd Shift P", [](void* c, const PrCommandArgs*) {
+    addCommand(s, "view.palette", "Show All Commands", "Cmd Shift P", [](void* c, PrCommandCall*) {
         scribeOf(c).paletteRequested = true;
     });
-    addCommand(s, "app.quit", "Quit", "Cmd Q", [](void* c, const PrCommandArgs*) {
+    addCommand(s, "app.quit", "Quit", "Cmd Q", [](void* c, PrCommandCall*) {
         if (scribeOf(c).app != nullptr)
             prAppStop(scribeOf(c).app);
     });
@@ -427,12 +427,12 @@ void closeEditor(Scribe& s) {
     prTextEditorDestroy(s.editor);
     prProcessLauncherDestroy(s.launcher);
     prSyntaxRegistryDestroy(s.languages);
-    prCommandKeymapDestroy(s.keymap);
+    prAppKeymapDestroy(s.keymap);
     prCommandRegistryDestroy(s.commands);
 }
 
 void buildScribe(Scribe& s, PrLayoutNode root, PrVec2 extent) {
-    prCommandScope(s.ui, root, s.commands, s.keymap, "");
+    prUiCommandScope(s.ui, root, s.commands, s.keymap, "");
     // The terminals' programs see the color scheme that the window's theme follows.
     PrAppColorScheme scheme = prUiUserPreferences(s.ui).colorScheme;
     for (PrTerminal* terminal : s.terminals)

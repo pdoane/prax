@@ -25,7 +25,7 @@ pr_app(alchemy
 )
 target_link_libraries(alchemy PRIVATE prax::compress_select prax::image_select alchemy_studio prax::app
                                       prax::app_select prax::draw_select prax::gpu prax::gpu_select prax::layout
-                                      prax::image prax::studio_command prax::text prax::texture
+                                      prax::image prax::command prax::text prax::texture
                                       prax::studio_kit prax::draw prax::ui prax::net prax::http prax::tls prax::websocket
                                       prax::core_cpp)
 target_link_libraries(alchemy PRIVATE prax::font_select)

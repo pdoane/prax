@@ -1,8 +1,8 @@
-# Scribe: Studio's text editor in a window, whose operations are commands of lib/studio/command.
+# Scribe: Studio's text editor in a window, whose operations are commands of lib/command.
 # Its interface is a library of its own, which the application and the tests of its interface share.
 add_library(scribe_editor STATIC scribe.cpp)
 target_include_directories(scribe_editor PUBLIC ${PROJECT_SOURCE_DIR})
-target_link_libraries(scribe_editor PUBLIC prax::app prax::process prax::syntax prax::studio_command prax::studio_kit
+target_link_libraries(scribe_editor PUBLIC prax::app prax::process prax::syntax prax::command prax::studio_kit
                                            prax::studio_terminal prax::studio_text_editor prax::layout prax::ui
                                            prax::core_cpp
                                     PRIVATE pr_warnings prax::color)

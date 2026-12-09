@@ -27,7 +27,7 @@ The libraries, by area. The first comment of each library's `CMakeLists.txt` say
 
 | area | libraries |
 | --- | --- |
-| Foundation | `core`, `task`, `cache`, `storage`, `webidl` |
+| Foundation | `core`, `task`, `cache`, `storage`, `webidl`, `command` |
 | System | `app`, `gpu`, `audio`, `media`, `process` |
 | Networking | `net`, `tls`, `http`, `websocket`, `fetch`, `xhr`, `url`, `mime` |
 | Data | `json`, `xml`, `compress`, `image`, `color`, `geom`, `charset`, `locale`, `unicode`, `html_entity` |
@@ -36,7 +36,7 @@ The libraries, by area. The first comment of each library's `CMakeLists.txt` say
 | Graphics | `path`, `texture`, `draw`, `canvas`, `lottie` |
 | Documents | `css`, `dom`, `layout`, `html`, `svg`, `mathml`, `tex`, `markdown` |
 | Developer tools | `lsp`, `dap`, `vterm` |
-| Interface | `ui`, `studio/kit`, `studio/command`, `studio/text_editor`, `studio/terminal` |
+| Interface | `ui`, `studio/kit`, `studio/text_editor`, `studio/terminal` |
 
 **Verified.** WPT, the test suites of CommonMark, GFM, resvg and the Lottie players, and Prax's own suites check
 conformance. Benchmarks measure immediate-mode frames and dynamic retained documents.

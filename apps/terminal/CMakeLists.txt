@@ -3,7 +3,7 @@
 add_library(terminal_app STATIC terminal_app.cpp)
 target_include_directories(terminal_app PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(terminal_app PUBLIC prax::app prax::color prax::compress prax::font prax::image prax::process
-                                          prax::studio_command prax::studio_kit prax::studio_terminal prax::ui
+                                          prax::command prax::studio_kit prax::studio_terminal prax::ui
                                           prax::core_cpp
                                    PRIVATE prax::layout pr_warnings)
 target_link_libraries(terminal_app PRIVATE prax::process_select)

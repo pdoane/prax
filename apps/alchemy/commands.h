@@ -4,9 +4,9 @@
 #pragma once
 
 #include "pr/app.h"
+#include "pr/app_keymap.h"
 #include "pr/base.h"
 #include "pr/command.h"
-#include "pr/command_keymap.h"
 #include "pr/string_view.h"
 #include "pr/ui.h"
 
@@ -49,7 +49,7 @@ struct CommandContext;
 // The commands and bindings of one shell.
 struct Commands {
     PrCommandRegistry* registry;
-    PrCommandKeymap* keymap;
+    PrAppKeymap* keymap;
     Shell* shell;
     CommandContext* contexts;
 };

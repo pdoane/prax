@@ -14,7 +14,7 @@ target_link_libraries(browser PRIVATE prax::compress_select prax::image_select p
                                       prax::locale
                                       prax::app
                                       prax::html_js prax::svg
-                                      prax::studio_kit prax::studio_command prax::ui
+                                      prax::studio_kit prax::command prax::ui
                                       prax::text prax::font
                                       prax::audio prax::draw prax::gpu prax::image prax::media
                                       prax::compress prax::fetch prax::fetch_select prax::html prax::css prax::dom prax::layout

@@ -84,7 +84,7 @@ struct Window {
     }
 
     void run(PrStringView id) {
-        REQUIRE(prCommandRegistryRun(t.commands, id, nullptr, nullptr) == PrStatus_Ok);
+        REQUIRE(prCommandRegistryRunDirect(t.commands, id) == PrStatus_Ok);
         settle();
     }
 

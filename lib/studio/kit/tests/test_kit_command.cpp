@@ -1,7 +1,6 @@
+#include "pr/app_keymap.h"
 #include "pr/array.h"
 #include "pr/command.h"
-#include "pr/command_keymap.h"
-#include "pr/command_ui.h"
 #include "pr/construct.h"
 #include "pr/kit_box.h"
 #include "pr/kit_command.h"
@@ -9,6 +8,7 @@
 #include "pr/kit_menu.h"
 #include "pr/memory.h"
 #include "pr/string.h"
+#include "pr/ui_command.h"
 
 #include "tools/harness/kit_fixture.h"
 
@@ -29,14 +29,14 @@ struct Commands {
     };
 
     PrCommandRegistry* registry = prCommandRegistryCreate();
-    PrCommandKeymap* keymap = prCommandKeymapCreate();
+    PrAppKeymap* keymap = prAppKeymapCreate();
     Array<Entry*> entries;
     Array<String> runs;
     bool disabled = false;
     bool checked = false;
 
     ~Commands() {
-        prCommandKeymapDestroy(keymap);
+        prAppKeymapDestroy(keymap);
         prCommandRegistryDestroy(registry);
         for (Entry* entry : entries)
             destroy(entry);
@@ -47,7 +47,7 @@ struct Commands {
     Commands& operator=(const Commands&) = delete;
 
     void add(const char* id, const char* title, const char* category, PrCommandFlags flags = 0,
-            const PrCommandParam* params = nullptr, uint32_t paramCount = 0) {
+            const PrCommandField* params = nullptr, uint32_t paramCount = 0) {
         entries.push(create<Entry>(this, id));
         PrCommandDesc desc{
             .id = id,
@@ -64,13 +64,13 @@ struct Commands {
     }
 
     void bind(const char* chord, const char* id, const char* context = "",
-            PrCommandBindingKind kind = PrCommandBindingKind_Normal) {
-        PrCommandChord parsed{};
-        REQUIRE(prCommandChordParse(chord, &parsed));
-        prCommandKeymapBind(keymap, parsed, id, context, kind);
+            PrAppKeyBindingKind kind = PrAppKeyBindingKind_Normal) {
+        PrAppChord parsed{};
+        REQUIRE(prAppChordParse(chord, &parsed));
+        prAppKeymapBind(keymap, parsed, id, context, kind);
     }
 
-    static void run(void* PR_NULLABLE context, const PrCommandArgs*) {
+    static void run(void* PR_NULLABLE context, PrCommandCall*) {
         Entry* entry = static_cast<Entry*>(context);
         entry->commands->runs.push(entry->id);
     }
@@ -116,14 +116,14 @@ TEST_CASE("a scope runs the command bound to a chord while focus is within the s
     PrLayoutNode field = kPrLayoutNodeNone;
     String text = "";
     f.build = [&](PrLayoutNode root) {
-        prCommandScope(f.ui, root, c.registry, c.keymap, "");
+        prUiCommandScope(f.ui, root, c.registry, c.keymap, "");
         panel = prKitBox(f.kit, root, {}, {});
-        prCommandScope(f.ui, panel, c.registry, c.keymap, "panel");
+        prUiCommandScope(f.ui, panel, c.registry, c.keymap, "panel");
         field = taken(f.kit, prKitTextField(f.kit, panel, {.text = text}, {}), text);
     };
     f.frame();
     // With nothing focused, the root's scope takes the chord.
-    f.key('S', kPrCommandPrimaryModifier);
+    f.key('S', kPrAppPrimaryModifier);
     f.frame();
     CHECK(c.runs == Array<String>({"app.save"}));
     // With focus in the panel, the panel's scope takes the chord. A chord that only the root binds reaches the root.
@@ -131,9 +131,9 @@ TEST_CASE("a scope runs the command bound to a chord while focus is within the s
     f.frame();
     REQUIRE(prUiIsFocusWithin(f.ui, panel));
     c.runs.clear();
-    f.key('S', kPrCommandPrimaryModifier);
+    f.key('S', kPrAppPrimaryModifier);
     f.frame();
-    f.key('O', kPrCommandPrimaryModifier);
+    f.key('O', kPrAppPrimaryModifier);
     f.frame();
     CHECK(c.runs == Array<String>({"panel.save", "app.save"}));
 }
@@ -143,12 +143,12 @@ TEST_CASE("an override binding runs on a chord that a focused text field claims,
     Commands c;
     c.add("image.delete", "Delete Image", "Image");
     c.add("image.left", "Previous Image", "Image");
-    c.bind("Cmd Backspace", "image.delete", "", PrCommandBindingKind_Override);
+    c.bind("Cmd Backspace", "image.delete", "", PrAppKeyBindingKind_Override);
     c.bind("Left", "image.left");
     PrLayoutNode field = kPrLayoutNodeNone;
     String text = "abc";
     f.build = [&](PrLayoutNode root) {
-        prCommandScope(f.ui, root, c.registry, c.keymap, "");
+        prUiCommandScope(f.ui, root, c.registry, c.keymap, "");
         field = taken(f.kit, prKitTextField(f.kit, root, {.text = text}, {}), text);
     };
     f.frame();
@@ -157,7 +157,7 @@ TEST_CASE("an override binding runs on a chord that a focused text field claims,
     f.key(PrAppKey_Left);
     f.frame();
     CHECK(c.runs.isEmpty());
-    f.key(PrAppKey_Backspace, kPrCommandPrimaryModifier);
+    f.key(PrAppKey_Backspace, kPrAppPrimaryModifier);
     f.frame();
     CHECK(c.runs == Array<String>({"image.delete"}));
     CHECK(text == "abc");
@@ -166,22 +166,22 @@ TEST_CASE("an override binding runs on a chord that a focused text field claims,
 TEST_CASE("the chord of a disabled command runs nothing, and a chord runs no command that has a required parameter") {
     KitFixture f;
     Commands c;
-    const PrCommandParam required[] = {{.name = "name", .kind = PrCommandParamKind_String, .required = true}};
+    const PrCommandField required[] = {{.name = "name", .kind = PrCommandValueKind_String, .required = true}};
     c.add("app.run", "Run", "");
     c.add("app.named", "Named", "", 0, required, 1);
     c.bind("Cmd R", "app.run");
     c.bind("Cmd N", "app.named");
-    f.build = [&](PrLayoutNode root) { prCommandScope(f.ui, root, c.registry, c.keymap, ""); };
+    f.build = [&](PrLayoutNode root) { prUiCommandScope(f.ui, root, c.registry, c.keymap, ""); };
     f.frame();
     c.disabled = true;
-    f.key('R', kPrCommandPrimaryModifier);
+    f.key('R', kPrAppPrimaryModifier);
     f.frame();
     CHECK(c.runs.isEmpty());
     c.disabled = false;
-    f.key('R', kPrCommandPrimaryModifier);
+    f.key('R', kPrAppPrimaryModifier);
     f.frame();
     CHECK(c.runs.count() == 1);
-    f.key('N', kPrCommandPrimaryModifier);
+    f.key('N', kPrAppPrimaryModifier);
     f.frame();
     CHECK(c.runs.count() == 1);
 }
@@ -199,9 +199,9 @@ TEST_CASE("a press on the empty space of a scope focuses the scope, so its chord
         // A panel below the root, padded around a box that takes nothing. A key starts at the root while nothing is
         // focused.
         panel = prKitBox(f.kit, root, {}, {.padding = {20, 20, 20, 20}});
-        prCommandScope(f.ui, panel, c.registry, c.keymap, "");
+        prUiCommandScope(f.ui, panel, c.registry, c.keymap, "");
         inner = prKitBox(f.kit, panel, {}, {.padding = {20, 20, 20, 20}});
-        prCommandScope(f.ui, inner, c.registry, c.keymap, "panel");
+        prUiCommandScope(f.ui, inner, c.registry, c.keymap, "panel");
     };
     f.frame();
     // With nothing focused, a key starts at the root, above both scopes.
@@ -226,7 +226,7 @@ TEST_CASE("a held chord runs its command on each key repeat, unless the command 
     c.add("file.delete", "Delete", "", PrCommandFlag_Once);
     c.bind("Right", "view.next");
     c.bind("Delete", "file.delete");
-    f.build = [&](PrLayoutNode root) { prCommandScope(f.ui, root, c.registry, c.keymap, ""); };
+    f.build = [&](PrLayoutNode root) { prUiCommandScope(f.ui, root, c.registry, c.keymap, ""); };
     f.frame();
     const PrAppKey keys[] = {PrAppKey_Right, PrAppKey_Delete};
     for (PrAppKey key : keys) {
@@ -365,7 +365,7 @@ TEST_CASE("the button of a command shows the command's checked state as its sele
 TEST_CASE("the command palette lists the commands that match its query, and runs the command that is activated") {
     KitFixture f;
     Commands c;
-    const PrCommandParam required[] = {{.name = "name", .kind = PrCommandParamKind_String, .required = true}};
+    const PrCommandField required[] = {{.name = "name", .kind = PrCommandValueKind_String, .required = true}};
     c.add("file.open", "Open File", "File");
     c.add("file.save", "Save", "File");
     c.add("view.zoom", "Zoom In", "View");

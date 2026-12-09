@@ -44,7 +44,7 @@ PrStringView commandTitle(const Browser& b, PrStringView id);
 String commandShortcut(const Browser& b, PrStringView id);
 
 // Runs the command that the chord of `event`, a KeyDown, is bound to, for keys that go to the page rather than through
-// the chrome's scope (prCommandScope). Returns true if the chord is bound, whether or not its command was enabled.
+// the chrome's scope (prUiCommandScope). Returns true if the chord is bound, whether or not its command was enabled.
 bool commandsRunChord(Browser& b, const PrAppEvent& event);
 
 } // namespace browser

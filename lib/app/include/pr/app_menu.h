@@ -3,12 +3,17 @@
 // A program describes a menu by value, and the system copies it. When the user chooses an item, a MenuItem event with
 // the item's tag goes to the window that shows the menu, or to the application for its menu bar. Before a menu opens, a
 // MenuOpening event with the menu's tag arrives, so that the program can set the menu again with its current state.
+//
+// An item may run a command (pr/command.h): prAppMenuItemForCommand makes it from the command's title, state and key
+// binding, and prAppMenuRunCommand runs the command that a MenuItem event names.
 
 #pragma once
 
 #include "pr/app_application.h"
 #include "pr/app_input.h"
+#include "pr/app_keymap.h"
 #include "pr/base.h"
+#include "pr/command.h"
 #include "pr/pixels.h"
 #include "pr/string_view.h"
 #include "pr/vec.h"
@@ -96,6 +101,17 @@ void prAppWindowSetMenuBar(PrAppWindow* window, const PrAppMenu* PR_NULLABLE men
 // Shows `menu` as a context menu at `position`, in logical pixels from the window's top left. If the user chooses an
 // item, the window receives MenuItem. If the user dismisses the menu, no event follows.
 void prAppWindowShowMenu(PrAppWindow* window, const PrAppMenu* menu, PrVec2 position);
+
+// Returns an item that runs the command `commandId` of `registry`, tagged with the command's tag (prCommandTag). It has
+// the command's title, the shortcut of its chord in `keymap` if one binds it, and its state: checked as the command is,
+// and disabled while the command is disabled or takes a required parameter. The item of a command that the registry
+// lacks shows the id and is disabled. The views are the registry's and the caller's, valid until the registry changes.
+PrAppMenuItem prAppMenuItemForCommand(const PrCommandRegistry* registry, const PrAppKeymap* PR_NULLABLE keymap,
+    PrStringView commandId);
+
+// Runs the command whose tag a MenuItem event carries, as a menu runs it (prCommandRegistryRunDirect). Returns false if
+// the event is not a MenuItem event or no command has its tag, which leaves the event to the program.
+bool prAppMenuRunCommand(PrCommandRegistry* registry, const PrAppEvent* event);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Status items
