@@ -1051,6 +1051,8 @@ void prGpuCommandsBuildTopLevel(PrGpuCommands* commands, PrGpuBuffer target, PrG
 void prGpuCommandsCopyBuffer(PrGpuCommands* commands, PrGpuBuffer source, uint64_t sourceOffset, PrGpuBuffer target,
         uint64_t targetOffset, uint64_t size) {
     PR_ASSERT(source.id != 0 && target.id != 0);
+    PR_ASSERT((source.id != target.id || sourceOffset + size <= targetOffset || targetOffset + size <= sourceOffset) &&
+        "a copy within one buffer is between ranges that do not overlap");
     if (size != 0)
         commands->copyBufferFn(commands, source, sourceOffset, target, targetOffset, size);
 }

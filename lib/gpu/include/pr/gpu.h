@@ -1383,13 +1383,13 @@ typedef struct PrGpuDispatchIndirect {
     uint32_t z;
 } PrGpuDispatchIndirect;
 
-// Records copies outside any pass. A texture region names one level and a range of layers, and the buffer's bytes are
-// laid out as `rowBytes` and `layerBytes` say: rows of blocks `rowBytes` apart, a multiple of the bytes of the format's
-// block, and layers `layerBytes` apart, a multiple of `rowBytes`, or zero for layers that follow one another. Copies
-// are ordered with other work only by barriers: the source is in PrGpuAccessFlag_CopyRead and the target in
-// PrGpuAccessFlag_CopyWrite. A copy into a texture reads from an Upload buffer, and a copy from a texture writes to a
-// Readback buffer. A copy between textures copies bits, so their formats are the same, or the two sRGB forms of one
-// format (prGpuFormatPlain).
+// Records copies outside any pass. A copy between buffers may copy within one buffer, between ranges that do not
+// overlap. A texture region names one level and a range of layers, and the buffer's bytes are laid out as `rowBytes`
+// and `layerBytes` say: rows of blocks `rowBytes` apart, a multiple of the bytes of the format's block, and layers
+// `layerBytes` apart, a multiple of `rowBytes`, or zero for layers that follow one another. Copies are ordered with
+// other work only by barriers: the source is in PrGpuAccessFlag_CopyRead and the target in PrGpuAccessFlag_CopyWrite. A
+// copy into a texture reads from an Upload buffer, and a copy from a texture writes to a Readback buffer. A copy
+// between textures copies bits, so their formats are the same, or the two sRGB forms of one format (prGpuFormatPlain).
 void prGpuCommandsCopyBuffer(PrGpuCommands* commands, PrGpuBuffer source, uint64_t sourceOffset, PrGpuBuffer target,
     uint64_t targetOffset, uint64_t size);
 void prGpuCommandsCopyTexture(PrGpuCommands* commands, PrGpuTexture source, const PrGpuTextureRegion* sourceRegion,
