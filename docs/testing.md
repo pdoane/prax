@@ -204,11 +204,12 @@ prax fit` lists the pages that do not fit their 600 by 800 viewport.
 ## Examples and apps
 
 The examples under `examples/` and the apps under `apps/` are applications over the public headers. Each one's
-`main()` composes everything that runs it. The files that
-each reads, such as its font bundles, are its resources (`pr/resource.h`), which its build stages with it on every
-platform. An example shows what a library does. An app is for daily use, and keeps its model in a library of its own,
-which its unit tests link. Each is checked by running it. `./dev.sh example <name> [args...]` builds an example and
-runs it, and `./dev.sh app <name> [args...]` an app. With a simulator build before the name, `ios-sim`, `tvos-sim` or
+`main()` composes everything that runs it. The files that each reads, such as its font bundles, are its resources
+(`pr/resource.h`), which its build stages with it on every platform. An example shows what a library does. An app is
+for daily use, and keeps its model in a library of its own, which its unit tests link. A test of what a person does in
+a window runs the window in its own process ([automation.md](automation.md)). CI builds every example and app, and runs
+their tests. Each is also checked by running it. `./dev.sh example <name> [args...]` builds an example and runs it,
+and `./dev.sh app <name> [args...]` an app. With a simulator build before the name, `ios-sim`, `tvos-sim` or
 `visionos-sim`, each is built as an application bundle for that simulator, installed on a simulator device of the
 platform and launched there, with its output streamed back, and `--screenshot <png>` captures the device's screen after
 a few seconds instead. With `ios`, each runs the same way on a connected iPhone or iPad.

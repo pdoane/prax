@@ -1240,11 +1240,11 @@ bool start(void* context, PrApp* app) {
         e.formats = prTextureFormatSetCreate(&format, 1);
         Stream& s = e.stream;
         s.formats = e.formats;
-        s.images[Sample_BaselineJpeg] = resourceOr("incremental/baseline.jpg", "incremental/small/baseline.jpg");
-        s.images[Sample_ProgressiveJpeg] = resourceOr("incremental/progressive.jpg", "incremental/small/progressive.jpg");
+        s.images[Sample_BaselineJpeg] = resourceOr("pictures/baseline.jpg", "pictures/small/baseline.jpg");
+        s.images[Sample_ProgressiveJpeg] = resourceOr("pictures/progressive.jpg", "pictures/small/progressive.jpg");
         s.images[Sample_Png] = photoPng(e.compress, e.images, s.images[Sample_BaselineJpeg], false);
         s.images[Sample_InterlacedPng] = photoPng(e.compress, e.images, s.images[Sample_BaselineJpeg], true);
-        s.images[Sample_Gif] = resourceOr("incremental/wave.gif", "incremental/small/cycle.gif");
+        s.images[Sample_Gif] = resourceOr("pictures/wave.gif", "pictures/small/cycle.gif");
         if (!e.rateGiven)
             s.rate = rateOf(s, s.sample);
     }
