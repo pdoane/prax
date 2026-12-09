@@ -1,12 +1,14 @@
 // The Vulkan backend's shader libraries and pipelines.
 //
-// A library is one SPIR-V module that holds every entry point, each named by its function. Pipelines are created with
-// the device's pipeline layout, dynamic rendering, and dynamic viewport, scissor, blend constants and stencil
-// reference. Vertex data is read by shaders, so pipelines have no vertex input.
+// A library holds a SPIR-V module for each entry point, named by its function. Pipelines are created with the device's
+// pipeline layout, dynamic rendering, and dynamic viewport, scissor, blend constants and stencil reference. Vertex data
+// is read by shaders, so pipelines have no vertex input.
 //
-// A device without bindless refuses a pipeline whose entry point reaches a resource by handle. The module says which
-// do: an entry point of SPIR-V 1.4 or later lists every global variable that it reaches, and the variables of the
-// bindless set are the ones that handles index.
+// A device refuses a pipeline whose module declares a capability of a feature that the device lacks, and makes no
+// module of it, since Vulkan takes every capability that a module declares to be used. A device without bindless
+// refuses a pipeline whose entry point reaches a resource by handle. The module says which do: an entry point of SPIR-V
+// 1.4 or later lists every global variable that it reaches, and the variables of the bindless set are the ones that
+// handles index.
 
 #include "gpu/backends/vulkan/src/vulkan_pipeline.h"
 
@@ -183,9 +185,10 @@ PrStatus pipelineAdd(VulkanDevice* d, VkPipeline pipeline, VkPipelineBindPoint b
 // ---------------------------------------------------------------------------------------------------------------------
 // Libraries
 
-// The parts of SPIR-V that spirvReadsHandles reads.
+// The parts of SPIR-V that spirvRead reads.
 constexpr uint32_t kSpirvHeaderWords = 5;
 constexpr uint32_t kSpirvOpEntryPoint = 15;
+constexpr uint32_t kSpirvOpCapability = 17;
 constexpr uint32_t kSpirvOpDecorate = 71;
 constexpr uint32_t kSpirvDecorationDescriptorSet = 34;
 
@@ -202,11 +205,19 @@ void spirvEachInstruction(const uint32_t* words, size_t count, Visit visit) {
     }
 }
 
-// Sets `out[i]` to whether entry point `i` of a SPIR-V module reaches a variable of the bindless set. An entry point
-// that the module does not hold reaches none.
-void spirvReadsHandles(const uint32_t* words, size_t count, const PrGpuShaderEntry* entries, uint32_t entryCount, bool* out) {
+// What a device reads from a SPIR-V module of `count` words before it makes the module: whether the device has every
+// capability that the module declares, and whether an entry point of the module reaches a variable of the bindless set.
+struct SpirvInfo {
+    bool allowed;
+    bool readsHandles;
+};
+
+SpirvInfo spirvRead(const VulkanDevice* d, const uint32_t* words, size_t count) {
+    SpirvInfo info{.allowed = true, .readsHandles = false};
     RawArray<uint32_t> bindless{};  // the ids of the bindless set's variables
     spirvEachInstruction(words, count, [&](uint32_t opcode, const uint32_t* operands, uint32_t operandCount) {
+        if (opcode == kSpirvOpCapability && operandCount == 1)
+            info.allowed = info.allowed && vulkanFeaturesAllowCapability(d->enabled, operands[0]);
         if (opcode == kSpirvOpDecorate && operandCount == 3 && operands[1] == kSpirvDecorationDescriptorSet &&
                 operands[2] == VulkanSet_Bindless)
             bindless.push(operands[0]);
@@ -223,49 +234,57 @@ void spirvReadsHandles(const uint32_t* words, size_t count, const PrGpuShaderEnt
             ++nameSize;
         if (nameSize == nameCapacity)
             return;
-        uint32_t firstVariable = 2 + uint32_t(nameSize / 4) + 1;
-        bool reads = false;
-        for (uint32_t i = firstVariable; i < operandCount && !reads; ++i) {
-            for (uint32_t k = 0; k < bindless.count && !reads; ++k)
-                reads = bindless.data[k] == operands[i];
-        }
-        for (uint32_t i = 0; i < entryCount; ++i) {
-            if (entries[i].name == PrStringView{name, nameSize})
-                out[i] = reads;
+        for (uint32_t i = 2 + uint32_t(nameSize / 4) + 1; i < operandCount; ++i) {
+            for (uint32_t k = 0; k < bindless.count; ++k)
+                info.readsHandles = info.readsHandles || bindless.data[k] == operands[i];
         }
     });
     bindless.reset();
+    return info;
 }
 
-// Every entry point shares the one module, which the library's bytes hold.
+void shaderLibraryDestroy(PrGpuShaderLibrary* library);
+
+// Makes the module of each entry point that the device has the capabilities of.
 PrStatus shaderLibraryCreate(PrGpuDevice* device, PrGpuShaderEntry* entries, uint32_t entryCount,
         PrGpuShaderLibrary* PR_NULLABLE* PR_NONNULL out) {
     VulkanDevice* d = vulkanDevice(device);
-    if (entryCount == 0 || entries[0].codeSize % 4 != 0)
-        return PrStatus_InvalidData;
-    // SPIR-V is read as words, so the module is made from an aligned copy of the code.
-    uint32_t* words = static_cast<uint32_t*>(prMemoryAlloc(size_t(entries[0].codeSize)));
-    prMemCopy(words, entries[0].code, size_t(entries[0].codeSize));
-    VkShaderModuleCreateInfo info{};
-    info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    info.codeSize = size_t(entries[0].codeSize);
-    info.pCode = words;
-    VkShaderModule module = VK_NULL_HANDLE;
-    VkResult result = d->vk.CreateShaderModule(d->device, &info, nullptr, &module);
-    if (!vulkanCheck(d, result)) {
-        prMemoryFree(words);
-        return result == VK_ERROR_DEVICE_LOST ? PrStatus_Lost : PrStatus_InvalidData;
+    for (uint32_t i = 0; i < entryCount; ++i) {
+        if (entries[i].codeSize == 0 || entries[i].codeSize % 4 != 0)
+            return PrStatus_InvalidData;
     }
     VulkanLibrary* library = allocZeroed<VulkanLibrary>();
     static_cast<PrGpuShaderLibrary&>(*library) = kLibraryFunctions;
     library->device = device;
     library->entryCount = entryCount;
     library->entries = entries;
-    library->module = module;
-    library->readsHandles = static_cast<bool*>(prMemoryAlloc(entryCount * sizeof(bool)));
-    prMemFill(library->readsHandles, 0, entryCount * sizeof(bool));
-    spirvReadsHandles(words, size_t(entries[0].codeSize) / 4, entries, entryCount, library->readsHandles);
-    prMemoryFree(words);
+    library->modules = static_cast<VulkanModule*>(prMemoryAlloc(entryCount * sizeof(VulkanModule)));
+    prMemFill(library->modules, 0, entryCount * sizeof(VulkanModule));
+    PrStatus status = PrStatus_Ok;
+    for (uint32_t i = 0; i < entryCount && status == PrStatus_Ok; ++i) {
+        // SPIR-V is read as words, so the module is made from an aligned copy of the code.
+        size_t size = size_t(entries[i].codeSize);
+        uint32_t* words = static_cast<uint32_t*>(prMemoryAlloc(size));
+        prMemCopy(words, entries[i].code, size);
+        SpirvInfo info = spirvRead(d, words, size / 4);
+        library->modules[i].readsHandles = info.readsHandles;
+        if (info.allowed) {
+            VkShaderModuleCreateInfo create{};
+            create.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+            create.codeSize = size;
+            create.pCode = words;
+            VkResult result = d->vk.CreateShaderModule(d->device, &create, nullptr, &library->modules[i].module);
+            if (!vulkanCheck(d, result))
+                status = result == VK_ERROR_DEVICE_LOST ? PrStatus_Lost : PrStatus_InvalidData;
+        }
+        prMemoryFree(words);
+    }
+    if (status != PrStatus_Ok) {
+        // The caller keeps the entries of a library that it failed to make.
+        library->entries = nullptr;
+        shaderLibraryDestroy(library);
+        return status;
+    }
     *out = library;
     return PrStatus_Ok;
 }
@@ -274,8 +293,11 @@ void shaderLibraryDestroy(PrGpuShaderLibrary* library) {
     PrGpuDevice* device = static_cast<GpuSharedLibrary*>(library)->device;
     VulkanDevice* d = vulkanDevice(device);
     VulkanLibrary* l = static_cast<VulkanLibrary*>(library);
-    d->vk.DestroyShaderModule(d->device, l->module, nullptr);
-    prMemoryFree(l->readsHandles);
+    for (uint32_t i = 0; i < l->entryCount; ++i) {
+        if (l->modules[i].module != VK_NULL_HANDLE)
+            d->vk.DestroyShaderModule(d->device, l->modules[i].module, nullptr);
+    }
+    prMemoryFree(l->modules);
     prMemoryFree(l->entries);
     prMemoryFree(l);
 }
@@ -283,10 +305,12 @@ void shaderLibraryDestroy(PrGpuShaderLibrary* library) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Pipelines
 
-// Returns true if the device runs an entry point of the library. A device without bindless runs only the entry points
-// that reach their resources through slots.
-bool runsEntry(const VulkanDevice* d, const VulkanLibrary* library, const PrGpuShaderEntry* entry) {
-    return d->bindless || !library->readsHandles[entry - library->entries];
+// Returns the module of an entry point of the library, or null if the device does not run it: the device has no module
+// of an entry point that needs a feature that it lacks, and a device without bindless runs only the entry points that
+// reach their resources through slots.
+VkShaderModule moduleOf(const VulkanDevice* d, const VulkanLibrary* library, const PrGpuShaderEntry* entry) {
+    const VulkanModule& module = library->modules[entry - library->entries];
+    return d->bindless || !module.readsHandles ? module.module : VK_NULL_HANDLE;
 }
 
 PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipelineDesc* desc,
@@ -300,13 +324,14 @@ PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipeline
     for (const PrGpuShaderEntry* entry : entries) {
         if (entry == nullptr)
             continue;
-        if (!runsEntry(d, library, entry))
+        VkShaderModule module = moduleOf(d, library, entry);
+        if (module == VK_NULL_HANDLE)
             return PrStatus_NotSupported;
         entryName(entry, names[stageCount]);
         VkPipelineShaderStageCreateInfo& stage = stages[stageCount];
         stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         stage.stage = stageOf(entry->stage);
-        stage.module = library->module;
+        stage.module = module;
         stage.pName = names[stageCount];
         ++stageCount;
     }
@@ -436,7 +461,8 @@ PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipeline
 PrStatus computePipelineCreate(PrGpuDevice* device, const PrGpuShaderLibrary* library, const PrGpuShaderEntry* compute,
         PrStringView name, PrGpuPipeline* out) {
     VulkanDevice* d = vulkanDevice(device);
-    if (!runsEntry(d, libraryOf(library), compute))
+    VkShaderModule module = moduleOf(d, libraryOf(library), compute);
+    if (module == VK_NULL_HANDLE)
         return PrStatus_NotSupported;
     char entry[kEntryNameMaxBytes];
     entryName(compute, entry);
@@ -444,7 +470,7 @@ PrStatus computePipelineCreate(PrGpuDevice* device, const PrGpuShaderLibrary* li
     info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
     info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-    info.stage.module = libraryOf(library)->module;
+    info.stage.module = module;
     info.stage.pName = entry;
     info.layout = d->layout;
     VkPipeline pipeline = VK_NULL_HANDLE;

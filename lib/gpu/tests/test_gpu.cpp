@@ -682,6 +682,77 @@ TEST_CASE("a dispatch writes a buffer that a copy reads after a barrier") {
     });
 }
 
+TEST_CASE("a ray query hits the instances of a top level where their transforms place a bottom level") {
+    onEachBindless([](Fixture& f) {
+        if ((prGpuDeviceInfo(f.device).features & PrGpuFeatureFlag_RayQuery) == 0)
+            return;
+        // One triangle over x and y in [0, 1], at z = 0, placed at x = 0 and x = 2 with ids 5 and 7.
+        const float corners[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+        PrGpuBufferDesc vertexDesc{.size = sizeof(corners), .usage = PrGpuBufferUsageFlag_Vertex};
+        PrGpuBuffer vertices{};
+        REQUIRE(prGpuBufferCreate(f.device, &vertexDesc, &vertices) == PrStatus_Ok);
+        prGpuBufferUpload(f.device, vertices, 0, corners, sizeof(corners));
+        PrGpuTriangles triangles{.vertices = vertices, .vertexStride = 12, .vertexCount = 3, .opaque = true};
+        PrGpuAccelerationSizes bottomSizes = prGpuBottomLevelSizes(f.device, &triangles, 1);
+        PrGpuAccelerationSizes topSizes = prGpuTopLevelSizes(f.device, 2);
+        CHECK(bottomSizes.size != 0);
+        CHECK(topSizes.size != 0);
+        PrGpuBufferDesc bottomDesc{.size = bottomSizes.size, .usage = PrGpuBufferUsageFlag_AccelerationStructure};
+        PrGpuBufferDesc topDesc{.size = topSizes.size, .usage = PrGpuBufferUsageFlag_AccelerationStructure};
+        uint64_t scratchSize = bottomSizes.scratchSize;
+        if (topSizes.scratchSize > scratchSize)
+            scratchSize = topSizes.scratchSize;
+        PrGpuBufferDesc scratchDesc{.size = scratchSize, .usage = PrGpuBufferUsageFlag_Storage};
+        PrGpuBufferDesc outputDesc{.size = 8 * 4, .usage = PrGpuBufferUsageFlag_Storage};
+        PrGpuBuffer bottom{};
+        PrGpuBuffer top{};
+        PrGpuBuffer bottomScratch{};
+        PrGpuBuffer topScratch{};
+        PrGpuBuffer output{};
+        REQUIRE(prGpuBufferCreate(f.device, &bottomDesc, &bottom) == PrStatus_Ok);
+        REQUIRE(prGpuBufferCreate(f.device, &topDesc, &top) == PrStatus_Ok);
+        REQUIRE(prGpuBufferCreate(f.device, &scratchDesc, &bottomScratch) == PrStatus_Ok);
+        REQUIRE(prGpuBufferCreate(f.device, &scratchDesc, &topScratch) == PrStatus_Ok);
+        REQUIRE(prGpuBufferCreate(f.device, &outputDesc, &output) == PrStatus_Ok);
+        PrGpuInstance instances[2] = {
+            {.transform = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}, .id = 5, .mask = 0xff, .bottomLevel = bottom},
+            {.transform = {1, 0, 0, 2, 0, 1, 0, 0, 0, 0, 1, 0}, .id = 7, .mask = 0xff, .bottomLevel = bottom},
+        };
+        PrGpuPipeline traced{};
+        REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "traced", "traced", &traced) == PrStatus_Ok);
+        PrGpuCommands* commands = nullptr;
+        REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));
+        prGpuCommandsBuildBottomLevel(commands, bottom, bottomScratch, &triangles, 1);
+        prGpuCommandsBuildTopLevel(commands, top, topScratch, instances, 2);
+        Push push{};
+        const uint64_t structure = prGpuAccelerationStructureHandle(f.device, top);
+        push.structure[0] = uint32_t(structure);
+        push.structure[1] = uint32_t(structure >> 32);
+        push.output = prGpuBufferStorageHandle(f.device, output);
+        prGpuCommandsSetPipeline(commands, traced);
+        prGpuCommandsSetPush(commands, &push, sizeof(push));
+        prGpuCommandsDispatch(commands, PrGpuExtent{1, 1, 1});
+        prGpuCommandsBufferBarrier(commands, output, PrGpuAccessFlag_ComputeWrite, PrGpuAccessFlag_ShaderRead);
+        gpuSubmitAndWait(commands);
+        // Rays at x = -1.75, -0.75, 0.25, 1.25, 2.25, 3.25 ...: the first instance at 0.25, the second at 2.25.
+        Array<uint8_t> bytes = f.read(output, 8 * 4);
+        const uint32_t* words = reinterpret_cast<const uint32_t*>(bytes.data());
+        CHECK(words[0] == 0);
+        CHECK(words[1] == 0);
+        CHECK(words[2] == 6);
+        CHECK(words[3] == 0);
+        CHECK(words[4] == 8);
+        CHECK(words[5] == 0);
+        prGpuPipelineRelease(f.device, traced);
+        prGpuBufferRelease(f.device, vertices);
+        prGpuBufferRelease(f.device, bottom);
+        prGpuBufferRelease(f.device, top);
+        prGpuBufferRelease(f.device, bottomScratch);
+        prGpuBufferRelease(f.device, topScratch);
+        prGpuBufferRelease(f.device, output);
+    });
+}
+
 TEST_CASE("a device without bindless refuses pipelines that reach resources by handle") {
     onEachBackend([](Fixture& f) {
         if (f.bindless)

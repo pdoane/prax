@@ -7,6 +7,7 @@
 #include "pr/mem.h"
 
 #include "gpu/tests/kTestGpuNativeShaders.h"
+#include "gpu/tests/kTestGpuShaders.h"
 #include "tools/harness/harness_gpu.h"
 
 #include "tools/harness/test.h"
@@ -272,6 +273,29 @@ TEST_CASE("vulkan's device of slots only refuses an entry point that reaches a r
     prGpuPipelineRelease(f.device, upperHalf);
     prGpuBufferRelease(f.device, output);
     prGpuPipelineRelease(f.device, pipeline);
+}
+
+TEST_CASE("vulkan refuses an entry point that needs a feature that the device lacks, and runs the library's others") {
+    Fixture f;
+    if (f.device == nullptr)
+        return;
+    // The library's `traced` declares ray queries' capability. A device without them makes no module of it, which the
+    // validation layer would report, and still makes pipelines of the library's other entry points.
+    PrGpuShaderLibrary* library = nullptr;
+    REQUIRE(prGpuShaderLibraryCreate(f.device, kTestGpuShaders, sizeof(kTestGpuShaders), &library) == PrStatus_Ok);
+    PrGpuPipeline traced{};
+    PrStatus status = prGpuPipelineCreateCompute(f.device, library, "traced", "traced", &traced);
+    if ((prGpuDeviceInfo(f.device).features & PrGpuFeatureFlag_RayQuery) != 0) {
+        CHECK(status == PrStatus_Ok);
+        prGpuPipelineRelease(f.device, traced);
+    } else {
+        CHECK(status == PrStatus_NotSupported);
+        CHECK(traced.id == 0);
+    }
+    PrGpuPipeline doubled{};
+    CHECK(prGpuPipelineCreateCompute(f.device, library, "doubled", "doubled", &doubled) == PrStatus_Ok);
+    prGpuPipelineRelease(f.device, doubled);
+    prGpuShaderLibraryDestroy(library);
 }
 
 TEST_CASE("vulkan draws into the application's pass, and says which of the pass's state its draws changed") {

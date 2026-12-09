@@ -66,6 +66,14 @@ bool deviceAllocate(VulkanDevice* d, uint32_t type, uint64_t size, const Request
         dedicated.image = request->image;
         info.pNext = &dedicated;
     }
+    // Builds of acceleration structures read buffers by their addresses.
+    VkMemoryAllocateFlagsInfo addressed{};
+    addressed.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
+    addressed.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+    if (d->enabled.vulkan12.bufferDeviceAddress) {
+        addressed.pNext = info.pNext;
+        info.pNext = &addressed;
+    }
     if (!vulkanCheck(d, d->vk.AllocateMemory(d->device, &info, nullptr, out)))
         return false;
     ++d->memoryInfo.allocations;

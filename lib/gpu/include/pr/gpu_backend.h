@@ -26,8 +26,9 @@ typedef uint8_t PrGpuShaderStage;
 // The code of a shader library, by the backend that runs it (cmake/shader_library.cmake).
 enum {
     PrGpuShaderTarget_Metal = 1,            // a metallib
-    PrGpuShaderTarget_Spirv = 2,            // a SPIR-V module that does not read the target
-    PrGpuShaderTarget_SpirvLocalRead = 3,   // a SPIR-V module that reads the target with dynamic rendering local read
+    PrGpuShaderTarget_Spirv = 2,            // a SPIR-V module for each entry point, which does not read the target
+    PrGpuShaderTarget_SpirvLocalRead = 3,   // a SPIR-V module for each entry point, which reads the target with dynamic
+                                            // rendering local read
     PrGpuShaderTarget_Dxil = 4,             // DXIL, one blob for each entry point
     PrGpuShaderTarget_Wgsl = 5,             // WGSL source, one module for each entry point
     PrGpuShaderTarget_Dxbc = 6,             // DXBC, one blob for each entry point, empty for one that has no code
@@ -101,6 +102,12 @@ struct PrGpuCommands {
     void (*PR_NULLABLE beginSpanFn)(PrGpuCommands* commands);
     void (*PR_NULLABLE endSpanFn)(PrGpuCommands* commands);
     void (*PR_NULLABLE onSpansFn)(PrGpuCommands* commands, PrGpuSpansFn spans, void* PR_NULLABLE context);
+
+    // Called only on a device with PrGpuFeatureFlag_RayQuery.
+    void (*PR_NULLABLE buildBottomLevelFn)(PrGpuCommands* commands, PrGpuBuffer target, PrGpuBuffer scratch,
+        const PrGpuTriangles* geometries, uint32_t count);
+    void (*PR_NULLABLE buildTopLevelFn)(PrGpuCommands* commands, PrGpuBuffer target, PrGpuBuffer scratch,
+        const PrGpuInstance* instances, uint32_t count);
 };
 
 // The functions of a pass's backend, at the start of its state. Each implements the function of pr/gpu.h that it is
@@ -233,6 +240,14 @@ struct PrGpuDevice {
         PrGpuCommands* PR_NULLABLE* PR_NONNULL out);
     PrStatus (*swapChainCreateFn)(PrGpuDevice* device, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
         PrGpuSwapChain* PR_NULLABLE* PR_NONNULL out);
+
+    // Called only on a device with PrGpuFeatureFlag_RayQuery.
+    PrGpuAccelerationSizes (*PR_NULLABLE bottomLevelSizesFn)(PrGpuDevice* device, const PrGpuTriangles* geometries,
+        uint32_t count);
+    PrGpuAccelerationSizes (*PR_NULLABLE topLevelSizesFn)(PrGpuDevice* device, uint32_t instanceCount);
+
+    // Implements prGpuAccelerationStructureHandle, which returns the buffer's id where it is null.
+    uint64_t (*PR_NULLABLE accelerationStructureHandleFn)(const PrGpuDevice* device, PrGpuBuffer buffer);
 };
 
 #if defined(__cplusplus)

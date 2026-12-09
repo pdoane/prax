@@ -1328,8 +1328,51 @@ void textureUpload(PrGpuDevice* device, PrGpuTexture texture, const PrGpuTexture
 // ---------------------------------------------------------------------------------------------------------------------
 // Buffers
 
+// Creates a buffer that holds an acceleration structure: device memory that builds write through unordered access, in
+// the state that ray queries read it in for its whole life, and a view of it as a structure in its slot.
+PrStatus accelerationBufferCreate(D3d12Device* d, const PrGpuBufferDesc* desc, PrGpuBuffer* out) {
+    D3D12_HEAP_PROPERTIES properties{};
+    properties.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC resourceDesc{};
+    resourceDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    resourceDesc.Width = alignUp(desc->size, uint64_t(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT));
+    resourceDesc.Height = 1;
+    resourceDesc.DepthOrArraySize = 1;
+    resourceDesc.MipLevels = 1;
+    resourceDesc.SampleDesc.Count = 1;
+    resourceDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    resourceDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    ID3D12Resource* buffer = nullptr;
+    if (FAILED(d->device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &resourceDesc,
+            D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, nullptr, IID_PPV_ARGS(&buffer))))
+        return PrStatus_Limit;
+    nameObject(buffer, desc->name);
+    prMutexLock(&d->mutex);
+    uint32_t slot = takeSlotLocked(d);
+    prMutexUnlock(&d->mutex);
+    if (slot == 0) {
+        buffer->Release();
+        return PrStatus_Limit;
+    }
+    D3d12Resource& r = d->resources[slot];
+    r.kind = D3d12Slot_Buffer;
+    r.buffer = *desc;
+    r.buffer.name = PrStringView{};
+    r.resource = buffer;
+    r.address = buffer->GetGPUVirtualAddress();
+    D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+    v.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
+    v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    v.RaytracingAccelerationStructure.Location = r.address;
+    d->device->CreateShaderResourceView(nullptr, &v, resourceDescriptor(d, slot));
+    out->id = slot;
+    return PrStatus_Ok;
+}
+
 PrStatus bufferCreate(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrGpuBuffer* out) {
     D3d12Device* d = d3d12Of(device);
+    if (desc->usage & PrGpuBufferUsageFlag_AccelerationStructure)
+        return accelerationBufferCreate(d, desc, out);
     D3D12_HEAP_TYPE heap = D3D12_HEAP_TYPE_DEFAULT;
     if (desc->memory == PrGpuMemory_Upload)
         heap = D3D12_HEAP_TYPE_UPLOAD;
@@ -1975,6 +2018,138 @@ void* commandsStream(PrGpuCommands* commands, uint64_t size, PrGpuBufferUsageFla
     void* bytes = stream(d, commandsOf(commands), size, gpuSharedStreamAlignment(d, usage), &slot, offset);
     buffer->id = slot;
     return bytes;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Acceleration structures
+
+// The inputs of a bottom level's build. `descs` has room for `count`.
+D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS bottomLevelInputs(const D3d12Device* d,
+        const PrGpuTriangles* geometries, uint32_t count, D3D12_RAYTRACING_GEOMETRY_DESC* descs) {
+    for (uint32_t i = 0; i < count; i++) {
+        const PrGpuTriangles& g = geometries[i];
+        D3D12_RAYTRACING_GEOMETRY_DESC& desc = descs[i];
+        desc = D3D12_RAYTRACING_GEOMETRY_DESC{};
+        desc.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+        desc.Flags = g.opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
+        D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC& t = desc.Triangles;
+        t.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
+        t.VertexCount = g.vertexCount;
+        t.VertexBuffer.StrideInBytes = g.vertexStride;
+        t.VertexBuffer.StartAddress = g.vertices.id != 0 ? d->resources[g.vertices.id].address + g.vertexOffset : 0;
+        if (g.indices.id != 0) {
+            t.IndexFormat = DXGI_FORMAT_R32_UINT;
+            t.IndexCount = g.indexCount;
+            t.IndexBuffer = d->resources[g.indices.id].address + g.indexOffset;
+        }
+    }
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs{};
+    inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+    inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+    inputs.NumDescs = count;
+    inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+    inputs.pGeometryDescs = descs;
+    return inputs;
+}
+
+D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS topLevelInputs(uint32_t count, D3D12_GPU_VIRTUAL_ADDRESS instances) {
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs{};
+    inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+    inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+    inputs.NumDescs = count;
+    inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+    inputs.InstanceDescs = instances;
+    return inputs;
+}
+
+PrGpuAccelerationSizes sizesOf(const D3d12Device* d, const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& inputs) {
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
+    d->device->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
+    return PrGpuAccelerationSizes{.size = info.ResultDataMaxSizeInBytes, .scratchSize = info.ScratchDataSizeInBytes};
+}
+
+PrGpuAccelerationSizes bottomLevelSizes(PrGpuDevice* device, const PrGpuTriangles* geometries, uint32_t count) {
+    const D3d12Device* d = d3d12Of(device);
+    RawArray<D3D12_RAYTRACING_GEOMETRY_DESC> descs;
+    descs.resize(count);
+    PrGpuAccelerationSizes sizes = sizesOf(d, bottomLevelInputs(d, geometries, count, descs.data));
+    descs.reset();
+    return sizes;
+}
+
+PrGpuAccelerationSizes topLevelSizes(PrGpuDevice* device, uint32_t instanceCount) {
+    return sizesOf(d3d12Of(device), topLevelInputs(instanceCount, 0));
+}
+
+// Orders a build after the writes of the work before it, and the reads of the structure after it.
+void buildBarriers(ID3D12GraphicsCommandList7* list, bool before) {
+    D3D12_GLOBAL_BARRIER b{};
+    if (before) {
+        b.SyncBefore = D3D12_BARRIER_SYNC_ALL;
+        b.AccessBefore = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS | D3D12_BARRIER_ACCESS_COPY_DEST;
+        b.SyncAfter = D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE;
+        b.AccessAfter = D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE |
+            D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ | D3D12_BARRIER_ACCESS_UNORDERED_ACCESS;
+    } else {
+        b.SyncBefore = D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE;
+        b.AccessBefore = D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE;
+        b.SyncAfter = D3D12_BARRIER_SYNC_ALL_SHADING | D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE;
+        b.AccessAfter = D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ;
+    }
+    D3D12_BARRIER_GROUP group{};
+    group.Type = D3D12_BARRIER_TYPE_GLOBAL;
+    group.NumBarriers = 1;
+    group.pGlobalBarriers = &b;
+    list->Barrier(1, &group);
+}
+
+void build(D3d12Device* d, D3d12Commands* c, PrGpuBuffer target, PrGpuBuffer scratch,
+        const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& inputs) {
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc{};
+    desc.Inputs = inputs;
+    desc.DestAccelerationStructureData = d->resources[target.id].address;
+    desc.ScratchAccelerationStructureData = d->resources[scratch.id].address;
+    buildBarriers(c->list.list, true);
+    c->list.list->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
+    buildBarriers(c->list.list, false);
+}
+
+void commandsBuildBottomLevel(PrGpuCommands* commands, PrGpuBuffer target, PrGpuBuffer scratch,
+        const PrGpuTriangles* geometries, uint32_t count) {
+    gpuSharedCheckOutsidePass(commands);
+    D3d12Device* d = d3d12Of(static_cast<GpuSharedCommands*>(commands)->device);
+    RawArray<D3D12_RAYTRACING_GEOMETRY_DESC> descs;
+    descs.resize(count);
+    build(d, commandsOf(commands), target, scratch, bottomLevelInputs(d, geometries, count, descs.data));
+    descs.reset();
+}
+
+void commandsBuildTopLevel(PrGpuCommands* commands, PrGpuBuffer target, PrGpuBuffer scratch,
+        const PrGpuInstance* instances, uint32_t count) {
+    gpuSharedCheckOutsidePass(commands);
+    D3d12Device* d = d3d12Of(static_cast<GpuSharedCommands*>(commands)->device);
+    D3d12Commands* c = commandsOf(commands);
+    uint32_t slot = 0;
+    uint64_t offset = 0;
+    uint64_t bytes = uint64_t(count > 0 ? count : 1) * sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
+    D3D12_RAYTRACING_INSTANCE_DESC* descs = static_cast<D3D12_RAYTRACING_INSTANCE_DESC*>(
+        stream(d, c, bytes, D3D12_RAYTRACING_INSTANCE_DESCS_BYTE_ALIGNMENT, &slot, &offset));
+    if (descs == nullptr || slot == 0)
+        return;
+    // Each description is made on the stack and copied whole: the stream is write-combined memory, which the bit
+    // fields' read, modify and write would read back from at the cost of an uncached read each.
+    for (uint32_t i = 0; i < count; i++) {
+        const PrGpuInstance& instance = instances[i];
+        D3D12_RAYTRACING_INSTANCE_DESC desc{};
+        memcpy(desc.Transform, instance.transform, sizeof(desc.Transform));
+        desc.InstanceID = instance.id;
+        desc.InstanceMask = instance.mask;
+        desc.InstanceContributionToHitGroupIndex = 0;
+        desc.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_NONE;
+        desc.AccelerationStructure = d->resources[instance.bottomLevel.id].address;
+        memcpy(&descs[i], &desc, sizeof(desc));
+    }
+    build(d, c, target, scratch, topLevelInputs(count, d->resources[slot].address + offset));
 }
 
 void commandsSetPush(PrGpuCommands* commands, const void* data, uint32_t size) {
@@ -3253,6 +3428,8 @@ constexpr PrGpuCommands kCommandsFunctions = {
     .beginSpanFn = commandsBeginSpan,
     .endSpanFn = commandsEndSpan,
     .onSpansFn = commandsOnSpans,
+    .buildBottomLevelFn = commandsBuildBottomLevel,
+    .buildTopLevelFn = commandsBuildTopLevel,
 };
 
 constexpr PrGpuPass kPassFunctions = {
@@ -3328,6 +3505,11 @@ PrStatus initializeDevice(GpuSharedDevice* device) {
         d->info.features |= PrGpuFeatureFlag_Timestamps;
     if (d->spanTicks != nullptr)
         d->info.features |= PrGpuFeatureFlag_SpanTimestamps;
+    // Inline ray queries are of tier 1.1.
+    D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5{};
+    if (SUCCEEDED(d->device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))) &&
+            options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1)
+        d->info.features |= PrGpuFeatureFlag_RayQuery;
     // A resource lists the formats that its views may cast it to if the device relaxes format casting.
     D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12{};
     d->srgbViews = SUCCEEDED(d->device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, &options12,
@@ -3407,6 +3589,8 @@ PrGpuDevice* prGpuD3d12Create(const PrGpuD3d12Options* PR_NULLABLE options) {
     d->textureNativeFn = textureNative;
     d->textureAdoptFn = textureAdopt;
     d->swapChainCreateFn = swapChainCreate;
+    d->bottomLevelSizesFn = bottomLevelSizes;
+    d->topLevelSizesFn = topLevelSizes;
     d->shaderTarget = PrGpuShaderTarget_Dxil;
     d->info.backend = "Direct3D 12";
     d->nativeTargets = 1u << PrGpuNativeTargetKind_D3d12;

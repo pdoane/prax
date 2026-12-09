@@ -49,7 +49,7 @@ uint32_t readWord(const uint8_t* bytes, uint64_t at) {
 // Returns true if `size` bytes begin with the header of a shader library of the version that this file reads.
 bool libraryHeaderIsValid(const uint8_t* bytes, uint64_t size) {
     constexpr uint32_t kMagic = 0x4C535250;
-    constexpr uint32_t kVersion = 3;
+    constexpr uint32_t kVersion = 4;
     return size >= kLibraryHeaderBytes && readWord(bytes, 0) == kMagic && readWord(bytes, 4) == kVersion;
 }
 
@@ -1016,6 +1016,36 @@ void prGpuCommandsDispatch(PrGpuCommands* commands, PrGpuExtent groups) {
 void prGpuCommandsDispatchIndirect(PrGpuCommands* commands, PrGpuBuffer buffer, uint64_t offset) {
     PR_ASSERT(buffer.id != 0);
     commands->dispatchIndirectFn(commands, buffer, offset);
+}
+
+PrGpuAccelerationSizes prGpuBottomLevelSizes(PrGpuDevice* device, const PrGpuTriangles* geometries, uint32_t count) {
+    PR_ASSERT(device->bottomLevelSizesFn != nullptr);
+    return device->bottomLevelSizesFn(device, geometries, count);
+}
+
+PrGpuAccelerationSizes prGpuTopLevelSizes(PrGpuDevice* device, uint32_t instanceCount) {
+    PR_ASSERT(device->topLevelSizesFn != nullptr);
+    return device->topLevelSizesFn(device, instanceCount);
+}
+
+uint64_t prGpuAccelerationStructureHandle(const PrGpuDevice* device, PrGpuBuffer buffer) {
+    PR_ASSERT(buffer.id != 0);
+    PR_ASSERT(device->bufferDescFn(device, buffer).usage & PrGpuBufferUsageFlag_AccelerationStructure);
+    if (device->accelerationStructureHandleFn == nullptr)
+        return buffer.id;
+    return device->accelerationStructureHandleFn(device, buffer);
+}
+
+void prGpuCommandsBuildBottomLevel(PrGpuCommands* commands, PrGpuBuffer target, PrGpuBuffer scratch,
+        const PrGpuTriangles* geometries, uint32_t count) {
+    PR_ASSERT(target.id != 0 && scratch.id != 0 && commands->buildBottomLevelFn != nullptr);
+    commands->buildBottomLevelFn(commands, target, scratch, geometries, count);
+}
+
+void prGpuCommandsBuildTopLevel(PrGpuCommands* commands, PrGpuBuffer target, PrGpuBuffer scratch,
+        const PrGpuInstance* instances, uint32_t count) {
+    PR_ASSERT(target.id != 0 && scratch.id != 0 && commands->buildTopLevelFn != nullptr);
+    commands->buildTopLevelFn(commands, target, scratch, instances, count);
 }
 
 void prGpuCommandsCopyBuffer(PrGpuCommands* commands, PrGpuBuffer source, uint64_t sourceOffset, PrGpuBuffer target,

@@ -328,6 +328,7 @@ uint8_t* PR_NULLABLE streamTake(VulkanDevice* d, VulkanCommands* c, uint64_t siz
         info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
             VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        info.usage |= vulkanAddressUsage(d);
         VkBuffer buffer = VK_NULL_HANDLE;
         VulkanMemory memory{};
         uint32_t taken = 0;
@@ -885,6 +886,186 @@ void commandsGlobalBarrier(PrGpuCommands* commands, PrGpuAccessFlags before, PrG
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Acceleration structures
+
+VkDeviceAddress bufferAddress(VulkanDevice* d, uint32_t slot) {
+    VkBufferDeviceAddressInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
+    info.buffer = vulkanResourceAt(d, slot).buffer;
+    return d->vk.GetBufferDeviceAddress(d->device, &info);
+}
+
+// The geometries of a bottom level's build, in `out`, which has room for `count`, and their triangle counts.
+void bottomLevelGeometries(VulkanDevice* d, const PrGpuTriangles* geometries, uint32_t count,
+        VkAccelerationStructureGeometryKHR* out, uint32_t* triangles) {
+    for (uint32_t i = 0; i < count; i++) {
+        const PrGpuTriangles& g = geometries[i];
+        VkAccelerationStructureGeometryKHR& geometry = out[i];
+        geometry = VkAccelerationStructureGeometryKHR{};
+        geometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+        geometry.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
+        geometry.flags = g.opaque ? VK_GEOMETRY_OPAQUE_BIT_KHR : 0;
+        VkAccelerationStructureGeometryTrianglesDataKHR& t = geometry.geometry.triangles;
+        t.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
+        t.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
+        t.vertexStride = g.vertexStride;
+        t.maxVertex = g.vertexCount > 0 ? g.vertexCount - 1 : 0;
+        t.vertexData.deviceAddress = g.vertices.id != 0 ? bufferAddress(d, g.vertices.id) + g.vertexOffset : 0;
+        t.indexType = VK_INDEX_TYPE_NONE_KHR;
+        triangles[i] = g.vertexCount / 3;
+        if (g.indices.id != 0) {
+            t.indexType = VK_INDEX_TYPE_UINT32;
+            t.indexData.deviceAddress = bufferAddress(d, g.indices.id) + g.indexOffset;
+            triangles[i] = g.indexCount / 3;
+        }
+    }
+}
+
+VkAccelerationStructureBuildGeometryInfoKHR buildInfo(VkAccelerationStructureTypeKHR type,
+        const VkAccelerationStructureGeometryKHR* geometries, uint32_t count) {
+    VkAccelerationStructureBuildGeometryInfoKHR info{};
+    info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+    info.type = type;
+    // A bottom level is built once and traced many times; a top level is built each frame.
+    info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
+    if (type == VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
+        info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+    info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    info.geometryCount = count;
+    info.pGeometries = geometries;
+    return info;
+}
+
+PrGpuAccelerationSizes sizesOf(VulkanDevice* d, const VkAccelerationStructureBuildGeometryInfoKHR& info, const uint32_t* counts) {
+    VkAccelerationStructureBuildSizesInfoKHR sizes{};
+    sizes.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
+    d->vk.GetAccelerationStructureBuildSizesKHR(d->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info, counts,
+        &sizes);
+    // A scratch address is aligned to the device's minimum, which the build's scratch takes on top of its size.
+    return PrGpuAccelerationSizes{
+        .size = sizes.accelerationStructureSize,
+        .scratchSize = sizes.buildScratchSize + d->scratchAlignment - 1,
+    };
+}
+
+PrGpuAccelerationSizes bottomLevelSizes(PrGpuDevice* device, const PrGpuTriangles* geometries, uint32_t count) {
+    VulkanDevice* d = vulkanDevice(device);
+    RawArray<VkAccelerationStructureGeometryKHR> descs;
+    RawArray<uint32_t> triangles;
+    descs.resize(count);
+    triangles.resize(count);
+    bottomLevelGeometries(d, geometries, count, descs.data, triangles.data);
+    PrGpuAccelerationSizes sizes =
+        sizesOf(d, buildInfo(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, descs.data, count), triangles.data);
+    descs.reset();
+    triangles.reset();
+    return sizes;
+}
+
+VkAccelerationStructureGeometryKHR instancesGeometry(VkDeviceAddress instances) {
+    VkAccelerationStructureGeometryKHR geometry{};
+    geometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+    geometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+    geometry.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+    geometry.geometry.instances.data.deviceAddress = instances;
+    return geometry;
+}
+
+PrGpuAccelerationSizes topLevelSizes(PrGpuDevice* device, uint32_t instanceCount) {
+    VkAccelerationStructureGeometryKHR geometry = instancesGeometry(0);
+    return sizesOf(vulkanDevice(device), buildInfo(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, &geometry, 1),
+        &instanceCount);
+}
+
+uint64_t accelerationStructureHandle(const PrGpuDevice* device, PrGpuBuffer buffer) {
+    return vulkanResourceAt(vulkanDevice(const_cast<PrGpuDevice*>(device)), buffer.id).structureAddress;
+}
+
+// Orders a build after the writes of the work before it (`before`), or the reads of the structure after it.
+void buildBarrier(VulkanDevice* d, VulkanCommands* c, bool before) {
+    VkMemoryBarrier2 barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+    if (before) {
+        barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        barrier.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT |
+            VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+        barrier.dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR |
+            VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR | VK_ACCESS_2_SHADER_READ_BIT;
+    } else {
+        barrier.srcStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+        barrier.srcAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+    }
+    VkDependencyInfo dependency{};
+    dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dependency.memoryBarrierCount = 1;
+    dependency.pMemoryBarriers = &barrier;
+    d->vk.CmdPipelineBarrier2(c->buffer, &dependency);
+}
+
+void build(VulkanDevice* d, VulkanCommands* c, PrGpuBuffer target, PrGpuBuffer scratch,
+        VkAccelerationStructureBuildGeometryInfoKHR info, const VkAccelerationStructureBuildRangeInfoKHR* ranges) {
+    info.dstAccelerationStructure = vulkanResourceAt(d, target.id).structure;
+    info.scratchData.deviceAddress = alignUp(bufferAddress(d, scratch.id), uint64_t(d->scratchAlignment));
+    buildBarrier(d, c, true);
+    d->vk.CmdBuildAccelerationStructuresKHR(c->buffer, 1, &info, &ranges);
+    buildBarrier(d, c, false);
+}
+
+void commandsBuildBottomLevel(PrGpuCommands* commands, PrGpuBuffer target, PrGpuBuffer scratch,
+        const PrGpuTriangles* geometries, uint32_t count) {
+    gpuSharedCheckOutsidePass(commands);
+    VulkanDevice* d = vulkanDevice(static_cast<GpuSharedCommands*>(commands)->device);
+    VulkanCommands* c = vulkanCommands(commands);
+    RawArray<VkAccelerationStructureGeometryKHR> descs;
+    RawArray<uint32_t> triangles;
+    RawArray<VkAccelerationStructureBuildRangeInfoKHR> ranges;
+    descs.resize(count);
+    triangles.resize(count);
+    ranges.resize(count);
+    bottomLevelGeometries(d, geometries, count, descs.data, triangles.data);
+    for (uint32_t i = 0; i < count; i++)
+        ranges.data[i] = VkAccelerationStructureBuildRangeInfoKHR{triangles.data[i], 0, 0, 0};
+    build(d, c, target, scratch, buildInfo(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, descs.data, count),
+        ranges.data);
+    descs.reset();
+    triangles.reset();
+    ranges.reset();
+}
+
+void commandsBuildTopLevel(PrGpuCommands* commands, PrGpuBuffer target, PrGpuBuffer scratch,
+        const PrGpuInstance* instances, uint32_t count) {
+    gpuSharedCheckOutsidePass(commands);
+    VulkanDevice* d = vulkanDevice(static_cast<GpuSharedCommands*>(commands)->device);
+    VulkanCommands* c = vulkanCommands(commands);
+    uint32_t slot = 0;
+    uint64_t offset = 0;
+    uint64_t bytes = uint64_t(count > 0 ? count : 1) * sizeof(VkAccelerationStructureInstanceKHR);
+    VkAccelerationStructureInstanceKHR* descs =
+        reinterpret_cast<VkAccelerationStructureInstanceKHR*>(streamTake(d, c, bytes, 16, &slot, &offset));
+    if (descs == nullptr)
+        return;
+    // Each description is made on the stack and copied whole: the stream may be write-combined memory, which the bit
+    // fields' read, modify and write would read back from at the cost of an uncached read each.
+    for (uint32_t i = 0; i < count; i++) {
+        const PrGpuInstance& instance = instances[i];
+        VkAccelerationStructureInstanceKHR desc{};
+        prMemCopy(desc.transform.matrix, instance.transform, sizeof(desc.transform.matrix));
+        desc.instanceCustomIndex = instance.id & 0xffffffu;
+        desc.mask = instance.mask;
+        desc.instanceShaderBindingTableRecordOffset = 0;
+        desc.flags = 0;
+        desc.accelerationStructureReference = vulkanResourceAt(d, instance.bottomLevel.id).structureAddress;
+        prMemCopy(&descs[i], &desc, sizeof(desc));
+    }
+    VkAccelerationStructureGeometryKHR geometry = instancesGeometry(bufferAddress(d, slot) + offset);
+    VkAccelerationStructureBuildRangeInfoKHR range{count, 0, 0, 0};
+    build(d, c, target, scratch, buildInfo(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, &geometry, 1), &range);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Passes
 
 VkAttachmentLoadOp loadOf(PrGpuLoad load) {
@@ -1337,6 +1518,8 @@ constexpr PrGpuCommands kCommandsFunctions = {
     .beginSpanFn = commandsBeginSpan,
     .endSpanFn = commandsEndSpan,
     .onSpansFn = commandsOnSpans,
+    .buildBottomLevelFn = commandsBuildBottomLevel,
+    .buildTopLevelFn = commandsBuildTopLevel,
 };
 
 constexpr PrGpuPass kPassFunctions = {
@@ -1484,6 +1667,9 @@ void vulkanCommandsFunctions(VulkanDevice* d) {
     d->waitFn = wait;
     d->waitIdleFn = waitIdle;
     d->commandsBeginFn = commandsBegin;
+    d->bottomLevelSizesFn = bottomLevelSizes;
+    d->topLevelSizesFn = topLevelSizes;
+    d->accelerationStructureHandleFn = accelerationStructureHandle;
 }
 
 } // namespace pr_impl

@@ -220,6 +220,21 @@ T prGpuLoad<T>(uint buffer, uint offset) {
 
 #endif
 
+#if !defined(PR_GPU_D3D11) && !defined(PR_GPU_WEBGPU)
+
+// Returns the acceleration structure that prGpuAccelerationStructureHandle's two words name, on a device with
+// PrGpuFeatureFlag_RayQuery. On Vulkan they are the structure's device address, which Slang's mapping of a handle reads
+// an acceleration structure as; elsewhere the first is the buffer's place in the heap.
+RaytracingAccelerationStructure prGpuGetAccelerationStructure(uint2 handle) {
+#if defined(PR_GPU_VULKAN)
+    return defaultGetDescriptorFromHandle(DescriptorHandle<RaytracingAccelerationStructure>(handle));
+#else
+    return prGpuGet<RaytracingAccelerationStructure>(handle.x);
+#endif
+}
+
+#endif
+
 // The derivatives of a value across a fragment's neighbors, computed for each pixel of a quad where the API tells fine
 // derivatives from coarse ones. Metal's are computed for each pixel. A shader may take them in control flow that every
 // pixel of a quad takes alike, as one that depends only on a primitive's flat values does, on every target. WGSL's own

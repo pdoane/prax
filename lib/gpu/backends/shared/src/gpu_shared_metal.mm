@@ -255,8 +255,29 @@ bool supportsFormat(const PrGpuDevice* device, PrGpuFormat format, PrGpuTextureU
     return true;
 }
 
+// Makes a buffer that holds an acceleration structure: the structure itself, which shaders reach by its resource id.
+PrStatus accelerationBufferCreate(GpuMetalDevice* d, const PrGpuBufferDesc* desc, PrGpuBuffer* out) {
+    @autoreleasepool {
+        id<MTLAccelerationStructure> structure = [d->device newAccelerationStructureWithSize:desc->size];
+        if (structure == nil)
+            return PrStatus_Limit;
+        if (desc->name.size != 0)
+            structure.label = prAppleNSString(desc->name);
+        uint32_t slot = gpuMetalResourceAdd(d, GpuMetalSlot_Buffer, structure, structure.gpuResourceID._impl);
+        [structure release];
+        if (slot == 0)
+            return PrStatus_Limit;
+        d->resources[slot].buffer = *desc;
+        d->resources[slot].buffer.name = PrStringView{};
+        out->id = slot;
+        return PrStatus_Ok;
+    }
+}
+
 PrStatus bufferCreate(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrGpuBuffer* out) {
     GpuMetalDevice* d = gpuMetalDeviceFrom(device);
+    if (desc->usage & PrGpuBufferUsageFlag_AccelerationStructure)
+        return accelerationBufferCreate(d, desc, out);
     @autoreleasepool {
         MTLResourceOptions options = MTLResourceHazardTrackingModeUntracked;
         options |= desc->memory == PrGpuMemory_Device ? MTLResourceStorageModePrivate : MTLResourceStorageModeShared;
@@ -717,6 +738,25 @@ MTLVertexFormat vertexFormatOf(PrGpuVertexFormat format) {
     }
 }
 
+// The sizes of acceleration structures, which the device reports for their descriptors.
+PrGpuAccelerationSizes sizesOf(GpuMetalDevice* d, MTLAccelerationStructureDescriptor* desc) {
+    MTLAccelerationStructureSizes sizes = [d->device accelerationStructureSizesWithDescriptor:desc];
+    return PrGpuAccelerationSizes{.size = sizes.accelerationStructureSize, .scratchSize = sizes.buildScratchBufferSize};
+}
+
+PrGpuAccelerationSizes bottomLevelSizes(PrGpuDevice* device, const PrGpuTriangles* geometries, uint32_t count) {
+    GpuMetalDevice* d = gpuMetalDeviceFrom(device);
+    @autoreleasepool {
+        return sizesOf(d, gpuMetalBottomLevelDescriptor(d, geometries, count));
+    }
+}
+
+PrGpuAccelerationSizes topLevelSizes(PrGpuDevice* device, uint32_t instanceCount) {
+    @autoreleasepool {
+        return sizesOf(gpuMetalDeviceFrom(device), gpuMetalTopLevelDescriptor(instanceCount));
+    }
+}
+
 } // namespace
 
 void* gpuMetalCommandsStream(PrGpuCommands* commands, uint64_t size, PrGpuBufferUsageFlags usage, PrGpuBuffer* buffer,
@@ -1128,6 +1168,59 @@ uint32_t gpuMetalPipelineAdd(GpuMetalDevice* d, const GpuMetalPipeline& pipeline
     return id;
 }
 
+MTLPrimitiveAccelerationStructureDescriptor* gpuMetalBottomLevelDescriptor(const GpuMetalDevice* d,
+        const PrGpuTriangles* geometries, uint32_t count) {
+    NSMutableArray* array = [NSMutableArray arrayWithCapacity:count];
+    for (uint32_t i = 0; i < count; i++) {
+        const PrGpuTriangles& g = geometries[i];
+        MTLAccelerationStructureTriangleGeometryDescriptor* t =
+            [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
+        t.vertexBuffer = gpuMetalBuffer(d, g.vertices.id);
+        t.vertexBufferOffset = g.vertexOffset;
+        t.vertexStride = g.vertexStride;
+        t.vertexFormat = MTLAttributeFormatFloat3;
+        t.opaque = g.opaque;
+        t.triangleCount = g.vertexCount / 3;
+        if (g.indices.id != 0) {
+            t.indexBuffer = gpuMetalBuffer(d, g.indices.id);
+            t.indexBufferOffset = g.indexOffset;
+            t.indexType = MTLIndexTypeUInt32;
+            t.triangleCount = g.indexCount / 3;
+        }
+        [array addObject:t];
+    }
+    MTLPrimitiveAccelerationStructureDescriptor* desc = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
+    desc.geometryDescriptors = array;
+    return desc;
+}
+
+MTLInstanceAccelerationStructureDescriptor* gpuMetalTopLevelDescriptor(uint32_t count) {
+    MTLInstanceAccelerationStructureDescriptor* desc = [MTLInstanceAccelerationStructureDescriptor descriptor];
+    desc.instanceCount = count;
+    desc.instanceDescriptorType = MTLAccelerationStructureInstanceDescriptorTypeIndirect;
+    desc.usage = MTLAccelerationStructureUsagePreferFastBuild;
+    return desc;
+}
+
+void gpuMetalWriteInstances(const GpuMetalDevice* d, const PrGpuInstance* instances, uint32_t count,
+        MTLIndirectAccelerationStructureInstanceDescriptor* out) {
+    for (uint32_t i = 0; i < count; i++) {
+        const PrGpuInstance& instance = instances[i];
+        // Made on the stack and copied whole, so that nothing is read back from the stream.
+        MTLIndirectAccelerationStructureInstanceDescriptor desc{};
+        // Metal's matrix is packed by columns: four columns of three rows.
+        for (int column = 0; column < 4; column++)
+            for (int row = 0; row < 3; row++)
+                desc.transformationMatrix.columns[column].elements[row] = instance.transform[row * 4 + column];
+        desc.options = MTLAccelerationStructureInstanceOptionOpaque;
+        desc.mask = instance.mask;
+        desc.userID = instance.id;
+        id<MTLAccelerationStructure> bottom = d->resources[instance.bottomLevel.id].object;
+        desc.accelerationStructureID = bottom.gpuResourceID;
+        prMemCopy(&out[i], &desc, sizeof(desc));
+    }
+}
+
 void* gpuMetalStream(GpuMetalDevice* d, GpuMetalCommands* c, uint64_t size, uint64_t alignment, uint32_t* slot,
         uint64_t* offset) {
     GpuMetalBlock* last = c->blocks.count != 0 ? &c->blocks.last() : nullptr;
@@ -1507,6 +1600,8 @@ void gpuMetalDeviceInstall(GpuMetalDevice* d, PrGpuDeviceLimits limits) {
     d->pipelineReleaseFn = pipelineRelease;
     d->pipelineGroupSizeFn = pipelineGroupSize;
     d->swapChainCreateFn = swapChainCreate;
+    d->bottomLevelSizesFn = bottomLevelSizes;
+    d->topLevelSizesFn = topLevelSizes;
     d->shaderTarget = PrGpuShaderTarget_Metal;
     d->textureAdoptFn = gpuMetalTextureAdopt;
     d->info.maxTextureSize = 16384;

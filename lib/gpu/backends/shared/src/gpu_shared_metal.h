@@ -406,6 +406,14 @@ void gpuMetalWaitIdle(PrGpuDevice* device);
 // Puts a pipeline into a new id, or returns zero if none is left.
 uint32_t gpuMetalPipelineAdd(GpuMetalDevice* d, const GpuMetalPipeline& pipeline);
 
+// The descriptors of a bottom level of `count` geometries and of a top level of `count` instances, and the instances'
+// descriptors, written to `out`. Each descriptor is autoreleased.
+MTLPrimitiveAccelerationStructureDescriptor* gpuMetalBottomLevelDescriptor(const GpuMetalDevice* d,
+    const PrGpuTriangles* geometries, uint32_t count);
+MTLInstanceAccelerationStructureDescriptor* gpuMetalTopLevelDescriptor(uint32_t count);
+void gpuMetalWriteInstances(const GpuMetalDevice* d, const PrGpuInstance* instances, uint32_t count,
+    MTLIndirectAccelerationStructureInstanceDescriptor* out);
+
 // Allocates `size` bytes of the stream, at kGpuMetalStreamAlignment, in a block that the command buffer holds.
 void* gpuMetalStream(GpuMetalDevice* d, GpuMetalCommands* c, uint64_t size, uint64_t alignment, uint32_t* slot,
     uint64_t* offset);

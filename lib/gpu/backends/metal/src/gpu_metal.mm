@@ -447,6 +447,59 @@ void commandsDispatchIndirect(PrGpuCommands* commands, PrGpuBuffer buffer, uint6
         threadsPerThreadgroup:p.groupSize];
 }
 
+// Builds in an encoder of their own, after the work before them and before the work after, in the chain of fences.
+void buildEncode(Device* d, Commands* c, void (^encode)(id<MTLAccelerationStructureCommandEncoder> encoder)) {
+    endEncoders(d, c);
+    @autoreleasepool {
+        id<MTLAccelerationStructureCommandEncoder> encoder = [c->buffer accelerationStructureCommandEncoder];
+        [encoder waitForFence:d->orderFence];
+        encode(encoder);
+        [encoder updateFence:d->orderFence];
+        [encoder endEncoding];
+    }
+}
+
+void commandsBuildBottomLevel(PrGpuCommands* commands, PrGpuBuffer target, PrGpuBuffer scratch,
+        const PrGpuTriangles* geometries, uint32_t count) {
+    gpuSharedCheckOutsidePass(commands);
+    Device* d = deviceFrom(static_cast<GpuSharedCommands*>(commands)->device);
+    @autoreleasepool {
+        MTLPrimitiveAccelerationStructureDescriptor* desc = gpuMetalBottomLevelDescriptor(d, geometries, count);
+        id<MTLAccelerationStructure> structure = d->resources[target.id].object;
+        id<MTLBuffer> scratchBuffer = gpuMetalBuffer(d, scratch.id);
+        buildEncode(d, commandsFrom(commands), ^(id<MTLAccelerationStructureCommandEncoder> encoder) {
+            [encoder buildAccelerationStructure:structure descriptor:desc scratchBuffer:scratchBuffer
+                scratchBufferOffset:0];
+        });
+    }
+}
+
+void commandsBuildTopLevel(PrGpuCommands* commands, PrGpuBuffer target, PrGpuBuffer scratch,
+        const PrGpuInstance* instances, uint32_t count) {
+    gpuSharedCheckOutsidePass(commands);
+    Device* d = deviceFrom(static_cast<GpuSharedCommands*>(commands)->device);
+    Commands* c = commandsFrom(commands);
+    uint32_t slot = 0;
+    uint64_t offset = 0;
+    uint64_t bytes = uint64_t(count > 0 ? count : 1) * sizeof(MTLIndirectAccelerationStructureInstanceDescriptor);
+    MTLIndirectAccelerationStructureInstanceDescriptor* descs =
+        static_cast<MTLIndirectAccelerationStructureInstanceDescriptor*>(gpuMetalStream(d, c, bytes, 16, &slot, &offset));
+    gpuMetalWriteInstances(d, instances, count, descs);
+    if (slot == 0)
+        return;
+    @autoreleasepool {
+        MTLInstanceAccelerationStructureDescriptor* desc = gpuMetalTopLevelDescriptor(count);
+        desc.instanceDescriptorBuffer = gpuMetalBuffer(d, slot);
+        desc.instanceDescriptorBufferOffset = offset;
+        id<MTLAccelerationStructure> structure = d->resources[target.id].object;
+        id<MTLBuffer> scratchBuffer = gpuMetalBuffer(d, scratch.id);
+        buildEncode(d, c, ^(id<MTLAccelerationStructureCommandEncoder> encoder) {
+            [encoder buildAccelerationStructure:structure descriptor:desc scratchBuffer:scratchBuffer
+                scratchBufferOffset:0];
+        });
+    }
+}
+
 void commandsCopyBuffer(PrGpuCommands* commands, PrGpuBuffer source, uint64_t sourceOffset,
         PrGpuBuffer target, uint64_t targetOffset, uint64_t size) {
     gpuSharedCheckOutsidePass(commands);
@@ -870,6 +923,8 @@ constexpr PrGpuCommands kCommandsFunctions = {
     .globalBarrierFn = commandsGlobalBarrier,
     .nativeStateSyncFn = nativeStateSync,
     .passBeginFn = passBegin,
+    .buildBottomLevelFn = commandsBuildBottomLevel,
+    .buildTopLevelFn = commandsBuildTopLevel,
 };
 
 constexpr PrGpuPass kPassFunctions = {
@@ -919,6 +974,10 @@ PrStatus initializeDevice(GpuSharedDevice* device) {
         if ([metal supportsFamily:MTLGPUFamilyMetal3] && !o.slotsOnly)
             flags = GpuMetalDeviceFlag_Bindless | GpuMetalDeviceFlag_Residency;
         gpuMetalDeviceOpen(d, metal, flags);
+        // Ray queries reach structures by their resource ids, through the bindless heap. Metal 4's command buffers do
+        // not build them yet.
+        if ((flags & GpuMetalDeviceFlag_Bindless) != 0 && metal.supportsRaytracing)
+            d->info.features |= PrGpuFeatureFlag_RayQuery;
         id<MTLCommandQueue> queue;
         if (o.queue != nullptr)
             queue = [static_cast<id<MTLCommandQueue>>(o.queue) retain];

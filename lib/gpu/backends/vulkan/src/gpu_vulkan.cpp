@@ -36,46 +36,14 @@ constexpr bool kHasSpirvLocalRead = true;
 constexpr bool kHasSpirvLocalRead = false;
 #endif
 
-// The device extensions that the backend needs, and those that it uses where the device has them.
-const char* const kRequiredExtensions[] = {
-    VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME,
-    VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME
-};
-const char* const kOptionalExtensions[] = {
-    VK_KHR_SWAPCHAIN_EXTENSION_NAME,
-    VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME
-};
+// The device extensions that the backend needs, and those that it enables where the adapter has them.
+constexpr VulkanExtensionFlags kRequiredExtensions = vulkanExtensionFlag(VulkanExtension_EXT_mutable_descriptor_type) |
+    vulkanExtensionFlag(VulkanExtension_KHR_push_descriptor);
+constexpr VulkanExtensionFlags kOptionalExtensions = vulkanExtensionFlag(VulkanExtension_KHR_swapchain);
 
-// The chain of feature structures that a device is created with. The chain holds local reads only if the adapter has
-// them.
-struct FeatureChain {
-    VkPhysicalDeviceFeatures2 features;
-    VkPhysicalDeviceVulkan11Features vulkan11;
-    VkPhysicalDeviceVulkan12Features vulkan12;
-    VkPhysicalDeviceVulkan13Features vulkan13;
-    VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT mutableDescriptors;
-    VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR localRead;
-};
-
-// Links a chain's structures in order, with local reads if `localRead`.
-void link(FeatureChain& chain, bool localRead) {
-    chain.features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-    chain.vulkan11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
-    chain.vulkan12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-    chain.vulkan13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
-    chain.mutableDescriptors.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MUTABLE_DESCRIPTOR_TYPE_FEATURES_EXT;
-    chain.localRead.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR;
-    chain.features.pNext = &chain.vulkan11;
-    chain.vulkan11.pNext = &chain.vulkan12;
-    chain.vulkan12.pNext = &chain.vulkan13;
-    chain.vulkan13.pNext = &chain.mutableDescriptors;
-    chain.mutableDescriptors.pNext = localRead ? &chain.localRead : nullptr;
-    chain.localRead.pNext = nullptr;
-}
-
-// Sets the features that the backend needs in `chain`.
-void require(FeatureChain& chain) {
-    VkPhysicalDeviceFeatures& core = chain.features.features;
+// Sets the features that the backend needs in `features`.
+void require(VulkanFeatures& features) {
+    VkPhysicalDeviceFeatures& core = features.features.features;
     core.samplerAnisotropy = VK_TRUE;
     core.independentBlend = VK_TRUE;
     core.multiDrawIndirect = VK_TRUE;
@@ -85,9 +53,9 @@ void require(FeatureChain& chain) {
     core.vertexPipelineStoresAndAtomics = VK_TRUE;
     core.shaderStorageImageReadWithoutFormat = VK_TRUE;
     core.shaderStorageImageWriteWithoutFormat = VK_TRUE;
-    chain.vulkan11.shaderDrawParameters = VK_TRUE;
-    chain.vulkan11.multiview = VK_TRUE;
-    VkPhysicalDeviceVulkan12Features& v12 = chain.vulkan12;
+    features.vulkan11.shaderDrawParameters = VK_TRUE;
+    features.vulkan11.multiview = VK_TRUE;
+    VkPhysicalDeviceVulkan12Features& v12 = features.vulkan12;
     v12.descriptorIndexing = VK_TRUE;
     v12.runtimeDescriptorArray = VK_TRUE;
     v12.descriptorBindingPartiallyBound = VK_TRUE;
@@ -100,56 +68,98 @@ void require(FeatureChain& chain) {
     v12.shaderStorageBufferArrayNonUniformIndexing = VK_TRUE;
     v12.timelineSemaphore = VK_TRUE;
     v12.scalarBlockLayout = VK_TRUE;
-    chain.vulkan13.dynamicRendering = VK_TRUE;
-    chain.vulkan13.synchronization2 = VK_TRUE;
-    chain.vulkan13.maintenance4 = VK_TRUE;
+    features.vulkan13.dynamicRendering = VK_TRUE;
+    features.vulkan13.synchronization2 = VK_TRUE;
+    features.vulkan13.maintenance4 = VK_TRUE;
     // A fragment shader that discards its fragment demotes it to a helper invocation in SPIR-V.
-    chain.vulkan13.shaderDemoteToHelperInvocation = VK_TRUE;
-    chain.mutableDescriptors.mutableDescriptorType = VK_TRUE;
+    features.vulkan13.shaderDemoteToHelperInvocation = VK_TRUE;
+    features.mutableDescriptors.mutableDescriptorType = VK_TRUE;
 }
 
-// Returns true if every feature that `wanted` sets, `supported` has. Compares the chains structure by structure, as
-// arrays of VkBool32 after each structure's header.
-bool covers(const FeatureChain& supported, const FeatureChain& wanted) {
-    struct Span {
-        const void* wanted;
-        const void* supported;
-        size_t offset;
-        size_t size;
-    };
-    const Span spans[] = {
-        {&wanted.features.features, &supported.features.features, 0, sizeof(VkPhysicalDeviceFeatures)},
-        {
-            &wanted.vulkan11, &supported.vulkan11, offsetof(VkPhysicalDeviceVulkan11Features, storageBuffer16BitAccess),
-            sizeof(VkPhysicalDeviceVulkan11Features),
-        },
-        {
-            &wanted.vulkan12, &supported.vulkan12, offsetof(VkPhysicalDeviceVulkan12Features, samplerMirrorClampToEdge),
-            sizeof(VkPhysicalDeviceVulkan12Features),
-        },
-        {
-            &wanted.vulkan13, &supported.vulkan13, offsetof(VkPhysicalDeviceVulkan13Features, robustImageAccess),
-            sizeof(VkPhysicalDeviceVulkan13Features),
-        },
-        {
-            &wanted.mutableDescriptors, &supported.mutableDescriptors,
-            offsetof(VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT, mutableDescriptorType),
-            sizeof(VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT),
-        },
-    };
-    for (const Span& span : spans) {
-        const uint8_t* w = static_cast<const uint8_t*>(span.wanted);
-        const uint8_t* s = static_cast<const uint8_t*>(span.supported);
-        for (size_t at = span.offset; at + sizeof(VkBool32) <= span.size; at += sizeof(VkBool32)) {
-            VkBool32 want = 0;
-            VkBool32 have = 0;
-            prMemCopy(&want, w + at, sizeof(want));
-            prMemCopy(&have, s + at, sizeof(have));
-            if (want && !have)
-                return false;
-        }
+// Sets the features that the backend enables each on its own where the adapter has it.
+void optional(VulkanFeatures& features) {
+    VkPhysicalDeviceFeatures& core = features.features.features;
+    core.fillModeNonSolid = VK_TRUE;
+    core.dualSrcBlend = VK_TRUE;
+    core.textureCompressionBC = VK_TRUE;
+    core.textureCompressionETC2 = VK_TRUE;
+    core.textureCompressionASTC_LDR = VK_TRUE;
+    core.shaderInt64 = VK_TRUE;
+    core.shaderInt16 = VK_TRUE;
+    features.vulkan12.shaderFloat16 = VK_TRUE;
+    features.vulkan12.vulkanMemoryModel = VK_TRUE;
+    features.vulkan12.vulkanMemoryModelDeviceScope = VK_TRUE;
+    features.vulkan13.textureCompressionASTC_HDR = VK_TRUE;
+}
+
+// A feature of the interface that a device has where it enables a group of extensions and features, which the backend
+// enables all together where the adapter has them all. A group that the build cannot use is never enabled.
+struct FeatureGroup {
+    PrGpuFeatureFlags flag;
+    VulkanExtensionFlags extensions;
+    void (*want)(VulkanFeatures& features);
+    bool built;
+};
+
+// Draws read their target as an input attachment, with the SPIR-V of the local-read target.
+constexpr FeatureGroup kTargetReads = {
+    .flag = PrGpuFeatureFlag_TargetReads,
+    .extensions = vulkanExtensionFlag(VulkanExtension_KHR_dynamic_rendering_local_read),
+    .want = [](VulkanFeatures& features) { features.localRead.dynamicRenderingLocalRead = VK_TRUE; },
+    .built = kHasSpirvLocalRead,
+};
+
+// Shaders read acceleration structures by their addresses, and builds read their geometry and instances by theirs.
+constexpr FeatureGroup kRayQuery = {
+    .flag = PrGpuFeatureFlag_RayQuery,
+    .extensions = vulkanExtensionFlag(VulkanExtension_KHR_acceleration_structure) |
+        vulkanExtensionFlag(VulkanExtension_KHR_ray_query) |
+        vulkanExtensionFlag(VulkanExtension_KHR_deferred_host_operations),
+    .want = [](VulkanFeatures& features) {
+        features.accelerationStructure.accelerationStructure = VK_TRUE;
+        features.rayQuery.rayQuery = VK_TRUE;
+        features.vulkan12.bufferDeviceAddress = VK_TRUE;
+    },
+    .built = true,
+};
+
+constexpr const FeatureGroup* kFeatureGroups[] = {&kTargetReads, &kRayQuery};
+
+// Returns the features of a group.
+VulkanFeatures featuresOf(const FeatureGroup& group) {
+    VulkanFeatures features{};
+    group.want(features);
+    return features;
+}
+
+// Returns true if a device of `extensions` and `features` has the whole of `group`.
+bool hasGroup(const FeatureGroup& group, VulkanExtensionFlags extensions, const VulkanFeatures& features) {
+    return group.built && (extensions & group.extensions) == group.extensions &&
+        vulkanFeaturesCover(features, featuresOf(group));
+}
+
+// The extensions that an adapter has of those that the backend knows, and its features of the structures that they
+// allow.
+struct Adapter {
+    VulkanExtensionFlags extensions;
+    VulkanFeatures features;
+};
+
+Adapter adapterOf(VulkanDevice* d, VkPhysicalDevice physical) {
+    Adapter adapter{};
+    uint32_t count = 0;
+    d->vk.EnumerateDeviceExtensionProperties(physical, nullptr, &count, nullptr);
+    RawArray<VkExtensionProperties> properties;
+    properties.resize(count);
+    d->vk.EnumerateDeviceExtensionProperties(physical, nullptr, &count, properties.data);
+    for (uint32_t i = 0; i < count; ++i) {
+        const char* name = properties.data[i].extensionName;
+        adapter.extensions |= vulkanExtensionsNamed(&name, 1);
     }
-    return true;
+    properties.reset();
+    vulkanFeaturesLink(adapter.features, adapter.extensions);
+    d->vk.GetPhysicalDeviceFeatures2(physical, &adapter.features.features);
+    return adapter;
 }
 
 bool sameName(const char* a, const char* b) {
@@ -186,6 +196,9 @@ VKAPI_ATTR VkBool32 VKAPI_CALL validationMessage(VkDebugUtilsMessageSeverityFlag
     d->vk.name = reinterpret_cast<PFN_vk##name>(d->vk.GetInstanceProcAddr(d->instance, "vk" #name));
 #define PR_VULKAN_LOAD_DEVICE(name) \
     d->vk.name = reinterpret_cast<PFN_vk##name>(d->vk.GetDeviceProcAddr(d->device, "vk" #name));
+#define PR_VULKAN_LOAD_DEVICE_EXTENSION(extension, name) \
+    if ((d->extensions & vulkanExtensionFlag(VulkanExtension_##extension)) != 0) \
+        PR_VULKAN_LOAD_DEVICE(name)
 
 void loadGlobal(VulkanDevice* d) {
     PR_VULKAN_GLOBAL_FUNCTIONS(PR_VULKAN_LOAD_GLOBAL)
@@ -195,13 +208,16 @@ void loadInstance(VulkanDevice* d) {
     PR_VULKAN_INSTANCE_FUNCTIONS(PR_VULKAN_LOAD_INSTANCE)
 }
 
+// Loads the device's functions, and those of the extensions that it enables.
 void loadDevice(VulkanDevice* d) {
     PR_VULKAN_DEVICE_FUNCTIONS(PR_VULKAN_LOAD_DEVICE)
+    PR_VULKAN_DEVICE_EXTENSION_FUNCTIONS(PR_VULKAN_LOAD_DEVICE_EXTENSION)
 }
 
 #undef PR_VULKAN_LOAD_GLOBAL
 #undef PR_VULKAN_LOAD_INSTANCE
 #undef PR_VULKAN_LOAD_DEVICE
+#undef PR_VULKAN_LOAD_DEVICE_EXTENSION
 
 // Creates the backend's own instance, with validation if `validation` and the layer is installed.
 PrStatus createInstance(VulkanDevice* d, bool validation) {
@@ -275,14 +291,6 @@ PrStatus createInstance(VulkanDevice* d, bool validation) {
     return PrStatus_Ok;
 }
 
-// Returns the device's extensions.
-void deviceExtensions(VulkanDevice* d, VkPhysicalDevice physical, RawArray<VkExtensionProperties>& out) {
-    uint32_t count = 0;
-    d->vk.EnumerateDeviceExtensionProperties(physical, nullptr, &count, nullptr);
-    out.resize(count);
-    d->vk.EnumerateDeviceExtensionProperties(physical, nullptr, &count, out.data);
-}
-
 // Returns the queue family of a device that draws and computes, or UINT32_MAX if it has none.
 uint32_t queueFamilyOf(VulkanDevice* d, VkPhysicalDevice physical) {
     uint32_t count = 0;
@@ -300,30 +308,19 @@ uint32_t queueFamilyOf(VulkanDevice* d, VkPhysicalDevice physical) {
     return found;
 }
 
-// Returns true if `physical` has what the backend needs, which includes dynamic rendering local read in a build without
+// Returns true if `physical` has what the backend needs, which includes the features of target reads in a build without
 // the baseline SPIR-V target.
 bool suitable(VulkanDevice* d, VkPhysicalDevice physical) {
     VkPhysicalDeviceProperties properties;
     d->vk.GetPhysicalDeviceProperties(physical, &properties);
     if (properties.apiVersion < VK_API_VERSION_1_3 || queueFamilyOf(d, physical) == UINT32_MAX)
         return false;
-    RawArray<VkExtensionProperties> extensions;
-    deviceExtensions(d, physical, extensions);
-    bool found = true;
-    for (const char* name : kRequiredExtensions)
-        found = found && hasExtension(extensions, name);
-    bool localRead = hasExtension(extensions, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
-    extensions.reset();
-    if (!found || (!kHasSpirv && !localRead))
-        return false;
-    FeatureChain supported{};
-    link(supported, localRead);
-    d->vk.GetPhysicalDeviceFeatures2(physical, &supported.features);
-    if (!kHasSpirv && !supported.localRead.dynamicRenderingLocalRead)
-        return false;
-    FeatureChain wanted{};
-    require(wanted);
-    return covers(supported, wanted);
+    Adapter adapter = adapterOf(d, physical);
+    VulkanFeatures required{};
+    require(required);
+    return (adapter.extensions & kRequiredExtensions) == kRequiredExtensions &&
+        vulkanFeaturesCover(adapter.features, required) &&
+        (kHasSpirv || hasGroup(kTargetReads, adapter.extensions, adapter.features));
 }
 
 // Picks the adapter: the one at `index` if it is not negative, and otherwise the first discrete adapter that is
@@ -361,42 +358,32 @@ PrStatus pickAdapter(VulkanDevice* d, int32_t index) {
     return PrStatus_Ok;
 }
 
-// Creates the backend's own device on the adapter that it picked, with the features that it needs and those of its
-// optional extensions that the adapter has.
+// Creates the backend's own device on the adapter that it picked, with the extensions and features that it needs, the
+// optional ones that the adapter has, and each group of features that the adapter has whole.
 PrStatus createDevice(VulkanDevice* d) {
     d->queueFamily = queueFamilyOf(d, d->physical);
-    RawArray<VkExtensionProperties> available;
-    deviceExtensions(d, d->physical, available);
-    RawArray<const char*> extensions;
-    for (const char* name : kRequiredExtensions)
-        extensions.push(name);
-    for (const char* name : kOptionalExtensions) {
-        if (hasExtension(available, name))
-            extensions.push(name);
+    Adapter adapter = adapterOf(d, d->physical);
+    VulkanExtensionFlags extensions = kRequiredExtensions | (kOptionalExtensions & adapter.extensions);
+    VulkanFeatures& enabled = d->enabled;
+    optional(enabled);
+    vulkanFeaturesKeep(enabled, adapter.features);
+    VulkanFeatures required{};
+    require(required);
+    vulkanFeaturesAdd(enabled, required);
+    for (const FeatureGroup* group : kFeatureGroups) {
+        if (hasGroup(*group, adapter.extensions, adapter.features)) {
+            extensions |= group->extensions;
+            vulkanFeaturesAdd(enabled, featuresOf(*group));
+        }
     }
-    bool localRead = hasExtension(available, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
-    available.reset();
-
-    FeatureChain supported{};
-    link(supported, localRead);
-    d->vk.GetPhysicalDeviceFeatures2(d->physical, &supported.features);
-    d->localRead = kHasSpirvLocalRead && localRead && supported.localRead.dynamicRenderingLocalRead;
-    FeatureChain enabled{};
-    link(enabled, localRead);
-    require(enabled);
-    enabled.localRead.dynamicRenderingLocalRead = d->localRead;
-    VkPhysicalDeviceFeatures& core = enabled.features.features;
-    core.fillModeNonSolid = supported.features.features.fillModeNonSolid;
-    core.dualSrcBlend = supported.features.features.dualSrcBlend;
-    core.textureCompressionBC = supported.features.features.textureCompressionBC;
-    core.textureCompressionETC2 = supported.features.features.textureCompressionETC2;
-    core.textureCompressionASTC_LDR = supported.features.features.textureCompressionASTC_LDR;
-    core.shaderInt64 = supported.features.features.shaderInt64;
-    core.shaderInt16 = supported.features.features.shaderInt16;
-    enabled.vulkan12.shaderFloat16 = supported.vulkan12.shaderFloat16;
-    enabled.vulkan12.vulkanMemoryModel = supported.vulkan12.vulkanMemoryModel;
-    enabled.vulkan12.vulkanMemoryModelDeviceScope = supported.vulkan12.vulkanMemoryModelDeviceScope;
-    enabled.vulkan13.textureCompressionASTC_HDR = supported.vulkan13.textureCompressionASTC_HDR;
+    d->extensions = extensions;
+    vulkanFeaturesLink(enabled, extensions);
+    const char* names[VulkanExtension_Count];
+    uint32_t nameCount = 0;
+    for (VulkanExtension k = 0; k < VulkanExtension_Count; ++k) {
+        if ((extensions & vulkanExtensionFlag(k)) != 0)
+            names[nameCount++] = vulkanExtensionName(k);
+    }
 
     float priority = 1;
     VkDeviceQueueCreateInfo queue{};
@@ -409,28 +396,34 @@ PrStatus createDevice(VulkanDevice* d) {
     info.pNext = &enabled.features;
     info.queueCreateInfoCount = 1;
     info.pQueueCreateInfos = &queue;
-    info.enabledExtensionCount = extensions.count;
-    info.ppEnabledExtensionNames = extensions.data;
-    VkResult result = d->vk.CreateDevice(d->physical, &info, nullptr, &d->device);
-    extensions.reset();
-    if (result != VK_SUCCESS)
+    info.enabledExtensionCount = nameCount;
+    info.ppEnabledExtensionNames = names;
+    if (d->vk.CreateDevice(d->physical, &info, nullptr, &d->device) != VK_SUCCESS)
         return PrStatus_NotSupported;
     d->ownsDevice = true;
     loadDevice(d);
     d->vk.GetDeviceQueue(d->device, d->queueFamily, 0, &d->queue);
+    return PrStatus_Ok;
+}
 
-    // Every view places the channels that it is sampled with.
-    PrGpuFeatureFlags& features = d->info.features;
-    features |= PrGpuFeatureFlag_TextureSwizzle;
+// Returns the interface's features of the device's extensions and features. Every view places the channels that it is
+// sampled with.
+PrGpuFeatureFlags featureFlagsOf(const VulkanDevice* d) {
+    const VkPhysicalDeviceFeatures& core = d->enabled.features.features;
+    PrGpuFeatureFlags features = PrGpuFeatureFlag_TextureSwizzle;
     if (core.textureCompressionBC)
         features |= PrGpuFeatureFlag_TextureCompressionBc;
     if (core.textureCompressionETC2)
         features |= PrGpuFeatureFlag_TextureCompressionEtc2;
     if (core.textureCompressionASTC_LDR)
         features |= PrGpuFeatureFlag_TextureCompressionAstc;
-    if (enabled.vulkan13.textureCompressionASTC_HDR)
+    if (d->enabled.vulkan13.textureCompressionASTC_HDR)
         features |= PrGpuFeatureFlag_TextureCompressionAstcHdr;
-    return PrStatus_Ok;
+    for (const FeatureGroup* group : kFeatureGroups) {
+        if (hasGroup(*group, d->extensions, d->enabled))
+            features |= group->flag;
+    }
+    return features;
 }
 
 // Creates a descriptor set layout of `bindings`, extended as `next` says.
@@ -655,7 +648,6 @@ PrStatus initialize(GpuSharedDevice* device) {
         d->device = static_cast<VkDevice>(o.device);
         d->queue = static_cast<VkQueue>(o.queue);
         d->queueFamily = o.queueFamily;
-        d->localRead = o.localRead;
         loadDevice(d);
     } else if (status == PrStatus_Ok) {
         status = createDevice(d);
@@ -692,9 +684,19 @@ PrStatus initialize(GpuSharedDevice* device) {
     if (d->limits.timestampComputeAndGraphics)
         d->info.features |= PrGpuFeatureFlag_Timestamps | PrGpuFeatureFlag_SpanTimestamps;
     d->bindless = !o.slotsOnly;
-    d->info.features |=
-        (d->bindless ? PrGpuFeatureFlag_Bindless : 0) | PrGpuFeatureFlag_Indirect | PrGpuFeatureFlag_BorderAddress |
-        (d->localRead ? PrGpuFeatureFlag_TargetReads : 0);
+    PrGpuFeatureFlags features = featureFlagsOf(d);
+    d->localRead = (features & PrGpuFeatureFlag_TargetReads) != 0;
+    if ((features & PrGpuFeatureFlag_RayQuery) != 0) {
+        VkPhysicalDeviceAccelerationStructurePropertiesKHR structures{};
+        structures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR;
+        VkPhysicalDeviceProperties2 properties{};
+        properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        properties.pNext = &structures;
+        d->vk.GetPhysicalDeviceProperties2(d->physical, &properties);
+        d->scratchAlignment = structures.minAccelerationStructureScratchOffsetAlignment;
+    }
+    d->info.features |= features | (d->bindless ? PrGpuFeatureFlag_Bindless : 0) | PrGpuFeatureFlag_Indirect |
+        PrGpuFeatureFlag_BorderAddress;
     d->info.maxTextureSize = d->limits.maxImageDimension2D;
     // Vulkan's flags for sample counts are the counts themselves. A float color format has the counts of the color
     // limit, and a depth format those of the depth limit.
@@ -755,6 +757,17 @@ PrGpuDevice* prGpuVulkanCreate(const PrGpuVulkanOptions* PR_NULLABLE options) {
         d->descriptors = *d->options.descriptors;
         d->options.descriptors = &d->descriptors;
     }
+    // The application's extensions and features are read now, since the device may be created after the call returns.
+    if (d->options.device != nullptr) {
+        PR_ASSERT(d->options.features != nullptr);
+        d->extensions = vulkanExtensionsNamed(d->options.extensions, d->options.extensionCount);
+        PR_ASSERT((d->extensions & kRequiredExtensions) == kRequiredExtensions);
+        vulkanFeaturesLink(d->enabled, d->extensions);
+        vulkanFeaturesRead(d->enabled, d->options.features);
+        d->options.extensions = nullptr;
+        d->options.extensionCount = 0;
+        d->options.features = nullptr;
+    }
     prMutexInit(&d->mutex);
     prMutexInit(&d->memoryMutex);
     prMutexInit(&d->doneMutex);
@@ -791,18 +804,27 @@ PrGpuVulkanMemoryInfo prGpuVulkanMemoryInfo(const PrGpuDevice* device) {
 }
 
 uint32_t prGpuVulkanDeviceExtensions(const char* const* PR_NULLABLE* PR_NONNULL out) {
-    *out = kRequiredExtensions;
-    return countOf(kRequiredExtensions);
+    static const char* names[VulkanExtension_Count];
+    static const uint32_t count = [] {
+        uint32_t n = 0;
+        for (VulkanExtension k = 0; k < VulkanExtension_Count; ++k) {
+            if ((kRequiredExtensions & vulkanExtensionFlag(k)) != 0)
+                names[n++] = vulkanExtensionName(k);
+        }
+        return n;
+    }();
+    *out = names;
+    return count;
 }
 
 const void* prGpuVulkanDeviceFeatures(void) {
-    static FeatureChain chain = [] {
-        FeatureChain c{};
-        link(c, false);
-        require(c);
-        return c;
+    static VulkanFeatures features = [] {
+        VulkanFeatures f{};
+        require(f);
+        vulkanFeaturesLink(f, kRequiredExtensions);
+        return f;
     }();
-    return &chain.features;
+    return &features.features;
 }
 
 uint32_t prGpuVulkanLayout(PrGpuAccessFlags access) {
