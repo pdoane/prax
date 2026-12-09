@@ -263,8 +263,9 @@ ${ALIGNMENT}. Order the fields, or add padding, so that it starts at one")
     set(PACKED ${packed} PARENT_SCOPE)
 endfunction()
 
-# A worker of run_jobs.
+# A worker of run_jobs, which runs this file as a script of its own, under the policies of the minimum CMake.
 if (DEFINED SHADER_JOBS)
+    cmake_minimum_required(VERSION 3.28)
     while (TRUE)
         take_job("${SHADER_JOBS}")
         if (JOB EQUAL -1)

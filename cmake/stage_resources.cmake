@@ -7,6 +7,8 @@
 # source that is missing is left out. STAGED lists what the last staging made, so that a resource that is no longer
 # declared is removed, with the directories that it leaves empty, and it is written last, as the step's output.
 
+cmake_minimum_required(VERSION 3.28)
+
 file(STRINGS "${MANIFEST}" entries)
 # The names of the files to stage, and their sources, in the same order.
 set(staged)
