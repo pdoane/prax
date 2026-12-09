@@ -75,6 +75,7 @@ namespace pr_impl {
     X(CmdBindDescriptorSets) \
     X(CmdBindIndexBuffer) \
     X(CmdBindVertexBuffers) \
+    X(CmdBuildAccelerationStructuresKHR) \
     X(CmdBindPipeline) \
     X(CmdCopyBuffer) \
     X(CmdCopyBufferToImage) \
@@ -98,6 +99,7 @@ namespace pr_impl {
     X(CmdSetStencilReference) \
     X(CmdSetViewport) \
     X(CmdWriteTimestamp2) \
+    X(CreateAccelerationStructureKHR) \
     X(CreateBuffer) \
     X(CreateCommandPool) \
     X(CreateComputePipelines) \
@@ -112,6 +114,7 @@ namespace pr_impl {
     X(CreateSemaphore) \
     X(CreateShaderModule) \
     X(CreateSwapchainKHR) \
+    X(DestroyAccelerationStructureKHR) \
     X(DestroyBuffer) \
     X(DestroyCommandPool) \
     X(DestroyDescriptorPool) \
@@ -129,6 +132,9 @@ namespace pr_impl {
     X(DeviceWaitIdle) \
     X(EndCommandBuffer) \
     X(FreeMemory) \
+    X(GetAccelerationStructureBuildSizesKHR) \
+    X(GetAccelerationStructureDeviceAddressKHR) \
+    X(GetBufferDeviceAddress) \
     X(GetBufferMemoryRequirements2) \
     X(GetDeviceQueue) \
     X(GetImageMemoryRequirements2) \
@@ -299,6 +305,8 @@ struct VulkanResource {
     VulkanMemory memory;        // the memory of a buffer that the device made
     VkBuffer buffer;
     PrGpuBufferDesc bufferDesc;
+    VkAccelerationStructureKHR structure;   // what a buffer of PrGpuBufferUsageFlag_AccelerationStructure holds
+    VkDeviceAddress structureAddress;
     VulkanImage* PR_NULLABLE held;  // a texture's image, which the texture holds a reference to
     VkImage image;
     VkImageView view;           // the sampled view of a texture, or the storage view of a storage slot
@@ -510,6 +518,7 @@ struct VulkanDevice : GpuSharedDevice {
     VkPhysicalDeviceMemoryProperties memoryProperties;
     bool localRead;                 // true if a draw reads its target as an input attachment
     bool bindless;                  // has PrGpuFeatureFlag_Bindless
+    bool rayQuery;                  // has PrGpuFeatureFlag_RayQuery: memory and buffers have device addresses
 
     // The application's functions for device memory, or null if the device allocates all of its memory.
     PrGpuVulkanAllocateFn PR_NULLABLE allocate;

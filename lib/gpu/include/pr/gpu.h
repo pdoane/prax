@@ -91,6 +91,10 @@ enum {
     // Command buffers measure the GPU time of their spans (prGpuCommandsBeginSpan). Only a device with
     // PrGpuFeatureFlag_Timestamps has it.
     PrGpuFeatureFlag_SpanTimestamps = 1u << 12,
+
+    // Shaders trace rays inline against acceleration structures (RayQuery in Slang), which command buffers build
+    // (prGpuCommandsBuildBottomLevel and prGpuCommandsBuildTopLevel).
+    PrGpuFeatureFlag_RayQuery = 1u << 13,
 };
 typedef uint32_t PrGpuFeatureFlags;
 
@@ -475,6 +479,11 @@ enum {
     PrGpuBufferUsageFlag_Vertex = 1u << 3,
     PrGpuBufferUsageFlag_All = PrGpuBufferUsageFlag_Storage | PrGpuBufferUsageFlag_Index | PrGpuBufferUsageFlag_Indirect |
         PrGpuBufferUsageFlag_Vertex,
+
+    // Holds an acceleration structure, which requires PrGpuFeatureFlag_RayQuery and is the buffer's only use, in Device
+    // memory. Shaders reach a top level through prGpuAccelerationStructureHandle; a buffer with this use is never bound
+    // to slots, mapped, copied or uploaded to.
+    PrGpuBufferUsageFlag_AccelerationStructure = 1u << 4,
 };
 typedef uint8_t PrGpuBufferUsageFlags;
 
@@ -1290,6 +1299,65 @@ void prGpuCommandsSetRwTexture(PrGpuCommands* commands, uint32_t slot, PrGpuText
 // PrGpuDispatchIndirect at `offset` of `buffer` names, which requires PrGpuFeatureFlag_Indirect.
 void prGpuCommandsDispatch(PrGpuCommands* commands, PrGpuExtent groups);
 void prGpuCommandsDispatchIndirect(PrGpuCommands* commands, PrGpuBuffer buffer, uint64_t offset);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Acceleration structures, on a device with PrGpuFeatureFlag_RayQuery
+//
+// A bottom level holds triangles, and a top level holds instances of bottom levels, each placed by a transform. Each is
+// built into a buffer of PrGpuBufferUsageFlag_AccelerationStructure, at least as large as prGpuBottomLevelSizes or
+// prGpuTopLevelSizes returns, with a scratch buffer of PrGpuBufferUsageFlag_Storage in Device memory, at least the
+// scratch size. A build replaces what the buffer held. It waits for the writes of the work recorded before it, and the
+// work recorded after it reads the structure, so a frame builds its top level and then traces against it. The work that
+// last read a structure, or used a scratch buffer, must be done or recorded before a build that writes it.
+
+// A set of triangles: `vertexCount` vertices whose positions are three floats at the start of each `vertexStride` bytes
+// of `vertices` from `vertexOffset`, three to a triangle, or `indexCount` 32-bit indices of `indices` from
+// `indexOffset` where `indices` is not zero. An opaque geometry never runs any-hit work.
+typedef struct PrGpuTriangles {
+    PrGpuBuffer vertices;
+    uint64_t vertexOffset;
+    uint32_t vertexStride;
+    uint32_t vertexCount;
+    PrGpuBuffer indices;
+    uint64_t indexOffset;
+    uint32_t indexCount;
+    bool opaque;
+} PrGpuTriangles;
+
+// An instance of a bottom level in a top level: `transform`, the rows of a 3x4 matrix that takes the bottom level's
+// positions to the top level's, `id`, which shaders read as the hit's instance id (24 bits), and `mask`, which a ray's
+// mask selects instances by.
+typedef struct PrGpuInstance {
+    float transform[12];
+    uint32_t id;
+    uint8_t mask;
+    PrGpuBuffer bottomLevel;
+} PrGpuInstance;
+
+// The bytes that a structure takes, and that its build needs for scratch.
+typedef struct PrGpuAccelerationSizes {
+    uint64_t size;
+    uint64_t scratchSize;
+} PrGpuAccelerationSizes;
+
+// Return the sizes of a bottom level of the geometries, and of a top level of `instanceCount` instances.
+PrGpuAccelerationSizes prGpuBottomLevelSizes(PrGpuDevice* device, const PrGpuTriangles* geometries, uint32_t count);
+PrGpuAccelerationSizes prGpuTopLevelSizes(PrGpuDevice* device, uint32_t instanceCount);
+
+// Returns the handle that shaders read a top level through, as prGpuGetAccelerationStructure's two words, low first. It
+// is 64 bits: on Vulkan it is the structure's device address, which is how Slang reads an acceleration structure from a
+// handle there.
+uint64_t prGpuAccelerationStructureHandle(const PrGpuDevice* device, PrGpuBuffer buffer);
+
+// Records the build of a bottom level of `count` geometries into `target`, outside any pass.
+void prGpuCommandsBuildBottomLevel(PrGpuCommands* commands, PrGpuBuffer target, PrGpuBuffer scratch,
+    const PrGpuTriangles* geometries, uint32_t count);
+
+// Records the build of a top level of `count` instances into `target`, outside any pass. The device copies `instances`
+// before the call returns; their bottom levels are built before the work of the top level runs, and live while it is
+// read.
+void prGpuCommandsBuildTopLevel(PrGpuCommands* commands, PrGpuBuffer target, PrGpuBuffer scratch,
+    const PrGpuInstance* instances, uint32_t count);
 
 // The arguments of a draw, as an indirect draw reads them.
 typedef struct PrGpuDrawIndirect {

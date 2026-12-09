@@ -73,6 +73,8 @@ void freeSlot(VulkanDevice* d, uint32_t slot) {
     }
     if (r.view != VK_NULL_HANDLE)
         d->vk.DestroyImageView(d->device, r.view, nullptr);
+    if (r.structure != VK_NULL_HANDLE)
+        d->vk.DestroyAccelerationStructureKHR(d->device, r.structure, nullptr);
     if (r.kind == VulkanSlotKind_Buffer && !r.wrapped) {
         d->vk.DestroyBuffer(d->device, r.buffer, nullptr);
         vulkanMemoryFree(d, r.memory);
@@ -253,6 +255,14 @@ PrStatus bufferCreate(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrGpuBuf
         info.usage |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
     if ((desc->usage & PrGpuBufferUsageFlag_Indirect) != 0)
         info.usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+    // On a device with ray queries, a buffer has an address, so that builds read it and use it as scratch.
+    bool structure = (desc->usage & PrGpuBufferUsageFlag_AccelerationStructure) != 0;
+    if (d->rayQuery) {
+        info.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+    }
+    if (structure)
+        info.usage = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     VkBuffer buffer = VK_NULL_HANDLE;
     if (!vulkanCheck(d, d->vk.CreateBuffer(d->device, &info, nullptr, &buffer)))
         return PrStatus_Limit;
@@ -272,11 +282,26 @@ PrStatus bufferCreate(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrGpuBuf
     if (memory.mapped != nullptr)
         prMemZero(memory.mapped, size_t(info.size));
     vulkanName(d, VK_OBJECT_TYPE_BUFFER, uint64_t(buffer), desc->name);
+    VkAccelerationStructureKHR held = VK_NULL_HANDLE;
+    if (structure) {
+        VkAccelerationStructureCreateInfoKHR create{};
+        create.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
+        create.buffer = buffer;
+        create.size = info.size;
+        create.type = VK_ACCELERATION_STRUCTURE_TYPE_GENERIC_KHR;
+        if (!vulkanCheck(d, d->vk.CreateAccelerationStructureKHR(d->device, &create, nullptr, &held))) {
+            d->vk.DestroyBuffer(d->device, buffer, nullptr);
+            vulkanMemoryFree(d, memory);
+            return PrStatus_Limit;
+        }
+    }
 
     prMutexLock(&d->mutex);
     uint32_t slot = vulkanSlotTake(d);
     if (slot == 0) {
         prMutexUnlock(&d->mutex);
+        if (held != VK_NULL_HANDLE)
+            d->vk.DestroyAccelerationStructureKHR(d->device, held, nullptr);
         d->vk.DestroyBuffer(d->device, buffer, nullptr);
         vulkanMemoryFree(d, memory);
         return PrStatus_Limit;
@@ -287,9 +312,19 @@ PrStatus bufferCreate(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrGpuBuf
     r.memory = memory;
     r.bufferDesc = *desc;
     r.bufferDesc.name = PrStringView{};
-    vulkanSlotWriteBuffer(d, slot, buffer);
-    // Device memory is zeroed by the next command buffer, ahead of the uploads to it.
-    if (memory.mapped == nullptr) {
+    r.structure = held;
+    if (structure) {
+        VkAccelerationStructureDeviceAddressInfoKHR address{};
+        address.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
+        address.accelerationStructure = held;
+        // Shaders read a structure by its address (prGpuAccelerationStructureHandle), so its slot has no descriptor.
+        r.structureAddress = d->vk.GetAccelerationStructureDeviceAddressKHR(d->device, &address);
+    } else {
+        vulkanSlotWriteBuffer(d, slot, buffer);
+    }
+    // Device memory is zeroed by the next command buffer, ahead of the uploads to it. A structure's is written whole by
+    // its build.
+    if (memory.mapped == nullptr && !structure) {
         VulkanUpload fill{};
         fill.kind = VulkanUploadKind_Fill;
         fill.target = slot;

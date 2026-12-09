@@ -144,6 +144,7 @@ struct AppMemory {
     PFN_vkAllocateMemory allocateMemory = nullptr;
     PFN_vkFreeMemory freeMemory = nullptr;
     VkPhysicalDeviceMemoryProperties properties{};
+    bool addresses = false;     // whether the device has ray queries, whose builds read buffers by their addresses
     uint32_t allocated = 0;
     uint32_t freed = 0;
 };
@@ -313,6 +314,11 @@ TEST_CASE("vulkan takes device memory from the application's functions, and maps
         info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
         info.allocationSize = size;
         info.memoryTypeIndex = type;
+        VkMemoryAllocateFlagsInfo flags{};
+        flags.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
+        flags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+        if (a.addresses)
+            info.pNext = &flags;
         VkDeviceMemory made = VK_NULL_HANDLE;
         if (type == UINT32_MAX || a.allocateMemory(a.device, &info, nullptr, &made) != VK_SUCCESS)
             return false;
@@ -332,6 +338,7 @@ TEST_CASE("vulkan takes device memory from the application's functions, and maps
             return;
         PrGpuNativeVulkanDevice native = prGpuDeviceNative(f.device).vulkan;
         app.device = static_cast<VkDevice>(native.device);
+        app.addresses = (prGpuDeviceInfo(f.device).features & PrGpuFeatureFlag_RayQuery) != 0;
         app.allocateMemory = f.function<PFN_vkAllocateMemory>("vkAllocateMemory");
         app.freeMemory = f.function<PFN_vkFreeMemory>("vkFreeMemory");
         PFN_vkGetInstanceProcAddr getInstanceProcAddr =

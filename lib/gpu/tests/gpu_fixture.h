@@ -27,6 +27,8 @@ struct Push {
     uint32_t buffer;
     uint32_t output;
     float rect[4];
+    uint32_t structure[2];
+    uint32_t unused[2];
 };
 
 // A device, the test shaders on it, and a target to draw into.

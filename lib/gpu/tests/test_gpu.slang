@@ -9,6 +9,8 @@ struct Push {
     uint buffer;            // read by `pulled` and `doubled`, or followed by `followed`
     uint output;            // written by `doubled`
     float4 rect;            // the quad's left, top, right and bottom in clip space
+    uint2 structure;        // the top level that `traced` traces through
+    uint2 unused;
 };
 PR_GPU_PUSH(Push, push);
 
@@ -114,6 +116,31 @@ void doubled(uint3 id : SV_DispatchThreadID) {
     ByteAddressBuffer input = prGpuGet<ByteAddressBuffer>(push.buffer);
     RWByteAddressBuffer output = prGpuGet<RWByteAddressBuffer>(push.output);
     output.Store(id.x * 4, input.Load(id.x * 4) * 2);
+}
+
+// A ray down -z from x = id.x - 2 at y = 0.25 through the top level that `structure` names: the hit instance's id plus
+// one into the output, or zero for a miss.
+[shader("compute")]
+[numthreads(8, 1, 1)]
+#if defined(PR_GPU_VULKAN)
+[require(spvRayQueryKHR)]
+#endif
+void traced(uint3 id : SV_DispatchThreadID) {
+    RWByteAddressBuffer output = prGpuGet<RWByteAddressBuffer>(push.output);
+#if defined(PR_GPU_D3D11) || defined(PR_GPU_WEBGPU)
+    output.Store(id.x * 4, 0u);
+#else
+    RayDesc ray;
+    ray.Origin = float3(float(id.x) - 2.0 + 0.25, 0.25, 10.0);
+    ray.Direction = float3(0, 0, -1);
+    ray.TMin = 0.0;
+    ray.TMax = 100.0;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+    q.TraceRayInline(prGpuGetAccelerationStructure(push.structure), RAY_FLAG_NONE, 0xff, ray);
+    q.Proceed();
+    uint hit = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? q.CommittedInstanceID() + 1u : 0u;
+    output.Store(id.x * 4, hit);
+#endif
 }
 
 // The same shaders over slots, which every device has. The slots are not the first of their kinds, so that a backend

@@ -1018,6 +1018,36 @@ void prGpuCommandsDispatchIndirect(PrGpuCommands* commands, PrGpuBuffer buffer, 
     commands->dispatchIndirectFn(commands, buffer, offset);
 }
 
+PrGpuAccelerationSizes prGpuBottomLevelSizes(PrGpuDevice* device, const PrGpuTriangles* geometries, uint32_t count) {
+    PR_ASSERT(device->bottomLevelSizesFn != nullptr);
+    return device->bottomLevelSizesFn(device, geometries, count);
+}
+
+PrGpuAccelerationSizes prGpuTopLevelSizes(PrGpuDevice* device, uint32_t instanceCount) {
+    PR_ASSERT(device->topLevelSizesFn != nullptr);
+    return device->topLevelSizesFn(device, instanceCount);
+}
+
+uint64_t prGpuAccelerationStructureHandle(const PrGpuDevice* device, PrGpuBuffer buffer) {
+    PR_ASSERT(buffer.id != 0);
+    PR_ASSERT(device->bufferDescFn(device, buffer).usage & PrGpuBufferUsageFlag_AccelerationStructure);
+    if (device->accelerationStructureHandleFn == nullptr)
+        return buffer.id;
+    return device->accelerationStructureHandleFn(device, buffer);
+}
+
+void prGpuCommandsBuildBottomLevel(PrGpuCommands* commands, PrGpuBuffer target, PrGpuBuffer scratch,
+        const PrGpuTriangles* geometries, uint32_t count) {
+    PR_ASSERT(target.id != 0 && scratch.id != 0 && commands->buildBottomLevelFn != nullptr);
+    commands->buildBottomLevelFn(commands, target, scratch, geometries, count);
+}
+
+void prGpuCommandsBuildTopLevel(PrGpuCommands* commands, PrGpuBuffer target, PrGpuBuffer scratch,
+        const PrGpuInstance* instances, uint32_t count) {
+    PR_ASSERT(target.id != 0 && scratch.id != 0 && commands->buildTopLevelFn != nullptr);
+    commands->buildTopLevelFn(commands, target, scratch, instances, count);
+}
+
 void prGpuCommandsCopyBuffer(PrGpuCommands* commands, PrGpuBuffer source, uint64_t sourceOffset, PrGpuBuffer target,
         uint64_t targetOffset, uint64_t size) {
     PR_ASSERT(source.id != 0 && target.id != 0);

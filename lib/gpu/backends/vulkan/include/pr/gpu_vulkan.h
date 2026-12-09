@@ -68,8 +68,9 @@ extern "C" {
 // Allocates and frees device memory for the backend's buffers and textures: `size` bytes aligned to `alignment`, of a
 // device-local memory type in `memoryTypeBits`, as a VkMemoryRequirements gives them. The allocation returns its
 // VkDeviceMemory and the offset of the bytes within it, and false if no memory is left. The functions are called from
-// any thread. The memory that the application's processor maps, for uploads, the stream and readback, the backend
-// allocates itself.
+// any thread. On a device with PrGpuFeatureFlag_RayQuery the memory is allocated with
+// VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, since acceleration structure builds read buffers by their addresses. The
+// memory that the application's processor maps, for uploads, the stream and readback, the backend allocates itself.
 typedef bool (*PrGpuVulkanAllocateFn)(void* PR_NULLABLE context, uint64_t size, uint64_t alignment,
     uint32_t memoryTypeBits, uint64_t* memory, uint64_t* offset);
 typedef void (*PrGpuVulkanFreeFn)(void* PR_NULLABLE context, uint64_t memory, uint64_t offset);

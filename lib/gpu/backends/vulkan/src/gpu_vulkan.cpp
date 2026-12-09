@@ -55,7 +55,28 @@ struct FeatureChain {
     VkPhysicalDeviceVulkan13Features vulkan13;
     VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT mutableDescriptors;
     VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR localRead;
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationStructure;
+    VkPhysicalDeviceRayQueryFeaturesKHR rayQuery;
 };
+
+// The extensions of ray queries, enabled together where the device has them all.
+const char* const kRayQueryExtensions[] = {
+    VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+    VK_KHR_RAY_QUERY_EXTENSION_NAME,
+    VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME,
+};
+
+// Links the structures of ray queries' features at the end of `chain`.
+void linkRayQuery(FeatureChain& chain) {
+    chain.accelerationStructure.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+    chain.rayQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+    chain.accelerationStructure.pNext = &chain.rayQuery;
+    chain.rayQuery.pNext = nullptr;
+    VkBaseOutStructure* last = reinterpret_cast<VkBaseOutStructure*>(&chain.mutableDescriptors);
+    while (last->pNext != nullptr)
+        last = last->pNext;
+    last->pNext = reinterpret_cast<VkBaseOutStructure*>(&chain.accelerationStructure);
+}
 
 // Links a chain's structures in order, with local reads if `localRead`.
 void link(FeatureChain& chain, bool localRead) {
@@ -375,16 +396,34 @@ PrStatus createDevice(VulkanDevice* d) {
             extensions.push(name);
     }
     bool localRead = hasExtension(available, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
+    bool rayQuery = true;
+    for (const char* name : kRayQueryExtensions)
+        rayQuery = rayQuery && hasExtension(available, name);
     available.reset();
 
     FeatureChain supported{};
     link(supported, localRead);
+    if (rayQuery)
+        linkRayQuery(supported);
     d->vk.GetPhysicalDeviceFeatures2(d->physical, &supported.features);
+    rayQuery = rayQuery && supported.accelerationStructure.accelerationStructure &&
+        supported.accelerationStructure.descriptorBindingAccelerationStructureUpdateAfterBind &&
+        supported.rayQuery.rayQuery && supported.vulkan12.bufferDeviceAddress;
     d->localRead = kHasSpirvLocalRead && localRead && supported.localRead.dynamicRenderingLocalRead;
     FeatureChain enabled{};
     link(enabled, localRead);
     require(enabled);
     enabled.localRead.dynamicRenderingLocalRead = d->localRead;
+    d->rayQuery = rayQuery;
+    if (rayQuery) {
+        for (const char* name : kRayQueryExtensions)
+            extensions.push(name);
+        linkRayQuery(enabled);
+        enabled.accelerationStructure.accelerationStructure = VK_TRUE;
+        enabled.accelerationStructure.descriptorBindingAccelerationStructureUpdateAfterBind = VK_TRUE;
+        enabled.rayQuery.rayQuery = VK_TRUE;
+        enabled.vulkan12.bufferDeviceAddress = VK_TRUE;
+    }
     VkPhysicalDeviceFeatures& core = enabled.features.features;
     core.fillModeNonSolid = supported.features.features.fillModeNonSolid;
     core.dualSrcBlend = supported.features.features.dualSrcBlend;
@@ -694,7 +733,7 @@ PrStatus initialize(GpuSharedDevice* device) {
     d->bindless = !o.slotsOnly;
     d->info.features |=
         (d->bindless ? PrGpuFeatureFlag_Bindless : 0) | PrGpuFeatureFlag_Indirect | PrGpuFeatureFlag_BorderAddress |
-        (d->localRead ? PrGpuFeatureFlag_TargetReads : 0);
+        (d->localRead ? PrGpuFeatureFlag_TargetReads : 0) | (d->rayQuery ? PrGpuFeatureFlag_RayQuery : 0);
     d->info.maxTextureSize = d->limits.maxImageDimension2D;
     // Vulkan's flags for sample counts are the counts themselves. A float color format has the counts of the color
     // limit, and a depth format those of the depth limit.
