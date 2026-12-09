@@ -7,6 +7,8 @@
 #
 # cmake -DGIT=<git> -DDIRECTORY=<patches> -DCEILING=<directory> -P apply_patches.cmake
 
+cmake_minimum_required(VERSION 3.28)
+
 set(marker .prax-patched)
 file(GLOB patches ${DIRECTORY}/*.patch)
 list(SORT patches)

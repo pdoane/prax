@@ -9,6 +9,7 @@
 
 #include "gpu/tests/kTestGpuShaders.h"
 #include "tools/harness/harness_gpu.h"
+#include "tools/harness/test_main.h"
 
 #include "tools/harness/test.h"
 
@@ -31,37 +32,76 @@ struct Push {
     uint32_t unused[2];
 };
 
-// A device, the test shaders on it, and a target to draw into.
+// The device with validation that the fixtures of a backend share, of slots only or not, which costs more to make than
+// most cases take. Making the device and the test shaders on it fails the same way each time, so a failure is kept.
+struct FixtureDevice {
+    bool made = false;
+    PrGpuDevice* PR_NULLABLE device = nullptr;
+
+    void reset() {
+        prGpuDeviceDestroy(device);
+        device = nullptr;
+        made = false;
+    }
+};
+
+// Returns the shared device of `backend`, of slots only if `slotsOnly` is set, which the first call makes and the end
+// of the run destroys (atTestRunEnd). Its device is null if the backend has no such device, or the device does not run
+// the test shaders.
+inline FixtureDevice& fixtureDevice(PrGpuBackend backend, bool slotsOnly) {
+    static FixtureDevice shared[PrGpuBackend_Count][2];
+    FixtureDevice& tier = shared[backend][slotsOnly ? 1 : 0];
+    if (tier.made)
+        return tier;
+    tier.made = true;
+    PrGpuDeviceOptions options{.validation = true, .slotsOnly = slotsOnly};
+    if (gpuDeviceCreate(backend, &options, &tier.device) != PrStatus_Ok)
+        return tier;
+    PrGpuShaderLibrary* library = nullptr;
+    PrStatus status = prGpuShaderLibraryCreate(tier.device, kTestGpuShaders, sizeof(kTestGpuShaders), &library);
+    prGpuShaderLibraryDestroy(library);
+    if (status != PrStatus_Ok) {
+        prGpuDeviceDestroy(tier.device);
+        tier.device = nullptr;
+        REQUIRE(status == PrStatus_NotSupported);
+        return tier;
+    }
+    atTestRunEnd([](void* PR_NULLABLE context) { static_cast<FixtureDevice*>(context)->reset(); }, &tier);
+    return tier;
+}
+
+// A device, the test shaders on it, and a target to draw into. The device is shared with the cases before and after
+// (fixtureDevice), so a case leaves it as it found it, releasing what it creates on it. A case that loses the device
+// leaves the next case a new one.
 struct Fixture {
     PrGpuBackend backend = PrGpuBackend_Default;
     PrGpuDevice* device = nullptr;
     PrGpuShaderLibrary* library = nullptr;
     bool bindless = false;          // the device has PrGpuFeatureFlag_Bindless
+    bool slotsOnly = false;
+    uint32_t errors = 0;            // the validation errors that the device had reported before the case
 
     // A device that runs no shaders, such as a memory device, has no fixture, because the tests draw and dispatch. So
     // has a backend that has no device of slots only.
-    Fixture(PrGpuBackend backend, bool slotsOnly) : backend(backend) {
-        PrGpuDeviceOptions options{.validation = true, .slotsOnly = slotsOnly};
-        if (gpuDeviceCreate(backend, &options, &device) != PrStatus_Ok)
+    Fixture(PrGpuBackend backend, bool slotsOnly) : backend(backend), slotsOnly(slotsOnly) {
+        PrGpuDevice* shared = fixtureDevice(backend, slotsOnly).device;
+        if (shared == nullptr)
             return;
+        device = shared;
         bindless = (prGpuDeviceInfo(device).features & PrGpuFeatureFlag_Bindless) != 0;
-        PrStatus status = prGpuShaderLibraryCreate(device, kTestGpuShaders, sizeof(kTestGpuShaders), &library);
-        if (status == PrStatus_NotSupported) {
-            prGpuDeviceDestroy(device);
-            device = nullptr;
-            return;
-        }
-        REQUIRE(status == PrStatus_Ok);
+        errors = prGpuDeviceValidationErrors(device);
+        REQUIRE(prGpuShaderLibraryCreate(device, kTestGpuShaders, sizeof(kTestGpuShaders), &library) == PrStatus_Ok);
     }
 
-    // The device's validation reports no error by the end of the test.
+    // The device's validation reports no error during the test.
     ~Fixture() {
-        if (device != nullptr) {
-            prGpuDeviceWaitIdle(device);
-            CHECK(prGpuDeviceValidationErrors(device) == 0);
-        }
+        if (device == nullptr)
+            return;
+        prGpuDeviceWaitIdle(device);
+        CHECK(prGpuDeviceValidationErrors(device) == errors);
         prGpuShaderLibraryDestroy(library);
-        prGpuDeviceDestroy(device);
+        if (prGpuDeviceIsLost(device))
+            fixtureDevice(backend, slotsOnly).reset();
     }
 
     PrGpuTexture target(PrUVec2 extent, PrGpuFormat format = PrGpuFormat_Rgba8) {
