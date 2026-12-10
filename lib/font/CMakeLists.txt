@@ -40,6 +40,11 @@ pr_backend(font coretext INCLUDE backends/coretext/include SOURCES backends/core
     LINK prax::locale "-framework CoreText" "-framework CoreFoundation")
 pr_backend(font directwrite INCLUDE backends/directwrite/include SOURCES
     backends/directwrite/src/font_directwrite.cpp LINK prax::locale dwrite)
+if (PR_FONT_FONTCONFIG)
+    pr_pkg_config(PrFontFontconfig fontconfig)
+endif()
+pr_backend(font fontconfig INCLUDE backends/fontconfig/include SOURCES
+    backends/fontconfig/src/font_fontconfig.cpp LINK prax::locale PkgConfig::PrFontFontconfig)
 
 # The font system and hinter selector, which only programs link.
 pr_select(font INCLUDE select/include SOURCES select/src/font_select.cpp)
@@ -76,6 +81,13 @@ if (PR_DEVELOP)
         target_sources(font_tests PRIVATE
             backends/directwrite/tests/test_font_directwrite.cpp
             backends/directwrite/tests/test_font_directwrite_c.c
+        )
+    endif()
+    if (TARGET pr_font_fontconfig)
+        target_link_libraries(font_tests PRIVATE prax::font_fontconfig)
+        target_sources(font_tests PRIVATE
+            backends/fontconfig/tests/test_font_fontconfig.cpp
+            backends/fontconfig/tests/test_font_fontconfig_c.c
         )
     endif()
 endif()

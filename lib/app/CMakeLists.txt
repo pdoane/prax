@@ -87,6 +87,55 @@ if (TARGET pr_app_win32)
     target_link_libraries(pr_app_win32 PUBLIC user32 gdi32 shell32 shcore imm32 dwmapi dxgi advapi32 ole32 uuid wtsapi32)
 endif()
 
+# What the Linux backends share: the application's run and its delivery, the keyboard through xkbcommon, and the shell
+# of freedesktop.org.
+if (PR_APP_X11 OR PR_APP_WAYLAND)
+    pr_pkg_config(PrAppLinux xkbcommon)
+endif()
+pr_backend_shared(app linux SOURCES
+    backends/shared/src/app_shared_linux.cpp
+    backends/shared/src/app_shared_xkb.cpp
+    backends/shared/src/app_shared_freedesktop.cpp
+    LINK prax::app prax::app_shared PkgConfig::PrAppLinux
+)
+
+# The X11 backend: X11 windows over xcb, with XKB's keyboard, RandR's monitors and Present's pacing.
+pr_backend(app x11 SHARED shared linux INCLUDE backends/x11/include SOURCES
+    backends/x11/src/app_x11.cpp
+    backends/x11/src/app_x11_data.cpp
+    backends/x11/src/app_x11_display.cpp
+    backends/x11/src/app_x11_input.cpp
+    backends/x11/src/app_x11_window.cpp
+)
+if (TARGET pr_app_x11)
+    pr_pkg_config(PrAppX11 xcb xcb-xkb xcb-randr xcb-present xcb-xfixes xcb-shape xcb-xinput xcb-cursor
+        xkbcommon-x11)
+    target_link_libraries(pr_app_x11 PUBLIC PkgConfig::PrAppX11)
+endif()
+
+# The Wayland backend: Wayland surfaces in xdg-shell's roles, decorated by libdecor where the compositor does not, with
+# the protocols that wayland-scanner generates the code of.
+pr_backend(app wayland SHARED shared linux INCLUDE backends/wayland/include SOURCES
+    backends/wayland/src/app_wayland.cpp
+    backends/wayland/src/app_wayland_data.cpp
+    backends/wayland/src/app_wayland_display.cpp
+    backends/wayland/src/app_wayland_input.cpp
+    backends/wayland/src/app_wayland_window.cpp
+)
+if (TARGET pr_app_wayland)
+    pr_pkg_config(PrAppWayland wayland-client wayland-cursor libdecor-0)
+    target_link_libraries(pr_app_wayland PUBLIC PkgConfig::PrAppWayland)
+    pr_wayland_protocols(pr_app_wayland
+        stable/xdg-shell/xdg-shell.xml
+        stable/viewporter/viewporter.xml
+        staging/fractional-scale/fractional-scale-v1.xml
+        staging/xdg-activation/xdg-activation-v1.xml
+        unstable/pointer-constraints/pointer-constraints-unstable-v1.xml
+        unstable/relative-pointer/relative-pointer-unstable-v1.xml
+        unstable/xdg-output/xdg-output-unstable-v1.xml
+    )
+endif()
+
 # The web backend: a web page's canvas and its event loop, through Emscripten's HTML5 API.
 pr_backend(app web SHARED shared INCLUDE backends/web/include SOURCES backends/web/src/app_web.cpp)
 if (TARGET pr_app_web)

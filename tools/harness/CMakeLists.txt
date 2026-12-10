@@ -8,6 +8,8 @@ add_library(test_main STATIC test_main.cpp test_main.h test.cpp test.h)
 target_include_directories(test_main PUBLIC ${PROJECT_SOURCE_DIR}
     PRIVATE ${PROJECT_SOURCE_DIR}/lib/core/include ${PROJECT_SOURCE_DIR}/lib/core/cpp/include)
 target_link_libraries(test_main PUBLIC doctest::doctest PRIVATE pr_warnings)
+# doctest::Approx takes a float as a float with <type_traits>, rather than promoting it to double (-Wdouble-promotion).
+target_compile_definitions(test_main PUBLIC DOCTEST_CONFIG_INCLUDE_TYPE_TRAITS)
 # doctest reports a crash on an alternate signal stack, which tvOS lacks. The crash handler reports it there instead.
 if (PR_TVOS)
     target_compile_definitions(test_main PUBLIC DOCTEST_CONFIG_NO_POSIX_SIGNALS)

@@ -24,6 +24,7 @@ enum {
     PrFontSystemBackend_Default,
     PrFontSystemBackend_CoreText,
     PrFontSystemBackend_DirectWrite,
+    PrFontSystemBackend_Fontconfig,
     PrFontSystemBackend_Count,
 };
 typedef uint8_t PrFontSystemBackend;
