@@ -126,6 +126,7 @@ struct Features {
 
     // The events that reached the application and its windows, the latest last.
     Array<String> log;
+    bool touchPans = false;         // a direct touch's drag pans the window's content (prUiSetTouchPans)
     bool logMoves = false;          // true to log each pointer move, scroll, gesture and touch as well
 
     // Lifecycle and quitting. A quit that the program asks the user about is cancelled, and the user's answer stops the

@@ -683,6 +683,12 @@ int main(int argc, char** argv) {
     f.page = kSidebar[0].page;
     for (int i = 1; i < argc; ++i)
         f.launchArguments.push(String(argv[i]));
+    for (const String& argument : f.launchArguments) {
+        if (argument == "--touch-pans") {
+            f.touchPans = true;
+            f.page = Page_Gestures;
+        }
+    }
     for (uint32_t i = 0; i < 4; ++i)
         prKitTabsInsert(f.controlTabs.tabs, f.nextTab++, i);
     // A second launch hands its arguments to this one, which the Open page shows.
