@@ -161,7 +161,8 @@ if (PR_DEVELOP)
     endif()
     if (TARGET pr_gpu_vulkan)
         target_sources(gpu_tests PRIVATE backends/vulkan/tests/test_gpu_vulkan.cpp
-                                         backends/vulkan/tests/test_gpu_vulkan_memory.cpp)
+                                         backends/vulkan/tests/test_gpu_vulkan_memory.cpp
+                                         backends/vulkan/tests/test_gpu_vulkan_vertex_stores.cpp)
         if (APPLE)
             target_sources(gpu_tests PRIVATE backends/vulkan/tests/test_gpu_vulkan_apple.mm)
             set_source_files_properties(backends/vulkan/tests/test_gpu_vulkan_apple.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
