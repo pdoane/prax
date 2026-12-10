@@ -52,6 +52,8 @@ SUITES = [
     Suite("unicode", ("unicode",), ("unicode/BidiTest.txt",), ("tools.suite.unicode",), ("unicode_conformance",)),
     *(wpt(name) for name in ("url", "mathml", "media-source", "mimesniff", "performance", "svg", "wasm", "webaudio",
                              "xhr")),
+    # The names and roles of the documents' semantic trees.
+    wpt("accessibility"),
     # The WPT runner's own tests against the checkout and its server, and the rulings of web_features.txt.
     Suite("wpt-runner", ("wpt", "webfeatures"), ("wpt/.git",), ("tools.suite.wpt.runner_tests",),
           ("pr_shell", "reftest")),

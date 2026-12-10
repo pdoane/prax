@@ -35,6 +35,7 @@ struct CommandCall {
     const PrJson* PR_NULLABLE args;
     PrJsonValueIndex object;
     PrJsonWriter* PR_NULLABLE result;   // if the caller wants a result
+    PrRawString text;
     RawArray<uint8_t> image;
     PrStatus status;
     PrRawString message;
@@ -263,6 +264,7 @@ void finish(CommandCall* call) {
     PrCommandOutcome outcome{.status = call->status, .message = prRawStringView(&call->message)};
     if (call->status == PrStatus_Ok && call->result != nullptr) {
         outcome.result = prJsonWriterText(call->result);
+        outcome.text = prRawStringView(&call->text);
         outcome.image = PrByteView{call->image.data, call->image.count};
     }
     if (call->deferred)
@@ -270,6 +272,7 @@ void finish(CommandCall* call) {
     if (call->done != nullptr)
         call->done(call->context, &outcome);
     prJsonWriterDestroy(call->result);
+    prRawStringReset(&call->text);
     call->image.reset();
     prRawStringReset(&call->message);
     prMemoryFree(call);
@@ -590,6 +593,11 @@ PrStringView prCommandCallString(const PrCommandCall* call, PrStringView name, P
 
 PrJsonWriter* PR_NULLABLE prCommandCallResult(PrCommandCall* call) {
     return call->result;
+}
+
+void prCommandCallText(PrCommandCall* call, PrStringView text) {
+    if (call->result != nullptr)
+        prRawStringReplace(&call->text, text);
 }
 
 void prCommandCallImage(PrCommandCall* call, PrByteView png) {

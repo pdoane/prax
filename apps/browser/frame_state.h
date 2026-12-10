@@ -18,6 +18,7 @@ namespace browser {
 enum {
     FrameChangeFlag_Compositor = 1u << 0, // the window's compositor would show what its last frame did not
     FrameChangeFlag_Image = 1u << 1,      // an image arrived, or an image that plays is due to show another picture
+    FrameChangeFlag_Capture = 1u << 2,    // a capture of the frame was asked for, which only a rendered frame answers
 };
 typedef uint8_t FrameChangeFlags;
 

@@ -8,8 +8,9 @@ backends must agree on.
 ## Libraries
 
 `lib/geom` (points, rects, transforms, shaped corners) → `lib/path` (paths and renderer algorithms, each in its own
-public `pr/path_*` header) → `lib/draw` (the list, resources, lowering utilities, the renderer and writer interfaces,
-the structure tree) → `lib/draw/backends/*`. `lib/font` and `lib/text` sit beside these libraries ([text.md](text.md)).
+public `pr/path_*` header) → `lib/draw` (the list, resources, lowering utilities, the renderer and writer interfaces)
+→ `lib/draw/backends/*`. The writers read the semantic tree of `lib/semantic`. `lib/font` and `lib/text` sit beside
+these libraries ([text.md](text.md)).
 
 The device backends are written once, against `lib/gpu` ([gpu.md](gpu.md)), which runs them on Metal, Direct3D 12 and
 Vulkan.
@@ -416,7 +417,7 @@ the paths whose coverage the CPU prepared; and the bytes of its data and of the 
 
 A list says what a page looks like. A document format also says what the page means, and wants text as text. Writers
 (`pr/draw_writer.h`) turn lists into documents, one list for each page, and three pieces keep the list itself free of
-any one format: marks in the list, a structure tree beside it, and the writer that joins the two.
+any one format: marks in the list, a semantic tree beside it, and the writer that joins the two.
 
 ### Writers
 
@@ -500,19 +501,22 @@ A producer marks content only: text and replaced elements. Box decoration, such 
 left unmarked, so it is decoration by default, an artifact in PDF's terms. Layout marks only when its client asks, so a
 tree painting for a screen records no marks.
 
-### The structure tree
+### The semantic tree
 
-The structure (`pr/draw_structure.h`) is an object of its own, beside the lists, that says what the content means:
-nodes in reading order, each with a type and children. A node's type is one of PDF's standard structure types (ISO
-32000-2, 14.8.4), a closed set that names roles a reader recognizes: headings, paragraphs, lists, tables, figures,
-links. A child is a node or a key, which stands for every mark of that key, in paint order. A node also holds what a
-reader needs beyond the content: alternate text, replacement text, the expansion of an abbreviation, its language, a
-title, and for a link its URI or the key whose marks it leads to. The tree knows nothing of the web. Its producer
-decides reading order, and the tree's order is reading order, whatever the paint order was.
+The semantic tree (`lib/semantic`, `pr/semantic.h`) is an object of its own, beside the lists, that says what the
+content means: nodes in reading order, each with a role and children. A node's role is one of WAI-ARIA 1.2's, which
+HTML maps its elements to and the platforms' accessibility interfaces map from. A node also has a structure type, one
+of ISO 32000's standard types (14.8.4), which it takes from its role unless its producer names one that says more, as
+for ruby. A child is a node or a key, which stands for every mark of that key, in paint order. A node also holds what a
+reader needs beyond the content: a name, a description, the value, range, states and actions of a control, replacement
+text, the expansion of an abbreviation, its language, a title, and for a link its URI or the key whose marks it leads
+to. The tree knows nothing of the web. Its producer decides reading order, and the tree's order is reading order,
+whatever the paint order was.
 
-The tree serves more than PDF. A platform's accessibility tree is the same tree joined to the same keys, with bounds
-from layout in place of marks. Its nodes leave room for what later producers add: the header cells of a table cell,
-MathML, and inline SVG.
+The tree serves more than PDF. Accessibility and automation read the same tree, joined to the marks of a window's frame
+in place of a document's pages. A node that embeds another producer's tree, as a browser's chrome embeds its page,
+opens a scope of keys: below it, the keys are the embedded producer's, whose marks lie within the marks of the node's
+own key.
 
 ### The join
 
@@ -522,6 +526,8 @@ its marked content, and its bounds on the page. At the end it resolves the tree.
 - A key child becomes the marked content of each of its marks, as content references, on whatever pages they fell.
   One node may span pages.
 - Content in no mark, or in a mark whose key no node names, is an artifact.
+- A node's structure type is its own, or its role's. Its name is the alternate text of a figure, a formula or a link,
+  whose content a reader replaces with it.
 - A link's annotations are the bounds of its content's marks, one rectangle for each mark, and an annotation for each
   page that they fall on, each a child of the link's node.
 - A link to a key goes to the first mark of that key: its page, and the top left of its bounds.

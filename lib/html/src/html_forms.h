@@ -9,6 +9,8 @@
 #include "pr/text_buffer.h"
 #include "pr/text_edit.h"
 
+#include "dom/src/dom_node_interfaces.h"
+
 PR_ASSUME_NONNULL_BEGIN
 
 namespace pr_impl {
@@ -57,6 +59,16 @@ bool htmlSummaryActivates(const PrDomElement* element);
 // if it is closed, and closes if it is open. A click on interactive content inside the summary
 // (html/#interactive-content), such as a link or a form control, leaves the details as it is.
 void htmlSummaryActivate(PrDomElement* summary, PrDomEvent* click);
+
+// Return true if the element is an input, which has activation behavior (html/#the-input-element), and run its
+// behaviors around a click. Before the click's listeners, a checkbox toggles its checkedness and a radio becomes
+// checked, and `saved` records what changed. If a listener cancels the click, the cancel restores it. Otherwise the
+// activation of a checkbox or a radio fires input and then change at a connected element, mutable or not
+// (html/#input-activation-behavior). The other types' input activation behaviors are not run.
+bool htmlInputActivates(const PrDomElement* element);
+void htmlInputPreActivate(PrDomElement* input, DomActivationSaved* saved);
+void htmlInputCancelActivation(PrDomElement* input, const DomActivationSaved* saved);
+void htmlInputActivate(PrDomElement* input);
 
 } // namespace pr_impl
 

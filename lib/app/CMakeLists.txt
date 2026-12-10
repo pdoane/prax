@@ -13,7 +13,8 @@ pr_library(app INCLUDE include
     src/app_user_preferences.cpp
     src/app_window.cpp
 )
-target_link_libraries(pr_app PUBLIC prax::core prax::color prax::command prax::geom prax::surface PRIVATE prax::core_cpp)
+target_link_libraries(pr_app PUBLIC prax::core prax::color prax::command prax::geom prax::semantic prax::surface
+    PRIVATE prax::core_cpp)
 
 # What the backends share: the delivery of a window's callbacks, the events and answers that wait for a callback, the
 # displays that they have reported, the reads of the clipboard and of drops that wait for their answer, the content of

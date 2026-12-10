@@ -24,6 +24,7 @@
 
 #include "apps/browser/chrome.h"
 #include "apps/browser/commands.h"
+#include "apps/browser/semantics.h"
 #include "apps/browser/tab.h"
 
 namespace browser {
@@ -338,6 +339,9 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
         changes |= FrameChangeFlag_Compositor;
     if ((b.frameCauses & frameCauseBit(FrameCause_Image)) != 0)
         changes |= FrameChangeFlag_Image;
+    if (b.captureWanted)
+        changes |= FrameChangeFlag_Capture;
+    b.captureWanted = false;
     b.frameSkipped = frameShowsSame(b.framedShows ? &b.framedState : nullptr, state, changes);
     b.presented = false;
     b.frameRendered = false;
@@ -478,10 +482,13 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
 // Captures the window's next frame through its presenter, or answers with no pixels before it has one.
 void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
     Browser& b = *static_cast<Browser*>(context);
-    if (b.presenter != nullptr)
-        prDrawPresenterRequestCapture(b.presenter, captured, capturedContext);
-    else
+    if (b.presenter == nullptr) {
         captured(capturedContext, PrPixelView{});
+        return;
+    }
+    // The next frame renders, even if it would show what the window shows, so that the presenter captures it.
+    prDrawPresenterRequestCapture(b.presenter, captured, capturedContext);
+    b.captureWanted = true;
 }
 
 } // namespace
@@ -530,6 +537,7 @@ bool browserOpen(Browser& b, PrApp* app) {
     // The chrome's menus and popups show in separate platform windows when the application runs the Desktop window
     // model.
     prUiSetWindow(b.ui, b.window);
+    semanticsOpen(b);
     return true;
 }
 
@@ -542,6 +550,7 @@ void browserEvent(Browser& b, PrApp* app, const PrAppEvent* e) {
         tabsSetTimeZone(b, app);
     if (e->kind != PrAppEventKind_Wake || b.window == nullptr)
         return;
+    semanticsRefresh(b);
     FrameCauses causes = b.wanted.exchange(0);
     if (causes == 0)
         return;
@@ -551,6 +560,7 @@ void browserEvent(Browser& b, PrApp* app, const PrAppEvent* e) {
 
 void browserClose(Browser& b) {
     tabsShutdown(b);
+    semanticsClose(b);
     // The portals' windows close first, with their presenters.
     prUiSetWindow(b.ui, nullptr);
     prUiSetRenderer(b.ui, nullptr, nullptr);

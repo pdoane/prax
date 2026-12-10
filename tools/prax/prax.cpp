@@ -17,9 +17,10 @@
 // from taking the focus.
 //
 // <app> names a session of the workspace: by its id, or by its name, the most recent of which that runs. `logs` also
-// reads a session that ended. `call` takes the tool's arguments as key=value, whose value is JSON if it reads as JSON
-// and a string otherwise, and as a JSON object, which the pairs add to. It prints the structured result, or the text,
-// and writes an image to --out, or to a file of the session, whose path it prints. A result that is an error exits with
+// reads a session that ended. `call` takes the tool's arguments as key=value, whose value is the text for a parameter
+// that the tool's schema says is a string, and otherwise JSON if it reads as JSON and the text if not, and as a JSON
+// object, which the pairs add to. It prints the structured result, or the text, and writes an image to --out, or to a
+// file of the session, whose path it prints. A result that is an error exits with
 // 1. `mcp` bridges a client that speaks MCP over its standard streams, a message a line, to the application.
 
 #include "pr/base64.h"
@@ -630,9 +631,11 @@ int commandTools(PrProcessLauncher* launcher, Span<const PrStringView> arguments
     return status;
 }
 
-// Writes the pairs and the object of a call's arguments as one JSON object. Returns false, saying why, if one does not
-// read.
-bool writeArguments(Span<const PrStringView> pairs, PrStringView object, PrJsonWriter* writer, String* error) {
+// Writes the pairs and the object of a call's arguments as one JSON object. A pair whose parameter `schema` says is a
+// string takes its text as it is; `schema` is the document of the tools' list, and `properties` the tool's parameters
+// in it, or kPrJsonMissing for none. Returns false, saying why, if an argument does not read.
+bool writeArguments(Span<const PrStringView> pairs, PrStringView object, const PrJson* schema,
+        PrJsonValueIndex properties, PrJsonWriter* writer, String* error) {
     prJsonWriterBeginObject(writer);
     PrJson* given = prJsonCreate();
     bool read = true;
@@ -653,10 +656,13 @@ bool writeArguments(Span<const PrStringView> pairs, PrStringView object, PrJsonW
             read = false;
             break;
         }
+        PrStringView key = prStringSlice(pair, 0, equals);
         PrStringView value = prStringSlice(pair, equals + 1, pair.size - equals - 1);
-        prJsonWriterKey(writer, prStringSlice(pair, 0, equals));
+        prJsonWriterKey(writer, key);
+        PrJsonValueIndex type = prJsonMember(schema, prJsonMember(schema, properties, key), "type");
+        bool text = prJsonKind(schema, type) == PrJsonKind_String && prJsonString(schema, type) == "string";
         PrJson* parsed = prJsonCreate();
-        if (value.size != 0 && prJsonParse(parsed, value, nullptr))
+        if (!text && value.size != 0 && prJsonParse(parsed, value, nullptr))
             prJsonWriterValue(writer, parsed, 0);
         else
             prJsonWriterString(writer, value);
@@ -705,27 +711,45 @@ int commandCall(PrProcessLauncher* launcher, Span<const PrStringView> arguments)
         }
     }
     PrStringView tool = arguments[1];
+    Session session;
+    if (!resolve(launcher, arguments[0], false, &session))
+        return 1;
+    Connection connection;
+    String text;
+    if (!connect(session, &connection, &text)) {
+        disconnect(connection);
+        printError("prax: {}\n", text);
+        return 1;
+    }
+    // The pairs read by the tool's parameters, which the tools' list gives.
+    PrJson* schema = prJsonCreate();
+    PrJsonValueIndex properties = kPrJsonMissing;
+    if (pairs.count() != 0 && request(connection, "tools/list", "", kCallWait, &text)) {
+        String ignored;
+        PrJsonValueIndex tools = prJsonMember(schema, resultOf(schema, text, &ignored), "tools");
+        for (uint32_t i = 0; i < prJsonCount(schema, tools); ++i) {
+            PrJsonValueIndex entry = prJsonElement(schema, tools, i);
+            if (prJsonString(schema, prJsonMember(schema, entry, "name")) == tool)
+                properties = prJsonMember(schema, prJsonMember(schema, entry, "inputSchema"), "properties");
+        }
+    }
     PrJsonWriter* writer = prJsonWriterCreate();
     prJsonWriterBeginObject(writer);
     prJsonWriterKey(writer, "name");
     prJsonWriterString(writer, tool);
     prJsonWriterKey(writer, "arguments");
     String error;
-    bool read = writeArguments(pairs.span(), object, writer, &error);
+    bool read = writeArguments(pairs.span(), object, schema, properties, writer, &error);
     prJsonWriterEndObject(writer);
     String params(prJsonWriterText(writer));
     prJsonWriterDestroy(writer);
+    prJsonDestroy(schema);
     if (!read) {
+        disconnect(connection);
         printError("prax: {}\n", error);
         return 2;
     }
-
-    Session session;
-    if (!resolve(launcher, arguments[0], false, &session))
-        return 1;
-    Connection connection;
-    String text;
-    if (!connect(session, &connection, &text) || !request(connection, "tools/call", params, kCallWait, &text)) {
+    if (!request(connection, "tools/call", params, kCallWait, &text)) {
         disconnect(connection);
         printError("prax: {}\n", text);
         return 1;

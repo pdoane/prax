@@ -12,12 +12,11 @@ pr_library(draw INCLUDE include
     src/draw_lower.cpp
     src/draw_projection.cpp
     src/draw_renderer.cpp
-    src/draw_structure.cpp
     src/draw_transform.cpp
     src/draw_writer.cpp
 )
 target_link_libraries(pr_draw PUBLIC prax::path prax::font prax::image prax::texture prax::geom prax::gpu prax::color
-                                     prax::compress prax::surface prax::task
+                                     prax::compress prax::semantic prax::surface prax::task
                               PRIVATE prax::core_cpp)
 # The display shader, which maps a frame of lib/draw's colors to a display (pr/draw_display.h).
 pr_slang(pr_draw src/draw_display.slang VARIABLE kDrawDisplayShaders)
@@ -92,6 +91,7 @@ if (PR_DEVELOP)
                                              prax::image prax::compress
                                              prax::font prax::gpu prax::task prax::svg)
     target_link_libraries(draw_tests PRIVATE prax::task_select)
+    target_link_libraries(draw_tests PRIVATE prax::semantic)
     target_link_libraries(draw_tests PRIVATE prax::gpu_memory)
     if (TARGET pr_draw_canvas)
         target_link_libraries(draw_tests PRIVATE prax::draw_canvas)

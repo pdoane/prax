@@ -241,6 +241,42 @@ TEST_CASE("a window's frames are captured through what presents into it, once th
     CHECK_FALSE(prAppWindowRequestCapture(window, captured, &extent));
 }
 
+TEST_CASE("a window's semantic tree is made and acted on by whoever composes the window, once that is set") {
+    FakeApp fake{};
+    createFake(fake);
+    createFakeWindow(fake);
+    PrAppWindow* window = &fake.window;
+    auto received = [](void* PR_NULLABLE context, const PrSemanticTree* PR_NULLABLE tree) {
+        *static_cast<uint32_t*>(context) = tree != nullptr ? prSemanticTreeNodeCount(tree) : 0;
+    };
+    uint32_t nodes = 0;
+    PrSemanticAddress address{.key = 1};
+    auto acted = [](void* PR_NULLABLE context, bool did) { *static_cast<bool*>(context) = did; };
+    bool did = false;
+    CHECK_FALSE(prAppWindowRequestSemantics(window, received, &nodes));
+    CHECK_FALSE(prAppWindowAct(window, &address, PrSemanticActionFlag_Press, "", acted, &did));
+    uint64_t pressed = 0;
+    auto semantics = [](void* PR_NULLABLE, PrAppSemanticsFn done, void* PR_NULLABLE doneContext) {
+        PrSemanticTree* tree = prSemanticTreeCreate(nullptr);
+        done(doneContext, tree);
+        prSemanticTreeDestroy(tree);
+    };
+    auto act = [](void* PR_NULLABLE context, const PrSemanticAddress* at, PrSemanticActionFlags, PrStringView,
+            PrAppActedFn done, void* PR_NULLABLE doneContext) {
+        *static_cast<uint64_t*>(context) = at->key;
+        done(doneContext, true);
+    };
+    prAppWindowSetSemantics(window, semantics, act, &pressed);
+    CHECK(prAppWindowRequestSemantics(window, received, &nodes));
+    CHECK(nodes == 1);
+    CHECK(prAppWindowAct(window, &address, PrSemanticActionFlag_Press, "", acted, &did));
+    CHECK(pressed == 1);
+    CHECK(did);
+    prAppWindowSetSemantics(window, nullptr, nullptr, nullptr);
+    CHECK_FALSE(prAppWindowRequestSemantics(window, received, &nodes));
+    CHECK_FALSE(prAppWindowAct(window, &address, PrSemanticActionFlag_Press, "", acted, &did));
+}
+
 TEST_CASE("an application that exits with a status stops, and its run returns the status") {
     FakeApp fake{};
     createFake(fake);

@@ -22,6 +22,13 @@ namespace pr_impl {
 
 namespace {
 
+// Returns a node of no particular role whose structure type is `type`.
+PrSemanticNodeDesc structureDesc(PrSemanticStructure type) {
+    PrSemanticNodeDesc desc = prSemanticNodeDescDefault(PrSemanticRole_Generic);
+    desc.structure = type;
+    return desc;
+}
+
 using namespace harness;
 using namespace pr;
 
@@ -53,7 +60,7 @@ struct Pdf {
     String trailer;          // the trailer's entries, in its dictionary or the cross-reference stream's
     PrCompressCodecSet* codec = nullptr;
 
-    Pdf(const PrDrawPage* pages, uint32_t count, const PrDrawStructure* PR_NULLABLE structure = nullptr,
+    Pdf(const PrDrawPage* pages, uint32_t count, const PrSemanticTree* PR_NULLABLE structure = nullptr,
             bool compress = false, PrStringView title = {}, PrStringView language = {}, PrTaskPool* PR_NULLABLE tasks = nullptr) {
         codec = prCompressCodecSetCreateDefault();
         PrDrawWriterOptions options = prDrawWriterOptionsDefault();
@@ -64,7 +71,7 @@ struct Pdf {
         PrDrawDocumentDesc desc{
             .write = collect,
             .context = &bytes,
-            .structure = structure,
+            .semantics = structure,
             .title = title,
             .language = language,
         };
@@ -513,17 +520,17 @@ TEST_CASE("a tagged document joins its marks to its structure") {
     prDrawListRect(list, PrRect{10, 50, 50, 60}, {.color = PrColor{0, 0, 0, 1}});
     prDrawListPopMark(list);
     PrDrawPage page{.list = list, .extent = PrVec2{100, 100}};
-    PrDrawStructure* structure = prDrawStructureCreate(nullptr);
-    PrDrawStructureNodeDesc heading = prDrawStructureNodeDescDefault(PrDrawStructureType_H1);
+    PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
+    PrSemanticNodeDesc heading = structureDesc(PrSemanticStructure_H1);
     heading.title = "Title";
-    PrDrawStructureNode h1 = prDrawStructureAppendNode(structure, kPrDrawStructureRoot, &heading);
-    prDrawStructureAppendKey(structure, h1, 101);
-    PrDrawStructureNodeDesc paragraph = prDrawStructureNodeDescDefault(PrDrawStructureType_P);
-    PrDrawStructureNode p = prDrawStructureAppendNode(structure, kPrDrawStructureRoot, &paragraph);
-    PrDrawStructureNodeDesc link = prDrawStructureNodeDescDefault(PrDrawStructureType_Link);
+    PrSemanticNode h1 = prSemanticTreeAppendNode(structure, kPrSemanticRoot, &heading);
+    prSemanticTreeAppendKey(structure, h1, 101, {}, PrRect{});
+    PrSemanticNodeDesc paragraph = structureDesc(PrSemanticStructure_P);
+    PrSemanticNode p = prSemanticTreeAppendNode(structure, kPrSemanticRoot, &paragraph);
+    PrSemanticNodeDesc link = structureDesc(PrSemanticStructure_Link);
     link.uri = "https://example.com/";
-    PrDrawStructureNode a = prDrawStructureAppendNode(structure, p, &link);
-    prDrawStructureAppendKey(structure, a, 102);
+    PrSemanticNode a = prSemanticTreeAppendNode(structure, p, &link);
+    prSemanticTreeAppendKey(structure, a, 102, {}, PrRect{});
     Pdf pdf(&page, 1, structure, false, "Doc", "en");
     String content = pdf.pageContent();
     // The background and the mark that no node names are artifacts.
@@ -562,7 +569,7 @@ TEST_CASE("a tagged document joins its marks to its structure") {
     String outline = pdf.object(pdf.referenced(catalog, "/Outlines"));
     CHECK(contains(outline, "/Count 1"));
     CHECK(pdf.find("/Title (Title) /Parent") != 0);
-    prDrawStructureDestroy(structure);
+    prSemanticTreeDestroy(structure);
     prDrawListRelease(list);
 }
 
@@ -576,13 +583,13 @@ TEST_CASE("a node's content may span pages") {
     prDrawListRect(second, PrRect{0, 0, 10, 10}, {.color = PrColor{0, 0, 0, 1}});
     prDrawListPopMark(second);
     PrDrawPage pages[2] = {{.list = first, .extent = PrVec2{20, 20}}, {.list = second, .extent = PrVec2{20, 20}}};
-    PrDrawStructure* structure = prDrawStructureCreate(nullptr);
-    PrDrawStructureNodeDesc paragraph = prDrawStructureNodeDescDefault(PrDrawStructureType_P);
-    prDrawStructureAppendKey(structure, prDrawStructureAppendNode(structure, kPrDrawStructureRoot, &paragraph), 7);
+    PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
+    PrSemanticNodeDesc paragraph = structureDesc(PrSemanticStructure_P);
+    prSemanticTreeAppendKey(structure, prSemanticTreeAppendNode(structure, kPrSemanticRoot, &paragraph), 7, {}, PrRect{});
     Pdf pdf(pages, 2, structure);
     String element = pdf.object(pdf.find("/S /P"));
     CHECK(contains(element, "/K [0 << /Type /MCR /Pg "));
-    prDrawStructureDestroy(structure);
+    prSemanticTreeDestroy(structure);
     prDrawListRelease(first);
     prDrawListRelease(second);
 }
@@ -597,10 +604,10 @@ TEST_CASE("a rasterized group's image takes the place of its first mark's conten
     prDrawListPopMark(list);
     prDrawListPopGroup(list);
     PrDrawPage page{.list = list, .extent = PrVec2{12, 12}};
-    PrDrawStructure* structure = prDrawStructureCreate(nullptr);
-    PrDrawStructureNodeDesc figure = prDrawStructureNodeDescDefault(PrDrawStructureType_Figure);
-    figure.alt = "A square";
-    prDrawStructureAppendKey(structure, prDrawStructureAppendNode(structure, kPrDrawStructureRoot, &figure), 5);
+    PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
+    PrSemanticNodeDesc figure = structureDesc(PrSemanticStructure_Figure);
+    figure.name = "A square";
+    prSemanticTreeAppendKey(structure, prSemanticTreeAppendNode(structure, kPrSemanticRoot, &figure), 5, {}, PrRect{});
     Pdf pdf(&page, 1, structure);
     String content = pdf.pageContent();
     size_t mark = prStringFind(content, "/Figure << /MCID 0 >> BDC\n");
@@ -610,7 +617,7 @@ TEST_CASE("a rasterized group's image takes the place of its first mark's conten
     CHECK(mark < image);
     CHECK(prStringFindFrom(content, "EMC", image) != content.count());
     CHECK(contains(pdf.object(pdf.find("/S /Figure")), "/Alt (A square)"));
-    prDrawStructureDestroy(structure);
+    prSemanticTreeDestroy(structure);
     prDrawListRelease(list);
 }
 

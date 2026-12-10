@@ -523,6 +523,7 @@ Ui* uiCreate(PrGpuDevice* device, PrAppWindow* window) {
     PrUiDesc uiDesc{.tree = ui->layout, .compositor = ui->compositor};
     ui->ui = prUiCreate(&uiDesc);
     prUiSetWindow(ui->ui, window);
+    prAppWindowSetSemantics(window, prUiWindowSemantics, prUiWindowAct, ui->ui);
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Light, ui->fonts);
     ui->kit = prKitCreate(ui->ui, &theme);
     prDrawRendererCreate(PrDrawRendererBackend_Default, device, nullptr, &ui->renderer);

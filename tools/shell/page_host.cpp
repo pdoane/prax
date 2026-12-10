@@ -20,8 +20,8 @@
 #include "pr/font_bundle.h"
 #include "pr/font_set.h"
 #include "pr/html_page.h"
+#include "pr/html_semantics.h"
 #include "pr/html_storage.h"
-#include "pr/html_structure.h"
 #include "pr/html_view.h"
 #include "pr/http.h"
 #include "pr/http_select.h"
@@ -1746,7 +1746,7 @@ bool PageHost::writeDocument(Page* page, Media media, const PrLayoutPageBox& pag
             .bytes = bytes,
             .layout = prTimePerfMilliseconds(started, prepared),
             .paint = phases.paint,
-            .structure = phases.structure,
+            .semantics = phases.semantics,
             .write = phases.write,
             .file = prTimePerfMilliseconds(filing, prTimePerfNow()),
         };

@@ -6,7 +6,11 @@
 #include "pr/app.h"
 #include "pr/app_select.h"
 #include "pr/count_of.h"
+#include "pr/dom.h"
+#include "pr/dom_js.h"
+#include "pr/html_semantics.h"
 #include "pr/raw_string.h"
+#include "pr/semantic.h"
 #include "pr/text_buffer.h"
 #include "pr/time_zone.h"
 #include "pr/time_zones.h"
@@ -129,6 +133,41 @@ bool sendInput(void* PR_NULLABLE context, PrJsCall* call) {
     return prJsCallReturn(call, prJsObjectValue(promise));
 }
 
+// Returns the element that a call's first argument wraps, or null after throwing a TypeError for any other value.
+PrDomElement* PR_NULLABLE elementArgument(PrJsCall* call, PrStringView function) {
+    PrJsValue value = prJsCallArgCount(call) < 1 ? prJsUndefined() : prJsCallArg(call, 0);
+    PrDomNode* node = prDomJsNodeFromValue(value);
+    PrDomElement* element = node != nullptr ? prDomElementQuery(prDomNodeAsEventTarget(node)) : nullptr;
+    if (element == nullptr) {
+        std::string message = std::string(function.data, function.size) + " takes an element";
+        prJsThrowError(prJsCallRealm(call), PrJsErrorKind_TypeError, {message.data(), message.size()});
+    }
+    return element;
+}
+
+// accessibleRole(element): the role of the element in its document's semantic tree, as WAI-ARIA names it, or none for a
+// presentational element (prHtmlSemanticsRole), which testdriver's get_computed_role answers with.
+bool accessibleRole(void* PR_NULLABLE, PrJsCall* call) {
+    PrDomElement* element = elementArgument(call, "accessibleRole");
+    if (element == nullptr)
+        return false;
+    PrSemanticRole role = PrSemanticRole_Generic;
+    PrStringView name = prHtmlSemanticsRole(element, &role) ? prSemanticRoleName(role) : PrStringView{"none"};
+    return prJsCallReturn(call, prJsString(prJsRealmHeap(prJsCallRealm(call)), name));
+}
+
+// accessibleName(element): the element's accessible name (prHtmlSemanticsName), which testdriver's get_computed_label
+// answers with.
+bool accessibleName(void* PR_NULLABLE, PrJsCall* call) {
+    PrDomElement* element = elementArgument(call, "accessibleName");
+    if (element == nullptr)
+        return false;
+    PrRawString name = prHtmlSemanticsName(element);
+    bool returned = prJsCallReturn(call, prJsString(prJsRealmHeap(prJsCallRealm(call)), prRawStringView(&name)));
+    prRawStringReset(&name);
+    return returned;
+}
+
 // The shell's functions, which every realm's global object has, as its own builtins are. print takes the place of
 // Window's print() (html/#dom-print), and has an operation's attributes, as that does.
 constexpr PrJsMember kShellFunctions[] = {
@@ -147,6 +186,20 @@ constexpr PrJsMember kShellFunctions[] = {
         .attributes = PrJsAttribute_Hidden,
         .name = "sendInput",
         .function = sendInput,
+        .length = 1,
+    },
+    {
+        .kind = PrJsMemberKind_Method,
+        .attributes = PrJsAttribute_Hidden,
+        .name = "accessibleRole",
+        .function = accessibleRole,
+        .length = 1,
+    },
+    {
+        .kind = PrJsMemberKind_Method,
+        .attributes = PrJsAttribute_Hidden,
+        .name = "accessibleName",
+        .function = accessibleName,
         .length = 1,
     },
 };

@@ -43,6 +43,7 @@ if (PR_DEVELOP)
         tests/test_kit_graph.cpp
         tests/test_kit_input.cpp
         tests/test_kit_text.cpp
+        tests/test_kit_semantic.cpp
         tests/test_kit_menu.cpp
         tests/test_kit_title_bar.cpp
     )
@@ -53,4 +54,5 @@ if (PR_DEVELOP)
                                                        prax::draw
                                                        prax::layout prax::ui prax::ui_cpp prax::color prax::gpu)
     target_link_libraries(components_kit_tests PRIVATE prax::draw_cpu)
+    target_link_libraries(components_kit_tests PRIVATE prax::semantic)
 endif()

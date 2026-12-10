@@ -2605,7 +2605,7 @@ void objectChanged(PrHtmlPage* page, PrDomElement* element) {
 bool activates(void* PR_NULLABLE, const PrDomElement* element) {
     if (element->space == PrDomNamespace_Svg || element->space == PrDomNamespace_MathMl)
         return element->tag == PrDomTag_A && domElementLink(element);
-    if (htmlSummaryActivates(element))
+    if (htmlSummaryActivates(element) || htmlInputActivates(element))
         return true;
     // Only a hyperlink, which has an href, activates (html/#hyperlink). A click in an editing host places the caret, so
     // a link there does not navigate.
@@ -2626,6 +2626,8 @@ void frameNameChanged(const PrDomElement* element) {
 void activate(void* PR_NULLABLE context, PrDomElement* element, PrDomEvent* event) {
     if (htmlSummaryActivates(element))
         htmlSummaryActivate(element, event);
+    else if (htmlInputActivates(element))
+        htmlInputActivate(element);
     else
         htmlWindowFollowHyperlink(static_cast<PrHtmlPage*>(context)->window, element);
 }
@@ -5251,6 +5253,14 @@ PrHtmlPage* htmlPageCreate(const PrHtmlHost* PR_NULLABLE host, const HtmlPageOpt
         .elementState = elementState,
         .activates = activates,
         .activate = activate,
+        .preActivate = [](void* PR_NULLABLE, PrDomElement* element, DomActivationSaved* saved) {
+            if (htmlInputActivates(element))
+                htmlInputPreActivate(element, saved);
+        },
+        .cancelActivation = [](void* PR_NULLABLE, PrDomElement* element, const DomActivationSaved* saved) {
+            if (htmlInputActivates(element))
+                htmlInputCancelActivation(element, saved);
+        },
     };
     newDocument(page);
     if (page->host.windowOpened != nullptr)

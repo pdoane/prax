@@ -19,16 +19,16 @@
 #include "pr/count_of.h"
 #include "pr/draw_list.h"
 #include "pr/draw_select.h"
-#include "pr/draw_structure.h"
 #include "pr/draw_writer.h"
 #include "pr/file.h"
 #include "pr/html.h"
 #include "pr/html_page.h"
-#include "pr/html_structure.h"
+#include "pr/html_semantics.h"
 #include "pr/html_view.h"
 #include "pr/integer.h"
 #include "pr/layout_page.h"
 #include "pr/print.h"
+#include "pr/semantic.h"
 #include "pr/string_ops.h"
 #include "pr/text_buffer.h"
 #include "pr/text_harfbuzz.h"
@@ -161,7 +161,7 @@ uint32_t parseCount(PrStringView text) {
 struct Printed {
     PrHtmlPage* page;
     PrHtmlView* view;
-    PrDrawStructure* structure;
+    PrSemanticTree* structure;
     Array<PrDrawList*> lists;
     Array<PrDrawPage> pages;
 };
@@ -177,8 +177,8 @@ void release(Printed* printed) {
 // Paints every page of the paged view into `printed`, marking its content, and appends the document's structure.
 void paint(Printed* printed) {
     release(printed);
-    prDrawStructureDestroy(printed->structure);
-    printed->structure = prDrawStructureCreate(nullptr);
+    prSemanticTreeDestroy(printed->structure);
+    printed->structure = prSemanticTreeCreate(nullptr);
     uint32_t count = prHtmlViewPageCount(printed->view);
     prHtmlViewSetMarking(printed->view, PrLayoutMarking_Content);
     for (uint32_t i = 0; i < count; ++i) {
@@ -195,7 +195,7 @@ void paint(Printed* printed) {
         });
     }
     prHtmlViewSetMarking(printed->view, PrLayoutMarking_None);
-    prHtmlStructureAppend(printed->page, printed->structure);
+    prHtmlSemanticsAppend(printed->page, printed->structure, kPrSemanticRoot, 0);
 }
 
 // Writes the printed document with the writer `backend`, compressed by `codec` if it is not null, and returns the
@@ -211,7 +211,7 @@ uint64_t write(const Printed* printed, PrDrawWriterBackend backend, PrCompressCo
         .write =
             [](void* PR_NULLABLE context, uint32_t, PrByteView data) { *static_cast<uint64_t*>(context) += data.size; },
         .context = &written,
-        .structure = printed->structure,
+        .semantics = printed->structure,
         .title = "Printed",
         .language = "en",
     };
@@ -292,7 +292,7 @@ int main(int argc, char** argv) {
         write(&printed, PrDrawWriterBackend_Pdf, codec));
 
     release(&printed);
-    prDrawStructureDestroy(printed.structure);
+    prSemanticTreeDestroy(printed.structure);
     prCompressCodecSetDestroy(codec);
     prHtmlViewDestroy(printed.view);
     prHtmlPageDestroy(printed.page);

@@ -8,9 +8,9 @@
 #include "pr/draw_glyph.h"
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
-#include "pr/draw_structure.h"
 #include "pr/geom.h"
 #include "pr/image.h"
+#include "pr/semantic.h"
 #include "pr/status.h"
 #include "pr/string_view.h"
 #include "pr/task.h"
@@ -38,8 +38,8 @@ typedef struct PrDrawDocumentDesc {
     void* PR_NULLABLE context;                  // passed to `write`
 
     // What the content means, which a format that tags its content joins to the marks of the pages (PrDrawCommand's
-    // PushMark), or null for a document without tags. The structure stays unchanged until the document ends.
-    const PrDrawStructure* PR_NULLABLE structure;
+    // PushMark), or null for a document without tags. The tree stays unchanged until the document ends.
+    const PrSemanticTree* PR_NULLABLE semantics;
 
     PrStringView title;                         // the document's title, or empty
     PrStringView language;                      // the document's language as a BCP 47 tag, or empty

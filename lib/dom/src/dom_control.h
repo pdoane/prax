@@ -238,8 +238,12 @@ void domInputSetChecked(PrDomElement* input, bool checked, bool dirty);
 bool domInputIndeterminate(const PrDomElement* input);
 void domInputSetIndeterminate(PrDomElement* input, bool value);
 
-// Returns true if a radio in the group of `radio` (html/#radio-button-group) is checked.
-bool domRadioGroupChecked(const PrDomElement* radio);
+// Returns the radio of the group of `radio` (html/#radio-button-group), which holds `radio` itself, that is checked, or
+// null if none is or `radio` is in no group, as a radio without a name is not.
+PrDomElement* PR_NULLABLE domRadioGroupChecked(const PrDomElement* radio);
+
+// Returns true if `other` is in the group of `radio`, as `radio` itself is if it is in a group.
+bool domRadioInGroup(const PrDomElement* radio, const PrDomElement* other);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Form owners (html/#association-of-controls-and-forms)

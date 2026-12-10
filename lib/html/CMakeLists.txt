@@ -24,7 +24,7 @@ pr_library(html INCLUDE include
     src/html_render_blocking.cpp
     src/html_serialize.cpp
     src/html_storage.cpp
-    src/html_structure.cpp
+    src/html_semantics.cpp
     src/html_svg_image.cpp
     src/html_table.cpp
     src/html_tokenizer.cpp
@@ -39,7 +39,7 @@ pr_library(html INCLUDE include
 target_link_libraries(pr_html PUBLIC prax::texture prax::text_edit prax::unicode prax::audio
                                       prax::app prax::color prax::canvas prax::gpu prax::charset prax::css prax::dom
                                       prax::fetch prax::svg prax::url prax::image prax::media prax::draw prax::layout
-                                     prax::markdown prax::storage prax::task
+                                     prax::markdown prax::semantic prax::storage prax::task
                               PRIVATE prax::core_cpp prax::mathml prax::net prax::html_entity prax::text prax::locale prax::mime
                                       prax::structured_field)
 
@@ -91,7 +91,7 @@ if (PR_DEVELOP)
         tests/test_parser.cpp
         tests/test_html_render.cpp
         tests/test_html_storage.cpp
-        tests/test_html_structure.cpp
+        tests/test_html_semantics.cpp
         tests/test_html_style.cpp
         tests/test_html_view.cpp
         tests/test_timer.cpp
@@ -111,6 +111,7 @@ if (PR_DEVELOP)
     target_link_libraries(html_tests PRIVATE prax::task_builtin prax::task_select)
     target_link_libraries(html_tests PRIVATE harness_textures)
     target_link_libraries(html_tests PRIVATE prax::draw_cpu prax::fetch)
+    target_link_libraries(html_tests PRIVATE prax::semantic)
     target_compile_definitions(html_tests PRIVATE
         PR_FONTS_DIR="${PR_TEST_FONTS_DIR}"
         PR_HTML5LIB_DIR="${PR_TEST_HTML5LIB_DIR}"
@@ -154,6 +155,7 @@ if (PR_DEVELOP)
     target_link_libraries(print_bench PRIVATE prax::compress_select prax::draw prax::draw_select
                                               prax::compress prax::layout)
     target_link_libraries(print_bench PRIVATE prax::text_harfbuzz)
+    target_link_libraries(print_bench PRIVATE prax::semantic)
     target_compile_definitions(print_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
 
     # The selector benchmark's cases through the C API, which ./dev.sh bench selectors runs beside the shell's.

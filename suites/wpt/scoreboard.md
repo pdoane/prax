@@ -4,6 +4,25 @@ What a plain run of each suite of tools/suite/wpt/wpt.py passes: of each module,
 or excused, the tests passed, and the rate. A plain run writes its suite's table, and a run of modules
 their rows; the diff of a change to it is what the change did.
 
+## accessibility
+
+| Module                                  | Files |     Tests | Passing |
+|-----------------------------------------|------:|----------:|--------:|
+| accname                                 |   2/2 |      8/11 |   72.7% |
+| accname/name                            | 17/17 |   410/476 |   86.1% |
+| core-aam/role                           |   1/1 |       3/8 |   37.5% |
+| html-aam                                | 17/17 |   256/346 |   73.9% |
+| html-aam/accname-computation-by-element | 17/17 |   515/524 |   98.2% |
+| html-aam/heading                        |   1/1 |     16/16 |  100.0% |
+| wai-aria                                |   2/2 |    13/124 |   10.4% |
+| wai-aria/aria-actions                   |   4/4 |     12/24 |   50.0% |
+| wai-aria/checked                        |   1/1 |       0/4 |    0.0% |
+| wai-aria/heading                        |   1/1 |     14/14 |  100.0% |
+| wai-aria/pressed                        |   1/1 |       0/4 |    0.0% |
+| wai-aria/role                           | 23/23 |   376/401 |   93.7% |
+| wai-aria/subtree                        |   1/1 |       0/1 |    0.0% |
+| **total**                               | 88/88 | 1623/1953 |   83.1% |
+
 ## css
 
 | Module                           |       Files |         Tests | Passing |

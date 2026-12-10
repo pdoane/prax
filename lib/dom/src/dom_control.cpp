@@ -986,10 +986,24 @@ void domInputSetIndeterminate(PrDomElement* input, bool value) {
     domNotifyStatesChanged(input);
 }
 
-bool domRadioGroupChecked(const PrDomElement* radio) {
-    bool checked = false;
-    eachInGroup(radio, [&](PrDomElement* other) { checked = checked || domInputChecked(other); });
+PrDomElement* PR_NULLABLE domRadioGroupChecked(const PrDomElement* radio) {
+    if (domAttributeValue(radio, "name").size == 0)
+        return nullptr;
+    if (domInputChecked(radio))
+        return const_cast<PrDomElement*>(radio);
+    PrDomElement* checked = nullptr;
+    eachInGroup(radio, [&](PrDomElement* other) {
+        if (checked == nullptr && domInputChecked(other))
+            checked = other;
+    });
     return checked;
+}
+
+bool domRadioInGroup(const PrDomElement* radio, const PrDomElement* other) {
+    PrStringView name = domAttributeValue(radio, "name");
+    if (name.size == 0 || !isRadio(radio))
+        return false;
+    return other == radio || sameGroup(radio, name, other);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

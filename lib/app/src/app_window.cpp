@@ -262,6 +262,28 @@ bool prAppWindowRequestCapture(PrAppWindow* window, PrAppCapturedFn captured, vo
     return true;
 }
 
+void prAppWindowSetSemantics(PrAppWindow* window, PrAppWindowSemanticsFn PR_NULLABLE semantics,
+        PrAppWindowActFn PR_NULLABLE act, void* PR_NULLABLE context) {
+    window->semanticsFn = semantics;
+    window->actFn = semantics != nullptr ? act : nullptr;
+    window->semanticsContext = semantics != nullptr ? context : nullptr;
+}
+
+bool prAppWindowRequestSemantics(PrAppWindow* window, PrAppSemanticsFn done, void* PR_NULLABLE context) {
+    if (window->semanticsFn == nullptr)
+        return false;
+    window->semanticsFn(window->semanticsContext, done, context);
+    return true;
+}
+
+bool prAppWindowAct(PrAppWindow* window, const PrSemanticAddress* address, PrSemanticActionFlags action,
+        PrStringView value, PrAppActedFn done, void* PR_NULLABLE doneContext) {
+    if (window->actFn == nullptr)
+        return false;
+    window->actFn(window->semanticsContext, address, action, value, done, doneContext);
+    return true;
+}
+
 void prAppWindowDragStart(PrAppWindow* window, const PrAppDragDesc* desc) {
     PR_ASSERT((desc->content.forms & PrAppDataFormFlag_Text) == 0 ||
         prWtf8Validate(desc->content.text) == desc->content.text.size);

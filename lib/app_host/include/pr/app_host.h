@@ -12,6 +12,11 @@
 // - app.windows lists the windows that the host created.
 // - app.screenshot answers with a PNG of a window once it is ready to draw: of its first frame from now on that is not
 //   settling (PrAppOutput::settling), whose content shows everything that came before it.
+// - app.inspect answers with what a window shows, its semantic tree (prAppWindowSetSemantics) as an outline or in JSON,
+//   whole or from a node, to a depth, and only what acts or what shows, and app.act has a node of the tree do one of
+//   its actions, as the user's input would. A call names a node by its address, which holds while the application
+//   runs, or by its role and name, which hold from one run to the next, as a person finds a node; a role and a name
+//   must match one node.
 // - app.clock.pause, app.clock.resume, app.clock.step and app.clock.advance put the clock of the frames under control:
 //   paused, time stands still at the latest frame, and a step or an advance moves it by whole frames of 1/60 s. A
 //   paused clock runs no frame for time, so that the application changes only as its driver steps it: a window's

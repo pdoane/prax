@@ -561,6 +561,7 @@ PrLayoutNode prKitMenu(PrKit* kit, PrLayoutNode parent, PrKitMenu menu, PrKitMen
     // A menu in a portal holds the keyboard while the portal is open.
     if (closerOf(*kit, parent) != nullptr && !style.leavesFocus)
         holdKeyboard(*kit, node);
+    kitDeclare(*kit, node, PrSemanticRole_Menu);
     return node;
 }
 
@@ -611,6 +612,9 @@ PrLayoutNode prKitMenuItem(PrKit* kit, PrLayoutNode menu, PrKitMenuItem item, Pr
     }
     if (prUiActivated(k.ui, row.node))
         close(k, closerOf(k, menu));
+    PrSemanticRole role = item.checked ? PrSemanticRole_MenuItemCheckbox : PrSemanticRole_MenuItem;
+    PrSemanticStateFlags checked = item.checked ? PrSemanticStateFlag_Checkable | PrSemanticStateFlag_Checked : 0;
+    kitDeclare(k, row.node, role, item.text, checked, PrSemanticActionFlag_Press);
     return row.node;
 }
 
@@ -657,6 +661,12 @@ PrLayoutNode prKitSelect(PrKit* kit, PrLayoutNode parent, PrKitSelect select, Pr
             {.size = kItemIcon, .tone = PrKitTone(disabled ? PrKitTone_Faint : PrKitTone_Secondary)});
     if (select.label.size != 0)
         prLayoutTreeFrameText(k.tree, field.node, 0, select.label);
+    PrSemanticStateFlags expanded = PrSemanticStateFlag_Expandable | (open ? PrSemanticStateFlag_Expanded : 0);
+    PrSemanticNodeDesc combobox = prSemanticNodeDescDefault(PrSemanticRole_Combobox);
+    combobox.value = select.label;
+    combobox.states = expanded;
+    combobox.actions = PrSemanticActionFlag_Press | PrSemanticActionFlag_Expand | PrSemanticActionFlag_Collapse;
+    prUiSetSemantics(ui, field.node, &combobox);
     prKitSpacer(kit, field.node, {});
     prKitIcon(kit, field.node, {.icon = PrIconKind_ChevronDown},
         {.size = kItemIcon, .tone = PrKitTone(disabled ? PrKitTone_Faint : PrKitTone_Muted)});
@@ -714,6 +724,7 @@ PrLayoutNode prKitMenuBar(PrKit* kit, PrLayoutNode parent, PrKitMenuBar bar) {
     }
     state.open = kPrLayoutNodeNone;
     state.count = 0;
+    kitDeclare(*kit, node, PrSemanticRole_Menubar);
     return node;
 }
 
@@ -737,6 +748,8 @@ PrLayoutNode prKitMenuBarItem(PrKit* kit, PrLayoutNode bar, PrKitMenuBarItem ite
         state.items[state.count++] = entry.node;
     if (open)
         state.open = entry.node;
+    PrSemanticStateFlags expanded = PrSemanticStateFlag_Expandable | (open ? PrSemanticStateFlag_Expanded : 0);
+    kitDeclare(k, entry.node, PrSemanticRole_MenuItem, {}, expanded, PrSemanticActionFlag_Press);
     return entry.node;
 }
 
@@ -847,6 +860,7 @@ PrLayoutNode prKitModal(PrKit* kit, PrLayoutNode trigger, PrKitModal modal, PrKi
     if (state.portal != content)
         prUiKeyPressed(ui, content, PrAppKey_Escape, 0);
     state.portal = content;
+    kitDeclare(*kit, content, PrSemanticRole_Dialog, {}, PrSemanticStateFlag_Modal);
     bool opening = !prUiIsFocusWithin(ui, content);
     kitProvide<ModalFocus>(*kit, content, KitContext_Modal).opening = opening;
     if (opening) {
@@ -875,6 +889,7 @@ PrLayoutNode prKitDialog(PrKit* kit, PrLayoutNode trigger, PrKitDialog dialog, P
         ruledRow(*kit, headerBox, kPrKitSpace4, kit->theme.palette.bg2));
     PrKitTextStyle title{.role = PrKitTextRole_Heading, .wrap = PrKitWrap_Clip};
     prKitLabel(kit, header, {.text = dialog.title}, title);
+    kitDeclare(*kit, content, PrSemanticRole_Dialog, dialog.title, PrSemanticStateFlag_Modal);
     prKitSpacer(kit, header, {});
     PrLayoutNode closer = prKitButton(kit, header, {.icon = PrIconKind_Close},
         {.variant = PrKitButtonVariant_Ghost, .size = PrKitControlSize_Sm});

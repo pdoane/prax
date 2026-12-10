@@ -1,6 +1,8 @@
 // The runner's response for /resources/testdriver-vendor.js. The shell drives a page's input through the page's view,
 // as a host's input reaches it (sendInput, tools/shell/page_host.cpp): testdriver's clicks, keys and action sequences
-// become the events of PrAppEvent, dispatched as tasks. Every other action fails, as testdriver.js fails an action that
+// become the events of PrAppEvent, dispatched as tasks. An element's computed role and label are its role and name in
+// the document's semantic tree (accessibleRole and accessibleName, tools/shell/script_engine.cpp). Every other action
+// fails, as testdriver.js fails an action that
 // its vendor does not implement. Marking the run as automated stops testdriver.js from waiting for a person to act
 // instead. The file is ASCII, as WPT's resources are, so that it reads the same in a page of any charset.
 (function () {
@@ -119,6 +121,14 @@
         if (context !== null && context !== undefined && context !== window)
             throw new Error("an action in another browsing context is not implemented by testdriver-vendor.js");
     }
+
+    internal.get_computed_role = async function (element) {
+        return accessibleRole(element);
+    };
+
+    internal.get_computed_label = async function (element) {
+        return accessibleName(element);
+    };
 
     internal.click = function (element, coords) {
         const x = coords.x, y = coords.y;

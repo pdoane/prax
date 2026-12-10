@@ -956,6 +956,16 @@ PrLayoutNode numberField(PrKit& kit, PrLayoutNode parent, const PrKitNumber& num
     bool disabled = false;
     PrUiFlags interest = editFlags(PrUiFlag_Pressable | PrUiFlag_Focusable, number.disabled);
     PrLayoutNode node = control(kit, parent, number.key, interest, &disabled);
+    PrSemanticNodeDesc spin = prSemanticNodeDescDefault(PrSemanticRole_SpinButton);
+    spin.name = number.axis;
+    spin.states = PrSemanticStateFlag_Ranged;
+    spin.range = PrSemanticRange{
+        .now = scalarLoad(number.value),
+        .min = number.range.hasMin ? number.range.min : kPrF64Nan,
+        .max = number.range.hasMax ? number.range.max : kPrF64Nan,
+    };
+    spin.actions = PrSemanticActionFlag_Increment | PrSemanticActionFlag_Decrement | PrSemanticActionFlag_Focus;
+    prUiSetSemantics(kit.ui, node, &spin);
     NumberState* state = static_cast<NumberState*>(prUiState(kit.ui, node, &kKitOwner, StateKey_Number,
         sizeof(NumberState)));
     NumberBounds bounds = boundsOf(number.range, number.value.kind);
@@ -1092,6 +1102,15 @@ PrLayoutNode textField(PrKit* kit, PrLayoutNode parent, const PrKitTextField& fi
     bool disabled = false;
     PrUiFlags editing = editFlags(PrUiFlag_Pressable | PrUiFlag_Focusable, field.disabled);
     PrLayoutNode node = control(*kit, parent, field.key, editing, &disabled);
+    // A field is named by the row that holds it, or else by its placeholder, as an input is named by its placeholder
+    // when nothing else names it (html-aam-1.0/#input-type-text).
+    PrSemanticNodeDesc textbox = prSemanticNodeDescDefault(PrSemanticRole_Textbox);
+    PrStringView rowLabel = kitRowLabel(*kit, node);
+    textbox.name = rowLabel.size != 0 ? rowLabel : field.placeholder;
+    textbox.value = text;
+    textbox.description = rowLabel.size != 0 ? field.placeholder : PrStringView{};
+    textbox.actions = PrSemanticActionFlag_SetValue | PrSemanticActionFlag_Focus;
+    prUiSetSemantics(kit->ui, node, &textbox);
     TextState* state = static_cast<TextState*>(prUiState(kit->ui, node, &kKitOwner, StateKey_Text, sizeof(TextState)));
     bool focused = prUiIsFocused(kit->ui, node);
     *arrived = focused && !state->focused;
@@ -1220,6 +1239,11 @@ PrLayoutNode sliderControl(PrKit& kit, PrLayoutNode parent, const PrKitSlider& c
     prLayoutTreeFrameElement(kit.tree, track, 0, kitStyle(kit, SliderRunBox{.percent = percent}, runFill));
     KitColors knobFill{.background = disabled ? p.text4 : prUiIsPressed(kit.ui, node, 0) ? p.accent : p.text2};
     prLayoutTreeFrameElement(kit.tree, track, 0, kitStyle(kit, SliderKnobBox{.percent = percent}, knobFill));
+    PrSemanticNodeDesc desc = prSemanticNodeDescDefault(PrSemanticRole_Slider);
+    desc.states = PrSemanticStateFlag_Ranged;
+    desc.range = PrSemanticRange{.now = scalarLoad(content.value), .min = low, .max = high};
+    desc.actions = PrSemanticActionFlag_Increment | PrSemanticActionFlag_Decrement;
+    prUiSetSemantics(kit.ui, node, &desc);
     return node;
 }
 
@@ -1364,6 +1388,10 @@ PrLayoutNode prKitInspectorGroup(PrKit* kit, PrLayoutNode parent, PrKitInspector
             kept->open = kept->open ? 0 : 1;
     }
     bool shown = open != nullptr ? *open : kept->open;
+    // The group's rows are a group that its header discloses (wai-aria-practices-1.2/#disclosure).
+    kitDeclare(*kit, frame, PrSemanticRole_Group, group.name);
+    PrSemanticStateFlags expanded = PrSemanticStateFlag_Expandable | (shown ? PrSemanticStateFlag_Expanded : 0);
+    kitDeclare(*kit, header, PrSemanticRole_Button, group.name, expanded, PrSemanticActionFlag_Press);
     bool ring = ringed(*kit, header) ? PartFlag_Ring : 0;
     prLayoutTreeFrameSetStyle(kit->tree, header, partStyle(*kit, PartRecipe{
         .part = Part_GroupHeader,
@@ -1391,7 +1419,9 @@ PrLayoutNode prKitInspectorRow(PrKit* kit, PrLayoutNode parent, PrKitInspectorRo
     PrLayoutNode cell = part(*kit, node, 0, PartRecipe{.part = Part_RowLabelCell});
     textPart(*kit, cell, 0, PartRecipe{.part = Part_RowLabel, .flags = uint8_t(style.mono ? PartFlag_Mono : 0)},
         row.label);
-    return part(*kit, node, 0, PartRecipe{.part = Part_RowControls});
+    PrLayoutNode controls = part(*kit, node, 0, PartRecipe{.part = Part_RowControls});
+    kitProvide<KitRowLabel>(*kit, controls, KitContext_RowLabel).text = row.label;
+    return controls;
 }
 
 PrLayoutNode prKitAssetField(PrKit* kit, PrLayoutNode parent, PrKitAssetField field) {

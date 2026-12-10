@@ -315,8 +315,9 @@ checklist: a comment that satisfies them, or satisfies `lint.py`, but makes the 
   does nothing after it, because on some platforms the run never returns (`lint.py`, `application-run`). The handler's
   `start` creates what the application uses, the application host (`pr/app_host.h`) among it, and its `shutdown` frees
   the same, in reverse, whether or not `start` finished. A failure stops the run with a status (`prAppExit`). Whatever
-  presents into a window sets how its frames are captured (`prAppWindowSetCapture`), and a window with commands of its
-  own names their registry (`prAppWindowSetCommands`), so that automation reaches every window.
+  presents into a window sets how its frames are captured (`prAppWindowSetCapture`), whatever composes what a window
+  shows makes its semantic tree from those of its producers (`prAppWindowSetSemantics`), and a window with commands of
+  its own names their registry (`prAppWindowSetCommands`), so that automation reaches every window.
 - **Choosing a backend.** The composition root decides which backends the pieces use. A library never creates a
   backend, and a backend never creates or links another backend: it receives objects from its caller and uses them
   through their interfaces, as a PDF writer rasterizes with the

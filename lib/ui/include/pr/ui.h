@@ -26,6 +26,7 @@
 #include "pr/layout_frame.h"
 #include "pr/layout_scene.h"
 #include "pr/layout_tree.h"
+#include "pr/semantic.h"
 #include "pr/string_view.h"
 #include "pr/vec.h"
 
@@ -930,6 +931,42 @@ void prUiRevealRect(PrUi* ui, PrLayoutNode node, PrLayoutRect rect, PrUiScrollBe
 // does not follow, content added at the bottom leaves the view where it is, and scroll anchoring holds the view still
 // as content above it changes.
 void prUiFollowEnd(PrUi* ui, PrLayoutNode node);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Semantics
+//
+// A node declares what it means (pr/semantic.h): its role, name, description, value and range, the states that its
+// component knows, and the actions that it answers. The context adds what it knows of the node itself: its key, which
+// actions name it by, its bounds as the last layout shows them, in px of its viewport, and whether it is focusable,
+// focused and disabled. A declaration holds for the round that makes it, as flags do, and a kept subtree keeps the
+// declarations of its nodes. A node that declares nothing adds no node, and what its descendants declare joins the
+// nearest node above it that declares.
+
+// Declares what a node of the current round means. The context copies the strings. The context sets the bounds, the key
+// and the scope of the node itself, so those of `desc` are ignored.
+void prUiSetSemantics(PrUi* ui, PrLayoutNode node, const PrSemanticNodeDesc* desc);
+
+// Appends what the committed round declared in `viewport` to the children of `parent`, in tree order, with bounds in
+// the viewport's px. The main viewport holds the portals of the overlay, and a portal's own viewport, which a window of
+// its own shows, holds its content. A node that declares no name, and whose role takes its name from its content, as a
+// button, a link or a heading does, is named by its text.
+void prUiSemanticAppend(PrUi* ui, PrUiViewport viewport, PrSemanticTree* tree, PrSemanticNode parent);
+
+// Asks the node of the committed round that `key` names to do `action`, as a user would: a press presses it at its
+// center, as do an expand, a collapse and a select; a focus focuses it; a new value focuses it, selects all of its text
+// and types `value` over it; an increment or a decrement presses the arrow keys in it, Right or Left for a slider or a
+// scrollbar, which step along their axis, and Up or Down for the others; and a scroll into view scrolls the containers
+// around it. The input goes through the context's queue to the next round, which the context asks its window for.
+// Returns false if no node of the committed round has the key, the node is disabled, or the node does not show.
+bool prUiSemanticAct(PrUi* ui, uint64_t key, PrSemanticActionFlags action, PrStringView value);
+
+// Make the semantic tree of the window that a context fills, and act on it, as the window's semantics
+// (prAppWindowSetSemantics) of a window that shows one context: `prAppWindowSetSemantics(window, prUiWindowSemantics,
+// prUiWindowAct, ui)`. The tree's root is the window, an application, holding what the context declared in its main
+// viewport, with bounds in the window's logical pixels. The windows of the context's portals describe themselves.
+void prUiWindowSemantics(void* PR_NULLABLE ui, PrAppSemanticsFn done, void* PR_NULLABLE doneContext);
+void prUiWindowAct(void* PR_NULLABLE ui, const PrSemanticAddress* address, PrSemanticActionFlags action,
+    PrStringView value, PrAppActedFn done, void* PR_NULLABLE doneContext);
 
 #if defined(__cplusplus)
 }

@@ -141,7 +141,7 @@ struct PdfWriter : PrDrawWriter {
     PrDrawWriterOptions options;
     DrawSharedWalker walker;
     PrDrawDocumentDesc document;
-    const PrDrawStructure* PR_NULLABLE structure;
+    const PrSemanticTree* PR_NULLABLE semantics;
 
     uint64_t written;                   // bytes written so far
     uint64_t hash;                      // of the bytes written so far, which the document's identifier is made from
@@ -594,7 +594,7 @@ void pathOps(PrTextBuffer& out, const PrPath* path, PrAffine2 transform) {
 }
 
 bool tagged(const PdfWriter& p) {
-    return p.structure != nullptr;
+    return p.semantics != nullptr;
 }
 
 // Returns true if the content written now belongs to a mark that the structure names.
@@ -1431,10 +1431,10 @@ void pdfPopGroup(void* PR_NULLABLE context) {
     restore(p);
 }
 
-// Returns the structure's node for `key`, or kPrDrawStructureNodeNone.
+// Returns the structure's node for `key`, or kPrSemanticNodeNone.
 uint32_t nodeOfKey(const PdfWriter& p, uint64_t key) {
     uint32_t found = p.keyIndex.find(key, [&](uint32_t at) { return p.keys.data[at]; });
-    return found != kHashMissing ? p.keyNodes.data[found] : kPrDrawStructureNodeNone;
+    return found != kHashMissing ? p.keyNodes.data[found] : kPrSemanticNodeNone;
 }
 
 // Opens a marked-content sequence for the mark at `index` of the open marks, with a new id in the current stream.
@@ -1452,9 +1452,10 @@ void openSequence(PdfWriter& p, uint32_t index) {
         .bounds = PrRect{0, 0, 0, 0},
     });
     open.mark = mark;
-    PrDrawStructureType type = prDrawStructureNodeDesc(p.structure, node).type;
+    PrSemanticNodeDesc described = prSemanticTreeNodeDesc(p.semantics, node);
+    PrSemanticStructure type = prSemanticNodeStructure(&described);
     PrTextBuffer& out = content(p);
-    name(out, prDrawStructureTypeName(type));
+    name(out, prSemanticStructureName(type));
     prTextBufferAppend(&out, " << /MCID ");
     prTextBufferAppendU64(&out, p.marks.last().mcid, 10);
     prTextBufferAppend(&out, " >> BDC\n");
@@ -1462,7 +1463,7 @@ void openSequence(PdfWriter& p, uint32_t index) {
 
 void pdfPushMark(void* PR_NULLABLE context, uint64_t key) {
     PdfWriter& p = *static_cast<PdfWriter*>(context);
-    if (!tagged(p) || nodeOfKey(p, key) == kPrDrawStructureNodeNone) {
+    if (!tagged(p) || nodeOfKey(p, key) == kPrSemanticNodeNone) {
         p.openMarks.push(PdfOpenMark{key, kHashMissing});
         return;
     }
@@ -1665,6 +1666,14 @@ void mapFromCharacters(PdfFont& f) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Structure
 
+// Returns the alternative text of a node of `type`: its name, for the types whose content a reader replaces with it, a
+// figure's, a formula's or a link's, and empty for the others.
+PrStringView altOf(const PrSemanticNodeDesc& desc, PrSemanticStructure type) {
+    bool replaced = type == PrSemanticStructure_Figure || type == PrSemanticStructure_Formula ||
+        type == PrSemanticStructure_Link;
+    return replaced ? desc.name : PrStringView{};
+}
+
 // The objects that the document's structure becomes.
 struct PdfStructure {
     RawArray<uint32_t> elements;          // by node: its structure element
@@ -1711,29 +1720,29 @@ void eachMark(const PdfWriter& p, const PdfStructure& s, uint64_t key, Fn fn) {
 
 // Calls `fn` with each mark of the content of `node` and its descendants, in reading order.
 template <typename Fn>
-void eachContentMark(const PdfWriter& p, const PdfStructure& s, PrDrawStructureNode node, Fn fn) {
-    uint32_t count = prDrawStructureItemCount(p.structure, node);
-    const PrDrawStructureItem* items = prDrawStructureItems(p.structure, node);
+void eachContentMark(const PdfWriter& p, const PdfStructure& s, PrSemanticNode node, Fn fn) {
+    uint32_t count = prSemanticTreeItemCount(p.semantics, node);
     for (uint32_t i = 0; i < count; ++i) {
-        if (items[i].node != kPrDrawStructureNodeNone)
-            eachContentMark(p, s, items[i].node, fn);
+        PrSemanticItem item = prSemanticTreeItem(p.semantics, node, i);
+        if (item.node != kPrSemanticNodeNone)
+            eachContentMark(p, s, item.node, fn);
         else
-            eachMark(p, s, items[i].key, fn);
+            eachMark(p, s, item.key, fn);
     }
 }
 
 // Returns the first mark of the content of `node` and its descendants, in reading order, or kHashMissing. Finds the
 // first marks of the descendants on the way, so that finding every node's first mark visits each node once.
-uint32_t findFirstMark(const PdfWriter& p, PdfStructure& s, PrDrawStructureNode node) {
-    uint32_t count = prDrawStructureItemCount(p.structure, node);
-    const PrDrawStructureItem* items = prDrawStructureItems(p.structure, node);
+uint32_t findFirstMark(const PdfWriter& p, PdfStructure& s, PrSemanticNode node) {
+    uint32_t count = prSemanticTreeItemCount(p.semantics, node);
     uint32_t first = kHashMissing;
     for (uint32_t i = 0; i < count; ++i) {
+        PrSemanticItem item = prSemanticTreeItem(p.semantics, node, i);
         uint32_t mark;
-        if (items[i].node != kPrDrawStructureNodeNone)
-            mark = findFirstMark(p, s, items[i].node);
+        if (item.node != kPrSemanticNodeNone)
+            mark = findFirstMark(p, s, item.node);
         else
-            mark = firstMarkOf(p, s, items[i].key);
+            mark = firstMarkOf(p, s, item.key);
         if (first == kHashMissing)
             first = mark;
     }
@@ -1757,8 +1766,10 @@ void destination(PdfWriter& p, PrTextBuffer& out, uint32_t mark) {
 
 // Writes the link annotations of a Link node, one for each page that its content falls on, and appends them to its
 // element's kids as object references.
-void writeLinkAnnotations(PdfWriter& p, PdfStructure& s, PrDrawStructureNode node, PrTextBuffer& kids) {
-    PrDrawStructureNodeDesc desc = prDrawStructureNodeDesc(p.structure, node);
+void writeLinkAnnotations(PdfWriter& p, PdfStructure& s, PrSemanticNode node, PrTextBuffer& kids) {
+    PrSemanticNodeDesc desc = prSemanticTreeNodeDesc(p.semantics, node);
+    PrSemanticStructure type = prSemanticNodeStructure(&desc);
+    PrStringView alt = altOf(desc, type);
     uint32_t target = desc.destination != 0 ? firstMarkOf(p, s, desc.destination) : kHashMissing;
     if (desc.uri.size == 0 && target == kHashMissing)
         return;
@@ -1803,7 +1814,7 @@ void writeLinkAnnotations(PdfWriter& p, PdfStructure& s, PrDrawStructureNode nod
         prTextBufferAppend(&p.out, " /StructParent ");
         prTextBufferAppendU64(&p.out, key, 10);
         prTextBufferAppend(&p.out, " /Contents ");
-        textString(p.out, desc.alt.size != 0 ? desc.alt : desc.uri.size != 0 ? desc.uri : desc.title);
+        textString(p.out, alt.size != 0 ? alt : desc.uri.size != 0 ? desc.uri : desc.title);
         if (desc.uri.size != 0) {
             prTextBufferAppend(&p.out, " /A << /Type /Action /S /URI /URI ");
             literal(p.out, desc.uri);
@@ -1829,21 +1840,23 @@ void writeLinkAnnotations(PdfWriter& p, PdfStructure& s, PrDrawStructureNode nod
     marks.reset();
 }
 
-void writeElement(PdfWriter& p, PdfStructure& s, PrDrawStructureNode node, uint32_t parent) {
-    PrDrawStructureNodeDesc desc = prDrawStructureNodeDesc(p.structure, node);
-    uint32_t count = prDrawStructureItemCount(p.structure, node);
-    const PrDrawStructureItem* items = prDrawStructureItems(p.structure, node);
+void writeElement(PdfWriter& p, PdfStructure& s, PrSemanticNode node, uint32_t parent) {
+    PrSemanticNodeDesc desc = prSemanticTreeNodeDesc(p.semantics, node);
+    PrSemanticStructure type = prSemanticNodeStructure(&desc);
+    PrStringView alt = altOf(desc, type);
+    uint32_t count = prSemanticTreeItemCount(p.semantics, node);
     PrTextBuffer kids{};
     // The page of the element's first content, which /Pg names.
     uint32_t page = s.firstMark.data[node] != kHashMissing ? p.marks.data[s.firstMark.data[node]].page : kHashMissing;
     for (uint32_t i = 0; i < count; ++i) {
-        if (items[i].node != kPrDrawStructureNodeNone) {
-            writeElement(p, s, items[i].node, s.elements.data[node]);
-            reference(kids, s.elements.data[items[i].node]);
+        PrSemanticItem item = prSemanticTreeItem(p.semantics, node, i);
+        if (item.node != kPrSemanticNodeNone) {
+            writeElement(p, s, item.node, s.elements.data[node]);
+            reference(kids, s.elements.data[item.node]);
             prTextBufferAppendChar(&kids, ' ');
             continue;
         }
-        eachMark(p, s, items[i].key, [&](uint32_t mark) {
+        eachMark(p, s, item.key, [&](uint32_t mark) {
             const PdfMark& m = p.marks.data[mark];
             s.parents.data[mark] = s.elements.data[node];
             if (m.stream == 0 && m.page == page) {
@@ -1862,12 +1875,12 @@ void writeElement(PdfWriter& p, PdfStructure& s, PrDrawStructureNode node, uint3
             prTextBufferAppend(&kids, " >> ");
         });
     }
-    if (desc.type == PrDrawStructureType_Link)
+    if (type == PrSemanticStructure_Link)
         writeLinkAnnotations(p, s, node, kids);
     PrTextBuffer& out = p.out;
     prTextBufferAppend(&out, "<< /Type /StructElem /S ");
-    name(out, prDrawStructureTypeName(desc.type));
-    if (!prDrawStructureTypeIsLegacy(desc.type)) {
+    name(out, prSemanticStructureName(type));
+    if (!prSemanticStructureIsLegacy(type)) {
         prTextBufferAppend(&out, " /NS ");
         reference(out, p.namespaceObject);
     }
@@ -1877,9 +1890,9 @@ void writeElement(PdfWriter& p, PdfStructure& s, PrDrawStructureNode node, uint3
         prTextBufferAppend(&out, " /Pg ");
         reference(out, p.pages.data[page].object);
     }
-    if (desc.alt.size != 0) {
+    if (alt.size != 0) {
         prTextBufferAppend(&out, " /Alt ");
-        textString(out, desc.alt);
+        textString(out, alt);
     }
     if (desc.actualText.size != 0) {
         prTextBufferAppend(&out, " /ActualText ");
@@ -1897,13 +1910,13 @@ void writeElement(PdfWriter& p, PdfStructure& s, PrDrawStructureNode node, uint3
         prTextBufferAppend(&out, " /T ");
         textString(out, desc.title);
     }
-    bool cell = desc.type == PrDrawStructureType_TH || desc.type == PrDrawStructureType_TD;
-    if (cell && (desc.scope != PrDrawStructureScope_None || desc.rowSpan > 1 || desc.columnSpan > 1)) {
+    bool cell = type == PrSemanticStructure_TH || type == PrSemanticStructure_TD;
+    if (cell && (desc.headerScope != PrSemanticScope_None || desc.rowSpan > 1 || desc.columnSpan > 1)) {
         prTextBufferAppend(&out, " /A << /O /Table");
         constexpr PrStringView kScopes[] = {"", "Row", "Column", "Both"};
-        if (desc.type == PrDrawStructureType_TH && desc.scope != PrDrawStructureScope_None) {
+        if (type == PrSemanticStructure_TH && desc.headerScope != PrSemanticScope_None) {
             prTextBufferAppend(&out, " /Scope /");
-            prTextBufferAppend(&out, kScopes[desc.scope]);
+            prTextBufferAppend(&out, kScopes[desc.headerScope]);
         }
         if (desc.rowSpan > 1) {
             prTextBufferAppend(&out, " /RowSpan ");
@@ -1927,8 +1940,9 @@ uint32_t writeOutline(PdfWriter& p, const PdfStructure& s) {
     // The headings in reading order, with their levels.
     RawArray<uint32_t> headings;
     RawArray<uint32_t> levels;
-    for (uint32_t node = 0; node < prDrawStructureNodeCount(p.structure); ++node) {
-        uint32_t level = prDrawStructureTypeHeadingLevel(prDrawStructureNodeDesc(p.structure, node).type);
+    for (uint32_t node = 0; node < prSemanticTreeNodeCount(p.semantics); ++node) {
+        PrSemanticNodeDesc desc = prSemanticTreeNodeDesc(p.semantics, node);
+        uint32_t level = prSemanticStructureHeadingLevel(prSemanticNodeStructure(&desc));
         if (level != 0 && s.firstMark.data[node] != kHashMissing) {
             headings.push(node);
             levels.push(level);
@@ -1976,7 +1990,7 @@ uint32_t writeOutline(PdfWriter& p, const PdfStructure& s) {
         open.push(i);
     }
     for (uint32_t i = 0; i < headings.count; ++i) {
-        PrDrawStructureNodeDesc desc = prDrawStructureNodeDesc(p.structure, headings.data[i]);
+        PrSemanticNodeDesc desc = prSemanticTreeNodeDesc(p.semantics, headings.data[i]);
         prTextBufferAppend(&p.out, "<< /Title ");
         textString(p.out, desc.title);
         prTextBufferAppend(&p.out, " /Parent ");
@@ -2027,7 +2041,7 @@ uint32_t writeOutline(PdfWriter& p, const PdfStructure& s) {
 // outline's through `outline`.
 uint32_t writeStructure(PdfWriter& p, uint32_t* outline) {
     PdfStructure s{};
-    uint32_t nodes = prDrawStructureNodeCount(p.structure);
+    uint32_t nodes = prSemanticTreeNodeCount(p.semantics);
     uint32_t root = allocate(p);
     for (uint32_t i = 0; i < nodes; ++i)
         s.elements.push(allocate(p));
@@ -2038,7 +2052,7 @@ uint32_t writeStructure(PdfWriter& p, uint32_t* outline) {
     s.firstMark.resize(nodes);
     for (uint32_t i = 0; i < nodes; ++i)
         s.firstMark.data[i] = kHashMissing;
-    findFirstMark(p, s, kPrDrawStructureRoot);
+    findFirstMark(p, s, kPrSemanticRoot);
     // The namespace of PDF 2.0's types, which every element that is not of PDF 1.7's alone names.
     p.namespaceObject = allocate(p);
     // The types of PDF 2.0 that PDF 1.7 lacks map to the nearest of PDF 1.7's (ISO 32000-2, 14.8.6), for a reader that
@@ -2071,10 +2085,10 @@ uint32_t writeStructure(PdfWriter& p, uint32_t* outline) {
     }
     prTextBufferAppend(&p.out, " >> >>");
     writeObject(p, p.namespaceObject);
-    writeElement(p, s, kPrDrawStructureRoot, root);
+    writeElement(p, s, kPrSemanticRoot, root);
     // The parent tree: for each stream, its elements by marked-content id, and for each annotation, its element.
     prTextBufferAppend(&p.out, "<< /Type /StructTreeRoot /K ");
-    reference(p.out, s.elements.data[kPrDrawStructureRoot]);
+    reference(p.out, s.elements.data[kPrSemanticRoot]);
     prTextBufferAppend(&p.out, " /Namespaces [");
     reference(p.out, p.namespaceObject);
     prTextBufferAppendChar(&p.out, ' ');
@@ -2144,14 +2158,14 @@ void indexKeys(PdfWriter& p) {
     p.keys.clear();
     p.keyNodes.clear();
     p.keyIndex.clear();
-    if (p.structure == nullptr)
+    if (p.semantics == nullptr)
         return;
-    for (uint32_t node = 0; node < prDrawStructureNodeCount(p.structure); ++node) {
-        uint32_t count = prDrawStructureItemCount(p.structure, node);
-        const PrDrawStructureItem* items = prDrawStructureItems(p.structure, node);
+    for (uint32_t node = 0; node < prSemanticTreeNodeCount(p.semantics); ++node) {
+        uint32_t count = prSemanticTreeItemCount(p.semantics, node);
         for (uint32_t i = 0; i < count; ++i) {
-            uint64_t key = items[i].key;
-            if (items[i].node != kPrDrawStructureNodeNone ||
+            PrSemanticItem item = prSemanticTreeItem(p.semantics, node, i);
+            uint64_t key = item.key;
+            if (item.node != kPrSemanticNodeNone ||
                     p.keyIndex.find(key, [&](uint32_t at) { return p.keys.data[at]; }) != kHashMissing)
                 continue;
             p.keyIndex.insert(key, p.keys.count);
@@ -2385,7 +2399,7 @@ void begin(PrDrawWriter* writer, const PrDrawDocumentDesc* desc) {
     PdfWriter& p = *static_cast<PdfWriter*>(writer);
     resetDocument(p);
     p.document = *desc;
-    p.structure = desc->structure;
+    p.semantics = desc->semantics;
     p.written = 0;
     p.hash = 0;
     p.nextStructParents = 0;

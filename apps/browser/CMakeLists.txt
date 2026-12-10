@@ -8,7 +8,7 @@ target_link_libraries(browser_model PUBLIC prax::app prax::date_time prax::draw 
                                            prax::components_kit prax::core_cpp
                                     PRIVATE prax::url pr_warnings)
 
-pr_app(browser main.cpp browser.cpp chrome.cpp commands.cpp icons.cpp tab.cpp)
+pr_app(browser main.cpp browser.cpp chrome.cpp commands.cpp icons.cpp semantics.cpp tab.cpp)
 target_link_libraries(browser PRIVATE prax::compress_select prax::image_select prax::gpu_select prax::draw_select
                                       prax::app_select prax::texture prax::date_time browser_model
                                       prax::locale
@@ -19,7 +19,7 @@ target_link_libraries(browser PRIVATE prax::compress_select prax::image_select p
                                       prax::audio prax::draw prax::gpu prax::image prax::media
                                       prax::compress prax::fetch prax::fetch_select prax::html prax::css prax::dom prax::layout
                                       prax::net prax::http prax::tls prax::storage prax::cache
-                                      prax::task prax::core_cpp)
+                                      prax::semantic prax::task prax::core_cpp)
 target_link_libraries(browser PRIVATE prax::font_select)
 target_link_libraries(browser PRIVATE prax::media_select)
 target_link_libraries(browser PRIVATE prax::audio_select)

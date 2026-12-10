@@ -252,6 +252,16 @@ KitControl kitControl(PrKit& kit, PrLayoutNode parent, uint64_t key, PrUiFlags f
 // The same, for a control on a node that the caller made.
 KitControl kitControlFromNode(PrKit& kit, PrLayoutNode node, PrUiFlags flags, bool disabled);
 
+// Declares what a node that Kit made means (prUiSetSemantics): its role, its name, the states that Kit knows of it, and
+// the actions that it answers. An empty name is taken from the node's text, for a role named by its content, or else
+// from the label of the row that the node is in (kitRowLabel).
+void kitDeclare(PrKit& kit, PrLayoutNode node, PrSemanticRole role, PrStringView name = {},
+    PrSemanticStateFlags states = 0, PrSemanticActionFlags actions = 0);
+
+// Returns the label of the inspector row that `node` is in, which names the row's controls as a label names the control
+// that it holds, or an empty view if it is in none.
+PrStringView kitRowLabel(const PrKit& kit, PrLayoutNode node);
+
 // The decoration of a control drawn in `look`: its fill at `state`, or between states by the eased `hover` and `press`
 // while it fades, the look's border on every side, and the focus ring if `ring` is set.
 PR_NO_PADDING_BEGIN
@@ -301,6 +311,7 @@ enum : uint64_t {
     KitContext_Timeline,
     KitContext_Split,
     KitContext_Modal,
+    KitContext_RowLabel,
 };
 typedef uint64_t KitContext;
 
@@ -318,6 +329,11 @@ T& kitProvide(PrKit& kit, PrLayoutNode node, uint64_t key) {
 
 // The new text of a text control in the round, which prKitTextChanged reads.
 struct KitTextChange {
+    PrStringView text;
+};
+
+// The label of an inspector row, which its controls read as they are made in the round.
+struct KitRowLabel {
     PrStringView text;
 };
 

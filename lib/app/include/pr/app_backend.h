@@ -171,6 +171,9 @@ struct PrAppWindow {
     PrCommandRegistry* PR_NULLABLE commands;
     PrAppWindowCaptureFn PR_NULLABLE captureFn;
     void* PR_NULLABLE captureContext;
+    PrAppWindowSemanticsFn PR_NULLABLE semanticsFn;
+    PrAppWindowActFn PR_NULLABLE actFn;
+    void* PR_NULLABLE semanticsContext;
 };
 
 // The function table of a status item backend, placed at the start of the item's state.
