@@ -198,6 +198,10 @@ typedef struct PrAppTitleBarRegion {
 // that time. `backdrop` is the window's backdrop, or Opaque if the platform cannot show the one that the program set.
 // `safeArea` is the part of the content that is clear of the system's interface and of the display's shape, such as a
 // notch or a home indicator. `keyboard` is the part of the content that the on-screen keyboard covers, or empty.
+// `hardwareKeyboard` is true while a hardware keyboard is attached to a device that also has an on-screen one (an
+// iPad's or an iPhone's, by Bluetooth, USB or a Smart Connector): its keys are the input, and no on-screen keyboard
+// rises. It is false once the system raises its on-screen keyboard anyway (it is not using that keyboard for text, as
+// with the Simulator's Mac keyboard), until a keyboard is attached again.
 typedef struct PrAppFrame {
     double time;                // seconds, from a monotonic clock
     double delta;               // seconds since the window's previous frame, or zero for its first
@@ -208,6 +212,7 @@ typedef struct PrAppFrame {
     PrAppWindowBackdrop backdrop;
     PrAppInsets safeArea;
     PrRect keyboard;
+    bool hardwareKeyboard;
 
     // Whether the frame resolves everything that was delivered before it, as a driver of the application that waits for
     // its input to take effect needs: a library that spreads the handling of input over frames, to stay responsive
