@@ -686,6 +686,7 @@ WRAPPERS = {
                                                  "wtsapi32.h"},
     "lib/audio/backends/apple/src/audio_apple.cpp": {"AudioToolbox/AudioToolbox.h", "CoreAudio/CoreAudio.h",
                                                      "TargetConditionals.h"},
+    "lib/audio/backends/aaudio/src/audio_aaudio.cpp": {"aaudio/AAudio.h", "android/log.h"},
     "lib/audio/backends/windows/src/audio_windows.cpp": {"audioclient.h", "avrt.h", "mmdeviceapi.h", "mmreg.h",
                                                          "objbase.h", "windows.h"},
     "lib/compress/backends/apple/src/compress_apple.cpp": {"compression.h"},
