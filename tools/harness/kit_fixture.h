@@ -106,6 +106,7 @@ struct KitFixture {
     PrKitWindowParts parts{};
 
     double time = 0;
+    bool drain = false;                            // the frames drain (PrUiFrameDesc::drain)
     PrAppDisplay display = prAppDisplayDefault();  // the display that each frame is shown on
     PrAppUserPreferences preferences = prAppUserPreferencesDefault();
     Function<void(PrLayoutNode root)> build;
@@ -156,6 +157,7 @@ struct KitFixture {
             .time = time,
             .delta = delta,
             .extent = PrVec2{float(kRenderWidth), float(kRenderHeight)},
+            .drain = drain,
             .display = display,
             .preferences = preferences,
         };

@@ -482,6 +482,11 @@ PrStatus prHtmlSerializeFragment(const PrDomNode* node, bool requireWellFormed, 
 PrStatus prHtmlSetInnerHtml(PrDomNode* node, PrStringView markup) {
     PrDomShadowRoot* shadow = domNodeShadowRoot(node);
     PrDomElement* context = shadow != nullptr ? shadow->host : domElementFromNode(node);
+    // A template's contents parse in the context of their template, which is their host.
+    if (context == nullptr && node->type == PrDomNodeType_DocumentFragment)
+        context = static_cast<const PrDomDocumentFragment*>(node)->host;
+    if (context == nullptr)
+        return PrStatus_InvalidState;
     PrDomNode* fragment = nullptr;
     PrStatus status = parseFragment(context, markup, &fragment);
     if (status != PrStatus_Ok)

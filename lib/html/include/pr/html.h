@@ -89,8 +89,8 @@ PrStatus prHtmlSerializeFragment(const PrDomNode* node, bool requireWellFormed, 
 
 // Replaces the children of `node` with `markup` parsed as a fragment, as HTML in an HTML document and as XML in any
 // other (DOM-Parsing/#dfn-fragment-parsing-algorithm). `node` is an element, a shadow root or a template's contents.
-// The context of the parse is the element, or the shadow root's host. Returns Syntax, and changes nothing, for XML that
-// is not well-formed.
+// The context of the parse is the element, the shadow root's host, or the template whose contents they are. Returns
+// Syntax, and changes nothing, for XML that is not well-formed, and InvalidState for any other node.
 PrStatus prHtmlSetInnerHtml(PrDomNode* node, PrStringView markup);
 
 // Writes to `out` the serialization of the element itself (html/#dom-element-outerhtml), HTML's in an HTML document and

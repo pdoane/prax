@@ -183,7 +183,7 @@ class ApplicationIncludes(unittest.TestCase):
         self.assertEqual(self.rules("apps/merge/main.cpp", '#include "apps/scribe/scribe.h"\n'),
                          ["application-include"])
         self.assertEqual(self.rules("examples/a/a.cpp", '#include "apps/scribe/scribe.h"\n'), ["application-include"])
-        self.assertEqual(self.rules("apps/merge/main.cpp", '#include "examples/editor/hud.h"\n'),
+        self.assertEqual(self.rules("apps/merge/main.cpp", '#include "examples/page_editor/view.h"\n'),
                          ["application-include"])
         self.assertEqual(self.rules("tools/bench/a.cpp", '#include "examples/draw_features/drawing.h"\n'), [])
 

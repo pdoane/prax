@@ -318,6 +318,11 @@ checklist: a comment that satisfies them, or satisfies `lint.py`, but makes the 
   presents into a window sets how its frames are captured (`prAppWindowSetCapture`), whatever composes what a window
   shows makes its semantic tree from those of its producers (`prAppWindowSetSemantics`), and a window with commands of
   its own names their registry (`prAppWindowSetCommands`), so that automation reaches every window.
+- **Every command has a way in for a person.** Automation drives an application through the same commands as its
+  window, so a command that only automation reaches is a feature that the application's users lack. A command that
+  takes no arguments is in a menu, which the command palette lists too (`prKitRegistryPalette`), and a command that
+  takes arguments is what a control of the window runs, as a field of an inspector runs a command that sets a value.
+  A command that answers a query, as an outline for an agent does, is the reading of something that the window shows.
 - **Choosing a backend.** The composition root decides which backends the pieces use. A library never creates a
   backend, and a backend never creates or links another backend: it receives objects from its caller and uses them
   through their interfaces, as a PDF writer rasterizes with the
