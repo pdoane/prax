@@ -61,7 +61,7 @@ if (TARGET pr_app_uikit)
                                  "-framework Foundation" "-framework CoreGraphics" "-framework UserNotifications")
     # tvOS has no motion sensors.
     if (NOT PR_TVOS)
-        target_link_libraries(pr_app_uikit PUBLIC "-framework CoreMotion")
+        target_link_libraries(pr_app_uikit PUBLIC "-framework CoreMotion" "-framework GameController")
     endif()
     # visionOS's immersive space is a scene that SwiftUI hosts, and draws through CompositorServices.
     if (PR_VISIONOS)

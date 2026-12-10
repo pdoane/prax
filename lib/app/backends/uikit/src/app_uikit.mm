@@ -14,6 +14,9 @@
 #include "app/backends/uikit/src/uikit_immersive.h"
 
 #import <QuartzCore/QuartzCore.h>
+#if !TARGET_OS_TV
+#import <GameController/GameController.h>
+#endif
 
 // The delegate of the application, which starts the run once UIKit has launched, and gives each scene its delegate.
 @interface PrUiKitAppDelegate : UIResponder <UIApplicationDelegate>
@@ -553,7 +556,31 @@ PrStatus windowCreate(PrApp* app, const PrAppWindowDesc* desc, PrAppWindow* PR_N
     return PrStatus_Ok;
 }
 
+#if !TARGET_OS_TV
+// The system raised a full on-screen keyboard since a hardware keyboard was last attached (uiKitHardwareKeyboard).
+bool gOnScreenKeyboardSeen = false;
+
+// The tallest bar of shortcuts and suggestions an iPad shows over a hardware keyboard, in points, with room to spare:
+// an on-screen keyboard is far taller (an iPhone's, the shortest, is over 200).
+constexpr double kShortcutsBarMax = 120;
+#endif
+
 } // namespace
+
+#if !TARGET_OS_TV
+bool uiKitHardwareKeyboard() {
+    return GCKeyboard.coalescedKeyboard != nil && !gOnScreenKeyboardSeen;
+}
+
+void uiKitKeyboardFrameSeen(double height) {
+    if (height > kShortcutsBarMax)
+        gOnScreenKeyboardSeen = true;
+}
+
+void uiKitHardwareKeyboardAttached() {
+    gOnScreenKeyboardSeen = false;
+}
+#endif
 
 } // namespace pr_impl
 
@@ -621,6 +648,9 @@ using namespace pr_impl;
             float(CGRectGetMaxX(keyboard)), float(CGRectGetMaxY(keyboard)),
         };
     }
+#if !TARGET_OS_TV
+    frame.hardwareKeyboard = uiKitHardwareKeyboard();
+#endif
     frame.preferences = prAppUserPreferencesDefault();
     PrAppUserPreferences& preferences = frame.preferences;
     UITraitCollection* traits = view.traitCollection;
@@ -1123,6 +1153,10 @@ using namespace pr_impl;
     void (^keyboard)(PrUiKitHost*, NSNotification*) = ^(PrUiKitHost* host, NSNotification* note) {
         BOOL hiding = [note.name isEqualToString:UIKeyboardWillHideNotification];
         CGRect end = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+#if !TARGET_OS_TV
+        if (!hiding)
+            uiKitKeyboardFrameSeen(CGRectGetHeight(end));
+#endif
         for (PrUiKitWindow* window in host.windows) {
             UIScreen* screen = uiKitScreenOf(host, window.view);
             window.keyboard = CGRectNull;

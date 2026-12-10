@@ -178,6 +178,21 @@ PrAppModifierFlags uiKitModifiersOf(UIKeyModifierFlags flags);
 UIScreen* PR_NULLABLE uiKitScreenOf(PrUiKitHost* host, UIView* PR_NULLABLE view);
 #endif
 
+#if !TARGET_OS_TV
+// Whether a hardware keyboard is the input: one is attached (GCKeyboard) and the system has not raised its on-screen
+// keyboard since it was attached. The system decides which keyboard it uses, and GameController can see a keyboard the
+// system does not use for text (the Simulator's Mac keyboard, with "Connect Hardware Keyboard" off): a full on-screen
+// keyboard rising says the system is not using it. A keyboard attached starts the question again.
+bool uiKitHardwareKeyboard();
+
+// Notes a keyboard frame the system reported: an on-screen keyboard taller than a bar of shortcuts (`height` in points)
+// says the system is not using a hardware keyboard.
+void uiKitKeyboardFrameSeen(double height);
+
+// Notes a hardware keyboard attached: until an on-screen keyboard rises, it is the input.
+void uiKitHardwareKeyboardAttached();
+#endif
+
 } // namespace pr_impl
 
 PR_ASSUME_NONNULL_END
