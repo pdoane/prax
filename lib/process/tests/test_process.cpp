@@ -1,10 +1,12 @@
 #include "pr/atomic.h"
 #include "pr/environment.h"
+#include "pr/file.h"
 #include "pr/integer.h"
 #include "pr/mem.h"
 #include "pr/mutex.h"
 #include "pr/process.h"
 #include "pr/process_select.h"
+#include "pr/raw_string.h"
 #include "pr/span.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
@@ -197,6 +199,76 @@ PrProcessState receiveFrom(Launcher& l, PrStringView script, PrProcessStreams st
         state = prProcessState(*out);
     }
     return state;
+}
+
+// The shell and its argument that runs a command: sh -c, or cmd /c.
+#if defined(_WIN32)
+constexpr PrStringView kShell = "cmd";
+constexpr PrStringView kShellCommand = "/c";
+constexpr PrStringView kWriteBoth = "echo out& echo err 1>&2";
+constexpr PrStringView kWait = "ping -n 30 127.0.0.1 >NUL";
+#else
+constexpr PrStringView kShell = "sh";
+constexpr PrStringView kShellCommand = "-c";
+constexpr PrStringView kWriteBoth = "echo out; echo err >&2";
+constexpr PrStringView kWait = "sleep 30";
+#endif
+
+// A file in the temporary directory, removed with the test.
+struct TemporaryFile {
+    String path;
+
+    explicit TemporaryFile(PrStringView name) {
+        PrRawString directory = prFileUserDirectory(PrFileUserDirectory_Temporary);
+        path = format("{}/{}_{}", prRawStringView(&directory), name, prEnvironmentProcessId());
+        prRawStringReset(&directory);
+        prFileRemove(path);
+    }
+
+    ~TemporaryFile() {
+        prFileRemove(path);
+    }
+
+    // Returns the file's text once it holds `wanted`, or what it holds when the test's patience ends.
+    String waitFor(PrStringView wanted) const {
+        double end = prTimeMonotonicMilliseconds() + kPatience;
+        for (;;) {
+            String text;
+            if (PrBlob* blob = prFileOpen(path)) {
+                PrByteView bytes = prBlobBytes(blob);
+                text = String(PrStringView{reinterpret_cast<const char*>(bytes.data), bytes.size});
+                prBlobRelease(blob);
+            }
+            if (prStringFind(text, wanted) < text.count() || prTimeMonotonicMilliseconds() > end)
+                return text;
+            prThreadSleep(10);
+        }
+    }
+};
+
+// Starts `command` with the shell, detached, its output going to `output`, and returns its id.
+uint32_t startDetached(PrProcessLauncher* launcher, PrStringView command, PrStringView output) {
+    const PrStringView arguments[] = {kShellCommand, command};
+    PrProcessDesc desc{.program = kShell, .arguments = arguments, .argumentCount = 2};
+    uint32_t id = 0;
+    REQUIRE(prProcessLaunchDetached(launcher, &desc, output, &id) == PrStatus_Ok);
+    CHECK(id != 0);
+    return id;
+}
+
+// Waits until no process has `id`, and returns true if none does in time.
+bool waitForGone(PrProcessLauncher* launcher, uint32_t id) {
+    double end = prTimeMonotonicMilliseconds() + kPatience;
+    for (;;) {
+        PrProcessInfo info{};
+        PrStatus status = prProcessLauncherInfo(launcher, id, 0, &info);
+        prProcessInfoReset(&info);
+        if (status == PrStatus_NotFound)
+            return true;
+        if (prTimeMonotonicMilliseconds() > end)
+            return false;
+        prThreadSleep(10);
+    }
 }
 
 } // namespace
@@ -875,3 +947,60 @@ TEST_CASE("process: a terminal's foreground process is not supported, as a pseud
 }
 
 #endif
+
+TEST_CASE("process: a detached process appends its output and errors to its file, and outlives its launcher") {
+    TemporaryFile output("prax_process_detached");
+    REQUIRE(prFileWrite(output.path, prStringBytes("before\n")));
+    uint32_t id = 0;
+    {
+        Launcher l;
+        id = startDetached(l.launcher, kWriteBoth, output.path);
+    }
+    String text = output.waitFor("err");
+    CHECK(prStringStartsWith(text, "before"));
+    CHECK(prStringFind(text, "out") < text.count());
+    CHECK(prStringFind(text, "err") < text.count());
+    Launcher l;
+    CHECK(waitForGone(l.launcher, id));
+}
+
+TEST_CASE("process: a detached program that cannot be found is NotFound, and one whose file cannot be opened is Io") {
+    Launcher l;
+    PrProcessDesc missing{.program = "prax-no-such-program"};
+    uint32_t id = 7;
+    CHECK(prProcessLaunchDetached(l.launcher, &missing, "unused", &id) == PrStatus_NotFound);
+    CHECK(id == 0);
+    const PrStringView arguments[] = {kShellCommand, kWriteBoth};
+    PrProcessDesc desc{.program = kShell, .arguments = arguments, .argumentCount = 2};
+    CHECK(prProcessLaunchDetached(l.launcher, &desc, "/prax-no-such-directory/output", &id) == PrStatus_Io);
+    CHECK(id == 0);
+}
+
+TEST_CASE("process: the launcher reports when a process started, by its id, and that an unknown id has none") {
+    Launcher l;
+    PrProcessInfo info{};
+    REQUIRE(prProcessLauncherInfo(l.launcher, prEnvironmentProcessId(), PrProcessInfoFlag_Started, &info) ==
+        PrStatus_Ok);
+    double now = double(prTimeSystemToUnixSeconds(prTimeSystemNow()));
+    CHECK(info.id == prEnvironmentProcessId());
+    CHECK(info.started > now - 3600);
+    CHECK(info.started <= now + 1);
+    prProcessInfoReset(&info);
+    CHECK(prProcessLauncherInfo(l.launcher, 0, PrProcessInfoFlag_Started, &info) == PrStatus_NotFound);
+    CHECK(info.started == 0);
+    prProcessInfoReset(&info);
+}
+
+TEST_CASE("process: the launcher ends a process by its id, which it need not have started") {
+    TemporaryFile output("prax_process_end");
+    Launcher l;
+    uint32_t id = startDetached(l.launcher, kWait, output.path);
+    PrProcessInfo info{};
+    REQUIRE(prProcessLauncherInfo(l.launcher, id, PrProcessInfoFlag_Started, &info) == PrStatus_Ok);
+    CHECK(info.started > 0);
+    prProcessInfoReset(&info);
+    CHECK(prProcessLauncherEnd(l.launcher, id) == PrStatus_Ok);
+    CHECK(waitForGone(l.launcher, id));
+    CHECK(prProcessLauncherEnd(l.launcher, id) == PrStatus_NotFound);
+}
+

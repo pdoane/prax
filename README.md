@@ -53,7 +53,7 @@ Coming soon:
 - **Audio and video.** Audio devices and the Web Audio API, synthesis, recording an application to video, reading
   video and audio files.
 - **Accessibility.** The semantics of a UI and of a document (roles, names, states, focus and actions).
-- **Applications.** Undo, and automation of every application over MCP for agents, scripts and tests.
+- **Applications.** Undo, and a semantic tree of each window for automation and accessibility.
 
 ## Usage
 
@@ -179,11 +179,21 @@ third-party library. A development build (`PR_DEVELOP`), an examples build (`PR_
 `pr_font_bundle_fetch(<directory> Noto)` downloads a bundle's files into a directory at configure time. It is available
 after `find_package(prax)` or when the source tree is added to the project.
 
+### Automation
+
+An application that composes an application host (`prax::app_host`) serves its commands over MCP while the environment
+variable `PR_AUTOMATION` is 1, so that an agent, a script or a test drives it through the same commands as its menus and
+keys, and through the host's own: screenshots, input, the clock, and waiting until it is idle (`pr/app_host.h`). The
+package installs `prax`, the command line that does this: `prax run` launches an application under a supervisor that
+keeps its log and its exit, and `prax tools`, `prax call`, `prax logs`, `prax ps` and `prax stop` reach it by its name.
+`prax mcp` bridges a client that speaks MCP over its standard streams (`tools/prax/prax.cpp`).
+
 ## Development
 
 `./dev.sh` runs the development workflow: building, testing, running the conformance suites, benchmarking, regenerating
 the generated public headers, linting, and checking the package the way a consumer uses it. `./dev.sh help` lists its
-commands. It and its tools are written in Python 3, which development also needs. Its builds use Ninja and enable
+commands. `./dev.sh run <name>` builds an example or an app and runs it under `prax run`. It and its tools are
+written in Python 3, which development also needs. Its builds use Ninja and enable
 `PR_EXAMPLES`, `PR_APPS` and `PR_DEVELOP`, which builds the tests with warnings as errors, and with `PR_TOOLS`, on by
 default, the tools. Prax beside other implementations is a separate project, `./dev.sh compare` (`compare/README.md`).
 They cache downloads in `third_party/downloads`. The suites' test corpora are fetched into `third_party` at pinned

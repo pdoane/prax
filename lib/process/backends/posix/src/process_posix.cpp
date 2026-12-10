@@ -724,6 +724,11 @@ PrStatus readInfo(pid_t id, PrProcessInfoFlags flags, PrProcessInfo* info) {
     }
     if ((flags & PrProcessInfoFlag_Arguments) != 0)
         readArgumentsOf(id, info);
+    if ((flags & PrProcessInfoFlag_Started) != 0) {
+        proc_bsdinfo bsd{};
+        if (proc_pidinfo(id, PROC_PIDTBSDINFO, 0, &bsd, sizeof(bsd)) == int(sizeof(bsd)))
+            info->started = double(bsd.pbi_start_tvsec) + double(bsd.pbi_start_tvusec) / 1e6;
+    }
     return PrStatus_Ok;
 }
 
@@ -757,6 +762,62 @@ PrRawString procLink(pid_t id, const char* entry) {
     return textCopy(PrStringView{target, size_t(size)});
 }
 
+// Returns the first number after `key` in the text of the file at `path`, or zero.
+double procNumberAfter(const char* path, PrStringView key) {
+    int file = open(path, O_RDONLY | O_CLOEXEC);
+    if (file < 0)
+        return 0;
+    char text[8192];
+    ssize_t size = read(file, text, sizeof(text) - 1);
+    close(file);
+    if (size <= 0)
+        return 0;
+    PrStringView all{text, size_t(size)};
+    size_t at = prStringFind(all, key);
+    if (at >= all.size)
+        return 0;
+    double value = 0;
+    for (at += key.size; at < all.size && all.data[at] == ' '; ++at) {
+    }
+    for (; at < all.size && all.data[at] >= '0' && all.data[at] <= '9'; ++at)
+        value = value * 10 + (all.data[at] - '0');
+    return value;
+}
+
+// Returns when process `id` started, in seconds since the Unix epoch, or zero. /proc/<id>/stat gives it in clock ticks
+// after the system's boot, as its 22nd field, which follows the command's name in parentheses.
+double procStarted(pid_t id) {
+    char path[64];
+    procPath(id, "stat", path);
+    int file = open(path, O_RDONLY | O_CLOEXEC);
+    if (file < 0)
+        return 0;
+    char text[1024];
+    ssize_t size = read(file, text, sizeof(text) - 1);
+    close(file);
+    if (size <= 0)
+        return 0;
+    size_t at = size_t(size);
+    while (at > 0 && text[at - 1] != ')')
+        --at;
+    // The state is field 3, so the start time is the 20th field after the name.
+    uint32_t field = 0;
+    double ticks = 0;
+    for (; at < size_t(size) && field < 20; ++at) {
+        if (text[at] == ' ') {
+            ++field;
+            continue;
+        }
+        if (field == 19 && text[at] >= '0' && text[at] <= '9')
+            ticks = ticks * 10 + (text[at] - '0');
+    }
+    long perSecond = sysconf(_SC_CLK_TCK);
+    double booted = procNumberAfter("/proc/stat", "btime");
+    if (perSecond <= 0 || booted == 0)
+        return 0;
+    return booted + ticks / double(perSecond);
+}
+
 // Writes the parts of process `id` that `flags` names to `info`. The process's directory in /proc tells whether it
 // exists.
 PrStatus readInfo(pid_t id, PrProcessInfoFlags flags, PrProcessInfo* info) {
@@ -782,6 +843,8 @@ PrStatus readInfo(pid_t id, PrProcessInfoFlags flags, PrProcessInfo* info) {
         info->executable = procLink(id, "exe");
     if ((flags & PrProcessInfoFlag_Directory) != 0)
         info->directory = procLink(id, "cwd");
+    if ((flags & PrProcessInfoFlag_Started) != 0)
+        info->started = procStarted(id);
     return PrStatus_Ok;
 }
 
@@ -980,6 +1043,140 @@ PrStatus launch(PrProcessLauncher*, const PrProcessDesc* desc, PrProcess* PR_NUL
     return PrStatus_Ok;
 }
 
+// What the children of a detached launch report on the pipe back to the launcher, each in one write.
+enum {
+    DetachedReportKind_Id,              // `value` is the process's id
+    DetachedReportKind_Failed,          // `value` is the errno of a failure to start the program
+    DetachedReportKind_Output,          // `value` is the errno of a failure to open the output's file
+};
+typedef int DetachedReportKind;
+
+struct DetachedReport {
+    DetachedReportKind kind;
+    int value;
+};
+
+// Writes a report and exits a forked child of a detached launch. Only async-signal-safe calls may follow a fork.
+[[noreturn]] void detachedFailed(int report, int kind) {
+    DetachedReport message{kind, errno};
+    (void)!write(report, &message, sizeof(message));
+    _exit(127);
+}
+
+// Runs in the first child of a detached launch, which starts a session of its own, forks the process, reports the
+// process's id and exits, so that the process belongs to no session or parent of the launcher's. The process takes the
+// null device and the output's file as its streams, and executes the program. Only async-signal-safe calls may follow a
+// fork, so the parent prepares everything the children need.
+[[noreturn]] void startDetached(const char* path, char* const* argv, char* const* envp,
+        const char* PR_NULLABLE directory, const char* outputPath, int reportEnd, const CloseScratch& scratch) {
+    setsid();
+    pid_t child = fork();
+    if (child < 0)
+        detachedFailed(reportEnd, DetachedReportKind_Failed);
+    if (child > 0) {
+        DetachedReport message{DetachedReportKind_Id, int(child)};
+        (void)!write(reportEnd, &message, sizeof(message));
+        _exit(0);
+    }
+    // The streams take descriptors 0 to 2, so the report moves to descriptor 3. It still closes on exec.
+    constexpr int kReport = 3;
+    if (reportEnd != kReport && dup2(reportEnd, kReport) < 0)
+        _exit(127);
+    fcntl(kReport, F_SETFD, FD_CLOEXEC);
+    int input = open("/dev/null", O_RDONLY);
+    if (input < 0)
+        detachedFailed(kReport, DetachedReportKind_Failed);
+    int output = open(outputPath, O_WRONLY | O_CREAT | O_APPEND, 0600);
+    if (output < 0)
+        detachedFailed(kReport, DetachedReportKind_Output);
+    if (dup2(input, 0) < 0 || dup2(output, 1) < 0 || dup2(output, 2) < 0)
+        detachedFailed(kReport, DetachedReportKind_Failed);
+    if (directory != nullptr && chdir(directory) != 0)
+        detachedFailed(kReport, DetachedReportKind_Failed);
+    // The program starts with no signals blocked and default signal actions, whatever the forking thread had.
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, nullptr);
+    struct sigaction defaults{};
+    defaults.sa_handler = SIG_DFL;
+    const int kSignals[] = {SIGPIPE, SIGINT, SIGQUIT, SIGHUP, SIGTERM, SIGCHLD, SIGTSTP, SIGTTIN, SIGTTOU, SIGWINCH};
+    for (int signal : kSignals)
+        sigaction(signal, &defaults, nullptr);
+    // Every other descriptor closes now, the input's and the output's among them. The report closes on exec.
+    closeFrom(kReport + 1, scratch);
+    execve(path, argv, envp);
+    detachedFailed(kReport, DetachedReportKind_Failed);
+}
+
+PrStatus launchDetached(PrProcessLauncher*, const PrProcessDesc* desc, PrStringView outputPath, uint32_t* id) {
+    LaunchStrings strings{};
+    if (!launchStringsMake(desc, &strings))
+        return PrStatus_InvalidData;
+    char* output = prPosixStringCopy(outputPath);
+    char* path = nullptr;
+    if (output == nullptr || !resolveProgram(desc->program, strings.envp, &path)) {
+        prMemoryFree(output);
+        launchStringsReset(&strings);
+        return output == nullptr ? PrStatus_InvalidData : PrStatus_NotFound;
+    }
+    int report[2] = {-1, -1};
+    PrStatus status = PrStatus_Io;
+    if (openPipe(report)) {
+        CloseScratch scratch = closeScratchCreate();
+        pid_t child = fork();
+        if (child == 0)
+            startDetached(path, strings.argv.data, strings.envp, strings.directory, output, report[1], scratch);
+        closeScratchDestroy(&scratch);
+        closeEnd(&report[1]);
+        if (child > 0) {
+            // The pipe ends once the first child has exited and the process has executed the program, or failed to.
+            int started = 0;
+            int failed = 0;
+            DetachedReport message{};
+            ssize_t got = 0;
+            while ((got = read(report[0], &message, sizeof(message))) != 0) {
+                if (got < 0 && errno == EINTR)
+                    continue;
+                if (got != ssize_t(sizeof(message)))
+                    break;
+                if (message.kind == DetachedReportKind_Id)
+                    started = message.value;
+                else
+                    failed = message.kind;
+            }
+            int exit = 0;
+            while (waitpid(child, &exit, 0) < 0 && errno == EINTR) {
+            }
+            if (started > 0 && failed == 0) {
+                *id = uint32_t(started);
+                status = PrStatus_Ok;
+            } else if (failed == DetachedReportKind_Failed && started > 0) {
+                status = PrStatus_NotFound;
+            }
+        }
+        closeEnd(&report[0]);
+    }
+    prMemoryFree(path);
+    prMemoryFree(output);
+    launchStringsReset(&strings);
+    return status;
+}
+
+PrStatus launcherInfo(PrProcessLauncher*, uint32_t id, PrProcessInfoFlags flags, PrProcessInfo* out) {
+    if (id == 0 || id > uint32_t(INT32_MAX))
+        return PrStatus_NotFound;
+    out->id = id;
+    return readInfo(pid_t(id), flags, out);
+}
+
+PrStatus launcherEnd(PrProcessLauncher*, uint32_t id) {
+    if (id == 0 || id > uint32_t(INT32_MAX))
+        return PrStatus_NotFound;
+    if (kill(pid_t(id), SIGKILL) == 0)
+        return PrStatus_Ok;
+    return errno == EPERM ? PrStatus_NotAllowed : PrStatus_NotFound;
+}
+
 void destroyLauncher(PrProcessLauncher* launcher) {
     prMemoryFree(launcher);
 }
@@ -994,5 +1191,8 @@ PrProcessLauncher* prProcessPosixCreate(void) {
     PrProcessLauncher* launcher = allocZeroed<PrProcessLauncher>();
     launcher->destroyFn = destroyLauncher;
     launcher->launchFn = launch;
+    launcher->launchDetachedFn = launchDetached;
+    launcher->infoFn = launcherInfo;
+    launcher->endFn = launcherEnd;
     return launcher;
 }

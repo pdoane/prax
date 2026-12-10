@@ -58,7 +58,7 @@ REWRAP = "./dev.sh rewrap"
 
 LAYOUT = "./dev.sh layout"
 INCLUDES = "./dev.sh includes"
-SUITE_FIX = "./dev.sh prax fix"
+SUITE_FIX = "./dev.sh author fix"
 
 
 class Report:

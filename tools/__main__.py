@@ -21,7 +21,7 @@ COMMANDS = {
     "compare": "compare.commands",
     "disasm": "tools.bench.commands",
     "probe": "tools.browsers.commands",
-    "prax": "tools.suite.prax.commands",
+    "author": "tools.suite.prax.commands",
     "pages": "tools.pages.commands",
     "spec": "tools.spec.commands",
     "gen": "tools.gen.commands",
@@ -34,6 +34,7 @@ COMMANDS = {
     "prose": "tools.lint.commands",
     "viewer": "tools.viewer.commands",
     "document": "tools.shell.commands",
+    "run": "tools.build.commands",
     "example": "tools.build.commands",
     "app": "tools.build.commands",
     "fetch": "tools.fetch.commands",
@@ -43,7 +44,7 @@ COMMANDS = {
 
 # The commands that run below normal priority (tools/dev.py lower_priority): those that can take every core and
 # neither measure time nor run something for the user to interact with.
-BATCH = {"build", "test", "ci", "suite", "prax", "markdown", "pages", "gen", "lint", "package", "rewrap", "includes",
+BATCH = {"build", "test", "ci", "suite", "author", "markdown", "pages", "gen", "lint", "package", "rewrap", "includes",
          "layout", "prose", "document", "fetch", "clean"}
 
 
@@ -53,6 +54,7 @@ EVERYDAY = (
     ("ci [asan]", "lint, build and test every target that this machine builds, and report each"),
     ("build [mode]", "configure and build: debug, release, asan, tsan, web or ios"),
     ("suite [name]", "run a conformance suite, or every suite that is checked out"),
+    ("run <name>", "build and run an example or an app under prax run, which its automation reaches"),
     ("app <name>", "build and run an app under apps"),
     ("example <name>", "build and run an example under examples"),
     ("help", "every command, and what it takes"),

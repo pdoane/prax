@@ -7,6 +7,7 @@
 #include "pr/alloc.h"
 #include "pr/assert.h"
 #include "pr/atomic.h"
+#include "pr/count_of.h"
 #include "pr/mem.h"
 #include "pr/thread.h"
 #include "pr/windows_string.h"
@@ -541,6 +542,127 @@ PrStatus launch(PrProcessLauncher*, const PrProcessDesc* desc, PrProcess* PR_NUL
     return PrStatus_Ok;
 }
 
+// The seconds between 1601, where a FILETIME counts from, and the Unix epoch.
+constexpr double kFileTimeEpochSeconds = 11644473600.0;
+
+PrStatus launchDetached(PrProcessLauncher*, const PrProcessDesc* desc, PrStringView outputPath, uint32_t* id) {
+    // The command line, the working directory, the environment block and the output's path, in UTF-16.
+    RawArray<wchar_t> line;
+    RawArray<wchar_t> environment;
+    wchar_t* PR_NULLABLE directory = nullptr;
+    wchar_t* output = prWindowsWidenCopy(outputPath, nullptr);
+    bool converted = output != nullptr && appendArgument(&line, desc->program);
+    for (uint32_t i = 0; i < desc->argumentCount && converted; ++i)
+        converted = appendArgument(&line, desc->arguments[i]);
+    line.push(0);
+    if (converted && desc->directory.data != nullptr) {
+        directory = prWindowsWidenCopy(desc->directory, nullptr);
+        converted = directory != nullptr;
+    }
+    if (converted && (desc->environmentCount != 0 || desc->removedCount != 0))
+        converted = buildEnvironment(desc, &environment);
+    PrStatus status = converted ? PrStatus_Io : PrStatus_InvalidData;
+    // The process's input is the null device, and its output and errors are appended to the file, which only the
+    // handles passed to it hold.
+    SECURITY_ATTRIBUTES inherited{.nLength = sizeof(SECURITY_ATTRIBUTES), .bInheritHandle = TRUE};
+    HANDLE input = INVALID_HANDLE_VALUE;
+    HANDLE file = INVALID_HANDLE_VALUE;
+    if (converted) {
+        input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherited, OPEN_EXISTING, 0, nullptr);
+        file = CreateFileW(output, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &inherited,
+            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
+    if (input != INVALID_HANDLE_VALUE && file != INVALID_HANDLE_VALUE) {
+        HANDLE passed[2] = {input, file};
+        SIZE_T listSize = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &listSize);
+        LPPROC_THREAD_ATTRIBUTE_LIST list = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(prMemoryAlloc(listSize));
+        InitializeProcThreadAttributeList(list, 1, 0, &listSize);
+        UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, passed, sizeof(passed), nullptr, nullptr);
+        STARTUPINFOEXW startup{};
+        startup.StartupInfo.cb = sizeof(startup);
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = input;
+        startup.StartupInfo.hStdOutput = file;
+        startup.StartupInfo.hStdError = file;
+        startup.lpAttributeList = list;
+        // Apart from this program's console and its group of processes, so that neither its console's close nor its
+        // Ctrl+C reaches the process.
+        DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS |
+            CREATE_NEW_PROCESS_GROUP;
+        PROCESS_INFORMATION started{};
+        BOOL created = CreateProcessW(nullptr, line.data, nullptr, nullptr, TRUE, flags, environment.data, directory,
+            &startup.StartupInfo, &started);
+        DWORD error = created ? 0 : GetLastError();
+        DeleteProcThreadAttributeList(list);
+        prMemoryFree(list);
+        if (created) {
+            CloseHandle(started.hThread);
+            CloseHandle(started.hProcess);
+            *id = started.dwProcessId;
+            status = PrStatus_Ok;
+        } else {
+            status = error == ERROR_NOT_ENOUGH_MEMORY ? PrStatus_Io : PrStatus_NotFound;
+        }
+    }
+    closeHandle(&input);
+    closeHandle(&file);
+    line.reset();
+    environment.reset();
+    prMemoryFree(directory);
+    prMemoryFree(output);
+    return status;
+}
+
+PrStatus launcherInfo(PrProcessLauncher*, uint32_t id, PrProcessInfoFlags flags, PrProcessInfo* out) {
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
+    if (process == nullptr)
+        return GetLastError() == ERROR_ACCESS_DENIED ? PrStatus_NotSupported : PrStatus_NotFound;
+    // A process that has exited, but whose handle another program still holds, is gone.
+    DWORD code = 0;
+    if (GetExitCodeProcess(process, &code) && code != STILL_ACTIVE) {
+        CloseHandle(process);
+        return PrStatus_NotFound;
+    }
+    out->id = id;
+    if ((flags & PrProcessInfoFlag_Executable) != 0) {
+        wchar_t path[MAX_PATH * 4];
+        DWORD size = DWORD(countOf(path));
+        if (QueryFullProcessImageNameW(process, 0, path, &size))
+            out->executable = prWindowsNarrowToRawString(path, uint32_t(size));
+    }
+    if ((flags & PrProcessInfoFlag_Started) != 0) {
+        FILETIME created{};
+        FILETIME exited{};
+        FILETIME kernel{};
+        FILETIME user{};
+        if (GetProcessTimes(process, &created, &exited, &kernel, &user)) {
+            uint64_t ticks = (uint64_t(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+            out->started = double(ticks) / 1e7 - kFileTimeEpochSeconds;
+        }
+    }
+    CloseHandle(process);
+    return PrStatus_Ok;
+}
+
+PrStatus launcherEnd(PrProcessLauncher*, uint32_t id) {
+    HANDLE process = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
+    if (process == nullptr)
+        return GetLastError() == ERROR_ACCESS_DENIED ? PrStatus_NotAllowed : PrStatus_NotFound;
+    // A process that has exited, but whose handle another program still holds, is gone. TerminateProcess fails on one
+    // with access denied, so the exit code is checked after a failure too, as the process may exit in between.
+    DWORD code = 0;
+    PrStatus status = PrStatus_NotFound;
+    if (!GetExitCodeProcess(process, &code) || code == STILL_ACTIVE) {
+        if (TerminateProcess(process, 1))
+            status = PrStatus_Ok;
+        else if (!GetExitCodeProcess(process, &code) || code == STILL_ACTIVE)
+            status = PrStatus_NotAllowed;
+    }
+    CloseHandle(process);
+    return status;
+}
+
 void destroyLauncher(PrProcessLauncher* launcher) {
     prMemoryFree(launcher);
 }
@@ -555,5 +677,8 @@ PrProcessLauncher* prProcessWindowsCreate(void) {
     PrProcessLauncher* launcher = allocZeroed<PrProcessLauncher>();
     launcher->destroyFn = destroyLauncher;
     launcher->launchFn = launch;
+    launcher->launchDetachedFn = launchDetached;
+    launcher->infoFn = launcherInfo;
+    launcher->endFn = launcherEnd;
     return launcher;
 }

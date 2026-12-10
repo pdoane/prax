@@ -41,6 +41,9 @@ constexpr double kFrameStep = 1.0 / 60.0;
 // The longest that a tool call runs before the host cancels it, in seconds.
 constexpr double kCallLimitSeconds = 60;
 
+// The longest that a screenshot waits for a window that presents nothing yet, in milliseconds.
+constexpr double kCaptureWaitMilliseconds = 10000;
+
 // The tags of the host's timers, which the application's own timers do not use: the high bits mark them, and the low
 // bits number them.
 constexpr uint64_t kTimerTag = 0x7072617800000000ull;
@@ -79,6 +82,7 @@ struct Capture {
     bool delivered;
     RawArray<uint8_t> rgba;             // rows of 4 bytes a pixel, without padding
     PrUVec2 extent;
+    double deadline;                    // until when an empty capture asks again, on the monotonic clock, in ms
 };
 
 // A tool call of the endpoint. The loop owns `mcp`, and the application's thread the rest until the job's outcome is
@@ -431,6 +435,7 @@ void runScreenshot(Host* host, PrCommandCall* call) {
     capture->host = host;
     capture->window = window;
     capture->call = call;
+    capture->deadline = prTimeMonotonicMilliseconds() + kCaptureWaitMilliseconds;
     // The pixels arrive no sooner than the window's next frame, after this call returns, and the wake that they send
     // finds the capture among the host's.
     if (!prAppWindowRequestCapture(window->window, captured, capture)) {
@@ -450,10 +455,21 @@ void runScreenshot(Host* host, PrCommandCall* call) {
 
 // Encodes the pixels of each capture that arrived, and completes its call.
 void finishCaptures(Host* host) {
+    RawArray<Capture*> again;
     prMutexLock(&host->mutex);
     for (uint32_t i = 0; i < host->captures.count;) {
         Capture* capture = host->captures.data[i];
         if (!capture->delivered) {
+            ++i;
+            continue;
+        }
+        // A window that presents nothing yet, as while its device is made, answers with no pixels, and the capture asks
+        // again at the next frame, until its deadline. A window whose frame was settling is not ready to draw, and the
+        // capture asks again until it is, within the call's limit.
+        bool empty = capture->rgba.count == 0 && prTimeMonotonicMilliseconds() < capture->deadline;
+        if (capture->call != nullptr && capture->window != nullptr && (empty || capture->window->settling)) {
+            capture->delivered = false;
+            again.push(capture);
             ++i;
             continue;
         }
@@ -486,6 +502,12 @@ void finishCaptures(Host* host) {
         prMutexLock(&host->mutex);
     }
     prMutexUnlock(&host->mutex);
+    for (Capture* capture : again) {
+        HostWindow* window = capture->window;
+        prAppWindowRequestCapture(window->window, captured, capture);
+        prAppWindowRequestUnpacedFrame(window->window);
+    }
+    again.reset();
 }
 
 void runQuit(Host* host, PrCommandCall*) {

@@ -127,7 +127,7 @@ gathers controls, as `examples/studio_gallery` gathers Studio Kit's.
 
 ## A page
 
-- Fits 600 by 800 without scrolling (`./dev.sh prax fit`); aim for 790 in Chrome. A topic that needs more takes more
+- Fits 600 by 800 without scrolling (`./dev.sh author fit`); aim for 790 in Chrome. A topic that needs more takes more
   pages, listed one after another under the same section.
 - `<title>` and `<h1>` are the page's subject. The eyebrow is `<Spec name> · <number> <title>`: the specification as
   webref titles it without "Module" and "Level" (`suite.spec_name`), and the section's title, which may stop at its
@@ -146,7 +146,7 @@ gathers controls, as `examples/studio_gallery` gathers Studio Kit's.
   that figures of several directories use are in `shared/resources/` (the flag images, 40 by 20 in quarters).
 - **Motion.** A figure may move where motion shows its point better than a still does: a plane turning through
   `rotateY`, an origin sweeping. Its stage is `.pr-motion`, and its animations run all the time, so that a reader
-  flipping through sees them move. A still pauses every `.pr-motion` stage's animations at load (`./dev.sh prax
+  flipping through sees them move. A still pauses every `.pr-motion` stage's animations at load (`./dev.sh author
   stills`), at the frame that the declared style or a negative `animation-delay` picks, the same in every browser and
   the engine. The caption says what that frame shows, as for any figure, then what the reader sees as it moves. No page
   pauses its own animations: a figure about a frame of an interpolation runs it too, and its still is that frame.
@@ -225,7 +225,7 @@ gathers controls, as `examples/studio_gallery` gathers Studio Kit's.
 
 ## Tools
 
-- `./dev.sh prax stills --out <directory> <directory of the suite>... [--page NAME]` captures each page in Chrome,
+- `./dev.sh author stills --out <directory> <directory of the suite>... [--page NAME]` captures each page in Chrome,
   Safari, Firefox and the engine, and a sheet of the four side by side, with each browser's printed pages of every
   `pr-paged` figure below them (`--print-only` captures just those; printing needs poppler's `pdftoppm`). Stills are
   for a user who prefers a dark color scheme, unless `--scheme light` says otherwise.
@@ -240,7 +240,7 @@ gathers controls, as `examples/studio_gallery` gathers Studio Kit's.
 - `./dev.sh viewer` shows the suite's pages in the engine, in order under their sections, with their motion running.
   The engine's render of a page takes input as the browser's live page beside it does, so a figure that asks the reader
   to act is reviewed in both.
-- `./dev.sh prax fit [directory...]` lists the pages that do not fit 600 by 800 in Chrome.
+- `./dev.sh author fit [directory...]` lists the pages that do not fit 600 by 800 in Chrome.
 - `./dev.sh lint` runs `tools/suite/prax/suite.py`, which checks the indexes, eyebrows, citations, links between pages and
-  supports pages against webref's headings; `./dev.sh prax fix` rewrites numbers where a draft renumbers.
+  supports pages against webref's headings; `./dev.sh author fix` rewrites numbers where a draft renumbers.
 - `./dev.sh spec <name> [pattern]` prints a specification's source verbatim.
