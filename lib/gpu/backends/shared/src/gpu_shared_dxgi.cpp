@@ -6,7 +6,11 @@
 #include "pr/mem.h"
 #include "pr/windows_string.h"
 
+#include "gpu/backends/shared/src/gpu_shared_adapter.h"
+
 namespace pr_impl {
+
+static_assert(kGpuSharedAdapterFlagSoftware == DXGI_ADAPTER_FLAG_SOFTWARE);
 
 namespace {
 
@@ -388,7 +392,8 @@ IDXGIAdapter1* PR_NULLABLE gpuDxgiNextAdapter(IDXGIFactory6* factory, UINT* inde
             DXGI_ERROR_NOT_FOUND) {
         ++*index;
         DXGI_ADAPTER_DESC1 desc{};
-        if (adapter != nullptr && SUCCEEDED(adapter->GetDesc1(&desc)) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0)
+        if (adapter != nullptr && SUCCEEDED(adapter->GetDesc1(&desc)) &&
+                !gpuSharedAdapterRendersInSoftware(desc.Flags, desc.VendorId))
             return adapter;
         release(adapter);
         adapter = nullptr;

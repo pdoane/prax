@@ -144,7 +144,10 @@ if (PR_DEVELOP)
         target_link_libraries(gpu_tests PRIVATE prax::gpu_vulkan)
     endif()
     if (TARGET pr_gpu_shared)
-        target_sources(gpu_tests PRIVATE backends/shared/tests/test_gpu_shared_ranges.cpp)
+        target_sources(gpu_tests PRIVATE
+            backends/shared/tests/test_gpu_shared_adapter.cpp
+            backends/shared/tests/test_gpu_shared_ranges.cpp
+        )
         target_link_libraries(gpu_tests PRIVATE prax::gpu_shared)
     endif()
     pr_slang(gpu_tests tests/test_gpu.slang VARIABLE kTestGpuShaders)
