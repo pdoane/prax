@@ -1,5 +1,5 @@
 // The Vulkan backend's use of the operating system: the loader that it opens, the environment that configures it, the
-// standard error that validation writes to, and the native surfaces that it presents to.
+// standard error (or, on Android, the log) that validation writes to, and the native surfaces that it presents to.
 
 #include "gpu/backends/vulkan/src/vulkan_platform.h"
 
@@ -15,6 +15,11 @@
 #if defined(__APPLE__)
 #define VK_USE_PLATFORM_METAL_EXT
 #include <vulkan/vulkan_metal.h>
+#endif
+#if defined(__ANDROID__)
+// An ANativeWindow's surface. vulkan_android.h declares ANativeWindow itself, so no NDK header is needed here.
+#include <android/log.h>
+#include <vulkan/vulkan_android.h>
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -93,12 +98,19 @@ int32_t vulkanEnvironment(const char* name, int32_t fallback) {
 }
 
 void vulkanLog(const char* prefix, const char* text) {
+#if defined(__ANDROID__)
+    // An application's standard error goes nowhere on Android; the log is where it can be read (adb logcat).
+    __android_log_print(ANDROID_LOG_WARN, "prax", "%s%s", prefix, text);
+#else
     fprintf(stderr, "%s%s\n", prefix, text);
+#endif
 }
 
 void vulkanLogStall(uint64_t reached, uint64_t fence, uint32_t seconds) {
-    fprintf(stderr, "vulkan: the timeline is at %llu, and fence %llu is not reached after %u seconds\n",
+    char text[128];
+    snprintf(text, sizeof(text), "the timeline is at %llu, and fence %llu is not reached after %u seconds",
         static_cast<unsigned long long>(reached), static_cast<unsigned long long>(fence), seconds);
+    vulkanLog("vulkan: ", text);
 }
 
 const char* PR_NULLABLE vulkanSurfaceExtension(void) {
@@ -106,6 +118,8 @@ const char* PR_NULLABLE vulkanSurfaceExtension(void) {
     return VK_KHR_WIN32_SURFACE_EXTENSION_NAME;
 #elif defined(__APPLE__)
     return VK_EXT_METAL_SURFACE_EXTENSION_NAME;
+#elif defined(__ANDROID__)
+    return VK_KHR_ANDROID_SURFACE_EXTENSION_NAME;
 #else
     return nullptr;
 #endif
@@ -137,6 +151,18 @@ VkResult vulkanSurfaceCreate(VulkanDevice* d, const PrSurface* surface, const Pr
     VkMetalSurfaceCreateInfoEXT info{};
     info.sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT;
     info.pLayer = static_cast<const CAMetalLayer*>(vulkanMetalLayer(surface->handle, desc->anchor));
+    return create(d->instance, &info, nullptr, out);
+#elif defined(__ANDROID__)
+    (void)desc;
+    if (surface->kind != PrSurfaceKind_AndroidWindow)
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    PFN_vkCreateAndroidSurfaceKHR create = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(
+        d->vk.GetInstanceProcAddr(d->instance, "vkCreateAndroidSurfaceKHR"));
+    if (create == nullptr)
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    VkAndroidSurfaceCreateInfoKHR info{};
+    info.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+    info.window = static_cast<ANativeWindow*>(surface->handle);
     return create(d->instance, &info, nullptr, out);
 #else
     (void)d;
