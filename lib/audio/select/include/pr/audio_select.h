@@ -19,6 +19,7 @@ enum {
     PrAudioOutputBackend_Default,
     PrAudioOutputBackend_Apple,     // Core Audio
     PrAudioOutputBackend_Windows,   // WASAPI
+    PrAudioOutputBackend_AAudio,    // Android AAudio
     PrAudioOutputBackend_Memory,    // keeps the samples in memory
     PrAudioOutputBackend_Count,
 };
