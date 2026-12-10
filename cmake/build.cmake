@@ -155,6 +155,11 @@ endfunction()
 # the build generates. DEFINES names macros that the source is compiled with, each defined to 1, so that one source
 # compiles into several libraries, each with a VARIABLE of its own.
 #
+# The command's output is a stamp it touches on every run, and the header is its byproduct, rewritten only when its
+# bytes change: a source that includes the header recompiles only when the shader does, and a build tool that compares
+# times (MSBuild), not only one that restats outputs (Ninja), sees the command as done once it has run, so a no-op
+# rebuild compiles no shader.
+#
 #   pr_slang(<target> <source> VARIABLE <name> [INCLUDE <directory>...] [DEPENDS <file>...] [DEFINES <macro>...])
 function(pr_slang target source)
     cmake_parse_arguments(PARSE_ARGV 2 SLANG "" "VARIABLE" "INCLUDE;DEPENDS;DEFINES")
@@ -163,24 +168,26 @@ function(pr_slang target source)
     cmake_path(GET relative PARENT_PATH directory)
     string(REGEX REPLACE "^lib/" "" directory "${directory}")
     set(header ${PROJECT_BINARY_DIR}/slang/${directory}/${SLANG_VARIABLE}.h)
+    set(stamp ${PROJECT_BINARY_DIR}/slang/${directory}/${SLANG_VARIABLE}.stamp)
     list(JOIN PR_SHADER_TARGETS "|" targets)
     set(includes ${PROJECT_SOURCE_DIR}/lib/gpu/include ${SLANG_INCLUDE})
     list(JOIN includes "|" includes)
     list(JOIN SLANG_DEFINES "|" defines)
-    add_custom_command(OUTPUT ${header}
+    add_custom_command(OUTPUT ${stamp}
+        BYPRODUCTS ${header}
         COMMAND ${CMAKE_COMMAND} -DSLANGC=${PR_SLANGC} -DTARGETS=${targets} -DVARIABLE=${SLANG_VARIABLE}
             -DMETAL_SDK=${PR_METAL_SDK} -DINCLUDES=${includes} -DDEFINES=${defines} -DSOURCE=${source}
-            -DHEADER=${header}
-            -DDEPFILE=${header}.d
+            -DHEADER=${header} -DSTAMP=${stamp}
+            -DDEPFILE=${stamp}.d
             -DSCRATCH=${PROJECT_BINARY_DIR}/slang/${directory}/${SLANG_VARIABLE} -DROOT=${PROJECT_SOURCE_DIR}
             -P ${PROJECT_SOURCE_DIR}/cmake/shader_library.cmake
         DEPENDS ${source} ${PROJECT_SOURCE_DIR}/cmake/shader_library.cmake
             ${PROJECT_SOURCE_DIR}/cmake/shader_reflect.cmake
             ${PROJECT_SOURCE_DIR}/lib/gpu/include/pr/gpu.slang ${SLANG_DEPENDS}
-        DEPFILE ${header}.d
+        DEPFILE ${stamp}.d
         COMMENT "Compiling ${relative}"
         VERBATIM)
-    target_sources(${target} PRIVATE ${header})
+    target_sources(${target} PRIVATE ${stamp} ${header})
     target_include_directories(${target} PRIVATE ${PROJECT_BINARY_DIR}/slang)
 endfunction()
 
