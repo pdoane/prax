@@ -2433,6 +2433,25 @@ PrHtmlViewEventResult handleEvent(HtmlView* view, const PrAppEvent* event, ViewE
     }
 }
 
+// Returns true if the compositor holds the scenes of the documents as they now are: no change to the viewport or to a
+// document waits for a job, no job runs, and no document's rendering is blocked.
+bool settled(const HtmlView* v) {
+    if (v->changed || v->posted || prHtmlWindowDocument(prHtmlPageWindow(v->page)) != v->presented)
+        return false;
+    auto current = [](PrHtmlPage* page) {
+        PrCssPresentation* presentation = prHtmlPagePresentation(page);
+        return presentation == nullptr ||
+            (!prHtmlPageIsRenderBlocked(page) && prCssPresentationIsCurrent(presentation));
+    };
+    if (!current(v->page))
+        return false;
+    for (const ViewFrame& frame : v->frames) {
+        if (frame.posted || !current(frame.page))
+            return false;
+    }
+    return true;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -2824,6 +2843,7 @@ PrAppOutput prHtmlViewOutput(const PrHtmlView* view) {
     return PrAppOutput{
         .cursor = view->cursor,
         .wantsFrame = view->changed || view->posted,
+        .settling = !settled(view),
         .hasTextInput = view->hasTextInput,
         .textInput = view->textInput,
         .frameTime = blinks ? prTextEditCaretBlinkAt(view->caretActivity, view->time).next : 0,

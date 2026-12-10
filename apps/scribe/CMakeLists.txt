@@ -19,6 +19,7 @@ target_link_libraries(scribe PRIVATE prax::compress_select prax::image_select sc
                                      prax::components_kit prax::svg prax::texture prax::font_bundle prax::text prax::ui)
 target_link_libraries(scribe PRIVATE prax::font_select)
 target_link_libraries(scribe PRIVATE prax::text_select)
+target_link_libraries(scribe PRIVATE prax::app_host prax::command prax::net_select)
 target_link_libraries(scribe PRIVATE prax::task_select)
 
 if (PR_DEVELOP)

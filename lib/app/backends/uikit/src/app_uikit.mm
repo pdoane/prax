@@ -1203,6 +1203,7 @@ PrApp* prAppUiKitCreate(const PrAppOptions* options) {
     app->stopFn = stop;
     app->wakeFn = wake;
     app->cancelFn = uiKitDataCancel;
+    app->nowFn = [](const PrApp*) { return uiKitUptime(); };
     app->windowModelFn = windowModel;
     app->lifecycleFn = lifecycle;
     app->languagesFn = languages;

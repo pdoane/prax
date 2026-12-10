@@ -131,6 +131,11 @@ PrDrawStats prDrawPresenterStats(const PrDrawPresenter* presenter);
 // be read.
 typedef void (*PrDrawCaptureFn)(void* PR_NULLABLE context, PrPixelView rgba);
 
+// Converts the texels of a frame that a swap chain captured (PrGpuCaptureFn), in the format and color space of `info`,
+// to the pixels that `capture` takes, and calls it once with them, or with none if they are empty or cannot be
+// converted. A presenter captures through it, and so does a program that presents into a swap chain of its own.
+void prDrawCaptureConvert(PrPixelView texels, PrGpuSwapChainInfo info, PrDrawCaptureFn capture, void* PR_NULLABLE context);
+
 // Captures the next frame that the presenter presents (prGpuSwapChainRequestCapture). That frame renders into a texture
 // that the swap chain owns and is not shown. A second request before that frame replaces the first. The presenter must
 // outlive the call to `capture`.

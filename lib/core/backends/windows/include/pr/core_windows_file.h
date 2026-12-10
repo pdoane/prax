@@ -31,7 +31,7 @@ bool prCoreWindowsFileSame(PrStringView a, PrStringView b);
 bool prCoreWindowsFileEachEntry(PrStringView path, PrFileEntryFn fn, void* PR_NULLABLE context);
 
 // Write, remove and create as prFileWrite, prFileRemove and prFileCreateDirectory do.
-bool prCoreWindowsFileWrite(PrStringView path, PrByteView bytes);
+bool prCoreWindowsFileWrite(PrStringView path, PrByteView bytes, bool owned);
 bool prCoreWindowsFileRemove(PrStringView path);
 bool prCoreWindowsFileCreateDirectory(PrStringView path);
 

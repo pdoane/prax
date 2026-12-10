@@ -1839,6 +1839,7 @@ PrApp* PR_NULLABLE prAppWebCreate(const PrAppOptions* options, const PrAppWebOpt
     app->notificationPostFn = notificationPost;
     app->openUrlFn = openUrl;
     app->cancelFn = dataCancel;
+    app->nowFn = [](const PrApp*) { return now(); };
     app->dataRetainFn = dataRetain;
     app->dataReleaseFn = dataRelease;
     app->dataReadFn = dataRead;

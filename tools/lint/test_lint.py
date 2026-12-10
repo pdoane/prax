@@ -188,6 +188,23 @@ class ApplicationIncludes(unittest.TestCase):
         self.assertEqual(self.rules("tools/bench/a.cpp", '#include "examples/draw_features/drawing.h"\n'), [])
 
 
+class ApplicationRun(unittest.TestCase):
+    def rules(self, path, source):
+        report = lint.Report()
+        lint.check_application_run(report, os.path.join(lint.ROOT, path), source)
+        return [rule for _, _, rule, _ in report.problems]
+
+    def test_a_program_returns_its_run(self):
+        self.assertEqual(self.rules("apps/a/main.cpp", "    return prAppRun(app, handler);\n"), [])
+        self.assertEqual(self.rules("examples/a/main.cpp", "    return prAppRun(app, {\n        .start = start,\n"), [])
+        self.assertEqual(self.rules("apps/a/main.cpp", "    prAppRun(app, handler);\n    return 0;\n"),
+                         ["application-run"])
+        self.assertEqual(self.rules("tools/a/a.cpp", "    int status = prAppRun(app, handler);\n"), ["application-run"])
+
+    def test_a_librarys_runs_are_not_programs(self):
+        self.assertEqual(self.rules("lib/app/tests/test_app.cpp", "    int status = prAppRun(&fake, handler);\n"), [])
+
+
 class TestIncludes(unittest.TestCase):
     def rules(self, path, source):
         report = lint.Report()

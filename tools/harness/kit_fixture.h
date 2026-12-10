@@ -156,10 +156,10 @@ struct KitFixture {
             .time = time,
             .delta = delta,
             .extent = PrVec2{float(kRenderWidth), float(kRenderHeight)},
-            .maxRounds = rounds,
             .display = display,
             .preferences = preferences,
         };
+        prUiSetRoundLimit(ui, rounds);
         auto round = [this](PrUi*, const PrUiRound*) {
             PrKitPanelStyle style{
                 .box = {

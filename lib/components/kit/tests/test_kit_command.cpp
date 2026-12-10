@@ -65,9 +65,7 @@ struct Commands {
 
     void bind(const char* chord, const char* id, const char* context = "",
             PrAppKeyBindingKind kind = PrAppKeyBindingKind_Normal) {
-        PrAppChord parsed{};
-        REQUIRE(prAppChordParse(chord, &parsed));
-        prAppKeymapBind(keymap, parsed, id, context, kind);
+        REQUIRE(prAppKeymapBind(keymap, chord, id, context, kind));
     }
 
     static void run(void* PR_NULLABLE context, PrCommandCall*) {

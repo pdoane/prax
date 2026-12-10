@@ -92,7 +92,6 @@ struct Styled {
             .time = time,
             .delta = 1.0 / 60,
             .extent = PrVec2{800, 600},
-            .maxRounds = 4,
             .display = prAppDisplayDefault(),
         };
         prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {

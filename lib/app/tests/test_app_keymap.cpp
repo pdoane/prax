@@ -59,10 +59,10 @@ TEST_CASE("a chord reads from modifiers and a key, and shows as the platform sho
 
 TEST_CASE("a keymap binds a chord once per context, and a later binding replaces an earlier one") {
     PrAppKeymap* keymap = prAppKeymapCreate();
-    prAppKeymapBind(keymap, chordOf("Cmd Enter"), "app.run", "", PrAppKeyBindingKind_Normal);
-    prAppKeymapBind(keymap, chordOf("Cmd Enter"), "panel.run", "panel", PrAppKeyBindingKind_Normal);
-    prAppKeymapBind(keymap, chordOf("Cmd Enter"), "app.other", "", PrAppKeyBindingKind_Override);
-    prAppKeymapBind(keymap, chordOf("Cmd R"), "panel.run", "", PrAppKeyBindingKind_Normal);
+    prAppKeymapBind(keymap, "Cmd Enter", "app.run", "", PrAppKeyBindingKind_Normal);
+    prAppKeymapBind(keymap, "Cmd Enter", "panel.run", "panel", PrAppKeyBindingKind_Normal);
+    prAppKeymapBind(keymap, "Cmd Enter", "app.other", "", PrAppKeyBindingKind_Override);
+    prAppKeymapBind(keymap, "Cmd R", "panel.run", "", PrAppKeyBindingKind_Normal);
     REQUIRE(prAppKeymapCount(keymap) == 3);
     PrAppKeyBinding first = prAppKeymapBinding(keymap, 0);
     CHECK(first.commandId == "app.other");
@@ -75,10 +75,19 @@ TEST_CASE("a keymap binds a chord once per context, and a later binding replaces
     prAppKeymapDestroy(keymap);
 }
 
+TEST_CASE("a binding of text that spells no chord binds nothing, and says so") {
+    PrAppKeymap* keymap = prAppKeymapCreate();
+    CHECK(prAppKeymapBind(keymap, "Cmd Shift P", "view.palette", "", PrAppKeyBindingKind_Normal));
+    CHECK_FALSE(prAppKeymapBind(keymap, "Cmd Nowhere", "app.quit", "", PrAppKeyBindingKind_Normal));
+    CHECK_FALSE(prAppKeymapBind(keymap, "", "app.quit", "", PrAppKeyBindingKind_Normal));
+    CHECK(prAppKeymapCount(keymap) == 1);
+    prAppKeymapDestroy(keymap);
+}
+
 TEST_CASE("a chord looks up the command that it is bound to in a context") {
     PrAppKeymap* keymap = prAppKeymapCreate();
-    prAppKeymapBind(keymap, chordOf("Cmd Enter"), "app.run", "", PrAppKeyBindingKind_Normal);
-    prAppKeymapBind(keymap, chordOf("Cmd Enter"), "panel.run", "panel", PrAppKeyBindingKind_Normal);
+    prAppKeymapBind(keymap, "Cmd Enter", "app.run", "", PrAppKeyBindingKind_Normal);
+    prAppKeymapBind(keymap, "Cmd Enter", "panel.run", "panel", PrAppKeyBindingKind_Normal);
     CHECK(prAppKeymapCommand(keymap, chordOf("Cmd Enter"), "") == "app.run");
     CHECK(prAppKeymapCommand(keymap, chordOf("Cmd Enter"), "panel") == "panel.run");
     CHECK(prAppKeymapCommand(keymap, chordOf("Cmd Enter"), "other").data == nullptr);

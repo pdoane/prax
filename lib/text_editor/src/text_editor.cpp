@@ -1354,9 +1354,8 @@ void addCommand(TextEditor* editor, const char* id, const char* title, const cha
         PrCommandRunFn run, void* context, PrCommandStateFn PR_NULLABLE state = nullptr) {
     PrCommandDesc desc{.id = id, .title = title, .category = "Editor", .run = run, .state = state, .context = context};
     prCommandRegistryAdd(editor->commands, &desc);
-    PrAppChord parsed{};
-    if (chord != nullptr && prAppChordParse(chord, &parsed))
-        prAppKeymapBind(editor->keymap, parsed, id, "", PrAppKeyBindingKind_Normal);
+    if (chord != nullptr)
+        prAppKeymapBind(editor->keymap, chord, id, "", PrAppKeyBindingKind_Normal);
 }
 
 PrCommandStateFlags needsDocument(void* PR_NULLABLE context) {

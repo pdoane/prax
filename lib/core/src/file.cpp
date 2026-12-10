@@ -129,7 +129,11 @@ bool prFileEachEntry(PrStringView path, PrFileEntryFn fn, void* PR_NULLABLE cont
 }
 
 bool prFileWrite(PrStringView path, PrByteView bytes) {
-    return PR_PLATFORM_FILE_WRITE(path, bytes);
+    return PR_PLATFORM_FILE_WRITE(path, bytes, false);
+}
+
+bool prFileWritePrivate(PrStringView path, PrByteView bytes) {
+    return PR_PLATFORM_FILE_WRITE(path, bytes, true);
 }
 
 bool prFileRemove(PrStringView path) {

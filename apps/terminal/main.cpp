@@ -1,6 +1,7 @@
 // Terminal: terminals in tabs, in windows of the platform.
 //
 // main() runs the platform's application with the Desktop window model. Its callbacks compose the app:
+// - the host, which serves the app's commands to automation, and through which the windows open (pr/app_host.h);
 // - the model (apps/terminal/terminal_app.h), whose windows they open and close (TerminalHost);
 // - the GPU device, renderer and display shader that every window shares;
 // - a texture cache for the programs' images and for SVG and bitmap glyphs such as emoji;
@@ -17,7 +18,9 @@
 // closes, and the app quits when its last window closes.
 
 #include "pr/app.h"
+#include "pr/app_host.h"
 #include "pr/app_select.h"
+#include "pr/command.h"
 #include "pr/compress.h"
 #include "pr/compress_deflate.h"
 #include "pr/construct.h"
@@ -39,6 +42,7 @@
 #include "pr/kit_window.h"
 #include "pr/layout_compositor.h"
 #include "pr/layout_tree.h"
+#include "pr/net_select.h"
 #include "pr/print.h"
 #include "pr/string_ops.h"
 #include "pr/svg_glyph.h"
@@ -98,6 +102,9 @@ struct Window {
 struct Terminal {
     TerminalApp model;
     PrApp* app = nullptr;
+    PrCommandRegistry* commands = nullptr;      // the app's own, which the host serves
+    PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
+    PrAppHost* host = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrCompressCodecSet* PR_NULLABLE compress = nullptr;
     PrImageCodecSet* PR_NULLABLE images = nullptr;
@@ -108,7 +115,6 @@ struct Terminal {
     PrDrawGlyphDecoder* glyphs = nullptr;
     Array<Window*> windows;
     Gpu gpu;
-    bool failed = false;            // true if the run stopped on a failure
     bool stopping = false;
 };
 
@@ -123,8 +129,7 @@ Window& windowOf(void* context) {
 // Prints `message` and stops the application with a failure.
 void fail(Terminal& t, PrStringView message) {
     printError("terminal: {}\n", message);
-    t.failed = true;
-    prAppStop(t.app);
+    prAppExit(t.app, 1);
 }
 
 // Detaches the texture cache from the device, destroys every window's presenter and the presenters of its portals'
@@ -211,6 +216,7 @@ void reapWindows(Terminal& t) {
         if (!w->closing)
             continue;
         t.windows.erase(i);
+        prAppWindowSetCommands(w->window, nullptr);
         closeWindow(w->model);
         prKitDestroy(w->kit);
         prUiDestroy(w->ui);
@@ -252,15 +258,16 @@ void build(void* context, PrUi*, const PrUiRound*) {
 PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     Window& w = windowOf(context);
     Terminal& t = *w.terminal;
+    // Until its device is ready, the window shows nothing of the application.
     if (w.closing || !openPresenter(t, w))
-        return PrAppOutput{};
+        return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     prDrawPresenterWait(w.presenter);
     beginWindowFrame(t, w, f->time);
     prKitSetStudioPalette(w.kit, f->preferences.colorScheme);
     w.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
     w.extent = f->extent;
-    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f, 4);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(w.ui, &desc, build, &w);
     float ratio = f->display.pixelRatio;
     prDrawListClear(w.list);
@@ -279,6 +286,15 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
         output.frameTime = next;
     reapWindows(t);
     return output;
+}
+
+// Captures the window's next frame through its presenter, or answers with no pixels before it has one.
+void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
+    Window& w = windowOf(context);
+    if (w.presenter != nullptr)
+        prDrawPresenterRequestCapture(w.presenter, captured, capturedContext);
+    else
+        captured(capturedContext, PrPixelView{});
 }
 
 bool open(void*, PrAppWindow* window, const PrAppFrame*) {
@@ -335,12 +351,15 @@ TerminalWindow* PR_NULLABLE openTerminalWindow(void* PR_NULLABLE context,
         destroy(w);
         return nullptr;
     }
+    prAppWindowSetCapture(w->window, capture, w);
     prUiSetWindow(w->ui, w->window);
     t.windows.push(w);
     w->model.kit = w->kit;
     w->model.ui = w->ui;
     w->model.appWindow = w->window;
     openWindow(t.model, w->model);
+    // Automation runs the window's commands on it, as its menus and keys do.
+    prAppWindowSetCommands(w->window, w->model.commands);
     return &w->model;
 }
 
@@ -353,10 +372,11 @@ void closeTerminalWindow(void* PR_NULLABLE context, TerminalWindow& model) {
     }
 }
 
-// Creates the pool, the texture cache, the codecs and the decoder of SVG and bitmap glyphs, the fonts, the shaper and
-// the model, and opens the first window with one tab. The window's first frame creates the GPU device.
-bool start(void* context, PrApp*) {
+// Creates the pool, the texture cache, the codecs and the decoder of SVG and bitmap glyphs, the host, the fonts, the
+// shaper and the model, and opens the first window with one tab. The window's first frame creates the GPU device.
+bool start(void* context, PrApp* app) {
     Terminal& t = terminalOf(context);
+    t.app = app;
     t.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     // If an image arrives after a frame was drawn without it, the cache wakes the application, and the Wake event
     // requests a frame of every window.
@@ -371,13 +391,23 @@ bool start(void* context, PrApp*) {
     PrImageCodec* png = prImagePngCreate(t.compress);
     t.images = prImageCodecSetCreate(&png, 1);
     t.glyphs = prSvgGlyphDecoderCreate(t.images, t.compress, t.textures);
+    t.commands = prCommandRegistryCreate();
+    t.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    PrAppHostDesc hostDesc{
+        .app = app,
+        .name = "terminal",
+        .commands = t.commands,
+        .net = t.net,
+        .compress = t.compress,
+    };
+    t.host = prAppHostCreate(&hostDesc);
     // The terminal's text is set in Noto Sans Mono, with icons from Nerd Fonts. Everything else uses the system's
     // fonts.
     t.fonts = prFontSetCreate(nullptr);
     const PrFontBundle bundles[] = {PrFontBundle_NotoMono, PrFontBundle_NerdFontSymbols};
     if (prFontBundleInstall(t.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
         printError("terminal: the font bundles among its resources could not be installed\n");
-        t.failed = true;
+        prAppExit(app, 1);
         return false;
     }
     t.system = prFontSystemCreate(PrFontSystemBackend_Default);
@@ -394,17 +424,20 @@ bool start(void* context, PrApp*) {
     TerminalWindow* first = newWindow(model, nullptr);
     if (first == nullptr) {
         printError("terminal: the window could not be created\n");
-        t.failed = true;
+        prAppExit(app, 1);
         return false;
     }
     openTab(*first);
     return true;
 }
 
-// Passes the application's events to the model. A Wake event, which a terminal, the device or the texture cache sends,
-// services the tabs and requests a frame of every window. Then destroys the windows that the model closed.
+// Passes the application's events to the host, then to the model. A Wake event, which a terminal, the device or the
+// texture cache sends, services the tabs and requests a frame of every window. Then destroys the windows that the model
+// closed.
 void appEvent(void* context, PrApp*, const PrAppEvent* e) {
     Terminal& t = terminalOf(context);
+    if (prAppHostEvent(t.host, e))
+        return;
     handleEvent(t.model, *e);
     if (e->kind == PrAppEventKind_Wake) {
         for (Window* w : t.windows) {
@@ -427,6 +460,9 @@ void shutdown(void* context, PrApp*) {
     prTextShaperDestroy(t.shaper);
     prFontSetDestroy(t.fonts);
     prFontSystemDestroy(t.system);
+    prAppHostDestroy(t.host);
+    prNetDestroy(t.net);
+    prCommandRegistryDestroy(t.commands);
     prDrawGlyphDecoderDestroy(t.glyphs);
     prTextureCacheDestroy(t.textures);
     prImageCodecSetDestroy(t.images);
@@ -488,12 +524,10 @@ int main(int argc, char** argv) {
     // The menus and popups of the windows show in windows of their own.
     PrAppOptions options = prAppOptionsDefault();
     options.windowModel = PrAppWindowModel_Desktop;
-    t.app = prAppCreate(PrAppBackend_Default, &options);
-    if (t.app == nullptr) {
+    PrApp* app = prAppCreate(PrAppBackend_Default, &options);
+    if (app == nullptr) {
         printError("terminal: the build has no platform application\n");
         return 1;
     }
-    prAppRun(t.app, PrAppHandler{.context = &t, .start = start, .event = appEvent, .shutdown = shutdown});
-    prAppDestroy(t.app);
-    return t.failed ? 1 : 0;
+    return prAppRun(app, PrAppHandler{.context = &t, .start = start, .event = appEvent, .shutdown = shutdown});
 }

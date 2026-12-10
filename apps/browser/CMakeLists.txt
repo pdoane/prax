@@ -28,6 +28,7 @@ target_link_libraries(browser PRIVATE prax::tls_select)
 target_link_libraries(browser PRIVATE prax::net_select)
 target_link_libraries(browser PRIVATE prax::http_select)
 target_link_libraries(browser PRIVATE prax::task_select)
+target_link_libraries(browser PRIVATE prax::app_host prax::command)
 target_link_libraries(browser PRIVATE prax::fetch)
 
 if (PR_DEVELOP)

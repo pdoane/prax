@@ -34,6 +34,7 @@ target_link_libraries(alchemy PRIVATE prax::tls_select)
 target_link_libraries(alchemy PRIVATE prax::net_select)
 target_link_libraries(alchemy PRIVATE prax::websocket_select)
 target_link_libraries(alchemy PRIVATE prax::http_select)
+target_link_libraries(alchemy PRIVATE prax::app_host prax::command)
 target_link_libraries(alchemy PRIVATE prax::task_select)
 
 if (PR_DEVELOP)

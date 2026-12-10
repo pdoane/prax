@@ -196,7 +196,9 @@ bool prHtmlViewWriteDocument(PrHtmlView* view, PrDrawWriter* writer, PrDrawWrite
 // other than a text control. Auto shows the arrow anywhere else. The cursor is the arrow until the pointer has been
 // over the view.
 //
-// The text input is where a focused text control's caret stands in the last layout.
+// The text input is where a focused text control's caret stands in the last layout. The view is settling while the
+// compositor lacks the scene of a document as it now is: while a change waits for a job, a job runs on the agent's
+// layout thread, or a document's rendering is blocked.
 PrAppOutput prHtmlViewOutput(const PrHtmlView* view);
 
 // What the document did with an event.

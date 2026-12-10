@@ -6,7 +6,10 @@
 // that the editor carries.
 
 #include "pr/app.h"
+#include "pr/app_host.h"
 #include "pr/app_select.h"
+#include "pr/command.h"
+#include "pr/compress_select.h"
 #include "pr/count_of.h"
 #include "pr/draw_display.h"
 #include "pr/draw_list.h"
@@ -20,6 +23,7 @@
 #include "pr/kit_window.h"
 #include "pr/layout_compositor.h"
 #include "pr/layout_tree.h"
+#include "pr/net_select.h"
 #include "pr/print.h"
 #include "pr/string.h"
 #include "pr/task.h"
@@ -52,6 +56,10 @@ struct Gpu {
 struct Editor {
     EditorState state;
     PrApp* app = nullptr;
+    PrCommandRegistry* commands = nullptr;
+    PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
+    PrCompressCodecSet* compress = nullptr;
+    PrAppHost* host = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrFontSet* PR_NULLABLE fonts = nullptr;
@@ -64,7 +72,6 @@ struct Editor {
     Gpu gpu;
     String title;                   // the window's title, which names the level
     PrKitWindow chrome{};
-    bool failed = false;            // true if the run stopped on a failure
 };
 
 Editor& editorOf(void* context) {
@@ -74,8 +81,7 @@ Editor& editorOf(void* context) {
 // Prints `message` and stops the application with a failure.
 void fail(Editor& e, PrStringView message) {
     printError("editor: {}\n", message);
-    e.failed = true;
-    prAppStop(e.app);
+    prAppExit(e.app, 1);
 }
 
 // Destroys the device and every object created on it.
@@ -150,7 +156,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     prDrawPresenterWait(e.gpu.presenter);
     prKitSetStudioPalette(e.kit, f->preferences.colorScheme);
     e.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
-    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f, 4);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(e.ui, &desc, build, &e);
     float ratio = f->display.pixelRatio;
     prDrawListClear(e.list);
@@ -181,17 +187,32 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* event) {
     prAppWindowRequestFrame(window);
 }
 
-// Creates the pool, the fonts, the layout tree, the compositor, the UI context that the editor and its HUD build in,
-// the kit, and the window, whose first frame creates the GPU device. The HUD lives as long as the context, which holds
-// its records.
-bool start(void* context, PrApp*) {
+// Captures the window's next frame through its presenter, or answers with no pixels before it has one.
+void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
+    PrDrawPresenter* presenter = static_cast<Editor*>(context)->gpu.presenter;
+    if (presenter != nullptr)
+        prDrawPresenterRequestCapture(presenter, captured, capturedContext);
+    else
+        captured(capturedContext, PrPixelView{});
+}
+
+// Creates the host, the pool, the fonts, the layout tree, the compositor, the UI context that the editor and its HUD
+// build in, the kit, and the window, whose first frame creates the GPU device. The HUD lives as long as the context,
+// which holds its records.
+bool start(void* context, PrApp* app) {
     Editor& e = editorOf(context);
+    e.app = app;
+    e.commands = prCommandRegistryCreate();
+    e.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    e.compress = prCompressCodecSetCreateDefault();
+    PrAppHostDesc hostDesc{.app = app, .name = "editor", .commands = e.commands, .net = e.net, .compress = e.compress};
+    e.host = prAppHostCreate(&hostDesc);
     e.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     e.fonts = prFontSetCreate(nullptr);
     const PrFontBundle bundles[] = {PrFontBundle_Complete};
     if (prFontBundleInstall(e.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
         printError("editor: the font bundles among its resources could not be installed\n");
-        e.failed = true;
+        prAppExit(e.app, 1);
         return false;
     }
     e.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
@@ -211,11 +232,12 @@ bool start(void* context, PrApp*) {
         .extent = {1440, 900},
         .handler = {.context = &e, .open = open, .frame = frame, .event = event},
     };
-    if (prAppWindowCreate(e.app, &desc, &e.window) != PrStatus_Ok) {
+    if (prAppWindowCreate(app, &desc, &e.window) != PrStatus_Ok) {
         printError("editor: the window could not be created\n");
-        e.failed = true;
+        prAppExit(e.app, 1);
         return false;
     }
+    prAppWindowSetCapture(e.window, capture, &e);
     prUiSetWindow(e.ui, e.window);
     return true;
 }
@@ -223,6 +245,8 @@ bool start(void* context, PrApp*) {
 // Requests a frame of the window on a Wake event, which the device's ready callback sends.
 void wake(void* context, PrApp*, const PrAppEvent* event) {
     Editor& e = editorOf(context);
+    if (prAppHostEvent(e.host, event))
+        return;
     if (event->kind == PrAppEventKind_Wake && e.window != nullptr)
         prAppWindowRequestFrame(e.window);
 }
@@ -242,6 +266,10 @@ void shutdown(void* context, PrApp*) {
     prTextShaperDestroy(e.shaper);
     prFontSetDestroy(e.fonts);
     prTaskPoolDestroy(e.pool);
+    prAppHostDestroy(e.host);
+    prCompressCodecSetDestroy(e.compress);
+    prNetDestroy(e.net);
+    prCommandRegistryDestroy(e.commands);
 }
 
 } // namespace
@@ -251,12 +279,10 @@ int main() {
     static Editor e;
     e.state.loadLevel();
     e.title = format("Editor: {}", e.state.levelName);
-    e.app = prAppCreate(PrAppBackend_Default, nullptr);
-    if (e.app == nullptr) {
+    PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
+    if (app == nullptr) {
         printError("editor: the build has no platform application\n");
         return 1;
     }
-    prAppRun(e.app, PrAppHandler{.context = &e, .start = start, .event = wake, .shutdown = shutdown});
-    prAppDestroy(e.app);
-    return e.failed ? 1 : 0;
+    return prAppRun(app, PrAppHandler{.context = &e, .start = start, .event = wake, .shutdown = shutdown});
 }

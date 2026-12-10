@@ -72,6 +72,7 @@ target_link_libraries(draw_gallery PRIVATE draw_gallery_scenes prax::gpu_select 
                                            prax::core_cpp)
 target_link_libraries(draw_gallery PRIVATE prax::text_select)
 target_link_libraries(draw_gallery PRIVATE prax::task_select)
+target_link_libraries(draw_gallery PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 
 # The video example: a video that lib/media decodes and lib/draw draws. The device imports each frame without a copy
 # where it can. ./dev.sh fetch videos fetches the example's video into third_party/videos.
@@ -86,6 +87,7 @@ target_link_libraries(video PRIVATE prax::gpu_select prax::texture prax::app pra
                                     prax::font prax::text prax::task prax::core_cpp)
 target_link_libraries(video PRIVATE prax::media_select)
 target_link_libraries(video PRIVATE prax::text_select)
+target_link_libraries(video PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 target_link_libraries(video PRIVATE prax::task_select)
 
 # The feature drawings: a captioned drawing of each feature of lib/draw's list, and dense workloads that measure its
@@ -124,6 +126,7 @@ target_link_libraries(draw_features PRIVATE prax::compress_select prax::image_se
                                             prax::svg prax::task prax::text prax::core_cpp)
 target_link_libraries(draw_features PRIVATE prax::text_select)
 target_link_libraries(draw_features PRIVATE prax::task_select)
+target_link_libraries(draw_features PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 
 # The editor example: Studio Kit's widgets and a HUD library of its own over an editor's model, composed in one tree.
 pr_example(editor
@@ -139,6 +142,7 @@ target_link_libraries(editor PRIVATE prax::app prax::app_select prax::draw prax:
                                      prax::ui_cpp prax::text prax::font prax::color prax::core_cpp prax::task)
 target_link_libraries(editor PRIVATE prax::text_select)
 target_link_libraries(editor PRIVATE prax::task_select)
+target_link_libraries(editor PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 
 # The application features: each feature of lib/app in windows of the platform, with a log of their events, to try by
 # hand. Its bundle on macOS opens documents and a URL scheme.
@@ -161,6 +165,7 @@ target_link_libraries(app_features PRIVATE prax::compress_select prax::image_sel
                                            prax::ui prax::app prax::color prax::core_cpp)
 target_link_libraries(app_features PRIVATE prax::font_select)
 target_link_libraries(app_features PRIVATE prax::text_select)
+target_link_libraries(app_features PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 target_link_libraries(app_features PRIVATE prax::task_select)
 if (TARGET pr_app_web)
     target_link_libraries(app_features PRIVATE prax::app_web)
@@ -185,6 +190,7 @@ target_link_libraries(intl_features PRIVATE prax::app prax::app_select prax::dat
                                             prax::date_time prax::core_cpp prax::task)
 target_link_libraries(intl_features PRIVATE prax::text_select)
 target_link_libraries(intl_features PRIVATE prax::task_select)
+target_link_libraries(intl_features PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 
 # The Studio Kit gallery: every widget of the kit, live, over a model of its own.
 pr_example(studio_gallery
@@ -205,6 +211,7 @@ target_link_libraries(studio_gallery PRIVATE prax::app prax::app_select prax::dr
                                              prax::layout prax::ui prax::color prax::core_cpp prax::task)
 target_link_libraries(studio_gallery PRIVATE prax::text_select)
 target_link_libraries(studio_gallery PRIVATE prax::task_select)
+target_link_libraries(studio_gallery PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 
 # The perspective example: Kit panels standing in 3D over a background that the application draws with its own
 # pipeline, their backdrops reading its pixels through the projection.
@@ -223,6 +230,7 @@ target_link_libraries(perspective PRIVATE prax::compress_select prax::image_sele
                                           prax::image prax::compress prax::core_cpp)
 target_link_libraries(perspective PRIVATE prax::text_select)
 target_link_libraries(perspective PRIVATE prax::task_select)
+target_link_libraries(perspective PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 
 # The agent harness example: an agent harness's shape, on the session transcripts of Claude Code. Its conversation and
 # its transcripts are a library of their own, which the harness and its tests link.
@@ -247,6 +255,7 @@ target_link_libraries(agent_harness PRIVATE agent_harness_conversation prax::app
                                       prax::compress_select prax::image prax::compress prax::task)
 target_link_libraries(agent_harness PRIVATE prax::date_time prax::text_select)
 target_link_libraries(agent_harness PRIVATE prax::task_select)
+target_link_libraries(agent_harness PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 if (PR_DEVELOP)
     pr_module_tests(agent_harness_conversation agent_harness/tests/test_conversation.cpp)
     target_link_libraries(agent_harness_conversation_tests PRIVATE kit_fixture prax::text)
@@ -265,6 +274,7 @@ target_link_libraries(incremental PRIVATE prax::compress_select prax::image_sele
                                           prax::image prax::png prax::texture)
 target_link_libraries(incremental PRIVATE prax::text_select)
 target_link_libraries(incremental PRIVATE prax::task_select)
+target_link_libraries(incremental PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 # The pictures that the example streams, which ./dev.sh fetch incremental fetches into third_party/incremental, and the
 # small ones of the repository that stand in for them until then.
 pr_resources(incremental
@@ -291,6 +301,7 @@ target_link_libraries(word_guess PRIVATE word_guess_game prax::app prax::app_sel
                                          prax::font prax::ui_cpp prax::core_cpp prax::task)
 target_link_libraries(word_guess PRIVATE prax::font_select)
 target_link_libraries(word_guess PRIVATE prax::text_select)
+target_link_libraries(word_guess PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 target_link_libraries(word_guess PRIVATE prax::task_select)
 if (PR_DEVELOP)
     pr_module_tests(word_guess_game word_guess/tests/test_word_guess_game.cpp)
@@ -312,6 +323,7 @@ target_link_libraries(crossword PRIVATE crossword_game prax::app prax::app_selec
                                         prax::ui prax::font prax::ui_cpp prax::core_cpp prax::task)
 target_link_libraries(crossword PRIVATE prax::font_select)
 target_link_libraries(crossword PRIVATE prax::text_select)
+target_link_libraries(crossword PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 target_link_libraries(crossword PRIVATE prax::task_select)
 if (PR_DEVELOP)
     pr_module_tests(crossword_game crossword/tests/test_crossword_game.cpp)

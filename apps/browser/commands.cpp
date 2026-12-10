@@ -407,7 +407,6 @@ PrCommandIndex indexOf(const Browser& b, PrStringView id) {
 } // namespace
 
 void commandsCreate(Browser& b) {
-    b.commands = prCommandRegistryCreate();
     b.keymap = prAppKeymapCreate();
     b.commandContexts.resize(countOf(kSpecs));
     for (uint32_t i = 0; i < countOf(kSpecs); ++i) {
@@ -432,12 +431,9 @@ void commandsCreate(Browser& b) {
             };
         }
         prCommandRegistryAdd(b.commands, &desc);
-        for (const char* text : spec.chords) {
-            PrAppChord chord{};
-            if (text == nullptr)
+        for (const char* chord : spec.chords) {
+            if (chord == nullptr)
                 break;
-            if (!prAppChordParse(text, &chord))
-                PR_FATAL("a chord of the browser's commands does not parse");
             prAppKeymapBind(b.keymap, chord, spec.id, "", PrAppKeyBindingKind_Normal);
         }
     }
@@ -445,9 +441,9 @@ void commandsCreate(Browser& b) {
 
 void commandsDestroy(Browser& b) {
     prAppKeymapDestroy(b.keymap);
-    prCommandRegistryDestroy(b.commands);
+    for (const CommandSpec& spec : kSpecs)
+        prCommandRegistryRemove(b.commands, spec.id);
     b.keymap = nullptr;
-    b.commands = nullptr;
     b.commandContexts.clear();
 }
 

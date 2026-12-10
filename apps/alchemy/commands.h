@@ -54,8 +54,9 @@ struct Commands {
     CommandContext* contexts;
 };
 
-// Creates the commands of `shell`, binding each one's chords, or frees them.
-Commands* commandsCreate(Shell* shell);
+// Adds the commands of `shell` to `registry`, which the caller owns, and binds each one's chords, or removes them. Quit
+// is the application's app.quit, which the shell binds a key to and its menu shows.
+Commands* commandsCreate(Shell* shell, PrCommandRegistry* registry);
 void commandsDestroy(Commands* PR_NULLABLE commands);
 
 // Writes the token of the embedding `filename` into prompt field `field`, 0 for the prompt and 1 for the negative: over

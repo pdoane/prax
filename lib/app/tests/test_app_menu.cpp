@@ -62,7 +62,7 @@ TEST_CASE("a menu item of a command shows its title, state and chord, and is tag
     PrAppKeymap* keymap = prAppKeymapCreate();
     PrAppChord chord{};
     REQUIRE(prAppChordParse("Cmd S", &chord));
-    prAppKeymapBind(keymap, chord, "file.save", "", PrAppKeyBindingKind_Normal);
+    REQUIRE(prAppKeymapBind(keymap, "Cmd S", "file.save", "", PrAppKeyBindingKind_Normal));
 
     PrAppMenuItem save = prAppMenuItemForCommand(registry, keymap, "file.save");
     CHECK(save.title == "Save");

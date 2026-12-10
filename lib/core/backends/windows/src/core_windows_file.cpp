@@ -275,7 +275,8 @@ bool prCoreWindowsFileEachEntry(PrStringView path, PrFileEntryFn fn, void* PR_NU
     return true;
 }
 
-bool prCoreWindowsFileWrite(PrStringView path, PrByteView bytes) {
+// A file takes the access of its directory, so an owned file is as private as the directory that holds it.
+bool prCoreWindowsFileWrite(PrStringView path, PrByteView bytes, bool) {
     wchar_t* target = prWindowsWidenCopy(path, nullptr);
     if (target == nullptr)
         return false;

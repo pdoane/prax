@@ -29,7 +29,8 @@ constexpr const char* kCommandDeleteBrowsingData = "history.deleteBrowsingData";
 constexpr const char* kCommandZoomReset = "view.zoomReset";
 constexpr const char* kCommandToggleStatistics = "view.toggleStatistics";
 
-// Creates the browser's registry of commands and its keymap, or frees them.
+// Adds the browser's commands to its registry, which the caller made, and creates its keymap, or removes and frees
+// them.
 void commandsCreate(Browser& b);
 void commandsDestroy(Browser& b);
 

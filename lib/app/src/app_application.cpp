@@ -40,12 +40,20 @@ void prAppDestroy(PrApp* PR_NULLABLE app) {
         app->destroyFn(app);
 }
 
-void prAppRun(PrApp* app, PrAppHandler handler) {
+int prAppRun(PrApp* app, PrAppHandler handler) {
     PR_ASSERT(handler.start != nullptr && handler.event != nullptr && handler.shutdown != nullptr);
     app->runFn(app, handler);
+    int status = app->exitStatus;
+    prAppDestroy(app);
+    return status;
 }
 
 void prAppStop(PrApp* app) {
+    app->stopFn(app);
+}
+
+void prAppExit(PrApp* app, int status) {
+    app->exitStatus = status;
     app->stopFn(app);
 }
 
@@ -70,6 +78,10 @@ bool prAppIsHidden(const PrApp* app) {
 
 void prAppWake(PrApp* app) {
     app->wakeFn(app);
+}
+
+double prAppNow(const PrApp* app) {
+    return app->nowFn(app);
 }
 
 void prAppCancel(PrApp* app, void* PR_NULLABLE context) {

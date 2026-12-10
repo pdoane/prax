@@ -678,7 +678,7 @@ PrRect halfAt(PrRect rect, PrKitDockEdge edge) {
 
 void stage(DockBuild& b, const DockOp& op) {
     b.dock->staged.push(op);
-    prUiRequestFrame(b.kit->ui);
+    prUiRequestRound(b.kit->ui, PrUiRoundTiming_NextFrame);
 }
 
 // Returns the panel that a payload carries, or zero for a payload that is not a tab.

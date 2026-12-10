@@ -51,9 +51,8 @@ const PrFontFamily kMono{.generic = PrFontGeneric_Monospace};
 // Binds `chord` to the command `id` of the window, if `chord` is not empty. The binding is an override, because the
 // terminal binds every chord that it can send to its program.
 void bindChord(TerminalWindow& w, const char* id, const char* chord) {
-    PrAppChord parsed{};
-    if (chord[0] != 0 && prAppChordParse(chord, &parsed))
-        prAppKeymapBind(w.keymap, parsed, id, "", PrAppKeyBindingKind_Override);
+    if (chord[0] != 0)
+        prAppKeymapBind(w.keymap, chord, id, "", PrAppKeyBindingKind_Override);
 }
 
 // Adds a command of the window, bound to `chord` if it is not empty (bindChord).
@@ -399,7 +398,7 @@ void buildWindow(TerminalWindow& w, PrLayoutNode root, PrVec2 extent) {
     // The closed tab disappears in the next round, which lays out the strip without it.
     if (closed != nullptr) {
         closeTab(app, closed);
-        prUiRequestFrame(w.ui);
+        prUiRequestRound(w.ui, PrUiRoundTiming_ThisFrame);
         return;
     }
     PrTerminal* shown = selectedOf(w);

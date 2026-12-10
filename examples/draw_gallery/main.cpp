@@ -1,11 +1,12 @@
 // The draw gallery: animated scenes drawn with lib/draw alone, in a window.
 //
-// main() is the composition root. Each frame records the scene into a draw list at the window's size, and renders the
-// list into the window's swap chain, which is made for HDR, with lib/draw's default renderer for the device. If the
-// swap chain holds more than 8-bit sRGB, as it does for a display that shows more, the list renders into a texture of
-// half floats, and the display shader then maps that texture to the display (pr/draw_display.h). Otherwise the list
-// renders into the swap chain itself. Left and Right step through the scenes, and Space pauses the clock, as the
-// caption under each scene says. The scenes follow the pointer and respond to a held primary button.
+// main() reads the arguments and runs the application. The application's start composes everything that the gallery
+// uses, and its shutdown frees it, in reverse. Each frame records the scene into a draw list at the window's size, and
+// renders the list into the window's swap chain, which is made for HDR, with lib/draw's default renderer for the
+// device. If the swap chain holds more than 8-bit sRGB, as it does for a display that shows more, the list renders into
+// a texture of half floats, and the display shader then maps that texture to the display (pr/draw_display.h). Otherwise
+// the list renders into the swap chain itself. Left and Right step through the scenes, and Space pauses the clock, as
+// the caption under each scene says. The scenes follow the pointer and respond to a held primary button.
 //
 // Every few seconds, the gallery prints the device and the renderer that it draws with, and the time that a frame takes
 // on the CPU, from recording the list to submitting it, and on the GPU where the device measures it.
@@ -15,9 +16,12 @@
 // renderer.
 
 #include "pr/app.h"
+#include "pr/app_host.h"
 #include "pr/app_select.h"
 #include "pr/assert.h"
 #include "pr/atomic.h"
+#include "pr/command.h"
+#include "pr/compress_select.h"
 #include "pr/draw_display.h"
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
@@ -26,6 +30,7 @@
 #include "pr/gpu.h"
 #include "pr/gpu_select.h"
 #include "pr/integer.h"
+#include "pr/net_select.h"
 #include "pr/print.h"
 #include "pr/status.h"
 #include "pr/task.h"
@@ -44,6 +49,7 @@ using namespace scenes;
 
 // The scenes in a window, and the device that they render on.
 struct Window {
+    uint32_t first = 1;         // the scene that --scene asked for, counted from 1
     const Scene* scenes = nullptr;
     uint32_t sceneCount = 0;
     uint32_t scene = 0;
@@ -56,11 +62,15 @@ struct Window {
     PrDrawList* list = nullptr;
 
     PrApp* app = nullptr;
+    PrCommandRegistry* commands = nullptr;
+    PrNet* PR_NULLABLE net = nullptr;       // only while automation is asked for
+    PrCompressCodecSet* compress = nullptr;
+    PrAppHost* host = nullptr;
+    PrTextShaper* shaper = nullptr;
     PrAppWindow* window = nullptr;
     PrGpuDevice* device = nullptr;
     PrDrawRenderer* renderer = nullptr;
     PrDrawPresenter* presenter = nullptr;
-    bool failed = false;        // true if the run stopped on a failure
 
     // The display shader, which the presenter maps the list to the display with where the swap chain holds more than
     // 8-bit sRGB.
@@ -122,8 +132,7 @@ bool openDevice(Window& w) {
     if (w.device != nullptr && prGpuDeviceIsLost(w.device)) {
         if (w.presenter == nullptr) {
             printError("draw: no GPU device to render with ({})\n", prStatusName(prGpuDeviceLostStatus(w.device)));
-            w.failed = true;
-            prAppStop(w.app);
+            prAppExit(w.app, 1);
             return false;
         }
         closeDevice(w);
@@ -152,8 +161,7 @@ bool openDevice(Window& w) {
     if (!created) {
         printError("draw: the device cannot render to the window\n");
         closeDevice(w);
-        w.failed = true;
-        prAppStop(w.app);
+        prAppExit(w.app, 1);
         return false;
     }
     PrGpuDeviceInfo info = prGpuDeviceInfo(w.device);
@@ -201,6 +209,15 @@ void render(Window& w, PrUVec2 extent, const PrAppDisplay& display) {
     };
     prDrawPresenterPresent(w.presenter, &present);
     prTextureCacheTrim(w.textures);
+}
+
+// Captures the window's next frame through its presenter, or answers with no pixels before it has one.
+void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
+    Window& w = *static_cast<Window*>(context);
+    if (w.presenter != nullptr)
+        prDrawPresenterRequestCapture(w.presenter, captured, capturedContext);
+    else
+        captured(capturedContext, PrPixelView{});
 }
 
 bool open(void*, PrAppWindow*, const PrAppFrame*) {
@@ -266,10 +283,30 @@ void event(void* context, PrAppWindow*, const PrAppEvent* e) {
     }
 }
 
-// Opens the window. The window renders once the device is ready, and its close stops the application.
+// Composes the gallery and opens its window. The device is created on the pool while the fonts load and the window
+// opens. The window renders once the device is ready, and its close stops the application.
 bool start(void* context, PrApp* app) {
     Window& w = *static_cast<Window*>(context);
     w.app = app;
+    w.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
+    requestDevice(w);
+    w.commands = prCommandRegistryCreate();
+    w.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    w.compress = prCompressCodecSetCreateDefault();
+    PrAppHostDesc host{
+        .app = app,
+        .name = "draw_gallery",
+        .commands = w.commands,
+        .net = w.net,
+        .compress = w.compress,
+    };
+    w.host = prAppHostCreate(&host);
+    w.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
+    scenesOpen(w.shaper);
+    w.scenes = allScenes(&w.sceneCount);
+    w.scene = w.first >= 1 && w.first <= w.sceneCount ? w.first - 1 : 0;
+    w.list = prDrawListCreate();
+
     PrAppWindowDesc desc{
         .title = "Prax Draw",
         .extent = {960, 720},
@@ -277,17 +314,31 @@ bool start(void* context, PrApp* app) {
     };
     if (prAppWindowCreate(app, &desc, &w.window) != PrStatus_Ok) {
         printError("draw: the window could not be created\n");
-        w.failed = true;
+        prAppExit(app, 1);
         return false;
     }
+    prAppWindowSetCapture(w.window, capture, &w);
     announce(w);
     return true;
 }
 
-void appEvent(void*, PrApp*, const PrAppEvent*) {}
+void appEvent(void* context, PrApp*, const PrAppEvent* e) {
+    prAppHostEvent(static_cast<Window*>(context)->host, e);
+}
 
+// Frees what start composed, in reverse, whether or not it finished.
 void shutdown(void* context, PrApp*) {
-    closeDevice(*static_cast<Window*>(context));
+    Window& w = *static_cast<Window*>(context);
+    closeDevice(w);
+    prAppWindowDestroy(w.window);
+    prDrawListRelease(w.list);
+    scenesClose();
+    prTextShaperDestroy(w.shaper);
+    prAppHostDestroy(w.host);
+    prCompressCodecSetDestroy(w.compress);
+    prNetDestroy(w.net);
+    prCommandRegistryDestroy(w.commands);
+    prTaskPoolDestroy(w.pool);
 }
 
 } // namespace
@@ -295,34 +346,17 @@ void shutdown(void* context, PrApp*) {
 int main(int argc, char** argv) {
     prCrashHandler();
     static Window w;
-    uint32_t first = 1;
     for (int i = 1; i < argc; ++i) {
         PrStringView argument = argv[i];
         if (argument == "--scene" && i + 1 < argc) {
             PrStringView number = argv[++i];
             uint64_t parsed = 0;
-            first = prU64Parse(number.data, number.size, &parsed, 10) && parsed <= UINT32_MAX ? uint32_t(parsed) : 0;
+            w.first = prU64Parse(number.data, number.size, &parsed, 10) && parsed <= UINT32_MAX ? uint32_t(parsed) : 0;
         } else {
             printError("usage: draw [--scene NUMBER]\n");
             return 2;
         }
     }
-    // The device is created on the pool while the fonts load and the window opens.
-    w.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
-    requestDevice(w);
-    PrTextShaper* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
-    scenesOpen(shaper);
-    w.scenes = allScenes(&w.sceneCount);
-    w.scene = first >= 1 && first <= w.sceneCount ? first - 1 : 0;
-    w.list = prDrawListCreate();
-
     PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
-    prAppRun(app, {.context = &w, .start = start, .event = appEvent, .shutdown = shutdown});
-    prAppDestroy(app);
-
-    prTaskPoolDestroy(w.pool);
-    prDrawListRelease(w.list);
-    scenesClose();
-    prTextShaperDestroy(shaper);
-    return w.failed ? 1 : 0;
+    return prAppRun(app, {.context = &w, .start = start, .event = appEvent, .shutdown = shutdown});
 }

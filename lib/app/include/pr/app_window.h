@@ -9,6 +9,7 @@
 #include "pr/app_input.h"
 #include "pr/app_user_preferences.h"
 #include "pr/base.h"
+#include "pr/command.h"
 #include "pr/geom.h"
 #include "pr/pixels.h"
 #include "pr/string_view.h"
@@ -206,6 +207,11 @@ typedef struct PrAppFrame {
     PrAppWindowBackdrop backdrop;
     PrAppInsets safeArea;
     PrRect keyboard;
+
+    // Whether the frame resolves everything that was delivered before it, as a driver of the application that waits for
+    // its input to take effect needs: a library that spreads the handling of input over frames, to stay responsive
+    // under a burst of it, handles all of it in this frame. The application's host sets it.
+    bool drain;
 } PrAppFrame;
 
 // Returns the frame's extent in target pixels: its extent at its display's pixel ratio, each axis rounded to the
@@ -217,6 +223,13 @@ PrUVec2 prAppFrameTargetExtent(const PrAppFrame* frame);
 typedef struct PrAppOutput {
     PrAppCursor cursor;         // the cursor to show over the window
     bool wantsFrame;            // true to request another frame at the display's next refresh
+
+    // True if the frame does not yet show everything that came before it: work that it or an earlier frame started,
+    // such as a layout on another thread or a load, has yet to reach the window. The program asks for the frame that
+    // shows it once the work is done. A frame whose content changes with time, as an animation's or a blinking caret's
+    // does, is settled when it shows its time. A capture of the window that waits for it to be ready to draw takes a
+    // settled frame.
+    bool settling;
 
     // The text being edited, if `hasTextInput`. `textInput` is the caret, where the input method opens its windows, in
     // logical pixels of `textInputWindow`: this window, or a Popup or Dialog that it owns, such as a dialog that a
@@ -301,6 +314,25 @@ PrStatus prAppWindowCreate(PrApp* app, const PrAppWindowDesc* desc, PrAppWindow*
 // Closes and frees the window. Its handler is not called again. If this is called during one of the window's callbacks,
 // the window is freed when the callback returns.
 void prAppWindowDestroy(PrAppWindow* PR_NULLABLE window);
+
+// An observer of every window that an application creates, whoever creates it, as a tool that drives the application
+// installs. It stands between each window and the window's handler, so that it sees each of the window's frames and
+// events, and can deliver events of its own through the handler.
+//
+// `wrap` is called as prAppWindowCreate begins, and returns the handler that the window gets in place of `handler`,
+// which the returned handler calls. `created` follows once the window exists, with the handler that `wrap` returned, or
+// with a null window if the creation failed. `destroyed` is called as prAppWindowDestroy begins. A window that the
+// application destroys after its handler's `shutdown`, which receives no further calls, is not reported.
+typedef struct PrAppWindowObserver {
+    void* PR_NULLABLE context;
+    PrAppWindowHandler (*wrap)(void* PR_NULLABLE context, PrAppWindowHandler handler);
+    void (*created)(void* PR_NULLABLE context, PrAppWindowHandler wrapped, PrAppWindow* PR_NULLABLE window);
+    void (*destroyed)(void* PR_NULLABLE context, PrAppWindow* window);
+} PrAppWindowObserver;
+
+// Sets the observer of the application's windows, or removes it if `observer` is null. An application has one observer
+// at most. Windows created before the observer is set are not observed.
+void prAppSetWindowObserver(PrApp* app, const PrAppWindowObserver* PR_NULLABLE observer);
 
 // Returns the application that owns the window.
 PrApp* prAppWindowApp(const PrAppWindow* window);
@@ -437,6 +469,37 @@ void prAppWindowSetDocument(PrAppWindow* window, PrStringView path, bool edited)
 
 // Returns the window's native surface, which is valid until the window is destroyed.
 PrSurface prAppWindowSurface(const PrAppWindow* window);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Commands
+
+// Sets the registry of the commands that act on the window, which its menus and keys run, or removes it if `commands`
+// is null. A tool that drives the application, as an application host does, runs them on the window. The registry must
+// outlive its place on the window.
+void prAppWindowSetCommands(PrAppWindow* window, PrCommandRegistry* PR_NULLABLE commands);
+
+// Returns the registry of the commands that act on the window, or null if it has none.
+PrCommandRegistry* PR_NULLABLE prAppWindowCommands(const PrAppWindow* window);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Captures
+
+// Receives the pixels of a window's frame: 8-bit RGBA in sRGB with straight alpha, or none if the frame could not be
+// read. The pixels are valid only during the call.
+typedef void (*PrAppCapturedFn)(void* PR_NULLABLE context, PrPixelView rgba);
+
+// Captures the next frame of a window, and calls `captured` once with its pixels, from any thread. What presents into
+// the window captures it, as a draw presenter does (prDrawPresenterRequestCapture).
+typedef void (*PrAppWindowCaptureFn)(void* PR_NULLABLE context, PrAppCapturedFn captured,
+    void* PR_NULLABLE capturedContext);
+
+// Sets how the window's frames are captured, or removes it if `capture` is null. Whatever presents into the window sets
+// it, for as long as `context` lives.
+void prAppWindowSetCapture(PrAppWindow* window, PrAppWindowCaptureFn PR_NULLABLE capture, void* PR_NULLABLE context);
+
+// Asks for the pixels of the window's next frame, which arrive through `captured`, from any thread. Returns false, and
+// calls nothing, if nothing captures the window's frames.
+bool prAppWindowRequestCapture(PrAppWindow* window, PrAppCapturedFn captured, void* PR_NULLABLE context);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Drags

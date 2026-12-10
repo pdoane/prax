@@ -23,6 +23,9 @@ bool prCorePosixEnvironmentSetVariable(PrStringView name, PrStringView value);
 // Implements prEnvironmentHostName.
 PrRawString prCorePosixEnvironmentHostName(void);
 
+// Implements prEnvironmentProcessId.
+uint32_t prCorePosixEnvironmentProcessId(void);
+
 #if defined(__cplusplus)
 }
 #endif

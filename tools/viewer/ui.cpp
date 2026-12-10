@@ -609,14 +609,7 @@ PrRect uiLayout(Ui* ui, const PrAppFrame* frame, bool pageKeys, const std::vecto
     }
     const Source& source = allCollections()[choices.collection].documents()[choices.document].source;
     Round round{ui, &configs, &references, &figures, &choices, frame->extent.y, pageKeys, prints(source)};
-    PrUiFrameDesc desc{
-        .time = frame->time,
-        .delta = frame->delta,
-        .extent = frame->extent,
-        .maxRounds = 4,
-        .display = frame->display,
-        .preferences = frame->preferences,
-    };
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(frame);
     prUiFrame(ui->ui, &desc, build, &round);
     ui->pixelRatio = frame->display.pixelRatio;
     ui->images.clear();

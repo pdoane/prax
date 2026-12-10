@@ -13,9 +13,11 @@
 // renderer owns (PrDrawBeneath).
 
 #include "pr/app.h"
+#include "pr/app_host.h"
 #include "pr/app_select.h"
 #include "pr/array.h"
 #include "pr/assert.h"
+#include "pr/command.h"
 #include "pr/compress.h"
 #include "pr/compress_select.h"
 #include "pr/draw_filter.h"
@@ -39,6 +41,7 @@
 #include "pr/layout_frame.h"
 #include "pr/layout_scene.h"
 #include "pr/layout_unit.h"
+#include "pr/net_select.h"
 #include "pr/print.h"
 #include "pr/resource.h"
 #include "pr/status.h"
@@ -403,6 +406,10 @@ struct Window {
     PrDrawList* list = nullptr;
 
     PrApp* app = nullptr;
+    PrCommandRegistry* commands = nullptr;
+    PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
+    PrCompressCodecSet* compress = nullptr;
+    PrAppHost* host = nullptr;
     PrAppWindow* window = nullptr;
     PrTaskPool* pool = nullptr;
     PrTextureCache* PR_NULLABLE textures = nullptr;  // on `device`
@@ -411,7 +418,8 @@ struct Window {
     PrDrawRenderer* renderer = nullptr;
     PrDrawFrame* frame = nullptr;
     Pipelines* pipelines = nullptr;
-    bool failed = false;            // true if the run stopped on a failure
+    PrAppCapturedFn PR_NULLABLE captured = nullptr;     // what the swap chain's capture hands its frame to
+    void* PR_NULLABLE capturedContext = nullptr;
     PrGpuTexture background{};      // the background, rendered first when the example provides it as a texture
 
     float time = 0;                 // the background's time in this frame, in seconds
@@ -502,8 +510,7 @@ bool openDevice(Window& w) {
         if (w.swapChain == nullptr) {
             printError("perspective: no GPU device to render with ({})\n",
                 prStatusName(prGpuDeviceLostStatus(w.device)));
-            w.failed = true;
-            prAppStop(w.app);
+            prAppExit(w.app, 1);
             return false;
         }
         closeDevice(w);
@@ -525,8 +532,7 @@ bool openDevice(Window& w) {
             (w.pipelines = pipelinesCreate(w.device)) == nullptr) {
         printError("perspective: the device cannot render to the window\n");
         closeDevice(w);
-        w.failed = true;
-        prAppStop(w.app);
+        prAppExit(w.app, 1);
         return false;
     }
     w.frame = prDrawFrameCreate(w.renderer);
@@ -610,14 +616,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     w.pixelRatio = f->display.pixelRatio;
     w.height = f->extent.y;
 
-    PrUiFrameDesc desc{
-        .time = f->time,
-        .delta = f->delta,
-        .extent = f->extent,
-        .maxRounds = 4,
-        .display = f->display,
-        .preferences = f->preferences,
-    };
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(w.ui, &desc, build, &w);
 
     // The frame committed the tree's scene to the compositor, whose frame records it into the list at the pixel ratio.
@@ -648,30 +647,33 @@ void event(void* context, PrAppWindow*, const PrAppEvent* e) {
     prAppWindowRequestFrame(w.window);
 }
 
-// Opens the window. The window renders once the device is ready, and its close stops the application.
+// Captures the window's next frame through its swap chain, or answers with no pixels before it has one. A second
+// request before that frame replaces the first.
+void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
+    Window& w = *static_cast<Window*>(context);
+    if (w.swapChain == nullptr) {
+        captured(capturedContext, PrPixelView{});
+        return;
+    }
+    w.captured = captured;
+    w.capturedContext = capturedContext;
+    prGpuSwapChainRequestCapture(w.swapChain, [](void* PR_NULLABLE context, PrPixelView texels, PrGpuSwapChainInfo info) {
+        Window& w = *static_cast<Window*>(context);
+        prDrawCaptureConvert(texels, info, w.captured, w.capturedContext);
+    }, &w);
+}
+
+// Composes the example: the host, the pool, the panels, the fonts, the UI and the window. The device is created on the
+// pool while the panels, the fonts and the window open. The window renders once the device is ready, and its close
+// stops the application.
 bool start(void* context, PrApp* app) {
     Window& w = *static_cast<Window*>(context);
     w.app = app;
-    PrAppWindowDesc desc{
-        .title = "Prax Perspective",
-        .extent = {1180, 820},
-        .handler = {.context = &w, .open = open, .frame = frame, .event = event},
-    };
-    return prAppWindowCreate(app, &desc, &w.window) == PrStatus_Ok;
-}
-
-void appEvent(void*, PrApp*, const PrAppEvent*) {}
-
-void shutdown(void* context, PrApp*) {
-    closeDevice(*static_cast<Window*>(context));
-}
-
-} // namespace
-
-int main() {
-    prCrashHandler();
-    static Window w;
-    // The device is created on the pool while the panels, the fonts and the window open.
+    w.commands = prCommandRegistryCreate();
+    w.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    w.compress = prCompressCodecSetCreateDefault();
+    PrAppHostDesc host{.app = app, .name = "perspective", .commands = w.commands, .net = w.net, .compress = w.compress};
+    w.host = prAppHostCreate(&host);
     w.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     requestDevice(w);
     if (!openPanels(w.panels))
@@ -680,9 +682,8 @@ int main() {
     PrFontBundle bundle = PrFontBundle_Complete;
     if (prFontBundleInstall(w.fonts, &bundle, 1) == 0) {
         printError("perspective: the font bundles among its resources could not be installed\n");
-        closeDevice(w);
-        prTaskPoolDestroy(w.pool);
-        return 1;
+        prAppExit(app, 1);
+        return false;
     }
     w.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = w.shaper};
@@ -694,12 +695,29 @@ int main() {
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, w.fonts);
     w.kit = prKitCreate(w.ui, &theme);
     w.list = prDrawListCreate();
+    PrAppWindowDesc desc{
+        .title = "Prax Perspective",
+        .extent = {1180, 820},
+        .handler = {.context = &w, .open = open, .frame = frame, .event = event},
+    };
+    if (prAppWindowCreate(app, &desc, &w.window) != PrStatus_Ok) {
+        printError("perspective: the window could not be created\n");
+        prAppExit(app, 1);
+        return false;
+    }
+    prAppWindowSetCapture(w.window, capture, &w);
+    return true;
+}
 
-    PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
-    prAppRun(app, {.context = &w, .start = start, .event = appEvent, .shutdown = shutdown});
-    prAppDestroy(app);
+void appEvent(void* context, PrApp*, const PrAppEvent* e) {
+    prAppHostEvent(static_cast<Window*>(context)->host, e);
+}
 
-    prTaskPoolDestroy(w.pool);
+// Frees what start composed, in reverse, whether or not it finished.
+void shutdown(void* context, PrApp*) {
+    Window& w = *static_cast<Window*>(context);
+    closeDevice(w);
+    prAppWindowDestroy(w.window);
     prDrawListRelease(w.list);
     prKitDestroy(w.kit);
     prUiDestroy(w.ui);
@@ -708,5 +726,18 @@ int main() {
     prTextShaperDestroy(w.shaper);
     prFontSetDestroy(w.fonts);
     closePanels(w.panels);
-    return w.failed ? 1 : 0;
+    prTaskPoolDestroy(w.pool);
+    prAppHostDestroy(w.host);
+    prCompressCodecSetDestroy(w.compress);
+    prNetDestroy(w.net);
+    prCommandRegistryDestroy(w.commands);
+}
+
+} // namespace
+
+int main() {
+    prCrashHandler();
+    static Window w;
+    PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
+    return prAppRun(app, {.context = &w, .start = start, .event = appEvent, .shutdown = shutdown});
 }

@@ -1,10 +1,11 @@
 // The video example: a video played with lib/media and drawn with lib/draw, in a window.
 //
-// main() is the composition root. Each frame asks the decoder for the video frame at the clock's time, and the decoder
-// turns it into a texture (prMediaFrameTexture): on Metal by wrapping a CVPixelBuffer's IOSurface without a copy, and
-// on a web page's Canvas 2D device by drawing a VideoFrame into a canvas. The draw list draws the texture as a source
-// (PrDrawSourceKind_Texture), fitted to the window, with rounded corners and a shadow, and the video's progress bar
-// below it. Space pauses the clock, and Escape quits.
+// main() reads the arguments and runs the application. The application's start composes everything that the window
+// uses, and its shutdown frees it, in reverse. Each frame asks the decoder for the video frame at the clock's time, and
+// the decoder turns it into a texture (prMediaFrameTexture): on Metal by wrapping a CVPixelBuffer's IOSurface without a
+// copy, and on a web page's Canvas 2D device by drawing a VideoFrame into a canvas. The draw list draws the texture as
+// a source (PrDrawSourceKind_Texture), fitted to the window, with rounded corners and a shadow, and the video's
+// progress bar below it. Space pauses the clock, and Escape quits.
 //
 // T shows the video as the fill of text instead. A frame's texture is a source that a brush paints with, and a brush
 // fills glyphs as it fills any shape, so the letters are windows onto the video.
@@ -13,10 +14,13 @@
 // (./dev.sh fetch videos). On the web, the page's query passes the arguments. PR_BACKEND_RENDERER chooses the renderer.
 
 #include "pr/app.h"
+#include "pr/app_host.h"
 #include "pr/app_select.h"
 #include "pr/array.h"
 #include "pr/atomic.h"
 #include "pr/blob_ref.h"
+#include "pr/command.h"
+#include "pr/compress_select.h"
 #include "pr/draw_display.h"
 #include "pr/draw_host_texture.h"
 #include "pr/draw_list.h"
@@ -29,6 +33,7 @@
 #include "pr/gpu_select.h"
 #include "pr/media.h"
 #include "pr/media_select.h"
+#include "pr/net_select.h"
 #include "pr/print.h"
 #include "pr/resource.h"
 #include "pr/status.h"
@@ -44,8 +49,12 @@ using namespace pr;
 
 // The window, the device that it renders on, and the video that it plays.
 struct Window {
+    PrStringView path{};            // the video that the arguments name, or empty for the example's own
     PrApp* app = nullptr;
-    Atomic<PrApp*> wakes;           // the application, for the thread that creates the device
+    PrCommandRegistry* commands = nullptr;
+    PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
+    PrCompressCodecSet* compress = nullptr;
+    PrAppHost* host = nullptr;
     PrAppWindow* window = nullptr;
     PrTaskPool* pool = nullptr;
     PrGpuDevice* device = nullptr;
@@ -53,7 +62,6 @@ struct Window {
     PrDrawDisplay* display = nullptr;
     PrDrawPresenter* presenter = nullptr;
     PrDrawList* list = nullptr;
-    bool failed = false;            // true if the run stopped on a failure
 
     PrMediaCodec* codec = nullptr;
     PrMediaDecoder* decoder = nullptr;
@@ -103,20 +111,15 @@ void requestDevice(Window& w) {
     options.pool = w.pool;
     // The window draws nothing until the device is ready, and asks for no frame. The end of the creation wakes the
     // application, which asks the window for a frame.
-    options.ready = [](void* PR_NULLABLE context, PrGpuDevice*) {
-        // A creation that ends before the application starts needs no wake: the window's first frame finds the device.
-        if (PrApp* app = static_cast<Window*>(context)->wakes.load())
-            prAppWake(app);
-    };
-    options.readyContext = &w;
+    options.ready = [](void* PR_NULLABLE context, PrGpuDevice*) { prAppWake(static_cast<PrApp*>(context)); };
+    options.readyContext = w.app;
     w.device = prGpuDeviceCreate(PrGpuBackend_Default, &options);
 }
 
 // Prints `message` and stops the application with a failure.
 void fail(Window& w, PrStringView message) {
     printError("video: {}\n", message);
-    w.failed = true;
-    prAppStop(w.app);
+    prAppExit(w.app, 1);
 }
 
 // Returns true if the window can render. Frees a lost device with everything created on it, and creates another. Once
@@ -126,8 +129,7 @@ bool openDevice(Window& w) {
     if (w.device != nullptr && prGpuDeviceIsLost(w.device)) {
         if (w.presenter == nullptr) {
             printError("video: no GPU device to render with ({})\n", prStatusName(prGpuDeviceLostStatus(w.device)));
-            w.failed = true;
-            prAppStop(w.app);
+            prAppExit(w.app, 1);
             return false;
         }
         closeDevice(w);
@@ -282,8 +284,9 @@ bool open(void*, PrAppWindow*, const PrAppFrame*) {
 
 PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     Window& w = *static_cast<Window*>(context);
+    // Until its device is ready, the window shows nothing of the application.
     if (!openDevice(w))
-        return PrAppOutput{};
+        return PrAppOutput{.settling = true};
     prDrawPresenterWait(w.presenter);
     if (!w.paused)
         w.clock += f->delta;
@@ -324,69 +327,17 @@ void event(void* context, PrAppWindow*, const PrAppEvent* e) {
         prAppStop(w.app);
 }
 
-// Opens the window. The window renders once the device is ready, and its close stops the application.
-bool start(void* context, PrApp* app) {
-    Window& w = *static_cast<Window*>(context);
-    w.app = app;
-    w.wakes.store(app);
-    PrAppWindowDesc desc{
-        .title = "Prax Video",
-        .extent = {960, 720},
-        .handler = {.context = &w, .open = open, .frame = frame, .event = event},
-    };
-    if (prAppWindowCreate(app, &desc, &w.window) != PrStatus_Ok) {
-        printError("video: the window could not be created\n");
-        w.failed = true;
-        return false;
-    }
-    return true;
-}
-
-// A wake asks the window for a frame, which takes up the device that became ready.
-void appEvent(void* context, PrApp*, const PrAppEvent* e) {
-    Window& w = *static_cast<Window*>(context);
-    if (e->kind == PrAppEventKind_Wake && w.window != nullptr)
-        prAppWindowRequestFrame(w.window);
-}
-
-void shutdown(void* context, PrApp*) {
-    Window& w = *static_cast<Window*>(context);
-    closeDevice(w);
-    prMediaDecoderDestroy(w.decoder);
-    prMediaCodecDestroy(w.codec);
-    prDrawListRelease(w.list);
-    prTextGlyphBufferDestroy(w.glyphs);
-    prTextShaperDestroy(w.shaper);
-    prFontRelease(w.font);
-}
-
-} // namespace
-
-int main(int argc, char** argv) {
-    prCrashHandler();
-    static Window w;
-    PrStringView path{};
-    for (int i = 1; i < argc; ++i) {
-        PrStringView argument = argv[i];
-        if (argument.size != 0 && argument.data[0] != '-') {
-            path = argument;
-        } else {
-            printError("usage: video [FILE]\n");
-            return 2;
-        }
-    }
-    // The device is created on the pool while the video and the window open.
-    w.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
-    requestDevice(w);
+// Opens the video, and the decoder that plays it, and the font that its letters are set in. Returns false if no codec
+// plays the video.
+bool openVideo(Window& w) {
     // The example's own video is its resource, and a video that the arguments name is a file of the host.
+    PrStringView path = w.path;
     PrBlob* video = path.isEmpty() ? prResourceOpen("cat.mp4") : prFileOpen(path);
     if (path.isEmpty())
         path = "cat.mp4";
     if (video == nullptr) {
         printError("video: cannot read {}; ./dev.sh fetch videos fetches the example's own\n", path);
-        closeDevice(w);
-        prTaskPoolDestroy(w.pool);
-        return 1;
+        return false;
     }
     w.codec = prMediaCodecCreate(PrMediaCodecBackend_Default);
     PrStatus opened = PrStatus_NotSupported;
@@ -395,17 +346,12 @@ int main(int argc, char** argv) {
     prBlobRelease(video);
     if (opened != PrStatus_Ok) {
         printError("video: no codec plays {}\n", path);
-        closeDevice(w);
-        prTaskPoolDestroy(w.pool);
-        return 1;
+        return false;
     }
-    w.list = prDrawListCreate();
     // The text that the video fills is set in the heaviest weight of the example's font, so that the letters show much
     // of the picture.
-    w.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
-    w.glyphs = prTextGlyphBufferCreate();
-    const PrFont* base = nullptr;
     if (BlobRef resource = BlobRef::adopt(prResourceOpen("font_bundle/NotoSans[wdth,wght].ttf"))) {
+        const PrFont* base = nullptr;
         if (prFontCreate(resource, 0, nullptr, &base) == PrStatus_Ok) {
             const PrFontVariation heavy{PR_FONT_TAG('w', 'g', 'h', 't'), 900};
             PrFontDerivation derivation = prFontDerivationDefault();
@@ -415,10 +361,93 @@ int main(int argc, char** argv) {
             prFontRelease(base);
         }
     }
+    return true;
+}
 
-    PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
-    prAppRun(app, {.context = &w, .start = start, .event = appEvent, .shutdown = shutdown});
-    prAppDestroy(app);
+// Captures the window's next frame through its presenter, or answers with no pixels before it has one.
+void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
+    Window& w = *static_cast<Window*>(context);
+    if (w.presenter != nullptr)
+        prDrawPresenterRequestCapture(w.presenter, captured, capturedContext);
+    else
+        captured(capturedContext, PrPixelView{});
+}
+
+// Composes the window: the host, the pool, the video, the list and the text's shaper. The device is created on the pool
+// while the video and the window open, and its end wakes the application. The window renders once the device is ready,
+// and its close stops the application.
+bool start(void* context, PrApp* app) {
+    Window& w = *static_cast<Window*>(context);
+    w.app = app;
+    w.commands = prCommandRegistryCreate();
+    w.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    w.compress = prCompressCodecSetCreateDefault();
+    PrAppHostDesc host{.app = app, .name = "video", .commands = w.commands, .net = w.net, .compress = w.compress};
+    w.host = prAppHostCreate(&host);
+    w.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
+    requestDevice(w);
+    if (!openVideo(w)) {
+        prAppExit(app, 1);
+        return false;
+    }
+    w.list = prDrawListCreate();
+    w.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
+    w.glyphs = prTextGlyphBufferCreate();
+    PrAppWindowDesc desc{
+        .title = "Prax Video",
+        .extent = {960, 720},
+        .handler = {.context = &w, .open = open, .frame = frame, .event = event},
+    };
+    if (prAppWindowCreate(app, &desc, &w.window) != PrStatus_Ok) {
+        printError("video: the window could not be created\n");
+        prAppExit(app, 1);
+        return false;
+    }
+    prAppWindowSetCapture(w.window, capture, &w);
+    return true;
+}
+
+// A wake asks the window for a frame, which takes up the device that became ready.
+void appEvent(void* context, PrApp*, const PrAppEvent* e) {
+    Window& w = *static_cast<Window*>(context);
+    if (prAppHostEvent(w.host, e))
+        return;
+    if (e->kind == PrAppEventKind_Wake && w.window != nullptr)
+        prAppWindowRequestFrame(w.window);
+}
+
+// Frees what start composed, in reverse, whether or not it finished.
+void shutdown(void* context, PrApp*) {
+    Window& w = *static_cast<Window*>(context);
+    closeDevice(w);
+    prAppWindowDestroy(w.window);
+    prTextGlyphBufferDestroy(w.glyphs);
+    prTextShaperDestroy(w.shaper);
+    prDrawListRelease(w.list);
+    prFontRelease(w.font);
+    prMediaDecoderDestroy(w.decoder);
+    prMediaCodecDestroy(w.codec);
     prTaskPoolDestroy(w.pool);
-    return w.failed ? 1 : 0;
+    prAppHostDestroy(w.host);
+    prCompressCodecSetDestroy(w.compress);
+    prNetDestroy(w.net);
+    prCommandRegistryDestroy(w.commands);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    prCrashHandler();
+    static Window w;
+    for (int i = 1; i < argc; ++i) {
+        PrStringView argument = argv[i];
+        if (argument.size != 0 && argument.data[0] != '-') {
+            w.path = argument;
+        } else {
+            printError("usage: video [FILE]\n");
+            return 2;
+        }
+    }
+    PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
+    return prAppRun(app, {.context = &w, .start = start, .event = appEvent, .shutdown = shutdown});
 }

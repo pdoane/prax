@@ -23,9 +23,9 @@ int prTestUiCApi(void) {
     PrLayoutTree* tree = prLayoutTreeCreate(&desc);
     PrLayoutCompositorDesc compositorDesc = {.now = stillClock};
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&compositorDesc);
-    PrUiDesc uiDesc = {.tree = tree, .compositor = compositor};
+    PrUiDesc uiDesc = {.tree = tree, .compositor = compositor, .roundLimit = 1};
     PrUi* ui = prUiCreate(&uiDesc);
-    PrUiFrameDesc frame = {.time = 1, .extent = {100, 100}, .maxRounds = 1, .display = prAppDisplayDefault()};
+    PrUiFrameDesc frame = {.time = 1, .extent = {100, 100}, .display = prAppDisplayDefault()};
     uint32_t rounds = prUiFrame(ui, &frame, buildEmpty, NULL);
     // The frame's commit wants the compositor's frame, which shows it.
     int result = rounds != 1 || !prUiOutput(ui).wantsFrame;

@@ -16,8 +16,10 @@
 // compositor, the context and the kit, and the fonts that the example carries.
 
 #include "pr/app.h"
+#include "pr/app_host.h"
 #include "pr/app_select.h"
 #include "pr/ascii.h"
+#include "pr/command.h"
 #include "pr/compress.h"
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
@@ -49,6 +51,7 @@
 #include "pr/layout_compositor.h"
 #include "pr/layout_tree.h"
 #include "pr/min_max.h"
+#include "pr/net_select.h"
 #include "pr/print.h"
 #include "pr/set.h"
 #include "pr/sort.h"
@@ -96,6 +99,10 @@ struct Gpu {
 // device, so that the window shows before the device is ready.
 struct Harness {
     PrApp* app = nullptr;
+    PrCommandRegistry* commands = nullptr;
+    PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
+    PrCompressCodecSet* compress = nullptr;
+    PrAppHost* host = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrFontSet* PR_NULLABLE fonts = nullptr;
@@ -107,7 +114,6 @@ struct Harness {
     PrKit* kit = nullptr;
     Gpu gpu;
     PrKitWindow chrome{};
-    bool failed = false;            // true if the run stopped on a failure
     Array<Store> stores;
     Array<SessionInfo> sessions;
     uint32_t store = kNone;         // the store whose sessions the list shows, or every store's
@@ -399,8 +405,7 @@ PrFontSet* PR_NULLABLE makeFonts() {
 // Prints `message` and stops the application with a failure.
 void fail(Harness& h, PrStringView message) {
     printError("agent_harness: {}\n", message);
-    h.failed = true;
-    prAppStop(h.app);
+    prAppExit(h.app, 1);
 }
 
 // Closes the conversation's page, whose canvases hold textures of the device, then destroys the device and every object
@@ -470,15 +475,16 @@ bool openGpu(Harness& h) {
 // window cleared to the scene's canvas color.
 PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     Harness& h = harnessOf(context);
+    // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(h))
-        return PrAppOutput{};
+        return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     prDrawPresenterWait(h.gpu.presenter);
     prKitSetStudioPalette(h.kit, f->preferences.colorScheme);
     h.conversation.setDisplay(f->display, f->preferences);
     h.conversation.runTasks();
     h.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
-    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f, 4);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(h.ui, &desc, build, &h);
     double next = h.conversation.nextTask();
     if (next > 0)
@@ -524,16 +530,37 @@ void setTimeZone(Harness& h) {
     h.conversation.setTimeZone(zone != kPrTimeZoneMissing ? zone : PrTimeZone(PrTimeZone_UTC));
 }
 
-// Creates the pool, the fonts, the layout tree, the compositor, the UI context and the kit, the font of the
+// Captures the window's next frame through its presenter, or answers with no pixels before it has one.
+void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
+    PrDrawPresenter* presenter = static_cast<Harness*>(context)->gpu.presenter;
+    if (presenter != nullptr)
+        prDrawPresenterRequestCapture(presenter, captured, capturedContext);
+    else
+        captured(capturedContext, PrPixelView{});
+}
+
+// Creates the host, the pool, the fonts, the layout tree, the compositor, the UI context and the kit, the font of the
 // conversation's text, and the window, whose first frame creates the GPU device and the conversation's page. Follows
 // the transcript's file, has the conversation's tasks wake the application and its replies go to the composer's, and
 // shows the first session.
-bool start(void* context, PrApp*) {
+bool start(void* context, PrApp* app) {
     Harness& h = harnessOf(context);
+    h.app = app;
+    h.commands = prCommandRegistryCreate();
+    h.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    h.compress = prCompressCodecSetCreateDefault();
+    PrAppHostDesc hostDesc{
+        .app = app,
+        .name = "agent_harness",
+        .commands = h.commands,
+        .net = h.net,
+        .compress = h.compress,
+    };
+    h.host = prAppHostCreate(&hostDesc);
     h.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     h.fonts = makeFonts();
     if (h.fonts == nullptr) {
-        h.failed = true;
+        prAppExit(h.app, 1);
         return false;
     }
     h.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
@@ -562,11 +589,12 @@ bool start(void* context, PrApp*) {
         .extent = {1440, 900},
         .handler = {.context = &h, .open = open, .frame = frame, .event = event},
     };
-    if (prAppWindowCreate(h.app, &desc, &h.window) != PrStatus_Ok) {
+    if (prAppWindowCreate(app, &desc, &h.window) != PrStatus_Ok) {
         printError("agent_harness: the window could not be created\n");
-        h.failed = true;
+        prAppExit(h.app, 1);
         return false;
     }
+    prAppWindowSetCapture(h.window, capture, &h);
     prUiSetWindow(h.ui, h.window);
     return true;
 }
@@ -575,6 +603,8 @@ bool start(void* context, PrApp*) {
 // conversation is due, or the device became ready. Follows the system's time zone.
 void appEvent(void* context, PrApp*, const PrAppEvent* e) {
     Harness& h = harnessOf(context);
+    if (prAppHostEvent(h.host, e))
+        return;
     if (e->kind == PrAppEventKind_TimeZoneChanged)
         setTimeZone(h);
     if (h.window == nullptr)
@@ -602,6 +632,10 @@ void shutdown(void* context, PrApp*) {
     prTextShaperDestroy(h.shaper);
     prFontSetDestroy(h.fonts);
     prTaskPoolDestroy(h.pool);
+    prAppHostDestroy(h.host);
+    prCompressCodecSetDestroy(h.compress);
+    prNetDestroy(h.net);
+    prCommandRegistryDestroy(h.commands);
 }
 
 // Prints how long the stores took to list, and how long the largest sessions take to read, with what they hold.
@@ -774,12 +808,10 @@ int main(int argc, char** argv) {
     bool rendering = argc > 3 && PrStringView(argv[1]) == "--render";
     if (rendering || (argc > 1 && PrStringView(argv[1]) == "--stats"))
         return runWithoutWindow(h, argc, argv, listing);
-    h.app = prAppCreate(PrAppBackend_Default, nullptr);
-    if (h.app == nullptr) {
+    PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
+    if (app == nullptr) {
         printError("agent_harness: the build has no platform application\n");
         return 1;
     }
-    prAppRun(h.app, PrAppHandler{.context = &h, .start = start, .event = appEvent, .shutdown = shutdown});
-    prAppDestroy(h.app);
-    return h.failed ? 1 : 0;
+    return prAppRun(app, PrAppHandler{.context = &h, .start = start, .event = appEvent, .shutdown = shutdown});
 }

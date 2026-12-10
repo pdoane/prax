@@ -140,7 +140,7 @@ int main() {
         return 0;
     PrAppOptions options{.headless = true};
     c.app = prAppCreate(PrAppBackend_Default, &options);
-    prAppRun(c.app, {
+    return prAppRun(c.app, {
         .context = &c,
         .start = [](void* context, PrApp*) {
             Capturing& c = *static_cast<Capturing*>(context);
@@ -160,6 +160,4 @@ int main() {
             c.browser = nullptr;
         },
     });
-    prAppDestroy(c.app);
-    return 0;
 }

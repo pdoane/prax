@@ -34,16 +34,28 @@ Scribe& scribeOf(void* context) {
     return *static_cast<Scribe*>(context);
 }
 
-// Adds one of Scribe's own commands in `category`, bound to `chord` if it is not empty. An Override binding takes
-// precedence over the view that has focus. A terminal needs that, because it binds every chord that it can send to its
-// program.
-void addCommand(Scribe& s, const char* id, const char* title, const char* chord, PrCommandRunFn run,
-        const char* category = "Scribe", PrAppKeyBindingKind kind = PrAppKeyBindingKind_Normal) {
+// A default binding of a chord to a command, Scribe's own or the application's.
+struct DefaultBinding {
+    const char* chord;
+    const char* command;
+    PrAppKeyBindingKind kind = PrAppKeyBindingKind_Normal;
+};
+
+// Scribe's default bindings. An Override binding takes precedence over the view that has focus. The terminal's commands
+// need that, because a terminal binds every chord that it can send to its program.
+constexpr DefaultBinding kBindings[] = {
+    {"Cmd Shift P", "view.palette"},
+    {"Cmd Q", "app.quit"},
+    {"Ctrl `", "terminal.toggle", PrAppKeyBindingKind_Override},
+    {"Ctrl Shift `", "terminal.new", PrAppKeyBindingKind_Override},
+    {"Ctrl PageDown", "terminal.next", PrAppKeyBindingKind_Override},
+    {"Ctrl PageUp", "terminal.previous", PrAppKeyBindingKind_Override},
+};
+
+// Adds one of Scribe's own commands in `category`.
+void addCommand(Scribe& s, const char* id, const char* title, PrCommandRunFn run, const char* category = "Scribe") {
     PrCommandDesc desc{.id = id, .title = title, .category = category, .run = run, .context = &s};
     prCommandRegistryAdd(s.commands, &desc);
-    PrAppChord parsed{};
-    if (chord[0] != 0 && prAppChordParse(chord, &parsed))
-        prAppKeymapBind(s.keymap, parsed, id, "", kind);
 }
 
 // The terminal that shows in the panel, or null if the panel has no terminals.
@@ -111,8 +123,7 @@ void openTerminalFile(void* context, const PrTerminalFileLink* link) {
 // Adds the commands of the terminal panel.
 void addTerminalCommands(Scribe& s) {
     const char* category = "Terminal";
-    PrAppKeyBindingKind override = PrAppKeyBindingKind_Override;
-    addCommand(s, "terminal.toggle", "Toggle Terminal", "Ctrl `", [](void* c, PrCommandCall*) {
+    addCommand(s, "terminal.toggle", "Toggle Terminal", [](void* c, PrCommandCall*) {
         Scribe& s = scribeOf(c);
         if (s.terminals.isEmpty()) {
             openTerminal(s);
@@ -123,35 +134,35 @@ void addTerminalCommands(Scribe& s) {
             s.terminalShown = true;
             prTerminalFocus(shownTerminal(s));
         }
-    }, category, override);
-    addCommand(s, "terminal.new", "New Terminal", "Ctrl Shift `", [](void* c, PrCommandCall*) {
+    }, category);
+    addCommand(s, "terminal.new", "New Terminal", [](void* c, PrCommandCall*) {
         openTerminal(scribeOf(c));
-    }, category, override);
-    addCommand(s, "terminal.close", "Close Terminal", "", [](void* c, PrCommandCall*) {
+    }, category);
+    addCommand(s, "terminal.close", "Close Terminal", [](void* c, PrCommandCall*) {
         closeTerminal(scribeOf(c));
     }, category);
-    addCommand(s, "terminal.next", "Next Terminal", "Ctrl PageDown", [](void* c, PrCommandCall*) {
+    addCommand(s, "terminal.next", "Next Terminal", [](void* c, PrCommandCall*) {
         cycleTerminal(scribeOf(c), 1);
-    }, category, override);
-    addCommand(s, "terminal.previous", "Previous Terminal", "Ctrl PageUp", [](void* c, PrCommandCall*) {
+    }, category);
+    addCommand(s, "terminal.previous", "Previous Terminal", [](void* c, PrCommandCall*) {
         cycleTerminal(scribeOf(c), -1);
-    }, category, override);
+    }, category);
 
     // Commands of the shell integration, which act on the terminal that shows. While the terminal has focus, its own
     // keys scroll to its prompts.
-    addCommand(s, "terminal.copyCommandOutput", "Copy Last Command Output", "", [](void* c, PrCommandCall*) {
+    addCommand(s, "terminal.copyCommandOutput", "Copy Last Command Output", [](void* c, PrCommandCall*) {
         if (PrTerminal* terminal = shownTerminal(scribeOf(c)))
             prTerminalCopyCommandOutput(terminal);
     }, category);
-    addCommand(s, "terminal.selectCommandOutput", "Select Command Output", "", [](void* c, PrCommandCall*) {
+    addCommand(s, "terminal.selectCommandOutput", "Select Command Output", [](void* c, PrCommandCall*) {
         if (PrTerminal* terminal = shownTerminal(scribeOf(c)))
             prTerminalSelectCommandOutput(terminal);
     }, category);
-    addCommand(s, "terminal.previousPrompt", "Scroll to Previous Prompt", "", [](void* c, PrCommandCall*) {
+    addCommand(s, "terminal.previousPrompt", "Scroll to Previous Prompt", [](void* c, PrCommandCall*) {
         if (PrTerminal* terminal = shownTerminal(scribeOf(c)))
             prTerminalScrollToPrompt(terminal, PrTerminalDirection_Previous);
     }, category);
-    addCommand(s, "terminal.nextPrompt", "Scroll to Next Prompt", "", [](void* c, PrCommandCall*) {
+    addCommand(s, "terminal.nextPrompt", "Scroll to Next Prompt", [](void* c, PrCommandCall*) {
         if (PrTerminal* terminal = shownTerminal(scribeOf(c)))
             prTerminalScrollToPrompt(terminal, PrTerminalDirection_Next);
     }, category);
@@ -354,7 +365,6 @@ String statusLine(Scribe& s) {
 } // namespace
 
 void openEditor(Scribe& s) {
-    s.commands = prCommandRegistryCreate();
     s.keymap = prAppKeymapCreate();
     s.languages = prSyntaxRegistryCreateDefault();
     s.menus = scribeMenus();
@@ -373,14 +383,12 @@ void openEditor(Scribe& s) {
     PrStringView clangdLanguages[] = {"c", "cpp"};
     PrTextEditorServerDesc clangd{.languages = clangdLanguages, .languageCount = 2, .program = "clangd"};
     prTextEditorAddServer(s.editor, &clangd);
-    addCommand(s, "view.palette", "Show All Commands", "Cmd Shift P", [](void* c, PrCommandCall*) {
+    addCommand(s, "view.palette", "Show All Commands", [](void* c, PrCommandCall*) {
         scribeOf(c).paletteRequested = true;
     });
-    addCommand(s, "app.quit", "Quit", "Cmd Q", [](void* c, PrCommandCall*) {
-        if (scribeOf(c).app != nullptr)
-            prAppStop(scribeOf(c).app);
-    });
     addTerminalCommands(s);
+    for (const DefaultBinding& binding : kBindings)
+        prAppKeymapBind(s.keymap, binding.chord, binding.command, "", binding.kind);
 }
 
 bool openDocument(Scribe& s, PrStringView path) {
@@ -478,7 +486,6 @@ void closeEditor(Scribe& s) {
     prProcessLauncherDestroy(s.launcher);
     prSyntaxRegistryDestroy(s.languages);
     prAppKeymapDestroy(s.keymap);
-    prCommandRegistryDestroy(s.commands);
 }
 
 void buildScribe(Scribe& s, PrLayoutNode root, PrVec2 extent) {

@@ -107,6 +107,17 @@ TEST_CASE("a file is written whole, replaced while a mapping of it stays valid, 
     CHECK(!prFileWrite(pathOf("missing/written.txt"), bytesOf("x")));
 }
 
+TEST_CASE("a private file is written whole") {
+    REQUIRE(prFileCreateDirectory(PR_CORE_TEST_DIR));
+    String path = pathOf("private.txt");
+    REQUIRE(prFileWritePrivate(path, bytesOf("secret")));
+    PrBlob* blob = prFileOpen(path);
+    REQUIRE(blob != nullptr);
+    CHECK(contentsOf(prBlobBytes(blob)) == "secret");
+    prBlobRelease(blob);
+    CHECK(prFileRemove(path));
+}
+
 TEST_CASE("a file's info is its kind, its size and when it changed") {
     REQUIRE(prFileCreateDirectory(pathOf("info")));
     String path = pathOf("info/sized.txt");

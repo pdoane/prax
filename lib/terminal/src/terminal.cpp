@@ -2477,7 +2477,7 @@ void prTerminalFrame(PrTerminal* terminal, PrUi* ui, const PrUiPalette* palette,
             terminal->focusAsked = false;
         } else {
             prUiSetFocus(ui, node);
-            prUiRequestFrame(ui);
+            prUiRequestRound(ui, PrUiRoundTiming_NextFrame);
         }
     }
     claimKeys(terminal);

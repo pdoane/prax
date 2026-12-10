@@ -177,16 +177,14 @@ void openTabs(Browser& b) {
 bool openDevice(Browser& b) {
     if (b.device == nullptr) {
         printError("browser: no GPU device to render with\n");
-        b.failed = true;
-        prAppStop(b.app);
+        prAppExit(b.app, 1);
         return false;
     }
     if (!prGpuDeviceIsReady(b.device))
         return false;
     if (prGpuDeviceIsLost(b.device)) {
         printError("browser: no GPU device to render with ({})\n", prStatusName(prGpuDeviceLostStatus(b.device)));
-        b.failed = true;
-        prAppStop(b.app);
+        prAppExit(b.app, 1);
         return false;
     }
     if (b.presenter != nullptr)
@@ -219,8 +217,7 @@ bool openDevice(Browser& b) {
     }
     if (!created) {
         printError("browser: the device cannot render to the window\n");
-        b.failed = true;
-        prAppStop(b.app);
+        prAppExit(b.app, 1);
         return false;
     }
     prUiSetRenderer(b.ui, b.renderer, b.display);
@@ -283,8 +280,9 @@ FrameCauses frameCausesOf(Browser& b, const PrAppFrame& f) {
 // arrives meanwhile therefore stays unshown, and the compositor asks for a frame that shows it.
 PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     Browser& b = *static_cast<Browser*>(context);
+    // Until its device is ready, the window shows nothing of the application.
     if (!openDevice(b))
-        return PrAppOutput{};
+        return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     PrTimePerf waiting = prTimePerfNow();
     prDrawPresenterWait(b.presenter);
@@ -299,7 +297,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     // The figures change before the chrome is built, so that the statistics panel shows them in this frame.
     b.frameCauses = frameCausesOf(b, *f);
     figureStats(b, f->time);
-    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f, 4);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(b.ui, &desc, build, &b);
     float ratio = f->display.pixelRatio;
     b.extent = prAppFrameTargetExtent(f);
@@ -477,58 +475,13 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
     prAppWindowRequestFrame(window);
 }
 
-// Opens the browser's window. The window renders once the device is ready, and its close stops the application.
-bool start(void* context, PrApp* app) {
+// Captures the window's next frame through its presenter, or answers with no pixels before it has one.
+void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
     Browser& b = *static_cast<Browser*>(context);
-    b.app = app;
-    tabsSetLanguages(b, app);
-    tabsSetTimeZone(b, app);
-    PrAppWindowDesc desc{
-        .title = "Prax",
-        .extent = {1280, 860},
-        .handler = {.context = &b, .open = open, .frame = frame, .event = event},
-    };
-    if (prAppWindowCreate(app, &desc, &b.window) != PrStatus_Ok) {
-        printError("browser: the window could not be created\n");
-        b.failed = true;
-        return false;
-    }
-    // The chrome's menus and popups show in separate platform windows when the application runs the Desktop window
-    // model.
-    prUiSetWindow(b.ui, b.window);
-    return true;
-}
-
-// A wake from a tab's thread or from the texture cache asks for a frame, if one asked for it since the last, and
-// records what asked. A change of the user's languages or of the system's time zone goes to the pages.
-void appEvent(void* context, PrApp* app, const PrAppEvent* e) {
-    Browser& b = *static_cast<Browser*>(context);
-    if (e->kind == PrAppEventKind_LocaleChanged)
-        tabsSetLanguages(b, app);
-    if (e->kind == PrAppEventKind_TimeZoneChanged)
-        tabsSetTimeZone(b, app);
-    if (e->kind != PrAppEventKind_Wake || b.window == nullptr)
-        return;
-    FrameCauses causes = b.wanted.exchange(0);
-    if (causes == 0)
-        return;
-    b.asked |= causes;
-    prAppWindowRequestFrame(b.window);
-}
-
-void shutdown(void* context, PrApp*) {
-    Browser& b = *static_cast<Browser*>(context);
-    tabsShutdown(b);
-    // The portals' windows close first, with their presenters.
-    prUiSetWindow(b.ui, nullptr);
-    prUiSetRenderer(b.ui, nullptr, nullptr);
-    prDrawPresenterDestroy(b.presenter);
-    prDrawDisplayDestroy(b.display);
-    // The renderer uses the glyph decoder, and the decoder uses the cache, so they are destroyed in that order.
-    prDrawRendererDestroy(b.renderer);
-    prDrawGlyphDecoderDestroy(b.glyphs);
-    prKitSetTextures(b.kit, nullptr);
-    prTextureCacheDestroy(b.textures);
+    if (b.presenter != nullptr)
+        prDrawPresenterRequestCapture(b.presenter, captured, capturedContext);
+    else
+        captured(capturedContext, PrPixelView{});
 }
 
 } // namespace
@@ -559,8 +512,55 @@ PrAffine2 browserTarget(const Browser& b) {
     return prAffine2Scale(PrVec2{ratio, ratio});
 }
 
-PrAppHandler browserHandler(Browser& b) {
-    return PrAppHandler{.context = &b, .start = start, .event = appEvent, .shutdown = shutdown};
+bool browserOpen(Browser& b, PrApp* app) {
+    b.app = app;
+    tabsSetLanguages(b, app);
+    tabsSetTimeZone(b, app);
+    PrAppWindowDesc desc{
+        .title = "Prax",
+        .extent = {1280, 860},
+        .handler = {.context = &b, .open = open, .frame = frame, .event = event},
+    };
+    if (prAppWindowCreate(app, &desc, &b.window) != PrStatus_Ok) {
+        printError("browser: the window could not be created\n");
+        prAppExit(app, 1);
+        return false;
+    }
+    prAppWindowSetCapture(b.window, capture, &b);
+    // The chrome's menus and popups show in separate platform windows when the application runs the Desktop window
+    // model.
+    prUiSetWindow(b.ui, b.window);
+    return true;
+}
+
+// A wake from a tab's thread or from the texture cache asks for a frame, if one asked for it since the last, and
+// records what asked. A change of the user's languages or of the system's time zone goes to the pages.
+void browserEvent(Browser& b, PrApp* app, const PrAppEvent* e) {
+    if (e->kind == PrAppEventKind_LocaleChanged)
+        tabsSetLanguages(b, app);
+    if (e->kind == PrAppEventKind_TimeZoneChanged)
+        tabsSetTimeZone(b, app);
+    if (e->kind != PrAppEventKind_Wake || b.window == nullptr)
+        return;
+    FrameCauses causes = b.wanted.exchange(0);
+    if (causes == 0)
+        return;
+    b.asked |= causes;
+    prAppWindowRequestFrame(b.window);
+}
+
+void browserClose(Browser& b) {
+    tabsShutdown(b);
+    // The portals' windows close first, with their presenters.
+    prUiSetWindow(b.ui, nullptr);
+    prUiSetRenderer(b.ui, nullptr, nullptr);
+    prDrawPresenterDestroy(b.presenter);
+    prDrawDisplayDestroy(b.display);
+    // The renderer uses the glyph decoder, and the decoder uses the cache, so they are destroyed in that order.
+    prDrawRendererDestroy(b.renderer);
+    prDrawGlyphDecoderDestroy(b.glyphs);
+    prKitSetTextures(b.kit, nullptr);
+    prTextureCacheDestroy(b.textures);
 }
 
 } // namespace browser

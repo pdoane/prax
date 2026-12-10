@@ -15,6 +15,7 @@ target_link_libraries(terminal PRIVATE prax::compress prax::image terminal_app p
 target_link_libraries(terminal PRIVATE prax::font_select)
 target_link_libraries(terminal PRIVATE prax::text_select)
 target_link_libraries(terminal PRIVATE prax::task_select)
+target_link_libraries(terminal PRIVATE prax::app_host prax::command prax::net_select)
 target_link_libraries(terminal PRIVATE prax::compress_builtin prax::image_builtin)
 
 if (PR_DEVELOP)

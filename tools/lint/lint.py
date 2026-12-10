@@ -597,6 +597,20 @@ def check_application_includes(report, path, text):
                        "an application includes %s, of another application" % match.group(1))
 
 
+def check_application_run(report, path, text):
+    """A program's main returns its application's run, `return prAppRun(app, handler);`, and does nothing after it: on
+    some backends, as the web's and UIKit's, the run never returns, so the handler's `start` composes what the
+    application uses and its `shutdown` frees it (pr/app_application.h). A library's own runs, as its tests', are not
+    programs."""
+    relative = os.path.relpath(path, ROOT).replace(os.sep, "/")
+    if relative.startswith("lib/"):
+        return
+    for match in re.finditer(r'\bprAppRun\(', text):
+        if not re.search(r'\breturn\s+$', text[:match.start()]):
+            report.add(path, line_of(text, match.start()), "application-run",
+                       "a program returns its run, as return prAppRun(...), and its shutdown frees what start made")
+
+
 def check_constant_names(report, path, text):
     """Constants take the k prefix, including inside the anonymous namespace. k marks a constant, and pr/Pr/PR_ marks
     the library. In C++ a constant is `constexpr`, so that no work runs before main. A unit test may do that work, and
@@ -2928,6 +2942,7 @@ def check_any_source(path):
         check_literal_views(report, path, text)
         check_container_views(report, path, text)
     check_application_includes(report, path, text)
+    check_application_run(report, path, text)
     if os.path.relpath(path, ROOT).replace(os.sep, "/").startswith("lib/"):
         check_example_includes(report, path, text)
         if not is_test(path):

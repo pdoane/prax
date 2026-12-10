@@ -809,6 +809,7 @@ PrApp* prAppAppKitCreate(const PrAppOptions* options) {
     app->notificationPostFn = appKitNotificationPost;
     app->openUrlFn = appKitOpenUrl;
     app->cancelFn = appKitDataCancel;
+    app->nowFn = [](const PrApp*) { return appKitUptime(); };
     app->quitCancelFn = quitCancel;
     app->dataRetainFn = appKitDataRetain;
     app->dataReleaseFn = appKitDataRelease;

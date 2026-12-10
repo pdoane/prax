@@ -24,6 +24,9 @@ bool prCoreWindowsEnvironmentSetVariable(PrStringView name, PrStringView value);
 // Implements prEnvironmentHostName.
 PrRawString prCoreWindowsEnvironmentHostName(void);
 
+// Implements prEnvironmentProcessId.
+uint32_t prCoreWindowsEnvironmentProcessId(void);
+
 #if defined(__cplusplus)
 }
 #endif

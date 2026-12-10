@@ -1,18 +1,20 @@
 // Alchemy: a studio for generating images with a ComfyUI server, in a window of the platform.
 //
 // main() reads the configuration from the environment and runs the platform's application with the Desktop window
-// model. Its callbacks compose Alchemy's services: the network with HTTP and WebSockets, a task pool that decodes
-// images, and the image and compression codecs. The window draws its own title bar and renders with a GPU device, which
-// the pool creates. It realizes images in a texture cache on the device and shows its menus, tooltips and dialogs in
-// separate platform windows. Each frame applies the server's events and the decoded images to the state before the
-// rounds build the interface.
+// model. Its callbacks compose Alchemy's services: the network with HTTP and WebSockets, the host that serves its
+// commands to automation over that network, a task pool that decodes images, and the image and compression codecs. The
+// window draws its own title bar and renders with a GPU device, which the pool creates. It realizes images in a texture
+// cache on the device and shows its menus, tooltips and dialogs in separate platform windows. Each frame applies the
+// server's events and the decoded images to the state before the rounds build the interface.
 
 #include "pr/app.h"
+#include "pr/app_host.h"
 #include "pr/app_select.h"
 #include "pr/array.h"
 #include "pr/assert.h"
 #include "pr/atomic.h"
 #include "pr/callback.h"
+#include "pr/command.h"
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
 #include "pr/draw_display.h"
@@ -86,6 +88,8 @@ struct Alchemy {
     // The application. `waking` holds the same pointer while the application runs and null otherwise. The network's
     // loop and the task pool read it on their own threads to wake the application when they deliver results.
     PrApp* app = nullptr;
+    PrCommandRegistry* registry = nullptr;      // of the commands, which the host serves
+    PrAppHost* host = nullptr;
     Atomic<PrApp*> waking;      // starts null, as the state is static
     double lastTime = 0;
 
@@ -101,18 +105,6 @@ struct Alchemy {
     PrTextureCache* textures = nullptr;
     Gpu gpu;
     PrKitWindow chrome{};
-    bool failed = false;        // true if the run stopped on a failure
-
-    // A capture for scripts. If $ALCHEMY_CAPTURE names a file, the frame drawn $ALCHEMY_CAPTURE_SECONDS after the start
-    // is read back from the swap chain and written to that file as a PNG, and the application then quits. The readback
-    // works whether or not the window is visible. $ALCHEMY_CAPTURE_COMMANDS lists commands, separated by commas, that
-    // run halfway to the capture to bring up what it shows.
-    String capturePath;         // the file to capture the window into, or empty for none
-    String captureCommands;     // the commands to run before the capture, or empty for none
-    double captureSeconds = 5;
-    double startTime = -1;
-    bool captureRequested = false;
-    Atomic<bool> captured;      // the capture was written, or failed to be, on the device's thread
 };
 
 Alchemy& alchemyOf(void* context) {
@@ -124,29 +116,10 @@ void wake(Alchemy& a) {
         prAppWake(app);
 }
 
-// Writes the captured pixels to the capture's file as a PNG, and wakes the application, whose next frame quits. Called
-// on the device's thread.
-void writeCapture(void* PR_NULLABLE context, PrPixelView rgba) {
-    Alchemy& a = alchemyOf(context);
-    bool written = false;
-    size_t size = 0;
-    if (rgba.data != nullptr &&
-            prImageCodecSetEncode(a.state.codec, "image/png", rgba, nullptr, 0, &size) == PrStatus_Ok) {
-        Array<uint8_t> png(size);
-        written = prImageCodecSetEncode(a.state.codec, "image/png", rgba, png.data(), png.count(), &size) ==
-            PrStatus_Ok && prFileWrite(a.capturePath, PrByteView{png.data(), size});
-    }
-    if (!written)
-        printError("alchemy: could not write {}\n", a.capturePath);
-    a.captured.store(true);
-    wake(a);
-}
-
 // Prints `message` and stops the application with a failure.
 void fail(Alchemy& a, PrStringView message) {
     printError("alchemy: {}\n", message);
-    a.failed = true;
-    prAppStop(a.app);
+    prAppExit(a.app, 1);
 }
 
 // Detaches the texture cache from the device, destroys the presenters of the window and its portals' windows, then
@@ -220,46 +193,15 @@ void build(void* context, PrUi*, const PrUiRound*) {
     buildView(a.kit, parts.content, a.view, *a.commands);
 }
 
-// Runs the capture's commands once half the capture delay has passed. Returns true if the frame at `time` is the first
-// at or after the delay. No input marks that moment, so each frame requests the next one until the capture is
-// requested.
-bool captureDue(Alchemy& a, PrAppWindow* window, double time) {
-    if (a.startTime < 0)
-        a.startTime = time;
-    double elapsed = time - a.startTime;
-    if (!a.captureCommands.isEmpty() && elapsed >= a.captureSeconds / 2) {
-        String commands = move(a.captureCommands);
-        PrStringView rest = commands;
-        for (;;) {
-            size_t end = prStringFindByte(rest, ',');
-            runCommand(*a.commands, prStringSlice(rest, 0, end));
-            if (end == rest.size)
-                break;
-            rest = prStringSlice(rest, end + 1, rest.size - end - 1);
-        }
-    }
-    if (a.capturePath.isEmpty() || a.captureRequested)
-        return false;
-    prAppWindowRequestFrame(window);
-    if (elapsed < a.captureSeconds)
-        return false;
-    a.captureRequested = true;
-    return true;
-}
-
 // Applies what arrived since the last frame to the state before the build reads it, runs the UI's rounds, records the
 // compositor's frame at the display's pixel ratio, and renders it into the window cleared to the scene's canvas color.
-// The frame that a capture takes renders into a texture of the swap chain and shows nothing, and another frame follows
-// it, whether or not the display shows the window, which quits once the capture is written. Each window frame also ends
-// a frame of the texture cache, and an animated image requests a frame for its next picture.
+// Each window frame also ends a frame of the texture cache, and an animated image requests a frame for its next
+// picture.
 PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     Alchemy& a = alchemyOf(context);
-    if (a.captured.load()) {
-        prAppStop(a.app);
-        return PrAppOutput{};
-    }
+    // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(a))
-        return PrAppOutput{};
+        return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     prDrawPresenterWait(a.gpu.presenter);
     prTextureCacheSetTime(a.textures, f->time);
@@ -269,16 +211,13 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     imageCachePump(a.state.images);
     applyDimensions(a.state);
     noteVisit(a.state);
-    bool capturing = captureDue(a, window, f->time);
     prKitSetStudioPalette(a.kit, f->preferences.colorScheme);
     a.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_Custom);
-    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f, 4);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(a.ui, &desc, build, &a);
     float ratio = f->display.pixelRatio;
     prDrawListClear(a.list);
     PrColor16 canvas = prLayoutCompositorPlay(a.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), a.list);
-    if (capturing)
-        prDrawPresenterRequestCapture(a.gpu.presenter, writeCapture, &a);
     PrDrawPresentDesc present{
         .list = a.list,
         .extent = prAppFrameTargetExtent(f),
@@ -286,8 +225,6 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
         .display = f->display.color,
     };
     prDrawPresenterPresent(a.gpu.presenter, &present);
-    if (capturing)
-        prAppWindowRequestUnpacedFrame(window);
     // Ends the cache's frame. The trim may evict a texture that no frame drew since the previous trim and that nothing
     // else holds.
     prTextureCacheTrim(a.textures);
@@ -314,18 +251,37 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
     prAppWindowRequestFrame(window);
 }
 
-// Creates the state's services, the texture cache on the services' pool, the system's fonts, the layout tree, the
-// compositor, the UI context and the kit, and the window, whose first frame creates the GPU device. The context shows
-// its portals in separate windows. Connects to the server once the window opens.
-bool start(void* context, PrApp*) {
+// Captures the window's next frame through its presenter, or answers with no pixels before it has one.
+void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
     Alchemy& a = alchemyOf(context);
+    if (a.gpu.presenter != nullptr)
+        prDrawPresenterRequestCapture(a.gpu.presenter, captured, capturedContext);
+    else
+        captured(capturedContext, PrPixelView{});
+}
+
+// Creates the state's services and the host on the network, the texture cache on the services' pool, the system's
+// fonts, the layout tree, the compositor, the UI context and the kit, and the window, whose first frame creates the GPU
+// device. The context shows its portals in separate windows. Connects to the server once the window opens.
+bool start(void* context, PrApp* app) {
+    Alchemy& a = alchemyOf(context);
+    a.app = app;
     a.net = prNetCreate(PrNetBackend_Default);
+    a.state.compress = prCompressCodecSetCreateDefault();
+    a.registry = prCommandRegistryCreate();
+    PrAppHostDesc hostDesc{
+        .app = app,
+        .name = "alchemy",
+        .commands = a.registry,
+        .net = a.net,
+        .compress = a.state.compress,
+    };
+    a.host = prAppHostCreate(&hostDesc);
     a.tls = prTlsCreate(PrTlsBackend_Default, a.net);
     PrHttpDesc httpDesc{.net = a.net, .tls = a.tls};
     a.http = prHttpCreate(PrHttpBackend_Default, &httpDesc);
     PrWebSocketNetworkDesc socketDesc{.net = a.net, .tls = a.tls};
     a.websockets = prWebSocketNetworkCreate(PrWebSocketNetworkBackend_Default, &socketDesc);
-    a.state.compress = prCompressCodecSetCreateDefault();
     a.state.codec = prImageCodecSetCreateDefault(a.state.compress);
     a.state.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 4);
     a.state.images = imageCacheCreate(a.state.pool, a.state.codec, [&a] { wake(a); });
@@ -366,17 +322,18 @@ bool start(void* context, PrApp*) {
         .decoration = PrAppWindowDecoration_Custom,
         .handler = {.context = &a, .open = open, .frame = frame, .event = event},
     };
-    if (prAppWindowCreate(a.app, &desc, &a.window) != PrStatus_Ok) {
+    if (prAppWindowCreate(app, &desc, &a.window) != PrStatus_Ok) {
         printError("alchemy: the window could not be created\n");
-        a.failed = true;
+        prAppExit(app, 1);
         return false;
     }
+    prAppWindowSetCapture(a.window, capture, &a);
     prUiSetWindow(a.ui, a.window);
     a.waking.store(a.app);
     a.shell.app = a.app;
     a.shell.window = a.window;
     a.shell.ui = a.ui;
-    a.commands = commandsCreate(&a.shell);
+    a.commands = commandsCreate(&a.shell, a.registry);
     connectServer(a.state);
     return true;
 }
@@ -385,6 +342,8 @@ bool start(void* context, PrApp*) {
 // texture cache's arrival callback send.
 void appEvent(void* context, PrApp*, const PrAppEvent* e) {
     Alchemy& a = alchemyOf(context);
+    if (prAppHostEvent(a.host, e))
+        return;
     if (e->kind == PrAppEventKind_Wake && a.window != nullptr)
         prAppWindowRequestFrame(a.window);
 }
@@ -409,6 +368,7 @@ void shutdown(void* context, PrApp*) {
     };
     prNetPostBlocking(a.net, PR_SCOPED_CALLBACK(destroyOnLoop));
     prTlsDestroy(a.tls);
+    prAppHostDestroy(a.host);
     prNetDestroy(a.net);
     imageCacheDestroy(a.state.images);
     stateReset(a.state);
@@ -426,6 +386,7 @@ void shutdown(void* context, PrApp*) {
     prCompressCodecSetDestroy(a.state.compress);
     viewReset(a.view);
     commandsDestroy(a.commands);
+    prCommandRegistryDestroy(a.registry);
 }
 
 } // namespace
@@ -436,20 +397,13 @@ int main() {
     String server = String::adopt(prEnvironmentVariable("ALCHEMY_SERVER"));
     if (!server.isEmpty())
         a.state.server = move(server);
-    a.capturePath = String::adopt(prEnvironmentVariable("ALCHEMY_CAPTURE"));
-    a.captureCommands = String::adopt(prEnvironmentVariable("ALCHEMY_CAPTURE_COMMANDS"));
-    String seconds = String::adopt(prEnvironmentVariable("ALCHEMY_CAPTURE_SECONDS"));
-    prF64ParsePrefix(seconds, &a.captureSeconds);
-    // Alchemy asks for Desktop windows, so that its menus, tooltips and dialogs show in windows of their own. A capture
-    // asks for Single, so that the captured window shows what its commands open.
+    // Alchemy asks for Desktop windows, so that its menus, tooltips and dialogs show in windows of their own.
     PrAppOptions options = prAppOptionsDefault();
-    options.windowModel = a.capturePath.isEmpty() ? PrAppWindowModel_Desktop : PrAppWindowModel_Single;
-    a.app = prAppCreate(PrAppBackend_Default, &options);
-    if (a.app == nullptr) {
+    options.windowModel = PrAppWindowModel_Desktop;
+    PrApp* app = prAppCreate(PrAppBackend_Default, &options);
+    if (app == nullptr) {
         printError("alchemy: the build has no platform application\n");
         return 1;
     }
-    prAppRun(a.app, PrAppHandler{.context = &a, .start = start, .event = appEvent, .shutdown = shutdown});
-    prAppDestroy(a.app);
-    return a.failed ? 1 : 0;
+    return prAppRun(app, PrAppHandler{.context = &a, .start = start, .event = appEvent, .shutdown = shutdown});
 }

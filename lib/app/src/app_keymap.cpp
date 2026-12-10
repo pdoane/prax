@@ -187,24 +187,28 @@ void prAppKeymapDestroy(PrAppKeymap* PR_NULLABLE keymap) {
     prMemoryFree(keymap);
 }
 
-void prAppKeymapBind(PrAppKeymap* keymap, PrAppChord chord, PrStringView commandId, PrStringView context,
+bool prAppKeymapBind(PrAppKeymap* keymap, PrStringView chord, PrStringView commandId, PrStringView context,
         PrAppKeyBindingKind kind) {
-    PR_ASSERT(chord.key != PrAppKey_Unknown && commandId.size != 0);
+    PR_ASSERT(commandId.size != 0);
+    PrAppChord parsed{};
+    if (!prAppChordParse(chord, &parsed))
+        return false;
     for (uint32_t i = 0; i < keymap->bindings.count; ++i) {
         Binding* binding = keymap->bindings.data[i];
-        if (binding->chord.key == chord.key && binding->chord.modifiers == chord.modifiers &&
+        if (binding->chord.key == parsed.key && binding->chord.modifiers == parsed.modifiers &&
                 prRawStringView(&binding->context) == context) {
             prRawStringReplace(&binding->commandId, commandId);
             binding->kind = kind;
-            return;
+            return true;
         }
     }
     Binding* binding = allocZeroed<Binding>();
-    binding->chord = chord;
+    binding->chord = parsed;
     binding->commandId = prRawStringCopy(commandId);
     binding->context = prRawStringCopy(context);
     binding->kind = kind;
     keymap->bindings.push(binding);
+    return true;
 }
 
 uint32_t prAppKeymapCount(const PrAppKeymap* keymap) {

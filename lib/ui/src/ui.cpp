@@ -28,6 +28,13 @@ constexpr uint32_t kUiNone = 0xffffffffu;
 // The pointer buttons the context tracks.
 constexpr uint32_t kUiButtons = 8;
 
+// The rounds that a frame runs at most to resolve the user's input, unless the application sets its own limit.
+constexpr uint32_t kUiRoundLimit = 4;
+
+// The rounds that a frame that drains runs at most. A build that asks for rounds without end stops here, and what it
+// left waits for the next frame.
+constexpr uint32_t kUiDrainRounds = 256;
+
 // The maximum number of nodes that a hit test returns to the router, topmost first. It is enough to pass every
 // transparent node over a point.
 constexpr uint32_t kUiHitCapacity = 64;
@@ -462,7 +469,12 @@ struct Ui {
     bool building;
     RawArray<UiDeferred> deferred;  // the calls that the round's build deferred, in the order deferred
     bool roundDisables;             // the round has disabled a node, so its nodes resolve disabled through parents
-    bool frameRequested;
+    bool frameRequested;            // a frame is asked for (prUiRequestFrame)
+    bool roundRequested;            // the round's build asked for a round in this frame (prUiRequestRound)
+    bool laterRound;                // a build asked for a round in the next frame
+    uint32_t roundLimit;            // prUiSetRoundLimit
+    bool scrolling;                 // a smooth scroll moves with the frames' time
+    bool unsettled;                 // the last frame's rounds ran out before its input and rounds were resolved
     bool tweening;
     uint32_t resetRound;            // the first round that may keep a subtree, after a change that every build reads
 
@@ -2847,8 +2859,10 @@ PrAppOutput outputOf(const Ui* ui) {
     double frameTime = fade != 0 && (ui->frameTime == 0 || fade < ui->frameTime) ? fade : ui->frameTime;
     return PrAppOutput{
         .cursor = ui->cursor,
-        .wantsFrame = ui->frameRequested || ui->tweening || ui->repeating || ui->nextActivations.count != 0 ||
-            ui->queue.count != 0 || prLayoutCompositorWantsFrame(ui->compositor),
+        .wantsFrame = ui->frameRequested || ui->laterRound || ui->scrolling || ui->unsettled || ui->tweening ||
+            ui->repeating || ui->nextActivations.count != 0 || ui->queue.count != 0 ||
+            prLayoutCompositorWantsFrame(ui->compositor),
+        .settling = ui->laterRound || ui->unsettled || ui->nextActivations.count != 0 || ui->queue.count != 0,
         .hasTextInput = ui->hasTextInput,
         .textInputKind = ui->textInputKind,
         .textInput = ui->textInput,
@@ -2948,8 +2962,17 @@ void portalWindowEvent(void* context, PrAppWindow*, const PrAppEvent* event) {
     prAppWindowRequestFrame(p->ui->window);
 }
 
-// Opens a window for the portal against `parent`, the window of the viewport that the portal floats from. Returns null
-// if the platform opens none.
+// Captures the portal window's next frame through its presenter, or answers with no pixels before it has one.
+void capturePortalWindow(void* PR_NULLABLE context, PrAppCapturedFn captured, void* PR_NULLABLE capturedContext) {
+    UiPortalWindow* p = static_cast<UiPortalWindow*>(context);
+    if (p->presenter != nullptr)
+        prDrawPresenterRequestCapture(p->presenter, captured, capturedContext);
+    else
+        captured(capturedContext, PrPixelView{});
+}
+
+// Opens a window for the portal against `parent`, the window of the viewport that the portal floats from. Its frames
+// are captured through its presenter. Returns null if the platform opens none.
 UiPortalWindow* PR_NULLABLE openPortalWindow(Ui* ui, const UiPortal& s, PrAppWindow* parent) {
     UiPortalWindow* p = allocZeroed<UiPortalWindow>();
     *p = UiPortalWindow{
@@ -2981,6 +3004,7 @@ UiPortalWindow* PR_NULLABLE openPortalWindow(Ui* ui, const UiPortal& s, PrAppWin
         prMemoryFree(p);
         return nullptr;
     }
+    prAppWindowSetCapture(p->window, capturePortalWindow, p);
     ui->portalWindows.push(p);
     return p;
 }
@@ -3085,6 +3109,7 @@ PrUi* prUiCreate(const PrUiDesc* desc) {
     PrUi* ui = allocZeroed<PrUi>();
     ui->tree = desc->tree;
     ui->compositor = desc->compositor;
+    ui->roundLimit = desc->roundLimit != 0 ? desc->roundLimit : kUiRoundLimit;
     ui->display = prAppDisplayDefault();
     ui->cursor = PrAppCursor_Arrow;
     ui->epoch = 1;
@@ -3098,6 +3123,10 @@ PrUi* prUiCreate(const PrUiDesc* desc) {
     ui->scroller = prLayoutScrollerCreate(&host);
     ui->scrollbar.node = kPrLayoutNodeNone;
     return ui;
+}
+
+void prUiSetRoundLimit(PrUi* ui, uint32_t limit) {
+    ui->roundLimit = limit != 0 ? limit : kUiRoundLimit;
 }
 
 void prUiDestroy(PrUi* PR_NULLABLE ui) {
@@ -3217,12 +3246,12 @@ void prUiPaste(PrUi* ui, PrLayoutNode control) {
     prAppDataReadText(prAppWindowApp(ui->window), kPrAppDataSourceClipboard, pasteRead, ui);
 }
 
-PrUiFrameDesc prUiFrameDescFromAppFrame(const PrAppFrame* frame, uint32_t maxRounds) {
+PrUiFrameDesc prUiFrameDescFromAppFrame(const PrAppFrame* frame) {
     return PrUiFrameDesc{
         .time = frame->time,
         .delta = frame->delta,
         .extent = frame->extent,
-        .maxRounds = maxRounds,
+        .drain = frame->drain,
         .display = frame->display,
         .preferences = frame->preferences,
     };
@@ -3250,19 +3279,22 @@ uint32_t prUiFrame(PrUi* ui, const PrUiFrameDesc* desc, PrUiBuildFn build, void*
     ui->portalExtent = work.x > 0 && work.y > 0 ? work : desc->extent;
     if (prLayoutTreeTargetPixelRatio(ui->tree) != desc->display.pixelRatio)
         prLayoutTreeSetTargetPixelRatio(ui->tree, desc->display.pixelRatio);
-    uint32_t limit = desc->maxRounds != 0 ? desc->maxRounds : 1;
+    uint32_t limit = desc->drain ? kUiDrainRounds : ui->roundLimit;
     ui->frameRequested = false;
+    // The rounds that the last frame left to this one run in its first round, which every frame has.
+    ui->laterRound = false;
     ui->frameTime = 0;
     ui->repeating = false;
     ui->hasTextInput = false;
     // The smooth scrolls move to where they are at the frame's time, before the frame's rounds read the offsets, and a
     // frame follows while any runs.
-    if (prLayoutScrollerRunning(ui->scroller) && prLayoutScrollerStep(ui->scroller, desc->time * 1000, nullptr, nullptr))
-        ui->frameRequested = true;
+    ui->scrolling = prLayoutScrollerRunning(ui->scroller) &&
+        prLayoutScrollerStep(ui->scroller, desc->time * 1000, nullptr, nullptr);
     uint32_t rounds = 0;
     bool settle = false;
     PrLayoutVec extent = prLayoutVecFromPx(desc->extent);
     do {
+        ui->roundRequested = false;
         beginRound(ui, rounds, desc);
         routeQueue(ui);
         // The hover and focus chains reflect the pointer and focus as the round's input left them.
@@ -3289,9 +3321,15 @@ uint32_t prUiFrame(PrUi* ui, const PrUiFrameDesc* desc, PrUiBuildFn build, void*
             ++ui->epoch;
         }
         ui->built = ui->roundId;
-        settle = ui->transitioned || remeasured(ui);
+        settle = ui->transitioned || remeasured(ui) || ui->roundRequested || ui->nextActivations.count != 0;
+        // A frame that drains runs the rounds for the next frame now.
+        if (desc->drain && ui->laterRound) {
+            settle = true;
+            ui->laterRound = false;
+        }
         ++rounds;
     } while (rounds < limit && (ui->consumed < ui->queue.count || settle));
+    ui->unsettled = settle || ui->consumed < ui->queue.count;
     buildTitleBarRegions(ui);
     compactQueue(ui);
     commit(ui);
@@ -3323,6 +3361,13 @@ PrAppUserPreferences prUiUserPreferences(const PrUi* ui) {
 
 void prUiRequestFrame(PrUi* ui) {
     ui->frameRequested = true;
+}
+
+void prUiRequestRound(PrUi* ui, PrUiRoundTiming timing) {
+    if (ui->building && timing == PrUiRoundTiming_ThisFrame)
+        ui->roundRequested = true;
+    else
+        ui->laterRound = true;
 }
 
 void prUiRequestMotion(PrUi* ui, PrLayoutNode node) {
@@ -3632,8 +3677,9 @@ bool prUiActivated(const PrUi* ui, PrLayoutNode node) {
 }
 
 void prUiActivate(PrUi* ui, PrLayoutNode node) {
+    // A build's activation resolves in the frame's next round, and another's in the next frame.
     ui->nextActivations.push(node);
-    ui->frameRequested = true;
+    ui->frameRequested = ui->frameRequested || !ui->building;
     touchNode(ui, node, ui->roundId + 1, ui->building);
 }
 
