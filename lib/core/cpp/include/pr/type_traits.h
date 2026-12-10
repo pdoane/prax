@@ -15,9 +15,22 @@ namespace pr {
 template <typename T>
 inline constexpr bool isTriviallyCopyable = __is_trivially_copyable(T);
 
-// True if destroying a `T` runs no code.
+// True if destroying a `T` runs no code. GCC before 16 has no __is_trivially_destructible, only
+// __has_trivial_destructor, which libstdc++ builds std::is_trivially_destructible on and which agrees with it for every
+// type that can be destroyed. MSVC has no __has_builtin, so GCC alone asks it.
+#if defined(__GNUC__) && !defined(__clang__)
+#if !__has_builtin(__is_trivially_destructible)
+#define PR_HAS_TRIVIAL_DESTRUCTOR_ONLY
+#endif
+#endif
+#ifdef PR_HAS_TRIVIAL_DESTRUCTOR_ONLY
+template <typename T>
+inline constexpr bool isTriviallyDestructible = __has_trivial_destructor(T);
+#undef PR_HAS_TRIVIAL_DESTRUCTOR_ONLY
+#else
 template <typename T>
 inline constexpr bool isTriviallyDestructible = __is_trivially_destructible(T);
+#endif
 
 // True if making a `T` with no arguments runs no code, so that a value-initialized `T` is zeroed bytes.
 template <typename T>
