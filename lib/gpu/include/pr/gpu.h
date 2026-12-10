@@ -1152,8 +1152,11 @@ PrGpuGraphicsPipelineDesc prGpuGraphicsPipelineDescDefault(const PrGpuShaderLibr
 
 // Creates a pipeline for draws, or for dispatches of the compute entry point `compute` of `library`. Returns NotFound
 // if the library has no entry point by a name that the description gives, WrongType if an entry point is of the wrong
-// stage, and NotSupported for a state that the device does not have, such as more views than it draws, or for an entry
-// point that reaches resources by handle on a device without PrGpuFeatureFlag_Bindless. On failure, `*out` is zero.
+// stage, and NotSupported for a state that the device does not have, such as more views than it draws, for an entry
+// point that reaches resources by handle on a device without PrGpuFeatureFlag_Bindless, or for a vertex shader that may
+// store to a buffer or a texture on a device that stores only from the fragment and compute stages, as some mobile GPUs
+// do on Vulkan. A vertex shader reads buffers as ByteAddressBuffers, which every device runs. On failure, `*out` is
+// zero.
 PrStatus prGpuPipelineCreateGraphics(PrGpuDevice* device, const PrGpuGraphicsPipelineDesc* desc, PrGpuPipeline* out);
 PrStatus prGpuPipelineCreateCompute(PrGpuDevice* device, const PrGpuShaderLibrary* library, PrStringView compute,
     PrStringView name, PrGpuPipeline* out);

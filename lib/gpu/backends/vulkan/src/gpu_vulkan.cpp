@@ -50,7 +50,6 @@ void require(VulkanFeatures& features) {
     core.drawIndirectFirstInstance = VK_TRUE;
     core.depthBiasClamp = VK_TRUE;
     core.fragmentStoresAndAtomics = VK_TRUE;
-    core.vertexPipelineStoresAndAtomics = VK_TRUE;
     core.shaderStorageImageReadWithoutFormat = VK_TRUE;
     core.shaderStorageImageWriteWithoutFormat = VK_TRUE;
     features.vulkan11.shaderDrawParameters = VK_TRUE;
@@ -81,6 +80,9 @@ void optional(VulkanFeatures& features) {
     VkPhysicalDeviceFeatures& core = features.features.features;
     core.fillModeNonSolid = VK_TRUE;
     core.dualSrcBlend = VK_TRUE;
+    // Some mobile GPUs, such as Mali-G1-Ultra, store only from the fragment and compute stages. A vertex shader that
+    // may store is refused on them (vulkanSpirvStoresFromVertex).
+    core.vertexPipelineStoresAndAtomics = VK_TRUE;
     core.textureCompressionBC = VK_TRUE;
     core.textureCompressionETC2 = VK_TRUE;
     core.textureCompressionASTC_LDR = VK_TRUE;
