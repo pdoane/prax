@@ -57,9 +57,10 @@ typedef struct PrSurfaceSessionDesc {
     void* PR_NULLABLE native;
 
     // The distances in meters from the viewer to the near and the far planes of the views' projections, which the
-    // compositor also reprojects the frame's depth with.
-    float near;
-    float far;
+    // compositor also reprojects the frame's depth with. Not named near and far: Windows' headers define those two
+    // words away (minwindef.h), which would empty these declarations in any file that includes windows.h first.
+    float nearDistance;
+    float farDistance;
 } PrSurfaceSessionDesc;
 
 // Whether a session shows frames.

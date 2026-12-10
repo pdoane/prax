@@ -50,7 +50,7 @@ const PrBackendInterface* prSurfaceSessionSelectInterface(void) {
 PrStatus prSurfaceSessionCreate(PrSurfaceSessionBackend backend, const PrSurfaceSessionDesc* desc,
         PrSurfaceSession* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
-    PR_ASSERT(desc->near > 0 && desc->far > desc->near);
+    PR_ASSERT(desc->nearDistance > 0 && desc->farDistance > desc->nearDistance);
     if (backend == PrSurfaceSessionBackend_Default) {
         uint32_t environment = 0;
         PrStatus chosen = prBackendFromEnvironment(&kInterface, &environment, nullptr);
