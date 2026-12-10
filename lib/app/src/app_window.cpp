@@ -331,5 +331,6 @@ PrAppOutput prAppOutputMerge(PrAppOutput first, PrAppOutput second, bool pointer
         .titleBarRegions = first.titleBarRegionCount != 0 ? first.titleBarRegions : second.titleBarRegions,
         .titleBarRegionCount = first.titleBarRegionCount != 0 ? first.titleBarRegionCount : second.titleBarRegionCount,
         .dropOperation = pointerInSecond ? second.dropOperation : first.dropOperation,
+        .touchPans = pointerInSecond ? second.touchPans : first.touchPans,
     };
 }

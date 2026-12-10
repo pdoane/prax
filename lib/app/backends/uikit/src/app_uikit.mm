@@ -497,6 +497,7 @@ void deliverFrame(PrAppWindow* window, const PrAppFrame& frame) {
     }
     [object.view setEditing:editing kind:output.textInputKind];
     object.view.cursor = output.cursor;
+    object.view.touchPans = output.touchPans;
     object.dropOperation = output.dropOperation;
     if (output.wantsFrame)
         [object requestFrame];

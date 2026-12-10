@@ -432,6 +432,12 @@ void prUiSetCursor(PrUi* ui, PrLayoutNode node, PrAppCursor cursor);
 // (PrAppOutput::textInputKind).
 void prUiSetTextInput(PrUi* ui, PrRect caret, PrAppTextInputKind kind);
 
+// Sets whether a direct touch's drag in the context's window pans the content under it (PrAppOutput::touchPans), as a
+// page in a browser does: the drag arrives as Scroll events that the scroll containers take, with the system's coast
+// after it. Off at first, so that a touch's drag is its pointer's alone. While the context holds a scrollbar's thumb or
+// arms a payload drag, a new drag does not pan.
+void prUiSetTouchPans(PrUi* ui, bool pans);
+
 // Marks `node` as a part of the window's custom title bar in the current round (PrAppWindowDecoration_Custom). Its
 // bounds in the latest layout become a title bar region of the output. The controls within a Drag node, the nodes that
 // are pressable or focusable, become Client regions after it, so that they take the user's presses. Call during a
