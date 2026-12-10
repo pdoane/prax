@@ -1168,7 +1168,7 @@ void domControlDestroy(PrDomElement* element) {
     if (DomControl* control = state->control) {
         if (control->form != nullptr)
             removeFromForm(control->form, element);
-        prTextEditHistoryDestroy(control->history);
+        prUndoHistoryDestroy(control->history);
         prTextEditViewDestroy(control->view);
         prTextEditBufferDestroy(control->text);
         prRawStringReset(&control->defaultOverride);

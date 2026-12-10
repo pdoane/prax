@@ -5,7 +5,7 @@ pr_library(text_edit INCLUDE include
     src/text_edit_layout.cpp
     src/text_edit_motion.cpp
 )
-target_link_libraries(pr_text_edit PUBLIC prax::app prax::core prax::layout prax::text
+target_link_libraries(pr_text_edit PUBLIC prax::app prax::core prax::layout prax::text prax::undo
     PRIVATE prax::core_cpp prax::locale prax::unicode)
 
 if (PR_DEVELOP)

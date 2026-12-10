@@ -502,9 +502,9 @@ void sectionInputs(PrKit* kit, PrLayoutNode parent, GalleryState& state) {
             acted = acted || chosen[i];
         }
         if (undo && view != nullptr)
-            prTextEditHistoryUndo(inputs.styledHistory, view);
+            prUndoHistoryUndo(inputs.styledHistory, view);
         if (redo && view != nullptr)
-            prTextEditHistoryRedo(inputs.styledHistory, view);
+            prUndoHistoryRedo(inputs.styledHistory, view);
         if (acted)
             prUiSetFocus(kit->ui, area);
     }
@@ -626,9 +626,9 @@ void sectionInputs(PrKit* kit, PrLayoutNode parent, GalleryState& state) {
         prKitToggle(kit, enabled, {.value = &undo.values.enabled}, {});
 
         PrLayoutNode readout = specimenRow(kit, panel, kPrKitSpace8, false);
-        const char* const labels[] = {"BEGIN", "CHANGE", "COMMIT", "STATES", "AT"};
-        const uint32_t counts[] = {undo.begins, undo.changes, undo.commits, undo.history.count(), undo.cursor};
-        for (uint32_t i = 0; i < 5; ++i) {
+        const char* const labels[] = {"BEGIN", "CHANGE", "COMMIT", "STEPS"};
+        const uint32_t counts[] = {undo.begins, undo.changes, undo.commits, undo.steps};
+        for (uint32_t i = 0; i < 4; ++i) {
             PrKitBoxStyle column{.gap = kPrKitSpace1};
             PrLayoutNode box = prKitBox(kit, readout, {}, column);
             char value[16];
@@ -641,7 +641,7 @@ void sectionInputs(PrKit* kit, PrLayoutNode parent, GalleryState& state) {
         bool redoing = prKitActivated(kit, prKitButton(kit, readout, redoButton, {}));
         if (undoing || redoing)
             undoStep(undo, redoing);
-        fillLabel(kit, readout, "a scrub across many frames is one state, and an edit after an undo forks",
+        fillLabel(kit, readout, "a scrub across many frames is one step, and an edit after an undo forks",
             kBodySecondary);
     }
     {

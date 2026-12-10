@@ -301,8 +301,10 @@ bool editControl(PrDomElement* element, uint32_t start, uint32_t end, PrStringVi
     uint32_t size = uint32_t(domControlText(control).size);
     bool applied = false;
     if (proceed && start <= size && end <= size) {
-        if (control->history == nullptr)
-            control->history = prTextEditHistoryCreate(control->text);
+        if (control->history == nullptr) {
+            control->history = prUndoHistoryCreate();
+            prTextEditBufferSetHistory(control->text, control->history);
+        }
         PrTextEditChange change{.start = start, .end = end, .text = prRawStringView(&data)};
         applied = prTextEditViewApply(control->view, &change, 1, origin, merge);
         control->dirtyValue = true;
@@ -511,15 +513,15 @@ bool htmlTextControlUndo(PrDomElement* element, bool redo) {
         inputType = "historyRedo";
     if (control->history == nullptr)
         return false;
-    if (redo ? !prTextEditHistoryCanRedo(control->history) : !prTextEditHistoryCanUndo(control->history))
+    if (redo ? !prUndoHistoryCanRedo(control->history) : !prUndoHistoryCanUndo(control->history))
         return false;
     if (!fireInput(element, "beforeinput", PrStringView{}, inputType, false, true))
         return false;
     bool applied = false;
     if (redo)
-        applied = prTextEditHistoryRedo(control->history, control->view);
+        applied = prUndoHistoryRedo(control->history, control->view);
     else
-        applied = prTextEditHistoryUndo(control->history, control->view);
+        applied = prUndoHistoryUndo(control->history, control->view);
     if (applied) {
         domNotifyStatesChanged(element);
         fireInput(element, "input", PrStringView{}, inputType, false, false);

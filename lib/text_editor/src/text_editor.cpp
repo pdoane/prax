@@ -78,7 +78,7 @@ struct TextEditorDocument {
     uint64_t savedVersion;          // the version of the text that the file holds
     PrRawString mediaType;          // the media type of the text, whose language is `language`
     PrTextEditBuffer* buffer;
-    PrTextEditHistory* history;
+    PrUndoHistory* history;
     PrTextView* view;
 
     const PrSyntaxLanguage* PR_NULLABLE language;
@@ -1416,19 +1416,19 @@ void registerCommands(TextEditor* e) {
     }, e, needsDocument);
     addCommand(e, "edit.undo", "Undo", "Cmd Z", [](void* c, PrCommandCall*) {
         TextEditorDocument* document = editorOf(c).shown;
-        if (document != nullptr && prTextEditHistoryUndo(document->history, prTextViewEdit(document->view)))
+        if (document != nullptr && prUndoHistoryUndo(document->history, prTextViewEdit(document->view)))
             prTextViewReveal(document->view);
     }, e, [](void* c) -> PrCommandStateFlags {
         TextEditorDocument* document = editorOf(c).shown;
-        return document != nullptr && prTextEditHistoryCanUndo(document->history) ? 0 : PrCommandStateFlag_Disabled;
+        return document != nullptr && prUndoHistoryCanUndo(document->history) ? 0 : PrCommandStateFlag_Disabled;
     });
     addCommand(e, "edit.redo", "Redo", "Cmd Shift Z", [](void* c, PrCommandCall*) {
         TextEditorDocument* document = editorOf(c).shown;
-        if (document != nullptr && prTextEditHistoryRedo(document->history, prTextViewEdit(document->view)))
+        if (document != nullptr && prUndoHistoryRedo(document->history, prTextViewEdit(document->view)))
             prTextViewReveal(document->view);
     }, e, [](void* c) -> PrCommandStateFlags {
         TextEditorDocument* document = editorOf(c).shown;
-        return document != nullptr && prTextEditHistoryCanRedo(document->history) ? 0 : PrCommandStateFlag_Disabled;
+        return document != nullptr && prUndoHistoryCanRedo(document->history) ? 0 : PrCommandStateFlag_Disabled;
     });
     addCommand(e, "edit.copy", "Copy", "Cmd C", [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
@@ -2159,7 +2159,7 @@ void freeDocument(TextEditorDocument* document) {
     prBlobRelease(document->file);
     prSyntaxTreeDestroy(document->syntax);
     prTextViewDestroy(document->view);
-    prTextEditHistoryDestroy(document->history);
+    prUndoHistoryDestroy(document->history);
     prTextEditBufferDestroy(document->buffer);
     prRawStringReset(&document->path);
     prRawStringReset(&document->mediaType);
@@ -2524,7 +2524,8 @@ PrStatus prTextEditorDocumentCreate(PrTextEditor* editor, const PrTextEditorDocu
     document->readOnly = desc->readOnly;
     if (desc->readOnly)
         prTextEditBufferSetPropose(document->buffer, refuseEdits, nullptr);
-    document->history = prTextEditHistoryCreate(document->buffer);
+    document->history = prUndoHistoryCreate();
+    prTextEditBufferSetHistory(document->buffer, document->history);
     document->view = prTextViewCreate(document->buffer);
     document->savedVersion = prTextEditBufferVersion(document->buffer);
     document->spansVersion = UINT64_MAX;
@@ -2614,7 +2615,7 @@ PrTextView* prTextEditorDocumentView(const PrTextEditorDocument* document) {
     return document->view;
 }
 
-PrTextEditHistory* prTextEditorDocumentHistory(const PrTextEditorDocument* document) {
+PrUndoHistory* prTextEditorDocumentHistory(const PrTextEditorDocument* document) {
     return document->history;
 }
 

@@ -124,16 +124,17 @@ struct UndoSnapshot {
     bool enabled = true;
 };
 
-// The undo history that the edit sink records. A gesture copies the values that it opens on and commits one state if it
-// changed them. An edit after an undo drops the states after it.
+// The undo history that the edit sink records in (pr/undo.h). A gesture copies the values that it opens on, and its
+// commit records one step from them to the values that it left, if it changed them. An edit after an undo drops the
+// steps that would redo.
 struct UndoState {
     UndoSnapshot values;
     UndoSnapshot opened;
-    Array<UndoSnapshot> history;  // oldest first
-    uint32_t cursor = 0;          // the state that `values` is
+    PrUndoHistory* history = nullptr;
     uint32_t begins = 0;
     uint32_t changes = 0;
     uint32_t commits = 0;
+    uint32_t steps = 0;                 // the steps that commits recorded
     bool wrote = false;                 // the open gesture changed `values`
 };
 
@@ -148,7 +149,7 @@ struct InputsState {
     String prose;
     String snippet;
     PrTextEditBuffer* styled = nullptr;     // the text of the styled area, whose styles index kStyledLooks
-    PrTextEditHistory* styledHistory = nullptr;
+    PrUndoHistory* styledHistory = nullptr;
     Array<String> commands;      // submitted lines, oldest first
     float uv[2] = {0.5f, 0.5f};
     float position[3] = {1.234f, 0.0f, -4.5f};
@@ -425,15 +426,15 @@ bool commandMatches(const CommandItem& item, PrStringView query);
 // Begins an edit gesture, copying the values it opens on.
 void undoBegin(UndoState& undo);
 
-// Commits a gesture that changed the values, dropping the states after an undo.
+// Commits a gesture, recording a step if it changed the values.
 void undoCommit(UndoState& undo);
 
-// Return true if there is a state to undo to, or to redo to.
+// Return true if there is a step to undo, or to redo.
 bool undoAvailable(const UndoState& undo);
 bool redoAvailable(const UndoState& undo);
 
-// Steps the history one state back, or forward if `forward` is true, and writes that state to the values. Returns false
-// if there is no state to step to.
+// Undoes the last step, or redoes it if `forward` is true, which writes the values that it restores. Returns false if
+// there is no step to take.
 bool undoStep(UndoState& undo, bool forward);
 
 // Returns the node of `key`, or null.

@@ -31,8 +31,8 @@ struct DomControl {
     // The text of a text control, created when the control first holds a value. It holds an input's value in the value
     // mode. It holds a textarea's raw value if the textarea is dirty, and otherwise follows the child text content.
     PrTextEditBuffer* PR_NULLABLE text;
-    PrTextEditView* PR_NULLABLE view;       // holds the selection in `text`, as bytes (html/#textFieldSelection)
-    PrTextEditHistory* PR_NULLABLE history; // the user's edits, from the first of them
+    PrTextEditView* PR_NULLABLE view;   // holds the selection in `text`, as bytes (html/#textFieldSelection)
+    PrUndoHistory* PR_NULLABLE history; // the user's edits, from the first of them
 
     // The text that an input method is composing, which the next update replaces. Empty if none is.
     uint32_t markStart;

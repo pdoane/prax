@@ -536,7 +536,8 @@ TEST_CASE("text that the caller changes during an edit replaces the text being e
 TEST_CASE("a field over the caller's buffer edits it, and the caller's other edits carry the caret") {
     KitFixture f;
     PrTextEditBuffer* buffer = prTextEditBufferCreate("abc");
-    PrTextEditHistory* history = prTextEditHistoryCreate(buffer);
+    PrUndoHistory* history = prUndoHistoryCreate();
+    prTextEditBufferSetHistory(buffer, history);
     PrLayoutNode field = kPrLayoutNodeNone;
     bool reported = false;
     f.build = [&](PrLayoutNode root) {
@@ -563,8 +564,8 @@ TEST_CASE("a field over the caller's buffer edits it, and the caller's other edi
     // The history of the buffer belongs to its owner, and it records what the field did.
     PrTextEditChange more{.start = 6, .end = 6, .text = "e"};
     prTextEditBufferApply(buffer, &more, 1, PrTextEditOrigin_Local);
-    CHECK(prTextEditHistoryCanUndo(history));
-    prTextEditHistoryDestroy(history);
+    CHECK(prUndoHistoryCanUndo(history));
+    prUndoHistoryDestroy(history);
     f.frame();
     prTextEditBufferDestroy(buffer);
 }

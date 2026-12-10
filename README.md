@@ -27,7 +27,7 @@ The libraries, by area. The first comment of each library's `CMakeLists.txt` say
 
 | area | libraries |
 | --- | --- |
-| Foundation | `core`, `task`, `cache`, `storage`, `webidl`, `command` |
+| Foundation | `core`, `task`, `cache`, `storage`, `webidl`, `command`, `undo` |
 | System | `app`, `app_host`, `gpu`, `audio`, `media`, `process` |
 | Networking | `net`, `tls`, `http`, `websocket`, `fetch`, `xhr`, `url`, `mime`, `mcp` |
 | Data | `json`, `xml`, `compress`, `image`, `color`, `geom`, `charset`, `locale`, `unicode`, `html_entity` |
@@ -53,7 +53,7 @@ Coming soon:
 - **Audio and video.** Audio devices and the Web Audio API, synthesis, recording an application to video, reading
   video and audio files.
 - **Accessibility.** The semantics of a UI and of a document (roles, names, states, focus and actions).
-- **Applications.** Undo, and a semantic tree of each window for automation and accessibility.
+- **Applications.** A semantic tree of each window, for automation and accessibility.
 
 ## Usage
 

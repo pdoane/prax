@@ -219,13 +219,15 @@ int main(int argc, char** argv) {
             report("type with style runs", harnessMeasure([&] { typeAtCaret(&w); }));
             prTextEditBufferSetStyle(w.buffer, 0, w.size, 0);
 
-            PrTextEditHistory* history = prTextEditHistoryCreate(w.buffer);
+            PrUndoHistory* history = prUndoHistoryCreate();
+
+            prTextEditBufferSetHistory(w.buffer, history);
             report("type and undo", harnessMeasure([&] {
                 prTextEditViewInsert(w.view, "x", PrTextEditOrigin_Local, PrTextEditMerge_None);
-                prTextEditHistoryUndo(history, w.view);
-                prTextEditHistoryClear(history);
+                prUndoHistoryUndo(history, w.view);
+                prUndoHistoryClear(history);
             }));
-            prTextEditHistoryDestroy(history);
+            prUndoHistoryDestroy(history);
 
             report("open", harnessMeasure([&] { prTextEditBufferDestroy(prTextEditBufferCreate(document)); }));
         }
