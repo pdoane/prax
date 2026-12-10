@@ -9,8 +9,8 @@ macOS: for a platform's devices, which only builds, or for its simulator, whose 
 of these cross-compiled builds has a Debug form beside it, which keeps the assertions.
 
 Each build has a lean form, in a directory of its own, for a machine that only tests, as ./dev.sh ci and CI's runners
-do: PR_LEAN, which builds the tests and fetches only what they read (cmake/lean.cmake). It compiles through ccache where
-ccache is installed.
+do: PR_LEAN, which builds the tests, the examples and the apps, and fetches only what the tests read
+(cmake/lean.cmake). It compiles through ccache where ccache is installed.
 """
 
 import json
