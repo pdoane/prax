@@ -18,3 +18,9 @@ endif()
 
 # The session selector, which only programs link.
 pr_select(surface INCLUDE select/include SOURCES select/src/surface_select.cpp)
+
+if (PR_DEVELOP)
+    pr_module_tests(surface
+        tests/test_surface.cpp
+    )
+endif()
