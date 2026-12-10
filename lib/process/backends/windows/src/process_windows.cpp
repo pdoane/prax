@@ -649,8 +649,8 @@ PrStatus launcherEnd(PrProcessLauncher*, uint32_t id) {
     HANDLE process = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
     if (process == nullptr)
         return GetLastError() == ERROR_ACCESS_DENIED ? PrStatus_NotAllowed : PrStatus_NotFound;
-    // A process that has exited, but whose handle another program still holds, is gone. TerminateProcess fails on
-    // one with access denied, so the exit code is checked after a failure too, as the process may exit in between.
+    // A process that has exited, but whose handle another program still holds, is gone. TerminateProcess fails on one
+    // with access denied, so the exit code is checked after a failure too, as the process may exit in between.
     DWORD code = 0;
     PrStatus status = PrStatus_NotFound;
     if (!GetExitCodeProcess(process, &code) || code == STILL_ACTIVE) {
