@@ -232,14 +232,22 @@ PrStatus createInstance(VulkanDevice* d, bool validation) {
     available.resize(count);
     d->vk.EnumerateInstanceExtensionProperties(nullptr, &count, available.data);
     RawArray<const char*> extensions;
-    const char* surface = vulkanSurfaceExtension();
-    if (surface != nullptr && hasExtension(available, VK_KHR_SURFACE_EXTENSION_NAME) &&
-            hasExtension(available, surface)) {
-        extensions.push(VK_KHR_SURFACE_EXTENSION_NAME);
-        extensions.push(surface);
+    const char* const* platform = nullptr;
+    uint32_t platformCount = vulkanSurfaceExtensions(&platform);
+    d->surfaces = false;
+    if (hasExtension(available, VK_KHR_SURFACE_EXTENSION_NAME)) {
+        for (uint32_t i = 0; i < platformCount; ++i) {
+            if (hasExtension(available, platform[i])) {
+                extensions.push(platform[i]);
+                d->surfaces = true;
+            }
+        }
     }
-    if (hasExtension(available, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME))
-        extensions.push(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+    if (d->surfaces) {
+        extensions.push(VK_KHR_SURFACE_EXTENSION_NAME);
+        if (hasExtension(available, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME))
+            extensions.push(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+    }
     bool debugUtils = hasExtension(available, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     if (debugUtils)
         extensions.push(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
@@ -363,7 +371,9 @@ PrStatus pickAdapter(VulkanDevice* d, int32_t index) {
 PrStatus createDevice(VulkanDevice* d) {
     d->queueFamily = queueFamilyOf(d, d->physical);
     Adapter adapter = adapterOf(d, d->physical);
-    VulkanExtensionFlags extensions = kRequiredExtensions | (kOptionalExtensions & adapter.extensions);
+    VulkanExtensionFlags extensions = kRequiredExtensions;
+    if (d->surfaces)
+        extensions |= kOptionalExtensions & adapter.extensions;
     VulkanFeatures& enabled = d->enabled;
     optional(enabled);
     vulkanFeaturesKeep(enabled, adapter.features);
@@ -628,6 +638,7 @@ PrStatus initialize(GpuSharedDevice* device) {
     PrStatus status = PrStatus_Ok;
     if (o.instance != nullptr) {
         d->instance = static_cast<VkInstance>(o.instance);
+        d->surfaces = true;
         loadInstance(d);
     } else {
         status = createInstance(d, o.validation);

@@ -525,6 +525,7 @@ struct VulkanDevice : GpuSharedDevice {
     char adapter[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
     VkPhysicalDeviceLimits limits;
     VkPhysicalDeviceMemoryProperties memoryProperties;
+    bool surfaces;                  // the instance has VK_KHR_surface, so the device may present to a surface
 
     // The extensions and features that the device was created with, by the backend or the application. Memory and
     // buffers have device addresses where it has bufferDeviceAddress.
