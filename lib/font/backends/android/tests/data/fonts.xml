@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    A fonts.xml in the form of Android's, over fonts of Prax's test data. The tests copy it to etc/fonts.xml of a tree
+    of their own, and its fonts to the tree's fonts. TestCJK.ttc is a collection that the tests make of three faces of
+    NotoSansCJKkr-Regular-subset.otf, which read as Test CJK JP, Noto Sans CJK KR and Test Serif CJK KR.
+-->
+<familyset version="23">
+    <!-- first family is default -->
+    <family name="sans-serif">
+        <font weight="400" style="normal">Arimo-Regular.ttf</font>
+        <font weight="400" style="italic">Arimo-Italic.ttf</font>
+    </family>
+    <alias name="arial" to="sans-serif" />
+    <alias name="helvetica" to="arial" />
+
+    <family name="serif">
+        <font weight="400" style="normal" postScriptName="Tinos-Regular">Tinos-Regular.ttf
+            <axis tag="wght" stylevalue="400" />
+        </font>
+        <font weight="700" style="normal">Tinos-Bold.ttf</font>
+        <font weight="400" style="italic">
+            Tinos-Italic.ttf
+        </font>
+    </family>
+    <alias name="serif-bold" to="serif" weight="700" />
+    <alias name="times" to="serif" />
+
+    <family name="monospace">
+        <font weight="400" style="normal">Cousine-Regular.ttf</font>
+    </family>
+
+    <!-- A family whose files the system lacks, which Android leaves out. -->
+    <family name="missing-files">
+        <font weight="400" style="normal">NotInstalled.ttf</font>
+    </family>
+
+    <!-- fallback fonts -->
+    <family lang="und-Zsye" ignore="true">
+        <font weight="400" style="normal">Ahem.ttf</font>
+    </family>
+    <family lang="ja">
+        <font weight="400" style="normal" index="0">TestCJK.ttc</font>
+    </family>
+    <family lang="ko">
+        <font weight="400" style="normal" index="1">TestCJK.ttc</font>
+        <font weight="400" style="normal" index="2" fallbackFor="serif">TestCJK.ttc</font>
+    </family>
+    <family lang="und-Zsye">
+        <font weight="400" style="normal">TwemojiSmileySbix.ttf</font>
+    </family>
+</familyset>
