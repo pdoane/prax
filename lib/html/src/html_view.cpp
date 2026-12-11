@@ -256,7 +256,10 @@ PrCssPresentation* PR_NULLABLE frameRender(HtmlView* v, const ViewFrame& frame) 
 }
 
 // Finds the iframes' browsing contexts in the window and in their own windows, and keeps the view's state for those
-// that it already knew. Drops what the compositor held for those that are gone.
+// that it already knew. A browsing context that replaced another in an iframe, as a navigation of the iframe does,
+// takes the slot's extent as its viewport. Drops what the compositor held for the slots that are gone. A browsing
+// context is destroyed in a task (reapDiscarded), so the frames are found again as the view is entered from the agent's
+// tasks, and hold no context that is gone while the view runs.
 void findFrames(HtmlView* v) {
     RawArray<ViewFrame> last = v->frames;
     v->frames = {};
@@ -269,8 +272,15 @@ void findFrames(HtmlView* v) {
             htmlPageFollowFrameScheme(v->frames.data[at].page, v->found.data[i]);
             ViewFrame frame{v->found.data[i], embed, kFrameExtent, false};
             for (uint32_t k = 0; k < last.count; ++k) {
-                if (last.data[k].embed == embed)
+                if (last.data[k].embed != embed)
+                    continue;
+                if (last.data[k].page == frame.page) {
                     frame = last.data[k];
+                } else {
+                    frame.extent = last.data[k].extent;
+                    prHtmlPageSetViewport(frame.page, frame.extent);
+                    v->changed = true;
+                }
             }
             v->frames.push(frame);
         }
@@ -2156,6 +2166,7 @@ void applyPost(void* PR_NULLABLE context) {
             case ViewPostKind_Event:
                 prAppEventSetText(&post->event,
                     PrStringView{reinterpret_cast<const char*>(post + 1), prAppEventText(&post->event).size});
+                findFrames(post->inbox->state);
                 handleEvent(post->inbox->state, &post->event, post->flags);
                 break;
             case ViewPostKind_Frame:
@@ -2553,6 +2564,7 @@ void prHtmlViewSetUserPreferences(PrHtmlView* view, const PrAppUserPreferences* 
 
 PrHtmlViewUpdate prHtmlViewUpdate(PrHtmlView* view) {
     PrHtmlViewUpdate update{.extent = view->extent};
+    findFrames(view);
     // The caret's blink is a change of what the view shows, and so is a selection that a script set.
     if (view->caretDocument != nullptr && view->caretCollapsed && caretBlinksOn(view) != view->caretShown)
         view->changed = true;
@@ -2851,6 +2863,7 @@ PrAppOutput prHtmlViewOutput(const PrHtmlView* view) {
 }
 
 PrHtmlViewEventResult prHtmlViewEvent(PrHtmlView* view, const PrAppEvent* event) {
+    findFrames(view);
     // The compositor scrolls from where the documents scrolled themselves, by the keys and wheels that the view
     // scrolled, and by their scripts.
     if (event->kind == PrAppEventKind_Scroll)

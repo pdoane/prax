@@ -3432,6 +3432,35 @@ TEST_CASE("an iframe shows its document in its slot, laid out in a viewport of i
     CHECK(redAt(painted, 10, 30) == 0);
 }
 
+TEST_CASE("a frame whose browsing context an iframe replaces shows the new one, in the same slot") {
+    Viewed page("<style>body { margin: 0 } iframe { display: block; border: 0; width: 40px; height: 20px }</style>"
+        "<iframe id=f srcdoc=\"<style>html { background: rgb(255, 0, 0) }</style>\"></iframe>");
+    for (uint32_t i = 0; i < 4; ++i) {
+        prHtmlViewUpdate(page.view);
+        prHtmlViewWait(page.view);
+    }
+    // The new document takes a browsing context of its own in the iframe, and a task destroys the old one, which the
+    // view's next updates must not read.
+    prDomElementSetAttribute(page.byId("f"), "srcdoc", "<style>html { background: rgb(0, 0, 255) }</style>");
+    while (page.runNextTask()) {
+    }
+    PrAppEvent scroll{.kind = PrAppEventKind_Scroll};
+    prHtmlViewEvent(page.view, &scroll);
+    for (uint32_t i = 0; i < 4; ++i) {
+        prHtmlViewUpdate(page.view);
+        prHtmlViewWait(page.view);
+    }
+    prHtmlViewUpdate(page.view);
+    // The new document is laid out in the iframe's content box.
+    PrHtmlWindow* inner = prHtmlElementContentWindow(
+        prHtmlElementQuery(prDomNodeAsEventTarget(prDomElementAsNode(page.byId("f")))));
+    REQUIRE(inner != nullptr);
+    CHECK(prHtmlWindowInnerWidth(inner) == 40);
+    prLayoutCompositorFrame(page.compositor);
+    REQUIRE(!page.pixels.isEmpty());
+    CHECK(redAt(page.pixels, 10, 10) == 0);
+}
+
 TEST_CASE("an iframe's document is laid out in its iframe's content box before its parent is shown, and keeps a scroll") {
     Viewed page("<style>body { margin: 0 } iframe { display: block; border: 0; width: 40px; height: 20px }</style>"
         "<iframe id=f srcdoc=\"<style>body { margin: 0 } div { height: 30px }</style><div></div>"
