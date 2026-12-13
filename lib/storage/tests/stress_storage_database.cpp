@@ -9,8 +9,6 @@
 #include "pr/integer.h"
 #include "pr/map.h"
 #include "pr/mem.h"
-#include "pr/process.h"
-#include "pr/process_select.h"
 #include "pr/random.h"
 #include "pr/sort.h"
 #include "pr/storage_database.h"
@@ -27,6 +25,11 @@
 #include "tools/harness/stress.h"
 
 #include "tools/harness/test.h"
+
+#if defined(PR_STORAGE_WORKER)
+#include "pr/process.h"
+#include "pr/process_select.h"
+#endif
 
 namespace pr_impl {
 
