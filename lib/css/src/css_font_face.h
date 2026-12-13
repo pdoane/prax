@@ -156,6 +156,13 @@ PrStatus cssFontFaceSetMatch(const PrCssFontFaceSet* set, PrStringView font, Raw
 // whether or not the set's object has been created.
 void cssDocumentFontFaces(const PrDomDocument* document, RawArray<PrCssFontFace* PR_NONNULL>* out);
 
+// Appends the CSS-connected faces of the sheets of a tree, whose style is `style`, to `out`, in order.
+void cssTreeFontFaces(const CssRoot* style, RawArray<PrCssFontFace* PR_NONNULL>* out);
+
+// Returns the family that the font-family descriptor of an @font-face block names, unquoted, or the null string if it
+// names none.
+PrRawString cssFontFaceBlockFamily(const CssDeclarationBlock* block);
+
 // Returns the font of the face's first source that is not cached as failed, if the document has decoded that source, so
 // that the face can be set at once. Returns null if the face is not unloaded, or if that source is not decoded.
 const PrFont* PR_NULLABLE cssFontFaceCachedFont(const PrCssFontFace* face, PrDomDocument* document);
@@ -173,6 +180,10 @@ void cssFontsSourceChanged(PrDomDocument* document);
 // its style sheets or rules change, which may be during a rendering update. The set switches to loaded at the next
 // cssFontsReadinessChanged, which fires the set's events.
 void cssFontsSourceSynced(PrDomDocument* document, const RawArray<PrCssFontFace* PR_NONNULL>& faces);
+
+// Called when a face that the document's text uses outside its set starts loading, which leaves the set pending on the
+// environment (css-font-loading-3/#fontfaceset-pending-on-the-environment). A loaded set switches to loading.
+void cssFontsEnvironmentLoading(PrDomDocument* document);
 
 // Called when the document's readiness changes, which determines whether its set is pending on the environment
 // (css-font-loading-3/#fontfaceset-pending-on-the-environment).

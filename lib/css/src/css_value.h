@@ -51,6 +51,10 @@ enum {
     // Tokens: set if they hold an arbitrary substitution function (css-values-5/#arbitrary-substitution).
     CssValueAuxFlag_Substitutes = 1 << 1,
 
+    // Tokens: set if they hold a `&` delim token, which in a selector is the nesting selector
+    // (css-nesting-1/#nest-selector).
+    CssValueAuxFlag_Nests = 1 << 2,
+
     // String of a <font-family-name>: set if the name reads back the same when written as identifiers. Such a name
     // serializes as identifiers (css-fonts-4/#font-family-name-syntax).
     CssValueAuxFlag_FamilyIdents = 1 << 0,
@@ -125,6 +129,7 @@ struct CssValueNode {
             uint32_t start;     // the first token of the match, including whitespace before it
             uint32_t count;
         } tokens;               // Production
+        const PrDomNode* tree;  // TreeScoped: the root of the shadow tree that declares the value
     };
 };
 
@@ -311,6 +316,16 @@ inline CssValueRun cssValueSubtree(CssValueRun run, uint32_t index) {
     return CssValueRun{run.values + index, run.values[index].next, run.text};
 }
 
+// Returns the computed value `run` of a property whose names are tree-scoped references without the tree that it
+// carries (PrCssValueKind_TreeScoped), and writes that tree's root to `tree`: a shadow root, or null for the document's
+// tree.
+inline CssValueRun cssValueTreeScoped(CssValueRun run, const PrDomNode* PR_NULLABLE* PR_NULLABLE tree) {
+    bool scoped = run.count != 0 && run.values[0].kind == PrCssValueKind_TreeScoped;
+    if (tree != nullptr)
+        *tree = scoped ? run.values[0].tree : nullptr;
+    return scoped ? CssValueRun{run.values + 1, run.count - 1, run.text} : run;
+}
+
 // Writes the index of the first value of each argument of the function at `at` of the run, which commas separate, to
 // `starts`, up to `capacity` of them. Returns the number of arguments.
 inline uint32_t cssValueArguments(CssValueRun run, uint32_t at, uint32_t* starts, uint32_t capacity) {
@@ -460,6 +475,15 @@ uint32_t cssValuePoolAdd(CssValuePool* pool, CssValueNode value);
 
 // Copies a run and the text that it references onto the end of the pool. Returns the span of the copy.
 CssValueSpan cssValuePoolAddRun(CssValuePool* pool, CssValueRun run);
+
+// Returns true if a value of `property` may name what a tree defines, a tree-scoped reference
+// (css-shadow-1/#shadow-names), whose computed value then depends on the tree of the declaration that gives it.
+bool cssPropertyTakesTreeScoped(PrCssProperty property);
+
+// Makes the values of the pool from `start` on, a computed value of `property` that a declaration in the shadow tree
+// whose root is `tree` gives, a TreeScoped value of that tree, if `property` takes tree-scoped references and the value
+// names one (css-shadow-1/#shadow-names): an animation's keyframes, or a counter style. Returns true if it does.
+bool cssValuePoolScopeTree(CssValuePool* pool, uint32_t start, PrCssProperty property, const PrDomNode* tree);
 
 // Copies a span of the pool, and the text that it references, onto the end of the pool.
 CssValueSpan cssValuePoolRepeat(CssValuePool* pool, CssValueSpan span);

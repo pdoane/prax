@@ -210,28 +210,16 @@ PrRawString descriptorValue(const Handle* handle, PrCssDescriptor descriptor) {
     return serialized([&](PrTextBuffer* out) { cssSerializeDeclarationValue(out, &rule->style, declaration); });
 }
 
-// Returns the selectors of an @scope rule's scoping root, or of its limit, or the null string if the rule has none. The
-// prelude is a <scope-boundaries>: the root's selectors in parentheses if written, then `to` and the limit's selectors
-// in parentheses if written. The rule's selectors are the root's, then the limit's (cssCompilePreludeSelectors).
+// Returns the selectors of an @scope rule's scoping root, or of its limit, or the null string if the rule has none
+// (cssScopeBoundaries).
 PrRawString scopeSelectors(const PrCssScopeRule* rule, bool limit) {
     const CssRuleData* data = dataOf(rule);
-    CssValueRun run = cssValueListRun(&data->prelude);
-    uint32_t counts[2] = {0, 0};    // number of selectors of the root and of the limit
-    bool written[2] = {false, false};
-    bool past = false;              // true once past the `to`
-    for (uint32_t i = 0; i < run.count; ++i) {
-        const CssValueNode* value = &run.values[i];
-        past = past || cssValueIsKeyword(value, PrCssKeyword_To);
-        written[past] = written[past] || cssValueIsLiteral(value, '(');
-        if (cssIsComplexSelectorNode(value)) {
-            ++counts[past];
-            i += value->next - 1;
-        }
-    }
-    if (!written[limit] || data->selectors == nullptr)
+    CssScopeBoundaries boundaries = cssScopeBoundaries(data);
+    uint32_t count = limit ? boundaries.end : boundaries.start;
+    if (count == 0 || data->selectors == nullptr)
         return prRawStringNull();
     return serialized([&](PrTextBuffer* out) {
-        cssSerializeSelectorRange(out, data->selectors, limit ? counts[0] : 0, counts[limit]);
+        cssSerializeSelectorRange(out, data->selectors, boundaries.first + (limit ? boundaries.start : 0), count);
     });
 }
 
@@ -1036,15 +1024,22 @@ PrRawString prCssImportRuleLayerName(const PrCssImportRule* rule) {
 }
 
 PrRawString prCssImportRuleSupportsText(const PrCssImportRule* rule) {
-    // cssom-1/#dom-cssimportrule-supportstext: the contents of supports(), or the null string if the data has none. All
-    // the selectors that the data holds belong to the condition.
+    // cssom-1/#dom-cssimportrule-supportstext: the contents of supports(), or the null string if the data has none. The
+    // condition's selectors follow those of a scope() before it.
     const CssRuleData* data = dataOf(rule);
     CssValueRun run = cssValueListRun(&data->prelude);
     uint32_t condition = findProduction(run, CssValueDef_SupportsImportCondition);
     if (condition == run.count)
         return prRawStringNull();
+    uint32_t first = 0;
+    for (uint32_t i = 0; i < condition; ++i) {
+        if (cssIsComplexSelectorNode(&run.values[i])) {
+            ++first;
+            i += run.values[i].next - 1;
+        }
+    }
     return serialized([&](PrTextBuffer* out) {
-        cssSerializePreludeValues(out, cssValueChildren(run, condition + 1), false, data->selectors, 0);
+        cssSerializePreludeValues(out, cssValueChildren(run, condition + 1), false, data->selectors, first);
     });
 }
 

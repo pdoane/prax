@@ -60,6 +60,7 @@ struct Compiler {
     const CssSelectorContext* context;
     CssSelectorPool* pool;
     bool nesting;       // true if the complex selector being compiled holds an `&`
+    bool scope;         // true if the complex selector being compiled holds a :scope
 
     // True while the selectors being compiled are the argument of :is(), :where() or :not(), whose subjects the default
     // namespace does not restrict (selectors-4/#matches).
@@ -269,6 +270,7 @@ void compilePseudoClass(Compiler* c, uint32_t node, CssSimpleSelector* out) {
     out->kind = CssSimpleKind_PseudoClass;
     out->pseudoClass = pseudo;
     out->argument = kCssSelectorNone;
+    c->scope = c->scope || pseudo == CssPseudoClass_Scope;
     if (!bitsetTest(kCssPseudoClassFunction, pseudo))
         return;
 
@@ -443,6 +445,13 @@ bool writesType(const Compiler* c, uint32_t first, uint32_t end) {
     return false;
 }
 
+// Numbers the simple selectors of a compound just compiled in the order written (CssSimpleSelector::written), before
+// planning sorts them.
+void numberWritten(CssSelectorPool* pool, const CssCompoundSelector& compound) {
+    for (uint32_t i = 0; i < compound.simpleCount; ++i)
+        pool->simple.data[compound.simple + i].written = i;
+}
+
 // Compiles one compound unit: a <compound-selector>, or a <complex-selector-unit> with the pseudo-elements after its
 // compound. `subject` says whether it is the subject's compound.
 void compileCompound(Compiler* c, uint32_t node, uint32_t slot, bool subject) {
@@ -470,6 +479,7 @@ void compileCompound(Compiler* c, uint32_t node, uint32_t slot, bool subject) {
         c->pool->simple.data[at++] = universal;
     }
     fillSimple(c, first, end, &at);
+    numberWritten(c->pool, c->pool->compounds.data[slot]);
 }
 
 // Compiles a <combinator>: its first literal, and for a reference combinator, the attribute that it names.
@@ -499,19 +509,24 @@ bool isUnit(const CssValueNode* value) {
 // Compiles one complex selector into the reserved `slot`. `top` means a selector of the list being parsed rather than
 // of an argument. A nested rule's selectors are relative only in that list.
 void compileComplex(Compiler* c, uint32_t node, uint32_t slot, bool top) {
-    // An item of a forgiving list that is not a selector.
+    // An item of a forgiving list that is not a selector. An `&` in it still counts as the `&` that a nested selector
+    // holds, which keeps the selector from being relative to an implied one (css-nesting-1/#nesting).
     if (nodeAt(c, node)->kind == PrCssValueKind_Tokens) {
+        PrStringView text = cssValuePoolText(c->tree, nodeAt(c, node));
         CssComplexSelector invalid = {};
         invalid.compound = c->pool->compounds.count;
         invalid.pseudoElement = CssPseudoElement_None;
-        invalid.flags = CssComplexFlag_Invalid;
-        invalid.text = addName(c->pool, cssValuePoolText(c->tree, nodeAt(c, node)));
+        bool nests = (nodeAt(c, node)->aux & CssValueAuxFlag_Nests) != 0;
+        invalid.flags = CssComplexFlag_Invalid | (nests ? CssComplexFlag_Nesting : 0);
+        invalid.text = addName(c->pool, text);
         c->pool->complex.data[slot] = invalid;
         return;
     }
 
     bool outer = c->nesting;
+    bool outerScope = c->scope;
     c->nesting = false;
+    c->scope = false;
 
     // A relative selector is a leading combinator and a complex selector.
     uint32_t reference = kCssSelectorNone;
@@ -580,10 +595,11 @@ void compileComplex(Compiler* c, uint32_t node, uint32_t slot, bool top) {
         complex.flags |= CssComplexFlag_Relative;
 
     // css-nesting-1/#nesting: a nested rule's selector is relative to an implied `&`, unless it contains one and does
-    // not start with a combinator. Directly inside @scope, the implied selector is :scope
-    // (css-nesting-1/#nesting-at-scope).
+    // not start with a combinator. A scoped rule's selector is relative to an implied :scope, unless it contains `&` or
+    // :scope and does not start with a combinator (css-cascade-6/#scoped-rules).
     CssSelectorNesting nesting = c->context->nesting;
-    if (top && nesting != CssSelectorNesting_None && (leading != CssCombinator_None || !c->nesting)) {
+    bool anchored = c->nesting || (nesting == CssSelectorNesting_Scope && c->scope);
+    if (top && nesting != CssSelectorNesting_None && (leading != CssCombinator_None || !anchored)) {
         complex.flags |= CssComplexFlag_Relative;
         CssCompoundSelector* leftmost = &c->pool->compounds.data[complex.compound + units - 1];
         if (leftmost->combinator == CssCombinator_None)
@@ -600,6 +616,7 @@ void compileComplex(Compiler* c, uint32_t node, uint32_t slot, bool top) {
 
     c->pool->complex.data[slot] = complex;
     c->nesting = outer || c->nesting;
+    c->scope = outerScope || c->scope;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -679,16 +696,16 @@ uint32_t orderOf(const CssSelectorPool* pool, const CssSimpleSelector* simple) {
     return costOf(simple) + (readsStructure(pool, simple) ? Cost_Count : 0);
 }
 
-// Numbers the compound's simple selectors in written order. The selectors before any pseudo-element are sorted stably
-// by their test order, and the range of the selectors that read structure is recorded. The rest apply to the
-// pseudo-element and keep their position.
+// Sorts the compound's simple selectors before any pseudo-element stably by their test order, and records the range of
+// the selectors that read structure. The rest apply to the pseudo-element and keep their position. Each keeps its
+// position as written (CssSimpleSelector::written), so a compound that is planned again, as one that cssSelectorsNest
+// copies is, keeps it too.
 void orderCompound(CssSelectorPool* pool, CssCompoundSelector* compound) {
     CssSimpleSelector* simple = pool->simple.data + compound->simple;
     uint32_t tested = 0;
     bool ordered = true;
     uint32_t placed = 0;
     for (uint32_t i = 0; i < compound->simpleCount; ++i) {
-        simple[i].written = i;
         if (tested == i && simple[i].kind != CssSimpleKind_PseudoElement) {
             ordered = ordered && (i == 0 || orderOf(pool, &simple[i - 1]) <= orderOf(pool, &simple[i]));
             placed += readsStructure(pool, &simple[i]) ? 1 : 0;
@@ -806,6 +823,21 @@ PrCssSelectors* hold(CssSelectorPool* pool, CssSelectorList list) {
         out->readsHost = simple.kind == CssSimpleKind_PseudoClass &&
             (simple.pseudoClass == CssPseudoClass_Host || simple.pseudoClass == CssPseudoClass_HostFn ||
                 simple.pseudoClass == CssPseudoClass_HostContextFn);
+    }
+    out->readsScope = false;
+    CssComplexFlags implied = CssComplexFlag_ImpliedNesting | CssComplexFlag_ImpliedScope;
+    for (uint32_t i = 0; i < pool->complex.count && !out->readsScope; ++i)
+        out->readsScope = (pool->complex.data[i].flags & implied) != 0;
+    for (uint32_t i = 0; i < pool->simple.count && !out->readsScope; ++i) {
+        const CssSimpleSelector& simple = pool->simple.data[i];
+        out->readsScope = simple.kind == CssSimpleKind_Nesting ||
+            (simple.kind == CssSimpleKind_PseudoClass && simple.pseudoClass == CssPseudoClass_Scope);
+    }
+    out->holdsMatches = false;
+    for (uint32_t i = 0; i < pool->simple.count && !out->holdsMatches; ++i) {
+        const CssSimpleSelector& simple = pool->simple.data[i];
+        out->holdsMatches = simple.kind == CssSimpleKind_PseudoClass &&
+            (simple.pseudoClass == CssPseudoClass_IsFn || simple.pseudoClass == CssPseudoClass_WhereFn);
     }
     out->complex = place(&at, pool->complex);
     out->compounds = place(&at, pool->compounds);
@@ -1017,6 +1049,7 @@ bool directComplex(Direct* d, CssComplexSelector* out, bool* more) {
         bool ended = false;
         if (!directCompound(d, &compound, &ended))
             return false;
+        numberWritten(pool, compound);
         pool->compounds.push(compound);
         if (ended) {
             const CssSimpleSelector* last = &pool->simple.last();
@@ -1093,13 +1126,20 @@ PrCssSelectors* PR_NULLABLE parseCompiled(CssParser* parser, const CssTokenStrea
         // A <selector-list> keeps a node, and the complex selectors are its children.
         CssSelectorPool* pool = &parser->selectors;
         clearPool(pool);
-        Compiler c = {.tree = &parser->pool, .context = context, .pool = pool, .nesting = false, .matchesAny = false};
+        Compiler c = {
+            .tree = &parser->pool,
+            .context = context,
+            .pool = pool,
+            .nesting = false,
+            .scope = false,
+            .matchesAny = false,
+        };
         uint32_t first = tree.start;
         if (cssValueIsProduction(nodeAt(&c, first), CssValueDef_SelectorList))
             ++first;
         CssSelectorList list = compileList(&c, first, tree.start + tree.count, true);
         out = hold(pool, list);
-        cssSelectorsSpecify(out, context->parent);
+        cssSelectorsSpecify(out);
     }
     parser->pool.values.count = values;
     parser->pool.text.count = text;
@@ -1175,9 +1215,8 @@ CssSpecificity greatestSpecificity(const PrCssSelectors* selectors, CssSelectorL
     return greatest;
 }
 
-// Adds a simple selector's specificity. `nesting` is the specificity of `&`.
-void addSimpleSpecificity(const PrCssSelectors* selectors, const CssSimpleSelector* simple,
-        CssSpecificity nesting, Counts* counts) {
+// Adds a simple selector's specificity. An `&` adds none.
+void addSimpleSpecificity(const PrCssSelectors* selectors, const CssSimpleSelector* simple, Counts* counts) {
     switch (simple->kind) {
         case CssSimpleKind_Id:
             ++counts->ids;
@@ -1201,9 +1240,6 @@ void addSimpleSpecificity(const PrCssSelectors* selectors, const CssSimpleSelect
                 addSpecificity(counts, greatestSpecificity(selectors, argument->selectors));
             break;
         }
-        case CssSimpleKind_Nesting:
-            addSpecificity(counts, nesting);
-            break;
         case CssSimpleKind_PseudoClass: {
             if (simple->argument == kCssSelectorNone) {
                 ++counts->classes;
@@ -1443,6 +1479,162 @@ void serializeList(PrTextBuffer* out, const PrCssSelectors* selectors, CssSelect
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Nesting
+
+// The amounts by which the indices of a list's records move when the records are appended to a pool.
+struct RecordShift {
+    uint32_t complex;
+    uint32_t compounds;
+    uint32_t simple;
+    uint32_t arguments;
+    uint32_t namespaces;
+    uint32_t names;
+    uint32_t numbers;
+    uint32_t text;
+};
+
+// Returns the number of records of type T from `run` to `next`, the run that follows it in the allocation.
+template <typename T>
+uint32_t runCount(const T* run, const void* next) {
+    return uint32_t(size_t(reinterpret_cast<const char*>(next) - reinterpret_cast<const char*>(run)) / sizeof(T));
+}
+
+// Appends the records of `selectors` to the pool, with their indices moved to where they land, and returns the shift.
+RecordShift appendRecords(CssSelectorPool* pool, const PrCssSelectors* selectors) {
+    RecordShift shift = {
+        pool->complex.count, pool->compounds.count, pool->simple.count, pool->arguments.count,
+        pool->namespaces.count, pool->names.count, pool->numbers.count, uint32_t(pool->text.size),
+    };
+    auto moved = [](uint32_t index, uint32_t by) {
+        return index == kCssSelectorNone || index == kCssSelectorAll ? index : index + by;
+    };
+
+    for (uint32_t i = 0; i < selectors->complexCount; ++i) {
+        CssComplexSelector complex = selectors->complex[i];
+        complex.compound += shift.compounds;
+        if ((complex.flags & CssComplexFlag_Invalid) != 0)
+            complex.text += shift.names;
+        pool->complex.push(complex);
+    }
+    for (uint32_t i = 0, n = runCount(selectors->compounds, selectors->simple); i < n; ++i) {
+        CssCompoundSelector compound = selectors->compounds[i];
+        compound.simple += shift.simple;
+        compound.reference = moved(compound.reference, shift.simple);
+        pool->compounds.push(compound);
+    }
+    for (uint32_t i = 0, n = runCount(selectors->arguments, selectors->namespaces); i < n; ++i) {
+        CssSelectorArgument argument = selectors->arguments[i];
+        argument.selectors.first += shift.complex;
+        argument.name = moved(argument.name, shift.names);
+        pool->arguments.push(argument);
+    }
+    for (uint32_t i = 0, n = runCount(selectors->simple, selectors->arguments); i < n; ++i) {
+        CssSimpleSelector simple = selectors->simple[i];
+        simple.space = moved(simple.space, shift.namespaces);
+        simple.name = moved(simple.name, shift.names);
+        simple.value = moved(simple.value, shift.names);
+        simple.argument = moved(simple.argument, shift.arguments);
+        // The items of an argument are integers for :heading(), and names for every other pseudo.
+        if (simple.argument != kCssSelectorNone) {
+            CssSelectorArgument* argument = &pool->arguments.data[simple.argument];
+            bool numbers = simple.kind == CssSimpleKind_PseudoClass && simple.pseudoClass == CssPseudoClass_HeadingFn;
+            if (argument->itemCount != 0)
+                argument->items += numbers ? shift.numbers : shift.names;
+        }
+        pool->simple.push(simple);
+    }
+    for (uint32_t i = 0, n = runCount(selectors->namespaces, selectors->names); i < n; ++i) {
+        CssSelectorNamespace space = selectors->namespaces[i];
+        space.prefix = moved(space.prefix, shift.names);
+        space.url += shift.names;
+        pool->namespaces.push(space);
+    }
+    for (uint32_t i = 0, n = runCount(selectors->names, selectors->numbers); i < n; ++i) {
+        CssSelectorName name = selectors->names[i];
+        name.text += shift.text;
+        name.lowered += shift.text;
+        pool->names.push(name);
+    }
+    for (uint32_t i = 0, n = runCount(selectors->numbers, selectors->text); i < n; ++i)
+        pool->numbers.push(selectors->numbers[i]);
+    const char* end = reinterpret_cast<const char*>(selectors) + selectors->size;
+    prTextBufferAppend(&pool->text, PrStringView{selectors->text, size_t(end - selectors->text)});
+    return shift;
+}
+
+// Returns true if a simple selector of `list`, or of an argument at any depth, is the pseudo-class `pseudo`.
+bool listHolds(const CssSelectorPool* pool, CssSelectorList list, CssPseudoClass pseudo) {
+    for (uint32_t i = 0; i < list.count; ++i) {
+        const CssComplexSelector* complex = &pool->complex.data[list.first + i];
+        for (uint32_t j = 0; j < complex->compoundCount; ++j) {
+            const CssCompoundSelector* compound = &pool->compounds.data[complex->compound + j];
+            for (uint32_t k = 0; k < compound->simpleCount; ++k) {
+                const CssSimpleSelector* simple = &pool->simple.data[compound->simple + k];
+                if (simple->kind == CssSimpleKind_PseudoClass && simple->pseudoClass == pseudo)
+                    return true;
+                if (simple->argument != kCssSelectorNone &&
+                        listHolds(pool, pool->arguments.data[simple->argument].selectors, pseudo))
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Adds an argument whose list is the selectors of `list` that may stand for `&` where `&` is written, and returns its
+// index. `&` is :is() of its parent's list, in which a selector of a pseudo-element is not valid
+// (selectors-4/#matches-pseudo). Inside :has(), neither is a :has() (selectors-4/#relational). Such a selector matches
+// nothing and has no specificity there (csswg-drafts#9600).
+uint32_t nestingArgument(CssSelectorPool* pool, CssSelectorList list, bool inHas) {
+    CssSelectorArgument argument = emptyArgument();
+    argument.selectors = CssSelectorList{pool->complex.count, 0};
+    for (uint32_t i = 0; i < list.count; ++i) {
+        CssComplexSelector complex = pool->complex.data[list.first + i];
+        bool valid = (complex.flags & CssComplexFlag_Invalid) == 0 && complex.pseudoElement == CssPseudoElement_None &&
+            !(inHas && listHolds(pool, CssSelectorList{list.first + i, 1}, CssPseudoClass_HasFn));
+        if (valid) {
+            pool->complex.push(complex);
+            ++argument.selectors.count;
+        }
+    }
+    pool->arguments.push(argument);
+    return pool->arguments.count - 1;
+}
+
+// Returns a simple selector that is :is() of the argument at `argument`.
+CssSimpleSelector isOf(uint32_t argument) {
+    CssSimpleSelector simple = emptySimple();
+    simple.kind = CssSimpleKind_PseudoClass;
+    simple.pseudoClass = CssPseudoClass_IsFn;
+    simple.argument = argument;
+    return simple;
+}
+
+// Replaces each `&` of `list` and of the arguments of its selectors with :is() of the argument at `nesting`, or at
+// `nestingInHas` inside a :has(). The selectors no longer hold an `&` (CssComplexFlag_Nesting).
+void resolveNesting(CssSelectorPool* pool, CssSelectorList list, uint32_t nesting, uint32_t nestingInHas, bool inHas) {
+    for (uint32_t i = 0; i < list.count; ++i) {
+        CssComplexSelector* complex = &pool->complex.data[list.first + i];
+        complex->flags &= CssComplexFlags(~CssComplexFlag_Nesting);
+        for (uint32_t j = 0; j < complex->compoundCount; ++j) {
+            const CssCompoundSelector* compound = &pool->compounds.data[complex->compound + j];
+            for (uint32_t k = 0; k < compound->simpleCount; ++k) {
+                CssSimpleSelector* simple = &pool->simple.data[compound->simple + k];
+                if (simple->kind == CssSimpleKind_Nesting) {
+                    uint32_t written = simple->written;
+                    *simple = isOf(inHas ? nestingInHas : nesting);
+                    simple->written = written;
+                } else if (simple->argument != kCssSelectorNone) {
+                    bool has = inHas || (simple->kind == CssSimpleKind_PseudoClass &&
+                        simple->pseudoClass == CssPseudoClass_HasFn);
+                    resolveNesting(pool, pool->arguments.data[simple->argument].selectors, nesting, nestingInHas, has);
+                }
+            }
+        }
+    }
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1556,11 +1748,7 @@ PrStringView cssSelectorNameLowered(const PrCssSelectors* selectors, uint32_t na
     return PrStringView{selectors->text + entry->lowered, entry->size};
 }
 
-void cssSelectorsSpecify(PrCssSelectors* selectors, const PrCssSelectors* PR_NULLABLE parent) {
-    // css-nesting-1/#nest-selector: `&` has the greatest specificity of the parent's selectors. With no parent, `&` is
-    // :scope and counts as a pseudo-class.
-    CssSpecificity nesting = parent != nullptr ? greatestSpecificity(parent, parent->list) : cssSpecificity(0, 1, 0);
-
+void cssSelectorsSpecify(PrCssSelectors* selectors) {
     // From the last back, because an argument's selectors come after the selector whose argument they are.
     for (uint32_t i = selectors->complexCount; i-- > 0;) {
         CssComplexSelector* complex = &selectors->complex[i];
@@ -1568,12 +1756,8 @@ void cssSelectorsSpecify(PrCssSelectors* selectors, const PrCssSelectors* PR_NUL
         for (uint32_t j = 0; j < complex->compoundCount; ++j) {
             const CssCompoundSelector* compound = &selectors->compounds[complex->compound + j];
             for (uint32_t k = 0; k < compound->simpleCount; ++k)
-                addSimpleSpecificity(selectors, &selectors->simple[compound->simple + k], nesting, &counts);
+                addSimpleSpecificity(selectors, &selectors->simple[compound->simple + k], &counts);
         }
-        if ((complex->flags & CssComplexFlag_ImpliedNesting) != 0)
-            addSpecificity(&counts, nesting);
-        else if ((complex->flags & CssComplexFlag_ImpliedScope) != 0)
-            ++counts.classes;
         complex->specificity = cssSpecificity(counts.ids, counts.classes, counts.types);
     }
 }
@@ -1593,7 +1777,7 @@ PrCssSelectors* PR_NULLABLE cssParseSelectors(CssParser* parser, const CssTokenS
             !cssSheetNamespace(context->sheet, PrStringView{}, &fallback)) &&
             directList(pool, ts->tokens, span, parser->match.engine, &list)) {
         PrCssSelectors* read = hold(pool, list);
-        cssSelectorsSpecify(read, context->parent);
+        cssSelectorsSpecify(read);
 #if PR_ASSERTIONS
         PrCssSelectors* compiled = parseCompiled(parser, ts, span, context);
         PR_ASSERT(compiled != nullptr && selectorsEquals(read, compiled));
@@ -1609,6 +1793,50 @@ PrCssSelectors* PR_NULLABLE cssParseSelectorText(CssParser* parser, PrStringView
     return cssParseSelectors(parser, &ts, cssStreamTrimmed(&ts), context);
 }
 
+PrCssSelectors* PR_NULLABLE cssSelectorsNest(CssSelectorPool* pool, const PrCssSelectors* selectors, uint32_t count,
+        const PrCssSelectors* parent) {
+    PR_ASSERT(count <= selectors->list.count);
+    CssSelectorList nesting = {selectors->list.first, count};
+    bool nests = false;
+    for (uint32_t i = 0; i < nesting.count; ++i)
+        nests = nests || (selectors->complex[nesting.first + i].flags & CssComplexFlag_Nesting) != 0;
+    if (!nests)
+        return nullptr;
+
+    clearPool(pool);
+    appendRecords(pool, selectors);
+    RecordShift shift = appendRecords(pool, parent);
+
+    // Every `&` is :is() of the parent's list. The parent's own `&`s are already resolved, or are :where(:scope).
+    CssSelectorList list = CssSelectorList{parent->list.first + shift.complex, parent->list.count};
+    uint32_t is = nestingArgument(pool, list, false);
+    uint32_t isInHas = nestingArgument(pool, list, true);
+    resolveNesting(pool, nesting, is, isInHas, false);
+
+    // An implied `&` is a leftmost compound of its own (css-nesting-1/#nesting). The selector's compounds are copied to
+    // the end of the pool, followed by that compound.
+    for (uint32_t i = 0; i < nesting.count; ++i) {
+        CssComplexSelector* complex = &pool->complex.data[nesting.first + i];
+        if ((complex->flags & CssComplexFlag_ImpliedNesting) != 0) {
+            uint32_t first = pool->compounds.count;
+            for (uint32_t k = 0; k < complex->compoundCount; ++k)
+                pool->compounds.push(CssCompoundSelector(pool->compounds.data[complex->compound + k]));
+            CssCompoundSelector anchor = {};
+            anchor.simple = pool->simple.count;
+            anchor.simpleCount = 1;
+            anchor.reference = kCssSelectorNone;
+            pool->simple.push(isOf(is));
+            pool->compounds.push(anchor);
+            complex->compound = first;
+            ++complex->compoundCount;
+        }
+        complex->flags &= CssComplexFlags(~(CssComplexFlag_Relative | CssComplexFlag_ImpliedNesting));
+    }
+    PrCssSelectors* out = hold(pool, selectors->list);
+    cssSelectorsSpecify(out);
+    return out;
+}
+
 bool cssIsComplexSelectorNode(const CssValueNode* value) {
     return cssValueIsProduction(value, CssValueDef_ComplexSelector) ||
         cssValueIsProduction(value, CssValueDef_ComplexRealSelector) ||
@@ -1617,12 +1845,23 @@ bool cssIsComplexSelectorNode(const CssValueNode* value) {
 }
 
 PrCssSelectors* PR_NULLABLE cssCompilePreludeSelectors(CssParser* parser, CssValueSpan span,
-        const CssSheetData* PR_NULLABLE sheet) {
+        const CssSheetData* PR_NULLABLE sheet, bool scope, CssSelectorNesting nesting) {
     CssSelectorContext context = {};
     context.sheet = sheet;
+    CssSelectorContext starts = context;
+    starts.nesting = nesting;
+    CssSelectorContext limits = context;
+    limits.nesting = CssSelectorNesting_Scope;
     CssSelectorPool* pool = &parser->selectors;
     clearPool(pool);
-    Compiler c = {.tree = &parser->pool, .context = &context, .pool = pool, .nesting = false, .matchesAny = false};
+    Compiler c = {
+        .tree = &parser->pool,
+        .context = &context,
+        .pool = pool,
+        .nesting = false,
+        .scope = false,
+        .matchesAny = false,
+    };
     uint32_t end = span.start + span.count;
     CssSelectorList list = {pool->complex.count, 0};
     // A selector's own subtree holds the selectors of its arguments, which it compiles.
@@ -1637,9 +1876,23 @@ PrCssSelectors* PR_NULLABLE cssCompilePreludeSelectors(CssParser* parser, CssVal
     for (uint32_t i = 0; i < list.count; ++i)
         pool->complex.push(CssComplexSelector{});
     uint32_t slot = list.first;
+    uint32_t boundaries = scope ? end : span.start;     // the end of the <scope-boundaries>
+    bool limit = false;                                 // true past the `to` of the <scope-boundaries>
+    uint32_t top = span.start;                          // the next node at the top level of the prelude
     for (uint32_t i = span.start; i < end; ++i) {
-        if (cssIsComplexSelectorNode(nodeAt(&c, i))) {
-            compileComplex(&c, i, slot++, false);
+        const CssValueNode* node = nodeAt(&c, i);
+        bool atTop = i == top;
+        if (atTop)
+            top = after(&c, i);
+        if (atTop && node->kind == PrCssValueKind_Function && cssValueKeyword(node) == PrCssKeyword_Scope) {
+            boundaries = after(&c, i);
+            limit = false;
+        }
+        bool bounds = i < boundaries;
+        limit = bounds && (limit || cssValueIsKeyword(node, PrCssKeyword_To));
+        if (cssIsComplexSelectorNode(node)) {
+            c.context = !bounds ? &context : limit ? &limits : &starts;
+            compileComplex(&c, i, slot++, bounds);
             i = after(&c, i) - 1;
         }
     }

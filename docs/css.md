@@ -81,16 +81,25 @@ tree's context.
 ## The cascade (`css_cascade.h`)
 
 A rule set files each complex selector of a document's style rules under the most selective feature of its subject
-compound: an ID, a class, an attribute or a type. A subject with none of these features may still require a namespace,
+compound: an ID, a class, an attribute or a type. A feature that an `:is()` or `:where()` of one selector requires is
+the compound's too, as it is for a nested rule's `&` when its parent rule has one selector. A subject that requires one
+of several features, through such an argument of several selectors, is filed under each of them, and an element that
+carries more than one of them finds the entry once. A subject with none of these features may still require a namespace,
 as the selectors of a sheet with a default namespace do. If that namespace is the null namespace, HTML, MathML or SVG,
 the selector is filed under it. Every other selector is filed with the universal entries. An element matches the entries
 filed under its own features, those filed under its namespace, and the universal entries. An entry also keeps up to four
 features that the subject's ancestors must carry: IDs, classes and attribute names first, then types. They come from the
-compounds that the selector reaches through descendant and child combinators. A Bloom filter of the features of an
-element's ancestors rejects, without walking the ancestors, the entries whose ancestor requirements cannot match. The
-cascade sorts the matches by origin, importance, layer, specificity and order, and the last declaration of each longhand
-wins. A `revert` rolls a longhand back to the declarations of the origin before its own. A `revert-layer` rolls it back
-to the declarations of the layer before its own.
+compounds that the selector reaches through descendant and child combinators, and from those that the one selector of an
+`:is()` or `:where()` in them reaches in turn. A Bloom filter of the features of an element's ancestors rejects, without
+walking the ancestors, the entries whose ancestor requirements cannot match. The cascade sorts the matches by origin and
+importance, encapsulation context, layer, specificity, scope proximity and order (css-cascade-6/#cascade-sort), and the
+last declaration of each longhand wins. A `revert` rolls a property
+back to the winner that it would have without the declarations of its origin. A `revert-layer` rolls it back to the
+winner without those of its layer. A `revert-rule` rolls it back to the winner without the rule that declares it. A
+nested rule, and the declarations that follow it in its parent, are rules of their own. A rollback replays the cascade
+without what it leaves out, and a winner that rolls back in turn leaves out more. A keyword that a substitution gives,
+such as a `var()` fallback of `revert-rule`, rolls back as if it were declared, once the value substitutes in the
+context where it computes.
 
 An `@import` files the imported sheet's rules in the layer that its `layer` or `layer()` names
 (css-cascade-5/#at-import). An import whose `supports()` condition fails applies nothing, though its sheet is still
@@ -104,14 +113,34 @@ element or pseudo-element that originates it. The features of a pseudo-element's
 element, as the features of the element's own selectors do. Every other pseudo-element's selector is dropped.
 
 The document's rule set files the sheets of every tree, the document's and each shadow root's, after the user agent's
-rules. Each entry keeps the root of the tree whose sheet holds it (`CssRuleEntry::scope`), and an element matches the
+rules. Each entry keeps the root of the tree whose sheet holds it (`CssRuleEntry::tree`), and an element matches the
 user agent's entries, its own tree's entries, the `:host` entries of the shadow tree that it hosts, and the
 `::slotted()` entries of the trees whose slots it is assigned to. One set keeps one index of invalidations and one set
 of matchers and caches for every tree. A tree's depth, its number of shadow-including ancestor shadow roots, orders the
 encapsulation contexts before layers and specificity (css-cascade-5/#cascade-context): a normal declaration of an outer
-tree wins over an inner one, and an important declaration of an inner tree wins. A set tests scopes only if its document
-had a shadow root when the set was built (`CssRuleSet::scoped`), and a document's first shadow root builds the set
-again.
+tree wins over an inner one, and an important declaration of an inner tree wins. An element's style attribute is in the
+context of the element's tree, after that tree's rules and before those of any other context that wins over it. A set
+tests trees only if its document had a shadow root when the set was built (`CssRuleSet::shadows`), and a document's
+first shadow root builds the set again.
+
+An `@scope` rule is filed as a scope (`CssFiledScope`) that its entries name (`CssRuleEntry::scope`), with its
+`<scope-start>` and `<scope-end>` as matchers of their own, and the scope of the `@scope` rule that holds it, whose roots
+its roots must be in (css-cascade-6/#scope-scope). An `@import` with `scope()` files the imported sheet's rules in such
+a scope. A scoped entry matches with `:scope` at each root of a scope that the element is in, nearest first. A root
+with no `<scope-start>` is the parent element of the sheet's owner node, else the tree's host, else the document. A
+document is a virtual root, the parent of its top element, that no element matches as `:scope`
+(selectors-4/#the-scope-pseudo). The scopes of each element are found once per tree change, from its parent's, so that
+finding them for every element of a tree costs each element one step. The roots and limits are matched against each
+element of the walk with the subtree's structure read, since they decide the scopes of the whole subtree, and a change
+to a feature that they read restyles the subtree of the element that carries it. Among declarations whose layer and
+specificity tie, the one whose scope's root is nearer the element wins (css-cascade-6/#cascade-proximity). A set with
+no `@scope` rule pays nothing for them: matching is specialized for the kinds of entries that a set has.
+
+A selector list whose matches can depend on `:scope`, through `:scope` or `&`, written or implied
+(`CssSelectors::readsScope`), forgets what its matcher learned when the root changes, and every other list keeps it.
+An entry relative to an implied `:scope` through descendant and child combinators alone has its scope's roots, and
+their ancestors, among its subject's ancestors, so the features that they must carry are among those that the
+element's ancestors must carry before the entry is matched.
 
 A rule set also keeps an invalidation for each feature that its selectors read (a class, an ID, an attribute or a
 state). The invalidation says what a change to that feature of an element restyles: the element, its siblings, its

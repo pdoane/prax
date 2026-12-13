@@ -472,6 +472,8 @@ uint64_t hashValue(const CssValueNode& value, const char* PR_NULLABLE text, uint
     }
     if (value.kind == PrCssValueKind_UnicodeRange)
         return prHashBytes(&value.range, sizeof(value.range), hash);
+    if (value.kind == PrCssValueKind_TreeScoped)
+        return prHashBytes(&value.tree, sizeof(value.tree), hash);
     return hash;
 }
 
@@ -484,6 +486,8 @@ bool sameValue(const CssValueNode& a, const char* PR_NULLABLE aText, const CssVa
         return bitCast<uint64_t>(a.number) == bitCast<uint64_t>(b.number);
     if (a.kind == PrCssValueKind_UnicodeRange)
         return a.range.first == b.range.first && a.range.last == b.range.last;
+    if (a.kind == PrCssValueKind_TreeScoped)
+        return a.tree == b.tree;
     return true;
 }
 
@@ -3053,6 +3057,12 @@ CssValueRun cssStyleLastValue(const CssStyleBuilder* builder) {
     return cssValuePoolRun(&builder->pool, builder->spans.last());
 }
 
+void cssStyleScopeLastValue(CssStyleBuilder* builder, PrCssProperty property, const PrDomNode* tree) {
+    PR_ASSERT(builder->spans.count != 0);
+    if (cssValuePoolScopeTree(&builder->pool, builder->spans.last().start, property, tree))
+        ++builder->spans.last().count;
+}
+
 const CssStyleValues* cssStyleEnd(CssStyleBuilder* builder, CssStyleGroup group) {
     PR_ASSERT(builder->spans.count == kCssStyleGroupProperties[group].count);
     uint64_t hash = kStyleSeed ^ group;
@@ -3112,6 +3122,18 @@ void cssFontFamilies(CssValueRun run, PrTextBuffer* names, RawArray<PrFontFamily
             generics.push(generic);
             continue;
         }
+        if (value->kind == PrCssValueKind_TreeScoped) {
+            starts.push(names->size);
+            generics.push(PrFontGeneric_None);
+            for (uint32_t c = i + 1; c < i + value->next; c += run.values[c].next) {
+                if (c != i + 1)
+                    prTextBufferAppendChar(names, ' ');
+                prTextBufferAppend(names, cssValueText(run, &run.values[c]));
+            }
+            cssAppendTreeFamilyScope(names, value->tree);
+            open = false;
+            continue;
+        }
         PrStringView name = cssValueHasText(value->kind) ? cssValueText(run, value) : PrStringView{};
         if (open) {
             prTextBufferAppendChar(names, ' ');
@@ -3138,6 +3160,15 @@ void cssFontFamilies(CssValueRun run, PrTextBuffer* names, RawArray<PrFontFamily
     }
     starts.reset();
     generics.reset();
+}
+
+void cssAppendTreeFamilyScope(PrTextBuffer* name, const PrDomNode* tree) {
+    // A NUL, which CSS replaces in the text that it reads, escaped or not (css-syntax-3/#input-preprocessing,
+    // css-syntax-3/#consume-escaped-code-point), so that no family that a sheet or a script names holds one. Then the
+    // tree's address.
+    char digits[kPrU64TextMaxBytes];
+    prTextBufferAppendChar(name, '\0');
+    prTextBufferAppend(name, PrStringView{digits, uint32_t(prU64Format(uint64_t(uintptr_t(tree)), digits, 16))});
 }
 
 PrTextFeatureSet* PR_NULLABLE cssFontFeatureSet(const CssComputedStyle* style) {

@@ -13,6 +13,7 @@
 #include "css/src/css_keyword.h"
 #include "css/src/css_math.h"
 #include "css/src/css_rule.h"
+#include "css/src/css_style.h"
 #include "css/src/css_unit.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -369,7 +370,7 @@ bool appendRepresentation(PrTextBuffer* out, const CssCounterStyle* style, int32
             length += graphemesOf(style->negative[0]) + graphemesOf(style->negative[1]);
         uint32_t padding = style->minimumLength > length ? style->minimumLength - length : 0;
         uint32_t padLength = uint32_t(prWtf8CodePointCount(style->padSymbol));
-        if (padding * padLength + uint32_t(prWtf8CodePointCount(text)) > kCssCounterMaxCodePoints) {
+        if (uint64_t(padding) * padLength + prWtf8CodePointCount(text) > kCssCounterMaxCodePoints) {
             out->size = mark;
             return false;
         }
@@ -479,47 +480,22 @@ bool symbolOf(CssValueRun run, const CssValueNode* node, PrStringView* out) {
 }
 
 // Sets `*out` to the integer that the value at `node` of `run` gives, clamped to the range of a counter's value, and
-// returns true, or returns false if it gives none. The value is an integer, or a calculation, which rounds to the
-// nearest integer (css-values-4/#calc-range). A rule has no element, so the lengths in a calculation resolve as
-// absolute lengths, and as lengths relative to the initial font, whose size is `em`
-// (css-values-4/#font-relative-lengths assumes an x-height and a character advance of half of it).
-bool integerOf(CssValueRun run, const CssValueNode* node, double em, int32_t* out) {
+// returns true, or returns false if it gives none. The value is an integer, or a calculation, which computes as an
+// <integer> does in `context` (css-values-4/#calc-computed-value), with no element: rounded, clamped to its
+// descriptor's range, NaN censored to 0. A calculation relative to the viewport, which a rule has none of, gives none.
+bool integerOf(CssValueRun run, const CssValueNode* node, const CssStyleContext& context, int32_t* out) {
     double number = node->number;
     if (node->kind == PrCssValueKind_Math) {
-        // The calculation with its lengths in px simplifies again, which evaluates what its lengths kept from
-        // simplifying when it was parsed, such as sign() of a length in em.
+        bool viewport = false;
+        CssStyleContext reading = context;
+        reading.readsViewport = &viewport;
         CssValuePool pool{};
-        CssValueSpan span = cssValuePoolAddRun(&pool, cssValueSubtree(run, uint32_t(node - run.values)));
-        bool resolved = true;
-        for (uint32_t i = span.start; i < span.start + span.count && resolved; ++i) {
-            CssValueNode& leaf = pool.values.data[i];
-            if (leaf.kind != PrCssValueKind_Dimension || cssUnitCategory(leaf.unit) != CssUnitCategory_Length)
-                continue;
-            double scale = cssUnitScale(leaf.unit);
-            switch (leaf.unit) {
-                case PrCssUnit_Em:
-                case PrCssUnit_Rem:
-                case PrCssUnit_Ic:
-                case PrCssUnit_Ric: scale = em; break;
-                case PrCssUnit_Ex:
-                case PrCssUnit_Rex:
-                case PrCssUnit_Ch:
-                case PrCssUnit_Rch: scale = em / 2; break;
-                default: break;
-            }
-            resolved = scale != 0;
-            leaf = cssNumberValue(PrCssValueKind_Dimension, PrCssUnit_Px, leaf.number * scale);
-        }
-        CssMathScratch scratch{};
-        CssMathSlot slot{.category = CssUnitCategory_Number, .percentages = CssUnitCategory_Unknown};
-        resolved = resolved && cssMathAdopt(&pool, span.start, slot, &scratch) &&
-            cssMathTo(cssValuePoolRun(&pool, CssValueSpan{span.start, pool.values.count - span.start}), 0,
-                PrCssUnit_Number, &number);
-        cssMathScratchReset(&scratch);
+        cssStyleComputeTyped(&pool, CssValueDef_Integer, cssValueSubtree(run, uint32_t(node - run.values)), reading);
+        bool resolved = !viewport && pool.values.count == 1 && pool.values.data[0].kind == PrCssValueKind_Integer;
+        number = resolved ? pool.values.data[0].number : 0;
         cssValuePoolReset(&pool);
-        if (!resolved || prF64IsNan(number))
+        if (!resolved)
             return false;
-        number = prF64Round(number);
     } else if (node->kind != PrCssValueKind_Integer) {
         return false;
     }
@@ -554,7 +530,7 @@ bool symbolsOf(CssValueRun run, RawArray<PrStringView>* out) {
 
 // Appends the tuples of an additive-symbols descriptor to `out`. Returns false if one names an image, or if the weights
 // do not strictly decrease, which makes the descriptor invalid (css-counter-styles-3/#counter-style-symbols).
-bool additiveOf(CssValueRun run, double em, RawArray<CssAdditiveTuple>* out) {
+bool additiveOf(CssValueRun run, const CssStyleContext& context, RawArray<CssAdditiveTuple>* out) {
     CssAdditiveTuple tuple{.weight = -1};
     bool symbol = false;
     auto close = [&]() {
@@ -570,7 +546,7 @@ bool additiveOf(CssValueRun run, double em, RawArray<CssAdditiveTuple>* out) {
         if (cssValueIsLiteral(node, ',')) {
             if (!close())
                 return false;
-        } else if (integerOf(run, node, em, &tuple.weight)) {
+        } else if (integerOf(run, node, context, &tuple.weight)) {
         } else if (symbolOf(run, node, &tuple.symbol)) {
             symbol = true;
         } else {
@@ -582,12 +558,12 @@ bool additiveOf(CssValueRun run, double em, RawArray<CssAdditiveTuple>* out) {
 
 // Reads a system descriptor: its system, a fixed system's first value, and the name an extends system extends, which it
 // sets in `*extended`. Returns false for extends.
-bool systemOf(CssValueRun run, double em, CssCounterStyle* style, PrStringView* extended) {
+bool systemOf(CssValueRun run, const CssStyleContext& context, CssCounterStyle* style, PrStringView* extended) {
     style->system = CssCounterSystem_Symbolic;
     style->first = 1;
     for (uint32_t i = 0; i < run.count; i += run.values[i].next) {
         const CssValueNode* node = &run.values[i];
-        if (integerOf(run, node, em, &style->first))
+        if (integerOf(run, node, context, &style->first))
             continue;
         if (node->kind != PrCssValueKind_Keyword) {
             *extended = nameOf(run, node);
@@ -628,20 +604,20 @@ Algorithm algorithmOf(const CssRuleData* rule) {
 // Returns true if descriptors with the values `a` define a counter style: an extends system with no symbols of its own,
 // or a system with enough symbols for its algorithm (css-counter-styles-3/#counter-style-system), none of them an
 // image.
-bool definesStyle(const Algorithm& a, double em) {
+bool definesStyle(const Algorithm& a, const CssStyleContext& context) {
     CssCounterStyle style{};
     PrStringView extended{};
     bool hasSymbols = a.hasSymbols;
     bool hasAdditive = a.hasAdditive;
     CssValueRun symbols = a.symbols;
     CssValueRun additive = a.additive;
-    if (!systemOf(a.system, em, &style, &extended))
+    if (!systemOf(a.system, context, &style, &extended))
         return !hasSymbols && !hasAdditive;
     RawArray<PrStringView> listed;
     RawArray<CssAdditiveTuple> tuples;
     bool valid;
     if (style.system == CssCounterSystem_Additive)
-        valid = additiveOf(additive, em, &tuples) && tuples.count != 0;
+        valid = additiveOf(additive, context, &tuples) && tuples.count != 0;
     else
         valid = symbolsOf(symbols, &listed);
     uint32_t least = style.system == CssCounterSystem_Alphabetic || style.system == CssCounterSystem_Numeric ? 2 : 1;
@@ -654,7 +630,8 @@ bool definesStyle(const Algorithm& a, double em) {
 // Sets the descriptors of the rule other than its system and symbols in `style`: negative, prefix, suffix, range, pad
 // and fallback. A descriptor that the rule leaves out, or that names an image, keeps its value. Its range keeps its
 // bounds in `storage`.
-void applyDescriptors(const CssRuleData* rule, double em, CssCounterStyle* style, CssCounterStyleStorage* storage) {
+void applyDescriptors(const CssRuleData* rule, const CssStyleContext& context, CssCounterStyle* style,
+        CssCounterStyleStorage* storage) {
     CssValueRun run = descriptorOf(rule, PrCssDescriptor_CounterStyleNegative);
     PrStringView negative[2] = {};
     uint32_t count = 0;
@@ -690,7 +667,7 @@ void applyDescriptors(const CssRuleData* rule, double em, CssCounterStyle* style
                 bound = 0;
             } else if (bound < 2) {
                 int32_t value = 0;
-                bool finite = integerOf(run, &run.values[i], em, &value);
+                bool finite = integerOf(run, &run.values[i], context, &value);
                 bounds[bound] = finite ? value : bound == 0 ? INT32_MIN : INT32_MAX;
                 ++bound;
             }
@@ -705,7 +682,7 @@ void applyDescriptors(const CssRuleData* rule, double em, CssCounterStyle* style
     int32_t length = -1;
     symbols = true;
     for (uint32_t i = 0; i < run.count; i += run.values[i].next) {
-        if (!integerOf(run, &run.values[i], em, &length))
+        if (!integerOf(run, &run.values[i], context, &length))
             symbols = symbolOf(run, &run.values[i], &pad) && symbols;
     }
     if (length >= 0 && symbols) {
@@ -736,7 +713,8 @@ uint32_t definedNamed(const RawArray<Defined>& defined, PrStringView name) {
 
 // Resolves the style at `at` into `out`, and the styles it extends before it. `stack` holds the styles resolving, of
 // which those from the one that extends a style already resolving form a cycle.
-void resolveDefined(RawArray<Defined>& defined, uint32_t at, double em, CssCounterStyles* out, RawArray<uint32_t>& stack) {
+void resolveDefined(RawArray<Defined>& defined, uint32_t at, const CssStyleContext& context, CssCounterStyles* out,
+        RawArray<uint32_t>& stack) {
     Defined& d = defined.data[at];
     if (d.state == 2)
         return;
@@ -746,7 +724,7 @@ void resolveDefined(RawArray<Defined>& defined, uint32_t at, double em, CssCount
     CssCounterStyleStorage& storage = out->storage.data[at];
     PrStringView extended{};
     CssCounterStyle own{};
-    if (systemOf(descriptorOf(d.rule, PrCssDescriptor_CounterStyleSystem), em, &own, &extended)) {
+    if (systemOf(descriptorOf(d.rule, PrCssDescriptor_CounterStyleSystem), context, &own, &extended)) {
         style = CssCounterStyle{
             .system = own.system,
             .first = own.first,
@@ -755,7 +733,7 @@ void resolveDefined(RawArray<Defined>& defined, uint32_t at, double em, CssCount
             .fallback = "decimal",
         };
         if (own.system == CssCounterSystem_Additive) {
-            additiveOf(descriptorOf(d.rule, PrCssDescriptor_CounterStyleAdditiveSymbols), em, &storage.additive);
+            additiveOf(descriptorOf(d.rule, PrCssDescriptor_CounterStyleAdditiveSymbols), context, &storage.additive);
             style.additive = storage.additive.data;
             style.additiveCount = storage.additive.count;
         } else {
@@ -764,22 +742,28 @@ void resolveDefined(RawArray<Defined>& defined, uint32_t at, double em, CssCount
             style.symbolCount = storage.symbols.count;
         }
     } else {
-        // A style that extends one that no rule defines and that is not predefined extends decimal.
+        // A style that extends one that no rule of its tree defines extends the one that the host's tree finds, and one
+        // that none defines and that is not predefined extends decimal.
         uint32_t base = definedNamed(defined, extended);
         if (base != kArrayMissing && defined.data[base].state == 1) {
             for (uint32_t k = stack.count; k-- > 0 && stack.data[k] != base;)
                 defined.data[stack.data[k]].cycle = true;
             defined.data[base].cycle = true;
         } else if (base != kArrayMissing) {
-            resolveDefined(defined, base, em, out, stack);
+            resolveDefined(defined, base, context, out, stack);
         }
-        const CssCounterStyle* from = base != kArrayMissing ? &out->styles.data[base] : predefinedStyle(extended);
+        const CssCounterStyle* from = base != kArrayMissing ? &out->styles.data[base] : cssCounterStyleFind(out->outer, extended);
         // The styles of a cycle extend decimal. A style that extends one of them takes it as resolved.
         if (d.cycle || from == nullptr)
             from = predefinedStyle("decimal");
         style = *from;
     }
-    applyDescriptors(d.rule, em, &style, &storage);
+    applyDescriptors(d.rule, context, &style, &storage);
+    // A fallback that the style takes from the one that it extends is found where that one's rule names it.
+    bool fallback = false;
+    descriptorOf(d.rule, PrCssDescriptor_CounterStyleFallback, &fallback);
+    if (fallback || style.owner == nullptr)
+        style.owner = out;
     storage.name = prRawStringCopy(d.name);
     style.name = prRawStringView(&storage.name);
     stack.pop();
@@ -789,15 +773,16 @@ void resolveDefined(RawArray<Defined>& defined, uint32_t at, double em, CssCount
 } // namespace
 
 void cssCounterStylesBuild(CssCounterStyles* out, const CssRuleData* const PR_NONNULL* PR_NULLABLE rules,
-        uint32_t count, double em) {
+        uint32_t count, const CssStyleContext& context, const CssCounterStyles* PR_NULLABLE outer) {
     cssCounterStylesReset(out);
+    out->outer = outer;
     // Of the rules of a name, the last that defines a style wins, in the place of the name's first rule.
     RawArray<Defined> defined;
     for (uint32_t i = 0; i < count; ++i) {
         const CssRuleData* rule = rules[i];
         CssValueRun prelude = cssValueListRun(&rule->prelude);
         PrStringView name = prelude.count != 0 ? nameOf(prelude, prelude.values) : PrStringView{};
-        if (name.size == 0 || nonOverridable(name) || !definesStyle(algorithmOf(rule), em))
+        if (name.size == 0 || nonOverridable(name) || !definesStyle(algorithmOf(rule), context))
             continue;
         uint32_t at = 0;
         while (at < defined.count && defined.data[at].name != name)
@@ -812,7 +797,7 @@ void cssCounterStylesBuild(CssCounterStyles* out, const CssRuleData* const PR_NO
     }
     RawArray<uint32_t> stack;
     for (uint32_t i = 0; i < defined.count; ++i)
-        resolveDefined(defined, i, em, out, stack);
+        resolveDefined(defined, i, context, out, stack);
     stack.reset();
     defined.reset();
 }
@@ -834,7 +819,8 @@ bool cssCounterStyleRuleAccepts(const CssRuleData* rule, PrCssDescriptor descrip
         a.hasAdditive = true;
     }
     // A descriptor's calculation resolves against the default initial font here, as no document's is at hand.
-    if (!definesStyle(a, 16))
+    CssStyleContext context{.font = kCssInitialFontBases, .root = kCssInitialFontBases};
+    if (!definesStyle(a, context))
         return false;
     if (descriptor != PrCssDescriptor_CounterStyleSystem)
         return true;
@@ -843,8 +829,8 @@ bool cssCounterStyleRuleAccepts(const CssRuleData* rule, PrCssDescriptor descrip
     CssCounterStyle after{};
     PrStringView extendedBefore{};
     PrStringView extendedAfter{};
-    bool ownBefore = systemOf(system, 16, &before, &extendedBefore);
-    bool ownAfter = systemOf(value, 16, &after, &extendedAfter);
+    bool ownBefore = systemOf(system, context, &before, &extendedBefore);
+    bool ownAfter = systemOf(value, context, &after, &extendedAfter);
     return ownBefore == ownAfter && (!ownBefore || before.system == after.system);
 }
 
@@ -858,21 +844,21 @@ void cssCounterStylesReset(CssCounterStyles* styles) {
     }
     styles->storage.reset();
     styles->styles.reset();
+    styles->outer = nullptr;
 }
 
 const CssCounterStyle* PR_NULLABLE cssCounterStyleFind(const CssCounterStyles* PR_NULLABLE styles, PrStringView name) {
-    if (styles != nullptr) {
-        for (uint32_t i = 0; i < styles->styles.count; ++i) {
-            if (styles->styles.data[i].name == name)
-                return &styles->styles.data[i];
-        }
-    }
     const CssCounterStyle* predefined = predefinedStyle(name);
     // A name that matches a predefined style is lowercased, so that it names a document's style of that name.
-    if (styles != nullptr && predefined != nullptr && predefined->name != name) {
-        for (uint32_t i = 0; i < styles->styles.count; ++i) {
-            if (styles->styles.data[i].name == predefined->name)
-                return &styles->styles.data[i];
+    PrStringView lowered = predefined != nullptr ? predefined->name : name;
+    for (const CssCounterStyles* set = styles; set != nullptr; set = set->outer) {
+        for (uint32_t i = 0; i < set->styles.count; ++i) {
+            if (set->styles.data[i].name == name)
+                return &set->styles.data[i];
+        }
+        for (uint32_t i = 0; i < set->styles.count && lowered != name; ++i) {
+            if (set->styles.data[i].name == lowered)
+                return &set->styles.data[i];
         }
     }
     return predefined;
@@ -883,7 +869,8 @@ void cssCounterRepresent(PrTextBuffer* out, const CssCounterStyles* PR_NULLABLE 
     for (uint32_t hop = 0; hop <= kMaxFallbacks; ++hop) {
         if (appendRepresentation(out, style, value, flow))
             return;
-        const CssCounterStyle* fallback = cssCounterStyleFind(styles, style->fallback);
+        const CssCounterStyle* fallback =
+            cssCounterStyleFind(style->owner != nullptr ? style->owner : styles, style->fallback);
         if (fallback == nullptr || fallback == style)
             break;
         style = fallback;

@@ -111,6 +111,10 @@ struct CssEdit {
     // them until it is committed.
     PrCssSelectors* PR_NULLABLE selectors;
 
+    // Selectors: `selectors` as they match, with `&` resolved (CssRuleData::nested). The edit owns them until it is
+    // committed.
+    PrCssSelectors* PR_NULLABLE nested;
+
     CssRuleData* PR_NULLABLE rule;         // owned by the edit until it is committed
     uint32_t index;                        // index at which `rule` is inserted
     uint32_t values;                       // number of values in the parser's pool when the edit began

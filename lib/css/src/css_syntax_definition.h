@@ -54,10 +54,12 @@ bool cssSyntaxDefinitionParse(CssParser* parser, PrStringView text, CssSyntaxDef
 
 // Returns true if a registration of `definition` accepts `value` as its initial value
 // (css-properties-values-api-1/#the-registerproperty-function). The value must parse by the definition and be
-// computationally independent (css-properties-values-api-1/#computationally-independent).
+// computationally independent (css-properties-values-api-1/#computationally-independent), which a CSS-wide keyword is
+// not.
 bool cssSyntaxInitialValueValid(CssParser* parser, const CssSyntaxDefinition* definition, PrStringView value);
 
-// Returns true if `value` parses by `definition` (css-values-5/#parse-with-a-syntax). A CSS-wide keyword does not.
+// Returns true if `value` parses by `definition` (css-values-5/#parse-with-a-syntax). Only the universal syntax
+// definition accepts a CSS-wide keyword, as it accepts any value.
 bool cssSyntaxValueMatches(CssParser* parser, const CssSyntaxDefinition* definition, PrStringView value);
 
 // A value as a syntax definition parses it: the first component that matches it whole

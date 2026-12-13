@@ -754,6 +754,7 @@ void serializeValue(const Values* v, uint32_t index, CssValueDef parent) {
             prTextBufferAppendChar(v->out, cssValueLiteral(value));
             break;
         case PrCssValueKind_Longhand:
+        case PrCssValueKind_TreeScoped:
             serializeRun(v, index + 1, index + value->next, CssValueDef_Count);
             break;
         default:

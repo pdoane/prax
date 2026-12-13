@@ -548,6 +548,10 @@ void cssStyleAddValue(CssStyleBuilder* builder, CssValueRun computed);
 // Returns the value that the builder added last.
 CssValueRun cssStyleLastValue(const CssStyleBuilder* builder);
 
+// Makes the value that the builder added last, of `property`, the value of a declaration in the shadow tree whose root
+// is `tree`, for the tree-scoped references that it holds (cssValuePoolScopeTree).
+void cssStyleScopeLastValue(CssStyleBuilder* builder, PrCssProperty property, const PrDomNode* tree);
+
 // Ends the group and returns it interned in the builder's table. The caller holds one reference to it.
 const CssStyleValues* cssStyleEnd(CssStyleBuilder* builder, CssStyleGroup group);
 
@@ -557,8 +561,14 @@ void cssStyleValuesRelease(const CssStyleValues* PR_NULLABLE values);
 
 // Replaces `out` with the families of a computed font-family (css-fonts-4/#font-family-prop), whose names are views of
 // `names`, which the call also replaces. A keyword, alone or in generic(), is a generic family. A string or a sequence
-// of identifiers names a family, never a generic one.
+// of identifiers names a family, never a generic one. A family that a shadow tree defines (cssScopeFamilies) is named
+// by the tree's name for it (cssAppendTreeFamilyScope).
 void cssFontFamilies(CssValueRun run, PrTextBuffer* names, RawArray<PrFontFamily>* out);
+
+// Appends to the name of a family that the @font-face rules of the shadow tree whose root is `tree` define what makes
+// it the name that the font set knows the tree's faces of the family by, which no other tree's family, nor a family
+// that a style sheet can name, has (css-shadow-1/#shadow-names).
+void cssAppendTreeFamilyScope(PrTextBuffer* name, const PrDomNode* tree);
 
 // Returns what the style's font-variant longhands, font-kerning, font-feature-settings and font-synthesis longhands ask
 // of the shaping of its text (css-fonts-4/#feature-variation-precedence), or null if they ask for shaping's defaults.

@@ -128,6 +128,7 @@ struct CssSimpleSelector {
 
     uint32_t value;                 // Attribute: the name to compare against, unless `match` is Exists
     uint32_t argument;              // a functional PseudoClass or PseudoElement: the argument
+
     uint32_t written;               // the position in the compound as written, counted from zero
 };
 
@@ -214,7 +215,8 @@ enum {
 
     CssComplexFlag_ImpliedNesting = 1 << 1, // the anchor is an unwritten `&` (css-nesting-1/#nesting)
 
-    // The anchor is a `:scope` that the source did not write (css-nesting-1/#nesting-at-scope).
+    // The anchor is a `:scope` that the source did not write (css-cascade-6/#scoped-rules), which adds no specificity
+    // (css-cascade-6/#scope-effects).
     CssComplexFlag_ImpliedScope = 1 << 2,
 
     CssComplexFlag_Nesting = 1 << 3,        // the selector holds an `&`, written or implied, at any depth
@@ -288,6 +290,8 @@ struct CssSelectors {
     uint32_t size;                  // the size in bytes of the allocation that holds the list and its records
     uint32_t complexCount;          // number of complex selectors in the list and its arguments
     bool readsHost;                 // a selector of the list or of its arguments uses :host, :host() or :host-context()
+    bool readsScope;                // a selector of the list or of its arguments uses :scope or `&`, written or implied
+    bool holdsMatches;              // a selector of the list or of its arguments uses :is() or :where()
     CssComplexSelector* complex;
     CssCompoundSelector* compounds;
     CssSimpleSelector* simple;
@@ -341,10 +345,10 @@ PrCssSelectors* cssSelectorsCopy(const PrCssSelectors* selectors);
 PrStringView cssSelectorName(const PrCssSelectors* selectors, uint32_t name);
 PrStringView cssSelectorNameLowered(const PrCssSelectors* selectors, uint32_t name);
 
-// Sets the specificity of every complex selector (selectors-4/#specificity-rules). `parent` is the list of the nearest
-// style rule that encloses the selectors' own rule, and `&` represents it. If there is none, `&` counts as :scope
-// (css-nesting-1/#nest-selector).
-void cssSelectorsSpecify(PrCssSelectors* selectors, const PrCssSelectors* PR_NULLABLE parent);
+// Sets the specificity of every complex selector (selectors-4/#specificity-rules). An `&` that the list holds is
+// :where(:scope), with no specificity (csswg-drafts#10196). The `&` of a nested rule is resolved to its parent's
+// selectors, with their specificity, by cssSelectorsNest.
+void cssSelectorsSpecify(PrCssSelectors* selectors);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Parsing
@@ -369,9 +373,6 @@ struct CssSelectorContext {
     // prefixes are declared (dom/#scope-match-a-selectors-string).
     const CssSheetData* PR_NULLABLE sheet;
 
-    // The selectors that `&` represents. If null, `&` is `:scope` (css-nesting-1/#nest-selector).
-    const PrCssSelectors* PR_NULLABLE parent;
-
     CssSelectorNesting nesting;
 };
 
@@ -385,14 +386,27 @@ PrCssSelectors* PR_NULLABLE cssParseSelectors(CssParser* parser, const CssTokenS
 // (cssom-1/#parse-a-group-of-selectors).
 PrCssSelectors* PR_NULLABLE cssParseSelectorText(CssParser* parser, PrStringView text, const CssSelectorContext* context);
 
+// Returns the selectors that match what `selectors` match when `&` represents `parent`, the nearest enclosing style
+// rule's selectors as this function resolved them, in the first `count` selectors of the list. Each `&` there, written
+// or implied, is :is() of the parent's list, which matches the same elements with the same specificity
+// (css-nesting-1/#nest-selector). Those selectors are not relative, so they match as a rule outside any other rule
+// does. The selectors after them keep their `&`: the <scope-end> of a nested @scope, where `&` is :where(:scope)
+// (css-nesting-1/#nesting-at-scope). The result serializes with each `&` as the :is() that it resolved to, and an
+// implied `&` written out. Returns null if the first `count` selectors hold no `&`. Compiles in `pool`.
+PrCssSelectors* PR_NULLABLE cssSelectorsNest(CssSelectorPool* pool, const PrCssSelectors* selectors, uint32_t count,
+    const PrCssSelectors* parent);
+
 // Returns true if a node of a parse is a complex selector of a list, relative or not. A prelude holds its selectors as
 // such nodes.
 bool cssIsComplexSelectorNode(const CssValueNode* value);
 
 // Compiles into one list, in order, the complex selectors that the parsed prelude `span` holds in the pool of `parser`.
+// Those of a <scope-boundaries> are relative: the whole prelude of an @scope rule (`scope`), or the argument of an
+// @import rule's scope(). Its <scope-start> is relative as the selectors of a style rule in the rule's place are
+// (`nesting`), and its <scope-end> to an implied :scope unless they hold `&` or :scope (css-cascade-6/#scope-limits).
 // Returns null if the prelude holds none. The prelude's own records stay as the parse left them.
 PrCssSelectors* PR_NULLABLE cssCompilePreludeSelectors(CssParser* parser, CssValueSpan span,
-    const CssSheetData* PR_NULLABLE sheet);
+    const CssSheetData* PR_NULLABLE sheet, bool scope, CssSelectorNesting nesting);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Serializing

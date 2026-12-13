@@ -42,8 +42,9 @@ PrCssComposite cssKeyframeComposite(PrCssComposite composite, PrCssComposite eff
     }
 }
 
-CssKeyframes* cssKeyframesCompile(const CssRuleData* rule, PrStringView base) {
+CssKeyframes* cssKeyframesCompile(const CssRuleData* rule, PrStringView base, const PrDomNode* PR_NULLABLE tree) {
     CssKeyframes* keyframes = newKeyframes();
+    keyframes->tree = tree;
     if (base.data != nullptr)
         keyframes->base = prRawStringCopy(base);
     for (uint32_t c = 0; c < rule->children.count; ++c) {

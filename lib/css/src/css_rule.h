@@ -66,6 +66,14 @@ struct CssDeclaration {
     // True if the value holds a tree-counting function, which takes its integer when the value is computed for an
     // element (cssHoldsTreeCounting).
     bool treeCounting;
+
+    // True if a property's value is revert, revert-layer or revert-rule, which roll the cascade back. A custom
+    // property's keyword is read from its value as it resolves (cssCustomWideKeyword).
+    bool reverts;
+
+    // True if the value's substitutions may give revert, revert-layer or revert-rule, which then roll the cascade back
+    // as if the declaration had declared them. Set only for a property's value, not a custom property's.
+    bool mayRevert;
 };
 
 // The declarations of a rule or of an element's style attribute, in the order they serialize. A shorthand is held as
@@ -163,6 +171,12 @@ struct CssRuleData {
     // Style: the rule's selectors. At: the selectors that the prelude holds, in order (cssCompilePreludeSelectors).
     PrCssSelectors* PR_NULLABLE selectors;
 
+    // Style: the selectors that match, with each `&` resolved to the nearest enclosing style rule's selectors
+    // (cssSelectorsNest), or null if they are `selectors`. They follow the enclosing rules' selectors as those change.
+    // At: for @scope, the selectors of the prelude with each `&` of the <scope-start> resolved in the same way
+    // (css-nesting-1/#nesting-at-scope).
+    PrCssSelectors* PR_NULLABLE nested;
+
     // At: the prelude, without its media queries. Keyframe: the keyframe selectors.
     CssValueList prelude;
 
@@ -218,6 +232,24 @@ void cssRuleDataRelease(CssRuleData* PR_NULLABLE rule);
 // Copies a rule that imports no sheet. The copy has one reference, which the caller holds. The rule's own data is
 // copied, and the rules of its block are shared with the copy.
 CssRuleData* cssRuleDataCopy(const CssRuleData* rule);
+
+// Returns the selectors with which a style rule matches elements, or those with which an @scope rule finds its roots
+// and limits: its selectors with each `&` resolved.
+const PrCssSelectors* PR_NULLABLE cssRuleMatchedSelectors(const CssRuleData* rule);
+
+// The <scope-boundaries> of an @scope rule, or of an @import rule's `scope` or scope() (css-cascade-6/#scope-syntax,
+// css-cascade-6/#at-import): whether the rule scopes its style rules, and the selectors of the rule that the boundaries
+// hold from `first` on, in order: those of the <scope-start>, then those of the <scope-end>. A part that is not written
+// has none.
+struct CssScopeBoundaries {
+    bool scoped;
+    uint32_t first;
+    uint32_t start;
+    uint32_t end;
+};
+
+// Returns the boundaries of an @scope rule or an @import rule.
+CssScopeBoundaries cssScopeBoundaries(const CssRuleData* rule);
 
 // Copies the sheet, sharing its rules. The copy has one reference, which the caller holds.
 CssSheetData* cssSheetDataCopy(const CssSheetData* sheet);

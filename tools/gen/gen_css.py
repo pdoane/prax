@@ -636,8 +636,8 @@ GRAMMAR_AMENDMENTS = {
     # property is allowed.
     "<animateable-feature>": "scroll-position | contents | <property-name>",
     # css-nesting-1/#nest-selector: `&` is a simple selector allowed anywhere in a compound
-    # selector, even before a type selector.
-    "<compound-selector>": "[ '&'* <type-selector>? [ <subclass-selector> | '&' ]* ]!",
+    # selector after its type selector, which comes first as in any compound (`div&`, not `&div`).
+    "<compound-selector>": "[ <type-selector>? [ <subclass-selector> | '&' ]* ]!",
     # selectors-4/#forgiving-selector: the argument of :is() and :where() is <any-value>?, so a
     # functional pseudo-class may be written with nothing between its parentheses.
     "<pseudo-class-selector>": ": <ident-token> | : <function-token> <any-value>? )",

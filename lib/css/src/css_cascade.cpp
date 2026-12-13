@@ -23,6 +23,7 @@
 
 #include "css/src/css_at_rule.h"
 #include "css/src/css_boxes.h"
+#include "css/src/css_font_face.h"
 #include "css/src/css_hints.h"
 #include "css/src/css_inline_style.h"
 #include "css/src/css_math.h"
@@ -173,13 +174,27 @@ struct Filing {
     uint32_t anonymous;             // number of anonymous layers named so far
     const CssSheetData* sheet;      // the sheet whose rules are being filed
     PrTextBuffer name = {};
-    RawArray<uint32_t> types;          // scratch: the types that a subject lists (typeAlternatives)
+    RawArray<uint32_t> types;          // scratch: the features that a subject is filed under (subjectBuckets)
 
     // The tree whose sheets are being filed, or null for the user agent's sheets, and its depth.
-    const PrDomNode* PR_NULLABLE scope;
+    const PrDomNode* PR_NULLABLE tree;
     uint32_t depth;
 
     CssAppearance appearance;       // the used appearance that the sheet being filed applies under, or None for any
+
+    // The selectors, as they match, of the style rule whose block holds the rules being filed, and their matcher. A
+    // nested declarations rule matches with them (css-nesting-1/#nested-declarations-rule). Null outside any style
+    // rule, and in an @scope rule's block with no style rule between.
+    const PrCssSelectors* PR_NULLABLE style;
+    uint32_t styleMatcher;
+
+    uint32_t conditions;            // the number of conditional group rules around the rules being filed
+
+    // The owner node of the sheet whose rules are being filed, or of the sheet that imports it (CssFiledScope::owner).
+    const PrDomNode* PR_NULLABLE owner;
+
+    // The innermost @scope rule around the rules being filed (CssRuleSet::scopes), or kCssScopeNone.
+    uint32_t scope = kCssScopeNone;
 };
 
 // Returns the index of the layer that `name` names, and appends the layer in layer order if it is new.
@@ -192,19 +207,38 @@ uint16_t layerIndex(Filing& f, PrStringView name) {
     return uint16_t(f.set->layers.count - 1);
 }
 
+// Returns true if the compound may match a featureless host: it holds :host, :host() or :host-context(), or an :is() or
+// :where() with a selector whose subject's compound does (selectors-4/#featureless).
+bool matchesHost(const PrCssSelectors* selectors, const CssCompoundSelector* compound) {
+    for (uint32_t k = 0; k < compound->simpleCount; ++k) {
+        const CssSimpleSelector* simple = &selectors->simple[compound->simple + k];
+        if (simple->kind != CssSimpleKind_PseudoClass)
+            continue;
+        if (simple->pseudoClass == CssPseudoClass_Host || simple->pseudoClass == CssPseudoClass_HostFn ||
+                simple->pseudoClass == CssPseudoClass_HostContextFn)
+            return true;
+        if ((simple->pseudoClass == CssPseudoClass_IsFn || simple->pseudoClass == CssPseudoClass_WhereFn) &&
+                simple->argument != kCssSelectorNone) {
+            CssSelectorList list = selectors->arguments[simple->argument].selectors;
+            for (uint32_t i = 0; i < list.count; ++i) {
+                const CssComplexSelector* complex = &selectors->complex[list.first + i];
+                if ((complex->flags & CssComplexFlag_Invalid) == 0 &&
+                        matchesHost(selectors, &selectors->compounds[complex->compound]))
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
 // Returns true if a compound matches across a shadow boundary, so that its element is not among the ancestors that a
 // descendant or child combinator walks.
 bool crossesShadow(const PrCssSelectors* selectors, const CssCompoundSelector* compound) {
     for (uint32_t k = 0; k < compound->simpleCount; ++k) {
-        const CssSimpleSelector* simple = &selectors->simple[compound->simple + k];
-        if (simple->kind == CssSimpleKind_PseudoElement)
-            return true;
-        if (simple->kind == CssSimpleKind_PseudoClass &&
-                (simple->pseudoClass == CssPseudoClass_Host || simple->pseudoClass == CssPseudoClass_HostFn ||
-                    simple->pseudoClass == CssPseudoClass_HostContextFn))
+        if (selectors->simple[compound->simple + k].kind == CssSimpleKind_PseudoElement)
             return true;
     }
-    return false;
+    return matchesHost(selectors, compound);
 }
 
 // Returns the bucket hash of the entries whose subject's most selective feature is an attribute with the
@@ -215,7 +249,7 @@ uint32_t attributeBucket(uint32_t hash) {
 }
 
 // Returns the feature hash of a simple selector, or 0 if the ancestor filter does not track its kind of feature.
-uint32_t ancestorFeature(const PrCssSelectors* selectors, const CssSimpleSelector* simple) {
+PR_FORCE_INLINE uint32_t ancestorFeature(const PrCssSelectors* selectors, const CssSimpleSelector* simple) {
     switch (simple->kind) {
         case CssSimpleKind_Type:
             if (simple->name != kCssSelectorAll)
@@ -312,57 +346,196 @@ uint32_t pseudoClassTypes(CssPseudoClass pseudo, const PrStringView* PR_NULLABLE
     }
 }
 
-// Appends to `out` the feature hash of each type that the compound requires, and returns true. A compound requires one
-// of several types if it has an :is() or :where() whose arguments are all type selectors alone, as `:is(dir, menu, ul)`
-// does. It also requires one of several types if it has a pseudo-class that only those types match, as :heading does.
-// Returns false, with nothing appended, if the compound requires no such types.
-bool typeAlternatives(const PrCssSelectors* selectors, const CssCompoundSelector* compound, RawArray<uint32_t>& out) {
-    for (uint32_t k = 0; k < compound->simpleCount; ++k) {
-        const CssSimpleSelector* simple = &selectors->simple[compound->simple + k];
-        const PrStringView* types = nullptr;
-        uint32_t count = simple->kind == CssSimpleKind_PseudoClass ? pseudoClassTypes(simple->pseudoClass, &types) : 0;
-        if (count != 0) {
-            for (uint32_t i = 0; i < count; ++i)
-                out.push(cssFeatureHash(CssFeature_Type, types[i]));
-            return true;
-        }
-    }
-    for (uint32_t k = 0; k < compound->simpleCount; ++k) {
-        const CssSimpleSelector* simple = &selectors->simple[compound->simple + k];
-        if (simple->kind != CssSimpleKind_PseudoClass || simple->argument == kCssSelectorNone ||
-                (simple->pseudoClass != CssPseudoClass_IsFn && simple->pseudoClass != CssPseudoClass_WhereFn))
-            continue;
-        const CssSelectorList& list = selectors->arguments[simple->argument].selectors;
-        bool types = list.count != 0;
-        for (uint32_t i = 0; i < list.count && types; ++i) {
-            const CssComplexSelector* c = &selectors->complex[list.first + i];
-            const CssCompoundSelector* only = &selectors->compounds[c->compound];
-            const CssSimpleSelector* type = &selectors->simple[only->simple];
-            types = (c->flags & CssComplexFlag_Invalid) == 0 && c->compoundCount == 1 && only->simpleCount == 1 &&
-                type->kind == CssSimpleKind_Type && type->name != kCssSelectorAll;
-        }
-        if (!types)
-            continue;
-        for (uint32_t i = 0; i < list.count; ++i) {
-            const CssComplexSelector* c = &selectors->complex[list.first + i];
-            const CssSimpleSelector* type = &selectors->simple[selectors->compounds[c->compound].simple];
-            out.push(cssFeatureHash(CssFeature_Type, cssSelectorNameLowered(selectors, type->name)));
-        }
-        return true;
-    }
-    return false;
+// --- What a compound requires of its element ---
+
+// Returns the one selector of the argument of an :is() or a :where(), whose element is the element of the compound that
+// holds it. Returns null for any other simple selector, and for an argument of several selectors, any of which an
+// element can match. An argument's invalid items match nothing, and are passed over.
+const CssComplexSelector* PR_NULLABLE soleItem(const PrCssSelectors* selectors, const CssSimpleSelector* simple);
+
+PR_FORCE_INLINE const CssComplexSelector* PR_NULLABLE soleArgument(const PrCssSelectors* selectors,
+        const CssSimpleSelector* simple) {
+    if (!selectors->holdsMatches || simple->kind != CssSimpleKind_PseudoClass || simple->argument == kCssSelectorNone ||
+            (simple->pseudoClass != CssPseudoClass_IsFn && simple->pseudoClass != CssPseudoClass_WhereFn))
+        return nullptr;
+    return soleItem(selectors, simple);
 }
 
-// Writes to `out` up to kCssAncestorHashes features that the ancestors of an element matching `c` carry. The features
-// come from the compounds that `c` reaches from its subject through descendant and child combinators alone. Ids,
-// classes and attributes come before types, because an element's ancestors carry fewer of them. A selector that is
-// matched relative to something other than the element's ancestors, such as a nested or relative selector, keeps none.
-// Also writes to `anyOf` the types of the first of those compounds that requires one of several types
-// (typeAlternatives), if it requires no more of them than kCssAncestorAlternatives. `types` is scratch space.
-void collectAncestors(const PrCssSelectors* selectors, const CssComplexSelector* c, uint32_t* out, uint32_t* anyOf,
-        RawArray<uint32_t>& types) {
-    if ((c->flags & (CssComplexFlag_Relative | CssComplexFlag_Nesting | CssComplexFlag_ImpliedScope)) != 0)
-        return;
+// soleArgument for an :is() or a :where(), out of line.
+const CssComplexSelector* PR_NULLABLE soleItem(const PrCssSelectors* selectors, const CssSimpleSelector* simple) {
+    CssSelectorList list = selectors->arguments[simple->argument].selectors;
+    const CssComplexSelector* only = nullptr;
+    for (uint32_t i = 0; i < list.count; ++i) {
+        const CssComplexSelector* c = &selectors->complex[list.first + i];
+        if ((c->flags & CssComplexFlag_Invalid) != 0)
+            continue;
+        if (only != nullptr)
+            return nullptr;
+        only = c;
+    }
+    return only;
+}
+
+// Calls `visit` with each simple selector that an element matching `compound` must match: the compound's own, and at
+// any depth those of the subject compound of each soleArgument, which an `&` resolved to its parent's single selector
+// is. Stops, and returns false, once `visit` returns false.
+template <typename Visit>
+bool eachRequiredIn(const PrCssSelectors* selectors, const CssCompoundSelector* compound, Visit& visit);
+
+template <typename Visit>
+PR_FORCE_INLINE bool eachRequired(const PrCssSelectors* selectors, const CssCompoundSelector* compound, Visit& visit) {
+    for (uint32_t k = 0; k < compound->simpleCount; ++k) {
+        const CssSimpleSelector* simple = &selectors->simple[compound->simple + k];
+        if (!visit(simple))
+            return false;
+        const CssComplexSelector* only = soleArgument(selectors, simple);
+        if (only != nullptr && !eachRequiredIn(selectors, &selectors->compounds[only->compound], visit))
+            return false;
+    }
+    return true;
+}
+
+// eachRequired for the subject compound of an argument, out of line, which ends the recursion's inlining.
+template <typename Visit>
+bool eachRequiredIn(const PrCssSelectors* selectors, const CssCompoundSelector* compound, Visit& visit) {
+    return eachRequired(selectors, compound, visit);
+}
+
+// Returns true if a simple selector names a feature of its element: an id, a class, an attribute or a type other than
+// the universal one.
+PR_FORCE_INLINE bool namesFeature(const CssSimpleSelector* simple) {
+    switch (simple->kind) {
+        case CssSimpleKind_Id:
+        case CssSimpleKind_Class:
+        case CssSimpleKind_Attribute:
+            return true;
+        case CssSimpleKind_Type:
+            return simple->name != kCssSelectorAll;
+        default:
+            return false;
+    }
+}
+
+// The rank of a kind of simple selector that names a feature in an order of preference, most preferred first, or
+// kNotRanked for one that names none.
+constexpr uint32_t kNotRanked = 4;
+
+// The order in which a rule index prefers the features to file an entry under, most selective first. An attribute comes
+// before the type because fewer elements carry it.
+PR_FORCE_INLINE uint32_t bucketRank(const CssSimpleSelector* simple) {
+    switch (simple->kind) {
+        case CssSimpleKind_Id:
+            return 0;
+        case CssSimpleKind_Class:
+            return 1;
+        case CssSimpleKind_Attribute:
+            return 2;
+        case CssSimpleKind_Type:
+            return simple->name != kCssSelectorAll ? 3 : kNotRanked;
+        default:
+            return kNotRanked;
+    }
+}
+
+// The order in which an invalidation prefers the feature of a subject (subjectFeature).
+PR_FORCE_INLINE uint32_t invalidationRank(const CssSimpleSelector* simple) {
+    switch (simple->kind) {
+        case CssSimpleKind_Id:
+            return 0;
+        case CssSimpleKind_Class:
+            return 1;
+        case CssSimpleKind_Type:
+            return simple->name != kCssSelectorAll ? 2 : kNotRanked;
+        case CssSimpleKind_Attribute:
+            return 3;
+        default:
+            return kNotRanked;
+    }
+}
+
+// Returns the simple selector that eachRequired visits for `compound` that `rank` ranks first, or null if it ranks
+// none.
+template <uint32_t (*rank)(const CssSimpleSelector*)>
+const CssSimpleSelector* PR_NULLABLE firstRequired(const PrCssSelectors* selectors, const CssCompoundSelector* compound) {
+    const CssSimpleSelector* best = nullptr;
+    uint32_t bestRank = kNotRanked;
+    auto visit = [&](const CssSimpleSelector* simple) {
+        uint32_t r = rank(simple);
+        if (r < bestRank) {
+            best = simple;
+            bestRank = r;
+        }
+        return bestRank != 0;
+    };
+    eachRequired(selectors, compound, visit);
+    return best;
+}
+
+// Appends `hash` to the `n` features of `out` unless they hold it, and returns their number.
+uint32_t addFeature(uint32_t* out, uint32_t n, uint32_t hash) {
+    for (uint32_t i = 0; i < n; ++i) {
+        if (out[i] == hash)
+            return n;
+    }
+    out[n] = hash;
+    return n + 1;
+}
+
+// Appends to `out` the features of which an element matching `compound` must carry one, if it requires one of several:
+// an :is() or a :where() with an argument of several selectors, each with a required feature (firstRequired), as
+// `:is(dir, menu, ul)` or `&` of a parent with several selectors is, or a pseudo-class that only some types match, as
+// :heading is. Returns their number, or 0, with nothing appended, if it requires none of several.
+uint32_t alternativeFeatures(const PrCssSelectors* selectors, const CssCompoundSelector* compound, RawArray<uint32_t>& out) {
+    uint32_t base = out.count;
+    auto alternatives = [&](const CssSimpleSelector* simple) {
+        const PrStringView* types = nullptr;
+        uint32_t count = simple->kind == CssSimpleKind_PseudoClass ? pseudoClassTypes(simple->pseudoClass, &types) : 0;
+        for (uint32_t i = 0; i < count; ++i)
+            out.push(cssFeatureHash(CssFeature_Type, types[i]));
+        if (count != 0)
+            return false;
+        if (simple->kind != CssSimpleKind_PseudoClass || simple->argument == kCssSelectorNone ||
+                (simple->pseudoClass != CssPseudoClass_IsFn && simple->pseudoClass != CssPseudoClass_WhereFn))
+            return true;
+        CssSelectorList list = selectors->arguments[simple->argument].selectors;
+        for (uint32_t i = 0; i < list.count; ++i) {
+            const CssComplexSelector* c = &selectors->complex[list.first + i];
+            if ((c->flags & CssComplexFlag_Invalid) != 0)
+                continue;
+            const CssSimpleSelector* required =
+                firstRequired<bucketRank>(selectors, &selectors->compounds[c->compound]);
+            if (required == nullptr) {
+                out.count = base;
+                return true;
+            }
+            uint32_t hash = ancestorFeature(selectors, required);
+            bool held = false;
+            for (uint32_t j = base; j < out.count && !held; ++j)
+                held = out.data[j] == hash;
+            if (!held)
+                out.push(hash);
+        }
+        return out.count == base;
+    };
+    eachRequired(selectors, compound, alternatives);
+    return out.count - base;
+}
+
+// Appends to `out` the features under which a rule index files an entry whose subject compound is `compound`, so that
+// each element that can match it finds it under a feature that it carries, and returns their number: the first required
+// feature by bucketRank (firstRequired), or else the alternatives that the compound requires one of
+// (alternativeFeatures). Returns 0, with nothing appended, if an element of any type and with any features can match.
+uint32_t subjectBuckets(const PrCssSelectors* selectors, const CssCompoundSelector* compound, RawArray<uint32_t>& out) {
+    const CssSimpleSelector* first = firstRequired<bucketRank>(selectors, compound);
+    if (first == nullptr)
+        return alternativeFeatures(selectors, compound, out);
+    out.push(ancestorFeature(selectors, first));
+    return 1;
+}
+
+// Returns the number of compounds after the subject that `c` reaches from it through descendant and child combinators
+// alone, short of one that matches across a shadow boundary. Their elements are ancestors of the subject's.
+uint32_t reachedAncestors(const PrCssSelectors* selectors, const CssComplexSelector* c) {
     const CssCompoundSelector* compounds = selectors->compounds + c->compound;
     uint32_t reached = 0;
     while (reached + 1 < c->compoundCount) {
@@ -372,36 +545,148 @@ void collectAncestors(const PrCssSelectors* selectors, const CssComplexSelector*
             break;
         ++reached;
     }
-    uint32_t n = 0;
-    for (uint32_t pass = 0; pass < 2; ++pass) {
-        for (uint32_t k = 1; k <= reached && n < kCssAncestorHashes; ++k) {
-            const CssCompoundSelector* ancestor = &compounds[k];
-            for (uint32_t i = 0; i < ancestor->simpleCount && n < kCssAncestorHashes; ++i) {
-                const CssSimpleSelector* simple = &selectors->simple[ancestor->simple + i];
-                // The first pass takes the features other than types, and the second takes the types.
-                if ((simple->kind == CssSimpleKind_Type) != (pass == 1))
-                    continue;
-                uint32_t hash = ancestorFeature(selectors, simple);
-                if (hash != 0)
-                    out[n++] = hash;
-            }
+    return reached;
+}
+
+// A type selector, and the records that hold its name.
+struct AncestorType {
+    const PrCssSelectors* selectors;
+    const CssSimpleSelector* simple;
+};
+
+// Features that the ancestors of an element carry, gathered in one walk of selectors' records: up to kCssAncestorHashes
+// of the kinds that ancestors carry fewer of, ids, classes and attributes, and as many type selectors, whose features
+// follow them if there is room. A type is hashed only then.
+struct AncestorFeatures {
+    uint32_t* out;
+    uint32_t n;
+    AncestorType types[kCssAncestorHashes];
+    uint32_t typeCount;
+
+    bool full() const { return n == kCssAncestorHashes && typeCount == kCssAncestorHashes; }
+
+    // Adds the feature that `simple`, of `selectors`, names (namesFeature).
+    void add(const PrCssSelectors* selectors, const CssSimpleSelector* simple) {
+        if (simple->kind == CssSimpleKind_Type) {
+            if (typeCount < kCssAncestorHashes)
+                types[typeCount++] = AncestorType{selectors, simple};
+        } else if (n < kCssAncestorHashes) {
+            n = addFeature(out, n, ancestorFeature(selectors, simple));
         }
     }
+
+    // Appends the types after the rest, up to kCssAncestorHashes in all, and returns the number of features.
+    uint32_t finish() {
+        for (uint32_t i = 0; i < typeCount && n < kCssAncestorHashes; ++i)
+            n = addFeature(out, n, ancestorFeature(types[i].selectors, types[i].simple));
+        return n;
+    }
+};
+
+void addAncestors(const PrCssSelectors* selectors, const CssComplexSelector* c, uint32_t reached, AncestorFeatures& a);
+
+// Adds the features that an element matching `compound` carries (eachRequired), and those that its ancestors carry
+// through the sole selectors of its arguments (soleArgument).
+void addRequired(const PrCssSelectors* selectors, const CssCompoundSelector* compound, AncestorFeatures& a) {
+    bool logical = false;
+    auto visit = [&](const CssSimpleSelector* simple) {
+        if (namesFeature(simple))
+            a.add(selectors, simple);
+        logical = logical || simple->kind == CssSimpleKind_PseudoClass;
+        return !a.full();
+    };
+    eachRequired(selectors, compound, visit);
+    for (uint32_t k = 0; logical && selectors->holdsMatches && k < compound->simpleCount && !a.full(); ++k) {
+        const CssComplexSelector* only = soleArgument(selectors, &selectors->simple[compound->simple + k]);
+        if (only != nullptr)
+            addAncestors(selectors, only, reachedAncestors(selectors, only), a);
+    }
+}
+
+// Adds the features that the ancestors of an element matching `c` carry: those of the `reached` compounds that `c`
+// reaches from its subject (reachedAncestors), and those that the sole selectors of the subject's arguments reach in
+// turn. A sole selector whose own subject matches across a shadow boundary reaches ancestors in another tree, which are
+// passed over.
+void addAncestors(const PrCssSelectors* selectors, const CssComplexSelector* c, uint32_t reached, AncestorFeatures& a) {
+    const CssCompoundSelector* compounds = selectors->compounds + c->compound;
+    for (uint32_t k = 1; k <= reached && !a.full(); ++k)
+        addRequired(selectors, &compounds[k], a);
+    for (uint32_t k = 0; selectors->holdsMatches && k < compounds[0].simpleCount && !a.full(); ++k) {
+        const CssComplexSelector* only = soleArgument(selectors, &selectors->simple[compounds[0].simple + k]);
+        if (only != nullptr && !crossesShadow(selectors, &selectors->compounds[only->compound]))
+            addAncestors(selectors, only, reachedAncestors(selectors, only), a);
+    }
+}
+
+// Writes to `out` up to kCssAncestorHashes features that the ancestors of an element matching `c` carry (addAncestors),
+// and returns their number. Ids, classes and attributes come before types, because an element's ancestors carry fewer
+// of them. A selector that is matched relative to something other than the element's ancestors, such as one relative to
+// a written anchor, keeps none. A selector relative to an implied :scope keeps those of its own compounds. Also writes
+// to `anyOf` the features of the first ancestor compound that requires one of several (alternativeFeatures), if it
+// requires no more of them than kCssAncestorAlternatives. `scratch` is scratch space.
+PR_FORCE_INLINE uint32_t collectAncestors(const PrCssSelectors* selectors, const CssComplexSelector* c, uint32_t* out,
+        uint32_t* anyOf, RawArray<uint32_t>& scratch) {
+    CssComplexFlags flags = c->flags;
+    if ((flags & (CssComplexFlag_Relative | CssComplexFlag_Nesting)) != 0 &&
+            (flags & (CssComplexFlag_Nesting | CssComplexFlag_ImpliedScope)) != CssComplexFlag_ImpliedScope)
+        return 0;
+    uint32_t reached = reachedAncestors(selectors, c);
+    AncestorFeatures a{.out = out, .n = 0, .types = {}, .typeCount = 0};
+    addAncestors(selectors, c, reached, a);
+    scratch.clear();
     for (uint32_t k = 1; k <= reached; ++k) {
-        types.clear();
-        if (!typeAlternatives(selectors, &compounds[k], types))
+        if (alternativeFeatures(selectors, &selectors->compounds[c->compound + k], scratch) == 0)
             continue;
-        if (types.count <= kCssAncestorAlternatives)
-            prMemCopy(anyOf, types.data, sizeof(uint32_t) * types.count);
+        if (scratch.count <= kCssAncestorAlternatives)
+            prMemCopy(anyOf, scratch.data, sizeof(uint32_t) * scratch.count);
+        scratch.clear();
         break;
     }
-    types.clear();
+    return a.finish();
+}
+
+// Returns true if `c` is relative to an implied :scope through descendant and child combinators alone, so that the
+// roots of its scopes are ancestors of the elements that it matches.
+bool reachesScopeAsAncestor(const PrCssSelectors* selectors, const CssComplexSelector* c) {
+    if ((c->flags & (CssComplexFlag_ImpliedScope | CssComplexFlag_Nesting)) != CssComplexFlag_ImpliedScope)
+        return false;
+    const CssCompoundSelector* compounds = selectors->compounds + c->compound;
+    for (uint32_t k = 0; k < c->compoundCount; ++k) {
+        CssCombinator combinator = compounds[k].combinator;
+        if ((combinator != CssCombinator_Descendant && combinator != CssCombinator_Child) ||
+                (k + 1 < c->compoundCount && crossesShadow(selectors, &compounds[k + 1])))
+            return false;
+    }
+    return true;
+}
+
+// Appends to `out`, which holds `n` features, the features that the roots of the scopes of the @scope rule at `index`
+// and of the rules that enclose it carry, and those of the roots' ancestors, up to kCssAncestorHashes. Each root
+// matches its rule's <scope-start>, or is the root of none if that is not one selector. A compound with any of these
+// features cannot match a featureless host, so each root that carries them is an element's ancestor in its own tree, as
+// are the outer rules' roots, which hold it.
+void collectScopeAncestors(const CssRuleSet* set, uint32_t index, uint32_t* out, uint32_t n) {
+    // The entry's own features come first, and the roots' types follow the roots' other features.
+    AncestorFeatures a{.out = out, .n = n, .types = {}, .typeCount = 0};
+    for (; index != kCssScopeNone && !a.full(); index = set->scopes.data[index].outer) {
+        const CssFiledScope& scope = set->scopes.data[index];
+        if (scope.startMatcher == kCssMatcherNone || scope.start.count != 1)
+            continue;
+        const PrCssSelectors* selectors = set->lists.data[scope.startMatcher];
+        const CssComplexSelector* c = &selectors->complex[scope.start.first];
+        if ((c->flags & CssComplexFlag_Invalid) != 0)
+            continue;
+        addRequired(selectors, &selectors->compounds[c->compound], a);
+        if ((c->flags & CssComplexFlag_Nesting) == 0)
+            addAncestors(selectors, c, reachedAncestors(selectors, c), a);
+    }
+    a.finish();
 }
 
 // Returns an entry's rank (CssRuleEntry::rank), in the order in which normal declarations apply: by origin, then by
 // encapsulation context, then by layer and specificity. A normal declaration of an outer context wins over one of an
 // inner context (css-cascade-5/#cascade-context), so the deeper context applies first. Important declarations apply in
-// reverse (applyOrigin).
+// reverse (eachEntry).
 uint64_t rankOf(CssOrigin origin, uint32_t depth, uint16_t layer, CssSpecificity specificity) {
     uint64_t inner = depth < 255 ? depth : 255;
     return uint64_t(origin) << 56 | (255 - inner) << 48 | uint64_t(layer) << 32 | specificity;
@@ -442,15 +727,11 @@ bool decidesAppearance(const CssDeclarationBlock* block) {
 }
 
 // Returns the namespace that a universal or type selector of the compound requires of its element, if it is one that a
-// rule index files apart (kCssRuleNamespaces), or else kCssRuleNamespaces. A compound of the :host kind may match a
-// featureless host, whatever its namespace (css-shadow-1/#host-element-in-tree), so it requires none.
+// rule index files apart (kCssRuleNamespaces), or else kCssRuleNamespaces. A compound that may match a featureless host
+// (matchesHost) matches it whatever its namespace (css-shadow-1/#host-element-in-tree), so it requires none.
 uint32_t subjectNamespace(const PrCssSelectors* selectors, const CssCompoundSelector* compound) {
-    for (uint32_t k = 0; k < compound->simpleCount; ++k) {
-        const CssSimpleSelector* simple = &selectors->simple[compound->simple + k];
-        if (simple->kind == CssSimpleKind_PseudoClass && (simple->pseudoClass == CssPseudoClass_Host ||
-                simple->pseudoClass == CssPseudoClass_HostFn || simple->pseudoClass == CssPseudoClass_HostContextFn))
-            return kCssRuleNamespaces;
-    }
+    if (matchesHost(selectors, compound))
+        return kCssRuleNamespaces;
     for (uint32_t k = 0; k < compound->simpleCount; ++k) {
         const CssSimpleSelector* simple = &selectors->simple[compound->simple + k];
         if (simple->kind != CssSimpleKind_Universal && simple->kind != CssSimpleKind_Type)
@@ -467,11 +748,10 @@ uint32_t subjectNamespace(const PrCssSelectors* selectors, const CssCompoundSele
 }
 
 // Files each complex selector of `selectors` with the declarations of `block`, among the entries of what it styles. A
-// selector is filed under the first of these that its subject has: its id, a class, an attribute that it names, or its
-// type. An attribute comes before the type because fewer elements carry it. A subject with none of them may require one
-// of several types (typeAlternatives). It is then filed under each type. An element has one type, so it finds the entry
-// once. A selector with none of these is filed under the namespace that its subject requires (CssRuleIndex::spaces), or
-// as universal if it requires none of those.
+// selector is filed under the features of its subject that subjectBuckets gives, which an `&` of the selector's parent
+// rule may give: its id, a class, an attribute that it names, or its type, or each of several of which it requires one.
+// A selector with none of these is filed under the namespace that its subject requires (CssRuleIndex::spaces), or as
+// universal if it requires none of those.
 void fileSelectors(Filing& f, const PrCssSelectors* selectors, uint32_t matcher, const CssDeclarationBlock* block,
         uint16_t layer) {
     CssRuleSet* set = f.set;
@@ -485,7 +765,7 @@ void fileSelectors(Filing& f, const PrCssSelectors* selectors, uint32_t matcher,
         const CssComplexSelector* c = &selectors->complex[complex];
         CssPseudo pseudo = (c->flags & CssComplexFlag_Invalid) != 0 ? CssPseudo_Count : cssSelectorPseudo(selectors, complex);
         // A selector of ::slotted() styles the elements that a slot of its tree is assigned.
-        bool slotted = pseudo == CssPseudo_Count && (c->flags & CssComplexFlag_Invalid) == 0 && f.scope != nullptr &&
+        bool slotted = pseudo == CssPseudo_Count && (c->flags & CssComplexFlag_Invalid) == 0 && f.tree != nullptr &&
             endsInSlotted(selectors, c);
         if (slotted)
             pseudo = CssPseudo_None;
@@ -504,13 +784,16 @@ void fileSelectors(Filing& f, const PrCssSelectors* selectors, uint32_t matcher,
             .pseudo = pseudo,
             .appearance = f.appearance,
             .sheet = f.sheet,
-            .scope = f.scope,
+            .tree = f.tree,
             .depth = f.depth,
+            .scope = f.scope,
             .rank = rankOf(f.origin, f.depth, layer, c->specificity),
             .ancestors = {},
             .anyAncestor = {},
         };
-        collectAncestors(selectors, c, entry.ancestors, entry.anyAncestor, f.types);
+        uint32_t ancestors = collectAncestors(selectors, c, entry.ancestors, entry.anyAncestor, f.types);
+        if (f.scope != kCssScopeNone && reachesScopeAsAncestor(selectors, c))
+            collectScopeAncestors(set, f.scope, entry.ancestors, ancestors);
         uint32_t at = set->entries.count;
         set->entries.push(entry);
         if (slotted) {
@@ -518,29 +801,11 @@ void fileSelectors(Filing& f, const PrCssSelectors* selectors, uint32_t matcher,
             continue;
         }
         const CssCompoundSelector* subject = &selectors->compounds[c->compound];
-        uint32_t hash = 0;
-        for (uint32_t k = 0; k < subject->simpleCount && hash == 0; ++k) {
-            const CssSimpleSelector* simple = &selectors->simple[subject->simple + k];
-            if (simple->kind == CssSimpleKind_Id)
-                hash = cssFeatureHash(CssFeature_Id, cssSelectorNameLowered(selectors, simple->name));
-        }
-        for (uint32_t k = 0; k < subject->simpleCount && hash == 0; ++k) {
-            const CssSimpleSelector* simple = &selectors->simple[subject->simple + k];
-            if (simple->kind == CssSimpleKind_Class)
-                hash = cssFeatureHash(CssFeature_Class, cssSelectorNameLowered(selectors, simple->name));
-        }
-        for (uint32_t k = 0; k < subject->simpleCount && hash == 0; ++k) {
-            const CssSimpleSelector* simple = &selectors->simple[subject->simple + k];
-            if (simple->kind == CssSimpleKind_Attribute)
-                hash = attributeBucket(selectors->names[simple->name].hash);
-        }
-        for (uint32_t k = 0; k < subject->simpleCount && hash == 0; ++k) {
-            const CssSimpleSelector* simple = &selectors->simple[subject->simple + k];
-            if (simple->kind == CssSimpleKind_Type && simple->name != kCssSelectorAll)
-                hash = cssFeatureHash(CssFeature_Type, cssSelectorNameLowered(selectors, simple->name));
-        }
-        uint32_t space = hash == 0 ? subjectNamespace(selectors, subject) : kCssRuleNamespaces;
         f.types.clear();
+        uint32_t buckets = subjectBuckets(selectors, subject, f.types);
+        // An element may carry more than one of several features, and finds the entry once.
+        set->entries.data[at].alternatives = buckets > 1;
+        uint32_t space = buckets == 0 ? subjectNamespace(selectors, subject) : kCssRuleNamespaces;
         bool ends = pseudo == CssPseudo_Before || pseudo == CssPseudo_After;
         if (ends && generates < 0)
             generates = blockSetsContent(block) ? 1 : 0;
@@ -548,10 +813,8 @@ void fileSelectors(Filing& f, const PrCssSelectors* selectors, uint32_t matcher,
         for (CssRuleIndex* filed : indexes) {
             if (filed == nullptr)
                 continue;
-            if (hash != 0) {
-                file(*filed, hash, at);
-            } else if (typeAlternatives(selectors, subject, f.types)) {
-                for (uint32_t t = 0; t < f.types.count; ++t)
+            if (buckets != 0) {
+                for (uint32_t t = 0; t < buckets; ++t)
                     file(*filed, f.types.data[t], at);
             } else if (space < kCssRuleNamespaces) {
                 filed->spaces[space].push(at);
@@ -651,16 +914,11 @@ void invalidateAttribute(CssRuleSet* set, const char* name, const Reach& reach) 
 // Returns the most selective feature of a compound that an element carries and that a descendant invalidation tests
 // for, or 0 for a compound with none.
 uint32_t subjectFeature(const PrCssSelectors* selectors, const CssCompoundSelector* compound) {
-    const CssFeature order[] = {CssFeature_Id, CssFeature_Class, CssFeature_Type, CssFeature_Attribute};
-    const CssSimpleKind kinds[] = {CssSimpleKind_Id, CssSimpleKind_Class, CssSimpleKind_Type, CssSimpleKind_Attribute};
-    for (uint32_t f = 0; f < 4; ++f) {
-        for (uint32_t k = 0; k < compound->simpleCount; ++k) {
-            const CssSimpleSelector* simple = &selectors->simple[compound->simple + k];
-            if (simple->kind == kinds[f] && simple->name != kCssSelectorAll)
-                return cssFeatureHash(order[f], cssSelectorNameLowered(selectors, simple->name));
-        }
-    }
-    return 0;
+    static constexpr CssFeature kFeatures[] = {CssFeature_Id, CssFeature_Class, CssFeature_Type, CssFeature_Attribute};
+    const CssSimpleSelector* first = firstRequired<invalidationRank>(selectors, compound);
+    if (first == nullptr)
+        return 0;
+    return cssFeatureHash(kFeatures[invalidationRank(first)], cssSelectorNameLowered(selectors, first->name));
 }
 
 void collectComplex(CssRuleSet* set, const PrCssSelectors* selectors, uint32_t complex, const Reach* PR_NULLABLE outer);
@@ -962,6 +1220,75 @@ uint32_t addMatcher(CssRuleSet* set, const PrCssSelectors* selectors) {
 
 void fileRules(Filing& f, const RawArray<CssRuleData* PR_NONNULL>& rules, uint16_t layer, PrStringView prefix);
 
+// Returns the hash by which the set indexes a family of a tree (CssRuleSet::treeFamilyIndex).
+uint32_t treeFamilyHash(const PrDomNode* tree, PrStringView family) {
+    return uint32_t(prHashString(family, uint64_t(uintptr_t(tree))));
+}
+
+// Returns the position of the family `family`, lowercased, of the tree whose root is `tree` in the set's families, or
+// kHashMissing if the tree's @font-face rules do not name it.
+uint32_t findTreeFamily(const CssRuleSet* set, const PrDomNode* tree, PrStringView family) {
+    return set->treeFamilyIndex.find(treeFamilyHash(tree, family), [&](uint32_t at) {
+        const CssTreeFamily& candidate = set->treeFamilies.data[at];
+        return candidate.tree == tree && prRawStringView(&candidate.family) == family;
+    });
+}
+
+// Returns the root of the shadow tree whose sheets are being filed, or null for the document's tree and the user
+// agent's sheets.
+const PrDomNode* PR_NULLABLE filedShadowTree(const Filing& f) {
+    return f.tree != nullptr && (f.tree->flags & DomNodeFlag_ShadowRoot) != 0 ? f.tree : nullptr;
+}
+
+// Builds the counter styles of each tree whose @counter-style rules the set filed, those of a host's tree before those
+// of the shadow trees in it, which find its styles. A calculation in a descriptor computes against the initial font, of
+// size `em`.
+void buildCounterStyles(CssRuleSet* set, double em) {
+    CssStyleContext context{};
+    context.font = cssFontBases(em, em * kCssNormalLineHeight);
+    context.root = context.font;
+    RawArray<const CssRuleData* PR_NONNULL> rules;
+    auto build = [&](CssCounterStyles* out, const PrDomNode* PR_NULLABLE tree) {
+        rules.clear();
+        for (uint32_t i = 0; i < set->counterStyleRules.count; ++i) {
+            if (set->counterStyleRules.data[i].tree == tree)
+                rules.push(set->counterStyleRules.data[i].rule);
+        }
+        const CssCounterStyles* outer = tree != nullptr ? cssRuleSetCounterStyles(set, cssHostTree(tree)) : nullptr;
+        cssCounterStylesBuild(out, rules.data, rules.count, context, outer);
+    };
+    build(&set->counterStyles, nullptr);
+    RawArray<const PrDomNode*> pending;
+    auto isPending = [&](const PrDomNode* tree) {
+        for (uint32_t i = 0; i < pending.count; ++i) {
+            if (pending.data[i] == tree)
+                return true;
+        }
+        return false;
+    };
+    for (uint32_t i = 0; i < set->counterStyleRules.count; ++i) {
+        const PrDomNode* tree = set->counterStyleRules.data[i].tree;
+        if (tree != nullptr && !isPending(tree))
+            pending.push(tree);
+    }
+    while (pending.count != 0) {
+        for (uint32_t i = 0; i < pending.count; ++i) {
+            bool outerPending = false;
+            for (const PrDomNode* t = cssHostTree(pending.data[i]); t != nullptr && !outerPending; t = cssHostTree(t))
+                outerPending = isPending(t);
+            if (outerPending)
+                continue;
+            CssCounterStyles* styles = allocZeroed<CssCounterStyles>();
+            build(styles, pending.data[i]);
+            set->treeCounterStyles.push(CssTreeCounterStyles{pending.data[i], styles});
+            pending.erase(i);
+            break;
+        }
+    }
+    pending.reset();
+    rules.reset();
+}
+
 // Returns the name of the layer that an @layer rule's prelude names at `index` among its comma-separated names, under
 // `prefix`.
 PrStringView layerName(Filing& f, PrStringView names, uint32_t index, PrStringView prefix) {
@@ -983,6 +1310,54 @@ PrStringView layerName(Filing& f, PrStringView names, uint32_t index, PrStringVi
     return prTextBufferView(&f.name);
 }
 
+// Adds a matcher of the selectors of `list` among `selectors`, a part of an @scope rule's prelude, and returns its
+// index, or kCssMatcherNone for a part with no selectors. The part decides the scopes of the elements at and below the
+// roots and limits that it matches, so a change to a feature that it reads restyles the element that carries it and the
+// element's subtree, and those of its later siblings for a sibling combinator.
+uint32_t addScopeMatcher(CssRuleSet* set, const PrCssSelectors* selectors, CssSelectorList list) {
+    if (list.count == 0)
+        return kCssMatcherNone;
+    Reach scoped{.self = true, .subtree = true};
+    for (uint32_t i = 0; i < list.count; ++i)
+        collectComplex(set, selectors, list.first + i, &scoped);
+    set->lists.push(selectors);
+    return set->lists.count - 1;
+}
+
+// Adds the scopes that `boundaries` of `rule` give, an @scope rule or an @import rule's scope(), inside the filing's
+// innermost @scope rule, and makes them the innermost. Returns the index of the one that they replace. The roots are
+// found with the rule's selectors as they match, whose <scope-start> has its `&` resolved
+// (css-nesting-1/#nesting-at-scope).
+uint32_t enterScope(Filing& f, const CssRuleData* rule, CssScopeBoundaries boundaries) {
+    const PrCssSelectors* selectors = cssRuleMatchedSelectors(rule);
+    uint32_t first = selectors != nullptr ? selectors->list.first + boundaries.first : 0;
+    CssSelectorList start{first, boundaries.start};
+    CssSelectorList end{first + boundaries.start, boundaries.end};
+    f.set->scopes.push(CssFiledScope{
+        .startMatcher = addScopeMatcher(f.set, selectors, start),
+        .start = start,
+        .endMatcher = addScopeMatcher(f.set, selectors, end),
+        .end = end,
+        .owner = f.owner,
+        .tree = f.tree,
+        .outer = f.scope,
+    });
+    uint32_t outer = f.scope;
+    f.scope = f.set->scopes.count - 1;
+    return outer;
+}
+
+// Files an @scope rule, and the rules of its block in its scopes (css-cascade-6/#scope-atrule). Rules that define
+// names, such as @keyframes, file as they would outside it (css-cascade-6/#scope-scope).
+void fileScope(Filing& f, const CssRuleData* rule, uint16_t layer, PrStringView prefix) {
+    const PrCssSelectors* style = f.style;
+    uint32_t outer = enterScope(f, rule, cssScopeBoundaries(rule));
+    f.style = nullptr;
+    fileRules(f, rule->children, layer, prefix);
+    f.scope = outer;
+    f.style = style;
+}
+
 // Returns true if `list` matches the filing's media. The set records the list with the result.
 bool matchesMedia(Filing& f, const CssMediaQueries* list) {
     bool matched = cssMediaListMatches(list, f.media);
@@ -991,8 +1366,9 @@ bool matchesMedia(Filing& f, const CssMediaQueries* list) {
 }
 
 // Files the rules of the sheet that an @import rule imported (css-cascade-5/#at-import), in the layer that the rule's
-// layer or layer() names, or in `layer` if it names none. Files nothing if the rule's supports() condition fails. The
-// prelude holds the URL, then the layer and the supports() condition that the rule gives.
+// layer or layer() names, or in `layer` if it names none, and in the scopes that its `scope` or scope() gives
+// (css-cascade-6/#at-import). Files nothing if the rule's supports() condition fails. The prelude holds the URL, then
+// the layer, the scope and the supports() condition that the rule gives.
 void fileImport(Filing& f, const CssRuleData* rule, uint16_t layer, PrStringView prefix) {
     CssValueRun prelude = cssValueListRun(&rule->prelude);
     bool layered = false;
@@ -1036,43 +1412,58 @@ void fileImport(Filing& f, const CssRuleData* rule, uint16_t layer, PrStringView
         }
         index = layerIndex(f, prRawStringView(&name));
     }
+    // The imported rules are scoped, and not nested: their selectors are not relative, and `&` is :scope.
+    CssScopeBoundaries boundaries = cssScopeBoundaries(rule);
+    uint32_t outer = boundaries.scoped ? enterScope(f, rule, boundaries) : f.scope;
     const CssSheetData* importing = f.sheet;
     f.sheet = rule->imported;
     fileRules(f, rule->imported->rules, index, layered ? prRawStringView(&name) : prefix);
     f.sheet = importing;
+    f.scope = outer;
     prRawStringReset(&name);
     prTextBufferReset(&named);
+}
+
+// Returns the URL of `sheet`, against which its relative URLs resolve, or the null view for no sheet or one without a
+// URL.
+PrStringView sheetBase(const CssSheetData* PR_NULLABLE sheet) {
+    return sheet != nullptr && !prRawStringIsNull(&sheet->href) ? prRawStringView(&sheet->href) : PrStringView{};
 }
 
 void fileAtRule(Filing& f, const CssRuleData* rule, uint16_t layer, PrStringView prefix) {
     switch (kCssAtRuleAlias[rule->atRule]) {
         case CssAtRule_Media:
-            if (f.media != nullptr && matchesMedia(f, &rule->media))
+            if (f.media != nullptr && matchesMedia(f, &rule->media)) {
+                ++f.conditions;
                 fileRules(f, rule->children, layer, prefix);
+                --f.conditions;
+            }
             break;
         case CssAtRule_Supports:
-            if (cssSupportsEvaluate(cssValueListRun(&rule->prelude)))
+            if (cssSupportsEvaluate(cssValueListRun(&rule->prelude))) {
+                ++f.conditions;
                 fileRules(f, rule->children, layer, prefix);
+                --f.conditions;
+            }
             break;
         case CssAtRule_Import:
             if (rule->imported != nullptr && (f.media == nullptr || matchesMedia(f, &rule->media)))
                 fileImport(f, rule, layer, prefix);
             break;
         case CssAtRule_Keyframes: {
-            // A later rule of a name replaces an earlier one (css-animations-1/#keyframes).
+            // A later rule of a name replaces an earlier one of its tree (css-animations-1/#keyframes,
+            // css-shadow-1/#shadow-names).
             PrTextBuffer prelude{};
             cssSerializePrelude(&prelude, rule);
             PrStringView name = prStringTrim(prTextBufferView(&prelude));
             if (name.size >= 2 && (name.data[0] == '"' || name.data[0] == '\''))
                 name = PrStringView{name.data + 1, name.size - 2};
-            PrStringView base{};
-            if (f.sheet != nullptr && !prRawStringIsNull(&f.sheet->href))
-                base = prRawStringView(&f.sheet->href);
-            CssKeyframes* compiled = cssKeyframesCompile(rule, base);
+            const PrDomNode* tree = filedShadowTree(f);
+            CssKeyframes* compiled = cssKeyframesCompile(rule, sheetBase(f.sheet), tree);
             bool replaced = false;
             for (uint32_t i = 0; i < f.set->keyframes.count && !replaced; ++i) {
                 CssNamedKeyframes& named = f.set->keyframes.data[i];
-                if (prRawStringView(&named.name) == name) {
+                if (named.keyframes->tree == tree && prRawStringView(&named.name) == name) {
                     cssKeyframesRelease(named.keyframes);
                     named.keyframes = compiled;
                     replaced = true;
@@ -1083,8 +1474,28 @@ void fileAtRule(Filing& f, const CssRuleData* rule, uint16_t layer, PrStringView
             prTextBufferReset(&prelude);
             break;
         }
+        case CssAtRule_Scope:
+            fileScope(f, rule, layer, prefix);
+            break;
         case CssAtRule_CounterStyle:
-            f.set->counterStyleRules.push(rule);
+            f.set->counterStyleRules.push(CssFiledCounterStyle{rule, filedShadowTree(f)});
+            break;
+        case CssAtRule_FontFace:
+            // A face in a conditional group rule is none of its tree's faces (cssTreeFontFaces), and its family none of
+            // the tree's families.
+            if (const PrDomNode* tree = f.conditions == 0 ? filedShadowTree(f) : nullptr) {
+                PrRawString named = cssFontFaceBlockFamily(&rule->style);
+                PrTextBuffer family{};
+                prTextBufferAppend(&family, prRawStringView(&named));
+                prAsciiLowerText(family.data, family.size);
+                PrStringView lowered = prTextBufferView(&family);
+                if (!prRawStringIsNull(&named) && findTreeFamily(f.set, tree, lowered) == kHashMissing) {
+                    f.set->treeFamilyIndex.insert(treeFamilyHash(tree, lowered), f.set->treeFamilies.count);
+                    f.set->treeFamilies.push(CssTreeFamily{tree, prRawStringCopy(lowered)});
+                }
+                prTextBufferReset(&family);
+                prRawStringReset(&named);
+            }
             break;
         case CssAtRule_Property:
             f.set->propertyRules.push(rule);
@@ -1124,32 +1535,49 @@ void fileAtRule(Filing& f, const CssRuleData* rule, uint16_t layer, PrStringView
     }
 }
 
+// Files the rules in order of appearance. A style rule comes before the rules of its block, which follow in their own
+// order (css-nesting-1/#nesting).
 void fileRules(Filing& f, const RawArray<CssRuleData* PR_NONNULL>& rules, uint16_t layer, PrStringView prefix) {
     for (uint32_t i = 0; i < rules.count; ++i) {
         const CssRuleData* rule = rules.data[i];
-        if (rule->kind == CssRuleDataKind_At) {
-            fileAtRule(f, rule, layer, prefix);
-            continue;
-        }
-        if (rule->kind != CssRuleDataKind_Style || rule->selectors == nullptr)
-            continue;
-        uint32_t matcher = addMatcher(f.set, rule->selectors);
-        fileSelectors(f, rule->selectors, matcher, &rule->style, layer);
-        // The declarations after a nested rule apply in the same way as the rule's own declarations
-        // (css-nesting-1/#nested-declarations-rule).
-        for (uint32_t c = 0; c < rule->children.count; ++c) {
-            const CssRuleData* child = rule->children.data[c];
-            if (child->kind == CssRuleDataKind_NestedDeclarations)
-                fileSelectors(f, rule->selectors, matcher, &child->style, layer);
+        switch (rule->kind) {
+            case CssRuleDataKind_At:
+                fileAtRule(f, rule, layer, prefix);
+                break;
+            case CssRuleDataKind_NestedDeclarations:
+                // The declarations match as the enclosing style rule's own do, with the same specificity and in their
+                // own place in the order (css-nesting-1/#nested-declarations-rule). In an @scope rule's block with no
+                // style rule between, they match its roots with no specificity (css-cascade-6/#scoped-declarations).
+                if (f.style == nullptr && f.scope != kCssScopeNone) {
+                    CssRuleSet* set = f.set;
+                    if (set->scopeRoot == nullptr) {
+                        set->scopeRoot = cssParseDomSelectors(":where(:scope)");
+                        set->scopeRootMatcher = addMatcher(set, set->scopeRoot);
+                    }
+                    fileSelectors(f, set->scopeRoot, set->scopeRootMatcher, &rule->style, layer);
+                } else if (f.style != nullptr) {
+                    fileSelectors(f, f.style, f.styleMatcher, &rule->style, layer);
+                }
+                break;
+            case CssRuleDataKind_Style: {
+                const PrCssSelectors* selectors = cssRuleMatchedSelectors(rule);
+                if (selectors == nullptr)
+                    break;
+                uint32_t matcher = addMatcher(f.set, selectors);
+                fileSelectors(f, selectors, matcher, &rule->style, layer);
+                const PrCssSelectors* outer = f.style;
+                uint32_t outerMatcher = f.styleMatcher;
+                f.style = selectors;
+                f.styleMatcher = matcher;
+                fileRules(f, rule->children, layer, prefix);
+                f.style = outer;
+                f.styleMatcher = outerMatcher;
+                break;
+            }
+            default:
+                break;
         }
     }
-}
-
-// Returns true if `a` applies before `b`. Entries are ordered by rank (rankOf), then by order of appearance.
-bool appliesBefore(const CssRuleEntry& a, const CssRuleEntry& b) {
-    if (a.rank != b.rank)
-        return a.rank < b.rank;
-    return a.order < b.order;
 }
 
 // Returns the CSS-wide keyword that a run is, or PrCssKeyword_Count.
@@ -1160,75 +1588,108 @@ PrCssKeyword wideKeyword(CssValueRun run) {
     return PrCssKeyword_Count;
 }
 
-// An element's presentational hints, in the order that they apply: those that another element gives it
-// (cssSharedHints), then those of its own attributes (cssHints).
-struct CssHintBlocks {
-    const CssDeclarationBlock* PR_NULLABLE shared;
-    const CssDeclarationBlock* PR_NULLABLE own;
-};
-
-// The place of a block of declarations in the cascade. A revert or revert-layer in the block rolls back from this place
-// (css-cascade-5/#default).
+// The place of a block of declarations in the cascade.
 struct CssPlace {
-    // The declarations that a rollback can reach: the matched rules, and the element's presentational hints. The hints
-    // follow the rules of the hint origin.
-    const CssRuleSet* set;
-    CssHintBlocks hints;
-
     CssOrigin origin;
-    uint32_t layer;                        // the block's layer, or past kCssUnlayered for the element's style attribute
+    uint32_t depth;                        // the encapsulation context of the block's rule (CssRuleEntry::depth)
+    uint32_t layer;                        // the block's layer, or past kCssUnlayered for the style attribute and the
+                                           // animations
     const CssSheetData* PR_NULLABLE sheet; // the sheet of the rule that holds the block, or null for no rule
     const PrDomNode* PR_NULLABLE tree;     // the root of the rule's tree (CssCascaded::tree)
 };
 
-// Returns the last normal declaration of `longhand` before the layer `layer` of `origin`. Returns no declaration if no
-// earlier declaration sets the longhand.
-CssCascaded rolledBack(const CssCascadeScratch& s, const CssPlace& place, CssOrigin origin, uint32_t layer,
-        PrCssProperty longhand) {
-    CssCascaded winner{};
-    auto consider = [&](const CssDeclarationBlock* block, const CssSheetData* sheet, CssOrigin declared,
-            const PrDomNode* tree) {
-        const CssDeclaration* declarations = cssDeclarations(block);
-        for (uint32_t k = 0; k < block->count; ++k) {
-            const CssDeclaration* d = &declarations[k];
-            if (d->important || d->descriptor != PrCssDescriptor_None || d->property == PrCssProperty_Count)
+// Calls `visit(block, important, place)` for the blocks of the matched entries of `origin`, at the importance
+// `important`, in the order that they apply: normal declarations in the entries' order, important ones by their
+// encapsulation contexts and their layers in reverse (css-cascade-5/#cascade-context, css-cascade-5/#layer-ordering).
+// `attach` visits the element-attached declarations of the origin, the element's style attribute's, which are in the
+// element's own context, `depth`. They win over the declarations of that context and lose to those of the contexts that
+// win over it: for normal declarations, the contexts around it, and for important ones, the contexts within it
+// (css-cascade-5/#cascade-sort).
+template <typename Visit, typename Attach>
+PR_FORCE_INLINE void eachEntry(const CssCascadeScratch& s, CssOrigin origin, bool important, uint32_t depth,
+        Visit&& visit, Attach&& attach) {
+    const CssRuleSet* set = s.set;
+    const uint32_t* matched = s.applying;
+    uint32_t count = s.applyingCount;
+    bool attached = false;
+    if (!important) {
+        for (uint32_t i = 0; i < count; ++i) {
+            const CssRuleEntry& entry = set->entries.data[matched[i]];
+            if (entry.origin != origin)
                 continue;
-            CssPropertySpan longhands = kCssPropertyLonghands[d->property];
-            bool sets = d->property == longhand;
-            for (uint32_t l = 0; l < longhands.count && !sets; ++l)
-                sets = kCssPropertyRuns[longhands.start + l] == longhand;
-            if (sets)
-                winner = CssCascaded{
-                    .declaration = d,
-                    .block = block,
-                    .longhand = longhand,
-                    .origin = declared,
-                    .order = 0,
-                    .sheet = sheet,
-                    .tree = tree,
-                };
+            if (!attached && entry.depth < depth) {
+                attach();
+                attached = true;
+            }
+            visit(entry.block, false, CssPlace{origin, entry.depth, entry.layer, entry.sheet, entry.tree});
         }
-    };
-    auto considerHints = [&]() {
-        if (place.hints.shared != nullptr)
-            consider(place.hints.shared, nullptr, CssOrigin_Hint, nullptr);
-        if (place.hints.own != nullptr)
-            consider(place.hints.own, nullptr, CssOrigin_Hint, nullptr);
-    };
-    bool hints = origin == CssOrigin_Author;
-    for (uint32_t i = 0; i < s.applyingCount; ++i) {
-        const CssRuleEntry& entry = place.set->entries.data[s.applying[i]];
-        if (entry.origin > origin || (entry.origin == origin && entry.layer >= layer))
-            continue;
-        if (hints && entry.origin == CssOrigin_Author) {
-            considerHints();
-            hints = false;
-        }
-        consider(entry.block, entry.sheet, entry.origin, entry.scope);
+        if (!attached)
+            attach();
+        return;
     }
-    if (hints)
-        considerHints();
-    return winner;
+    uint32_t end = count;
+    while (end != 0) {
+        uint32_t start = end - 1;
+        uint16_t layer = set->entries.data[matched[start]].layer;
+        uint32_t runDepth = set->entries.data[matched[start]].depth;
+        while (start != 0 && set->entries.data[matched[start - 1]].layer == layer &&
+                set->entries.data[matched[start - 1]].depth == runDepth &&
+                set->entries.data[matched[start - 1]].origin == set->entries.data[matched[end - 1]].origin)
+            --start;
+        for (uint32_t i = start; i < end; ++i) {
+            const CssRuleEntry& entry = set->entries.data[matched[i]];
+            if (entry.origin != origin)
+                continue;
+            if (!attached && entry.depth > depth) {
+                attach();
+                attached = true;
+            }
+            visit(entry.block, true, CssPlace{origin, entry.depth, entry.layer, entry.sheet, entry.tree});
+        }
+        end = start;
+    }
+    if (!attached)
+        attach();
+}
+
+// Calls `visit(block, important, place)` for each block of the element's declarations at each importance, in the order
+// that the cascade applies them (css-cascade-5/#cascade-sort): normal declarations of each origin, the style
+// attribute's after the author's, then important declarations in the reverse order. The hints are the whole of the hint
+// origin. The style attribute follows every author layer of its element's context, and the animations follow the
+// author's normal declarations. The cascade and each rollback of it visit the same blocks in the same order, so that a
+// declaration has the same order in both.
+template <typename Visit>
+void eachBlock(const CssCascadeScratch& s, Visit&& visit) {
+    const CssCascadeSources& in = s.sources;
+    if (in.blocks != nullptr) {
+        CssPlace place{CssOrigin_Author, 0, 0, nullptr, nullptr};
+        for (uint32_t i = 0; i < in.blockCount; ++i)
+            visit(in.blocks[i], false, place);
+        for (uint32_t i = 0; i < in.blockCount; ++i)
+            visit(in.blocks[i], true, place);
+        return;
+    }
+    auto none = [] {};
+    eachEntry(s, CssOrigin_UserAgent, false, 0, visit, none);
+    CssPlace hinted{CssOrigin_Hint, 0, 0, nullptr, nullptr};
+    if (in.hints.shared != nullptr)
+        visit(in.hints.shared, false, hinted);
+    if (in.hints.own != nullptr)
+        visit(in.hints.own, false, hinted);
+    if (!in.userAgentOnly) {
+        CssPlace attached{CssOrigin_Author, in.depth, uint32_t(kCssUnlayered) + 1, nullptr, nullptr};
+        eachEntry(s, CssOrigin_Author, false, in.depth, visit, [&] {
+            if (in.inlineStyle != nullptr)
+                visit(in.inlineStyle, false, attached);
+        });
+        if (in.animated != nullptr)
+            visit(in.animated, false, attached);
+        eachEntry(s, CssOrigin_Author, true, in.depth, visit, [&] {
+            if (in.inlineStyle != nullptr)
+                visit(in.inlineStyle, true, attached);
+        });
+    }
+    eachEntry(s, CssOrigin_UserAgent, true, 0, visit, none);
 }
 
 // Records that `property` has a winner, which it did not have before.
@@ -1240,9 +1701,8 @@ void declare(CssCascadeScratch& s, PrCssProperty property) {
 }
 
 // Records the declarations of `block` that have the importance `important` as the winners so far. `place` is the
-// block's place in the cascade. A revert rolls a longhand back to the origin before the block's. A revert-layer rolls a
-// longhand back to the layer before the block's. The hint origin counts as part of the author origin for revert, and as
-// an origin of its own for revert-layer (css-cascade-5/#preshint).
+// block's place in the cascade. A winner that declares revert, revert-layer or revert-rule, or whose substitutions may
+// give one, rolls back once its value is needed (settle).
 void apply(CssCascadeScratch& s, const CssDeclarationBlock* block, bool important, const CssPlace& place) {
     const CssDeclaration* declarations = cssDeclarations(block);
     for (uint32_t i = 0; i < block->count; ++i) {
@@ -1258,27 +1718,17 @@ void apply(CssCascadeScratch& s, const CssDeclarationBlock* block, bool importan
             .sheet = place.sheet,
             .tree = place.tree,
         };
-        PrCssKeyword wide = PrCssKeyword_Count;
-        if (d->valueCount == 1 && d->property != PrCssProperty_Count)
-            wide = wideKeyword(cssDeclarationValue(block, d));
-        bool reverted = wide == PrCssKeyword_Revert || wide == PrCssKeyword_RevertLayer;
-        CssOrigin origin = place.origin;
-        uint32_t layer = place.layer;
-        if (wide == PrCssKeyword_Revert) {
-            origin = place.origin == CssOrigin_UserAgent ? CssOrigin_UserAgent : CssOrigin_Hint;
-            layer = 0;
-        }
         if (d->property == PrCssProperty_Count) {
             PrStringView name = cssDeclarationName(block, d);
             uint32_t hash = cssCustomHash(name);
             uint32_t at = s.customIndex.find(hash, [&](uint32_t k) {
                 return cssDeclarationName(s.custom.data[k].block, s.custom.data[k].declaration) == name;
             });
-            if (at != kHashMissing) {
-                s.custom.data[at] = cascaded;
-            } else {
+            if (at == kHashMissing) {
                 s.customIndex.insert(hash, s.custom.count);
                 s.custom.push(cascaded);
+            } else {
+                s.custom.data[at] = cascaded;
             }
             continue;
         }
@@ -1291,47 +1741,166 @@ void apply(CssCascadeScratch& s, const CssDeclarationBlock* block, bool importan
                 declare(s, longhand);
             winner = cascaded;
             winner.longhand = longhand;
-            if (reverted) {
-                // A longhand with no earlier declaration takes its default. It applies before every declaration, so a
-                // flow-relative longhand that rolls back to a declaration wins over its physical counterpart.
-                winner = rolledBack(s, place, origin, layer, longhand);
-                winner.order = winner.declaration != nullptr ? cascaded.order : 0;
-            }
         }
     }
 }
 
-// Applies the matched entries of `origin` in order, or for important declarations, their encapsulation contexts and
-// their layers in reverse (css-cascade-5/#cascade-context, css-cascade-5/#layer-ordering).
-void applyOrigin(CssCascadeScratch& s, const CssRuleSet* set, const CssHintBlocks& hints, CssOrigin origin,
-        bool important) {
-    const uint32_t* matched = s.applying;
-    uint32_t count = s.applyingCount;
-    if (!important) {
-        for (uint32_t i = 0; i < count; ++i) {
-            const CssRuleEntry& entry = set->entries.data[matched[i]];
-            if (entry.origin == origin)
-                apply(s, entry.block, false, CssPlace{set, hints, origin, entry.layer, entry.sheet, entry.scope});
+// Applies the element's declarations (eachBlock), and lists the longhands whose winners may roll back.
+void applyAll(CssCascadeScratch& s) {
+    eachBlock(s, [&](const CssDeclarationBlock* block, bool important, const CssPlace& place) {
+        apply(s, block, important, place);
+    });
+    s.unsettled.clear();
+    for (uint32_t i = 0; i < s.declared.count; ++i) {
+        const CssDeclaration* d = s.winners.data[s.declared.data[i]].declaration;
+        if (d->reverts || d->mayRevert)
+            s.unsettled.push(s.declared.data[i]);
+    }
+}
+
+// What a rollback finds the winner of: a longhand, or with PrCssProperty_Count, the custom property named `name`.
+struct CssRollTarget {
+    PrCssProperty longhand;
+    PrStringView name;
+};
+
+// Returns true if the declaration `d` of `block` declares `target`.
+bool declares(const CssDeclarationBlock* block, const CssDeclaration* d, const CssRollTarget& target) {
+    if (target.longhand == PrCssProperty_Count)
+        return d->property == PrCssProperty_Count && cssDeclarationName(block, d) == target.name;
+    if (d->property == PrCssProperty_Count)
+        return false;
+    if (d->property == target.longhand)
+        return true;
+    CssPropertySpan longhands = kCssPropertyLonghands[d->property];
+    for (uint32_t l = 0; l < longhands.count; ++l) {
+        if (kCssPropertyRuns[longhands.start + l] == target.longhand)
+            return true;
+    }
+    return false;
+}
+
+// Returns true if `keyword` rolls the cascade back: revert, revert-layer or revert-rule.
+bool rollsBack(PrCssKeyword keyword) {
+    return keyword == PrCssKeyword_Revert || keyword == PrCssKeyword_RevertLayer || keyword == PrCssKeyword_RevertRule;
+}
+
+// Returns true if `exclusion` leaves out the visit at `position` of eachBlock, to `block` at `place`.
+bool excludes(const CssExclusion& exclusion, uint32_t position, const CssDeclarationBlock* block, const CssPlace& place) {
+    switch (exclusion.kind) {
+        case CssExclusionKind_Block:
+            return block == exclusion.block && place.origin == exclusion.origin && place.depth == exclusion.depth &&
+                place.layer == exclusion.layer;
+        case CssExclusionKind_Span:
+            return position >= exclusion.first && position <= exclusion.last;
+        case CssExclusionKind_Author:
+            return place.origin != CssOrigin_UserAgent;
+    }
+    return false;
+}
+
+// Returns the place of the visit of eachBlock that applies `from`, which has the order that the cascade gives it. A
+// block may be visited at more than one place, as a sheet imported twice is.
+CssPlace placeOf(const CssCascadeScratch& s, const CssCascaded& from) {
+    CssPlace at{};
+    uint32_t order = 0;
+    eachBlock(s, [&](const CssDeclarationBlock* block, bool important, const CssPlace& place) {
+        if (order >= from.order)
+            return;
+        const CssDeclaration* declarations = cssDeclarations(block);
+        for (uint32_t k = 0; k < block->count; ++k) {
+            const CssDeclaration* d = &declarations[k];
+            if (d->important == important && d->descriptor == PrCssDescriptor_None)
+                ++order;
         }
+        if (order >= from.order)
+            at = place;
+    });
+    return at;
+}
+
+// Leaves out of the rollbacks of `s` what `keyword`, declared or given by its substitutions, rolls back from `from`,
+// which has the order that the cascade gives it (css-cascade-5/#default). Every exclusion leaves out `from` itself, so
+// that a rollback ends. They leave out:
+// - for revert, the declarations of its origin, of which the hints and the animations are part, or every declaration
+//   for the user agent's;
+// - for revert-layer, those from the normal declarations of its layer to its important ones in the cascade, of which
+//   the hints are one layer, or for an important declaration of the style attribute, the style attribute and the
+//   animations only. A layer is one of an encapsulation context (css-cascade-5/#cascade-context);
+// - for revert-rule, those of its rule (css-cascade-5/#revert-rule-keyword).
+void exclude(CssCascadeScratch& s, const CssCascaded& from, PrCssKeyword keyword) {
+    if (keyword == PrCssKeyword_Revert) {
+        if (from.origin == CssOrigin_UserAgent)
+            s.exclusions.push(CssExclusion{.kind = CssExclusionKind_Span, .first = 0, .last = UINT32_MAX});
+        else
+            s.exclusions.push(CssExclusion{.kind = CssExclusionKind_Author});
         return;
     }
-    // Runs of one layer, from the last run back.
-    uint32_t end = count;
-    while (end != 0) {
-        uint32_t start = end - 1;
-        uint16_t layer = set->entries.data[matched[start]].layer;
-        uint32_t depth = set->entries.data[matched[start]].depth;
-        while (start != 0 && set->entries.data[matched[start - 1]].layer == layer &&
-                set->entries.data[matched[start - 1]].depth == depth &&
-                set->entries.data[matched[start - 1]].origin == set->entries.data[matched[end - 1]].origin)
-            --start;
-        for (uint32_t i = start; i < end; ++i) {
-            const CssRuleEntry& entry = set->entries.data[matched[i]];
-            if (entry.origin == origin)
-                apply(s, entry.block, true, CssPlace{set, hints, origin, entry.layer, entry.sheet, entry.scope});
-        }
-        end = start;
+    CssPlace at = placeOf(s, from);
+    auto block = [&](const CssDeclarationBlock* excluded, const CssPlace& place) {
+        s.exclusions.push(CssExclusion{
+            .kind = CssExclusionKind_Block,
+            .origin = place.origin,
+            .depth = place.depth,
+            .layer = place.layer,
+            .block = excluded,
+        });
+    };
+    if (keyword == PrCssKeyword_RevertRule) {
+        block(from.block, at);
+        return;
     }
+    const CssCascadeSources& in = s.sources;
+    if (from.declaration->important && from.block == in.inlineStyle && in.blocks == nullptr) {
+        block(in.inlineStyle, at);
+        if (in.animated != nullptr)
+            block(in.animated, at);
+        return;
+    }
+    uint32_t position = 0;
+    CssExclusion span{.kind = CssExclusionKind_Span, .first = UINT32_MAX, .last = 0};
+    eachBlock(s, [&](const CssDeclarationBlock*, bool important, const CssPlace& place) {
+        if (place.origin == at.origin && place.depth == at.depth && place.layer == at.layer) {
+            if (!important && span.first == UINT32_MAX)
+                span.first = position;
+            span.last = position;
+        }
+        ++position;
+    });
+    s.exclusions.push(span);
+}
+
+// Returns the declaration of `target` that the element's cascade applies last once the exclusions of `s` from `base` on
+// leave theirs out, with the order that the cascade gives it, or no declaration if none applies.
+CssCascaded replay(const CssCascadeScratch& s, const CssRollTarget& target, uint32_t base) {
+    CssCascaded winner{};
+    uint32_t order = 0;
+    uint32_t position = 0;
+    eachBlock(s, [&](const CssDeclarationBlock* block, bool important, const CssPlace& place) {
+        bool excluded = false;
+        for (uint32_t e = base; e < s.exclusions.count && !excluded; ++e)
+            excluded = excludes(s.exclusions.data[e], position, block, place);
+        ++position;
+        const CssDeclaration* declarations = cssDeclarations(block);
+        for (uint32_t k = 0; k < block->count; ++k) {
+            const CssDeclaration* d = &declarations[k];
+            if (d->important != important || d->descriptor != PrCssDescriptor_None)
+                continue;
+            ++order;
+            if (excluded || !declares(block, d, target))
+                continue;
+            winner = CssCascaded{
+                .declaration = d,
+                .block = block,
+                .longhand = target.longhand,
+                .origin = place.origin,
+                .order = order,
+                .sheet = place.sheet,
+                .tree = place.tree,
+            };
+        }
+    });
+    return winner;
 }
 
 // Gives the winner of each flow-relative longhand the place of its physical counterpart if the flow-relative longhand
@@ -1385,11 +1954,21 @@ const CssImportantProperties* PR_NULLABLE importantOf(CssCascadeScratch& s) {
     return made;
 }
 
+// Gives the scratch a winner for each property, none of them declared, if it has none.
+void prepareWinners(CssCascadeScratch& s) {
+    if (s.winners.count != 0)
+        return;
+    s.winners.reserve(PrCssProperty_Count);
+    s.winners.count = PrCssProperty_Count;
+    prMemZero(s.winners.data, sizeof(CssCascaded) * PrCssProperty_Count);
+}
+
 // Forgets the winners of the last cascade, its custom properties and the shorthand that it parsed.
 void forgetWinners(CssCascadeScratch& s) {
     for (uint32_t i = 0; i < s.declared.count; ++i)
         s.winners.data[s.declared.data[i]] = CssCascaded{};
     s.declared.clear();
+    s.unsettled.clear();
     s.declaredGroups = 0;
     s.applied = 0;
     s.shorthand = nullptr;
@@ -1735,6 +2314,14 @@ void follow(CssCascadeScratch& s, const CssRuleSet* set) {
         matcher.purpose = CssMatchPurpose_Style;
         s.epochs.push(s.epoch);
     }
+    // An entry's proximity is written by its match before the order reads it.
+    s.proximities.resize(set->scopes.count != 0 ? set->entries.count : 0);
+    s.visited.resize(set->entries.count);
+    prMemZero(s.visited.data, sizeof(uint32_t) * s.visited.count);
+    s.visit = 0;
+    s.scopeMemos.clear();
+    s.scopeMemoIndex.clear();
+    s.activations.clear();
     s.set = set;
     s.generation = set->generation;
 }
@@ -1767,47 +2354,287 @@ void elementFeatures(CssCascadeScratch& s, const PrDomElement* element) {
     s.featuresEpoch = s.epoch;
 }
 
-// Returns the matcher of the entry's selectors, ready to match. In a document with shadow trees (`scoped`), it matches
-// in the entry's tree, whose host is its context.
-CssSelectorMatcher* matcherOf(CssCascadeScratch& s, const CssRuleEntry& e, bool scoped) {
-    CssSelectorMatcher* matcher = &s.matchers.data[e.matcher];
-    if (s.epochs.data[e.matcher] != s.epoch) {
+// Returns the matcher of the rule set's list at `list`, ready to match.
+CssSelectorMatcher* listMatcher(CssCascadeScratch& s, uint32_t list) {
+    CssSelectorMatcher* matcher = &s.matchers.data[list];
+    if (s.epochs.data[list] != s.epoch) {
         cssSelectorMatcherForget(matcher);
-        s.epochs.data[e.matcher] = s.epoch;
+        s.epochs.data[list] = s.epoch;
     }
     matcher->structure = &s.structure;
-    if (scoped && matcher->readsHost) {
-        const PrDomShadowRoot* shadow = e.scope != nullptr ? domNodeShadowRoot(e.scope) : nullptr;
-        matcher->host = shadow != nullptr ? shadow->host : nullptr;
-    }
     return matcher;
 }
 
-// Returns the root of the tree whose rules an element matches: its shadow root if it is in a shadow tree, and its
-// document otherwise, or null if the set has no scopes to test. An element of a use element's shadow tree matches the
-// rules of the tree that its host matches, whose sheets are the shadow tree's (SVG2/struct.html#UseStyleInheritance).
-const PrDomNode* PR_NULLABLE treeOf(const CssRuleSet* set, const PrDomElement* element) {
-    if (!set->scoped)
-        return nullptr;
+// Returns the host of the shadow tree whose root is `tree`, or null for a document's tree or no tree.
+const PrDomElement* PR_NULLABLE hostOf(const PrDomNode* PR_NULLABLE tree) {
+    const PrDomShadowRoot* shadow = domNodeShadowRoot(tree);
+    return shadow != nullptr ? shadow->host : nullptr;
+}
+
+// Returns true if the entry can match its tree's host: through :host, or as the root of a scope.
+bool reachesHost(const CssCascadeScratch& s, const CssRuleEntry& e) {
+    return s.matchers.data[e.matcher].readsHost || e.scope != kCssScopeNone;
+}
+
+// Returns the matcher of the entry's selectors, ready to match. In a document with shadow trees (`shadows`), it matches
+// in the entry's tree, whose host is its context.
+CssSelectorMatcher* matcherOf(CssCascadeScratch& s, const CssRuleEntry& e, bool shadows) {
+    CssSelectorMatcher* matcher = listMatcher(s, e.matcher);
+    if (shadows && reachesHost(s, e))
+        matcher->host = hostOf(e.tree);
+    return matcher;
+}
+
+// Returns the root of the shadow tree whose rules an element in it matches, or null for an element in the document's
+// tree (treeOf).
+const PrDomNode* PR_NULLABLE shadowTreeOf(const PrDomElement* element) {
     const PrDomNode* root = domNodeRoot(element);
     while (domIsUseShadowRoot(root))
         root = domNodeRoot(domNodeShadowRoot(root)->host);
-    return (root->flags & DomNodeFlag_ShadowRoot) != 0 ? root : element->document;
+    return (root->flags & DomNodeFlag_ShadowRoot) != 0 ? root : nullptr;
+}
+
+// Returns the root of the tree whose rules an element matches: its shadow root if it is in a shadow tree, and its
+// document otherwise, or null if the set has no shadow trees to test. An element of a use element's shadow tree matches
+// the rules of the tree that its host matches, whose sheets are the shadow tree's
+// (SVG2/struct.html#UseStyleInheritance).
+const PrDomNode* PR_NULLABLE treeOf(const CssRuleSet* set, const PrDomElement* element) {
+    if (!set->shadows)
+        return nullptr;
+    const PrDomNode* shadow = shadowTreeOf(element);
+    return shadow != nullptr ? shadow : element->document;
+}
+
+// Returns the root of the shadow tree of the declaration that is the cascaded value, for an element in a tree of the
+// document (css-shadow-1/#shadow-names), or null for the document's tree. The declarations of an element's own, its
+// style attribute and its presentational hints, are in its tree, and the user agent's are in none.
+const PrDomNode* PR_NULLABLE declarationShadowTree(const CssCascaded& cascaded, const PrDomElement* element) {
+    if (cascaded.tree != nullptr)
+        return (cascaded.tree->flags & DomNodeFlag_ShadowRoot) != 0 ? cascaded.tree : nullptr;
+    return cascaded.origin != CssOrigin_UserAgent ? shadowTreeOf(element) : nullptr;
+}
+
+// Returns the number of shadow roots around the tree whose rules `element` matches (treeOf), the depth of its
+// encapsulation context, as CssTreeSheets counts it.
+uint32_t contextDepth(const CssRuleSet* set, const PrDomElement* element) {
+    uint32_t depth = 0;
+    for (const PrDomNode* tree = treeOf(set, element); tree != nullptr && tree != element->document;
+            tree = treeOf(set, domNodeShadowRoot(tree)->host))
+        ++depth;
+    return depth;
+}
+
+// --- Scopes (css-cascade-6/#scope-atrule) ---
+
+// Returns the element above `element` in the walk for the roots of scopes in the tree whose host is `host`, or null for
+// a document's tree: its parent element, or the host for an element at the top of the shadow tree. The host can be a
+// root (css-cascade-6/#scope-effects), and ends the walk.
+const PrDomElement* PR_NULLABLE scopeParent(const PrDomElement* element, const PrDomElement* PR_NULLABLE host) {
+    if (element == host)
+        return nullptr;
+    const PrDomElement* parent = domNodeParentElement(element);
+    if (parent == nullptr && host != nullptr && element->parent == domShadowRootOfHost(host))
+        return host;
+    return parent;
+}
+
+// Returns the root of an @scope rule with no <scope-start>, for an element of the tree whose host is `host`: the parent
+// element of the sheet's owner node, else the host, else the document (css-cascade-6/#scope-limits).
+const PrDomNode* implicitRoot(const CssFiledScope& scope, const PrDomElement* element, const PrDomElement* PR_NULLABLE host) {
+    const PrDomElement* parent = scope.owner != nullptr ? domNodeParentElement(scope.owner) : nullptr;
+    if (parent != nullptr)
+        return parent;
+    if (host != nullptr)
+        return host;
+    return element->document;
+}
+
+// Returns true if `element` matches a selector of `list` with the matcher at `matcher`, with `root` as :scope, or :root
+// outside every other @scope rule. A document root is virtual (CssSelectorMatcher::scope).
+bool matchesPart(CssCascadeScratch& s, uint32_t matcher, CssSelectorList list, const PrDomElement* element,
+        const PrDomNode* PR_NULLABLE root, const PrDomElement* PR_NULLABLE host) {
+    CssSelectorMatcher* m = listMatcher(s, matcher);
+    m->host = host;
+    cssSelectorMatcherSetScope(m, root);
+    // The scopes of the element's subtree depend on the match.
+    for (uint32_t i = 0; i < list.count; ++i) {
+        if (cssSelectorMatcherMatchesComplexForSubtree(m, list.first + i, element))
+            return true;
+    }
+    return false;
+}
+
+// Returns true if `element` is a limit of the scope of `scope` whose root is `root`: the <scope-end> matches it with
+// the root as :scope. The root itself can be a limit, which leaves the scope empty.
+bool isScopeLimit(CssCascadeScratch& s, const CssFiledScope& scope, const PrDomElement* element, const PrDomNode* root,
+        const PrDomElement* PR_NULLABLE host) {
+    return scope.endMatcher != kCssMatcherNone && matchesPart(s, scope.endMatcher, scope.end, element, root, host);
+}
+
+CssScopeMemo scopesOf(const CssRuleSet* set, CssCascadeScratch& s, uint32_t index, const PrDomElement* element,
+    const PrDomElement* PR_NULLABLE host);
+
+// Returns true if `element` is a root of `scope` with `within` as :scope: its implicit root `implicit`, or an element
+// that the <scope-start> matches. `within` is the root of a scope of the outer @scope rule that the element is in, or
+// null outside every other @scope rule.
+bool isScopeRoot(CssCascadeScratch& s, const CssFiledScope& scope, const PrDomElement* element,
+        const PrDomNode* PR_NULLABLE implicit, const PrDomNode* PR_NULLABLE within, const PrDomElement* PR_NULLABLE host) {
+    if (scope.startMatcher == kCssMatcherNone)
+        return static_cast<const PrDomNode*>(element) == implicit;
+    return matchesPart(s, scope.startMatcher, scope.start, element, within, host);
+}
+
+// Returns the index of the memo of the scopes of the @scope rule at `index` that `element` is in, or kHashMissing.
+uint32_t findScopes(const CssCascadeScratch& s, uint32_t index, const PrDomElement* element) {
+    return s.scopeMemoIndex.find(prHashPointer(element, index), [&](uint32_t at) {
+        return s.scopeMemos.data[at].element == element && s.scopeMemos.data[at].scope == index;
+    });
+}
+
+// Finds the scopes of the @scope rule at `index` that `element` is in, from those of its parent at `parent` among the
+// memos, or kHashMissing for an element at the top of the walk, and returns the index of their memo. The element is in
+// each of its parent's scopes unless it is a limit of that scope, or is not in the scope of the outer rule that the
+// scope's root is in. It is the root of a scope of its own if it is a root and not that scope's limit
+// (css-cascade-6/#scope-limits), once for each scope of the outer rule that it is a root in. A document that is an
+// implicit root holds the elements at the top of the walk.
+uint32_t addScopes(const CssRuleSet* set, CssCascadeScratch& s, uint32_t index, const PrDomElement* element,
+        const PrDomElement* PR_NULLABLE host, uint32_t parent) {
+    const CssFiledScope& scope = set->scopes.data[index];
+    const PrDomNode* implicit = scope.startMatcher == kCssMatcherNone ? implicitRoot(scope, element, host) : nullptr;
+    // The outer rule's scopes are found first, so that the element's own run of activations is contiguous.
+    CssScopeMemo outer{};
+    if (scope.outer != kCssScopeNone)
+        outer = scopesOf(set, s, scope.outer, element, host);
+    auto inOuter = [&](const PrDomNode* PR_NULLABLE within) {
+        if (scope.outer == kCssScopeNone)
+            return true;
+        for (uint32_t i = 0; i < outer.count; ++i) {
+            if (s.activations.data[outer.first + i].root == within)
+                return true;
+        }
+        return false;
+    };
+    uint32_t first = s.activations.count;
+    if (scope.outer == kCssScopeNone) {
+        if (isScopeRoot(s, scope, element, implicit, nullptr, host))
+            s.activations.push(CssScopeActivation{element, nullptr, 0});
+    } else {
+        for (uint32_t i = 0; i < outer.count; ++i) {
+            const PrDomNode* within = s.activations.data[outer.first + i].root;
+            if (isScopeRoot(s, scope, element, implicit, within, host))
+                s.activations.push(CssScopeActivation{element, within, 0});
+        }
+    }
+    if (s.activations.count != first && isScopeLimit(s, scope, element, element, host))
+        s.activations.count = first;
+    if (parent != kHashMissing) {
+        CssScopeMemo inherited = s.scopeMemos.data[parent];
+        for (uint32_t i = 0; i < inherited.count; ++i) {
+            CssScopeActivation activation = s.activations.data[inherited.first + i];
+            if (!isScopeLimit(s, scope, element, activation.root, host) && inOuter(activation.outer)) {
+                ++activation.proximity;
+                s.activations.push(activation);
+            }
+        }
+    } else if (implicit != nullptr && implicit->type != PrDomNodeType_Element &&
+            !isScopeLimit(s, scope, element, implicit, host)) {
+        // A document that is the implicit root holds the top elements, in each scope of the outer rule that the
+        // document is the root of.
+        if (scope.outer == kCssScopeNone) {
+            s.activations.push(CssScopeActivation{implicit, nullptr, 1});
+        } else {
+            for (uint32_t i = 0; i < outer.count; ++i) {
+                if (s.activations.data[outer.first + i].root == implicit)
+                    s.activations.push(CssScopeActivation{implicit, implicit, 1});
+            }
+        }
+    }
+    uint32_t at = s.scopeMemos.count;
+    s.scopeMemos.push(CssScopeMemo{element, index, first, s.activations.count - first});
+    s.scopeMemoIndex.insert(prHashPointer(element, index), at);
+    return at;
+}
+
+// Returns the scopes of the @scope rule at `index` that `element` is in, nearest root first: a run of the scratch's
+// activations. The element is of the tree whose host is `host`, or null for a document's tree. The scopes of each
+// element are found once while the tree is unchanged, from its parent's, so that finding them for every element of a
+// tree costs each element one step.
+CssScopeMemo scopesOf(const CssRuleSet* set, CssCascadeScratch& s, uint32_t index, const PrDomElement* element,
+        const PrDomElement* PR_NULLABLE host) {
+    if (s.scopesEpoch != s.epoch) {
+        s.scopeMemos.clear();
+        s.scopeMemoIndex.clear();
+        s.activations.clear();
+        s.scopesEpoch = s.epoch;
+    }
+    uint32_t found = findScopes(s, index, element);
+    if (found != kHashMissing)
+        return s.scopeMemos.data[found];
+    // The ancestors without memos, nearest first, on a stack that the outer rules' walks share.
+    uint32_t base = s.scopePath.count;
+    for (const PrDomElement* at = element; at != nullptr && (found = findScopes(s, index, at)) == kHashMissing;
+            at = scopeParent(at, host))
+        s.scopePath.push(at);
+    for (uint32_t i = s.scopePath.count; i-- > base;)
+        found = addScopes(set, s, index, s.scopePath.data[i], host, found);
+    s.scopePath.count = base;
+    return s.scopeMemos.data[found];
+}
+
+// Returns true if the matcher matches the selector of the entry, which is in an @scope rule, with :scope at the root of
+// a scope of that rule that `subject` is in, nearest first, and records the proximity of the scope that it matches in.
+// The subject is `element`, or for a ::slotted() entry, the slot that `element` is assigned to through `slot`. Kept out
+// of line, so that matching an entry outside every @scope rule pays nothing for it.
+PR_NOINLINE bool matchesInScope(const CssRuleSet* set, CssCascadeScratch& s, uint32_t entry, CssSelectorMatcher* matcher,
+        const PrDomElement* element, const PrDomElement* PR_NULLABLE slot) {
+    const CssRuleEntry& e = set->entries.data[entry];
+    CssScopeMemo scopes = scopesOf(set, s, e.scope, slot != nullptr ? slot : element, hostOf(e.tree));
+    for (uint32_t i = 0; i < scopes.count; ++i) {
+        const CssScopeActivation& scope = s.activations.data[scopes.first + i];
+        cssSelectorMatcherSetScope(matcher, scope.root);
+        bool matches;
+        if (slot != nullptr)
+            matches = cssSelectorMatcherMatchesSlotted(matcher, e.complex, element, slot);
+        else
+            matches = cssSelectorMatcherMatchesComplex(matcher, e.complex, element);
+        if (matches) {
+            s.proximities.data[entry] = scope.proximity;
+            return true;
+        }
+    }
+    return false;
+}
+
+// What matchesEntry tests of a rule set's entries: their trees, if the set has shadow trees, and their scopes, if it
+// has @scope rules. A set pays nothing for what it does not have.
+template <bool Shadows, bool Scopes>
+struct MatchKind {};
+
+// Calls `visit` with the MatchKind of `set`, for an element in the tree `tree` (treeOf).
+template <typename Visit>
+void withMatchKind(const CssRuleSet* set, const PrDomNode* PR_NULLABLE tree, Visit visit) {
+    bool scopes = set->scopes.count != 0;
+    if (tree != nullptr && scopes)
+        visit(MatchKind<true, true>{});
+    else if (tree != nullptr)
+        visit(MatchKind<true, false>{});
+    else if (scopes)
+        visit(MatchKind<false, true>{});
+    else
+        visit(MatchKind<false, false>{});
 }
 
 // Returns true if `element`, in the tree whose root is `tree` (treeOf), or its pseudo-element that the entry's selector
 // styles, matches the entry. The ancestor filter rejects most entries whose ancestors the element lacks without
 // matching them. It is brought to the element's ancestors once an entry reads them, which `*filtered` records across
-// the element's entries. `Scoped` is true if the set tests scopes, in which case `tree` is the element's tree (treeOf),
-// and false for a set that tests none, whose matching costs nothing for them.
-template <bool Scoped>
-bool matchesEntry(const CssRuleSet* set, CssCascadeScratch& s, const PrDomElement* element,
+// the element's entries. `Shadows` and `Scopes` are the set's MatchKind. With `Shadows`, `tree` is the element's tree.
+template <bool Shadows, bool Scopes>
+bool matchesEntry(MatchKind<Shadows, Scopes>, const CssRuleSet* set, CssCascadeScratch& s, const PrDomElement* element,
         const PrDomNode* PR_NULLABLE tree, uint32_t entry, bool* filtered) {
     const CssRuleEntry& e = set->entries.data[entry];
-    // An element matches the rules of its own tree, and a host also those of its shadow tree that use :host.
-    if (Scoped && e.scope != nullptr && e.scope != tree &&
-            (e.scope != static_cast<const PrDomNode*>(domShadowRootOfHost(element)) ||
-                !s.matchers.data[e.matcher].readsHost))
+    // An element matches the rules of its own tree, and a host also those of its shadow tree that can match it.
+    if (Shadows && e.tree != nullptr && e.tree != tree &&
+            (e.tree != static_cast<const PrDomNode*>(domShadowRootOfHost(element)) || !reachesHost(s, e)))
         return false;
     if ((e.ancestors[0] != 0 || e.anyAncestor[0] != 0) && !*filtered) {
         filterAncestors(s, element);
@@ -1824,18 +2651,43 @@ bool matchesEntry(const CssRuleSet* set, CssCascadeScratch& s, const PrDomElemen
         if (!carries)
             return false;
     }
-    CssSelectorMatcher* matcher = matcherOf(s, e, Scoped);
+    CssSelectorMatcher* matcher = matcherOf(s, e, Shadows);
     matcher->pseudoElements = e.pseudo != CssPseudo_None;
-    bool matches = cssSelectorMatcherMatchesComplex(matcher, e.complex, element);
+    bool matches;
+    if (!Scopes || e.scope == kCssScopeNone)
+        matches = cssSelectorMatcherMatchesComplex(matcher, e.complex, element);
+    else
+        matches = matchesInScope(set, s, entry, matcher, element, nullptr);
     matcher->pseudoElements = false;
     return matches;
+}
+
+// Returns true if `a` applies before `b`: by rank (rankOf), then by scope proximity, then by order of appearance. Of
+// two entries whose scopes' roots are at different distances, the nearer wins, and an entry outside every @scope rule
+// is the furthest (css-cascade-6/#cascade-proximity). An entry's proximity is that of its last match.
+bool appliesBefore(const CssRuleSet* set, const CssCascadeScratch& s, uint32_t a, uint32_t b) {
+    const CssRuleEntry& first = set->entries.data[a];
+    const CssRuleEntry& second = set->entries.data[b];
+    if (first.rank != second.rank)
+        return first.rank < second.rank;
+    uint32_t near = first.scope != kCssScopeNone ? s.proximities.data[a] : UINT32_MAX;
+    uint32_t far = second.scope != kCssScopeNone ? s.proximities.data[b] : UINT32_MAX;
+    if (near != far)
+        return near > far;
+    return first.order < second.order;
 }
 
 // Calls `visit` with each entry of `filed` that `element` may match: those filed under its features, the universal
 // entries, and those filed under its namespace. Stops once `visit` returns false.
 template <typename Visit>
-void matchEach(const CssRuleSet*, CssCascadeScratch& s, const PrDomElement* element, const CssRuleIndex& filed, Visit visit) {
+void matchEach(const CssRuleSet* set, CssCascadeScratch& s, const PrDomElement* element, const CssRuleIndex& filed,
+        Visit visit) {
     elementFeatures(s, element);
+    // An entry filed under several features that the element carries is visited under the first of them.
+    if (++s.visit == 0) {
+        prMemZero(s.visited.data, sizeof(uint32_t) * s.visited.count);
+        s.visit = 1;
+    }
     for (uint32_t i = 0; i < s.featureHashes.count; ++i) {
         uint32_t hash = s.featureHashes.data[i];
         uint32_t at = filed.index.find(hash, [&](uint32_t k) { return filed.buckets.data[k].hash == hash; });
@@ -1843,7 +2695,13 @@ void matchEach(const CssRuleSet*, CssCascadeScratch& s, const PrDomElement* elem
             continue;
         const CssRuleBucket& b = filed.buckets.data[at];
         for (uint32_t k = 0; k < b.entries.count; ++k) {
-            if (!visit(b.entries.data[k]))
+            uint32_t entry = b.entries.data[k];
+            if (set->entries.data[entry].alternatives) {
+                if (s.visited.data[entry] == s.visit)
+                    continue;
+                s.visited.data[entry] = s.visit;
+            }
+            if (!visit(entry))
                 return;
         }
     }
@@ -1866,19 +2724,13 @@ void match(const CssRuleSet* set, CssCascadeScratch& s, const PrDomElement* elem
     s.candidates.clear();
     bool filtered = false;
     const PrDomNode* tree = treeOf(set, element);
-    if (tree != nullptr) {
+    withMatchKind(set, tree, [&](auto kind) {
         matchEach(set, s, element, filed, [&](uint32_t entry) {
-            if (matchesEntry<true>(set, s, element, tree, entry, &filtered))
+            if (matchesEntry(kind, set, s, element, tree, entry, &filtered))
                 s.candidates.push(entry);
             return true;
         });
-    } else {
-        matchEach(set, s, element, filed, [&](uint32_t entry) {
-            if (matchesEntry<false>(set, s, element, nullptr, entry, &filtered))
-                s.candidates.push(entry);
-            return true;
-        });
-    }
+    });
     // The rules of ::slotted() in the trees of the slots that the element is assigned to, through slots assigned to
     // slots, apply to the element itself (css-shadow-1/#slotted-pseudo).
     bool slotted = tree != nullptr && set->slotted.count != 0 && &filed == &set->filed[CssPseudo_None] &&
@@ -1887,16 +2739,22 @@ void match(const CssRuleSet* set, CssCascadeScratch& s, const PrDomElement* elem
             slot = domAssignedSlot(slot)) {
         const PrDomNode* slotTree = domNodeRoot(slot);
         for (uint32_t i = 0; i < set->slotted.count; ++i) {
-            const CssRuleEntry& e = set->entries.data[set->slotted.data[i]];
-            if (e.scope != slotTree)
+            uint32_t entry = set->slotted.data[i];
+            const CssRuleEntry& e = set->entries.data[entry];
+            if (e.tree != slotTree)
                 continue;
-            if (cssSelectorMatcherMatchesSlotted(matcherOf(s, e, true), e.complex, element, slot))
-                s.candidates.push(set->slotted.data[i]);
+            // The slot is the element of the entry's tree that the selector reaches, which a scope must hold.
+            CssSelectorMatcher* matcher = matcherOf(s, e, true);
+            bool matches;
+            if (e.scope == kCssScopeNone)
+                matches = cssSelectorMatcherMatchesSlotted(matcher, e.complex, element, slot);
+            else
+                matches = matchesInScope(set, s, entry, matcher, element, slot);
+            if (matches)
+                s.candidates.push(entry);
         }
     }
-    sortItems(s.candidates.span(), [&](uint32_t a, uint32_t b) {
-        return appliesBefore(set->entries.data[a], set->entries.data[b]);
-    });
+    sortItems(s.candidates.span(), [&](uint32_t a, uint32_t b) { return appliesBefore(set, s, a, b); });
 }
 
 // A block-level display, as the keywords of its computed value.
@@ -2977,6 +3835,63 @@ CssValueRun forElement(CssCascadeScratch& s, PrCssProperty property, CssValueRun
     return random ? randomized(s, property, run) : run;
 }
 
+CssValueRun declaredValue(CssCascadeScratch& s, const CssCascaded& cascaded, const CssCustomProperties* PR_NULLABLE custom);
+
+// Returns the keyword with which `winner` rolls the cascade back: the revert, revert-layer or revert-rule that it
+// declares, or that its substitutions give, as if it had declared it (css-values-5/#resolve-property). Returns
+// PrCssKeyword_Count for any other value.
+PrCssKeyword rollbackOf(CssCascadeScratch& s, const CssCascaded& winner, const CssCustomProperties* PR_NULLABLE custom) {
+    const CssDeclaration* d = winner.declaration;
+    if (d->reverts)
+        return wideKeyword(cssDeclarationValue(winner.block, d));
+    if (!d->mayRevert)
+        return PrCssKeyword_Count;
+    PrCssKeyword keyword = wideKeyword(declaredValue(s, winner, custom));
+    return rollsBack(keyword) ? keyword : PrCssKeyword_Count;
+}
+
+// Returns the winner of `longhand` once its rollbacks are made: while the winner rolls back (rollbackOf), the winner of
+// the cascade without what it rolls back from (exclude). Each rollback keeps what the earlier ones left out. A longhand
+// that rolls back to a declaration by revert or revert-layer keeps the order of the declaration that rolled it back, so
+// that it keeps its place against its physical or flow-relative counterpart; by revert-rule, it takes the declaration's
+// own order, as if the rule were not there. One that rolls back to no declaration takes its default.
+CssCascaded settled(CssCascadeScratch& s, PrCssProperty longhand, const CssCustomProperties* PR_NULLABLE custom) {
+    CssCascaded winner = s.winners.data[longhand];
+    uint32_t base = s.exclusions.count;
+    uint32_t order = winner.order;
+    bool rolled = false;
+    while (winner.declaration != nullptr) {
+        PrCssKeyword keyword = rollbackOf(s, winner, custom);
+        if (keyword == PrCssKeyword_Count)
+            break;
+        exclude(s, winner, keyword);
+        winner = replay(s, CssRollTarget{longhand, {}}, base);
+        if (keyword == PrCssKeyword_RevertRule)
+            order = winner.order;
+        rolled = true;
+    }
+    s.exclusions.count = base;
+    if (rolled)
+        winner.order = winner.declaration != nullptr ? order : 0;
+    return winner;
+}
+
+// Settles the winners of the longhands of `group` that may roll back, or with CssStyleGroup_Count, of every longhand,
+// once their values substitute as they compute: in the context of the group (CssCascadeScratch::conditionContext), and
+// with the element's custom properties, `custom`.
+void settle(CssCascadeScratch& s, CssStyleGroup group, const CssCustomProperties* PR_NULLABLE custom) {
+    for (uint32_t i = 0; i < s.unsettled.count;) {
+        PrCssProperty longhand = s.unsettled.data[i];
+        if (group != CssStyleGroup_Count && cssStyleSlot(longhand).group != group) {
+            ++i;
+            continue;
+        }
+        s.winners.data[longhand] = settled(s, longhand, custom);
+        s.unsettled.data[i] = s.unsettled.data[s.unsettled.count - 1];
+        --s.unsettled.count;
+    }
+}
+
 // Returns the value that a winning declaration gives the longhand it declares, with its substitutions made. The result
 // is a run of the longhand's value, or the empty run if the declaration is invalid at computed-value time
 // (css-values-5/#invalid-at-computed-value-time).
@@ -3200,9 +4115,12 @@ struct CustomLookup {
     }
 
     // Appends the computed value that `written`, a value of the entry at `index` as written, gives it once its
-    // references are substituted, with a relative URL resolved against `base`. Returns false for the guaranteed-invalid
-    // value.
-    bool appendComputed(uint32_t index, PrStringView written, PrStringView base, PrTextBuffer* out) {
+    // references are substituted, with a relative URL resolved against `base` and tree-counting functions counted from
+    // `tree` (CssCascaded::tree). Returns false for the guaranteed-invalid value. If the substitution gives revert,
+    // revert-layer or revert-rule, appends nothing, and `*rolling` receives the keyword, which the caller resolves as
+    // if the value had declared it. Otherwise `*rolling` is left as it is.
+    bool appendComputed(uint32_t index, PrStringView written, PrStringView base, const PrDomNode* PR_NULLABLE tree,
+            PrTextBuffer* out, PrCssKeyword* rolling) {
         // The value is substituted in place, which is its computed value unless it is registered.
         size_t start = out->size;
         // What the substitution finds is its own, apart from that of the substitution that resolves this entry.
@@ -3224,7 +4142,7 @@ struct CustomLookup {
         randoms = 0;
         // Its tree-counting functions count from its declaration's tree, in its substitutions and as it computes.
         const PrDomNode* outerTree = s->countingTree;
-        s->countingTree = entry(index).tree;
+        s->countingTree = tree;
         bool valid = substitute(out, written, *this);
         entry(index).units |= deferred & conditionUnits;
         conditionUnits = outerUnits;
@@ -3243,7 +4161,10 @@ struct CustomLookup {
         } else if (keyword != PrCssKeyword_Count) {
             // A value that is a CSS-wide keyword after substitution acts as that keyword.
             prTextBufferResize(out, start);
-            valid = appendWide(index, keyword, out);
+            if (rollsBack(keyword))
+                *rolling = keyword;
+            else
+                valid = appendWide(index, keyword, out);
         } else if (computesBySyntax(registration)) {
             // Computing reads no reference, so one buffer holds the substituted value of each registered property.
             PrTextBuffer* substituted = &s->customSubstituted;
@@ -3272,21 +4193,50 @@ struct CustomLookup {
         }
         s->countingTree = outerTree;
         // A value's traits are what its computation read, over those of the entry's other values that an animation
-        // combines with it.
-        entry(index).traits |= traits;
+        // combines with it. A value that rolled back is not the entry's, so it gives no attr() taint, while what
+        // decided the rollback, such as the viewport, still counts.
+        bool rolled = *rolling != PrCssKeyword_Count;
+        entry(index).traits |= rolled ? traits & ~CssCustomTraits(CssCustomTrait_Tainted) : traits;
         traits = outerTraits;
         return valid;
     }
 
     // Appends the value that the element's declarations give the entry at `index`, or that it takes without one.
-    // Returns false for the guaranteed-invalid value.
+    // Returns false for the guaranteed-invalid value. While the winning declaration rolls the cascade back, by a
+    // keyword that it declares or that its substitutions give (css-values-5/#resolve-property), the entry takes the
+    // winner of the cascade without what it rolls back from, as a longhand does (settled). With no winner, it takes its
+    // default.
     bool appendCascaded(uint32_t index, PrTextBuffer* out) {
-        const CssDeclaredCustom& e = entry(index);
-        if (e.undeclared)
+        if (entry(index).undeclared)
             return appendWide(index, PrCssKeyword_Unset, out);
-        if (e.keyword != PrCssKeyword_Count)
-            return appendWide(index, e.keyword, out);
-        return appendComputed(index, e.declared, e.base, out);
+        CssCascaded from = s->custom.data[index];
+        uint32_t base = s->exclusions.count;
+        bool valid = false;
+        for (;;) {
+            if (from.declaration == nullptr) {
+                valid = appendWide(index, PrCssKeyword_Unset, out);
+                break;
+            }
+            CssValueRun run = cssDeclarationValue(from.block, from.declaration);
+            PrCssKeyword keyword = cssCustomWideKeyword(run);
+            if (keyword == PrCssKeyword_Count) {
+                PrStringView written{};
+                if (run.count != 0 && cssValueHasText(run.values[0].kind))
+                    written = cssValueText(run, run.values);
+                valid = appendComputed(index, written, sheetBase(from.sheet), from.tree, out, &keyword);
+                if (keyword == PrCssKeyword_Count)
+                    break;
+            } else if (!rollsBack(keyword)) {
+                valid = appendWide(index, keyword, out);
+                break;
+            }
+            exclude(*s, from, keyword);
+            from = replay(*s, CssRollTarget{PrCssProperty_Count, entry(index).name}, base);
+        }
+        s->exclusions.count = base;
+        // Whether the element's animations apply over the entry depends on the winner that it rolled back to.
+        entry(index).important = from.declaration != nullptr && from.declaration->important;
+        return valid;
     }
 
     // A value of an animation of an entry: the guaranteed-invalid value unless `valid`. A registered property's value
@@ -3353,7 +4303,14 @@ struct CustomLookup {
         } else if (frame.keyword != PrCssKeyword_Count) {
             out->valid = appendWide(index, frame.keyword, text);
         } else {
-            out->valid = appendComputed(index, frame.value, frame.base, text);
+            PrCssKeyword rolling = PrCssKeyword_Count;
+            out->valid = appendComputed(index, frame.value, frame.base, entry(index).tree, text, &rolling);
+            if (rolling == PrCssKeyword_RevertLayer || rolling == PrCssKeyword_RevertRule) {
+                out->valid = cascadedValid;
+                prTextBufferAppend(text, cascaded);
+            } else if (rolling != PrCssKeyword_Count) {
+                out->valid = appendWide(index, rolling, text);
+            }
         }
         out->written = true;
         if (frame.composite == PrCssComposite_Replace || !typedOf(index, underlying) || !typedOf(index, *out))
@@ -3481,13 +4438,7 @@ void declareCustom(CssCascadeScratch& s, const CssRegistry* registry) {
         e.name = cssDeclarationName(c.block, c.declaration);
         e.hash = cssCustomHash(e.name);
         e.registration = cssRegistryFind(registry, e.name, e.hash);
-        if (c.sheet != nullptr && !prRawStringIsNull(&c.sheet->href))
-            e.base = prRawStringView(&c.sheet->href);
         e.tree = c.tree;
-        CssValueRun run = cssDeclarationValue(c.block, c.declaration);
-        e.keyword = cssCustomWideKeyword(run);
-        if (e.keyword == PrCssKeyword_Count && run.count != 0 && cssValueHasText(run.values[0].kind))
-            e.declared = cssValueText(run, run.values);
         e.important = c.declaration->important;
     }
     // An animated property resolves with its animations, and one that the element does not declare follows those that
@@ -3504,7 +4455,6 @@ void declareCustom(CssCascadeScratch& s, const CssRegistry* registry) {
             e.name = animation.name;
             e.hash = animation.hash;
             e.registration = cssRegistryFind(registry, e.name, e.hash);
-            e.keyword = PrCssKeyword_Count;
             e.undeclared = true;
         }
         s.declaredCustom.data[at].animated = true;
@@ -3920,9 +4870,9 @@ constexpr PrCssProperty kDisablingProperties[] = {
 // Returns true if the author's declarations devolve a widget (css-ui-4/#appearance-disabling-properties): one of them
 // wins a property that disables native appearance, once reverts have rolled back. Presentational hints count as the
 // author's, since they enter the cascade at the author level (css-cascade-5/#preshint).
-bool devolves(const CssCascadeScratch& s) {
+bool devolves(CssCascadeScratch& s, const CssCustomProperties* PR_NULLABLE custom) {
     for (PrCssProperty property : kDisablingProperties) {
-        const CssCascaded& winner = s.winners.data[property];
+        CssCascaded winner = settled(s, property, custom);
         if (winner.declaration != nullptr && winner.origin != CssOrigin_UserAgent)
             return true;
     }
@@ -3933,7 +4883,7 @@ bool devolves(const CssCascadeScratch& s) {
 // inherits, or the initial none.
 PrCssKeyword cascadedAppearance(CssCascadeScratch& s, const CssCascadeInput& input,
         const CssCustomProperties* PR_NULLABLE custom) {
-    const CssCascaded& cascaded = s.winners.data[PrCssProperty_Appearance];
+    CssCascaded cascaded = settled(s, PrCssProperty_Appearance, custom);
     if (cascaded.declaration == nullptr)
         return PrCssKeyword_None;
     CssValueRun run = declaredValue(s, cascaded, custom);
@@ -4291,6 +5241,13 @@ const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s,
             return;
         }
         cssStyleAddComputed(builder, property, run, context);
+        // A name that the value of a declaration in a shadow tree holds is a reference into that tree.
+        if (const PrDomNode* tree = declarationShadowTree(cascaded, input.element)) {
+            if (property == PrCssProperty_FontFamily && s.set != nullptr)
+                builder->spans.last().count += cssScopeFamilies(&builder->pool, builder->spans.last().start, s.set, tree);
+            else if (property != PrCssProperty_FontFamily)
+                cssStyleScopeLastValue(builder, property, tree);
+        }
     };
     cssStyleBegin(builder);
     for (uint32_t i = 0; i < properties.count; ++i) {
@@ -4376,8 +5333,10 @@ const CssStyleValues* computeGroup(CssStyleBuilder* builder, CssCascadeScratch& 
         (group == CssStyleGroup_Flex && input.parent != nullptr && input.parent->legacyItems != CssLegacyItems_None);
     if ((s.declaredGroups & (1u << group)) == 0 && !groupInherits(group, input) && !special)
         return cssStyleInitial(builder, group);
-    // The conditions of an if() in the group's values compute as its values do.
+    // The conditions of an if() in the group's values compute as its values do, and so do the substitutions that decide
+    // whether its winners roll back.
     s.conditionContext = &context;
+    settle(s, group, custom);
     CssStyleGroupProperties properties = cssStyleGroupProperties(group);
     bool inherited = groupInherits(group, input);
     bool any = false;
@@ -4412,8 +5371,13 @@ const CssStyleValues* computeGroup(CssStyleBuilder* builder, CssCascadeScratch& 
     key.push(uint64_t(uintptr_t(custom)));
     key.push(s.groupSalt);
     for (uint32_t i = 0; i < properties.count; ++i) {
-        const CssCascaded& winner = s.winners.data[properties.properties[i]];
+        PrCssProperty property = properties.properties[i];
+        const CssCascaded& winner = s.winners.data[property];
         key.push(uint64_t(uintptr_t(winner.declaration)) ^ uint64_t(winner.longhand) << 48);
+        // Trees whose sheets share their text share its declarations, whose tree-scoped names each tree computes for
+        // itself.
+        if (winner.declaration != nullptr && cssPropertyTakesTreeScoped(property))
+            key.push(uint64_t(uintptr_t(declarationShadowTree(winner, input.element))));
     }
     uint64_t hash = prHashBytes(key.data, sizeof(uint64_t) * key.count, kMatchedSeed) | 1;
     CssCachedGroup* set = groupSet(s, hash);
@@ -4537,7 +5501,8 @@ void copyIndex(CssRuleIndex& to, const CssRuleIndex& from) {
 // agent's sheets that `from` files declare no layers, no keyframes and no registrations.
 void copyRuleSet(CssRuleSet* to, const CssRuleSet* from) {
     PR_ASSERT(from->layers.count == 0 && from->keyframes.count == 0 && from->anchors.anchors.count == 0 &&
-        from->counterStyleRules.count == 0 && from->propertyRules.count == 0);
+        from->counterStyleRules.count == 0 && from->treeFamilies.count == 0 && from->propertyRules.count == 0 &&
+        from->scopes.count == 0 && from->scopeRoot == nullptr);
     to->document = from->document;
     to->entries.append(from->entries.span());
     for (uint32_t p = 0; p < CssPseudo_Count; ++p)
@@ -4577,6 +5542,8 @@ void computeGroups(CssStyleBuilder* builder, CssCascadeScratch& s, const CssCasc
     metrics.measure = builder->measure;
     CssStyleContext context{};
     context.metrics = &metrics;
+    // A shorthand that substituted before the groups, as for the used appearance, substituted in another context.
+    s.shorthand = nullptr;
     context.font = input.parent != nullptr ? cssStyleFontBases(input.parent) : kCssInitialFontBases;
     // Root-relative lengths in the root's own font size and line height are relative to the initial font.
     context.root = input.parent != nullptr ? input.rootFont : kCssInitialFontBases;
@@ -4610,11 +5577,16 @@ void computeGroups(CssStyleBuilder* builder, CssCascadeScratch& s, const CssCasc
     // them other than the font and text groups.
     if (s.customDeferred) {
         style->custom = finishCustom(s, builder->table, s.parentCustom, context, style->custom);
+        s.shorthand = nullptr;
     }
     // The typography group follows the font and text groups, whose longhands the font shorthand declares with it, so
     // that a shorthand that substitutes a variable is parsed once for all three.
     style->groups[CssStyleGroup_Typography] =
         computeGroup(builder, s, CssStyleGroup_Typography, input, context, style->custom);
+    // The context of the groups after the typography group is the element's own, in which the rest of the winners
+    // settle, as the flow-relative ones take their places and the important ones are listed.
+    s.conditionContext = &context;
+    settle(s, CssStyleGroup_Count, style->custom);
     mapFlowRelative(s, style, readsFont);
     style->important = importantOf(s);
     style->groups[CssStyleGroup_Color] = computeGroup(builder, s, CssStyleGroup_Color, input, context, style->custom);
@@ -4745,12 +5717,74 @@ bool cssElementNestsAttr(const PrDomElement* element) {
     return false;
 }
 
-CssKeyframes* PR_NULLABLE cssRuleSetKeyframes(const CssRuleSet* set, PrStringView name) {
-    for (uint32_t i = 0; i < set->keyframes.count; ++i) {
-        if (prRawStringView(&set->keyframes.data[i].name) == name)
-            return set->keyframes.data[i].keyframes;
+CssKeyframes* PR_NULLABLE cssRuleSetKeyframes(const CssRuleSet* set, PrStringView name, const PrDomNode* PR_NULLABLE tree) {
+    for (const PrDomNode* t = tree;; t = cssHostTree(t)) {
+        for (uint32_t i = 0; i < set->keyframes.count; ++i) {
+            const CssNamedKeyframes& named = set->keyframes.data[i];
+            if (named.keyframes->tree == t && prRawStringView(&named.name) == name)
+                return named.keyframes;
+        }
+        if (t == nullptr)
+            return nullptr;
     }
-    return nullptr;
+}
+
+const CssCounterStyles* cssRuleSetCounterStyles(const CssRuleSet* set, const PrDomNode* PR_NULLABLE tree) {
+    for (const PrDomNode* t = tree; t != nullptr; t = cssHostTree(t)) {
+        for (uint32_t i = 0; i < set->treeCounterStyles.count; ++i) {
+            if (set->treeCounterStyles.data[i].tree == t)
+                return set->treeCounterStyles.data[i].styles;
+        }
+    }
+    return &set->counterStyles;
+}
+
+uint32_t cssScopeFamilies(CssValuePool* pool, uint32_t start, const CssRuleSet* set, const PrDomNode* tree) {
+    if (set->treeFamilies.count == 0)
+        return 0;
+    uint32_t added = 0;
+    PrTextBuffer name{};
+    // Each family is a string, or a sequence of identifiers, between commas.
+    for (uint32_t first = start; first < pool->values.count;) {
+        uint32_t end = first;
+        prTextBufferClear(&name);
+        bool named = true;
+        while (end < pool->values.count && !cssValueIsLiteral(&pool->values.data[end], ',')) {
+            const CssValueNode* value = &pool->values.data[end];
+            named = named && (value->kind == PrCssValueKind_Ident || value->kind == PrCssValueKind_String);
+            if (named) {
+                if (name.size != 0)
+                    prTextBufferAppendChar(&name, ' ');
+                prTextBufferAppend(&name, PrStringView{pool->text.data + value->text.start, value->text.length});
+            }
+            end += value->next;
+        }
+        // The family is the tree's, or the nearest tree's out from it that defines it.
+        const PrDomNode* defining = nullptr;
+        prAsciiLowerText(name.data, name.size);
+        for (const PrDomNode* t = named && end != first ? tree : nullptr; t != nullptr && defining == nullptr;
+                t = cssHostTree(t)) {
+            if (findTreeFamily(set, t, prTextBufferView(&name)) != kHashMissing)
+                defining = t;
+        }
+        if (defining != nullptr) {
+            CssValueNode scoped = {};
+            scoped.kind = PrCssValueKind_TreeScoped;
+            scoped.next = end - first + 1;
+            scoped.tree = defining;
+            pool->values.insert(first, scoped);
+            ++end;
+            ++added;
+        }
+        first = end < pool->values.count ? end + 1 : end;
+    }
+    prTextBufferReset(&name);
+    return added;
+}
+
+const PrDomNode* PR_NULLABLE cssHostTree(const PrDomNode* tree) {
+    const PrDomElement* host = domNodeShadowRoot(tree)->host;
+    return host != nullptr ? shadowTreeOf(host) : nullptr;
 }
 
 const CssInvalidation* PR_NULLABLE cssRuleSetInvalidation(const CssRuleSet* set, uint32_t hash) {
@@ -4760,9 +5794,8 @@ const CssInvalidation* PR_NULLABLE cssRuleSetInvalidation(const CssRuleSet* set,
 
 bool cssRuleSubjectFeatures(const CssRuleData* rule, RawArray<uint32_t>* out) {
     if (rule->kind == CssRuleDataKind_Style) {
-        // A nested rule's selectors are relative to its parent's, which the engine does not yet resolve.
-        const PrCssSelectors* selectors = rule->selectors;
-        if (selectors == nullptr || rule->children.count != 0)
+        const PrCssSelectors* selectors = cssRuleMatchedSelectors(rule);
+        if (selectors == nullptr)
             return false;
         for (uint32_t i = 0; i < selectors->list.count; ++i) {
             const CssComplexSelector* c = &selectors->complex[selectors->list.first + i];
@@ -4773,14 +5806,20 @@ bool cssRuleSubjectFeatures(const CssRuleData* rule, RawArray<uint32_t>* out) {
                 return false;
             out->push(feature);
         }
-        return true;
+    } else {
+        bool holds = rule->kind == CssRuleDataKind_At && rule->block &&
+            (rule->atRule == CssAtRule_Media || rule->atRule == CssAtRule_Supports || rule->atRule == CssAtRule_Layer ||
+                rule->atRule == CssAtRule_Scope);
+        if (!holds)
+            return false;
     }
-    bool holds = rule->kind == CssRuleDataKind_At && rule->block &&
-        (rule->atRule == CssAtRule_Media || rule->atRule == CssAtRule_Supports || rule->atRule == CssAtRule_Layer);
-    if (!holds)
-        return false;
+    // A style rule's nested declarations rules style what it styles. Those of a group rule style what the style rule
+    // around it styles, which the group rule does not name, and those of an @scope rule its roots, which it does not
+    // name either.
     for (uint32_t i = 0; i < rule->children.count; ++i) {
-        if (!cssRuleSubjectFeatures(rule->children.data[i], out))
+        const CssRuleData* child = rule->children.data[i];
+        bool covered = child->kind == CssRuleDataKind_NestedDeclarations && rule->kind == CssRuleDataKind_Style;
+        if (!covered && !cssRuleSubjectFeatures(child, out))
             return false;
     }
     return true;
@@ -4821,9 +5860,9 @@ void cssRuleSetBuild(CssRuleSet* set, const CssRuleSet* base, const CssTreeSheet
         .origin = CssOrigin_Author,
         .order = base->entries.count,
     };
-    set->scoped = base->document != nullptr && base->document->slots != nullptr && base->document->slots->scopes;
+    set->shadows = base->document != nullptr && base->document->slots != nullptr && base->document->slots->scopes;
     for (uint32_t t = 0; t < treeCount; ++t) {
-        f.scope = trees[t].tree;
+        f.tree = trees[t].tree;
         f.depth = trees[t].depth;
         for (uint32_t i = 0; i < trees[t].count + trees[t].adoptedCount; ++i) {
             const PrCssStyleSheet* sheet =
@@ -4831,12 +5870,12 @@ void cssRuleSetBuild(CssRuleSet* set, const CssRuleSet* base, const CssTreeSheet
             if (sheet->disabled || (media != nullptr && !matchesMedia(f, &sheet->media)))
                 continue;
             f.sheet = sheet->data;
+            f.owner = sheet->ownerNode;
             fileRules(f, sheet->data->rules, kCssUnlayered, PrStringView{});
         }
     }
     fileAttrReads(set, base->entries.count);
-    cssCounterStylesBuild(&set->counterStyles, set->counterStyleRules.data, set->counterStyleRules.count,
-        media != nullptr ? media->fontSize : 16);
+    buildCounterStyles(set, media != nullptr ? media->fontSize : 16);
     // A later rule of a name replaces an earlier one, and a registration by script replaces both.
     const CssRoot* root = base->document != nullptr ? base->document->style : nullptr;
     if (set->propertyRules.count != 0) {
@@ -4877,6 +5916,9 @@ void cssRuleSetReset(CssRuleSet* set) {
     resetIndex(set->generating);
     set->slotted.reset();
     set->lists.reset();
+    set->scopes.reset();
+    cssSelectorsDestroy(set->scopeRoot);
+    set->scopeRoot = nullptr;
     set->document = nullptr;
     set->environment = nullptr;
     for (uint32_t i = 0; i < set->layers.count; ++i)
@@ -4891,6 +5933,15 @@ void cssRuleSetReset(CssRuleSet* set) {
     set->propertyRules.reset();
     cssRegistryReset(&set->registry);
     cssCounterStylesReset(&set->counterStyles);
+    for (uint32_t i = 0; i < set->treeCounterStyles.count; ++i) {
+        cssCounterStylesReset(set->treeCounterStyles.data[i].styles);
+        prMemoryFree(set->treeCounterStyles.data[i].styles);
+    }
+    set->treeCounterStyles.reset();
+    for (uint32_t i = 0; i < set->treeFamilies.count; ++i)
+        prRawStringReset(&set->treeFamilies.data[i].family);
+    set->treeFamilies.reset();
+    set->treeFamilyIndex.reset();
     for (uint32_t i = 0; i < set->invalidations.count; ++i) {
         set->invalidations.data[i].descendants.reset();
         cssHasAnchorsReset(&set->invalidations.data[i].anchors);
@@ -4919,11 +5970,7 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
         const CssCascadeInput& input) {
     CssCascadeScratch& s = *scratch;
     follow(s, set);
-    if (s.winners.count == 0) {
-        s.winners.reserve(PrCssProperty_Count);
-        s.winners.count = PrCssProperty_Count;
-        prMemZero(s.winners.data, sizeof(CssCascaded) * PrCssProperty_Count);
-    }
+    prepareWinners(s);
     s.element = input.element;
     s.pseudo = input.pseudo;
     s.flags = 0;
@@ -5031,12 +6078,13 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
     s.cacheGroups = slot != nullptr;
     s.groupSalt = sharedId;
 
-    // The cascade sort (css-cascade-5/#cascade-sort): normal declarations of each origin, the style attribute's after
-    // the author's, then important declarations in the reverse order. The hints are the whole of the hint origin. The
-    // element's style attribute follows every author layer.
-    CssHintBlocks blocks{shared, hints};
-    CssPlace hinted{set, blocks, CssOrigin_Hint, 0, nullptr};
-    CssPlace attached{set, blocks, CssOrigin_Author, uint32_t(kCssUnlayered) + 1, nullptr};
+    s.sources = CssCascadeSources{
+        .hints = CssHintBlocks{shared, hints},
+        .inlineStyle = inlineStyle,
+        .animated = animated,
+        .userAgentOnly = input.userAgentOnly,
+        .depth = contextDepth(set, input.element),
+    };
     auto cascade = [&]() {
         forgetWinners(s);
         s.applying = s.candidates.data;
@@ -5051,22 +6099,7 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
             s.applying = s.filtered.data;
             s.applyingCount = s.filtered.count;
         }
-        applyOrigin(s, set, blocks, CssOrigin_UserAgent, false);
-        if (shared != nullptr)
-            apply(s, shared, false, hinted);
-        if (hints != nullptr)
-            apply(s, hints, false, hinted);
-        if (!input.userAgentOnly) {
-            applyOrigin(s, set, blocks, CssOrigin_Author, false);
-            if (inlineStyle != nullptr)
-                apply(s, inlineStyle, false, attached);
-            if (animated != nullptr)
-                apply(s, animated, false, attached);
-            applyOrigin(s, set, blocks, CssOrigin_Author, true);
-            if (inlineStyle != nullptr)
-                apply(s, inlineStyle, true, attached);
-        }
-        applyOrigin(s, set, blocks, CssOrigin_UserAgent, true);
+        applyAll(s);
         if (input.pseudo == CssPseudo_FirstLine || input.pseudo == CssPseudo_FirstLetter) {
             for (uint32_t i = 0; i < s.declared.count; ++i) {
                 PrCssProperty property = s.declared.data[i];
@@ -5092,8 +6125,8 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
     style->appearance = parentAppearance;
     if (widget != DomWidget_None) {
         PrCssKeyword keyword = cascadedAppearance(s, input, style->custom);
-        style->appearance =
-            usedAppearance(keyword, input.element, widget, widget == DomWidget_Devolvable && devolves(s));
+        style->appearance = usedAppearance(keyword, input.element, widget,
+            widget == DomWidget_Devolvable && devolves(s, style->custom));
         if ((conditions & (1u << style->appearance)) != 0) {
             s.appearance = style->appearance;
             cascade();
@@ -5131,11 +6164,7 @@ const CssComputedStyle* cssCascadeBlocks(const CssRuleSet* set, CssStyleBuilder*
         const CssCascadeInput& input, const CssDeclarationBlock* PR_NONNULL const* PR_NONNULL blocks, uint32_t count) {
     CssCascadeScratch& s = *scratch;
     follow(s, set);
-    if (s.winners.count == 0) {
-        s.winners.reserve(PrCssProperty_Count);
-        s.winners.count = PrCssProperty_Count;
-        prMemZero(s.winners.data, sizeof(CssCascaded) * PrCssProperty_Count);
-    }
+    prepareWinners(s);
     s.element = input.element;
     s.pseudo = input.pseudo;
     s.flags = 0;
@@ -5151,11 +6180,8 @@ const CssComputedStyle* cssCascadeBlocks(const CssRuleSet* set, CssStyleBuilder*
     s.applying = nullptr;
     s.applyingCount = 0;
     s.appearance = CssAppearance_None;
-    CssPlace place{set, CssHintBlocks{}, CssOrigin_Author, 0, nullptr, nullptr};
-    for (uint32_t i = 0; i < count; ++i)
-        apply(s, blocks[i], false, place);
-    for (uint32_t i = 0; i < count; ++i)
-        apply(s, blocks[i], true, place);
+    s.sources = CssCascadeSources{.blocks = blocks, .blockCount = count};
+    applyAll(s);
     CssComputedStyle* style = allocZeroed<CssComputedStyle>();
     style->references.storeRelaxed(1);
     bool customReadsViewport = false;
@@ -5209,15 +6235,13 @@ uint32_t cssCascadeOriginating(const CssRuleSet* set, CssCascadeScratch* scratch
             tree = treeOf(set, element);
             followed = true;
         }
-        matchEach(set, s, element, *filed, [&](uint32_t entry) {
-            bool matches;
-            if (tree != nullptr)
-                matches = matchesEntry<true>(set, s, element, tree, entry, &filtered);
-            else
-                matches = matchesEntry<false>(set, s, element, nullptr, entry, &filtered);
-            if (matches)
-                originating |= 1u << set->entries.data[entry].pseudo;
-            return !matches;
+        withMatchKind(set, tree, [&](auto kind) {
+            matchEach(set, s, element, *filed, [&](uint32_t entry) {
+                bool matches = matchesEntry(kind, set, s, element, tree, entry, &filtered);
+                if (matches)
+                    originating |= 1u << set->entries.data[entry].pseudo;
+                return !matches;
+            });
         });
     }
     return originating;
@@ -5233,19 +6257,16 @@ uint32_t cssCascadeGenerating(const CssRuleSet* set, CssCascadeScratch* scratch,
     uint32_t generating = 0;
     bool filtered = false;
     const PrDomNode* tree = treeOf(set, element);
-    matchEach(set, s, element, filed, [&](uint32_t entry) {
-        uint32_t bit = 1u << set->entries.data[entry].pseudo;
-        if ((generating & bit) != 0)
-            return true;
-        bool matches;
-        if (tree != nullptr)
-            matches = matchesEntry<true>(set, s, element, tree, entry, &filtered);
-        else
-            matches = matchesEntry<false>(set, s, element, nullptr, entry, &filtered);
-        if (!matches)
-            return true;
-        generating |= bit;
-        return generating != kBoth;
+    withMatchKind(set, tree, [&](auto kind) {
+        matchEach(set, s, element, filed, [&](uint32_t entry) {
+            uint32_t bit = 1u << set->entries.data[entry].pseudo;
+            if ((generating & bit) != 0)
+                return true;
+            if (!matchesEntry(kind, set, s, element, tree, entry, &filtered))
+                return true;
+            generating |= bit;
+            return generating != kBoth;
+        });
     });
     return generating;
 }
@@ -5316,6 +6337,12 @@ void cssCascadeScratchReset(CssCascadeScratch* scratch) {
     scratch->epochs.reset();
     scratch->set = nullptr;
     scratch->candidates.reset();
+    scratch->proximities.reset();
+    scratch->visited.reset();
+    scratch->scopeMemos.reset();
+    scratch->scopeMemoIndex.reset();
+    scratch->activations.reset();
+    scratch->scopePath.reset();
     scratch->filtered.reset();
     scratch->applying = nullptr;
     scratch->featureHashes.reset();
@@ -5323,6 +6350,8 @@ void cssCascadeScratchReset(CssCascadeScratch* scratch) {
     scratch->structure.reset();
     scratch->winners.reset();
     scratch->declared.reset();
+    scratch->unsettled.reset();
+    scratch->exclusions.reset();
     scratch->custom.reset();
     scratch->customIndex.reset();
     forgetDeclaredCustom(*scratch);

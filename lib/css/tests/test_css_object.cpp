@@ -59,6 +59,12 @@ const CssRuleData* child(const CssRuleData* rule, uint32_t index) {
     return rule->children.data[index];
 }
 
+// Returns the specificity with which the first selector of a style rule matches.
+CssSpecificity matchedSpecificity(const CssRuleData* rule) {
+    const PrCssSelectors* selectors = cssRuleMatchedSelectors(rule);
+    return selectors->complex[selectors->list.first].specificity;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -332,6 +338,22 @@ TEST_CASE("a nested rule is a rule of the one that encloses it") {
     REQUIRE(outer->children.count == 1);
     CHECK(selectors(child(outer, 0)) == "& b");
     CHECK(text(outer) == "a {\n  color: red;\n  & b { color: blue; }\n}");
+}
+
+TEST_CASE("a style rule takes a group rule's block and no @layer statement, and an @scope takes both") {
+    // css-nesting-1/#nested-group-rules.
+    CssTestSheet style("a { @layer x, y; @layer z { } }");
+    REQUIRE(style.count() == 1);
+    CHECK(style.rule(0)->children.count == 1);
+    CssTestSheet scope("@scope (.a) { @layer x, y; @layer z { } }");
+    REQUIRE(scope.count() == 1);
+    CHECK(scope.rule(0)->children.count == 2);
+    // A rule in the @scope holds only what it holds elsewhere.
+    CssTestSheet inner("@scope (.a) { @page { @media print { } } @supports (color: red) { @keyframes k { } } }");
+    REQUIRE(inner.count() == 1);
+    REQUIRE(inner.rule(0)->children.count == 2);
+    CHECK(child(inner.rule(0), 0)->children.count == 0);
+    CHECK(child(inner.rule(0), 1)->children.count == 1);
 }
 
 TEST_CASE("a nested rule's prelude is a relative selector list") {
@@ -748,14 +770,14 @@ TEST_CASE("a style rule's new selectors change its nested rules' specificity") {
     CssTestSheet sheet("a { @media print { & b { } } }");
     CssRuleData* outer = sheet.rule(0);
     const CssRuleData* inner = child(child(outer, 0), 0);
-    CHECK(inner->selectors->complex[0].specificity == cssSpecificity(0, 0, 2));
+    CHECK(matchedSpecificity(inner) == cssSpecificity(0, 0, 2));
 
     CssEdit edit;
     cssEditBegin(&edit, nullptr);
     REQUIRE(cssStyleRulePrepareSelectorText(&edit, nullptr, sheet.sheet->data, "#x, .y") == CssEditResult_Changed);
     cssRuleCommit(&edit, outer);
     cssEditEnd(&edit);
-    CHECK(inner->selectors->complex[0].specificity == cssSpecificity(1, 0, 1));
+    CHECK(matchedSpecificity(inner) == cssSpecificity(1, 0, 1));
 }
 
 TEST_CASE("a legacy descriptor name declares the descriptor it is an alias of") {

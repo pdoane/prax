@@ -25,10 +25,34 @@ String roundTrip(PrStringView text, CssSelectorNesting nesting = CssSelectorNest
     return take(&buffer);
 }
 
-// Returns the specificity of the first selector of `text`.
-CssSpecificity specificity(PrStringView text) {
+// Returns the serialization of the selectors of `text`, nested in a style rule, with each `&` resolved to the selectors
+// of `parent` (cssSelectorsNest), or the empty string if they hold no `&`.
+String nested(PrStringView text, PrStringView parent) {
     CssParser parser = {};
     CssSelectorContext context = {};
+    PrCssSelectors* outer = cssParseSelectorText(&parser, parent, &context);
+    context.nesting = CssSelectorNesting_Style;
+    PrCssSelectors* inner = cssParseSelectorText(&parser, text, &context);
+    REQUIRE(outer != nullptr);
+    REQUIRE(inner != nullptr);
+    CssSelectorPool pool = {};
+    PrCssSelectors* resolved = cssSelectorsNest(&pool, inner, inner->list.count, outer);
+    PrTextBuffer buffer = {};
+    if (resolved != nullptr)
+        cssSerializeSelectors(&buffer, resolved);
+    cssSelectorsDestroy(resolved);
+    cssSelectorsDestroy(inner);
+    cssSelectorsDestroy(outer);
+    cssSelectorPoolReset(&pool);
+    cssParserReset(&parser);
+    return take(&buffer);
+}
+
+// Returns the specificity of the first selector of `text`.
+CssSpecificity specificity(PrStringView text, CssSelectorNesting nesting = CssSelectorNesting_None) {
+    CssParser parser = {};
+    CssSelectorContext context = {};
+    context.nesting = nesting;
     PrCssSelectors* selectors = cssParseSelectorText(&parser, text, &context);
     REQUIRE(selectors != nullptr);
     CssSpecificity out = selectors->complex[selectors->list.first].specificity;
@@ -292,6 +316,43 @@ TEST_CASE("a nested rule's selectors are relative to its parent") {
     CHECK(roundTrip("a &", CssSelectorNesting_Style) == "a &");
     CHECK(roundTrip("> &", CssSelectorNesting_Style) == "& > &");
     CHECK(roundTrip("div&", CssSelectorNesting_Style) == "div&");
+    // A type selector comes first in a compound, `&` or not.
+    CHECK(roundTrip("&div", CssSelectorNesting_Style) == "");
+    // An `&` in an item that a forgiving list keeps as written still keeps the selector from being relative.
+    CHECK(roundTrip(":is(.b, !&)", CssSelectorNesting_Style) == ":is(.b, !&)");
+    CHECK(roundTrip(":is(.b, !'&')", CssSelectorNesting_Style) == "& :is(.b, !'&')");
+    // Only a `&` delim token is one: not an escaped `&`, which is an ident's, nor one in a url token.
+    CHECK(roundTrip(":is(.b, !\\&)", CssSelectorNesting_Style) == "& :is(.b, !\\&)");
+    CHECK(roundTrip(":is(.b, !url(a&b))", CssSelectorNesting_Style) == "& :is(.b, !url(a&b))");
+    CHECK(roundTrip(":is(.b, !(&))", CssSelectorNesting_Style) == ":is(.b, !(&))");
+}
+
+TEST_CASE("a nested rule's selectors serialize with each `&` as :is() of its parent's, in the order written") {
+    CHECK(nested(".x&", "a, b") == ".x:is(a, b)");
+    CHECK(nested(".x&[y]:hover", "a") == ".x:is(a)[y]:hover");
+    CHECK(nested(":first-child.x&", "a") == ":first-child.x:is(a)");
+    CHECK(nested("&.x &", "a") == ":is(a).x :is(a)");
+    CHECK(nested("> .y", ".p") == ":is(.p) > .y");
+    CHECK(nested(".y", ".p") == ":is(.p) .y");
+}
+
+TEST_CASE("an `&` outside a nested rule has no specificity") {
+    // csswg-drafts#10196: it is :where(:scope).
+    CHECK(specificity("&") == cssSpecificity(0, 0, 0));
+    CHECK(specificity("& .a") == cssSpecificity(0, 1, 0));
+}
+
+TEST_CASE("a scoped rule's selector is relative to :scope unless it holds `&` or :scope") {
+    // css-cascade-6/#scoped-rules: the implied :scope is not written out, and adds no specificity
+    // (css-cascade-6/#scope-effects).
+    CHECK(roundTrip("a", CssSelectorNesting_Scope) == "a");
+    CHECK(roundTrip("> a", CssSelectorNesting_Scope) == "> a");
+    CHECK(roundTrip(":scope a", CssSelectorNesting_Scope) == ":scope a");
+    CHECK(roundTrip("main :is(:scope) a", CssSelectorNesting_Scope) == "main :is(:scope) a");
+    CHECK(specificity("a", CssSelectorNesting_Scope) == cssSpecificity(0, 0, 1));
+    CHECK(specificity("> .a", CssSelectorNesting_Scope) == cssSpecificity(0, 1, 0));
+    CHECK(specificity(":scope a", CssSelectorNesting_Scope) == cssSpecificity(0, 1, 1));
+    CHECK(specificity("& a", CssSelectorNesting_Scope) == cssSpecificity(0, 0, 1));
 }
 
 TEST_CASE("an an+b has one written form") {

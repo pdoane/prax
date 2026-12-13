@@ -122,6 +122,10 @@ struct CssPresentationHooks {
     // loading now rather than at the next rendering update.
     void (*requestFonts)(void* presentation);
 
+    // Returns true if a face that the presentation's text uses outside the document's FontFaceSet is loading, which
+    // keeps the set pending on the environment too.
+    bool (*loadsFonts)(const void* presentation);
+
     // An effect that targets the element or one of its pseudo-elements changed: its keyframes, its timing, its
     // animation or its playback. The element is styled again, which computes the effect's keyframes for it.
     void (*effectChanged)(void* presentation, const PrDomElement* element);

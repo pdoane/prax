@@ -9,8 +9,9 @@
 // way: a class on the root, a class on a leaf, an attribute, a custom property, a structural pseudo-class, :has(), and
 // an inserted rule. One case builds the page, and two cases write and read in a loop: one reads a computed value, and
 // the other a box's geometry. The last cases add a sheet of many :has() anchors, as a site's own stylesheet may hold,
-// and then build the page, insert and remove an element, and change a text, each of which every anchor may reach. A
-// case's `nodes` is the number of elements in the page.
+// and then build the page, insert and remove an element, and change a text, each of which every anchor may reach. The
+// cases after them add a sheet of nested rules, as a component library writes them, and then build the page and change
+// a class. A case's `nodes` is the number of elements in the page.
 
 // The number of cards in the page, and of items in its list.
 const kCards = 100;
@@ -45,6 +46,21 @@ function anchorRules() {
     for (let i = 0; i < kSiblingAnchors; ++i)
         css += ".sibling" + i + ":has(~ .flag" + i + ") { outline: 1px solid rgb(0, 0, 200) }\n";
     return css;
+}
+
+// The number of components in the sheet of nested rules.
+const kComponents = 300;
+
+// Returns the sheet of nested rules: one rule per component, each with nested rules of the kinds that a component
+// library writes. Only the card's rules match the page.
+function nestedRules() {
+    let css = "";
+    for (let i = 0; i < kComponents; ++i) {
+        css += ".widget" + i + " { padding: 1px; &:hover { color: rgb(1, 2, 3) } &.open { margin: 1px }"
+            + " & > .title" + i + " { font-weight: 700 } .panel & { margin: 2px } &::before { content: '' }"
+            + " .icon { width: 1px } }\n";
+    }
+    return css + ".card { & p { letter-spacing: 0px } &.active span { color: rgb(200, 0, 0) } &:hover { outline: 0px } }\n";
 }
 
 // Returns the markup of the page's content.
@@ -206,6 +222,24 @@ function cases(input) {
              const span = host.getElementsByClassName("card")[kCards >> 1].getElementsByTagName("span")[0];
              span.firstChild.data = flip ? "a changed span" : "an inline span";
              read(host.getElementsByTagName("p")[kCards - 1], "color");
+         }},
+
+        {name: "style nested page build", nodes,
+         setup() {
+             document.head.appendChild(document.createElement("style")).textContent = nestedRules();
+             read(host.lastElementChild.lastElementChild, "color");
+         },
+         run() {
+             host.innerHTML = html;
+             read(host.lastElementChild.lastElementChild, "color");
+         }},
+
+        {name: "style nested class on leaf", nodes,
+         setup() {},
+         run() {
+             const card = host.getElementsByClassName("card")[kCards >> 1];
+             card.classList.toggle("active");
+             read(card.getElementsByTagName("span")[0], "color");
          }},
     ];
 }
