@@ -82,6 +82,12 @@ class Result:
         self.durations = [(float(found.group(1)), found.group(2)) for found in DOCTEST_DURATION.finditer(output)]
 
 
+def text_of(output):
+    """Returns a program's output as text, its lines ended by newlines alone: a Windows program ends them with carriage
+    returns too, which the patterns that read doctest's blocks do not expect."""
+    return output.decode("utf-8", "replace").replace("\r\n", "\n")
+
+
 def run_test(test, filters, case_timeout, slowdown):
     """Runs one test's program, with doctest's `filters` if it is a doctest binary, and returns its Result. The
     program's own limit is `slowdown` times longer, as `case_timeout` already is."""
@@ -100,11 +106,11 @@ def run_test(test, filters, case_timeout, slowdown):
         done = subprocess.run(command, cwd=test["directory"], env=environment, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=limit)
     except subprocess.TimeoutExpired as expired:
-        output = (expired.output or b"").decode("utf-8", "replace")
+        output = text_of(expired.output or b"")
         return Result(test, False, output, time.monotonic() - start, "it ran longer than %d seconds" % limit)
     except OSError as error:
         return Result(test, False, "", time.monotonic() - start, "it cannot start: %s" % error)
-    output = done.stdout.decode("utf-8", "replace")
+    output = text_of(done.stdout)
     seconds = time.monotonic() - start
     if done.returncode != 0:
         return Result(test, False, output, seconds, "it exited %d" % done.returncode)

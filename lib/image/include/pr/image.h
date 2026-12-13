@@ -125,7 +125,7 @@ enum {
 typedef uint8_t PrImageLevels;
 
 // The frame index that reads the still image that an animation may carry apart from its frames.
-enum { kPrImageFrameCover = 0xffffffffu };
+#define kPrImageFrameCover UINT32_MAX
 
 // An image as a reader reports it, in its stored orientation.
 //

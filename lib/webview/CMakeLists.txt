@@ -33,6 +33,16 @@ if (TARGET pr_webview_webview2)
         install(FILES ${PR_WEBVIEW2_LOADER} DESTINATION ${CMAKE_INSTALL_LIBDIR})
     endif()
 
+    # The runtime version that the SDK's headers target, which the environment's options give the loader. The SDK's
+    # own options class, which gives it, compiles under MSVC alone.
+    file(STRINGS ${webview2_SOURCE_DIR}/build/native/include/WebView2EnvironmentOptions.h target_version
+        REGEX "^#define CORE_WEBVIEW_TARGET_PRODUCT_VERSION L\"[0-9.]+\"$")
+    string(REGEX MATCH "[0-9.]+\"$" target_version "${target_version}")
+    string(REPLACE "\"" "" target_version "${target_version}")
+    if (NOT target_version)
+        message(FATAL_ERROR "the WebView2 SDK's headers name no target version")
+    endif()
+    target_compile_definitions(pr_webview_webview2 PRIVATE PR_WEBVIEW2_TARGET_VERSION=L\"${target_version}\")
     target_include_directories(pr_webview_webview2 SYSTEM PRIVATE ${webview2_SOURCE_DIR}/build/native/include)
     target_link_libraries(pr_webview_webview2 PUBLIC user32 ole32 windowscodecs version
         $<BUILD_INTERFACE:${PR_WEBVIEW2_LOADER}>

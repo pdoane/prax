@@ -167,26 +167,26 @@ struct ClusterSource final : IDWriteTextAnalysisSource {
     ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
     ULONG STDMETHODCALLTYPE Release() override { return 1; }
 
-    HRESULT STDMETHODCALLTYPE GetTextAtPosition(UINT32 position, const WCHAR** out, UINT32* outLength) override {
+    HRESULT STDMETHODCALLTYPE GetTextAtPosition(UINT32 position, const WCHAR** out, UINT32* outLength) noexcept override {
         *out = position < length ? text + position : nullptr;
         *outLength = position < length ? length - position : 0;
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE GetTextBeforePosition(UINT32 position, const WCHAR** out, UINT32* outLength) override {
+    HRESULT STDMETHODCALLTYPE GetTextBeforePosition(UINT32 position, const WCHAR** out, UINT32* outLength) noexcept override {
         *out = position != 0 && position <= length ? text : nullptr;
         *outLength = position <= length ? position : 0;
         return S_OK;
     }
-    DWRITE_READING_DIRECTION STDMETHODCALLTYPE GetParagraphReadingDirection() override {
+    DWRITE_READING_DIRECTION STDMETHODCALLTYPE GetParagraphReadingDirection() noexcept override {
         return DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
     }
-    HRESULT STDMETHODCALLTYPE GetLocaleName(UINT32 position, UINT32* outLength, const WCHAR** out) override {
+    HRESULT STDMETHODCALLTYPE GetLocaleName(UINT32 position, UINT32* outLength, const WCHAR** out) noexcept override {
         *outLength = position < length ? length - position : 0;
         *out = locale;
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetNumberSubstitution(UINT32 position, UINT32* outLength,
-            IDWriteNumberSubstitution** out) override {
+            IDWriteNumberSubstitution** out) noexcept override {
         *outLength = position < length ? length - position : 0;
         *out = nullptr;
         return S_OK;

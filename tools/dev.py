@@ -9,8 +9,17 @@ import tools
 
 ROOT = tools.ROOT
 
-# Windows: the commands run from Git Bash, with Windows' Python, and build with MSVC (tools/build/build.py).
+# Windows: the commands run from Git Bash, with Windows' Python, and build with MSVC (tools/build/build.py), or with
+# clang-cl in MSVC's environment after ./dev.sh --clang-cl, which PR_COMPILER carries to the programs that the run
+# starts.
 WINDOWS = os.name == "nt"
+CLANG_CL = WINDOWS and os.environ.get("PR_COMPILER") == "clang-cl"
+
+
+def build_directory(name):
+    """Returns the build directory `name` under the root: a clang-cl build's has -clang-cl after it, so that the
+    compilers' builds stand side by side."""
+    return os.path.join(ROOT, name + ("-clang-cl" if CLANG_CL else ""))
 
 
 def fail(message):

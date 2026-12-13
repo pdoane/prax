@@ -12,11 +12,20 @@
 #
 # A development build makes every warning an error, the linker's too. A build that includes Prax as a dependency keeps
 # the warnings, because a newer compiler's new warnings must not break a consumer's build.
+#
+# clang-cl takes Clang's warnings, but reads -Wall as MSVC's /Wall, every warning there is, so it takes Clang's own
+# -Wall through /clang:.
+if (CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC" AND NOT MSVC_VERSION STREQUAL "" AND
+        CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    set(_pr_wall /clang:-Wall)
+else()
+    set(_pr_wall -Wall)
+endif()
 add_library(pr_warnings INTERFACE)
 target_compile_options(pr_warnings INTERFACE
     $<$<C_COMPILER_ID:MSVC>:/W4 /wd4190 /wd4201 /wd4200 /wd4244 /wd4245 /wd4267 /wd4018 /wd4389 /wd4456 /wd4457
         /wd4458 /wd4701 /wd4703 /wd4702 /wd4146 /wd4310 /wd5054 /wd4223 /wd4324>
-    $<$<AND:$<NOT:$<C_COMPILER_ID:MSVC>>,$<COMPILE_LANGUAGE:C,CXX,OBJCXX>>:-Wall -Wshadow -Wconversion
+    $<$<AND:$<NOT:$<C_COMPILER_ID:MSVC>>,$<COMPILE_LANGUAGE:C,CXX,OBJCXX>>:${_pr_wall} -Wshadow -Wconversion
         -Wsign-conversion -Wimplicit-fallthrough -Wcast-align -Wcast-qual -Wundef -Wdouble-promotion
         -Wmissing-prototypes -Wunreachable-code -Wformat=2 -Wunused-parameter>
     $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wzero-as-null-pointer-constant>

@@ -194,10 +194,10 @@ static inline bool wasmRefMatchesHeap(uint64_t ref, PrWasmHeapType heap, const W
         default:
             break;
     }
-    if (concrete == NULL || !wasmRefIsObject(ref))
+    if (!concrete || !wasmRefIsObject(ref))
         return false;
     // A function of the func hierarchy has a function type, and an object of the any hierarchy its own type.
-    const WasmTypeHead* type = NULL;
+    const WasmTypeHead* type;
     if (concrete->kind == WasmTypeKind_Func)
         type = &((const WasmFunction*)(uintptr_t)ref)->type->head;
     else
@@ -503,7 +503,7 @@ struct WasmThread {
 
 // The entity write barrier, after a reference is stored into `entity`, a table or a global.
 static inline void wasmEntityWritten(const WasmThread* thread, WasmEntity* entity) {
-    if (thread->entityWrittenFn != NULL)
+    if (thread->entityWrittenFn)
         thread->entityWrittenFn(thread->heapContext, (PrWasmEntity*)(void*)entity);
 }
 
@@ -533,7 +533,7 @@ static inline uint32_t wasmFieldSlots(uint32_t size) {
 // The target of a cast, which ref.test, ref.cast and br_on_cast name in a 64-bit immediate: a concrete type's
 // WasmTypeDef, or an abstract heap type's code shifted left by three, either with 1 added if it is nullable.
 static inline uint64_t wasmCastTarget(PrWasmHeapType heap, const WasmTypeDef* PR_NULLABLE concrete, bool nullable) {
-    uint64_t target = concrete != NULL ? (uint64_t)(uintptr_t)concrete : (uint64_t)heap << 3;
+    uint64_t target = concrete ? (uint64_t)(uintptr_t)concrete : (uint64_t)heap << 3;
     return target | (nullable ? 1 : 0);
 }
 
@@ -543,7 +543,7 @@ static inline bool wasmRefCastMatches(uint64_t ref, uint64_t target) {
         return (target & 1) != 0;
     uint64_t heap = target & ~(uint64_t)7;
     if (heap < (uint64_t)kPrWasmHeapTypeConcrete << 3)
-        return wasmRefMatchesHeap(ref, (PrWasmHeapType)(heap >> 3), NULL);
+        return wasmRefMatchesHeap(ref, (PrWasmHeapType)(heap >> 3), PR_NULL);
     return wasmRefMatchesHeap(ref, kPrWasmHeapTypeConcrete, (const WasmTypeDef*)(uintptr_t)heap);
 }
 

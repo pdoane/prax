@@ -107,10 +107,21 @@ def help(code=0):
           "the\nfirst's, or work that must not share a build with another running at the same time.", file=out)
     print("\nRun other than from a terminal, as by an agent, the applications that a command starts open behind the "
           "one in\nfront (PR_APP_NO_ACTIVATE=1), unless the environment sets PR_APP_NO_ACTIVATE already.", file=out)
+    print("\n./dev.sh --clang-cl <command>, on Windows, runs the command on builds that clang-cl compiles in place of "
+          "MSVC,\nin directories of their own, as build-clang-cl and build-release-clang-cl.", file=out)
     sys.exit(code)
 
 
 def main(argv):
+    # --clang-cl, on Windows, builds with clang-cl for the rest of the run, in build directories of its own.
+    if argv[:1] == ["--clang-cl"]:
+        import os
+
+        if os.name != "nt":
+            print("dev.sh: error: --clang-cl is for Windows; the other platforms build with Clang", file=sys.stderr)
+            sys.exit(1)
+        os.environ["PR_COMPILER"] = "clang-cl"
+        argv = argv[1:]
     if not argv:
         overview()
         return

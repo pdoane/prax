@@ -28,7 +28,7 @@ extern "C" {
 #endif
 
 // What prAppleStringToWtf8 returns for a string whose conversion is too long to count.
-enum { kPrAppleStringInvalid = 0xffffffff };
+#define kPrAppleStringInvalid UINT32_MAX
 
 // Returns `text` as a CoreFoundation string, which the caller releases, or null if it is ill-formed.
 CFStringRef PR_NULLABLE prAppleStringCreate(PrStringView text);

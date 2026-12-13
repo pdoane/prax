@@ -10,9 +10,7 @@ pr_library(exr INCLUDE include
 target_link_libraries(pr_exr PUBLIC prax::core prax::color prax::compress PRIVATE prax::core_cpp)
 # DWA's decoding computes in floats as the reference implementation does, without fusing multiplies and adds, so that
 # it decodes to the same halves on every machine.
-if (NOT MSVC)
-    set_source_files_properties(src/exr_dwa.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
-endif()
+set_source_files_properties(src/exr_dwa.cpp PROPERTIES COMPILE_OPTIONS "${PR_NO_FP_CONTRACT}")
 
 if (PR_DEVELOP)
     pr_module_tests(exr

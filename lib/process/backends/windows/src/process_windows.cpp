@@ -567,10 +567,13 @@ PrStatus launchDetached(PrProcessLauncher*, const PrProcessDesc* desc, PrStringV
     SECURITY_ATTRIBUTES inherited{.nLength = sizeof(SECURITY_ATTRIBUTES), .bInheritHandle = TRUE};
     HANDLE input = INVALID_HANDLE_VALUE;
     HANDLE file = INVALID_HANDLE_VALUE;
+    // Whether the file was made for this launch, which removes it if the process does not start.
+    bool made = false;
     if (converted) {
         input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherited, OPEN_EXISTING, 0, nullptr);
         file = CreateFileW(output, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &inherited,
             OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        made = file != INVALID_HANDLE_VALUE && GetLastError() != ERROR_ALREADY_EXISTS;
     }
     if (input != INVALID_HANDLE_VALUE && file != INVALID_HANDLE_VALUE) {
         HANDLE passed[2] = {input, file};
@@ -607,6 +610,8 @@ PrStatus launchDetached(PrProcessLauncher*, const PrProcessDesc* desc, PrStringV
     }
     closeHandle(&input);
     closeHandle(&file);
+    if (made && status != PrStatus_Ok)
+        DeleteFileW(output);
     line.reset();
     environment.reset();
     prMemoryFree(directory);

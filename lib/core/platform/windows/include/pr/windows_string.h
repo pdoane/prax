@@ -24,7 +24,7 @@ extern "C" {
 
 // What prWindowsWiden returns for text that is ill-formed, and prWindowsNarrow for units whose conversion is too long
 // to count.
-enum { kPrWindowsStringInvalid = 0xffffffff };
+#define kPrWindowsStringInvalid UINT32_MAX
 
 // Converts `text` to UTF-16.
 uint32_t prWindowsWiden(PrStringView text, wchar_t* PR_NULLABLE out, uint32_t capacity);

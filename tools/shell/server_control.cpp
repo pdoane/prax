@@ -19,10 +19,10 @@
 
 ServerControl::~ServerControl() {}
 bool ServerControl::connect(uint16_t) { return false; }
-bool ServerControl::connected() const { return false; }
+bool ServerControl::connected() const { return socket_ >= 0; }
 bool ServerControl::ask(ServerRequests*) { return false; }
 bool ServerControl::wake(uint64_t) { return false; }
-void ServerControl::close() {}
+void ServerControl::close() { socket_ = -1; }
 bool ServerControl::send(const char*, size_t) { return false; }
 bool ServerControl::readLine(std::vector<char>*) { return false; }
 

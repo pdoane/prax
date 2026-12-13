@@ -20,10 +20,12 @@
 #include "pr/webview_backend.h"
 #include "pr/windows_string.h"
 
+// combaseapi.h defines the interface keyword, which WebView2.h declares its interfaces with.
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <WebView2EnvironmentOptions.h>
+#include <combaseapi.h>
+#include <WebView2.h>
 #include <wincodec.h>
 #include <wrl.h>
 
@@ -34,6 +36,50 @@ namespace {
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
 using Microsoft::WRL::Make;
+
+// The options of a browser's environment, which the loader reads when it creates one: the browser's arguments, and the
+// runtime version that the SDK targets. The SDK's own class of them (WebView2EnvironmentOptions.h) compiles under MSVC
+// alone.
+using EnvironmentOptionsBase = Microsoft::WRL::RuntimeClass<
+    Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, ICoreWebView2EnvironmentOptions>;
+
+class EnvironmentOptions final : public EnvironmentOptionsBase {
+public:
+    explicit EnvironmentOptions(const wchar_t* arguments) : arguments_(arguments) {}
+
+    HRESULT STDMETHODCALLTYPE get_AdditionalBrowserArguments(LPWSTR* value) override {
+        return copy(arguments_, value);
+    }
+    HRESULT STDMETHODCALLTYPE put_AdditionalBrowserArguments(LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_Language(LPWSTR* value) override { return copy(L"", value); }
+    HRESULT STDMETHODCALLTYPE put_Language(LPCWSTR) override { return E_NOTIMPL; }
+
+    HRESULT STDMETHODCALLTYPE get_TargetCompatibleBrowserVersion(LPWSTR* value) override {
+        return copy(PR_WEBVIEW2_TARGET_VERSION, value);
+    }
+
+    HRESULT STDMETHODCALLTYPE put_TargetCompatibleBrowserVersion(LPCWSTR) override { return E_NOTIMPL; }
+
+    HRESULT STDMETHODCALLTYPE get_AllowSingleSignOnUsingOSPrimaryAccount(BOOL* allow) override {
+        *allow = FALSE;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE put_AllowSingleSignOnUsingOSPrimaryAccount(BOOL) override { return E_NOTIMPL; }
+
+private:
+    // Gives the caller a copy of `text` that CoTaskMemFree frees, as a getter of a COM string does.
+    static HRESULT copy(const wchar_t* text, LPWSTR* out) {
+        const size_t bytes = (wcslen(text) + 1) * sizeof(wchar_t);
+        *out = static_cast<LPWSTR>(CoTaskMemAlloc(bytes));
+        if (*out == nullptr)
+            return E_OUTOFMEMORY;
+        memcpy(*out, text, bytes);
+        return S_OK;
+    }
+
+    const wchar_t* arguments_;
+};
 
 // The message that a browser posts to its window to deliver the completions that failed during their calls.
 constexpr UINT kMessageFailed = WM_APP + 0;
@@ -868,8 +914,7 @@ PrStatus prWebViewWebView2Create(const PrWebViewDesc* desc, PrWebView* PR_NULLAB
     folder.append(Span(kDataFolder));
     // The engine may complete the creation within the call, and the completion ends the creation.
     b->creating = true;
-    ComPtr<CoreWebView2EnvironmentOptions> options = Make<CoreWebView2EnvironmentOptions>();
-    options->put_AdditionalBrowserArguments(kArguments);
+    ComPtr<EnvironmentOptions> options = Make<EnvironmentOptions>(kArguments);
     HRESULT called = CreateCoreWebView2EnvironmentWithOptions(nullptr, folder.data, options.Get(),
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
             [b = hold(b)](HRESULT error, ICoreWebView2Environment* environment) -> HRESULT {

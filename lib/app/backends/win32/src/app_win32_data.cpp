@@ -1080,8 +1080,8 @@ void win32ShowDialog(Win32App* app, Win32DialogRequest* request) {
     IFileDialog* dialog = nullptr;
     HRESULT result = E_FAIL;
     if (!app->headless && app->ole) {
-        const CLSID& kind = save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog;
-        result = CoCreateInstance(kind, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+        const CLSID& dialogClass = save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog;
+        result = CoCreateInstance(dialogClass, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
     }
     if (FAILED(result) || dialog == nullptr) {
         appDataStoreReset(*content);

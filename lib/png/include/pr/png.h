@@ -21,7 +21,7 @@ extern "C" {
 enum { kPrPngSignatureBytes = 8 };
 
 // The frame index that reads the default image of an animated PNG that is not one of its frames.
-enum { kPrPngFrameCover = 0xffffffffu };
+#define kPrPngFrameCover UINT32_MAX
 
 // Returns true if `bytes` begin with the PNG signature.
 bool prPngHasSignature(PrByteView bytes);

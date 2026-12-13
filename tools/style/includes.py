@@ -39,11 +39,17 @@ def include_section(name, bracket, own, third_party):
     return 1 if name.startswith("pr/") else 2
 
 
+# The system headers that sort ahead of the others, in this order, because headers after them need what they declare:
+# <windows.h>, which the rest of the Windows SDK needs, and <combaseapi.h>, which defines the interface keyword that
+# COM's interfaces are declared with, as in WebView2.h.
+INCLUDES_FIRST = ("windows.h", "combaseapi.h")
+
+
 def include_sort_key(name, bracket):
-    """Returns the sort key of an include: the path with its closing delimiter, so <string.h> sorts before <string>.
-    <windows.h> sorts first, since the other headers of the Windows SDK need its declarations."""
-    if bracket == "<" and name == "windows.h":
-        return ""
+    """Returns the sort key of an include: the path with its closing delimiter, so <string.h> sorts before <string>,
+    and the headers of INCLUDES_FIRST ahead of every other, in their order."""
+    if bracket == "<" and name in INCLUDES_FIRST:
+        return chr(1 + INCLUDES_FIRST.index(name))
     return name + (">" if bracket == "<" else '"')
 
 

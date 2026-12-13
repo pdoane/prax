@@ -31,7 +31,7 @@ static_assert(SocketsHandle(INVALID_SOCKET) == kSocketsHandleNone, "no socket is
 
 void setNonBlocking(SOCKET socket) {
     u_long on = 1;
-    ioctlsocket(socket, FIONBIO, &on);
+    ioctlsocket(socket, long(FIONBIO), &on);
 }
 
 // Opens a socket that child processes do not inherit.

@@ -506,8 +506,9 @@ void writeEac(const BasisEndpoint& endpoint, const uint8_t (*palette)[3], uint32
 }
 
 // Reads a count that is sent in chunks of `chunk` bits, four or seven. Each chunk has a bit above it that says whether
-// another chunk follows.
-uint32_t readCount(Bits& bits, uint32_t chunk) {
+// another chunk follows. It is not inlined: MSVC 14.51's optimizer, inlining it into prBasisEtc1sDecodeSlice, read past
+// the end of the slice.
+PR_NOINLINE uint32_t readCount(Bits& bits, uint32_t chunk) {
     uint32_t value = 0;
     for (uint32_t shift = 0; shift < 32; shift += chunk) {
         uint32_t part = bits.get(chunk + 1);

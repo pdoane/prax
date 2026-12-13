@@ -172,6 +172,7 @@ void receive(void* PR_NULLABLE context, PrProcess* process, PrProcessStream stre
         prProcessWrite(process, PrByteView{reinterpret_cast<const uint8_t*>("hello\n"), 6});
 }
 
+#if !defined(_WIN32)
 // Starts `script` under sh with a receive function, on pipes or a terminal. Waits for the process to exit and its
 // output to end. A process that takes longer than kPatience is destroyed before the test fails, so that its reads end
 // before `received` does.
@@ -204,6 +205,7 @@ PrProcessState receiveFrom(Launcher& l, PrStringView script, PrProcessStreams st
     }
     return state;
 }
+#endif
 
 // The shell and its argument that runs a command: sh -c, or cmd /c.
 #if defined(_WIN32)
@@ -968,12 +970,16 @@ TEST_CASE("process: a detached process appends its output and errors to its file
     CHECK(waitForGone(l.launcher, id));
 }
 
-TEST_CASE("process: a detached program that cannot be found is NotFound, and one whose file cannot be opened is Io") {
+TEST_CASE("process: a detached program that cannot be found is NotFound and makes no file, and one whose file cannot be "
+        "opened is Io") {
     Launcher l;
+    TemporaryFile output("prax_process_detached_missing");
     PrProcessDesc missing{.program = "prax-no-such-program"};
     uint32_t id = 7;
-    CHECK(prProcessLaunchDetached(l.launcher, &missing, "unused", &id) == PrStatus_NotFound);
+    CHECK(prProcessLaunchDetached(l.launcher, &missing, output.path, &id) == PrStatus_NotFound);
     CHECK(id == 0);
+    PrFileInfo info{};
+    CHECK_FALSE(prFileInfo(systemFiles(), output.path, &info));
     const PrStringView arguments[] = {kShellCommand, kWriteBoth};
     PrProcessDesc desc{.program = kShell, .arguments = arguments, .argumentCount = 2};
     CHECK(prProcessLaunchDetached(l.launcher, &desc, "/prax-no-such-directory/output", &id) == PrStatus_Io);

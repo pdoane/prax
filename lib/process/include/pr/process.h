@@ -148,7 +148,8 @@ PrStatus prProcessLaunch(PrProcessLauncher* launcher, const PrProcessDesc* desc,
 // file at `outputPath`, which is made if it does not exist, for the user alone. Nothing of it stays with this program,
 // which neither waits for it nor ends it. The program, arguments, directory and environment of `desc` apply. Its
 // streams, errors, terminal extents and functions do not. Writes the system's id of the process to `*id`. Returns the
-// errors that prProcessLaunch does, and Io if the file cannot be opened. On failure, `*id` is zero.
+// errors that prProcessLaunch does, and Io if the file cannot be opened. On failure, `*id` is zero, and the file is
+// left as it was: one that the launch made is removed.
 PrStatus prProcessLaunchDetached(PrProcessLauncher* launcher, const PrProcessDesc* desc, PrStringView outputPath,
     uint32_t* id);
 

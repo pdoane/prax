@@ -7,13 +7,14 @@ import subprocess
 import sys
 
 import tools
+from tools import dev
 
 ROOT = tools.ROOT
 HERE = os.path.dirname(os.path.abspath(__file__))
 PERF = os.path.join(ROOT, "perf")
 
 # The default directory of the harnesses that a run measures: the release build.
-RELEASE = os.path.join(ROOT, "build-release")
+RELEASE = dev.build_directory("build-release")
 
 # The real pages that the benchmarks read. They change only when `./dev.sh pages roll` or `./dev.sh pages refresh`
 # captures the current pages.

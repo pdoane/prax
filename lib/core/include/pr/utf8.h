@@ -60,7 +60,7 @@ uint32_t prWtf8Encode(uint32_t codePoint, char out[PR_NONNULL kPrUtf8MaxBytes]);
 
 // What prWtf8ToUtf16 returns for text that does not convert, and prWtf8FromUtf16 for units whose conversion is too long
 // to count.
-enum { kPrWtf8Invalid = 0xffffffff };
+#define kPrWtf8Invalid UINT32_MAX
 
 // Converts `count` UTF-16 code units to WTF-8: a surrogate pair as the code point that it encodes, and a lone surrogate
 // as itself. Any sequence of units converts, and prWtf8ToUtf16 restores it. Returns the number of bytes, and writes

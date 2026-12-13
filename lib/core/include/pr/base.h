@@ -21,8 +21,16 @@
 #define PR_ASSUME_NONNULL_END
 #endif
 
+// The null pointer constant in code that compiles as C and as C++, such as a header's inline functions: nullptr in C++,
+// where MSVC's NULL is the integer 0, and NULL in C.
+#if defined(__cplusplus)
+#define PR_NULL nullptr
+#else
+#define PR_NULL NULL
+#endif
+
 // Keeps a function out of line, as for a cold path.
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #define PR_NOINLINE __declspec(noinline)
 #else
 #define PR_NOINLINE __attribute__((noinline))
@@ -30,7 +38,7 @@
 
 // Marks a function as rarely called, such as one that reports a failure, so that the compiler keeps it and the paths
 // that reach it out of the way.
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #define PR_COLD
 #else
 #define PR_COLD __attribute__((cold))
@@ -51,14 +59,14 @@
 
 // Checks the arguments of a function that formats as printf does, written after its declaration: `string` is the
 // position of its format string and `first` of the first argument that the string formats, counting from 1.
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #define PR_PRINTF_FORMAT(string, first)
 #else
 #define PR_PRINTF_FORMAT(string, first) __attribute__((format(printf, string, first)))
 #endif
 
 // Inlines a function, even in an unoptimized build.
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #define PR_FORCE_INLINE __forceinline
 #else
 #define PR_FORCE_INLINE inline __attribute__((always_inline))
@@ -66,7 +74,7 @@
 
 // Inlines a lambda into each call of it, written after its parameter list: `[&](int x) PR_FORCE_INLINE_LAMBDA { ... }`.
 // A loop that calls one lambda from several places then costs what a loop with the body written out does.
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #define PR_FORCE_INLINE_LAMBDA [[msvc::forceinline]]
 #else
 #define PR_FORCE_INLINE_LAMBDA __attribute__((always_inline))
@@ -128,7 +136,7 @@
 
 // Implicit padding is an error for records between PR_NO_PADDING_BEGIN and PR_NO_PADDING_END. Every byte of such a
 // record is a named field, so hashing or comparing its bytes is meaningful. A nested record needs its own pair.
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #define PR_NO_PADDING_BEGIN __pragma(warning(push)) __pragma(warning(error : 4820))
 #define PR_NO_PADDING_END __pragma(warning(pop))
 #elif defined(__clang__) || defined(__GNUC__)

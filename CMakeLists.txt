@@ -172,16 +172,43 @@ if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
         $<$<NOT:$<C_COMPILER_ID:MSVC>>:-mpclmul>)
 endif()
 
+# The option that keeps a compiler from fusing a multiply and an add into one operation, which rounds once, for code
+# that must round each as the source writes it: Clang's, through clang-cl's escape for it, and none for MSVC, which fuses
+# only where /fp:contract asks it to.
+if (CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+    set(PR_NO_FP_CONTRACT "")
+elseif (CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    set(PR_NO_FP_CONTRACT /clang:-ffp-contract=off)
+else()
+    set(PR_NO_FP_CONTRACT -ffp-contract=off)
+endif()
+
 # MSVC reads sources as UTF-8, preprocesses as the standard says, and lets an object hold more sections than its
 # default, which the generated tables pass.
 if (MSVC)
-    list(APPEND PR_BUILD_COMPILE_OPTIONS /utf-8 /Zc:preprocessor /bigobj)
+    # clang-cl's preprocessor conforms already.
+    list(APPEND PR_BUILD_COMPILE_OPTIONS /utf-8 $<$<C_COMPILER_ID:MSVC>:/Zc:preprocessor> /bigobj)
     # The C library's standard functions, such as fopen, and its POSIX ones, such as dup, are not deprecated in favor of
     # Microsoft's own.
     list(APPEND PR_BUILD_COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
     # A program's main thread gets 8 MB of stack on macOS and Linux, and 1 MB on Windows unless the program reserves
     # more. The build's programs reserve 8 MB, as the other platforms give.
     list(APPEND PR_BUILD_LINK_OPTIONS /STACK:8388608)
+    # clang-cl calls compiler-rt's builtins for what has no instruction, such as division of 128-bit integers and the
+    # conversion of a double to _Float16, which MSVC's runtime does not provide. Every program links them.
+    if (CMAKE_C_COMPILER_ID STREQUAL "Clang")
+        execute_process(COMMAND ${CMAKE_C_COMPILER} /clang:--rtlib=compiler-rt /clang:-print-libgcc-file-name
+            OUTPUT_VARIABLE PR_CLANG_BUILTINS OUTPUT_STRIP_TRAILING_WHITESPACE)
+        if (NOT EXISTS "${PR_CLANG_BUILTINS}")
+            message(FATAL_ERROR "clang-cl names no compiler-rt builtins library: ${PR_CLANG_BUILTINS}")
+        endif()
+        list(APPEND PR_BUILD_LINK_OPTIONS "${PR_CLANG_BUILTINS}")
+    endif()
+    # The default build, RelWithDebInfo, inlines as the release build does. CMake's flags for it inline only what is
+    # marked inline (/Ob1), as Clang's do not, and a profile of it would not show where the release build's time goes.
+    foreach (language C CXX)
+        string(REPLACE "/Ob1" "/Ob2" CMAKE_${language}_FLAGS_RELWITHDEBINFO "${CMAKE_${language}_FLAGS_RELWITHDEBINFO}")
+    endforeach()
 endif()
 
 # A library that adapts a platform facility, such as lib/compress's codec of Apple's Compression library, links the

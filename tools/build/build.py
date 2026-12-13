@@ -29,19 +29,19 @@ EXAMPLE_CHECKOUTS = {"video": ["videos"]}
 
 # The build directories, under the root. PR_BUILD_DIR names the default build's directory in place of build, for a
 # second checkout's work beside the first's, or work that must not share a build with another running at the same time.
-DEFAULT = os.path.join(dev.ROOT, os.environ.get("PR_BUILD_DIR", "build"))
-DEBUG = os.path.join(dev.ROOT, "build-debug")
-RELEASE = os.path.join(dev.ROOT, "build-release")
-PROFILE = os.path.join(dev.ROOT, "build-profile")
-ASAN = os.path.join(dev.ROOT, "build-asan")
-TSAN = os.path.join(dev.ROOT, "build-tsan")
+DEFAULT = dev.build_directory(os.environ.get("PR_BUILD_DIR", "build"))
+DEBUG = dev.build_directory("build-debug")
+RELEASE = dev.build_directory("build-release")
+PROFILE = dev.build_directory("build-profile")
+ASAN = dev.build_directory("build-asan")
+TSAN = dev.build_directory("build-tsan")
 WEB = os.path.join(dev.ROOT, "build-web")
 WEB_DEBUG = os.path.join(dev.ROOT, "build-web-debug")
 LANGUAGES = os.path.join(dev.ROOT, "build-languages")
 # What runs the simulator builds' programs, as their tests run them (pr_write_tests).
 SIMULATOR_RUNNER = os.path.join(dev.ROOT, "tools", "build", "simulator.py")
 # The base of an A/B comparison: its sources, its builds, and its harnesses by commit (ab.py).
-AB = os.path.join(dev.ROOT, "build-ab")
+AB = dev.build_directory("build-ab")
 # The libraries built and installed as a consumer takes them, and the consumers built against them.
 PACKAGE = os.path.join(dev.ROOT, "build-package")
 
@@ -329,6 +329,27 @@ def simulator_runner(platform):
     return "%s;%s;--platform;%s" % (sys.executable, SIMULATOR_RUNNER, platform)
 
 
+# Where clang-cl is, if it is not on the path: LLVM's installer's directory, and Visual Studio's own copy of LLVM.
+CLANG_CL_DIRECTORIES = [os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "LLVM", "bin")]
+
+
+def clang_cl():
+    """Returns the cache entries that compile a Windows build with clang-cl and link it with LLVM's linker, after
+    ./dev.sh --clang-cl, or none for MSVC. MSVC's environment still gives the headers and the libraries."""
+    if not dev.CLANG_CL:
+        return []
+    found = shutil.which("clang-cl")
+    if found is None:
+        vs = os.environ.get("VCINSTALLDIR")
+        candidates = CLANG_CL_DIRECTORIES + ([os.path.join(vs, "Tools", "Llvm", "x64", "bin")] if vs else [])
+        found = next((os.path.join(d, "clang-cl.exe") for d in candidates
+                      if os.path.exists(os.path.join(d, "clang-cl.exe"))), None)
+    if found is None:
+        dev.fail("--clang-cl needs clang-cl: LLVM's installer, or Visual Studio's C++ Clang tools")
+    found = found.replace("\\", "/")
+    return ["-DCMAKE_C_COMPILER=" + found, "-DCMAKE_CXX_COMPILER=" + found, "-DCMAKE_LINKER_TYPE=LLD"]
+
+
 def configure(source, directory, build_type, flags="", out=None, web=False, platform=None, simulator=False,
               entries=None):
     """Configures the build of the sources in `source` into `directory`, of `build_type`, with the compiler and linker
@@ -393,8 +414,8 @@ def configure(source, directory, build_type, flags="", out=None, web=False, plat
     elif lines is None and dev.WINDOWS:
         # MSVC's default flags, such as /EHsc, stay, and the build's flags add to them. The linker takes none.
         dev.run(["cmake", "-S", source, "-B", directory, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=" + build_type,
-                 "-DCMAKE_C_FLAGS_INIT=" + flags, "-DCMAKE_CXX_FLAGS_INIT=" + flags, *options()], stdout=out,
-                stderr=out)
+                 "-DCMAKE_C_FLAGS_INIT=" + flags, "-DCMAKE_CXX_FLAGS_INIT=" + flags, *clang_cl(), *options()],
+                stdout=out, stderr=out)
     elif lines is None:
         dev.run(["cmake", "-S", source, "-B", directory, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=" + build_type,
                  "-DCMAKE_C_FLAGS=" + flags, "-DCMAKE_CXX_FLAGS=" + flags, "-DCMAKE_OBJC_FLAGS=" + flags,

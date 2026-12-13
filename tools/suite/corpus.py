@@ -18,13 +18,14 @@ import subprocess
 import sys
 
 import tools
+from tools import dev
 
 ROOT = tools.ROOT
 
 # The build that the harnesses come from: the default build, unless PR_BUILD names another, as dev.sh does for Debug and
 # the sanitizer build. PR_SLOWDOWN is how many times longer that build's harnesses take than the default build's, and
 # scales a runner's deadlines.
-DEFAULT = os.path.join(ROOT, "build")
+DEFAULT = dev.build_directory("build")
 BUILD = os.environ.get("PR_BUILD", DEFAULT)
 SLOWDOWN = float(os.environ.get("PR_SLOWDOWN", "1"))
 
