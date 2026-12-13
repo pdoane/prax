@@ -66,6 +66,7 @@ def pairs(directory, *stems):
 
 
 GENERATORS = {
+    "av1": Generator(("av1_spec",), pairs("av1/src", "av1_tables")),
     "brotli": Generator(("rfcs",), pairs("brotli/src", "brotli_tables")),
     "charset": Generator(("encodings",), files("charset/include/pr", "charset_names.h")
                          + pairs("charset/src", "charset_labels", "charset_tables")),

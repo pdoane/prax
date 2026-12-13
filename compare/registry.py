@@ -8,7 +8,7 @@ case by case (agreement.py), and the run fails on a case that differs unless the
 
 import sys
 
-from compare import browser, compress, exr, flex, font, intl, lottie, markdown, standalone, storage, terminals, vterm
+from compare import av1, browser, compress, exr, flex, font, intl, lottie, markdown, standalone, storage, terminals, vterm
 from tools import dev
 from tools.bench import perf
 
@@ -47,6 +47,8 @@ DOMAINS = [
            ["wasm_compare"], [], standalone.runner("wasm_compare", "wasm")),
     Domain("exr", "lib/exr beside OpenEXR; --record writes the exr suite's digests",
            ["exr_compare"], ["openexr_images"], exr.run),
+    Domain("av1", "lib/av1 beside dav1d; --record writes the av1 suite's digests", ["av1_compare"],
+           ["av1_avif", "libavif_test_data", "aom_test_vectors"], av1.run),
     Domain("lottie", "rlottie's renders, captured as the rlottie suite's references",
            ["rlottie_reference"], ["lottie_corpora"], lottie.run),
     Domain("font", "lib/font's readers beside FreeType's, over the test fonts", ["font_compare"], ["fonts"], font.run),

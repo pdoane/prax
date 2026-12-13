@@ -107,3 +107,17 @@ pr_dependency(icu
     URL_HASH SHA256=6217f58ca39b23127605cfc6c7e0d3475fe4b0d63157011383d716cb41617886
     SOURCE_SUBDIR none
 )
+
+# dav1d 1.5.5, VideoLAN's AV1 decoder.
+pr_dependency(dav1d
+    URL https://downloads.videolan.org/pub/videolan/dav1d/1.5.5/dav1d-1.5.5.tar.xz
+    URL_HASH SHA256=ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e
+    SOURCE_SUBDIR none
+)
+
+# NASM 3.02, the assembler of dav1d's x86-64 assembly, for Windows, where no package manager installs it for the build.
+pr_dependency(nasm_windows
+    URL https://www.nasm.us/pub/nasm/releasebuilds/3.02/win64/nasm-3.02-win64.zip
+    URL_HASH SHA256=161d0bfaff53c2f9e9f3e69fd0672323ebabafd1268976a5cec11be92a19aee7
+    SOURCE_SUBDIR none
+)

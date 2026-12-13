@@ -29,6 +29,14 @@
 #define PR_NULL NULL
 #endif
 
+// Asks the compiler to unroll the loop that follows whole: a loop of a constant count over an array of vectors whose
+// every index must be a constant for the array to live in registers. Clang honors it; MSVC has no such request.
+#if defined(__clang__)
+#define PR_UNROLL _Pragma("clang loop unroll(full)")
+#else
+#define PR_UNROLL
+#endif
+
 // Keeps a function out of line, as for a cold path.
 #if defined(_MSC_VER) && !defined(__clang__)
 #define PR_NOINLINE __declspec(noinline)
