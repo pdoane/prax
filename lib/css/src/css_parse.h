@@ -15,6 +15,8 @@
 
 #pragma once
 
+#include "pr/raw_array.h"
+
 #include "css/src/css_at_rule.h"
 #include "css/src/css_grammar.h"
 #include "css/src/css_keyword.h"
@@ -157,10 +159,18 @@ void cssMatchStateReset(CssMatchState* state);
 // (css-values-4/#common-keywords).
 bool cssIsCssWideKeyword(PrCssKeyword keyword);
 
-// Parses the value of a declaration of `property`, which is the whole of `ts`. A CSS-wide keyword matches every
-// property (css-values-4/#common-keywords). A value that contains a substitution function is kept as tokens
-// (css-values-5/#arbitrary-substitution).
-bool cssParsePropertyValue(PrCssProperty property, CssTokenStream* ts, CssValuePool* pool,
+// Returns the CSS-wide keyword that `text`, a value as tokens, is apart from its surrounding whitespace, or
+// PrCssKeyword_Count.
+PrCssKeyword cssWideKeywordOfText(PrStringView text);
+
+// Stores a rotate value from `first` on in the pool, the last values the pool holds, in the form that
+// css-transforms-2/#individual-transform-serialization requires: an axis along x, y or z as its keyword or none.
+void cssFoldRotate(CssValuePool* pool, uint32_t first);
+
+// Parses the value of a declaration of `property` for a value of `owner`, which is the whole of `ts`. A CSS-wide
+// keyword matches every property (css-values-4/#common-keywords). A value that contains a substitution function is kept
+// as tokens (css-values-5/#arbitrary-substitution).
+bool cssParsePropertyValue(PrCssProperty property, CssValueOwner owner, CssTokenStream* ts, CssValuePool* pool,
     CssMatchState* state, CssValueSpan* out);
 
 // Parses the value of a declaration of `descriptor`, which is the whole of `ts`. The value must match the grammar and
@@ -173,9 +183,22 @@ bool cssParseDescriptorValue(PrCssDescriptor descriptor, CssTokenStream* ts, Css
 // (css-values-5/#arbitrary-substitution). On failure, the stream and pool are unmodified.
 bool cssParseTokens(CssTokenStream* ts, CssValuePool* pool, CssValueSpan* out);
 
-// Adds to the pool the values that a grammar matches (css-values-4/#value-defs). The whole of `ts` must match. On
-// failure, the stream and pool are unmodified.
-bool cssParseValue(CssGrammarIndex root, CssTokenStream* ts, CssValuePool* pool, CssMatchState* state, CssValueSpan* out);
+// A branch of an if() (css-values-5/#if-notation), as spans of the tokens of its arguments.
+struct CssIfBranch {
+    CssTokenSpan condition;         // up to the branch's first top-level ':', without surrounding whitespace
+    CssTokenSpan value;             // after the ':', without the whitespace that follows it
+};
+
+// Writes to `out`, if given, the branches of the if() whose arguments are the whole of `ts`: conditions and values
+// separated by top-level colons, the branches separated by semicolons, with an optional semicolon after the last.
+// Returns false if the arguments are not an <if-args> (css-values-5/#typedef-if-args): a branch has no colon or no
+// condition, or the arguments are not a <declaration-value> apart from the semicolons.
+bool cssIfBranches(CssTokenStream ts, RawArray<CssIfBranch>* PR_NULLABLE out);
+
+// Adds to the pool the values that a grammar matches (css-values-4/#value-defs), for a value of `owner`. The whole of
+// `ts` must match. On failure, the stream and pool are unmodified.
+bool cssParseValue(CssGrammarIndex root, CssValueOwner owner, CssTokenStream* ts, CssValuePool* pool,
+    CssMatchState* state, CssValueSpan* out);
 
 // Parses a numeric value of any type that Typed OM has (cssParseTypedNumeric). The value must be the whole of `ts`
 // apart from surrounding whitespace. On failure, the stream and pool are unmodified.

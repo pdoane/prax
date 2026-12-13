@@ -51,13 +51,19 @@ struct CssKeyframeRecord {
 struct CssKeyframes {
     uint32_t references;
     RawArray<CssKeyframeRecord> frames;
+
+    // The URL of the style sheet whose @keyframes rule gave the keyframes, which their relative URLs resolve against
+    // (css-values-4/#relative-urls), or null for a sheet given as text and for a script's keyframes, whose URLs resolve
+    // against the document's base URL.
+    PrRawString base;
 };
 
-// Compiles a @keyframes rule into keyframes, with one reference that the caller holds. A keyframe rule with several
-// selectors gives a keyframe for each, at its offset. A keyframe's easing and composite operation are the
-// animation-timing-function and animation-composition that it declares (css-animations-1/#keyframes,
-// css-animations-2/#animation-composition). A selector outside [0%, 100%] gives no keyframe.
-CssKeyframes* cssKeyframesCompile(const CssRuleData* rule);
+// Compiles a @keyframes rule of the style sheet at `base` into keyframes, with one reference that the caller holds.
+// `base` is the null view for a sheet given as text. A keyframe rule with several selectors gives a keyframe for each,
+// at its offset. A keyframe's easing and composite operation are the animation-timing-function and
+// animation-composition that it declares (css-animations-1/#keyframes, css-animations-2/#animation-composition). A
+// selector outside [0%, 100%] gives no keyframe.
+CssKeyframes* cssKeyframesCompile(const CssRuleData* rule, PrStringView base);
 
 // What a script gives for one keyframe (web-animations-1/#processing-a-keyframes-argument): its offset, or NaN for
 // none, its easing and composite operation, and its properties, each by its CSS name with its value as written.

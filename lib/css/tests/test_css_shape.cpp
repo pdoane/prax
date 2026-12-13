@@ -25,7 +25,7 @@ struct Parsed : CssTestSource {
     bool valid;
 
     Parsed(PrStringView property, PrStringView value) : CssTestSource(value) {
-        valid = cssParsePropertyValue(cssPropertyFromText(property), &ts, &pool, &match, &span);
+        valid = cssParsePropertyValue(cssPropertyFromText(property), CssValueOwner_Element, &ts, &pool, &match, &span);
     }
 
     ~Parsed() {

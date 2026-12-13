@@ -67,6 +67,7 @@ CssColorChannels cssColorChannelsFromValue(CssValueRun run, uint32_t index) {
     CssColorChannels channels = {};
     channels.space = cssValueColorSpace(&run.values[index]);
     channels.legacy = cssValueColorLegacy(&run.values[index]);
+    channels.unclamped = cssValueColorUnclamped(&run.values[index]);
     const CssColorChannelSyntax* meanings = cssColorChannels(channels.space, channels.legacy);
     uint32_t at = index + 1;
     for (uint32_t i = 0; i < 4; ++i) {
@@ -95,6 +96,15 @@ double cssColorChannelValue(const CssValueNode* value, const CssColorChannelSynt
     if (prF64IsNan(number))
         return 0.0;
     return number < channel.min ? channel.min : number > channel.max ? channel.max : number;
+}
+
+CssColorChannelSyntax cssColorChannelRange(const CssColorChannels& channels, uint32_t i) {
+    CssColorChannelSyntax syntax = *channels.meaning[i];
+    if (channels.unclamped && !syntax.hue) {
+        syntax.min = -kPrF64Max;
+        syntax.max = kPrF64Max;
+    }
+    return syntax;
 }
 
 PrColorSpace cssColorSpaceFromKeyword(PrCssKeyword keyword) {
@@ -144,7 +154,7 @@ bool cssIsColorFunction(PrCssKeyword keyword) {
     }
 }
 
-bool cssColorsAreLegacy(const CssValueNode* values, uint32_t first, uint32_t end) {
+bool cssColorsAreLegacy(const CssValueNode* values, uint32_t first, uint32_t end, bool dark, CssLegacyMissing missing) {
     for (uint32_t i = first; i < end; i += values[i].next) {
         const CssValueNode* value = &values[i];
         if (value->kind == PrCssValueKind_Color) {
@@ -153,23 +163,34 @@ bool cssColorsAreLegacy(const CssValueNode* values, uint32_t first, uint32_t end
                 return false;
             }
             // A missing component is written in the modern syntax, which the legacy syntax cannot write.
-            for (uint32_t c = i + 1; c < i + value->next; c += values[c].next) {
+            for (uint32_t c = i + 1; missing == CssLegacyMissing_Modern && c < i + value->next; c += values[c].next) {
                 if (values[c].kind == PrCssValueKind_Keyword)
                     return false;
             }
-        } else if (value->kind == PrCssValueKind_Function &&
-                (cssColorSpaceFromKeyword(cssValueKeyword(value)) != PrColorSpace_Count ||
-                    cssIsColorFunction(cssValueKeyword(value)))) {
-            return false;
+        } else if (value->kind == PrCssValueKind_Function) {
+            PrCssKeyword function = cssValueKeyword(value);
+            if (function == PrCssKeyword_ContrastColor)
+                continue;
+            if (function == PrCssKeyword_LightDark) {
+                // The first color, then a comma, then the second.
+                uint32_t at = i + 1;
+                if (dark)
+                    at += values[at].next + 1;
+                if (!cssColorsAreLegacy(values, at, at + values[at].next, dark, missing))
+                    return false;
+                continue;
+            }
+            if (cssColorSpaceFromKeyword(function) != PrColorSpace_Count || cssIsColorFunction(function))
+                return false;
         }
     }
     return true;
 }
 
-void cssValuePoolAddColorComponents(CssValuePool* pool, const CssColor& color) {
+void cssValuePoolAddColorComponents(CssValuePool* pool, const CssColor& color, CssValueAuxFlags flags) {
     CssValueNode value = {};
     value.kind = PrCssValueKind_Color;
-    value.aux = CssValueAuxFlags(color.space);
+    value.aux = CssValueAuxFlags(color.space | flags);
     uint32_t parent = cssValuePoolAdd(pool, value);
     const CssColorChannelSyntax* syntax = cssColorChannels(color.space, false);
     for (uint32_t i = 0; i < 4; ++i) {
@@ -194,11 +215,11 @@ void cssValuePoolAddColor(CssValuePool* pool, PrColor8 color) {
     pool->values.data[parent].next = pool->values.count - parent;
 }
 
-void cssValuePoolAddLegacyColor(CssValuePool* pool, const CssColor& color) {
+void cssValuePoolAddLegacyColor(CssValuePool* pool, const CssColor& color, CssValueAuxFlags flags) {
     PR_ASSERT(color.space == PrColorSpace_Srgb);
     CssValueNode value = {};
     value.kind = PrCssValueKind_Color;
-    value.aux = CssValueAuxFlags(uint32_t(PrColorSpace_Srgb) | CssValueAuxFlag_ColorLegacy);
+    value.aux = CssValueAuxFlags(uint32_t(PrColorSpace_Srgb) | CssValueAuxFlag_ColorLegacy | flags);
     uint32_t parent = cssValuePoolAdd(pool, value);
     const CssColorChannelSyntax* syntax = cssColorChannels(PrColorSpace_Srgb, true);
     for (uint32_t i = 0; i < 4; ++i) {

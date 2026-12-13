@@ -74,6 +74,19 @@ void cssSerializeToken(PrTextBuffer* out, const CssTokenStream* ts, uint32_t ind
 // (css-syntax-3/#serialization).
 void cssSerializeTokens(PrTextBuffer* out, const CssTokenStream* ts, CssTokenSpan span);
 
+// A token as cssTokensMerge reads it: its kind, and the code point of a delim token, or 0 for another kind.
+struct CssTokenEdge {
+    CssTokenKind kind;
+    uint32_t delim;
+};
+
+// Returns the edge of the token at `index` of `tokens`.
+CssTokenEdge cssTokenEdge(const CssTokenArray* tokens, uint32_t index);
+
+// Returns true if the token `first`, written with the token `second` right after it, would read back as another token
+// or as one, so that a comment must go between them (css-syntax-3/#serialization).
+bool cssTokensMerge(CssTokenEdge first, CssTokenEdge second);
+
 } // namespace pr_impl
 
 PR_ASSUME_NONNULL_END

@@ -17,7 +17,7 @@ struct Parsed : CssTestSource {
     bool valid;
 
     Parsed(PrStringView property, PrStringView value) : CssTestSource(value) {
-        valid = cssParsePropertyValue(cssPropertyFromText(property), &ts, &pool, &match, &span);
+        valid = cssParsePropertyValue(cssPropertyFromText(property), CssValueOwner_Element, &ts, &pool, &match, &span);
     }
 
     ~Parsed() {
@@ -220,6 +220,16 @@ TEST_CASE("a random function's key is written as its canonical parts") {
         "calc(random(element-scoped ua-width-1, 1px, 2em) + random(element-scoped ua-width-2, 1px, 2em))");
     CHECK(width("random(foo, 1px, 2px)").isEmpty());
     CHECK(width("random(--foo --bar, 1px, 2px)").isEmpty());
+}
+
+TEST_CASE("a random function's first calculation may be an identifier that is not a <random-ua-ident>") {
+    CHECK(specified("scale", "random(NaN, 100, 10)") == "random(element-scoped ua-scale-1, NaN, 100, 10)");
+    CHECK(specified("scale", "random(infinity, 100)") == "random(element-scoped ua-scale-1, infinity, 100)");
+    CHECK(specified("scale", "random(ua-x, 1, 2)") == "random(ua-x, 1, 2)");
+}
+
+TEST_CASE("a math function over a relative color's component keywords waits for them") {
+    CHECK(specified("color", "rgb(from blue max(b, b) 0 0)") == "rgb(from blue max(b, b) 0 0)");
 }
 
 TEST_CASE("a random function with a fixed base is its value") {

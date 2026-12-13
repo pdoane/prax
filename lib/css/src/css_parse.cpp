@@ -7,6 +7,7 @@
 #include "css/src/css_parse.h"
 
 #include "pr/search.h"
+#include "pr/string_ops.h"
 
 #include "css/src/css_color.h"
 #include "css/src/css_grid.h"
@@ -56,6 +57,28 @@ bool holdsSubstitution(const CssTokenStream* ts, CssTokenSpan span) {
     return false;
 }
 
+// Returns true if the arguments of the function whose tokens are `span` hold a comma outside any block.
+bool holdsTopLevelComma(const CssTokenStream* ts, CssTokenSpan span) {
+    uint32_t end = cssTokenCloser(ts->tokens, span.start);
+    if (end > span.start + span.count)
+        end = span.start + span.count;
+    for (uint32_t i = span.start + 1; i < end; ++i) {
+        switch (cssTokenKind(ts->tokens, i)) {
+            case CssTokenKind_Comma:
+                return true;
+            case CssTokenKind_Function:
+            case CssTokenKind_OpenParen:
+            case CssTokenKind_OpenBracket:
+            case CssTokenKind_OpenBrace:
+                i = cssTokenCloser(ts->tokens, i);
+                break;
+            default:
+                break;
+        }
+    }
+    return false;
+}
+
 Substitution substitution(const CssTokenStream* ts, CssValuePool* pool, CssMatchState* state) {
     Substitution found = Substitution_None;
     for (uint32_t i = ts->pos; i < ts->end; ++i) {
@@ -72,11 +95,25 @@ Substitution substitution(const CssTokenStream* ts, CssValuePool* pool, CssMatch
         cssConsumeComponentValue(&scan, &span);
         if (holdsSubstitution(ts, CssTokenSpan{span.start + 1, span.count - 1}))
             continue;
+        if (keyword == PrCssKeyword_If) {
+            // A condition and a value each run to a colon or a semicolon, which no grammar of free-form arguments ends
+            // at, so the branches are found apart from the grammar. The arguments end at the closing parenthesis, or
+            // with the function's span if the input never closed it.
+            uint32_t close = cssTokenCloser(ts->tokens, span.start);
+            if (close > span.start + span.count)
+                close = span.start + span.count;
+            if (!cssIfBranches(cssSubStream(ts, CssTokenSpan{span.start + 1, close - span.start - 1}), nullptr))
+                return Substitution_Invalid;
+            continue;
+        }
+        // random-item() takes at least one option, which a comma separates from its key (css-values-5/#random-item).
+        if (keyword == PrCssKeyword_RandomItem && !holdsTopLevelComma(ts, span))
+            return Substitution_Invalid;
         CssTokenStream function = cssSubStream(ts, span);
         uint32_t values = pool->values.count;
         uint32_t text = pool->text.count;
         CssValueSpan matched;
-        bool valid = cssParseValue(root, &function, pool, state, &matched);
+        bool valid = cssParseValue(root, CssValueOwner_Element, &function, pool, state, &matched);
         pool->values.count = values;
         pool->text.count = text;
         if (!valid)
@@ -188,9 +225,9 @@ bool checkDescriptor(PrCssDescriptor descriptor, CssValuePool* pool, CssValueSpa
     }
 }
 
-// Returns a matcher over the whole of `ts`, for a value of `property` if `ts` is one.
+// Returns a matcher over the whole of `ts`, for a value of `owner`, and of `property` if `ts` is one.
 CssMatcher matcherOf(CssTokenStream* ts, CssValuePool* pool, CssMatchState* state,
-        const CssParseContext* PR_NULLABLE context, PrCssProperty property) {
+        const CssParseContext* PR_NULLABLE context, PrCssProperty property, CssValueOwner owner) {
     CssMatcher m = {};
     m.ts = ts;
     m.pool = pool;
@@ -199,6 +236,7 @@ CssMatcher matcherOf(CssTokenStream* ts, CssValuePool* pool, CssMatchState* stat
     m.argument = CssMatchArgument{CssPseudoClass_None, CssPseudoElement_None, false};
     m.anchors = property == PrCssProperty_Count ? 0 : kCssPropertyAnchorFunctions[property];
     m.property = property;
+    m.owner = owner;
     m.start = ts->pos;
     return m;
 }
@@ -238,41 +276,6 @@ void holdKeywordForms(PrCssProperty property, CssValuePool* pool, uint32_t first
     }
 }
 
-// Stores a rotate value from `first` on in the pool in the form that
-// css-transforms-2/#individual-transform-serialization requires. A rotation about the z axis "must serialize as just an
-// <angle>", and one about an axis "parallel with the x or y axes [...] as the appropriate keyword". The angle is
-// negated if the axis points the other way.
-void foldRotate(CssValuePool* pool, uint32_t first) {
-    RawArray<CssValueNode>* values = &pool->values;
-    uint32_t count = values->count - first;
-    CssValueNode* angle = &values->data[values->count - 1];
-    if (count == 2 && cssValueIsKeyword(&values->data[first], PrCssKeyword_Z)) {
-        values->erase(first);
-        return;
-    }
-    if (count != 4 || angle->kind != PrCssValueKind_Dimension)
-        return;
-
-    const CssValueNode* axis = &values->data[first];
-    uint32_t along = 3;
-    for (uint32_t i = 0; i < 3; ++i) {
-        if (axis[i].kind != PrCssValueKind_Number && axis[i].kind != PrCssValueKind_Integer)
-            return;
-        if (axis[i].number != 0.0)
-            along = along == 3 ? i : 4;
-    }
-    if (along >= 3)
-        return;
-    if (axis[along].number < 0.0)
-        angle->number = -angle->number;
-    if (along == 2) {
-        values->erase(first, 3);
-        return;
-    }
-    values->data[first] = cssKeywordValue(along == 0 ? PrCssKeyword_X : PrCssKeyword_Y);
-    values->erase(first + 1, 2);
-}
-
 // Stores a value of `property`, from `first` on in the pool, in the single form that its prose gives for values with
 // the same meaning.
 void foldProperty(PrCssProperty property, CssValuePool* pool, uint32_t first) {
@@ -280,7 +283,7 @@ void foldProperty(PrCssProperty property, CssValuePool* pool, uint32_t first) {
     CssValueSpan span = {first, pool->values.count - first};
     switch (property) {
         case PrCssProperty_Rotate:
-            foldRotate(pool, first);
+            cssFoldRotate(pool, first);
             break;
         case PrCssProperty_FontFeatureSettings:
             foldFeatureTagValues(pool, &span);
@@ -422,7 +425,52 @@ bool cssIsCssWideKeyword(PrCssKeyword keyword) {
     }
 }
 
-bool cssParsePropertyValue(PrCssProperty property, CssTokenStream* ts, CssValuePool* pool,
+PrCssKeyword cssWideKeywordOfText(PrStringView text) {
+    // The longest CSS-wide keyword is revert-layer, so most values need no lookup.
+    constexpr size_t kLongest = sizeof("revert-layer") - 1;
+    PrStringView trimmed = prStringTrim(text);
+    if (trimmed.size > kLongest)
+        return PrCssKeyword_Count;
+    PrCssKeyword keyword = cssKeywordFromText(trimmed);
+    return cssIsCssWideKeyword(keyword) ? keyword : PrCssKeyword_Count;
+}
+
+// Stores a rotate value from `first` on in the pool in the form that
+// css-transforms-2/#individual-transform-serialization requires. A rotation about the z axis "must serialize as just an
+// <angle>", and one about an axis "parallel with the x or y axes [...] as the appropriate keyword". The angle is
+// negated if the axis points the other way.
+void cssFoldRotate(CssValuePool* pool, uint32_t first) {
+    RawArray<CssValueNode>* values = &pool->values;
+    uint32_t count = values->count - first;
+    CssValueNode* angle = &values->data[values->count - 1];
+    if (count == 2 && cssValueIsKeyword(&values->data[first], PrCssKeyword_Z)) {
+        values->erase(first);
+        return;
+    }
+    if (count != 4 || angle->kind != PrCssValueKind_Dimension)
+        return;
+
+    const CssValueNode* axis = &values->data[first];
+    uint32_t along = 3;
+    for (uint32_t i = 0; i < 3; ++i) {
+        if (axis[i].kind != PrCssValueKind_Number && axis[i].kind != PrCssValueKind_Integer)
+            return;
+        if (axis[i].number != 0.0)
+            along = along == 3 ? i : 4;
+    }
+    if (along >= 3)
+        return;
+    if (axis[along].number < 0.0)
+        angle->number = -angle->number;
+    if (along == 2) {
+        values->erase(first, 3);
+        return;
+    }
+    values->data[first] = cssKeywordValue(along == 0 ? PrCssKeyword_X : PrCssKeyword_Y);
+    values->erase(first + 1, 2);
+}
+
+bool cssParsePropertyValue(PrCssProperty property, CssValueOwner owner, CssTokenStream* ts, CssValuePool* pool,
         CssMatchState* state, CssValueSpan* out) {
     uint32_t pos = ts->pos;
     uint32_t values = pool->values.count;
@@ -442,10 +490,10 @@ bool cssParsePropertyValue(PrCssProperty property, CssTokenStream* ts, CssValueP
     } else if (matchCssWideKeyword(ts, pool)) {
         matched = true;
     } else if (whole != CssValueDef_Count) {
-        CssMatcher m = matcherOf(ts, pool, state, nullptr, resolved);
+        CssMatcher m = matcherOf(ts, pool, state, nullptr, resolved, owner);
         matched = matchAll(&m, kCssValueDefGrammarRoot[whole], CssValueDef_Count, false, out);
     } else {
-        CssMatcher m = matcherOf(ts, pool, state, nullptr, resolved);
+        CssMatcher m = matcherOf(ts, pool, state, nullptr, resolved, owner);
         matched = matchAll(&m, kCssPropertyGrammarRoot[resolved], CssValueDef_Count, false, out);
         // The strings of grid-template-areas must form a template, and a subgrid's <line-name-list> may have at most
         // one auto-fill repetition. The grammar alone checks neither.
@@ -471,7 +519,7 @@ bool cssParseDescriptorValue(PrCssDescriptor descriptor, CssTokenStream* ts, Css
         CssMatchState* state, CssValueSpan* out) {
     uint32_t pos = ts->pos;
     uint32_t text = pool->text.count;
-    CssMatcher m = matcherOf(ts, pool, state, nullptr, PrCssProperty_Count);
+    CssMatcher m = matcherOf(ts, pool, state, nullptr, PrCssProperty_Count, CssValueOwner_None);
     if (!matchAll(&m, kCssDescriptorGrammarRoot[descriptor], CssValueDef_Count, false, out))
         return false;
     if (checkDescriptor(descriptor, pool, out))
@@ -504,8 +552,50 @@ bool cssParseTokens(CssTokenStream* ts, CssValuePool* pool, CssValueSpan* out) {
     return true;
 }
 
-bool cssParseValue(CssGrammarIndex root, CssTokenStream* ts, CssValuePool* pool, CssMatchState* state, CssValueSpan* out) {
-    CssMatcher m = matcherOf(ts, pool, state, nullptr, PrCssProperty_Count);
+bool cssIfBranches(CssTokenStream ts, RawArray<CssIfBranch>* PR_NULLABLE out) {
+    if (out != nullptr)
+        out->clear();
+    uint32_t branches = 0;
+    const CssTokenArray* tokens = ts.tokens;
+    for (;;) {
+        uint32_t start = ts.pos;
+        uint32_t colon = ts.end;
+        while (ts.pos < ts.end && cssPeek(&ts) != CssTokenKind_Semicolon) {
+            // A top-level '!' would read as a priority of the declaration that the if() is in.
+            CssTokenKind kind = cssPeek(&ts);
+            if (kind == CssTokenKind_BadString || kind == CssTokenKind_BadUrl ||
+                    (kind == CssTokenKind_Delim && cssTokenDelim(tokens, ts.pos) == '!'))
+                return false;
+            if (kind == CssTokenKind_Colon && colon == ts.end) {
+                colon = ts.pos++;
+                continue;
+            }
+            CssTokenSpan component;
+            if (!cssConsumeComponentValue(&ts, &component))
+                return false;
+        }
+        if (colon == ts.end) {
+            // Only whitespace may follow the semicolon after the last branch.
+            return branches != 0 && ts.pos == ts.end &&
+                cssTrimWhitespace(tokens, CssTokenSpan{start, ts.pos - start}).count == 0;
+        }
+        CssTokenSpan condition = cssTrimWhitespace(tokens, CssTokenSpan{start, colon - start});
+        if (condition.count == 0)
+            return false;
+        uint32_t value = colon + 1;
+        while (value < ts.pos && cssTokenKind(tokens, value) == CssTokenKind_Whitespace)
+            ++value;
+        ++branches;
+        if (out != nullptr)
+            out->push(CssIfBranch{condition, CssTokenSpan{value, ts.pos - value}});
+        if (ts.pos == ts.end || ++ts.pos == ts.end)
+            return true;
+    }
+}
+
+bool cssParseValue(CssGrammarIndex root, CssValueOwner owner, CssTokenStream* ts, CssValuePool* pool,
+        CssMatchState* state, CssValueSpan* out) {
+    CssMatcher m = matcherOf(ts, pool, state, nullptr, PrCssProperty_Count, owner);
     return matchAll(&m, root, CssValueDef_Count, false, out);
 }
 
@@ -513,7 +603,8 @@ bool cssParseNumericValue(CssTokenStream* ts, CssValuePool* pool, CssMatchState*
     uint32_t pos = ts->pos;
     uint32_t values = pool->values.count;
     uint32_t text = pool->text.count;
-    CssMatcher m = matcherOf(ts, pool, state, nullptr, PrCssProperty_Count);
+    // A numeric value of Typed OM, or an operand of a style query, is computed for an element.
+    CssMatcher m = matcherOf(ts, pool, state, nullptr, PrCssProperty_Count, CssValueOwner_Element);
     cssSkipWhitespace(ts);
     bool matched = cssParseTypedNumeric(&m);
     cssSkipWhitespace(ts);
@@ -529,13 +620,16 @@ bool cssParseNumericValue(CssTokenStream* ts, CssValuePool* pool, CssMatchState*
 
 bool cssParseProduction(CssValueDef production, CssTokenStream* ts,
         const CssParseContext* context, CssValuePool* pool, CssMatchState* state, CssValueSpan* out) {
-    CssMatcher m = matcherOf(ts, pool, state, context, PrCssProperty_Count);
+    // Of the structural productions, only the condition of an if() is evaluated for an element. A selector, a media
+    // query list or a supports condition belongs to none.
+    CssValueOwner owner = production == CssValueDef_IfCondition ? CssValueOwner_Element : CssValueOwner_None;
+    CssMatcher m = matcherOf(ts, pool, state, context, PrCssProperty_Count, owner);
     return matchAll(&m, CssGrammarRoot_None, production, true, out);
 }
 
 bool cssParsePrelude(CssGrammarIndex root, CssTokenStream* ts, const CssParseContext* context,
         CssValuePool* pool, CssMatchState* state, CssValueSpan* out) {
-    CssMatcher m = matcherOf(ts, pool, state, context, PrCssProperty_Count);
+    CssMatcher m = matcherOf(ts, pool, state, context, PrCssProperty_Count, CssValueOwner_None);
     return matchAll(&m, root, CssValueDef_Count, true, out);
 }
 

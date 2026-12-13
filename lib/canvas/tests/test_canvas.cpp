@@ -134,6 +134,16 @@ TEST_CASE("a color style reads back in its HTML-compatible serialization, and an
     CHECK(canvas.fillStyle() == "color(srgb 0 1 0)");
     prCanvasSetStyleColor(canvas.handle, PrCanvasStyleRole_Fill, "transparent");
     CHECK(canvas.fillStyle() == "rgba(0, 0, 0, 0)");
+    // contrast-color() is white or black, and light-dark() its color for the scheme, a light one here.
+    prCanvasSetStyleColor(canvas.handle, PrCanvasStyleRole_Fill, "contrast-color(white)");
+    CHECK(canvas.fillStyle() == "#000000");
+    prCanvasSetStyleColor(canvas.handle, PrCanvasStyleRole_Fill, "light-dark(red, color(srgb 0 0 1))");
+    CHECK(canvas.fillStyle() == "#ff0000");
+    prCanvasSetStyleColor(canvas.handle, PrCanvasStyleRole_Fill, "light-dark(color(srgb 0 0 1), red)");
+    CHECK(canvas.fillStyle() == "color(srgb 0 0 1)");
+    // A legacy color with a missing component is still legacy, its missing components zero.
+    prCanvasSetStyleColor(canvas.handle, PrCanvasStyleRole_Fill, "rgb(300 none 400)");
+    CHECK(canvas.fillStyle() == "#ff00ff");
 }
 
 TEST_CASE("restore returns the state that save pushed, and does nothing with no saved state") {

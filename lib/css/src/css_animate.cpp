@@ -10,6 +10,7 @@
 #include "css/src/css_animate.h"
 
 #include "pr/alloc.h"
+#include "pr/bitset.h"
 #include "pr/float.h"
 #include "pr/sort.h"
 #include "pr/string_ops.h"
@@ -20,6 +21,7 @@
 #include "css/src/css_parse.h"
 #include "css/src/css_presentation.h"
 #include "css/src/css_property.h"
+#include "css/src/css_random.h"
 #include "css/src/css_root.h"
 #include "css/src/css_serialize.h"
 #include "dom/src/dom_flat.h"
@@ -293,11 +295,53 @@ const CssComputedStyle* revertedStyle(KeyframeContext& context) {
 void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
     cssValuePoolReset(&effect->values);
     effect->frames.clear();
+    effect->customFrames.clear();
+    effect->customProperties.clear();
+    prTextBufferClear(&effect->customText);
+    cssCustomPropertiesRelease(effect->custom);
+    effect->custom = context.custom;
+    if (effect->custom != nullptr)
+        cssCustomPropertiesRetain(effect->custom);
+    effect->substitutes = false;
     effect->inheritsReset = false;
     effect->computed = true;
     if (effect->keyframes == nullptr)
         return;
+    // A keyframe of a custom property, as runs of the effect's custom text and values, which grow as the keyframes are
+    // computed.
+    struct Custom {
+        double offset;
+        uint32_t hash;
+        uint32_t name;
+        uint32_t nameSize;
+        uint32_t value;
+        uint32_t valueSize;
+        CssValueSpan easing;
+        PrCssComposite composite;
+        PrCssKeyword keyword;
+    };
+    RawArray<Custom> custom;
     const RawArray<CssKeyframeRecord>& frames = effect->keyframes->frames;
+    // The keyframes' relative URLs resolve against their style sheet's URL, as a declaration's do.
+    PrStringView sheetUrl = prRawStringView(&effect->keyframes->base);
+    CssValuePool resolved{};
+    CssValuePool randomized{};
+    CssValuePool counted{};
+    // The keyframes' tree-counting functions give the target's integers, as the target's declarations do, counted by
+    // the presentation's counter for keyframes. What they read of the structure restyles the target as its siblings
+    // change, which computes its keyframes again.
+    struct CountedTarget {
+        CssSiblingCounter* counter;
+        const PrDomElement* element;
+        RawArray<CssStructureRead> structure;
+    } target{.counter = &context.presentation->keyframeSiblings, .element = originOf(context.target), .structure = {}};
+    CssTreeCounting counting{
+        .count = [](void* PR_NULLABLE state, PrCssKeyword function) {
+            CountedTarget& t = *static_cast<CountedTarget*>(state);
+            return cssSiblingCount(t.counter, t.element, nullptr, function, &t.structure);
+        },
+        .state = &target,
+    };
     for (uint32_t c = 0; c < frames.count; ++c) {
         const CssKeyframeRecord& frame = frames.data[c];
         const CssDeclarationBlock* block = frame.style;
@@ -339,6 +383,12 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
                 } else {
                     cssStyleComputeInitial(&effect->values, property, context.of(property));
                 }
+            } else if (sheetUrl.data != nullptr && cssValueRunHasNonLocalUrl(run)) {
+                resolved.values.count = 0;
+                resolved.text.count = 0;
+                CssValueSpan span = cssValuePoolAddRun(&resolved, run);
+                cssValueResolveUrls(&resolved, span, sheetUrl);
+                cssStyleComputeValue(&effect->values, property, cssValuePoolRun(&resolved, span), context.of(property));
             } else {
                 cssStyleComputeValue(&effect->values, property, run, context.of(property));
             }
@@ -349,11 +399,56 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
             const CssDeclaration* declaration = &declarations[d];
             PrCssProperty property = declaration->property;
             // Important declarations in a keyframe are ignored (css-animations-1/#keyframes).
-            if (property >= PrCssProperty_Count || declaration->important)
+            if (declaration->important || declaration->descriptor != PrCssDescriptor_None)
                 continue;
             CssValueRun run = cssDeclarationValue(block, declaration);
-            if (run.count == 0)
+            // A custom property's value is kept as written, which the cascade computes.
+            if (property == PrCssProperty_Count) {
+                PrStringView name = cssDeclarationName(block, declaration);
+                PrCssKeyword keyword = cssCustomWideKeyword(run);
+                PrStringView value{""};
+                if (keyword == PrCssKeyword_Count && run.count != 0 && cssValueHasText(run.values[0].kind))
+                    value = cssValueText(run, run.values);
+                Custom& k = custom.emplace();
+                k = Custom{
+                    .offset = frame.computedOffset,
+                    .hash = cssCustomHash(name),
+                    .name = effect->customText.size,
+                    .nameSize = uint32_t(name.size),
+                    .value = effect->customText.size + uint32_t(name.size),
+                    .valueSize = uint32_t(value.size),
+                    .easing = easing,
+                    .composite = composite,
+                    .keyword = keyword,
+                };
+                prTextBufferAppend(&effect->customText, name);
+                prTextBufferAppend(&effect->customText, value);
                 continue;
+            }
+            if (property > PrCssProperty_Count || run.count == 0)
+                continue;
+            if (declaration->treeCounting) {
+                counted.values.count = 0;
+                counted.text.count = 0;
+                cssResolveTreeCounting(&counted, run, counting);
+                run = cssValuePoolRun(&counted, CssValueSpan{0, counted.values.count});
+            }
+            // A keyframe's random functions take their base values for the target, as the target's declarations do.
+            if (declaration->random) {
+                randomized.values.count = 0;
+                randomized.text.count = 0;
+                CssRandomScope scope{
+                    .element = originOf(context.target),
+                    .pseudo = uint32_t(pseudoOf(context.target)),
+                    .document = context.presentation->document,
+                    .property = cssPropertyName(property),
+                    .prefix = "ua-",
+                    .index = nullptr,
+                    .readsElement = nullptr,
+                };
+                cssResolveRandom(&randomized, run, scope);
+                run = cssValuePoolRun(&randomized, CssValueSpan{0, randomized.values.count});
+            }
             CssPropertySpan longhands = kCssPropertyLonghands[property];
             // A value that holds arbitrary substitution functions is substituted with the target's custom properties
             // and parsed again, and each longhand that the declaration sets takes the result. A longhand whose value is
@@ -366,8 +461,11 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
                     (*static_cast<decltype(addValue)*>(add))(longhand, value);
                 };
                 CssCascadeScratch* scratch = &context.presentation->threads.data[0].scratch;
-                cssCascadeDeclaredValues(scratch, block, declaration, context.custom, originOf(context.target),
-                    addDeclared, &addValue);
+                const CssCustomProperties* parentCustom = context.parent != nullptr ? context.parent->custom : nullptr;
+                cssCascadeDeclaredValues(scratch, block, declaration, context.custom, parentCustom,
+                    context.of(property), originOf(context.target), pseudoOf(context.target), counting, addDeclared,
+                    &addValue);
+                effect->substitutes = true;
                 continue;
             }
             // A shorthand's values come as its longhands, except a CSS-wide keyword, which the shorthand keeps and
@@ -389,14 +487,74 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
             effect->frames.data[k] = effect->frames.data[k - 1];
         effect->frames.data[k] = moving;
     }
+    // The custom keyframes' values resolve against the keyframes' URL, which the effect's text holds after theirs.
+    uint32_t sheetUrlAt = effect->customText.size;
+    if (sheetUrl.data != nullptr)
+        prTextBufferAppend(&effect->customText, sheetUrl);
+    // The custom keyframes go by name, and then by offset, each keeping its order among equal offsets.
+    const char* text = effect->customText.data;
+    auto before = [&](const Custom& a, const Custom& b) {
+        PrStringView x{text + a.name, a.nameSize};
+        PrStringView y{text + b.name, b.nameSize};
+        if (a.hash != b.hash || x != y)
+            return cssCustomBefore(a.hash, x, b.hash, y);
+        return a.offset < b.offset;
+    };
+    for (uint32_t i = 1; i < custom.count; ++i) {
+        Custom moving = custom.data[i];
+        uint32_t k = i;
+        for (; k != 0 && before(moving, custom.data[k - 1]); --k)
+            custom.data[k] = custom.data[k - 1];
+        custom.data[k] = moving;
+    }
+    effect->customFrames.reserve(custom.count);
+    for (uint32_t i = 0; i < custom.count; ++i) {
+        const Custom& k = custom.data[i];
+        PrStringView name{text + k.name, k.nameSize};
+        if (effect->customProperties.count == 0 || effect->customProperties.last().name != name)
+            effect->customProperties.push(CssAnimateCustomProperty{name, k.hash, i, 0});
+        ++effect->customProperties.last().count;
+        effect->customFrames.push(CssCustomKeyframe{
+            .offset = k.offset,
+            .value = PrStringView{text + k.value, k.valueSize},
+            .base = sheetUrl.data != nullptr ? PrStringView{text + sheetUrlAt, sheetUrl.size} : PrStringView{},
+            .easing = cssValuePoolRun(&effect->values, k.easing),
+            .composite = k.composite,
+            .keyword = k.keyword,
+            .computed = false,
+        });
+    }
+    custom.reset();
+    cssValuePoolReset(&resolved);
+    cssValuePoolReset(&randomized);
+    cssValuePoolReset(&counted);
+    cssPresentationReadStructure(context.presentation, target.structure.span());
+    target.structure.reset();
 }
 
-// Appends the effect's value of `property` at `progress` over `underlying`, which stands in at the offsets that no
+// The most keyframes of one property that an effect's value reads.
+constexpr uint32_t kEffectFrames = 32;
+
+// Returns the number of times that the effect accumulates its last keyframe's value onto its keyframes at `timing`: the
+// iterations before the current one if its iteration composite operation is accumulate, and otherwise none. A count
+// past 2^53, past which a double holds no odd integer, is held there.
+uint64_t iterationsBefore(const PrCssKeyframeEffect* effect, const PrLayoutComputedTiming& timing) {
+    if (effect->iterationComposite != PrCssComposite_Accumulate || !prF64IsFinite(timing.currentIteration) ||
+            timing.currentIteration < 1)
+        return 0;
+    constexpr double kMost = 9007199254740992.0;
+    return uint64_t(prF64Min(timing.currentIteration, kMost));
+}
+
+// Appends the effect's value of `property` at `timing` over `underlying`, which stands in at the offsets that no
 // keyframe gives (web-animations-1/#the-effect-value-of-a-keyframe-animation-effect). A keyframe that adds or
-// accumulates is composited onto `underlying` before the keyframes interpolate. Returns false if no keyframe gives the
-// property.
-bool addEffectValue(CssValuePool* out, const PrCssKeyframeEffect* effect, PrCssProperty property, double progress,
-        CssValueRun underlying, CssValueRun base, const CssInterpolationContext& interpolation) {
+// accumulates is composited onto `underlying` before the keyframes interpolate. An effect whose iteration composite
+// operation is accumulate then accumulates its last keyframe's value onto the keyframes once for each iteration before
+// the current one (web-animations-2/#the-effect-value-of-a-keyframe-animation-effect). Returns false if no keyframe
+// gives the property.
+bool addEffectValue(CssValuePool* out, const PrCssKeyframeEffect* effect, PrCssProperty property,
+        const PrLayoutComputedTiming& timing, CssValueRun underlying, CssValueRun base,
+        const CssInterpolationContext& interpolation) {
     struct Frame {
         double offset;
         CssValueRun value;
@@ -404,12 +562,12 @@ bool addEffectValue(CssValuePool* out, const PrCssKeyframeEffect* effect, PrCssP
         CssValueSpan composited;
         bool pooled;
     };
-    Frame frames[32];
+    Frame frames[kEffectFrames];
     uint32_t count = 0;
     bool any = false;
     CssValueRun none{nullptr, 0, nullptr};
     CssValuePool composited{};
-    for (uint32_t i = 0; i < effect->frames.count && count + 1 < 32; ++i) {
+    for (uint32_t i = 0; i < effect->frames.count && count + 1 < kEffectFrames; ++i) {
         const CssAnimateKeyframe& k = effect->frames.data[i];
         if (k.property != property)
             continue;
@@ -436,34 +594,28 @@ bool addEffectValue(CssValuePool* out, const PrCssKeyframeEffect* effect, PrCssP
         if (frames[i].pooled)
             frames[i].value = cssValuePoolRun(&composited, frames[i].composited);
     }
-    // web-animations-1/#the-effect-value-of-a-keyframe-animation-effect: a progress outside [0, 1] interpolates from
-    // the first or the last pair of keyframes at those offsets, and inside from the last keyframe at or before it.
-    uint32_t at = 0;
-    if (progress >= 1) {
-        at = count >= 2 ? count - 2 : 0;
-        while (at > 0 && frames[at].offset == 1)
-            --at;
-        // Several keyframes at offset 1 leave the last of them as the value. A single one is interpolated to, which
-        // keeps the form that interpolation gives, such as a repeatable list repeated to both lists' lengths.
-        if (count >= 2 && frames[count - 2].offset == 1 && frames[count - 1].offset == 1 && progress == 1) {
-            uint32_t last = count - 1;
-            cssValuePoolAddRun(out, frames[last].value);
-            cssValuePoolReset(&composited);
-            return true;
-        }
-    } else if (progress >= 0) {
-        while (at + 1 < count && frames[at + 1].offset <= progress)
-            ++at;
-        if (at + 1 == count)
-            at = count >= 2 ? count - 2 : 0;
+    double offsets[kEffectFrames];
+    for (uint32_t i = 0; i < count; ++i)
+        offsets[i] = frames[i].offset;
+    CssKeyframePair pair = cssKeyframePair(offsets, count, timing.progress);
+    CssValueRun from = frames[pair.from].value;
+    CssValueRun to = frames[pair.to].value;
+    CssValuePool accumulated{};
+    uint64_t iteration = iterationsBefore(effect, timing);
+    if (iteration != 0) {
+        CssValueRun final = frames[count - 1].value;
+        cssAccumulateIterations(&accumulated, property, from, final, iteration, interpolation);
+        uint32_t split = accumulated.values.count;
+        cssAccumulateIterations(&accumulated, property, to, final, iteration, interpolation);
+        from = cssValuePoolRun(&accumulated, CssValueSpan{0, split});
+        to = cssValuePoolRun(&accumulated, CssValueSpan{split, accumulated.values.count - split});
     }
-    const Frame& from = frames[at];
-    const Frame& to = at + 1 < count ? frames[at + 1] : frames[at];
-    double span = to.offset - from.offset;
-    double local = span > 0 ? (progress - from.offset) / span : 1;
-    CssValueRun easing = from.easing.count != 0 ? from.easing : listRun(effect->defaultEasing);
-    PrLayoutEasing eased = easing.count != 0 ? cssEasing(easing) : prLayoutEasingLinear();
-    cssInterpolate(out, property, from.value, to.value, prLayoutEase(&eased, local, false), interpolation);
+    if (pair.last)
+        cssValuePoolAddRun(out, to);
+    else
+        cssInterpolate(out, property, from, to,
+            cssKeyframeEase(frames[pair.from].easing, listRun(effect->defaultEasing), pair.local), interpolation);
+    cssValuePoolReset(&accumulated);
     cssValuePoolReset(&composited);
     return true;
 }
@@ -498,11 +650,14 @@ bool composites(const PrDomElement* element) {
 }
 
 // Returns true if a compositor can run the animation's effect: its keyframes set only opacity and transform, replace
-// what is under them, and no important declaration of the target wins over them.
-bool compositedEffect(const PrCssAnimation* animation, const CssComputedStyle* base) {
+// what is under them, and no important declaration of the target wins over them. A custom property animates in the
+// cascade, each frame, so an effect that animates one is not composited, nor one whose keyframes refer to custom
+// properties while `animatesCustom`, which is true if an effect of the target animates a custom property.
+bool compositedEffect(const PrCssAnimation* animation, const CssComputedStyle* base, bool animatesCustom) {
     const PrCssKeyframeEffect* effect = animation->effect;
     if (effect == nullptr || effect->target == nullptr || effect->frames.count == 0 || !composites(effect->target) ||
-            effect->iterationComposite != PrCssComposite_Replace)
+            effect->iterationComposite != PrCssComposite_Replace || effect->customFrames.count != 0 ||
+            (effect->substitutes && animatesCustom))
         return false;
     for (uint32_t k = 0; k < effect->frames.count; ++k) {
         const CssAnimateKeyframe& frame = effect->frames.data[k];
@@ -572,29 +727,56 @@ void disown(PrCssAnimation* animation) {
     cssAnimationRelist(animation);
 }
 
-// The transition of `property` that the presentation runs on `target`, or null.
+// The transition of `property` that the presentation runs on `target`, or null. A transition of a custom property is
+// found by `name`.
 PrCssAnimation* PR_NULLABLE transitionOf(PrCssPresentation* presentation, const PrDomNode* target,
-        PrCssProperty property) {
+        PrCssProperty property, PrStringView name = PrStringView{}) {
     return ownedOf(presentation, target, [&](PrCssAnimation* a) {
-        return a->kind == PrCssAnimationKind_Transition && a->property == property;
+        return a->kind == PrCssAnimationKind_Transition && a->property == property &&
+            (property != PrCssProperty_Count || prRawStringView(&a->name) == name);
     });
 }
 
-// Returns true if the transition still plays its endpoints, which a script may have replaced with another effect.
+// Returns true if the transition still plays its endpoints, which a script may have replaced with another effect: two
+// keyframes of its own longhand, or of its own custom property, and none of anything else.
 bool hasEndpoints(const PrCssAnimation* animation) {
     const PrCssKeyframeEffect* effect = animation->effect;
-    return effect != nullptr && effect->keyframes == nullptr && effect->frames.count == 2;
+    if (effect == nullptr || effect->keyframes != nullptr)
+        return false;
+    if (animation->property == PrCssProperty_Count) {
+        return effect->frames.count == 0 && effect->customFrames.count == 2 && effect->customProperties.count == 1 &&
+            effect->customProperties.data[0].name == prRawStringView(&animation->name);
+    }
+    return effect->customFrames.count == 0 && effect->frames.count == 2 &&
+        effect->frames.data[0].property == animation->property &&
+        effect->frames.data[1].property == animation->property;
+}
+
+// Returns the transition's progress now, which is 0 before it starts.
+double transitionProgress(const PrCssAnimation* animation) {
+    PrLayoutComputedTiming timing = cssAnimationComputedTiming(animation);
+    return prF64IsNan(timing.progress) ? 0 : timing.progress;
 }
 
 // Appends the transition's value now, over nothing: a transition replaces the value below it.
 void addTransitionValue(CssValuePool* out, const PrCssAnimation* animation,
         const CssInterpolationContext& interpolation) {
     const PrCssKeyframeEffect* effect = animation->effect;
-    PrLayoutComputedTiming timing = cssAnimationComputedTiming(animation);
-    double progress = prF64IsNan(timing.progress) ? 0 : timing.progress;
     CssValueRun from = cssValuePoolRun(&effect->values, effect->frames.data[0].value);
     CssValueRun to = cssValuePoolRun(&effect->values, effect->frames.data[1].value);
-    cssInterpolate(out, animation->property, from, to, progress, interpolation);
+    cssInterpolate(out, animation->property, from, to, transitionProgress(animation), interpolation);
+}
+
+// Appends the value now of the transition of a custom property, whose registration is `registration`, or null for none.
+void addCustomTransitionValue(PrTextBuffer* out, const PrCssAnimation* animation,
+        const CssRegistration* PR_NULLABLE registration, CssParser* parser,
+        const CssInterpolationContext& interpolation) {
+    const PrCssKeyframeEffect* effect = animation->effect;
+    PrStringView from = effect->customFrames.data[0].value;
+    PrStringView to = effect->customFrames.data[1].value;
+    double progress = transitionProgress(animation);
+    if (registration == nullptr || !cssRegistrationInterpolate(parser, registration, from, to, progress, interpolation, out))
+        prTextBufferAppend(out, progress < 0.5 ? from : to);
 }
 
 // Returns the last item of the target's transition-property list that names `property`, or -1 if none does
@@ -625,6 +807,22 @@ int32_t transitionItem(CssValueRun list, const CssListItems& items, PrCssPropert
     return found;
 }
 
+// Returns the last item of the target's transition-property list that names the custom property `name`, or all, or -1
+// if none does.
+int32_t customTransitionItem(CssValueRun list, const CssListItems& items, PrStringView name) {
+    int32_t found = -1;
+    for (uint32_t i = 0; i < items.count; ++i) {
+        CssValueRun item = cssListItem(list, items, i);
+        if (item.count != 1)
+            continue;
+        const CssValueNode* value = item.values;
+        if (cssValueIsKeyword(value, PrCssKeyword_All) ||
+                (value->kind == PrCssValueKind_Ident && cssValueText(item, value) == name))
+            found = int32_t(i);
+    }
+    return found;
+}
+
 // Returns the name that an item of animation-name gives, or the empty view for `none`.
 PrStringView animationName(CssValueRun item) {
     if (item.count != 1)
@@ -637,35 +835,290 @@ PrStringView animationName(CssValueRun item) {
     return "";
 }
 
+// The transition properties of a style, as lists of items.
+struct TransitionLists {
+    CssValueRun properties;
+    CssListItems propertyItems;
+    CssValueRun durations;
+    CssListItems durationItems;
+    CssValueRun delays;
+    CssListItems delayItems;
+    CssValueRun easings;
+    CssListItems easingItems;
+    CssValueRun behaviors;
+    CssListItems behaviorItems;
+};
+
+TransitionLists transitionLists(const CssComputedStyle* style) {
+    TransitionLists lists{};
+    lists.properties = cssComputedValue(style, PrCssProperty_TransitionProperty);
+    lists.propertyItems = cssListItems(lists.properties);
+    lists.durations = cssComputedValue(style, PrCssProperty_TransitionDuration);
+    lists.durationItems = cssListItems(lists.durations);
+    lists.delays = cssComputedValue(style, PrCssProperty_TransitionDelay);
+    lists.delayItems = cssListItems(lists.delays);
+    lists.easings = cssComputedValue(style, PrCssProperty_TransitionTimingFunction);
+    lists.easingItems = cssListItems(lists.easings);
+    lists.behaviors = cssComputedValue(style, PrCssProperty_TransitionBehavior);
+    lists.behaviorItems = cssListItems(lists.behaviors);
+    return lists;
+}
+
+// The timing of a transition that item `item` of the transition lists gives, and whether it may transition values that
+// interpolate only discretely (css-transitions-2/#transition-behavior-property).
+struct TransitionTiming {
+    double duration;
+    double delay;
+    bool discrete;
+};
+
+TransitionTiming transitionTiming(const TransitionLists& lists, uint32_t item) {
+    CssValueRun behavior = cssListItem(lists.behaviors, lists.behaviorItems, item);
+    return TransitionTiming{
+        .duration = prF64Max(cssTimeMilliseconds(cssListItem(lists.durations, lists.durationItems, item), 0), 0),
+        .delay = cssTimeMilliseconds(cssListItem(lists.delays, lists.delayItems, item), 0),
+        .discrete = behavior.count == 1 && cssValueIsKeyword(behavior.values, PrCssKeyword_AllowDiscrete),
+    };
+}
+
+// Shortens `timing` by the factor by which a transition back to where `running` started is shortened, by how far
+// `running` got (css-transitions-1/#reversing), and returns the factor.
+double reverse(const PrCssAnimation* running, TransitionTiming* timing) {
+    double progress = transitionProgress(running);
+    double factor = prF64Min(prF64Max(prF64Abs(progress * running->reversingFactor + 1 - running->reversingFactor), 0), 1);
+    if (timing->delay < 0)
+        timing->delay *= factor;
+    timing->duration *= factor;
+    return factor;
+}
+
+// Makes a transition of the target with `timing`, the easing of item `item` of the transition lists, and the reversing
+// shortening factor `factor`, which cancels `running`, the transition of its property that runs, and plays. The caller
+// sets its property and its endpoints, and releases it.
+PrCssAnimation* makeTransition(PrCssPresentation* presentation, const PrDomNode* target, const TransitionLists& lists,
+        uint32_t item, const TransitionTiming& timing, double factor) {
+    PrCssAnimation* made = makeOwned(presentation, target, PrCssAnimationKind_Transition);
+    made->reversingFactor = factor;
+    PrCssKeyframeEffect* effect = made->effect;
+    effect->timing.duration = timing.duration;
+    effect->timing.delay = timing.delay;
+    effect->duration = timing.duration;
+    // A transition fills backwards through its delay (css-transitions-1/#application).
+    effect->timing.fill = PrLayoutFill_Backwards;
+    effect->fill = PrCssFillMode_Backwards;
+    setEffectEasing(effect, cssListItem(lists.easings, lists.easingItems, item));
+    effect->computed = true;
+    return made;
+}
+
+// Starts a transition that `made` made, and cancels `running`, the transition of its property that ran: a new
+// transition of a property cancels the one running (css-transitions-1/#starting).
+void playTransition(PrCssAnimation* made, PrCssAnimation* PR_NULLABLE running) {
+    if (running != nullptr)
+        disown(running);
+    cssAnimationPlay(made, false);
+    prCssAnimationRelease(made);
+}
+
+// What the target's animations other than its transitions animate now: their longhands and their custom properties. The
+// before-change style and the after-change style both hold those properties' animated values at the current time
+// (css-transitions-1/#before-change-style, css-transitions-1/#after-change-style), so no change to them starts a
+// transition.
+struct AnimatedProperties {
+    uint64_t longhands[bitsetWords(PrCssProperty_Count)];
+    RawArray<PrStringView> custom;
+
+    bool has(PrStringView name) const {
+        for (uint32_t i = 0; i < custom.count; ++i) {
+            if (custom.data[i] == name)
+                return true;
+        }
+        return false;
+    }
+};
+
+void animatedProperties(const PrCssPresentation* presentation, const PrDomNode* target, AnimatedProperties* out) {
+    *out = AnimatedProperties{};
+    const RawArray<PrCssKeyframeEffect*>* effects = effectsOf(presentation, target);
+    for (uint32_t i = 0; effects != nullptr && i < effects->count; ++i) {
+        const PrCssKeyframeEffect* effect = effects->data[i];
+        const PrCssAnimation* animation = effect->animation;
+        if ((animation->kind == PrCssAnimationKind_Transition && animation->owner != nullptr) ||
+                animation->replaceState == PrCssReplaceState_Removed ||
+                prF64IsNan(cssAnimationComputedTiming(animation).progress))
+            continue;
+        for (uint32_t k = 0; k < effect->frames.count; ++k)
+            bitsetSet(out->longhands, effect->frames.data[k].property);
+        for (uint32_t k = 0; k < effect->customProperties.count; ++k)
+            out->custom.push(effect->customProperties.data[k].name);
+    }
+}
+
+// Starts, reverses and cancels the target's transitions of custom properties as their values change from those of
+// `before` to those of `after` (css-transitions-1/#starting). Those of `animated` do not change. A transition-property
+// of all names every custom property whose value changes. A registered property's values transition if they interpolate
+// by its syntax, and any others only if the transition's behavior allows values that interpolate discretely.
+void restyleCustomTransitions(PrCssPresentation* presentation, const PrDomNode* target,
+        const CssCustomProperties* PR_NULLABLE before, const CssCustomProperties* PR_NULLABLE after,
+        const TransitionLists& lists, bool stops, const AnimatedProperties& animated,
+        const CssInterpolationContext& interpolation) {
+    const CssRegistry* registry = &presentation->rules.registry;
+    CssParser* parser = cssCascadeParser(&presentation->threads.data[0].scratch);
+    PrTextBuffer start{};
+    PrTextBuffer probe{};
+    auto restyle = [&](PrStringView name) {
+        PrCssAnimation* running = transitionOf(presentation, target, PrCssProperty_Count, name);
+        int32_t item = customTransitionItem(lists.properties, lists.propertyItems, name);
+        PrStringView end{};
+        bool ends = cssCustomValue(after, name, &end);
+        if (item < 0 || stops || !ends) {
+            if (running != nullptr)
+                disown(running);
+            return;
+        }
+        if ((running != nullptr && prRawStringView(&running->customTo) == end) || animated.has(name))
+            return;
+        const CssRegistration* registration = cssRegistryFind(registry, name, cssCustomHash(name));
+        // The before-change value is what the running transition shows now, or else the old style's value.
+        prTextBufferClear(&start);
+        bool starts = true;
+        if (running != nullptr && hasEndpoints(running)) {
+            addCustomTransitionValue(&start, running, registration, parser, interpolation);
+        } else {
+            PrStringView old{};
+            starts = cssCustomValue(before, name, &old);
+            prTextBufferAppend(&start, old);
+        }
+        PrStringView from = prTextBufferView(&start);
+        TransitionTiming timing = transitionTiming(lists, uint32_t(item));
+        // Values that change over a time transition if they interpolate, or if the behavior allows any values.
+        starts = starts && from != end && timing.duration + timing.delay > 0;
+        if (starts && !timing.discrete) {
+            prTextBufferClear(&probe);
+            starts = registration != nullptr &&
+                cssRegistrationInterpolate(parser, registration, from, end, 0.5, interpolation, &probe);
+        }
+        if (!starts) {
+            if (running != nullptr)
+                disown(running);
+            return;
+        }
+        double factor = 1;
+        PrRawString reversingStart{};
+        if (running != nullptr && hasEndpoints(running) && prRawStringView(&running->customReversingStart) == end) {
+            factor = reverse(running, &timing);
+            reversingStart = prRawStringClone(&running->customTo);
+        } else {
+            reversingStart = prRawStringCopy(from);
+        }
+        PrCssAnimation* made = makeTransition(presentation, target, lists, uint32_t(item), timing, factor);
+        made->property = PrCssProperty_Count;
+        made->name = prRawStringCopy(name);
+        made->customTo = prRawStringCopy(end);
+        made->customReversingStart = reversingStart;
+        // The endpoints are the transition's keyframes, computed.
+        PrCssKeyframeEffect* effect = made->effect;
+        prTextBufferAppend(&effect->customText, name);
+        prTextBufferAppend(&effect->customText, from);
+        prTextBufferAppend(&effect->customText, end);
+        const char* text = effect->customText.data;
+        PrStringView values[2] = {
+            PrStringView{text + name.size, from.size},
+            PrStringView{text + name.size + from.size, end.size},
+        };
+        for (uint32_t i = 0; i < 2; ++i) {
+            effect->customFrames.push(CssCustomKeyframe{
+                .offset = double(i),
+                .value = values[i],
+                .base = PrStringView{},
+                .easing = CssValueRun{},
+                .composite = PrCssComposite_Replace,
+                .keyword = PrCssKeyword_Count,
+                .computed = true,
+            });
+        }
+        effect->customProperties.push(CssAnimateCustomProperty{
+            PrStringView{text, name.size}, cssCustomHash(name), 0, 2,
+        });
+        playTransition(made, running);
+    };
+    // The names that may transition: those that the list names, or with all, those of either set, and those that run.
+    bool all = false;
+    for (uint32_t i = 0; i < lists.propertyItems.count && !all; ++i) {
+        CssValueRun item = cssListItem(lists.properties, lists.propertyItems, i);
+        all = item.count == 1 && cssValueIsKeyword(item.values, PrCssKeyword_All);
+    }
+    RawArray<PrRawString> names;
+    auto note = [&](PrStringView name) {
+        for (uint32_t i = 0; i < names.count; ++i) {
+            if (prRawStringView(&names.data[i]) == name)
+                return;
+        }
+        names.push(prRawStringCopy(name));
+    };
+    if (!stops && all && !cssCustomPropertiesEqual(before, after)) {
+        cssCustomEach(after, [&](const CssCustomRow& row) {
+            PrStringView old{};
+            if (!cssCustomValue(before, row.name, &old) || old != row.value)
+                note(row.name);
+        });
+        cssCustomEach(before, [&](const CssCustomRow& row) {
+            PrStringView now{};
+            if (!cssCustomValue(after, row.name, &now))
+                note(row.name);
+        });
+    } else if (!stops) {
+        for (uint32_t i = 0; i < lists.propertyItems.count; ++i) {
+            CssValueRun item = cssListItem(lists.properties, lists.propertyItems, i);
+            if (item.count == 1 && item.values[0].kind == PrCssValueKind_Ident) {
+                PrStringView name = cssValueText(item, item.values);
+                if (name.size > 2 && name.data[0] == '-' && name.data[1] == '-')
+                    note(name);
+            }
+        }
+    }
+    if (const RawArray<PrCssKeyframeEffect*>* effects = effectsOf(presentation, target)) {
+        for (uint32_t i = 0; i < effects->count; ++i) {
+            const PrCssAnimation* a = effects->data[i]->animation;
+            if (a->owner == presentation && a->kind == PrCssAnimationKind_Transition &&
+                    a->property == PrCssProperty_Count)
+                note(prRawStringView(&a->name));
+        }
+    }
+    for (uint32_t i = 0; i < names.count; ++i) {
+        restyle(prRawStringView(&names.data[i]));
+        prRawStringReset(&names.data[i]);
+    }
+    names.reset();
+    prTextBufferReset(&start);
+    prTextBufferReset(&probe);
+}
+
 // Starts, reverses and cancels the target's transitions (css-transitions-1/#starting).
 void restyleTransitions(PrCssPresentation* presentation, const PrDomNode* target, const CssComputedStyle* PR_NULLABLE oldBase,
         const CssComputedStyle* PR_NULLABLE old, const CssComputedStyle* base,
         const CssInterpolationContext& interpolation) {
-    CssValueRun properties = cssComputedValue(base, PrCssProperty_TransitionProperty);
-    CssListItems propertyItems = cssListItems(properties);
-    CssValueRun durations = cssComputedValue(base, PrCssProperty_TransitionDuration);
-    CssListItems durationItems = cssListItems(durations);
-    CssValueRun delays = cssComputedValue(base, PrCssProperty_TransitionDelay);
-    CssListItems delayItems = cssListItems(delays);
-    CssValueRun easings = cssComputedValue(base, PrCssProperty_TransitionTimingFunction);
-    CssListItems easingItems = cssListItems(easings);
-    CssValueRun behaviors = cssComputedValue(base, PrCssProperty_TransitionBehavior);
-    CssListItems behaviorItems = cssListItems(behaviors);
-    bool hidden = displaysNone(base) || (oldBase != nullptr && displaysNone(oldBase));
+    TransitionLists lists = transitionLists(base);
+    // No transition runs for a style that displays nothing, or that the target takes for the first time.
+    bool stops = displaysNone(base) || oldBase == nullptr || displaysNone(oldBase);
+    const CssComputedStyle* before = old != nullptr ? old : oldBase;
+    AnimatedProperties animated;
+    animatedProperties(presentation, target, &animated);
     CssValuePool value{};
     for (CssStyleGroup group : kAnimatedGroups) {
         CssStyleGroupProperties members = cssStyleGroupProperties(group);
         for (uint32_t p = 0; p < members.count; ++p) {
             PrCssProperty property = members.properties[p];
             PrCssAnimation* running = transitionOf(presentation, target, property);
-            int32_t item = transitionItem(properties, propertyItems, property);
-            if (item < 0 || hidden || oldBase == nullptr) {
+            int32_t item = transitionItem(lists.properties, lists.propertyItems, property);
+            if (item < 0 || stops) {
                 if (running != nullptr)
                     disown(running);
                 continue;
             }
             CssValueRun end = cssComputedValue(base, property);
-            if (running != nullptr && cssValueRunEquals(listRun(running->transitionTo), end))
+            if ((running != nullptr && cssValueRunEquals(listRun(running->transitionTo), end)) ||
+                    bitsetTest(animated.longhands, property))
                 continue;
             // The before-change value is what the running transition shows now, or else the old style's value.
             value.values.count = 0;
@@ -675,65 +1128,45 @@ void restyleTransitions(PrCssPresentation* presentation, const PrDomNode* target
                 addTransitionValue(&value, running, interpolation);
                 start = cssValuePoolRun(&value, CssValueSpan{0, value.values.count});
             } else {
-                start = cssComputedValue(old != nullptr ? old : oldBase, property);
+                start = cssComputedValue(before, property);
             }
-            double duration = prF64Max(cssTimeMilliseconds(cssListItem(durations, durationItems, uint32_t(item)), 0), 0);
-            double delay = cssTimeMilliseconds(cssListItem(delays, delayItems, uint32_t(item)), 0);
-            // A value that interpolates only discretely transitions only if the behavior allows it
-            // (css-transitions-2/#transition-behavior-property).
-            CssValueRun behavior = cssListItem(behaviors, behaviorItems, uint32_t(item));
-            bool discrete = behavior.count == 1 && cssValueIsKeyword(behavior.values, PrCssKeyword_AllowDiscrete);
-            bool starts = duration + delay > 0 && (cssInterpolable(property, start, end, interpolation) ||
-                (discrete && !cssValueRunEquals(start, end)));
+            // Values that change over a time transition if they interpolate, or if the behavior allows any values.
+            TransitionTiming timing = transitionTiming(lists, uint32_t(item));
+            bool starts = timing.duration + timing.delay > 0 && !cssValueRunEquals(start, end) &&
+                (timing.discrete || cssInterpolable(property, start, end, interpolation));
             if (!starts) {
                 if (running != nullptr)
                     disown(running);
                 continue;
             }
-            // A transition back to where the running one started is shortened by how far that one got
-            // (css-transitions-1/#reversing).
             double factor = 1;
             CssValueList reversingStart{};
             if (running != nullptr && hasEndpoints(running) && cssValueRunEquals(listRun(running->reversingStart), end)) {
-                PrLayoutComputedTiming timing = cssAnimationComputedTiming(running);
-                double progress = prF64IsNan(timing.progress) ? 0 : timing.progress;
-                factor = prF64Min(prF64Max(prF64Abs(progress * running->reversingFactor + 1 - running->reversingFactor), 0), 1);
+                factor = reverse(running, &timing);
                 reversingStart = cssValueListCopy(listRun(running->transitionTo));
-                if (delay < 0)
-                    delay *= factor;
-                duration *= factor;
             } else {
                 reversingStart = cssValueListCopy(start);
             }
-            PrCssAnimation* made = makeOwned(presentation, target, PrCssAnimationKind_Transition);
+            PrCssAnimation* made = makeTransition(presentation, target, lists, uint32_t(item), timing, factor);
             made->property = property;
+            made->name = prRawStringCopy(cssPropertyName(property));
             made->transitionTo = cssValueListCopy(end);
             made->reversingStart = reversingStart;
-            made->reversingFactor = factor;
-            PrCssKeyframeEffect* effect = made->effect;
-            effect->timing.duration = duration;
-            effect->timing.delay = delay;
-            effect->duration = duration;
-            // A transition fills backwards through its delay (css-transitions-1/#application).
-            effect->timing.fill = PrLayoutFill_Backwards;
-            effect->fill = PrCssFillMode_Backwards;
-            setEffectEasing(effect, cssListItem(easings, easingItems, uint32_t(item)));
             // The endpoints are the transition's keyframes.
+            PrCssKeyframeEffect* effect = made->effect;
             CssValueSpan from = cssValuePoolAddRun(&effect->values, start);
             CssValueSpan to = cssValuePoolAddRun(&effect->values, end);
             effect->frames.push(CssAnimateKeyframe{0, property, from, {}, PrCssComposite_Replace, false});
             effect->frames.push(CssAnimateKeyframe{1, property, to, {}, PrCssComposite_Replace, false});
-            effect->computed = true;
             made->composited = (property == PrCssProperty_Opacity || property == PrCssProperty_Transform) &&
                 composites(effect->target);
-            // A new transition of the property cancels the one running (css-transitions-1/#starting).
-            if (running != nullptr)
-                disown(running);
-            cssAnimationPlay(made, false);
-            prCssAnimationRelease(made);
+            playTransition(made, running);
         }
     }
     cssValuePoolReset(&value);
+    restyleCustomTransitions(presentation, target, before != nullptr ? before->custom : nullptr, base->custom, lists,
+        stops, animated, interpolation);
+    animated.custom.reset();
 }
 
 PrLayoutPlaybackDirection directionOf(CssValueRun item) {
@@ -856,8 +1289,9 @@ void cssAnimateRestyled(PrCssPresentation* presentation, const PrDomNode* target
         const CssComputedStyle* PR_NULLABLE oldBase, const CssComputedStyle* PR_NULLABLE old, const CssComputedStyle* base,
         const CssAnimateContext& context, const CssColorEnvironment& environment) {
     CssInterpolationContext interpolation = cssStyleInterpolationContext(base, environment);
-    restyleTransitions(presentation, target, oldBase, old, base, interpolation);
+    // The after-change style holds the animations that the new style names (css-transitions-1/#after-change-style).
     restyleAnimations(presentation, target, base, displaysNone(base));
+    restyleTransitions(presentation, target, oldBase, old, base, interpolation);
     // Every effect that targets the target computes its keyframes for its new style.
     RawArray<PrCssKeyframeEffect*> stack;
     stackOf(presentation, target, stack);
@@ -865,17 +1299,123 @@ void cssAnimateRestyled(PrCssPresentation* presentation, const PrDomNode* target
         KeyframeContext keyframes = keyframeContext(base, context);
         keyframes.presentation = presentation;
         keyframes.target = target;
+        bool animatesCustom = false;
         for (uint32_t i = 0; i < stack.count; ++i) {
             PrCssKeyframeEffect* effect = stack.data[i];
-            PrCssAnimation* a = effect->animation;
-            if (cssEffectHasEndpoints(effect))
-                continue;
-            computeKeyframes(effect, keyframes);
-            a->composited = a->owner == presentation && compositedEffect(a, base);
+            if (!cssEffectHasEndpoints(effect))
+                computeKeyframes(effect, keyframes);
+            animatesCustom = animatesCustom || effect->customProperties.count != 0;
+        }
+        for (uint32_t i = 0; i < stack.count; ++i) {
+            PrCssAnimation* a = stack.data[i]->animation;
+            if (!cssEffectHasEndpoints(stack.data[i]))
+                a->composited = a->owner == presentation && compositedEffect(a, base, animatesCustom);
         }
         cssComputedStyleRelease(keyframes.reverted);
     }
     stack.reset();
+}
+
+const CssComputedStyle* cssAnimateCustom(PrCssPresentation* presentation, const PrDomNode* target,
+        const CssComputedStyle* base, const CssCascadeInput& input, const CssAnimateContext& context) {
+    CssAnimations& a = animationsOf(presentation);
+    uint32_t at = cssAnimatedTarget(a, originOf(target), pseudoOf(target));
+    RawArray<PrCssKeyframeEffect*> stack;
+    stackOf(presentation, target, stack);
+    // The animations of the custom properties, in the order in which they apply: the animation origin, and then the
+    // transitions over it, as cssAnimateApply applies the longhands'.
+    a.custom.clear();
+    for (int pass = 0; pass < 2; ++pass) {
+        for (uint32_t i = 0; i < stack.count; ++i) {
+            const PrCssKeyframeEffect* effect = stack.data[i];
+            const PrCssAnimation* animation = effect->animation;
+            bool transition = animation->kind == PrCssAnimationKind_Transition && animation->owner != nullptr;
+            if (transition != (pass == 1) || !effect->computed || effect->customProperties.count == 0 ||
+                    animation->replaceState == PrCssReplaceState_Removed)
+                continue;
+            PrLayoutComputedTiming timing = cssAnimationComputedTiming(animation);
+            if (prF64IsNan(timing.progress))
+                continue;
+            for (uint32_t p = 0; p < effect->customProperties.count; ++p) {
+                const CssAnimateCustomProperty& property = effect->customProperties.data[p];
+                a.custom.push(CssCustomAnimation{
+                    .name = property.name,
+                    .hash = property.hash,
+                    .frames = &effect->customFrames.data[property.first],
+                    .count = property.count,
+                    .progress = timing.progress,
+                    .easing = listRun(effect->defaultEasing),
+                    .iterations = iterationsBefore(effect, timing),
+                    .transition = transition,
+                });
+            }
+        }
+    }
+    const CssComputedStyle* style = base;
+    if (a.custom.count == 0) {
+        cssComputedStyleRetain(base);
+    } else {
+        // The style is the element's at this time alone, which no memo of its styles keeps.
+        CssCascadeInput animated = input;
+        animated.fresh = false;
+        animated.memo = nullptr;
+        animated.customAnimations = a.custom.data;
+        animated.customAnimationCount = a.custom.count;
+        PrCssPresentation* r = presentation;
+        style = cssCascadeStyle(&r->rules, &r->threads.data[0].builder, &r->threads.data[0].scratch, animated);
+    }
+    a.custom.clear();
+    // The keyframes that substitute custom properties compute again for those that the style presents, which keyframes
+    // of the custom properties may animate (web-animations-1/#computing-property-values).
+    bool contexted = false;
+    KeyframeContext keyframes{};
+    for (uint32_t i = 0; i < stack.count; ++i) {
+        PrCssKeyframeEffect* effect = stack.data[i];
+        if (!effect->computed || !effect->substitutes || cssEffectHasEndpoints(effect) ||
+                cssCustomPropertiesEqual(effect->custom, style->custom))
+            continue;
+        if (!contexted) {
+            keyframes = keyframeContext(style, context);
+            keyframes.presentation = presentation;
+            keyframes.target = target;
+            contexted = true;
+        }
+        computeKeyframes(effect, keyframes);
+    }
+    if (contexted)
+        cssComputedStyleRelease(keyframes.reverted);
+    stack.reset();
+    // The target is indexed while an effect targets it.
+    if (at != kHashMissing) {
+        CssAnimatedTarget& kept = a.targets.data[at];
+        cssComputedStyleRelease(kept.custom);
+        kept.custom = style != base ? style : nullptr;
+        if (kept.custom != nullptr)
+            cssComputedStyleRetain(kept.custom);
+    }
+    return style;
+}
+
+bool cssAnimateInvolvesCustom(PrCssPresentation* presentation, const PrDomNode* target) {
+    CssAnimations& a = animationsOf(presentation);
+    uint32_t at = cssAnimatedTarget(a, originOf(target), pseudoOf(target));
+    if (at == kHashMissing)
+        return false;
+    CssAnimatedTarget& kept = a.targets.data[at];
+    for (uint32_t i = 0; i < kept.effects.count; ++i) {
+        const PrCssKeyframeEffect* effect = kept.effects.data[i];
+        if (effect->customProperties.count != 0 || effect->substitutes)
+            return true;
+    }
+    cssComputedStyleRelease(kept.custom);
+    kept.custom = nullptr;
+    return false;
+}
+
+const CssComputedStyle* PR_NULLABLE cssAnimateCustomStyle(const PrCssPresentation* presentation, const PrDomNode* target) {
+    const CssAnimations& a = animationsOf(presentation);
+    uint32_t at = cssAnimatedTarget(a, originOf(target), pseudoOf(target));
+    return at != kHashMissing ? a.targets.data[at].custom : nullptr;
 }
 
 const CssComputedStyle* cssAnimateApply(PrCssPresentation* presentation, const PrDomNode* target,
@@ -922,7 +1462,7 @@ const CssComputedStyle* cssAnimateApply(PrCssPresentation* presentation, const P
                     underlying = cssValuePoolRun(&held, CssValueSpan{0, held.values.count});
                 }
                 uint32_t start = a.scratch.values.count;
-                if (addEffectValue(&a.scratch, effect, property, timing.progress, underlying, under, interpolation))
+                if (addEffectValue(&a.scratch, effect, property, timing, underlying, under, interpolation))
                     override(a, property, CssValueSpan{start, a.scratch.values.count - start});
                 cssValuePoolReset(&held);
             }
@@ -1199,21 +1739,41 @@ void cssAnimateUpdate(PrCssPresentation* presentation, double time) {
         };
         for (uint32_t i = 0; i < stack.count; ++i) {
             PrCssAnimation* animation = stack.data[i]->animation;
-            if (!replaceable(animation) || animation->effect->frames.count == 0)
+            const PrCssKeyframeEffect* effect = animation->effect;
+            if (!replaceable(animation) || (effect->frames.count == 0 && effect->customProperties.count == 0))
                 continue;
-            bool covered = true;
-            for (uint32_t k = 0; k < animation->effect->frames.count && covered; ++k) {
-                PrCssProperty property = animation->effect->frames.data[k].property;
-                bool later = false;
-                for (uint32_t j = i + 1; j < stack.count && !later; ++j) {
+            // Returns true if an effect over the animation's animates what `animates` names.
+            auto later = [&](auto animates) {
+                for (uint32_t j = i + 1; j < stack.count; ++j) {
                     const PrCssKeyframeEffect* above = stack.data[j];
                     if (!replaceable(above->animation) && above->animation->owner == nullptr &&
                             prF64IsNan(cssAnimationComputedTiming(above->animation).activeTime))
                         continue;
-                    for (uint32_t m = 0; m < above->frames.count && !later; ++m)
-                        later = above->frames.data[m].property == property;
+                    if (animates(above))
+                        return true;
                 }
-                covered = later;
+                return false;
+            };
+            bool covered = true;
+            for (uint32_t k = 0; k < effect->frames.count && covered; ++k) {
+                PrCssProperty property = effect->frames.data[k].property;
+                covered = later([&](const PrCssKeyframeEffect* above) {
+                    for (uint32_t m = 0; m < above->frames.count; ++m) {
+                        if (above->frames.data[m].property == property)
+                            return true;
+                    }
+                    return false;
+                });
+            }
+            for (uint32_t k = 0; k < effect->customProperties.count && covered; ++k) {
+                PrStringView name = effect->customProperties.data[k].name;
+                covered = later([&](const PrCssKeyframeEffect* above) {
+                    for (uint32_t m = 0; m < above->customProperties.count; ++m) {
+                        if (above->customProperties.data[m].name == name)
+                            return true;
+                    }
+                    return false;
+                });
             }
             if (!covered)
                 continue;

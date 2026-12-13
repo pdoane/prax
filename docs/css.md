@@ -209,12 +209,52 @@ is not shared with elements that matched the same entries, and a change to an at
 restyles the element that carries it. A URL made from an attribute's value makes its declaration invalid
 (css-values-5/#attr-security).
 
+`if()` is substituted the same way (css-values-5/#if-notation): its branches are split apart from the grammar
+(`cssIfBranches`), and each condition, its own substitutions made, is parsed as `<if-condition>` and evaluated in
+three-valued logic (`css_truth.h`). `style()` tests the element's custom properties (`css_style_query.h`), so a
+condition that reads the property that it is in is a cycle. A condition's values compute in the context of the value
+that the if() is in, and a group whose condition read the parent's custom properties is cached under them. `media()`
+reads the environment that the rule set was built against, and records the features that it read: a change to one of
+those restyles every element. `supports()` is decided as its declaration or condition parses.
+
+`random()` and `random-item()` take a random base value in [0, 1) that their key decides (css-values-5/#randomness,
+`css_random.h`). A `fixed` key gives the base itself. Any other key names a random cache entry, made of its
+`<dashed-ident>`, its `<random-ua-ident>`, the element if the key is element-scoped, and the document, and the same name
+always gives the same base. A value's `random()` resolves to a `fixed` key as the value computes, so the computed value
+holds the base and children inherit it. `random-item()` is substituted with `var()` and `if()`, and a random function
+evaluated during substitution names its entry apart from one evaluated as the value computes. A style whose random
+function read the element is shared with no other element, and the group that holds the function is not taken from the
+group cache. A keyframe's random functions take their bases for the animation's target, as its declarations do.
+
+A custom property's value carries traits (`CssCustomTraits`) of what computing it read beyond its text, which a value
+that substitutes it, or tests it in a condition, takes on: an attr(), whose URLs are then invalid, and the viewport,
+which the root's properties that decide the room of the viewport's scrollbars cannot read. Two sets whose values differ
+only in their traits are different sets.
+
 Custom properties are a set per element, with references substituted once each. An element that declares none shares
 its parent's set. An element that declares some gets a new set, which holds its declarations and its parent's own
 entries, layered over a shared base. Lookups read the set, then the base. The base is the set at the top of the chain,
 usually the root's, which holds a design system's variables, so declaring one property copies only what was declared
 between the base and the element, not every inherited variable. A set is flattened into a new base once its own
 entries outgrow the base. The CSS-wide keywords apply to custom properties as to any other property.
+
+A custom property may be registered (`css_registry.h`), by an `@property` rule or by `CSS.registerProperty()`, which
+wins over a rule of the same name (css-properties-values-api-1/#determining-registration). The rule set holds the
+document's registry, so a registration rebuilds it and restyles every element. A registered value is parsed by its
+syntax once its references are substituted, and each item computes as a property of its data type computes it
+(`cssStyleComputeTyped`). The set holds the computed value as text, so a reference to it substitutes the computed value.
+A value that the syntax does not accept is invalid at computed-value time and leaves the property unset. An initial
+value is computationally independent and is computed once, at registration, unless it is relative to the viewport. A
+root's set holds the initial value of every registration. A set marks the entries of registered properties that do not
+inherit that its element declared with a value other than the initial one. A child's set holds those properties' initial
+values unless the child declares them, and a child that declares nothing shares its parent's set if it marks none. A
+marked entry is always one of its set's own entries, so a child reads only those, never the registry.
+
+A registered value relative to the element's font or line height waits for them. The custom properties first resolve
+with those values kept as written, and the font and text groups compute from that. A reference from `font-size` or
+`line-height` to a value whose units read the property itself closes a cycle, which invalidates every property in it
+(css-properties-values-api-1/#dependency-cycles). The custom properties then resolve again with the element's font
+known. The font and text groups of a style that waits this way are not taken from the group cache.
 
 The user agent's rules come from sheets that the presentation's creator passes (`PrCssUserAgentSheet`). Each sheet
 applies while the document meets its conditions, such as quirks mode. A change to those conditions restyles every
@@ -286,8 +326,10 @@ that a user makes waits for one short job at most.
 
 A box's background projects onto the decoration group: its color and its layers, one for each item of
 `background-image`, with the same item of each other background list property, repeated as needed
-(css-backgrounds-3/#layering). Colors, including those of a gradient's stops, resolve where the style projects, for the
-element's color and the display, and a `light-dark()` image picks its image there, by the element's used color scheme.
+(css-backgrounds-3/#layering). A computed image holds its colors as a color property other than `color` computes them,
+a gradient's position as a `<position>` computes, and `image-set()`'s resolutions in dppx. Colors, including those of
+a gradient's stops, resolve where the style projects, for the element's color and the display, and a `light-dark()`
+image picks its image there, by the element's used color scheme.
 An image that a style names by URL is fetched once for the presentation and decoded by the browsing context
 (`DomDocumentHost::decodeImage`), and it resolves against the document's base URL. An image that is still loading keeps
 the nodes whose records named it, and projects only those again when it settles. A color that the display's headroom
@@ -429,6 +471,24 @@ interpolate switches at the halfway point, as every pair of a property whose ani
 exception. The properties of images are discrete, but two filter() images of one input interpolate by their filter lists
 (filter-effects-1/#interpolating-filter-image), in lists of images of one length whose other items are equal. Any other
 pair of images would cross-fade (css-images-4), which the engine does not draw, so it switches.
+
+A keyframe effect's iteration composite operation, when it accumulates, adds the value of its last keyframe to each
+keyframe once for each iteration before the current one, as the effect's keyframes combine with the value under them,
+before they interpolate. A color that addition or accumulation makes keeps its range, past white or below black, as
+animations combine it further (`cssResolveColorCombining`), so that accumulation carries over iterations; an
+interpolation's result, and any use or serialization of the color, is clamped (`CssValueAuxFlag_ColorUnclamped`).
+
+Custom properties animate within the cascade. Animations and transitions of custom properties are applied as the
+element's custom properties resolve, each name as it is first read, so that a keyframe's `var()` reads the values that
+the animations give, and what refers to an animated property, the element's own properties and its children's, follows
+it. A cycle through animated values invalidates its members as any other does. An animation does not apply over an
+important declaration, and a transition does. An element whose animations reach its custom properties is cascaded again
+each frame from its cached matches, and its other animations apply over that style. A keyframe of a longhand whose value
+refers to a custom property is computed again when the element's custom properties change. A registered property
+interpolates and combines by its syntax (`css_registry.h`): values that match one component of a type that interpolates,
+with as many items, combine item by item as that type does in a property of it, as parsed, and are written once. Any
+other pair, and any pair of unregistered values, is discrete. A transition between values that are discrete starts only
+under `allow-discrete`, and `all` reaches every custom property that changes.
 
 Animations of opacity and transform alone are composited. The element's box is a layer that keeps its base effects,
 the presentation hands the animations' tracks to a compositor (`prCssPresentationTracks`), and the presentation's frames

@@ -87,14 +87,16 @@ bool consumeComponent(const CssTokenArray* tokens, uint32_t* pos, uint32_t end, 
     return true;
 }
 
-// Returns true if the tokens of `span` are a value that does not depend on the element for any registration. Such a
-// value has no substitution function, and no length relative to a font or a container.
+// Returns true if the tokens of `span` are a value that does not depend on the element for any registration
+// (css-properties-values-api-1/#computationally-independent). Such a value has no substitution function, no length
+// relative to a font or a container, and no random(), whose value depends on the element that it is used on
+// (css-values-5/#random).
 bool computationallyIndependent(const CssTokenArray* tokens, CssTokenSpan span) {
     for (uint32_t i = span.start; i < span.start + span.count; ++i) {
         CssTokenKind kind = cssTokenKind(tokens, i);
         if (kind == CssTokenKind_Function) {
             PrCssKeyword keyword = cssTokenKeyword(tokens, i);
-            if (keyword == PrCssKeyword_Var || keyword == PrCssKeyword_Attr)
+            if (keyword == PrCssKeyword_Var || keyword == PrCssKeyword_Attr || keyword == PrCssKeyword_Random)
                 return false;
         } else if (kind == CssTokenKind_Dimension) {
             PrCssUnit unit = cssTokenUnit(tokens, i);
@@ -105,65 +107,138 @@ bool computationallyIndependent(const CssTokenArray* tokens, CssTokenSpan span) 
     return true;
 }
 
-// Returns true if the whole of `span` is one `component`, matched once.
-bool matchesOnce(CssParser* parser, const CssSyntaxDefinition* definition,
-        const CssSyntaxComponent& component, CssTokenSpan span) {
+// Parses the whole of `span` as one `component`, matched once, and adds its values to `pool`: an ident component's
+// ident as an Ident, and a data type as a property's value of the type parses. Returns false, leaving the pool as it
+// was, if the span does not match.
+bool parseOnce(CssParser* parser, const CssSyntaxDefinition* definition, const CssSyntaxComponent& component,
+        CssTokenSpan span, CssValuePool* pool) {
     const CssTokenArray* tokens = &parser->tokens;
     if (span.count == 0)
         return false;
     if (component.type == CssValueDef_Count) {
         if (span.count != 1 || cssTokenKind(tokens, span.start) != CssTokenKind_Ident)
             return false;
-        PrTextBuffer value = {};
-        cssValueAppend(&value, cssTokenValueText(tokens, span.start));
+        uint32_t text = pool->text.count;
+        CssTokenStream ts = {tokens, span.start, span.start + 1};
+        uint32_t length = 0;
+        uint32_t start = cssValuePoolAddTokenText(pool, &ts, span.start, &length);
         PrStringView ident = {definition->idents.data + component.identStart, component.identSize};
-        bool equal = prTextBufferView(&value) == ident;
-        prTextBufferReset(&value);
-        return equal;
+        if (PrStringView{pool->text.data + start, length} != ident) {
+            pool->text.count = text;
+            return false;
+        }
+        CssValueNode node{};
+        node.kind = PrCssValueKind_Ident;
+        node.next = 1;
+        node.text.start = start;
+        node.text.length = length;
+        cssValuePoolAdd(pool, node);
+        return true;
     }
+    // The data type parses as a property's value does (css-values-5/#parse-with-a-syntax), with no node of its own.
     CssTokenStream stream = {tokens, span.start, span.start + span.count};
-    CssParseContext context = {nullptr};
-    uint32_t values = parser->pool.values.count;
-    uint32_t text = parser->pool.text.count;
+    uint32_t values = pool->values.count;
+    uint32_t text = pool->text.count;
     CssValueSpan out = {};
-    bool matched = cssParseProduction(component.type, &stream, &context, &parser->pool, &parser->match, &out);
-    parser->pool.values.count = values;
-    parser->pool.text.count = text;
-    return matched;
+    if (cssParseValue(kCssValueDefGrammarRoot[component.type], CssValueOwner_Element, &stream, pool, &parser->match, &out))
+        return true;
+    pool->values.count = values;
+    pool->text.count = text;
+    return false;
 }
 
-// Returns true if the whole of `span` matches `component` under its multiplier.
-bool matches(CssParser* parser, const CssSyntaxDefinition* definition, const CssSyntaxComponent& component, CssTokenSpan span) {
+// Parses the whole of `span` as `component` under its multiplier, adding the span of each item's values to `items` and
+// the values to `pool`. Returns false, leaving both as they were, if the span does not match.
+bool parse(CssParser* parser, const CssSyntaxDefinition* definition, const CssSyntaxComponent& component,
+        CssTokenSpan span, CssValuePool* pool, RawArray<CssValueSpan>* items) {
     const CssTokenArray* tokens = &parser->tokens;
+    uint32_t values = pool->values.count;
+    uint32_t text = pool->text.count;
+    uint32_t count = items->count;
+    auto item = [&](CssTokenSpan at) {
+        uint32_t start = pool->values.count;
+        if (!parseOnce(parser, definition, component, at, pool))
+            return false;
+        items->push(CssValueSpan{start, pool->values.count - start});
+        return true;
+    };
+    auto fail = [&]() {
+        pool->values.count = values;
+        pool->text.count = text;
+        items->count = count;
+        return false;
+    };
     if (component.multiplier == CssSyntaxMultiplier_None)
-        return matchesOnce(parser, definition, component, span);
+        return item(span) || fail();
     CssTokenStream ts = {tokens, span.start, span.start + span.count};
-    bool any = false;
     while (true) {
         cssSkipWhitespace(&ts);
         if (ts.pos >= ts.end)
-            return any;
-        CssTokenSpan item = {};
+            return items->count != count || fail();
+        CssTokenSpan at = {};
         if (component.multiplier == CssSyntaxMultiplier_Space) {
-            if (!cssConsumeComponentValue(&ts, &item))
-                return false;
+            if (!cssConsumeComponentValue(&ts, &at))
+                return fail();
         } else {
             uint32_t comma = ts.end;
             if (!cssNextComma(&ts, &comma))
                 comma = ts.end;
-            item = cssTrimWhitespace(tokens, CssTokenSpan{ts.pos, comma - ts.pos});
+            at = cssTrimWhitespace(tokens, CssTokenSpan{ts.pos, comma - ts.pos});
             ts.pos = comma;
             if (comma < ts.end) {
                 ++ts.pos;
                 cssSkipWhitespace(&ts);
                 if (ts.pos >= ts.end)
-                    return false;
+                    return fail();
             }
         }
-        if (!matchesOnce(parser, definition, component, item))
-            return false;
-        any = true;
+        if (!item(at))
+            return fail();
     }
+}
+
+// Tokenizes `value` into the parser's tokens and returns the span of the value without the whitespace around it.
+CssTokenSpan tokenizeValue(CssParser* parser, PrStringView value) {
+    cssTokenize(&parser->tokens, &parser->scratch, value);
+    return cssTrimWhitespace(&parser->tokens, CssTokenSpan{0, cssTokenCount(&parser->tokens)});
+}
+
+// Returns true if the tokens of `span` are one CSS-wide keyword, which no syntax definition accepts.
+bool isWideKeyword(const CssTokenArray* tokens, CssTokenSpan span) {
+    return span.count == 1 && cssTokenKind(tokens, span.start) == CssTokenKind_Ident &&
+        cssIsCssWideKeyword(cssTokenKeyword(tokens, span.start));
+}
+
+// Returns true if the tokens of `span` are a <declaration-value>?: no bad token and no unmatched bracket
+// (css-syntax-3/#typedef-declaration-value).
+bool isDeclarationValue(const CssTokenArray* tokens, CssTokenSpan span) {
+    CssTokenStream ts = {tokens, span.start, span.start + span.count};
+    CssTokenSpan consumed = {};
+    if (span.count != 0 && (!cssConsumeDeclarationValue(&ts, &consumed) || ts.pos != ts.end))
+        return false;
+    for (uint32_t i = span.start; i < span.start + span.count; ++i) {
+        CssTokenKind kind = cssTokenKind(tokens, i);
+        if (kind == CssTokenKind_BadString || kind == CssTokenKind_BadUrl ||
+                (cssTokenFlags(tokens, i) & CssTokenFlag_Unmatched) != 0)
+            return false;
+    }
+    return true;
+}
+
+// Parses the tokens of `span` by `definition` into `out`, which is empty (cssSyntaxValueParse).
+bool parseValue(CssParser* parser, const CssSyntaxDefinition* definition, CssTokenSpan span, CssSyntaxValue* out) {
+    const CssTokenArray* tokens = &parser->tokens;
+    if (isWideKeyword(tokens, span))
+        return false;
+    if (definition->universal)
+        return isDeclarationValue(tokens, span);
+    for (uint32_t i = 0; i < definition->components.count; ++i) {
+        if (parse(parser, definition, definition->components.data[i], span, &out->pool, &out->items)) {
+            out->component = &definition->components.data[i];
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace
@@ -172,6 +247,12 @@ void cssSyntaxDefinitionReset(CssSyntaxDefinition* definition) {
     definition->components.reset();
     prTextBufferReset(&definition->idents);
     definition->universal = false;
+}
+
+void cssSyntaxDefinitionCopy(CssSyntaxDefinition* out, const CssSyntaxDefinition* definition) {
+    out->components.append(definition->components.span());
+    prTextBufferAppend(&out->idents, prTextBufferView(&definition->idents));
+    out->universal = definition->universal;
 }
 
 bool cssSyntaxDefinitionParse(CssParser* parser, PrStringView text, CssSyntaxDefinition* out) {
@@ -207,38 +288,34 @@ bool cssSyntaxDefinitionParse(CssParser* parser, PrStringView text, CssSyntaxDef
 }
 
 bool cssSyntaxInitialValueValid(CssParser* parser, const CssSyntaxDefinition* definition, PrStringView value) {
-    cssTokenize(&parser->tokens, &parser->scratch, value);
-    const CssTokenArray* tokens = &parser->tokens;
-    CssTokenSpan span = cssTrimWhitespace(tokens, CssTokenSpan{0, cssTokenCount(tokens)});
-    return computationallyIndependent(tokens, span) && cssSyntaxValueMatches(parser, definition, value);
+    CssTokenSpan span = tokenizeValue(parser, value);
+    if (!computationallyIndependent(&parser->tokens, span))
+        return false;
+    CssSyntaxValue parsed{};
+    bool valid = parseValue(parser, definition, span, &parsed);
+    cssSyntaxValueReset(&parsed);
+    return valid;
 }
 
 bool cssSyntaxValueMatches(CssParser* parser, const CssSyntaxDefinition* definition, PrStringView value) {
-    cssTokenize(&parser->tokens, &parser->scratch, value);
-    const CssTokenArray* tokens = &parser->tokens;
-    CssTokenSpan span = cssTrimWhitespace(tokens, CssTokenSpan{0, cssTokenCount(tokens)});
-    if (span.count == 1 && cssTokenKind(tokens, span.start) == CssTokenKind_Ident &&
-            cssIsCssWideKeyword(cssTokenKeyword(tokens, span.start)))
-        return false;
-    if (definition->universal) {
-        // css-syntax-3/#typedef-declaration-value, with nothing left over and no bad token.
-        CssTokenStream ts = {tokens, span.start, span.start + span.count};
-        CssTokenSpan consumed = {};
-        if (span.count != 0 && (!cssConsumeDeclarationValue(&ts, &consumed) || ts.pos != ts.end))
-            return false;
-        for (uint32_t i = span.start; i < span.start + span.count; ++i) {
-            CssTokenKind kind = cssTokenKind(tokens, i);
-            if (kind == CssTokenKind_BadString || kind == CssTokenKind_BadUrl ||
-                    (cssTokenFlags(tokens, i) & CssTokenFlag_Unmatched) != 0)
-                return false;
-        }
+    CssSyntaxValue parsed{};
+    bool matched = cssSyntaxValueParse(parser, definition, value, &parsed);
+    cssSyntaxValueReset(&parsed);
+    return matched;
+}
+
+bool cssSyntaxValueParse(CssParser* parser, const CssSyntaxDefinition* definition, PrStringView value, CssSyntaxValue* out) {
+    cssSyntaxValueReset(out);
+    if (parseValue(parser, definition, tokenizeValue(parser, value), out))
         return true;
-    }
-    for (uint32_t i = 0; i < definition->components.count; ++i) {
-        if (matches(parser, definition, definition->components.data[i], span))
-            return true;
-    }
+    cssSyntaxValueReset(out);
     return false;
+}
+
+void cssSyntaxValueReset(CssSyntaxValue* value) {
+    cssValuePoolReset(&value->pool);
+    value->items.reset();
+    value->component = nullptr;
 }
 
 } // namespace pr_impl

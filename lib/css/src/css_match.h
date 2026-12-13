@@ -41,6 +41,8 @@ struct CssMatcher {
     CssAtRule features;                          // the at-rule whose descriptors a query's features name
     CssAnchorFunctions anchors;                  // the anchor functions that the property accepts
     PrCssProperty property;                      // the property whose value this matches, or PrCssProperty_Count
+    CssValueOwner owner;                         // what the value belongs to
+
     uint32_t start;                              // first token of the property's value
     uint32_t depth;                              // number of functions that enclose a numeric function
     uint32_t choices;                            // number of choices below this match's own, which are its parent's

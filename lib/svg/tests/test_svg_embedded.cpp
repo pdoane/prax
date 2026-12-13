@@ -325,22 +325,25 @@ TEST_CASE("a mask image with a transposing orientation repeats along the axes of
     CHECK(masked(24, 60));
 }
 
-TEST_CASE("an SVG image's media queries and light-dark() read the color scheme that its document prefers") {
+TEST_CASE("an SVG image's media queries, if() and light-dark() read the color scheme that its document prefers") {
     Embedded e;
-    e.images.svgs["scheme.svg"] = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'>"
-        "<style>#query { fill: #ff0000 } @media (prefers-color-scheme: dark) { #query { fill: #0000ff } }</style>"
+    e.images.svgs["scheme.svg"] = "<svg xmlns='http://www.w3.org/2000/svg' width='30' height='20'>"
+        "<style>#query { fill: #ff0000 } @media (prefers-color-scheme: dark) { #query { fill: #0000ff } }"
+        "#if { fill: if(media(prefers-color-scheme: dark): #0000ff; else: #ff0000) }</style>"
         "<rect id='query' width='10' height='20'/>"
         "<rect x='10' width='10' height='20' style='color-scheme: light dark; fill: light-dark(#00ff00, #ffffff)'/>"
-        "</svg>";
+        "<rect id='if' x='20' width='10' height='20'/></svg>";
     for (int pass = 0; pass < 2; ++pass) {
         bool dark = pass == 1;
         e.images.dark = dark;
-        Drawing drawing(svgDocument("<image href='scheme.svg' width='20' height='20'/>"), PrVec2{160, 60}, &e.options);
-        REQUIRE(drawing.commands.count() == 2);
+        Drawing drawing(svgDocument("<image href='scheme.svg' width='30' height='20'/>"), PrVec2{160, 60}, &e.options);
+        REQUIRE(drawing.commands.count() == 3);
         CHECK(drawing.commands[0].color.r == doctest::Approx(dark ? 0 : 1));
         CHECK(drawing.commands[0].color.b == doctest::Approx(dark ? 1 : 0));
         CHECK(drawing.commands[1].color.r == doctest::Approx(dark ? 1 : 0));
         CHECK(drawing.commands[1].color.g == doctest::Approx(1));
+        CHECK(drawing.commands[2].color.r == doctest::Approx(dark ? 0 : 1));
+        CHECK(drawing.commands[2].color.b == doctest::Approx(dark ? 1 : 0));
     }
 }
 
@@ -362,6 +365,7 @@ TEST_CASE("an SVG image reports the color scheme as read only if a query or a co
     CHECK(read("<style>@media (prefers-color-scheme: dark) { rect { fill: green } }</style>"
         "<rect width='20' height='20'/>"));
     CHECK(read("<rect width='20' height='20' style='color-scheme: light dark; fill: light-dark(green, blue)'/>"));
+    CHECK(read("<rect width='20' height='20' style='fill: if(media(prefers-color-scheme: dark): green)'/>"));
     // The size is read by a viewport-relative length or a query of the width, the height or what they give.
     constexpr PrSvgEnvironmentFlags size = PrSvgEnvironmentFlag_Size;
     CHECK_FALSE(read("<rect width='20' height='20'/>", size));

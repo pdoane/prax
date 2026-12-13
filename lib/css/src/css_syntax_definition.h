@@ -8,6 +8,7 @@
 #include "pr/string_view.h"
 #include "pr/text_buffer.h"
 
+#include "css/src/css_value.h"
 #include "css/src/css_value_def.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -44,6 +45,9 @@ struct CssSyntaxDefinition {
 // Frees the definition's memory and empties it.
 void cssSyntaxDefinitionReset(CssSyntaxDefinition* definition);
 
+// Makes `out`, which is empty, a copy of `definition`.
+void cssSyntaxDefinitionCopy(CssSyntaxDefinition* out, const CssSyntaxDefinition* definition);
+
 // Parses `text` as a syntax string (css-properties-values-api-1/#consume-a-syntax-definition). Returns false, leaving
 // `out` empty, if `text` is not one.
 bool cssSyntaxDefinitionParse(CssParser* parser, PrStringView text, CssSyntaxDefinition* out);
@@ -55,6 +59,22 @@ bool cssSyntaxInitialValueValid(CssParser* parser, const CssSyntaxDefinition* de
 
 // Returns true if `value` parses by `definition` (css-values-5/#parse-with-a-syntax). A CSS-wide keyword does not.
 bool cssSyntaxValueMatches(CssParser* parser, const CssSyntaxDefinition* definition, PrStringView value);
+
+// A value as a syntax definition parses it: the first component that matches it whole
+// (css-properties-values-api-1/#combinator), and the values of each of its items, one for a component without a
+// multiplier. A value of the universal syntax definition has no component and no items.
+struct CssSyntaxValue {
+    const CssSyntaxComponent* PR_NULLABLE component;
+    CssValuePool pool;
+    RawArray<CssValueSpan> items;   // in `pool`, in written order
+};
+
+// Parses `value` by `definition` into `out`, which the caller resets. Returns false, leaving `out` empty, if the value
+// does not parse (cssSyntaxValueMatches).
+bool cssSyntaxValueParse(CssParser* parser, const CssSyntaxDefinition* definition, PrStringView value, CssSyntaxValue* out);
+
+// Frees what the value holds and leaves it empty.
+void cssSyntaxValueReset(CssSyntaxValue* value);
 
 } // namespace pr_impl
 

@@ -24,7 +24,7 @@ String marker(const char* type, int32_t value) {
     CssValuePool pool{};
     CssMatchState match{};
     CssValueSpan span{};
-    REQUIRE(cssParsePropertyValue(PrCssProperty_ListStyleType, &source.ts, &pool, &match, &span));
+    REQUIRE(cssParsePropertyValue(PrCssProperty_ListStyleType, CssValueOwner_Element, &source.ts, &pool, &match, &span));
     PrTextBuffer out{};
     bool any = cssCounterAppendMarker(&out, nullptr, cssValuePoolRun(&pool, span), value, kCssCounterFlowDefault);
     cssValuePoolReset(&pool);

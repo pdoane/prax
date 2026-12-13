@@ -249,7 +249,7 @@ struct CssGrammarRange {
 PR_SIZE_AUDIT(CssGrammarRange, 24);
 
 // The range of a type with no bounds.
-enum { CssGrammarRange_None = 0 };
+enum { CssGrammarRange_None = 0, CssGrammarRange_NonNegative = 1 }; // [0,∞], which a type may always be limited to
 
 // The interned ranges.
 extern const CssGrammarRange kCssGrammarRanges[];

@@ -48,6 +48,9 @@ enum {
     // styled.
     CssValueAuxFlag_ReadsAttributes = 1 << 0,
 
+    // Tokens: set if they hold an arbitrary substitution function (css-values-5/#arbitrary-substitution).
+    CssValueAuxFlag_Substitutes = 1 << 1,
+
     // String of a <font-family-name>: set if the name reads back the same when written as identifiers. Such a name
     // serializes as identifiers (css-fonts-4/#font-family-name-syntax).
     CssValueAuxFlag_FamilyIdents = 1 << 0,
@@ -64,6 +67,9 @@ enum {
 
     // Color: set for sRGB written as a hex color, rgb() or rgba() rather than color().
     CssValueAuxFlag_ColorLegacy = 1 << 8,
+    // Color: set for a color that an animation combines, whose channels keep the range that combining gave them rather
+    // than the range of their syntax (cssColorChannelRange).
+    CssValueAuxFlag_ColorUnclamped = 1 << 9,
 
     // Number, Dimension: a length that a shorthand gave a longhand that one of its layers left out, its initial value,
     // which serializing the shorthand leaves out again, as it keeps a length that the layer wrote.
@@ -73,10 +79,25 @@ enum {
 
     // math: the range that the calculation is clamped to (css-values-4/#calc-range), as an index into kCssGrammarRanges
     // shifted left by 4, or CssGrammarRange_None.
-    CssValueAuxFlag_MathRange = 0x0ff0,
+    CssValueAuxFlag_MathRange = 0x07f0,
+
+    // math: set for a calculation that resolves to an <integer>, which rounds (css-values-4/#integers).
+    CssValueAuxFlag_MathInteger = 1 << 11,
+
+    // math: what a percentage of the calculation resolves against (CssMathSlot::percentages), shifted left by 12.
+    CssValueAuxFlag_MathPercentages = 0xf000,
     CssValueAuxFlag_CalcOperator = 0x0003,    // calc: the PrCssCalc
 };
 typedef uint16_t CssValueAuxFlags;
+
+// What a value belongs to, which decides whether it may hold a function whose value depends on an element: a random
+// function (css-values-5/#random-caching) or a tree-counting function (css-values-5/#tree-counting). A value that
+// belongs to no element takes neither (csswg-drafts#10982).
+enum {
+    CssValueOwner_Element,          // a value that is computed for an element, such as a registered custom property's
+    CssValueOwner_None,             // a value of no element: a descriptor's, a page's, a media feature's, a prelude's
+};
+typedef uint8_t CssValueOwner;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Value nodes
@@ -200,9 +221,24 @@ inline bool cssValueColorLegacy(const CssValueNode* value) {
     return (value->aux & CssValueAuxFlag_ColorLegacy) != 0;
 }
 
+// Returns true if a color keeps the range that an animation gave its channels.
+inline bool cssValueColorUnclamped(const CssValueNode* value) {
+    return (value->aux & CssValueAuxFlag_ColorUnclamped) != 0;
+}
+
 // Returns a math value's category.
 inline CssUnitCategory cssValueMathCategory(const CssValueNode* value) {
     return CssUnitCategory(value->aux & CssValueAuxFlag_MathCategory);
+}
+
+// Returns true if a math value is an <integer>, as the place where it was parsed said.
+inline bool cssValueMathInteger(const CssValueNode* value) {
+    return (value->aux & CssValueAuxFlag_MathInteger) != 0;
+}
+
+// Returns what a percentage of a math value resolves against, as the place where it was parsed said.
+inline CssUnitCategory cssValueMathPercentages(const CssValueNode* value) {
+    return CssUnitCategory((value->aux & CssValueAuxFlag_MathPercentages) >> 12);
 }
 
 // Get and set the range that a math value is clamped to, as an index into kCssGrammarRanges. CssGrammarRange_None means
@@ -410,6 +446,14 @@ void cssValueListReset(CssValueList* list);
 
 // Frees what the pool holds and leaves it empty.
 void cssValuePoolReset(CssValuePool* pool);
+
+// Returns true if a url() or a src() of `run` names a URL that is not local: one that a base may resolve
+// (css-values-4/#relative-urls). A URL of a fragment alone is local (css-values-4/#local-urls), and so is an empty one.
+bool cssValueRunHasNonLocalUrl(CssValueRun run);
+
+// Resolves each relative URL that the url()s and src()s of the pool's `span` name against `base`, in place
+// (css-values-4/#relative-urls). A URL of a fragment alone stays as written.
+void cssValueResolveUrls(CssValuePool* pool, CssValueSpan span, PrStringView base);
 
 // Adds a value with no children and returns its index. A parent sets its own `next` once its children are added.
 uint32_t cssValuePoolAdd(CssValuePool* pool, CssValueNode value);

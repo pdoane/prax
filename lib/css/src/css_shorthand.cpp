@@ -79,7 +79,7 @@ CssValueSpan initialValue(CssParser* parser, PrCssProperty longhand) {
     if (held.count == 0) {
         cssTokenize(&parser->asideTokens, &parser->asideScratch, cssPropertyInitial(longhand));
         CssTokenStream ts = cssStream(&parser->asideTokens);
-        bool parsed = cssParsePropertyValue(longhand, &ts, &parser->initials, &parser->match, &held);
+        bool parsed = cssParsePropertyValue(longhand, CssValueOwner_Element, &ts, &parser->initials, &parser->match, &held);
         PR_ASSERT(parsed);
         (void)parsed;
         parser->initialOf.data[longhand] = held;

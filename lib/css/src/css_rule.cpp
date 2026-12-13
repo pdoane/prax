@@ -14,6 +14,8 @@
 
 #include "css/src/css_keyword.h"
 #include "css/src/css_parser.h"
+#include "css/src/css_random.h"
+#include "css/src/css_registry.h"
 #include "css/src/css_shorthand.h"
 
 namespace pr_impl {
@@ -38,6 +40,14 @@ bool isCustomProperty(PrStringView name) {
     return prStringStartsWith(name, "--");
 }
 
+// Returns what a property's value in a block of `rule` belongs to. A page and its margin boxes are no elements, so
+// their properties take no function that reads one (csswg-drafts#10982).
+CssValueOwner propertyOwner(CssAtRule rule) {
+    if (rule == CssAtRule_Page || kCssAtRuleWithin[rule] == CssAtRule_Page)
+        return CssValueOwner_None;
+    return CssValueOwner_Element;
+}
+
 // Resolves an author's name in a block whose rule accepts one. The name is the block's named value, or a custom
 // property's <declaration-value> (css-variables-1/#syntax). Returns false if the block accepts no author's names.
 bool authorName(CssAtRule rule, PrStringView name, CssDeclaredName* out) {
@@ -45,8 +55,13 @@ bool authorName(CssAtRule rule, PrStringView name, CssDeclaredName* out) {
     if (named == CssGrammarRoot_None && (!isCustomProperty(name) || kCssAtRuleProperties[rule] == CssPropertiesIn_None))
         return false;
     *out = CssDeclaredName{
-        PrCssProperty_Count, PrCssDescriptor_None, named, name,
-        uint32_t(perfectHash(name.data, name.size, kPerfectHashSeed)), false,
+        .property = PrCssProperty_Count,
+        .descriptor = PrCssDescriptor_None,
+        .grammar = named,
+        .text = name,
+        .hash = uint32_t(perfectHash(name.data, name.size, kPerfectHashSeed)),
+        .unicodeRanges = false,
+        .owner = named == CssGrammarRoot_None ? propertyOwner(rule) : CssValueOwner(CssValueOwner_None),
     };
     return true;
 }
@@ -73,6 +88,7 @@ bool resolveName(CssAtRule rule, PrStringView name, CssDeclaredName* out) {
     if (property == PrCssProperty_Count)
         return false;
     *out = cssPropertyDeclaredName(kCssPropertyAlias[property]);
+    out->owner = propertyOwner(rule);
     return true;
 }
 
@@ -255,12 +271,19 @@ bool matchValue(const CssDeclaredName& name, CssParser* parser, const CssTokenSt
         CssTokenSpan span, CssValueSpan* out) {
     CssTokenStream value = cssSubStream(ts, span);
     if (name.property != PrCssProperty_Count)
-        return cssParsePropertyValue(name.property, &value, &parser->pool, &parser->match, out);
+        return cssParsePropertyValue(name.property, name.owner, &value, &parser->pool, &parser->match, out);
     if (name.descriptor != PrCssDescriptor_None)
         return cssParseDescriptorValue(name.descriptor, &value, &parser->pool, &parser->match, out);
     if (name.grammar != CssGrammarRoot_None)
-        return cssParseValue(name.grammar, &value, &parser->pool, &parser->match, out);
+        return cssParseValue(name.grammar, name.owner, &value, &parser->pool, &parser->match, out);
     return cssParseTokens(&value, &parser->pool, out);
+}
+
+// Returns `declaration` with `random` and `treeCounting` set for its value, `run`.
+CssDeclaration withElementReads(CssDeclaration declaration, CssValueRun run) {
+    declaration.random = cssHoldsRandom(run);
+    declaration.treeCounting = cssHoldsTreeCounting(run);
+    return declaration;
 }
 
 // Adds to the parser's `incoming` the declarations that `declaration` of `shorthand` makes for `value`. For a CSS-wide
@@ -272,7 +295,7 @@ bool declareLonghands(CssParser* parser, PrCssProperty shorthand, CssValueSpan v
         cssIsCssWideKeyword(cssValueKeyword(first));
     if (wide || cssShorthandPending(shorthand, cssValuePoolRun(&parser->pool, value))) {
         declaration.shorthand = wide ? PrCssProperty_Count : shorthand;
-        parser->incoming.push(declaration);
+        parser->incoming.push(withElementReads(declaration, cssValuePoolRun(&parser->pool, value)));
         return true;
     }
     if (!cssExpandShorthand(parser, shorthand, value))
@@ -284,7 +307,7 @@ bool declareLonghands(CssParser* parser, PrCssProperty shorthand, CssValueSpan v
         CssDeclaration longhand = asLonghand(declaration, longhands.data[i]);
         longhand.value = span.start;
         longhand.valueCount = span.count;
-        parser->incoming.push(longhand);
+        parser->incoming.push(withElementReads(longhand, cssValuePoolRun(&parser->pool, span)));
     }
     return true;
 }
@@ -323,7 +346,7 @@ bool declare(CssParser* parser, const CssDeclaredName& name, const CssTokenStrea
     declaration.important = important;
     if (name.property != PrCssProperty_Count && cssIsShorthand(name.property))
         return declareLonghands(parser, name.property, matched, declaration);
-    parser->incoming.push(declaration);
+    parser->incoming.push(withElementReads(declaration, cssValuePoolRun(&parser->pool, matched)));
     return true;
 }
 
@@ -523,6 +546,7 @@ void eraseDeclaration(CssDeclarationBlock* block, uint32_t index) {
 
 // Sets the declaration at `index` of a mutable block to `declaration` declaring `run` under `name`.
 void storeAt(CssDeclarationBlock* block, uint32_t index, CssValueRun run, PrStringView name, CssDeclaration declaration) {
+    declaration = withElementReads(declaration, run);
     CssValueNode* held = storeDeclaration(run, name, &declaration);
     prMemoryFree(block->stored[index]);
     block->stored[index] = held;
@@ -706,9 +730,11 @@ void stageDeclarations(CssParser* parser, CssAtRule rule, const CssTokenStream* 
         if (!resolveName(rule, tokenView(&parser->names, ts, syntax.name), &name))
             continue;
 
-        // css-variables-1/#defining-variables: a custom property's value may be empty, and no other property's may.
+        // css-variables-1/#defining-variables: a custom property's value may be empty, and no other property's may. A
+        // descriptor's grammar says whether its value may be, as initial-value's <declaration-value>? does
+        // (css-properties-values-api-1/#initial-value-descriptor).
         CssTokenSpan span = cssTrimWhitespace(ts->tokens, syntax.value);
-        if (span.count == 0 && name.text.data == nullptr)
+        if (span.count == 0 && name.property != PrCssProperty_Count)
             continue;
 
         if (!declare(parser, name, ts, span, syntax.important))
@@ -1045,20 +1071,16 @@ bool parsePrelude(CssParser* parser, const CssTokenStream* ts, CssTokenSpan span
 void buildBlock(CssParser* parser, const CssTokenStream* ts, CssTokenSpan span, CssRuleData* rule,
     const CssRuleChain* PR_NULLABLE outer, const CssSheetData* PR_NULLABLE sheet);
 
-// Returns true if a built at-rule's block holds what its spec requires of it. An @property rule declares its syntax and
-// whether it inherits. It also declares an initial value, unless its syntax is the universal syntax definition
-// (css-properties-values-api-1/#at-property-rule).
+// Returns true if a built at-rule's block holds what its spec requires of it. An @property rule is a valid registration
+// (css-properties-values-api-1/#at-property-rule), which a parser of its own reads, apart from the sheet's.
 bool blockFits(const CssRuleData* rule) {
     if (!isAt(rule, CssAtRule_Property))
         return true;
-    const CssDeclarationBlock* block = &rule->style;
-    uint32_t syntax = cssDeclarationBlockFind(block, cssDescriptorDeclaredName(PrCssDescriptor_PropertySyntax));
-    uint32_t inherits = cssDeclarationBlockFind(block, cssDescriptorDeclaredName(PrCssDescriptor_PropertyInherits));
-    uint32_t initial = cssDeclarationBlockFind(block, cssDescriptorDeclaredName(PrCssDescriptor_PropertyInitialValue));
-    if (syntax == block->count || inherits == block->count)
-        return false;
-    CssValueRun definition = cssDeclarationValue(block, &cssDeclarations(block)[syntax]);
-    return initial != block->count || prStringTrim(cssValueText(definition, definition.values)) == "*";
+    CssParser parser;
+    cssParserInit(&parser);
+    bool valid = cssPropertyRuleValid(&parser, rule);
+    cssParserReset(&parser);
+    return valid;
 }
 
 // Returns the at-rule that a parsed at-rule names as written, which may be a legacy alias. Returns CssAtRule_None for a
@@ -2103,21 +2125,31 @@ bool cssDeclaredNameFromName(CssAtRule rule, const PrCssDeclarationName* name, C
     if (name->property >= PrCssProperty_Count || kCssAtRuleProperties[rule] != CssPropertiesIn_All)
         return false;
     *out = cssPropertyDeclaredName(kCssPropertyAlias[name->property]);
+    out->owner = propertyOwner(rule);
     return true;
 }
 
 CssDeclaredName cssPropertyDeclaredName(PrCssProperty property) {
-    return CssDeclaredName{property, PrCssDescriptor_None, CssGrammarRoot_None, PrStringView{}, property, false};
+    return CssDeclaredName{
+        .property = property,
+        .descriptor = PrCssDescriptor_None,
+        .grammar = CssGrammarRoot_None,
+        .text = PrStringView{},
+        .hash = property,
+        .unicodeRanges = false,
+        .owner = CssValueOwner_Element,
+    };
 }
 
 CssDeclaredName cssDescriptorDeclaredName(PrCssDescriptor descriptor) {
     return CssDeclaredName{
-        PrCssProperty_Count,
-        descriptor,
-        CssGrammarRoot_None,
-        PrStringView{},
-        uint32_t(PrCssProperty_Count + descriptor),
-        bitsetTest(kCssDescriptorUnicodeRanges, descriptor),
+        .property = PrCssProperty_Count,
+        .descriptor = descriptor,
+        .grammar = CssGrammarRoot_None,
+        .text = PrStringView{},
+        .hash = uint32_t(PrCssProperty_Count + descriptor),
+        .unicodeRanges = bitsetTest(kCssDescriptorUnicodeRanges, descriptor),
+        .owner = CssValueOwner_None,
     };
 }
 
@@ -2174,6 +2206,19 @@ bool cssDeclarationBlockImportant(const CssDeclarationBlock* block, const CssDec
             return false;
     }
     return true;
+}
+
+bool cssValueReadsElement(CssValueRun run) {
+    return cssHoldsRandom(run) || cssHoldsTreeCounting(run);
+}
+
+bool cssDeclarationBlockReadsElement(const CssDeclarationBlock* block) {
+    const CssDeclaration* declarations = cssDeclarations(block);
+    for (uint32_t i = 0; i < block->count; ++i) {
+        if (declarations[i].random || declarations[i].treeCounting)
+            return true;
+    }
+    return false;
 }
 
 CssEditResult cssDeclarationBlockPrepareSet(CssEdit* edit, const CssDeclarationBlock* block,
@@ -2369,8 +2414,9 @@ bool cssParseDeclaredValue(const CssDeclaredName& name, PrStringView text, CssVa
     uint32_t values = parser->pool.values.count;
     uint32_t size = parser->pool.text.count;
     CssValueSpan matched;
-    // css-variables-1/#defining-variables: a custom property's value may be empty, and no other property's may.
-    bool parsed = (span.count != 0 || name.text.data != nullptr) && matchValue(name, parser, &ts, span, &matched);
+    // css-variables-1/#defining-variables: a custom property's value may be empty, and no other property's may. A
+    // descriptor's grammar says whether its value may be.
+    bool parsed = (span.count != 0 || name.property == PrCssProperty_Count) && matchValue(name, parser, &ts, span, &matched);
     if (parsed)
         cssValuePoolAddRun(out, cssValuePoolRun(&parser->pool, matched));
     parser->pool.values.count = values;

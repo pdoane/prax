@@ -75,7 +75,7 @@ TEST_CASE("every longhand's initial value is one its grammar takes, written as i
         CssValueSpan span;
         pool.values.count = 0;
         pool.text.count = 0;
-        bool parsed = cssParsePropertyValue(property, &source.ts, &pool, &state, &span);
+        bool parsed = cssParsePropertyValue(property, CssValueOwner_Element, &source.ts, &pool, &state, &span);
         CHECK(parsed);
         if (!parsed)
             continue;

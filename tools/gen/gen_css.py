@@ -296,9 +296,13 @@ MIXED_PERCENTAGES = {"<length-percentage>", "<angle-percentage>", "<time-percent
 # percentages, and <font-family-name>. css-fonts-4/#font-family-name-syntax restricts the latter's
 # identifiers by what the surrounding font-family grammar could read instead, and its value is the
 # string they join to. They also include <opentype-tag>, a <string> of four characters in U+20-7E
-# (css-fonts-4/#typedef-opentype-tag). Finally, <a-n-plus-b>, whose grammar is written in the
+# (css-fonts-4/#typedef-opentype-tag). Then <a-n-plus-b>, whose grammar is written in the
 # tokens' flags and units (css-syntax-3/#the-anb-type), is parsed by css-syntax-3/#anb-microsyntax.
-PROSE_PRODUCTIONS = MIXED_PERCENTAGES | {"<font-family-name>", "<opentype-tag>", "<a-n-plus-b>"}
+# Finally, <random-ua-ident> is a <custom-ident> that starts with ua-
+# (css-values-5/#typedef-random-ua-ident), so that an identifier such as a calculation's NaN is the
+# random function's first calculation instead.
+PROSE_PRODUCTIONS = MIXED_PERCENTAGES | {"<font-family-name>", "<opentype-tag>", "<a-n-plus-b>",
+                                         "<random-ua-ident>"}
 
 # A production that a spec defines in prose is a terminal, a parser in css_parse_terminal.cpp, only
 # if its prose says something a grammar cannot. Prose that is a grammar in words is written here as
@@ -309,8 +313,12 @@ PROSE_GRAMMARS = {
     # css-ui-4/#typedef-target-name: a <string>. A string that starts with "_" is still a target, as
     # the error handling reads it.
     "<target-name>": "<string>",
-    # css-ui-4/#typedef-cursor-url-set: image-set() with its <image> restricted to <url>.
-    "<url-set>": "image-set( [ [ <url> | <string> ] [ <resolution> || type( <string> ) ]? ]# )",
+    # css-ui-4/#typedef-cursor-url-set: image-set() with its <image> restricted to <url>, and its resolution, as
+    # <image-set-option>'s, not negative. -webkit-image-set() is its alias (css-images-4/#funcdef--webkit-image-set).
+    "<url-set>": "image-set( [ [ <url> | <string> ] [ <resolution [0,∞]> || type( <string> ) ]? ]# ) | "
+                 "-webkit-image-set( [ [ <url> | <string> ] [ <resolution [0,∞]> || type( <string> ) ]? ]# )",
+    # css-images-4/#funcdef--webkit-image-set: "a parse-time alias of image-set()", with identical arguments.
+    "-webkit-image-set()": "-webkit-image-set( <image-set-option># )",
     # css-speech-1/#typedef-voice-family-age, css-speech-1/#typedef-voice-family-gender
     "<age>": "child | young | old",
     "<gender>": "male | female | neutral",
@@ -560,7 +568,7 @@ PROSE_TOKENS = {
     # css-values-4/#identifier-value, css-values-4/#custom-idents, css-values-4/#dashed-idents,
     # css-values-4/#strings
     "<ident>": ["Ident"], "<custom-ident>": ["Ident"], "<dashed-ident>": ["Ident"],
-    "<property-name>": ["Ident"],
+    "<property-name>": ["Ident"], "<random-ua-ident>": ["Ident"],
     "<string>": ["String"],
     # css-color-4/#hex-notation, css-color-4/#named-colors, css-color-4/#css-system-colors
     "<hex-color>": ["Hash"], "<named-color>": ["Ident"], "<system-color>": ["Ident"],
@@ -618,6 +626,9 @@ CUSTOM_IDENT_TERMINALS = ("<custom-ident>", "<property-name>")
 
 # Grammars that a spec amends in prose, as the value definition the amendment produces.
 GRAMMAR_AMENDMENTS = {
+    # css-env-1/#env-function: env() names its variable by a <custom-ident>, with the indices of an indexed variable
+    # after it, and its fallback is the rest.
+    "<env-args>": "env( <custom-ident> <integer [0,∞]>* , <declaration-value>? )",
     # css-transitions-1/#single-transition-property: the <custom-ident> names a property, and "unrecognized properties
     # must be kept in the list".
     "<single-transition-property>": "all | <property-name>",
@@ -673,6 +684,15 @@ GRAMMAR_AMENDMENTS = {
     # css-shapes-1/#funcdef-basic-shape-path: the string of path() is path data (svg2-draft/paths.html#PathDataBNF),
     # which <path-data> parses into its commands (css_path.h).
     "path()": "path( <'fill-rule'>? , <path-data> )",
+    # css-values-5/#typedef-if-test: supports() tests `<ident> : <declaration-value>` as a declaration in parentheses
+    # (css-conditional-3/#typedef-supports-decl), which <declaration> matches and decides the support of.
+    "<if-test>": "supports( [ <declaration> | <supports-condition> ] ) | "
+                 "media( <media-feature> | <media-condition> ) | style( <style-query> )",
+    # css-images-4/#image-set-notation: a resolution "must be non-negative", which makes a negative one invalid, and an
+    # image-set() holds no image-set(), as css/css-images/image-set/image-set-parsing.html tests. The images are
+    # <image>'s other than image-set() and -webkit-image-set().
+    "<image-set-option>": "[ <url> | <image()> | <cross-fade()> | <element()> | <gradient> | <light-dark-image> | "
+                          "<filter()> | <string> ] [ <resolution [0,∞]> || type( <string> ) ]?",
     # css-shapes-1/#funcdef-basic-shape-circle takes css-images-4's <radial-size> (css-images-4/#radial-size), whose
     # single size may be a percentage, and says that "Two <length-percentage> values are invalid", so a circle takes
     # one extent or one size. css-images-3's <radial-size>, which webref reads, takes no percentage alone.
@@ -699,7 +719,8 @@ GRAMMAR_EXTENSIONS = {
     # css-color-5/#light-dark: the image form of light-dark() returns one of its images, so it is an <image> wherever
     # an image is written. filter-effects-1/#FilterCSSImageValue: "This specification introduces the <image> filter()
     # function".
-    "<image>": [("css-color-5", "<light-dark-image>"), ("filter-effects-1", "<filter()>")],
+    "<image>": [("css-color-5", "<light-dark-image>"), ("filter-effects-1", "<filter()>"),
+                ("css-images-4", "<-webkit-image-set()>")],
     # css-gcpm-3/#selectordef-nth: :nth() is a page pseudo-class, written where css-page's are.
     "<pseudo-page>": [("css-gcpm", ": nth( <a-n-plus-b> [ of <custom-ident> ]? )")],
     # compat/#css-keyword-mappings: the legacy box model's displays, which lay out as flex layout unless their lines
@@ -2147,6 +2168,7 @@ class Entry:
         self.kind = kind          # "property" | "type" | "function"
         self.decls = []           # [(rank, spec, dict)]
         self.new_values = []      # [(spec, str)]
+        self.extensions = []      # [str]: alternatives from GRAMMAR_EXTENSIONS, which no spec's grammar writes
         self.amendment = None     # a grammar from GRAMMAR_AMENDMENTS that replaces the spec's grammar
 
     def add(self, spec, d):
@@ -2169,11 +2191,11 @@ class Entry:
         if best is None:
             return " | ".join(self.sub_values()) if self.name in KEYWORD_PRODUCTIONS else None
         value = best[2]["value"]
-        # Fold in level deltas (`newValues`) contributed by other specs.
-        for nv_spec, nv in self.new_values:
-            if {part.strip() for part in nv.split("|")} <= ANCHOR_NEW_VALUES:
-                continue
-            if nv_spec == best[1] or nv in value:
+        # Fold in level deltas (`newValues`) contributed by other specs, and the alternatives that prose adds, which
+        # no spec's grammar holds.
+        added = [nv for nv_spec, nv in self.new_values if nv_spec != best[1]] + self.extensions
+        for nv in added:
+            if {part.strip() for part in nv.split("|")} <= ANCHOR_NEW_VALUES or nv in value:
                 continue
             # css-values-5/#typedef-boolean-expr: <general-enclosed> is the expression that a UA does not know, so it
             # stays last, after the expressions that a level adds.
@@ -2376,7 +2398,7 @@ def load(webref_dir):
         props[name].amendment = text
     for name, extensions in GRAMMAR_EXTENSIONS.items():
         for spec, text in extensions:
-            values[name].new_values.append((spec, text))
+            values[name].extensions.append(text)
     admit_component_keywords(values)
     # A spec may write an at-rule's grammar as a type: css-navigation-1 gives @location as
     # <location-rule>.
@@ -3906,7 +3928,7 @@ class Grammars:
         # The index of every subtree written, keyed by everything that it emits (subtree_key). A definition whose
         # grammar is already written takes that subtree as its root instead of a copy.
         self.subtrees = {}
-        self.ranges = [None]     # range 0 is unbounded
+        self.ranges = [None, (0, INF)]  # range 0 is unbounded, and range 1 non-negative (CssGrammarRange_NonNegative)
         self.numbers = []        # (value, unit) of each numeric literal, in order of first use
         # The trivial modifier is index 0: once, no flags, no range.
         self.modifiers = {("1", "1", "0", 0): 0}
@@ -3936,6 +3958,8 @@ class Grammars:
             return 0
         if bounds not in self.ranges:
             self.ranges.append(bounds)
+        # A calculation holds the index in the 7 bits of CssValueAuxFlag_MathRange (css_value.h).
+        assert len(self.ranges) <= 128, "more grammar ranges than CssValueAuxFlag_MathRange holds"
         return self.ranges.index(bounds)
 
     def number_index(self, literal):
@@ -4646,26 +4670,25 @@ def mark_shorthands(trees, shorthands):
 ENGINE_PRODUCTIONS = [
     "<a-n-plus-b>", "<anchored-feature>", "<angle>", "<attr-matcher>", "<attr-modifier>", "<attribute-selector>",
     "<class-selector>", "<color>", "<combinator>", "<complex-real-selector-list>", "<complex-real-selector>",
-    "<complex-selector-unit>", "<complex-selector>", "<compound-selector>", "<container-condition>",
-    "<container-name>", "<container-query>", "<custom-ident>", "<font-src>", "<function-parameter>",
-    "<general-enclosed>", "<id-selector>", "<ident>", "<image>", "<integer>", "<keyframe-selector>",
-    "<keyframes-name>", "<layer-name>", "<legacy-pseudo-element-selector>", "<length-percentage>", "<length>",
-    "<line-style>", "<media-condition-without-or>", "<media-condition>", "<media-feature>",
-    "<media-import-condition>", "<media-in-parens>", "<media-not>", "<media-or>", "<media-query-list>",
-    "<media-query>", "<media-type>", "<mf-name>", "<mf-plain>", "<mf-range>", "<mf-value>", "<namespace-prefix>",
-    "<ns-prefix>", "<number>", "<percentage>", "<position-one>", "<pseudo-class-selector>",
-    "<pseudo-compound-selector>", "<pseudo-element-selector>", "<pt-name-and-class-selector>", "<ratio>",
-    "<relative-real-selector-list>", "<relative-real-selector>", "<relative-selector-list>", "<relative-selector>",
-    "<resolution>", "<scroll-state-feature>", "<selector-list>", "<size-feature>", "<string>",
-    "<supports-at-rule-fn>", "<supports-condition>", "<supports-decl>", "<supports-env-fn>",
-    "<supports-font-format-fn>", "<supports-font-tech-fn>", "<supports-import-condition>",
-    "<supports-named-feature-fn>", "<supports-selector-fn>", "<time>", "<transform-function>", "<transform-list>",
-    "<type-selector>", "<url>", "<wq-name>", "abs()", "acos()", "anchor()", "anchor-size()", "asin()", "atan()",
-    "atan2()", "calc()", "clamp()", "cos()", "cycle()", "exp()", "hypot()", "interpolate()", "log()", "matrix()",
-    "matrix3d()", "max()", "min()", "mod()", "perspective()", "pow()", "progress()", "random()", "rem()",
-    "rotate()", "rotate3d()", "rotateX()", "rotateY()", "rotateZ()", "round()", "scale()", "scale3d()", "scaleX()",
-    "scaleY()", "scaleZ()", "sign()", "sin()", "skew()", "skewX()", "skewY()", "sqrt()", "tan()", "translate()",
-    "translate3d()", "translateX()", "translateY()", "translateZ()",
+    "<complex-selector-unit>", "<complex-selector>", "<compound-selector>", "<container-condition>", "<container-name>",
+    "<container-query>", "<custom-ident>", "<font-src>", "<function-parameter>", "<general-enclosed>", "<id-selector>",
+    "<ident-arg>", "<ident>", "<if-condition>", "<image>", "<integer>", "<keyframe-selector>", "<keyframes-name>",
+    "<layer-name>", "<legacy-pseudo-element-selector>", "<length-percentage>", "<length>", "<line-style>",
+    "<media-condition-without-or>", "<media-condition>", "<media-feature>", "<media-import-condition>",
+    "<media-in-parens>", "<media-not>", "<media-or>", "<media-query-list>", "<media-query>", "<media-type>",
+    "<mf-name>", "<mf-plain>", "<mf-range>", "<mf-value>", "<namespace-prefix>", "<ns-prefix>", "<number>",
+    "<percentage>", "<position-one>", "<pseudo-class-selector>", "<pseudo-compound-selector>",
+    "<pseudo-element-selector>", "<pt-name-and-class-selector>", "<ratio>", "<relative-real-selector-list>",
+    "<relative-real-selector>", "<relative-selector-list>", "<relative-selector>", "<resolution>",
+    "<scroll-state-feature>", "<selector-list>", "<size-feature>", "<string>", "<supports-at-rule-fn>",
+    "<supports-condition>", "<supports-decl>", "<supports-env-fn>", "<supports-font-format-fn>",
+    "<supports-font-tech-fn>", "<supports-import-condition>", "<supports-named-feature-fn>", "<supports-selector-fn>",
+    "<time>", "<transform-function>", "<transform-list>", "<type-selector>", "<url>", "<wq-name>", "abs()", "acos()",
+    "anchor()", "anchor-size()", "asin()", "atan()", "atan2()", "calc()", "clamp()", "cos()", "cycle()", "exp()",
+    "hypot()", "interpolate()", "log()", "matrix()", "matrix3d()", "max()", "min()", "mod()", "perspective()", "pow()",
+    "progress()", "random()", "rem()", "rotate()", "rotate3d()", "rotateX()", "rotateY()", "rotateZ()", "round()",
+    "scale()", "scale3d()", "scaleX()", "scaleY()", "scaleZ()", "sign()", "sin()", "skew()", "skewX()", "skewY()",
+    "sqrt()", "tan()", "translate()", "translate3d()", "translateX()", "translateY()", "translateZ()",
 ]
 
 

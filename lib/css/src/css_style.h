@@ -29,9 +29,12 @@
 #include "pr/text_buffer.h"
 
 #include "css/src/css_color_value.h"
+#include "css/src/css_math.h"
 #include "css/src/css_property.h"
+#include "css/src/css_random.h"
 #include "css/src/css_style_group.h"
 #include "css/src/css_value.h"
+#include "css/src/css_value_def.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -87,11 +90,21 @@ inline CssValueRun cssStyleValue(const CssStyleValues* values, uint32_t index) {
 // name.
 constexpr uint32_t kCssCustomInvalid = 0xffffffffu;
 
+// What a custom property's value was computed from beyond its text, which a value that substitutes it inherits. A value
+// is part of what two sets compare along with its traits.
+enum {
+    CssCustomTrait_Tainted = 1 << 0,        // an attr() (css-values-5/#attr-security)
+    CssCustomTrait_ReadsViewport = 1 << 1,  // a length relative to the viewport
+};
+typedef uint8_t CssCustomTraits;
+
 // One entry of a set. Entries are sorted by name hash, then by name.
 struct CssCustomEntry {
     uint32_t hash;                  // cssCustomHash of the name
     uint32_t name;                  // offsets into the set's text
-    uint32_t nameSize;
+    uint32_t nameSize : 29;
+    uint32_t resets : 1;            // CssCustomRow::resets
+    uint32_t traits : 2;            // CssCustomTraits of a valid value
     uint32_t value;
     uint32_t valueSize;             // kCssCustomInvalid for a guaranteed-invalid value
 };
@@ -113,6 +126,10 @@ struct CssCustomProperties {
     char* PR_NULLABLE text;
     CssStyleTable* PR_NULLABLE owner; // the table that interns the set; the set leaves it when freed
     uint32_t slot;                    // the set's position among the sets of its part of the owner
+
+    // True if an own entry resets (CssCustomRow::resets). Such an entry is always an own entry: the set of each child
+    // of the element hides it with the property's initial value, unless the child declares the property.
+    bool resets;
 };
 
 // An entry used to create a set: a name and its value, which the set copies.
@@ -120,7 +137,12 @@ struct CssCustomRow {
     uint32_t hash;
     PrStringView name;
     PrStringView value;
-    bool invalid;                   // true for a guaranteed-invalid value; `value` is ignored
+    bool invalid;                   // true for a guaranteed-invalid value; `value` and `traits` are ignored
+    CssCustomTraits traits;
+
+    // True for the value of a registered property that does not inherit, other than its initial value, that the element
+    // declared. The set of a child that does not declare the property holds its initial value instead.
+    bool resets;
 };
 
 // Returns the hash that orders and finds entries by `name`.
@@ -135,10 +157,12 @@ bool cssCustomBefore(uint32_t hashA, PrStringView a, uint32_t hashB, PrStringVie
 const CssCustomProperties* cssCustomPropertiesCreate(CssStyleTable* table, const CssCustomProperties* PR_NULLABLE base,
     const CssCustomRow* PR_NULLABLE rows, uint32_t count);
 
-// Looks up the value of custom property `name`. Returns false if the set has no valid value for it.
-bool cssCustomValue(const CssCustomProperties* PR_NULLABLE custom, PrStringView name, PrStringView* out);
+// Looks up the value of custom property `name`, and writes its traits to `*traits` if it is given. Returns false if the
+// set has no valid value for it.
+bool cssCustomValue(const CssCustomProperties* PR_NULLABLE custom, PrStringView name, PrStringView* out,
+    CssCustomTraits* PR_NULLABLE traits = nullptr);
 
-// Returns true if the two sets hold the same names with the same values, however they are layered.
+// Returns true if the two sets hold the same names with the same values and traits, however they are layered.
 bool cssCustomPropertiesEqual(const CssCustomProperties* PR_NULLABLE a, const CssCustomProperties* PR_NULLABLE b);
 
 // Adds or releases a reference. The last release frees the set and releases its base.
@@ -415,6 +439,14 @@ struct CssStyleContext {
 
     // Measures and records the metrics that ex, cap, ch and ic read, or null to take each metric's fallback.
     CssFontMetrics* PR_NULLABLE metrics;
+
+    // Names the random functions of a typed value, such as a registered custom property's or a style query's, which
+    // then take their base values (cssResolveRandom), or null to leave them as written.
+    const CssRandomScope* PR_NULLABLE random;
+
+    // What the tree-counting functions of a typed value give (cssResolveTreeCounting), or null to leave them as
+    // written.
+    const CssTreeCounting* PR_NULLABLE counting;
 };
 
 // The parts that a table divides its groups among, chosen by the top bits of each group's hash. Each part has a lock of
@@ -497,6 +529,14 @@ void cssStyleComputeValue(CssValuePool* pool, PrCssProperty property, CssValueRu
 // Appends the computed value of `property`'s initial value to `pool` (css-cascade-5/#initial-values). The initial font
 // family is the user agent's (css-fonts-4/#font-family-prop).
 void cssStyleComputeInitial(CssValuePool* pool, PrCssProperty property, const CssStyleContext& context);
+
+// Appends the computed value of a value of the data type `type` to `pool`, as a property that takes the type computes
+// it (css-properties-values-api-1/#calculation-of-computed-values): a numeric value in the canonical unit of its type,
+// with a calculation resolved where it can be (css-values-4/#calc-computed-value), and an integer rounded; a color as
+// the color properties other than `color` compute one; an image with its lengths absolute; and anything else, such as a
+// transform, with its lengths absolute. Its random functions take their base values in `context.random`, and its
+// tree-counting functions their integers in `context.counting`, if given.
+void cssStyleComputeTyped(CssValuePool* pool, CssValueDef type, CssValueRun specified, const CssStyleContext& context);
 
 // Returns the px of `number` in the length unit `unit`, relative to `context` (css-values-4/#lengths), or false if
 // `context` does not resolve the unit.
@@ -629,6 +669,11 @@ double cssMathDepthScale(const CssStyleContext& context, int32_t inherited, int3
 // Writes the color of the value at `index` of `run` in `context`, in its own space with its missing components, as
 // cssResolveColor resolves it before converting it. Returns false for a value that is not a <color>.
 bool cssResolveColorComponents(CssValueRun run, uint32_t index, const CssColorContext& context, CssColor* out);
+
+// Writes the color of the value at `index` of `run` in `context` as cssResolveColorComponents does, for an animation to
+// combine, which reads a color that an animation combined with the range that combining gave it
+// (CssValueAuxFlag_ColorUnclamped). Every other reader takes the channels in their range.
+bool cssResolveColorCombining(CssValueRun run, uint32_t index, const CssColorContext& context, CssColor* out);
 
 // Returns `color` converted to `space` for interpolation (css-color-4/#interpolation-missing): its missing analogous
 // components are carried forward as missing, and a conversion to another space makes a powerless hue missing.

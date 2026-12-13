@@ -864,8 +864,9 @@ PrStatus cssFontFaceSetMatch(const PrCssFontFaceSet* set, PrStringView font, Raw
     if (cssIsCssWideKeyword(cssKeywordFromText(trimmed)))
         return PrStatus_Syntax;
     CssDeclarationBlock block = {};
+    // The font belongs to no element for its value to read.
     bool parsed = trimmed.size != 0 && cssDeclarationBlockSet(&block, cssPropertyDeclaredName(PrCssProperty_Font),
-        font, false, nullptr) != CssEditResult_Rejected;
+        font, false, nullptr) != CssEditResult_Rejected && !cssDeclarationBlockReadsElement(&block);
     PrTextBuffer families = {};
     if (parsed)
         cssSerializePropertyValue(&families, &block, cssPropertyDeclaredName(PrCssProperty_FontFamily));

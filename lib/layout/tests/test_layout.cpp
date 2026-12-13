@@ -186,6 +186,11 @@ TEST_CASE("min(), max() and clamp() over percentages compute against the base") 
     // round(up, 30%, 16px) against 100px is 32px.
     PrLayoutCalcNode round[] = {op(PrLayoutCalcOp_RoundUp, 2), percent(30), px(16)};
     CHECK(resolved(c, prLayoutLengthIntern(c.tree, round, 3), 100) == 32.0f);
+    // random(fixed 0.5, 10%, 30%) against 200px is 40px, and with a step of 15px, 35px.
+    PrLayoutCalcNode random[] = {op(PrLayoutCalcOp_Random, 4), number(0.5), percent(10), percent(30), none()};
+    CHECK(resolved(c, prLayoutLengthIntern(c.tree, random, 5), 200) == 40.0f);
+    PrLayoutCalcNode stepped[] = {op(PrLayoutCalcOp_Random, 4), number(0.5), percent(10), percent(30), px(15)};
+    CHECK(resolved(c, prLayoutLengthIntern(c.tree, stepped, 5), 200) == 35.0f);
 }
 
 TEST_CASE("a compound lives while a group names it, and collecting frees it after") {

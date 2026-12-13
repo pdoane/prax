@@ -17,6 +17,7 @@ enum {
     PrCssKeyword_MinusInfinity,                // -infinity
     PrCssKeyword_WebkitBox,                    // -webkit-box
     PrCssKeyword_WebkitFlex,                   // -webkit-flex
+    PrCssKeyword_WebkitImageSet,               // -webkit-image-set
     PrCssKeyword_WebkitInlineBox,              // -webkit-inline-box
     PrCssKeyword_WebkitInlineFlex,             // -webkit-inline-flex
     PrCssKeyword_WebkitLegacy,                 // -webkit-legacy
@@ -325,6 +326,7 @@ enum {
     PrCssKeyword_ElementScoped,                // element-scoped
     PrCssKeyword_Ellipse,                      // ellipse
     PrCssKeyword_Ellipsis,                     // ellipsis
+    PrCssKeyword_Else,                         // else
     PrCssKeyword_Embed,                        // embed
     PrCssKeyword_EmbeddedOpentype,             // embedded-opentype
     PrCssKeyword_Embossed,                     // embossed
